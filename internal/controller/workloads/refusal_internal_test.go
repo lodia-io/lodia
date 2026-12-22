@@ -7,18 +7,24 @@ import (
 	"context"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/objectwrite"
 )
 
 const (
 	allReplicas   = "every replica of kube-apiserver, kube-controller-manager and kube-scheduler is ready"
-	keptElsewhere = keeps + "ConfigMap dev-egress by ConfigMap other (UID 7a3c); Workloads writes none of them until they are gone: the garbage collector deletes a previous ControlPlane's, any other owner's need a person"
+	keptElsewhere = keeps + "ConfigMap dev-egress by ConfigMap other (UID 7a3c); Workloads writes it once it is gone: the garbage collector deletes a previous ControlPlane's, any other owner's needs a person"
 	refused       = refuses + "Deployment dev-kube-scheduler" + inTheLog
 	invalid       = notWritten + "jwt[0].issuer.url: Invalid value"
 )
@@ -126,36 +132,26 @@ func TestAHeldPassReportsWhatRunsAndCarriesNothing(t *testing.T) {
 	}
 }
 
-// A trial ends a condition with the writes the API server refuses by dry run, under Refused, then those no dry run could try, under RefusedBeforeHold unless another refusal stands, and a False keeps its reason.
-func TestATrialEndsTheConditionWithWhatItFound(t *testing.T) {
-	const wouldBe = "the grant's write of ConfigMap dev-egress-selector, Deployment dev-kube-apiserver would be refused: the API server refuses the dry run" + inTheLog
-	const untried = "the grant's write of NetworkPolicy dev-kube-scheduler cannot be tried: admission webhook \"probe.lodia.io\" does not support dry run, admission webhook \"other.lodia.io\" does not support dry run"
-	ready := newCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonReady, allReplicas)
-	down := newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, "kube-apiserver has 0 of 1 replicas ready")
-	authenticating := newCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonAuthenticationInvalid, allReplicas+"; "+invalid)
-	refusing := &trial{refused: []string{"ConfigMap dev-egress-selector", "Deployment dev-kube-apiserver"}}
-	untrying := &trial{untried: []string{"NetworkPolicy dev-kube-scheduler"}, webhooks: []string{"probe.lodia.io", "other.lodia.io"}}
-	both := &trial{refused: refusing.refused, untried: untrying.untried, webhooks: untrying.webhooks}
-	for _, c := range []struct {
-		name  string
-		trial *trial
-		c     metav1.Condition
-		want  metav1.Condition
-	}{
-		{"none", nil, ready, ready},
-		{"nothing found", &trial{}, ready, ready},
-		{"refused", refusing, ready, newCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReplicas+"; "+wouldBe)},
-		{"untried", untrying, ready, newCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonRefusedBeforeHold, allReplicas+"; "+untried)},
-		{"both", both, ready, newCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReplicas+"; "+wouldBe+"; "+untried)},
-		{"untried beside the authentication configuration", untrying, authenticating, newCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonAuthenticationInvalid, allReplicas+"; "+invalid+"; "+untried)},
-		{"refused over what does not serve", both, down, newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, down.Message+"; "+wouldBe+"; "+untried)},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			if got := c.trial.on(c.c); got != c.want {
-				t.Errorf("the trial gives %+v, want %+v", got, c.want)
-			}
-		})
+func tried(t *testing.T, refused, untried []client.Object) *objectwrite.Trial {
+	t.Helper()
+	answers := map[string]error{}
+	var objects []objectwrite.Object
+	for _, obj := range refused {
+		answers[obj.GetName()] = apierrors.NewInvalid(obj.GetObjectKind().GroupVersionKind().GroupKind(), obj.GetName(), nil)
+		objects = append(objects, objectwrite.Object{Render: obj})
 	}
+	for _, obj := range untried {
+		answers[obj.GetName()] = apierrors.NewBadRequest(`admission webhook "probe.lodia.io" does not support dry run`)
+		objects = append(objects, objectwrite.Object{Render: obj})
+	}
+	answering := interceptor.NewClient(fake.NewClientBuilder().Build(), interceptor.Funcs{Apply: func(_ context.Context, _ client.WithWatch, obj runtime.ApplyConfiguration, _ ...client.ApplyOption) error {
+		return answers[obj.(client.Object).GetName()]
+	}})
+	trial := &objectwrite.Trial{}
+	if err := (objectwrite.Writer{Client: answering, Memory: &objectwrite.Memory{}}).Pass(&lodiav1alpha1.ControlPlane{}, true).Try(t.Context(), trial, objects...); err != nil {
+		t.Fatal(err)
+	}
+	return trial
 }
 
 // What a held pass or a held wait found ends a condition it builds anew: over the grant's wait a refusal takes its own reason under False, the authentication configuration's first, and a write no dry run can try alone leaves the wait; any other condition takes them as a trial gives them.
@@ -163,22 +159,22 @@ func TestOverTheGrantsWaitARefusalTakesItsOwnReason(t *testing.T) {
 	r := &Reconciler{Revision: "v0.0.1+running"}
 	holding := r.holding(reporting(metav1.ConditionTrue, lodiav1alpha1.ReasonReady, allReplicas))
 	const wouldBe = "the grant's write of Deployment dev-kube-scheduler would be refused: the API server refuses the dry run" + inTheLog
-	const untried = "the grant's write of NetworkPolicy dev-kube-scheduler cannot be tried: admission webhook \"probe.lodia.io\" does not support dry run"
-	refusing := &trial{refused: []string{"Deployment dev-kube-scheduler"}}
-	untrying := &trial{untried: []string{"NetworkPolicy dev-kube-scheduler"}, webhooks: []string{"probe.lodia.io"}}
-	both := &trial{refused: refusing.refused, untried: untrying.untried, webhooks: untrying.webhooks}
+	const untried = "the grant's write of NetworkPolicy dev-konnectivity cannot be tried: admission webhook \"probe.lodia.io\" does not support dry run"
+	deployment := []client.Object{&appsv1.Deployment{TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"}, ObjectMeta: metav1.ObjectMeta{Name: "dev-kube-scheduler"}}}
+	policy := []client.Object{&networkingv1.NetworkPolicy{TypeMeta: metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"}, ObjectMeta: metav1.ObjectMeta{Name: "dev-konnectivity"}}}
+	refusing, untrying, both := tried(t, deployment, nil), tried(t, nil, policy), tried(t, deployment, policy)
 	down := newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, "kube-apiserver has 0 of 1 replicas ready")
 	waiting := newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "CertificatesReady is not True for generation 2")
 	for _, c := range []struct {
 		name    string
-		trial   *trial
+		trial   *objectwrite.Trial
 		refused string
 		c       metav1.Condition
 		want    metav1.Condition
 	}{
-		{"nothing found over the grant's wait", &trial{}, "", holding, holding},
+		{"nothing found over the grant's wait", &objectwrite.Trial{}, "", holding, holding},
 		{"a refused dry run over the grant's wait", refusing, "", holding, newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, holding.Message+"; "+wouldBe)},
-		{"the authentication configuration over the grant's wait", &trial{}, invalid, holding, newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonAuthenticationInvalid, holding.Message+"; "+invalid)},
+		{"the authentication configuration over the grant's wait", &objectwrite.Trial{}, invalid, holding, newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonAuthenticationInvalid, holding.Message+"; "+invalid)},
 		{"both over the grant's wait", both, invalid, holding, newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonAuthenticationInvalid, holding.Message+"; "+invalid+"; "+wouldBe+"; "+untried)},
 		{"a write no dry run can try over the grant's wait", untrying, "", holding, newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget, holding.Message+"; "+untried)},
 		{"a refused dry run over what serves", refusing, "", newCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonReady, allReplicas), newCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReplicas+"; "+wouldBe)},
@@ -186,7 +182,7 @@ func TestOverTheGrantsWaitARefusalTakesItsOwnReason(t *testing.T) {
 		{"a refused dry run over another wait", refusing, "", waiting, newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, waiting.Message+"; "+wouldBe)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := c.trial.over(c.c, c.refused); got != c.want {
+			if got := over(c.trial, c.c, c.refused); got != c.want {
 				t.Errorf("the pass reports %+v, want %+v", got, c.want)
 			}
 		})

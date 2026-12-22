@@ -12,4 +12,7 @@ paths:
 - A name only its writer uses stays in the writer's package.
 - Workloads and Services are named `<cp>-<component>`, Secrets `<cp>-<purpose>`, or `<object>.<purpose>` for a `Backup`'s and a `ComponentCredential`'s, and labels, annotations and finalizers `lodia.io/*`.
 - A field that refers to another object is named `<x>Ref`: by name in the namespace, which its reader follows (`backupRef`, `secretRef`, `parentRef`), or by name and UID, which says which object a fact is about and is not followed, since the object may be gone (`sourceRef`, `classRef`).
-- Every reconcile is idempotent, objects are applied server-side and a status is patched (`statuswrite.Write`), and no controller reads an object it did not render except through status, or by a name in `api/v1alpha1/names.go` or `internal/contract`.
+- Every reconcile is idempotent, objects are applied server-side and a status is patched (`statuswrite.Write`).
+  What Workloads, the Datastore controller and the rehearsal render for a tenant goes through `internal/objectwrite`: `Pass.Apply` leaves alone what another owner keeps, by the cached copy, and past one object that is refused, foreign or fails it writes every other but the Deployment that mounts it ([decision](../../docs/decisions/a-pass-starts-from-the-cache.md)).
+  An object that an apply would take over from another, the `Etcd`, the copy of a class's credentials or a TLSRoute, its caller looks for live where the cache shows none.
+- No controller reads an object it did not render except through status, or by a name in `api/v1alpha1/names.go` or `internal/contract`.

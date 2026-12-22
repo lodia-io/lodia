@@ -83,28 +83,8 @@ func (e *Engine) Get(ctx context.Context, reader client.Reader, cp *lodiav1alpha
 	return &Store{etcd: etcd}, nil
 }
 
-func (e *Engine) Reread(ctx context.Context, reader client.Reader, s *Store) (*Store, error) {
-	etcd := &druidv1alpha1.Etcd{}
-	if err := reader.Get(ctx, client.ObjectKeyFromObject(s.etcd), etcd); err != nil {
-		return nil, fmt.Errorf("read Etcd %s: %w", s.etcd.Name, err)
-	}
-	return &Store{etcd: etcd}, nil
-}
-
-func (e *Engine) Raised(ctx context.Context, reader client.Reader, current *Store) (bool, error) {
-	if current.etcd.Spec.Replicas > 1 {
-		return true, nil
-	}
-	// The cache can be behind Datastore's own scale-up.
-	etcd := &druidv1alpha1.Etcd{}
-	if err := reader.Get(ctx, client.ObjectKeyFromObject(current.etcd), etcd); err != nil {
-		if apierrors.IsNotFound(err) {
-			return false, nil
-		}
-		return false, fmt.Errorf("read Etcd %s: %w", current.etcd.Name, err)
-	}
-	return etcd.Spec.Replicas > 1, nil
-}
+// StoreOf takes back the Etcd that the cache holds, or that an apply gives.
+func (e *Engine) StoreOf(etcd client.Object) *Store { return &Store{etcd: etcd.(*druidv1alpha1.Etcd)} }
 
 func (e *Engine) List(ctx context.Context, reader client.Reader) (map[types.NamespacedName]*Store, error) {
 	var etcds druidv1alpha1.EtcdList

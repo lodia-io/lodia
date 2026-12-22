@@ -16,7 +16,6 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -30,15 +29,6 @@ import (
 
 func dryRun(opts []client.ApplyOption) bool {
 	return len((&client.ApplyOptions{}).ApplyOptions(opts).DryRun) > 0
-}
-
-func counting(c client.WithWatch, dryRuns *atomic.Int32) client.WithWatch {
-	return interceptor.NewClient(c, interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-		if dryRun(opts) {
-			dryRuns.Add(1)
-		}
-		return c.Apply(ctx, obj, opts...)
-	}})
 }
 
 // A held pass over a refused render whose message the emptied fields explain tries the render by dry run and reports what its refusal says, and once the other manager releases the field the next held pass reports what serves.
@@ -129,7 +119,7 @@ func TestAHeldDryRunWithoutAnAnswerChangesNothing(t *testing.T) {
 	}
 }
 
-// A held pass sends no dry run while DatastoreReady holds no refusal, nor a pass at the granted revision under one, and a held pass under one sends the four writes of the grant's first pass, the NetworkPolicies of the etcd's Jobs, the Etcd's render and its NetworkPolicy.
+// A held pass sends no dry run while DatastoreReady holds no refusal, nor a pass at the granted revision under one, and a held pass under one sends the writes of the grant's first pass, the NetworkPolicies of the etcd's Jobs, the Etcd's render and its NetworkPolicy, after its own last write.
 func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
@@ -138,8 +128,15 @@ func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	heldTenant(t, ns, name, "counting-held", nil)
 	waitPolicy(t, ns, name, nil)
 	var dryRuns atomic.Int32
-	held := operatorAt(counting(unpaused(k8s), &dryRuns), revision)
-	mustPass(t, held, ns, name)
+	counting := interceptor.NewClient(unpaused(k8s), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+		if dryRun(opts) {
+			dryRuns.Add(1)
+		} else if n := dryRuns.Load(); n > 0 {
+			t.Errorf("%s was written after %d dry runs", obj.(client.Object).GetName(), n)
+		}
+		return c.Apply(ctx, obj, opts...)
+	}})
+	mustPass(t, operatorAt(counting, revision), ns, name)
 	if n := dryRuns.Load(); n != 0 {
 		t.Errorf("a held pass without a refusal sent %d dry runs", n)
 	}
@@ -147,14 +144,14 @@ func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 		return &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns}}
 	})
 	for range 2 {
-		if _, err := passOf(t, operatorAt(counting(unpaused(k8s), &dryRuns), previousRevision), ns, name); !apistatus.Refused(err) {
+		if _, err := passOf(t, operatorAt(counting, previousRevision), ns, name); !apistatus.Refused(err) {
 			t.Fatalf("a granted pass over the refused policy returned %v", err)
 		}
 	}
 	if n := dryRuns.Load(); n != 0 {
 		t.Errorf("a pass at the granted revision sent %d dry runs", n)
 	}
-	if _, err := passOf(t, held, ns, name); !apistatus.Refused(err) {
+	if _, err := passOf(t, operatorAt(counting, revision), ns, name); !apistatus.Refused(err) {
 		t.Fatalf("a held pass under the refusal returned %v", err)
 	}
 	if n := dryRuns.Load(); n != 5 {
@@ -165,11 +162,11 @@ func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	}
 }
 
-// A held pass under a refusal tries neither the credentials copy nor the fields of a class that waits for its own grant, which the grant of the revision leaves as they are.
-func TestAHeldPassTriesNothingOfAClassThatWaitsForItsGrant(t *testing.T) {
+func TestAHeldPassTriesWhatAClassAsksForOnceTheClassHasItsGrant(t *testing.T) {
 	t.Parallel()
 	ns, credentialsNamespace := namespace(t), namespace(t)
 	const cp, schedule = "waiting-copy", "0 4 * * *"
+	const copied, render = "Secret waiting-copy-etcd-backup", "Etcd waiting-copy-etcd on certificate generation"
 	create(t, credentials(credentialsNamespace))
 	createClass(t, fullClass(cp, credentialsNamespace))
 	heldTenant(t, ns, cp, cp, nil)
@@ -196,8 +193,16 @@ func TestAHeldPassTriesNothingOfAClassThatWaitsForItsGrant(t *testing.T) {
 		t.Fatalf("a held pass under the refusal returned %v", err)
 	}
 	c := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
-	if !strings.Contains(c.Message, "the grant's write of NetworkPolicy waiting-copy-etcd would be refused") || strings.Contains(c.Message, "Secret") || strings.Contains(c.Message, "the grant's write of Etcd") {
+	if !strings.Contains(c.Message, "the grant's write of NetworkPolicy waiting-copy-etcd would be refused") || strings.Contains(c.Message, copied) || strings.Contains(c.Message, render) {
 		t.Errorf("DatastoreReady is %+v, want the policy's dry run refused, and neither the copy nor the class's fields tried", c)
+	}
+	grantClass(t, ns, cp, cp)
+	if _, err := passOf(t, operatorAt(unpaused(k8s), revision), ns, cp); !apistatus.Refused(err) {
+		t.Fatalf("a held pass once the class has its grant returned %v", err)
+	}
+	c = meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
+	if !strings.Contains(c.Message, copied) || !strings.Contains(c.Message, render) {
+		t.Errorf("DatastoreReady is %+v, want the dry runs of the copy and of the class's fields refused, too", c)
 	}
 }
 
@@ -232,41 +237,6 @@ func TestAHeldPassOverALostQuorumTriesTheGrantAgain(t *testing.T) {
 	expectDatastoreReady(t, ns, name, metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost, "Etcd quorum-held-etcd has 0 of 1 members ready"+tried, described)
 	setEtcdStatus(t, ns, name)
 	heldRefused(t, held, ns, name, "Etcd quorum-held-etcd has quorum, 1 of 1 members ready"+tried, described)
-}
-
-// A held pass tries the grant's writes with the grant's force, so fields another manager took over by hand in the Etcd, its NetworkPolicy and the credentials copy, which the grant takes back, do not stop the trial.
-func TestAHeldPassTriesTheGrantWithItsForce(t *testing.T) {
-	t.Parallel()
-	ns, credentialsNamespace := namespace(t), namespace(t)
-	const cp = "forced-held"
-	create(t, credentials(credentialsNamespace))
-	createClass(t, fullClass(cp, credentialsNamespace))
-	heldTenant(t, ns, cp, cp, nil)
-	waitPolicy(t, ns, cp, nil)
-	create(t, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s3-other", Namespace: credentialsNamespace}, Data: map[string][]byte{"accessKeyID": []byte("other-access")}})
-	editClass(t, cp, func(class *lodiav1alpha1.DatastoreClass) {
-		class.Spec.Backup.Store.Bucket, class.Spec.Backup.Store.SecretRef.Name = "other-bucket", "s3-other"
-	})
-	grantClass(t, ns, cp, cp)
-	etcd := getEtcd(t, ns, cp)
-	etcd.Spec.Etcd.Quota = new(resource.MustParse("1Gi"))
-	policy := waitPolicy(t, ns, cp, nil)
-	policy.Spec.PodSelector.MatchLabels[druidv1alpha1.LabelAppNameKey] = "edited-by-hand"
-	copied := getCopy(t, ns, cp)
-	copied.Data["accessKeyID"] = []byte("edited-by-hand")
-	for _, obj := range []client.Object{etcd, policy, copied} {
-		if err := k8s.Update(t.Context(), obj, client.FieldOwner("kubectl-edit")); err != nil {
-			t.Fatal(err)
-		}
-	}
-	setEtcdStatus(t, ns, cp, druidtest.Members(1, 0))
-	mustPass(t, operatorAt(unpaused(k8s), revision), ns, cp)
-	var dryRuns atomic.Int32
-	mustPass(t, operatorAt(counting(unpaused(k8s), &dryRuns), revision), ns, cp)
-	if n := dryRuns.Load(); n != 6 {
-		t.Errorf("a held pass over the lost quorum sent %d dry runs, want 6: the NetworkPolicies of the etcd's Jobs, the Etcd, its NetworkPolicy and the credentials copy", n)
-	}
-	expectDatastoreReady(t, ns, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost, "Etcd forced-held-etcd has 0 of 1 members ready", getControlPlane(t, ns, cp).Generation)
 }
 
 // A held pass tries the Etcd's render stamped with the running revision, as the grant's first pass sends it.

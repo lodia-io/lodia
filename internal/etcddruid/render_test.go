@@ -28,7 +28,7 @@ func TestAnEmptySidecarResourcesIsAppliedWithout(t *testing.T) {
 	etcd := &druidv1alpha1.Etcd{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a"}}
 	etcd.Spec.Backup.Resources = &corev1.ResourceRequirements{}
 	etcd.Spec.Etcd.Resources = &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")}}
-	got, err := applied(&Store{etcd: etcd})
+	got, err := (&Store{etcd: etcd}).Content()
 	if err != nil {
 		t.Fatal(err)
 	}

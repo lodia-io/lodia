@@ -5,7 +5,6 @@ package workloads_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -14,7 +13,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -287,48 +285,6 @@ func TestAWaitKeepsTheHeldMessage(t *testing.T) {
 	reconcileNow(t, cp)
 	if err := expectAt(cp, 1, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, heldUntil+unmet+"2"); err != nil {
 		t.Error(err)
-	}
-}
-
-func TestAStaleCacheNeverStopsAReleasedControllerManager(t *testing.T) {
-	cp := restored(t, namespace(t), lodiav1alpha1.RestoreReleased, func(spec *lodiav1alpha1.ControlPlaneSpec) {
-		spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}
-	})
-	setRestore(t, cp, gone)
-	setTrue(t, cp, lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ReasonApplied)
-	testenv.Eventually(t, func() error {
-		if n := controllerManagers(t, cp); n != 2 {
-			return fmt.Errorf("the released controller manager runs %d replicas", n)
-		}
-		return nil
-	})
-	pause(t, cp)
-	kcm := types.NamespacedName{Namespace: cp.Namespace, Name: "dev-kube-controller-manager"}
-	injected := errors.New("injected: the API server did not answer")
-	r := &workloads.Reconciler{Client: unpaused(func(key client.ObjectKey, obj client.Object) {
-		if d, ok := obj.(*appsv1.Deployment); ok && key == kcm {
-			d.Spec.Replicas = new(int32(0))
-		}
-	}), Reader: interceptor.NewClient(k8s, interceptor.Funcs{
-		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
-			return injected
-		},
-	}), SignerImage: signerImage, ExecImage: execImage, Network: network, Resources: resources, Revision: revision}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !errors.Is(err, injected) {
-		t.Fatalf("a pass that cannot read the controller manager from the server returned %v, want the read's error", err)
-	}
-	if n := controllerManagers(t, cp); n != 2 {
-		t.Fatalf("a pass that cannot read the controller manager from the server left it at %d replicas, want 2", n)
-	}
-	r.Reader = apiReader
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
-		t.Fatal(err)
-	}
-	if c := condition(t, cp); c.ObservedGeneration != get(t, cp).Generation {
-		t.Fatalf("the pass on a stale cache did not render generation %d: APIServerReady is %+v", get(t, cp).Generation, c)
-	}
-	if n := controllerManagers(t, cp); n != 2 {
-		t.Errorf("a pass whose cache holds the controller manager at 0 left it at %d replicas, want 2", n)
 	}
 }
 

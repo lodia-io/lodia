@@ -920,8 +920,8 @@ func TestAPredecessorsServiceIsNotWrittenOver(t *testing.T) {
 	if e := get(t, cp).Status.Endpoint; e != (lodiav1alpha1.EndpointStatus{}) {
 		t.Errorf("status.endpoint is %+v, from the predecessor's Service", e)
 	}
-	if result := reconcileNow(t, cp); result.RequeueAfter != 10*time.Second {
-		t.Errorf("requeue after %s, want 10s while the garbage collector deletes a predecessor's Service", result.RequeueAfter)
+	if result := reconcileNow(t, cp); result.RequeueAfter != time.Minute {
+		t.Errorf("requeue after %s, want a minute while a predecessor keeps the Service", result.RequeueAfter)
 	}
 
 	if err := k8s.Delete(t.Context(), held); err != nil {
@@ -1060,7 +1060,7 @@ func TestAPassOnACacheBehindWorkloadsLastWriteSendsNoRequest(t *testing.T) {
 	}
 }
 
-func TestAnObjectAnotherControlPlaneKeepsHoldsEveryWorkload(t *testing.T) {
+func TestAnObjectAnotherControlPlaneKeepsIsLeftAloneAndEveryOtherIsWritten(t *testing.T) {
 	ns := namespace(t)
 	other := types.UID("8f0c6f2e-0d6e-4f4e-9e44-0d6a7c1b5a21")
 	pod := map[string]string{"app": "held"}
@@ -1096,21 +1096,19 @@ func TestAnObjectAnotherControlPlaneKeepsHoldsEveryWorkload(t *testing.T) {
 	if result := reconcileNow(t, cp); result.RequeueAfter != time.Minute {
 		t.Errorf("requeue after %s, want a minute while another ControlPlane keeps a Deployment", result.RequeueAfter)
 	}
-	written := 0
-	for _, list := range []client.ObjectList{&appsv1.DeploymentList{}, &corev1.ConfigMapList{}, &networkingv1.NetworkPolicyList{}} {
-		if err := k8s.List(t.Context(), list, client.InNamespace(ns)); err != nil {
-			t.Fatal(err)
-		}
-		written += meta.LenList(list)
+	if fresh := deployment(t, cp, "kube-scheduler"); fresh.ResourceVersion != held.ResourceVersion {
+		t.Errorf("the other ControlPlane's Deployment went from resourceVersion %s to %s", held.ResourceVersion, fresh.ResourceVersion)
 	}
-	if fresh := deployment(t, cp, "kube-scheduler"); written != 1 || fresh.ResourceVersion != held.ResourceVersion {
-		t.Errorf("%d objects in the namespace, the held Deployment at resourceVersion %s: want the held one alone, unchanged", written, fresh.ResourceVersion)
+	for _, component := range []string{"kube-apiserver", "kube-controller-manager"} {
+		if d := deployment(t, cp, component); !metav1.IsControlledBy(d, cp) {
+			t.Errorf("%s is controlled by %v", d.Name, metav1.GetControllerOf(d))
+		}
 	}
 	if e := get(t, cp).Status.Endpoint; e == (lodiav1alpha1.EndpointStatus{}) || e.APIServer.Host != lbAddress {
 		t.Errorf("status.endpoint is %+v, want it published from the ControlPlane's own Service", e)
 	}
-	if c := get(t, cp).Status.Components; c != nil {
-		t.Errorf("status.components is %+v, from a Deployment another ControlPlane controls", c)
+	if c := get(t, cp).Status.Components; c != nil && c.Scheduler != (lodiav1alpha1.ComponentStatus{}) {
+		t.Errorf("status.components.scheduler is %+v, from a Deployment another ControlPlane controls", c.Scheduler)
 	}
 
 	if err := k8s.Delete(t.Context(), held); err != nil {

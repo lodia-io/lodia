@@ -188,11 +188,11 @@ func TestAWriteWaitsForTheGatewaysFenceUntilThePasssDeadline(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	if _, err := r.write(ctx, cp, gw, 443, routes(cp)[0]); !errors.Is(err, context.DeadlineExceeded) || lists.Load() != 0 {
+	if _, _, err := r.write(ctx, cp, r.pass(cp), gw, 443, routes(cp)[0]); !errors.Is(err, context.DeadlineExceeded) || lists.Load() != 0 {
 		t.Errorf("a write while another holds the Gateway's fence returned %v after %d reads, want the deadline before any", err, lists.Load())
 	}
 	held.Release()
-	if _, err := r.write(t.Context(), cp, gw, 443, routes(cp)[0]); !errors.Is(err, listed) || lists.Load() != 1 {
+	if _, _, err := r.write(t.Context(), cp, r.pass(cp), gw, 443, routes(cp)[0]); !errors.Is(err, listed) || lists.Load() != 1 {
 		t.Errorf("a write once the fence is free returned %v after %d reads, want the read's", err, lists.Load())
 	}
 	if other := r.fence(types.NamespacedName{Namespace: "gateways", Name: "private"}); other == held {

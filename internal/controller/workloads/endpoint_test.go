@@ -416,13 +416,13 @@ func TestAGrantedPassStoppedBeforeTheAPIServersDeploymentKeepsTheReport(t *testi
 		funcs  func(*lodiav1alpha1.ControlPlane) interceptor.Funcs
 		reason string
 	}{
-		{"another owner's Deployment", func(*lodiav1alpha1.ControlPlane) interceptor.Funcs {
+		{"another owner's ConfigMap that the API server mounts", func(*lodiav1alpha1.ControlPlane) interceptor.Funcs {
 			return interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 				if err := c.Get(ctx, key, obj, opts...); err != nil {
 					return err
 				}
-				if d, ok := obj.(*appsv1.Deployment); ok && d.Name == "dev-kube-scheduler" {
-					d.OwnerReferences = []metav1.OwnerReference{foreignController()}
+				if file, ok := obj.(*metav1.PartialObjectMetadata); ok && file.Name == "dev-egress-selector" {
+					file.OwnerReferences = []metav1.OwnerReference{foreignController()}
 				}
 				return nil
 			}}

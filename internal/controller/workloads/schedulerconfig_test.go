@@ -30,13 +30,10 @@ func schedulerFile(cp *lodiav1alpha1.ControlPlane) *corev1.ConfigMap {
 	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name + "-scheduler-config"}}
 }
 
-func storedOutsideTheCache(t *testing.T, cp *lodiav1alpha1.ControlPlane) *corev1.ConfigMap {
+func storedByHand(t *testing.T, cp *lodiav1alpha1.ControlPlane) *corev1.ConfigMap {
 	t.Helper()
 	file := schedulerFile(cp)
-	byHand(t, file, func() {
-		delete(file.Labels, lodiav1alpha1.ControlPlaneLabel)
-		file.Data["scheduler-config.json"] = anotherFile
-	})
+	byHand(t, file, func() { file.Data["scheduler-config.json"] = anotherFile })
 	return file
 }
 
@@ -56,7 +53,7 @@ func TestAHeldPassCreatesTheSchedulerOnTheStoredFileWhichTheGrantRolls(t *testin
 		name  string
 		strip func(*corev1.ConfigMap)
 	}{
-		{"outside the cache", func(file *corev1.ConfigMap) { delete(file.Labels, lodiav1alpha1.ControlPlaneLabel) }},
+		{"with its owner", func(*corev1.ConfigMap) {}},
 		{"without an owner", func(file *corev1.ConfigMap) { file.OwnerReferences = nil }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -73,7 +70,7 @@ func TestAHeldPassCreatesTheSchedulerOnTheStoredFileWhichTheGrantRolls(t *testin
 				t.Fatal(err)
 			}
 
-			unanswered := operatorAt(labelledOnly(), next)
+			unanswered := operatorAt(unpaused(), next)
 			unanswered.Reader = interceptor.NewClient(k8s, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 				if key.Name == file.Name {
 					return apierrors.NewServiceUnavailable("the API server is starting")
@@ -87,7 +84,7 @@ func TestAHeldPassCreatesTheSchedulerOnTheStoredFileWhichTheGrantRolls(t *testin
 				t.Errorf("a held pass whose read of the stored file got no answer created the scheduler: %v", err)
 			}
 
-			held := operatorAt(labelledOnly(), next)
+			held := operatorAt(unpaused(), next)
 			passOf(t, held, cp)
 			if created := hashes(t, cp)["kube-scheduler"]; created != stored {
 				t.Errorf("the Deployment a held pass created hashes %s, want %s, the stored file's, which its pods mount", created, stored)
@@ -111,15 +108,15 @@ func TestAPassWithAReportOutsideTheTableLeavesAStoredSchedulerFileAndCreatesAMis
 	cp := running(t)
 	pause(t, cp)
 	applyStatus(t, cp, "test/components", reports("v1.33.2"))
-	file := storedOutsideTheCache(t, cp)
-	passOf(t, operatorAt(labelledOnly(), revision), cp)
+	file := storedByHand(t, cp)
+	passOf(t, operatorAt(unpaused(), revision), cp)
 	if err := expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget); err != nil {
 		t.Fatal(err)
 	}
 	unchanged(t, file, "a pass with a report outside the table")
 
 	var tried []string
-	trying := interceptor.NewClient(labelledOnly(), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+	trying := interceptor.NewClient(unpaused(), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 		if dryRun(opts) {
 			tried = append(tried, kindOf(t, obj)+" "+keyOf(t, obj).Name)
 		}

@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -74,7 +73,7 @@ func TestAHeldDryRunWithoutAnAnswerChangesNothing(t *testing.T) {
 	}
 }
 
-// A held pass sends no dry run while no condition of Workloads holds a refusal, nor a pass at the granted revision under one, and a held pass under one sends one of every object Workloads writes.
+// A held pass sends no dry run while no condition of Workloads holds a refusal, nor a pass at the granted revision under one, and a held pass under one sends one of every object Workloads writes, after its last write.
 func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	cp := running(t)
 	pause(t, cp)
@@ -82,6 +81,8 @@ func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	counting := interceptor.NewClient(unpaused(), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 		if dryRun(opts) {
 			dryRuns.Add(1)
+		} else if n := dryRuns.Load(); n > 0 {
+			t.Errorf("%s %s was written after %d dry runs", kindOf(t, obj), keyOf(t, obj).Name, n)
 		}
 		return c.Apply(ctx, obj, opts...)
 	}})
@@ -105,36 +106,6 @@ func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	}
 	if n, want := dryRuns.Load(), int32(len(objectsOf(t, cp))); n != want {
 		t.Errorf("a held pass under a refusal sent %d dry runs, want %d, one of each object Workloads writes", n, want)
-	}
-}
-
-// A held pass whose dry run of a ConfigMap is refused tries no Deployment that mounts it, as the grant's first pass sends none.
-func TestAHeldPassTriesNoDeploymentThatMountsARefusedConfigMap(t *testing.T) {
-	cp := running(t)
-	taken := get(t, cp).Generation
-	pause(t, cp)
-	var tried []string
-	refusing := interceptor.NewClient(unpaused(), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-		key := kindOf(t, obj) + " " + keyOf(t, obj).Name
-		if dryRun(opts) {
-			tried = append(tried, key)
-		}
-		if key == "ConfigMap dev-egress-selector" {
-			return apierrors.NewForbidden(corev1.Resource("configmaps"), "dev-egress-selector", errors.New("denied by a policy"))
-		}
-		return c.Apply(ctx, obj, opts...)
-	}})
-	if err := heldPass(t, operatorAt(refusing, revision), cp); !apistatus.Refused(err) {
-		t.Fatalf("a pass whose ConfigMap is refused returned %v", err)
-	}
-	if err := heldPass(t, operatorAt(refusing, next), cp); !apistatus.Refused(err) {
-		t.Fatalf("a held pass whose dry run is refused returned %v", err)
-	}
-	if slices.Contains(tried, "Deployment dev-kube-apiserver") || !slices.Contains(tried, "Deployment dev-kube-scheduler") {
-		t.Errorf("the held pass tried %v, the scheduler's Deployment and not the API server's, which mounts the refused ConfigMap", tried)
-	}
-	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+"the grant's write of ConfigMap dev-egress-selector would be refused: the API server refuses the dry run; the reason is in Lodia's log"); err != nil {
-		t.Error(err)
 	}
 }
 
@@ -164,43 +135,6 @@ func TestAHeldPassNamesARefusedRouteBesideARouteNotAccepted(t *testing.T) {
 			return fmt.Errorf("RoutesReady is %+v, want False RouteNotAccepted %q", c, want)
 		}
 		return nil
-	})
-}
-
-// A held pass tries the grant's writes with the grant's force, so a field another manager took over by hand, which the grant takes back, neither stops the trial nor keeps the refusal once its cause is gone.
-func TestAHeldPassTriesTheGrantWithItsForce(t *testing.T) {
-	cp := running(t)
-	taken := get(t, cp).Generation
-	pause(t, cp)
-	binding := refuseScheduler(t, cp.Namespace)
-	if err := heldPass(t, operatorAt(unpaused(), revision), cp); !apistatus.Refused(err) {
-		t.Fatalf("a pass whose Deployment is refused returned %v", err)
-	}
-	edited := &corev1.ConfigMap{}
-	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: "dev-egress-selector"}, edited); err != nil {
-		t.Fatal(err)
-	}
-	for key := range edited.Data {
-		edited.Data[key] = "edited by hand"
-	}
-	if err := k8s.Update(t.Context(), edited, client.FieldOwner("kubectl-edit")); err != nil {
-		t.Fatal(err)
-	}
-	held := operatorAt(unpaused(), next)
-	if err := heldPass(t, held, cp); !apistatus.Refused(err) {
-		t.Fatalf("a held pass whose dry run is refused returned %v", err)
-	}
-	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+triedScheduler); err != nil {
-		t.Fatal(err)
-	}
-	if err := k8s.Delete(t.Context(), binding); err != nil {
-		t.Fatal(err)
-	}
-	testenv.Eventually(t, func() error {
-		if err := heldPass(t, held, cp); err != nil {
-			return err
-		}
-		return expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, strings.TrimSuffix(allReady, "; "))
 	})
 }
 

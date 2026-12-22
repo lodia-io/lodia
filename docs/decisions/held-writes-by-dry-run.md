@@ -12,6 +12,8 @@ So they would not notice that a quota, a policy or a webhook no longer refuses a
 - A webhook that takes no dry run gives no verdict.
   That is `RefusedBeforeHold`: the release still comes, in the window and in a slot, since only the real write can tell.
 - No answer at all changes no condition.
+- The dry runs come after the last write of the pass.
+  A webhook that hangs takes its time on each of them, in every pass, and must not hold up what is written.
 
 ## Why
 
@@ -38,7 +40,10 @@ So they would not notice that a quota, a policy or a webhook no longer refuses a
 
 ## Code
 
-- `trial.go` in `internal/controller/workloads` and `internal/controller/datastore`, and `hold` in `internal/controller/tenant/tenant.go`.
+- `internal/objectwrite/trial.go` — the dry runs of Workloads and the Datastore controller, and what a condition says of them.
+  `TestATrialIsOfWhatTheWritesOfThePassLeaveOpenAndEachPassMakesItAgain` holds which objects are tried.
+- `trying` in `trial.go` of `internal/controller/workloads` and `internal/controller/datastore` — when they are due.
+- `hold` in `internal/controller/tenant/tenant.go` — both, for Tenant.
 - `internal/apistatus/dryrun.go` — a webhook's "no verdict".
 - `TestAHeldPassTriesTheGrantOnlyUnderARefusal` holds when a pass tries.
   Over a condition that is not true, `TestAHeldPassTriesTheGrantOverAConditionNotTrue` (Tenant), `TestAHeldWaitTriesTheGrantThroughADipOfItsCount` (Workloads) and `TestAHeldPassOverALostQuorumTriesTheGrantAgain` (Datastore) do.

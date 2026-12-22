@@ -68,4 +68,4 @@ A change that fails keeps its slot, and neither an edit nor a pause frees it.
 - `internal/controller/lifecycle/maintenance.go` — `grant` and `settle`.
   `TestTheGrantFollowsTheRulesInTheirOrder` names each case by its rule.
 - `internal/fence` — how two tenants never take one slot.
-- The tests named `TestAHeldPass…` in `internal/controller/workloads`, `tenant` and `datastore` hold what a held pass may write.
+- The tests named `TestAHeldPass…` in `internal/objectwrite` and `internal/controller` hold what a held pass may write.
