@@ -8,7 +8,7 @@ index 35f0faa..a84530c 100644
  	}
 +	etcd.Spec.Etcd.ClientService = &druidv1alpha1.ClientService{Annotations: map[string]string{"lodia.io/e2e-build": "b"}}
  	switch ha := cp.Spec.HighAvailability; {
- 	case membersHeld(members, current, sts):
+ 	case membersHeld(members, current, rollout):
  		etcd.Spec.Replicas = current.Spec.Replicas
 diff --git a/internal/controller/tenant/manifests/bootstrap.yaml b/internal/controller/tenant/manifests/bootstrap.yaml
 index 833dfa3..f65364d 100644
