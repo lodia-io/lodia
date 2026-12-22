@@ -162,7 +162,7 @@ func Running(b *controlplane.Reconciler) func(context.Context, *lodiav1alpha1.Co
 			return nil, err
 		}
 		if etcd := look.Rollout(); etcd != nil {
-			rollouts[lifecycle.Etcd] = workloads.Rollout{Revision: etcd.Revision, Count: etcd.Count, Whole: etcd.Whole}
+			rollouts[lifecycle.Etcd] = workloads.Rollout{Revision: etcd.Revision, Count: etcd.Count}
 		}
 		return rollouts, nil
 	}

@@ -210,7 +210,7 @@ func withEtcd(rollouts map[string]workloads.Rollout, etcd *datastore.Rollout) ma
 	out := maps.Clone(rollouts)
 	delete(out, lifecycle.Etcd)
 	if etcd != nil {
-		out[lifecycle.Etcd] = workloads.Rollout{Revision: etcd.Revision, Count: etcd.Count, Whole: etcd.Whole}
+		out[lifecycle.Etcd] = workloads.Rollout{Revision: etcd.Revision, Count: etcd.Count}
 	}
 	return out
 }

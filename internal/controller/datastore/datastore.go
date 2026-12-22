@@ -117,8 +117,6 @@ type Rollout struct {
 	// Revision is the operator revision that rendered it.
 	Revision string
 	Count    lodiav1alpha1.RolloutCount
-	// Whole says that every member runs it, as etcd-druid has rendered it.
-	Whole bool
 }
 
 func rolloutOf(etcd *etcddruid.Store, rollout *etcddruid.Rollout) *Rollout {
@@ -128,7 +126,6 @@ func rolloutOf(etcd *etcddruid.Store, rollout *etcddruid.Rollout) *Rollout {
 	return &Rollout{
 		Revision: etcd.Revision(),
 		Count:    lodiav1alpha1.RolloutCount{DesiredReplicas: new(etcd.Members()), ReadyReplicas: new(etcd.ReadyMembers(rollout)), UpdatedReplicas: etcd.UpdatedMembers(rollout)},
-		Whole:    etcd.RolledOut(rollout),
 	}
 }
 
