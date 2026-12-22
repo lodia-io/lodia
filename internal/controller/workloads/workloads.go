@@ -472,7 +472,7 @@ func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 	if !blocked && cp.Spec.HighAvailability == (lodiav1alpha1.HighAvailability{}) {
 		failed = errors.Join(failed, deletePodDisruptionBudgets(ctx, cp, writes))
 	}
-	if !blocked && !held && !audited(cp) && applied {
+	if !blocked && !audited(cp) && applied {
 		failed = errors.Join(failed, deleteAuditPolicy(ctx, cp, writes, in.deployments[apiServer]))
 	}
 
