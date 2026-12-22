@@ -34,7 +34,7 @@ If the error stays, look at the management cluster's API server.
 
 Warning.
 Lodia checks the nodes too late to [tell a broken link from dead machines](../concepts/silent-nodes.md).
-Look at the CPU of its pods.
+Look at its pods' CPU and log.
 
 ## A cluster
 

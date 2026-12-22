@@ -114,7 +114,7 @@ func perControlPlane(name, help string, labels ...string) *prometheus.Desc {
 func NewSampleLag() prometheus.Histogram {
 	return prometheus.NewHistogram(prometheus.HistogramOpts{
 		Name:    "lodia_health_nodes_sample_lag_seconds",
-		Help:    "How much later than its due time, the previous pass's end plus the requeue it returned, a pass of health-nodes started: the delay in Health's queue, for which the margin of the controller manager's hold keeps 10 seconds.",
+		Help:    "How much later than its due time, the end of the last one plus the requeue it returned, a pass of health-nodes that read its ControlPlane started: the delay in Health's queue and behind the cache, for which the margin of the controller manager's hold keeps 10 seconds.",
 		Buckets: []float64{0.25, 0.5, 1, 2.5, 5, 10, 30},
 	})
 }

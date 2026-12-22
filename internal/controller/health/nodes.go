@@ -112,7 +112,7 @@ type sampling struct {
 	below time.Time
 	// leader is of the controller manager's Lease.
 	leader renewal
-	// due is zero where nothing says when this pass was due.
+	// due is zero before the first pass.
 	due time.Time
 	// count is nil where this pass counted nothing, or no node can be silent yet.
 	count *nodeCount
@@ -579,13 +579,11 @@ func (r *NodesReconciler) publish(key types.NamespacedName, s *sampling) {
 	r.counts[key] = *s.count
 }
 
-// unread is for a pass that could not read the ControlPlane, and so not its UID.
+// unread is for a pass that could not read the ControlPlane.
+// Its due time stays, so the next one that can tells how long nobody checked the nodes.
 func (r *NodesReconciler) unread(key types.NamespacedName) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if s := r.samples[key]; s != nil {
-		s.due = time.Time{}
-	}
 	delete(r.counts, key)
 }
 

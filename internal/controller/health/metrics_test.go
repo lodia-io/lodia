@@ -138,33 +138,43 @@ func TestLeaseReadsFailingFor30SecondsObserveNothingAboveTenSeconds(t *testing.T
 	h.expectLag(lag, lagged{count: 7})
 }
 
-func TestAfterAFailedReadOfTheControlPlaneTheNextPassObservesNothing(t *testing.T) {
-	h, lag := lagging(t)
-	h.at(0)
-	h.at(20)
-	h.expectLag(lag, lagged{count: 1, above10: 1, sum: 15})
-	key := client.ObjectKeyFromObject(h.cp)
-	if _, _, ok := h.r.Counts(key, h.cp.UID); !ok {
-		t.Fatal("a pass 20 seconds after the first published no count")
-	}
-	injected := errors.New("injected: the cache did not answer")
-	h.r.Client = interceptor.NewClient(k8s, interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-				return injected
-			}
-			return c.Get(ctx, key, obj, opts...)
+func TestAfterPassesThatCouldNotReadTheControlPlaneTheNextObservesTheWholeDelay(t *testing.T) {
+	injected := errors.New("injected")
+	for name, fail := range map[string]func(*testing.T, *health.NodesReconciler){
+		"the cache is behind": func(t *testing.T, r *health.NodesReconciler) {
+			r.Record = testenv.Unlisted(t, func() error { return injected })
 		},
-	})
-	h.at(25)
-	if _, _, ok := h.r.Counts(key, h.cp.UID); ok {
-		t.Error("a pass that could not read the ControlPlane kept its count")
+		"the cache does not answer": func(_ *testing.T, r *health.NodesReconciler) {
+			r.Client = interceptor.NewClient(k8s, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
+						return injected
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, lag := lagging(t)
+			h.at(0)
+			h.at(20)
+			key := client.ObjectKeyFromObject(h.cp)
+			if _, _, ok := h.r.Counts(key, h.cp.UID); !ok {
+				t.Fatal("a pass 20 seconds after the first published no count")
+			}
+			fail(t, h.r)
+			h.at(25)
+			h.at(30)
+			if _, _, ok := h.r.Counts(key, h.cp.UID); ok {
+				t.Error("a pass that could not read the ControlPlane kept its count")
+			}
+			h.expectLag(lag, lagged{count: 1, above10: 1, sum: 15})
+			h.r.Record, h.r.Client = nil, k8s
+			h.at(25 + 12)
+			h.expectLag(lag, lagged{count: 2, above10: 2, sum: 15 + 12})
+		})
 	}
-	h.r.Client = k8s
-	h.at(30 + 12)
-	h.expectLag(lag, lagged{count: 1, above10: 1, sum: 15})
-	h.at(47)
-	h.expectLag(lag, lagged{count: 2, above10: 1, sum: 15})
 }
 
 func TestTheFirstPassAndTheFirstAfterAForgetObserveNothing(t *testing.T) {
