@@ -15,7 +15,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -203,12 +202,8 @@ func TestAReleaseBetweenTheTwoStepsIsGrantedAtOnceOnceNoOlderReplicaIsLeft(t *te
 	released := operatorAt(unpaused(), next)
 	passOf(t, released, cp)
 	expectIssuers(t, cp, []string{defaultIssuer, issuer}, defaultIssuer+", "+issuer)
-	between := get(t, cp).Status
-	if updated := between.Components.APIServer.UpdatedReplicas; updated == nil || *updated != 0 {
-		t.Errorf("status.components.apiServer.updatedReplicas is %d while a replica of the older template terminates, want 0", ptr.Deref(updated, -1))
-	}
-	if between.Target.OperatorRevision != revision || between.Target.ScheduleTime == nil {
-		t.Fatalf("status.target is %+v in a closed window while a replica of the older template terminates, want %s scheduled for the window", between.Target, revision)
+	if between := get(t, cp).Status.Target; between.OperatorRevision != revision || between.ScheduleTime == nil {
+		t.Fatalf("status.target is %+v in a closed window while a replica of the older template terminates, want %s scheduled for the window", between, revision)
 	}
 	markAvailable(t, deployment(t, cp, "kube-apiserver"))
 	if after := buildertest.Decide(t, released, cp).Status.Target; after.OperatorRevision != next || after.ScheduleTime != nil {

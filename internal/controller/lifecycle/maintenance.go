@@ -296,7 +296,8 @@ func (f facts) endpointMoved() bool {
 // issuerStepDue says whether the second step of a change of issuer may be due.
 // A release that lands between the two would hold it until the window (docs/decisions/service-account-issuer.md).
 func (f facts) issuerStepDue() bool {
-	return len(contract.SteppingIssuers(f.cp.Status.ServiceAccount.Issuers)) > 0 && len(f.each(part.updating)) == 0 && apiServerRenders(f.cp)
+	return len(contract.SteppingIssuers(f.cp.Status.ServiceAccount.Issuers)) > 0 && len(f.each(part.updating)) == 0 &&
+		f.rollouts[lodiav1alpha1.APIServerComponent].Whole && apiServerRenders(f.cp)
 }
 
 // apiServerRenders says whether nothing is missing that the API server's Deployment waits for.

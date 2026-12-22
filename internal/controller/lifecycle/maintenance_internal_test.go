@@ -99,6 +99,12 @@ func issuers(stepping bool) func(*facts) {
 	}
 }
 
+func terminating(f *facts) {
+	api := f.rollouts[lodiav1alpha1.APIServerComponent]
+	api.Whole = false
+	f.rollouts[lodiav1alpha1.APIServerComponent] = api
+}
+
 const stepping = "kube-apiserver: a change of ServiceAccount issuer is under way, https://s.example.com signing beside https://w.example.com"
 
 func condition(c metav1.Condition) func(*facts) {
@@ -392,8 +398,10 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut, message: stepping}},
 		{"5: not a change of issuer once its entries are stamped", held(closedWindow, issuers(false)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
-		{"5: not a change of issuer while a component rolls", held(closedWindow, issuers(true), func(f *facts) { *f.cp.Status.Components.APIServer.UpdatedReplicas = 0 }),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: "kube-apiserver: 0 of", scheduleTime: &nextStart, requeue: 30 * time.Minute}},
+		{"5: not a change of issuer while another component rolls", held(closedWindow, issuers(true), func(f *facts) { *f.cp.Status.Components.Scheduler.UpdatedReplicas = 0 }),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: "kube-scheduler: 0 of", scheduleTime: &nextStart, requeue: 30 * time.Minute}},
+		{"5: not a change of issuer while a pod of the API server's older template terminates", held(closedWindow, issuers(true), terminating),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: stepping, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"5: not a change of issuer while the Deployments wait for CertificatesReady", held(closedWindow, issuers(true), condition(caExpired)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: stepping, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"5: nor a change of issuer while they wait for the Datastore's endpoints", held(closedWindow, issuers(true), func(f *facts) { f.cp.Status.Datastore.EtcdServers = nil }),

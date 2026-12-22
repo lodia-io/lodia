@@ -304,6 +304,8 @@ type Rollout struct {
 	// Revision is the operator revision that rendered it.
 	Revision string
 	Count    lodiav1alpha1.RolloutCount
+	// Whole says that no pod of an older template is left, one that terminates included, which Count does not tell.
+	Whole bool
 	// AdvertiseAddress is the API server's alone.
 	AdvertiseAddress string
 }
@@ -320,7 +322,7 @@ func (p *Parts) Rollouts(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (m
 func rolloutsOf(deployments map[string]*appsv1.Deployment) map[string]Rollout {
 	out := map[string]Rollout{}
 	for component, d := range deployments {
-		rollout := Rollout{Revision: d.Annotations[lodiav1alpha1.OperatorRevisionAnnotation], Count: rolloutCount(d)}
+		rollout := Rollout{Revision: d.Annotations[lodiav1alpha1.OperatorRevisionAnnotation], Count: rolloutCount(d), Whole: rolledOutWhole(d)}
 		if component == apiServer {
 			if addresses := flagsOf(d, advertiseFlag); len(addresses) > 0 {
 				rollout.AdvertiseAddress = addresses[0]
@@ -477,7 +479,7 @@ func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 	out.known, out.issuers = true, plan.left(stored)
 	stepping := len(contract.SteppingIssuers(out.issuers)) > 0
 	out.rollouts = rolloutsOf(in.deployments)
-	out.components = componentReports(cp, in.deployments, in.reduction, stepping)
+	out.components = componentReports(cp, in.deployments, in.reduction)
 	exits, look := p.exits(ctx, cp, in.deployments, memory, time.Now())
 	out.Again = soonest(plan.requeue, pub.requeue, look)
 
@@ -1304,7 +1306,7 @@ func (p *Parts) controlled(ctx context.Context, cp *lodiav1alpha1.ControlPlane) 
 }
 
 // componentReports starts from the previous reports, also for a Deployment that is gone.
-func componentReports(cp *lodiav1alpha1.ControlPlane, controlled map[string]*appsv1.Deployment, reduction *metav1.Time, stepping bool) *lodiav1alpha1.ComponentsStatus {
+func componentReports(cp *lodiav1alpha1.ControlPlane, controlled map[string]*appsv1.Deployment, reduction *metav1.Time) *lodiav1alpha1.ComponentsStatus {
 	var previous lodiav1alpha1.ComponentsStatus
 	if cp.Status.Components != nil {
 		previous = *cp.Status.Components
@@ -1312,16 +1314,7 @@ func componentReports(cp *lodiav1alpha1.ControlPlane, controlled map[string]*app
 	out := &lodiav1alpha1.ComponentsStatus{}
 	for _, component := range components {
 		d := controlled[component]
-		report := rolledOut(d, component, *slot(&previous, component), rollsFor(cp, component))
-		if stepping && component == apiServer && d != nil && report.UpdatedReplicas != nil {
-			// The step waits for every older pod, also one that terminates, which a ReplicaSet does not count
-			// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/replicaset/replica_set_utils.go#L138).
-			// A surge reports the new replicas updated beside the old ones
-			// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/deployment/rolling.go#L38-L56).
-			s := d.Status
-			report.UpdatedReplicas = new(max(0, *report.UpdatedReplicas-ptr.Deref(s.TerminatingReplicas, 0)-(s.Replicas-s.UpdatedReplicas)))
-		}
-		*slot(out, component) = report
+		*slot(out, component) = rolledOut(d, component, *slot(&previous, component), rollsFor(cp, component))
 		if component == apiServer {
 			out.APIServer.ClientTrustReductionTime = rolledOutFor(d, previous.APIServer.ClientTrustReductionTime, reduction)
 		}

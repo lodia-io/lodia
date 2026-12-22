@@ -167,7 +167,7 @@ func (w world) facts() facts {
 func rolloutsOf(cp *lodiav1alpha1.ControlPlane) map[string]workloads.Rollout {
 	c := cp.Status.Components
 	return map[string]workloads.Rollout{
-		lodiav1alpha1.APIServerComponent:         {Count: c.APIServer.RolloutCount},
+		lodiav1alpha1.APIServerComponent:         {Count: c.APIServer.RolloutCount, Whole: true},
 		lodiav1alpha1.ControllerManagerComponent: {Count: c.ControllerManager.RolloutCount},
 		lodiav1alpha1.SchedulerComponent:         {Count: c.Scheduler.RolloutCount},
 	}

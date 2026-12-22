@@ -11,7 +11,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
@@ -203,33 +202,4 @@ func TestARollAfterARestoredMemberIsReportedOnceEveryReplicaRunsTheValueRendered
 
 func counts(total, ready int32, updated *int32) lodiav1alpha1.RolloutCount {
 	return lodiav1alpha1.RolloutCount{DesiredReplicas: new(total), ReadyReplicas: new(ready), UpdatedReplicas: updated}
-}
-
-func TestWhileAnIssuerStepIsUnderWayTheAPIServersUpdatedCountLeavesOutOlderReplicas(t *testing.T) {
-	const image = "registry.k8s.io/kube-apiserver:v1.38.1"
-	for _, c := range []struct {
-		name            string
-		status          appsv1.DeploymentStatus
-		updated, during int32
-	}{
-		{"a surge, the old replicas running", appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 4, UpdatedReplicas: 2, ReadyReplicas: 4, AvailableReplicas: 4}, 2, 0},
-		{"the old replicas terminating", appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 2, UpdatedReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2, TerminatingReplicas: new(int32(1))}, 2, 1},
-		{"rolled out", appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 2, UpdatedReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2}, 2, 2},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			cp := &lodiav1alpha1.ControlPlane{}
-			for stepping, want := range map[bool]int32{false: c.updated, true: c.during} {
-				got := componentReports(cp, map[string]*appsv1.Deployment{
-					apiServer:         deploymentOf(apiServer, image, 2, c.status),
-					controllerManager: deploymentOf(controllerManager, image, 2, c.status),
-				}, nil, stepping)
-				if u := got.APIServer.UpdatedReplicas; u == nil || *u != want {
-					t.Errorf("with a step under way %t the API server counts %d updated, want %d", stepping, ptr.Deref(u, -1), want)
-				}
-				if u := got.ControllerManager.UpdatedReplicas; u == nil || *u != c.updated {
-					t.Errorf("with a step under way %t the controller manager counts %d updated, want %d", stepping, ptr.Deref(u, -1), c.updated)
-				}
-			}
-		})
-	}
 }
