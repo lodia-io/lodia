@@ -30,7 +30,7 @@ type Ending struct {
 	Err     error
 }
 
-// End has the API servers of a deleted ControlPlane end while their etcd serves, and a cloud take their load balancers down meanwhile.
+// End has the API servers of a deleted ControlPlane end while their etcd serves, and a cloud take their load balancers down meanwhile (docs/decisions/api-servers-end-before-etcd.md).
 // Each step is taken whatever became of the others.
 func (p *Parts) End(ctx context.Context, cp *lodiav1alpha1.ControlPlane) *Ending {
 	out := &Ending{}
