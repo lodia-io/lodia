@@ -73,8 +73,6 @@ func pass(t *testing.T, cp, cached *lodiav1alpha1.ControlPlane, dial dialFunc, f
 
 func paused(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) }
 
-func kept(cp *lodiav1alpha1.ControlPlane) { cp.Finalizers = []string{"test.lodia.io/keep"} }
-
 func TestAPassOnACacheBehindTenantsLastWriteSendsNoRequest(t *testing.T) {
 	cp := controlPlane(t, "tenant-cache-behind")
 	var requests testenv.Requests

@@ -641,10 +641,11 @@ func (r *Reconciler) applyEtcd(ctx context.Context, p *pass) (*outcome, error) {
 		return nil, err
 	}
 	written := p.writes.Apply(ctx, objectwrite.Object{Render: content, Always: true})[0]
-	switch {
-	case written.Failed != nil:
-		p.failed = errors.Join(p.failed, written.Failed)
+	if failed := written.Failed; failed != nil {
+		p.failed = errors.Join(p.failed, failed)
 		return &outcome{etcd: p.current}, nil
+	}
+	switch {
 	case written.Owner != nil:
 		condition := refusing(p, p.current, notReady(lodiav1alpha1.ReasonObjectsControlledElsewhere, objectwrite.Foreign(writer, written)))
 		return &outcome{etcd: p.current, rollout: p.rollout, restore: p.check.restored, condition: condition, requeueAfter: time.Minute}, nil

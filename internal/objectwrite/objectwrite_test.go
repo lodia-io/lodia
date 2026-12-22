@@ -4,6 +4,7 @@
 package objectwrite_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -465,11 +466,11 @@ func TestEveryCopyOfAnObjectHasTheDigestOfItsAnswer(t *testing.T) {
 			t.Fatal(err)
 		}
 		testenv.Eventually(t, func() error { return cached.Get(t.Context(), client.ObjectKeyFromObject(d), copied) })
-		if got := copied.GetManagedFields(); len(got) != 1 || string(got[0].FieldsV1.GetRawBytes()) != string(want[0].FieldsV1.GetRawBytes()) || !got[0].Time.Equal(want[0].Time) {
+		if got := copied.GetManagedFields(); len(got) != 1 || !bytes.Equal(got[0].FieldsV1.GetRawBytes(), want[0].FieldsV1.GetRawBytes()) || !got[0].Time.Equal(want[0].Time) {
 			t.Errorf("%s informer keeps %+v, want %+v", what, got, want)
 		}
 	}
-	if got := live.ManagedFields; len(got) != 1 || string(got[0].FieldsV1.GetRawBytes()) != string(want[0].FieldsV1.GetRawBytes()) {
+	if got := live.ManagedFields; len(got) != 1 || !bytes.Equal(got[0].FieldsV1.GetRawBytes(), want[0].FieldsV1.GetRawBytes()) {
 		t.Errorf("a typed answer keeps %+v, want %+v", got, want)
 	}
 

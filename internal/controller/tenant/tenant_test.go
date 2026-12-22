@@ -474,17 +474,6 @@ func (w shaped) Patch(ctx context.Context, obj client.Object, patch client.Patch
 
 var errReadFailed = errors.New("injected: the API server did not answer")
 
-type failingRead struct {
-	client.Reader
-}
-
-func (r failingRead) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-		return errReadFailed
-	}
-	return r.Reader.Get(ctx, key, obj, opts...)
-}
-
 func TestTheTenantGetsItsObjects(t *testing.T) {
 	ctx := t.Context()
 	cp := controlPlane(t, "tenant-objects")

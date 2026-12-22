@@ -209,7 +209,8 @@ func Records(mgr ctrl.Manager, kinds []consistency.Kind) (func() (*consistency.R
 	}
 	return func() (*consistency.Record, client.Client, client.Reader) {
 		record := seen.Record()
-		return record, record.Client(mgr.GetClient()), record.Reader(mgr.GetAPIReader())
+		recording, live := record.Client(mgr.GetClient()), record.Reader(mgr.GetAPIReader())
+		return record, recording, live
 	}, nil
 }
 
