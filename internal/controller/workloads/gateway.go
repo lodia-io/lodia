@@ -326,19 +326,14 @@ func (p *Parts) write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, pass 
 		}
 	}
 	written, err := pass.Send(ctx, route)
-	switch {
+	switch err = writes.Wrote(ctx, p.Client, written, err); {
+	case apistatus.Refused(err):
+		result.Refused = err
 	case err != nil:
-		if err = writes.Wrote(ctx, p.Client, route, err); apistatus.Refused(err) {
-			result.Refused = err
-		} else {
-			result.Failed = err
-		}
-		return result, nil
-	// A route left at the version it was read at is nothing new for the cache.
-	case written.GetResourceVersion() != stored.ResourceVersion:
-		_ = writes.Wrote(ctx, p.Client, written, nil)
+		result.Failed = err
+	default:
+		result.Stored, result.Applied = written, true
 	}
-	result.Stored, result.Applied = written, true
 	return result, nil
 }
 

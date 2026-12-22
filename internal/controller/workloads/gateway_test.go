@@ -756,17 +756,24 @@ func TestAWriteFindsWhoHoldsItsHostnameInTheCacheAloneWhateverItsLag(t *testing.
 	r := operatorAt(cache, revision)
 	r.Reader = countingLists(&lists)
 	buildertest.Drive(r)
-	start := time.Now()
-	reconcileAtOnce(t, r, first)
-	if took := time.Since(start); took < 3*lag {
-		t.Errorf("three writes took %s, want each to wait %s for the cache to show it", took, lag)
+	for _, what := range []string{"writes", "applies that change nothing"} {
+		mu.Lock()
+		for _, name := range routeNames(first) {
+			shownAt[client.ObjectKey{Namespace: ns, Name: name}] = time.Now().Add(time.Hour)
+		}
+		mu.Unlock()
+		start := time.Now()
+		reconcileAtOnce(t, r, first)
+		if took := time.Since(start); took < 3*lag {
+			t.Errorf("three %s took %s, want each to wait %s for the cache to show it", what, took, lag)
+		}
 	}
 
 	unrelated.Store(0)
 	reconcileAtOnce(t, r, a, b)
 	expectOneRouteEach(t, ns, "lagging")
 	if n := lists.Load(); n != 0 {
-		t.Errorf("three passes read the routes without the cache %d times, want none", n)
+		t.Errorf("the passes read the routes without the cache %d times, want none", n)
 	}
 	if n := unrelated.Load(); n != 0 {
 		t.Errorf("the writes of the race's three hostnames read %d of the 23 other routes on the Gateway from the cache, want none", n)
