@@ -21,6 +21,7 @@ E2E_UPGRADE_TEST ?= TestMinorUpgradeGate
 E2E_MAINTENANCE_TEST ?= TestOperatorUpgradeInWindows
 FLEET_TENANTS ?= 1000
 FLEET_HANGING ?= 0.1
+FLEET_DELAY ?= 0s
 FLEET_DIR ?= $(CURDIR)/work/fleet
 GETTING_STARTED_PAGE ?= released
 ETCD_DIR ?= $(CURDIR)/work/etcd
@@ -121,9 +122,9 @@ test-rest: kube-scheduler ## the tests of RACE_PACKAGES with the race detector, 
 	for module in $(AUDIT_POLICY_MODULES); do (cd $$module && go test ./...) || exit 1; done
 
 .PHONY: fleet
-fleet: etcd ## the operator against a synthetic fleet of FLEET_TENANTS ControlPlanes on envtest, FLEET_HANGING of whose tenants hang in one phase; the report and the logs go to FLEET_DIR
+fleet: etcd ## the operator against a synthetic fleet of FLEET_TENANTS ControlPlanes on envtest, FLEET_HANGING of whose tenants hang in one phase; with FLEET_DELAY each request of the operator but a watch waits about that long, and the fleet is only created; the report and the logs go to FLEET_DIR
 	mkdir -p $(FLEET_DIR)
-	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" $(ETCD_BINARY) LODIA_FLEET_TENANTS=$(FLEET_TENANTS) LODIA_FLEET_HANGING=$(FLEET_HANGING) LODIA_FLEET_REPORT=$(FLEET_DIR)/report.txt \
+	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" $(ETCD_BINARY) LODIA_FLEET_TENANTS=$(FLEET_TENANTS) LODIA_FLEET_HANGING=$(FLEET_HANGING) LODIA_FLEET_DELAY=$(FLEET_DELAY) LODIA_FLEET_REPORT=$(FLEET_DIR)/report.txt \
 		go test -count=1 -v -timeout 4h -run '^TestFleet$$' ./test/fleet
 
 .PHONY: getting-started

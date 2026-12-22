@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -57,6 +58,7 @@ type operatorSettings struct {
 	MaxConcurrentRollouts int           `json:"maxConcurrentRollouts"`
 	Stats                 string        `json:"stats"`
 	Lag                   time.Duration `json:"lag"`
+	Delay                 time.Duration `json:"delay"`
 }
 
 func logger(w io.Writer) logr.Logger {
@@ -92,7 +94,7 @@ func operate(s operatorSettings) error {
 	}
 	cfg := asOperator(admin)
 	cfg.QPS = -1
-	counted := &requests{all: map[string]int64{}, tracked: map[string]int64{}, conflicts: map[string]int64{}}
+	counted := &requests{all: map[string]int64{}, tracked: map[string]int64{}, conflicts: map[string]int64{}, delay: s.Delay}
 	cfg.Wrap(counted.wrap)
 	served, err := operator.Discover(cfg)
 	if err != nil {
@@ -162,11 +164,22 @@ type requests struct {
 	tracked   map[string]int64
 	track     string
 	conflicts map[string]int64
+	delay     time.Duration
 }
 
 func (c *requests) wrap(next http.RoundTripper) http.RoundTripper {
 	return roundTripper(func(req *http.Request) (*http.Response, error) {
 		key, namespace := requestKey(req)
+		if c.delay > 0 && !strings.HasPrefix(key, "watch ") {
+			select {
+			case <-time.After(c.delay/2 + rand.N(c.delay)):
+			case <-req.Context().Done():
+				if req.Body != nil {
+					_ = req.Body.Close()
+				}
+				return nil, req.Context().Err()
+			}
+		}
 		c.mu.Lock()
 		c.all[key]++
 		if c.track != "" && namespace == c.track {

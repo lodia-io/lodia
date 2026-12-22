@@ -46,6 +46,9 @@ const (
 	tenantsEnv = "LODIA_FLEET_TENANTS"
 	// hangingEnv is the share of the fleet whose tenants hang, 0.1 when unset.
 	hangingEnv = "LODIA_FLEET_HANGING"
+	// delayEnv is how long a request of the operator but a watch waits before it is sent, from half of that to one and a half, at random.
+	// With one the test only creates the fleet.
+	delayEnv = "LODIA_FLEET_DELAY"
 	// reportEnv, when set, is a file the report is also written to.
 	reportEnv = "LODIA_FLEET_REPORT"
 
@@ -71,6 +74,9 @@ const (
 	waveRequestsPerTenant      = 300
 	waveStatusWritesPerTenant  = 20
 	boundedRSS                 = 1536 << 20
+	// The bounds of a creation with a delay are for the fleet of nightly-fleet's second job, 40 tenants at 80ms.
+	delayedCreateTime       = 40 * time.Second
+	statusWritesPerConflict = 50
 )
 
 // periodic are the controllers that pass every tenant on a period of their
@@ -106,16 +112,22 @@ func (f *fleet) report(format string, args ...any) {
 }
 
 func TestFleet(t *testing.T) {
-	size, hanging := knobs(t)
+	size, hanging, delay := knobs(t)
 	dir := t.TempDir()
 	if keep := os.Getenv(reportEnv); keep != "" {
 		dir = filepath.Dir(keep)
 	}
 	f := startFleet(t, dir)
 	f.report("fleet of %d gateway tenants on one Gateway, %d nodes each, %.0f%% of them hanging in their phase; GOMAXPROCS %s, %s", size, nodesPerTenant, hanging*100, os.Getenv("GOMAXPROCS"), runtimeVersion())
+	f.settings.Delay = delay
 	f.op = startOperator(t, dir, f.cfg, f.settings)
 
 	f.create(1, size)
+	if delay > 0 {
+		f.report("each request of the operator but a watch waited %s to %s before it was sent, and only the creation was measured", delay/2, delay/2+delay)
+		f.write()
+		return
+	}
 	f.rest()
 	f.idleConnections()
 	f.objectSize()
@@ -178,7 +190,7 @@ func startFleet(t *testing.T, dir string) *fleet {
 	return f
 }
 
-func knobs(t *testing.T) (int, float64) {
+func knobs(t *testing.T) (int, float64, time.Duration) {
 	raw := os.Getenv(tenantsEnv)
 	if raw == "" {
 		t.Skip(tenantsEnv + " is not set; run make fleet")
@@ -193,7 +205,13 @@ func knobs(t *testing.T) (int, float64) {
 			t.Fatalf("%s is %q, want a share from 0 to below 1", hangingEnv, raw)
 		}
 	}
-	return size, hanging
+	var delay time.Duration
+	if raw := os.Getenv(delayEnv); raw != "" {
+		if delay, err = time.ParseDuration(raw); err != nil || delay < 0 {
+			t.Fatalf("%s is %q, want a duration such as 80ms", delayEnv, raw)
+		}
+	}
+	return size, hanging, delay
 }
 
 func runtimeVersion() string {
@@ -218,6 +236,15 @@ func (f *fleet) create(from, to int) {
 		took.Round(time.Second), total(d.requests), float64(total(d.requests))/float64(n), counts(d.requests, 0))
 	f.report("the creation: passes %s; status writes %d, %.1f a tenant, %.1f/s, at most %d in a second; the status writes that conflicted: %s",
 		counts(d.reconciles, 0), d.requests[statusWrites], float64(d.requests[statusWrites])/float64(n), float64(d.requests[statusWrites])/took.Seconds(), busiest, counts(d.conflicts, 0))
+	if f.settings.Delay > 0 {
+		if ready > delayedCreateTime {
+			f.t.Errorf("with a delay the last tenant was Ready %s after the start, want at most %s: passes wait for one another", ready.Round(time.Second), delayedCreateTime)
+		}
+		if refused := total(d.conflicts); refused*statusWritesPerConflict > d.requests[statusWrites] {
+			f.t.Errorf("with a delay the API server refused %d of %d status writes, want at most one in %d: %s", refused, d.requests[statusWrites], statusWritesPerConflict, counts(d.conflicts, 0))
+		}
+		return
+	}
 	if most := int64(createRequestsPerTenant * n); total(d.requests) > most {
 		f.t.Errorf("the creation took %d requests, want at most %d, %d a tenant: %s", total(d.requests), most, createRequestsPerTenant, counts(d.requests, 0))
 	}
