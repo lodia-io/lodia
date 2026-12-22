@@ -965,7 +965,7 @@ type Rendered struct {
 	// +kubebuilder:validation:MaxLength=16
 	Version string `json:"version,omitempty"`
 
-	// operatorRevision is the operator revision of that render, which the annotation lodia.io/operator-revision on its objects records.
+	// operatorRevision is the operator revision of that render.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=128
