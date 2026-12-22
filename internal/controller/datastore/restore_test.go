@@ -1819,7 +1819,7 @@ func TestACAOlderThanItsControlPlaneStartsNoEmptyEtcd(t *testing.T) {
 		cp := getControlPlane(t, ns, "old")
 		writeGeneration(t, ns, "old", 1)
 		waitCondition(t, ns, "old", metav1.ConditionFalse, lodiav1alpha1.ReasonCAPredatesControlPlane, fmt.Sprintf(
-			"the cluster CA CN=cluster-ca@%s in old-ca-bundle was issued at %s, before this ControlPlane was created at %s: its Secrets came back and its data did not, and nodes that trust it would join an empty cluster. Restore the management cluster from a backup that keeps UIDs, or, for a new identity, write a new CA into old-cakey-cluster, which PKI then writes into old-ca-bundle",
+			"the cluster CA CN=cluster-ca@%s in old-ca-bundle was issued at %s, before this ControlPlane was created at %s: its Secrets came back and its data did not, and nodes that trust it would join an empty cluster. Restore the management cluster from a backup that keeps UIDs, or, for a new identity, write a new CA into old-cakey-cluster, which Lodia then writes into old-ca-bundle",
 			ns, cp.CreationTimestamp.Add(-2*time.Minute).UTC().Format(time.RFC3339), cp.CreationTimestamp.UTC().Format(time.RFC3339)))
 		noEtcd(t, ns)
 		if err := k8s.Delete(t.Context(), bundle); err != nil {

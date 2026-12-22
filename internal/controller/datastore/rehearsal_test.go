@@ -525,6 +525,7 @@ func setAPIServers(t *testing.T, ns, cp, version string) {
 func TestABackupStartsOnceItsMembersSaveWhereTheEtcdNamesAndItsAPIServersRunTheTarget(t *testing.T) {
 	t.Parallel()
 	src := newSource(t, nil, nil)
+	takeAway(t, src.ns, sourceName)
 	r := src.reconciler(cached)
 	old := getEtcd(t, src.ns, sourceName)
 	old.Spec.Backup.Store.Prefix = "prod/elsewhere"

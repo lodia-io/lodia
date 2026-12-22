@@ -201,6 +201,9 @@ func TestMain(m *testing.M) {
 	testenv.SkipUnlessAvailable("the datastore tests")
 	env := buildertest.Start(testenv.Options{Scheme: testenv.Scheme(druidv1alpha1.AddToScheme), EnforceOwnerReferences: true})
 	k8s, etcd = env.Client, env.Etcd()
+	if err := buildertest.Node(context.Background(), k8s, "node", "192.0.2.10"); err != nil {
+		env.Fatal("node", err)
+	}
 	asOperator = env.AsController(controlplane.Name, "datastore")
 	mgr := env.Manager(asOperator, false, operator.DiscoveryConfig{})
 	recorded, err := testenv.Records(mgr, operator.Served{})
@@ -1440,8 +1443,8 @@ func TestPredecessorsCopy(t *testing.T) {
 	create(t, predecessors)
 	create(t, controlPlane(ns, cp, "succeeding"))
 	writeGeneration(t, ns, cp, 1)
-	const controlledBy = "successor-etcd-backup is controlled by ControlPlane successor with UID 11111111-2222-3333-4444-555555555555"
-	waitCondition(t, ns, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "DatastoreClass succeeding cannot be applied yet: "+controlledBy)
+	const kept = "another owner keeps Secret successor-etcd-backup by ControlPlane successor (UID 11111111-2222-3333-4444-555555555555); Lodia writes it once it is gone"
+	waitCondition(t, ns, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere, kept)
 	settle(t, ns, cp)
 	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: cp + "-etcd"}, &druidv1alpha1.Etcd{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("want no Etcd while a predecessor's copy stands, got %v", err)
@@ -1483,7 +1486,7 @@ func TestPredecessorsCopy(t *testing.T) {
 	predecessors = leftover()
 	create(t, predecessors)
 	setPaused(t, ns, cp, false)
-	waitCondition(t, ns, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "; DatastoreClass succeeding is held: "+controlledBy)
+	waitCondition(t, ns, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "; DatastoreClass succeeding is held: Secret successor-etcd-backup cannot be written")
 	writeGeneration(t, ns, cp, 2)
 	waitEtcd(t, ns, cp, namesGeneration(2))
 	if again := getCopy(t, ns, cp); again.ResourceVersion != predecessors.ResourceVersion {
@@ -1491,7 +1494,7 @@ func TestPredecessorsCopy(t *testing.T) {
 	}
 	runStatefulSet(t, ns, cp, 2)
 	setEtcdStatus(t, ns, cp)
-	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonObjectsControlledElsewhere, "has quorum, 1 of 1 members ready; DatastoreClass succeeding is held: "+controlledBy)
+	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonObjectsControlledElsewhere, "has quorum, 1 of 1 members ready; "+kept)
 	if err := k8s.Delete(t.Context(), predecessors); err != nil {
 		t.Fatal(err)
 	}

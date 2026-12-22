@@ -73,10 +73,6 @@ func newSource(t *testing.T, etcd *testetcd.Config, before func(*source)) *sourc
 	s.uid = getControlPlane(t, s.ns, sourceName).UID
 	writeGeneration(t, s.ns, sourceName, 1)
 	waitEtcd(t, s.ns, sourceName, namesGeneration(1))
-	target := []byte(`{"status":{"target":{"version":"v1.38.1"}}}`)
-	if err := k8s.Status().Patch(t.Context(), getControlPlane(t, s.ns, sourceName), client.RawPatch(types.MergePatchType, target)); err != nil {
-		t.Fatal(err)
-	}
 	s.keys = []byte("apiVersion: apiserver.config.k8s.io/v1\nkind: EncryptionConfiguration\nresources:\n- resources: [secrets]\n  providers:\n  - aescbc: {keys: [{name: key-2, secret: c2Vjb25k}]}\n  - aescbc: {keys: [{name: key-1, secret: Zmlyc3Q=}]}\n")
 	create(t, &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: sourceName + "-encryption-config", Namespace: s.ns, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: sourceName}},
@@ -1161,8 +1157,6 @@ func TestTheCopyFollowsTheSourcesEtcdNotItsClass(t *testing.T) {
 	if err := k8s.Delete(t.Context(), credentials(src.credentials)); err != nil {
 		t.Fatal(err)
 	}
-	settle(t, src.ns, sourceName)
-	waitCondition(t, src.ns, sourceName, metav1.ConditionTrue, lodiav1alpha1.ReasonSecretNotFound, "DatastoreClass "+src.ns+" is held")
 	class := &lodiav1alpha1.DatastoreClass{}
 	if err := k8s.Get(t.Context(), client.ObjectKey{Name: src.ns}, class); err != nil {
 		t.Fatal(err)
@@ -1172,6 +1166,7 @@ func TestTheCopyFollowsTheSourcesEtcdNotItsClass(t *testing.T) {
 	if err := k8s.Patch(t.Context(), class, patch); err != nil {
 		t.Fatal(err)
 	}
+	waitCondition(t, src.ns, sourceName, metav1.ConditionTrue, lodiav1alpha1.ReasonSecretNotFound, "DatastoreClass "+src.ns+" is held")
 	backup := src.toCopy(t, r)
 	prefix := "prod/" + string(namespaceUID(t, src.ns)) + "/backups/" + string(backup.UID)
 	if got := backup.Status.Snapshots; got.Bucket != "lodia-backups" || got.Prefix != prefix {

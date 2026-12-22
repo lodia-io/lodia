@@ -926,7 +926,9 @@ func TestAPassThatFindsEverythingAsItLeftItSendsNothingAndReportsTheSame(t *test
 			}
 
 			live.Take()
-			passOf(t, r, cp)
+			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+				t.Fatal(err)
+			}
 			if sent, read := writes.Take(), live.Take(); len(sent) > 0 || len(read) > 0 {
 				t.Errorf("the pass after it sent %q and read %q live, want neither", sent, read)
 			}

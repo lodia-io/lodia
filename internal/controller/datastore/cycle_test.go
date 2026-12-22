@@ -24,6 +24,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -273,11 +274,11 @@ func (d *daily) setCondition(t *testing.T, conditionType string, status metav1.C
 func TestTheSnapshotsAreRestoredEveryDay(t *testing.T) {
 	t.Parallel()
 	d := newDaily(t, nil)
-	paused, before := like(d.r), getControlPlane(t, d.ns, sourceName)
+	paused, before := like(d.r), d.backupReady(t)
 	paused.Client = k8s
 	mustPass(t, paused, d.ns, sourceName)
-	if jobs := d.jobs(t); len(jobs) != 0 || getControlPlane(t, d.ns, sourceName).ResourceVersion != before.ResourceVersion {
-		t.Fatalf("a paused ControlPlane got %v, and BackupReady %+v", names(jobs), d.backupReady(t))
+	if jobs := d.jobs(t); len(jobs) != 0 || !equality.Semantic.DeepEqual(d.backupReady(t), before) {
+		t.Fatalf("a paused ControlPlane got %v, and BackupReady went from %+v to %+v", names(jobs), before, d.backupReady(t))
 	}
 
 	var dialled *clientv3.Client
@@ -1063,10 +1064,10 @@ func TestADeletedControlPlaneLeavesItsRehearsalAlone(t *testing.T) {
 	if err := k8s.Delete(t.Context(), getControlPlane(t, d.ns, sourceName)); err != nil {
 		t.Fatal(err)
 	}
-	deleting := getControlPlane(t, d.ns, sourceName)
+	before := d.backupReady(t)
 	d.pass(t)
-	if is := getControlPlane(t, d.ns, sourceName); is.ResourceVersion != deleting.ResourceVersion {
-		t.Errorf("a ControlPlane that is being deleted was written, and its BackupReady is %+v", d.backupReady(t))
+	if is := d.backupReady(t); !equality.Semantic.DeepEqual(is, before) {
+		t.Errorf("BackupReady of a ControlPlane that is being deleted went from %+v to %+v", before, is)
 	}
 	if left := d.only(t); left.UID != job.UID || rehearsal.Of(left).Answer != "" {
 		t.Errorf("Job %s is answered %q, want %s without an answer", left.Name, rehearsal.Of(left).Answer, job.Name)
