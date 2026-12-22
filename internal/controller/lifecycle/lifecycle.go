@@ -110,9 +110,9 @@ func (r *Decider) Write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rol
 		fleet.err = fmt.Errorf("wait for the fence of the fleet's slots: %w", err)
 	} else {
 		defer r.slots.Release()
-		from := r.Reader
-		if r.slots.Cached() {
-			from = r.Client
+		var from client.Reader = r.Client
+		if r.slots.Lost() {
+			from = r.Reader
 		}
 		fleet = readFleet(waiting, from)
 	}

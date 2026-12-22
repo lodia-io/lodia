@@ -175,6 +175,27 @@ func listCounting(lists *int) client.WithWatch {
 	})
 }
 
+var errNoAnswer = errors.New("injected: the API server did not answer")
+
+func grantUnanswered(t *testing.T, r *buildertest.Decisions, cp *lodiav1alpha1.ControlPlane, lands bool) {
+	t.Helper()
+	c := r.Client
+	defer func() { r.Client = c }()
+	r.Client = interceptor.NewClient(quiet, interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if lands {
+				if err := c.SubResource(subResource).Patch(ctx, obj, patch, opts...); err != nil {
+					return err
+				}
+			}
+			return errNoAnswer
+		},
+	})
+	if _, err := passOf(t.Context(), r, cp); !errors.Is(err, errNoAnswer) {
+		t.Fatalf("%s: a grant without an answer returned %v, want %v", cp.Namespace, err, errNoAnswer)
+	}
+}
+
 func idle(namespace string) func(*lodiav1alpha1.ControlPlane) {
 	return func(cp *lodiav1alpha1.ControlPlane) {
 		if cp.Namespace == namespace {
@@ -184,28 +205,28 @@ func idle(namespace string) func(*lodiav1alpha1.ControlPlane) {
 	}
 }
 
-func TestASlotIsCountedFromTheCacheThenFromTheAPIServer(t *testing.T) {
+func TestASlotIsCountedFromTheCacheThenFromTheAPIServerWhereTheCacheMayLackAGrant(t *testing.T) {
 	x, y, z := fleetTenant(t, "slot-x"), fleetTenant(t, "slot-y"), fleetTenant(t, "slot-z")
-	mustPass(t, deciding(quiet, quiet, later, 1), x)
-	expectMaintenance(t, x, lodiav1alpha1.ReasonMaintaining, runningRevision)
-
 	lists := 0
-	if result := mustPass(t, deciding(quiet, listCounting(&lists), later, 1), y); result.RequeueAfter != 30*time.Second {
+	r := deciding(quiet, listCounting(&lists), later, 1)
+	grantUnanswered(t, r, x, true)
+	expectMaintenance(t, x, lodiav1alpha1.ReasonMaintaining, runningRevision)
+	if result := mustPass(t, r, y); result.RequeueAfter != 30*time.Second {
 		t.Errorf("a tenant waiting for a slot is looked at again after %s, want 30s", result.RequeueAfter)
 	}
 	expectMaintenance(t, y, lodiav1alpha1.ReasonFleetLimit, otherRevision)
 	if lists != 0 {
-		t.Errorf("a pass the cache counts out of a slot listed the fleet %d times without the cache", lists)
+		t.Errorf("the first grant and a pass the cache counts out of a slot listed the fleet %d times without the cache, want none", lists)
 	}
 
 	written := 0
-	writes := interceptor.NewClient(cacheShowing(func(cp *lodiav1alpha1.ControlPlane) { idle(x.Namespace)(cp); idle(y.Namespace)(cp) }), interceptor.Funcs{
+	r.Client = interceptor.NewClient(cacheShowing(func(cp *lodiav1alpha1.ControlPlane) { idle(x.Namespace)(cp); idle(y.Namespace)(cp) }), interceptor.Funcs{
 		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 			written++
 			return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 		},
 	})
-	mustPass(t, deciding(writes, listCounting(&lists), later, 1), z)
+	mustPass(t, r, z)
 	if fresh := expectMaintenance(t, z, lodiav1alpha1.ReasonFleetLimit, otherRevision); fresh.Status.Target.ScheduleTime == nil {
 		t.Error("the refused grant left no scheduleTime")
 	}
@@ -269,40 +290,17 @@ func TestTwoTenantsRacingForTheLastSlotGetOne(t *testing.T) {
 			return c.List(ctx, list, opts...)
 		},
 	})
-	var (
-		mu       sync.Mutex
-		written  bool
-		overlaps int
-		lists    int
-	)
+	writing := make(chan struct{})
 	writer := interceptor.NewClient(frozen, interceptor.Funcs{
 		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
-			err := c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
-			mu.Lock()
-			written = true
-			mu.Unlock()
-			return err
-		},
-	})
-	entered, started := make(chan struct{}), make(chan struct{})
-	reader := interceptor.NewClient(quiet, interceptor.Funcs{
-		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-			mu.Lock()
-			lists++
-			first := lists == 1
-			if !first && !written {
-				overlaps++
-			}
-			mu.Unlock()
-			if first {
-				close(entered)
-				<-started
+			if obj.GetNamespace() == a.Namespace {
+				close(writing)
 				time.Sleep(200 * time.Millisecond)
 			}
-			return c.List(ctx, list, opts...)
+			return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 		},
 	})
-	r := deciding(writer, reader, later, 1)
+	r := deciding(writer, quiet, later, 1)
 	holder := make(chan error, 1)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -310,16 +308,12 @@ func TestTwoTenantsRacingForTheLastSlotGetOne(t *testing.T) {
 		_, err := passOf(ctx, r, a)
 		holder <- err
 	}()
-	<-entered
-	close(started)
+	<-writing
 	if _, err := passOf(t.Context(), r, b); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-holder; err != nil {
 		t.Fatal(err)
-	}
-	if overlaps != 0 || lists != 2 {
-		t.Errorf("the second pass counted the fleet without the cache %d times before the first wrote its grant, and the two %d times, want none and twice: the cache never showed the grant", overlaps, lists)
 	}
 	expectMaintenance(t, a, lodiav1alpha1.ReasonMaintaining, runningRevision)
 	expectMaintenance(t, b, lodiav1alpha1.ReasonFleetLimit, otherRevision)
@@ -362,7 +356,7 @@ func recovered(run func() error) (err error) {
 }
 
 func TestASlotPassThatCannotFinishTakesNoSlotAndFreesTheFence(t *testing.T) {
-	injected := errors.New("injected: the API server did not answer")
+	injected := errors.New("injected")
 	cp := fleetTenant(t, "edges")
 	spent := func() (context.Context, context.CancelFunc) {
 		return context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
@@ -399,6 +393,7 @@ func TestASlotPassThatCannotFinishTakesNoSlotAndFreesTheFence(t *testing.T) {
 		}), quiet, injected, lodiav1alpha1.ReasonIdle},
 	} {
 		r := deciding(broken.writer, broken.reader, later, 1)
+		grantUnanswered(t, r, cp, false)
 		ctx, cancel := broken.ctx()
 		if err := recovered(func() error { _, err := passOf(ctx, r, cp); return err }); !errors.Is(err, broken.err) {
 			t.Errorf("%s: the pass returned %v, want %v", broken.name, err, broken.err)
@@ -416,7 +411,7 @@ func TestASlotPassThatCannotFinishTakesNoSlotAndFreesTheFence(t *testing.T) {
 	}
 }
 
-func TestGrantsAfterOneHasShownInTheCacheReadNoFleetFromTheAPIServer(t *testing.T) {
+func TestGrantsThatTheCacheShowsReadNoFleetFromTheAPIServerNotEvenTheFirst(t *testing.T) {
 	var tenants []*lodiav1alpha1.ControlPlane
 	for i := range 5 {
 		tenants = append(tenants, fleetTenant(t, fmt.Sprintf("cost-%d", i)))
@@ -429,8 +424,8 @@ func TestGrantsAfterOneHasShownInTheCacheReadNoFleetFromTheAPIServer(t *testing.
 	}
 	mustPass(t, r, tenants[4])
 	expectMaintenance(t, tenants[4], lodiav1alpha1.ReasonFleetLimit, otherRevision)
-	if lists != 1 {
-		t.Errorf("four grants and a refusal listed the fleet without the cache %d times, want once, before the first grant showed in the cache", lists)
+	if lists != 0 {
+		t.Errorf("four grants and a refusal listed the fleet without the cache %d times, want none: it held the fleet from the start, and showed each grant", lists)
 	}
 }
 
@@ -500,21 +495,22 @@ func TestAGrantHoldsTheFenceUntilTheCacheShowsItSoTheNextCountsIt(t *testing.T) 
 	}
 	expectMaintenance(t, x, lodiav1alpha1.ReasonMaintaining, runningRevision)
 	expectMaintenance(t, y, lodiav1alpha1.ReasonFleetLimit, otherRevision)
-	if lists != 1 {
-		t.Errorf("the two passes listed the fleet without the cache %d times, want once, the first grant's", lists)
+	if lists != 0 {
+		t.Errorf("the two passes listed the fleet without the cache %d times, want none: the second waited until it showed the grant", lists)
 	}
 }
 
 func TestARecountOnAStaleCacheKeepsTheQueuePlace(t *testing.T) {
 	x, z := fleetTenant(t, "recount-x"), fleetTenant(t, "recount-z")
-	seedLifecycle(t, x, runningRevision, lodiav1alpha1.ReasonMaintaining, nil)
+	r := deciding(quiet, quiet, later, 1)
+	grantUnanswered(t, r, x, true)
 	waitingSince := later.Add(-time.Hour)
 	seedLifecycle(t, z, otherRevision, lodiav1alpha1.ReasonFleetLimit, &waitingSince)
 	stale := getQuiet(t, z)
 	idle(z.Namespace)(stale)
 	stale.ResourceVersion = earlier(t, stale)
 	behind := true
-	cache := interceptor.NewClient(cacheShowing(idle(x.Namespace)), interceptor.Funcs{
+	r.Client = interceptor.NewClient(cacheShowing(idle(x.Namespace)), interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok && key.Namespace == z.Namespace && behind {
 				stale.DeepCopyInto(cp)
@@ -523,7 +519,6 @@ func TestARecountOnAStaleCacheKeepsTheQueuePlace(t *testing.T) {
 			return c.Get(ctx, key, obj, opts...)
 		},
 	})
-	r := deciding(cache, quiet, later, 1)
 	if result := mustPass(t, r, z); result.RequeueAfter != consistency.Stale {
 		t.Errorf("a pass on a cache behind the API server returned %+v, want a requeue after %s", result, consistency.Stale)
 	}

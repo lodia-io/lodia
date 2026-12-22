@@ -421,7 +421,7 @@ func TestAFleetThatCannotBeReadStopsNoPart(t *testing.T) {
 		reader client.Reader
 	}{
 		{"in the cache", unread, k8s},
-		{"under the fence, after the cache has shown a free slot", k8s, unread},
+		{"at the API server, after a grant without an answer", k8s, unread},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			cp := ran(t)
@@ -429,6 +429,7 @@ func TestAFleetThatCannotBeReadStopsNoPart(t *testing.T) {
 			b := operatorAt(row.client, revisionB)
 			b.Reader = row.reader
 			buildertest.Drive(b)
+			grantUnanswered(t, b, cp)
 			for range 2 {
 				if _, err := pass(t.Context(), b, cp); !apierrors.IsServiceUnavailable(err) {
 					t.Errorf("a pass that cannot read the fleet returned %v, want the injected error", err)
@@ -474,6 +475,7 @@ func TestAChangeThatHasToWaitAfterAllHoldsUpNoPartOnceThatIsWritten(t *testing.T
 			})), revisionB)
 			b.Reader = unlisted("ControlPlaneList")
 			buildertest.Drive(b)
+			grantUnanswered(t, b, cp)
 			waits := func() {
 				t.Helper()
 				if _, err := pass(t.Context(), b, cp); !apierrors.IsServiceUnavailable(err) {
@@ -955,6 +957,20 @@ func operatorAt(c client.WithWatch, revision string) *controlplane.Reconciler {
 	b := buildertest.Builder(c, k8s, revision)
 	b.Parts.GatewayAPI, b.Decider.Settling = false, 0
 	return buildertest.Drive(b)
+}
+
+func grantUnanswered(t *testing.T, b *controlplane.Reconciler, cp *lodiav1alpha1.ControlPlane) {
+	t.Helper()
+	c := b.Decider.Client
+	defer func() { b.Decider.Client = c }()
+	b.Decider.Client = interceptor.NewClient(k8s, interceptor.Funcs{
+		SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
+			return apierrors.NewServiceUnavailable("injected")
+		},
+	})
+	if _, err := pass(t.Context(), b, cp); !apierrors.IsServiceUnavailable(err) {
+		t.Fatalf("a grant without an answer returned %v, want the injected error", err)
+	}
 }
 
 func applying(t *testing.T, answer func(ctx context.Context, kind, name string) error) client.WithWatch {

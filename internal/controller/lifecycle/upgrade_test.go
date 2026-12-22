@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -394,17 +393,14 @@ func TestAnEditThatOvertakesTheWriteMovingTheTargetIsRehearsedFirst(t *testing.T
 				})
 				editClass(t, quiet, class.Name)
 			}
-			var fleetLists atomic.Int32
-			reader := interceptor.NewClient(quiet, interceptor.Funcs{
+			counts, edited := 0, false
+			overtaken := interceptor.NewClient(quiet, interceptor.Funcs{
 				List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 					if _, ok := list.(*lodiav1alpha1.ControlPlaneList); ok {
-						fleetLists.Add(1)
+						counts++
 					}
 					return c.List(ctx, list, opts...)
 				},
-			})
-			edited := false
-			overtaken := interceptor.NewClient(quiet, interceptor.Funcs{
 				SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 					if !edited {
 						edited = true
@@ -418,21 +414,21 @@ func TestAnEditThatOvertakesTheWriteMovingTheTargetIsRehearsedFirst(t *testing.T
 					return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 				},
 			})
-			pass := func(c client.Client, reader client.Reader) (ctrl.Result, error) {
-				r := deciding(c, reader, later, 5)
+			pass := func(c client.Client) (ctrl.Result, error) {
+				r := deciding(c, quiet, later, 5)
 				r.MaxConcurrentRehearsals = 5
 				return passOf(t.Context(), r, cp)
 			}
-			if result, err := pass(overtaken, reader); err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
+			if result, err := pass(overtaken); err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
 				t.Fatalf("the pass an edit overtook returned %+v, %v, want a requeue after %s and no error", result, err, consistency.Stale)
 			}
-			if taken := fleetLists.Load() > 0; taken != tc.takesSlot {
-				t.Errorf("the pass listed the fleet from the API server %d times, want it to take a slot: %t", fleetLists.Load(), tc.takesSlot)
+			if again := counts == 2; again != tc.takesSlot {
+				t.Errorf("the pass counted the fleet %d times, want it to take a slot and so to count again under the fence: %t", counts, tc.takesSlot)
 			}
 			if fresh := getQuiet(t, cp); fresh.Status.Target.Version != "v1.37.6" || fresh.Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepBackup {
 				t.Fatalf("after the edit overtook the write the target is %s and the upgrade %+v, want v1.37.6 at step Backup", fresh.Status.Target.Version, fresh.Status.Kubernetes.Upgrade)
 			}
-			if _, err := pass(quiet, quiet); err != nil {
+			if _, err := pass(quiet); err != nil {
 				t.Fatal(err)
 			}
 			if fresh := getQuiet(t, cp); fresh.Status.Target.Version != "v1.37.6" || fresh.Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepRehearsal || !fresh.Status.Kubernetes.Upgrade.StartTime.Time.Equal(startedAt) {

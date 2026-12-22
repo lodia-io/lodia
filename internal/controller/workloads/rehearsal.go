@@ -294,9 +294,9 @@ func (r *RehearsalReconciler) place(ctx context.Context, cp *lodiav1alpha1.Contr
 		return 0, err
 	}
 	defer r.places.Release()
-	copies := r.Reader
-	if r.places.Cached() {
-		copies = r.Client
+	var copies client.Reader = r.Client
+	if r.places.Lost() {
+		copies = r.Reader
 	}
 	list := &corev1.PodList{}
 	if err := copies.List(ctx, list, client.MatchingLabels{lodiav1alpha1.ComponentLabel: lodiav1alpha1.RehearsalComponent}, client.HasLabels{lodiav1alpha1.ControlPlaneLabel}); err != nil {
