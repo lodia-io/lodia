@@ -182,7 +182,7 @@ func (r *NodesReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	now := r.Clock.Now()
 	ctx, begins, err := r.Record.Begin(ctx, req.NamespacedName)
 	if err != nil {
-		logf.FromContext(ctx).Error(err, "read what the cache may lack")
+		logf.FromContext(ctx).Error(err, "begin the pass")
 		r.unread(req.NamespacedName)
 		result, _ := r.again(now, false)
 		return result, nil

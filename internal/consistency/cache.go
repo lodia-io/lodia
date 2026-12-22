@@ -27,12 +27,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 const (
-	firstTold = 10 * time.Second
-	toldAgain = time.Minute
+	// Until behindAtMost a wait is no error, since each pass waits some milliseconds for what the one before it wrote.
+	behindAtMost = 10 * time.Second
 	// listPage is the page of a reflector (k8s.io/client-go@v0.37.4 tools/pager/pager.go).
 	listPage = 500
 	// beginsWithin bounds the live reads of Begin, since a list that hangs at the start holds up the passes of every controller.
@@ -108,8 +107,7 @@ func (c *Cache) caughtUp(ctx context.Context) (bool, error) {
 	}
 	for _, k := range c.kinds {
 		if have := k.store.LastStoreSyncResourceVersion(); newer(k.found, have) {
-			c.lag.tell(ctx, "No pass begins: the cache is behind what the operator found at its start", k, k.found, have)
-			return false, nil
+			return false, c.lag.tooLong(fmt.Sprintf("it holds %s up to version %s, and the operator found version %s at its start", k.gvk.Kind, have, k.found))
 		}
 	}
 	c.begun = true
@@ -169,6 +167,8 @@ type object struct {
 type tenant struct{}
 
 // Begin says whether a pass over controlPlane may begin.
+// If not, and without an error, the pass is to come back after Stale.
+// With one it has failed: a live read did, or the cache has been behind for behindAtMost.
 // By the context that it returns, Client and Reader know on whose record to put what they see.
 func (r *Record) Begin(ctx context.Context, controlPlane types.NamespacedName) (context.Context, bool, error) {
 	if r == nil {
@@ -183,7 +183,8 @@ func (r *Record) Begin(ctx context.Context, controlPlane types.NamespacedName) (
 	if err := r.readUnanswered(reading, controlPlane); err != nil {
 		return ctx, false, err
 	}
-	return ctx, r.reached(ctx, controlPlane), nil
+	begins, err := r.reached(controlPlane)
+	return ctx, begins, err
 }
 
 func (r *Record) readUnanswered(ctx context.Context, controlPlane types.NamespacedName) error {
@@ -207,12 +208,12 @@ func (r *Record) readUnanswered(ctx context.Context, controlPlane types.Namespac
 }
 
 // reached lets go of what the cache has come to.
-func (r *Record) reached(ctx context.Context, controlPlane types.NamespacedName) bool {
+func (r *Record) reached(controlPlane types.NamespacedName) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s := r.tenants[controlPlane]
 	if s == nil {
-		return true
+		return true, nil
 	}
 	maps.DeleteFunc(s.versions, func(k *informed, version string) bool {
 		return !newer(version, k.store.LastStoreSyncResourceVersion())
@@ -222,15 +223,14 @@ func (r *Record) reached(ctx context.Context, controlPlane types.NamespacedName)
 		return !ok || locked != held && !newer(locked, held)
 	})
 	for k, version := range s.versions {
-		s.lag.tell(ctx, "The pass waits: the cache is behind what the controller has seen", k, version, k.store.LastStoreSyncResourceVersion())
-		return false
+		return false, s.lag.tooLong(fmt.Sprintf("it holds %s up to version %s, and the controller has seen version %s", k.gvk.Kind, k.store.LastStoreSyncResourceVersion(), version))
 	}
 	for o, locked := range s.conflicts {
-		s.lag.tell(ctx, "The pass waits: the cache still holds "+o.key.Name+" as before a write that conflicted", o.kind, locked, locked)
-		return false
+		held, _ := o.held()
+		return false, s.lag.tooLong(fmt.Sprintf("it holds %s %s at version %s, and a write locked on version %s conflicted", o.kind.gvk.Kind, o.key.Name, held, locked))
 	}
 	delete(r.tenants, controlPlane)
-	return true
+	return true, nil
 }
 
 // held is the version of the cached copy, if there is one.
@@ -309,18 +309,18 @@ func later(a, b string) string {
 	return a
 }
 
-// lag is a wait for the cache, which nothing else would tell of.
-type lag struct{ since, told time.Time }
+// lag is a wait for the cache.
+type lag struct{ since time.Time }
 
-func (l *lag) tell(ctx context.Context, what string, k *informed, seen, cached string) {
-	now := time.Now()
-	switch {
-	case l.since.IsZero():
-		l.since = now
-	case now.Sub(l.since) >= firstTold && now.Sub(l.told) >= toldAgain:
-		l.told = now
-		log.FromContext(ctx).Info(what, "kind", k.gvk.Kind, "seen", seen, "cached", cached, "for", now.Sub(l.since).Round(time.Second).String())
+func (l *lag) tooLong(behind string) error {
+	if l.since.IsZero() {
+		l.since = time.Now()
 	}
+	lasted := time.Since(l.since)
+	if lasted < behindAtMost {
+		return nil
+	}
+	return fmt.Errorf("the cache has been behind for %s: %s", lasted.Round(time.Second), behind)
 }
 
 // Client tells the record what its writes left.
