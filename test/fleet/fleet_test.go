@@ -64,18 +64,18 @@ const (
 	thirdVersion = "v0.0.2-fleet"
 	defaultWave  = 10 * time.Minute
 
-	createRequestsPerTenant    = 210
-	restRequestsPerTenant      = 3
-	healthPassP99              = 10 * time.Second
-	liveHeap                   = 32 << 20
-	liveHeapPerTenant          = 1 << 20
-	updateAllRequestsPerTenant = 48
-	updateAllTime              = 2 * time.Minute
-	waveRequestsPerTenant      = 300
-	waveStatusWritesPerTenant  = 20
-	boundedRSS                 = 1536 << 20
+	createRequestsPerTenant = 160
+	// Where nothing changes the operator only opens its watches again, whatever the size of the fleet.
+	idleRequests              = 30
+	healthPassP99             = 10 * time.Second
+	liveHeap                  = 32 << 20
+	liveHeapPerTenant         = 1 << 20
+	updateAllTime             = 20 * time.Second
+	waveRequestsPerTenant     = 45
+	waveStatusWritesPerTenant = 8
+	boundedRSS                = 1536 << 20
 	// The bounds of a creation with a delay are for the fleet of nightly-fleet's second job, 40 tenants at 80ms.
-	delayedCreateTime       = 40 * time.Second
+	delayedCreateTime       = 25 * time.Second
 	statusWritesPerConflict = 50
 )
 
@@ -459,8 +459,8 @@ func (f *fleet) rest() {
 	if n := d.requests[statusWrites]; n > 0 {
 		f.t.Errorf("at rest the operator wrote a status %d times in %s, want never", n, restWindow)
 	}
-	if n, most := total(d.requests), int64(restRequestsPerTenant*f.size); n > most {
-		f.t.Errorf("at rest the operator sent %d requests in %s, want at most %d, %d a tenant: %s", n, restWindow, most, restRequestsPerTenant, counts(d.requests, restWindow))
+	if n := total(d.requests); n > idleRequests {
+		f.t.Errorf("at rest the operator sent %d requests in %s, want at most %d: %s", n, restWindow, idleRequests, counts(d.requests, restWindow))
 	}
 	f.healthWithin("at rest", intervals[kindProbe+"/"+classHonest])
 	if most := uint64(liveHeap + f.size*liveHeapPerTenant); last.HeapLive > most {
@@ -609,8 +609,8 @@ func (f *fleet) updateAll() {
 	caused := f.net(d.requests, after.at.Sub(before.at))
 	f.report("every ControlPlane updated at once: settled in %s; passes %s; requests %d, of which besides those of %d tenants at rest over %s %d: %s; the status writes that conflicted: %s; peak %s",
 		took.Round(time.Second), counts(only(d.reconciles), 0), total(d.requests), f.size, after.at.Sub(before.at).Round(time.Second), total(caused), counts(caused, 0), counts(d.conflicts, 0), peak)
-	if most := int64(updateAllRequestsPerTenant * f.size); total(d.requests) > most {
-		f.t.Errorf("an update of every ControlPlane took %d requests, want at most %d, %d a tenant: %s", total(d.requests), most, updateAllRequestsPerTenant, counts(d.requests, 0))
+	if n := total(d.requests); n > idleRequests {
+		f.t.Errorf("an update of every ControlPlane that changes nothing took %d requests, want at most %d: %s", n, idleRequests, counts(d.requests, 0))
 	}
 	if took > updateAllTime {
 		f.t.Errorf("an update of every ControlPlane settled in %s, want at most %s", took.Round(time.Second), updateAllTime)
