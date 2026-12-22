@@ -527,18 +527,11 @@ func TestAPassOfTheNodesWhoseStatusWritesConflictComesBackAndLogsNoError(t *test
 			logged = append(logged, args)
 		}
 	}, funcr.Options{}))
-	pass := func(c client.Client) (ctrl.Result, error) {
-		r := nodesReconciler(clocktesting.NewFakePassiveClock(start))
-		r.Client = c
-		return r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	r := nodesReconciler(clocktesting.NewFakePassiveClock(start))
+	r.Client = testenv.Overtaken(unpaused(t, cp))
+	if result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) || len(logged) != 0 {
+		t.Errorf("a pass whose status write conflicts returned %+v, %v and logged %v, want a requeue after %s and no error", result, err, logged, consistency.Stale)
 	}
-	if result, err := pass(testenv.Overtaken(unpaused(t, cp))); err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) || len(logged) != 0 {
-		t.Errorf("a pass whose status writes conflict returned %+v, %v and logged %v, want a requeue after %s and no error", result, err, logged, consistency.Stale)
-	}
-	if result, err := pass(testenv.OvertakenOnce(unpaused(t, cp))); err != nil || result != (ctrl.Result{RequeueAfter: 5 * time.Second}) || len(logged) != 0 {
-		t.Errorf("a pass whose first status write alone conflicts returned %+v, %v and logged %v, want the period and no error", result, err, logged)
-	}
-	expectNodes(t, cp, nodesOf(1, 1, "v1.38.0"))
 }
 
 func TestAWaitForAccessLeavesStatusNodesAndRestartsTheClock(t *testing.T) {

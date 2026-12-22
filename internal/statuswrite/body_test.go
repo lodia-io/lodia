@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
@@ -41,7 +42,6 @@ func bodyScheme(t *testing.T) *runtime.Scheme {
 	return scheme
 }
 
-// sent is the request of one Write to a server that answers with obj at resourceVersion 42.
 func sent[T client.Object](t *testing.T, obj T, set func(T)) request {
 	t.Helper()
 	scheme := bodyScheme(t)
@@ -51,14 +51,16 @@ func sent[T client.Object](t *testing.T, obj T, set func(T)) request {
 	}
 	requests := make(chan request, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Error(err)
-		}
-		requests <- request{method: r.Method, path: r.URL.Path, contentType: r.Header.Get("Content-Type"), query: r.URL.Query(), body: body}
 		stored := obj.DeepCopyObject().(client.Object)
 		stored.GetObjectKind().SetGroupVersionKind(gvk)
-		stored.SetResourceVersion("42")
+		if r.Method != http.MethodGet {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+			}
+			requests <- request{method: r.Method, path: r.URL.Path, contentType: r.Header.Get("Content-Type"), query: r.URL.Query(), body: body}
+			stored.SetResourceVersion("42")
+		}
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(stored); err != nil {
 			t.Error(err)
@@ -109,7 +111,7 @@ func bodyIs(t *testing.T, got request, golden string) {
 
 func TestTheRequestOfAWriteIsTheOneInTestdata(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{
-		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001", Generation: 3, ResourceVersion: "41"},
+		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: uuid.NewUUID(), Generation: 3, ResourceVersion: "41"},
 		Status: lodiav1alpha1.ControlPlaneStatus{
 			Conditions: []metav1.Condition{
 				{Type: lodiav1alpha1.ConditionCertificatesReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonIssued, Message: "issued", ObservedGeneration: 3, LastTransitionTime: earlier},
@@ -128,7 +130,7 @@ func TestTheRequestOfAWriteIsTheOneInTestdata(t *testing.T) {
 		}}}
 	}), "testdata/controlplane.json")
 
-	backup := &lodiav1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Name: "dev-1", Namespace: "team-a", ResourceVersion: "41"}}
+	backup := &lodiav1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Name: "dev-1", Namespace: "team-a", UID: uuid.NewUUID(), ResourceVersion: "41"}}
 	bodyIs(t, sent(t, backup, func(next *lodiav1alpha1.Backup) {
 		next.Status.SourceRef = lodiav1alpha1.UIDReference{Name: "dev", UID: "5e1f7c3a-0000-4000-8000-000000000001"}
 		next.Status.KubernetesVersion = "v1.38.0"

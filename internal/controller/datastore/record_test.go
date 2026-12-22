@@ -139,6 +139,32 @@ func TestARecordIsDecidedAgainUntilAPassFindsIt(t *testing.T) {
 	}
 }
 
+func TestARestoreToldOfAPausedOrDeletedTenantIsNotRecorded(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*testing.T, *lodiav1alpha1.ControlPlane){
+		"paused": func(t *testing.T, cp *lodiav1alpha1.ControlPlane) { setPaused(t, cp.Namespace, cp.Name, true) },
+		"deleted": func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			controllerutil.AddFinalizer(cp, "example.com/keep")
+			if err := errors.Join(k8s.Update(t.Context(), cp), k8s.Delete(t.Context(), cp)); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ns := leftAlone(t)
+			r := operatorAt(k8s, revision)
+			cp := waiting(t, ns, name, r)
+			change(t, cp)
+			tell(r.Datastore.Latches, cp, toldAt(name+"-etcd-0", restoredAt, lodiav1alpha1.MemberRestoreFromSnapshots))
+			passOver(t, r, cp)
+			if got := liveRecord(t, cp); got != (lodiav1alpha1.MemberRestoreStatus{}) {
+				t.Errorf("the pass recorded %+v, want nothing", got)
+			}
+		})
+	}
+}
+
 func TestASamplerPassSendsNoLatchOfAnotherUID(t *testing.T) {
 	t.Parallel()
 	cp, _ := sampledControlPlane("recreated", "uid-new")

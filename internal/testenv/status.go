@@ -29,23 +29,6 @@ func Overtaken(c client.WithWatch) client.WithWatch {
 	})
 }
 
-// OvertakenOnce is c with an edit of the object just before the first write of a status, which conflicts with it.
-func OvertakenOnce(c client.WithWatch) client.WithWatch {
-	edited := false
-	return interceptor.NewClient(c, interceptor.Funcs{
-		SubResourcePatch: func(ctx context.Context, _ client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
-			if !edited {
-				edited = true
-				edit := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"test.lodia.io/edited":"true"}}}`))
-				if err := c.Patch(ctx, obj.DeepCopyObject().(client.Object), edit); err != nil {
-					return err
-				}
-			}
-			return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
-		},
-	})
-}
-
 // Adopt gives to manager's applies what its patches of the status own.
 // So a test that plays a controller by an apply leaves nothing of what that controller wrote.
 func Adopt(t *testing.T, c client.Client, cp *lodiav1alpha1.ControlPlane, manager string) {

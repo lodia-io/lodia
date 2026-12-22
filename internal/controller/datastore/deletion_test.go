@@ -273,7 +273,7 @@ func TestAFinalizerPatchThatMeetsAnUnreadWriteIsTriedAgain(t *testing.T) {
 	written := false
 	r.Client = interceptor.NewClient(k8s, interceptor.Funcs{
 		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-			if released, ok := obj.(*lodiav1alpha1.ControlPlane); ok && !written && !controllerutil.ContainsFinalizer(released, lodiav1alpha1.DatastoreFinalizer) {
+			if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok && !written {
 				written = true
 				if err := k8s.Patch(ctx, &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "interrupted"}},
 					client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"example.com/note":"between the read and the patch"}}}`))); err != nil {
@@ -736,7 +736,7 @@ func TestARunAgainAfterTheSnapshotsWentNeedsNeitherTheCopyNorTheClass(t *testing
 	errRelease := errors.New("injected: the finalizer's removal failed")
 	r := d.reconciler(interceptor.NewClient(k8s, interceptor.Funcs{
 		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-			if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok && !controllerutil.ContainsFinalizer(cp, lodiav1alpha1.DatastoreFinalizer) {
+			if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
 				return errRelease
 			}
 			return c.Patch(ctx, obj, patch, opts...)

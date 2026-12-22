@@ -1488,13 +1488,14 @@ func controlPlane(t *testing.T, endpoint lodiav1alpha1.Endpoint, change ...func(
 
 func create(t *testing.T, ns string, endpoint lodiav1alpha1.Endpoint, change ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane {
 	t.Helper()
-	return createWith(t, nil, ns, endpoint, change...)
+	return createWith(t, metav1.ObjectMeta{Namespace: ns}, endpoint, change...)
 }
 
-func createWith(t *testing.T, annotations map[string]string, ns string, endpoint lodiav1alpha1.Endpoint, change ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane {
+func createWith(t *testing.T, object metav1.ObjectMeta, endpoint lodiav1alpha1.Endpoint, change ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane {
 	t.Helper()
+	object.Name = "dev"
 	cp := &lodiav1alpha1.ControlPlane{
-		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: ns, Annotations: annotations},
+		ObjectMeta: object,
 		Spec: lodiav1alpha1.ControlPlaneSpec{
 			Version:     version,
 			Endpoint:    endpoint,

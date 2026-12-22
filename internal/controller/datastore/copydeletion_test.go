@@ -689,7 +689,7 @@ func TestEveryWriteOfTheRegistrationsAndTheMarkIsLockedOnTheBackup(t *testing.T)
 			t.Errorf("a pass whose status write conflicted requeues after %s, want %s", result.RequeueAfter, consistency.Stale)
 		}
 		if c := s.copyDeleted(t); c != nil {
-			t.Fatalf("the mark was written over a registration made after its read: %+v", c)
+			t.Fatalf("the mark was written over a registration that its write had not read: %+v", c)
 		}
 		r := backupReconciler(cached)
 		s.pass(t, r)

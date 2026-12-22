@@ -653,7 +653,7 @@ func newCondition(cp *lodiav1alpha1.ControlPlane, conditionType string, status m
 // applyStatus writes what the pass found, and has it go on from there: no condition that is nil, and of the addons no field that is empty.
 // A condition that no pass has looked at yet says so.
 func (r *Reconciler) applyStatus(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, addons lodiav1alpha1.AddonsStatus, found ...*metav1.Condition) error {
-	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events}
+	w := statuswrite.Writer{Client: r.Client, Manager: FieldManager, Events: r.Events}
 	written, err := statuswrite.Write(ctx, w, stored, func(next *lodiav1alpha1.ControlPlane) {
 		for _, conditionType := range owned {
 			if meta.FindStatusCondition(next.Status.Conditions, conditionType) == nil {
