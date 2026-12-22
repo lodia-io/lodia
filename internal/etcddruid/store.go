@@ -210,11 +210,12 @@ func (s *Store) UpdatedMembers(rollout *Rollout) *int32 {
 	return updatedMembers(s.etcd, rollout.statefulSet())
 }
 
-// updatedMembers is nil while etcd-druid's annotation stands, which goes last, after observedGeneration
-// (etcd-druid@v0.40.1 internal/controller/etcd/reconcile_complete.go#L19-L22).
-// Until then the cached StatefulSet can be from before the sync.
+// updatedMembers is nil until etcd-druid has served the last request, which the observed generation does not tell.
+// A new operator revision can roll the members at the same one, and etcd-druid can mark one as observed that it did not reconcile
+// (etcd-druid@v0.40.1 internal/controller/etcd/reconcile_complete.go#L33-L36).
+// Judged by it, a class edit would free its slot and a scale-out would start before any member rolls.
 func updatedMembers(etcd *druidv1alpha1.Etcd, sts *appsv1.StatefulSet) *int32 {
-	if sts == nil || druidv1alpha1.HasReconcileOperationAnnotation(etcd.ObjectMeta) || ptr.Deref(etcd.Status.ObservedGeneration, 0) != etcd.Generation || sts.Status.ObservedGeneration != sts.Generation {
+	if sts == nil || !served(etcd) || sts.Status.ObservedGeneration != sts.Generation {
 		return nil
 	}
 	s := sts.Status
@@ -223,12 +224,8 @@ func updatedMembers(etcd *druidv1alpha1.Etcd, sts *appsv1.StatefulSet) *int32 {
 }
 
 func (s *Store) RolledOut(rollout *Rollout) bool {
-	// The observed generation does not tell.
-	// A new operator revision can roll the members at the same one, and etcd-druid can mark one as observed that it did not reconcile
-	// (etcd-druid@v0.40.1 internal/controller/etcd/reconcile_complete.go#L33-L36).
-	// A class edit judged by it would free its slot before any member rolls.
 	updated := updatedMembers(s.etcd, rollout.statefulSet())
-	return served(s.etcd) && updated != nil && *updated == s.etcd.Spec.Replicas
+	return updated != nil && *updated == s.etcd.Spec.Replicas
 }
 
 func (s *Store) Served() bool { return served(s.etcd) }

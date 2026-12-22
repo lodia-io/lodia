@@ -138,15 +138,25 @@ func TestTheStatefulSetIsReadLiveOnceForEachRequestThatEtcdDruidHasServed(t *tes
 	}
 }
 
-func TestHowManyMembersAreUpdatedIsUnknownWhileEtcdDruidsAnnotationStands(t *testing.T) {
+func TestHowManyMembersAreUpdatedIsUnknownUntilEtcdDruidHasServedTheLastRequest(t *testing.T) {
 	for _, c := range []struct {
-		stands bool
-		want   *int32
-	}{{true, nil}, {false, new(int32(1))}} {
+		name, request, run string
+		stands             bool
+		want               *int32
+	}{
+		{"while etcd-druid's annotation is still there", "3/v2/first", "second", true, nil},
+		{"after a reconcile that ended under an older request", "2/v2/first", "second", false, nil},
+		{"after a reconcile that had started before the request", "3/v2/first", "first", false, nil},
+		{"once the request is served", "3/v2/first", "second", false, new(int32(1))},
+	} {
 		etcd := &druidv1alpha1.Etcd{
-			ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a", UID: "a", Generation: 2},
-			Spec:       druidv1alpha1.EtcdSpec{Replicas: 1},
-			Status:     druidv1alpha1.EtcdStatus{ObservedGeneration: new(int64(2))},
+			ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a", UID: "a", Generation: 3, Annotations: map[string]string{
+				lodiav1alpha1.OperatorRevisionAnnotation: "v2", lodiav1alpha1.EtcdReconcileRequestedAnnotation: c.request,
+			}},
+			Spec: druidv1alpha1.EtcdSpec{Replicas: 1},
+			Status: druidv1alpha1.EtcdStatus{ObservedGeneration: new(int64(3)), LastOperation: &druidapicommon.LastOperation{
+				RunID: c.run, Type: druidv1alpha1.LastOperationTypeReconcile, State: druidv1alpha1.LastOperationStateSucceeded,
+			}},
 		}
 		if c.stands {
 			metav1.SetMetaDataAnnotation(&etcd.ObjectMeta, druidv1alpha1.DruidOperationAnnotation, druidv1alpha1.DruidOperationReconcile)
@@ -162,7 +172,7 @@ func TestHowManyMembersAreUpdatedIsUnknownWhileEtcdDruidsAnnotationStands(t *tes
 			t.Fatal(err)
 		}
 		if got := store.UpdatedMembers(rollout); !ptr.Equal(got, c.want) {
-			t.Errorf("once etcd-druid has observed the Etcd, with its annotation there: %t, %v members are counted as updated, want %v", c.stands, ptr.Deref(got, -1), ptr.Deref(c.want, -1))
+			t.Errorf("%s, with the generation observed and the member available, %d members are counted as updated, want %d (-1 is unknown)", c.name, ptr.Deref(got, -1), ptr.Deref(c.want, -1))
 		}
 	}
 }

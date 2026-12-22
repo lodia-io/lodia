@@ -2313,7 +2313,7 @@ spec:
                         description: updatedReplicas run the current spec and are
                           available, where a Deployment's counts every replica of
                           the current spec; absent until the controllers that roll
-                          them out have observed that spec.
+                          them out have taken up the last change.
                         format: int32
                         minimum: 0
                         type: integer
@@ -2356,7 +2356,7 @@ spec:
                         description: updatedReplicas run the current spec and are
                           available, where a Deployment's counts every replica of
                           the current spec; absent until the controllers that roll
-                          them out have observed that spec.
+                          them out have taken up the last change.
                         format: int32
                         minimum: 0
                         type: integer
@@ -2398,7 +2398,7 @@ spec:
                         description: updatedReplicas run the current spec and are
                           available, where a Deployment's counts every replica of
                           the current spec; absent until the controllers that roll
-                          them out have observed that spec.
+                          them out have taken up the last change.
                         format: int32
                         minimum: 0
                         type: integer
@@ -2552,8 +2552,8 @@ spec:
                   updatedReplicas:
                     description: updatedReplicas run the current spec and are available,
                       where a Deployment's counts every replica of the current spec;
-                      absent until the controllers that roll them out have observed
-                      that spec.
+                      absent until the controllers that roll them out have taken up
+                      the last change.
                     format: int32
                     minimum: 0
                     type: integer

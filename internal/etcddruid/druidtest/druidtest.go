@@ -52,7 +52,7 @@ func CRDs() ([]*apiextensionsv1.CustomResourceDefinition, error) {
 	return out, nil
 }
 
-type Option func(etcd string, generation int64, s *druidv1alpha1.EtcdStatus)
+type Option func(etcd string, s *druidv1alpha1.EtcdStatus)
 
 // SetStatus writes the status of an Etcd that etcd-druid has reconciled, with one member that is ready, and then applies the options.
 // The StatefulSet gets the same count of members before, since the Etcd's is a copy of it.
@@ -77,7 +77,7 @@ func SetStatus(ctx context.Context, c client.Client, namespace, cp string, optio
 			}},
 		}
 		for _, option := range options {
-			option(etcd.Name, etcd.Generation, &etcd.Status)
+			option(etcd.Name, &etcd.Status)
 		}
 		if err := countMembers(ctx, c, etcd); err != nil {
 			return err
@@ -166,13 +166,13 @@ func put(s *druidv1alpha1.EtcdStatus, condition druidv1alpha1.Condition) {
 
 // Members has the Etcd Ready only while every pod is (internal/controller/etcd/reconcile_status.go#L73-L78).
 func Members(replicas, ready int32) Option {
-	return func(_ string, _ int64, s *druidv1alpha1.EtcdStatus) {
+	return func(_ string, s *druidv1alpha1.EtcdStatus) {
 		s.Replicas, s.CurrentReplicas, s.ReadyReplicas, s.Ready = replicas, replicas, ready, new(ready == replicas)
 	}
 }
 
 func Member(ordinal int, status druidv1alpha1.EtcdMemberConditionStatus, reason string) Option {
-	return func(etcd string, _ int64, s *druidv1alpha1.EtcdStatus) {
+	return func(etcd string, s *druidv1alpha1.EtcdStatus) {
 		name := etcd + "-" + strconv.Itoa(ordinal)
 		if i := slices.IndexFunc(s.Members, func(m druidv1alpha1.EtcdMemberStatus) bool { return m.Name == name }); i >= 0 {
 			s.Members[i].Status, s.Members[i].Reason = status, reason
@@ -184,26 +184,20 @@ func Member(ordinal int, status druidv1alpha1.EtcdMemberConditionStatus, reason 
 
 // Unlisted is for a member that never renewed its Lease (internal/health/etcdmember/check_ready.go#L70-L78).
 func Unlisted(ordinal int) Option {
-	return func(etcd string, _ int64, s *druidv1alpha1.EtcdStatus) {
+	return func(etcd string, s *druidv1alpha1.EtcdStatus) {
 		name := etcd + "-" + strconv.Itoa(ordinal)
 		s.Members = slices.DeleteFunc(s.Members, func(m druidv1alpha1.EtcdMemberStatus) bool { return m.Name == name })
 	}
 }
 
-func Unobserved() Option {
-	return func(_ string, generation int64, s *druidv1alpha1.EtcdStatus) {
-		s.ObservedGeneration = new(generation - 1)
-	}
-}
-
 func Observed(generation int64) Option {
-	return func(_ string, _ int64, s *druidv1alpha1.EtcdStatus) {
+	return func(_ string, s *druidv1alpha1.EtcdStatus) {
 		s.ObservedGeneration = new(generation)
 	}
 }
 
 func SyncedAt(at time.Time) Option {
-	return func(_ string, _ int64, s *druidv1alpha1.EtcdStatus) {
+	return func(_ string, s *druidv1alpha1.EtcdStatus) {
 		for i := range s.Conditions {
 			// A sync leaves this one as it was (internal/health/condition/builder.go#L91-L128).
 			if s.Conditions[i].Type != druidv1alpha1.ConditionTypeScaleOperationComplete {
@@ -216,7 +210,7 @@ func SyncedAt(at time.Time) Option {
 // NotAllUpdated is for a member that does not run the spec yet (internal/health/condition/check_all_members_updated.go#L48-L51).
 // The condition was True before, so its transition is at the sync.
 func NotAllUpdated() Option {
-	return func(_ string, _ int64, s *druidv1alpha1.EtcdStatus) {
+	return func(_ string, s *druidv1alpha1.EtcdStatus) {
 		i := slices.IndexFunc(s.Conditions, func(c druidv1alpha1.Condition) bool {
 			return c.Type == druidv1alpha1.ConditionTypeAllMembersUpdated
 		})
@@ -227,14 +221,14 @@ func NotAllUpdated() Option {
 
 // LastError is of the last reconcile (internal/controller/utils/etcdstatus.go#L76-L94).
 func LastError(code druidapicommon.ErrorCode, description string) Option {
-	return func(_ string, _ int64, s *druidv1alpha1.EtcdStatus) {
+	return func(_ string, s *druidv1alpha1.EtcdStatus) {
 		s.LastErrors = []druidapicommon.LastError{{Code: code, Description: description, ObservedAt: metav1.Now()}}
 	}
 }
 
 // Scale is in flight with a reason (internal/controller/etcd/reconcile_scale.go#L51-L96), and completed without one (internal/controller/etcd/reconcile_spec.go#L124-L144).
 func Scale(reason string) Option {
-	return func(_ string, _ int64, s *druidv1alpha1.EtcdStatus) {
+	return func(_ string, s *druidv1alpha1.EtcdStatus) {
 		complete := druidv1alpha1.Condition{
 			Type: druidv1alpha1.ConditionTypeScaleOperationComplete, Status: druidv1alpha1.ConditionTrue, Reason: druidv1alpha1.ScaleOperationReasonNoScaleOperation,
 			LastTransitionTime: metav1.Now(), LastUpdateTime: metav1.Now(),
@@ -259,7 +253,7 @@ func Ready(quorate bool, transition, update time.Time) druidv1alpha1.Condition {
 }
 
 func Condition(condition druidv1alpha1.Condition) Option {
-	return func(_ string, _ int64, s *druidv1alpha1.EtcdStatus) {
+	return func(_ string, s *druidv1alpha1.EtcdStatus) {
 		put(s, condition)
 	}
 }

@@ -239,7 +239,7 @@ func rollingOut(cp *lodiav1alpha1.ControlPlane) []string {
 	var rolling []string
 	for _, c := range counts {
 		switch {
-		// Its controller has not observed the spec yet, or the Deployment is gone.
+		// Its controller has not taken up the last change yet, or the Deployment is gone.
 		case c.count.UpdatedReplicas == nil:
 			rolling = append(rolling, fmt.Sprintf("%s: its updated %s are not reported yet", c.name, c.unit))
 		case *c.count.UpdatedReplicas < ptr.Deref(c.count.DesiredReplicas, 0):

@@ -706,8 +706,8 @@ func TestARequestTheAPIServerRefusesIsRefused(t *testing.T) {
 	if ready.Status != metav1.ConditionTrue || ready.Reason != lodiav1alpha1.ReasonRefused || ready.Message != "Etcd "+cp+"-etcd has quorum, 1 of 1 members ready; "+want {
 		t.Errorf("a refused request over an etcd with quorum leaves DatastoreReady %s %s %q, want True %s %q", ready.Status, ready.Reason, ready.Message, lodiav1alpha1.ReasonRefused, want)
 	}
-	if datastore := plane.Status.Datastore; len(datastore.EtcdServers) != 1 || datastore.OperatorRevision != previousRevision || datastore.UpdatedReplicas == nil {
-		t.Errorf("a refused request leaves status.datastore %+v, want the applied Etcd's, members updated, and %s kept", datastore, previousRevision)
+	if datastore := plane.Status.Datastore; len(datastore.EtcdServers) != 1 || datastore.OperatorRevision != previousRevision {
+		t.Errorf("a refused request leaves status.datastore %+v, want the applied Etcd's and %s kept", datastore, previousRevision)
 	}
 	if etcd := getEtcd(t, ns, cp); stamped(etcd) != revision {
 		t.Errorf("the pass whose request is refused applied the Etcd stamped %s, want %s", stamped(etcd), revision)
@@ -950,11 +950,6 @@ func TestTheOperatorRevisionIsReportedOnceEtcdDruidRolledItOut(t *testing.T) {
 		keeps(t)
 	})
 	answer(t, ns, cp)
-	t.Run("etcd-druid has not observed the generation", func(t *testing.T) {
-		setEtcdStatus(t, ns, cp, druidtest.Unobserved())
-		keeps(t)
-		setEtcdStatus(t, ns, cp)
-	})
 	t.Run("the StatefulSet has not observed its generation", func(t *testing.T) {
 		setStatefulSetStatus(t, ns, cp, func(s *appsv1.StatefulSetStatus) { s.ObservedGeneration-- })
 		keeps(t)

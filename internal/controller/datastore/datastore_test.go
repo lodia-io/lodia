@@ -1638,7 +1638,6 @@ func TestDatastoreReadyIsQuorum(t *testing.T) {
 		sts     func(*appsv1.StatefulSetStatus)
 		updated string
 	}{
-		{"a generation not observed", []druidtest.Option{druidtest.Unobserved()}, nil, "absent"},
 		{"AllMembersUpdated False", []druidtest.Option{druidtest.NotAllUpdated()}, nil, "1"},
 		{"last errors", []druidtest.Option{druidtest.LastError("ERR_SYNC_CLIENT_SERVICE", "the server could not answer")}, nil, "1"},
 		{"a StatefulSet generation not observed", nil, func(s *appsv1.StatefulSetStatus) { s.ObservedGeneration-- }, "absent"},
@@ -2096,12 +2095,9 @@ func TestAddingHighAvailabilityWaitsForASettledEtcd(t *testing.T) {
 		waitEtcd(t, ns, cp, namesGeneration(2))
 		expectMembers(t, ns, cp, 1, false)
 	})
-	t.Run("an Etcd etcd-druid has not observed holds it", func(t *testing.T) {
-		setStatefulSetStatus(t, ns, cp, nil)
-		expectMembers(t, ns, cp, 1, false)
-	})
-	t.Run("etcd-druid's annotation that is still there holds it", func(t *testing.T) {
+	t.Run("a request that etcd-druid has not served holds it", func(t *testing.T) {
 		waitEtcd(t, ns, cp, requestedAs("2/"+revision, true))
+		setStatefulSetStatus(t, ns, cp, nil)
 		setEtcdStatus(t, ns, cp)
 		expectMembers(t, ns, cp, 1, false)
 	})
@@ -3209,6 +3205,13 @@ func TestAFailedNetworkPolicyCallLeavesTheStatus(t *testing.T) {
 	writeGeneration(t, ns, cp, 1)
 	waitEtcd(t, ns, cp, namesGeneration(1))
 	readyOn(t, ns, cp, 1)
+	reconciled(t, ns, cp)
+	testenv.Eventually(t, func() error {
+		if updated := getControlPlane(t, ns, cp).Status.Datastore.UpdatedReplicas; ptr.Deref(updated, 0) != 1 {
+			return errors.New("the ControlPlane does not report its member as updated yet")
+		}
+		return nil
+	})
 	waitPolicy(t, ns, cp, nil)
 	injected := errors.New("injected: the API server did not answer")
 	lagging := func(failPolicy string) func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
