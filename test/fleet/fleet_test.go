@@ -635,17 +635,11 @@ func (f *fleet) lists() {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	read := func(list client.ObjectList) (time.Duration, uint64, int64) {
-		wire.n.Store(0)
-		took, allocated, err := timed(10, func() error { return reader.List(f.t.Context(), list) })
-		if err != nil {
-			f.t.Fatal(err)
-		}
-		return took, allocated, wire.n.Load() / 10
+	live, liveBytes, err := timed(10, func() error { return reader.List(f.t.Context(), &lodiav1alpha1.ControlPlaneList{}) })
+	if err != nil {
+		f.t.Fatal(err)
 	}
-	cps, cpsBytes, cpsWire := read(&lodiav1alpha1.ControlPlaneList{})
-	routes := &gatewayv1.TLSRouteList{}
-	tls, tlsBytes, tlsWire := read(routes)
+	liveWire := uint64(wire.n.Load() / 10)
 	shared, sharedBytes, err := timed(20, func() error {
 		return f.cache.List(f.t.Context(), &lodiav1alpha1.ControlPlaneList{}, client.UnsafeDisableDeepCopy)
 	})
@@ -654,8 +648,7 @@ func (f *fleet) lists() {
 	}
 	f.report("a list of the %d ControlPlanes from the cache with copies, a gateway tenant's pass: %s, %s allocated", f.size, cached, mib(cachedBytes))
 	f.report("a list of the %d ControlPlanes from the cache without copies, a slot's count: %s, %s allocated", f.size, shared, mib(sharedBytes))
-	f.report("an uncached list of the %d ControlPlanes, the first grant of an operator: %s, %s on the wire, %s allocated", f.size, cps, mib(uint64(cpsWire)), mib(cpsBytes))
-	f.report("an uncached list of the %d TLSRoutes, the first route write of an operator on a Gateway: %s, %s on the wire, %s allocated", len(routes.Items), tls, mib(uint64(tlsWire)), mib(tlsBytes))
+	f.report("an uncached list of the %d ControlPlanes, the first grant of an operator: %s, %s on the wire, %s allocated", f.size, live, mib(liveWire), mib(liveBytes))
 }
 
 func (f *fleet) restart() {
