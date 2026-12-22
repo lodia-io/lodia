@@ -168,7 +168,7 @@ func amplifiers(size int) []amplifier {
 		return fill(size, `{"metadata":{"resourceVersion":"1","managedFields":[`, `]}`+rest+`}`)
 	}
 	const (
-		overItems   = "error " + "the response has more elements in an array than Health reads"
+		overItems   = "error " + "the response has more elements in an array than Lodia reads"
 		leaseHolder = `holder "h"`
 	)
 	return []amplifier{

@@ -25,7 +25,7 @@ import (
 
 func TestTheFilesAreTheOnesPKIWrites(t *testing.T) {
 	if tlsCertFile != lodiav1alpha1.TLSCertKey || tlsKeyFile != lodiav1alpha1.TLSPrivateKeyKey || caCertFile != lodiav1alpha1.CACertKey {
-		t.Errorf("reads %s, %s and %s; PKI writes %s, %s and %s", tlsCertFile, tlsKeyFile, caCertFile,
+		t.Errorf("reads %s, %s and %s, and the Secrets hold %s, %s and %s", tlsCertFile, tlsKeyFile, caCertFile,
 			lodiav1alpha1.TLSCertKey, lodiav1alpha1.TLSPrivateKeyKey, lodiav1alpha1.CACertKey)
 	}
 }

@@ -75,7 +75,7 @@ func TestPKIReadsTheConfigurationsOfItsShapeThatKubeAPIServerLoads(t *testing.T)
 				t.Fatalf("kube-apiserver loads it: %v (%v), want %v", loads, err, c.loads)
 			}
 			if _, read := readEncryptionConfig([]byte(c.content)); read != (c.shape && c.loads) {
-				t.Errorf("PKI reads it: %v, want %v", read, c.shape && c.loads)
+				t.Errorf("the run reads it: %v, want %v", read, c.shape && c.loads)
 			}
 		})
 	}

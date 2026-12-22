@@ -244,7 +244,7 @@ func TestADropOfTheOldRequestCAsWhoseBundleWriteFailsIsCompletedOnlyOnceTenantRe
 	if s := readRequestCAs(t, cp); !containsCert(s.bundle, old) || !containsCert(s.record, old) {
 		t.Fatalf("the refused write of the bundle left the bundle %v and the record %v", subjects(s.bundle), subjects(s.record))
 	}
-	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); !strings.Contains(message, "at PKI's next write of them") {
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); !strings.Contains(message, "the old request CAs leave dev-client-ca and the record of dev-cakey-kubeconfig-requests next") {
 		t.Errorf("Completing says %q, want the write still owed", message)
 	}
 	reconcileOnce(t, r, cp)
@@ -274,8 +274,8 @@ func TestAPassThatEmptiesARecordTheBundleOutlivedDatesTheOldRequestCAsDeparture(
 	if s := readRequestCAs(t, cp); containsCert(s.bundle, old) || !containsCert(s.record, old) || !distrustOn(t, s.secret).Equal(asked) {
 		t.Fatalf("after the refused write of the request CA's Secret the bundle holds %v, the record %v and the time is %s, want the old request CA on the record alone and the time asked, %s", subjects(s.bundle), subjects(s.record), distrustOn(t, s.secret), asked)
 	}
-	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); !strings.Contains(message, "the old request CAs have left dev-client-ca: every KubeconfigRequest certificate signed before the start is refused once the API servers have loaded it, about a minute after its write") || !strings.Contains(message, "they leave the record of dev-cakey-kubeconfig-requests at PKI's next write of it") {
-		t.Errorf("Completing says %q, want the old request CAs gone from the bundle and leaving the record at PKI's next write of it", message)
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); !strings.Contains(message, "the old request CAs have left dev-client-ca: every KubeconfigRequest certificate signed before the start is refused once the API servers have loaded it, about a minute after its write") || !strings.Contains(message, "they leave the record of dev-cakey-kubeconfig-requests next") {
+		t.Errorf("Completing says %q, want the old request CAs gone from the bundle and leaving the record next", message)
 	}
 	clock.SetTime(clock.Now().Add(time.Minute))
 	reconcileOnce(t, r, cp)
@@ -318,7 +318,7 @@ func TestNoRotationOfTheRequestCAStartsWhileTheClientCACannotSignOrTheBundleIsGo
 			o := newRotation(t, cp, "rotate", 0, ofRequestCA)
 			pass(t, r, clock, cp)
 			if s := readRequestCAs(t, cp); s.secret.ResourceVersion != before.secret.ResourceVersion {
-				t.Fatal("PKI wrote the request CA while the client CA could not sign")
+				t.Fatal("the run wrote the request CA while the client CA could not sign")
 			}
 			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); !strings.Contains(message, "the client CA cannot sign") {
 				t.Errorf("the object says %q, want the client CA named", message)
@@ -685,7 +685,7 @@ func TestARequestCALostWhilePKICanWriteNoneIsRecordLostUntilItsCopyComesBack(t *
 			deleteSecrets(t, cp, saved.Name)
 			reconcileOnce(t, r, cp)
 			if _, written := secretsOf(t, cp)[saved.Name]; written {
-				t.Fatal("a request CA was written while PKI can write none")
+				t.Fatal("a request CA was written while none can be")
 			}
 			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); !strings.Contains(message, "a copy of dev-cakey-kubeconfig-requests naming its UID, put back, carries its rotation on and drops from dev-client-ca every request CA issued after the one it holds, with every KubeconfigRequest certificate they signed") || !strings.Contains(message, "without one nothing more is rotated for this object") {
 				t.Errorf("RecordLost says %q, want what a copy put back does and when the rotation is over", message)
@@ -711,7 +711,7 @@ func TestARequestCALostWhilePKICanWriteNoneIsRecordLostUntilItsCopyComesBack(t *
 			reconcileOnce(t, r, cp)
 			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 			if s := readRequestCAs(t, cp); uidOn(t, s.secret) != o.UID || !containsCert(s.bundle, fresh) || !containsCert(s.bundle, old) {
-				t.Fatalf("once PKI can write again the Secret names %q and the bundle holds %v, want the rotation carried on with both request CAs", uidOn(t, s.secret), subjects(s.bundle))
+				t.Fatalf("once a request CA can be written again the Secret names %q and the bundle holds %v, want the rotation carried on with both request CAs", uidOn(t, s.secret), subjects(s.bundle))
 			}
 		})
 	}
@@ -760,7 +760,7 @@ func TestARestoredDriverWhoseRotationsSecretIsLostReadsTheUIDItCopies(t *testing
 	deleteSecrets(t, cp, saved.Name)
 	pass(t, r, clock, cp)
 	replacement := readRequestCAs(t, cp).ca
-	if message := readyMessage(t, copied, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); !strings.Contains(message, "PKI decided the object this one copies under UID "+string(o.UID)+", and this object, made under another UID, drives nothing: no Secret of the request CA names that UID") || strings.Contains(message, "put back") {
+	if message := readyMessage(t, copied, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); !strings.Contains(message, "Lodia decided the object this one copies under UID "+string(o.UID)+", and this object, made under another UID, drives nothing: no Secret of the request CA names that UID") || strings.Contains(message, "put back") {
 		t.Errorf("RecordLost of the restored driver says %q, want the UID in its mark, %s, named by no Secret, and no put-back claimed", message, o.UID)
 	}
 	putBack(t, cp, saved)
@@ -920,7 +920,7 @@ func TestARotationOfTheRequestCAWaitsAtEachStageWhileTheClientCACannotSign(t *te
 					t.Errorf("the driver says %q, want the client CA named", message)
 				}
 				if secretOf(t, cp, "dev-cakey-kubeconfig-requests").ResourceVersion != before.secret.ResourceVersion || secretOf(t, cp, "dev-client-ca").ResourceVersion != bundle {
-					t.Fatal("PKI wrote the request CA or the bundle while the client CA could not sign")
+					t.Fatal("the run wrote the request CA or the bundle while the client CA could not sign")
 				}
 				key = secretOf(t, cp, "dev-cakey-client")
 				key.Data = saved
@@ -1121,7 +1121,7 @@ func TestARotationOfTheRequestCAWaitsForTheClientCAsPromotionWhereItsOldKeyIsLos
 	pass(t, r, clock, cp)
 	expectRotation(t, client, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
 	if s := readRequestCAs(t, cp); s.secret.ResourceVersion != before.secret.ResourceVersion {
-		t.Fatal("PKI wrote the request CA before the client CA's promotion")
+		t.Fatal("the run wrote the request CA before the client CA's promotion")
 	}
 	if message := readyMessage(t, requests, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); !strings.Contains(message, "the client CA cannot sign") {
 		t.Errorf("the object of the request CA says %q", message)

@@ -667,7 +667,7 @@ func TestACopyOfTheDriverMadeUnderWayIsRecordLostWhileTheRotationRunsOn(t *testi
 func expectRecordLostOfACopy(t *testing.T, copied, decided *lodiav1alpha1.CredentialRotation, record string) {
 	t.Helper()
 	message := readyMessage(t, copied, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost)
-	if !strings.Contains(message, "PKI decided the object this one copies under UID "+string(decided.UID)+", and this object, made under another UID, drives nothing: "+record) || strings.Contains(message, "put back") || strings.Contains(message, "comes back") {
+	if !strings.Contains(message, "Lodia decided the object this one copies under UID "+string(decided.UID)+", and this object, made under another UID, drives nothing: "+record) || strings.Contains(message, "put back") || strings.Contains(message, "comes back") {
 		t.Errorf("RecordLost of the copy says %q, want the UID it copies, %s, and %q, with no put-back claimed", message, decided.UID, record)
 	}
 }
@@ -778,7 +778,7 @@ func TestACandidateThatWaitedAcrossAPolicyCreatedAgainIsOnePKICannotTellWasCheck
 		t.Fatal(err)
 	}
 	pass(t, r, clock, cp)
-	want := "PKI cannot tell whether the admission policy credentialrotations.lodia.io checked this object: the object was created less than 0s after the policy as it stands, or before it; nothing is rotated for it, create another object once the policy is in place"
+	want := "Lodia cannot tell whether the admission policy credentialrotations.lodia.io checked this object: the object was created less than 0s after the policy as it stands, or before it; nothing is rotated for it, create another object once the policy is in place"
 	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPolicyNotEnforced); message != want {
 		t.Errorf("PolicyNotEnforced says %q, want %q", message, want)
 	}

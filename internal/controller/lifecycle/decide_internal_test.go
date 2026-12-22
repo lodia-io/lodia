@@ -356,7 +356,7 @@ func TestDecide(t *testing.T) {
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonControllerManagerHeld, noUpgrade: true, version: "v1.37.6"}},
 		{"a Backup absent is created", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.37.6")},
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: t0, backup: name138, version: "v1.37.6"}},
-		{"a hold, a Datastore and a kubelet arriving after the preflight stall nothing", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.37.6"), held: true, notReady: lodiav1alpha1.ConditionDatastoreReady, oldestKubeletVersion: "v1.30.0"},
+		{"a hold, a datastore's fall and a kubelet arriving after the preflight stall nothing", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.37.6"), held: true, notReady: lodiav1alpha1.ConditionDatastoreReady, oldestKubeletVersion: "v1.30.0"},
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: t0, backup: name138, version: "v1.37.6"}},
 		{"a minor step's Backup named for the next minor", world{spec: "v1.38.1", target: "v1.36.10", reports: at("v1.36.10"), oldestKubeletVersion: "v1.36.10"},
 			want{target: "v1.36.10", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: startedNow, backup: name137, version: "v1.36.10"}},

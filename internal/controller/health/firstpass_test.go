@@ -54,7 +54,7 @@ func TestAConditionThatHealthsFirstPassCannotLookAtSaysSoInTheSameWrite(t *testi
 	cp := controlPlane(t)
 	setAccess(t, cp)
 	testenv.Eventually(t, func() error {
-		return expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "waiting for PKI to write dev-lodia-kubeconfig")
+		return expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "waiting for Lodia's kubeconfig, Secret dev-lodia-kubeconfig")
 	})
 	pause(t, cp)
 	e := serve(t)

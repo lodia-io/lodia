@@ -179,7 +179,7 @@ func TestTheFirstPassOverANewTenantSendsItsFinalizerAndItsTargetAlone(t *testing
 	}
 	expectRevisions(t, cp, revisionA, "")
 	if finalizers := get(t, cp).Finalizers; !slices.Equal(finalizers, []string{lodiav1alpha1.DatastoreFinalizer}) {
-		t.Errorf("the finalizers are %q, want the Datastore's", finalizers)
+		t.Errorf("the finalizers are %q, want the datastore's", finalizers)
 	}
 }
 
@@ -534,7 +534,7 @@ func TestAPartThatFailsOrHangsLeavesTheNextItsTimeAndTheStatusItsWrite(t *testin
 				t.Errorf("the Services had time until %s, the Etcd until %s and the Deployments until %s, want each part a deadline of its own", exposes, stores, deploys)
 			}
 			if left < 50*time.Second {
-				t.Errorf("PKI had %s left when it listed the Secrets, want a minute of its own", left)
+				t.Errorf("the run over the certificates had %s left when it listed the Secrets, want a minute of its own", left)
 			}
 			if flags := deployment(t, cp, lodiav1alpha1.ControllerManagerComponent).Spec.Template.Spec.Containers[0].Command; !slices.Contains(flags, "--terminated-pod-gc-threshold=700") {
 				t.Errorf("the controller manager runs %q, want the edit written", flags)

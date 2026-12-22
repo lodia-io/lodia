@@ -308,7 +308,7 @@ func TestStepAndStartTimeSurviveARestartAndThePreflightIsNotRerun(t *testing.T) 
 	}
 	backup := &lodiav1alpha1.Backup{}
 	if err := quiet.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: preUpgrade(cp)}, backup); err != nil {
-		t.Fatalf("the Backup a hold and a Datastore's fall did not stop: %v", err)
+		t.Fatalf("the Backup a hold and a datastore's fall did not stop: %v", err)
 	}
 	backup.Status.Conditions = []metav1.Condition{{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonCompleted, LastTransitionTime: metav1.NewTime(startedAt)}}
 	if err := quiet.Status().Update(t.Context(), backup); err != nil {
@@ -317,7 +317,7 @@ func TestStepAndStartTimeSurviveARestartAndThePreflightIsNotRerun(t *testing.T) 
 	quietPass(t, cp)
 	fresh = getQuiet(t, cp)
 	if fresh.Status.Target.Version != "v1.38.1" || fresh.Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepAPIServer || !fresh.Status.Kubernetes.Upgrade.StartTime.Time.Equal(startedAt) {
-		t.Errorf("a Completed Backup under a hold and a Datastore's fall: target %s, upgrade %+v", fresh.Status.Target.Version, fresh.Status.Kubernetes.Upgrade)
+		t.Errorf("a Completed Backup under a hold and a datastore's fall: target %s, upgrade %+v", fresh.Status.Target.Version, fresh.Status.Kubernetes.Upgrade)
 	}
 }
 

@@ -586,7 +586,7 @@ func TestATunnelClientThatIsMissingOrKeptElsewhereWaitsForCertificates(t *testin
 	publishEndpoint(t, cp, api.Listener.Addr().String(), konnectivity, tunnel.address)
 	name := lodiav1alpha1.TunnelClientSecret.Name(cp.Name)
 	testenv.Eventually(t, func() error {
-		return expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "waiting for PKI to write the tunnel's client certificate "+name)
+		return expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "waiting for the tunnel's client certificate, Secret "+name)
 	})
 
 	foreign := &corev1.Secret{

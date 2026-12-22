@@ -83,19 +83,19 @@ var (
 		"status.kubernetes.upgrade.startTime, labelled with its step: when the version change in progress started.",
 		"step")
 	certificatesExpiration = perControlPlane("lodia_controlplane_certificates_expiration_timestamp_seconds",
-		"status.certificatesNotAfter: the earliest expiry among the certificates PKI's Secrets hold for the ControlPlane, its CAs among them. It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged client CA and kubelet signer, and a previous etcd generation.")
+		"status.certificatesNotAfter: the earliest expiry among the certificates that Lodia keeps in Secrets for the ControlPlane, its CAs among them. It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged client CA and kubelet signer, and a previous etcd generation.")
 	endOfSupport = perControlPlane("lodia_controlplane_kubernetes_end_of_support_timestamp_seconds",
 		"The end-of-support date, at 00:00 UTC, that the version table gives the minor of status.kubernetes.version; absent while the version is absent and for a minor outside the table.")
 	nodesSilent = perControlPlane("lodia_controlplane_nodes_silent",
-		"The nodes that count whose Lease Health has not seen change for health.silentAfter, in its last list of the node Leases. Absent while that list is missing, or a list of the Leases or of the Nodes stopped at a bound, or the tenant's hold is off, before Health's first list of the Nodes, and until Health's clock of the Leases has run health.silentAfter.")
+		"The nodes that count whose Lease Lodia has not seen change for health.silentAfter, in its last list of the node Leases. Absent while that list is missing, or a list of the Leases or of the Nodes stopped at a bound, or the tenant's hold is off, before Lodia's first list of the Nodes, and until Lodia's clock of the Leases has run health.silentAfter.")
 	nodesCounted = perControlPlane("lodia_controlplane_nodes_counted",
-		"The nodes that count towards the hold of the controller manager in Health's last list of the node Leases: those with a Lease that are Ready, or turned Unknown less than 5 minutes before the hold began. Absent while lodia_controlplane_nodes_silent is.")
+		"The nodes that count towards the hold of the controller manager in Lodia's last list of the node Leases: those with a Lease that are Ready, or turned Unknown less than 5 minutes before the hold began. Absent while lodia_controlplane_nodes_silent is.")
 	cacheBehind = prometheus.NewDesc("lodia_cache_behind_seconds",
 		"How long the longest wait of a pass for the manager's cache has lasted, 0 while none waits. A pass waits until the cache holds everything that its controller has written and read live.", nil, nil)
 	maxConcurrentRollouts = prometheus.NewDesc("lodia_fleet_max_concurrent_rollouts",
 		"fleet.maxConcurrentRollouts: how many tenants may hold a slot of the fleet at once.", nil, nil)
 	holdThresholdRatio = prometheus.NewDesc("lodia_health_hold_threshold_ratio",
-		"health.nodeLeaseFailureFraction: the share of the counted nodes that are silent at which Health holds a tenant's controller manager.", nil, nil)
+		"health.nodeLeaseFailureFraction: the share of the counted nodes that are silent at which Lodia holds a tenant's controller manager.", nil, nil)
 
 	descs = []*prometheus.Desc{
 		info, condition, conditionReason, conditionLastTransition, generation, observedGeneration,
@@ -116,7 +116,7 @@ func perControlPlane(name, help string, labels ...string) *prometheus.Desc {
 func NewSampleLag() prometheus.Histogram {
 	return prometheus.NewHistogram(prometheus.HistogramOpts{
 		Name:    "lodia_health_nodes_sample_lag_seconds",
-		Help:    "How much later than its due time, the end of the last one plus the requeue it returned, a pass of health-nodes that read its ControlPlane started: the delay in Health's queue and behind the cache, for which the margin of the controller manager's hold keeps 10 seconds.",
+		Help:    "How much later than its due time, the end of the last one plus the requeue it returned, a pass of the controller health-nodes that read its ControlPlane started: the delay in that controller's queue and behind the cache, for which the margin of the controller manager's hold keeps 10 seconds.",
 		Buckets: []float64{0.25, 0.5, 1, 2.5, 5, 10, 30},
 	})
 }
@@ -124,7 +124,7 @@ func NewSampleLag() prometheus.Histogram {
 func NewProbeFailures() *prometheus.CounterVec {
 	failures := prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "lodia_health_probe_failures_total",
-		Help: "Health's probes that failed, by path, whether or not three failed passes in a row turned Reachable False.",
+		Help: "Lodia's health probes that failed, by path, whether or not three failed passes in a row turned Reachable False.",
 	}, []string{"path"})
 	// Each path has a series before its first failure.
 	for _, path := range []string{lodiav1alpha1.MetricProbeAPI, lodiav1alpha1.MetricProbeInternal, lodiav1alpha1.MetricProbeTunnel, lodiav1alpha1.MetricProbeKonnectivity} {

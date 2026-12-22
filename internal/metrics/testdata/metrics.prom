@@ -1,7 +1,7 @@
 # HELP lodia_cache_behind_seconds How long the longest wait of a pass for the manager's cache has lasted, 0 while none waits. A pass waits until the cache holds everything that its controller has written and read live.
 # TYPE lodia_cache_behind_seconds gauge
 lodia_cache_behind_seconds 1.5
-# HELP lodia_controlplane_certificates_expiration_timestamp_seconds status.certificatesNotAfter: the earliest expiry among the certificates PKI's Secrets hold for the ControlPlane, its CAs among them. It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged client CA and kubelet signer, and a previous etcd generation.
+# HELP lodia_controlplane_certificates_expiration_timestamp_seconds status.certificatesNotAfter: the earliest expiry among the certificates that Lodia keeps in Secrets for the ControlPlane, its CAs among them. It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged client CA and kubelet signer, and a previous etcd generation.
 # TYPE lodia_controlplane_certificates_expiration_timestamp_seconds gauge
 lodia_controlplane_certificates_expiration_timestamp_seconds{controlplane="crowded",namespace="tenants"} 1.80216e+09
 lodia_controlplane_certificates_expiration_timestamp_seconds{controlplane="deleting",namespace="tenants"} 1.80216e+09
@@ -921,7 +921,7 @@ lodia_controlplane_nodes{controlplane="restored",namespace="tenants"} 0
 lodia_controlplane_nodes{controlplane="rolling",namespace="tenants"} 2
 lodia_controlplane_nodes{controlplane="upgrading",namespace="tenants"} 2
 lodia_controlplane_nodes{controlplane="waiting",namespace="tenants"} 2
-# HELP lodia_controlplane_nodes_counted The nodes that count towards the hold of the controller manager in Health's last list of the node Leases: those with a Lease that are Ready, or turned Unknown less than 5 minutes before the hold began. Absent while lodia_controlplane_nodes_silent is.
+# HELP lodia_controlplane_nodes_counted The nodes that count towards the hold of the controller manager in Lodia's last list of the node Leases: those with a Lease that are Ready, or turned Unknown less than 5 minutes before the hold began. Absent while lodia_controlplane_nodes_silent is.
 # TYPE lodia_controlplane_nodes_counted gauge
 lodia_controlplane_nodes_counted{controlplane="edge",namespace="tenants"} 4
 lodia_controlplane_nodes_counted{controlplane="failed",namespace="tenants"} 2
@@ -948,7 +948,7 @@ lodia_controlplane_nodes_ready{controlplane="restored",namespace="tenants"} 0
 lodia_controlplane_nodes_ready{controlplane="rolling",namespace="tenants"} 2
 lodia_controlplane_nodes_ready{controlplane="upgrading",namespace="tenants"} 2
 lodia_controlplane_nodes_ready{controlplane="waiting",namespace="tenants"} 2
-# HELP lodia_controlplane_nodes_silent The nodes that count whose Lease Health has not seen change for health.silentAfter, in its last list of the node Leases. Absent while that list is missing, or a list of the Leases or of the Nodes stopped at a bound, or the tenant's hold is off, before Health's first list of the Nodes, and until Health's clock of the Leases has run health.silentAfter.
+# HELP lodia_controlplane_nodes_silent The nodes that count whose Lease Lodia has not seen change for health.silentAfter, in its last list of the node Leases. Absent while that list is missing, or a list of the Leases or of the Nodes stopped at a bound, or the tenant's hold is off, before Lodia's first list of the Nodes, and until Lodia's clock of the Leases has run health.silentAfter.
 # TYPE lodia_controlplane_nodes_silent gauge
 lodia_controlplane_nodes_silent{controlplane="edge",namespace="tenants"} 1
 lodia_controlplane_nodes_silent{controlplane="failed",namespace="tenants"} 0
@@ -988,10 +988,10 @@ lodia_controlplane_upgrade_start_timestamp_seconds{controlplane="upgrading",name
 # HELP lodia_fleet_max_concurrent_rollouts fleet.maxConcurrentRollouts: how many tenants may hold a slot of the fleet at once.
 # TYPE lodia_fleet_max_concurrent_rollouts gauge
 lodia_fleet_max_concurrent_rollouts 3
-# HELP lodia_health_hold_threshold_ratio health.nodeLeaseFailureFraction: the share of the counted nodes that are silent at which Health holds a tenant's controller manager.
+# HELP lodia_health_hold_threshold_ratio health.nodeLeaseFailureFraction: the share of the counted nodes that are silent at which Lodia holds a tenant's controller manager.
 # TYPE lodia_health_hold_threshold_ratio gauge
 lodia_health_hold_threshold_ratio 0.75
-# HELP lodia_health_nodes_sample_lag_seconds How much later than its due time, the end of the last one plus the requeue it returned, a pass of health-nodes that read its ControlPlane started: the delay in Health's queue and behind the cache, for which the margin of the controller manager's hold keeps 10 seconds.
+# HELP lodia_health_nodes_sample_lag_seconds How much later than its due time, the end of the last one plus the requeue it returned, a pass of the controller health-nodes that read its ControlPlane started: the delay in that controller's queue and behind the cache, for which the margin of the controller manager's hold keeps 10 seconds.
 # TYPE lodia_health_nodes_sample_lag_seconds histogram
 lodia_health_nodes_sample_lag_seconds_bucket{le="0.25"} 2
 lodia_health_nodes_sample_lag_seconds_bucket{le="0.5"} 3
@@ -1003,7 +1003,7 @@ lodia_health_nodes_sample_lag_seconds_bucket{le="30"} 4
 lodia_health_nodes_sample_lag_seconds_bucket{le="+Inf"} 4
 lodia_health_nodes_sample_lag_seconds_sum 12.3
 lodia_health_nodes_sample_lag_seconds_count 4
-# HELP lodia_health_probe_failures_total Health's probes that failed, by path, whether or not three failed passes in a row turned Reachable False.
+# HELP lodia_health_probe_failures_total Lodia's health probes that failed, by path, whether or not three failed passes in a row turned Reachable False.
 # TYPE lodia_health_probe_failures_total counter
 lodia_health_probe_failures_total{path="api"} 3
 lodia_health_probe_failures_total{path="internal"} 0

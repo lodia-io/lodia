@@ -1193,7 +1193,7 @@ func (r *Part) backupKeys(ctx context.Context, t *tenant) error {
 			return nil
 		}
 		if backup.UID != "" && string(backup.UID) != uid {
-			t.waitingForBackup = fmt.Sprintf("%s holds the keys of Backup %s with UID %s, and the Backup of that name now has UID %s; PKI checks the Backup's UID and not its keys, and waits while the Backup of that name exists, until status.restore names UID %s; DatastoreReady says how the restore goes",
+			t.waitingForBackup = fmt.Sprintf("%s holds the keys of Backup %s with UID %s, and the Backup of that name now has UID %s; Lodia checks the Backup's UID and not its keys, and waits while the Backup of that name exists, until status.restore names UID %s; DatastoreReady says how the restore goes",
 				s.Name, name, uid, backup.UID, uid)
 		}
 		return nil

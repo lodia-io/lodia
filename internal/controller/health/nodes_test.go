@@ -560,7 +560,7 @@ func TestAWaitForAccessLeavesStatusNodesAndRestartsTheClock(t *testing.T) {
 	}
 	setAccessAt(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonBound, generation)
 	sample(t, r, cp)
-	if err := expectHeld(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "waiting for PKI to write dev-lodia-kubeconfig"); err != nil {
+	if err := expectHeld(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "waiting for Lodia's kubeconfig, Secret dev-lodia-kubeconfig"); err != nil {
 		t.Error(err)
 	}
 

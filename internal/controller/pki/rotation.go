@@ -678,22 +678,22 @@ func (r *Part) reportRotation(ctx context.Context, t *tenant, rot *rotation) err
 		case i == driver:
 			status = t.stageOf(o, left)
 		case rot.unenforced[o.UID] != "":
-			status = waiting(lodiav1alpha1.ReasonPolicyNotEnforced, "PKI cannot tell whether the admission policy "+lodiav1alpha1.CredentialRotationPolicy+" checked this object: "+rot.unenforced[o.UID]+"; nothing is rotated for it, create another object once the policy is in place", o)
+			status = waiting(lodiav1alpha1.ReasonPolicyNotEnforced, "Lodia cannot tell whether the admission policy "+lodiav1alpha1.CredentialRotationPolicy+" checked this object: "+rot.unenforced[o.UID]+"; nothing is rotated for it, create another object once the policy is in place", o)
 		// Some Secret names it, so its record is not lost.
 		case slices.ContainsFunc(carriers, func(name string) bool { return readRequest(t.existing[name]).uid == o.UID }):
 			continue
 		case marked(o) && rot.underWay():
 			mark = false
-			status = waiting(lodiav1alpha1.ReasonRecordLost, "PKI decided this object and no Secret of "+what+" names it: a rotation of "+what+" is under way, which runs to its end from "+strings.Join(carriers, " and ")+", and nothing is rotated for this object", o)
+			status = waiting(lodiav1alpha1.ReasonRecordLost, "Lodia decided this object and no Secret of "+what+" names it: a rotation of "+what+" is under way, which runs to its end from "+strings.Join(carriers, " and ")+", and nothing is rotated for this object", o)
 		case marked(o) && string(o.UID) != o.Annotations[lodiav1alpha1.DecidedUIDAnnotation]:
 			mark = false
 			status = waiting(lodiav1alpha1.ReasonRecordLost, t.copyLost(o, what, carriers), o)
 		case marked(o) && requests:
 			mark = false
-			status = waiting(lodiav1alpha1.ReasonRecordLost, "PKI decided this object and no Secret of the request CA names it: its rotation's Secret, or its own status, is lost; a copy of "+carriers[0]+" naming its UID, put back, carries its rotation on and drops from "+t.secret(lodiav1alpha1.ClientCASecret)+" every request CA issued after the one it holds, with every KubeconfigRequest certificate they signed; without one nothing more is rotated for this object, and a new object is a new rotation", o)
+			status = waiting(lodiav1alpha1.ReasonRecordLost, "Lodia decided this object and no Secret of the request CA names it: its rotation's Secret, or its own status, is lost; a copy of "+carriers[0]+" naming its UID, put back, carries its rotation on and drops from "+t.secret(lodiav1alpha1.ClientCASecret)+" every request CA issued after the one it holds, with every KubeconfigRequest certificate they signed; without one nothing more is rotated for this object, and a new object is a new rotation", o)
 		case marked(o):
 			mark = false
-			status = waiting(lodiav1alpha1.ReasonRecordLost, "PKI decided this object and no Secret of "+what+" names it: its rotation's Secret, or its own status, is lost; it stands unless "+strings.Join(carriers, " or ")+" naming UID "+string(o.UID)+" comes back, and a new object is a new rotation", o)
+			status = waiting(lodiav1alpha1.ReasonRecordLost, "Lodia decided this object and no Secret of "+what+" names it: its rotation's Secret, or its own status, is lost; it stands unless "+strings.Join(carriers, " or ")+" naming UID "+string(o.UID)+" comes back, and a new object is a new rotation", o)
 		case driver >= 0:
 			status = waiting(lodiav1alpha1.ReasonRotationInProgress, "a rotation of "+what+" is under way, which CredentialRotation "+rot.objects[driver].Name+" drives; nothing is rotated for this object", o)
 		case o == rot.starter && !rot.stage:
@@ -705,14 +705,14 @@ func (r *Part) reportRotation(ctx context.Context, t *tenant, rot *rotation) err
 				continue
 			}
 			mark = false
-			status = waiting(lodiav1alpha1.ReasonWaitingForCertificates, "this object takes over the rotation of the request CA under way, which no object drives, once PKI can write it to "+carriers[0]+": "+t.rotationWait(), o)
+			status = waiting(lodiav1alpha1.ReasonWaitingForCertificates, "this object takes over the rotation of the request CA under way, which no object drives, once Lodia can write it to "+carriers[0]+": "+t.rotationWait(), o)
 		case o == rot.driver && rot.takeOver:
 			if left.staged != nil || !slices.Contains(t.missingCAs, clientCA) {
 				continue
 			}
 			mark = false
 			key := t.secret(contract.ClientCAKeySecret)
-			status = waiting(lodiav1alpha1.ReasonWaitingForCertificates, "this object takes over the rotation of the client CA under way, which no object drives, once PKI can write it to "+key+", whose client CA's key cannot be read: put back the copy of "+key+" taken once it held replaced.crt, when the rotation read Prepared; CertificatesReady says what is missing", o)
+			status = waiting(lodiav1alpha1.ReasonWaitingForCertificates, "this object takes over the rotation of the client CA under way, which no object drives, once Lodia can write it to "+key+", whose client CA's key cannot be read: put back the copy of "+key+" taken once it held replaced.crt, when the rotation read Prepared; CertificatesReady says what is missing", o)
 		case left.underWay && (o.Spec.KubeletCertificates == lodiav1alpha1.KubeletCertificatesRevoke) != left.request.revoke:
 			status = waiting(lodiav1alpha1.ReasonRotationInProgress, "a rotation of "+what+" is under way that asks for other kubelet certificates than this object; nothing is rotated for this object", o)
 		default:
@@ -750,7 +750,7 @@ func (r *Part) mark(ctx context.Context, o *lodiav1alpha1.CredentialRotation) er
 func (t *tenant) rotationWait() string {
 	bundle := t.secret(lodiav1alpha1.ClientCASecret)
 	if !t.bundleFound {
-		return bundle + " was gone or held no certificate when PKI read it: it is the one record of what the API servers trust, and a rotation adds to it and never writes one of its own; PKI writes it again from its records, or CertificatesReady says what to restore"
+		return bundle + " was gone or held no certificate when Lodia read it: it is the one record of what the API servers trust, and a rotation adds to it and never writes one of its own; Lodia writes it again from its records, or CertificatesReady says what to restore"
 	}
 	return "the client CA cannot sign; CertificatesReady says why"
 }
@@ -816,7 +816,7 @@ func (t *tenant) stageOf(o *lodiav1alpha1.CredentialRotation, left rotated) rota
 		}
 		gone, with, end := "has left "+t.secret(lodiav1alpha1.ClientCASecret), " with", t.rotationEnd(bundle)
 		if pending {
-			gone, with, end = "is off the record and leaves "+t.secret(lodiav1alpha1.ClientCASecret)+" at PKI's next write of it", ", with", "the rotation goes on from there"
+			gone, with, end = "is off the record and leaves "+t.secret(lodiav1alpha1.ClientCASecret)+" next", ", with", "the rotation goes on from there"
 		}
 		status.ready.Reason = lodiav1alpha1.ReasonCompleting
 		status.ready.Message = "the old client CA " + gone + "; " + end
@@ -853,13 +853,13 @@ func (t *tenant) requestStageOf(o *lodiav1alpha1.CredentialRotation, left rotate
 		status.ready.Message = "the new request CA " + ca.Subject.CommonName + " is written to " + name + "; " + bundle.Name + " trusts it next, and from then on " + signs
 	case timed && !left.request.come(t.now):
 		status.ready.Reason = lodiav1alpha1.ReasonPrepared
-		status.ready.Message = signs + "; the old request CAs leave " + bundle.Name + " at PKI's first write after " + left.request.distrust.UTC().Format(time.RFC3339) + ", and every KubeconfigRequest certificate signed before the start is refused once the API servers have loaded the bundle without them, about a minute later; a stream such a certificate opened ends with the API server's roll that follows"
+		status.ready.Message = signs + "; the old request CAs leave " + bundle.Name + " at " + left.request.distrust.UTC().Format(time.RFC3339) + ", and every KubeconfigRequest certificate signed before the start is refused once the API servers have loaded the bundle without them, about a minute later; a stream such a certificate opened ends with the API server's roll that follows"
 	case left.underWay && !predecessorIn(data(bundle, lodiav1alpha1.CACertKey), ca):
 		status.ready.Reason = lodiav1alpha1.ReasonCompleting
-		status.ready.Message = "the old request CAs have left " + bundle.Name + ": every KubeconfigRequest certificate signed before the start is refused once the API servers have loaded it, about a minute after its write, and a stream such a certificate opened ends with the API server's roll; they leave the record of " + name + " at PKI's next write of it; " + signs
+		status.ready.Message = "the old request CAs have left " + bundle.Name + ": every KubeconfigRequest certificate signed before the start is refused once the API servers have loaded it, about a minute after its write, and a stream such a certificate opened ends with the API server's roll; they leave the record of " + name + " next; " + signs
 	case left.underWay:
 		status.ready.Reason = lodiav1alpha1.ReasonCompleting
-		status.ready.Message = "the time on " + name + " has come: the old request CAs leave " + bundle.Name + " and the record of " + name + " at PKI's next write of them, and every KubeconfigRequest certificate signed before the start is refused once the API servers have loaded the bundle without them, about a minute after that write; a stream such a certificate opened ends with the API server's roll that follows; " + signs
+		status.ready.Message = "the time on " + name + " has come: the old request CAs leave " + bundle.Name + " and the record of " + name + " next, and every KubeconfigRequest certificate signed before the start is refused once the API servers have loaded the bundle without them, about a minute after its write; a stream such a certificate opened ends with the API server's roll that follows; " + signs
 	default:
 		if t.tenantFollows(bundle) {
 			status.completion = &metav1.Time{Time: t.now.UTC()}
@@ -874,7 +874,7 @@ func (t *tenant) requestStageOf(o *lodiav1alpha1.CredentialRotation, left rotate
 
 func (t *tenant) copyLost(o *lodiav1alpha1.CredentialRotation, what string, carriers []string) string {
 	uid := o.Annotations[lodiav1alpha1.DecidedUIDAnnotation]
-	message := "PKI decided the object this one copies under UID " + uid + ", and this object, made under another UID, drives nothing: "
+	message := "Lodia decided the object this one copies under UID " + uid + ", and this object, made under another UID, drives nothing: "
 	if slices.ContainsFunc(carriers, func(name string) bool { return string(readRequest(t.existing[name]).uid) == uid }) {
 		message += "that rotation is recorded on " + strings.Join(carriers, " or ") + " and not under way"
 	} else {
@@ -898,7 +898,7 @@ func (t *tenant) keepsAnOldRoot(bundle *corev1.Secret) bool {
 const rejoin = "a token from kubeadm token create, then kubeadm reset and kubeadm join on the node"
 
 func rejoining(which, when string) string {
-	return "every node whose certificate " + which + " is refused until it joins again, by " + rejoin + "; while those are most of the nodes Health holds the controller manager, which signs the certificates of the nodes that join, so set spec.health.holdControllerManager to false " + when + ", and back to true once they have joined"
+	return "every node whose certificate " + which + " is refused until it joins again, by " + rejoin + "; while those are most of the nodes Lodia holds the controller manager, which signs the certificates of the nodes that join, so set spec.health.holdControllerManager to false " + when + ", and back to true once they have joined"
 }
 
 func approvalOff(when string) string {
@@ -915,7 +915,7 @@ func (t *tenant) tenantFollows(bundle *corev1.Secret) bool {
 
 // rotationEnd cannot say which of its two steps is left: PKI reads Tenant's report alone, which comes after both.
 func (t *tenant) rotationEnd(bundle *corev1.Secret) string {
-	return "the rotation ends once every API server has restarted for the bundle's time " + bundle.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation] + " and Tenant has found the tenant's " + metav1.NamespaceSystem + "/extension-apiserver-authentication holding the bundle alone; until then status.addons.clientTrustReductionTime of ControlPlane " + t.cp.Name + " is another time, and its AccessReady and Reachable say what the tenant refuses or does not answer"
+	return "the rotation ends once every API server has restarted for the bundle's time " + bundle.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation] + " and Lodia has found the tenant's " + metav1.NamespaceSystem + "/extension-apiserver-authentication holding the bundle alone; until then status.addons.clientTrustReductionTime of ControlPlane " + t.cp.Name + " is another time, and its AccessReady and Reachable say what the tenant refuses or does not answer"
 }
 
 func (r *Part) applyRotation(ctx context.Context, o *lodiav1alpha1.CredentialRotation, status rotationStatus) error {

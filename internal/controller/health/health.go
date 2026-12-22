@@ -214,7 +214,7 @@ func (r *Reconciler) reachable(ctx context.Context, cp *lodiav1alpha1.ControlPla
 func (r *Reconciler) certificates(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*prober, *metav1.Condition, error) {
 	var p *prober
 	name := lodiav1alpha1.CABundleSecret.Name(cp.Name)
-	waiting, err := r.accessSecret(ctx, cp, name, "waiting for PKI to write the CA bundle "+name, func(secret *corev1.Secret) string {
+	waiting, err := r.accessSecret(ctx, cp, name, "waiting for the CA bundle, Secret "+name, func(secret *corev1.Secret) string {
 		if ref := ownership.ControlledElsewhere(secret, cp); ref != nil {
 			return fmt.Sprintf("Secret %s is kept by %s %s with UID %s", name, ref.Kind, ref.Name, ref.UID)
 		}
@@ -227,7 +227,7 @@ func (r *Reconciler) certificates(ctx context.Context, cp *lodiav1alpha1.Control
 		return p, waiting, err
 	}
 	pairName := lodiav1alpha1.TunnelClientSecret.Name(cp.Name)
-	waiting, err = r.accessSecret(ctx, cp, pairName, "waiting for PKI to write the tunnel's client certificate "+pairName, func(secret *corev1.Secret) string {
+	waiting, err = r.accessSecret(ctx, cp, pairName, "waiting for the tunnel's client certificate, Secret "+pairName, func(secret *corev1.Secret) string {
 		if ref := ownership.ControlledElsewhere(secret, cp); ref != nil {
 			return fmt.Sprintf("Secret %s is kept by %s %s with UID %s", pairName, ref.Kind, ref.Name, ref.UID)
 		}
@@ -429,7 +429,7 @@ func lodiaKubeconfig(ctx context.Context, copies, live client.Reader, cp *lodiav
 	}
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, "waiting for PKI to write " + name, nil
+			return nil, "waiting for Lodia's kubeconfig, Secret " + name, nil
 		}
 		return nil, "", err
 	}

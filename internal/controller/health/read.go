@@ -403,7 +403,7 @@ func newTenant(client *tenantclient.Client) *tenant {
 	return t
 }
 
-var errOverBound = errors.New("the response has more elements in an array than Health reads")
+var errOverBound = errors.New("the response has more elements in an array than Lodia reads")
 
 func readList[T any](ctx context.Context, t *tenant, path string, options metav1.ListOptions, most int, element func([]byte) (T, error)) (*listOf[T], error) {
 	body, err := t.client.Do(ctx, t.client.Get().AbsPath(path).VersionedParams(&options, metav1.ParameterCodec))

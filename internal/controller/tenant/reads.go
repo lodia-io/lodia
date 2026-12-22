@@ -29,8 +29,8 @@ const (
 )
 
 var (
-	errNotInTable = errors.New("the kind is not one Tenant writes")
-	errTooMany    = errors.New("the inventory lists more objects than Tenant applies")
+	errNotInTable = errors.New("the kind is not one that Lodia writes")
+	errTooMany    = errors.New("the inventory lists more objects than Lodia applies")
 )
 
 type object struct {

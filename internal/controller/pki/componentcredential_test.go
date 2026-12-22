@@ -1382,7 +1382,7 @@ func TestADeletionWaitsForAWayToTheTenant(t *testing.T) {
 		t.Errorf("a deletion that waits comes back in %s, want 1m", result.RequeueAfter)
 	}
 	expectCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonDeleting,
-		"dev.delete-no-way.kubeconfig holds a token of kube-system/lodia-delete-no-way; waiting for PKI to write dev-lodia-kubeconfig to reach the tenant")
+		"dev.delete-no-way.kubeconfig holds a token of kube-system/lodia-delete-no-way; waiting for Lodia's kubeconfig, Secret dev-lodia-kubeconfig, to reach the tenant")
 	if sa, _ := inTenant(t, "delete-no-way"); !sa || gone(t, cc) {
 		t.Fatal("a deletion without a way to the tenant let the object go")
 	}
@@ -1411,11 +1411,11 @@ func TestInputsAnotherControlPlaneControlsAreNotUsed(t *testing.T) {
 			requests := f.proxy.requests.Load()
 			f.pass(t, cc)
 			expectCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonWaitingForAccess,
-				"dev.elsewhere.kubeconfig holds a token of kube-system/lodia-elsewhere; waiting for PKI to write "+kubeconfig+" and "+bundle)
+				"dev.elsewhere.kubeconfig holds a token of kube-system/lodia-elsewhere; waiting for Lodia's kubeconfig, Secret "+kubeconfig+", and the CA bundle, Secret "+bundle)
 			if input == kubeconfig {
 				deleteAndPass(t, f, cc)
 				expectCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonDeleting,
-					"dev.elsewhere.kubeconfig holds a token of kube-system/lodia-elsewhere; waiting for PKI to write "+kubeconfig+" to reach the tenant")
+					"dev.elsewhere.kubeconfig holds a token of kube-system/lodia-elsewhere; waiting for Lodia's kubeconfig, Secret "+kubeconfig+", to reach the tenant")
 			}
 			if f.proxy.requests.Load() != requests {
 				t.Error("a pass or a deletion reached the tenant through another ControlPlane's Secret")

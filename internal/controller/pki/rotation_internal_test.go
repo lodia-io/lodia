@@ -86,7 +86,7 @@ func TestARotationEndsOnlyByTheReportOfTheBundleWithoutTheOldCA(t *testing.T) {
 				if done := c.reason == lodiav1alpha1.ReasonCompleted; (status.completion != nil) != done || done && !status.completion.Time.Equal(now) {
 					t.Errorf("completionTime is %v at %s", status.completion, now)
 				}
-				if waits := c.reason == lodiav1alpha1.ReasonCompleting && !c.keepsOld; strings.Contains(status.ready.Message, "restarted for the bundle's time "+stamp.Format(time.RFC3339)+" and Tenant has found") != waits {
+				if waits := c.reason == lodiav1alpha1.ReasonCompleting && !c.keepsOld; strings.Contains(status.ready.Message, "restarted for the bundle's time "+stamp.Format(time.RFC3339)+" and Lodia has found") != waits {
 					t.Errorf("the rotation says %q, want the time it waits for: %t", status.ready.Message, waits)
 				}
 			})

@@ -158,7 +158,7 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	if why, err := unenforced(ctx, r.Reader, lodiav1alpha1.KubeconfigRequestPolicy, "the request", kr.CreationTimestamp.Time, r.PolicyGrace); err != nil {
 		return ctrl.Result{}, err
 	} else if why != "" {
-		return notReady(lodiav1alpha1.ReasonPolicyNotEnforced, "PKI cannot tell whether the admission policy "+lodiav1alpha1.KubeconfigRequestPolicy+" checked this request: "+why+"; nothing is issued for it, create another once the policy is in place")
+		return notReady(lodiav1alpha1.ReasonPolicyNotEnforced, "Lodia cannot tell whether the admission policy "+lodiav1alpha1.KubeconfigRequestPolicy+" checked this request: "+why+"; nothing is issued for it, create another once the policy is in place")
 	}
 	csr, why := parseRequest(kr.Spec.Request)
 	if why != "" {
@@ -188,7 +188,7 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		return ctrl.Result{}, err
 	}
 	if signer == nil || !now.Before(signer.Cert.NotAfter) || !trusts(trusted, signer.Cert) || len(data(bundle, lodiav1alpha1.CACertKey)) == 0 {
-		return notReady(lodiav1alpha1.ReasonWaitingForCertificates, "waiting for PKI to write the request CA "+cp.Name+"-cakey-"+requestCA+", the client CA bundle "+lodiav1alpha1.ClientCASecret.Name(cp.Name)+" that trusts it, and the cluster CA bundle "+lodiav1alpha1.CABundleSecret.Name(cp.Name))
+		return notReady(lodiav1alpha1.ReasonWaitingForCertificates, "waiting for the request CA, Secret "+cp.Name+"-cakey-"+requestCA+", the client CA bundle that trusts it, Secret "+lodiav1alpha1.ClientCASecret.Name(cp.Name)+", and the cluster CA bundle, Secret "+lodiav1alpha1.CABundleSecret.Name(cp.Name))
 	}
 
 	user := userPrefix + kr.Spec.Username
