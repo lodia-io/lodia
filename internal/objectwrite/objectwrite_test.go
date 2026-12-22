@@ -652,13 +652,14 @@ func TestATrialHasTheForceOfTheWrite(t *testing.T) {
 	cp := controlPlane(t)
 	c := started()
 	c.apply(t, cp, file(cp, "edited", "a"))
-	edited := file(cp, "edited", "by hand")
+	granted, edited := file(cp, "edited", "a"), file(cp, "edited", "by hand")
+	granted.ResourceVersion = stored(t, granted).ResourceVersion
 	if err := k8s.Update(t.Context(), edited, client.FieldOwner("kubectl-edit")); err != nil {
 		t.Fatal(err)
 	}
 	c.sees(t, edited, edited.ResourceVersion)
-	if tried := c.try(t, cp, rendered(file(cp, "edited", "a"))...); !tried.Silent() {
-		t.Errorf("the trial of a write that takes a field back found %v", tried.Refusals)
+	if tried := c.try(t, cp, rendered(granted)...); !tried.Silent() {
+		t.Errorf("the trial of a write that takes a field back, locked on the version before the edit, found %v", tried.Refusals)
 	}
 	expect(t, "the held pass sent", c.sent, []string{"dry run of ConfigMap edited"})
 }

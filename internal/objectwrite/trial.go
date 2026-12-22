@@ -48,6 +48,8 @@ func (p *Pass) Try(ctx context.Context, tried *Trial, objects ...Object) error {
 		if err != nil {
 			return err
 		}
+		// A dry run writes nothing, so it needs no lock, and the pass's own request to etcd-druid has moved the version of the Etcd.
+		sent.SetResourceVersion("")
 		found := p.Client.Apply(ctx, client.ApplyConfigurationFromUnstructured(sent), client.FieldOwner(p.Manager), client.ForceOwnership, client.DryRunAll)
 		denied, err := tried.answer(o, granted, found)
 		if err != nil {
