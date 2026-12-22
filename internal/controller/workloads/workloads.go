@@ -38,6 +38,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/authnconfig"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/fence"
@@ -135,8 +136,8 @@ func (f *finding) report(next *lodiav1alpha1.ControlPlane, generation int64, wri
 		return
 	}
 	found := f.found
-	standing, complete := writes.Refusals(f.conditionType)
-	found.Refused, found.Untold = append(standing, found.Refused...), !complete
+	standing, untold := writes.Refusals(f.conditionType)
+	found.Refused, found.Untold = append(standing, found.Refused...), untold
 	place := func(c metav1.Condition) int {
 		if c.Reason == f.first {
 			return -2
@@ -153,31 +154,13 @@ func (f *finding) report(next *lodiav1alpha1.ControlPlane, generation int64, wri
 // rank puts a hostname that is taken before every refusal.
 func rank(reason string) int { return slices.Index(contract.Refusals(), reason) }
 
-// refused says whether the pass has to come back for a refusal, whose end no event tells of.
-func (f *finding) refused(writes *objectwrite.Pass) bool {
-	if f == nil {
-		return false
-	}
-	standing, _ := writes.Refusals(f.conditionType)
-	return len(standing) > 0
-}
-
-// soonest takes 0 for no time.
-func soonest(each ...time.Duration) time.Duration {
-	var least time.Duration
-	for _, d := range each {
-		if d > 0 && (least == 0 || d < least) {
-			least = d
-		}
-	}
-	return least
-}
-
 // Exposed is what the Services and the routes leave.
 type Exposed struct {
 	// Err holds the refusals, too, and Again is when the part wants to come back.
 	Err   error
 	Again time.Duration
+	// Tries are what a held pass has yet to try.
+	Tries []objectwrite.Object
 
 	generation int64
 	// endpoint is the one published, or the one to publish, and nil while there is none.
@@ -190,8 +173,6 @@ type Exposed struct {
 	failed bool
 	// balancer and routes are nil in the other modes.
 	balancer, routes *finding
-	// tries are what a held pass has yet to try.
-	tries []objectwrite.Object
 }
 
 // Lay puts what was found over next, a copy of the ControlPlane.
@@ -213,10 +194,10 @@ func (p *Parts) Expose(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 	}
 	services := parts(cp)
 	for _, s := range services {
-		out.tries = append(out.tries, objectwrite.Object{Render: s.svc, Condition: reported})
+		out.Tries = append(out.Tries, objectwrite.Object{Render: s.svc, Condition: reported})
 	}
 	stored := true
-	results := writes.Apply(ctx, out.tries...)
+	results := writes.Apply(ctx, out.Tries...)
 	for i, result := range results {
 		// Not there either is one that nobody controls and whose adoption failed: its address would be published for good.
 		// A held pass sends nothing over such a one, and goes by it as it serves.
@@ -256,9 +237,11 @@ func (p *Parts) Expose(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 
 // Deployed is what the Deployments leave, with all that they need of their own.
 type Deployed struct {
-	// Err holds the refusals, too, and Again is when either part wants to come back.
+	// Err holds the refusals, too, and Again is when the part wants to come back.
 	Err   error
 	Again time.Duration
+	// Tries are what a held pass has yet to try.
+	Tries []objectwrite.Object
 
 	generation int64
 	// known says that the part got to what follows.
@@ -267,6 +250,8 @@ type Deployed struct {
 	rollouts   map[string]Rollout
 	components *lodiav1alpha1.ComponentsStatus
 	issuers    []lodiav1alpha1.ServiceAccountIssuer
+	// restarted is status.memberRestore once every component has restarted for it, and nil until then.
+	restarted *lodiav1alpha1.MemberRestoreStatus
 }
 
 // Rollouts are of the Deployments as the part left them, and those of before while it failed too soon to tell.
@@ -283,21 +268,18 @@ func (d *Deployed) Lay(next *lodiav1alpha1.ControlPlane, writes *objectwrite.Pas
 		return
 	}
 	next.Status.Components, next.Status.ServiceAccount.Issuers = d.components, d.issuers
+	// The copy may have the next record by now.
+	if d.restarted != nil && next.Status.MemberRestore.DetectionTime.Equal(&d.restarted.DetectionTime) {
+		next.Status.MemberRestore = *d.restarted
+	}
 	d.apiServer.report(next, d.generation, writes)
 }
 
 // Deploy writes the rest: the public documents, the files, the NetworkPolicies, the Deployments and their budgets.
-// It ends with the dry runs of both parts.
-func (p *Parts) Deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, exposed *Exposed) *Deployed {
+// The Deployments wait until etcd serves.
+func (p *Parts) Deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, exposed *Exposed, serves bool) *Deployed {
 	out := &Deployed{generation: cp.Generation, apiServer: finding{conditionType: lodiav1alpha1.ConditionAPIServerReady}}
-	tries, err := p.deploy(ctx, cp, writes, memory, exposed, out)
-	var tried objectwrite.Trial
-	unanswered := writes.Try(ctx, &tried, append(slices.Clone(exposed.tries), tries...)...)
-	out.Err = errors.Join(err, unanswered, tried.Refusals)
-	out.Again = soonest(out.Again, exposed.Again)
-	if out.apiServer.refused(writes) || exposed.balancer.refused(writes) || exposed.routes.refused(writes) {
-		out.Again = soonest(out.Again, time.Minute)
-	}
+	out.Err = p.deploy(ctx, cp, writes, memory, exposed, serves, out)
 	return out
 }
 
@@ -392,12 +374,9 @@ func (p *Parts) read(ctx context.Context, cp *lodiav1alpha1.ControlPlane, now ti
 }
 
 // awaited is what keeps the Deployments from being written, and nil where nothing does.
-func (in *inputs) awaited(cp *lodiav1alpha1.ControlPlane, exposed *Exposed) *metav1.Condition {
+func (in *inputs) awaited(cp *lodiav1alpha1.ControlPlane, exposed *Exposed, serves bool) *metav1.Condition {
 	waiting := func(reason, message string) *metav1.Condition {
 		return new(newCondition(metav1.ConditionFalse, reason, message))
-	}
-	notTrue := func(conditionType string) string {
-		return fmt.Sprintf("%s is not True for generation %d", conditionType, cp.Generation)
 	}
 	switch {
 	case exposed.awaited != nil:
@@ -405,32 +384,29 @@ func (in *inputs) awaited(cp *lodiav1alpha1.ControlPlane, exposed *Exposed) *met
 	case in.target != "":
 		return waiting(lodiav1alpha1.ReasonWaitingForTarget, in.target)
 	case !statuswrite.TrueAt(cp, lodiav1alpha1.ConditionCertificatesReady):
-		return waiting(lodiav1alpha1.ReasonWaitingForCertificates, notTrue(lodiav1alpha1.ConditionCertificatesReady))
-	case !statuswrite.TrueAt(cp, lodiav1alpha1.ConditionDatastoreReady):
-		return waiting(lodiav1alpha1.ReasonWaitingForDatastore, notTrue(lodiav1alpha1.ConditionDatastoreReady))
-	case len(cp.Status.Datastore.EtcdServers) == 0:
-		return waiting(lodiav1alpha1.ReasonWaitingForDatastore, "status.datastore.etcdServers names no etcd server yet")
+		return waiting(lodiav1alpha1.ReasonWaitingForCertificates, fmt.Sprintf("%s is not True for generation %d", lodiav1alpha1.ConditionCertificatesReady, cp.Generation))
+	case !serves:
+		return waiting(lodiav1alpha1.ReasonWaitingForDatastore, lodiav1alpha1.ConditionDatastoreReady+" is not True")
 	case len(in.unhashed) > 0:
 		return waiting(lodiav1alpha1.ReasonWaitingForCertificates, "the Secrets that the control plane reads once are missing or have no data hash yet: "+strings.Join(in.unhashed, ", "))
 	}
 	return nil
 }
 
-// deploy returns what a held pass has yet to try.
-func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, exposed *Exposed, out *Deployed) ([]objectwrite.Object, error) {
+func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, exposed *Exposed, serves bool, out *Deployed) error {
 	found, held := &out.apiServer.found, p.Held(cp)
 	in, err := p.read(ctx, cp, time.Now())
 	if err != nil {
-		return nil, err
+		return err
 	}
 	// Decided before anything that can wait, since a wait reports them, too.
 	pub, pubErr := p.publish(ctx, cp, writes, memory, in.issuers.wanted, in.issuers.list(), in.issuers.now)
 	in.issuers.unpublished, in.issuers.documents = pub.waits, pub.unserved
 	plan := planIssuers(in.issuers)
-	awaited := in.awaited(cp, exposed)
+	awaited := in.awaited(cp, exposed, serves)
 	files, filesErr := p.files(ctx, cp, plan, memory, awaited == nil && !held)
 
-	rendered := filesErr == nil && exposed.endpoint != nil && in.target == "" && len(cp.Status.Datastore.EtcdServers) > 0 && len(in.unhashed) == 0
+	rendered := filesErr == nil && exposed.endpoint != nil && in.target == "" && len(in.unhashed) == 0
 	policies := objects(networkPolicies(cp, p.Network))
 	config := files.written
 	if in.report != "" && filesErr == nil {
@@ -441,13 +417,13 @@ func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 		rest = append(rest, p.deployments(cp, in, plan, files, exposed.endpoint)...)
 	}
 	rest = append(rest, objects(podDisruptionBudgets(cp))...)
-	tries := slices.Concat(policies, rest)
+	out.Tries = slices.Concat(policies, rest)
 	var results []objectwrite.Result
 	blocked := awaited != nil || !rendered
 	if blocked {
 		results = append(writes.Apply(ctx, policies...), writes.Look(ctx, rest...)...)
 	} else {
-		results = writes.Apply(ctx, tries...)
+		results = writes.Apply(ctx, out.Tries...)
 	}
 	if rendered && in.report == "" {
 		writes.Whole(out.apiServer.conditionType)
@@ -457,7 +433,7 @@ func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 
 	applied := false
 	for i, result := range results {
-		d, ok := tries[i].Render.(*appsv1.Deployment)
+		d, ok := out.Tries[i].Render.(*appsv1.Deployment)
 		if !ok || result.Failed != nil {
 			continue
 		}
@@ -481,8 +457,9 @@ func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 	stepping := len(contract.SteppingIssuers(out.issuers)) > 0
 	out.rollouts = rolloutsOf(in.deployments)
 	out.components = componentReports(cp, in.deployments, in.reduction)
+	out.restarted = restarted(cp.Status.MemberRestore, in.deployments, in.issuers.now)
 	exits, look := p.exits(ctx, cp, in.deployments, memory, time.Now())
-	out.Again = soonest(plan.requeue, pub.requeue, look)
+	out.Again = consistency.Soonest(plan.requeue, pub.requeue, look)
 
 	if len(in.deployments) == len(components) && !exposed.missing {
 		found.Counted = new(availability(in.deployments, in.note, controllerManagerHeld(cp), exits))
@@ -498,7 +475,7 @@ func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 	unpublished := pubErr != nil && pub.unserved == ""
 	// Until its last step an edit of the issuers must not read as taken up.
 	found.Behind = held || failed != nil || exposed.failed || unpublished || stepping || len(files.pending) > 0
-	return tries, errors.Join(pubErr, refusals, failed)
+	return errors.Join(pubErr, refusals, failed)
 }
 
 func objects[T client.Object](rendered []T) []objectwrite.Object {
@@ -521,8 +498,8 @@ func (p *Parts) deployments(cp *lodiav1alpha1.ControlPlane, in *inputs, plan *is
 		execImage:   p.ExecImage,
 		revision:    p.Revision,
 		endpoint:    endpoint,
-		etcd:        cp.Status.Datastore.EtcdServers,
 		hashes:      restartHashes(cp.Name, in.data, files.hashed),
+		restarts:    restarts(cp, in.deployments),
 		defaults:    p.Resources,
 		issuers:     plan.render,
 		held:        !released,
@@ -752,7 +729,7 @@ func imagesOf(cp *lodiav1alpha1.ControlPlane) (versions.Images, string, string) 
 
 // deleteAuditPolicy waits until every replica runs a template that does not mount the policy: one of an older template would not start without it.
 func deleteAuditPolicy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, pass *objectwrite.Pass, d *appsv1.Deployment) error {
-	if count := rolloutCount(d); count.UpdatedReplicas == nil || *count.UpdatedReplicas != *count.DesiredReplicas {
+	if !updated(d) {
 		return nil
 	}
 	return pass.Delete(ctx, &corev1.ConfigMap{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"}, ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name + "-audit-policy"}})
@@ -838,7 +815,7 @@ func (p *Parts) exits(ctx context.Context, cp *lodiav1alpha1.ControlPlane, deplo
 		if last.line != "" {
 			out[component] = last.line
 		}
-		again = soonest(again, exitDue(d, last).Sub(now))
+		again = consistency.Soonest(again, exitDue(d, last).Sub(now))
 	}
 	memory.exits = looks
 	return out, again
@@ -1313,7 +1290,7 @@ func componentReports(cp *lodiav1alpha1.ControlPlane, controlled map[string]*app
 	out := &lodiav1alpha1.ComponentsStatus{}
 	for _, component := range components {
 		d := controlled[component]
-		*slot(out, component) = rolledOut(d, component, *slot(&previous, component), rollsFor(cp, component))
+		*slot(out, component) = rolledOut(d, component, *slot(&previous, component))
 		if component == apiServer {
 			out.APIServer.ClientTrustReductionTime = rolledOutFor(d, previous.APIServer.ClientTrustReductionTime, reduction)
 		}
@@ -1336,25 +1313,24 @@ func slot(c *lodiav1alpha1.ComponentsStatus, component string) *lodiav1alpha1.Co
 
 // rolledOut reports the version once every replica runs the template.
 // Like `kubectl rollout status` it does not wait for old pods that still terminate.
-func rolledOut(d *appsv1.Deployment, component string, previous lodiav1alpha1.ComponentStatus, rendered *metav1.Time) lodiav1alpha1.ComponentStatus {
+func rolledOut(d *appsv1.Deployment, component string, previous lodiav1alpha1.ComponentStatus) lodiav1alpha1.ComponentStatus {
 	if d == nil {
-		if previous.Version == "" && previous.MemberRestoreDetectionTime == nil {
+		if previous.Version == "" {
 			return lodiav1alpha1.ComponentStatus{}
 		}
 		none := lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(0)), ReadyReplicas: new(int32(0))}
-		return lodiav1alpha1.ComponentStatus{RolloutCount: none, Version: previous.Version, MemberRestoreDetectionTime: previous.MemberRestoreDetectionTime}
+		return lodiav1alpha1.ComponentStatus{RolloutCount: none, Version: previous.Version}
 	}
-	status := lodiav1alpha1.ComponentStatus{RolloutCount: rolloutCount(d), Version: previous.Version, MemberRestoreDetectionTime: previous.MemberRestoreDetectionTime}
-	if status.UpdatedReplicas != nil && *status.UpdatedReplicas == *status.DesiredReplicas {
-		if version := imageVersion(d, component); version != "" {
-			status.Version = version
-		}
-		// @todo: stop this roll for a member restored from snapshots once etcd-backup-restore restores with RevisionBump and MarkCompacted; a member that starts empty keeps it (todo.md).
-		if rendered != nil && d.Spec.Template.Annotations[lodiav1alpha1.MemberRestoreDetectionTimeAnnotation] == annotated(*rendered) {
-			status.MemberRestoreDetectionTime = rendered
-		}
+	status := lodiav1alpha1.ComponentStatus{RolloutCount: rolloutCount(d), Version: previous.Version}
+	if updated(d) {
+		status.Version = cmp.Or(imageVersion(d, component), previous.Version)
 	}
 	return status
+}
+
+func updated(d *appsv1.Deployment) bool {
+	count := rolloutCount(d)
+	return count.UpdatedReplicas != nil && *count.UpdatedReplicas == *count.DesiredReplicas
 }
 
 // rolledOutFor waits for the last older pod to be gone, since one that terminates still holds its connections.
@@ -1363,6 +1339,20 @@ func rolledOutFor(d *appsv1.Deployment, previous, rendered *metav1.Time) *metav1
 		return rendered
 	}
 	return previous
+}
+
+// restarted is record with its completionTime, once no pod of an older template is left in any component.
+func restarted(record lodiav1alpha1.MemberRestoreStatus, deployments map[string]*appsv1.Deployment, now time.Time) *lodiav1alpha1.MemberRestoreStatus {
+	if record == (lodiav1alpha1.MemberRestoreStatus{}) || record.CompletionTime != nil {
+		return nil
+	}
+	for _, component := range components {
+		if d := deployments[component]; d == nil || !rolledOutWhole(d) || restartedFor(d) != annotated(record.DetectionTime) {
+			return nil
+		}
+	}
+	record.CompletionTime = &metav1.Time{Time: now}
+	return &record
 }
 
 // imageVersion takes only a tag that fits the field, or an image edited by hand would have the whole status write refused.

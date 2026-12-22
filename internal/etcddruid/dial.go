@@ -32,7 +32,7 @@ func (s *Store) Client() (*Client, error) {
 	if refs == nil {
 		return nil, fmt.Errorf("no client TLS in Etcd %s", s.etcd.Name)
 	}
-	host, port := s.Endpoint()
+	host, port := Endpoint(s.etcd.Name)
 	return &Client{
 		Endpoint:    "https://" + host + "." + s.etcd.Namespace + ".svc:" + strconv.Itoa(int(port)),
 		CASecret:    refs.TLSCASecretRef.Name,

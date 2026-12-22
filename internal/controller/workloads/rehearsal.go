@@ -118,9 +118,7 @@ func rehearsalReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane 
 		c.Status.Target = &lodiav1alpha1.Target{Version: target.Version}
 	}
 	c.Status.Endpoint = cp.Status.Endpoint
-	c.Status.Datastore.EtcdServers = slices.Clone(cp.Status.Datastore.EtcdServers)
 	c.Status.ServiceAccount = *cp.Status.ServiceAccount.DeepCopy()
-	c.Status.MemberRestore = *cp.Status.MemberRestore.DeepCopy()
 	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{lodiav1alpha1.ConditionRehearsed: wake.Whole})
 	c.Status.Rehearsal = cp.Status.Rehearsal
 	return c
@@ -128,8 +126,6 @@ func rehearsalReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane 
 
 func rehearsalWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 	wake.Clear(c)
-	// A copy takes the API server's pod spec alone (rehearsalCopy), without the template's mark of a member's restore.
-	c.Status.MemberRestore = lodiav1alpha1.MemberRestoreStatus{}
 	c.Status.Conditions = wake.Conditions(c, map[string]wake.Part{lodiav1alpha1.ConditionRehearsed: wake.Status | wake.Reason | wake.ObservedGeneration})
 	return c
 }
@@ -237,7 +233,7 @@ func (r *RehearsalReconciler) copyOf(ctx context.Context, cp *lodiav1alpha1.Cont
 }
 
 func (r *RehearsalReconciler) start(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, version string, verdict *metav1.Condition) (ctrl.Result, error) {
-	if cp.Status.Endpoint == (lodiav1alpha1.EndpointStatus{}) || len(cp.Status.Datastore.EtcdServers) == 0 {
+	if cp.Status.Endpoint == (lodiav1alpha1.EndpointStatus{}) {
 		return ctrl.Result{RequeueAfter: placeAgain}, nil
 	}
 	images, ok := versions.For(version)
@@ -256,7 +252,7 @@ func (r *RehearsalReconciler) start(ctx context.Context, cp, stored *lodiav1alph
 	if q := etcd.Quota(); q != nil {
 		quota = q.DeepCopy()
 	}
-	rendered := rendering{cp: cp, images: images, signerImage: r.SignerImage, endpoint: &cp.Status.Endpoint, etcd: cp.Status.Datastore.EtcdServers, defaults: r.Resources, issuers: listedIssuers(cp, r.DiscoveryURL)}
+	rendered := rendering{cp: cp, images: images, signerImage: r.SignerImage, endpoint: &cp.Status.Endpoint, defaults: r.Resources, issuers: listedIssuers(cp, r.DiscoveryURL)}
 	pod := rendered.rehearsalCopy(version, cp.Generation, quota, etcd.Resources())
 	policy := r.pass(cp).Apply(ctx, objectwrite.Object{Render: copyPolicy(cp, r.OperatorNamespace, r.Network)})[0]
 	if policy.Owner != nil {

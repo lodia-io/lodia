@@ -14,7 +14,7 @@ A change of mind changes the file, and git keeps the old text.
 
 ## Controllers
 
-- [independent-controllers](independent-controllers.md) — five controllers meet only in an object's conditions.
+- [independent-controllers](independent-controllers.md) — four controllers meet only in an object's conditions.
 - [one-controller-builds-a-control-plane](one-controller-builds-a-control-plane.md) — one of them decides and builds.
 - [a-pass-starts-from-the-cache](a-pass-starts-from-the-cache.md) — a pass waits for its cache, and sends only what changes.
 - [a-controller-wakes-for-what-it-reads](a-controller-wakes-for-what-it-reads.md) — and not for every write of its `ControlPlane`.

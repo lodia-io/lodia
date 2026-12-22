@@ -208,29 +208,22 @@ const later = "v0.0.2-test+later"
 
 func TestEveryReleaseDuringAWaitAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t *testing.T) {
 	for _, input := range []struct {
-		name       string
-		wait, ends func(*testing.T, *lodiav1alpha1.ControlPlane)
+		name string
+		wait func(*testing.T, *lodiav1alpha1.ControlPlane)
+		ends func(*testing.T, *lodiav1alpha1.ControlPlane, *controlplane.Reconciler)
 	}{
 		{lodiav1alpha1.ConditionDatastoreReady,
-			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-				setFalse(t, cp, lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ReasonQuorumLost)
-			},
-			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-				setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready")
+			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) { buildertest.SetQuorum(t, k8s, cp, false) },
+			func(t *testing.T, cp *lodiav1alpha1.ControlPlane, held *controlplane.Reconciler) {
+				buildertest.SetQuorum(t, k8s, cp, true)
+				passOf(t, held, cp)
 			}},
 		{lodiav1alpha1.ConditionCertificatesReady,
 			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 				setFalse(t, cp, lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ReasonCAExpired)
 			},
-			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			func(t *testing.T, cp *lodiav1alpha1.ControlPlane, _ *controlplane.Reconciler) {
 				setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued")
-			}},
-		{"datastore.etcdServers",
-			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-				applyStatus(t, cp, "test/datastore", map[string]any{})
-			},
-			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-				setDatastore(t, cp, lodiav1alpha1.HostPort{Host: "dev-etcd-client", Port: 2379})
 			}},
 	} {
 		t.Run(input.name, func(t *testing.T) {
@@ -245,8 +238,9 @@ func TestEveryReleaseDuringAWaitAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t *
 				buildertest.Decide(t, operatorReading(moves, release), cp)
 				expectWaitsForWindow(t, cp)
 			}
-			input.ends(t, cp)
-			expectGrantedAndRendered(t, cp, operatorReading(moves, later), moved)
+			held := operatorReading(moves, later)
+			input.ends(t, cp, held)
+			expectGrantedAndRendered(t, cp, held, moved)
 		})
 	}
 }

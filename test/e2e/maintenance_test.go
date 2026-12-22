@@ -363,14 +363,11 @@ func revisions(cp *lodiav1alpha1.ControlPlane) map[string]string {
 	if a := cp.Status.Addons; a != nil {
 		parts["the addons"] = a.OperatorRevision
 	}
-	if d := cp.Status.Datastore; len(d.EtcdServers) > 0 {
-		parts["etcd"] = d.OperatorRevision
-	}
 	return parts
 }
 
 func allAt(parts map[string]string, revision string) error {
-	for _, part := range []string{"the control plane", "the addons", "etcd"} {
+	for _, part := range []string{"the control plane", "the addons"} {
 		got, ok := parts[part]
 		switch {
 		case !ok:

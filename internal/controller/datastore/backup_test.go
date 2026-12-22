@@ -41,6 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/datastore"
@@ -73,10 +74,6 @@ func newSource(t *testing.T, etcd *testetcd.Config, before func(*source)) *sourc
 	s.uid = getControlPlane(t, s.ns, sourceName).UID
 	writeGeneration(t, s.ns, sourceName, 1)
 	waitEtcd(t, s.ns, sourceName, namesGeneration(1))
-	target := []byte(`{"status":{"target":{"version":"v1.38.1"}}}`)
-	if err := k8s.Status().Patch(t.Context(), getControlPlane(t, s.ns, sourceName), client.RawPatch(types.MergePatchType, target)); err != nil {
-		t.Fatal(err)
-	}
 	s.keys = []byte("apiVersion: apiserver.config.k8s.io/v1\nkind: EncryptionConfiguration\nresources:\n- resources: [secrets]\n  providers:\n  - aescbc: {keys: [{name: key-2, secret: c2Vjb25k}]}\n  - aescbc: {keys: [{name: key-1, secret: Zmlyc3Q=}]}\n")
 	create(t, &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: sourceName + "-encryption-config", Namespace: s.ns, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: sourceName}},
@@ -887,22 +884,16 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 		}
 	})
 	t.Run("WaitingForDatastore, a foreign Etcd", func(t *testing.T) {
-		src := &source{ns: namespace(t), etcd: runEtcd(t, nil)}
+		src := &source{ns: leftAlone(t), etcd: runEtcd(t, nil)}
 		create(t, &druidv1alpha1.Etcd{
 			ObjectMeta: metav1.ObjectMeta{Name: "src-etcd", Namespace: src.ns, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: sourceName}},
 			Spec: druidv1alpha1.EtcdSpec{Replicas: 1, Labels: map[string]string{"app": "etcd"}, Backup: druidv1alpha1.BackupSpec{
 				Store: &druidv1alpha1.StoreSpec{Provider: new(druidv1alpha1.StorageProvider("S3")), Container: new("lodia-backups"), Prefix: "prod/another/controlplanes/another"},
 			}},
 		})
-		paused := controlPlane(src.ns, sourceName, src.ns)
-		paused.Spec.Paused = new(true)
-		create(t, paused)
-		meta.SetStatusCondition(&paused.Status.Conditions, metav1.Condition{
-			Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, Message: "written by the test", ObservedGeneration: paused.Generation,
-		})
-		if err := k8s.Status().Update(t.Context(), paused); err != nil {
-			t.Fatal(err)
-		}
+		cp := controlPlane(src.ns, sourceName, src.ns)
+		create(t, cp)
+		buildertest.TakeUp(t, k8s, cp, lodiav1alpha1.ConditionDatastoreReady)
 		r := src.reconciler(cached)
 		created := createBackup(t, src.ns, "b", nil)
 		passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "ControlPlane src controls no Etcd src-etcd"))
@@ -1161,8 +1152,6 @@ func TestTheCopyFollowsTheSourcesEtcdNotItsClass(t *testing.T) {
 	if err := k8s.Delete(t.Context(), credentials(src.credentials)); err != nil {
 		t.Fatal(err)
 	}
-	settle(t, src.ns, sourceName)
-	waitCondition(t, src.ns, sourceName, metav1.ConditionTrue, lodiav1alpha1.ReasonSecretNotFound, "DatastoreClass "+src.ns+" is held")
 	class := &lodiav1alpha1.DatastoreClass{}
 	if err := k8s.Get(t.Context(), client.ObjectKey{Name: src.ns}, class); err != nil {
 		t.Fatal(err)
@@ -1172,6 +1161,7 @@ func TestTheCopyFollowsTheSourcesEtcdNotItsClass(t *testing.T) {
 	if err := k8s.Patch(t.Context(), class, patch); err != nil {
 		t.Fatal(err)
 	}
+	waitCondition(t, src.ns, sourceName, metav1.ConditionTrue, lodiav1alpha1.ReasonSecretNotFound, "DatastoreClass "+src.ns+" is held")
 	backup := src.toCopy(t, r)
 	prefix := "prod/" + string(namespaceUID(t, src.ns)) + "/backups/" + string(backup.UID)
 	if got := backup.Status.Snapshots; got.Bucket != "lodia-backups" || got.Prefix != prefix {
@@ -1193,7 +1183,7 @@ func runBackupReconciler(t *testing.T, s *source) client.Reader {
 		t.Fatal(err)
 	}
 	options.DefaultNamespaces = map[string]cache.Config{s.ns: {}}
-	mgr, err := ctrl.NewManager(asDatastore, ctrl.Options{
+	mgr, err := ctrl.NewManager(asOperator, ctrl.Options{
 		Scheme:     k8s.Scheme(),
 		Metrics:    metricsserver.Options{BindAddress: "0"},
 		Cache:      options,

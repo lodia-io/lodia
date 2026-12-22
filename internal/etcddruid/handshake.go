@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
@@ -23,12 +22,15 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
-	"go.lodia.io/lodia/internal/contract"
 )
 
-// memoryMu is one for every Engine: a copy of an Engine shares its sightings and looks, and would not share a lock in it.
-var memoryMu sync.Mutex
+// Memory is what the passes over one ControlPlane remember of its Etcd.
+type Memory struct {
+	sighting sighting
+	look     look
+}
 
+// sighting is the spec reconcile that was last seen Processing, and when it was first seen.
 type sighting struct {
 	run string
 	at  time.Time
@@ -44,14 +46,22 @@ func lookFor(etcd *druidv1alpha1.Etcd) look {
 	return look{etcd: etcd.UID, request: etcd.Annotations[lodiav1alpha1.EtcdReconcileRequestedAnnotation]}
 }
 
+// settled says that a request for this spec and revision was once seen as served.
+// The end of the reconcile that served one can bring another over the same spec, and served alone says no meanwhile
+// (etcd-druid@v0.40.1 internal/controller/etcd/register.go#L61-L64).
+func (l look) settled(etcd *druidv1alpha1.Etcd) bool {
+	asked, _, ok := strings.CutLast(l.request, "/")
+	return ok && l.etcd == etcd.UID && asked == requestOf(etcd)
+}
+
 // RequestReconcile asks etcd-druid to reconcile the spec of s.
 // With its automatic reconcile off it does so unasked only for a new Etcd
 // (etcd-druid@v0.40.1 internal/controller/etcd/reconcile_spec.go#L200-L224).
-// The string says what a request waits for. One that the API server refuses returns s beside the error.
-func (e *Engine) RequestReconcile(ctx context.Context, c client.Client, live client.Reader, clk clock.PassiveClock, manager string, s *Store) (*Store, string, error) {
+// The string says what a request waits for. One that the API server refuses, or that conflicts, returns s beside the error.
+func (e *Engine) RequestReconcile(ctx context.Context, c client.Client, live client.Reader, clk clock.PassiveClock, memory *Memory, manager string, s *Store) (*Store, string, error) {
 	etcd := s.etcd
-	// inFlight goes first: it records and drops the sightings.
-	if e.inFlight(clk, etcd) || druidv1alpha1.HasReconcileOperationAnnotation(etcd.ObjectMeta) || served(etcd) {
+	// inFlight goes first: it records and drops the sighting.
+	if memory.inFlight(clk, etcd) || druidv1alpha1.HasReconcileOperationAnnotation(etcd.ObjectMeta) || served(etcd) {
 		return s, "", nil
 	}
 	recorded, ok := etcd.Annotations[lodiav1alpha1.EtcdReconcileRequestedAnnotation]
@@ -73,10 +83,7 @@ func (e *Engine) RequestReconcile(ctx context.Context, c client.Client, live cli
 	// The lock makes the recorded run ID the last one before the request.
 	err := c.Patch(ctx, requested, client.MergeFromWithOptions(etcd, client.MergeFromWithOptimisticLock{}), client.FieldOwner(manager))
 	switch {
-	case apierrors.IsConflict(err):
-		// The next pass asks again.
-		return s, "", nil
-	case apistatus.Refused(err):
+	case apistatus.Refused(err), apierrors.IsConflict(err):
 		return s, "", fmt.Errorf("ask etcd-druid to reconcile Etcd %s: %w", etcd.Name, err)
 	case err != nil:
 		return nil, "", fmt.Errorf("ask etcd-druid to reconcile Etcd %s: %w", etcd.Name, err)
@@ -114,55 +121,30 @@ const specReconcileBound = 3 * time.Minute
 // A request made meanwhile would be lost: it records the run ID of that reconcile, which removes the annotation at its end.
 // A reconcile in flight for longer than the bound was left by an etcd-druid that stopped.
 // The bound counts from this operator's first sight, since lastUpdateTime is by etcd-druid's clock.
-func (e *Engine) inFlight(clk clock.PassiveClock, etcd *druidv1alpha1.Etcd) bool {
+func (m *Memory) inFlight(clk clock.PassiveClock, etcd *druidv1alpha1.Etcd) bool {
 	_, run, _ := strings.CutLast(etcd.Annotations[lodiav1alpha1.EtcdReconcileRequestedAnnotation], "/")
-	seen, processing := e.sighted(clk, etcd)
+	seen, processing := m.sighted(clk, etcd)
 	return processing && etcd.Status.LastOperation.RunID != run && clk.Since(seen) < specReconcileBound
 }
 
-func (e *Engine) sighted(clk clock.PassiveClock, etcd *druidv1alpha1.Etcd) (time.Time, bool) {
-	memoryMu.Lock()
-	defer memoryMu.Unlock()
-	if e.sightings == nil {
-		e.sightings = map[client.ObjectKey]sighting{}
-	}
-	key, last := client.ObjectKeyFromObject(etcd), etcd.Status.LastOperation
+func (m *Memory) sighted(clk clock.PassiveClock, etcd *druidv1alpha1.Etcd) (time.Time, bool) {
+	last := etcd.Status.LastOperation
 	if last == nil || last.State != druidv1alpha1.LastOperationStateProcessing {
-		delete(e.sightings, key)
+		m.sighting = sighting{}
 		return time.Time{}, false
 	}
-	if s, ok := e.sightings[key]; ok && s.run == last.RunID {
-		return s.at, true
+	if m.sighting.run != last.RunID {
+		m.sighting = sighting{run: last.RunID, at: clk.Now()}
 	}
-	e.sightings[key] = sighting{run: last.RunID, at: clk.Now()}
-	return e.sightings[key].at, true
+	return m.sighting.at, true
 }
 
 // RolloutDue says that s shows a request as served for which the StatefulSet was not read live yet.
 // etcd-druid syncs the StatefulSet before it removes its annotation
 // (etcd-druid@v0.40.1 internal/controller/etcd/reconciler.go#L119-L142).
 // Two watches have no order, so the cached one can still be from before that.
-func (e *Engine) RolloutDue(s *Store) bool {
-	memoryMu.Lock()
-	defer memoryMu.Unlock()
-	return served(s.etcd) && e.looks[client.ObjectKeyFromObject(s.etcd)] != lookFor(s.etcd)
-}
-
-func (e *Engine) looked(etcd *druidv1alpha1.Etcd) {
-	memoryMu.Lock()
-	defer memoryMu.Unlock()
-	if e.looks == nil {
-		e.looks = map[client.ObjectKey]look{}
-	}
-	e.looks[client.ObjectKeyFromObject(etcd)] = lookFor(etcd)
-}
-
-func (e *Engine) Forget(cp types.NamespacedName) {
-	memoryMu.Lock()
-	defer memoryMu.Unlock()
-	key := client.ObjectKey{Namespace: cp.Namespace, Name: contract.EtcdName(cp.Name)}
-	delete(e.sightings, key)
-	delete(e.looks, key)
+func (e *Engine) RolloutDue(memory *Memory, s *Store) bool {
+	return served(s.etcd) && memory.look != lookFor(s.etcd)
 }
 
 // druidPending says what etcd-druid's Deployment lacks until every replica runs the version that the operator was given.

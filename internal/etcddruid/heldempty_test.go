@@ -45,7 +45,7 @@ func required(path ...string) *field.Error {
 }
 
 func TestHeldEmptyNamesTheManagersThatHoldAnObjectTheRefusalFindsNull(t *testing.T) {
-	const ours = "lodia/datastore"
+	const ours = "lodia/controlplane"
 	entry := func(manager string, operation metav1.ManagedFieldsOperationType, fields string) metav1.ManagedFieldsEntry {
 		return metav1.ManagedFieldsEntry{Manager: manager, Operation: operation, FieldsType: "FieldsV1", FieldsV1: metav1.NewFieldsV1(fields)}
 	}

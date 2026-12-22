@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/controller/workloads"
 )
 
 const revisionC = "v1.2.0+cccc"
@@ -25,7 +26,7 @@ var slotTaken = present.Add(-2 * time.Hour)
 func held(change ...func(*facts)) facts {
 	f := world{spec: "v1.37.1", target: "v1.37.1", revision: revisionA, reports: at("v1.37.1")}.facts()
 	f.revision, f.limit, f.settling = revisionB, 5, settling
-	f.cp.Status.Datastore = lodiav1alpha1.DatastoreStatus{EtcdServers: []lodiav1alpha1.HostPort{{Host: "dev-etcd-client", Port: 2379}}, RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(1)), ReadyReplicas: new(int32(1)), UpdatedReplicas: new(int32(1))}}
+	f.rollouts[Etcd] = workloads.Rollout{Count: lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(1)), ReadyReplicas: new(int32(1)), UpdatedReplicas: new(int32(1))}}
 	reported(&f, revisionA)
 	set(&f, metav1.Condition{Type: lodiav1alpha1.ConditionProgressing, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonIdle, ObservedGeneration: 3})
 	set(&f, metav1.Condition{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, ObservedGeneration: 3, LastTransitionTime: metav1.NewTime(present.Add(-time.Hour))})
@@ -36,21 +37,26 @@ func held(change ...func(*facts)) facts {
 }
 
 func reported(f *facts, revision string) {
-	for component := range f.rollouts {
-		carrying(component, revision)(f)
+	for name := range f.rollouts {
+		carrying(name, revision)(f)
 	}
 	if f.cp.Status.Addons != nil {
 		f.cp.Status.Addons.OperatorRevision = revision
 	}
-	f.cp.Status.Datastore.OperatorRevision = revision
 }
 
-func carrying(component, revision string) func(*facts) {
+func carrying(name, revision string) func(*facts) {
 	return func(f *facts) {
-		rollout := f.rollouts[component]
+		rollout := f.rollouts[name]
 		rollout.Revision = revision
-		f.rollouts[component] = rollout
+		f.rollouts[name] = rollout
 	}
+}
+
+func etcdRolls(f *facts) {
+	etcd := f.rollouts[Etcd]
+	etcd.Count.UpdatedReplicas = nil
+	f.rollouts[Etcd] = etcd
 }
 
 func withoutADeployment(component string) func(*facts) {
@@ -372,14 +378,12 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"5: not the API server's while its Deployment waits for DatastoreReady", held(closedWindow, condition(noQuorum), endpoints("203.0.113.10", "203.0.113.20")),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
-		{"5: nor while DatastoreReady describes an earlier generation", held(closedWindow, condition(earlier(lodiav1alpha1.ConditionDatastoreReady)), endpoints("203.0.113.10", "203.0.113.20")),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonLatestGenerationNotObserved, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
+		{"5: the API server's while DatastoreReady describes an earlier generation", held(closedWindow, condition(earlier(lodiav1alpha1.ConditionDatastoreReady)), endpoints("203.0.113.10", "203.0.113.20")),
+			granted{revision: revisionB, reason: lodiav1alpha1.ReasonLatestGenerationNotObserved}},
 		{"5: nor while it waits for CertificatesReady", held(closedWindow, condition(caExpired), endpoints("203.0.113.10", "203.0.113.20")),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"5: nor while CertificatesReady describes an earlier generation", held(closedWindow, condition(earlier(lodiav1alpha1.ConditionCertificatesReady)), endpoints("203.0.113.10", "203.0.113.20")),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonLatestGenerationNotObserved, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
-		{"5: nor while it waits for the Datastore's endpoints", held(closedWindow, func(f *facts) { f.cp.Status.Datastore.EtcdServers = nil }, endpoints("203.0.113.10", "203.0.113.20")),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"5: the tenant's while the API server's Deployment waits for CertificatesReady", held(closedWindow, condition(caExpired), endpoints("203.0.113.10", "203.0.113.20"), addonsAt("203.0.113.10")),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut}},
 		{"5: not the tenant's while the etcd has no quorum", held(closedWindow, condition(noQuorum), endpoints("203.0.113.20", "203.0.113.20"), addonsAt("203.0.113.10")),
@@ -404,8 +408,6 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: stepping, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"5: not a change of issuer while the Deployments wait for CertificatesReady", held(closedWindow, issuers(true), condition(caExpired)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: stepping, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
-		{"5: nor a change of issuer while they wait for the Datastore's endpoints", held(closedWindow, issuers(true), func(f *facts) { f.cp.Status.Datastore.EtcdServers = nil }),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: stepping, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"5: nor a change of issuer over a refusal", held(closedWindow, issuers(true), condition(refused)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: "the tenant refuses"}},
 		{"5: nor a change of issuer over RefusedBeforeHold", held(closedWindow, issuers(true), condition(untriedRender)),
@@ -416,7 +418,7 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, message: "waits for the maintenance window 13:00-14:00 UTC, which opens at 2026-11-09T13:00:00Z", scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"6: a window that opens in more than an hour is looked at again in one", held(inWindow("20:00", "21:00", "Europe/Kyiv")),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: new(time.Date(2026, 11, 9, 18, 0, 0, 0, time.UTC)), requeue: time.Hour}},
-		{"6: an Etcd created under the hold reports the running revision, which is not rolling", held(closedWindow, func(f *facts) { f.cp.Status.Datastore.OperatorRevision = revisionB }),
+		{"6: an Etcd created under the hold carries the running revision, which is not rolling", held(closedWindow, carrying(Etcd, revisionB)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"6: what rolls comes before the wait, which keeps its scheduleTime", held(closedWindow, func(f *facts) { *f.cp.Status.Components.APIServer.UpdatedReplicas = 0 }),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
@@ -510,8 +512,9 @@ func TestOperatorRevisionIsTheLastThatEveryPartRanWhole(t *testing.T) {
 		{"a component without a Deployment", held(running(revisionA), withoutADeployment(lodiav1alpha1.SchedulerComponent)), ""},
 		{"addons that carry another", held(running(revisionA), func(f *facts) { f.cp.Status.Addons.OperatorRevision = revisionC }), ""},
 		{"no addons yet", held(running(revisionA), func(f *facts) { f.cp.Status.Addons = nil }), ""},
-		{"an etcd that carries another", held(running(revisionA), func(f *facts) { f.cp.Status.Datastore.OperatorRevision = revisionC }), ""},
-		{"no etcd yet", held(running(revisionA), func(f *facts) { f.cp.Status.Datastore.EtcdServers = nil }), ""},
+		{"an etcd that carries another", held(running(revisionA), carrying(Etcd, revisionC)), ""},
+		{"an etcd whose members do not all run it", held(running(revisionA), etcdRolls), ""},
+		{"no etcd yet", held(running(revisionA), func(f *facts) { delete(f.rollouts, Etcd) }), ""},
 		{"a pause keeps it", held(ranAt(revisionA), func(f *facts) { f.cp.Spec.Paused = new(true) }), revisionA},
 		{"a deletion keeps it", held(ranAt(revisionA), func(f *facts) { f.cp.DeletionTimestamp = &started }), revisionA},
 	} {
@@ -682,9 +685,9 @@ func TestAChangeInASlotSettles(t *testing.T) {
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, settlingStartTime: new(present.Add(-time.Hour)), requeue: settling - 10*time.Second}},
 		{"a change of issuer keeps it rolling between its two steps", held(inSlot, grantedB, reportsAll(revisionB), issuers(true)),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "the change Lodia started rolls: " + stepping}},
-		{"etcd not at the granted revision keeps it rolling", held(inSlot, grantedB, reportsAll(revisionB), func(f *facts) { f.cp.Status.Datastore.OperatorRevision = revisionA }),
+		{"etcd not at the granted revision keeps it rolling", held(inSlot, grantedB, reportsAll(revisionB), carrying(Etcd, revisionA)),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "etcd: reports operator revision " + revisionA + ", not " + revisionB}},
-		{"rolling again removes settlingStartTime", held(inSlot, grantedB, reportsAll(revisionB), settlingAt(tenSecondsAgo), func(f *facts) { f.cp.Status.Datastore.UpdatedReplicas = nil }),
+		{"rolling again removes settlingStartTime", held(inSlot, grantedB, reportsAll(revisionB), settlingAt(tenSecondsAgo), etcdRolls),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "etcd: its updated members are not reported yet"}},
 		{"an owner's edit keeps the slot and settlingStartTime", held(slotted(lodiav1alpha1.ReasonMaintaining, 2), grantedB, reportsAll(revisionB), settlingAt(tenSecondsAgo)),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, settlingStartTime: &tenSecondsAgo, requeue: settling - 10*time.Second}},
@@ -1040,7 +1043,7 @@ func TestAWaitForASlotUnderAnEarlierReasonIsQueued(t *testing.T) {
 		name, reason string
 		change       func(*facts)
 	}{
-		{"what rolls", lodiav1alpha1.ReasonRollingOut, func(f *facts) { f.cp.Status.Datastore.UpdatedReplicas = nil }},
+		{"what rolls", lodiav1alpha1.ReasonRollingOut, etcdRolls},
 		{"a condition behind the generation", lodiav1alpha1.ReasonLatestGenerationNotObserved, func(f *facts) {
 			f.cp.Generation = 4
 			for i := range f.cp.Status.Conditions {

@@ -357,9 +357,10 @@ type rendering struct {
 	execImage   string
 	revision    string
 	endpoint    *lodiav1alpha1.EndpointStatus
-	etcd        []lodiav1alpha1.HostPort
 	hashes      map[string]string
-	defaults    map[string]lodiav1alpha1.Resources
+	// restarts are the times of the etcd member's restore that the components restart for, by component.
+	restarts map[string]string
+	defaults map[string]lodiav1alpha1.Resources
 	// issuers begin with the one that signs.
 	issuers []string
 	// held keeps the controller manager at 0 replicas until a restore is released.
@@ -372,14 +373,15 @@ func (r rendering) deployments() []*appsv1.Deployment {
 	return []*appsv1.Deployment{r.apiServer(), r.controllerManager(), r.scheduler()}
 }
 
+func etcdURL(cp string) string {
+	host, port := etcddruid.Endpoint(contract.EtcdName(cp))
+	return "https://" + net.JoinHostPort(host, strconv.Itoa(int(port)))
+}
+
 func (r rendering) apiServer() *appsv1.Deployment {
 	cp := r.cp
 	settings := ptr.Deref(cp.Spec.APIServer, lodiav1alpha1.APIServer{})
 	replicas := cmp.Or(settings.Replicas, defaultReplicas(cp))
-	etcd := make([]string, 0, len(r.etcd))
-	for _, e := range r.etcd {
-		etcd = append(etcd, "https://"+net.JoinHostPort(e.Host, strconv.Itoa(int(e.Port))))
-	}
 	flags := map[string]string{
 		advertiseFlag:                                 r.endpoint.InCluster.Host,
 		"allow-privileged":                            "true",
@@ -396,7 +398,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		"etcd-cafile":                                 "/etc/lodia/etcd-ca/" + lodiav1alpha1.CACertKey,
 		"etcd-certfile":                               "/etc/lodia/etcd-client/" + lodiav1alpha1.TLSCertKey,
 		"etcd-keyfile":                                "/etc/lodia/etcd-client/" + lodiav1alpha1.TLSPrivateKeyKey,
-		"etcd-servers":                                strings.Join(etcd, ","),
+		"etcd-servers":                                etcdURL(cp.Name),
 		"kubelet-client-certificate":                  "/etc/lodia/kubelet-client/" + lodiav1alpha1.TLSCertKey,
 		"kubelet-client-key":                          "/etc/lodia/kubelet-client/" + lodiav1alpha1.TLSPrivateKeyKey,
 		"kubelet-preferred-address-types":             "InternalIP,ExternalIP,Hostname",
@@ -760,9 +762,8 @@ func (r rendering) deployment(component string, replicas int32, pod corev1.PodSp
 	if len(emptyDirs) > 0 {
 		template.Annotations["cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes"] = strings.Join(emptyDirs, ",")
 	}
-	// @todo: stop this roll for a member restored from snapshots once etcd-backup-restore restores with RevisionBump and MarkCompacted; a member that starts empty keeps it (todo.md).
-	if detectionTime := rollsFor(cp, component); detectionTime != nil {
-		template.Annotations[lodiav1alpha1.MemberRestoreDetectionTimeAnnotation] = annotated(*detectionTime)
+	if at := r.restarts[component]; at != "" {
+		template.Annotations[lodiav1alpha1.MemberRestoreDetectionTimeAnnotation] = at
 	}
 	if component == apiServer && r.reduction != nil {
 		template.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation] = annotated(*r.reduction)
@@ -806,19 +807,32 @@ func goRuntime(pod *corev1.PodSpec) {
 	}
 }
 
-// rollsFor is the time of the etcd member's restore that the component restarts for.
-// The controller manager and the scheduler take what every API server replica runs, so that they restart once, after the API server has.
-func rollsFor(cp *lodiav1alpha1.ControlPlane, component string) *metav1.Time {
-	if component == apiServer {
-		if record := cp.Status.MemberRestore; record != (lodiav1alpha1.MemberRestoreStatus{}) {
-			return &record.DetectionTime
-		}
+// restarts are by component.
+// The controller manager and the scheduler wait until every replica of the API server has restarted for the record at the version that they follow, so that they restart once.
+// Until then they keep what they have.
+func restarts(cp *lodiav1alpha1.ControlPlane, deployments map[string]*appsv1.Deployment) map[string]string {
+	record := cp.Status.MemberRestore
+	if record == (lodiav1alpha1.MemberRestoreStatus{}) {
 		return nil
 	}
-	if c := cp.Status.Components; c != nil {
-		return c.APIServer.MemberRestoreDetectionTime
+	at := annotated(record.DetectionTime)
+	d := deployments[apiServer]
+	follow := d != nil && restartedFor(d) == at && updated(d) && cp.Status.Components != nil && imageVersion(d, apiServer) == cp.Status.Components.APIServer.Version
+	out := map[string]string{}
+	for _, component := range components {
+		switch stored := deployments[component]; {
+		// @todo: stop this restart for a member restored from snapshots once etcd-backup-restore restores with RevisionBump and MarkCompacted; one that starts empty keeps it (todo.md).
+		case component == apiServer, follow:
+			out[component] = at
+		case stored != nil:
+			out[component] = restartedFor(stored)
+		}
 	}
-	return nil
+	return out
+}
+
+func restartedFor(d *appsv1.Deployment) string {
+	return d.Spec.Template.Annotations[lodiav1alpha1.MemberRestoreDetectionTimeAnnotation]
 }
 
 func annotated(t metav1.Time) string { return t.UTC().Format(time.RFC3339) }

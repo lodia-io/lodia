@@ -21,7 +21,7 @@ func TestTheReplacementsWakeOnlyForADeletionOrAnotherUID(t *testing.T) {
 func TestARehearsalWakesForWhatItReads(t *testing.T) {
 	waketest.Wakes(t, rehearsalWatch,
 		"metadata.uid", "metadata.generation", "metadata.deletionTimestamp", "spec",
-		"status.kubernetes.upgrade.step", "status.target.version", "status.endpoint", "status.datastore.etcdServers", "status.serviceAccount.issuers",
+		"status.kubernetes.upgrade.step", "status.target.version", "status.endpoint", "status.serviceAccount.issuers",
 		"status.conditions[Rehearsed].status", "status.conditions[Rehearsed].reason", "status.conditions[Rehearsed].observedGeneration",
 		"status.rehearsal",
 	)

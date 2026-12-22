@@ -73,7 +73,7 @@ These credentials reach the snapshots of every cluster on the class, so [guard t
 
 1. Create a new Secret with new keys of the same account, and point `secretRef` at it.
    Every cluster that is not paused gets them at once, and nothing restarts.
-   An edit of the old Secret can go unnoticed for hours.
+   An edit of the old Secret can go unnoticed for an hour.
 2. Wait until the container `backup-restore` of every cluster's etcd logs, after your change, `Updated the snapstore object with new credentials` and then `Successfully saved delta snapshot`.
    It logs the same after every start, so look at the time.
    Of three members only the one that leads logs it.

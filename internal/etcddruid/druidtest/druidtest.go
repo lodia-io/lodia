@@ -12,6 +12,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	druidapicommon "github.com/gardener/etcd-druid/api/common"
@@ -21,18 +22,26 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/yaml"
 
-	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
+)
+
+const (
+	Namespace  = "druid-system"
+	Deployment = "etcd-druid"
+	Version    = "v0.40.1"
 )
 
 func CRDs() ([]*apiextensionsv1.CustomResourceDefinition, error) {
@@ -50,6 +59,96 @@ func CRDs() ([]*apiextensionsv1.CustomResourceDefinition, error) {
 		out = append(out, crd)
 	}
 	return out, nil
+}
+
+// Install runs etcd-druid's Deployment, which reader, a user with the chart's Role, may read.
+func Install(ctx context.Context, c client.Client, reader string) error {
+	labels := map[string]string{"app.kubernetes.io/name": Deployment}
+	druid := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: Deployment, Namespace: Namespace},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: new(int32(1)),
+			Selector: &metav1.LabelSelector{MatchLabels: labels},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: labels},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "etcd-druid", Image: "europe-docker.pkg.dev/gardener-project/releases/gardener/etcd-druid:" + Version}}},
+			},
+		},
+	}
+	for _, obj := range []client.Object{
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: Namespace}},
+		&rbacv1.Role{
+			ObjectMeta: metav1.ObjectMeta{Name: "lodia-etcd-druid", Namespace: Namespace},
+			Rules:      []rbacv1.PolicyRule{{APIGroups: []string{appsv1.GroupName}, Resources: []string{"deployments"}, ResourceNames: []string{Deployment}, Verbs: []string{"get"}}},
+		},
+		&rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "lodia-etcd-druid", Namespace: Namespace},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "lodia-etcd-druid"},
+			Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: reader}},
+		},
+		druid,
+	} {
+		if err := c.Create(ctx, obj); err != nil {
+			return err
+		}
+	}
+	druid.Status = appsv1.DeploymentStatus{ObservedGeneration: druid.Generation, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
+	return c.Status().Update(ctx, druid)
+}
+
+// SetupWithManager has mgr serve every request that an Etcd be reconciled, through c.
+func SetupWithManager(mgr ctrl.Manager, c client.Client) error {
+	return ctrl.NewControllerManagedBy(mgr).Named("etcd-druid").For(&druidv1alpha1.Etcd{}).Complete(reconcile.Func(func(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
+		cp, ok := contract.ControlPlaneOfEtcd(req.Name)
+		if !ok {
+			return reconcile.Result{}, nil
+		}
+		return reconcile.Result{}, Serve(ctx, c, req.Namespace, cp)
+	}))
+}
+
+var serving sync.Mutex
+
+// Serve is a spec reconcile and the roll after it, for an Etcd that asks for one: every member runs the spec and is ready.
+func Serve(ctx context.Context, c client.Client, namespace, cp string) error {
+	// So a test that has served a request and then writes a status finds no other pass on its way over it.
+	serving.Lock()
+	defer serving.Unlock()
+	etcd := &druidv1alpha1.Etcd{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: contract.EtcdName(cp)}, etcd); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if !etcd.DeletionTimestamp.IsZero() || !druidv1alpha1.HasReconcileOperationAnnotation(etcd.ObjectMeta) {
+		return nil
+	}
+	sts, err := StatefulSet(ctx, c, etcd)
+	if err != nil {
+		return err
+	}
+	members := etcd.Spec.Replicas
+	if *sts.Spec.Replicas != members {
+		sts.Spec.Replicas = new(members)
+		if err := c.Update(ctx, sts); err != nil {
+			return err
+		}
+	}
+	sts.Status = appsv1.StatefulSetStatus{
+		ObservedGeneration: sts.Generation, Replicas: members, ReadyReplicas: members, CurrentReplicas: members, UpdatedReplicas: members, AvailableReplicas: members,
+	}
+	if err := c.Status().Update(ctx, sts); err != nil {
+		return err
+	}
+	options := []Option{Members(members, members)}
+	for ordinal := range members {
+		options = append(options, Member(int(ordinal), druidv1alpha1.EtcdMemberStatusReady, "LeaseSucceeded"))
+	}
+	if err := SetStatus(ctx, c, namespace, cp, options...); err != nil {
+		return err
+	}
+	if err := Run(ctx, c, namespace, cp, string(uuid.NewUUID()), druidv1alpha1.LastOperationStateSucceeded, time.Now()); err != nil {
+		return err
+	}
+	return Served(ctx, c, namespace, cp)
 }
 
 type Option func(etcd string, s *druidv1alpha1.EtcdStatus)
@@ -343,25 +442,6 @@ func SnapshotLeases(ctx context.Context, c client.Client, namespace, cp string, 
 		}
 	}
 	return nil
-}
-
-// Etcd stands in for the Datastore controller and not for etcd-druid.
-// Of an Etcd that exists it writes the quota and the resources alone.
-func Etcd(ctx context.Context, c client.Client, namespace, cp string, quota *resource.Quantity, resources corev1.ResourceRequirements) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		etcd := &druidv1alpha1.Etcd{}
-		err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: contract.EtcdName(cp)}, etcd)
-		if client.IgnoreNotFound(err) != nil {
-			return err
-		}
-		etcd.Spec.Etcd.Quota, etcd.Spec.Etcd.Resources = quota, &resources
-		if err == nil {
-			return c.Update(ctx, etcd)
-		}
-		etcd.ObjectMeta = metav1.ObjectMeta{Namespace: namespace, Name: contract.EtcdName(cp)}
-		etcd.Spec.Replicas, etcd.Spec.Labels = 1, map[string]string{lodiav1alpha1.ControlPlaneLabel: cp}
-		return c.Create(ctx, etcd)
-	})
 }
 
 // MemberPod has the labels of etcd-druid's StatefulSet (internal/component/statefulset/builder.go#L134-L140, #L207-L211).

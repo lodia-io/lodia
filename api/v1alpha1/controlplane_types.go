@@ -787,12 +787,12 @@ type ControlPlaneStatus struct {
 	Datastore DatastoreStatus `json:"datastore,omitzero"`
 
 	// snapshots is where this ControlPlane's continuous snapshots are.
-	// The Datastore controller writes it from the Etcd while one exists, and from the target of a restore's copy before that copy starts, keeps it while no Etcd exists, and removes it during the deletion once the prefix is found empty or kept.
+	// The builder writes it from the Etcd while one exists, and from the target of a restore's copy before that copy starts, keeps it while no Etcd exists, and removes it during the deletion once the prefix is found empty or kept.
 	// +optional
 	Snapshots SnapshotLocation `json:"snapshots,omitzero"`
 
 	// restore is the restore this ControlPlane's data came from.
-	// The Datastore controller writes it and keeps it for the ControlPlane's life, with or without a store.
+	// The builder writes it and keeps it for the ControlPlane's life, with or without a store.
 	// +optional
 	Restore RestoreStatus `json:"restore,omitzero"`
 
@@ -955,10 +955,6 @@ type ComponentStatus struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=16
 	Version string `json:"version,omitempty"`
-
-	// memberRestoreDetectionTime is the memberRestore.detectionTime that every replica of the component has restarted for.
-	// +optional
-	MemberRestoreDetectionTime *metav1.Time `json:"memberRestoreDetectionTime,omitempty"`
 }
 
 // Rendered is the render of the addons that was last applied whole.
@@ -1013,27 +1009,13 @@ type HostPort struct {
 	Port int32 `json:"port,omitempty"`
 }
 
-// DatastoreStatus is the store the API server uses. The Datastore controller writes it whole once the store exists.
+// DatastoreStatus is the store the API server uses. The builder writes it whole once the store exists.
 type DatastoreStatus struct {
-	// etcdServers are where the API server reaches etcd, its --etcd-servers.
-	// The host is the name of a Service, which only pods of this namespace resolve.
-	// +required
-	// +listType=atomic
-	// +kubebuilder:validation:MinItems=1
-	// +kubebuilder:validation:MaxItems=9
-	EtcdServers []HostPort `json:"etcdServers,omitempty"`
-
-	// classRef is the DatastoreClass a dedicated etcd was built from.
+	// classRef is the DatastoreClass that every member of a dedicated etcd last ran; a first class, and one of another name, is there as soon as the Etcd names it.
 	// +optional
 	ClassRef DatastoreClassStatus `json:"classRef,omitzero"`
 
 	RolloutCount `json:",inline"`
-
-	// operatorRevision is the operator revision the Etcd was rendered with.
-	// +optional
-	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=128
-	OperatorRevision string `json:"operatorRevision,omitempty"`
 }
 
 // SnapshotLocation is where snapshots are: a store, a bucket in it and a prefix in the bucket.
@@ -1067,7 +1049,7 @@ type SnapshotLocation struct {
 	DatastoreClassName string `json:"datastoreClassName,omitempty"`
 }
 
-// RestoreStatus is a completed restore from a Backup: the Datastore controller writes it once the restored data is cleaned up and a full snapshot of it is in the store.
+// RestoreStatus is a completed restore from a Backup: the builder writes it once the restored data is cleaned up and a full snapshot of it is in the store.
 type RestoreStatus struct {
 	// backupRef is the Backup restored.
 	// +required
@@ -1098,9 +1080,9 @@ type MemberRestoreStatus struct {
 	// +required
 	From MemberRestoreFrom `json:"from,omitempty"`
 
-	// reportTime is when DatastoreReady first reported it, as MemberRestored.
+	// completionTime is when Lodia found the API server, the controller manager and the scheduler restarted for it, every replica of theirs; until then DatastoreReady says MemberRestored.
 	// +optional
-	ReportTime *metav1.Time `json:"reportTime,omitempty"`
+	CompletionTime *metav1.Time `json:"completionTime,omitempty"`
 }
 
 // MemberRestoreFrom is what a member's new data life came from.

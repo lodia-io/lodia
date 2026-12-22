@@ -23,17 +23,17 @@ type Found struct {
 	Behind bool
 	// Refused are the refusals that stand, the reason of the first before the others'.
 	Refused []metav1.Condition
-	// Untold says that this process has not yet learnt of each object whether it is refused.
-	Untold bool
+	// Untold are the reasons under which a refusal on record stands, since this process has not yet learnt that it is over.
+	Untold []string
 	// Notes end the message and stop nothing.
-	// The first reason among them takes the place of Ready.
+	// The first reason among them takes the place of Ready, and one of contract.Refusals that of any after it there.
 	Notes []metav1.Condition
 }
 
 // Report is the one rule by which a condition is made of what a pass found (docs/decisions/conditions-report-availability.md).
 // It returns nil where recorded, the condition on record, stays as it is.
 func Report(recorded *metav1.Condition, generation int64, found Found) *metav1.Condition {
-	if found.Untold && recorded != nil && stands(*recorded, found) {
+	if recorded != nil && stands(*recorded, found) {
 		return nil
 	}
 	var c metav1.Condition
@@ -64,7 +64,7 @@ func Report(recorded *metav1.Condition, generation int64, found Found) *metav1.C
 		c.ObservedGeneration = recorded.ObservedGeneration
 	}
 	for _, note := range found.Notes {
-		if c.Status == metav1.ConditionTrue && c.Reason == lodiav1alpha1.ReasonReady && note.Reason != "" {
+		if c.Status == metav1.ConditionTrue && (c.Reason == lodiav1alpha1.ReasonReady && note.Reason != "" || outranks(note.Reason, c.Reason)) {
 			c.Reason = note.Reason
 		}
 		c.Message += "; " + note.Message
@@ -72,16 +72,20 @@ func Report(recorded *metav1.Condition, generation int64, found Found) *metav1.C
 	return &c
 }
 
-// stands says that recorded names a refusal of an object that nothing found contradicts, as after a change of the leader.
+// stands says that recorded names a refusal that nothing found contradicts, as after a change of the leader.
 func stands(recorded metav1.Condition, found Found) bool {
 	status := metav1.ConditionFalse
 	if found.Counted != nil {
 		status = found.Counted.Status
 	}
-	switch recorded.Reason {
-	case lodiav1alpha1.ReasonRefused, lodiav1alpha1.ReasonObjectsControlledElsewhere, lodiav1alpha1.ReasonRefusedBeforeHold:
-		ranks := contract.Refusals()
-		return recorded.Status == status && (len(found.Refused) == 0 || slices.Index(ranks, recorded.Reason) < slices.Index(ranks, found.Refused[0].Reason))
-	}
-	return false
+	return slices.Contains(found.Untold, recorded.Reason) && recorded.Status == status &&
+		(len(found.Refused) == 0 || outranks(recorded.Reason, found.Refused[0].Reason)) &&
+		!slices.ContainsFunc(found.Notes, func(note metav1.Condition) bool { return outranks(note.Reason, recorded.Reason) })
+}
+
+// outranks says that reason and than are both refusals, and that reason comes first.
+func outranks(reason, than string) bool {
+	ranks := contract.Refusals()
+	rank := slices.Index(ranks, reason)
+	return rank >= 0 && rank < slices.Index(ranks, than)
 }

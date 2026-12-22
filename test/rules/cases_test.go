@@ -630,7 +630,7 @@ func maintenanceSlotHeldLong() []testCase {
 func reconcileErrors() []testCase {
 	const alert = "LodiaReconcileErrors"
 	const failures, total = "controller_runtime_reconcile_errors_total", "controller_runtime_reconcile_total"
-	datastore := operatorAlert("controller", "datastore")
+	controlplane := operatorAlert("controller", "controlplane")
 	reconciles := func(controller string, failed, succeeded int, prefix string, n int) batch {
 		return join(
 			operator(failures, fmt.Sprintf("%s0+%dx%d", prefix, failed, n), "controller", controller),
@@ -642,30 +642,30 @@ func reconcileErrors() []testCase {
 		{
 			name: alert + " on each side of 5%, and without reconciles",
 			series: join(
-				reconciles("datastore", 6, 94, "", 60), reconciles("pki", 4, 96, "", 60), reconciles("tenant", 0, 0, "", 60),
+				reconciles("controlplane", 6, 94, "", 60), reconciles("pki", 4, 96, "", 60), reconciles("tenant", 0, 0, "", 60),
 			),
 			checks: []check{
-				{900, alert, nil}, {930, alert, []alertLabels{datastore}}, {1500, alert, []alertLabels{datastore}},
+				{900, alert, nil}, {930, alert, []alertLabels{controlplane}}, {1500, alert, []alertLabels{controlplane}},
 			},
 		},
 		{
 			name: alert + " reads 15 minutes of reconciles",
 			series: join(
-				operator(failures, "0x20 6+6x80", "controller", "datastore"),
-				operator(total, "0x20 6+6x80", "controller", "datastore", "result", "error"),
-				operator(total, "0+100x20 2094+94x80", "controller", "datastore", "result", "success"),
+				operator(failures, "0x20 6+6x80", "controller", "controlplane"),
+				operator(total, "0x20 6+6x80", "controller", "controlplane", "result", "error"),
+				operator(total, "0+100x20 2094+94x80", "controller", "controlplane", "result", "success"),
 			),
-			checks: []check{{1800, alert, nil}, {2400, alert, []alertLabels{datastore}}},
+			checks: []check{{1800, alert, nil}, {2400, alert, []alertLabels{controlplane}}},
 		},
 		{
 			name: alert + " fires throughout a failover",
 			series: join(
-				operator(failures, "0+6x40 stale", "controller", "datastore"),
-				operator(total, "0+6x40 stale", "controller", "datastore", "result", "error"),
-				operator(total, "0+94x40 stale", "controller", "datastore", "result", "success"),
-				reconciles("datastore", 6, 94, "_x48 ", 40).on(podB),
+				operator(failures, "0+6x40 stale", "controller", "controlplane"),
+				operator(total, "0+6x40 stale", "controller", "controlplane", "result", "error"),
+				operator(total, "0+94x40 stale", "controller", "controlplane", "result", "success"),
+				reconciles("controlplane", 6, 94, "_x48 ", 40).on(podB),
 			),
-			checks: throughout(alert, datastore, 930, 1200, 1230, 1410, 1440, 1800),
+			checks: throughout(alert, controlplane, 930, 1200, 1230, 1410, 1440, 1800),
 		},
 	}
 }

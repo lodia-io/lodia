@@ -103,7 +103,7 @@ func components(apiServer, controllerManager, scheduler lodiav1alpha1.RolloutCou
 }
 
 func datastore(members lodiav1alpha1.RolloutCount) lodiav1alpha1.DatastoreStatus {
-	return lodiav1alpha1.DatastoreStatus{EtcdServers: []lodiav1alpha1.HostPort{{Host: "etcd-client", Port: 2379}}, RolloutCount: members}
+	return lodiav1alpha1.DatastoreStatus{RolloutCount: members}
 }
 
 func steady(cp *lodiav1alpha1.ControlPlane, version string) {
@@ -159,7 +159,7 @@ func golden() []client.Object {
 	failed.Status.Conditions = conditions(failed, map[string]state{lodiav1alpha1.ConditionProgressing: {metav1.ConditionFalse, lodiav1alpha1.ReasonMaintenanceFailed}})
 	failed.Status.Datastore = datastore(count(1, 1))
 	failed.Status.Maintenance = &lodiav1alpha1.MaintenanceStatus{SlotAcquireTime: ago(3 * time.Hour)}
-	failed.Status.MemberRestore = lodiav1alpha1.MemberRestoreStatus{Member: "failed-etcd-0", DetectionTime: *ago(2 * time.Hour), From: lodiav1alpha1.MemberRestoreFromEmpty, ReportTime: ago(2 * time.Hour)}
+	failed.Status.MemberRestore = lodiav1alpha1.MemberRestoreStatus{Member: "failed-etcd-0", DetectionTime: *ago(2 * time.Hour), From: lodiav1alpha1.MemberRestoreFromEmpty, CompletionTime: ago(2 * time.Hour)}
 
 	queued := controlPlane("queued", 5)
 	steady(queued, "v1.38.1")

@@ -41,11 +41,11 @@ So they would not notice that a quota, a policy or a webhook no longer refuses a
 
 ## Code
 
-- `internal/objectwrite/trial.go` — the dry runs of the builder and the Datastore controller, and what a condition says of them.
+- `internal/objectwrite/trial.go` — the dry runs of the builder, and what a condition says of them.
   `TestATrialIsOfWhatTheWritesOfThePassLeaveOpenAndEachPassMakesItAgain` holds which objects are tried.
-- `tries` in it, and `trying` in `internal/controller/datastore/trial.go` — when they are due.
+- `Tries` in it — when they are due.
 - `hold` in `internal/controller/tenant/tenant.go` — both, for Tenant.
 - `internal/apistatus/dryrun.go` — a webhook's "no verdict".
 - `TestAHeldPassTriesTheGrantOnlyUnderARefusal` holds when a pass tries.
-  Over a condition that is not true, `TestAHeldPassTriesTheGrantOverAConditionNotTrue` (Tenant), `TestAHeldWaitTriesTheGrantThroughADipOfItsCount` (the builder) and `TestAHeldPassOverALostQuorumTriesTheGrantAgain` (Datastore) do.
+  Over a condition that is not true, `TestAHeldPassTriesTheGrantOverAConditionNotTrue` (Tenant), `TestAHeldWaitTriesTheGrantThroughADipOfItsCount` (the builder) and `TestAHeldPassOverALostQuorumTriesTheGrantAgain` (the builder, of etcd) do.
   `TestARefusalNoDryRunCanTryIsGrantedInTheWindowAndASlot` holds what is granted.

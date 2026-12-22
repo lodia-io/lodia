@@ -39,14 +39,14 @@ const allowUnhealthyPodEviction = "resources.druid.gardener.cloud/allow-unhealth
 
 // Render also returns a note on a quota that it capped.
 func (e *Engine) Render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, namespaceUID types.UID, generation int, current *Store, claims []corev1.PersistentVolumeClaim, rollout *Rollout, members int32, defaults map[string]lodiav1alpha1.Resources) (*Store, string) {
-	etcd, capped := render(cp, class, namespaceUID, generation, current.object(), claims, rollout.statefulSet(), members, defaults)
+	etcd, capped := render(cp, class, namespaceUID, generation, current.object(), claims, rollout, members, defaults)
 	// The sidecar gets no GOMEMLIMIT: etcd-druid copies spec.backup.env into the compaction Job, which has no limit
 	// (etcd-druid@v0.40.1 internal/controller/compaction/reconciler.go#L550).
 	etcd.Spec.Etcd.EnvVar = goruntime.Env(ptr.Deref(etcd.Spec.Etcd.Resources, corev1.ResourceRequirements{}))
 	return &Store{etcd: etcd}, capped
 }
 
-func render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, namespaceUID types.UID, generation int, current *druidv1alpha1.Etcd, claims []corev1.PersistentVolumeClaim, sts *appsv1.StatefulSet, members int32, defaults map[string]lodiav1alpha1.Resources) (*druidv1alpha1.Etcd, string) {
+func render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, namespaceUID types.UID, generation int, current *druidv1alpha1.Etcd, claims []corev1.PersistentVolumeClaim, rollout *Rollout, members int32, defaults map[string]lodiav1alpha1.Resources) (*druidv1alpha1.Etcd, string) {
 	secret := func(certificate contract.EtcdCertificateRole) corev1.SecretReference {
 		return corev1.SecretReference{Name: contract.EtcdCertificateSecretName(cp.Name, certificate, generation)}
 	}
@@ -76,7 +76,7 @@ func render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass,
 		etcd.UID = current.UID
 	}
 	switch ha := cp.Spec.HighAvailability; {
-	case membersHeld(members, current, sts):
+	case membersHeld(members, current, rollout):
 		etcd.Spec.Replicas = current.Spec.Replicas
 		etcd.Spec.SchedulingConstraints.TopologySpreadConstraints = current.Spec.SchedulingConstraints.TopologySpreadConstraints
 		if value, ok := current.Annotations[allowUnhealthyPodEviction]; ok {
@@ -86,7 +86,7 @@ func render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass,
 		metav1.SetMetaDataAnnotation(&etcd.ObjectMeta, allowUnhealthyPodEviction, "")
 		etcd.Spec.SchedulingConstraints.TopologySpreadConstraints = spread(ha.FailureTolerance, memberLabels(etcd))
 	}
-	if current != nil && (formed(current) || readyMembers(current, sts) > 0) {
+	if current != nil && (formed(current) || readyMembers(current, rollout.statefulSet()) > 0) {
 		metav1.SetMetaDataAnnotation(&etcd.ObjectMeta, lodiav1alpha1.EtcdFormedAnnotation, string(current.UID))
 	}
 	// The class waits, is held or is gone, and what it and the defaults gave the Etcd stays.
@@ -251,7 +251,7 @@ func claimSize(claim corev1.PersistentVolumeClaim) resource.Quantity {
 	return claim.Spec.Resources.Requests[corev1.ResourceStorage]
 }
 
-func membersHeld(members int32, current *druidv1alpha1.Etcd, sts *appsv1.StatefulSet) bool {
+func membersHeld(members int32, current *druidv1alpha1.Etcd, rollout *Rollout) bool {
 	if current == nil {
 		return false
 	}
@@ -262,7 +262,7 @@ func membersHeld(members int32, current *druidv1alpha1.Etcd, sts *appsv1.Statefu
 		_, ready := keptMember(current)
 		return !ready
 	}
-	updated := updatedMembers(current, sts)
+	updated := updatedMembers(current, rollout)
 	return members > current.Spec.Replicas && (updated == nil || *updated < current.Spec.Replicas)
 }
 

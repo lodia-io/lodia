@@ -26,7 +26,7 @@ func TestOnlyTheOperatorsAddressOfAnEtcdNamesItsNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if host, port := store.Endpoint(); host != "dev-etcd-client" || port != 2379 {
+	if host, port := etcddruid.Endpoint("dev-etcd"); host != "dev-etcd-client" || port != 2379 {
 		t.Errorf("the API server reaches its etcd at %s:%d, want dev-etcd-client:2379", host, port)
 	}
 	dialed, err := store.Client()

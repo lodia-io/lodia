@@ -1,17 +1,16 @@
 ---
-description: "The five controllers of the Lodia operator, what each does for a hosted control plane, and the conditions it reports."
+description: "The four controllers of the Lodia operator, what each does for a hosted control plane, and the conditions it reports."
 ---
 
 # Controllers
 
-Lodia is one operator with five controllers.
-All five work on the same `ControlPlane`: each does one part and reports it in conditions of its own.
+Lodia is one operator with four controllers.
+All four work on the same `ControlPlane`: each does one part and reports it in conditions of its own.
 
 | Controller | Looks after | Reports |
 |---|---|---|
 | PKI | certificates, keys and kubeconfigs, and the [tokens of components](../guides/access.md#for-a-component) | `CertificatesReady`, `CAValidityAcceptable` |
-| Datastore | etcd, its backups and [whether they restore](rehearsed-restores.md) | `DatastoreReady`, `BackupReady` |
-| Control plane | the API server, the controller manager, the scheduler, and how they are reached; versions, windows and upgrades | `APIServerReady`, `RoutesReady` or `LoadBalancerReady`, `Rehearsed`, `Progressing`, `Ready` |
+| Control plane | etcd, its backups and [whether they restore](rehearsed-restores.md); the API server, the controller manager, the scheduler, and how they are reached; versions, windows and upgrades | `DatastoreReady`, `BackupReady`, `APIServerReady`, `RoutesReady` or `LoadBalancerReady`, `Rehearsed`, `Progressing`, `Ready` |
 | Tenant | what is inside the cluster: the rights of Lodia and the administrators, kube-proxy, CoreDNS, the agents, the rules that `kubeadm join` needs | `AccessReady`, `AddonsApplied`, `AddonsAvailable` |
 | Health | whether the API answers, and whether the nodes do | `Reachable`, `ControllersLeading`, `ControllerManagerHeld` |
 

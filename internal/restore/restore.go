@@ -71,7 +71,7 @@ func Final(backup *lodiav1alpha1.Backup, ready *metav1.Condition) bool {
 	return false
 }
 
-// Failed says whether Datastore and PKI stop waiting for a Backup and ask a person to restore another.
+// Failed says whether the builder and PKI stop waiting for a Backup and ask a person to restore another.
 // An object of another owner's is enough for that, although the Backup goes on once that object is gone.
 func Failed(backup *lodiav1alpha1.Backup, ready *metav1.Condition) bool {
 	if Final(backup, ready) {

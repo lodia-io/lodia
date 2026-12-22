@@ -738,9 +738,9 @@ func markedAs(status metav1.ConditionStatus, reason string) func(*lodiav1alpha1.
 
 func TestARestoreRegistersOnItsBackupBeforeItsCopyTask(t *testing.T) {
 	t.Parallel()
-	r := newRestore(t, restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) }})
+	r := newRestore(t, restoreSetup{before: func(r *restore) { leave(r.ns) }})
 	created := false
-	checking := interceptor.NewClient(unpaused(k8s), interceptor.Funcs{
+	checking := interceptor.NewClient(k8s, interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 			if _, ok := obj.(*druidv1alpha1.EtcdCopyBackupsTask); ok {
 				created = true
@@ -765,9 +765,9 @@ func TestARestoreRegistersOnItsBackupBeforeItsCopyTask(t *testing.T) {
 
 func TestARegistrationThatFailsEndsThePass(t *testing.T) {
 	t.Parallel()
-	r := newRestore(t, restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) }})
+	r := newRestore(t, restoreSetup{before: func(r *restore) { leave(r.ns) }})
 	errRegistration := errors.New("injected: the Backup cannot be patched")
-	failing := interceptor.NewClient(unpaused(k8s), interceptor.Funcs{
+	failing := interceptor.NewClient(k8s, interceptor.Funcs{
 		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 			if _, ok := obj.(*lodiav1alpha1.Backup); ok {
 				return errRegistration
@@ -817,9 +817,9 @@ func TestNoRestoreRegistersOnACopyMarkedAsGoing(t *testing.T) {
 
 func TestAMarkThatLandsBeforeARegistrationRefusesIt(t *testing.T) {
 	t.Parallel()
-	r := newRestore(t, restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) }})
+	r := newRestore(t, restoreSetup{before: func(r *restore) { leave(r.ns) }})
 	marked := false
-	marking := interceptor.NewClient(unpaused(k8s), interceptor.Funcs{
+	marking := interceptor.NewClient(k8s, interceptor.Funcs{
 		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 			if _, ok := obj.(*lodiav1alpha1.Backup); ok && !marked {
 				marked = true

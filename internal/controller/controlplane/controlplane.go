@@ -1,7 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package controlplane is the builder, the controller that decides what a ControlPlane may run and writes its Services, routes and Deployments
+// Package controlplane is the builder, the controller that decides what a ControlPlane may run, runs its etcd and writes its Services, routes and Deployments
 // (docs/decisions/one-controller-builds-a-control-plane.md).
 package controlplane
 
@@ -9,6 +9,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -24,6 +26,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/consistency"
+	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/controller/lifecycle"
 	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/objectwrite"
@@ -46,9 +49,10 @@ type Reconciler struct {
 	// Reader must not be a cache.
 	Reader client.Reader
 	Record *consistency.Record
-	// Decider and Parts get the fields above from SetupWithManager, and the field manager.
-	Decider *lifecycle.Decider
-	Parts   *workloads.Parts
+	// Decider, Datastore and Parts get the fields above from SetupWithManager, and the field manager.
+	Decider   *lifecycle.Decider
+	Datastore *datastore.Part
+	Parts     *workloads.Parts
 
 	written objectwrite.Memory
 
@@ -58,31 +62,43 @@ type Reconciler struct {
 
 // tenant is what the passes over one ControlPlane leave the next.
 type tenant struct {
-	uid    types.UID
-	memory workloads.Memory
+	uid       types.UID
+	datastore datastore.Memory
+	workloads workloads.Memory
 }
 
-// +kubebuilder:rbac:groups=lodia.io,resources=controlplanes,verbs=get;list;watch
+// +kubebuilder:rbac:groups=lodia.io,resources=controlplanes,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/status,verbs=patch
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/finalizers,verbs=update
-// +kubebuilder:rbac:groups=lodia.io,resources=backups,verbs=get;list;watch;create
-// +kubebuilder:rbac:groups=lodia.io,resources=datastoreclasses,verbs=list;watch
+// +kubebuilder:rbac:groups=lodia.io,resources=backups,verbs=get;list;watch;create;patch
+// +kubebuilder:rbac:groups=lodia.io,resources=datastoreclasses,verbs=get;list;watch
+// +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcds,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcdopstasks;etcdcopybackupstasks,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=apps,resources=replicasets,verbs=list
 // +kubebuilder:rbac:groups="",resources=services;configmaps,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;patch;delete
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
+// No call needs the delete on secrets.
+// Without it OwnerReferencesPermissionEnforcement refuses the ownerRef of an adoption.
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=list;patch;delete
+// +kubebuilder:rbac:groups="",resources=namespaces,verbs=get
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=list
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list
+// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=list
+// +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=tlsroutes,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways,verbs=list;watch
 // +kubebuilder:rbac:groups=gateway.envoyproxy.io,resources=backendtrafficpolicies,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
+// The chart writes the get on etcd-druid's Deployment as a Role in its namespace, which no marker can name.
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 	r.Decider.Client, r.Decider.Reader, r.Decider.Manager = r.Client, r.Reader, FieldManager
 	r.Decider.Events = mgr.GetEventRecorder("lodia.io/" + Name)
+	r.Datastore.Client, r.Datastore.Reader, r.Datastore.Manager = r.Client, r.Reader, FieldManager
 	r.Parts.Client, r.Parts.Reader, r.Parts.Manager = r.Client, r.Reader, FieldManager
 	b := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
@@ -92,6 +108,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 		}).
 		For(&lodiav1alpha1.ControlPlane{})
 	r.Decider.Watch(b)
+	if err := r.Datastore.Watch(b); err != nil {
+		return err
+	}
 	if err := r.Parts.Watch(mgr, b); err != nil {
 		return err
 	}
@@ -118,20 +137,28 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 }
 
 // pass decides, and where the decision moves nothing that the parts go by, has them act and decides again by what they found.
-// It ends with one write of the status, unless a read of the cache fails or the object is gone by then.
+// It ends with one write of the status, unless a read of the cache fails, or the object is gone by then or let go.
 func (r *Reconciler) pass(ctx context.Context, record *lodiav1alpha1.ControlPlane) (ctrl.Result, error) {
-	rollouts, err := r.Parts.Rollouts(ctx, record)
-	if err != nil {
-		return ctrl.Result{}, err
+	t := r.tenant(record)
+	paused, deleted := ptr.Deref(record.Spec.Paused, false), !record.DeletionTimestamp.IsZero()
+	seen := &seen{}
+	if !paused && !deleted {
+		var err error
+		if record, seen, err = r.look(ctx, record, t); err != nil {
+			return ctrl.Result{}, client.IgnoreNotFound(err)
+		}
 	}
-	d, unread := r.decide(ctx, record, rollouts)
+	d, unread := r.decide(ctx, record, seen.told, seen.rollouts)
 	if d == nil {
 		return ctrl.Result{}, unread
 	}
-	if idle := ptr.Deref(record.Spec.Paused, false) || !record.DeletionTimestamp.IsZero(); idle || d.Moves(record) {
+	if paused || d.Moves(record) {
 		return ctrl.Result{}, errors.Join(unread, r.Decider.Write(ctx, record, func(*lodiav1alpha1.ControlPlane) {}, d))
 	}
-	found := r.act(ctx, record, d)
+	found := r.act(ctx, record, d, t, seen)
+	if found.datastore.Released {
+		return ctrl.Result{}, errors.Join(unread, found.err)
+	}
 	newest := &lodiav1alpha1.ControlPlane{}
 	if err := client.IgnoreNotFound(r.Get(ctx, client.ObjectKeyFromObject(record), newest)); err != nil {
 		return ctrl.Result{}, errors.Join(unread, found.err, err)
@@ -142,54 +169,116 @@ func (r *Reconciler) pass(ctx context.Context, record *lodiav1alpha1.ControlPlan
 	}
 	laid := newest.DeepCopy()
 	found.lay(laid)
-	d, again := r.decide(ctx, laid, found.deployed.Rollouts(rollouts))
+	d, again := r.decide(ctx, laid, laid.Status.MemberRestore, found.rollouts(seen.rollouts))
 	if d == nil {
 		return ctrl.Result{}, errors.Join(unread, found.err, again)
 	}
 	if err := errors.Join(unread, found.err, again, r.Decider.Write(ctx, newest, found.lay, d)); err != nil {
 		return ctrl.Result{}, err
 	}
-	next := found.deployed.Again
-	if next == 0 || d.Again > 0 && d.Again < next {
-		next = d.Again
-	}
-	return ctrl.Result{RequeueAfter: next}, nil
+	return ctrl.Result{RequeueAfter: consistency.Soonest(found.again, d.Again)}, nil
 }
 
-func (r *Reconciler) decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rollouts map[string]workloads.Rollout) (*lifecycle.Decision, error) {
+// seen is what a pass finds before its first decision, and nothing for a tenant that is paused or deleted.
+type seen struct {
+	told     lodiav1alpha1.MemberRestoreStatus
+	etcd     *datastore.Look
+	rollouts map[string]workloads.Rollout
+}
+
+// look returns the copy with the datastore's finalizer, which stands before anything is created.
+func (r *Reconciler) look(ctx context.Context, record *lodiav1alpha1.ControlPlane, t *tenant) (*lodiav1alpha1.ControlPlane, *seen, error) {
 	ctx, cancel := context.WithTimeout(ctx, partTimeout)
 	defer cancel()
-	return r.Decider.Decide(ctx, cp, rollouts)
+	record, err := r.Datastore.Hold(ctx, record)
+	if err != nil {
+		return nil, nil, err
+	}
+	out := &seen{told: r.Datastore.Latches.Record(record)}
+	if out.etcd, err = r.Datastore.Look(ctx, record, &t.datastore); err != nil {
+		return nil, nil, err
+	}
+	rollouts, err := r.Parts.Rollouts(ctx, record)
+	if err != nil {
+		return nil, nil, err
+	}
+	out.rollouts = withEtcd(rollouts, out.etcd.Rollout())
+	return record, out, nil
 }
 
-// found is what the parts of a pass found.
+func withEtcd(rollouts map[string]workloads.Rollout, etcd *datastore.Rollout) map[string]workloads.Rollout {
+	out := maps.Clone(rollouts)
+	delete(out, lifecycle.Etcd)
+	if etcd != nil {
+		out[lifecycle.Etcd] = workloads.Rollout{Revision: etcd.Revision, Count: etcd.Count}
+	}
+	return out
+}
+
+func (r *Reconciler) decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane, told lodiav1alpha1.MemberRestoreStatus, rollouts map[string]workloads.Rollout) (*lifecycle.Decision, error) {
+	ctx, cancel := context.WithTimeout(ctx, partTimeout)
+	defer cancel()
+	return r.Decider.Decide(ctx, cp, told, rollouts)
+}
+
+// found is what the parts of a pass found, and for a deleted tenant the datastore's alone.
 type found struct {
-	writes   *objectwrite.Pass
-	exposed  *workloads.Exposed
-	deployed *workloads.Deployed
-	err      error
+	writes    *objectwrite.Pass
+	exposed   *workloads.Exposed
+	datastore *datastore.Built
+	deployed  *workloads.Deployed
+	err       error
+	again     time.Duration
 }
 
 func (f *found) lay(next *lodiav1alpha1.ControlPlane) {
-	f.exposed.Lay(next, f.writes)
-	f.deployed.Lay(next, f.writes)
+	if f.deployed != nil {
+		f.exposed.Lay(next, f.writes)
+		f.deployed.Lay(next, f.writes)
+	}
+	f.datastore.Lay(next, f.writes)
 }
 
-func (r *Reconciler) act(ctx context.Context, record *lodiav1alpha1.ControlPlane, d *lifecycle.Decision) *found {
-	memory := r.tenant(record)
+func (f *found) rollouts(before map[string]workloads.Rollout) map[string]workloads.Rollout {
+	if f.deployed == nil {
+		return before
+	}
+	return withEtcd(f.deployed.Rollouts(before), f.datastore.Rollout)
+}
+
+func (r *Reconciler) act(ctx context.Context, record *lodiav1alpha1.ControlPlane, d *lifecycle.Decision, t *tenant, seen *seen) *found {
 	writer := objectwrite.Writer{Client: r.Client, Live: r.Reader, Manager: FieldManager, Memory: &r.written}
 	out := &found{writes: writer.Pass(record, r.Parts.Held(record))}
+	if !record.DeletionTimestamp.IsZero() {
+		within(ctx, func(ctx context.Context) {
+			out.datastore = r.Datastore.Finalize(ctx, record, out.writes, &t.datastore)
+		})
+		out.err, out.again = out.datastore.Err, out.datastore.Again
+		return out
+	}
 	within(ctx, func(ctx context.Context) {
-		out.exposed = r.Parts.Expose(ctx, record, out.writes, memory)
+		out.exposed = r.Parts.Expose(ctx, record, out.writes, &t.workloads)
 	})
 	within(ctx, func(ctx context.Context) {
-		out.deployed = r.Parts.Deploy(ctx, record, out.writes, memory, out.exposed)
+		out.datastore = r.Datastore.Build(ctx, record, out.writes, &t.datastore, seen.etcd)
 	})
-	out.err = errors.Join(out.exposed.Err, out.deployed.Err)
+	within(ctx, func(ctx context.Context) {
+		out.deployed = r.Parts.Deploy(ctx, record, out.writes, &t.workloads, out.exposed, out.datastore.Serves(record))
+	})
+	out.err = errors.Join(out.exposed.Err, out.datastore.Err, out.deployed.Err)
+	// After the last write of every part, so that a webhook that hangs holds up none of them.
+	within(ctx, func(ctx context.Context) {
+		out.err = errors.Join(out.err, out.writes.Try(ctx, slices.Concat(out.exposed.Tries, out.datastore.Tries, out.deployed.Tries)...))
+	})
 	if d.CreateBackup != "" {
 		within(ctx, func(ctx context.Context) {
 			out.err = errors.Join(out.err, r.createBackup(ctx, record, d.CreateBackup))
 		})
+	}
+	out.again = consistency.Soonest(out.exposed.Again, out.datastore.Again, out.deployed.Again)
+	// No event tells of the end of a refusal.
+	if out.writes.Refused() {
+		out.again = consistency.Soonest(out.again, time.Minute)
 	}
 	return out
 }
@@ -212,7 +301,7 @@ func (r *Reconciler) createBackup(ctx context.Context, cp *lodiav1alpha1.Control
 }
 
 // tenant forgets all that is remembered of another object of the name.
-func (r *Reconciler) tenant(cp *lodiav1alpha1.ControlPlane) *workloads.Memory {
+func (r *Reconciler) tenant(cp *lodiav1alpha1.ControlPlane) *tenant {
 	key := client.ObjectKeyFromObject(cp)
 	r.remembering.Lock()
 	defer r.remembering.Unlock()
@@ -223,7 +312,7 @@ func (r *Reconciler) tenant(cp *lodiav1alpha1.ControlPlane) *workloads.Memory {
 		r.written.Forget(key)
 		r.tenants[key] = &tenant{uid: cp.UID}
 	}
-	return &r.tenants[key].memory
+	return r.tenants[key]
 }
 
 func (r *Reconciler) gone(ctx context.Context, key types.NamespacedName) error {
@@ -233,5 +322,5 @@ func (r *Reconciler) gone(ctx context.Context, key types.NamespacedName) error {
 	r.written.Forget(key)
 	ctx, cancel := context.WithTimeout(ctx, partTimeout)
 	defer cancel()
-	return r.Parts.Unpublish(ctx, key)
+	return errors.Join(r.Datastore.Gone(ctx, key), r.Parts.Unpublish(ctx, key))
 }

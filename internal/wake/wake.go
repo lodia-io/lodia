@@ -25,9 +25,9 @@ func On(reads, wakes func(*lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPla
 	}}
 }
 
-// Copy holds no labels, owner references or managed fields, and of the annotations only those named.
-func Copy(cp *lodiav1alpha1.ControlPlane, annotations ...string) *lodiav1alpha1.ControlPlane {
-	c := &lodiav1alpha1.ControlPlane{
+// Copy holds no labels, annotations, owner references or managed fields.
+func Copy(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
+	return &lodiav1alpha1.ControlPlane{
 		TypeMeta: cp.TypeMeta,
 		ObjectMeta: metav1.ObjectMeta{
 			Name:              cp.Name,
@@ -41,17 +41,10 @@ func Copy(cp *lodiav1alpha1.ControlPlane, annotations ...string) *lodiav1alpha1.
 		},
 		Spec: *cp.Spec.DeepCopy(),
 	}
-	for _, key := range annotations {
-		if value, ok := cp.Annotations[key]; ok {
-			metav1.SetMetaDataAnnotation(&c.ObjectMeta, key, value)
-		}
-	}
-	return c
 }
 
-func Clear(c *lodiav1alpha1.ControlPlane, kept ...string) {
-	c.ResourceVersion, c.CreationTimestamp = "", metav1.Time{}
-	c.Finalizers = slices.DeleteFunc(c.Finalizers, func(f string) bool { return !slices.Contains(kept, f) })
+func Clear(c *lodiav1alpha1.ControlPlane) {
+	c.ResourceVersion, c.CreationTimestamp, c.Finalizers = "", metav1.Time{}, nil
 }
 
 type Part uint8

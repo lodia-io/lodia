@@ -24,6 +24,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/restore"
@@ -56,7 +57,7 @@ func restoreTaskMeta(cp *lodiav1alpha1.ControlPlane) metav1.ObjectMeta {
 // restoreFirst returns no condition once the copy is in the ControlPlane's prefix: an Etcd that starts before would start empty.
 // A location is what status.snapshots has to record first.
 // A Backup that is being deleted still serves those that registered on it before its mark.
-func (r *Reconciler) restoreFirst(ctx context.Context, cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, rendered *etcddruid.Store) (*metav1.Condition, time.Duration, *lodiav1alpha1.SnapshotLocation, error) {
+func (r *Part) restoreFirst(ctx context.Context, cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, rendered *etcddruid.Store) (*metav1.Condition, time.Duration, *lodiav1alpha1.SnapshotLocation, error) {
 	name := cp.Spec.RestoreFrom.BackupRef.Name
 	backup := &lodiav1alpha1.Backup{}
 	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, backup); err != nil {
@@ -90,7 +91,7 @@ func (r *Reconciler) restoreFirst(ctx context.Context, cp *lodiav1alpha1.Control
 			condition := notReady(lodiav1alpha1.ReasonRestoreFailed, fmt.Sprintf("Backup %s is being deleted, and this ControlPlane was not registered on it when its copy was marked as going; restore another Backup", name))
 			return &condition, 0, nil, nil
 		}
-		if err := patchRestores(ctx, r.Client, FieldManager, backup, append(registered, cp.UID)); err != nil {
+		if err := patchRestores(ctx, r.Client, r.Manager, backup, append(registered, cp.UID)); err != nil {
 			return nil, 0, nil, fmt.Errorf("register on Backup %s: %w", name, err)
 		}
 	}
@@ -103,7 +104,7 @@ func (r *Reconciler) restoreFirst(ctx context.Context, cp *lodiav1alpha1.Control
 		if target := *rendered.Snapshots(); cp.Status.Snapshots != target {
 			return restoring(fmt.Sprintf("recording status.snapshots, where the copy of Backup %s goes, before the copy", name)), 0, &target, nil
 		}
-		if err := r.Druid.CopyFrom(ctx, r.Client, FieldManager, restoreTaskMeta(cp), recorded.SnapshotLocation, lodiav1alpha1.EtcdBackupSecret.Name(cp.Name), rendered); err != nil {
+		if err := r.Druid.CopyFrom(ctx, r.Client, r.Manager, restoreTaskMeta(cp), recorded.SnapshotLocation, lodiav1alpha1.EtcdBackupSecret.Name(cp.Name), rendered); err != nil {
 			return nil, 0, nil, err
 		}
 		return restoring(copying), 0, nil, nil
@@ -170,7 +171,7 @@ func incompatible(cp *lodiav1alpha1.ControlPlane, backup *lodiav1alpha1.Backup, 
 	return ""
 }
 
-func (r *Reconciler) storeDiffers(ctx context.Context, cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, backup *lodiav1alpha1.Backup, recorded lodiav1alpha1.BackupSnapshotLocation, rendered *etcddruid.Store) (string, error) {
+func (r *Part) storeDiffers(ctx context.Context, cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, backup *lodiav1alpha1.Backup, recorded lodiav1alpha1.BackupSnapshotLocation, rendered *etcddruid.Store) (string, error) {
 	store := rendered.Snapshots()
 	if store == nil {
 		return fmt.Sprintf("DatastoreClass %s has no backup store, while Backup %s was sealed in %s: point the class back at that store, or restore another Backup", class.Name, backup.Name, storeOf(recorded.SnapshotLocation)), nil
@@ -193,7 +194,7 @@ func (r *Reconciler) storeDiffers(ctx context.Context, cp *lodiav1alpha1.Control
 type restoreCheck struct {
 	// restored is set once the restore is complete.
 	restored lodiav1alpha1.RestoreStatus
-	// condition is DatastoreReady until then.
+	// condition is what the Etcd counts as until then.
 	condition    *metav1.Condition
 	requeueAfter time.Duration
 }
@@ -202,67 +203,74 @@ func (c restoreCheck) reported(cp *lodiav1alpha1.ControlPlane, readiness metav1.
 	switch {
 	case c.condition != nil:
 		return *c.condition
-	case cp.Spec.RestoreFrom == (lodiav1alpha1.RestoreFrom{}) || c.restored != (lodiav1alpha1.RestoreStatus{}) || cp.Status.Restore != (lodiav1alpha1.RestoreStatus{}):
+	case !restores(cp) || c.restored != (lodiav1alpha1.RestoreStatus{}):
 		return readiness
 	}
 	return *restoring(readiness.Message)
 }
 
+// restores says that cp has a restore ahead of it, or under way.
+func restores(cp *lodiav1alpha1.ControlPlane) bool {
+	return cp.Spec.RestoreFrom != (lodiav1alpha1.RestoreFrom{}) && cp.Status.Restore == (lodiav1alpha1.RestoreStatus{})
+}
+
 // restoreMembers asks for one member until the restore is complete.
 // The sidecar restores that one, and the others then join it as learners and restore nothing
 // (etcd-backup-restore@v0.46.0 pkg/initializer/initializer.go#L56-L105).
-func (r *Reconciler) restoreMembers(ctx context.Context, p *pass) error {
+func (r *Part) restoreMembers(ctx context.Context, p *pass) error {
 	cp := p.cp
-	if cp.Spec.RestoreFrom != (lodiav1alpha1.RestoreFrom{}) && p.current != nil {
+	p.members = memberCount(cp)
+	if cp.Spec.RestoreFrom == (lodiav1alpha1.RestoreFrom{}) {
+		return nil
+	}
+	if restores(cp) && p.current != nil {
 		var err error
-		if p.check, err = r.checkRestore(ctx, cp, p.current, p.rollout); err != nil {
+		p.check, err = r.checkRestore(ctx, cp, p.current, p.rollout)
+		p.again = consistency.Soonest(p.again, p.check.requeueAfter)
+		if err != nil {
 			return err
 		}
 	}
-	p.members = memberCount(cp)
+	restored := !restores(cp) || p.check.restored != (lodiav1alpha1.RestoreStatus{})
+	if restored {
+		p.failed = errors.Join(p.failed, r.tidyRestore(ctx, cp))
+	}
 	switch {
-	case cp.Spec.RestoreFrom == (lodiav1alpha1.RestoreFrom{}) || p.check.restored != (lodiav1alpha1.RestoreStatus{}) || p.members == 1:
 	case p.current == nil:
 		// Over claims that are left, each member restarts with the members that its data names.
 		p.members = r.claimedMembers(cp.Name, p.claims, p.members)
-	default:
-		// An Etcd that was raised stays so, also when the check could not run.
-		if p.current.Members() <= 1 {
-			p.members = 1
-		}
+	// An Etcd that was raised stays so, also when the check could not run.
+	case !restored && p.current.Members() <= 1:
+		p.members = 1
 	}
 	return nil
 }
 
-func (r *Reconciler) gateFirstEtcd(ctx context.Context, p *pass) (*outcome, error) {
+func (r *Part) gateFirstEtcd(ctx context.Context, p *pass) (err error) {
 	// Claims of this ControlPlane's hold the data of an Etcd that it had.
 	if p.current != nil || len(p.claims) > 0 {
-		return nil, nil
+		return nil
 	}
-	var first *metav1.Condition
-	var requeueAfter time.Duration
-	var snapshots *lodiav1alpha1.SnapshotLocation
-	var err error
-	// Nothing to check for a restore that is recorded: its data, cleaned up, is in this ControlPlane's prefix.
 	switch {
 	case p.cp.Spec.RestoreFrom == (lodiav1alpha1.RestoreFrom{}):
-		first, err = r.caPredates(ctx, p.cp)
-	case p.cp.Status.Restore == (lodiav1alpha1.RestoreStatus{}):
-		first, requeueAfter, snapshots, err = r.restoreFirst(ctx, p.cp, p.class, p.rendered)
+		p.awaited, err = r.caPredates(ctx, p.cp)
+	case restores(p.cp):
+		var again time.Duration
+		p.awaited, again, p.snapshots, err = r.restoreFirst(ctx, p.cp, p.class, p.rendered)
+		p.again = consistency.Soonest(p.again, again)
 	}
-	if first == nil {
-		return nil, err
-	}
-	return &outcome{condition: *first, requeueAfter: requeueAfter, snapshots: snapshots}, err
+	return err
 }
 
-// +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get
-
-// checkRestore goes by the marker in the etcd and by a full snapshot that holds it, and never by a status.
+// checkRestore goes by the marker in the etcd and by a full snapshot that holds it.
 // A check that cannot run changes nothing.
-func (r *Reconciler) checkRestore(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, rollout *etcddruid.Rollout) (restoreCheck, error) {
+func (r *Part) checkRestore(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, rollout *etcddruid.Rollout) (restoreCheck, error) {
 	if etcd.ReadyMembers(rollout) == 0 {
 		return restoreCheck{}, nil
+	}
+	defer r.looks.Add(-1)
+	if r.looks.Add(1) > r.RestoreLooks {
+		return restoreCheck{condition: restoring("waiting for a place to look into the etcd of " + cp.Name), requeueAfter: 10 * time.Second}, nil
 	}
 	c, err := r.EtcdClient(ctx, etcd)
 	if err != nil {
@@ -297,9 +305,9 @@ func (r *Reconciler) checkRestore(ctx context.Context, cp *lodiav1alpha1.Control
 		return restoreCheck{}, err
 	}
 	if held >= revision {
-		return restoreCheck{restored: restored(cp, value)}, r.tidyRestore(ctx, cp)
+		return restoreCheck{restored: lodiav1alpha1.RestoreStatus{BackupRef: value.Backup, SourceRef: value.Source, CompletionTime: metav1.Now()}}, nil
 	}
-	state, wait, err := r.Druid.RestoredSnapshot(ctx, r.Client, r.Clock, FieldManager, restoreTaskMeta(cp), etcd)
+	state, wait, err := r.Druid.RestoredSnapshot(ctx, r.Client, r.Clock, r.Manager, restoreTaskMeta(cp), etcd)
 	if err != nil {
 		return restoreCheck{}, err
 	}
@@ -308,7 +316,7 @@ func (r *Reconciler) checkRestore(ctx context.Context, cp *lodiav1alpha1.Control
 	if ignored {
 		message += fmt.Sprintf("; ignored Lease %s, created before Etcd %s", etcd.FullSnapshotLease(), etcd.Name())
 	}
-	return restoreCheck{condition: restoring(message), requeueAfter: sooner(10*time.Second, wait)}, nil
+	return restoreCheck{condition: restoring(message), requeueAfter: consistency.Soonest(10*time.Second, wait)}, nil
 }
 
 func request(ctx context.Context, call func(context.Context) error) error {
@@ -317,34 +325,23 @@ func request(ctx context.Context, call func(context.Context) error) error {
 	return call(ctx)
 }
 
-// unanswered changes nothing of a recorded restore: its Etcd's readiness stands.
 func unanswered(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, err error) restoreCheck {
 	logf.FromContext(ctx).Error(err, "check the restore in the etcd", "etcd", etcd.Name())
-	check := restoreCheck{requeueAfter: 10 * time.Second}
-	if cp.Status.Restore == (lodiav1alpha1.RestoreStatus{}) {
-		check.condition = restoring("waiting for etcd of " + cp.Name + " to answer")
-	}
-	return check
+	return restoreCheck{condition: restoring("waiting for etcd of " + cp.Name + " to answer"), requeueAfter: 10 * time.Second}
 }
 
 // cleanUp returns the marker's value and revision, or the check that stops the restore here.
-func (r *Reconciler) cleanUp(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, c *clientv3.Client) (restoreMarker, int64, *restoreCheck, error) {
-	var value restoreMarker
-	// The Backup of a recorded restore may be gone.
-	if recorded := cp.Status.Restore; recorded != (lodiav1alpha1.RestoreStatus{}) {
-		value = restoreMarker{Backup: recorded.BackupRef, Source: recorded.SourceRef}
-	} else {
-		name := cp.Spec.RestoreFrom.BackupRef.Name
-		backup := &lodiav1alpha1.Backup{}
-		if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, backup); err != nil {
-			if apierrors.IsNotFound(err) {
-				condition := notReady(lodiav1alpha1.ReasonBackupNotFound, "no Backup "+name)
-				return restoreMarker{}, 0, &restoreCheck{condition: &condition}, nil
-			}
-			return restoreMarker{}, 0, nil, fmt.Errorf("read Backup %s: %w", name, err)
+func (r *Part) cleanUp(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, c *clientv3.Client) (restoreMarker, int64, *restoreCheck, error) {
+	name := cp.Spec.RestoreFrom.BackupRef.Name
+	backup := &lodiav1alpha1.Backup{}
+	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, backup); err != nil {
+		if apierrors.IsNotFound(err) {
+			condition := notReady(lodiav1alpha1.ReasonBackupNotFound, "no Backup "+name)
+			return restoreMarker{}, 0, &restoreCheck{condition: &condition}, nil
 		}
-		value = restoreMarker{Backup: lodiav1alpha1.UIDReference{Name: backup.Name, UID: backup.UID}, Source: backup.Status.SourceRef}
+		return restoreMarker{}, 0, nil, fmt.Errorf("read Backup %s: %w", name, err)
 	}
+	value := restoreMarker{Backup: lodiav1alpha1.UIDReference{Name: backup.Name, UID: backup.UID}, Source: backup.Status.SourceRef}
 	var seal *clientv3.GetResponse
 	if err := request(ctx, func(ctx context.Context) (err error) {
 		seal, err = c.Get(ctx, contract.BackupSealKey(value.Backup.UID))
@@ -380,20 +377,15 @@ func (r *Reconciler) cleanUp(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 	return value, revision, nil, nil
 }
 
-func restored(cp *lodiav1alpha1.ControlPlane, value restoreMarker) lodiav1alpha1.RestoreStatus {
-	status := lodiav1alpha1.RestoreStatus{BackupRef: value.Backup, SourceRef: value.Source, CompletionTime: metav1.Now()}
-	if recorded := cp.Status.Restore; recorded != (lodiav1alpha1.RestoreStatus{}) && recorded.BackupRef.UID == value.Backup.UID {
-		status.CompletionTime = recorded.CompletionTime
-	}
-	return status
-}
-
-func (r *Reconciler) tidyRestore(ctx context.Context, cp *lodiav1alpha1.ControlPlane) error {
+func (r *Part) tidyRestore(ctx context.Context, cp *lodiav1alpha1.ControlPlane) error {
 	key := client.ObjectKey{Namespace: cp.Namespace, Name: restoreTaskPrefix + string(cp.UID)}
 	var errs []error
 	for _, task := range []client.Object{r.Druid.CopyTaskObject(), r.Druid.SnapshotTaskObject()} {
 		if err := r.Get(ctx, key, task); err != nil {
 			errs = append(errs, client.IgnoreNotFound(err))
+			continue
+		}
+		if !task.GetDeletionTimestamp().IsZero() {
 			continue
 		}
 		if err := client.IgnoreNotFound(r.Delete(ctx, task, client.Preconditions{UID: new(task.GetUID())})); err != nil {
@@ -405,7 +397,7 @@ func (r *Reconciler) tidyRestore(ctx context.Context, cp *lodiav1alpha1.ControlP
 
 // caPredates refuses an empty etcd under a cluster CA that is older than the ControlPlane
 // (docs/decisions/etcd-data-belongs-to-a-uid.md).
-func (r *Reconciler) caPredates(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*metav1.Condition, error) {
+func (r *Part) caPredates(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*metav1.Condition, error) {
 	name := lodiav1alpha1.CABundleSecret.Name(cp.Name)
 	bundle := &corev1.Secret{}
 	err := r.Reader.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, bundle)
@@ -414,7 +406,7 @@ func (r *Reconciler) caPredates(ctx context.Context, cp *lodiav1alpha1.ControlPl
 	}
 	if len(bundle.Data[lodiav1alpha1.CACertKey]) == 0 {
 		condition := notReady(lodiav1alpha1.ReasonWaitingForCertificates,
-			name+" does not exist or holds no ca.crt: PKI writes it before every etcd generation, so it is lost, and the first Etcd waits for it, since the age of the cluster CA it holds decides whether an empty etcd may start; CertificatesReady says what PKI needs")
+			name+" does not exist or holds no ca.crt: it is written before every etcd generation, so it is lost, and the first Etcd waits for it, since the age of the cluster CA it holds decides whether an empty etcd may start; CertificatesReady says what is missing")
 		return &condition, nil
 	}
 	cas, err := certutil.ParseCertsPEM(bundle.Data[lodiav1alpha1.CACertKey])
@@ -425,7 +417,7 @@ func (r *Reconciler) caPredates(ctx context.Context, cp *lodiav1alpha1.ControlPl
 		// PKI backdates each certificate by this much, by the operator's clock.
 		if issued := ca.NotBefore.Add(certs.Backdate); issued.Add(contract.ClockSkew).Before(cp.CreationTimestamp.Time) {
 			condition := notReady(lodiav1alpha1.ReasonCAPredatesControlPlane, fmt.Sprintf(
-				"the cluster CA %s in %s was issued at %s, before this ControlPlane was created at %s: its Secrets came back and its data did not, and nodes that trust it would join an empty cluster. Restore the management cluster from a backup that keeps UIDs, or, for a new identity, write a new CA into %s, which PKI then writes into %s",
+				"the cluster CA %s in %s was issued at %s, before this ControlPlane was created at %s: its Secrets came back and its data did not, and nodes that trust it would join an empty cluster. Restore the management cluster from a backup that keeps UIDs, or, for a new identity, write a new CA into %s, which Lodia then writes into %s",
 				ca.Subject.String(), name, issued.UTC().Format(time.RFC3339), cp.CreationTimestamp.UTC().Format(time.RFC3339), cp.Name+"-cakey-cluster", name))
 			return &condition, nil
 		}

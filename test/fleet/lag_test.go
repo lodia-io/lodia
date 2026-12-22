@@ -30,9 +30,8 @@ const lag = time.Second
 
 var writtenBy = map[string][]string{
 	"pki":             {lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable},
-	"datastore":       {lodiav1alpha1.ConditionDatastoreReady},
 	"backupRehearsal": {lodiav1alpha1.ConditionBackupReady},
-	"controlplane":    {lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ConditionRoutesReady},
+	"controlplane":    {lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ConditionRoutesReady},
 	"tenant":          {lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ConditionAddonsAvailable},
 	"health":          {lodiav1alpha1.ConditionReachable, lodiav1alpha1.ConditionControllersLeading},
 	"healthNodes":     {lodiav1alpha1.ConditionControllerManagerHeld},
@@ -44,7 +43,7 @@ func fields(status *lodiav1alpha1.ControlPlaneStatus) map[string]any {
 		"controlplane endpoint":    status.Endpoint,
 		"controlplane components":  status.Components,
 		"tenant addons":            status.Addons,
-		"datastore datastore":      status.Datastore,
+		"controlplane datastore":   status.Datastore,
 		"controlplane target":      status.Target,
 	}
 }

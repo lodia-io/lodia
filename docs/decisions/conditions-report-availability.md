@@ -54,8 +54,8 @@ Decided 2026-10-30.
 
 - `Report` in `internal/statuswrite/report.go` — the table, for the builder.
   `TestAConditionIsMadeOfWhatAPassFoundByOneTable` holds each cell.
-- `internal/statuswrite/statuswrite.go` — `Refusing` and `Described`, with which the others report a refusal.
-  Tenant does it with `Refusing` for `AccessReady`, and with `standing`, in its own `tenant.go`, for the addons.
+- `Refusing` in `internal/statuswrite/statuswrite.go` — how the others report a refusal.
+  Tenant does it so for `AccessReady`, and with `standing`, in its own `tenant.go`, for the addons.
 - `internal/contract/names.go` — `Refusals`, the reasons that stand for one.
 - `internal/controller/lifecycle/lifecycle.go` — what `Ready` is made of, and in which order.
   `TestReadyFollowsTheReadinessConditions` and `TestReadyTrueTakesTheFirstRefusalAmongItsInputs` hold it.

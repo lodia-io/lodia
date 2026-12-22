@@ -260,7 +260,6 @@ type controllers struct {
 	pki             *pki.Reconciler
 	requests        *pki.KubeconfigRequestReconciler
 	credentials     *pki.ComponentCredentialReconciler
-	datastore       *datastore.Reconciler
 	backup          *datastore.BackupReconciler
 	backupRehearsal *datastore.BackupRehearsalReconciler
 	sampler         *datastore.SampleReconciler
@@ -271,9 +270,12 @@ type controllers struct {
 	rehearsal       *workloads.RehearsalReconciler
 }
 
-// storeCalls is for the Datastore controller and the backup reconciler together.
+// storeCalls is for the builder and the backup reconciler together.
 // It is below the workers of either, so that a store that hangs, or a namespace of tenants deleted at once, leaves workers for the others.
 const storeCalls = 3
+
+// restoreLooks leaves the builder workers beside storeCalls, too, when the etcds of restored tenants hang.
+const restoreLooks = 3
 
 const druidPoll = 15 * time.Second
 
@@ -307,23 +309,19 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 		},
 		requests:    &pki.KubeconfigRequestReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Clock: clock.RealClock{}, PolicyGrace: 10 * time.Second},
 		credentials: &pki.ComponentCredentialReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: secrets, Clock: clock.RealClock{}, Dial: in.Dial},
-		datastore: &datastore.Reconciler{
-			Druid:             druid,
-			Revision:          revision,
-			OperatorNamespace: in.OperatorNamespace,
-			Network:           in.Config.Network,
-			Resources:         in.Config.Defaults.Resources,
-			EtcdClient:        dialEtcd,
-			Clock:             clock.RealClock{},
-			Latches:           latches,
-			Store:             store,
+		sampler:     &datastore.SampleReconciler{Cache: mgr.GetCache(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches},
+		controlPlane: &controlplane.Reconciler{
+			Decider: newDecider(in.Config, revision),
+			Datastore: &datastore.Part{
+				Druid: druid, Revision: revision, OperatorNamespace: in.OperatorNamespace, Network: in.Config.Network, Resources: in.Config.Defaults.Resources,
+				EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches, Store: store, RestoreLooks: restoreLooks,
+			},
+			Parts: &workloads.Parts{
+				SignerImage: in.SignerImage, ExecImage: in.ExecImage, GatewayAPI: in.Served.GatewayAPI, BackendTrafficPolicy: in.Served.BackendTrafficPolicy,
+				Revision: revision, Network: in.Config.Network, Resources: in.Config.Defaults.Resources,
+				DiscoveryURL: in.Config.Discovery.URL, DiscoveryNamespace: in.Config.Discovery.Namespace, Secrets: secrets,
+			},
 		},
-		sampler: &datastore.SampleReconciler{Cache: mgr.GetCache(), Reader: mgr.GetAPIReader(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches},
-		controlPlane: &controlplane.Reconciler{Decider: newDecider(in.Config, revision), Parts: &workloads.Parts{
-			SignerImage: in.SignerImage, ExecImage: in.ExecImage, GatewayAPI: in.Served.GatewayAPI, BackendTrafficPolicy: in.Served.BackendTrafficPolicy,
-			Revision: revision, Network: in.Config.Network, Resources: in.Config.Defaults.Resources,
-			DiscoveryURL: in.Config.Discovery.URL, DiscoveryNamespace: in.Config.Discovery.Namespace, Secrets: secrets,
-		}},
 		tenant:    &tenant.Reconciler{Secrets: secrets, Clock: clock.RealClock{}, ApplyPeriod: 10 * time.Minute, SignerPropagation: signerPropagation, ExecImage: in.ExecImage, Revision: revision, Dial: in.Dial},
 		health:    newHealth(secrets, in.Config.Health),
 		nodes:     newNodes(secrets, in.Config.Health),
@@ -346,7 +344,6 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 		reader *client.Reader
 	}{
 		{&c.pki.Record, &c.pki.Client, &c.pki.Reader},
-		{&c.datastore.Record, &c.datastore.Client, &c.datastore.Reader},
 		{&c.controlPlane.Record, &c.controlPlane.Client, &c.controlPlane.Reader},
 		{&c.tenant.Record, &c.tenant.Client, &c.tenant.Reader},
 		{&c.health.Record, &c.health.Client, &c.health.Reader},
@@ -356,6 +353,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 	} {
 		*each.record, *each.client, *each.reader = recorded()
 	}
+	c.sampler.Record, _, _ = recorded()
 	return c, nil
 }
 
@@ -384,9 +382,6 @@ func Setup(mgr ctrl.Manager, in Inputs) (*Sources, error) {
 	}
 	if err := c.credentials.SetupWithManager(mgr, workers.ComponentCredential.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the component credential reconciler: %w", err)
-	}
-	if err := c.datastore.SetupWithManager(mgr, workers.Datastore.ConcurrentSyncs); err != nil {
-		return nil, fmt.Errorf("set up the datastore controller: %w", err)
 	}
 	if err := c.backup.SetupWithManager(mgr, workers.Backup.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the backup reconciler: %w", err)
