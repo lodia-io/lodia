@@ -86,7 +86,7 @@ func newReads(c client.Client) *reads {
 
 func (r *reads) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok && r.misses(key) {
-		return apierrors.NewNotFound(lodiav1alpha1.GroupVersion.WithResource("controlplanes").GroupResource(), key.Name)
+		return controlPlaneNotFound(key.Name)
 	}
 	if err := r.Client.Get(ctx, key, obj, opts...); err != nil {
 		return err
@@ -105,6 +105,26 @@ func (r *reads) Get(ctx context.Context, key client.ObjectKey, obj client.Object
 		}
 	}
 	return nil
+}
+
+func (r *reads) Status() client.SubResourceWriter {
+	return statusOfReads{r.Client.Status(), r}
+}
+
+type statusOfReads struct {
+	client.SubResourceWriter
+	reads *reads
+}
+
+func (s statusOfReads) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+	if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok && s.reads.misses(client.ObjectKeyFromObject(obj)) {
+		return controlPlaneNotFound(obj.GetName())
+	}
+	return s.SubResourceWriter.Patch(ctx, obj, patch, opts...)
+}
+
+func controlPlaneNotFound(name string) error {
+	return apierrors.NewNotFound(lodiav1alpha1.GroupVersion.WithResource("controlplanes").GroupResource(), name)
 }
 
 func leave(ns string) {
