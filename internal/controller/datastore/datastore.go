@@ -313,7 +313,7 @@ func (r *Part) Build(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes
 	}
 	failed := r.takeSteps(ctx, p)
 	if p.etcd != nil {
-		failed = errors.Join(failed, r.applyMembersPolicy(ctx, p))
+		failed = errors.Join(failed, r.applyEtcdPolicies(ctx, p))
 	}
 	failed = errors.Join(p.failed, failed)
 	if failed == nil {

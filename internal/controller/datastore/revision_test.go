@@ -725,6 +725,31 @@ func TestARequestTheAPIServerRefusesIsRefused(t *testing.T) {
 	}
 }
 
+func TestAWebhookThatHangsOnTheNetworkPoliciesLeavesTheEtcdItsTime(t *testing.T) {
+	t.Parallel()
+	ns := namespace(t)
+	const cp = "hung-policies"
+	createClass(t, newClass(cp, "Retain"))
+	heldTenant(t, ns, cp, cp, nil)
+	grant(t, getControlPlane(t, ns, cp), revision)
+	ctx, end := context.WithCancel(t.Context())
+	defer end()
+	hanging := interceptor.NewClient(k8s, interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+		if o, ok := obj.(client.Object); ok && o.GetObjectKind().GroupVersionKind().Kind == "NetworkPolicy" && strings.HasPrefix(o.GetName(), cp+"-etcd") {
+			end()
+			return ctx.Err()
+		}
+		return c.Apply(ctx, obj, opts...)
+	}})
+	if _, err := operatorAt(hanging, revision).Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: cp}}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a pass whose time ends on a NetworkPolicy returned %v, want that", err)
+	}
+	etcd := getEtcd(t, ns, cp)
+	if err := requestedAs(fmt.Sprintf("%d/%s", etcd.Generation, revision), true)(etcd); err != nil || stamped(etcd) != revision {
+		t.Errorf("a pass whose time ends on a NetworkPolicy leaves the Etcd stamped %s, want %s with its request: %v", stamped(etcd), revision, err)
+	}
+}
+
 func TestARefusedRequestLabelsTheClaimsOfTheAppliedEtcd(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
