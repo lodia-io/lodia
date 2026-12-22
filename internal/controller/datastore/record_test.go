@@ -234,11 +234,11 @@ func TestASamplerPassSendsNoLatchAReconcilerPassTook(t *testing.T) {
 	latches := datastore.NewLatches()
 	cp := waiting(t, ns, "taken", recorder(k8s, k8s, latches))
 	tell(latches, cp, toldAt("dev-etcd-0", restoredAt, lodiav1alpha1.MemberRestoreFromSnapshots))
-	failing := interceptor.NewClient(k8s, interceptor.Funcs{SubResourceApply: func(context.Context, client.Client, string, runtime.ApplyConfiguration, ...client.SubResourceApplyOption) error {
+	failing := interceptor.NewClient(k8s, interceptor.Funcs{SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
 		return errors.New("the API server does not answer")
 	}})
 	if _, err := pass(t, recorder(failing, k8s, latches), cp); err == nil {
-		t.Fatal("a pass whose apply failed returned no error")
+		t.Fatal("a pass whose write failed returned no error")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
@@ -320,7 +320,7 @@ func TestALatchIsWrittenPastTheRecordItReplaces(t *testing.T) {
 	}
 }
 
-func TestAnApplyThatLandsButFailsIsNotWrittenAgainAndItsLatchGoesAtTheNextPass(t *testing.T) {
+func TestAWriteThatLandsButFailsIsNotSentAgainAndItsLatchGoesAtTheNextPass(t *testing.T) {
 	t.Parallel()
 	ns := leftAlone(t)
 	latches := datastore.NewLatches()
@@ -328,14 +328,14 @@ func TestAnApplyThatLandsButFailsIsNotWrittenAgainAndItsLatchGoesAtTheNextPass(t
 	told := toldAt("dev-etcd-0", restoredAt, lodiav1alpha1.MemberRestoreFromSnapshots)
 	tell(latches, cp, told)
 	failed := errors.New("the answer was lost")
-	landing := interceptor.NewClient(k8s, interceptor.Funcs{SubResourceApply: func(ctx context.Context, c client.Client, subResource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-		if err := c.SubResource(subResource).Apply(ctx, obj, opts...); err != nil {
+	landing := interceptor.NewClient(k8s, interceptor.Funcs{SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+		if err := c.SubResource(subResource).Patch(ctx, obj, patch, opts...); err != nil {
 			return err
 		}
 		return failed
 	}})
 	if _, err := pass(t, recorder(landing, k8s, latches), cp); !errors.Is(err, failed) {
-		t.Fatalf("the pass returned %v, want the apply's error", err)
+		t.Fatalf("the pass returned %v, want the write's error", err)
 	}
 	wantRecord(t, cp, told)
 	unchanged(t, cp, func() { passOver(t, recorder(k8s, k8s, latches), cp) })
@@ -348,17 +348,17 @@ func TestARecordThatDidNotLandIsWrittenAtTheNextPass(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name  string
-		apply func(t *testing.T, cp *lodiav1alpha1.ControlPlane, latches *datastore.Latches)
+		write func(t *testing.T, cp *lodiav1alpha1.ControlPlane, latches *datastore.Latches)
 	}{
-		{"a first record whose apply failed", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, latches *datastore.Latches) {
-			failing := interceptor.NewClient(k8s, interceptor.Funcs{SubResourceApply: func(context.Context, client.Client, string, runtime.ApplyConfiguration, ...client.SubResourceApplyOption) error {
+		{"a first record whose write failed", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, latches *datastore.Latches) {
+			failing := interceptor.NewClient(k8s, interceptor.Funcs{SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
 				return errors.New("the API server does not answer")
 			}})
 			if _, err := pass(t, recorder(failing, k8s, latches), cp); err == nil {
-				t.Fatal("a pass whose apply failed returned no error")
+				t.Fatal("a pass whose write failed returned no error")
 			}
 		}},
-		{"a first record whose apply met another manager's write", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, latches *datastore.Latches) {
+		{"a first record whose write met another manager's", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, latches *datastore.Latches) {
 			r := recorder(k8s, afterRead(func() { rewrite(t, cp) }), latches)
 			recorded := events.NewFakeRecorder(10)
 			r.Events = recorded
@@ -376,9 +376,9 @@ func TestARecordThatDidNotLandIsWrittenAtTheNextPass(t *testing.T) {
 			cp := waiting(t, ns, "unlanded", recorder(k8s, k8s, latches))
 			told := toldAt("dev-etcd-0", restoredAt, lodiav1alpha1.MemberRestoreFromSnapshots)
 			tell(latches, cp, told)
-			c.apply(t, cp, latches)
+			c.write(t, cp, latches)
 			if got := liveRecord(t, cp); got != (lodiav1alpha1.MemberRestoreStatus{}) {
-				t.Fatalf("status.memberRestore is %+v after the apply that did not land, want none", got)
+				t.Fatalf("status.memberRestore is %+v after the write that did not land, want none", got)
 			}
 			passOver(t, recorder(k8s, k8s, latches), cp)
 			wantRecord(t, cp, told)
@@ -386,7 +386,7 @@ func TestARecordThatDidNotLandIsWrittenAtTheNextPass(t *testing.T) {
 	}
 }
 
-func TestAConflictAloneOnTheLastApplyOfAFormedTenantRequeuesWithNoErrorAndNoEvent(t *testing.T) {
+func TestAConflictAloneOnTheLastWriteOfAFormedTenantRequeuesWithNoErrorAndNoEvent(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
 	cp := takenFromManager(t, ns, "conflicted")
@@ -399,11 +399,11 @@ func TestAConflictAloneOnTheLastApplyOfAFormedTenantRequeuesWithNoErrorAndNoEven
 	result, err := pass(t, r, cp)
 	wantConflict(t, result, err)
 	for len(recorded.Events) > 0 {
-		t.Errorf("the pass whose last apply conflicted recorded %q, want no event", <-recorded.Events)
+		t.Errorf("the pass whose last write conflicted recorded %q, want no event", <-recorded.Events)
 	}
 	got := getControlPlane(t, ns, cp.Name)
 	if c := meta.FindStatusCondition(got.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c == nil || c.Message != "another manager's" || got.Status.MemberRestore != (lodiav1alpha1.MemberRestoreStatus{}) {
-		t.Fatalf("DatastoreReady is %+v and status.memberRestore %+v after the apply that conflicted, want the other manager's write left as it is and no record", c, got.Status.MemberRestore)
+		t.Fatalf("DatastoreReady is %+v and status.memberRestore %+v after the write that conflicted, want the other manager's write left as it is and no record", c, got.Status.MemberRestore)
 	}
 	if _, err := pass(t, recorder(k8s, k8s, latches), cp); err != nil {
 		t.Fatal(err)
@@ -436,8 +436,8 @@ func TestALatchReplacedOnceTheRecordLandedStaysAndIsWrittenAtTheNextPass(t *test
 	first := toldAt("dev-etcd-0", restoredAt, lodiav1alpha1.MemberRestoreFromSnapshots)
 	second := toldAt("dev-etcd-0", restoredAt.Add(time.Minute), lodiav1alpha1.MemberRestoreFromEmpty)
 	tell(latches, cp, first)
-	telling := interceptor.NewClient(k8s, interceptor.Funcs{SubResourceApply: func(ctx context.Context, c client.Client, subResource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-		err := c.SubResource(subResource).Apply(ctx, obj, opts...)
+	telling := interceptor.NewClient(k8s, interceptor.Funcs{SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+		err := c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 		tell(latches, cp, second)
 		return err
 	}})
@@ -447,7 +447,7 @@ func TestALatchReplacedOnceTheRecordLandedStaysAndIsWrittenAtTheNextPass(t *test
 	wantRecord(t, cp, second)
 }
 
-func TestAPreviousLeadersApplyDecidedBeforeTheNextLeadersRecordConflicts(t *testing.T) {
+func TestAPreviousLeadersWriteDecidedBeforeTheNextLeadersRecordConflicts(t *testing.T) {
 	t.Parallel()
 	earlier := toldAt("dev-etcd-0", restoredAt.Add(-time.Hour), lodiav1alpha1.MemberRestoreFromSnapshots)
 	for _, c := range []struct {
@@ -496,11 +496,11 @@ func TestALatchTakenBeforeAStallWritesNothingOverTheNextLeadersRecordUntilANewer
 			previous, next := datastore.NewLatches(), datastore.NewLatches()
 			cp := waiting(t, ns, "taken", recorder(k8s, k8s, next))
 			tell(previous, cp, toldAt("dev-etcd-0", c.at, lodiav1alpha1.MemberRestoreFromEmpty))
-			failing := interceptor.NewClient(k8s, interceptor.Funcs{SubResourceApply: func(context.Context, client.Client, string, runtime.ApplyConfiguration, ...client.SubResourceApplyOption) error {
+			failing := interceptor.NewClient(k8s, interceptor.Funcs{SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
 				return errors.New("the operator stalls")
 			}})
 			if _, err := pass(t, recorder(failing, k8s, previous), cp); err == nil {
-				t.Fatal("the stalled apply returned no error")
+				t.Fatal("the stalled write returned no error")
 			}
 			recorded := toldAt("dev-etcd-0", restoredAt, lodiav1alpha1.MemberRestoreFromSnapshots)
 			tell(next, cp, recorded)
@@ -537,7 +537,7 @@ func TestALatchFirstTakenAfterAStallIsWrittenOncePastTheNextLeadersRecord(t *tes
 	})
 }
 
-func TestAPreviousLeadersFirstTakeBetweenTheNextLeadersReadAndApplyStandsForTheLaterLife(t *testing.T) {
+func TestAPreviousLeadersFirstTakeBetweenTheNextLeadersReadAndWriteStandsForTheLaterLife(t *testing.T) {
 	t.Parallel()
 	ns := leftAlone(t)
 	previous, next := datastore.NewLatches(), datastore.NewLatches()

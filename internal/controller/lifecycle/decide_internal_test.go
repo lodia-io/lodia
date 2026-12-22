@@ -456,8 +456,8 @@ func TestProgressingDuringADeletion(t *testing.T) {
 				t.Fatalf("Progressing is %+v, want False %s at generation 3 saying %q", got, c.want, c.message)
 			}
 			adopt(f.cp, d)
-			if again := decide(f); again.differs(f.cp) {
-				t.Errorf("a second pass over what the first wrote still differs: %+v", again.status)
+			if again := decide(f); changes(again, f.cp) {
+				t.Errorf("a second pass over what the first wrote still changes something: %+v", again.status)
 			}
 		})
 	}
@@ -632,13 +632,13 @@ func TestBackupMinor(t *testing.T) {
 const revisionA, revisionB = "v1.0.0+aaaa", "v1.1.0+bbbb"
 
 func adopt(cp *lodiav1alpha1.ControlPlane, d decision) {
-	cp.Status.ObservedGeneration = d.status.ObservedGeneration
-	cp.Status.Target = d.status.Target
-	cp.Status.Kubernetes = d.status.Kubernetes
-	cp.Status.Maintenance = d.status.Maintenance
-	for _, c := range d.status.Conditions {
-		meta.SetStatusCondition(&cp.Status.Conditions, c)
-	}
+	d.set(cp)
+}
+
+func changes(d decision, cp *lodiav1alpha1.ControlPlane) bool {
+	next := cp.DeepCopy()
+	d.set(next)
+	return !equality.Semantic.DeepEqual(next, cp)
 }
 
 func TestDecideWritesTheRunningRevision(t *testing.T) {
@@ -683,12 +683,12 @@ func TestDecideWritesTheRunningRevision(t *testing.T) {
 			if !equality.Semantic.DeepEqual(d.status.Target, c.want) {
 				t.Errorf("target is %+v, want %+v", d.status.Target, c.want)
 			}
-			if got := d.differs(f.cp); got != c.writes {
-				t.Errorf("differs is %t, want %t", got, c.writes)
+			if got := changes(d, f.cp); got != c.writes {
+				t.Errorf("the pass changes something: %t, want %t", got, c.writes)
 			}
 			adopt(f.cp, d)
-			if again := decide(f); again.differs(f.cp) {
-				t.Errorf("a second pass over what the first wrote still differs: %+v", again.status)
+			if again := decide(f); changes(again, f.cp) {
+				t.Errorf("a second pass over what the first wrote still changes something: %+v", again.status)
 			}
 		})
 	}

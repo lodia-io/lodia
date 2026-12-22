@@ -22,7 +22,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -590,11 +589,11 @@ func TestALeaseDeletedDuringAHoldIsCreatedAndAcquireTimeRestarts(t *testing.T) {
 	}
 }
 
-func TestAStatusApplyFailingAfterATakeIsRepairedByTheNextPass(t *testing.T) {
+func TestAStatusWriteFailingAfterATakeIsRepairedByTheNextPass(t *testing.T) {
 	h := sampling(t, "a", "b", "c")
 	h.at(0)
 	h.r.Client = interceptor.NewClient(k8s, interceptor.Funcs{
-		SubResourceApply: func(context.Context, client.Client, string, runtime.ApplyConfiguration, ...client.SubResourceApplyOption) error {
+		SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
 			return errors.New("injected")
 		},
 	})
@@ -1202,7 +1201,7 @@ func TestAHolderAtItsBoundIsQuotedWholeAndOneBytePastItIsAFailedRead(t *testing.
 	}
 }
 
-func TestALongRefusalIsCutInTheMessageAndTheStatusIsApplied(t *testing.T) {
+func TestALongRefusalIsCutInTheMessageAndTheStatusIsWritten(t *testing.T) {
 	denyWith := func(answer func(http.ResponseWriter)) func(http.ResponseWriter, *http.Request) bool {
 		return func(w http.ResponseWriter, req *http.Request) bool {
 			if req.URL.Path != managerLease || req.Method != http.MethodPatch {

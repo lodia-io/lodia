@@ -99,11 +99,11 @@ type delta struct {
 	requests, tracked map[string]int64
 	reconciles        map[string]float64
 	errors            map[string]float64
-	conflicts         int64
+	conflicts         map[string]int64
 }
 
 func diff(before, after operatorStats) delta {
-	d := delta{requests: map[string]int64{}, tracked: map[string]int64{}, reconciles: map[string]float64{}, errors: map[string]float64{}, conflicts: after.Conflicts - before.Conflicts}
+	d := delta{requests: map[string]int64{}, tracked: map[string]int64{}, reconciles: map[string]float64{}, errors: map[string]float64{}, conflicts: map[string]int64{}}
 	for k, v := range after.Requests {
 		if n := v - before.Requests[k]; n != 0 {
 			d.requests[k] = n
@@ -112,6 +112,11 @@ func diff(before, after operatorStats) delta {
 	for k, v := range after.Tracked {
 		if n := v - before.Tracked[k]; n != 0 {
 			d.tracked[k] = n
+		}
+	}
+	for k, v := range after.Conflicts {
+		if n := v - before.Conflicts[k]; n != 0 {
+			d.conflicts[k] = n
 		}
 	}
 	for k, v := range after.Reconciles {

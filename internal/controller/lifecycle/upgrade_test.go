@@ -18,7 +18,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	clocktesting "k8s.io/utils/clock/testing"
@@ -70,6 +69,7 @@ func applyQuiet(t *testing.T, cp *lodiav1alpha1.ControlPlane, manager string, st
 		"metadata":   map[string]any{"name": cp.Name, "namespace": cp.Namespace},
 		"status":     status,
 	}}
+	testenv.Adopt(t, quiet, cp, manager)
 	if err := quiet.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(u), client.FieldOwner(manager), client.ForceOwnership); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func preUpgrade(cp *lodiav1alpha1.ControlPlane) string {
 	return lodiav1alpha1.PreUpgradeBackupName(cp.Name, "1.38", cp.UID)
 }
 
-func staleClient(behind *lodiav1alpha1.ControlPlane, applies *int) client.WithWatch {
+func staleClient(behind *lodiav1alpha1.ControlPlane, writes *int) client.WithWatch {
 	return interceptor.NewClient(quiet, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
@@ -182,9 +182,9 @@ func staleClient(behind *lodiav1alpha1.ControlPlane, applies *int) client.WithWa
 			}
 			return c.Get(ctx, key, obj, opts...)
 		},
-		SubResourceApply: func(ctx context.Context, c client.Client, subResource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-			*applies++
-			return c.SubResource(subResource).Apply(ctx, obj, opts...)
+		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			*writes++
+			return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 		},
 	})
 }
@@ -227,13 +227,13 @@ func TestAPassWithoutARecordWaitsForACacheBehindTheServer(t *testing.T) {
 	behind.Status.Target.Version = "v1.37.5"
 	behind.Status.Kubernetes.Upgrade = lodiav1alpha1.UpgradeStatus{}
 	behind.ResourceVersion = earlier(t, settled)
-	applies := 0
-	if err := reconcileQuiet(t, staleClient(behind, &applies), quiet, later.Add(time.Hour), cp); err != nil {
+	writes := 0
+	if err := reconcileQuiet(t, staleClient(behind, &writes), quiet, later.Add(time.Hour), cp); err != nil {
 		t.Fatal(err)
 	}
 	after := getQuiet(t, cp)
-	if applies != 0 || after.ResourceVersion != settled.ResourceVersion {
-		t.Errorf("a pass on a stale cache applied %d times, resourceVersion %s then %s", applies, settled.ResourceVersion, after.ResourceVersion)
+	if writes != 0 || after.ResourceVersion != settled.ResourceVersion {
+		t.Errorf("a pass on a stale cache wrote %d times, resourceVersion %s then %s", writes, settled.ResourceVersion, after.ResourceVersion)
 	}
 	list := &lodiav1alpha1.BackupList{}
 	if err := quiet.List(t.Context(), list, client.InNamespace(cp.Namespace)); err != nil {
@@ -260,10 +260,10 @@ func TestAWriteThatMovesAMinorOnACacheBehindLifecyclesConditionsRecordsNoTransit
 		t.Fatal(err)
 	}
 	recorded := events.NewFakeRecorder(10)
-	applies := 0
-	r := &lifecycle.Reconciler{Client: staleClient(behind, &applies), Reader: quiet, Events: recorded, Clock: clocktesting.NewFakePassiveClock(later), Revision: runningRevision, MaxConcurrentRollouts: 5, Settling: settlingTime}
-	if result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil || result.RequeueAfter != consistency.Stale || applies != 0 {
-		t.Fatalf("a pass on a cache behind Lifecycle's conditions returned %+v, %v after %d applies, want a requeue after %s and none", result, err, applies, consistency.Stale)
+	writes := 0
+	r := &lifecycle.Reconciler{Client: staleClient(behind, &writes), Reader: quiet, Events: recorded, Clock: clocktesting.NewFakePassiveClock(later), Revision: runningRevision, MaxConcurrentRollouts: 5, Settling: settlingTime}
+	if result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil || result.RequeueAfter != consistency.Stale || writes != 0 {
+		t.Fatalf("a pass on a cache behind Lifecycle's conditions returned %+v, %v after %d writes, want a requeue after %s and none", result, err, writes, consistency.Stale)
 	}
 	r.Client = quiet
 	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
@@ -343,11 +343,11 @@ func TestAPassThatChangesNothingMakesNoLiveReadAndNoWrite(t *testing.T) {
 			r := &lifecycle.Reconciler{Client: quiet, Reader: quiet, Clock: clocktesting.NewFakePassiveClock(later), Revision: runningRevision, MaxConcurrentRollouts: 5, Settling: settlingTime}
 			mustPass(t, r, cp)
 			settled := getQuiet(t, cp)
-			reads, applies := 0, 0
-			r.Client, r.Reader = staleClient(settled, &applies), countingReader(&reads)
+			reads, writes := 0, 0
+			r.Client, r.Reader = staleClient(settled, &writes), countingReader(&reads)
 			mustPass(t, r, cp)
-			if reads != 0 || applies != 0 {
-				t.Errorf("a pass that changes nothing read live %d times and applied %d times", reads, applies)
+			if reads != 0 || writes != 0 {
+				t.Errorf("a pass that changes nothing read live %d times and wrote %d times", reads, writes)
 			}
 			if after := getQuiet(t, cp); after.ResourceVersion != settled.ResourceVersion {
 				t.Errorf("resourceVersion moved from %s to %s", settled.ResourceVersion, after.ResourceVersion)
@@ -478,7 +478,7 @@ func TestAnEditThatOvertakesTheWriteMovingTheTargetIsRehearsedFirst(t *testing.T
 			})
 			edited := false
 			overtaken := interceptor.NewClient(quiet, interceptor.Funcs{
-				SubResourceApply: func(ctx context.Context, c client.Client, subResource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
+				SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 					if !edited {
 						edited = true
 						fresh := getQuiet(t, cp)
@@ -488,16 +488,15 @@ func TestAnEditThatOvertakesTheWriteMovingTheTargetIsRehearsedFirst(t *testing.T
 							return err
 						}
 					}
-					return c.SubResource(subResource).Apply(ctx, obj, opts...)
+					return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 				},
 			})
-			pass := func(c client.Client, reader client.Reader) error {
+			pass := func(c client.Client, reader client.Reader) (ctrl.Result, error) {
 				r := &lifecycle.Reconciler{Client: c, Reader: reader, Clock: clocktesting.NewFakePassiveClock(later), Revision: runningRevision, MaxConcurrentRollouts: 5, MaxConcurrentRehearsals: 5, Settling: settlingTime}
-				_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
-				return err
+				return r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 			}
-			if err := pass(overtaken, reader); !apierrors.IsConflict(err) {
-				t.Fatalf("the pass an edit overtook returned %v, want a conflict", err)
+			if result, err := pass(overtaken, reader); err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
+				t.Fatalf("the pass an edit overtook returned %+v, %v, want a requeue after %s and no error", result, err, consistency.Stale)
 			}
 			if taken := fleetLists.Load() > 0; taken != tc.takesSlot {
 				t.Errorf("the pass listed the fleet from the API server %d times, want it to take a slot: %t", fleetLists.Load(), tc.takesSlot)
@@ -505,7 +504,7 @@ func TestAnEditThatOvertakesTheWriteMovingTheTargetIsRehearsedFirst(t *testing.T
 			if fresh := getQuiet(t, cp); fresh.Status.Target.Version != "v1.37.6" || fresh.Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepBackup {
 				t.Fatalf("after the edit overtook the write the target is %s and the upgrade %+v, want v1.37.6 at step Backup", fresh.Status.Target.Version, fresh.Status.Kubernetes.Upgrade)
 			}
-			if err := pass(quiet, quiet); err != nil {
+			if _, err := pass(quiet, quiet); err != nil {
 				t.Fatal(err)
 			}
 			if fresh := getQuiet(t, cp); fresh.Status.Target.Version != "v1.37.6" || fresh.Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepRehearsal || !fresh.Status.Kubernetes.Upgrade.StartTime.Time.Equal(startedAt) {
@@ -531,13 +530,13 @@ func TestAPredecessorsBackupOfTheSameNameDoesNotStandIn(t *testing.T) {
 
 func TestAFailureMidPassLosesNothing(t *testing.T) {
 	injected := errors.New("injected")
-	withApply := func(apply error, create error) client.WithWatch {
+	withErrors := func(write, create error) client.WithWatch {
 		return interceptor.NewClient(quiet, interceptor.Funcs{
-			SubResourceApply: func(ctx context.Context, c client.Client, subResource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-				if apply != nil {
-					return apply
+			SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				if write != nil {
+					return write
 				}
-				return c.SubResource(subResource).Apply(ctx, obj, opts...)
+				return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 			},
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 				if create != nil {
@@ -558,7 +557,7 @@ func TestAFailureMidPassLosesNothing(t *testing.T) {
 	t.Run("a status write that fails creates no Backup", func(t *testing.T) {
 		cp := quietControlPlane(t)
 		seedQuiet(t, cp, "v1.37.6", "", all("v1.37.6"), "")
-		if err := reconcileQuiet(t, withApply(injected, nil), quiet, later, cp); !errors.Is(err, injected) {
+		if err := reconcileQuiet(t, withErrors(injected, nil), quiet, later, cp); !errors.Is(err, injected) {
 			t.Fatalf("the pass returned %v", err)
 		}
 		if backupExists(cp) {
@@ -576,7 +575,7 @@ func TestAFailureMidPassLosesNothing(t *testing.T) {
 	t.Run("a create that fails after the status write is repaired by the next pass", func(t *testing.T) {
 		cp := quietControlPlane(t)
 		seedQuiet(t, cp, "v1.37.6", "", all("v1.37.6"), "")
-		if err := reconcileQuiet(t, withApply(nil, injected), quiet, later, cp); !errors.Is(err, injected) {
+		if err := reconcileQuiet(t, withErrors(nil, injected), quiet, later, cp); !errors.Is(err, injected) {
 			t.Fatalf("the pass returned %v", err)
 		}
 		startedAtWritten := getQuiet(t, cp).Status.Kubernetes.Upgrade.StartTime

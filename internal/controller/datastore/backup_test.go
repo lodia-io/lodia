@@ -26,7 +26,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
@@ -657,11 +656,11 @@ type refusingStatus struct {
 	c refusingNth
 }
 
-func (s refusingStatus) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
+func (s refusingStatus) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 	if s.c.refused() {
 		return errRefused
 	}
-	return s.SubResourceWriter.Apply(ctx, obj, opts...)
+	return s.SubResourceWriter.Patch(ctx, obj, patch, opts...)
 }
 
 func TestAWriteRefusedAtAnyStep(t *testing.T) {

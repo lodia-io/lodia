@@ -35,7 +35,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	clocktesting "k8s.io/utils/clock/testing"
@@ -49,6 +48,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/operator"
 )
@@ -564,8 +564,8 @@ func TestAPassOnAStaleCacheDoesNotIssueTwice(t *testing.T) {
 	logs := &logLines{}
 	r := requestReconciler(now)
 	r.Client = staleRequest{Client: controller, kr: stale}
-	if _, err := r.Reconcile(logs.into(t.Context()), requestFor(kr)); !apierrors.IsConflict(err) || strings.Contains(err.Error(), "credential-id") {
-		t.Fatalf("a pass on a stale request returned %v, want a conflict that names no credential-id", err)
+	if result, err := r.Reconcile(logs.into(t.Context()), requestFor(kr)); err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
+		t.Fatalf("a pass on a stale request returned %+v, %v, want a requeue after %s and no error", result, err, consistency.Stale)
 	}
 	if after := freshRequest(t, kr); after.ResourceVersion != written.ResourceVersion || !bytes.Equal(after.Status.Kubeconfig, written.Status.Kubeconfig) {
 		t.Error("a pass on a stale request replaced the issued certificate")
@@ -1235,12 +1235,12 @@ type failingStatusWriter struct {
 	stored error
 }
 
-func (f failingStatusWriter) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
+func (f failingStatusWriter) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 	if f.stored != nil {
-		if err := f.SubResourceWriter.Apply(ctx, obj, opts...); err != nil {
+		if err := f.SubResourceWriter.Patch(ctx, obj, patch, opts...); err != nil {
 			return err
 		}
 		return f.stored
 	}
-	return apierrors.NewTooManyRequests("the API server refused the apply", 1)
+	return apierrors.NewTooManyRequests("the API server refused the patch", 1)
 }

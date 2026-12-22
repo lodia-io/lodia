@@ -114,9 +114,8 @@ func healthReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 	c.Status.Endpoint = cp.Status.Endpoint
 	c.Status.Restore = cp.Status.Restore
 	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{
-		lodiav1alpha1.ConditionAccessReady:        wake.Status,
-		lodiav1alpha1.ConditionReachable:          wake.Whole,
-		lodiav1alpha1.ConditionControllersLeading: wake.Whole,
+		lodiav1alpha1.ConditionAccessReady: wake.Status,
+		lodiav1alpha1.ConditionReachable:   wake.Status,
 	})
 	return c
 }
@@ -140,9 +139,10 @@ func access(cp *lodiav1alpha1.ControlPlane) bool {
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
-func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	cp := &lodiav1alpha1.ControlPlane{}
-	if err := r.Get(ctx, req.NamespacedName, cp); err != nil {
+func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
+	defer consistency.ComeBack(&result, &err)
+	stored := &lodiav1alpha1.ControlPlane{}
+	if err := r.Get(ctx, req.NamespacedName, stored); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.count(req.NamespacedName, false)
 			r.forget(req.NamespacedName)
@@ -150,7 +150,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	cp = healthReads(cp)
+	cp := healthReads(stored)
 	if !cp.DeletionTimestamp.IsZero() || ptr.Deref(cp.Spec.Paused, false) {
 		return ctrl.Result{}, nil
 	}
@@ -160,11 +160,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	if !usable {
 		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
-	}
-	if meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionReachable) == nil || meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionControllersLeading) == nil {
-		if err := r.apply(ctx, cp, previous(cp, lodiav1alpha1.ConditionReachable), previous(cp, lodiav1alpha1.ConditionControllersLeading)); err != nil {
-			return ctrl.Result{}, err
-		}
 	}
 	reachable, failed, err := r.reachable(ctx, cp)
 	if err != nil {
@@ -177,8 +172,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	conditions := []metav1.Condition{ptr.Deref(reachable, previous(cp, lodiav1alpha1.ConditionReachable)), ptr.Deref(leading, previous(cp, lodiav1alpha1.ConditionControllersLeading))}
-	if err := r.apply(ctx, cp, conditions...); err != nil {
+	if err := r.applyStatus(ctx, stored, reachable, leading); err != nil {
 		return ctrl.Result{}, err
 	}
 	// Last: a pass that ends in an error can come again within the Period, and would count its failure twice.
@@ -925,15 +919,23 @@ func newCondition(cp *lodiav1alpha1.ControlPlane, conditionType string, status m
 
 func previous(cp *lodiav1alpha1.ControlPlane, conditionType string) metav1.Condition {
 	if c := meta.FindStatusCondition(cp.Status.Conditions, conditionType); c != nil {
-		kept := *c
-		// Health applies nothing of the spec: what it saw holds for any generation.
-		kept.ObservedGeneration = cp.Generation
-		return kept
+		return *c
 	}
 	return statuswrite.FirstPass(cp, conditionType)
 }
 
-// apply needs both conditions each time: an apply that leaves one out removes it.
-func (r *Reconciler) apply(ctx context.Context, cp *lodiav1alpha1.ControlPlane, conditions ...metav1.Condition) error {
-	return statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events, Writes: &r.written}.ApplyInto(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions}, false)
+// applyStatus takes nil for a condition that the pass did not look at, of which the generation alone moves on.
+func (r *Reconciler) applyStatus(ctx context.Context, stored *lodiav1alpha1.ControlPlane, reachable, leading *metav1.Condition) error {
+	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events, Writes: &r.written}
+	_, err := statuswrite.Write(ctx, w, stored, func(next *lodiav1alpha1.ControlPlane) {
+		for _, c := range []metav1.Condition{
+			ptr.Deref(reachable, previous(next, lodiav1alpha1.ConditionReachable)),
+			ptr.Deref(leading, previous(next, lodiav1alpha1.ConditionControllersLeading)),
+		} {
+			// Health applies nothing of the spec: what it saw holds for any generation.
+			c.ObservedGeneration = stored.Generation
+			meta.SetStatusCondition(&next.Status.Conditions, c)
+		}
+	})
+	return err
 }

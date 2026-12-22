@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
@@ -40,25 +39,19 @@ type facts struct {
 var noClass lodiav1alpha1.DatastoreClassGeneration
 
 type decision struct {
-	// status holds every field that Lifecycle owns, since an apply that leaves one out removes it.
+	// status holds every field that Lifecycle owns.
 	status       lodiav1alpha1.ControlPlaneStatus
 	createBackup string
 	requeue      time.Duration
 	takesSlot    bool
-	movesMinor   bool
 }
 
-func (d decision) fieldsDiffer(cp *lodiav1alpha1.ControlPlane) bool {
-	return !ptr.Equal(d.status.ObservedGeneration, cp.Status.ObservedGeneration) ||
-		!equality.Semantic.DeepEqual(d.status.Target, cp.Status.Target) ||
-		!equality.Semantic.DeepEqual(d.status.Kubernetes, cp.Status.Kubernetes) ||
-		!equality.Semantic.DeepEqual(d.status.Maintenance, cp.Status.Maintenance)
-}
-
-func (d decision) differs(cp *lodiav1alpha1.ControlPlane) bool {
-	return d.fieldsDiffer(cp) || slices.ContainsFunc(d.status.Conditions, func(c metav1.Condition) bool {
-		return statuswrite.Differs(meta.FindStatusCondition(cp.Status.Conditions, c.Type), c)
-	})
+func (d decision) set(next *lodiav1alpha1.ControlPlane) {
+	next.Status.ObservedGeneration, next.Status.Target = d.status.ObservedGeneration, d.status.Target
+	next.Status.Kubernetes, next.Status.Maintenance = d.status.Kubernetes, d.status.Maintenance
+	for _, c := range d.status.Conditions {
+		meta.SetStatusCondition(&next.Status.Conditions, c)
+	}
 }
 
 // change is where a version change stands after a pass.
@@ -75,7 +68,6 @@ type change struct {
 	rehearsal, rehearsalFailed string
 	backup, backupFailed       string
 	createBackup               string
-	movesMinor                 bool
 }
 
 func decide(f facts) decision {
@@ -108,7 +100,7 @@ func decide(f facts) decision {
 		status.Target = newTarget(c.target, m.revision, c.class, m.scheduleTime)
 		status.Maintenance = newMaintenance(m.lastHandled, m.settlingStartTime, m.slotAcquireTime)
 		upgrade = c.upgrade
-		d.createBackup, d.requeue, d.takesSlot, d.movesMinor = c.createBackup, m.requeue, m.takesSlot, c.movesMinor
+		d.createBackup, d.requeue, d.takesSlot = c.createBackup, m.requeue, m.takesSlot
 	}
 	reported := oldestReported(cp)
 	if notice := supportNotice(reported, f.now); notice != "" && cp.DeletionTimestamp.IsZero() {
@@ -479,7 +471,7 @@ func (f facts) takeBackup(c *change, next, minor string) {
 	switch {
 	case completed(ready), noBackupStore(ready):
 		if c.failure(f.cp) == "" {
-			c.target, c.upgrade, c.movesMinor = next, moved(c.upgrade, f.now), true
+			c.target, c.upgrade = next, moved(c.upgrade, f.now)
 		}
 	case ready == nil:
 		c.backup = fmt.Sprintf("the Backup %s has reported nothing yet", name)

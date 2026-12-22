@@ -58,7 +58,7 @@ type row struct {
 	counts          bool
 }
 
-func (r *NodesReconciler) holdOrRelease(ctx context.Context, cp *lodiav1alpha1.ControlPlane, t *tenant, s *sampling, now time.Time) error {
+func (r *NodesReconciler) holdOrRelease(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, t *tenant, s *sampling, now time.Time) error {
 	lease, readErr := r.readLease(ctx, t, s)
 	listed := false
 	if readErr == nil && access(cp) {
@@ -98,9 +98,9 @@ func (r *NodesReconciler) holdOrRelease(ctx context.Context, cp *lodiav1alpha1.C
 		return fmt.Errorf("hold the controller manager: %w", err)
 	}
 	if chosen.condition == nil {
-		return nil
+		return r.report(ctx, stored, nil, nil, nil)
 	}
-	return r.report(ctx, cp, s.status(cp), holdStatus(chosen, lease), *chosen.condition)
+	return r.report(ctx, stored, s.status(cp), holdStatus(chosen, lease), chosen.condition)
 }
 
 func (r *NodesReconciler) readLease(ctx context.Context, t *tenant, s *sampling) (*leaderLease, error) {

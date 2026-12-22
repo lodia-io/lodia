@@ -121,7 +121,7 @@ type list struct {
 	path, name, err string
 }
 
-func (r *RehearsalReconciler) sweep(ctx context.Context, cp *lodiav1alpha1.ControlPlane, version string, verdict *metav1.Condition, pod *corev1.Pod) (ctrl.Result, error) {
+func (r *RehearsalReconciler) sweep(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, version string, verdict *metav1.Condition, pod *corev1.Pod) (ctrl.Result, error) {
 	s, err := r.sweepOf(ctx, cp, pod)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -131,35 +131,35 @@ func (r *RehearsalReconciler) sweep(ctx context.Context, cp *lodiav1alpha1.Contr
 	defer cancel()
 	switch err := s.run(pass); {
 	case errors.Is(err, errBudget):
-		return ctrl.Result{RequeueAfter: min(sweepAgain, left)}, r.rehearsingNow(ctx, cp, version, verdict)
+		return ctrl.Result{RequeueAfter: min(sweepAgain, left)}, r.rehearsingNow(ctx, stored, version, verdict)
 	case errors.Is(err, errAgain):
-		return ctrl.Result{RequeueAfter: min(readAgain, left)}, r.rehearsingNow(ctx, cp, version, verdict)
+		return ctrl.Result{RequeueAfter: min(readAgain, left)}, r.rehearsingNow(ctx, stored, version, verdict)
 	case err != nil:
 		return ctrl.Result{}, err
 	}
 	took := r.Clock.Since(pod.CreationTimestamp.Time).Round(time.Second)
 	if len(s.stopping) > 0 {
-		return r.conclude(ctx, cp, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonListFailed,
+		return r.conclude(ctx, cp, stored, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonListFailed,
 			fmt.Sprintf("through the copy at %s: %s", version, findings(s.stopping))+s.reports())
 	}
-	return r.conclude(ctx, cp, version, pod, metav1.ConditionTrue, lodiav1alpha1.ReasonPassed,
+	return r.conclude(ctx, cp, stored, version, pod, metav1.ConditionTrue, lodiav1alpha1.ReasonPassed,
 		fmt.Sprintf("the copy at %s listed %d objects of %d resources, %s after its creation", version, s.objects, len(s.lists), took)+s.reports())
 }
 
-func (r *RehearsalReconciler) expired(ctx context.Context, cp *lodiav1alpha1.ControlPlane, version string, pod *corev1.Pod) (ctrl.Result, error) {
+func (r *RehearsalReconciler) expired(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, version string, pod *corev1.Pod) (ctrl.Result, error) {
 	r.mu.Lock()
 	s := r.sweeps[pod.UID]
 	r.mu.Unlock()
 	if s != nil && s.failing != nil && s.failing.stops {
 		s.stopping = append(s.stopping, fmt.Sprintf("%s still fails after %s: %s", s.failing.what, copyDeadline, s.failing.err))
-		return r.conclude(ctx, cp, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonListFailed,
+		return r.conclude(ctx, cp, stored, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonListFailed,
 			fmt.Sprintf("through the copy at %s: %s", version, findings(s.stopping))+s.reports())
 	}
 	message := fmt.Sprintf("the copy at %s gave no verdict within %s of its creation", version, copyDeadline)
 	if s != nil && s.failing != nil {
 		message += ": " + s.failing.what + ": " + s.failing.err
 	}
-	return r.conclude(ctx, cp, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonCopyFailed, message)
+	return r.conclude(ctx, cp, stored, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonCopyFailed, message)
 }
 
 func (s *sweep) reports() string {

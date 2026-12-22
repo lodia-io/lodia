@@ -116,7 +116,8 @@ func (r *Reconciler) controlPlanesOn(ctx context.Context, class client.Object) [
 // +kubebuilder:rbac:groups=lodia.io,resources=datastoreclasses,verbs=list;watch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
-func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
+	defer consistency.ComeBack(&result, &err)
 	cp := &lodiav1alpha1.ControlPlane{}
 	if err := r.Get(ctx, req.NamespacedName, cp); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -136,11 +137,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, err
 	}
 	d := decide(gathered)
-	if d.createBackup == "" && !d.differs(cp) {
-		return ctrl.Result{RequeueAfter: d.requeue}, nil
-	}
-	fenced := d.takesSlot
-	if fenced {
+	if d.takesSlot {
 		// Counted again under the fence, so that two passes never take one slot.
 		if err := r.slots.Acquire(ctx); err != nil {
 			return ctrl.Result{}, err
@@ -155,14 +152,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		d = decide(gathered)
 	}
-	var lock string
-	if d.movesMinor {
-		// An edit made since makes the write conflict. The next pass decides at its generation, and has it rehearsed first.
-		lock = cp.ResourceVersion
-	}
-	version, err := (statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events, Writes: &r.written}).ApplyVersion(ctx, cp, d.status, d.fieldsDiffer(cp), lock)
-	if fenced && d.takesSlot {
-		written := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name, ResourceVersion: version}}
+	written, err := statuswrite.Write(ctx, statuswrite.Writer{Client: r.Client, Manager: FieldManager, Events: r.Events, Writes: &r.written}, cp, d.set)
+	if d.takesSlot {
 		err = r.slots.Wrote(ctx, r.Client, written, err)
 	}
 	if err != nil {

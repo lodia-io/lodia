@@ -23,10 +23,13 @@ import (
 	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/pki"
+	"go.lodia.io/lodia/internal/testenv"
 )
 
 const propagation = 5 * time.Minute
@@ -233,6 +236,27 @@ func promoted(t *testing.T, r *pki.Reconciler, clock *clocktesting.FakePassiveCl
 	}
 	expectKubeconfigsUnder(t, cp, s.ca, clock.Now())
 	return s
+}
+
+func TestAPassWhoseWriteOfARotationsStatusConflictsComesBackWithoutAnError(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "rotation-overtaken")
+	o := newRotation(t, cp, "overtaken", 0)
+	server := k8s.(client.WithWatch)
+	r.Client = interceptor.NewClient(server, interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if _, ok := obj.(*lodiav1alpha1.CredentialRotation); ok {
+				c = testenv.Overtaken(server)
+			}
+			return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
+		},
+	})
+	clock.SetTime(time.Now())
+	if result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
+		t.Errorf("a pass whose write of a rotation's status conflicts returned %+v, %v, want a requeue after %s and no error", result, err, consistency.Stale)
+	}
+	r.Client = server
+	pass(t, r, clock, cp)
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
 }
 
 func TestAClientCARotationRunsFromStagingToCompleted(t *testing.T) {

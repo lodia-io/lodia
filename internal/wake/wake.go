@@ -62,7 +62,7 @@ const (
 	ObservedGeneration
 	// True holds the condition only while it is True.
 	True
-	// Whole is a controller's own condition: it compares the message before a write, and a locked write keeps the transition time.
+	// Whole is a controller's own condition, whose transition time the pass goes by, or which it writes back.
 	Whole
 )
 

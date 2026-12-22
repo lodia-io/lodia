@@ -7,25 +7,29 @@ package statuswrite
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"maps"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/resourceversion"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
-	"go.lodia.io/lodia/internal/yamlsafe"
 )
 
 const writeTimeout = 10 * time.Second
@@ -80,42 +84,11 @@ func Tried(c metav1.Condition, refused, untried string) metav1.Condition {
 	return c
 }
 
-func Differs(previous *metav1.Condition, c metav1.Condition) bool {
-	// As the apply stores it, or a message with an escape would be written on every pass.
-	c = escaped(c)
-	return previous == nil || previous.Status != c.Status || previous.Reason != c.Reason || previous.Message != c.Message || previous.ObservedGeneration != c.ObservedGeneration
-}
-
-// maxMessage is the API's bound, in characters (k8s.io/apimachinery@v0.37.3 pkg/apis/meta/v1/types.go#L1693).
-const maxMessage = 32768
-
-// escaped is for a message that quotes what Lodia does not choose, such as a tenant's Lease holder: an apply refuses some runes (yamlsafe).
-func escaped(c metav1.Condition) metav1.Condition {
-	c.Message = yamlsafe.Within(c.Message, maxMessage)
-	return c
-}
-
-// Merge returns current with conditions in it, those conditions as an apply carries them, and whether one of them differs.
-func Merge(current []metav1.Condition, conditions ...metav1.Condition) ([]metav1.Condition, []any, bool, error) {
-	all := slices.Clone(current)
-	changed := false
-	applied := make([]any, 0, len(conditions))
-	for _, c := range conditions {
-		changed = changed || Differs(meta.FindStatusCondition(current, c.Type), c)
-		meta.SetStatusCondition(&all, c)
-		u, err := runtime.DefaultUnstructuredConverter.ToUnstructured(meta.FindStatusCondition(all, c.Type))
-		if err != nil {
-			return nil, nil, false, err
-		}
-		applied = append(applied, u)
-	}
-	return all, applied, changed, nil
-}
-
 // Writer writes one controller's part of an object's status, and records an event for each transition.
 type Writer struct {
-	Client client.StatusClient
-	// Reader must not be a cache.
+	Client client.Client
+	// Reader, which must not be a cache, has a write that conflicted tried once more over a live copy.
+	// A controller whose status holds decisions leaves it out: its pass comes back and decides again.
 	Reader  client.Reader
 	Manager string
 	// Events records nothing when nil.
@@ -124,122 +97,194 @@ type Writer struct {
 	Writes *consistency.Writes
 }
 
-// Apply writes desired, which has to hold every field and condition that the manager owns, since an apply that leaves one out removes it.
-// With changed the caller says that a field other than the conditions differs.
-func (w Writer) Apply(ctx context.Context, cp *lodiav1alpha1.ControlPlane, desired lodiav1alpha1.ControlPlaneStatus, changed bool) error {
-	_, _, err := w.write(ctx, cp, desired, changed, "")
-	return err
-}
-
-// ApplyVersion is ApplyInto locked on resourceVersion, unless that is empty, and returns the one that its write left.
-// A locked write reads nothing first: it conflicts once the object has changed, or is another of the name.
-// So cp's conditions have to be the API server's at that version.
-func (w Writer) ApplyVersion(ctx context.Context, cp *lodiav1alpha1.ControlPlane, desired lodiav1alpha1.ControlPlaneStatus, changed bool, resourceVersion string) (string, error) {
-	written, version, err := w.write(ctx, cp, desired, changed, resourceVersion)
-	if written != nil {
-		cp.Status.Conditions = written
-	}
-	return version, err
-}
-
-// ApplyInto is Apply for a writer that goes on from the conditions that it wrote: it leaves them in cp.
-func (w Writer) ApplyInto(ctx context.Context, cp *lodiav1alpha1.ControlPlane, desired lodiav1alpha1.ControlPlaneStatus, changed bool) error {
-	written, _, err := w.write(ctx, cp, desired, changed, "")
-	if written != nil {
-		cp.Status.Conditions = written
-	}
-	return err
-}
-
-// write returns cp's conditions after it, nil where it wrote none, and the resourceVersion that it left.
-func (w Writer) write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, desired lodiav1alpha1.ControlPlaneStatus, changed bool, resourceVersion string) ([]metav1.Condition, string, error) {
+// Write sends what set changes, and returns the object as that left it.
+// Its argument read is the whole object as the pass read it, everybody's conditions included, or as the pass's last write left it.
+// A conflict that it returns is for consistency.ComeBack.
+func Write[T client.Object](ctx context.Context, w Writer, read T, set func(T)) (T, error) {
 	ctx, cancel, err := ownDeadline(ctx)
 	if err != nil {
-		return nil, "", err
+		return read, err
 	}
 	defer cancel()
-	if !changed && !slices.ContainsFunc(desired.Conditions, func(c metav1.Condition) bool {
-		return Differs(meta.FindStatusCondition(cp.Status.Conditions, c.Type), c)
-	}) {
-		return nil, "", nil
+	gvk, err := w.Client.GroupVersionKindFor(read)
+	if err != nil {
+		return read, err
 	}
-	read := cp
-	if resourceVersion == "" {
-		// This fails for another UID, as while the cache holds a deleted predecessor.
-		// A metadata.uid in the apply would not stop the write, since a custom resource's status update takes the stored metadata
-		// (k8s.io/apiextensions-apiserver@v0.37.0 pkg/registry/customresource/status_strategy.go#L81).
-		current, err := consistency.Live(ctx, w.Reader, cp)
+	p := part[T]{Writer: w, gvk: gvk, read: read, set: set}
+	over := read
+	if w.Reader != nil {
+		cached, err := p.reread(ctx, w.Client)
 		if err != nil {
-			return nil, "", err
+			return read, err
 		}
-		read = cp.DeepCopy()
-		for _, c := range desired.Conditions {
-			meta.RemoveStatusCondition(&read.Status.Conditions, c.Type)
-			if held := meta.FindStatusCondition(current.Status.Conditions, c.Type); held != nil {
-				read.Status.Conditions = append(read.Status.Conditions, *held)
-			}
+		if order, err := resourceversion.CompareResourceVersion(cached.GetResourceVersion(), read.GetResourceVersion()); err == nil && order > 0 {
+			over = cached
 		}
 	}
-	conditions := slices.Clone(desired.Conditions)
-	for i, c := range conditions {
-		conditions[i] = escaped(c)
+	for tried := false; ; tried = true {
+		patch, err := p.patch(over)
+		if err != nil || patch == nil {
+			return over, err
+		}
+		written, err := p.send(ctx, over, patch)
+		if tried || w.Reader == nil || !apierrors.IsConflict(err) {
+			return written, err
+		}
+		if over, err = p.reread(ctx, w.Reader); err != nil {
+			return read, err
+		}
 	}
-	all, applied, conditionsChanged, err := Merge(read.Status.Conditions, conditions...)
+}
+
+// part is what one call of Write lays over a copy.
+type part[T client.Object] struct {
+	Writer
+	gvk  schema.GroupVersionKind
+	read T
+	set  func(T)
+}
+
+// empty takes an answer, since a decoder leaves in an object what the answer lacks.
+func (p part[T]) empty() (T, error) {
+	obj, err := p.Client.Scheme().New(p.gvk)
 	if err != nil {
-		return nil, "", err
+		return p.read, err
 	}
-	if !changed && !conditionsChanged {
-		return nil, "", nil
-	}
-	fields, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&desired)
+	return obj.(T), nil
+}
+
+func (p part[T]) reread(ctx context.Context, reader client.Reader) (T, error) {
+	current, err := p.empty()
 	if err != nil {
-		return nil, "", err
+		return p.read, err
 	}
-	fields["conditions"] = applied
-	metadata := map[string]any{"name": cp.Name, "namespace": cp.Namespace}
-	if resourceVersion != "" {
-		metadata["resourceVersion"] = resourceVersion
+	return current, reader.Get(ctx, client.ObjectKeyFromObject(p.read), current)
+}
+
+// patch is locked on over, and nil where set changes nothing.
+func (p part[T]) patch(over T) ([]byte, error) {
+	if over.GetUID() != p.read.GetUID() {
+		return nil, p.conflict(fmt.Errorf("its UID is %s and not %s", over.GetUID(), p.read.GetUID()))
 	}
-	version, err := w.apply(ctx, "ControlPlane", metadata, fields)
+	changed := over.DeepCopyObject().(T)
+	p.set(changed)
+	all := *conditions(changed)
+	for i := range all {
+		all[i].Message = cut(all[i].Message)
+	}
+	patch, err := client.MergeFromWithOptions(over, client.MergeFromWithOptimisticLock{}).Data(changed)
+	if err != nil {
+		return nil, err
+	}
+	if fields, err := statusOf(patch); err != nil || len(fields) == 0 {
+		return nil, err
+	}
+	return patch, p.overtaken(over, changed)
+}
+
+// overtaken is a conflict where the patch would change what is not in over as the pass read it: another process of the same controller has written.
+func (p part[T]) overtaken(over, changed T) error {
+	if over.GetResourceVersion() == p.read.GetResourceVersion() {
+		return nil
+	}
+	would, err := differing(over, changed)
+	if err != nil {
+		return err
+	}
+	since, err := differing(p.read, over)
+	if err != nil {
+		return err
+	}
+	both := would.Intersection(since)
+	if both.Len() == 0 {
+		return nil
+	}
+	// The next pass has to decide from what that process wrote, which over holds.
+	p.wrote(over, nil)
+	return p.conflict(fmt.Errorf("its status has changed since it was read: %s", strings.Join(sets.List(both), ", ")))
+}
+
+func (p part[T]) conflict(why error) error {
+	return consistency.Locked(apierrors.NewConflict(schema.GroupResource{Group: p.gvk.Group, Resource: p.gvk.Kind}, p.read.GetName(), why))
+}
+
+func (p part[T]) send(ctx context.Context, over T, patch []byte) (T, error) {
+	written, err := p.empty()
+	if err != nil {
+		return over, err
+	}
+	written.SetNamespace(over.GetNamespace())
+	written.SetName(over.GetName())
+	if err := consistency.Locked(p.Client.Status().Patch(ctx, written, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(p.Manager))); err != nil {
+		p.wrote(over, err)
+		return over, err
+	}
+	p.wrote(written, nil)
+	p.record(p.gvk.Kind, *conditions(over), written)
+	return written, nil
+}
+
+func (w Writer) wrote(obj client.Object, err error) {
 	if w.Writes != nil {
-		written := &metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name, UID: cp.UID, ResourceVersion: version}
-		if err != nil {
-			written.ResourceVersion = resourceVersion
-		}
-		w.Writes.Wrote(written, err)
+		w.Writes.Wrote(obj, err)
 	}
-	if err != nil {
-		return nil, "", err
-	}
-	w.record("ControlPlane", cp, read.Status.Conditions, conditions)
-	return all, version, nil
 }
 
-// ApplyLocked is for a kind with one writer: a write from a stale copy conflicts, and the watch brings another pass.
-// Its argument read has to be obj's conditions at that resourceVersion.
-func (w Writer) ApplyLocked(ctx context.Context, kind string, obj client.Object, read []metav1.Condition, fields map[string]any, conditions ...metav1.Condition) error {
-	ctx, cancel, err := ownDeadline(ctx)
+// differing names the fields of the status, and the conditions by their types, in which b is not as a.
+func differing(a, b client.Object) (sets.Set[string], error) {
+	patch, err := client.MergeFrom(a).Data(b)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer cancel()
-	conditions = slices.Clone(conditions)
-	applied := make([]any, 0, len(conditions))
-	for i := range conditions {
-		conditions[i] = escaped(conditions[i])
-		u, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&conditions[i])
-		if err != nil {
-			return err
+	fields, err := statusOf(patch)
+	if err != nil {
+		return nil, err
+	}
+	names := sets.KeySet(fields).Delete("conditions")
+	for _, c := range slices.Concat(*conditions(a), *conditions(b)) {
+		if !equality.Semantic.DeepEqual(meta.FindStatusCondition(*conditions(a), c.Type), meta.FindStatusCondition(*conditions(b), c.Type)) {
+			names.Insert(c.Type)
 		}
-		applied = append(applied, u)
 	}
-	status := maps.Clone(fields)
-	status["conditions"] = applied
-	if _, err := w.apply(ctx, kind, map[string]any{"name": obj.GetName(), "namespace": obj.GetNamespace(), "resourceVersion": obj.GetResourceVersion()}, status); err != nil {
-		return err
+	return names, nil
+}
+
+func statusOf(patch []byte) (map[string]json.RawMessage, error) {
+	var object struct {
+		Status map[string]json.RawMessage `json:"status"`
 	}
-	w.record(kind, obj, read, conditions)
-	return nil
+	err := json.Unmarshal(patch, &object)
+	return object.Status, err
+}
+
+func conditions(obj client.Object) *[]metav1.Condition {
+	switch obj := obj.(type) {
+	case *lodiav1alpha1.ControlPlane:
+		return &obj.Status.Conditions
+	case *lodiav1alpha1.Backup:
+		return &obj.Status.Conditions
+	case *lodiav1alpha1.KubeconfigRequest:
+		return &obj.Status.Conditions
+	case *lodiav1alpha1.ComponentCredential:
+		return &obj.Status.Conditions
+	case *lodiav1alpha1.CredentialRotation:
+		return &obj.Status.Conditions
+	}
+	panic(fmt.Sprintf("Lodia writes no conditions into %T", obj))
+}
+
+// maxMessage is the API's bound, in characters (k8s.io/apimachinery@v0.37.3 pkg/apis/meta/v1/types.go#L1693).
+const maxMessage = 32768
+
+func cut(message string) string {
+	n := 0
+	for i := range message {
+		if n == maxMessage {
+			return message[:i]
+		}
+		n++
+	}
+	return message
 }
 
 // ownDeadline lets a pass that has used up its timeout still say why.
@@ -252,24 +297,13 @@ func ownDeadline(ctx context.Context) (context.Context, context.CancelFunc, erro
 	return ctx, cancel, nil
 }
 
-func (w Writer) apply(ctx context.Context, kind string, metadata, fields map[string]any) (string, error) {
-	u := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": lodiav1alpha1.GroupVersion.String(),
-		"kind":       kind,
-		"metadata":   metadata,
-		"status":     fields,
-	}}
-	err := w.Client.Status().Apply(ctx, client.ApplyConfigurationFromUnstructured(u), client.FieldOwner(w.Manager), client.ForceOwnership)
-	return u.GetResourceVersion(), err
-}
-
-func (w Writer) record(kind string, obj metav1.Object, replaced []metav1.Condition, written []metav1.Condition) {
+func (w Writer) record(kind string, replaced []metav1.Condition, written client.Object) {
 	if w.Events == nil {
 		return
 	}
 	// Without the resourceVersion, or client-go would not fold a repeat into a series.
-	regarding := &corev1.ObjectReference{APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: kind, Namespace: obj.GetNamespace(), Name: obj.GetName(), UID: obj.GetUID()}
-	for _, c := range written {
+	regarding := &corev1.ObjectReference{APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: kind, Namespace: written.GetNamespace(), Name: written.GetName(), UID: written.GetUID()}
+	for _, c := range *conditions(written) {
 		previous := meta.FindStatusCondition(replaced, c.Type)
 		if previous == nil && c.Reason == lodiav1alpha1.ReasonReconciling || previous != nil && previous.Status == c.Status && previous.Reason == c.Reason {
 			continue

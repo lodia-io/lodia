@@ -11,7 +11,6 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
@@ -41,6 +40,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/admissionpolicy"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/wake"
@@ -125,7 +125,8 @@ func (r *KubeconfigRequestReconciler) requestsOf(ctx context.Context, namespace,
 
 // Reconcile answers a request once.
 // Its status write carries the resourceVersion that the pass read, so that a pass on a stale cache conflicts and issues no second certificate.
-func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
+	defer consistency.ComeBack(&result, &err)
 	kr := &lodiav1alpha1.KubeconfigRequest{}
 	if err := r.Get(ctx, req.NamespacedName, kr); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
@@ -208,7 +209,7 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	condition := metav1.Condition{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonIssued, Message: "status.kubeconfig holds a certificate for " + user + " until " + cert.NotAfter.UTC().Format(time.RFC3339)}
 	fingerprint := sha256.Sum256(cert.Raw)
 	credential := "X509SHA256=" + hex.EncodeToString(fingerprint[:])
-	if err := r.applyStatus(ctx, kr, now, condition, kubeconfig, &cert.NotAfter); err != nil {
+	if err := r.applyStatus(ctx, kr, now, condition, kubeconfig, new(metav1.NewTime(cert.NotAfter))); err != nil {
 		// An API server's 4xx answer, a conflict included, stored nothing.
 		var status apierrors.APIStatus
 		if errors.As(err, &status) && status.Status().Code >= 400 && status.Status().Code < 500 {
@@ -316,23 +317,14 @@ func requestKubeconfig(controlPlane string, e *endpoint, caBundle []byte, user s
 	return certs.Kubeconfig(controlPlane, e.url(), user, caBundle, certPEM, nil, true)
 }
 
-func (r *KubeconfigRequestReconciler) applyStatus(ctx context.Context, kr *lodiav1alpha1.KubeconfigRequest, now time.Time, c metav1.Condition, kubeconfig []byte, expiration *time.Time) error {
-	c.ObservedGeneration = kr.Generation
-	c.LastTransitionTime = metav1.NewTime(now)
-	all, _, changed, err := statuswrite.Merge(kr.Status.Conditions, c)
-	if err != nil {
-		return err
-	}
-	if !changed {
-		return nil
-	}
-	status := map[string]any{}
-	if kubeconfig != nil {
-		status["kubeconfig"] = base64.StdEncoding.EncodeToString(kubeconfig)
-		status["expirationTime"] = expiration.UTC().Format(time.RFC3339)
-	}
-	if err := (statuswrite.Writer{Client: r.Client, Manager: kubeconfigRequestFieldManager, Events: r.Events}).ApplyLocked(ctx, "KubeconfigRequest", kr, kr.Status.Conditions, status, *meta.FindStatusCondition(all, c.Type)); err != nil {
-		return fmt.Errorf("apply the status of KubeconfigRequest %s: %w", kr.Name, err)
+func (r *KubeconfigRequestReconciler) applyStatus(ctx context.Context, kr *lodiav1alpha1.KubeconfigRequest, now time.Time, c metav1.Condition, kubeconfig []byte, expiration *metav1.Time) error {
+	c.ObservedGeneration, c.LastTransitionTime = kr.Generation, metav1.NewTime(now)
+	w := statuswrite.Writer{Client: r.Client, Manager: kubeconfigRequestFieldManager, Events: r.Events}
+	if _, err := statuswrite.Write(ctx, w, kr, func(next *lodiav1alpha1.KubeconfigRequest) {
+		next.Status.Kubeconfig, next.Status.ExpirationTime = kubeconfig, expiration
+		meta.SetStatusCondition(&next.Status.Conditions, c)
+	}); err != nil {
+		return fmt.Errorf("write the status of KubeconfigRequest %s: %w", kr.Name, err)
 	}
 	return nil
 }

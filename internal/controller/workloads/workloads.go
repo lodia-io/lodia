@@ -272,9 +272,10 @@ func restartOnlyNames(cp string) []string {
 // +kubebuilder:rbac:groups=gateway.envoyproxy.io,resources=backendtrafficpolicies,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
-func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	cp := &lodiav1alpha1.ControlPlane{}
-	if err := r.Get(ctx, req.NamespacedName, cp); err != nil {
+func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
+	defer consistency.ComeBack(&result, &err)
+	stored := &lodiav1alpha1.ControlPlane{}
+	if err := r.Get(ctx, req.NamespacedName, stored); err != nil {
 		if !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, err
 		}
@@ -284,7 +285,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		r.written.Forget(req.NamespacedName)
 		return ctrl.Result{}, r.unpublish(ctx, req.NamespacedName)
 	}
-	cp = workloadsReads(cp)
+	cp := workloadsReads(stored)
 	if !cp.DeletionTimestamp.IsZero() || ptr.Deref(cp.Spec.Paused, false) {
 		return ctrl.Result{}, nil
 	}
@@ -301,7 +302,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
 			routes = as(lodiav1alpha1.ConditionRoutesReady, first)
 		}
-		if err := r.applyStatus(ctx, cp, published(cp), cp.Status.Components, cp.Status.ServiceAccount, first, routes, balancerOf(cp, first)); err != nil {
+		if err := r.applyStatus(ctx, cp, stored, published(cp), cp.Status.Components, cp.Status.ServiceAccount, first, routes, balancerOf(cp, first)); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -336,7 +337,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, errors.Join(err, readErr)
 	}
 	condition := plan.notes(cp, out.condition, accounts.Issuers, left, out.pending, out.decided)
-	if statusErr := r.applyStatus(ctx, cp, out.endpoint, components, accounts, condition, out.routes, out.balancer); statusErr != nil || err != nil {
+	if statusErr := r.applyStatus(ctx, cp, stored, out.endpoint, components, accounts, condition, out.routes, out.balancer); statusErr != nil || err != nil {
 		return ctrl.Result{}, errors.Join(err, statusErr)
 	}
 	requeueAfter := out.requeueAfter
@@ -369,7 +370,7 @@ type outcome struct {
 }
 
 // reconcile publishes the endpoint before it waits for anything: PKI waits for it, and Workloads for PKI.
-// Every path returns a published one again, since an apply without it would remove it.
+// Every path returns a published one again, since applyStatus removes one that it is not given.
 func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPlane, plan *issuers) (*outcome, error) {
 	services := parts(cp)
 	objects := make([]client.Object, 0, len(services))
@@ -1718,7 +1719,7 @@ func (r *Reconciler) controlled(ctx context.Context, cp *lodiav1alpha1.ControlPl
 	return out, nil
 }
 
-// components starts from the previous reports, also for a Deployment that is gone: an apply that leaves a field out removes it.
+// components starts from the previous reports, also for a Deployment that is gone: applyStatus removes what it is not given.
 func (r *Reconciler) components(ctx context.Context, cp *lodiav1alpha1.ControlPlane, controlled map[string]*appsv1.Deployment, rendered *lodiav1alpha1.EndpointStatus, reduction *metav1.Time, stepping bool) (*lodiav1alpha1.ComponentsStatus, error) {
 	var previous lodiav1alpha1.ComponentsStatus
 	if cp.Status.Components != nil {
@@ -1820,7 +1821,7 @@ func rolledOutFor(d *appsv1.Deployment, previous, rendered *metav1.Time) *metav1
 	return previous
 }
 
-// imageVersion takes only a tag that fits the field, or an image edited by hand would have the whole status apply refused.
+// imageVersion takes only a tag that fits the field, or an image edited by hand would have the whole status write refused.
 func imageVersion(d *appsv1.Deployment, component string) string {
 	i := slices.IndexFunc(d.Spec.Template.Spec.Containers, func(c corev1.Container) bool { return c.Name == component })
 	if i < 0 {
@@ -2001,21 +2002,24 @@ func dropNulls(m map[string]any) {
 }
 
 // applyStatus writes all of Workloads' part of the status: a nil endpoint or components removes what is there.
-func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpoint *lodiav1alpha1.EndpointStatus, components *lodiav1alpha1.ComponentsStatus, accounts lodiav1alpha1.ServiceAccountStatus, condition metav1.Condition, routes, balancer *metav1.Condition) error {
-	conditions := []metav1.Condition{condition}
-	for _, c := range []*metav1.Condition{routes, balancer} {
-		if c != nil {
-			conditions = append(conditions, *c)
+// It leaves in stored what it wrote, which the pass's next write starts from.
+func (r *Reconciler) applyStatus(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, endpoint *lodiav1alpha1.EndpointStatus, components *lodiav1alpha1.ComponentsStatus, accounts lodiav1alpha1.ServiceAccountStatus, condition metav1.Condition, routes, balancer *metav1.Condition) error {
+	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events, Writes: &r.written}
+	written, err := statuswrite.Write(ctx, w, stored, func(next *lodiav1alpha1.ControlPlane) {
+		next.Status.Endpoint, next.Status.Components, next.Status.ServiceAccount = ptr.Deref(endpoint, lodiav1alpha1.EndpointStatus{}), components, accounts
+		for _, c := range []*metav1.Condition{&condition, routes, balancer} {
+			if c != nil {
+				found := *c
+				found.ObservedGeneration = cmp.Or(found.ObservedGeneration, cp.Generation)
+				meta.SetStatusCondition(&next.Status.Conditions, found)
+			}
 		}
+	})
+	if err != nil {
+		return err
 	}
-	for i := range conditions {
-		if conditions[i].ObservedGeneration == 0 {
-			conditions[i].ObservedGeneration = cp.Generation
-		}
-	}
-	published := ptr.Deref(endpoint, lodiav1alpha1.EndpointStatus{})
-	changed := cp.Status.Endpoint != published || !equality.Semantic.DeepEqual(cp.Status.Components, components) || !equality.Semantic.DeepEqual(cp.Status.ServiceAccount, accounts)
-	return statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events, Writes: &r.written}.Apply(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions, Endpoint: published, Components: components, ServiceAccount: accounts}, changed)
+	*stored = *written
+	return nil
 }
 
 func newCondition(status metav1.ConditionStatus, reason, message string) metav1.Condition {

@@ -16,7 +16,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -195,19 +194,19 @@ func TestASlotIsCountedFromTheCacheThenFromTheAPIServer(t *testing.T) {
 		t.Errorf("a pass the cache counts out of a slot listed the fleet %d times without the cache", lists)
 	}
 
-	applies := 0
+	written := 0
 	writes := interceptor.NewClient(cacheShowing(func(cp *lodiav1alpha1.ControlPlane) { idle(x.Namespace)(cp); idle(y.Namespace)(cp) }), interceptor.Funcs{
-		SubResourceApply: func(ctx context.Context, c client.Client, subResource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-			applies++
-			return c.SubResource(subResource).Apply(ctx, obj, opts...)
+		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			written++
+			return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 		},
 	})
 	mustPass(t, fleetReconciler(writes, listCounting(&lists), later, 1), z)
 	if fresh := expectMaintenance(t, z, lodiav1alpha1.ReasonFleetLimit, otherRevision); fresh.Status.Target.ScheduleTime == nil {
 		t.Error("the refused grant left no scheduleTime")
 	}
-	if lists != 1 || applies != 1 {
-		t.Errorf("a grant from a cache that has not seen the slot taken listed the fleet without the cache %d times and wrote %d times, want once each, the refusal", lists, applies)
+	if lists != 1 || written != 1 {
+		t.Errorf("a grant from a cache that has not seen the slot taken listed the fleet without the cache %d times and wrote %d times, want once each, the refusal", lists, written)
 	}
 
 	seedLifecycle(t, x, runningRevision, lodiav1alpha1.ReasonIdle, nil)
@@ -273,8 +272,8 @@ func TestTwoTenantsRacingForTheLastSlotGetOne(t *testing.T) {
 		lists    int
 	)
 	writer := interceptor.NewClient(frozen, interceptor.Funcs{
-		SubResourceApply: func(ctx context.Context, c client.Client, subResource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-			err := c.SubResource(subResource).Apply(ctx, obj, opts...)
+		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			err := c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 			mu.Lock()
 			written = true
 			mu.Unlock()
@@ -381,7 +380,7 @@ func TestASlotPassThatCannotFinishWritesNothingAndFreesTheFence(t *testing.T) {
 			},
 		}), nil},
 		{"a write that fails", interceptor.NewClient(synced(quiet), interceptor.Funcs{
-			SubResourceApply: func(context.Context, client.Client, string, runtime.ApplyConfiguration, ...client.SubResourceApplyOption) error {
+			SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
 				return injected
 			},
 		}), quiet, nil},
@@ -488,8 +487,8 @@ func TestAGrantHoldsTheFenceUntilTheCacheShowsItSoTheNextCountsIt(t *testing.T) 
 			}
 			return nil
 		},
-		SubResourceApply: func(ctx context.Context, c client.Client, subResource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-			err := c.SubResource(subResource).Apply(ctx, obj, opts...)
+		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			err := c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 			if err == nil && slotOn(getQuiet(t, x)) != nil {
 				mu.Lock()
 				first := shownAt.IsZero()

@@ -163,15 +163,16 @@ func onJob(err error) error {
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
-func (r *BackupRehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	cp := &lodiav1alpha1.ControlPlane{}
-	if err := r.Get(ctx, req.NamespacedName, cp); err != nil {
+func (r *BackupRehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
+	defer consistency.ComeBack(&result, &err)
+	stored := &lodiav1alpha1.ControlPlane{}
+	if err := r.Get(ctx, req.NamespacedName, stored); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.written.Forget(req.NamespacedName)
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	cp = backupRehearsalReads(cp)
+	cp := backupRehearsalReads(stored)
 	if !cp.DeletionTimestamp.IsZero() || ptr.Deref(cp.Spec.Paused, false) {
 		return ctrl.Result{}, nil
 	}
@@ -190,7 +191,7 @@ func (r *BackupRehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		etcd = nil
 	}
 	if c := unstored(etcd); c != nil {
-		return ctrl.Result{}, r.report(ctx, cp, *c)
+		return ctrl.Result{}, r.report(ctx, stored, *c)
 	}
 	location, _ := snapshots(etcd)
 	c := &cycle{cp: cp, etcd: etcd, place: where(*location), now: r.Clock.Now(), off: r.Places.Max == 0}
@@ -205,16 +206,19 @@ func (r *BackupRehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		// The error's own text can change from pass to pass, and each change would write the status.
 		c.step, c.stuck = "the next step of the rehearsal failed, and Lodia's log says why", true
 	}
-	if err := errors.Join(err, r.report(ctx, cp, c.condition())); err != nil {
+	if err := errors.Join(err, r.report(ctx, stored, c.condition())); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: c.wake}, nil
 }
 
-func (r *BackupRehearsalReconciler) report(ctx context.Context, cp *lodiav1alpha1.ControlPlane, c metav1.Condition) error {
-	c.ObservedGeneration = cp.Generation
-	return statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: BackupRehearsalFieldManager, Events: r.Events, Writes: &r.written}.
-		Apply(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{c}}, false)
+func (r *BackupRehearsalReconciler) report(ctx context.Context, stored *lodiav1alpha1.ControlPlane, c metav1.Condition) error {
+	c.ObservedGeneration = stored.Generation
+	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: BackupRehearsalFieldManager, Events: r.Events, Writes: &r.written}
+	_, err := statuswrite.Write(ctx, w, stored, func(next *lodiav1alpha1.ControlPlane) {
+		meta.SetStatusCondition(&next.Status.Conditions, c)
+	})
+	return err
 }
 
 func backupCondition(status metav1.ConditionStatus, reason, message string) metav1.Condition {

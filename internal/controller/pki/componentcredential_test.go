@@ -43,6 +43,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/secretcache"
@@ -1045,6 +1046,15 @@ func (r staleSecret) Get(ctx context.Context, key client.ObjectKey, obj client.O
 		return nil
 	}
 	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+func TestACredentialWhoseStatusWriteConflictsComesBackWithoutAnError(t *testing.T) {
+	f := newCredentialTenant(t, "cc-overtaken")
+	cc := newCredential(t, &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "absent", Namespace: f.cp.Namespace}}, "overtaken", "")
+	f.r.Client = testenv.Overtaken(k8s.(client.WithWatch))
+	if result := f.pass(t, cc); result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
+		t.Errorf("a pass whose status write conflicts returned %+v, want a requeue after %s", result, consistency.Stale)
+	}
 }
 
 func TestAStaleReadPutsNoOlderTokenBack(t *testing.T) {

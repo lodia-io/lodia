@@ -6,7 +6,6 @@ package workloads
 import (
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"maps"
@@ -24,7 +23,6 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/clock"
@@ -364,7 +362,7 @@ func TestAPassReadsNoLongerThanWhatIsLeftOfTheCopysMinutes(t *testing.T) {
 	r := &RehearsalReconciler{Clock: clocktesting.NewFakePassiveClock(now), sweeps: map[types.UID]*sweep{pod.UID: {copy: copyClient, tenant: tenant}}}
 	failed := &metav1.Condition{Type: lodiav1alpha1.ConditionRehearsed, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonAPIServerFailed}
 	began := time.Now()
-	result, err := r.sweep(t.Context(), &lodiav1alpha1.ControlPlane{}, "v1.38.1", failed, pod)
+	result, err := r.sweep(t.Context(), &lodiav1alpha1.ControlPlane{}, &lodiav1alpha1.ControlPlane{}, "v1.38.1", failed, pod)
 	if took := time.Since(began); err != nil || took > 5*time.Second || result.RequeueAfter > 2*time.Second {
 		t.Errorf("a pass 2 s before the copy's deadline ends after %s with %v and waits %s, want it within the 2 s left", took.Round(time.Second), err, result.RequeueAfter)
 	}
@@ -395,20 +393,23 @@ func TestAReadThatAnswersAgainNoLongerFailsAtTheDeadline(t *testing.T) {
 	if err := networkingv1.AddToScheme(sc); err != nil {
 		t.Fatal(err)
 	}
-	var applied []byte
+	var written []byte
 	c := interceptor.NewClient(fake.NewClientBuilder().WithScheme(sc).WithObjects(cp, pod).Build(), interceptor.Funcs{
-		SubResourceApply: func(_ context.Context, _ client.Client, _ string, obj runtime.ApplyConfiguration, _ ...client.SubResourceApplyOption) error {
+		SubResourcePatch: func(_ context.Context, _ client.Client, _ string, obj client.Object, patch client.Patch, _ ...client.SubResourcePatchOption) error {
 			var err error
-			applied, err = json.Marshal(obj)
+			written, err = patch.Data(obj)
 			return err
 		},
 	})
 	r := &RehearsalReconciler{Client: c, Reader: c, Clock: clock.RealClock{}, sweeps: map[types.UID]*sweep{pod.UID: s}}
-	if _, err := r.expired(t.Context(), cp, "v1.38.1", pod); err != nil {
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(cp), cp); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(applied), `"reason":"CopyFailed"`) || len(s.stopping) > 0 {
-		t.Errorf("the deadline after a 503 that answered later writes %s and stops on %q, want CopyFailed", applied, s.stopping)
+	if _, err := r.expired(t.Context(), cp, cp, "v1.38.1", pod); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(written), `"reason":"CopyFailed"`) || len(s.stopping) > 0 {
+		t.Errorf("the deadline after a 503 that answered later writes %s and stops on %q, want CopyFailed", written, s.stopping)
 	}
 }
 

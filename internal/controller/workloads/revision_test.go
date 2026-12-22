@@ -212,11 +212,13 @@ func written(obj client.Object) bool {
 	return false
 }
 
-func applying(t *testing.T, c client.WithWatch, applied **lodiav1alpha1.ControlPlane) client.WithWatch {
-	t.Helper()
+func leaving(c client.WithWatch, left **lodiav1alpha1.ControlPlane) client.WithWatch {
 	return interceptor.NewClient(c, interceptor.Funcs{
-		SubResourceApply: func(_ context.Context, _ client.Client, _ string, obj runtime.ApplyConfiguration, _ ...client.SubResourceApplyOption) error {
-			*applied = decoded(t, obj)
+		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if err := c.SubResource(subResource).Patch(ctx, obj, patch, append(opts, client.DryRunAll)...); err != nil {
+				return err
+			}
+			*left = obj.(*lodiav1alpha1.ControlPlane)
 			return nil
 		},
 	})
@@ -370,21 +372,21 @@ func TestAHeldPassReadsWhatTheCacheLacksAndWritesNothing(t *testing.T) {
 			return c.Get(ctx, key, obj, opts...)
 		},
 	})
-	var applied *lodiav1alpha1.ControlPlane
-	passOf(t, operatorAt(applying(t, blind, &applied), next), cp)
+	var left *lodiav1alpha1.ControlPlane
+	passOf(t, operatorAt(leaving(blind, &left), next), cp)
 	expectNoWrites(t, cp, before, "a held pass whose cache lacks every object")
-	if applied == nil {
-		t.Fatal("the pass applied no status")
+	if left == nil {
+		t.Fatal("the pass wrote no status")
 	}
-	if c := meta.FindStatusCondition(applied.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady); c == nil || c.Status != metav1.ConditionTrue ||
+	if c := meta.FindStatusCondition(left.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady); c == nil || c.Status != metav1.ConditionTrue ||
 		c.Reason != lodiav1alpha1.ReasonReady || c.Message != ready.Message || c.ObservedGeneration != ready.ObservedGeneration {
 		t.Errorf("APIServerReady is %+v, want %s %q at generation %d, from the Deployments read without the cache", c, ready.Reason, ready.Message, ready.ObservedGeneration)
 	}
-	if c := meta.FindStatusCondition(applied.Status.Conditions, lodiav1alpha1.ConditionRoutesReady); c == nil || c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonAccepted {
+	if c := meta.FindStatusCondition(left.Status.Conditions, lodiav1alpha1.ConditionRoutesReady); c == nil || c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonAccepted {
 		t.Errorf("RoutesReady is %+v, want True, Accepted, from the routes read without the cache", c)
 	}
-	if !equality.Semantic.DeepEqual(applied.Status.Endpoint, published) {
-		t.Errorf("the pass applied the endpoint %+v, want the published %+v", applied.Status.Endpoint, published)
+	if !equality.Semantic.DeepEqual(left.Status.Endpoint, published) {
+		t.Errorf("the pass left the endpoint %+v, want the published %+v", left.Status.Endpoint, published)
 	}
 }
 

@@ -16,13 +16,16 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -33,7 +36,7 @@ import (
 const manager = "lodia/test"
 
 var (
-	k8s     client.Client
+	k8s     client.WithWatch
 	cfg     *rest.Config
 	earlier = metav1.Date(2026, 11, 2, 18, 0, 0, 0, time.UTC)
 	later   = metav1.Date(2026, 11, 3, 18, 0, 0, 0, time.UTC)
@@ -67,7 +70,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	if k8s, err = client.New(cfg, client.Options{Scheme: scheme}); err != nil {
+	if k8s, err = client.NewWithWatch(cfg, client.Options{Scheme: scheme}); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		_ = env.Stop()
 		os.Exit(1)
@@ -122,98 +125,6 @@ func stored(t *testing.T, cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.Control
 
 func writer() statuswrite.Writer {
 	return statuswrite.Writer{Client: k8s, Reader: k8s, Manager: manager}
-}
-
-func apply(ctx context.Context, cp *lodiav1alpha1.ControlPlane, desired lodiav1alpha1.ControlPlaneStatus, changed bool) error {
-	return writer().Apply(ctx, cp, desired, changed)
-}
-
-func TestMerge(t *testing.T) {
-	previous := condition(metav1.ConditionTrue, "as it was", earlier)
-	for _, c := range []struct {
-		name        string
-		current     []metav1.Condition
-		set         metav1.Condition
-		wantChanged bool
-		wantTime    metav1.Time
-	}{
-		{"a new condition takes its time", nil, condition(metav1.ConditionFalse, "new", later), true, later},
-		{"the same status keeps the earlier time", []metav1.Condition{previous}, condition(metav1.ConditionTrue, "another message", later), true, earlier},
-		{"another status takes its time", []metav1.Condition{previous}, condition(metav1.ConditionFalse, "as it was", later), true, later},
-		{"nothing new changes nothing", []metav1.Condition{previous}, previous, false, earlier},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			all, applied, changed, err := statuswrite.Merge(c.current, c.set)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if changed != c.wantChanged {
-				t.Errorf("changed %t, want %t", changed, c.wantChanged)
-			}
-			got := meta.FindStatusCondition(all, c.set.Type)
-			if got == nil || !got.LastTransitionTime.Equal(&c.wantTime) {
-				t.Fatalf("condition %+v, want lastTransitionTime %s", got, c.wantTime)
-			}
-			if len(applied) != 1 || applied[0].(map[string]any)["lastTransitionTime"] != c.wantTime.UTC().Format(time.RFC3339) {
-				t.Errorf("applied %v, want one entry at %s", applied, c.wantTime)
-			}
-		})
-	}
-}
-
-func TestMergeTellsOfAChangeBeforeAConditionThatDidNotChange(t *testing.T) {
-	first, second := condition(metav1.ConditionTrue, "as it was", earlier), condition(metav1.ConditionTrue, "as it was", earlier)
-	second.Type = lodiav1alpha1.ConditionProgressing
-	if _, _, changed, err := statuswrite.Merge([]metav1.Condition{first, second}, condition(metav1.ConditionFalse, "new", later), second); err != nil || !changed {
-		t.Errorf("of two conditions the first changed and the second did not, and changed is %t (%v)", changed, err)
-	}
-}
-
-func TestMergeLeavesCurrentAlone(t *testing.T) {
-	current := []metav1.Condition{condition(metav1.ConditionTrue, "as it was", earlier)}
-	if _, _, _, err := statuswrite.Merge(current, condition(metav1.ConditionFalse, "new", later)); err != nil {
-		t.Fatal(err)
-	}
-	if current[0].Status != metav1.ConditionTrue || current[0].Message != "as it was" {
-		t.Errorf("current became %+v", current[0])
-	}
-}
-
-func TestMergeNamesATimeWhenTheConditionHasNone(t *testing.T) {
-	all, _, _, err := statuswrite.Merge(nil, condition(metav1.ConditionTrue, "new", metav1.Time{}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if all[0].LastTransitionTime.IsZero() {
-		t.Error("lastTransitionTime is zero")
-	}
-}
-
-func TestDiffersOnEachField(t *testing.T) {
-	previous := condition(metav1.ConditionTrue, "m", earlier)
-	if statuswrite.Differs(&previous, previous) {
-		t.Error("a condition differs from itself")
-	}
-	moved := previous
-	moved.LastTransitionTime = later
-	if statuswrite.Differs(&previous, moved) {
-		t.Error("lastTransitionTime alone counts as a difference")
-	}
-	if !statuswrite.Differs(nil, previous) {
-		t.Error("no previous condition does not differ")
-	}
-	for name, change := range map[string]func(*metav1.Condition){
-		"status":             func(c *metav1.Condition) { c.Status = metav1.ConditionFalse },
-		"reason":             func(c *metav1.Condition) { c.Reason = "Other" },
-		"message":            func(c *metav1.Condition) { c.Message = "other" },
-		"observedGeneration": func(c *metav1.Condition) { c.ObservedGeneration = 2 },
-	} {
-		c := previous
-		change(&c)
-		if !statuswrite.Differs(&previous, c) {
-			t.Errorf("a different %s does not differ", name)
-		}
-	}
 }
 
 func TestFirstPassIsUnknownAtTheGeneration(t *testing.T) {
@@ -296,144 +207,294 @@ func TestATrialKeepsTheReasonOfARefusalThePassMet(t *testing.T) {
 	}
 }
 
-func TestNothingChangedReadsAndWritesNothing(t *testing.T) {
-	held := condition(metav1.ConditionTrue, "as it is", earlier)
-	cp := &lodiav1alpha1.ControlPlane{Status: lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{held}}}
-	if err := (statuswrite.Writer{Manager: manager}).Apply(t.Context(), cp, lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{held}}, false); err != nil {
-		t.Fatal(err)
+func set(c ...metav1.Condition) func(*lodiav1alpha1.ControlPlane) {
+	return func(next *lodiav1alpha1.ControlPlane) {
+		for _, each := range c {
+			meta.SetStatusCondition(&next.Status.Conditions, each)
+		}
 	}
 }
 
-func TestACacheHoldingAPredecessorWritesNothingToItsSuccessor(t *testing.T) {
+func write(t *testing.T, w statuswrite.Writer, read *lodiav1alpha1.ControlPlane, c ...metav1.Condition) *lodiav1alpha1.ControlPlane {
+	t.Helper()
+	written, err := statuswrite.Write(t.Context(), w, read, set(c...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return written
+}
+
+func ready(cp *lodiav1alpha1.ControlPlane) metav1.Condition {
+	return ptr.Deref(meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionReady), metav1.Condition{})
+}
+
+func holding(cp *lodiav1alpha1.ControlPlane) client.WithWatch {
+	return interceptor.NewClient(k8s, interceptor.Funcs{Get: func(_ context.Context, _ client.WithWatch, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+		cp.DeepCopyInto(obj.(*lodiav1alpha1.ControlPlane))
+		return nil
+	}})
+}
+
+type traffic struct{ patches, reads int }
+
+func (n *traffic) writer(cache client.WithWatch) statuswrite.Writer {
+	return statuswrite.Writer{
+		Client: interceptor.NewClient(cache, interceptor.Funcs{SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			n.patches++
+			return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
+		}}),
+		Reader:  n.reader(),
+		Manager: manager,
+	}
+}
+
+func (n *traffic) reader() client.Reader {
+	return interceptor.NewClient(k8s, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		n.reads++
+		return c.Get(ctx, key, obj, opts...)
+	}})
+}
+
+func (n *traffic) were(t *testing.T, patches, reads int) {
+	t.Helper()
+	if n.patches != patches || n.reads != reads {
+		t.Errorf("%d patches and %d live reads, want %d and %d", n.patches, n.reads, patches, reads)
+	}
+}
+
+func TestAPassThatChangesNothingSendsNothing(t *testing.T) {
+	cp := controlPlane(t, namespace(t))
+	held := condition(metav1.ConditionTrue, "held", earlier)
+	write(t, writer(), cp, held)
+	read := stored(t, cp)
+	var n traffic
+	held.LastTransitionTime = later
+	if got := write(t, n.writer(k8s), read, held); got.ResourceVersion != read.ResourceVersion {
+		t.Errorf("Write returned resourceVersion %s, want the %s that is there", got.ResourceVersion, read.ResourceVersion)
+	}
+	n.were(t, 0, 0)
+}
+
+func TestWriteReturnsWhatItLeft(t *testing.T) {
+	cp := controlPlane(t, namespace(t))
+	first := write(t, writer(), cp, condition(metav1.ConditionTrue, "before", earlier))
+	written := write(t, writer(), first, condition(metav1.ConditionTrue, "after", later))
+	got := stored(t, cp)
+	if c := ready(got); written.ResourceVersion != got.ResourceVersion || c.Message != "after" || !c.LastTransitionTime.Equal(&earlier) || !equality.Semantic.DeepEqual(written.Status, got.Status) {
+		t.Errorf("Write returned %+v at %s, and the server holds %+v at %s", written.Status, written.ResourceVersion, got.Status, got.ResourceVersion)
+	}
+	if len(cp.Status.Conditions) != 0 {
+		t.Errorf("the copy that the pass read became %+v", cp.Status)
+	}
+}
+
+func TestAFieldThatIsClearedIsRemoved(t *testing.T) {
+	cp := controlPlane(t, namespace(t))
+	granted, err := statuswrite.Write(t.Context(), writer(), cp, func(next *lodiav1alpha1.ControlPlane) {
+		next.Status.Target, next.Status.ObservedGeneration = &lodiav1alpha1.Target{Version: "v1.38.0"}, new(int64(1))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := statuswrite.Write(t.Context(), writer(), granted, func(next *lodiav1alpha1.ControlPlane) { next.Status.Target = nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got := stored(t, cp).Status; got.Target != nil || ptr.Deref(got.ObservedGeneration, 0) != 1 {
+		t.Errorf("target %+v and observedGeneration %d, want none and 1", got.Target, ptr.Deref(got.ObservedGeneration, 0))
+	}
+}
+
+func TestACopyOfAPredecessorWritesNothingToItsSuccessor(t *testing.T) {
 	ns := namespace(t)
 	predecessor := controlPlane(t, ns)
-	cached := predecessor.DeepCopy()
+	read := predecessor.DeepCopy()
 	if err := k8s.Delete(t.Context(), predecessor); err != nil {
 		t.Fatal(err)
 	}
 	successor := controlPlane(t, ns)
-	if successor.UID == cached.UID {
+	if successor.UID == read.UID {
 		t.Fatal("the successor has the predecessor's UID")
 	}
-	err := apply(t.Context(), cached, lodiav1alpha1.ControlPlaneStatus{
-		Conditions:         []metav1.Condition{condition(metav1.ConditionTrue, "the predecessor's", earlier)},
-		ObservedGeneration: new(int64(1)),
-	}, true)
-	if err == nil {
-		t.Fatal("the apply from a predecessor's cache succeeded")
-	}
-	got := stored(t, successor)
-	if len(got.Status.Conditions) != 0 || ptr.Deref(got.Status.ObservedGeneration, 0) != 0 {
-		t.Errorf("the successor's status became %+v", got.Status)
+	for name, w := range map[string]statuswrite.Writer{
+		"the cache holds the successor":         writer(),
+		"the cache still holds the predecessor": {Client: holding(read), Reader: k8s, Manager: manager},
+		"without a Reader":                      {Client: k8s, Manager: manager},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := statuswrite.Write(t.Context(), w, read, set(condition(metav1.ConditionTrue, "the predecessor's", earlier))); !apierrors.IsConflict(err) {
+				t.Errorf("error %v, want a conflict", err)
+			}
+			if got := stored(t, successor); got.ResourceVersion != successor.ResourceVersion {
+				t.Errorf("the successor's status became %+v", got.Status)
+			}
+		})
 	}
 }
 
 func TestADeletedObjectIsNotWritten(t *testing.T) {
-	ns := namespace(t)
-	cp := controlPlane(t, ns)
-	cached := cp.DeepCopy()
+	cp := controlPlane(t, namespace(t))
+	read := cp.DeepCopy()
 	if err := k8s.Delete(t.Context(), cp); err != nil {
 		t.Fatal(err)
 	}
-	err := apply(t.Context(), cached, lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{condition(metav1.ConditionTrue, "m", earlier)}}, false)
-	if !apierrors.IsNotFound(err) {
-		t.Fatalf("error %v, want NotFound", err)
+	for name, cache := range map[string]client.WithWatch{"the cache still holds it": holding(read), "the cache holds it no more": k8s} {
+		t.Run(name, func(t *testing.T) {
+			var n traffic
+			if _, err := statuswrite.Write(t.Context(), n.writer(cache), read, set(condition(metav1.ConditionTrue, "m", earlier))); !apierrors.IsNotFound(err) {
+				t.Errorf("error %v, want NotFound", err)
+			}
+		})
 	}
 }
 
-func TestTheTransitionComesFromTheAPIServerNotTheCache(t *testing.T) {
-	cp := controlPlane(t, namespace(t))
-	cached := cp.DeepCopy()
-	if err := apply(t.Context(), cp, lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{condition(metav1.ConditionTrue, "before", earlier)}}, false); err != nil {
-		t.Fatal(err)
-	}
-	cached.Status.Conditions = []metav1.Condition{condition(metav1.ConditionFalse, "the cache lags", earlier)}
-	if err := writer().ApplyInto(t.Context(), cached, lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{condition(metav1.ConditionTrue, "after", later)}}, false); err != nil {
-		t.Fatal(err)
-	}
-	got := meta.FindStatusCondition(stored(t, cp).Status.Conditions, lodiav1alpha1.ConditionReady)
-	if got.Message != "after" || !got.LastTransitionTime.Equal(&earlier) {
-		t.Errorf("%+v, want the message after and lastTransitionTime %s", got, earlier)
-	}
-	held := meta.FindStatusCondition(cached.Status.Conditions, lodiav1alpha1.ConditionReady)
-	if held.Message != "after" || !held.LastTransitionTime.Equal(&earlier) {
-		t.Errorf("the object is left with %+v, not what was written", held)
-	}
-}
-
-func TestApplyLeavesTheCallersConditionsAlone(t *testing.T) {
-	cp := controlPlane(t, namespace(t))
-	if err := apply(t.Context(), cp, lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{condition(metav1.ConditionTrue, "server", earlier)}}, false); err != nil {
-		t.Fatal(err)
-	}
-	if len(cp.Status.Conditions) != 0 {
-		t.Errorf("the first apply left %+v", cp.Status.Conditions)
-	}
-	cached := condition(metav1.ConditionFalse, "cached", earlier)
-	cp.Status.Conditions = []metav1.Condition{cached}
-	if err := apply(t.Context(), cp, lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{condition(metav1.ConditionTrue, "new", later)}}, false); err != nil {
-		t.Fatal(err)
-	}
-	if got := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionReady); got.Message != "cached" {
-		t.Errorf("Ready became %+v, want the caller's", got)
-	}
-	if got := meta.FindStatusCondition(stored(t, cp).Status.Conditions, lodiav1alpha1.ConditionReady); got.Message != "new" {
-		t.Errorf("the server holds %+v", got)
-	}
-}
-
-func TestAWriteTheServerAlreadyHoldsIsNotRepeated(t *testing.T) {
-	cp := controlPlane(t, namespace(t))
-	cached := cp.DeepCopy()
-	held := condition(metav1.ConditionTrue, "held", earlier)
-	if err := apply(t.Context(), cp, lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{held}}, false); err != nil {
-		t.Fatal(err)
-	}
-	before := stored(t, cp).ResourceVersion
-	if err := (statuswrite.Writer{Client: noWrite{t}, Reader: k8s, Manager: manager}).Apply(t.Context(), cached, lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{held}}, false); err != nil {
-		t.Fatal(err)
-	}
-	if after := stored(t, cp).ResourceVersion; after != before {
-		t.Errorf("resourceVersion moved from %s to %s", before, after)
+func TestWhatAnotherControllerHasWrittenSinceTheReadStaysAndIsStillItsOwn(t *testing.T) {
+	for _, c := range []struct {
+		name           string
+		cache          func(read *lodiav1alpha1.ControlPlane) client.WithWatch
+		patches, reads int
+	}{
+		{"over the cache's newer copy", func(*lodiav1alpha1.ControlPlane) client.WithWatch { return k8s }, 1, 0},
+		{"after a conflict", holding, 2, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			read := write(t, writer(), controlPlane(t, namespace(t)), condition(metav1.ConditionTrue, "before", earlier))
+			progressing := metav1.Condition{Type: lodiav1alpha1.ConditionProgressing, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReconciling, ObservedGeneration: 1}
+			if _, err := statuswrite.Write(t.Context(), statuswrite.Writer{Client: k8s, Manager: "lodia/other"}, read, func(next *lodiav1alpha1.ControlPlane) {
+				meta.SetStatusCondition(&next.Status.Conditions, progressing)
+				next.Status.Target = &lodiav1alpha1.Target{Version: "v1.38.0"}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var n traffic
+			write(t, n.writer(c.cache(read)), read, condition(metav1.ConditionTrue, "after", later))
+			n.were(t, c.patches, c.reads)
+			got := stored(t, read)
+			if got.Status.Target == nil || got.Status.Target.Version != "v1.38.0" || !meta.IsStatusConditionTrue(got.Status.Conditions, lodiav1alpha1.ConditionProgressing) {
+				t.Errorf("the other controller's part became %+v", got.Status)
+			}
+			if after := ready(got); after.Message != "after" || !after.LastTransitionTime.Equal(&earlier) {
+				t.Errorf("Ready is %+v, want the message after since %s", after, earlier)
+			}
+			for _, m := range got.ManagedFields {
+				if m.Subresource != "status" {
+					continue
+				}
+				if others := strings.Contains(m.FieldsV1.String(), lodiav1alpha1.ConditionProgressing); others != (m.Manager == "lodia/other") {
+					t.Errorf("%s owns %s", m.Manager, m.FieldsV1)
+				}
+			}
+		})
 	}
 }
 
-func TestAnotherFieldThatChangedIsWrittenWithTheConditions(t *testing.T) {
-	cp := controlPlane(t, namespace(t))
-	held := condition(metav1.ConditionTrue, "held", earlier)
-	if err := apply(t.Context(), cp, lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{held}}, false); err != nil {
-		t.Fatal(err)
-	}
-	cp.Status.Conditions = []metav1.Condition{held}
-	if err := apply(t.Context(), cp, lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{held}, ObservedGeneration: new(int64(1))}, true); err != nil {
-		t.Fatal(err)
-	}
-	got := stored(t, cp)
-	if ptr.Deref(got.Status.ObservedGeneration, 0) != 1 {
-		t.Errorf("observedGeneration %v, want 1", ptr.Deref(got.Status.ObservedGeneration, 0))
-	}
-	if c := meta.FindStatusCondition(got.Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Message != "held" {
-		t.Errorf("Ready is %+v", c)
+func TestAWriteOverWhatSomebodyHasChangedSinceTheReadIsAConflictAndSendsNothing(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		theirs, own func(*lodiav1alpha1.ControlPlane)
+	}{
+		{"a condition", set(condition(metav1.ConditionFalse, "theirs", later)), set(condition(metav1.ConditionTrue, "from the read", later))},
+		{"a field", func(next *lodiav1alpha1.ControlPlane) {
+			next.Status.Target = &lodiav1alpha1.Target{Version: "v1.38.1"}
+		}, func(next *lodiav1alpha1.ControlPlane) {
+			next.Status.Target = &lodiav1alpha1.Target{Version: "v1.38.0"}
+		}},
+	} {
+		for _, lags := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, the cache behind it: %t", c.name, lags), func(t *testing.T) {
+				read := write(t, writer(), kept(t, controlPlane(t, namespace(t))), condition(metav1.ConditionTrue, "before", earlier))
+				theirs, err := statuswrite.Write(t.Context(), writer(), read, c.theirs)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var n traffic
+				var writes consistency.Writes
+				w, sent, live := n.writer(k8s), 0, 0
+				if lags {
+					w, sent, live = n.writer(holding(read)), 1, 1
+				}
+				w.Writes = &writes
+				if _, err := statuswrite.Write(t.Context(), w, read, c.own); !apierrors.IsConflict(err) {
+					t.Errorf("error %v, want a conflict", err)
+				}
+				n.were(t, sent, live)
+				if got := stored(t, read); got.ResourceVersion != theirs.ResourceVersion {
+					t.Errorf("the status became %+v", got.Status)
+				}
+				for cached, want := range map[*lodiav1alpha1.ControlPlane]bool{read: false, theirs: true} {
+					if usable, err := writes.Usable(t.Context(), n.reader(), cached); err != nil || usable != want {
+						t.Errorf("a cached copy at %s gave %t, %v, want %t: theirs is %s", cached.ResourceVersion, usable, err, want, theirs.ResourceVersion)
+					}
+				}
+			})
+		}
 	}
 }
 
-func TestAFieldThisWriterLeavesOutIsAnotherWritersToKeep(t *testing.T) {
-	cp := controlPlane(t, namespace(t))
-	if err := (statuswrite.Writer{Client: k8s, Reader: k8s, Manager: "lodia/other"}).Apply(t.Context(), cp, lodiav1alpha1.ControlPlaneStatus{
-		Conditions: []metav1.Condition{{Type: lodiav1alpha1.ConditionProgressing, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReconciling, ObservedGeneration: 1}},
-		Target:     &lodiav1alpha1.Target{Version: "v1.38.0"},
-	}, true); err != nil {
+func TestAfterAConflictTheTransitionIsThatOfTheLiveCopy(t *testing.T) {
+	read := write(t, writer(), controlPlane(t, namespace(t)), condition(metav1.ConditionFalse, "before", earlier))
+	between := metav1.Date(2026, 11, 3, 6, 0, 0, 0, time.UTC)
+	write(t, writer(), read, condition(metav1.ConditionTrue, "after", between))
+
+	var n traffic
+	var r recorder
+	w := n.writer(holding(read))
+	w.Events = &r
+	if _, err := statuswrite.Write(t.Context(), w, read, func(next *lodiav1alpha1.ControlPlane) {
+		set(condition(metav1.ConditionTrue, "after", later))(next)
+		next.Status.ObservedGeneration = new(int64(1))
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := apply(t.Context(), stored(t, cp), lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{condition(metav1.ConditionTrue, "m", earlier)}}, false); err != nil {
-		t.Fatal(err)
+	n.were(t, 2, 1)
+	got := stored(t, read)
+	if c := ready(got); ptr.Deref(got.Status.ObservedGeneration, 0) != 1 || !c.LastTransitionTime.Equal(&between) {
+		t.Errorf("observedGeneration %d and Ready %+v, want 1 and a transition at %s", ptr.Deref(got.Status.ObservedGeneration, 0), c, between)
 	}
-	got := stored(t, cp)
-	if got.Status.Target == nil || got.Status.Target.Version != "v1.38.0" || meta.FindStatusCondition(got.Status.Conditions, lodiav1alpha1.ConditionProgressing) == nil {
-		t.Errorf("another writer's fields went: %+v", got.Status)
+	if len(r.events) != 0 {
+		t.Errorf("recorded %+v for a transition that the live copy already held", r.events)
 	}
-	if owners := managers(got); !owners[manager] || !owners["lodia/other"] {
-		t.Errorf("managers %v, want both", owners)
+}
+
+func TestAConflictIsReturnedAfterTheOnlyTryOrTheSecond(t *testing.T) {
+	contended := interceptor.NewClient(k8s, interceptor.Funcs{SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+		current := &lodiav1alpha1.ControlPlane{}
+		if err := k8s.Get(ctx, client.ObjectKeyFromObject(obj), current); err != nil {
+			return err
+		}
+		current.Annotations = map[string]string{"test.lodia.io/edited-over": current.ResourceVersion}
+		if err := k8s.Update(ctx, current); err != nil {
+			return err
+		}
+		return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
+	}})
+	for _, c := range []struct {
+		name           string
+		reader         bool
+		patches, reads int
+	}{
+		{"with a Reader", true, 2, 1},
+		{"without a Reader", false, 1, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cp := controlPlane(t, namespace(t))
+			var n traffic
+			w := n.writer(contended)
+			if !c.reader {
+				w.Reader = nil
+			}
+			_, err := statuswrite.Write(t.Context(), w, cp, set(condition(metav1.ConditionTrue, "decided from the read", earlier)))
+			if !apierrors.IsConflict(err) {
+				t.Fatalf("error %v, want a conflict", err)
+			}
+			n.were(t, c.patches, c.reads)
+			if got := stored(t, cp); len(got.Status.Conditions) != 0 {
+				t.Errorf("the status became %+v", got.Status)
+			}
+			result := ctrl.Result{RequeueAfter: time.Hour}
+			if consistency.ComeBack(&result, &err); err != nil || result.RequeueAfter != consistency.Stale {
+				t.Errorf("the pass ends with %+v, %v, want it back after %s", result, err, consistency.Stale)
+			}
+		})
 	}
 }
 
@@ -442,11 +503,15 @@ func TestAPassThatUsedItsWholeDeadlineStillWrites(t *testing.T) {
 	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()
 	var deadline time.Time
-	recording := recordsDeadline{SubResourceWriter: k8s.Status(), at: &deadline}
-	if err := (statuswrite.Writer{Client: recording, Reader: k8s, Manager: manager}).Apply(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{condition(metav1.ConditionFalse, "why the pass ended", earlier)}}, false); err != nil {
+	w := writer()
+	w.Client = interceptor.NewClient(k8s, interceptor.Funcs{SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+		deadline, _ = ctx.Deadline()
+		return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
+	}})
+	if _, err := statuswrite.Write(ctx, w, cp, set(condition(metav1.ConditionFalse, "why the pass ended", earlier))); err != nil {
 		t.Fatal(err)
 	}
-	if c := meta.FindStatusCondition(stored(t, cp).Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Message != "why the pass ended" {
+	if c := ready(stored(t, cp)); c.Message != "why the pass ended" {
 		t.Errorf("Ready is %+v", c)
 	}
 	if left := time.Until(deadline); left <= 0 || left > 10*time.Second {
@@ -454,157 +519,26 @@ func TestAPassThatUsedItsWholeDeadlineStillWrites(t *testing.T) {
 	}
 }
 
-func TestALockedApplyPastItsDeadlineStillWrites(t *testing.T) {
-	backup := newBackup(t, namespace(t))
-	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
-	defer cancel()
-	if err := writer().ApplyLocked(ctx, "Backup", backup, nil, map[string]any{}, backupReady("why the pass ended")); err != nil {
-		t.Fatal(err)
-	}
-	if c := meta.FindStatusCondition(storedBackup(t, backup).Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Message != "why the pass ended" {
-		t.Errorf("Ready is %+v", c)
-	}
-}
-
 func TestACancelledPassWritesNothingAndReturnsItsError(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	desired := lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{condition(metav1.ConditionFalse, "only the cancellation", earlier)}}
-	for name, write := range map[string]func(cp *lodiav1alpha1.ControlPlane, backup *lodiav1alpha1.Backup) error{
-		"Apply": func(cp *lodiav1alpha1.ControlPlane, _ *lodiav1alpha1.Backup) error {
-			return apply(ctx, cp, desired, false)
-		},
-		"Apply of another field": func(cp *lodiav1alpha1.ControlPlane, _ *lodiav1alpha1.Backup) error {
-			return apply(ctx, cp, lodiav1alpha1.ControlPlaneStatus{ObservedGeneration: new(int64(1))}, true)
-		},
-		"Apply with no change": func(cp *lodiav1alpha1.ControlPlane, _ *lodiav1alpha1.Backup) error {
-			held := cp.DeepCopy()
-			held.Status.Conditions = desired.Conditions
-			return apply(ctx, held, desired, false)
-		},
-		"ApplyInto": func(cp *lodiav1alpha1.ControlPlane, _ *lodiav1alpha1.Backup) error {
-			return writer().ApplyInto(ctx, cp, desired, false)
-		},
-		"ApplyLocked": func(_ *lodiav1alpha1.ControlPlane, backup *lodiav1alpha1.Backup) error {
-			return writer().ApplyLocked(ctx, "Backup", backup, nil, map[string]any{}, backupReady("only the cancellation"))
-		},
+	cp := controlPlane(t, namespace(t))
+	var n traffic
+	for name, c := range map[string]metav1.Condition{
+		"a change":  condition(metav1.ConditionFalse, "only the cancellation", earlier),
+		"no change": {},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ns := namespace(t)
-			cp, backup := controlPlane(t, ns), newBackup(t, ns)
-			if err := write(cp, backup); !errors.Is(err, context.Canceled) {
+			if _, err := statuswrite.Write(ctx, n.writer(k8s), cp, func(next *lodiav1alpha1.ControlPlane) {
+				if c.Type != "" {
+					set(c)(next)
+				}
+			}); !errors.Is(err, context.Canceled) {
 				t.Errorf("the write returned %v, want the cancellation", err)
 			}
-			if got := stored(t, cp); got.ResourceVersion != cp.ResourceVersion || len(got.Status.Conditions) != 0 {
-				t.Errorf("the ControlPlane was written: resourceVersion %s, then %s, conditions %+v", cp.ResourceVersion, got.ResourceVersion, got.Status.Conditions)
-			}
-			if got := storedBackup(t, backup); got.ResourceVersion != backup.ResourceVersion {
-				t.Errorf("the Backup was written: resourceVersion %s, then %s", backup.ResourceVersion, got.ResourceVersion)
-			}
-			if len(cp.Status.Conditions) != 0 {
-				t.Errorf("the caller's object was left with %+v", cp.Status.Conditions)
-			}
+			n.were(t, 0, 0)
 		})
 	}
-}
-
-func TestALockedApplyConflictsOnAStaleResourceVersion(t *testing.T) {
-	backup := newBackup(t, namespace(t))
-	if err := writer().ApplyLocked(t.Context(), "Backup", backup, nil, map[string]any{}, backupReady("first")); err != nil {
-		t.Fatal(err)
-	}
-	err := writer().ApplyLocked(t.Context(), "Backup", backup, nil, map[string]any{}, backupReady("computed from a stale copy"))
-	if !apierrors.IsConflict(err) {
-		t.Fatalf("error %v, want a conflict", err)
-	}
-	got := storedBackup(t, backup)
-	if c := meta.FindStatusCondition(got.Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Message != "first" {
-		t.Errorf("Ready is %+v", c)
-	}
-	if err := writer().ApplyLocked(t.Context(), "Backup", got, got.Status.Conditions, map[string]any{}, backupReady("from the latest copy")); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestALockedStatusApplyConflictsOnAnEditSinceItsRead(t *testing.T) {
-	cp := controlPlane(t, namespace(t))
-	read := stored(t, cp)
-	edited := read.DeepCopy()
-	edited.Spec.Version = "v1.38.1"
-	if err := k8s.Update(t.Context(), edited); err != nil {
-		t.Fatal(err)
-	}
-	desired := lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{condition(metav1.ConditionTrue, "decided from the read", earlier)}}
-	if _, err := writer().ApplyVersion(t.Context(), read, desired, false, read.ResourceVersion); !apierrors.IsConflict(err) {
-		t.Fatalf("error %v, want a conflict", err)
-	}
-	if c := meta.FindStatusCondition(stored(t, cp).Status.Conditions, lodiav1alpha1.ConditionReady); c != nil {
-		t.Errorf("Ready is %+v, want nothing written", c)
-	}
-	current := stored(t, cp)
-	if _, err := writer().ApplyVersion(t.Context(), current, desired, false, current.ResourceVersion); err != nil {
-		t.Fatal(err)
-	}
-}
-
-type noRead struct {
-	client.Reader
-	t *testing.T
-}
-
-func (r noRead) Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error {
-	r.t.Error("a locked apply read the object")
-	return errors.New("no read")
-}
-
-func TestALockedApplyReadsNothingAndGoesOnFromTheConditionsItWrote(t *testing.T) {
-	cp := controlPlane(t, namespace(t))
-	if err := apply(t.Context(), cp, lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{condition(metav1.ConditionTrue, "before", earlier)}}, false); err != nil {
-		t.Fatal(err)
-	}
-	read := stored(t, cp)
-	w := statuswrite.Writer{Client: k8s, Reader: noRead{t: t}, Manager: manager}
-	after := lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{condition(metav1.ConditionTrue, "after", later)}}
-	version, err := w.ApplyVersion(t.Context(), read, after, false, read.ResourceVersion)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := stored(t, cp)
-	if c := meta.FindStatusCondition(got.Status.Conditions, lodiav1alpha1.ConditionReady); version != got.ResourceVersion || c.Message != "after" || !c.LastTransitionTime.Equal(&earlier) {
-		t.Errorf("the server holds %+v at resourceVersion %s after a write that returned %s, want the message after since %s", c, got.ResourceVersion, version, earlier)
-	}
-	if c := meta.FindStatusCondition(read.Status.Conditions, lodiav1alpha1.ConditionReady); c.Message != "after" || !c.LastTransitionTime.Equal(&earlier) {
-		t.Errorf("the copy is left with %+v, not what was written", c)
-	}
-	again, err := (statuswrite.Writer{Client: noWrite{t}, Reader: noRead{t: t}, Manager: manager}).ApplyVersion(t.Context(), read, after, false, version)
-	if err != nil || again != "" {
-		t.Errorf("the same conditions applied again on the copy returned %q, %v, want nothing written", again, err)
-	}
-}
-
-type counted struct {
-	client.Reader
-	reads int
-}
-
-func (r *counted) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	r.reads++
-	return r.Reader.Get(ctx, key, obj, opts...)
-}
-
-type landsAndFails struct {
-	client.SubResourceWriter
-}
-
-func (w landsAndFails) Status() client.SubResourceWriter {
-	return w
-}
-
-func (w landsAndFails) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-	if err := w.SubResourceWriter.Apply(ctx, obj, opts...); err != nil {
-		return err
-	}
-	return apierrors.NewServiceUnavailable("the answer was lost")
 }
 
 func kept(t *testing.T, cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
@@ -616,70 +550,106 @@ func kept(t *testing.T, cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPl
 	return cp
 }
 
-func TestAControlPlaneWriteIsRecordedAtTheVersionItLeft(t *testing.T) {
-	cp := kept(t, controlPlane(t, namespace(t)))
-	before := stored(t, cp)
+func TestAWriteIsRecordedAtTheVersionItLeft(t *testing.T) {
+	before := kept(t, controlPlane(t, namespace(t)))
 	var writes consistency.Writes
-	w := statuswrite.Writer{Client: k8s, Reader: k8s, Manager: manager, Writes: &writes}
-	if err := w.Apply(t.Context(), before.DeepCopy(), lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{condition(metav1.ConditionTrue, "written", earlier)}}, false); err != nil {
-		t.Fatal(err)
-	}
-	r := &counted{Reader: k8s}
-	if usable, err := writes.Usable(t.Context(), r, before); err != nil || usable {
+	w := writer()
+	w.Writes = &writes
+	written := write(t, w, before, condition(metav1.ConditionTrue, "written", earlier))
+	var n traffic
+	if usable, err := writes.Usable(t.Context(), n.reader(), before); err != nil || usable {
 		t.Errorf("a cached copy from before the write gave %t, %v, want false", usable, err)
 	}
-	if usable, err := writes.Usable(t.Context(), r, stored(t, cp)); err != nil || !usable {
+	if usable, err := writes.Usable(t.Context(), n.reader(), written); err != nil || !usable {
 		t.Errorf("a cached copy that holds the write gave %t, %v, want true", usable, err)
 	}
-	if r.reads != 0 {
-		t.Errorf("%d live reads, want none", r.reads)
-	}
+	n.were(t, 0, 0)
 }
 
-func TestAControlPlaneWriteThatMayHaveLandedDropsTheRecord(t *testing.T) {
-	cp := kept(t, controlPlane(t, namespace(t)))
+func TestAWriteThatMayHaveLandedDropsTheRecord(t *testing.T) {
 	var writes consistency.Writes
-	w := statuswrite.Writer{Client: k8s, Reader: k8s, Manager: manager, Writes: &writes}
-	if err := w.Apply(t.Context(), stored(t, cp), lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{condition(metav1.ConditionTrue, "recorded", earlier)}}, false); err != nil {
-		t.Fatal(err)
-	}
-	recorded := stored(t, cp)
-	w.Client = landsAndFails{k8s.Status()}
-	if err := w.Apply(t.Context(), recorded.DeepCopy(), lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{condition(metav1.ConditionTrue, "landed", earlier)}}, false); !apierrors.IsServiceUnavailable(err) {
+	w := writer()
+	w.Writes = &writes
+	recorded := write(t, w, kept(t, controlPlane(t, namespace(t))), condition(metav1.ConditionTrue, "recorded", earlier))
+	w.Client = interceptor.NewClient(k8s, interceptor.Funcs{SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+		if err := c.SubResource(subResource).Patch(ctx, obj, patch, opts...); err != nil {
+			return err
+		}
+		return apierrors.NewServiceUnavailable("the answer was lost")
+	}})
+	if _, err := statuswrite.Write(t.Context(), w, recorded, set(condition(metav1.ConditionTrue, "landed", earlier))); !apierrors.IsServiceUnavailable(err) {
 		t.Fatalf("error %v, want ServiceUnavailable", err)
 	}
-	r := &counted{Reader: k8s}
-	if usable, err := writes.Usable(t.Context(), r, recorded); err != nil || usable || r.reads != 1 {
-		t.Errorf("a cached copy from before a write that landed gave %t, %v after %d reads, want false after one read", usable, err, r.reads)
+	var n traffic
+	if usable, err := writes.Usable(t.Context(), n.reader(), recorded); err != nil || usable {
+		t.Errorf("a cached copy from before a write that landed gave %t, %v, want false", usable, err)
 	}
-	if usable, err := writes.Usable(t.Context(), r, stored(t, cp)); err != nil || !usable || r.reads != 1 {
-		t.Errorf("a cached copy that holds the write that landed gave %t, %v after %d reads, want true and no other read", usable, err, r.reads)
+	n.were(t, 0, 1)
+	if usable, err := writes.Usable(t.Context(), n.reader(), stored(t, recorded)); err != nil || !usable {
+		t.Errorf("a cached copy that holds the write that landed gave %t, %v, want true", usable, err)
 	}
+	n.were(t, 0, 1)
 }
 
-func TestAControlPlaneWriteThatConflictedWaitsForALaterVersion(t *testing.T) {
-	cp := kept(t, controlPlane(t, namespace(t)))
-	read := stored(t, cp)
+func TestAWriteThatConflictedOnAnEditSinceItsReadWaitsForALaterVersion(t *testing.T) {
+	read := kept(t, controlPlane(t, namespace(t)))
 	edited := read.DeepCopy()
 	edited.Spec.Version = "v1.38.1"
 	if err := k8s.Update(t.Context(), edited); err != nil {
 		t.Fatal(err)
 	}
 	var writes consistency.Writes
-	w := statuswrite.Writer{Client: k8s, Reader: k8s, Manager: manager, Writes: &writes}
-	desired := lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{condition(metav1.ConditionTrue, "decided from the read", earlier)}}
-	if _, err := w.ApplyVersion(t.Context(), read.DeepCopy(), desired, false, read.ResourceVersion); !apierrors.IsConflict(err) {
+	w := statuswrite.Writer{Client: k8s, Manager: manager, Writes: &writes}
+	decided := condition(metav1.ConditionTrue, "decided from the read", earlier)
+	if _, err := statuswrite.Write(t.Context(), w, read, set(decided)); !apierrors.IsConflict(err) {
 		t.Fatalf("error %v, want a conflict", err)
 	}
-	r := &counted{Reader: k8s}
-	if usable, err := writes.Usable(t.Context(), r, read); err != nil || usable {
+	var n traffic
+	if usable, err := writes.Usable(t.Context(), n.reader(), read); err != nil || usable {
 		t.Errorf("a cached copy at the version the write conflicted on gave %t, %v, want false", usable, err)
 	}
-	if usable, err := writes.Usable(t.Context(), r, stored(t, cp)); err != nil || !usable {
+	if usable, err := writes.Usable(t.Context(), n.reader(), edited); err != nil || !usable {
 		t.Errorf("a cached copy at a later version gave %t, %v, want true", usable, err)
 	}
-	if r.reads != 0 {
-		t.Errorf("%d live reads, want none", r.reads)
+	n.were(t, 0, 0)
+	if got := write(t, w, edited, decided); ready(got).Message != decided.Message {
+		t.Errorf("Ready is %+v after a pass on the edit", ready(got))
+	}
+}
+
+func TestAMessageOfAnyRunesIsStoredAsJSONCarriesItAndTheSamePassAgainSendsNothing(t *testing.T) {
+	cp := controlPlane(t, namespace(t))
+	said := condition(metav1.ConditionFalse, "upstream said \u0001\u007f\u0085\ufffe\uffff and \xff beside é and 😀", earlier)
+	write(t, writer(), cp, said)
+	got := stored(t, cp)
+	if want := strings.ToValidUTF8(said.Message, "\ufffd"); ready(got).Message != want {
+		t.Errorf("Ready's message is %q, want %q", ready(got).Message, want)
+	}
+	var n traffic
+	write(t, n.writer(k8s), got, said)
+	n.were(t, 0, 0)
+}
+
+func TestAMessagePastTheAPIsBoundIsCutBetweenRunesAndTheSamePassAgainSendsNothing(t *testing.T) {
+	const bound = 32768
+	for _, c := range []struct {
+		name, message, want string
+	}{
+		{"at the bound", strings.Repeat("é", bound), strings.Repeat("é", bound)},
+		{"past the bound", strings.Repeat("é", bound+1), strings.Repeat("é", bound)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cp := controlPlane(t, namespace(t))
+			long := condition(metav1.ConditionFalse, c.message, earlier)
+			write(t, writer(), cp, long)
+			got := stored(t, cp)
+			if message := ready(got).Message; message != c.want {
+				t.Fatalf("Ready's message holds %d characters, want %d", utf8.RuneCountInString(message), utf8.RuneCountInString(c.want))
+			}
+			var n traffic
+			write(t, n.writer(k8s), got, long)
+			n.were(t, 0, 0)
+		})
 	}
 }
 
@@ -693,130 +663,4 @@ func newBackup(t *testing.T, ns string) *lodiav1alpha1.Backup {
 		t.Fatal(err)
 	}
 	return backup
-}
-
-func storedBackup(t *testing.T, backup *lodiav1alpha1.Backup) *lodiav1alpha1.Backup {
-	t.Helper()
-	got := &lodiav1alpha1.Backup{}
-	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(backup), got); err != nil {
-		t.Fatal(err)
-	}
-	return got
-}
-
-func backupReady(message string) metav1.Condition {
-	return metav1.Condition{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonReconciling, Message: message, LastTransitionTime: earlier}
-}
-
-type recordsDeadline struct {
-	client.SubResourceWriter
-	at *time.Time
-}
-
-func (w recordsDeadline) Status() client.SubResourceWriter {
-	return w
-}
-
-func (w recordsDeadline) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-	*w.at, _ = ctx.Deadline()
-	return w.SubResourceWriter.Apply(ctx, obj, opts...)
-}
-
-type noWrite struct {
-	t *testing.T
-}
-
-func (w noWrite) Status() client.SubResourceWriter {
-	w.t.Error("the status was written")
-	return nil
-}
-
-func managers(cp *lodiav1alpha1.ControlPlane) map[string]bool {
-	found := map[string]bool{}
-	for _, m := range cp.ManagedFields {
-		found[m.Manager] = true
-	}
-	return found
-}
-
-const (
-	refusedRunes = "upstream said \u007f\u0080\u0085\u009f\ufffe\uffff beside é and 😀"
-	escapedRunes = "upstream said \\u007f\\u0080\\u0085\\u009f\\ufffe\\uffff beside é and 😀"
-)
-
-func TestAMessageIsWrittenWithTheRunesAnApplyRefusesEscapedAndASecondPassSendsNothing(t *testing.T) {
-	cp := controlPlane(t, namespace(t))
-	desired := lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{condition(metav1.ConditionFalse, refusedRunes, earlier)}}
-	if err := apply(t.Context(), cp, desired, false); err != nil {
-		t.Fatal(err)
-	}
-	got := stored(t, cp)
-	if c := meta.FindStatusCondition(got.Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Message != escapedRunes {
-		t.Fatalf("Ready is %+v, want the message %q", c, escapedRunes)
-	}
-	before := got.ResourceVersion
-	if err := (statuswrite.Writer{Client: noWrite{t}, Reader: noRead{t: t}, Manager: manager}).Apply(t.Context(), got, desired, false); err != nil {
-		t.Fatal(err)
-	}
-	if after := stored(t, cp).ResourceVersion; after != before {
-		t.Errorf("resourceVersion moved from %s to %s", before, after)
-	}
-}
-
-func TestAMessageWhoseEscapesPassTheAPIsBoundIsCutBeforeAnEscapeAndASecondPassSendsNothing(t *testing.T) {
-	const bound = 32768
-	for _, c := range []struct {
-		name, message, want string
-	}{
-		{"an escape that ends at the bound", strings.Repeat("a", bound-6) + "\u0085", strings.Repeat("a", bound-6) + `\u0085`},
-		{"an escape that would cross the bound", strings.Repeat("a", bound-5) + "\u0085 and more", strings.Repeat("a", bound-5)},
-		{"runes of two bytes past the bound", strings.Repeat("é", bound+1), strings.Repeat("é", bound)},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			cp := controlPlane(t, namespace(t))
-			desired := lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{condition(metav1.ConditionFalse, c.message, earlier)}}
-			if err := apply(t.Context(), cp, desired, false); err != nil {
-				t.Fatal(err)
-			}
-			got := stored(t, cp)
-			ready := meta.FindStatusCondition(got.Status.Conditions, lodiav1alpha1.ConditionReady)
-			if ready == nil {
-				t.Fatal("no Ready")
-			}
-			if ready.Message != c.want {
-				t.Fatalf("Ready's message holds %d characters, want the %d of the message cut at the bound", utf8.RuneCountInString(ready.Message), utf8.RuneCountInString(c.want))
-			}
-			before := got.ResourceVersion
-			if err := (statuswrite.Writer{Client: noWrite{t}, Reader: noRead{t: t}, Manager: manager}).Apply(t.Context(), got, desired, false); err != nil {
-				t.Fatal(err)
-			}
-			if after := stored(t, cp).ResourceVersion; after != before {
-				t.Errorf("resourceVersion moved from %s to %s", before, after)
-			}
-		})
-	}
-}
-
-func TestAMessageIsComparedAsAnApplyWritesIt(t *testing.T) {
-	written := condition(metav1.ConditionFalse, escapedRunes, earlier)
-	if statuswrite.Differs(&written, condition(metav1.ConditionFalse, refusedRunes, later)) {
-		t.Error("the message an apply wrote differs from the one it was written from")
-	}
-	if _, _, changed, err := statuswrite.Merge([]metav1.Condition{written}, condition(metav1.ConditionFalse, refusedRunes, later)); err != nil || changed {
-		t.Errorf("Merge finds a change, %v, over the message an apply wrote", err)
-	}
-}
-
-func TestALockedApplyWritesAMessageWithTheRunesAnApplyRefusesEscaped(t *testing.T) {
-	backup := newBackup(t, namespace(t))
-	conditions := []metav1.Condition{backupReady(refusedRunes)}
-	if err := writer().ApplyLocked(t.Context(), "Backup", backup, nil, map[string]any{}, conditions...); err != nil {
-		t.Fatal(err)
-	}
-	if c := meta.FindStatusCondition(storedBackup(t, backup).Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Message != escapedRunes {
-		t.Errorf("Ready is %+v, want the message %q", c, escapedRunes)
-	}
-	if conditions[0].Message != refusedRunes {
-		t.Errorf("the caller's condition became %+v", conditions[0])
-	}
 }

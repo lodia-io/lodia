@@ -143,16 +143,17 @@ func rehearsalWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
-func (r *RehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	cp := &lodiav1alpha1.ControlPlane{}
-	if err := r.Get(ctx, req.NamespacedName, cp); err != nil {
+func (r *RehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
+	defer consistency.ComeBack(&result, &err)
+	stored := &lodiav1alpha1.ControlPlane{}
+	if err := r.Get(ctx, req.NamespacedName, stored); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.forget(req.NamespacedName)
 			r.written.Forget(req.NamespacedName)
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	cp = rehearsalReads(cp)
+	cp := rehearsalReads(stored)
 	if !cp.DeletionTimestamp.IsZero() {
 		r.forget(req.NamespacedName)
 		return ctrl.Result{}, nil
@@ -193,14 +194,14 @@ func (r *RehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		if r.judged(cp.UID, pod.UID) {
 			return ctrl.Result{RequeueAfter: rehearseAgain}, r.remove(ctx, cp, pod)
 		}
-		return r.judge(ctx, cp, version, verdict, pod)
+		return r.judge(ctx, cp, stored, version, verdict, pod)
 	}
 	if verdict != nil && !slices.Contains(soonerAgain, verdict.Reason) {
 		if wait := r.againAt(cp, verdict).Sub(r.Clock.Now()); wait > 0 {
 			return ctrl.Result{RequeueAfter: wait}, nil
 		}
 	}
-	return r.start(ctx, cp, version, verdict)
+	return r.start(ctx, cp, stored, version, verdict)
 }
 
 func (r *RehearsalReconciler) rehearsing(cp *lodiav1alpha1.ControlPlane) (string, bool) {
@@ -236,7 +237,7 @@ func (r *RehearsalReconciler) copyOf(ctx context.Context, cp *lodiav1alpha1.Cont
 	return nil, nil
 }
 
-func (r *RehearsalReconciler) start(ctx context.Context, cp *lodiav1alpha1.ControlPlane, version string, verdict *metav1.Condition) (ctrl.Result, error) {
+func (r *RehearsalReconciler) start(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, version string, verdict *metav1.Condition) (ctrl.Result, error) {
 	if cp.Status.Endpoint == (lodiav1alpha1.EndpointStatus{}) || len(cp.Status.Datastore.EtcdServers) == 0 {
 		return ctrl.Result{RequeueAfter: placeAgain}, nil
 	}
@@ -263,33 +264,33 @@ func (r *RehearsalReconciler) start(ctx context.Context, cp *lodiav1alpha1.Contr
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		return ctrl.Result{RequeueAfter: time.Minute}, r.report(ctx, cp, version, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere, held)
+		return ctrl.Result{RequeueAfter: time.Minute}, r.report(ctx, stored, version, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere, held)
 	}
 	if err := r.apply(ctx, policy); err != nil {
-		return ctrl.Result{}, r.refused(ctx, cp, version, "NetworkPolicy", policy.Name, err)
+		return ctrl.Result{}, r.refused(ctx, stored, version, "NetworkPolicy", policy.Name, err)
 	}
 	running, err := r.place(ctx, cp, pod)
 	switch {
 	case errors.Is(err, errCopied) || apierrors.IsAlreadyExists(err):
 		return ctrl.Result{RequeueAfter: copyGrace}, nil
 	case err != nil:
-		return ctrl.Result{}, r.refused(ctx, cp, version, "Pod", pod.GenerateName+"…", err)
+		return ctrl.Result{}, r.refused(ctx, stored, version, "Pod", pod.GenerateName+"…", err)
 	case running >= r.MaxConcurrent:
 		if verdict != nil {
 			return ctrl.Result{RequeueAfter: placeAgain}, nil
 		}
 		message := fmt.Sprintf("fleet.maxConcurrentRehearsals, %d, copies run; the step to %s waits for a place", running, version)
-		return ctrl.Result{RequeueAfter: placeAgain}, r.report(ctx, cp, version, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsalLimit, message)
+		return ctrl.Result{RequeueAfter: placeAgain}, r.report(ctx, stored, version, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsalLimit, message)
 	}
-	return ctrl.Result{}, r.rehearsingNow(ctx, cp, version, verdict)
+	return ctrl.Result{}, r.rehearsingNow(ctx, stored, version, verdict)
 }
 
-func (r *RehearsalReconciler) rehearsingNow(ctx context.Context, cp *lodiav1alpha1.ControlPlane, version string, verdict *metav1.Condition) error {
+func (r *RehearsalReconciler) rehearsingNow(ctx context.Context, stored *lodiav1alpha1.ControlPlane, version string, verdict *metav1.Condition) error {
 	// A failed verdict stands while the rehearsal runs again.
 	if verdict != nil {
 		return nil
 	}
-	return r.report(ctx, cp, version, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing,
+	return r.report(ctx, stored, version, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing,
 		fmt.Sprintf("a copy of the API server at %s runs on a fresh snapshot of the etcd", version))
 }
 
@@ -328,37 +329,37 @@ func (r *RehearsalReconciler) place(ctx context.Context, cp *lodiav1alpha1.Contr
 	return running, r.places.Wrote(ctx, r.Client, pod, err)
 }
 
-func (r *RehearsalReconciler) judge(ctx context.Context, cp *lodiav1alpha1.ControlPlane, version string, verdict *metav1.Condition, pod *corev1.Pod) (ctrl.Result, error) {
+func (r *RehearsalReconciler) judge(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, version string, verdict *metav1.Condition, pod *corev1.Pod) (ctrl.Result, error) {
 	age := r.Clock.Since(pod.CreationTimestamp.Time)
 	api := containerStatus(pod.Status.ContainerStatuses, apiServer)
 	started := api != nil && (api.State.Running != nil || api.State.Terminated != nil || api.LastTerminationState.Terminated != nil)
 	switch exit, killed := exited(api), outOfMemory(pod); {
 	case !started && (pod.Status.Phase == corev1.PodFailed || age >= copyDeadline):
-		return r.conclude(ctx, cp, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonCopyFailed,
+		return r.conclude(ctx, cp, stored, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonCopyFailed,
 			fmt.Sprintf("the copy did not run its API server at %s within %s of its creation: %s", version, copyDeadline, lastReason(pod)))
 	case pod.Status.Phase == corev1.PodFailed:
 		message := fmt.Sprintf("its node ended the copy at %s before a verdict: %s", version, podIs(pod))
 		if exit != "" {
 			message += "; its kube-apiserver last exited " + exit
 		}
-		return r.conclude(ctx, cp, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonCopyFailed, message)
+		return r.conclude(ctx, cp, stored, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonCopyFailed, message)
 	case killed != nil:
-		return r.conclude(ctx, cp, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonCopyFailed,
+		return r.conclude(ctx, cp, stored, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonCopyFailed,
 			fmt.Sprintf("its node ended the copy at %s at its memory limit: its %s exited %s", version, killed.Name, exited(killed)))
 	// An API server runs until it is stopped, so any exit fails the copy, also one with 0.
 	case exit != "":
-		return r.conclude(ctx, cp, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed,
+		return r.conclude(ctx, cp, stored, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed,
 			fmt.Sprintf("the copy's kube-apiserver at %s exited %s", version, exit))
 	case age >= copyDeadline:
-		return r.expired(ctx, cp, version, pod)
+		return r.expired(ctx, cp, stored, version, pod)
 	// A sweep that has begun goes on while the API server is not ready.
 	case api != nil && (api.Ready || r.sweeping(pod.UID)):
-		return r.sweep(ctx, cp, version, verdict, pod)
+		return r.sweep(ctx, cp, stored, version, verdict, pod)
 	case started && age >= readyWithin:
-		return r.conclude(ctx, cp, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed,
+		return r.conclude(ctx, cp, stored, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed,
 			fmt.Sprintf("the copy's kube-apiserver at %s runs and is not ready %s after the pod's creation", version, readyWithin))
 	}
-	if err := r.rehearsingNow(ctx, cp, version, verdict); err != nil {
+	if err := r.rehearsingNow(ctx, stored, version, verdict); err != nil {
 		return ctrl.Result{}, err
 	}
 	if started && age < readyWithin {
@@ -463,8 +464,8 @@ func (r *RehearsalReconciler) judged(cp, pod types.UID) bool {
 }
 
 // conclude writes the verdict before it deletes the copy.
-func (r *RehearsalReconciler) conclude(ctx context.Context, cp *lodiav1alpha1.ControlPlane, version string, pod *corev1.Pod, status metav1.ConditionStatus, reason, message string) (ctrl.Result, error) {
-	if err := r.report(ctx, cp, version, status, reason, message); err != nil {
+func (r *RehearsalReconciler) conclude(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, version string, pod *corev1.Pod, status metav1.ConditionStatus, reason, message string) (ctrl.Result, error) {
+	if err := r.report(ctx, stored, version, status, reason, message); err != nil {
 		return ctrl.Result{}, err
 	}
 	r.mu.Lock()
@@ -571,22 +572,24 @@ func (r *RehearsalReconciler) apply(ctx context.Context, policy *networkingv1.Ne
 	return nil
 }
 
-func (r *RehearsalReconciler) refused(ctx context.Context, cp *lodiav1alpha1.ControlPlane, version, kind, name string, err error) error {
+func (r *RehearsalReconciler) refused(ctx context.Context, stored *lodiav1alpha1.ControlPlane, version, kind, name string, err error) error {
 	if !apistatus.Refused(err) {
 		return err
 	}
 	message := fmt.Sprintf("the API server refuses %s %s; the reason is in Lodia's log", kind, name)
-	if reportErr := r.report(ctx, cp, version, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, message); reportErr != nil {
+	if reportErr := r.report(ctx, stored, version, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, message); reportErr != nil {
 		return reportErr
 	}
 	return err
 }
 
-func (r *RehearsalReconciler) report(ctx context.Context, cp *lodiav1alpha1.ControlPlane, version string, status metav1.ConditionStatus, reason, message string) error {
-	condition := metav1.Condition{Type: lodiav1alpha1.ConditionRehearsed, Status: status, Reason: reason, Message: message, ObservedGeneration: cp.Generation}
-	changed := cp.Status.Rehearsal == (lodiav1alpha1.RehearsalStatus{}) || cp.Status.Rehearsal.Version != version
-	desired := lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{condition}, Rehearsal: lodiav1alpha1.RehearsalStatus{Version: version}}
-	return statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: RehearsalFieldManager, Events: r.Events, Writes: &r.written}.ApplyInto(ctx, cp, desired, changed)
+func (r *RehearsalReconciler) report(ctx context.Context, stored *lodiav1alpha1.ControlPlane, version string, status metav1.ConditionStatus, reason, message string) error {
+	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: RehearsalFieldManager, Events: r.Events, Writes: &r.written}
+	_, err := statuswrite.Write(ctx, w, stored, func(next *lodiav1alpha1.ControlPlane) {
+		next.Status.Rehearsal = lodiav1alpha1.RehearsalStatus{Version: version}
+		meta.SetStatusCondition(&next.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionRehearsed, Status: status, Reason: reason, Message: message, ObservedGeneration: stored.Generation})
+	})
+	return err
 }
 
 func (r *RehearsalReconciler) forget(key types.NamespacedName) {

@@ -1203,6 +1203,19 @@ func TestAnEtcdOfAnotherControlPlaneCountsAsNone(t *testing.T) {
 	}
 }
 
+func TestABackupRehearsalWhoseStatusWritesConflictComesBackWithoutAnError(t *testing.T) {
+	t.Parallel()
+	ns := leftAlone(t)
+	cp := controlPlane(ns, "overtaken", "")
+	cp.Finalizers = []string{lodiav1alpha1.DatastoreFinalizer}
+	if err := k8s.Create(t.Context(), cp); err != nil {
+		t.Fatal(err)
+	}
+	r := &datastore.BackupRehearsalReconciler{Client: testenv.Overtaken(k8s), Reader: k8s, Druid: newDruid()}
+	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	wantConflict(t, result, err)
+}
+
 func TestAPassOnACacheBehindTheBackupRehearsalsLastWriteSendsNoRequest(t *testing.T) {
 	t.Parallel()
 	ns := leftAlone(t)

@@ -13,7 +13,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -22,7 +21,6 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/statuswrite"
@@ -43,9 +41,8 @@ func bodyScheme(t *testing.T) *runtime.Scheme {
 	return scheme
 }
 
-// sent is the request write sends through a client of a server that answers
-// with obj at resourceVersion 42.
-func sent(t *testing.T, obj client.Object, write func(c client.Client) error) request {
+// sent is the request of one Write to a server that answers with obj at resourceVersion 42.
+func sent[T client.Object](t *testing.T, obj T, set func(T)) request {
 	t.Helper()
 	scheme := bodyScheme(t)
 	gvk, err := apiutil.GVKForObject(obj, scheme)
@@ -74,15 +71,19 @@ func sent(t *testing.T, obj client.Object, write func(c client.Client) error) re
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := write(c); err != nil {
+	written, err := statuswrite.Write(t.Context(), statuswrite.Writer{Client: c, Manager: manager}, obj, set)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if written.GetResourceVersion() != "42" {
+		t.Errorf("Write returned resourceVersion %q, want the answer's 42", written.GetResourceVersion())
 	}
 	got := <-requests
 	resource := strings.ToLower(gvk.Kind) + "s"
-	if path := "/apis/lodia.io/v1alpha1/namespaces/" + obj.GetNamespace() + "/" + resource + "/" + obj.GetName() + "/status"; got.method != http.MethodPatch || got.path != path || got.contentType != "application/apply-patch+yaml" {
-		t.Errorf("%s %s as %s, want PATCH %s as application/apply-patch+yaml", got.method, got.path, got.contentType, path)
+	if path := "/apis/lodia.io/v1alpha1/namespaces/" + obj.GetNamespace() + "/" + resource + "/" + obj.GetName() + "/status"; got.method != http.MethodPatch || got.path != path || got.contentType != "application/merge-patch+json" {
+		t.Errorf("%s %s as %s, want PATCH %s as application/merge-patch+json", got.method, got.path, got.contentType, path)
 	}
-	if want := (url.Values{"fieldManager": {manager}, "force": {"true"}}); !reflect.DeepEqual(got.query, want) {
+	if want := (url.Values{"fieldManager": {manager}}); !reflect.DeepEqual(got.query, want) {
 		t.Errorf("query %v, want %v", got.query, want)
 	}
 	return got
@@ -106,54 +107,33 @@ func bodyIs(t *testing.T, got request, golden string) {
 	}
 }
 
-func TestTheRequestOfAStatusApplyIsTheOneInTestdata(t *testing.T) {
-	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001", Generation: 3, ResourceVersion: "41"}}
-	var version string
-	got := sent(t, cp, func(c client.Client) error {
-		w := statuswrite.Writer{Client: c, Reader: fake.NewClientBuilder().WithScheme(bodyScheme(t)).WithObjects(cp.DeepCopy()).Build(), Manager: manager}
-		var err error
-		version, err = w.ApplyVersion(t.Context(), cp, lodiav1alpha1.ControlPlaneStatus{
+func TestTheRequestOfAWriteIsTheOneInTestdata(t *testing.T) {
+	cp := &lodiav1alpha1.ControlPlane{
+		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001", Generation: 3, ResourceVersion: "41"},
+		Status: lodiav1alpha1.ControlPlaneStatus{
 			Conditions: []metav1.Condition{
 				{Type: lodiav1alpha1.ConditionCertificatesReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonIssued, Message: "issued", ObservedGeneration: 3, LastTransitionTime: earlier},
-				{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForAPIServer, Message: "", ObservedGeneration: 2, LastTransitionTime: later},
+				{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, Message: "ready", ObservedGeneration: 2, LastTransitionTime: earlier},
 			},
-			Components: &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: lodiav1alpha1.ComponentStatus{
-				RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(0)), ReadyReplicas: new(int32(0))},
-				Rendered:     lodiav1alpha1.Rendered{Version: "v1.38.0"},
-			}}},
+			Endpoint:             lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "dev.example.com", Port: 6443}},
 			CertificatesNotAfter: &later,
-		}, true, "")
-		return err
-	})
-	if version != "42" {
-		t.Errorf("resourceVersion %q, want the response's 42", version)
+		},
 	}
-	bodyIs(t, got, "testdata/status-apply.json")
-}
-
-func TestTheRequestOfALockedApplyIsTheOneInTestdata(t *testing.T) {
-	ready := metav1.Condition{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, Message: "ready", ObservedGeneration: 1, LastTransitionTime: earlier}
-	request := &lodiav1alpha1.KubeconfigRequest{ObjectMeta: metav1.ObjectMeta{Name: "alice", Namespace: "team-a", ResourceVersion: "41"}}
-	got := sent(t, request, func(c client.Client) error {
-		return statuswrite.Writer{Client: c, Manager: manager}.ApplyLocked(t.Context(), "KubeconfigRequest", request, nil, map[string]any{
-			"kubeconfig":     "a2luZDogQ29uZmlnCg==",
-			"expirationTime": time.Date(2026, 11, 4, 18, 0, 0, 0, time.UTC).Format(time.RFC3339),
-		}, ready)
-	})
-	bodyIs(t, got, "testdata/locked-kubeconfigrequest.json")
+	bodyIs(t, sent(t, cp, func(next *lodiav1alpha1.ControlPlane) {
+		meta.SetStatusCondition(&next.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonUnavailable, ObservedGeneration: 3, LastTransitionTime: later})
+		next.Status.Endpoint = lodiav1alpha1.EndpointStatus{}
+		next.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: lodiav1alpha1.ComponentStatus{
+			RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(0)), ReadyReplicas: new(int32(0))},
+			Rendered:     lodiav1alpha1.Rendered{Version: "v1.38.0"},
+		}}}
+	}), "testdata/controlplane.json")
 
 	backup := &lodiav1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Name: "dev-1", Namespace: "team-a", ResourceVersion: "41"}}
-	status, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&lodiav1alpha1.BackupStatus{
-		SourceRef:         lodiav1alpha1.UIDReference{Name: "dev", UID: "5e1f7c3a-0000-4000-8000-000000000001"},
-		KubernetesVersion: "v1.38.0",
-		QuotaBackendBytes: new(resource.MustParse("8Gi")),
-		StartTime:         &earlier,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	got = sent(t, backup, func(c client.Client) error {
-		return statuswrite.Writer{Client: c, Manager: manager}.ApplyLocked(t.Context(), "Backup", backup, nil, status, ready)
-	})
-	bodyIs(t, got, "testdata/locked-backup.json")
+	bodyIs(t, sent(t, backup, func(next *lodiav1alpha1.Backup) {
+		next.Status.SourceRef = lodiav1alpha1.UIDReference{Name: "dev", UID: "5e1f7c3a-0000-4000-8000-000000000001"}
+		next.Status.KubernetesVersion = "v1.38.0"
+		next.Status.QuotaBackendBytes = new(resource.MustParse("8Gi"))
+		next.Status.StartTime = &earlier
+		meta.SetStatusCondition(&next.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, Message: "ready", ObservedGeneration: 1, LastTransitionTime: earlier})
+	}), "testdata/backup.json")
 }

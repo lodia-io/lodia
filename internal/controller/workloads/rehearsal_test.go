@@ -781,6 +781,21 @@ func TestAVerdictKeepsItsReasonWhileTheCacheStillShowsTheCopy(t *testing.T) {
 	}
 }
 
+func TestARehearsalWhoseStatusWritesConflictComesBackWithoutAnError(t *testing.T) {
+	cp := controlPlaneForRehearsal(t)
+	pause(t, cp)
+	startRehearsal(t, cp)
+	r := newRehearsal()
+	r.Client = testenv.Overtaken(unpaused())
+	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	if pod := copyOf(t, cp); pod != nil {
+		t.Cleanup(func() { _ = k8s.Delete(context.Background(), pod, client.GracePeriodSeconds(0)) })
+	}
+	if err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
+		t.Errorf("a pass whose status writes conflict returned %+v, %v, want a requeue after %s and no error", result, err, consistency.Stale)
+	}
+}
+
 func TestAPassOnACacheBehindTheRehearsalsLastWriteSendsNoRequest(t *testing.T) {
 	cp := controlPlaneForRehearsal(t)
 	pause(t, cp)

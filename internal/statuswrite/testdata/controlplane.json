@@ -1,9 +1,6 @@
 {
-  "apiVersion": "lodia.io/v1alpha1",
-  "kind": "ControlPlane",
   "metadata": {
-    "name": "dev",
-    "namespace": "team-a"
+    "resourceVersion": "41"
   },
   "status": {
     "components": {
@@ -25,12 +22,12 @@
       {
         "lastTransitionTime": "2026-11-03T18:00:00Z",
         "message": "",
-        "observedGeneration": 2,
-        "reason": "WaitingForAPIServer",
+        "observedGeneration": 3,
+        "reason": "Unavailable",
         "status": "False",
-        "type": "AccessReady"
+        "type": "APIServerReady"
       }
     ],
-    "certificatesNotAfter": "2026-11-03T18:00:00Z"
+    "endpoint": null
   }
 }

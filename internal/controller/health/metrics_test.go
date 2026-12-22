@@ -18,7 +18,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -305,11 +304,11 @@ func TestAHoldTurnedOffLeavesNoCount(t *testing.T) {
 	expectNoCounts(t, h.r, h.cp)
 }
 
-func TestAPassWhoseStatusApplyFailsStillPublishesItsCount(t *testing.T) {
+func TestAPassWhoseStatusWriteFailsStillPublishesItsCount(t *testing.T) {
 	h := sampling(t, "a", "b", "c")
 	h.at(0)
 	h.r.Client = interceptor.NewClient(k8s, interceptor.Funcs{
-		SubResourceApply: func(context.Context, client.Client, string, runtime.ApplyConfiguration, ...client.SubResourceApplyOption) error {
+		SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
 			return errors.New("injected")
 		},
 	})

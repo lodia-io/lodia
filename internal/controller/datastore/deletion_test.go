@@ -18,7 +18,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -572,18 +571,18 @@ func TestTheMessageOfTheStoresDeletionChangesOnlyWithItsStepOrCause(t *testing.T
 			if message := d.deleting(t); message != want {
 				t.Fatalf("DatastoreReady says %q, want %q", message, want)
 			}
-			applies := 0
+			writes := 0
 			pass(d.reconciler(interceptor.NewClient(k8s, interceptor.Funcs{
-				SubResourceApply: func(ctx context.Context, c client.Client, subResource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-					applies++
-					return c.SubResource(subResource).Apply(ctx, obj, opts...)
+				SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+					writes++
+					return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 				},
 			})))
 			if n := len(managerStore.callsTo(d.location.Prefix)); n != 2 {
 				t.Fatalf("the store was called %d times, want twice", n)
 			}
-			if message := d.deleting(t); message != want || applies > 0 {
-				t.Errorf("a second call sent %d status applies and left %q, want none and %q", applies, message, want)
+			if message := d.deleting(t); message != want || writes > 0 {
+				t.Errorf("a second call sent %d status writes and left %q, want none and %q", writes, message, want)
 			}
 		})
 	}

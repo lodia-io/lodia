@@ -157,6 +157,15 @@ func TestASecretAnotherOwnerKeepsBlocksEveryWrite(t *testing.T) {
 	}
 }
 
+func TestAPassWhoseStatusWritesConflictComesBackWithoutAnError(t *testing.T) {
+	r := newReconciler(time.Hour)
+	cp := controlPlane(t, "pki-overtaken")
+	r.Client = testenv.Overtaken(k8s.(client.WithWatch))
+	if result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
+		t.Errorf("a pass whose status writes conflict returned %+v, %v, want a requeue after %s and no error", result, err, consistency.Stale)
+	}
+}
+
 func TestAPassOnACacheBehindPKIsLastWriteSendsNoRequest(t *testing.T) {
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-cache-behind")

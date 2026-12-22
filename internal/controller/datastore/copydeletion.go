@@ -22,6 +22,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/objectstore"
 )
 
@@ -63,29 +64,25 @@ func copyMarked(backup *lodiav1alpha1.Backup) bool {
 }
 
 // dropRestores drops the registrations of ControlPlanes that are gone or have completed their restore.
-func (r *BackupReconciler) dropRestores(ctx context.Context, backup *lodiav1alpha1.Backup) (bool, error) {
+func (r *BackupReconciler) dropRestores(ctx context.Context, backup *lodiav1alpha1.Backup) error {
 	registered := restoresOf(backup)
 	if len(registered) == 0 {
-		return false, nil
+		return nil
 	}
 	// The list is newer than the read of the Backup, which locks the patch.
 	// In an older one a ControlPlane that has registered since would be missing, so a conflict ends the pass and no second try uses this list.
 	controlPlanes := &lodiav1alpha1.ControlPlaneList{}
 	if err := r.Reader.List(ctx, controlPlanes, client.InNamespace(backup.Namespace)); err != nil {
-		return false, err
+		return err
 	}
 	kept := slices.DeleteFunc(slices.Clone(registered), func(uid types.UID) bool {
 		i := slices.IndexFunc(controlPlanes.Items, func(cp lodiav1alpha1.ControlPlane) bool { return cp.UID == uid })
 		return i < 0 || controlPlanes.Items[i].Status.Restore != (lodiav1alpha1.RestoreStatus{})
 	})
 	if len(kept) == len(registered) {
-		return false, nil
+		return nil
 	}
-	err := patchRestores(ctx, r.Client, BackupFieldManager, backup, kept)
-	if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
-		return true, nil
-	}
-	return false, err
+	return consistency.Locked(patchRestores(ctx, r.Client, BackupFieldManager, backup, kept))
 }
 
 // copyDecision is empty where there is no copy, or none any more.
@@ -143,14 +140,14 @@ func (r *BackupReconciler) markCopy(ctx context.Context, backup *lodiav1alpha1.B
 		}
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
-	if _, err := r.copyDeleted(ctx, backup, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting,
+	if err := r.copyDeleted(ctx, backup, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting,
 		fmt.Sprintf("the copy at %s is marked as going, and no restore may start from it any more; it goes once the restores registered before the mark no longer need it", where(backup.Status.Snapshots.SnapshotLocation))); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: time.Second}, nil
 }
 
-func (r *BackupReconciler) copyDeleted(ctx context.Context, backup *lodiav1alpha1.Backup, status metav1.ConditionStatus, reason, message string) (bool, error) {
+func (r *BackupReconciler) copyDeleted(ctx context.Context, backup *lodiav1alpha1.Backup, status metav1.ConditionStatus, reason, message string) error {
 	desired := backup.Status.DeepCopy()
 	meta.SetStatusCondition(&desired.Conditions, metav1.Condition{
 		Type: lodiav1alpha1.ConditionCopyDeleted, Status: status, Reason: reason, Message: message, ObservedGeneration: backup.Generation,
@@ -164,8 +161,7 @@ func (r *BackupReconciler) deleteCopy(ctx context.Context, backup *lodiav1alpha1
 	at := where(recorded.SnapshotLocation)
 	keep := fmt.Sprintf(`, or keep the copy with %s: "true"`, lodiav1alpha1.KeepSnapshotsAnnotation)
 	holds := func(reason, message string, requeueAfter time.Duration) (ctrl.Result, bool, error) {
-		conflict, err := r.copyDeleted(ctx, backup, metav1.ConditionFalse, reason, message)
-		return ctrl.Result{RequeueAfter: max(requeueAfter, requeueOnConflict(conflict))}, false, err
+		return ctrl.Result{RequeueAfter: requeueAfter}, false, r.copyDeleted(ctx, backup, metav1.ConditionFalse, reason, message)
 	}
 	key := client.ObjectKey{Namespace: backup.Namespace, Name: backupTaskPrefix + string(backup.UID)}
 	var waiting []string
@@ -229,17 +225,13 @@ func (r *BackupReconciler) deleteCopy(ctx context.Context, backup *lodiav1alpha1
 		message := fmt.Sprintf("deleting the copy at %s failed and is retried: %s", at, objectstore.Quote(err))
 		logf.FromContext(ctx).Info("deleting the copy failed", "location", at, "deleted", progress.Deleted)
 		err = fmt.Errorf("delete the copy at %s: %w", at, err)
-		if _, reportErr := r.copyDeleted(ctx, backup, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, message); reportErr != nil {
-			err = errors.Join(err, reportErr)
-		}
-		return ctrl.Result{}, false, err
+		return ctrl.Result{}, false, errors.Join(err, r.copyDeleted(ctx, backup, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, message))
 	case !progress.Empty:
 		logf.FromContext(ctx).Info("deleting the copy", "location", at, "deleted", progress.Deleted)
 		return holds(lodiav1alpha1.ReasonDeleting, "deleting the copy at "+at, time.Second)
 	}
 	logf.FromContext(ctx).Info("deleted the copy", "location", at, "deleted", progress.Deleted)
-	conflict, err := r.copyDeleted(ctx, backup, metav1.ConditionTrue, lodiav1alpha1.ReasonDeleted, fmt.Sprintf("the copy at %s is deleted", at))
-	return ctrl.Result{RequeueAfter: requeueOnConflict(conflict)}, err == nil && !conflict, err
+	return ctrl.Result{}, true, r.copyDeleted(ctx, backup, metav1.ConditionTrue, lodiav1alpha1.ReasonDeleted, fmt.Sprintf("the copy at %s is deleted", at))
 }
 
 // taskGone deletes a task, which can stay until its Job is gone (etcddruid.Engine.CopyGone).

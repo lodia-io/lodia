@@ -12,10 +12,12 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -23,7 +25,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/util/retry"
@@ -32,6 +33,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/consistency"
@@ -523,6 +525,24 @@ func TestAPassOnACacheBehindTheNodesLastWriteSendsNoRequest(t *testing.T) {
 	}
 }
 
+func TestAPassOfTheNodesWhoseStatusWritesConflictComesBackAndLogsNoError(t *testing.T) {
+	cp := tenantControlPlane(t)
+	start := time.Now().Truncate(time.Second)
+	joined(t, "a", corev1.ConditionTrue, start)
+	r := nodesReconciler(clocktesting.NewFakePassiveClock(start))
+	r.Client = testenv.Overtaken(k8s)
+	var logged []string
+	ctx := logf.IntoContext(t.Context(), funcr.New(func(_, args string) {
+		if strings.Contains(args, `"error"=`) {
+			logged = append(logged, args)
+		}
+	}, funcr.Options{}))
+	result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	if err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) || len(logged) != 0 {
+		t.Errorf("a pass whose status writes conflict returned %+v, %v and logged %v, want a requeue after %s and no error", result, err, logged, consistency.Stale)
+	}
+}
+
 func TestAWriteOfStatusNodesWhoseAnswerIsLostIsReadLiveInTheNextPass(t *testing.T) {
 	cp := tenantControlPlane(t)
 	start := time.Now().Truncate(time.Second)
@@ -683,17 +703,13 @@ func TestWithNoListOfNodesAtAllThereIsNoStatusNodes(t *testing.T) {
 	expectNodes(t, cp, lodiav1alpha1.NodesStatus{})
 }
 
-func TestReconcilingIsAppliedBeforeATenantThatNeverAnswersIsCalled(t *testing.T) {
+func TestAPassOverATenantThatNeverAnswersEndsInTimeAndSaysThatTheFirstHasNotFinished(t *testing.T) {
 	cp := controlPlane(t)
 	setAccess(t, cp)
-	var asked, reconciling atomic.Bool
+	var asked atomic.Bool
 	silentTenant := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
-		if sampling := req.URL.Path == managerLease || req.URL.Path == leaseListPath || req.URL.Path == nodeListPath; sampling && asked.CompareAndSwap(false, true) {
-			fresh := &lodiav1alpha1.ControlPlane{}
-			if k8s.Get(req.Context(), client.ObjectKeyFromObject(cp), fresh) == nil {
-				c := meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionControllerManagerHeld)
-				reconciling.Store(c != nil && c.Status == metav1.ConditionUnknown && c.Reason == lodiav1alpha1.ReasonReconciling)
-			}
+		if req.URL.Path == managerLease || req.URL.Path == leaseListPath || req.URL.Path == nodeListPath {
+			asked.Store(true)
 		}
 		<-req.Context().Done()
 	}))
@@ -713,8 +729,8 @@ func TestReconcilingIsAppliedBeforeATenantThatNeverAnswersIsCalled(t *testing.T)
 	if took := time.Since(started); took > 4*r.Timeout {
 		t.Errorf("a pass against a tenant that does not answer took %s with a Timeout of %s", took, r.Timeout)
 	}
-	if !asked.Load() || !reconciling.Load() {
-		t.Errorf("the tenant was asked %t, and ControllerManagerHeld was Reconciling at the first call %t", asked.Load(), reconciling.Load())
+	if !asked.Load() {
+		t.Error("the pass asked the tenant nothing")
 	}
 	if err := expectHeld(t, cp, metav1.ConditionUnknown, lodiav1alpha1.ReasonReconciling, "the first pass has not finished"); err != nil {
 		t.Error(err)
@@ -835,8 +851,8 @@ func TestAFailingPassReturnsNoError(t *testing.T) {
 	isKubeconfig := func(key client.ObjectKey, _ client.Object) bool {
 		return key.Name == lodiav1alpha1.LodiaKubeconfigSecret.Name(cp.Name)
 	}
-	failingApply := interceptor.NewClient(k8s, interceptor.Funcs{
-		SubResourceApply: func(context.Context, client.Client, string, runtime.ApplyConfiguration, ...client.SubResourceApplyOption) error {
+	failingWrite := interceptor.NewClient(k8s, interceptor.Funcs{
+		SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
 			return injected
 		},
 	})
@@ -848,7 +864,7 @@ func TestAFailingPassReturnsNoError(t *testing.T) {
 		{"the read of the ControlPlane", failingGet(isControlPlane), k8s},
 		{"the live read of the ControlPlane", k8s, failingGet(isControlPlane)},
 		{"the read of Lodia's kubeconfig", k8s, failingGet(isKubeconfig)},
-		{"the status apply", failingApply, k8s},
+		{"the status write", failingWrite, k8s},
 	} {
 		r := nodesReconciler(now)
 		r.Client, r.Reader, r.Secrets = c.client, c.reader, c.reader
@@ -860,7 +876,7 @@ func TestAFailingPassReturnsNoError(t *testing.T) {
 
 	joined(t, "a", corev1.ConditionTrue, start)
 	r := nodesReconciler(now)
-	r.Client = failingApply
+	r.Client = failingWrite
 	sample(t, r, cp)
 	r.Client = k8s
 	sample(t, r, cp)

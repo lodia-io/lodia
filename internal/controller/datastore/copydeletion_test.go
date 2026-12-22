@@ -17,7 +17,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/clock"
@@ -27,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
 	"go.lodia.io/lodia/internal/objectstore"
@@ -397,7 +397,7 @@ func TestEachHoldOfACopySaysWhyAndIsRetriedEveryMinute(t *testing.T) {
 	}
 }
 
-func TestAStoresRefusalWithARuneAnApplyRefusesIsWrittenOnceAndASecondPassSendsNothing(t *testing.T) {
+func TestAStoresRefusalIsWrittenAsItIsAndASecondPassSendsNothing(t *testing.T) {
 	t.Parallel()
 	s := newSealedCopy(t, nil)
 	r := backupReconciler(cached)
@@ -405,17 +405,17 @@ func TestAStoresRefusalWithARuneAnApplyRefusesIsWrittenOnceAndASecondPassSendsNo
 	s.pass(t, r)
 	managerStore.answer(s.backup.Status.Snapshots.Prefix, storeAnswer{err: &objectstore.Refused{Code: "AccessDenied", Message: "denied by\u0085the bucket's policy"}})
 	s.pass(t, r)
-	s.holds(t, lodiav1alpha1.ReasonRefused, `denied by\u0085the bucket's policy`)
-	applies := 0
+	s.holds(t, lodiav1alpha1.ReasonRefused, "denied by\u0085the bucket's policy")
+	writes := 0
 	counting := backupReconciler(interceptor.NewClient(k8s, interceptor.Funcs{
-		SubResourceApply: func(ctx context.Context, c client.Client, subResource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-			applies++
-			return c.SubResource(subResource).Apply(ctx, obj, opts...)
+		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			writes++
+			return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 		},
 	}))
 	s.pass(t, counting)
-	if applies > 0 {
-		t.Errorf("a second pass over the same refusal sent %d status applies, want none", applies)
+	if writes > 0 {
+		t.Errorf("a second pass over the same refusal sent %d status writes, want none", writes)
 	}
 	managerStore.answer(s.backup.Status.Snapshots.Prefix)
 	s.passUntilGone(t, r)
@@ -493,18 +493,18 @@ func TestTheMessageOfTheCopysDeletionChangesOnlyWithItsStepOrCause(t *testing.T)
 			if message := s.copyDeleted(t).Message; message != want {
 				t.Fatalf("CopyDeleted says %q, want %q", message, want)
 			}
-			applies := 0
+			writes := 0
 			pass(backupReconciler(interceptor.NewClient(k8s, interceptor.Funcs{
-				SubResourceApply: func(ctx context.Context, c client.Client, subResource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-					applies++
-					return c.SubResource(subResource).Apply(ctx, obj, opts...)
+				SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+					writes++
+					return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 				},
 			})))
 			if n := s.storeCalls(t); n != 2 {
 				t.Fatalf("the store was called %d times, want twice", n)
 			}
-			if message := s.copyDeleted(t).Message; message != want || applies > 0 {
-				t.Errorf("a second call sent %d status applies and left %q, want none and %q", applies, message, want)
+			if message := s.copyDeleted(t).Message; message != want || writes > 0 {
+				t.Errorf("a second call sent %d status writes and left %q, want none and %q", writes, message, want)
 			}
 		})
 	}
@@ -654,9 +654,9 @@ func beforeFirst(t *testing.T, write func()) interceptor.Funcs {
 			}
 			return c.Patch(ctx, obj, patch, opts...)
 		},
-		SubResourceApply: func(ctx context.Context, c client.Client, subResource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
+		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 			once()
-			return c.Status().Apply(ctx, obj, opts...)
+			return c.Status().Patch(ctx, obj, patch, opts...)
 		},
 	}
 }
@@ -669,7 +669,9 @@ func TestEveryWriteOfTheRegistrationsAndTheMarkIsLockedOnTheBackup(t *testing.T)
 		s := newSealedCopy(t, nil)
 		s.delete(t)
 		racing := backupReconciler(interceptor.NewClient(k8s, beforeFirst(t, func() { registerByHand(t, s, s.restoring(t, "late", nil).UID) })))
-		s.pass(t, racing)
+		if result := s.pass(t, racing); result.RequeueAfter != consistency.Stale {
+			t.Errorf("a pass whose status write conflicted requeues after %s, want %s", result.RequeueAfter, consistency.Stale)
+		}
 		if c := s.copyDeleted(t); c != nil {
 			t.Fatalf("the mark was written over a registration made after its read: %+v", c)
 		}

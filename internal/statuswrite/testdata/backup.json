@@ -1,9 +1,5 @@
 {
-  "apiVersion": "lodia.io/v1alpha1",
-  "kind": "KubeconfigRequest",
   "metadata": {
-    "name": "alice",
-    "namespace": "team-a",
     "resourceVersion": "41"
   },
   "status": {
@@ -17,7 +13,12 @@
         "type": "Ready"
       }
     ],
-    "expirationTime": "2026-11-04T18:00:00Z",
-    "kubeconfig": "a2luZDogQ29uZmlnCg=="
+    "kubernetesVersion": "v1.38.0",
+    "quotaBackendBytes": "8Gi",
+    "sourceRef": {
+      "name": "dev",
+      "uid": "5e1f7c3a-0000-4000-8000-000000000001"
+    },
+    "startTime": "2026-11-02T18:00:00Z"
   }
 }

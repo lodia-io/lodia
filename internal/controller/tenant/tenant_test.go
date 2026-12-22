@@ -454,6 +454,25 @@ func (c snapshot) Get(ctx context.Context, key client.ObjectKey, obj client.Obje
 	return c.Client.Get(ctx, key, obj, opts...)
 }
 
+func (c snapshot) Status() client.SubResourceWriter {
+	return shaped{SubResourceWriter: c.Client.Status(), cp: c.cp}
+}
+
+type shaped struct {
+	client.SubResourceWriter
+	cp *lodiav1alpha1.ControlPlane
+}
+
+func (w shaped) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+	if err := w.SubResourceWriter.Patch(ctx, obj, patch, opts...); err != nil {
+		return err
+	}
+	written, held := obj.(*lodiav1alpha1.ControlPlane), w.cp.DeepCopy()
+	held.Status.Conditions, held.Status.Addons = written.Status.Conditions, written.Status.Addons
+	written.Spec, written.Status = held.Spec, held.Status
+	return nil
+}
+
 var errReadFailed = errors.New("injected: the API server did not answer")
 
 type failingRead struct {
@@ -1456,6 +1475,7 @@ func applyStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane, manager string, s
 		"metadata":   map[string]any{"name": cp.Name, "namespace": cp.Namespace},
 		"status":     status,
 	}}
+	testenv.Adopt(t, k8s, cp, manager)
 	if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(u), client.FieldOwner(manager), client.ForceOwnership); err != nil {
 		t.Fatal(err)
 	}

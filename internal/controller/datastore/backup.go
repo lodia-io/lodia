@@ -18,11 +18,9 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
@@ -38,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/rehearsal"
@@ -169,13 +168,14 @@ func (r *BackupReconciler) restoredKeys(ctx context.Context, secret client.Objec
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 // Reconcile writes one status in a pass at most, under the resourceVersion that it read, so that a write from a stale copy drops no field that was recorded.
-func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
+	defer consistency.ComeBack(&result, &err)
 	backup := &lodiav1alpha1.Backup{}
 	if err := r.Reader.Get(ctx, req.NamespacedName, backup); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if conflict, err := r.dropRestores(ctx, backup); err != nil || conflict {
-		return ctrl.Result{RequeueAfter: requeueOnConflict(conflict)}, err
+	if err := r.dropRestores(ctx, backup); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !backup.DeletionTimestamp.IsZero() {
 		return r.release(ctx, backup)
@@ -183,8 +183,8 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	// From the first pass on, since the API server refuses a finalizer that is added once the deletion has started
 	// (k8s.io/apimachinery@v0.37.1 pkg/api/validation/objectmeta.go#L126-L131).
 	if !controllerutil.ContainsFinalizer(backup, lodiav1alpha1.RestoreSourceFinalizer) {
-		if conflict, err := r.setFinalizer(ctx, backup, true); err != nil || conflict {
-			return ctrl.Result{RequeueAfter: requeueOnConflict(conflict)}, err
+		if err := r.setFinalizer(ctx, backup, true); err != nil {
+			return ctrl.Result{}, err
 		}
 	}
 	status := backup.Status.DeepCopy()
@@ -192,12 +192,8 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		meta.SetStatusCondition(&status.Conditions, metav1.Condition{
 			Type: lodiav1alpha1.ConditionReady, Status: conditionStatus, Reason: reason, Message: message, ObservedGeneration: backup.Generation,
 		})
-		conflict, err := r.applyStatus(ctx, backup, status)
-		switch {
-		case err != nil:
+		if err := r.applyStatus(ctx, backup, status); err != nil {
 			return ctrl.Result{}, err
-		case conflict:
-			return ctrl.Result{RequeueAfter: time.Second}, nil
 		}
 		return ctrl.Result{RequeueAfter: requeueAfter}, nil
 	}
@@ -873,7 +869,7 @@ func (r *BackupReconciler) writeKeys(ctx context.Context, backup *lodiav1alpha1.
 	case err == nil:
 		// Keys that are held for another Backup of this name were left by one that went without its release, and nothing else lets them go.
 		if controllerutil.ContainsFinalizer(existing, lodiav1alpha1.RestoreSourceFinalizer) {
-			if _, err := r.setFinalizer(ctx, existing, false); err != nil {
+			if err := r.setFinalizer(ctx, existing, false); err != nil && !apierrors.IsConflict(err) {
 				return "", "", err
 			}
 		}
@@ -919,8 +915,8 @@ func (r *BackupReconciler) writeKeys(ctx context.Context, backup *lodiav1alpha1.
 // Without the mark, one whose status is lost later would pass for new, and be sealed again.
 func (r *BackupReconciler) tidy(ctx context.Context, backup *lodiav1alpha1.Backup, marked bool) (ctrl.Result, error) {
 	if !marked {
-		if conflict, err := r.mark(ctx, backup); err != nil || conflict {
-			return ctrl.Result{RequeueAfter: requeueOnConflict(conflict)}, client.IgnoreNotFound(err)
+		if err := r.mark(ctx, backup); err != nil {
+			return ctrl.Result{}, client.IgnoreNotFound(err)
 		}
 	}
 	for _, obj := range []client.Object{r.Druid.SnapshotTaskObject(), r.Druid.CopyTaskObject(), &batchv1.Job{}} {
@@ -941,14 +937,10 @@ func (r *BackupReconciler) deleteControlled(ctx context.Context, backup *lodiav1
 	return client.IgnoreNotFound(r.Delete(ctx, obj, client.Preconditions{UID: new(obj.GetUID())}, client.PropagationPolicy(metav1.DeletePropagationBackground)))
 }
 
-func (r *BackupReconciler) mark(ctx context.Context, backup *lodiav1alpha1.Backup) (bool, error) {
+func (r *BackupReconciler) mark(ctx context.Context, backup *lodiav1alpha1.Backup) error {
 	patch := client.MergeFromWithOptions(backup.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	metav1.SetMetaDataAnnotation(&backup.ObjectMeta, lodiav1alpha1.SealedUIDAnnotation, string(backup.UID))
-	err := r.Patch(ctx, backup, patch, client.FieldOwner(BackupFieldManager))
-	if apierrors.IsConflict(err) {
-		return true, nil
-	}
-	return false, err
+	return consistency.Locked(r.Patch(ctx, backup, patch, client.FieldOwner(BackupFieldManager)))
 }
 
 // release marks the copy as going before anything is deleted, so that every restore from it is either registered and waited for, or refused.
@@ -963,8 +955,8 @@ func (r *BackupReconciler) release(ctx context.Context, backup *lodiav1alpha1.Ba
 	ready := meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionReady)
 	completed := ready != nil && ready.Status == metav1.ConditionTrue && ready.Reason == lodiav1alpha1.ReasonCompleted
 	if _, marked := backup.Annotations[lodiav1alpha1.SealedUIDAnnotation]; completed && !marked {
-		if conflict, err := r.mark(ctx, backup); err != nil || conflict {
-			return ctrl.Result{RequeueAfter: requeueOnConflict(conflict)}, client.IgnoreNotFound(err)
+		if err := r.mark(ctx, backup); err != nil {
+			return ctrl.Result{}, client.IgnoreNotFound(err)
 		}
 	}
 	decided, err := r.decideCopy(ctx, backup)
@@ -978,8 +970,8 @@ func (r *BackupReconciler) release(ctx context.Context, backup *lodiav1alpha1.Ba
 	case decided.keep != "":
 		logf.FromContext(ctx).Info("keeping the copy", "location", at, "why", decided.keep)
 		if copyMarked(backup) {
-			if conflict, err := r.copyDeleted(ctx, backup, metav1.ConditionFalse, lodiav1alpha1.ReasonKept, fmt.Sprintf("the copy at %s stays, since %s; without it again while the Backup is held, the copy goes", at, decided.keep)); err != nil || conflict {
-				return ctrl.Result{RequeueAfter: requeueOnConflict(conflict)}, err
+			if err := r.copyDeleted(ctx, backup, metav1.ConditionFalse, lodiav1alpha1.ReasonKept, fmt.Sprintf("the copy at %s stays, since %s; without it again while the Backup is held, the copy goes", at, decided.keep)); err != nil {
+				return ctrl.Result{}, err
 			}
 		}
 	}
@@ -997,9 +989,8 @@ func (r *BackupReconciler) release(ctx context.Context, backup *lodiav1alpha1.Ba
 		case err != nil:
 			return ctrl.Result{}, err
 		case holder != "" && decided.goes:
-			conflict, err := r.copyDeleted(ctx, backup, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting,
+			return ctrl.Result{}, r.copyDeleted(ctx, backup, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting,
 				fmt.Sprintf("the copy at %s goes once ControlPlane %s, which restores from the Backup, has an encryption configuration of its own and a completed restore", at, holder))
-			return ctrl.Result{RequeueAfter: requeueOnConflict(conflict)}, err
 		case holder != "":
 			return ctrl.Result{}, nil
 		}
@@ -1010,12 +1001,11 @@ func (r *BackupReconciler) release(ctx context.Context, backup *lodiav1alpha1.Ba
 		}
 	}
 	if found && controllerutil.ContainsFinalizer(keys, lodiav1alpha1.RestoreSourceFinalizer) {
-		if conflict, err := r.setFinalizer(ctx, keys, false); err != nil || conflict {
-			return ctrl.Result{RequeueAfter: requeueOnConflict(conflict)}, err
+		if err := r.setFinalizer(ctx, keys, false); err != nil {
+			return ctrl.Result{}, err
 		}
 	}
-	conflict, err := r.setFinalizer(ctx, backup, false)
-	return ctrl.Result{RequeueAfter: requeueOnConflict(conflict)}, err
+	return ctrl.Result{}, r.setFinalizer(ctx, backup, false)
 }
 
 // restoring names a ControlPlane that still needs the Backup: its restore is not complete, or it has no encryption configuration of its own yet.
@@ -1056,43 +1046,18 @@ func (r *BackupReconciler) restoring(ctx context.Context, backup *lodiav1alpha1.
 	return "", nil
 }
 
-func (r *BackupReconciler) setFinalizer(ctx context.Context, obj client.Object, held bool) (bool, error) {
+func (r *BackupReconciler) setFinalizer(ctx context.Context, obj client.Object, held bool) error {
 	patch := client.MergeFromWithOptions(obj.DeepCopyObject().(client.Object), client.MergeFromWithOptimisticLock{})
 	if held {
 		controllerutil.AddFinalizer(obj, lodiav1alpha1.RestoreSourceFinalizer)
 	} else {
 		controllerutil.RemoveFinalizer(obj, lodiav1alpha1.RestoreSourceFinalizer)
 	}
-	err := r.Patch(ctx, obj, patch, client.FieldOwner(BackupFieldManager))
-	if apierrors.IsConflict(err) {
-		return true, nil
-	}
-	return false, client.IgnoreNotFound(err)
+	return consistency.Locked(client.IgnoreNotFound(r.Patch(ctx, obj, patch, client.FieldOwner(BackupFieldManager))))
 }
 
-func requeueOnConflict(conflict bool) time.Duration {
-	if conflict {
-		return time.Second
-	}
-	return 0
-}
-
-// applyStatus writes the whole status, since an apply removes what it leaves out. The bool says that the read was stale.
-func (r *BackupReconciler) applyStatus(ctx context.Context, backup *lodiav1alpha1.Backup, status *lodiav1alpha1.BackupStatus) (bool, error) {
-	read, fields := backup.Status, *status
-	read.Conditions, fields.Conditions = nil, nil
-	if equality.Semantic.DeepEqual(read, fields) && !slices.ContainsFunc(status.Conditions, func(c metav1.Condition) bool {
-		return statuswrite.Differs(meta.FindStatusCondition(backup.Status.Conditions, c.Type), c)
-	}) {
-		return false, nil
-	}
-	content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(status)
-	if err != nil {
-		return false, err
-	}
-	err = statuswrite.Writer{Client: r.Client, Manager: BackupFieldManager, Events: r.Events}.ApplyLocked(ctx, "Backup", backup, backup.Status.Conditions, content, status.Conditions...)
-	if apierrors.IsConflict(err) {
-		return true, nil
-	}
-	return false, err
+func (r *BackupReconciler) applyStatus(ctx context.Context, backup *lodiav1alpha1.Backup, status *lodiav1alpha1.BackupStatus) error {
+	w := statuswrite.Writer{Client: r.Client, Manager: BackupFieldManager, Events: r.Events}
+	_, err := statuswrite.Write(ctx, w, backup, func(next *lodiav1alpha1.Backup) { next.Status = *status })
+	return err
 }

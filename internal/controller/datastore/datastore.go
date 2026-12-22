@@ -20,7 +20,6 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -145,7 +144,7 @@ func datastoreReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane 
 
 func datastoreWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 	wake.Clear(c, lodiav1alpha1.DatastoreFinalizer)
-	// A pass only writes it back, or compares it to skip a write (applyStatus).
+	// A pass only writes it back.
 	c.Status.Datastore = lodiav1alpha1.DatastoreStatus{}
 	c.Status.Conditions = wake.Conditions(c, map[string]wake.Part{lodiav1alpha1.ConditionDatastoreReady: wake.Status | wake.Reason})
 	return c
@@ -198,41 +197,30 @@ func (r *Reconciler) controlPlanesUsing(ctx context.Context, class client.Object
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 // The chart writes the get on etcd-druid's Deployment as a Role in its namespace, which no marker can name.
 
-// Reconcile ends a pass that conflicts without an error, and the next one decides again from a new read.
-// A second try of the same write would land what the old read decided.
-func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	cp := &lodiav1alpha1.ControlPlane{}
-	if err := r.Get(ctx, req.NamespacedName, cp); err != nil {
+func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
+	defer consistency.ComeBack(&result, &err)
+	stored := &lodiav1alpha1.ControlPlane{}
+	if err := r.Get(ctx, req.NamespacedName, stored); err != nil {
 		if !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, err
 		}
 		r.Druid.Forget(req.NamespacedName)
 		r.written.Forget(req.NamespacedName)
-		err := r.releaseCopy(ctx, req.Namespace, req.Name, r.goneController(ctx, req.Namespace, req.Name))
-		if errors.As(err, new(conflicted)) {
-			return ctrl.Result{RequeueAfter: time.Second}, nil
-		}
-		return ctrl.Result{}, err
+		return ctrl.Result{}, r.releaseCopy(ctx, req.Namespace, req.Name, r.goneController(ctx, req.Namespace, req.Name))
 	}
-	cp = datastoreReads(cp)
+	cp := datastoreReads(stored)
 	if ptr.Deref(cp.Spec.Paused, false) {
 		return ctrl.Result{}, nil
 	}
-	l, err := r.lock(ctx, cp)
+	l, err := r.lock(ctx, stored)
 	if err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if l == nil {
 		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
-	result, err := r.reconcile(ctx, cp, l)
-	if errors.As(err, new(conflicted)) {
-		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
-	}
-	return result, err
+	return r.reconcile(ctx, cp, l)
 }
-
-type conflicted struct{ error }
 
 func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPlane, l *lock) (ctrl.Result, error) {
 	if !cp.DeletionTimestamp.IsZero() {
@@ -240,14 +228,8 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		return ctrl.Result{RequeueAfter: requeueAfter}, err
 	}
 	if !controllerutil.ContainsFinalizer(cp, lodiav1alpha1.DatastoreFinalizer) {
-		err := r.setFinalizer(ctx, cp, l, true)
-		switch {
-		case apierrors.IsNotFound(err):
-			return ctrl.Result{}, nil
-		case apierrors.IsConflict(err):
-			return ctrl.Result{RequeueAfter: consistency.Stale}, nil
-		case err != nil:
-			return ctrl.Result{}, err
+		if err := r.setFinalizer(ctx, cp, l, true); err != nil {
+			return ctrl.Result{}, client.IgnoreNotFound(err)
 		}
 	}
 	if meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady) == nil {
@@ -287,21 +269,16 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		snapshots = *out.snapshots
 	}
 	if statusErr := r.applyStatus(ctx, cp, l, datastoreStatus(cp, out.etcd, out.rollout, out.applied), snapshots, out.restore, ready); statusErr != nil || err != nil {
-		// A conflict yields to the pass's own error, which is logged and counted.
-		if err != nil && errors.As(statusErr, new(conflicted)) {
-			return ctrl.Result{}, err
-		}
 		return ctrl.Result{}, errors.Join(err, statusErr)
 	}
 	return ctrl.Result{RequeueAfter: out.requeueAfter}, nil
 }
 
-// lock is what every status apply of a pass carries.
+// lock is what every write of a pass to its ControlPlane carries.
 // A write conflicts once another has landed since the copy that decided it, a previous leader's included.
 type lock struct {
-	key types.NamespacedName
-	// version is that of the pass's copy, or of its own last write.
-	version string
+	// stored is the pass's copy, whole, or what its own last write left.
+	stored *lodiav1alpha1.ControlPlane
 	// record is status.memberRestore.
 	record lodiav1alpha1.MemberRestoreStatus
 	// writes is the latch of the record, dropped once that has landed.
@@ -320,7 +297,7 @@ func (r *Reconciler) lock(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (
 	if !usable {
 		return nil, nil
 	}
-	l := &lock{key: key, version: cp.ResourceVersion, record: cp.Status.MemberRestore}
+	l := &lock{stored: cp, record: cp.Status.MemberRestore}
 	if !latched || taken.uid != cp.UID {
 		return l, nil
 	}
@@ -1100,22 +1077,20 @@ func (r *Reconciler) reclaimClaims(ctx context.Context, cp *lodiav1alpha1.Contro
 }
 
 // setFinalizer patches and never applies: an apply would create a ControlPlane that the cache still shows after its deletion.
-// It locks on l.version: a status write of the same pass leaves cp at the version it was read at.
 func (r *Reconciler) setFinalizer(ctx context.Context, cp *lodiav1alpha1.ControlPlane, l *lock, held bool) error {
-	cp.ResourceVersion = l.version
-	patch := client.MergeFromWithOptions(cp.DeepCopy(), client.MergeFromWithOptimisticLock{})
+	patched := l.stored.DeepCopy()
 	if held {
-		controllerutil.AddFinalizer(cp, lodiav1alpha1.DatastoreFinalizer)
+		controllerutil.AddFinalizer(patched, lodiav1alpha1.DatastoreFinalizer)
 	} else {
-		controllerutil.RemoveFinalizer(cp, lodiav1alpha1.DatastoreFinalizer)
+		controllerutil.RemoveFinalizer(patched, lodiav1alpha1.DatastoreFinalizer)
 	}
-	err := r.Patch(ctx, cp, patch, client.FieldOwner(FieldManager))
-	r.written.Wrote(cp, err)
-	if err == nil {
-		*cp = *datastoreReads(cp)
-		l.version = cp.ResourceVersion
+	err := r.Patch(ctx, patched, client.MergeFromWithOptions(l.stored, client.MergeFromWithOptimisticLock{}), client.FieldOwner(FieldManager))
+	r.written.Wrote(patched, err)
+	if err != nil {
+		return consistency.Locked(err)
 	}
-	return err
+	l.stored, *cp = patched, *datastoreReads(patched)
+	return nil
 }
 
 func datastoreStatus(cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, rollout *etcddruid.Rollout, applied bool) lodiav1alpha1.DatastoreStatus {
@@ -1169,9 +1144,9 @@ func snapshots(etcd *etcddruid.Store) (*lodiav1alpha1.SnapshotLocation, string) 
 	return location, ""
 }
 
-// unappliable is what the class's rule refuses in a prefix, too.
-// The API server refuses most of these characters in the body of an apply, so that a status with one could not be written at all.
-var unappliable = regexp.MustCompile(`[\p{Cc}\x{FFFE}\x{FFFF}]`)
+// undeletable is what the class's rule refuses in a prefix, too.
+// Lodia deletes nothing under one with such a character (objectstore.CleanPrefix), so the snapshots there would outlive their ControlPlane.
+var undeletable = regexp.MustCompile(`[\p{Cc}\x{FFFE}\x{FFFF}]`)
 
 // unrecordable says why a status cannot hold location, as an edit of the Etcd by hand can bring it.
 func unrecordable(location lodiav1alpha1.SnapshotLocation) string {
@@ -1185,7 +1160,7 @@ func unrecordable(location lodiav1alpha1.SnapshotLocation) string {
 	if n := utf8.RuneCountInString(location.Prefix); n < 1 || n > 512 {
 		why = append(why, "its prefix is not 1 to 512 characters long")
 	}
-	if unappliable.MatchString(location.Prefix) {
+	if undeletable.MatchString(location.Prefix) {
 		why = append(why, "its prefix holds a control character, U+FFFE or U+FFFF")
 	}
 	if utf8.RuneCountInString(location.Endpoint) > 512 {
@@ -1194,23 +1169,20 @@ func unrecordable(location lodiav1alpha1.SnapshotLocation) string {
 	return strings.Join(why, ", ")
 }
 
-// applyStatus writes every field each time, since an apply that leaves one out removes it.
+// applyStatus has the pass go on from what it wrote.
 func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlPlane, l *lock, datastore lodiav1alpha1.DatastoreStatus, snapshots lodiav1alpha1.SnapshotLocation, restore lodiav1alpha1.RestoreStatus, ready metav1.Condition) error {
-	if ready.ObservedGeneration == 0 {
-		ready.ObservedGeneration = cp.Generation
-	}
-	changed := !equality.Semantic.DeepEqual(cp.Status.Datastore, datastore) || cp.Status.Snapshots != snapshots || !equality.Semantic.DeepEqual(cp.Status.Restore, restore) || !equality.Semantic.DeepEqual(cp.Status.MemberRestore, l.record)
-	desired := lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{ready}, Datastore: datastore, Snapshots: snapshots, Restore: restore, MemberRestore: l.record}
-	version, err := statuswrite.Writer{Client: r.Client, Manager: FieldManager, Events: r.Events, Writes: &r.written}.ApplyVersion(ctx, cp, desired, changed, l.version)
-	if apierrors.IsConflict(err) {
-		return conflicted{err}
-	}
-	if err != nil || version == "" {
+	ready.ObservedGeneration = cmp.Or(ready.ObservedGeneration, cp.Generation)
+	w := statuswrite.Writer{Client: r.Client, Manager: FieldManager, Events: r.Events, Writes: &r.written}
+	written, err := statuswrite.Write(ctx, w, l.stored, func(next *lodiav1alpha1.ControlPlane) {
+		next.Status.Datastore, next.Status.Snapshots, next.Status.Restore, next.Status.MemberRestore = datastore, snapshots, restore, l.record
+		meta.SetStatusCondition(&next.Status.Conditions, ready)
+	})
+	if err != nil {
 		return err
 	}
-	l.version = version
+	l.stored, *cp = written, *datastoreReads(written)
 	if l.writes != nil {
-		r.Latches.drop(l.key, *l.writes)
+		r.Latches.drop(client.ObjectKeyFromObject(written), *l.writes)
 		l.writes = nil
 	}
 	return nil

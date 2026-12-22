@@ -43,6 +43,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/jsonscan"
 	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/restore"
@@ -176,7 +177,8 @@ func (c *credential) identity() string {
 // +kubebuilder:rbac:groups=lodia.io,resources=componentcredentials,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=lodia.io,resources=componentcredentials/status,verbs=patch
 
-func (r *ComponentCredentialReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *ComponentCredentialReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
+	defer consistency.ComeBack(&result, &err)
 	cc := &lodiav1alpha1.ComponentCredential{}
 	if err := r.Get(ctx, req.NamespacedName, cc); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
@@ -591,12 +593,11 @@ func (r *ComponentCredentialReconciler) report(ctx context.Context, c *credentia
 		generation = kept.ObservedGeneration
 	}
 	condition := metav1.Condition{Type: lodiav1alpha1.ConditionReady, Status: status, Reason: reason, Message: message, ObservedGeneration: generation, LastTransitionTime: metav1.NewTime(c.now)}
-	all, _, changed, err := statuswrite.Merge(cc.Status.Conditions, condition)
-	if err != nil || !changed {
-		return err
-	}
-	if err := (statuswrite.Writer{Client: r.Client, Manager: componentCredentialFieldManager, Events: r.Events}).ApplyLocked(ctx, "ComponentCredential", cc, cc.Status.Conditions, map[string]any{}, *meta.FindStatusCondition(all, condition.Type)); err != nil {
-		return fmt.Errorf("apply the status of ComponentCredential %s: %w", cc.Name, err)
+	w := statuswrite.Writer{Client: r.Client, Manager: componentCredentialFieldManager, Events: r.Events}
+	if _, err := statuswrite.Write(ctx, w, cc, func(next *lodiav1alpha1.ComponentCredential) {
+		meta.SetStatusCondition(&next.Status.Conditions, condition)
+	}); err != nil {
+		return fmt.Errorf("write the status of ComponentCredential %s: %w", cc.Name, err)
 	}
 	return nil
 }
