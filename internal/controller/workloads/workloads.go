@@ -523,7 +523,6 @@ func (p *Parts) deployments(cp *lodiav1alpha1.ControlPlane, in *inputs, plan *is
 		endpoint:    endpoint,
 		etcd:        cp.Status.Datastore.EtcdServers,
 		hashes:      restartHashes(cp.Name, in.data, files.hashed),
-		network:     p.Network,
 		defaults:    p.Resources,
 		issuers:     plan.render,
 		held:        !released,

@@ -359,7 +359,6 @@ type rendering struct {
 	endpoint    *lodiav1alpha1.EndpointStatus
 	etcd        []lodiav1alpha1.HostPort
 	hashes      map[string]string
-	network     egress.Network
 	defaults    map[string]lodiav1alpha1.Resources
 	// issuers begin with the one that signs.
 	issuers []string
