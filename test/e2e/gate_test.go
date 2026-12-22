@@ -105,7 +105,7 @@ var everyNamespaceHolds = []string{"ConfigMap kube-root-ca.crt", "ServiceAccount
 
 func TestPhase1Gate(t *testing.T) {
 	var (
-		k8s    client.Client
+		k8s    client.WithWatch
 		access *tenantAccess
 		node   string
 		loop   reference.NamedTagged
@@ -247,11 +247,9 @@ func TestPhase1Gate(t *testing.T) {
 			}
 			return ctx
 		}).
-		Assess("deleting the ControlPlane leaves nothing in the namespace but the claim the class retains", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			if err := deleteControlPlane(ctx, k8s, key); err != nil {
-				t.Fatal(err)
-			}
-			until(ctx, t, 3*time.Minute, "the ControlPlane is gone", func(ctx context.Context) error {
+		Assess("deleting the ControlPlane, its API server ends by itself within "+apiServerEndsWithin.String()+" and before the Etcd is deleted, and nothing stays in the namespace but the claim the class retains", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			deleteInOrder(ctx, t, cfg, k8s, key, 1)
+			until(ctx, t, controlPlaneGoneIn, "the ControlPlane is gone", func(ctx context.Context) error {
 				return gone(k8s.Get(ctx, key, &lodiav1alpha1.ControlPlane{}))
 			})
 			etcd := contract.EtcdName(controlPlane)
