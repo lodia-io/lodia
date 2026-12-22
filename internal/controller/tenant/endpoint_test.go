@@ -296,7 +296,7 @@ func answeredTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane
 	t.Helper()
 	cp := controlPlane(t, namespace)
 	publish(t, cp)
-	reconcilePKI(t, gatewayIssuer(), cp)
+	writeCertificates(t, gatewayIssuer(), cp)
 	pause(t, cp)
 	setAPIServerReady(t, cp)
 	a := answeringFor(t, cp)

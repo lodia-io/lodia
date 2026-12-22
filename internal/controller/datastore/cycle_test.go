@@ -627,16 +627,16 @@ func TestASuspendedJobIsReplacedOnceANewOneWouldBeAnother(t *testing.T) {
 			d.r.OperatorImage, d.r.Reader = operatorImage, withoutSidecars{reader}
 		}, ""},
 		{"another certificate", false, func(t *testing.T) {
-			writeGeneration(t, d.ns, sourceName, 2)
+			renewed := renewCertificates(t, d.ns, sourceName)
 			mustPass(t, operatorAt(buildertest.Unpaused{WithWatch: k8s}, revision), d.ns, sourceName)
 			if err := k8s.Delete(t.Context(), &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: contract.EtcdName(sourceName), Namespace: d.ns}}); err != nil {
 				t.Fatal(err)
 			}
-			runStatefulSet(t, d.ns, sourceName, 2)
+			runStatefulSet(t, d.ns, sourceName, renewed)
 			setEtcdStatus(t, d.ns, sourceName)
 			run(t, "4Gi")
 			mustPass(t, operatorAt(buildertest.Unpaused{WithWatch: k8s}, revision), d.ns, sourceName)
-		}, contract.EtcdCertificateSecretName(sourceName, contract.EtcdClientRole, 2)},
+		}, contract.EtcdCertificateSecretName(sourceName, contract.EtcdClientRole, 3)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			d.r.Reader = reader
@@ -1118,7 +1118,6 @@ func TestAnEditOfTheStoreAndNewKeysEachBringAPassOfTheRehearsal(t *testing.T) {
 		t.Fatal(err)
 	}
 	create(t, controlPlane(ns, cp, cp))
-	writeGeneration(t, ns, cp, 1)
 	waitEtcd(t, ns, cp, namesGeneration(1))
 	readyOn(t, ns, cp, 1)
 	pause(t, ns, cp)

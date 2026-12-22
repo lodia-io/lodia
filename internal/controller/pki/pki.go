@@ -1,11 +1,10 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package pki is the PKI controller.
+// Package pki has the certificates and keys of a ControlPlane, as a part of the builder of internal/controller/controlplane, and the controllers of what is handed out of them.
 package pki
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,40 +13,24 @@ import (
 	"strings"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
-	"k8s.io/utils/ptr"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
-	"go.lodia.io/lodia/internal/restore"
-	"go.lodia.io/lodia/internal/statuswrite"
-	"go.lodia.io/lodia/internal/wake"
 )
 
-const (
-	fieldManager = "lodia/pki"
-	kind         = "ControlPlane"
-)
+const kind = "ControlPlane"
 
-type Reconciler struct {
+// Part writes the certificates and keys of a ControlPlane for the builder, and drives its CredentialRotations.
+type Part struct {
 	client.Client
 	// Reader must not be a cache: the manager's has no data of a Secret.
-	Reader client.Reader
-	Record *consistency.Record
-	Events events.EventRecorder
+	Reader  client.Reader
+	Manager string
+	Events  events.EventRecorder
 	// LeafLifetime is the kubelet signer's and the request CA's as well, and TrustAnchorLifetime the cluster CA's.
 	LeafLifetime        time.Duration
 	CALifetime          time.Duration
@@ -61,149 +44,47 @@ type Reconciler struct {
 	Clock       clock.PassiveClock
 }
 
-func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
-	r.Events = mgr.GetEventRecorder("lodia.io/pki")
-	return ctrl.NewControllerManagedBy(mgr).
-		Named("pki").
-		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(pkiWatch)).
-		// PKI's own writes count, too: what one pass stores, such as a staged signer, the next one takes up.
-		Owns(&corev1.Secret{}, builder.OnlyMetadata).
-		// A Backup is Completed only once its Secret of keys is written, so its own events are all that a restore waits for.
-		Watches(&lodiav1alpha1.Backup{}, handler.EnqueueRequestsFromMapFunc(restore.RestoresOf(r.Client))).
-		Watches(&lodiav1alpha1.CredentialRotation{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, o client.Object) []reconcile.Request {
-			return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: o.GetNamespace(), Name: o.(*lodiav1alpha1.CredentialRotation).Spec.ControlPlaneRef.Name}}}
-		})).
-		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
-		Complete(r)
-}
-
-var pkiWatch = wake.On(pkiReads, pkiWakes)
-
-func pkiReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
-	c := wake.Copy(cp)
-	e := cp.Status.Endpoint
-	c.Status.Endpoint = lodiav1alpha1.EndpointStatus{
-		APIServer: lodiav1alpha1.HostPort{Host: e.APIServer.Host}, Konnectivity: lodiav1alpha1.HostPort{Host: e.Konnectivity.Host},
-		InCluster: lodiav1alpha1.HostPort{Host: e.InCluster.Host}, Tunnel: lodiav1alpha1.HostPort{Host: e.Tunnel.Host},
-	}
-	if addons := cp.Status.Addons; addons != nil && addons.ClientTrustReductionTime != nil {
-		c.Status.Addons = &lodiav1alpha1.AddonsStatus{ClientTrustReductionTime: addons.ClientTrustReductionTime.DeepCopy()}
-	}
-	c.Status.Restore = cp.Status.Restore
-	c.Status.CertificatesNotAfter = cp.Status.CertificatesNotAfter.DeepCopy()
-	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{
-		lodiav1alpha1.ConditionCertificatesReady:    wake.Whole,
-		lodiav1alpha1.ConditionCAValidityAcceptable: wake.Whole,
-	})
-	return c
-}
-
-func pkiWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
-	wake.Clear(c)
-	// A pass only writes back what it read of these.
-	c.Status.CertificatesNotAfter, c.Status.Conditions = nil, nil
-	return c
-}
-
-// +kubebuilder:rbac:groups=lodia.io,resources=controlplanes,verbs=get;list;watch
-// +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/status,verbs=patch
-// +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/finalizers,verbs=update
-// +kubebuilder:rbac:groups=lodia.io,resources=backups,verbs=get;list;watch
-// +kubebuilder:rbac:groups=lodia.io,resources=credentialrotations,verbs=get;list;watch;patch
-// +kubebuilder:rbac:groups=lodia.io,resources=credentialrotations/status,verbs=patch
-// +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=validatingadmissionpolicies;validatingadmissionpolicybindings,verbs=get,resourceNames=credentialrotations.lodia.io
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;patch;delete
-// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
-
-func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
-	defer consistency.ComeBack(&result, &err)
-	ctx, begins, err := r.Record.Begin(ctx, req.NamespacedName)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if !begins {
-		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
-	}
-	stored := &lodiav1alpha1.ControlPlane{}
-	if err := r.Get(ctx, req.NamespacedName, stored); err != nil {
-		if apierrors.IsNotFound(err) {
-			return ctrl.Result{}, r.controlPlaneGone(ctx, req.NamespacedName)
-		}
-		return ctrl.Result{}, err
-	}
-	cp := pkiReads(stored)
-	objects, err := rotationsIn(ctx, r.Client, cp.Namespace, cp.Name)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	switch {
-	case cp.DeletionTimestamp != nil:
-		return ctrl.Result{}, r.waitRotations(ctx, cp, objects, lodiav1alpha1.ReasonControlPlaneNotFound, "ControlPlane "+cp.Name+" is being deleted, and its Secrets with it")
-	case ptr.Deref(cp.Spec.Paused, false):
-		return ctrl.Result{}, r.waitRotations(ctx, cp, objects, lodiav1alpha1.ReasonPaused, "ControlPlane "+cp.Name+" is paused: PKI writes none of its Secrets, and the rotation goes on once spec.paused is false")
-	}
-	// Everything in the pass is issued and verified at this one time.
-	now := r.Clock.Now()
-	owned := []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable}
-	if slices.ContainsFunc(owned, func(c string) bool { return meta.FindStatusCondition(cp.Status.Conditions, c) == nil }) {
-		conditions := make([]metav1.Condition, 0, len(owned))
-		for _, c := range owned {
-			conditions = append(conditions, previous(cp, c))
-		}
-		if err := r.applyStatus(ctx, cp, stored, now, cp.Status.CertificatesNotAfter, conditions...); err != nil {
-			return ctrl.Result{}, err
-		}
-	}
-	t := newTenant(cp, now)
+// run goes over everything once, and returns no answer where it could not look.
+func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.CredentialRotation) (*Answer, error) {
 	if err := r.read(ctx, t); err != nil {
-		return ctrl.Result{}, err
+		return nil, err
 	}
 	if len(t.foreign) > 0 || len(t.unadopted) > 0 {
 		blocked := t.controlledElsewhere()
 		if len(t.foreign) == 0 {
 			blocked = t.secretsExist()
 		}
-		if err := r.applyStatus(ctx, cp, stored, now, cp.Status.CertificatesNotAfter, blocked, previous(cp, lodiav1alpha1.ConditionCAValidityAcceptable)); err != nil {
-			return ctrl.Result{}, err
-		}
-		return ctrl.Result{RequeueAfter: t.foreignRequeue()}, r.waitRotations(ctx, cp, objects, lodiav1alpha1.ReasonWaitingForCertificates, "PKI writes none of ControlPlane "+cp.Name+"'s Secrets: CertificatesReady is "+blocked.Reason)
+		answer := t.answer(blocked)
+		answer.blocked = true
+		return answer, r.waitRotations(ctx, t.cp, objects, lodiav1alpha1.ReasonWaitingForCertificates, "PKI writes none of ControlPlane "+t.cp.Name+"'s Secrets: CertificatesReady is "+blocked.Reason)
 	}
 	t.readRotation()
 	for _, rot := range t.rotations() {
 		if err := r.decide(ctx, t, rot, objects); err != nil {
-			return ctrl.Result{}, err
+			return nil, err
 		}
 	}
-
 	if err := r.backupKeys(ctx, t); err != nil {
-		return ctrl.Result{}, err
+		return nil, err
 	}
 	if err := r.issue(ctx, t); err != nil {
-		return ctrl.Result{}, err
+		return nil, err
 	}
-	certificates := t.certificatesReady()
-	validity, read := t.caValidity(r.CAExpiryNotice)
-	if !read {
-		validity = previous(cp, lodiav1alpha1.ConditionCAValidityAcceptable)
-	}
-	if err := r.applyStatus(ctx, cp, stored, now, t.notAfter(), certificates, validity); err != nil {
-		return ctrl.Result{}, err
-	}
-	if err := errors.Join(t.writeErr, r.reportRotations(ctx, t)); err != nil {
-		return ctrl.Result{}, err
-	}
-	if certificates.Status != metav1.ConditionTrue {
-		// A Secret that somebody puts back without Lodia's label brings no event.
-		t.wakeAt(now.Add(time.Minute))
-	}
-	return ctrl.Result{RequeueAfter: t.requeueAfter()}, nil
+	answer := t.answer(t.certificatesReady())
+	answer.validity, answer.notAfter = t.caValidity(r.CAExpiryNotice), t.notAfter()
+	return answer, errors.Join(t.writeErr, r.reportRotations(ctx, t))
 }
 
-func previous(cp *lodiav1alpha1.ControlPlane, conditionType string) metav1.Condition {
-	if c := meta.FindStatusCondition(cp.Status.Conditions, conditionType); c != nil {
-		return *c
+// Wait tells the rotations of a ControlPlane that is paused or being deleted, for which there is no answer.
+func (r *Part) Wait(ctx context.Context, cp *lodiav1alpha1.ControlPlane) error {
+	objects, err := rotationsIn(ctx, r.Client, cp.Namespace, cp.Name)
+	if err != nil {
+		return err
 	}
-	return statuswrite.FirstPass(cp, conditionType)
+	if !cp.DeletionTimestamp.IsZero() {
+		return r.waitRotations(ctx, cp, objects, lodiav1alpha1.ReasonControlPlaneNotFound, "ControlPlane "+cp.Name+" is being deleted, and its Secrets with it")
+	}
+	return r.waitRotations(ctx, cp, objects, lodiav1alpha1.ReasonPaused, "ControlPlane "+cp.Name+" is paused: PKI writes none of its Secrets, and the rotation goes on once spec.paused is false")
 }
 
 var trustedBy = map[string]string{
@@ -312,16 +193,19 @@ func (t *tenant) certificatesReady() metav1.Condition {
 	return c
 }
 
-// caValidity also says whether the pass got to every CA. One that did not keeps the condition that it had.
-func (t *tenant) caValidity(notice time.Duration) (metav1.Condition, bool) {
-	c := metav1.Condition{Type: lodiav1alpha1.ConditionCAValidityAcceptable, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonValid, Message: "no CA expires within " + notice.String()}
+// caValidity is nil where the run did not get to every CA.
+func (t *tenant) caValidity(notice time.Duration) *metav1.Condition {
+	c := &metav1.Condition{Type: lodiav1alpha1.ConditionCAValidityAcceptable, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonValid, Message: "no CA expires within " + notice.String(), ObservedGeneration: t.cp.Generation}
 	if t.gated {
 		c.Status, c.Reason, c.Message = metav1.ConditionUnknown, lodiav1alpha1.ReasonWaitingForBackup, "the restore issues no CA until it has the keys of Backup "+t.cp.Spec.RestoreFrom.BackupRef.Name+"; CertificatesReady says why it has none"
-		return c, true
+		return c
 	}
 	var expiring []string
 	way := ""
 	bundles := caBundles(t.cp)
+	if len(t.caCerts)+len(t.missingCAs) < len(bundles) {
+		return nil
+	}
 	for _, ca := range bundles {
 		if cert := t.caCerts[ca.ca]; cert != nil && cert.NotAfter.Sub(t.now) <= notice {
 			expiring = append(expiring, ca.ca+" CA at "+cert.NotAfter.UTC().Format(time.RFC3339))
@@ -336,7 +220,7 @@ func (t *tenant) caValidity(notice time.Duration) (metav1.Condition, bool) {
 	case len(t.missingCAs) > 0:
 		c.Status, c.Reason, c.Message = metav1.ConditionUnknown, lodiav1alpha1.ReasonCAMissing, t.missingCAMessage(false)
 	}
-	return c, len(t.caCerts)+len(t.missingCAs) == len(bundles)
+	return c
 }
 
 func (t *tenant) stagedSigner() string {
@@ -378,23 +262,4 @@ func listed(items []string) string {
 		return strings.Join(items, ", ")
 	}
 	return strings.Join(items[:5], ", ") + " and " + strconv.Itoa(len(items)-5) + " more"
-}
-
-// applyStatus leaves in stored what it wrote, which the pass's next write starts from.
-func (r *Reconciler) applyStatus(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, now time.Time, certificatesNotAfter *metav1.Time, conditions ...metav1.Condition) error {
-	w := statuswrite.Writer{Client: r.Client, Manager: fieldManager, Events: r.Events}
-	written, err := statuswrite.Write(ctx, w, stored, func(next *lodiav1alpha1.ControlPlane) {
-		next.Status.CertificatesNotAfter = certificatesNotAfter
-		for _, c := range conditions {
-			// One that is kept from an earlier pass has its own.
-			c.ObservedGeneration = cmp.Or(c.ObservedGeneration, cp.Generation)
-			c.LastTransitionTime = metav1.NewTime(now)
-			meta.SetStatusCondition(&next.Status.Conditions, c)
-		}
-	})
-	if err != nil {
-		return fmt.Errorf("write the status of %s: %w", cp.Name, err)
-	}
-	*stored = *written
-	return nil
 }

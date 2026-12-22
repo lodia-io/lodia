@@ -173,7 +173,7 @@ func TestARestoredControlPlaneWithItsControllerManagerAtZeroStillGetsItsAddons(t
 	})
 	publish(t, cp)
 	sealBackup(t, cp)
-	reconcilePKI(t, issuer(), cp)
+	writeCertificates(t, issuer(), cp)
 	admin := startTenant(t, cp)
 	setDial(t, admin.host)
 	setAPIServerReady(t, cp)

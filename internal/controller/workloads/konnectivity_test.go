@@ -90,7 +90,7 @@ func TestTheEndpointWaitsForKonnectivitysLoadBalancerUnlessTheSpecNamesItsHost(t
 }
 
 func TestKonnectivitysServiceIsRefusedAndHeldAsTheAPIServersIs(t *testing.T) {
-	const awaited = "CertificatesReady is not True for generation 1"
+	const awaited = "DatastoreReady is not True"
 	for _, c := range []struct {
 		name     string
 		services []string
@@ -108,7 +108,7 @@ func TestKonnectivitysServiceIsRefusedAndHeldAsTheAPIServersIs(t *testing.T) {
 			if err := expectBalancer(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, c.message); err != nil {
 				t.Error(err)
 			}
-			if err := expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, awaited); err != nil {
+			if err := expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, awaited); err != nil {
 				t.Error(err)
 			}
 		})
@@ -127,7 +127,7 @@ func TestKonnectivitysServiceIsRefusedAndHeldAsTheAPIServersIs(t *testing.T) {
 			"another owner keeps Service dev-konnectivity by Example held (UID 7a3c5e1f-2b4d-4c6e-8f0a-1b2c3d4e5f60)"+untilItIsGone); err != nil {
 			t.Error(err)
 		}
-		if err := expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, awaited); err != nil {
+		if err := expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, awaited); err != nil {
 			t.Error(err)
 		}
 		if svc := getServiceOrNil(t, cp); svc == nil || !metav1.IsControlledBy(svc, cp) {
@@ -144,7 +144,7 @@ func TestAHeldPassCreatesKonnectivitysServiceOnlyWhenMissingAndTriesIt(t *testin
 	})
 	taken := meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady).ObservedGeneration
 	pause(t, cp)
-	changeSpec(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
+	update(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.Endpoint.LoadBalancer.LoadBalancerSourceRanges = []lodiav1alpha1.CIDR{"198.51.100.0/24"}
 	})
 	refusing := refusingApplies(t, unpaused(), "Service", corev1.Resource("services"), "dev-konnectivity")

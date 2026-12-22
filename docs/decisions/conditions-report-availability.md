@@ -52,7 +52,7 @@ Decided 2026-10-30.
 
 ## Code
 
-- `Report` in `internal/statuswrite/report.go` — the table, for the builder.
+- `Report` in `internal/statuswrite/report.go` — the table, for the builder, but for what PKI says.
   `TestAConditionIsMadeOfWhatAPassFoundByOneTable` holds each cell.
 - `Refusing` in `internal/statuswrite/statuswrite.go` — how the others report a refusal.
   Tenant does it so for `AccessReady`, and with `standing`, in its own `tenant.go`, for the addons.

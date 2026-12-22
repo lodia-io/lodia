@@ -52,7 +52,7 @@ func applyStatusAs(t *testing.T, cp *lodiav1alpha1.ControlPlane, manager string,
 	}
 }
 
-func stampedTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane, *pki.Reconciler, *clocktesting.FakePassiveClock, time.Time) {
+func stampedTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane, *pki.Part, *clocktesting.FakePassiveClock, time.Time) {
 	t.Helper()
 	start := time.Now().Add(-time.Minute).Truncate(time.Second)
 	now := clocktesting.NewFakePassiveClock(start)

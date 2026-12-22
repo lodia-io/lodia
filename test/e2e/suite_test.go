@@ -212,7 +212,7 @@ func TestExamplesOnAKindCluster(t *testing.T) {
 			}
 			return ctx
 		}).
-		Assess("PKI starts the example's rotation of its ControlPlane's client CA", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("the builder starts the example's rotation of its ControlPlane's client CA", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			rotation := &lodiav1alpha1.CredentialRotation{}
 			if err := decoder.DecodeFile(os.DirFS(examples), "credentialrotation.yaml", rotation); err != nil {
 				t.Fatal(err)
@@ -249,7 +249,7 @@ func TestExamplesOnAKindCluster(t *testing.T) {
 
 func rotationPolicyInForce(ctx context.Context, t *testing.T, k8s client.Client) {
 	t.Helper()
-	until(ctx, t, time.Minute, "the policy "+lodiav1alpha1.CredentialRotationPolicy+" and its binding are older than PKI's grace of "+policyGrace.String(), func(ctx context.Context) error {
+	until(ctx, t, time.Minute, "the policy "+lodiav1alpha1.CredentialRotationPolicy+" and its binding are older than the builder's grace of "+policyGrace.String(), func(ctx context.Context) error {
 		for _, obj := range []client.Object{&admissionregistrationv1.ValidatingAdmissionPolicy{}, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}} {
 			if err := k8s.Get(ctx, client.ObjectKey{Name: lodiav1alpha1.CredentialRotationPolicy}, obj); err != nil {
 				return err

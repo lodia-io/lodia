@@ -752,7 +752,6 @@ func formedControlPlane(t *testing.T, ns, name string) *lodiav1alpha1.ControlPla
 	t.Helper()
 	createClass(t, newClass(ns, "Delete"))
 	create(t, controlPlane(ns, name, ns))
-	writeGeneration(t, ns, name, 1)
 	waitEtcd(t, ns, name, namesGeneration(1))
 	readyOn(t, ns, name, 1)
 	return getControlPlane(t, ns, name)

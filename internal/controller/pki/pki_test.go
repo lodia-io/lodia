@@ -31,16 +31,18 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/utils/clock"
-	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/consistency"
+	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/controller/pki"
-	"go.lodia.io/lodia/internal/operator"
+	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -52,10 +54,13 @@ const (
 
 var (
 	k8s           client.Client
+	scheme        *runtime.Scheme
 	controller    client.Client
 	apiReader     client.Reader
 	controllerCfg *rest.Config
-	scheme        *runtime.Scheme
+	pkiClient     client.Client
+	pkiReader     client.Reader
+	pkiCfg        *rest.Config
 
 	serverAuth       = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
 	clientAuth       = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
@@ -64,143 +69,25 @@ var (
 )
 
 func TestMain(m *testing.M) {
-	testenv.SkipUnlessAvailable("the PKI controller")
-	env := testenv.Start(testenv.Options{EnforceOwnerReferences: true})
+	testenv.SkipUnlessAvailable("the certificates' tests")
+	env := buildertest.Start(testenv.Options{EnforceOwnerReferences: true})
 	k8s, scheme = env.Client, env.Scheme
-	controllerCfg = env.AsController("pki")
-	var err error
-	if controller, err = client.New(controllerCfg, client.Options{Scheme: scheme, Cache: &client.CacheOptions{Reader: k8s}}); err != nil {
-		env.Fatal("the controller's client", err)
+	controllerCfg, pkiCfg = env.AsController(controlplane.Name), env.AsController("pki")
+	clients := func(cfg *rest.Config) (client.Client, client.Reader) {
+		cached, err := client.New(cfg, client.Options{Scheme: scheme, Cache: &client.CacheOptions{Reader: k8s}})
+		if err != nil {
+			env.Fatal("a controller's client", err)
+		}
+		live, err := client.New(cfg, client.Options{Scheme: scheme})
+		if err != nil {
+			env.Fatal("a controller's reader", err)
+		}
+		return cached, live
 	}
-	if apiReader, err = client.New(controllerCfg, client.Options{Scheme: scheme}); err != nil {
-		env.Fatal("the controller's reader", err)
-	}
+	controller, apiReader = clients(controllerCfg)
+	pkiClient, pkiReader = clients(pkiCfg)
 	startComponentTenant(env)
 	os.Exit(env.Finish(m.Run()))
-}
-
-func TestALoadBalancerControlPlaneWaitsForItsEndpoint(t *testing.T) {
-	cp := controlPlane(t, "pki-manager")
-	options, err := operator.Cache(false, operator.DiscoveryConfig{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	options.NewInformer = testenv.Within(cp.Namespace)
-	options.ReaderFailOnMissingInformer = true
-	mgr, err := ctrl.NewManager(controllerCfg, ctrl.Options{
-		Scheme:                 scheme,
-		Metrics:                metricsserver.Options{BindAddress: "0"},
-		HealthProbeBindAddress: "0",
-		Cache:                  options,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := newReconciler(time.Hour)
-	recorded, err := testenv.Records(mgr, operator.Served{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.Record, r.Client, r.Reader = recorded()
-	if err := r.SetupWithManager(mgr, 10); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- mgr.Start(ctx) }()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
-	})
-
-	waitFor(t, 30*time.Second, func() bool {
-		c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
-		return c != nil && c.Status == metav1.ConditionFalse && c.Reason == lodiav1alpha1.ReasonWaitingForEndpoint
-	})
-	secrets := secretsOf(t, cp)
-	for _, name := range []string{"dev-apiserver-serving", "dev-konnectivity-server"} {
-		if secrets[name] != nil {
-			t.Errorf("%s issued before the endpoint is known", name)
-		}
-	}
-	for _, name := range []string{"dev-cakey-cluster", "dev-kubelet-signer", "dev-lodia-kubeconfig", "dev-sa-keys", "dev-etcd-server-1"} {
-		if secrets[name] == nil {
-			t.Errorf("%s not issued while waiting for the endpoint", name)
-		}
-	}
-
-	publishEndpoint(t, cp)
-	waitFor(t, 30*time.Second, func() bool {
-		c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
-		return c != nil && c.Status == metav1.ConditionTrue
-	})
-	fresh := &lodiav1alpha1.ControlPlane{}
-	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(cp), fresh); err != nil {
-		t.Fatal(err)
-	}
-	ready := meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionCertificatesReady)
-	if ready.Reason != lodiav1alpha1.ReasonIssued || ready.ObservedGeneration != fresh.Generation {
-		t.Errorf("CertificatesReady is %s at generation %d, want %s at %d", ready.Reason, ready.ObservedGeneration, lodiav1alpha1.ReasonIssued, fresh.Generation)
-	}
-	expectCondition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable, metav1.ConditionTrue, lodiav1alpha1.ReasonValid)
-	trusted := func(previous *x509.Certificate) func() bool {
-		return func() bool {
-			secrets := secretsOf(t, cp)
-			if secrets["dev-cakey-kubeconfig-requests"] == nil || secrets["dev-client-ca"] == nil {
-				return false
-			}
-			stored := parseTLS(t, secrets["dev-cakey-kubeconfig-requests"]).Cert
-			bundle, err := certs.ParseCerts(secrets["dev-client-ca"].Data[lodiav1alpha1.CACertKey])
-			return err == nil && !stored.Equal(previous) && containsCert(bundle, stored)
-		}
-	}
-	waitFor(t, 30*time.Second, trusted(nil))
-	lost := secretsOf(t, cp)["dev-cakey-kubeconfig-requests"]
-	if err := k8s.Delete(t.Context(), lost); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, 30*time.Second, trusted(parseTLS(t, lost).Cert))
-
-	secrets = secretsOf(t, cp)
-	rows := secretTable(cp.Name)
-	for _, row := range rows {
-		s := secrets[row.name]
-		if s == nil {
-			t.Errorf("%s is missing", row.name)
-			continue
-		}
-		if s.Type != row.typ {
-			t.Errorf("%s has type %s, want %s", row.name, s.Type, row.typ)
-		}
-		want := row.keys
-		if row.name == "dev-cakey-kubeconfig-requests" {
-			want = []string{"replaced.crt", lodiav1alpha1.TLSCertKey, lodiav1alpha1.TLSPrivateKeyKey}
-		}
-		if keys := slices.Sorted(maps.Keys(s.Data)); !slices.Equal(keys, want) {
-			t.Errorf("%s has keys %v, want %v", row.name, keys, want)
-		}
-		if !slices.ContainsFunc(s.OwnerReferences, func(o metav1.OwnerReference) bool {
-			return o.Kind == "ControlPlane" && o.Name == cp.Name && o.UID == cp.UID && o.Controller != nil && *o.Controller
-		}) {
-			t.Errorf("%s is not owned by the ControlPlane: %+v", row.name, s.OwnerReferences)
-		}
-		if s.Labels[lodiav1alpha1.ControlPlaneLabel] != cp.Name {
-			t.Errorf("%s has labels %v", row.name, s.Labels)
-		}
-		for k, v := range row.labels {
-			if s.Labels[k] != v {
-				t.Errorf("%s has label %s=%q, want %q", row.name, k, s.Labels[k], v)
-			}
-		}
-		if immutable(s) != row.immutable {
-			t.Errorf("%s immutable: %t, want %t", row.name, immutable(s), row.immutable)
-		}
-	}
-	if len(secrets) != len(rows) {
-		t.Errorf("%d Secrets, want %d: %v", len(secrets), len(rows), slices.Sorted(maps.Keys(secrets)))
-	}
 }
 
 func TestEveryCertificateVerifiesAgainstItsCA(t *testing.T) {
@@ -455,17 +342,6 @@ func TestEverySecretCarriesTheHashOfItsData(t *testing.T) {
 	}
 }
 
-// TestAControlPlaneNotPausedInItsSpecGetsItsSecrets issues every Secret of a ControlPlane whose spec says paused: false.
-func TestAControlPlaneNotPausedInItsSpecGetsItsSecrets(t *testing.T) {
-	r := newReconciler(time.Hour)
-	cp := controlPlane(t, "pki-unpaused", func(spec *lodiav1alpha1.ControlPlaneSpec) { spec.Paused = new(false) })
-	publishEndpoint(t, cp)
-	reconcileOnce(t, r, cp)
-	if got, want := len(secretsOf(t, cp)), len(secretTable(cp.Name)); got != want {
-		t.Errorf("%d Secrets after a pass, want %d", got, want)
-	}
-}
-
 func TestAnUnchangedControlPlaneWritesNothing(t *testing.T) {
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-unchanged")
@@ -542,7 +418,7 @@ func TestLeavesRenewAtTwoThirdsOfTheirLifetime(t *testing.T) {
 	after := secretsOf(t, cp)
 	for name, s := range after {
 		prev := before[name]
-		generation := s.Labels[lodiav1alpha1.EtcdCertificatesLabel] != ""
+		generation := etcdGeneration(name) > 0
 		unchanged := strings.Contains(name, "-cakey-") && name != "dev-cakey-kubeconfig-requests" || generation ||
 			slices.Contains([]string{"dev-ca-bundle", "dev-front-proxy-ca", "dev-etcd-ca", "dev-sa-keys", "dev-encryption-config"}, name)
 		switch {
@@ -704,25 +580,6 @@ func TestALostCAIsNeverReplaced(t *testing.T) {
 	}
 }
 
-func TestTheFirstVisitWritesUnknown(t *testing.T) {
-	cp := controlPlane(t, "pki-first-visit")
-	r := newReconciler(time.Hour)
-	r.Reader = failingReader{apiReader}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err == nil {
-		t.Fatal("a pass with a failing reader succeeded")
-	}
-	for _, conditionType := range []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable} {
-		expectCondition(t, cp, conditionType, metav1.ConditionUnknown, lodiav1alpha1.ReasonReconciling)
-	}
-	r.Reader = apiReader
-	reconcile(t, r, cp)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint)
-}
-
-type failingReader struct {
-	client.Reader
-}
-
 type failingApply struct {
 	client.Client
 	secret string
@@ -751,40 +608,39 @@ func replaceSecret(t *testing.T, s *corev1.Secret, content map[string][]byte) {
 	}
 }
 
-func TestAConditionsTransitionIsThePasssClock(t *testing.T) {
-	start := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
-	r := longLived()
-	r.Clock = clocktesting.NewFakePassiveClock(start)
-	cp := controlPlane(t, "pki-transition-clock")
-	reconcileOnce(t, r, cp)
-	for _, conditionType := range []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable} {
-		c := meta.FindStatusCondition(freshControlPlane(t, cp).Status.Conditions, conditionType)
-		if c == nil || !c.LastTransitionTime.Time.Equal(start) {
-			t.Errorf("%s is %+v, want lastTransitionTime %s", conditionType, c, start)
-		}
-	}
+func run(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) *pki.Answered {
+	t.Helper()
+	return r.Answer(t.Context(), cp, cp.Status.Endpoint)
 }
 
-func reconcileFails(t *testing.T, r *pki.Reconciler, cp *lodiav1alpha1.ControlPlane) {
+func attempt(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) (ctrl.Result, error) {
 	t.Helper()
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err == nil {
+	return attemptOver(t, r, freshControlPlane(t, cp))
+}
+
+func attemptOver(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) (result ctrl.Result, err error) {
+	t.Helper()
+	defer consistency.ComeBack(&result, &err)
+	answered := run(t, r, cp)
+	_, unwritten := statuswrite.Write(t.Context(), statuswrite.Writer{Client: controller, Manager: r.Manager}, cp, answered.Lay)
+	if err := errors.Join(answered.Err, client.IgnoreNotFound(unwritten)); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: answered.Again}, nil
+}
+
+func reconcileFails(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) {
+	t.Helper()
+	if _, err := attempt(t, r, cp); err == nil {
 		t.Fatal("the pass succeeded although an apply failed")
 	}
-}
-
-func (failingReader) List(context.Context, client.ObjectList, ...client.ListOption) error {
-	return errors.New("the reader is down")
 }
 
 func expectGenerations(t *testing.T, cp *lodiav1alpha1.ControlPlane, want ...int) {
 	t.Helper()
 	got := map[int][]string{}
 	for name, s := range secretsOf(t, cp) {
-		if value, ok := s.Labels[lodiav1alpha1.EtcdCertificatesLabel]; ok {
-			g, err := strconv.Atoi(value)
-			if err != nil {
-				t.Fatalf("%s has the label %s=%q", name, lodiav1alpha1.EtcdCertificatesLabel, value)
-			}
+		if g := etcdGeneration(name); g > 0 {
 			got[g] = append(got[g], name)
 			if !immutable(s) {
 				t.Errorf("%s is not immutable", name)
@@ -805,11 +661,15 @@ func expectGenerations(t *testing.T, cp *lodiav1alpha1.ControlPlane, want ...int
 	}
 }
 
+func etcdGeneration(name string) int {
+	_, g, _ := contract.ParseEtcdCertificateSecretName("dev", name)
+	return g
+}
+
 type secretRow struct {
 	name      string
 	typ       corev1.SecretType
 	keys      []string
-	labels    map[string]string
 	immutable bool
 }
 
@@ -817,32 +677,31 @@ func secretTable(cp string) []secretRow {
 	tls := []string{lodiav1alpha1.TLSCertKey, lodiav1alpha1.TLSPrivateKeyKey}
 	files := []string{lodiav1alpha1.CACertKey, lodiav1alpha1.KubeconfigKey, lodiav1alpha1.TLSCertKey, lodiav1alpha1.TLSPrivateKeyKey}
 	rows := []secretRow{
-		{cp + "-cakey-cluster", corev1.SecretTypeTLS, tls, nil, false},
-		{cp + "-cakey-client", corev1.SecretTypeTLS, tls, nil, false},
-		{cp + "-cakey-front-proxy", corev1.SecretTypeTLS, tls, nil, false},
-		{cp + "-cakey-etcd", corev1.SecretTypeTLS, tls, nil, false},
-		{cp + "-cakey-kubeconfig-requests", corev1.SecretTypeTLS, tls, nil, false},
-		{cp + "-ca-bundle", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey}, nil, false},
-		{cp + "-client-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey}, nil, false},
-		{cp + "-kubelet-signer", corev1.SecretTypeTLS, tls, nil, false},
-		{cp + "-apiserver-serving", corev1.SecretTypeTLS, tls, nil, false},
-		{cp + "-apiserver-kubelet-client", corev1.SecretTypeTLS, tls, nil, false},
-		{cp + "-front-proxy-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey}, nil, false},
-		{cp + "-front-proxy-client", corev1.SecretTypeTLS, tls, nil, false},
-		{cp + "-etcd-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey}, nil, false},
-		{cp + "-apiserver-etcd-client", corev1.SecretTypeTLS, tls, nil, false},
-		{cp + "-konnectivity-server", corev1.SecretTypeTLS, tls, nil, false},
-		{cp + "-konnectivity-kubeconfig", corev1.SecretTypeOpaque, files, nil, false},
-		{cp + "-controller-manager-kubeconfig", corev1.SecretTypeOpaque, files, nil, false},
-		{cp + "-scheduler-kubeconfig", corev1.SecretTypeOpaque, files, nil, false},
-		{cp + "-lodia-kubeconfig", corev1.SecretTypeOpaque, []string{lodiav1alpha1.KubeconfigKey}, nil, false},
-		{cp + "-sa-keys", corev1.SecretTypeOpaque, []string{lodiav1alpha1.SigningKeyKey}, nil, false},
-		{cp + "-encryption-config", corev1.SecretTypeOpaque, []string{lodiav1alpha1.EncryptionConfigKey}, nil, false},
+		{cp + "-cakey-cluster", corev1.SecretTypeTLS, tls, false},
+		{cp + "-cakey-client", corev1.SecretTypeTLS, tls, false},
+		{cp + "-cakey-front-proxy", corev1.SecretTypeTLS, tls, false},
+		{cp + "-cakey-etcd", corev1.SecretTypeTLS, tls, false},
+		{cp + "-cakey-kubeconfig-requests", corev1.SecretTypeTLS, tls, false},
+		{cp + "-ca-bundle", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey}, false},
+		{cp + "-client-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey}, false},
+		{cp + "-kubelet-signer", corev1.SecretTypeTLS, tls, false},
+		{cp + "-apiserver-serving", corev1.SecretTypeTLS, tls, false},
+		{cp + "-apiserver-kubelet-client", corev1.SecretTypeTLS, tls, false},
+		{cp + "-front-proxy-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey}, false},
+		{cp + "-front-proxy-client", corev1.SecretTypeTLS, tls, false},
+		{cp + "-etcd-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey}, false},
+		{cp + "-apiserver-etcd-client", corev1.SecretTypeTLS, tls, false},
+		{cp + "-konnectivity-server", corev1.SecretTypeTLS, tls, false},
+		{cp + "-konnectivity-kubeconfig", corev1.SecretTypeOpaque, files, false},
+		{cp + "-controller-manager-kubeconfig", corev1.SecretTypeOpaque, files, false},
+		{cp + "-scheduler-kubeconfig", corev1.SecretTypeOpaque, files, false},
+		{cp + "-lodia-kubeconfig", corev1.SecretTypeOpaque, []string{lodiav1alpha1.KubeconfigKey}, false},
+		{cp + "-sa-keys", corev1.SecretTypeOpaque, []string{lodiav1alpha1.SigningKeyKey}, false},
+		{cp + "-encryption-config", corev1.SecretTypeOpaque, []string{lodiav1alpha1.EncryptionConfigKey}, false},
 	}
-	generation := map[string]string{lodiav1alpha1.EtcdCertificatesLabel: "1"}
-	rows = append(rows, secretRow{cp + "-etcd-ca-1", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey}, generation, true})
+	rows = append(rows, secretRow{cp + "-etcd-ca-1", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey}, true})
 	for _, role := range []string{"server", "client", "peer", "backup-restore"} {
-		rows = append(rows, secretRow{cp + "-etcd-" + role + "-1", corev1.SecretTypeTLS, tls, generation, true})
+		rows = append(rows, secretRow{cp + "-etcd-" + role + "-1", corev1.SecretTypeTLS, tls, true})
 	}
 	return rows
 }
@@ -851,8 +710,8 @@ func immutable(s *corev1.Secret) bool {
 	return s.Immutable != nil && *s.Immutable
 }
 
-func newReconciler(leafLifetime time.Duration) *pki.Reconciler {
-	return &pki.Reconciler{Client: controller, Reader: apiReader, LeafLifetime: leafLifetime, CALifetime: 24 * time.Hour, TrustAnchorLifetime: 48 * time.Hour, CAExpiryNotice: time.Hour, Clock: clock.RealClock{}}
+func newReconciler(leafLifetime time.Duration) *pki.Part {
+	return &pki.Part{Client: controller, Reader: apiReader, Manager: controlplane.FieldManager, LeafLifetime: leafLifetime, CALifetime: 24 * time.Hour, TrustAnchorLifetime: 48 * time.Hour, CAExpiryNotice: time.Hour, Clock: clock.RealClock{}}
 }
 
 func controlPlane(t *testing.T, namespace string, change ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane {
@@ -894,7 +753,7 @@ func controlPlaneAt(t *testing.T, namespace string, endpoint lodiav1alpha1.Endpo
 	return cp
 }
 
-func reconcile(t *testing.T, r *pki.Reconciler, cp *lodiav1alpha1.ControlPlane) ctrl.Result {
+func reconcile(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) ctrl.Result {
 	t.Helper()
 	initial := &corev1.Secret{}
 	if err := client.IgnoreNotFound(k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: cp.Name + "-kubelet-signer-next"}, initial)); err != nil {
@@ -947,9 +806,9 @@ func reconcile(t *testing.T, r *pki.Reconciler, cp *lodiav1alpha1.ControlPlane) 
 	return result
 }
 
-func reconcileOnce(t *testing.T, r *pki.Reconciler, cp *lodiav1alpha1.ControlPlane) ctrl.Result {
+func reconcileOnce(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) ctrl.Result {
 	t.Helper()
-	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	result, err := attempt(t, r, cp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -964,7 +823,7 @@ func applyStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane, status map[string
 		"metadata":   map[string]any{"name": cp.Name, "namespace": cp.Namespace},
 		"status":     status,
 	}}
-	if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(u), client.FieldOwner("lodia/controlplane"), client.ForceOwnership); err != nil {
+	if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(u), client.FieldOwner(controlplane.FieldManager), client.ForceOwnership); err != nil {
 		t.Fatal(err)
 	}
 }

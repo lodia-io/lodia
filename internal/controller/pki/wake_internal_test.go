@@ -19,14 +19,6 @@ import (
 	"go.lodia.io/lodia/internal/wake/waketest"
 )
 
-func TestPKIWakesForWhatItReads(t *testing.T) {
-	waketest.Wakes(t, pkiWatch,
-		"metadata.uid", "metadata.generation", "metadata.deletionTimestamp", "spec",
-		"status.endpoint.apiServer.host", "status.endpoint.konnectivity.host", "status.endpoint.inCluster.host", "status.endpoint.tunnel.host",
-		"status.restore", "status.addons.clientTrustReductionTime",
-	)
-}
-
 func TestAKubeconfigRequestWakesForWhatItReads(t *testing.T) {
 	waketest.Wakes(t, requestWatch, "metadata.uid", "metadata.generation", "metadata.deletionTimestamp", "spec", "status.endpoint.apiServer")
 }

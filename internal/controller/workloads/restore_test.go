@@ -5,6 +5,7 @@ package workloads_test
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"testing"
 	"time"
@@ -68,10 +69,15 @@ func TestARestoredControlPlaneWhoseControllerManagerIsHeldGetsAKubernetesVersion
 func TestNoDeploymentIsMadeBeforeTheRestoreIsDone(t *testing.T) {
 	cp := create(t, namespace(t), loadBalancer(), restoring(lodiav1alpha1.RestoreReleased))
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
+	giveKeys(t, cp)
 	inputsReady(t, cp)
 	setTrue(t, cp, lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ReasonApplied)
+	waits := func() error {
+		return expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "DatastoreReady is not True")
+	}
+	testenv.Eventually(t, waits)
 	reconcileNow(t, cp)
-	if err := expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "DatastoreReady is not True"); err != nil {
+	if err := waits(); err != nil {
 		t.Error(err)
 	}
 	if n := deployments(t, cp); n != 0 {
@@ -253,7 +259,7 @@ func TestAMetReleaseInAWaitCountsTheControllerManagerAtZeroAvailable(t *testing.
 	testenv.Eventually(t, func() error {
 		return expectAt(cp, 1, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, heldUntil+"AddonsApplied is not True for generation 1")
 	})
-	setFalse(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issuing")
+	stopCertificates(t, cp)
 	setTrue(t, cp, lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ReasonApplied)
 	reconcileNow(t, cp)
 	if err := expectAt(cp, 1, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "kube-controller-manager has 0 of 0 replicas ready"); err != nil {
@@ -270,7 +276,8 @@ func TestAWaitKeepsTheHeldMessage(t *testing.T) {
 	testenv.Eventually(t, func() error {
 		return expectAt(cp, 1, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, heldUntil+unmet+"1")
 	})
-	changeSpec(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
+	stopCertificates(t, cp)
+	update(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: []lodiav1alpha1.Arg{{Name: "max-requests-inflight", Value: new(lodiav1alpha1.FlagValue("700"))}}}
 	})
 	reconcileNow(t, cp)
@@ -317,11 +324,27 @@ func restoredOf(t *testing.T, ns string, source lodiav1alpha1.UIDReference, rele
 	cp := create(t, ns, loadBalancer(), append([]func(*lodiav1alpha1.ControlPlaneSpec){restoring(release)}, change...)...)
 	setRestore(t, cp, source)
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
+	giveKeys(t, cp)
 	inputsReady(t, cp)
 	for _, component := range []string{"kube-apiserver", "kube-controller-manager", "kube-scheduler"} {
 		markAvailable(t, eventuallyDeployment(t, cp, component))
 	}
 	return cp
+}
+
+func giveKeys(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+	t.Helper()
+	keys := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: lodiav1alpha1.EncryptionConfigSecret.Name(cp.Name), Namespace: cp.Namespace, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name},
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))},
+		},
+		Data: map[string][]byte{lodiav1alpha1.EncryptionConfigKey: []byte(`{"apiVersion":"apiserver.config.k8s.io/v1","kind":"EncryptionConfiguration","resources":[{"resources":["secrets"],` +
+			`"providers":[{"secretbox":{"keys":[{"name":"key-1","secret":"` + base64.StdEncoding.EncodeToString(make([]byte, 32)) + `"}]}}]}]}`)},
+	}
+	if err := k8s.Create(t.Context(), keys); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func source(t *testing.T, ns string, finalizers ...string) *lodiav1alpha1.ControlPlane {

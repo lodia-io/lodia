@@ -1,10 +1,10 @@
-# Four controllers share one object and meet only through its conditions
+# Three controllers share one object and meet only through its conditions
 
 Decided 2026-10-25.
 
 ## Decision
 
-- **One operator runs four controllers, and each of them watches `ControlPlane`:** PKI, [the builder](one-controller-builds-a-control-plane.md), Tenant and Health ([what each looks after](../concepts/controllers.md)).
+- **One operator runs three controllers, and each of them watches `ControlPlane`:** [the builder](one-controller-builds-a-control-plane.md), Tenant and Health ([what each looks after](../concepts/controllers.md)).
 - **A controller never calls another and never writes another's objects.**
   It reads `spec`, what the others report in `status`, and objects whose names they share.
   It writes its own with server-side apply, under its own field manager.
@@ -21,7 +21,7 @@ Decided 2026-10-25.
 
 ## Why
 
-- Each controller has a queue of its own, so a failure stays where it happened: an etcd that is down delays no renewal of a certificate.
+- Each controller has a queue of its own, so a failure stays where it happened: a tenant whose API does not answer delays no renewal of a certificate.
 - Conditions are how Kubernetes says that a part is done, and a platform watches them anyway.
 - `managedFields` show who wrote what.
 

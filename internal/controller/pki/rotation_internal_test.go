@@ -70,7 +70,7 @@ func TestARotationEndsOnlyByTheReportOfTheBundleWithoutTheOldCA(t *testing.T) {
 				}
 				cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev"}}
 				cp.Status.Addons = c.addons
-				tn := newTenant(cp, now)
+				tn := newTenant(cp, now, "lodia/controlplane")
 				tn.cas[clientCA] = client
 				tn.existing["dev-client-ca"] = &corev1.Secret{
 					ObjectMeta: metav1.ObjectMeta{Name: "dev-client-ca", Annotations: map[string]string{lodiav1alpha1.ClientTrustReductionTimeAnnotation: stamp.Format(time.RFC3339)}},
@@ -145,7 +145,7 @@ func TestAStagedClientCAIsUsedOnlyBeforeItsEndAndWithASignerOfItsOwn(t *testing.
 			if content[signerKeyKey], err = certs.KeyPEM(c.signer.Key); err != nil {
 				t.Fatal(err)
 			}
-			staged, stagedSigner := newTenant(&lodiav1alpha1.ControlPlane{}, c.at).readStaged(&corev1.Secret{Data: content})
+			staged, stagedSigner := newTenant(&lodiav1alpha1.ControlPlane{}, c.at, "lodia/controlplane").readStaged(&corev1.Secret{Data: content})
 			if (staged != nil) != c.usable || (stagedSigner != nil) != c.usable {
 				t.Errorf("the staged client CA is taken for usable: %t, its signer: %t, want %t", staged != nil, stagedSigner != nil, c.usable)
 			}

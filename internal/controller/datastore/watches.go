@@ -6,8 +6,6 @@ package datastore
 import (
 	"context"
 
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -21,23 +19,15 @@ import (
 	"go.lodia.io/lodia/internal/restore"
 )
 
-// Watch has b watch what the part reads, but for the ControlPlane itself and etcd's NetworkPolicies, which it watches with all others.
-func (r *Part) Watch(b *builder.Builder) error {
-	certificates, err := predicate.LabelSelectorPredicate(metav1.LabelSelector{
-		MatchExpressions: []metav1.LabelSelectorRequirement{{Key: lodiav1alpha1.EtcdCertificatesLabel, Operator: metav1.LabelSelectorOpExists}},
-	})
-	if err != nil {
-		return err
-	}
+// Watch has b watch what the part reads, but for the ControlPlane itself, its Secrets and etcd's NetworkPolicies, which it watches with all others.
+func (r *Part) Watch(b *builder.Builder) {
 	b.Owns(r.Druid.StoreObject(), builder.WithPredicates(r.Druid.StoreChanged())).
 		Watches(r.Druid.RolloutObject(), handler.EnqueueRequestsFromMapFunc(r.Druid.ControlPlaneOf), builder.WithPredicates(r.Druid.RolloutChanged())).
 		Owns(r.Druid.CopyTaskObject()).
 		Owns(r.Druid.SnapshotTaskObject()).
-		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(controlPlaneOf), builder.WithPredicates(predicate.Or(certificates, named(lodiav1alpha1.EtcdBackupSecret), named(lodiav1alpha1.CABundleSecret)))).
 		Watches(&lodiav1alpha1.DatastoreClass{}, handler.EnqueueRequestsFromMapFunc(r.controlPlanesOf)).
 		Watches(&lodiav1alpha1.Backup{}, handler.EnqueueRequestsFromMapFunc(restore.RestoresOf(r.Client))).
 		WatchesRawSource(source.Channel(r.Latches.told, &handler.EnqueueRequestForObject{}))
-	return nil
 }
 
 // named lets through one Secret of each ControlPlane.

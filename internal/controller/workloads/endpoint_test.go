@@ -209,28 +209,21 @@ const later = "v0.0.2-test+later"
 func TestEveryReleaseDuringAWaitAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t *testing.T) {
 	for _, input := range []struct {
 		name string
-		wait func(*testing.T, *lodiav1alpha1.ControlPlane)
-		ends func(*testing.T, *lodiav1alpha1.ControlPlane, *controlplane.Reconciler)
+		wait func(*testing.T, *lodiav1alpha1.ControlPlane) (end func())
 	}{
-		{lodiav1alpha1.ConditionDatastoreReady,
-			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) { buildertest.SetQuorum(t, k8s, cp, false) },
-			func(t *testing.T, cp *lodiav1alpha1.ControlPlane, held *controlplane.Reconciler) {
-				buildertest.SetQuorum(t, k8s, cp, true)
-				passOf(t, held, cp)
-			}},
-		{lodiav1alpha1.ConditionCertificatesReady,
-			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-				setFalse(t, cp, lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ReasonCAExpired)
-			},
-			func(t *testing.T, cp *lodiav1alpha1.ControlPlane, _ *controlplane.Reconciler) {
-				setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued")
-			}},
+		{lodiav1alpha1.ConditionDatastoreReady, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) func() {
+			buildertest.SetQuorum(t, k8s, cp, false)
+			return func() { buildertest.SetQuorum(t, k8s, cp, true) }
+		}},
+		{lodiav1alpha1.ConditionCertificatesReady, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) func() {
+			return takeSecrets(t, cp, frontProxyKey)
+		}},
 	} {
 		t.Run(input.name, func(t *testing.T) {
 			cp := runningOnNodePort(t)
 			before := get(t, cp).Status.Endpoint
 			pause(t, cp)
-			input.wait(t, cp)
+			end := input.wait(t, cp)
 			moves := movedFrom(before, apiReader)
 			passOf(t, operatorReading(moves, revision), cp)
 			moved := expectUnrenderedMove(t, cp, before)
@@ -239,7 +232,8 @@ func TestEveryReleaseDuringAWaitAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t *
 				expectWaitsForWindow(t, cp)
 			}
 			held := operatorReading(moves, later)
-			input.ends(t, cp, held)
+			end()
+			passOf(t, held, cp)
 			expectGrantedAndRendered(t, cp, held, moved)
 		})
 	}

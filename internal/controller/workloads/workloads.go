@@ -40,6 +40,7 @@ import (
 	"go.lodia.io/lodia/internal/authnconfig"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/objectwrite"
@@ -98,8 +99,6 @@ type Parts struct {
 	Resources          map[string]lodiav1alpha1.Resources
 	DiscoveryURL       string
 	DiscoveryNamespace string
-	// Secrets gives the data of a Secret, which the cache leaves out.
-	Secrets client.Reader
 	// Manager is the field manager of every write.
 	Manager string
 
@@ -182,6 +181,11 @@ func (e *Exposed) Lay(next *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass
 	}
 	e.balancer.report(next, e.generation, writes)
 	e.routes.report(next, e.generation, writes)
+}
+
+// Endpoint is the one that the pass found, or else the one on record, and empty while there is none.
+func (e *Exposed) Endpoint() lodiav1alpha1.EndpointStatus {
+	return ptr.Deref(e.endpoint, lodiav1alpha1.EndpointStatus{})
 }
 
 // Expose writes the Services and the routes, and finds the endpoint.
@@ -276,10 +280,10 @@ func (d *Deployed) Lay(next *lodiav1alpha1.ControlPlane, writes *objectwrite.Pas
 }
 
 // Deploy writes the rest: the public documents, the files, the NetworkPolicies, the Deployments and their budgets.
-// The Deployments wait until etcd serves.
-func (p *Parts) Deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, exposed *Exposed, serves bool) *Deployed {
+// The Deployments wait for the certificates, and until etcd serves.
+func (p *Parts) Deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, exposed *Exposed, certificates *pki.Answer, serves bool) *Deployed {
 	out := &Deployed{generation: cp.Generation, apiServer: finding{conditionType: lodiav1alpha1.ConditionAPIServerReady}}
-	out.Err = p.deploy(ctx, cp, writes, memory, exposed, serves, out)
+	out.Err = p.deploy(ctx, cp, writes, memory, exposed, certificates, serves, out)
 	return out
 }
 
@@ -340,9 +344,9 @@ type inputs struct {
 	images      versions.Images
 	// target says why there is no version to render, and report that the API server runs none that Lodia knows (imagesOf).
 	target, report string
-	// data are the data hashes of the Secrets that a component reads once, and unhashed those that lack one.
-	data     map[string]string
-	unhashed []string
+	// certificates is nil where this process has no answer yet, and hashes are of its Secrets.
+	certificates *pki.Answer
+	hashes       map[string]string
 	// reduction is the time of the last loss of client trust.
 	reduction *metav1.Time
 	// unreleased says what the release of a restored ControlPlane waits for, and note what the count says of its controller manager.
@@ -350,8 +354,8 @@ type inputs struct {
 	note       string
 }
 
-func (p *Parts) read(ctx context.Context, cp *lodiav1alpha1.ControlPlane, now time.Time) (*inputs, error) {
-	in := &inputs{}
+func (p *Parts) read(ctx context.Context, cp *lodiav1alpha1.ControlPlane, certificates *pki.Answer, now time.Time) (*inputs, error) {
+	in := &inputs{certificates: certificates}
 	var err error
 	if in.deployments, err = p.controlled(ctx, cp); err != nil {
 		return nil, err
@@ -363,12 +367,10 @@ func (p *Parts) read(ctx context.Context, cp *lodiav1alpha1.ControlPlane, now ti
 			return nil, err
 		}
 	}
-	if in.data, in.unhashed, err = p.dataHashes(ctx, cp); err != nil {
-		return nil, err
+	if certificates != nil {
+		in.hashes = certificates.Hashes
 	}
-	if in.reduction, err = p.trustReduction(ctx, cp, in.deployments[apiServer]); err != nil {
-		return nil, err
-	}
+	in.reduction = trustReduction(certificates, in.deployments[apiServer])
 	in.unreleased, in.note, err = p.release(ctx, cp)
 	return in, err
 }
@@ -383,30 +385,40 @@ func (in *inputs) awaited(cp *lodiav1alpha1.ControlPlane, exposed *Exposed, serv
 		return exposed.awaited
 	case in.target != "":
 		return waiting(lodiav1alpha1.ReasonWaitingForTarget, in.target)
-	case !statuswrite.TrueAt(cp, lodiav1alpha1.ConditionCertificatesReady):
+	case in.certificates == nil:
+		return waiting(lodiav1alpha1.ReasonWaitingForCertificates, "the Secrets of ControlPlane "+cp.Name+" could not be read; the error is in the log")
+	case in.certificates.Certificates.Status != metav1.ConditionTrue || in.certificates.Generation != cp.Generation:
 		return waiting(lodiav1alpha1.ReasonWaitingForCertificates, fmt.Sprintf("%s is not True for generation %d", lodiav1alpha1.ConditionCertificatesReady, cp.Generation))
 	case !serves:
 		return waiting(lodiav1alpha1.ReasonWaitingForDatastore, lodiav1alpha1.ConditionDatastoreReady+" is not True")
-	case len(in.unhashed) > 0:
-		return waiting(lodiav1alpha1.ReasonWaitingForCertificates, "the Secrets that the control plane reads once are missing or have no data hash yet: "+strings.Join(in.unhashed, ", "))
 	}
 	return nil
 }
 
-func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, exposed *Exposed, serves bool, out *Deployed) error {
+// hashed says whether each Secret that a component reads only when it starts has a hash.
+func (in *inputs) hashed(cp string) bool {
+	for _, secrets := range restartOnly {
+		if slices.ContainsFunc(secrets, func(s lodiav1alpha1.Secret) bool { return in.hashes[s.Name(cp)] == "" }) {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, exposed *Exposed, certificates *pki.Answer, serves bool, out *Deployed) error {
 	found, held := &out.apiServer.found, p.Held(cp)
-	in, err := p.read(ctx, cp, time.Now())
+	in, err := p.read(ctx, cp, certificates, time.Now())
 	if err != nil {
 		return err
 	}
 	// Decided before anything that can wait, since a wait reports them, too.
-	pub, pubErr := p.publish(ctx, cp, writes, memory, in.issuers.wanted, in.issuers.list(), in.issuers.now)
+	pub, pubErr := p.publish(ctx, cp, writes, memory, certificates, in.issuers.wanted, in.issuers.list(), in.issuers.now)
 	in.issuers.unpublished, in.issuers.documents = pub.waits, pub.unserved
 	plan := planIssuers(in.issuers)
 	awaited := in.awaited(cp, exposed, serves)
 	files, filesErr := p.files(ctx, cp, plan, memory, awaited == nil && !held)
 
-	rendered := filesErr == nil && exposed.endpoint != nil && in.target == "" && len(in.unhashed) == 0
+	rendered := filesErr == nil && exposed.endpoint != nil && in.target == "" && in.hashed(cp.Name)
 	policies := objects(networkPolicies(cp, p.Network))
 	config := files.written
 	if in.report != "" && filesErr == nil {
@@ -498,7 +510,7 @@ func (p *Parts) deployments(cp *lodiav1alpha1.ControlPlane, in *inputs, plan *is
 		execImage:   p.ExecImage,
 		revision:    p.Revision,
 		endpoint:    endpoint,
-		hashes:      restartHashes(cp.Name, in.data, files.hashed),
+		hashes:      restartHashes(cp.Name, in.hashes, files.hashed),
 		restarts:    restarts(cp, in.deployments),
 		defaults:    p.Resources,
 		issuers:     plan.render,
@@ -518,7 +530,7 @@ func (p *Parts) deployments(cp *lodiav1alpha1.ControlPlane, in *inputs, plan *is
 				return nil, err
 			}
 			created := r
-			created.hashes = restartHashes(cp.Name, in.data, stored)
+			created.hashes = restartHashes(cp.Name, in.hashes, stored)
 			return created.deployments()[i], nil
 		}
 		if i == 0 && !slices.Equal(plan.checked, plan.render) {
@@ -1143,47 +1155,19 @@ func nodePort(svc *corev1.Service, port int32) int32 {
 	return 0
 }
 
-// dataHashes are those of the Secrets that a component reads once, and the names of those that lack one.
-func (p *Parts) dataHashes(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (map[string]string, []string, error) {
-	data := map[string]string{}
-	var unhashed []string
-	for _, name := range restartOnlyNames(cp.Name) {
-		secret := &metav1.PartialObjectMetadata{}
-		secret.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
-		if err := client.IgnoreNotFound(p.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, secret)); err != nil {
-			return nil, nil, err
-		}
-		data[name] = secret.Annotations[lodiav1alpha1.DataHashAnnotation]
-		if data[name] == "" && !slices.Contains(unhashed, name) {
-			unhashed = append(unhashed, name)
-		}
-	}
-	slices.Sort(unhashed)
-	return data, unhashed, nil
-}
-
-// trustReduction is the latest of three times, so that a bundle that is gone never moves the template back.
-func (p *Parts) trustReduction(ctx context.Context, cp *lodiav1alpha1.ControlPlane, stored *appsv1.Deployment) (*metav1.Time, error) {
+// trustReduction is the later of the client CA bundle's time and the template's, so that no answer moves the template back.
+func trustReduction(certificates *pki.Answer, stored *appsv1.Deployment) *metav1.Time {
 	var latest *metav1.Time
-	if c := cp.Status.Components; c != nil {
-		latest = c.APIServer.ClientTrustReductionTime
+	if certificates != nil {
+		latest = certificates.ClientTrustReductionTime
 	}
-	bundle := &metav1.PartialObjectMetadata{}
-	bundle.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
-	err := p.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: lodiav1alpha1.ClientCASecret.Name(cp.Name)}, bundle)
-	if client.IgnoreNotFound(err) != nil {
-		return nil, err
+	if stored == nil {
+		return latest
 	}
-	values := []string{bundle.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation]}
-	if stored != nil {
-		values = append(values, stored.Spec.Template.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation])
+	if at, err := time.Parse(time.RFC3339, stored.Spec.Template.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation]); err == nil && (latest == nil || at.After(latest.Time)) {
+		return &metav1.Time{Time: at}
 	}
-	for _, value := range values {
-		if at, err := time.Parse(time.RFC3339, value); err == nil && (latest == nil || at.After(latest.Time)) {
-			latest = &metav1.Time{Time: at}
-		}
-	}
-	return latest, nil
+	return latest
 }
 
 // restartHashes are by component, so that a change rolls only the one that mounts it.

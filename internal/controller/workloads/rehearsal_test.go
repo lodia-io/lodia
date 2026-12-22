@@ -45,6 +45,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/workloads"
@@ -345,9 +346,19 @@ func readyForRehearsal(t *testing.T, cp *lodiav1alpha1.ControlPlane, class ...*l
 		"konnectivity": map[string]any{"host": lbAddress, "port": int64(8132)},
 		"inCluster":    map[string]any{"host": "240.0.0.1", "port": int64(6443)},
 	}})
-	setDatastore(t, cp, class...)
+	runEtcd(t, cp, class...)
 	writeKubeconfig(t, cp)
 	return cp
+}
+
+func runEtcd(t *testing.T, cp *lodiav1alpha1.ControlPlane, class ...*lodiav1alpha1.DatastoreClass) {
+	t.Helper()
+	for _, role := range contract.EtcdCertificateRoles() {
+		if err := k8s.Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: contract.EtcdCertificateSecretName(cp.Name, role, 1), Namespace: cp.Namespace}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	buildertest.SetDatastore(t, k8s, cp, revision, class...)
 }
 
 func startRehearsal(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
@@ -647,7 +658,7 @@ func TestACopyWaitsForTheTenantsEtcdAndRunsItsDefaultQuotaWhenItNamesNone(t *tes
 		return nil
 	})
 	expectNoCopy(t, cp)
-	setDatastore(t, cp)
+	runEtcd(t, cp)
 	stored := (&etcddruid.Engine{}).StoreObject()
 	stored.SetNamespace(cp.Namespace)
 	stored.SetName(contract.EtcdName(cp.Name))

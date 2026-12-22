@@ -1,7 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package controlplane is the builder, the controller that decides what a ControlPlane may run, runs its etcd and writes its Services, routes and Deployments
+// Package controlplane is the builder, the controller that decides what a ControlPlane may run, issues its certificates, runs its etcd and writes its Services, routes and Deployments
 // (docs/decisions/one-controller-builds-a-control-plane.md).
 package controlplane
 
@@ -14,19 +14,23 @@ import (
 	"sync"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/controller/lifecycle"
+	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/objectwrite"
 )
@@ -44,8 +48,9 @@ type Reconciler struct {
 	// Reader must not be a cache.
 	Reader client.Reader
 	Record *consistency.Record
-	// Decider, Datastore and Parts get the fields above from SetupWithManager, and the field manager.
+	// Decider, PKI, Datastore and Parts get the fields above from SetupWithManager, and the field manager.
 	Decider   *lifecycle.Decider
+	PKI       *pki.Part
 	Datastore *datastore.Part
 	Parts     *workloads.Parts
 
@@ -66,6 +71,9 @@ type tenant struct {
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/status,verbs=patch
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/finalizers,verbs=update
 // +kubebuilder:rbac:groups=lodia.io,resources=backups,verbs=get;list;watch;create;patch
+// +kubebuilder:rbac:groups=lodia.io,resources=credentialrotations,verbs=get;list;watch;patch
+// +kubebuilder:rbac:groups=lodia.io,resources=credentialrotations/status,verbs=patch
+// +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=validatingadmissionpolicies;validatingadmissionpolicybindings,verbs=get,resourceNames=credentialrotations.lodia.io
 // +kubebuilder:rbac:groups=lodia.io,resources=datastoreclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcds,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcdopstasks;etcdcopybackupstasks,verbs=get;list;watch;create;delete
@@ -75,8 +83,6 @@ type tenant struct {
 // +kubebuilder:rbac:groups="",resources=services;configmaps,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;patch;delete
-// No call needs the delete on secrets.
-// Without it OwnerReferencesPermissionEnforcement refuses the ownerRef of an adoption.
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=list;patch;delete
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get
@@ -93,16 +99,17 @@ type tenant struct {
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 	r.Decider.Client, r.Decider.Reader, r.Decider.Manager = r.Client, r.Reader, FieldManager
 	r.Decider.Events = mgr.GetEventRecorder("lodia.io/" + Name)
+	r.PKI.Client, r.PKI.Reader, r.PKI.Manager, r.PKI.Events = r.Client, r.Reader, FieldManager, r.Decider.Events
 	r.Datastore.Client, r.Datastore.Reader, r.Datastore.Manager = r.Client, r.Reader, FieldManager
 	r.Parts.Client, r.Parts.Reader, r.Parts.Manager = r.Client, r.Reader, FieldManager
 	b := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, RateLimiter: consistency.BackOff()}).
-		For(&lodiav1alpha1.ControlPlane{})
+		For(&lodiav1alpha1.ControlPlane{}).
+		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(labelled), builder.WithPredicates(readSecrets)).
+		Watches(&lodiav1alpha1.CredentialRotation{}, handler.EnqueueRequestsFromMapFunc(rotated))
 	r.Decider.Watch(b)
-	if err := r.Datastore.Watch(b); err != nil {
-		return err
-	}
+	r.Datastore.Watch(b)
 	if err := r.Parts.Watch(mgr, b); err != nil {
 		return err
 	}
@@ -138,6 +145,12 @@ func (r *Reconciler) pass(ctx context.Context, record *lodiav1alpha1.ControlPlan
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	paused := ptr.Deref(record.Spec.Paused, false)
+	var untold error
+	if paused || !record.DeletionTimestamp.IsZero() {
+		within(ctx, func(ctx context.Context) {
+			untold = r.PKI.Wait(ctx, record)
+		})
+	}
 	d, err := r.Decider.Decide(ctx, record, seen.rollouts, seen.lay)
 	ends := d == nil
 	if !ends && (paused || d.Moves(record)) {
@@ -147,10 +160,10 @@ func (r *Reconciler) pass(ctx context.Context, record *lodiav1alpha1.ControlPlan
 		ends = d == nil || paused || d.Moves(read)
 	}
 	if ends {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+		return ctrl.Result{}, errors.Join(untold, client.IgnoreNotFound(err))
 	}
 	found := r.act(ctx, record, d, t, seen)
-	err = errors.Join(err, found.err)
+	err = errors.Join(untold, err, found.err)
 	if found.datastore.Released {
 		return ctrl.Result{}, err
 	}
@@ -166,6 +179,7 @@ type seen struct {
 	told     *lodiav1alpha1.MemberRestoreStatus
 	etcd     *datastore.Look
 	rollouts map[string]workloads.Rollout
+	secrets  []metav1.PartialObjectMetadata
 }
 
 func (s *seen) lay(next *lodiav1alpha1.ControlPlane) {
@@ -194,6 +208,12 @@ func (r *Reconciler) look(ctx context.Context, record *lodiav1alpha1.ControlPlan
 		return nil, nil, err
 	}
 	out.rollouts = withEtcd(rollouts, out.etcd.Rollout())
+	secrets := &metav1.PartialObjectMetadataList{}
+	secrets.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("SecretList"))
+	if err := r.List(ctx, secrets, client.InNamespace(record.Namespace), client.MatchingLabels{lodiav1alpha1.ControlPlaneLabel: record.Name}); err != nil {
+		return nil, nil, err
+	}
+	out.secrets = secrets.Items
 	return record, out, nil
 }
 
@@ -206,10 +226,11 @@ func withEtcd(rollouts map[string]workloads.Rollout, etcd *datastore.Rollout) ma
 	return out
 }
 
-// found is what the parts of a pass found, without exposed and deployed for a tenant that is being deleted.
+// found is what the parts of a pass found, and for a tenant that is being deleted the Datastore's part alone.
 type found struct {
 	writes    *objectwrite.Pass
 	exposed   *workloads.Exposed
+	answered  *pki.Answered
 	datastore *datastore.Built
 	deployed  *workloads.Deployed
 	err       error
@@ -219,6 +240,7 @@ type found struct {
 func (f *found) lay(next *lodiav1alpha1.ControlPlane) {
 	if f.deployed != nil {
 		f.exposed.Lay(next, f.writes)
+		f.answered.Lay(next)
 		f.deployed.Lay(next, f.writes)
 	}
 	f.datastore.Lay(next, f.writes)
@@ -251,12 +273,15 @@ func (r *Reconciler) act(ctx context.Context, record *lodiav1alpha1.ControlPlane
 		out.exposed = r.Parts.Expose(ctx, record, out.writes, &t.workloads)
 	})
 	within(ctx, func(ctx context.Context) {
-		out.datastore = r.Datastore.Build(ctx, record, out.writes, &t.datastore, seen.etcd)
+		out.answered = r.PKI.Answer(ctx, record, out.exposed.Endpoint())
 	})
 	within(ctx, func(ctx context.Context) {
-		out.deployed = r.Parts.Deploy(ctx, record, out.writes, &t.workloads, out.exposed, out.datastore.Serves(record))
+		out.datastore = r.Datastore.Build(ctx, record, out.writes, &t.datastore, seen.etcd, seen.secrets, out.answered)
 	})
-	out.err = errors.Join(out.exposed.Err, out.datastore.Err, out.deployed.Err)
+	within(ctx, func(ctx context.Context) {
+		out.deployed = r.Parts.Deploy(ctx, record, out.writes, &t.workloads, out.exposed, out.answered.Answer, out.datastore.Serves())
+	})
+	out.err = errors.Join(out.exposed.Err, out.answered.Err, out.datastore.Err, out.deployed.Err)
 	// After the last write of every part, so that a webhook that hangs holds up none of them.
 	within(ctx, func(ctx context.Context) {
 		out.err = errors.Join(out.err, out.writes.Try(ctx, slices.Concat(out.exposed.Tries, out.datastore.Tries, out.deployed.Tries)...))
@@ -266,7 +291,7 @@ func (r *Reconciler) act(ctx context.Context, record *lodiav1alpha1.ControlPlane
 			out.err = errors.Join(out.err, r.createBackup(ctx, record, d.CreateBackup))
 		})
 	}
-	out.again = consistency.Soonest(out.exposed.Again, out.datastore.Again, out.deployed.Again)
+	out.again = consistency.Soonest(out.exposed.Again, out.answered.Again, out.datastore.Again, out.deployed.Again)
 	// No event tells of the end of a refusal.
 	if out.writes.Refused() {
 		out.again = consistency.Soonest(out.again, time.Minute)
@@ -306,7 +331,7 @@ func (r *Reconciler) tenant(cp *lodiav1alpha1.ControlPlane) *tenant {
 	return r.tenants[key]
 }
 
-// gone takes what no owner reference takes with a ControlPlane.
+// gone takes what no owner reference takes with a ControlPlane, and tells its rotations.
 func (r *Reconciler) gone(ctx context.Context, key types.NamespacedName) error {
 	r.remembering.Lock()
 	delete(r.tenants, key)
@@ -316,13 +341,14 @@ func (r *Reconciler) gone(ctx context.Context, key types.NamespacedName) error {
 	defer cancel()
 	copied, err := r.Datastore.KeptCopy(ctx, r.Client, key)
 	docs, unlisted := r.Parts.Documents(ctx, key)
-	unread := errors.Join(err, unlisted)
-	if copied == nil && len(docs) == 0 {
+	untold, unheard := r.PKI.Untold(ctx, key)
+	unread := errors.Join(err, unlisted, unheard)
+	if copied == nil && len(docs) == 0 && len(untold) == 0 {
 		return unread
 	}
 	// Live: the cache can lack a ControlPlane that was made again, whose event brings another pass.
 	if err := r.Reader.Get(ctx, key, &lodiav1alpha1.ControlPlane{}); !apierrors.IsNotFound(err) {
 		return errors.Join(unread, err)
 	}
-	return errors.Join(unread, r.Datastore.ReleaseCopy(ctx, copied), r.Parts.Unpublish(ctx, docs))
+	return errors.Join(unread, r.Datastore.ReleaseCopy(ctx, copied), r.Parts.Unpublish(ctx, docs), r.PKI.Tell(ctx, key, untold))
 }

@@ -35,6 +35,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/objectstore"
@@ -209,11 +210,8 @@ type Built struct {
 	restore   *lodiav1alpha1.RestoreStatus
 }
 
-// Serves says whether etcd serves, by record only where the part could not look.
-func (b *Built) Serves(record *lodiav1alpha1.ControlPlane) bool {
-	if !b.known {
-		return statuswrite.TrueAt(record, lodiav1alpha1.ConditionDatastoreReady)
-	}
+// Serves says whether etcd serves.
+func (b *Built) Serves() bool {
 	return b.found.Counted != nil && b.found.Counted.Status == metav1.ConditionTrue
 }
 
@@ -267,11 +265,13 @@ type pass struct {
 	claims        []corev1.PersistentVolumeClaim
 	class         *lodiav1alpha1.DatastoreClass
 	secrets       []metav1.PartialObjectMetadata
-	generation    int
-	namespaceUID  types.UID
-	check         restoreCheck
-	members       int32
-	rendered      *etcddruid.Store
+	// certificates is nil where this process has no answer yet.
+	certificates *pki.Answer
+	generation   int
+	namespaceUID types.UID
+	check        restoreCheck
+	members      int32
+	rendered     *etcddruid.Store
 	// looked says that the pass knows whether the credentials of the class are there.
 	looked bool
 	// copied says that rendered is the stored Etcd, which a held pass applies, and keep that the Etcd keeps what its class gave it.
@@ -308,10 +308,13 @@ func (p *pass) apply(ctx context.Context, objects ...objectwrite.Object) ([]obje
 
 // Build runs the etcd: it creates or applies the Etcd with all that it needs, and asks etcd-druid to reconcile it.
 // What fails or is refused leaves what the look found, so that what serves goes on.
-func (r *Part) Build(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, look *Look) *Built {
-	p := &pass{cp: cp, writes: writes, memory: memory}
+func (r *Part) Build(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, look *Look, secrets []metav1.PartialObjectMetadata, certificates *pki.Answered) *Built {
+	p := &pass{cp: cp, writes: writes, memory: memory, secrets: secrets, certificates: certificates.Answer}
+	if certificates.Fresh {
+		p.knowGeneration(certificates.Answer.EtcdGeneration)
+	}
 	if err := r.start(ctx, p, look); err != nil {
-		return &Built{Err: err, Rollout: look.Rollout()}
+		return &Built{Err: err}
 	}
 	failed := r.takeSteps(ctx, p)
 	if p.etcd != nil {
@@ -342,11 +345,8 @@ func (r *Part) Build(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes
 
 // start reads what the part reports even where it then fails.
 func (r *Part) start(ctx context.Context, p *pass, look *Look) error {
-	var err error
-	if p.secrets, err = r.secrets(ctx, p.cp); err != nil {
-		return err
-	}
 	if look.etcd == nil && look.foreign == nil && !look.live {
+		var err error
 		if look, err = r.lookLive(ctx, p.cp, p.memory); err != nil {
 			return err
 		}
@@ -393,20 +393,21 @@ func (r *Part) readInputs(ctx context.Context, p *pass) error {
 		return nil
 	}
 	p.class = class
-	generation, found := newestCompleteGeneration(cp, p.secrets)
-	if named, ok := r.Druid.NamedGeneration(cp.Name, current); ok && (!found || named > generation) {
-		generation, found = named, true
+	if p.certificates != nil {
+		p.generation = p.certificates.EtcdGeneration
 	}
-	if !found {
+	if named, ok := r.Druid.NamedGeneration(cp.Name, current); ok && named > p.generation {
+		p.generation = named
+	}
+	if p.generation == 0 {
 		var roles []string
 		for _, role := range contract.EtcdCertificateRoles() {
 			roles = append(roles, string(role))
 		}
-		p.waits(lodiav1alpha1.ReasonWaitingForCertificates, fmt.Sprintf("waiting for a complete generation of the etcd certificates that this ControlPlane controls: the Secrets %s-etcd-{%s}-<g> labelled %s=<g>",
-			cp.Name, strings.Join(roles, ","), lodiav1alpha1.EtcdCertificatesLabel), 0)
+		p.waits(lodiav1alpha1.ReasonWaitingForCertificates, fmt.Sprintf("waiting for a complete generation of the etcd certificates that this ControlPlane controls: the Secrets %s-etcd-{%s}-<g> labelled %s=%s",
+			cp.Name, strings.Join(roles, ","), lodiav1alpha1.ControlPlaneLabel, cp.Name), 0)
 		return nil
 	}
-	p.generation = generation
 	if current == nil {
 		if foreign := foreignClaims(cp, p.claims); len(foreign) > 0 {
 			p.waits(lodiav1alpha1.ReasonVolumesExist, fmt.Sprintf("the claims %s of another ControlPlane stand where the etcd of %s would be created: delete them to start empty, or keep them, and this ControlPlane waits",
@@ -670,15 +671,6 @@ func (r *Part) class(ctx context.Context, name string, byClaims bool) (*lodiav1a
 	}
 }
 
-func (r *Part) secrets(ctx context.Context, cp *lodiav1alpha1.ControlPlane) ([]metav1.PartialObjectMetadata, error) {
-	secrets := &metav1.PartialObjectMetadataList{}
-	secrets.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("SecretList"))
-	if err := r.List(ctx, secrets, client.InNamespace(cp.Namespace), client.MatchingLabels{lodiav1alpha1.ControlPlaneLabel: cp.Name}); err != nil {
-		return nil, err
-	}
-	return secrets.Items, nil
-}
-
 func (r *Part) secret(ctx context.Context, cp *lodiav1alpha1.ControlPlane, name string, secrets []metav1.PartialObjectMetadata) (*metav1.PartialObjectMetadata, error) {
 	if i := slices.IndexFunc(secrets, func(s metav1.PartialObjectMetadata) bool { return s.Name == name }); i >= 0 {
 		return &secrets[i], nil
@@ -695,33 +687,6 @@ func missingSecrets(etcd *etcddruid.Store, secrets []metav1.PartialObjectMetadat
 	return slices.DeleteFunc(etcd.Secrets(), func(name string) bool {
 		return slices.ContainsFunc(secrets, func(s metav1.PartialObjectMetadata) bool { return s.Name == name })
 	})
-}
-
-func newestCompleteGeneration(cp *lodiav1alpha1.ControlPlane, secrets []metav1.PartialObjectMetadata) (int, bool) {
-	labelled := make(map[string]string, len(secrets))
-	for _, secret := range secrets {
-		if generation, ok := secret.Labels[lodiav1alpha1.EtcdCertificatesLabel]; ok && secret.DeletionTimestamp.IsZero() && metav1.IsControlledBy(&secret, cp) {
-			labelled[secret.Name] = generation
-		}
-	}
-	newest, found := 0, false
-	for _, label := range labelled {
-		generation, err := strconv.Atoi(label)
-		if err != nil || generation < 0 || (found && generation <= newest) {
-			continue
-		}
-		complete := true
-		for _, certificate := range contract.EtcdCertificateRoles() {
-			if labelled[contract.EtcdCertificateSecretName(cp.Name, certificate, generation)] != label {
-				complete = false
-				break
-			}
-		}
-		if complete {
-			newest, found = generation, true
-		}
-	}
-	return newest, found
 }
 
 // claims goes by the name, as the StatefulSet does when it attaches one, and not by a label, which a claim made by hand lacks.
@@ -922,6 +887,13 @@ func (r *Part) copyCredentials(ctx context.Context, p *pass, class *lodiav1alpha
 func (p *pass) know(secret *metav1.PartialObjectMetadata) {
 	if secret != nil && !slices.ContainsFunc(p.secrets, func(s metav1.PartialObjectMetadata) bool { return s.Name == secret.Name }) {
 		p.secrets = append(p.secrets, *secret)
+	}
+}
+
+// knowGeneration is for the etcd certificates that this pass has read or written itself, some of them maybe too late for the cache.
+func (p *pass) knowGeneration(generation int) {
+	for _, role := range contract.EtcdCertificateRoles() {
+		p.know(&metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: contract.EtcdCertificateSecretName(p.cp.Name, role, generation)}})
 	}
 }
 

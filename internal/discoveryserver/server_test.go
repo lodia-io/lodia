@@ -73,7 +73,7 @@ func rendered(t *testing.T, issuer string, entries map[string][]byte) map[string
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := discovery.Render(issuer, set)
+	data, err := discovery.Render(issuer, set.Keys)
 	if err != nil {
 		t.Fatal(err)
 	}

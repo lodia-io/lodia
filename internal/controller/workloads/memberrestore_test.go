@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/testenv"
 )
@@ -103,7 +104,7 @@ func TestARestoredMemberRollsTheAPIServerThenTheControllerManagerAndTheScheduler
 	if after := generationsOf(t, cp); !maps.Equal(after, rolled) {
 		t.Errorf("a restarted reconciler rolled %v to %v", rolled, after)
 	}
-	setSecret(t, cp, lodiav1alpha1.EtcdCASecret, "two")
+	buildertest.DeleteSecret(t, k8s, cp, lodiav1alpha1.KonnectivityServerSecret.Name(cp.Name))
 	testenv.Eventually(t, func() error {
 		if g := deployment(t, cp, "kube-apiserver").Generation; g == rolled["kube-apiserver"] {
 			return fmt.Errorf("the API server is at generation %d still", g)

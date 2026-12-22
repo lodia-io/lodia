@@ -666,7 +666,7 @@ func TestAHeldPassOutsideTheRunningTableReportsWhatRuns(t *testing.T) {
 func TestWithoutAGrantedRevisionTenantWaitsForTheTarget(t *testing.T) {
 	cp := controlPlane(t, "tenant-no-revision")
 	publish(t, cp)
-	reconcilePKI(t, issuer(), cp)
+	writeCertificates(t, issuer(), cp)
 	testenv.EventuallyWithin(t, 10*time.Second, func() error {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
 	})
@@ -753,7 +753,7 @@ func (r hidingSecret) Get(ctx context.Context, key client.ObjectKey, obj client.
 func TestAWaitAtANewGenerationKeepsBothConditions(t *testing.T) {
 	cp := controlPlane(t, "tenant-wait-generation")
 	publish(t, cp)
-	reconcilePKI(t, issuer(), cp)
+	writeCertificates(t, issuer(), cp)
 	testenv.EventuallyWithin(t, 10*time.Second, func() error {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
 	})

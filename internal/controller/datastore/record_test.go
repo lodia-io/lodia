@@ -38,8 +38,8 @@ func leftAlone(t *testing.T) string {
 
 func passOver(t *testing.T, r *controlplane.Reconciler, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
-	if result, err := passOf(t, r, cp.Namespace, cp.Name); err != nil || result.RequeueAfter != 0 {
-		t.Fatalf("the pass returned %+v, %v, want neither a requeue nor an error", result, err)
+	if result, err := passOf(t, r, cp.Namespace, cp.Name); err != nil || result.RequeueAfter != time.Minute {
+		t.Fatalf("the pass returned %+v, %v, want the minute of the certificates and no error", result, err)
 	}
 }
 

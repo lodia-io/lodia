@@ -52,7 +52,7 @@ func publishGatewayEndpoint(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	}})
 }
 
-func longLived() *pki.Reconciler {
+func longLived() *pki.Part {
 	r := newReconciler(365 * day)
 	r.CALifetime, r.TrustAnchorLifetime, r.CAExpiryNotice = 5*365*day, 10*365*day, 365*day
 	return r

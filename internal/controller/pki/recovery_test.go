@@ -5,7 +5,6 @@ package pki_test
 
 import (
 	"bytes"
-	"context"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
@@ -24,16 +23,11 @@ import (
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"k8s.io/client-go/tools/clientcmd"
 	clocktesting "k8s.io/utils/clock/testing"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/config"
-	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/controller/pki"
-	"go.lodia.io/lodia/internal/operator"
-	"go.lodia.io/lodia/internal/testenv"
 )
 
 func TestALeafEndingWithItsCAIsIssuedOnceAndAnExpiredCAWritesNothing(t *testing.T) {
@@ -56,7 +50,7 @@ func TestALeafEndingWithItsCAIsIssuedOnceAndAnExpiredCAWritesNothing(t *testing.
 	reconcile(t, r, cp)
 	clamped := secretsOf(t, cp)
 	for name, s := range clamped {
-		if s.Data[lodiav1alpha1.TLSCertKey] == nil || strings.Contains(name, "-cakey-") || s.Labels[lodiav1alpha1.EtcdCertificatesLabel] == "1" {
+		if s.Data[lodiav1alpha1.TLSCertKey] == nil || strings.Contains(name, "-cakey-") || etcdGeneration(name) == 1 {
 			continue
 		}
 		c := parseTLS(t, s).Cert
@@ -339,7 +333,9 @@ func TestACANotWrittenIsNotCounted(t *testing.T) {
 	r.Client = failingApply{Client: controller, secret: "dev-cakey-client"}
 	cp := controlPlane(t, "pki-ca-unwritten")
 	reconcileFails(t, r, cp)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable, metav1.ConditionUnknown, lodiav1alpha1.ReasonReconciling)
+	if v := condition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable); v != nil {
+		t.Errorf("CAValidityAcceptable is %+v beside a CA that is not written, want none", v)
+	}
 	c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
 	if c.Reason != lodiav1alpha1.ReasonIssuing || !strings.Contains(c.Message, "dev-cakey-client") {
 		t.Fatalf("CertificatesReady is %s: %s", c.Reason, c.Message)
@@ -393,7 +389,7 @@ func TestASecretQuotaRefusingAnEtcdGenerationLetsTheRequestCARenew(t *testing.T)
 		t.Fatal(err)
 	}
 	waitFor(t, 30*time.Second, func() bool {
-		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+		_, err := attempt(t, r, cp)
 		return err == nil
 	})
 	expectGenerations(t, cp, 2)
@@ -568,7 +564,7 @@ func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
 	}
 }
 
-func lostCATenant(t *testing.T, namespace string, gateway, restore bool, r *pki.Reconciler) *lodiav1alpha1.ControlPlane {
+func lostCATenant(t *testing.T, namespace string, gateway, restore bool, r *pki.Part) *lodiav1alpha1.ControlPlane {
 	t.Helper()
 	var change []func(*lodiav1alpha1.ControlPlaneSpec)
 	if restore {
@@ -634,7 +630,7 @@ func TestNoCAIsCreatedBesideAnEtcdGenerationBeingDeleted(t *testing.T) {
 		t.Fatalf("the tenant holds the request CAs %v, want two", subjects(requests))
 	}
 	for name, s := range copies {
-		if s.Labels[lodiav1alpha1.EtcdCertificatesLabel] != "" {
+		if etcdGeneration(name) > 0 {
 			s.Finalizers = []string{"example.com/hold"}
 			if err := k8s.Update(ctx, s); err != nil {
 				t.Fatal(err)
@@ -729,8 +725,8 @@ func TestACAIsCreatedOnceTheEtcdGenerationsAreGoneToo(t *testing.T) {
 			expectGenerations(t, cp, 1)
 			issued := secretsOf(t, cp)
 			lost := slices.Clone(c.lost)
-			for name, s := range issued {
-				if s.Labels[lodiav1alpha1.EtcdCertificatesLabel] != "" {
+			for name := range issued {
+				if etcdGeneration(name) > 0 {
 					lost = append(lost, name)
 				}
 			}
@@ -832,7 +828,7 @@ func TestAHandWrittenCAIsTakenInPlaceOfALostOne(t *testing.T) {
 				cp := lostCATenant(t, fmt.Sprintf("pki-hand-cluster-%s-%t", build, restore), false, restore, r)
 				generation := map[string]string{}
 				for name, s := range secretsOf(t, cp) {
-					if s.Labels[lodiav1alpha1.EtcdCertificatesLabel] != "" {
+					if etcdGeneration(name) > 0 {
 						generation[name] = s.ResourceVersion
 					}
 				}
@@ -868,90 +864,6 @@ func TestAHandWrittenCAIsTakenInPlaceOfALostOne(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestASecretPutBackWithItsControllerWakesPKI(t *testing.T) {
-	for i, restore := range []bool{false, true} {
-		t.Run(fmt.Sprintf("restored %t", restore), func(t *testing.T) {
-			ctx := t.Context()
-			var change []func(*lodiav1alpha1.ControlPlaneSpec)
-			if restore {
-				change = append(change, restoring)
-			}
-			cp := controlPlane(t, fmt.Sprintf("pki-woken-%d", i), change...)
-			publishEndpoint(t, cp)
-			var b *lodiav1alpha1.Backup
-			if restore {
-				b = seal(t, cp.Namespace, encryptionConfiguration(t, secretboxKey()))
-			}
-			options, err := operator.Cache(false, operator.DiscoveryConfig{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			options.NewInformer = testenv.Within(cp.Namespace)
-			options.ReaderFailOnMissingInformer = true
-			mgr, err := ctrl.NewManager(controllerCfg, ctrl.Options{
-				Scheme:                 scheme,
-				Metrics:                metricsserver.Options{BindAddress: "0"},
-				HealthProbeBindAddress: "0",
-				Cache:                  options,
-				Controller:             config.Controller{SkipNameValidation: new(true)},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			r := newReconciler(time.Hour)
-			recorded, err := testenv.Records(mgr, operator.Served{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			r.Record, r.Client, r.Reader = recorded()
-			if err := r.SetupWithManager(mgr, 10); err != nil {
-				t.Fatal(err)
-			}
-			running, cancel := context.WithCancel(ctx)
-			done := make(chan error, 1)
-			go func() { done <- mgr.Start(running) }()
-			t.Cleanup(func() {
-				cancel()
-				if err := <-done; err != nil {
-					t.Error(err)
-				}
-			})
-			reads := func(reason string) func() bool {
-				return func() bool {
-					c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
-					return c != nil && c.Reason == reason
-				}
-			}
-			waitFor(t, 30*time.Second, reads(lodiav1alpha1.ReasonIssued))
-			if restore {
-				restored(t, cp, b)
-			}
-			settled(t, cp)
-			key := secretOf(t, cp, "dev-cakey-cluster")
-			lose := func() {
-				t.Helper()
-				deleteSecrets(t, cp, "dev-cakey-cluster", "dev-ca-bundle")
-				waitFor(t, 30*time.Second, reads(lodiav1alpha1.ReasonCAMissing))
-				settled(t, cp)
-			}
-
-			lose()
-			putBack(t, cp, key)
-			waitFor(t, 10*time.Second, reads(lodiav1alpha1.ReasonIssued))
-
-			lose()
-			if err := k8s.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}, Type: key.Type, Data: key.Data}); err != nil {
-				t.Fatal(err)
-			}
-			for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-				if !reads(lodiav1alpha1.ReasonCAMissing)() {
-					t.Fatal("a Secret put back without an owner brought a pass within ten seconds")
-				}
-			}
-		})
 	}
 }
 
@@ -999,7 +911,7 @@ func TestAPreviousEtcdGenerationIsKeptOnlyIfItChains(t *testing.T) {
 			reconcile(t, r, cp)
 			expectGenerations(t, cp, c.want...)
 			for name, s := range secretsOf(t, cp) {
-				if s.Labels[lodiav1alpha1.EtcdCertificatesLabel] != "" && !metav1.IsControlledBy(s, cp) {
+				if etcdGeneration(name) > 0 && !metav1.IsControlledBy(s, cp) {
 					t.Errorf("%s, which PKI keeps, was not adopted", name)
 				}
 			}
@@ -1045,7 +957,7 @@ func TestACurrentEtcdGenerationNeedsItsCASecretImmutableAndHoldingTheEtcdCAAlone
 
 func writeGeneration(t *testing.T, cp *lodiav1alpha1.ControlPlane, g int, bundle []*x509.Certificate, signer func(role string) *certs.Certificate, issued time.Time) {
 	t.Helper()
-	labels := map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name, lodiav1alpha1.EtcdCertificatesLabel: strconv.Itoa(g)}
+	labels := map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name}
 	write := func(role string, typ corev1.SecretType, data map[string][]byte) {
 		s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: cp.Name + "-etcd-" + role + "-" + strconv.Itoa(g), Namespace: cp.Namespace, Labels: labels}, Type: typ, Data: data, Immutable: new(true)}
 		if err := k8s.Create(t.Context(), s); err != nil {

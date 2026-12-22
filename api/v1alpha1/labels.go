@@ -81,7 +81,7 @@ const (
 	// A Backup that carries it under another UID, or without its Completed status, is a copy that came back without the status saying where its data is, and is never sealed again.
 	SealedUIDAnnotation = "lodia.io/sealed-uid"
 
-	// DecidedUIDAnnotation, written by the PKI controller on a CredentialRotation once it has decided the object, by starting or taking over a rotation or refusing the object, holds the object's UID.
+	// DecidedUIDAnnotation, written by PKI on a CredentialRotation once it has decided the object, by starting or taking over a rotation or refusing the object, holds the object's UID.
 	// An object that carries it asks for nothing again, whatever UID it holds, since a restore through the API gives every object a new UID and no status.
 	// Once set, the admission policy credentialrotations.lodia.io refuses to change or remove it.
 	DecidedUIDAnnotation = "lodia.io/decided-uid"

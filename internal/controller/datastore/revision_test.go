@@ -149,7 +149,6 @@ func heldTenant(t *testing.T, ns, name, class string, edit func(*lodiav1alpha1.C
 		edit(cp)
 	}
 	create(t, cp)
-	writeGeneration(t, ns, name, 1)
 	previous := operatorAt(k8s, previousRevision)
 	buildertest.Decide(t, previous, cp)
 	mustPass(t, previous, ns, name)
@@ -281,12 +280,12 @@ func TestAHeldPassChangesNothingButTheCertificateReferences(t *testing.T) {
 	}
 
 	stale := getEtcd(t, ns, cp)
-	writeGeneration(t, ns, cp, 2)
+	renewed := renewCertificates(t, ns, cp)
 	missing := operatorAt(k8s, revision)
 	missing.Datastore.Druid.Deployment = "absent"
 	mustPass(t, missing, ns, cp)
 	rolled := getEtcd(t, ns, cp)
-	if err := namesGeneration(2)(rolled); err != nil {
+	if err := namesGeneration(renewed)(rolled); err != nil {
 		t.Error(err)
 	}
 	if !reflect.DeepEqual(withoutTLS(rolled), withoutTLS(before)) {
@@ -489,7 +488,6 @@ func TestAHeldPassCreatesAMissingEtcdFromTheFullRender(t *testing.T) {
 	leave(ns)
 	plane := controlPlane(ns, cp, "held-create")
 	create(t, plane)
-	writeGeneration(t, ns, cp, 1)
 	buildertest.Decide(t, operatorAt(k8s, previousRevision), plane)
 	holdReleases(t, ns, cp)
 	mustPass(t, operatorAt(k8s, revision), ns, cp)
@@ -570,7 +568,6 @@ func TestTheRequestFollowsEveryWriteOfTheEtcd(t *testing.T) {
 	const cp = "requested"
 	createClass(t, newClass("requested", "Retain"))
 	create(t, controlPlane(ns, cp, "requested"))
-	writeGeneration(t, ns, cp, 1)
 	created := waitEtcd(t, ns, cp, requestedAs("1/"+revision, true))
 	noRequestApplied(t, created)
 	if updated := managedBy(t, created, metav1.ManagedFieldsOperationUpdate); !slices.Equal(updated, []string{
@@ -580,8 +577,8 @@ func TestTheRequestFollowsEveryWriteOfTheEtcd(t *testing.T) {
 		t.Errorf("the request owns %v, want the two annotations", updated)
 	}
 
-	writeGeneration(t, ns, cp, 2)
-	waitEtcd(t, ns, cp, namesGeneration(2))
+	renewed := renewCertificates(t, ns, cp)
+	waitEtcd(t, ns, cp, namesGeneration(renewed))
 	consistently(t, func() error { return requestedAs("1/"+revision, true)(getEtcd(t, ns, cp)) })
 
 	answer(t, ns, cp)
@@ -593,7 +590,7 @@ func TestTheRequestFollowsEveryWriteOfTheEtcd(t *testing.T) {
 	consistently(t, func() error { return requestedAs("2/"+revision, false)(getEtcd(t, ns, cp)) })
 
 	setHighAvailability(t, ns, cp, lodiav1alpha1.HighAvailability{FailureTolerance: "Node"})
-	runStatefulSet(t, ns, cp, 2)
+	runStatefulSet(t, ns, cp, renewed)
 	setEtcdStatus(t, ns, cp)
 	third := waitEtcd(t, ns, cp, requestedAs("3/"+revision, true))
 	if third.Spec.Replicas != 3 {
@@ -614,7 +611,7 @@ func TestARequestThatConflictsIsMadeByTheNextPass(t *testing.T) {
 	setEtcdStatus(t, ns, cp)
 	mustPass(t, r, ns, cp)
 
-	writeGeneration(t, ns, cp, 2)
+	second := renewCertificates(t, ns, cp)
 	racing := interceptor.NewClient(k8s, interceptor.Funcs{
 		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 			if _, ok := obj.(*druidv1alpha1.Etcd); ok {
@@ -628,7 +625,7 @@ func TestARequestThatConflictsIsMadeByTheNextPass(t *testing.T) {
 		t.Errorf("a pass whose request conflicts returned %v and a requeue after %s, want none and %s", err, result.RequeueAfter, racer.Datastore.Druid.Poll)
 	}
 	etcd := getEtcd(t, ns, cp)
-	if err := namesGeneration(2)(etcd); err != nil {
+	if err := namesGeneration(second)(etcd); err != nil {
 		t.Fatal(err)
 	}
 	if err := requestedAs("1/"+revision, false)(etcd); err != nil {
@@ -640,7 +637,7 @@ func TestARequestThatConflictsIsMadeByTheNextPass(t *testing.T) {
 	}
 
 	answer(t, ns, cp)
-	writeGeneration(t, ns, cp, 3)
+	third := renewCertificates(t, ns, cp)
 	injected := errors.New("injected: the operator stopped between the apply and the request")
 	stopping := interceptor.NewClient(k8s, interceptor.Funcs{
 		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
@@ -654,7 +651,7 @@ func TestARequestThatConflictsIsMadeByTheNextPass(t *testing.T) {
 		t.Fatalf("a pass that stops before its request returned %v", err)
 	}
 	applied := getEtcd(t, ns, cp)
-	if err := namesGeneration(3)(applied); err != nil {
+	if err := namesGeneration(third)(applied); err != nil {
 		t.Fatal(err)
 	}
 	if applied.Annotations[lodiav1alpha1.EtcdReconcileRequestedAnnotation] == fmt.Sprintf("%d/%s", applied.Generation, revision) {
@@ -900,7 +897,7 @@ func TestAGrantAsksEtcdDruidOnceItRunsTheGivenVersion(t *testing.T) {
 	}
 
 	answer(t, ns, cp)
-	writeGeneration(t, ns, cp, 2)
+	renewCertificates(t, ns, cp)
 	absent := operatorAt(k8s, revision)
 	absent.Datastore.Druid.Deployment = "druid-absent"
 	mustPass(t, absent, ns, cp)
@@ -1141,7 +1138,7 @@ func TestARequestConsumedByAReconcileThatStartedBeforeItIsAskedAgain(t *testing.
 		if err := requestedAs("", false)(getEtcd(t, ns, cp)); err != nil {
 			t.Fatalf("a request that conflicts with etcd-druid's first status write: %v", err)
 		}
-		writeGeneration(t, ns, cp, 2)
+		renewCertificates(t, ns, cp)
 		r := operatorAt(k8s, revision)
 		mustPass(t, r, ns, cp)
 		if err := requestedAs("", false)(getEtcd(t, ns, cp)); err != nil {
@@ -1188,8 +1185,8 @@ func TestARequestConsumedByAReconcileThatStartedBeforeItIsAskedAgain(t *testing.
 		}
 
 		answer(t, ns, cp)
-		if result := mustPass(t, r, ns, cp); result.RequeueAfter != 0 {
-			t.Errorf("a pass over a served request on a settled etcd requeues after %s", result.RequeueAfter)
+		if result := mustPass(t, r, ns, cp); result.RequeueAfter != time.Minute {
+			t.Errorf("a pass over a served request on a settled etcd requeues after %s, want the minute of the certificates alone", result.RequeueAfter)
 		}
 		if err := requestedAs(request, false)(getEtcd(t, ns, cp)); err != nil {
 			t.Errorf("a request etcd-druid served: %v", err)
@@ -1199,7 +1196,7 @@ func TestARequestConsumedByAReconcileThatStartedBeforeItIsAskedAgain(t *testing.
 		}
 	})
 
-	for i, c := range []struct {
+	for _, c := range []struct {
 		name  string
 		druid func(t *testing.T)
 		run   string
@@ -1208,7 +1205,7 @@ func TestARequestConsumedByAReconcileThatStartedBeforeItIsAskedAgain(t *testing.
 		{"a reconcile under another run ID that failed", func(t *testing.T) { druidRuns(t, ns, cp, "failed", druidv1alpha1.LastOperationStateError) }, "failed"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			writeGeneration(t, ns, cp, i+2)
+			renewCertificates(t, ns, cp)
 			mustPass(t, r, ns, cp)
 			request, run := fmt.Sprintf("%d/%s", getEtcd(t, ns, cp).Generation, revision), recordedRun(t, ns, cp)
 			if err := requestedAs(request, true)(getEtcd(t, ns, cp)); err != nil {
@@ -1228,7 +1225,7 @@ func servedRequest(t *testing.T, cp string) (string, *controlplane.Reconciler, s
 	createClass(t, newClass(cp, "Retain"))
 	heldTenant(t, ns, cp, cp, nil)
 	r := operatorAt(k8s, previousRevision)
-	writeGeneration(t, ns, cp, 2)
+	renewCertificates(t, ns, cp)
 	mustPass(t, r, ns, cp)
 	request, run := fmt.Sprintf("%d/%s", getEtcd(t, ns, cp).Generation, previousRevision), recordedRun(t, ns, cp)
 	if err := requestedAs(request, true)(getEtcd(t, ns, cp)); err != nil {
@@ -1257,8 +1254,8 @@ func TestARequestIsNotAskedAgainWhileAReconcileThatStartedAfterItRuns(t *testing
 	ahead(r, 3*time.Minute-10*time.Second, func() { waits(t, r, ns, cp, request, run) })
 	druidRuns(t, ns, cp, "back-to-back", druidv1alpha1.LastOperationStateSucceeded)
 	setEtcdStatus(t, ns, cp)
-	if result := mustPass(t, r, ns, cp); result.RequeueAfter != 0 {
-		t.Errorf("a pass over a request served by the reconcile that ran requeues after %s", result.RequeueAfter)
+	if result := mustPass(t, r, ns, cp); result.RequeueAfter != time.Minute {
+		t.Errorf("a pass over a request served by the reconcile that ran requeues after %s, want the minute of the certificates alone", result.RequeueAfter)
 	}
 	if err := requestedAs(request, false)(getEtcd(t, ns, cp)); err != nil || recordedRun(t, ns, cp) != run {
 		t.Errorf("a request served by the reconcile that ran left run ID %q, want %q: %v", recordedRun(t, ns, cp), run, err)
@@ -1535,13 +1532,13 @@ func TestAHeldPassTriesTheEtcdsRender(t *testing.T) {
 	described := getControlPlane(t, ns, name).Generation
 	expectReady(t, ns, name, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses Etcd rendered-held-etcd on certificate generation 1 with the fields of DatastoreClass rendering-held generation 2; the reason is in Lodia's log", described)
 	heldRefused(t, held, ns, name, quorum+"; the grant's write of Etcd rendered-held-etcd on certificate generation 1 with the fields of DatastoreClass rendering-held generation 2 would be refused: the API server refuses the dry run; the reason is in Lodia's log", described)
-	writeGeneration(t, ns, name, 2)
+	renewCertificates(t, ns, name)
 	refuseEtcds(t, ns)
-	heldRefused(t, held, ns, name, quorum+"; the API server refuses Etcd rendered-held-etcd on certificate generation 2, the rest of its spec as stored; the reason is in Lodia's log", described)
+	heldRefused(t, held, ns, name, quorum+"; the API server refuses Etcd rendered-held-etcd on certificate generation 3, the rest of its spec as stored; the reason is in Lodia's log", described)
 	if _, err := passOf(t, granted, ns, name); !apistatus.Refused(err) {
 		t.Errorf("the granted revision's pass returned %v, want the refusal again", err)
 	}
-	expectReady(t, ns, name, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses Etcd rendered-held-etcd on certificate generation 2 with the fields of DatastoreClass rendering-held generation 2; the reason is in Lodia's log", described)
+	expectReady(t, ns, name, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses Etcd rendered-held-etcd on certificate generation 3 with the fields of DatastoreClass rendering-held generation 2; the reason is in Lodia's log", described)
 }
 
 // A held pass whose copy of the Etcd is refused meets that refusal itself, Refused, and once the copy is applied the refusal ends.
@@ -1552,14 +1549,14 @@ func TestAHeldPassMeetsARefusalOfItsCopyUntilTheCopyIsApplied(t *testing.T) {
 	const quorum = "Etcd copied-held-etcd has quorum, 1 of 1 members ready"
 	createClass(t, newClass("copying-held", "Retain"))
 	heldTenant(t, ns, name, "copying-held", nil)
-	writeGeneration(t, ns, name, 2)
+	renewCertificates(t, ns, name)
 	refused := refuseEtcds(t, ns)
 	held := operatorAt(k8s, revision)
 	if _, err := passOf(t, held, ns, name); !apistatus.Refused(err) {
 		t.Fatalf("a held pass whose copy is refused returned %v", err)
 	}
 	described := getControlPlane(t, ns, name).Generation
-	expectReady(t, ns, name, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses Etcd copied-held-etcd on certificate generation 2, the rest of its spec as stored; the reason is in Lodia's log", described)
+	expectReady(t, ns, name, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses Etcd copied-held-etcd on certificate generation 3, the rest of its spec as stored; the reason is in Lodia's log", described)
 	refused.lift(t)
 	testenv.Eventually(t, func() error {
 		if _, err := passOf(t, held, ns, name); err != nil {

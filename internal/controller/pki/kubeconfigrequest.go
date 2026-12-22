@@ -63,7 +63,7 @@ type KubeconfigRequestReconciler struct {
 	Reader client.Reader
 	Events events.EventRecorder
 	Clock  clock.PassiveClock
-	// PolicyGrace is as in Reconciler.
+	// PolicyGrace is as in Part.
 	PolicyGrace time.Duration
 }
 
@@ -120,6 +120,8 @@ func (r *KubeconfigRequestReconciler) requestsOf(ctx context.Context, namespace,
 
 // +kubebuilder:rbac:groups=lodia.io,resources=kubeconfigrequests,verbs=list;watch;delete
 // +kubebuilder:rbac:groups=lodia.io,resources=kubeconfigrequests/status,verbs=patch
+// +kubebuilder:rbac:groups=lodia.io,resources=controlplanes,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=validatingadmissionpolicies;validatingadmissionpolicybindings,verbs=get,resourceNames=kubeconfigrequests.lodia.io
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 

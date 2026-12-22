@@ -54,7 +54,6 @@ func newDoomed(t *testing.T, byHand bool) *doomed {
 	class.Spec.Storage.ReclaimPolicy = "Delete"
 	createClass(t, class)
 	create(t, controlPlane(d.ns, doomedCP, d.ns))
-	writeGeneration(t, d.ns, doomedCP, 1)
 	testenv.Eventually(t, func() error {
 		if byHand {
 			if _, err := passOf(t, d.reconciler(k8s), d.ns, doomedCP); err != nil {

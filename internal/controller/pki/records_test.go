@@ -13,7 +13,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -97,7 +96,7 @@ func TestARemovalLeavesEveryKeyPKIWrites(t *testing.T) {
 	expectKeys(t, signer, lodiav1alpha1.TLSCertKey, lodiav1alpha1.TLSPrivateKeyKey, "replaced.crt")
 	putBackServerSide(t, signer, map[string][]byte{"stale.crt": expiredSigner(t, cp)})
 	r.Client = failingApply{Client: controller, secret: "dev-kubelet-signer"}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+	if _, err := attempt(t, r, cp); err != nil {
 		t.Errorf("a pass that has nothing to apply to dev-kubelet-signer after the removal failed: %v", err)
 	}
 	after := secretOf(t, cp, "dev-kubelet-signer")

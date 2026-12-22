@@ -112,7 +112,7 @@ func TestTheBuilderPollsARequestOfEtcdDruids(t *testing.T) {
 
 func TestPKIAndTenantGiveAChangeOfTheClientCABundleFiveMinutesToReachEveryAPIServer(t *testing.T) {
 	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, Inputs{Config: DefaultConfig()})
-	for name, got := range map[string]time.Duration{"PKI": c.pki.SignerPropagation, "Tenant": c.tenant.SignerPropagation} {
+	for name, got := range map[string]time.Duration{"PKI": c.controlPlane.PKI.SignerPropagation, "Tenant": c.tenant.SignerPropagation} {
 		if got != 5*time.Minute {
 			t.Errorf("%s waits %s after a change of the client CA bundle, want 5m", name, got)
 		}
@@ -359,7 +359,6 @@ func TestEachControllerPutsWhatItWritesAndReadsLiveOnARecordOfItsOwn(t *testing.
 				reader client.Reader
 			}
 			controllers := map[string]controller{
-				"PKI":                        {c.pki.Record, c.pki.Client, c.pki.Reader},
 				"the rehearsal of a restore": {c.backupRehearsal.Record, c.backupRehearsal.Client, c.backupRehearsal.Reader},
 				"the rehearsal of a minor":   {c.rehearsal.Record, c.rehearsal.Client, c.rehearsal.Reader},
 				"the builder":                {c.controlPlane.Record, c.controlPlane.Client, c.controlPlane.Reader},
@@ -447,7 +446,7 @@ func TestEveryReconcilerThatReadsTheAccessSecretsReadsThemThroughTheOneReader(t 
 	if _, ok := c.health.Secrets.(*secretcache.Reader); !ok {
 		t.Errorf("health reads Secrets through %T, want a *secretcache.Reader", c.health.Secrets)
 	}
-	for name, got := range map[string]client.Reader{"tenant": c.tenant.Secrets, "health-nodes": c.nodes.Secrets, "controlplane": c.controlPlane.Parts.Secrets, "rehearsal": c.rehearsal.Secrets, "componentcredential": c.credentials.Secrets} {
+	for name, got := range map[string]client.Reader{"tenant": c.tenant.Secrets, "health-nodes": c.nodes.Secrets, "rehearsal": c.rehearsal.Secrets, "componentcredential": c.credentials.Secrets} {
 		if got != c.health.Secrets {
 			t.Errorf("%s reads Secrets through %T, want health's", name, got)
 		}

@@ -216,7 +216,6 @@ func publishedAt(t *testing.T, cp *lodiav1alpha1.ControlPlane, url string, chang
 		}
 	})
 	issuer := url + "/" + string(cp.UID)
-	setSigningKey(t, cp, p256(t))
 	r := publishing(url)
 	for range 2 {
 		passOf(t, r, cp)
@@ -266,19 +265,14 @@ func TestADiscoveryURLMovedOntoAJWTIssuerRemovesTheJWTAuthenticators(t *testing.
 func TestAHeldPassOrAWaitCountsWhatServesOnceTheIssuerMovesOntoAJWTIssuer(t *testing.T) {
 	const first, moved = "https://first.example.com/lodia", "https://oidc.example.com/lodia"
 	for name, c := range map[string]struct {
-		stop func(*testing.T, *lodiav1alpha1.ControlPlane)
-		end  func(*testing.T, *lodiav1alpha1.ControlPlane)
-		rev  string
+		stop  func(*testing.T, *lodiav1alpha1.ControlPlane) (end func())
+		rev   string
+		ready metav1.ConditionStatus
 	}{
-		"a held pass": {func(*testing.T, *lodiav1alpha1.ControlPlane) {}, grant, next},
-		"a wait on a Secret's data hash": {
-			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-				setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, "")
-			},
-			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-				setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, "one")
-			}, revision,
-		},
+		"a held pass": {func(t *testing.T, cp *lodiav1alpha1.ControlPlane) func() { return func() { grant(t, cp) } }, next, metav1.ConditionTrue},
+		"a wait for the certificates": {func(t *testing.T, cp *lodiav1alpha1.ControlPlane) func() {
+			return takeSecrets(t, cp, konnectivityCertificate...)
+		}, revision, metav1.ConditionFalse},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cp := running(t)
@@ -288,7 +282,7 @@ func TestAHeldPassOrAWaitCountsWhatServesOnceTheIssuerMovesOntoAJWTIssuer(t *tes
 			issuer := publishedAt(t, cp, first, withJWT(jwt))
 			ready := *condition(t, cp)
 			stored := authenticationConfig(t, cp)
-			c.stop(t, cp)
+			end := c.stop(t, cp)
 			passOf(t, publishingAt(first, c.rev), cp)
 			if err := expectAt(cp, ready.ObservedGeneration, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, ready.Message); err != nil {
 				t.Fatal(err)
@@ -305,14 +299,14 @@ func TestAHeldPassOrAWaitCountsWhatServesOnceTheIssuerMovesOntoAJWTIssuer(t *tes
 			}
 			expectAReplicaLoads(t, cp)
 			fresh := get(t, cp)
-			if c := meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
-				t.Errorf("Ready is %+v over a tenant that serves", c)
+			if ready := meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionReady); ready == nil || ready.Status != c.ready {
+				t.Errorf("Ready is %+v over a tenant that serves, want %s", ready, c.ready)
 			}
 			if got := fresh.Status.Target.OperatorRevision; got != revision {
 				t.Errorf("%s was granted over the refusal", got)
 			}
 
-			c.end(t, cp)
+			end()
 			passOf(t, stopped, cp)
 			if issuers := apiServerIssuers(t, cp); !slices.Equal(issuers, []string{issuer, jwt[0].Issuer.URL, defaultIssuer}) {
 				t.Errorf("the API server's Deployment accepts %v", issuers)

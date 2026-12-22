@@ -402,7 +402,7 @@ func TestAPassThatWaitsSaysForWhatInOneWriteAndLeavesTheAddons(t *testing.T) {
 	t.Run("the render waits", func(t *testing.T) {
 		cp := controlPlane(t, "tenant-addons-render")
 		publish(t, cp)
-		reconcilePKI(t, issuer(), cp)
+		writeCertificates(t, issuer(), cp)
 		testenv.EventuallyWithin(t, 10*time.Second, func() error {
 			return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
 		})
@@ -427,7 +427,7 @@ func TestAPassThatWaitsSaysForWhatInOneWriteAndLeavesTheAddons(t *testing.T) {
 	t.Run("a component runs a version outside the table", func(t *testing.T) {
 		cp := controlPlane(t, "tenant-addons-outside")
 		publish(t, cp)
-		reconcilePKI(t, issuer(), cp)
+		writeCertificates(t, issuer(), cp)
 		testenv.EventuallyWithin(t, 10*time.Second, func() error {
 			return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
 		})

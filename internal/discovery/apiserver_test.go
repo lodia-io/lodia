@@ -88,7 +88,7 @@ func TestTheDocumentsAreKubeAPIServersOwnAndAKeptIssuersTokenPasses(t *testing.T
 		t.Fatal(err)
 	}
 
-	want, err := discovery.Render(signing, loadSet(t, files))
+	want, err := discovery.Render(signing, loadSet(t, files).Keys)
 	if err != nil {
 		t.Fatal(err)
 	}

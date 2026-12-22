@@ -129,36 +129,21 @@ func through(b *controlplane.Reconciler, c client.WithWatch) *controlplane.Recon
 	return buildertest.Drive(b)
 }
 
-func p256(t *testing.T) []byte {
-	t.Helper()
-	return sakeystest.PrivatePEM(t, sakeystest.ECDSAKey(elliptic.P256()))
-}
-
 func publicKey(t *testing.T) []byte {
 	t.Helper()
 	return sakeystest.PublicPEM(t, sakeystest.ECDSAKey(elliptic.P384()))
 }
 
-func setSigningKey(t *testing.T, cp *lodiav1alpha1.ControlPlane, signing []byte, verify ...[]byte) {
+func setVerificationKeys(t *testing.T, cp *lodiav1alpha1.ControlPlane, keys ...[]byte) {
 	t.Helper()
-	data := map[string][]byte{"signing.key": signing}
-	for i, v := range verify {
-		data[fmt.Sprintf("verify-%d.pub", i)] = v
-	}
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
-		Name: lodiav1alpha1.ServiceAccountKeysSecret.Name(cp.Name), Namespace: cp.Namespace, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name},
-	}}
-	err := k8s.Get(t.Context(), client.ObjectKeyFromObject(secret), secret)
-	secret.Data = data
-	switch {
-	case apierrors.IsNotFound(err):
-		err = k8s.Create(t.Context(), secret)
-	case err == nil:
-		err = k8s.Update(t.Context(), secret)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
+	testenv.Eventually(t, func() error {
+		secret := secretOf(t, cp, lodiav1alpha1.ServiceAccountKeysSecret)
+		secret.Data = map[string][]byte{lodiav1alpha1.SigningKeyKey: secret.Data[lodiav1alpha1.SigningKeyKey]}
+		for i, key := range keys {
+			secret.Data[fmt.Sprintf("verify-%d.pub", i)] = key
+		}
+		return k8s.Update(t.Context(), secret)
+	})
 }
 
 func documentIn(t *testing.T, cp *lodiav1alpha1.ControlPlane, ns string) *corev1.ConfigMap {
@@ -187,7 +172,7 @@ func expectedDocuments(cp *lodiav1alpha1.ControlPlane, ns, issuer string) error 
 	if err != nil {
 		return err
 	}
-	want, err := discovery.Render(issuer, set)
+	want, err := discovery.Render(issuer, set.Keys)
 	if err != nil {
 		return err
 	}
@@ -222,11 +207,11 @@ func published(t *testing.T) (*lodiav1alpha1.ControlPlane, *controlplane.Reconci
 
 func plantDocuments(t *testing.T, cp *lodiav1alpha1.ControlPlane, ns string, change ...func(*corev1.ConfigMap)) {
 	t.Helper()
-	set, err := sakeys.Load(map[string][]byte{"signing.key": p256(t)})
+	set, err := sakeys.Load(map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, sakeystest.ECDSAKey(elliptic.P256()))})
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := discovery.Render(discoveryURL+"/"+string(cp.UID), set)
+	data, err := discovery.Render(discoveryURL+"/"+string(cp.UID), set.Keys)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,8 +246,6 @@ func keptBy(t *testing.T, doc *corev1.ConfigMap, finalizer string) {
 
 func TestThePublicIssuersDocumentsAreWrittenAndKeptThroughTheirWatch(t *testing.T) {
 	cp := running(t)
-	signing := p256(t)
-	setSigningKey(t, cp, signing)
 	issuer := discoveryURL + "/" + string(cp.UID)
 	update(t, cp, public)
 	testenv.Eventually(t, func() error { return expectedDocuments(cp, discoveryNamespace, issuer) })
@@ -286,7 +269,7 @@ func TestThePublicIssuersDocumentsAreWrittenAndKeptThroughTheirWatch(t *testing.
 		t.Fatal(err)
 	}
 	testenv.Eventually(t, func() error { return expectedDocuments(cp, discoveryNamespace, issuer) })
-	setSigningKey(t, cp, signing, publicKey(t))
+	setVerificationKeys(t, cp, publicKey(t))
 	testenv.Eventually(t, func() error {
 		var set struct {
 			Keys []json.RawMessage `json:"keys"`
@@ -342,6 +325,7 @@ func TestAFirstStepToThePublicIssuerWaitsForDocumentsTheServerServes(t *testing.
 		t.Fatalf("a document was written within the grace: %+v", doc.ObjectMeta)
 	}
 
+	putBack := takeSecrets(t, cp, lodiav1alpha1.ServiceAccountKeysSecret.Name(cp.Name))
 	time.Sleep(time.Until(from))
 	passOf(t, r, cp)
 	if err := expectAt(cp, g, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, strings.TrimSuffix(allReady, "; ")); err != nil {
@@ -352,7 +336,7 @@ func TestAFirstStepToThePublicIssuerWaitsForDocumentsTheServerServes(t *testing.
 		t.Fatalf("a document was written without the key set: %+v", doc.ObjectMeta)
 	}
 
-	setSigningKey(t, cp, p256(t))
+	putBack()
 	passOf(t, r, cp)
 	if err := expectedDocuments(cp, ns, issuer); err != nil {
 		t.Fatal(err)
@@ -365,7 +349,6 @@ func TestADocumentTheAPIServerCreatedBeforeTheGraceIsWrittenAgain(t *testing.T) 
 		t.Run(name, func(t *testing.T) {
 			cp := running(t)
 			pause(t, cp)
-			setSigningKey(t, cp, p256(t))
 			ns := freshDiscoveryNamespace(t)
 			planted := &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: string(cp.UID), Finalizers: []string{keeper}, Labels: map[string]string{
@@ -486,7 +469,6 @@ func TestAHeldPassWritesTheDocumentsAndAPausedTenantNone(t *testing.T) {
 	})
 	t.Run("a paused tenant", func(t *testing.T) {
 		cp := running(t)
-		setSigningKey(t, cp, p256(t))
 		issuer := discoveryURL + "/" + string(cp.UID)
 		update(t, cp, public)
 		testenv.Eventually(t, func() error { return expectedDocuments(cp, discoveryNamespace, issuer) })
@@ -512,7 +494,6 @@ func TestAHeldPassWritesTheDocumentsAndAPausedTenantNone(t *testing.T) {
 
 func TestTheWritePolicyIsWatchedAndADocumentCreatedBeforeItsGraceIsWrittenAgain(t *testing.T) {
 	cp := running(t)
-	setSigningKey(t, cp, p256(t))
 	issuer := discoveryURL + "/" + string(cp.UID)
 	update(t, cp, public)
 	testenv.Eventually(t, func() error { return expectedDocuments(cp, discoveryNamespace, issuer) })
@@ -663,7 +644,7 @@ func TestAKeySetThatDoesNotLoadKeepsTheStoredDocumentsAndARefusedRenderIsNamed(t
 	cp, r, issuer := published(t)
 	g := get(t, cp).Generation
 	stored := documentIn(t, cp, discoveryNamespace)
-	setSigningKey(t, cp, []byte("not a key"))
+	setVerificationKeys(t, cp, []byte("not a key"))
 	passOf(t, r, cp)
 	if kept := documentIn(t, cp, discoveryNamespace); kept == nil || kept.ResourceVersion != stored.ResourceVersion {
 		t.Errorf("a key set that does not load changed the stored documents: %+v", kept)
@@ -679,7 +660,7 @@ func TestAKeySetThatDoesNotLoadKeepsTheStoredDocumentsAndARefusedRenderIsNamed(t
 		t.Errorf("APIServerReady is %+v, want DiscoveryUnsupported starting with %q", c, unloaded)
 	}
 
-	setSigningKey(t, cp, sakeystest.PrivatePEM(t, sakeystest.RSAKey(4160)))
+	setVerificationKeys(t, cp, sakeystest.PublicPEM(t, sakeystest.RSAKey(4160)))
 	passOf(t, r, cp)
 	refused := allReady + unpublishedNote(issuer) + ": those that Secret dev-sa-keys gives are of no use: jwks: "
 	if c := condition(t, cp); c.Reason != lodiav1alpha1.ReasonDiscoveryUnsupported || !strings.HasPrefix(c.Message, refused) {
@@ -689,7 +670,7 @@ func TestAKeySetThatDoesNotLoadKeepsTheStoredDocumentsAndARefusedRenderIsNamed(t
 		t.Errorf("documents the checks refuse were written: %+v", doc.ObjectMeta)
 	}
 
-	setSigningKey(t, cp, p256(t))
+	setVerificationKeys(t, cp)
 	passOf(t, r, cp)
 	if err := expectedDocuments(cp, discoveryNamespace, issuer); err != nil {
 		t.Error(err)
@@ -705,7 +686,7 @@ func TestAKeySetThatDoesNotLoadKeepsTheStoredDocumentsAndARefusedRenderIsNamed(t
 		issuer := discoveryURL + "/" + string(cp.UID)
 		plantDocuments(t, cp, ns)
 		enforcedIn(t, ns)
-		setSigningKey(t, cp, []byte("not a key"))
+		setVerificationKeys(t, cp, []byte("not a key"))
 		update(t, cp, public)
 		passOf(t, publishingIn(ns), cp)
 		if got := apiServerIssuers(t, cp); !slices.Equal(got, []string{defaultIssuer}) {
@@ -722,7 +703,7 @@ func TestAKeySetThatDoesNotLoadKeepsTheStoredDocumentsAndARefusedRenderIsNamed(t
 		g := get(t, cp).Generation
 		doc := documentIn(t, cp, discoveryNamespace)
 		keptBy(t, doc, keeper)
-		setSigningKey(t, cp, []byte("not a key"))
+		setVerificationKeys(t, cp, []byte("not a key"))
 		deleteDocument(t, doc)
 		through(r, interceptor.NewClient(unpaused(), interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 			if err := c.List(ctx, list, opts...); err != nil {
@@ -750,18 +731,19 @@ func TestAKeySetThatDoesNotLoadKeepsTheStoredDocumentsAndARefusedRenderIsNamed(t
 func TestAKeySetAnotherOwnerKeepsIsNotPublished(t *testing.T) {
 	cp := running(t)
 	pause(t, cp)
-	setSigningKey(t, cp, p256(t))
-	keys := &corev1.Secret{}
-	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: lodiav1alpha1.ServiceAccountKeysSecret.Name(cp.Name)}, keys); err != nil {
-		t.Fatal(err)
-	}
 	predecessor := metav1.OwnerReference{
 		APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: "ControlPlane", Name: cp.Name, UID: "6a0f3c2d-1e4b-4d7a-9c85-2f1e0d3b4a69", Controller: new(true),
 	}
-	keys.OwnerReferences = []metav1.OwnerReference{predecessor}
-	if err := k8s.Update(t.Context(), keys); err != nil {
-		t.Fatal(err)
+	own := func(owners []metav1.OwnerReference) (before []metav1.OwnerReference) {
+		t.Helper()
+		keys := secretOf(t, cp, lodiav1alpha1.ServiceAccountKeysSecret)
+		before, keys.OwnerReferences = keys.OwnerReferences, owners
+		if err := k8s.Update(t.Context(), keys); err != nil {
+			t.Fatal(err)
+		}
+		return before
 	}
+	owners := own([]metav1.OwnerReference{predecessor})
 	update(t, cp, public)
 	r, issuer := publishing(discoveryURL), discoveryURL+"/"+string(cp.UID)
 	passOf(t, r, cp)
@@ -771,15 +753,12 @@ func TestAKeySetAnotherOwnerKeepsIsNotPublished(t *testing.T) {
 	if got := apiServerIssuers(t, cp); !slices.Equal(got, []string{defaultIssuer}) {
 		t.Errorf("the API server accepts %v, want no step to %s, which has no documents", got, issuer)
 	}
-	held := allReady + unpublishedNote(issuer) + ": another owner keeps Secret dev-sa-keys: ControlPlane dev (UID 6a0f3c2d-1e4b-4d7a-9c85-2f1e0d3b4a69)"
+	held := allReady + unpublishedNote(issuer) + ": Secret dev-sa-keys is not this ControlPlane's, as CertificatesReady says"
 	if c := condition(t, cp); c.Reason != lodiav1alpha1.ReasonDiscoveryUnsupported || c.Message != held {
 		t.Errorf("APIServerReady is %+v, want DiscoveryUnsupported saying %q", c, held)
 	}
 
-	if err := k8s.Delete(t.Context(), keys); err != nil {
-		t.Fatal(err)
-	}
-	setSigningKey(t, cp, p256(t))
+	own(owners)
 	passOf(t, r, cp)
 	if err := expectedDocuments(cp, discoveryNamespace, issuer); err != nil {
 		t.Error(err)
@@ -790,7 +769,7 @@ func TestKeptDocumentsOfAnotherURLAreNotTakenForServed(t *testing.T) {
 	const moved = "https://moved.example.com/lodia"
 	cp, _, issuer := published(t)
 	stored := documentIn(t, cp, discoveryNamespace)
-	setSigningKey(t, cp, []byte("not a key"))
+	setVerificationKeys(t, cp, []byte("not a key"))
 	passOf(t, publishing(moved), cp)
 	if kept := documentIn(t, cp, discoveryNamespace); kept == nil || kept.ResourceVersion != stored.ResourceVersion {
 		t.Errorf("a key set that does not load changed the stored documents: %+v", kept)
@@ -823,7 +802,7 @@ func TestKeptDocumentsWithLabelsTheServerRefusesAreNotTakenForServed(t *testing.
 			pause(t, cp)
 			issuer := discoveryURL + "/" + string(cp.UID)
 			plantDocuments(t, cp, discoveryNamespace, row.stored)
-			setSigningKey(t, cp, []byte("not a key"))
+			setVerificationKeys(t, cp, []byte("not a key"))
 			update(t, cp, public)
 			r := publishing(discoveryURL)
 			if row.read != nil {

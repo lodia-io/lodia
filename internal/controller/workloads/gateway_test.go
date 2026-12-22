@@ -4,6 +4,7 @@
 package workloads_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -57,10 +58,13 @@ func TestAGatewayControlPlaneRunsBehindItsListener(t *testing.T) {
 	}
 
 	before := hashes(t, cp)
-	for _, s := range []lodiav1alpha1.Secret{lodiav1alpha1.TunnelServingSecret, lodiav1alpha1.TunnelCASecret} {
-		setSecret(t, cp, s, "renewed")
-	}
+	buildertest.DeleteSecret(t, k8s, cp, lodiav1alpha1.TunnelServingSecret.Name(cp.Name))
+	trusted := replaceCA(t, cp, "tunnel")
 	reconcileNow(t, cp)
+	secretOf(t, cp, lodiav1alpha1.TunnelServingSecret)
+	if got := secretOf(t, cp, lodiav1alpha1.TunnelCASecret).Data[lodiav1alpha1.CACertKey]; !bytes.Equal(got, trusted) {
+		t.Errorf("the tunnel's CA bundle is\n%s\nafter its CA was replaced, want\n%s", got, trusted)
+	}
 	if after := hashes(t, cp); fmt.Sprint(after) != fmt.Sprint(before) {
 		t.Errorf("a renewal of the tunnel's Secrets, which the sidecar reloads, changed the restart hashes %v to %v", before, after)
 	}
@@ -915,6 +919,7 @@ func TestASameHostnameRestoreWaitsForItsSource(t *testing.T) {
 		spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: "prod-backup"}, Release: lodiav1alpha1.RestorePending}
 	})
 	setRestore(t, cp, lodiav1alpha1.UIDReference{Name: prod.Name, UID: prod.UID})
+	giveKeys(t, cp)
 	inputsReady(t, cp)
 	for _, component := range []string{"kube-apiserver", "kube-controller-manager", "kube-scheduler"} {
 		markAvailable(t, eventuallyDeployment(t, cp, component))
