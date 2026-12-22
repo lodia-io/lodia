@@ -317,7 +317,7 @@ const unbuilt = "test/unbuilt"
 
 func apart(t *testing.T, ns string) *lodiav1alpha1.ControlPlane {
 	t.Helper()
-	return createWith(t, map[string]string{unbuilt: "true"}, ns, loadBalancer())
+	return createWith(t, metav1.ObjectMeta{Namespace: ns, Annotations: map[string]string{unbuilt: "true"}}, loadBalancer())
 }
 
 func runsAt(t *testing.T, cp *lodiav1alpha1.ControlPlane, target string) {

@@ -168,21 +168,21 @@ func (r *Part) look(ctx context.Context, reader client.Reader, cp *lodiav1alpha1
 }
 
 // Hold puts the part's finalizer on cp, and returns the copy that the pass goes on with.
+// One that is paused or being deleted by now gets none, and the pass goes by that.
 func (r *Part) Hold(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*lodiav1alpha1.ControlPlane, error) {
 	if controllerutil.ContainsFinalizer(cp, lodiav1alpha1.DatastoreFinalizer) {
 		return cp, nil
 	}
-	return r.setFinalizer(ctx, cp, controllerutil.AddFinalizer)
+	return r.setFinalizer(ctx, cp, func(next *lodiav1alpha1.ControlPlane) {
+		if !ptr.Deref(next.Spec.Paused, false) && next.DeletionTimestamp.IsZero() {
+			controllerutil.AddFinalizer(next, lodiav1alpha1.DatastoreFinalizer)
+		}
+	})
 }
 
 // setFinalizer patches and never applies: an apply would create a ControlPlane that the cache still shows after its deletion.
-func (r *Part) setFinalizer(ctx context.Context, cp *lodiav1alpha1.ControlPlane, set func(client.Object, string) bool) (*lodiav1alpha1.ControlPlane, error) {
-	patched := cp.DeepCopy()
-	set(patched, lodiav1alpha1.DatastoreFinalizer)
-	if err := r.Patch(ctx, patched, client.MergeFromWithOptions(cp, client.MergeFromWithOptimisticLock{}), client.FieldOwner(r.Manager)); err != nil {
-		return nil, consistency.Locked(err)
-	}
-	return patched, nil
+func (r *Part) setFinalizer(ctx context.Context, cp *lodiav1alpha1.ControlPlane, set func(*lodiav1alpha1.ControlPlane)) (*lodiav1alpha1.ControlPlane, error) {
+	return statuswrite.Finalizers(ctx, statuswrite.Writer{Client: r.Client, Manager: r.Manager}, cp, set)
 }
 
 // Built is what the part leaves.

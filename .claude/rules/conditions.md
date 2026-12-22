@@ -31,5 +31,6 @@ paths:
   A status that holds a decision, as the builder's does, is decided inside the function that `Write` takes, so by the copy that it goes over, and is neither decided nor written where a pause or a deletion has come or gone since the pass read.
   It goes through the client of the controller's record, so the next pass over that object finds it in the cache.
   A condition that a pass could not look at yet is `statuswrite.FirstPass`, and only while that copy holds none of its type; the builder has none, since its first pass looks at each.
+  The builder's finalizer takes the same turns (`statuswrite.Finalizers`): it goes on no copy that is paused or being deleted, and the pass goes on with the copy that this leaves.
 - A conflict of such a write is no failure: each `Reconcile` that sends one calls `consistency.ComeBack`.
 - A writer records no event itself: its `statuswrite.Writer`, built at the call from its `Client`, field manager and `Events`, records one per transition of a condition it writes; `SetupWithManager` sets `Events` from `GetEventRecorder("lodia.io/<controller>")`, a reconciler built as a literal records nothing, and its ClusterRole needs `create` and `patch` on `events.k8s.io` `events`.

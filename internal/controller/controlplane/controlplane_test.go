@@ -135,21 +135,15 @@ func TestAPassEndsWhereAPauseOrADeletionHasComeOrGoneSinceItsRead(t *testing.T) 
 			if row.paused {
 				pause(t, cp)
 			}
-			reads := 0
+			changed := false
 			var requests testenv.Requests
-			mustPass(t, operatorAt(requests.Writes(interceptor.NewClient(k8s, interceptor.Funcs{
-				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-					if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-						if reads++; reads == 2 {
-							row.change(t, cp)
-						}
-					}
-					return c.Get(ctx, key, obj, opts...)
-				},
+			mustPass(t, operatorAt(requests.Writes(atItsSecondRead(func() {
+				changed = true
+				row.change(t, cp)
 			})), row.revision), cp)
 			sent := requests.Take()
-			if acts := len(sent) > 0; reads != 2 || acts != row.acts || slices.Contains(sent, "patch status of ControlPlane dev") {
-				t.Errorf("after %d reads of the ControlPlane the pass sent %q, want no write of the status, and requests of its parts: %t", reads, sent, row.acts)
+			if acts := len(sent) > 0; !changed || acts != row.acts || slices.Contains(sent, "patch status of ControlPlane dev") {
+				t.Errorf("changed at its write: %t, and the pass sent %q, want no write of the status, and requests of its parts: %t", changed, sent, row.acts)
 			}
 		})
 	}
@@ -183,6 +177,28 @@ func TestTheFirstPassOverANewTenantSendsItsFinalizerAndItsTargetAlone(t *testing
 	expectRevisions(t, cp, revisionA, "")
 	if finalizers := get(t, cp).Finalizers; !slices.Equal(finalizers, []string{lodiav1alpha1.DatastoreFinalizer}) {
 		t.Errorf("the finalizers are %q, want the Datastore's", finalizers)
+	}
+}
+
+func TestANewTenantPausedOrDeletedSinceItsReadGetsNoFinalizerAndThePassGoesByThat(t *testing.T) {
+	for _, row := range []struct {
+		reason string
+		change func(*testing.T, *lodiav1alpha1.ControlPlane)
+	}{
+		{lodiav1alpha1.ReasonPaused, pause},
+		{lodiav1alpha1.ReasonDeleting, startDeletion},
+	} {
+		t.Run(row.reason, func(t *testing.T) {
+			cp := controlPlane(t)
+			var requests testenv.Requests
+			mustPass(t, operatorAt(requests.Writes(atItsSecondRead(func() { row.change(t, cp) })), revisionA), cp)
+			if sent := requests.Take(); !slices.Equal(sent, []string{"patch status of ControlPlane dev"}) {
+				t.Errorf("the pass sent %q, want one write of the status alone", sent)
+			}
+			if c := condition(t, cp, lodiav1alpha1.ConditionProgressing); c.Reason != row.reason {
+				t.Errorf("Progressing is %+v, want %s", c, row.reason)
+			}
+		})
 	}
 }
 
@@ -822,6 +838,20 @@ func applying(t *testing.T, answer func(ctx context.Context, kind, name string) 
 	})
 }
 
+func atItsSecondRead(change func()) client.WithWatch {
+	reads := 0
+	return interceptor.NewClient(k8s, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
+				if reads++; reads == 2 {
+					change()
+				}
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+}
+
 func fleetUnread() client.WithWatch {
 	return interceptor.NewClient(k8s, interceptor.Funcs{
 		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
@@ -937,7 +967,7 @@ func unpause(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 
 func startDeletion(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
-	if err := k8s.Delete(t.Context(), get(t, cp)); err != nil {
+	if err := k8s.Delete(t.Context(), get(t, cp), client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil {
 		t.Fatal(err)
 	}
 }

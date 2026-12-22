@@ -1,7 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package statuswrite writes a controller's part of an object's status, by the rules of docs/decisions/independent-controllers.md and docs/decisions/conditions-report-availability.md.
+// Package statuswrite writes a controller's part of an object's status, and its finalizers in the same turns, by the rules of docs/decisions/independent-controllers.md and docs/decisions/conditions-report-availability.md.
 // The generation that a condition describes is its writer's to set.
 package statuswrite
 
@@ -64,34 +64,57 @@ type Writer struct {
 // The write goes over the newest of that copy, the cached one and what the last write of this process left.
 // A conflict that it returns is for consistency.ComeBack.
 func Write[T client.Object](ctx context.Context, w Writer, read T, set func(T)) (T, error) {
-	defer writing.take(ctx, read.GetUID())()
-	ctx, cancel, err := ownDeadline(ctx)
-	if err != nil {
-		return read, err
-	}
-	defer cancel()
-	gvk, err := w.Client.GroupVersionKindFor(read)
-	if err != nil {
-		return read, err
-	}
-	p := part[T]{Writer: w, gvk: gvk, read: read, set: set}
-	over, err := p.newest(ctx)
-	if err != nil {
-		return read, err
-	}
-	patch, err := p.patch(over)
-	if err != nil || patch == nil {
-		return over, err
-	}
-	return p.send(ctx, over, patch)
+	return part[T]{Writer: w, read: read, set: set, send: func(ctx context.Context, written T, patch client.Patch) error {
+		return w.Client.Status().Patch(ctx, written, patch, client.FieldOwner(w.Manager))
+	}}.write(ctx)
 }
 
-// part is what one call of Write lays over a copy.
+// Finalizers does the same with what set changes of the finalizers, which a patch of the status cannot carry.
+func Finalizers[T client.Object](ctx context.Context, w Writer, read T, set func(T)) (T, error) {
+	return part[T]{Writer: w, read: read, set: set, send: func(ctx context.Context, written T, patch client.Patch) error {
+		return w.Client.Patch(ctx, written, patch, client.FieldOwner(w.Manager))
+	}}.write(ctx)
+}
+
+// part is what one call lays over a copy.
 type part[T client.Object] struct {
 	Writer
 	gvk  schema.GroupVersionKind
 	read T
 	set  func(T)
+	send func(ctx context.Context, written T, patch client.Patch) error
+}
+
+func (p part[T]) write(ctx context.Context) (T, error) {
+	defer writing.take(ctx, p.read.GetUID())()
+	ctx, cancel, err := ownDeadline(ctx)
+	if err != nil {
+		return p.read, err
+	}
+	defer cancel()
+	if p.gvk, err = p.Client.GroupVersionKindFor(p.read); err != nil {
+		return p.read, err
+	}
+	over, err := p.newest(ctx)
+	if err != nil {
+		return p.read, err
+	}
+	patch, err := p.patch(over)
+	if err != nil || patch == nil {
+		return over, err
+	}
+	written, err := p.empty()
+	if err != nil {
+		return over, err
+	}
+	written.SetNamespace(over.GetNamespace())
+	written.SetName(over.GetName())
+	if err := consistency.Locked(p.send(ctx, written, client.RawPatch(types.MergePatchType, patch))); err != nil {
+		return over, err
+	}
+	writing.keep(written)
+	p.record(p.gvk.Kind, *conditions(over), written)
+	return written, nil
 }
 
 // empty takes an answer, since a decoder leaves in an object what the answer lacks.
@@ -140,13 +163,14 @@ func (p part[T]) patch(over T) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if fields, err := statusOf(patch); err != nil || len(fields) == 0 {
+	// Without a change it holds the version of its lock alone.
+	if metadata, fields, err := fieldsOf(patch); err != nil || len(metadata) == 1 && len(fields) == 0 {
 		return nil, err
 	}
 	return patch, p.overtaken(over, changed)
 }
 
-// overtaken is a conflict where the patch would change what is not in over as the pass read it: another process of the same controller has written.
+// overtaken is a conflict where the patch would change what is not in over as the pass read it: another pass of the same controller has written since.
 func (p part[T]) overtaken(over, changed T) error {
 	if over.GetResourceVersion() == p.read.GetResourceVersion() {
 		return nil
@@ -170,28 +194,13 @@ func (p part[T]) conflict(why error) error {
 	return consistency.Locked(apierrors.NewConflict(schema.GroupResource{Group: p.gvk.Group, Resource: p.gvk.Kind}, p.read.GetName(), why))
 }
 
-func (p part[T]) send(ctx context.Context, over T, patch []byte) (T, error) {
-	written, err := p.empty()
-	if err != nil {
-		return over, err
-	}
-	written.SetNamespace(over.GetNamespace())
-	written.SetName(over.GetName())
-	if err := consistency.Locked(p.Client.Status().Patch(ctx, written, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(p.Manager))); err != nil {
-		return over, err
-	}
-	writing.keep(written)
-	p.record(p.gvk.Kind, *conditions(over), written)
-	return written, nil
-}
-
 // differing names the fields of the status, and the conditions by their types, in which b is not as a.
 func differing(a, b client.Object) (sets.Set[string], error) {
 	patch, err := client.MergeFrom(a).Data(b)
 	if err != nil {
 		return nil, err
 	}
-	fields, err := statusOf(patch)
+	_, fields, err := fieldsOf(patch)
 	if err != nil {
 		return nil, err
 	}
@@ -204,12 +213,13 @@ func differing(a, b client.Object) (sets.Set[string], error) {
 	return names, nil
 }
 
-func statusOf(patch []byte) (map[string]json.RawMessage, error) {
+func fieldsOf(patch []byte) (metadata, status map[string]json.RawMessage, err error) {
 	var object struct {
-		Status map[string]json.RawMessage `json:"status"`
+		Metadata map[string]json.RawMessage `json:"metadata"`
+		Status   map[string]json.RawMessage `json:"status"`
 	}
-	err := json.Unmarshal(patch, &object)
-	return object.Status, err
+	err = json.Unmarshal(patch, &object)
+	return object.Metadata, object.Status, err
 }
 
 func conditions(obj client.Object) *[]metav1.Condition {

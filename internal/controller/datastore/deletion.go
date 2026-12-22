@@ -120,7 +120,9 @@ func (r *Part) release(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (boo
 	if err := r.releaseCopy(ctx, cp.Namespace, cp.Name, controlledBy(cp)); err != nil {
 		return false, err
 	}
-	_, err := r.setFinalizer(ctx, cp, controllerutil.RemoveFinalizer)
+	_, err := r.setFinalizer(ctx, cp, func(next *lodiav1alpha1.ControlPlane) {
+		controllerutil.RemoveFinalizer(next, lodiav1alpha1.DatastoreFinalizer)
+	})
 	err = client.IgnoreNotFound(err)
 	return err == nil, err
 }

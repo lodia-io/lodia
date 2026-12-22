@@ -141,14 +141,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 // It writes none where a read of the cache fails, a pause or a deletion has come or gone, or the object is gone by then or let go.
 func (r *Reconciler) pass(ctx context.Context, record *lodiav1alpha1.ControlPlane) (ctrl.Result, error) {
 	t := r.tenant(record)
-	paused, deleted := ptr.Deref(record.Spec.Paused, false), !record.DeletionTimestamp.IsZero()
-	seen := &seen{}
-	if !paused && !deleted {
-		var err error
-		if record, seen, err = r.look(ctx, record, t); err != nil {
-			return ctrl.Result{}, client.IgnoreNotFound(err)
-		}
+	record, seen, err := r.look(ctx, record, t)
+	if err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	paused := ptr.Deref(record.Spec.Paused, false)
 	d, err := r.Decider.Decide(ctx, record, seen.rollouts, seen.lay)
 	ends := d == nil
 	if !ends && (paused || d.Moves(record)) {
@@ -185,13 +182,16 @@ func (s *seen) lay(next *lodiav1alpha1.ControlPlane) {
 	}
 }
 
-// look returns the copy with the datastore's finalizer, which stands before anything is created.
+// look returns the copy that the pass goes on with: the datastore's finalizer stands before anything is created.
 func (r *Reconciler) look(ctx context.Context, record *lodiav1alpha1.ControlPlane, t *tenant) (*lodiav1alpha1.ControlPlane, *seen, error) {
 	ctx, cancel := context.WithTimeout(ctx, partTimeout)
 	defer cancel()
 	record, err := r.Datastore.Hold(ctx, record)
 	if err != nil {
 		return nil, nil, err
+	}
+	if ptr.Deref(record.Spec.Paused, false) || !record.DeletionTimestamp.IsZero() {
+		return record, &seen{}, nil
 	}
 	out := &seen{told: new(r.Datastore.Latches.Record(record))}
 	if out.etcd, err = r.Datastore.Look(ctx, record, &t.datastore); err != nil {
