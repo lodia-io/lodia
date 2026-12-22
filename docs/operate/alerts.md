@@ -4,7 +4,7 @@ description: "Every alert of Lodia: what it means for the cluster, how urgent it
 
 # Alerts
 
-`metrics.rules.enabled` turns on the chart's 22 alerts for prometheus-operator.
+`metrics.rules.enabled` turns on the chart's 23 alerts for prometheus-operator.
 
 **Critical** means that a cluster's API, its etcd, the link to its nodes or Lodia itself is down.
 **Warning** can wait until morning.
@@ -26,9 +26,14 @@ Meanwhile, [sign kubeconfigs yourself](../runbooks/ca-key.md#when-the-operator-i
 Warning, after 15 minutes.
 More than 5% of one controller's passes fail.
 Lodia's log says why: search for `"controller":"<name>"`.
-`the cache has been behind` means that a watch on the management cluster stands still, and clusters wait.
-Delete the pod that logs it: the other has watches of its own.
-If the error stays, look at the management cluster's API server.
+
+### LodiaCacheBehind
+
+Critical, after 5 minutes.
+Lodia sees its own changes too late, so clusters wait.
+Its log names the kind: search for `the cache has been behind`.
+Delete the pod that logs it: the other has its own watches.
+If the error stays, every cluster waits: look at the management cluster's API server.
 
 ### LodiaHealthSamplingLate
 
@@ -59,13 +64,13 @@ Mend the link to the nodes first; the message of `ControllerManagerHeld` says wh
 ### LodiaRedundancyLost
 
 Warning, after 15 minutes.
-A component has fewer copies than it should, and one more loss is an outage.
+A component lacks copies, and one more loss is an outage.
 Look at its pods and their nodes.
 
 ### LodiaControlPlaneDeletionStuck
 
 Warning, after 30 minutes.
-A deletion waits for the step that the message of `Ready` names.
+A deletion waits for the step that `Ready` names.
 
 ## etcd and backups
 
@@ -97,7 +102,7 @@ The writes of the last few minutes are lost: tell the cluster's owner.
 ### LodiaEtcdMemberStartedEmpty
 
 Critical, for a day.
-etcd lost its data and, without a snapshot, started again empty.
+etcd lost its data and, without a snapshot, started empty.
 If the cluster has a `Backup`, [replace it](../guides/replace.md).
 
 ### LodiaBackupNotReady
@@ -138,7 +143,7 @@ Look at the events of its new pods.
 
 Warning, after an hour.
 One cluster's update takes too long and keeps others waiting.
-The message of `Progressing` says what it waits for.
+The message of `Progressing` says why.
 
 ### LodiaMaintenanceHalted
 

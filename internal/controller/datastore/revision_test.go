@@ -705,12 +705,20 @@ func TestARequestTheAPIServerRefusesIsRefused(t *testing.T) {
 	}
 
 	unanswered := apierrors.NewServiceUnavailable("injected")
-	r.Client = answeringRequests(unanswered)
-	if _, err := passOf(t, buildertest.Drive(r), ns, cp); !errors.Is(err, unanswered) {
-		t.Errorf("a pass whose request gets no answer returned %v, want the injected error", err)
-	}
-	if after := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); !reflect.DeepEqual(after, ready) {
-		t.Errorf("a request without an answer after the refused one leaves DatastoreReady %+v, want it kept as %+v", after, ready)
+	for _, row := range []struct {
+		name          string
+		answer, fails error
+	}{
+		{"without an answer", unanswered, unanswered},
+		{"that conflicts", apierrors.NewConflict(druidv1alpha1.Resource("etcds"), cp+"-etcd", errors.New("injected")), nil},
+	} {
+		r.Client = answeringRequests(row.answer)
+		if _, err := passOf(t, buildertest.Drive(r), ns, cp); !errors.Is(err, row.fails) {
+			t.Errorf("a pass with a request %s returned %v, want %v", row.name, err, row.fails)
+		}
+		if after := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); !reflect.DeepEqual(after, ready) {
+			t.Errorf("a request %s after the refused one leaves DatastoreReady %+v, want it kept as %+v", row.name, after, ready)
+		}
 	}
 
 	mustPass(t, operatorAt(k8s, revision), ns, cp)

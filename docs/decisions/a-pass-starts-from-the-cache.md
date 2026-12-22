@@ -48,7 +48,7 @@ Decided 2026-12-22.
 - A delete names the UID, so nothing waits for it.
   What was remembered of the object goes with it, since the cache can still show it.
 - A kind whose watch is stuck holds up the tenants whose objects of it have changed, and at a start all.
-  [`LodiaReconcileErrors`](../operate/alerts.md#lodiareconcileerrors) tells of it.
+  [`LodiaCacheBehind`](../operate/alerts.md#lodiacachebehind) tells of it.
 - A policy that would refuse an object as it stands is met only with the next change.
 - An entry's time is in seconds, so a former leader's write in the same second stays unseen where it moves no generation, as that of a label.
 

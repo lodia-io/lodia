@@ -57,7 +57,7 @@ func (l look) settled(etcd *druidv1alpha1.Etcd) bool {
 // RequestReconcile asks etcd-druid to reconcile the spec of s.
 // With its automatic reconcile off it does so unasked only for a new Etcd
 // (etcd-druid@v0.40.1 internal/controller/etcd/reconcile_spec.go#L200-L224).
-// The string says what a request waits for. One that the API server refuses returns s beside the error.
+// The string says what a request waits for. One that the API server refuses, or that conflicts, returns s beside the error.
 func (e *Engine) RequestReconcile(ctx context.Context, c client.Client, live client.Reader, clk clock.PassiveClock, memory *Memory, manager string, s *Store) (*Store, string, error) {
 	etcd := s.etcd
 	// inFlight goes first: it records and drops the sighting.
@@ -83,10 +83,7 @@ func (e *Engine) RequestReconcile(ctx context.Context, c client.Client, live cli
 	// The lock makes the recorded run ID the last one before the request.
 	err := c.Patch(ctx, requested, client.MergeFromWithOptions(etcd, client.MergeFromWithOptimisticLock{}), client.FieldOwner(manager))
 	switch {
-	case apierrors.IsConflict(err):
-		// The next pass asks again.
-		return s, "", nil
-	case apistatus.Refused(err):
+	case apistatus.Refused(err), apierrors.IsConflict(err):
 		return s, "", fmt.Errorf("ask etcd-druid to reconcile Etcd %s: %w", etcd.Name, err)
 	case err != nil:
 		return nil, "", fmt.Errorf("ask etcd-druid to reconcile Etcd %s: %w", etcd.Name, err)

@@ -91,7 +91,7 @@ func TestAProxyIsNotReadyAndSaysWhy(t *testing.T) {
 		upstream func(t *testing.T) string
 		cause    string
 	}{
-		{"no address answers", freeAddr, "connection refused"},
+		{"no address answers", func(*testing.T) string { return refusing }, "connection refused"},
 		{"the API server's certificate is of another CA", func(t *testing.T) string {
 			return startAPIServer(t, issue(t, other, advertiseProfile, time.Now())).addr
 		}, "certificate signed by unknown authority"},
@@ -154,7 +154,7 @@ func TestEachCheckGivesItsSlotOfTheCapBack(t *testing.T) {
 }
 
 func TestTheLiveQuestionIsAnsweredAtOnceWhileTheUpstreamIsDown(t *testing.T) {
-	f := startCheckedProxy(t, freeAddr(t), caFiles(t, newCA(t, "cluster")), nil)
+	f := startCheckedProxy(t, refusing, caFiles(t, newCA(t, "cluster")), nil)
 	requireNotReady(t, f.Socket, "connection refused")
 	start := time.Now()
 	if err := Live(context.Background(), f.Socket); err != nil {
@@ -240,7 +240,7 @@ func TestTheReadyAnswerOfACheckThatTakesItsWholeBoundIsItsCause(t *testing.T) {
 }
 
 func TestTheReadyAnswerOfALongCauseIsItsFirstMaxAnswerBytes(t *testing.T) {
-	f := startCheckedProxy(t, freeAddr(t), caFiles(t, newCA(t, "cluster")), func(p *Proxy) {
+	f := startCheckedProxy(t, refusing, caFiles(t, newCA(t, "cluster")), func(p *Proxy) {
 		p.Resolver = always(slices.Repeat([]string{"127.0.0.1"}, 40)...)
 	})
 	cause := f.check(context.Background()).Error()

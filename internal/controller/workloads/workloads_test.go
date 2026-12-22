@@ -1237,10 +1237,12 @@ func TestAWaitOverWhatIsNotThereSaysSoAtTheObjectsGeneration(t *testing.T) {
 		{"a target that this Lodia runs", lodiav1alpha1.ReasonWaitingForCertificates, "CertificatesReady is not True for generation 2", func() { setTargetVersion(t, cp, version) }},
 	} {
 		step.change()
-		reconcileNow(t, cp)
-		if err := expectAt(cp, 2, metav1.ConditionFalse, step.reason, step.message); err != nil {
-			t.Fatalf("after %s: %v", step.name, err)
-		}
+		testenv.Eventually(t, func() error {
+			if err := expectAt(cp, 2, metav1.ConditionFalse, step.reason, step.message); err != nil {
+				return fmt.Errorf("after %s: %w", step.name, err)
+			}
+			return nil
+		})
 	}
 	if err := k8s.Delete(t.Context(), foreign); err != nil {
 		t.Fatal(err)
@@ -1498,6 +1500,7 @@ func createWith(t *testing.T, object metav1.ObjectMeta, endpoint lodiav1alpha1.E
 	if err := k8s.Create(t.Context(), cp); err != nil {
 		t.Fatal(err)
 	}
+	leftWhilePaused(t, cp)
 	return cp
 }
 
@@ -1912,6 +1915,11 @@ func update(t *testing.T, cp *lodiav1alpha1.ControlPlane, change func(*lodiav1al
 		change(&fresh.Spec)
 		return k8s.Update(t.Context(), fresh)
 	})
+	leftWhilePaused(t, cp)
+}
+
+func leftWhilePaused(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+	t.Helper()
 	testenv.Eventually(t, func() error {
 		if fresh := get(t, cp); ptr.Deref(fresh.Spec.Paused, false) && !managerReads.leaves(fresh) {
 			return fmt.Errorf("the suite's manager has yet to say that the ControlPlane is paused at generation %d", fresh.Generation)

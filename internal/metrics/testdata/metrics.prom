@@ -1,3 +1,6 @@
+# HELP lodia_cache_behind_seconds How long the longest wait of a pass for the manager's cache has lasted, 0 while none waits. A pass waits until the cache holds everything that its controller has written and read live.
+# TYPE lodia_cache_behind_seconds gauge
+lodia_cache_behind_seconds 1.5
 # HELP lodia_controlplane_certificates_expiration_timestamp_seconds status.certificatesNotAfter: the earliest expiry among the certificates PKI's Secrets hold for the ControlPlane, its CAs among them. It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged client CA and kubelet signer, and a previous etcd generation.
 # TYPE lodia_controlplane_certificates_expiration_timestamp_seconds gauge
 lodia_controlplane_certificates_expiration_timestamp_seconds{controlplane="crowded",namespace="tenants"} 1.80216e+09

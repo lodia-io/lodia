@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -40,9 +41,10 @@ const (
 
 // Cache compares what this process has seen live with what the informers have come to.
 type Cache struct {
-	scheme *runtime.Scheme
-	live   client.Reader
-	kinds  []*informed
+	scheme  *runtime.Scheme
+	live    client.Reader
+	kinds   []*informed
+	records []*Record
 
 	mu    sync.Mutex
 	begun bool
@@ -88,8 +90,21 @@ func New(ctx context.Context, scheme *runtime.Scheme, informers cache.Informers,
 
 // Record is one controller's.
 // With a nil one every pass begins at once.
+// Each is given out before the manager starts, since Behind goes over them without a lock.
 func (c *Cache) Record() *Record {
-	return &Record{cache: c, tenants: map[types.NamespacedName]*seen{}}
+	r := &Record{cache: c, tenants: map[types.NamespacedName]*seen{}}
+	c.records = append(c.records, r)
+	return r
+}
+
+// Behind is how long the longest wait for the cache has lasted, of those that go on, and 0 without one.
+// It does not take c.mu, which caughtUp holds over its lists for up to a minute, since a scrape has ten seconds.
+func (c *Cache) Behind() time.Duration {
+	longest := c.lag.lasted()
+	for _, r := range c.records {
+		longest = max(longest, r.behind())
+	}
+	return longest
 }
 
 // caughtUp says whether each informer has come to what this process found live at its start.
@@ -111,6 +126,7 @@ func (c *Cache) caughtUp(ctx context.Context) (bool, error) {
 		}
 	}
 	c.begun = true
+	c.lag.since.Store(nil)
 	return true, nil
 }
 
@@ -233,6 +249,16 @@ func (r *Record) reached(controlPlane types.NamespacedName) (bool, error) {
 	return true, nil
 }
 
+func (r *Record) behind() time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var longest time.Duration
+	for _, s := range r.tenants {
+		longest = max(longest, s.lag.lasted())
+	}
+	return longest
+}
+
 // held is the version of the cached copy, if there is one.
 func (o object) held() (string, bool) {
 	stored, ok, err := o.kind.store.GetByKey(o.key.String())
@@ -310,13 +336,21 @@ func later(a, b string) string {
 }
 
 // lag is a wait for the cache.
-type lag struct{ since time.Time }
+type lag struct{ since atomic.Pointer[time.Time] }
+
+func (l *lag) lasted() time.Duration {
+	since := l.since.Load()
+	if since == nil {
+		return 0
+	}
+	return time.Since(*since)
+}
 
 func (l *lag) tooLong(behind string) error {
-	if l.since.IsZero() {
-		l.since = time.Now()
+	if l.since.Load() == nil {
+		l.since.Store(new(time.Now()))
 	}
-	lasted := time.Since(l.since)
+	lasted := l.lasted()
 	if lasted < behindAtMost {
 		return nil
 	}

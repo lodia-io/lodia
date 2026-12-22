@@ -277,6 +277,16 @@ groups:
           summary: "More than 5% of the reconciles of Lodia's controller {{ $labels.controller }} failed over 15 minutes."
           runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiareconcileerrors
 
+      - alert: LodiaCacheBehind
+        expr: |
+          max without (pod, instance) (lodia_cache_behind_seconds) > 300
+        keep_firing_for: 4m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Lodia's cache has been behind its own writes for more than 5 minutes, so clusters wait."
+          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiacachebehind
+
       - alert: LodiaHealthSamplingLate
         expr: |
           sum without (pod, instance) (increase(lodia_health_nodes_sample_lag_seconds_count[10m]))
