@@ -93,6 +93,7 @@ func TestAHeldDryRunWithoutAnAnswerChangesNothing(t *testing.T) {
 	apply := func(kind, name string) func(runtime.ApplyConfiguration) bool {
 		return func(obj runtime.ApplyConfiguration) bool { return applies(obj, kind, name) }
 	}
+	starting := apierrors.NewServiceUnavailable("the API server is starting")
 	for _, row := range []struct {
 		name       string
 		unanswered func(runtime.ApplyConfiguration) bool
@@ -105,12 +106,12 @@ func TestAHeldDryRunWithoutAnAnswerChangesNothing(t *testing.T) {
 			before := getControlPlane(t, ns, name)
 			unanswered := interceptor.NewClient(unpaused(k8s), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 				if dryRun(opts) && row.unanswered(obj) {
-					return apierrors.NewServiceUnavailable("the API server is starting")
+					return starting
 				}
 				return c.Apply(ctx, obj, opts...)
 			}})
-			if _, err := passOf(t, operatorAt(unanswered, revision), ns, name); err == nil || apistatus.Refused(err) {
-				t.Fatalf("a held pass whose dry run of %s gets no answer returned %v", row.name, err)
+			if _, err := passOf(t, operatorAt(unanswered, revision), ns, name); !errors.Is(err, starting) {
+				t.Fatalf("a held pass whose dry run of %s gets no answer returned %v, want that", row.name, err)
 			}
 			if after := getControlPlane(t, ns, name); after.ResourceVersion != before.ResourceVersion {
 				t.Errorf("a held pass whose dry run of %s got no answer wrote the ControlPlane: resourceVersion %s, then %s", row.name, before.ResourceVersion, after.ResourceVersion)
@@ -157,8 +158,9 @@ func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	if n := dryRuns.Load(); n != 5 {
 		t.Errorf("a held pass under a refusal sent %d dry runs, want 5", n)
 	}
-	if c := meta.FindStatusCondition(getControlPlane(t, ns, name).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c.Reason != lodiav1alpha1.ReasonRefused || !strings.Contains(c.Message, "the grant's write of NetworkPolicy counted-held-etcd would be refused") {
-		t.Errorf("DatastoreReady is %+v, want the refusal of the dry run", c)
+	const tried = "the grant's write of NetworkPolicy counted-held-etcd-compaction, NetworkPolicy counted-held-etcd-copy, NetworkPolicy counted-held-etcd-rehearsal, NetworkPolicy counted-held-etcd would be refused"
+	if c := meta.FindStatusCondition(getControlPlane(t, ns, name).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c.Reason != lodiav1alpha1.ReasonRefused || !strings.Contains(c.Message, tried) {
+		t.Errorf("DatastoreReady is %+v, want every policy's dry run refused", c)
 	}
 }
 
@@ -193,7 +195,7 @@ func TestAHeldPassTriesWhatAClassAsksForOnceTheClassHasItsGrant(t *testing.T) {
 		t.Fatalf("a held pass under the refusal returned %v", err)
 	}
 	c := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
-	if !strings.Contains(c.Message, "the grant's write of NetworkPolicy waiting-copy-etcd would be refused") || strings.Contains(c.Message, copied) || strings.Contains(c.Message, render) {
+	if !strings.Contains(c.Message, ", NetworkPolicy waiting-copy-etcd would be refused") || strings.Contains(c.Message, copied) || strings.Contains(c.Message, render) {
 		t.Errorf("DatastoreReady is %+v, want the policy's dry run refused, and neither the copy nor the class's fields tried", c)
 	}
 	grantClass(t, ns, cp, cp)

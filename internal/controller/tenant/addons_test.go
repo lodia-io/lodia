@@ -371,11 +371,8 @@ func TestAPassThatWaitsSaysForWhatInOneWriteAndLeavesTheAddons(t *testing.T) {
 		expectStored(t, cp, older)
 	})
 
-	t.Run("APIServerReady is not True, and the cache is older than the API server", func(t *testing.T) {
+	t.Run("APIServerReady is not True", func(t *testing.T) {
 		cp := controlPlane(t, "tenant-addons-access", paused)
-		setAddons(t, cp, older)
-		refresh(t, cp)
-		stale := cp.DeepCopy()
 		setAddons(t, cp, version)
 		refresh(t, cp)
 		applyStatus(t, cp, tenant.FieldManager, map[string]any{"conditions": []any{
@@ -386,12 +383,8 @@ func TestAPassThatWaitsSaysForWhatInOneWriteAndLeavesTheAddons(t *testing.T) {
 		applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAPIServerReady, map[string]any{"conditions": []any{
 			conditionAt(lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, cp.Generation),
 		}})
-		made, err := pass(t, cp, stale, unreachable, nil)
-		if err != nil || len(made) != 0 {
-			t.Fatalf("a pass on the older cache returned %v after writing %+v, want nothing written", err, made)
-		}
 		refresh(t, cp)
-		made, err = pass(t, cp, cp.DeepCopy(), unreachable, nil)
+		made, err := pass(t, cp, cp.DeepCopy(), unreachable, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

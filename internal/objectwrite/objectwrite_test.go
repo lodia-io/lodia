@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/consistency"
@@ -232,7 +233,7 @@ func create[T client.Object](t *testing.T, obj T, opts ...client.CreateOption) T
 
 func stored(t *testing.T, obj client.Object) *metav1.PartialObjectMetadata {
 	t.Helper()
-	m := metadata(obj)
+	m := metadata(t, obj)
 	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(obj), m); err != nil {
 		t.Fatal(err)
 	}
@@ -252,9 +253,14 @@ func texts(t *testing.T, cp *lodiav1alpha1.ControlPlane, files ...string) []stri
 	return out
 }
 
-func metadata(obj client.Object) *metav1.PartialObjectMetadata {
+func metadata(t *testing.T, obj client.Object) *metav1.PartialObjectMetadata {
+	t.Helper()
+	gvk, err := apiutil.GVKForObject(obj, k8s.Scheme())
+	if err != nil {
+		t.Fatal(err)
+	}
 	m := &metav1.PartialObjectMetadata{}
-	m.SetGroupVersionKind(obj.GetObjectKind().GroupVersionKind())
+	m.SetGroupVersionKind(gvk)
 	m.Namespace, m.Name = obj.GetNamespace(), obj.GetName()
 	return m
 }
@@ -262,7 +268,7 @@ func metadata(obj client.Object) *metav1.PartialObjectMetadata {
 func (c *controller) sees(t *testing.T, obj client.Object, version string) {
 	t.Helper()
 	testenv.Eventually(t, func() error {
-		held := client.Object(metadata(obj))
+		held := client.Object(metadata(t, obj))
 		if _, isFile := obj.(*corev1.ConfigMap); !isFile {
 			held = obj.DeepCopyObject().(client.Object)
 			held.SetResourceVersion("")
@@ -272,7 +278,7 @@ func (c *controller) sees(t *testing.T, obj client.Object, version string) {
 			return err
 		}
 		if held.GetResourceVersion() != version {
-			return fmt.Errorf("the cache holds %s at %q, want %q", name(obj), held.GetResourceVersion(), version)
+			return fmt.Errorf("the cache holds %s at %q, want %q", name(metadata(t, obj)), held.GetResourceVersion(), version)
 		}
 		return nil
 	})
@@ -382,7 +388,7 @@ func TestAnObjectThatSomebodyChangedIsSentOnce(t *testing.T) {
 			}})[0].Err()
 		}},
 		{"deleted and made again under its name", configMap, func(t *testing.T, _ *controller, _ *lodiav1alpha1.ControlPlane, obj client.Object) error {
-			return errors.Join(k8s.Delete(t.Context(), metadata(obj)), otherLeader(t, obj))
+			return errors.Join(k8s.Delete(t.Context(), metadata(t, obj)), otherLeader(t, obj))
 		}},
 		{"other values of another leader, with a generation", noted, func(t *testing.T, _ *controller, cp *lodiav1alpha1.ControlPlane, _ client.Object) error {
 			d := noted(cp).(*appsv1.Deployment)
@@ -461,7 +467,7 @@ func TestEveryCopyOfAnObjectHasTheDigestOfItsAnswer(t *testing.T) {
 	}
 	objectwrite.KeepDigests(live)
 	typed := &appsv1.Deployment{}
-	for what, copied := range map[string]client.Object{"a typed": typed, "an unstructured": untyped, "a metadata": metadata(d)} {
+	for what, copied := range map[string]client.Object{"a typed": typed, "an unstructured": untyped, "a metadata": metadata(t, d)} {
 		if _, err := cached.GetInformer(t.Context(), copied); err != nil {
 			t.Fatal(err)
 		}
