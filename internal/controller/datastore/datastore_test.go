@@ -464,6 +464,11 @@ func pause(t *testing.T, ns, name string) {
 
 func waitCondition(t *testing.T, ns, name string, status metav1.ConditionStatus, reason, message string) {
 	t.Helper()
+	waitConditionAt(t, ns, name, getControlPlane(t, ns, name).Generation, status, reason, message)
+}
+
+func waitConditionAt(t *testing.T, ns, name string, generation int64, status metav1.ConditionStatus, reason, message string) {
+	t.Helper()
 	testenv.Eventually(t, func() error {
 		cp := &lodiav1alpha1.ControlPlane{}
 		if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: name}, cp); err != nil {
@@ -475,8 +480,8 @@ func waitCondition(t *testing.T, ns, name string, status metav1.ConditionStatus,
 			return fmt.Errorf("no %s condition", lodiav1alpha1.ConditionDatastoreReady)
 		case condition.Status != status || condition.Reason != reason || !strings.Contains(condition.Message, message):
 			return fmt.Errorf("want %s/%s with %q, got %s/%s %q", status, reason, message, condition.Status, condition.Reason, condition.Message)
-		case condition.ObservedGeneration != cp.Generation:
-			return fmt.Errorf("observedGeneration %d, generation %d", condition.ObservedGeneration, cp.Generation)
+		case condition.ObservedGeneration != generation:
+			return fmt.Errorf("observedGeneration %d at generation %d, want %d", condition.ObservedGeneration, cp.Generation, generation)
 		}
 		return nil
 	})
@@ -1486,6 +1491,7 @@ func TestPredecessorsCopy(t *testing.T) {
 		t.Fatalf("the copy's owners are %+v, want the ControlPlane", owners)
 	}
 
+	described := getControlPlane(t, ns, cp).Generation
 	pause(t, ns, cp)
 	own := getCopy(t, ns, cp)
 	if err := k8s.Delete(t.Context(), own); err != nil {
@@ -1506,7 +1512,7 @@ func TestPredecessorsCopy(t *testing.T) {
 	predecessors = leftover()
 	create(t, predecessors)
 	setPaused(t, ns, cp, false)
-	waitCondition(t, ns, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "; DatastoreClass succeeding is held: Secret successor-etcd-backup cannot be written")
+	waitConditionAt(t, ns, cp, described, metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "; DatastoreClass succeeding is held: Secret successor-etcd-backup cannot be written")
 	writeGeneration(t, ns, cp, 2)
 	waitEtcd(t, ns, cp, namesGeneration(2))
 	if again := getCopy(t, ns, cp); again.ResourceVersion != predecessors.ResourceVersion {
@@ -1514,7 +1520,7 @@ func TestPredecessorsCopy(t *testing.T) {
 	}
 	runStatefulSet(t, ns, cp, 2)
 	setEtcdStatus(t, ns, cp)
-	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonObjectsControlledElsewhere, "has quorum, 1 of 1 members ready; "+kept)
+	waitConditionAt(t, ns, cp, described, metav1.ConditionTrue, lodiav1alpha1.ReasonObjectsControlledElsewhere, "has quorum, 1 of 1 members ready; "+kept)
 	if err := k8s.Delete(t.Context(), predecessors); err != nil {
 		t.Fatal(err)
 	}
@@ -3181,20 +3187,8 @@ func TestAFailedNetworkPolicyCallKeepsTheConditionAndReportsWhatTheLookFound(t *
 	waitEtcd(t, ns, cp, namesGeneration(1))
 	readyOn(t, ns, cp, 1)
 	reconciled(t, ns, cp)
-	testenv.Eventually(t, func() error {
-		if updated := getControlPlane(t, ns, cp).Status.Datastore.UpdatedReplicas; ptr.Deref(updated, 0) != 1 {
-			return errors.New("the ControlPlane does not report its member as updated yet")
-		}
-		return nil
-	})
 	waitPolicy(t, ns, cp, nil)
 	takeAway(t, ns, cp)
-	taken := getControlPlane(t, ns, cp)
-	edited := taken.DeepCopy()
-	edited.Spec.Placement = &lodiav1alpha1.Placement{PriorityClassName: "system-cluster-critical"}
-	if err := k8s.Patch(t.Context(), edited, client.MergeFrom(taken)); err != nil {
-		t.Fatal(err)
-	}
 	injected := errors.New("injected: the API server did not answer")
 	lagging := func(failPolicy string) func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
 		return func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -3225,6 +3219,18 @@ func TestAFailedNetworkPolicyCallKeepsTheConditionAndReportsWhatTheLookFound(t *
 			}}, context.DeadlineExceeded},
 		} {
 			t.Run(policy+", "+row.name, func(t *testing.T) {
+				if _, err := decide(t, operatorAt(k8s, revision), ns, cp); err != nil {
+					t.Fatal(err)
+				}
+				taken := getControlPlane(t, ns, cp)
+				if updated := taken.Status.Datastore.UpdatedReplicas; ptr.Deref(updated, 0) != 1 {
+					t.Fatalf("status.datastore is %+v before the pass that fails, want the member counted as updated", taken.Status.Datastore)
+				}
+				edited := taken.DeepCopy()
+				edited.Spec.Placement = &lodiav1alpha1.Placement{PriorityClassName: fmt.Sprintf("edit-%d", taken.Generation)}
+				if err := k8s.Patch(t.Context(), edited, client.MergeFrom(taken)); err != nil {
+					t.Fatal(err)
+				}
 				failing := interceptor.NewClient(k8s, row.funcs)
 				if _, err := decide(t, builder(failing, failing, revision), ns, cp); !errors.Is(err, row.err) {
 					t.Fatalf("the pass returned %v, want %v", err, row.err)

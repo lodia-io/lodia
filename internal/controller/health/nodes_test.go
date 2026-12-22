@@ -818,7 +818,7 @@ func TestAFailingPassReturnsNoError(t *testing.T) {
 		client  client.WithWatch
 		reader  client.Reader
 	}{
-		{"the list that a record starts with", testenv.Unlisted(t, injected), k8s, k8s},
+		{"the list that a record starts with", testenv.Unlisted(t, func() error { return injected }), k8s, k8s},
 		{"the read of the ControlPlane", nil, failingGet(isControlPlane), k8s},
 		{"the read of Lodia's kubeconfig", nil, k8s, failingGet(isKubeconfig)},
 		{"the status write", nil, failingWrite, k8s},
