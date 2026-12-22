@@ -962,7 +962,7 @@ KubeconfigAccess is what a KubeconfigRequest's certificate carries beyond the us
 
 ### KubeconfigRequestStatus
 
-KubeconfigRequestStatus is the issued kubeconfig. The kubeconfig request reconciler writes it.
+KubeconfigRequestStatus is the issued kubeconfig.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -1002,7 +1002,7 @@ ComponentAccess is what Lodia binds to a component's ServiceAccount in the tenan
 
 ### ComponentCredentialStatus
 
-ComponentCredentialStatus says whether the Secret holds a token that works. The component credential reconciler writes it.
+ComponentCredentialStatus says whether the Secret holds a token that works.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -1031,7 +1031,6 @@ BackupSpec names the ControlPlane to snapshot.
 ### BackupStatus
 
 BackupStatus is the copy's progress, what it was taken of, and where it is.
-The backup reconciler writes it.
 
 | Field | Type | |
 | --- | --- | --- |

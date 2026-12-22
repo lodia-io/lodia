@@ -90,7 +90,7 @@ const (
 // Inside the tenant, Tenant binds the group to its ClusterRole lodia:viewer, which reads what upstream's view reads, and nodes, persistent volumes, storage classes and CRDs, but no Secrets, and changes nothing; a platform may bind it to more.
 const KubeconfigViewersGroup = "lodia:viewers"
 
-// KubeconfigRequestStatus is the issued kubeconfig. The kubeconfig request reconciler writes it.
+// KubeconfigRequestStatus is the issued kubeconfig.
 // +kubebuilder:validation:MinProperties=1
 type KubeconfigRequestStatus struct {
 	// conditions include Ready.
@@ -166,7 +166,7 @@ const (
 	ComponentAccessClusterAdmin ComponentAccess = "ClusterAdmin"
 )
 
-// ComponentCredentialStatus says whether the Secret holds a token that works. The component credential reconciler writes it.
+// ComponentCredentialStatus says whether the Secret holds a token that works.
 // +kubebuilder:validation:MinProperties=1
 type ComponentCredentialStatus struct {
 	// conditions include Ready.
@@ -221,7 +221,6 @@ type BackupSpec struct {
 }
 
 // BackupStatus is the copy's progress, what it was taken of, and where it is.
-// The backup reconciler writes it.
 // +kubebuilder:validation:MinProperties=1
 type BackupStatus struct {
 	// conditions include Ready.

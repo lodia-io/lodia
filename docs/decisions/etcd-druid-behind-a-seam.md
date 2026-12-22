@@ -28,7 +28,7 @@ Decided 2026-11-21.
 ## Consequences
 
 - The messages of conditions still name `Etcd`, `EtcdOpsTask` and `EtcdCopyBackupsTask`: those are the objects that a person finds in the namespace.
-- The RBAC markers for etcd-druid's kinds stay with the controllers, because `make generate` writes each ClusterRole from the controller's own package.
+- The RBAC markers for etcd-druid's kinds stay under `internal/controller`, because `make generate` writes a ClusterRole from each package there.
 - A test that runs no etcd-druid writes what it would write through `internal/etcddruid/druidtest`, but the fleet test, which has a stand-in of its own.
   Such a test pins Lodia's reading of etcd-druid, not etcd-druid.
 

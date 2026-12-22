@@ -7,7 +7,6 @@ Decided 2026-12-02.
 - **Every container that Lodia renders meets Pod Security's `restricted`,** as user 65532 and on a read-only root.
   A pod writes only into volumes of its own, so the schema refuses the flags that write elsewhere.
 - **Every pod has one NetworkPolicy that names all it may dial.**
-  The controller that writes its ingress writes its egress too, in the same policy.
 - **Pods of the control plane are named by their labels, and the world outside by its public addresses.**
   Public is every address but the private ranges, link-local with the clouds' metadata service, and the images of both under NAT64.
 - **Where no address holds on every network plugin, a rule names the port alone:** the DNS, and for etcd the management cluster's API.

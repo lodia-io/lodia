@@ -56,7 +56,7 @@ const (
 	oomKilled = "OOMKilled"
 )
 
-// RehearsalReconciler rehearses a minor step on a copy, as a controller of its own (docs/decisions/rehearse-a-minor-step.md).
+// RehearsalReconciler rehearses a minor step on a copy (docs/decisions/rehearse-a-minor-step.md).
 type RehearsalReconciler struct {
 	client.Client
 	// Reader reads past the cache.

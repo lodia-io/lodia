@@ -801,7 +801,7 @@ func TestARehearsalLeavesAJobOfItsNameThatItDoesNotControl(t *testing.T) {
 		foreignJob(t, backup, true, nil)
 
 		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere,
-			fmt.Sprintf("Job %s exists and it has no controller; the backup reconciler writes it only where none exists: delete it", task(backup.UID))))
+			fmt.Sprintf("Job %s exists and it has no controller; Lodia writes it only where none exists: delete it", task(backup.UID))))
 		if result, err := reconcileBackup(r, src.ns, backup.Name); err != nil || result.RequeueAfter != time.Minute {
 			t.Errorf("a pass beside a Job it does not control returned %+v, %v; want a requeue in a minute", result, err)
 		}

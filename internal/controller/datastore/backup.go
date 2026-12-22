@@ -681,7 +681,7 @@ func elsewhere(kind string, obj client.Object) string {
 	if ref := metav1.GetControllerOfNoCopy(obj); ref != nil {
 		owner = fmt.Sprintf("its controller is %s %s with UID %s", ref.Kind, ref.Name, ref.UID)
 	}
-	return fmt.Sprintf("%s %s exists and %s; the backup reconciler writes it only where none exists: delete it", kind, obj.GetName(), owner)
+	return fmt.Sprintf("%s %s exists and %s; Lodia writes it only where none exists: delete it", kind, obj.GetName(), owner)
 }
 
 func (r *BackupReconciler) sourceEtcd(ctx context.Context, source *lodiav1alpha1.ControlPlane) (*etcddruid.Store, error) {
@@ -884,7 +884,7 @@ func (r *BackupReconciler) writeKeys(ctx context.Context, backup *lodiav1alpha1.
 		if ref := metav1.GetControllerOfNoCopy(existing); ref != nil {
 			owner = fmt.Sprintf("its controller is %s %s with UID %s", ref.Kind, ref.Name, ref.UID)
 		}
-		return lodiav1alpha1.ReasonObjectsControlledElsewhere, fmt.Sprintf("Secret %s exists and %s; the backup reconciler writes it only where none exists: delete it", name, owner), nil
+		return lodiav1alpha1.ReasonObjectsControlledElsewhere, fmt.Sprintf("Secret %s exists and %s; Lodia writes it only where none exists: delete it", name, owner), nil
 	case !apierrors.IsNotFound(err):
 		return "", "", err
 	}

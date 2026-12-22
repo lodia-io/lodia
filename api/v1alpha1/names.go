@@ -12,7 +12,7 @@ import (
 )
 
 // The names of the objects in a tenant namespace that an integrator reads, or that a platform keeps free and may back up: each is "<ControlPlane>-<suffix>".
-// The names only Lodia's controllers share are in internal/contract, and a name only its writer uses stays in the writer's package.
+// The names only Lodia's own packages share are in internal/contract, and a name only its writer uses stays in the writer's package.
 
 // Secret is a Secret that the builder writes for a ControlPlane, by its suffix.
 // The keys in each group below are those that its readers name.

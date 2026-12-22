@@ -1017,7 +1017,7 @@ func TestAnOwnerlessKeySecretIsNotAdopted(t *testing.T) {
 	backup := src.toCopy(t, r)
 	finishCopy(t, src.ns, task(backup.UID), druidv1alpha1.EtcdCopyBackupsTaskSucceeded, "")
 	passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere,
-		"Secret b.encryption-config exists and it has no controller; the backup reconciler writes it only where none exists: delete it"))
+		"Secret b.encryption-config exists and it has no controller; Lodia writes it only where none exists: delete it"))
 	if result, err := reconcileBackup(r, src.ns, "b"); err != nil || result.RequeueAfter != time.Minute {
 		t.Fatalf("a pass held by the Secret returned %+v, %v; want a requeue after a minute", result, err)
 	}
