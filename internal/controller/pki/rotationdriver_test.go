@@ -132,7 +132,14 @@ func TestACandidateBesideADriverIsRefusedThroughTheEnd(t *testing.T) {
 
 type cacheWithout struct {
 	client.Client
-	rotation string
+	rotations []string
+}
+
+func (c cacheWithout) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*lodiav1alpha1.CredentialRotation); ok && slices.Contains(c.rotations, key.Name) {
+		return apierrors.NewNotFound(lodiav1alpha1.GroupVersion.WithResource("credentialrotations").GroupResource(), key.Name)
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
 }
 
 func (c cacheWithout) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
@@ -140,7 +147,7 @@ func (c cacheWithout) List(ctx context.Context, list client.ObjectList, opts ...
 		return err
 	}
 	if rotations, ok := list.(*lodiav1alpha1.CredentialRotationList); ok {
-		rotations.Items = slices.DeleteFunc(rotations.Items, func(o lodiav1alpha1.CredentialRotation) bool { return o.Name == c.rotation })
+		rotations.Items = slices.DeleteFunc(rotations.Items, func(o lodiav1alpha1.CredentialRotation) bool { return slices.Contains(c.rotations, o.Name) })
 	}
 	return nil
 }
@@ -160,8 +167,8 @@ func TestADriverTheCacheDoesNotShowKeepsItsRotation(t *testing.T) {
 			clock.SetTime(time.Now().Add(c.since))
 			reconcileOnce(t, r, cp)
 			expectRotation(t, o, metav1.ConditionFalse, c.reason)
-			second := newRotation(t, cp, "second", 0)
-			r.Client = cacheWithout{Client: controller, rotation: o.Name}
+			second, unseen := newRotation(t, cp, "second", 0), newRotation(t, cp, "unseen", 0)
+			r.Client = cacheWithout{Client: controller, rotations: []string{o.Name, unseen.Name}}
 			reconcileOnce(t, r, cp)
 			s := readClientCAs(t, cp)
 			if s.next != nil || !s.ca.Equal(p.ca) {
@@ -171,6 +178,10 @@ func TestADriverTheCacheDoesNotShowKeepsItsRotation(t *testing.T) {
 				t.Errorf("dev-cakey-client names %s, want the driver %s, which the API server shows and the cache does not", got, o.UID)
 			}
 			expectRotation(t, second, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
+			expectRotation(t, unseen, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
+			r.Client = controller
+			reconcileOnce(t, r, cp)
+			expectRotation(t, unseen, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
 		})
 	}
 }

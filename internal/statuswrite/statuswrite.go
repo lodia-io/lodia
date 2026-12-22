@@ -108,7 +108,8 @@ func (p part[T]) newest(ctx context.Context) (T, error) {
 	if err != nil {
 		return p.read, err
 	}
-	if err := p.Client.Get(ctx, client.ObjectKeyFromObject(p.read), cached); err != nil {
+	// An object that the cache lacks may be too new for it, and the API server says whether it is gone.
+	if err := p.Client.Get(ctx, client.ObjectKeyFromObject(p.read), cached); client.IgnoreNotFound(err) != nil {
 		return p.read, err
 	}
 	copies := []T{cached}
