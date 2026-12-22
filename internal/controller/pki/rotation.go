@@ -391,8 +391,6 @@ func (r *Part) clientCA(ctx context.Context, t *tenant, name string, key *corev1
 			rot.promoting, rot.replaced, c, held = true, t.replacedBy(key, staged.Cert), staged, rot.next
 		case !rot.promotion.IsZero():
 			t.wakeAt(rot.promotion)
-		default:
-			t.wakeAt(t.now.Add(r.SignerPropagation))
 		}
 		// Only now, since what it holds of the old CA has been read.
 		if rot.promoting && key != nil && !overwritable(key) && r.remove(ctx, t, key) {

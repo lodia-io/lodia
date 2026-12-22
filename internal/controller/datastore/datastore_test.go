@@ -50,6 +50,7 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/controller/datastore"
+	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
@@ -2618,7 +2619,7 @@ func datastoreAsks(t *testing.T, ns, name string) (after time.Duration) {
 			return err
 		}
 		writes := objectwrite.Writer{Client: k8s, Live: k8s, Manager: controlplane.FieldManager, Memory: &objectwrite.Memory{}}.Pass(cp, false)
-		certificates := r.PKI.Answer(t.Context(), cp, cp.Status.Endpoint)
+		certificates := r.PKI.Answer(t.Context(), cp, cp.Status.Endpoint, secrets.Items, &pki.Memory{})
 		built := r.Datastore.Build(t.Context(), cp, writes, memory, look, secrets.Items, certificates)
 		after = built.Again
 		return errors.Join(certificates.Err, built.Err)

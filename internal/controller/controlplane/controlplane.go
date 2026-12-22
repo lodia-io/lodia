@@ -63,6 +63,7 @@ type Reconciler struct {
 // tenant is what the passes over one ControlPlane leave the next.
 type tenant struct {
 	uid       types.UID
+	pki       pki.Memory
 	datastore datastore.Memory
 	workloads workloads.Memory
 }
@@ -273,7 +274,7 @@ func (r *Reconciler) act(ctx context.Context, record *lodiav1alpha1.ControlPlane
 		out.exposed = r.Parts.Expose(ctx, record, out.writes, &t.workloads)
 	})
 	within(ctx, func(ctx context.Context) {
-		out.answered = r.PKI.Answer(ctx, record, out.exposed.Endpoint())
+		out.answered = r.PKI.Answer(ctx, record, out.exposed.Endpoint(), seen.secrets, &t.pki)
 	})
 	within(ctx, func(ctx context.Context) {
 		out.datastore = r.Datastore.Build(ctx, record, out.writes, &t.datastore, seen.etcd, seen.secrets, out.answered)

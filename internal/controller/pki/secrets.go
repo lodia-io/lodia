@@ -133,6 +133,10 @@ type tenant struct {
 	cp *lodiav1alpha1.ControlPlane
 	// manager is the part's field manager.
 	manager string
+	// backup is the one of spec.restoreFrom, and empty without one.
+	backup *lodiav1alpha1.Backup
+	// labelled are the versions of the Secrets under PKI's names with the ControlPlane's label, another owner's too, as the run has read them.
+	labelled map[string]version
 	// existing are PKI's Secrets as the pass read them, with what it has written since.
 	// In foreign are another owner's, and in unadopted those that a restore finds and does not adopt.
 	existing    map[string]*corev1.Secret
@@ -187,7 +191,7 @@ type foreign struct {
 }
 
 func newTenant(cp *lodiav1alpha1.ControlPlane, now time.Time, manager string) *tenant {
-	t := &tenant{cp: cp, manager: manager, existing: map[string]*corev1.Secret{}, generations: map[int]bool{}, now: now, cas: map[string]*certs.Certificate{}, caCerts: map[string]*x509.Certificate{}}
+	t := &tenant{cp: cp, manager: manager, backup: &lodiav1alpha1.Backup{}, labelled: map[string]version{}, existing: map[string]*corev1.Secret{}, generations: map[int]bool{}, now: now, cas: map[string]*certs.Certificate{}, caCerts: map[string]*x509.Certificate{}}
 	e := cp.Status.Endpoint
 	t.apiServerHost, t.konnectivityHost = e.APIServer.Host, e.Konnectivity.Host
 	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
@@ -238,7 +242,11 @@ func (r *Part) read(ctx context.Context, t *tenant) error {
 	}
 	whole := make(map[string]*corev1.Secret, len(labelled.Items))
 	for i := range labelled.Items {
-		whole[labelled.Items[i].Name] = &labelled.Items[i]
+		s := &labelled.Items[i]
+		whole[s.Name] = s
+		if _, ok := t.reserved(s.Name); ok {
+			t.labelled[s.Name] = versionOf(s)
+		}
 	}
 	for i := range all.Items {
 		m := &all.Items[i]
@@ -254,6 +262,9 @@ func (r *Part) read(ctx context.Context, t *tenant) error {
 					continue
 				}
 				return err
+			}
+			if s.Labels[lodiav1alpha1.ControlPlaneLabel] == t.cp.Name {
+				t.labelled[s.Name] = versionOf(s)
 			}
 		}
 		if t.held(s) {
@@ -295,15 +306,6 @@ func (t *tenant) renew(c, ca *x509.Certificate) {
 	if c.NotAfter.Before(ca.NotAfter) {
 		t.wakeAt(certs.RenewalTime(c))
 	}
-}
-
-// requeueAfter is zero where nothing is due.
-// It rounds up, so that no pass a deadline schedules starts before it.
-func (t *tenant) requeueAfter() time.Duration {
-	if t.wake.IsZero() {
-		return 0
-	}
-	return (t.wake.Sub(t.now) + time.Second - 1).Truncate(time.Second)
 }
 
 // notAfter is the earliest end of a certificate that a Secret holds for itself.
@@ -725,9 +727,7 @@ func (r *Part) stage(t *tenant, signer, pending *certs.Certificate, bundle *core
 	switch {
 	case pending == nil:
 		t.next, err = r.newSigner(t)
-	case !slices.ContainsFunc(previous, pending.Cert.Equal):
-		t.wakeAt(t.now.Add(r.SignerPropagation))
-	default:
+	case slices.ContainsFunc(previous, pending.Cert.Equal):
 		// One second more, since the API server keeps that time to the second.
 		t.promotion = t.appliedAt(bundle).Add(time.Second + r.SignerPropagation)
 		t.promote = !t.now.Before(t.promotion)
@@ -1178,9 +1178,7 @@ func (r *Part) backupKeys(ctx context.Context, t *tenant) error {
 		return nil
 	}
 	name := from.BackupRef.Name
-	key := client.ObjectKey{Namespace: t.cp.Namespace, Name: name}
-	restored := t.cp.Status.Restore
-	backup := &lodiav1alpha1.Backup{}
+	restored, backup := t.cp.Status.Restore, t.backup
 	// Never replaced once it is there: a lost status.restore is rebuilt while the API server runs.
 	if s := t.existing[t.secret(lodiav1alpha1.EncryptionConfigSecret)]; s != nil {
 		uid, ok := s.Labels[backupUIDLabel]
@@ -1194,19 +1192,11 @@ func (r *Part) backupKeys(ctx context.Context, t *tenant) error {
 			}
 			return nil
 		}
-		// A Get that finds nothing leaves its object empty, without a UID.
-		if err := client.IgnoreNotFound(r.Get(ctx, key, backup)); err != nil {
-			return err
-		}
 		if backup.UID != "" && string(backup.UID) != uid {
 			t.waitingForBackup = fmt.Sprintf("%s holds the keys of Backup %s with UID %s, and the Backup of that name now has UID %s; PKI checks the Backup's UID and not its keys, and waits while the Backup of that name exists, until status.restore names UID %s; DatastoreReady says how the restore goes",
 				s.Name, name, uid, backup.UID, uid)
 		}
 		return nil
-	}
-	err := r.Get(ctx, key, backup)
-	if client.IgnoreNotFound(err) != nil {
-		return err
 	}
 	ready := meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionReady)
 	switch {
@@ -1232,8 +1222,7 @@ func (r *Part) backupKeys(ctx context.Context, t *tenant) error {
 	keys := lodiav1alpha1.BackupEncryptionConfigSecretName(name)
 	s := &corev1.Secret{}
 	// Taken also while they are being deleted: the backup reconciler holds them until each restore that needs them has its own (RestoreSourceFinalizer).
-	err = r.Reader.Get(ctx, client.ObjectKey{Namespace: t.cp.Namespace, Name: keys}, s)
-	if client.IgnoreNotFound(err) != nil {
+	if err := client.IgnoreNotFound(r.Reader.Get(ctx, client.ObjectKey{Namespace: t.cp.Namespace, Name: keys}, s)); err != nil {
 		return err
 	}
 	if !metav1.IsControlledBy(s, backup) || !isImmutable(s) {

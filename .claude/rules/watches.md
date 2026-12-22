@@ -7,7 +7,10 @@ paths:
 
 - A pass starts with `Begin` ([conditions.md](conditions.md)), and reads its `ControlPlane` only through its controller's copy, `…Reads` beside its `SetupWithManager`, made right after the cached read ([decision](../../docs/decisions/a-controller-wakes-for-what-it-reads.md)).
   componentcredential and etcd's sampler read it whole, and the builder has no copy and wakes for every update.
+  A run of its PKI goes by a copy too, `reads` in `internal/controller/pki/answer.go`, and what is in that copy is what brings the next run.
   A write of `status` goes over the whole object, as it was read or newer (`statuswrite.Write`), so an own field that a pass does not decide by stays out of the copy.
+- A new read of a run of PKI adds its field to `reads`, or its object to `inputs`: no other change of it brings a run.
+  The reader that the tests of `internal/controller/pki` hand to a run fails for an object that is not there.
 - A new read adds its field to that copy, and to what wakes the controller unless `…Wakes` clears it under a comment that says why.
   It clears a field whose change alone cannot change what the pass does, such as an own field that a pass only writes back.
   In Health it also clears what waits for the `Period`.

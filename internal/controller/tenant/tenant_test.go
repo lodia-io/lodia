@@ -1447,7 +1447,7 @@ func sealBackup(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 func writeCertificates(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
 	refresh(t, cp)
-	if answered := r.Answer(t.Context(), cp, cp.Status.Endpoint); answered.Err != nil {
+	if answered := r.Answer(t.Context(), cp, cp.Status.Endpoint, nil, &pki.Memory{}); answered.Err != nil {
 		t.Fatal(answered.Err)
 	}
 }

@@ -45,6 +45,8 @@ type Part struct {
 }
 
 // run goes over everything once, and returns no answer where it could not look.
+// All that it goes by is in inputs, but for the time and three reads: a rotation's admission policy, a Backup's Secret of keys, and a Secret without the label.
+// Each of these ends in a write or without True, and so in another run.
 func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.CredentialRotation) (*Answer, error) {
 	if err := r.read(ctx, t); err != nil {
 		return nil, err

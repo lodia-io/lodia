@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -17,6 +19,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -61,6 +64,70 @@ func TestTheCertificatesForAnAddressAreWrittenInThePassThatFindsIt(t *testing.T)
 	}
 	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Status != metav1.ConditionTrue {
 		t.Errorf("CertificatesReady is %+v after the pass that found the address, want True", c)
+	}
+}
+
+func TestSecretsThatCannotBeListedLeaveTheLastAnswerAndWithoutOneTheDeploymentsWait(t *testing.T) {
+	cp := ran(t)
+	remembers := operatorAt(k8s, revisionA)
+	buildertest.Decide(t, remembers, cp)
+	mustPass(t, remembers, cp)
+	buildertest.DeleteSecret(t, k8s, cp, lodiav1alpha1.FrontProxyClientSecret.Name(cp.Name))
+	etcd, issued := etcdOf(t, cp), condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
+	for _, row := range []struct {
+		name    string
+		b       *controlplane.Reconciler
+		made    bool
+		message string
+	}{
+		{"with the last answer", remembers, true, "kube-scheduler has 0 of 1 replicas ready"},
+		{"after a start", operatorAt(k8s, revisionA), false, "the Secrets of ControlPlane dev could not be read; the error is in the log"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			remove(t, cp, lodiav1alpha1.SchedulerComponent)
+			row.b.PKI.Reader = unlisted("SecretList")
+			buildertest.Decide(t, row.b, cp)
+			if _, err := pass(t.Context(), row.b, cp); !apierrors.IsServiceUnavailable(err) {
+				t.Errorf("the pass returned %v, want the error of the list", err)
+			}
+			if made := deployment(t, cp, lodiav1alpha1.SchedulerComponent) != nil; made != row.made {
+				t.Errorf("the scheduler's Deployment is made again: %t, want %t", made, row.made)
+			}
+			if after := etcdOf(t, cp); !equality.Semantic.DeepEqual(after.Spec, etcd.Spec) {
+				t.Errorf("the Etcd went from\n%+v to\n%+v", etcd.Spec, after.Spec)
+			}
+			if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); !equality.Semantic.DeepEqual(c, issued) {
+				t.Errorf("CertificatesReady went from %+v to %+v", issued, c)
+			}
+			if c := condition(t, cp, lodiav1alpha1.ConditionAPIServerReady); !strings.Contains(c.Message, row.message) {
+				t.Errorf("APIServerReady is %+v, want it to hold %q", c, row.message)
+			}
+		})
+	}
+}
+
+func TestAPassOverATenantAtRestReadsNoSecretLive(t *testing.T) {
+	for name, spec := range map[string]func(*lodiav1alpha1.ControlPlaneSpec){
+		"on node ports": func(*lodiav1alpha1.ControlPlaneSpec) {}, "behind load balancers": balanced,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cp := ran(t, spec)
+			var requests testenv.Requests
+			b := operatorAt(k8s, revisionA)
+			b.Reader = requests.Server(k8s)
+			buildertest.Decide(t, buildertest.Drive(b), cp)
+			live := func() []string {
+				t.Helper()
+				mustPass(t, b, cp)
+				return slices.DeleteFunc(requests.Take(), func(request string) bool { return !strings.Contains(request, " Secret") })
+			}
+			if first := live(); !slices.Contains(first, "list SecretList") {
+				t.Fatalf("the first pass of a process read %q live, want the Secrets listed", first)
+			}
+			if second := live(); len(second) != 0 {
+				t.Errorf("the next pass read %q live, want none", second)
+			}
+		})
 	}
 }
 

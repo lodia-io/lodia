@@ -890,7 +890,7 @@ func TestAPassThatFindsEverythingAsItLeftItSendsNothingAndReportsTheSame(t *test
 
 			var writes, live testenv.Requests
 			r.Client, r.Reader = writes.Writes(unpaused()), live.Server(k8s)
-			buildertest.Drive(r).PKI.Reader = k8s
+			buildertest.Drive(r)
 			update(t, cp, row.edit)
 			passOf(t, r, cp)
 			sent := objectsIn(writes.Take())

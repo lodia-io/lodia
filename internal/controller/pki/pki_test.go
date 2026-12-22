@@ -596,9 +596,79 @@ func replaceSecret(t *testing.T, s *corev1.Secret, content map[string][]byte) {
 	}
 }
 
+type reads struct{ gotten, listed []client.Object }
+
+type notedReader struct {
+	client.Reader
+	*reads
+}
+
+func (n notedReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	err := n.Reader.Get(ctx, key, obj, opts...)
+	if err == nil {
+		n.gotten = append(n.gotten, obj.DeepCopyObject().(client.Object))
+	}
+	return err
+}
+
+func (n notedReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if err := n.Reader.List(ctx, list, opts...); err != nil {
+		return err
+	}
+	return meta.EachListItem(list, func(obj runtime.Object) error {
+		n.listed = append(n.listed, obj.DeepCopyObject().(client.Object))
+		return nil
+	})
+}
+
+type notedClient struct {
+	client.Client
+	noted notedReader
+}
+
+func (n notedClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	return n.noted.Get(ctx, key, obj, opts...)
+}
+
+func (n notedClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	return n.noted.List(ctx, list, opts...)
+}
+
+func answer(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane, secrets []metav1.PartialObjectMetadata, memory *pki.Memory) *pki.Answered {
+	t.Helper()
+	read, noting := &reads{}, *r
+	noting.Client = notedClient{Client: r.Client, noted: notedReader{Reader: r.Client, reads: read}}
+	noting.Reader = notedReader{Reader: r.Reader, reads: read}
+	answered := noting.Answer(t.Context(), cp, cp.Status.Endpoint, secrets, memory)
+	if answered.Err != nil {
+		return answered
+	}
+	for _, each := range []struct {
+		objects []client.Object
+		listed  bool
+	}{{read.gotten, false}, {read.listed, true}} {
+		for _, obj := range each.objects {
+			if memory.LeavesOut(obj, each.listed) {
+				t.Errorf("a run read %T %s, which its digest leaves out", obj, obj.GetName())
+			}
+		}
+	}
+	return answered
+}
+
 func run(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) *pki.Answered {
 	t.Helper()
-	return r.Answer(t.Context(), cp, cp.Status.Endpoint)
+	return answer(t, r, cp, labelledSecrets(t, cp), &pki.Memory{})
+}
+
+func labelledSecrets(t *testing.T, cp *lodiav1alpha1.ControlPlane) []metav1.PartialObjectMetadata {
+	t.Helper()
+	secrets := &metav1.PartialObjectMetadataList{}
+	secrets.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("SecretList"))
+	if err := k8s.List(t.Context(), secrets, client.InNamespace(cp.Namespace), client.MatchingLabels{lodiav1alpha1.ControlPlaneLabel: cp.Name}); err != nil {
+		t.Fatal(err)
+	}
+	return secrets.Items
 }
 
 func attempt(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) (ctrl.Result, error) {

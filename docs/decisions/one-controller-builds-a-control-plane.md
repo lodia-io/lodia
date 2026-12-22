@@ -28,7 +28,9 @@ Its rules:
   A write waits for it 40 seconds at most, before its turn.
   A fleet that cannot be read stops nothing else.
 - **What etcd and the Deployments need of PKI stays in memory, without a private key:** the newest whole generation of etcd's certificates, the other Secrets' hashes, the public keys.
-  Where PKI could not look there is no answer, and the Deployments wait.
+- **PKI runs only once something that its last run read has changed, or a time has come**, such as a renewal's.
+  After a run that failed, or left `CertificatesReady` not True, it runs in the next pass too.
+  One that could not look leaves the last answer, and without one the Deployments wait.
 - **What etcd's sampler tells is decided again until a pass finds it on record.**
   It dials etcd, so it stays a controller.
 - While a tenant is paused, its status alone is written, and that of its rotations.
@@ -40,6 +42,7 @@ Its rules:
   Each step takes a write, an event and a pass of the other, and a new tenant waits for each.
 - The one that decides goes by what the other said last, which can be older than the objects.
 - A pass that finds nothing to change [sends nothing](a-pass-starts-from-the-cache.md), so one more part in it costs processor time alone.
+  A run of PKI lists Secrets, so it is skipped.
 - HyperShift's [loop over its components](https://github.com/openshift/hypershift/blob/0a5e8e3d597e98413099a62238ec8e5948fe9fef/control-plane-operator/controllers/hostedcontrolplane/hostedcontrolplane_controller.go#L1566-L1574) goes on past one that fails.
 
 ## Rejected
