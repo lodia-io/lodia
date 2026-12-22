@@ -92,7 +92,7 @@ func (s *Latches) send(ctx context.Context, cp client.Object) {
 	}
 }
 
-// same leaves reportTime out.
+// same leaves completionTime out.
 func same(a, b lodiav1alpha1.MemberRestoreStatus) bool {
 	return a.Member == b.Member && a.DetectionTime.Equal(&b.DetectionTime) && a.From == b.From
 }

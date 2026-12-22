@@ -26,6 +26,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/controller/controlplane"
+	"go.lodia.io/lodia/internal/etcddruid/druidtest"
 	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/testenv"
 )
@@ -59,7 +60,7 @@ func (a anchored) Since(t time.Time) time.Duration { return a.Now().Sub(t) }
 
 func TestMain(m *testing.M) {
 	testenv.SkipUnlessAvailable("the tests of the decision")
-	env := testenv.Start(testenv.Options{})
+	env := buildertest.Start(testenv.Options{})
 	k8s = env.Client
 	if err := buildertest.Node(context.Background(), k8s, "node", "192.0.2.10"); err != nil {
 		env.Fatal("node", err)
@@ -75,8 +76,11 @@ func TestMain(m *testing.M) {
 	if err := b.SetupWithManager(mgr, 1); err != nil {
 		env.Fatal("controller", err)
 	}
+	if err := druidtest.SetupWithManager(mgr, k8s); err != nil {
+		env.Fatal("etcd-druid's stand-in", err)
+	}
 	env.StartManager(mgr)
-	unmanaged := testenv.Start(testenv.Options{})
+	unmanaged := buildertest.Start(testenv.Options{})
 	quiet = unmanaged.Client
 	code := m.Run()
 	unmanaged.Finish(0)
@@ -137,7 +141,7 @@ func TestTheTargetFollowsTheVersionWithinAMinorThroughAnUpgrade(t *testing.T) {
 func TestReadyFollowsTheReadinessConditions(t *testing.T) {
 	cp := controlPlane(t, "v1.38.1")
 	testenv.Eventually(t, func() error {
-		return expectReady(t, cp, metav1.ConditionUnknown, lodiav1alpha1.ReasonLatestGenerationNotObserved, "CertificatesReady is not reported for generation 1; also APIServerReady (WaitingForCertificates)", 1, 0)
+		return expectReady(t, cp, metav1.ConditionUnknown, lodiav1alpha1.ReasonLatestGenerationNotObserved, "CertificatesReady is not reported for generation 1; also DatastoreReady (DatastoreClassNotFound), APIServerReady (WaitingForCertificates)", 1, 0)
 	})
 
 	buildertest.TakeUp(t, k8s, cp)
@@ -168,7 +172,7 @@ func TestReadyFollowsTheReadinessConditions(t *testing.T) {
 			return err
 		}
 		return expectProgressing(t, cp, lodiav1alpha1.ReasonLatestGenerationNotObserved,
-			"generation 2 is not taken up yet: CertificatesReady at 1, DatastoreReady at 1, APIServerReady at 1, AccessReady at 1, AddonsApplied at 1, Reachable at 1, ControllersLeading at 1")
+			"generation 2 is not taken up yet: CertificatesReady at 1, APIServerReady at 1, AccessReady at 1, AddonsApplied at 1, Reachable at 1, ControllersLeading at 1")
 	})
 }
 
@@ -186,7 +190,7 @@ func TestAMissingInputLeavesReadyAtTheObjectsGeneration(t *testing.T) {
 			return err
 		}
 		return expectProgressing(t, cp, lodiav1alpha1.ReasonLatestGenerationNotObserved,
-			"generation 2 is not taken up yet: CertificatesReady at 1, DatastoreReady at 1, APIServerReady at 1, AccessReady at 1, AddonsApplied at 1, Reachable at 1")
+			"generation 2 is not taken up yet: CertificatesReady at 1, APIServerReady at 1, AccessReady at 1, AddonsApplied at 1, Reachable at 1")
 	})
 
 	apiServerCounts(t, cp, unready)
@@ -196,7 +200,7 @@ func TestAMissingInputLeavesReadyAtTheObjectsGeneration(t *testing.T) {
 }
 
 func TestProgressingNamesTheLagAfterUnsupportedAndBeforeTheRollout(t *testing.T) {
-	const generationTwo = "generation 2 is not taken up yet: CertificatesReady at 1, DatastoreReady at 1, APIServerReady at 1, AccessReady at 1, AddonsApplied at 1, Reachable at 1, ControllersLeading at 1"
+	const generationTwo = "generation 2 is not taken up yet: CertificatesReady at 1, APIServerReady at 1, AccessReady at 1, AddonsApplied at 1, Reachable at 1, ControllersLeading at 1"
 	cp := ran(t, "v1.38.0", func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}
 	})

@@ -2624,6 +2624,12 @@ spec:
                   memberRestore is the last etcd member that came back from the store's snapshots or empty; Lodia restarts the API server, then the controller manager and the scheduler, once for each.
                   The next one replaces it.
                 properties:
+                  completionTime:
+                    description: completionTime is when Lodia found the API server,
+                      the controller manager and the scheduler restarted for it, every
+                      replica of theirs; until then DatastoreReady says MemberRestored.
+                    format: date-time
+                    type: string
                   detectionTime:
                     description: detectionTime is when an operator replica found the
                       new data life, up to about two minutes after it began, or one
@@ -2644,11 +2650,6 @@ spec:
                     description: member is the member's name.
                     maxLength: 253
                     minLength: 1
-                    type: string
-                  reportTime:
-                    description: reportTime is when DatastoreReady first reported
-                      it, as MemberRestored.
-                    format: date-time
                     type: string
                 required:
                 - detectionTime
@@ -2715,7 +2716,7 @@ spec:
               restore:
                 description: |-
                   restore is the restore this ControlPlane's data came from.
-                  The Datastore controller writes it and keeps it for the ControlPlane's life, with or without a store.
+                  The builder writes it and keeps it for the ControlPlane's life, with or without a store.
                 properties:
                   backupRef:
                     description: backupRef is the Backup restored.
@@ -2804,7 +2805,7 @@ spec:
               snapshots:
                 description: |-
                   snapshots is where this ControlPlane's continuous snapshots are.
-                  The Datastore controller writes it from the Etcd while one exists, and from the target of a restore's copy before that copy starts, keeps it while no Etcd exists, and removes it during the deletion once the prefix is found empty or kept.
+                  The builder writes it from the Etcd while one exists, and from the target of a restore's copy before that copy starts, keeps it while no Etcd exists, and removes it during the deletion once the prefix is found empty or kept.
                 properties:
                   bucket:
                     description: bucket is the bucket in the store.

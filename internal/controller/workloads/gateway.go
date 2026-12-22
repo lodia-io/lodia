@@ -198,7 +198,7 @@ func (p *Parts) attach(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 		case current != nil && unchanged(current, desired):
 			writes.Judge(route, objectwrite.Result{Name: result.Name, Applied: true})
 		case current != nil && p.Held(cp):
-			out.tries = append(out.tries, route)
+			out.Tries = append(out.Tries, route)
 		default:
 			var conflict *metav1.Condition
 			if result, conflict = p.write(ctx, cp, writes, gw, port, desired, result); conflict != nil {
@@ -222,7 +222,7 @@ func (p *Parts) attach(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 	// Without this ControlPlane's own route it would be for another's.
 	if policy := (objectwrite.Object{Render: konnectivityPolicy(cp), Condition: routed.conditionType}); p.BackendTrafficPolicy && ours[konnectivityRoute(cp.Name)] {
 		note(writes.Apply(ctx, policy)[0])
-		out.tries = append(out.tries, policy)
+		out.Tries = append(out.Tries, policy)
 	}
 	writes.Whole(routed.conditionType)
 	if len(absent) > 0 {

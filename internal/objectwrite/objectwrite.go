@@ -98,10 +98,17 @@ type Object struct {
 	Repair func(stored client.Object) ([]byte, error)
 	// Grant is what the grant would send, where that is not Render.
 	Grant client.Object
-	// Named is what a trial calls Grant where its kind and name do not say enough.
+	// Named is what a message calls the object where its kind and name do not say enough.
 	Named string
-	// Explain says why a dry run of Grant was refused.
+	// Explain says why a write or a dry run was refused, as the end of the message.
 	Explain func(refused error) (string, error)
+}
+
+func (o Object) explain(refused error) (string, error) {
+	if o.Explain == nil {
+		return inTheLog, nil
+	}
+	return o.Explain(refused)
 }
 
 type Result struct {
@@ -113,6 +120,8 @@ type Result struct {
 	Applied bool
 	// Refused is the API server's answer, and Failed any other error.
 	Refused, Failed error
+	// Why ends the message on Refused, and is empty for the reason that is in the log.
+	Why string
 	// Owner keeps the object in this tenant's place.
 	Owner *metav1.OwnerReference
 	// LeftOut says that it mounts a ConfigMap that did not get written.
@@ -262,11 +271,13 @@ func (p *Pass) write(ctx context.Context, o Object, result *Result) {
 		}
 		err = errors.Join(err, readErr)
 	}
-	if refused(err) {
-		result.Refused = err
-	} else {
+	if !refused(err) {
 		result.Failed = err
+		return
 	}
+	var unexplained error
+	result.Why, unexplained = o.explain(err)
+	result.Refused = errors.Join(err, unexplained)
 }
 
 // apply sends nothing while stored is as the last apply of the same content left it.

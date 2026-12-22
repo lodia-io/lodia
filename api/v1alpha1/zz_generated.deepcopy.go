@@ -1869,8 +1869,8 @@ func (in *MaintenanceWindow) DeepCopy() *MaintenanceWindow {
 func (in *MemberRestoreStatus) DeepCopyInto(out *MemberRestoreStatus) {
 	*out = *in
 	in.DetectionTime.DeepCopyInto(&out.DetectionTime)
-	if in.ReportTime != nil {
-		in, out := &in.ReportTime, &out.ReportTime
+	if in.CompletionTime != nil {
+		in, out := &in.CompletionTime, &out.CompletionTime
 		*out = (*in).DeepCopy()
 	}
 }

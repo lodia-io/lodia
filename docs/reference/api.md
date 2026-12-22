@@ -573,8 +573,8 @@ ControlPlaneStatus is what Lodia observed and did.
 | `endpoint` | [EndpointStatus](#endpointstatus) | Where the control plane is reachable. |
 | `certificatesNotAfter` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The earliest expiry among the certificates PKI's Secrets hold for this ControlPlane, its CAs among them. It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged client CA and kubelet signer, and a previous etcd generation. |
 | `datastore` | [DatastoreStatus](#datastorestatus) | The store in use. |
-| `snapshots` | [SnapshotLocation](#snapshotlocation) | Where this ControlPlane's continuous snapshots are. The Datastore controller writes it from the Etcd while one exists, and from the target of a restore's copy before that copy starts, keeps it while no Etcd exists, and removes it during the deletion once the prefix is found empty or kept. |
-| `restore` | [RestoreStatus](#restorestatus) | The restore this ControlPlane's data came from. The Datastore controller writes it and keeps it for the ControlPlane's life, with or without a store. |
+| `snapshots` | [SnapshotLocation](#snapshotlocation) | Where this ControlPlane's continuous snapshots are. The builder writes it from the Etcd while one exists, and from the target of a restore's copy before that copy starts, keeps it while no Etcd exists, and removes it during the deletion once the prefix is found empty or kept. |
+| `restore` | [RestoreStatus](#restorestatus) | The restore this ControlPlane's data came from. The builder writes it and keeps it for the ControlPlane's life, with or without a store. |
 | `memberRestore` | [MemberRestoreStatus](#memberrestorestatus) | The last etcd member that came back from the store's snapshots or empty; Lodia restarts the API server, then the controller manager and the scheduler, once for each. The next one replaces it. |
 | `nodes` | [NodesStatus](#nodesstatus) | nodes summarise the tenant's nodes. |
 | `health` | [HealthStatus](#healthstatus) | Present while Lodia holds the controller manager. |
@@ -726,7 +726,7 @@ HostPort is a host and a port.
 
 ### DatastoreStatus
 
-DatastoreStatus is the store the API server uses. The Datastore controller writes it whole once the store exists.
+DatastoreStatus is the store the API server uses. The builder writes it whole once the store exists.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -765,7 +765,7 @@ StoreProvider is the kind of an object store: S3, GCS, ABS or Swift.
 
 ### RestoreStatus
 
-RestoreStatus is a completed restore from a Backup: the Datastore controller writes it once the restored data is cleaned up and a full snapshot of it is in the store.
+RestoreStatus is a completed restore from a Backup: the builder writes it once the restored data is cleaned up and a full snapshot of it is in the store.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -792,7 +792,7 @@ MemberRestoreStatus is a member of the dedicated etcd that came back with a new 
 | `member` **required** | string | The member's name. |
 | `detectionTime` **required** | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When an operator replica found the new data life, up to about two minutes after it began, or one second after the detectionTime of the record it replaced when that is not earlier. |
 | `from` **required** | [MemberRestoreFrom](#memberrestorefrom) | Snapshots for a member restored from the store's snapshots, which lost the writes after the last delta snapshot, and Empty for one that started empty, which lost every write. One of Snapshots, Empty. |
-| `reportTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When DatastoreReady first reported it, as MemberRestored. |
+| `completionTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When Lodia found the API server, the controller manager and the scheduler restarted for it, every replica of theirs; until then DatastoreReady says MemberRestored. |
 
 ### MemberRestoreFrom
 
@@ -1035,7 +1035,7 @@ BackupSpec names the ControlPlane to snapshot.
 ### BackupStatus
 
 BackupStatus is the copy's progress, what it was taken of, and where it is.
-The backup reconciler of the Datastore controller writes it.
+The backup reconciler writes it.
 
 | Field | Type | |
 | --- | --- | --- |

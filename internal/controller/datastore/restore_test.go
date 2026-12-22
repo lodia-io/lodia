@@ -45,8 +45,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
@@ -65,6 +67,12 @@ type restoredEtcd struct {
 var restoredEtcds sync.Map
 
 var errUnanswered = errors.New("injected: the etcd did not answer")
+
+func operatorBy(c client.Client, clk clock.PassiveClock) *controlplane.Reconciler {
+	r := builder(c, apiReader, revision)
+	r.Datastore.Clock = clk
+	return r
+}
 
 func dialRestored(_ context.Context, etcd *etcddruid.Store) (*clientv3.Client, error) {
 	value, ok := restoredEtcds.Load(etcd.Namespace() + "/" + etcd.Name())
@@ -963,20 +971,20 @@ func TestAFullSnapshotThatEndsShortOfTheMarkerIsSentAgain(t *testing.T) {
 	setReady(quorate(readyAt))
 	r.etcd.unreachable.Store(false)
 	marker := r.cleanedUp(t)
-	reconciler := &datastore.Reconciler{Client: cached, Reader: apiReader, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: now, Latches: datastore.NewLatches()}
+	reconciler := operatorBy(cached, now)
 	pass := func() (time.Duration, error) {
 		result, err := decide(t, reconciler, r.ns, restoredCP)
 		return result.RequeueAfter, err
 	}
 	refused := errors.New("injected: the API server refused the delete")
-	refusing := &datastore.Reconciler{Client: interceptor.NewClient(k8s, interceptor.Funcs{
+	refusing := operatorBy(interceptor.NewClient(k8s, interceptor.Funcs{
 		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 			if _, ok := obj.(*druidv1alpha1.EtcdOpsTask); ok {
 				return refused
 			}
 			return c.Delete(ctx, obj, opts...)
 		},
-	}), Reader: apiReader, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: now, Latches: datastore.NewLatches()}
+	}), now)
 	ops := r.opsTask(t)
 	if !ops.CreationTimestamp.After(readyAt) {
 		t.Fatalf("the first EtcdOpsTask was created at %s, not after the Etcd was ready at %s", ops.CreationTimestamp.UTC(), readyAt.UTC())
@@ -1117,9 +1125,9 @@ func TestARestoreSurvivesAFailureAtEachStep(t *testing.T) {
 		r.etcd.present(t, "/registry/minions/b-node")
 	}
 	t.Run("the copy task refused", func(t *testing.T) {
-		var binding *admissionregistrationv1.ValidatingAdmissionPolicyBinding
+		var refused *refusal
 		r := newRestore(t, restoreSetup{before: func(r *restore) {
-			binding = refuse(t, r.ns, admissionregistrationv1.Rule{APIGroups: []string{druidv1alpha1.SchemeGroupVersion.Group}, APIVersions: []string{"v1alpha1"}, Resources: []string{"etcdcopybackupstasks"}}, func() client.Object {
+			refused = refuse(t, r.ns, admissionregistrationv1.Rule{APIGroups: []string{druidv1alpha1.SchemeGroupVersion.Group}, APIVersions: []string{"v1alpha1"}, Resources: []string{"etcdcopybackupstasks"}}, func() client.Object {
 				return &druidv1alpha1.EtcdCopyBackupsTask{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: r.ns}, Spec: druidv1alpha1.EtcdCopyBackupsTaskSpec{SourceStore: druidv1alpha1.StoreSpec{Prefix: "p"}, TargetStore: druidv1alpha1.StoreSpec{Prefix: "p"}}}
 			})
 		}})
@@ -1129,21 +1137,19 @@ func TestARestoreSurvivesAFailureAtEachStep(t *testing.T) {
 			}
 			return nil
 		})
-		if err := k8s.Delete(t.Context(), binding); err != nil {
-			t.Fatal(err)
-		}
+		refused.lift(t)
+		touch(t, r.ns, restoredCP)
 		r.copied(t)
 		survives(t, r, r.cleanedUp(t))
 	})
 	t.Run("the Etcd refused after the copy", func(t *testing.T) {
 		r := newRestore(t, restoreSetup{})
 		task := r.waitCopyTask(t)
-		binding := refuseEtcds(t, r.ns)
+		refused := refuseEtcds(t, r.ns)
 		finishCopy(t, r.ns, task.Name, druidv1alpha1.EtcdCopyBackupsTaskSucceeded, "")
 		waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, "the API server refuses Etcd b-etcd")
-		if err := k8s.Delete(t.Context(), binding); err != nil {
-			t.Fatal(err)
-		}
+		refused.lift(t)
+		touch(t, r.ns, restoredCP)
 		r.copied(t)
 		if again := r.copyTask(t); again.UID != task.UID {
 			t.Errorf("the copy ran again: task %s, then %s", task.UID, again.UID)
@@ -1205,7 +1211,7 @@ func TestARestoreSurvivesAFailureAtEachStep(t *testing.T) {
 	})
 	t.Run("the EtcdOpsTask refused", func(t *testing.T) {
 		r := newRestore(t, restoreSetup{})
-		binding := refuse(t, r.ns, admissionregistrationv1.Rule{APIGroups: []string{druidv1alpha1.SchemeGroupVersion.Group}, APIVersions: []string{"v1alpha1"}, Resources: []string{"etcdopstasks"}}, func() client.Object {
+		refused := refuse(t, r.ns, admissionregistrationv1.Rule{APIGroups: []string{druidv1alpha1.SchemeGroupVersion.Group}, APIVersions: []string{"v1alpha1"}, Resources: []string{"etcdopstasks"}}, func() client.Object {
 			return &druidv1alpha1.EtcdOpsTask{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: r.ns}, Spec: druidv1alpha1.EtcdOpsTaskSpec{
 				Config: druidv1alpha1.EtcdOpsTaskConfig{OnDemandSnapshot: &druidv1alpha1.OnDemandSnapshotConfig{Type: druidv1alpha1.OnDemandSnapshotTypeFull}}, EtcdName: new("b-etcd"),
 			}}
@@ -1224,9 +1230,8 @@ func TestARestoreSurvivesAFailureAtEachStep(t *testing.T) {
 			}
 			return nil
 		})
-		if err := k8s.Delete(t.Context(), binding); err != nil {
-			t.Fatal(err)
-		}
+		refused.lift(t)
+		touch(t, r.ns, restoredCP)
 		var ops *druidv1alpha1.EtcdOpsTask
 		testenv.Eventually(t, func() error {
 			if ops = r.opsTask(t); ops == nil {
@@ -1253,7 +1258,7 @@ func TestARestoreSurvivesAFailureAtEachStep(t *testing.T) {
 		r.copied(t)
 		reconciled(t, r.ns, restoredCP)
 		marker := r.cleanedUp(t)
-		binding := refuseEtcds(t, r.ns)
+		refused := refuseEtcds(t, r.ns)
 		createLease(t, r.ns, restoredCP+"-etcd-full-snap", strconv.FormatInt(marker, 10))
 		waitCondition(t, r.ns, restoredCP, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "has quorum, 1 of 1 members ready; the API server refuses Etcd b-etcd")
 		testenv.Eventually(t, func() error {
@@ -1262,9 +1267,8 @@ func TestARestoreSurvivesAFailureAtEachStep(t *testing.T) {
 			}
 			return nil
 		})
-		if err := k8s.Delete(t.Context(), binding); err != nil {
-			t.Fatal(err)
-		}
+		refused.lift(t)
+		touch(t, r.ns, restoredCP)
 		waitEtcd(t, r.ns, restoredCP, func(etcd *druidv1alpha1.Etcd) error {
 			if etcd.Spec.Replicas != 3 {
 				return fmt.Errorf("%d members", etcd.Spec.Replicas)
@@ -1434,148 +1438,6 @@ func release(t *testing.T, obj client.Object) {
 	}
 }
 
-func TestACompletedRestoreKeepsItsRecordWithoutAnEtcd(t *testing.T) {
-	t.Parallel()
-	completed := func(t *testing.T) (*restore, lodiav1alpha1.RestoreStatus) {
-		t.Helper()
-		r := newRestore(t, restoreSetup{})
-		r.copied(t)
-		return r, r.complete(t, r.cleanedUp(t)).Status.Restore
-	}
-	kept := func(t *testing.T, r *restore, want lodiav1alpha1.RestoreStatus, reason string) func() error {
-		return func() error {
-			cp := r.controlPlane(t)
-			if !reflect.DeepEqual(cp.Status.Restore, want) {
-				return fmt.Errorf("status.restore is %+v, want %+v", cp.Status.Restore, want)
-			}
-			if ready := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); ready.Reason != reason {
-				return fmt.Errorf("DatastoreReady is %s/%s %q, want %s", ready.Status, ready.Reason, ready.Message, reason)
-			}
-			return nil
-		}
-	}
-
-	t.Run("the Etcd refused", func(t *testing.T) {
-		r, record := completed(t)
-		if err := k8s.Delete(t.Context(), r.backup); err != nil {
-			t.Fatal(err)
-		}
-		binding := refuseEtcds(t, r.ns)
-		first := getEtcd(t, r.ns, restoredCP)
-		if err := k8s.Delete(t.Context(), first); err != nil {
-			t.Fatal(err)
-		}
-		waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, "the API server refuses Etcd b-etcd")
-		consistently(t, kept(t, r, record, lodiav1alpha1.ReasonRefused))
-		if err := k8s.Delete(t.Context(), binding); err != nil {
-			t.Fatal(err)
-		}
-		etcd := waitEtcd(t, r.ns, restoredCP, func(etcd *druidv1alpha1.Etcd) error {
-			if etcd.UID == first.UID {
-				return errors.New("the deleted Etcd is still there")
-			}
-			return nil
-		})
-		if etcd.Spec.Replicas != 1 || !reflect.DeepEqual(etcd.Spec.Backup.Store, first.Spec.Backup.Store) {
-			t.Errorf("the Etcd created again asks for %d members with store %+v, want 1 with %+v", etcd.Spec.Replicas, etcd.Spec.Backup.Store, first.Spec.Backup.Store)
-		}
-		waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "")
-		consistently(t, func() error {
-			if task := r.copyTask(t); task != nil {
-				return fmt.Errorf("EtcdCopyBackupsTask %s copies the Backup again", task.Name)
-			}
-			return kept(t, r, record, lodiav1alpha1.ReasonProvisioning)()
-		})
-	})
-
-	t.Run("a foreign Etcd", func(t *testing.T) {
-		r, record := completed(t)
-		pause(t, r.ns, restoredCP)
-		if err := k8s.Delete(t.Context(), getEtcd(t, r.ns, restoredCP)); err != nil {
-			t.Fatal(err)
-		}
-		testenv.Eventually(t, func() error {
-			return gone(k8s.Get(t.Context(), client.ObjectKey{Namespace: r.ns, Name: restoredCP + "-etcd"}, &druidv1alpha1.Etcd{}))
-		})
-		create(t, &druidv1alpha1.Etcd{
-			ObjectMeta: metav1.ObjectMeta{Name: restoredCP + "-etcd", Namespace: r.ns},
-			Spec:       druidv1alpha1.EtcdSpec{Replicas: 1, Labels: map[string]string{"app": "etcd"}},
-		})
-		setPaused(t, r.ns, restoredCP, false)
-		waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonVolumesExist, "Etcd b-etcd is not this ControlPlane's, it has no controller")
-		reconcileNow(t, r.ns, restoredCP)
-		consistently(t, kept(t, r, record, lodiav1alpha1.ReasonVolumesExist))
-	})
-
-	t.Run("the deletion", func(t *testing.T) {
-		r, record := completed(t)
-		done := r.controlPlane(t)
-		etcd := getEtcd(t, r.ns, restoredCP)
-		hold(t, etcd)
-		hold(t, done)
-		if err := k8s.Delete(t.Context(), done); err != nil {
-			t.Fatal(err)
-		}
-		waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, "the ControlPlane is being deleted")
-		if err := kept(t, r, record, lodiav1alpha1.ReasonDeleting)(); err != nil {
-			t.Fatal(err)
-		}
-
-		release(t, etcd)
-		testenv.Eventually(t, func() error {
-			if cp := r.controlPlane(t); controllerutil.ContainsFinalizer(cp, lodiav1alpha1.DatastoreFinalizer) {
-				return errors.New("the Datastore finalizer is still there")
-			}
-			return nil
-		})
-		if err := kept(t, r, record, lodiav1alpha1.ReasonDeleting)(); err != nil {
-			t.Error(err)
-		}
-		if cp := r.controlPlane(t); len(cp.Status.Datastore.EtcdServers) > 0 {
-			t.Errorf("status.datastore is %+v once the Etcd is gone", cp.Status.Datastore)
-		}
-		release(t, done)
-	})
-
-	t.Run("DatastoreReady removed", func(t *testing.T) {
-		r, record := completed(t)
-		updates, err := k8s.Watch(t.Context(), &lodiav1alpha1.ControlPlaneList{}, client.InNamespace(r.ns))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer updates.Stop()
-		cp := r.controlPlane(t)
-		i := slices.IndexFunc(cp.Status.Conditions, func(c metav1.Condition) bool { return c.Type == lodiav1alpha1.ConditionDatastoreReady })
-		remove := fmt.Appendf(nil, `[{"op":"test","path":"/status/conditions/%d/type","value":%q},{"op":"remove","path":"/status/conditions/%d"}]`, i, lodiav1alpha1.ConditionDatastoreReady, i)
-		if err := k8s.Status().Patch(t.Context(), cp, client.RawPatch(types.JSONPatchType, remove), client.FieldOwner("someone-else")); err != nil {
-			t.Fatal(err)
-		}
-		deadline := time.After(30 * time.Second)
-		for first := false; ; {
-			select {
-			case event := <-updates.ResultChan():
-				fresh, ok := event.Object.(*lodiav1alpha1.ControlPlane)
-				if !ok {
-					t.Fatalf("the watch sent %s %T", event.Type, event.Object)
-				}
-				if !reflect.DeepEqual(fresh.Status.Restore, record) {
-					t.Fatalf("a write left status.restore %+v, want %+v", fresh.Status.Restore, record)
-				}
-				ready := meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
-				switch {
-				case ready == nil:
-				case ready.Reason == lodiav1alpha1.ReasonReconciling:
-					first = true
-				case first && ready.Status == metav1.ConditionTrue:
-					return
-				}
-			case <-deadline:
-				t.Fatal("DatastoreReady did not come back through the first pass's Reconciling")
-			}
-		}
-	})
-}
-
 func TestAnEtcdCreatedAgainAfterARestoreNeedsNoBackup(t *testing.T) {
 	t.Parallel()
 	r := newRestore(t, restoreSetup{})
@@ -1585,11 +1447,12 @@ func TestAnEtcdCreatedAgainAfterARestoreNeedsNoBackup(t *testing.T) {
 	if err := k8s.Delete(t.Context(), r.backup); err != nil {
 		t.Fatal(err)
 	}
-	pause(t, r.ns, restoredCP)
+	takeAway(t, r.ns, restoredCP)
 	if err := k8s.Delete(t.Context(), getEtcd(t, r.ns, restoredCP)); err != nil {
 		t.Fatal(err)
 	}
-	reconciler := &datastore.Reconciler{Client: unpaused(k8s), Reader: apiReader, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: datastore.NewLatches()}
+	reconciler := operatorAt(k8s, revision)
+	buildertest.Decide(t, reconciler, r.controlPlane(t))
 	mustPass(t, reconciler, r.ns, restoredCP)
 	getEtcd(t, r.ns, restoredCP)
 	if cp := r.controlPlane(t); !reflect.DeepEqual(cp.Status.Restore, completed) {
@@ -1708,7 +1571,7 @@ func TestAFailedCopyStaysAMinute(t *testing.T) {
 	failed := time.Now().Truncate(time.Second)
 	failCopy(t, r.ns, task.Name, "the bucket is gone", failed)
 	now := clocktesting.NewFakePassiveClock(failed.Add(time.Minute - time.Second))
-	reconciler := &datastore.Reconciler{Client: cached, Reader: apiReader, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: now, Latches: datastore.NewLatches()}
+	reconciler := operatorBy(cached, now)
 	pass := func() (time.Duration, error) {
 		result, err := decide(t, reconciler, r.ns, restoredCP)
 		return result.RequeueAfter, err
@@ -1734,7 +1597,7 @@ func TestAFailedCopyStaysAMinute(t *testing.T) {
 			return c.Delete(ctx, obj, opts...)
 		},
 	})
-	if _, err := decide(t, &datastore.Reconciler{Client: refusing, Reader: apiReader, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: now, Latches: datastore.NewLatches()}, r.ns, restoredCP); !errors.Is(err, refused) {
+	if _, err := decide(t, operatorBy(refusing, now), r.ns, restoredCP); !errors.Is(err, refused) {
 		t.Fatalf("a pass whose delete was refused returned %v, want %v", err, refused)
 	}
 	if again := r.copyTask(t); again == nil || again.UID != task.UID || !again.DeletionTimestamp.IsZero() {
@@ -1759,8 +1622,7 @@ func TestAFailedCopyReplacedBeforeItsDeleteStays(t *testing.T) {
 	failed := time.Now().Truncate(time.Second)
 	failCopy(t, r.ns, task.Name, "the bucket is gone", failed)
 	racing := &replacing{WithWatch: k8s, t: t, kind: &druidv1alpha1.EtcdCopyBackupsTask{}}
-	reconciler := &datastore.Reconciler{Client: racing, Reader: apiReader, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clocktesting.NewFakePassiveClock(failed.Add(time.Minute)), Latches: datastore.NewLatches()}
-	if _, err := decide(t, reconciler, r.ns, restoredCP); !apierrors.IsConflict(err) {
+	if _, err := decide(t, operatorBy(racing, clocktesting.NewFakePassiveClock(failed.Add(time.Minute))), r.ns, restoredCP); !apierrors.IsConflict(err) {
 		t.Fatalf("a pass whose failed copy was replaced before its delete returned %v, want a conflict", err)
 	}
 	if racing.replaced == "" {

@@ -5,7 +5,7 @@ Decided 2026-12-01.
 ## Decision
 
 - **One package builds every client of an object store.**
-  The Datastore controller and the backup reconciler call its `Delete`, and their tests give them a fake.
+  The builder and the backup reconciler call its `Delete`, and their tests give them a fake.
 - **A client takes its credentials from the store's Secret alone,** the class's or its copy in the tenant's namespace, read as etcd-backup-restore reads it.
   The SDK's default chain is never used: no environment, no file, no identity of the machine.
 - **`Delete` takes only a prefix that ends in an object's own UIDs.**
@@ -26,7 +26,7 @@ Decided 2026-12-01.
 - An answer of 200 is not yet a listing.
   The SDK reads an empty body, JSON or a web page as a listing without objects ([deserializers.go](https://github.com/aws/aws-sdk-go-v2/blob/service/s3/v1.117.1/service/s3/deserializers.go#L11841-L11843)).
   With a wrong endpoint Lodia would forget the snapshots and delete none.
-- Ten workers share the Datastore controller, and a store that hangs must not take them all.
+- Twenty workers build every tenant, and a store that hangs must not take them all.
 
 ## Rejected
 

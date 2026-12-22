@@ -28,14 +28,12 @@ var gone = lodiav1alpha1.UIDReference{Name: "prod", UID: "0b6c2f4e-8d1a-4c3e-9f5
 func TestAHeldRestoreRunsNoControllerManagerAndCountsItAvailable(t *testing.T) {
 	ns := namespace(t)
 	prod := source(t, ns)
-	cp := restored(t, ns, lodiav1alpha1.RestorePending)
+	cp := restoredFrom(t, prod, lodiav1alpha1.RestorePending)
 	for _, step := range []struct {
 		name, unmet string
 		change      func()
 	}{
-		{"nothing", "spec.restoreFrom.release is Pending; the restore is not complete; AddonsApplied is not True for generation 1", func() {}},
-		{"the restore completed", "spec.restoreFrom.release is Pending; ControlPlane prod (UID " + string(prod.UID) + "), the Backup's source, exists; AddonsApplied is not True for generation 1",
-			func() { setRestore(t, cp, lodiav1alpha1.UIDReference{Name: prod.Name, UID: prod.UID}) }},
+		{"nothing", "spec.restoreFrom.release is Pending; ControlPlane prod (UID " + string(prod.UID) + "), the Backup's source, exists; AddonsApplied is not True for generation 1", func() {}},
 		{"AddonsApplied", "spec.restoreFrom.release is Pending; ControlPlane prod (UID " + string(prod.UID) + "), the Backup's source, exists",
 			func() { setTrue(t, cp, lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ReasonApplied) }},
 		{"the source's deletion", "spec.restoreFrom.release is Pending", func() {
@@ -67,23 +65,28 @@ func TestARestoredControlPlaneWhoseControllerManagerIsHeldGetsAKubernetesVersion
 	})
 }
 
-func TestARestoreNotCompleteKeepsItsControllerManagerHeld(t *testing.T) {
-	cp := restored(t, namespace(t), lodiav1alpha1.RestoreReleased)
+func TestNoDeploymentIsMadeBeforeTheRestoreIsDone(t *testing.T) {
+	cp := create(t, namespace(t), loadBalancer(), restoring(lodiav1alpha1.RestoreReleased))
+	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
+	inputsReady(t, cp)
 	setTrue(t, cp, lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ReasonApplied)
 	reconcileNow(t, cp)
-	if err := expectAt(cp, 1, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, heldUntil+"the restore is not complete"); err != nil {
+	if err := expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "DatastoreReady is not True"); err != nil {
 		t.Error(err)
 	}
-	if n := controllerManagers(t, cp); n != 0 {
-		t.Errorf("the controller manager of a restore that is not complete runs %d replicas", n)
+	if n := deployments(t, cp); n != 0 {
+		t.Fatalf("%d Deployments run over an etcd whose restore is not done", n)
+	}
+	setRestore(t, cp, gone)
+	if n := *eventuallyDeployment(t, cp, "kube-controller-manager").Spec.Replicas; n != 1 {
+		t.Errorf("a released controller manager is made with %d replicas once the restore is done", n)
 	}
 }
 
 func TestTheSourcesDeletionAloneReleasesItsReplacement(t *testing.T) {
 	ns := namespace(t)
 	prod := source(t, ns, "test.lodia.io/keep")
-	cp := restored(t, ns, lodiav1alpha1.RestoreReleased)
-	setRestore(t, cp, lodiav1alpha1.UIDReference{Name: prod.Name, UID: prod.UID})
+	cp := restoredFrom(t, prod, lodiav1alpha1.RestoreReleased)
 	setTrue(t, cp, lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ReasonApplied)
 	sourceExists := heldUntil + "ControlPlane prod (UID " + string(prod.UID) + "), the Backup's source, exists"
 	testenv.Eventually(t, func() error {
@@ -123,8 +126,7 @@ func TestTheSourcesDeletionAloneReleasesItsReplacement(t *testing.T) {
 func TestTheReleaseWaitsForAddonsAppliedAtItsGenerationAndHoldsForGood(t *testing.T) {
 	ns := namespace(t)
 	prod := source(t, ns)
-	cp := restored(t, ns, lodiav1alpha1.RestorePending)
-	setRestore(t, cp, lodiav1alpha1.UIDReference{Name: prod.Name, UID: prod.UID})
+	cp := restoredFrom(t, prod, lodiav1alpha1.RestorePending)
 	setTrue(t, cp, lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ReasonApplied)
 	if err := k8s.Delete(t.Context(), prod); err != nil {
 		t.Fatal(err)
@@ -201,7 +203,6 @@ func TestHighAvailabilityRunsTwoControllerManagersOnceReleased(t *testing.T) {
 	cp := restored(t, namespace(t), lodiav1alpha1.RestoreReleased, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Zone"}
 	})
-	setRestore(t, cp, gone)
 	testenv.Eventually(t, func() error {
 		return expectAt(cp, 1, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, heldUntil+"AddonsApplied is not True for generation 1")
 	})
@@ -249,7 +250,6 @@ func TestAnOrphanedControllerManagerReleasesNothing(t *testing.T) {
 
 func TestAMetReleaseInAWaitCountsTheControllerManagerAtZeroAvailable(t *testing.T) {
 	cp := restored(t, namespace(t), lodiav1alpha1.RestoreReleased)
-	setRestore(t, cp, gone)
 	testenv.Eventually(t, func() error {
 		return expectAt(cp, 1, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, heldUntil+"AddonsApplied is not True for generation 1")
 	})
@@ -266,7 +266,7 @@ func TestAMetReleaseInAWaitCountsTheControllerManagerAtZeroAvailable(t *testing.
 
 func TestAWaitKeepsTheHeldMessage(t *testing.T) {
 	cp := restored(t, namespace(t), lodiav1alpha1.RestorePending)
-	unmet := "spec.restoreFrom.release is Pending; the restore is not complete; AddonsApplied is not True for generation "
+	unmet := "spec.restoreFrom.release is Pending; AddonsApplied is not True for generation "
 	testenv.Eventually(t, func() error {
 		return expectAt(cp, 1, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, heldUntil+unmet+"1")
 	})
@@ -296,12 +296,26 @@ func unpaused(stale ...func(client.ObjectKey, client.Object)) client.WithWatch {
 	})
 }
 
-func restored(t *testing.T, ns string, release lodiav1alpha1.RestoreRelease, change ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane {
-	t.Helper()
-	restoring := func(spec *lodiav1alpha1.ControlPlaneSpec) {
+func restoring(release lodiav1alpha1.RestoreRelease) func(*lodiav1alpha1.ControlPlaneSpec) {
+	return func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: "prod-backup"}, Release: release}
 	}
-	cp := create(t, ns, loadBalancer(), append([]func(*lodiav1alpha1.ControlPlaneSpec){restoring}, change...)...)
+}
+
+func restored(t *testing.T, ns string, release lodiav1alpha1.RestoreRelease, change ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane {
+	t.Helper()
+	return restoredOf(t, ns, gone, release, change...)
+}
+
+func restoredFrom(t *testing.T, prod *lodiav1alpha1.ControlPlane, release lodiav1alpha1.RestoreRelease) *lodiav1alpha1.ControlPlane {
+	t.Helper()
+	return restoredOf(t, prod.Namespace, lodiav1alpha1.UIDReference{Name: prod.Name, UID: prod.UID}, release)
+}
+
+func restoredOf(t *testing.T, ns string, source lodiav1alpha1.UIDReference, release lodiav1alpha1.RestoreRelease, change ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane {
+	t.Helper()
+	cp := create(t, ns, loadBalancer(), append([]func(*lodiav1alpha1.ControlPlaneSpec){restoring(release)}, change...)...)
+	setRestore(t, cp, source)
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
 	inputsReady(t, cp)
 	for _, component := range []string{"kube-apiserver", "kube-controller-manager", "kube-scheduler"} {
@@ -329,18 +343,11 @@ func source(t *testing.T, ns string, finalizers ...string) *lodiav1alpha1.Contro
 
 func setRestore(t *testing.T, cp *lodiav1alpha1.ControlPlane, of lodiav1alpha1.UIDReference) {
 	t.Helper()
-	applyStatus(t, cp, "test/datastore", map[string]any{
-		"datastore": map[string]any{
-			"etcdServers":     []any{map[string]any{"host": "dev-etcd-client", "port": int64(2379)}},
-			"desiredReplicas": int64(1), "readyReplicas": int64(1), "updatedReplicas": int64(1),
-			"operatorRevision": revision,
-		},
-		"restore": map[string]any{
-			"backupRef":      map[string]any{"name": "prod-backup", "uid": "5f3a9c1e-2b7d-4e8f-a6c0-d4b1e9f27a35"},
-			"sourceRef":      map[string]any{"name": of.Name, "uid": string(of.UID)},
-			"completionTime": time.Now().UTC().Format(time.RFC3339),
-		},
-	})
+	applyStatus(t, cp, "test/restore", map[string]any{"restore": map[string]any{
+		"backupRef":      map[string]any{"name": "prod-backup", "uid": "5f3a9c1e-2b7d-4e8f-a6c0-d4b1e9f27a35"},
+		"sourceRef":      map[string]any{"name": of.Name, "uid": string(of.UID)},
+		"completionTime": time.Now().UTC().Format(time.RFC3339),
+	}})
 }
 
 func setFalse(t *testing.T, cp *lodiav1alpha1.ControlPlane, conditionType, reason string) {

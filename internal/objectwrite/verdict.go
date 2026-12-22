@@ -4,6 +4,7 @@
 package objectwrite
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 	"strings"
@@ -24,20 +25,23 @@ type verdict struct {
 	reason string
 	// tried says that it is of the grant's write, by dry run.
 	tried bool
-	// why is the owner that keeps the object, or the end of the message of a dry run.
+	// why is the owner that keeps the object, or the end of the message of a refusal.
 	why string
 }
 
 // judge leaves the verdict of an earlier pass where this one got no answer.
 func (p *Pass) judge(o Object, result Result) {
-	v := verdict{name: result.Name}
+	v := verdict{name: cmp.Or(o.Named, result.Name)}
 	last, judged := p.remembered(objectOf(o.Render))
 	switch {
 	case result.Owner != nil:
 		v.reason, v.why = lodiav1alpha1.ReasonObjectsControlledElsewhere, keptBy(result)
 	case result.Refused != nil:
-		v.reason = lodiav1alpha1.ReasonRefused
+		v.reason, v.why = lodiav1alpha1.ReasonRefused, cmp.Or(result.Why, inTheLog)
 	case result.Failed != nil:
+		return
+	// The grant sends other content than what this pass has, and its last dry run stands until the next.
+	case result.Applied && p.held && o.Grant != nil && last.tried:
 		return
 	case result.Applied || last.reason == lodiav1alpha1.ReasonObjectsControlledElsewhere:
 	// Nothing was asked about it, and the verdict on what keeps it out stands for both.
@@ -98,35 +102,32 @@ func (p *Pass) Refusals(conditionType string) (standing []metav1.Condition, comp
 	return refusals(verdicts), complete
 }
 
+// Refused says whether a refusal stands under any condition, whose end no event tells of.
+func (p *Pass) Refused() (stands bool) {
+	p.Memory.of(client.ObjectKeyFromObject(p.controlPlane), func(m *memory) {
+		for _, v := range m.verdicts {
+			stands = stands || v.reason != ""
+		}
+	})
+	return stands
+}
+
 // refusals are the conditions that verdicts make, one for each reason.
 func refusals(verdicts []verdict) []metav1.Condition {
-	var refused, kept, untried, webhooks, whys []string
-	tried := map[string][]string{}
+	var kept, untried, webhooks []string
 	for _, v := range verdicts {
-		switch {
-		case v.reason == lodiav1alpha1.ReasonObjectsControlledElsewhere:
+		switch v.reason {
+		case lodiav1alpha1.ReasonObjectsControlledElsewhere:
 			kept = append(kept, v.why)
-		case v.reason == lodiav1alpha1.ReasonRefusedBeforeHold:
+		case lodiav1alpha1.ReasonRefusedBeforeHold:
 			untried = append(untried, v.name)
 			if !slices.Contains(webhooks, v.why) {
 				webhooks = append(webhooks, v.why)
 			}
-		case v.reason == lodiav1alpha1.ReasonRefused && v.tried:
-			if len(tried[v.why]) == 0 {
-				whys = append(whys, v.why)
-			}
-			tried[v.why] = append(tried[v.why], v.name)
-		case v.reason == lodiav1alpha1.ReasonRefused:
-			refused = append(refused, v.name)
 		}
 	}
-	var messages []string
-	if len(refused) > 0 {
-		messages = append(messages, "the API server refuses "+strings.Join(refused, ", ")+inTheLog)
-	}
-	for _, why := range whys {
-		messages = append(messages, "the grant's write of "+strings.Join(tried[why], ", ")+" would be refused: the API server refuses the dry run"+why)
-	}
+	messages := append(refusedAs(verdicts, false, "the API server refuses ", ""),
+		refusedAs(verdicts, true, "the grant's write of ", " would be refused: the API server refuses the dry run")...)
 	var out []metav1.Condition
 	if len(messages) > 0 {
 		out = append(out, metav1.Condition{Reason: lodiav1alpha1.ReasonRefused, Message: strings.Join(messages, "; ")})
@@ -136,6 +137,25 @@ func refusals(verdicts []verdict) []metav1.Condition {
 	}
 	if len(untried) > 0 {
 		out = append(out, metav1.Condition{Reason: lodiav1alpha1.ReasonRefusedBeforeHold, Message: "the grant's write of " + strings.Join(untried, ", ") + " cannot be tried: " + strings.Join(webhooks, ", ")})
+	}
+	return out
+}
+
+// refusedAs makes one message of all the refusals that end alike.
+func refusedAs(verdicts []verdict, tried bool, before, after string) []string {
+	var whys, out []string
+	names := map[string][]string{}
+	for _, v := range verdicts {
+		if v.reason != lodiav1alpha1.ReasonRefused || v.tried != tried {
+			continue
+		}
+		if len(names[v.why]) == 0 {
+			whys = append(whys, v.why)
+		}
+		names[v.why] = append(names[v.why], v.name)
+	}
+	for _, why := range whys {
+		out = append(out, before+strings.Join(names[why], ", ")+after+why)
 	}
 	return out
 }

@@ -42,22 +42,6 @@ func TrueAt(cp *lodiav1alpha1.ControlPlane, conditionType string) bool {
 	return c != nil && c.Status == metav1.ConditionTrue && c.ObservedGeneration == cp.Generation
 }
 
-// Wait is the condition of a writer that waits: what it said of an earlier generation stands until it can say something of this one.
-func Wait(cp *lodiav1alpha1.ControlPlane, kept *metav1.Condition, waiting metav1.Condition) metav1.Condition {
-	if kept != nil && kept.ObservedGeneration < cp.Generation {
-		return *kept
-	}
-	return waiting
-}
-
-// Described is the generation at which a held pass and a refusal report, so that an owner's edit does not read as taken up.
-func Described(cp *lodiav1alpha1.ControlPlane, conditionType string) int64 {
-	if c := meta.FindStatusCondition(cp.Status.Conditions, conditionType); c != nil {
-		return c.ObservedGeneration
-	}
-	return cp.Generation
-}
-
 // Refusing is c, the condition of what exists and serves, while refused stands.
 func Refusing(c, refused metav1.Condition) metav1.Condition {
 	if c.Status == metav1.ConditionTrue {

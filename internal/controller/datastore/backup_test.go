@@ -1193,7 +1193,7 @@ func runBackupReconciler(t *testing.T, s *source) client.Reader {
 		t.Fatal(err)
 	}
 	options.DefaultNamespaces = map[string]cache.Config{s.ns: {}}
-	mgr, err := ctrl.NewManager(asDatastore, ctrl.Options{
+	mgr, err := ctrl.NewManager(asOperator, ctrl.Options{
 		Scheme:     k8s.Scheme(),
 		Metrics:    metricsserver.Options{BindAddress: "0"},
 		Cache:      options,

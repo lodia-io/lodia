@@ -71,7 +71,7 @@ func TestAWaitingClassKeepsTheEtcdsResourcesAndItsGoRuntime(t *testing.T) {
 func TestACopyOfTheStoredEtcdTakesNoneOfItsManagedFields(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
 	current := &druidv1alpha1.Etcd{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a", ManagedFields: []metav1.ManagedFieldsEntry{
-		{Manager: "lodia/datastore", Operation: metav1.ManagedFieldsOperationApply, FieldsV1: metav1.NewFieldsV1(`"a digest"`)},
+		{Manager: "lodia/controlplane", Operation: metav1.ManagedFieldsOperationApply, FieldsV1: metav1.NewFieldsV1(`"a digest"`)},
 	}}}
 	content, err := (&Engine{}).Copy(cp, &Store{etcd: current}, nil, 1).Content()
 	if err != nil {

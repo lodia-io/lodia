@@ -27,9 +27,7 @@ type Engine struct {
 	// Version is the tag and the digest that the operator was given. The Deployment can still run another.
 	Version string
 	// Poll is how often a request that etcd-druid has not served yet is looked at again, since its Deployment brings no event.
-	Poll      time.Duration
-	sightings map[client.ObjectKey]sighting
-	looks     map[client.ObjectKey]look
+	Poll time.Duration
 }
 
 func AddToScheme(scheme *runtime.Scheme) error {

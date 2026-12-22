@@ -44,7 +44,6 @@ import (
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/consistency"
-	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/egress"
@@ -124,15 +123,9 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "find the Gateway API module:", err)
 		os.Exit(1)
 	}
-	druid, err := druidtest.CRDs()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "etcd-druid's CRDs:", err)
-		os.Exit(1)
-	}
-	env := testenv.Start(testenv.Options{
+	env := buildertest.Start(testenv.Options{
 		Scheme:                 operator.Scheme(),
 		CRDDirs:                []string{filepath.Join(strings.TrimSpace(string(gatewayAPI)), "config", "crd", "standard"), filepath.Join("testdata", "envoy-gateway")},
-		CRDs:                   druid,
 		EnforceOwnerReferences: true,
 	})
 	k8s, etcd = env.Client, env.Etcd()
@@ -161,6 +154,9 @@ func TestMain(m *testing.M) {
 	built.Parts.BackendTrafficPolicy, built.Parts.DiscoveryURL, built.Parts.DiscoveryNamespace, built.Parts.Secrets = true, discoveryURL, discoveryNamespace, secrets
 	if err := built.SetupWithManager(mgr, 1); err != nil {
 		env.Fatal("controller", err)
+	}
+	if err := druidtest.SetupWithManager(mgr, k8s); err != nil {
+		env.Fatal("etcd-druid's stand-in", err)
 	}
 	copies := startCopies(env)
 	newRehearsal = func() *workloads.RehearsalReconciler {
@@ -367,15 +363,7 @@ func TestAControlPlaneRollsOutOnceItsInputsAreReady(t *testing.T) {
 	testenv.Eventually(t, func() error {
 		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore)
 	})
-	setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready")
-	testenv.Eventually(t, func() error {
-		c := condition(t, cp)
-		if c == nil || c.Reason != lodiav1alpha1.ReasonWaitingForDatastore || !strings.Contains(c.Message, "status.datastore.etcdServers") {
-			return fmt.Errorf("APIServerReady is %+v, want status.datastore.etcdServers awaited", c)
-		}
-		return nil
-	})
-	setDatastore(t, cp, lodiav1alpha1.HostPort{Host: "etcd-0.dev.example", Port: 2379}, lodiav1alpha1.HostPort{Host: "2001:db8::5", Port: 12379})
+	setDatastore(t, cp)
 	unhashed := "dev-ca-bundle, dev-etcd-ca, dev-konnectivity-server"
 	testenv.Eventually(t, func() error {
 		c := condition(t, cp)
@@ -930,7 +918,8 @@ func TestAPassThatFindsEverythingAsItLeftItSendsNothingAndReportsTheSame(t *test
 
 			live.Take()
 			passOf(t, r, cp)
-			if sent, read := writes.Take(), live.Take(); len(sent) > 0 || len(read) > 0 {
+			read := slices.DeleteFunc(live.Take(), func(request string) bool { return request == "list PersistentVolumeClaimList" })
+			if sent := writes.Take(); len(sent) > 0 || len(read) > 0 {
 				t.Errorf("the pass after it sent %q and read %q live, want neither", sent, read)
 			}
 			if after := get(t, cp); after.ResourceVersion != reported.ResourceVersion {
@@ -1232,10 +1221,9 @@ func TestAWaitOverWhatIsNotThereSaysSoAtTheObjectsGeneration(t *testing.T) {
 		return expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "CertificatesReady is not True for generation 1")
 	})
 	setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued")
-	setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready")
-	const servers = "status.datastore.etcdServers names no etcd server yet"
+	const datastore = "DatastoreReady is not True"
 	testenv.Eventually(t, func() error {
-		return expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, servers)
+		return expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, datastore)
 	})
 
 	changeSpec(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
@@ -1246,12 +1234,11 @@ func TestAWaitOverWhatIsNotThereSaysSoAtTheObjectsGeneration(t *testing.T) {
 		change                func()
 	}{
 		{"the spec change", lodiav1alpha1.ReasonWaitingForCertificates, "CertificatesReady is not True for generation 2", func() {}},
-		{"CertificatesReady at the new generation", lodiav1alpha1.ReasonWaitingForDatastore, "DatastoreReady is not True for generation 2",
+		{"CertificatesReady at the new generation", lodiav1alpha1.ReasonWaitingForDatastore, datastore,
 			func() { setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued") }},
-		{"DatastoreReady at the new generation", lodiav1alpha1.ReasonWaitingForDatastore, servers, func() { setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready") }},
-		{"status.datastore.etcdServers", lodiav1alpha1.ReasonWaitingForCertificates,
+		{"the first ready member", lodiav1alpha1.ReasonWaitingForCertificates,
 			"the Secrets that the control plane reads once are missing or have no data hash yet: dev-ca-bundle, dev-etcd-ca, dev-konnectivity-server",
-			func() { setDatastore(t, cp, lodiav1alpha1.HostPort{Host: "dev-etcd-client", Port: 2379}) }},
+			func() { setDatastore(t, cp) }},
 	} {
 		step.change()
 		reconcileNow(t, cp)
@@ -1534,8 +1521,7 @@ func runningOnNodePort(t *testing.T, change ...func(*lodiav1alpha1.ControlPlaneS
 func inputsReady(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
 	setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued")
-	setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready")
-	setDatastore(t, cp, lodiav1alpha1.HostPort{Host: "dev-etcd-client", Port: 2379})
+	setDatastore(t, cp)
 	buildertest.SetSecrets(t, k8s, cp, "one")
 }
 
@@ -1630,13 +1616,9 @@ func applyStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane, owner string, sta
 	buildertest.Report(t, k8s, cp, owner, status)
 }
 
-func setDatastore(t *testing.T, cp *lodiav1alpha1.ControlPlane, endpoints ...lodiav1alpha1.HostPort) {
+func setDatastore(t *testing.T, cp *lodiav1alpha1.ControlPlane, class ...*lodiav1alpha1.DatastoreClass) {
 	t.Helper()
-	buildertest.SetDatastore(t, k8s, cp, revision, endpoints...)
-	members := resources[contract.EtcdResources]
-	if err := druidtest.Etcd(t.Context(), k8s, cp.Namespace, cp.Name, nil, (*lodiav1alpha1.Resources)(nil).Requirements(members)); err != nil {
-		t.Fatal(err)
-	}
+	buildertest.SetDatastore(t, k8s, cp, revision, class...)
 }
 
 func setTrue(t *testing.T, cp *lodiav1alpha1.ControlPlane, conditionType, reason string) {
@@ -1853,7 +1835,6 @@ func update(t *testing.T, cp *lodiav1alpha1.ControlPlane, change func(*lodiav1al
 	t.Helper()
 	changeSpec(t, cp, change)
 	setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued")
-	setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready")
 }
 
 func changeSpec(t *testing.T, cp *lodiav1alpha1.ControlPlane, change func(*lodiav1alpha1.ControlPlaneSpec)) {

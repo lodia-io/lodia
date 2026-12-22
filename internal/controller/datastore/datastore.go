@@ -1,11 +1,10 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package datastore is the Datastore controller, with the backup reconciler, the daily rehearsal of backups and the sampler of etcd.
+// Package datastore runs a ControlPlane's etcd: it is a part of the builder's pass, and the backup reconciler, the daily rehearsal of backups and the sampler of etcd.
 package datastore
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -19,7 +18,6 @@ import (
 
 	clientv3 "go.etcd.io/etcd/client/v3"
 	corev1 "k8s.io/api/core/v1"
-	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -27,19 +25,11 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
-	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
-	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/consistency"
@@ -49,26 +39,21 @@ import (
 	"go.lodia.io/lodia/internal/objectstore"
 	"go.lodia.io/lodia/internal/objectwrite"
 	"go.lodia.io/lodia/internal/ownership"
-	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/statuswrite"
-	"go.lodia.io/lodia/internal/wake"
-)
-
-const (
-	Name         = "datastore"
-	FieldManager = "lodia/" + Name
 )
 
 // maxRevision is the MaxLength of status.datastore.operatorRevision.
 const maxRevision = 128
 
-type Reconciler struct {
+// Part is the part of the builder's pass that runs a ControlPlane's etcd, and its steps of a deletion.
+// It writes no status, and answers what the pass found.
+type Part struct {
 	client.Client
 	// Reader must not be a cache.
 	Reader client.Reader
-	Record *consistency.Record
-	Events events.EventRecorder
-	Druid  *etcddruid.Engine
+	// Manager is the field manager of every write.
+	Manager string
+	Druid   *etcddruid.Engine
 	// Revision is the running operator's, granted or not.
 	Revision          string
 	OperatorNamespace string
@@ -79,242 +64,157 @@ type Reconciler struct {
 	Clock      clock.PassiveClock
 	Latches    *Latches
 	Store      Store
-
-	memory objectwrite.Memory
 }
 
 type Store interface {
 	Delete(ctx context.Context, location objectstore.Location, credentials objectstore.Credentials) (objectstore.Progress, error)
 }
 
-func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
-	r.Events = mgr.GetEventRecorder("lodia.io/" + Name)
-	certificates, err := predicate.LabelSelectorPredicate(metav1.LabelSelector{
-		MatchExpressions: []metav1.LabelSelectorRequirement{{Key: lodiav1alpha1.EtcdCertificatesLabel, Operator: metav1.LabelSelectorOpExists}},
-	})
-	if err != nil {
-		return err
-	}
-	caBundle := predicate.NewPredicateFuncs(func(secret client.Object) bool {
-		cp, ok := secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
-		return ok && secret.GetName() == lodiav1alpha1.CABundleSecret.Name(cp)
-	})
-	etcdPolicy := predicate.NewPredicateFuncs(func(policy client.Object) bool {
-		cp, ok := policy.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
-		return ok && slices.Contains(etcddruid.PolicyNames(cp), policy.GetName())
-	})
-	return ctrl.NewControllerManagedBy(mgr).
-		Named(Name).
-		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
-		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(datastoreWatch)).
-		Owns(r.Druid.StoreObject(), builder.WithPredicates(r.Druid.StoreChanged())).
-		Watches(r.Druid.RolloutObject(), handler.EnqueueRequestsFromMapFunc(r.Druid.ControlPlaneOf), builder.WithPredicates(r.Druid.RolloutChanged())).
-		Owns(&networkingv1.NetworkPolicy{}, builder.WithPredicates(etcdPolicy)).
-		Owns(r.Druid.CopyTaskObject()).
-		Owns(r.Druid.SnapshotTaskObject()).
-		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(controlPlaneOf), builder.WithPredicates(predicate.Or(certificates, backupCopy, caBundle))).
-		Watches(&lodiav1alpha1.DatastoreClass{}, handler.EnqueueRequestsFromMapFunc(r.controlPlanesUsing)).
-		Watches(&lodiav1alpha1.Backup{}, handler.EnqueueRequestsFromMapFunc(restore.RestoresOf(r.Client))).
-		WatchesRawSource(source.Channel(r.Latches.told, &handler.EnqueueRequestForObject{})).
-		Complete(r)
+// Memory is what the passes over one ControlPlane, of which there is one at a time, leave the next.
+// Nothing in it is needed to go on.
+type Memory struct {
+	engine       etcddruid.Memory
+	namespaceUID types.UID
 }
 
-var datastoreWatch = wake.On(datastoreReads, datastoreWakes)
-
-func datastoreReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
-	c := wake.Copy(cp, lodiav1alpha1.KeepSnapshotsAnnotation)
-	if target := cp.Status.Target; target != nil {
-		c.Status.Target = &lodiav1alpha1.Target{OperatorRevision: target.OperatorRevision, DatastoreClass: target.DatastoreClass}
-	}
-	if components := cp.Status.Components; components != nil {
-		detected := func(component lodiav1alpha1.ComponentStatus) lodiav1alpha1.ComponentStatus {
-			return lodiav1alpha1.ComponentStatus{MemberRestoreDetectionTime: component.MemberRestoreDetectionTime.DeepCopy()}
-		}
-		c.Status.Components = &lodiav1alpha1.ComponentsStatus{
-			APIServer:         lodiav1alpha1.APIServerStatus{ComponentStatus: detected(components.APIServer.ComponentStatus)},
-			ControllerManager: detected(components.ControllerManager),
-			Scheduler:         detected(components.Scheduler),
-		}
-	}
-	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{lodiav1alpha1.ConditionDatastoreReady: wake.Whole})
-	c.Status.Restore = cp.Status.Restore
-	c.Status.MemberRestore = *cp.Status.MemberRestore.DeepCopy()
-	c.Status.Snapshots = cp.Status.Snapshots
-	c.Status.Datastore = *cp.Status.Datastore.DeepCopy()
-	return c
+// Look is the Etcd as a pass starts from it.
+type Look struct {
+	// etcd is this ControlPlane's, and foreign one that it does not control under the same name.
+	etcd, foreign *etcddruid.Store
+	rollout       *etcddruid.Rollout
+	// live says that the API server was asked, and not the cache alone.
+	live bool
 }
 
-func datastoreWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
-	wake.Clear(c, lodiav1alpha1.DatastoreFinalizer)
-	// A pass only writes it back.
-	c.Status.Datastore = lodiav1alpha1.DatastoreStatus{}
-	c.Status.Conditions = wake.Conditions(c, map[string]wake.Part{lodiav1alpha1.ConditionDatastoreReady: wake.Status | wake.Reason})
-	return c
+// Rollout is what the Etcd says of itself.
+type Rollout struct {
+	// Revision is the operator revision that rendered it.
+	Revision string
+	Count    lodiav1alpha1.RolloutCount
+	// Whole says that every member runs it, as etcd-druid has rendered it.
+	Whole bool
 }
 
-var backupCopy = predicate.NewPredicateFuncs(func(secret client.Object) bool {
-	cp, ok := secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
-	return ok && secret.GetName() == lodiav1alpha1.EtcdBackupSecret.Name(cp)
-})
-
-func controlPlaneOf(_ context.Context, secret client.Object) []reconcile.Request {
-	name, ok := secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
-	if !ok {
+func rolloutOf(etcd *etcddruid.Store, rollout *etcddruid.Rollout) *Rollout {
+	if etcd == nil {
 		return nil
 	}
-	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: secret.GetNamespace(), Name: name}}}
+	return &Rollout{
+		Revision: etcd.Revision(),
+		Count:    lodiav1alpha1.RolloutCount{DesiredReplicas: new(etcd.Members()), ReadyReplicas: new(etcd.ReadyMembers(rollout)), UpdatedReplicas: etcd.UpdatedMembers(rollout)},
+		Whole:    etcd.RolledOut(rollout),
+	}
 }
 
-func (r *Reconciler) controlPlanesUsing(ctx context.Context, class client.Object) []reconcile.Request {
-	controlPlanes := &lodiav1alpha1.ControlPlaneList{}
-	if err := r.List(ctx, controlPlanes); err != nil {
-		logf.FromContext(ctx).Error(err, "list the ControlPlanes of a DatastoreClass", "class", class.GetName())
-		return nil
+// Rollout is nil without an Etcd of this ControlPlane's.
+func (l *Look) Rollout() *Rollout { return rolloutOf(l.etcd, l.rollout) }
+
+// Look goes by the cache, but for an Etcd that the record counts and the cache does not show.
+// One that lost its label is outside the cache, and still runs.
+func (r *Part) Look(ctx context.Context, cp *lodiav1alpha1.ControlPlane, memory *Memory) (*Look, error) {
+	look, err := r.look(ctx, r.Client, cp, memory)
+	if err == nil && look.etcd == nil && look.foreign == nil && cp.Status.Datastore.DesiredReplicas != nil {
+		return r.lookLive(ctx, cp, memory)
 	}
-	var requests []reconcile.Request
-	for i := range controlPlanes.Items {
-		cp := &controlPlanes.Items[i]
-		// Also one that names no class, since the default may have moved.
-		if name := cp.Spec.DatastoreClassName; name == "" || name == class.GetName() {
-			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
-		}
-	}
-	return requests
+	return look, err
 }
 
-// +kubebuilder:rbac:groups=lodia.io,resources=controlplanes,verbs=get;list;watch;patch
-// +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/status,verbs=patch
-// +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/finalizers,verbs=update
-// +kubebuilder:rbac:groups=lodia.io,resources=datastoreclasses,verbs=get;list;watch
-// +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcds,verbs=get;list;watch;create;patch;delete
-// No call needs the delete on secrets and networkpolicies.
-// Without it OwnerReferencesPermissionEnforcement refuses the ownerRef of an adoption.
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;patch;delete
-// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=list;patch;delete
-// +kubebuilder:rbac:groups="",resources=namespaces,verbs=get
-// +kubebuilder:rbac:groups="",resources=pods,verbs=list
-// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=list
-// +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch
-// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
-// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
-// The chart writes the get on etcd-druid's Deployment as a Role in its namespace, which no marker can name.
-
-func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
-	defer consistency.ComeBack(&result, &err)
-	ctx, begins, err := r.Record.Begin(ctx, req.NamespacedName)
+func (r *Part) lookLive(ctx context.Context, cp *lodiav1alpha1.ControlPlane, memory *Memory) (*Look, error) {
+	look, err := r.look(ctx, r.Reader, cp, memory)
 	if err != nil {
-		return ctrl.Result{}, err
+		return nil, err
 	}
-	if !begins {
-		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
-	}
-	stored := &lodiav1alpha1.ControlPlane{}
-	if err := r.Get(ctx, req.NamespacedName, stored); err != nil {
-		if !apierrors.IsNotFound(err) {
-			return ctrl.Result{}, err
-		}
-		r.Druid.Forget(req.NamespacedName)
-		r.memory.Forget(req.NamespacedName)
-		return ctrl.Result{}, r.releaseCopy(ctx, req.Namespace, req.Name, r.goneController(ctx, req.Namespace, req.Name))
-	}
-	cp := datastoreReads(stored)
-	if ptr.Deref(cp.Spec.Paused, false) {
-		return ctrl.Result{}, nil
-	}
-	return r.reconcile(ctx, cp, &lock{stored: stored, record: r.Latches.Record(stored)})
+	look.live = true
+	return look, nil
 }
 
-func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPlane, l *lock) (ctrl.Result, error) {
-	if !cp.DeletionTimestamp.IsZero() {
-		requeueAfter, err := r.finalize(ctx, cp, l)
-		return ctrl.Result{RequeueAfter: requeueAfter}, err
+func (r *Part) look(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.ControlPlane, memory *Memory) (*Look, error) {
+	etcd, err := r.Druid.Get(ctx, reader, cp)
+	if err != nil {
+		return nil, err
 	}
-	if !controllerutil.ContainsFinalizer(cp, lodiav1alpha1.DatastoreFinalizer) {
-		if err := r.setFinalizer(ctx, l, true); err != nil {
-			return ctrl.Result{}, client.IgnoreNotFound(err)
-		}
+	// The apply would take over an Etcd of another ControlPlane's or of nobody's, and this one would start on another tenant's data.
+	if etcd != nil && !etcd.ControlledBy(cp) {
+		return &Look{foreign: etcd}, nil
 	}
-	if meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady) == nil {
-		if err := r.applyStatus(ctx, l, cp.Status.Datastore, cp.Status.Snapshots, cp.Status.Restore, statuswrite.FirstPass(cp, lodiav1alpha1.ConditionDatastoreReady)); err != nil {
-			return ctrl.Result{}, err
-		}
+	rollout, err := r.Druid.Rollout(ctx, r.Client, r.Reader, &memory.engine, etcd)
+	if err != nil {
+		return nil, err
 	}
-	if granted(cp) == "" {
-		return ctrl.Result{}, r.waitForTarget(ctx, cp, l)
-	}
-	p := &pass{cp: cp, writes: objectwrite.Writer{Client: r.Client, Live: r.Reader, Manager: FieldManager, Memory: &r.memory}.Pass(cp, r.held(cp))}
-	out, err := r.reconcileEtcd(ctx, p)
-	if out == nil {
-		return ctrl.Result{}, errors.Join(err, p.failed)
-	}
-	if out.etcd != nil {
-		blocked, refused, failed := r.applyMembersPolicy(ctx, p, out.etcd)
-		if blocked != nil {
-			out.requeueAfter = cmp.Or(out.requeueAfter, time.Minute)
-			out.condition = statuswrite.Refusing(out.condition, *blocked)
-			out.condition.ObservedGeneration = statuswrite.Described(cp, out.condition.Type)
-		}
-		err, p.failed = errors.Join(err, refused), errors.Join(p.failed, failed)
-	}
-	var tried objectwrite.Trial
-	if p.failed == nil && r.held(cp) && trying(cp) {
-		p.failed = p.writes.Try(ctx, &tried, p.tries...)
-	}
-	err = errors.Join(err, tried.Refusals)
-	if p.failed != nil {
-		return ctrl.Result{}, errors.Join(err, p.failed)
-	}
-	ready := tried.On(out.condition)
-	if r.held(cp) {
-		ready.ObservedGeneration = statuswrite.Described(cp, ready.Type)
-	}
-	ready = r.memberRestored(cp, l, ready)
-	snapshots := snapshotsStatus(cp, out.etcd)
-	if out.snapshots != nil {
-		snapshots = *out.snapshots
-	}
-	if statusErr := r.applyStatus(ctx, l, datastoreStatus(cp, out.etcd, out.rollout), snapshots, out.restore, ready); statusErr != nil || err != nil {
-		return ctrl.Result{}, errors.Join(err, statusErr)
-	}
-	return ctrl.Result{RequeueAfter: out.requeueAfter}, nil
+	return &Look{etcd: etcd, rollout: rollout}, nil
 }
 
-// lock is what every write of a pass to its ControlPlane carries.
-// A write conflicts once another has landed since the copy that decided it, a previous leader's included.
-type lock struct {
-	// stored is the pass's copy, whole, or what its own last write left.
-	stored *lodiav1alpha1.ControlPlane
-	// record is status.memberRestore.
-	record lodiav1alpha1.MemberRestoreStatus
+// Hold puts the part's finalizer on cp, and returns the copy that the pass goes on with.
+func (r *Part) Hold(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*lodiav1alpha1.ControlPlane, error) {
+	if controllerutil.ContainsFinalizer(cp, lodiav1alpha1.DatastoreFinalizer) {
+		return cp, nil
+	}
+	return r.setFinalizer(ctx, cp, controllerutil.AddFinalizer)
 }
 
-// memberRestored turns Ready into MemberRestored until the record was reported once and its roll is done.
-func (r *Reconciler) memberRestored(cp *lodiav1alpha1.ControlPlane, l *lock, ready metav1.Condition) metav1.Condition {
-	record := l.record
-	// @todo: end MemberRestored at its first report for a member restored from snapshots once etcd-backup-restore restores with RevisionBump and MarkCompacted; one that starts empty still waits for the roll (todo.md).
-	if record == (lodiav1alpha1.MemberRestoreStatus{}) || ready.Status != metav1.ConditionTrue || ready.Reason != lodiav1alpha1.ReasonReady || record.ReportTime != nil && rolled(cp, record.DetectionTime) {
-		return ready
+// setFinalizer patches and never applies: an apply would create a ControlPlane that the cache still shows after its deletion.
+func (r *Part) setFinalizer(ctx context.Context, cp *lodiav1alpha1.ControlPlane, set func(client.Object, string) bool) (*lodiav1alpha1.ControlPlane, error) {
+	patched := cp.DeepCopy()
+	set(patched, lodiav1alpha1.DatastoreFinalizer)
+	if err := r.Patch(ctx, patched, client.MergeFromWithOptions(cp, client.MergeFromWithOptimisticLock{}), client.FieldOwner(r.Manager)); err != nil {
+		return nil, consistency.Locked(err)
 	}
-	if record.ReportTime == nil {
-		reported := record
-		reported.ReportTime = new(metav1.NewTime(r.Clock.Now()).Rfc3339Copy())
-		l.record = reported
-	}
-	ready.Reason, ready.Message = lodiav1alpha1.ReasonMemberRestored, restoredMessage(record)
-	return ready
+	return patched, nil
 }
 
-func rolled(cp *lodiav1alpha1.ControlPlane, detectionTime metav1.Time) bool {
-	c := cp.Status.Components
-	if c == nil {
-		return false
+// Built is what the part leaves.
+type Built struct {
+	// Err holds the refusals, too, and Again is when the part wants to come back.
+	Err   error
+	Again time.Duration
+	// Tries are what a held pass has yet to try.
+	Tries []objectwrite.Object
+	// Rollout is of the last Etcd that the part had an answer about, and nil without one of this ControlPlane's.
+	Rollout *Rollout
+	// Released says that the deletion has let the ControlPlane go, whose status nobody writes any more.
+	Released bool
+
+	generation int64
+	// known says that the part could look, and found is what DatastoreReady is made of then.
+	known     bool
+	found     statuswrite.Found
+	datastore lodiav1alpha1.DatastoreStatus
+	// snapshots and restore are nil where the record stands.
+	snapshots *lodiav1alpha1.SnapshotLocation
+	restore   *lodiav1alpha1.RestoreStatus
+}
+
+// Serves says whether etcd serves, by record only where the part could not look.
+func (b *Built) Serves(record *lodiav1alpha1.ControlPlane) bool {
+	if !b.known {
+		return statuswrite.TrueAt(record, lodiav1alpha1.ConditionDatastoreReady)
 	}
-	for _, component := range []lodiav1alpha1.ComponentStatus{c.APIServer.ComponentStatus, c.ControllerManager, c.Scheduler} {
-		if component.MemberRestoreDetectionTime == nil || !component.MemberRestoreDetectionTime.Equal(&detectionTime) {
-			return false
-		}
+	return b.found.Counted != nil && b.found.Counted.Status == metav1.ConditionTrue
+}
+
+// Lay puts what was found over next, a copy of the ControlPlane, and nothing where the part could not look.
+// It comes after what completes status.memberRestore.
+func (b *Built) Lay(next *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass) {
+	if !b.known {
+		return
 	}
-	return true
+	next.Status.Datastore = b.datastore
+	if b.snapshots != nil {
+		next.Status.Snapshots = *b.snapshots
+	}
+	if b.restore != nil {
+		next.Status.Restore = *b.restore
+	}
+	found := b.found
+	if record := next.Status.MemberRestore; found.Counted != nil && record != (lodiav1alpha1.MemberRestoreStatus{}) && record.CompletionTime == nil {
+		found.Notes = append(slices.Clone(found.Notes), metav1.Condition{Reason: lodiav1alpha1.ReasonMemberRestored, Message: restoredMessage(record)})
+	}
+	standing, complete := writes.Refusals(lodiav1alpha1.ConditionDatastoreReady)
+	found.Refused, found.Untold = standing, !complete
+	if c := statuswrite.Report(meta.FindStatusCondition(next.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady), b.generation, found); c != nil {
+		c.Type = lodiav1alpha1.ConditionDatastoreReady
+		meta.SetStatusCondition(&next.Status.Conditions, *c)
+	}
 }
 
 func restoredMessage(record lodiav1alpha1.MemberRestoreStatus) string {
@@ -327,144 +227,141 @@ func restoredMessage(record lodiav1alpha1.MemberRestoreStatus) string {
 }
 
 // held says whether cp waits for the grant of the running operator revision (docs/decisions/release-by-grant.md).
-func (r *Reconciler) held(cp *lodiav1alpha1.ControlPlane) bool {
-	return granted(cp) != r.Revision
+func (r *Part) held(cp *lodiav1alpha1.ControlPlane) bool {
+	return cp.Status.Target == nil || cp.Status.Target.OperatorRevision != r.Revision
 }
 
-func granted(cp *lodiav1alpha1.ControlPlane) string {
-	if cp.Status.Target == nil {
-		return ""
-	}
-	return cp.Status.Target.OperatorRevision
-}
-
-func (r *Reconciler) waitForTarget(ctx context.Context, cp *lodiav1alpha1.ControlPlane, l *lock) error {
-	waiting := notReady(lodiav1alpha1.ReasonWaitingForTarget, "status.target.operatorRevision is not set yet")
-	return r.applyStatus(ctx, l, cp.Status.Datastore, cp.Status.Snapshots, cp.Status.Restore,
-		statuswrite.Wait(cp, meta.FindStatusCondition(cp.Status.Conditions, waiting.Type), waiting))
-}
-
-// outcome is what a pass reports. A nil one writes no status, and a refusal has an error beside it.
-type outcome struct {
-	etcd    *etcddruid.Store
-	rollout *etcddruid.Rollout
-	restore lodiav1alpha1.RestoreStatus
-	// snapshots, when set, is recorded in place of what snapshotsStatus gives.
-	snapshots    *lodiav1alpha1.SnapshotLocation
-	condition    metav1.Condition
-	requeueAfter time.Duration
-}
-
+// pass is what one pass over a ControlPlane has found and decided so far.
 type pass struct {
-	cp           *lodiav1alpha1.ControlPlane
-	writes       *objectwrite.Pass
-	current      *etcddruid.Store
-	claims       []corev1.PersistentVolumeClaim
-	class        *lodiav1alpha1.DatastoreClass
-	secrets      []metav1.PartialObjectMetadata
-	generation   int
-	namespaceUID types.UID
-	rollout      *etcddruid.Rollout
-	check        restoreCheck
-	members      int32
-	rendered     *etcddruid.Store
+	cp     *lodiav1alpha1.ControlPlane
+	writes *objectwrite.Pass
+	memory *Memory
+	// current is the Etcd that the pass started from, and etcd the last one that it had an answer about.
+	current, etcd *etcddruid.Store
+	rollout       *etcddruid.Rollout
+	claims        []corev1.PersistentVolumeClaim
+	class         *lodiav1alpha1.DatastoreClass
+	secrets       []metav1.PartialObjectMetadata
+	generation    int
+	namespaceUID  types.UID
+	check         restoreCheck
+	members       int32
+	rendered      *etcddruid.Store
 	// copied says that rendered is the stored Etcd, which a held pass applies, and keep that the Etcd keeps what its class gave it.
 	copied, keep bool
-	// tries are what a held pass may try once it has written everything.
-	tries []objectwrite.Object
-	// failed is a write that got no answer, which stops no other, and has the pass write no status.
-	failed error
-	// held is a note for DatastoreReady. It and refusal are reported whichever step the pass ends on.
-	held        string
-	heldFor     time.Duration
-	refusal     error
-	jobPolicies []metav1.Condition
-	// heldReason is DatastoreReady's reason while the class is held for its credentials and the condition is True.
-	// A False one keeps its own reason. Under heldReason the builder grants no slot, and fails a change in one.
-	heldReason string
+	tries        []objectwrite.Object
+	// refused is for the log, and failed is a call that got no answer, which stops what goes by it alone.
+	refused, failed error
+	// awaited is what keeps the first Etcd from being written.
+	awaited *metav1.Condition
+	notes   []metav1.Condition
+	again   time.Duration
+	// snapshots is where a restore's copy goes, which status.snapshots has to record first.
+	snapshots *lodiav1alpha1.SnapshotLocation
 }
 
-func (r *Reconciler) reconcileEtcd(ctx context.Context, p *pass) (*outcome, error) {
-	out, err := r.takeSteps(ctx, p)
-	if out != nil {
-		out.restore = cmp.Or(out.restore, p.cp.Status.Restore)
-		out.condition.Message = note(out.condition.Message, p.held)
-		foldJobPolicies(p.cp, out, p.jobPolicies)
+// waits ends the steps, since there is no Etcd to go on with.
+func (p *pass) waits(reason, message string, again time.Duration) {
+	p.awaited, p.again = new(notReady(reason, message)), again
+}
+
+func (p *pass) note(reason, message string) {
+	if message != "" {
+		p.notes = append(p.notes, metav1.Condition{Reason: reason, Message: message})
 	}
-	return out, errors.Join(err, p.refusal)
 }
 
-func foldJobPolicies(cp *lodiav1alpha1.ControlPlane, out *outcome, blocked []metav1.Condition) {
-	for i, c := range blocked {
-		// Another owner's policy may be outside the cache, and then brings no event.
-		out.requeueAfter = cmp.Or(out.requeueAfter, time.Minute)
-		if out.etcd == nil && i == 0 {
-			out.condition = c
-			continue
+// apply returns the calls that got no answer.
+func (p *pass) apply(ctx context.Context, objects ...objectwrite.Object) ([]objectwrite.Result, error) {
+	results := p.writes.Apply(ctx, objects...)
+	refused, failed := objectwrite.Errors(results)
+	p.refused = errors.Join(p.refused, refused)
+	return results, failed
+}
+
+// Build runs the etcd: it creates or applies the Etcd with all that it needs, and asks etcd-druid to reconcile it.
+// What fails or is refused leaves what the look found, so that what serves goes on.
+func (r *Part) Build(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, look *Look) *Built {
+	p := &pass{cp: cp, writes: writes, memory: memory}
+	if err := r.start(ctx, p, look); err != nil {
+		return &Built{Err: err, Rollout: look.Rollout()}
+	}
+	failed := r.takeSteps(ctx, p)
+	if p.etcd != nil {
+		failed = errors.Join(failed, r.applyMembersPolicy(ctx, p))
+	}
+	failed = errors.Join(p.failed, failed)
+	if failed == nil {
+		writes.Whole(lodiav1alpha1.ConditionDatastoreReady)
+	}
+	out := &Built{
+		Err: errors.Join(p.refused, failed), Again: p.again, Tries: p.tries, Rollout: rolloutOf(p.etcd, p.rollout),
+		generation: cp.Generation, known: true, snapshots: p.snapshots, datastore: datastoreStatus(cp, p.etcd, p.rollout),
+		found: statuswrite.Found{Awaited: p.awaited, Behind: r.held(cp) || failed != nil, Notes: p.notes},
+	}
+	if p.etcd != nil {
+		out.found.Counted = new(p.check.reported(cp, p.etcd.Readiness(p.rollout, missingSecrets(p.etcd, p.secrets))))
+		out.snapshots = new(snapshotsStatus(cp, p.etcd))
+	}
+	if p.check.restored != (lodiav1alpha1.RestoreStatus{}) {
+		out.restore = &p.check.restored
+	}
+	return out
+}
+
+// start reads what the part reports even where it then fails.
+func (r *Part) start(ctx context.Context, p *pass, look *Look) error {
+	var err error
+	if p.secrets, err = r.secrets(ctx, p.cp); err != nil {
+		return err
+	}
+	if look.etcd == nil && look.foreign == nil && !look.live {
+		if look, err = r.lookLive(ctx, p.cp, p.memory); err != nil {
+			return err
 		}
-		out.condition = statuswrite.Refusing(out.condition, c)
-		if out.etcd != nil {
-			out.condition.ObservedGeneration = statuswrite.Described(cp, out.condition.Type)
+	}
+	p.current, p.etcd, p.rollout = look.etcd, look.etcd, look.rollout
+	if look.foreign != nil {
+		p.waits(lodiav1alpha1.ReasonVolumesExist, look.foreign.Foreign(), time.Minute)
+	}
+	return nil
+}
+
+func (r *Part) takeSteps(ctx context.Context, p *pass) error {
+	for _, step := range []func(context.Context, *pass) error{r.readInputs, r.applyJobPolicies, r.holdClass, r.renderEtcd, r.gateFirstEtcd, r.applyEtcd} {
+		if p.awaited != nil {
+			return nil
+		}
+		if err := step(ctx, p); err != nil {
+			return err
 		}
 	}
+	return nil
 }
 
-func (r *Reconciler) takeSteps(ctx context.Context, p *pass) (*outcome, error) {
-	if out, err := r.readInputs(ctx, p); out != nil || err != nil {
-		return out, err
-	}
-	if err := r.applyJobPolicies(ctx, p); err != nil {
-		return nil, err
-	}
-	if out, err := r.holdClass(ctx, p); out != nil || err != nil {
-		return out, err
-	}
-	if err := r.renderEtcd(ctx, p); err != nil {
-		return nil, err
-	}
-	if out, err := r.gateFirstEtcd(ctx, p); out != nil || err != nil {
-		return out, err
-	}
-	return r.applyEtcd(ctx, p)
-}
-
-func (r *Reconciler) readInputs(ctx context.Context, p *pass) (*outcome, error) {
-	cp := p.cp
-	current, err := r.Druid.Current(ctx, r.Client, r.Reader, cp)
-	if err != nil {
-		return nil, err
-	}
-	// The apply would take over an Etcd of another ControlPlane's or of nobody's, and this one would start on another tenant's data.
-	if current != nil && !current.ControlledBy(cp) {
-		return &outcome{condition: notReady(lodiav1alpha1.ReasonVolumesExist, current.Foreign()), requeueAfter: time.Minute}, nil
-	}
-	p.current = current
-	if p.rollout, err = r.Druid.Rollout(ctx, r.Client, r.Reader, current); err != nil {
-		return nil, err
-	}
+func (r *Part) readInputs(ctx context.Context, p *pass) error {
+	cp, current := p.cp, p.current
 	if current == nil {
+		var err error
 		if p.claims, err = r.claims(ctx, cp); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	name, byClaims := className(cp, current, p.claims)
 	class, unresolved, err := r.class(ctx, name, byClaims)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	// An Etcd whose class is gone keeps what that and the defaults gave it, and still takes new certificates.
 	if class == nil && current == nil {
-		var requeueAfter time.Duration
+		p.awaited = &unresolved
 		// Claims are outside the cache, so deleting them brings no event.
 		if byClaims {
-			requeueAfter = time.Minute
+			p.again = time.Minute
 		}
-		return &outcome{condition: unresolved, requeueAfter: requeueAfter}, nil
+		return nil
 	}
 	p.class = class
-	if p.secrets, err = r.secrets(ctx, cp); err != nil {
-		return nil, err
-	}
 	generation, found := newestCompleteGeneration(cp, p.secrets)
 	if named, ok := r.Druid.NamedGeneration(cp.Name, current); ok && (!found || named > generation) {
 		generation, found = named, true
@@ -474,25 +371,24 @@ func (r *Reconciler) readInputs(ctx context.Context, p *pass) (*outcome, error) 
 		for _, role := range contract.EtcdCertificateRoles() {
 			roles = append(roles, string(role))
 		}
-		message := fmt.Sprintf("waiting for a complete generation of the etcd certificates that this ControlPlane controls: the Secrets %s-etcd-{%s}-<g> labelled %s=<g>",
-			cp.Name, strings.Join(roles, ","), lodiav1alpha1.EtcdCertificatesLabel)
-		return &outcome{etcd: current, rollout: p.rollout, condition: notReady(lodiav1alpha1.ReasonWaitingForCertificates, message)}, nil
+		p.waits(lodiav1alpha1.ReasonWaitingForCertificates, fmt.Sprintf("waiting for a complete generation of the etcd certificates that this ControlPlane controls: the Secrets %s-etcd-{%s}-<g> labelled %s=<g>",
+			cp.Name, strings.Join(roles, ","), lodiav1alpha1.EtcdCertificatesLabel), 0)
+		return nil
 	}
 	p.generation = generation
 	if current == nil {
 		if foreign := foreignClaims(cp, p.claims); len(foreign) > 0 {
-			message := fmt.Sprintf("the claims %s of another ControlPlane stand where the etcd of %s would be created: delete them to start empty, or keep them, and this ControlPlane waits",
-				strings.Join(foreign, ", "), cp.Name)
-			return &outcome{condition: notReady(lodiav1alpha1.ReasonVolumesExist, message), requeueAfter: time.Minute}, nil
+			p.waits(lodiav1alpha1.ReasonVolumesExist, fmt.Sprintf("the claims %s of another ControlPlane stand where the etcd of %s would be created: delete them to start empty, or keep them, and this ControlPlane waits",
+				strings.Join(foreign, ", "), cp.Name), time.Minute)
 		}
 	}
-	return nil, nil
+	return nil
 }
 
-func (r *Reconciler) holdClass(ctx context.Context, p *pass) (*outcome, error) {
+func (r *Part) holdClass(ctx context.Context, p *pass) error {
 	class := p.class
 	if class == nil {
-		return nil, nil
+		return nil
 	}
 	// An edit of the class waits for its grant, and so does a class created again under the name
 	// (docs/decisions/upgrades-and-maintenance-windows.md).
@@ -505,31 +401,32 @@ func (r *Reconciler) holdClass(ctx context.Context, p *pass) (*outcome, error) {
 			if recorded.UID != class.UID {
 				generation += " of UID " + string(class.UID)
 			}
-			p.held = fmt.Sprintf("DatastoreClass %s generation %s waits for status.target.datastoreClass", class.Name, generation)
+			p.note("", fmt.Sprintf("DatastoreClass %s generation %s waits for status.target.datastoreClass", class.Name, generation))
 		}
 	}
 	if class.Spec.Backup == (lodiav1alpha1.EtcdBackup{}) {
-		return nil, nil
+		return nil
 	}
-	moved, err := r.storeMoved(ctx, p, class, waits)
-	if err != nil {
-		return nil, err
+	var err error
+	if p.namespaceUID, err = r.rememberedNamespaceUID(ctx, p); err != nil {
+		return err
 	}
+	// Whether the pass leaves the Etcd on another store than its class names.
+	// The sidecar mounts <cp>-etcd-backup, so the keys of a store must not come before the Etcd names it.
+	// While a granted move waits for etcd-druid, the sidecar does have the new keys and still the old store.
+	moved := p.current != nil && (r.held(p.cp) || waits) && !p.current.OnStore(p.cp, class.Spec.Backup, p.namespaceUID)
 	blocked, err := r.copyCredentials(ctx, p, class, moved, waits)
-	if blocked == nil && err != nil {
-		return nil, err
+	if blocked == nil || err != nil {
+		return err
 	}
-	p.refusal = errors.Join(p.refusal, err)
-	if blocked != nil && p.current == nil {
-		message := fmt.Sprintf("DatastoreClass %s cannot be applied yet: %s", class.Name, blocked.cause)
-		return &outcome{condition: notReady(lodiav1alpha1.ReasonProvisioning, message), requeueAfter: time.Minute}, nil
+	if p.current == nil {
+		p.waits(lodiav1alpha1.ReasonProvisioning, fmt.Sprintf("DatastoreClass %s cannot be applied yet: %s", class.Name, blocked.cause), time.Minute)
+		return nil
 	}
 	// The class is held whole: the rest of an edit could add a store whose credentials cannot be copied.
-	if blocked != nil {
-		p.held = note(p.held, fmt.Sprintf("DatastoreClass %s is held: %s", class.Name, blocked.cause))
-		p.keep, p.heldFor, p.heldReason = true, time.Minute, blocked.reason
-	}
-	return nil, nil
+	p.keep, p.again = true, time.Minute
+	p.note(blocked.reason, fmt.Sprintf("DatastoreClass %s is held: %s", class.Name, blocked.cause))
+	return nil
 }
 
 func grantedClass(cp *lodiav1alpha1.ControlPlane) lodiav1alpha1.DatastoreClassGeneration {
@@ -543,21 +440,19 @@ func generationOf(class *lodiav1alpha1.DatastoreClass) lodiav1alpha1.DatastoreCl
 	return lodiav1alpha1.DatastoreClassGeneration{UID: class.UID, Generation: class.Generation}
 }
 
-// storeMoved says whether the pass leaves the Etcd on another store than its class names.
-// The sidecar mounts <cp>-etcd-backup, so the keys of a store must not come before the Etcd names it.
-// While a granted move waits for etcd-druid, the sidecar does have the new keys and still the old store.
-func (r *Reconciler) storeMoved(ctx context.Context, p *pass, class *lodiav1alpha1.DatastoreClass, waits bool) (bool, error) {
-	if p.current == nil || !r.held(p.cp) && !waits {
-		return false, nil
+// rememberedNamespaceUID is read once, since a ControlPlane does not outlive its Namespace.
+func (r *Part) rememberedNamespaceUID(ctx context.Context, p *pass) (types.UID, error) {
+	if p.memory.namespaceUID == "" {
+		uid, err := r.namespaceUID(ctx, p.cp)
+		if err != nil {
+			return "", err
+		}
+		p.memory.namespaceUID = uid
 	}
-	var err error
-	if p.namespaceUID, err = r.namespaceUID(ctx, p.cp); err != nil {
-		return false, err
-	}
-	return !p.current.OnStore(p.cp, class.Spec.Backup, p.namespaceUID), nil
+	return p.memory.namespaceUID, nil
 }
 
-func (r *Reconciler) namespaceUID(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (types.UID, error) {
+func (r *Part) namespaceUID(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (types.UID, error) {
 	namespace := &corev1.Namespace{}
 	if err := r.Reader.Get(ctx, client.ObjectKey{Name: cp.Namespace}, namespace); err != nil {
 		return "", fmt.Errorf("read Namespace %s: %w", cp.Namespace, err)
@@ -565,98 +460,97 @@ func (r *Reconciler) namespaceUID(ctx context.Context, cp *lodiav1alpha1.Control
 	return namespace.UID, nil
 }
 
-func (r *Reconciler) renderEtcd(ctx context.Context, p *pass) error {
-	cp := p.cp
-	p.copied = p.current != nil && r.held(cp)
+func (r *Part) renderEtcd(ctx context.Context, p *pass) error {
+	if err := r.restoreMembers(ctx, p); err != nil {
+		return err
+	}
+	if p.copied = p.current != nil && r.held(p.cp); p.copied {
+		p.rendered = r.Druid.Copy(p.cp, p.current, p.rollout, p.generation)
+		p.note("", p.current.KeptCap(p.class))
+		return nil
+	}
+	var capped string
+	p.rendered, capped = r.render(p)
+	if p.keep {
+		capped = p.current.KeptCap(p.class)
+	}
+	p.note("", capped)
+	return nil
+}
+
+// render is what the running revision makes of the Etcd.
+func (r *Part) render(p *pass) (*etcddruid.Store, string) {
 	class := p.class
 	if p.keep {
 		class = nil
 	}
-	var err error
-	if !p.copied && class != nil && class.Spec.Backup != (lodiav1alpha1.EtcdBackup{}) {
-		if p.namespaceUID, err = r.namespaceUID(ctx, cp); err != nil {
-			return err
-		}
-	}
-	if err := r.restoreMembers(ctx, p); err != nil {
+	rendered, capped := r.Druid.Render(p.cp, class, p.namespaceUID, p.generation, p.current, p.claims, p.rollout, p.members, r.Resources)
+	rendered.Stamp(r.Revision)
+	return rendered, capped
+}
+
+func (r *Part) applyEtcd(ctx context.Context, p *pass) error {
+	applied, err := r.object(ctx, p, p.rendered)
+	if err != nil {
 		return err
 	}
+	applied.Always = true
 	if p.copied {
-		p.rendered = r.Druid.Copy(cp, p.current, p.rollout, p.generation)
-		p.held = note(p.held, p.current.KeptCap(p.class))
+		granted, _ := r.render(p)
+		grant, err := r.object(ctx, p, granted)
+		if err != nil {
+			return err
+		}
+		// The cache can lack the Etcd, whose apply then reads as its creation, and the grant's write is still another.
+		grant.Grant, applied.Grant = grant.Render, grant.Render
+		p.tries = append(p.tries, grant)
+	}
+	results, err := p.apply(ctx, applied)
+	if err != nil || results[0].Refused != nil || results[0].Owner != nil {
+		return err
+	}
+	p.etcd = r.Druid.StoreOf(results[0].Stored)
+	if !p.copied {
+		p.note("", p.etcd.MemberNote(p.members))
+	}
+	class, _ := p.etcd.Class()
+	p.failed = errors.Join(p.failed, r.labelClaims(ctx, p.cp, class))
+
+	requested, waiting, err := r.Druid.RequestReconcile(ctx, r.Client, r.Reader, r.Clock, &p.memory.engine, r.Manager, p.etcd)
+	p.note("", waiting)
+	if requested == nil {
+		return err
+	}
+	if err != nil {
+		p.refused = errors.Join(p.refused, err)
+		applied.Named = p.etcd.RequestName()
+		p.writes.Judge(applied, objectwrite.Result{Refused: err})
+	}
+	p.etcd = requested
+	if !requested.Served() {
+		p.again = consistency.Soonest(p.again, r.Druid.Poll)
+	}
+	// The answer can show a request as served that the cached Etcd did not.
+	// Otherwise the first look stands, since the cache can be behind it.
+	if !r.Druid.RolloutDue(&p.memory.engine, requested) {
 		return nil
 	}
-	var capped string
-	p.rendered, capped = r.Druid.Render(cp, class, p.namespaceUID, p.generation, p.current, p.claims, p.rollout, p.members, r.Resources)
-	p.rendered.Stamp(r.Revision)
-	if p.keep {
-		capped = p.current.KeptCap(p.class)
+	rollout, err := r.Druid.Rollout(ctx, r.Client, r.Reader, &p.memory.engine, requested)
+	if err != nil {
+		p.rollout = p.rollout.Older()
+		return err
 	}
-	p.held = note(p.held, capped)
+	p.rollout = rollout
 	return nil
 }
 
-func (r *Reconciler) applyEtcd(ctx context.Context, p *pass) (*outcome, error) {
-	cp, rendered := p.cp, p.rendered
-	content, err := rendered.Content()
-	if err != nil {
-		return nil, err
-	}
-	written := p.writes.Apply(ctx, objectwrite.Object{Render: content, Always: true})[0]
-	if failed := written.Failed; failed != nil {
-		p.failed = errors.Join(p.failed, failed)
-		return &outcome{etcd: p.current}, nil
-	}
-	switch {
-	case written.Owner != nil:
-		condition := refusing(p, p.current, notReady(lodiav1alpha1.ReasonObjectsControlledElsewhere, objectwrite.Foreign(written)))
-		return &outcome{etcd: p.current, rollout: p.rollout, restore: p.check.restored, condition: condition, requeueAfter: time.Minute}, nil
-	case written.Refused != nil:
-		why, whyErr := r.whyRefused(ctx, rendered, written.Refused)
-		condition := refusing(p, p.current, notReady(lodiav1alpha1.ReasonRefused, "the API server refuses "+sent(p, rendered)+why))
-		return &outcome{etcd: p.current, rollout: p.rollout, restore: p.check.restored, condition: condition}, errors.Join(written.Refused, whyErr)
-	}
-	etcd := r.Druid.StoreOf(written.Stored)
-	if p.copied {
-		grant, err := r.grant(ctx, p, etcd)
-		if err != nil {
-			return nil, err
-		}
-		p.tries = append(p.tries, grant)
-	}
-	class, _ := etcd.Class()
-	if err := r.labelClaims(ctx, cp, class); err != nil {
-		return nil, err
-	}
-	requested, waiting, requestErr := r.Druid.RequestReconcile(ctx, r.Client, r.Reader, r.Clock, FieldManager, etcd)
-	if requested == nil {
-		return nil, requestErr
-	}
-	p.held = note(p.held, waiting)
-	if requestErr != nil {
-		condition := refusing(p, etcd, notReady(lodiav1alpha1.ReasonRefused, etcd.RequestRefused()))
-		return &outcome{etcd: etcd, rollout: p.rollout, restore: p.check.restored, condition: condition}, requestErr
-	}
-	// The answer can show a request as served that the cached Etcd did not.
-	// Otherwise the first read stands, since the cache can be behind it.
-	if r.Druid.RolloutDue(requested) {
-		if p.rollout, err = r.Druid.Rollout(ctx, r.Client, r.Reader, requested); err != nil {
-			return nil, err
-		}
-	}
-	etcd = requested
-	condition := p.check.reported(cp, etcd.Readiness(p.rollout, missingSecrets(etcd, p.secrets)))
-	if condition.Status == metav1.ConditionTrue && p.heldReason != "" {
-		condition.Reason = p.heldReason
-	}
-	if !p.copied {
-		condition.Message = note(condition.Message, etcd.MemberNote(p.members))
-	}
-	requeueAfter := p.heldFor
-	if !etcd.Served() {
-		requeueAfter = r.Druid.Poll
-	}
-	return &outcome{etcd: etcd, rollout: p.rollout, restore: p.check.restored, condition: condition, requeueAfter: sooner(requeueAfter, p.check.requeueAfter)}, nil
+// object is an Etcd with the words for its refusal.
+func (r *Part) object(ctx context.Context, p *pass, etcd *etcddruid.Store) (objectwrite.Object, error) {
+	content, err := etcd.Content()
+	return objectwrite.Object{
+		Render: content, Condition: lodiav1alpha1.ConditionDatastoreReady, Named: sent(p, etcd),
+		Explain: func(refused error) (string, error) { return r.whyRefused(ctx, etcd, refused) },
+	}, err
 }
 
 func sent(p *pass, rendered *etcddruid.Store) string {
@@ -667,8 +561,8 @@ func sent(p *pass, rendered *etcddruid.Store) string {
 	return fmt.Sprintf("Etcd %s on certificate generation %d with the fields of DatastoreClass %s generation %s", rendered.Name(), p.generation, class, rendered.ClassGeneration())
 }
 
-func (r *Reconciler) whyRefused(ctx context.Context, rendered *etcddruid.Store, refused error) (string, error) {
-	held, explained, err := r.Druid.HeldEmpty(ctx, r.Reader, FieldManager, rendered, refused)
+func (r *Part) whyRefused(ctx context.Context, rendered *etcddruid.Store, refused error) (string, error) {
+	held, explained, err := r.Druid.HeldEmpty(ctx, r.Reader, r.Manager, rendered, refused)
 	var why string
 	if len(held) > 0 {
 		why = ": the apply empties " + strings.Join(held, ", and ") + "; the API server leaves an object emptied while another manager holds it null, or empty without the fields it requires, and the Etcd's schema refuses either"
@@ -680,33 +574,6 @@ func (r *Reconciler) whyRefused(ctx context.Context, rendered *etcddruid.Store, 
 		why += "; the rest of the refusal is in Lodia's log"
 	}
 	return why, err
-}
-
-func refusing(p *pass, etcd *etcddruid.Store, refused metav1.Condition) metav1.Condition {
-	if etcd == nil {
-		return refused
-	}
-	c := statuswrite.Refusing(p.check.reported(p.cp, etcd.Readiness(p.rollout, missingSecrets(etcd, p.secrets))), refused)
-	c.ObservedGeneration = statuswrite.Described(p.cp, c.Type)
-	return c
-}
-
-// sooner takes 0 for no requeue.
-func sooner(a, b time.Duration) time.Duration {
-	if a == 0 || b != 0 && b < a {
-		return b
-	}
-	return a
-}
-
-func note(message, held string) string {
-	switch {
-	case held == "":
-		return message
-	case message == "":
-		return held
-	}
-	return message + "; " + held
 }
 
 // className is the class that the Etcd records, or else this ControlPlane's claims, so that an Etcd created again over them keeps it.
@@ -723,7 +590,7 @@ func className(cp *lodiav1alpha1.ControlPlane, current *etcddruid.Store, claims 
 	return cp.Spec.DatastoreClassName, false
 }
 
-func (r *Reconciler) class(ctx context.Context, name string, byClaims bool) (*lodiav1alpha1.DatastoreClass, metav1.Condition, error) {
+func (r *Part) class(ctx context.Context, name string, byClaims bool) (*lodiav1alpha1.DatastoreClass, metav1.Condition, error) {
 	if name != "" {
 		class := &lodiav1alpha1.DatastoreClass{}
 		if err := r.Get(ctx, client.ObjectKey{Name: name}, class); err != nil {
@@ -763,7 +630,7 @@ func (r *Reconciler) class(ctx context.Context, name string, byClaims bool) (*lo
 	}
 }
 
-func (r *Reconciler) secrets(ctx context.Context, cp *lodiav1alpha1.ControlPlane) ([]metav1.PartialObjectMetadata, error) {
+func (r *Part) secrets(ctx context.Context, cp *lodiav1alpha1.ControlPlane) ([]metav1.PartialObjectMetadata, error) {
 	secrets := &metav1.PartialObjectMetadataList{}
 	secrets.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("SecretList"))
 	if err := r.List(ctx, secrets, client.InNamespace(cp.Namespace), client.MatchingLabels{lodiav1alpha1.ControlPlaneLabel: cp.Name}); err != nil {
@@ -772,7 +639,7 @@ func (r *Reconciler) secrets(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 	return secrets.Items, nil
 }
 
-func (r *Reconciler) secret(ctx context.Context, cp *lodiav1alpha1.ControlPlane, name string, secrets []metav1.PartialObjectMetadata) (*metav1.PartialObjectMetadata, error) {
+func (r *Part) secret(ctx context.Context, cp *lodiav1alpha1.ControlPlane, name string, secrets []metav1.PartialObjectMetadata) (*metav1.PartialObjectMetadata, error) {
 	if i := slices.IndexFunc(secrets, func(s metav1.PartialObjectMetadata) bool { return s.Name == name }); i >= 0 {
 		return &secrets[i], nil
 	}
@@ -818,7 +685,7 @@ func newestCompleteGeneration(cp *lodiav1alpha1.ControlPlane, secrets []metav1.P
 }
 
 // claims goes by the name, as the StatefulSet does when it attaches one, and not by a label, which a claim made by hand lacks.
-func (r *Reconciler) claims(ctx context.Context, cp *lodiav1alpha1.ControlPlane) ([]corev1.PersistentVolumeClaim, error) {
+func (r *Part) claims(ctx context.Context, cp *lodiav1alpha1.ControlPlane) ([]corev1.PersistentVolumeClaim, error) {
 	list := &corev1.PersistentVolumeClaimList{}
 	if err := r.Reader.List(ctx, list, client.InNamespace(cp.Namespace)); err != nil {
 		return nil, err
@@ -840,7 +707,7 @@ func memberCount(cp *lodiav1alpha1.ControlPlane) int32 {
 }
 
 // claimedMembers counts up to the highest ordinal, so that a member whose claim is gone counts, too.
-func (r *Reconciler) claimedMembers(cp string, claims []corev1.PersistentVolumeClaim, limit int32) int32 {
+func (r *Part) claimedMembers(cp string, claims []corev1.PersistentVolumeClaim, limit int32) int32 {
 	held := 1
 	for _, claim := range claims {
 		if ordinal, ok := r.Druid.ClaimOrdinal(cp, claim.Name); ok {
@@ -863,7 +730,7 @@ func foreignClaims(cp *lodiav1alpha1.ControlPlane, claims []corev1.PersistentVol
 }
 
 // labelClaims has the claims carry what their reclaim goes by, the UID and the class, since they outlive the Etcd.
-func (r *Reconciler) labelClaims(ctx context.Context, cp *lodiav1alpha1.ControlPlane, class string) error {
+func (r *Part) labelClaims(ctx context.Context, cp *lodiav1alpha1.ControlPlane, class string) error {
 	claims, err := r.claims(ctx, cp)
 	if err != nil {
 		return err
@@ -876,21 +743,21 @@ func (r *Reconciler) labelClaims(ctx context.Context, cp *lodiav1alpha1.ControlP
 		patch := client.MergeFrom(claim.DeepCopy())
 		metav1.SetMetaDataLabel(&claim.ObjectMeta, lodiav1alpha1.ControlPlaneUIDLabel, string(cp.UID))
 		metav1.SetMetaDataAnnotation(&claim.ObjectMeta, lodiav1alpha1.DatastoreClassAnnotation, class)
-		if err := client.IgnoreNotFound(r.Patch(ctx, claim, patch, client.FieldOwner(FieldManager))); err != nil {
+		if err := client.IgnoreNotFound(r.Patch(ctx, claim, patch, client.FieldOwner(r.Manager))); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// blocked is why a class's credentials cannot be copied.
+// blocked is why a class's credentials cannot be copied, with a reason where no refusal gives one.
 type blocked struct {
 	reason, cause string
 }
 
 // copyCredentials puts the class's Secret where etcd-druid mounts it from, the Etcd's namespace.
-// With moved, a copy that exists stays as it is. A refusal returns an error for the log, too.
-func (r *Reconciler) copyCredentials(ctx context.Context, p *pass, class *lodiav1alpha1.DatastoreClass, moved, waits bool) (*blocked, error) {
+// With moved, a copy that exists stays as it is.
+func (r *Part) copyCredentials(ctx context.Context, p *pass, class *lodiav1alpha1.DatastoreClass, moved, waits bool) (*blocked, error) {
 	cp, store := p.cp, class.Spec.Backup.Store
 	source := &corev1.Secret{}
 	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: store.SecretRef.Namespace, Name: store.SecretRef.Name}, source); err != nil {
@@ -909,6 +776,8 @@ func (r *Reconciler) copyCredentials(ctx context.Context, p *pass, class *lodiav
 	if err != nil {
 		return nil, err
 	}
+	copied := objectwrite.Object{Render: secret, Condition: lodiav1alpha1.ConditionDatastoreReady, Always: true}
+	unwritten := &blocked{cause: "Secret " + name + " cannot be written"}
 	if existing != nil {
 		if ref := ownership.ControlledElsewhere(existing, cp); ref != nil {
 			// The predecessor that this copy was kept for is gone, so nothing needs it any more.
@@ -919,27 +788,26 @@ func (r *Reconciler) copyCredentials(ctx context.Context, p *pass, class *lodiav
 					return nil, err
 				}
 			}
-			return keptCopy(name, ref), nil
+			p.writes.Judge(copied, objectwrite.Result{Name: "Secret " + name, Owner: ref})
+			return unwritten, nil
 		}
 		if moved {
 			// The grant's first pass would copy nothing for a class that still waits.
 			if !waits {
-				p.tries = append(p.tries, objectwrite.Object{Render: secret})
+				p.writes.Look(ctx, copied)
+				p.tries = append(p.tries, copied)
 			}
 			return nil, nil
 		}
 	}
-	written := p.writes.Apply(ctx, objectwrite.Object{Render: secret, Always: true})[0]
-	switch {
-	case written.Owner != nil:
-		return keptCopy(name, written.Owner), nil
-	case written.Refused != nil:
-		return &blocked{lodiav1alpha1.ReasonRefused, fmt.Sprintf("the API server refuses %s; the reason is in Lodia's log", name)}, written.Refused
+	results, failed := p.apply(ctx, copied)
+	if results[0].Refused != nil || results[0].Owner != nil {
+		return unwritten, nil
 	}
-	if copied, ok := written.Stored.(*metav1.PartialObjectMetadata); ok {
-		p.know(copied)
+	if written, ok := results[0].Stored.(*metav1.PartialObjectMetadata); ok {
+		p.know(written)
 	}
-	return nil, written.Failed
+	return nil, failed
 }
 
 // know adds what the cache does not list to the Secrets that missingSecrets goes by.
@@ -947,10 +815,6 @@ func (p *pass) know(secret *metav1.PartialObjectMetadata) {
 	if secret != nil && !slices.ContainsFunc(p.secrets, func(s metav1.PartialObjectMetadata) bool { return s.Name == secret.Name }) {
 		p.secrets = append(p.secrets, *secret)
 	}
-}
-
-func keptCopy(name string, owner *metav1.OwnerReference) *blocked {
-	return &blocked{lodiav1alpha1.ReasonObjectsControlledElsewhere, fmt.Sprintf("%s is controlled by %s %s with UID %s", name, owner.Kind, owner.Name, owner.UID)}
 }
 
 func credentialsData(source *corev1.Secret, region string) map[string][]byte {
@@ -988,7 +852,7 @@ func held(copied client.Object) bool {
 	return copied.GetDeletionTimestamp().IsZero() || controllerutil.ContainsFinalizer(copied, lodiav1alpha1.DatastoreFinalizer)
 }
 
-func (r *Reconciler) reclaimClaims(ctx context.Context, cp *lodiav1alpha1.ControlPlane) error {
+func (r *Part) reclaimClaims(ctx context.Context, cp *lodiav1alpha1.ControlPlane) error {
 	log := logf.FromContext(ctx)
 	claims, err := r.claims(ctx, cp)
 	if err != nil {
@@ -1023,30 +887,14 @@ func (r *Reconciler) reclaimClaims(ctx context.Context, cp *lodiav1alpha1.Contro
 	return nil
 }
 
-// setFinalizer patches and never applies: an apply would create a ControlPlane that the cache still shows after its deletion.
-func (r *Reconciler) setFinalizer(ctx context.Context, l *lock, held bool) error {
-	patched := l.stored.DeepCopy()
-	if held {
-		controllerutil.AddFinalizer(patched, lodiav1alpha1.DatastoreFinalizer)
-	} else {
-		controllerutil.RemoveFinalizer(patched, lodiav1alpha1.DatastoreFinalizer)
-	}
-	err := r.Patch(ctx, patched, client.MergeFromWithOptions(l.stored, client.MergeFromWithOptimisticLock{}), client.FieldOwner(FieldManager))
-	if err != nil {
-		return consistency.Locked(err)
-	}
-	l.stored = patched
-	return nil
-}
-
 func datastoreStatus(cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, rollout *etcddruid.Rollout) lodiav1alpha1.DatastoreStatus {
 	if etcd == nil {
 		return lodiav1alpha1.DatastoreStatus{}
 	}
-	host, port := etcd.Endpoint()
+	host, port := etcddruid.Endpoint(etcd.Name())
 	status := lodiav1alpha1.DatastoreStatus{
 		EtcdServers:  []lodiav1alpha1.HostPort{{Host: host, Port: port}},
-		RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(etcd.Members()), ReadyReplicas: new(etcd.ReadyMembers(rollout)), UpdatedReplicas: etcd.UpdatedMembers(rollout)},
+		RolloutCount: rolloutOf(etcd, rollout).Count,
 	}
 	class := ptr.Deref(etcd.ClassStatus(), lodiav1alpha1.DatastoreClassStatus{})
 	if stamp := etcd.Revision(); etcd.RolledOut(rollout) && len(stamp) <= maxRevision {
@@ -1110,20 +958,6 @@ func unrecordable(location lodiav1alpha1.SnapshotLocation) string {
 		why = append(why, "its endpoint is longer than 512 characters")
 	}
 	return strings.Join(why, ", ")
-}
-
-func (r *Reconciler) applyStatus(ctx context.Context, l *lock, datastore lodiav1alpha1.DatastoreStatus, snapshots lodiav1alpha1.SnapshotLocation, restore lodiav1alpha1.RestoreStatus, ready metav1.Condition) error {
-	ready.ObservedGeneration = cmp.Or(ready.ObservedGeneration, l.stored.Generation)
-	w := statuswrite.Writer{Client: r.Client, Manager: FieldManager, Events: r.Events}
-	written, err := statuswrite.Write(ctx, w, l.stored, func(next *lodiav1alpha1.ControlPlane) {
-		next.Status.Datastore, next.Status.Snapshots, next.Status.Restore, next.Status.MemberRestore = datastore, snapshots, restore, l.record
-		meta.SetStatusCondition(&next.Status.Conditions, ready)
-	})
-	if err != nil {
-		return err
-	}
-	l.stored = written
-	return nil
 }
 
 func notReady(reason, message string) metav1.Condition {

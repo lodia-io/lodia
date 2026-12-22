@@ -108,6 +108,7 @@ Look two minutes after `DatastoreReady` is true again:
 kubectl -n team-a get controlplane prod-eu -o jsonpath='{.status.memberRestore}'
 ```
 
+Once `completionTime` is there, all of it has restarted.
 If `detectionTime` is missing or older than this loss, restart them yourself, the API server first:
 
 ```sh

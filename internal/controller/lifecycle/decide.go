@@ -25,7 +25,9 @@ import (
 // facts is all that a pass decides from.
 type facts struct {
 	cp *lodiav1alpha1.ControlPlane
-	// rollouts are the Deployments of the components, by component.
+	// told is the record of a member's restore to write, the one of cp where the sampler has told nothing new.
+	told lodiav1alpha1.MemberRestoreStatus
+	// rollouts are the Deployments of the components, by component, and the etcd by Etcd.
 	rollouts map[string]workloads.Rollout
 	// backup is the one of the minor that backupMinor names, nil while it does not exist.
 	backup *lodiav1alpha1.Backup
@@ -59,12 +61,13 @@ type Decision struct {
 func (d *Decision) Moves(record *lodiav1alpha1.ControlPlane) bool {
 	return !equality.Semantic.DeepEqual(d.status.Target, record.Status.Target) ||
 		!equality.Semantic.DeepEqual(d.status.Maintenance, record.Status.Maintenance) ||
+		!equality.Semantic.DeepEqual(d.status.MemberRestore, record.Status.MemberRestore) ||
 		!equality.Semantic.DeepEqual(upgradeIn(&d.status), upgradeIn(&record.Status))
 }
 
 func (d *Decision) set(next *lodiav1alpha1.ControlPlane) {
 	next.Status.ObservedGeneration, next.Status.Target, next.Status.OperatorRevision = d.status.ObservedGeneration, d.status.Target, d.status.OperatorRevision
-	next.Status.Kubernetes, next.Status.Maintenance = d.status.Kubernetes, d.status.Maintenance
+	next.Status.Kubernetes, next.Status.Maintenance, next.Status.MemberRestore = d.status.Kubernetes, d.status.Maintenance, d.status.MemberRestore
 	for _, c := range d.status.Conditions {
 		meta.SetStatusCondition(&next.Status.Conditions, c)
 	}
@@ -95,6 +98,7 @@ func decide(f facts) *Decision {
 		Target:             newTarget(targetOf(cp), revisionOf(cp), classTargetOf(cp), nil),
 		OperatorRevision:   cp.Status.OperatorRevision,
 		Maintenance:        newMaintenance(lastHandledOf(cp), nil, nil),
+		MemberRestore:      cp.Status.MemberRestore,
 	}
 	upgrade := upgradeOf(cp)
 	d := &Decision{}
@@ -115,7 +119,7 @@ func decide(f facts) *Decision {
 			status.ObservedGeneration = new(cp.Generation)
 		}
 		status.Target, status.OperatorRevision = newTarget(c.target, m.revision, c.class, m.scheduleTime), f.ran(m.revision)
-		status.Maintenance = newMaintenance(m.lastHandled, m.settlingStartTime, m.slotAcquireTime)
+		status.Maintenance, status.MemberRestore = newMaintenance(m.lastHandled, m.settlingStartTime, m.slotAcquireTime), f.told
 		upgrade = c.upgrade
 		d.CreateBackup, d.Again, d.takesSlot = c.createBackup, m.requeue, m.takesSlot
 	}

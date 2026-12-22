@@ -45,6 +45,17 @@ func ComeBack(result *ctrl.Result, err *error) {
 	}
 }
 
+// Soonest is the least of the times to come back, of which 0 is none.
+func Soonest(each ...time.Duration) time.Duration {
+	var least time.Duration
+	for _, d := range each {
+		if d > 0 && (least == 0 || d < least) {
+			least = d
+		}
+	}
+	return least
+}
+
 // without is err but for the conflicts in it.
 func without(err error) error {
 	if _, ok := errors.AsType[conflict](err); !ok {

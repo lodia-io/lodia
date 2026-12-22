@@ -27,19 +27,27 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/contract"
-	"go.lodia.io/lodia/internal/controller/datastore"
+	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/objectwrite"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
-func classTenant(t *testing.T, ns, name, class string) *datastore.Reconciler {
+func decidedTenant(t *testing.T, ns, name, class string) *controlplane.Reconciler {
 	t.Helper()
+	leave(ns)
 	cp := controlPlane(ns, name, class)
-	cp.Spec.Paused = new(true)
 	create(t, cp)
 	writeGeneration(t, ns, name, 1)
-	r := operatorAt(unpaused(k8s), revision)
+	r := operatorAt(k8s, revision)
+	buildertest.Decide(t, r, cp)
+	return r
+}
+
+func classTenant(t *testing.T, ns, name, class string) *controlplane.Reconciler {
+	t.Helper()
+	r := decidedTenant(t, ns, name, class)
 	mustPass(t, r, ns, name)
 	answer(t, ns, name)
 	runStatefulSet(t, ns, name, 1)
@@ -48,12 +56,18 @@ func classTenant(t *testing.T, ns, name, class string) *datastore.Reconciler {
 	return r
 }
 
-func runsClass(t *testing.T, ns, cp, quota, generation string) {
+func appliedClass(t *testing.T, ns, cp, quota, generation string) *druidv1alpha1.Etcd {
 	t.Helper()
 	etcd := getEtcd(t, ns, cp)
 	if got, recorded := quantity(etcd.Spec.Etcd.Quota), etcd.Annotations[lodiav1alpha1.DatastoreClassGenerationAnnotation]; got != quota || recorded != generation {
 		t.Errorf("the Etcd runs quota %s of class generation %s, want %s of generation %s", got, recorded, quota, generation)
 	}
+	return etcd
+}
+
+func runsClass(t *testing.T, ns, cp, quota, generation string) {
+	t.Helper()
+	etcd := appliedClass(t, ns, cp, quota, generation)
 	g, err := strconv.ParseInt(generation, 10, 64)
 	if err != nil {
 		t.Fatal(err)
@@ -67,7 +81,7 @@ func runsClass(t *testing.T, ns, cp, quota, generation string) {
 	}
 }
 
-func rollOut(t *testing.T, r *datastore.Reconciler, ns, cp string) {
+func rollOut(t *testing.T, r *controlplane.Reconciler, ns, cp string) {
 	t.Helper()
 	answer(t, ns, cp)
 	mustPass(t, r, ns, cp)
@@ -210,9 +224,9 @@ func TestAGrantedClassEditThatEmptiesAnObjectOfTheEtcdRemovesIt(t *testing.T) {
 	}
 }
 
-func withoutEtcdDefaults(r *datastore.Reconciler) *datastore.Reconciler {
-	r.Resources = maps.Clone(defaultResources)
-	r.Resources[contract.EtcdResources] = lodiav1alpha1.Resources{}
+func withoutEtcdDefaults(r *controlplane.Reconciler) *controlplane.Reconciler {
+	r.Datastore.Resources = maps.Clone(defaultResources)
+	r.Datastore.Resources[contract.EtcdResources] = lodiav1alpha1.Resources{}
 	return r
 }
 
@@ -265,7 +279,7 @@ func TestAnObjectTheClassEmptiesWhileAnotherManagerHoldsItNamesThatManager(t *te
 			ns := namespace(t)
 			createClass(t, newClass(c.cp, "Retain"))
 			classTenant(t, ns, c.cp, c.cp)
-			cached := asCached(unpaused(k8s))
+			cached := asCached(k8s)
 			r := withoutEtcdDefaults(operatorAt(cached, revision))
 			names := strings.Split(c.field, ".")
 			spec := map[string]any{}
@@ -332,7 +346,7 @@ func TestAStoreTheClassDropsWhileAnotherManagerHoldsItNamesThatManager(t *testin
 	create(t, credentials(credentialsNamespace))
 	createClass(t, fullClass(cp, credentialsNamespace))
 	classTenant(t, ns, cp, cp)
-	r := operatorAt(asCached(unpaused(k8s)), revision)
+	r := operatorAt(asCached(k8s), revision)
 	apply := func(spec map[string]any) {
 		t.Helper()
 		applied := &unstructured.Unstructured{Object: map[string]any{
@@ -518,12 +532,13 @@ func TestAPassThatFindsEverythingAsItLeftItSendsNothingAndReadsLiveOnlyWhatTheCa
 	grantClass(t, ns, cp, cp)
 	mustPass(t, r, ns, cp)
 	var writes, live testenv.Requests
-	r.Client, r.Reader = writes.Writes(unpaused(k8s)), live.Server(k8s)
+	r.Client, r.Reader = writes.Writes(k8s), live.Server(k8s)
+	buildertest.Drive(r)
 	unchanged(t, getControlPlane(t, ns, cp), func() { mustPass(t, r, ns, cp) })
 	if sent := writes.Take(); len(sent) > 0 {
 		t.Errorf("the pass sent %q, want nothing", sent)
 	}
-	if read, want := live.Take(), []string{"get Secret s3", "get Namespace " + ns, "list PersistentVolumeClaimList"}; !slices.Equal(read, want) {
+	if read, want := live.Take(), []string{"get Secret s3", "list PersistentVolumeClaimList"}; !slices.Equal(read, want) {
 		t.Errorf("the pass read %q live, want %q", read, want)
 	}
 }
@@ -561,20 +576,16 @@ func TestAHeldPassGivesTheCredentialsHoldItsReason(t *testing.T) {
 	if err := k8s.Delete(t.Context(), credentials(credentialsNamespace)); err != nil {
 		t.Fatal(err)
 	}
-	mustPass(t, operatorAt(unpaused(k8s), revision), ns, cp)
+	mustPass(t, operatorAt(k8s, revision), ns, cp)
 	want := "; DatastoreClass " + cp + " is held: its credentials Secret " + credentialsNamespace + "/s3 is missing"
 	if message := trueWith(t, ns, cp, lodiav1alpha1.ReasonSecretNotFound); !strings.HasSuffix(message, want) {
 		t.Errorf("under the operator hold DatastoreReady says %q, want it to end with %q", message, want)
 	}
 }
 
-func unrolledTenant(t *testing.T, ns, name string) *datastore.Reconciler {
+func unrolledTenant(t *testing.T, ns, name string) *controlplane.Reconciler {
 	t.Helper()
-	cp := controlPlane(ns, name, name)
-	cp.Spec.Paused = new(true)
-	create(t, cp)
-	writeGeneration(t, ns, name, 1)
-	r := operatorAt(unpaused(k8s), revision)
+	r := decidedTenant(t, ns, name, name)
 	mustPass(t, r, ns, name)
 	answer(t, ns, name)
 	runStatefulSet(t, ns, name, 1)
@@ -612,10 +623,7 @@ func TestARefusedRequestReportsTheClassOfAnEtcdThatNeverRolledOut(t *testing.T) 
 	ns := namespace(t)
 	const cp = "refused-unrolled"
 	createClass(t, newClass(cp, "Retain"))
-	plane := controlPlane(ns, cp, cp)
-	plane.Spec.Paused = new(true)
-	create(t, plane)
-	writeGeneration(t, ns, cp, 1)
+	decidedTenant(t, ns, cp, cp)
 	refusing, refused := refusingRequests(cp)
 	if _, err := passOf(t, operatorAt(refusing, revision), ns, cp); !errors.Is(err, refused) {
 		t.Fatalf("a pass whose request the API server refuses returned %v, want the refusal", err)
@@ -677,7 +685,7 @@ func defaultClass(name string) *lodiav1alpha1.DatastoreClass {
 	return class
 }
 
-func recreateEtcd(t *testing.T, r *datastore.Reconciler, ns, cp string) {
+func recreateEtcd(t *testing.T, r *controlplane.Reconciler, ns, cp string) {
 	t.Helper()
 	predecessor := getEtcd(t, ns, cp)
 	for _, obj := range []client.Object{&appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: predecessor.Name, Namespace: ns}}, predecessor} {
@@ -738,6 +746,7 @@ func TestAnEtcdCreatedAgainOverAReportOfNoClassReportsItsClass(t *testing.T) {
 	const cp = "recreated-unreported"
 	createClass(t, newClass(cp, "Retain"))
 	r := classTenant(t, ns, cp, cp)
+	editClass(t, cp, quota("3Gi"))
 	if err := k8s.Patch(t.Context(), getEtcd(t, ns, cp), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"`+lodiav1alpha1.DatastoreClassUIDAnnotation+`":null}}}`)), client.FieldOwner("kubectl-annotate")); err != nil {
 		t.Fatal(err)
 	}
@@ -747,7 +756,7 @@ func TestAnEtcdCreatedAgainOverAReportOfNoClassReportsItsClass(t *testing.T) {
 	}
 
 	recreateEtcd(t, r, ns, cp)
-	runsClass(t, ns, cp, "4Gi", "1")
+	runsClass(t, ns, cp, "3Gi", "2")
 	if got := reportedRevision(t, ns, cp); got != revision {
 		t.Errorf("the Etcd created again reports operator revision %q, want its predecessor's %s", got, revision)
 	}
@@ -768,7 +777,7 @@ func TestAPassThatKeepsTheClassFromAStaleCacheWritesNoOlderClassBack(t *testing.
 
 	editClass(t, cp, quota("1Gi"))
 	current := getEtcd(t, ns, cp).ResourceVersion
-	stale := interceptor.NewClient(unpaused(k8s), interceptor.Funcs{
+	stale := interceptor.NewClient(k8s, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if etcd, ok := obj.(*druidv1alpha1.Etcd); ok {
 				before.DeepCopyInto(etcd)
@@ -783,7 +792,7 @@ func TestAPassThatKeepsTheClassFromAStaleCacheWritesNoOlderClassBack(t *testing.
 	if got := getEtcd(t, ns, cp).ResourceVersion; got != current {
 		t.Errorf("a pass on a cache that holds the Etcd before the grant moved it from resourceVersion %s to %s", current, got)
 	}
-	runsClass(t, ns, cp, "3Gi", "2")
+	appliedClass(t, ns, cp, "3Gi", "2")
 
 	mustPass(t, r, ns, cp)
 	runsClass(t, ns, cp, "3Gi", "2")
@@ -814,7 +823,8 @@ func TestTheCapNoteStaysWhileAClassEditWaits(t *testing.T) {
 	if message := readyMessage(t, ns, cp); !strings.HasSuffix(message, want) {
 		t.Errorf("while an edit waits DatastoreReady says %q, want it to end with %q", message, want)
 	}
-	mustPass(t, operatorAt(unpaused(k8s), "v0.0.0-test+next"), ns, cp)
+	holdReleases(t, ns, cp)
+	mustPass(t, operatorAt(k8s, nextRevision), ns, cp)
 	if message := readyMessage(t, ns, cp); !strings.HasSuffix(message, want) {
 		t.Errorf("while an edit waits under the operator hold DatastoreReady says %q, want it to end with %q", message, want)
 	}
@@ -824,9 +834,9 @@ func TestAnEtcdWhoseClassAnnotationsAPersonEditedReportsNoClass(t *testing.T) {
 	t.Parallel()
 	tenants := []struct {
 		name   string
-		tenant func(t *testing.T, ns, cp string) *datastore.Reconciler
+		tenant func(t *testing.T, ns, cp string) *controlplane.Reconciler
 	}{
-		{"rolled out", func(t *testing.T, ns, cp string) *datastore.Reconciler { return classTenant(t, ns, cp, cp) }},
+		{"rolled out", func(t *testing.T, ns, cp string) *controlplane.Reconciler { return classTenant(t, ns, cp, cp) }},
 		{"never rolled out", unrolledTenant},
 	}
 	for i, edit := range []string{
@@ -846,6 +856,7 @@ func TestAnEtcdWhoseClassAnnotationsAPersonEditedReportsNoClass(t *testing.T) {
 				createClass(t, newClass(cp, "Retain"))
 				r := tenant.tenant(t, ns, cp)
 				runsClass(t, ns, cp, "4Gi", "1")
+				editClass(t, cp, quota("3Gi"))
 				if err := k8s.Patch(t.Context(), getEtcd(t, ns, cp), client.RawPatch(types.MergePatchType, []byte(edit)), client.FieldOwner("kubectl-annotate")); err != nil {
 					t.Fatal(err)
 				}
@@ -864,6 +875,7 @@ func TestAnEtcdAPersonAnnotatedWhileItRollsKeepsTheClassReportedUntilItRolledOut
 	const cp = "annotated-rolling"
 	createClass(t, newClass(cp, "Retain"))
 	r := classTenant(t, ns, cp, cp)
+	editClass(t, cp, quota("3Gi"))
 	setStatefulSetStatus(t, ns, cp, func(s *appsv1.StatefulSetStatus) { s.UpdatedReplicas = 0 })
 	if err := k8s.Patch(t.Context(), getEtcd(t, ns, cp), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"`+lodiav1alpha1.DatastoreClassGenerationAnnotation+`":"x"}}}`)), client.FieldOwner("kubectl-annotate")); err != nil {
 		t.Fatal(err)
@@ -920,6 +932,7 @@ func TestAClassAnnotationTheSchemaTakesIsReportedAsItIs(t *testing.T) {
 			cp := fmt.Sprintf("annotated-wide-%d", i)
 			createClass(t, newClass(cp, "Retain"))
 			r := classTenant(t, ns, cp, cp)
+			editClass(t, cp, quota("3Gi"))
 			etcd := getEtcd(t, ns, cp)
 			edit := client.MergeFrom(etcd.DeepCopy())
 			metav1.SetMetaDataAnnotation(&etcd.ObjectMeta, row.annotation, row.value)
@@ -951,8 +964,9 @@ func TestAnEtcdAPersonTookTheQuotaFromNotesNoCap(t *testing.T) {
 	if err := k8s.Patch(t.Context(), getEtcd(t, ns, cp), client.RawPatch(types.MergePatchType, []byte(`{"spec":{"etcd":{"quota":null}}}`)), client.FieldOwner("kubectl-edit")); err != nil {
 		t.Fatal(err)
 	}
-	for _, operator := range []string{revision, "v0.0.0-test+next"} {
-		mustPass(t, operatorAt(unpaused(k8s), operator), ns, cp)
+	holdReleases(t, ns, cp)
+	for _, operator := range []string{revision, nextRevision} {
+		mustPass(t, operatorAt(k8s, operator), ns, cp)
 		if message := readyMessage(t, ns, cp); strings.Contains(message, "capped") {
 			t.Errorf("an Etcd without a quota under operator %s notes %q", operator, message)
 		}

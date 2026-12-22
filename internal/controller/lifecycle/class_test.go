@@ -81,7 +81,7 @@ func TestAClassEditReachesTheControlPlanesWhoseEtcdRunsIt(t *testing.T) {
 		cp := ran(t, "v1.38.1", func(spec *lodiav1alpha1.ControlPlaneSpec) {
 			spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: "20:00", End: "21:00"}}
 		})
-		buildertest.Report(t, k8s, cp, "test/datastore", runsClass(classes[class]))
+		buildertest.SetDatastore(t, k8s, cp, runningRevision, classes[class])
 		tenants[class] = cp
 	}
 	for class, cp := range tenants {

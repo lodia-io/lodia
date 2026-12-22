@@ -96,7 +96,7 @@ func (r *BackupRehearsalReconciler) SetupWithManager(mgr ctrl.Manager, workers i
 		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(backupRehearsalWatch)).
 		Owns(r.Druid.StoreObject(), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Owns(&batchv1.Job{}).
-		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(controlPlaneOf), builder.WithPredicates(backupCopy)).
+		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(controlPlaneOf), builder.WithPredicates(named(lodiav1alpha1.EtcdBackupSecret))).
 		Complete(r)
 }
 
@@ -572,7 +572,7 @@ func (c *cycle) late() bool {
 
 func (c *cycle) minute() int64 { return c.now.Unix() / 60 }
 
-func (c *cycle) wakeIn(d time.Duration) { c.wake = sooner(c.wake, max(0, d)) }
+func (c *cycle) wakeIn(d time.Duration) { c.wake = consistency.Soonest(c.wake, d) }
 
 // wakeAt asks for nothing at a time that has passed.
 func (c *cycle) wakeAt(at time.Time) { c.wakeIn(at.Sub(c.now)) }

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -539,7 +540,7 @@ func TestAFailureMidPassLosesNothing(t *testing.T) {
 		if _, err := passOf(t.Context(), building(failing, later), cp); !errors.Is(err, injected) {
 			t.Fatalf("the pass returned %v", err)
 		}
-		if after := getQuiet(t, cp); after.ResourceVersion != before.ResourceVersion {
+		if after := getQuiet(t, cp); !equality.Semantic.DeepEqual(after.Status, before.Status) {
 			t.Error("a pass that could not read the Backup wrote the status")
 		}
 	})

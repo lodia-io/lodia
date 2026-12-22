@@ -96,9 +96,9 @@ func TestTheDecisionRunsOnTheFilesValues(t *testing.T) {
 	}
 }
 
-func TestTheDatastoreControllerPollsARequestOfEtcdDruids(t *testing.T) {
+func TestTheBuilderPollsARequestOfEtcdDruids(t *testing.T) {
 	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, Inputs{Config: DefaultConfig()})
-	if got := c.datastore.Druid.Poll; got != 15*time.Second {
+	if got := c.controlPlane.Datastore.Druid.Poll; got != 15*time.Second {
 		t.Errorf("a request that waits for etcd-druid's Deployment is looked at again every %s, want 15s", got)
 	}
 }
@@ -112,11 +112,11 @@ func TestPKIAndTenantGiveAChangeOfTheClientCABundleFiveMinutesToReachEveryAPISer
 	}
 }
 
-func TestTheDatastoreControllerAndTheBackupReconcilerShareOneBoundOfStoreCalls(t *testing.T) {
+func TestTheBuilderAndTheBackupReconcilerShareOneBoundOfStoreCalls(t *testing.T) {
 	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, Inputs{Config: DefaultConfig()})
-	store, ok := c.datastore.Store.(*objectstore.Store)
-	if !ok || c.backup.Store != c.datastore.Store {
-		t.Fatalf("the Datastore controller calls %T %p and the backup reconciler %T %p, want one *objectstore.Store", c.datastore.Store, c.datastore.Store, c.backup.Store, c.backup.Store)
+	store, ok := c.controlPlane.Datastore.Store.(*objectstore.Store)
+	if !ok || c.backup.Store != c.controlPlane.Datastore.Store {
+		t.Fatalf("the builder calls %T %p and the backup reconciler %T %p, want one *objectstore.Store", c.controlPlane.Datastore.Store, c.controlPlane.Datastore.Store, c.backup.Store, c.backup.Store)
 	}
 	if slots := reflect.ValueOf(store).Elem().FieldByName("slots").Cap(); slots != 3 {
 		t.Errorf("the store takes %d calls at once, want 3", slots)
@@ -159,18 +159,18 @@ func TestTheNetworkSectionAndTheDefaultResourcesReachEveryRender(t *testing.T) {
 	in.Config.Network.ManagementAPIPorts = []int32{8443}
 	in.Config.Defaults.Resources = map[string]lodiav1alpha1.Resources{"etcd": {Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("3Gi")}}}
 	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, in)
-	for name, got := range map[string]egress.Network{"the builder": c.controlPlane.Parts.Network, "the Datastore controller": c.datastore.Network, "the rehearsal": c.rehearsal.Network} {
+	for name, got := range map[string]egress.Network{"the builder": c.controlPlane.Parts.Network, "the builder's etcd": c.controlPlane.Datastore.Network, "the rehearsal": c.rehearsal.Network} {
 		if !reflect.DeepEqual(got, in.Config.Network) {
 			t.Errorf("%s renders with the network section %+v, want the file's %+v", name, got, in.Config.Network)
 		}
 	}
-	for name, got := range map[string]map[string]lodiav1alpha1.Resources{"the builder": c.controlPlane.Parts.Resources, "the Datastore controller": c.datastore.Resources, "the rehearsal": c.rehearsal.Resources} {
+	for name, got := range map[string]map[string]lodiav1alpha1.Resources{"the builder": c.controlPlane.Parts.Resources, "the builder's etcd": c.controlPlane.Datastore.Resources, "the rehearsal": c.rehearsal.Resources} {
 		if !reflect.DeepEqual(got, in.Config.Defaults.Resources) {
 			t.Errorf("%s renders with the default resources %+v, want the file's %+v", name, got, in.Config.Defaults.Resources)
 		}
 	}
-	if c.rehearsal.Druid == nil || c.rehearsal.Druid != c.datastore.Druid {
-		t.Errorf("the rehearsal reads the Etcd through %p and the Datastore controller renders it through %p, want one engine", c.rehearsal.Druid, c.datastore.Druid)
+	if c.rehearsal.Druid == nil || c.rehearsal.Druid != c.controlPlane.Datastore.Druid {
+		t.Errorf("the rehearsal reads the Etcd through %p and the builder renders it through %p, want one engine", c.rehearsal.Druid, c.controlPlane.Datastore.Druid)
 	}
 }
 
@@ -309,7 +309,6 @@ func TestEachControllerPutsWhatItWritesAndReadsLiveOnARecordOfItsOwn(t *testing.
 			}
 			controllers := map[string]controller{
 				"PKI":                        {c.pki.Record, c.pki.Client, c.pki.Reader},
-				"the Datastore controller":   {c.datastore.Record, c.datastore.Client, c.datastore.Reader},
 				"the rehearsal of a restore": {c.backupRehearsal.Record, c.backupRehearsal.Client, c.backupRehearsal.Reader},
 				"the rehearsal of a minor":   {c.rehearsal.Record, c.rehearsal.Client, c.rehearsal.Reader},
 				"the builder":                {c.controlPlane.Record, c.controlPlane.Client, c.controlPlane.Reader},
@@ -350,14 +349,14 @@ func TestEachControllerPutsWhatItWritesAndReadsLiveOnARecordOfItsOwn(t *testing.
 	}
 }
 
-func TestTheSamplerTellsTheDatastoreThroughOneStoreAndBeginsByARecordOfItsOwn(t *testing.T) {
+func TestTheSamplerTellsTheBuilderThroughOneStoreAndBeginsByARecordOfItsOwn(t *testing.T) {
 	in := Inputs{Config: DefaultConfig(), Version: "v1.0.0", SignerImage: "signer", ExecImage: "exec", EtcdDruidVersion: "v0.40.1", EtcdDruidNamespace: "druid", OperatorNamespace: "lodia"}
 	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, in)
-	if c.sampler.Latches == nil || c.sampler.Latches != c.datastore.Latches {
-		t.Errorf("the sampler tells %p and the Datastore controller takes from %p, want one store", c.sampler.Latches, c.datastore.Latches)
+	if c.sampler.Latches == nil || c.sampler.Latches != c.controlPlane.Datastore.Latches {
+		t.Errorf("the sampler tells %p and the builder takes from %p, want one store", c.sampler.Latches, c.controlPlane.Datastore.Latches)
 	}
-	if c.sampler.Record == nil || c.sampler.Record == c.datastore.Record {
-		t.Errorf("the sampler begins by the record %p and the Datastore controller by %p, want one of its own", c.sampler.Record, c.datastore.Record)
+	if c.sampler.Record == nil || c.sampler.Record == c.controlPlane.Record {
+		t.Errorf("the sampler begins by the record %p and the builder by %p, want one of its own", c.sampler.Record, c.controlPlane.Record)
 	}
 }
 
@@ -407,12 +406,12 @@ func TestEveryReconcilerThatReadsTheAccessSecretsReadsThemThroughTheOneReader(t 
 		TLSCASecretRef:     druidv1alpha1.SecretReference{SecretReference: corev1.SecretReference{Name: "dev-etcd-ca"}},
 		ClientTLSSecretRef: corev1.SecretReference{Name: "dev-etcd-client"},
 	}
-	store, err := c.datastore.Druid.Get(t.Context(), fake.NewClientBuilder().WithScheme(Scheme()).WithObjects(etcd).Build(), &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}})
+	store, err := c.controlPlane.Datastore.Druid.Get(t.Context(), fake.NewClientBuilder().WithScheme(Scheme()).WithObjects(etcd).Build(), &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for name, dial := range map[string]func(context.Context, *etcddruid.Store) (*clientv3.Client, error){
-		"the datastore controller": c.datastore.EtcdClient, "the backup reconciler": c.backup.EtcdClient, "the backup rehearsal reconciler": c.backupRehearsal.EtcdClient, "the etcd sampler": c.sampler.EtcdClient,
+		"the builder": c.controlPlane.Datastore.EtcdClient, "the backup reconciler": c.backup.EtcdClient, "the backup rehearsal reconciler": c.backupRehearsal.EtcdClient, "the etcd sampler": c.sampler.EtcdClient,
 	} {
 		dialled, err := dial(t.Context(), store)
 		if err != nil {

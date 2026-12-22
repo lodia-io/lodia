@@ -27,7 +27,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/controller/datastore"
+	"go.lodia.io/lodia/internal/buildertest"
+	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
 	"go.lodia.io/lodia/internal/objectstore"
 	"go.lodia.io/lodia/internal/testenv"
@@ -40,19 +42,20 @@ type doomed struct {
 	location        lodiav1alpha1.SnapshotLocation
 }
 
-func newDoomed(t *testing.T, paused bool) *doomed {
+func newDoomed(t *testing.T, byHand bool) *doomed {
 	t.Helper()
 	d := &doomed{ns: namespace(t), credentials: namespace(t)}
+	if byHand {
+		leave(d.ns)
+	}
 	create(t, credentials(d.credentials))
 	class := fullClass(d.ns, d.credentials)
 	class.Spec.Storage.ReclaimPolicy = "Delete"
 	createClass(t, class)
-	cp := controlPlane(d.ns, doomedCP, d.ns)
-	cp.Spec.Paused = new(paused)
-	create(t, cp)
+	create(t, controlPlane(d.ns, doomedCP, d.ns))
 	writeGeneration(t, d.ns, doomedCP, 1)
 	testenv.Eventually(t, func() error {
-		if paused {
+		if byHand {
 			if _, err := passOf(t, d.reconciler(k8s), d.ns, doomedCP); err != nil {
 				return err
 			}
@@ -65,8 +68,8 @@ func newDoomed(t *testing.T, paused bool) *doomed {
 	return d
 }
 
-func (d *doomed) reconciler(c client.WithWatch) *datastore.Reconciler {
-	return operatorAt(unpaused(c), revision)
+func (d *doomed) reconciler(c client.WithWatch) *controlplane.Reconciler {
+	return operatorAt(c, revision)
 }
 
 func (d *doomed) delete(t *testing.T, opts ...client.DeleteOption) {
@@ -83,7 +86,7 @@ func (d *doomed) gone(t *testing.T) {
 	})
 }
 
-func (d *doomed) passes(t *testing.T, r *datastore.Reconciler, n int) {
+func (d *doomed) passes(t *testing.T, r *controlplane.Reconciler, n int) {
 	t.Helper()
 	for range n {
 		if _, err := passOf(t, r, d.ns, doomedCP); err != nil {
@@ -92,7 +95,7 @@ func (d *doomed) passes(t *testing.T, r *datastore.Reconciler, n int) {
 	}
 }
 
-func (d *doomed) passUntilGone(t *testing.T, r *datastore.Reconciler) {
+func (d *doomed) passUntilGone(t *testing.T, r *controlplane.Reconciler) {
 	t.Helper()
 	for range 10 {
 		if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: d.ns, Name: doomedCP}, &lodiav1alpha1.ControlPlane{}); apierrors.IsNotFound(err) {
@@ -233,41 +236,42 @@ func TestADeletedTenantsSnapshotsGoOnceNothingWritesThere(t *testing.T) {
 	}
 }
 
-func TestTheDeletionsLastPassDropsTheFinalizerAfterItsOwnStatusWrite(t *testing.T) {
+func TestThePassThatDropsTheFinalizerWritesNoStatus(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
-	cp := controlPlane(ns, "last", "missing")
-	cp.Spec.Paused = new(true)
-	create(t, cp)
-	r := operatorAt(interceptor.NewClient(unpaused(k8s), interceptor.Funcs{
-		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-			err := c.Patch(ctx, obj, patch, opts...)
-			if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok && apierrors.IsConflict(err) {
-				t.Errorf("the patch of the finalizer conflicted: %v", err)
-			}
-			return err
-		},
-	}), revision)
-	mustPass(t, r, ns, "last")
+	leave(ns)
+	r := operatorAt(k8s, revision)
+	waiting(t, ns, "last", r)
 	if err := k8s.Delete(t.Context(), getControlPlane(t, ns, "last")); err != nil {
 		t.Fatal(err)
 	}
-	if result := mustPass(t, r, ns, "last"); result != (ctrl.Result{}) {
-		t.Errorf("the pass that ends the deletion returned %+v, want no requeue", result)
+	statusWrites := 0
+	r.Client = interceptor.NewClient(k8s, interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			statusWrites++
+			return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
+		},
+	})
+	buildertest.Drive(r)
+	if result := mustPass(t, r, ns, "last"); result != (ctrl.Result{}) || statusWrites != 0 {
+		t.Errorf("the pass that ends the deletion returned %+v after %d status writes, want no requeue and none", result, statusWrites)
 	}
 	if err := gone(k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: "last"}, &lodiav1alpha1.ControlPlane{})); err != nil {
-		t.Errorf("the ControlPlane is %v after the pass that wrote its deletion", err)
+		t.Errorf("the ControlPlane is %v after the pass that ends its deletion", err)
 	}
 }
 
 func TestAFinalizerPatchThatMeetsAnUnreadWriteIsTriedAgain(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
-	cp := controlPlane(ns, "interrupted", "missing")
-	cp.Spec.Paused = new(true)
-	create(t, cp)
+	leave(ns)
+	r := operatorAt(k8s, revision)
+	waiting(t, ns, "interrupted", r)
+	if err := k8s.Delete(t.Context(), getControlPlane(t, ns, "interrupted")); err != nil {
+		t.Fatal(err)
+	}
 	written := false
-	r := operatorAt(interceptor.NewClient(unpaused(k8s), interceptor.Funcs{
+	r.Client = interceptor.NewClient(k8s, interceptor.Funcs{
 		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 			if released, ok := obj.(*lodiav1alpha1.ControlPlane); ok && !written && !controllerutil.ContainsFinalizer(released, lodiav1alpha1.DatastoreFinalizer) {
 				written = true
@@ -278,11 +282,8 @@ func TestAFinalizerPatchThatMeetsAnUnreadWriteIsTriedAgain(t *testing.T) {
 			}
 			return c.Patch(ctx, obj, patch, opts...)
 		},
-	}), revision)
-	mustPass(t, r, ns, "interrupted")
-	if err := k8s.Delete(t.Context(), getControlPlane(t, ns, "interrupted")); err != nil {
-		t.Fatal(err)
-	}
+	})
+	buildertest.Drive(r)
 	result, err := passOf(t, r, ns, "interrupted")
 	if !written {
 		t.Fatalf("the pass returned %+v, %v and never came to the finalizer's removal", result, err)
@@ -377,8 +378,7 @@ func TestKeptSnapshotsWaitForNoWriter(t *testing.T) {
 		}},
 		{"recorded on GCS while the class names S3", "not on GCS", func(t *testing.T, d *doomed) {
 			editStore(t, d.ns, doomedCP, `{"spec":{"backup":{"store":{"provider":"GCS"}}}}`)
-			grant(t, getControlPlane(t, d.ns, doomedCP), previousRevision)
-			d.passes(t, d.reconciler(k8s), 1)
+			d.location.Provider = "GCS"
 		}},
 		{"of an Etcd whose class record is not one the status takes", "recorded no class", func(t *testing.T, d *doomed) {
 			etcd := getEtcd(t, d.ns, doomedCP)
@@ -387,19 +387,13 @@ func TestKeptSnapshotsWaitForNoWriter(t *testing.T) {
 			if err := k8s.Patch(t.Context(), etcd, patch); err != nil {
 				t.Fatal(err)
 			}
-			grant(t, getControlPlane(t, d.ns, doomedCP), previousRevision)
-			d.passes(t, d.reconciler(k8s), 1)
+			d.location.DatastoreClassName = ""
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			d := newDoomed(t, true)
 			c.edit(t, d)
-			kept := getControlPlane(t, d.ns, doomedCP).Status.Snapshots
-			if kept == (lodiav1alpha1.SnapshotLocation{}) {
-				t.Fatal("no status.snapshots to keep")
-			}
-			d.location = kept
 			if _, err := druidtest.MemberPod(t.Context(), k8s, d.ns, doomedCP, 0); err != nil {
 				t.Fatal(err)
 			}
@@ -410,9 +404,18 @@ func TestKeptSnapshotsWaitForNoWriter(t *testing.T) {
 			hold(t, cp)
 			d.delete(t)
 			r := d.reconciler(k8s)
-			d.passes(t, r, 2)
-			if message := d.deleting(t); !strings.Contains(message, "its snapshots at "+where(kept)+" stay, since") || !strings.Contains(message, c.why) {
-				t.Errorf("DatastoreReady says %q, want the snapshots at %s kept because %s", message, where(kept), c.why)
+			for range 2 {
+				if etcdOf(t, d) == nil {
+					break
+				}
+				d.passes(t, r, 1)
+				if snapshots := getControlPlane(t, d.ns, doomedCP).Status.Snapshots; snapshots != d.location {
+					t.Fatalf("the pass over the Etcd left status.snapshots %+v, want its store %+v", snapshots, d.location)
+				}
+			}
+			d.passes(t, r, 1)
+			if message := d.deleting(t); !strings.Contains(message, "its snapshots at "+where(d.location)+" stay, since") || !strings.Contains(message, c.why) {
+				t.Errorf("DatastoreReady says %q, want the snapshots at %s kept because %s", message, where(d.location), c.why)
 			}
 			if snapshots := getControlPlane(t, d.ns, doomedCP).Status.Snapshots; snapshots != (lodiav1alpha1.SnapshotLocation{}) {
 				t.Errorf("the pass that keeps the snapshots left status.snapshots %+v", snapshots)
@@ -439,11 +442,51 @@ func movePrefix(t *testing.T, d *doomed, prefix string) {
 		t.Fatal(err)
 	}
 	editStore(t, d.ns, doomedCP, `{"spec":{"backup":{"store":{"prefix":`+string(quoted)+`}}}}`)
-	grant(t, getControlPlane(t, d.ns, doomedCP), previousRevision)
-	d.passes(t, d.reconciler(k8s), 1)
-	if got := getControlPlane(t, d.ns, doomedCP).Status.Snapshots.Prefix; got != prefix {
-		t.Fatalf("status.snapshots.prefix is %s, want the edited %s", got, prefix)
+	d.location.Prefix = prefix
+}
+
+func etcdOf(t *testing.T, d *doomed) *druidv1alpha1.Etcd {
+	t.Helper()
+	etcd := &druidv1alpha1.Etcd{}
+	switch err := k8s.Get(t.Context(), client.ObjectKey{Namespace: d.ns, Name: contract.EtcdName(doomedCP)}, etcd); {
+	case apierrors.IsNotFound(err):
+		return nil
+	case err != nil:
+		t.Fatal(err)
 	}
+	return etcd
+}
+
+func TestTheSnapshotsPlaceIsOnRecordBeforeTheEtcdGoes(t *testing.T) {
+	t.Parallel()
+	d := newDoomed(t, true)
+	movePrefix(t, d, "elsewhere/"+string(namespaceUID(t, d.ns))+"/controlplanes/"+string(getControlPlane(t, d.ns, doomedCP).UID))
+	d.delete(t)
+	errWrite := errors.New("injected: the status was not written")
+	unwritten := d.reconciler(interceptor.NewClient(k8s, interceptor.Funcs{
+		SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
+			return errWrite
+		},
+	}))
+	for range 2 {
+		if _, err := passOf(t, unwritten, d.ns, doomedCP); !errors.Is(err, errWrite) {
+			t.Fatalf("a pass whose status write fails returned %v, want its error", err)
+		}
+	}
+	r := d.reconciler(k8s)
+	d.passes(t, r, 1)
+	if etcd := etcdOf(t, d); etcd == nil || !etcd.DeletionTimestamp.IsZero() {
+		t.Fatal("the Etcd went before the place of its snapshots was on record")
+	}
+	if snapshots := getControlPlane(t, d.ns, doomedCP).Status.Snapshots; snapshots != d.location {
+		t.Fatalf("status.snapshots is %+v, want the store of the Etcd that goes %+v", snapshots, d.location)
+	}
+	d.passes(t, r, 1)
+	if etcd := etcdOf(t, d); etcd != nil {
+		t.Fatalf("the Etcd %+v stays once the place of its snapshots is on record", etcd.ObjectMeta)
+	}
+	d.passUntilGone(t, r)
+	d.storeCalled(t)
 }
 
 func TestADeletionEndsOnAnEtcdPrefixTheStatusCannotCarry(t *testing.T) {
@@ -507,7 +550,7 @@ func TestTheClassIsReadLive(t *testing.T) {
 		},
 	})
 	d.delete(t)
-	d.passUntilGone(t, operatorAt(unpaused(stale), revision))
+	d.passUntilGone(t, d.reconciler(stale))
 	d.noStoreCall(t)
 }
 
@@ -559,7 +602,7 @@ func TestTheMessageOfTheStoresDeletionChangesOnlyWithItsStepOrCause(t *testing.T
 			managerStore.answer(d.location.Prefix, c.first, c.second, storeAnswer{progress: objectstore.Progress{Empty: true}})
 			d.delete(t)
 			failing := c.first.err != nil
-			pass := func(r *datastore.Reconciler) {
+			pass := func(r *controlplane.Reconciler) {
 				t.Helper()
 				if _, err := passOf(t, r, d.ns, doomedCP); (err != nil) != failing && len(managerStore.callsTo(d.location.Prefix)) > 0 {
 					t.Fatalf("a pass that called the store returned %v, want an error %t", err, failing)
@@ -902,6 +945,7 @@ func TestACopyWhoseControlPlaneWentWithoutItIsLetGo(t *testing.T) {
 				return c.Get(ctx, key, obj, opts...)
 			},
 		})
+		buildertest.Drive(r)
 		if _, err := passOf(t, r, d.ns, doomedCP); !errors.Is(err, errRead) {
 			t.Fatalf("the pass whose live read failed returned %v, want its error", err)
 		}

@@ -302,7 +302,7 @@ func (f facts) issuerStepDue() bool {
 
 // apiServerRenders says whether nothing is missing that the API server's Deployment waits for.
 func apiServerRenders(cp *lodiav1alpha1.ControlPlane) bool {
-	return statuswrite.TrueAt(cp, lodiav1alpha1.ConditionCertificatesReady) && statuswrite.TrueAt(cp, lodiav1alpha1.ConditionDatastoreReady) && len(cp.Status.Datastore.EtcdServers) > 0
+	return statuswrite.TrueAt(cp, lodiav1alpha1.ConditionCertificatesReady) && meta.IsStatusConditionTrue(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
 }
 
 // tenantRenders says the same of Tenant. WaitingForAccess is its wait for the Secrets that it reads.

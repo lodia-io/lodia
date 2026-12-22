@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/datastore"
@@ -71,7 +72,7 @@ func newDaily(t *testing.T, etcd *testetcd.Config) *daily {
 }
 
 func (d *daily) client(funcs interceptor.Funcs) client.WithWatch {
-	return interceptor.NewClient(interceptor.NewClient(unpaused(k8s), interceptor.Funcs{
+	return interceptor.NewClient(interceptor.NewClient(buildertest.Unpaused{WithWatch: k8s}, interceptor.Funcs{
 		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 			return jobsIn{Client: c, ns: d.ns}.List(ctx, list, opts...)
 		},
@@ -626,14 +627,14 @@ func TestASuspendedJobIsReplacedOnceANewOneWouldBeAnother(t *testing.T) {
 		}, ""},
 		{"another certificate", false, func(t *testing.T) {
 			writeGeneration(t, d.ns, sourceName, 2)
-			mustPass(t, operatorAt(unpaused(k8s), revision), d.ns, sourceName)
+			mustPass(t, operatorAt(buildertest.Unpaused{WithWatch: k8s}, revision), d.ns, sourceName)
 			if err := k8s.Delete(t.Context(), &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: contract.EtcdName(sourceName), Namespace: d.ns}}); err != nil {
 				t.Fatal(err)
 			}
 			runStatefulSet(t, d.ns, sourceName, 2)
 			setEtcdStatus(t, d.ns, sourceName)
 			run(t, "4Gi")
-			mustPass(t, operatorAt(unpaused(k8s), revision), d.ns, sourceName)
+			mustPass(t, operatorAt(buildertest.Unpaused{WithWatch: k8s}, revision), d.ns, sourceName)
 		}, contract.EtcdCertificateSecretName(sourceName, contract.EtcdClientRole, 2)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1169,7 +1170,7 @@ func TestBackupReadyNamesWhatTheStatusCannotHoldOfAStore(t *testing.T) {
 	create(t, credentials(credentialsNamespace))
 	createClass(t, fullClass(cp, credentialsNamespace))
 	heldTenant(t, ns, cp, cp, nil)
-	r := &datastore.BackupRehearsalReconciler{Client: unpaused(k8s), Reader: k8s, Druid: newDruid()}
+	r := &datastore.BackupRehearsalReconciler{Client: k8s, Reader: k8s, Druid: newDruid()}
 	for _, edit := range []struct{ patch, why string }{
 		{storeEdits[0].patch, "its provider is none of S3, GCS, ABS and Swift"},
 		{storeEdits[1].patch, "its bucket is not 1 to 63 characters long"},
@@ -1190,7 +1191,7 @@ func TestAnEtcdOfAnotherControlPlaneCountsAsNone(t *testing.T) {
 	const cp = "anothers-etcd"
 	createClass(t, newClass(cp, "Retain"))
 	heldTenant(t, ns, cp, cp, nil)
-	predecessors := interceptor.NewClient(unpaused(k8s), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	predecessors := interceptor.NewClient(k8s, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 		err := c.Get(ctx, key, obj, opts...)
 		if etcd, ok := obj.(*druidv1alpha1.Etcd); ok && err == nil {
 			etcd.OwnerReferences[0].UID = "another"

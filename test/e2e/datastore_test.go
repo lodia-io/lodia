@@ -40,7 +40,7 @@ const (
 
 func TestDatastoreOnKind(t *testing.T) {
 	var k8s client.Client
-	f := features.New("the PKI and Datastore controllers with etcd-druid").
+	f := features.New("the PKI controller and the builder with etcd-druid").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
 			create(ctx, t, k8s, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tenant}})

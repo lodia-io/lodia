@@ -34,6 +34,7 @@ import (
 	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/envoygateway"
+	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -137,6 +138,10 @@ func editEveryObject(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 				c.Data[key] = "edited"
 			}
 		})
+	}
+	for _, name := range etcddruid.PolicyNames(cp.Name) {
+		p := &networkingv1.NetworkPolicy{ObjectMeta: named(name)}
+		byHand(t, p, func() { p.Spec.PodSelector = metav1.LabelSelector{MatchLabels: map[string]string{"app": "edited"}} })
 	}
 	for _, component := range componentNames {
 		p := &networkingv1.NetworkPolicy{ObjectMeta: named(cp.Name + "-" + component)}
@@ -263,7 +268,7 @@ func TestARevisionHasRunOnceEveryPartIsWholeAndAlsoWhereItRollsNoPod(t *testing.
 		}
 	}
 	expectRan(t, cp, "")
-	buildertest.SetDatastore(t, k8s, cp, next, lodiav1alpha1.HostPort{Host: "dev-etcd-client", Port: 2379})
+	buildertest.SetDatastore(t, k8s, cp, next)
 	passOf(t, granted, cp)
 	expectRan(t, cp, "")
 	buildertest.SetAddons(t, k8s, cp, version, next)
@@ -286,7 +291,7 @@ func TestARevisionHasNotRunWhileAReplicaOfThePreviousOneIsLeft(t *testing.T) {
 		}
 	}
 	expectStamps(t, cp, next)
-	buildertest.SetDatastore(t, k8s, cp, next, lodiav1alpha1.HostPort{Host: "dev-etcd-client", Port: 2379})
+	buildertest.SetDatastore(t, k8s, cp, next)
 	buildertest.SetAddons(t, k8s, cp, version, next)
 	markAvailable(t, deployment(t, cp, "kube-controller-manager"))
 	markAvailable(t, deployment(t, cp, "kube-scheduler"))
@@ -731,7 +736,9 @@ func TestAHeldPassReadsTheStoredRoutes(t *testing.T) {
 			return c.List(ctx, list, opts...)
 		},
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if _, ok := obj.(*lodiav1alpha1.ControlPlane); !ok {
+			switch obj.(type) {
+			case *lodiav1alpha1.ControlPlane, *appsv1.StatefulSet:
+			default:
 				gets.Add(1)
 			}
 			return c.Get(ctx, key, obj, opts...)

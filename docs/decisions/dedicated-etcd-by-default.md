@@ -5,7 +5,7 @@ Decided 2026-10-24.
 ## Decision
 
 - **Each `ControlPlane` has an etcd in its own namespace:** one member, or three with `highAvailability`.
-- **[etcd-druid](https://gardener.github.io/etcd-druid/) runs it,** from one `Etcd` object that the Datastore controller renders from a `DatastoreClass`.
+- **[etcd-druid](https://gardener.github.io/etcd-druid/) runs it,** from one `Etcd` object that Lodia renders from a `DatastoreClass`.
   Lodia adds what etcd-druid leaves to its user: certificates, NetworkPolicies, `Backup`s and the clean-up after a deleted tenant.
 - **etcd-druid changes an etcd only when Lodia asks.**
   It runs without its automatic reconcile, and with leader election.
@@ -49,7 +49,7 @@ Decided 2026-10-24.
 
 ## Code
 
-- `internal/controller/datastore` — the controller, and `sample.go`, which finds a restored member.
+- `internal/controller/datastore` — [the part of the builder](one-controller-builds-a-control-plane.md) that runs it, and `sample.go`, which finds a restored member.
 - `internal/etcddruid/render.go` — the `Etcd` from its class.
   `TestRecordedClass`, `TestClassGone` and `TestQuotaFitsTheVolume` hold it.
 - `charts/lodia/values.yaml` — etcd-druid's two settings, which `make chart` checks.

@@ -6,6 +6,7 @@ package etcddruid_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	druidapicommon "github.com/gardener/etcd-druid/api/common"
@@ -56,7 +57,7 @@ func TestTheMembersOfADeletedEtcdOfTheSameNameAreNotReady(t *testing.T) {
 		reader := holding(t, etcd, sts)
 		e := &etcddruid.Engine{}
 		store := storeOf(t, e, reader)
-		rollout, err := e.Rollout(t.Context(), reader, reader, store)
+		rollout, err := e.Rollout(t.Context(), reader, reader, &etcddruid.Memory{}, store)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -99,75 +100,85 @@ func TestTheStatefulSetIsReadLiveOnceForEachRequestThatEtcdDruidHasServed(t *tes
 			Status:     appsv1.StatefulSetStatus{ObservedGeneration: observed, Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1},
 		}
 	}
-	e := &etcddruid.Engine{}
+	e, memory := &etcddruid.Engine{}, &etcddruid.Memory{}
 	for _, c := range []struct {
-		name       string
-		etcd       *druidv1alpha1.Etcd
-		cached     int64
-		read       int
-		rolledOut  bool
-		thenForget bool
+		name      string
+		etcd      *druidv1alpha1.Etcd
+		cached    int64
+		read      int
+		rolledOut bool
 	}{
-		{"a request that is not served", asked("a", "x", false), 1, 0, false, false},
-		{"once it is served", asked("a", "x", true), 1, 1, false, false},
-		{"in the next pass", asked("a", "x", true), 2, 0, true, false},
-		{"the next request, served", asked("a", "y", true), 2, 1, false, false},
-		{"an Etcd made again under the name", asked("b", "y", true), 1, 1, false, true},
-		{"after the ControlPlane was gone", asked("b", "y", true), 1, 1, false, false},
+		{"a request that is not served", asked("a", "x", false), 1, 0, false},
+		{"once it is served", asked("a", "x", true), 1, 1, false},
+		{"in the next pass", asked("a", "x", true), 2, 0, true},
+		{"the next request, served", asked("a", "y", true), 2, 1, false},
+		{"an Etcd made again under the name", asked("b", "y", true), 1, 1, false},
 	} {
 		cache, live := holding(t, c.etcd, at(c.etcd.UID, c.cached, c.cached)), &counting{Reader: holding(t, at(c.etcd.UID, c.cached+1, c.cached))}
 		store := storeOf(t, e, cache)
-		rollout, err := e.Rollout(t.Context(), cache, live, store)
+		rollout, err := e.Rollout(t.Context(), cache, live, memory, store)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if live.reads != c.read || store.RolledOut(rollout) != c.rolledOut {
 			t.Errorf("%s the StatefulSet is read live %d times, and the etcd has rolled out: %t, want %d and %t", c.name, live.reads, store.RolledOut(rollout), c.read, c.rolledOut)
 		}
-		if c.thenForget {
-			e.Forget(types.NamespacedName{Namespace: "team-a", Name: "dev"})
-		}
 	}
 	store := storeOf(t, e, holding(t, asked("c", "z", true)))
 	failing := failingReader{errors.New("injected: the API server does not answer")}
-	if _, err := e.Rollout(t.Context(), holding(t), failing, store); !errors.Is(err, failing.err) {
+	if _, err := e.Rollout(t.Context(), holding(t), failing, memory, store); !errors.Is(err, failing.err) {
 		t.Errorf("a live read that fails returned %v, want its error", err)
 	}
-	if !e.RolloutDue(store) {
+	if !e.RolloutDue(memory, store) {
 		t.Error("a live read that failed is not made again")
 	}
 }
 
 func TestHowManyMembersAreUpdatedIsUnknownUntilEtcdDruidHasServedTheLastRequest(t *testing.T) {
+	const processing, succeeded = druidv1alpha1.LastOperationStateProcessing, druidv1alpha1.LastOperationStateSucceeded
+	asked := func(generation int64, run string, state druidapicommon.LastOperationState, annotations map[string]string) *druidv1alpha1.Etcd {
+		annotations[lodiav1alpha1.OperatorRevisionAnnotation] = "v2"
+		return &druidv1alpha1.Etcd{
+			ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a", UID: "a", Generation: generation, Annotations: annotations},
+			Spec:       druidv1alpha1.EtcdSpec{Replicas: 1},
+			Status: druidv1alpha1.EtcdStatus{ObservedGeneration: new(generation), LastOperation: &druidapicommon.LastOperation{
+				RunID: run, Type: druidv1alpha1.LastOperationTypeReconcile, State: state,
+			}},
+		}
+	}
 	for _, c := range []struct {
 		name, request, run string
+		state              druidapicommon.LastOperationState
 		stands             bool
+		served             int64
 		want               *int32
 	}{
-		{"while etcd-druid's annotation is still there", "3/v2/first", "second", true, nil},
-		{"after a reconcile that ended under an older request", "2/v2/first", "second", false, nil},
-		{"after a reconcile that had started before the request", "3/v2/first", "first", false, nil},
-		{"once the request is served", "3/v2/first", "second", false, new(int32(1))},
+		{"while etcd-druid's annotation is still there", "3/v2/first", "second", succeeded, true, 0, nil},
+		{"after a reconcile that ended under an older request", "2/v2/first", "second", succeeded, false, 0, nil},
+		{"after a reconcile that had started before the request", "3/v2/first", "first", succeeded, false, 0, nil},
+		{"while a reconcile runs that no pass has seen end", "3/v2/first", "second", processing, false, 0, nil},
+		{"once the request is served", "3/v2/first", "second", succeeded, false, 0, new(int32(1))},
+		{"while etcd-druid reconciles the same spec once more", "3/v2/first", "third", processing, false, 3, new(int32(1))},
+		{"while the first reconcile of the next generation runs", "3/v2/second", "third", processing, false, 2, nil},
 	} {
-		etcd := &druidv1alpha1.Etcd{
-			ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a", UID: "a", Generation: 3, Annotations: map[string]string{
-				lodiav1alpha1.OperatorRevisionAnnotation: "v2", lodiav1alpha1.EtcdReconcileRequestedAnnotation: c.request,
-			}},
-			Spec: druidv1alpha1.EtcdSpec{Replicas: 1},
-			Status: druidv1alpha1.EtcdStatus{ObservedGeneration: new(int64(3)), LastOperation: &druidapicommon.LastOperation{
-				RunID: c.run, Type: druidv1alpha1.LastOperationTypeReconcile, State: druidv1alpha1.LastOperationStateSucceeded,
-			}},
-		}
+		annotations := map[string]string{lodiav1alpha1.EtcdReconcileRequestedAnnotation: c.request}
 		if c.stands {
-			metav1.SetMetaDataAnnotation(&etcd.ObjectMeta, druidv1alpha1.DruidOperationAnnotation, druidv1alpha1.DruidOperationReconcile)
+			annotations[druidv1alpha1.DruidOperationAnnotation] = druidv1alpha1.DruidOperationReconcile
 		}
+		etcd := asked(3, c.run, c.state, annotations)
 		reader := holding(t, etcd, &appsv1.StatefulSet{
 			ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a", Generation: 1, OwnerReferences: []metav1.OwnerReference{druidv1alpha1.GetAsOwnerReference(etcd.ObjectMeta)}},
 			Status:     appsv1.StatefulSetStatus{ObservedGeneration: 1, Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1},
 		})
-		e := &etcddruid.Engine{}
+		e, memory := &etcddruid.Engine{}, &etcddruid.Memory{}
+		if c.served != 0 {
+			before := e.StoreOf(asked(c.served, "second", succeeded, map[string]string{lodiav1alpha1.EtcdReconcileRequestedAnnotation: fmt.Sprintf("%d/v2/first", c.served)}))
+			if _, err := e.Rollout(t.Context(), reader, reader, memory, before); err != nil {
+				t.Fatal(err)
+			}
+		}
 		store := storeOf(t, e, reader)
-		rollout, err := e.Rollout(t.Context(), reader, reader, store)
+		rollout, err := e.Rollout(t.Context(), reader, reader, memory, store)
 		if err != nil {
 			t.Fatal(err)
 		}

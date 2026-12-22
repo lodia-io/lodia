@@ -749,14 +749,6 @@ func formedControlPlane(t *testing.T, ns, name string) *lodiav1alpha1.ControlPla
 	return getControlPlane(t, ns, name)
 }
 
-func takenFromManager(t *testing.T, ns, name string) *lodiav1alpha1.ControlPlane {
-	t.Helper()
-	formedControlPlane(t, ns, name)
-	settle(t, ns, name)
-	leave(ns)
-	return getControlPlane(t, ns, name)
-}
-
 func runSampler(t *testing.T, ns string, dial func(context.Context, *etcddruid.Store) (*clientv3.Client, error)) *datastore.SampleReconciler {
 	t.Helper()
 	options, err := operator.Cache(false, operator.DiscoveryConfig{})
@@ -764,7 +756,7 @@ func runSampler(t *testing.T, ns string, dial func(context.Context, *etcddruid.S
 		t.Fatal(err)
 	}
 	options.DefaultNamespaces = map[string]cache.Config{ns: {}}
-	mgr, err := ctrl.NewManager(asDatastore, ctrl.Options{
+	mgr, err := ctrl.NewManager(asOperator, ctrl.Options{
 		Scheme:     k8s.Scheme(),
 		Metrics:    metricsserver.Options{BindAddress: "0"},
 		Cache:      options,
@@ -821,7 +813,7 @@ func TestASecretReadThatHangsEndsThePassWithinItsDeadline(t *testing.T) {
 	reads := make(chan read, 10)
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
-	cfg := rest.CopyConfig(asDatastore)
+	cfg := rest.CopyConfig(asOperator)
 	cfg.WrapTransport = func(next http.RoundTripper) http.RoundTripper {
 		return roundTripper(func(req *http.Request) (*http.Response, error) {
 			if !strings.Contains(req.URL.Path, "/secrets/") {

@@ -135,8 +135,6 @@ controllers:
     concurrentSyncs: 10
   componentCredential:
     concurrentSyncs: 10
-  datastore:
-    concurrentSyncs: 10
   backup:
     concurrentSyncs: 10
   backupRehearsal:

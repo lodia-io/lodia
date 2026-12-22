@@ -11,11 +11,11 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	druidapicommon "github.com/gardener/etcd-druid/api/common"
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -37,7 +37,19 @@ type Store struct {
 }
 
 type Rollout struct {
-	sts *appsv1.StatefulSet
+	sts  *appsv1.StatefulSet
+	look look
+	// older says that etcd-druid has served a request since the StatefulSet was read.
+	older bool
+}
+
+// Older is r for an Etcd whose request etcd-druid has served since.
+// It tells which members are ready, and no longer how many are updated.
+func (r *Rollout) Older() *Rollout {
+	if r == nil {
+		return nil
+	}
+	return &Rollout{sts: r.sts, look: r.look, older: true}
 }
 
 func (s *Store) object() *druidv1alpha1.Etcd {
@@ -56,23 +68,6 @@ func (r *Rollout) statefulSet() *appsv1.StatefulSet {
 
 func etcdKey(cp *lodiav1alpha1.ControlPlane) client.ObjectKey {
 	return client.ObjectKey{Namespace: cp.Namespace, Name: contract.EtcdName(cp.Name)}
-}
-
-func (e *Engine) Current(ctx context.Context, cache, live client.Reader, cp *lodiav1alpha1.ControlPlane) (*Store, error) {
-	etcd := &druidv1alpha1.Etcd{}
-	key := etcdKey(cp)
-	err := cache.Get(ctx, key, etcd)
-	if apierrors.IsNotFound(err) {
-		// An Etcd that lost its label is outside the cache, and still runs.
-		err = live.Get(ctx, key, etcd)
-	}
-	switch {
-	case apierrors.IsNotFound(err):
-		return nil, nil
-	case err != nil:
-		return nil, err
-	}
-	return &Store{etcd: etcd}, nil
 }
 
 func (e *Engine) Get(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.ControlPlane) (*Store, error) {
@@ -99,11 +94,11 @@ func (e *Engine) List(ctx context.Context, reader client.Reader) (map[types.Name
 }
 
 // Rollout is nil without an Etcd, or a StatefulSet of it.
-func (e *Engine) Rollout(ctx context.Context, cache, live client.Reader, s *Store) (*Rollout, error) {
+func (e *Engine) Rollout(ctx context.Context, cache, live client.Reader, memory *Memory, s *Store) (*Rollout, error) {
 	if s == nil {
 		return nil, nil
 	}
-	reader, due := cache, e.RolloutDue(s)
+	reader, due := cache, e.RolloutDue(memory, s)
 	if due {
 		reader = live
 	}
@@ -113,13 +108,13 @@ func (e *Engine) Rollout(ctx context.Context, cache, live client.Reader, s *Stor
 		return nil, fmt.Errorf("read StatefulSet %s: %w", s.etcd.Name, err)
 	}
 	if due {
-		e.looked(s.etcd)
+		memory.look = lookFor(s.etcd)
 	}
 	// None, or one of a deleted Etcd of the same name, which can still count its members as ready.
 	if !metav1.IsControlledBy(sts, s.etcd) {
 		return nil, nil
 	}
-	return &Rollout{sts: sts}, nil
+	return &Rollout{sts: sts, look: memory.look}, nil
 }
 
 // NamedGeneration is the certificate generation that the Etcd names, and never goes below.
@@ -207,24 +202,24 @@ func readyMembers(etcd *druidv1alpha1.Etcd, sts *appsv1.StatefulSet) int32 {
 }
 
 func (s *Store) UpdatedMembers(rollout *Rollout) *int32 {
-	return updatedMembers(s.etcd, rollout.statefulSet())
+	return updatedMembers(s.etcd, rollout)
 }
 
 // updatedMembers is nil until etcd-druid has served the last request, which the observed generation does not tell.
 // A new operator revision can roll the members at the same one, and etcd-druid can mark one as observed that it did not reconcile
 // (etcd-druid@v0.40.1 internal/controller/etcd/reconcile_complete.go#L33-L36).
 // Judged by it, a class edit would free its slot and a scale-out would start before any member rolls.
-func updatedMembers(etcd *druidv1alpha1.Etcd, sts *appsv1.StatefulSet) *int32 {
-	if sts == nil || !served(etcd) || sts.Status.ObservedGeneration != sts.Generation {
+func updatedMembers(etcd *druidv1alpha1.Etcd, rollout *Rollout) *int32 {
+	if rollout == nil || rollout.older || !served(etcd) && !rollout.look.settled(etcd) || rollout.sts.Status.ObservedGeneration != rollout.sts.Generation {
 		return nil
 	}
-	s := sts.Status
+	s := rollout.sts.Status
 	// A StatefulSet has no count of the members that are both updated and available, so each one of an older revision is taken for available.
 	return new(max(0, min(s.UpdatedReplicas, s.AvailableReplicas-(s.Replicas-s.UpdatedReplicas))))
 }
 
 func (s *Store) RolledOut(rollout *Rollout) bool {
-	updated := updatedMembers(s.etcd, rollout.statefulSet())
+	updated := updatedMembers(s.etcd, rollout)
 	return updated != nil && *updated == s.etcd.Spec.Replicas
 }
 
@@ -292,8 +287,9 @@ func keptMember(etcd *druidv1alpha1.Etcd) (string, bool) {
 	})
 }
 
-func (s *Store) RequestRefused() string {
-	return fmt.Sprintf("the API server refuses the request that etcd-druid reconcile Etcd %s, the annotations %s and %s; the reason is in Lodia's log",
+// RequestName is what a refusal calls the request of RequestReconcile.
+func (s *Store) RequestName() string {
+	return fmt.Sprintf("the request that etcd-druid reconcile Etcd %s, the annotations %s and %s",
 		s.etcd.Name, druidv1alpha1.DruidOperationAnnotation, lodiav1alpha1.EtcdReconcileRequestedAnnotation)
 }
 
@@ -343,14 +339,15 @@ func (s *Store) OnStore(cp *lodiav1alpha1.ControlPlane, backup lodiav1alpha1.Etc
 	return equality.Semantic.DeepEqual(store(cp, backup, namespaceUID), s.etcd.Spec.Backup.Store)
 }
 
-// Endpoint is etcd-druid's client Service (etcd-druid@v0.40.1 api/core/v1alpha1/helper.go#L27-L30).
-// A member without a leader leaves it about 30 s later, by the readiness probe that etcd-druid gives it
+// Endpoint is etcd-druid's client Service of the Etcd of that name, at its default port, since Lodia renders none
+// (etcd-druid@v0.40.1 api/core/v1alpha1/helper.go#L27-L30, #L249-L252).
+// A member without a leader leaves it about 30 s later, by its readiness probe
 // (etcd-druid@v0.40.1 internal/component/statefulset/builder.go#L620-L627).
 //
 // The name is for pods of the Etcd's own namespace, which resolve it with one query.
 // kube-apiserver resolves it for each of its many clients, and each query waits a second for a first nameserver that is dead.
-func (s *Store) Endpoint() (string, int32) {
-	return druidv1alpha1.GetClientServiceName(s.etcd.ObjectMeta), druidv1alpha1.GetClientPort(s.etcd)
+func Endpoint(etcd string) (string, int32) {
+	return druidv1alpha1.GetClientServiceName(metav1.ObjectMeta{Name: etcd}), druidapicommon.DefaultPortEtcdClient
 }
 
 // Snapshots can be a location that no status can hold: etcd-druid's schema takes any provider or none, no container, and a prefix and an endpoint of any length

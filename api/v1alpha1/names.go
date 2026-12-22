@@ -74,7 +74,7 @@ const (
 	EncryptionConfigKey = "encryption-config.yaml"
 )
 
-// Written by the Datastore controller.
+// Written by the builder.
 const EtcdBackupSecret Secret = "etcd-backup"
 
 // Name is the Secret's name for a ControlPlane.
@@ -128,7 +128,7 @@ const (
 	// APIServerServicePort is APIServerServiceName's port for the API server, which PKI's kubeconfigs dial.
 	APIServerServicePort = 443
 
-	// APIServerComponent is the ComponentLabel of the API server's pods, which the builder writes and the Datastore controller's etcd NetworkPolicy admits, and the name of the API server's container, which a platform's log collector selects the tenant's logs by.
+	// APIServerComponent is the ComponentLabel of the API server's pods, which the builder writes and etcd's NetworkPolicy admits, and the name of the API server's container, which a platform's log collector selects the tenant's logs by.
 	APIServerComponent = "kube-apiserver"
 
 	// ControllerManagerComponent is the ComponentLabel of the controller manager's pods and Deployment and the name of its container, which the builder writes and a platform's log collector selects the tenant's logs by.
@@ -140,7 +140,7 @@ const (
 	// AuditContainer is the name of the API server pod's sidecar that copies the audit log to its own stdout, which runs with apiServer.audit and carries the audit events and the copier's gap records; the builder writes it and a platform's log collector selects the tenant's audit events by it.
 	AuditContainer = "audit"
 
-	// RehearsalComponent is the ComponentLabel of the copy of the API server that rehearses a minor step, which the rehearsal of the step writes, and of the pods of a Job that rehearses a restore, which the backup reconciler and the rehearsal of backups write; the Datastore controller's etcd NetworkPolicy admits both, and the copy's own NetworkPolicy selects the copy alone.
+	// RehearsalComponent is the ComponentLabel of the copy of the API server that rehearses a minor step, which the rehearsal of the step writes, and of the pods of a Job that rehearses a restore, which the backup reconciler and the rehearsal of backups write; etcd's NetworkPolicy admits both, and the copy's own NetworkPolicy selects the copy alone.
 	RehearsalComponent = "rehearsal"
 
 	// DefaultAdvertiseAddress is the API server's advertise address where apiserver-proxy runs, when apiServer.advertiseAddress names none and the first service range is IPv4, which the builder renders and publishes as status.endpoint.inCluster; the schema names it too.

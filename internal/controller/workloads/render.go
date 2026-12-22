@@ -357,7 +357,6 @@ type rendering struct {
 	execImage   string
 	revision    string
 	endpoint    *lodiav1alpha1.EndpointStatus
-	etcd        []lodiav1alpha1.HostPort
 	hashes      map[string]string
 	network     egress.Network
 	defaults    map[string]lodiav1alpha1.Resources
@@ -373,14 +372,15 @@ func (r rendering) deployments() []*appsv1.Deployment {
 	return []*appsv1.Deployment{r.apiServer(), r.controllerManager(), r.scheduler()}
 }
 
+func etcdURL(cp string) string {
+	host, port := etcddruid.Endpoint(contract.EtcdName(cp))
+	return "https://" + net.JoinHostPort(host, strconv.Itoa(int(port)))
+}
+
 func (r rendering) apiServer() *appsv1.Deployment {
 	cp := r.cp
 	settings := ptr.Deref(cp.Spec.APIServer, lodiav1alpha1.APIServer{})
 	replicas := cmp.Or(settings.Replicas, defaultReplicas(cp))
-	etcd := make([]string, 0, len(r.etcd))
-	for _, e := range r.etcd {
-		etcd = append(etcd, "https://"+net.JoinHostPort(e.Host, strconv.Itoa(int(e.Port))))
-	}
 	flags := map[string]string{
 		advertiseFlag:                                 r.endpoint.InCluster.Host,
 		"allow-privileged":                            "true",
@@ -397,7 +397,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		"etcd-cafile":                                 "/etc/lodia/etcd-ca/" + lodiav1alpha1.CACertKey,
 		"etcd-certfile":                               "/etc/lodia/etcd-client/" + lodiav1alpha1.TLSCertKey,
 		"etcd-keyfile":                                "/etc/lodia/etcd-client/" + lodiav1alpha1.TLSPrivateKeyKey,
-		"etcd-servers":                                strings.Join(etcd, ","),
+		"etcd-servers":                                etcdURL(cp.Name),
 		"kubelet-client-certificate":                  "/etc/lodia/kubelet-client/" + lodiav1alpha1.TLSCertKey,
 		"kubelet-client-key":                          "/etc/lodia/kubelet-client/" + lodiav1alpha1.TLSPrivateKeyKey,
 		"kubelet-preferred-address-types":             "InternalIP,ExternalIP,Hostname",

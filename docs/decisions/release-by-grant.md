@@ -9,7 +9,7 @@ The operator's version and a digest of the settings that it renders from make an
 Two revisions are equal or different, never older or newer.
 
 **The hold.**
-[The builder](one-controller-builds-a-control-plane.md), Tenant and the Datastore controller render a tenant with the running revision only once `status.target.operatorRevision` names it.
+[The builder](one-controller-builds-a-control-plane.md) and Tenant render a tenant with the running revision only once `status.target.operatorRevision` names it.
 Until then they create what is missing and leave the rest as it is.
 What cannot wait goes through: [repairs](upgrades-and-maintenance-windows.md), renewed certificates of etcd and of the tunnel, new keys for a class's bucket, and the public discovery documents.
 
@@ -56,8 +56,8 @@ A change that fails keeps its slot, and neither an edit nor a pause frees it.
 
 - **A setting that a render reads has to go into the digest.**
   One that is left out changes every tenant at once.
-- **An object that a release adds reaches every tenant at once, before any grant**, if the builder or the Datastore controller writes it, a NetworkPolicy too.
-  It is missing, and they keep no list of what they wrote.
+- **An object that a release adds reaches every tenant at once, before any grant**, if the builder writes it, a NetworkPolicy too.
+  It is missing, and the builder keeps no list of what it wrote.
   One that Tenant adds waits, since the tenant's inventory does not name it yet.
 - What somebody changed by hand stays until the grant.
 - The slots are counted from `status`, so a restarted operator forgets none.
