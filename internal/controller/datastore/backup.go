@@ -869,7 +869,7 @@ func (r *BackupReconciler) writeKeys(ctx context.Context, backup *lodiav1alpha1.
 	case err == nil:
 		// Keys that are held for another Backup of this name were left by one that went without its release, and nothing else lets them go.
 		if controllerutil.ContainsFinalizer(existing, lodiav1alpha1.RestoreSourceFinalizer) {
-			if err := r.setFinalizer(ctx, existing, false); err != nil && !apierrors.IsConflict(err) {
+			if err := r.setFinalizer(ctx, existing, false); err != nil {
 				return "", "", err
 			}
 		}

@@ -135,7 +135,7 @@ func (r *BackupReconciler) markCopy(ctx context.Context, backup *lodiav1alpha1.B
 		}
 	}
 	if missing {
-		if err := patchRestores(ctx, r.Client, BackupFieldManager, backup, registered); !apierrors.IsConflict(err) && client.IgnoreNotFound(err) != nil {
+		if err := patchRestores(ctx, r.Client, BackupFieldManager, backup, registered); client.IgnoreNotFound(err) != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{RequeueAfter: time.Second}, nil
