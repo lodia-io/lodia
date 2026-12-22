@@ -586,62 +586,67 @@ func TestItIsLiveWithoutAManagementAPIButNotReady(t *testing.T) {
 }
 
 type proxy struct {
-	t      *testing.T
-	target string
-	addr   string
-	mu     sync.Mutex
-	l      net.Listener
-	conns  []net.Conn
+	addr  string
+	mu    sync.Mutex
+	down  bool
+	conns []net.Conn
 }
 
 func newProxy(t *testing.T, target string) *proxy {
 	t.Helper()
-	p := &proxy{t: t, target: target}
-	p.listen("127.0.0.1:0")
-	t.Cleanup(p.cut)
-	return p
-}
-
-func (p *proxy) listen(addr string) {
-	p.t.Helper()
-	l, err := net.Listen("tcp", addr)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		p.t.Fatal(err)
+		t.Fatal(err)
 	}
-	p.mu.Lock()
-	p.l, p.addr = l, l.Addr().String()
-	p.mu.Unlock()
+	p := &proxy{addr: l.Addr().String()}
+	t.Cleanup(func() {
+		_ = l.Close()
+		p.cut()
+	})
 	go func() {
 		for {
 			in, err := l.Accept()
 			if err != nil {
 				return
 			}
-			out, err := net.Dial("tcp", p.target)
+			out, err := net.Dial("tcp", target)
 			if err != nil {
 				_ = in.Close()
 				continue
 			}
-			p.mu.Lock()
-			p.conns = append(p.conns, in, out)
-			p.mu.Unlock()
-			go func() { _, _ = io.Copy(out, in); _ = out.Close() }()
-			go func() { _, _ = io.Copy(in, out); _ = in.Close() }()
+			p.join(in, out)
 		}
 	}()
+	return p
+}
+
+func (p *proxy) join(in, out net.Conn) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.down {
+		_ = in.Close()
+		_ = out.Close()
+		return
+	}
+	p.conns = append(p.conns, in, out)
+	go func() { _, _ = io.Copy(out, in); _ = out.Close() }()
+	go func() { _, _ = io.Copy(in, out); _ = in.Close() }()
 }
 
 func (p *proxy) cut() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.l != nil {
-		_ = p.l.Close()
-		p.l = nil
-	}
+	p.down = true
 	for _, c := range p.conns {
 		_ = c.Close()
 	}
 	p.conns = nil
+}
+
+func (p *proxy) restore() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.down = false
 }
 
 func TestItStaysReadyAndServesThroughALostManagementAPI(t *testing.T) {
@@ -671,7 +676,7 @@ func TestItStaysReadyAndServesThroughALostManagementAPI(t *testing.T) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	p.listen(p.addr)
+	p.restore()
 	update := cm.DeepCopy()
 	update.Data = rendered(t, discovery.Issuer(baseURL, cm.Name), map[string][]byte{"signing.key": keys["signing.key"], "verify-b.pub": publicPEM(t)})
 	if err := k8s.Update(t.Context(), update); err != nil {
