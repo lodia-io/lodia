@@ -46,7 +46,6 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/buildertest"
-	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/controller/datastore"
@@ -2585,23 +2584,6 @@ func TestRecordedClass(t *testing.T) {
 		return gone(k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: "dev"}, &lodiav1alpha1.ControlPlane{}))
 	})
 	untouched(t, ns, "dev-etcd-dev-etcd-0")
-}
-
-func reconcileNow(t *testing.T, ns, name string) {
-	t.Helper()
-	for range 10 {
-		result, err := passOf(t, operatorAt(k8s, revision), ns, name)
-		if apierrors.IsConflict(err) {
-			continue
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		if result.RequeueAfter != consistency.Stale {
-			return
-		}
-	}
-	t.Fatal("ten passes in a row met another write")
 }
 
 func datastoreAsks(t *testing.T, ns, name string) (after time.Duration) {
