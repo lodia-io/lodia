@@ -46,8 +46,8 @@ const (
 	tenantsEnv = "LODIA_FLEET_TENANTS"
 	// hangingEnv is the share of the fleet whose tenants hang, 0.1 when unset.
 	hangingEnv = "LODIA_FLEET_HANGING"
-	// delayEnv is how long a request of the operator but a watch waits before it is sent, from half of that to one and a half, at random.
-	// With one the test only creates the fleet.
+	// delayEnv is how long a request to the API server waits before the operator sends it, from half of that to one and a half, at random.
+	// No watch waits, and with a delay the test only creates the fleet.
 	delayEnv = "LODIA_FLEET_DELAY"
 	// reportEnv, when set, is a file the report is also written to.
 	reportEnv = "LODIA_FLEET_REPORT"
@@ -124,7 +124,7 @@ func TestFleet(t *testing.T) {
 
 	f.create(1, size)
 	if delay > 0 {
-		f.report("each request of the operator but a watch waited %s to %s before it was sent, and only the creation was measured", delay/2, delay/2+delay)
+		f.report("each request of the operator to the API server but a watch waited %s to %s before it was sent, and only the creation was measured", delay/2, delay/2+delay)
 		f.write()
 		return
 	}
@@ -135,7 +135,6 @@ func TestFleet(t *testing.T) {
 	f.updateAll()
 	f.batch()
 	f.op.stop(t)
-	f.lists()
 	f.restart()
 	f.wave()
 	f.hang(hanging)
@@ -649,33 +648,6 @@ func (f *fleet) batch() {
 	})
 	ready := f.waitFor("every ControlPlane Ready", start, 10*time.Minute, readyAt)
 	f.report("a batch of %d gateway tenants beside %d routes: RoutesReady after the batch's start %s; Ready %s", n, len(routes.Items), quantiles(since(accepted, from)), quantiles(since(ready, from)))
-}
-
-func (f *fleet) lists() {
-	f.platform.paused.Store(true)
-	defer f.platform.paused.Store(false)
-	cached, cachedBytes, err := timed(20, func() error { return f.cache.List(f.t.Context(), &lodiav1alpha1.ControlPlaneList{}) })
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	reader, wire, err := uncached(f.cfg)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	live, liveBytes, err := timed(10, func() error { return reader.List(f.t.Context(), &lodiav1alpha1.ControlPlaneList{}) })
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	liveWire := uint64(wire.n.Load() / 10)
-	shared, sharedBytes, err := timed(20, func() error {
-		return f.cache.List(f.t.Context(), &lodiav1alpha1.ControlPlaneList{}, client.UnsafeDisableDeepCopy)
-	})
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	f.report("a list of the %d ControlPlanes from the cache with copies, a gateway tenant's pass: %s, %s allocated", f.size, cached, mib(cachedBytes))
-	f.report("a list of the %d ControlPlanes from the cache without copies, a slot's count: %s, %s allocated", f.size, shared, mib(sharedBytes))
-	f.report("an uncached list of the %d ControlPlanes, the first grant of an operator: %s, %s on the wire, %s allocated", f.size, live, mib(liveWire), mib(liveBytes))
 }
 
 func (f *fleet) restart() {

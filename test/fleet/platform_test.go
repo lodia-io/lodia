@@ -187,7 +187,6 @@ func asOperator(cfg *rest.Config) *rest.Config {
 
 type platform struct {
 	mgr     ctrl.Manager
-	paused  atomic.Bool
 	refresh atomic.Int64
 }
 
@@ -446,14 +445,14 @@ func (p *platform) refreshEtcds(ctx context.Context) {
 	c := p.mgr.GetClient()
 	for ctx.Err() == nil {
 		list := &druidv1alpha1.EtcdList{}
-		if err := c.List(ctx, list); err != nil || len(list.Items) == 0 || p.paused.Load() {
+		if err := c.List(ctx, list); err != nil || len(list.Items) == 0 {
 			sleep(ctx, period)
 			continue
 		}
 		gap := period / time.Duration(len(list.Items))
 		for i := range list.Items {
 			etcd := &list.Items[i]
-			if etcd.Status.LastOperation != nil && !p.paused.Load() {
+			if etcd.Status.LastOperation != nil {
 				before := etcd.DeepCopy()
 				now := metav1.Now()
 				for j := range etcd.Status.Conditions {

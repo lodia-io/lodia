@@ -6,24 +6,16 @@ package fleet
 import (
 	"context"
 	"fmt"
-	"io"
-	"net/http"
-	"runtime"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/rest"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-
-	"go.lodia.io/lodia/internal/operator"
 )
 
 type memory struct {
@@ -176,56 +168,6 @@ func quantiles(ds []time.Duration) string {
 		return "none"
 	}
 	return fmt.Sprintf("p50 %s, p99 %s, max %s (%d)", quantile(ds, 0.5).Round(10*time.Millisecond), quantile(ds, 0.99).Round(10*time.Millisecond), slices.Max(ds).Round(10*time.Millisecond), len(ds))
-}
-
-// timed runs f n times and returns the median time and the bytes the process
-// allocated per run, which other goroutines can only add to.
-func timed(n int, f func() error) (time.Duration, uint64, error) {
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	times := make([]time.Duration, 0, n)
-	for range n {
-		start := time.Now()
-		if err := f(); err != nil {
-			return 0, 0, err
-		}
-		times = append(times, time.Since(start))
-	}
-	runtime.ReadMemStats(&after)
-	slices.Sort(times)
-	return times[len(times)/2], (after.TotalAlloc - before.TotalAlloc) / uint64(n), nil
-}
-
-type wireCounter struct{ n atomic.Int64 }
-
-func (c *wireCounter) wrap(next http.RoundTripper) http.RoundTripper {
-	return roundTripper(func(req *http.Request) (*http.Response, error) {
-		resp, err := next.RoundTrip(req)
-		if err == nil {
-			resp.Body = countedBody{resp.Body, &c.n}
-		}
-		return resp, err
-	})
-}
-
-type countedBody struct {
-	io.ReadCloser
-	n *atomic.Int64
-}
-
-func (b countedBody) Read(p []byte) (int, error) {
-	n, err := b.ReadCloser.Read(p)
-	b.n.Add(int64(n))
-	return n, err
-}
-
-func uncached(cfg *rest.Config) (client.Client, *wireCounter, error) {
-	counter := &wireCounter{}
-	own := rest.CopyConfig(cfg)
-	own.Wrap(counter.wrap)
-	c, err := client.New(own, client.Options{Scheme: operator.Scheme()})
-	return c, counter, err
 }
 
 func kubeletNode(name string, at time.Time) *corev1.Node {
