@@ -244,7 +244,7 @@ func (p *Parts) attach(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 // owners are, by hostname, the ControlPlanes that named one of cp's before it did.
 func (p *Parts) owners(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (map[string]*lodiav1alpha1.ControlPlane, error) {
 	list := &lodiav1alpha1.ControlPlaneList{}
-	if err := p.List(ctx, list); err != nil {
+	if err := p.List(ctx, list, client.UnsafeDisableDeepCopy); err != nil {
 		return nil, err
 	}
 	mine := hostnames(cp)
