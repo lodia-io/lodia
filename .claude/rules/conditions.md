@@ -24,7 +24,8 @@ paths:
   A new process has none, so it leaves a refusal on record until it has a verdict on every object of that condition, or until the count turns the status.
   A pass that could not look for the credentials of a class leaves theirs, too.
   `Found.Untold` names the reasons that stand so.
-  A held pass's own write of other content says nothing of the grant's, and the request to etcd-druid has a verdict of its own (`Object.Apart`).
+  A held pass's own write of other content says nothing of the grant's.
+  The request to etcd-druid has a verdict of its own (`Object.Apart`), which goes once none is due or it has to wait for etcd-druid's Deployment.
 - Every wait of Tenant, held or not, keeps a condition that describes an earlier generation, as the second rule says, and an `AddonsApplied` that is `Refused`, `ObjectsControlledElsewhere` or `Applying`: a lost access undoes no observation, and a held pass writes True over a wait at the generation it names.
 - Every pass over a `ControlPlane` starts with the `Begin` of its controller's record, before it reads anything, and comes back after `consistency.Stale` while that says no; from then on it decides from its cached copy alone, its checks for a pause and a deletion included, but for what the next rule decides ([decision](../../docs/decisions/a-pass-starts-from-the-cache.md)).
   A reconciler writes with the `Client` and reads live with the `Reader` of its record, which `newControllers` gives it, sends an apply as unstructured content (`consistency.Content`), and names each kind that it watches, and writes or reads live, in `operator.Kinds`; its ClusterRole needs `get` on each, for a write that got no answer; one that is built as a literal has no record, and begins every pass at once.
