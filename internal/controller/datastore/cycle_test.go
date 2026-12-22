@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.uber.org/zap"
 	"google.golang.org/grpc/connectivity"
@@ -36,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/etcddruid"
@@ -52,7 +54,7 @@ const (
 
 type daily struct {
 	*source
-	r        *datastore.Reconciler
+	r        *datastore.BackupRehearsalReconciler
 	now      *clocktesting.FakePassiveClock
 	rendered *batchv1.Job
 }
@@ -61,9 +63,10 @@ func newDaily(t *testing.T, etcd *testetcd.Config) *daily {
 	t.Helper()
 	d := &daily{source: newSource(t, etcd, nil), now: clocktesting.NewFakePassiveClock(time.Now().Truncate(time.Second))}
 	pause(t, d.ns, sourceName)
-	d.r = operatorAt(d.client(interceptor.Funcs{}), revision)
-	d.r.Reader, d.r.EtcdClient, d.r.Sample, d.r.OperatorImage = readsJobsIn{Reader: k8s, ns: d.ns}, d.dial, d.sampled, operatorImage
-	d.r.Clock, d.r.Places = d.now, &rehearsal.Places{Max: 4}
+	d.r = &datastore.BackupRehearsalReconciler{
+		Client: d.client(interceptor.Funcs{}), Reader: readsJobsIn{Reader: k8s, ns: d.ns}, Druid: newDruid(), EtcdClient: d.dial, Clock: d.now,
+		Places: &rehearsal.Places{Max: 4}, OperatorImage: operatorImage, Sample: d.sampled,
+	}
 	return d
 }
 
@@ -75,14 +78,14 @@ func (d *daily) client(funcs interceptor.Funcs) client.WithWatch {
 	}), funcs)
 }
 
-func (d *daily) with(funcs interceptor.Funcs) *datastore.Reconciler {
+func (d *daily) with(funcs interceptor.Funcs) *datastore.BackupRehearsalReconciler {
 	r := like(d.r)
 	r.Client = d.client(funcs)
 	return r
 }
 
-func like(r *datastore.Reconciler) *datastore.Reconciler {
-	copied := &datastore.Reconciler{}
+func like[R any](r *R) *R {
+	copied := new(R)
 	from, to := reflect.ValueOf(r).Elem(), reflect.ValueOf(copied).Elem()
 	for i := range from.NumField() {
 		if from.Type().Field(i).IsExported() {
@@ -251,9 +254,14 @@ func (d *daily) fresh(t *testing.T) {
 
 func (d *daily) setBackupReady(t *testing.T, status metav1.ConditionStatus, reason string, since time.Duration) {
 	t.Helper()
+	d.setCondition(t, lodiav1alpha1.ConditionBackupReady, status, reason, since)
+}
+
+func (d *daily) setCondition(t *testing.T, conditionType string, status metav1.ConditionStatus, reason string, since time.Duration) {
+	t.Helper()
 	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		cp := getControlPlane(t, d.ns, sourceName)
-		c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionBackupReady)
+		c := meta.FindStatusCondition(cp.Status.Conditions, conditionType)
 		c.Status, c.Reason, c.LastTransitionTime = status, reason, metav1.NewTime(d.now.Now().Add(-since))
 		return k8s.Status().Update(t.Context(), cp)
 	}); err != nil {
@@ -264,11 +272,11 @@ func (d *daily) setBackupReady(t *testing.T, status metav1.ConditionStatus, reas
 func TestTheSnapshotsAreRestoredEveryDay(t *testing.T) {
 	t.Parallel()
 	d := newDaily(t, nil)
-	paused := like(d.r)
+	paused, before := like(d.r), getControlPlane(t, d.ns, sourceName)
 	paused.Client = k8s
 	mustPass(t, paused, d.ns, sourceName)
-	if jobs := d.jobs(t); len(jobs) != 0 {
-		t.Fatalf("a paused ControlPlane got %v", names(jobs))
+	if jobs := d.jobs(t); len(jobs) != 0 || getControlPlane(t, d.ns, sourceName).ResourceVersion != before.ResourceVersion {
+		t.Fatalf("a paused ControlPlane got %v, and BackupReady %+v", names(jobs), d.backupReady(t))
 	}
 
 	var dialled *clientv3.Client
@@ -618,14 +626,14 @@ func TestASuspendedJobIsReplacedOnceANewOneWouldBeAnother(t *testing.T) {
 		}, ""},
 		{"another certificate", false, func(t *testing.T) {
 			writeGeneration(t, d.ns, sourceName, 2)
-			d.pass(t)
+			mustPass(t, operatorAt(unpaused(k8s), revision), d.ns, sourceName)
 			if err := k8s.Delete(t.Context(), &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: contract.EtcdName(sourceName), Namespace: d.ns}}); err != nil {
 				t.Fatal(err)
 			}
 			runStatefulSet(t, d.ns, sourceName, 2)
 			setEtcdStatus(t, d.ns, sourceName)
 			run(t, "4Gi")
-			d.pass(t)
+			mustPass(t, operatorAt(unpaused(k8s), revision), d.ns, sourceName)
 		}, contract.EtcdCertificateSecretName(sourceName, contract.EtcdClientRole, 2)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -718,7 +726,7 @@ func (u unread) List(ctx context.Context, list client.ObjectList, opts ...client
 	return u.Reader.List(ctx, list, opts...)
 }
 
-func (d *daily) unread(what string) *datastore.Reconciler {
+func (d *daily) unread(what string) *datastore.BackupRehearsalReconciler {
 	r := like(d.r)
 	r.Reader = unread{d.r.Reader, what}
 	return r
@@ -728,7 +736,7 @@ func TestACrashBetweenAnyTwoStepsLosesNone(t *testing.T) {
 	t.Parallel()
 	d := newDaily(t, nil)
 	d.save(t)
-	crash := func(what string, r *datastore.Reconciler, want error) {
+	crash := func(what string, r *datastore.BackupRehearsalReconciler, want error) {
 		t.Helper()
 		if _, err := passOf(t, r, d.ns, sourceName); !errors.Is(err, want) {
 			t.Fatalf("%s: the pass returned %v, want %v", what, err, want)
@@ -878,7 +886,7 @@ func TestAPassOnAStaleCacheEndsInALaterOne(t *testing.T) {
 	d.save(t)
 	d.pass(t)
 	was, job, marked := d.backupReady(t), d.only(t), d.now.Now()
-	ends := func(what string, r *datastore.Reconciler, want time.Duration) {
+	ends := func(what string, r *datastore.BackupRehearsalReconciler, want time.Duration) {
 		t.Helper()
 		if result := mustPass(t, r, d.ns, sourceName); result.RequeueAfter != want {
 			t.Errorf("%s: the pass asks for the next in %s, want %s", what, result.RequeueAfter, want)
@@ -900,7 +908,7 @@ func TestAPassOnAStaleCacheEndsInALaterOne(t *testing.T) {
 
 	d.now.SetTime(marked.Add(expected))
 	d.save(t)
-	stale := func(edit func(*batchv1.Job)) *datastore.Reconciler {
+	stale := func(edit func(*batchv1.Job)) *datastore.BackupRehearsalReconciler {
 		return d.with(interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 			err := c.List(ctx, list, opts...)
 			if jobs, ok := list.(*batchv1.JobList); ok {
@@ -965,12 +973,17 @@ func TestAnEtcdThatIsNotReadyStartsNothingAndItsJobIsJudged(t *testing.T) {
 	t.Parallel()
 	d := newDaily(t, nil)
 	d.fresh(t)
-	setEtcdStatus(t, d.ns, sourceName, druidtest.Members(1, 0))
-	d.after(t, 0)
-	if jobs := d.jobs(t); len(jobs) != 0 {
-		t.Fatalf("an etcd without a quorum got %v", names(jobs))
+	for _, ready := range []struct {
+		status metav1.ConditionStatus
+		reason string
+	}{{metav1.ConditionUnknown, lodiav1alpha1.ReasonReconciling}, {metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring}} {
+		d.setCondition(t, lodiav1alpha1.ConditionDatastoreReady, ready.status, ready.reason, 0)
+		d.after(t, 0)
+		if jobs := d.jobs(t); len(jobs) != 0 {
+			t.Fatalf("an etcd whose DatastoreReady is %s got %v", ready.status, names(jobs))
+		}
+		d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "the next step waits for DatastoreReady")
 	}
-	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "the next step waits for DatastoreReady")
 	job := d.had(t, past{marked: time.Hour, running: true})
 	startJob(t, job, d.now.Now())
 	endJob(t, job, batchv1.JobFailed, podEnd{"check", 3, "2 keys are missing"})
@@ -998,7 +1011,7 @@ func TestANewRehearsalWaitsForWhatItIsMadeFrom(t *testing.T) {
 	d := newDaily(t, nil)
 	d.fresh(t)
 	replaced := d.had(t, past{marked: time.Hour, place: "S3 elsewhere"})
-	waits := func(r *datastore.Reconciler, message string) {
+	waits := func(r *datastore.BackupRehearsalReconciler, message string) {
 		t.Helper()
 		d.save(t)
 		if result := mustPass(t, r, d.ns, sourceName); result.RequeueAfter != time.Minute {
@@ -1021,44 +1034,20 @@ func TestANewRehearsalWaitsForWhatItIsMadeFrom(t *testing.T) {
 	waits(bare, "the next rehearsal waits for the StatefulSet of Etcd src-etcd, whose sidecar it is made from")
 }
 
-func TestAHeldTenantIsRehearsedToo(t *testing.T) {
+func TestAnEtcdThatWasReadyAtAnEarlierGenerationIsRehearsed(t *testing.T) {
 	t.Parallel()
 	d := newDaily(t, nil)
-	d.r.Revision = previousRevision
+	cp := getControlPlane(t, d.ns, sourceName)
+	if c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c.Status != metav1.ConditionTrue || c.ObservedGeneration >= cp.Generation {
+		t.Fatalf("DatastoreReady is %+v, want it True at a generation before %d", c, cp.Generation)
+	}
 	d.after(t, 0)
 	if value, _ := d.marks(t); value != string(d.only(t).UID) {
 		t.Errorf("the mark is %q, want the UID of Job %s", value, d.only(t).Name)
 	}
 	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "put its mark at")
-}
-
-func TestARestoreThatGoesOnIsNotRehearsed(t *testing.T) {
-	t.Parallel()
-	r := newRestore(t, restoreSetup{})
-	r.copied(t)
-	marker := r.cleanedUp(t)
-	runMembers(t, r.ns, restoredCP, true)
-	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "")
-	pause(t, r.ns, restoredCP)
-	rehearsing := operatorAt(unpaused(k8s), revision)
-	rehearsing.EtcdClient, rehearsing.Places, rehearsing.OperatorImage = dialRestored, &rehearsal.Places{Max: 4}, operatorImage
-	rehearsing.Sample = func(types.NamespacedName, types.UID) (datastore.EtcdSample, bool) {
-		return datastore.EtcdSample{}, false
-	}
-	jobs := func() []batchv1.Job {
-		t.Helper()
-		return (&daily{source: &source{ns: r.ns}}).jobs(t)
-	}
-	mustPass(t, rehearsing, r.ns, restoredCP)
-	if got := jobs(); len(got) != 0 {
-		t.Fatalf("an etcd that is still restored got %v", names(got))
-	}
-	setPaused(t, r.ns, restoredCP, false)
-	r.complete(t, marker)
-	pause(t, r.ns, restoredCP)
-	mustPass(t, rehearsing, r.ns, restoredCP)
-	if got := jobs(); len(got) != 1 {
-		t.Fatalf("an etcd that was restored got %v, want one Job", names(got))
+	if c := d.backupReady(t); c.ObservedGeneration != cp.Generation {
+		t.Errorf("BackupReady is at generation %d, want the ControlPlane's, %d", c.ObservedGeneration, cp.Generation)
 	}
 }
 
@@ -1068,16 +1057,15 @@ func TestADeletedControlPlaneLeavesItsRehearsalAlone(t *testing.T) {
 	d.fresh(t)
 	job := d.had(t, past{marked: time.Hour, running: true})
 	d.after(t, 0)
-	was := d.backupReady(t)
 	startJob(t, job, d.now.Now())
 	endJob(t, job, batchv1.JobFailed, podEnd{"check", 3, "2 keys are missing"})
 	if err := k8s.Delete(t.Context(), getControlPlane(t, d.ns, sourceName)); err != nil {
 		t.Fatal(err)
 	}
+	deleting := getControlPlane(t, d.ns, sourceName)
 	d.pass(t)
-	waitCondition(t, d.ns, sourceName, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, "")
-	if is := d.backupReady(t); is.Reason != was.Reason || is.Message != was.Message {
-		t.Errorf("BackupReady of a ControlPlane that is being deleted is %s %q, want it as it was, %s %q", is.Reason, is.Message, was.Reason, was.Message)
+	if is := getControlPlane(t, d.ns, sourceName); is.ResourceVersion != deleting.ResourceVersion {
+		t.Errorf("a ControlPlane that is being deleted was written, and its BackupReady is %+v", d.backupReady(t))
 	}
 	if left := d.only(t); left.UID != job.UID || rehearsal.Of(left).Answer != "" {
 		t.Errorf("Job %s is answered %q, want %s without an answer", left.Name, rehearsal.Of(left).Answer, job.Name)
@@ -1118,56 +1106,121 @@ func TestAChangeOfARehearsalsStatusBringsAPass(t *testing.T) {
 	})
 }
 
-func TestARehearsalTakesNoStepInThePassThatWritesDatastoreReadyTrue(t *testing.T) {
+func TestAnEditOfTheStoreAndNewKeysEachBringAPassOfTheRehearsal(t *testing.T) {
 	t.Parallel()
-	d := newDaily(t, nil)
-	d.save(t)
-	mustPass(t, d.r, d.ns, sourceName)
-	if marked := d.only(t).Annotations["lodia.io/rehearsal-marked"]; marked != "" {
-		t.Fatalf("the Job of the first pass says %q, want it without a mark", marked)
+	ns, credentialsNamespace := namespace(t), namespace(t)
+	const cp = "brought"
+	create(t, credentials(credentialsNamespace))
+	createClass(t, fullClass(cp, credentialsNamespace))
+	if err := druidtest.SnapshotLeases(t.Context(), k8s, ns, cp, nil, &druidtest.Saved{At: time.Now()}); err != nil {
+		t.Fatal(err)
 	}
-	for _, row := range []struct {
-		name  string
-		start func(*testing.T)
-	}{
-		{"a condition that was False", func(t *testing.T) {
-			if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-				cp := getControlPlane(t, d.ns, sourceName)
-				c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
-				c.Status, c.Reason = metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning
-				return k8s.Status().Update(t.Context(), cp)
-			}); err != nil {
-				t.Fatal(err)
+	create(t, controlPlane(ns, cp, cp))
+	writeGeneration(t, ns, cp, 1)
+	waitEtcd(t, ns, cp, namesGeneration(1))
+	readyOn(t, ns, cp, 1)
+	pause(t, ns, cp)
+	key := client.ObjectKey{Namespace: ns, Name: cp}
+	quiet := func() int {
+		t.Helper()
+		passes, since := rehearsalReads.passesOf(key), time.Now()
+		testenv.Eventually(t, func() error {
+			if now := rehearsalReads.passesOf(key); now != passes {
+				passes, since = now, time.Now()
 			}
-		}},
-		{"no condition", func(t *testing.T) {
-			if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-				cp := getControlPlane(t, d.ns, sourceName)
-				cp.Status.Conditions = nil
-				return k8s.Status().Update(t.Context(), cp)
-			}); err != nil {
-				t.Fatal(err)
+			if time.Since(since) < 2*time.Second {
+				return fmt.Errorf("pass %d was less than 2 seconds ago", passes)
 			}
-		}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			row.start(t)
-			dials := 0
-			d.r.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
-				dials++
-				return nil, errUnanswered
-			}
-			if _, err := passOf(t, d.r, d.ns, sourceName); err != nil || dials != 0 {
-				t.Fatalf("the pass that found the etcd ready returned %v after %d calls of the etcd, want none of either", err, dials)
-			}
-			cp := getControlPlane(t, d.ns, sourceName)
-			if c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c == nil || c.Status != metav1.ConditionTrue {
-				t.Fatalf("DatastoreReady is %+v, want it True", c)
-			}
-			if _, err := passOf(t, d.r, d.ns, sourceName); !errors.Is(err, errUnanswered) || dials != 1 {
-				t.Errorf("the next pass returned %v after %d calls of the etcd, want %v after one", err, dials, errUnanswered)
-			}
+			return nil
 		})
+		return passes
+	}
+	brings := func(what string, change func()) {
+		t.Helper()
+		before := quiet()
+		change()
+		testenv.Eventually(t, func() error {
+			if rehearsalReads.passesOf(key) == before {
+				return fmt.Errorf("%s brought no pass", what)
+			}
+			return nil
+		})
+	}
+
+	brings("an edit of the Etcd's store", func() { editStore(t, ns, cp, `{"spec":{"backup":{"store":{"prefix":"elsewhere"}}}}`) })
+	brings("a new key in the copy of the credentials", func() {
+		credentials := getCopy(t, ns, cp)
+		credentials.Data["secretAccessKey"] = []byte("another")
+		if err := k8s.Update(t.Context(), credentials); err != nil {
+			t.Fatal(err)
+		}
+	})
+	before := quiet()
+	setEtcdStatus(t, ns, cp, druidtest.Members(1, 0))
+	if now := quiet(); now != before {
+		t.Errorf("a new status of the Etcd brought %d passes, want none", now-before)
+	}
+}
+
+func TestBackupReadyNamesWhatTheStatusCannotHoldOfAStore(t *testing.T) {
+	t.Parallel()
+	ns, credentialsNamespace := namespace(t), namespace(t)
+	const cp = "named-store"
+	create(t, credentials(credentialsNamespace))
+	createClass(t, fullClass(cp, credentialsNamespace))
+	heldTenant(t, ns, cp, cp, nil)
+	r := &datastore.BackupRehearsalReconciler{Client: unpaused(k8s), Reader: k8s, Druid: newDruid()}
+	for _, edit := range []struct{ patch, why string }{
+		{storeEdits[0].patch, "its provider is none of S3, GCS, ABS and Swift"},
+		{storeEdits[1].patch, "its bucket is not 1 to 63 characters long"},
+		{`{"spec":{"backup":{"store":{"prefix":"prod\u0001x"}}}}`, "its prefix holds a control character, U+FFFE or U+FFFF"},
+	} {
+		editStore(t, ns, cp, edit.patch)
+		mustPass(t, r, ns, cp)
+		c := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionBackupReady)
+		if c == nil || c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonStoreUnsupported || !strings.Contains(c.Message, edit.why) {
+			t.Errorf("BackupReady is %+v, want False, %s, with %q", c, lodiav1alpha1.ReasonStoreUnsupported, edit.why)
+		}
+	}
+}
+
+func TestAnEtcdOfAnotherControlPlaneCountsAsNone(t *testing.T) {
+	t.Parallel()
+	ns := namespace(t)
+	const cp = "anothers-etcd"
+	createClass(t, newClass(cp, "Retain"))
+	heldTenant(t, ns, cp, cp, nil)
+	predecessors := interceptor.NewClient(unpaused(k8s), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		err := c.Get(ctx, key, obj, opts...)
+		if etcd, ok := obj.(*druidv1alpha1.Etcd); ok && err == nil {
+			etcd.OwnerReferences[0].UID = "another"
+		}
+		return err
+	}})
+	mustPass(t, &datastore.BackupRehearsalReconciler{Client: predecessors, Reader: k8s, Druid: newDruid()}, ns, cp)
+	if c := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionBackupReady); c == nil || c.Reason != lodiav1alpha1.ReasonWaitingForDatastore {
+		t.Errorf("beside the Etcd of a ControlPlane with another UID BackupReady is %+v, want %s", c, lodiav1alpha1.ReasonWaitingForDatastore)
+	}
+}
+
+func TestAPassOnACacheBehindTheBackupRehearsalsLastWriteSendsNoRequest(t *testing.T) {
+	t.Parallel()
+	ns := leftAlone(t)
+	cp := controlPlane(ns, "behind", "")
+	cp.Finalizers = []string{lodiav1alpha1.DatastoreFinalizer}
+	if err := k8s.Create(t.Context(), cp); err != nil {
+		t.Fatal(err)
+	}
+	behind := getControlPlane(t, ns, cp.Name)
+	r := &datastore.BackupRehearsalReconciler{Client: k8s, Reader: k8s, Druid: newDruid()}
+	mustPass(t, r, ns, cp.Name)
+	if getControlPlane(t, ns, cp.Name).ResourceVersion == behind.ResourceVersion {
+		t.Fatal("the first pass wrote nothing")
+	}
+	var requests testenv.Requests
+	r.Client, r.Reader = requests.Cache(k8s, behind), requests.Server(k8s)
+	if result := mustPass(t, r, ns, cp.Name); result.RequeueAfter != consistency.Stale || requests.Sent() != 0 {
+		t.Errorf("a pass on a cache behind its own last write requeues after %s and sent %d requests, want %s and none", result.RequeueAfter, requests.Sent(), consistency.Stale)
 	}
 }
 

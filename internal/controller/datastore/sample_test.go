@@ -728,7 +728,7 @@ func takenFromManager(t *testing.T, ns, name string) *lodiav1alpha1.ControlPlane
 	t.Helper()
 	formedControlPlane(t, ns, name)
 	settle(t, ns, name)
-	managerReads.leave(ns)
+	leave(ns)
 	return getControlPlane(t, ns, name)
 }
 

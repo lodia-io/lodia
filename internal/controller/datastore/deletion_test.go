@@ -466,12 +466,8 @@ func TestADeletionEndsOnAnEtcdPrefixTheStatusCannotCarry(t *testing.T) {
 			d.delete(t)
 			r := d.reconciler(k8s)
 			d.passes(t, r, 1)
-			status := getControlPlane(t, d.ns, doomedCP).Status
-			if status.Snapshots != (lodiav1alpha1.SnapshotLocation{}) {
-				t.Errorf("status.snapshots is %+q, want none for a prefix the status cannot carry", status.Snapshots)
-			}
-			if backup := meta.FindStatusCondition(status.Conditions, lodiav1alpha1.ConditionBackupReady); backup == nil || backup.Reason != lodiav1alpha1.ReasonStoreUnsupported || !strings.Contains(backup.Message, "its prefix holds a control character, U+FFFE or U+FFFF") {
-				t.Errorf("BackupReady is %+v, want %s naming the prefix's character", backup, lodiav1alpha1.ReasonStoreUnsupported)
+			if snapshots := getControlPlane(t, d.ns, doomedCP).Status.Snapshots; snapshots != (lodiav1alpha1.SnapshotLocation{}) {
+				t.Errorf("status.snapshots is %+q, want none for a prefix the status cannot carry", snapshots)
 			}
 			d.passUntilGone(t, r)
 			d.noStoreCall(t)

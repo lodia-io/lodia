@@ -405,6 +405,7 @@ func TestEachControllerRunsTheWorkersOfItsKey(t *testing.T) {
 		Backup: operator.ControllerConfig{ConcurrentSyncs: 24}, DatastoreSample: operator.ControllerConfig{ConcurrentSyncs: 25}, Lifecycle: operator.ControllerConfig{ConcurrentSyncs: 26},
 		Tenant: operator.ControllerConfig{ConcurrentSyncs: 27}, Health: operator.ControllerConfig{ConcurrentSyncs: 28}, HealthNodes: operator.ControllerConfig{ConcurrentSyncs: 29},
 		Workloads: operator.ControllerConfig{ConcurrentSyncs: 30}, Rehearsal: operator.ControllerConfig{ConcurrentSyncs: 31}, ComponentCredential: operator.ControllerConfig{ConcurrentSyncs: 32},
+		BackupRehearsal: operator.ControllerConfig{ConcurrentSyncs: 33},
 	}
 	if _, err := operator.Setup(mgr, in); err != nil {
 		t.Fatal(err)
@@ -420,7 +421,7 @@ func TestEachControllerRunsTheWorkersOfItsKey(t *testing.T) {
 	})
 	want := map[string]float64{
 		"pki": 21, "kubeconfigrequest": 22, datastore.Name: 23, datastore.BackupName: 24, datastore.SampleName: 25,
-		lifecycle.Name: 26, tenant.Name: 27, health.Name: 28, health.NodesName: 29, workloads.Name: 30, workloads.RehearsalName: 31, "componentcredential": 32,
+		lifecycle.Name: 26, tenant.Name: 27, health.Name: 28, health.NodesName: 29, workloads.Name: 30, workloads.RehearsalName: 31, "componentcredential": 32, datastore.BackupRehearsalName: 33,
 	}
 	testenv.Eventually(t, func() error {
 		families, err := ctrlmetrics.Registry.Gather()

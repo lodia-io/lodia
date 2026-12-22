@@ -22,15 +22,29 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
+	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/rehearsal"
 	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/wake"
+)
+
+const (
+	BackupRehearsalName         = "backup-rehearsal"
+	BackupRehearsalFieldManager = "lodia/" + BackupRehearsalName
 )
 
 // What a rehearsal's Job was made for, beside the annotations of internal/rehearsal: together they are the memory of the cycle.
@@ -57,7 +71,51 @@ const (
 	lookAgain  = time.Minute
 )
 
-// cycle is a pass over the rehearsals of a ControlPlane's snapshots (docs/decisions/rehearse-a-restore.md).
+// BackupRehearsalReconciler restores the snapshots of each ControlPlane every day, and writes BackupReady (docs/decisions/rehearse-a-restore.md).
+type BackupRehearsalReconciler struct {
+	client.Client
+	// Reader must not be a cache.
+	Reader     client.Reader
+	Events     events.EventRecorder
+	Druid      *etcddruid.Engine
+	EtcdClient func(ctx context.Context, etcd *etcddruid.Store) (*clientv3.Client, error)
+	Clock      clock.PassiveClock
+	// Places are the backup reconciler's, too.
+	Places        *rehearsal.Places
+	OperatorImage string
+	// Sample gives the size of the database that a rehearsal restores, if the etcd was sampled.
+	Sample func(key types.NamespacedName, uid types.UID) (EtcdSample, bool)
+
+	written consistency.Writes
+}
+
+func (r *BackupRehearsalReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
+	r.Events = mgr.GetEventRecorder("lodia.io/" + BackupRehearsalName)
+	return ctrl.NewControllerManagedBy(mgr).
+		Named(BackupRehearsalName).
+		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
+		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(backupRehearsalWatch)).
+		Owns(r.Druid.StoreObject(), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Owns(&batchv1.Job{}).
+		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(controlPlaneOf), builder.WithPredicates(backupCopy)).
+		Complete(r)
+}
+
+var backupRehearsalWatch = wake.On(backupRehearsalReads, backupRehearsalWakes)
+
+func backupRehearsalReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
+	c := wake.Copy(cp)
+	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{lodiav1alpha1.ConditionDatastoreReady: wake.Status, lodiav1alpha1.ConditionBackupReady: wake.Whole})
+	return c
+}
+
+func backupRehearsalWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
+	wake.Clear(c)
+	c.Status.Conditions = wake.Conditions(c, map[string]wake.Part{lodiav1alpha1.ConditionDatastoreReady: wake.Status, lodiav1alpha1.ConditionBackupReady: wake.Status | wake.Reason})
+	return c
+}
+
+// cycle is a pass over the rehearsals of a ControlPlane's snapshots.
 type cycle struct {
 	cp   *lodiav1alpha1.ControlPlane
 	etcd *etcddruid.Store
@@ -94,26 +152,69 @@ func onJob(err error) error {
 	return err
 }
 
-// backupReady says what is known of the ControlPlane's snapshots, after it took the steps of their rehearsal that a pass can take.
-func (r *Reconciler) backupReady(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, datastoreReady bool) (metav1.Condition, time.Duration, error) {
+// +kubebuilder:rbac:groups=lodia.io,resources=controlplanes,verbs=get;list;watch
+// +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/status,verbs=patch
+// +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/finalizers,verbs=update
+// +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcds,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=pods,verbs=list
+// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get
+// +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
+
+func (r *BackupRehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	cp := &lodiav1alpha1.ControlPlane{}
+	if err := r.Get(ctx, req.NamespacedName, cp); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.written.Forget(req.NamespacedName)
+		}
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	cp = backupRehearsalReads(cp)
+	if !cp.DeletionTimestamp.IsZero() || ptr.Deref(cp.Spec.Paused, false) {
+		return ctrl.Result{}, nil
+	}
+	usable, err := r.written.Usable(ctx, r.Reader, cp)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !usable {
+		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
+	}
+	etcd, err := r.Druid.Get(ctx, r.Client, cp)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if etcd != nil && !etcd.ControlledBy(cp) {
+		etcd = nil
+	}
 	if c := unstored(etcd); c != nil {
-		return *c, 0, nil
+		return ctrl.Result{}, r.report(ctx, cp, *c)
 	}
 	location, _ := snapshots(etcd)
 	c := &cycle{cp: cp, etcd: etcd, place: where(*location), now: r.Clock.Now(), off: r.Places.Max == 0}
 	if err := r.read(ctx, c); err != nil {
-		return lastBackupReady(cp), 0, err
+		return ctrl.Result{}, err
 	}
-	err := r.rehearse(ctx, c, datastoreReady)
+	err = r.rehearse(ctx, c)
 	if changed := (again{}); errors.As(err, &changed) {
-		return lastBackupReady(cp), changed.after, nil
+		return ctrl.Result{RequeueAfter: changed.after}, nil
 	}
 	if err != nil {
 		// The error's own text can change from pass to pass, and each change would write the status.
 		c.step, c.stuck = "the next step of the rehearsal failed, and Lodia's log says why", true
 	}
-	condition := c.condition()
-	return condition, c.wake, err
+	if err := errors.Join(err, r.report(ctx, cp, c.condition())); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: c.wake}, nil
+}
+
+func (r *BackupRehearsalReconciler) report(ctx context.Context, cp *lodiav1alpha1.ControlPlane, c metav1.Condition) error {
+	c.ObservedGeneration = cp.Generation
+	return statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: BackupRehearsalFieldManager, Events: r.Events, Writes: &r.written}.
+		Apply(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{c}}, false)
 }
 
 func backupCondition(status metav1.ConditionStatus, reason, message string) metav1.Condition {
@@ -135,14 +236,7 @@ func unstored(etcd *etcddruid.Store) *metav1.Condition {
 	return nil
 }
 
-func lastBackupReady(cp *lodiav1alpha1.ControlPlane) metav1.Condition {
-	if last := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionBackupReady); last != nil {
-		return *last
-	}
-	return statusapply.FirstPass(cp, lodiav1alpha1.ConditionBackupReady)
-}
-
-func (r *Reconciler) read(ctx context.Context, c *cycle) error {
+func (r *BackupRehearsalReconciler) read(ctx context.Context, c *cycle) error {
 	var err error
 	if c.saved, err = r.Druid.Saved(ctx, r.Reader, c.etcd); err != nil {
 		return err
@@ -157,14 +251,14 @@ func (r *Reconciler) read(ctx context.Context, c *cycle) error {
 	return r.readJobs(ctx, c)
 }
 
-func (r *Reconciler) rehearse(ctx context.Context, c *cycle, datastoreReady bool) error {
+func (r *BackupRehearsalReconciler) rehearse(ctx context.Context, c *cycle) error {
 	if c.off {
 		return r.deleteJobs(ctx, c.jobs)
 	}
 	if err := r.judge(ctx, c); err != nil {
 		return err
 	}
-	if datastoreReady {
+	if meta.IsStatusConditionTrue(c.cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady) {
 		if err := r.takeStep(ctx, c); err != nil {
 			return err
 		}
@@ -178,7 +272,7 @@ func (r *Reconciler) rehearse(ctx context.Context, c *cycle, datastoreReady bool
 }
 
 // readJobs leaves out those of a Backup of this ControlPlane, which carry the same labels.
-func (r *Reconciler) readJobs(ctx context.Context, c *cycle) error {
+func (r *BackupRehearsalReconciler) readJobs(ctx context.Context, c *cycle) error {
 	jobs := &batchv1.JobList{}
 	if err := r.List(ctx, jobs, client.InNamespace(c.cp.Namespace), client.MatchingLabels(rehearsal.Labels(c.cp.Name))); err != nil {
 		return err
@@ -197,7 +291,7 @@ func (r *Reconciler) readJobs(ctx context.Context, c *cycle) error {
 	return nil
 }
 
-func (r *Reconciler) deleteJobs(ctx context.Context, jobs []rehearsed) error {
+func (r *BackupRehearsalReconciler) deleteJobs(ctx context.Context, jobs []rehearsed) error {
 	for _, job := range jobs {
 		err := r.Delete(ctx, job.Job, client.Preconditions{UID: new(job.UID)}, client.PropagationPolicy(metav1.DeletePropagationBackground))
 		if err := client.IgnoreNotFound(err); err != nil {
@@ -208,13 +302,13 @@ func (r *Reconciler) deleteJobs(ctx context.Context, jobs []rehearsed) error {
 }
 
 // judge answers the newest Job once it runs.
-func (r *Reconciler) judge(ctx context.Context, c *cycle) error {
+func (r *BackupRehearsalReconciler) judge(ctx context.Context, c *cycle) error {
 	if len(c.jobs) == 0 {
 		return nil
 	}
 	newest := &c.jobs[0]
 	if newest.state.Answer == "" && !newest.suspended() {
-		state, waiting, wake, err := rehearsal.Judge(ctx, r.Client, r.Reader, c.now, FieldManager, newest.Job)
+		state, waiting, wake, err := rehearsal.Judge(ctx, r.Client, r.Reader, c.now, BackupRehearsalFieldManager, newest.Job)
 		switch {
 		case err != nil:
 			return onJob(err)
@@ -233,7 +327,7 @@ func (r *Reconciler) judge(ctx context.Context, c *cycle) error {
 	return nil
 }
 
-func (r *Reconciler) takeStep(ctx context.Context, c *cycle) error {
+func (r *BackupRehearsalReconciler) takeStep(ctx context.Context, c *cycle) error {
 	due, err := r.due(ctx, c)
 	if err != nil {
 		return err
@@ -275,7 +369,7 @@ func (r *Reconciler) takeStep(ctx context.Context, c *cycle) error {
 		c.wakeIn(lookAgain)
 		return nil
 	}
-	_, waiting, resumed, err := r.Places.Resume(ctx, r.Client, r.Reader, c.now, FieldManager, newest.Job)
+	_, waiting, resumed, err := r.Places.Resume(ctx, r.Client, r.Reader, c.now, BackupRehearsalFieldManager, newest.Job)
 	switch {
 	case err != nil:
 		return onJob(err)
@@ -288,7 +382,7 @@ func (r *Reconciler) takeStep(ctx context.Context, c *cycle) error {
 	return r.judge(ctx, c)
 }
 
-func (r *Reconciler) due(ctx context.Context, c *cycle) (bool, error) {
+func (r *BackupRehearsalReconciler) due(ctx context.Context, c *cycle) (bool, error) {
 	if len(c.jobs) == 0 {
 		return true, nil
 	}
@@ -326,7 +420,7 @@ func credentialsVersion(ctx context.Context, reader client.Reader, cp *lodiav1al
 }
 
 // render is the Job that this pass would create, and nil while there is no StatefulSet to make it from.
-func (r *Reconciler) render(ctx context.Context, c *cycle) (*batchv1.Job, error) {
+func (r *BackupRehearsalReconciler) render(ctx context.Context, c *cycle) (*batchv1.Job, error) {
 	signsIn, err := c.etcd.Client()
 	if err != nil {
 		return nil, err
@@ -360,7 +454,7 @@ func (r *Reconciler) render(ctx context.Context, c *cycle) (*batchv1.Job, error)
 }
 
 // create says whether it created the next Job. The one that it replaces stays until then.
-func (r *Reconciler) create(ctx context.Context, c *cycle) (bool, error) {
+func (r *BackupRehearsalReconciler) create(ctx context.Context, c *cycle) (bool, error) {
 	waits := func(step string, stuck bool) (bool, error) {
 		c.step, c.stuck = step, stuck
 		c.wakeIn(lookAgain)
@@ -380,7 +474,7 @@ func (r *Reconciler) create(ctx context.Context, c *cycle) (bool, error) {
 	if job == nil {
 		return waits(fmt.Sprintf("the next rehearsal waits for the StatefulSet of Etcd %s, whose sidecar it is made from", c.etcd.Name()), false)
 	}
-	err = r.Create(ctx, job, client.FieldOwner(FieldManager))
+	err = r.Create(ctx, job, client.FieldOwner(BackupRehearsalFieldManager))
 	switch {
 	case apierrors.IsAlreadyExists(err):
 		return false, again{time.Unix((c.minute()+1)*60, 0).Sub(c.now)}
@@ -396,7 +490,7 @@ func (r *Reconciler) create(ctx context.Context, c *cycle) (bool, error) {
 
 // mark puts the Job's UID into the live etcd, and then writes on the Job when it was there.
 // A crash between the two makes that time later, and never earlier.
-func (r *Reconciler) mark(ctx context.Context, c *cycle, job *rehearsed) (bool, error) {
+func (r *BackupRehearsalReconciler) mark(ctx context.Context, c *cycle, job *rehearsed) (bool, error) {
 	revision, err := r.putMark(ctx, c.etcd, job.UID)
 	if errors.Is(err, rpctypes.ErrNoSpace) {
 		c.step, c.stuck = fmt.Sprintf("the etcd refuses the mark of Job %s: %v; see https://docs.lodia.io/runbooks/etcd-full/", job.Name, err), true
@@ -415,14 +509,14 @@ func (r *Reconciler) mark(ctx context.Context, c *cycle, job *rehearsed) (bool, 
 	metav1.SetMetaDataAnnotation(&job.ObjectMeta, markedAnnotation, at.UTC().Format(time.RFC3339Nano))
 	metav1.SetMetaDataAnnotation(&job.ObjectMeta, revisionAnnotation, strconv.FormatInt(revision, 10))
 	metav1.SetMetaDataAnnotation(&job.ObjectMeta, credentialsAnnotation, credentials)
-	if err := r.Patch(ctx, job.Job, patch, client.FieldOwner(FieldManager)); err != nil {
+	if err := r.Patch(ctx, job.Job, patch, client.FieldOwner(BackupRehearsalFieldManager)); err != nil {
 		return false, onJob(fmt.Errorf("write the mark's time on Job %s: %w", job.Name, err))
 	}
 	return false, nil
 }
 
 // putMark returns the revision of the mark, which an earlier pass may have put.
-func (r *Reconciler) putMark(ctx context.Context, etcd *etcddruid.Store, job types.UID) (int64, error) {
+func (r *BackupRehearsalReconciler) putMark(ctx context.Context, etcd *etcddruid.Store, job types.UID) (int64, error) {
 	c, err := r.EtcdClient(ctx, etcd)
 	if err != nil {
 		return 0, fmt.Errorf("connect to the etcd of Etcd %s: %w", etcd.Name(), err)

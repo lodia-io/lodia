@@ -4,7 +4,7 @@ Decided 2026-12-21.
 
 ## Decision
 
-- **PKI, the Datastore, Workloads, rehearsal, Tenant, Health and Health's nodes each read their `ControlPlane` through a copy of their own.**
+- **PKI, the Datastore, the rehearsal of backups, Workloads, rehearsal, Tenant, Health and Health's nodes each read their `ControlPlane` through a copy of their own.**
   A pass makes the copy right after the cached read, and works on it alone, its checks and its writes of `status` included.
   The copy holds the metadata that a pass reads, the whole spec, and of `status` only what the controller reads.
   Tenant's also holds `components.apiServer.memberRestoreDetectionTime`, which only wakes it.

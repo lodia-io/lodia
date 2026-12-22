@@ -44,7 +44,7 @@ var conditionWriters = map[string]string{
 	lodiav1alpha1.ConditionCAValidityAcceptable:  "lodia/pki",
 	lodiav1alpha1.ConditionAccessReady:           "lodia/tenant",
 	lodiav1alpha1.ConditionDatastoreReady:        "lodia/datastore",
-	lodiav1alpha1.ConditionBackupReady:           "lodia/datastore",
+	lodiav1alpha1.ConditionBackupReady:           "lodia/backup-rehearsal",
 	lodiav1alpha1.ConditionAPIServerReady:        "lodia/workloads",
 	lodiav1alpha1.ConditionRoutesReady:           "lodia/workloads",
 	lodiav1alpha1.ConditionLoadBalancerReady:     "lodia/workloads",

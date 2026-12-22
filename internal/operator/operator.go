@@ -183,18 +183,19 @@ type Sources struct {
 }
 
 type controllers struct {
-	pki         *pki.Reconciler
-	requests    *pki.KubeconfigRequestReconciler
-	credentials *pki.ComponentCredentialReconciler
-	datastore   *datastore.Reconciler
-	backup      *datastore.BackupReconciler
-	sampler     *datastore.SampleReconciler
-	lifecycle   *lifecycle.Reconciler
-	tenant      *tenant.Reconciler
-	health      *health.Reconciler
-	nodes       *health.NodesReconciler
-	workloads   *workloads.Reconciler
-	rehearsal   *workloads.RehearsalReconciler
+	pki             *pki.Reconciler
+	requests        *pki.KubeconfigRequestReconciler
+	credentials     *pki.ComponentCredentialReconciler
+	datastore       *datastore.Reconciler
+	backup          *datastore.BackupReconciler
+	backupRehearsal *datastore.BackupRehearsalReconciler
+	sampler         *datastore.SampleReconciler
+	lifecycle       *lifecycle.Reconciler
+	tenant          *tenant.Reconciler
+	health          *health.Reconciler
+	nodes           *health.NodesReconciler
+	workloads       *workloads.Reconciler
+	rehearsal       *workloads.RehearsalReconciler
 }
 
 // storeCalls is for the Datastore controller and the backup reconciler together.
@@ -254,9 +255,12 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 	}
 	// One for both, since the limit is the fleet's.
 	places := &rehearsal.Places{Max: in.Config.Fleet.MaxConcurrentRestoreRehearsals}
-	c.datastore.Places, c.datastore.OperatorImage, c.datastore.Sample = places, in.OperatorImage, c.sampler.Sample
 	c.backup = &datastore.BackupReconciler{
 		Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Store: store,
+		Places: places, OperatorImage: in.OperatorImage, Sample: c.sampler.Sample,
+	}
+	c.backupRehearsal = &datastore.BackupRehearsalReconciler{
+		Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{},
 		Places: places, OperatorImage: in.OperatorImage, Sample: c.sampler.Sample,
 	}
 	c.health.DialContext, c.nodes.DialContext = in.Dial, in.Dial
@@ -291,6 +295,9 @@ func Setup(mgr ctrl.Manager, in Inputs) (*Sources, error) {
 	}
 	if err := c.backup.SetupWithManager(mgr, workers.Backup.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the backup reconciler: %w", err)
+	}
+	if err := c.backupRehearsal.SetupWithManager(mgr, workers.BackupRehearsal.ConcurrentSyncs); err != nil {
+		return nil, fmt.Errorf("set up the backup rehearsal reconciler: %w", err)
 	}
 	if err := c.sampler.SetupWithManager(mgr, workers.DatastoreSample.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the etcd sampler: %w", err)

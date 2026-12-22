@@ -17,8 +17,6 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-var datastoreConditions = []string{lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ConditionBackupReady}
-
 func TestANewControlPlaneStillGetsReconcilingFromDatastore(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
@@ -33,17 +31,19 @@ func TestANewControlPlaneStillGetsReconcilingFromDatastore(t *testing.T) {
 		select {
 		case event := <-events.ResultChan():
 			fresh, ok := event.Object.(*lodiav1alpha1.ControlPlane)
-			if !ok || event.Type != watch.Modified || meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady) == nil && meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionBackupReady) == nil {
+			if !ok || event.Type != watch.Modified {
 				continue
 			}
-			for _, conditionType := range datastoreConditions {
-				if c := meta.FindStatusCondition(fresh.Status.Conditions, conditionType); c == nil || c.Status != metav1.ConditionUnknown || c.Reason != lodiav1alpha1.ReasonReconciling {
-					t.Errorf("the first %s is %+v, want Unknown/%s", conditionType, c, lodiav1alpha1.ReasonReconciling)
-				}
+			c := meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
+			if c == nil {
+				continue
+			}
+			if c.Status != metav1.ConditionUnknown || c.Reason != lodiav1alpha1.ReasonReconciling {
+				t.Errorf("the first DatastoreReady is %+v, want Unknown/%s", c, lodiav1alpha1.ReasonReconciling)
 			}
 			return
 		case <-time.After(30 * time.Second):
-			t.Fatal("no condition of Datastore's was written")
+			t.Fatal("no DatastoreReady was written")
 		}
 	}
 }
