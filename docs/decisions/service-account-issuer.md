@@ -45,6 +45,5 @@ Decided 2026-12-06.
 
 ## Code
 
-- `internal/controller/workloads/issuers.go` — the list, the two steps and what leaves.
+- `internal/controller/workloads/issuers.go` — the list, the two steps, what leaves, and `SteppingIssuers`, a change under way, by which the decision goes, too.
   `TestAChangeOfIssuerTakesTwoRolloutsAndStampsTheIssuerItReplaces` holds the steps, and `TestAnEntryThatMayLeaveLeavesTheRenderOnlyOnAWriteOfItsOwn` what leaves.
-- `internal/contract/names.go` — `SteppingIssuers`, a change under way, by which the decision goes, too.

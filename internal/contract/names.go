@@ -97,18 +97,6 @@ func Refusals() []string {
 	}
 }
 
-// SteppingIssuers are the issuers that a change under way brings in, or takes the signing from
-// (docs/decisions/service-account-issuer.md).
-func SteppingIssuers(list []lodiav1alpha1.ServiceAccountIssuer) []string {
-	var out []string
-	for i := 1; i < len(list); i++ {
-		if list[i].StoppedSigningTime == nil {
-			out = append(out, list[i].URL)
-		}
-	}
-	return out
-}
-
 const (
 	FrontProxyClientCommonName = "front-proxy-client"
 

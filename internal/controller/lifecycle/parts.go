@@ -11,7 +11,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/controller/workloads"
 )
 
 // Etcd is the key of the etcd among the rollouts that Decide takes, which are otherwise by component.
@@ -130,7 +130,7 @@ func (f facts) rolling(c change, granted string) []string {
 
 func issuerStep(cp *lodiav1alpha1.ControlPlane) []string {
 	issuers := cp.Status.ServiceAccount.Issuers
-	stepping := contract.SteppingIssuers(issuers)
+	stepping := workloads.SteppingIssuers(issuers)
 	if len(stepping) == 0 {
 		return nil
 	}

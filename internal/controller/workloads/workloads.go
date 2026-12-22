@@ -463,7 +463,7 @@ func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 
 	stored := in.deployments[apiServer]
 	out.known, out.issuers = true, plan.left(stored)
-	stepping := len(contract.SteppingIssuers(out.issuers)) > 0
+	stepping := len(SteppingIssuers(out.issuers)) > 0
 	out.rollouts = rolloutsOf(in.deployments)
 	out.components = componentReports(cp, in.deployments, in.reduction)
 	out.restarted = restarted(cp.Status.MemberRestore, in.deployments, in.issuers.now)
