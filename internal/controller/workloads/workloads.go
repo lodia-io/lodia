@@ -79,7 +79,7 @@ var (
 	goFatal = regexp.MustCompile(`^(panic|fatal error): `)
 )
 
-// Parts are the two parts of a pass that build a ControlPlane's workloads: Expose, and then Deploy with what that found.
+// Parts are those of a pass that write a ControlPlane's workloads: Expose, and then Deploy with what that found, or End for one that is being deleted.
 // A part that waits or fails stops nothing but itself.
 // Messages are built from the state alone, never from an error, so a pass that changes nothing writes nothing.
 type Parts struct {
@@ -1268,18 +1268,27 @@ func availability(deployments map[string]*appsv1.Deployment, held string, leaseH
 func (p *Parts) controlled(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (map[string]*appsv1.Deployment, error) {
 	out := map[string]*appsv1.Deployment{}
 	for _, component := range components {
-		d := &appsv1.Deployment{}
-		if err := p.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: deploymentName(cp.Name, component)}, d); err != nil {
-			if apierrors.IsNotFound(err) {
-				continue
-			}
+		d, err := p.deployment(ctx, cp, component)
+		if err != nil {
 			return nil, err
 		}
-		if metav1.IsControlledBy(d, cp) {
+		if d != nil {
 			out[component] = d
 		}
 	}
 	return out, nil
+}
+
+// deployment is nil where the cache has none of the ControlPlane's.
+func (p *Parts) deployment(ctx context.Context, cp *lodiav1alpha1.ControlPlane, component string) (*appsv1.Deployment, error) {
+	d := &appsv1.Deployment{}
+	if err := p.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: deploymentName(cp.Name, component)}, d); err != nil {
+		return nil, client.IgnoreNotFound(err)
+	}
+	if !metav1.IsControlledBy(d, cp) {
+		return nil, nil
+	}
+	return d, nil
 }
 
 // componentReports starts from the previous reports, also for a Deployment that is gone.

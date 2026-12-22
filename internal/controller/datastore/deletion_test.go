@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/controlplane"
@@ -549,9 +550,78 @@ func TestTheClassIsReadLive(t *testing.T) {
 			return nil
 		},
 	})
+	create(t, claim(d.ns, "doomed-etcd-doomed-etcd-0", nil))
 	d.delete(t)
 	d.passUntilGone(t, d.reconciler(stale))
 	d.noStoreCall(t)
+	untouched(t, d.ns, "doomed-etcd-doomed-etcd-0")
+}
+
+func TestARefusedStepOfADeletionIsToldByItsObjectAloneAndHoldsTheRest(t *testing.T) {
+	t.Parallel()
+	const member = "PersistentVolumeClaim doomed-etcd-doomed-etcd-0"
+	noChange := func(*testing.T, *doomed) {}
+	for _, row := range []struct {
+		name, verb, object, step string
+		before                   func(*testing.T, *doomed)
+		etcdStands               bool
+	}{
+		{"a claim's label", "patch", member, "the Etcd goes, then its snapshots and its claims as the class says", noChange, true},
+		{"the Etcd", "delete", "Etcd doomed-etcd", "the Etcd goes, then its snapshots and its claims as the class says", noChange, true},
+		{"the restore's copy task", "delete", "EtcdCopyBackupsTask restore-UID", "its snapshots at PLACE go, then its claims as the class says", func(t *testing.T, d *doomed) { restoreTask(t, d) }, false},
+		{"the class's new keys", "apply", "Secret doomed-etcd-backup", "its snapshots at PLACE go, then its claims as the class says", func(t *testing.T, d *doomed) {
+			source := credentials(d.credentials)
+			source.Data["accessKeyID"] = []byte("rotated-access")
+			if err := k8s.Update(t.Context(), source); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"a claim", "delete", member, "the Etcd is gone, and its claims go as the class says", noChange, false},
+		{"the copy's finalizer", "patch", "Secret doomed-etcd-backup", "the Etcd is gone, and its claims go as the class says", noChange, false},
+		{"the ControlPlane's finalizer", "patch", "ControlPlane doomed", "the Etcd is gone, and its claims go as the class says", noChange, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			d := newDoomed(t, true)
+			row.before(t, d)
+			create(t, claim(d.ns, "doomed-etcd-doomed-etcd-0", nil))
+			d.delete(t)
+			named := strings.NewReplacer("UID", string(getControlPlane(t, d.ns, doomedCP).UID), "PLACE", where(d.location))
+			object, tries := named.Replace(row.object), 0
+			requests := &testenv.Requests{Answer: func(request string) error {
+				if request != row.verb+" "+object {
+					return nil
+				}
+				tries++
+				return apierrors.NewForbidden(schema.GroupResource{}, "", fmt.Errorf("denied by request %d", tries))
+			}}
+			r := d.reconciler(requests.Writes(k8s))
+			for range 4 {
+				_, err := passOf(t, r, d.ns, doomedCP)
+				if apistatus.Refused(err) {
+					break
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := "the ControlPlane is being deleted: " + named.Replace(row.step) + "; the API server refuses " + object + "; the reason is in Lodia's log"
+			if message := d.deleting(t); message != want {
+				t.Errorf("DatastoreReady says\n%q, want\n%q", message, want)
+			}
+			written := getControlPlane(t, d.ns, doomedCP).ResourceVersion
+			if _, err := passOf(t, r, d.ns, doomedCP); !apistatus.Refused(err) {
+				t.Errorf("the pass after a refusal returned %v, want the next one", err)
+			}
+			if after := getControlPlane(t, d.ns, doomedCP); tries != 2 || after.ResourceVersion != written {
+				t.Errorf("after %d tries the status is\n%+v, want 2 and what the first wrote", tries, after.Status)
+			}
+			if stands := etcdOf(t, d) != nil; stands != row.etcdStands {
+				t.Errorf("the Etcd stands: %t, want %t", stands, row.etcdStands)
+			}
+			d.passUntilGone(t, d.reconciler(k8s))
+		})
+	}
 }
 
 func TestAStoreThatRefusesHoldsTheDeletionUntilItIsSetRight(t *testing.T) {

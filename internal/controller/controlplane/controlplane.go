@@ -22,6 +22,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -221,7 +222,7 @@ func (r *Reconciler) decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	return r.Decider.Decide(ctx, cp, told, rollouts)
 }
 
-// found is what the parts of a pass found, and for a deleted tenant the datastore's alone.
+// found is what the parts of a pass found, without exposed and deployed for a tenant that is being deleted.
 type found struct {
 	writes    *objectwrite.Pass
 	exposed   *workloads.Exposed
@@ -250,10 +251,16 @@ func (r *Reconciler) act(ctx context.Context, record *lodiav1alpha1.ControlPlane
 	writer := objectwrite.Writer{Client: r.Client, Live: r.Reader, Manager: FieldManager, Memory: &r.written}
 	out := &found{writes: writer.Pass(record, r.Parts.Held(record))}
 	if !record.DeletionTimestamp.IsZero() {
+		ending := &workloads.Ending{}
+		if controllerutil.ContainsFinalizer(record, lodiav1alpha1.DatastoreFinalizer) {
+			within(ctx, func(ctx context.Context) {
+				ending = r.Parts.End(ctx, record)
+			})
+		}
 		within(ctx, func(ctx context.Context) {
-			out.datastore = r.Datastore.Finalize(ctx, record, out.writes, &t.datastore)
+			out.datastore = r.Datastore.Finalize(ctx, record, out.writes, &t.datastore, ending.Ended, ending.Refused)
 		})
-		out.err, out.again = out.datastore.Err, out.datastore.Again
+		out.err, out.again = errors.Join(ending.Err, out.datastore.Err), out.datastore.Again
 		return out
 	}
 	within(ctx, func(ctx context.Context) {

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -51,9 +52,9 @@ func TestDatastoreOnKind(t *testing.T) {
 			create(ctx, t, k8s, &lodiav1alpha1.ControlPlane{
 				ObjectMeta: metav1.ObjectMeta{Name: controlPlane, Namespace: tenant},
 				Spec: lodiav1alpha1.ControlPlaneSpec{
-					Version:            "v1.38.0",
+					Version:            kindNodeVersion(t),
 					DatastoreClassName: "e2e",
-					Endpoint:           lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
+					Endpoint:           lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
 					Networking:         lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 				},
 			})
@@ -153,14 +154,44 @@ func TestDatastoreOnKind(t *testing.T) {
 			logEtcd(ctx, t, k8s)
 			return ctx
 		}).
-		Assess("deleting the ControlPlane removes the Etcd, the member's claim and the etcd's NetworkPolicies", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("deleting the ControlPlane whose etcd is down waits for no API server, and removes the Etcd, the member's claim and the etcd's NetworkPolicies", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: controlPlane, Namespace: tenant}}
+			until(ctx, t, 5*time.Minute, "the API server runs", func(ctx context.Context) error {
+				pods, err := listAPIServerPods(ctx, k8s, client.ObjectKeyFromObject(cp))
+				if err != nil {
+					return err
+				}
+				if len(pods) != 1 {
+					return fmt.Errorf("%d API server pods, want 1", len(pods))
+				}
+				return running(&pods[0])
+			})
+			sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: tenant, Name: controlPlane + "-etcd"}}
+			if err := k8s.Patch(ctx, sts, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"replicas":0}}`))); err != nil {
+				t.Fatal(err)
+			}
+			until(ctx, t, 2*time.Minute, "DatastoreReady=False without a member", func(ctx context.Context) error {
+				if err := k8s.Get(ctx, client.ObjectKeyFromObject(cp), cp); err != nil {
+					return err
+				}
+				if c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c.Status != metav1.ConditionFalse {
+					return fmt.Errorf("DatastoreReady is %+v", c)
+				}
+				return nil
+			})
 			if err := deleteControlPlane(ctx, k8s, client.ObjectKeyFromObject(cp)); err != nil {
 				t.Fatal(err)
 			}
-			until(ctx, t, 3*time.Minute, "the ControlPlane is gone", func(ctx context.Context) error {
+			until(ctx, t, time.Minute, "the ControlPlane is gone", func(ctx context.Context) error {
 				return gone(k8s.Get(ctx, client.ObjectKeyFromObject(cp), &lodiav1alpha1.ControlPlane{}))
 			})
+			left, err := listAPIServerPods(ctx, k8s, client.ObjectKeyFromObject(cp))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(left) != 1 || containerStateOf(&left[0]).Running == nil {
+				t.Errorf("%d API server pods are left once the ControlPlane is gone, want the one whose kube-apiserver still runs", len(left))
+			}
 			if err := gone(k8s.Get(ctx, client.ObjectKey{Namespace: tenant, Name: controlPlane + "-etcd"}, &druidv1alpha1.Etcd{})); err != nil {
 				t.Errorf("the Etcd: %v", err)
 			}

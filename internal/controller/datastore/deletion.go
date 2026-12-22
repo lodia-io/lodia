@@ -22,6 +22,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/etcddruid"
@@ -29,49 +30,45 @@ import (
 	"go.lodia.io/lodia/internal/objectwrite"
 )
 
+// apiServersEndWithin bounds the Etcd's wait for them.
+// A pod on a lost node never goes, and one that can end has a grace of 90 seconds.
+const apiServersEndWithin = 2 * time.Minute
+
 // Finalize takes the next step of the deletion of cp.
 // Each step that a later one goes by is answered first, and taken once it is on record.
 // So where the snapshots are is known once the Etcd that names the place is gone, and a pass that runs again after a conflict finds nothing left to delete.
-func (r *Part) Finalize(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory) *Built {
+func (r *Part) Finalize(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, apiServersEnded bool, refused []string) *Built {
 	if !controllerutil.ContainsFinalizer(cp, lodiav1alpha1.DatastoreFinalizer) {
 		// A person removed it. In a foreground deletion the copy would then keep the ControlPlane, its owner.
 		return &Built{Err: r.releaseCopy(ctx, cp.Namespace, cp.Name, controlledBy(cp))}
+	}
+	if memory.deletedSince.IsZero() {
+		memory.deletedSince = r.Clock.Now()
 	}
 	// Live: for a deleted Etcd that the cache still holds, the claims of the one that has its name now would be labelled and reclaimed.
 	etcd, err := r.Druid.Get(ctx, r.Reader, cp)
 	if err != nil {
 		return &Built{Err: err}
 	}
-	foreign := etcd != nil && !etcd.ControlledBy(cp)
-	if foreign {
-		etcd = nil
-	}
-	rollout, err := r.Druid.Rollout(ctx, r.Reader, r.Reader, &memory.engine, etcd)
-	if err != nil {
-		return &Built{Err: err}
-	}
 	// Nothing is applied any more, so no refusal hides what the deletion waits for.
 	writes.Whole(lodiav1alpha1.ConditionDatastoreReady)
-	out := &Built{generation: cp.Generation, known: true, datastore: datastoreStatus(cp, etcd, rollout)}
-	switch snapshots := snapshotsStatus(cp, etcd); {
-	case etcd != nil && cp.Status.Snapshots != snapshots:
-		out.snapshots = &snapshots
-		out.deletes("the Etcd goes first, then its snapshots and its claims as the class says")
+	out := &Built{generation: cp.Generation, known: true}
+	switch {
+	case etcd != nil && etcd.ControlledBy(cp):
+		r.endEtcd(ctx, cp, etcd, memory, apiServersEnded, out)
 	case etcd != nil:
-		out.deletes("the Etcd goes first, then its snapshots and its claims as the class says")
-		out.Again, out.Err = r.deleteEtcd(ctx, cp, etcd)
-	case foreign:
 		logf.FromContext(ctx).Info("leaving the Etcd, its store and the claims its StatefulSet uses alone, the ControlPlane does not control it", "etcd", contract.EtcdName(cp.Name))
 		out.deletes(fmt.Sprintf("Etcd %s is not this ControlPlane's, so its store and the claims its StatefulSet uses are left alone", contract.EtcdName(cp.Name)))
 		out.Released, out.Err = r.release(ctx, cp)
-	case snapshots != (lodiav1alpha1.SnapshotLocation{}):
-		r.clearSnapshots(ctx, cp, snapshots, out)
+	case cp.Status.Snapshots != (lodiav1alpha1.SnapshotLocation{}):
+		r.clearSnapshots(ctx, cp, cp.Status.Snapshots, out)
 	default:
 		out.deletes("the Etcd is gone, and its claims go as the class says")
 		if out.Err = r.reclaimClaims(ctx, cp); out.Err == nil {
 			out.Released, out.Err = r.release(ctx, cp)
 		}
 	}
+	out.tellRefused(append(refused, refusedIn(out.Err)...))
 	return out
 }
 
@@ -79,17 +76,77 @@ func (b *Built) deletes(message string) {
 	b.found.Awaited = new(notReady(lodiav1alpha1.ReasonDeleting, "the ControlPlane is being deleted: "+message))
 }
 
-func (r *Part) deleteEtcd(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store) (time.Duration, error) {
+// tellRefused ends the message with the objects, and has the pass come back, since no event tells of the end of a refusal.
+// In Found.Refused its reason would take the place of Deleting, by which Ready quotes the message.
+func (b *Built) tellRefused(objects []string) {
+	if len(objects) == 0 {
+		return
+	}
+	b.Again = consistency.Soonest(b.Again, time.Minute)
+	if b.found.Awaited != nil {
+		b.found.Awaited.Message += "; the API server refuses " + strings.Join(objects, ", ") + "; the reason is in Lodia's log"
+	}
+}
+
+// unwritten is a write that failed, with its object: a message names that alone, since the answer may differ at each try.
+type unwritten struct {
+	error
+	object string
+}
+
+func (u unwritten) Unwrap() error { return u.error }
+
+func writeOf(object string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return unwritten{err, object}
+}
+
+func refusedIn(err error) []string {
+	if joined, ok := errors.AsType[interface {
+		error
+		Unwrap() []error
+	}](err); ok {
+		var objects []string
+		for _, each := range joined.Unwrap() {
+			objects = append(objects, refusedIn(each)...)
+		}
+		return objects
+	}
+	if write, ok := errors.AsType[unwritten](err); ok && apistatus.Refused(write) {
+		return []string{write.object}
+	}
+	return nil
+}
+
+// endEtcd deletes the Etcd once it is on record where its snapshots are, each of its claims has its label, and the API servers have ended.
+// They cannot without a member that is ready, so it waits for them only while there is one.
+func (r *Part) endEtcd(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, memory *Memory, apiServersEnded bool, out *Built) {
+	out.snapshots = new(snapshotsStatus(cp, etcd))
 	// A claim that has no label yet can only be this Etcd's: VolumesExist kept that from being created while anything else stood there.
 	class, _ := etcd.Class()
-	if _, err := r.labelClaims(ctx, cp, class); err != nil {
-		return 0, err
+	_, unlabelled := r.labelClaims(ctx, cp, class)
+	rollout, unread := r.Druid.Rollout(ctx, r.Client, r.Reader, &memory.engine, etcd)
+	if out.datastore = cp.Status.Datastore; unread == nil {
+		out.datastore = datastoreStatus(cp, etcd, rollout)
 	}
-	if !etcd.Deleting() {
+	out.Err = errors.Join(unlabelled, unread)
+	left := memory.deletedSince.Add(apiServersEndWithin).Sub(r.Clock.Now())
+	waits := !etcd.Deleting() && !apiServersEnded && left > 0 && (unread != nil || etcd.ReadyMembers(rollout) > 0)
+	if waits {
+		out.deletes("the API servers end first, within two minutes, and the Etcd goes after them")
+	} else {
+		out.deletes("the Etcd goes, then its snapshots and its claims as the class says")
+	}
+	switch {
+	case etcd.Deleting() || unlabelled != nil || cp.Status.Snapshots != *out.snapshots:
+	case waits:
+		out.Again = left
+	default:
 		logf.FromContext(ctx).Info("deleting the Etcd", "etcd", etcd.Name())
-		return 0, client.IgnoreNotFound(r.Druid.Delete(ctx, r.Client, etcd))
+		out.Err = errors.Join(out.Err, writeOf("Etcd "+etcd.Name(), client.IgnoreNotFound(r.Druid.Delete(ctx, r.Client, etcd))))
 	}
-	return 10 * time.Second, nil
 }
 
 // clearSnapshots answers that there are none once they are gone, or stay.
@@ -106,6 +163,9 @@ func (r *Part) clearSnapshots(ctx context.Context, cp *lodiav1alpha1.ControlPlan
 		return
 	}
 	message, empty, again, err := r.deleteSnapshots(ctx, cp, snapshots, decided)
+	if message == "" && len(refusedIn(err)) > 0 {
+		message = "its snapshots at " + where(snapshots) + " go, then its claims as the class says"
+	}
 	if message != "" {
 		out.deletes(message)
 	}
@@ -122,7 +182,7 @@ func (r *Part) release(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (boo
 	}
 	_, err := r.setFinalizer(ctx, cp, controllerutil.RemoveFinalizer)
 	err = client.IgnoreNotFound(err)
-	return err == nil, err
+	return err == nil, writeOf("ControlPlane "+cp.Name, err)
 }
 
 // Gone lets the copy of the credentials go that a ControlPlane which is gone has left.
@@ -180,7 +240,7 @@ func (r *Part) deleteSnapshots(ctx context.Context, cp *lodiav1alpha1.ControlPla
 	task := client.ObjectKey{Namespace: cp.Namespace, Name: restoreTaskPrefix + string(cp.UID)}
 	gone, err := r.Druid.CopyGone(ctx, r.Client, r.Reader, task)
 	if err != nil {
-		return "", false, 0, err
+		return "", false, 0, writeOf("EtcdCopyBackupsTask "+task.Name, err)
 	}
 	var waiting []string
 	if !gone {
@@ -261,7 +321,7 @@ func (r *Part) refreshCopy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, 
 		return err
 	}
 	secret.SetUID(existing.UID)
-	return consistency.Locked(r.Apply(ctx, client.ApplyConfigurationFromUnstructured(secret), client.FieldOwner(r.Manager), client.ForceOwnership))
+	return writeOf("Secret "+existing.Name, consistency.Locked(r.Apply(ctx, client.ApplyConfigurationFromUnstructured(secret), client.FieldOwner(r.Manager), client.ForceOwnership)))
 }
 
 func sameStore(provider lodiav1alpha1.StoreProvider, a, b map[string][]byte) bool {
@@ -284,7 +344,7 @@ func (r *Part) releaseCopy(ctx context.Context, namespace, name string, releases
 	}
 	patch := client.MergeFromWithOptions(copied.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	controllerutil.RemoveFinalizer(copied, lodiav1alpha1.DatastoreFinalizer)
-	return consistency.Locked(client.IgnoreNotFound(r.Patch(ctx, copied, patch, client.FieldOwner(r.Manager))))
+	return writeOf("Secret "+copied.Name, consistency.Locked(client.IgnoreNotFound(r.Patch(ctx, copied, patch, client.FieldOwner(r.Manager)))))
 }
 
 func controlledBy(cp *lodiav1alpha1.ControlPlane) func(*metav1.OwnerReference) (bool, error) {

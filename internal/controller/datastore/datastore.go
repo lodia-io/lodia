@@ -80,6 +80,8 @@ type Memory struct {
 	credentials  credentials
 	// labelledAt is the version of the StatefulSet that the claim of every member was labelled at.
 	labelledAt string
+	// deletedSince is since when this process has acted on the deletion.
+	deletedSince time.Time
 }
 
 // credentials is what a look at a class's credentials found, but never what they hold.
@@ -790,23 +792,21 @@ func (r *Part) labelClaims(ctx context.Context, cp *lodiav1alpha1.ControlPlane, 
 		return nil, err
 	}
 	var labelled []string
+	var failed error
 	for i := range claims {
 		claim := &claims[i]
 		if _, ok := claim.Labels[lodiav1alpha1.ControlPlaneUIDLabel]; !ok {
 			patch := client.MergeFrom(claim.DeepCopy())
 			metav1.SetMetaDataLabel(&claim.ObjectMeta, lodiav1alpha1.ControlPlaneUIDLabel, string(cp.UID))
 			metav1.SetMetaDataAnnotation(&claim.ObjectMeta, lodiav1alpha1.DatastoreClassAnnotation, class)
-			err := r.Patch(ctx, claim, patch, client.FieldOwner(r.Manager))
-			if apierrors.IsNotFound(err) {
+			if err := r.Patch(ctx, claim, patch, client.FieldOwner(r.Manager)); err != nil {
+				failed = errors.Join(failed, writeOf("PersistentVolumeClaim "+claim.Name, client.IgnoreNotFound(err)))
 				continue
-			}
-			if err != nil {
-				return nil, err
 			}
 		}
 		labelled = append(labelled, claim.Name)
 	}
-	return labelled, nil
+	return labelled, failed
 }
 
 // blocked is why a class's credentials cannot be copied, with a reason where no refusal gives one.
@@ -968,7 +968,8 @@ func (r *Part) reclaimClaims(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 			log.Info("keeping the claim, it records no class", "claim", claim.Name)
 			continue
 		}
-		err := r.Get(ctx, client.ObjectKey{Name: name}, class)
+		// Live: the last edit of the class may be the one that keeps the claim.
+		err := r.Reader.Get(ctx, client.ObjectKey{Name: name}, class)
 		switch {
 		case apierrors.IsNotFound(err):
 			log.Info("keeping the claim, its class is gone", "claim", claim.Name, "class", name)
@@ -980,7 +981,7 @@ func (r *Part) reclaimClaims(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 		}
 		log.Info("deleting the claim", "claim", claim.Name, "class", name)
 		if err := client.IgnoreNotFound(r.Delete(ctx, claim, client.Preconditions{UID: &claim.UID})); err != nil {
-			return err
+			return writeOf("PersistentVolumeClaim "+claim.Name, err)
 		}
 	}
 	return nil

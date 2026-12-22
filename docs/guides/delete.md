@@ -20,6 +20,10 @@ Nothing takes the annotation away again, so keep it out of your templates.
 
 If another object owns the cluster, deleting that object deletes the cluster only once it carries the annotation.
 
+The API servers and the load balancers go first.
+etcd follows once the API servers have ended, or after two minutes.
+With `--cascade=foreground`, or with [the namespace](#delete-a-namespace), everything goes at once, and the API servers take the 90 seconds of their grace period.
+
 The machines are yours, and the cluster's pods go on running on them.
 Run `kubeadm reset` on each, or switch it off.
 
@@ -36,7 +40,7 @@ The `DatastoreClass` decides, by `storage.reclaimPolicy`:
 | the snapshots in the bucket | stay | are deleted |
 | a [`Backup`](backup.md) | stays | stays |
 
-What counts is the policy at the moment you delete.
+What counts is the policy when the volumes and the snapshots go, after etcd.
 Lodia deletes snapshots on S3 and compatible stores only; on others they stay.
 To keep the snapshots of one cluster under `Delete`, say so before you delete it:
 
@@ -65,7 +69,8 @@ The message of `Ready` says what it waits for.
 - **The bucket refuses**, because of its credentials, its permissions or an object lock.
   Mend that, or annotate the cluster with `lodia.io/keep-snapshots=true`, and the deletion goes on within a minute.
 - **A pod on a lost node** does not end.
-  Once the node is really gone, delete the pod with `--grace-period=0 --force`.
+  One of the API server holds the deletion for two minutes at most.
+  For any other, delete it with `--grace-period=0 --force` once the node is really gone.
 - **A `ComponentCredential`** goes once the cluster's API takes the deletion of its ServiceAccount and its binding, or the cluster is gone.
 
 Never remove the finalizer `lodia.io/datastore` yourself.
