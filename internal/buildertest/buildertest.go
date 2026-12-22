@@ -76,7 +76,7 @@ func Builder(c client.Client, reader client.Reader, revision string) *controlpla
 		Decider: &lifecycle.Decider{Clock: clock.RealClock{}, Revision: revision, MaxConcurrentRollouts: 1000, Settling: time.Minute},
 		Datastore: &datastore.Part{
 			Druid: Druid(), Revision: revision, OperatorNamespace: OperatorNamespace, Network: network, Resources: resources,
-			EtcdClient: silent, Clock: clock.RealClock{}, Latches: datastore.NewLatches(),
+			EtcdClient: silent, Clock: clock.RealClock{}, Latches: datastore.NewLatches(), RestoreLooks: 1000,
 		},
 		Parts: &workloads.Parts{
 			SignerImage: SignerImage, ExecImage: ExecImage, GatewayAPI: true, Revision: revision, Network: network, Resources: resources,

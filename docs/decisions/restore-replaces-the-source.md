@@ -16,6 +16,7 @@ Decided 2026-10-27.
   It deletes the source's Nodes, the Leases of its nodes and components, certificate requests and bootstrap tokens, and leaves a key that says so.
 - **`DatastoreReady` waits for a full snapshot taken after that.**
   So a member that loses its disk later never brings the source's data back.
+  Lodia asks the etcd only until `status.restore` is on record, and a record that is lost comes back from the key.
 
 ## Why
 

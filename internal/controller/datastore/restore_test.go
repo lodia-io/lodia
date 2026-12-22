@@ -28,7 +28,6 @@ import (
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
-	appsv1 "k8s.io/api/apps/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -52,6 +51,7 @@ import (
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
+	"go.lodia.io/lodia/internal/objectstore"
 	restoring "go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/testenv"
 	"go.lodia.io/lodia/internal/testetcd"
@@ -59,6 +59,7 @@ import (
 
 type restoredEtcd struct {
 	*clientv3.Client
+	dials                                      atomic.Int32
 	unreachable                                atomic.Bool
 	refuseCounts, refuseCleanups, loseCleanups atomic.Int32
 	refusedGet                                 atomic.Value
@@ -80,6 +81,7 @@ func dialRestored(_ context.Context, etcd *etcddruid.Store) (*clientv3.Client, e
 		return nil, fmt.Errorf("no etcd stands in for Etcd %s/%s", etcd.Namespace(), etcd.Name())
 	}
 	e := value.(*restoredEtcd)
+	e.dials.Add(1)
 	if e.unreachable.Load() {
 		return nil, errUnanswered
 	}
@@ -445,6 +447,14 @@ func (r *restore) complete(t *testing.T, marker int64) *lodiav1alpha1.ControlPla
 	return cp
 }
 
+func (r *restore) loseRecord(t *testing.T) {
+	t.Helper()
+	remove := []byte(`[{"op":"remove","path":"/status/restore"}]`)
+	if err := k8s.Status().Patch(t.Context(), r.controlPlane(t), client.RawPatch(types.JSONPatchType, remove), client.FieldOwner("someone-else")); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestARestoreCopiesChecksCleansUpAndSnapshots(t *testing.T) {
 	t.Parallel()
 	r := newRestore(t, restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) {
@@ -577,13 +587,12 @@ func TestARestoreCopiesChecksCleansUpAndSnapshots(t *testing.T) {
 		}
 		return nil
 	})
-	completionTime := restored.Status.Restore.CompletionTime
-	time.Sleep(time.Until(completionTime.Add(1100 * time.Millisecond)))
+	completed, looks := restored.Status.Restore, r.etcd.dials.Load()
 	reconcileNow(t, r.ns, restoredCP)
+	touch(t, r.ns, restoredCP)
 	consistently(t, func() error {
-		cp := r.controlPlane(t)
-		if cp.Status.Restore == (lodiav1alpha1.RestoreStatus{}) || !cp.Status.Restore.CompletionTime.Equal(&completionTime) {
-			return fmt.Errorf("status.restore is %+v, want the restore completed at %v", cp.Status.Restore, completionTime)
+		if recorded, n := r.controlPlane(t).Status.Restore, r.etcd.dials.Load(); !reflect.DeepEqual(recorded, completed) || n != looks {
+			return fmt.Errorf("status.restore is %+v after %d looks into the etcd, want %+v after the %d that found it", recorded, n, completed, looks)
 		}
 		return nil
 	})
@@ -593,17 +602,11 @@ func TestARestoreCopiesChecksCleansUpAndSnapshots(t *testing.T) {
 	}
 
 	r.etcd.unreachable.Store(true)
-	reconcileNow(t, r.ns, restoredCP)
-	consistently(t, func() error {
-		if etcd := getEtcd(t, r.ns, restoredCP); etcd.Spec.Replicas != 3 {
-			return fmt.Errorf("a pass whose check could not run set %d members", etcd.Spec.Replicas)
-		}
-		ready := meta.FindStatusCondition(r.controlPlane(t).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
-		if ready.Status != metav1.ConditionTrue {
-			return fmt.Errorf("a complete restore whose etcd does not answer is DatastoreReady %s/%s %q", ready.Status, ready.Reason, ready.Message)
-		}
-		return nil
-	})
+	r.loseRecord(t)
+	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "waiting for etcd of b to answer")
+	if etcd := getEtcd(t, r.ns, restoredCP); etcd.Spec.Replicas != 3 {
+		t.Errorf("a pass whose check could not run set %d members, want the 3 that the Etcd was raised to", etcd.Spec.Replicas)
+	}
 }
 
 func TestARefusedCopyPolicyHoldsARestoreBeforeTheFirstEtcd(t *testing.T) {
@@ -1285,10 +1288,7 @@ func TestARestoreStatusRemovedComesBackFromTheMarker(t *testing.T) {
 	marker := r.cleanedUp(t)
 	r.complete(t, marker)
 	r.etcd.put(t, "/registry/minions/b-node")
-	remove := []byte(`[{"op":"remove","path":"/status/restore"}]`)
-	if err := k8s.Status().Patch(t.Context(), r.controlPlane(t), client.RawPatch(types.JSONPatchType, remove), client.FieldOwner("someone-else")); err != nil {
-		t.Fatal(err)
-	}
+	r.loseRecord(t)
 	testenv.Eventually(t, func() error {
 		cp := r.controlPlane(t)
 		if cp.Status.Restore == (lodiav1alpha1.RestoreStatus{}) {
@@ -1305,41 +1305,115 @@ func TestARestoreStatusRemovedComesBackFromTheMarker(t *testing.T) {
 	r.etcd.present(t, "/registry/minions/b-node")
 }
 
-func TestDataFromBeforeTheCleanupIsCleanedUpAgain(t *testing.T) {
+func TestARestoredTenantWhoseEtcdStartsEmptyReadsMemberRestored(t *testing.T) {
 	t.Parallel()
-	for _, c := range []struct {
-		name string
-		gone bool
-	}{{"the Backup kept", false}, {"the Backup gone", true}} {
-		t.Run(c.name, func(t *testing.T) {
-			r := newRestore(t, restoreSetup{})
-			r.copied(t)
-			first := r.cleanedUp(t)
-			r.complete(t, first)
-			if c.gone {
-				if err := k8s.Delete(t.Context(), r.backup); err != nil {
-					t.Fatal(err)
-				}
+	r := newRestore(t, restoreSetup{})
+	r.copied(t)
+	cp := r.complete(t, r.cleanedUp(t))
+	looks := r.etcd.dials.Load()
+	if _, err := r.etcd.Delete(t.Context(), restoring.MarkerKey(cp.UID)); err != nil {
+		t.Fatal(err)
+	}
+	r.etcd.put(t, cleanedKeys[0])
+	recordForManager(t, cp, toldAt("b-etcd-0", restoredAt, lodiav1alpha1.MemberRestoreFromEmpty))
+	waitCondition(t, r.ns, restoredCP, metav1.ConditionTrue, lodiav1alpha1.ReasonMemberRestored, "member b-etcd-0 was found started empty")
+	r.etcd.present(t, cleanedKeys[0])
+	if got, n := r.marker(t), r.etcd.dials.Load(); got != 0 || n != looks {
+		t.Errorf("after the restore was on record the etcd was looked into %d times and holds the marker at %d, want neither a look nor a marker", n-looks, got)
+	}
+}
+
+func TestATaskThatIsLeftOnceTheRestoreIsOnRecordIsDeleted(t *testing.T) {
+	t.Parallel()
+	r := newRestore(t, restoreSetup{})
+	r.copied(t)
+	marker := r.cleanedUp(t)
+	testenv.Eventually(t, func() error {
+		if r.opsTask(t) == nil {
+			return errors.New("no EtcdOpsTask yet")
+		}
+		return nil
+	})
+	takeAway(t, r.ns, restoredCP)
+	createLease(t, r.ns, restoredCP+"-etcd-full-snap", strconv.FormatInt(marker, 10))
+	refused := errors.New("injected: the API server refused the delete")
+	refusing := interceptor.NewClient(k8s, interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if _, ok := obj.(*druidv1alpha1.EtcdOpsTask); ok {
+				return refused
 			}
-			setStatefulSetStatus(t, r.ns, restoredCP, func(status *appsv1.StatefulSetStatus) { status.ReadyReplicas, status.AvailableReplicas = 0, 0 })
-			waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost, "has 0 of 1 members ready")
-			if _, err := r.etcd.Delete(t.Context(), restoring.MarkerKey(r.controlPlane(t).UID)); err != nil {
-				t.Fatal(err)
+			return c.Delete(ctx, obj, opts...)
+		},
+	})
+	if _, err := decide(t, operatorAt(refusing, revision), r.ns, restoredCP); !errors.Is(err, refused) {
+		t.Fatalf("a pass whose delete was refused returned %v, want %v", err, refused)
+	}
+	if r.controlPlane(t).Status.Restore == (lodiav1alpha1.RestoreStatus{}) || r.opsTask(t) == nil || r.copyTask(t) != nil {
+		t.Fatalf("the pass whose delete was refused left status.restore %+v, EtcdOpsTask %v and EtcdCopyBackupsTask %v, want the restore on record and the first alone", r.controlPlane(t).Status.Restore, r.opsTask(t), r.copyTask(t))
+	}
+	looks := r.etcd.dials.Load()
+	mustPass(t, operatorAt(k8s, revision), r.ns, restoredCP)
+	if task, n := r.opsTask(t), r.etcd.dials.Load(); task != nil || n != looks {
+		t.Errorf("the pass after it left EtcdOpsTask %v and looked into the etcd %d times, want neither", task, n-looks)
+	}
+}
+
+func TestAnEtcdIsLookedIntoForARestoreOnlyWhereAPlaceIsFree(t *testing.T) {
+	t.Parallel()
+	ns := leftAlone(t)
+	class := newClass(ns, "Retain")
+	createClass(t, class)
+	r := operatorAt(k8s, revision)
+	r.Datastore.RestoreLooks, r.Datastore.Store = 3, objectstore.New(1)
+	var looks atomic.Int32
+	answered := make(chan struct{})
+	r.Datastore.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
+		looks.Add(1)
+		<-answered
+		return nil, errUnanswered
+	}
+	for _, name := range []string{"first", "second", "third", "fourth"} {
+		cp := controlPlane(ns, name, ns)
+		cp.Spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: backupName}}
+		create(t, cp)
+		buildertest.SetDatastore(t, k8s, cp, revision, class)
+		buildertest.Decide(t, r, cp)
+	}
+
+	var hanging sync.WaitGroup
+	end := sync.OnceFunc(func() { close(answered) })
+	t.Cleanup(func() {
+		end()
+		hanging.Wait()
+	})
+	for _, name := range []string{"first", "second", "third"} {
+		hanging.Go(func() {
+			if _, err := passOf(t, r, ns, name); err != nil {
+				t.Errorf("the pass of %s returned %v", name, err)
 			}
-			r.etcd.put(t, cleanedKeys[0])
-			setStatefulSetStatus(t, r.ns, restoredCP, nil)
-			waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "cleaned up; waiting for a full snapshot of revision")
-			r.etcd.absent(t, cleanedKeys[0])
-			second := r.marker(t)
-			if second <= first {
-				t.Fatalf("the marker came back at revision %d, the first at %d", second, first)
-			}
-			if value := restoreMarkerValue(t, r); value != (restoreMarkerJSON{Backup: lodiav1alpha1.UIDReference{Name: backupName, UID: r.backup.UID}, Source: r.source}) {
-				t.Errorf("the marker holds %+v", value)
-			}
-			r.complete(t, second)
 		})
 	}
+	testenv.Eventually(t, func() error {
+		if n := looks.Load(); n != 3 {
+			return fmt.Errorf("%d looks hang, want 3", n)
+		}
+		return nil
+	})
+	if result := mustPass(t, r, ns, "fourth"); result.RequeueAfter <= 0 || result.RequeueAfter > 10*time.Second {
+		t.Errorf("a pass that found no place comes back after %s, want within 10s", result.RequeueAfter)
+	}
+	waitCondition(t, ns, "fourth", metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "waiting for a place to look into the etcd of fourth")
+	if n := looks.Load(); n != 3 {
+		t.Errorf("%d etcds were looked into at once, want 3", n)
+	}
+	if _, err := r.Datastore.Store.Delete(t.Context(), objectstore.Location{}, nil); errors.Is(err, objectstore.ErrBusy) {
+		t.Error("the looks into the etcds take the place of a call to a store")
+	}
+
+	end()
+	hanging.Wait()
+	mustPass(t, r, ns, "fourth")
+	waitCondition(t, ns, "fourth", metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "waiting for etcd of fourth to answer")
 }
 
 func TestALeftoverFullSnapshotLeaseCompletesNoRestore(t *testing.T) {
@@ -1368,13 +1442,13 @@ func TestACompletedRestoreNeedsItsBackupNoMore(t *testing.T) {
 			reconciled(t, r.ns, restoredCP)
 			marker := r.cleanedUp(t)
 			completed := r.complete(t, marker).Status.Restore
+			looks := r.etcd.dials.Load()
 			if c.gone {
 				if err := k8s.Delete(t.Context(), r.backup); err != nil {
 					t.Fatal(err)
 				}
 			}
 			first := getEtcd(t, r.ns, restoredCP)
-			time.Sleep(1100 * time.Millisecond)
 			if err := k8s.Delete(t.Context(), first); err != nil {
 				t.Fatal(err)
 			}
@@ -1399,18 +1473,12 @@ func TestACompletedRestoreNeedsItsBackupNoMore(t *testing.T) {
 			}
 			consistently(t, kept)
 			setEtcdStatus(t, r.ns, restoredCP)
-			waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "ignored Lease b-etcd-full-snap, created before Etcd b-etcd")
+			waitCondition(t, r.ns, restoredCP, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "has quorum")
 			if err := kept(); err != nil {
 				t.Fatal(err)
 			}
-			if err := k8s.Delete(t.Context(), &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: r.ns, Name: restoredCP + "-etcd-full-snap"}}); err != nil {
-				t.Fatal(err)
-			}
-			if again := r.complete(t, marker).Status.Restore; !reflect.DeepEqual(again, completed) {
-				t.Errorf("the restore completed again as %+v, want %+v", again, completed)
-			}
-			if got := r.marker(t); got != marker {
-				t.Errorf("the marker moved from revision %d to %d", marker, got)
+			if n := r.etcd.dials.Load(); n != looks {
+				t.Errorf("the Etcd created again was looked into %d times for the restore on record", n-looks)
 			}
 		})
 	}
@@ -1527,10 +1595,7 @@ func TestACompletedRestoreComesBackOverItsClaimsWithTheirMembers(t *testing.T) {
 			}
 			if c.removed {
 				pause(t, r.ns, restoredCP)
-				remove := []byte(`[{"op":"remove","path":"/status/restore"}]`)
-				if err := k8s.Status().Patch(t.Context(), r.controlPlane(t), client.RawPatch(types.JSONPatchType, remove), client.FieldOwner("someone-else")); err != nil {
-					t.Fatal(err)
-				}
+				r.loseRecord(t)
 			}
 			if err := k8s.Delete(t.Context(), first); err != nil {
 				t.Fatal(err)

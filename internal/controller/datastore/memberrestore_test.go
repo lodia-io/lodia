@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	eventsv1 "k8s.io/api/events/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -201,13 +202,22 @@ func TestAHeldClassKeepsItsReasonAndTheMessageNamesTheRestore(t *testing.T) {
 	if err := k8s.Delete(t.Context(), credentials(credentialsNamespace)); err != nil {
 		t.Fatal(err)
 	}
-	settle(t, ns, name)
+	editClass(t, name, quota("3Gi"))
+	grantClass(t, ns, name, name)
 	waitCondition(t, ns, name, metav1.ConditionTrue, lodiav1alpha1.ReasonSecretNotFound, "is held: its credentials Secret")
 	cp := getControlPlane(t, ns, name)
 	recordForManager(t, cp, toldAt("heldrestore-etcd-0", restoredAt, lodiav1alpha1.MemberRestoreFromSnapshots))
 	waitCondition(t, ns, name, metav1.ConditionTrue, lodiav1alpha1.ReasonSecretNotFound, credentialsNamespace+"/s3 is missing; member heldrestore-etcd-0 was found restored from the store's snapshots at ")
 	create(t, credentials(credentialsNamespace))
-	settle(t, ns, name)
+	editClass(t, name, quota("4Gi"))
+	grantClass(t, ns, name, name)
+	waitEtcd(t, ns, name, func(etcd *druidv1alpha1.Etcd) error {
+		if got := quantity(etcd.Spec.Etcd.Quota); got != "4Gi" {
+			return fmt.Errorf("quota %s, want the class's once its Secret is back", got)
+		}
+		return nil
+	})
+	setEtcdStatus(t, ns, name)
 	waitCondition(t, ns, name, metav1.ConditionTrue, lodiav1alpha1.ReasonMemberRestored, "1 of 1 members ready; member heldrestore-etcd-0 was found restored")
 	warned(t, cp)
 }

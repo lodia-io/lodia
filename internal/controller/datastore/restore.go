@@ -203,10 +203,15 @@ func (c restoreCheck) reported(cp *lodiav1alpha1.ControlPlane, readiness metav1.
 	switch {
 	case c.condition != nil:
 		return *c.condition
-	case cp.Spec.RestoreFrom == (lodiav1alpha1.RestoreFrom{}) || c.restored != (lodiav1alpha1.RestoreStatus{}) || cp.Status.Restore != (lodiav1alpha1.RestoreStatus{}):
+	case !restores(cp) || c.restored != (lodiav1alpha1.RestoreStatus{}):
 		return readiness
 	}
 	return *restoring(readiness.Message)
+}
+
+// restores says that cp has a restore ahead of it, or under way.
+func restores(cp *lodiav1alpha1.ControlPlane) bool {
+	return cp.Spec.RestoreFrom != (lodiav1alpha1.RestoreFrom{}) && cp.Status.Restore == (lodiav1alpha1.RestoreStatus{})
 }
 
 // restoreMembers asks for one member until the restore is complete.
@@ -214,7 +219,11 @@ func (c restoreCheck) reported(cp *lodiav1alpha1.ControlPlane, readiness metav1.
 // (etcd-backup-restore@v0.46.0 pkg/initializer/initializer.go#L56-L105).
 func (r *Part) restoreMembers(ctx context.Context, p *pass) error {
 	cp := p.cp
-	if cp.Spec.RestoreFrom != (lodiav1alpha1.RestoreFrom{}) && p.current != nil {
+	p.members = memberCount(cp)
+	if cp.Spec.RestoreFrom == (lodiav1alpha1.RestoreFrom{}) {
+		return nil
+	}
+	if restores(cp) && p.current != nil {
 		var err error
 		p.check, err = r.checkRestore(ctx, cp, p.current, p.rollout)
 		p.again = consistency.Soonest(p.again, p.check.requeueAfter)
@@ -222,17 +231,17 @@ func (r *Part) restoreMembers(ctx context.Context, p *pass) error {
 			return err
 		}
 	}
-	p.members = memberCount(cp)
+	restored := !restores(cp) || p.check.restored != (lodiav1alpha1.RestoreStatus{})
+	if restored {
+		p.failed = errors.Join(p.failed, r.tidyRestore(ctx, cp))
+	}
 	switch {
-	case cp.Spec.RestoreFrom == (lodiav1alpha1.RestoreFrom{}) || p.check.restored != (lodiav1alpha1.RestoreStatus{}) || p.members == 1:
 	case p.current == nil:
 		// Over claims that are left, each member restarts with the members that its data names.
 		p.members = r.claimedMembers(cp.Name, p.claims, p.members)
-	default:
-		// An Etcd that was raised stays so, also when the check could not run.
-		if p.current.Members() <= 1 {
-			p.members = 1
-		}
+	// An Etcd that was raised stays so, also when the check could not run.
+	case !restored && p.current.Members() <= 1:
+		p.members = 1
 	}
 	return nil
 }
@@ -242,21 +251,26 @@ func (r *Part) gateFirstEtcd(ctx context.Context, p *pass) (err error) {
 	if p.current != nil || len(p.claims) > 0 {
 		return nil
 	}
-	// Nothing to check for a restore that is recorded: its data, cleaned up, is in this ControlPlane's prefix.
 	switch {
 	case p.cp.Spec.RestoreFrom == (lodiav1alpha1.RestoreFrom{}):
 		p.awaited, err = r.caPredates(ctx, p.cp)
-	case p.cp.Status.Restore == (lodiav1alpha1.RestoreStatus{}):
-		p.awaited, p.again, p.snapshots, err = r.restoreFirst(ctx, p.cp, p.class, p.rendered)
+	case restores(p.cp):
+		var again time.Duration
+		p.awaited, again, p.snapshots, err = r.restoreFirst(ctx, p.cp, p.class, p.rendered)
+		p.again = consistency.Soonest(p.again, again)
 	}
 	return err
 }
 
-// checkRestore goes by the marker in the etcd and by a full snapshot that holds it, and never by a status.
+// checkRestore goes by the marker in the etcd and by a full snapshot that holds it.
 // A check that cannot run changes nothing.
 func (r *Part) checkRestore(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, rollout *etcddruid.Rollout) (restoreCheck, error) {
 	if etcd.ReadyMembers(rollout) == 0 {
 		return restoreCheck{}, nil
+	}
+	defer r.looks.Add(-1)
+	if r.looks.Add(1) > r.RestoreLooks {
+		return restoreCheck{condition: restoring("waiting for a place to look into the etcd of " + cp.Name), requeueAfter: 10 * time.Second}, nil
 	}
 	c, err := r.EtcdClient(ctx, etcd)
 	if err != nil {
@@ -291,7 +305,7 @@ func (r *Part) checkRestore(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		return restoreCheck{}, err
 	}
 	if held >= revision {
-		return restoreCheck{restored: restored(cp, value)}, r.tidyRestore(ctx, cp)
+		return restoreCheck{restored: lodiav1alpha1.RestoreStatus{BackupRef: value.Backup, SourceRef: value.Source, CompletionTime: metav1.Now()}}, nil
 	}
 	state, wait, err := r.Druid.RestoredSnapshot(ctx, r.Client, r.Clock, r.Manager, restoreTaskMeta(cp), etcd)
 	if err != nil {
@@ -311,34 +325,23 @@ func request(ctx context.Context, call func(context.Context) error) error {
 	return call(ctx)
 }
 
-// unanswered changes nothing of a recorded restore: its Etcd's readiness stands.
 func unanswered(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, err error) restoreCheck {
 	logf.FromContext(ctx).Error(err, "check the restore in the etcd", "etcd", etcd.Name())
-	check := restoreCheck{requeueAfter: 10 * time.Second}
-	if cp.Status.Restore == (lodiav1alpha1.RestoreStatus{}) {
-		check.condition = restoring("waiting for etcd of " + cp.Name + " to answer")
-	}
-	return check
+	return restoreCheck{condition: restoring("waiting for etcd of " + cp.Name + " to answer"), requeueAfter: 10 * time.Second}
 }
 
 // cleanUp returns the marker's value and revision, or the check that stops the restore here.
 func (r *Part) cleanUp(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, c *clientv3.Client) (restoreMarker, int64, *restoreCheck, error) {
-	var value restoreMarker
-	// The Backup of a recorded restore may be gone.
-	if recorded := cp.Status.Restore; recorded != (lodiav1alpha1.RestoreStatus{}) {
-		value = restoreMarker{Backup: recorded.BackupRef, Source: recorded.SourceRef}
-	} else {
-		name := cp.Spec.RestoreFrom.BackupRef.Name
-		backup := &lodiav1alpha1.Backup{}
-		if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, backup); err != nil {
-			if apierrors.IsNotFound(err) {
-				condition := notReady(lodiav1alpha1.ReasonBackupNotFound, "no Backup "+name)
-				return restoreMarker{}, 0, &restoreCheck{condition: &condition}, nil
-			}
-			return restoreMarker{}, 0, nil, fmt.Errorf("read Backup %s: %w", name, err)
+	name := cp.Spec.RestoreFrom.BackupRef.Name
+	backup := &lodiav1alpha1.Backup{}
+	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, backup); err != nil {
+		if apierrors.IsNotFound(err) {
+			condition := notReady(lodiav1alpha1.ReasonBackupNotFound, "no Backup "+name)
+			return restoreMarker{}, 0, &restoreCheck{condition: &condition}, nil
 		}
-		value = restoreMarker{Backup: lodiav1alpha1.UIDReference{Name: backup.Name, UID: backup.UID}, Source: backup.Status.SourceRef}
+		return restoreMarker{}, 0, nil, fmt.Errorf("read Backup %s: %w", name, err)
 	}
+	value := restoreMarker{Backup: lodiav1alpha1.UIDReference{Name: backup.Name, UID: backup.UID}, Source: backup.Status.SourceRef}
 	var seal *clientv3.GetResponse
 	if err := request(ctx, func(ctx context.Context) (err error) {
 		seal, err = c.Get(ctx, contract.BackupSealKey(value.Backup.UID))
@@ -374,20 +377,15 @@ func (r *Part) cleanUp(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd
 	return value, revision, nil, nil
 }
 
-func restored(cp *lodiav1alpha1.ControlPlane, value restoreMarker) lodiav1alpha1.RestoreStatus {
-	status := lodiav1alpha1.RestoreStatus{BackupRef: value.Backup, SourceRef: value.Source, CompletionTime: metav1.Now()}
-	if recorded := cp.Status.Restore; recorded != (lodiav1alpha1.RestoreStatus{}) && recorded.BackupRef.UID == value.Backup.UID {
-		status.CompletionTime = recorded.CompletionTime
-	}
-	return status
-}
-
 func (r *Part) tidyRestore(ctx context.Context, cp *lodiav1alpha1.ControlPlane) error {
 	key := client.ObjectKey{Namespace: cp.Namespace, Name: restoreTaskPrefix + string(cp.UID)}
 	var errs []error
 	for _, task := range []client.Object{r.Druid.CopyTaskObject(), r.Druid.SnapshotTaskObject()} {
 		if err := r.Get(ctx, key, task); err != nil {
 			errs = append(errs, client.IgnoreNotFound(err))
+			continue
+		}
+		if !task.GetDeletionTimestamp().IsZero() {
 			continue
 		}
 		if err := client.IgnoreNotFound(r.Delete(ctx, task, client.Preconditions{UID: new(task.GetUID())})); err != nil {

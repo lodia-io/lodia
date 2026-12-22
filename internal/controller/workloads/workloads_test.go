@@ -892,6 +892,15 @@ func TestAPassThatFindsEverythingAsItLeftItSendsNothingAndReportsTheSame(t *test
 		t.Run(row.name, func(t *testing.T) {
 			cp := row.start(t)
 			pause(t, cp)
+			if err := k8s.Create(t.Context(), &corev1.PersistentVolumeClaim{
+				ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd-dev-etcd-0", Namespace: cp.Namespace},
+				Spec: corev1.PersistentVolumeClaimSpec{
+					AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+					Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}},
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
 			r := operatorAt(unpaused(), revision)
 			passOf(t, r, cp)
 
@@ -918,8 +927,7 @@ func TestAPassThatFindsEverythingAsItLeftItSendsNothingAndReportsTheSame(t *test
 
 			live.Take()
 			passOf(t, r, cp)
-			read := slices.DeleteFunc(live.Take(), func(request string) bool { return request == "list PersistentVolumeClaimList" })
-			if sent := writes.Take(); len(sent) > 0 || len(read) > 0 {
+			if sent, read := writes.Take(), live.Take(); len(sent) > 0 || len(read) > 0 {
 				t.Errorf("the pass after it sent %q and read %q live, want neither", sent, read)
 			}
 			if after := get(t, cp); after.ResourceVersion != reported.ResourceVersion {

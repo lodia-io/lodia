@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -61,6 +62,10 @@ type Part struct {
 	Clock      clock.PassiveClock
 	Latches    *Latches
 	Store      Store
+	// RestoreLooks is how many etcds are looked into at once for a restore.
+	RestoreLooks int32
+
+	looks atomic.Int32
 }
 
 type Store interface {
@@ -72,6 +77,30 @@ type Store interface {
 type Memory struct {
 	engine       etcddruid.Memory
 	namespaceUID types.UID
+	credentials  credentials
+	// labelledAt is the version of the StatefulSet that the claim of every member was labelled at.
+	labelledAt string
+}
+
+// credentials is what a look at a class's credentials found, but never what they hold.
+type credentials struct {
+	class lodiav1alpha1.DatastoreClassGeneration
+	at    time.Time
+	found bool
+	// moved says that a copy stayed as it was, since the Etcd is on another store than the class names, and waits that the class had no grant.
+	moved, waits bool
+}
+
+// credentialsPeriod bounds how long an edit of a class's credentials goes unnoticed, since it brings no event.
+const credentialsPeriod = time.Hour
+
+// stands is how much longer the answer does.
+func (c credentials) stands(now time.Time) time.Duration {
+	period := time.Minute
+	if c.found {
+		period = credentialsPeriod
+	}
+	return c.at.Add(period).Sub(now)
 }
 
 // Look is the Etcd as a pass starts from it.
@@ -408,21 +437,29 @@ func (r *Part) holdClass(ctx context.Context, p *pass) error {
 	if p.namespaceUID, err = r.rememberedNamespaceUID(ctx, p); err != nil {
 		return err
 	}
-	// Whether the pass leaves the Etcd on another store than its class names.
-	// The sidecar mounts <cp>-etcd-backup, so the keys of a store must not come before the Etcd names it.
-	// While a granted move waits for etcd-druid, the sidecar does have the new keys and still the old store.
-	moved := p.current != nil && (r.held(p.cp) || waits) && !p.current.OnStore(p.cp, class.Spec.Backup, p.namespaceUID)
-	blocked, err := r.copyCredentials(ctx, p, class, moved, waits)
-	if blocked == nil || err != nil {
+	look := credentials{
+		class: generationOf(class), at: r.Clock.Now(), waits: waits,
+		// The sidecar mounts <cp>-etcd-backup, so the keys of a store must not come before the Etcd names it.
+		// While a granted move waits for etcd-druid, the sidecar does have the new keys and still the old store.
+		moved: p.current != nil && (r.held(p.cp) || waits) && !p.current.OnStore(p.cp, class.Spec.Backup, p.namespaceUID),
+	}
+	stopped, err := r.copyCredentials(ctx, p, class, look)
+	if err != nil {
 		return err
 	}
+	again := p.memory.credentials.stands(look.at)
+	if stopped == nil {
+		p.again = consistency.Soonest(p.again, again)
+		return nil
+	}
+	again = consistency.Soonest(again, time.Minute)
 	if p.current == nil {
-		p.waits(lodiav1alpha1.ReasonProvisioning, fmt.Sprintf("DatastoreClass %s cannot be applied yet: %s", class.Name, blocked.cause), time.Minute)
+		p.waits(lodiav1alpha1.ReasonProvisioning, fmt.Sprintf("DatastoreClass %s cannot be applied yet: %s", class.Name, stopped.cause), again)
 		return nil
 	}
 	// The class is held whole: the rest of an edit could add a store whose credentials cannot be copied.
-	p.keep, p.again = true, time.Minute
-	p.note(blocked.reason, fmt.Sprintf("DatastoreClass %s is held: %s", class.Name, blocked.cause))
+	p.keep, p.again = true, again
+	p.note(stopped.reason, fmt.Sprintf("DatastoreClass %s is held: %s", class.Name, stopped.cause))
 	return nil
 }
 
@@ -510,8 +547,7 @@ func (r *Part) applyEtcd(ctx context.Context, p *pass) error {
 	if !p.copied {
 		p.note("", p.etcd.MemberNote(p.members))
 	}
-	class, _ := p.etcd.Class()
-	p.failed = errors.Join(p.failed, r.labelClaims(ctx, p.cp, class))
+	p.failed = errors.Join(p.failed, r.labelMembersClaims(ctx, p))
 
 	requested, waiting, err := r.Druid.RequestReconcile(ctx, r.Client, r.Reader, r.Clock, &p.memory.engine, r.Manager, p.etcd)
 	p.note("", waiting)
@@ -726,25 +762,54 @@ func foreignClaims(cp *lodiav1alpha1.ControlPlane, claims []corev1.PersistentVol
 	return foreign
 }
 
-// labelClaims has the claims carry what their reclaim goes by, the UID and the class, since they outlive the Etcd.
-func (r *Part) labelClaims(ctx context.Context, cp *lodiav1alpha1.ControlPlane, class string) error {
-	claims, err := r.claims(ctx, cp)
+// labelMembersClaims lists the claims, which are outside the cache, until each member's is labelled, and again once the StatefulSet has changed.
+func (r *Part) labelMembersClaims(ctx context.Context, p *pass) error {
+	version := p.rollout.Version()
+	if version != "" && version == p.memory.labelledAt {
+		return nil
+	}
+	class, _ := p.etcd.Class()
+	labelled, err := r.labelClaims(ctx, p.cp, class)
 	if err != nil {
 		return err
 	}
-	for i := range claims {
-		claim := &claims[i]
-		if _, labelled := claim.Labels[lodiav1alpha1.ControlPlaneUIDLabel]; labelled {
-			continue
-		}
-		patch := client.MergeFrom(claim.DeepCopy())
-		metav1.SetMetaDataLabel(&claim.ObjectMeta, lodiav1alpha1.ControlPlaneUIDLabel, string(cp.UID))
-		metav1.SetMetaDataAnnotation(&claim.ObjectMeta, lodiav1alpha1.DatastoreClassAnnotation, class)
-		if err := client.IgnoreNotFound(r.Patch(ctx, claim, patch, client.FieldOwner(r.Manager))); err != nil {
-			return err
+	members, of := 0, int(p.etcd.Members())
+	for _, claim := range labelled {
+		if ordinal, ok := r.Druid.ClaimOrdinal(p.cp.Name, claim); ok && ordinal < of {
+			members++
 		}
 	}
+	if members == of {
+		p.memory.labelledAt = version
+	}
 	return nil
+}
+
+// labelClaims has the claims carry what their reclaim goes by, the UID and the class, since they outlive the Etcd.
+// It returns the names of those that do.
+func (r *Part) labelClaims(ctx context.Context, cp *lodiav1alpha1.ControlPlane, class string) ([]string, error) {
+	claims, err := r.claims(ctx, cp)
+	if err != nil {
+		return nil, err
+	}
+	var labelled []string
+	for i := range claims {
+		claim := &claims[i]
+		if _, ok := claim.Labels[lodiav1alpha1.ControlPlaneUIDLabel]; !ok {
+			patch := client.MergeFrom(claim.DeepCopy())
+			metav1.SetMetaDataLabel(&claim.ObjectMeta, lodiav1alpha1.ControlPlaneUIDLabel, string(cp.UID))
+			metav1.SetMetaDataAnnotation(&claim.ObjectMeta, lodiav1alpha1.DatastoreClassAnnotation, class)
+			err := r.Patch(ctx, claim, patch, client.FieldOwner(r.Manager))
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		labelled = append(labelled, claim.Name)
+	}
+	return labelled, nil
 }
 
 // blocked is why a class's credentials cannot be copied, with a reason where no refusal gives one.
@@ -752,17 +817,51 @@ type blocked struct {
 	reason, cause string
 }
 
+// credentialsDue says whether look has to be made, or the last one's answer stands.
+func (r *Part) credentialsDue(ctx context.Context, p *pass, look credentials) bool {
+	last, name := p.memory.credentials, lodiav1alpha1.EtcdBackupSecret.Name(p.cp.Name)
+	// Its content is not known before the look.
+	copied := objectwrite.Object{
+		Render:    &corev1.Secret{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"}, ObjectMeta: metav1.ObjectMeta{Namespace: p.cp.Namespace, Name: name}},
+		Condition: lodiav1alpha1.ConditionDatastoreReady,
+	}
+	switch {
+	case last.class != look.class || last.stands(look.at) <= 0:
+		return true
+	case !last.found:
+		return false
+	case p.writes.Tries(copied):
+		return true
+	case !last.moved:
+		return !p.writes.Unchanged(ctx, copied)
+	case !look.moved || last.waits != look.waits:
+		return true
+	}
+	return !slices.ContainsFunc(p.secrets, func(s metav1.PartialObjectMetadata) bool { return s.Name == name })
+}
+
 // copyCredentials puts the class's Secret where etcd-druid mounts it from, the Etcd's namespace.
-// With moved, a copy that exists stays as it is.
-func (r *Part) copyCredentials(ctx context.Context, p *pass, class *lodiav1alpha1.DatastoreClass, moved, waits bool) (*blocked, error) {
+// A copy that exists stays as it is where look is of an Etcd on another store.
+func (r *Part) copyCredentials(ctx context.Context, p *pass, class *lodiav1alpha1.DatastoreClass, look credentials) (*blocked, error) {
 	cp, store := p.cp, class.Spec.Backup.Store
+	missing := &blocked{lodiav1alpha1.ReasonSecretNotFound, fmt.Sprintf("its credentials Secret %s/%s is missing", store.SecretRef.Namespace, store.SecretRef.Name)}
+	if !r.credentialsDue(ctx, p, look) {
+		if !p.memory.credentials.found {
+			return missing, nil
+		}
+		return nil, nil
+	}
+	// A look that ends without an answer is made again.
+	p.memory.credentials = credentials{}
 	source := &corev1.Secret{}
 	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: store.SecretRef.Namespace, Name: store.SecretRef.Name}, source); err != nil {
 		if apierrors.IsNotFound(err) {
-			return &blocked{lodiav1alpha1.ReasonSecretNotFound, fmt.Sprintf("its credentials Secret %s/%s is missing", store.SecretRef.Namespace, store.SecretRef.Name)}, nil
+			p.memory.credentials = look
+			return missing, nil
 		}
 		return nil, fmt.Errorf("read the credentials Secret %s/%s of DatastoreClass %s: %w", store.SecretRef.Namespace, store.SecretRef.Name, class.Name, err)
 	}
+	look.found = true
 	name := lodiav1alpha1.EtcdBackupSecret.Name(cp.Name)
 	existing, err := r.secret(ctx, cp, name, p.secrets)
 	if err != nil {
@@ -788,12 +887,13 @@ func (r *Part) copyCredentials(ctx context.Context, p *pass, class *lodiav1alpha
 			p.writes.Judge(copied, objectwrite.Result{Name: "Secret " + name, Owner: ref})
 			return unwritten, nil
 		}
-		if moved {
+		if look.moved {
 			// The grant's first pass would copy nothing for a class that still waits.
-			if !waits {
+			if !look.waits {
 				p.writes.Look(ctx, copied)
 				p.tries = append(p.tries, copied)
 			}
+			p.memory.credentials = look
 			return nil, nil
 		}
 	}
@@ -803,6 +903,10 @@ func (r *Part) copyCredentials(ctx context.Context, p *pass, class *lodiav1alpha
 	}
 	if written, ok := results[0].Stored.(*metav1.PartialObjectMetadata); ok {
 		p.know(written)
+	}
+	if failed == nil {
+		look.moved = false
+		p.memory.credentials = look
 	}
 	return nil, failed
 }

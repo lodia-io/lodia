@@ -42,7 +42,7 @@ So they would not notice that a quota, a policy or a webhook no longer refuses a
 
 - `internal/objectwrite/trial.go` — the dry runs of the builder, and what a condition says of them.
   `TestATrialIsOfWhatTheWritesOfThePassLeaveOpenAndEachPassMakesItAgain` holds which objects are tried.
-- `tries` in it — when they are due.
+- `Tries` in it — when they are due.
 - `hold` in `internal/controller/tenant/tenant.go` — both, for Tenant.
 - `internal/apistatus/dryrun.go` — a webhook's "no verdict".
 - `TestAHeldPassTriesTheGrantOnlyUnderARefusal` holds when a pass tries.

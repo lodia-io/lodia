@@ -136,6 +136,12 @@ func (c *controller) apply(t *testing.T, cp *lodiav1alpha1.ControlPlane, objects
 	return outcomes(pass.Apply(ctx, rendered(objects...)...))
 }
 
+func (c *controller) unchanged(t *testing.T, cp *lodiav1alpha1.ControlPlane, obj client.Object) bool {
+	t.Helper()
+	ctx, pass := c.pass(t, cp, false)
+	return pass.Unchanged(ctx, objectwrite.Object{Render: metadata(t, obj)})
+}
+
 func rendered(objects ...client.Object) []objectwrite.Object {
 	var out []objectwrite.Object
 	for _, obj := range objects {
@@ -335,7 +341,17 @@ func TestAnObjectThatStandsAsAnApplyLeftItIsNotSent(t *testing.T) {
 			expect(t, what+" the pass read live", c.live.gets, nil)
 		}
 	}
+	stand := func(what string, want bool) {
+		t.Helper()
+		for _, obj := range objects {
+			if got := c.unchanged(t, cp, obj); got != want {
+				t.Errorf("%s %s is said to stand as the last apply left it: %t, want %t", what, name(obj), got, want)
+			}
+		}
+	}
+	stand("before the first pass", false)
 	passes("at first")
+	stand("after two passes", true)
 
 	d := &appsv1.Deployment{}
 	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(objects[1]), d); err != nil {
@@ -350,8 +366,10 @@ func TestAnObjectThatStandsAsAnApplyLeftItIsNotSent(t *testing.T) {
 	objects[1].SetUID(d.UID)
 	expect(t, "after a write of the Deployment's status the pass left", c.apply(t, cp, objects...), applied)
 	expect(t, "after a write of the Deployment's status the pass sent", c.sent, nil)
+	stand("after a write of the Deployment's status", true)
 
 	c = started()
+	stand("after a start", false)
 	passes("after a start")
 	c.memory.Forget(client.ObjectKeyFromObject(cp))
 	passes("once the tenant is forgotten")
@@ -410,9 +428,15 @@ func TestAnObjectThatSomebodyChangedIsSentOnce(t *testing.T) {
 			}
 			changed := row.render(cp)
 			c.sees(t, changed, stored(t, changed).ResourceVersion)
+			if c.unchanged(t, cp, changed) {
+				t.Error("the change is not told")
+			}
 			for _, want := range [][]string{{name(changed)}, nil} {
 				expect(t, "the pass left", c.apply(t, cp, row.render(cp)), []string{name(changed) + " applied"})
 				expect(t, "the pass sent", c.sent, want)
+			}
+			if !c.unchanged(t, cp, changed) {
+				t.Error("a change is told of what the pass has applied")
 			}
 		})
 	}
@@ -438,6 +462,9 @@ func TestAWriteWithoutAnAnswerIsForgotten(t *testing.T) {
 	}
 	expect(t, "the pass whose write got no answer left", c.apply(t, cp, file(cp, "file", "y")), []string{"ConfigMap file failed"})
 	clear(c.on)
+	if c.unchanged(t, cp, file(cp, "file", "")) {
+		t.Error("the ConfigMap is said to stand as the last apply left it, which got no answer")
+	}
 	c.apply(t, cp, file(cp, "file", "x"))
 	expect(t, "the pass after it sent", c.sent, []string{"ConfigMap file"})
 	expect(t, "the ConfigMap holds", texts(t, cp, "file"), []string{"file x"})

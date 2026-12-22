@@ -1142,15 +1142,15 @@ func TestBackupCredentialsCopied(t *testing.T) {
 		}
 	}
 
+	takeAway(t, ns, "backed")
 	source := credentials(credentialsNamespace)
 	create(t, source)
-	settle(t, ns, "backed")
-	waitEtcd(t, ns, "backed", func(etcd *druidv1alpha1.Etcd) error {
-		if etcd.Spec.Backup.Store == nil || ptr.Deref(etcd.Spec.Backup.Store.SecretRef, corev1.SecretReference{}).Name != "backed-etcd-backup" {
-			return fmt.Errorf("the store does not name the copy: %+v", etcd.Spec.Backup.Store)
-		}
-		return nil
-	})
+	if _, err := decide(t, operatorAt(k8s, revision), ns, "backed"); err != nil {
+		t.Fatal(err)
+	}
+	if store := getEtcd(t, ns, "backed").Spec.Backup.Store; store == nil || ptr.Deref(store.SecretRef, corev1.SecretReference{}).Name != "backed-etcd-backup" {
+		t.Errorf("the store does not name the copy: %+v", store)
+	}
 	cp := getControlPlane(t, ns, "backed")
 	copied := &corev1.Secret{}
 	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: "backed-etcd-backup"}, copied); err != nil {
@@ -1168,6 +1168,7 @@ func TestBackupCredentialsCopied(t *testing.T) {
 		t.Errorf("ownerReferences %+v do not name the ControlPlane", copied.OwnerReferences)
 	}
 
+	ns = namespace(t)
 	createClass(t, newClass("plain", "Retain"))
 	create(t, controlPlane(ns, "plain", "plain"))
 	writeGeneration(t, ns, "plain", 1)
@@ -1259,18 +1260,20 @@ func TestHeldClass(t *testing.T) {
 		t.Errorf("a held class requeues after %s, want a minute: the class's Secret is outside the cache", after)
 	}
 
+	takeAway(t, ns, cp)
 	create(t, credentials(credentialsNamespace))
-	settle(t, ns, cp)
-	waitEtcd(t, ns, cp, func(etcd *druidv1alpha1.Etcd) error {
-		if quota := quantity(etcd.Spec.Etcd.Quota); quota != "3Gi" {
-			return fmt.Errorf("quota %s: the class edit has not been applied since its Secret is back", quota)
-		}
-		return nil
-	})
+	r := operatorAt(k8s, revision)
+	if _, err := decide(t, r, ns, cp); err != nil {
+		t.Fatal(err)
+	}
+	if quota := quantity(getEtcd(t, ns, cp).Spec.Etcd.Quota); quota != "3Gi" {
+		t.Errorf("quota %s: the class edit has not been applied since its Secret is back", quota)
+	}
+	answer(t, ns, cp)
 	setEtcdStatus(t, ns, cp)
-	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "has quorum, 1 of 1 members ready")
-	if c := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); strings.Contains(c.Message, "is held") {
-		t.Errorf("the class is still reported held: %s", c.Message)
+	mustPass(t, r, ns, cp)
+	if message := readyMessage(t, ns, cp); !strings.HasSuffix(message, "has quorum, 1 of 1 members ready") {
+		t.Errorf("DatastoreReady says %q, want the class no longer held", message)
 	}
 }
 
@@ -1344,7 +1347,7 @@ func TestSnapshotsFollowTheEtcdsStore(t *testing.T) {
 	})
 }
 
-func TestBackupCopyFollowsItsEvents(t *testing.T) {
+func TestTheCredentialsCopyIsPutBackAndRefreshedAlsoWhileItIsDeleted(t *testing.T) {
 	t.Parallel()
 	ns, credentialsNamespace := namespace(t), namespace(t)
 	const cp = "copied"
@@ -1355,12 +1358,32 @@ func TestBackupCopyFollowsItsEvents(t *testing.T) {
 	writeGeneration(t, ns, cp, 1)
 	waitEtcd(t, ns, cp, namesGeneration(1))
 	readyOn(t, ns, cp, 1)
-	key := client.ObjectKey{Namespace: ns, Name: cp + "-etcd-backup"}
 
 	first := getCopy(t, ns, cp)
 	if !controllerutil.ContainsFinalizer(first, lodiav1alpha1.DatastoreFinalizer) {
 		t.Fatalf("the copy holds finalizers %v, want %s", first.Finalizers, lodiav1alpha1.DatastoreFinalizer)
 	}
+	edited := client.MergeFrom(first.DeepCopy())
+	first.Data["secretAccessKey"] = []byte("somebody's")
+	if err := k8s.Patch(t.Context(), first, edited); err != nil {
+		t.Fatal(err)
+	}
+	testenv.Eventually(t, func() error {
+		if got := getCopy(t, ns, cp).Data["secretAccessKey"]; string(got) != "spike-secret-key" {
+			return fmt.Errorf("the copy that somebody changed holds %q, want the class's key", got)
+		}
+		return nil
+	})
+
+	takeAway(t, ns, cp)
+	pass := func() *corev1.Secret {
+		t.Helper()
+		if _, err := decide(t, operatorAt(k8s, revision), ns, cp); err != nil {
+			t.Fatal(err)
+		}
+		return getCopy(t, ns, cp)
+	}
+	first = getCopy(t, ns, cp)
 	another := client.MergeFrom(first.DeepCopy())
 	first.Finalizers = append(first.Finalizers, "lodia.io/test")
 	if err := k8s.Patch(t.Context(), first, another); err != nil {
@@ -1373,23 +1396,11 @@ func TestBackupCopyFollowsItsEvents(t *testing.T) {
 	if err := k8s.Delete(t.Context(), first); err != nil {
 		t.Fatal(err)
 	}
-	copied := &corev1.Secret{}
-	testenv.Eventually(t, func() error {
-		if err := k8s.Get(t.Context(), key, copied); err != nil {
-			return err
-		}
-		if copied.UID != first.UID || copied.DeletionTimestamp.IsZero() || string(copied.Data["secretAccessKey"]) != "rotated" {
-			return fmt.Errorf("the copy has UID %s, deletionTimestamp %v and holds %q, want the deleted one, terminating and refreshed", copied.UID, copied.DeletionTimestamp, copied.Data["secretAccessKey"])
-		}
-		return nil
-	})
+	copied := pass()
+	if copied.UID != first.UID || copied.DeletionTimestamp.IsZero() || string(copied.Data["secretAccessKey"]) != "rotated" || !controllerutil.ContainsFinalizer(copied, lodiav1alpha1.DatastoreFinalizer) {
+		t.Errorf("the copy has UID %s, deletionTimestamp %v and finalizers %v and holds %q, want the deleted one, held and refreshed", copied.UID, copied.DeletionTimestamp, copied.Finalizers, copied.Data["secretAccessKey"])
+	}
 	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "has quorum, 1 of 1 members ready")
-	consistently(t, func() error {
-		if err := k8s.Get(t.Context(), key, copied); err != nil {
-			return fmt.Errorf("the copy a person deleted went while its ControlPlane exists: %w", err)
-		}
-		return nil
-	})
 
 	released := client.MergeFrom(copied.DeepCopy())
 	copied.Finalizers = []string{"lodia.io/test"}
@@ -1400,15 +1411,9 @@ func TestBackupCopyFollowsItsEvents(t *testing.T) {
 	if err := k8s.Update(t.Context(), source); err != nil {
 		t.Fatal(err)
 	}
-	testenv.Eventually(t, func() error {
-		if err := k8s.Get(t.Context(), key, copied); err != nil {
-			return err
-		}
-		if copied.UID != first.UID || string(copied.Data["secretAccessKey"]) != "rotated again" || !slices.Equal(copied.Finalizers, []string{"lodia.io/test"}) {
-			return fmt.Errorf("the copy has UID %s, holds %q and finalizers %v, want the terminating one refreshed without %s", copied.UID, copied.Data["secretAccessKey"], copied.Finalizers, lodiav1alpha1.DatastoreFinalizer)
-		}
-		return nil
-	})
+	if copied = pass(); copied.UID != first.UID || string(copied.Data["secretAccessKey"]) != "rotated again" || !slices.Equal(copied.Finalizers, []string{"lodia.io/test"}) {
+		t.Errorf("the copy has UID %s, holds %q and finalizers %v, want the terminating one refreshed without %s", copied.UID, copied.Data["secretAccessKey"], copied.Finalizers, lodiav1alpha1.DatastoreFinalizer)
+	}
 	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "has quorum, 1 of 1 members ready")
 	releaseByHand(t, copied)
 }

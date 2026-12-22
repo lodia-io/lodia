@@ -82,7 +82,7 @@ func (b *Built) deletes(message string) {
 func (r *Part) deleteEtcd(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store) (time.Duration, error) {
 	// A claim that has no label yet can only be this Etcd's: VolumesExist kept that from being created while anything else stood there.
 	class, _ := etcd.Class()
-	if err := r.labelClaims(ctx, cp, class); err != nil {
+	if _, err := r.labelClaims(ctx, cp, class); err != nil {
 		return 0, err
 	}
 	if !etcd.Deleting() {

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
@@ -522,25 +523,130 @@ func TestAStoreMoveThatWaitsForItsGenerationKeepsTheCopyOfTheStoreTheEtcdNames(t
 	copied(t, "other-bucket", "other-access", "eu-west-1")
 }
 
-func TestAPassThatFindsEverythingAsItLeftItSendsNothingAndReadsLiveOnlyWhatTheCacheLacks(t *testing.T) {
+func TestAPassThatFindsEverythingAsItLeftItSendsNothingAndReadsNothingLive(t *testing.T) {
 	t.Parallel()
 	ns, credentialsNamespace := namespace(t), namespace(t)
 	const cp = "settled"
 	create(t, credentials(credentialsNamespace))
 	createClass(t, fullClass(cp, credentialsNamespace))
 	r := classTenant(t, ns, cp, cp)
+	create(t, claim(ns, cp+"-etcd-"+cp+"-etcd-0", nil))
 	grantClass(t, ns, cp, cp)
 	mustPass(t, r, ns, cp)
 	var writes, live testenv.Requests
 	r.Client, r.Reader = writes.Writes(k8s), live.Server(k8s)
 	buildertest.Drive(r)
-	unchanged(t, getControlPlane(t, ns, cp), func() { mustPass(t, r, ns, cp) })
-	if sent := writes.Take(); len(sent) > 0 {
-		t.Errorf("the pass sent %q, want nothing", sent)
+	for _, later := range []time.Duration{0, 58 * time.Minute} {
+		ahead(r, later, func() {
+			unchanged(t, getControlPlane(t, ns, cp), func() { mustPass(t, r, ns, cp) })
+		})
+		if sent, read := writes.Take(), live.Take(); len(sent) > 0 || len(read) > 0 {
+			t.Errorf("a pass %s later sent %q and read %q live, want neither", later, sent, read)
+		}
 	}
-	if read, want := live.Take(), []string{"get Secret s3", "list PersistentVolumeClaimList"}; !slices.Equal(read, want) {
-		t.Errorf("the pass read %q live, want %q", read, want)
+}
+
+func TestTheClassCredentialsAreLookedAtOnceTheLastAnswerIsOver(t *testing.T) {
+	t.Parallel()
+	ns, credentialsNamespace := namespace(t), namespace(t)
+	const cp = "looked-at"
+	source := func(name, accessKeyID string) *corev1.Secret {
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: credentialsNamespace}, Data: map[string][]byte{"accessKeyID": []byte(accessKeyID)}}
 	}
+	create(t, source("s3", "first"))
+	createClass(t, fullClass(cp, credentialsNamespace))
+	r := classTenant(t, ns, cp, cp)
+	var live testenv.Requests
+	r.Reader = live.Server(k8s)
+	buildertest.Drive(r)
+	passes := func(when string, later time.Duration, wantLooks int, wantCopy string, wantHeld bool) {
+		t.Helper()
+		live.Take()
+		ahead(r, later, func() { mustPass(t, r, ns, cp) })
+		looks := 0
+		for _, request := range live.Take() {
+			if strings.HasPrefix(request, "get Secret s3") {
+				looks++
+			}
+		}
+		copied := string(getCopy(t, ns, cp).Data["accessKeyID"])
+		ready := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
+		if held := strings.Contains(ready.Message, "is held"); looks != wantLooks || copied != wantCopy || held != wantHeld {
+			t.Errorf("%s the pass made %d looks and left the copy with %s and DatastoreReady %q, want %d, %s and the class held: %t", when, looks, copied, ready.Message, wantLooks, wantCopy, wantHeld)
+		}
+	}
+
+	if err := k8s.Update(t.Context(), source("s3", "second")); err != nil {
+		t.Fatal(err)
+	}
+	passes("58 minutes after a look", 58*time.Minute, 0, "first", false)
+	passes("an hour after a look", time.Hour, 1, "second", false)
+
+	edited := getCopy(t, ns, cp)
+	patch := client.MergeFrom(edited.DeepCopy())
+	edited.Data["accessKeyID"] = []byte("somebody's")
+	if err := k8s.Patch(t.Context(), edited, patch); err != nil {
+		t.Fatal(err)
+	}
+	passes("once somebody has changed the copy", time.Hour, 1, "second", false)
+	passes("with the copy put back", time.Hour, 0, "second", false)
+
+	if err := k8s.Delete(t.Context(), source("s3", "")); err != nil {
+		t.Fatal(err)
+	}
+	passes("with the class's Secret gone since the last look", time.Hour, 0, "second", false)
+	editClass(t, cp, quota("3Gi"))
+	passes("after an edit of the class", time.Hour, 1, "second", true)
+	create(t, source("s3", "third"))
+	passes("20 seconds after a look that found no Secret", time.Hour+20*time.Second, 0, "second", true)
+	passes("a minute after a look that found no Secret", time.Hour+time.Minute, 1, "third", false)
+
+	create(t, source("s3-other", "other"))
+	editClass(t, cp, func(class *lodiav1alpha1.DatastoreClass) {
+		class.Spec.Backup.Store.Bucket, class.Spec.Backup.Store.SecretRef.Name = "other-bucket", "s3-other"
+	})
+	passes("after an edit that moves the store", time.Hour+time.Minute, 1, "third", false)
+	passes("while the move waits for its grant", time.Hour+time.Minute, 0, "third", false)
+	grantClass(t, ns, cp, cp)
+	passes("once the move is granted", time.Hour+time.Minute, 1, "other", false)
+	passes("with the Etcd on the class's store", time.Hour+time.Minute, 0, "other", false)
+}
+
+func TestTheClaimsAreListedAgainOnceTheStatefulSetHasChanged(t *testing.T) {
+	t.Parallel()
+	ns := namespace(t)
+	const cp = "claimed"
+	name := cp + "-etcd-" + cp + "-etcd-0"
+	createClass(t, newClass(cp, "Retain"))
+	r := classTenant(t, ns, cp, cp)
+	var live testenv.Requests
+	r.Reader = live.Server(k8s)
+	buildertest.Drive(r)
+	passes := func(when string, wantListed bool) {
+		t.Helper()
+		live.Take()
+		mustPass(t, r, ns, cp)
+		if listed := slices.Contains(live.Take(), "list PersistentVolumeClaimList"); listed != wantListed {
+			t.Errorf("%s the pass listed the claims: %t, want %t", when, listed, wantListed)
+		}
+	}
+	labelled := func() {
+		t.Helper()
+		if got, want := getClaim(t, ns, name).Labels[lodiav1alpha1.ControlPlaneUIDLabel], string(getControlPlane(t, ns, cp).UID); got != want {
+			t.Errorf("claim %s carries the ControlPlane's UID %q, want %q", name, got, want)
+		}
+	}
+	passes("before the member has a claim", true)
+	create(t, claim(ns, name, nil))
+	passes("once the member has a claim", true)
+	labelled()
+	passes("with every claim labelled", false)
+	removeClaim(t, ns, name)
+	create(t, claim(ns, name, nil))
+	setStatefulSetStatus(t, ns, cp, func(s *appsv1.StatefulSetStatus) { s.ReadyReplicas, s.AvailableReplicas = 0, 0 })
+	passes("once the StatefulSet has changed", true)
+	labelled()
+	passes("with the new claim labelled", false)
 }
 
 func TestAClassHeldForItsCredentialsAlsoNotesItsWait(t *testing.T) {

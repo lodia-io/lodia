@@ -274,6 +274,9 @@ type controllers struct {
 // It is below the workers of either, so that a store that hangs, or a namespace of tenants deleted at once, leaves workers for the others.
 const storeCalls = 3
 
+// restoreLooks leaves the builder workers beside storeCalls, too, when the etcds of restored tenants hang.
+const restoreLooks = 3
+
 const druidPoll = 15 * time.Second
 
 const signerPropagation = 5 * time.Minute
@@ -311,7 +314,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 			Decider: newDecider(in.Config, revision),
 			Datastore: &datastore.Part{
 				Druid: druid, Revision: revision, OperatorNamespace: in.OperatorNamespace, Network: in.Config.Network, Resources: in.Config.Defaults.Resources,
-				EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches, Store: store,
+				EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches, Store: store, RestoreLooks: restoreLooks,
 			},
 			Parts: &workloads.Parts{
 				SignerImage: in.SignerImage, ExecImage: in.ExecImage, GatewayAPI: in.Served.GatewayAPI, BackendTrafficPolicy: in.Served.BackendTrafficPolicy,

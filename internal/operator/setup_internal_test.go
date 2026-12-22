@@ -112,7 +112,7 @@ func TestPKIAndTenantGiveAChangeOfTheClientCABundleFiveMinutesToReachEveryAPISer
 	}
 }
 
-func TestTheBuilderAndTheBackupReconcilerShareOneBoundOfStoreCalls(t *testing.T) {
+func TestTheCallsToAStoreAndTheLooksIntoAnEtcdAreBounded(t *testing.T) {
 	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, Inputs{Config: DefaultConfig()})
 	store, ok := c.controlPlane.Datastore.Store.(*objectstore.Store)
 	if !ok || c.backup.Store != c.controlPlane.Datastore.Store {
@@ -120,6 +120,9 @@ func TestTheBuilderAndTheBackupReconcilerShareOneBoundOfStoreCalls(t *testing.T)
 	}
 	if slots := reflect.ValueOf(store).Elem().FieldByName("slots").Cap(); slots != 3 {
 		t.Errorf("the store takes %d calls at once, want 3", slots)
+	}
+	if looks := c.controlPlane.Datastore.RestoreLooks; looks != 3 {
+		t.Errorf("the builder looks into %d etcds at once for a restore, want 3", looks)
 	}
 }
 

@@ -52,6 +52,14 @@ func (r *Rollout) Older() *Rollout {
 	return &Rollout{sts: r.sts, look: r.look, older: true}
 }
 
+// Version changes with every write to the StatefulSet, and is empty without one.
+func (r *Rollout) Version() string {
+	if sts := r.statefulSet(); sts != nil {
+		return sts.ResourceVersion
+	}
+	return ""
+}
+
 func (s *Store) object() *druidv1alpha1.Etcd {
 	if s == nil {
 		return nil

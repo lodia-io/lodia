@@ -19,9 +19,9 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 )
 
-// tries leaves out an object whose condition on record is True and names no refusal.
-// One that is not True may hide a refusal under a reason of its own.
-func (p *Pass) tries(o Object) bool {
+// Tries says whether Try would ask about o: it leaves out one whose condition on record is True and names no refusal.
+// A condition that is not True may hide a refusal under a reason of its own.
+func (p *Pass) Tries(o Object) bool {
 	c := meta.FindStatusCondition(p.controlPlane.Status.Conditions, o.Condition)
 	return p.held && (o.Condition == "" || c == nil || c.Status != metav1.ConditionTrue || slices.Contains(contract.Refusals(), c.Reason))
 }
@@ -37,7 +37,7 @@ func (p *Pass) Try(ctx context.Context, objects ...Object) error {
 		if o.Grant != nil {
 			granted = o.Grant
 		}
-		if !p.tries(o) || p.settled[id] || p.made[id] && o.Grant == nil || slices.ContainsFunc(files(granted), func(file object) bool { return p.unwritten[file] }) {
+		if !p.Tries(o) || p.settled[id] || p.made[id] && o.Grant == nil || slices.ContainsFunc(files(granted), func(file object) bool { return p.unwritten[file] }) {
 			continue
 		}
 		v, err := p.try(ctx, o, granted)

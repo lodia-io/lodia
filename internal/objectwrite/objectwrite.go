@@ -183,6 +183,14 @@ func (p *Pass) Look(ctx context.Context, objects ...Object) []Result {
 	return results
 }
 
+// Unchanged looks at o as Look does, and says whether it is stored as its last apply left it, whatever that sent.
+func (p *Pass) Unchanged(ctx context.Context, o Object) bool {
+	stored := p.Look(ctx, o)[0].Stored
+	var last applied
+	p.Memory.of(client.ObjectKeyFromObject(p.controlPlane), func(m *memory) { last = m.applied[objectOf(o.Render)] })
+	return stored != nil && last == appliedAs(p.Manager, last.content, stored)
+}
+
 // Judge takes how a write of o ended that the caller made by itself.
 func (p *Pass) Judge(o Object, result Result) {
 	id := objectOf(o.Render)
