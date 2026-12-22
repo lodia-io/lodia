@@ -14,7 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -36,7 +36,7 @@ func serving(t *testing.T, patch patching, names ...string) (client.WithWatch, [
 		}}).Build()
 	objects := make([]*lodiav1alpha1.ControlPlane, len(names))
 	for i, name := range names {
-		objects[i] = &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: name, UID: types.UID(name)}}
+		objects[i] = &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: name, UID: uuid.NewUUID()}}
 		if err := server.Create(t.Context(), objects[i]); err != nil {
 			t.Fatal(err)
 		}
@@ -69,7 +69,15 @@ func TestTheWritersOfOneObjectTakeTurnsAndThoseOfAnotherDoNotWaitForThem(t *test
 			patches[err]++
 			return err
 		}, "dev", "other")
-		w := Writer{Client: server, Reader: server, Manager: "lodia/test"}
+		cache := interceptor.NewClient(server, interceptor.Funcs{Get: func(_ context.Context, _ client.WithWatch, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+			for _, first := range objects {
+				if client.ObjectKeyFromObject(first) == key {
+					first.DeepCopyInto(obj.(*lodiav1alpha1.ControlPlane))
+				}
+			}
+			return nil
+		}})
+		w := Writer{Client: cache, Manager: "lodia/test"}
 		wanted := []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ConditionAccessReady}
 		start := time.Now()
 		var writers sync.WaitGroup

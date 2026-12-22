@@ -813,23 +813,14 @@ func TestARehearsalWhoseStatusWritesConflictComesBackWithoutAnError(t *testing.T
 	cp := controlPlaneForRehearsal(t)
 	pause(t, cp)
 	startRehearsal(t, cp)
-	pass := func(c client.Client) (ctrl.Result, error) {
-		r := newRehearsal()
-		r.Client = c
-		return r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
-	}
-	result, err := pass(testenv.Overtaken(unpaused()))
+	r := newRehearsal()
+	r.Client = testenv.Overtaken(unpaused())
+	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 	if pod := copyOf(t, cp); pod != nil {
 		t.Cleanup(func() { _ = k8s.Delete(context.Background(), pod, client.GracePeriodSeconds(0)) })
 	}
 	if err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
-		t.Errorf("a pass whose status writes conflict returned %+v, %v, want a requeue after %s and no error", result, err, consistency.Stale)
-	}
-	if result, err := pass(testenv.OvertakenOnce(unpaused())); err != nil || result.RequeueAfter <= time.Minute {
-		t.Errorf("a pass whose first status write alone conflicts returned %+v, %v, want a requeue once the copy is due and no error", result, err)
-	}
-	if c, at := rehearsed(t, cp); c == nil || c.Reason != lodiav1alpha1.ReasonRehearsing || at != version {
-		t.Errorf("Rehearsed is %+v for %q after that pass, want %s for %s", c, at, lodiav1alpha1.ReasonRehearsing, version)
+		t.Errorf("a pass whose status write conflicts returned %+v, %v, want a requeue after %s and no error", result, err, consistency.Stale)
 	}
 }
 

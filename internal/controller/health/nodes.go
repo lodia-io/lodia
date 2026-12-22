@@ -522,7 +522,7 @@ func kubeletVersion(reported string) *version.Version {
 // report takes no nodes without a list of this run, and no condition where the pass found nothing: then what stands stays.
 // No health beside a condition means no hold: the record of one goes.
 func (r *NodesReconciler) report(ctx context.Context, stored *lodiav1alpha1.ControlPlane, nodes *lodiav1alpha1.NodesStatus, health *lodiav1alpha1.HealthStatus, c *metav1.Condition) error {
-	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: NodesFieldManager, Events: r.Events}
+	w := statuswrite.Writer{Client: r.Client, Manager: NodesFieldManager, Events: r.Events}
 	_, err := statuswrite.Write(ctx, w, stored, func(next *lodiav1alpha1.ControlPlane) {
 		if c == nil {
 			if meta.FindStatusCondition(next.Status.Conditions, lodiav1alpha1.ConditionControllerManagerHeld) == nil {

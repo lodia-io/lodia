@@ -9,9 +9,10 @@ Decided 2026-10-25.
   It reads `spec`, what the others report in `status`, and objects whose names they share.
   It writes its own with server-side apply, under its own field manager.
 - **Every condition and every field of `status` has one writer.**
-  It patches what differs, locked on the version of the copy that it read.
+  It patches what differs, locked on the version of the copy that it goes over.
   An apply would [remove what it leaves out](https://kubernetes.io/docs/reference/using-api/server-side-apply/#field-management).
   The writers of one object take turns: an event wakes several, and the lock would refuse all but the first.
+  Each goes over what the one before it left, since the cache shows that only later.
 - **A controller that cannot go on says so in a condition, with a reason.**
   It takes up an edit only once the conditions it waits for are True for that edit.
   Until then its own condition goes on describing the generation before ([what a condition says](conditions-report-availability.md)).

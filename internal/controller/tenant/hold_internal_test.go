@@ -17,6 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -85,13 +86,14 @@ func heldReconciler(t *testing.T, cp *lodiav1alpha1.ControlPlane) (*Reconciler, 
 	if err := lodiav1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
+	cp.UID = uuid.NewUUID()
 	management := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cp).WithStatusSubresource(cp).Build()
 	stored := &lodiav1alpha1.ControlPlane{}
 	if err := management.Get(t.Context(), client.ObjectKeyFromObject(cp), stored); err != nil {
 		t.Fatal(err)
 	}
 	written := new(*lodiav1alpha1.ControlPlane)
-	return &Reconciler{Reader: management, Revision: "next", Client: interceptor.NewClient(management, interceptor.Funcs{
+	return &Reconciler{Revision: "next", Client: interceptor.NewClient(management, interceptor.Funcs{
 		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 			*written = obj.(*lodiav1alpha1.ControlPlane)
 			return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)

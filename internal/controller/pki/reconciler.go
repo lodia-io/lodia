@@ -382,7 +382,7 @@ func listed(items []string) string {
 
 // applyStatus leaves in stored what it wrote, which the pass's next write starts from.
 func (r *Reconciler) applyStatus(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, now time.Time, certificatesNotAfter *metav1.Time, conditions ...metav1.Condition) error {
-	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: fieldManager, Events: r.Events}
+	w := statuswrite.Writer{Client: r.Client, Manager: fieldManager, Events: r.Events}
 	written, err := statuswrite.Write(ctx, w, stored, func(next *lodiav1alpha1.ControlPlane) {
 		next.Status.CertificatesNotAfter = certificatesNotAfter
 		for _, c := range conditions {

@@ -53,10 +53,7 @@ func Refusing(c, refused metav1.Condition) metav1.Condition {
 
 // Writer writes one controller's part of an object's status, and records an event for each transition.
 type Writer struct {
-	Client client.Client
-	// Reader, which must not be a cache, has a write that conflicted tried once more over a live copy.
-	// A controller whose status holds decisions leaves it out: its pass comes back and decides again.
-	Reader  client.Reader
+	Client  client.Client
 	Manager string
 	// Events records nothing when nil.
 	Events events.EventRecorder
@@ -64,6 +61,7 @@ type Writer struct {
 
 // Write sends what set changes, and returns the object as that left it.
 // Its argument read is the whole object as the pass read it, everybody's conditions included, or as the pass's last write left it.
+// The write goes over the newest of that copy, the cached one and what the last write of this process left.
 // A conflict that it returns is for consistency.ComeBack.
 func Write[T client.Object](ctx context.Context, w Writer, read T, set func(T)) (T, error) {
 	defer writing.take(ctx, read.GetUID())()
@@ -77,29 +75,15 @@ func Write[T client.Object](ctx context.Context, w Writer, read T, set func(T)) 
 		return read, err
 	}
 	p := part[T]{Writer: w, gvk: gvk, read: read, set: set}
-	over := read
-	if w.Reader != nil {
-		cached, err := p.reread(ctx, w.Client)
-		if err != nil {
-			return read, err
-		}
-		if order, err := resourceversion.CompareResourceVersion(cached.GetResourceVersion(), read.GetResourceVersion()); err == nil && order > 0 {
-			over = cached
-		}
+	over, err := p.newest(ctx)
+	if err != nil {
+		return read, err
 	}
-	for tried := false; ; tried = true {
-		patch, err := p.patch(over)
-		if err != nil || patch == nil {
-			return over, err
-		}
-		written, err := p.send(ctx, over, patch)
-		if tried || w.Reader == nil || !apierrors.IsConflict(err) {
-			return written, err
-		}
-		if over, err = p.reread(ctx, w.Reader); err != nil {
-			return read, err
-		}
+	patch, err := p.patch(over)
+	if err != nil || patch == nil {
+		return over, err
 	}
+	return p.send(ctx, over, patch)
 }
 
 // part is what one call of Write lays over a copy.
@@ -119,12 +103,25 @@ func (p part[T]) empty() (T, error) {
 	return obj.(T), nil
 }
 
-func (p part[T]) reread(ctx context.Context, reader client.Reader) (T, error) {
-	current, err := p.empty()
+func (p part[T]) newest(ctx context.Context) (T, error) {
+	cached, err := p.empty()
 	if err != nil {
 		return p.read, err
 	}
-	return current, reader.Get(ctx, client.ObjectKeyFromObject(p.read), current)
+	if err := p.Client.Get(ctx, client.ObjectKeyFromObject(p.read), cached); err != nil {
+		return p.read, err
+	}
+	copies := []T{cached}
+	if left, ok := writing.last(p.read.GetUID()).(T); ok {
+		copies = append(copies, left)
+	}
+	newest := p.read
+	for _, c := range copies {
+		if order, err := resourceversion.CompareResourceVersion(c.GetResourceVersion(), newest.GetResourceVersion()); err == nil && order > 0 {
+			newest = c
+		}
+	}
+	return newest, nil
 }
 
 // patch is locked on over, and nil where set changes nothing.
@@ -182,6 +179,7 @@ func (p part[T]) send(ctx context.Context, over T, patch []byte) (T, error) {
 	if err := consistency.Locked(p.Client.Status().Patch(ctx, written, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(p.Manager))); err != nil {
 		return over, err
 	}
+	writing.keep(written)
 	p.record(p.gvk.Kind, *conditions(over), written)
 	return written, nil
 }
