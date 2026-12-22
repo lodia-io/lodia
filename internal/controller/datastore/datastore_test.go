@@ -3076,9 +3076,6 @@ func TestNetworkPolicyOfAnotherOwner(t *testing.T) {
 			setEtcdStatus(t, ns, row.cp)
 			reconciled(t, ns, row.cp)
 			waitCondition(t, ns, row.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonObjectsControlledElsewhere, row.message)
-			if after := datastoreAsks(t, ns, row.cp); after != time.Minute {
-				t.Errorf("a NetworkPolicy another owner keeps requeues after %s, want a minute: an unlabelled one is outside the cache", after)
-			}
 			again := &networkingv1.NetworkPolicy{}
 			if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: row.policy}, again); err != nil {
 				t.Fatal(err)

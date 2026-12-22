@@ -680,7 +680,7 @@ func attemptOver(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) (res
 	t.Helper()
 	defer consistency.ComeBack(&result, &err)
 	answered := run(t, r, cp)
-	_, unwritten := statuswrite.Write(t.Context(), statuswrite.Writer{Client: controller, Manager: r.Manager}, cp, answered.Lay)
+	_, unwritten := statuswrite.Write(t.Context(), statuswrite.Writer{Client: controller, Manager: r.Manager, Events: r.Events}, cp, answered.Lay)
 	if err := errors.Join(answered.Err, client.IgnoreNotFound(unwritten)); err != nil {
 		return ctrl.Result{}, err
 	}

@@ -31,6 +31,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/metrics"
 )
 
 const (
@@ -47,14 +48,6 @@ const (
 	// A client that leaves less keeps no sample, so that a slow management API never makes a healthy etcd leaderless.
 	etcdCallsTime = time.Second
 )
-
-type EtcdSample struct {
-	// HasLeader says whether a quorum of the voting members names one leader.
-	HasLeader bool
-	// DBSize is the largest among the members, the size that etcd holds against its quota.
-	DBSize *int64
-	Alarms []string
-}
 
 // SampleReconciler samples each etcd for Lodia's metrics, and tells the builder of a member that came back with other data.
 // It writes nothing.
@@ -101,7 +94,7 @@ type kept struct {
 
 type timed struct {
 	from   time.Time
-	sample EtcdSample
+	sample metrics.EtcdSample
 }
 
 // SetupWithManager lets no update through, so that a write of a status adds no call to the etcd.
@@ -191,18 +184,18 @@ func (r *SampleReconciler) sampled(ctx context.Context, cp *lodiav1alpha1.Contro
 
 // sample is false without a client in time, since a slow read of its certificate says nothing about the etcd.
 // It also returns the names of the members, nil when the list failed, and the answers by name.
-func (r *SampleReconciler) sample(ctx context.Context, etcd *etcddruid.Store) (EtcdSample, []string, map[string]answer, bool) {
+func (r *SampleReconciler) sample(ctx context.Context, etcd *etcddruid.Store) (metrics.EtcdSample, []string, map[string]answer, bool) {
 	log := logf.FromContext(ctx).WithValues("etcd", etcd.Name())
 	c, err := r.EtcdClient(ctx, etcd)
 	if err != nil {
 		log.Error(err, "connect to the etcd")
-		return EtcdSample{}, nil, nil, false
+		return metrics.EtcdSample{}, nil, nil, false
 	}
 	defer func() { _ = c.Close() }()
 	deadline, _ := ctx.Deadline()
 	if left := time.Until(deadline); left < etcdCallsTime {
 		log.Error(fmt.Errorf("%s of the pass left, below the %s its calls to the etcd need", left, etcdCallsTime), "connect to the etcd")
-		return EtcdSample{}, nil, nil, false
+		return metrics.EtcdSample{}, nil, nil, false
 	}
 	// A member answers this from its own state
 	// (etcd@v3.5.27 server/etcdserver/api/v3rpc/member.go#L90-L98),
@@ -211,7 +204,7 @@ func (r *SampleReconciler) sample(ctx context.Context, etcd *etcddruid.Store) (E
 	list, err := c.MemberList(ctx, clientv3.WithSerializable())
 	if err != nil {
 		log.Error(err, "list the etcd's members")
-		return EtcdSample{}, nil, nil, true
+		return metrics.EtcdSample{}, nil, nil, true
 	}
 	listed := make([]string, len(list.Members))
 	statuses := make([]*clientv3.StatusResponse, len(list.Members))
@@ -325,8 +318,8 @@ func (r *SampleReconciler) newest(ctx context.Context, cp *lodiav1alpha1.Control
 	return ""
 }
 
-func tally(members []*etcdserverpb.Member, answers []*clientv3.StatusResponse) EtcdSample {
-	var sample EtcdSample
+func tally(members []*etcdserverpb.Member, answers []*clientv3.StatusResponse) metrics.EtcdSample {
+	var sample metrics.EtcdSample
 	voting := 0
 	for _, member := range members {
 		if !member.GetIsLearner() {
@@ -363,7 +356,7 @@ func tally(members []*etcdserverpb.Member, answers []*clientv3.StatusResponse) E
 	return sample
 }
 
-func (r *SampleReconciler) keep(key types.NamespacedName, uid types.UID, start time.Time, sample EtcdSample) {
+func (r *SampleReconciler) keep(key types.NamespacedName, uid types.UID, start time.Time, sample metrics.EtcdSample) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.kept == nil {
@@ -412,18 +405,18 @@ func (r *SampleReconciler) end(key types.NamespacedName) {
 	r.Latches.forget(key)
 }
 
-func (r *SampleReconciler) Sample(key types.NamespacedName, uid types.UID) (EtcdSample, bool) {
+func (r *SampleReconciler) Sample(key types.NamespacedName, uid types.UID) (metrics.EtcdSample, bool) {
 	now := r.Clock.Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	k := r.kept[key]
 	if k == nil || k.uid != uid {
-		return EtcdSample{}, false
+		return metrics.EtcdSample{}, false
 	}
 	for _, s := range []*timed{k.latest, k.previous} {
 		if s != nil && !now.Before(s.from) {
 			return s.sample, true
 		}
 	}
-	return EtcdSample{}, false
+	return metrics.EtcdSample{}, false
 }
