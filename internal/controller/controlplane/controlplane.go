@@ -33,6 +33,7 @@ import (
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/objectwrite"
+	"go.lodia.io/lodia/internal/wake"
 )
 
 const (
@@ -110,7 +111,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 		Named(Name).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, RateLimiter: consistency.BackOff()}).
 		For(&lodiav1alpha1.ControlPlane{}).
-		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(labelled), builder.WithPredicates(readSecrets)).
+		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(wake.Labelled), builder.WithPredicates(readSecrets)).
 		Watches(&lodiav1alpha1.CredentialRotation{}, handler.EnqueueRequestsFromMapFunc(rotated))
 	r.Decider.Watch(b)
 	r.Datastore.Watch(b)

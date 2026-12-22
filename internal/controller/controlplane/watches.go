@@ -30,14 +30,6 @@ func isRead(secret client.Object) bool {
 	return ok && (pki.Reserved(cp, secret.GetName()) || secret.GetName() == lodiav1alpha1.EtcdBackupSecret.Name(cp))
 }
 
-func labelled(_ context.Context, secret client.Object) []reconcile.Request {
-	cp, ok := secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
-	if !ok {
-		return nil
-	}
-	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: secret.GetNamespace(), Name: cp}}}
-}
-
 func rotated(_ context.Context, rotation client.Object) []reconcile.Request {
 	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: rotation.GetNamespace(), Name: rotation.(*lodiav1alpha1.CredentialRotation).Spec.ControlPlaneRef.Name}}}
 }

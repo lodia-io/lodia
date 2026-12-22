@@ -80,7 +80,4 @@ func TestTheBuilderWakesForTheSecretsThatItReadsAndForNoOther(t *testing.T) {
 			}
 		}
 	}
-	if requests := labelled(t.Context(), secret("dev-ca-bundle", dev)); len(requests) != 1 || requests[0].NamespacedName != (types.NamespacedName{Namespace: "team-a", Name: "dev"}) {
-		t.Errorf("a Secret of dev's in team-a brings %v, want a pass over that ControlPlane", requests)
-	}
 }

@@ -31,7 +31,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
@@ -98,7 +97,7 @@ func (r *BackupRehearsalReconciler) SetupWithManager(mgr ctrl.Manager, workers i
 		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(backupRehearsalWatch)).
 		Owns(r.Druid.StoreObject(), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Owns(&batchv1.Job{}).
-		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(controlPlaneOf), builder.WithPredicates(predicate.NewPredicateFuncs(isBackupSecret))).
+		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(wake.Labelled), builder.WithPredicates(predicate.NewPredicateFuncs(isBackupSecret))).
 		Complete(r)
 }
 
@@ -119,14 +118,6 @@ func backupRehearsalWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlP
 func isBackupSecret(secret client.Object) bool {
 	cp, ok := secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
 	return ok && secret.GetName() == lodiav1alpha1.EtcdBackupSecret.Name(cp)
-}
-
-func controlPlaneOf(_ context.Context, secret client.Object) []reconcile.Request {
-	name, ok := secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
-	if !ok {
-		return nil
-	}
-	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: secret.GetNamespace(), Name: name}}}
 }
 
 // cycle is a pass over the rehearsals of a ControlPlane's snapshots.

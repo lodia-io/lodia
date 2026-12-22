@@ -8,6 +8,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -100,5 +101,16 @@ func TestAnEndpointWakesByWhetherItIsThereAndByItsAPIServer(t *testing.T) {
 		if got := endpoint.Update(event.UpdateEvent{ObjectOld: before, ObjectNew: after}); got != c.wakes {
 			t.Errorf("%s wakes: %t, want %t", c.name, got, c.wakes)
 		}
+	}
+}
+
+func TestALabelledObjectWakesForItsControlPlane(t *testing.T) {
+	labelled := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev-ca-bundle", Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: "dev"}}}
+	if got, want := wake.Labelled(t.Context(), labelled), (types.NamespacedName{Namespace: "team-a", Name: "dev"}); len(got) != 1 || got[0].NamespacedName != want {
+		t.Errorf("an object of dev's in team-a brings %v, want a pass over %s", got, want)
+	}
+	labelled.Labels = nil
+	if got := wake.Labelled(t.Context(), labelled); len(got) > 0 {
+		t.Errorf("an object without the label brings %v", got)
 	}
 }
