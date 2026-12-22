@@ -8,15 +8,18 @@ import (
 	"crypto/x509"
 	"net/netip"
 	"reflect"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
+	"github.com/go-logr/logr"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -24,10 +27,14 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	toolscache "k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/config"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/recorder"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
@@ -288,6 +295,47 @@ func (l *liveSecrets) Get(_ context.Context, key client.ObjectKey, obj client.Ob
 
 func (l *liveSecrets) List(context.Context, client.ObjectList, ...client.ListOption) error {
 	return nil
+}
+
+type unstarted struct {
+	managerOf
+	added []manager.Runnable
+}
+
+func (u *unstarted) GetControllerOptions() config.Controller {
+	return config.Controller{SkipNameValidation: new(true)}
+}
+func (u *unstarted) GetLogger() logr.Logger                         { return logr.Discard() }
+func (u *unstarted) GetRESTMapper() meta.RESTMapper                 { return nil }
+func (u *unstarted) GetEventRecorder(string) recorder.EventRecorder { return nil }
+
+func (u *unstarted) Add(r manager.Runnable) error {
+	u.added = append(u.added, r)
+	return nil
+}
+
+func TestAPassThatFailedComesBackAfterASecondDoublingToAMinute(t *testing.T) {
+	mgr := &unstarted{managerOf: managerOf{cache: cacheOf{}, reader: &liveSecrets{}}}
+	c := controllersOf(t, mgr, Inputs{Config: DefaultConfig()})
+	for _, r := range []interface {
+		SetupWithManager(ctrl.Manager, int) error
+	}{c.controlPlane, c.tenant, c.health, c.rehearsal, c.backupRehearsal} {
+		if err := r.SetupWithManager(mgr, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, time.Minute, time.Minute}
+	for _, runnable := range mgr.added {
+		controller := reflect.ValueOf(runnable).Elem()
+		limiter := controller.FieldByName("RateLimiter").Interface().(workqueue.TypedRateLimiter[ctrl.Request])
+		var got []time.Duration
+		for range want {
+			got = append(got, limiter.When(ctrl.Request{}))
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("a pass of %s that fails again and again comes back after %v, want %v", controller.FieldByName("Name"), got, want)
+		}
+	}
 }
 
 func TestEachControllerPutsWhatItWritesAndReadsLiveOnARecordOfItsOwn(t *testing.T) {

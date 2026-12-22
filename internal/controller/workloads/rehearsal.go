@@ -101,7 +101,7 @@ func (r *RehearsalReconciler) SetupWithManager(mgr ctrl.Manager, workers int) er
 	r.Events = mgr.GetEventRecorder("lodia.io/" + RehearsalName)
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(RehearsalName).
-		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
+		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute, RateLimiter: consistency.BackOff()}).
 		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(rehearsalWatch)).
 		Owns(&corev1.Pod{}).
 		Complete(r)

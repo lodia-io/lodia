@@ -11,12 +11,21 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 )
 
 // Stale is Cluster API's requeue of a pass whose cache is behind its own last write
 // (https://github.com/kubernetes-sigs/cluster-api/blob/14c7c320f8c7264424a4761f28525a7a4907e29e/util/controller/controller.go#L38).
 const Stale = 100 * time.Millisecond
+
+// BackOff brings a pass that failed back after a second, doubling to a minute.
+// By controller-runtime's own, from 5 ms to 1,000 s, a tenant could wait a quarter of an hour after what failed its passes is over
+// (https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/controller/controller.go#L270-L273).
+// It counts the failures of each request, so every controller has one of its own.
+func BackOff() workqueue.TypedRateLimiter[ctrl.Request] {
+	return workqueue.NewTypedItemExponentialFailureRateLimiter[ctrl.Request](time.Second, time.Minute)
+}
 
 type conflict struct{ error }
 
