@@ -6,6 +6,7 @@ package operator
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -34,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/recorder"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -295,8 +297,9 @@ func (c cacheOf) GetInformer(_ context.Context, obj client.Object, _ ...cache.In
 }
 
 type liveSecrets struct {
-	secrets secretsOf
-	reads   atomic.Int32
+	secrets  secretsOf
+	unlisted error
+	reads    atomic.Int32
 }
 
 func (l *liveSecrets) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
@@ -310,7 +313,7 @@ func (l *liveSecrets) Get(_ context.Context, key client.ObjectKey, obj client.Ob
 }
 
 func (l *liveSecrets) List(context.Context, client.ObjectList, ...client.ListOption) error {
-	return nil
+	return l.unlisted
 }
 
 type unstarted struct {
@@ -350,6 +353,23 @@ func TestAPassThatFailedComesBackAfterASecondDoublingToAMinute(t *testing.T) {
 		}
 		if !slices.Equal(got, want) {
 			t.Errorf("a pass of %s that fails again and again comes back after %v, want %v", controller.FieldByName("Name"), got, want)
+		}
+	}
+}
+
+func TestAPassThatCannotBeginFailsWithTheErrorOfItsRecord(t *testing.T) {
+	unlisted := errors.New("injected: the API server does not answer")
+	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{unlisted: unlisted}}, Inputs{Config: DefaultConfig()})
+	for name, r := range map[string]reconcile.Reconciler{
+		"the builder":                c.controlPlane,
+		"PKI":                        c.pki,
+		"Tenant":                     c.tenant,
+		"Health":                     c.health,
+		"the rehearsal of a minor":   c.rehearsal,
+		"the rehearsal of a restore": c.backupRehearsal,
+	} {
+		if result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "team-a", Name: "dev"}}); !errors.Is(err, unlisted) {
+			t.Errorf("a pass of %s whose first list fails returns %+v and the error %v, want the list's", name, result, err)
 		}
 	}
 }
