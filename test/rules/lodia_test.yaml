@@ -22068,6 +22068,43 @@ tests:
               severity: warning
             exp_annotations: *a70
 
+  - name: 'LodiaCacheBehind above 300 seconds in one of two pods, and for 4 minutes after that pod is gone'
+    interval: 30s
+    input_series:
+      - series: 'lodia_cache_behind_seconds{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443"}'
+        values: '0+30x12 stale'
+      - series: 'lodia_cache_behind_seconds{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-b",instance="10.0.0.2:8443"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LodiaCacheBehind
+      - eval_time: 5m30s
+        alertname: LodiaCacheBehind
+        exp_alerts:
+          - exp_labels:
+              container: lodia
+              endpoint: metrics
+              job: lodia
+              namespace: lodia-system
+              service: lodia-metrics
+              severity: critical
+            exp_annotations: &a71
+              runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiacachebehind'
+              summary: 'Lodia''s cache has been behind its own writes for more than 5 minutes, so clusters wait.'
+      - eval_time: 10m
+        alertname: LodiaCacheBehind
+        exp_alerts:
+          - exp_labels:
+              container: lodia
+              endpoint: metrics
+              job: lodia
+              namespace: lodia-system
+              service: lodia-metrics
+              severity: critical
+            exp_annotations: *a71
+      - eval_time: 10m30s
+        alertname: LodiaCacheBehind
+
   - name: 'LodiaHealthSamplingLate on one pass more than 10 seconds late, for 10 minutes'
     interval: 30s
     input_series:
@@ -22092,7 +22129,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a71
+            exp_annotations: &a72
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiahealthsamplinglate'
               summary: 'A pass of health-nodes started more than 10 seconds after its due time in the last 10 minutes.'
       - eval_time: 14m
@@ -22105,7 +22142,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a71
+            exp_annotations: *a72
       - eval_time: 18m
         alertname: LodiaHealthSamplingLate
         exp_alerts:
@@ -22116,7 +22153,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a71
+            exp_annotations: *a72
       - eval_time: 30m
         alertname: LodiaHealthSamplingLate
 
@@ -22198,7 +22235,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a71
+            exp_annotations: *a72
       - eval_time: 6m30s
         alertname: LodiaHealthSamplingLate
         exp_alerts:
@@ -22209,7 +22246,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a71
+            exp_annotations: *a72
       - eval_time: 7m
         alertname: LodiaHealthSamplingLate
         exp_alerts:
@@ -22220,7 +22257,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a71
+            exp_annotations: *a72
       - eval_time: 9m30s
         alertname: LodiaHealthSamplingLate
         exp_alerts:
@@ -22231,7 +22268,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a71
+            exp_annotations: *a72
       - eval_time: 10m
         alertname: LodiaHealthSamplingLate
         exp_alerts:
@@ -22242,7 +22279,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a71
+            exp_annotations: *a72
       - eval_time: 11m
         alertname: LodiaHealthSamplingLate
         exp_alerts:
@@ -22253,7 +22290,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a71
+            exp_annotations: *a72
 
   - name: 'LodiaKubernetesEndOfSupport on each side of 30 days, past the date, also while paused or not Ready'
     interval: 30s
@@ -23328,7 +23365,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a72
+            exp_annotations: &a73
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiakubernetesendofsupport'
               summary: 'The Kubernetes minor of ControlPlane tenants/near reaches its end of support within 30 days, or has reached it.'
           - exp_labels:
@@ -23339,7 +23376,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a73
+            exp_annotations: &a74
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiakubernetesendofsupport'
               summary: 'The Kubernetes minor of ControlPlane tenants/past reaches its end of support within 30 days, or has reached it.'
           - exp_labels:
@@ -23350,7 +23387,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a74
+            exp_annotations: &a75
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiakubernetesendofsupport'
               summary: 'The Kubernetes minor of ControlPlane tenants/paused reaches its end of support within 30 days, or has reached it.'
           - exp_labels:
@@ -23361,7 +23398,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a75
+            exp_annotations: &a76
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiakubernetesendofsupport'
               summary: 'The Kubernetes minor of ControlPlane tenants/unready reaches its end of support within 30 days, or has reached it.'
       - eval_time: 2h
@@ -23375,7 +23412,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a72
+            exp_annotations: *a73
           - exp_labels:
               container: lodia
               controlplane: past
@@ -23384,7 +23421,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a73
+            exp_annotations: *a74
           - exp_labels:
               container: lodia
               controlplane: paused
@@ -23393,7 +23430,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a74
+            exp_annotations: *a75
           - exp_labels:
               container: lodia
               controlplane: unready
@@ -23402,7 +23439,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a75
+            exp_annotations: *a76
       - eval_time: 2h30s
         alertname: LodiaKubernetesEndOfSupport
         exp_alerts:
@@ -23414,7 +23451,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a76
+            exp_annotations: &a77
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiakubernetesendofsupport'
               summary: 'The Kubernetes minor of ControlPlane tenants/crossing reaches its end of support within 30 days, or has reached it.'
           - exp_labels:
@@ -23425,7 +23462,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a72
+            exp_annotations: *a73
           - exp_labels:
               container: lodia
               controlplane: past
@@ -23434,7 +23471,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a73
+            exp_annotations: *a74
           - exp_labels:
               container: lodia
               controlplane: paused
@@ -23443,7 +23480,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a74
+            exp_annotations: *a75
           - exp_labels:
               container: lodia
               controlplane: unready
@@ -23452,7 +23489,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a75
+            exp_annotations: *a76
 
   - name: 'LodiaKubernetesEndOfSupport fires throughout a failover'
     interval: 30s
@@ -23473,7 +23510,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a77
+            exp_annotations: &a78
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiakubernetesendofsupport'
               summary: 'The Kubernetes minor of ControlPlane tenants/a reaches its end of support within 30 days, or has reached it.'
       - eval_time: 1h30s
@@ -23487,7 +23524,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a77
+            exp_annotations: *a78
       - eval_time: 1h3m30s
         alertname: LodiaKubernetesEndOfSupport
         exp_alerts:
@@ -23499,7 +23536,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a77
+            exp_annotations: *a78
       - eval_time: 1h4m
         alertname: LodiaKubernetesEndOfSupport
         exp_alerts:
@@ -23511,4 +23548,4 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a77
+            exp_annotations: *a78
