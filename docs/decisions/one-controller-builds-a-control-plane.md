@@ -28,8 +28,8 @@ These rules hold it together:
 - **A slot is taken under a fence** that is held from the decision to its write, and never while a part acts.
 - **A fleet that cannot be read stops only the change that needs a slot.**
 - **What etcd's sampler tells is decided again until a pass finds it on record.**
-  It dials etcd, so it stays a controller, and writes no status.
-- While a tenant is paused no part runs, and the status alone is written.
+  It dials etcd, so it stays a controller.
+- While a tenant is paused, the status alone is written.
 - While it is deleted etcd's part alone runs, and drops the finalizer last.
 
 ## Why
@@ -43,7 +43,6 @@ These rules hold it together:
 
 ## Rejected
 
-- **Controllers that meet in the conditions:** see above.
 - **A status written by each part:** several writes in a pass, and between them a decision by half of what it found.
 - **One deadline for the whole pass:** a part that hangs would take the time of those after it.
 - **A pass that acts at once on what it decides:** after a crash nobody would know that the slot was taken.
@@ -53,10 +52,9 @@ These rules hold it together:
 
 - A change that needs two decisions takes two passes: the grant of a release is on record before its first object is written.
 - A webhook that hangs holds each worker whose pass writes an object that it checks, for three minutes at most.
-  At rest nothing is written.
-  A new process of Lodia sends each object once, so then all tenants wait in line behind it, and what runs goes on.
+  A new process of Lodia sends each object once, so then all tenants wait behind it, and what runs goes on.
 - A failure brings the pass back after a second, then after twice as long each time, up to a minute.
-- What the builder does grows in a part, in the part's package, and not in the pass.
+- What the builder does grows in a part's package, and not in the pass.
 - What another controller writes to the status while a pass runs stays: the write [names only what changed](independent-controllers.md), and is refused over a copy that it has not seen.
 
 ## Code
