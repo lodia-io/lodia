@@ -1228,20 +1228,14 @@ func TestAPassOnACacheBehindTheBackupRehearsalsLastWriteSendsNoRequest(t *testin
 	t.Parallel()
 	ns := leftAlone(t)
 	cp := controlPlane(ns, "behind", "")
-	cp.Finalizers = []string{lodiav1alpha1.DatastoreFinalizer}
 	if err := k8s.Create(t.Context(), cp); err != nil {
 		t.Fatal(err)
 	}
-	behind := getControlPlane(t, ns, cp.Name)
-	r := &datastore.BackupRehearsalReconciler{Client: k8s, Reader: k8s, Druid: newDruid()}
-	mustPass(t, r, ns, cp.Name)
-	if getControlPlane(t, ns, cp.Name).ResourceVersion == behind.ResourceVersion {
-		t.Fatal("the first pass wrote nothing")
-	}
 	var requests testenv.Requests
-	r.Client, r.Reader = requests.Cache(k8s, behind), requests.Server(k8s)
-	if result := mustPass(t, r, ns, cp.Name); result.RequeueAfter != consistency.Stale || requests.Sent() != 0 {
-		t.Errorf("a pass on a cache behind its own last write requeues after %s and sent %d requests, want %s and none", result.RequeueAfter, requests.Sent(), consistency.Stale)
+	server := requests.Server(k8s)
+	result, err := passOf(t, &datastore.BackupRehearsalReconciler{Client: server, Reader: server, Record: testenv.Behind(t, cp), Druid: newDruid()}, ns, cp.Name)
+	if err != nil || result.RequeueAfter != consistency.Stale || requests.Sent() != 0 {
+		t.Errorf("a pass on a cache behind the backup rehearsal's last write returned %+v, %v after %d requests, want a requeue after %s and none", result, err, requests.Sent(), consistency.Stale)
 	}
 }
 

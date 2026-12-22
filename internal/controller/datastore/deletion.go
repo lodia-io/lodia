@@ -232,7 +232,12 @@ func (r *Reconciler) refreshCopy(ctx context.Context, cp *lodiav1alpha1.ControlP
 		logf.FromContext(ctx).Info("leaving the credentials copy as it is: the class's Secret names another store", "secret", existing.Name)
 		return nil
 	}
-	return consistency.Locked(r.Apply(ctx, copyApply(cp, data, held(existing)).WithUID(existing.UID), client.FieldOwner(FieldManager), client.ForceOwnership))
+	secret, err := copyContent(cp, data, held(existing))
+	if err != nil {
+		return err
+	}
+	secret.SetUID(existing.UID)
+	return consistency.Locked(r.Apply(ctx, client.ApplyConfigurationFromUnstructured(secret), client.FieldOwner(FieldManager), client.ForceOwnership))
 }
 
 func sameStore(provider lodiav1alpha1.StoreProvider, a, b map[string][]byte) bool {

@@ -23,11 +23,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/client-go/util/keyutil"
 	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -36,6 +34,7 @@ import (
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/operator"
+	"go.lodia.io/lodia/internal/testenv"
 )
 
 func TestAFreshTenantIssuesItsFirstSignerInOnePass(t *testing.T) {
@@ -452,7 +451,7 @@ func (c refusingNth) refused() bool {
 }
 
 func (c refusingNth) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-	if _, ok := obj.(*corev1ac.SecretApplyConfiguration); ok && c.refused() {
+	if _, ok := obj.(client.Object); ok && c.refused() {
 		return errors.New("the API server refused the apply")
 	}
 	return c.Client.Apply(ctx, obj, opts...)
@@ -562,7 +561,7 @@ type lateInASecond struct {
 }
 
 func (c lateInASecond) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-	if s, ok := obj.(*corev1ac.SecretApplyConfiguration); ok && *s.GetName() == c.secret {
+	if s, ok := obj.(client.Object); ok && s.GetName() == c.secret {
 		time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(1600 * time.Millisecond)))
 		*c.written = time.Now()
 	}
@@ -1445,7 +1444,7 @@ func TestASecretQuotaHoldsTheStagedSignerUntilItGoes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	options.DefaultNamespaces = map[string]cache.Config{cp.Namespace: {}}
+	options.NewInformer = testenv.Within(cp.Namespace)
 	options.ReaderFailOnMissingInformer = true
 	mgr, err := ctrl.NewManager(controllerCfg, ctrl.Options{
 		Scheme:                 scheme,
@@ -1459,7 +1458,11 @@ func TestASecretQuotaHoldsTheStagedSignerUntilItGoes(t *testing.T) {
 	}
 	r := newReconciler(time.Hour)
 	r.SignerPropagation = 2 * time.Second
-	r.Client, r.Reader = mgr.GetClient(), mgr.GetAPIReader()
+	recorded, err := testenv.Records(mgr, operator.Served{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Record, r.Client, r.Reader = recorded()
 	if err := r.SetupWithManager(mgr, 1); err != nil {
 		t.Fatal(err)
 	}

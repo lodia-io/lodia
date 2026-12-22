@@ -10,26 +10,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
-
-	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
 type Requests struct{ sent atomic.Int32 }
 
 func (r *Requests) Sent() int { return int(r.sent.Load()) }
-
-// Cache is c as a cache that holds behind for its ControlPlane: its reads are no requests, and its writes are.
-func (r *Requests) Cache(c client.WithWatch, behind *lodiav1alpha1.ControlPlane) client.WithWatch {
-	funcs := r.writes()
-	funcs.Get = func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-		if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok && key == client.ObjectKeyFromObject(behind) {
-			behind.DeepCopyInto(cp)
-			return nil
-		}
-		return c.Get(ctx, key, obj, opts...)
-	}
-	return interceptor.NewClient(c, funcs)
-}
 
 func (r *Requests) Server(c client.WithWatch) client.WithWatch {
 	funcs := r.writes()

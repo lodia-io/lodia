@@ -164,13 +164,19 @@ func TestMain(m *testing.M) {
 	}
 	mgr := env.Manager(env.AsController("workloads"), true, operator.DiscoveryConfig{URL: discoveryURL, Namespace: discoveryNamespace})
 	apiReader = mgr.GetAPIReader()
+	served := operator.Served{GatewayAPI: true, BackendTrafficPolicy: true}
+	recorded, err := testenv.Records(mgr, served)
+	if err != nil {
+		env.Fatal("records", err)
+	}
+	record, recording, reader := recorded()
 	managerReads = &reads{
-		Client: mgr.GetClient(), paused: map[client.ObjectKey]int64{}, targets: map[client.ObjectKey]*lodiav1alpha1.Target{},
+		Client: recording, paused: map[client.ObjectKey]int64{}, targets: map[client.ObjectKey]*lodiav1alpha1.Target{},
 		conditions: map[client.ObjectKey][]metav1.Condition{}, dataHashes: map[client.ObjectKey]string{}, datastores: map[client.ObjectKey][]lodiav1alpha1.HostPort{},
 	}
 	secrets := secretcache.New(mgr.GetCache(), apiReader)
 	reconciler := &workloads.Reconciler{
-		Client: managerReads, Reader: apiReader, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, BackendTrafficPolicy: true,
+		Client: managerReads, Reader: reader, Record: record, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, BackendTrafficPolicy: true,
 		Network: network, Resources: resources, Revision: revision, DiscoveryURL: discoveryURL, DiscoveryNamespace: discoveryNamespace, Secrets: secrets,
 	}
 	if err := reconciler.SetupWithManager(mgr, 1); err != nil {
@@ -183,7 +189,20 @@ func TestMain(m *testing.M) {
 			Network: network, Resources: resources, Druid: &etcddruid.Engine{}, OperatorNamespace: operatorNamespace, MaxConcurrent: 1, Timeout: 5 * time.Second, Dial: copies.dial,
 		}
 	}
-	if err := newRehearsal().SetupWithManager(mgr, 2); err != nil {
+	startedRehearsal = func() (*workloads.RehearsalReconciler, error) {
+		recorded, err := testenv.Records(mgr, served)
+		if err != nil {
+			return nil, err
+		}
+		r := newRehearsal()
+		r.Record, r.Client, r.Reader = recorded()
+		return r, nil
+	}
+	rehearses, err := startedRehearsal()
+	if err != nil {
+		env.Fatal("records of the rehearsal", err)
+	}
+	if err := rehearses.SetupWithManager(mgr, 2); err != nil {
 		env.Fatal("rehearsal", err)
 	}
 	env.StartManager(mgr)
@@ -981,7 +1000,7 @@ func TestOutsideGatewayModeAHeldOrRefusedServiceKeepsThePublishedEndpoint(t *tes
 	}
 }
 
-func TestOutsideGatewayModeAPassReadsTheControlPlaneLiveOnceAndNothingOfTheGatewayAPI(t *testing.T) {
+func TestOutsideGatewayModeAPassReadsNeitherTheControlPlaneLiveNorTheGatewayAPI(t *testing.T) {
 	for mode, cp := range map[string]*lodiav1alpha1.ControlPlane{"loadBalancer": running(t), "nodePort": runningOnNodePort(t)} {
 		t.Run(mode, func(t *testing.T) {
 			var live, gatewayAPI atomic.Int32
@@ -1010,8 +1029,8 @@ func TestOutsideGatewayModeAPassReadsTheControlPlaneLiveOnceAndNothingOfTheGatew
 			if _, err := decide(t, r, cp); err != nil {
 				t.Fatal(err)
 			}
-			if live.Load() != 1 || gatewayAPI.Load() != 0 {
-				t.Errorf("the pass read the ControlPlane live %d times and the Gateway API %d times, want once and never", live.Load(), gatewayAPI.Load())
+			if live.Load() != 0 || gatewayAPI.Load() != 0 {
+				t.Errorf("the pass read the ControlPlane live %d times and the Gateway API %d times, want never", live.Load(), gatewayAPI.Load())
 			}
 			if err := expectCondition(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady); err != nil {
 				t.Error(err)
@@ -1030,22 +1049,11 @@ func TestAPassWhoseStatusWritesConflictComesBackWithoutAnError(t *testing.T) {
 }
 
 func TestAPassOnACacheBehindWorkloadsLastWriteSendsNoRequest(t *testing.T) {
-	cp := running(t)
-	pause(t, cp)
-	testenv.Eventually(t, func() error {
-		fresh := get(t, cp)
-		fresh.Finalizers = []string{"test.lodia.io/keep"}
-		return k8s.Update(t.Context(), fresh)
-	})
-	behind := get(t, cp)
-	behind.Spec.Paused = new(false)
-	r := operatorAt(unpaused(), revision)
-	passOf(t, r, cp)
-	if written := get(t, cp); written.ResourceVersion == behind.ResourceVersion {
-		t.Fatal("the first pass wrote no status")
-	}
+	cp := controlPlane(t, loadBalancer())
 	var requests testenv.Requests
-	r.Client, r.Reader = requests.Cache(k8s, behind), requests.Server(k8s)
+	server := requests.Server(k8s)
+	r := operatorAt(server, revision)
+	r.Reader, r.Record = server, testenv.Behind(t, cp)
 	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 	if err != nil || result.RequeueAfter != consistency.Stale || requests.Sent() != 0 {
 		t.Errorf("a pass on a cache behind Workloads' last write returned %+v, %v after %d requests, want a requeue after %s and none", result, err, requests.Sent(), consistency.Stale)
@@ -1380,26 +1388,18 @@ func TestAWaitThatCannotReadWritesNothing(t *testing.T) {
 	}
 
 	injected := errors.New("injected: the API server did not answer")
-	failing := func(fails func(client.Object) bool) client.WithWatch {
-		return interceptor.NewClient(k8s, interceptor.Funcs{
-			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				if fails(obj) {
-					return injected
-				}
-				return c.Get(ctx, key, obj, opts...)
-			},
-		})
-	}
 	var failed atomic.Bool
-	deployments := failing(func(obj client.Object) bool { _, ok := obj.(*appsv1.Deployment); return ok && !failed.Swap(true) })
-	controlPlanes := failing(func(obj client.Object) bool { _, ok := obj.(*lodiav1alpha1.ControlPlane); return ok })
-	for name, reconciler := range map[string]*workloads.Reconciler{
-		"its Deployments":                {Client: noControlPlaneWrite(t, deployments), Reader: k8s, SignerImage: signerImage, ExecImage: execImage, Network: network, Resources: resources, Revision: revision},
-		"APIServerReady from the server": {Client: noControlPlaneWrite(t, k8s), Reader: controlPlanes, SignerImage: signerImage, ExecImage: execImage, Network: network, Resources: resources, Revision: revision},
-	} {
-		if _, err := decide(t, reconciler, cp); !errors.Is(err, injected) {
-			t.Fatalf("a pass that cannot read %s returned %v, want the read's error", name, err)
-		}
+	deployments := interceptor.NewClient(k8s, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*appsv1.Deployment); ok && !failed.Swap(true) {
+				return injected
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	r := &workloads.Reconciler{Client: noControlPlaneWrite(t, deployments), Reader: k8s, SignerImage: signerImage, ExecImage: execImage, Network: network, Resources: resources, Revision: revision}
+	if _, err := decide(t, r, cp); !errors.Is(err, injected) {
+		t.Fatalf("a pass that cannot read its Deployments returned %v, want the read's error", err)
 	}
 }
 
@@ -1641,7 +1641,7 @@ func decide(t *testing.T, r reconciler, cp *lodiav1alpha1.ControlPlane) (result 
 	testenv.Eventually(t, func() error {
 		result, err = r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 		if err == nil && result.RequeueAfter == consistency.Stale {
-			return errors.New("the pass found its copy of the ControlPlane behind the server's")
+			return errors.New("another write came before the pass's")
 		}
 		return nil
 	})

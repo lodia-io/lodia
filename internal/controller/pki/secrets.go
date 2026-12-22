@@ -40,6 +40,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/restore"
@@ -1499,7 +1500,11 @@ func (r *Reconciler) write(ctx context.Context, t *tenant, name string, typ core
 	if immutable {
 		secret.WithImmutable(true)
 	}
-	if err := r.Apply(ctx, secret, client.FieldOwner(fieldManager), client.ForceOwnership); err != nil {
+	applied, err := consistency.Content(secret)
+	if err != nil {
+		return err
+	}
+	if err := r.Apply(ctx, client.ApplyConfigurationFromUnstructured(applied), client.FieldOwner(fieldManager), client.ForceOwnership); err != nil {
 		return fmt.Errorf("apply Secret %s: %w", name, err)
 	}
 	t.existing[name] = &corev1.Secret{

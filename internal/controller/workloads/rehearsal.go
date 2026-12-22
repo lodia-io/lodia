@@ -64,6 +64,7 @@ type RehearsalReconciler struct {
 	client.Client
 	// Reader reads past the cache.
 	Reader client.Reader
+	Record *consistency.Record
 	// Secrets gives the data of a Secret, which the cache leaves out.
 	Secrets           client.Reader
 	Events            events.EventRecorder
@@ -81,8 +82,7 @@ type RehearsalReconciler struct {
 	// Dial is for tests.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 
-	places  fence.Fence
-	written consistency.Writes
+	places fence.Fence
 
 	mu      sync.Mutex
 	tenants *tenantclient.Clients
@@ -145,11 +145,17 @@ func rehearsalWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 
 func (r *RehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	defer consistency.ComeBack(&result, &err)
+	ctx, begins, err := r.Record.Begin(ctx, req.NamespacedName)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !begins {
+		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
+	}
 	stored := &lodiav1alpha1.ControlPlane{}
 	if err := r.Get(ctx, req.NamespacedName, stored); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.forget(req.NamespacedName)
-			r.written.Forget(req.NamespacedName)
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -175,13 +181,6 @@ func (r *RehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	version, wanted := r.rehearsing(cp)
 	if !wanted {
 		return ctrl.Result{}, r.remove(ctx, cp, pod)
-	}
-	usable, err := r.written.Usable(ctx, r.Reader, cp)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if !usable {
-		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
 	verdict := verdictOf(cp, version)
 	if verdict != nil && verdict.Status == metav1.ConditionTrue {
@@ -581,7 +580,7 @@ func (r *RehearsalReconciler) refused(ctx context.Context, stored *lodiav1alpha1
 }
 
 func (r *RehearsalReconciler) report(ctx context.Context, stored *lodiav1alpha1.ControlPlane, version string, status metav1.ConditionStatus, reason, message string) error {
-	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: RehearsalFieldManager, Events: r.Events, Writes: &r.written}
+	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: RehearsalFieldManager, Events: r.Events}
 	_, err := statuswrite.Write(ctx, w, stored, func(next *lodiav1alpha1.ControlPlane) {
 		next.Status.Rehearsal = lodiav1alpha1.RehearsalStatus{Version: version}
 		meta.SetStatusCondition(&next.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionRehearsed, Status: status, Reason: reason, Message: message, ObservedGeneration: stored.Generation})

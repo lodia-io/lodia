@@ -13,8 +13,12 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
@@ -33,6 +37,7 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/controller/health"
 	"go.lodia.io/lodia/internal/controller/lifecycle"
@@ -104,32 +109,82 @@ func Discover(cfg *rest.Config) (Served, error) {
 	return s, nil
 }
 
-// Cache holds Lodia's own kinds, TLSRoutes and Gateways whole, and never the data of a Secret, whichever informer reads it.
-// Of any other kind it holds what carries Lodia's label, but for the three exceptions below.
-func Cache(gatewayAPI bool, published DiscoveryConfig) (cache.Options, error) {
+// Kinds are those that Lodia's controllers write, as Cache holds them.
+func Kinds(served Served) ([]consistency.Kind, error) {
+	labelled, err := ofControlPlanes()
+	if err != nil {
+		return nil, err
+	}
+	rehearsals, err := labels.NewRequirement(lodiav1alpha1.ComponentLabel, selection.Equals, []string{lodiav1alpha1.RehearsalComponent})
+	if err != nil {
+		return nil, err
+	}
+	druid := &etcddruid.Engine{}
+	kinds := []consistency.Kind{
+		{Object: &lodiav1alpha1.ControlPlane{}, Selector: labels.Everything()},
+		{Object: &lodiav1alpha1.Backup{}, Selector: labels.Everything()},
+		{Object: &lodiav1alpha1.CredentialRotation{}, Selector: labels.Everything()},
+		{Object: &appsv1.Deployment{}, Selector: labelled},
+		{Object: &corev1.Service{}, Selector: labelled},
+		{Object: metadataOf(corev1.SchemeGroupVersion.WithKind("ConfigMap")), Selector: labelled},
+		{Object: metadataOf(corev1.SchemeGroupVersion.WithKind("Secret")), Selector: labelled},
+		{Object: &networkingv1.NetworkPolicy{}, Selector: labelled},
+		{Object: &policyv1.PodDisruptionBudget{}, Selector: labelled},
+		{Object: &batchv1.Job{}, Selector: labelled},
+		{Object: druid.StoreObject(), Selector: labelled},
+		{Object: druid.CopyTaskObject(), Selector: labelled},
+		{Object: druid.SnapshotTaskObject(), Selector: labelled},
+		{Object: metadataOf(appsv1.SchemeGroupVersion.WithKind("StatefulSet")), Selector: etcddruid.Labelled()},
+		// The pods of rehearsals alone. A cached list of a control plane's other Pods is empty, without an error.
+		{Object: &corev1.Pod{}, Selector: labelled.Add(*rehearsals)},
+	}
+	if served.GatewayAPI {
+		kinds = append(kinds, consistency.Kind{Object: &gatewayv1.TLSRoute{}, Selector: labels.Everything()})
+	}
+	if served.BackendTrafficPolicy {
+		kinds = append(kinds, consistency.Kind{Object: &envoygateway.BackendTrafficPolicy{}, Selector: labelled})
+	}
+	return kinds, nil
+}
+
+func ofControlPlanes() (labels.Selector, error) {
 	labelled, err := labels.NewRequirement(lodiav1alpha1.ControlPlaneLabel, selection.Exists, nil)
+	if err != nil {
+		return nil, err
+	}
+	return labels.NewSelector().Add(*labelled), nil
+}
+
+func metadataOf(gvk schema.GroupVersionKind) *metav1.PartialObjectMetadata {
+	m := &metav1.PartialObjectMetadata{}
+	m.SetGroupVersionKind(gvk)
+	return m
+}
+
+// Cache holds Lodia's own kinds, TLSRoutes and Gateways whole, and never the data of a Secret, whichever informer reads it.
+// Of any other kind it holds what carries Lodia's label, but for the exceptions in Kinds and below.
+func Cache(gatewayAPI bool, published DiscoveryConfig) (cache.Options, error) {
+	labelled, err := ofControlPlanes()
 	if err != nil {
 		return cache.Options{}, err
 	}
-	rehearsals, err := labels.NewRequirement(lodiav1alpha1.ComponentLabel, selection.Equals, []string{lodiav1alpha1.RehearsalComponent})
+	kinds, err := Kinds(Served{GatewayAPI: gatewayAPI})
 	if err != nil {
 		return cache.Options{}, err
 	}
 	everything := cache.ByObject{Label: labels.Everything()}
 	byObject := map[client.Object]cache.ByObject{
-		// The pods of rehearsals alone. A cached list of a control plane's other Pods is empty, without an error.
-		&corev1.Pod{}:                        {Label: labels.NewSelector().Add(*labelled, *rehearsals)},
-		&appsv1.StatefulSet{}:                {Label: etcddruid.Labelled()},
-		&lodiav1alpha1.ControlPlane{}:        everything,
 		&lodiav1alpha1.DatastoreClass{}:      everything,
 		&lodiav1alpha1.KubeconfigRequest{}:   everything,
 		&lodiav1alpha1.ComponentCredential{}: everything,
-		&lodiav1alpha1.Backup{}:              everything,
-		&lodiav1alpha1.CredentialRotation{}:  everything,
 	}
-	// The cache cannot be built with a kind that is not served.
+	// The cache cannot be built with a kind that is not served, so byObject names none that the default holds.
+	for _, k := range kinds {
+		if k.Selector.String() != labelled.String() {
+			byObject[k.Object] = cache.ByObject{Label: k.Selector}
+		}
+	}
 	if gatewayAPI {
-		byObject[&gatewayv1.TLSRoute{}] = everything
 		byObject[&gatewayv1.Gateway{}] = everything
 	}
 	// By name, since they carry no label. The chart grants the read of these two only with a URL.
@@ -139,9 +194,21 @@ func Cache(gatewayAPI bool, published DiscoveryConfig) (cache.Options, error) {
 		byObject[&admissionregistrationv1.ValidatingAdmissionPolicyBinding{}] = named
 	}
 	return cache.Options{
-		DefaultLabelSelector: labels.NewSelector().Add(*labelled),
+		DefaultLabelSelector: labelled,
 		DefaultTransform:     transform,
 		ByObject:             byObject,
+	}, nil
+}
+
+// Records gives each controller a record of its own, with the client and the reader that tell it what they see.
+func Records(mgr ctrl.Manager, kinds []consistency.Kind) (func() (*consistency.Record, client.Client, client.Reader), error) {
+	seen, err := consistency.New(context.Background(), mgr.GetScheme(), mgr.GetCache(), mgr.GetAPIReader(), kinds)
+	if err != nil {
+		return nil, err
+	}
+	return func() (*consistency.Record, client.Client, client.Reader) {
+		record := seen.Record()
+		return record, record.Client(mgr.GetClient()), record.Reader(mgr.GetAPIReader())
 	}, nil
 }
 
@@ -206,7 +273,15 @@ const druidPoll = 15 * time.Second
 
 const signerPropagation = 5 * time.Minute
 
-func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
+func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers, error) {
+	kinds, err := Kinds(in.Served)
+	if err != nil {
+		return nil, err
+	}
+	recorded, err := Records(mgr, kinds)
+	if err != nil {
+		return nil, err
+	}
 	secrets := secretcache.New(mgr.GetCache(), mgr.GetAPIReader())
 	druid := &etcddruid.Engine{Namespace: in.EtcdDruidNamespace, Deployment: in.EtcdDruidDeployment, Version: in.EtcdDruidVersion, Poll: druidPoll}
 	dialEtcd := func(ctx context.Context, etcd *etcddruid.Store) (*clientv3.Client, error) {
@@ -216,8 +291,6 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 	store := objectstore.New(storeCalls)
 	c := &controllers{
 		pki: &pki.Reconciler{
-			Client:              mgr.GetClient(),
-			Reader:              mgr.GetAPIReader(),
 			LeafLifetime:        365 * 24 * time.Hour,
 			CALifetime:          5 * 365 * 24 * time.Hour,
 			TrustAnchorLifetime: 10 * 365 * 24 * time.Hour,
@@ -229,8 +302,6 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 		requests:    &pki.KubeconfigRequestReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Clock: clock.RealClock{}, PolicyGrace: 10 * time.Second},
 		credentials: &pki.ComponentCredentialReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: secrets, Clock: clock.RealClock{}, Dial: in.Dial},
 		datastore: &datastore.Reconciler{
-			Client:            mgr.GetClient(),
-			Reader:            mgr.GetAPIReader(),
 			Druid:             druid,
 			Revision:          revision,
 			OperatorNamespace: in.OperatorNamespace,
@@ -242,16 +313,16 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 			Store:             store,
 		},
 		sampler:   &datastore.SampleReconciler{Cache: mgr.GetCache(), Reader: mgr.GetAPIReader(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches},
-		lifecycle: newLifecycle(mgr.GetClient(), mgr.GetAPIReader(), in.Config, revision),
-		tenant:    &tenant.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: secrets, Clock: clock.RealClock{}, ApplyPeriod: 10 * time.Minute, SignerPropagation: signerPropagation, ExecImage: in.ExecImage, Revision: revision, Dial: in.Dial},
-		health:    newHealth(mgr.GetClient(), mgr.GetAPIReader(), secrets, in.Config.Health),
-		nodes:     newNodes(mgr.GetClient(), mgr.GetAPIReader(), secrets, in.Config.Health),
+		lifecycle: newLifecycle(in.Config, revision),
+		tenant:    &tenant.Reconciler{Secrets: secrets, Clock: clock.RealClock{}, ApplyPeriod: 10 * time.Minute, SignerPropagation: signerPropagation, ExecImage: in.ExecImage, Revision: revision, Dial: in.Dial},
+		health:    newHealth(secrets, in.Config.Health),
+		nodes:     newNodes(secrets, in.Config.Health),
 		workloads: &workloads.Reconciler{
-			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), SignerImage: in.SignerImage, ExecImage: in.ExecImage, GatewayAPI: in.Served.GatewayAPI, BackendTrafficPolicy: in.Served.BackendTrafficPolicy,
+			SignerImage: in.SignerImage, ExecImage: in.ExecImage, GatewayAPI: in.Served.GatewayAPI, BackendTrafficPolicy: in.Served.BackendTrafficPolicy,
 			Revision: revision, Network: in.Config.Network, Resources: in.Config.Defaults.Resources,
 			DiscoveryURL: in.Config.Discovery.URL, DiscoveryNamespace: in.Config.Discovery.Namespace, Secrets: secrets,
 		},
-		rehearsal: newRehearsal(mgr.GetClient(), mgr.GetAPIReader(), secrets, druid, in),
+		rehearsal: newRehearsal(secrets, druid, in),
 	}
 	// One for both, since the limit is the fleet's.
 	places := &rehearsal.Places{Max: in.Config.Fleet.MaxConcurrentRestoreRehearsals}
@@ -260,15 +331,32 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 		Places: places, OperatorImage: in.OperatorImage, Sample: c.sampler.Sample,
 	}
 	c.backupRehearsal = &datastore.BackupRehearsalReconciler{
-		Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{},
+		Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{},
 		Places: places, OperatorImage: in.OperatorImage, Sample: c.sampler.Sample,
 	}
 	c.health.DialContext, c.nodes.DialContext = in.Dial, in.Dial
-	return c
+	for _, each := range []struct {
+		record **consistency.Record
+		client *client.Client
+		reader *client.Reader
+	}{
+		{&c.pki.Record, &c.pki.Client, &c.pki.Reader},
+		{&c.datastore.Record, &c.datastore.Client, &c.datastore.Reader},
+		{&c.workloads.Record, &c.workloads.Client, &c.workloads.Reader},
+		{&c.lifecycle.Record, &c.lifecycle.Client, &c.lifecycle.Reader},
+		{&c.tenant.Record, &c.tenant.Client, &c.tenant.Reader},
+		{&c.health.Record, &c.health.Client, &c.health.Reader},
+		{&c.nodes.Record, &c.nodes.Client, &c.nodes.Reader},
+		{&c.rehearsal.Record, &c.rehearsal.Client, &c.rehearsal.Reader},
+		{&c.backupRehearsal.Record, &c.backupRehearsal.Client, &c.backupRehearsal.Reader},
+	} {
+		*each.record, *each.client, *each.reader = recorded()
+	}
+	return c, nil
 }
 
 func Setup(mgr ctrl.Manager, in Inputs) (*Sources, error) {
-	// The fences of Workloads and Lifecycle need client-go's informers to apply the changes of a kind in order.
+	// The fences and the records need client-go's informers to apply the changes of a kind in order.
 	if err := fence.Ordered(features.FeatureGates()); err != nil {
 		return nil, err
 	}
@@ -280,7 +368,10 @@ func Setup(mgr ctrl.Manager, in Inputs) (*Sources, error) {
 		return nil, fmt.Errorf("discovery.namespace %s is the operator's or etcd-druid's: the discovery documents and their server take a namespace of their own", d.Namespace)
 	}
 	workers := in.Config.Controllers
-	c := newControllers(mgr, in, revision)
+	c, err := newControllers(mgr, in, revision)
+	if err != nil {
+		return nil, err
+	}
 	if err := c.pki.SetupWithManager(mgr, workers.PKI.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the pki controller: %w", err)
 	}
@@ -335,9 +426,9 @@ func Metrics(reader client.Reader, elected <-chan struct{}, in Inputs, sources *
 	}, nil
 }
 
-func newLifecycle(c client.Client, reader client.Reader, cfg Config, revision string) *lifecycle.Reconciler {
+func newLifecycle(cfg Config, revision string) *lifecycle.Reconciler {
 	return &lifecycle.Reconciler{
-		Client: c, Reader: reader, Clock: clock.RealClock{}, Revision: revision,
+		Clock: clock.RealClock{}, Revision: revision,
 		MaxConcurrentRollouts:   cfg.Fleet.MaxConcurrentRollouts,
 		MaxConcurrentRehearsals: cfg.Fleet.MaxConcurrentRehearsals,
 		// As long as Health takes to turn Reachable False, so that a change that breaks a tenant shows before its slot is free
@@ -346,21 +437,21 @@ func newLifecycle(c client.Client, reader client.Reader, cfg Config, revision st
 	}
 }
 
-func newRehearsal(c client.Client, reader, secrets client.Reader, druid *etcddruid.Engine, in Inputs) *workloads.RehearsalReconciler {
+func newRehearsal(secrets client.Reader, druid *etcddruid.Engine, in Inputs) *workloads.RehearsalReconciler {
 	return &workloads.RehearsalReconciler{
-		Client: c, Reader: reader, Secrets: secrets, Clock: clock.RealClock{}, SignerImage: in.SignerImage, OperatorNamespace: in.OperatorNamespace,
+		Secrets: secrets, Clock: clock.RealClock{}, SignerImage: in.SignerImage, OperatorNamespace: in.OperatorNamespace,
 		Network: in.Config.Network, Resources: in.Config.Defaults.Resources, DiscoveryURL: in.Config.Discovery.URL, Druid: druid,
 		MaxConcurrent: in.Config.Fleet.MaxConcurrentRehearsals, Timeout: healthTimeout, Dial: in.Dial,
 	}
 }
 
-func newHealth(c client.Client, reader, secrets client.Reader, cfg HealthConfig) *health.Reconciler {
-	return &health.Reconciler{Client: c, Reader: reader, Secrets: secrets, Period: cfg.Period.Duration, FailureThreshold: cfg.FailureThreshold, Timeout: healthTimeout, Clock: clock.RealClock{}, ProbeFailures: metrics.NewProbeFailures()}
+func newHealth(secrets client.Reader, cfg HealthConfig) *health.Reconciler {
+	return &health.Reconciler{Secrets: secrets, Period: cfg.Period.Duration, FailureThreshold: cfg.FailureThreshold, Timeout: healthTimeout, Clock: clock.RealClock{}, ProbeFailures: metrics.NewProbeFailures()}
 }
 
-func newNodes(c client.Client, reader, secrets client.Reader, cfg HealthConfig) *health.NodesReconciler {
+func newNodes(secrets client.Reader, cfg HealthConfig) *health.NodesReconciler {
 	return &health.NodesReconciler{
-		Client: c, Reader: reader, Secrets: secrets, Period: cfg.Period.Duration, Timeout: healthTimeout,
+		Secrets: secrets, Period: cfg.Period.Duration, Timeout: healthTimeout,
 		SilentAfter: cfg.SilentAfter.Duration, NodeLeaseFailureFraction: int(cfg.NodeLeaseFailureFraction), ReleaseAfter: cfg.ReleaseAfter.Duration, MaxNodes: cfg.MaxNodes, Clock: clock.RealClock{},
 		SampleLag: metrics.NewSampleLag(),
 	}

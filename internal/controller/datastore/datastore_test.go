@@ -34,7 +34,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
-	networkingv1ac "k8s.io/client-go/applyconfigurations/networking/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/clock"
@@ -177,12 +176,18 @@ func TestMain(m *testing.M) {
 		env.Fatal("etcd-druid's Deployment", err)
 	}
 	mgr := env.Manager(asDatastore, false, operator.DiscoveryConfig{})
-	managerReads, rehearsalReads = newReads(mgr.GetClient()), newReads(mgr.GetClient())
+	recorded, err := testenv.Records(mgr, operator.Served{})
+	if err != nil {
+		env.Fatal("records", err)
+	}
+	record, recording, reader := recorded()
+	rehearsalRecord, rehearsalRecording, rehearsalReader := recorded()
+	managerReads, rehearsalReads = newReads(recording), newReads(rehearsalRecording)
 	managerLatches = datastore.NewLatches()
-	if err := (&datastore.Reconciler{Client: managerReads, Reader: mgr.GetAPIReader(), Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: managerLatches, Store: managerStore}).SetupWithManager(mgr, 10); err != nil {
+	if err := (&datastore.Reconciler{Client: managerReads, Reader: reader, Record: record, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: managerLatches, Store: managerStore}).SetupWithManager(mgr, 10); err != nil {
 		env.Fatal("controller", err)
 	}
-	if err := (&datastore.BackupRehearsalReconciler{Client: rehearsalReads, Reader: mgr.GetAPIReader(), Druid: newDruid(), Clock: clock.RealClock{}, Places: &rehearsal.Places{}}).SetupWithManager(mgr, 10); err != nil {
+	if err := (&datastore.BackupRehearsalReconciler{Client: rehearsalReads, Reader: rehearsalReader, Record: rehearsalRecord, Druid: newDruid(), Clock: clock.RealClock{}, Places: &rehearsal.Places{}}).SetupWithManager(mgr, 10); err != nil {
 		env.Fatal("backup rehearsal reconciler", err)
 	}
 	ctx := env.StartManager(mgr)
@@ -818,7 +823,7 @@ func TestARefusalWhoseStatusWriteMeetsAnotherIsStillThePasssError(t *testing.T) 
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns}}
 	})
 	plane := getControlPlane(t, ns, cp)
-	reconciler := &datastore.Reconciler{Client: k8s, Reader: afterRead(func() { rewrite(t, plane) }), Druid: newDruid(), Clock: clock.RealClock{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}
+	reconciler := &datastore.Reconciler{Client: afterRead(func() { rewrite(t, plane) }), Reader: k8s, Druid: newDruid(), Clock: clock.RealClock{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}
 	if result, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: cp}}); !apistatus.Refused(err) {
 		t.Fatalf("a pass whose credentials copy is refused and whose status write met another returned %+v, %v, want the refusal", result, err)
 	}
@@ -3162,6 +3167,11 @@ func TestOwnerlessNetworkPolicyIsAdopted(t *testing.T) {
 	sameSpec(t, policy.Spec, policySpec("adopter", false))
 }
 
+func applies(obj runtime.ApplyConfiguration, kind, name string) bool {
+	o, ok := obj.(client.Object)
+	return ok && o.GetObjectKind().GroupVersionKind().Kind == kind && o.GetName() == name
+}
+
 func TestAFailedNetworkPolicyCallLeavesTheStatus(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
@@ -3195,7 +3205,7 @@ func TestAFailedNetworkPolicyCallLeavesTheStatus(t *testing.T) {
 		}{
 			{"the read", interceptor.Funcs{Get: lagging(policy)}, injected},
 			{"the apply, past its deadline", interceptor.Funcs{Get: lagging(""), Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-				if p, ok := obj.(*networkingv1ac.NetworkPolicyApplyConfiguration); ok && *p.GetName() == policy {
+				if applies(obj, "NetworkPolicy", policy) {
 					return context.DeadlineExceeded
 				}
 				return c.Apply(ctx, obj, opts...)

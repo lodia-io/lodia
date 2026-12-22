@@ -65,7 +65,7 @@ func passWith(t *testing.T, r *tenant.Reconciler, cp *lodiav1alpha1.ControlPlane
 		var result ctrl.Result
 		result, err = r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 		if err == nil && result.RequeueAfter == consistency.Stale {
-			return errors.New("the pass found its copy of the ControlPlane behind the server's")
+			return errors.New("another write came before the pass's")
 		}
 		return nil
 	})

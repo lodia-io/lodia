@@ -65,6 +65,7 @@ type Reconciler struct {
 	client.Client
 	// Reader reads past the cache.
 	Reader client.Reader
+	Record *consistency.Record
 	// Secrets reads copies (internal/secretcache), since the cache drops the data.
 	Secrets     client.Reader
 	Events      events.EventRecorder
@@ -80,7 +81,6 @@ type Reconciler struct {
 
 	mu      sync.Mutex
 	clients *tenantclient.Clients
-	written consistency.Writes
 }
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
@@ -143,11 +143,17 @@ func tenantWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	defer consistency.ComeBack(&result, &err)
+	ctx, begins, err := r.Record.Begin(ctx, req.NamespacedName)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !begins {
+		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
+	}
 	stored := &lodiav1alpha1.ControlPlane{}
 	if err := r.Get(ctx, req.NamespacedName, stored); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.forget(req.NamespacedName)
-			r.written.Forget(req.NamespacedName)
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -157,13 +163,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	}
 	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
 		r.deliverTunnelClient(ctx, cp)
-	}
-	usable, err := r.written.Usable(ctx, r.Reader, cp)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if !usable {
-		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
 	if !statuswrite.TrueAt(cp, lodiav1alpha1.ConditionAPIServerReady) {
 		access := waiting(cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonWaitingForAPIServer, "APIServerReady is not True for this generation")
@@ -654,7 +653,7 @@ func newCondition(cp *lodiav1alpha1.ControlPlane, conditionType string, status m
 // applyStatus writes what the pass found, and has it go on from there: no condition that is nil, and of the addons no field that is empty.
 // A condition that no pass has looked at yet says so.
 func (r *Reconciler) applyStatus(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, addons lodiav1alpha1.AddonsStatus, found ...*metav1.Condition) error {
-	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events, Writes: &r.written}
+	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events}
 	written, err := statuswrite.Write(ctx, w, stored, func(next *lodiav1alpha1.ControlPlane) {
 		for _, conditionType := range owned {
 			if meta.FindStatusCondition(next.Status.Conditions, conditionType) == nil {

@@ -23,6 +23,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
@@ -65,6 +66,7 @@ type Reconciler struct {
 	client.Client
 	// Reader must not be a cache.
 	Reader client.Reader
+	Record *consistency.Record
 	Events events.EventRecorder
 	Druid  *etcddruid.Engine
 	// Revision is the running operator's, granted or not.
@@ -77,8 +79,6 @@ type Reconciler struct {
 	Clock      clock.PassiveClock
 	Latches    *Latches
 	Store      Store
-
-	written consistency.Writes
 }
 
 type Store interface {
@@ -199,13 +199,19 @@ func (r *Reconciler) controlPlanesUsing(ctx context.Context, class client.Object
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	defer consistency.ComeBack(&result, &err)
+	ctx, begins, err := r.Record.Begin(ctx, req.NamespacedName)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !begins {
+		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
+	}
 	stored := &lodiav1alpha1.ControlPlane{}
 	if err := r.Get(ctx, req.NamespacedName, stored); err != nil {
 		if !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, err
 		}
 		r.Druid.Forget(req.NamespacedName)
-		r.written.Forget(req.NamespacedName)
 		return ctrl.Result{}, r.releaseCopy(ctx, req.Namespace, req.Name, r.goneController(ctx, req.Namespace, req.Name))
 	}
 	cp := datastoreReads(stored)
@@ -215,9 +221,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	l, err := r.lock(ctx, stored)
 	if err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
-	}
-	if l == nil {
-		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
 	return r.reconcile(ctx, cp, l)
 }
@@ -285,18 +288,10 @@ type lock struct {
 	writes *latch
 }
 
-// lock returns none while the cache is behind the controller's own last write.
 func (r *Reconciler) lock(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*lock, error) {
 	key := client.ObjectKeyFromObject(cp)
 	// The latch before the base's read: a record that replaces the one read here was then written after the restore that the latch tells.
 	taken, latched := r.Latches.take(key)
-	usable, err := r.written.Usable(ctx, r.Reader, cp)
-	if err != nil {
-		return nil, fmt.Errorf("read ControlPlane %s: %w", cp.Name, err)
-	}
-	if !usable {
-		return nil, nil
-	}
 	l := &lock{stored: cp, record: cp.Status.MemberRestore}
 	if !latched || taken.uid != cp.UID {
 		return l, nil
@@ -976,7 +971,10 @@ func (r *Reconciler) copyCredentials(ctx context.Context, cp *lodiav1alpha1.Cont
 	if err != nil {
 		return nil, err
 	}
-	secret := copyApply(cp, credentialsData(source, store.Region), existing == nil || held(existing))
+	secret, err := copyContent(cp, credentialsData(source, store.Region), existing == nil || held(existing))
+	if err != nil {
+		return nil, err
+	}
 	if existing != nil {
 		if ref := ownership.ControlledElsewhere(existing, cp); ref != nil {
 			// The predecessor that this copy was kept for is gone, so nothing needs it any more.
@@ -993,10 +991,10 @@ func (r *Reconciler) copyCredentials(ctx context.Context, cp *lodiav1alpha1.Cont
 			if tried == nil {
 				return nil, nil
 			}
-			return nil, tried.answer("Secret "+name, r.Apply(ctx, secret, client.FieldOwner(FieldManager), client.ForceOwnership, client.DryRunAll), inTheLog)
+			return nil, tried.answer("Secret "+name, r.Apply(ctx, client.ApplyConfigurationFromUnstructured(secret), client.FieldOwner(FieldManager), client.ForceOwnership, client.DryRunAll), inTheLog)
 		}
 	}
-	if err := r.Apply(ctx, secret, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+	if err := r.Apply(ctx, client.ApplyConfigurationFromUnstructured(secret), client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		err = fmt.Errorf("apply Secret %s: %w", name, err)
 		if apistatus.Refused(err) {
 			return &blocked{lodiav1alpha1.ReasonRefused, fmt.Sprintf("the API server refuses %s; the reason is in Lodia's log", name)}, err
@@ -1018,7 +1016,7 @@ func credentialsData(source *corev1.Secret, region string) map[string][]byte {
 	return data
 }
 
-func copyApply(cp *lodiav1alpha1.ControlPlane, data map[string][]byte, held bool) *corev1ac.SecretApplyConfiguration {
+func copyContent(cp *lodiav1alpha1.ControlPlane, data map[string][]byte, held bool) (*unstructured.Unstructured, error) {
 	secret := corev1ac.Secret(lodiav1alpha1.EtcdBackupSecret.Name(cp.Name), cp.Namespace).
 		WithLabels(map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name}).
 		WithOwnerReferences(metav1ac.OwnerReference().
@@ -1032,7 +1030,7 @@ func copyApply(cp *lodiav1alpha1.ControlPlane, data map[string][]byte, held bool
 	if held {
 		secret.WithFinalizers(lodiav1alpha1.DatastoreFinalizer)
 	}
-	return secret
+	return consistency.Content(secret)
 }
 
 // held is false for a copy that is being deleted without the finalizer: the API server refuses to add one then
@@ -1085,7 +1083,6 @@ func (r *Reconciler) setFinalizer(ctx context.Context, l *lock, held bool) error
 		controllerutil.RemoveFinalizer(patched, lodiav1alpha1.DatastoreFinalizer)
 	}
 	err := r.Patch(ctx, patched, client.MergeFromWithOptions(l.stored, client.MergeFromWithOptimisticLock{}), client.FieldOwner(FieldManager))
-	r.written.Wrote(patched, err)
 	if err != nil {
 		return consistency.Locked(err)
 	}
@@ -1171,7 +1168,7 @@ func unrecordable(location lodiav1alpha1.SnapshotLocation) string {
 
 func (r *Reconciler) applyStatus(ctx context.Context, l *lock, datastore lodiav1alpha1.DatastoreStatus, snapshots lodiav1alpha1.SnapshotLocation, restore lodiav1alpha1.RestoreStatus, ready metav1.Condition) error {
 	ready.ObservedGeneration = cmp.Or(ready.ObservedGeneration, l.stored.Generation)
-	w := statuswrite.Writer{Client: r.Client, Manager: FieldManager, Events: r.Events, Writes: &r.written}
+	w := statuswrite.Writer{Client: r.Client, Manager: FieldManager, Events: r.Events}
 	written, err := statuswrite.Write(ctx, w, l.stored, func(next *lodiav1alpha1.ControlPlane) {
 		next.Status.Datastore, next.Status.Snapshots, next.Status.Restore, next.Status.MemberRestore = datastore, snapshots, restore, l.record
 		meta.SetStatusCondition(&next.Status.Conditions, ready)

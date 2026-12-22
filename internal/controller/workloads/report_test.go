@@ -139,7 +139,7 @@ func TestAComponentReportsTheVersionOfItsImageOnceEveryReplicaRunsIt(t *testing.
 	expectVersions(t, cp, "v1.38.2 v1.38.2 v1.38.2")
 }
 
-func TestAGatewayPassReadsTheControlPlaneLiveOnce(t *testing.T) {
+func TestAGatewayPassReadsTheControlPlaneFromTheCacheAlone(t *testing.T) {
 	cp := gatewayRunning(t)
 	var live atomic.Int32
 	counting := interceptor.NewClient(k8s, interceptor.Funcs{
@@ -154,7 +154,7 @@ func TestAGatewayPassReadsTheControlPlaneLiveOnce(t *testing.T) {
 	if _, err := decide(t, r, cp); err != nil {
 		t.Fatal(err)
 	}
-	if n := live.Load(); n != 1 {
-		t.Errorf("the pass read the ControlPlane live %d times, want once, the check of a reconciler without a record of its writes", n)
+	if n := live.Load(); n != 0 {
+		t.Errorf("the pass read the ControlPlane live %d times, want never", n)
 	}
 }

@@ -47,7 +47,6 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
-	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/etcddruid"
@@ -941,37 +940,6 @@ func TestARestoreCheckThatCannotRunHoldsTheRestore(t *testing.T) {
 	r.complete(t, r.cleanedUp(t))
 }
 
-func TestAFailedLiveReadIsThePasssErrorAndWritesNothingFromACopyBehindTheServer(t *testing.T) {
-	t.Parallel()
-	r := newRestore(t, restoreSetup{})
-	r.copied(t)
-	marker := r.cleanedUp(t)
-	before := r.controlPlane(t)
-	r.complete(t, marker)
-	stale := interceptor.NewClient(k8s, interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-				before.DeepCopyInto(cp)
-				return nil
-			}
-			return c.Get(ctx, key, obj, opts...)
-		},
-	})
-	injected := errors.New("injected: the API server did not answer")
-	failing := interceptor.NewClient(k8s, interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-				return injected
-			}
-			return c.Get(ctx, key, obj, opts...)
-		},
-	})
-	reconciler := &datastore.Reconciler{Client: noControlPlaneWrite(t, stale), Reader: failing, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: datastore.NewLatches()}
-	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: r.ns, Name: restoredCP}}); !errors.Is(err, injected) {
-		t.Fatalf("the pass returned %v, want %v", err, injected)
-	}
-}
-
 func TestAFullSnapshotThatEndsShortOfTheMarkerIsSentAgain(t *testing.T) {
 	t.Parallel()
 	r := newRestore(t, restoreSetup{})
@@ -1551,27 +1519,6 @@ func TestACompletedRestoreKeepsItsRecordWithoutAnEtcd(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		before := r.controlPlane(t)
-		before.Status = *done.Status.DeepCopy()
-		before.Status.Restore = lodiav1alpha1.RestoreStatus{}
-		older(t, before)
-		stale := interceptor.NewClient(k8s, interceptor.Funcs{
-			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-					before.DeepCopyInto(cp)
-					return nil
-				}
-				return c.Get(ctx, key, obj, opts...)
-			},
-		})
-		reconciler := &datastore.Reconciler{Client: stale, Reader: apiReader, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: datastore.NewLatches()}
-		if result, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: r.ns, Name: restoredCP}}); err != nil || result.RequeueAfter != consistency.Stale {
-			t.Errorf("a deletion pass from a cache without status.restore returned %+v, %v, want a requeue after %s", result, err, consistency.Stale)
-		}
-		if err := kept(t, r, record, lodiav1alpha1.ReasonDeleting)(); err != nil {
-			t.Errorf("a deletion pass from a cache without status.restore: %v", err)
-		}
-
 		release(t, etcd)
 		testenv.Eventually(t, func() error {
 			if cp := r.controlPlane(t); controllerutil.ContainsFinalizer(cp, lodiav1alpha1.DatastoreFinalizer) {
@@ -1627,12 +1574,11 @@ func TestACompletedRestoreKeepsItsRecordWithoutAnEtcd(t *testing.T) {
 	})
 }
 
-func TestAnEtcdCreatedAgainFromAStaleCacheNeedsNoBackup(t *testing.T) {
+func TestAnEtcdCreatedAgainAfterARestoreNeedsNoBackup(t *testing.T) {
 	t.Parallel()
 	r := newRestore(t, restoreSetup{})
 	r.copied(t)
 	marker := r.cleanedUp(t)
-	before := r.controlPlane(t)
 	completed := r.complete(t, marker).Status.Restore
 	if err := k8s.Delete(t.Context(), r.backup); err != nil {
 		t.Fatal(err)
@@ -1641,29 +1587,11 @@ func TestAnEtcdCreatedAgainFromAStaleCacheNeedsNoBackup(t *testing.T) {
 	if err := k8s.Delete(t.Context(), getEtcd(t, r.ns, restoredCP)); err != nil {
 		t.Fatal(err)
 	}
-	stale := interceptor.NewClient(k8s, interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-				before.DeepCopyInto(cp)
-				return nil
-			}
-			return c.Get(ctx, key, obj, opts...)
-		},
-	})
-	reconciler := &datastore.Reconciler{Client: stale, Reader: apiReader, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: datastore.NewLatches()}
-	if result, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: r.ns, Name: restoredCP}}); err != nil || result.RequeueAfter != consistency.Stale {
-		t.Fatalf("a pass from a cache without status.restore returned %+v, %v, want a requeue after %s", result, err, consistency.Stale)
-	}
-	if task := r.copyTask(t); task != nil {
-		t.Errorf("a pass from a cache without status.restore made EtcdCopyBackupsTask %s", task.Name)
-	}
-	reconciler.Client = unpaused(k8s)
-	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: r.ns, Name: restoredCP}}); err != nil {
-		t.Fatal(err)
-	}
+	reconciler := &datastore.Reconciler{Client: unpaused(k8s), Reader: apiReader, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: datastore.NewLatches()}
+	mustPass(t, reconciler, r.ns, restoredCP)
 	getEtcd(t, r.ns, restoredCP)
 	if cp := r.controlPlane(t); !reflect.DeepEqual(cp.Status.Restore, completed) {
-		t.Errorf("a pass from a cache without status.restore left %+v, want the restore %+v", cp.Status.Restore, completed)
+		t.Errorf("a pass that created the Etcd again left %+v, want the restore %+v", cp.Status.Restore, completed)
 	}
 	if task := r.copyTask(t); task != nil {
 		t.Errorf("EtcdCopyBackupsTask %s copies the Backup again", task.Name)

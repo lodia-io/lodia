@@ -96,10 +96,11 @@ type fault struct {
 }
 
 var (
-	copyServers  *copies
-	testenvAdmin *rest.Config
-	apis         client.Client
-	newRehearsal func() *workloads.RehearsalReconciler
+	copyServers      *copies
+	testenvAdmin     *rest.Config
+	apis             client.Client
+	newRehearsal     func() *workloads.RehearsalReconciler
+	startedRehearsal func() (*workloads.RehearsalReconciler, error)
 )
 
 func startCopies(env *testenv.Env) *copies {
@@ -806,29 +807,11 @@ func TestARehearsalWhoseStatusWritesConflictComesBackWithoutAnError(t *testing.T
 }
 
 func TestAPassOnACacheBehindTheRehearsalsLastWriteSendsNoRequest(t *testing.T) {
-	cp := controlPlaneForRehearsal(t)
-	pause(t, cp)
-	startRehearsal(t, cp)
-	testenv.Eventually(t, func() error {
-		fresh := get(t, cp)
-		fresh.Finalizers = []string{"test.lodia.io/keep"}
-		return k8s.Update(t.Context(), fresh)
-	})
-	behind := get(t, cp)
-	behind.Spec.Paused = new(false)
-	r := newRehearsal()
-	r.Client = unpaused()
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
-		t.Fatal(err)
-	}
-	if pod := copyOf(t, cp); pod != nil {
-		t.Cleanup(func() { _ = k8s.Delete(context.Background(), pod, client.GracePeriodSeconds(0)) })
-	}
-	if written := get(t, cp); written.ResourceVersion == behind.ResourceVersion {
-		t.Fatal("the first pass wrote no status")
-	}
+	cp := controlPlane(t, loadBalancer())
 	var requests testenv.Requests
-	r.Client, r.Reader = requests.Cache(k8s, behind), requests.Server(k8s)
+	server := requests.Server(k8s)
+	r := newRehearsal()
+	r.Client, r.Reader, r.Record = server, server, testenv.Behind(t, cp)
 	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 	if err != nil || result.RequeueAfter != consistency.Stale || requests.Sent() != 0 {
 		t.Errorf("a pass on a cache behind the rehearsal's last write returned %+v, %v after %d requests, want a requeue after %s and none", result, err, requests.Sent(), consistency.Stale)
@@ -1041,7 +1024,10 @@ func TestTheWaitBeforeARunAgainSurvivesARestart(t *testing.T) {
 			copies := watchCopies(t, cp)
 			rehearsalClock.offset.Store(int64(c.restart))
 			t.Cleanup(func() { rehearsalClock.offset.Store(0) })
-			restarted := newRehearsal()
+			restarted, err := startedRehearsal()
+			if err != nil {
+				t.Fatal(err)
+			}
 			result, err := decide(t, restarted, cp)
 			if err != nil {
 				t.Fatal(err)

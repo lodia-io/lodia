@@ -93,8 +93,6 @@ type Writer struct {
 	Manager string
 	// Events records nothing when nil.
 	Events events.EventRecorder
-	// Writes records nothing when nil.
-	Writes *consistency.Writes
 }
 
 // Write sends what set changes, and returns the object as that left it.
@@ -200,8 +198,6 @@ func (p part[T]) overtaken(over, changed T) error {
 	if both.Len() == 0 {
 		return nil
 	}
-	// The next pass has to decide from what that process wrote, which over holds.
-	p.wrote(over, nil)
 	return p.conflict(fmt.Errorf("its status has changed since it was read: %s", strings.Join(sets.List(both), ", ")))
 }
 
@@ -217,18 +213,10 @@ func (p part[T]) send(ctx context.Context, over T, patch []byte) (T, error) {
 	written.SetNamespace(over.GetNamespace())
 	written.SetName(over.GetName())
 	if err := consistency.Locked(p.Client.Status().Patch(ctx, written, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(p.Manager))); err != nil {
-		p.wrote(over, err)
 		return over, err
 	}
-	p.wrote(written, nil)
 	p.record(p.gvk.Kind, *conditions(over), written)
 	return written, nil
-}
-
-func (w Writer) wrote(obj client.Object, err error) {
-	if w.Writes != nil {
-		w.Writes.Wrote(obj, err)
-	}
 }
 
 // differing names the fields of the status, and the conditions by their types, in which b is not as a.

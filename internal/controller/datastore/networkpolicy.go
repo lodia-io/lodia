@@ -16,6 +16,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/ownership"
 )
@@ -50,9 +51,13 @@ func (r *Reconciler) applyJobPolicies(ctx context.Context, p *pass) error {
 // applyNetworkPolicy writes in a held pass only a policy that is missing.
 // The condition says why it was not written, and a refusal returns an error for the log, too.
 func (r *Reconciler) applyNetworkPolicy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, policy *networkingv1ac.NetworkPolicyApplyConfiguration, tried *trial) (*metav1.Condition, error) {
-	key := client.ObjectKey{Namespace: cp.Namespace, Name: *policy.Name}
+	content, err := consistency.Content(policy)
+	if err != nil {
+		return nil, err
+	}
+	key := client.ObjectKeyFromObject(content)
 	current := &networkingv1.NetworkPolicy{}
-	err := r.Get(ctx, key, current)
+	err = r.Get(ctx, key, current)
 	if apierrors.IsNotFound(err) {
 		// One that lost its label is outside the cache.
 		err = r.Reader.Get(ctx, key, current)
@@ -72,10 +77,10 @@ func (r *Reconciler) applyNetworkPolicy(ctx context.Context, cp *lodiav1alpha1.C
 			if tried == nil {
 				return nil, nil
 			}
-			return nil, tried.answer("NetworkPolicy "+key.Name, r.Apply(ctx, policy, client.FieldOwner(FieldManager), client.ForceOwnership, client.DryRunAll), inTheLog)
+			return nil, tried.answer("NetworkPolicy "+key.Name, r.Apply(ctx, client.ApplyConfigurationFromUnstructured(content), client.FieldOwner(FieldManager), client.ForceOwnership, client.DryRunAll), inTheLog)
 		}
 	}
-	if err := r.Apply(ctx, policy, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+	if err := r.Apply(ctx, client.ApplyConfigurationFromUnstructured(content), client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		err = fmt.Errorf("apply NetworkPolicy %s: %w", key.Name, err)
 		if apistatus.Refused(err) {
 			refused := notReady(lodiav1alpha1.ReasonRefused, "the API server refuses NetworkPolicy "+key.Name+"; the reason is in Lodia's log")

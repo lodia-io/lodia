@@ -202,32 +202,6 @@ func TestALatchsFirstTakeReadsItsBaseLiveAndKeepsAPreviousLeadersRecordTheCacheL
 	wantRecord(t, cp, told)
 }
 
-func TestAPassWithoutARecordOnACacheBehindAPauseAndADeletionDoesNothing(t *testing.T) {
-	t.Parallel()
-	ns := leftAlone(t)
-	cp := waiting(t, ns, "paused-gone", recorder(k8s, k8s, datastore.NewLatches()))
-	paused := cp.DeepCopy()
-	paused.Spec.Paused = new(true)
-	if err := k8s.Update(t.Context(), paused); err != nil {
-		t.Fatal(err)
-	}
-	if err := k8s.Delete(t.Context(), paused); err != nil {
-		t.Fatal(err)
-	}
-	deleting := getControlPlane(t, ns, cp.Name)
-	r := recorder(caching(cp), k8s, datastore.NewLatches())
-	if result, err := pass(t, r, cp); err != nil || result.RequeueAfter != consistency.Stale {
-		t.Errorf("a pass on a cache behind a pause and a deletion returned %+v, %v, want a requeue after %s", result, err, consistency.Stale)
-	}
-	r.Client = caching(deleting)
-	if result, err := pass(t, r, cp); err != nil || result != (ctrl.Result{}) {
-		t.Errorf("a pass on a cache that shows the pause returned %+v, %v, want neither a requeue nor an error", result, err)
-	}
-	if got := getControlPlane(t, ns, cp.Name); got.ResourceVersion != deleting.ResourceVersion || !controllerutil.ContainsFinalizer(got, lodiav1alpha1.DatastoreFinalizer) {
-		t.Errorf("the passes moved the paused ControlPlane being deleted from resourceVersion %s to %s, finalizers %v", deleting.ResourceVersion, got.ResourceVersion, got.Finalizers)
-	}
-}
-
 func TestASamplerPassSendsNoLatchAReconcilerPassTook(t *testing.T) {
 	t.Parallel()
 	ns := leftAlone(t)
@@ -473,11 +447,16 @@ func TestAPreviousLeadersWriteDecidedBeforeTheNextLeadersRecordConflicts(t *test
 			}
 			rewrite(t, cp)
 			recorded := toldAt("dev-etcd-0", restoredAt, lodiav1alpha1.MemberRestoreFromSnapshots)
-			result, err := pass(t, recorder(k8s, afterRead(func() {
+			overtaken := afterRead(func() {
 				tell(next, cp, recorded)
 				passOver(t, recorder(k8s, k8s, next), cp)
 				rewrite(t, cp)
-			}), previous), cp)
+			})
+			late := recorder(overtaken, k8s, previous)
+			if c.own != nil {
+				late = recorder(k8s, overtaken, previous)
+			}
+			result, err := pass(t, late, cp)
 			wantConflict(t, result, err)
 			wantRecord(t, cp, recorded)
 		})
@@ -564,18 +543,13 @@ func TestAPassOnACacheBehindDatastoresLastWriteSendsNoRequest(t *testing.T) {
 	t.Parallel()
 	ns := leftAlone(t)
 	cp := controlPlane(ns, "behind", "")
-	cp.Finalizers = []string{lodiav1alpha1.DatastoreFinalizer}
 	if err := k8s.Create(t.Context(), cp); err != nil {
 		t.Fatal(err)
 	}
-	behind := getControlPlane(t, ns, cp.Name)
-	r := recorder(k8s, k8s, datastore.NewLatches())
-	passOver(t, r, cp)
-	if getControlPlane(t, ns, cp.Name).ResourceVersion == behind.ResourceVersion {
-		t.Fatal("the first pass wrote nothing")
-	}
 	var requests testenv.Requests
-	r.Client, r.Reader = requests.Cache(k8s, behind), requests.Server(k8s)
+	server := requests.Server(k8s)
+	r := recorder(server, server, datastore.NewLatches())
+	r.Record = testenv.Behind(t, cp)
 	result, err := pass(t, r, cp)
 	if err != nil || result.RequeueAfter != consistency.Stale || requests.Sent() != 0 {
 		t.Errorf("a pass on a cache behind Datastore's last write returned %+v, %v after %d requests, want a requeue after %s and none", result, err, requests.Sent(), consistency.Stale)

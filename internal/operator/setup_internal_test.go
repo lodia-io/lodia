@@ -19,6 +19,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -30,6 +31,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/objectstore"
@@ -40,7 +42,7 @@ func TestHealthRunsOnTheFilesValues(t *testing.T) {
 	cfg := DefaultConfig().Health
 	cfg.Period = metav1.Duration{Duration: 7 * time.Second}
 	cfg.FailureThreshold = 4
-	got := newHealth(nil, nil, nil, cfg)
+	got := newHealth(nil, cfg)
 	if got.Period != 7*time.Second {
 		t.Errorf("Period = %s, want 7s", got.Period)
 	}
@@ -55,7 +57,7 @@ func TestHealthNodesRunOnTheFilesValues(t *testing.T) {
 	cfg.SilentAfter = metav1.Duration{Duration: 25 * time.Second}
 	cfg.NodeLeaseFailureFraction = 750
 	cfg.MaxNodes = 120
-	got := newNodes(nil, nil, nil, cfg)
+	got := newNodes(nil, cfg)
 	if got.Period != 7*time.Second {
 		t.Errorf("Period = %s, want 7s", got.Period)
 	}
@@ -68,13 +70,13 @@ func TestHealthNodesRunOnTheFilesValues(t *testing.T) {
 	if got.MaxNodes != 120 {
 		t.Errorf("MaxNodes = %d, want 120", got.MaxNodes)
 	}
-	if want := newHealth(nil, nil, nil, cfg).Timeout; got.Timeout != want {
+	if want := newHealth(nil, cfg).Timeout; got.Timeout != want {
 		t.Errorf("Timeout = %s, want Health's %s", got.Timeout, want)
 	}
 }
 
 func TestLifecycleRunsOnTheFilesValues(t *testing.T) {
-	if got := newLifecycle(nil, nil, DefaultConfig(), "v1.0.0+0"); got.Settling != 30*time.Second || got.MaxConcurrentRollouts != 5 {
+	if got := newLifecycle(DefaultConfig(), "v1.0.0+0"); got.Settling != 30*time.Second || got.MaxConcurrentRollouts != 5 {
 		t.Errorf("at the defaults Settling = %s and MaxConcurrentRollouts = %d, want 30s and 5", got.Settling, got.MaxConcurrentRollouts)
 	}
 	cfg := DefaultConfig()
@@ -82,27 +84,27 @@ func TestLifecycleRunsOnTheFilesValues(t *testing.T) {
 	cfg.Health.FailureThreshold = 4
 	cfg.Fleet.MaxConcurrentRollouts = 2
 	cfg.Fleet.MaxConcurrentRehearsals = 0
-	got := newLifecycle(nil, nil, cfg, "v1.0.0+0")
-	if want := 4 * (7*time.Second + newHealth(nil, nil, nil, cfg.Health).Timeout); got.Settling != want {
+	got := newLifecycle(cfg, "v1.0.0+0")
+	if want := 4 * (7*time.Second + newHealth(nil, cfg.Health).Timeout); got.Settling != want {
 		t.Errorf("Settling = %s, want %s", got.Settling, want)
 	}
 	if got.MaxConcurrentRollouts != 2 || got.MaxConcurrentRehearsals != 0 || got.Revision != "v1.0.0+0" {
 		t.Errorf("MaxConcurrentRollouts = %d, MaxConcurrentRehearsals = %d and Revision = %q, want 2, 0 and v1.0.0+0", got.MaxConcurrentRollouts, got.MaxConcurrentRehearsals, got.Revision)
 	}
-	if got := newLifecycle(nil, nil, DefaultConfig(), "v1.0.0+0"); got.MaxConcurrentRehearsals != 5 {
+	if got := newLifecycle(DefaultConfig(), "v1.0.0+0"); got.MaxConcurrentRehearsals != 5 {
 		t.Errorf("at the defaults MaxConcurrentRehearsals = %d, want 5", got.MaxConcurrentRehearsals)
 	}
 }
 
 func TestTheDatastoreControllerPollsARequestOfEtcdDruids(t *testing.T) {
-	c := newControllers(managerOf{cache: cacheOf{secrets: secretsOf{}}, reader: &liveSecrets{secrets: secretsOf{}}}, Inputs{Config: DefaultConfig()}, "v1.0.0+0")
+	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, Inputs{Config: DefaultConfig()})
 	if got := c.datastore.Druid.Poll; got != 15*time.Second {
 		t.Errorf("a request that waits for etcd-druid's Deployment is looked at again every %s, want 15s", got)
 	}
 }
 
 func TestPKIAndTenantGiveAChangeOfTheClientCABundleFiveMinutesToReachEveryAPIServer(t *testing.T) {
-	c := newControllers(managerOf{cache: cacheOf{secrets: secretsOf{}}, reader: &liveSecrets{secrets: secretsOf{}}}, Inputs{Config: DefaultConfig()}, "v1.0.0+0")
+	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, Inputs{Config: DefaultConfig()})
 	for name, got := range map[string]time.Duration{"PKI": c.pki.SignerPropagation, "Tenant": c.tenant.SignerPropagation} {
 		if got != 5*time.Minute {
 			t.Errorf("%s waits %s after a change of the client CA bundle, want 5m", name, got)
@@ -111,7 +113,7 @@ func TestPKIAndTenantGiveAChangeOfTheClientCABundleFiveMinutesToReachEveryAPISer
 }
 
 func TestTheDatastoreControllerAndTheBackupReconcilerShareOneBoundOfStoreCalls(t *testing.T) {
-	c := newControllers(managerOf{cache: cacheOf{secrets: secretsOf{}}, reader: &liveSecrets{secrets: secretsOf{}}}, Inputs{Config: DefaultConfig()}, "v1.0.0+0")
+	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, Inputs{Config: DefaultConfig()})
 	store, ok := c.datastore.Store.(*objectstore.Store)
 	if !ok || c.backup.Store != c.datastore.Store {
 		t.Fatalf("the Datastore controller calls %T %p and the backup reconciler %T %p, want one *objectstore.Store", c.datastore.Store, c.datastore.Store, c.backup.Store, c.backup.Store)
@@ -123,12 +125,12 @@ func TestTheDatastoreControllerAndTheBackupReconcilerShareOneBoundOfStoreCalls(t
 
 func TestTheRehearsalRunsOnTheFilesLimit(t *testing.T) {
 	in := Inputs{Config: DefaultConfig(), SignerImage: "signer", OperatorNamespace: "lodia"}
-	if got := newRehearsal(nil, nil, nil, nil, in); got.MaxConcurrent != 5 || got.SignerImage != "signer" || got.OperatorNamespace != "lodia" {
+	if got := newRehearsal(nil, nil, in); got.MaxConcurrent != 5 || got.SignerImage != "signer" || got.OperatorNamespace != "lodia" {
 		t.Errorf("at the defaults the rehearsal runs %d copies with %q in %q, want 5 with signer in lodia", got.MaxConcurrent, got.SignerImage, got.OperatorNamespace)
 	}
 	for _, limit := range []int{0, 2} {
 		in.Config.Fleet.MaxConcurrentRehearsals = limit
-		if got := newRehearsal(nil, nil, nil, nil, in).MaxConcurrent; got != limit {
+		if got := newRehearsal(nil, nil, in).MaxConcurrent; got != limit {
 			t.Errorf("with fleet.maxConcurrentRehearsals %d the rehearsal runs %d copies", limit, got)
 		}
 	}
@@ -138,7 +140,7 @@ func TestBothReconcilersRehearseRestoresOnTheFilesLimitWithTheOperatorsImage(t *
 	for _, limit := range []int{0, 2} {
 		in := Inputs{Config: DefaultConfig(), OperatorImage: "ghcr.io/lodia-io/lodia:test"}
 		in.Config.Fleet.MaxConcurrentRestoreRehearsals = limit
-		c := newControllers(managerOf{cache: cacheOf{secrets: secretsOf{}}, reader: &liveSecrets{secrets: secretsOf{}}}, in, "v1.0.0+0")
+		c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, in)
 		if got := c.backup; got.Places.Max != limit || got.OperatorImage != in.OperatorImage || got.Sample == nil {
 			t.Errorf("with fleet.maxConcurrentRestoreRehearsals %d the backup reconciler has %d places, the image %q and a sample %t", limit, got.Places.Max, got.OperatorImage, got.Sample != nil)
 		}
@@ -156,7 +158,7 @@ func TestTheNetworkSectionAndTheDefaultResourcesReachEveryRender(t *testing.T) {
 	in.Config.Network.StoreEgress = []networkingv1.NetworkPolicyEgressRule{{Ports: []networkingv1.NetworkPolicyPort{{Port: new(intstr.FromInt32(7070))}}}}
 	in.Config.Network.ManagementAPIPorts = []int32{8443}
 	in.Config.Defaults.Resources = map[string]lodiav1alpha1.Resources{"etcd": {Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("3Gi")}}}
-	c := newControllers(managerOf{cache: cacheOf{secrets: secretsOf{}}, reader: &liveSecrets{secrets: secretsOf{}}}, in, "v1.0.0+0")
+	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, in)
 	for name, got := range map[string]egress.Network{"Workloads": c.workloads.Network, "the Datastore controller": c.datastore.Network, "the rehearsal": c.rehearsal.Network} {
 		if !reflect.DeepEqual(got, in.Config.Network) {
 			t.Errorf("%s renders with the network section %+v, want the file's %+v", name, got, in.Config.Network)
@@ -179,14 +181,14 @@ func TestTheMetricsRunOnTheFilesLimitAndTheRevisionLifecycleGrants(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := Metrics(nil, nil, in, &Sources{Health: newHealth(nil, nil, nil, in.Config.Health), Nodes: newNodes(nil, nil, nil, in.Config.Health)})
+	got, err := Metrics(nil, nil, in, &Sources{Health: newHealth(nil, in.Config.Health), Nodes: newNodes(nil, in.Config.Health)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.EtcdSample == nil {
 		t.Error("the metrics serve no sample of the etcd sampler")
 	}
-	if want := newLifecycle(nil, nil, in.Config, revision); got.Revision != want.Revision || got.MaxConcurrentRollouts != want.MaxConcurrentRollouts {
+	if want := newLifecycle(in.Config, revision); got.Revision != want.Revision || got.MaxConcurrentRollouts != want.MaxConcurrentRollouts {
 		t.Errorf("the metrics run on revision %q and limit %d, want Lifecycle's %q and %d", got.Revision, got.MaxConcurrentRollouts, want.Revision, want.MaxConcurrentRollouts)
 	}
 	if got.MaxConcurrentRollouts != 2 {
@@ -197,7 +199,7 @@ func TestTheMetricsRunOnTheFilesLimitAndTheRevisionLifecycleGrants(t *testing.T)
 func TestTheMetricsServeTheNodeLeaseFailureFractionOfTheSourcesHealthNodes(t *testing.T) {
 	in := Inputs{Config: DefaultConfig(), Version: "v1.0.0"}
 	in.Config.Health.NodeLeaseFailureFraction = 750
-	sources := &Sources{Health: newHealth(nil, nil, nil, in.Config.Health), Nodes: newNodes(nil, nil, nil, in.Config.Health)}
+	sources := &Sources{Health: newHealth(nil, in.Config.Health), Nodes: newNodes(nil, in.Config.Health)}
 	got, err := Metrics(nil, nil, in, sources)
 	if err != nil {
 		t.Fatal(err)
@@ -209,7 +211,7 @@ func TestTheMetricsServeTheNodeLeaseFailureFractionOfTheSourcesHealthNodes(t *te
 
 func TestTheMetricsServeTheCounterAndHistogramOfTheSources(t *testing.T) {
 	in := Inputs{Config: DefaultConfig(), Version: "v1.0.0"}
-	sources := &Sources{Health: newHealth(nil, nil, nil, in.Config.Health), Nodes: newNodes(nil, nil, nil, in.Config.Health)}
+	sources := &Sources{Health: newHealth(nil, in.Config.Health), Nodes: newNodes(nil, in.Config.Health)}
 	got, err := Metrics(nil, nil, in, sources)
 	if err != nil {
 		t.Fatal(err)
@@ -225,12 +227,23 @@ func TestTheMetricsServeTheCounterAndHistogramOfTheSources(t *testing.T) {
 type managerOf struct {
 	ctrl.Manager
 	cache  cache.Cache
+	client client.Client
 	reader client.Reader
 }
 
 func (m managerOf) GetCache() cache.Cache       { return m.cache }
 func (m managerOf) GetAPIReader() client.Reader { return m.reader }
-func (m managerOf) GetClient() client.Client    { return nil }
+func (m managerOf) GetClient() client.Client    { return m.client }
+func (m managerOf) GetScheme() *runtime.Scheme  { return Scheme() }
+
+func controllersOf(t *testing.T, mgr ctrl.Manager, in Inputs) *controllers {
+	t.Helper()
+	c, err := newControllers(mgr, in, "v1.0.0+0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
 
 type secretsOf map[client.ObjectKey]*corev1.Secret
 
@@ -249,14 +262,10 @@ func (c cacheOf) Get(_ context.Context, key client.ObjectKey, obj client.Object,
 	return nil
 }
 
-func (c cacheOf) GetInformer(context.Context, client.Object, ...cache.InformerGetOption) (cache.Informer, error) {
-	return informerOf{}, nil
-}
-
-type informerOf struct{ cache.Informer }
-
-func (informerOf) AddEventHandler(toolscache.ResourceEventHandler) (toolscache.ResourceEventHandlerRegistration, error) {
-	return nil, nil
+func (c cacheOf) GetInformer(_ context.Context, obj client.Object, _ ...cache.InformerGetOption) (cache.Informer, error) {
+	informer := toolscache.NewSharedIndexInformer(&toolscache.ListWatch{}, obj, 0, toolscache.Indexers{})
+	informer.GetStore().Bookmark("1")
+	return informer, nil
 }
 
 type liveSecrets struct {
@@ -278,10 +287,74 @@ func (l *liveSecrets) List(context.Context, client.ObjectList, ...client.ListOpt
 	return nil
 }
 
+func TestEachControllerPutsWhatItWritesAndReadsLiveOnARecordOfItsOwn(t *testing.T) {
+	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev"}}
+	key := client.ObjectKeyFromObject(cp)
+	label := func(ctx context.Context, c client.Client) error {
+		return c.Patch(ctx, cp.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"written":"again"}}}`)))
+	}
+	for through, sees := range map[string]func(context.Context, client.Client, client.Reader) error{
+		"client": func(ctx context.Context, c client.Client, _ client.Reader) error { return label(ctx, c) },
+		"reader": func(ctx context.Context, _ client.Client, reader client.Reader) error {
+			return reader.Get(ctx, key, &lodiav1alpha1.ControlPlane{})
+		},
+	} {
+		t.Run(through, func(t *testing.T) {
+			api := fake.NewClientBuilder().WithScheme(Scheme()).WithGlobalResourceVersionCounter().Build()
+			c := controllersOf(t, managerOf{cache: cacheOf{}, client: api, reader: api}, Inputs{Config: DefaultConfig()})
+			type controller struct {
+				record *consistency.Record
+				client client.Client
+				reader client.Reader
+			}
+			controllers := map[string]controller{
+				"PKI":                        {c.pki.Record, c.pki.Client, c.pki.Reader},
+				"the Datastore controller":   {c.datastore.Record, c.datastore.Client, c.datastore.Reader},
+				"the rehearsal of a restore": {c.backupRehearsal.Record, c.backupRehearsal.Client, c.backupRehearsal.Reader},
+				"Workloads":                  {c.workloads.Record, c.workloads.Client, c.workloads.Reader},
+				"the rehearsal of a minor":   {c.rehearsal.Record, c.rehearsal.Client, c.rehearsal.Reader},
+				"Lifecycle":                  {c.lifecycle.Record, c.lifecycle.Client, c.lifecycle.Reader},
+				"Tenant":                     {c.tenant.Record, c.tenant.Client, c.tenant.Reader},
+				"Health":                     {c.health.Record, c.health.Client, c.health.Reader},
+				"Health's nodes":             {c.nodes.Record, c.nodes.Client, c.nodes.Reader},
+			}
+			waits := map[string]bool{}
+			passes := map[string]context.Context{}
+			check := func(after string) {
+				t.Helper()
+				for name, controller := range controllers {
+					ctx, begins, err := controller.record.Begin(t.Context(), key)
+					if err != nil || begins == waits[name] {
+						t.Fatalf("%s, a pass of %s begins: %t, %v, want %t", after, name, begins, err, !waits[name])
+					}
+					if begins {
+						passes[name] = ctx
+					}
+				}
+			}
+			check("on a cache that holds everything")
+			if err := api.Create(t.Context(), cp.DeepCopy()); err != nil {
+				t.Fatal(err)
+			}
+			if err := label(t.Context(), api); err != nil {
+				t.Fatal(err)
+			}
+			check("after another process's write")
+			for name, controller := range controllers {
+				if err := sees(passes[name], controller.client, controller.reader); err != nil {
+					t.Fatal(err)
+				}
+				waits[name] = true
+				check("once the " + through + " of " + name + " has seen a later version")
+			}
+		})
+	}
+}
+
 func TestTheSamplerTellsTheDatastoreThroughOneStoreAndReadsTheRecordFromTheAPIServer(t *testing.T) {
 	reader := &liveSecrets{}
 	in := Inputs{Config: DefaultConfig(), Version: "v1.0.0", SignerImage: "signer", ExecImage: "exec", EtcdDruidVersion: "v0.40.1", EtcdDruidNamespace: "druid", OperatorNamespace: "lodia"}
-	c := newControllers(managerOf{cache: cacheOf{}, reader: reader}, in, "v1.0.0+0")
+	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: reader}, in)
 	if c.sampler.Latches == nil || c.sampler.Latches != c.datastore.Latches {
 		t.Errorf("the sampler tells %p and the Datastore controller takes from %p, want one store", c.sampler.Latches, c.datastore.Latches)
 	}
@@ -321,7 +394,7 @@ func TestEveryReconcilerThatReadsTheAccessSecretsReadsThemThroughTheOneReader(t 
 	}
 	live := &liveSecrets{secrets: secrets}
 	in := Inputs{Config: DefaultConfig(), Version: "v1.0.0", SignerImage: "signer", ExecImage: "exec", EtcdDruidVersion: "v0.40.1", EtcdDruidNamespace: "druid", OperatorNamespace: "lodia"}
-	c := newControllers(managerOf{cache: cacheOf{secrets: secrets}, reader: live}, in, "v1.0.0+0")
+	c := controllersOf(t, managerOf{cache: cacheOf{secrets: secrets}, reader: live}, in)
 
 	if _, ok := c.health.Secrets.(*secretcache.Reader); !ok {
 		t.Errorf("health reads Secrets through %T, want a *secretcache.Reader", c.health.Secrets)

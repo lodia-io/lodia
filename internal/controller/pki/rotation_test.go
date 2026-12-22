@@ -21,7 +21,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -344,11 +343,11 @@ type writeLog struct {
 }
 
 func (c writeLog) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-	if s, ok := obj.(*corev1ac.SecretApplyConfiguration); ok {
-		if *s.GetName() == c.refuse {
+	if s, ok := obj.(client.Object); ok {
+		if s.GetName() == c.refuse {
 			return errors.New("the API server refused the apply")
 		}
-		*c.writes = append(*c.writes, "apply "+*s.GetName())
+		*c.writes = append(*c.writes, "apply "+s.GetName())
 	}
 	return c.Client.Apply(ctx, obj, opts...)
 }

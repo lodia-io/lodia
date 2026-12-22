@@ -122,16 +122,6 @@ func TestASecretAnotherOwnerKeepsBlocksEveryWrite(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			down := newReconciler(time.Hour)
-			down.Reader = failingRead{Reader: apiReader, read: "the ControlPlane"}
-			written := freshControlPlane(t, cp).ResourceVersion
-			if _, err := down.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err == nil || err.Error() != "the API server is down" {
-				t.Errorf("a pass that cannot read the ControlPlane from the server returned %v, want the read's error", err)
-			}
-			if after := freshControlPlane(t, cp).ResourceVersion; after != written {
-				t.Errorf("a pass that cannot read the ControlPlane from the server wrote it: resourceVersion %s, then %s", written, after)
-			}
-
 			before := namespaceSecrets(t, cp.Namespace)
 			result := reconcile(t, r, cp)
 			got := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
@@ -167,52 +157,18 @@ func TestAPassWhoseStatusWritesConflictComesBackWithoutAnError(t *testing.T) {
 }
 
 func TestAPassOnACacheBehindPKIsLastWriteSendsNoRequest(t *testing.T) {
-	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-cache-behind")
-	publishEndpoint(t, cp)
-	kept := freshControlPlane(t, cp)
-	kept.Finalizers = []string{"test.lodia.io/keep"}
-	if err := k8s.Update(t.Context(), kept); err != nil {
-		t.Fatal(err)
-	}
-	behind := freshControlPlane(t, cp)
-	reconcileOnce(t, r, cp)
-	if written := freshControlPlane(t, cp); written.ResourceVersion == behind.ResourceVersion {
-		t.Fatal("the first pass wrote no status")
-	}
 	var requests testenv.Requests
-	server := k8s.(client.WithWatch)
-	r.Client, r.Reader = requests.Cache(server, behind), requests.Server(server)
+	server := requests.Server(k8s.(client.WithWatch))
+	r := newReconciler(time.Hour)
+	r.Client, r.Reader, r.Record = server, server, testenv.Behind(t, cp)
 	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 	if err != nil || result.RequeueAfter != consistency.Stale || requests.Sent() != 0 {
 		t.Errorf("a pass on a cache behind PKI's last write returned %+v, %v after %d requests, want a requeue after %s and none", result, err, requests.Sent(), consistency.Stale)
 	}
 }
 
-func TestACacheHoldingADeletedPredecessorStopsThePass(t *testing.T) {
-	ctx := t.Context()
-	r := newReconciler(time.Hour)
-	cp := controlPlane(t, "pki-predecessor-cached")
-	publishEndpoint(t, cp)
-	stale := freshControlPlane(t, cp)
-	stale.UID = "8f0c6f2e-0d6e-4f4e-9e44-0d6a7c1b5a22"
-	for _, conditionType := range []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable} {
-		stale.Status.Conditions = append(stale.Status.Conditions, metav1.Condition{Type: conditionType, Status: metav1.ConditionUnknown, Reason: lodiav1alpha1.ReasonReconciling, ObservedGeneration: stale.Generation})
-	}
-	r.Client = snapshot{Client: controller, cp: stale}
-	written := freshControlPlane(t, cp).ResourceVersion
-	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err == nil {
-		t.Fatal("a pass on a predecessor's cached copy succeeded")
-	}
-	if secrets := namespaceSecrets(t, cp.Namespace); len(secrets) != 0 {
-		t.Errorf("a pass on a predecessor's cached copy wrote %v", secrets)
-	}
-	if after := freshControlPlane(t, cp).ResourceVersion; after != written {
-		t.Errorf("a pass on a predecessor's cached copy wrote the status: resourceVersion %s, then %s", written, after)
-	}
-}
-
-func TestADeletedPredecessorWithoutAFinalizerWhoseNameHasASuccessorStopsThePass(t *testing.T) {
+func TestAPassOnADeletedPredecessorsCachedCopyWritesNothingOfItsSuccessors(t *testing.T) {
 	ctx := t.Context()
 	r := newReconciler(time.Hour)
 	predecessor := controlPlane(t, "pki-predecessor-gone")
@@ -228,11 +184,13 @@ func TestADeletedPredecessorWithoutAFinalizerWhoseNameHasASuccessorStopsThePass(
 	successor := controlPlane(t, predecessor.Namespace)
 	written := freshControlPlane(t, successor).ResourceVersion
 	r.Client = snapshot{Client: controller, cp: cached}
-	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(successor)}); err == nil {
-		t.Fatal("a pass on a deleted predecessor's cached copy succeeded")
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(successor)}); err != nil {
+		t.Fatal(err)
 	}
-	if secrets := namespaceSecrets(t, successor.Namespace); len(secrets) != 0 {
-		t.Errorf("a pass on a deleted predecessor's cached copy wrote %v", secrets)
+	for name, secret := range secretsOf(t, successor) {
+		if !metav1.IsControlledBy(secret, predecessor) {
+			t.Errorf("a pass on a deleted predecessor's cached copy wrote %s, whose owners are %v", name, secret.OwnerReferences)
+		}
 	}
 	if after := freshControlPlane(t, successor).ResourceVersion; after != written {
 		t.Errorf("a pass on a deleted predecessor's cached copy wrote the successor's status: resourceVersion %s, then %s", written, after)
@@ -573,7 +531,7 @@ func (f failingRead) List(ctx context.Context, list client.ObjectList, opts ...c
 func (f failingRead) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	_, controlPlane := obj.(*lodiav1alpha1.ControlPlane)
 	_, binding := obj.(*admissionregistrationv1.ValidatingAdmissionPolicyBinding)
-	if (controlPlane && f.read == "the ControlPlane") || (binding && f.read == "the policy's binding") || (!controlPlane && f.read == "a Secret by name") {
+	if (binding && f.read == "the policy's binding") || (!controlPlane && f.read == "a Secret by name") {
 		return errors.New("the API server is down")
 	}
 	return f.Reader.Get(ctx, key, obj, opts...)

@@ -100,6 +100,7 @@ type Reconciler struct {
 	client.Client
 	// Reader reads past the cache, which holds of most kinds only what carries Lodia's label.
 	Reader      client.Reader
+	Record      *consistency.Record
 	Events      events.EventRecorder
 	SignerImage string
 	ExecImage   string
@@ -124,8 +125,6 @@ type Reconciler struct {
 
 	replacing    sync.Mutex
 	replaceAfter map[types.NamespacedName]time.Time
-
-	written consistency.Writes
 }
 
 type validation struct {
@@ -274,6 +273,13 @@ func restartOnlyNames(cp string) []string {
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	defer consistency.ComeBack(&result, &err)
+	ctx, begins, err := r.Record.Begin(ctx, req.NamespacedName)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !begins {
+		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
+	}
 	stored := &lodiav1alpha1.ControlPlane{}
 	if err := r.Get(ctx, req.NamespacedName, stored); err != nil {
 		if !apierrors.IsNotFound(err) {
@@ -282,19 +288,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 		r.validating.Lock()
 		delete(r.validations, req.NamespacedName)
 		r.validating.Unlock()
-		r.written.Forget(req.NamespacedName)
 		return ctrl.Result{}, r.unpublish(ctx, req.NamespacedName)
 	}
 	cp := workloadsReads(stored)
 	if !cp.DeletionTimestamp.IsZero() || ptr.Deref(cp.Spec.Paused, false) {
 		return ctrl.Result{}, nil
-	}
-	usable, err := r.written.Usable(ctx, r.Reader, cp)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if !usable {
-		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
 	if meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady) == nil {
 		first := statuswrite.FirstPass(cp, lodiav1alpha1.ConditionAPIServerReady)
@@ -2004,7 +2002,7 @@ func dropNulls(m map[string]any) {
 // applyStatus writes all of Workloads' part of the status: a nil endpoint or components removes what is there.
 // It leaves in stored what it wrote, which the pass's next write starts from.
 func (r *Reconciler) applyStatus(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, endpoint *lodiav1alpha1.EndpointStatus, components *lodiav1alpha1.ComponentsStatus, accounts lodiav1alpha1.ServiceAccountStatus, condition metav1.Condition, routes, balancer *metav1.Condition) error {
-	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events, Writes: &r.written}
+	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events}
 	written, err := statuswrite.Write(ctx, w, stored, func(next *lodiav1alpha1.ControlPlane) {
 		next.Status.Endpoint, next.Status.Components, next.Status.ServiceAccount = ptr.Deref(endpoint, lodiav1alpha1.EndpointStatus{}), components, accounts
 		for _, c := range []*metav1.Condition{&condition, routes, balancer} {

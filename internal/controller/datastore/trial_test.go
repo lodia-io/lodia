@@ -20,7 +20,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	networkingv1ac "k8s.io/client-go/applyconfigurations/networking/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -101,22 +100,16 @@ func TestAHeldDryRunWithoutAnAnswerChangesNothing(t *testing.T) {
 	if _, err := passOf(t, operatorAt(unpaused(k8s), previousRevision), ns, name); !apistatus.Refused(err) {
 		t.Fatalf("a granted pass over the refused policy returned %v", err)
 	}
-	policy := func(policy string) func(runtime.ApplyConfiguration) bool {
-		return func(obj runtime.ApplyConfiguration) bool {
-			p, ok := obj.(*networkingv1ac.NetworkPolicyApplyConfiguration)
-			return ok && *p.GetName() == policy
-		}
+	apply := func(kind, name string) func(runtime.ApplyConfiguration) bool {
+		return func(obj runtime.ApplyConfiguration) bool { return applies(obj, kind, name) }
 	}
 	for _, row := range []struct {
 		name       string
 		unanswered func(runtime.ApplyConfiguration) bool
 	}{
-		{"the Etcd", func(obj runtime.ApplyConfiguration) bool {
-			u, ok := obj.(interface{ GetKind() string })
-			return ok && u.GetKind() == "Etcd"
-		}},
-		{name + "-etcd-compaction", policy(name + "-etcd-compaction")},
-		{name + "-etcd-copy", policy(name + "-etcd-copy")},
+		{"the Etcd", apply("Etcd", name+"-etcd")},
+		{name + "-etcd-compaction", apply("NetworkPolicy", name+"-etcd-compaction")},
+		{name + "-etcd-copy", apply("NetworkPolicy", name+"-etcd-copy")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			before := getControlPlane(t, ns, name)
