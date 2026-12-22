@@ -27,7 +27,7 @@ Decided 2026-12-21.
 ## Why
 
 - Unfiltered, every write of a `ControlPlane` by any controller wakes PKI, the Datastore, Workloads and rehearsal.
-  Each of their passes lists or applies objects: PKI lists the tenant's Secrets, and the Datastore applies its NetworkPolicies and the `Etcd`.
+  Each of their passes works through a tenant's objects, and some ask the API server: PKI for the tenant's Secrets, and the Datastore for its volume claims.
 - Of the fields that the copy holds, the filter misses only what clearing takes out, and a field the copy forgets reads as zero in the pass too.
   What clearing takes out is chosen by hand, and each controller's test lists what is left.
 

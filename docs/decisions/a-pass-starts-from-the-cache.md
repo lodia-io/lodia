@@ -1,52 +1,59 @@
-# A pass begins once the cache holds what its controller has seen past it
+# A pass begins once the cache holds what its controller has seen past it, and sends only what changes
 
 Decided 2026-12-22.
 
 ## Decision
 
 - **A pass over a `ControlPlane` begins once the cache holds everything that its controller has written or read live for that tenant.**
-  From then on the cache is what the pass decides by.
-  Until then the pass is put off by 100 ms, and after ten seconds the log names the kind that it waits for.
-- **The record is one version for each kind:** the highest that the controller has seen past the cache.
-  The kind's informer has to come to it.
+  From then on the pass decides by the cache.
+  Until then it is put off by 100 ms, and after ten seconds the log names the kind that it waits for.
+- **The record is one version for each kind:** the highest seen past the cache, to which the kind's informer has to come.
   Versions of one resource compare from Kubernetes v1.35, the oldest management cluster that Lodia supports ([KEP-5504](https://github.com/kubernetes/enhancements/tree/3748c7b6ccfa4bc0e23fd5240897b7f2630a104e/keps/sig-api-machinery/5504-comparable-resource-version)).
 - **An object that the cache does not take does not count**, since no event would tell of it: a Secret without Lodia's label, a component's Pod.
-- **The record goes by the tenant's name, not its UID.**
-  So a new tenant waits for what the controller has seen of the one before it.
+- **The record goes by the tenant's name, not its UID**, so a new tenant waits for what was seen of the one before it.
 - **A write without an answer may have landed.**
   The next pass reads that object live first, and waits for the version it finds.
 - **A write that conflicted holds the next pass while the cached copy is the one that it was locked on, or an older one.**
 - **A new process lists the metadata of each of these kinds once, live, when it leads.**
   No pass begins before the cache holds all that the list has found, the last writes of the leader before included.
 - A live read stays only where no cache holds the object, where two watches have to agree, or right before something that cannot be undone.
+- **An apply that would change nothing is not sent.**
+  Lodia remembers a SHA-256 of what its last apply sent, and what that left: the UID, the generation, and Lodia's own entry in `managedFields` with its time.
+  While the cached object agrees, it counts as applied.
+- **In the place of `managedFields` the cache keeps a digest of each such entry**, and nothing of other managers.
+- **Nothing is remembered of a write that was refused or got no answer, nor of a merge patch.**
+  After a start each object is applied once.
 
 ## Why
 
 - An event of one object wakes a pass while the watch of another is still behind.
   Such a pass would take back what the one before has written.
-- A live look at each object before each decision costs a request for each of them, in every pass of every tenant.
-- Kubernetes' own controllers of StatefulSets, DaemonSets, Jobs and ReplicaSets do the same ([KEP-5647](https://kep.k8s.io/5647)).
+- A live look at each object costs a request for each, in every pass of every tenant.
+- Kubernetes' own controllers of StatefulSets, DaemonSets, Jobs and ReplicaSets wait for their cache too ([KEP-5647](https://kep.k8s.io/5647)).
+- A field whose value another manager changes [leaves Lodia's entry](https://github.com/kubernetes-sigs/structured-merge-diff/blob/v6.4.2/merge/update.go#L131-L147), and an apply that changes something [moves its time](https://github.com/kubernetes/apimachinery/blob/v0.37.4/pkg/util/managedfields/internal/managedfieldsupdater.go#L75-L80).
+  So the next pass writes over an edit by hand.
 
 ## Rejected
 
 - **controller-runtime's `EnableReadYourWritesConsistency`:** a write holds up only reads of the same representation ([consistency.go](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/client/consistency.go#L346-L382)).
   Lodia writes Secrets and ConfigMaps whole, and caches only their metadata.
   It knows neither a write without an answer nor the leader before.
-- **A live read of each `ControlPlane` in the first pass of each controller:** a start would cost a request for each tenant and controller.
-  The lists are a few for each kind.
-- **A wait for the version of the list itself:** a quiet kind comes to it only with its next event or bookmark, and would hold up every tenant until then.
+- **A live read of each `ControlPlane` in the first pass of each controller:** the lists are a few requests for each kind, not one for each tenant.
+- **A wait for the version of the list itself:** a quiet kind comes to it only with its next event or bookmark.
+- **A memory by `resourceVersion`:** every write of a Deployment's status moves it.
+- **A clock:** it sends what stands already, and leaves an edit standing until it strikes.
 
 ## Consequences
 
-- A delete leaves nothing to wait for.
-  It names the UID, so a second one finds nothing.
-- A kind whose watch is stuck holds up the tenants whose objects of it have changed, and at a start all of them.
-- An edit by somebody else can still come between the copy and the write, so a write of `status` is locked on the version of its copy.
-- Each new kind that a controller writes and watches goes into `operator.Kinds`.
+- A delete names the UID, so a second one finds nothing, and there is nothing to wait for.
+- A kind whose watch is stuck holds up the tenants whose objects of it have changed, and at a start all.
+- A policy that would refuse an object as it stands is met only with the next change.
+- An entry's time is in seconds, so a former leader's write in the same second stays unseen where a kind has no generation.
 
 ## Code
 
 - `internal/consistency` — the record, and the client and the reader that keep it.
-- `internal/operator` — `Kinds`, and the record of each controller.
+- `internal/objectwrite` — what is remembered of an apply.
+- `internal/operator` — `Kinds`, each controller's record, and what the cache keeps.
 - `internal/testenv` — caches that are behind, for the tests.
 - `test/fleet/lag_test.go` — every controller on a cache that is a second behind.

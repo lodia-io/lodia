@@ -864,6 +864,15 @@ func TestDocumentsTheAPIServerTimesBeforeTheGraceAreNotTakenForServed(t *testing
 	early := metav1.NewTime(from.Add(-skew))
 	deletes := 0
 	r.Client = interceptor.NewClient(unpaused(), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if err := c.Get(ctx, key, obj, opts...); err != nil {
+				return err
+			}
+			if key.Namespace == discoveryNamespace {
+				obj.SetCreationTimestamp(early)
+			}
+			return nil
+		},
 		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 			if err := c.Apply(ctx, obj, opts...); err != nil {
 				return err

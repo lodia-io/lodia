@@ -796,6 +796,8 @@ func TestACredentialsCopyTheAPIServerRefusesIsThePasssError(t *testing.T) {
 	writeGeneration(t, ns, cp, 1)
 	waitEtcd(t, ns, cp, namesGeneration(1))
 	readyOn(t, ns, cp, 1)
+	settle(t, ns, cp)
+	leave(ns)
 
 	refuse(t, ns, admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"secrets"}}, func() client.Object {
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns}}
@@ -2803,26 +2805,22 @@ func TestClassGone(t *testing.T) {
 
 func TestDeletionBeforeLabelling(t *testing.T) {
 	t.Parallel()
-	ns := namespace(t)
+	ns := leftAlone(t)
 	createClass(t, newClass("unlabelled", "Delete"))
 	create(t, controlPlane(ns, "dev", "unlabelled"))
 	writeGeneration(t, ns, "dev", 1)
+	reconciler := operatorAt(k8s, revision)
+	mustPass(t, reconciler, ns, "dev")
 	waitEtcd(t, ns, "dev", nil)
-	refuseEtcds(t, ns)
-	reconciler := &datastore.Reconciler{Client: k8s, Reader: k8s, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}
-	if _, err := decide(t, reconciler, ns, "dev"); !apistatus.Refused(err) {
-		t.Fatalf("a pass returned %v, want the refusal: a pass whose apply is not refused labels the claim", err)
-	}
-	waitCondition(t, ns, "dev", metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "; the API server refuses Etcd dev-etcd")
 
 	create(t, claim(ns, "dev-etcd-dev-etcd-0", druidv1alpha1.GetDefaultLabels(metav1.ObjectMeta{Name: "dev-etcd"})))
-	if pvc := getClaim(t, ns, "dev-etcd-dev-etcd-0"); pvc.Labels[lodiav1alpha1.ControlPlaneUIDLabel] != "" {
-		t.Fatalf("a pass labelled the claim before the deletion: %v", pvc.Labels)
-	}
 	if err := k8s.Delete(t.Context(), getControlPlane(t, ns, "dev")); err != nil {
 		t.Fatal(err)
 	}
 	testenv.Eventually(t, func() error {
+		if _, err := passOf(t, reconciler, ns, "dev"); err != nil {
+			return err
+		}
 		return gone(k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: "dev"}, &lodiav1alpha1.ControlPlane{}))
 	})
 	deleted(t, ns, "dev-etcd-dev-etcd-0")
@@ -3297,6 +3295,9 @@ func TestAHeldClassKeepsItsNoteBeforeARefusedJobPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	refusePolicy(t, ns, cp+"-etcd-compaction")
+	if err := k8s.Delete(t.Context(), &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: cp + "-etcd-compaction"}}); err != nil {
+		t.Fatal(err)
+	}
 	editClass(t, "holding-walled", func(class *lodiav1alpha1.DatastoreClass) {
 		class.Spec.Etcd.QuotaBackendBytes = new(resource.MustParse("3Gi"))
 	})

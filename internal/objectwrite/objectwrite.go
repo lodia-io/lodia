@@ -44,6 +44,8 @@ type Memory struct {
 }
 
 type memory struct {
+	// applied is what the last apply of each object left, but for one that was refused or failed.
+	applied map[object]applied
 	// unwritten are the objects whose last write was refused or failed, that of the latest last.
 	unwritten []object
 }
@@ -72,7 +74,7 @@ func (m *Memory) of(controlPlane types.NamespacedName, change func(*memory)) {
 		m.tenants = map[types.NamespacedName]*memory{}
 	}
 	if m.tenants[controlPlane] == nil {
-		m.tenants[controlPlane] = &memory{}
+		m.tenants[controlPlane] = &memory{applied: map[object]applied{}}
 	}
 	change(m.tenants[controlPlane])
 }
@@ -99,7 +101,7 @@ type Result struct {
 	Name string
 	// Stored is the object by the answer or the cache, as the cache represents its kind, and nil where this tenant has none.
 	Stored client.Object
-	// Applied says that it is stored as Render has it.
+	// Applied says that it is stored as Render has it, whether that was sent or found so.
 	Applied bool
 	// Refused is the API server's answer, and Failed any other error.
 	Refused, Failed error
@@ -211,7 +213,7 @@ func (p *Pass) write(ctx context.Context, o Object, result *Result) {
 	stored, err := result.Stored, error(nil)
 	switch {
 	case missing || !p.held || o.Always:
-		stored, err = p.Send(ctx, o.Render)
+		stored, err = p.apply(ctx, id, o.Render, stored)
 		result.Applied = err == nil
 		p.made[id] = missing && err == nil
 	case o.Repair != nil:
@@ -224,6 +226,7 @@ func (p *Pass) write(ctx context.Context, o Object, result *Result) {
 		p.Memory.of(client.ObjectKeyFromObject(p.controlPlane), func(m *memory) {
 			m.unwritten = slices.DeleteFunc(m.unwritten, func(o object) bool { return o == id })
 			if err != nil {
+				delete(m.applied, id)
 				m.unwritten = append(m.unwritten, id)
 			}
 		})
@@ -246,12 +249,41 @@ func (p *Pass) write(ctx context.Context, o Object, result *Result) {
 	}
 }
 
+// apply sends nothing while stored is as the last apply of the same content left it.
+func (p *Pass) apply(ctx context.Context, id object, render, stored client.Object) (client.Object, error) {
+	sent, err := content(render)
+	if err != nil {
+		return nil, err
+	}
+	sum, err := contentOf(sent)
+	if err != nil {
+		return nil, err
+	}
+	tenant := client.ObjectKeyFromObject(p.controlPlane)
+	var last applied
+	p.Memory.of(tenant, func(m *memory) { last = m.applied[id] })
+	if stored != nil && last == appliedAs(p.Manager, sum, stored) {
+		return stored, nil
+	}
+	answer, err := p.send(ctx, sent)
+	if err != nil {
+		return nil, err
+	}
+	p.Memory.of(tenant, func(m *memory) { m.applied[id] = appliedAs(p.Manager, sum, answer) })
+	return answer, nil
+}
+
 // Send applies one object whole, and returns it by the answer, as the cache represents its kind.
+// Nothing is remembered of it, so the next pass that applies it sends it, too.
 func (w Writer) Send(ctx context.Context, obj client.Object) (client.Object, error) {
 	sent, err := content(obj)
 	if err != nil {
 		return nil, err
 	}
+	return w.send(ctx, sent)
+}
+
+func (w Writer) send(ctx context.Context, sent *unstructured.Unstructured) (client.Object, error) {
 	stored, err := w.empty(sent.GroupVersionKind())
 	if err != nil {
 		return nil, err
@@ -260,7 +292,7 @@ func (w Writer) Send(ctx context.Context, obj client.Object) (client.Object, err
 		err = w.Client.Apply(ctx, client.ApplyConfigurationFromUnstructured(sent), client.FieldOwner(w.Manager), client.ForceOwnership)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("apply %s: %w", kindAndName(obj), err)
+		return nil, fmt.Errorf("apply %s: %w", kindAndName(sent), err)
 	}
 	return stored, runtime.DefaultUnstructuredConverter.FromUnstructured(sent.Object, stored)
 }

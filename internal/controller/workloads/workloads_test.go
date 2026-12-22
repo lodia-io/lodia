@@ -40,7 +40,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
-	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
@@ -890,6 +889,71 @@ func TestAPassThatChangesNothingWritesNothing(t *testing.T) {
 	}
 }
 
+func objectsIn(sent []string) []string {
+	return slices.DeleteFunc(sent, func(request string) bool { return strings.Contains(request, " ControlPlane ") })
+}
+
+func TestAPassThatFindsEverythingAsItLeftItSendsNothingAndReportsTheSame(t *testing.T) {
+	const issuer = "https://issuer.example.com/dev"
+	sourceRanges := func(spec *lodiav1alpha1.ControlPlaneSpec) {
+		spec.Endpoint.LoadBalancer.LoadBalancerSourceRanges = []lodiav1alpha1.CIDR{"198.51.100.0/24"}
+	}
+	newIssuer := func(spec *lodiav1alpha1.ControlPlaneSpec) {
+		spec.ServiceAccount = &lodiav1alpha1.ServiceAccount{Issuer: issuer}
+	}
+	noChange := func(*lodiav1alpha1.ControlPlaneSpec) {}
+	for _, row := range []struct {
+		name  string
+		start func(*testing.T, ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane
+		edit  func(*lodiav1alpha1.ControlPlaneSpec)
+		sends []string
+		rests []string
+		reads []string
+	}{
+		{"loadBalancer", running, noChange, nil, []string{"Service", "ConfigMap", "NetworkPolicy", "Deployment"}, nil},
+		{"gateway", gatewayRunning, noChange, nil, []string{"Service", "ConfigMap", "NetworkPolicy", "Deployment", "BackendTrafficPolicy", "TLSRoute"}, nil},
+		{"nodePort", runningOnNodePort, noChange, nil, []string{"Service", "ConfigMap", "NetworkPolicy", "Deployment"}, []string{"list NodeList"}},
+		{"after an edit of a Service", running, sourceRanges, []string{"apply Service dev-kube-apiserver"}, []string{"ConfigMap", "NetworkPolicy", "Deployment"}, nil},
+		{"during the step of an issuer", running, newIssuer, []string{"apply Deployment dev-kube-apiserver"}, []string{"Service", "NetworkPolicy"}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cp := row.start(t)
+			pause(t, cp)
+			r := operatorAt(unpaused(), revision)
+			passOf(t, r, cp)
+
+			var writes, live testenv.Requests
+			r.Client, r.Reader = writes.Writes(unpaused()), live.Server(k8s)
+			update(t, cp, row.edit)
+			passOf(t, r, cp)
+			sent := objectsIn(writes.Take())
+			for _, want := range row.sends {
+				if !slices.Contains(sent, want) {
+					t.Errorf("the pass after the edit sent %q, not %q", sent, want)
+				}
+			}
+			for _, kind := range row.rests {
+				if slices.ContainsFunc(sent, func(request string) bool { return strings.Contains(request, kind) }) {
+					t.Errorf("the pass after the edit sent %q, want nothing of a %s, which the edit does not change", sent, kind)
+				}
+			}
+			reported := get(t, cp)
+			if b := meta.FindStatusCondition(reported.Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady); b != nil && b.ObservedGeneration != reported.Generation {
+				t.Errorf("LoadBalancerReady is %+v after a pass at generation %d", b, reported.Generation)
+			}
+
+			live.Take()
+			passOf(t, r, cp)
+			if sent, read := writes.Take(), live.Take(); len(sent) > 0 || !slices.Equal(read, row.reads) {
+				t.Errorf("the pass after it sent %q and read %q live, want nothing sent and %q read", sent, read, row.reads)
+			}
+			if after := get(t, cp); after.ResourceVersion != reported.ResourceVersion {
+				t.Errorf("the pass after it reports\n%+v, want\n%+v", after.Status, reported.Status)
+			}
+		})
+	}
+}
+
 func TestAPredecessorsServiceIsNotWrittenOver(t *testing.T) {
 	ns := namespace(t)
 	predecessor := types.UID("5d1e8a52-5f0e-4bd3-a1a8-0f3c0e6a8b11")
@@ -1000,37 +1064,19 @@ func TestOutsideGatewayModeAHeldOrRefusedServiceKeepsThePublishedEndpoint(t *tes
 	}
 }
 
-func TestOutsideGatewayModeAPassReadsNeitherTheControlPlaneLiveNorTheGatewayAPI(t *testing.T) {
+func TestOutsideGatewayModeAPassReadsNothingOfTheGatewayAPI(t *testing.T) {
 	for mode, cp := range map[string]*lodiav1alpha1.ControlPlane{"loadBalancer": running(t), "nodePort": runningOnNodePort(t)} {
 		t.Run(mode, func(t *testing.T) {
-			var live, gatewayAPI atomic.Int32
-			read := func(obj runtime.Object) {
-				switch obj.(type) {
-				case *gatewayv1.Gateway, *gatewayv1.GatewayList, *gatewayv1.TLSRoute, *gatewayv1.TLSRouteList:
-					gatewayAPI.Add(1)
-				}
-			}
-			counting := func(reader bool) client.WithWatch {
-				return interceptor.NewClient(k8s, interceptor.Funcs{
-					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-						if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok && reader {
-							live.Add(1)
-						}
-						read(obj)
-						return c.Get(ctx, key, obj, opts...)
-					},
-					List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-						read(list)
-						return c.List(ctx, list, opts...)
-					},
-				})
-			}
-			r := &workloads.Reconciler{Client: counting(false), Reader: counting(true), SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
+			var requests testenv.Requests
+			server := requests.Server(k8s)
+			r := &workloads.Reconciler{Client: server, Reader: server, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
 			if _, err := decide(t, r, cp); err != nil {
 				t.Fatal(err)
 			}
-			if live.Load() != 0 || gatewayAPI.Load() != 0 {
-				t.Errorf("the pass read the ControlPlane live %d times and the Gateway API %d times, want never", live.Load(), gatewayAPI.Load())
+			for _, request := range requests.Take() {
+				if strings.Contains(request, "Gateway") || strings.Contains(request, "TLSRoute") {
+					t.Errorf("the pass sent %q", request)
+				}
 			}
 			if err := expectCondition(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady); err != nil {
 				t.Error(err)
@@ -1131,6 +1177,7 @@ func TestAWebhookOfTheManagementClusterThatFailsOrDeniesRefusesTheService(t *tes
 	} {
 		cp := running(t)
 		taken := get(t, cp).Generation
+		pause(t, cp)
 		configuration := testenv.RefusingWebhook(hook(t), admissionregistrationv1.RuleWithOperations{
 			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
 			Rule:       admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"services"}},
@@ -1140,7 +1187,7 @@ func TestAWebhookOfTheManagementClusterThatFailsOrDeniesRefusesTheService(t *tes
 		}
 		t.Cleanup(func() { _ = k8s.Delete(context.Background(), configuration) })
 		testenv.Eventually(t, func() error {
-			if _, err := operatorAt(k8s, revision).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
+			if err := heldPass(t, operatorAt(unpaused(), revision), cp); !apistatus.Refused(err) {
 				return fmt.Errorf("a pass whose Service the webhook refuses returned %w", err)
 			}
 			return expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+"the API server refuses Service dev-kube-apiserver, Service dev-konnectivity; the reason is in Lodia's log")

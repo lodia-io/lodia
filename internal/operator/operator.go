@@ -50,6 +50,7 @@ import (
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/metrics"
 	"go.lodia.io/lodia/internal/objectstore"
+	"go.lodia.io/lodia/internal/objectwrite"
 	"go.lodia.io/lodia/internal/rehearsal"
 	"go.lodia.io/lodia/internal/secretcache"
 )
@@ -212,8 +213,6 @@ func Records(mgr ctrl.Manager, kinds []consistency.Kind) (func() (*consistency.R
 	}, nil
 }
 
-var stripManagedFields = cache.TransformStripManagedFields()
-
 func transform(obj any) (any, error) {
 	switch o := obj.(type) {
 	case *corev1.Secret:
@@ -226,7 +225,10 @@ func transform(obj any) (any, error) {
 	case *appsv1.StatefulSet:
 		o.Spec = appsv1.StatefulSetSpec{}
 	}
-	return stripManagedFields(obj)
+	if o, err := meta.Accessor(obj); err == nil {
+		objectwrite.KeepDigests(o)
+	}
+	return obj, nil
 }
 
 type Inputs struct {

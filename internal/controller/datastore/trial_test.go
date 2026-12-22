@@ -40,7 +40,7 @@ func TestAHeldPassTriesARenderTheEmptiedFieldsRefuse(t *testing.T) {
 	create(t, credentials(credentialsNamespace))
 	createClass(t, fullClass(cp, credentialsNamespace))
 	classTenant(t, ns, cp, cp)
-	granted := operatorAt(withoutManagedFields(unpaused(k8s)), revision)
+	granted := operatorAt(asCached(unpaused(k8s)), revision)
 	apply := func(spec map[string]any) {
 		t.Helper()
 		applied := &unstructured.Unstructured{Object: map[string]any{
@@ -64,7 +64,7 @@ func TestAHeldPassTriesARenderTheEmptiedFieldsRefuse(t *testing.T) {
 	described := getControlPlane(t, ns, cp).Generation
 	const emptied = ": the apply empties spec.backup.store, which the apply of field manager other-tool holds until other-tool applies without it; the API server leaves an object emptied while another manager holds it null, or empty without the fields it requires, and the Etcd's schema refuses either"
 	expectReady(t, ns, cp, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses Etcd held-empty-etcd on certificate generation 1 with the fields of DatastoreClass held-empty generation 2"+emptied, described)
-	held := operatorAt(withoutManagedFields(unpaused(k8s)), previousRevision)
+	held := operatorAt(asCached(unpaused(k8s)), previousRevision)
 	for range 2 {
 		if _, err := passOf(t, held, ns, cp); !apierrors.IsInvalid(err) {
 			t.Fatalf("a held pass whose dry run is refused returned %v, want the refusal", err)

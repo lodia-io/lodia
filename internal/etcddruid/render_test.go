@@ -68,6 +68,20 @@ func TestAWaitingClassKeepsTheEtcdsResourcesAndItsGoRuntime(t *testing.T) {
 	}
 }
 
+func TestACopyOfTheStoredEtcdTakesNoneOfItsManagedFields(t *testing.T) {
+	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
+	current := &druidv1alpha1.Etcd{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a", ManagedFields: []metav1.ManagedFieldsEntry{
+		{Manager: "lodia/datastore", Operation: metav1.ManagedFieldsOperationApply, FieldsV1: metav1.NewFieldsV1(`"a digest"`)},
+	}}}
+	content, err := (&Engine{}).Copy(cp, &Store{etcd: current}, nil, 1).Content()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept := content.GetManagedFields(); len(kept) > 0 {
+		t.Errorf("the apply of a copy carries the managed fields %+v", kept)
+	}
+}
+
 func TestTheEtcdsResourcesMergeOverTheDefaultsAndItsGoRuntimeFollowsItsLimit(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001"}}
 	defaults := map[string]lodiav1alpha1.Resources{"etcd": figures("128Mi", "2Gi"), "etcd-backup-restore": figures("96Mi", "1Gi")}

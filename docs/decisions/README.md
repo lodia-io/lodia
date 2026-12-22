@@ -15,7 +15,7 @@ A change of mind changes the file, and git keeps the old text.
 ## Controllers
 
 - [independent-controllers](independent-controllers.md) — six controllers share one object and meet only through its conditions.
-- [a-pass-starts-from-the-cache](a-pass-starts-from-the-cache.md) — no pass runs on a cache behind its controller's writes.
+- [a-pass-starts-from-the-cache](a-pass-starts-from-the-cache.md) — a pass waits for its cache, and sends only what changes.
 - [a-controller-wakes-for-what-it-reads](a-controller-wakes-for-what-it-reads.md) — and not for every write of its `ControlPlane`.
 - [conditions-report-availability](conditions-report-availability.md) — a condition says whether a tenant works, and a refused change does not take that away.
 - [tenant-resources-by-inventory](tenant-resources-by-inventory.md) — objects inside a tenant are applied on a timer and pruned by an inventory.

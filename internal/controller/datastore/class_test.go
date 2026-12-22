@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -28,6 +29,8 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/datastore"
+	"go.lodia.io/lodia/internal/objectwrite"
+	"go.lodia.io/lodia/internal/testenv"
 )
 
 func classTenant(t *testing.T, ns, name, class string) *datastore.Reconciler {
@@ -213,13 +216,13 @@ func withoutEtcdDefaults(r *datastore.Reconciler) *datastore.Reconciler {
 	return r
 }
 
-func withoutManagedFields(c client.WithWatch) client.WithWatch {
+func asCached(c client.WithWatch) client.WithWatch {
 	return interceptor.NewClient(c, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if err := c.Get(ctx, key, obj, opts...); err != nil {
 				return err
 			}
-			obj.SetManagedFields(nil)
+			objectwrite.KeepDigests(obj)
 			return nil
 		},
 		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
@@ -227,7 +230,7 @@ func withoutManagedFields(c client.WithWatch) client.WithWatch {
 				return err
 			}
 			return meta.EachListItem(list, func(obj runtime.Object) error {
-				obj.(client.Object).SetManagedFields(nil)
+				objectwrite.KeepDigests(obj.(client.Object))
 				return nil
 			})
 		},
@@ -262,8 +265,8 @@ func TestAnObjectTheClassEmptiesWhileAnotherManagerHoldsItNamesThatManager(t *te
 			ns := namespace(t)
 			createClass(t, newClass(c.cp, "Retain"))
 			classTenant(t, ns, c.cp, c.cp)
-			stripped := withoutManagedFields(unpaused(k8s))
-			r := withoutEtcdDefaults(operatorAt(stripped, revision))
+			cached := asCached(unpaused(k8s))
+			r := withoutEtcdDefaults(operatorAt(cached, revision))
 			names := strings.Split(c.field, ".")
 			spec := map[string]any{}
 			inner := spec
@@ -329,7 +332,7 @@ func TestAStoreTheClassDropsWhileAnotherManagerHoldsItNamesThatManager(t *testin
 	create(t, credentials(credentialsNamespace))
 	createClass(t, fullClass(cp, credentialsNamespace))
 	classTenant(t, ns, cp, cp)
-	r := operatorAt(withoutManagedFields(unpaused(k8s)), revision)
+	r := operatorAt(asCached(unpaused(k8s)), revision)
 	apply := func(spec map[string]any) {
 		t.Helper()
 		applied := &unstructured.Unstructured{Object: map[string]any{
@@ -503,6 +506,26 @@ func TestAStoreMoveThatWaitsForItsGenerationKeepsTheCopyOfTheStoreTheEtcdNames(t
 	grantClass(t, ns, cp, cp)
 	mustPass(t, r, ns, cp)
 	copied(t, "other-bucket", "other-access", "eu-west-1")
+}
+
+func TestAPassThatFindsEverythingAsItLeftItSendsNothingAndReadsLiveOnlyWhatTheCacheLacks(t *testing.T) {
+	t.Parallel()
+	ns, credentialsNamespace := namespace(t), namespace(t)
+	const cp = "settled"
+	create(t, credentials(credentialsNamespace))
+	createClass(t, fullClass(cp, credentialsNamespace))
+	r := classTenant(t, ns, cp, cp)
+	grantClass(t, ns, cp, cp)
+	mustPass(t, r, ns, cp)
+	var writes, live testenv.Requests
+	r.Client, r.Reader = writes.Writes(unpaused(k8s)), live.Server(k8s)
+	unchanged(t, getControlPlane(t, ns, cp), func() { mustPass(t, r, ns, cp) })
+	if sent := writes.Take(); len(sent) > 0 {
+		t.Errorf("the pass sent %q, want nothing", sent)
+	}
+	if read, want := live.Take(), []string{"get Secret s3", "get Namespace " + ns, "list PersistentVolumeClaimList"}; !slices.Equal(read, want) {
+		t.Errorf("the pass read %q live, want %q", read, want)
+	}
 }
 
 func TestAClassHeldForItsCredentialsAlsoNotesItsWait(t *testing.T) {

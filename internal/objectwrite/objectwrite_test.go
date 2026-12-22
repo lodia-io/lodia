@@ -11,14 +11,19 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/uuid"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -32,6 +37,7 @@ const manager = "lodia/test"
 
 var (
 	k8s      client.WithWatch
+	cached   cache.Cache
 	recorded func() (*consistency.Record, client.Client, client.Reader)
 	starting = apierrors.NewServiceUnavailable("the API server is starting")
 	denied   = apierrors.NewForbidden(schema.GroupResource{}, "", errors.New("denied by a policy"))
@@ -46,6 +52,7 @@ func TestMain(m *testing.M) {
 	if recorded, err = testenv.Records(mgr, operator.Served{}); err != nil {
 		env.Fatal("records", err)
 	}
+	cached = mgr.GetCache()
 	env.StartManager(mgr)
 	os.Exit(env.Finish(m.Run()))
 }
@@ -203,6 +210,13 @@ func deployment(cp *lodiav1alpha1.ControlPlane, name string, mounted ...string) 
 	return d
 }
 
+func service(cp *lodiav1alpha1.ControlPlane, name string) *corev1.Service {
+	return &corev1.Service{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Service"}, ObjectMeta: of(cp, name),
+		Spec: corev1.ServiceSpec{Selector: map[string]string{"app": name}, Ports: []corev1.ServicePort{{Port: 80, TargetPort: intstr.FromInt32(8080)}}},
+	}
+}
+
 func name(obj client.Object) string {
 	return obj.GetObjectKind().GroupVersionKind().Kind + " " + obj.GetName()
 }
@@ -247,16 +261,17 @@ func metadata(obj client.Object) *metav1.PartialObjectMetadata {
 func (c *controller) sees(t *testing.T, obj client.Object, version string) {
 	t.Helper()
 	testenv.Eventually(t, func() error {
-		cached := client.Object(metadata(obj))
+		held := client.Object(metadata(obj))
 		if _, isFile := obj.(*corev1.ConfigMap); !isFile {
-			cached = obj.DeepCopyObject().(client.Object)
-			cached.SetResourceVersion("")
+			held = obj.DeepCopyObject().(client.Object)
+			held.SetResourceVersion("")
 		}
-		if err := c.Get(t.Context(), client.ObjectKeyFromObject(obj), cached); client.IgnoreNotFound(err) != nil {
+		err := c.Get(t.Context(), client.ObjectKeyFromObject(obj), held)
+		if client.IgnoreNotFound(err) != nil {
 			return err
 		}
-		if cached.GetResourceVersion() != version {
-			return fmt.Errorf("the cache holds %s at %q, want %q", name(obj), cached.GetResourceVersion(), version)
+		if held.GetResourceVersion() != version {
+			return fmt.Errorf("the cache holds %s at %q, want %q", name(obj), held.GetResourceVersion(), version)
 		}
 		return nil
 	})
@@ -294,12 +309,175 @@ func TestWhatIsNotWrittenLeavesOutOnlyWhatMountsIt(t *testing.T) {
 		"Deployment mounts-refused applied", "Deployment mounts-failed applied", "Deployment mounts-kept left out",
 		"Deployment mounts-last applied", "ConfigMap last applied",
 	})
-	expect(t, "the pass after it sent", c.sent, []string{
-		"Deployment mounts-last", "ConfigMap last",
-		"ConfigMap refused", "Deployment mounts-refused", "ConfigMap failed", "Deployment mounts-failed",
-	})
+	expect(t, "the pass after it sent", c.sent, []string{"ConfigMap refused", "Deployment mounts-refused", "ConfigMap failed", "Deployment mounts-failed"})
 	if now := stored(t, kept); now.ResourceVersion != kept.ResourceVersion {
 		t.Errorf("another owner's ConfigMap went from version %s to %s", kept.ResourceVersion, now.ResourceVersion)
+	}
+}
+
+func TestAnObjectThatStandsAsAnApplyLeftItIsNotSent(t *testing.T) {
+	cp := controlPlane(t)
+	objects := []client.Object{file(cp, "file", "a"), deployment(cp, "main", "file"), service(cp, "main")}
+	all, applied := []string{"ConfigMap file", "Deployment main", "Service main"}, []string{"ConfigMap file applied", "Deployment main applied", "Service main applied"}
+	c := started()
+	passes := func(what string) {
+		t.Helper()
+		for _, want := range [][]string{all, nil} {
+			expect(t, what+" the pass left", c.apply(t, cp, objects...), applied)
+			expect(t, what+" the pass sent", c.sent, want)
+			expect(t, what+" the pass read live", c.live.gets, nil)
+		}
+	}
+	passes("at first")
+
+	d := &appsv1.Deployment{}
+	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(objects[1]), d); err != nil {
+		t.Fatal(err)
+	}
+	d.Status = appsv1.DeploymentStatus{ObservedGeneration: d.Generation, Replicas: 1}
+	if err := k8s.Status().Update(t.Context(), d); err != nil {
+		t.Fatal(err)
+	}
+	c.sees(t, d, d.ResourceVersion)
+	objects[1].SetResourceVersion(d.ResourceVersion)
+	expect(t, "after a write of the Deployment's status the pass left", c.apply(t, cp, objects...), applied)
+	expect(t, "after a write of the Deployment's status the pass sent", c.sent, nil)
+
+	c = started()
+	passes("after a start")
+	c.memory.Forget(client.ObjectKeyFromObject(cp))
+	passes("once the tenant is forgotten")
+}
+
+func TestAnObjectThatSomebodyChangedIsSentOnce(t *testing.T) {
+	configMap := func(cp *lodiav1alpha1.ControlPlane) client.Object { return file(cp, "main", "a") }
+	noted := func(cp *lodiav1alpha1.ControlPlane) client.Object {
+		d := deployment(cp, "main")
+		d.Annotations = map[string]string{"example.com/note": "a"}
+		return d
+	}
+	byHand := func(patch string) func(*testing.T, *controller, *lodiav1alpha1.ControlPlane, client.Object) error {
+		return func(t *testing.T, _ *controller, _ *lodiav1alpha1.ControlPlane, obj client.Object) error {
+			return k8s.Patch(t.Context(), obj, client.RawPatch(types.MergePatchType, []byte(patch)), client.FieldOwner("kubectl-edit"))
+		}
+	}
+	otherLeader := func(t *testing.T, obj client.Object) error {
+		_, err := objectwrite.Writer{Client: k8s, Manager: manager}.Send(t.Context(), obj)
+		return err
+	}
+	for _, row := range []struct {
+		name   string
+		render func(*lodiav1alpha1.ControlPlane) client.Object
+		change func(*testing.T, *controller, *lodiav1alpha1.ControlPlane, client.Object) error
+	}{
+		{"a field of Lodia's", noted, byHand(`{"spec":{"template":{"spec":{"containers":[{"name":"main","image":"example.com/main:v2"}]}}}}`)},
+		{"a field that nobody had set", noted, byHand(`{"spec":{"minReadySeconds":5}}`)},
+		{"a ConfigMap's text", configMap, byHand(`{"data":{"text":"b"}}`)},
+		{"a Service's port", func(cp *lodiav1alpha1.ControlPlane) client.Object { return service(cp, "main") }, byHand(`{"spec":{"ports":[{"port":80,"targetPort":9090}]}}`)},
+		{"an annotation, by a held pass's merge patch", noted, func(t *testing.T, c *controller, cp *lodiav1alpha1.ControlPlane, obj client.Object) error {
+			ctx, pass := c.pass(t, cp, true)
+			return pass.Apply(ctx, objectwrite.Object{Render: obj, Repair: func(client.Object) ([]byte, error) {
+				return []byte(`{"metadata":{"annotations":{"example.com/note":"b"}}}`), nil
+			}})[0].Err()
+		}},
+		{"deleted and made again under its name", configMap, func(t *testing.T, _ *controller, _ *lodiav1alpha1.ControlPlane, obj client.Object) error {
+			return errors.Join(k8s.Delete(t.Context(), metadata(obj)), otherLeader(t, obj))
+		}},
+		{"other values of another leader, with a generation", noted, func(t *testing.T, _ *controller, cp *lodiav1alpha1.ControlPlane, _ client.Object) error {
+			d := noted(cp).(*appsv1.Deployment)
+			d.Spec.Template.Spec.Containers[0].Image = "example.com/main:v2"
+			return otherLeader(t, d)
+		}},
+		{"other values of another leader, without a generation", configMap, func(t *testing.T, _ *controller, cp *lodiav1alpha1.ControlPlane, _ client.Object) error {
+			time.Sleep(1100 * time.Millisecond)
+			return otherLeader(t, file(cp, "main", "b"))
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cp := controlPlane(t)
+			c := started()
+			c.apply(t, cp, row.render(cp))
+			if err := row.change(t, c, cp, row.render(cp)); err != nil {
+				t.Fatal(err)
+			}
+			changed := row.render(cp)
+			c.sees(t, changed, stored(t, changed).ResourceVersion)
+			for _, want := range [][]string{{name(changed)}, nil} {
+				expect(t, "the pass left", c.apply(t, cp, row.render(cp)), []string{name(changed) + " applied"})
+				expect(t, "the pass sent", c.sent, want)
+			}
+		})
+	}
+}
+
+func TestAContentThatStoodBeforeIsSentAgain(t *testing.T) {
+	cp := controlPlane(t)
+	c := started()
+	for _, text := range []string{"x", "y", "x"} {
+		c.apply(t, cp, file(cp, "file", text))
+		expect(t, "the pass with "+text+" sent", c.sent, []string{"ConfigMap file"})
+		expect(t, "after the pass with "+text+" the ConfigMap holds", texts(t, cp, "file"), []string{"file " + text})
+	}
+}
+
+func TestAWriteWithoutAnAnswerIsForgotten(t *testing.T) {
+	cp := controlPlane(t)
+	c := started()
+	c.apply(t, cp, file(cp, "file", "x"))
+	c.on["ConfigMap file"] = func() error {
+		_, err := objectwrite.Writer{Client: k8s, Manager: manager}.Send(t.Context(), file(cp, "file", "y"))
+		return errors.Join(err, starting)
+	}
+	expect(t, "the pass whose write got no answer left", c.apply(t, cp, file(cp, "file", "y")), []string{"ConfigMap file failed"})
+	clear(c.on)
+	c.apply(t, cp, file(cp, "file", "x"))
+	expect(t, "the pass after it sent", c.sent, []string{"ConfigMap file"})
+	expect(t, "the ConfigMap holds", texts(t, cp, "file"), []string{"file x"})
+}
+
+func TestEveryCopyOfAnObjectHasTheDigestOfItsAnswer(t *testing.T) {
+	cp := controlPlane(t)
+	c := started()
+	d := deployment(cp, "main")
+	d.Spec.Template.Spec.Containers[0].Ports = []corev1.ContainerPort{{ContainerPort: 80}, {ContainerPort: 443}}
+	ctx, pass := c.pass(t, cp, false)
+	result := pass.Apply(ctx, rendered(d)...)[0]
+	if result.Err() != nil {
+		t.Fatal(result.Err())
+	}
+	answered := result.Stored
+	c.sees(t, d, answered.GetResourceVersion())
+	objectwrite.KeepDigests(answered)
+	want := answered.GetManagedFields()
+	if len(want) != 1 || len(want[0].FieldsV1.GetRawBytes()) != len(`""`)+64 {
+		t.Fatalf("the answer keeps %+v, want one digest", want)
+	}
+	untyped := &unstructured.Unstructured{}
+	untyped.SetGroupVersionKind(d.GroupVersionKind())
+	live := &appsv1.Deployment{}
+	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(d), live); err != nil {
+		t.Fatal(err)
+	}
+	objectwrite.KeepDigests(live)
+	typed := &appsv1.Deployment{}
+	for what, copied := range map[string]client.Object{"a typed": typed, "an unstructured": untyped, "a metadata": metadata(d)} {
+		if _, err := cached.GetInformer(t.Context(), copied); err != nil {
+			t.Fatal(err)
+		}
+		testenv.Eventually(t, func() error { return cached.Get(t.Context(), client.ObjectKeyFromObject(d), copied) })
+		if got := copied.GetManagedFields(); len(got) != 1 || string(got[0].FieldsV1.GetRawBytes()) != string(want[0].FieldsV1.GetRawBytes()) || !got[0].Time.Equal(want[0].Time) {
+			t.Errorf("%s informer keeps %+v, want %+v", what, got, want)
+		}
+	}
+	if got := live.ManagedFields; len(got) != 1 || string(got[0].FieldsV1.GetRawBytes()) != string(want[0].FieldsV1.GetRawBytes()) {
+		t.Errorf("a typed answer keeps %+v, want %+v", got, want)
+	}
+
+	changed := typed.DeepCopy()
+	changed.Spec.Replicas = new(int32(2))
+	patch, err := client.MergeFrom(typed).Data(changed)
+	if err != nil || string(patch) != `{"spec":{"replicas":2}}` {
+		t.Errorf("a merge patch over the cached object is %s, %v", patch, err)
 	}
 }
 

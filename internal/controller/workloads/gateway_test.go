@@ -413,19 +413,18 @@ func TestAPublishedEndpointStays(t *testing.T) {
 		kept(t, lodiav1alpha1.ReasonAccepted, lodiav1alpha1.ReasonReady, "")
 	})
 	t.Run("the Service is refused", func(t *testing.T) {
+		pause(t, cp)
+		passOf(t, operatorAt(unpaused(), revision), cp)
 		binding := refuse(t, ns, "", "services", "dev-kube-apiserver", getService(t, cp))
-		r := &workloads.Reconciler{Client: k8s, Reader: k8s, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-		if _, err := decide(t, r, cp); !apistatus.Refused(err) {
+		r := operatorAt(unpaused(), revision)
+		if err := heldPass(t, r, cp); !apistatus.Refused(err) {
 			t.Errorf("a pass whose Service is refused returned %v, want the refusal", err)
 		}
 		kept(t, lodiav1alpha1.ReasonAccepted, lodiav1alpha1.ReasonRefused, "")
 		if err := k8s.Delete(t.Context(), binding); err != nil {
 			t.Fatal(err)
 		}
-		testenv.Eventually(t, func() error {
-			_, err := decide(t, r, cp)
-			return err
-		})
+		testenv.Eventually(t, func() error { return heldPass(t, r, cp) })
 		kept(t, lodiav1alpha1.ReasonAccepted, lodiav1alpha1.ReasonReady, "")
 	})
 }
