@@ -56,9 +56,9 @@ func TestAStoreTheStatusCannotHoldIsLeftOut(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				mustPass(t, operatorAt(unpaused(k8s), revision), ns, cp)
+				mustPass(t, operatorAt(k8s, revision), ns, cp)
 				status := getControlPlane(t, ns, cp).Status
-				if len(status.Datastore.EtcdServers) == 0 || status.Snapshots != (lodiav1alpha1.SnapshotLocation{}) {
+				if status.Datastore.DesiredReplicas == nil || status.Snapshots != (lodiav1alpha1.SnapshotLocation{}) {
 					t.Errorf("%s: status.datastore is %+v and status.snapshots %+v, want no snapshots", pass.name, status.Datastore, status.Snapshots)
 				}
 				if ready := meta.FindStatusCondition(status.Conditions, lodiav1alpha1.ConditionDatastoreReady); ready == nil || ready.Reason != pass.ready {
@@ -81,6 +81,7 @@ func TestABackupWaitsWhileItsSourceNamesAStoreItsStatusCannotHold(t *testing.T) 
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			s := newSource(t, nil, nil)
+			takeAway(t, s.ns, sourceName)
 			editStore(t, s.ns, sourceName, c.patch)
 			createBackup(t, s.ns, "b", nil)
 			r := s.reconciler(k8s)
@@ -98,8 +99,8 @@ func TestABackupWaitsWhileItsSourceNamesAStoreItsStatusCannotHold(t *testing.T) 
 func TestTheStatusTakesAStoreExactlyWhenTheCheckSaysItCan(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
+	leave(ns)
 	cp := controlPlane(ns, "bounds", "")
-	cp.Spec.Paused = new(true)
 	backup := &lodiav1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Name: "bounds", Namespace: ns}, Spec: lodiav1alpha1.BackupSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: "bounds"}}}
 	for _, obj := range []client.Object{cp, backup} {
 		if err := k8s.Create(t.Context(), obj); err != nil {
@@ -168,9 +169,9 @@ func TestTheStatusTakesAStoreExactlyWhenTheCheckSaysItCan(t *testing.T) {
 
 func TestARestoreRecordsWhereItCopiesBeforeItCreatesTheTask(t *testing.T) {
 	t.Parallel()
-	r := newRestore(t, restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) }})
+	r := newRestore(t, restoreSetup{before: func(r *restore) { leave(r.ns) }})
 	created := false
-	recording := interceptor.NewClient(unpaused(k8s), interceptor.Funcs{
+	recording := interceptor.NewClient(k8s, interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 			if task, ok := obj.(*druidv1alpha1.EtcdCopyBackupsTask); ok {
 				target := task.Spec.TargetStore

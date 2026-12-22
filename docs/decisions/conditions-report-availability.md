@@ -25,7 +25,7 @@ Decided 2026-10-30.
   Over a Secret of PKI's that they read, `Reachable`, `ControllersLeading` and `AddonsApplied` do as well.
 - `CertificatesReady` is False, too, as soon as one Secret cannot be written.
 - **A refusal stands until the object is taken**, by a write or [a dry run](held-writes-by-dry-run.md), or is wanted no more.
-  A new process keeps the one that it finds until it has tried the object itself.
+  A new process of the builder keeps the one that it finds until it has tried the object itself, or until the status turns.
 - **The builder computes `Ready` from the others**, and nothing in it waits for a node.
 
 ## Why
@@ -54,8 +54,8 @@ Decided 2026-10-30.
 
 - `Report` in `internal/statuswrite/report.go` — the table, for the builder.
   `TestAConditionIsMadeOfWhatAPassFoundByOneTable` holds each cell.
-- `internal/statuswrite/statuswrite.go` — `Refusing` and `Described`, with which the others report a refusal.
-  Tenant does it with `Refusing` for `AccessReady`, and with `standing`, in its own `tenant.go`, for the addons.
+- `Refusing` in `internal/statuswrite/statuswrite.go` — how the others report a refusal.
+  Tenant does it so for `AccessReady`, and with `standing`, in its own `tenant.go`, for the addons.
 - `internal/contract/names.go` — `Refusals`, the reasons that stand for one.
 - `internal/controller/lifecycle/lifecycle.go` — what `Ready` is made of, and in which order.
   `TestReadyFollowsTheReadinessConditions` and `TestReadyTrueTakesTheFirstRefusalAmongItsInputs` hold it.

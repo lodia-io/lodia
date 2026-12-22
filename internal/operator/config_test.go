@@ -106,7 +106,7 @@ func TestTheChartsValuesAreTheDefaults(t *testing.T) {
 }
 
 func TestEachControllersConcurrentSyncsComeFromItsKey(t *testing.T) {
-	names := []string{"pki", "kubeconfigRequest", "componentCredential", datastore.Name, datastore.BackupName, "backupRehearsal", "datastoreSample", "controlPlane", tenant.Name, health.Name, "healthNodes"}
+	names := []string{"pki", "kubeconfigRequest", "componentCredential", datastore.BackupName, "backupRehearsal", "datastoreSample", "controlPlane", tenant.Name, health.Name, "healthNodes"}
 	var content strings.Builder
 	content.WriteString("controllers:\n")
 	for i, name := range names {
@@ -117,7 +117,7 @@ func TestEachControllersConcurrentSyncsComeFromItsKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := got.Controllers
-	for i, field := range []operator.ControllerConfig{c.PKI, c.KubeconfigRequest, c.ComponentCredential, c.Datastore, c.Backup, c.BackupRehearsal, c.DatastoreSample, c.ControlPlane, c.Tenant, c.Health, c.HealthNodes} {
+	for i, field := range []operator.ControllerConfig{c.PKI, c.KubeconfigRequest, c.ComponentCredential, c.Backup, c.BackupRehearsal, c.DatastoreSample, c.ControlPlane, c.Tenant, c.Health, c.HealthNodes} {
 		if field.ConcurrentSyncs != 11+i {
 			t.Errorf("controllers.%s.concurrentSyncs is %d, want %d", names[i], field.ConcurrentSyncs, 11+i)
 		}

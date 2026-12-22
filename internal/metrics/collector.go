@@ -248,8 +248,8 @@ func (c *Collector) collect(ch chan<- prometheus.Metric, cp *lodiav1alpha1.Contr
 		}
 	}
 
-	if d := status.Datastore; len(d.EtcdServers) > 0 {
-		emit(datastoreReplicas, float64(ptr.Deref(d.DesiredReplicas, 0)))
+	if d := status.Datastore; d.DesiredReplicas != nil {
+		emit(datastoreReplicas, float64(*d.DesiredReplicas))
 		emit(datastoreReplicasReady, float64(ptr.Deref(d.ReadyReplicas, 0)))
 		if d.UpdatedReplicas != nil {
 			emit(datastoreReplicasUpdated, float64(*d.UpdatedReplicas))

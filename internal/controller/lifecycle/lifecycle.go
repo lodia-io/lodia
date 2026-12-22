@@ -20,7 +20,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -72,10 +71,9 @@ type Decider struct {
 	slots fence.Fence
 }
 
-// Watch has b watch what a decision reads beside the ControlPlane itself.
+// Watch has b watch what a decision reads beside the ControlPlane itself and the DatastoreClasses, which the datastore's part watches.
 func (r *Decider) Watch(b *builder.Builder) {
-	b.Watches(&lodiav1alpha1.Backup{}, handler.EnqueueRequestsFromMapFunc(backupsOwner)).
-		Watches(&lodiav1alpha1.DatastoreClass{}, handler.EnqueueRequestsFromMapFunc(r.controlPlanesOn))
+	b.Watches(&lodiav1alpha1.Backup{}, handler.EnqueueRequestsFromMapFunc(backupsOwner))
 }
 
 func backupsOwner(_ context.Context, obj client.Object) []reconcile.Request {
@@ -83,28 +81,12 @@ func backupsOwner(_ context.Context, obj client.Object) []reconcile.Request {
 	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: backup.Namespace, Name: backup.Spec.ControlPlaneRef.Name}}}
 }
 
-// controlPlanesOn goes by the class that an Etcd runs, since an edit of it is pending for those tenants alone.
-func (r *Decider) controlPlanesOn(ctx context.Context, class client.Object) []reconcile.Request {
-	list := &lodiav1alpha1.ControlPlaneList{}
-	if err := r.List(ctx, list); err != nil {
-		logf.FromContext(ctx).Error(err, "list the ControlPlanes of a DatastoreClass", "class", class.GetName())
-		return nil
-	}
-	var requests []reconcile.Request
-	for i := range list.Items {
-		if running := runningClass(&list.Items[i]); running != nil && running.Name == class.GetName() {
-			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
-		}
-	}
-	return requests
-}
-
-// Decide decides over cp, with the Deployments of its components as rollouts has them.
+// Decide decides over cp, with the Deployments of its components and its etcd as rollouts has them, and with what the sampler has told of a member's restore.
 // A decision that takes a slot of the fleet holds the fence until Write.
 // While the fleet cannot be read a change waits as for a slot, and the error comes beside the decision.
 // Any other error comes without one.
-func (r *Decider) Decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rollouts map[string]workloads.Rollout) (*Decision, error) {
-	f := facts{cp: cp, rollouts: rollouts, now: r.Clock.Now(), revision: r.Revision, limit: r.MaxConcurrentRollouts, settling: r.Settling, rehearsals: r.MaxConcurrentRehearsals}
+func (r *Decider) Decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane, told lodiav1alpha1.MemberRestoreStatus, rollouts map[string]workloads.Rollout) (*Decision, error) {
+	f := facts{cp: cp, told: told, rollouts: rollouts, now: r.Clock.Now(), revision: r.Revision, limit: r.MaxConcurrentRollouts, settling: r.Settling, rehearsals: r.MaxConcurrentRehearsals}
 	if err := r.gather(ctx, &f); err != nil {
 		return nil, err
 	}

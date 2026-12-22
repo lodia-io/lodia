@@ -178,8 +178,9 @@ func expectNoMoveAfter(t *testing.T, f facts, d *Decision) {
 	f.cp = f.cp.DeepCopy()
 	d.set(f.cp)
 	if again := decide(f); again.Moves(f.cp) {
-		t.Errorf("deciding again on what was just written moves target %+v, maintenance %+v or kubernetes %+v, written as %+v, %+v and %+v",
-			again.status.Target, again.status.Maintenance, again.status.Kubernetes, f.cp.Status.Target, f.cp.Status.Maintenance, f.cp.Status.Kubernetes)
+		t.Errorf("deciding again on what was just written moves target %+v, maintenance %+v, memberRestore %+v or kubernetes %+v, written as %+v, %+v, %+v and %+v",
+			again.status.Target, again.status.Maintenance, again.status.MemberRestore, again.status.Kubernetes,
+			f.cp.Status.Target, f.cp.Status.Maintenance, f.cp.Status.MemberRestore, f.cp.Status.Kubernetes)
 	}
 }
 
@@ -425,14 +426,14 @@ func TestDecideNamesWhatHoldsADeletion(t *testing.T) {
 		w    world
 		want string
 	}{
-		{"before Datastore's first pass of the deletion", world{deleting: true, finalizers: []string{lodiav1alpha1.DatastoreFinalizer}}, fixed},
+		{"before the first pass of the deletion", world{deleting: true, finalizers: []string{lodiav1alpha1.DatastoreFinalizer}}, fixed},
 		{"no DatastoreReady at all", world{deleting: true, finalizers: []string{lodiav1alpha1.DatastoreFinalizer}, noDatastoreReady: true}, fixed},
 		{"a DatastoreReady written before the deletion is no step", world{deleting: true, finalizers: []string{lodiav1alpha1.DatastoreFinalizer}, cond: beforeDeletion}, fixed},
-		{"a step of Datastore's", world{deleting: true, finalizers: []string{lodiav1alpha1.DatastoreFinalizer}, cond: deletingStep}, "DatastoreReady: " + datastoreStep},
-		{"a step of Datastore's whole", world{deleting: true, finalizers: []string{lodiav1alpha1.DatastoreFinalizer}, cond: &long}, "DatastoreReady: " + long.Message},
-		{"a step of Datastore's with other finalizers beside its own", world{deleting: true, finalizers: []string{"test.lodia.io/hold", lodiav1alpha1.DatastoreFinalizer}, cond: deletingStep}, "DatastoreReady: " + datastoreStep},
+		{"a step of the etcd's", world{deleting: true, finalizers: []string{lodiav1alpha1.DatastoreFinalizer}, cond: deletingStep}, "DatastoreReady: " + datastoreStep},
+		{"a step of the etcd's whole", world{deleting: true, finalizers: []string{lodiav1alpha1.DatastoreFinalizer}, cond: &long}, "DatastoreReady: " + long.Message},
+		{"a step of the etcd's with other finalizers beside its own", world{deleting: true, finalizers: []string{"test.lodia.io/hold", lodiav1alpha1.DatastoreFinalizer}, cond: deletingStep}, "DatastoreReady: " + datastoreStep},
 		{"a pause before the step", world{deleting: true, paused: true, finalizers: []string{lodiav1alpha1.DatastoreFinalizer}, cond: deletingStep}, fixed + ": the deletion waits until spec.paused is false"},
-		{"a pause before Datastore's first pass", world{deleting: true, paused: true, finalizers: []string{lodiav1alpha1.DatastoreFinalizer}}, fixed + ": the deletion waits until spec.paused is false"},
+		{"a pause before the first pass of the deletion", world{deleting: true, paused: true, finalizers: []string{lodiav1alpha1.DatastoreFinalizer}}, fixed + ": the deletion waits until spec.paused is false"},
 		{"the finalizers that remain, sorted", world{deleting: true, finalizers: []string{"test.lodia.io/hold", "foregroundDeletion", "a.example.com/hold"}},
 			fixed + ": the finalizer lodia.io/datastore is gone, and the ControlPlane stays until these finalizers are removed: a.example.com/hold, foregroundDeletion, test.lodia.io/hold"},
 		{"the finalizers before the step", world{deleting: true, finalizers: []string{"foregroundDeletion"}, cond: deletingStep},
@@ -671,6 +672,43 @@ func changes(d *Decision, cp *lodiav1alpha1.ControlPlane) bool {
 	next := cp.DeepCopy()
 	d.set(next)
 	return !equality.Semantic.DeepEqual(next, cp)
+}
+
+func TestAToldRestoreMovesAloneAndOnlyWhereTheTenantIsLedOn(t *testing.T) {
+	steady := world{spec: "v1.38.1", target: "v1.38.1", reports: at("v1.38.1")}
+	paused, deleting := steady, steady
+	paused.paused, deleting.deleting = true, true
+	before := lodiav1alpha1.MemberRestoreStatus{Member: "dev-etcd-0", From: lodiav1alpha1.MemberRestoreFromSnapshots, DetectionTime: started, CompletionTime: &started}
+	told := lodiav1alpha1.MemberRestoreStatus{Member: "dev-etcd-1", From: lodiav1alpha1.MemberRestoreFromEmpty, DetectionTime: metav1.NewTime(present)}
+	for _, c := range []struct {
+		name  string
+		w     world
+		told  lodiav1alpha1.MemberRestoreStatus
+		want  lodiav1alpha1.MemberRestoreStatus
+		moves bool
+	}{
+		{"nothing new", steady, before, before, false},
+		{"told", steady, told, told, true},
+		{"told of a paused tenant", paused, told, before, false},
+		{"told of one that is deleted", deleting, told, before, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := c.w.facts()
+			f.told = before
+			adopt(f.cp, decide(f))
+			f.cp.Status.MemberRestore, f.told = before, c.told
+			d := decide(f)
+			if !equality.Semantic.DeepEqual(d.status.MemberRestore, c.want) || d.Moves(f.cp) != c.moves {
+				t.Errorf("the decision has memberRestore %+v and moves %t, want %+v and %t", d.status.MemberRestore, d.Moves(f.cp), c.want, c.moves)
+			}
+			d.status.MemberRestore = before
+			if d.Moves(f.cp) {
+				t.Errorf("it moves target %+v, maintenance %+v or kubernetes %+v, too", d.status.Target, d.status.Maintenance, d.status.Kubernetes)
+			}
+			f.cp.Status.MemberRestore = c.want
+			expectNoMoveAfter(t, f, decide(f))
+		})
+	}
 }
 
 func TestDecideWritesTheRunningRevision(t *testing.T) {

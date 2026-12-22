@@ -221,7 +221,7 @@ type BackupSpec struct {
 }
 
 // BackupStatus is the copy's progress, what it was taken of, and where it is.
-// The backup reconciler of the Datastore controller writes it.
+// The backup reconciler writes it.
 // +kubebuilder:validation:MinProperties=1
 type BackupStatus struct {
 	// conditions include Ready.

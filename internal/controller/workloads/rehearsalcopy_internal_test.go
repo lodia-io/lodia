@@ -40,7 +40,6 @@ func copyRendering(t *testing.T, cp *lodiav1alpha1.ControlPlane, endpoint lodiav
 		execImage:   "registry.example/lodia-exec:test",
 		revision:    "v0.0.0-test+golden",
 		endpoint:    &endpoint,
-		etcd:        []lodiav1alpha1.HostPort{{Host: "dev-etcd-client", Port: 2379}},
 		hashes:      map[string]string{apiServer: "api-hash", controllerManager: "cm-hash"},
 		defaults:    chartDefaults(t),
 		issuers:     []string{defaultURL},

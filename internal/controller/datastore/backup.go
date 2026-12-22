@@ -161,7 +161,12 @@ func (r *BackupReconciler) restoredKeys(ctx context.Context, secret client.Objec
 // +kubebuilder:rbac:groups=lodia.io,resources=backups,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=lodia.io,resources=backups/status,verbs=patch
 // +kubebuilder:rbac:groups=lodia.io,resources=backups/finalizers,verbs=update
+// +kubebuilder:rbac:groups=lodia.io,resources=controlplanes,verbs=get;list;watch
+// +kubebuilder:rbac:groups=lodia.io,resources=datastoreclasses,verbs=get
+// +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcds,verbs=get;list;watch
 // +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcdopstasks;etcdcopybackupstasks,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;patch
+// +kubebuilder:rbac:groups="",resources=namespaces,verbs=get
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get

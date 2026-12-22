@@ -21906,11 +21906,11 @@ tests:
   - name: 'LodiaReconcileErrors on each side of 5%, and without reconciles'
     interval: 30s
     input_series:
-      - series: 'controller_runtime_reconcile_errors_total{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",controller="datastore"}'
+      - series: 'controller_runtime_reconcile_errors_total{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",controller="controlplane"}'
         values: '0+6x60'
-      - series: 'controller_runtime_reconcile_total{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",controller="datastore",result="error"}'
+      - series: 'controller_runtime_reconcile_total{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",controller="controlplane",result="error"}'
         values: '0+6x60'
-      - series: 'controller_runtime_reconcile_total{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",controller="datastore",result="success"}'
+      - series: 'controller_runtime_reconcile_total{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",controller="controlplane",result="success"}'
         values: '0+94x60'
       - series: 'controller_runtime_reconcile_errors_total{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",controller="pki"}'
         values: '0+4x60'
@@ -21932,7 +21932,7 @@ tests:
         exp_alerts:
           - exp_labels:
               container: lodia
-              controller: datastore
+              controller: controlplane
               endpoint: metrics
               job: lodia
               namespace: lodia-system
@@ -21940,13 +21940,13 @@ tests:
               severity: warning
             exp_annotations: &a70
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiareconcileerrors'
-              summary: 'More than 5% of the reconciles of Lodia''s controller datastore failed over 15 minutes.'
+              summary: 'More than 5% of the reconciles of Lodia''s controller controlplane failed over 15 minutes.'
       - eval_time: 25m
         alertname: LodiaReconcileErrors
         exp_alerts:
           - exp_labels:
               container: lodia
-              controller: datastore
+              controller: controlplane
               endpoint: metrics
               job: lodia
               namespace: lodia-system
@@ -21957,11 +21957,11 @@ tests:
   - name: 'LodiaReconcileErrors reads 15 minutes of reconciles'
     interval: 30s
     input_series:
-      - series: 'controller_runtime_reconcile_errors_total{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",controller="datastore"}'
+      - series: 'controller_runtime_reconcile_errors_total{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",controller="controlplane"}'
         values: '0x20 6+6x80'
-      - series: 'controller_runtime_reconcile_total{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",controller="datastore",result="error"}'
+      - series: 'controller_runtime_reconcile_total{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",controller="controlplane",result="error"}'
         values: '0x20 6+6x80'
-      - series: 'controller_runtime_reconcile_total{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",controller="datastore",result="success"}'
+      - series: 'controller_runtime_reconcile_total{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",controller="controlplane",result="success"}'
         values: '0+100x20 2094+94x80'
     alert_rule_test:
       - eval_time: 30m
@@ -21971,7 +21971,7 @@ tests:
         exp_alerts:
           - exp_labels:
               container: lodia
-              controller: datastore
+              controller: controlplane
               endpoint: metrics
               job: lodia
               namespace: lodia-system
@@ -21982,17 +21982,17 @@ tests:
   - name: 'LodiaReconcileErrors fires throughout a failover'
     interval: 30s
     input_series:
-      - series: 'controller_runtime_reconcile_errors_total{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",controller="datastore"}'
+      - series: 'controller_runtime_reconcile_errors_total{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",controller="controlplane"}'
         values: '0+6x40 stale'
-      - series: 'controller_runtime_reconcile_total{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",controller="datastore",result="error"}'
+      - series: 'controller_runtime_reconcile_total{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",controller="controlplane",result="error"}'
         values: '0+6x40 stale'
-      - series: 'controller_runtime_reconcile_total{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",controller="datastore",result="success"}'
+      - series: 'controller_runtime_reconcile_total{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",controller="controlplane",result="success"}'
         values: '0+94x40 stale'
-      - series: 'controller_runtime_reconcile_errors_total{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-b",instance="10.0.0.2:8443",controller="datastore"}'
+      - series: 'controller_runtime_reconcile_errors_total{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-b",instance="10.0.0.2:8443",controller="controlplane"}'
         values: '_x48 0+6x40'
-      - series: 'controller_runtime_reconcile_total{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-b",instance="10.0.0.2:8443",controller="datastore",result="error"}'
+      - series: 'controller_runtime_reconcile_total{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-b",instance="10.0.0.2:8443",controller="controlplane",result="error"}'
         values: '_x48 0+6x40'
-      - series: 'controller_runtime_reconcile_total{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-b",instance="10.0.0.2:8443",controller="datastore",result="success"}'
+      - series: 'controller_runtime_reconcile_total{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-b",instance="10.0.0.2:8443",controller="controlplane",result="success"}'
         values: '_x48 0+94x40'
     alert_rule_test:
       - eval_time: 15m30s
@@ -22000,7 +22000,7 @@ tests:
         exp_alerts:
           - exp_labels:
               container: lodia
-              controller: datastore
+              controller: controlplane
               endpoint: metrics
               job: lodia
               namespace: lodia-system
@@ -22012,7 +22012,7 @@ tests:
         exp_alerts:
           - exp_labels:
               container: lodia
-              controller: datastore
+              controller: controlplane
               endpoint: metrics
               job: lodia
               namespace: lodia-system
@@ -22024,7 +22024,7 @@ tests:
         exp_alerts:
           - exp_labels:
               container: lodia
-              controller: datastore
+              controller: controlplane
               endpoint: metrics
               job: lodia
               namespace: lodia-system
@@ -22036,7 +22036,7 @@ tests:
         exp_alerts:
           - exp_labels:
               container: lodia
-              controller: datastore
+              controller: controlplane
               endpoint: metrics
               job: lodia
               namespace: lodia-system
@@ -22048,7 +22048,7 @@ tests:
         exp_alerts:
           - exp_labels:
               container: lodia
-              controller: datastore
+              controller: controlplane
               endpoint: metrics
               job: lodia
               namespace: lodia-system
@@ -22060,7 +22060,7 @@ tests:
         exp_alerts:
           - exp_labels:
               container: lodia
-              controller: datastore
+              controller: controlplane
               endpoint: metrics
               job: lodia
               namespace: lodia-system

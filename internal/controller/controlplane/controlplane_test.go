@@ -7,21 +7,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -30,7 +33,9 @@ import (
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/consistency"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/controlplane"
+	"go.lodia.io/lodia/internal/etcddruid/druidtest"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -44,7 +49,7 @@ var k8s client.WithWatch
 
 func TestMain(m *testing.M) {
 	testenv.SkipUnlessAvailable("the tests of the builder's pass")
-	env := testenv.Start(testenv.Options{})
+	env := buildertest.Start(testenv.Options{})
 	k8s = env.Client
 	if err := buildertest.Node(context.Background(), k8s, "node", "192.0.2.10"); err != nil {
 		env.Fatal("node", err)
@@ -97,8 +102,8 @@ func TestNoPartActsWhereTheDecisionIsAllOfThePass(t *testing.T) {
 		{"a pause", revisionA, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) })
 		}},
-		{"a deletion", revisionA, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Finalizers = []string{lodiav1alpha1.DatastoreFinalizer} })
+		{"a deletion during a pause", revisionA, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) })
 			if err := k8s.Delete(t.Context(), get(t, cp)); err != nil {
 				t.Fatal(err)
 			}
@@ -112,6 +117,199 @@ func TestNoPartActsWhereTheDecisionIsAllOfThePass(t *testing.T) {
 			mustPass(t, operatorAt(requests.Writes(k8s), row.revision), cp)
 			if sent := requests.Take(); !slices.Equal(sent, []string{"patch status of ControlPlane dev"}) {
 				t.Errorf("the pass sent %q, want one write of the status alone", sent)
+			}
+		})
+	}
+}
+
+func TestTheFirstPassOverANewTenantSendsItsFinalizerAndItsTargetAlone(t *testing.T) {
+	cp := controlPlane(t)
+	var requests testenv.Requests
+	mustPass(t, operatorAt(requests.Writes(k8s), revisionA), cp)
+	if sent := requests.Take(); !slices.Equal(sent, []string{"patch ControlPlane dev", "patch status of ControlPlane dev"}) {
+		t.Errorf("the first pass sent %q, want the finalizer and then the target", sent)
+	}
+	expectRevisions(t, cp, revisionA, "")
+	if finalizers := get(t, cp).Finalizers; !slices.Equal(finalizers, []string{lodiav1alpha1.DatastoreFinalizer}) {
+		t.Errorf("the finalizers are %q, want the Datastore's", finalizers)
+	}
+}
+
+func TestThePassThatFindsTheFirstReadyMemberWritesTheDeployments(t *testing.T) {
+	cp := controlPlane(t)
+	buildertest.SetSecrets(t, k8s, cp, "one")
+	othersAt(t, cp, revisionA)
+	buildertest.TakeUp(t, k8s, cp)
+	buildertest.SetQuorum(t, k8s, cp, false)
+	var requests testenv.Requests
+	b := operatorAt(requests.Writes(k8s), revisionA)
+	buildertest.Decide(t, b, cp)
+	mustPass(t, b, cp)
+	if d := deployment(t, cp, lodiav1alpha1.APIServerComponent); d != nil {
+		t.Fatal("the API server's Deployment is written while etcd has no member ready")
+	}
+	if c := condition(t, cp, lodiav1alpha1.ConditionDatastoreReady); c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonQuorumLost {
+		t.Fatalf("DatastoreReady is %+v, want False QuorumLost", c)
+	}
+
+	buildertest.SetQuorum(t, k8s, cp, true)
+	requests.Take()
+	mustPass(t, b, cp)
+	sent := requests.Take()
+	written := slices.Index(sent, "patch status of ControlPlane dev")
+	for _, component := range buildertest.Components {
+		if applied := slices.Index(sent, "apply Deployment dev-"+component); applied < 0 || applied > written {
+			t.Errorf("the pass sent %q, want the Deployment of %s before its one write of the status", sent, component)
+		}
+	}
+	if written != len(sent)-1 {
+		t.Errorf("the pass sent %q, want one write of the status, at its end", sent)
+	}
+	if c := condition(t, cp, lodiav1alpha1.ConditionDatastoreReady); c.Status != metav1.ConditionTrue {
+		t.Errorf("DatastoreReady is %+v, want True", c)
+	}
+}
+
+func TestTheDeploymentsGoOnWhileEtcdServesAndWaitWhileItDoesNot(t *testing.T) {
+	edited := func(t *testing.T, cp *lodiav1alpha1.ControlPlane) bool {
+		d := deployment(t, cp, lodiav1alpha1.ControllerManagerComponent)
+		return d != nil && slices.Contains(d.Spec.Template.Spec.Containers[0].Command, "--terminated-pod-gc-threshold=700")
+	}
+	etcd := func(t *testing.T, cp *lodiav1alpha1.ControlPlane) *druidv1alpha1.Etcd {
+		t.Helper()
+		etcd := &druidv1alpha1.Etcd{}
+		if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: contract.EtcdName(cp.Name)}, etcd); err != nil {
+			t.Fatal(err)
+		}
+		return etcd
+	}
+	stays := func(*testing.T, *lodiav1alpha1.ControlPlane) {}
+	for _, row := range []struct {
+		name    string
+		change  func(*testing.T, *lodiav1alpha1.ControlPlane)
+		through func(*testing.T, *controlplane.Reconciler)
+		fails   func(error) bool
+		goesOn  bool
+		status  metav1.ConditionStatus
+		message string
+	}{
+		{"a refused Etcd", stays, func(t *testing.T, b *controlplane.Reconciler) {
+			b.Client = applying(t, func(_ context.Context, kind, name string) error {
+				if kind == "Etcd" {
+					return apierrors.NewForbidden(druidv1alpha1.Resource("etcds"), name, errors.New("denied by a policy"))
+				}
+				return nil
+			})
+		}, apistatus.Refused, true, metav1.ConditionTrue, "has quorum"},
+		{"claims that cannot be listed", stays, func(_ *testing.T, b *controlplane.Reconciler) {
+			b.Datastore.Reader = unlisted("PersistentVolumeClaimList")
+		}, apierrors.IsServiceUnavailable, true, metav1.ConditionTrue, "has quorum"},
+		{"Secrets that cannot be listed, once etcd is reported as ready", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			mustPass(t, operatorAt(k8s, revisionA), cp)
+			remove(t, cp, lodiav1alpha1.ControllerManagerComponent)
+		}, func(_ *testing.T, b *controlplane.Reconciler) {
+			b.Datastore.Client = unlisted("SecretList")
+		}, apierrors.IsServiceUnavailable, true, metav1.ConditionTrue, "has quorum"},
+		{"a Secret that the Etcd mounts is missing", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: contract.EtcdCertificateSecretName(cp.Name, contract.EtcdServerRole, 0), Namespace: cp.Namespace}}
+			if err := k8s.Delete(t.Context(), secret); err != nil {
+				t.Fatal(err)
+			}
+		}, nil, nil, false, metav1.ConditionFalse, "Secrets Etcd dev-etcd mounts do not exist"},
+		{"the Etcd is being deleted", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			held := etcd(t, cp)
+			held.Finalizers = []string{"test.lodia.io/hold"}
+			if err := k8s.Update(t.Context(), held); err != nil {
+				t.Fatal(err)
+			}
+			if err := k8s.Delete(t.Context(), held); err != nil {
+				t.Fatal(err)
+			}
+		}, nil, nil, false, metav1.ConditionFalse, "Etcd dev-etcd is being deleted"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cp := ran(t)
+			edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) {
+				cp.Spec.ControllerManager = &lodiav1alpha1.Component{ExtraArgs: []lodiav1alpha1.Arg{{Name: "terminated-pod-gc-threshold", Value: new(lodiav1alpha1.FlagValue("700"))}}}
+			})
+			buildertest.TakeUp(t, k8s, cp)
+			row.change(t, cp)
+			b := operatorAt(k8s, revisionA)
+			if row.through != nil {
+				row.through(t, b)
+			}
+			if _, err := pass(t.Context(), b, cp); row.fails == nil && err != nil || row.fails != nil && !row.fails(err) {
+				t.Errorf("the pass returned %v", err)
+			}
+			if got := edited(t, cp); got != row.goesOn {
+				t.Errorf("the controller manager has the edit: %t, want %t", got, row.goesOn)
+			}
+			if c := condition(t, cp, lodiav1alpha1.ConditionDatastoreReady); c.Status != row.status || !strings.Contains(c.Message, row.message) {
+				t.Errorf("DatastoreReady is %+v, want %s with %q", c, row.status, row.message)
+			}
+		})
+	}
+}
+
+func TestASlotIsKeptWhileAnEtcdRollsThatTheCacheLacksOrThePassCannotReport(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		through func(*testing.T, *lodiav1alpha1.ControlPlane, *controlplane.Reconciler)
+		fails   bool
+	}{
+		{"its label is gone, and so the cache does not hold it", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, b *controlplane.Reconciler) {
+			etcd := &druidv1alpha1.Etcd{ObjectMeta: metav1.ObjectMeta{Name: contract.EtcdName(cp.Name), Namespace: cp.Namespace}}
+			if err := k8s.Patch(t.Context(), etcd, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"`+lodiav1alpha1.ControlPlaneLabel+`":null}}}`)), client.FieldOwner("kubectl-label")); err != nil {
+				t.Fatal(err)
+			}
+			b.Client = interceptor.NewClient(k8s, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				err := c.Get(ctx, key, obj, opts...)
+				if etcd, ok := obj.(*druidv1alpha1.Etcd); ok && err == nil && etcd.Labels[lodiav1alpha1.ControlPlaneLabel] == "" {
+					return apierrors.NewNotFound(druidv1alpha1.Resource("etcds"), key.Name)
+				}
+				return err
+			}})
+			buildertest.Drive(b)
+		}, false},
+		{"its Secrets cannot be listed", func(_ *testing.T, _ *lodiav1alpha1.ControlPlane, b *controlplane.Reconciler) {
+			b.Datastore.Client = unlisted("SecretList")
+		}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cp := ran(t)
+			slot := func() *metav1.Time {
+				t.Helper()
+				if m := get(t, cp).Status.Maintenance; m != nil {
+					return m.SlotAcquireTime
+				}
+				return nil
+			}
+			release := operatorAt(k8s, revisionB)
+			for range 2 {
+				mustPass(t, release, cp)
+			}
+			buildertest.SetAddons(t, k8s, cp, version, revisionB)
+			buildertest.RollOut(t, k8s, cp)
+			mustPass(t, release, cp)
+			if slot() == nil {
+				t.Fatal("the tenant has no slot while its etcd rolls")
+			}
+
+			b := operatorAt(k8s, revisionB)
+			row.through(t, cp, b)
+			if _, err := pass(t.Context(), b, cp); !row.fails && err != nil || row.fails && !apierrors.IsServiceUnavailable(err) {
+				t.Errorf("the pass returned %v, want the injected error: %t", err, row.fails)
+			}
+			if slot() == nil {
+				t.Errorf("status.maintenance is %+v, want the slot kept while the etcd rolls", get(t, cp).Status.Maintenance)
+			}
+
+			if err := druidtest.Serve(t.Context(), k8s, cp.Namespace, cp.Name); err != nil {
+				t.Fatal(err)
+			}
+			mustPass(t, release, cp)
+			if since := slot(); since != nil {
+				t.Errorf("the tenant keeps the slot of %s once its etcd has rolled", since)
 			}
 		})
 	}
@@ -235,8 +433,8 @@ func TestAPartThatFailsOrHangsLeavesTheNextItsTimeAndTheStatusItsWrite(t *testin
 			if result, err := pass(t.Context(), b, cp); !errors.Is(err, row.err) || result != (ctrl.Result{}) {
 				t.Errorf("the pass returned %+v, %v, want %v without a time", result, err, row.err)
 			}
-			if exposes, deploys := until["Service"], until["Deployment"]; exposes.IsZero() || !deploys.After(exposes) {
-				t.Errorf("the Services had time until %s and the Deployments until %s, want each part a deadline of its own", exposes, deploys)
+			if exposes, stores, deploys := until["Service"], until["Etcd"], until["Deployment"]; exposes.IsZero() || !stores.After(exposes) || !deploys.After(stores) {
+				t.Errorf("the Services had time until %s, the Etcd until %s and the Deployments until %s, want each part a deadline of its own", exposes, stores, deploys)
 			}
 			if flags := deployment(t, cp, lodiav1alpha1.ControllerManagerComponent).Spec.Template.Spec.Containers[0].Command; !slices.Contains(flags, "--terminated-pod-gc-threshold=700") {
 				t.Errorf("the controller manager runs %q, want the edit written", flags)
@@ -248,6 +446,36 @@ func TestAPartThatFailsOrHangsLeavesTheNextItsTimeAndTheStatusItsWrite(t *testin
 				t.Errorf("APIServerReady is %+v, want True at generation 1, the last one taken up whole", c)
 			}
 		})
+	}
+}
+
+func TestTheDryRunsOfAHeldPassHaveADeadlineOfTheirOwnAfterItsLastWrite(t *testing.T) {
+	cp := ran(t, closedWindow)
+	d := deployment(t, cp, lodiav1alpha1.SchedulerComponent)
+	d.Status.ReadyReplicas, d.Status.AvailableReplicas = 0, 0
+	if err := k8s.Status().Update(t.Context(), d); err != nil {
+		t.Fatal(err)
+	}
+	mustPass(t, operatorAt(k8s, revisionA), cp)
+	until := map[bool][]time.Time{}
+	b := operatorAt(interceptor.NewClient(k8s, interceptor.Funcs{
+		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+			deadline, _ := ctx.Deadline()
+			dry := len((&client.ApplyOptions{}).ApplyOptions(opts).DryRun) > 0
+			until[dry] = append(until[dry], deadline)
+			return c.Apply(ctx, obj, opts...)
+		},
+	}), revisionB)
+	buildertest.Decide(t, b, cp)
+	remove(t, cp, lodiav1alpha1.ControllerManagerComponent)
+	mustPass(t, b, cp)
+	expectRevisions(t, cp, revisionA, revisionA)
+	if deployment(t, cp, lodiav1alpha1.ControllerManagerComponent) == nil {
+		t.Fatal("the held pass did not write the Deployment that is missing")
+	}
+	written, tried := until[false], until[true]
+	if len(tried) == 0 || !slices.MinFunc(tried, time.Time.Compare).After(slices.MaxFunc(written, time.Time.Compare)) {
+		t.Errorf("the writes had time until %s and the dry runs until %s, want the dry runs a later deadline of their own", written, tried)
 	}
 }
 
@@ -349,9 +577,7 @@ func TestAPassWhoseObjectIsReplacedMeanwhileWritesNothingToTheOther(t *testing.T
 					return nil
 				}
 				replaced = true
-				if err := k8s.Delete(t.Context(), get(t, cp)); err != nil {
-					t.Error(err)
-				}
+				removeTenant(t, cp)
 				if again {
 					create(t, cp.Namespace)
 				}
@@ -369,41 +595,106 @@ func TestAPassWhoseObjectIsReplacedMeanwhileWritesNothingToTheOther(t *testing.T
 }
 
 func TestANewLeaderKeepsARefusalThatItHasNotTriedAndNoReleasePassesOverIt(t *testing.T) {
-	cp := ran(t)
-	scheduler := func(err error) client.WithWatch {
-		return applying(t, func(_ context.Context, kind, name string) error {
-			if kind == "Deployment" && name == "dev-kube-scheduler" {
-				return err
+	scheduler := func(err error) func(*testing.T, *controlplane.Reconciler) {
+		return func(t *testing.T, b *controlplane.Reconciler) {
+			b.Client = applying(t, func(_ context.Context, kind, name string) error {
+				if kind == "Deployment" && name == "dev-kube-scheduler" {
+					return err
+				}
+				return nil
+			})
+		}
+	}
+	unavailable := apierrors.NewServiceUnavailable("injected")
+	credentials := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "builder-store", Namespace: metav1.NamespaceDefault}, Data: map[string][]byte{"accessKeyID": []byte("key"), "secretAccessKey": []byte("secret")}}
+	for _, row := range []struct {
+		name, conditionType, reason string
+		start                       func(*testing.T) *lodiav1alpha1.ControlPlane
+		refuse, unanswered          func(*testing.T, *controlplane.Reconciler)
+		mend                        func(*testing.T)
+	}{
+		{
+			"a refused Deployment", lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonRefused,
+			func(t *testing.T) *lodiav1alpha1.ControlPlane { return ran(t) },
+			scheduler(apierrors.NewForbidden(appsv1.Resource("deployments"), "dev-kube-scheduler", errors.New("denied by a policy"))), scheduler(unavailable),
+			func(*testing.T) {},
+		},
+		{
+			"missing credentials of the class", lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ReasonSecretNotFound,
+			func(t *testing.T) *lodiav1alpha1.ControlPlane { return ranOnStoreOf(t, credentials) },
+			func(t *testing.T, _ *controlplane.Reconciler) {
+				if err := k8s.Delete(t.Context(), credentials.DeepCopy()); err != nil {
+					t.Fatal(err)
+				}
+			},
+			func(_ *testing.T, b *controlplane.Reconciler) {
+				b.Reader = interceptor.NewClient(k8s, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*corev1.Secret); ok && key == client.ObjectKeyFromObject(credentials) {
+						return unavailable
+					}
+					return c.Get(ctx, key, obj, opts...)
+				}})
+			},
+			func(t *testing.T) {
+				if err := k8s.Create(t.Context(), credentials.DeepCopy()); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cp := row.start(t)
+			before := operatorAt(k8s, revisionA)
+			row.refuse(t, before)
+			if _, err := pass(t.Context(), buildertest.Drive(before), cp); err != nil && !apistatus.Refused(err) {
+				t.Fatal(err)
 			}
-			return nil
+			refused := condition(t, cp, row.conditionType)
+			if refused.Status != metav1.ConditionTrue || refused.Reason != row.reason {
+				t.Fatalf("%s is %+v, want True %s", row.conditionType, refused, row.reason)
+			}
+
+			leader := operatorAt(k8s, revisionB)
+			row.unanswered(t, leader)
+			buildertest.Drive(leader)
+			for range 2 {
+				if _, err := pass(t.Context(), leader, cp); !apierrors.IsServiceUnavailable(err) {
+					t.Errorf("a pass that gets no answer returned %v, want the injected error", err)
+				}
+				if c := condition(t, cp, row.conditionType); !equality.Semantic.DeepEqual(c, refused) {
+					t.Errorf("%s is %+v, want it kept as %+v", row.conditionType, c, refused)
+				}
+				if target := get(t, cp).Status.Target; target.OperatorRevision != revisionA {
+					t.Fatalf("status.target is %+v, a release over a refusal that stands", target)
+				}
+			}
+
+			row.mend(t)
+			mustPass(t, operatorAt(k8s, revisionB), cp)
+			if err := expectProgressing(t, cp, revisionB, lodiav1alpha1.ReasonMaintaining); err != nil {
+				t.Errorf("after a pass that finds the refusal gone: %v", err)
+			}
 		})
 	}
-	denied := apierrors.NewForbidden(appsv1.Resource("deployments"), "dev-kube-scheduler", errors.New("denied by a policy"))
-	if _, err := pass(t.Context(), operatorAt(scheduler(denied), revisionA), cp); !apistatus.Refused(err) {
-		t.Fatalf("a pass whose Deployment is refused returned %v", err)
-	}
-	refused := condition(t, cp, lodiav1alpha1.ConditionAPIServerReady)
-	if refused.Status != metav1.ConditionTrue || refused.Reason != lodiav1alpha1.ReasonRefused {
-		t.Fatalf("APIServerReady is %+v, want True Refused", refused)
-	}
+}
 
-	leader := operatorAt(scheduler(apierrors.NewServiceUnavailable("injected")), revisionB)
-	for range 2 {
-		if _, err := pass(t.Context(), leader, cp); !apierrors.IsServiceUnavailable(err) {
-			t.Errorf("a pass whose dry run gets no answer returned %v, want the injected error", err)
-		}
-		if c := condition(t, cp, lodiav1alpha1.ConditionAPIServerReady); !equality.Semantic.DeepEqual(c, refused) {
-			t.Errorf("APIServerReady is %+v, want it kept as %+v", c, refused)
-		}
-		if target := get(t, cp).Status.Target; target.OperatorRevision != revisionA {
-			t.Fatalf("status.target is %+v, a release over a refusal that stands", target)
+func ranOnStoreOf(t *testing.T, credentials *corev1.Secret) *lodiav1alpha1.ControlPlane {
+	t.Helper()
+	class := &lodiav1alpha1.DatastoreClass{
+		ObjectMeta: metav1.ObjectMeta{Name: credentials.Name},
+		Spec: lodiav1alpha1.DatastoreClassSpec{
+			Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("8Gi")},
+			Backup: lodiav1alpha1.EtcdBackup{Store: lodiav1alpha1.BackupStore{
+				Provider: "S3", Bucket: "lodia-backups", SecretRef: lodiav1alpha1.SecretReference{Name: credentials.Name, Namespace: credentials.Namespace},
+			}},
+		},
+	}
+	for _, obj := range []client.Object{credentials.DeepCopy(), class} {
+		if err := k8s.Create(t.Context(), obj); err != nil {
+			t.Fatal(err)
 		}
 	}
-
-	mustPass(t, operatorAt(k8s, revisionB), cp)
-	if err := expectProgressing(t, cp, revisionB, lodiav1alpha1.ReasonMaintaining); err != nil {
-		t.Errorf("after a pass that finds the refusal gone: %v", err)
-	}
+	return ranOn(t, controlPlane(t, func(spec *lodiav1alpha1.ControlPlaneSpec) { spec.DatastoreClassName = class.Name }), class)
 }
 
 func TestADeploymentDeletedOnAHeldTenantIsMadeAgainAndBringsNoReleaseOutsideTheWindow(t *testing.T) {
@@ -411,14 +702,14 @@ func TestADeploymentDeletedOnAHeldTenantIsMadeAgainAndBringsNoReleaseOutsideTheW
 		t.Run(component, func(t *testing.T) {
 			cp := ran(t, closedWindow)
 			b := operatorAt(k8s, revisionB)
-			settle(t, b, cp)
+			buildertest.Settle(t, k8s, b, cp)
 			remove(t, cp, component)
 			mustPass(t, b, cp)
 			if deployment(t, cp, component) == nil {
 				t.Fatalf("the Deployment of %s is not made again", component)
 			}
 			expectRevisions(t, cp, revisionA, revisionA)
-			settle(t, b, cp)
+			buildertest.Settle(t, k8s, b, cp)
 			expectRevisions(t, cp, revisionA, revisionA)
 			if err := expectProgressing(t, cp, revisionA, lodiav1alpha1.ReasonWaitingForWindow); err != nil {
 				t.Error(err)
@@ -433,17 +724,17 @@ func TestTheOperatorRevisionGoesWithAGrantAndComesOnceEveryPartIsWhole(t *testin
 
 	mustPass(t, release, cp)
 	expectRevisions(t, cp, revisionB, "")
-	settle(t, release, cp)
+	buildertest.Settle(t, k8s, release, cp)
 	expectRevisions(t, cp, revisionB, "")
 	mustPass(t, back, cp)
 	expectRevisions(t, cp, revisionA, "")
-	settle(t, back, cp)
+	buildertest.Settle(t, k8s, back, cp)
 	expectRevisions(t, cp, revisionA, revisionA)
 
 	mustPass(t, release, cp)
 	expectRevisions(t, cp, revisionB, "")
-	othersAt(t, cp, revisionB)
-	settle(t, release, cp)
+	buildertest.SetAddons(t, k8s, cp, version, revisionB)
+	buildertest.Settle(t, k8s, release, cp)
 	expectRevisions(t, cp, revisionB, revisionB)
 	mustPass(t, back, cp)
 	expectRevisions(t, cp, revisionA, "")
@@ -510,9 +801,7 @@ func TestATenantMadeAgainUnderItsNameInheritsNoRefusal(t *testing.T) {
 				t.Fatalf("APIServerReady is %+v, want False Refused", c)
 			}
 
-			if err := k8s.Delete(t.Context(), get(t, cp)); err != nil {
-				t.Fatal(err)
-			}
+			removeTenant(t, cp)
 			for _, written := range []client.Object{&appsv1.Deployment{}, &corev1.Service{}, &corev1.ConfigMap{}, &networkingv1.NetworkPolicy{}} {
 				if err := k8s.DeleteAllOf(t.Context(), written, client.InNamespace(cp.Namespace)); err != nil {
 					t.Fatal(err)
@@ -553,6 +842,19 @@ func applying(t *testing.T, answer func(ctx context.Context, kind, name string) 
 	})
 }
 
+func unlisted(kind string) client.WithWatch {
+	return interceptor.NewClient(k8s, interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+		gvk, err := c.GroupVersionKindFor(list)
+		if err != nil {
+			return err
+		}
+		if gvk.Kind == kind {
+			return apierrors.NewServiceUnavailable("injected")
+		}
+		return c.List(ctx, list, opts...)
+	}})
+}
+
 func pass(ctx context.Context, b *controlplane.Reconciler, cp *lodiav1alpha1.ControlPlane) (ctrl.Result, error) {
 	return b.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 }
@@ -562,36 +864,6 @@ func mustPass(t *testing.T, b *controlplane.Reconciler, cp *lodiav1alpha1.Contro
 	if _, err := pass(t.Context(), b, cp); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func settle(t *testing.T, b *controlplane.Reconciler, cp *lodiav1alpha1.ControlPlane) {
-	t.Helper()
-	for range 20 {
-		before := versionsOf(t, cp)
-		for name := range before {
-			if name != "" {
-				buildertest.Available(t, k8s, client.ObjectKey{Namespace: cp.Namespace, Name: name})
-			}
-		}
-		mustPass(t, b, cp)
-		if maps.Equal(versionsOf(t, cp), before) {
-			return
-		}
-	}
-	t.Fatalf("20 passes left the status moving: %+v", get(t, cp).Status)
-}
-
-func versionsOf(t *testing.T, cp *lodiav1alpha1.ControlPlane) map[string]string {
-	t.Helper()
-	deployments := &appsv1.DeploymentList{}
-	if err := k8s.List(t.Context(), deployments, client.InNamespace(cp.Namespace)); err != nil {
-		t.Fatal(err)
-	}
-	versions := map[string]string{"": get(t, cp).ResourceVersion}
-	for _, d := range deployments.Items {
-		versions[d.Name] = d.ResourceVersion
-	}
-	return versions
 }
 
 func controlPlane(t *testing.T, change ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane {
@@ -642,18 +914,22 @@ func closedWindow(spec *lodiav1alpha1.ControlPlaneSpec) {
 
 func ran(t *testing.T, change ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane {
 	t.Helper()
-	cp := controlPlane(t, change...)
+	return ranOn(t, controlPlane(t, change...))
+}
+
+func ranOn(t *testing.T, cp *lodiav1alpha1.ControlPlane, class ...*lodiav1alpha1.DatastoreClass) *lodiav1alpha1.ControlPlane {
+	t.Helper()
 	buildertest.SetSecrets(t, k8s, cp, "one")
-	othersAt(t, cp, revisionA)
+	othersAt(t, cp, revisionA, class...)
 	buildertest.TakeUp(t, k8s, cp)
-	settle(t, operatorAt(k8s, revisionA), cp)
+	buildertest.Settle(t, k8s, operatorAt(k8s, revisionA), cp)
 	expectRevisions(t, cp, revisionA, revisionA)
 	return cp
 }
 
-func othersAt(t *testing.T, cp *lodiav1alpha1.ControlPlane, revision string) {
+func othersAt(t *testing.T, cp *lodiav1alpha1.ControlPlane, revision string, class ...*lodiav1alpha1.DatastoreClass) {
 	t.Helper()
-	buildertest.SetDatastore(t, k8s, cp, revision, lodiav1alpha1.HostPort{Host: "dev-etcd-client", Port: 2379})
+	buildertest.SetDatastore(t, k8s, cp, revision, class...)
 	buildertest.SetAddons(t, k8s, cp, version, revision)
 }
 
@@ -671,6 +947,14 @@ func edit(t *testing.T, cp *lodiav1alpha1.ControlPlane, change func(*lodiav1alph
 	fresh := get(t, cp)
 	change(fresh)
 	if err := k8s.Update(t.Context(), fresh); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func removeTenant(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+	t.Helper()
+	edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Finalizers = nil })
+	if err := k8s.Delete(t.Context(), get(t, cp)); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -14,6 +14,9 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 )
 
+// Etcd is the key of the etcd among the rollouts that Decide takes, which are otherwise by component.
+const Etcd = "etcd"
+
 // part is one of those that a version change and a release reach.
 type part struct {
 	name string
@@ -33,7 +36,7 @@ type part struct {
 
 // parts are in the order in which an upgrade reaches them, with etcd at the end.
 func (f facts) parts() []part {
-	components, addons, datastore := ptr.Deref(f.cp.Status.Components, lodiav1alpha1.ComponentsStatus{}), ptr.Deref(f.cp.Status.Addons, lodiav1alpha1.AddonsStatus{}), f.cp.Status.Datastore
+	components, addons := ptr.Deref(f.cp.Status.Components, lodiav1alpha1.ComponentsStatus{}), ptr.Deref(f.cp.Status.Addons, lodiav1alpha1.AddonsStatus{})
 	component := func(name, field string, step lodiav1alpha1.UpgradeStep, status lodiav1alpha1.ComponentStatus) part {
 		p := part{name: name, step: step, field: "status.components." + field + ".version", version: status.Version, unit: "replicas"}
 		rollout, made := f.rollouts[name]
@@ -42,9 +45,9 @@ func (f facts) parts() []part {
 		}
 		return p
 	}
-	etcd := part{name: "etcd", unit: "members", made: len(datastore.EtcdServers) > 0, revision: datastore.OperatorRevision, class: runningClass(f.cp)}
-	if etcd.made {
-		etcd.count = &datastore.RolloutCount
+	etcd := part{name: Etcd, unit: "members", class: runningClass(f.cp)}
+	if rollout, made := f.rollouts[Etcd]; made {
+		etcd.made, etcd.revision, etcd.count = true, rollout.Revision, &rollout.Count
 	}
 	return []part{
 		component(lodiav1alpha1.APIServerComponent, "apiServer", lodiav1alpha1.UpgradeStepAPIServer, components.APIServer.ComponentStatus),
@@ -141,8 +144,7 @@ func (f facts) ran(granted string) string {
 		return granted
 	}
 	for _, p := range f.parts() {
-		// The Datastore and Tenant report theirs once it has run whole.
-		if !p.made || !p.carries(granted, f.revision) || p.step != "" && p.updating() != "" {
+		if !p.made || !p.carries(granted, f.revision) || p.updating() != "" {
 			return ""
 		}
 	}

@@ -4,6 +4,7 @@
 package workloads_test
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -42,18 +43,6 @@ func rollsOf(t *testing.T, cp *lodiav1alpha1.ControlPlane) string {
 	return strings.Join(got, " ")
 }
 
-func rolledFor(c *lodiav1alpha1.ComponentsStatus) string {
-	var got []string
-	for _, s := range []lodiav1alpha1.ComponentStatus{c.APIServer.ComponentStatus, c.ControllerManager, c.Scheduler} {
-		if s == (lodiav1alpha1.ComponentStatus{}) || s.MemberRestoreDetectionTime == nil {
-			got = append(got, "none")
-		} else {
-			got = append(got, s.MemberRestoreDetectionTime.UTC().Format(time.RFC3339))
-		}
-	}
-	return strings.Join(got, " ")
-}
-
 func eventuallyRolls(t *testing.T, cp *lodiav1alpha1.ControlPlane, want string) {
 	t.Helper()
 	testenv.Eventually(t, func() error {
@@ -75,14 +64,16 @@ func rollsUnder(t *testing.T, b *controlplane.Reconciler, cp *lodiav1alpha1.Cont
 	})
 }
 
-func eventuallyRolled(t *testing.T, cp *lodiav1alpha1.ControlPlane, want string) {
+func eventuallyComplete(t *testing.T, cp *lodiav1alpha1.ControlPlane) lodiav1alpha1.MemberRestoreStatus {
 	t.Helper()
+	var record lodiav1alpha1.MemberRestoreStatus
 	testenv.Eventually(t, func() error {
-		if got := rolledFor(get(t, cp).Status.Components); got != want {
-			return fmt.Errorf("status.components reports the rolls for %s, want %s", got, want)
+		if record = get(t, cp).Status.MemberRestore; record.CompletionTime == nil {
+			return errors.New("status.memberRestore has no completionTime")
 		}
 		return nil
 	})
+	return record
 }
 
 func TestARestoredMemberRollsTheAPIServerThenTheControllerManagerAndTheSchedulerOnce(t *testing.T) {
@@ -102,11 +93,10 @@ func TestARestoredMemberRollsTheAPIServerThenTheControllerManagerAndTheScheduler
 		t.Fatalf("the controller manager and the scheduler moved from %v to %v before the API server rolled", before, after)
 	}
 	markAvailable(t, deployment(t, cp, "kube-apiserver"))
-	eventuallyRolled(t, cp, at+" none none")
 	eventuallyRolls(t, cp, at+" "+at+" "+at)
 	markAvailable(t, deployment(t, cp, "kube-controller-manager"))
 	markAvailable(t, deployment(t, cp, "kube-scheduler"))
-	eventuallyRolled(t, cp, at+" "+at+" "+at)
+	complete := eventuallyComplete(t, cp)
 
 	rolled := generationsOf(t, cp)
 	reconcileNow(t, cp)
@@ -125,8 +115,8 @@ func TestARestoredMemberRollsTheAPIServerThenTheControllerManagerAndTheScheduler
 	if after := generationsOf(t, cp); after["kube-controller-manager"] != rolled["kube-controller-manager"] || after["kube-scheduler"] != rolled["kube-scheduler"] {
 		t.Errorf("a later rollout of the API server rolled the controller manager and the scheduler: %v, then %v", rolled, after)
 	}
-	if got := rolledFor(get(t, cp).Status.Components); got != at+" "+at+" "+at {
-		t.Errorf("after a later rollout of the API server the reports are %s", got)
+	if got := get(t, cp).Status.MemberRestore; !equality.Semantic.DeepEqual(got, complete) {
+		t.Errorf("after a later rollout of the API server status.memberRestore is %+v, want %+v", got, complete)
 	}
 }
 
@@ -147,7 +137,7 @@ func TestAHeldTenantRollsForARestoredMemberByAPatchOfTheAnnotationAlone(t *testi
 	markAvailable(t, deployment(t, cp, "kube-controller-manager"))
 	markAvailable(t, deployment(t, cp, "kube-scheduler"))
 	passOf(t, held, cp)
-	eventuallyRolled(t, cp, at+" "+at+" "+at)
+	eventuallyComplete(t, cp)
 	for component, template := range templatesOf(t, cp) {
 		delete(template.Annotations, lodiav1alpha1.MemberRestoreDetectionTimeAnnotation)
 		if !equality.Semantic.DeepEqual(template, stored[component]) {

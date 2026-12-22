@@ -181,8 +181,8 @@ func TestTheRevisionFitsEveryFieldItIsStoredIn(t *testing.T) {
 		}
 	}
 	walk(*crd.Spec.Versions[0].Schema.OpenAPIV3Schema, "")
-	if len(limits) != 4 {
-		t.Fatalf("the schema holds %d operatorRevision fields, want 4: the target, the last that ran whole, the addons and the datastore", len(limits))
+	if len(limits) != 3 {
+		t.Fatalf("the schema holds %d operatorRevision fields, want 3: the target, the last that ran whole and the addons", len(limits))
 	}
 	for _, limit := range limits[1:] {
 		if limit != limits[0] {

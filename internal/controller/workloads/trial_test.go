@@ -29,6 +29,7 @@ import (
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/controller/controlplane"
+	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -118,8 +119,8 @@ func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	if err := heldPass(t, operatorAt(counting, next), cp); !apistatus.Refused(err) {
 		t.Fatalf("a held pass under the refusal returned %v", err)
 	}
-	if n, want := dryRuns.Load(), int32(len(objectsOf(t, cp))-2); n != want {
-		t.Errorf("a held pass under a refusal sent %d dry runs, want %d, one of each object but the two Services, which LoadBalancerReady reports", n, want)
+	if n, want := dryRuns.Load(), int32(len(objectsOf(t, cp))-2-len(etcddruid.PolicyNames(cp.Name))); n != want {
+		t.Errorf("a held pass under a refusal sent %d dry runs, want %d, one of each object but the two Services, which LoadBalancerReady reports, and etcd's policies, which DatastoreReady does", n, want)
 	}
 }
 
@@ -159,7 +160,7 @@ func TestAHeldWaitTriesTheGrantThroughADipOfItsCount(t *testing.T) {
 	if err := heldPass(t, held, cp); !apistatus.Refused(err) {
 		t.Fatalf("a held pass whose dry run is refused returned %v", err)
 	}
-	setFalse(t, cp, lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ReasonQuorumLost)
+	buildertest.SetQuorum(t, k8s, cp, false)
 	for _, step := range []struct {
 		ready   int32
 		status  metav1.ConditionStatus
@@ -180,7 +181,7 @@ func TestAHeldWaitTriesTheGrantThroughADipOfItsCount(t *testing.T) {
 		})
 		expectNoWrites(t, cp, before, "a held wait")
 	}
-	setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready")
+	buildertest.SetQuorum(t, k8s, cp, true)
 	if err := heldPass(t, held, cp); !apistatus.Refused(err) {
 		t.Fatalf("the held pass past the wait returned %v, want the refusal of its dry run", err)
 	}
@@ -204,7 +205,7 @@ func TestAHeldWaitEndsARefusalWhoseCauseIsGone(t *testing.T) {
 	if err := heldPass(t, held, cp); !apistatus.Refused(err) {
 		t.Fatalf("a held pass whose dry run is refused returned %v", err)
 	}
-	setFalse(t, cp, lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ReasonQuorumLost)
+	buildertest.SetQuorum(t, k8s, cp, false)
 	if err := heldPass(t, held, cp); !apistatus.Refused(err) {
 		t.Fatalf("a held wait whose dry run is refused returned %v", err)
 	}
@@ -223,7 +224,8 @@ func TestAHeldWaitEndsARefusalWhoseCauseIsGone(t *testing.T) {
 	if got := get(t, cp).Status.Target.OperatorRevision; got != revision {
 		t.Fatalf("%s was granted while DatastoreReady is not True", got)
 	}
-	setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready")
+	buildertest.SetQuorum(t, k8s, cp, true)
+	passOf(t, held, cp)
 	if got := buildertest.Decide(t, held, cp).Status.Target.OperatorRevision; got != next {
 		t.Errorf("status.target.operatorRevision is %s once the wait found the refusal gone, want %s", got, next)
 	}
@@ -236,9 +238,10 @@ func TestAHeldWaitTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	write := func() { writes.Add(1) }
 	counting := interceptor.NewClient(unpaused(), interceptor.Funcs{
 		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-			if dryRun(opts) {
+			switch {
+			case dryRun(opts):
 				dryRuns.Add(1)
-			} else {
+			case kindOf(t, obj) != "Etcd":
 				write()
 			}
 			return c.Apply(ctx, obj, opts...)
@@ -260,14 +263,14 @@ func TestAHeldWaitTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 			return c.Delete(ctx, obj, opts...)
 		},
 	})
-	setFalse(t, cp, lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ReasonQuorumLost)
+	buildertest.SetQuorum(t, k8s, cp, false)
 	if err := heldPass(t, operatorAt(counting, next), cp); err != nil {
 		t.Fatal(err)
 	}
 	if d, w := dryRuns.Load(), writes.Load(); d != 0 || w != 0 {
 		t.Errorf("a held wait without a refusal sent %d dry runs and %d writes", d, w)
 	}
-	setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready")
+	buildertest.SetQuorum(t, k8s, cp, true)
 	refuseScheduler(t, cp.Namespace)
 	if err := heldPass(t, operatorAt(unpaused(), revision), cp); !apistatus.Refused(err) {
 		t.Fatalf("a pass whose Deployment is refused returned %v", err)
@@ -276,7 +279,7 @@ func TestAHeldWaitTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 		t.Fatalf("a held pass whose dry run is refused returned %v", err)
 	}
 	const servicesAndThePolicy = 3
-	want := int32(len(objectsOf(t, cp)) - servicesAndThePolicy)
+	want := int32(len(objectsOf(t, cp)) - servicesAndThePolicy - len(etcddruid.PolicyNames(cp.Name)))
 	policy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: "dev-kube-controller-manager"}}
 	file := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: "dev-egress-selector"}}
 	for _, missing := range []client.Object{policy, file} {
@@ -294,7 +297,7 @@ func TestAHeldWaitTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	if err := k8s.Create(t.Context(), budget); err != nil {
 		t.Fatal(err)
 	}
-	setFalse(t, cp, lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ReasonQuorumLost)
+	buildertest.SetQuorum(t, k8s, cp, false)
 	if err := heldPass(t, operatorAt(counting, next), cp); !apistatus.Refused(err) {
 		t.Fatalf("a held wait under the refusal returned %v", err)
 	}

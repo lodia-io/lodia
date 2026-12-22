@@ -15,7 +15,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-// EtcdCertificateRole is a Secret of one generation of etcd certificates, which PKI writes and the Datastore controller names in the Etcd.
+// EtcdCertificateRole is a Secret of one generation of etcd certificates, which PKI writes and the builder names in the Etcd.
 type EtcdCertificateRole string
 
 const (

@@ -111,7 +111,7 @@ func (s *stalled) quote() string {
 
 var ErrBusy = errors.New("every store call slot is taken")
 
-// budget leaves time in the reconcile's minute to report what a call did.
+// budget leaves the pass time to report what a call did.
 var budget = 30 * time.Second
 
 // Store deletes prefixes, a fixed number at once in the process.

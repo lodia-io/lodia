@@ -296,7 +296,7 @@ func TestAHeldTenantRestoredOnceRollsForAReduction(t *testing.T) {
 	markAvailable(t, deployment(t, cp, "kube-controller-manager"))
 	markAvailable(t, deployment(t, cp, "kube-scheduler"))
 	passOf(t, held, cp)
-	eventuallyRolled(t, cp, at+" "+at+" "+at)
+	eventuallyComplete(t, cp)
 	stampBundle(t, cp, firstReduction)
 	passOf(t, held, cp)
 	if got := reductionsOf(t, cp); got != firstReduction+" none none" {

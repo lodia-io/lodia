@@ -5,7 +5,6 @@ package datastore
 
 import (
 	"context"
-	"errors"
 	"net"
 	"sync"
 	"testing"
@@ -34,14 +33,14 @@ func ruleControlPlane() *lodiav1alpha1.ControlPlane {
 	return &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "tenants", Name: "dev", UID: "uid-dev"}}
 }
 
-func ruleSampler(t *testing.T, live *lodiav1alpha1.ControlPlane, funcs interceptor.Funcs) *SampleReconciler {
+func ruleSampler(t *testing.T, cached *lodiav1alpha1.ControlPlane, funcs interceptor.Funcs) *SampleReconciler {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	if err := lodiav1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	reader := interceptor.NewClient(fake.NewClientBuilder().WithScheme(scheme).WithObjects(live).Build(), funcs)
-	return &SampleReconciler{Reader: reader, Latches: NewLatches()}
+	cache := interceptor.NewClient(fake.NewClientBuilder().WithScheme(scheme).WithObjects(cached).Build(), funcs)
+	return &SampleReconciler{Cache: cache, Latches: NewLatches()}
 }
 
 func told(t *testing.T, r *SampleReconciler, cp *lodiav1alpha1.ControlPlane) lodiav1alpha1.MemberRestoreStatus {
@@ -168,7 +167,7 @@ func TestTheFirstAnswerUnderTheClusterIDOfARestoreIsANewLifeUnlessTheNewestKnown
 		name        string
 		restoreFrom bool
 		record      lodiav1alpha1.MemberRestoreStatus
-		cached      lodiav1alpha1.MemberRestoreStatus
+		read        lodiav1alpha1.MemberRestoreStatus
 		latch       lodiav1alpha1.MemberRestoreFrom
 		fires       bool
 	}{
@@ -179,19 +178,17 @@ func TestTheFirstAnswerUnderTheClusterIDOfARestoreIsANewLifeUnlessTheNewestKnown
 		{"a record of an empty start after restoreFrom", true, empty, empty, "", true},
 		{"a latch from snapshots over a record of an empty start", false, empty, empty, lodiav1alpha1.MemberRestoreFromSnapshots, false},
 		{"a latch of an empty start over a record from snapshots", true, snapshots, snapshots, lodiav1alpha1.MemberRestoreFromEmpty, true},
-		{"a record from snapshots the cache lacks", false, snapshots, lodiav1alpha1.MemberRestoreStatus{}, "", false},
-		{"a record of an empty start where the cache shows one from snapshots", true, empty, snapshots, "", true},
+		{"a record from snapshots since the pass read its copy", false, snapshots, lodiav1alpha1.MemberRestoreStatus{}, "", false},
+		{"a record of an empty start since the pass read one from snapshots", true, empty, snapshots, "", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			live := ruleControlPlane()
-			live.Status.MemberRestore = c.record
 			cp := ruleControlPlane()
-			cp.Status.MemberRestore = c.cached
 			if c.restoreFrom {
-				live.Spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: "nightly"}}
-				cp.Spec.RestoreFrom = live.Spec.RestoreFrom
+				cp.Spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: "nightly"}}
 			}
-			r := ruleSampler(t, live, interceptor.Funcs{})
+			cached := cp.DeepCopy()
+			cp.Status.MemberRestore, cached.Status.MemberRestore = c.read, c.record
+			r := ruleSampler(t, cached, interceptor.Funcs{})
 			if c.latch != "" {
 				r.Latches.tell(client.ObjectKeyFromObject(cp), cp.UID, lodiav1alpha1.MemberRestoreStatus{Member: "dev-etcd-0", DetectionTime: metav1.NewTime(toldAt.Add(-time.Minute).Truncate(time.Second)), From: c.latch})
 			}
@@ -205,60 +202,21 @@ func TestTheFirstAnswerUnderTheClusterIDOfARestoreIsANewLifeUnlessTheNewestKnown
 	}
 }
 
-func TestAReadOfTheRecordThatFailsKeepsNoAnswerAndTellsNothingUntilOneReads(t *testing.T) {
+func TestTheRecordIsLookedAtAfterTheLatchSoOneLetGoMeanwhileTellsNothingTwice(t *testing.T) {
 	cp := ruleControlPlane()
-	failing := true
-	r := ruleSampler(t, cp, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-		if failing {
-			return errors.New("the API server does not answer")
-		}
-		return c.Get(ctx, key, obj, opts...)
+	var r *SampleReconciler
+	r = ruleSampler(t, cp, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		err := c.Get(ctx, key, obj, opts...)
+		landed := cp.DeepCopy()
+		landed.Status.MemberRestore = r.Latches.Record(cp)
+		r.Latches.Record(landed)
+		return err
 	}})
-	restored := map[string]answer{"dev-etcd-0": {cluster: restoredCluster, term: 3, lower: 90, upper: 90}}
-	answered(t, r, cp, []string{"dev-etcd-0"}, restored)
-	if got := told(t, r, cp); got != (lodiav1alpha1.MemberRestoreStatus{}) {
-		t.Fatalf("a pass whose read failed told %+v, want nothing", got)
-	}
-	if kept := r.answers(client.ObjectKeyFromObject(cp), cp.UID); len(kept) > 0 {
-		t.Fatalf("a pass whose read failed kept %v, want no answer", kept)
-	}
-	failing = false
-	answered(t, r, cp, []string{"dev-etcd-0"}, restored)
-	if got := told(t, r, cp); got == (lodiav1alpha1.MemberRestoreStatus{}) {
-		t.Error("the next pass told nothing, want the restore told once the read answers")
-	}
-}
-
-func TestTheRecordIsReadOnlyForAFirstAnswerUnderTheClusterIDOfARestoreWithNoLatch(t *testing.T) {
-	cp := ruleControlPlane()
-	cp.Status.MemberRestore = lodiav1alpha1.MemberRestoreStatus{Member: "dev-etcd-0", DetectionTime: metav1.NewTime(toldAt.Add(-time.Hour).Truncate(time.Second)), From: lodiav1alpha1.MemberRestoreFromSnapshots}
-	reads := 0
-	r := ruleSampler(t, cp, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-		reads++
-		return c.Get(ctx, key, obj, opts...)
-	}})
-	bootstrapped := answer{cluster: druidCluster, term: 3, lower: -20, upper: -18}
-	restored := answer{cluster: restoredCluster, term: 3, lower: 90, upper: 90}
-	for _, step := range []struct {
-		name    string
-		latch   bool
-		answers map[string]answer
-		reads   int
-	}{
-		{"a first answer under etcd-druid's cluster ID", false, map[string]answer{"dev-etcd-0": bootstrapped}, 0},
-		{"every answer kept", false, map[string]answer{"dev-etcd-0": bootstrapped}, 0},
-		{"a first answer under the cluster ID of a restore", false, map[string]answer{"dev-etcd-0": bootstrapped, "dev-etcd-1": restored}, 1},
-		{"every answer kept, one under the cluster ID of a restore", false, map[string]answer{"dev-etcd-0": bootstrapped, "dev-etcd-1": restored}, 0},
-		{"a first answer under the cluster ID of a restore with a latch held", true, map[string]answer{"dev-etcd-0": bootstrapped, "dev-etcd-1": restored, "dev-etcd-2": restored}, 0},
-	} {
-		if step.latch {
-			r.Latches.tell(client.ObjectKeyFromObject(cp), cp.UID, cp.Status.MemberRestore)
-		}
-		before := reads
-		answered(t, r, cp, []string{"dev-etcd-0", "dev-etcd-1", "dev-etcd-2"}, step.answers)
-		if got := reads - before; got != step.reads {
-			t.Errorf("a pass with %s read the ControlPlane %d times, want %d", step.name, got, step.reads)
-		}
+	r.Latches.tell(client.ObjectKeyFromObject(cp), cp.UID, lodiav1alpha1.MemberRestoreStatus{Member: "dev-etcd-0", DetectionTime: metav1.NewTime(toldAt.Add(-time.Minute).Truncate(time.Second)), From: lodiav1alpha1.MemberRestoreFromSnapshots})
+	before := told(t, r, cp)
+	answered(t, r, cp, []string{"dev-etcd-0"}, map[string]answer{"dev-etcd-0": {cluster: restoredCluster, term: 3, lower: 90, upper: 90}})
+	if got := told(t, r, cp); !same(got, before) {
+		t.Errorf("the member of a restore that a latch holds told %+v, want %+v alone", got, before)
 	}
 }
 

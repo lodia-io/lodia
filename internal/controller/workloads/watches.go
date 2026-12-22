@@ -64,7 +64,7 @@ var replaced = predicate.Funcs{
 // replacements are the ControlPlanes that were restored from source, since its deletion may release them.
 func (p *Parts) replacements(ctx context.Context, source client.Object) []reconcile.Request {
 	list := &lodiav1alpha1.ControlPlaneList{}
-	if err := p.List(ctx, list, client.InNamespace(source.GetNamespace())); err != nil {
+	if err := p.List(ctx, list, client.InNamespace(source.GetNamespace()), client.UnsafeDisableDeepCopy); err != nil {
 		logf.FromContext(ctx).Error(err, "list the ControlPlanes that may replace a source", "source", source.GetName())
 		return nil
 	}

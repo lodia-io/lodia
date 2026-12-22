@@ -13,14 +13,6 @@ rules:
 - apiGroups:
   - ""
   resources:
-  - persistentvolumeclaims
-  verbs:
-  - delete
-  - list
-  - patch
-- apiGroups:
-  - ""
-  resources:
   - pods
   verbs:
   - list
@@ -30,7 +22,6 @@ rules:
   - secrets
   verbs:
   - create
-  - delete
   - get
   - list
   - patch
@@ -41,8 +32,6 @@ rules:
   - statefulsets
   verbs:
   - get
-  - list
-  - watch
 - apiGroups:
   - batch
   resources:
@@ -76,11 +65,8 @@ rules:
   resources:
   - etcds
   verbs:
-  - create
-  - delete
   - get
   - list
-  - patch
   - watch
 - apiGroups:
   - events.k8s.io
@@ -93,7 +79,6 @@ rules:
   - lodia.io
   resources:
   - backups
-  - controlplanes
   verbs:
   - get
   - list
@@ -116,19 +101,14 @@ rules:
 - apiGroups:
   - lodia.io
   resources:
-  - datastoreclasses
+  - controlplanes
   verbs:
   - get
   - list
   - watch
 - apiGroups:
-  - networking.k8s.io
+  - lodia.io
   resources:
-  - networkpolicies
+  - datastoreclasses
   verbs:
-  - create
-  - delete
   - get
-  - list
-  - patch
-  - watch

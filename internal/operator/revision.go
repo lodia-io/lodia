@@ -12,7 +12,7 @@ import (
 	"unicode/utf8"
 )
 
-// maxRevisionLength is the MaxLength of the fields that hold a revision (api/v1alpha1, ControlPlaneStatus, Target, Rendered and DatastoreStatus).
+// maxRevisionLength is the MaxLength of the fields that hold a revision (api/v1alpha1, ControlPlaneStatus, Target and Rendered).
 const maxRevisionLength = 128
 
 // Revision is the operator revision (docs/decisions/release-by-grant.md).

@@ -8,7 +8,7 @@ const (
 	ConditionCertificatesReady     = "CertificatesReady"     // PKI
 	ConditionAccessReady           = "AccessReady"           // Tenant
 	ConditionCAValidityAcceptable  = "CAValidityAcceptable"  // PKI
-	ConditionDatastoreReady        = "DatastoreReady"        // Datastore
+	ConditionDatastoreReady        = "DatastoreReady"        // the builder
 	ConditionAPIServerReady        = "APIServerReady"        // the builder
 	ConditionRoutesReady           = "RoutesReady"           // the builder, in gateway mode only
 	ConditionLoadBalancerReady     = "LoadBalancerReady"     // the builder, in loadBalancer mode only
@@ -17,7 +17,7 @@ const (
 	ConditionReachable             = "Reachable"             // Health
 	ConditionControllersLeading    = "ControllersLeading"    // Health
 	ConditionControllerManagerHeld = "ControllerManagerHeld" // Health
-	ConditionBackupReady           = "BackupReady"           // Datastore's rehearsal
+	ConditionBackupReady           = "BackupReady"           // the rehearsal of backups
 	ConditionRehearsed             = "Rehearsed"             // the rehearsal
 	ConditionProgressing           = "Progressing"           // the builder
 	ConditionReady                 = "Ready"                 // the builder

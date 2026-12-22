@@ -154,22 +154,6 @@ func TestTrueAt(t *testing.T) {
 	}
 }
 
-func TestWaitKeepsOnlyAnEarlierGeneration(t *testing.T) {
-	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Generation: 2}}
-	waiting := metav1.Condition{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: "WaitingForX"}
-	earlierGeneration := metav1.Condition{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: "Kept", ObservedGeneration: 1}
-	current := metav1.Condition{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: "Current", ObservedGeneration: 2}
-	if got := statuswrite.Wait(cp, &earlierGeneration, waiting); got.Reason != "Kept" {
-		t.Errorf("an earlier generation gave %+v", got)
-	}
-	if got := statuswrite.Wait(cp, &current, waiting); got.Reason != "WaitingForX" {
-		t.Errorf("the current generation gave %+v", got)
-	}
-	if got := statuswrite.Wait(cp, nil, waiting); got.Reason != "WaitingForX" {
-		t.Errorf("no condition gave %+v", got)
-	}
-}
-
 // A refusal keeps the status of what serves, takes over a True's reason alone, and ends either's message.
 func TestARefusalKeepsTheStatusOfWhatServes(t *testing.T) {
 	refused := metav1.Condition{Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonRefused, Message: "the API server refuses ConfigMap x"}

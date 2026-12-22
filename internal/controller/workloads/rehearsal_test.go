@@ -34,6 +34,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -49,7 +50,6 @@ import (
 	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/etcddruid"
-	"go.lodia.io/lodia/internal/etcddruid/druidtest"
 	"go.lodia.io/lodia/internal/testenv"
 	"go.lodia.io/lodia/internal/versions"
 )
@@ -337,7 +337,7 @@ func rehearse(t *testing.T, r *workloads.RehearsalReconciler, cp *lodiav1alpha1.
 	return result, err
 }
 
-func readyForRehearsal(t *testing.T, cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
+func readyForRehearsal(t *testing.T, cp *lodiav1alpha1.ControlPlane, class ...*lodiav1alpha1.DatastoreClass) *lodiav1alpha1.ControlPlane {
 	t.Helper()
 	runsAt(t, cp, rehearsedFrom)
 	applyStatus(t, cp, "test/endpoint", map[string]any{"endpoint": map[string]any{
@@ -345,7 +345,7 @@ func readyForRehearsal(t *testing.T, cp *lodiav1alpha1.ControlPlane) *lodiav1alp
 		"konnectivity": map[string]any{"host": lbAddress, "port": int64(8132)},
 		"inCluster":    map[string]any{"host": "240.0.0.1", "port": int64(6443)},
 	}})
-	setDatastore(t, cp, lodiav1alpha1.HostPort{Host: "dev-etcd-client", Port: 2379})
+	setDatastore(t, cp, class...)
 	writeKubeconfig(t, cp)
 	return cp
 }
@@ -633,10 +633,6 @@ func TestACopyWaitsForTheTenantsEtcdAndRunsItsDefaultQuotaWhenItNamesNone(t *tes
 		"konnectivity": map[string]any{"host": lbAddress, "port": int64(8132)},
 		"inCluster":    map[string]any{"host": "240.0.0.1", "port": int64(6443)},
 	}})
-	applyStatus(t, cp, "test/datastore", map[string]any{"datastore": map[string]any{
-		"etcdServers":     []any{map[string]any{"host": "dev-etcd-client", "port": int64(2379)}},
-		"desiredReplicas": int64(1), "readyReplicas": int64(1),
-	}})
 	writeKubeconfig(t, cp)
 	startRehearsal(t, cp)
 	r := newRehearsal()
@@ -651,7 +647,11 @@ func TestACopyWaitsForTheTenantsEtcdAndRunsItsDefaultQuotaWhenItNamesNone(t *tes
 		return nil
 	})
 	expectNoCopy(t, cp)
-	if err := druidtest.Etcd(t.Context(), k8s, cp.Namespace, cp.Name, nil, (*lodiav1alpha1.Resources)(nil).Requirements(resources[contract.EtcdResources])); err != nil {
+	setDatastore(t, cp)
+	stored := (&etcddruid.Engine{}).StoreObject()
+	stored.SetNamespace(cp.Namespace)
+	stored.SetName(contract.EtcdName(cp.Name))
+	if err := k8s.Patch(t.Context(), stored, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"etcd":{"quota":null}}}`))); err != nil {
 		t.Fatal(err)
 	}
 	wakeRehearsal(t, cp)
@@ -662,17 +662,20 @@ func TestACopyWaitsForTheTenantsEtcdAndRunsItsDefaultQuotaWhenItNamesNone(t *tes
 }
 
 func TestTheCopysEtcdTakesTheTenantsEtcdFiguresWhenItsClassIsGone(t *testing.T) {
-	cp := controlPlaneForRehearsal(t)
-	applyStatus(t, cp, "test/datastore-class", map[string]any{"datastore": map[string]any{
-		"classRef": map[string]any{"name": "gone-" + cp.Namespace, "uid": "c1a55000-0000-4000-8000-000000000001", "generation": int64(3)},
-	}})
 	raised := corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("1Gi")},
 		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("6Gi")},
 	}
-	if err := druidtest.Etcd(t.Context(), k8s, cp.Namespace, cp.Name, new(resource.MustParse("12Gi")), raised); err != nil {
-		t.Fatal(err)
-	}
+	cp := readyForRehearsal(t, apart(t, namespace(t)), &lodiav1alpha1.DatastoreClass{
+		ObjectMeta: metav1.ObjectMeta{Name: "gone", UID: "c1a55000-0000-4000-8000-000000000001", Generation: 3},
+		Spec: lodiav1alpha1.DatastoreClassSpec{
+			Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("24Gi")},
+			Etcd: &lodiav1alpha1.EtcdSettings{
+				QuotaBackendBytes: new(resource.MustParse("12Gi")),
+				Resources:         &lodiav1alpha1.Resources{Requests: raised.Requests, Limits: raised.Limits},
+			},
+		},
+	})
 	startRehearsal(t, cp)
 	pod := eventuallyCopy(t, cp, get(t, cp).Generation)
 	etcd := copysEtcd(t, pod)

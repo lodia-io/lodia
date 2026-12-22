@@ -1,7 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package datastoretest stands in for the PKI controller in the Datastore controller's envtest suite.
+// Package datastoretest stands in for the PKI controller in the envtest suite of the package datastore.
 package datastoretest
 
 import (

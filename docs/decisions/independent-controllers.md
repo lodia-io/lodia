@@ -1,10 +1,10 @@
-# Five controllers share one object and meet only through its conditions
+# Four controllers share one object and meet only through its conditions
 
 Decided 2026-10-25.
 
 ## Decision
 
-- **One operator runs five controllers, and each of them watches `ControlPlane`:** PKI, Datastore, [the builder](one-controller-builds-a-control-plane.md), Tenant and Health ([what each looks after](../concepts/controllers.md)).
+- **One operator runs four controllers, and each of them watches `ControlPlane`:** PKI, [the builder](one-controller-builds-a-control-plane.md), Tenant and Health ([what each looks after](../concepts/controllers.md)).
 - **A controller never calls another and never writes another's objects.**
   It reads `spec`, what the others report in `status`, and objects whose names they share.
   It writes its own with server-side apply, under its own field manager.

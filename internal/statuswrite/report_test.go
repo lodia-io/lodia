@@ -33,6 +33,7 @@ func TestAConditionIsMadeOfWhatAPassFoundByOneTable(t *testing.T) {
 	waits := new(found(lodiav1alpha1.ReasonWaitingForCertificates, "the certificates are not issued"))
 	refusal := []metav1.Condition{found(lodiav1alpha1.ReasonRefused, "the API server refuses a")}
 	both := append([]metav1.Condition{found(lodiav1alpha1.ReasonObjectsControlledElsewhere, "another keeps b")}, refusal...)
+	untried, missing := []metav1.Condition{found(lodiav1alpha1.ReasonRefusedBeforeHold, "c cannot be tried")}, []metav1.Condition{found(lodiav1alpha1.ReasonSecretNotFound, "a class is held")}
 	noted := []metav1.Condition{found("", "a note alone"), found(lodiav1alpha1.ReasonTooManyIssuers, "too many"), found(lodiav1alpha1.ReasonDiscoveryUnsupported, "no documents")}
 	for _, row := range []struct {
 		name     string
@@ -62,6 +63,9 @@ func TestAConditionIsMadeOfWhatAPassFoundByOneTable(t *testing.T) {
 
 		{"what stops nothing gives the reason of what serves", recorded, statuswrite.Found{Counted: serves, Notes: noted}, conditionAt(serving, lodiav1alpha1.ReasonTooManyIssuers, "all serve; a note alone; too many; no documents", now)},
 		{"what stops nothing takes no reason from a refusal", recorded, statuswrite.Found{Counted: serves, Refused: refusal, Notes: noted}, conditionAt(serving, lodiav1alpha1.ReasonRefused, "all serve; the API server refuses a; a note alone; too many; no documents", had)},
+		{"a refusal that stops nothing leaves the generation taken up", recorded, statuswrite.Found{Counted: serves, Notes: missing}, conditionAt(serving, lodiav1alpha1.ReasonSecretNotFound, "all serve; a class is held", now)},
+		{"a refusal that stops nothing goes before one of a lower rank", recorded, statuswrite.Found{Counted: serves, Refused: untried, Notes: missing}, conditionAt(serving, lodiav1alpha1.ReasonSecretNotFound, "all serve; c cannot be tried; a class is held", had)},
+		{"a refusal that stops nothing goes after one of a higher rank", recorded, statuswrite.Found{Counted: serves, Refused: refusal, Notes: missing}, conditionAt(serving, lodiav1alpha1.ReasonRefused, "all serve; the API server refuses a; a class is held", had)},
 		{"what stops nothing takes no reason from what is down", recorded, statuswrite.Found{Counted: fails, Notes: noted[1:2]}, conditionAt(down, lodiav1alpha1.ReasonUnavailable, "none serves; too many", now)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -85,25 +89,32 @@ func TestAConditionIsMadeOfWhatAPassFoundByOneTable(t *testing.T) {
 func TestARefusalOnRecordStandsUntilItsObjectWasTried(t *testing.T) {
 	serves, fails := conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "all serve", 0), conditionAt(metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, "none serves", 0)
 	foreign, refused := []metav1.Condition{found(lodiav1alpha1.ReasonObjectsControlledElsewhere, "another keeps b")}, []metav1.Condition{found(lodiav1alpha1.ReasonRefused, "the API server refuses c")}
+	untried, missing := []metav1.Condition{found(lodiav1alpha1.ReasonRefusedBeforeHold, "d cannot be tried")}, []metav1.Condition{found(lodiav1alpha1.ReasonSecretNotFound, "a class is held")}
+	ofObjects, ofSecret := []string{lodiav1alpha1.ReasonRefused, lodiav1alpha1.ReasonObjectsControlledElsewhere, lodiav1alpha1.ReasonRefusedBeforeHold}, []string{lodiav1alpha1.ReasonSecretNotFound}
 	for _, row := range []struct {
 		name     string
 		recorded *metav1.Condition
 		found    statuswrite.Found
 		stands   bool
 	}{
-		{"Refused over what serves", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "", 1), statuswrite.Found{Untold: true, Counted: serves}, true},
-		{"ObjectsControlledElsewhere", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonObjectsControlledElsewhere, "", 1), statuswrite.Found{Untold: true, Counted: serves}, true},
-		{"RefusedBeforeHold", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonRefusedBeforeHold, "", 1), statuswrite.Found{Untold: true, Counted: serves}, true},
-		{"Refused over what is not there", conditionAt(metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, "", 1), statuswrite.Found{Untold: true, Awaited: conditionAt(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint, "", 0)}, true},
-		{"a refusal of a higher rank than the one found", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "", 1), statuswrite.Found{Untold: true, Counted: serves, Refused: foreign}, true},
-		{"a refusal of the rank of the one found", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "", 1), statuswrite.Found{Untold: true, Counted: serves, Refused: refused}, false},
-		{"a refusal of a lower rank than the one found", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonObjectsControlledElsewhere, "", 1), statuswrite.Found{Untold: true, Counted: serves, Refused: refused}, false},
+		{"Refused over what serves", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "", 1), statuswrite.Found{Untold: ofObjects, Counted: serves}, true},
+		{"ObjectsControlledElsewhere", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonObjectsControlledElsewhere, "", 1), statuswrite.Found{Untold: ofObjects, Counted: serves}, true},
+		{"RefusedBeforeHold", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonRefusedBeforeHold, "", 1), statuswrite.Found{Untold: ofObjects, Counted: serves}, true},
+		{"Refused over what is not there", conditionAt(metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, "", 1), statuswrite.Found{Untold: ofObjects, Awaited: conditionAt(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint, "", 0)}, true},
+		{"a refusal of a higher rank than the one found", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "", 1), statuswrite.Found{Untold: ofObjects, Counted: serves, Refused: foreign}, true},
+		{"a refusal of the rank of the one found", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "", 1), statuswrite.Found{Untold: ofObjects, Counted: serves, Refused: refused}, false},
+		{"a refusal of a lower rank than the one found", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonObjectsControlledElsewhere, "", 1), statuswrite.Found{Untold: ofObjects, Counted: serves, Refused: refused}, false},
+		{"SecretNotFound", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonSecretNotFound, "", 1), statuswrite.Found{Untold: ofSecret, Counted: serves}, true},
+		{"SecretNotFound over a refusal of a lower rank", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonSecretNotFound, "", 1), statuswrite.Found{Untold: ofSecret, Counted: serves, Refused: untried}, true},
+		{"SecretNotFound once the Secret was looked for", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonSecretNotFound, "", 1), statuswrite.Found{Untold: ofObjects, Counted: serves}, false},
+		{"a refusal of a higher rank than the one noted", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "", 1), statuswrite.Found{Untold: ofObjects, Counted: serves, Notes: missing}, true},
+		{"a refusal of a lower rank than the one noted", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonRefusedBeforeHold, "", 1), statuswrite.Found{Untold: ofObjects, Counted: serves, Notes: missing}, false},
 		{"every object was tried", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "", 1), statuswrite.Found{Counted: serves}, false},
-		{"the count no longer agrees", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "", 1), statuswrite.Found{Untold: true, Counted: fails}, false},
-		{"it serves again", conditionAt(metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, "", 1), statuswrite.Found{Untold: true, Counted: serves}, false},
-		{"what each pass decides by itself", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonAuthenticationInvalid, "", 1), statuswrite.Found{Untold: true, Counted: serves}, false},
-		{"no refusal", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "", 1), statuswrite.Found{Untold: true, Counted: serves}, false},
-		{"no condition", nil, statuswrite.Found{Untold: true, Counted: serves}, false},
+		{"the count no longer agrees", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "", 1), statuswrite.Found{Untold: ofObjects, Counted: fails}, false},
+		{"it serves again", conditionAt(metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, "", 1), statuswrite.Found{Untold: ofObjects, Counted: serves}, false},
+		{"what each pass decides by itself", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonAuthenticationInvalid, "", 1), statuswrite.Found{Untold: ofObjects, Counted: serves}, false},
+		{"no refusal", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "", 1), statuswrite.Found{Untold: ofObjects, Counted: serves}, false},
+		{"no condition", nil, statuswrite.Found{Untold: ofObjects, Counted: serves}, false},
 	} {
 		if got := statuswrite.Report(row.recorded, 2, row.found); (got == nil) != row.stands {
 			t.Errorf("%s: Report = %+v, want the condition on record kept: %t", row.name, got, row.stands)

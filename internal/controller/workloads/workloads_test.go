@@ -44,7 +44,6 @@ import (
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/consistency"
-	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/egress"
@@ -124,15 +123,9 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "find the Gateway API module:", err)
 		os.Exit(1)
 	}
-	druid, err := druidtest.CRDs()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "etcd-druid's CRDs:", err)
-		os.Exit(1)
-	}
-	env := testenv.Start(testenv.Options{
+	env := buildertest.Start(testenv.Options{
 		Scheme:                 operator.Scheme(),
 		CRDDirs:                []string{filepath.Join(strings.TrimSpace(string(gatewayAPI)), "config", "crd", "standard"), filepath.Join("testdata", "envoy-gateway")},
-		CRDs:                   druid,
 		EnforceOwnerReferences: true,
 	})
 	k8s, etcd = env.Client, env.Etcd()
@@ -161,6 +154,9 @@ func TestMain(m *testing.M) {
 	built.Parts.BackendTrafficPolicy, built.Parts.DiscoveryURL, built.Parts.DiscoveryNamespace, built.Parts.Secrets = true, discoveryURL, discoveryNamespace, secrets
 	if err := built.SetupWithManager(mgr, 1); err != nil {
 		env.Fatal("controller", err)
+	}
+	if err := druidtest.SetupWithManager(mgr, k8s); err != nil {
+		env.Fatal("etcd-druid's stand-in", err)
 	}
 	copies := startCopies(env)
 	newRehearsal = func() *workloads.RehearsalReconciler {
@@ -367,15 +363,7 @@ func TestAControlPlaneRollsOutOnceItsInputsAreReady(t *testing.T) {
 	testenv.Eventually(t, func() error {
 		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore)
 	})
-	setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready")
-	testenv.Eventually(t, func() error {
-		c := condition(t, cp)
-		if c == nil || c.Reason != lodiav1alpha1.ReasonWaitingForDatastore || !strings.Contains(c.Message, "status.datastore.etcdServers") {
-			return fmt.Errorf("APIServerReady is %+v, want status.datastore.etcdServers awaited", c)
-		}
-		return nil
-	})
-	setDatastore(t, cp, lodiav1alpha1.HostPort{Host: "etcd-0.dev.example", Port: 2379}, lodiav1alpha1.HostPort{Host: "2001:db8::5", Port: 12379})
+	setDatastore(t, cp)
 	unhashed := "dev-ca-bundle, dev-etcd-ca, dev-konnectivity-server"
 	testenv.Eventually(t, func() error {
 		c := condition(t, cp)
@@ -904,6 +892,15 @@ func TestAPassThatFindsEverythingAsItLeftItSendsNothingAndReportsTheSame(t *test
 		t.Run(row.name, func(t *testing.T) {
 			cp := row.start(t)
 			pause(t, cp)
+			if err := k8s.Create(t.Context(), &corev1.PersistentVolumeClaim{
+				ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd-dev-etcd-0", Namespace: cp.Namespace},
+				Spec: corev1.PersistentVolumeClaimSpec{
+					AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+					Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}},
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
 			r := operatorAt(unpaused(), revision)
 			passOf(t, r, cp)
 
@@ -929,7 +926,9 @@ func TestAPassThatFindsEverythingAsItLeftItSendsNothingAndReportsTheSame(t *test
 			}
 
 			live.Take()
-			passOf(t, r, cp)
+			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+				t.Fatal(err)
+			}
 			if sent, read := writes.Take(), live.Take(); len(sent) > 0 || len(read) > 0 {
 				t.Errorf("the pass after it sent %q and read %q live, want neither", sent, read)
 			}
@@ -1232,10 +1231,9 @@ func TestAWaitOverWhatIsNotThereSaysSoAtTheObjectsGeneration(t *testing.T) {
 		return expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "CertificatesReady is not True for generation 1")
 	})
 	setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued")
-	setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready")
-	const servers = "status.datastore.etcdServers names no etcd server yet"
+	const datastore = "DatastoreReady is not True"
 	testenv.Eventually(t, func() error {
-		return expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, servers)
+		return expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, datastore)
 	})
 
 	changeSpec(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
@@ -1246,18 +1244,22 @@ func TestAWaitOverWhatIsNotThereSaysSoAtTheObjectsGeneration(t *testing.T) {
 		change                func()
 	}{
 		{"the spec change", lodiav1alpha1.ReasonWaitingForCertificates, "CertificatesReady is not True for generation 2", func() {}},
-		{"CertificatesReady at the new generation", lodiav1alpha1.ReasonWaitingForDatastore, "DatastoreReady is not True for generation 2",
+		{"a target that this Lodia does not run", lodiav1alpha1.ReasonWaitingForTarget, "status.target.version v1.34.1 is not a version Lodia runs",
+			func() { setTargetVersion(t, cp, "v1.34.1") }},
+		{"a target that this Lodia runs", lodiav1alpha1.ReasonWaitingForCertificates, "CertificatesReady is not True for generation 2", func() { setTargetVersion(t, cp, version) }},
+		{"CertificatesReady at the new generation", lodiav1alpha1.ReasonWaitingForDatastore, datastore,
 			func() { setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued") }},
-		{"DatastoreReady at the new generation", lodiav1alpha1.ReasonWaitingForDatastore, servers, func() { setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready") }},
-		{"status.datastore.etcdServers", lodiav1alpha1.ReasonWaitingForCertificates,
+		{"the first ready member", lodiav1alpha1.ReasonWaitingForCertificates,
 			"the Secrets that the control plane reads once are missing or have no data hash yet: dev-ca-bundle, dev-etcd-ca, dev-konnectivity-server",
-			func() { setDatastore(t, cp, lodiav1alpha1.HostPort{Host: "dev-etcd-client", Port: 2379}) }},
+			func() { setDatastore(t, cp) }},
 	} {
 		step.change()
-		reconcileNow(t, cp)
-		if err := expectAt(cp, 2, metav1.ConditionFalse, step.reason, step.message); err != nil {
-			t.Fatalf("after %s: %v", step.name, err)
-		}
+		testenv.Eventually(t, func() error {
+			if err := expectAt(cp, 2, metav1.ConditionFalse, step.reason, step.message); err != nil {
+				return fmt.Errorf("after %s: %w", step.name, err)
+			}
+			return nil
+		})
 	}
 	if c := get(t, cp).Status.Components; c != nil {
 		t.Errorf("status.components is %+v from the predecessor's Deployment", c)
@@ -1366,8 +1368,15 @@ func TestAPassWhoseObjectGetsNoAnswerWritesTheOthersReportsThemAndReturnsTheErro
 		}
 		return c.Delete(ctx, obj, opts...)
 	}})
-	failsAt := func(limit string, failing client.WithWatch) {
+	unsent := interceptor.NewClient(unpaused(), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+		if kindOf(t, obj) == "Service" {
+			return unavailable
+		}
+		return c.Apply(ctx, obj, opts...)
+	}})
+	failsAt := func(limit string, failing client.WithWatch, reportedBy string) {
 		t.Helper()
+		before := meta.FindStatusCondition(get(t, cp).Status.Conditions, reportedBy).ObservedGeneration
 		update(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 			spec.ControllerManager = &lodiav1alpha1.Component{ExtraArgs: []lodiav1alpha1.Arg{{Name: "terminated-pod-gc-threshold", Value: new(lodiav1alpha1.FlagValue(limit))}}}
 		})
@@ -1375,12 +1384,19 @@ func TestAPassWhoseObjectGetsNoAnswerWritesTheOthersReportsThemAndReturnsTheErro
 			t.Errorf("the pass returned %v, want the injected error", err)
 		}
 		expectFlags(t, deployment(t, cp, "kube-controller-manager").Spec.Template.Spec.Containers[0].Command, "--terminated-pod-gc-threshold="+limit)
-		if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, all); err != nil {
-			t.Errorf("the pass does not keep the generation before the one that it could not take up whole: %v", err)
+		generation := get(t, cp).Generation
+		for conditionType, message := range map[string]string{lodiav1alpha1.ConditionAPIServerReady: all, lodiav1alpha1.ConditionLoadBalancerReady: bothReport} {
+			want := generation
+			if conditionType == reportedBy {
+				want = before
+			}
+			if err := expectConditionAt(cp, conditionType, want, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, message); err != nil {
+				t.Errorf("a pass whose object of %s got no answer: %v", reportedBy, err)
+			}
 		}
 	}
 
-	failsAt("700", unread)
+	failsAt("700", unread, lodiav1alpha1.ConditionAPIServerReady)
 	budget := &policyv1.PodDisruptionBudget{
 		ObjectMeta: metav1.ObjectMeta{Name: cp.Name + "-kube-apiserver", Namespace: cp.Namespace, OwnerReferences: []metav1.OwnerReference{
 			*metav1.NewControllerRef(get(t, cp), lodiav1alpha1.GroupVersion.WithKind("ControlPlane")),
@@ -1390,10 +1406,11 @@ func TestAPassWhoseObjectGetsNoAnswerWritesTheOthersReportsThemAndReturnsTheErro
 	if err := k8s.Create(t.Context(), budget); err != nil {
 		t.Fatal(err)
 	}
-	failsAt("701", undeleted)
+	failsAt("701", undeleted, lodiav1alpha1.ConditionAPIServerReady)
 	if b := budgetOrNil(t, cp, "kube-apiserver"); b == nil {
 		t.Error("the PodDisruptionBudget that could not be deleted is gone")
 	}
+	failsAt("702", unsent, lodiav1alpha1.ConditionLoadBalancerReady)
 }
 
 func refuseScheduler(t *testing.T, ns string) *admissionregistrationv1.ValidatingAdmissionPolicyBinding {
@@ -1534,8 +1551,7 @@ func runningOnNodePort(t *testing.T, change ...func(*lodiav1alpha1.ControlPlaneS
 func inputsReady(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
 	setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued")
-	setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready")
-	setDatastore(t, cp, lodiav1alpha1.HostPort{Host: "dev-etcd-client", Port: 2379})
+	setDatastore(t, cp)
 	buildertest.SetSecrets(t, k8s, cp, "one")
 }
 
@@ -1630,13 +1646,9 @@ func applyStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane, owner string, sta
 	buildertest.Report(t, k8s, cp, owner, status)
 }
 
-func setDatastore(t *testing.T, cp *lodiav1alpha1.ControlPlane, endpoints ...lodiav1alpha1.HostPort) {
+func setDatastore(t *testing.T, cp *lodiav1alpha1.ControlPlane, class ...*lodiav1alpha1.DatastoreClass) {
 	t.Helper()
-	buildertest.SetDatastore(t, k8s, cp, revision, endpoints...)
-	members := resources[contract.EtcdResources]
-	if err := druidtest.Etcd(t.Context(), k8s, cp.Namespace, cp.Name, nil, (*lodiav1alpha1.Resources)(nil).Requirements(members)); err != nil {
-		t.Fatal(err)
-	}
+	buildertest.SetDatastore(t, k8s, cp, revision, class...)
 }
 
 func setTrue(t *testing.T, cp *lodiav1alpha1.ControlPlane, conditionType, reason string) {
@@ -1853,7 +1865,6 @@ func update(t *testing.T, cp *lodiav1alpha1.ControlPlane, change func(*lodiav1al
 	t.Helper()
 	changeSpec(t, cp, change)
 	setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued")
-	setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready")
 }
 
 func changeSpec(t *testing.T, cp *lodiav1alpha1.ControlPlane, change func(*lodiav1alpha1.ControlPlaneSpec)) {

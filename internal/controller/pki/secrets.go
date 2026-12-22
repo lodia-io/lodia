@@ -1481,7 +1481,7 @@ func (r *Reconciler) applySecret(ctx context.Context, t *tenant, name string, ty
 	if t.writeErr == nil {
 		t.writeErr = r.write(ctx, t, name, typ, content, labels, annotations, immutable)
 	}
-	// The Datastore controller finds a generation by its labels and its owner.
+	// The builder finds a generation by its labels and its owner.
 	if t.writeErr != nil && (changes || labels[lodiav1alpha1.EtcdCertificatesLabel] != "") {
 		t.pending = append(t.pending, name)
 	}

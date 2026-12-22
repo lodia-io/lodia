@@ -6,7 +6,6 @@ package workloads
 import (
 	"encoding/csv"
 	"maps"
-	"net"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,7 +57,7 @@ func (r rendering) rehearsalCopy(version string, generation int64, quota resourc
 	pod.Containers = []corev1.Container{api}
 
 	signer := pod.InitContainers[slices.IndexFunc(pod.InitContainers, func(c corev1.Container) bool { return c.Name == "lodia-signer" })]
-	pod.InitContainers = []corev1.Container{copySnapshot(r.etcd[0], etcd), copyRestore(etcd), copyEtcdServer(quota, etcd), signer}
+	pod.InitContainers = []corev1.Container{copySnapshot(cp.Name, etcd), copyRestore(etcd), copyEtcdServer(quota, etcd), signer}
 	dropped := []string{"konnectivity-server", "konnectivity-kubeconfig", "tunnel-serving", "tunnel-ca", "audit-log"}
 	pod.Volumes = slices.DeleteFunc(pod.Volumes, func(v corev1.Volume) bool { return slices.Contains(dropped, v.Name) })
 	size := quota.DeepCopy()
@@ -139,13 +138,13 @@ func pluginList(plugins []string) string {
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
-func copySnapshot(etcd lodiav1alpha1.HostPort, resources corev1.ResourceRequirements) corev1.Container {
+func copySnapshot(cp string, resources corev1.ResourceRequirements) corev1.Container {
 	return corev1.Container{
 		Name:  "snapshot",
 		Image: versions.EtcdImage,
 		Command: []string{
 			"etcdctl",
-			"--endpoints=https://" + net.JoinHostPort(etcd.Host, strconv.Itoa(int(etcd.Port))),
+			"--endpoints=" + etcdURL(cp),
 			"--cacert=/etc/lodia/etcd-ca/" + lodiav1alpha1.CACertKey,
 			"--cert=/etc/lodia/etcd-client/" + lodiav1alpha1.TLSCertKey,
 			"--key=/etc/lodia/etcd-client/" + lodiav1alpha1.TLSPrivateKeyKey,

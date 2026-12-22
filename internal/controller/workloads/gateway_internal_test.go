@@ -232,7 +232,7 @@ func TestAPartThatCannotReadLeavesItsConditionUnderARefusalOfAnEarlierPass(t *te
 		return out, p.gateway(t.Context(), cp, writes, out)
 	}
 	deployed := func(p *Parts, writes *objectwrite.Pass) (laid, error) {
-		out := p.Deploy(t.Context(), cp, writes, &Memory{}, &Exposed{})
+		out := p.Deploy(t.Context(), cp, writes, &Memory{}, &Exposed{}, true)
 		return out, out.Err
 	}
 	unread := errors.New("injected: no read")

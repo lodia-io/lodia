@@ -43,7 +43,7 @@ var conditionWriters = map[string]string{
 	lodiav1alpha1.ConditionCertificatesReady:     "lodia/pki",
 	lodiav1alpha1.ConditionCAValidityAcceptable:  "lodia/pki",
 	lodiav1alpha1.ConditionAccessReady:           "lodia/tenant",
-	lodiav1alpha1.ConditionDatastoreReady:        "lodia/datastore",
+	lodiav1alpha1.ConditionDatastoreReady:        "lodia/controlplane",
 	lodiav1alpha1.ConditionBackupReady:           "lodia/backup-rehearsal",
 	lodiav1alpha1.ConditionAPIServerReady:        "lodia/controlplane",
 	lodiav1alpha1.ConditionRoutesReady:           "lodia/controlplane",
@@ -67,7 +67,7 @@ var fieldWriters = map[string]string{
 	"addons":                "lodia/tenant",
 	"components":            "lodia/controlplane",
 	"certificatesNotAfter":  "lodia/pki",
-	"datastore":             "lodia/datastore",
+	"datastore":             "lodia/controlplane",
 	"endpoint.apiServer":    "lodia/controlplane",
 	"endpoint.konnectivity": "lodia/controlplane",
 	"endpoint.inCluster":    "lodia/controlplane",
@@ -75,10 +75,10 @@ var fieldWriters = map[string]string{
 	"health":                "lodia/health-nodes",
 	"kubernetes":            "lodia/controlplane",
 	"maintenance":           "lodia/controlplane",
-	"memberRestore":         "lodia/datastore",
+	"memberRestore":         "lodia/controlplane",
 	"nodes":                 "lodia/health-nodes",
-	"restore":               "lodia/datastore",
-	"snapshots":             "lodia/datastore",
+	"restore":               "lodia/controlplane",
+	"snapshots":             "lodia/controlplane",
 	"target":                "lodia/controlplane",
 	"observedGeneration":    "lodia/controlplane",
 	"operatorRevision":      "lodia/controlplane",
@@ -237,7 +237,7 @@ func gatewayTenant(ns string) (*lodiav1alpha1.DatastoreClass, *gatewayv1.Gateway
 }
 
 func complete(cp *lodiav1alpha1.ControlPlane) bool {
-	if len(cp.Status.Datastore.EtcdServers) == 0 || cp.Status.Snapshots == (lodiav1alpha1.SnapshotLocation{}) || cp.Status.CertificatesNotAfter == nil || cp.Status.Target == nil || cp.Status.Endpoint == (lodiav1alpha1.EndpointStatus{}) || cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) && cp.Status.Endpoint.Tunnel == (lodiav1alpha1.HostPort{}) {
+	if cp.Status.Datastore.DesiredReplicas == nil || cp.Status.Snapshots == (lodiav1alpha1.SnapshotLocation{}) || cp.Status.CertificatesNotAfter == nil || cp.Status.Target == nil || cp.Status.Endpoint == (lodiav1alpha1.EndpointStatus{}) || cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) && cp.Status.Endpoint.Tunnel == (lodiav1alpha1.HostPort{}) {
 		return false
 	}
 	for conditionType := range conditionWriters {

@@ -56,12 +56,11 @@ type EtcdSample struct {
 	Alarms []string
 }
 
-// SampleReconciler samples each etcd for Lodia's metrics, and tells the reconciler of a member that came back with other data.
+// SampleReconciler samples each etcd for Lodia's metrics, and tells the builder of a member that came back with other data.
 // It writes nothing.
 type SampleReconciler struct {
-	Cache client.Reader
-	// Reader must not be a cache, since that of a new leader can lack the last status.memberRestore.
-	Reader     client.Reader
+	Record     *consistency.Record
+	Cache      client.Reader
 	Druid      *etcddruid.Engine
 	EtcdClient func(ctx context.Context, etcd *etcddruid.Store) (*clientv3.Client, error)
 	Clock      clock.PassiveClock
@@ -118,8 +117,18 @@ func (r *SampleReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error
 // (https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.2/pkg/internal/controller/controller.go#L486-L497, https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.2/pkg/controller/controller.go#L270-L273).
 func (r *SampleReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	start := r.Clock.Now()
+	// Begin can outlast sampleEvery, and for a RequeueAfter that is not positive controller-runtime would not come back
+	// (https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/internal/controller/controller.go#L498-L515).
 	again := func() (ctrl.Result, error) {
-		return ctrl.Result{RequeueAfter: sampleEvery - r.Clock.Since(start)}, nil
+		return ctrl.Result{RequeueAfter: max(sampleEvery-r.Clock.Since(start), time.Second)}, nil
+	}
+	ctx, begins, err := r.Record.Begin(ctx, req.NamespacedName)
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "begin the pass")
+		return again()
+	}
+	if !begins {
+		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
 	cp := &lodiav1alpha1.ControlPlane{}
 	if err := r.Cache.Get(ctx, req.NamespacedName, cp); err != nil {
@@ -137,8 +146,8 @@ func (r *SampleReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return again()
 	}
 	r.pass(ctx, cp, start)
-	// A send that nobody takes ends with its pass.
-	if r.Latches.untaken(req.NamespacedName, cp.UID) {
+	// Each pass sends again, since a send that nobody takes ends with its pass.
+	if _, told := r.Latches.newest(req.NamespacedName, cp.UID); told {
 		r.Latches.send(ctx, cp)
 	}
 	return again()
@@ -265,14 +274,6 @@ func (r *SampleReconciler) tell(ctx context.Context, cp *lodiav1alpha1.ControlPl
 	key := client.ObjectKeyFromObject(cp)
 	kept := r.answers(key, cp.UID)
 	maps.DeleteFunc(kept, func(name string, _ answer) bool { return !slices.Contains(listed, name) })
-	// The latch before the record, since the reconciler drops a latch once its record has landed.
-	newest, known := r.Latches.newest(key, cp.UID)
-	if !known && slices.ContainsFunc(slices.Collect(maps.Keys(answers)), func(name string) bool {
-		_, ok := kept[name]
-		return !ok && etcddruid.RestoredFromSnapshots(answers[name].cluster)
-	}) {
-		newest, known = r.newest(ctx, cp)
-	}
 	var fired []string
 	got := map[string]answer{}
 	for name, a := range answers {
@@ -284,14 +285,8 @@ func (r *SampleReconciler) tell(ctx context.Context, cp *lodiav1alpha1.ControlPl
 			}
 		// Without an answer from before, a restore is known by its cluster ID alone.
 		// It is a new one unless the newest life on record is a restore, too: then this is its member or its learner.
-		case etcddruid.RestoredFromSnapshots(a.cluster):
-			// The record could not be read, so the next pass reads it again.
-			if !known {
-				continue
-			}
-			if newest != lodiav1alpha1.MemberRestoreFromSnapshots {
-				fired = append(fired, name)
-			}
+		case etcddruid.RestoredFromSnapshots(a.cluster) && r.newest(ctx, cp) != lodiav1alpha1.MemberRestoreFromSnapshots:
+			fired = append(fired, name)
 		}
 		got[name] = a
 	}
@@ -310,20 +305,24 @@ func (r *SampleReconciler) tell(ctx context.Context, cp *lodiav1alpha1.ControlPl
 	r.Latches.tell(key, cp.UID, lodiav1alpha1.MemberRestoreStatus{Member: member, DetectionTime: metav1.NewTime(start).Rfc3339Copy(), From: from})
 }
 
-func (r *SampleReconciler) newest(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (lodiav1alpha1.MemberRestoreFrom, bool) {
-	current, err := consistency.Live(ctx, r.Reader, cp)
-	if err != nil {
-		logf.FromContext(ctx).Error(err, "read the ControlPlane's memberRestore")
-		return "", false
+// newest looks at the latch first and at the cached ControlPlane after it: a latch that is gone went because that cache shows its record.
+func (r *SampleReconciler) newest(ctx context.Context, cp *lodiav1alpha1.ControlPlane) lodiav1alpha1.MemberRestoreFrom {
+	key := client.ObjectKeyFromObject(cp)
+	if from, told := r.Latches.newest(key, cp.UID); told {
+		return from
+	}
+	current := &lodiav1alpha1.ControlPlane{}
+	if err := r.Cache.Get(ctx, key, current); err != nil || current.UID != cp.UID {
+		current = cp
 	}
 	if record := current.Status.MemberRestore; record != (lodiav1alpha1.MemberRestoreStatus{}) {
-		return record.From, true
+		return record.From
 	}
 	// The first life of a restored ControlPlane's etcd is a restore.
 	if cp.Spec.RestoreFrom != (lodiav1alpha1.RestoreFrom{}) {
-		return lodiav1alpha1.MemberRestoreFromSnapshots, true
+		return lodiav1alpha1.MemberRestoreFromSnapshots
 	}
-	return "", true
+	return ""
 }
 
 func tally(members []*etcdserverpb.Member, answers []*clientv3.StatusResponse) EtcdSample {

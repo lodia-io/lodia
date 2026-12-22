@@ -57,6 +57,8 @@ type memory struct {
 type object struct {
 	kind schema.GroupKind
 	key  types.NamespacedName
+	// apart is Object.Apart.
+	apart bool
 }
 
 func objectOf(obj client.Object) object {
@@ -98,10 +100,26 @@ type Object struct {
 	Repair func(stored client.Object) ([]byte, error)
 	// Grant is what the grant would send, where that is not Render.
 	Grant client.Object
-	// Named is what a trial calls Grant where its kind and name do not say enough.
+	// Named is what a message calls the object where its kind and name do not say enough.
 	Named string
-	// Explain says why a dry run of Grant was refused.
-	Explain func(refused error) (string, error)
+	// Explain says why a write or a dry run was refused, as the end of the message.
+	Explain func(ctx context.Context, refused error) (string, error)
+	// Apart says that Judge is told of another write of the object than its apply, whose verdict stands beside that on the apply.
+	Apart bool
+}
+
+// id is what the verdict on o is kept under.
+func (o Object) id() object {
+	id := objectOf(o.Render)
+	id.apart = o.Apart
+	return id
+}
+
+func (o Object) explain(ctx context.Context, refused error) (string, error) {
+	if o.Explain == nil {
+		return inTheLog, nil
+	}
+	return o.Explain(ctx, refused)
 }
 
 type Result struct {
@@ -113,6 +131,8 @@ type Result struct {
 	Applied bool
 	// Refused is the API server's answer, and Failed any other error.
 	Refused, Failed error
+	// Why ends the message on Refused, and is empty for the reason that is in the log.
+	Why string
 	// Owner keeps the object in this tenant's place.
 	Owner *metav1.OwnerReference
 	// LeftOut says that it mounts a ConfigMap that did not get written.
@@ -174,9 +194,17 @@ func (p *Pass) Look(ctx context.Context, objects ...Object) []Result {
 	return results
 }
 
+// Unchanged looks at o as Look does, and says whether it is stored as its last apply left it, whatever that sent.
+func (p *Pass) Unchanged(ctx context.Context, o Object) bool {
+	stored := p.Look(ctx, o)[0].Stored
+	var last applied
+	p.Memory.of(client.ObjectKeyFromObject(p.controlPlane), func(m *memory) { last = m.applied[objectOf(o.Render)] })
+	return stored != nil && last == appliedAs(p.Manager, last.content, stored)
+}
+
 // Judge takes how a write of o ended that the caller made by itself.
 func (p *Pass) Judge(o Object, result Result) {
-	id := objectOf(o.Render)
+	id := o.id()
 	p.rendered[id] = o.Condition
 	p.judge(o, result)
 	unwritten := result.Err() != nil || result.Owner != nil
@@ -262,11 +290,13 @@ func (p *Pass) write(ctx context.Context, o Object, result *Result) {
 		}
 		err = errors.Join(err, readErr)
 	}
-	if refused(err) {
-		result.Refused = err
-	} else {
+	if !refused(err) {
 		result.Failed = err
+		return
 	}
+	var unexplained error
+	result.Why, unexplained = o.explain(ctx, err)
+	result.Refused = errors.Join(err, unexplained)
 }
 
 // apply sends nothing while stored is as the last apply of the same content left it.

@@ -36,9 +36,9 @@ func TestAHeldPassReportsAWriteNoDryRunCanTry(t *testing.T) {
 	}, &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: ns}})
 	create(t, configuration)
 	t.Cleanup(func() { _ = client.IgnoreNotFound(k8s.Delete(context.Background(), configuration)) })
-	held := operatorAt(unpaused(k8s), revision)
+	held := operatorAt(k8s, revision)
 	testenv.Eventually(t, func() error {
-		if _, err := passOf(t, operatorAt(unpaused(k8s), previousRevision), ns, name); !apistatus.Refused(err) {
+		if _, err := passOf(t, operatorAt(k8s, previousRevision), ns, name); !apistatus.Refused(err) {
 			return fmt.Errorf("a granted pass under the webhook returned %w", err)
 		}
 		return nil
@@ -50,7 +50,7 @@ func TestAHeldPassReportsAWriteNoDryRunCanTry(t *testing.T) {
 			return err
 		}
 		c := meta.FindStatusCondition(getControlPlane(t, ns, name).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
-		if want := quorum + "; the grant's write of NetworkPolicy untried-held-etcd-compaction, NetworkPolicy untried-held-etcd-copy, NetworkPolicy untried-held-etcd-rehearsal, NetworkPolicy untried-held-etcd cannot be tried: " + apistatus.Unsupported(testenv.Webhook); c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonRefusedBeforeHold || c.Message != want || c.ObservedGeneration != described {
+		if want := quorum + "; the grant's write of NetworkPolicy untried-held-etcd, NetworkPolicy untried-held-etcd-compaction, NetworkPolicy untried-held-etcd-copy, NetworkPolicy untried-held-etcd-rehearsal cannot be tried: " + apistatus.Unsupported(testenv.Webhook); c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonRefusedBeforeHold || c.Message != want || c.ObservedGeneration != described {
 			return fmt.Errorf("DatastoreReady is %+v, want True RefusedBeforeHold %q", c, want)
 		}
 		return nil

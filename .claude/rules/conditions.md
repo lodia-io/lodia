@@ -12,7 +12,7 @@ paths:
 - A writer that waits for another condition at a new generation leaves its own at the generation it last described; only a wait at the generation it already describes is False, `WaitingFor<X>` ([decision](../../docs/decisions/independent-controllers.md)).
   The builder does so while what it reports exists; over what is not there its wait is False at the object's own generation.
 - A refusal leaves availability as it is: a readiness condition keeps the status of what exists and serves, True under the refusal's reason (`Refused`, `ObjectsControlledElsewhere`, `AuthenticationInvalid`, `SecretNotFound`) or False under its own while that does not serve, with the refusal at the end of its message and the generation it describes, and is the refusal itself while what it reports is missing.
-  The other writers do it with `statuswrite.Refusing` and `statuswrite.Described`.
+  The other writers do it with `statuswrite.Refusing`.
   `CertificatesReady` is False as soon as one Secret cannot be written, and an object that another owner keeps is not there: a Secret, the `Etcd`, a Deployment, a route or its policy, a Service.
 - Tenant, whose `AccessReady` and `AddonsApplied` each say that every object is applied, applies past an object refused, and is True under a refusal only while every object refused exists and every other is applied.
 - Nothing reads a condition's message.
@@ -21,11 +21,12 @@ paths:
   A dry run refused is `Refused`, which holds every grant, and one that a webhook of the management cluster does not support (`apistatus.DryRunUnsupported`) is `RefusedBeforeHold`, which is granted in the window.
   A refusal that the pass meets itself, of a creation or of another owner's object, keeps its own reason and comes first.
 - `internal/objectwrite` keeps the last verdict on each object, by the write or the dry run, until the object is answered otherwise or rendered no more (`Pass.Refusals`).
-  A new process has none, so it leaves a refusal on record until it has a verdict on every object of that condition (`Found.Untold`).
-  The Datastore controller goes by the trial of the pass alone, and one without an answer writes no status.
+  A new process has none, so it leaves a refusal on record until it has a verdict on every object of that condition, or until the count turns the status.
+  A pass that could not look for the credentials of a class leaves theirs, too.
+  `Found.Untold` names the reasons that stand so.
+  A held pass's own write of other content says nothing of the grant's, and the request to etcd-druid has a verdict of its own (`Object.Apart`).
 - Every wait of Tenant, held or not, keeps a condition that describes an earlier generation, as the second rule says, and an `AddonsApplied` that is `Refused`, `ObjectsControlledElsewhere` or `Applying`: a lost access undoes no observation, and a held pass writes True over a wait at the generation it names.
 - Every pass over a `ControlPlane` starts with the `Begin` of its controller's record, before it reads anything, and comes back after `consistency.Stale` while that says no; from then on it decides from its cached copy alone, its checks for a pause and a deletion included ([decision](../../docs/decisions/a-pass-starts-from-the-cache.md)).
-  The one exception is the Datastore controller's latch, whose first take takes `status.memberRestore` from a live read.
   A reconciler writes with the `Client` and reads live with the `Reader` of its record, which `newControllers` gives it, sends an apply as unstructured content (`consistency.Content`), and names each kind that it watches, and writes or reads live, in `operator.Kinds`; its ClusterRole needs `get` on each, for a write that got no answer; one that is built as a literal has no record, and begins every pass at once.
   `ComponentCredential`'s writer reads its object with its own live `Reader` and `get` on `componentcredentials`, since its watch drops changes of status, and its `Ready` keeps its status under `WaitingForAccess`.
 - Every status is written by `statuswrite.Write`, a patch of what the pass has found to differ, locked on the version of the copy that it goes over, and one writer of an object at a time ([decision](../../docs/decisions/independent-controllers.md)).

@@ -107,6 +107,14 @@ func TestAReportOutsideTheTableRollsOnlyTheAPIServer(t *testing.T) {
 		t.Errorf("the render that moves the report: %v", err)
 	}
 
+	if err := k8s.Delete(t.Context(), deployment(t, cp, "kube-scheduler")); err != nil {
+		t.Fatal(err)
+	}
+	passOf(t, r, cp)
+	if err := expectAt(cp, get(t, cp).Generation, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget, "status.components.apiServer.version v1.33.2 is not a version Lodia runs"); err != nil {
+		t.Errorf("without a scheduler, which the pass leaves alone: %v", err)
+	}
+
 	markAvailable(t, deployment(t, cp, "kube-apiserver"))
 	passOf(t, r, cp)
 	expectVersions(t, cp, "v1.38.2 v1.38.1 v1.38.1")
@@ -114,12 +122,14 @@ func TestAReportOutsideTheTableRollsOnlyTheAPIServer(t *testing.T) {
 	if err := imagesAt(t, cp, "v1.38.2", componentNames); err != nil {
 		t.Errorf("once the report is in the table: %v", err)
 	}
+	markAvailable(t, deployment(t, cp, "kube-scheduler"))
+	passOf(t, r, cp)
 	if err := expectCondition(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady); err != nil {
 		t.Error(err)
 	}
 }
 
-func TestAHeldOrRefusedAPIServerOutranksAReportOutsideTheTable(t *testing.T) {
+func TestARefusalOutranksAReportOutsideTheTable(t *testing.T) {
 	t.Run("another owner keeps the API server's Deployment", func(t *testing.T) {
 		cp, _ := outsideTheTable(t)
 		held := deployment(t, cp, "kube-apiserver")
@@ -143,6 +153,21 @@ func TestAHeldOrRefusedAPIServerOutranksAReportOutsideTheTable(t *testing.T) {
 			t.Fatalf("the pass returned %v, want the refusal for the backoff", err)
 		}
 		if err := expectAt(cp, served, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+"the API server refuses Deployment dev-kube-apiserver; the reason is in Lodia's log"); err != nil {
+			t.Error(err)
+		}
+	})
+
+	t.Run("the API server refused the scheduler's Deployment, which the pass leaves alone", func(t *testing.T) {
+		cp := running(t)
+		served := get(t, cp).Generation
+		pause(t, cp)
+		r := operatorAt(refusingApplies(t, unpaused(), "Deployment", appsv1.Resource("deployments"), "dev-kube-scheduler"), revision)
+		if err := heldPass(t, r, cp); !apierrors.IsForbidden(err) {
+			t.Fatalf("the pass returned %v, want the refusal for the backoff", err)
+		}
+		applyStatus(t, cp, "test/components", anOldAPIServer())
+		passOf(t, r, cp)
+		if err := expectAt(cp, served, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+"the API server refuses Deployment dev-kube-scheduler; the reason is in Lodia's log"); err != nil {
 			t.Error(err)
 		}
 	})
