@@ -119,7 +119,6 @@ func rehearsalReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane 
 	}
 	c.Status.Endpoint = cp.Status.Endpoint
 	c.Status.ServiceAccount = *cp.Status.ServiceAccount.DeepCopy()
-	c.Status.MemberRestore = *cp.Status.MemberRestore.DeepCopy()
 	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{lodiav1alpha1.ConditionRehearsed: wake.Whole})
 	c.Status.Rehearsal = cp.Status.Rehearsal
 	return c
@@ -127,8 +126,6 @@ func rehearsalReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane 
 
 func rehearsalWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 	wake.Clear(c)
-	// A copy takes the API server's pod spec alone (rehearsalCopy), without the template's mark of a member's restore.
-	c.Status.MemberRestore = lodiav1alpha1.MemberRestoreStatus{}
 	c.Status.Conditions = wake.Conditions(c, map[string]wake.Part{lodiav1alpha1.ConditionRehearsed: wake.Status | wake.Reason | wake.ObservedGeneration})
 	return c
 }
