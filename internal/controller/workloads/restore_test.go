@@ -280,7 +280,7 @@ func TestAWaitKeepsTheHeldMessage(t *testing.T) {
 }
 
 func unpaused(stale ...func(client.ObjectKey, client.Object)) client.WithWatch {
-	return interceptor.NewClient(k8s, interceptor.Funcs{
+	return interceptor.NewClient(indexed(k8s), interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if err := c.Get(ctx, key, obj, opts...); err != nil {
 				return err

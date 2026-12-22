@@ -1863,6 +1863,11 @@ func changeSpec(t *testing.T, cp *lodiav1alpha1.ControlPlane, change func(*lodia
 		change(&fresh.Spec)
 		return k8s.Update(t.Context(), fresh)
 	})
+	leftAlone(t, cp)
+}
+
+func leftAlone(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+	t.Helper()
 	testenv.Eventually(t, func() error {
 		if fresh := get(t, cp); ptr.Deref(fresh.Spec.Paused, false) && !managerReads.leaves(fresh) {
 			return fmt.Errorf("the suite's manager has yet to say that the ControlPlane is paused at generation %d", fresh.Generation)

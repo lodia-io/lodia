@@ -36,6 +36,7 @@ import (
 	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/envoygateway"
+	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -489,7 +490,7 @@ func TestAHolderOnAnotherListenerOfThePort(t *testing.T) {
 	createGateway(t, ns, passthrough("tls", "*."+zone, 443), passthrough("exact", "api.h."+zone, 443))
 	other := namespace(t)
 	holder := handmade(t, other, "holder", "*."+zone, ns, "exact")
-	handmade(t, other, "wildcard", "*."+zone, ns, "tls")
+	managerSees(t, holder, handmade(t, other, "wildcard", "*."+zone, ns, "tls"))
 	cp := createNamed(t, ns, "h", onGateway(ns, "h"))
 	testenv.Eventually(t, func() error { return expectRoutes(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonHostnameConflict) })
 	want := "hostname api.h." + zone + " is held by TLSRoute " + other + "/holder on Gateway " + ns + "/shared, and gets a route here once that one is gone; " +
@@ -517,6 +518,7 @@ func TestARouteEditedAwayFromAHostnameReleasesIt(t *testing.T) {
 	createGateway(t, ns)
 	other := namespace(t)
 	holder := handmade(t, other, "holder", "api.e."+zone, ns, "tls")
+	managerSees(t, holder)
 	cp := createNamed(t, ns, "e", onGateway(ns, "e"))
 	testenv.Eventually(t, func() error { return expectRoutes(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonHostnameConflict) })
 	quiet(t, cp)
@@ -538,23 +540,15 @@ func TestTwoConcurrentCreationsOfOneHostnameYieldOneRoute(t *testing.T) {
 	a := createNamed(t, ns, "a", onGateway(ns, "race"))
 	b := createNamed(t, ns, "b", onGateway(ns, "race"))
 	gw := sharedGateway(ns)
-	var gets, lists, applies atomic.Int32
-	var mu sync.Mutex
-	applied := map[client.ObjectKey]bool{}
-	cache := interceptor.NewClient(indexed(k8s), interceptor.Funcs{
+	var looks, checks atomic.Int32
+	cache := interceptor.NewClient(lackingRoutes(t, k8s), interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			switch o := obj.(type) {
 			case *gatewayv1.Gateway:
 				gw.DeepCopyInto(o)
 				return nil
 			case *gatewayv1.TLSRoute:
-				mu.Lock()
-				seen := applied[key]
-				mu.Unlock()
-				if !seen {
-					gets.Add(1)
-					return apierrors.NewNotFound(schema.GroupResource{Group: gatewayv1.GroupName, Resource: "tlsroutes"}, key.Name)
-				}
+				looks.Add(1)
 			}
 			return c.Get(ctx, key, obj, opts...)
 		},
@@ -562,45 +556,140 @@ func TestTwoConcurrentCreationsOfOneHostnameYieldOneRoute(t *testing.T) {
 			if _, ok := list.(*lodiav1alpha1.ControlPlaneList); ok {
 				return nil
 			}
-			return c.List(ctx, list, opts...)
-		},
-		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-			err := c.Apply(ctx, obj, opts...)
-			if kindOf(t, obj) == "TLSRoute" {
-				mu.Lock()
-				applied[keyOf(t, obj)] = true
-				mu.Unlock()
-				applies.Add(1)
+			err := c.List(ctx, list, opts...)
+			if _, ok := list.(*gatewayv1.TLSRouteList); ok && checks.Add(1) == 1 {
+				if !waitFor(time.Minute, func() bool { return looks.Load() >= 2 }) {
+					t.Error("no second pass came to the hostname while the first was about to write its route")
+				}
+				waitFor(2*time.Second, func() bool { return checks.Load() >= 2 })
 			}
 			return err
 		},
 	})
-	reader := interceptor.NewClient(k8s, interceptor.Funcs{
+	r := operatorAt(cache, revision)
+	var lists atomic.Int32
+	r.Reader = countingLists(&lists)
+	buildertest.Drive(r)
+	reconcileAtOnce(t, r, a, b)
+	expectOneRouteEach(t, ns, "race")
+	if n := lists.Load(); n != 0 {
+		t.Errorf("the passes read the routes without the cache %d times, want none", n)
+	}
+}
+
+func TestAfterALostWriteTheNextWriteOfItsHostnameFindsItOnTheAPIServer(t *testing.T) {
+	ns := namespace(t)
+	createGateway(t, ns)
+	a := createNamed(t, ns, "a", onGateway(ns, "lost"), pausedFromTheStart)
+	b := createNamed(t, ns, "b", onGateway(ns, "lost"), pausedFromTheStart)
+	leftAlone(t, a)
+	leftAlone(t, b)
+	expectAFenceOfItsOwn(t, "api.lost."+zone, "konnectivity.lost."+zone, "tunnel.lost."+zone)
+	unanswered := errors.New("injected: the connection broke")
+	landing := interceptor.NewClient(unpaused(), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+		err := c.Apply(ctx, obj, opts...)
+		if err == nil && kindOf(t, obj) == "TLSRoute" && keyOf(t, obj).Name == "a-kube-apiserver" {
+			return unanswered
+		}
+		return err
+	}})
+	cache := interceptor.NewClient(lackingRoutes(t, landing), interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+		if _, ok := list.(*lodiav1alpha1.ControlPlaneList); ok {
+			return nil
+		}
+		return c.List(ctx, list, opts...)
+	}})
+	r := operatorAt(cache, revision)
+	var lists atomic.Int32
+	r.Reader = countingLists(&lists)
+	buildertest.Drive(r)
+	if err := heldPass(t, r, a); !errors.Is(err, unanswered) {
+		t.Fatalf("a pass whose route's write got no answer returned %v", err)
+	}
+	if tlsRouteOrNil(t, ns, "a-kube-apiserver") == nil || lists.Load() != 0 {
+		t.Fatalf("the write without an answer did not land, or its pass read the routes without the cache %d times", lists.Load())
+	}
+
+	passOf(t, r, b)
+	expectNoRoutes(t, b)
+	if err := expectRoutes(b, metav1.ConditionFalse, lodiav1alpha1.ReasonHostnameConflict); err != nil {
+		t.Error(err)
+	}
+	want := "hostname api.lost." + zone + " is held by TLSRoute " + ns + "/a-kube-apiserver on Gateway " + ns + "/shared, and gets a route here once that one is gone"
+	if c := routesReady(t, b); c == nil || !strings.HasPrefix(c.Message, want) {
+		t.Errorf("RoutesReady is %+v, want it to begin with %q", c, want)
+	}
+	if n := lists.Load(); n != 1 {
+		t.Errorf("the pass after the lost write read the routes without the cache %d times, want once, for that hostname alone", n)
+	}
+}
+
+func TestARoutesWriteThatHangsHoldsUpNoTenantWithOtherHostnames(t *testing.T) {
+	ns := namespace(t)
+	createGateway(t, ns)
+	a := createNamed(t, ns, "a", onGateway(ns, "hung"), pausedFromTheStart)
+	b := createNamed(t, ns, "b", onGateway(ns, "free"), pausedFromTheStart)
+	leftAlone(t, a)
+	leftAlone(t, b)
+	expectAFenceOfItsOwn(t, "api.hung."+zone, "api.free."+zone, "konnectivity.free."+zone, "tunnel.free."+zone)
+	hangs, answered := make(chan struct{}), make(chan struct{})
+	hang, answer := sync.OnceFunc(func() { close(hangs) }), sync.OnceFunc(func() { close(answered) })
+	defer answer()
+	r := operatorAt(interceptor.NewClient(unpaused(), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+		if kindOf(t, obj) == "TLSRoute" && keyOf(t, obj).Name == "a-kube-apiserver" {
+			hang()
+			<-answered
+		}
+		return c.Apply(ctx, obj, opts...)
+	}}), revision)
+	buildertest.Decide(t, r, a)
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+		done <- err
+	}()
+	select {
+	case <-hangs:
+	case err := <-done:
+		t.Fatalf("the pass ended before it wrote its route: %v", err)
+	case <-time.After(time.Minute):
+		t.Fatal("the pass has not come to its route's write after a minute")
+	}
+
+	passOf(t, r, b)
+	for _, name := range routeNames(b) {
+		if tlsRouteOrNil(t, ns, name) == nil {
+			t.Errorf("no TLSRoute %s after its pass beside a write that hangs", name)
+		}
+	}
+	answer()
+	if err := <-done; err != nil {
+		t.Errorf("the pass whose write hung returned %v once it was answered", err)
+	}
+}
+
+func expectAFenceOfItsOwn(t *testing.T, hostname string, others ...string) {
+	t.Helper()
+	var fences fence.ByName
+	for _, other := range others {
+		if fences.Of(other) == fences.Of(hostname) {
+			t.Fatalf("%s and %s fall on one fence: take names that do not", hostname, other)
+		}
+	}
+}
+
+func countingLists(n *atomic.Int32) client.Reader {
+	return interceptor.NewClient(k8s, interceptor.Funcs{
 		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-			if _, ok := list.(*gatewayv1.TLSRouteList); ok && lists.Add(1) == 1 {
-				if err := c.List(ctx, list, opts...); err != nil {
-					return err
-				}
-				waitFor(time.Minute, func() bool { return gets.Load() >= 2 })
-				if waitFor(2*time.Second, func() bool { return lists.Load() >= 2 }) {
-					waitFor(time.Minute, func() bool { return applies.Load() >= 1 })
-				}
-				return nil
+			if _, ok := list.(*gatewayv1.TLSRouteList); ok {
+				n.Add(1)
 			}
 			return c.List(ctx, list, opts...)
 		},
 	})
-	r := operatorAt(cache, revision)
-	r.Reader = reader
-	buildertest.Drive(r)
-	reconcileAtOnce(t, r, a, b)
-	expectOneRouteEach(t, ns, "race")
-	if n := lists.Load(); n != 1 {
-		t.Errorf("the passes read the routes without the cache %d times, want once, before the first write showed in the cache", n)
-	}
 }
 
-func TestOnceTheCacheHoldsAWriteTheWritesOnItsGatewayReadTheirHostnameFromItWhateverItsLag(t *testing.T) {
+func TestAWriteFindsWhoHoldsItsHostnameInTheCacheAloneWhateverItsLag(t *testing.T) {
 	ns := namespace(t)
 	first := createNamed(t, ns, "first", onGateway(ns, "first"))
 	a := createNamed(t, ns, "a", onGateway(ns, "lagging"))
@@ -664,31 +753,20 @@ func TestOnceTheCacheHoldsAWriteTheWritesOnItsGatewayReadTheirHostnameFromItWhat
 		},
 	})
 	var lists atomic.Int32
-	reader := interceptor.NewClient(k8s, interceptor.Funcs{
-		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-			if _, ok := list.(*gatewayv1.TLSRouteList); ok {
-				lists.Add(1)
-			}
-			return c.List(ctx, list, opts...)
-		},
-	})
 	r := operatorAt(cache, revision)
-	r.Reader = reader
+	r.Reader = countingLists(&lists)
 	buildertest.Drive(r)
 	start := time.Now()
 	reconcileAtOnce(t, r, first)
 	if took := time.Since(start); took < 3*lag {
 		t.Errorf("three writes took %s, want each to wait %s for the cache to show it", took, lag)
 	}
-	if n := lists.Load(); n != 1 {
-		t.Errorf("the first pass read the routes without the cache %d times, want once, before its first write showed", n)
-	}
 
 	unrelated.Store(0)
 	reconcileAtOnce(t, r, a, b)
 	expectOneRouteEach(t, ns, "lagging")
-	if n := lists.Load(); n != 1 {
-		t.Errorf("two passes on a cache that holds a write read the routes without it %d times in all, want none after the first", n-1)
+	if n := lists.Load(); n != 0 {
+		t.Errorf("three passes read the routes without the cache %d times, want none", n)
 	}
 	if n := unrelated.Load(); n != 0 {
 		t.Errorf("the writes of the race's three hostnames read %d of the 23 other routes on the Gateway from the cache, want none", n)
@@ -872,14 +950,14 @@ func TestARoutingProblemLeavesTheAPIServerReady(t *testing.T) {
 	if tlsRouteOrNil(t, ns, "dev-kube-apiserver") == nil || tlsRouteOrNil(t, ns, "dev-konnectivity") == nil || tlsRouteOrNil(t, ns, "dev-tunnel") != nil {
 		t.Error("want the two routes before the refused one, and not the refused one")
 	}
-	if err := heldPass(t, operatorAt(k8s, revision), cp); !apistatus.Refused(err) {
+	if err := heldPass(t, operatorAt(indexed(k8s), revision), cp); !apistatus.Refused(err) {
 		t.Errorf("a pass whose route is refused returned %v, want the refusal for the backoff", err)
 	}
 
 	if err := k8s.Delete(t.Context(), binding); err != nil {
 		t.Fatal(err)
 	}
-	admits := operatorAt(k8s, revision)
+	admits := operatorAt(indexed(k8s), revision)
 	testenv.Eventually(t, func() error { return heldPass(t, admits, cp) })
 	accept(t, cp)
 	testenv.Eventually(t, func() error { return expectRoutes(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonAccepted) })
@@ -959,32 +1037,6 @@ func TestASameHostnameRestoreWaitsForItsSource(t *testing.T) {
 	})
 }
 
-func TestARestartBetweenWritesGoesThroughTheUncachedRead(t *testing.T) {
-	cp := gatewayRunning(t)
-	before := resourceVersions(t, cp.Namespace, &gatewayv1.TLSRouteList{})
-	var lists atomic.Int32
-	reader := interceptor.NewClient(k8s, interceptor.Funcs{
-		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-			if _, ok := list.(*gatewayv1.TLSRouteList); ok {
-				lists.Add(1)
-			}
-			return c.List(ctx, list, opts...)
-		},
-	})
-	r := operatorAt(lackingRoutes(t, k8s), revision)
-	r.Reader = reader
-	passOf(t, buildertest.Drive(r), cp)
-	if n := lists.Load(); n != 3 {
-		t.Errorf("the pass read the routes without the cache %d times, want once per route: a write that leaves a route as it was shows nothing in the cache", n)
-	}
-	if after := resourceVersions(t, cp.Namespace, &gatewayv1.TLSRouteList{}); fmt.Sprint(after) != fmt.Sprint(before) {
-		t.Errorf("the routes moved: %v, then %v", before, after)
-	}
-	if err := expectRoutes(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonAccepted); err != nil {
-		t.Error(err)
-	}
-}
-
 func TestATransientErrorOfTheRoutesStopsNothingElse(t *testing.T) {
 	cp := gatewayRunning(t)
 	pause(t, cp)
@@ -1002,12 +1054,12 @@ func TestATransientErrorOfTheRoutesStopsNothingElse(t *testing.T) {
 			}
 			return c.Get(ctx, key, obj, opts...)
 		}}},
-		"the uncached read of the routes": {client: interceptor.Funcs{Get: notCached}, reader: interceptor.Funcs{
-			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-				if _, ok := list.(*gatewayv1.TLSRouteList); ok {
+		"a route's live read": {client: interceptor.Funcs{Get: notCached}, reader: interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*gatewayv1.TLSRoute); ok {
 					return unavailable
 				}
-				return c.List(ctx, list, opts...)
+				return c.Get(ctx, key, obj, opts...)
 			}}},
 		"a route's apply": {client: interceptor.Funcs{Get: notCached, Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 			if kindOf(t, obj) == "TLSRoute" {
@@ -1042,6 +1094,7 @@ func TestAPredecessorsRoutesWaitForTheGarbageCollector(t *testing.T) {
 	predecessor := metav1.OwnerReference{APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: "ControlPlane", Name: "dev", UID: "5d1e8a52-5f0e-4bd3-a1a8-0f3c0e6a8b11", Controller: new(true)}
 	sameName := handmade(t, ns, "dev-kube-apiserver", "api.dev."+zone, ns, "tls", predecessor)
 	otherName := handmade(t, ns, "old-konnectivity", "konnectivity.dev."+zone, ns, "tls", predecessor)
+	managerSees(t, sameName, otherName)
 	cp := createNamed(t, ns, "dev", onGateway(ns, "dev"))
 	testenv.Eventually(t, func() error { return expectRoutes(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonHostnameConflict) })
 	want := "hostname konnectivity.dev." + zone + " is held by TLSRoute " + ns + "/old-konnectivity on Gateway " + ns + "/shared, and gets a route here once that one is gone; " +
@@ -1055,10 +1108,6 @@ func TestAPredecessorsRoutesWaitForTheGarbageCollector(t *testing.T) {
 	}
 	if tlsRouteOrNil(t, ns, "dev-konnectivity") != nil {
 		t.Error("a route was written for a hostname the predecessor's route holds")
-	}
-	passOf(t, operatorAt(lackingRoutes(t, k8s), revision), cp)
-	if fresh := tlsRoute(t, ns, sameName.Name); fresh.ResourceVersion != sameName.ResourceVersion {
-		t.Error("a pass whose cache lacks the predecessor's route wrote over it")
 	}
 	quiet(t, cp)
 	for _, route := range []*gatewayv1.TLSRoute{sameName, otherName} {
@@ -1233,6 +1282,15 @@ func handmade(t *testing.T, ns, name, hostname, gatewayNamespace, section string
 	return route
 }
 
+func managerSees(t *testing.T, routes ...*gatewayv1.TLSRoute) {
+	t.Helper()
+	for _, route := range routes {
+		testenv.Eventually(t, func() error {
+			return managerReads.Get(t.Context(), client.ObjectKeyFromObject(route), &gatewayv1.TLSRoute{})
+		})
+	}
+}
+
 func newRoute(ns, name, hostname, gatewayNamespace, section string, owners ...metav1.OwnerReference) *gatewayv1.TLSRoute {
 	route := &gatewayv1.TLSRoute{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: map[string]string{"example.com/made": "by-hand"}},
@@ -1357,7 +1415,7 @@ func expectNoRouteWrites(t *testing.T, cp *lodiav1alpha1.ControlPlane, what stri
 			writes.Add(1)
 		}
 	}
-	counting := interceptor.NewClient(k8s, interceptor.Funcs{
+	counting := interceptor.NewClient(indexed(k8s), interceptor.Funcs{
 		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 			if kindOf(t, obj) == "TLSRoute" {
 				writes.Add(1)

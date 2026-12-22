@@ -54,31 +54,34 @@ func TestTheCacheIsReadOnlyOnceAWriteUnderTheFenceHasShownInIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Release()
-	if f.Cached() {
-		t.Fatal("a fence no write has gone under reads the cache")
+	if f.Cached() || f.Lost() {
+		t.Fatalf("a fence no write has gone under has Cached %t and Lost %t, want neither", f.Cached(), f.Lost())
 	}
-	if err := f.Wrote(t.Context(), showing("43"), written("42"), nil); err != nil || !f.Cached() {
-		t.Fatalf("a write the cache holds at a later version returned %v and left Cached %t", err, f.Cached())
+	if err := f.Wrote(t.Context(), showing("43"), written("42"), nil); err != nil || !f.Cached() || f.Lost() {
+		t.Fatalf("a write the cache holds at a later version returned %v and left Cached %t and Lost %t", err, f.Cached(), f.Lost())
 	}
 	refused := apierrors.NewInvalid(schema.GroupKind{Kind: "ConfigMap"}, "slot", nil)
-	if err := f.Wrote(t.Context(), showing("41"), written(""), refused); !errors.Is(err, refused) || !f.Cached() {
-		t.Errorf("a write the API server refused returned %v and left Cached %t, want its error and the cache, since nothing was written", err, f.Cached())
+	if err := f.Wrote(t.Context(), showing("41"), written(""), refused); !errors.Is(err, refused) || !f.Cached() || f.Lost() {
+		t.Errorf("a write the API server refused returned %v and left Cached %t and Lost %t, want its error and the cache, since nothing was written", err, f.Cached(), f.Lost())
 	}
 	for _, failed := range []error{errors.New("the connection broke"), apierrors.NewTimeoutError("the write took too long", 1), apierrors.NewInternalError(errors.New("etcd"))} {
-		if err := f.Wrote(t.Context(), showing("100"), written("100"), nil); err != nil || !f.Cached() {
-			t.Fatalf("a write the cache holds at its version returned %v and left Cached %t", err, f.Cached())
+		if err := f.Wrote(t.Context(), showing("100"), written("100"), nil); err != nil || !f.Cached() || f.Lost() {
+			t.Fatalf("a write the cache holds at its version returned %v and left Cached %t and Lost %t", err, f.Cached(), f.Lost())
 		}
-		if err := f.Wrote(t.Context(), showing("100"), written("100"), failed); !errors.Is(err, failed) || f.Cached() {
-			t.Errorf("a write whose outcome is unknown, %v, returned %v and left Cached %t, want its error and the API server", failed, err, f.Cached())
+		if err := f.Wrote(t.Context(), showing("100"), written("100"), failed); !errors.Is(err, failed) || f.Cached() || !f.Lost() {
+			t.Errorf("a write whose outcome is unknown, %v, returned %v and left Cached %t and Lost %t, want its error and the API server", failed, err, f.Cached(), f.Lost())
 		}
 	}
-	if err := f.Wrote(t.Context(), showing("100"), written("100"), nil); err != nil || !f.Cached() {
-		t.Fatalf("a write the cache holds at its version returned %v and left Cached %t", err, f.Cached())
+	if err := f.Wrote(t.Context(), showing("100"), written(""), refused); !errors.Is(err, refused) || f.Cached() || !f.Lost() {
+		t.Errorf("a write the API server refused after a lost one returned %v and left Cached %t and Lost %t, want its error and still the API server", err, f.Cached(), f.Lost())
+	}
+	if err := f.Wrote(t.Context(), showing("100"), written("100"), nil); err != nil || !f.Cached() || f.Lost() {
+		t.Fatalf("a write the cache holds at its version returned %v and left Cached %t and Lost %t", err, f.Cached(), f.Lost())
 	}
 	short, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	if err := f.Wrote(short, showing("99"), written("101"), nil); err != nil || f.Cached() {
-		t.Errorf("a write the cache never showed returned %v and left Cached %t, want no error and the API server", err, f.Cached())
+	if err := f.Wrote(short, showing("99"), written("101"), nil); err != nil || f.Cached() || !f.Lost() {
+		t.Errorf("a write the cache never showed returned %v and left Cached %t and Lost %t, want no error and the API server", err, f.Cached(), f.Lost())
 	}
 }
 
