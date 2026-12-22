@@ -19,7 +19,7 @@ import (
 
 func TestTheFlowSchemaTakesTheOperatorsLeaseAlone(t *testing.T) {
 	needsEnvtest(t)
-	const release, ns = "edge", "platform"
+	const release, ns = "system", "platform"
 	objects, err := renderChart(t, release, ns)
 	if err != nil {
 		t.Fatal(err)
