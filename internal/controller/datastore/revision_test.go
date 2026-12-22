@@ -949,9 +949,11 @@ func TestAReleaseHasRunWholeOnceEtcdDruidRolledTheEtcdOut(t *testing.T) {
 		reports(t, "")
 	}
 
+	waiting := operatorAt(k8s, nextRevision)
+	waiting.Datastore.Druid.Deployment = "absent"
+	mustPass(t, waiting, ns, name)
+	buildertest.RollOut(t, k8s, cp)
 	t.Run("the record differs", func(t *testing.T) {
-		waiting := operatorAt(k8s, nextRevision)
-		waiting.Datastore.Druid.Deployment = "absent"
 		mustPass(t, waiting, ns, name)
 		reports(t, "")
 	})
@@ -980,11 +982,12 @@ func TestAReleaseHasRunWholeOnceEtcdDruidRolledTheEtcdOut(t *testing.T) {
 func TestAnEditOfTheClassIsReportedFromTheStatefulSetReadAfterTheRequest(t *testing.T) {
 	t.Parallel()
 	for i, row := range []struct {
-		name   string
-		status bool
+		name          string
+		status, fails bool
 	}{
-		{"etcd-druid removes its annotation", false},
-		{"etcd-druid writes its status and removes its annotation", true},
+		{"etcd-druid removes its annotation", false, false},
+		{"etcd-druid writes its status and removes its annotation", true, false},
+		{"etcd-druid removes its annotation, and the read of the StatefulSet has no answer", false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ns := namespace(t)
@@ -1020,7 +1023,18 @@ func TestAnEditOfTheClassIsReportedFromTheStatefulSetReadAfterTheRequest(t *test
 					return c.Apply(ctx, obj, opts...)
 				},
 			})
-			mustPass(t, operatorAt(racing, revision), ns, cp)
+			raced := operatorAt(racing, revision)
+			if row.fails {
+				raced.Datastore.Reader = interceptor.NewClient(k8s, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*appsv1.StatefulSet); ok {
+						return apierrors.NewServiceUnavailable("injected")
+					}
+					return c.Get(ctx, key, obj, opts...)
+				}})
+			}
+			if _, err := passOf(t, raced, ns, cp); !row.fails && err != nil || row.fails && !apierrors.IsServiceUnavailable(err) {
+				t.Fatalf("the pass over which etcd-druid serves the request returned %v, want the injected error: %t", err, row.fails)
+			}
 			if got := getControlPlane(t, ns, cp).Status.Datastore; got.ClassRef.Generation != 1 || got.UpdatedReplicas != nil {
 				t.Errorf("a pass that read the StatefulSet before etcd-druid rolled it reports class generation %d and %v members updated, want 1 and none counted", got.ClassRef.Generation, got.UpdatedReplicas)
 			}
