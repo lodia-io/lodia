@@ -67,6 +67,9 @@ func TestEachKeyHasKubeAPIServersIDAndItsAlgorithm(t *testing.T) {
 			if !c.key.Public().(interface{ Equal(crypto.PublicKey) bool }).Equal(set.Signing.Public()) {
 				t.Fatal("Signing is not the private key")
 			}
+			if got.Public == set.Signing.Public() {
+				t.Error("the signing key's public key is a part of the private key")
+			}
 			if len(set.Keys) != 1 || set.Keys[0].ID != want.ID {
 				t.Fatalf("keys = %v", ids(set.Keys))
 			}

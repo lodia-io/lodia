@@ -22,8 +22,9 @@ Its rules:
 - **A part leaves the status to the pass, and stops no other part.**
   It returns what exists, what it waits for, what was refused and its error, and one function [makes a condition of that](conditions-report-availability.md).
   PKI returns its conditions as they are.
-- **Each part has 40 seconds.**
+- **Each part has 40 seconds, and a run of PKI a minute.**
   A webhook may take [30 at most](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/admissionregistration/validation/validation.go#L443-L445), so the API server's verdict comes first.
+  The five Secrets of an etcd generation count only together, and a webhook that hangs takes ten seconds of each by default.
 - **A slot is taken under a fence**, held from a second count of the fleet to the write.
   A write waits for it 40 seconds at most, before its turn.
   A fleet that cannot be read stops nothing else.
@@ -48,12 +49,11 @@ Its rules:
 ## Rejected
 
 - **A status written by each part:** several writes in a pass, and between them a decision by half of what it found.
-- **One deadline for the whole pass:** a part that hangs would take the time of those after it.
-- **A pass that acts at once on what it decides:** after a crash nobody would know that the slot was taken.
+- **One deadline for the whole pass:** a part that hangs would take the others' time.
 
 ## Consequences
 
-- A webhook that hangs holds each worker whose pass writes an object that it checks, for five times 40 seconds: the dry runs have theirs.
+- A webhook that hangs holds each worker whose pass writes what it checks, for 220 seconds, dry runs included.
   After a start each object is sent once, so all tenants wait, and what runs goes on.
 - A failed pass comes back after a second, then after twice as long each time, up to a minute.
 

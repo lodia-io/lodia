@@ -127,7 +127,7 @@ func TestARecordIsDecidedAgainUntilAPassFindsIt(t *testing.T) {
 			}
 			r.Client = k8s
 			buildertest.Drive(r)
-			passOver(t, r, cp)
+			mustPass(t, r, ns, row.name)
 			wantRecord(t, cp, told)
 			passOver(t, r, cp)
 			if got := datastore.Latched(r.Datastore.Latches, client.ObjectKeyFromObject(cp)); got != nil {

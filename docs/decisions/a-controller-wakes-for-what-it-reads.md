@@ -41,7 +41,7 @@ Decided 2026-12-21.
 
 - A pass may leave its next step to the event of an object that it watches, or of a field that its `…Wakes` keeps.
   Any other work left undone, as after a conflict, ends with an error or a requeue: another write of the `ControlPlane` may wake nothing.
-- **The builder's parts have no period:** a step that waits for a time asks for a pass then, as PKI does with `wakeAt`, or it waits for the resync.
+- **PKI has no period:** a step that waits for a time asks for a pass then (`wakeAt`).
   While `CertificatesReady` is not True PKI asks for one within a minute, since a Secret without Lodia's label brings no event.
 - A test cannot wake a controller by writing a field that the controller does not read, such as an annotation of its own.
 

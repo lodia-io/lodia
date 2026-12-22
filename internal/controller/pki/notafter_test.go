@@ -72,7 +72,7 @@ func TestNotAfterMovesWithTheRenewalItNames(t *testing.T) {
 	written := freshControlPlane(t, cp).ResourceVersion
 	reconcileOnce(t, r, cp)
 	if after := freshControlPlane(t, cp).ResourceVersion; after != written {
-		t.Errorf("a pass that issued nothing wrote the ControlPlane: resourceVersion %s, then %s", written, after)
+		t.Errorf("a run that issued nothing wrote the ControlPlane: resourceVersion %s, then %s", written, after)
 	}
 
 	now.SetTime(due)

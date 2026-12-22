@@ -52,7 +52,7 @@ func TestAPredecessorsSecretsAreNeitherReadNorWritten(t *testing.T) {
 	before := namespaceSecrets(t, cp.Namespace)
 	r.Reader = failingRead{Reader: apiReader, read: "a Secret by name"}
 	if _, err := attempt(t, r, successor); err != nil {
-		t.Fatalf("the pass read the data of a predecessor's Secret, dev-cakey-cluster, whose metadata says whose it is: %v", err)
+		t.Fatalf("the run read the data of a predecessor's Secret, dev-cakey-cluster, whose metadata says whose it is: %v", err)
 	}
 	r.Reader = apiReader
 	result := reconcile(t, r, successor)
@@ -163,11 +163,11 @@ func TestAPassOnADeletedPredecessorsCachedCopyWritesNothingOfItsSuccessors(t *te
 	}
 	for name, secret := range secretsOf(t, successor) {
 		if !metav1.IsControlledBy(secret, predecessor) {
-			t.Errorf("a pass on a deleted predecessor's cached copy wrote %s, whose owners are %v", name, secret.OwnerReferences)
+			t.Errorf("a run on a deleted predecessor's cached copy wrote %s, whose owners are %v", name, secret.OwnerReferences)
 		}
 	}
 	if after := freshControlPlane(t, successor).ResourceVersion; after != written {
-		t.Errorf("a pass on a deleted predecessor's cached copy wrote the successor's status: resourceVersion %s, then %s", written, after)
+		t.Errorf("a run on a deleted predecessor's cached copy wrote the successor's status: resourceVersion %s, then %s", written, after)
 	}
 }
 
@@ -295,10 +295,10 @@ func TestASecretThatChangesBetweenTheListAndItsReadIsTakenAsItIsRead(t *testing.
 			gone = s.UID
 		}}
 		if _, err := attempt(t, r, cp); err != nil {
-			t.Fatalf("a pass failed because %s went after it was listed: %v", name, err)
+			t.Fatalf("a run failed because %s went after it was listed: %v", name, err)
 		}
 		if s := secretsOf(t, cp)[name]; s == nil || gone == "" || s.UID == gone {
-			t.Errorf("a pass that found %s gone after it was listed did not write it again", name)
+			t.Errorf("a run that found %s gone after it was listed did not write it again", name)
 		}
 	})
 	t.Run("another owner's", func(t *testing.T) {
@@ -314,10 +314,10 @@ func TestASecretThatChangesBetweenTheListAndItsReadIsTakenAsItIsRead(t *testing.
 		}}
 		_, err := attempt(t, r, cp)
 		if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonSecretsControlledElsewhere || !strings.Contains(c.Message, name+" by ConfigMap restore") {
-			t.Errorf("%s got another owner after it was listed, and CertificatesReady is %s: %s (the pass returned %v)", name, c.Reason, c.Message, err)
+			t.Errorf("%s got another owner after it was listed, and CertificatesReady is %s: %s (the run returned %v)", name, c.Reason, c.Message, err)
 		}
 		if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(after, taken) {
-			t.Errorf("a pass wrote Secrets although %s got another owner after it was listed", name)
+			t.Errorf("a run wrote Secrets although %s got another owner after it was listed", name)
 		}
 	})
 }
@@ -478,10 +478,10 @@ func TestAFailedReadLeavesTheStatus(t *testing.T) {
 	for _, read := range []string{"the labelled Secrets", "the namespace's metadata", "a Secret by name"} {
 		r.Reader = failingRead{Reader: apiReader, read: read}
 		if _, err := attempt(t, r, cp); err == nil {
-			t.Fatalf("a pass that could not read %s succeeded", read)
+			t.Fatalf("a run that could not read %s succeeded", read)
 		}
 		if _, after := resourceVersions(t, cp); after != before {
-			t.Fatalf("a pass that could not read %s wrote the status", read)
+			t.Fatalf("a run that could not read %s wrote the status", read)
 		}
 	}
 	r.Reader = apiReader
@@ -532,7 +532,7 @@ func TestABlockedPassLeavesCertificatesNotAfterAsTheServerHoldsIt(t *testing.T) 
 	reconcile(t, r, cp)
 	notAfter := freshControlPlane(t, cp).Status.CertificatesNotAfter
 	if notAfter == nil {
-		t.Fatal("a full pass wrote no status.certificatesNotAfter")
+		t.Fatal("a full run wrote no status.certificatesNotAfter")
 	}
 
 	old := secretsOf(t, cp)["dev-front-proxy-client"]
@@ -551,7 +551,7 @@ func TestABlockedPassLeavesCertificatesNotAfterAsTheServerHoldsIt(t *testing.T) 
 		t.Fatalf("CertificatesReady is %s: %s", got.Reason, got.Message)
 	}
 	if fresh := freshControlPlane(t, cp).Status.CertificatesNotAfter; !fresh.Equal(notAfter) {
-		t.Errorf("a blocked pass left status.certificatesNotAfter %v, want the server's %v", fresh, notAfter)
+		t.Errorf("a blocked run left status.certificatesNotAfter %v, want the server's %v", fresh, notAfter)
 	}
 }
 

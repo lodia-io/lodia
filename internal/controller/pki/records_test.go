@@ -68,7 +68,7 @@ func TestAKeyPKINoLongerWritesIsRemovedFromASecretWithARecord(t *testing.T) {
 	versions, _ := resourceVersions(t, cp)
 	reconcileOnce(t, r, cp)
 	if again, _ := resourceVersions(t, cp); !maps.Equal(versions, again) {
-		t.Error("a pass after the removal wrote a Secret")
+		t.Error("a run after the removal wrote a Secret")
 	}
 }
 
@@ -97,7 +97,7 @@ func TestARemovalLeavesEveryKeyPKIWrites(t *testing.T) {
 	putBackServerSide(t, signer, map[string][]byte{"stale.crt": expiredSigner(t, cp)})
 	r.Client = failingApply{Client: controller, secret: "dev-kubelet-signer"}
 	if _, err := attempt(t, r, cp); err != nil {
-		t.Errorf("a pass that has nothing to apply to dev-kubelet-signer after the removal failed: %v", err)
+		t.Errorf("a run that has nothing to apply to dev-kubelet-signer after the removal failed: %v", err)
 	}
 	after := secretOf(t, cp, "dev-kubelet-signer")
 	expectKeys(t, after, lodiav1alpha1.TLSCertKey, lodiav1alpha1.TLSPrivateKeyKey, "replaced.crt")
@@ -134,7 +134,7 @@ func TestARemovalIsMadeOnlyOnTheSecretThePassRead(t *testing.T) {
 	r.Client = changedBeforePatch{Client: controller, secret: "dev-kubelet-signer"}
 	reconcileFails(t, r, cp)
 	if got := secretOf(t, cp, "dev-kubelet-signer").Data["stale.crt"]; string(got) != "written after PKI read it" {
-		t.Errorf("a key written after the pass read the Secret was removed: %q", got)
+		t.Errorf("a key written after the run read the Secret was removed: %q", got)
 	}
 	r.Client = controller
 	reconcileOnce(t, r, cp)

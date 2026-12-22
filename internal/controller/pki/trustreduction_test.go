@@ -62,7 +62,7 @@ func stampedTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane,
 	publishEndpoint(t, cp)
 	reconcile(t, r, cp)
 	if got := reductionOf(t, cp); got != stampOf(start) {
-		t.Fatalf("the tenant's first bundle carries %s %q, want the time of its pass, %s", lodiav1alpha1.ClientTrustReductionTimeAnnotation, got, stampOf(start))
+		t.Fatalf("the tenant's first bundle carries %s %q, want the time of its run, %s", lodiav1alpha1.ClientTrustReductionTimeAnnotation, got, stampOf(start))
 	}
 	return cp, r, now, start
 }
@@ -82,7 +82,7 @@ func TestATenantsFirstBundleIsStampedAndAPassThatChangesNothingKeepsItsStamp(t *
 	now.SetTime(start.Add(time.Minute))
 	reconcileOnce(t, r, cp)
 	if s := secretOf(t, cp, "dev-client-ca"); s.ResourceVersion != version || reductionOf(t, cp) != stampOf(start) {
-		t.Errorf("a pass that changes nothing left the bundle at resourceVersion %s with %q, want %s with %q", s.ResourceVersion, reductionOf(t, cp), version, stampOf(start))
+		t.Errorf("a run that changes nothing left the bundle at resourceVersion %s with %q, want %s with %q", s.ResourceVersion, reductionOf(t, cp), version, stampOf(start))
 	}
 }
 
@@ -161,7 +161,7 @@ func TestOnlyACertificateLeavingTheBundleUnexpiredOrSelfIssuedMovesItsStamp(t *t
 				}
 			}
 			if dropped != c.dropped {
-				t.Fatalf("the pass dropped %d of %v, want %d", dropped, subjects(extra), c.dropped)
+				t.Fatalf("the run dropped %d of %v, want %d", dropped, subjects(extra), c.dropped)
 			}
 			want := stampOf(start)
 			if c.stamps {
@@ -222,7 +222,7 @@ func TestABundleWrittenAgainOrWithoutItsStampIsStamped(t *testing.T) {
 			reconcileOnce(t, r, cp)
 			expectBundle(t, cp, before...)
 			if got := reductionOf(t, cp); got != stampOf(later) {
-				t.Errorf("%s carries %q after a pass, want %q", c.name, got, stampOf(later))
+				t.Errorf("%s carries %q after a run, want %q", c.name, got, stampOf(later))
 			}
 		})
 	}
@@ -244,7 +244,7 @@ func TestAStampSurvivesARestartAndAFailedWriteOfTheBundle(t *testing.T) {
 	reconcileOnce(t, r, cp)
 	expectBundle(t, cp, stored...)
 	if got := reductionOf(t, cp); got != stampOf(later) {
-		t.Fatalf("the pass after a refused write left %q, want %q", got, stampOf(later))
+		t.Fatalf("the run after a refused write left %q, want %q", got, stampOf(later))
 	}
 	version := secretOf(t, cp, "dev-client-ca").ResourceVersion
 	restarted := newReconciler(time.Hour)

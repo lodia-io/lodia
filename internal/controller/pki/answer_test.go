@@ -145,6 +145,7 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 			}
 		}
 	}
+	var own *lodiav1alpha1.CredentialRotation
 	ofPlain, ofRestored := remembering(plain), remembering(restoredTenant)
 	for _, c := range []struct {
 		name   string
@@ -188,7 +189,13 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 		{"another ControlPlane's CredentialRotation", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			newRotation(t, &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "prod", Namespace: cp.Namespace}}, "of-prod", 0)
 		}, false},
-		{"its own CredentialRotation", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) { newRotation(t, cp, "rotate", 3600) }, true},
+		{"its own CredentialRotation", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) { own = newRotation(t, cp, "rotate", 3600, revoking) }, true},
+		{"its own CredentialRotation's grace", ofPlain, func(t *testing.T, _ *lodiav1alpha1.ControlPlane) { lowerGrace(t, own, 60) }, true},
+		{"the end of its own CredentialRotation", ofPlain, func(t *testing.T, _ *lodiav1alpha1.ControlPlane) {
+			if err := k8s.Delete(t.Context(), own); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
 		{"the Backup", ofRestored, func(t *testing.T, _ *lodiav1alpha1.ControlPlane) {
 			fresh := &lodiav1alpha1.Backup{}
 			if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(b), fresh); err != nil {
@@ -493,9 +500,13 @@ func TestTheAnswerIsOfTheSecretsThatTheRunLeaves(t *testing.T) {
 	cp := controlPlane(t, "answer-content")
 	publishEndpoint(t, cp)
 	r := longLived()
-	answers := func() *pki.Answer {
+	answers := func(change ...func(*lodiav1alpha1.ControlPlaneSpec)) *pki.Answer {
 		t.Helper()
-		answered := run(t, r, freshControlPlane(t, cp))
+		fresh := freshControlPlane(t, cp)
+		for _, c := range change {
+			c(&fresh.Spec)
+		}
+		answered := run(t, r, fresh)
 		if answered.Err != nil {
 			t.Fatal(answered.Err)
 		}
@@ -539,8 +550,11 @@ func TestTheAnswerIsOfTheSecretsThatTheRunLeaves(t *testing.T) {
 		t.Errorf("the answer over a key that does not load has %d keys and says %q", len(unread.ServiceAccountKeys), unread.KeysUnloaded)
 	}
 	holdSecret(t, cp)
-	held := answers()
-	if want := "Secret dev-sa-keys is not this ControlPlane's, as CertificatesReady says"; len(held.ServiceAccountKeys) != 0 || held.KeysUnloaded != want {
-		t.Errorf("the answer over another owner's keys has %d and says %q, want none and %q", len(held.ServiceAccountKeys), held.KeysUnloaded, want)
+	foreign := answers()
+	updateSecret(t, cp, "dev-sa-keys", func(s *corev1.Secret) { s.OwnerReferences = nil })
+	for whose, held := range map[string]*pki.Answer{"another owner's keys": foreign, "keys that a restore finds without an owner": answers(restoring)} {
+		if want := "Secret dev-sa-keys is not this ControlPlane's, as CertificatesReady says"; len(held.ServiceAccountKeys) != 0 || held.KeysUnloaded != want {
+			t.Errorf("the answer over %s has %d and says %q, want none and %q", whose, len(held.ServiceAccountKeys), held.KeysUnloaded, want)
+		}
 	}
 }

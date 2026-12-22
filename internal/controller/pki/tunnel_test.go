@@ -237,10 +237,10 @@ func TestTheTunnelsClientCertificateRenewsAtDaySixty(t *testing.T) {
 	versions, _ := resourceVersions(t, cp)
 	result := reconcile(t, r, cp)
 	if result.RequeueAfter != time.Minute {
-		t.Errorf("a minute before its renewal the pass requeues after %s", result.RequeueAfter)
+		t.Errorf("a minute before its renewal the run requeues after %s", result.RequeueAfter)
 	}
 	if after, _ := resourceVersions(t, cp); !maps.Equal(versions, after) {
-		t.Errorf("a pass before day 60 wrote a Secret: %v, then %v", versions, after)
+		t.Errorf("a run before day 60 wrote a Secret: %v, then %v", versions, after)
 	}
 
 	now.SetTime(due)

@@ -18,6 +18,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
@@ -256,6 +257,10 @@ func TestASecretQuotaHoldsTheStagedSignerUntilItGoes(t *testing.T) {
 	}
 
 	if err := k8s.Delete(t.Context(), quota); err != nil {
+		t.Fatal(err)
+	}
+	waitForASlot(t, cp)
+	if err := k8s.Patch(t.Context(), freshControlPlane(t, cp), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"example.com/quota":"gone"}}}`))); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, 30*time.Second, func() bool {
