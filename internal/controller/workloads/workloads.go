@@ -136,8 +136,8 @@ func (f *finding) report(next *lodiav1alpha1.ControlPlane, generation int64, wri
 		return
 	}
 	found := f.found
-	standing, complete := writes.Refusals(f.conditionType)
-	found.Refused, found.Untold = append(standing, found.Refused...), !complete
+	standing, untold := writes.Refusals(f.conditionType)
+	found.Refused, found.Untold = append(standing, found.Refused...), untold
 	place := func(c metav1.Condition) int {
 		if c.Reason == f.first {
 			return -2
@@ -500,7 +500,6 @@ func (p *Parts) deployments(cp *lodiav1alpha1.ControlPlane, in *inputs, plan *is
 		endpoint:    endpoint,
 		hashes:      restartHashes(cp.Name, in.data, files.hashed),
 		restarts:    restarts(cp, in.deployments),
-		network:     p.Network,
 		defaults:    p.Resources,
 		issuers:     plan.render,
 		held:        !released,

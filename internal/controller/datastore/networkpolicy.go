@@ -14,16 +14,28 @@ import (
 	"go.lodia.io/lodia/internal/objectwrite"
 )
 
-func (r *Part) applyMembersPolicy(ctx context.Context, p *pass) error {
-	policy, err := r.Druid.NetworkPolicy(p.cp, p.etcd, r.OperatorNamespace, r.Network)
+// applyEtcdPolicies comes last, so that a webhook that hangs on NetworkPolicies leaves the Etcd its time.
+func (r *Part) applyEtcdPolicies(ctx context.Context, p *pass) error {
+	members, err := r.Druid.NetworkPolicy(p.cp, p.etcd, r.OperatorNamespace, r.Network)
 	if err != nil {
 		return err
 	}
-	return applyPolicies(ctx, p, policy)
+	policies := []*networkingv1ac.NetworkPolicyApplyConfiguration{members}
+	if p.current != nil {
+		jobs, err := r.Druid.JobPolicies(p.cp, r.Network)
+		if err != nil {
+			return err
+		}
+		policies = append(policies, jobs...)
+	}
+	return applyPolicies(ctx, p, policies...)
 }
 
-// applyJobPolicies comes before there is an Etcd, since a restore's copy needs its policy.
+// applyJobPolicies comes before a first Etcd alone, since a restore's copy needs its policy.
 func (r *Part) applyJobPolicies(ctx context.Context, p *pass) error {
+	if p.current != nil {
+		return nil
+	}
 	policies, err := r.Druid.JobPolicies(p.cp, r.Network)
 	if err != nil {
 		return err

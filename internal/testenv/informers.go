@@ -134,10 +134,10 @@ func Behind(t *testing.T, cp *lodiav1alpha1.ControlPlane) *consistency.Record {
 	return record
 }
 
-// Unlisted is the record of a controller whose first list of what stands fails with err.
-func Unlisted(t *testing.T, err error) *consistency.Record {
+// Unlisted is the record of a controller whose first list of what stands fails with what answer returns.
+func Unlisted(t *testing.T, answer func() error) *consistency.Record {
 	t.Helper()
-	return recordOver(t, empty{err: err})
+	return recordOver(t, empty{answer: answer})
 }
 
 func recordOver(t *testing.T, live client.Reader) *consistency.Record {
@@ -160,10 +160,10 @@ func (o one) GetInformer(context.Context, client.Object, ...cache.InformerGetOpt
 	return o.informer, nil
 }
 
-// empty lists nothing or fails with err, and every object that it is asked for by name is at version.
+// empty lists nothing or fails by answer, and every object that it is asked for by name is at version.
 type empty struct {
 	version string
-	err     error
+	answer  func() error
 }
 
 func (e empty) Get(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
@@ -171,4 +171,9 @@ func (e empty) Get(_ context.Context, _ client.ObjectKey, obj client.Object, _ .
 	return nil
 }
 
-func (e empty) List(context.Context, client.ObjectList, ...client.ListOption) error { return e.err }
+func (e empty) List(context.Context, client.ObjectList, ...client.ListOption) error {
+	if e.answer == nil {
+		return nil
+	}
+	return e.answer()
+}

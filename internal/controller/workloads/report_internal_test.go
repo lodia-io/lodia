@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/objectwrite"
 )
 
 const digest = "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -242,6 +243,29 @@ func TestAMembersRestoreIsCompleteOnceNoPodOfAnOlderTemplateIsLeft(t *testing.T)
 			got := restarted(c.record, deployments, now)
 			if (got != nil) != c.complete || got != nil && !equality.Semantic.DeepEqual(*got, complete) {
 				t.Errorf("the restore is %+v, want it complete: %t", got, c.complete)
+			}
+		})
+	}
+}
+
+func TestTheEndOfAMembersRestoreIsLaidOverTheRecordThatItIsOfAlone(t *testing.T) {
+	at := time.Date(2026, 11, 26, 11, 0, 0, 0, time.UTC)
+	first := lodiav1alpha1.MemberRestoreStatus{Member: "dev-etcd-0", DetectionTime: metav1.Time{Time: at}}
+	complete, second := first, first
+	complete.CompletionTime, second.DetectionTime = &metav1.Time{Time: at.Add(5 * time.Minute)}, metav1.Time{Time: at.Add(4 * time.Minute)}
+	for _, c := range []struct {
+		name         string
+		newest, want lodiav1alpha1.MemberRestoreStatus
+	}{
+		{"the record that the pass went by", first, complete},
+		{"the next one, which another leader wrote during the pass", second, second},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			next := &lodiav1alpha1.ControlPlane{Status: lodiav1alpha1.ControlPlaneStatus{MemberRestore: c.newest}}
+			deployed := &Deployed{known: true, restarted: &complete, apiServer: finding{conditionType: lodiav1alpha1.ConditionAPIServerReady}}
+			deployed.Lay(next, (objectwrite.Writer{Memory: &objectwrite.Memory{}}).Pass(next, false))
+			if got := next.Status.MemberRestore; !equality.Semantic.DeepEqual(got, c.want) {
+				t.Errorf("status.memberRestore is %+v, want %+v", got, c.want)
 			}
 		})
 	}

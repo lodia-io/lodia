@@ -57,6 +57,8 @@ type memory struct {
 type object struct {
 	kind schema.GroupKind
 	key  types.NamespacedName
+	// apart is Object.Apart.
+	apart bool
 }
 
 func objectOf(obj client.Object) object {
@@ -102,6 +104,15 @@ type Object struct {
 	Named string
 	// Explain says why a write or a dry run was refused, as the end of the message.
 	Explain func(ctx context.Context, refused error) (string, error)
+	// Apart says that Judge is told of another write of the object than its apply, whose verdict stands beside that on the apply.
+	Apart bool
+}
+
+// id is what the verdict on o is kept under.
+func (o Object) id() object {
+	id := objectOf(o.Render)
+	id.apart = o.Apart
+	return id
 }
 
 func (o Object) explain(ctx context.Context, refused error) (string, error) {
@@ -193,7 +204,7 @@ func (p *Pass) Unchanged(ctx context.Context, o Object) bool {
 
 // Judge takes how a write of o ended that the caller made by itself.
 func (p *Pass) Judge(o Object, result Result) {
-	id := objectOf(o.Render)
+	id := o.id()
 	p.rendered[id] = o.Condition
 	p.judge(o, result)
 	unwritten := result.Err() != nil || result.Owner != nil

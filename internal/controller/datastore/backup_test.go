@@ -41,6 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/datastore"
@@ -883,22 +884,16 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 		}
 	})
 	t.Run("WaitingForDatastore, a foreign Etcd", func(t *testing.T) {
-		src := &source{ns: namespace(t), etcd: runEtcd(t, nil)}
+		src := &source{ns: leftAlone(t), etcd: runEtcd(t, nil)}
 		create(t, &druidv1alpha1.Etcd{
 			ObjectMeta: metav1.ObjectMeta{Name: "src-etcd", Namespace: src.ns, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: sourceName}},
 			Spec: druidv1alpha1.EtcdSpec{Replicas: 1, Labels: map[string]string{"app": "etcd"}, Backup: druidv1alpha1.BackupSpec{
 				Store: &druidv1alpha1.StoreSpec{Provider: new(druidv1alpha1.StorageProvider("S3")), Container: new("lodia-backups"), Prefix: "prod/another/controlplanes/another"},
 			}},
 		})
-		paused := controlPlane(src.ns, sourceName, src.ns)
-		paused.Spec.Paused = new(true)
-		create(t, paused)
-		meta.SetStatusCondition(&paused.Status.Conditions, metav1.Condition{
-			Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, Message: "written by the test", ObservedGeneration: paused.Generation,
-		})
-		if err := k8s.Status().Update(t.Context(), paused); err != nil {
-			t.Fatal(err)
-		}
+		cp := controlPlane(src.ns, sourceName, src.ns)
+		create(t, cp)
+		buildertest.TakeUp(t, k8s, cp, lodiav1alpha1.ConditionDatastoreReady)
 		r := src.reconciler(cached)
 		created := createBackup(t, src.ns, "b", nil)
 		passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "ControlPlane src controls no Etcd src-etcd"))

@@ -817,6 +817,77 @@ func TestAHeldPasssOwnWriteLeavesTheVerdictOnTheGrants(t *testing.T) {
 	}
 }
 
+func TestAHeldPasssOwnWriteIsNoVerdictOnTheGrants(t *testing.T) {
+	const condition = lodiav1alpha1.ConditionAPIServerReady
+	cp := controlPlane(t)
+	c := started()
+	for _, row := range []struct {
+		name, text string
+		on         map[string]error
+		wants      []string
+	}{
+		{"a dry run without an answer", "1", map[string]error{"dry run of ConfigMap a": starting}, []string{"complete: false"}},
+		{"an accepted dry run", "1", nil, []string{"complete: true"}},
+		{"a refusal of its own write", "2", map[string]error{"ConfigMap a": denied}, []string{"complete: true", "Refused: the API server refuses ConfigMap a; the reason is in Lodia's log"}},
+		{"its own write accepted and a dry run without an answer", "2", map[string]error{"dry run of ConfigMap a": starting}, []string{"complete: false"}},
+	} {
+		clear(c.on)
+		for what, answer := range row.on {
+			c.on[what] = func() error { return answer }
+		}
+		held := objectwrite.Object{Render: file(cp, "a", row.text), Always: true, Grant: file(cp, "a", "the grant's"), Condition: condition}
+		ctx, pass := c.pass(t, cp, true)
+		pass.Apply(ctx, held)
+		pass.Whole(condition)
+		if err := pass.Try(ctx, held); err != nil && !errors.Is(err, starting) {
+			t.Fatal(err)
+		}
+		expect(t, "after "+row.name+" there is", standing(pass, condition), row.wants)
+	}
+	_, pass := started().pass(t, cp, true)
+	_, untold := pass.Refusals(condition)
+	expect(t, "a process without a verdict has not learnt of", untold, []string{lodiav1alpha1.ReasonRefused, lodiav1alpha1.ReasonObjectsControlledElsewhere, lodiav1alpha1.ReasonRefusedBeforeHold})
+}
+
+func TestAnotherWriteOfAnObjectHasAVerdictOfItsOwn(t *testing.T) {
+	const (
+		condition = lodiav1alpha1.ConditionDatastoreReady
+		asked     = "the API server refuses the request on a; the reason is in Lodia's log"
+		wouldBe   = "the grant's write of ConfigMap a would be refused: the API server refuses the dry run; the reason is in Lodia's log"
+	)
+	cp := controlPlane(t)
+	c := started()
+	own := objectwrite.Object{Render: file(cp, "a", "1"), Condition: condition}
+	request := own
+	request.Named, request.Apart = "the request on a", true
+
+	ctx, pass := c.pass(t, cp, false)
+	pass.Apply(ctx, own)
+	pass.Judge(request, objectwrite.Result{Refused: denied})
+	pass.Whole(condition)
+	expect(t, "after a refused request there is", standing(pass, condition), []string{"complete: true", "Refused: " + asked})
+
+	ctx, pass = c.pass(t, cp, false)
+	pass.Apply(ctx, own)
+	expect(t, "after a pass whose request got no answer there is", standing(pass, condition), []string{"complete: true", "Refused: " + asked})
+
+	own.Always, own.Grant = true, file(cp, "a", "2")
+	c.on["dry run of ConfigMap a"] = func() error { return denied }
+	ctx, pass = c.pass(t, cp, true)
+	pass.Apply(ctx, own)
+	pass.Judge(request, objectwrite.Result{Refused: denied})
+	pass.Whole(condition)
+	if err := pass.Try(ctx, own); !errors.Is(err, denied) {
+		t.Fatalf("a refused dry run beside a refused request returned %v", err)
+	}
+	expect(t, "after a held pass whose request and dry run are refused there is", standing(pass, condition), []string{"complete: true", "Refused: " + asked + "; " + wouldBe})
+
+	ctx, pass = c.pass(t, cp, true)
+	pass.Apply(ctx, own)
+	pass.Whole(condition)
+	expect(t, "after a pass that has nothing to request there is", standing(pass, condition), []string{"complete: true", "Refused: " + wouldBe})
+}
+
 func judged(condition string, renders ...client.Object) []objectwrite.Object {
 	objects := rendered(renders...)
 	for i := range objects {
@@ -826,8 +897,8 @@ func judged(condition string, renders ...client.Object) []objectwrite.Object {
 }
 
 func standing(p *objectwrite.Pass, condition string) []string {
-	refusals, complete := p.Refusals(condition)
-	out := []string{fmt.Sprintf("complete: %t", complete)}
+	refusals, untold := p.Refusals(condition)
+	out := []string{fmt.Sprintf("complete: %t", len(untold) == 0)}
 	for _, r := range refusals {
 		out = append(out, r.Reason+": "+r.Message)
 	}

@@ -32,7 +32,7 @@ type verdict struct {
 // judge leaves the verdict of an earlier pass where this one got no answer.
 func (p *Pass) judge(o Object, result Result) {
 	v := verdict{name: cmp.Or(o.Named, result.Name)}
-	last, judged := p.remembered(objectOf(o.Render))
+	last, judged := p.remembered(o.id())
 	switch {
 	case result.Owner != nil:
 		v.reason, v.why = lodiav1alpha1.ReasonObjectsControlledElsewhere, keptBy(result)
@@ -40,8 +40,11 @@ func (p *Pass) judge(o Object, result Result) {
 		v.reason, v.why = lodiav1alpha1.ReasonRefused, cmp.Or(result.Why, inTheLog)
 	case result.Failed != nil:
 		return
-	// The grant sends other content than what this pass has, and its last dry run stands until the next.
-	case result.Applied && p.held && o.Grant != nil && last.tried:
+	// The grant sends other content than what this pass has, and only a dry run tells of that.
+	case result.Applied && p.held && o.Grant != nil:
+		if !last.tried {
+			p.Memory.of(client.ObjectKeyFromObject(p.controlPlane), func(m *memory) { delete(m.verdicts, o.id()) })
+		}
 		return
 	case result.Applied || last.reason == lodiav1alpha1.ReasonObjectsControlledElsewhere:
 	// Nothing was asked about it, and the verdict on what keeps it out stands for both.
@@ -67,7 +70,7 @@ func (p *Pass) remember(o Object, v verdict) {
 	if v.condition = o.Condition; v.condition == "" {
 		return
 	}
-	p.Memory.of(client.ObjectKeyFromObject(p.controlPlane), func(m *memory) { m.verdicts[objectOf(o.Render)] = v })
+	p.Memory.of(client.ObjectKeyFromObject(p.controlPlane), func(m *memory) { m.verdicts[o.id()] = v })
 }
 
 // Whole says that the pass was handed all that conditionType reports: a refusal of what is no longer among it goes.
@@ -86,9 +89,10 @@ func (p *Pass) Whole(conditionType string) {
 }
 
 // Refusals are what stands against the objects of a condition, by the last write or dry run of each, in the order of contract.Refusals.
-// They are complete once this process has a verdict on every object of a whole render.
-func (p *Pass) Refusals(conditionType string) (standing []metav1.Condition, complete bool) {
+// Another can stand on record, under one of the reasons untold, until this process has a verdict on every object of a whole render.
+func (p *Pass) Refusals(conditionType string) (standing []metav1.Condition, untold []string) {
 	var verdicts []verdict
+	var complete bool
 	p.Memory.of(client.ObjectKeyFromObject(p.controlPlane), func(m *memory) {
 		whole, rendered := m.whole[conditionType]
 		complete = rendered && !slices.ContainsFunc(whole, func(id object) bool { _, judged := m.verdicts[id]; return !judged })
@@ -99,7 +103,10 @@ func (p *Pass) Refusals(conditionType string) (standing []metav1.Condition, comp
 		}
 	})
 	slices.SortFunc(verdicts, func(a, b verdict) int { return strings.Compare(a.name, b.name) })
-	return refusals(verdicts), complete
+	if !complete {
+		untold = []string{lodiav1alpha1.ReasonRefused, lodiav1alpha1.ReasonObjectsControlledElsewhere, lodiav1alpha1.ReasonRefusedBeforeHold}
+	}
+	return refusals(verdicts), untold
 }
 
 // Refused says whether a refusal stands under any condition, whose end no event tells of.

@@ -668,14 +668,18 @@ func TestARequestThatConflictsIsMadeByTheNextPass(t *testing.T) {
 
 func refusingRequests(cp string) (client.WithWatch, error) {
 	refused := apierrors.NewForbidden(schema.GroupResource{Group: druidv1alpha1.SchemeGroupVersion.Group, Resource: "etcds"}, cp+"-etcd", errors.New("denied by a policy on "+druidv1alpha1.DruidOperationAnnotation))
+	return answeringRequests(refused), refused
+}
+
+func answeringRequests(answer error) client.WithWatch {
 	return interceptor.NewClient(k8s, interceptor.Funcs{
 		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 			if _, ok := obj.(*druidv1alpha1.Etcd); ok {
-				return refused
+				return answer
 			}
 			return c.Patch(ctx, obj, patch, opts...)
 		},
-	}), refused
+	})
 }
 
 func TestARequestTheAPIServerRefusesIsRefused(t *testing.T) {
@@ -686,7 +690,8 @@ func TestARequestTheAPIServerRefusesIsRefused(t *testing.T) {
 	heldTenant(t, ns, cp, cp, nil)
 	grant(t, getControlPlane(t, ns, cp), revision)
 	refusing, refused := refusingRequests(cp)
-	if _, err := passOf(t, operatorAt(refusing, revision), ns, cp); !errors.Is(err, refused) {
+	r := operatorAt(refusing, revision)
+	if _, err := passOf(t, r, ns, cp); !errors.Is(err, refused) {
 		t.Fatalf("a pass whose request the API server refuses returned %v, want the refusal", err)
 	}
 	plane := getControlPlane(t, ns, cp)
@@ -702,12 +707,46 @@ func TestARequestTheAPIServerRefusesIsRefused(t *testing.T) {
 		t.Errorf("the pass whose request is refused applied the Etcd stamped %s, want %s", stamped(etcd), revision)
 	}
 
+	unanswered := apierrors.NewServiceUnavailable("injected")
+	r.Client = answeringRequests(unanswered)
+	if _, err := passOf(t, buildertest.Drive(r), ns, cp); !errors.Is(err, unanswered) {
+		t.Errorf("a pass whose request gets no answer returned %v, want the injected error", err)
+	}
+	if after := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); !reflect.DeepEqual(after, ready) {
+		t.Errorf("a request without an answer after the refused one leaves DatastoreReady %+v, want it kept as %+v", after, ready)
+	}
+
 	mustPass(t, operatorAt(k8s, revision), ns, cp)
 	if err := requestedAs("1/"+revision, true)(getEtcd(t, ns, cp)); err != nil {
 		t.Errorf("the pass after the refusal: %v", err)
 	}
 	if ready := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); ready.Reason != lodiav1alpha1.ReasonReady {
 		t.Errorf("the pass after the refusal leaves DatastoreReady %s %q", ready.Reason, ready.Message)
+	}
+}
+
+func TestAWebhookThatHangsOnTheNetworkPoliciesLeavesTheEtcdItsTime(t *testing.T) {
+	t.Parallel()
+	ns := namespace(t)
+	const cp = "hung-policies"
+	createClass(t, newClass(cp, "Retain"))
+	heldTenant(t, ns, cp, cp, nil)
+	grant(t, getControlPlane(t, ns, cp), revision)
+	ctx, end := context.WithCancel(t.Context())
+	defer end()
+	hanging := interceptor.NewClient(k8s, interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+		if o, ok := obj.(client.Object); ok && o.GetObjectKind().GroupVersionKind().Kind == "NetworkPolicy" && strings.HasPrefix(o.GetName(), cp+"-etcd") {
+			end()
+			return ctx.Err()
+		}
+		return c.Apply(ctx, obj, opts...)
+	}})
+	if _, err := operatorAt(hanging, revision).Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: cp}}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a pass whose time ends on a NetworkPolicy returned %v, want that", err)
+	}
+	etcd := getEtcd(t, ns, cp)
+	if err := requestedAs(fmt.Sprintf("%d/%s", etcd.Generation, revision), true)(etcd); err != nil || stamped(etcd) != revision {
+		t.Errorf("a pass whose time ends on a NetworkPolicy leaves the Etcd stamped %s, want %s with its request: %v", stamped(etcd), revision, err)
 	}
 }
 
@@ -910,9 +949,11 @@ func TestAReleaseHasRunWholeOnceEtcdDruidRolledTheEtcdOut(t *testing.T) {
 		reports(t, "")
 	}
 
+	waiting := operatorAt(k8s, nextRevision)
+	waiting.Datastore.Druid.Deployment = "absent"
+	mustPass(t, waiting, ns, name)
+	buildertest.RollOut(t, k8s, cp)
 	t.Run("the record differs", func(t *testing.T) {
-		waiting := operatorAt(k8s, nextRevision)
-		waiting.Datastore.Druid.Deployment = "absent"
 		mustPass(t, waiting, ns, name)
 		reports(t, "")
 	})
@@ -941,11 +982,12 @@ func TestAReleaseHasRunWholeOnceEtcdDruidRolledTheEtcdOut(t *testing.T) {
 func TestAnEditOfTheClassIsReportedFromTheStatefulSetReadAfterTheRequest(t *testing.T) {
 	t.Parallel()
 	for i, row := range []struct {
-		name   string
-		status bool
+		name          string
+		status, fails bool
 	}{
-		{"etcd-druid removes its annotation", false},
-		{"etcd-druid writes its status and removes its annotation", true},
+		{"etcd-druid removes its annotation", false, false},
+		{"etcd-druid writes its status and removes its annotation", true, false},
+		{"etcd-druid removes its annotation, and the read of the StatefulSet has no answer", false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ns := namespace(t)
@@ -981,7 +1023,18 @@ func TestAnEditOfTheClassIsReportedFromTheStatefulSetReadAfterTheRequest(t *test
 					return c.Apply(ctx, obj, opts...)
 				},
 			})
-			mustPass(t, operatorAt(racing, revision), ns, cp)
+			raced := operatorAt(racing, revision)
+			if row.fails {
+				raced.Datastore.Reader = interceptor.NewClient(k8s, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*appsv1.StatefulSet); ok {
+						return apierrors.NewServiceUnavailable("injected")
+					}
+					return c.Get(ctx, key, obj, opts...)
+				}})
+			}
+			if _, err := passOf(t, raced, ns, cp); !row.fails && err != nil || row.fails && !apierrors.IsServiceUnavailable(err) {
+				t.Fatalf("the pass over which etcd-druid serves the request returned %v, want the injected error: %t", err, row.fails)
+			}
 			if got := getControlPlane(t, ns, cp).Status.Datastore; got.ClassRef.Generation != 1 || got.UpdatedReplicas != nil {
 				t.Errorf("a pass that read the StatefulSet before etcd-druid rolled it reports class generation %d and %v members updated, want 1 and none counted", got.ClassRef.Generation, got.UpdatedReplicas)
 			}

@@ -234,8 +234,8 @@ func (b *Built) Lay(next *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass) 
 	if record := next.Status.MemberRestore; found.Counted != nil && record != (lodiav1alpha1.MemberRestoreStatus{}) && record.CompletionTime == nil {
 		found.Notes = append(slices.Clone(found.Notes), metav1.Condition{Reason: lodiav1alpha1.ReasonMemberRestored, Message: restoredMessage(record)})
 	}
-	standing, complete := writes.Refusals(lodiav1alpha1.ConditionDatastoreReady)
-	found.Refused, found.Untold = standing, !complete
+	standing, untold := writes.Refusals(lodiav1alpha1.ConditionDatastoreReady)
+	found.Refused, found.Untold = standing, slices.Concat(untold, found.Untold)
 	if c := statuswrite.Report(meta.FindStatusCondition(next.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady), b.generation, found); c != nil {
 		c.Type = lodiav1alpha1.ConditionDatastoreReady
 		meta.SetStatusCondition(&next.Status.Conditions, *c)
@@ -272,6 +272,8 @@ type pass struct {
 	check         restoreCheck
 	members       int32
 	rendered      *etcddruid.Store
+	// looked says that the pass knows whether the credentials of the class are there.
+	looked bool
 	// copied says that rendered is the stored Etcd, which a held pass applies, and keep that the Etcd keeps what its class gave it.
 	copied, keep bool
 	tries        []objectwrite.Object
@@ -313,7 +315,7 @@ func (r *Part) Build(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes
 	}
 	failed := r.takeSteps(ctx, p)
 	if p.etcd != nil {
-		failed = errors.Join(failed, r.applyMembersPolicy(ctx, p))
+		failed = errors.Join(failed, r.applyEtcdPolicies(ctx, p))
 	}
 	failed = errors.Join(p.failed, failed)
 	if failed == nil {
@@ -327,6 +329,10 @@ func (r *Part) Build(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes
 	if p.etcd != nil {
 		out.found.Counted = new(p.check.reported(cp, p.etcd.Readiness(p.rollout, missingSecrets(p.etcd, p.secrets))))
 		out.snapshots = new(snapshotsStatus(cp, p.etcd))
+		// A record under one of the first two reasons can name the missing credentials in its message alone.
+		if !p.looked {
+			out.found.Untold = []string{lodiav1alpha1.ReasonRefused, lodiav1alpha1.ReasonObjectsControlledElsewhere, lodiav1alpha1.ReasonSecretNotFound}
+		}
 	}
 	if p.check.restored != (lodiav1alpha1.RestoreStatus{}) {
 		out.restore = &p.check.restored
@@ -413,6 +419,7 @@ func (r *Part) readInputs(ctx context.Context, p *pass) error {
 func (r *Part) holdClass(ctx context.Context, p *pass) error {
 	class := p.class
 	if class == nil {
+		p.looked = true
 		return nil
 	}
 	// An edit of the class waits for its grant, and so does a class created again under the name
@@ -430,6 +437,7 @@ func (r *Part) holdClass(ctx context.Context, p *pass) error {
 		}
 	}
 	if class.Spec.Backup == (lodiav1alpha1.EtcdBackup{}) {
+		p.looked = true
 		return nil
 	}
 	var err error
@@ -555,7 +563,7 @@ func (r *Part) applyEtcd(ctx context.Context, p *pass) error {
 	}
 	if err != nil {
 		p.refused = errors.Join(p.refused, err)
-		applied.Named = p.etcd.RequestName()
+		applied.Named, applied.Apart = p.etcd.RequestName(), true
 		p.writes.Judge(applied, objectwrite.Result{Refused: err})
 	}
 	p.etcd = requested
@@ -843,6 +851,7 @@ func (r *Part) copyCredentials(ctx context.Context, p *pass, class *lodiav1alpha
 	cp, store := p.cp, class.Spec.Backup.Store
 	missing := &blocked{lodiav1alpha1.ReasonSecretNotFound, fmt.Sprintf("its credentials Secret %s/%s is missing", store.SecretRef.Namespace, store.SecretRef.Name)}
 	if !r.credentialsDue(ctx, p, look) {
+		p.looked = true
 		if !p.memory.credentials.found {
 			return missing, nil
 		}
@@ -851,7 +860,9 @@ func (r *Part) copyCredentials(ctx context.Context, p *pass, class *lodiav1alpha
 	// A look that ends without an answer is made again.
 	p.memory.credentials = credentials{}
 	source := &corev1.Secret{}
-	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: store.SecretRef.Namespace, Name: store.SecretRef.Name}, source); err != nil {
+	err := r.Reader.Get(ctx, client.ObjectKey{Namespace: store.SecretRef.Namespace, Name: store.SecretRef.Name}, source)
+	p.looked = client.IgnoreNotFound(err) == nil
+	if err != nil {
 		if apierrors.IsNotFound(err) {
 			p.memory.credentials = look
 			return missing, nil
