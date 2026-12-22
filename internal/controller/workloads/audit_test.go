@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -217,6 +218,24 @@ func TestThePolicyIsDeletedOnlyOnceEveryReplicaRunsWithoutIt(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+func TestThePolicyGoesInAPassThatSendsNoDeploymentOnceEveryReplicaRunsWithoutIt(t *testing.T) {
+	cp := running(t, withAudit(policyOf("Metadata")))
+	pause(t, cp)
+	update(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) { s.APIServer.Audit = lodiav1alpha1.Audit{} })
+	r := operatorAt(unpaused(), revision)
+	passOf(t, r, cp)
+	if _, err := storedPolicy(t, cp); err != nil {
+		t.Fatalf("a pass deleted the policy while a replica runs with it: %v", err)
+	}
+	markAvailable(t, deployment(t, cp, "kube-apiserver"))
+	var writes testenv.Requests
+	r.Client = writes.Writes(unpaused())
+	passOf(t, r, cp)
+	if sent := objectsIn(writes.Take()); !slices.Equal(sent, []string{"delete ConfigMap dev-audit-policy"}) {
+		t.Errorf("the pass once every replica runs without the policy sent %q, want its deletion alone", sent)
+	}
 }
 
 func TestAHeldPassNeverDeletesThePolicyWhichTheGrantsPassDeletes(t *testing.T) {

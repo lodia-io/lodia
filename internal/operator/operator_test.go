@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -17,7 +18,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -45,7 +48,9 @@ import (
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -125,7 +130,7 @@ func TestTheCacheHoldsTheStatefulSetsOfEtcdDruid(t *testing.T) {
 		t.Fatal(err)
 	}
 	for obj, byObject := range options.ByObject {
-		if _, ok := obj.(*appsv1.StatefulSet); !ok {
+		if gvk, err := apiutil.GVKForObject(obj, operator.Scheme()); err != nil || gvk != appsv1.SchemeGroupVersion.WithKind("StatefulSet") {
 			continue
 		}
 		if of := druidv1alpha1.GetDefaultLabels(metav1.ObjectMeta{Name: "dev-etcd"}); !byObject.Label.Matches(labels.Set(of)) || byObject.Label.Empty() {
@@ -158,6 +163,105 @@ func TestTheCacheHoldsEveryKindOfLodiaWhole(t *testing.T) {
 	if kinds == 0 {
 		t.Fatal("the scheme holds no kind of lodia.io")
 	}
+}
+
+type watched struct {
+	cache.Cache
+	mu    sync.Mutex
+	kinds map[string]bool
+}
+
+func (w *watched) GetInformer(ctx context.Context, obj client.Object, opts ...cache.InformerGetOption) (cache.Informer, error) {
+	if len(opts) == 0 {
+		kind, err := heldAs(obj)
+		if err != nil {
+			return nil, err
+		}
+		w.mu.Lock()
+		w.kinds[kind] = true
+		w.mu.Unlock()
+	}
+	return w.Cache.GetInformer(ctx, obj, opts...)
+}
+
+func heldAs(obj client.Object) (string, error) {
+	gvk, err := apiutil.GVKForObject(obj, operator.Scheme())
+	if _, ok := obj.(*metav1.PartialObjectMetadata); ok {
+		return "the metadata of " + gvk.String(), err
+	}
+	return gvk.String(), err
+}
+
+func TestTheKindsOnRecordAreThoseThatControllersWatchAndWriteOrReadLive(t *testing.T) {
+	cfg := start(t, append(gatewayAPI(t), backendTrafficPolicy(t))...)
+	in := testInputs
+	in.Served = operator.Served{GatewayAPI: true, BackendTrafficPolicy: true}
+	kinds, err := operator.Kinds(in.Served)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded []string
+	for _, k := range kinds {
+		kind, err := heldAs(k.Object)
+		if err != nil {
+			t.Fatal(err)
+		}
+		recorded = append(recorded, kind)
+	}
+	slices.Sort(recorded)
+	leftOut := map[string]bool{}
+	for _, obj := range []client.Object{&lodiav1alpha1.DatastoreClass{}, &gatewayv1.Gateway{}, &lodiav1alpha1.KubeconfigRequest{}, &lodiav1alpha1.ComponentCredential{}} {
+		kind, err := heldAs(obj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		leftOut[kind] = true
+	}
+	options, err := operator.Cache(true, operator.DiscoveryConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &watched{kinds: map[string]bool{}}
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+		Scheme:  operator.Scheme(),
+		Metrics: metricsserver.Options{BindAddress: "0"},
+		Cache:   options,
+		NewCache: func(cfg *rest.Config, options cache.Options) (cache.Cache, error) {
+			inner, err := cache.New(cfg, options)
+			w.Cache = inner
+			return w, err
+		},
+		Controller: config.Controller{SkipNameValidation: new(true)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := operator.Setup(mgr, in); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan error, 1)
+	go func() { stopped <- mgr.Start(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-stopped; err != nil {
+			t.Errorf("manager: %v", err)
+		}
+	})
+	testenv.Eventually(t, func() error {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		var watches []string
+		for _, kind := range slices.Sorted(maps.Keys(w.kinds)) {
+			if !leftOut[kind] {
+				watches = append(watches, kind)
+			}
+		}
+		if !slices.Equal(watches, recorded) {
+			return fmt.Errorf("the controllers watch, and write or read live, %q, and on record are %q", watches, recorded)
+		}
+		return nil
+	})
 }
 
 const cacheSyncTimeout = 3 * time.Second

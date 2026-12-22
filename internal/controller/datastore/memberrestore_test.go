@@ -19,7 +19,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
 	"go.lodia.io/lodia/internal/testenv"
@@ -198,8 +197,8 @@ func TestAPassWhoseCacheLacksTheRecordCarriesItAndReportsIt(t *testing.T) {
 	rewrite(t, cp)
 	next := recorder(caching(before), k8s, datastore.NewLatches())
 	unchanged(t, cp, func() {
-		if result, err := pass(t, next, cp); err != nil || result.RequeueAfter != consistency.Stale {
-			t.Errorf("a pass whose cache lacks the record returned %+v, %v, want a requeue after %s", result, err, consistency.Stale)
+		if _, err := pass(t, next, cp); err != nil {
+			t.Error(err)
 		}
 	})
 	next.Client = k8s

@@ -25,7 +25,6 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -34,6 +33,7 @@ import (
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/operator"
+	"go.lodia.io/lodia/internal/testenv"
 )
 
 func TestALeafEndingWithItsCAIsIssuedOnceAndAnExpiredCAWritesNothing(t *testing.T) {
@@ -889,7 +889,7 @@ func TestASecretPutBackWithItsControllerWakesPKI(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			options.DefaultNamespaces = map[string]cache.Config{cp.Namespace: {}}
+			options.NewInformer = testenv.Within(cp.Namespace)
 			options.ReaderFailOnMissingInformer = true
 			mgr, err := ctrl.NewManager(controllerCfg, ctrl.Options{
 				Scheme:                 scheme,
@@ -902,7 +902,11 @@ func TestASecretPutBackWithItsControllerWakesPKI(t *testing.T) {
 				t.Fatal(err)
 			}
 			r := newReconciler(time.Hour)
-			r.Client, r.Reader = mgr.GetClient(), mgr.GetAPIReader()
+			recorded, err := testenv.Records(mgr, operator.Served{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Record, r.Client, r.Reader = recorded()
 			if err := r.SetupWithManager(mgr, 10); err != nil {
 				t.Fatal(err)
 			}

@@ -227,11 +227,7 @@ func (r *Reconciler) restoreMembers(ctx context.Context, p *pass) error {
 		p.members = r.claimedMembers(cp.Name, p.claims, p.members)
 	default:
 		// An Etcd that was raised stays so, also when the check could not run.
-		raised, err := r.Druid.Raised(ctx, r.Reader, p.current)
-		if err != nil {
-			return err
-		}
-		if !raised {
+		if p.current.Members() <= 1 {
 			p.members = 1
 		}
 	}

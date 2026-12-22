@@ -40,7 +40,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
-	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
@@ -164,13 +163,19 @@ func TestMain(m *testing.M) {
 	}
 	mgr := env.Manager(env.AsController("workloads"), true, operator.DiscoveryConfig{URL: discoveryURL, Namespace: discoveryNamespace})
 	apiReader = mgr.GetAPIReader()
+	served := operator.Served{GatewayAPI: true, BackendTrafficPolicy: true}
+	recorded, err := testenv.Records(mgr, served)
+	if err != nil {
+		env.Fatal("records", err)
+	}
+	record, recording, reader := recorded()
 	managerReads = &reads{
-		Client: mgr.GetClient(), paused: map[client.ObjectKey]int64{}, targets: map[client.ObjectKey]*lodiav1alpha1.Target{},
+		Client: recording, paused: map[client.ObjectKey]int64{}, targets: map[client.ObjectKey]*lodiav1alpha1.Target{},
 		conditions: map[client.ObjectKey][]metav1.Condition{}, dataHashes: map[client.ObjectKey]string{}, datastores: map[client.ObjectKey][]lodiav1alpha1.HostPort{},
 	}
 	secrets := secretcache.New(mgr.GetCache(), apiReader)
 	reconciler := &workloads.Reconciler{
-		Client: managerReads, Reader: apiReader, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, BackendTrafficPolicy: true,
+		Client: managerReads, Reader: reader, Record: record, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, BackendTrafficPolicy: true,
 		Network: network, Resources: resources, Revision: revision, DiscoveryURL: discoveryURL, DiscoveryNamespace: discoveryNamespace, Secrets: secrets,
 	}
 	if err := reconciler.SetupWithManager(mgr, 1); err != nil {
@@ -183,7 +188,20 @@ func TestMain(m *testing.M) {
 			Network: network, Resources: resources, Druid: &etcddruid.Engine{}, OperatorNamespace: operatorNamespace, MaxConcurrent: 1, Timeout: 5 * time.Second, Dial: copies.dial,
 		}
 	}
-	if err := newRehearsal().SetupWithManager(mgr, 2); err != nil {
+	startedRehearsal = func() (*workloads.RehearsalReconciler, error) {
+		recorded, err := testenv.Records(mgr, served)
+		if err != nil {
+			return nil, err
+		}
+		r := newRehearsal()
+		r.Record, r.Client, r.Reader = recorded()
+		return r, nil
+	}
+	rehearses, err := startedRehearsal()
+	if err != nil {
+		env.Fatal("records of the rehearsal", err)
+	}
+	if err := rehearses.SetupWithManager(mgr, 2); err != nil {
 		env.Fatal("rehearsal", err)
 	}
 	env.StartManager(mgr)
@@ -871,6 +889,71 @@ func TestAPassThatChangesNothingWritesNothing(t *testing.T) {
 	}
 }
 
+func objectsIn(sent []string) []string {
+	return slices.DeleteFunc(sent, func(request string) bool { return strings.Contains(request, " ControlPlane ") })
+}
+
+func TestAPassThatFindsEverythingAsItLeftItSendsNothingAndReportsTheSame(t *testing.T) {
+	const issuer = "https://issuer.example.com/dev"
+	sourceRanges := func(spec *lodiav1alpha1.ControlPlaneSpec) {
+		spec.Endpoint.LoadBalancer.LoadBalancerSourceRanges = []lodiav1alpha1.CIDR{"198.51.100.0/24"}
+	}
+	newIssuer := func(spec *lodiav1alpha1.ControlPlaneSpec) {
+		spec.ServiceAccount = &lodiav1alpha1.ServiceAccount{Issuer: issuer}
+	}
+	noChange := func(*lodiav1alpha1.ControlPlaneSpec) {}
+	for _, row := range []struct {
+		name  string
+		start func(*testing.T, ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane
+		edit  func(*lodiav1alpha1.ControlPlaneSpec)
+		sends []string
+		rests []string
+		reads []string
+	}{
+		{"loadBalancer", running, noChange, nil, []string{"Service", "ConfigMap", "NetworkPolicy", "Deployment"}, nil},
+		{"gateway", gatewayRunning, noChange, nil, []string{"Service", "ConfigMap", "NetworkPolicy", "Deployment", "BackendTrafficPolicy", "TLSRoute"}, nil},
+		{"nodePort", runningOnNodePort, noChange, nil, []string{"Service", "ConfigMap", "NetworkPolicy", "Deployment"}, []string{"list NodeList"}},
+		{"after an edit of a Service", running, sourceRanges, []string{"apply Service dev-kube-apiserver"}, []string{"ConfigMap", "NetworkPolicy", "Deployment"}, nil},
+		{"during the step of an issuer", running, newIssuer, []string{"apply Deployment dev-kube-apiserver"}, []string{"Service", "NetworkPolicy"}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cp := row.start(t)
+			pause(t, cp)
+			r := operatorAt(unpaused(), revision)
+			passOf(t, r, cp)
+
+			var writes, live testenv.Requests
+			r.Client, r.Reader = writes.Writes(unpaused()), live.Server(k8s)
+			update(t, cp, row.edit)
+			passOf(t, r, cp)
+			sent := objectsIn(writes.Take())
+			for _, want := range row.sends {
+				if !slices.Contains(sent, want) {
+					t.Errorf("the pass after the edit sent %q, not %q", sent, want)
+				}
+			}
+			for _, kind := range row.rests {
+				if slices.ContainsFunc(sent, func(request string) bool { return strings.Contains(request, kind) }) {
+					t.Errorf("the pass after the edit sent %q, want nothing of a %s, which the edit does not change", sent, kind)
+				}
+			}
+			reported := get(t, cp)
+			if b := meta.FindStatusCondition(reported.Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady); b != nil && b.ObservedGeneration != reported.Generation {
+				t.Errorf("LoadBalancerReady is %+v after a pass at generation %d", b, reported.Generation)
+			}
+
+			live.Take()
+			passOf(t, r, cp)
+			if sent, read := writes.Take(), live.Take(); len(sent) > 0 || !slices.Equal(read, row.reads) {
+				t.Errorf("the pass after it sent %q and read %q live, want nothing sent and %q read", sent, read, row.reads)
+			}
+			if after := get(t, cp); after.ResourceVersion != reported.ResourceVersion {
+				t.Errorf("the pass after it reports\n%+v, want\n%+v", after.Status, reported.Status)
+			}
+		})
+	}
+}
+
 func TestAPredecessorsServiceIsNotWrittenOver(t *testing.T) {
 	ns := namespace(t)
 	predecessor := types.UID("5d1e8a52-5f0e-4bd3-a1a8-0f3c0e6a8b11")
@@ -901,8 +984,8 @@ func TestAPredecessorsServiceIsNotWrittenOver(t *testing.T) {
 	if e := get(t, cp).Status.Endpoint; e != (lodiav1alpha1.EndpointStatus{}) {
 		t.Errorf("status.endpoint is %+v, from the predecessor's Service", e)
 	}
-	if result := reconcileNow(t, cp); result.RequeueAfter != 10*time.Second {
-		t.Errorf("requeue after %s, want 10s while the garbage collector deletes a predecessor's Service", result.RequeueAfter)
+	if result := reconcileNow(t, cp); result.RequeueAfter != time.Minute {
+		t.Errorf("requeue after %s, want a minute while a predecessor keeps the Service", result.RequeueAfter)
 	}
 
 	if err := k8s.Delete(t.Context(), held); err != nil {
@@ -981,37 +1064,19 @@ func TestOutsideGatewayModeAHeldOrRefusedServiceKeepsThePublishedEndpoint(t *tes
 	}
 }
 
-func TestOutsideGatewayModeAPassReadsTheControlPlaneLiveOnceAndNothingOfTheGatewayAPI(t *testing.T) {
+func TestOutsideGatewayModeAPassReadsNothingOfTheGatewayAPI(t *testing.T) {
 	for mode, cp := range map[string]*lodiav1alpha1.ControlPlane{"loadBalancer": running(t), "nodePort": runningOnNodePort(t)} {
 		t.Run(mode, func(t *testing.T) {
-			var live, gatewayAPI atomic.Int32
-			read := func(obj runtime.Object) {
-				switch obj.(type) {
-				case *gatewayv1.Gateway, *gatewayv1.GatewayList, *gatewayv1.TLSRoute, *gatewayv1.TLSRouteList:
-					gatewayAPI.Add(1)
-				}
-			}
-			counting := func(reader bool) client.WithWatch {
-				return interceptor.NewClient(k8s, interceptor.Funcs{
-					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-						if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok && reader {
-							live.Add(1)
-						}
-						read(obj)
-						return c.Get(ctx, key, obj, opts...)
-					},
-					List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-						read(list)
-						return c.List(ctx, list, opts...)
-					},
-				})
-			}
-			r := &workloads.Reconciler{Client: counting(false), Reader: counting(true), SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
+			var requests testenv.Requests
+			server := requests.Server(k8s)
+			r := &workloads.Reconciler{Client: server, Reader: server, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
 			if _, err := decide(t, r, cp); err != nil {
 				t.Fatal(err)
 			}
-			if live.Load() != 1 || gatewayAPI.Load() != 0 {
-				t.Errorf("the pass read the ControlPlane live %d times and the Gateway API %d times, want once and never", live.Load(), gatewayAPI.Load())
+			for _, request := range requests.Take() {
+				if strings.Contains(request, "Gateway") || strings.Contains(request, "TLSRoute") {
+					t.Errorf("the pass sent %q", request)
+				}
 			}
 			if err := expectCondition(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady); err != nil {
 				t.Error(err)
@@ -1030,29 +1095,18 @@ func TestAPassWhoseStatusWritesConflictComesBackWithoutAnError(t *testing.T) {
 }
 
 func TestAPassOnACacheBehindWorkloadsLastWriteSendsNoRequest(t *testing.T) {
-	cp := running(t)
-	pause(t, cp)
-	testenv.Eventually(t, func() error {
-		fresh := get(t, cp)
-		fresh.Finalizers = []string{"test.lodia.io/keep"}
-		return k8s.Update(t.Context(), fresh)
-	})
-	behind := get(t, cp)
-	behind.Spec.Paused = new(false)
-	r := operatorAt(unpaused(), revision)
-	passOf(t, r, cp)
-	if written := get(t, cp); written.ResourceVersion == behind.ResourceVersion {
-		t.Fatal("the first pass wrote no status")
-	}
+	cp := controlPlane(t, loadBalancer())
 	var requests testenv.Requests
-	r.Client, r.Reader = requests.Cache(k8s, behind), requests.Server(k8s)
+	server := requests.Server(k8s)
+	r := operatorAt(server, revision)
+	r.Reader, r.Record = server, testenv.Behind(t, cp)
 	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 	if err != nil || result.RequeueAfter != consistency.Stale || requests.Sent() != 0 {
 		t.Errorf("a pass on a cache behind Workloads' last write returned %+v, %v after %d requests, want a requeue after %s and none", result, err, requests.Sent(), consistency.Stale)
 	}
 }
 
-func TestAnObjectAnotherControlPlaneKeepsHoldsEveryWorkload(t *testing.T) {
+func TestAnObjectAnotherControlPlaneKeepsIsLeftAloneAndEveryOtherIsWritten(t *testing.T) {
 	ns := namespace(t)
 	other := types.UID("8f0c6f2e-0d6e-4f4e-9e44-0d6a7c1b5a21")
 	pod := map[string]string{"app": "held"}
@@ -1088,21 +1142,19 @@ func TestAnObjectAnotherControlPlaneKeepsHoldsEveryWorkload(t *testing.T) {
 	if result := reconcileNow(t, cp); result.RequeueAfter != time.Minute {
 		t.Errorf("requeue after %s, want a minute while another ControlPlane keeps a Deployment", result.RequeueAfter)
 	}
-	written := 0
-	for _, list := range []client.ObjectList{&appsv1.DeploymentList{}, &corev1.ConfigMapList{}, &networkingv1.NetworkPolicyList{}} {
-		if err := k8s.List(t.Context(), list, client.InNamespace(ns)); err != nil {
-			t.Fatal(err)
-		}
-		written += meta.LenList(list)
+	if fresh := deployment(t, cp, "kube-scheduler"); fresh.ResourceVersion != held.ResourceVersion {
+		t.Errorf("the other ControlPlane's Deployment went from resourceVersion %s to %s", held.ResourceVersion, fresh.ResourceVersion)
 	}
-	if fresh := deployment(t, cp, "kube-scheduler"); written != 1 || fresh.ResourceVersion != held.ResourceVersion {
-		t.Errorf("%d objects in the namespace, the held Deployment at resourceVersion %s: want the held one alone, unchanged", written, fresh.ResourceVersion)
+	for _, component := range []string{"kube-apiserver", "kube-controller-manager"} {
+		if d := deployment(t, cp, component); !metav1.IsControlledBy(d, cp) {
+			t.Errorf("%s is controlled by %v", d.Name, metav1.GetControllerOf(d))
+		}
 	}
 	if e := get(t, cp).Status.Endpoint; e == (lodiav1alpha1.EndpointStatus{}) || e.APIServer.Host != lbAddress {
 		t.Errorf("status.endpoint is %+v, want it published from the ControlPlane's own Service", e)
 	}
-	if c := get(t, cp).Status.Components; c != nil {
-		t.Errorf("status.components is %+v, from a Deployment another ControlPlane controls", c)
+	if c := get(t, cp).Status.Components; c != nil && c.Scheduler != (lodiav1alpha1.ComponentStatus{}) {
+		t.Errorf("status.components.scheduler is %+v, from a Deployment another ControlPlane controls", c.Scheduler)
 	}
 
 	if err := k8s.Delete(t.Context(), held); err != nil {
@@ -1125,6 +1177,7 @@ func TestAWebhookOfTheManagementClusterThatFailsOrDeniesRefusesTheService(t *tes
 	} {
 		cp := running(t)
 		taken := get(t, cp).Generation
+		pause(t, cp)
 		configuration := testenv.RefusingWebhook(hook(t), admissionregistrationv1.RuleWithOperations{
 			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
 			Rule:       admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"services"}},
@@ -1134,7 +1187,7 @@ func TestAWebhookOfTheManagementClusterThatFailsOrDeniesRefusesTheService(t *tes
 		}
 		t.Cleanup(func() { _ = k8s.Delete(context.Background(), configuration) })
 		testenv.Eventually(t, func() error {
-			if _, err := operatorAt(k8s, revision).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
+			if err := heldPass(t, operatorAt(unpaused(), revision), cp); !apistatus.Refused(err) {
 				return fmt.Errorf("a pass whose Service the webhook refuses returned %w", err)
 			}
 			return expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+"the API server refuses Service dev-kube-apiserver, Service dev-konnectivity; the reason is in Lodia's log")
@@ -1380,26 +1433,18 @@ func TestAWaitThatCannotReadWritesNothing(t *testing.T) {
 	}
 
 	injected := errors.New("injected: the API server did not answer")
-	failing := func(fails func(client.Object) bool) client.WithWatch {
-		return interceptor.NewClient(k8s, interceptor.Funcs{
-			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				if fails(obj) {
-					return injected
-				}
-				return c.Get(ctx, key, obj, opts...)
-			},
-		})
-	}
 	var failed atomic.Bool
-	deployments := failing(func(obj client.Object) bool { _, ok := obj.(*appsv1.Deployment); return ok && !failed.Swap(true) })
-	controlPlanes := failing(func(obj client.Object) bool { _, ok := obj.(*lodiav1alpha1.ControlPlane); return ok })
-	for name, reconciler := range map[string]*workloads.Reconciler{
-		"its Deployments":                {Client: noControlPlaneWrite(t, deployments), Reader: k8s, SignerImage: signerImage, ExecImage: execImage, Network: network, Resources: resources, Revision: revision},
-		"APIServerReady from the server": {Client: noControlPlaneWrite(t, k8s), Reader: controlPlanes, SignerImage: signerImage, ExecImage: execImage, Network: network, Resources: resources, Revision: revision},
-	} {
-		if _, err := decide(t, reconciler, cp); !errors.Is(err, injected) {
-			t.Fatalf("a pass that cannot read %s returned %v, want the read's error", name, err)
-		}
+	deployments := interceptor.NewClient(k8s, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*appsv1.Deployment); ok && !failed.Swap(true) {
+				return injected
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	r := &workloads.Reconciler{Client: noControlPlaneWrite(t, deployments), Reader: k8s, SignerImage: signerImage, ExecImage: execImage, Network: network, Resources: resources, Revision: revision}
+	if _, err := decide(t, r, cp); !errors.Is(err, injected) {
+		t.Fatalf("a pass that cannot read its Deployments returned %v, want the read's error", err)
 	}
 }
 
@@ -1641,7 +1686,7 @@ func decide(t *testing.T, r reconciler, cp *lodiav1alpha1.ControlPlane) (result 
 	testenv.Eventually(t, func() error {
 		result, err = r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 		if err == nil && result.RequeueAfter == consistency.Stale {
-			return errors.New("the pass found its copy of the ControlPlane behind the server's")
+			return errors.New("another write came before the pass's")
 		}
 		return nil
 	})

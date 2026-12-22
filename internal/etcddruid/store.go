@@ -83,28 +83,8 @@ func (e *Engine) Get(ctx context.Context, reader client.Reader, cp *lodiav1alpha
 	return &Store{etcd: etcd}, nil
 }
 
-func (e *Engine) Reread(ctx context.Context, reader client.Reader, s *Store) (*Store, error) {
-	etcd := &druidv1alpha1.Etcd{}
-	if err := reader.Get(ctx, client.ObjectKeyFromObject(s.etcd), etcd); err != nil {
-		return nil, fmt.Errorf("read Etcd %s: %w", s.etcd.Name, err)
-	}
-	return &Store{etcd: etcd}, nil
-}
-
-func (e *Engine) Raised(ctx context.Context, reader client.Reader, current *Store) (bool, error) {
-	if current.etcd.Spec.Replicas > 1 {
-		return true, nil
-	}
-	// The cache can be behind Datastore's own scale-up.
-	etcd := &druidv1alpha1.Etcd{}
-	if err := reader.Get(ctx, client.ObjectKeyFromObject(current.etcd), etcd); err != nil {
-		if apierrors.IsNotFound(err) {
-			return false, nil
-		}
-		return false, fmt.Errorf("read Etcd %s: %w", current.etcd.Name, err)
-	}
-	return etcd.Spec.Replicas > 1, nil
-}
+// StoreOf takes back the Etcd that the cache holds, or that an apply gives.
+func (e *Engine) StoreOf(etcd client.Object) *Store { return &Store{etcd: etcd.(*druidv1alpha1.Etcd)} }
 
 func (e *Engine) List(ctx context.Context, reader client.Reader) (map[types.NamespacedName]*Store, error) {
 	var etcds druidv1alpha1.EtcdList
@@ -119,22 +99,23 @@ func (e *Engine) List(ctx context.Context, reader client.Reader) (map[types.Name
 }
 
 // Rollout is nil without an Etcd, or a StatefulSet of it.
-// It has to be read after the Etcd that shows a request as served.
-// The StatefulSet is synced before etcd-druid removes its annotation
-// (etcd-druid@v0.40.1 internal/controller/etcd/reconciler.go#L119-L142),
-// so one that was read earlier can be older than the request.
-func (e *Engine) Rollout(ctx context.Context, reader client.Reader, s *Store) (*Rollout, error) {
+func (e *Engine) Rollout(ctx context.Context, cache, live client.Reader, s *Store) (*Rollout, error) {
 	if s == nil {
 		return nil, nil
 	}
+	reader, due := cache, e.RolloutDue(s)
+	if due {
+		reader = live
+	}
 	sts := &appsv1.StatefulSet{}
-	if err := reader.Get(ctx, client.ObjectKeyFromObject(s.etcd), sts); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, nil
-		}
+	err := reader.Get(ctx, client.ObjectKeyFromObject(s.etcd), sts)
+	if client.IgnoreNotFound(err) != nil {
 		return nil, fmt.Errorf("read StatefulSet %s: %w", s.etcd.Name, err)
 	}
-	// One of a deleted Etcd of the same name can still count its members as ready.
+	if due {
+		e.looked(s.etcd)
+	}
+	// None, or one of a deleted Etcd of the same name, which can still count its members as ready.
 	if !metav1.IsControlledBy(sts, s.etcd) {
 		return nil, nil
 	}
@@ -229,8 +210,12 @@ func (s *Store) UpdatedMembers(rollout *Rollout) *int32 {
 	return updatedMembers(s.etcd, rollout.statefulSet())
 }
 
+// updatedMembers is nil until etcd-druid has served the last request, which the observed generation does not tell.
+// A new operator revision can roll the members at the same one, and etcd-druid can mark one as observed that it did not reconcile
+// (etcd-druid@v0.40.1 internal/controller/etcd/reconcile_complete.go#L33-L36).
+// Judged by it, a class edit would free its slot and a scale-out would start before any member rolls.
 func updatedMembers(etcd *druidv1alpha1.Etcd, sts *appsv1.StatefulSet) *int32 {
-	if sts == nil || ptr.Deref(etcd.Status.ObservedGeneration, 0) != etcd.Generation || sts.Status.ObservedGeneration != sts.Generation {
+	if sts == nil || !served(etcd) || sts.Status.ObservedGeneration != sts.Generation {
 		return nil
 	}
 	s := sts.Status
@@ -239,12 +224,8 @@ func updatedMembers(etcd *druidv1alpha1.Etcd, sts *appsv1.StatefulSet) *int32 {
 }
 
 func (s *Store) RolledOut(rollout *Rollout) bool {
-	// The observed generation does not tell.
-	// A new operator revision can roll the members at the same one, and etcd-druid can mark one as observed that it did not reconcile
-	// (etcd-druid@v0.40.1 internal/controller/etcd/reconcile_complete.go#L33-L36).
-	// A class edit judged by it would free its slot before any member rolls.
 	updated := updatedMembers(s.etcd, rollout.statefulSet())
-	return served(s.etcd) && updated != nil && *updated == s.etcd.Spec.Replicas
+	return updated != nil && *updated == s.etcd.Spec.Replicas
 }
 
 func (s *Store) Served() bool { return served(s.etcd) }
@@ -408,6 +389,32 @@ func etcdChanged() predicate.Funcs {
 		after, ok2 := e.ObjectNew.(*druidv1alpha1.Etcd)
 		return !ok || !ok2 || readinessInput(before) != readinessInput(after)
 	}}
+}
+
+// rolloutChanged keeps out what no pass reads of the StatefulSet, the revisions and the conditions among it.
+func rolloutChanged() predicate.Funcs {
+	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+		before, ok := e.ObjectOld.(*appsv1.StatefulSet)
+		after, ok2 := e.ObjectNew.(*appsv1.StatefulSet)
+		return !ok || !ok2 || rolloutInput(before) != rolloutInput(after)
+	}}
+}
+
+type rolloutInputs struct {
+	generation, observed                int64
+	owner                               types.UID
+	replicas, ready, updated, available int32
+}
+
+func rolloutInput(sts *appsv1.StatefulSet) rolloutInputs {
+	input := rolloutInputs{
+		generation: sts.Generation, observed: sts.Status.ObservedGeneration,
+		replicas: sts.Status.Replicas, ready: sts.Status.ReadyReplicas, updated: sts.Status.UpdatedReplicas, available: sts.Status.AvailableReplicas,
+	}
+	if owner := metav1.GetControllerOfNoCopy(sts); owner != nil {
+		input.owner = owner.UID
+	}
+	return input
 }
 
 // readinessInput has to hold what readiness, status.datastore, membersHeld, a restore's snapshot and a request read of an Etcd's status, since a change of anything else brings no pass.

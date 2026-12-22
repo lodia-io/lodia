@@ -29,22 +29,17 @@ Decided 2026-10-25.
 - **One reconcile that runs every step in order:** a step that fails or hangs stops the rest, and the function grows without end.
 - **An operator for each tenant:** strong isolation, for one more pod a tenant.
   [Maintenance windows](upgrades-and-maintenance-windows.md) give most of it.
-- **controller-runtime's `EnableReadYourWritesConsistency` in place of the record below:** it starts an informer for each kind written ([consistency.go](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/client/consistency.go#L346-L382)).
-  It knows neither a previous leader's writes nor a recreated object.
 
 ## Consequences
 
 - A tenant can be half ready for a while, and `status` says which half.
 - **A cache can be behind a controller's own last write, and behind that of the leader before it.**
-  So a controller keeps the version its last write left in each `ControlPlane`, and decides from the cache once it holds that version.
-  Versions of one resource compare from Kubernetes v1.35, the oldest management cluster Lodia supports ([KEP-5504](https://github.com/kubernetes/enhancements/tree/3748c7b6ccfa4bc0e23fd5240897b7f2630a104e/keps/sig-api-machinery/5504-comparable-resource-version)).
-  Without a record of the UID, as after a start, it takes the live version.
-  While the object is being deleted or has no finalizer, it checks the UID live.
+  So [a pass starts from the cache](a-pass-starts-from-the-cache.md) once that holds both.
   A write that conflicts is no failure: the pass comes back.
 - **A write of `status` wakes Lifecycle, the others [only for what they read](a-controller-wakes-for-what-it-reads.md).**
   So a message holds nothing that differs from pass to pass.
 - **The cache holds Lodia's own kinds, Gateways and their routes, and of the rest only what carries Lodia's label**, without the data of Secrets.
-  It also holds etcd-druid's StatefulSets, by metadata, and with a `discovery.url` the policy on the public documents.
+  It also holds etcd-druid's StatefulSets, with their status and without their spec, and with a `discovery.url` the policy on the public documents.
   Of anything else it says that there is none, so a controller reads that uncached.
   Of Pods it holds only those of rehearsals, so a cached list of a component's Pods is empty, without an error.
   A cached read of one more kind starts an informer, which the suites refuse (`ReaderFailOnMissingInformer`).
@@ -58,6 +53,5 @@ Decided 2026-10-25.
 
 - `internal/operator` — the manager, its cache and the controllers.
 - `api/v1alpha1/names.go`, `internal/contract` — the names they share.
-- `internal/consistency`, `internal/statuswrite`, `internal/ownership` — the record of each controller's writes, the writes of `status`, and whose an object is.
+- `internal/statuswrite`, `internal/ownership` — the writes of `status`, and whose an object is.
 - `internal/controller/writers_test.go` — one writer for each condition, and for each field that its run writes.
-- `test/fleet/lag_test.go` — every controller on a cache whose `ControlPlane`s are a second behind.

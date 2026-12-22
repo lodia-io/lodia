@@ -331,31 +331,9 @@ func nodeAffinity(nodeSelector map[string]string) *corev1.Affinity {
 	}}
 }
 
-func (e *Engine) Apply(ctx context.Context, c client.Client, manager string, rendered *Store) (*Store, error) {
-	applied, err := applied(rendered)
-	if err != nil {
-		return nil, err
-	}
-	if err := c.Apply(ctx, client.ApplyConfigurationFromUnstructured(applied), client.FieldOwner(manager), client.ForceOwnership); err != nil {
-		return nil, err
-	}
-	result := &druidv1alpha1.Etcd{}
-	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(applied.Object, result); err != nil {
-		return nil, err
-	}
-	return &Store{etcd: result}, nil
-}
-
-func (e *Engine) Try(ctx context.Context, c client.Client, manager string, rendered *Store) error {
-	applied, err := applied(rendered)
-	if err != nil {
-		return err
-	}
-	return c.Apply(ctx, client.ApplyConfigurationFromUnstructured(applied), client.FieldOwner(manager), client.ForceOwnership, client.DryRunAll)
-}
-
-func applied(rendered *Store) (*unstructured.Unstructured, error) {
-	content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(rendered.etcd)
+// Content is what an apply of the Etcd sends.
+func (s *Store) Content() (*unstructured.Unstructured, error) {
+	content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(s.etcd)
 	if err != nil {
 		return nil, err
 	}
@@ -373,11 +351,11 @@ func applied(rendered *Store) (*unstructured.Unstructured, error) {
 	return &unstructured.Unstructured{Object: content}, nil
 }
 
-// @todo: goes with the drop in applied once every minor a management cluster runs keeps an object its removal empties (todo.md).
+// @todo: goes with the drop in Content once every minor a management cluster runs keeps an object its removal empties (todo.md).
 
 // HeldEmpty names each object that the apply empties while another manager holds it.
 // The API server leaves it null then, or empty without a field that the schema requires, and refuses the apply.
-// explained says that the refusal has no other cause. The cache strips managedFields, so reader must not be it.
+// explained says that the refusal has no other cause. The cache keeps no managedFields of others, so reader must not be it.
 func (e *Engine) HeldEmpty(ctx context.Context, reader client.Reader, manager string, rendered *Store, refused error) (held []string, explained bool, err error) {
 	var status apierrors.APIStatus
 	if !errors.As(refused, &status) || status.Status().Details == nil {

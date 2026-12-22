@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,15 +22,15 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/datastore"
+	"go.lodia.io/lodia/internal/objectwrite"
+	"go.lodia.io/lodia/internal/testenv"
 )
 
 func classTenant(t *testing.T, ns, name, class string) *datastore.Reconciler {
@@ -215,13 +216,13 @@ func withoutEtcdDefaults(r *datastore.Reconciler) *datastore.Reconciler {
 	return r
 }
 
-func withoutManagedFields(c client.WithWatch) client.WithWatch {
+func asCached(c client.WithWatch) client.WithWatch {
 	return interceptor.NewClient(c, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if err := c.Get(ctx, key, obj, opts...); err != nil {
 				return err
 			}
-			obj.SetManagedFields(nil)
+			objectwrite.KeepDigests(obj)
 			return nil
 		},
 		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
@@ -229,7 +230,7 @@ func withoutManagedFields(c client.WithWatch) client.WithWatch {
 				return err
 			}
 			return meta.EachListItem(list, func(obj runtime.Object) error {
-				obj.(client.Object).SetManagedFields(nil)
+				objectwrite.KeepDigests(obj.(client.Object))
 				return nil
 			})
 		},
@@ -264,8 +265,8 @@ func TestAnObjectTheClassEmptiesWhileAnotherManagerHoldsItNamesThatManager(t *te
 			ns := namespace(t)
 			createClass(t, newClass(c.cp, "Retain"))
 			classTenant(t, ns, c.cp, c.cp)
-			stripped := withoutManagedFields(unpaused(k8s))
-			r := withoutEtcdDefaults(operatorAt(stripped, revision))
+			cached := asCached(unpaused(k8s))
+			r := withoutEtcdDefaults(operatorAt(cached, revision))
 			names := strings.Split(c.field, ".")
 			spec := map[string]any{}
 			inner := spec
@@ -331,7 +332,7 @@ func TestAStoreTheClassDropsWhileAnotherManagerHoldsItNamesThatManager(t *testin
 	create(t, credentials(credentialsNamespace))
 	createClass(t, fullClass(cp, credentialsNamespace))
 	classTenant(t, ns, cp, cp)
-	r := operatorAt(withoutManagedFields(unpaused(k8s)), revision)
+	r := operatorAt(asCached(unpaused(k8s)), revision)
 	apply := func(spec map[string]any) {
 		t.Helper()
 		applied := &unstructured.Unstructured{Object: map[string]any{
@@ -507,6 +508,26 @@ func TestAStoreMoveThatWaitsForItsGenerationKeepsTheCopyOfTheStoreTheEtcdNames(t
 	copied(t, "other-bucket", "other-access", "eu-west-1")
 }
 
+func TestAPassThatFindsEverythingAsItLeftItSendsNothingAndReadsLiveOnlyWhatTheCacheLacks(t *testing.T) {
+	t.Parallel()
+	ns, credentialsNamespace := namespace(t), namespace(t)
+	const cp = "settled"
+	create(t, credentials(credentialsNamespace))
+	createClass(t, fullClass(cp, credentialsNamespace))
+	r := classTenant(t, ns, cp, cp)
+	grantClass(t, ns, cp, cp)
+	mustPass(t, r, ns, cp)
+	var writes, live testenv.Requests
+	r.Client, r.Reader = writes.Writes(unpaused(k8s)), live.Server(k8s)
+	unchanged(t, getControlPlane(t, ns, cp), func() { mustPass(t, r, ns, cp) })
+	if sent := writes.Take(); len(sent) > 0 {
+		t.Errorf("the pass sent %q, want nothing", sent)
+	}
+	if read, want := live.Take(), []string{"get Secret s3", "get Namespace " + ns, "list PersistentVolumeClaimList"}; !slices.Equal(read, want) {
+		t.Errorf("the pass read %q live, want %q", read, want)
+	}
+}
+
 func TestAClassHeldForItsCredentialsAlsoNotesItsWait(t *testing.T) {
 	t.Parallel()
 	ns, credentialsNamespace := namespace(t), namespace(t)
@@ -617,34 +638,10 @@ func TestAClassReportNeverMovesBackwardsAcrossARoll(t *testing.T) {
 	const cp = "report-forward"
 	createClass(t, newClass(cp, "Retain"))
 	r := unrolledTenant(t, ns, cp)
-	before := getEtcd(t, ns, cp)
 	editClass(t, cp, quota("3Gi"))
 	grantClass(t, ns, cp, cp)
 	mustPass(t, r, ns, cp)
 	runsClass(t, ns, cp, "3Gi", "2")
-
-	refused := apierrors.NewInvalid(schema.GroupKind{Group: druidv1alpha1.SchemeGroupVersion.Group, Kind: "Etcd"}, cp+"-etcd", field.ErrorList{field.Forbidden(field.NewPath("spec"), "refused by a policy")})
-	stale := interceptor.NewClient(unpaused(k8s), interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if etcd, ok := obj.(*druidv1alpha1.Etcd); ok {
-				before.DeepCopyInto(etcd)
-				return nil
-			}
-			return c.Get(ctx, key, obj, opts...)
-		},
-		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-			if u, ok := obj.(interface{ GetKind() string }); ok && u.GetKind() == "Etcd" {
-				return refused
-			}
-			return c.Apply(ctx, obj, opts...)
-		},
-	})
-	if _, err := passOf(t, operatorAt(stale, revision), ns, cp); !errors.Is(err, refused) {
-		t.Fatalf("a pass whose apply the API server refuses returned %v, want the refusal", err)
-	}
-	if got := reportedClass(t, ns, cp); got != 2 {
-		t.Errorf("a pass on a cache that holds the Etcd before the grant reports class generation %d, want 2 kept", got)
-	}
 
 	answer(t, ns, cp)
 	setEtcdStatus(t, ns, cp)
@@ -674,31 +671,13 @@ func TestAClassReportNeverMovesBackwardsAcrossARoll(t *testing.T) {
 	runsClass(t, ns, cp, "1Gi", "3")
 }
 
-func TestADeletingPassKeepsTheClassReported(t *testing.T) {
-	t.Parallel()
-	ns := namespace(t)
-	const cp = "deleting-unrolled"
-	createClass(t, newClass(cp, "Retain"))
-	r := unrolledTenant(t, ns, cp)
-	if err := k8s.Patch(t.Context(), getEtcd(t, ns, cp), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"`+lodiav1alpha1.DatastoreClassGenerationAnnotation+`":"7"}}}`)), client.FieldOwner("kubectl-annotate")); err != nil {
-		t.Fatal(err)
-	}
-	if err := k8s.Delete(t.Context(), getControlPlane(t, ns, cp)); err != nil {
-		t.Fatal(err)
-	}
-	mustPass(t, r, ns, cp)
-	if got := reportedClass(t, ns, cp); got != 1 {
-		t.Errorf("a deleting pass reports class generation %d, the Etcd's annotation, want 1 kept", got)
-	}
-}
-
 func defaultClass(name string) *lodiav1alpha1.DatastoreClass {
 	class := newClass(name, "Retain")
 	class.Annotations = map[string]string{lodiav1alpha1.DefaultClassAnnotation: "true"}
 	return class
 }
 
-func recreateEtcd(t *testing.T, r *datastore.Reconciler, ns, cp string) *druidv1alpha1.Etcd {
+func recreateEtcd(t *testing.T, r *datastore.Reconciler, ns, cp string) {
 	t.Helper()
 	predecessor := getEtcd(t, ns, cp)
 	for _, obj := range []client.Object{&appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: predecessor.Name, Namespace: ns}}, predecessor} {
@@ -707,7 +686,6 @@ func recreateEtcd(t *testing.T, r *datastore.Reconciler, ns, cp string) *druidv1
 		}
 	}
 	mustPass(t, r, ns, cp)
-	return predecessor
 }
 
 func TestAnEtcdCreatedAgainFromAnotherClassReportsItsOwnClass(t *testing.T) {
@@ -724,36 +702,13 @@ func TestAnEtcdCreatedAgainFromAnotherClassReportsItsOwnClass(t *testing.T) {
 		delete(class.Annotations, lodiav1alpha1.DefaultClassAnnotation)
 	})
 	createClass(t, second)
-	predecessor := recreateEtcd(t, r, ns, cp)
+	recreateEtcd(t, r, ns, cp)
 	if got := getEtcd(t, ns, cp).Annotations[lodiav1alpha1.DatastoreClassAnnotation]; got != second.Name {
 		t.Fatalf("the Etcd created again records class %s, want the default %s", got, second.Name)
 	}
 	runsClass(t, ns, cp, "4Gi", "1")
 	if got := reportedRevision(t, ns, cp); got != revision {
 		t.Errorf("the Etcd created again reports operator revision %q, want its predecessor's %s", got, revision)
-	}
-
-	refused := apierrors.NewInvalid(schema.GroupKind{Group: druidv1alpha1.SchemeGroupVersion.Group, Kind: "Etcd"}, cp+"-etcd", field.ErrorList{field.Forbidden(field.NewPath("spec"), "refused by a policy")})
-	stale := interceptor.NewClient(unpaused(k8s), interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if etcd, ok := obj.(*druidv1alpha1.Etcd); ok {
-				predecessor.DeepCopyInto(etcd)
-				return nil
-			}
-			return c.Get(ctx, key, obj, opts...)
-		},
-		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-			if u, ok := obj.(interface{ GetKind() string }); ok && u.GetKind() == "Etcd" {
-				return refused
-			}
-			return c.Apply(ctx, obj, opts...)
-		},
-	})
-	if _, err := passOf(t, operatorAt(stale, revision), ns, cp); !errors.Is(err, refused) {
-		t.Fatalf("a pass whose apply the API server refuses returned %v, want the refusal", err)
-	}
-	if got := getControlPlane(t, ns, cp).Status.Datastore.ClassRef; got == (lodiav1alpha1.DatastoreClassStatus{}) || got.Name != second.Name {
-		t.Errorf("a refused pass on a cache that holds the Etcd's predecessor reports class %+v, want %s kept", got, second.Name)
 	}
 
 	answer(t, ns, cp)
@@ -832,88 +787,6 @@ func TestAPassThatKeepsTheClassFromAStaleCacheWritesNoOlderClassBack(t *testing.
 
 	mustPass(t, r, ns, cp)
 	runsClass(t, ns, cp, "3Gi", "2")
-}
-
-func TestAPassThatKeepsTheClassFromAStaleCacheKeepsTheCopyOfTheStoreTheEtcdNames(t *testing.T) {
-	t.Parallel()
-	const next = "v0.0.0-test+next"
-	for i, row := range []struct {
-		name          string
-		operator      string
-		hold, release func(t *testing.T, ns, cp string)
-	}{
-		{"its edit waits for the grant", revision,
-			func(*testing.T, string, string) {},
-			func(t *testing.T, ns, cp string) { grantClass(t, ns, cp, cp) }},
-		{"the operator revision is held", next,
-			func(t *testing.T, ns, cp string) { grantClass(t, ns, cp, cp) },
-			func(t *testing.T, ns, cp string) { grant(t, getControlPlane(t, ns, cp), next) }},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			ns, credentialsNamespace := namespace(t), namespace(t)
-			cp := fmt.Sprintf("stale-copy-%d", i)
-			create(t, credentials(credentialsNamespace))
-			create(t, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s3-other", Namespace: credentialsNamespace}, Data: map[string][]byte{"accessKeyID": []byte("other-access")}})
-			createClass(t, fullClass(cp, credentialsNamespace))
-			r := classTenant(t, ns, cp, cp)
-			before := getEtcd(t, ns, cp)
-			copied := func(t *testing.T, bucket, accessKeyID string) {
-				t.Helper()
-				if got := *getEtcd(t, ns, cp).Spec.Backup.Store.Container; got != bucket {
-					t.Errorf("the Etcd is on bucket %s, want %s", got, bucket)
-				}
-				if got := string(getCopy(t, ns, cp).Data["accessKeyID"]); got != accessKeyID {
-					t.Errorf("%s-etcd-backup holds accessKeyID %s, want %s", cp, got, accessKeyID)
-				}
-			}
-			editClass(t, cp, func(class *lodiav1alpha1.DatastoreClass) {
-				class.Spec.Backup.Store.Bucket, class.Spec.Backup.Store.SecretRef.Name = "other-bucket", "s3-other"
-			})
-			grantClass(t, ns, cp, cp)
-			mustPass(t, r, ns, cp)
-			copied(t, "other-bucket", "other-access")
-
-			editClass(t, cp, func(class *lodiav1alpha1.DatastoreClass) {
-				class.Spec.Backup.Store.Bucket, class.Spec.Backup.Store.SecretRef.Name = "lodia-backups", "s3"
-			})
-			row.hold(t, ns, cp)
-			stale := interceptor.NewClient(unpaused(k8s), interceptor.Funcs{
-				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-					if etcd, ok := obj.(*druidv1alpha1.Etcd); ok {
-						before.DeepCopyInto(etcd)
-						return nil
-					}
-					return c.Get(ctx, key, obj, opts...)
-				},
-			})
-			if _, err := passOf(t, operatorAt(stale, row.operator), ns, cp); !apierrors.IsConflict(err) {
-				t.Errorf("a pass on a cache that holds the Etcd before the store move returned %v, want a conflict", err)
-			}
-			copied(t, "other-bucket", "other-access")
-
-			injected := errors.New("injected: the API server did not answer")
-			failing := operatorAt(unpaused(k8s), row.operator)
-			failing.Reader = interceptor.NewClient(k8s, interceptor.Funcs{
-				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-					if _, ok := obj.(*druidv1alpha1.Etcd); ok {
-						return injected
-					}
-					return c.Get(ctx, key, obj, opts...)
-				},
-			})
-			if _, err := passOf(t, failing, ns, cp); !errors.Is(err, injected) {
-				t.Errorf("a pass whose read of the Etcd failed returned %v, want %v", err, injected)
-			}
-			copied(t, "other-bucket", "other-access")
-
-			mustPass(t, operatorAt(unpaused(k8s), row.operator), ns, cp)
-			copied(t, "other-bucket", "other-access")
-
-			row.release(t, ns, cp)
-			mustPass(t, failing, ns, cp)
-			copied(t, "lodia-backups", "spike-access")
-		})
-	}
 }
 
 func TestTheCapNoteStaysWhileAClassEditWaits(t *testing.T) {

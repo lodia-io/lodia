@@ -125,15 +125,15 @@ func TestKonnectivitysServiceIsRefusedAndHeldAsTheAPIServersIs(t *testing.T) {
 			t.Fatal(err)
 		}
 		setTarget(t, cp)
-		const keeps = "another owner keeps Service dev-konnectivity by Example held (UID 7a3c5e1f-2b4d-4c6e-8f0a-1b2c3d4e5f60); Workloads writes none of them until they are gone: the garbage collector deletes a previous ControlPlane's, any other owner's need a person"
+		const keeps = "another owner keeps Service dev-konnectivity by Example held (UID 7a3c5e1f-2b4d-4c6e-8f0a-1b2c3d4e5f60); Workloads writes it once it is gone: the garbage collector deletes a previous ControlPlane's, any other owner's needs a person"
 		testenv.Eventually(t, func() error {
 			if err := expectAt(cp, get(t, cp).Generation, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere, keeps); err != nil {
 				return err
 			}
 			return expectBalancer(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere, keeps)
 		})
-		if svc := getServiceOrNil(t, cp); svc != nil {
-			t.Errorf("Workloads wrote the API server's Service %s beside konnectivity's of another owner", svc.Name)
+		if svc := getServiceOrNil(t, cp); svc == nil || !metav1.IsControlledBy(svc, cp) {
+			t.Errorf("beside konnectivity's Service of another owner the API server's is %+v, want it written", svc)
 		}
 	})
 }

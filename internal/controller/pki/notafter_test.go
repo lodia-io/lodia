@@ -14,7 +14,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -141,7 +140,7 @@ type refusingNewPeers struct {
 }
 
 func (c refusingNewPeers) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-	if s, ok := obj.(*corev1ac.SecretApplyConfiguration); ok && strings.HasPrefix(*s.GetName(), "dev-etcd-peer-") && *s.GetName() != "dev-etcd-peer-1" {
+	if s, ok := obj.(client.Object); ok && strings.HasPrefix(s.GetName(), "dev-etcd-peer-") && s.GetName() != "dev-etcd-peer-1" {
 		return errors.New("the API server refused the apply")
 	}
 	return c.Client.Apply(ctx, obj, opts...)

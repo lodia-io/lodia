@@ -21,10 +21,7 @@ import (
 	"go.lodia.io/lodia/internal/testenv"
 )
 
-var (
-	firstRestore  = metav1.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
-	secondRestore = metav1.Date(2026, 11, 26, 11, 0, 0, 0, time.UTC)
-)
+var firstRestore = metav1.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
 
 func recordRestore(t *testing.T, cp *lodiav1alpha1.ControlPlane, detectionTime metav1.Time) {
 	t.Helper()
@@ -193,43 +190,5 @@ func TestAHeldTenantWhoseAPIServerReportsAMinorTheRevisionDoesNotRunRollsTheAPIS
 	pass()
 	if got := rollsOf(t, cp); got != at+" none none" {
 		t.Errorf("once the API server rolled the templates carry %s, want the API server's alone", got)
-	}
-}
-
-func TestADeploymentCacheBehindAFinishedRollMovesNoReportBack(t *testing.T) {
-	cp := running(t)
-	first, second := firstRestore.UTC().Format(time.RFC3339), secondRestore.UTC().Format(time.RFC3339)
-	recordRestore(t, cp, firstRestore)
-	eventuallyRolls(t, cp, first+" none none")
-	markAvailable(t, deployment(t, cp, "kube-apiserver"))
-	eventuallyRolls(t, cp, first+" "+first+" "+first)
-	for _, component := range componentNames {
-		markAvailable(t, deployment(t, cp, component))
-	}
-	eventuallyRolled(t, cp, first+" "+first+" "+first)
-	stale := map[string]*appsv1.Deployment{}
-	for _, component := range []string{"kube-apiserver", "kube-controller-manager"} {
-		stale[cp.Name+"-"+component] = deployment(t, cp, component)
-	}
-	recordRestore(t, cp, secondRestore)
-	eventuallyRolls(t, cp, second+" "+first+" "+first)
-	markAvailable(t, deployment(t, cp, "kube-apiserver"))
-	eventuallyRolls(t, cp, second+" "+second+" "+second)
-	for _, component := range componentNames {
-		markAvailable(t, deployment(t, cp, component))
-	}
-	eventuallyRolled(t, cp, second+" "+second+" "+second)
-	pause(t, cp)
-	before := generationsOf(t, cp)
-	reconcileThrough(t, cp, unpaused(func(key client.ObjectKey, obj client.Object) {
-		if d, ok := obj.(*appsv1.Deployment); ok && stale[key.Name] != nil {
-			stale[key.Name].DeepCopyInto(d)
-		}
-	}))
-	if got := rolledFor(get(t, cp).Status.Components); got != second+" "+second+" "+second {
-		t.Errorf("a pass on a cache behind the finished roll reports %s, want %s for each", got, second)
-	}
-	if after := generationsOf(t, cp); !maps.Equal(after, before) {
-		t.Errorf("a pass on a cache behind the finished roll rolled %v to %v", before, after)
 	}
 }

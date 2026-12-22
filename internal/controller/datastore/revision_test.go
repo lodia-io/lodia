@@ -90,7 +90,7 @@ func decide(t *testing.T, r *datastore.Reconciler, ns, name string) (result ctrl
 	testenv.Eventually(t, func() error {
 		result, err = passOf(t, r, ns, name)
 		if err == nil && result.RequeueAfter == consistency.Stale {
-			return errors.New("the pass found its copy of the ControlPlane behind the server's")
+			return errors.New("another write came before the pass's")
 		}
 		return nil
 	})
@@ -706,8 +706,8 @@ func TestARequestTheAPIServerRefusesIsRefused(t *testing.T) {
 	if ready.Status != metav1.ConditionTrue || ready.Reason != lodiav1alpha1.ReasonRefused || ready.Message != "Etcd "+cp+"-etcd has quorum, 1 of 1 members ready; "+want {
 		t.Errorf("a refused request over an etcd with quorum leaves DatastoreReady %s %s %q, want True %s %q", ready.Status, ready.Reason, ready.Message, lodiav1alpha1.ReasonRefused, want)
 	}
-	if datastore := plane.Status.Datastore; len(datastore.EtcdServers) != 1 || datastore.OperatorRevision != previousRevision || datastore.UpdatedReplicas == nil {
-		t.Errorf("a refused request leaves status.datastore %+v, want the applied Etcd's, members updated, and %s kept", datastore, previousRevision)
+	if datastore := plane.Status.Datastore; len(datastore.EtcdServers) != 1 || datastore.OperatorRevision != previousRevision {
+		t.Errorf("a refused request leaves status.datastore %+v, want the applied Etcd's and %s kept", datastore, previousRevision)
 	}
 	if etcd := getEtcd(t, ns, cp); stamped(etcd) != revision {
 		t.Errorf("the pass whose request is refused applied the Etcd stamped %s, want %s", stamped(etcd), revision)
@@ -942,30 +942,6 @@ func TestTheOperatorRevisionIsReportedOnceEtcdDruidRolledItOut(t *testing.T) {
 			t.Errorf("status.datastore.operatorRevision is %q, want %s kept", got, previousRevision)
 		}
 	})
-	t.Run("the cache holds an older report", func(t *testing.T) {
-		behind := interceptor.NewClient(unpaused(k8s), interceptor.Funcs{
-			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				if err := c.Get(ctx, key, obj, opts...); err != nil {
-					return err
-				}
-				if plane, ok := obj.(*lodiav1alpha1.ControlPlane); ok && len(plane.Status.Datastore.EtcdServers) > 0 {
-					plane.Status.Datastore.OperatorRevision = "v0.0.0-test+older"
-					older(t, plane)
-				}
-				return nil
-			},
-		})
-		waiting := operatorAt(behind, revision)
-		waiting.Druid.Deployment = "absent"
-		setStatefulSetStatus(t, ns, cp, func(s *appsv1.StatefulSetStatus) { s.AvailableReplicas = 0 })
-		if result := mustPass(t, waiting, ns, cp); result.RequeueAfter != consistency.Stale {
-			t.Errorf("a pass on a cache that holds an older report requeues after %s, want %s", result.RequeueAfter, consistency.Stale)
-		}
-		if got := reportedRevision(t, ns, cp); got != previousRevision {
-			t.Errorf("status.datastore.operatorRevision is %q, want %s, as the API server holds it", got, previousRevision)
-		}
-		setStatefulSetStatus(t, ns, cp, nil)
-	})
 	t.Run("etcd-druid's annotation is there", func(t *testing.T) {
 		keeps(t)
 		if err := requestedAs("1/"+revision, true)(getEtcd(t, ns, cp)); err != nil {
@@ -974,11 +950,6 @@ func TestTheOperatorRevisionIsReportedOnceEtcdDruidRolledItOut(t *testing.T) {
 		keeps(t)
 	})
 	answer(t, ns, cp)
-	t.Run("etcd-druid has not observed the generation", func(t *testing.T) {
-		setEtcdStatus(t, ns, cp, druidtest.Unobserved())
-		keeps(t)
-		setEtcdStatus(t, ns, cp)
-	})
 	t.Run("the StatefulSet has not observed its generation", func(t *testing.T) {
 		setStatefulSetStatus(t, ns, cp, func(s *appsv1.StatefulSetStatus) { s.ObservedGeneration-- })
 		keeps(t)
@@ -1051,6 +1022,51 @@ func TestTheRevisionIsReportedFromTheStatefulSetReadAfterTheRequest(t *testing.T
 				t.Errorf("status.datastore.operatorRevision is %q once the StatefulSet has rolled, want %s", got, revision)
 			}
 		})
+	}
+}
+
+func TestAPassThatReadTheStatefulSetLiveReportsNothingByAnOlderCachedOne(t *testing.T) {
+	t.Parallel()
+	ns := namespace(t)
+	const cp = "sts-cache-behind"
+	createClass(t, newClass(cp, "Retain"))
+	heldTenant(t, ns, cp, cp, nil)
+	editClass(t, cp, quota("3Gi"))
+	grant(t, getControlPlane(t, ns, cp), revision)
+	grantClass(t, ns, cp, cp)
+	mustPass(t, operatorAt(unpaused(k8s), revision), ns, cp)
+
+	sts := &appsv1.StatefulSet{}
+	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: cp + "-etcd"}, sts); err != nil {
+		t.Fatal(err)
+	}
+	before, behind := sts.DeepCopy(), true
+	sts.Spec.Template.Annotations = map[string]string{"etcd-druid": "the render of " + druidVersion}
+	if err := k8s.Update(t.Context(), sts); err != nil {
+		t.Fatal(err)
+	}
+	setEtcdStatus(t, ns, cp)
+	answer(t, ns, cp)
+	r := operatorAt(interceptor.NewClient(unpaused(k8s), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if held, ok := obj.(*appsv1.StatefulSet); ok && behind {
+				before.DeepCopyInto(held)
+				return nil
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	}), revision)
+	mustPass(t, r, ns, cp)
+	if got := getControlPlane(t, ns, cp).Status.Datastore; got.OperatorRevision != previousRevision || got.ClassRef.Generation != 1 || got.UpdatedReplicas != nil {
+		t.Errorf("while the cache holds the StatefulSet from before etcd-druid's sync, status.datastore has revision %q, class generation %d and %d members updated, want %s, 1 and no count",
+			got.OperatorRevision, got.ClassRef.Generation, ptr.Deref(got.UpdatedReplicas, -1), previousRevision)
+	}
+
+	setStatefulSetStatus(t, ns, cp, nil)
+	behind = false
+	mustPass(t, r, ns, cp)
+	if got := getControlPlane(t, ns, cp).Status.Datastore; got.OperatorRevision != revision || got.ClassRef.Generation != 2 {
+		t.Errorf("once the cache holds the present StatefulSet, which has rolled, status.datastore has revision %q and class generation %d, want %s and 2", got.OperatorRevision, got.ClassRef.Generation, revision)
 	}
 }
 

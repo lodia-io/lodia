@@ -218,37 +218,10 @@ func earlier(t *testing.T, cp *lodiav1alpha1.ControlPlane) string {
 	return strconv.FormatUint(version-1, 10)
 }
 
-func TestAPassWithoutARecordWaitsForACacheBehindTheServer(t *testing.T) {
-	cp := quietControlPlane(t)
-	seedQuiet(t, cp, "v1.38.1", lodiav1alpha1.UpgradeStepAPIServer, [4]string{"v1.37.5", "v1.37.5", "v1.37.5", "v1.37.5"}, "")
-	quietPass(t, cp)
-	settled := getQuiet(t, cp)
-	behind := settled.DeepCopy()
-	behind.Status.Target.Version = "v1.37.5"
-	behind.Status.Kubernetes.Upgrade = lodiav1alpha1.UpgradeStatus{}
-	behind.ResourceVersion = earlier(t, settled)
-	writes := 0
-	if err := reconcileQuiet(t, staleClient(behind, &writes), quiet, later.Add(time.Hour), cp); err != nil {
-		t.Fatal(err)
-	}
-	after := getQuiet(t, cp)
-	if writes != 0 || after.ResourceVersion != settled.ResourceVersion {
-		t.Errorf("a pass on a stale cache wrote %d times, resourceVersion %s then %s", writes, settled.ResourceVersion, after.ResourceVersion)
-	}
-	list := &lodiav1alpha1.BackupList{}
-	if err := quiet.List(t.Context(), list, client.InNamespace(cp.Namespace)); err != nil {
-		t.Fatal(err)
-	}
-	if len(list.Items) != 0 {
-		t.Errorf("%d Backups after a pass on a stale cache, want none", len(list.Items))
-	}
-}
-
-func TestAWriteThatMovesAMinorOnACacheBehindLifecyclesConditionsRecordsNoTransition(t *testing.T) {
+func TestAWriteThatMovesAMinorRecordsNoTransition(t *testing.T) {
 	cp := quietControlPlane(t)
 	seedQuiet(t, cp, "v1.37.6", lodiav1alpha1.UpgradeStepBackup, all("v1.37.6"), "")
 	createBackup(t, cp, preUpgrade(cp), metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying)
-	behind := getQuiet(t, cp)
 	quietPass(t, cp)
 	written := getQuiet(t, cp)
 	backup := &lodiav1alpha1.Backup{}
@@ -260,12 +233,7 @@ func TestAWriteThatMovesAMinorOnACacheBehindLifecyclesConditionsRecordsNoTransit
 		t.Fatal(err)
 	}
 	recorded := events.NewFakeRecorder(10)
-	writes := 0
-	r := &lifecycle.Reconciler{Client: staleClient(behind, &writes), Reader: quiet, Events: recorded, Clock: clocktesting.NewFakePassiveClock(later), Revision: runningRevision, MaxConcurrentRollouts: 5, Settling: settlingTime}
-	if result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil || result.RequeueAfter != consistency.Stale || writes != 0 {
-		t.Fatalf("a pass on a cache behind Lifecycle's conditions returned %+v, %v after %d writes, want a requeue after %s and none", result, err, writes, consistency.Stale)
-	}
-	r.Client = quiet
+	r := &lifecycle.Reconciler{Client: quiet, Reader: quiet, Events: recorded, Clock: clocktesting.NewFakePassiveClock(later), Revision: runningRevision, MaxConcurrentRollouts: 5, Settling: settlingTime}
 	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 		t.Fatal(err)
 	}
@@ -276,28 +244,21 @@ func TestAWriteThatMovesAMinorOnACacheBehindLifecyclesConditionsRecordsNoTransit
 	for _, conditionType := range []string{lodiav1alpha1.ConditionReady, lodiav1alpha1.ConditionProgressing} {
 		before, after := meta.FindStatusCondition(written.Status.Conditions, conditionType), meta.FindStatusCondition(fresh.Status.Conditions, conditionType)
 		if before == nil || after == nil || after.Status != before.Status || after.Reason != before.Reason || !after.LastTransitionTime.Equal(&before.LastTransitionTime) {
-			t.Errorf("%s is %+v after the write that moved the minor on a cache behind Lifecycle's, want the status, reason and lastTransitionTime of %+v", conditionType, after, before)
+			t.Errorf("%s is %+v after the write that moved the minor, want the status, reason and lastTransitionTime of %+v", conditionType, after, before)
 		}
 	}
 	for len(recorded.Events) > 0 {
-		t.Errorf("the write that moved the minor on a cache behind Lifecycle's recorded %q", <-recorded.Events)
+		t.Errorf("the write that moved the minor recorded %q", <-recorded.Events)
 	}
 }
 
 func TestAPassOnACacheBehindLifecyclesLastWriteSendsNoRequest(t *testing.T) {
 	cp := quietControlPlane(t)
-	keepQuiet(t, cp)
-	seedQuiet(t, cp, "v1.37.6", lodiav1alpha1.UpgradeStepBackup, all("v1.37.6"), "")
-	createBackup(t, cp, preUpgrade(cp), metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
-	behind := getQuiet(t, cp)
-	r := &lifecycle.Reconciler{Client: quiet, Reader: quiet, Clock: clocktesting.NewFakePassiveClock(later), Revision: runningRevision, MaxConcurrentRollouts: 5, Settling: settlingTime}
-	mustPass(t, r, cp)
-	if written := getQuiet(t, cp); written.ResourceVersion == behind.ResourceVersion {
-		t.Fatalf("the pass that moves the minor wrote nothing: the upgrade is %+v", written.Status.Kubernetes.Upgrade)
-	}
 	var requests testenv.Requests
-	r.Client, r.Reader = requests.Cache(quiet, behind), requests.Server(quiet)
-	if result, err := passOf(t.Context(), r, cp); err != nil || result.RequeueAfter != consistency.Stale || requests.Sent() != 0 {
+	server := requests.Server(quiet)
+	r := &lifecycle.Reconciler{Client: server, Reader: server, Record: testenv.Behind(t, cp), Clock: clocktesting.NewFakePassiveClock(later), Revision: runningRevision, MaxConcurrentRollouts: 5, Settling: settlingTime}
+	result, err := passOf(t.Context(), r, cp)
+	if err != nil || result.RequeueAfter != consistency.Stale || requests.Sent() != 0 {
 		t.Errorf("a pass on a cache behind Lifecycle's last write returned %+v, %v after %d requests, want a requeue after %s and none", result, err, requests.Sent(), consistency.Stale)
 	}
 }

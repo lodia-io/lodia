@@ -26,12 +26,22 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 )
 
-// sightingsMu is one for every Engine: a copy of an Engine shares its sightings, and would not share a lock in it.
-var sightingsMu sync.Mutex
+// memoryMu is one for every Engine: a copy of an Engine shares its sightings and looks, and would not share a lock in it.
+var memoryMu sync.Mutex
 
 type sighting struct {
 	run string
 	at  time.Time
+}
+
+// look is the served request that the StatefulSet was last read live for.
+type look struct {
+	etcd    types.UID
+	request string
+}
+
+func lookFor(etcd *druidv1alpha1.Etcd) look {
+	return look{etcd: etcd.UID, request: etcd.Annotations[lodiav1alpha1.EtcdReconcileRequestedAnnotation]}
 }
 
 // RequestReconcile asks etcd-druid to reconcile the spec of s.
@@ -111,8 +121,8 @@ func (e *Engine) inFlight(clk clock.PassiveClock, etcd *druidv1alpha1.Etcd) bool
 }
 
 func (e *Engine) sighted(clk clock.PassiveClock, etcd *druidv1alpha1.Etcd) (time.Time, bool) {
-	sightingsMu.Lock()
-	defer sightingsMu.Unlock()
+	memoryMu.Lock()
+	defer memoryMu.Unlock()
 	if e.sightings == nil {
 		e.sightings = map[client.ObjectKey]sighting{}
 	}
@@ -128,10 +138,31 @@ func (e *Engine) sighted(clk clock.PassiveClock, etcd *druidv1alpha1.Etcd) (time
 	return e.sightings[key].at, true
 }
 
+// RolloutDue says that s shows a request as served for which the StatefulSet was not read live yet.
+// etcd-druid syncs the StatefulSet before it removes its annotation
+// (etcd-druid@v0.40.1 internal/controller/etcd/reconciler.go#L119-L142).
+// Two watches have no order, so the cached one can still be from before that.
+func (e *Engine) RolloutDue(s *Store) bool {
+	memoryMu.Lock()
+	defer memoryMu.Unlock()
+	return served(s.etcd) && e.looks[client.ObjectKeyFromObject(s.etcd)] != lookFor(s.etcd)
+}
+
+func (e *Engine) looked(etcd *druidv1alpha1.Etcd) {
+	memoryMu.Lock()
+	defer memoryMu.Unlock()
+	if e.looks == nil {
+		e.looks = map[client.ObjectKey]look{}
+	}
+	e.looks[client.ObjectKeyFromObject(etcd)] = lookFor(etcd)
+}
+
 func (e *Engine) Forget(cp types.NamespacedName) {
-	sightingsMu.Lock()
-	defer sightingsMu.Unlock()
-	delete(e.sightings, client.ObjectKey{Namespace: cp.Namespace, Name: contract.EtcdName(cp.Name)})
+	memoryMu.Lock()
+	defer memoryMu.Unlock()
+	key := client.ObjectKey{Namespace: cp.Namespace, Name: contract.EtcdName(cp.Name)}
+	delete(e.sightings, key)
+	delete(e.looks, key)
 }
 
 // druidPending says what etcd-druid's Deployment lacks until every replica runs the version that the operator was given.

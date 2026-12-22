@@ -119,7 +119,7 @@ func TestAPassWritesTheKubernetesVersionThroughAFailureAndADeadlineThatIsSpent(t
 	})
 
 	var sent []*lodiav1alpha1.KubernetesStatus
-	pass := func(ctx context.Context, reader client.Reader, failure error) error {
+	pass := func(ctx context.Context, failure error) error {
 		sent = nil
 		c := interceptor.NewClient(stale, interceptor.Funcs{
 			SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
@@ -138,28 +138,19 @@ func TestAPassWritesTheKubernetesVersionThroughAFailureAndADeadlineThatIsSpent(t
 				return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 			},
 		})
-		_, err := (&lifecycle.Reconciler{Client: c, Reader: reader, Clock: wall, Revision: runningRevision, MaxConcurrentRollouts: 5, Settling: settlingTime}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+		_, err := (&lifecycle.Reconciler{Client: c, Reader: stale, Clock: wall, Revision: runningRevision, MaxConcurrentRollouts: 5, Settling: settlingTime}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 		return err
 	}
 	wrote := func() bool { return len(sent) == 1 && sent[0] != nil && sent[0].Version == "v1.38.1" }
 
 	injected := errors.New("injected: the API server did not answer")
-	if err := pass(t.Context(), stale, injected); !errors.Is(err, injected) || !wrote() {
+	if err := pass(t.Context(), injected); !errors.Is(err, injected) || !wrote() {
 		t.Errorf("a pass whose write fails returned %v after sending %+v, want the write's error", err, sent)
-	}
-
-	unavailable := interceptor.NewClient(k8s, interceptor.Funcs{
-		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
-			return injected
-		},
-	})
-	if err := pass(t.Context(), unavailable, nil); !errors.Is(err, injected) || len(sent) != 0 {
-		t.Errorf("a pass that cannot read the ControlPlane live returned %v after sending %+v, want the read's error and no write", err, sent)
 	}
 
 	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()
-	if err := pass(expired, stale, nil); err != nil || !wrote() {
+	if err := pass(expired, nil); err != nil || !wrote() {
 		t.Errorf("a pass whose deadline is spent returned %v after sending %+v, want it to write the version", err, sent)
 	}
 }

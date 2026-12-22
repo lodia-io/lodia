@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -352,36 +351,6 @@ func TestWithoutTheGatewayAPIServedAGatewayControlPlaneIsUnsupported(t *testing.
 	})
 }
 
-func TestAStaleCacheNeverDropsThePublishedEndpoint(t *testing.T) {
-	cp := gatewayRunning(t)
-	behind := get(t, cp)
-	version, err := strconv.ParseUint(behind.ResourceVersion, 10, 64)
-	if err != nil {
-		t.Fatal(err)
-	}
-	behind.ResourceVersion = strconv.FormatUint(version-1, 10)
-	behind.Status = lodiav1alpha1.ControlPlaneStatus{}
-	writes := 0
-	stale := interceptor.NewClient(k8s, interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if cached, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-				behind.DeepCopyInto(cached)
-				return nil
-			}
-			return c.Get(ctx, key, obj, opts...)
-		},
-		SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
-			writes++
-			return nil
-		},
-	})
-	r := &workloads.Reconciler{Client: stale, Reader: k8s, SignerImage: signerImage, ExecImage: execImage, Network: network, Resources: resources, Revision: revision}
-	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
-	if err != nil || result.RequeueAfter != consistency.Stale || writes != 0 {
-		t.Errorf("a pass on a cache older than the server's returned %+v, %v after %d status writes, want a requeue after %s and none", result, err, writes, consistency.Stale)
-	}
-}
-
 func TestAPublishedEndpointStays(t *testing.T) {
 	cp := gatewayRunning(t)
 	ns := cp.Namespace
@@ -444,19 +413,18 @@ func TestAPublishedEndpointStays(t *testing.T) {
 		kept(t, lodiav1alpha1.ReasonAccepted, lodiav1alpha1.ReasonReady, "")
 	})
 	t.Run("the Service is refused", func(t *testing.T) {
+		pause(t, cp)
+		passOf(t, operatorAt(unpaused(), revision), cp)
 		binding := refuse(t, ns, "", "services", "dev-kube-apiserver", getService(t, cp))
-		r := &workloads.Reconciler{Client: k8s, Reader: k8s, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-		if _, err := decide(t, r, cp); !apistatus.Refused(err) {
+		r := operatorAt(unpaused(), revision)
+		if err := heldPass(t, r, cp); !apistatus.Refused(err) {
 			t.Errorf("a pass whose Service is refused returned %v, want the refusal", err)
 		}
 		kept(t, lodiav1alpha1.ReasonAccepted, lodiav1alpha1.ReasonRefused, "")
 		if err := k8s.Delete(t.Context(), binding); err != nil {
 			t.Fatal(err)
 		}
-		testenv.Eventually(t, func() error {
-			_, err := decide(t, r, cp)
-			return err
-		})
+		testenv.Eventually(t, func() error { return heldPass(t, r, cp) })
 		kept(t, lodiav1alpha1.ReasonAccepted, lodiav1alpha1.ReasonReady, "")
 	})
 }
@@ -817,7 +785,7 @@ func reconcileAtOnce(t *testing.T, r *workloads.Reconciler, cps ...*lodiav1alpha
 					return
 				}
 			}
-			errs[i] = fmt.Errorf("ten passes of %s in a row found their copy of the ControlPlane behind the server's", cp.Name)
+			errs[i] = fmt.Errorf("another write came before each of ten passes of %s in a row", cp.Name)
 		})
 	}
 	passes.Wait()
@@ -1114,12 +1082,6 @@ func TestATransientErrorReturnsBeforeAnyStatus(t *testing.T) {
 		return c.Get(ctx, key, obj, opts...)
 	}
 	for name, c := range map[string]struct{ client, reader interceptor.Funcs }{
-		"the live read": {reader: interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-				return unavailable
-			}
-			return c.Get(ctx, key, obj, opts...)
-		}}},
 		"the Gateway's read": {client: interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if _, ok := obj.(*gatewayv1.Gateway); ok {
 				return unavailable

@@ -108,10 +108,16 @@ func TestMain(m *testing.M) {
 	k8s, scheme = env.Client, env.Scheme
 	mgr := env.Manager(env.AsController("tenant"), false, operator.DiscoveryConfig{})
 	dial.Store(&unreachable)
-	managerReads = &pausedReads{Client: mgr.GetClient(), paused: map[client.ObjectKey]int64{}}
+	recorded, err := testenv.Records(mgr, operator.Served{})
+	if err != nil {
+		env.Fatal("records", err)
+	}
+	record, recording, reader := recorded()
+	managerReads = &pausedReads{Client: recording, paused: map[client.ObjectKey]int64{}}
 	r := &tenant.Reconciler{
 		Client:      managerReads,
-		Reader:      mgr.GetAPIReader(),
+		Reader:      reader,
+		Record:      record,
 		Secrets:     secretcache.New(mgr.GetCache(), mgr.GetAPIReader()),
 		Clock:       clock.RealClock{},
 		ApplyPeriod: 2 * time.Second,
@@ -261,13 +267,6 @@ func TestAWaitOnAStaleReadWritesNothingUntilTheCopyIsCurrent(t *testing.T) {
 
 	refresh(t, cp)
 	written = cp.ResourceVersion
-	if err := pass(stale, failingRead{Reader: k8s}); !errors.Is(err, errReadFailed) {
-		t.Errorf("a pass that cannot read its conditions from the server returned %v, want the read's error", err)
-	}
-	if refresh(t, cp); cp.ResourceVersion != written {
-		t.Errorf("a pass that cannot read its conditions from the server wrote the ControlPlane: resourceVersion %s, then %s", written, cp.ResourceVersion)
-	}
-
 	if err := pass(stale, k8s); err != nil {
 		t.Fatal(err)
 	}
@@ -474,17 +473,6 @@ func (w shaped) Patch(ctx context.Context, obj client.Object, patch client.Patch
 }
 
 var errReadFailed = errors.New("injected: the API server did not answer")
-
-type failingRead struct {
-	client.Reader
-}
-
-func (r failingRead) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-		return errReadFailed
-	}
-	return r.Reader.Get(ctx, key, obj, opts...)
-}
 
 func TestTheTenantGetsItsObjects(t *testing.T) {
 	ctx := t.Context()
@@ -1461,7 +1449,7 @@ func reconcilePKI(t *testing.T, r *pki.Reconciler, cp *lodiav1alpha1.ControlPlan
 			t.Fatal(err)
 		}
 		if result.RequeueAfter == consistency.Stale {
-			return errors.New("the PKI pass found its cached ControlPlane behind the server's")
+			return errors.New("another write came before the PKI pass's")
 		}
 		return nil
 	})

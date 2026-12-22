@@ -46,6 +46,7 @@ type Reconciler struct {
 	client.Client
 	// Reader must not be a cache: the manager's has no data of a Secret.
 	Reader client.Reader
+	Record *consistency.Record
 	Events events.EventRecorder
 	// LeafLifetime is the kubelet signer's and the request CA's as well, and TrustAnchorLifetime the cluster CA's.
 	LeafLifetime        time.Duration
@@ -58,8 +59,6 @@ type Reconciler struct {
 	// PolicyGrace is how much younger than the admission policy and its binding an object has to be: each API server enforces them only once it has loaded them.
 	PolicyGrace time.Duration
 	Clock       clock.PassiveClock
-
-	written consistency.Writes
 }
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
@@ -110,7 +109,7 @@ func pkiWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/status,verbs=patch
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/finalizers,verbs=update
 // +kubebuilder:rbac:groups=lodia.io,resources=backups,verbs=get;list;watch
-// +kubebuilder:rbac:groups=lodia.io,resources=credentialrotations,verbs=list;watch;patch
+// +kubebuilder:rbac:groups=lodia.io,resources=credentialrotations,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=lodia.io,resources=credentialrotations/status,verbs=patch
 // +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=validatingadmissionpolicies;validatingadmissionpolicybindings,verbs=get,resourceNames=credentialrotations.lodia.io
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;patch;delete
@@ -118,10 +117,16 @@ func pkiWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	defer consistency.ComeBack(&result, &err)
+	ctx, begins, err := r.Record.Begin(ctx, req.NamespacedName)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !begins {
+		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
+	}
 	stored := &lodiav1alpha1.ControlPlane{}
 	if err := r.Get(ctx, req.NamespacedName, stored); err != nil {
 		if apierrors.IsNotFound(err) {
-			r.written.Forget(req.NamespacedName)
 			return ctrl.Result{}, r.controlPlaneGone(ctx, req.NamespacedName)
 		}
 		return ctrl.Result{}, err
@@ -136,13 +141,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 		return ctrl.Result{}, r.waitRotations(ctx, cp, objects, lodiav1alpha1.ReasonControlPlaneNotFound, "ControlPlane "+cp.Name+" is being deleted, and its Secrets with it")
 	case ptr.Deref(cp.Spec.Paused, false):
 		return ctrl.Result{}, r.waitRotations(ctx, cp, objects, lodiav1alpha1.ReasonPaused, "ControlPlane "+cp.Name+" is paused: PKI writes none of its Secrets, and the rotation goes on once spec.paused is false")
-	}
-	usable, err := r.written.Usable(ctx, r.Reader, cp)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if !usable {
-		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
 	// Everything in the pass is issued and verified at this one time.
 	now := r.Clock.Now()
@@ -384,7 +382,7 @@ func listed(items []string) string {
 
 // applyStatus leaves in stored what it wrote, which the pass's next write starts from.
 func (r *Reconciler) applyStatus(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, now time.Time, certificatesNotAfter *metav1.Time, conditions ...metav1.Condition) error {
-	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: fieldManager, Events: r.Events, Writes: &r.written}
+	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: fieldManager, Events: r.Events}
 	written, err := statuswrite.Write(ctx, w, stored, func(next *lodiav1alpha1.ControlPlane) {
 		next.Status.CertificatesNotAfter = certificatesNotAfter
 		for _, c := range conditions {

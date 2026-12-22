@@ -24,7 +24,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -202,16 +201,6 @@ func templatesOf(t *testing.T, cp *lodiav1alpha1.ControlPlane) map[string]corev1
 	return out
 }
 
-func written(obj client.Object) bool {
-	switch o := obj.(type) {
-	case *corev1.Service, *appsv1.Deployment, *networkingv1.NetworkPolicy, *policyv1.PodDisruptionBudget, *gatewayv1.TLSRoute:
-		return true
-	case *metav1.PartialObjectMetadata:
-		return o.Kind == "ConfigMap"
-	}
-	return false
-}
-
 func leaving(c client.WithWatch, left **lodiav1alpha1.ControlPlane) client.WithWatch {
 	return interceptor.NewClient(c, interceptor.Funcs{
 		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
@@ -349,44 +338,6 @@ func TestAHeldPassCreatesWhatIsMissing(t *testing.T) {
 	}
 	if stamp := deployment(t, cp, "kube-scheduler").Annotations[lodiav1alpha1.OperatorRevisionAnnotation]; stamp != next {
 		t.Errorf("the Deployment a held pass created is stamped %q, want the running %s", stamp, next)
-	}
-}
-
-func TestAHeldPassReadsWhatTheCacheLacksAndWritesNothing(t *testing.T) {
-	cp := gatewayRunning(t, highAvailability)
-	ready := *condition(t, cp)
-	pause(t, cp)
-	grant(t, cp, previous)
-	for _, name := range routeNames(cp) {
-		route := &gatewayv1.TLSRoute{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: name}}
-		byHand(t, route, func() { route.Spec.Rules[0].BackendRefs[0].Weight = new(int32(2)) })
-	}
-	accept(t, cp)
-	published := get(t, cp).Status.Endpoint
-	before := objectsOf(t, cp)
-	blind := interceptor.NewClient(unpaused(), interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if written(obj) {
-				return apierrors.NewNotFound(schema.GroupResource{Resource: fmt.Sprintf("%T", obj)}, key.Name)
-			}
-			return c.Get(ctx, key, obj, opts...)
-		},
-	})
-	var left *lodiav1alpha1.ControlPlane
-	passOf(t, operatorAt(leaving(blind, &left), next), cp)
-	expectNoWrites(t, cp, before, "a held pass whose cache lacks every object")
-	if left == nil {
-		t.Fatal("the pass wrote no status")
-	}
-	if c := meta.FindStatusCondition(left.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady); c == nil || c.Status != metav1.ConditionTrue ||
-		c.Reason != lodiav1alpha1.ReasonReady || c.Message != ready.Message || c.ObservedGeneration != ready.ObservedGeneration {
-		t.Errorf("APIServerReady is %+v, want %s %q at generation %d, from the Deployments read without the cache", c, ready.Reason, ready.Message, ready.ObservedGeneration)
-	}
-	if c := meta.FindStatusCondition(left.Status.Conditions, lodiav1alpha1.ConditionRoutesReady); c == nil || c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonAccepted {
-		t.Errorf("RoutesReady is %+v, want True, Accepted, from the routes read without the cache", c)
-	}
-	if !equality.Semantic.DeepEqual(left.Status.Endpoint, published) {
-		t.Errorf("the pass left the endpoint %+v, want the published %+v", left.Status.Endpoint, published)
 	}
 }
 
@@ -859,7 +810,7 @@ func TestAHeldPassReadsTheStoredRoutes(t *testing.T) {
 			return c.List(ctx, list, opts...)
 		},
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if _, ok := obj.(*lodiav1alpha1.ControlPlane); !ok && key.Name != "dev-kube-apiserver" && key.Name != "dev-scheduler-config" {
+			if _, ok := obj.(*lodiav1alpha1.ControlPlane); !ok && key.Name != "dev-scheduler-config" {
 				gets.Add(1)
 			}
 			return c.Get(ctx, key, obj, opts...)
@@ -998,40 +949,6 @@ func TestAHeldCreateThatFailsMidPassIsFinishedByTheNextPass(t *testing.T) {
 	if stamp := deployment(t, cp, "kube-scheduler").Annotations[lodiav1alpha1.OperatorRevisionAnnotation]; stamp != next {
 		t.Errorf("the scheduler is stamped %q, want %s", stamp, next)
 	}
-}
-
-func TestAHeldPassThatGetsNoAnswerToItsLiveReadOfADeploymentTheCacheLacksSendsNoDeployment(t *testing.T) {
-	cp := running(t)
-	pause(t, cp)
-	grant(t, cp, previous)
-	before := objectsOf(t, cp)
-	scheduler := client.ObjectKey{Namespace: cp.Namespace, Name: "dev-kube-scheduler"}
-	unanswered := apierrors.NewServiceUnavailable("injected")
-	var reads atomic.Int32
-	cache := interceptor.NewClient(unpaused(), interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if _, ok := obj.(*appsv1.Deployment); ok && key == scheduler {
-				return apierrors.NewNotFound(appsv1.Resource("deployments"), key.Name)
-			}
-			return c.Get(ctx, key, obj, opts...)
-		},
-	})
-	r := operatorAt(noControlPlaneWrite(t, cache), next)
-	r.Reader = interceptor.NewClient(k8s, interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if _, ok := obj.(*appsv1.Deployment); ok && key == scheduler && reads.Add(1) > 1 {
-				return unanswered
-			}
-			return c.Get(ctx, key, obj, opts...)
-		},
-	})
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !errors.Is(err, unanswered) {
-		t.Errorf("the pass returned %v, want the error of the read that got no answer", err)
-	}
-	if n := reads.Load(); n < 2 {
-		t.Errorf("the pass read the scheduler's Deployment %d times from the API server, want a second read to fail", n)
-	}
-	expectNoWrites(t, cp, before, "a held pass whose live read of the scheduler's Deployment got no answer")
 }
 
 func TestAStampThatDoesNotFitTheFieldIsNotReported(t *testing.T) {

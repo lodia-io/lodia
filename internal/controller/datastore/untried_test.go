@@ -36,9 +36,9 @@ func TestAHeldPassReportsAWriteNoDryRunCanTry(t *testing.T) {
 	}, &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: ns}})
 	create(t, configuration)
 	t.Cleanup(func() { _ = client.IgnoreNotFound(k8s.Delete(context.Background(), configuration)) })
-	granted, held := operatorAt(unpaused(k8s), previousRevision), operatorAt(unpaused(k8s), revision)
+	held := operatorAt(unpaused(k8s), revision)
 	testenv.Eventually(t, func() error {
-		if _, err := passOf(t, granted, ns, name); !apistatus.Refused(err) {
+		if _, err := passOf(t, operatorAt(unpaused(k8s), previousRevision), ns, name); !apistatus.Refused(err) {
 			return fmt.Errorf("a granted pass under the webhook returned %w", err)
 		}
 		return nil

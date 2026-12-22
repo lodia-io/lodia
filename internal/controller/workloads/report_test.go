@@ -4,19 +4,15 @@
 package workloads_test
 
 import (
-	"context"
 	"fmt"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -137,24 +133,4 @@ func TestAComponentReportsTheVersionOfItsImageOnceEveryReplicaRunsIt(t *testing.
 	markAvailable(t, deployment(t, cp, "kube-controller-manager"))
 	markAvailable(t, deployment(t, cp, "kube-scheduler"))
 	expectVersions(t, cp, "v1.38.2 v1.38.2 v1.38.2")
-}
-
-func TestAGatewayPassReadsTheControlPlaneLiveOnce(t *testing.T) {
-	cp := gatewayRunning(t)
-	var live atomic.Int32
-	counting := interceptor.NewClient(k8s, interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-				live.Add(1)
-			}
-			return c.Get(ctx, key, obj, opts...)
-		},
-	})
-	r := &workloads.Reconciler{Client: k8s, Reader: counting, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-	if _, err := decide(t, r, cp); err != nil {
-		t.Fatal(err)
-	}
-	if n := live.Load(); n != 1 {
-		t.Errorf("the pass read the ControlPlane live %d times, want once, the check of a reconciler without a record of its writes", n)
-	}
 }

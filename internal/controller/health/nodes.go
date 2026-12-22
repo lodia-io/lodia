@@ -68,6 +68,7 @@ type NodesReconciler struct {
 	client.Client
 	// Reader reads past the cache.
 	Reader client.Reader
+	Record *consistency.Record
 	// Secrets reads copies (internal/secretcache), since the cache drops the data.
 	Secrets         client.Reader
 	Events          events.EventRecorder
@@ -87,8 +88,7 @@ type NodesReconciler struct {
 	samples map[types.NamespacedName]*sampling
 	clients *tenantclient.Clients
 	// counts is for Counts: a pass writes its sampling without mu.
-	counts  map[types.NamespacedName]nodeCount
-	written consistency.Writes
+	counts map[types.NamespacedName]nodeCount
 }
 
 type nodeCount struct {
@@ -180,11 +180,20 @@ func nodesPassWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 
 func (r *NodesReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	now := r.Clock.Now()
+	ctx, begins, err := r.Record.Begin(ctx, req.NamespacedName)
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "read what the cache may lack")
+		r.unread(req.NamespacedName)
+		result, _ := r.again(now, false)
+		return result, nil
+	}
+	if !begins {
+		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
+	}
 	stored := &lodiav1alpha1.ControlPlane{}
 	if err := r.Get(ctx, req.NamespacedName, stored); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.forget(req.NamespacedName)
-			r.written.Forget(req.NamespacedName)
 			return ctrl.Result{}, nil
 		}
 		// No path returns an error, as again says.
@@ -197,16 +206,6 @@ func (r *NodesReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if !cp.DeletionTimestamp.IsZero() || ptr.Deref(cp.Spec.Paused, false) {
 		r.forget(req.NamespacedName)
 		return ctrl.Result{}, nil
-	}
-	usable, err := r.written.Usable(ctx, r.Reader, cp)
-	if err != nil {
-		logf.FromContext(ctx).Error(err, "read the ControlPlane")
-		r.unread(req.NamespacedName)
-		result, _ := r.again(now, false)
-		return result, nil
-	}
-	if !usable {
-		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
 	s := r.sampling(req.NamespacedName, cp.UID)
 	if !s.due.IsZero() && r.SampleLag != nil {
@@ -523,7 +522,7 @@ func kubeletVersion(reported string) *version.Version {
 // report takes no nodes without a list of this run, and no condition where the pass found nothing: then what stands stays.
 // No health beside a condition means no hold: the record of one goes.
 func (r *NodesReconciler) report(ctx context.Context, stored *lodiav1alpha1.ControlPlane, nodes *lodiav1alpha1.NodesStatus, health *lodiav1alpha1.HealthStatus, c *metav1.Condition) error {
-	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: NodesFieldManager, Events: r.Events, Writes: &r.written}
+	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: NodesFieldManager, Events: r.Events}
 	_, err := statuswrite.Write(ctx, w, stored, func(next *lodiav1alpha1.ControlPlane) {
 		if c == nil {
 			if meta.FindStatusCondition(next.Status.Conditions, lodiav1alpha1.ConditionControllerManagerHeld) == nil {

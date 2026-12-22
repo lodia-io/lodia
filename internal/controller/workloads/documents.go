@@ -14,7 +14,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/ptr"
@@ -28,6 +27,7 @@ import (
 	"go.lodia.io/lodia/internal/admissionpolicy"
 	"go.lodia.io/lodia/internal/apistatus"
 	publicdiscovery "go.lodia.io/lodia/internal/discovery"
+	"go.lodia.io/lodia/internal/objectwrite"
 	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/sakeys"
 )
@@ -44,7 +44,7 @@ type publication struct {
 // publish writes the documents while the public issuer is wanted or still accepted, on a held pass, too
 // (docs/decisions/public-discovery.md).
 // A nil publication stops the pass.
-func (r *Reconciler) publish(ctx context.Context, cp *lodiav1alpha1.ControlPlane, wanted string, list []lodiav1alpha1.ServiceAccountIssuer, now time.Time) (*publication, error) {
+func (r *Reconciler) publish(ctx context.Context, cp *lodiav1alpha1.ControlPlane, pass *objectwrite.Pass, wanted string, list []lodiav1alpha1.ServiceAccountIssuer, now time.Time) (*publication, error) {
 	if r.DiscoveryURL == "" {
 		return &publication{}, nil
 	}
@@ -122,26 +122,32 @@ func (r *Reconciler) publish(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 	}
 	key := client.ObjectKeyFromObject(cp)
 	paced := r.replacesAfter(key).Sub(now)
-	written, err := r.writeDocuments(ctx, doc)
+	result := pass.Apply(ctx, objectwrite.Object{Render: doc, Always: true})[0]
+	if result.Owner != nil {
+		pub.unserved = unpublished + ": " + objectwrite.Foreign("Workloads", result)
+		return pub, nil
+	}
+	written, err := result.Stored, result.Err()
 	if again, discardErr := r.replaced(ctx, doc, written, err, &from, paced > 0); discardErr != nil {
 		err = discardErr
 	} else if again {
-		written, err = r.writeDocuments(ctx, doc)
+		// The cache may still show the one deleted.
+		written, err = pass.Send(ctx, doc)
 		// By the API server's clock, which is behind, it still came too early.
-		if err == nil && written.CreationTimestamp.Before(&from) {
-			paced = from.Sub(written.CreationTimestamp.Time)
+		if err == nil && created(written).Before(&from) {
+			paced = from.Sub(created(written).Time)
 			r.pace(key, time.Now().Add(paced))
 		}
 	}
 	switch {
 	case err != nil:
 		return r.failed(pub, unpublished, doc.Name, err)
-	case written.DeletionTimestamp != nil:
+	case written.GetDeletionTimestamp() != nil:
 		if err := r.dropFinalizers(ctx, written); err != nil {
 			return r.failed(pub, unpublished, doc.Name, err)
 		}
 		pub.unserved = r.beingDeleted(unpublished, doc.Name)
-	case written.CreationTimestamp.Before(&from):
+	case created(written).Before(&from):
 		pub.unserved = fmt.Sprintf("%s until ConfigMap %s/%s is written again after %s, %s after the ValidatingAdmissionPolicy %s, which guards their writes, and its binding were created",
 			unpublished, doc.Namespace, doc.Name, from.UTC().Format(time.RFC3339), publicdiscovery.PolicyGrace, name)
 		pub.requeue = paced
@@ -178,18 +184,19 @@ func (r *Reconciler) kept(ctx context.Context, pub *publication, doc *metav1.Par
 
 // replaced deletes a ConfigMap that no apply can make right, and says whether it did.
 // That is one from before the end of the write policy's grace, or one that somebody made immutable.
-func (r *Reconciler) replaced(ctx context.Context, doc, written *corev1.ConfigMap, err error, from *metav1.Time, paced bool) (bool, error) {
+func (r *Reconciler) replaced(ctx context.Context, doc, written client.Object, err error, from *metav1.Time, paced bool) (bool, error) {
 	stale := written
 	switch {
-	case err == nil && written.DeletionTimestamp == nil && written.CreationTimestamp.Before(from) && !paced:
+	case err == nil && written.GetDeletionTimestamp() == nil && created(written).Before(from) && !paced:
 	case apierrors.IsInvalid(err):
-		stale = &corev1.ConfigMap{}
-		if readErr := r.Reader.Get(ctx, client.ObjectKeyFromObject(doc), stale); readErr != nil {
+		live := &corev1.ConfigMap{}
+		if readErr := r.Reader.Get(ctx, client.ObjectKeyFromObject(doc), live); readErr != nil {
 			return false, client.IgnoreNotFound(readErr)
 		}
-		if !ptr.Deref(stale.Immutable, false) {
+		if !ptr.Deref(live.Immutable, false) {
 			return false, nil
 		}
+		stale = live
 	default:
 		return false, nil
 	}
@@ -335,14 +342,7 @@ func (r *Reconciler) keySet(ctx context.Context, cp *lodiav1alpha1.ControlPlane)
 	return set, "", nil
 }
 
-func (r *Reconciler) writeDocuments(ctx context.Context, doc *corev1.ConfigMap) (*corev1.ConfigMap, error) {
-	applied, err := r.applied(ctx, doc)
-	if err != nil {
-		return nil, err
-	}
-	written := &corev1.ConfigMap{}
-	return written, runtime.DefaultUnstructuredConverter.FromUnstructured(applied.Object, written)
-}
+func created(obj client.Object) *metav1.Time { return new(obj.GetCreationTimestamp()) }
 
 func (r *Reconciler) documentsOf(_ context.Context, doc client.Object) []reconcile.Request {
 	name, namespace := doc.GetLabels()[lodiav1alpha1.ControlPlaneLabel], doc.GetLabels()[publicdiscovery.ControlPlaneNamespaceLabel]

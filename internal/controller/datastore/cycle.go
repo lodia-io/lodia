@@ -76,6 +76,7 @@ type BackupRehearsalReconciler struct {
 	client.Client
 	// Reader must not be a cache.
 	Reader     client.Reader
+	Record     *consistency.Record
 	Events     events.EventRecorder
 	Druid      *etcddruid.Engine
 	EtcdClient func(ctx context.Context, etcd *etcddruid.Store) (*clientv3.Client, error)
@@ -85,8 +86,6 @@ type BackupRehearsalReconciler struct {
 	OperatorImage string
 	// Sample gives the size of the database that a rehearsal restores, if the etcd was sampled.
 	Sample func(key types.NamespacedName, uid types.UID) (EtcdSample, bool)
-
-	written consistency.Writes
 }
 
 func (r *BackupRehearsalReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
@@ -165,23 +164,20 @@ func onJob(err error) error {
 
 func (r *BackupRehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	defer consistency.ComeBack(&result, &err)
+	ctx, begins, err := r.Record.Begin(ctx, req.NamespacedName)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !begins {
+		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
+	}
 	stored := &lodiav1alpha1.ControlPlane{}
 	if err := r.Get(ctx, req.NamespacedName, stored); err != nil {
-		if apierrors.IsNotFound(err) {
-			r.written.Forget(req.NamespacedName)
-		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	cp := backupRehearsalReads(stored)
 	if !cp.DeletionTimestamp.IsZero() || ptr.Deref(cp.Spec.Paused, false) {
 		return ctrl.Result{}, nil
-	}
-	usable, err := r.written.Usable(ctx, r.Reader, cp)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if !usable {
-		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
 	etcd, err := r.Druid.Get(ctx, r.Client, cp)
 	if err != nil {
@@ -214,7 +210,7 @@ func (r *BackupRehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 
 func (r *BackupRehearsalReconciler) report(ctx context.Context, stored *lodiav1alpha1.ControlPlane, c metav1.Condition) error {
 	c.ObservedGeneration = stored.Generation
-	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: BackupRehearsalFieldManager, Events: r.Events, Writes: &r.written}
+	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: BackupRehearsalFieldManager, Events: r.Events}
 	_, err := statuswrite.Write(ctx, w, stored, func(next *lodiav1alpha1.ControlPlane) {
 		meta.SetStatusCondition(&next.Status.Conditions, c)
 	})

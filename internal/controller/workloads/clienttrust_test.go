@@ -192,35 +192,6 @@ func TestABundleGoneOrWithoutAStampOrStampedEarlierRollsNothingBack(t *testing.T
 	}
 }
 
-func TestACacheBehindTheBundleAndAFinishedRollRollsNothingBack(t *testing.T) {
-	cp := reducedOnce(t)
-	stale := deployment(t, cp, "kube-apiserver")
-	stampBundle(t, cp, secondReduction)
-	eventuallyReduces(t, cp, secondReduction+" none none")
-	markAvailable(t, deployment(t, cp, "kube-apiserver"))
-	eventuallyReported(t, cp, secondReduction)
-	pause(t, cp)
-	before := generationsOf(t, cp)
-	reconcileThrough(t, cp, unpaused(func(key client.ObjectKey, obj client.Object) {
-		switch o := obj.(type) {
-		case *metav1.PartialObjectMetadata:
-			if key.Name == lodiav1alpha1.ClientCASecret.Name(cp.Name) {
-				o.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation] = firstReduction
-			}
-		case *appsv1.Deployment:
-			if key.Name == stale.Name {
-				stale.DeepCopyInto(o)
-			}
-		}
-	}))
-	if got := reportedReduction(t, cp); got != secondReduction {
-		t.Errorf("a pass on a cache behind the bundle and the roll reports %s, want %s", got, secondReduction)
-	}
-	if after := generationsOf(t, cp); !maps.Equal(after, before) {
-		t.Errorf("a pass on a cache behind the bundle and the roll rolled %v to %v", before, after)
-	}
-}
-
 func TestABundleLostOrReadBehindDuringARollMovesNoTemplateBack(t *testing.T) {
 	for name, pass := range map[string]func(*testing.T, *lodiav1alpha1.ControlPlane){
 		"a bundle deleted, then written again": func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {

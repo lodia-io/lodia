@@ -28,13 +28,11 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
-	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/utils/clock"
 	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/yaml"
@@ -87,7 +85,7 @@ func TestALoadBalancerControlPlaneWaitsForItsEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	options.DefaultNamespaces = map[string]cache.Config{cp.Namespace: {}}
+	options.NewInformer = testenv.Within(cp.Namespace)
 	options.ReaderFailOnMissingInformer = true
 	mgr, err := ctrl.NewManager(controllerCfg, ctrl.Options{
 		Scheme:                 scheme,
@@ -99,7 +97,11 @@ func TestALoadBalancerControlPlaneWaitsForItsEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := newReconciler(time.Hour)
-	r.Client, r.Reader = mgr.GetClient(), mgr.GetAPIReader()
+	recorded, err := testenv.Records(mgr, operator.Served{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Record, r.Client, r.Reader = recorded()
 	if err := r.SetupWithManager(mgr, 10); err != nil {
 		t.Fatal(err)
 	}
@@ -727,7 +729,7 @@ type failingApply struct {
 }
 
 func (c failingApply) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-	if s, ok := obj.(*corev1ac.SecretApplyConfiguration); ok && *s.GetName() == c.secret {
+	if s, ok := obj.(client.Object); ok && s.GetName() == c.secret {
 		return errors.New("the API server refused the apply")
 	}
 	return c.Client.Apply(ctx, obj, opts...)

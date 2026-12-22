@@ -64,6 +64,7 @@ type Reconciler struct {
 	client.Client
 	// Reader must not be a cache.
 	Reader client.Reader
+	Record *consistency.Record
 	Events events.EventRecorder
 	Clock  clock.PassiveClock
 	// Revision is the running operator's, which Lifecycle grants (docs/decisions/release-by-grant.md).
@@ -74,8 +75,7 @@ type Reconciler struct {
 	// MaxConcurrentRehearsals at 0 means that no minor step is rehearsed.
 	MaxConcurrentRehearsals int
 
-	slots   fence.Fence
-	written consistency.Writes
+	slots fence.Fence
 }
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
@@ -118,19 +118,16 @@ func (r *Reconciler) controlPlanesOn(ctx context.Context, class client.Object) [
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	defer consistency.ComeBack(&result, &err)
-	cp := &lodiav1alpha1.ControlPlane{}
-	if err := r.Get(ctx, req.NamespacedName, cp); err != nil {
-		if apierrors.IsNotFound(err) {
-			r.written.Forget(req.NamespacedName)
-		}
-		return ctrl.Result{}, client.IgnoreNotFound(err)
-	}
-	usable, err := r.written.Usable(ctx, r.Reader, cp)
+	ctx, begins, err := r.Record.Begin(ctx, req.NamespacedName)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if !usable {
+	if !begins {
 		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
+	}
+	cp := &lodiav1alpha1.ControlPlane{}
+	if err := r.Get(ctx, req.NamespacedName, cp); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	gathered, err := r.gather(ctx, cp, r.Client)
 	if err != nil {
@@ -152,7 +149,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 		}
 		d = decide(gathered)
 	}
-	written, err := statuswrite.Write(ctx, statuswrite.Writer{Client: r.Client, Manager: FieldManager, Events: r.Events, Writes: &r.written}, cp, d.set)
+	written, err := statuswrite.Write(ctx, statuswrite.Writer{Client: r.Client, Manager: FieldManager, Events: r.Events}, cp, d.set)
 	if d.takesSlot {
 		err = r.slots.Wrote(ctx, r.Client, written, err)
 	}
@@ -242,7 +239,7 @@ func rollingOut(cp *lodiav1alpha1.ControlPlane) []string {
 	var rolling []string
 	for _, c := range counts {
 		switch {
-		// Its controller has not observed the spec yet, or the Deployment is gone.
+		// Its controller has not taken up the last change yet, or the Deployment is gone.
 		case c.count.UpdatedReplicas == nil:
 			rolling = append(rolling, fmt.Sprintf("%s: its updated %s are not reported yet", c.name, c.unit))
 		case *c.count.UpdatedReplicas < ptr.Deref(c.count.DesiredReplicas, 0):

@@ -31,7 +31,6 @@ import (
 	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/config"
@@ -98,8 +97,13 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		env.Fatal("manager", err)
 	}
-	managerReads = &pausedReads{Client: mgr.GetClient(), paused: map[client.ObjectKey]int64{}}
-	if err := (&health.Reconciler{Client: managerReads, Reader: mgr.GetAPIReader(), Secrets: secretcache.New(mgr.GetCache(), mgr.GetAPIReader()), FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: 2 * time.Second, Clock: clock.RealClock{}}).SetupWithManager(mgr, 1); err != nil {
+	recorded, err := testenv.Records(mgr, operator.Served{})
+	if err != nil {
+		env.Fatal("records", err)
+	}
+	record, recording, reader := recorded()
+	managerReads = &pausedReads{Client: recording, paused: map[client.ObjectKey]int64{}}
+	if err := (&health.Reconciler{Client: managerReads, Reader: reader, Record: record, Secrets: secretcache.New(mgr.GetCache(), mgr.GetAPIReader()), FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: 2 * time.Second, Clock: clock.RealClock{}}).SetupWithManager(mgr, 1); err != nil {
 		env.Fatal("controller", err)
 	}
 	env.StartManager(mgr)
@@ -113,15 +117,7 @@ func newManager(scheme *runtime.Scheme, skipNameValidation bool, namespaces ...s
 	}
 	options.ReaderFailOnMissingInformer = true
 	if len(namespaces) > 0 {
-		for kind, byObject := range options.ByObject {
-			if _, ok := kind.(*lodiav1alpha1.ControlPlane); ok {
-				byObject.Namespaces = map[string]cache.Config{}
-				for _, ns := range namespaces {
-					byObject.Namespaces[ns] = cache.Config{}
-				}
-				options.ByObject[kind] = byObject
-			}
-		}
+		options.NewInformer = testenv.Within(namespaces...)
 	}
 	return ctrl.NewManager(healthRole, ctrl.Options{
 		Scheme:     scheme,
@@ -178,39 +174,11 @@ func TestReachableFollowsTheProbe(t *testing.T) {
 	}
 }
 
-func frozenCache(held *lodiav1alpha1.ControlPlane, lostAnswers int) client.WithWatch {
-	return interceptor.NewClient(k8s, interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok && key == client.ObjectKeyFromObject(held) {
-				held.DeepCopyInto(cp)
-				return nil
-			}
-			return c.Get(ctx, key, obj, opts...)
-		},
-		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
-			if err := c.SubResource(subResource).Patch(ctx, obj, patch, opts...); err != nil || lostAnswers == 0 {
-				return err
-			}
-			lostAnswers--
-			return errors.New("the answer to the write was lost")
-		},
-	})
-}
-
 func TestAPassOnACacheBehindHealthsLastWriteSendsNoRequest(t *testing.T) {
 	cp := controlPlane(t)
-	pause(t, cp)
-	updateSpec(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Finalizers = []string{"test.lodia.io/keep"} })
-	publish(t, cp, serve(t))
-	behind := get(t, cp)
-	behind.Spec.Paused = new(false)
-	r := &health.Reconciler{Client: unpaused(t, cp), Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: time.Second, Clock: clock.RealClock{}}
-	reconcile(t, r, cp)
-	if get(t, cp).ResourceVersion == behind.ResourceVersion {
-		t.Fatal("the first pass wrote no status")
-	}
 	var requests testenv.Requests
-	r.Client, r.Reader, r.Secrets = requests.Cache(k8s, behind), requests.Server(k8s), requests.Server(k8s)
+	server := requests.Server(k8s)
+	r := &health.Reconciler{Client: server, Reader: server, Record: testenv.Behind(t, cp), Secrets: server, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: time.Second, Clock: clock.RealClock{}}
 	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 	if err != nil || result.RequeueAfter != consistency.Stale || requests.Sent() != 0 {
 		t.Errorf("a pass on a cache behind Health's last write returned %+v, %v after %d requests, want a requeue after %s and none", result, err, requests.Sent(), consistency.Stale)
@@ -236,35 +204,6 @@ func TestAPassWhoseStatusWritesConflictComesBackWithoutAnError(t *testing.T) {
 	}
 	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "waiting for PKI to write the CA bundle dev-ca-bundle"); err != nil {
 		t.Error(err)
-	}
-}
-
-func TestAWriteWhoseAnswerIsLostIsReadLiveInTheNextPass(t *testing.T) {
-	cp := controlPlane(t)
-	e := serve(t)
-	writeBundle(t, cp, e)
-	publish(t, cp, e)
-	testenv.Eventually(t, func() error {
-		return expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered())
-	})
-	pause(t, cp)
-	held := get(t, cp)
-	held.Spec.Paused = new(false)
-	r := &health.Reconciler{Client: frozenCache(held, 1), Reader: k8s, Secrets: k8s, FailureThreshold: 1, DialContext: dialService, Period: time.Hour, Timeout: time.Second}
-
-	e.code.Store(http.StatusServiceUnavailable)
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err == nil {
-		t.Fatal("a pass whose status write answered an error returned none")
-	}
-	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, "api: "+e.url+" answered 503"); err != nil {
-		t.Fatal(err)
-	}
-	e.code.Store(http.StatusOK)
-	if result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil || result.RequeueAfter != consistency.Stale {
-		t.Errorf("the pass after a write whose answer was lost, on a cache without it, returned %+v, %v, want a requeue after %s", result, err, consistency.Stale)
-	}
-	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, "api: "+e.url+" answered 503"); err != nil {
-		t.Errorf("the pass after a write whose answer was lost, on a cache without it: %v", err)
 	}
 }
 
@@ -951,7 +890,7 @@ func decide(ctx context.Context, t *testing.T, r reconciler, cp *lodiav1alpha1.C
 	testenv.Eventually(t, func() error {
 		result, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 		if err == nil && result.RequeueAfter == consistency.Stale {
-			return errors.New("the pass found its copy of the ControlPlane behind the server's")
+			return errors.New("another write came before the pass's")
 		}
 		return nil
 	})

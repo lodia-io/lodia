@@ -16,13 +16,10 @@ import (
 	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
-	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
@@ -38,6 +35,7 @@ import (
 	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/fence"
+	"go.lodia.io/lodia/internal/objectwrite"
 	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/tenantclient"
@@ -64,6 +62,7 @@ type RehearsalReconciler struct {
 	client.Client
 	// Reader reads past the cache.
 	Reader client.Reader
+	Record *consistency.Record
 	// Secrets gives the data of a Secret, which the cache leaves out.
 	Secrets           client.Reader
 	Events            events.EventRecorder
@@ -81,14 +80,15 @@ type RehearsalReconciler struct {
 	// Dial is for tests.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 
-	places  fence.Fence
-	written consistency.Writes
+	places fence.Fence
 
 	mu      sync.Mutex
 	tenants *tenantclient.Clients
 	sweeps  map[types.UID]*sweep
 	// verdicts are when this operator last gave a verdict on a ControlPlane, or first saw a failed one, by its UID.
 	verdicts map[types.UID]verdictAt
+
+	memory objectwrite.Memory
 }
 
 type verdictAt struct {
@@ -145,11 +145,17 @@ func rehearsalWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 
 func (r *RehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	defer consistency.ComeBack(&result, &err)
+	ctx, begins, err := r.Record.Begin(ctx, req.NamespacedName)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !begins {
+		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
+	}
 	stored := &lodiav1alpha1.ControlPlane{}
 	if err := r.Get(ctx, req.NamespacedName, stored); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.forget(req.NamespacedName)
-			r.written.Forget(req.NamespacedName)
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -175,13 +181,6 @@ func (r *RehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	version, wanted := r.rehearsing(cp)
 	if !wanted {
 		return ctrl.Result{}, r.remove(ctx, cp, pod)
-	}
-	usable, err := r.written.Usable(ctx, r.Reader, cp)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if !usable {
-		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
 	verdict := verdictOf(cp, version)
 	if verdict != nil && verdict.Status == metav1.ConditionTrue {
@@ -259,22 +258,19 @@ func (r *RehearsalReconciler) start(ctx context.Context, cp, stored *lodiav1alph
 	}
 	rendered := rendering{cp: cp, images: images, signerImage: r.SignerImage, endpoint: &cp.Status.Endpoint, etcd: cp.Status.Datastore.EtcdServers, defaults: r.Resources, issuers: listedIssuers(cp, r.DiscoveryURL)}
 	pod := rendered.rehearsalCopy(version, cp.Generation, quota, etcd.Resources())
-	policy := copyPolicy(cp, r.OperatorNamespace, r.Network)
-	if held, err := r.policyHeld(ctx, cp, policy); err != nil || held != "" {
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		return ctrl.Result{RequeueAfter: time.Minute}, r.report(ctx, stored, version, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere, held)
+	policy := r.pass(cp).Apply(ctx, objectwrite.Object{Render: copyPolicy(cp, r.OperatorNamespace, r.Network)})[0]
+	if policy.Owner != nil {
+		return ctrl.Result{RequeueAfter: time.Minute}, r.report(ctx, stored, version, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere, objectwrite.Foreign("the rehearsal", policy))
 	}
-	if err := r.apply(ctx, policy); err != nil {
-		return ctrl.Result{}, r.refused(ctx, stored, version, "NetworkPolicy", policy.Name, err)
+	if err := policy.Err(); err != nil {
+		return ctrl.Result{}, r.refused(ctx, stored, version, policy.Name, err)
 	}
 	running, err := r.place(ctx, cp, pod)
 	switch {
 	case errors.Is(err, errCopied) || apierrors.IsAlreadyExists(err):
 		return ctrl.Result{RequeueAfter: copyGrace}, nil
 	case err != nil:
-		return ctrl.Result{}, r.refused(ctx, stored, version, "Pod", pod.GenerateName+"…", err)
+		return ctrl.Result{}, r.refused(ctx, stored, version, "Pod "+pod.GenerateName+"…", err)
 	case running >= r.MaxConcurrent:
 		if verdict != nil {
 			return ctrl.Result{RequeueAfter: placeAgain}, nil
@@ -513,18 +509,7 @@ func (r *RehearsalReconciler) remove(ctx context.Context, cp *lodiav1alpha1.Cont
 			return err
 		}
 	}
-	policy := &networkingv1.NetworkPolicy{}
-	key := client.ObjectKey{Namespace: cp.Namespace, Name: copyName(cp.Name)}
-	if err := r.Get(ctx, key, policy); err != nil {
-		return client.IgnoreNotFound(err)
-	}
-	if !metav1.IsControlledBy(policy, cp) {
-		return nil
-	}
-	if err := client.IgnoreNotFound(r.Delete(ctx, policy, client.Preconditions{UID: &policy.UID})); err != nil {
-		return fmt.Errorf("delete NetworkPolicy %s: %w", policy.Name, err)
-	}
-	return nil
+	return r.pass(cp).Delete(ctx, copyPolicy(cp, r.OperatorNamespace, r.Network))
 }
 
 func (r *RehearsalReconciler) deleteCopy(ctx context.Context, pod *corev1.Pod) error {
@@ -537,51 +522,21 @@ func (r *RehearsalReconciler) deleteCopy(ctx context.Context, pod *corev1.Pod) e
 	return nil
 }
 
-func (r *RehearsalReconciler) policyHeld(ctx context.Context, cp *lodiav1alpha1.ControlPlane, policy *networkingv1.NetworkPolicy) (string, error) {
-	current := &networkingv1.NetworkPolicy{}
-	err := r.Get(ctx, client.ObjectKeyFromObject(policy), current)
-	if apierrors.IsNotFound(err) {
-		err = r.Reader.Get(ctx, client.ObjectKeyFromObject(policy), current)
-	}
-	switch {
-	case apierrors.IsNotFound(err):
-		return "", nil
-	case err != nil:
-		return "", err
-	}
-	if owner := ownership.ControlledElsewhere(current, cp); owner != nil {
-		return elsewhere("NetworkPolicy", policy.Name, owner), nil
-	}
-	return "", nil
+// pass is never a held one: a rehearsal waits for no grant.
+func (r *RehearsalReconciler) pass(cp *lodiav1alpha1.ControlPlane) *objectwrite.Pass {
+	return objectwrite.Writer{Client: r.Client, Live: r.Reader, Manager: RehearsalFieldManager, Memory: &r.memory}.Pass(cp, false)
 }
 
-func elsewhere(kind, name string, owner *metav1.OwnerReference) string {
-	return fmt.Sprintf("another owner keeps %s %s by %s %s (UID %s); the rehearsal writes it once it is gone: the garbage collector deletes a previous ControlPlane's, any other owner's needs a person",
-		kind, name, owner.Kind, owner.Name, owner.UID)
-}
-
-func (r *RehearsalReconciler) apply(ctx context.Context, policy *networkingv1.NetworkPolicy) error {
-	content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(policy)
-	if err != nil {
-		return err
-	}
-	dropNulls(content)
-	if err := r.Apply(ctx, client.ApplyConfigurationFromUnstructured(&unstructured.Unstructured{Object: content}), client.FieldOwner(RehearsalFieldManager), client.ForceOwnership); err != nil {
-		return fmt.Errorf("apply NetworkPolicy %s: %w", policy.Name, err)
-	}
-	return nil
-}
-
-func (r *RehearsalReconciler) refused(ctx context.Context, stored *lodiav1alpha1.ControlPlane, version, kind, name string, err error) error {
+func (r *RehearsalReconciler) refused(ctx context.Context, stored *lodiav1alpha1.ControlPlane, version, named string, err error) error {
 	if !apistatus.Refused(err) {
 		return err
 	}
-	message := fmt.Sprintf("the API server refuses %s %s; the reason is in Lodia's log", kind, name)
+	message := fmt.Sprintf("the API server refuses %s; the reason is in Lodia's log", named)
 	return errors.Join(err, r.report(ctx, stored, version, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, message))
 }
 
 func (r *RehearsalReconciler) report(ctx context.Context, stored *lodiav1alpha1.ControlPlane, version string, status metav1.ConditionStatus, reason, message string) error {
-	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: RehearsalFieldManager, Events: r.Events, Writes: &r.written}
+	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: RehearsalFieldManager, Events: r.Events}
 	_, err := statuswrite.Write(ctx, w, stored, func(next *lodiav1alpha1.ControlPlane) {
 		next.Status.Rehearsal = lodiav1alpha1.RehearsalStatus{Version: version}
 		meta.SetStatusCondition(&next.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionRehearsed, Status: status, Reason: reason, Message: message, ObservedGeneration: stored.Generation})
@@ -590,6 +545,7 @@ func (r *RehearsalReconciler) report(ctx context.Context, stored *lodiav1alpha1.
 }
 
 func (r *RehearsalReconciler) forget(key types.NamespacedName) {
+	r.memory.Forget(key)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.tenants != nil {

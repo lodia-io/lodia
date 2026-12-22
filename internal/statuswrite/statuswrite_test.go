@@ -414,29 +414,22 @@ func TestAWriteOverWhatSomebodyHasChangedSinceTheReadIsAConflictAndSendsNothing(
 	} {
 		for _, lags := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, the cache behind it: %t", c.name, lags), func(t *testing.T) {
-				read := write(t, writer(), kept(t, controlPlane(t, namespace(t))), c.before...)
+				read := write(t, writer(), controlPlane(t, namespace(t)), c.before...)
 				theirs, err := statuswrite.Write(t.Context(), writer(), read, c.theirs)
 				if err != nil {
 					t.Fatal(err)
 				}
 				var n traffic
-				var writes consistency.Writes
 				w, sent, live := n.writer(k8s), 0, 0
 				if lags {
 					w, sent, live = n.writer(holding(read)), 1, 1
 				}
-				w.Writes = &writes
 				if _, err = statuswrite.Write(t.Context(), w, read, c.own); !apierrors.IsConflict(err) {
 					t.Errorf("error %v, want a conflict", err)
 				}
 				comesBack(t, err)
 				if got := stored(t, read); got.ResourceVersion != theirs.ResourceVersion {
 					t.Errorf("the status became %+v", got.Status)
-				}
-				for cached, want := range map[*lodiav1alpha1.ControlPlane]bool{read: false, theirs: true} {
-					if usable, err := writes.Usable(t.Context(), n.reader(), cached); err != nil || usable != want {
-						t.Errorf("a cached copy at %s gave %t, %v, want %t: theirs is %s", cached.ResourceVersion, usable, err, want, theirs.ResourceVersion)
-					}
 				}
 				n.were(t, sent, live)
 			})
@@ -552,77 +545,18 @@ func TestACancelledPassWritesNothingAndReturnsItsError(t *testing.T) {
 	}
 }
 
-func kept(t *testing.T, cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
-	t.Helper()
-	cp.Finalizers = []string{"test.lodia.io/keep"}
-	if err := k8s.Update(t.Context(), cp); err != nil {
-		t.Fatal(err)
-	}
-	return cp
-}
-
-func TestAWriteIsRecordedAtTheVersionItLeft(t *testing.T) {
-	before := kept(t, controlPlane(t, namespace(t)))
-	var writes consistency.Writes
-	w := writer()
-	w.Writes = &writes
-	written := write(t, w, before, condition(metav1.ConditionTrue, "written", earlier))
-	var n traffic
-	if usable, err := writes.Usable(t.Context(), n.reader(), before); err != nil || usable {
-		t.Errorf("a cached copy from before the write gave %t, %v, want false", usable, err)
-	}
-	if usable, err := writes.Usable(t.Context(), n.reader(), written); err != nil || !usable {
-		t.Errorf("a cached copy that holds the write gave %t, %v, want true", usable, err)
-	}
-	n.were(t, 0, 0)
-}
-
-func TestAWriteThatMayHaveLandedDropsTheRecord(t *testing.T) {
-	var writes consistency.Writes
-	w := writer()
-	w.Writes = &writes
-	recorded := write(t, w, kept(t, controlPlane(t, namespace(t))), condition(metav1.ConditionTrue, "recorded", earlier))
-	w.Client = interceptor.NewClient(k8s, interceptor.Funcs{SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
-		if err := c.SubResource(subResource).Patch(ctx, obj, patch, opts...); err != nil {
-			return err
-		}
-		return apierrors.NewServiceUnavailable("the answer was lost")
-	}})
-	if _, err := statuswrite.Write(t.Context(), w, recorded, set(condition(metav1.ConditionTrue, "landed", earlier))); !apierrors.IsServiceUnavailable(err) {
-		t.Fatalf("error %v, want ServiceUnavailable", err)
-	}
-	var n traffic
-	if usable, err := writes.Usable(t.Context(), n.reader(), recorded); err != nil || usable {
-		t.Errorf("a cached copy from before a write that landed gave %t, %v, want false", usable, err)
-	}
-	n.were(t, 0, 1)
-	if usable, err := writes.Usable(t.Context(), n.reader(), stored(t, recorded)); err != nil || !usable {
-		t.Errorf("a cached copy that holds the write that landed gave %t, %v, want true", usable, err)
-	}
-	n.were(t, 0, 1)
-}
-
-func TestAWriteThatConflictedOnAnEditSinceItsReadWaitsForALaterVersion(t *testing.T) {
-	read := kept(t, controlPlane(t, namespace(t)))
+func TestAWriteThatConflictedOnAnEditIsMadeByThePassOnTheEdit(t *testing.T) {
+	read := controlPlane(t, namespace(t))
 	edited := read.DeepCopy()
 	edited.Spec.Version = "v1.38.1"
 	if err := k8s.Update(t.Context(), edited); err != nil {
 		t.Fatal(err)
 	}
-	var writes consistency.Writes
-	w := statuswrite.Writer{Client: k8s, Manager: manager, Writes: &writes}
+	w := statuswrite.Writer{Client: k8s, Manager: manager}
 	decided := condition(metav1.ConditionTrue, "decided from the read", earlier)
 	if _, err := statuswrite.Write(t.Context(), w, read, set(decided)); !apierrors.IsConflict(err) {
 		t.Fatalf("error %v, want a conflict", err)
 	}
-	var n traffic
-	if usable, err := writes.Usable(t.Context(), n.reader(), read); err != nil || usable {
-		t.Errorf("a cached copy at the version the write conflicted on gave %t, %v, want false", usable, err)
-	}
-	if usable, err := writes.Usable(t.Context(), n.reader(), edited); err != nil || !usable {
-		t.Errorf("a cached copy at a later version gave %t, %v, want true", usable, err)
-	}
-	n.were(t, 0, 0)
 	if got := write(t, w, edited, decided); ready(got).Message != decided.Message {
 		t.Errorf("Ready is %+v after a pass on the edit", ready(got))
 	}

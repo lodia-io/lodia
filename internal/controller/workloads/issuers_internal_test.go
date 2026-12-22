@@ -4,7 +4,6 @@
 package workloads
 
 import (
-	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,10 +13,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
@@ -844,45 +839,6 @@ func TestTheValidationsAreKeptByTheIssuersAsAList(t *testing.T) {
 	}
 	if err := r.validate(cp, file, []string{"https://a.example.com,https://b.example.com"}, string(egress)); err == nil {
 		t.Error("the file naming the one issuer is admitted from the validation of two issuers whose join is its URL")
-	}
-}
-
-func TestAHeldPassListsTheIssuersOfTheTemplateTheAPIServerHolds(t *testing.T) {
-	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, lodiav1alpha1.AddToScheme} {
-		if err := add(scheme); err != nil {
-			t.Fatal(err)
-		}
-	}
-	cp := &lodiav1alpha1.ControlPlane{
-		ObjectMeta: metav1.ObjectMeta{Name: "team", Namespace: "ns", UID: "uid-1"},
-		Status:     lodiav1alpha1.ControlPlaneStatus{Target: &lodiav1alpha1.Target{OperatorRevision: older}},
-	}
-	at := func(issuers []string) *appsv1.Deployment {
-		d := apiServerAt(issuers, older)
-		meta := objectMeta(cp, deploymentName(cp.Name, apiServer))
-		meta.Labels[lodiav1alpha1.ComponentLabel] = apiServer
-		meta.Generation, meta.Annotations = d.Generation, d.Annotations
-		d.ObjectMeta = meta
-		return d
-	}
-	stored := at([]string{wURL, sURL})
-	r := &Reconciler{
-		Client:   fake.NewClientBuilder().WithScheme(scheme).WithObjects(at([]string{sURL, wURL})).Build(),
-		Reader:   fake.NewClientBuilder().WithScheme(scheme).WithObjects(stored).Build(),
-		Revision: running,
-	}
-	plan := planIssuers(issuerInputs{status: []lodiav1alpha1.ServiceAccountIssuer{{URL: sURL}, {URL: wURL}}, stored: stored, wanted: wURL, unset: defaultURL, held: true, revision: running, now: start})
-	render := at(plan.render)
-	_, template, err := r.writeObjects(t.Context(), cp, nil, []client.Object{render}, nil, &trial{}, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if template != nil {
-		t.Errorf("a held pass over a stored Deployment returns the template %v, want none, since it sent none", templateIssuers(template))
-	}
-	if got, want := issuersListed(plan.left(cmp.Or(template, plan.in.stored))), wURL+" "+sURL+"@"+stampAt(start); got != want {
-		t.Errorf("status lists %q, want %q, the template the API server holds, not the cache's", got, want)
 	}
 }
 

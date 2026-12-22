@@ -656,7 +656,7 @@ APIServerStatus is the API server's rollout and the endpoint the granted operato
 | --- | --- | --- |
 | `desiredReplicas` **required** | integer | How many the spec asks for. At least 0. |
 | `readyReplicas` **required** | integer | readyReplicas never exceeds desiredReplicas. At least 0. |
-| `updatedReplicas` | integer | updatedReplicas run the current spec and are available, where a Deployment's counts every replica of the current spec; absent until the controllers that roll them out have observed that spec. At least 0. |
+| `updatedReplicas` | integer | updatedReplicas run the current spec and are available, where a Deployment's counts every replica of the current spec; absent until the controllers that roll them out have taken up the last change. At least 0. |
 | `version` | string | The Kubernetes version of that render. |
 | `operatorRevision` | string | The operator revision of that render, which the annotation lodia.io/operator-revision on its objects records. |
 | `memberRestoreDetectionTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The memberRestore.detectionTime that every replica of the component has restarted for. |
@@ -692,7 +692,7 @@ ComponentStatus counts one component's replicas, those its Deployment asks for, 
 | --- | --- | --- |
 | `desiredReplicas` **required** | integer | How many the spec asks for. At least 0. |
 | `readyReplicas` **required** | integer | readyReplicas never exceeds desiredReplicas. At least 0. |
-| `updatedReplicas` | integer | updatedReplicas run the current spec and are available, where a Deployment's counts every replica of the current spec; absent until the controllers that roll them out have observed that spec. At least 0. |
+| `updatedReplicas` | integer | updatedReplicas run the current spec and are available, where a Deployment's counts every replica of the current spec; absent until the controllers that roll them out have taken up the last change. At least 0. |
 | `version` | string | The Kubernetes version of that render. |
 | `operatorRevision` | string | The operator revision of that render, which the annotation lodia.io/operator-revision on its objects records. |
 | `memberRestoreDetectionTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The memberRestore.detectionTime that every replica of the component has restarted for. |
@@ -736,7 +736,7 @@ DatastoreStatus is the store the API server uses. The Datastore controller write
 | `classRef` | [DatastoreClassStatus](#datastoreclassstatus) | The DatastoreClass a dedicated etcd was built from. |
 | `desiredReplicas` **required** | integer | How many the spec asks for. At least 0. |
 | `readyReplicas` **required** | integer | readyReplicas never exceeds desiredReplicas. At least 0. |
-| `updatedReplicas` | integer | updatedReplicas run the current spec and are available, where a Deployment's counts every replica of the current spec; absent until the controllers that roll them out have observed that spec. At least 0. |
+| `updatedReplicas` | integer | updatedReplicas run the current spec and are available, where a Deployment's counts every replica of the current spec; absent until the controllers that roll them out have taken up the last change. At least 0. |
 | `operatorRevision` | string | The operator revision the Etcd was rendered with. |
 
 ### DatastoreClassStatus

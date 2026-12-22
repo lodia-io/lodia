@@ -73,23 +73,11 @@ func pass(t *testing.T, cp, cached *lodiav1alpha1.ControlPlane, dial dialFunc, f
 
 func paused(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) }
 
-func kept(cp *lodiav1alpha1.ControlPlane) { cp.Finalizers = []string{"test.lodia.io/keep"} }
-
 func TestAPassOnACacheBehindTenantsLastWriteSendsNoRequest(t *testing.T) {
-	cp := controlPlane(t, "tenant-cache-behind", paused, kept)
-	refresh(t, cp)
-	behind := cp.DeepCopy()
-	behind.Spec.Paused = new(false)
-	r := &tenant.Reconciler{Client: unpaused{k8s}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, Dial: unreachable}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
-		t.Fatal(err)
-	}
-	if refresh(t, cp); cp.ResourceVersion == behind.ResourceVersion {
-		t.Fatal("the first pass wrote no status")
-	}
+	cp := controlPlane(t, "tenant-cache-behind")
 	var requests testenv.Requests
-	server := k8s.(client.WithWatch)
-	r.Client, r.Reader, r.Secrets = requests.Cache(server, behind), requests.Server(server), requests.Server(server)
+	server := requests.Server(k8s.(client.WithWatch))
+	r := &tenant.Reconciler{Client: server, Reader: server, Record: testenv.Behind(t, cp), Secrets: server, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, Dial: unreachable}
 	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 	if err != nil || result.RequeueAfter != consistency.Stale || requests.Sent() != 0 {
 		t.Errorf("a pass on a cache behind Tenant's last write returned %+v, %v after %d requests, want a requeue after %s and none", result, err, requests.Sent(), consistency.Stale)
@@ -383,11 +371,8 @@ func TestAPassThatWaitsSaysForWhatInOneWriteAndLeavesTheAddons(t *testing.T) {
 		expectStored(t, cp, older)
 	})
 
-	t.Run("APIServerReady is not True, and the cache is older than the API server", func(t *testing.T) {
+	t.Run("APIServerReady is not True", func(t *testing.T) {
 		cp := controlPlane(t, "tenant-addons-access", paused)
-		setAddons(t, cp, older)
-		refresh(t, cp)
-		stale := cp.DeepCopy()
 		setAddons(t, cp, version)
 		refresh(t, cp)
 		applyStatus(t, cp, tenant.FieldManager, map[string]any{"conditions": []any{
@@ -398,12 +383,8 @@ func TestAPassThatWaitsSaysForWhatInOneWriteAndLeavesTheAddons(t *testing.T) {
 		applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAPIServerReady, map[string]any{"conditions": []any{
 			conditionAt(lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, cp.Generation),
 		}})
-		made, err := pass(t, cp, stale, unreachable, nil)
-		if err != nil || len(made) != 0 {
-			t.Fatalf("a pass on the older cache returned %v after writing %+v, want nothing written", err, made)
-		}
 		refresh(t, cp)
-		made, err = pass(t, cp, cp.DeepCopy(), unreachable, nil)
+		made, err := pass(t, cp, cp.DeepCopy(), unreachable, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

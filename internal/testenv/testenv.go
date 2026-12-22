@@ -17,6 +17,7 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -25,12 +26,14 @@ import (
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/operator"
 )
 
@@ -212,6 +215,48 @@ func (e *Env) Manager(role *rest.Config, gatewayAPI bool, discovery operator.Dis
 		e.Fatal("manager", err)
 	}
 	return mgr
+}
+
+// Records gives a controller that mgr runs its record, its client and its reader as the operator does, over the kinds that mgr's role may watch.
+func Records(mgr ctrl.Manager, served operator.Served) (func() (*consistency.Record, client.Client, client.Reader), error) {
+	kinds, err := operator.Kinds(served)
+	if err != nil {
+		return nil, err
+	}
+	var watched []consistency.Kind
+	for _, k := range kinds {
+		ok, err := mayWatch(mgr, k.Object)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			watched = append(watched, k)
+		}
+	}
+	return operator.Records(mgr, watched)
+}
+
+func mayWatch(mgr ctrl.Manager, obj client.Object) (bool, error) {
+	gvk, err := apiutil.GVKForObject(obj, mgr.GetScheme())
+	if err != nil {
+		return false, ignore(err, runtime.IsNotRegisteredError)
+	}
+	mapping, err := mgr.GetRESTMapper().RESTMapping(gvk.GroupKind(), gvk.Version)
+	if err != nil {
+		return false, ignore(err, meta.IsNoMatchError)
+	}
+	review := &authorizationv1.SelfSubjectAccessReview{Spec: authorizationv1.SelfSubjectAccessReviewSpec{
+		ResourceAttributes: &authorizationv1.ResourceAttributes{Group: mapping.Resource.Group, Resource: mapping.Resource.Resource, Verb: "watch"},
+	}}
+	err = mgr.GetClient().Create(context.Background(), review)
+	return review.Status.Allowed, err
+}
+
+func ignore(err error, expected func(error) bool) error {
+	if expected(err) {
+		return nil
+	}
+	return err
 }
 
 func (e *Env) StartManager(mgr ctrl.Manager) context.Context {

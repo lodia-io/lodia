@@ -58,7 +58,12 @@ func TestMain(m *testing.M) {
 	env := testenv.Start(testenv.Options{})
 	k8s = env.Client
 	mgr := env.Manager(env.AsController("lifecycle"), false, operator.DiscoveryConfig{})
-	if err := (&lifecycle.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Clock: wall, Revision: runningRevision, MaxConcurrentRollouts: 5, Settling: settlingTime}).SetupWithManager(mgr, 1); err != nil {
+	recorded, err := testenv.Records(mgr, operator.Served{})
+	if err != nil {
+		env.Fatal("records", err)
+	}
+	record, recording, reader := recorded()
+	if err := (&lifecycle.Reconciler{Client: recording, Reader: reader, Record: record, Clock: wall, Revision: runningRevision, MaxConcurrentRollouts: 5, Settling: settlingTime}).SetupWithManager(mgr, 1); err != nil {
 		env.Fatal("controller", err)
 	}
 	env.StartManager(mgr)

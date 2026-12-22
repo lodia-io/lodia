@@ -31,7 +31,6 @@ const (
 	anonymousAPIServerHash         = "8b4dd991b765da06671bbcaec31345c4da4e270ca625f4db9ae13c2d3b850dc9"
 	anonymousControllerManagerHash = "bdb8f6f104f4b5818271c0ee79534da435cfcaef02014aa315c84852e998b182"
 	anonymousSchedulerHash         = "a465f6c4557327227c755b9b2a86ada2ee83b33905a1b5b156f3491ce22e119c"
-	auditedAPIServerHash           = "a8542f2b2663b90665e42636d6055266cb5960f4c6e5d96cce733b20c0c7f647"
 	anonymousAuthentication        = `{"kind":"AuthenticationConfiguration","apiVersion":"apiserver.config.k8s.io/v1","jwt":[],"anonymous":{"enabled":true,"conditions":[{"path":"/healthz"},{"path":"/livez"},{"path":"/readyz"},{"path":"/api/v1/namespaces/kube-public/configmaps/cluster-info"}]}}`
 )
 

@@ -67,6 +67,7 @@ type Reconciler struct {
 	client.Client
 	// Reader reads past the cache.
 	Reader client.Reader
+	Record *consistency.Record
 	// Secrets reads copies (internal/secretcache), since the cache drops the data.
 	Secrets          client.Reader
 	Events           events.EventRecorder
@@ -82,7 +83,6 @@ type Reconciler struct {
 	renewals map[types.NamespacedName]map[string]renewal
 	clients  *tenantclient.Clients
 	restores *semaphore.Weighted
-	written  consistency.Writes
 }
 
 type prober struct {
@@ -141,25 +141,24 @@ func access(cp *lodiav1alpha1.ControlPlane) bool {
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	defer consistency.ComeBack(&result, &err)
+	ctx, begins, err := r.Record.Begin(ctx, req.NamespacedName)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !begins {
+		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
+	}
 	stored := &lodiav1alpha1.ControlPlane{}
 	if err := r.Get(ctx, req.NamespacedName, stored); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.count(req.NamespacedName, false)
 			r.forget(req.NamespacedName)
-			r.written.Forget(req.NamespacedName)
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	cp := healthReads(stored)
 	if !cp.DeletionTimestamp.IsZero() || ptr.Deref(cp.Spec.Paused, false) {
 		return ctrl.Result{}, nil
-	}
-	usable, err := r.written.Usable(ctx, r.Reader, cp)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if !usable {
-		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
 	reachable, failed, err := r.reachable(ctx, cp)
 	if err != nil {
@@ -926,7 +925,7 @@ func previous(cp *lodiav1alpha1.ControlPlane, conditionType string) metav1.Condi
 
 // applyStatus takes nil for a condition that the pass did not look at, of which the generation alone moves on.
 func (r *Reconciler) applyStatus(ctx context.Context, stored *lodiav1alpha1.ControlPlane, reachable, leading *metav1.Condition) error {
-	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events, Writes: &r.written}
+	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events}
 	_, err := statuswrite.Write(ctx, w, stored, func(next *lodiav1alpha1.ControlPlane) {
 		for _, c := range []metav1.Condition{
 			ptr.Deref(reachable, previous(next, lodiav1alpha1.ConditionReachable)),

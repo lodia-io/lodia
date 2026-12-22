@@ -23,7 +23,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -32,6 +31,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/operator"
+	"go.lodia.io/lodia/internal/testenv"
 )
 
 func enforceRotations(t *testing.T) {
@@ -208,7 +208,7 @@ func TestAnObjectCreatedBesideATenantAtRestStartsItsRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	options.DefaultNamespaces = map[string]cache.Config{cp.Namespace: {}}
+	options.NewInformer = testenv.Within(cp.Namespace)
 	options.ReaderFailOnMissingInformer = true
 	mgr, err := ctrl.NewManager(controllerCfg, ctrl.Options{
 		Scheme:                 scheme,
@@ -221,7 +221,12 @@ func TestAnObjectCreatedBesideATenantAtRestStartsItsRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := longLived()
-	r.Client, r.Reader, r.SignerPropagation = mgr.GetClient(), mgr.GetAPIReader(), propagation
+	recorded, err := testenv.Records(mgr, operator.Served{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Record, r.Client, r.Reader = recorded()
+	r.SignerPropagation = propagation
 	if err := r.SetupWithManager(mgr, 1); err != nil {
 		t.Fatal(err)
 	}

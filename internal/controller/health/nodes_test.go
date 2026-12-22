@@ -39,6 +39,7 @@ import (
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/health"
+	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -505,20 +506,10 @@ func TestASamplingPassThatChangesNothingWritesNothing(t *testing.T) {
 
 func TestAPassOnACacheBehindTheNodesLastWriteSendsNoRequest(t *testing.T) {
 	cp := tenantControlPlane(t)
-	pause(t, cp)
-	updateSpec(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Finalizers = []string{"test.lodia.io/keep"} })
-	behind := get(t, cp)
-	behind.Spec.Paused = new(false)
-	start := time.Now().Truncate(time.Second)
-	r := nodesReconciler(clocktesting.NewFakePassiveClock(start))
-	r.Client = unpaused(t, cp)
-	joined(t, "a", corev1.ConditionTrue, start)
-	sample(t, r, cp)
-	if get(t, cp).ResourceVersion == behind.ResourceVersion {
-		t.Fatal("the first pass wrote no status")
-	}
 	var requests testenv.Requests
-	r.Client, r.Reader, r.Secrets = requests.Cache(k8s, behind), requests.Server(k8s), requests.Server(k8s)
+	server := requests.Server(k8s)
+	r := nodesReconciler(clock.RealClock{})
+	r.Client, r.Reader, r.Record, r.Secrets = server, server, testenv.Behind(t, cp), server
 	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 	if err != nil || result.RequeueAfter != consistency.Stale || requests.Sent() != 0 {
 		t.Errorf("a pass on a cache behind the nodes' last write returned %+v, %v after %d requests, want a requeue after %s and none", result, err, requests.Sent(), consistency.Stale)
@@ -548,43 +539,6 @@ func TestAPassOfTheNodesWhoseStatusWritesConflictComesBackAndLogsNoError(t *test
 		t.Errorf("a pass whose first status write alone conflicts returned %+v, %v and logged %v, want the period and no error", result, err, logged)
 	}
 	expectNodes(t, cp, nodesOf(1, 1, "v1.38.0"))
-}
-
-func TestAWriteOfStatusNodesWhoseAnswerIsLostIsReadLiveInTheNextPass(t *testing.T) {
-	cp := tenantControlPlane(t)
-	start := time.Now().Truncate(time.Second)
-	now := clocktesting.NewFakePassiveClock(start)
-	r := nodesReconciler(now)
-	joined(t, "a", corev1.ConditionTrue, start)
-	joined(t, "b", corev1.ConditionTrue, start)
-	sample(t, r, cp)
-	expectNodes(t, cp, nodesOf(2, 2, "v1.38.0"))
-	expectNotHeld(t, cp, silent(0, 2))
-
-	r.Client = frozenCache(get(t, cp), 1)
-	pass := func(at time.Duration) {
-		t.Helper()
-		renewNodeLease(t, "a", time.Now())
-		renewNodeLease(t, "b", time.Now())
-		now.SetTime(start.Add(at))
-		sample(t, r, cp)
-	}
-	joined(t, "c", corev1.ConditionTrue, start)
-	pass(30 * time.Second)
-	expectNodes(t, cp, nodesOf(3, 3, "v1.38.0"))
-	expectNotHeld(t, cp, silent(0, 3))
-	removeNode(t, "c")
-	renewNodeLease(t, "a", time.Now())
-	renewNodeLease(t, "b", time.Now())
-	now.SetTime(start.Add(60 * time.Second))
-	if result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil || result.RequeueAfter != consistency.Stale {
-		t.Errorf("the pass after a write whose answer was lost, on a cache without it, returned %+v, %v, want a requeue after %s", result, err, consistency.Stale)
-	}
-	expectNodes(t, cp, nodesOf(3, 3, "v1.38.0"))
-	r.Client = k8s
-	sample(t, r, cp)
-	expectNodes(t, cp, nodesOf(2, 2, "v1.38.0"))
-	expectNotHeld(t, cp, silent(0, 2))
 }
 
 func TestAWaitForAccessLeavesStatusNodesAndRestartsTheClock(t *testing.T) {
@@ -672,13 +626,15 @@ func TestAPassOnACacheHoldingAPredecessorLeavesTheSuccessorAlone(t *testing.T) {
 				return err
 			}
 			if plane, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-				plane.UID = "5e1f7c3a-0000-4000-8000-00000000dead"
+				plane.UID, plane.ResourceVersion = "5e1f7c3a-0000-4000-8000-00000000dead", "1"
 				meta.SetStatusCondition(&plane.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionControllerManagerHeld, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonNotHeld, Message: "the predecessor's"})
 			}
 			return nil
 		},
 	})
-	sample(t, r, cp)
+	if result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil || result.RequeueAfter != consistency.Stale {
+		t.Errorf("a pass on a predecessor's cached copy returned %+v, %v, want a requeue after %s", result, err, consistency.Stale)
+	}
 	got := &lodiav1alpha1.ControlPlane{}
 	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(cp), got); err != nil {
 		t.Fatal(err)
@@ -865,16 +821,17 @@ func TestAFailingPassReturnsNoError(t *testing.T) {
 	})
 	for _, c := range []struct {
 		failing string
+		record  *consistency.Record
 		client  client.WithWatch
 		reader  client.Reader
 	}{
-		{"the read of the ControlPlane", failingGet(isControlPlane), k8s},
-		{"the live read of the ControlPlane", k8s, failingGet(isControlPlane)},
-		{"the read of Lodia's kubeconfig", k8s, failingGet(isKubeconfig)},
-		{"the status write", failingWrite, k8s},
+		{"the list that a record starts with", testenv.Unlisted(t, injected), k8s, k8s},
+		{"the read of the ControlPlane", nil, failingGet(isControlPlane), k8s},
+		{"the read of Lodia's kubeconfig", nil, k8s, failingGet(isKubeconfig)},
+		{"the status write", nil, failingWrite, k8s},
 	} {
 		r := nodesReconciler(now)
-		r.Client, r.Reader, r.Secrets = c.client, c.reader, c.reader
+		r.Record, r.Client, r.Reader, r.Secrets = c.record, c.client, c.reader, c.reader
 		sample(t, r, cp)
 		if t.Failed() {
 			t.Fatalf("a pass whose %s failed", c.failing)
@@ -974,13 +931,17 @@ func (o kubeconfigOverride) Get(ctx context.Context, key client.ObjectKey, obj c
 	return nil
 }
 
-func startNodes(t *testing.T, namespaces []string, register func(ctrl.Manager) error) {
+func startNodes(t *testing.T, namespaces []string, register func(mgr ctrl.Manager, recorded func() (*consistency.Record, client.Client, client.Reader)) error) {
 	t.Helper()
 	mgr, err := newManager(k8s.Scheme(), true, namespaces...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := register(mgr); err != nil {
+	recorded, err := testenv.Records(mgr, operator.Served{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := register(mgr, recorded); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1021,9 +982,10 @@ func TestATenantWhoseAPIServerHangsDoesNotStopAnothersSamples(t *testing.T) {
 	writeKubeconfig(t, good, tenantKubeconfig)
 
 	const timeout = 5 * time.Second
-	startNodes(t, []string{hanging, healthy}, func(mgr ctrl.Manager) error {
+	startNodes(t, []string{hanging, healthy}, func(mgr ctrl.Manager, recorded func() (*consistency.Record, client.Client, client.Reader)) error {
+		record, recording, reader := recorded()
 		return (&health.NodesReconciler{
-			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(),
+			Client: recording, Reader: reader, Record: record,
 			Secrets: kubeconfigOverride{Reader: mgr.GetAPIReader(), key: client.ObjectKey{Namespace: hung.Namespace, Name: lodiav1alpha1.LodiaKubeconfigSecret.Name(hung.Name)}, kubeconfig: kubeconfig},
 			Period:  100 * time.Millisecond, Timeout: timeout,
 			SilentAfter: time.Second, NodeLeaseFailureFraction: 600, ReleaseAfter: time.Minute, MaxNodes: 5000, Clock: clock.RealClock{},
@@ -1052,9 +1014,10 @@ func TestAPassDoesNotDependOnThePublicEndpoint(t *testing.T) {
 	writeKubeconfig(t, cp, tenantKubeconfig)
 
 	var dialing, dialed atomic.Int32
-	startNodes(t, []string{ns}, func(mgr ctrl.Manager) error {
+	startNodes(t, []string{ns}, func(mgr ctrl.Manager, recorded func() (*consistency.Record, client.Client, client.Reader)) error {
+		record, recording, reader := recorded()
 		if err := (&health.Reconciler{
-			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: mgr.GetAPIReader(), FailureThreshold: failureThreshold,
+			Client: recording, Reader: reader, Record: record, Secrets: mgr.GetAPIReader(), FailureThreshold: failureThreshold,
 			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 				dialing.Add(1)
 				defer dialed.Add(1)
@@ -1064,8 +1027,9 @@ func TestAPassDoesNotDependOnThePublicEndpoint(t *testing.T) {
 		}).SetupWithManager(mgr, 1); err != nil {
 			return err
 		}
+		record, recording, reader = recorded()
 		return (&health.NodesReconciler{
-			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: mgr.GetAPIReader(), Period: time.Hour, Timeout: 10 * time.Second,
+			Client: recording, Reader: reader, Record: record, Secrets: mgr.GetAPIReader(), Period: time.Hour, Timeout: 10 * time.Second,
 			SilentAfter: 20 * time.Second, NodeLeaseFailureFraction: 600, MaxNodes: 5000, Clock: clock.RealClock{},
 		}).SetupWithManager(mgr, 1)
 	})

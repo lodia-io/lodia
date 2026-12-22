@@ -5,27 +5,27 @@ package datastore
 
 import (
 	"context"
-	"errors"
-	"fmt"
 
-	networkingv1 "k8s.io/api/networking/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	networkingv1ac "k8s.io/client-go/applyconfigurations/networking/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/etcddruid"
-	"go.lodia.io/lodia/internal/ownership"
+	"go.lodia.io/lodia/internal/objectwrite"
 )
 
-func (r *Reconciler) applyMembersPolicy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, tried *trial) (*metav1.Condition, error) {
-	policy, err := r.Druid.NetworkPolicy(cp, etcd, r.OperatorNamespace, r.Network)
+// applyMembersPolicy returns, beside a condition, the refusal for the log.
+func (r *Reconciler) applyMembersPolicy(ctx context.Context, p *pass, etcd *etcddruid.Store) (blocked *metav1.Condition, refused, failed error) {
+	policy, err := r.Druid.NetworkPolicy(p.cp, etcd, r.OperatorNamespace, r.Network)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return r.applyNetworkPolicy(ctx, cp, policy, tried)
+	conditions, refused, failed := applyPolicies(ctx, p, policy)
+	if len(conditions) > 0 {
+		blocked = &conditions[0]
+	}
+	return blocked, refused, failed
 }
 
 // applyJobPolicies comes before there is an Etcd, since a restore's copy needs its policy.
@@ -34,54 +34,30 @@ func (r *Reconciler) applyJobPolicies(ctx context.Context, p *pass) error {
 	if err != nil {
 		return err
 	}
-	for _, policy := range policies {
-		blocked, err := r.applyNetworkPolicy(ctx, p.cp, policy, p.tried)
-		if blocked == nil && err != nil {
-			return err
-		}
-		if blocked != nil {
-			p.jobPolicies = append(p.jobPolicies, *blocked)
-		}
-		p.refusal = errors.Join(p.refusal, err)
-	}
+	p.jobPolicies, p.refusal, p.failed = applyPolicies(ctx, p, policies...)
 	return nil
 }
 
-// applyNetworkPolicy writes in a held pass only a policy that is missing.
-// The condition says why it was not written, and a refusal returns an error for the log, too.
-func (r *Reconciler) applyNetworkPolicy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, policy *networkingv1ac.NetworkPolicyApplyConfiguration, tried *trial) (*metav1.Condition, error) {
-	key := client.ObjectKey{Namespace: cp.Namespace, Name: *policy.Name}
-	current := &networkingv1.NetworkPolicy{}
-	err := r.Get(ctx, key, current)
-	if apierrors.IsNotFound(err) {
-		// One that lost its label is outside the cache.
-		err = r.Reader.Get(ctx, key, current)
-	}
-	switch {
-	case apierrors.IsNotFound(err):
-	case err != nil:
-		return nil, err
-	default:
-		if ref := ownership.ControlledElsewhere(current, cp); ref != nil {
-			held := notReady(lodiav1alpha1.ReasonObjectsControlledElsewhere,
-				fmt.Sprintf("another owner keeps NetworkPolicy %s by %s %s (UID %s); the Datastore controller writes it once it is gone: the garbage collector deletes a previous ControlPlane's, any other owner's needs a person",
-					key.Name, ref.Kind, ref.Name, ref.UID))
-			return &held, nil
+// applyPolicies returns a condition for each policy that another owner keeps or the API server refuses.
+func applyPolicies(ctx context.Context, p *pass, policies ...*networkingv1ac.NetworkPolicyApplyConfiguration) (blocked []metav1.Condition, refused, failed error) {
+	objects := make([]objectwrite.Object, 0, len(policies))
+	for _, policy := range policies {
+		content, err := consistency.Content(policy)
+		if err != nil {
+			return nil, nil, err
 		}
-		if r.held(cp) {
-			if tried == nil {
-				return nil, nil
-			}
-			return nil, tried.answer("NetworkPolicy "+key.Name, r.Apply(ctx, policy, client.FieldOwner(FieldManager), client.ForceOwnership, client.DryRunAll), inTheLog)
+		objects = append(objects, objectwrite.Object{Render: content})
+	}
+	p.tries = append(p.tries, objects...)
+	results := p.writes.Apply(ctx, objects...)
+	for _, result := range results {
+		switch {
+		case result.Owner != nil:
+			blocked = append(blocked, notReady(lodiav1alpha1.ReasonObjectsControlledElsewhere, objectwrite.Foreign(writer, result)))
+		case result.Refused != nil:
+			blocked = append(blocked, notReady(lodiav1alpha1.ReasonRefused, "the API server refuses "+result.Name+"; the reason is in Lodia's log"))
 		}
 	}
-	if err := r.Apply(ctx, policy, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-		err = fmt.Errorf("apply NetworkPolicy %s: %w", key.Name, err)
-		if apistatus.Refused(err) {
-			refused := notReady(lodiav1alpha1.ReasonRefused, "the API server refuses NetworkPolicy "+key.Name+"; the reason is in Lodia's log")
-			return &refused, err
-		}
-		return nil, err
-	}
-	return nil, nil
+	refused, failed = objectwrite.Errors(results)
+	return blocked, refused, failed
 }

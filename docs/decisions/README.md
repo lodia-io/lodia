@@ -1,6 +1,6 @@
 # Decisions
 
-Why Lodia is built the way it is, for those who work on it.
+Why Lodia is built the way it is.
 What it does is in [the docs](../README.md).
 
 Each file holds one decision as it stands now.
@@ -15,7 +15,8 @@ A change of mind changes the file, and git keeps the old text.
 ## Controllers
 
 - [independent-controllers](independent-controllers.md) — six controllers share one object and meet only through its conditions.
-- [a-controller-wakes-for-what-it-reads](a-controller-wakes-for-what-it-reads.md) — a controller wakes only for what its pass reads of its `ControlPlane`.
+- [a-pass-starts-from-the-cache](a-pass-starts-from-the-cache.md) — a pass waits for its cache, and sends only what changes.
+- [a-controller-wakes-for-what-it-reads](a-controller-wakes-for-what-it-reads.md) — and not for every write of its `ControlPlane`.
 - [conditions-report-availability](conditions-report-availability.md) — a condition says whether a tenant works, and a refused change does not take that away.
 - [tenant-resources-by-inventory](tenant-resources-by-inventory.md) — objects inside a tenant are applied on a timer and pruned by an inventory.
 - [one-client-for-a-tenant](one-client-for-a-tenant.md) — every request to a tenant goes through one package, with bounds on the answer.

@@ -79,7 +79,7 @@ func rolledOutWhole(d *appsv1.Deployment) bool {
 type issuerInputs struct {
 	// status is status.serviceAccount.issuers.
 	status []lodiav1alpha1.ServiceAccountIssuer
-	// stored is the API server's Deployment, read live, and nil while this ControlPlane controls none.
+	// stored is the API server's Deployment, and nil while this ControlPlane controls none.
 	stored *appsv1.Deployment
 	wanted string
 	// unset signs in a new tenant for which no issuer is wanted.
@@ -292,9 +292,9 @@ func listedIssuers(cp *lodiav1alpha1.ControlPlane, url string) []string {
 }
 
 func (r *Reconciler) readIssuers(ctx context.Context, cp *lodiav1alpha1.ControlPlane, now time.Time) (issuerInputs, error) {
-	stored, err := r.confirmed(ctx, cp, apiServer)
+	controlled, err := r.controlled(ctx, cp)
 	if err != nil {
-		return issuerInputs{}, fmt.Errorf("read Deployment %s: %w", deploymentName(cp.Name, apiServer), err)
+		return issuerInputs{}, err
 	}
 	var jwt []string
 	if a := cp.Spec.APIServer; a != nil && a.Authentication != nil {
@@ -303,7 +303,7 @@ func (r *Reconciler) readIssuers(ctx context.Context, cp *lodiav1alpha1.ControlP
 		}
 	}
 	return issuerInputs{
-		status: cp.Status.ServiceAccount.Issuers, stored: stored, wanted: wantedIssuer(cp, r.DiscoveryURL), unset: defaultIssuer(cp),
+		status: cp.Status.ServiceAccount.Issuers, stored: controlled[apiServer], wanted: wantedIssuer(cp, r.DiscoveryURL), unset: defaultIssuer(cp),
 		url: r.DiscoveryURL, jwt: jwt, held: r.held(cp), revision: r.Revision, now: now,
 	}, nil
 }

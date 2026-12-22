@@ -34,7 +34,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
-	networkingv1ac "k8s.io/client-go/applyconfigurations/networking/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/clock"
@@ -177,12 +176,18 @@ func TestMain(m *testing.M) {
 		env.Fatal("etcd-druid's Deployment", err)
 	}
 	mgr := env.Manager(asDatastore, false, operator.DiscoveryConfig{})
-	managerReads, rehearsalReads = newReads(mgr.GetClient()), newReads(mgr.GetClient())
+	recorded, err := testenv.Records(mgr, operator.Served{})
+	if err != nil {
+		env.Fatal("records", err)
+	}
+	record, recording, reader := recorded()
+	rehearsalRecord, rehearsalRecording, rehearsalReader := recorded()
+	managerReads, rehearsalReads = newReads(recording), newReads(rehearsalRecording)
 	managerLatches = datastore.NewLatches()
-	if err := (&datastore.Reconciler{Client: managerReads, Reader: mgr.GetAPIReader(), Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: managerLatches, Store: managerStore}).SetupWithManager(mgr, 10); err != nil {
+	if err := (&datastore.Reconciler{Client: managerReads, Reader: reader, Record: record, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: managerLatches, Store: managerStore}).SetupWithManager(mgr, 10); err != nil {
 		env.Fatal("controller", err)
 	}
-	if err := (&datastore.BackupRehearsalReconciler{Client: rehearsalReads, Reader: mgr.GetAPIReader(), Druid: newDruid(), Clock: clock.RealClock{}, Places: &rehearsal.Places{}}).SetupWithManager(mgr, 10); err != nil {
+	if err := (&datastore.BackupRehearsalReconciler{Client: rehearsalReads, Reader: rehearsalReader, Record: rehearsalRecord, Druid: newDruid(), Clock: clock.RealClock{}, Places: &rehearsal.Places{}}).SetupWithManager(mgr, 10); err != nil {
 		env.Fatal("backup rehearsal reconciler", err)
 	}
 	ctx := env.StartManager(mgr)
@@ -726,6 +731,7 @@ func TestARefusedApplyKeepsTheDatastoreThatRuns(t *testing.T) {
 	writeGeneration(t, ns, cp, 1)
 	waitEtcd(t, ns, cp, namesGeneration(1))
 	readyOn(t, ns, cp, 1)
+	reconciled(t, ns, cp)
 	running := getControlPlane(t, ns, cp).Status.Datastore
 	if len(running.EtcdServers) == 0 || len(running.EtcdServers) != 1 {
 		t.Fatalf("a running Etcd left status.datastore %+v", running)
@@ -757,8 +763,8 @@ func TestARefusedApplyKeepsTheDatastoreThatRuns(t *testing.T) {
 	if ready := ptr.Deref(got.Status.Datastore.ReadyReplicas, 0); ready != 1 {
 		t.Errorf("status.datastore.readyReplicas is %d while the API server refuses the Etcd, want the 1 that runs", ready)
 	}
-	if updated := got.Status.Datastore.UpdatedReplicas; updated != nil {
-		t.Errorf("status.datastore.updatedReplicas is %d though the API server refuses what is to roll out, want it absent", *updated)
+	if updated := ptr.Deref(got.Status.Datastore.UpdatedReplicas, 0); updated != 1 {
+		t.Errorf("status.datastore.updatedReplicas is %d while the API server refuses the Etcd, want the 1 that runs the stored one", updated)
 	}
 }
 
@@ -791,6 +797,8 @@ func TestACredentialsCopyTheAPIServerRefusesIsThePasssError(t *testing.T) {
 	writeGeneration(t, ns, cp, 1)
 	waitEtcd(t, ns, cp, namesGeneration(1))
 	readyOn(t, ns, cp, 1)
+	settle(t, ns, cp)
+	leave(ns)
 
 	refuse(t, ns, admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"secrets"}}, func() client.Object {
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns}}
@@ -818,7 +826,7 @@ func TestARefusalWhoseStatusWriteMeetsAnotherIsStillThePasssError(t *testing.T) 
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns}}
 	})
 	plane := getControlPlane(t, ns, cp)
-	reconciler := &datastore.Reconciler{Client: k8s, Reader: afterRead(func() { rewrite(t, plane) }), Druid: newDruid(), Clock: clock.RealClock{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}
+	reconciler := &datastore.Reconciler{Client: afterRead(func() { rewrite(t, plane) }), Reader: k8s, Druid: newDruid(), Clock: clock.RealClock{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}
 	if result, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: cp}}); !apistatus.Refused(err) {
 		t.Fatalf("a pass whose credentials copy is refused and whose status write met another returned %+v, %v, want the refusal", result, err)
 	}
@@ -1560,6 +1568,25 @@ func setStatefulSetStatus(t *testing.T, ns, cp string, mutate func(*appsv1.State
 	if err := k8s.Status().Update(t.Context(), sts); err != nil {
 		t.Fatal(err)
 	}
+	waitCachedStatefulSet(t, ns, cp)
+}
+
+func waitCachedStatefulSet(t *testing.T, ns, cp string) {
+	t.Helper()
+	testenv.Eventually(t, func() error {
+		live, held := &appsv1.StatefulSet{}, &appsv1.StatefulSet{}
+		key := client.ObjectKey{Namespace: ns, Name: contract.EtcdName(cp)}
+		if err := k8s.Get(t.Context(), key, live); err != nil {
+			return err
+		}
+		if err := cached.Get(t.Context(), key, held); err != nil {
+			return err
+		}
+		if held.ResourceVersion != live.ResourceVersion {
+			return fmt.Errorf("the cache holds StatefulSet %s at resourceVersion %s, want %s", key.Name, held.ResourceVersion, live.ResourceVersion)
+		}
+		return nil
+	})
 }
 
 func setEtcdStatus(t *testing.T, ns, cp string, options ...druidtest.Option) {
@@ -1567,6 +1594,7 @@ func setEtcdStatus(t *testing.T, ns, cp string, options ...druidtest.Option) {
 	if err := druidtest.SetStatus(t.Context(), k8s, ns, cp, options...); err != nil {
 		t.Fatal(err)
 	}
+	waitCachedStatefulSet(t, ns, cp)
 }
 
 func TestDatastoreReadyIsQuorum(t *testing.T) {
@@ -1584,6 +1612,7 @@ func TestDatastoreReadyIsQuorum(t *testing.T) {
 	if etcd := getEtcd(t, ns, cp); metav1.HasAnnotation(etcd.ObjectMeta, lodiav1alpha1.EtcdFormedAnnotation) {
 		t.Errorf("an etcd that never had a ready member is annotated %v", etcd.Annotations)
 	}
+	reconciled(t, ns, cp)
 
 	runStatefulSet(t, ns, cp, 1)
 	setEtcdStatus(t, ns, cp)
@@ -1595,9 +1624,10 @@ func TestDatastoreReadyIsQuorum(t *testing.T) {
 		return nil
 	})
 	if got, want := getControlPlane(t, ns, cp).Status.Datastore, (lodiav1alpha1.DatastoreStatus{
-		EtcdServers:  []lodiav1alpha1.HostPort{{Host: "reported-etcd-client", Port: 2379}},
-		ClassRef:     lodiav1alpha1.DatastoreClassStatus{Name: "reported", DatastoreClassGeneration: lodiav1alpha1.DatastoreClassGeneration{UID: class.UID, Generation: 1}},
-		RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(1)), ReadyReplicas: new(int32(1)), UpdatedReplicas: new(int32(1))},
+		EtcdServers:      []lodiav1alpha1.HostPort{{Host: "reported-etcd-client", Port: 2379}},
+		ClassRef:         lodiav1alpha1.DatastoreClassStatus{Name: "reported", DatastoreClassGeneration: lodiav1alpha1.DatastoreClassGeneration{UID: class.UID, Generation: 1}},
+		RolloutCount:     lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(1)), ReadyReplicas: new(int32(1)), UpdatedReplicas: new(int32(1))},
+		OperatorRevision: revision,
 	}); !reflect.DeepEqual(got, want) {
 		t.Errorf("status.datastore %+v, want %+v", got, want)
 	}
@@ -1608,7 +1638,6 @@ func TestDatastoreReadyIsQuorum(t *testing.T) {
 		sts     func(*appsv1.StatefulSetStatus)
 		updated string
 	}{
-		{"a generation not observed", []druidtest.Option{druidtest.Unobserved()}, nil, "absent"},
 		{"AllMembersUpdated False", []druidtest.Option{druidtest.NotAllUpdated()}, nil, "1"},
 		{"last errors", []druidtest.Option{druidtest.LastError("ERR_SYNC_CLIENT_SERVICE", "the server could not answer")}, nil, "1"},
 		{"a StatefulSet generation not observed", nil, func(s *appsv1.StatefulSetStatus) { s.ObservedGeneration-- }, "absent"},
@@ -1939,6 +1968,7 @@ func TestHighAvailabilityOnAFormedEtcd(t *testing.T) {
 		setEtcdStatus(t, ns, cp, append(options, druidtest.Scale(scaling))...)
 	}
 	druid(1, 1, 1, "")
+	reconciled(t, ns, cp)
 	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "Etcd growing-etcd has quorum, 1 of 1 members ready")
 	highAvailability := func(ha lodiav1alpha1.HighAvailability) {
 		t.Helper()
@@ -2050,6 +2080,7 @@ func TestAddingHighAvailabilityWaitsForASettledEtcd(t *testing.T) {
 	waitEtcd(t, ns, cp, nil)
 	runStatefulSet(t, ns, cp, 1)
 	setEtcdStatus(t, ns, cp)
+	reconciled(t, ns, cp)
 	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "has quorum, 1 of 1 members ready")
 
 	t.Run("the lone member restarting on the current spec holds it", func(t *testing.T) {
@@ -2064,13 +2095,15 @@ func TestAddingHighAvailabilityWaitsForASettledEtcd(t *testing.T) {
 		waitEtcd(t, ns, cp, namesGeneration(2))
 		expectMembers(t, ns, cp, 1, false)
 	})
-	t.Run("an Etcd etcd-druid has not observed holds it", func(t *testing.T) {
+	t.Run("a request that etcd-druid has not served holds it", func(t *testing.T) {
+		waitEtcd(t, ns, cp, requestedAs("2/"+revision, true))
 		setStatefulSetStatus(t, ns, cp, nil)
+		setEtcdStatus(t, ns, cp)
 		expectMembers(t, ns, cp, 1, false)
 	})
 	t.Run("a StatefulSet its controller has not observed holds it", func(t *testing.T) {
 		setStatefulSetStatus(t, ns, cp, func(s *appsv1.StatefulSetStatus) { s.ObservedGeneration-- })
-		setEtcdStatus(t, ns, cp)
+		answer(t, ns, cp)
 		expectMembers(t, ns, cp, 1, false)
 	})
 	t.Run("a settled etcd takes it", func(t *testing.T) {
@@ -2778,26 +2811,22 @@ func TestClassGone(t *testing.T) {
 
 func TestDeletionBeforeLabelling(t *testing.T) {
 	t.Parallel()
-	ns := namespace(t)
+	ns := leftAlone(t)
 	createClass(t, newClass("unlabelled", "Delete"))
 	create(t, controlPlane(ns, "dev", "unlabelled"))
 	writeGeneration(t, ns, "dev", 1)
+	reconciler := operatorAt(k8s, revision)
+	mustPass(t, reconciler, ns, "dev")
 	waitEtcd(t, ns, "dev", nil)
-	refuseEtcds(t, ns)
-	reconciler := &datastore.Reconciler{Client: k8s, Reader: k8s, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}
-	if _, err := decide(t, reconciler, ns, "dev"); !apistatus.Refused(err) {
-		t.Fatalf("a pass returned %v, want the refusal: a pass whose apply is not refused labels the claim", err)
-	}
-	waitCondition(t, ns, "dev", metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "; the API server refuses Etcd dev-etcd")
 
 	create(t, claim(ns, "dev-etcd-dev-etcd-0", druidv1alpha1.GetDefaultLabels(metav1.ObjectMeta{Name: "dev-etcd"})))
-	if pvc := getClaim(t, ns, "dev-etcd-dev-etcd-0"); pvc.Labels[lodiav1alpha1.ControlPlaneUIDLabel] != "" {
-		t.Fatalf("a pass labelled the claim before the deletion: %v", pvc.Labels)
-	}
 	if err := k8s.Delete(t.Context(), getControlPlane(t, ns, "dev")); err != nil {
 		t.Fatal(err)
 	}
 	testenv.Eventually(t, func() error {
+		if _, err := passOf(t, reconciler, ns, "dev"); err != nil {
+			return err
+		}
 		return gone(k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: "dev"}, &lodiav1alpha1.ControlPlane{}))
 	})
 	deleted(t, ns, "dev-etcd-dev-etcd-0")
@@ -3162,6 +3191,11 @@ func TestOwnerlessNetworkPolicyIsAdopted(t *testing.T) {
 	sameSpec(t, policy.Spec, policySpec("adopter", false))
 }
 
+func applies(obj runtime.ApplyConfiguration, kind, name string) bool {
+	o, ok := obj.(client.Object)
+	return ok && o.GetObjectKind().GroupVersionKind().Kind == kind && o.GetName() == name
+}
+
 func TestAFailedNetworkPolicyCallLeavesTheStatus(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
@@ -3171,6 +3205,13 @@ func TestAFailedNetworkPolicyCallLeavesTheStatus(t *testing.T) {
 	writeGeneration(t, ns, cp, 1)
 	waitEtcd(t, ns, cp, namesGeneration(1))
 	readyOn(t, ns, cp, 1)
+	reconciled(t, ns, cp)
+	testenv.Eventually(t, func() error {
+		if updated := getControlPlane(t, ns, cp).Status.Datastore.UpdatedReplicas; ptr.Deref(updated, 0) != 1 {
+			return errors.New("the ControlPlane does not report its member as updated yet")
+		}
+		return nil
+	})
 	waitPolicy(t, ns, cp, nil)
 	injected := errors.New("injected: the API server did not answer")
 	lagging := func(failPolicy string) func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
@@ -3195,7 +3236,7 @@ func TestAFailedNetworkPolicyCallLeavesTheStatus(t *testing.T) {
 		}{
 			{"the read", interceptor.Funcs{Get: lagging(policy)}, injected},
 			{"the apply, past its deadline", interceptor.Funcs{Get: lagging(""), Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-				if p, ok := obj.(*networkingv1ac.NetworkPolicyApplyConfiguration); ok && *p.GetName() == policy {
+				if applies(obj, "NetworkPolicy", policy) {
 					return context.DeadlineExceeded
 				}
 				return c.Apply(ctx, obj, opts...)
@@ -3267,6 +3308,9 @@ func TestAHeldClassKeepsItsNoteBeforeARefusedJobPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	refusePolicy(t, ns, cp+"-etcd-compaction")
+	if err := k8s.Delete(t.Context(), &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: cp + "-etcd-compaction"}}); err != nil {
+		t.Fatal(err)
+	}
 	editClass(t, "holding-walled", func(class *lodiav1alpha1.DatastoreClass) {
 		class.Spec.Etcd.QuotaBackendBytes = new(resource.MustParse("3Gi"))
 	})
