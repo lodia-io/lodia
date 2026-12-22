@@ -347,6 +347,7 @@ func TestAnObjectThatStandsAsAnApplyLeftItIsNotSent(t *testing.T) {
 	}
 	c.sees(t, d, d.ResourceVersion)
 	objects[1].SetResourceVersion(d.ResourceVersion)
+	objects[1].SetUID(d.UID)
 	expect(t, "after a write of the Deployment's status the pass left", c.apply(t, cp, objects...), applied)
 	expect(t, "after a write of the Deployment's status the pass sent", c.sent, nil)
 

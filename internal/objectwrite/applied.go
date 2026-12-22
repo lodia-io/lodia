@@ -71,10 +71,14 @@ func digest(fields *metav1.FieldsV1) string {
 }
 
 func contentOf(sent *unstructured.Unstructured) (string, error) {
-	// Every write of etcd-druid's moves the version that an apply of the Etcd is locked on.
-	version := sent.GetResourceVersion()
-	defer sent.SetResourceVersion(version)
+	// Every write of etcd-druid's moves the version that an apply of the Etcd is locked on, and only its first apply names no UID.
+	version, uid := sent.GetResourceVersion(), sent.GetUID()
+	defer func() {
+		sent.SetResourceVersion(version)
+		sent.SetUID(uid)
+	}()
 	sent.SetResourceVersion("")
+	sent.SetUID("")
 	return sum(sent.Object)
 }
 
