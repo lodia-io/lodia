@@ -19,7 +19,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
-	datastorectrl "go.lodia.io/lodia/internal/controller/datastore"
+	"go.lodia.io/lodia/internal/metrics"
 )
 
 func etcdOf(cp *lodiav1alpha1.ControlPlane, quota string, formed bool) *druidv1alpha1.Etcd {
@@ -66,7 +66,7 @@ func goldenEtcds(tenants []client.Object) []client.Object {
 	return out
 }
 
-var goldenSamples = map[string]datastorectrl.EtcdSample{
+var goldenSamples = map[string]metrics.EtcdSample{
 	"edge":      {HasLeader: true, DBSize: new(int64(52428800))},
 	"restored":  {HasLeader: true, DBSize: new(int64(1073741824))},
 	"failed":    {HasLeader: true, DBSize: new(int64(2147487744)), Alarms: []string{lodiav1alpha1.MetricAlarmNoSpace}},
@@ -76,14 +76,14 @@ var goldenSamples = map[string]datastorectrl.EtcdSample{
 	"waiting":   {},
 }
 
-func samplesOf(objs []client.Object) func(types.NamespacedName, types.UID) (datastorectrl.EtcdSample, bool) {
+func samplesOf(objs []client.Object) func(types.NamespacedName, types.UID) (metrics.EtcdSample, bool) {
 	uids := map[types.NamespacedName]types.UID{}
 	for _, obj := range objs {
 		if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
 			uids[client.ObjectKeyFromObject(cp)] = cp.UID
 		}
 	}
-	return func(key types.NamespacedName, uid types.UID) (datastorectrl.EtcdSample, bool) {
+	return func(key types.NamespacedName, uid types.UID) (metrics.EtcdSample, bool) {
 		sample, ok := goldenSamples[key.Name]
 		return sample, ok && uids[key] == uid
 	}

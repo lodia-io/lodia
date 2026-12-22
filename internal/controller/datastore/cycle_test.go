@@ -44,6 +44,7 @@ import (
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
+	"go.lodia.io/lodia/internal/metrics"
 	"go.lodia.io/lodia/internal/rehearsal"
 	"go.lodia.io/lodia/internal/testenv"
 	"go.lodia.io/lodia/internal/testetcd"
@@ -602,8 +603,8 @@ func TestASuspendedJobIsReplacedOnceANewOneWouldBeAnother(t *testing.T) {
 	t.Parallel()
 	d := newDaily(t, nil)
 	reader, dial, size := d.r.Reader, d.r.EtcdClient, int64(50<<20)
-	d.r.Sample = func(types.NamespacedName, types.UID) (datastore.EtcdSample, bool) {
-		return datastore.EtcdSample{DBSize: &size}, true
+	d.r.Sample = func(types.NamespacedName, types.UID) (metrics.EtcdSample, bool) {
+		return metrics.EtcdSample{DBSize: &size}, true
 	}
 	run := func(t *testing.T, quota string) {
 		t.Helper()
