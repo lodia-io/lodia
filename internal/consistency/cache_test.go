@@ -8,13 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/go-logr/logr/funcr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -31,7 +29,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/consistency"
@@ -68,6 +65,7 @@ type server struct {
 	writes  int
 	gets    int
 	lists   []schema.GroupVersionKind
+	listing func()
 	endless int
 }
 
@@ -134,6 +132,9 @@ func (s *server) List(ctx context.Context, list client.ObjectList, opts ...clien
 	gvk := found.GroupVersionKind()
 	gvk.Kind = strings.TrimSuffix(gvk.Kind, "List")
 	s.lists = append(s.lists, gvk)
+	if s.listing != nil {
+		s.listing()
+	}
 	if s.unread != nil {
 		return s.unread
 	}
@@ -610,45 +611,126 @@ func TestAnInformerThatDoesNotSayItsVersionIsRefused(t *testing.T) {
 	}
 }
 
-func TestAWaitForTheCacheIsToldAfterTenSecondsAndEachMinute(t *testing.T) {
-	for name, wait := range map[string]func(t *testing.T) (*consistency.Record, string){
-		"at the start": func(t *testing.T) (*consistency.Record, string) {
-			w := newWorld(t)
+func TestACacheThatStaysBehindIsAnErrorFromTenSecondsOn(t *testing.T) {
+	for name, c := range map[string]struct {
+		falls  func(*testing.T, *world, *consistency.Record)
+		behind string
+	}{
+		"at the start": {func(_ *testing.T, w *world, _ *consistency.Record) {
 			w.server.stands = []*metav1.PartialObjectMetadata{standing(deployments, "dev", "7")}
-			return w.cache.Record(), "No pass begins"
-		},
-		"after a write": func(t *testing.T) (*consistency.Record, string) {
-			w := newWorld(t)
-			r := w.cache.Record()
+		}, "it holds Deployment up to version 1, and the operator found version 7 at its start"},
+		"after a write": {func(t *testing.T, w *world, r *consistency.Record) {
 			if err := r.Client(w.server).Create(pass(t, r), deployment("")); err != nil {
 				t.Fatal(err)
 			}
-			return r, "The pass waits"
-		},
+		}, "it holds Deployment up to version 1, and the controller has seen version 7"},
+		"after a write that conflicted": {func(t *testing.T, w *world, r *consistency.Record) {
+			ctx := pass(t, r)
+			w.shows(t, deployment("4"))
+			w.server.err = apierrors.NewConflict(appsv1.Resource("deployments"), "dev-kube-apiserver", errors.New("the object has been modified"))
+			if err := r.Client(w.server).Apply(ctx, applied(t, "5")); !apierrors.IsConflict(err) {
+				t.Fatalf("the write returned %v, want the conflict", err)
+			}
+		}, "it holds Deployment dev-kube-apiserver at version 4, and a write locked on version 5 conflicted"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				r, what := wait(t)
-				var told []time.Duration
-				start := time.Now()
-				ctx := log.IntoContext(t.Context(), funcr.New(func(_, args string) {
-					told = append(told, time.Since(start))
-					for _, part := range []string{what, `"kind"="Deployment"`, `"seen"="7"`, `"cached"="1"`} {
-						if !strings.Contains(args, part) {
-							t.Errorf("the log says %s, want %s in it", args, part)
-						}
+				w := newWorld(t)
+				r := w.cache.Record()
+				c.falls(t, w, r)
+				for waited := time.Duration(0); waited <= 12*time.Second; waited += time.Second {
+					got, want := "", ""
+					if waited >= 10*time.Second {
+						want = fmt.Sprintf("the cache has been behind for %s: %s", waited, c.behind)
 					}
-				}, funcr.Options{}))
-				for time.Since(start) <= 75*time.Second {
-					if _, begins, err := r.Begin(ctx, dev); err != nil || begins {
-						t.Fatalf("a pass on a cache that stands still begins: %t, %v", begins, err)
+					_, begins, err := r.Begin(t.Context(), dev)
+					if err != nil {
+						got = err.Error()
+					}
+					if begins || got != want {
+						t.Errorf("after %s a pass begins: %t, with the error %q, want none begun and %q", waited, begins, got, want)
 					}
 					time.Sleep(time.Second)
-				}
-				if !slices.Equal(told, []time.Duration{10 * time.Second, 70 * time.Second}) {
-					t.Errorf("the log told of the wait after %v, want after 10s and 1m10s", told)
 				}
 			})
 		})
 	}
+}
+
+func TestEachWaitForTheCacheHasTenSecondsOfItsOwn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		r := w.cache.Record()
+		for _, version := range []string{"7", "8"} {
+			w.server.version = version
+			if err := r.Client(w.server).Create(pass(t, r), deployment("")); err != nil {
+				t.Fatal(err)
+			}
+			expect(t, r, dev, false, "right after the write of version "+version)
+			time.Sleep(11 * time.Second)
+			if _, _, err := r.Begin(t.Context(), dev); err == nil {
+				t.Errorf("no error 11 seconds after the write of version %s, which the cache lacks", version)
+			}
+			w.shows(t, deployment(version))
+		}
+	})
+}
+
+func TestTheCacheIsBehindForAsLongAsTheLongestWaitThatGoesOn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		behind := func(want time.Duration, when string) {
+			t.Helper()
+			if got := w.cache.Behind(); got != want {
+				t.Errorf("%s, the cache is behind for %s, want %s", when, got, want)
+			}
+		}
+		first, second := w.cache.Record(), w.cache.Record()
+		store := w.informers.stores[deployments].GetStore()
+		w.server.stands = []*metav1.PartialObjectMetadata{standing(deployments, "dev", "7")}
+		behind(0, "before the first pass")
+		expect(t, first, dev, false, "on a cache that lacks what stood at the start")
+		time.Sleep(3 * time.Second)
+		behind(3*time.Second, "after 3 seconds of the start")
+		store.Bookmark("7")
+		expect(t, first, dev, true, "once the cache has what stood at the start")
+		behind(0, "once the start is over")
+
+		waits := []struct {
+			record       *consistency.Record
+			controlPlane types.NamespacedName
+			version      string
+		}{{first, dev, "8"}, {first, types.NamespacedName{Namespace: dev.Namespace, Name: "prod"}, "9"}, {second, dev, "10"}}
+		for _, wait := range waits {
+			ctx, _ := begin(t, wait.record, wait.controlPlane)
+			w.server.version = wait.version
+			if err := wait.record.Client(w.server).Create(ctx, deployment("")); err != nil {
+				t.Fatal(err)
+			}
+			expect(t, wait.record, wait.controlPlane, false, "after the write of version "+wait.version)
+			time.Sleep(time.Second)
+		}
+		for i, wait := range waits {
+			going := len(waits) - i
+			behind(time.Duration(going)*time.Second, fmt.Sprintf("with %d waits, begun a second apart", going))
+			store.Bookmark(wait.version)
+			expect(t, wait.record, wait.controlPlane, true, "once the cache has version "+wait.version)
+		}
+		behind(0, "once every pass has begun")
+	})
+}
+
+func TestHowLongTheCacheIsBehindIsToldWhileAListOfTheStartHangs(t *testing.T) {
+	w := newWorld(t)
+	w.server.listing = func() {
+		w.server.listing = nil
+		told := make(chan time.Duration, 1)
+		go func() { told <- w.cache.Behind() }()
+		select {
+		case <-told:
+		case <-time.After(10 * time.Second):
+			t.Error("no answer in the 10 seconds that a scrape has")
+		}
+	}
+	pass(t, w.cache.Record())
 }

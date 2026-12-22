@@ -6,17 +6,21 @@ package operator
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"net/netip"
 	"reflect"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
+	"github.com/go-logr/logr"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -24,10 +28,15 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	toolscache "k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/config"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/recorder"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
@@ -227,6 +236,22 @@ func TestTheMetricsServeTheCounterAndHistogramOfTheSources(t *testing.T) {
 	}
 }
 
+func TestTheMetricsServeHowLongTheControllersWaitForTheCache(t *testing.T) {
+	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev"}}
+	in := Inputs{Config: DefaultConfig(), Version: "v1.0.0"}
+	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: fake.NewClientBuilder().WithScheme(Scheme()).WithObjects(cp).Build()}, in)
+	got, err := Metrics(nil, nil, in, c.sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, begins, err := c.controlPlane.Record.Begin(t.Context(), client.ObjectKeyFromObject(cp)); err != nil || begins {
+		t.Fatalf("a pass on a cache that lacks the ControlPlane begins: %t, %v, want a wait", begins, err)
+	}
+	if got.CacheBehind() == 0 {
+		t.Error("the metrics say that no pass waits for the cache, while one of the builder does")
+	}
+}
+
 type managerOf struct {
 	ctrl.Manager
 	cache  cache.Cache
@@ -272,8 +297,9 @@ func (c cacheOf) GetInformer(_ context.Context, obj client.Object, _ ...cache.In
 }
 
 type liveSecrets struct {
-	secrets secretsOf
-	reads   atomic.Int32
+	secrets  secretsOf
+	unlisted error
+	reads    atomic.Int32
 }
 
 func (l *liveSecrets) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
@@ -287,7 +313,65 @@ func (l *liveSecrets) Get(_ context.Context, key client.ObjectKey, obj client.Ob
 }
 
 func (l *liveSecrets) List(context.Context, client.ObjectList, ...client.ListOption) error {
+	return l.unlisted
+}
+
+type unstarted struct {
+	managerOf
+	added []manager.Runnable
+}
+
+func (u *unstarted) GetControllerOptions() config.Controller {
+	return config.Controller{SkipNameValidation: new(true)}
+}
+func (u *unstarted) GetLogger() logr.Logger                         { return logr.Discard() }
+func (u *unstarted) GetRESTMapper() meta.RESTMapper                 { return nil }
+func (u *unstarted) GetEventRecorder(string) recorder.EventRecorder { return nil }
+
+func (u *unstarted) Add(r manager.Runnable) error {
+	u.added = append(u.added, r)
 	return nil
+}
+
+func TestAPassThatFailedComesBackAfterASecondDoublingToAMinute(t *testing.T) {
+	mgr := &unstarted{managerOf: managerOf{cache: cacheOf{}, reader: &liveSecrets{}}}
+	c := controllersOf(t, mgr, Inputs{Config: DefaultConfig()})
+	for _, r := range []interface {
+		SetupWithManager(ctrl.Manager, int) error
+	}{c.controlPlane, c.pki, c.tenant, c.health, c.rehearsal, c.backupRehearsal} {
+		if err := r.SetupWithManager(mgr, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, time.Minute, time.Minute}
+	for _, runnable := range mgr.added {
+		controller := reflect.ValueOf(runnable).Elem()
+		limiter := controller.FieldByName("RateLimiter").Interface().(workqueue.TypedRateLimiter[ctrl.Request])
+		var got []time.Duration
+		for range want {
+			got = append(got, limiter.When(ctrl.Request{}))
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("a pass of %s that fails again and again comes back after %v, want %v", controller.FieldByName("Name"), got, want)
+		}
+	}
+}
+
+func TestAPassThatCannotBeginFailsWithTheErrorOfItsRecord(t *testing.T) {
+	unlisted := errors.New("injected: the API server does not answer")
+	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{unlisted: unlisted}}, Inputs{Config: DefaultConfig()})
+	for name, r := range map[string]reconcile.Reconciler{
+		"the builder":                c.controlPlane,
+		"PKI":                        c.pki,
+		"Tenant":                     c.tenant,
+		"Health":                     c.health,
+		"the rehearsal of a minor":   c.rehearsal,
+		"the rehearsal of a restore": c.backupRehearsal,
+	} {
+		if result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "team-a", Name: "dev"}}); !errors.Is(err, unlisted) {
+			t.Errorf("a pass of %s whose first list fails returns %+v and the error %v, want the list's", name, result, err)
+		}
+	}
 }
 
 func TestEachControllerPutsWhatItWritesAndReadsLiveOnARecordOfItsOwn(t *testing.T) {

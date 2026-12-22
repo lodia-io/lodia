@@ -4,10 +4,10 @@ description: "Every alert of Lodia: what it means for the cluster, how urgent it
 
 # Alerts
 
-The chart ships 22 alerts for prometheus-operator, and `metrics.rules.enabled` turns them on.
+`metrics.rules.enabled` turns on the chart's 23 alerts for prometheus-operator.
 
-**Critical** means that a cluster's API, its etcd or the link to its nodes is down, or that Lodia itself is.
-**Warning** can wait until the morning.
+**Critical** means that a cluster's API, its etcd, the link to its nodes or Lodia itself is down.
+**Warning** can wait until morning.
 An alert outlives its cause by four minutes.
 A paused cluster raises almost none.
 
@@ -25,20 +25,28 @@ Meanwhile, [sign kubeconfigs yourself](../runbooks/ca-key.md#when-the-operator-i
 
 Warning, after 15 minutes.
 More than 5% of one controller's passes fail.
-The reason is in Lodia's log: search for `"controller":"<name>"`.
+Lodia's log says why: search for `"controller":"<name>"`.
+
+### LodiaCacheBehind
+
+Critical, after 5 minutes.
+Lodia sees its own changes too late, so clusters wait.
+Its log names the kind: search for `the cache has been behind`.
+Delete the pod that logs it: the other has its own watches.
+If the error stays, every cluster waits: look at the management cluster's API server.
 
 ### LodiaHealthSamplingLate
 
 Warning.
 Lodia checks the nodes too late to [tell a broken link from dead machines](../concepts/silent-nodes.md).
-Look at the CPU of its pods.
+Look at its pods' CPU and log.
 
 ## A cluster
 
 ### LodiaControlPlaneNotReady
 
 Critical, after 10 minutes.
-The message of the cluster's `Ready` condition names the part that fails.
+The message of `Ready` names the part that fails.
 
 ### LodiaControllerManagerHeld
 
@@ -56,15 +64,13 @@ Mend the link to the nodes first; the message of `ControllerManagerHeld` says wh
 ### LodiaRedundancyLost
 
 Warning, after 15 minutes.
-A component of a cluster has fewer copies than it should.
-It still works, but one more loss is an outage.
+A component lacks copies, and one more loss is an outage.
 Look at its pods and their nodes.
 
 ### LodiaControlPlaneDeletionStuck
 
 Warning, after 30 minutes.
-A deletion does not finish.
-The message of `Ready` names the step it waits for, such as a bucket that refuses deletions.
+A deletion waits for the step that `Ready` names.
 
 ## etcd and backups
 
@@ -78,8 +84,8 @@ See [etcd lost its quorum](../runbooks/etcd-quorum.md).
 
 Critical, after a minute.
 etcd has refused writes to protect itself.
-`NOSPACE` means that it is [full](../runbooks/etcd-full.md).
-`CORRUPT` means that its data is damaged: [replace the cluster](../guides/replace.md) with a `Backup`.
+`NOSPACE`: it is [full](../runbooks/etcd-full.md).
+`CORRUPT`: its data is damaged; [replace the cluster](../guides/replace.md) with a `Backup`.
 
 ### LodiaEtcdSpaceNearQuota
 
@@ -90,13 +96,13 @@ Act before it is [full](../runbooks/etcd-full.md).
 ### LodiaEtcdMemberRestored
 
 Warning, for a day.
-etcd lost its data and came back from the snapshots in the bucket.
+etcd lost its data and came back from its snapshots.
 The writes of the last few minutes are lost: tell the cluster's owner.
 
 ### LodiaEtcdMemberStartedEmpty
 
 Critical, for a day.
-etcd lost its data and, without a snapshot, started again empty.
+etcd lost its data and, without a snapshot, started empty.
 If the cluster has a `Backup`, [replace it](../guides/replace.md).
 
 ### LodiaBackupNotReady
@@ -104,13 +110,13 @@ If the cluster has a `Backup`, [replace it](../guides/replace.md).
 Warning, after 30 minutes.
 `BackupReady` says whether snapshots stopped arriving or do not [restore](../concepts/rehearsed-restores.md):
 
-- `BackupFailed`: no new ones arrive, and the message names the log with the reason.
+- `BackupFailed`: no new ones arrive; the message names the log with the reason.
 - `RehearsalFailed`, and a Job failed: create a [`Backup`](../guides/backup.md), which takes a full snapshot.
   If `BackupReady` then names a Job to delete, delete it: the next trial starts at once.
 - `RehearsalFailed`, and none worked for days: mend what the message names.
 
 `BackupReady` is true again some 20 minutes after the next trial starts, or after the next daily snapshot with `deltaSnapshotPeriodSeconds: 0`.
-After a pause of over two days the alert can fire until then.
+After a pause of over two days it can fire until then.
 
 ## Upgrades and maintenance
 
@@ -136,8 +142,8 @@ Look at the events of its new pods.
 ### LodiaMaintenanceSlotHeldLong
 
 Warning, after an hour.
-One cluster takes too long to update and keeps others waiting.
-The message of `Progressing` says what it waits for.
+One cluster's update takes too long and keeps others waiting.
+The message of `Progressing` says why.
 
 ### LodiaMaintenanceHalted
 

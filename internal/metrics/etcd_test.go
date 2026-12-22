@@ -105,7 +105,7 @@ func TestACollectionWhoseEtcdListHangsEndsWithinTheDeadline(t *testing.T) {
 	})
 	t.Cleanup(func() { close(release) })
 	create(t, namespace(t), gatewayHA("unlisted", 30))
-	c := collectorOf(reader, elected())
+	c := collectorOf(reader)
 	start := time.Now()
 	collected := make(chan int, 1)
 	go func() { collected <- testutil.CollectAndCount(c) }()
@@ -114,8 +114,8 @@ func TestACollectionWhoseEtcdListHangsEndsWithinTheDeadline(t *testing.T) {
 		if elapsed := time.Since(start); elapsed > 6*time.Second {
 			t.Errorf("the collection took %s, want at most the 5 s deadline", elapsed)
 		}
-		if n != 0 {
-			t.Errorf("a collection whose Etcd list does not answer emits %d series, want none", n)
+		if n != 1 {
+			t.Errorf("a collection whose Etcd list does not answer emits %d series, want one, for how long the cache has been behind", n)
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("the collection did not return in 15 s")
