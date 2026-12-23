@@ -46,7 +46,7 @@ func heldReconciler(t *testing.T, cp *lodiav1alpha1.ControlPlane) (*Reconciler, 
 	})}, stored, written
 }
 
-func heldTrial(t *testing.T, applied metav1.Condition, entries []entry, manager string, dryRun http.HandlerFunc) (*Reconciler, *lodiav1alpha1.ControlPlane, tenantAPI, *atomic.Int32, *atomic.Int32, **lodiav1alpha1.ControlPlane) {
+func inventoryListing(t *testing.T, entries []entry) []byte {
 	t.Helper()
 	listed, err := json.Marshal(entries)
 	if err != nil {
@@ -56,6 +56,12 @@ func heldTrial(t *testing.T, applied metav1.Condition, entries []entry, manager 
 	if err != nil {
 		t.Fatal(err)
 	}
+	return inventory
+}
+
+func heldTrial(t *testing.T, applied metav1.Condition, entries []entry, manager string, dryRun http.HandlerFunc) (*Reconciler, *lodiav1alpha1.ControlPlane, tenantAPI, *atomic.Int32, *atomic.Int32, **lodiav1alpha1.ControlPlane) {
+	t.Helper()
+	inventory := inventoryListing(t, entries)
 	var requests, dryRuns atomic.Int32
 	api := standingIn(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
@@ -111,6 +117,36 @@ func TestAHeldPassWithoutAnAnswerReturnsTheErrorAndWritesNothing(t *testing.T) {
 				t.Errorf("the pass wrote %+v", (*written).Status.Conditions)
 			}
 		})
+	}
+}
+
+func TestAHeldPassAsksNothingMoreAfterAWriteWithoutAnAnswer(t *testing.T) {
+	r, stored, _, _, _, written := heldTrial(t, heldApplied(metav1.ConditionFalse, lodiav1alpha1.ReasonRefused), nil, FieldManager, nil)
+	objects := append(heldObjects(), &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps/v1", "kind": "DaemonSet", "metadata": map[string]any{"namespace": "kube-system", "name": "kube-proxy"}}})
+	inventory, isMissing := inventoryListing(t, entriesOf(objects[1:])), answerStatus(http.StatusNotFound, metav1.StatusReasonNotFound)
+	var writes atomic.Int32
+	api := standingIn(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case req.Method != http.MethodGet:
+			writes.Add(1)
+			http.Error(w, "no Status", http.StatusInternalServerError)
+		case strings.HasSuffix(req.URL.Path, "/configmaps/"+inventoryName):
+			_, _ = w.Write(inventory)
+		case strings.HasSuffix(req.URL.Path, "/configmaps/coredns"):
+			_, _ = w.Write([]byte(`{"metadata":{"uid":"7a3c","managedFields":[{"manager":"kubectl","operation":"Apply"}]}}`))
+		default:
+			isMissing(w, req)
+		}
+	}))
+	if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, objects, stored.Status.Conditions[0], stored.Status.Conditions[1]); err == nil || writes.Load() != 1 {
+		t.Errorf("a held pass that missed two objects returned %v and sent %d writes, want an error after the first, which got no answer", err, writes.Load())
+	}
+	if *written == nil {
+		t.Fatal("a held pass that met another owner's object wrote nothing")
+	}
+	if got := meta.FindStatusCondition((*written).Status.Conditions, lodiav1alpha1.ConditionAddonsApplied); got.Status != metav1.ConditionFalse || got.Reason != lodiav1alpha1.ReasonObjectsControlledElsewhere {
+		t.Errorf("AddonsApplied is %+v, want False ObjectsControlledElsewhere, since two objects are missing", got)
 	}
 }
 
@@ -219,14 +255,7 @@ func TestAHeldPassThatCreatesEveryRefusedObjectEndsTheRefusal(t *testing.T) {
 		entries = append(entries, e)
 		objects = append(objects, &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"namespace": e.Namespace, "name": e.Name}}})
 	}
-	listed, err := json.Marshal(entries)
-	if err != nil {
-		t.Fatal(err)
-	}
-	inventory, err := json.Marshal(map[string]any{"data": map[string]string{inventoryKey: string(listed)}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	inventory := inventoryListing(t, entries)
 	var refusing atomic.Bool
 	refusing.Store(true)
 	var mu sync.Mutex
@@ -378,14 +407,7 @@ func TestAHeldPassWhoseTrialFindsNothingReportsAsAtRest(t *testing.T) {
 // A held pass whose trial reads back an inventory it cannot decode, one changed since the pass read it, stops with the error and writes no status.
 func TestAHeldPassWhoseTrialCannotReadTheInventoryWritesNoStatus(t *testing.T) {
 	r, stored, _, _, _, written := heldTrial(t, heldApplied(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused), []entry{configMap, dns}, FieldManager, nil)
-	listed, err := json.Marshal([]entry{configMap, dns})
-	if err != nil {
-		t.Fatal(err)
-	}
-	inventory, err := json.Marshal(map[string]any{"data": map[string]string{inventoryKey: string(listed)}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	inventory := inventoryListing(t, []entry{configMap, dns})
 	var reads atomic.Int32
 	api := standingIn(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
