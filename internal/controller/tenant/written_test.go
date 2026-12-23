@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/controller/tenant"
 	"go.lodia.io/lodia/internal/testenv"
 )
@@ -179,6 +180,22 @@ func TestAHeldPassMakesAWorkloadWithoutTheHashThatTheGrantBrings(t *testing.T) {
 	}
 }
 
+func (s *slowTenant) cuts(refused, held string) {
+	s.meets(func(w http.ResponseWriter, r *http.Request) bool {
+		switch {
+		case r.Method != http.MethodPatch:
+			return false
+		case r.URL.Path == refused:
+			refuses(w)
+		case r.URL.Path == held:
+			<-r.Context().Done()
+		default:
+			return false
+		}
+		return true
+	})
+}
+
 func TestAPassThatIsCutNamesTheRefusalItMetAndTheNextSendsWhatDidNotLand(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -195,19 +212,7 @@ func TestAPassThatIsCutNamesTheRefusalItMetAndTheNextSendsWhatDidNotLand(t *test
 			t.Parallel()
 			r, cp, s := slowSetUp(t, c.namespace, direct, false, 0)
 			appliedAtTheGeneration(t, cp)
-			s.meets(func(w http.ResponseWriter, r *http.Request) bool {
-				switch {
-				case r.Method != http.MethodPatch:
-					return false
-				case r.URL.Path == c.refused:
-					refuses(w)
-				case r.URL.Path == c.held:
-					<-r.Context().Done()
-				default:
-					return false
-				}
-				return true
-			})
+			s.cuts(c.refused, c.held)
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !errors.Is(err, context.DeadlineExceeded) {
@@ -223,6 +228,45 @@ func TestAPassThatIsCutNamesTheRefusalItMetAndTheNextSendsWhatDidNotLand(t *test
 			applies := appliesOf(sent)
 			if err != nil || slices.ContainsFunc(applies, func(request string) bool { return slices.Contains(landed, request) }) || !slices.Equal(applies[max(0, len(applies)-len(c.last)):], c.last) {
 				t.Errorf("the next pass returned %v and sent %v, want none of %v, and at the end %v", err, applies, landed, c.last)
+			}
+		})
+	}
+}
+
+func TestAHeldPassThatIsCutNamesTheRefusalItMet(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		namespace, refused, held string
+		missing                  bool
+		status                   metav1.ConditionStatus
+		message                  string
+	}{
+		{"tenant-cut-dry-run", kubeSystemConfigMaps + "kubelet-config", kubeSystemConfigMaps + "kube-proxy", false, metav1.ConditionTrue,
+			"the grant's write of ConfigMap kube-system/kubelet-config would be refused: the dry run is refused by the tenant's API server; the reason is in Lodia's log"},
+		{"tenant-cut-creation", kubeSystemConfigMaps + "kube-proxy", kubeSystemConfigMaps + "kubelet-config", true, metav1.ConditionFalse,
+			"ConfigMap kube-system/kube-proxy is refused by the tenant's API server; the reason is in Lodia's log"},
+	} {
+		t.Run(c.namespace, func(t *testing.T) {
+			t.Parallel()
+			r, cp, s := slowSetUp(t, c.namespace, direct, false, 0)
+			if _, _, err := slowPass(t, r, cp, s); err != nil {
+				t.Fatal(err)
+			}
+			s.onlySent.Store(c.missing)
+			s.mu.Lock()
+			delete(s.kept, c.refused)
+			delete(s.kept, c.held)
+			s.mu.Unlock()
+			setTarget(t, cp, version, previous)
+			setAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, cp.Generation)
+			s.cuts(c.refused, c.held)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !errors.Is(err, context.DeadlineExceeded) || !apistatus.Refused(err) {
+				t.Errorf("a held pass that was cut after a refusal returned %v, want both", err)
+			}
+			if err := expectAddonsApplied(t, cp, c.status, lodiav1alpha1.ReasonRefused, c.message, cp.Generation); err != nil {
+				t.Error(err)
 			}
 		})
 	}

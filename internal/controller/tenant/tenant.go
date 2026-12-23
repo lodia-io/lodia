@@ -288,13 +288,15 @@ func (r *Reconciler) addons(ctx context.Context, cp, stored *lodiav1alpha1.Contr
 // hold is a pass before the running revision is granted (docs/decisions/release-by-grant.md).
 // It makes again what is missing, and tries the writes of the grant while something is wrong
 // (docs/decisions/held-writes-by-dry-run.md).
-// objects is nil where the running operator cannot render them.
+// One of these without an answer ends what the pass asks of the tenant, and not what it reports.
+// Where the running operator cannot render them, objects is nil.
 func (r *Reconciler) hold(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, tenant tenantAPI, objects []*unstructured.Unstructured, applied, available metav1.Condition) (ctrl.Result, error) {
 	listed, missing, others, inventoried, err := heldInventory(ctx, tenant, objects)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	var failures []*failure
+	var failures, tried []*failure
+	var cut error
 	for _, obj := range missing {
 		// By apply, and not by create, or Lodia would take it for another owner's.
 		// The file that its pods read may still be the granted revision's.
@@ -302,23 +304,19 @@ func (r *Reconciler) hold(ctx context.Context, cp, stored *lodiav1alpha1.Control
 		if f, ok := errors.AsType[*failure](err); ok && f.reason == lodiav1alpha1.ReasonRefused {
 			failures = append(failures, f)
 		} else if err != nil {
-			return ctrl.Result{}, errors.Join(joined(failures), err)
+			cut = err
+			break
 		}
 	}
+	whole := cut == nil && inventoried && cp.Status.Addons != nil && cp.Status.Addons.Version != ""
 	refusing := slices.Contains(contract.Refusals(), applied.Reason)
-	trying := objects != nil && (refusing || applied.Status != metav1.ConditionTrue)
-	var tried []*failure
+	trying := cut == nil && objects != nil && (refusing || applied.Status != metav1.ConditionTrue)
 	if trying {
-		_, refused, _, err := applyInventory(ctx, tenant.dryRun(), objects)
-		if f, ok := errors.AsType[*failure](err); ok && f.reason == lodiav1alpha1.ReasonRefused {
-			refused, err = append(refused, f), nil
+		_, tried, _, cut = applyInventory(ctx, tenant.dryRun(), objects)
+		if f, ok := errors.AsType[*failure](cut); ok && f.reason == lodiav1alpha1.ReasonRefused {
+			tried, cut = append(tried, f), nil
 		}
-		if err != nil {
-			return ctrl.Result{}, errors.Join(joined(failures), err)
-		}
-		tried = refused
 	}
-	whole := inventoried && cp.Status.Addons != nil && cp.Status.Addons.Version != ""
 	var found, rollsOut *metav1.Condition
 	switch {
 	case len(failures) > 0 || len(others) > 0 || len(tried) > 0:
@@ -327,6 +325,9 @@ func (r *Reconciler) hold(ctx context.Context, cp, stored *lodiav1alpha1.Control
 			met.Status = metav1.ConditionTrue
 		}
 		found = &met
+	// A cut pass that met nothing can say neither that a refusal is gone nor that the tenant accepts everything.
+	case cut != nil:
+		return ctrl.Result{}, cut
 	// Else a wait over a healthy render, as a restart of the API server leaves, would last until the grant, and so would a refusal that no dry run finds.
 	case whole && (refusing || applied.Status == metav1.ConditionFalse && strings.HasPrefix(applied.Reason, "WaitingFor")):
 		found = new(at(newCondition(cp, applied.Type, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied,
@@ -339,7 +340,7 @@ func (r *Reconciler) hold(ctx context.Context, cp, stored *lodiav1alpha1.Control
 			found = new(at(newCondition(cp, applied.Type, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget, accepted), applied.ObservedGeneration))
 		}
 	}
-	refused := errors.Join(joined(failures), joined(tried))
+	refused := errors.Join(joined(failures), joined(tried), cut)
 	if slices.ContainsFunc(listed, isWorkload) {
 		// Only a pass without a render has not looked at them all, and that one can have met no refusal to report.
 		rolled, err := rollout(ctx, tenant, cp, listed, nil)
