@@ -103,7 +103,7 @@ func objectOf(kind string, rendered map[string]any) func([]byte) (*object, error
 			}
 			return nil
 		})
-		o.stands = o.applied && fields != nil && stands(rendered, data, fields)
+		o.stands = fields != nil && stands(rendered, data, fields)
 		return o, err
 	}
 }
