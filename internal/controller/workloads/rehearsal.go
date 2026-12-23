@@ -218,7 +218,7 @@ func verdictOf(cp *lodiav1alpha1.ControlPlane, version string) *metav1.Condition
 }
 
 // copyOf leaves out a copy that is being deleted: on a node that is gone it would stand in the way for long.
-// One that the cache does not show yet is found by place.
+// One whose create got no answer is found by place.
 func (r *RehearsalReconciler) copyOf(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*corev1.Pod, error) {
 	list := &corev1.PodList{}
 	if err := r.List(ctx, list, client.InNamespace(cp.Namespace), client.MatchingLabels(podLabels(cp.Name, lodiav1alpha1.RehearsalComponent))); err != nil {

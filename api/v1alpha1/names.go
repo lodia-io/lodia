@@ -122,7 +122,7 @@ const KubeconfigRequestPolicy = "kubeconfigrequests.lodia.io"
 // CredentialRotationPolicy names both the ValidatingAdmissionPolicy that decides who may create a CredentialRotation, who may change its spec and whether its DecidedUIDAnnotation may change, and its binding, which the chart writes.
 const CredentialRotationPolicy = "credentialrotations.lodia.io"
 
-// The values beside the names that one controller renders and another relies on.
+// The values beside the names that several of Lodia's packages share or a platform relies on.
 const (
 	// APIServerServicePort is APIServerServiceName's port for the API server, which every kubeconfig that names the Service dials.
 	APIServerServicePort = 443
