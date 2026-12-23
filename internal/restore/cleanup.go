@@ -6,15 +6,17 @@ package restore
 import (
 	"context"
 	"fmt"
+	"time"
 
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"k8s.io/apimachinery/pkg/types"
 )
 
-// CleanupBound is the most operations that the sidecar replays of one revision, in one transaction
-// (etcd-backup-restore@v0.46.0 pkg/types/restorer.go#L27).
-// The cleanup and its marker have to fit, or no delta that holds them can be restored.
-const CleanupBound = 10240
+// cleanupPage is the most keys that one revision deletes.
+// The sidecar replays a revision as one transaction, with an operation for each key and 10,240 operations at most
+// (etcd-backup-restore@v0.46.0 pkg/snapshot/restorer/restorer.go#L598-L627, pkg/types/restorer.go#L27).
+// A delta that holds a larger revision cannot be restored.
+const cleanupPage = 1000
 
 // What the cleanup deletes
 // (docs/decisions/restore-replaces-the-source.md),
@@ -37,43 +39,75 @@ func MarkerKey(controlPlane types.UID) string {
 	return "/lodia.io/restores/" + string(controlPlane)
 }
 
-// Cleanup returns how many keys it found to delete, and the revision of the marker.
-// Once the marker exists it deletes nothing. With CleanupBound keys or more it sends nothing, and the revision is 0.
-func Cleanup(ctx context.Context, kv clientv3.KV, controlPlane types.UID, value []byte) (int64, int64, error) {
-	counts := make([]clientv3.Op, 0, len(cleanupRanges)+1)
-	deletes := make([]clientv3.Op, 0, len(cleanupRanges)+2)
-	for _, prefix := range cleanupRanges {
-		counts = append(counts, clientv3.OpGet(prefix, clientv3.WithPrefix(), clientv3.WithCountOnly()))
-		deletes = append(deletes, clientv3.OpDelete(prefix, clientv3.WithPrefix()))
-	}
-	counts = append(counts, clientv3.OpGet(cleanupKey, clientv3.WithCountOnly()))
-	counted, err := kv.Txn(ctx).Then(counts...).Commit()
+// Cleanup returns how many keys it deleted, and the revision of the marker, which it puts last.
+// Once the marker exists it deletes nothing.
+// Each request has the time within to be answered, and where one fails the next call goes on with what is left.
+func Cleanup(ctx context.Context, kv clientv3.KV, within time.Duration, controlPlane types.UID, value []byte) (deleted, revision int64, err error) {
+	c := cleaner{kv: kv, within: within, marker: MarkerKey(controlPlane)}
+	// At its quota etcd refuses a transaction that holds a Put whichever branch it takes, so only a read finds the marker then
+	// (etcd@v3.5.27 server/etcdserver/quota.go#L160-L173).
+	marker, err := c.get(ctx, c.marker)
 	if err != nil {
 		return 0, 0, err
 	}
-	var keys int64
-	for _, response := range counted.Responses {
-		keys += response.GetResponseRange().GetCount()
+	if len(marker.Kvs) > 0 {
+		return 0, marker.Kvs[0].GetCreateRevision(), nil
 	}
-	if keys >= CleanupBound {
-		return keys, 0, nil
+	for _, prefix := range cleanupRanges {
+		for {
+			page, err := c.get(ctx, prefix, clientv3.WithPrefix(), clientv3.WithKeysOnly(), clientv3.WithLimit(cleanupPage))
+			if err != nil {
+				return c.deleted, 0, err
+			}
+			if len(page.Kvs) == 0 {
+				break
+			}
+			first, last := page.Kvs[0].GetKey(), page.Kvs[len(page.Kvs)-1].GetKey()
+			if revision, marked, err := c.unlessMarked(ctx, clientv3.OpDelete(string(first), clientv3.WithRange(string(last)+"\x00"))); err != nil || marked {
+				return c.deleted, revision, err
+			}
+		}
 	}
-	marker := MarkerKey(controlPlane)
-	deletes = append(deletes, clientv3.OpDelete(cleanupKey), clientv3.OpPut(marker, string(value)))
-	response, err := kv.Txn(ctx).
-		If(clientv3.Compare(clientv3.CreateRevision(marker), "=", 0)).
-		Then(deletes...).
-		Else(clientv3.OpGet(marker)).
+	revision, _, err = c.unlessMarked(ctx, clientv3.OpDelete(cleanupKey), clientv3.OpPut(c.marker, string(value)))
+	return c.deleted, revision, err
+}
+
+type cleaner struct {
+	kv      clientv3.KV
+	within  time.Duration
+	marker  string
+	deleted int64
+}
+
+func (c *cleaner) get(ctx context.Context, key string, opts ...clientv3.OpOption) (*clientv3.GetResponse, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.within)
+	defer cancel()
+	return c.kv.Get(ctx, key, opts...)
+}
+
+// unlessMarked sends ops in one transaction, which does nothing where the marker exists.
+// A former leader that is late would delete the Nodes of a cluster whose API server runs already.
+// It returns the revision of the transaction, or of the marker that it found.
+func (c *cleaner) unlessMarked(ctx context.Context, ops ...clientv3.Op) (revision int64, marked bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, c.within)
+	defer cancel()
+	response, err := c.kv.Txn(ctx).
+		If(clientv3.Compare(clientv3.CreateRevision(c.marker), "=", 0)).
+		Then(ops...).
+		Else(clientv3.OpGet(c.marker)).
 		Commit()
-	switch {
-	case err != nil:
-		return 0, 0, err
-	case response.Succeeded:
-		return keys, response.Header.GetRevision(), nil
+	if err != nil {
+		return 0, false, err
+	}
+	if response.Succeeded {
+		for _, answer := range response.Responses {
+			c.deleted += answer.GetResponseDeleteRange().GetDeleted()
+		}
+		return response.Header.GetRevision(), false, nil
 	}
 	kvs := response.Responses[0].GetResponseRange().GetKvs()
 	if len(kvs) == 0 {
-		return 0, 0, fmt.Errorf("the marker %s is neither absent nor present", marker)
+		return 0, false, fmt.Errorf("the marker %s is neither absent nor present", c.marker)
 	}
-	return keys, kvs[0].GetCreateRevision(), nil
+	return kvs[0].GetCreateRevision(), true, nil
 }

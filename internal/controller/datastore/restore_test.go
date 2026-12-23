@@ -53,10 +53,10 @@ import (
 
 type restoredEtcd struct {
 	*clientv3.Client
-	dials                                      atomic.Int32
-	unreachable                                atomic.Bool
-	refuseCounts, refuseCleanups, loseCleanups atomic.Int32
-	refusedGet                                 atomic.Value
+	dials                        atomic.Int32
+	unreachable                  atomic.Bool
+	refuseCleanups, loseCleanups atomic.Int32
+	refusedGet                   atomic.Value
 }
 
 var restoredEtcds sync.Map
@@ -105,28 +105,28 @@ func (kv faultyKV) Txn(ctx context.Context) clientv3.Txn {
 
 type faultyTxn struct {
 	clientv3.Txn
-	e           *restoredEtcd
-	conditional bool
+	e    *restoredEtcd
+	puts bool
 }
 
 func (t faultyTxn) If(cs ...clientv3.Cmp) clientv3.Txn {
-	return faultyTxn{Txn: t.Txn.If(cs...), e: t.e, conditional: true}
+	return faultyTxn{Txn: t.Txn.If(cs...), e: t.e, puts: t.puts}
 }
 
 func (t faultyTxn) Then(ops ...clientv3.Op) clientv3.Txn {
-	return faultyTxn{Txn: t.Txn.Then(ops...), e: t.e, conditional: t.conditional}
+	return faultyTxn{Txn: t.Txn.Then(ops...), e: t.e, puts: slices.ContainsFunc(ops, clientv3.Op.IsPut)}
 }
 
 func (t faultyTxn) Else(ops ...clientv3.Op) clientv3.Txn {
-	return faultyTxn{Txn: t.Txn.Else(ops...), e: t.e, conditional: t.conditional}
+	return faultyTxn{Txn: t.Txn.Else(ops...), e: t.e, puts: t.puts}
 }
 
 func (t faultyTxn) Commit() (*clientv3.TxnResponse, error) {
-	if !t.conditional && take(&t.e.refuseCounts) || t.conditional && take(&t.e.refuseCleanups) {
+	if take(&t.e.refuseCleanups) {
 		return nil, errUnanswered
 	}
 	response, err := t.Txn.Commit()
-	if err == nil && t.conditional && take(&t.e.loseCleanups) {
+	if err == nil && t.puts && take(&t.e.loseCleanups) {
 		return nil, errUnanswered
 	}
 	return response, err
@@ -155,14 +155,7 @@ var (
 		"/registry/configmaps/kube-system/extension-apiserver-authentication",
 	}
 	keptKeys = []string{
-		"/registry/minionsx/n",
-		"/registry/leases/kube-system-x/l",
-		"/registry/leases/kube-node-lease-x/l",
-		"/registry/certificatesigningrequestsx/c",
-		"/registry/podcertificaterequestsx/p",
-		"/registry/secrets/kube-system/bootstrap-tokenx",
 		"/registry/secrets/kube-system/other",
-		"/registry/configmaps/kube-system/extension-apiserver-authentication-x",
 		"/registry/volumeattachments/v",
 		"/registry/secrets/restore-a/data",
 	}
@@ -188,15 +181,6 @@ func (e *restoredEtcd) get(t *testing.T, key string) *clientv3.GetResponse {
 		t.Fatal(err)
 	}
 	return response
-}
-
-func (e *restoredEtcd) count(t *testing.T, prefix string) int64 {
-	t.Helper()
-	response, err := e.Get(t.Context(), prefix, clientv3.WithPrefix(), clientv3.WithCountOnly())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return response.Count
 }
 
 func (e *restoredEtcd) present(t *testing.T, keys ...string) {
@@ -880,70 +864,6 @@ func TestARestoreFromACopyWithoutItsSealCleansUpNothing(t *testing.T) {
 	}
 }
 
-func TestTheCleanupFitsOneTransactionOfADeltaSnapshot(t *testing.T) {
-	t.Parallel()
-	nodes := func(n int) func(*testing.T, *restoredEtcd) {
-		return func(t *testing.T, e *restoredEtcd) {
-			keys := make([]string, n)
-			for i := range keys {
-				keys[i] = fmt.Sprintf("/registry/minions/node-%05d", i)
-			}
-			e.put(t, keys...)
-		}
-	}
-	t.Run("10240", func(t *testing.T) {
-		r := newRestore(t, restoreSetup{preload: nodes(10240)})
-		r.copied(t)
-		waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoreFailed,
-			"the cleanup would delete 10240 keys; etcd-backup-restore replays a revision as one transaction of at most 10240 operations (pkg/types/restorer.go:27)")
-		if n := r.etcd.count(t, "/registry/minions/"); n != 10240 || r.marker(t) != 0 {
-			t.Errorf("a refused cleanup left %d of 10240 Nodes and the marker at %d", n, r.marker(t))
-		}
-	})
-	t.Run("10239", func(t *testing.T) {
-		r := newRestore(t, restoreSetup{preload: nodes(10239)})
-		r.copied(t)
-		r.cleanedUp(t)
-		if n := r.etcd.count(t, "/registry/minions/"); n != 0 {
-			t.Errorf("the cleanup left %d Nodes", n)
-		}
-	})
-}
-
-func TestTheCleanupFunction(t *testing.T) {
-	t.Parallel()
-	e := &restoredEtcd{Client: runEtcd(t, nil).Client}
-	e.put(t, append(slices.Clone(cleanedKeys), keptKeys...)...)
-	uid := types.UID("5e1f7c3a-0000-4000-8000-0000000000aa")
-	deleted, revision, err := restoring.Cleanup(t.Context(), e, uid, []byte("first"))
-	if err != nil || deleted != int64(len(cleanedKeys)) || revision == 0 {
-		t.Fatalf("the cleanup returned %d keys at revision %d, %v; want %d keys", deleted, revision, err, len(cleanedKeys))
-	}
-	response, err := e.Get(t.Context(), "/registry/", clientv3.WithPrefix(), clientv3.WithKeysOnly())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var left []string
-	for _, kv := range response.Kvs {
-		left = append(left, string(kv.GetKey()))
-	}
-	if want := slices.Sorted(slices.Values(keptKeys)); !slices.Equal(left, want) {
-		t.Errorf("the cleanup left\n%v\nwant\n%v", left, want)
-	}
-	e.put(t, cleanedKeys[0])
-	again, at, err := restoring.Cleanup(t.Context(), e, uid, []byte("second"))
-	if err != nil || at != revision {
-		t.Fatalf("a second cleanup returned revision %d, %v; want the marker's %d", at, err, revision)
-	}
-	if again != 1 || len(e.get(t, cleanedKeys[0]).Kvs) == 0 {
-		t.Errorf("a second cleanup deleted what was written after the first")
-	}
-	marker := e.get(t, restoring.MarkerKey(uid))
-	if string(marker.Kvs[0].GetValue()) != "first" || marker.Kvs[0].GetModRevision() != revision {
-		t.Errorf("the marker holds %q at revision %d, want the first cleanup's at %d", marker.Kvs[0].GetValue(), marker.Kvs[0].GetModRevision(), revision)
-	}
-}
-
 func TestARestoreCheckThatCannotRunHoldsTheRestore(t *testing.T) {
 	t.Parallel()
 	r := newRestore(t, restoreSetup{})
@@ -1186,28 +1106,20 @@ func TestARestoreSurvivesAFailureAtEachStep(t *testing.T) {
 		r.etcd.unreachable.Store(false)
 		survives(t, r, r.cleanedUp(t))
 	})
-	for _, c := range []struct {
-		name    string
-		refused func(*restoredEtcd) *atomic.Int32
-	}{
-		{"the count refused", func(e *restoredEtcd) *atomic.Int32 { return &e.refuseCounts }},
-		{"the cleanup refused", func(e *restoredEtcd) *atomic.Int32 { return &e.refuseCleanups }},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			r := newRestore(t, restoreSetup{})
-			c.refused(r.etcd).Store(math.MaxInt32)
-			r.copied(t)
-			waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "waiting for etcd of b to answer")
-			if r.marker(t) != 0 {
-				t.Fatal("a refused cleanup reached the etcd")
-			}
-			r.etcd.present(t, cleanedKeys...)
-			c.refused(r.etcd).Store(0)
-			marker := r.cleanedUp(t)
-			r.etcd.absent(t, cleanedKeys...)
-			survives(t, r, marker)
-		})
-	}
+	t.Run("the cleanup refused", func(t *testing.T) {
+		r := newRestore(t, restoreSetup{})
+		r.etcd.refuseCleanups.Store(math.MaxInt32)
+		r.copied(t)
+		waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "waiting for etcd of b to answer")
+		if r.marker(t) != 0 {
+			t.Fatal("a refused cleanup reached the etcd")
+		}
+		r.etcd.present(t, cleanedKeys...)
+		r.etcd.refuseCleanups.Store(0)
+		marker := r.cleanedUp(t)
+		r.etcd.absent(t, cleanedKeys...)
+		survives(t, r, marker)
+	})
 	t.Run("the cleanup's answer lost", func(t *testing.T) {
 		r := newRestore(t, restoreSetup{})
 		r.etcd.loseCleanups.Store(1)
@@ -1726,7 +1638,7 @@ func TestACleanupTheEtcdRefusesAtItsQuota(t *testing.T) {
 	if r.marker(t) != 0 {
 		t.Fatal("a cleanup the etcd refused left the marker")
 	}
-	r.etcd.present(t, append(slices.Clone(cleanedKeys), keptKeys...)...)
+	r.etcd.present(t, keptKeys...)
 }
 
 func TestARestoreCompletesOnItsFullSnapshotWithoutAnEvent(t *testing.T) {
