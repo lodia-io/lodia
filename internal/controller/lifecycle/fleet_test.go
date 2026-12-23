@@ -308,12 +308,21 @@ func TestTwoTenantsRacingForTheLastSlotGetOne(t *testing.T) {
 		_, err := passOf(ctx, r, a)
 		holder <- err
 	}()
-	<-writing
+	select {
+	case <-writing:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("the pass over %s has not come to the write of its status after 30s", a.Namespace)
+	}
 	if _, err := passOf(t.Context(), r, b); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-holder; err != nil {
-		t.Fatal(err)
+	select {
+	case err := <-holder:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatalf("the pass over %s has not returned 30s after that over %s", a.Namespace, b.Namespace)
 	}
 	expectMaintenance(t, a, lodiav1alpha1.ReasonMaintaining, runningRevision)
 	expectMaintenance(t, b, lodiav1alpha1.ReasonFleetLimit, otherRevision)
@@ -488,10 +497,19 @@ func TestAGrantHoldsTheFenceUntilTheCacheShowsItSoTheNextCountsIt(t *testing.T) 
 		}
 		held <- time.Since(start)
 	}()
-	<-granted
+	select {
+	case <-granted:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("no write of a status has given %s a slot after 30s", x.Namespace)
+	}
 	mustPass(t, r, y)
-	if took := <-held; took < lag {
-		t.Errorf("the grant's pass returned after %s, before the cache showed the grant %s after the write", took, lag)
+	select {
+	case took := <-held:
+		if took < lag {
+			t.Errorf("the grant's pass returned after %s, before the cache showed the grant %s after the write", took, lag)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatalf("the grant's pass has not returned 30s after that over %s", y.Namespace)
 	}
 	expectMaintenance(t, x, lodiav1alpha1.ReasonMaintaining, runningRevision)
 	expectMaintenance(t, y, lodiav1alpha1.ReasonFleetLimit, otherRevision)
