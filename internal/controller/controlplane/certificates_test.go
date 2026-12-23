@@ -140,6 +140,31 @@ func TestAPassOverATenantAtRestReadsNoSecretLive(t *testing.T) {
 	}
 }
 
+func TestAnAnswerWhoseStatusWriteConflictedIsWrittenByTheNextPassWithoutARun(t *testing.T) {
+	cp := ran(t)
+	edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) {
+		cp.Spec.ControllerManager = &lodiav1alpha1.Component{ExtraArgs: []lodiav1alpha1.Arg{{Name: "terminated-pod-gc-threshold", Value: new(lodiav1alpha1.FlagValue("700"))}}}
+	})
+	var requests testenv.Requests
+	b := operatorAt(k8s, revisionA)
+	b.Reader = requests.Server(k8s)
+	passThrough := func(c client.WithWatch) (issued *metav1.Condition, runs bool) {
+		t.Helper()
+		buildertest.Decide(t, buildertest.Drive(b), cp)
+		requests.Take()
+		b.Client = c
+		mustPass(t, buildertest.Drive(b), cp)
+		b.Client = k8s
+		return condition(t, cp, lodiav1alpha1.ConditionCertificatesReady), slices.Contains(requests.Take(), "list SecretList")
+	}
+	if issued, runs := passThrough(testenv.Overtaken(k8s)); !runs || issued.ObservedGeneration != 1 {
+		t.Fatalf("the pass whose status write conflicted ran PKI: %t, and left CertificatesReady %+v, want a run and generation 1", runs, issued)
+	}
+	if issued, runs := passThrough(k8s); runs || issued.Status != metav1.ConditionTrue || issued.ObservedGeneration != 2 {
+		t.Errorf("the next pass ran PKI: %t, and left CertificatesReady %+v, want no run and True at generation 2", runs, issued)
+	}
+}
+
 func TestTheRotationsOfAPausedOrDeletedTenantSayWhyAndNoSecretIsWritten(t *testing.T) {
 	for _, row := range []struct {
 		name, reason string
