@@ -55,6 +55,7 @@ func startCheckedProxy(t *testing.T, upstream string, ca map[string][]byte, tune
 	f.start(t)
 	f.waitReady(t)
 	eventually(t, "the CA's first load", func() bool { return f.logs.count("loaded") > 0 })
+	eventually(t, "the first lookup", func() bool { return f.addrs.Load() != nil })
 	return f
 }
 
