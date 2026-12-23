@@ -314,7 +314,7 @@ func (r *Reconciler) createBackup(ctx context.Context, cp *lodiav1alpha1.Control
 	err := r.Create(ctx, &lodiav1alpha1.Backup{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cp.Namespace},
 		Spec:       lodiav1alpha1.BackupSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: cp.Name}},
-	})
+	}, client.FieldOwner(contract.BuilderFieldManager))
 	if client.IgnoreAlreadyExists(err) != nil {
 		return fmt.Errorf("create Backup %s: %w", name, err)
 	}

@@ -741,7 +741,7 @@ func (r *Part) mark(ctx context.Context, o *lodiav1alpha1.CredentialRotation) er
 		o.Annotations = map[string]string{}
 	}
 	o.Annotations[lodiav1alpha1.DecidedUIDAnnotation] = string(o.UID)
-	if err := r.Patch(ctx, o, client.MergeFromWithOptions(read, client.MergeFromWithOptimisticLock{})); err != nil {
+	if err := r.Patch(ctx, o, client.MergeFromWithOptions(read, client.MergeFromWithOptimisticLock{}), client.FieldOwner(contract.BuilderFieldManager)); err != nil {
 		return fmt.Errorf("mark CredentialRotation %s: %w", o.Name, consistency.Locked(err))
 	}
 	return nil
