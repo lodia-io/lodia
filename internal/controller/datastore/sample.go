@@ -73,6 +73,7 @@ type lives struct {
 
 type answer struct {
 	cluster, term uint64
+	revision      int64
 	// lower and upper are bounds of the revision less the raft index.
 	lower, upper int64
 }
@@ -81,9 +82,11 @@ type answer struct {
 // The cluster ID stays, since each restart reads it from the log
 // (etcd@v3.5.27 server/etcdserver/server.go#L413-L474, server/etcdserver/raft.go#L535-L549).
 // The term of the last applied entry never falls (server/etcdserver/server.go#L2251-L2252).
+// The revision never reads lower, since a member replays its log before it serves
+// (server/embed/serve.go#L117-L122, server/etcdserver/server.go#L2139-L2159).
 // An entry raises the revision by one at most (server/mvcc/kvstore_txn.go#L113-L120), so the revision less the raft index never rises.
 func newLife(kept, got answer) bool {
-	return got.cluster != kept.cluster || got.term < kept.term || got.lower > kept.upper
+	return got.cluster != kept.cluster || got.term < kept.term || got.revision < kept.revision || got.lower > kept.upper
 }
 
 // kept has the sample before, too. It is served until the time of the newest one comes.
@@ -259,7 +262,10 @@ func status(ctx context.Context, c *clientv3.Client, url string) (*clientv3.Stat
 	// The lower bound takes the committed index, since the applied one can still lack the entry that raised the revision.
 	// The upper bound takes an index from before that revision, the applied one of the first call.
 	revision := b.Header.GetRevision()
-	return b, answer{cluster: b.Header.GetClusterId(), term: b.RaftTerm, lower: revision - int64(b.RaftIndex), upper: revision - int64(a.RaftAppliedIndex)}, nil
+	return b, answer{
+		cluster: b.Header.GetClusterId(), term: b.RaftTerm, revision: revision,
+		lower: revision - int64(b.RaftIndex), upper: revision - int64(a.RaftAppliedIndex),
+	}, nil
 }
 
 // tell latches the first member, by name, whose data began a new life.
