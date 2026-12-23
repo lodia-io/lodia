@@ -19,23 +19,26 @@ func TestAnObjectStandsWhereAnApplyOfItsRenderWouldChangeNothing(t *testing.T) {
 			"paused":   true,
 			"replicas": int64(2),
 			"selector": map[string]any{"matchLabels": map[string]any{"app": "web"}},
-			"template": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{
-				"name":  "web",
-				"args":  []any{`--say="hello"`, "--loud"},
-				"env":   []any{map[string]any{"name": "MOOD", "value": "calm"}},
-				"ports": []any{map[string]any{"containerPort": int64(53)}},
-			}}}},
+			"template": map[string]any{"spec": map[string]any{
+				"containers": []any{map[string]any{
+					"name":  "web",
+					"args":  []any{`--say="hello"`, "--loud"},
+					"env":   []any{map[string]any{"name": "MOOD", "value": "calm"}},
+					"ports": []any{map[string]any{"containerPort": int64(53)}},
+				}},
+				"volumes": []any{map[string]any{"name": "run", "emptyDir": map[string]any{}}},
+			}},
 		},
 	}
 	const (
 		port   = `"k:{\"containerPort\":53,\"protocol\":\"TCP\"}":{".":{},"f:containerPort":{}}`
 		env    = `"k:{\"name\":\"MOOD\"}":{".":{},"f:name":{},"f:value":{}}`
-		fields = `"fieldsV1":{"f:metadata":{"f:labels":{"f:app":{}}},"f:spec":{"f:paused":{},"f:replicas":{},"f:selector":{},"f:template":{"f:spec":{"f:containers":{"k:{\"name\":\"web\"}":{".":{},"f:name":{},"f:args":{},"f:env":{` + env + `},"f:ports":{` + port + `}}}}}}}`
+		fields = `"fieldsV1":{"f:metadata":{"f:labels":{"f:app":{}}},"f:spec":{"f:paused":{},"f:replicas":{},"f:selector":{},"f:template":{"f:spec":{"f:containers":{"k:{\"name\":\"web\"}":{".":{},"f:name":{},"f:args":{},"f:env":{` + env + `},"f:ports":{` + port + `}}},"f:volumes":{"k:{\"name\":\"run\"}":{".":{},"f:name":{},"f:emptyDir":{}}}}}}}`
 		lodias = `{"manager":"` + FieldManager + `","operation":"Apply",` + fields + `}`
 		found  = `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"namespace":"kube-system","name":"web","uid":"7a3c","resourceVersion":"42","generation":1,"labels":{"app":"web","theirs":"x"},` +
 			`"managedFields":[` + lodias + `,{"manager":"kubectl","operation":"Update","fieldsV1":{"f:metadata":{"f:labels":{"f:theirs":{}}}}}]},` +
 			`"spec":{"paused":true,"replicas":2,"selector":{"matchLabels":{"app":"web"}},"strategy":{"type":"RollingUpdate"},` +
-			`"template":{"spec":{"containers":[{"name":"web","args":["--say=\"hello\"","--loud"],"env":[{"name":"MOOD","value":"calm"}],"ports":[{"containerPort":53,"protocol":"TCP"}],"imagePullPolicy":"Always"}]}}},"status":{"replicas":1}}`
+			`"template":{"spec":{"containers":[{"name":"web","args":["--say=\"hello\"","--loud"],"env":[{"name":"MOOD","value":"calm"}],"ports":[{"containerPort":53,"protocol":"TCP"}],"imagePullPolicy":"Always"}],"volumes":[{"name":"run","emptyDir":{}}]}}},"status":{"replicas":1}}`
 	)
 	padded := `{"manager":"` + FieldManager + `","operation":"Apply","fieldsV1":{` + strings.Repeat(" ", maxFieldsRaw*3/4) + `}},`
 	for _, c := range []struct {
@@ -45,6 +48,7 @@ func TestAnObjectStandsWhereAnApplyOfItsRenderWouldChangeNothing(t *testing.T) {
 		{"beside defaults and another's label", "", "", true},
 		{"beside another's variables", `"env":[{"name":"MOOD","value":"calm"}]`, `"env":[{"name":"THEIRS","value":"x"},{"name":"MOOD","value":"calm"},{"name":"LAST","value":"y"}]`, true},
 		{"beside another's port under the number of Lodia's", `"protocol":"TCP"}`, `"protocol":"TCP"},{"containerPort":53,"protocol":"UDP"}`, true},
+		{"beside another's field in an empty map", `"emptyDir":{}`, `"emptyDir":{"sizeLimit":"1Mi"}`, true},
 		{"with a string escaped otherwise", `"--loud"`, `"\u002d-loud"`, true},
 		{"with another value", `"replicas":2`, `"replicas":3`, false},
 		{"without a value", `"paused":true,"replicas"`, `"replicas"`, false},

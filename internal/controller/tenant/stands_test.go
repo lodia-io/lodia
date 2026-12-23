@@ -106,9 +106,9 @@ func TestWhatAPolicyChangedComesBackOnceThePolicyIsGone(t *testing.T) {
 	})
 }
 
-func TestWhatOthersAddToAListBringsNoWrite(t *testing.T) {
+func TestWhatOthersAddBringsNoWrite(t *testing.T) {
 	const entry = "DaemonSet kube-system/kube-proxy"
-	cp, admin, r := boundTenant(t, "tenant-added")
+	cp, admin, r := tenantIn(t, "tenant-added", proxied)
 	want := content(t, admin, entry)
 	for _, obj := range changing("kube-proxy", "apps", "daemonsets", `op: "add", path: "/spec/template/spec/containers/0/env/0", value: Object.spec.template.spec.containers.env{name: "THEIRS", value: "x"}`) {
 		if err := admin.Create(t.Context(), obj); err != nil {
@@ -125,13 +125,18 @@ func TestWhatOthersAddToAListBringsNoWrite(t *testing.T) {
 		}
 		return nil
 	})
-	added := client.RawPatch(types.StrategicMergePatchType, []byte(`{"spec":{"template":{"spec":{"containers":[{"name":"theirs","image":"theirs"}],"volumes":[{"name":"theirs","emptyDir":{}}]}}}}`))
-	if err := admin.Patch(t.Context(), objectOf(t, admin, entry), added, client.FieldOwner("test/hand")); err != nil {
-		t.Fatal(err)
+	for workload, spec := range map[string]string{
+		entry:                                   `{"containers":[{"name":"theirs","image":"theirs"}],"volumes":[{"name":"theirs","emptyDir":{}}]}`,
+		"DaemonSet kube-system/apiserver-proxy": `{"volumes":[{"name":"run","emptyDir":{"sizeLimit":"1Mi"}}]}`,
+	} {
+		added := client.RawPatch(types.StrategicMergePatchType, []byte(`{"spec":{"template":{"spec":`+spec+`}}}`))
+		if err := admin.Patch(t.Context(), objectOf(t, admin, workload), added, client.FieldOwner("test/hand")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	refuseOperator(t, admin)
 	if err := passWith(t, r, cp); err != nil {
-		t.Errorf("kube-proxy with a policy's variable and somebody's container and volume is sent again: %v", err)
+		t.Errorf("an object with a policy's variable, or somebody's container, volume or limit of a directory, is sent again: %v", err)
 	}
 }
 

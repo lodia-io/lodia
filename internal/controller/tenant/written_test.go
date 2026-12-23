@@ -61,6 +61,21 @@ func refuseOperator(t *testing.T, admin *tenantClient) {
 	})
 }
 
+func tenantIn(t *testing.T, namespace string, mode endpointMode) (*lodiav1alpha1.ControlPlane, *tenantClient, *tenant.Reconciler) {
+	t.Helper()
+	cp := controlPlane(t, namespace, mode.set)
+	mode.publish(t, cp)
+	writeCertificates(t, gatewayIssuer(), cp)
+	admin := startTenant(t, cp)
+	pause(t, cp)
+	setAPIServerReady(t, cp)
+	r := restarted(t, admin)
+	if err := passWith(t, r, cp); err != nil {
+		t.Fatal(err)
+	}
+	return cp, admin, r
+}
+
 func TestATenantThatHasEverythingIsSentNoWriteInAnyMode(t *testing.T) {
 	for _, c := range []struct {
 		namespace string
@@ -71,16 +86,7 @@ func TestATenantThatHasEverythingIsSentNoWriteInAnyMode(t *testing.T) {
 		{"tenant-rests-tunnel", tunnelWithAgentDeployment},
 	} {
 		t.Run(c.namespace, func(t *testing.T) {
-			cp := controlPlane(t, c.namespace, c.mode.set)
-			c.mode.publish(t, cp)
-			writeCertificates(t, gatewayIssuer(), cp)
-			admin := startTenant(t, cp)
-			pause(t, cp)
-			setAPIServerReady(t, cp)
-			r := restarted(t, admin)
-			if err := passWith(t, r, cp); err != nil {
-				t.Fatal(err)
-			}
+			cp, admin, r := tenantIn(t, c.namespace, c.mode)
 			refuseOperator(t, admin)
 			for name, r := range map[string]*tenant.Reconciler{"the operator that wrote it": r, "a new one": restarted(t, admin)} {
 				if err := passWith(t, r, cp); err != nil {
