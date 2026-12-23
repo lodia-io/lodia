@@ -41,6 +41,7 @@ const (
 	notTrue      = "AccessReady is not True"
 	notListed    = "the nodes are not listed yet"
 	disabled     = "spec.health.holdControllerManager is false"
+	unanswered   = atOrAbove + "60%, but the take of Lease kube-system/kube-controller-manager got no answer; the error is in Lodia's log"
 )
 
 type holdRun struct {
@@ -1413,7 +1414,7 @@ func TestARefusedReleaseKeepsNodesSilentAndTriesAgain(t *testing.T) {
 	h.expectNoHealth()
 }
 
-func TestAWriteTimingOutOrFailingAppliesNothing(t *testing.T) {
+func TestATakeWithoutAnAnswerIsHoldBlockedAndRepeatedByTheNextPass(t *testing.T) {
 	for name, method := range map[string]func(http.ResponseWriter, *http.Request) bool{
 		"timing out": func(w http.ResponseWriter, req *http.Request) bool {
 			if req.URL.Path != managerLease || req.Method != http.MethodPatch {
@@ -1460,16 +1461,43 @@ func TestAWriteTimingOutOrFailingAppliesNothing(t *testing.T) {
 			h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonNotHeld, silent(0, 3))
 			renew(t, contract.ControllerManagerLease, "", time.Now())
 			h.inject(method)
-			h.r.Client = noControlPlaneWrite(t, k8s)
 			h.at(20)
-			h.r.Client = k8s
-			h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonNotHeld, silent(0, 3))
-			h.inject(nil)
+			h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonHoldBlocked, silent(3, 3)+unanswered)
+			h.expectNoHealth()
+			h.r.Client = noControlPlaneWrite(t, k8s)
 			h.at(25)
+			h.r.Client = k8s
+			h.inject(nil)
+			h.at(30)
 			if holder := h.holder(); holder != contract.HoldHolderIdentity {
 				t.Fatalf("the next pass did not take the Lease, holder %q", holder)
 			}
 		})
+	}
+}
+
+func TestATakeThatLandsWithoutAnAnswerIsRenewedByTheNextPass(t *testing.T) {
+	h := sampling(t, "a", "b", "c")
+	h.at(0)
+	renew(t, contract.ControllerManagerLease, "", time.Now())
+	takenAt := h.start.Add(20 * time.Second)
+	h.inject(func(w http.ResponseWriter, req *http.Request) bool {
+		if req.URL.Path != managerLease || req.Method != http.MethodPatch {
+			return false
+		}
+		h.acquiredBy(contract.HoldHolderIdentity, takenAt)
+		hang(w, req)
+		return true
+	})
+	h.at(20)
+	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonHoldBlocked, silent(3, 3)+unanswered)
+	h.inject(nil)
+	h.at(25)
+	h.expectSilent(taken(3, 3, "60"))
+	h.expectHealth(3, 3)
+	h.renewedAt(25)
+	if at := h.lease().Spec.AcquireTime; !at.Time.Equal(takenAt) {
+		t.Errorf("the pass after a take that landed left acquireTime %v, want the take's, %v", at, takenAt)
 	}
 }
 

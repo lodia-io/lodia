@@ -161,7 +161,7 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 | `SourceExists` | You released it, but the cluster that it replaces still exists. [Make it safe](../guides/replace.md#before-you-release-it) first, then delete the old one. If you only wanted to look, delete the new one. |
 | `Held`, `NodesSilent` | [Most nodes are silent](../runbooks/nodes-cut-off.md), and Lodia keeps their pods. |
 | `NotHeld` | The usual state. |
-| `HoldBlocked` | Most nodes are silent, but Lodia could not stop the controller manager. The message says what is in the way. |
+| `HoldBlocked` | Most nodes are silent, but Lodia could not stop the controller manager, or got no answer. The message says why. |
 | `Disabled` | `health.holdControllerManager` is false. |
 | `TooManyNodes` | The cluster has more nodes than [`health.maxNodes`](configuration.md#clusters), so Lodia counts none. |
 
