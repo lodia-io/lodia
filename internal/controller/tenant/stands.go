@@ -77,9 +77,6 @@ func same(rendered any, answer []byte, fields *fieldpath.Set) bool {
 		}
 		return i == len(rendered) && (fields == nil || count(fields) == i)
 	case string:
-		if answer[0] != '"' {
-			return false
-		}
 		// JSON takes six bytes at most for one of a string.
 		text, err := jsonscan.Text("", answer, 6*len(rendered))
 		return err == nil && text == rendered
@@ -114,12 +111,10 @@ func count(fields *fieldpath.Set) int {
 	return n
 }
 
-// isOf says whether e is how managedFields names item in its list, by its value or by its keys.
+// isOf says whether e is how managedFields names item in its list, by its keys.
 // A key that the render leaves to its default is in e alone.
+// A set, whose elements are named by their values, is not in the render.
 func isOf(e fieldpath.PathElement, item any) bool {
-	if e.Value != nil {
-		return value.Equals(*e.Value, value.NewValueInterface(item))
-	}
 	fields, ok := item.(map[string]any)
 	return ok && e.Key != nil && !slices.ContainsFunc(*e.Key, func(key value.Field) bool {
 		rendered, ok := fields[key.Name]

@@ -73,9 +73,7 @@ func objectOf(kind string, rendered map[string]any) func([]byte) (*object, error
 					case "resourceVersion":
 						o.resourceVersion, err = jsonscan.Text("metadata.resourceVersion", value, tenantclient.MaxVersionRaw)
 					case "generation":
-						if kind == "DaemonSet" || kind == "Deployment" {
-							err = number("metadata.generation", value, &o.generation)
-						}
+						err = number("metadata.generation", value, &o.generation)
 					case "managedFields":
 						fields, err = o.scan(value)
 					}
@@ -105,7 +103,7 @@ func objectOf(kind string, rendered map[string]any) func([]byte) (*object, error
 			}
 			return nil
 		})
-		o.stands = err == nil && rendered != nil && o.applied && fields != nil && stands(rendered, data, fields)
+		o.stands = o.applied && fields != nil && stands(rendered, data, fields)
 		return o, err
 	}
 }

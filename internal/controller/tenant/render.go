@@ -359,12 +359,8 @@ func hashFiles(objects []*unstructured.Unstructured) error {
 
 // withoutHash is a workload whose pods may start on another ConfigMap than that of its render.
 func withoutHash(obj *unstructured.Unstructured) *unstructured.Unstructured {
-	annotations := []string{"spec", "template", "metadata", "annotations"}
 	obj = obj.DeepCopy()
-	unstructured.RemoveNestedField(obj.Object, append(annotations, configHashAnnotation)...)
-	if left, ok, _ := unstructured.NestedMap(obj.Object, annotations...); ok && len(left) == 0 {
-		unstructured.RemoveNestedField(obj.Object, annotations...)
-	}
+	unstructured.RemoveNestedField(obj.Object, "spec", "template", "metadata", "annotations", configHashAnnotation)
 	return obj
 }
 
