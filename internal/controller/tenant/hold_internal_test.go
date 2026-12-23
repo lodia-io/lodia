@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -64,7 +65,7 @@ func heldTrial(t *testing.T, applied metav1.Condition, entries []entry, manager 
 	inventory := inventoryListing(t, entries)
 	var requests, dryRuns atomic.Int32
 	api := standingIn(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
+		n := requests.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodDelete:
@@ -75,7 +76,7 @@ func heldTrial(t *testing.T, applied metav1.Condition, entries []entry, manager 
 		case strings.HasSuffix(r.URL.Path, "/configmaps/"+inventoryName):
 			_, _ = w.Write(inventory)
 		default:
-			_, _ = w.Write([]byte(`{"metadata":{"uid":"7a3c","resourceVersion":"42","generation":1,"managedFields":[{"manager":"` + manager + `","operation":"Apply"}]},"spec":{"replicas":1},"status":{"observedGeneration":1,"updatedReplicas":1,"availableReplicas":1}}`))
+			_, _ = w.Write([]byte(`{"metadata":{"uid":"7a3c","resourceVersion":"` + strconv.Itoa(int(n)) + `","generation":1,"managedFields":[{"manager":"` + manager + `","operation":"Apply"}]},"spec":{"replicas":1},"status":{"observedGeneration":1,"updatedReplicas":1,"availableReplicas":1}}`))
 		}
 	}))
 	available := metav1.Condition{Type: lodiav1alpha1.ConditionAddonsAvailable, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonAvailable, Message: "coredns are rolled out", ObservedGeneration: 1}
@@ -231,7 +232,7 @@ func TestAHeldPassWhoseDryRunPassesKeepsTheStatusItFound(t *testing.T) {
 func TestAHeldPassTriesAPruneByDryRun(t *testing.T) {
 	left := entry{Version: "v1", Kind: "ConfigMap", Namespace: "kube-system", Name: "left-the-render"}
 	var deletes []metav1.DeleteOptions
-	r, stored, api, _, _, _ := heldTrial(t, heldApplied(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused), []entry{configMap, dns, left}, FieldManager, func(w http.ResponseWriter, req *http.Request) {
+	r, stored, api, requests, _, _ := heldTrial(t, heldApplied(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused), []entry{configMap, dns, left}, FieldManager, func(w http.ResponseWriter, req *http.Request) {
 		if req.Method == http.MethodDelete {
 			options := metav1.DeleteOptions{}
 			if err := json.NewDecoder(req.Body).Decode(&options); err != nil {
@@ -247,7 +248,11 @@ func TestAHeldPassTriesAPruneByDryRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(deletes) != 1 || len(deletes[0].DryRun) != 1 || deletes[0].DryRun[0] != metav1.DryRunAll {
-		t.Errorf("the held pass sent the deletes %+v, want one by dry run", deletes)
+		t.Fatalf("the held pass sent the deletes %+v, want one by dry run", deletes)
+	}
+	// The delete and the narrowed inventory are the last two requests.
+	if got, want := *deletes[0].Preconditions.ResourceVersion, strconv.Itoa(int(requests.Load())-2); got != want {
+		t.Errorf("the delete is conditional on the answer to request %s, want %s, the one before it", got, want)
 	}
 }
 
