@@ -297,7 +297,8 @@ func (r *Reconciler) hold(ctx context.Context, cp, stored *lodiav1alpha1.Control
 	var failures []*failure
 	for _, obj := range missing {
 		// By apply, and not by create, or Lodia would take it for another owner's.
-		err := tenant.apply(ctx, obj)
+		// The file that its pods read may still be the granted revision's.
+		err := tenant.apply(ctx, obj, false)
 		if f, ok := errors.AsType[*failure](err); ok && f.reason == lodiav1alpha1.ReasonRefused {
 			failures = append(failures, f)
 		} else if err != nil {
@@ -554,7 +555,7 @@ func (r *Reconciler) applyTunnelClient(ctx context.Context, key types.Namespaced
 	if err != nil || existing == nil || !existing.applied {
 		return err
 	}
-	return tenant.apply(ctx, secret)
+	return tenant.apply(ctx, secret, true)
 }
 
 func (r *Reconciler) reach(key types.NamespacedName, kubeconfig []byte) (tenantAPI, error) {

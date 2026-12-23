@@ -61,7 +61,7 @@ func TestAnApplyThatDidNotLandIsRememberedUntilOneLands(t *testing.T) {
 				cancel()
 			}
 			api.dry = c.dry
-			if err := api.apply(ctx, renderedFile); (err == nil) != (c.name == "a dry run that the tenant accepts") {
+			if err := api.apply(ctx, renderedFile, true); (err == nil) != (c.name == "a dry run that the tenant accepts") {
 				t.Fatalf("the apply returned %v", err)
 			}
 			if !slices.Equal(api.kept.unwritten, c.unwritten) {
@@ -72,7 +72,7 @@ func TestAnApplyThatDidNotLandIsRememberedUntilOneLands(t *testing.T) {
 			sent.Store(0)
 			for range 2 {
 				api.seen = map[entry]*object{}
-				if err := api.apply(t.Context(), renderedFile); err != nil {
+				if err := api.apply(t.Context(), renderedFile, true); err != nil {
 					t.Fatal(err)
 				}
 			}

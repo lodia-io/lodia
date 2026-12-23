@@ -447,6 +447,8 @@ spec:
       k8s-app: konnectivity-agent
   template:
     metadata:
+      annotations:
+        lodia.io/config-hash: 9f7658d1441a53eea9048a0d501bc066a77b8603d5f068e8d2651630960f0074
       labels:
         k8s-app: konnectivity-agent
     spec:

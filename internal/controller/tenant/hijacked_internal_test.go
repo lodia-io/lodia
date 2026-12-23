@@ -260,7 +260,7 @@ func TestAnApplyIsServerSideByPathAsLodiasFieldManagerAndForces(t *testing.T) {
 		{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "coredns", "namespace": "kube-system"}}},
 		{Object: map[string]any{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole", "metadata": map[string]any{"name": "lodia:proxy"}}},
 	} {
-		if err := api.apply(t.Context(), obj); err != nil {
+		if err := api.apply(t.Context(), obj, true); err != nil {
 			t.Fatal(err)
 		}
 	}

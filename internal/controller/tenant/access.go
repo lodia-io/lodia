@@ -157,7 +157,7 @@ func applyBindings(ctx context.Context, a tenantAPI, forbiddenStops bool) ([]*fa
 		if err != nil {
 			return refused, err
 		}
-		if err = a.apply(ctx, &unstructured.Unstructured{Object: rendered}); err == nil {
+		if err = a.apply(ctx, &unstructured.Unstructured{Object: rendered}, true); err == nil {
 			continue
 		}
 		f, ok := errors.AsType[*failure](err)

@@ -12,8 +12,11 @@ Decided 2026-10-25.
   Other fields are defaults or another's, but in a value that the API takes whole, such as a node selector.
 - **What was refused or got no answer goes last in the next pass**, in the order in which it failed.
   Only [the bindings that give Lodia its rights](no-system-masters.md) always go first, since nothing works without them.
-- **A workload whose pods read a ConfigMap only as they start waits behind it,** and is left as it is while the ConfigMap is refused.
+- **A workload whose pods read a ConfigMap only as they start names its hash, and waits behind it.**
   Those are kube-proxy, which [does not notice a new version of a mounted file](https://github.com/kubernetes/kubernetes/blob/v1.37.3/cmd/kube-proxy/app/options.go#L294-L313), and [the konnectivity agents](https://github.com/kubernetes-sigs/apiserver-network-proxy/blob/v0.35.0/cmd/agent/app/server.go#L146-L166).
+  Where the ConfigMap is refused or another owner's, the workload stays as it is, or is made without the hash if it is missing.
+  A held pass always makes a missing one so, since the ConfigMap may still be the granted revision's.
+  The next apply brings the hash, and rolls the pods.
 - **An inventory names what Lodia applied:** the ConfigMap `kube-system/lodia-inventory`.
   What it names and the render no longer holds is deleted.
 - **Another owner's object is neither taken over nor deleted.**
@@ -22,7 +25,6 @@ Decided 2026-10-25.
 
 ## Why
 
-- The objects seldom change.
 - A cluster's webhooks are called for each write, also for one that changes nothing.
   One that hangs holds each write for its whole timeout, and a pass has a minute.
 - A workload that went before its ConfigMap would roll on the old one, and nothing would roll it again.
@@ -48,8 +50,6 @@ Decided 2026-10-25.
 - An autoscaler that changes the replicas of CoreDNS is set back by the next pass.
 - What a webhook or a policy of the cluster changes in the render is sent again in every pass.
   One that would refuse an object as it stands is met only with its next change.
-- A manifest states no default that the API server drops, and each that it adds to a value it takes whole.
-  Else the object goes out in every pass.
 - Another owner's object under a name that Lodia renders keeps Lodia's out until it is deleted, and `AddonsApplied` names it.
 
 ## Code

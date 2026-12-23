@@ -4,6 +4,7 @@
 package tenant_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -93,49 +94,88 @@ func TestATenantThatHasEverythingIsSentNoWriteInAnyMode(t *testing.T) {
 	}
 }
 
-func refuses(w http.ResponseWriter) {
+func answers(w http.ResponseWriter, code int, body string) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusUnprocessableEntity)
-	_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Invalid","code":422}`))
+	w.WriteHeader(code)
+	_, _ = w.Write([]byte(body))
+}
+
+func refuses(w http.ResponseWriter) {
+	answers(w, http.StatusUnprocessableEntity, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Invalid","code":422}`)
 }
 
 func answersAll(http.ResponseWriter, *http.Request) bool { return false }
 
-func TestAWorkloadIsNotWrittenBeforeTheFileThatItsPodsReadAsTheyStart(t *testing.T) {
+func (s *slowTenant) keepsWithHash(workload string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return bytes.Contains(s.kept[workload], []byte("lodia.io/config-hash"))
+}
+
+func TestAWorkloadTakesTheHashOfItsFileOnlyOnceTheTenantHasTheFile(t *testing.T) {
 	t.Parallel()
 	agentDeployment := endpointMode{func(cp *lodiav1alpha1.ControlPlane) {
 		gatewayMode(cp)
 		cp.Spec.Addons = &lodiav1alpha1.Addons{Konnectivity: &lodiav1alpha1.Konnectivity{Agent: &lodiav1alpha1.KonnectivityAgent{Mode: "Deployment"}}}
 	}, publishGateway}
 	for _, c := range []struct {
-		namespace      string
-		mode           endpointMode
-		file, workload string
+		namespace        string
+		mode             endpointMode
+		file, workload   string
+		foreign, missing bool
 	}{
-		{"tenant-file-kube-proxy", direct, kubeSystemConfigMaps + "kube-proxy", kubeSystemWorkloads + "daemonsets/kube-proxy"},
-		{"tenant-file-agents", tunnel, kubeSystemConfigMaps + "konnectivity-agent-kubeconfig", kubeSystemWorkloads + "daemonsets/konnectivity-agent"},
-		{"tenant-file-agent-deployment", agentDeployment, kubeSystemConfigMaps + "konnectivity-agent-kubeconfig", kubeSystemWorkloads + "deployments/konnectivity-agent"},
+		{"tenant-file-kube-proxy", direct, kubeSystemConfigMaps + "kube-proxy", kubeSystemWorkloads + "daemonsets/kube-proxy", false, false},
+		{"tenant-file-agents", tunnel, kubeSystemConfigMaps + "konnectivity-agent-kubeconfig", kubeSystemWorkloads + "daemonsets/konnectivity-agent", false, false},
+		{"tenant-file-agent-deployment", agentDeployment, kubeSystemConfigMaps + "konnectivity-agent-kubeconfig", kubeSystemWorkloads + "deployments/konnectivity-agent", false, false},
+		{"tenant-file-foreign", direct, kubeSystemConfigMaps + "kube-proxy", kubeSystemWorkloads + "daemonsets/kube-proxy", true, false},
+		{"tenant-file-missing-workload", direct, kubeSystemConfigMaps + "kube-proxy", kubeSystemWorkloads + "daemonsets/kube-proxy", false, true},
 	} {
 		t.Run(c.namespace, func(t *testing.T) {
 			t.Parallel()
 			r, cp, s := slowSetUp(t, c.namespace, c.mode, false, 0)
 			s.meets(func(w http.ResponseWriter, r *http.Request) bool {
-				if r.Method != http.MethodPatch || r.URL.Path != c.file {
+				switch {
+				case c.missing && r.Method == http.MethodGet && r.URL.Path == c.workload:
+					answers(w, http.StatusNotFound, notFound)
+				case c.foreign && r.Method == http.MethodGet && r.URL.Path == c.file:
+					answers(w, http.StatusOK, `{"metadata":{"managedFields":[{"manager":"helm","operation":"Update"}]}}`)
+				case !c.foreign && r.Method == http.MethodPatch && r.URL.Path == c.file:
+					refuses(w)
+				default:
 					return false
 				}
-				refuses(w)
 				return true
 			})
 			_, sent, err := slowPass(t, r, cp, s)
-			if applies := appliesOf(sent); err == nil || !slices.Contains(applies, "PATCH "+c.file) || slices.Contains(applies, "PATCH "+c.workload) {
-				t.Errorf("a pass whose tenant refuses %s returned %v and sent %v, want the refusal and no apply of %s", c.file, err, applies, c.workload)
+			if applies := appliesOf(sent); (err == nil) != c.foreign || slices.Contains(applies, "PATCH "+c.workload) != c.missing || s.keepsWithHash(c.workload) {
+				t.Errorf("without %s the pass returned %v and sent %v, want an apply of %s, without the hash, only where it is missing: %t", c.file, err, applies, c.workload, c.missing)
 			}
 			s.meets(answersAll)
 			_, sent, err = slowPass(t, r, cp, s)
-			if applies := appliesOf(sent); err != nil || !slices.Equal(applies, []string{"PATCH " + c.file, "PATCH " + c.workload}) {
-				t.Errorf("once the tenant takes it the pass returned %v and sent %v, want %s and %s alone", err, applies, c.file, c.workload)
+			if applies := appliesOf(sent); err != nil || !slices.Equal(applies, []string{"PATCH " + c.file, "PATCH " + c.workload}) || !s.keepsWithHash(c.workload) {
+				t.Errorf("once the tenant takes it the pass returned %v and sent %v, want %s, and %s with the hash", err, applies, c.file, c.workload)
 			}
 		})
+	}
+}
+
+func TestAHeldPassMakesAWorkloadWithoutTheHashThatTheGrantBrings(t *testing.T) {
+	t.Parallel()
+	const kubeProxy = kubeSystemWorkloads + "daemonsets/kube-proxy"
+	r, cp, s := slowSetUp(t, "tenant-file-held", direct, false, 0)
+	s.holdsOnlyWhatItIsSent()
+	if _, _, err := slowPass(t, r, cp, s); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	delete(s.kept, kubeProxy)
+	s.mu.Unlock()
+	for _, granted := range []string{previous, revision} {
+		setTarget(t, cp, version, granted)
+		_, sent, err := slowPass(t, r, cp, s)
+		if applies := appliesOf(sent); err != nil || !slices.Equal(applies, []string{"PATCH " + kubeProxy}) || s.keepsWithHash(kubeProxy) != (granted == revision) {
+			t.Errorf("while %s is granted the pass of %s returned %v and sent %v, want kube-proxy alone, and with the hash only once that is granted", granted, revision, err, applies)
+		}
 	}
 }
 

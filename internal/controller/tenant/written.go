@@ -20,13 +20,16 @@ type record struct {
 }
 
 // apply sends an object only where the tenant does not have it as it is rendered.
-func (a tenantAPI) apply(ctx context.Context, obj *unstructured.Unstructured) error {
+// Without hasFile the tenant has not got the ConfigMap that the object's pods read as they start (readAtStart).
+// A workload that exists is left as it is then: it would roll on the old file, and nothing would roll it once the new one is there.
+// One that is missing is made without the hash, which the apply after the file's brings.
+func (a tenantAPI) apply(ctx context.Context, obj *unstructured.Unstructured, hasFile bool) error {
 	e := entryOf(obj)
 	// One that the end of the pass kept from being sent keeps its turn.
 	if err := ctx.Err(); err != nil {
 		return failed(e, err)
 	}
-	err := a.write(ctx, e, obj)
+	err := a.write(ctx, e, obj, hasFile)
 	if a.dry {
 		return err
 	}
@@ -37,15 +40,19 @@ func (a tenantAPI) apply(ctx context.Context, obj *unstructured.Unstructured) er
 	return err
 }
 
-func (a tenantAPI) write(ctx context.Context, e entry, obj *unstructured.Unstructured) error {
+func (a tenantAPI) write(ctx context.Context, e entry, obj *unstructured.Unstructured, hasFile bool) error {
 	existing, err := a.look(ctx, e, obj.Object)
 	if err != nil {
 		return err
 	}
-	if existing != nil && existing.stands {
+	if existing != nil && (existing.stands || !hasFile) {
 		return nil
 	}
-	body, err := obj.MarshalJSON()
+	sent := obj
+	if !hasFile {
+		sent = withoutHash(obj)
+	}
+	body, err := sent.MarshalJSON()
 	if err != nil {
 		return failed(e, err)
 	}

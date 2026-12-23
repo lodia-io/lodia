@@ -254,10 +254,8 @@ func applyInventory(ctx context.Context, a tenantAPI, objects []*unstructured.Un
 	var applied []entry
 	for _, obj := range writes {
 		file := readAtStart[entryOf(obj).id()]
-		if slices.ContainsFunc(refused, func(f *failure) bool { return f.entry.id() == file }) {
-			continue
-		}
-		err := a.apply(ctx, obj)
+		hasFile := !isForeign(others, file) && !slices.ContainsFunc(refused, func(f *failure) bool { return f.entry.id() == file })
+		err := a.apply(ctx, obj, hasFile)
 		if err == nil {
 			applied = append(applied, entryOf(obj))
 		} else if past(err) != nil {

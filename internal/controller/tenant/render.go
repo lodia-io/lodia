@@ -36,15 +36,14 @@ import (
 // apiserverProxyClientSecret is what manifests/apiserver-proxy.yaml mounts.
 const apiserverProxyClientSecret = "apiserver-proxy-client"
 
-// configHashAnnotation rolls kube-proxy when its ConfigMap changes, which it does not notice by itself.
-// It exits only on a write or a rename of its config.conf
-// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/cmd/kube-proxy/app/options.go#L294-L313),
-// and the kubelet swaps a symlink to a new directory
-// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/volume/util/atomic_writer.go#L97-L140).
+// configHashAnnotation rolls a workload of readAtStart when its ConfigMap changes.
 const configHashAnnotation = "lodia.io/config-hash"
 
 // readAtStart has, by id, the ConfigMap that the pods of a workload read as they start and never again.
-// Written before it, the workload would roll on the old file, and nothing would roll it once the new one is there.
+// Of these workloads, kube-proxy exits only on a write or a rename of its config.conf
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/cmd/kube-proxy/app/options.go#L294-L313),
+// and the kubelet swaps a symlink to a new directory
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/volume/util/atomic_writer.go#L97-L140).
 // The agent makes its client of the kubeconfig once
 // (https://github.com/kubernetes-sigs/apiserver-network-proxy/blob/v0.35.0/cmd/agent/app/server.go#L146-L166).
 var readAtStart = map[entry]entry{
@@ -326,7 +325,7 @@ func render(v *values) ([]*unstructured.Unstructured, error) {
 			objects = append(objects, obj)
 		}
 	}
-	if err := hashKubeProxyConfig(objects); err != nil {
+	if err := hashFiles(objects); err != nil {
 		return nil, err
 	}
 	if v.Tunnel {
@@ -335,25 +334,38 @@ func render(v *values) ([]*unstructured.Unstructured, error) {
 	return objects, nil
 }
 
-func hashKubeProxyConfig(objects []*unstructured.Unstructured) error {
-	var config, daemonSet *unstructured.Unstructured
+// hashFiles has each workload of readAtStart name the hash of its ConfigMap, where the render has one.
+func hashFiles(objects []*unstructured.Unstructured) error {
+	rendered := map[entry]*unstructured.Unstructured{}
 	for _, obj := range objects {
-		switch entryOf(obj) {
-		case entry{Version: "v1", Kind: "ConfigMap", Namespace: metav1.NamespaceSystem, Name: "kube-proxy"}:
-			config = obj
-		case entry{Group: "apps", Version: "v1", Kind: "DaemonSet", Namespace: metav1.NamespaceSystem, Name: "kube-proxy"}:
-			daemonSet = obj
+		rendered[entryOf(obj).id()] = obj
+	}
+	for id, file := range readAtStart {
+		workload, config := rendered[id], rendered[file]
+		if workload == nil || config == nil {
+			continue
+		}
+		data, err := json.Marshal(config.Object["data"])
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(data)
+		if err := unstructured.SetNestedField(workload.Object, hex.EncodeToString(sum[:]), "spec", "template", "metadata", "annotations", configHashAnnotation); err != nil {
+			return err
 		}
 	}
-	if daemonSet == nil {
-		return nil
+	return nil
+}
+
+// withoutHash is a workload whose pods may start on another ConfigMap than that of its render.
+func withoutHash(obj *unstructured.Unstructured) *unstructured.Unstructured {
+	annotations := []string{"spec", "template", "metadata", "annotations"}
+	obj = obj.DeepCopy()
+	unstructured.RemoveNestedField(obj.Object, append(annotations, configHashAnnotation)...)
+	if left, ok, _ := unstructured.NestedMap(obj.Object, annotations...); ok && len(left) == 0 {
+		unstructured.RemoveNestedField(obj.Object, annotations...)
 	}
-	data, err := json.Marshal(config.Object["data"])
-	if err != nil {
-		return err
-	}
-	sum := sha256.Sum256(data)
-	return unstructured.SetNestedField(daemonSet.Object, hex.EncodeToString(sum[:]), "spec", "template", "metadata", "annotations", configHashAnnotation)
+	return obj
 }
 
 // apiserverProxyClient is the whole Secret for both of its writers, render and deliverTunnelClient.
