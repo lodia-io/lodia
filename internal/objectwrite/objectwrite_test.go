@@ -354,12 +354,13 @@ func restart(value string) func(client.Object) ([]byte, error) {
 	}
 }
 
-func TestADeploymentThatIsLeftOutIsRepairedWhileEveryFileThatKeepsItOutIsStored(t *testing.T) {
+func TestADeploymentThatIsLeftOutIsRepairedWhileEveryFileThatTheStoredOneMountsIsThere(t *testing.T) {
 	const before, repaired = "example.com/main:v1 restarted ", "example.com/main:v1 restarted now"
 	for _, row := range []struct {
 		name            string
 		held            bool
 		unstored, files []string
+		added           []string
 		theirs          bool
 		repair          string
 		on              map[string]error
@@ -407,6 +408,11 @@ func TestADeploymentThatIsLeftOutIsRepairedWhileEveryFileThatKeepsItOutIsStored(
 			sent: []string{"ConfigMap file", "ConfigMap second"}, running: before,
 		},
 		{
+			name: "missing, and mounted by the render alone", files: []string{"file"}, added: []string{"added"}, repair: "now", on: map[string]error{"ConfigMap added": denied},
+			left: []string{"ConfigMap file applied", "ConfigMap added refused", "Deployment main left out"},
+			sent: []string{"ConfigMap file", "ConfigMap added", "patch of Deployment main"}, running: repaired,
+		},
+		{
 			name: "another owner's", files: []string{"file"}, theirs: true, repair: "now",
 			left: []string{"ConfigMap file kept by ControlPlane other", "Deployment main left out"}, running: before,
 		},
@@ -427,6 +433,9 @@ func TestADeploymentThatIsLeftOutIsRepairedWhileEveryFileThatKeepsItOutIsStored(
 			objects := []objectwrite.Object{}
 			for _, n := range row.files {
 				stands = append(stands, file(owner, n, "a"))
+			}
+			mounted := slices.Concat(row.files, row.added)
+			for _, n := range mounted {
 				objects = append(objects, objectwrite.Object{Render: file(cp, n, "b"), Always: true})
 			}
 			for _, obj := range stands {
@@ -438,7 +447,7 @@ func TestADeploymentThatIsLeftOutIsRepairedWhileEveryFileThatKeepsItOutIsStored(
 			for what, answer := range row.on {
 				c.on[what] = func() error { return answer }
 			}
-			objects = append(objects, objectwrite.Object{Render: image(deployment(cp, "main", row.files...), "example.com/main:v2"), Repair: restart(row.repair)})
+			objects = append(objects, objectwrite.Object{Render: image(deployment(cp, "main", mounted...), "example.com/main:v2"), Repair: restart(row.repair)})
 			ctx, pass := c.pass(t, cp, row.held)
 			results := pass.Apply(ctx, objects...)
 			expect(t, "the pass left", outcomes(results), row.left)

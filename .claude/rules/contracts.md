@@ -14,7 +14,7 @@ paths:
 - A field that refers to another object is named `<x>Ref`: by name in the namespace, which its reader follows (`backupRef`, `secretRef`, `parentRef`), or by name and UID, which says which object a fact is about and is not followed, since the object may be gone (`sourceRef`, `classRef`).
 - Every reconcile is idempotent, objects are applied server-side and a status is patched (`statuswrite.Write`).
   What the builder and the rehearsal render for a tenant goes through `internal/objectwrite`: `Pass.Apply` leaves alone what another owner keeps, by the cached copy, and past one object that is refused, foreign or fails it writes every other but the Deployment that mounts it ([decision](../../docs/decisions/a-pass-starts-from-the-cache.md)).
-  Of that Deployment it sends the `Repair` alone, and only while the file is stored and this tenant's.
+  Of that Deployment it sends the `Repair` alone, unless a file that the stored one mounts is missing or another owner's.
   It sends nothing that would change nothing, so a caller asks `Result.Applied` whether an object stands as rendered, never whether a request went out.
   PKI's Secrets do not go through it, since a write that fails holds back those that rest on it (`applySecret`, `internal/controller/pki/secrets.go`, [decision](../../docs/decisions/lost-keys-are-put-back.md)).
   Of `managedFields` the cache holds only digests of what Lodia applied: who needs another manager's reads live.

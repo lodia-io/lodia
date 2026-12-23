@@ -97,7 +97,7 @@ type Object struct {
 	// Always has a held pass send Render over a stored one, too.
 	Always bool
 	// Repair is the merge patch that a held pass sends over a stored one, and nil where there is nothing to repair.
-	// Any pass sends it over one that is left out, as long as each file that keeps it out is stored and this tenant's.
+	// Any pass sends it over one that is left out, unless a ConfigMap that the stored one mounts is missing or another owner's.
 	Repair func(stored client.Object) ([]byte, error)
 	// Grant is what the grant would send, where that is not Render.
 	Grant client.Object
@@ -175,7 +175,7 @@ func (p *Pass) Apply(ctx context.Context, objects ...Object) []Result {
 	for _, i := range p.order(objects) {
 		o := objects[i]
 		result := p.look(ctx, o.Render)
-		if result.Failed == nil && result.Owner == nil && (!result.LeftOut || result.Stored != nil && p.filesStored(o.Render)) {
+		if result.Failed == nil && result.Owner == nil && (!result.LeftOut || result.Stored != nil && p.filesStored(result.Stored)) {
 			p.write(ctx, o, &result)
 		}
 		p.Judge(o, result)
@@ -231,7 +231,7 @@ func (p *Pass) order(objects []Object) []int {
 	return order
 }
 
-// unwrittenFiles are what became of those that keep obj from being written.
+// unwrittenFiles are what became of the ConfigMaps that obj mounts and that this pass did not get written.
 func (p *Pass) unwrittenFiles(obj client.Object) []Result {
 	var out []Result
 	for _, file := range files(obj) {
@@ -242,9 +242,9 @@ func (p *Pass) unwrittenFiles(obj client.Object) []Result {
 	return out
 }
 
-// filesStored says that the pods of obj can restart on the files that they run with.
-func (p *Pass) filesStored(obj client.Object) bool {
-	return !slices.ContainsFunc(p.unwrittenFiles(obj), func(file Result) bool { return file.Stored == nil })
+// filesStored says that the pods of stored can restart on its own template: this pass found no file of that missing or another owner's.
+func (p *Pass) filesStored(stored client.Object) bool {
+	return !slices.ContainsFunc(p.unwrittenFiles(stored), func(file Result) bool { return file.Stored == nil })
 }
 
 // look goes by the cache alone.
