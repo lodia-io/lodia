@@ -153,14 +153,16 @@ func TestAHeldPassAsksNothingMoreAfterAWriteWithoutAnAnswer(t *testing.T) {
 func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	accept := func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) }
 	for _, c := range []struct {
-		reason            string
+		name, reason      string
+		listed            []entry
 		requests, dryRuns int32
 	}{
-		{lodiav1alpha1.ReasonApplied, 3, 0},
-		{lodiav1alpha1.ReasonRefused, 6, 2},
+		{"no refusal", lodiav1alpha1.ReasonApplied, []entry{configMap, dns}, 3, 0},
+		{"a refusal", lodiav1alpha1.ReasonRefused, []entry{configMap, dns}, 6, 2},
+		{"a refusal, with an object that the inventory lacks", lodiav1alpha1.ReasonRefused, []entry{configMap}, 7, 3},
 	} {
-		t.Run(c.reason, func(t *testing.T) {
-			r, stored, api, requests, dryRuns, written := heldTrial(t, heldApplied(metav1.ConditionTrue, c.reason), []entry{configMap, dns}, FieldManager, accept)
+		t.Run(c.name, func(t *testing.T) {
+			r, stored, api, requests, dryRuns, written := heldTrial(t, heldApplied(metav1.ConditionTrue, c.reason), c.listed, FieldManager, accept)
 			if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects(), stored.Status.Conditions[0], stored.Status.Conditions[1]); err != nil {
 				t.Fatal(err)
 			}
@@ -170,6 +172,9 @@ func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 			if *written != nil {
 				if got := meta.FindStatusCondition((*written).Status.Conditions, lodiav1alpha1.ConditionAddonsApplied); got.Reason != lodiav1alpha1.ReasonApplied {
 					t.Errorf("AddonsApplied is %+v, want Applied", got)
+				}
+				if got := meta.FindStatusCondition((*written).Status.Conditions, lodiav1alpha1.ConditionAddonsAvailable); got.Status != metav1.ConditionTrue {
+					t.Errorf("AddonsAvailable is %+v, want True, whatever the answer to a dry run says", got)
 				}
 			}
 		})

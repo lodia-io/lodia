@@ -22,18 +22,20 @@ func TestAnObjectStandsWhereAnApplyOfItsRenderWouldChangeNothing(t *testing.T) {
 			"template": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{
 				"name":  "web",
 				"args":  []any{`--say="hello"`, "--loud"},
+				"env":   []any{map[string]any{"name": "MOOD", "value": "calm"}},
 				"ports": []any{map[string]any{"containerPort": int64(53)}},
 			}}}},
 		},
 	}
 	const (
 		port   = `"k:{\"containerPort\":53,\"protocol\":\"TCP\"}":{".":{},"f:containerPort":{}}`
-		fields = `"fieldsV1":{"f:metadata":{"f:labels":{"f:app":{}}},"f:spec":{"f:paused":{},"f:replicas":{},"f:selector":{},"f:template":{"f:spec":{"f:containers":{"k:{\"name\":\"web\"}":{".":{},"f:name":{},"f:args":{},"f:ports":{` + port + `}}}}}}}`
+		env    = `"k:{\"name\":\"MOOD\"}":{".":{},"f:name":{},"f:value":{}}`
+		fields = `"fieldsV1":{"f:metadata":{"f:labels":{"f:app":{}}},"f:spec":{"f:paused":{},"f:replicas":{},"f:selector":{},"f:template":{"f:spec":{"f:containers":{"k:{\"name\":\"web\"}":{".":{},"f:name":{},"f:args":{},"f:env":{` + env + `},"f:ports":{` + port + `}}}}}}}`
 		lodias = `{"manager":"` + FieldManager + `","operation":"Apply",` + fields + `}`
 		found  = `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"namespace":"kube-system","name":"web","uid":"7a3c","resourceVersion":"42","generation":1,"labels":{"app":"web","theirs":"x"},` +
 			`"managedFields":[` + lodias + `,{"manager":"kubectl","operation":"Update","fieldsV1":{"f:metadata":{"f:labels":{"f:theirs":{}}}}}]},` +
 			`"spec":{"paused":true,"replicas":2,"selector":{"matchLabels":{"app":"web"}},"strategy":{"type":"RollingUpdate"},` +
-			`"template":{"spec":{"containers":[{"name":"web","args":["--say=\"hello\"","--loud"],"ports":[{"containerPort":53,"protocol":"TCP"}],"imagePullPolicy":"Always"}]}}},"status":{"replicas":1}}`
+			`"template":{"spec":{"containers":[{"name":"web","args":["--say=\"hello\"","--loud"],"env":[{"name":"MOOD","value":"calm"}],"ports":[{"containerPort":53,"protocol":"TCP"}],"imagePullPolicy":"Always"}]}}},"status":{"replicas":1}}`
 	)
 	padded := `{"manager":"` + FieldManager + `","operation":"Apply","fieldsV1":{` + strings.Repeat(" ", maxFieldsRaw*3/4) + `}},`
 	for _, c := range []struct {
@@ -57,6 +59,8 @@ func TestAnObjectStandsWhereAnApplyOfItsRenderWouldChangeNothing(t *testing.T) {
 		{"with a former field in an entry before Lodia's last", `"managedFields":[`, `"managedFields":[{"manager":"` + FieldManager + `","operation":"Apply","fieldsV1":{"f:spec":{"f:former":{}}}},`, false},
 		{"with a former port under the number of one that stays", port, port + `,"k:{\"containerPort\":53,\"protocol\":\"UDP\"}":{".":{},"f:containerPort":{}}`, false},
 		{"with a field that somebody else has taken", `"f:replicas":{},`, ``, false},
+		{"with a former field in the place of one that somebody else has taken", `"f:replicas":{},`, `"f:former":{},`, false},
+		{"with a former variable in the place of one that somebody else has taken", env, strings.Replace(env, "MOOD", "FORMER", 1), false},
 		{"without fields", `,` + fields, ``, false},
 		{"with fields that cannot be read beside those that can", `"managedFields":[`, `"managedFields":[{"manager":"` + FieldManager + `","operation":"Apply","fieldsV1":"x"},`, false},
 		{"with fields past the bound", `"managedFields":[`, `"managedFields":[` + padded + padded, false},
