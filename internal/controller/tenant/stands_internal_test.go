@@ -43,6 +43,8 @@ func TestAnObjectStandsWhereAnApplyOfItsRenderWouldChangeNothing(t *testing.T) {
 		stands             bool
 	}{
 		{"beside defaults and another's label", "", "", true},
+		{"beside another's variables", `"env":[{"name":"MOOD","value":"calm"}]`, `"env":[{"name":"THEIRS","value":"x"},{"name":"MOOD","value":"calm"},{"name":"LAST","value":"y"}]`, true},
+		{"beside another's port under the number of Lodia's", `"protocol":"TCP"}`, `"protocol":"TCP"},{"containerPort":53,"protocol":"UDP"}`, true},
 		{"with a string escaped otherwise", `"--loud"`, `"\u002d-loud"`, true},
 		{"with another value", `"replicas":2`, `"replicas":3`, false},
 		{"without a value", `"paused":true,"replicas"`, `"replicas"`, false},
@@ -52,6 +54,9 @@ func TestAnObjectStandsWhereAnApplyOfItsRenderWouldChangeNothing(t *testing.T) {
 		{"with a shorter list", `,"--loud"]`, `]`, false},
 		{"with a string for a list", `["--say=\"hello\"","--loud"]`, `"--loud"`, false},
 		{"with a list in another order", `"--say=\"hello\"","--loud"`, `"--loud","--say=\"hello\""`, false},
+		{"with another value in a second variable of that name", `{"name":"MOOD","value":"calm"}`, `{"name":"MOOD","value":"calm"},{"name":"MOOD","value":"wild"}`, false},
+		{"with another value in a first variable of that name", `{"name":"MOOD","value":"calm"}`, `{"name":"MOOD","value":"wild"},{"name":"MOOD","value":"calm"}`, false},
+		{"beside another's variables past the bound", `"env":[`, `"env":[` + strings.Repeat(`{"name":"THEIRS"},`, maxListRaw/18+1), false},
 		{"with a key more in a value that is taken whole", `"matchLabels":{"app":"web"}`, `"matchLabels":{"app":"web","theirs":"x"}`, false},
 		{"without managedFields", `"managedFields"`, `"others"`, false},
 		{"with another's entry alone", `"manager":"` + FieldManager + `"`, `"manager":"helm"`, false},

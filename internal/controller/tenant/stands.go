@@ -15,8 +15,13 @@ import (
 	"go.lodia.io/lodia/internal/jsonscan"
 )
 
-// maxFieldsRaw is past what an apply of any object of the render leaves in managedFields.
-const maxFieldsRaw = 32 << 10
+const (
+	// maxFieldsRaw is past what an apply of any object of the render leaves in managedFields.
+	maxFieldsRaw = 32 << 10
+	// maxListRaw is past any list of the render.
+	// It bounds the search for Lodia's elements among those that others add: a longer list counts as changed.
+	maxListRaw = 32 << 10
+)
 
 // stands says whether an apply of rendered would change nothing of the object in answer, of which Lodia has applied fields.
 // managedFields leaves out what names an object
@@ -61,21 +66,21 @@ func same(rendered any, answer []byte, fields *fieldpath.Set) bool {
 		}
 		return count(fields) == len(rendered)
 	case []any:
-		if answer[0] != '[' {
+		if answer[0] != '[' || fields != nil && (len(answer) > maxListRaw || count(fields) != len(rendered)) {
 			return false
 		}
 		i := 0
 		for element := range jsonscan.Elements(answer) {
-			if i == len(rendered) {
-				return false
+			below, named := within(fields, func(e fieldpath.PathElement) bool { return isOf(e, element) })
+			if !named {
+				continue
 			}
-			below, named := within(fields, func(e fieldpath.PathElement) bool { return isOf(e, rendered[i]) })
-			if !named || !same(rendered[i], element, below) {
+			if i == len(rendered) || !same(rendered[i], element, below) {
 				return false
 			}
 			i++
 		}
-		return i == len(rendered) && (fields == nil || count(fields) == i)
+		return i == len(rendered)
 	case string:
 		// JSON takes six bytes at most for one of a string.
 		text, err := jsonscan.Text("", answer, 6*len(rendered))
@@ -111,13 +116,23 @@ func count(fields *fieldpath.Set) int {
 	return n
 }
 
-// isOf says whether e is how managedFields names item in its list, by its keys.
-// A key that the render leaves to its default is in e alone.
+// isOf says whether e is how managedFields names element in its list, by its keys.
 // A set, whose elements are named by their values, is not in the render.
-func isOf(e fieldpath.PathElement, item any) bool {
-	fields, ok := item.(map[string]any)
-	return ok && e.Key != nil && !slices.ContainsFunc(*e.Key, func(key value.Field) bool {
-		rendered, ok := fields[key.Name]
-		return ok && !value.Equals(key.Value, value.NewValueInterface(rendered))
+func isOf(e fieldpath.PathElement, element []byte) bool {
+	if e.Key == nil {
+		return false
+	}
+	left := len(*e.Key)
+	err := jsonscan.Walk("", element, func(name, raw []byte) error {
+		i := slices.IndexFunc(*e.Key, func(key value.Field) bool { return key.Name == string(name) })
+		if i < 0 {
+			return nil
+		}
+		found, err := value.FromJSON(raw)
+		if err == nil && value.Equals((*e.Key)[i].Value, found) {
+			left--
+		}
+		return err
 	})
+	return err == nil && left == 0
 }

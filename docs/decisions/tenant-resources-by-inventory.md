@@ -9,7 +9,7 @@ Decided 2026-10-25.
   A new certificate or CA alone brings no pass, since Tenant watches none of those Secrets: the next pass takes it up.
 - **An object is as rendered while it has each value of the render, and Lodia's entry in `managedFields` names the same fields.**
   One more is a field that the render has dropped, and one fewer a field that [somebody else has changed](https://github.com/kubernetes-sigs/structured-merge-diff/blob/v6.4.2/merge/update.go#L131-L147).
-  Other fields are defaults or another's, but in a value that the API takes whole, such as a node selector.
+  Other fields and elements are defaults or another's, but in a value that the API takes whole, such as a node selector.
 - **What was refused or got no answer goes last in the next pass**, in the order in which it failed.
   Only [the bindings that give Lodia its rights](no-system-masters.md) always go first, since nothing works without them.
 - **A workload whose pods read a ConfigMap only as they start names its hash, and waits behind it.**

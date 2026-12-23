@@ -13,6 +13,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	appsv1ac "k8s.io/client-go/applyconfigurations/apps/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -38,6 +39,24 @@ func content(t *testing.T, admin *tenantClient, entry string) string {
 	return string(out)
 }
 
+func changing(name, group, resource, patch string) []client.Object {
+	policy := &admissionregistrationv1.MutatingAdmissionPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "changes-" + resource},
+		Spec: admissionregistrationv1.MutatingAdmissionPolicySpec{
+			MatchConstraints: &admissionregistrationv1.MatchResources{ResourceRules: []admissionregistrationv1.NamedRuleWithOperations{{
+				RuleWithOperations: admissionregistrationv1.RuleWithOperations{
+					Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
+					Rule:       admissionregistrationv1.Rule{APIGroups: []string{group}, APIVersions: []string{"v1"}, Resources: []string{resource}},
+				},
+			}}},
+			MatchConditions:    []admissionregistrationv1.MatchCondition{{Name: "lodias", Expression: fmt.Sprintf("object.metadata.name == %q && request.userInfo.username == 'lodia:operator'", name)}},
+			ReinvocationPolicy: admissionregistrationv1.NeverReinvocationPolicy,
+			Mutations:          []admissionregistrationv1.Mutation{{PatchType: admissionregistrationv1.PatchTypeJSONPatch, JSONPatch: &admissionregistrationv1.JSONPatch{Expression: "[JSONPatch{" + patch + "}]"}}},
+		},
+	}
+	return []client.Object{policy, &admissionregistrationv1.MutatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: policy.Name}, Spec: admissionregistrationv1.MutatingAdmissionPolicyBindingSpec{PolicyName: policy.Name}}}
+}
+
 func TestWhatAPolicyChangedComesBackOnceThePolicyIsGone(t *testing.T) {
 	cp, admin, r := boundTenant(t, "tenant-mutated")
 	var entries []string
@@ -49,21 +68,7 @@ func TestWhatAPolicyChangedComesBackOnceThePolicyIsGone(t *testing.T) {
 		{"Service kube-system/kube-dns", "kube-dns", "", "services", `op: "add", path: "/spec/selector/theirs", value: "x"`},
 	} {
 		entries, want[c.entry] = append(entries, c.entry), content(t, admin, c.entry)
-		policy := &admissionregistrationv1.MutatingAdmissionPolicy{
-			ObjectMeta: metav1.ObjectMeta{Name: "changes-" + c.resource},
-			Spec: admissionregistrationv1.MutatingAdmissionPolicySpec{
-				MatchConstraints: &admissionregistrationv1.MatchResources{ResourceRules: []admissionregistrationv1.NamedRuleWithOperations{{
-					RuleWithOperations: admissionregistrationv1.RuleWithOperations{
-						Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
-						Rule:       admissionregistrationv1.Rule{APIGroups: []string{c.group}, APIVersions: []string{"v1"}, Resources: []string{c.resource}},
-					},
-				}}},
-				MatchConditions:    []admissionregistrationv1.MatchCondition{{Name: "lodias", Expression: fmt.Sprintf("object.metadata.name == %q && request.userInfo.username == 'lodia:operator'", c.name)}},
-				ReinvocationPolicy: admissionregistrationv1.NeverReinvocationPolicy,
-				Mutations:          []admissionregistrationv1.Mutation{{PatchType: admissionregistrationv1.PatchTypeJSONPatch, JSONPatch: &admissionregistrationv1.JSONPatch{Expression: "[JSONPatch{" + c.patch + "}]"}}},
-			},
-		}
-		policies = append(policies, policy, &admissionregistrationv1.MutatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: policy.Name}, Spec: admissionregistrationv1.MutatingAdmissionPolicyBindingSpec{PolicyName: policy.Name}})
+		policies = append(policies, changing(c.name, c.group, c.resource, c.patch)...)
 	}
 	for _, obj := range policies {
 		if err := admin.Create(t.Context(), obj); err != nil {
@@ -99,6 +104,35 @@ func TestWhatAPolicyChangedComesBackOnceThePolicyIsGone(t *testing.T) {
 		}
 		return errors.Join(changed...)
 	})
+}
+
+func TestWhatOthersAddToAListBringsNoWrite(t *testing.T) {
+	const entry = "DaemonSet kube-system/kube-proxy"
+	cp, admin, r := boundTenant(t, "tenant-added")
+	want := content(t, admin, entry)
+	for _, obj := range changing("kube-proxy", "apps", "daemonsets", `op: "add", path: "/spec/template/spec/containers/0/env/0", value: Object.spec.template.spec.containers.env{name: "THEIRS", value: "x"}`) {
+		if err := admin.Create(t.Context(), obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testenv.Eventually(t, func() error {
+		editByHand(t, admin, []string{entry})
+		if err := passWith(t, r, cp); err != nil {
+			return err
+		}
+		if content(t, admin, entry) == want {
+			return errors.New("the policy adds nothing yet")
+		}
+		return nil
+	})
+	added := client.RawPatch(types.StrategicMergePatchType, []byte(`{"spec":{"template":{"spec":{"containers":[{"name":"theirs","image":"theirs"}],"volumes":[{"name":"theirs","emptyDir":{}}]}}}}`))
+	if err := admin.Patch(t.Context(), objectOf(t, admin, entry), added, client.FieldOwner("test/hand")); err != nil {
+		t.Fatal(err)
+	}
+	refuseOperator(t, admin)
+	if err := passWith(t, r, cp); err != nil {
+		t.Errorf("kube-proxy with a policy's variable and somebody's container and volume is sent again: %v", err)
+	}
 }
 
 func TestWhatTheRenderHasDroppedGoesWithTheFirstPassOfANewOperator(t *testing.T) {
