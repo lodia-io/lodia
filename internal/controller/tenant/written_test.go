@@ -87,6 +87,11 @@ func TestATenantThatHasEverythingIsSentNoWriteInAnyMode(t *testing.T) {
 					t.Errorf("over a tenant that has everything a pass of %s sent a write: %v; the render states something that the API server keeps in another form or drops, or leaves out what the API server adds to a value that it takes whole", name, err)
 				}
 			}
+			setTarget(t, cp, version, previous)
+			setAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, cp.Generation)
+			if err := passWith(t, restarted(t, admin), cp); err != nil {
+				t.Errorf("over a tenant that has everything a held pass tried a write of the grant: %v", err)
+			}
 			editByHand(t, admin, []string{"ClusterRoleBinding lodia:operator"})
 			if err := passWith(t, r, cp); err == nil {
 				t.Error("a pass met no refusal of a binding that differs, so the policy proves nothing")
