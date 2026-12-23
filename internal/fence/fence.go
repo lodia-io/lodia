@@ -83,7 +83,7 @@ func (f *Fence) Lost() bool {
 // Wrote takes the outcome of the holder's write: err, and the resourceVersion that it left in obj.
 // It waits until cache holds that version or a later one, and returns err.
 // A write that changed nothing leaves an old version, so only a holder that goes by Lost may pass one.
-// Where two names share the fence, such a write of one also ends Lost for the other, whose write the cache may still lack.
+// It ends Lost even where the cache still lacks an earlier write of another object under the fence.
 func (f *Fence) Wrote(ctx context.Context, cache client.Reader, obj client.Object, err error) error {
 	var status apierrors.APIStatus
 	switch {
