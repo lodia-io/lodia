@@ -46,15 +46,18 @@ func expectPathFailures(t *testing.T, failures *prometheus.CounterVec, want map[
 
 func failUntilFalse(t *testing.T, cp *lodiav1alpha1.ControlPlane, e *endpoint) *prometheus.CounterVec {
 	t.Helper()
+	pause(t, cp)
 	failures := metrics.NewProbeFailures()
 	probe := newReconciler(500 * time.Millisecond)
 	probe.ProbeFailures = failures
 	for failed := 1; failed < failureThreshold; failed++ {
+		probe.Client = unpaused(t, cp)
 		reconcile(t, probe, cp)
 		if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered()); err != nil {
 			t.Fatalf("after %d failed passes: %v", failed, err)
 		}
 	}
+	probe.Client = unpaused(t, cp)
 	reconcile(t, probe, cp)
 	return failures
 }

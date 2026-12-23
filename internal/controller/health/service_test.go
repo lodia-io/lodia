@@ -195,6 +195,7 @@ var modes = []struct {
 		publish(t, cp, e)
 		p := &paths{cp: cp, api: e, answered: e.answered()}
 		testenv.Eventually(t, func() error { return expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, p.answered) })
+		pause(t, cp)
 		return p
 	}},
 	{"gateway", func(t *testing.T) *paths {
@@ -203,6 +204,7 @@ var modes = []struct {
 		testenv.Eventually(t, func() error {
 			return expect(t, f.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, f.allAnswered())
 		})
+		pause(t, f.cp)
 		return &paths{cp: f.cp, api: f.api, answered: f.allAnswered()}
 	}},
 }
@@ -236,11 +238,13 @@ func TestTheReasonNamesTheInternalPathWhenItFailed(t *testing.T) {
 					}
 					probe := newReconciler(time.Second)
 					for failed := 1; failed < failureThreshold; failed++ {
+						probe.Client = unpaused(t, p.cp)
 						reconcile(t, probe, p.cp)
 						if err := expect(t, p.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, p.answered); err != nil {
 							t.Fatalf("after %d failed passes: %v", failed, err)
 						}
 					}
+					probe.Client = unpaused(t, p.cp)
 					reconcile(t, probe, p.cp)
 					if err := expect(t, p.cp, metav1.ConditionFalse, c.reason, c.message(p)); err != nil {
 						t.Fatal(err)
@@ -258,6 +262,7 @@ func TestFailuresOnEitherPathCountTogether(t *testing.T) {
 			probe := newReconciler(time.Second)
 			p.api.code.Store(http.StatusServiceUnavailable)
 			for failed := 1; failed < failureThreshold; failed++ {
+				probe.Client = unpaused(t, p.cp)
 				reconcile(t, probe, p.cp)
 				if err := expect(t, p.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, p.answered); err != nil {
 					t.Fatalf("after %d failed passes of the public endpoint: %v", failed, err)
@@ -265,18 +270,21 @@ func TestFailuresOnEitherPathCountTogether(t *testing.T) {
 			}
 			p.api.code.Store(http.StatusOK)
 			p.api.service.code.Store(http.StatusServiceUnavailable)
+			probe.Client = unpaused(t, p.cp)
 			reconcile(t, probe, p.cp)
 			if err := expect(t, p.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonInternalProbeFailed, "internal: "+internalURL(p.cp)+" answered 503"); err != nil {
 				t.Fatalf("a failed pass of the Service after %d of the public endpoint: %v", failureThreshold-1, err)
 			}
 
 			p.api.service.code.Store(http.StatusOK)
+			probe.Client = unpaused(t, p.cp)
 			reconcile(t, probe, p.cp)
 			if err := expect(t, p.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, p.answered); err != nil {
 				t.Fatal(err)
 			}
 			p.api.code.Store(http.StatusServiceUnavailable)
 			for failed := 1; failed < failureThreshold; failed++ {
+				probe.Client = unpaused(t, p.cp)
 				reconcile(t, probe, p.cp)
 				if err := expect(t, p.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, p.answered); err != nil {
 					t.Fatalf("after %d failed passes following a pass in which every path answered: %v", failed, err)
@@ -292,6 +300,7 @@ func TestTheMessageNamesEveryFailedPathAndTheInternalOneFirst(t *testing.T) {
 	testenv.Eventually(t, func() error {
 		return expect(t, f.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, f.allAnswered())
 	})
+	pause(t, f.cp)
 	f.api.code.Store(http.StatusInternalServerError)
 	f.api.service.code.Store(http.StatusInternalServerError)
 	f.tunnel.code.Store(http.StatusBadGateway)
@@ -299,6 +308,7 @@ func TestTheMessageNamesEveryFailedPathAndTheInternalOneFirst(t *testing.T) {
 	publishEndpoint(t, f.cp, f.apiAddress(), konnectivity, f.tunnel.address)
 	probe := newReconciler(500 * time.Millisecond)
 	for range failureThreshold {
+		probe.Client = unpaused(t, f.cp)
 		reconcile(t, probe, f.cp)
 	}
 	want := "internal: " + internalURL(f.cp) + " answered 500; api: " + f.api.url + " answered 500; tunnel: " + f.api.url + " through " + f.tunnel.address +
@@ -313,6 +323,7 @@ func TestTheInternalProbeVerifiesTheBundleAndSendsNoCredentials(t *testing.T) {
 		t.Run(m.name, func(t *testing.T) {
 			p := m.start(t)
 			probe := newReconciler(time.Second)
+			probe.Client = unpaused(t, p.cp)
 			reconcile(t, probe, p.cp)
 			seen := p.api.service.requests()
 			if len(seen) == 0 {
@@ -331,6 +342,7 @@ func TestTheInternalProbeVerifiesTheBundleAndSendsNoCredentials(t *testing.T) {
 			}
 			p.api.service = serveService(t, p.cp, other)
 			for range failureThreshold {
+				probe.Client = unpaused(t, p.cp)
 				reconcile(t, probe, p.cp)
 			}
 			if err := expect(t, p.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonInternalProbeFailed, "internal: "+internalURL(p.cp)+" did not answer"); err != nil {
@@ -349,6 +361,7 @@ func TestARotatedBundleReachesTheInternalProbe(t *testing.T) {
 	p.api.service = serveService(t, p.cp, other)
 	probe := newReconciler(time.Second)
 	for range failureThreshold {
+		probe.Client = unpaused(t, p.cp)
 		reconcile(t, probe, p.cp)
 	}
 	if err := expect(t, p.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonInternalProbeFailed, "internal: "+internalURL(p.cp)+" did not answer"); err != nil {
@@ -367,6 +380,7 @@ func TestARotatedBundleReachesTheInternalProbe(t *testing.T) {
 	if err := k8s.Update(t.Context(), bundle); err != nil {
 		t.Fatal(err)
 	}
+	probe.Client = unpaused(t, p.cp)
 	reconcile(t, probe, p.cp)
 	if err := expect(t, p.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, p.answered); err != nil {
 		t.Fatalf("after the bundle trusted the Service's CA: %v", err)
@@ -379,6 +393,7 @@ func TestEveryInternalProbeDialsAnewAndLeavesNoConnectionOpen(t *testing.T) {
 	counted := serveService(t, p.cp, p.api.ca)
 	probe := newReconciler(5 * time.Second)
 	for range passes {
+		probe.Client = unpaused(t, p.cp)
 		reconcile(t, probe, p.cp)
 	}
 	if got := counted.opened.Load(); got != passes {
@@ -398,6 +413,7 @@ func TestAPassWithEveryPathBlackHoledCostsOneTimeout(t *testing.T) {
 	p := modes[0].start(t)
 	probe := newReconciler(timeout)
 	probe.DialContext = blackHole
+	probe.Client = unpaused(t, p.cp)
 	before := runtime.NumGoroutine()
 	start := time.Now()
 	reconcile(t, probe, p.cp)

@@ -318,6 +318,7 @@ site: ## build docs.lodia.io into $(SITE_DIR)/site from docs/ as it is in the tr
 
 .PHONY: verify
 verify: ## the check that says a change is done
+	git apply --check test/e2e/testdata/build-b.patch || { echo "test/e2e/testdata/build-b.patch no longer applies, and e2e-maintenance builds its second operator from it: make it apply again"; exit 1; }
 	@before="$$(cat $(GENERATED) | cksum)"; $(MAKE) --no-print-directory generate || exit 1; \
 	[ "$$before" = "$$(cat $(GENERATED) | cksum)" ] || { echo "make generate changed the generated files: review and commit them"; exit 1; }
 	go mod tidy -diff

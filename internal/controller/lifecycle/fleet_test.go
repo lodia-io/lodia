@@ -308,12 +308,26 @@ func TestTwoTenantsRacingForTheLastSlotGetOne(t *testing.T) {
 		_, err := passOf(ctx, r, a)
 		holder <- err
 	}()
-	<-writing
+	select {
+	case <-writing:
+	case <-time.After(30 * time.Second):
+		select {
+		case err := <-holder:
+			t.Fatalf("the pass over %s returned %v, and has not come to the write of its status after 30s", a.Namespace, err)
+		default:
+			t.Fatalf("the pass over %s has not come to the write of its status after 30s", a.Namespace)
+		}
+	}
 	if _, err := passOf(t.Context(), r, b); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-holder; err != nil {
-		t.Fatal(err)
+	select {
+	case err := <-holder:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatalf("the pass over %s has not returned 30s after that over %s", a.Namespace, b.Namespace)
 	}
 	expectMaintenance(t, a, lodiav1alpha1.ReasonMaintaining, runningRevision)
 	expectMaintenance(t, b, lodiav1alpha1.ReasonFleetLimit, otherRevision)
@@ -463,8 +477,14 @@ func TestAGrantHoldsTheFenceUntilTheCacheShowsItSoTheNextCountsIt(t *testing.T) 
 			return nil
 		},
 		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
-			err := c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
-			if err == nil && slotOn(getQuiet(t, x)) != nil {
+			if err := c.SubResource(subResource).Patch(ctx, obj, patch, opts...); err != nil {
+				return err
+			}
+			written := &lodiav1alpha1.ControlPlane{}
+			if err := quiet.Get(ctx, client.ObjectKeyFromObject(x), written); err != nil {
+				return err
+			}
+			if slotOn(written) != nil {
 				mu.Lock()
 				first := shownAt.IsZero()
 				if first {
@@ -475,23 +495,42 @@ func TestAGrantHoldsTheFenceUntilTheCacheShowsItSoTheNextCountsIt(t *testing.T) 
 					close(granted)
 				}
 			}
-			return err
+			return nil
 		},
 	})
 	lists := 0
 	r := deciding(cache, listCounting(&lists), later, 1)
-	held := make(chan time.Duration, 1)
+	type returned struct {
+		after time.Duration
+		err   error
+	}
+	held := make(chan returned, 1)
 	go func() {
 		start := time.Now()
-		if _, err := passOf(context.Background(), r, x); err != nil {
-			t.Error(err)
-		}
-		held <- time.Since(start)
+		_, err := passOf(context.Background(), r, x)
+		held <- returned{time.Since(start), err}
 	}()
-	<-granted
+	select {
+	case <-granted:
+	case <-time.After(30 * time.Second):
+		select {
+		case pass := <-held:
+			t.Fatalf("the pass over %s returned %v after %s, and no write of a status has given it a slot after 30s", x.Namespace, pass.err, pass.after)
+		default:
+			t.Fatalf("no write of a status has given %s a slot after 30s", x.Namespace)
+		}
+	}
 	mustPass(t, r, y)
-	if took := <-held; took < lag {
-		t.Errorf("the grant's pass returned after %s, before the cache showed the grant %s after the write", took, lag)
+	select {
+	case pass := <-held:
+		if pass.err != nil {
+			t.Error(pass.err)
+		}
+		if pass.after < lag {
+			t.Errorf("the grant's pass returned after %s, before the cache showed the grant %s after the write", pass.after, lag)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatalf("the grant's pass has not returned 30s after that over %s", y.Namespace)
 	}
 	expectMaintenance(t, x, lodiav1alpha1.ReasonMaintaining, runningRevision)
 	expectMaintenance(t, y, lodiav1alpha1.ReasonFleetLimit, otherRevision)
