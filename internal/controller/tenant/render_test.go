@@ -255,38 +255,32 @@ func TestTheObjectsThatNameTheEndpointAreThoseItsMoveChanges(t *testing.T) {
 	}
 }
 
-func TestKubeProxyRollsWhenItsConfigMapChanges(t *testing.T) {
-	kubeProxy := func(cp *lodiav1alpha1.ControlPlane) (map[string]string, string) {
-		t.Helper()
-		objects := rendered(t, cp)
-		config, ds := &corev1.ConfigMap{}, &appsv1.DaemonSet{}
-		renderedObject(t, objects, entry{Version: "v1", Kind: "ConfigMap", Namespace: "kube-system", Name: "kube-proxy"}, config)
-		renderedObject(t, objects, entry{Group: "apps", Version: "v1", Kind: "DaemonSet", Namespace: "kube-system", Name: "kube-proxy"}, ds)
-		return config.Data, ds.Spec.Template.Annotations["lodia.io/config-hash"]
-	}
-	at := func() *lodiav1alpha1.ControlPlane {
-		return directControlPlane(nameHost("203.0.113.10"), "203.0.113.10")
-	}
-	config, hash := kubeProxy(at())
-	if hash == "" {
-		t.Fatalf("kube-proxy's pod template carries no lodia.io/config-hash")
-	}
-	if _, again := kubeProxy(at()); again != hash {
-		t.Errorf("the same endpoint renders lodia.io/config-hash %s, then %s", hash, again)
-	}
-	moved := at()
-	moved.Status.Endpoint = movedEndpoint(moved.Status.Endpoint)
-	if _, other := kubeProxy(moved); other == hash {
-		t.Errorf("a move leaves lodia.io/config-hash at %s", hash)
-	}
-	ipvs := at()
-	ipvs.Spec.Addons = &lodiav1alpha1.Addons{KubeProxy: &lodiav1alpha1.KubeProxy{Mode: "ipvs"}}
-	ipvsConfig, other := kubeProxy(ipvs)
-	if ipvsConfig["kubeconfig.conf"] != config["kubeconfig.conf"] || ipvsConfig["config.conf"] == config["config.conf"] {
-		t.Fatalf("mode ipvs renders kubeconfig.conf %q and config.conf %q, from %q and %q", ipvsConfig["kubeconfig.conf"], ipvsConfig["config.conf"], config["kubeconfig.conf"], config["config.conf"])
-	}
-	if other == hash {
-		t.Errorf("a change of config.conf alone leaves lodia.io/config-hash at %s", hash)
+func TestAWorkloadRollsWhenTheConfigMapThatItsPodsReadAsTheyStartChanges(t *testing.T) {
+	for id := range readAtStart {
+		hash := func(moved bool) string {
+			t.Helper()
+			cp := gatewayControlPlane(lodiav1alpha1.DefaultAdvertiseAddress)
+			if id.Kind == "Deployment" {
+				cp.Spec.Addons = &lodiav1alpha1.Addons{Konnectivity: &lodiav1alpha1.Konnectivity{Agent: &lodiav1alpha1.KonnectivityAgent{Mode: "Deployment"}}}
+			}
+			if moved {
+				cp.Status.Endpoint = movedEndpoint(cp.Status.Endpoint)
+			}
+			for _, obj := range rendered(t, cp) {
+				if entryOf(obj).id() == id {
+					value, _, err := unstructured.NestedString(obj.Object, "spec", "template", "metadata", "annotations", "lodia.io/config-hash")
+					if err != nil {
+						t.Fatal(err)
+					}
+					return value
+				}
+			}
+			t.Fatalf("the render holds no %s", id)
+			return ""
+		}
+		if before, after := hash(false), hash(true); before == "" || after == before {
+			t.Errorf("the pod template of %s names the hash %q, and %q once the endpoint has moved", id, before, after)
+		}
 	}
 }
 
@@ -378,6 +372,7 @@ func TestWhereTheNodesProxyRunsTheAgentsTakeThePublicPath(t *testing.T) {
 				renderedObject(t, rendered(t, direct), key, w)
 				got, want = g.Spec.Template, w.Spec.Template
 			}
+			want.Annotations = map[string]string{configHashAnnotation: got.Annotations[configHashAnnotation]}
 			want.Spec.DNSPolicy = corev1.DNSDefault
 			container := &want.Spec.Containers[0]
 			at := slices.Index(container.Command, "--keepalive-time=30s") + 1

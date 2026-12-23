@@ -438,6 +438,7 @@ spec:
         - name: HOST_IP
           valueFrom:
             fieldRef:
+              apiVersion: v1
               fieldPath: status.hostIP
         image: registry.k8s.io/kas-network-proxy/proxy-agent:$konnectivity
         livenessProbe:
@@ -760,6 +761,7 @@ spec:
         - name: NODE_NAME
           valueFrom:
             fieldRef:
+              apiVersion: v1
               fieldPath: spec.nodeName
         image: registry.k8s.io/kube-proxy:v1.38.8
         imagePullPolicy: IfNotPresent
@@ -771,7 +773,6 @@ spec:
           name: kube-proxy
         - mountPath: /run/xtables.lock
           name: xtables-lock
-          readOnly: false
         - mountPath: /lib/modules
           name: lib-modules
           readOnly: true

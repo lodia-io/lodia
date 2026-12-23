@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/structured-merge-diff/v6/typed"
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -45,9 +46,8 @@ const (
 // of the operator's.
 const hangFor = 15 * time.Second
 
-// slowApply is how long a slow tenant takes to answer each of Tenant's
-// applies.
-const slowApply = 150 * time.Millisecond
+// slowAnswer is how long a slow tenant takes to answer each request for an object.
+const slowAnswer = 150 * time.Millisecond
 
 type tenantServer struct {
 	admin     client.Client
@@ -471,6 +471,9 @@ func parseResource(path string) (apiPath, bool) {
 }
 
 func (s *tenantServer) serveResource(w http.ResponseWriter, r *http.Request, t *stubTenant, res apiPath) {
+	if t.slow.Load() {
+		time.Sleep(slowAnswer)
+	}
 	switch r.Method {
 	case http.MethodGet:
 		if res.name == "" {
@@ -495,9 +498,6 @@ func (s *tenantServer) serveResource(w http.ResponseWriter, r *http.Request, t *
 			return
 		}
 		if r.URL.Query().Get("fieldManager") == tenant.FieldManager {
-			if t.slow.Load() {
-				time.Sleep(slowApply)
-			}
 			if m := t.matching.Load(); m != nil && res.key() == m.key && bytes.Contains(body, []byte(m.contains)) {
 				if m.refuse {
 					writeStatus(w, http.StatusUnprocessableEntity, metav1.StatusReasonInvalid, "refused by the test")
@@ -538,6 +538,18 @@ func writeStatus(w http.ResponseWriter, code int, reason metav1.StatusReason, me
 	_, _ = w.Write(body)
 }
 
+func fieldsOf(obj map[string]any) ([]byte, error) {
+	applied, err := typed.DeducedParseableType.FromUnstructured(obj)
+	if err != nil {
+		return nil, err
+	}
+	set, err := applied.ToFieldSet()
+	if err != nil {
+		return nil, err
+	}
+	return set.ToJSON()
+}
+
 func (s *tenantServer) store(t *stubTenant, res apiPath, body []byte, manager string) ([]byte, bool, error) {
 	raw, err := yaml.YAMLToJSON(body)
 	if err != nil {
@@ -553,6 +565,10 @@ func (s *tenantServer) store(t *stubTenant, res apiPath, body []byte, manager st
 	}
 	if res.name == "" {
 		res.name, _ = metadata["name"].(string)
+	}
+	fields, err := fieldsOf(obj)
+	if err != nil {
+		return nil, false, err
 	}
 	kind, _ := obj["kind"].(string)
 	t.mu.Lock()
@@ -573,7 +589,7 @@ func (s *tenantServer) store(t *stubTenant, res apiPath, body []byte, manager st
 	metadata["uid"], metadata["generation"], metadata["creationTimestamp"] = uid, generation, created
 	metadata["resourceVersion"] = strconv.FormatInt(s.version.Add(1), 10)
 	metadata["managedFields"] = []any{map[string]any{
-		"manager": manager, "operation": "Apply", "apiVersion": obj["apiVersion"], "time": created, "fieldsType": "FieldsV1", "fieldsV1": map[string]any{},
+		"manager": manager, "operation": "Apply", "apiVersion": obj["apiVersion"], "time": created, "fieldsType": "FieldsV1", "fieldsV1": json.RawMessage(fields),
 	}}
 	spec, _ := obj["spec"].(map[string]any)
 	switch kind {

@@ -220,20 +220,24 @@ func TestNoControllerWritesAStatusOlderThanItsOwnLast(t *testing.T) {
 
 	stub := f.tenants.tenant(ns)
 	stub.slow.Store(true)
-	for _, replicas := range []int{3, 4} {
-		coreDNS, scaled := "apps/deployments/kube-system/coredns", fmt.Sprintf(`"replicas":%d`, replicas)
-		held := &tenantApply{key: coreDNS, contains: scaled, seen: make(chan struct{}), release: make(chan struct{})}
+	scale := func(replicas int) int64 {
+		t.Helper()
+		return patch(fmt.Sprintf(`{"spec":{"addons":{"coreDNS":{"replicas":%d}}}}`, replicas))
+	}
+	for _, replicas := range []int{3, 5} {
+		const coreDNS, scaled = "apps/deployments/kube-system/coredns", `"replicas":%d`
+		held := &tenantApply{key: coreDNS, contains: fmt.Sprintf(scaled, replicas), seen: make(chan struct{}), release: make(chan struct{})}
 		stub.matching.Store(held)
-		generation := patch(fmt.Sprintf(`{"spec":{"addons":{"coreDNS":{"replicas":%d}}}}`, replicas))
+		generation := scale(replicas)
 		select {
 		case <-held.seen:
 		case <-time.After(2 * time.Minute):
 			t.Fatalf("Tenant applies no CoreDNS of %d replicas within 2 minutes", replicas)
 		}
-		next := edit()
+		next := scale(replicas + 1)
 		o.until(t, fmt.Sprintf("the builder writes APIServerReady at generation %d", next), describes(lodiav1alpha1.ConditionAPIServerReady, next))
 		time.Sleep(2 * lag)
-		stub.matching.Store(&tenantApply{key: coreDNS, contains: scaled, refuse: true})
+		stub.matching.Store(&tenantApply{key: coreDNS, contains: fmt.Sprintf(scaled, replicas+1), refuse: true})
 		close(held.release)
 		o.until(t, fmt.Sprintf("Tenant writes AddonsAvailable at generation %d", generation), describes(lodiav1alpha1.ConditionAddonsAvailable, generation))
 		o.until(t, "Tenant is refused", reports(lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ReasonRefused))

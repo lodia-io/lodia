@@ -15,7 +15,6 @@ import (
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
@@ -168,40 +167,6 @@ func TestTheAddonsVersionIsTheRenderOfAPassThatAppliedInFull(t *testing.T) {
 	})
 }
 
-func TestAPassThatAppliedInFullReportsEvenWhenTheRolloutCannotBeRead(t *testing.T) {
-	cp, admin := servedTenant(t, "tenant-addons-rollout")
-	testenv.Eventually(t, func() error {
-		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
-	})
-	pause(t, cp)
-	setAPIServerReady(t, cp)
-	restrictOperator(t, admin, []rbacv1.PolicyRule{
-		{APIGroups: []string{"", "discovery.k8s.io", "rbac.authorization.k8s.io"}, Resources: []string{"*"}, Verbs: []string{"*"}},
-		{APIGroups: []string{"apps"}, Resources: []string{"*"}, Verbs: []string{"patch"}},
-		{NonResourceURLs: []string{"*"}, Verbs: []string{"*"}},
-	}, authorizationv1.ResourceAttributes{Group: "apps", Resource: "deployments", Verb: "get", Namespace: "kube-system"})
-	setAddons(t, cp, older)
-	refresh(t, cp)
-
-	made, err := pass(t, cp, cp.DeepCopy(), *dial.Load(), nil)
-	if err == nil {
-		t.Fatal("a pass that cannot read the rollout succeeded")
-	}
-	if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied); err != nil {
-		t.Error(err)
-	}
-	if len(made) != 2 {
-		t.Fatalf("the pass wrote %+v, want AccessReady first and the addons after it", made)
-	}
-	expectNoVersion(t, made[:1])
-	if sent := made[1].Addons; sent == nil || sent.Version != version || sent.OperatorRevision != revision {
-		t.Errorf("the write of the addons carries %+v, want version %s and operator revision %s", sent, version, revision)
-	}
-	if got := storedAddons(t, cp); got != version {
-		t.Errorf("status.addons.version is %s after a full apply, want %s", got, version)
-	}
-}
-
 func TestAPassThatDidNotApplyInFullKeepsTheAddonsVersion(t *testing.T) {
 	t.Run("the tenant refuses an object", func(t *testing.T) {
 		cp, admin := servedTenant(t, "tenant-addons-refused")
@@ -211,6 +176,7 @@ func TestAPassThatDidNotApplyInFullKeepsTheAddonsVersion(t *testing.T) {
 		taken := cp.Generation
 		pause(t, cp)
 		setAPIServerReady(t, cp)
+		editByHand(t, admin, configMaps)
 		restrictOperator(t, admin, writesButConfigMaps, authorizationv1.ResourceAttributes{Resource: "configmaps", Verb: "patch", Namespace: "kube-system"})
 		setAddons(t, cp, older)
 		refresh(t, cp)
@@ -330,10 +296,10 @@ func TestAPassWhoseWriteOfAccessReadyFailsSendsNoAddon(t *testing.T) {
 			t.Errorf("%s is %+v beside the first AccessReady, want Unknown Reconciling", conditionType, c)
 		}
 	}
-	if len(sent) != 5 || slices.ContainsFunc(sent, func(request string) bool {
+	if len(sent) != 8 || slices.ContainsFunc(sent, func(request string) bool {
 		return !strings.Contains(request, "/clusterrolebindings/lodia:") && !strings.HasSuffix(request, "/"+trustConfigMap)
 	}) {
-		t.Errorf("the pass sent %v, want the three bindings, the look and nothing after them", sent)
+		t.Errorf("the pass sent %v, want a look at each of the three bindings and its apply, the two requests for client-ca-file and nothing after them", sent)
 	}
 }
 

@@ -6,7 +6,6 @@ package tenant
 import (
 	"context"
 	"crypto/x509"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -16,6 +15,8 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/wait"
 	rbacv1ac "k8s.io/client-go/applyconfigurations/rbac/v1"
 	"k8s.io/client-go/rest"
@@ -28,13 +29,9 @@ import (
 	"go.lodia.io/lodia/internal/tenantclient"
 )
 
-const (
-	// accessTimeout bounds each exchange over the access to the tenant, so that one which never answers leaves the pass the time to write its status.
-	accessTimeout = 10 * time.Second
-	// bootstrapLifetime is for a certificate in system:masters, which exists in memory only
-	// (docs/decisions/no-system-masters.md).
-	bootstrapLifetime = 10 * time.Minute
-)
+// bootstrapLifetime is for a certificate in system:masters, which exists in memory only
+// (docs/decisions/no-system-masters.md).
+const bootstrapLifetime = 10 * time.Minute
 
 // bindings are named as whom they bind.
 var bindings = []struct {
@@ -46,9 +43,9 @@ var bindings = []struct {
 }
 
 // access gives lodia:operator and the administrators their rights in the tenant, and then makes its own copy of the client CAs hold trust.
-// It returns AccessReady, what it found of that copy, and what the tenant refused.
+// It returns AccessReady, what it found of that copy, and the refusals.
 // The error is of a request without an answer, which ends what the pass asks of the tenant.
-// AccessReady is nil then where it is True, and so stays: whether the tenant can be reached is Health's to report.
+// Where the tenant refused nothing, a True AccessReady is nil then, and so stays: whether the tenant can be reached is Health's to report.
 func (r *Reconciler) access(ctx context.Context, cp *lodiav1alpha1.ControlPlane, tenant tenantAPI, kubeconfig []byte, trust *clientTrust) (*metav1.Condition, trustLook, []*failure, error) {
 	kept := previous(cp, lodiav1alpha1.ConditionAccessReady)
 	stands := kept.Status == metav1.ConditionTrue
@@ -63,8 +60,8 @@ func (r *Reconciler) access(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	}
 	bound := newCondition(cp, kept.Type, metav1.ConditionTrue, lodiav1alpha1.ReasonBound, contract.OperatorUser+", "+contract.ClusterAdminsGroup+" and "+contract.KubeletAPIAdminsGroup+" are bound")
 	switch {
-	case err != nil && stands:
-		return nil, look, refused, err
+	case err != nil && len(refused) == 0 && stands:
+		return nil, look, nil, err
 	case !confirmed && len(refused) == 0:
 		return new(newCondition(cp, kept.Type, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding, "the tenant has not confirmed the bindings since its API server became ready; the error is in the log")), look, nil, err
 	case len(refused) == 0:
@@ -78,15 +75,17 @@ func (r *Reconciler) access(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		return &c, look, refused, err
 	}
 	// True only while lodia:operator can read each binding that was refused.
+	// No admission policy or webhook judges a read, and lodia:operator can read only while its own binding stands.
 	for _, f := range unbound {
-		switch held, err := bindingHeld(ctx, tenant, f.entry); {
-		case err != nil:
-			return nil, look, refused, err
-		case !held:
-			return &c, look, refused, nil
+		existing, unread := tenant.look(ctx, f.entry, nil)
+		switch _, _, answered := outcome(unread); {
+		case unread != nil && !answered:
+			return nil, look, refused, errors.Join(err, unread)
+		case existing == nil:
+			return &c, look, refused, err
 		}
 	}
-	return new(at(statuswrite.Refusing(bound, c), kept.ObservedGeneration)), look, refused, nil
+	return new(at(statuswrite.Refusing(bound, c), kept.ObservedGeneration)), look, refused, err
 }
 
 // bind applies the bindings as lodia:operator and, where that is forbidden, with a certificate that is never stored
@@ -98,13 +97,13 @@ func (r *Reconciler) bind(ctx context.Context, cp *lodiav1alpha1.ControlPlane, t
 	if last < 0 || !apierrors.IsForbidden(refused[last]) {
 		return refused, err
 	}
-	once, err := r.bootstrap(ctx, cp, kubeconfig)
+	masters, err := r.bootstrap(ctx, cp, kubeconfig)
 	if err != nil {
 		refused[last].err = errors.Join(refused[last].err, fmt.Errorf("lodia:operator is forbidden, and no bootstrap certificate can be issued: %w", err))
 		return refused, nil
 	}
-	defer once.client.Close()
-	again, err := applyBindings(ctx, once, false)
+	defer masters.Close()
+	again, err := applyBindings(ctx, tenantAPI{client: masters, seen: map[entry]*object{}, kept: tenant.kept}, false)
 	switch {
 	// Without an answer the refusals of lodia:operator stand.
 	case err != nil && len(again) == 0:
@@ -116,58 +115,54 @@ func (r *Reconciler) bind(ctx context.Context, cp *lodiav1alpha1.ControlPlane, t
 }
 
 // bootstrap leaves it to CertificatesReady to report a client CA that has expired or is none: the tenant refuses what it signs.
-func (r *Reconciler) bootstrap(ctx context.Context, cp *lodiav1alpha1.ControlPlane, kubeconfig []byte) (tenantAPI, error) {
+func (r *Reconciler) bootstrap(ctx context.Context, cp *lodiav1alpha1.ControlPlane, kubeconfig []byte) (*tenantclient.Client, error) {
 	pair := &corev1.Secret{}
 	name := contract.ClientCAKeySecret.Name(cp.Name)
 	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, pair); err != nil {
-		return tenantAPI{}, err
+		return nil, err
 	}
 	if message := keptApart(pair, cp); message != "" {
-		return tenantAPI{}, errors.New(message)
+		return nil, errors.New(message)
 	}
 	ca, err := certs.Parse(pair.Data[corev1.TLSCertKey], pair.Data[corev1.TLSPrivateKeyKey])
 	if err != nil {
-		return tenantAPI{}, fmt.Errorf("secret %s: %w", name, err)
+		return nil, fmt.Errorf("secret %s: %w", name, err)
 	}
 	issued, err := ca.Issue(certs.Profile{CommonName: "lodia:bootstrap", Organizations: []string{"system:masters"}, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, r.Clock.Now(), bootstrapLifetime)
 	if err != nil {
-		return tenantAPI{}, err
+		return nil, err
 	}
 	cfg, err := tenantclient.Config(kubeconfig)
 	if err != nil {
-		return tenantAPI{}, err
+		return nil, err
 	}
 	cfg = rest.AnonymousClientConfig(cfg)
 	if cfg.CertData, err = certs.CertPEM(issued.Cert); err != nil {
-		return tenantAPI{}, err
+		return nil, err
 	}
 	if cfg.KeyData, err = certs.KeyPEM(issued.Key); err != nil {
-		return tenantAPI{}, err
+		return nil, err
 	}
-	c, err := tenantclient.New(cfg, r.options())
-	return tenantAPI{client: c, timeout: accessTimeout}, err
+	return tenantclient.New(cfg, r.options())
 }
 
 // applyBindings goes on past a binding that the tenant refuses, and stops at one without an answer.
 func applyBindings(ctx context.Context, a tenantAPI, forbiddenStops bool) ([]*failure, error) {
-	ctx, cancel := context.WithTimeout(ctx, accessTimeout)
-	defer cancel()
 	var refused []*failure
 	for _, b := range bindings {
-		body, err := json.Marshal(rbacv1ac.ClusterRoleBinding(b.name).
+		rendered, err := runtime.DefaultUnstructuredConverter.ToUnstructured(rbacv1ac.ClusterRoleBinding(b.name).
 			WithLabels(map[string]string{lodiav1alpha1.ManagedByLabel: lodiav1alpha1.ManagedBy}).
 			WithSubjects(rbacv1ac.Subject().WithKind(b.kind).WithAPIGroup(rbacv1.GroupName).WithName(b.name)).
 			WithRoleRef(rbacv1ac.RoleRef().WithAPIGroup(rbacv1.GroupName).WithKind("ClusterRole").WithName(b.role)))
 		if err != nil {
 			return refused, err
 		}
-		e := bindingEntry(b.name)
-		if err = a.apply(ctx, e, body); err == nil {
+		if err = a.apply(ctx, &unstructured.Unstructured{Object: rendered}, true); err == nil {
 			continue
 		}
-		f := failed(e, err)
-		if f.verdict == "" {
-			return refused, f
+		f, ok := errors.AsType[*failure](err)
+		if !ok || f.verdict == "" {
+			return refused, err
 		}
 		refused = append(refused, f)
 		// lodia:operator gets it for every binding once its own is gone.
@@ -182,26 +177,16 @@ func applyBindings(ctx context.Context, a tenantAPI, forbiddenStops bool) ([]*fa
 // After a second the pass goes on, and its next request says what is wrong.
 func settle(ctx context.Context, a tenantAPI) error {
 	err := wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, time.Second, true, func(ctx context.Context) (bool, error) {
-		return bindingHeld(ctx, a, bindingEntry(contract.OperatorUser))
+		existing, err := a.look(ctx, bindingEntry(contract.OperatorUser), nil)
+		if _, _, answered := outcome(err); answered {
+			return false, nil
+		}
+		return existing != nil, err
 	})
 	if wait.Interrupted(err) {
 		return nil
 	}
 	return err
-}
-
-// bindingHeld says whether a binding stands in the tenant, whatever became of a write of it.
-// No admission policy or webhook judges a read, and lodia:operator can read only while its own binding stands.
-func bindingHeld(ctx context.Context, a tenantAPI, e entry) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, accessTimeout)
-	defer cancel()
-	body, err := a.read(ctx, e)
-	if err != nil {
-		if f := failed(e, err); f.verdict == "" {
-			return false, f
-		}
-	}
-	return err == nil && body != nil, nil
 }
 
 func bindingEntry(name string) entry {

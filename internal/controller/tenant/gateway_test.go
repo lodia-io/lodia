@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -312,11 +313,12 @@ func TestARenewalReachesTheTenantWhateverTheConditionsSay(t *testing.T) {
 		{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"patch"}},
 		{NonResourceURLs: []string{"*"}, Verbs: []string{"*"}},
 	}, authorizationv1.ResourceAttributes{Resource: "configmaps", Verb: "patch", Namespace: "kube-system"})
+	setReplicas(t, cp, 4)
 	setAPIServerReady(t, cp)
 	testenv.Eventually(t, func() error {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused)
 	})
-	arrives("while an earlier object is refused")
+	arrives("while another object is refused")
 	if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused); err != nil {
 		t.Error(err)
 	}
@@ -855,18 +857,18 @@ type slowTenant struct {
 	*tenantStand
 	delay     atomic.Int64
 	delivered atomic.Bool
-	holding   atomic.Pointer[func(*http.Request) bool]
+	meeting   atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]
 	onlySent  atomic.Bool
 	mu        sync.Mutex
 	inventory string
-	kept      map[string]bool
+	kept      map[string][]byte
 	log       []string
 }
 
 func answersSlowly(t *testing.T, cp *lodiav1alpha1.ControlPlane, delay time.Duration, listed []string) *slowTenant {
 	t.Helper()
 	object := `{"metadata":{"uid":"7a3c","resourceVersion":"42","managedFields":[{"manager":"` + tenant.FieldManager + `","operation":"Apply"}]}`
-	s := &slowTenant{kept: map[string]bool{}}
+	s := &slowTenant{kept: map[string][]byte{}}
 	s.delay.Store(int64(delay))
 	if len(listed) > 0 {
 		entries := make([]string, 0, len(listed))
@@ -881,8 +883,7 @@ func answersSlowly(t *testing.T, cp *lodiav1alpha1.ControlPlane, delay time.Dura
 		s.log = append(s.log, r.Method+" "+r.URL.Path)
 		s.mu.Unlock()
 		inventory := strings.HasSuffix(r.URL.Path, "/lodia-inventory")
-		if held := s.holding.Load(); held != nil && (*held)(r) {
-			<-r.Context().Done()
+		if meets := s.meeting.Load(); meets != nil && (*meets)(w, r) {
 			return
 		}
 		select {
@@ -914,27 +915,46 @@ func answersSlowly(t *testing.T, cp *lodiav1alpha1.ControlPlane, delay time.Dura
 			_, _ = w.Write([]byte(object + `,"data":{"objects":` + string(quoted) + `}}`))
 		case r.Method == http.MethodGet:
 			s.mu.Lock()
-			absent := s.onlySent.Load() && !s.kept[r.URL.Path]
+			kept := s.kept[r.URL.Path]
 			s.mu.Unlock()
-			if absent {
+			switch {
+			case kept != nil:
+				_, _ = w.Write(kept)
+			case s.onlySent.Load():
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = w.Write([]byte(notFound))
-				return
+			default:
+				_, _ = w.Write([]byte(object + `}`))
 			}
-			_, _ = w.Write([]byte(object + `}`))
+		case r.Header.Get("Content-Type") == string(types.ApplyYAMLPatchType) && !r.URL.Query().Has("dryRun"):
+			applied, err := tenant.AnswerTo(body)
+			if err != nil {
+				t.Errorf("the pass sent %s to %s: %v", body, r.URL.Path, err)
+			}
+			s.mu.Lock()
+			s.kept[r.URL.Path] = applied
+			s.mu.Unlock()
+			if strings.HasSuffix(r.URL.Path, "/"+clientSecret) {
+				s.delivered.Store(true)
+			}
+			_, _ = w.Write(applied)
 		default:
-			if r.Method == http.MethodPatch {
-				s.mu.Lock()
-				s.kept[r.URL.Path] = true
-				s.mu.Unlock()
-				if strings.HasSuffix(r.URL.Path, "/"+clientSecret) {
-					s.delivered.Store(true)
-				}
-			}
-			_, _ = w.Write([]byte(`{}`))
+			_, _ = w.Write([]byte(object + `}`))
 		}
 	}))
 	return s
+}
+
+func operatorOf(s *slowTenant) *tenant.Reconciler {
+	r := runningOperator()
+	r.Dial = s.dial
+	return r
+}
+
+func appliesOf(sent []string) []string {
+	return slices.DeleteFunc(slices.Clone(sent), func(request string) bool {
+		return !strings.HasPrefix(request, http.MethodPatch) || strings.HasSuffix(request, "/lodia-inventory") || strings.HasSuffix(request, "/"+trustConfigMap)
+	})
 }
 
 func (s *slowTenant) sent() []string {
@@ -947,8 +967,18 @@ func (s *slowTenant) holdsOnlyWhatItIsSent() {
 	s.onlySent.Store(true)
 }
 
+func (s *slowTenant) meets(met func(http.ResponseWriter, *http.Request) bool) {
+	s.meeting.Store(&met)
+}
+
 func (s *slowTenant) holds(held func(*http.Request) bool) {
-	s.holding.Store(&held)
+	s.meets(func(_ http.ResponseWriter, r *http.Request) bool {
+		if !held(r) {
+			return false
+		}
+		<-r.Context().Done()
+		return true
+	})
 }
 
 func ofBinding(r *http.Request) bool {
@@ -965,7 +995,7 @@ func ofAddon(method string) func(*http.Request) bool {
 func (s *slowTenant) lists(name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.inventory = strings.TrimSuffix(s.inventory, "]") + `,{"version":"v1","kind":"ConfigMap","namespace":"kube-system","name":"` + name + `"}]`
+	s.inventory = `[{"version":"v1","kind":"ConfigMap","namespace":"kube-system","name":"` + name + `"}]`
 }
 
 type endpointMode struct {
@@ -977,6 +1007,11 @@ var (
 	direct  = endpointMode{func(*lodiav1alpha1.ControlPlane) {}, publish}
 	proxied = endpointMode{nameHostMode, publishNameHost}
 	tunnel  = endpointMode{gatewayMode, publishGateway}
+
+	tunnelWithAgentDeployment = endpointMode{func(cp *lodiav1alpha1.ControlPlane) {
+		gatewayMode(cp)
+		cp.Spec.Addons = &lodiav1alpha1.Addons{Konnectivity: &lodiav1alpha1.Konnectivity{Agent: &lodiav1alpha1.KonnectivityAgent{Mode: "Deployment"}}}
+	}, publishGateway}
 )
 
 func slowSetUp(t *testing.T, namespace string, mode endpointMode, held bool, delay time.Duration) (*tenant.Reconciler, *lodiav1alpha1.ControlPlane, *slowTenant) {
@@ -995,7 +1030,7 @@ func slowSetUp(t *testing.T, namespace string, mode endpointMode, held bool, del
 	reportRolledFor(t, cp, stamp)
 	refresh(t, cp)
 	s := answersSlowly(t, cp, delay, listed)
-	return &tenant.Reconciler{Client: unpaused{k8s}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: s.dial}, cp, s
+	return operatorOf(s), cp, s
 }
 
 func slowPass(t *testing.T, r *tenant.Reconciler, cp *lodiav1alpha1.ControlPlane, s *slowTenant) (time.Duration, []string, error) {
@@ -1136,16 +1171,13 @@ func TestATenantThatHoldsOneKindOfRequestCostsThePassThatRequestsDeadline(t *tes
 	}{
 		{"tenant-held-bindings", direct, "binding", ofBinding, 10 * time.Second},
 		{"tenant-held-trust", direct, "request for client-ca-file", ofTrust, 10 * time.Second},
-		{"tenant-held-applies-load-balancer", direct, "apply of an addon", ofAddon(http.MethodPatch), 30 * time.Second},
-		{"tenant-held-applies-gateway", tunnel, "apply of an addon", ofAddon(http.MethodPatch), 40 * time.Second},
-		{"tenant-held-deletes", direct, "delete", ofAddon(http.MethodDelete), 30 * time.Second},
+		{"tenant-held-applies-load-balancer", direct, "apply of an addon", ofAddon(http.MethodPatch), 40 * time.Second},
+		{"tenant-held-applies-gateway", tunnel, "apply of an addon", ofAddon(http.MethodPatch), time.Minute},
+		{"tenant-held-deletes", direct, "delete", ofAddon(http.MethodDelete), 40 * time.Second},
 	} {
 		t.Run(c.namespace, func(t *testing.T) {
 			t.Parallel()
 			r, cp, s := slowSetUp(t, c.namespace, c.mode, false, 0)
-			if _, _, err := slowPass(t, r, cp, s); err != nil {
-				t.Fatal(err)
-			}
 			s.lists("left")
 			s.holds(c.held)
 			elapsed, _, err := slowPass(t, r, cp, s)
@@ -1164,9 +1196,9 @@ func TestAPassSendsTheRequestsTheTimeoutsAreSizedFor(t *testing.T) {
 		mode                    endpointMode
 		beforeInventory, atRest int
 	}{
-		{"tenant-requests-defaults", direct, 45, 47},
-		{"tenant-requests-proxy", proxied, 47, 50},
-		{"tenant-requests-gateway", tunnel, 49, 53},
+		{"tenant-requests-defaults", direct, 48, 44},
+		{"tenant-requests-proxy", proxied, 50, 46},
+		{"tenant-requests-gateway", tunnel, 52, 48},
 	} {
 		t.Run(c.namespace, func(t *testing.T) {
 			t.Parallel()
@@ -1182,8 +1214,10 @@ func TestAPassSendsTheRequestsTheTimeoutsAreSizedFor(t *testing.T) {
 			if written != c.beforeInventory {
 				t.Errorf("a fresh pass wrote the inventory with its request %d, want %d", written, c.beforeInventory)
 			}
-			if _, sent, err = slowPass(t, r, cp, s); err != nil || len(sent) != c.atRest {
-				t.Errorf("a pass at rest sent %d requests and returned %v, want %d", len(sent), err, c.atRest)
+			for name, r := range map[string]*tenant.Reconciler{"the operator that wrote it": r, "a new one": operatorOf(s)} {
+				if _, sent, err := slowPass(t, r, cp, s); err != nil || len(sent) != c.atRest || slices.ContainsFunc(sent, func(request string) bool { return !strings.HasPrefix(request, http.MethodGet) }) {
+					t.Errorf("at rest a pass of %s returned %v and sent %d requests, want %d reads: %v", name, err, len(sent), c.atRest, sent)
+				}
 			}
 		})
 	}

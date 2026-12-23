@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,61 +25,6 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
-
-// A held pass whose create the tenant refuses writes the refusal though the rollout read after it fails, and returns both.
-func TestAHeldRefusedCreateIsWrittenThoughTheRolloutReadFails(t *testing.T) {
-	listed, err := json.Marshal([]entry{configMap, dns})
-	if err != nil {
-		t.Fatal(err)
-	}
-	inventory, err := json.Marshal(map[string]any{"data": map[string]string{inventoryKey: string(listed)}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	status := func(w http.ResponseWriter, code int, reason metav1.StatusReason) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(code)
-		_ = json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusFailure, Code: int32(code), Reason: reason, Message: "the test says so"})
-	}
-	var deploymentReads atomic.Int32
-	api := standingIn(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case strings.HasSuffix(r.URL.Path, "/configmaps/"+inventoryName):
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(inventory)
-		case strings.HasSuffix(r.URL.Path, "/configmaps/coredns") && r.Method == http.MethodGet:
-			status(w, http.StatusNotFound, metav1.StatusReasonNotFound)
-		case strings.HasSuffix(r.URL.Path, "/configmaps/coredns"):
-			status(w, http.StatusUnprocessableEntity, metav1.StatusReasonInvalid)
-		case deploymentReads.Add(1) == 1:
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"metadata":{"uid":"7a3c","resourceVersion":"42","managedFields":[{"manager":"` + FieldManager + `","operation":"Apply"}]}}`))
-		default:
-			http.Error(w, "no Status", http.StatusInternalServerError)
-		}
-	}))
-	objects := []*unstructured.Unstructured{
-		{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"namespace": "kube-system", "name": "coredns"}}},
-		{Object: map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]any{"namespace": "kube-system", "name": "coredns"}}},
-	}
-	applied := metav1.Condition{Type: lodiav1alpha1.ConditionAddonsApplied, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonApplied, Message: "2 objects are applied and the inventory is pruned", ObservedGeneration: 1}
-	available := metav1.Condition{Type: lodiav1alpha1.ConditionAddonsAvailable, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonAvailable, Message: "coredns are rolled out", ObservedGeneration: 1}
-	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", Generation: 2}}
-	cp.Status.Conditions = []metav1.Condition{applied, available}
-	r, stored, written := heldReconciler(t, cp)
-
-	if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, objects, applied, available); err == nil {
-		t.Error("a held pass whose create the tenant refused returned no error")
-	}
-	if *written == nil {
-		t.Fatal("a held pass whose create the tenant refused wrote nothing")
-	}
-	got := meta.FindStatusCondition((*written).Status.Conditions, lodiav1alpha1.ConditionAddonsApplied)
-	const refused = "ConfigMap kube-system/coredns is refused by the tenant's API server; the reason is in Lodia's log"
-	if got == nil || got.Status != metav1.ConditionFalse || got.Reason != lodiav1alpha1.ReasonRefused || got.Message != refused || got.ObservedGeneration != 1 {
-		t.Errorf("AddonsApplied is %+v, want False Refused %q at generation 1", got, refused)
-	}
-}
 
 func heldReconciler(t *testing.T, cp *lodiav1alpha1.ControlPlane) (*Reconciler, *lodiav1alpha1.ControlPlane, **lodiav1alpha1.ControlPlane) {
 	t.Helper()
@@ -101,7 +47,7 @@ func heldReconciler(t *testing.T, cp *lodiav1alpha1.ControlPlane) (*Reconciler, 
 	})}, stored, written
 }
 
-func heldTrial(t *testing.T, applied metav1.Condition, entries []entry, manager string, dryRun http.HandlerFunc) (*Reconciler, *lodiav1alpha1.ControlPlane, tenantAPI, *atomic.Int32, *atomic.Int32, **lodiav1alpha1.ControlPlane) {
+func inventoryListing(t *testing.T, entries []entry) []byte {
 	t.Helper()
 	listed, err := json.Marshal(entries)
 	if err != nil {
@@ -111,9 +57,15 @@ func heldTrial(t *testing.T, applied metav1.Condition, entries []entry, manager 
 	if err != nil {
 		t.Fatal(err)
 	}
+	return inventory
+}
+
+func heldTrial(t *testing.T, applied metav1.Condition, entries []entry, manager string, dryRun http.HandlerFunc) (*Reconciler, *lodiav1alpha1.ControlPlane, tenantAPI, *atomic.Int32, *atomic.Int32, **lodiav1alpha1.ControlPlane) {
+	t.Helper()
+	inventory := inventoryListing(t, entries)
 	var requests, dryRuns atomic.Int32
 	api := standingIn(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
+		n := requests.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodDelete:
@@ -124,7 +76,7 @@ func heldTrial(t *testing.T, applied metav1.Condition, entries []entry, manager 
 		case strings.HasSuffix(r.URL.Path, "/configmaps/"+inventoryName):
 			_, _ = w.Write(inventory)
 		default:
-			_, _ = w.Write([]byte(`{"metadata":{"uid":"7a3c","resourceVersion":"42","generation":1,"managedFields":[{"manager":"` + manager + `","operation":"Apply"}]},"spec":{"replicas":1},"status":{"observedGeneration":1,"updatedReplicas":1,"availableReplicas":1}}`))
+			_, _ = w.Write([]byte(`{"metadata":{"uid":"7a3c","resourceVersion":"` + strconv.Itoa(int(n)) + `","generation":1,"managedFields":[{"manager":"` + manager + `","operation":"Apply"}]},"spec":{"replicas":1},"status":{"observedGeneration":1,"updatedReplicas":1,"availableReplicas":1}}`))
 		}
 	}))
 	available := metav1.Condition{Type: lodiav1alpha1.ConditionAddonsAvailable, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonAvailable, Message: "coredns are rolled out", ObservedGeneration: 1}
@@ -169,18 +121,49 @@ func TestAHeldPassWithoutAnAnswerReturnsTheErrorAndWritesNothing(t *testing.T) {
 	}
 }
 
-// A held pass sends no dry run while AddonsApplied holds no refusal, and under one sends one dry run of each object of the render, beside its own reads, which the inventory's and a read of each listed object and of the rollout are.
+func TestAHeldPassAsksNothingMoreAfterAWriteWithoutAnAnswer(t *testing.T) {
+	r, stored, _, _, _, written := heldTrial(t, heldApplied(metav1.ConditionFalse, lodiav1alpha1.ReasonRefused), nil, FieldManager, nil)
+	objects := append(heldObjects(), &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps/v1", "kind": "DaemonSet", "metadata": map[string]any{"namespace": "kube-system", "name": "kube-proxy"}}})
+	inventory, isMissing := inventoryListing(t, entriesOf(objects[1:])), answerStatus(http.StatusNotFound, metav1.StatusReasonNotFound)
+	var writes atomic.Int32
+	api := standingIn(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case req.Method != http.MethodGet:
+			writes.Add(1)
+			http.Error(w, "no Status", http.StatusInternalServerError)
+		case strings.HasSuffix(req.URL.Path, "/configmaps/"+inventoryName):
+			_, _ = w.Write(inventory)
+		case strings.HasSuffix(req.URL.Path, "/configmaps/coredns"):
+			_, _ = w.Write([]byte(`{"metadata":{"uid":"7a3c","managedFields":[{"manager":"kubectl","operation":"Apply"}]}}`))
+		default:
+			isMissing(w, req)
+		}
+	}))
+	if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, objects, stored.Status.Conditions[0], stored.Status.Conditions[1]); err == nil || writes.Load() != 1 {
+		t.Errorf("a held pass that missed two objects returned %v and sent %d writes, want an error after the first, which got no answer", err, writes.Load())
+	}
+	if *written == nil {
+		t.Fatal("a held pass that met another owner's object wrote nothing")
+	}
+	if got := meta.FindStatusCondition((*written).Status.Conditions, lodiav1alpha1.ConditionAddonsApplied); got.Status != metav1.ConditionFalse || got.Reason != lodiav1alpha1.ReasonObjectsControlledElsewhere {
+		t.Errorf("AddonsApplied is %+v, want False ObjectsControlledElsewhere, since two objects are missing", got)
+	}
+}
+
 func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	accept := func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) }
 	for _, c := range []struct {
-		reason            string
+		name, reason      string
+		listed            []entry
 		requests, dryRuns int32
 	}{
-		{lodiav1alpha1.ReasonApplied, 4, 0},
-		{lodiav1alpha1.ReasonRefused, 7, 2},
+		{"no refusal", lodiav1alpha1.ReasonApplied, []entry{configMap, dns}, 3, 0},
+		{"a refusal", lodiav1alpha1.ReasonRefused, []entry{configMap, dns}, 6, 2},
+		{"a refusal, with an object that the inventory lacks", lodiav1alpha1.ReasonRefused, []entry{configMap}, 7, 3},
 	} {
-		t.Run(c.reason, func(t *testing.T) {
-			r, stored, api, requests, dryRuns, written := heldTrial(t, heldApplied(metav1.ConditionTrue, c.reason), []entry{configMap, dns}, FieldManager, accept)
+		t.Run(c.name, func(t *testing.T) {
+			r, stored, api, requests, dryRuns, written := heldTrial(t, heldApplied(metav1.ConditionTrue, c.reason), c.listed, FieldManager, accept)
 			if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects(), stored.Status.Conditions[0], stored.Status.Conditions[1]); err != nil {
 				t.Fatal(err)
 			}
@@ -190,6 +173,9 @@ func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 			if *written != nil {
 				if got := meta.FindStatusCondition((*written).Status.Conditions, lodiav1alpha1.ConditionAddonsApplied); got.Reason != lodiav1alpha1.ReasonApplied {
 					t.Errorf("AddonsApplied is %+v, want Applied", got)
+				}
+				if got := meta.FindStatusCondition((*written).Status.Conditions, lodiav1alpha1.ConditionAddonsAvailable); got.Status != metav1.ConditionTrue {
+					t.Errorf("AddonsAvailable is %+v, want True, whatever the answer to a dry run says", got)
 				}
 			}
 		})
@@ -246,7 +232,7 @@ func TestAHeldPassWhoseDryRunPassesKeepsTheStatusItFound(t *testing.T) {
 func TestAHeldPassTriesAPruneByDryRun(t *testing.T) {
 	left := entry{Version: "v1", Kind: "ConfigMap", Namespace: "kube-system", Name: "left-the-render"}
 	var deletes []metav1.DeleteOptions
-	r, stored, api, _, _, _ := heldTrial(t, heldApplied(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused), []entry{configMap, dns, left}, FieldManager, func(w http.ResponseWriter, req *http.Request) {
+	r, stored, api, requests, _, _ := heldTrial(t, heldApplied(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused), []entry{configMap, dns, left}, FieldManager, func(w http.ResponseWriter, req *http.Request) {
 		if req.Method == http.MethodDelete {
 			options := metav1.DeleteOptions{}
 			if err := json.NewDecoder(req.Body).Decode(&options); err != nil {
@@ -262,7 +248,10 @@ func TestAHeldPassTriesAPruneByDryRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(deletes) != 1 || len(deletes[0].DryRun) != 1 || deletes[0].DryRun[0] != metav1.DryRunAll {
-		t.Errorf("the held pass sent the deletes %+v, want one by dry run", deletes)
+		t.Fatalf("the held pass sent the deletes %+v, want one by dry run", deletes)
+	}
+	if got, want := *deletes[0].Preconditions.ResourceVersion, strconv.Itoa(int(requests.Load())-2); got != want {
+		t.Errorf("the delete, which only the narrowed inventory follows, is conditional on the answer to request %s, want %s, the one before it", got, want)
 	}
 }
 
@@ -275,14 +264,7 @@ func TestAHeldPassThatCreatesEveryRefusedObjectEndsTheRefusal(t *testing.T) {
 		entries = append(entries, e)
 		objects = append(objects, &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"namespace": e.Namespace, "name": e.Name}}})
 	}
-	listed, err := json.Marshal(entries)
-	if err != nil {
-		t.Fatal(err)
-	}
-	inventory, err := json.Marshal(map[string]any{"data": map[string]string{inventoryKey: string(listed)}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	inventory := inventoryListing(t, entries)
 	var refusing atomic.Bool
 	refusing.Store(true)
 	var mu sync.Mutex
@@ -324,6 +306,7 @@ func TestAHeldPassThatCreatesEveryRefusedObjectEndsTheRefusal(t *testing.T) {
 		t.Fatalf("AddonsApplied is %+v, want False Refused naming ten and counting two", refused)
 	}
 	refusing.Store(false)
+	api.seen = map[entry]*object{}
 	if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, objects, refused, available); err != nil {
 		t.Fatal(err)
 	}
@@ -433,14 +416,7 @@ func TestAHeldPassWhoseTrialFindsNothingReportsAsAtRest(t *testing.T) {
 // A held pass whose trial reads back an inventory it cannot decode, one changed since the pass read it, stops with the error and writes no status.
 func TestAHeldPassWhoseTrialCannotReadTheInventoryWritesNoStatus(t *testing.T) {
 	r, stored, _, _, _, written := heldTrial(t, heldApplied(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused), []entry{configMap, dns}, FieldManager, nil)
-	listed, err := json.Marshal([]entry{configMap, dns})
-	if err != nil {
-		t.Fatal(err)
-	}
-	inventory, err := json.Marshal(map[string]any{"data": map[string]string{inventoryKey: string(listed)}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	inventory := inventoryListing(t, []entry{configMap, dns})
 	var reads atomic.Int32
 	api := standingIn(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

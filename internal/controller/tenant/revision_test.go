@@ -889,6 +889,7 @@ func TestAHeldPassTriesARefusedUpdateUntilItsCauseIsGone(t *testing.T) {
 	const tried = "the grant's write of ConfigMap kube-system/kube-proxy would be refused: the dry run is refused by the tenant's API server; the reason is in Lodia's log"
 	cp, admin := heldTenant(t, "tenant-held-tries")
 	generation := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied).ObservedGeneration
+	editByHand(t, admin, []string{"ConfigMap kube-system/kube-proxy"})
 	refuseConfigMap(t, admin, "kube-proxy")
 	granted := runningOperator()
 	granted.Revision = previous

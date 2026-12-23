@@ -108,7 +108,6 @@ spec:
           name: kube-proxy
         - mountPath: /run/xtables.lock
           name: xtables-lock
-          readOnly: false
         - mountPath: /lib/modules
           name: lib-modules
           readOnly: true
@@ -116,6 +115,7 @@ spec:
         - name: NODE_NAME
           valueFrom:
             fieldRef:
+              apiVersion: v1
               fieldPath: spec.nodeName
       hostNetwork: true
       serviceAccountName: kube-proxy

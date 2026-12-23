@@ -65,7 +65,7 @@ func TestATenantThatNeverCompletesTLSEndsTheBindWithinTenSecondsAndKeepsTheStatu
 		t.Fatal("a pass whose tenant answered nothing succeeded")
 	}
 	if elapsed < 9*time.Second || elapsed > 12*time.Second {
-		t.Errorf("the pass took %s, want the bindings' 10 s", elapsed)
+		t.Errorf("the pass took %s, want the 10 s of a handshake", elapsed)
 	}
 	expectNow(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding)
 }
@@ -175,7 +175,7 @@ func TestAHandshakeHeldPastItsTimeoutGivesItsPlaceBackAndTheNextPassDialsAfterwa
 		t.Fatal("a pass whose tenant held its handshake succeeded")
 	}
 	if elapsed := time.Since(start); elapsed < 9*time.Second || elapsed > 12*time.Second {
-		t.Errorf("the pass took %s, want the bindings' 10 s", elapsed)
+		t.Errorf("the pass took %s, want the 10 s of a handshake", elapsed)
 	}
 	start = time.Now()
 	if err := passWith(t, r, cp); err != nil {
@@ -213,7 +213,7 @@ func TestTheBindThroughTheBootstrapEndsWithinTwentySeconds(t *testing.T) {
 		t.Fatal("a pass whose tenant forbids lodia:operator and then answers nothing succeeded")
 	}
 	if elapsed < 19*time.Second || elapsed > 22*time.Second {
-		t.Errorf("the pass took %s, want the 9 s of lodia:operator's answer and the 10 s of the bootstrap's bindings", elapsed)
+		t.Errorf("the pass took %s, want the 9 s of lodia:operator's answer and the 10 s of the bootstrap's first look", elapsed)
 	}
 	if c := condition(t, cp, lodiav1alpha1.ConditionAccessReady); c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonRefused || !strings.HasPrefix(c.Message, "ClusterRoleBinding lodia:operator is refused by the tenant's API server") {
 		t.Errorf("AccessReady is %+v, want False Refused naming lodia:operator's refusal", c)
@@ -241,14 +241,14 @@ func TestTheBindThroughTheBootstrapAppliesAsLodiaTenantForcingAndClosesItsConnec
 	requests := slices.Clone(stand.requests)
 	stand.mu.Unlock()
 	const bindings = "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/"
-	patch := func(binding, identity string) sent {
-		return sent{http.MethodPatch, bindings + binding, tenant.FieldManager, "true", identity}
+	look := func(binding, identity string) sent {
+		return sent{http.MethodGet, bindings + binding, "", "", identity}
 	}
-	want := []sent{
-		patch("lodia:operator", "lodia:operator"),
-		patch("lodia:operator", "lodia:bootstrap"), patch("lodia:cluster-admins", "lodia:bootstrap"), patch("lodia:kubelet-api-admins", "lodia:bootstrap"),
-		{http.MethodGet, bindings + "lodia:operator", "", "", "lodia:operator"},
+	want := []sent{look("lodia:operator", "lodia:operator")}
+	for _, binding := range []string{"lodia:operator", "lodia:cluster-admins", "lodia:kubelet-api-admins"} {
+		want = append(want, look(binding, "lodia:bootstrap"), sent{http.MethodPatch, bindings + binding, tenant.FieldManager, "true", "lodia:bootstrap"})
 	}
+	want = append(want, look("lodia:operator", "lodia:operator"))
 	if len(requests) < len(want) || !slices.Equal(requests[:len(want)], want) {
 		t.Errorf("the tenant got %+v, want %+v first", requests, want)
 	}

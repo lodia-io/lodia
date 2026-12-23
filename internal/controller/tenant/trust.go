@@ -120,8 +120,6 @@ func (r *Reconciler) look(ctx context.Context, cp *lodiav1alpha1.ControlPlane, t
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/server/options/authentication.go#L370, https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/server/dynamiccertificates/configmap_cafile_content.go#L145-L149, https://github.com/kubernetes/kubernetes/issues/140130).
 // It says whether the ConfigMap is there.
 func (t *clientTrust) publish(ctx context.Context, a tenantAPI) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, accessTimeout)
-	defer cancel()
 	body, err := a.read(ctx, clientCAFileEntry())
 	if err != nil || body == nil || t.heldBy(body) {
 		return body != nil, err
