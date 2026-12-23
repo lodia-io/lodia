@@ -60,8 +60,9 @@ Its rules:
 ## Code
 
 - `internal/controller/controlplane` — the pass, held by `controlplane_test.go`.
-  `TestAPassOverWhatAWholePassWroteMovesNothing` and `expectNoMoveAfter` hold the second rule.
+  `TestAPassOverWhatAWholePassWroteMovesNothing` holds the second rule.
 - `internal/controller/lifecycle` — the decision, its fence and the write.
+  `expectNoMoveAfter` holds the second rule there.
 - `internal/controller/workloads` — the parts `Expose` and `Deploy`, and `End`.
 - `internal/controller/pki/answer.go` — PKI's part: `Answer`, held by `answer_test.go`.
 - `internal/controller/datastore` — etcd's part: `Look`, `Build` and `Finalize`.

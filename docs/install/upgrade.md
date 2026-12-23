@@ -29,7 +29,7 @@ A new release does not restart every cluster at once.
 Each cluster moves to it in its own [maintenance window](../guides/upgrade-kubernetes.md#maintenance-windows), five at a time.
 A cluster without a window moves when its turn comes.
 
-1,000 clusters take about three and a half hours this way.
+1,000 clusters take about two hours this way.
 `fleet.maxConcurrentRollouts` in the [chart's values](../reference/configuration.md) sets how many move at once.
 
 An edit of a cluster's `spec` moves that cluster at once.

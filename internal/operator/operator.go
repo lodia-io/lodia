@@ -273,10 +273,10 @@ type controllers struct {
 }
 
 // storeCalls is for the builder and the backup reconciler together.
-// It is below the workers of either, so that a store that hangs, or a namespace of tenants deleted at once, leaves workers for the others.
+// It is below the default workers of either, so that a store that hangs, or a namespace of tenants deleted at once, leaves workers for the others.
 const storeCalls = 3
 
-// restoreLooks leaves the builder workers beside storeCalls, too, when the etcds of restored tenants hang.
+// restoreLooks leaves some of the builder's default workers beside storeCalls, too, when the etcds of restored tenants hang.
 const restoreLooks = 3
 
 const druidPoll = 15 * time.Second
