@@ -158,6 +158,7 @@ func (r *Part) Answer(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpo
 			found.secrets[secrets[i].Name] = versionOf(&secrets[i])
 		}
 	}
+	// A Secret that comes without Lodia's label under a name that is free brings no run: the next one that is due finds it.
 	if memory.settled && memory.inputs.equal(found) && !now.Before(memory.ran) && now.Before(memory.due) {
 		return &Answered{Again: until(now, memory.due), Answer: memory.answer, stands: true}
 	}
