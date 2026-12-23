@@ -10,7 +10,7 @@ Revisions have no order, since a rollback has to reach the tenants.
 
 **The hold.**
 [The builder](one-controller-builds-a-control-plane.md) and Tenant render a tenant with the running revision only once `status.target.operatorRevision` names it.
-Until then they create what is missing and leave the rest as it is.
+Until then they create what is missing and leave the rest.
 What cannot wait goes through: [repairs](upgrades-and-maintenance-windows.md), renewed certificates of etcd and of the tunnel, new keys for a class's bucket, and the public discovery documents.
 
 **The grant.**
@@ -23,7 +23,7 @@ The builder grants all three by these rules, in this order:
    The revision alone: with an owner's edit or upgrade, and to a tenant that only it can make `Ready`.
 4. Nothing while the owner has something to mend: a refusal, a failed upgrade, a version that Lodia does not run.
    [A refusal that only the grant can try](held-writes-by-dry-run.md) does not count.
-5. At once and without a slot, the revision: for an endpoint that moved, and between the two rollouts of a change of ServiceAccount issuer.
+5. At once and without a slot, the revision: for an endpoint that moved, and between the two rollouts of a new ServiceAccount issuer.
    Here every refusal counts.
 6. Nothing outside the window.
 7. Nothing while the tenant is not `Ready`, its etcd lacks a member or rolls, or a rollout is past its deadline.
@@ -38,19 +38,19 @@ So a release that breaks tenants stops after the fifth.
 ## Why
 
 - Without a grant, one changed default would restart every tenant during a working day.
-  Gardener, too, has [a window](https://github.com/gardener/gardener/blob/v1.154.0/docs/usage/shoot/shoot_maintenance.md#L11-L20) and [a limit](https://github.com/gardener/gardener/blob/v1.154.0/pkg/apis/config/gardenlet/v1alpha1/types.go#L315-L319).
+  Gardener has [a window](https://github.com/gardener/gardener/blob/v1.154.0/docs/usage/shoot/shoot_maintenance.md#L11-L20) and [a limit](https://github.com/gardener/gardener/blob/v1.154.0/pkg/apis/config/gardenlet/v1alpha1/types.go#L315-L319).
 - **A slot has a settling time**, since a revision that changes no pod is done before a probe can fail.
-- **Rule 2 comes before every grant:** a controller that does not know a minor reports a cluster that works as down.
+- **Rule 2 comes before every grant:** a controller that does not know a minor reports a working cluster as down.
 - **Rule 3 comes before 4 and 7:** a tenant that a release broke becomes `Ready` only with the next one.
-- **Rule 5 comes after 4:** the grant's first write would be refused, and the rest of the release would roll outside the window.
+- **Rule 5 comes after 4:** the grant's first write would be refused, and the rest would roll outside the window.
 - **Rule 7 counts etcd's members:** with one of three away the tenant is `Ready`, and a roll [can take a second one](etcd-druid-assumptions.md#pods-jobs-and-secrets) and the quorum.
-  [Cluster API](https://github.com/kubernetes-sigs/cluster-api/blob/v1.15.0/controlplane/kubeadm/reconcilers/kubeadmcontrolplane/preflight.go#L153-L207) waits for every member, too.
+  [Cluster API](https://github.com/kubernetes-sigs/cluster-api/blob/v1.15.0/controlplane/kubeadm/reconcilers/kubeadmcontrolplane/preflight.go#L153-L207) waits for every member.
 
 ## Rejected
 
 - **Every tenant at once:** the simplest code, and one bug reaches the whole fleet.
 - **A hold of the pod templates alone:** a NetworkPolicy or kube-proxy's configuration reaches the fleet just as fast.
-- **An operator for each tenant**, as [HyperShift](https://github.com/openshift/hypershift/blob/v0.1.86/ARCHITECTURE.md) has: one more pod for each, and a second way to upgrade.
+- **An operator for each tenant**, as [HyperShift](https://github.com/openshift/hypershift/blob/v0.1.86/ARCHITECTURE.md) has: one more pod each, and a second way to upgrade.
 
 ## Consequences
 
@@ -58,8 +58,8 @@ So a release that breaks tenants stops after the fifth.
 - **An object that a release adds reaches every tenant at once** if the builder writes it, a NetworkPolicy too, since it keeps no list of what it wrote.
   One that Tenant adds waits: the tenant's inventory does not name it yet.
 - What somebody changed by hand stays until the grant.
-- **Rule 7 does not cover** an owner's edit, a renewed certificate of etcd, or a member that is lost during the roll.
-- Where a member can never start, a release needs a request or an edit.
+- **Rule 7 does not cover** what rules 3 and 5 grant, a renewed certificate of etcd, or a member lost during the roll.
+- Where a member can never start, a class edit or a patch needs a request, and a release a request or an owner's edit.
 
 ## Code
 

@@ -235,10 +235,15 @@ func (f facts) grant(m *maintenance, c *change, p pendingChanges, w *window, req
 	}
 	// A roll that begins while a member is away, or between two members of another roll, can take a second one, and the quorum with it
 	// (docs/decisions/etcd-druid-assumptions.md).
-	// Progressing already says RollingOut then, since a member that is not ready does not count as updated.
+	// The note says so, since RollingOut would hide m.waiting: a member that is not ready does not count as updated.
 	etcd := f.rollouts[Etcd].Count
 	members := ptr.Deref(etcd.DesiredReplicas, 0)
 	if ptr.Deref(etcd.ReadyReplicas, 0) < members || ptr.Deref(etcd.UpdatedReplicas, members) < members {
+		waits := p.describe(f) + " until every member of etcd is ready and updated"
+		if m.note != "" {
+			waits = m.note + "; " + waits
+		}
+		m.note = waits
 		return
 	}
 	// Rule 8.

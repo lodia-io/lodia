@@ -904,6 +904,9 @@ func TestAReleaseWaitsUntilTheStatefulSetCountsEveryMemberOfEtcd(t *testing.T) {
 	if err := expectProgressing(t, cp, revisionA, lodiav1alpha1.ReasonRollingOut); err != nil {
 		t.Error(err)
 	}
+	if c, waits := condition(t, cp, lodiav1alpha1.ConditionProgressing), "operator revision "+revisionB+" waits until every member of etcd is ready and updated"; !strings.HasSuffix(c.Message, waits) {
+		t.Errorf("Progressing says %q, want it to end with %q", c.Message, waits)
+	}
 
 	count(3)
 	mustPass(t, release, cp)

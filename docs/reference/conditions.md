@@ -178,8 +178,8 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 
 | Reason | What it means, and what to do |
 |---|---|
-| `Idle` | Nothing changes or waits. |
-| `RollingOut` | Pods are replaced or missing. Lodia's changes wait for those of etcd. If this stays, read the events of what the message names. |
+| `Idle` | Nothing changes and nothing waits. |
+| `RollingOut` | Pods are being replaced or are missing: the message says whose, and what waits for etcd's. If this stays, read their events. |
 | `Upgrading` | The Kubernetes version is changing, and the message says how far. |
 | `Maintaining` | A change that Lodia started is under way or being watched. |
 | `WaitingForWindow` | A change waits for [the window](../guides/upgrade-kubernetes.md#maintenance-windows). |
