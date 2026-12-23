@@ -311,7 +311,12 @@ func TestTwoTenantsRacingForTheLastSlotGetOne(t *testing.T) {
 	select {
 	case <-writing:
 	case <-time.After(30 * time.Second):
-		t.Fatalf("the pass over %s has not come to the write of its status after 30s", a.Namespace)
+		select {
+		case err := <-holder:
+			t.Fatalf("the pass over %s returned %v, and has not come to the write of its status after 30s", a.Namespace, err)
+		default:
+			t.Fatalf("the pass over %s has not come to the write of its status after 30s", a.Namespace)
+		}
 	}
 	if _, err := passOf(t.Context(), r, b); err != nil {
 		t.Fatal(err)
@@ -508,7 +513,12 @@ func TestAGrantHoldsTheFenceUntilTheCacheShowsItSoTheNextCountsIt(t *testing.T) 
 	select {
 	case <-granted:
 	case <-time.After(30 * time.Second):
-		t.Fatalf("no write of a status has given %s a slot after 30s", x.Namespace)
+		select {
+		case pass := <-held:
+			t.Fatalf("the pass over %s returned %v after %s, and no write of a status has given it a slot after 30s", x.Namespace, pass.err, pass.after)
+		default:
+			t.Fatalf("no write of a status has given %s a slot after 30s", x.Namespace)
+		}
 	}
 	mustPass(t, r, y)
 	select {
