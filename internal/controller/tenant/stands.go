@@ -40,7 +40,6 @@ func stands(rendered map[string]any, answer []byte, fields *fieldpath.Set) bool 
 // One more is a field of a former render, and one fewer a field that somebody else has changed.
 // What answer has beside rendered is a default or another's.
 // Within a value that the API takes whole, such as a node selector, managedFields names no field: fields is nil there, and answer has to have nothing else.
-// It is nil for an empty map, too, and what others add to one stays: the render has none that the API takes whole.
 func same(rendered any, answer []byte, fields *fieldpath.Set) bool {
 	switch rendered := rendered.(type) {
 	case map[string]any:
@@ -63,6 +62,7 @@ func same(rendered any, answer []byte, fields *fieldpath.Set) bool {
 			}
 		}
 		if fields == nil {
+			// It is nil for an empty map, too, and what others add to one stays: the render has none that the API takes whole.
 			return !more || len(rendered) == 0
 		}
 		return count(fields) == len(rendered)
