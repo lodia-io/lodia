@@ -7,6 +7,7 @@ package tenant
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net"
@@ -47,14 +48,6 @@ const (
 // waitPeriod is for what no event reports: the addons' pods on the nodes, a ConfigMap that kube-apiserver writes again, and a Secret that is missing or not this ControlPlane's.
 const waitPeriod = time.Minute
 
-// A pass sends its requests one after another, and has a minute for all of them
-// (docs/decisions/one-client-for-a-tenant.md).
-const (
-	// deliveryTimeout also bounds the dial and the handshake of every request, so that a tenant that drops packets does not hold a dial for applyTimeout.
-	deliveryTimeout = 10 * time.Second
-	applyTimeout    = 30 * time.Second
-)
-
 // noAccess is the addons' wait for the access, whatever AccessReady says of it.
 const noAccess = "AccessReady is not True for this generation"
 
@@ -81,6 +74,8 @@ type Reconciler struct {
 
 	mu      sync.Mutex
 	clients *tenantclient.Clients
+	// One pass at a time uses the record of a tenant, so mu is for the map alone.
+	records map[types.NamespacedName]*record
 }
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
@@ -192,7 +187,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	tenant, err := r.reach(client.ObjectKeyFromObject(cp), kubeconfig, applyTimeout)
+	tenant, err := r.reach(client.ObjectKeyFromObject(cp), kubeconfig)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -346,14 +341,12 @@ func (r *Reconciler) hold(ctx context.Context, cp, stored *lodiav1alpha1.Control
 	}
 	refused := errors.Join(joined(failures), joined(tried))
 	if slices.ContainsFunc(listed, isWorkload) {
+		// Only a pass without a render has not looked at them all, and that one can have met no refusal to report.
 		rolled, err := rollout(ctx, tenant, cp, listed, nil)
-		switch {
-		case err == nil:
-			rollsOut = new(at(rolled, available.ObservedGeneration))
-		case refused == nil:
+		if err != nil {
 			return ctrl.Result{}, err
 		}
-		refused = errors.Join(refused, err)
+		rollsOut = new(at(rolled, available.ObservedGeneration))
 	}
 	if err := r.applyStatus(ctx, cp, stored, lodiav1alpha1.AddonsStatus{}, found, rollsOut); err != nil || refused != nil {
 		return ctrl.Result{}, errors.Join(refused, err)
@@ -387,7 +380,7 @@ func standing(previous, refused metav1.Condition) metav1.Condition {
 // It returns none where the tenant does not answer.
 func refusing(ctx context.Context, a tenantAPI, previous, refused metav1.Condition, failures []*failure) (*metav1.Condition, error) {
 	for _, f := range failures {
-		existing, err := readEntry(ctx, a, f.entry)
+		existing, err := a.look(ctx, f.entry)
 		switch _, _, answered := outcome(err); {
 		case err != nil && !answered:
 			return nil, err
@@ -552,36 +545,35 @@ func (r *Reconciler) deliverTunnelClient(ctx context.Context, cp *lodiav1alpha1.
 }
 
 func (r *Reconciler) applyTunnelClient(ctx context.Context, key types.NamespacedName, kubeconfig []byte, pair *corev1.Secret) error {
-	tenant, err := r.reach(key, kubeconfig, deliveryTimeout)
+	tenant, err := r.reach(key, kubeconfig)
 	if err != nil {
 		return err
 	}
-	e := entry{Version: "v1", Kind: "Secret", Namespace: metav1.NamespaceSystem, Name: apiserverProxyClientSecret}
-	existing, err := tenant.readObject(ctx, e)
+	secret := apiserverProxyClient(pair.Data[corev1.TLSCertKey], pair.Data[corev1.TLSPrivateKeyKey])
+	existing, err := tenant.look(ctx, entryOf(secret))
 	// A first write has to come after the inventory's, and another owner's Secret stays.
 	if err != nil || existing == nil || !existing.applied {
 		return err
 	}
-	body, err := apiserverProxyClient(pair.Data[corev1.TLSCertKey], pair.Data[corev1.TLSPrivateKeyKey]).MarshalJSON()
-	if err != nil {
-		return err
-	}
-	return tenant.apply(ctx, e, body)
+	return apply(ctx, tenant, secret)
 }
 
-func (r *Reconciler) reach(key types.NamespacedName, kubeconfig []byte, timeout time.Duration) (tenantAPI, error) {
+func (r *Reconciler) reach(key types.NamespacedName, kubeconfig []byte) (tenantAPI, error) {
 	r.mu.Lock()
 	if r.clients == nil {
-		r.clients = tenantclient.NewClients(r.options())
+		r.clients, r.records = tenantclient.NewClients(r.options()), map[types.NamespacedName]*record{}
 	}
-	clients := r.clients
+	if r.records[key] == nil {
+		r.records[key] = &record{left: map[entry][sha256.Size]byte{}}
+	}
+	clients, kept := r.clients, r.records[key]
 	r.mu.Unlock()
 	c, err := clients.Of(key, kubeconfig)
-	return tenantAPI{client: c, timeout: timeout}, err
+	return tenantAPI{client: c, seen: map[entry]*object{}, kept: kept}, err
 }
 
 func (r *Reconciler) options() tenantclient.Options {
-	return tenantclient.Options{Connections: 1, Timeout: deliveryTimeout, Dial: r.Dial}
+	return tenantclient.Options{Connections: 1, Timeout: readTimeout, Dial: r.Dial}
 }
 
 func (r *Reconciler) forget(key types.NamespacedName) {
@@ -589,6 +581,7 @@ func (r *Reconciler) forget(key types.NamespacedName) {
 	defer r.mu.Unlock()
 	if r.clients != nil {
 		r.clients.Forget(key)
+		delete(r.records, key)
 	}
 }
 
@@ -603,21 +596,15 @@ func rollout(ctx context.Context, a tenantAPI, cp *lodiav1alpha1.ControlPlane, e
 			continue
 		}
 		names = append(names, e.Name)
-		body, err := a.read(ctx, e)
-		if err == nil && body != nil {
-			var w *workload
-			if w, err = tenantclient.Decode(body, nil, workloadOf(e.Kind)); err == nil {
-				if want, available, done := rolledOut(e.Kind, w); !done {
-					pending = append(pending, fmt.Sprintf("%s %d of %d available", e.Name, available, want))
-				}
-			}
+		workload, err := a.look(ctx, e)
+		if err != nil {
+			return metav1.Condition{}, err
 		}
-		switch {
-		case err != nil:
-			return metav1.Condition{}, failed(e, err)
-		case body == nil:
+		if workload == nil {
 			// A held pass does not make again one that this release does not render.
 			pending = append(pending, e.Name+" is missing")
+		} else if want, available, done := rolledOut(e.Kind, workload); !done {
+			pending = append(pending, fmt.Sprintf("%s %d of %d available", e.Name, available, want))
 		}
 	}
 	if len(pending) > 0 {
@@ -628,7 +615,7 @@ func rollout(ctx context.Context, a tenantAPI, cp *lodiav1alpha1.ControlPlane, e
 	return newCondition(cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionTrue, lodiav1alpha1.ReasonAvailable, strings.Join(names, ", ")+" are rolled out"), nil
 }
 
-func rolledOut(kind string, w *workload) (int32, int32, bool) {
+func rolledOut(kind string, w *object) (int32, int32, bool) {
 	if kind == "DaemonSet" {
 		return w.desiredNumberScheduled, w.available, w.observedGeneration >= w.generation && w.updated == w.desiredNumberScheduled && w.available == w.desiredNumberScheduled
 	}

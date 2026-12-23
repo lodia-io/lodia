@@ -43,6 +43,16 @@ const apiserverProxyClientSecret = "apiserver-proxy-client"
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/volume/util/atomic_writer.go#L97-L140).
 const configHashAnnotation = "lodia.io/config-hash"
 
+// readAtStart has, by id, the ConfigMap that the pods of a workload read as they start and never again.
+// Written before it, the workload would roll on the old file, and nothing would roll it once the new one is there.
+// The agent makes its client of the kubeconfig once
+// (https://github.com/kubernetes-sigs/apiserver-network-proxy/blob/v0.35.0/cmd/agent/app/server.go#L146-L166).
+var readAtStart = map[entry]entry{
+	{Group: "apps", Kind: "DaemonSet", Namespace: metav1.NamespaceSystem, Name: "kube-proxy"}:          {Kind: "ConfigMap", Namespace: metav1.NamespaceSystem, Name: "kube-proxy"},
+	{Group: "apps", Kind: "DaemonSet", Namespace: metav1.NamespaceSystem, Name: "konnectivity-agent"}:  {Kind: "ConfigMap", Namespace: metav1.NamespaceSystem, Name: "konnectivity-agent-kubeconfig"},
+	{Group: "apps", Kind: "Deployment", Namespace: metav1.NamespaceSystem, Name: "konnectivity-agent"}: {Kind: "ConfigMap", Namespace: metav1.NamespaceSystem, Name: "konnectivity-agent-kubeconfig"},
+}
+
 // namingInCluster name status.endpoint.inCluster alone.
 var namingInCluster = []entry{
 	{Version: "v1", Kind: "Endpoints", Namespace: metav1.NamespaceDefault, Name: "kubernetes"},

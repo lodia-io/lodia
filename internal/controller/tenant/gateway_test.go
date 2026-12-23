@@ -312,11 +312,12 @@ func TestARenewalReachesTheTenantWhateverTheConditionsSay(t *testing.T) {
 		{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"patch"}},
 		{NonResourceURLs: []string{"*"}, Verbs: []string{"*"}},
 	}, authorizationv1.ResourceAttributes{Resource: "configmaps", Verb: "patch", Namespace: "kube-system"})
+	setReplicas(t, cp, 4)
 	setAPIServerReady(t, cp)
 	testenv.Eventually(t, func() error {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused)
 	})
-	arrives("while an earlier object is refused")
+	arrives("while another object is refused")
 	if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused); err != nil {
 		t.Error(err)
 	}
@@ -855,7 +856,7 @@ type slowTenant struct {
 	*tenantStand
 	delay     atomic.Int64
 	delivered atomic.Bool
-	holding   atomic.Pointer[func(*http.Request) bool]
+	meeting   atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]
 	onlySent  atomic.Bool
 	mu        sync.Mutex
 	inventory string
@@ -881,8 +882,7 @@ func answersSlowly(t *testing.T, cp *lodiav1alpha1.ControlPlane, delay time.Dura
 		s.log = append(s.log, r.Method+" "+r.URL.Path)
 		s.mu.Unlock()
 		inventory := strings.HasSuffix(r.URL.Path, "/lodia-inventory")
-		if held := s.holding.Load(); held != nil && (*held)(r) {
-			<-r.Context().Done()
+		if meets := s.meeting.Load(); meets != nil && (*meets)(w, r) {
 			return
 		}
 		select {
@@ -931,10 +931,22 @@ func answersSlowly(t *testing.T, cp *lodiav1alpha1.ControlPlane, delay time.Dura
 					s.delivered.Store(true)
 				}
 			}
-			_, _ = w.Write([]byte(`{}`))
+			_, _ = w.Write([]byte(object + `}`))
 		}
 	}))
 	return s
+}
+
+func operatorOf(s *slowTenant) *tenant.Reconciler {
+	r := runningOperator()
+	r.Dial = s.dial
+	return r
+}
+
+func appliesOf(sent []string) []string {
+	return slices.DeleteFunc(slices.Clone(sent), func(request string) bool {
+		return !strings.HasPrefix(request, http.MethodPatch) || strings.HasSuffix(request, "/lodia-inventory") || strings.HasSuffix(request, "/"+trustConfigMap)
+	})
 }
 
 func (s *slowTenant) sent() []string {
@@ -947,8 +959,18 @@ func (s *slowTenant) holdsOnlyWhatItIsSent() {
 	s.onlySent.Store(true)
 }
 
+func (s *slowTenant) meets(met func(http.ResponseWriter, *http.Request) bool) {
+	s.meeting.Store(&met)
+}
+
 func (s *slowTenant) holds(held func(*http.Request) bool) {
-	s.holding.Store(&held)
+	s.meets(func(_ http.ResponseWriter, r *http.Request) bool {
+		if !held(r) {
+			return false
+		}
+		<-r.Context().Done()
+		return true
+	})
 }
 
 func ofBinding(r *http.Request) bool {
@@ -995,7 +1017,7 @@ func slowSetUp(t *testing.T, namespace string, mode endpointMode, held bool, del
 	reportRolledFor(t, cp, stamp)
 	refresh(t, cp)
 	s := answersSlowly(t, cp, delay, listed)
-	return &tenant.Reconciler{Client: unpaused{k8s}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: s.dial}, cp, s
+	return operatorOf(s), cp, s
 }
 
 func slowPass(t *testing.T, r *tenant.Reconciler, cp *lodiav1alpha1.ControlPlane, s *slowTenant) (time.Duration, []string, error) {
@@ -1136,9 +1158,9 @@ func TestATenantThatHoldsOneKindOfRequestCostsThePassThatRequestsDeadline(t *tes
 	}{
 		{"tenant-held-bindings", direct, "binding", ofBinding, 10 * time.Second},
 		{"tenant-held-trust", direct, "request for client-ca-file", ofTrust, 10 * time.Second},
-		{"tenant-held-applies-load-balancer", direct, "apply of an addon", ofAddon(http.MethodPatch), 30 * time.Second},
-		{"tenant-held-applies-gateway", tunnel, "apply of an addon", ofAddon(http.MethodPatch), 40 * time.Second},
-		{"tenant-held-deletes", direct, "delete", ofAddon(http.MethodDelete), 30 * time.Second},
+		{"tenant-held-applies-load-balancer", direct, "apply of an addon", ofAddon(http.MethodPatch), 40 * time.Second},
+		{"tenant-held-applies-gateway", tunnel, "apply of an addon", ofAddon(http.MethodPatch), time.Minute},
+		{"tenant-held-deletes", direct, "delete", ofAddon(http.MethodDelete), 40 * time.Second},
 	} {
 		t.Run(c.namespace, func(t *testing.T) {
 			t.Parallel()
@@ -1148,7 +1170,7 @@ func TestATenantThatHoldsOneKindOfRequestCostsThePassThatRequestsDeadline(t *tes
 			}
 			s.lists("left")
 			s.holds(c.held)
-			elapsed, _, err := slowPass(t, r, cp, s)
+			elapsed, _, err := slowPass(t, operatorOf(s), cp, s)
 			t.Logf("a pass on a tenant that holds every %s took %s and returned %v", c.kind, elapsed, err)
 			if err == nil || elapsed < c.timeouts || elapsed > c.timeouts+5*time.Second {
 				t.Errorf("a pass on a tenant that holds every %s took %s and returned %v, want an error after %s", c.kind, elapsed, err, c.timeouts)
@@ -1160,13 +1182,13 @@ func TestATenantThatHoldsOneKindOfRequestCostsThePassThatRequestsDeadline(t *tes
 func TestAPassSendsTheRequestsTheTimeoutsAreSizedFor(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		namespace               string
-		mode                    endpointMode
-		beforeInventory, atRest int
+		namespace                        string
+		mode                             endpointMode
+		beforeInventory, atRest, applies int
 	}{
-		{"tenant-requests-defaults", direct, 45, 47},
-		{"tenant-requests-proxy", proxied, 47, 50},
-		{"tenant-requests-gateway", tunnel, 49, 53},
+		{"tenant-requests-defaults", direct, 48, 44, 42},
+		{"tenant-requests-proxy", proxied, 50, 46, 44},
+		{"tenant-requests-gateway", tunnel, 52, 48, 45},
 	} {
 		t.Run(c.namespace, func(t *testing.T) {
 			t.Parallel()
@@ -1182,9 +1204,20 @@ func TestAPassSendsTheRequestsTheTimeoutsAreSizedFor(t *testing.T) {
 			if written != c.beforeInventory {
 				t.Errorf("a fresh pass wrote the inventory with its request %d, want %d", written, c.beforeInventory)
 			}
-			if _, sent, err = slowPass(t, r, cp, s); err != nil || len(sent) != c.atRest {
-				t.Errorf("a pass at rest sent %d requests and returned %v, want %d", len(sent), err, c.atRest)
+			rests := func(r *tenant.Reconciler) {
+				t.Helper()
+				if _, sent, err := slowPass(t, r, cp, s); err != nil || len(sent) != c.atRest || slices.ContainsFunc(sent, func(request string) bool { return !strings.HasPrefix(request, http.MethodGet) }) {
+					t.Errorf("a pass at rest returned %v and sent %d requests, want %d reads: %v", err, len(sent), c.atRest, sent)
+				}
 			}
+			rests(r)
+
+			r = operatorOf(s)
+			_, sent, err = slowPass(t, r, cp, s)
+			if again := appliesOf(sent); err != nil || len(again) != c.applies || len(slices.Compact(slices.Sorted(slices.Values(again)))) != c.applies {
+				t.Errorf("the first pass of a new operator returned %v and sent %d applies, want one of each of the %d objects: %v", err, len(again), c.applies, again)
+			}
+			rests(r)
 		})
 	}
 }
@@ -1262,7 +1295,7 @@ func (c goneControlPlane) Get(ctx context.Context, key client.ObjectKey, obj cli
 	return c.Client.Get(ctx, key, obj, opts...)
 }
 
-func TestAControlPlaneThatIsGoneLeavesNoClientAndNoConnectionOfTenant(t *testing.T) {
+func TestAControlPlaneThatIsGoneLeavesNoClientNoConnectionAndNoMemoryOfTenant(t *testing.T) {
 	cp := controlPlane(t, "tenant-forgotten", gatewayMode)
 	publishGateway(t, cp)
 	writeCertificates(t, gatewayIssuer(), cp)
@@ -1288,4 +1321,8 @@ func TestAControlPlaneThatIsGoneLeavesNoClientAndNoConnectionOfTenant(t *testing
 		}
 		return nil
 	})
+	r.Client = unpaused{k8s}
+	if _, sent, err := slowPass(t, r, cp, stand); err != nil || len(appliesOf(sent)) == 0 {
+		t.Errorf("the pass over another ControlPlane of that name returned %v and sent %v, want an apply of each object", err, sent)
+	}
 }

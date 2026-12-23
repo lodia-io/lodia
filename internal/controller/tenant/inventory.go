@@ -43,6 +43,12 @@ func (e entry) String() string {
 	return e.Kind + " " + e.Namespace + "/" + e.Name
 }
 
+// id is e without its version, for a key.
+func (e entry) id() entry {
+	e.Version = ""
+	return e
+}
+
 func compareEntries(a, b entry) int {
 	return cmp.Or(cmp.Compare(a.Group, b.Group), cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
 }
@@ -124,7 +130,7 @@ func readInventory(ctx context.Context, a tenantAPI) ([]entry, error) {
 	}
 	stored, err := tenantclient.Decode(body, nil, inventoryFrom)
 	if err != nil {
-		return nil, &failure{entry: inventoryEntry(), reason: lodiav1alpha1.ReasonApplying, verdict: "cannot be read: delete it, and every object is applied again", err: err}
+		return nil, &failure{entry: inventoryEntry(), reason: lodiav1alpha1.ReasonApplying, verdict: "cannot be read: delete it, and Lodia writes a new one", err: err}
 	}
 	return stored.entries, nil
 }
@@ -141,7 +147,7 @@ func writeInventory(ctx context.Context, a tenantAPI, entries []entry) error {
 	if err != nil {
 		return err
 	}
-	if err := a.apply(ctx, inventoryEntry(), body); err != nil {
+	if _, err := a.send(ctx, inventoryEntry(), body); err != nil {
 		return failed(inventoryEntry(), err)
 	}
 	return nil
@@ -177,7 +183,7 @@ func foreign(ctx context.Context, a tenantAPI, objects []*unstructured.Unstructu
 		if contains(previous, e) {
 			continue
 		}
-		existing, err := readEntry(ctx, a, e)
+		existing, err := a.look(ctx, e)
 		switch {
 		case err != nil:
 			return nil, err
@@ -189,21 +195,14 @@ func foreign(ctx context.Context, a tenantAPI, objects []*unstructured.Unstructu
 	return others, nil
 }
 
-func readEntry(ctx context.Context, a tenantAPI, e entry) (*object, error) {
-	existing, err := a.readObject(ctx, e)
-	if err != nil {
-		return nil, failed(e, err)
-	}
-	return existing, nil
-}
-
 func prune(ctx context.Context, a tenantAPI, e entry) error {
 	// The tenant's administrator can write any object into the inventory.
 	// Lodia deletes only what it applied itself, and never a binding that gives it its rights.
 	if isBinding(e) {
 		return nil
 	}
-	existing, err := readEntry(ctx, a, e)
+	// Again, since the delete is conditional on what it reads, and the pass may have looked long before.
+	existing, err := a.lookAgain(ctx, e)
 	if err != nil || existing == nil || !existing.applied {
 		return err
 	}
@@ -215,7 +214,7 @@ func prune(ctx context.Context, a tenantAPI, e entry) error {
 
 // applyInventory goes on past an object that the tenant refuses.
 // It prunes only where the tenant refused no apply, and goes on past a refused prune, too.
-// It returns the objects of other owners, the refusals, what it applied, and the failure that stopped it.
+// It returns the objects of other owners, the refusals, what is applied, and the failure that stopped it.
 // After the first apply that is the lack of an answer alone.
 func applyInventory(ctx context.Context, a tenantAPI, objects []*unstructured.Unstructured) ([]foreignObject, []*failure, []entry, error) {
 	previous, err := readInventory(ctx, a)
@@ -251,8 +250,13 @@ func applyInventory(ctx context.Context, a tenantAPI, objects []*unstructured.Un
 		}
 		return err
 	}
+	a.kept.inTurn(writes)
 	var applied []entry
 	for _, obj := range writes {
+		file := readAtStart[entryOf(obj).id()]
+		if slices.ContainsFunc(refused, func(f *failure) bool { return f.entry.id() == file }) {
+			continue
+		}
 		err := apply(ctx, a, obj)
 		if err == nil {
 			applied = append(applied, entryOf(obj))
@@ -280,10 +284,7 @@ func apply(ctx context.Context, a tenantAPI, obj *unstructured.Unstructured) err
 	if err != nil {
 		return failed(entryOf(obj), err)
 	}
-	if err := a.apply(ctx, entryOf(obj), body); err != nil {
-		return failed(entryOf(obj), err)
-	}
-	return nil
+	return a.apply(ctx, entryOf(obj), body)
 }
 
 // heldInventory returns the stored inventory, what the tenant lacks of it, and what another owner keeps of the render.
@@ -297,7 +298,7 @@ func heldInventory(ctx context.Context, a tenantAPI, objects []*unstructured.Uns
 	applied := len(listed) > 0
 	var missing []*unstructured.Unstructured
 	for _, e := range listed {
-		existing, err := readEntry(ctx, a, e)
+		existing, err := a.look(ctx, e)
 		if err != nil {
 			return nil, nil, nil, false, err
 		}

@@ -15,7 +15,7 @@ paths:
 - A refusal leaves availability as it is: a readiness condition keeps the status of what exists and serves, True under the refusal's reason (`Refused`, `ObjectsControlledElsewhere`, `AuthenticationInvalid`, `SecretNotFound`) or False under its own while that does not serve, with the refusal at the end of its message and the generation it describes, and is the refusal itself while what it reports is missing.
   The other writers do it with `statuswrite.Refusing`.
   `CertificatesReady` is False as soon as one Secret cannot be written, and an object that another owner keeps is not there: a Secret, the `Etcd`, a Deployment, a route or its policy, a Service.
-- Tenant, whose `AccessReady` and `AddonsApplied` each say that every object is applied, applies past an object refused, and is True under a refusal only while every object refused exists and every other is applied.
+- Tenant, whose `AccessReady` and `AddonsApplied` each say that every object is applied, applies past an object refused, and is True under a refusal only while every object refused exists and every other is applied, but for a workload that waits for its refused ConfigMap.
 - Nothing reads a condition's message.
 - A writer held by `status.target.operatorRevision` reports what runs, at the generation its condition describes; the builder does so by the same function, as for any other wait ([decision](../../docs/decisions/held-writes-by-dry-run.md)).
   While a condition of its is not True or names a refusal (`contract.Refusals`), it sends, after the pass's last write, the grant's writes under that condition by dry run (`Pass.Try`), but for the request to etcd-druid, and runs Lodia's own checks on that render.

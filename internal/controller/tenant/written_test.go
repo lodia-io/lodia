@@ -1,0 +1,217 @@
+// Copyright 2026 The Lodia Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+package tenant_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"testing"
+	"time"
+
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/testenv"
+)
+
+const (
+	kubeSystemConfigMaps = "/api/v1/namespaces/kube-system/configmaps/"
+	kubeSystemWorkloads  = "/apis/apps/v1/namespaces/kube-system/"
+	clusterRoleBindings  = "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/"
+)
+
+func refuseOperator(t *testing.T, admin *tenantClient) {
+	t.Helper()
+	policy := &admissionregistrationv1.ValidatingAdmissionPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "no-operator"},
+		Spec: admissionregistrationv1.ValidatingAdmissionPolicySpec{
+			MatchConstraints: &admissionregistrationv1.MatchResources{ResourceRules: []admissionregistrationv1.NamedRuleWithOperations{{
+				RuleWithOperations: admissionregistrationv1.RuleWithOperations{
+					Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update, admissionregistrationv1.Delete},
+					Rule:       admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}},
+				},
+			}}},
+			Validations: []admissionregistrationv1.Validation{{Expression: "request.userInfo.username != 'lodia:operator' && (!has(request.name) || request.name != 'probe')"}},
+		},
+	}
+	binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: policy.Name},
+		Spec:       admissionregistrationv1.ValidatingAdmissionPolicyBindingSpec{PolicyName: policy.Name, ValidationActions: []admissionregistrationv1.ValidationAction{admissionregistrationv1.Deny}},
+	}
+	for _, obj := range []client.Object{policy, binding} {
+		if err := admin.Create(t.Context(), obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testenv.Eventually(t, func() error {
+		if err := admin.Create(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "probe"}}, client.DryRunAll); err == nil {
+			return errors.New("the policy refuses nothing yet")
+		}
+		return nil
+	})
+}
+
+func TestATenantThatHasEverythingIsSentNoWriteInAnyMode(t *testing.T) {
+	for _, c := range []struct {
+		namespace string
+		mode      endpointMode
+	}{
+		{"tenant-rests-direct", direct},
+		{"tenant-rests-proxied", proxied},
+		{"tenant-rests-tunnel", tunnel},
+	} {
+		t.Run(c.namespace, func(t *testing.T) {
+			cp := controlPlane(t, c.namespace, c.mode.set)
+			c.mode.publish(t, cp)
+			writeCertificates(t, gatewayIssuer(), cp)
+			admin := startTenant(t, cp)
+			pause(t, cp)
+			setAPIServerReady(t, cp)
+			r := restarted(t, admin)
+			if err := passWith(t, r, cp); err != nil {
+				t.Fatal(err)
+			}
+			refuseOperator(t, admin)
+			if err := passWith(t, r, cp); err != nil {
+				t.Errorf("a pass over a tenant that has everything and refuses every write returned %v", err)
+			}
+			expectNow(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound)
+			expectNow(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
+			if err := passWith(t, restarted(t, admin), cp); err == nil {
+				t.Error("a new operator, which applies each object once, met no refusal: the policy proves nothing")
+			}
+		})
+	}
+}
+
+func refuses(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusUnprocessableEntity)
+	_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Invalid","code":422}`))
+}
+
+func answersAll(http.ResponseWriter, *http.Request) bool { return false }
+
+func TestAWorkloadIsNotWrittenBeforeTheFileThatItsPodsReadAsTheyStart(t *testing.T) {
+	t.Parallel()
+	agentDeployment := endpointMode{func(cp *lodiav1alpha1.ControlPlane) {
+		gatewayMode(cp)
+		cp.Spec.Addons = &lodiav1alpha1.Addons{Konnectivity: &lodiav1alpha1.Konnectivity{Agent: &lodiav1alpha1.KonnectivityAgent{Mode: "Deployment"}}}
+	}, publishGateway}
+	for _, c := range []struct {
+		namespace      string
+		mode           endpointMode
+		file, workload string
+	}{
+		{"tenant-file-kube-proxy", direct, kubeSystemConfigMaps + "kube-proxy", kubeSystemWorkloads + "daemonsets/kube-proxy"},
+		{"tenant-file-agents", tunnel, kubeSystemConfigMaps + "konnectivity-agent-kubeconfig", kubeSystemWorkloads + "daemonsets/konnectivity-agent"},
+		{"tenant-file-agent-deployment", agentDeployment, kubeSystemConfigMaps + "konnectivity-agent-kubeconfig", kubeSystemWorkloads + "deployments/konnectivity-agent"},
+	} {
+		t.Run(c.namespace, func(t *testing.T) {
+			t.Parallel()
+			r, cp, s := slowSetUp(t, c.namespace, c.mode, false, 0)
+			s.meets(func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Method != http.MethodPatch || r.URL.Path != c.file {
+					return false
+				}
+				refuses(w)
+				return true
+			})
+			_, sent, err := slowPass(t, r, cp, s)
+			if applies := appliesOf(sent); err == nil || !slices.Contains(applies, "PATCH "+c.file) || slices.Contains(applies, "PATCH "+c.workload) {
+				t.Errorf("a pass whose tenant refuses %s returned %v and sent %v, want the refusal and no apply of %s", c.file, err, applies, c.workload)
+			}
+			s.meets(answersAll)
+			_, sent, err = slowPass(t, r, cp, s)
+			if applies := appliesOf(sent); err != nil || !slices.Equal(applies, []string{"PATCH " + c.file, "PATCH " + c.workload}) {
+				t.Errorf("once the tenant takes it the pass returned %v and sent %v, want %s and %s alone", err, applies, c.file, c.workload)
+			}
+		})
+	}
+}
+
+func TestAPassThatIsCutNamesTheRefusalItMetAndTheNextSendsWhatDidNotLand(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		namespace, conditionType, refused, held, message string
+		last                                             []string
+	}{
+		{"tenant-cut-binding", lodiav1alpha1.ConditionAccessReady, clusterRoleBindings + "lodia:operator", clusterRoleBindings + "lodia:cluster-admins",
+			allBound + "; ClusterRoleBinding lodia:operator is refused by the tenant's API server; the reason is in Lodia's log", nil},
+		{"tenant-cut-addon", lodiav1alpha1.ConditionAddonsApplied, kubeSystemConfigMaps + "kubelet-config", kubeSystemConfigMaps + "kube-proxy",
+			"ConfigMap kube-system/kubelet-config is refused by the tenant's API server; the reason is in Lodia's log",
+			[]string{"PATCH " + kubeSystemConfigMaps + "kubelet-config", "PATCH " + kubeSystemConfigMaps + "kube-proxy", "PATCH " + kubeSystemWorkloads + "daemonsets/kube-proxy"}},
+	} {
+		t.Run(c.namespace, func(t *testing.T) {
+			t.Parallel()
+			r, cp, s := slowSetUp(t, c.namespace, direct, false, 0)
+			appliedAtTheGeneration(t, cp)
+			s.meets(func(w http.ResponseWriter, r *http.Request) bool {
+				switch {
+				case r.Method != http.MethodPatch:
+					return false
+				case r.URL.Path == c.refused:
+					refuses(w)
+				case r.URL.Path == c.held:
+					<-r.Context().Done()
+				default:
+					return false
+				}
+				return true
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("a pass that the tenant held to its end returned %v, want its deadline", err)
+			}
+			if got := condition(t, cp, c.conditionType); got.Status != metav1.ConditionTrue || got.Reason != lodiav1alpha1.ReasonRefused || got.Message != c.message {
+				t.Errorf("after a pass that was cut %s is %s %s (%s), want True Refused (%s)", c.conditionType, got.Status, got.Reason, got.Message, c.message)
+			}
+			landed := slices.DeleteFunc(appliesOf(s.sent()), func(request string) bool { return request == "PATCH "+c.refused || request == "PATCH "+c.held })
+
+			s.meets(answersAll)
+			_, sent, err := slowPass(t, r, cp, s)
+			applies := appliesOf(sent)
+			if err != nil || slices.ContainsFunc(applies, func(request string) bool { return slices.Contains(landed, request) }) || !slices.Equal(applies[max(0, len(applies)-len(c.last)):], c.last) {
+				t.Errorf("the next pass returned %v and sent %v, want none of %v, and at the end %v", err, applies, landed, c.last)
+			}
+		})
+	}
+}
+
+func TestAnApplyThatTakesTwelveSecondsLands(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ namespace, path string }{
+		{"tenant-lands-binding", clusterRoleBindings + "lodia:cluster-admins"},
+		{"tenant-lands-addon", kubeSystemConfigMaps + "coredns"},
+		{"tenant-lands-pair", "/api/v1/namespaces/kube-system/secrets/" + clientSecret},
+	} {
+		t.Run(c.namespace, func(t *testing.T) {
+			t.Parallel()
+			r, cp, s := slowSetUp(t, c.namespace, tunnel, false, 0)
+			s.meets(func(_ http.ResponseWriter, r *http.Request) bool {
+				if r.Method == http.MethodPatch && r.URL.Path == c.path {
+					time.Sleep(12 * time.Second)
+				}
+				return false
+			})
+			_, sent, err := slowPass(t, r, cp, s)
+			times := 0
+			for _, request := range sent {
+				if request == "PATCH "+c.path {
+					times++
+				}
+			}
+			if err != nil || times != 1 {
+				t.Errorf("a pass whose apply of %s took 12 s returned %v and sent it %d times, want it landed at once", c.path, err, times)
+			}
+		})
+	}
+}

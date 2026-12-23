@@ -340,7 +340,7 @@ func TestAnApplyTheTenantForbidsIsRefused(t *testing.T) {
 	}
 }
 
-func TestAnotherOwnersObjectStaysReportedThoughTheRolloutReadFails(t *testing.T) {
+func TestAnotherOwnersObjectStaysReportedBesideAWorkloadThatCannotBeRead(t *testing.T) {
 	ctx := t.Context()
 	cp, admin := servedTenant(t, "tenant-owners-rollout")
 	setCoreDNS(t, cp, false)
@@ -387,9 +387,10 @@ func TestAnotherOwnersObjectStaysReportedThoughTheRolloutReadFails(t *testing.T)
 	refresh(t, cp)
 	r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: cp.DeepCopy()}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, Dial: *dial.Load()}
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apierrors.IsForbidden(err) {
-		t.Errorf("a pass whose rollout read was refused returned %v, want the refusal", err)
+		t.Errorf("a pass whose read of a DaemonSet was refused returned %v, want the refusal", err)
 	}
-	if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonObjectsControlledElsewhere, others, cp.Generation-1); err != nil {
+	const refused = "DaemonSet kube-system/konnectivity-agent is refused by the tenant's API server; DaemonSet kube-system/kube-proxy is refused by the tenant's API server; the reason is in Lodia's log; "
+	if err := expectAddonsApplied(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, refused+others, cp.Generation); err != nil {
 		t.Error(err)
 	}
 }
@@ -572,6 +573,27 @@ func TestTheTenantGetsItsObjects(t *testing.T) {
 	testenv.Eventually(t, func() error {
 		if !exists(t, admin, "DaemonSet kube-system/kube-proxy") {
 			return errors.New("the deleted kube-proxy DaemonSet is not back")
+		}
+		return nil
+	})
+
+	rendered := get(t, admin, &corev1.ConfigMap{}, "kube-system", "coredns")
+	corefile := rendered.Data["Corefile"]
+	rendered.Data["Corefile"] = "edited by hand"
+	scaled := get(t, admin, &appsv1.Deployment{}, "kube-system", "coredns")
+	replicas := *scaled.Spec.Replicas
+	scaled.Spec.Replicas = new(replicas + 5)
+	for _, edited := range []client.Object{rendered, scaled} {
+		if err := admin.Update(ctx, edited); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testenv.Eventually(t, func() error {
+		if got := get(t, admin, &corev1.ConfigMap{}, "kube-system", "coredns").Data["Corefile"]; got != corefile {
+			return fmt.Errorf("the Corefile is %q, want Lodia's back", got)
+		}
+		if got := *get(t, admin, &appsv1.Deployment{}, "kube-system", "coredns").Spec.Replicas; got != replicas {
+			return fmt.Errorf("CoreDNS has %d replicas, want Lodia's %d back", got, replicas)
 		}
 		return nil
 	})
@@ -789,21 +811,29 @@ func TestARefusalOfAnObjectTheTenantHoldsKeepsAddonsAppliedTrue(t *testing.T) {
 	taken := cp.Generation
 	refuseConfigMap(t, admin, "coredns")
 
+	pause(t, cp)
 	setReplicas(t, cp, 3)
 	setAPIServerReady(t, cp)
 	const refused = "ConfigMap kube-system/coredns is refused by the tenant's API server; the reason is in Lodia's log"
-	testenv.Eventually(t, func() error {
-		return expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, refused, taken)
-	})
+	r := restarted(t, admin)
+	if err := passWith(t, r, cp); err == nil {
+		t.Fatal("a pass whose update the tenant refused succeeded")
+	}
+	if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, refused, taken); err != nil {
+		t.Error(err)
+	}
 
 	if err := admin.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "coredns"}}); err != nil {
 		t.Fatal(err)
 	}
 	setReplicas(t, cp, 4)
 	setAPIServerReady(t, cp)
-	testenv.Eventually(t, func() error {
-		return expectAddonsApplied(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, refused, cp.Generation)
-	})
+	if err := passWith(t, r, cp); err == nil {
+		t.Fatal("a pass whose creation the tenant refused succeeded")
+	}
+	if err := expectAddonsApplied(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, refused, cp.Generation); err != nil {
+		t.Error(err)
+	}
 }
 
 // A pass with a refusal, of an apply or of a prune, leaves the inventory listing what left the render, which the first pass without a refusal prunes.
@@ -830,10 +860,16 @@ func TestAPassWithARefusalLeavesItsPruneToTheNext(t *testing.T) {
 			})
 			taken := cp.Generation
 			binding := c.refuse(t, admin)
+			pause(t, cp)
 			setCoreDNS(t, cp, false)
-			testenv.Eventually(t, func() error {
-				return expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, c.refused+" is refused by the tenant's API server; the reason is in Lodia's log", taken)
-			})
+			setAPIServerReady(t, cp)
+			r := restarted(t, admin)
+			if err := passWith(t, r, cp); err == nil {
+				t.Fatal("a pass with a refusal succeeded")
+			}
+			if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, c.refused+" is refused by the tenant's API server; the reason is in Lodia's log", taken); err != nil {
+				t.Error(err)
+			}
 			listed := inventoryOf(t, admin)
 			for _, entry := range coreDNS {
 				if !slices.Contains(listed, entry) {
@@ -849,10 +885,8 @@ func TestAPassWithARefusalLeavesItsPruneToTheNext(t *testing.T) {
 			if err := admin.Delete(ctx, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: binding}}); err != nil {
 				t.Fatal(err)
 			}
-			setAPIServerReady(t, cp)
-			testenv.Eventually(t, func() error {
-				return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
-			})
+			testenv.Eventually(t, func() error { return passWith(t, r, cp) })
+			expectNow(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
 			listed = inventoryOf(t, admin)
 			for _, entry := range coreDNS {
 				if exists(t, admin, entry) || slices.Contains(listed, entry) {
@@ -885,19 +919,28 @@ func TestATenantsWebhookThatFailsOrDeniesIsItsVerdict(t *testing.T) {
 			if err := admin.Create(t.Context(), configuration); err != nil {
 				t.Fatal(err)
 			}
+			testenv.Eventually(t, func() error {
+				if err := admin.Update(t.Context(), get(t, admin, &corev1.ConfigMap{}, "kube-system", "coredns"), client.DryRunAll); err == nil {
+					return errors.New("the webhook does not refuse a ConfigMap yet")
+				}
+				return nil
+			})
+			pause(t, cp)
 			setReplicas(t, cp, 3)
 			setAPIServerReady(t, cp)
-			testenv.Eventually(t, func() error {
-				return expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, refusedConfigMaps(c.refused), taken)
-			})
+			r := restarted(t, admin)
+			if err := passWith(t, r, cp); err == nil {
+				t.Fatal("a pass whose ConfigMaps the tenant refused succeeded")
+			}
+			if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, refusedConfigMaps(c.refused), taken); err != nil {
+				t.Error(err)
+			}
 
 			if err := admin.Delete(t.Context(), configuration); err != nil {
 				t.Fatal(err)
 			}
-			setAPIServerReady(t, cp)
-			testenv.Eventually(t, func() error {
-				return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
-			})
+			testenv.Eventually(t, func() error { return passWith(t, r, cp) })
+			expectNow(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
 		})
 	}
 }
@@ -925,37 +968,36 @@ func TestTheRolloutIsReadAfterAnApplyTheTenantRefuses(t *testing.T) {
 		}
 	}
 	coreDNS(2)
+	taken := cp.Generation
 	refuseConfigMap(t, admin, "coredns")
-	const refused = "ConfigMap kube-system/coredns is refused by the tenant's API server; the reason is in Lodia's log"
+	pause(t, cp)
 	setAPIServerReady(t, cp)
-	testenv.Eventually(t, func() error {
-		if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, refused, cp.Generation); err != nil {
-			return err
+	r := restarted(t, admin)
+	refused := func() {
+		t.Helper()
+		if err := passWith(t, r, cp); err == nil {
+			t.Fatal("a pass whose apply the tenant refused succeeded")
 		}
-		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionTrue, lodiav1alpha1.ReasonAvailable)
-	})
+		if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "ConfigMap kube-system/coredns is refused by the tenant's API server; the reason is in Lodia's log", taken); err != nil {
+			t.Error(err)
+		}
+	}
+	refused()
+	expectNow(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionTrue, lodiav1alpha1.ReasonAvailable)
 
 	coreDNS(0)
-	testenv.Eventually(t, func() error {
-		if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, refused, cp.Generation); err != nil {
-			return err
-		}
-		if c := condition(t, cp, lodiav1alpha1.ConditionAddonsAvailable); c.Reason != lodiav1alpha1.ReasonRolloutPending || c.Message != "coredns 0 of 2 available" {
-			return fmt.Errorf("AddonsAvailable is %s %q, want RolloutPending naming CoreDNS", c.Reason, c.Message)
-		}
-		return nil
-	})
+	refused()
+	if c := condition(t, cp, lodiav1alpha1.ConditionAddonsAvailable); c.Reason != lodiav1alpha1.ReasonRolloutPending || c.Message != "coredns 0 of 2 available" {
+		t.Errorf("AddonsAvailable is %s %q, want RolloutPending naming CoreDNS", c.Reason, c.Message)
+	}
 
 	if err := admin.Delete(ctx, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: "no-coredns"}}); err != nil {
 		t.Fatal(err)
 	}
 	coreDNS(2)
-	testenv.Eventually(t, func() error {
-		if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied); err != nil {
-			return err
-		}
-		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionTrue, lodiav1alpha1.ReasonAvailable)
-	})
+	testenv.Eventually(t, func() error { return passWith(t, r, cp) })
+	expectNow(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
+	expectNow(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionTrue, lodiav1alpha1.ReasonAvailable)
 }
 
 func TestATenantThatDoesNotAnswerKeepsATrueAddonsApplied(t *testing.T) {

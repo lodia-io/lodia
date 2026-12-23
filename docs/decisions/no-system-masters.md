@@ -7,7 +7,7 @@ Decided 2026-10-30.
 - A [`KubeconfigRequest`](short-lived-kubeconfigs.md) for `ClusterAdmin` gets the group `lodia:cluster-admins`, which an ordinary ClusterRoleBinding ties to `cluster-admin`.
   Lodia itself is the user `lodia:operator`, bound the same way.
 - The API server shows the kubelets a certificate of the group `lodia:kubelet-api-admins`, bound to the built-in role `system:kubelet-api-admin`.
-- Tenant applies these three bindings on every pass, before the addons, as `lodia:operator`.
+- Tenant looks at these three bindings in every pass, before the addons, and applies one that differs, as `lodia:operator`.
   Where that is forbidden, the first time or after somebody has deleted its binding, Tenant makes a certificate in `system:masters` for ten minutes and never stores it.
 
 ## Why

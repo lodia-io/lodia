@@ -440,9 +440,10 @@ func TestTheLookIsMadeWhileABindingIsRefused(t *testing.T) {
 	}
 }
 
-func TestABindingRefusedAndALookWithoutAnAnswerKeepATrueAccessReady(t *testing.T) {
+func TestARefusedBindingIsNamedThoughTheLookGetsNoAnswer(t *testing.T) {
 	stamp := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 	kept := accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonBound, allBound, 1)
+	want := accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allBound+"; ClusterRoleBinding lodia:kubelet-api-admins is refused by the tenant's API server; the reason is in Lodia's log", 1)
 	api := standInWithFile(t, refusingKubeletAPIAdmins, unanswered, nil)
 	cp := rolledFor(stamp, kept)
 	secrets := secretsHolding(ownBundle(cp, stamp, pemOf(t, newTestCA(t, "client-ca@2", stamp, 24*time.Hour).Cert)))
@@ -451,8 +452,8 @@ func TestABindingRefusedAndALookWithoutAnAnswerKeepATrueAccessReady(t *testing.T
 	if err == nil || look.stamp != nil {
 		t.Errorf("the pass reports %v, %v, want an error and no stamp", look.stamp, err)
 	}
-	if got := accessAfter(cp, found); !equality.Semantic.DeepEqual(got, kept) {
-		t.Errorf("AccessReady is %+v, want it kept as %+v", got, kept)
+	if got := accessAfter(cp, found); !equality.Semantic.DeepEqual(got, want) {
+		t.Errorf("AccessReady is %+v, want %+v", got, want)
 	}
 }
 
@@ -478,7 +479,7 @@ func TestBindingsWithoutAnAnswerEndTheRequestsOfTheAccess(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	if asked, _ := api.sent(); bindings != 1 || asked != 0 {
-		t.Errorf("the pass applied %d bindings and asked for client-ca-file %d times, want one apply and no more", bindings, asked)
+		t.Errorf("the pass sent %d requests for bindings and %d for client-ca-file, want one and none", bindings, asked)
 	}
 }
 

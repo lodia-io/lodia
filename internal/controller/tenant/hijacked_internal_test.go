@@ -4,6 +4,7 @@
 package tenant
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,7 +41,7 @@ func standingIn(t *testing.T, handler http.Handler) tenantAPI {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return tenantAPI{client: c, timeout: time.Minute}
+	return tenantAPI{client: c, seen: map[entry]*object{}, kept: &record{left: map[entry][sha256.Size]byte{}}}
 }
 
 func kubeconfigFor(t *testing.T, server string) []byte {
@@ -133,7 +134,7 @@ func TestAManagedFieldsOfAHundredThousandEntriesKeepTenNames(t *testing.T) {
 		}
 		entries.WriteString(`{"manager":"m-` + strconv.Itoa(i%3000) + `","operation":"Update"}`)
 	}
-	o, err := tenantclient.Decode([]byte(`{"metadata":{"managedFields":[`+entries.String()+`]}}`), nil, objectOf)
+	o, err := tenantclient.Decode([]byte(`{"metadata":{"managedFields":[`+entries.String()+`]}}`), nil, objectOf("ConfigMap"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,11 +165,11 @@ func TestWhatAnObjectIsReadIntoIsWhatTenantKeepsAndNothingElse(t *testing.T) {
 		read func([]byte) error
 	}{
 		{"an object", `{"metadata":{"uid":"7a3c","resourceVersion":"42","annotations":{"a":` + padding + `}},"spec":{"a":` + padding + `},"data":{"a":` + padding + `}}`, func(b []byte) error {
-			_, err := tenantclient.Decode(b, nil, objectOf)
+			_, err := tenantclient.Decode(b, nil, objectOf("ConfigMap"))
 			return err
 		}},
 		{"a Deployment", `{"metadata":{"generation":1,"managedFields":` + padding + `},"spec":{"replicas":1,"template":{"a":` + padding + `}},"status":{"conditions":` + padding + `}}`, func(b []byte) error {
-			_, err := tenantclient.Decode(b, nil, workloadOf("Deployment"))
+			_, err := tenantclient.Decode(b, nil, objectOf("Deployment"))
 			return err
 		}},
 	} {
@@ -211,7 +212,7 @@ func TestAnInventoryPastItsBoundIsOneThatCannotBeRead(t *testing.T) {
 			got, err := readInventory(t.Context(), api)
 			if c.fails {
 				var f *failure
-				if !errors.As(err, &f) || f.verdict != "cannot be read: delete it, and every object is applied again" || f.reason != lodiav1alpha1.ReasonApplying {
+				if !errors.As(err, &f) || f.verdict != "cannot be read: delete it, and Lodia writes a new one" || f.reason != lodiav1alpha1.ReasonApplying {
 					t.Fatalf("an inventory of %d entries was read as %v, want one that cannot be read", c.entries, err)
 				}
 				return
@@ -244,10 +245,12 @@ func TestAnApplyIsServerSideByPathAsLodiasFieldManagerAndForces(t *testing.T) {
 	var seen []*http.Request
 	var bodies [][]byte
 	api := standingIn(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		mu.Lock()
-		seen, bodies = append(seen, r), append(bodies, body)
-		mu.Unlock()
+		if r.Method != http.MethodGet {
+			body, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			seen, bodies = append(seen, r), append(bodies, body)
+			mu.Unlock()
+		}
 		_, _ = w.Write([]byte(`{}`))
 	}))
 	for _, obj := range []*unstructured.Unstructured{
@@ -338,7 +341,7 @@ func TestAnInventoryOfManySmallEntriesIsCountedAndNotDecodedWhole(t *testing.T) 
 
 func TestAnUpdateUnderLodiasManagerNameIsNotLodiasApply(t *testing.T) {
 	for operation, want := range map[string]bool{"Apply": true, "Update": false} {
-		o, err := tenantclient.Decode([]byte(`{"metadata":{"uid":"7a3c","managedFields":[{"manager":"`+FieldManager+`","operation":"`+operation+`"}]}}`), nil, objectOf)
+		o, err := tenantclient.Decode([]byte(`{"metadata":{"uid":"7a3c","managedFields":[{"manager":"`+FieldManager+`","operation":"`+operation+`"}]}}`), nil, objectOf("ConfigMap"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -348,9 +351,9 @@ func TestAnUpdateUnderLodiasManagerNameIsNotLodiasApply(t *testing.T) {
 	}
 }
 
-func TestTenantsClientHasOneConnectionAndItsHandshakeEndsWithinTheDeliveryTimeout(t *testing.T) {
+func TestTenantsClientHasOneConnectionAndItsHandshakeEndsWithinTheTimeOfARead(t *testing.T) {
 	r := &Reconciler{}
-	api, err := r.reach(types.NamespacedName{Namespace: "team-a", Name: "dev"}, kubeconfigFor(t, "https://dev-kube-apiserver.team-a.svc:443"), applyTimeout)
+	api, err := r.reach(types.NamespacedName{Namespace: "team-a", Name: "dev"}, kubeconfigFor(t, "https://dev-kube-apiserver.team-a.svc:443"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +369,7 @@ func TestTenantsClientHasOneConnectionAndItsHandshakeEndsWithinTheDeliveryTimeou
 	if !ok {
 		t.Fatalf("the transport below Tenant's client is a %T, want an *http.Transport", bottom)
 	}
-	if transport.MaxConnsPerHost != 1 || transport.TLSHandshakeTimeout != deliveryTimeout {
-		t.Errorf("Tenant's client has %d connections and a handshake of %s, want 1 and %s", transport.MaxConnsPerHost, transport.TLSHandshakeTimeout, deliveryTimeout)
+	if transport.MaxConnsPerHost != 1 || transport.TLSHandshakeTimeout != readTimeout {
+		t.Errorf("Tenant's client has %d connections and a handshake of %s, want 1 and %s", transport.MaxConnsPerHost, transport.TLSHandshakeTimeout, readTimeout)
 	}
 }

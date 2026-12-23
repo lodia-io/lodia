@@ -14,13 +14,13 @@ func TestAWorkloadIsRolledOutOnlyOnceItsControllerHasSeenItsGeneration(t *testin
 	for _, c := range []struct {
 		name string
 		kind string
-		w    workload
+		w    object
 		want bool
 	}{
-		{"a Deployment up at the generation its controller has seen", "Deployment", workload{generation: 2, observedGeneration: 2, replicas: new(int32(2)), updated: 2, available: 2}, true},
-		{"a Deployment up at a generation its controller has not seen", "Deployment", workload{generation: 2, observedGeneration: 1, replicas: new(int32(2)), updated: 2, available: 2}, false},
-		{"a DaemonSet up at the generation its controller has seen", "DaemonSet", workload{generation: 2, observedGeneration: 2, desiredNumberScheduled: 3, updated: 3, available: 3}, true},
-		{"a DaemonSet up at a generation its controller has not seen", "DaemonSet", workload{generation: 2, observedGeneration: 1, desiredNumberScheduled: 3, updated: 3, available: 3}, false},
+		{"a Deployment up at the generation its controller has seen", "Deployment", object{generation: 2, observedGeneration: 2, replicas: new(int32(2)), updated: 2, available: 2}, true},
+		{"a Deployment up at a generation its controller has not seen", "Deployment", object{generation: 2, observedGeneration: 1, replicas: new(int32(2)), updated: 2, available: 2}, false},
+		{"a DaemonSet up at the generation its controller has seen", "DaemonSet", object{generation: 2, observedGeneration: 2, desiredNumberScheduled: 3, updated: 3, available: 3}, true},
+		{"a DaemonSet up at a generation its controller has not seen", "DaemonSet", object{generation: 2, observedGeneration: 1, desiredNumberScheduled: 3, updated: 3, available: 3}, false},
 	} {
 		if _, _, done := rolledOut(c.kind, &c.w); done != c.want {
 			t.Errorf("%s is rolled out: %t, want %t", c.name, done, c.want)
