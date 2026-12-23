@@ -250,9 +250,8 @@ func TestAHeldPassTriesAPruneByDryRun(t *testing.T) {
 	if len(deletes) != 1 || len(deletes[0].DryRun) != 1 || deletes[0].DryRun[0] != metav1.DryRunAll {
 		t.Fatalf("the held pass sent the deletes %+v, want one by dry run", deletes)
 	}
-	// The delete and the narrowed inventory are the last two requests.
 	if got, want := *deletes[0].Preconditions.ResourceVersion, strconv.Itoa(int(requests.Load())-2); got != want {
-		t.Errorf("the delete is conditional on the answer to request %s, want %s, the one before it", got, want)
+		t.Errorf("the delete, which only the narrowed inventory follows, is conditional on the answer to request %s, want %s, the one before it", got, want)
 	}
 }
 
