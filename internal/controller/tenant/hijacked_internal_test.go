@@ -4,7 +4,6 @@
 package tenant
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,7 +40,7 @@ func standingIn(t *testing.T, handler http.Handler) tenantAPI {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return tenantAPI{client: c, seen: map[entry]*object{}, kept: &record{left: map[entry][sha256.Size]byte{}}}
+	return tenantAPI{client: c, seen: map[entry]*object{}, kept: &record{}}
 }
 
 func kubeconfigFor(t *testing.T, server string) []byte {
@@ -134,7 +133,7 @@ func TestAManagedFieldsOfAHundredThousandEntriesKeepTenNames(t *testing.T) {
 		}
 		entries.WriteString(`{"manager":"m-` + strconv.Itoa(i%3000) + `","operation":"Update"}`)
 	}
-	o, err := tenantclient.Decode([]byte(`{"metadata":{"managedFields":[`+entries.String()+`]}}`), nil, objectOf("ConfigMap"))
+	o, err := tenantclient.Decode([]byte(`{"metadata":{"managedFields":[`+entries.String()+`]}}`), nil, objectOf("ConfigMap", nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,11 +164,15 @@ func TestWhatAnObjectIsReadIntoIsWhatTenantKeepsAndNothingElse(t *testing.T) {
 		read func([]byte) error
 	}{
 		{"an object", `{"metadata":{"uid":"7a3c","resourceVersion":"42","annotations":{"a":` + padding + `}},"spec":{"a":` + padding + `},"data":{"a":` + padding + `}}`, func(b []byte) error {
-			_, err := tenantclient.Decode(b, nil, objectOf("ConfigMap"))
+			_, err := tenantclient.Decode(b, nil, objectOf("ConfigMap", nil))
 			return err
 		}},
 		{"a Deployment", `{"metadata":{"generation":1,"managedFields":` + padding + `},"spec":{"replicas":1,"template":{"a":` + padding + `}},"status":{"conditions":` + padding + `}}`, func(b []byte) error {
-			_, err := tenantclient.Decode(b, nil, objectOf("Deployment"))
+			_, err := tenantclient.Decode(b, nil, objectOf("Deployment", nil))
+			return err
+		}},
+		{"an object beside its render", `{"metadata":{"managedFields":[{"manager":"` + FieldManager + `","operation":"Apply","fieldsV1":{"f:data":{"f:a":{}}}}]},"data":{"a":"` + strings.Repeat("x", 3<<20) + `"}}`, func(b []byte) error {
+			_, err := tenantclient.Decode(b, nil, objectOf("ConfigMap", map[string]any{"data": map[string]any{"a": "x"}}))
 			return err
 		}},
 	} {
@@ -257,7 +260,7 @@ func TestAnApplyIsServerSideByPathAsLodiasFieldManagerAndForces(t *testing.T) {
 		{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "coredns", "namespace": "kube-system"}}},
 		{Object: map[string]any{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole", "metadata": map[string]any{"name": "lodia:proxy"}}},
 	} {
-		if err := apply(t.Context(), api, obj); err != nil {
+		if err := api.apply(t.Context(), obj); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -341,7 +344,7 @@ func TestAnInventoryOfManySmallEntriesIsCountedAndNotDecodedWhole(t *testing.T) 
 
 func TestAnUpdateUnderLodiasManagerNameIsNotLodiasApply(t *testing.T) {
 	for operation, want := range map[string]bool{"Apply": true, "Update": false} {
-		o, err := tenantclient.Decode([]byte(`{"metadata":{"uid":"7a3c","managedFields":[{"manager":"`+FieldManager+`","operation":"`+operation+`"}]}}`), nil, objectOf("ConfigMap"))
+		o, err := tenantclient.Decode([]byte(`{"metadata":{"uid":"7a3c","managedFields":[{"manager":"`+FieldManager+`","operation":"`+operation+`"}]}}`), nil, objectOf("ConfigMap", nil))
 		if err != nil {
 			t.Fatal(err)
 		}

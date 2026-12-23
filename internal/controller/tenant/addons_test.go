@@ -176,6 +176,7 @@ func TestAPassThatDidNotApplyInFullKeepsTheAddonsVersion(t *testing.T) {
 		taken := cp.Generation
 		pause(t, cp)
 		setAPIServerReady(t, cp)
+		editByHand(t, admin, configMaps)
 		restrictOperator(t, admin, writesButConfigMaps, authorizationv1.ResourceAttributes{Resource: "configmaps", Verb: "patch", Namespace: "kube-system"})
 		setAddons(t, cp, older)
 		refresh(t, cp)

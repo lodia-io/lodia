@@ -20,7 +20,7 @@ Decided 2026-12-22.
 - **An apply that would change nothing is not sent.**
   Lodia remembers a SHA-256 of what its last apply sent, and what that left: the UID, the generation, and Lodia's own entry in `managedFields` with its time.
   While the cached object agrees, it counts as applied.
-  Tenant, with no cache of a cluster's objects, looks at each live.
+  Tenant, with no cache of a cluster's objects, [compares each with its render](tenant-resources-by-inventory.md).
 - **Instead of `managedFields` the cache keeps a digest of each such entry.**
 - **Nothing is remembered of a write that was refused or got no answer, nor of a merge patch.**
   After a start each object is applied once.
@@ -55,6 +55,6 @@ Decided 2026-12-22.
 ## Code
 
 - `internal/consistency` — the record, and the client and the reader that keep it.
-- `internal/objectwrite`, and for Tenant `internal/controller/tenant/written.go` — what is remembered of an apply.
+- `internal/objectwrite` — what is remembered of an apply.
 - `internal/operator` — `Kinds`, each controller's record, and what the cache keeps.
 - `test/fleet/lag_test.go` — every controller on a cache that is a second behind.

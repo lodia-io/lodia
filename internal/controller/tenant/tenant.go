@@ -7,7 +7,6 @@ package tenant
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net"
@@ -298,7 +297,7 @@ func (r *Reconciler) hold(ctx context.Context, cp, stored *lodiav1alpha1.Control
 	var failures []*failure
 	for _, obj := range missing {
 		// By apply, and not by create, or Lodia would take it for another owner's.
-		err := apply(ctx, tenant, obj)
+		err := tenant.apply(ctx, obj)
 		if f, ok := errors.AsType[*failure](err); ok && f.reason == lodiav1alpha1.ReasonRefused {
 			failures = append(failures, f)
 		} else if err != nil {
@@ -380,7 +379,7 @@ func standing(previous, refused metav1.Condition) metav1.Condition {
 // It returns none where the tenant does not answer.
 func refusing(ctx context.Context, a tenantAPI, previous, refused metav1.Condition, failures []*failure) (*metav1.Condition, error) {
 	for _, f := range failures {
-		existing, err := a.look(ctx, f.entry)
+		existing, err := a.look(ctx, f.entry, nil)
 		switch _, _, answered := outcome(err); {
 		case err != nil && !answered:
 			return nil, err
@@ -550,12 +549,12 @@ func (r *Reconciler) applyTunnelClient(ctx context.Context, key types.Namespaced
 		return err
 	}
 	secret := apiserverProxyClient(pair.Data[corev1.TLSCertKey], pair.Data[corev1.TLSPrivateKeyKey])
-	existing, err := tenant.look(ctx, entryOf(secret))
+	existing, err := tenant.look(ctx, entryOf(secret), secret.Object)
 	// A first write has to come after the inventory's, and another owner's Secret stays.
 	if err != nil || existing == nil || !existing.applied {
 		return err
 	}
-	return apply(ctx, tenant, secret)
+	return tenant.apply(ctx, secret)
 }
 
 func (r *Reconciler) reach(key types.NamespacedName, kubeconfig []byte) (tenantAPI, error) {
@@ -564,7 +563,7 @@ func (r *Reconciler) reach(key types.NamespacedName, kubeconfig []byte) (tenantA
 		r.clients, r.records = tenantclient.NewClients(r.options()), map[types.NamespacedName]*record{}
 	}
 	if r.records[key] == nil {
-		r.records[key] = &record{left: map[entry][sha256.Size]byte{}}
+		r.records[key] = &record{}
 	}
 	clients, kept := r.clients, r.records[key]
 	r.mu.Unlock()
@@ -596,7 +595,7 @@ func rollout(ctx context.Context, a tenantAPI, cp *lodiav1alpha1.ControlPlane, e
 			continue
 		}
 		names = append(names, e.Name)
-		workload, err := a.look(ctx, e)
+		workload, err := a.look(ctx, e, nil)
 		if err != nil {
 			return metav1.Condition{}, err
 		}

@@ -6,8 +6,6 @@ package tenant
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"fmt"
 	"slices"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -15,23 +13,20 @@ import (
 	"go.lodia.io/lodia/internal/tenantclient"
 )
 
-// record is what the passes over one tenant remember, by the id of each object.
-// It holds only what Lodia has sent, and never what the tenant lists.
+// record is what the passes over one tenant remember.
 type record struct {
-	// left has a digest of what the last apply that landed sent, and of what it left.
-	left map[entry][sha256.Size]byte
-	// unwritten are the objects whose last apply was refused or failed, that of the latest last.
+	// unwritten has the ids of the objects whose last apply was refused or failed, that of the latest last.
 	unwritten []entry
 }
 
-// apply sends an object only where the tenant does not have it as its last apply left it
-// (docs/decisions/a-pass-starts-from-the-cache.md).
-func (a tenantAPI) apply(ctx context.Context, e entry, body []byte) error {
+// apply sends an object only where the tenant does not have it as it is rendered.
+func (a tenantAPI) apply(ctx context.Context, obj *unstructured.Unstructured) error {
+	e := entryOf(obj)
 	// One that the end of the pass kept from being sent keeps its turn.
 	if err := ctx.Err(); err != nil {
 		return failed(e, err)
 	}
-	err := a.write(ctx, e, body)
+	err := a.write(ctx, e, obj)
 	if a.dry {
 		return err
 	}
@@ -42,13 +37,17 @@ func (a tenantAPI) apply(ctx context.Context, e entry, body []byte) error {
 	return err
 }
 
-func (a tenantAPI) write(ctx context.Context, e entry, body []byte) error {
-	existing, err := a.look(ctx, e)
+func (a tenantAPI) write(ctx context.Context, e entry, obj *unstructured.Unstructured) error {
+	existing, err := a.look(ctx, e, obj.Object)
 	if err != nil {
 		return err
 	}
-	if existing != nil && a.kept.left[e.id()] == digest(body, existing) {
+	if existing != nil && existing.stands {
 		return nil
+	}
+	body, err := obj.MarshalJSON()
+	if err != nil {
+		return failed(e, err)
 	}
 	answer, err := a.send(ctx, e, body)
 	if err != nil {
@@ -57,21 +56,15 @@ func (a tenantAPI) write(ctx context.Context, e entry, body []byte) error {
 	if a.dry {
 		return nil
 	}
-	left, err := tenantclient.Decode(answer, nil, objectOf(e.Kind))
+	left, err := tenantclient.Decode(answer, nil, objectOf(e.Kind, obj.Object))
 	if err != nil {
 		return failed(e, err)
 	}
-	a.seen[e.id()], a.kept.left[e.id()] = left, digest(body, left)
+	a.seen[e.id()] = left
 	return nil
 }
 
-// digest changes with every change of what Lodia applied: an entry of managedFields loses a field once another has changed its value.
-// The generation tells of a field that nobody had set, and the entry's time of other values under the same fields, where a kind has no generation.
-func digest(body []byte, left *object) [sha256.Size]byte {
-	return sha256.Sum256(fmt.Appendf(nil, "%x %s %d %x", sha256.Sum256(body), left.uid, left.generation, left.entries))
-}
-
-// inTurn puts what the last pass did not get written at the end, so that a webhook that hangs holds up nothing else of the tenant.
+// inTurn puts what the last pass did not get written at the end, so that a webhook that hangs on it holds up no other object.
 // A workload stays behind the file that its pods read as they start.
 func (r *record) inTurn(objects []*unstructured.Unstructured) {
 	turn := func(obj *unstructured.Unstructured) int {

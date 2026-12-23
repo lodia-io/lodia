@@ -35,7 +35,9 @@ Decided 2026-11-18.
   Every pass then ends before the last objects, a change of theirs is never applied, and `AddonsApplied` stays True if it was.
   Each object added to the render lowers that bound.
 - Tenant's deadlines go by the kind of request: 10 seconds for a read, 40 for a write.
-  A webhook may take [30 at most](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/admissionregistration/validation/validation.go#L443-L445), so the API server's verdict comes first.
+  One webhook may take [30 at most](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/admissionregistration/validation/validation.go#L443-L445), so the API server's verdict on it comes first.
+  Those that change an object are called [one after another](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/mutating/dispatcher.go#L127), so several can take longer than [the API server waits](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/endpoints/handlers/patch.go#L98-L100).
+  Such a write ends without a verdict, and [goes last](tenant-resources-by-inventory.md) in the next pass.
 - A copy of a Secret can be as old as the cache.
   That is harmless only for what its writer still honours after replacing it, as the builder does with a certificate, which it renews long before the end.
 

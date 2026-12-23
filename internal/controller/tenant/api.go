@@ -21,8 +21,9 @@ import (
 const (
 	// readTimeout is that of a dial and a handshake, too, so that a tenant that drops packets does not hold one as long as a write may take.
 	readTimeout = 10 * time.Second
-	// writeTimeout is past the 30 seconds that a webhook may take, so that the API server's verdict comes first
+	// writeTimeout is past the 30 seconds that one webhook may take, so that the API server's verdict on it comes first
 	// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/admissionregistration/validation/validation.go#L443-L445).
+	// Those that change an object are called one after another, so several can take longer: such a write ends without a verdict.
 	writeTimeout = 40 * time.Second
 )
 
@@ -65,18 +66,18 @@ func (a tenantAPI) read(ctx context.Context, e entry) ([]byte, error) {
 }
 
 // look asks only for what this pass has not seen.
-func (a tenantAPI) look(ctx context.Context, e entry) (*object, error) {
+func (a tenantAPI) look(ctx context.Context, e entry, rendered map[string]any) (*object, error) {
 	if o, ok := a.seen[e.id()]; ok {
 		return o, nil
 	}
-	return a.lookAgain(ctx, e)
+	return a.lookAgain(ctx, e, rendered)
 }
 
-func (a tenantAPI) lookAgain(ctx context.Context, e entry) (*object, error) {
+func (a tenantAPI) lookAgain(ctx context.Context, e entry, rendered map[string]any) (*object, error) {
 	var o *object
 	body, err := a.read(ctx, e)
 	if err == nil && body != nil {
-		o, err = tenantclient.Decode(body, nil, objectOf(e.Kind))
+		o, err = tenantclient.Decode(body, nil, objectOf(e.Kind, rendered))
 	}
 	if err != nil {
 		return nil, failed(e, err)

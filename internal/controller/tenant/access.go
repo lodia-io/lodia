@@ -6,7 +6,6 @@ package tenant
 import (
 	"context"
 	"crypto/x509"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -16,6 +15,8 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/wait"
 	rbacv1ac "k8s.io/client-go/applyconfigurations/rbac/v1"
 	"k8s.io/client-go/rest"
@@ -76,7 +77,7 @@ func (r *Reconciler) access(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	// True only while lodia:operator can read each binding that was refused.
 	// No admission policy or webhook judges a read, and lodia:operator can read only while its own binding stands.
 	for _, f := range unbound {
-		existing, unread := tenant.look(ctx, f.entry)
+		existing, unread := tenant.look(ctx, f.entry, nil)
 		switch _, _, answered := outcome(unread); {
 		case unread != nil && !answered:
 			return nil, look, refused, errors.Join(err, unread)
@@ -149,14 +150,14 @@ func (r *Reconciler) bootstrap(ctx context.Context, cp *lodiav1alpha1.ControlPla
 func applyBindings(ctx context.Context, a tenantAPI, forbiddenStops bool) ([]*failure, error) {
 	var refused []*failure
 	for _, b := range bindings {
-		body, err := json.Marshal(rbacv1ac.ClusterRoleBinding(b.name).
+		rendered, err := runtime.DefaultUnstructuredConverter.ToUnstructured(rbacv1ac.ClusterRoleBinding(b.name).
 			WithLabels(map[string]string{lodiav1alpha1.ManagedByLabel: lodiav1alpha1.ManagedBy}).
 			WithSubjects(rbacv1ac.Subject().WithKind(b.kind).WithAPIGroup(rbacv1.GroupName).WithName(b.name)).
 			WithRoleRef(rbacv1ac.RoleRef().WithAPIGroup(rbacv1.GroupName).WithKind("ClusterRole").WithName(b.role)))
 		if err != nil {
 			return refused, err
 		}
-		if err = a.apply(ctx, bindingEntry(b.name), body); err == nil {
+		if err = a.apply(ctx, &unstructured.Unstructured{Object: rendered}); err == nil {
 			continue
 		}
 		f, ok := errors.AsType[*failure](err)
@@ -176,7 +177,7 @@ func applyBindings(ctx context.Context, a tenantAPI, forbiddenStops bool) ([]*fa
 // After a second the pass goes on, and its next request says what is wrong.
 func settle(ctx context.Context, a tenantAPI) error {
 	err := wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, time.Second, true, func(ctx context.Context) (bool, error) {
-		existing, err := a.lookAgain(ctx, bindingEntry(contract.OperatorUser))
+		existing, err := a.lookAgain(ctx, bindingEntry(contract.OperatorUser), nil)
 		if _, _, answered := outcome(err); answered {
 			return false, nil
 		}

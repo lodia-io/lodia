@@ -92,7 +92,7 @@ func TestAfterTheBootstrapTheReadOfARefusedBindingDecidesOnlyOnAnAnswer(t *testi
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var forbidden atomic.Bool
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				operator, kubelets := r.Header.Get("Authorization") != "", strings.HasSuffix(r.URL.Path, "/lodia:kubelet-api-admins")
 				switch {
 				case operator && forbidden.CompareAndSwap(false, true):
@@ -110,6 +110,7 @@ func TestAfterTheBootstrapTheReadOfARefusedBindingDecidesOnlyOnAnAnswer(t *testi
 			if err != nil {
 				t.Fatal(err)
 			}
+			config.Clusters["tenant"].CertificateAuthorityData = []byte(pemOf(t, server.Certificate()))
 			config.AuthInfos["lodia"].Token = "of-lodia-operator"
 			kubeconfig, err := clientcmd.Write(*config)
 			if err != nil {

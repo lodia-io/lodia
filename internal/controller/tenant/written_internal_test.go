@@ -5,76 +5,20 @@ package tenant
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 )
 
-const (
-	lodiasEntry = `{"manager":"lodia/tenant","operation":"Apply","apiVersion":"v1","time":"2026-12-23T10:00:00Z","fieldsType":"FieldsV1","fieldsV1":{"f:data":{"f:Corefile":{}}}}`
-	leftByApply = `{"metadata":{"uid":"7a3c","resourceVersion":"42","generation":1,"managedFields":[` + lodiasEntry + `]},"status":{"updatedReplicas":1}}`
-)
+var renderedFile = &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"namespace": "kube-system", "name": "coredns"}, "data": map[string]any{"a": "b"}}}
 
-func TestAnApplyIsSentOnlyWhereTheObjectIsNotAsTheLastOneLeftIt(t *testing.T) {
-	with := func(old, changed string) string {
-		t.Helper()
-		if !strings.Contains(leftByApply, old) {
-			t.Fatalf("the object has no %s", old)
-		}
-		return strings.Replace(leftByApply, old, changed, 1)
-	}
-	for _, c := range []struct {
-		name, body, found string
-		sent              int32
-	}{
-		{"nothing has changed", `{"data":"a"}`, leftByApply, 0},
-		{"the version of the object has", `{"data":"a"}`, with(`"42"`, `"43"`), 0},
-		{"its status has", `{"data":"a"}`, with(`"updatedReplicas":1`, `"updatedReplicas":2`), 0},
-		{"another manager has an entry", `{"data":"a"}`, with(`"managedFields":[`, `"managedFields":[{"manager":"kubectl","operation":"Update"},`), 0},
-		{"the render has changed", `{"data":"b"}`, leftByApply, 1},
-		{"it is another object of that name", `{"data":"a"}`, with(`"7a3c"`, `"7a3d"`), 1},
-		{"its generation has changed", `{"data":"a"}`, with(`"generation":1`, `"generation":2`), 1},
-		{"another manager has taken a field", `{"data":"a"}`, with(`"f:Corefile":{}`, ``), 1},
-		{"Lodia has applied it again since", `{"data":"a"}`, with(`10:00:00Z`, `10:00:01Z`), 1},
-		{"Lodia's entry is gone", `{"data":"a"}`, with(lodiasEntry, ``), 1},
-		{"it is gone", `{"data":"a"}`, "", 1},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			var found atomic.Pointer[string]
-			var sent atomic.Int32
-			found.Store(new(leftByApply))
-			api := standingIn(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch now := *found.Load(); {
-				case r.Method == http.MethodPatch:
-					sent.Add(1)
-					answering([]byte(leftByApply)).ServeHTTP(w, r)
-				case now == "":
-					answerStatus(http.StatusNotFound, metav1.StatusReasonNotFound)(w, r)
-				default:
-					answering([]byte(now)).ServeHTTP(w, r)
-				}
-			}))
-			if err := api.apply(t.Context(), configMap, []byte(`{"data":"a"}`)); err != nil || sent.Load() != 1 {
-				t.Fatalf("the first apply returned %v and sent %d requests, want one", err, sent.Load())
-			}
-			found.Store(&c.found)
-			for _, api := range []tenantAPI{api.dryRun(), api} {
-				api.seen = map[entry]*object{}
-				sent.Store(0)
-				if err := api.apply(t.Context(), configMap, []byte(c.body)); err != nil || sent.Load() != c.sent {
-					t.Errorf("the next pass, a dry run: %t, returned %v and sent %d applies, want %d", api.dry, err, sent.Load(), c.sent)
-				}
-			}
-		})
-	}
-}
-
-func TestOnlyAnApplyThatLandedIsRemembered(t *testing.T) {
+func TestAnApplyThatDidNotLandIsRememberedUntilOneLands(t *testing.T) {
 	for _, c := range []struct {
 		name       string
 		answer     http.HandlerFunc
@@ -90,15 +34,26 @@ func TestOnlyAnApplyThatLandedIsRemembered(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var sent atomic.Int32
-			var answer atomic.Pointer[http.HandlerFunc]
-			answer.Store(&c.answer)
+			var takes atomic.Bool
+			var kept atomic.Pointer[[]byte]
+			kept.Store(new([]byte(`{}`)))
 			api := standingIn(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodPatch {
-					answerEmpty(w, r)
+					answering(*kept.Load()).ServeHTTP(w, r)
 					return
 				}
 				sent.Add(1)
-				(*answer.Load())(w, r)
+				if !takes.Load() {
+					c.answer(w, r)
+					return
+				}
+				body, _ := io.ReadAll(r.Body)
+				applied, err := AnswerTo(body)
+				if err != nil {
+					t.Error(err)
+				}
+				kept.Store(&applied)
+				answering(applied).ServeHTTP(w, r)
 			}))
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -106,17 +61,18 @@ func TestOnlyAnApplyThatLandedIsRemembered(t *testing.T) {
 				cancel()
 			}
 			api.dry = c.dry
-			if err := api.apply(ctx, configMap, []byte(`{"data":"a"}`)); (err == nil) != (c.name == "a dry run that the tenant accepts") {
+			if err := api.apply(ctx, renderedFile); (err == nil) != (c.name == "a dry run that the tenant accepts") {
 				t.Fatalf("the apply returned %v", err)
 			}
 			if !slices.Equal(api.kept.unwritten, c.unwritten) {
 				t.Errorf("the objects that did not land are %v, want %v", api.kept.unwritten, c.unwritten)
 			}
-			answer.Store(new(http.HandlerFunc(answerEmpty)))
+			takes.Store(true)
 			api.dry = false
 			sent.Store(0)
 			for range 2 {
-				if err := api.apply(t.Context(), configMap, []byte(`{"data":"a"}`)); err != nil {
+				api.seen = map[entry]*object{}
+				if err := api.apply(t.Context(), renderedFile); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -124,6 +80,16 @@ func TestOnlyAnApplyThatLandedIsRemembered(t *testing.T) {
 				t.Errorf("the next two passes sent it %d times and left %v as not landed, want once and nothing", sent.Load(), api.kept.unwritten)
 			}
 		})
+	}
+}
+
+func TestNothingIsKeptOfATenantThatIsForgotten(t *testing.T) {
+	r, key := &Reconciler{}, types.NamespacedName{Namespace: "team-a", Name: "dev"}
+	if _, err := r.reach(key, kubeconfigFor(t, "https://127.0.0.1:1")); err != nil || len(r.records) != 1 {
+		t.Fatalf("a pass keeps %d records and returned %v, want one", len(r.records), err)
+	}
+	if r.forget(key); len(r.records) != 0 {
+		t.Errorf("%d records are kept of a ControlPlane that is gone", len(r.records))
 	}
 }
 

@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/structured-merge-diff/v6/typed"
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -537,6 +538,18 @@ func writeStatus(w http.ResponseWriter, code int, reason metav1.StatusReason, me
 	_, _ = w.Write(body)
 }
 
+func fieldsOf(obj map[string]any) ([]byte, error) {
+	applied, err := typed.DeducedParseableType.FromUnstructured(obj)
+	if err != nil {
+		return nil, err
+	}
+	set, err := applied.ToFieldSet()
+	if err != nil {
+		return nil, err
+	}
+	return set.ToJSON()
+}
+
 func (s *tenantServer) store(t *stubTenant, res apiPath, body []byte, manager string) ([]byte, bool, error) {
 	raw, err := yaml.YAMLToJSON(body)
 	if err != nil {
@@ -552,6 +565,10 @@ func (s *tenantServer) store(t *stubTenant, res apiPath, body []byte, manager st
 	}
 	if res.name == "" {
 		res.name, _ = metadata["name"].(string)
+	}
+	fields, err := fieldsOf(obj)
+	if err != nil {
+		return nil, false, err
 	}
 	kind, _ := obj["kind"].(string)
 	t.mu.Lock()
@@ -572,7 +589,7 @@ func (s *tenantServer) store(t *stubTenant, res apiPath, body []byte, manager st
 	metadata["uid"], metadata["generation"], metadata["creationTimestamp"] = uid, generation, created
 	metadata["resourceVersion"] = strconv.FormatInt(s.version.Add(1), 10)
 	metadata["managedFields"] = []any{map[string]any{
-		"manager": manager, "operation": "Apply", "apiVersion": obj["apiVersion"], "time": created, "fieldsType": "FieldsV1", "fieldsV1": map[string]any{},
+		"manager": manager, "operation": "Apply", "apiVersion": obj["apiVersion"], "time": created, "fieldsType": "FieldsV1", "fieldsV1": json.RawMessage(fields),
 	}}
 	spec, _ := obj["spec"].(map[string]any)
 	switch kind {

@@ -1,0 +1,73 @@
+// Copyright 2026 The Lodia Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+package tenant
+
+import (
+	"strings"
+	"testing"
+
+	"go.lodia.io/lodia/internal/tenantclient"
+)
+
+func TestAnObjectStandsWhereAnApplyOfItsRenderWouldChangeNothing(t *testing.T) {
+	rendered := map[string]any{
+		"apiVersion": "apps/v1",
+		"kind":       "Deployment",
+		"metadata":   map[string]any{"namespace": "kube-system", "name": "web", "labels": map[string]any{"app": "web"}},
+		"spec": map[string]any{
+			"paused":   true,
+			"replicas": int64(2),
+			"selector": map[string]any{"matchLabels": map[string]any{"app": "web"}},
+			"template": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{
+				"name":  "web",
+				"args":  []any{`--say="hello"`, "--loud"},
+				"ports": []any{map[string]any{"containerPort": int64(53)}},
+			}}}},
+		},
+	}
+	const (
+		port   = `"k:{\"containerPort\":53,\"protocol\":\"TCP\"}":{".":{},"f:containerPort":{}}`
+		fields = `"fieldsV1":{"f:metadata":{"f:labels":{"f:app":{}}},"f:spec":{"f:paused":{},"f:replicas":{},"f:selector":{},"f:template":{"f:spec":{"f:containers":{"k:{\"name\":\"web\"}":{".":{},"f:name":{},"f:args":{},"f:ports":{` + port + `}}}}}}}`
+		lodias = `{"manager":"` + FieldManager + `","operation":"Apply",` + fields + `}`
+		found  = `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"namespace":"kube-system","name":"web","uid":"7a3c","resourceVersion":"42","generation":1,"labels":{"app":"web","theirs":"x"},` +
+			`"managedFields":[` + lodias + `,{"manager":"kubectl","operation":"Update","fieldsV1":{"f:metadata":{"f:labels":{"f:theirs":{}}}}}]},` +
+			`"spec":{"paused":true,"replicas":2,"selector":{"matchLabels":{"app":"web"}},"strategy":{"type":"RollingUpdate"},` +
+			`"template":{"spec":{"containers":[{"name":"web","args":["--say=\"hello\"","--loud"],"ports":[{"containerPort":53,"protocol":"TCP"}],"imagePullPolicy":"Always"}]}}},"status":{"replicas":1}}`
+	)
+	padded := `{"manager":"` + FieldManager + `","operation":"Apply","fieldsV1":{` + strings.Repeat(" ", maxFieldsRaw*3/4) + `}},`
+	for _, c := range []struct {
+		name, old, changed string
+		stands             bool
+	}{
+		{"beside defaults and another's label", "", "", true},
+		{"with a string escaped otherwise", `"--loud"`, `"\u002d-loud"`, true},
+		{"with another value", `"replicas":2`, `"replicas":3`, false},
+		{"without a value", `"paused":true,"replicas"`, `"replicas"`, false},
+		{"with a number as a string", `"replicas":2`, `"replicas":"2"`, false},
+		{"with a boolean as a string", `"paused":true`, `"paused":"true"`, false},
+		{"with a longer list", `"--loud"]`, `"--loud","--long"]`, false},
+		{"with a shorter list", `,"--loud"]`, `]`, false},
+		{"with a list in another order", `"--say=\"hello\"","--loud"`, `"--loud","--say=\"hello\""`, false},
+		{"with a key more in a value that is taken whole", `"matchLabels":{"app":"web"}`, `"matchLabels":{"app":"web","theirs":"x"}`, false},
+		{"without managedFields", `"managedFields"`, `"others"`, false},
+		{"with another's entry alone", `"manager":"` + FieldManager + `"`, `"manager":"helm"`, false},
+		{"with an Update of Lodia's alone", `"operation":"Apply"`, `"operation":"Update"`, false},
+		{"with a former field in an entry before Lodia's last", `"managedFields":[`, `"managedFields":[{"manager":"` + FieldManager + `","operation":"Apply","fieldsV1":{"f:spec":{"f:former":{}}}},`, false},
+		{"with a former port under the number of one that stays", port, port + `,"k:{\"containerPort\":53,\"protocol\":\"UDP\"}":{".":{},"f:containerPort":{}}`, false},
+		{"with a field that somebody else has taken", `"f:replicas":{},`, ``, false},
+		{"without fields", `,` + fields, ``, false},
+		{"with fields that are no set", fields, `"fieldsV1":"x"`, false},
+		{"with fields past the bound", `"managedFields":[`, `"managedFields":[` + padded + padded, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if !strings.Contains(found, c.old) {
+				t.Fatalf("the object has no %s", c.old)
+			}
+			o, err := tenantclient.Decode([]byte(strings.Replace(found, c.old, c.changed, 1)), nil, objectOf("Deployment", rendered))
+			if err != nil || o.stands != c.stands {
+				t.Errorf("an apply of the render would change nothing: %t, %v, want %t", o.stands, err, c.stands)
+			}
+		})
+	}
+}

@@ -320,6 +320,7 @@ func TestAnApplyTheTenantForbidsIsRefused(t *testing.T) {
 	pause(t, cp)
 	setAPIServerReady(t, cp)
 	ctx := t.Context()
+	editByHand(t, admin, configMaps)
 	restrictOperator(t, admin, writesButConfigMaps, authorizationv1.ResourceAttributes{Resource: "configmaps", Verb: "patch", Namespace: "kube-system"})
 	refresh(t, cp)
 	applyStatus(t, cp, tenant.FieldManager, map[string]any{"conditions": []any{
@@ -427,6 +428,7 @@ func TestAPassTheTenantAnswersReplacesAStoredCause(t *testing.T) {
 	})
 	pause(t, cp)
 	setAPIServerReady(t, cp)
+	editByHand(t, admin, configMaps)
 	restrictOperator(t, admin, []rbacv1.PolicyRule{
 		{APIGroups: []string{"*"}, Resources: []string{"*"}, Verbs: []string{"get", "list", "watch"}},
 		{NonResourceURLs: []string{"*"}, Verbs: []string{"*"}},
@@ -809,13 +811,14 @@ func TestARefusalOfAnObjectTheTenantHoldsKeepsAddonsAppliedTrue(t *testing.T) {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
 	})
 	taken := cp.Generation
+	pause(t, cp)
+	editByHand(t, admin, []string{"ConfigMap kube-system/coredns"})
 	refuseConfigMap(t, admin, "coredns")
 
-	pause(t, cp)
 	setReplicas(t, cp, 3)
 	setAPIServerReady(t, cp)
 	const refused = "ConfigMap kube-system/coredns is refused by the tenant's API server; the reason is in Lodia's log"
-	r := restarted(t, admin)
+	r := runningOperator()
 	if err := passWith(t, r, cp); err == nil {
 		t.Fatal("a pass whose update the tenant refused succeeded")
 	}
@@ -845,6 +848,7 @@ func TestAPassWithARefusalLeavesItsPruneToTheNext(t *testing.T) {
 		refuse        func(*testing.T, *tenantClient) string
 	}{
 		{"an apply", "ConfigMap kube-system/kube-proxy", coreDNS, func(t *testing.T, admin *tenantClient) string {
+			editByHand(t, admin, []string{"ConfigMap kube-system/kube-proxy"})
 			refuseConfigMap(t, admin, "kube-proxy")
 			return "no-kube-proxy"
 		}},
@@ -859,11 +863,11 @@ func TestAPassWithARefusalLeavesItsPruneToTheNext(t *testing.T) {
 				return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
 			})
 			taken := cp.Generation
-			binding := c.refuse(t, admin)
 			pause(t, cp)
+			binding := c.refuse(t, admin)
 			setCoreDNS(t, cp, false)
 			setAPIServerReady(t, cp)
-			r := restarted(t, admin)
+			r := runningOperator()
 			if err := passWith(t, r, cp); err == nil {
 				t.Fatal("a pass with a refusal succeeded")
 			}
@@ -912,6 +916,8 @@ func TestATenantsWebhookThatFailsOrDeniesIsItsVerdict(t *testing.T) {
 				return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
 			})
 			taken := cp.Generation
+			pause(t, cp)
+			editByHand(t, admin, configMaps)
 			configuration := testenv.RefusingWebhook(c.hook(t), admissionregistrationv1.RuleWithOperations{
 				Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
 				Rule:       admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"configmaps"}},
@@ -925,10 +931,9 @@ func TestATenantsWebhookThatFailsOrDeniesIsItsVerdict(t *testing.T) {
 				}
 				return nil
 			})
-			pause(t, cp)
 			setReplicas(t, cp, 3)
 			setAPIServerReady(t, cp)
-			r := restarted(t, admin)
+			r := runningOperator()
 			if err := passWith(t, r, cp); err == nil {
 				t.Fatal("a pass whose ConfigMaps the tenant refused succeeded")
 			}
@@ -969,10 +974,11 @@ func TestTheRolloutIsReadAfterAnApplyTheTenantRefuses(t *testing.T) {
 	}
 	coreDNS(2)
 	taken := cp.Generation
-	refuseConfigMap(t, admin, "coredns")
 	pause(t, cp)
+	editByHand(t, admin, []string{"ConfigMap kube-system/coredns"})
+	refuseConfigMap(t, admin, "coredns")
 	setAPIServerReady(t, cp)
-	r := restarted(t, admin)
+	r := runningOperator()
 	refused := func() {
 		t.Helper()
 		if err := passWith(t, r, cp); err == nil {
@@ -1265,11 +1271,13 @@ var writesButConfigMaps = []rbacv1.PolicyRule{
 	{NonResourceURLs: []string{"*"}, Verbs: []string{"*"}},
 }
 
+var configMaps = []string{"ConfigMap kube-public/cluster-info", "ConfigMap kube-system/kubeadm-config", "ConfigMap kube-system/kubelet-config", "ConfigMap kube-system/kube-proxy", "ConfigMap kube-system/coredns"}
+
 // refusedConfigMaps is AddonsApplied's message while the tenant refuses every ConfigMap of the render with verdict.
 func refusedConfigMaps(verdict string) string {
 	var named []string
-	for _, name := range []string{"kube-public/cluster-info", "kube-system/kubeadm-config", "kube-system/kubelet-config", "kube-system/kube-proxy", "kube-system/coredns"} {
-		named = append(named, "ConfigMap "+name+" "+verdict)
+	for _, entry := range configMaps {
+		named = append(named, entry+" "+verdict)
 	}
 	return strings.Join(named, "; ") + "; the reason is in Lodia's log"
 }

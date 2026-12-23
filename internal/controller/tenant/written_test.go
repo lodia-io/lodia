@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/controller/tenant"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -79,13 +80,14 @@ func TestATenantThatHasEverythingIsSentNoWriteInAnyMode(t *testing.T) {
 				t.Fatal(err)
 			}
 			refuseOperator(t, admin)
-			if err := passWith(t, r, cp); err != nil {
-				t.Errorf("a pass over a tenant that has everything and refuses every write returned %v", err)
+			for name, r := range map[string]*tenant.Reconciler{"the operator that wrote it": r, "a new one": restarted(t, admin)} {
+				if err := passWith(t, r, cp); err != nil {
+					t.Errorf("over a tenant that has everything a pass of %s sent a write: %v; the render states something that the API server keeps in another form or drops, or leaves out what the API server adds to a value that it takes whole", name, err)
+				}
 			}
-			expectNow(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound)
-			expectNow(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
-			if err := passWith(t, restarted(t, admin), cp); err == nil {
-				t.Error("a new operator, which applies each object once, met no refusal: the policy proves nothing")
+			editByHand(t, admin, []string{"ClusterRoleBinding lodia:operator"})
+			if err := passWith(t, r, cp); err == nil {
+				t.Error("a pass met no refusal of a binding that differs, so the policy proves nothing")
 			}
 		})
 	}

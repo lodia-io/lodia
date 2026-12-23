@@ -4,12 +4,13 @@
 package tenant
 
 import (
-	"crypto/sha256"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"slices"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
 	"go.lodia.io/lodia/internal/jsonscan"
 	"go.lodia.io/lodia/internal/tenantclient"
@@ -36,24 +37,25 @@ var (
 
 type object struct {
 	uid, resourceVersion string
-	generation           int32
 	applied              bool
-	// entries is a digest of the managedFields entries of Lodia's own applies, the time of each included.
-	entries  [sha256.Size]byte
+	// stands says that an apply of the render would change nothing.
+	stands   bool
 	managers managers
 	// The rest is a workload's.
-	observedGeneration                         int32
+	generation, observedGeneration             int32
 	replicas                                   *int32
 	updated, available, desiredNumberScheduled int32
 }
 
-func objectOf(kind string) func([]byte) (*object, error) {
+// objectOf compares with rendered, where there is one.
+func objectOf(kind string, rendered map[string]any) func([]byte) (*object, error) {
 	updated, available := "updatedReplicas", "availableReplicas"
 	if kind == "DaemonSet" {
 		updated, available = "updatedNumberScheduled", "numberAvailable"
 	}
 	return func(data []byte) (*object, error) {
 		o := new(object)
+		var fields *fieldpath.Set
 		number := func(field string, value []byte, into *int32) error {
 			n, err := jsonscan.Integer(field, value, tenantclient.MaxNumberRaw)
 			if n != nil {
@@ -71,9 +73,11 @@ func objectOf(kind string) func([]byte) (*object, error) {
 					case "resourceVersion":
 						o.resourceVersion, err = jsonscan.Text("metadata.resourceVersion", value, tenantclient.MaxVersionRaw)
 					case "generation":
-						err = number("metadata.generation", value, &o.generation)
+						if kind == "DaemonSet" || kind == "Deployment" {
+							err = number("metadata.generation", value, &o.generation)
+						}
 					case "managedFields":
-						err = o.scan(value)
+						fields, err = o.scan(value)
 					}
 					return err
 				})
@@ -101,44 +105,53 @@ func objectOf(kind string) func([]byte) (*object, error) {
 			}
 			return nil
 		})
+		o.stands = err == nil && rendered != nil && o.applied && fields != nil && stands(rendered, data, fields)
 		return o, err
 	}
 }
 
 // scan reads every managedFields entry: Lodia's apply may be the last.
-func (o *object) scan(value []byte) error {
+// It returns the fields of Lodia's applies, and nil where they cannot be read.
+func (o *object) scan(value []byte) (*fieldpath.Set, error) {
 	switch {
 	case jsonscan.Null(value):
-		return nil
+		return nil, nil
 	case value[0] != '[':
-		return jsonscan.NotA("metadata.managedFields", "an array")
+		return nil, jsonscan.NotA("metadata.managedFields", "an array")
 	}
-	entries := sha256.New()
+	fields, left := &fieldpath.Set{}, maxFieldsRaw
 	for value := range jsonscan.Elements(value) {
 		var manager, operation string
+		var raw []byte
 		err := jsonscan.Walk("a managedFields entry", value, func(key, value []byte) (err error) {
 			switch string(key) {
 			case "manager":
 				manager, err = jsonscan.Text("metadata.managedFields.manager", value, tenantclient.MaxNameRaw)
 			case "operation":
 				operation, err = jsonscan.Word("metadata.managedFields.operation", value, tenantclient.MaxWordRaw)
+			case "fieldsV1":
+				raw = value
 			}
 			return err
 		})
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if manager == "" {
 			continue
 		}
 		if manager == FieldManager && operation == string(metav1.ManagedFieldsOperationApply) {
 			o.applied = true
-			entries.Write(value)
+			set := &fieldpath.Set{}
+			if left -= len(raw); fields != nil && left >= 0 && set.FromJSON(bytes.NewReader(raw)) == nil {
+				fields = fields.Union(set)
+			} else {
+				fields = nil
+			}
 		}
 		o.managers.add(manager)
 	}
-	entries.Sum(o.entries[:0])
-	return nil
+	return fields, nil
 }
 
 // managers keeps the maxManagers names that sort first, once each, and counts the entries of the others.

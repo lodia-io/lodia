@@ -183,7 +183,7 @@ func foreign(ctx context.Context, a tenantAPI, objects []*unstructured.Unstructu
 		if contains(previous, e) {
 			continue
 		}
-		existing, err := a.look(ctx, e)
+		existing, err := a.look(ctx, e, obj.Object)
 		switch {
 		case err != nil:
 			return nil, err
@@ -202,7 +202,7 @@ func prune(ctx context.Context, a tenantAPI, e entry) error {
 		return nil
 	}
 	// Again, since the delete is conditional on what it reads, and the pass may have looked long before.
-	existing, err := a.lookAgain(ctx, e)
+	existing, err := a.lookAgain(ctx, e, nil)
 	if err != nil || existing == nil || !existing.applied {
 		return err
 	}
@@ -257,7 +257,7 @@ func applyInventory(ctx context.Context, a tenantAPI, objects []*unstructured.Un
 		if slices.ContainsFunc(refused, func(f *failure) bool { return f.entry.id() == file }) {
 			continue
 		}
-		err := apply(ctx, a, obj)
+		err := a.apply(ctx, obj)
 		if err == nil {
 			applied = append(applied, entryOf(obj))
 		} else if past(err) != nil {
@@ -279,14 +279,6 @@ func applyInventory(ctx context.Context, a tenantAPI, objects []*unstructured.Un
 	return others, refused, applied, nil
 }
 
-func apply(ctx context.Context, a tenantAPI, obj *unstructured.Unstructured) error {
-	body, err := obj.MarshalJSON()
-	if err != nil {
-		return failed(entryOf(obj), err)
-	}
-	return a.apply(ctx, entryOf(obj), body)
-}
-
 // heldInventory returns the stored inventory, what the tenant lacks of it, and what another owner keeps of the render.
 // The bool says that it lists something, and that Lodia applied all the rest of it.
 func heldInventory(ctx context.Context, a tenantAPI, objects []*unstructured.Unstructured) ([]entry, []*unstructured.Unstructured, []foreignObject, bool, error) {
@@ -298,11 +290,15 @@ func heldInventory(ctx context.Context, a tenantAPI, objects []*unstructured.Uns
 	applied := len(listed) > 0
 	var missing []*unstructured.Unstructured
 	for _, e := range listed {
-		existing, err := a.look(ctx, e)
+		i := slices.IndexFunc(objects, func(obj *unstructured.Unstructured) bool { return compareEntries(entryOf(obj), e) == 0 })
+		var rendered map[string]any
+		if i >= 0 {
+			rendered = objects[i].Object
+		}
+		existing, err := a.look(ctx, e, rendered)
 		if err != nil {
 			return nil, nil, nil, false, err
 		}
-		i := slices.IndexFunc(objects, func(obj *unstructured.Unstructured) bool { return compareEntries(entryOf(obj), e) == 0 })
 		switch {
 		case existing == nil && i >= 0:
 			missing = append(missing, objects[i])
