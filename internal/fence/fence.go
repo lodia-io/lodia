@@ -1,7 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package fence lets a controller check a cached list before it writes, and still see every write that was made before its own.
+// Package fence lets a controller check a cached list before it writes, and still see every write that was made before its own under the same fence.
 package fence
 
 import (
@@ -82,6 +82,7 @@ func (f *Fence) Lost() bool {
 // Wrote takes the outcome of the holder's write: err, and the resourceVersion that it left in obj.
 // It waits until cache holds that version or a later one, and returns err.
 // A write that changed nothing leaves an old version, so only a holder that goes by Lost may pass one.
+// Where two names share the fence, such a write of one also ends Lost for the other, whose write the cache may still lack.
 func (f *Fence) Wrote(ctx context.Context, cache client.Reader, obj client.Object, err error) error {
 	var status apierrors.APIStatus
 	switch {
