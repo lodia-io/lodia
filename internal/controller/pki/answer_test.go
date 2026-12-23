@@ -352,6 +352,22 @@ func TestASecretChangedWhileARunGoesOnBringsAnother(t *testing.T) {
 	}
 }
 
+func TestARunThatReadsAChangeBeforeTheCacheShowsItIsFollowedByNone(t *testing.T) {
+	cp := controlPlane(t, "answer-read-before")
+	publishEndpoint(t, cp)
+	k := remembering(cp)
+	k.settle(t)
+	k.memory = pki.Memory{}
+	cached := labelledSecrets(t, cp)
+	updateSecret(t, cp, "dev-front-proxy-client", func(s *corev1.Secret) { s.Labels["example.com/team"] = "a" })
+	if answered := answer(t, k.r, freshControlPlane(t, cp), cached, &k.memory); answered.Err != nil || !answered.Fresh {
+		t.Fatalf("the pass on a cache behind the change ran: %t (%v), want a run", answered.Fresh, answered.Err)
+	}
+	if k.pass(t).Fresh {
+		t.Error("the run that had read the change was followed by another once the cache showed it")
+	}
+}
+
 func TestARunThatLeavesCertificatesReadyFalseOrFailsIsFollowedByAnother(t *testing.T) {
 	for i, c := range []struct {
 		name, reason string
