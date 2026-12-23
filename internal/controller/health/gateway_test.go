@@ -426,17 +426,20 @@ func TestEachGatewayPathFailingAloneNamesItself(t *testing.T) {
 			testenv.Eventually(t, func() error {
 				return expect(t, f.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, f.allAnswered())
 			})
+			pause(t, f.cp)
 			konnectivity, tunnel := c.apply(t, f)
 			if konnectivity != f.konnectivity || tunnel != f.tunnel.address {
 				publishEndpoint(t, f.cp, f.apiAddress(), konnectivity, tunnel)
 			}
 			probe := f.probe(500 * time.Millisecond)
 			for failed := 1; failed < failureThreshold; failed++ {
+				probe.Client = unpaused(t, f.cp)
 				reconcile(t, probe, f.cp)
 				if err := expect(t, f.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, f.allAnswered()); err != nil {
 					t.Fatalf("after %d failed probes: %v", failed, err)
 				}
 			}
+			probe.Client = unpaused(t, f.cp)
 			reconcile(t, probe, f.cp)
 			if err := expect(t, f.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, c.message(f, konnectivity, tunnel)); err != nil {
 				t.Fatal(err)
@@ -588,6 +591,7 @@ func TestATunnelClientThatIsMissingOrKeptElsewhereWaitsForCertificates(t *testin
 	testenv.Eventually(t, func() error {
 		return expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "waiting for the tunnel's client certificate, Secret "+name)
 	})
+	pause(t, cp)
 
 	foreign := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
@@ -599,7 +603,7 @@ func TestATunnelClientThatIsMissingOrKeptElsewhereWaitsForCertificates(t *testin
 	if err := k8s.Create(t.Context(), foreign); err != nil {
 		t.Fatal(err)
 	}
-	probe := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: 300 * time.Millisecond}
+	probe := &health.Reconciler{Client: unpaused(t, cp), Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: 300 * time.Millisecond}
 	reconcile(t, probe, cp)
 	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "Secret "+name+" is kept by ExternalSecret stranger with UID abc"); err != nil {
 		t.Fatal(err)
@@ -609,6 +613,7 @@ func TestATunnelClientThatIsMissingOrKeptElsewhereWaitsForCertificates(t *testin
 	if err := k8s.Update(t.Context(), foreign); err != nil {
 		t.Fatal(err)
 	}
+	probe.Client = unpaused(t, cp)
 	reconcile(t, probe, cp)
 	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "the tunnel's client certificate "+name+" holds no certificate and key"); err != nil {
 		t.Fatal(err)
@@ -621,6 +626,7 @@ func TestAGatewayCABundleKeptElsewhereWaitsForCertificatesBesideAUsablePair(t *t
 	testenv.Eventually(t, func() error {
 		return expect(t, f.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, f.allAnswered())
 	})
+	pause(t, f.cp)
 	name := lodiav1alpha1.CABundleSecret.Name(f.cp.Name)
 	bundle := &corev1.Secret{}
 	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: f.cp.Namespace, Name: name}, bundle); err != nil {
@@ -630,7 +636,9 @@ func TestAGatewayCABundleKeptElsewhereWaitsForCertificatesBesideAUsablePair(t *t
 	if err := k8s.Update(t.Context(), bundle); err != nil {
 		t.Fatal(err)
 	}
-	reconcile(t, f.probe(2*time.Second), f.cp)
+	probe := f.probe(2 * time.Second)
+	probe.Client = unpaused(t, f.cp)
+	reconcile(t, probe, f.cp)
 	if err := expect(t, f.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "Secret "+name+" is kept by ExternalSecret stranger with UID abc"); err != nil {
 		t.Error(err)
 	}
