@@ -215,30 +215,6 @@ func TestAHeldPassTriesAnEditedPolicyByDryRunAndLeavesItAsItIs(t *testing.T) {
 	}
 }
 
-func TestAPolicysWriteLeavesTheRouteChecksOnTheAPIServer(t *testing.T) {
-	cp := gatewayRunning(t)
-	pause(t, cp)
-	deletePolicy(t, cp)
-	var lists atomic.Int32
-	reader := interceptor.NewClient(k8s, interceptor.Funcs{
-		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-			if _, ok := list.(*gatewayv1.TLSRouteList); ok {
-				lists.Add(1)
-			}
-			return c.List(ctx, list, opts...)
-		},
-	})
-	r := operatorAt(lackingRoutes(t, unpaused()), revision)
-	r.Reader = reader
-	passOf(t, buildertest.Drive(r), cp)
-	if policyOrNil(t, cp) == nil {
-		t.Error("the pass did not write the policy again")
-	}
-	if n := lists.Load(); n != 3 {
-		t.Errorf("the pass read the routes without the cache %d times, want once per route: the policy's write is not a write of the Gateway's fence", n)
-	}
-}
-
 func TestNoPolicyIsWrittenWhileAnotherOwnerKeepsTheKonnectivityRoute(t *testing.T) {
 	cp := gatewayRunning(t)
 	pause(t, cp)

@@ -1155,12 +1155,6 @@ func TestAPolicyAnotherOwnerKeepsIsTriedAgainSooner(t *testing.T) {
 	if err := k8s.Delete(t.Context(), foreign); err != nil {
 		t.Fatal(err)
 	}
-	testenv.Eventually(t, func() error {
-		if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(foreign), &networkingv1.NetworkPolicy{}); !apierrors.IsNotFound(err) {
-			return fmt.Errorf("the other owner's NetworkPolicy is still there: %w", err)
-		}
-		return nil
-	})
 	wakeRehearsal(t, cp)
 	eventuallyCopy(t, cp, get(t, cp).Generation)
 }

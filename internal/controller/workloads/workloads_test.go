@@ -4,6 +4,7 @@
 package workloads_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1477,7 +1478,7 @@ func create(t *testing.T, ns string, endpoint lodiav1alpha1.Endpoint, change ...
 
 func createWith(t *testing.T, object metav1.ObjectMeta, endpoint lodiav1alpha1.Endpoint, change ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane {
 	t.Helper()
-	object.Name = "dev"
+	object.Name = cmp.Or(object.Name, "dev")
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: object,
 		Spec: lodiav1alpha1.ControlPlaneSpec{

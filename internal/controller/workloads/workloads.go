@@ -18,7 +18,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/distribution/reference"
@@ -30,7 +29,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
-	"k8s.io/apimachinery/pkg/types"
 	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -102,8 +100,7 @@ type Parts struct {
 	// Manager is the field manager of every write.
 	Manager string
 
-	writes   sync.Mutex
-	gateways map[types.NamespacedName]*fence.Fence
+	fences fence.ByName
 }
 
 // Memory is what the passes over one ControlPlane, of which there is one at a time, leave the next.

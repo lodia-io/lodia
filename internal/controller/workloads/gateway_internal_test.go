@@ -176,34 +176,41 @@ func TestAGatewayEventPassesWhatTheListenerCheckReads(t *testing.T) {
 	}
 }
 
-func TestAWriteWaitsForTheGatewaysFenceUntilThePasssDeadline(t *testing.T) {
+func TestAWriteWaitsForItsHostnamesFenceUntilThePasssDeadlineAndForNoOther(t *testing.T) {
 	cp := ranked("t", "dev", 0, "shared", "api.x", "konnectivity.x", "tunnel.x")
 	gw := &gatewayv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "gateways", Name: "shared"}}
-	var lists atomic.Int32
-	listed := errors.New("listed")
-	reader := interceptor.NewClient(fake.NewClientBuilder().WithScheme(scheme(t)).Build(), interceptor.Funcs{
-		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
-			lists.Add(1)
-			return listed
+	var reads atomic.Int32
+	read := errors.New("read")
+	p := &Parts{Reader: interceptor.NewClient(fake.NewClientBuilder().WithScheme(scheme(t)).Build(), interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			reads.Add(1)
+			return read
 		},
-	})
-	p := &Parts{Reader: reader}
-	held := p.fence(client.ObjectKeyFromObject(gw))
+	})}
+	held := p.fences.Of("api.x")
+	if held == p.fences.Of("konnectivity.x") {
+		t.Fatal("api.x and konnectivity.x fall on one fence: take two names that do not")
+	}
 	if err := held.Acquire(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	writes := (objectwrite.Writer{Memory: &objectwrite.Memory{}}).Pass(cp, false)
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
-	if result, _ := p.write(ctx, cp, writes, gw, 443, routes(cp)[0], objectwrite.Result{}); !errors.Is(result.Failed, context.DeadlineExceeded) || lists.Load() != 0 {
-		t.Errorf("a write while another holds the Gateway's fence returned %v after %d reads, want the deadline before any", result.Failed, lists.Load())
+	written := func(timeout time.Duration, route *gatewayv1.TLSRoute) error {
+		ctx, cancel := context.WithTimeout(t.Context(), timeout)
+		defer cancel()
+		result, _ := p.write(ctx, cp, writes, gw, 443, route, objectwrite.Result{})
+		return result.Failed
+	}
+	api, konnectivity := routes(cp)[0], routes(cp)[1]
+	if err := written(100*time.Millisecond, api); !errors.Is(err, context.DeadlineExceeded) || reads.Load() != 0 {
+		t.Errorf("a write while another holds its hostname's fence returned %v after %d reads, want the deadline before any", err, reads.Load())
+	}
+	if err := written(10*time.Second, konnectivity); !errors.Is(err, read) {
+		t.Errorf("a write of another hostname on the Gateway meanwhile returned %v, want the read's error", err)
 	}
 	held.Release()
-	if result, _ := p.write(t.Context(), cp, writes, gw, 443, routes(cp)[0], objectwrite.Result{}); !errors.Is(result.Failed, listed) || lists.Load() != 1 {
-		t.Errorf("a write once the fence is free returned %v after %d reads, want the read's", result.Failed, lists.Load())
-	}
-	if other := p.fence(types.NamespacedName{Namespace: "gateways", Name: "private"}); other == held {
-		t.Error("two Gateways share a fence")
+	if err := written(10*time.Second, api); !errors.Is(err, read) {
+		t.Errorf("a write once its hostname's fence is free returned %v, want the read's error", err)
 	}
 }
 
@@ -301,7 +308,7 @@ func TestTheCacheGivesAWriteTheRoutesThatMayHoldItsHostnameAndNoOther(t *testing
 		route("elsewhere", "*.example.org"),
 	).Build()
 	p := &Parts{Client: cache}
-	got, err := p.mayHold(t.Context(), true, "api.dev.example.com")
+	got, err := p.mayHold(t.Context(), false, "api.dev.example.com")
 	if err != nil {
 		t.Fatal(err)
 	}

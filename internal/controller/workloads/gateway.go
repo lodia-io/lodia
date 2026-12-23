@@ -27,7 +27,6 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
-	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/objectwrite"
 	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/statuswrite"
@@ -194,7 +193,7 @@ func (p *Parts) attach(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 		current, _ := result.Stored.(*gatewayv1.TLSRoute)
 		switch {
 		case result.Failed != nil || result.Owner != nil:
-		// A route that is as rendered is not sent, so that a pass that changes nothing never takes the Gateway's fence.
+		// A route that is as rendered is not sent, so that a pass that changes nothing takes no fence.
 		case current != nil && unchanged(current, desired):
 			writes.Judge(route, objectwrite.Result{Name: result.Name, Applied: true})
 		case current != nil && p.Held(cp):
@@ -218,7 +217,7 @@ func (p *Parts) attach(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 			unaccepted = append(unaccepted, message)
 		}
 	}
-	// It takes no fence: it claims no hostname, and once the cache held its write, the fence would take every route for cached.
+	// It takes no fence, since it claims no hostname.
 	// Without this ControlPlane's own route it would be for another's.
 	if policy := (objectwrite.Object{Render: konnectivityPolicy(cp), Condition: routed.conditionType}); p.BackendTrafficPolicy && ours[konnectivityRoute(cp.Name)] {
 		note(writes.Apply(ctx, policy)[0])
@@ -288,11 +287,13 @@ func unchanged(current, desired *gatewayv1.TLSRoute) bool {
 	return i >= 0 && equality.Semantic.DeepEqual(current.OwnerReferences[i], own)
 }
 
-// write checks and writes under the Gateway's fence, so that two ControlPlanes never both have a route for one hostname at one port, whatever the cache of routes holds.
+// write checks and writes under the hostname's fence, so that two ControlPlanes never both have a route for one hostname at one port.
 // Their order still comes from the cache, so a younger one can be first, and then deletes its routes again.
+// A route of Lodia's has one hostname, and a Hostname holds no wildcard, so two of them meet only at equal names.
 // The condition is of a hostname that another route holds.
 func (p *Parts) write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, pass *objectwrite.Pass, gw *gatewayv1.Gateway, port int32, route *gatewayv1.TLSRoute, result objectwrite.Result) (objectwrite.Result, *metav1.Condition) {
-	writes := p.fence(client.ObjectKeyFromObject(gw))
+	hostname := string(route.Spec.Hostnames[0])
+	writes := p.fences.Of(hostname)
 	if result.Failed = writes.Acquire(ctx); result.Failed != nil {
 		return result, nil
 	}
@@ -309,8 +310,7 @@ func (p *Parts) write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, pass 
 			return result, nil
 		}
 	}
-	hostname := string(route.Spec.Hostnames[0])
-	others, err := p.mayHold(ctx, writes.Cached(), hostname)
+	others, err := p.mayHold(ctx, writes.Lost(), hostname)
 	if err != nil {
 		result.Failed = err
 		return result, nil
@@ -326,24 +326,20 @@ func (p *Parts) write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, pass 
 		}
 	}
 	written, err := pass.Send(ctx, route)
-	switch {
+	switch err = writes.Wrote(ctx, p.Client, written, err); {
+	case apistatus.Refused(err):
+		result.Refused = err
 	case err != nil:
-		if err = writes.Wrote(ctx, p.Client, route, err); apistatus.Refused(err) {
-			result.Refused = err
-		} else {
-			result.Failed = err
-		}
-		return result, nil
-	// A route left at the version it was read at is nothing new for the cache.
-	case written.GetResourceVersion() != stored.ResourceVersion:
-		_ = writes.Wrote(ctx, p.Client, written, nil)
+		result.Failed = err
+	default:
+		result.Stored, result.Applied = written, true
 	}
-	result.Stored, result.Applied = written, true
 	return result, nil
 }
 
-func (p *Parts) mayHold(ctx context.Context, cached bool, hostname string) ([]gatewayv1.TLSRoute, error) {
-	if !cached {
+// mayHold lists live only while a write is lost: no pass begins before the cache holds every route that stood at the start (docs/decisions/a-pass-starts-from-the-cache.md).
+func (p *Parts) mayHold(ctx context.Context, lost bool, hostname string) ([]gatewayv1.TLSRoute, error) {
+	if lost {
 		list := &gatewayv1.TLSRouteList{}
 		err := p.Reader.List(ctx, list)
 		return list.Items, err
@@ -384,18 +380,6 @@ func routeHostnames(obj client.Object) []string {
 		out = append(out, string(h))
 	}
 	return out
-}
-
-func (p *Parts) fence(gateway types.NamespacedName) *fence.Fence {
-	p.writes.Lock()
-	defer p.writes.Unlock()
-	if p.gateways == nil {
-		p.gateways = map[types.NamespacedName]*fence.Fence{}
-	}
-	if _, ok := p.gateways[gateway]; !ok {
-		p.gateways[gateway] = &fence.Fence{}
-	}
-	return p.gateways[gateway]
 }
 
 func notAccepted(route *gatewayv1.TLSRoute, ref lodiav1alpha1.ParentReference) string {
