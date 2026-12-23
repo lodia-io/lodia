@@ -139,7 +139,7 @@ func TestARotationReplacesAnExpiredClientCAAndKeepsNothing(t *testing.T) {
 		t.Fatalf("the bundle holds %v, want %v as stored and the staged CA and signer", subjects(trusted), subjects(first.bundle))
 	}
 	if got := reductionOf(t, cp); got != before {
-		t.Errorf("the trust pass moved the bundle's stamp from %s to %s", before, got)
+		t.Errorf("the run that trusts the staged CA moved the bundle's stamp from %s to %s", before, got)
 	}
 
 	clock.SetTime(clock.Now().Add(10 * time.Minute))
@@ -187,7 +187,7 @@ func TestARotationReplacesAnExpiredClientCAAndKeepsNothing(t *testing.T) {
 		t.Errorf("Completed says %q, want Revoke's, with the hold's end", message)
 	}
 	if got := string(readClientCAs(t, cp).key.Data["rotation-kubelet-certificates"]); got != string(lodiav1alpha1.KubeletCertificatesRevoke) {
-		t.Errorf("a pass after the promotion left dev-cakey-client carrying kubelet certificates %q, want Revoke", got)
+		t.Errorf("a run after the promotion left dev-cakey-client carrying kubelet certificates %q, want Revoke", got)
 	}
 }
 
@@ -254,7 +254,7 @@ func TestAPromotionThatKeepsNothingWithItsBundleWriteRefusedIsCompletedOnlyOnceT
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
 	reconcileOnce(t, r, cp)
 	if containsCert(readClientCAs(t, cp).bundle, first.ca) {
-		t.Fatal("the next pass left the expired client CA in the bundle")
+		t.Fatal("the next run left the expired client CA in the bundle")
 	}
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
 	reportTrustLost(t, cp)
@@ -263,7 +263,7 @@ func TestAPromotionThatKeepsNothingWithItsBundleWriteRefusedIsCompletedOnlyOnceT
 	reconcileOnce(t, r, cp)
 	fresh := expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 	if fresh.Status.CompletionTime == nil || !fresh.Status.CompletionTime.Time.Equal(ended) {
-		t.Errorf("completionTime is %v, want the time of the pass after Tenant's report, %s", fresh.Status.CompletionTime, ended)
+		t.Errorf("completionTime is %v, want the time of the run after Tenant's report, %s", fresh.Status.CompletionTime, ended)
 	}
 }
 

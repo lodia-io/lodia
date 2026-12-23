@@ -456,22 +456,23 @@ func TestAPassOverATenantWhoseFinalizerAPersonRemovedSendsNothing(t *testing.T) 
 }
 
 func TestWhatATenantLeavesGoesOnceOneLiveReadFindsTheTenantGone(t *testing.T) {
-	const read, release, unpublish = "get ControlPlane dev", "patch Secret dev-etcd-backup", "delete ConfigMap published"
+	const read, release, unpublish, tell = "get ControlPlane dev", "patch Secret dev-etcd-backup", "delete ConfigMap published", "patch status of CredentialRotation rotate"
 	const ours, another = lodiav1alpha1.DatastoreFinalizer, "example.com/another"
 	for _, row := range []struct {
-		name           string
-		copied         string
-		public, stands bool
-		unanswered     string
-		sent           []string
+		name                    string
+		copied                  string
+		public, rotates, stands bool
+		unanswered              string
+		sent                    []string
 	}{
-		{"nothing", "", false, false, "", nil},
-		{"a copy of the credentials that another's finalizer alone keeps", another, false, false, "", nil},
-		{"the copy of the credentials", ours, false, false, "", []string{read, release}},
-		{"a public document", "", true, false, "", []string{read, unpublish}},
-		{"both, and the first gets no answer", ours, true, false, release, []string{read, release, unpublish}},
-		{"both, and the live read gets no answer", ours, true, false, read, []string{read}},
-		{"both, of a tenant that only the cache misses", ours, true, true, "", []string{read}},
+		{"nothing", "", false, false, false, "", nil},
+		{"a copy of the credentials that another's finalizer alone keeps", another, false, false, false, "", nil},
+		{"the copy of the credentials", ours, false, false, false, "", []string{read, release}},
+		{"a public document", "", true, false, false, "", []string{read, unpublish}},
+		{"a rotation", "", false, true, false, "", []string{read, tell}},
+		{"all three, and the first gets no answer", ours, true, true, false, release, []string{read, release, unpublish, tell}},
+		{"all three, and the live read gets no answer", ours, true, true, false, read, []string{read}},
+		{"all three, of a tenant that only the cache misses", ours, true, true, true, "", []string{read}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			cp := controlPlane(t)
@@ -490,6 +491,9 @@ func TestWhatATenantLeavesGoesOnceOneLiveReadFindsTheTenantGone(t *testing.T) {
 				if err := k8s.Create(t.Context(), object); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if row.rotates {
+				rotate(t, cp, "rotate", lodiav1alpha1.RotationCredentialClientCA)
 			}
 			requests := &testenv.Requests{Answer: func(request string) error {
 				if request == row.unanswered {
@@ -512,6 +516,13 @@ func TestWhatATenantLeavesGoesOnceOneLiveReadFindsTheTenantGone(t *testing.T) {
 			}
 			if sent := requests.Take(); !slices.Equal(sent, row.sent) {
 				t.Errorf("the pass sent %q, want %q", sent, row.sent)
+			}
+			if row.unanswered != "" || row.stands {
+				return
+			}
+			mustPass(t, b, cp)
+			if sent := requests.Take(); len(sent) != 0 {
+				t.Errorf("the next pass sent %q, want nothing left to do", sent)
 			}
 		})
 	}

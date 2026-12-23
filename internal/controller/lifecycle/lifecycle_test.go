@@ -141,7 +141,8 @@ func TestTheTargetFollowsTheVersionWithinAMinorThroughAnUpgrade(t *testing.T) {
 func TestReadyFollowsTheReadinessConditions(t *testing.T) {
 	cp := controlPlane(t, "v1.38.1")
 	testenv.Eventually(t, func() error {
-		return expectReady(t, cp, metav1.ConditionUnknown, lodiav1alpha1.ReasonLatestGenerationNotObserved, "CertificatesReady is not reported for generation 1; also DatastoreReady (DatastoreClassNotFound), APIServerReady (WaitingForCertificates)", 1, 0)
+		return expectReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonDatastoreClassNotFound,
+			"DatastoreReady: no DatastoreClass is annotated "+lodiav1alpha1.DefaultClassAnnotation+`: "true"; also APIServerReady (WaitingForDatastore)`, 1, 0)
 	})
 
 	buildertest.TakeUp(t, k8s, cp)
@@ -161,18 +162,20 @@ func TestReadyFollowsTheReadinessConditions(t *testing.T) {
 		return expectReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, "APIServerReady: kube-apiserver has 0 of 1 replicas ready; also ControllersLeading (SchedulerNotLeading)", 1, 1)
 	})
 
-	buildertest.SetCondition(t, k8s, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonIssuing, "dev-ca-bundle is not written yet")
-	testenv.Eventually(t, func() error {
-		return expectReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonIssuing, "CertificatesReady: dev-ca-bundle is not written yet; also APIServerReady (Unavailable), ControllersLeading (SchedulerNotLeading)", 1, 1)
-	})
+	buildertest.DeleteSecret(t, k8s, cp, "dev-cakey-front-proxy")
+	certificatesFirst := func() error {
+		c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
+		return expectReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonCAMissing, "CertificatesReady: "+c.Message+"; also APIServerReady (Unavailable), ControllersLeading (SchedulerNotLeading)", 1, 1)
+	}
+	testenv.Eventually(t, certificatesFirst)
 
 	setVersion(t, cp, "v1.38.2")
 	testenv.Eventually(t, func() error {
-		if err := expectReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonIssuing, "CertificatesReady: dev-ca-bundle is not written yet; also APIServerReady (Unavailable), ControllersLeading (SchedulerNotLeading)", 1, 1); err != nil {
+		if err := certificatesFirst(); err != nil {
 			return err
 		}
 		return expectProgressing(t, cp, lodiav1alpha1.ReasonLatestGenerationNotObserved,
-			"generation 2 is not taken up yet: CertificatesReady at 1, APIServerReady at 1, AccessReady at 1, AddonsApplied at 1, Reachable at 1, ControllersLeading at 1")
+			"generation 2 is not taken up yet: APIServerReady at 1, AccessReady at 1, AddonsApplied at 1, Reachable at 1, ControllersLeading at 1")
 	})
 }
 
@@ -190,7 +193,7 @@ func TestAMissingInputLeavesReadyAtTheObjectsGeneration(t *testing.T) {
 			return err
 		}
 		return expectProgressing(t, cp, lodiav1alpha1.ReasonLatestGenerationNotObserved,
-			"generation 2 is not taken up yet: CertificatesReady at 1, APIServerReady at 1, AccessReady at 1, AddonsApplied at 1, Reachable at 1")
+			"generation 2 is not taken up yet: AccessReady at 1, AddonsApplied at 1, Reachable at 1")
 	})
 
 	apiServerCounts(t, cp, unready)
@@ -200,7 +203,7 @@ func TestAMissingInputLeavesReadyAtTheObjectsGeneration(t *testing.T) {
 }
 
 func TestProgressingNamesTheLagAfterUnsupportedAndBeforeTheRollout(t *testing.T) {
-	const generationTwo = "generation 2 is not taken up yet: CertificatesReady at 1, APIServerReady at 1, AccessReady at 1, AddonsApplied at 1, Reachable at 1, ControllersLeading at 1"
+	const generationTwo = "generation 2 is not taken up yet: AccessReady at 1, AddonsApplied at 1, Reachable at 1, ControllersLeading at 1"
 	cp := ran(t, "v1.38.0", func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}
 	})

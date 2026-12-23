@@ -46,7 +46,7 @@ func highAvailability(spec *lodiav1alpha1.ControlPlaneSpec) {
 
 func operatorAt(c client.WithWatch, rev string) *controlplane.Reconciler {
 	b := buildertest.Builder(c, apiReader, rev)
-	b.Parts.BackendTrafficPolicy, b.Parts.DiscoveryNamespace, b.Parts.Secrets = true, discoveryNamespace, k8s
+	b.Parts.BackendTrafficPolicy, b.Parts.DiscoveryNamespace = true, discoveryNamespace
 	return buildertest.Drive(b)
 }
 

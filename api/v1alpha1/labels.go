@@ -3,14 +3,6 @@
 
 package v1alpha1
 
-import (
-	"crypto/sha256"
-	"encoding/binary"
-	"encoding/hex"
-	"maps"
-	"slices"
-)
-
 // The labels, annotations and finalizers Lodia's controllers and its users share, each with its writer.
 const (
 	// ControlPlaneLabel marks every object Lodia creates for a control plane; its value is the ControlPlane's name.
@@ -26,9 +18,6 @@ const (
 
 	// ControlPlaneUIDLabel, written by the builder, on an etcd claim keeps a ControlPlane recreated under the same name from starting on the old one's data; on the ConfigMap of a ControlPlane's public discovery documents it names the ControlPlane the documents are served for.
 	ControlPlaneUIDLabel = "lodia.io/control-plane-uid"
-
-	// EtcdCertificatesLabel, written by PKI, marks an etcd certificate Secret with its generation, which the builder counts.
-	EtcdCertificatesLabel = "lodia.io/etcd-certificates"
 
 	// DefaultClassAnnotation "true", set by the platform, makes a DatastoreClass the default.
 	DefaultClassAnnotation = "lodia.io/is-default-class"
@@ -48,9 +37,6 @@ const (
 
 	// EtcdReconcileRequestedAnnotation, written by the builder on an Etcd together with etcd-druid's druid.gardener.cloud/operation: reconcile, records the request as "<generation>/<operator revision>/<run ID>", the run ID being that of etcd-druid's status.lastOperation when the request landed, empty when it had written none; the request is served once etcd-druid's annotation is gone and a reconcile succeeded under another run ID.
 	EtcdReconcileRequestedAnnotation = "lodia.io/etcd-reconcile-requested"
-
-	// DataHashAnnotation, written by PKI on every Secret it writes but a ComponentCredential's, holds DataHash of the Secret's data, so that the builder hashes a restart-only Secret into a pod template from its metadata alone.
-	DataHashAnnotation = "lodia.io/data-hash"
 
 	// ClientTrustReductionTimeAnnotation, written by PKI on <cp>-client-ca, is the time, RFC 3339 in UTC, of the last pass whose write dropped from the stored bundle a self-issued certificate, the client CA's or another, expired or not, or any other certificate not yet expired, but for a request CA 24 h 5 min or more after its successor's issuance, unless the time on <cp>-cakey-kubeconfig-requests has come, the end of a rotation of the request CA, when every request CA the write drops counts, or that found no stored bundle or one without the annotation, or a second past the stored time when that is later; every other write carries it on.
 	ClientTrustReductionTimeAnnotation = "lodia.io/client-trust-reduction-time"
@@ -81,7 +67,7 @@ const (
 	// A Backup that carries it under another UID, or without its Completed status, is a copy that came back without the status saying where its data is, and is never sealed again.
 	SealedUIDAnnotation = "lodia.io/sealed-uid"
 
-	// DecidedUIDAnnotation, written by the PKI controller on a CredentialRotation once it has decided the object, by starting or taking over a rotation or refusing the object, holds the object's UID.
+	// DecidedUIDAnnotation, written by PKI on a CredentialRotation once it has decided the object, by starting or taking over a rotation or refusing the object, holds the object's UID.
 	// An object that carries it asks for nothing again, whatever UID it holds, since a restore through the API gives every object a new UID and no status.
 	// Once set, the admission policy credentialrotations.lodia.io refuses to change or remove it.
 	DecidedUIDAnnotation = "lodia.io/decided-uid"
@@ -95,16 +81,3 @@ const (
 	// ComponentCredentialFinalizer, held by PKI from its first write in the tenant, keeps a ComponentCredential until its ServiceAccount and binding are deleted there and its Secret in the namespace, or until its ControlPlane is gone.
 	ComponentCredentialFinalizer = "lodia.io/component-credential"
 )
-
-// DataHash is the hex SHA-256 over a Secret's keys in order, each key and its value prefixed by its length.
-func DataHash(data map[string][]byte) string {
-	var b []byte
-	for _, key := range slices.Sorted(maps.Keys(data)) {
-		b = binary.BigEndian.AppendUint64(b, uint64(len(key)))
-		b = append(b, key...)
-		b = binary.BigEndian.AppendUint64(b, uint64(len(data[key])))
-		b = append(b, data[key]...)
-	}
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
-}

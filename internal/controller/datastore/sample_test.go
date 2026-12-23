@@ -41,6 +41,7 @@ import (
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/metrics"
 	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/testenv"
 	"go.lodia.io/lodia/internal/testetcd"
@@ -81,7 +82,7 @@ func samplePass(t *testing.T, r *datastore.SampleReconciler, key types.Namespace
 	return result
 }
 
-func servedSample(t *testing.T, r *datastore.SampleReconciler, cp *lodiav1alpha1.ControlPlane) datastore.EtcdSample {
+func servedSample(t *testing.T, r *datastore.SampleReconciler, cp *lodiav1alpha1.ControlPlane) metrics.EtcdSample {
 	t.Helper()
 	sample, ok := r.Sample(client.ObjectKeyFromObject(cp), cp.UID)
 	if !ok {
@@ -684,7 +685,7 @@ func TestEachSampleStandsAMinuteWhateverItsPassTook(t *testing.T) {
 		return dialURL(endpoint)(ctx, etcd)
 	}
 	key := client.ObjectKeyFromObject(cp)
-	at := func(offset time.Duration) (datastore.EtcdSample, bool) {
+	at := func(offset time.Duration) (metrics.EtcdSample, bool) {
 		t.Helper()
 		clk.SetTime(sampledAt.Add(offset))
 		return r.Sample(key, cp.UID)
@@ -752,7 +753,6 @@ func formedControlPlane(t *testing.T, ns, name string) *lodiav1alpha1.ControlPla
 	t.Helper()
 	createClass(t, newClass(ns, "Delete"))
 	create(t, controlPlane(ns, name, ns))
-	writeGeneration(t, ns, name, 1)
 	waitEtcd(t, ns, name, namesGeneration(1))
 	readyOn(t, ns, name, 1)
 	return getControlPlane(t, ns, name)

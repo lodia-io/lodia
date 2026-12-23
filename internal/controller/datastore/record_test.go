@@ -38,8 +38,8 @@ func leftAlone(t *testing.T) string {
 
 func passOver(t *testing.T, r *controlplane.Reconciler, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
-	if result, err := passOf(t, r, cp.Namespace, cp.Name); err != nil || result.RequeueAfter != 0 {
-		t.Fatalf("the pass returned %+v, %v, want neither a requeue nor an error", result, err)
+	if result, err := passOf(t, r, cp.Namespace, cp.Name); err != nil || result.RequeueAfter != time.Minute {
+		t.Fatalf("the pass returned %+v, %v, want the minute of the certificates and no error", result, err)
 	}
 }
 
@@ -127,7 +127,7 @@ func TestARecordIsDecidedAgainUntilAPassFindsIt(t *testing.T) {
 			}
 			r.Client = k8s
 			buildertest.Drive(r)
-			passOver(t, r, cp)
+			mustPass(t, r, ns, row.name)
 			wantRecord(t, cp, told)
 			passOver(t, r, cp)
 			if got := datastore.Latched(r.Datastore.Latches, client.ObjectKeyFromObject(cp)); got != nil {
@@ -157,7 +157,7 @@ func TestARestoreToldOfAPausedOrDeletedTenantIsNotRecorded(t *testing.T) {
 			cp := waiting(t, ns, name, r)
 			change(t, cp)
 			tell(r.Datastore.Latches, cp, toldAt(name+"-etcd-0", restoredAt, lodiav1alpha1.MemberRestoreFromSnapshots))
-			passOver(t, r, cp)
+			mustPass(t, r, cp.Namespace, cp.Name)
 			if got := liveRecord(t, cp); got != (lodiav1alpha1.MemberRestoreStatus{}) {
 				t.Errorf("the pass recorded %+v, want nothing", got)
 			}

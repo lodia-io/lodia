@@ -17,7 +17,7 @@ Three are not like that:
 
 - A new key in place of a lost one cuts off everything that trusts the old one.
   Lodia used to make it and report `Issued`, while every node, every token or the encrypted data was lost.
-- A tenant has run if it has etcd certificates of its own, since the first pass writes those last, after every CA and key.
+- A tenant has run if it has etcd certificates of its own, since the first run writes those last, after every CA and key.
 - A new request CA cuts off nobody: the bundle keeps the old one until all that it signed has expired.
   To wait for a person would lock people out for one deleted Secret.
 - The CAs of the front proxy and the tunnel would mend by themselves.
@@ -25,8 +25,8 @@ Three are not like that:
 
 ## Consequences
 
-- **The etcd certificates have to stay the last thing that a first pass writes.**
-  A key that came after them would be taken for lost if that pass failed in between.
+- **The etcd certificates have to stay the last thing that a first run writes.**
+  A key that came after them would be taken for lost if that run failed in between.
 - **`<cp>-client-ca` is the one record of what the running API servers trust.**
   So a rotation never writes one of its own, and does not start without it.
   If it is lost, PKI writes it again as it was, from `replaced.crt` in the Secrets of the kubelet signer and the request CA.

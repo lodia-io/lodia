@@ -114,7 +114,7 @@ func TestAHeldOrWaitingPassNamesANewReplicasExitAndComesBackWithin15s(t *testing
 			cp := running(t)
 			pause(t, cp)
 			if c.waits {
-				setFalse(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Renewing")
+				takeSecrets(t, cp, frontProxyKey)
 			}
 			component := "kube-controller-manager"
 			current, _ := stuck(t, cp, component)
@@ -201,8 +201,8 @@ func TestAPassAtRestReadsNoReplicaSetOrPod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.RequeueAfter != 0 {
-		t.Errorf("a pass at rest comes back after %s", result.RequeueAfter)
+	if result.RequeueAfter < 24*time.Hour {
+		t.Errorf("a pass at rest comes back after %s, long before the first certificate is due", result.RequeueAfter)
 	}
 }
 

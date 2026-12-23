@@ -5,14 +5,12 @@ package workloads
 
 import (
 	"context"
-	"slices"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
-	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -27,14 +25,13 @@ import (
 	"go.lodia.io/lodia/internal/envoygateway"
 )
 
-// Watch has b watch what the parts read, but for the ControlPlane itself.
+// Watch has b watch what the parts read, but for the ControlPlane itself and its Secrets.
 func (p *Parts) Watch(mgr ctrl.Manager, b *builder.Builder) error {
 	b.Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).
 		Owns(&corev1.ConfigMap{}, builder.OnlyMetadata).
 		Owns(&networkingv1.NetworkPolicy{}).
 		Owns(&policyv1.PodDisruptionBudget{}).
-		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(controlPlaneOf), builder.WithPredicates(predicate.NewPredicateFuncs(p.watches))).
 		Watches(&lodiav1alpha1.ControlPlane{}, handler.EnqueueRequestsFromMapFunc(p.replacements), builder.WithPredicates(replaced))
 	if p.DiscoveryURL != "" {
 		changed := builder.WithPredicates(predicate.ResourceVersionChangedPredicate{})
@@ -75,24 +72,4 @@ func (p *Parts) replacements(ctx context.Context, source client.Object) []reconc
 		}
 	}
 	return out
-}
-
-func controlPlaneOf(_ context.Context, secret client.Object) []reconcile.Request {
-	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: secret.GetNamespace(), Name: secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]}}}
-}
-
-func (p *Parts) watches(secret client.Object) bool {
-	cp, ok := secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
-	return ok && (slices.Contains(restartOnlyNames(cp), secret.GetName()) || secret.GetName() == lodiav1alpha1.ClientCASecret.Name(cp) ||
-		p.DiscoveryURL != "" && secret.GetName() == lodiav1alpha1.ServiceAccountKeysSecret.Name(cp))
-}
-
-func restartOnlyNames(cp string) []string {
-	var names []string
-	for _, secrets := range restartOnly {
-		for _, s := range secrets {
-			names = append(names, s.Name(cp))
-		}
-	}
-	return names
 }

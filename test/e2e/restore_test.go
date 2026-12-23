@@ -11,9 +11,11 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"fmt"
 	"maps"
@@ -885,18 +887,18 @@ func controllerManagerAt(ctx context.Context, k8s client.Client, key client.Obje
 }
 
 func hashOf(obj client.Object) string {
+	h := sha256.New()
 	switch o := obj.(type) {
 	case *corev1.Secret:
-		return lodiav1alpha1.DataHash(o.Data)
-	case *corev1.ConfigMap:
-		data := make(map[string][]byte, len(o.Data))
-		for k, v := range o.Data {
-			data[k] = []byte(v)
+		for _, key := range slices.Sorted(maps.Keys(o.Data)) {
+			_, _ = fmt.Fprintf(h, "%q=%q\n", key, o.Data[key])
 		}
-		return lodiav1alpha1.DataHash(data)
-	default:
-		return ""
+	case *corev1.ConfigMap:
+		for _, key := range slices.Sorted(maps.Keys(o.Data)) {
+			_, _ = fmt.Fprintf(h, "%q=%q\n", key, o.Data[key])
+		}
 	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func readHash(ctx context.Context, c client.Client, written client.Object) (string, error) {

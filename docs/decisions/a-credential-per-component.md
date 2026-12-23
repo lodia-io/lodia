@@ -52,7 +52,6 @@ Decided 2026-12-18.
 - A stopped operator ends no component for six days, or at least half a tenant's cap.
 - `AccessReady` turning True wakes only a credential that has not reached the tenant yet, and none before the release.
   So a tenant that makes it alternate brings no more tokens or writes.
-- Each renewal costs a pass of PKI, which every Secret its `ControlPlane` controls wakes.
 - A restore that kept the source's identity would have to decide adoption again.
 
 ## Code

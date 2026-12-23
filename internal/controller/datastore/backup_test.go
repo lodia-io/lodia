@@ -47,6 +47,7 @@ import (
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
+	"go.lodia.io/lodia/internal/metrics"
 	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/rehearsal"
 	"go.lodia.io/lodia/internal/testenv"
@@ -72,13 +73,12 @@ func newSource(t *testing.T, etcd *testetcd.Config, before func(*source)) *sourc
 	}
 	create(t, controlPlane(s.ns, sourceName, s.ns))
 	s.uid = getControlPlane(t, s.ns, sourceName).UID
-	writeGeneration(t, s.ns, sourceName, 1)
 	waitEtcd(t, s.ns, sourceName, namesGeneration(1))
-	s.keys = []byte("apiVersion: apiserver.config.k8s.io/v1\nkind: EncryptionConfiguration\nresources:\n- resources: [secrets]\n  providers:\n  - aescbc: {keys: [{name: key-2, secret: c2Vjb25k}]}\n  - aescbc: {keys: [{name: key-1, secret: Zmlyc3Q=}]}\n")
-	create(t, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: sourceName + "-encryption-config", Namespace: s.ns, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: sourceName}},
-		Data:       map[string][]byte{lodiav1alpha1.EncryptionConfigKey: s.keys},
-	})
+	keys := &corev1.Secret{}
+	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: s.ns, Name: sourceName + "-encryption-config"}, keys); err != nil {
+		t.Fatal(err)
+	}
+	s.keys = keys.Data[lodiav1alpha1.EncryptionConfigKey]
 	readyOn(t, s.ns, sourceName, 1)
 	runMembers(t, s.ns, sourceName, true)
 	return s
@@ -143,11 +143,11 @@ func (r readsJobsIn) List(ctx context.Context, list client.ObjectList, opts ...c
 	return r.Reader.List(ctx, list, opts...)
 }
 
-func (s *source) sampled(key types.NamespacedName, uid types.UID) (datastore.EtcdSample, bool) {
+func (s *source) sampled(key types.NamespacedName, uid types.UID) (metrics.EtcdSample, bool) {
 	if key != (types.NamespacedName{Namespace: s.ns, Name: sourceName}) || uid != s.uid {
-		return datastore.EtcdSample{}, false
+		return metrics.EtcdSample{}, false
 	}
-	return datastore.EtcdSample{DBSize: new(int64(50 << 20))}, true
+	return metrics.EtcdSample{DBSize: new(int64(50 << 20))}, true
 }
 
 func (s *source) dial(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
@@ -803,7 +803,6 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 		ns := namespace(t)
 		createClass(t, newClass(ns, "Retain"))
 		create(t, controlPlane(ns, sourceName, ns))
-		writeGeneration(t, ns, sourceName, 1)
 		waitEtcd(t, ns, sourceName, namesGeneration(1))
 		readyOn(t, ns, sourceName, 1)
 		finalBackup(t, ns, (&source{ns: ns}).reconciler(cached), readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, "the ControlPlane's class "+ns+" has no backup store"))
@@ -852,7 +851,7 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 		create(t, controlPlane(ns, sourceName, ns))
 		r := (&source{ns: ns}).reconciler(cached)
 		createBackup(t, ns, "b", nil)
-		passes(t, r, ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "DatastoreReady of src is False (WaitingForCertificates)"))
+		passes(t, r, ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "DatastoreReady of src is False (Provisioning)"))
 		if getBackup(t, ns, "b").Status.StartTime != nil {
 			t.Fatal("a Backup of a ControlPlane without a ready etcd started")
 		}
@@ -1057,7 +1056,7 @@ func TestABackupDeletedBeforeItIsSealedGoesWithItsPartialCopy(t *testing.T) {
 	cp := controlPlane(src.ns, "restored", src.ns)
 	cp.Spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: backup.Name}}
 	create(t, cp)
-	writeGeneration(t, src.ns, cp.Name, 1)
+	plantGeneration(t, src.ns, cp.Name)
 	waitCondition(t, src.ns, cp.Name, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForBackup, "Backup b is Copying: ")
 	if err := k8s.Delete(t.Context(), getBackup(t, src.ns, backup.Name)); err != nil {
 		t.Fatal(err)
@@ -1128,9 +1127,10 @@ func TestBackupReadyWithoutAStoreToAnswerFor(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
 	createClass(t, newClass(ns, "Retain"))
+	unblock := blockCertificates(t, ns, "plain")
 	create(t, controlPlane(ns, "plain", ns))
 	waitBackupReady(t, ns, "plain", metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "this ControlPlane has no Etcd yet")
-	writeGeneration(t, ns, "plain", 1)
+	unblock()
 	waitBackupReady(t, ns, "plain", metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, "Etcd plain-etcd has no backup store: its class has none")
 
 	var managers []string

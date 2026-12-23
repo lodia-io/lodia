@@ -642,7 +642,7 @@ func reconcileErrors() []testCase {
 		{
 			name: alert + " on each side of 5%, and without reconciles",
 			series: join(
-				reconciles("controlplane", 6, 94, "", 60), reconciles("pki", 4, 96, "", 60), reconciles("tenant", 0, 0, "", 60),
+				reconciles("controlplane", 6, 94, "", 60), reconciles("health", 4, 96, "", 60), reconciles("tenant", 0, 0, "", 60),
 			),
 			checks: []check{
 				{900, alert, nil}, {930, alert, []alertLabels{controlplane}}, {1500, alert, []alertLabels{controlplane}},

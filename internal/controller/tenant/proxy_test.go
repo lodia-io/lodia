@@ -62,7 +62,7 @@ func TestATenantWhosePodsDoNotDialAnIPHostGetsApiserverProxyWithoutTheTunnel(t *
 			ctx := t.Context()
 			cp := controlPlane(t, c.namespace, c.mode)
 			publishNameHost(t, cp)
-			reconcilePKI(t, gatewayIssuer(), cp)
+			writeCertificates(t, gatewayIssuer(), cp)
 			admin := startTenant(t, cp)
 			setDial(t, admin.host)
 			setAPIServerReady(t, cp)

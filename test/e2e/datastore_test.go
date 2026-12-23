@@ -10,7 +10,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -41,7 +40,7 @@ const (
 
 func TestDatastoreOnKind(t *testing.T) {
 	var k8s client.Client
-	f := features.New("the PKI controller and the builder with etcd-druid").
+	f := features.New("the builder with etcd-druid").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
 			create(ctx, t, k8s, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tenant}})
@@ -240,7 +239,7 @@ func deleteControlPlane(ctx context.Context, k8s client.Client, key client.Objec
 
 func issued(ctx context.Context, k8s client.Client, generation int) error {
 	secrets := &corev1.SecretList{}
-	if err := k8s.List(ctx, secrets, client.InNamespace(tenant), client.MatchingLabels{lodiav1alpha1.EtcdCertificatesLabel: strconv.Itoa(generation)}); err != nil {
+	if err := k8s.List(ctx, secrets, client.InNamespace(tenant), client.MatchingLabels{lodiav1alpha1.ControlPlaneLabel: controlPlane}); err != nil {
 		return err
 	}
 	var names []string
@@ -251,7 +250,7 @@ func issued(ctx context.Context, k8s client.Client, generation int) error {
 	}
 	for _, certificate := range contract.EtcdCertificateRoles() {
 		if name := contract.EtcdCertificateSecretName(controlPlane, certificate, generation); !slices.Contains(names, name) {
-			return fmt.Errorf("%s is missing; generation %d holds %s", name, generation, strings.Join(names, ", "))
+			return fmt.Errorf("%s is missing among %s", name, strings.Join(names, ", "))
 		}
 	}
 	return nil

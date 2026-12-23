@@ -58,7 +58,7 @@ func loadSet(t *testing.T, files map[string][]byte) *sakeys.Set {
 
 func render(t *testing.T, issuer string) map[string]string {
 	t.Helper()
-	data, err := discovery.Render(issuer, loadSet(t, keyFiles(t)))
+	data, err := discovery.Render(issuer, loadSet(t, keyFiles(t)).Keys)
 	if err != nil {
 		t.Fatal(err)
 	}

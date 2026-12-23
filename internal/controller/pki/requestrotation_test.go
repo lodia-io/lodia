@@ -17,7 +17,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clocktesting "k8s.io/utils/clock/testing"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -55,13 +54,13 @@ func startOf(ca *x509.Certificate) time.Time {
 	return ca.NotBefore.Add(certs.Backdate)
 }
 
-func startedRequestRotation(t *testing.T, r *pki.Reconciler, clock *clocktesting.FakePassiveClock, cp *lodiav1alpha1.ControlPlane, o *lodiav1alpha1.CredentialRotation) (*x509.Certificate, *x509.Certificate) {
+func startedRequestRotation(t *testing.T, r *pki.Part, clock *clocktesting.FakePassiveClock, cp *lodiav1alpha1.ControlPlane, o *lodiav1alpha1.CredentialRotation) (*x509.Certificate, *x509.Certificate) {
 	t.Helper()
 	before := readRequestCAs(t, cp)
 	pass(t, r, clock, cp)
 	s := readRequestCAs(t, cp)
 	if s.ca.Equal(before.ca) {
-		t.Fatal("the pass started no rotation of the request CA")
+		t.Fatal("the run started no rotation of the request CA")
 	}
 	if uidOn(t, s.secret) != o.UID {
 		t.Fatalf("the new request CA names %q, want %s", uidOn(t, s.secret), o.UID)
@@ -94,7 +93,7 @@ func TestARequestCARotationRunsFromItsStartToCompleted(t *testing.T) {
 	}
 	pass(t, r, clock, cp)
 	if s := readRequestCAs(t, cp); !containsCert(s.bundle, fresh) || !containsCert(s.bundle, old) || !containsCert(s.record, old) {
-		t.Fatalf("the pass after the start left the bundle holding %v and the record %v", subjects(s.bundle), subjects(s.record))
+		t.Fatalf("the run after the start left the bundle holding %v and the record %v", subjects(s.bundle), subjects(s.record))
 	}
 	prepared := expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 	if prepared.Status.DistrustTime == nil || !prepared.Status.DistrustTime.Time.Equal(start.Add(time.Hour)) {
@@ -141,15 +140,15 @@ func TestARequestCARotationRunsFromItsStartToCompleted(t *testing.T) {
 	reconcileOnce(t, r, cp)
 	done := expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 	if done.Status.CompletionTime == nil || !done.Status.CompletionTime.Time.Equal(ended) {
-		t.Errorf("completionTime is %v, want the time of the pass after Tenant's report, %s", done.Status.CompletionTime, ended)
+		t.Errorf("completionTime is %v, want the time of the run after Tenant's report, %s", done.Status.CompletionTime, ended)
 	}
 	clock.SetTime(clock.Now().Add(time.Hour))
 	reconcileOnce(t, r, cp)
 	if got := reductionOf(t, cp); got != stampOf(moved) {
-		t.Errorf("a pass after the end moved the stamp from %s to %s", stampOf(moved), got)
+		t.Errorf("a run after the end moved the stamp from %s to %s", stampOf(moved), got)
 	}
 	if s := readRequestCAs(t, cp); !s.ca.Equal(fresh) || !distrustOn(t, s.secret).Equal(left) {
-		t.Error("a pass after the end changed the request CA's Secret")
+		t.Error("a run after the end changed the request CA's Secret")
 	}
 }
 
@@ -161,7 +160,7 @@ func TestAPreparedRequestCARotationRequeuesForTheTimeOnItsSecret(t *testing.T) {
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 	clock.SetTime(startOf(fresh).Add(9 * time.Minute))
 	if result := reconcileOnce(t, r, cp); result.RequeueAfter > time.Minute {
-		t.Errorf("the Prepared pass a minute before the time on the request CA's Secret requeues after %s, want at most 1m0s", result.RequeueAfter)
+		t.Errorf("the Prepared run a minute before the time on the request CA's Secret requeues after %s, want at most 1m0s", result.RequeueAfter)
 	}
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 }
@@ -250,7 +249,7 @@ func TestADropOfTheOldRequestCAsWhoseBundleWriteFailsIsCompletedOnlyOnceTenantRe
 	}
 	reconcileOnce(t, r, cp)
 	if d := readRequestCAs(t, cp); containsCert(d.bundle, old) || len(d.record) != 0 {
-		t.Fatal("the next pass left the old request CA in the bundle or the record")
+		t.Fatal("the next run left the old request CA in the bundle or the record")
 	}
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
 	reportTrustLost(t, cp)
@@ -283,10 +282,10 @@ func TestAPassThatEmptiesARecordTheBundleOutlivedDatesTheOldRequestCAsDeparture(
 	left := clock.Now().UTC().Truncate(time.Second)
 	s := readRequestCAs(t, cp)
 	if len(s.record) != 0 {
-		t.Fatalf("the next pass left the record holding %v", subjects(s.record))
+		t.Fatalf("the next run left the record holding %v", subjects(s.record))
 	}
 	if got := distrustOn(t, s.secret); !got.Equal(left) {
-		t.Errorf("the write that emptied the record left the time at %s, want the pass's, %s", got, left)
+		t.Errorf("the write that emptied the record left the time at %s, want the run's, %s", got, left)
 	}
 	if got := expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); got.Status.DistrustTime == nil || !got.Status.DistrustTime.Time.Equal(left) {
 		t.Errorf("distrustTime is %v, want the time the old request CA left the record, %s", got.Status.DistrustTime, left)
@@ -345,7 +344,7 @@ func TestNoRotationOfTheRequestCAStartsWhileTheClientCACannotSignOrTheBundleIsGo
 			t.Fatal("a rotation of the request CA started while the bundle was gone")
 		}
 		if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); !strings.Contains(message, "dev-client-ca was gone") {
-			t.Errorf("the object says %q, want the bundle the pass found gone named", message)
+			t.Errorf("the object says %q, want the bundle the run found gone named", message)
 		}
 		if marked(t, o) {
 			t.Error("an object that started nothing was marked")
@@ -452,7 +451,7 @@ func TestATimeALoweringOrATakeOverBringsIsRecordedBeforeTheOldRequestCAsLeave(t 
 				}
 				if write == "recorded" {
 					pass(t, r, clock, cp)
-					kept("after the pass that brought the time", startOf(fresh))
+					kept("after the run that brought the time", startOf(fresh))
 					pass(t, r, clock, cp)
 					left()
 					return
@@ -460,7 +459,7 @@ func TestATimeALoweringOrATakeOverBringsIsRecordedBeforeTheOldRequestCAsLeave(t 
 				r.Client = failingApply{Client: controller, secret: "dev-cakey-kubeconfig-requests"}
 				reconcileFails(t, r, cp)
 				r.Client = controller
-				kept("after the pass that brought the time and could not write it", asked)
+				kept("after the run that brought the time and could not write it", asked)
 				if err := k8s.Delete(t.Context(), asker); err != nil {
 					t.Fatal(err)
 				}
@@ -528,7 +527,7 @@ func TestATakeOverOfTheRequestCAsRotationWhoseWriteFailsIsNeitherMarkedNorRefuse
 	reconcileFails(t, r, cp)
 	r.Client = controller
 	if ready := meta.FindStatusCondition(freshRotation(t, hurry).Status.Conditions, lodiav1alpha1.ConditionReady); ready != nil || marked(t, hurry) {
-		t.Fatalf("hurry reads %+v and is marked %t after the write of the take-over failed, want neither, for the next pass", ready, marked(t, hurry))
+		t.Fatalf("hurry reads %+v and is marked %t after the write of the take-over failed, want neither, for the next run", ready, marked(t, hurry))
 	}
 	pass(t, r, clock, cp)
 	if got := uidOn(t, readRequestCAs(t, cp).secret); got != hurry.UID {
@@ -591,7 +590,7 @@ func TestARenewalOfTheRequestCAAfterItsRotationKeepsTheUIDDropsTheTimeAndStampsN
 	reconcileOnce(t, r, cp)
 	s = readRequestCAs(t, cp)
 	if !containsCert(s.bundle, s.ca) || !containsCert(s.bundle, fresh) || !containsCert(s.record, fresh) {
-		t.Fatalf("the pass after the renewal left the bundle %v and the record %v, want the renewed CA kept its day", subjects(s.bundle), subjects(s.record))
+		t.Fatalf("the run after the renewal left the bundle %v and the record %v, want the renewed CA kept its day", subjects(s.bundle), subjects(s.record))
 	}
 	if got := reductionOf(t, cp); got != stamp {
 		t.Errorf("the renewal moved the bundle's stamp from %s to %s", stamp, got)
@@ -872,7 +871,7 @@ func TestDeletingARequestCARotationsObjectAtAnyStageChangesNothing(t *testing.T)
 			clock.SetTime(clock.Now().Add(time.Hour))
 			reconcileOnce(t, r, cp)
 			if again := readRequestCAs(t, cp); !again.ca.Equal(fresh) || !distrustOn(t, again.secret).Equal(distrustOn(t, d.secret)) || containsCert(again.bundle, old) {
-				t.Error("a pass after the end changed the request CA's record")
+				t.Error("a run after the end changed the request CA's record")
 			}
 		})
 	}
@@ -1027,7 +1026,7 @@ func TestBothCredentialsRotateAtOnceAndTheirOldOnesLeaveInOneStampedWrite(t *tes
 	reconcileOnce(t, r, cp)
 	d, q := readClientCAs(t, cp), readRequestCAs(t, cp)
 	if containsCert(d.bundle, first.ca) || len(d.replaced) != 0 || containsCert(q.bundle, oldRequests) || len(q.record) != 0 {
-		t.Fatalf("one pass left the old client CA on %v and the old request CA on %v", subjects(d.replaced), subjects(q.record))
+		t.Fatalf("one run left the old client CA on %v and the old request CA on %v", subjects(d.replaced), subjects(q.record))
 	}
 	moved := reductionOf(t, cp)
 	if moved == before {
@@ -1230,7 +1229,7 @@ func TestTheMarkOfARequestCARotationFollowsTheSecretThatNamesIt(t *testing.T) {
 	expectMarked(t, o)
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 	if again := readRequestCAs(t, cp); !again.ca.Equal(s.ca) || uidOn(t, again.secret) != o.UID {
-		t.Error("the pass after a refused mark started another rotation")
+		t.Error("the run after a refused mark started another rotation")
 	}
 }
 
@@ -1244,45 +1243,6 @@ func TestTheRequestCAsSecretNeverCarriesKubeletCertificates(t *testing.T) {
 		t.Error("rotation-kubelet-certificates put on the request CA's Secret stayed")
 	}
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
-}
-
-func TestWhereThePassReturnsEarlyTheObjectsOfTheRequestCASayWhy(t *testing.T) {
-	t.Run("paused", func(t *testing.T) {
-		cp, r, clock := rotatingTenant(t, "request-rotation-paused")
-		o := newRotation(t, cp, "rotate", 0, ofRequestCA)
-		fresh := freshControlPlane(t, cp)
-		fresh.Spec.Paused = new(true)
-		if err := k8s.Update(t.Context(), fresh); err != nil {
-			t.Fatal(err)
-		}
-		pass(t, r, clock, cp)
-		expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPaused)
-	})
-	t.Run("blocked", func(t *testing.T) {
-		cp, r, clock := rotatingTenant(t, "request-rotation-blocked")
-		o := newRotation(t, cp, "rotate", 0, ofRequestCA)
-		holdSecret(t, cp)
-		pass(t, r, clock, cp)
-		expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
-	})
-	t.Run("missing from the cache alone", func(t *testing.T) {
-		cp, r, _ := rotatingTenant(t, "request-rotation-cache-miss")
-		o := newRotation(t, cp, "rotate", 0, ofRequestCA)
-		r.Client = missingFromTheCache{Client: controller}
-		reconcileOnce(t, r, cp)
-		if ready := meta.FindStatusCondition(freshRotation(t, o).Status.Conditions, lodiav1alpha1.ConditionReady); ready != nil {
-			t.Fatalf("a ControlPlane missing from the cache alone wrote %s", ready.Reason)
-		}
-	})
-	t.Run("gone", func(t *testing.T) {
-		cp, r, clock := rotatingTenant(t, "request-rotation-gone")
-		o := newRotation(t, cp, "rotate", 0, ofRequestCA)
-		if err := k8s.Delete(t.Context(), cp); err != nil {
-			t.Fatal(err)
-		}
-		pass(t, r, clock, cp)
-		expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound)
-	})
 }
 
 type refusingNthWrite struct {
@@ -1316,7 +1276,7 @@ func rotateRequestCARefusing(t *testing.T, namespace string, nth int) int {
 	var rotated *x509.Certificate
 	for p := 1; ; p++ {
 		if p > 20 {
-			t.Fatal("the rotation did not end in 20 passes")
+			t.Fatal("the rotation did not end in 20 runs")
 		}
 		if now := time.Now(); now.After(clock.Now()) {
 			clock.SetTime(now)
@@ -1324,9 +1284,9 @@ func rotateRequestCARefusing(t *testing.T, namespace string, nth int) int {
 		before := readRequestCAs(t, cp)
 		stamp := reductionOf(t, cp)
 		previous := writes
-		_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+		_, err := attempt(t, r, cp)
 		if err != nil && (nth <= previous || nth > writes) {
-			t.Fatalf("pass %d failed though it refused no write: %v", p, err)
+			t.Fatalf("run %d failed though it refused no write: %v", p, err)
 		}
 		now := clock.Now()
 		after := readRequestCAs(t, cp)
@@ -1334,24 +1294,24 @@ func rotateRequestCARefusing(t *testing.T, namespace string, nth int) int {
 			if rotated == nil {
 				rotated = after.ca
 			} else if !after.ca.Equal(rotated) {
-				t.Errorf("pass %d issued a second request CA for one object", p)
+				t.Errorf("run %d issued a second request CA for one object", p)
 			}
 		}
 		if containsCert(before.bundle, old) && !containsCert(after.bundle, old) {
 			if at, err := time.Parse(time.RFC3339, string(before.secret.Data["rotation-distrust-time"])); err != nil || now.Before(at) {
-				t.Errorf("pass %d dropped the old request CA before the time on its Secret", p)
+				t.Errorf("run %d dropped the old request CA before the time on its Secret", p)
 			}
 			if reductionOf(t, cp) == stamp {
-				t.Errorf("pass %d dropped the old request CA and left the bundle's stamp", p)
+				t.Errorf("run %d dropped the old request CA and left the bundle's stamp", p)
 			}
 		}
 		if rotated != nil && containsCert(after.bundle, old) && !containsCert(after.record, old) {
-			t.Errorf("after pass %d the record lost the old request CA the bundle still holds", p)
+			t.Errorf("after run %d the record lost the old request CA the bundle still holds", p)
 		}
 		if rotated != nil && !containsCert(after.bundle, old) && !containsCert(after.record, old) {
 			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
 			if at := distrustOn(t, after.secret); now.Before(at) {
-				t.Errorf("the rotation ended with the time %s on its Secret, after the pass at %s", at, now)
+				t.Errorf("the rotation ended with the time %s on its Secret, after the run at %s", at, now)
 			}
 			return writes
 		}

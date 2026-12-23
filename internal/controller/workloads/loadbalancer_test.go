@@ -144,7 +144,7 @@ func TestAHeldPassTriesARefusedServiceItLeavesAsStored(t *testing.T) {
 	})
 	taken := meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady).ObservedGeneration
 	pause(t, cp)
-	changeSpec(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
+	update(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.Endpoint.LoadBalancer.LoadBalancerSourceRanges = []lodiav1alpha1.CIDR{"198.51.100.0/24"}
 	})
 	refusing := refusingApplies(t, unpaused(), "Service", corev1.Resource("services"), "dev-kube-apiserver")
@@ -192,7 +192,7 @@ func TestAHeldPassAfterTheServiceIsReleasedReportsItsLoadBalancer(t *testing.T) 
 		t.Fatalf("LoadBalancerReady is %+v, want ObjectsControlledElsewhere", elsewhere)
 	}
 	setOwners(nil)
-	changeSpec(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
+	update(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.Endpoint.LoadBalancer.LoadBalancerSourceRanges = []lodiav1alpha1.CIDR{"198.51.100.0/24"}
 	})
 	passOf(t, operatorAt(unpaused(), next), cp)
@@ -212,7 +212,7 @@ func TestAHeldPassLeavesLoadBalancerReadyAtTheGenerationItDescribes(t *testing.T
 	})
 	described := meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady).ObservedGeneration
 	pause(t, cp)
-	changeSpec(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
+	update(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.Endpoint.LoadBalancer.LoadBalancerSourceRanges = []lodiav1alpha1.CIDR{"198.51.100.0/24"}
 	})
 	passOf(t, operatorAt(unpaused(), next), cp)

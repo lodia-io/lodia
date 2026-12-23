@@ -299,10 +299,10 @@ func TestPKIAtRestComesBackOnlyForARenewalAndForTheDayOfAReplacedRequestCA(t *te
 		before, status := resourceVersions(t, cp)
 		result := reconcileOnce(t, r, cp)
 		if after, statusAfter := resourceVersions(t, cp); !maps.Equal(before, after) || status != statusAfter {
-			t.Errorf("a pass at rest wrote: %v, then %v", before, after)
+			t.Errorf("a run at rest wrote: %v, then %v", before, after)
 		}
 		if back := clock.Now().Add(result.RequeueAfter); back.Before(want) || !back.Before(want.Add(time.Second)) {
-			t.Errorf("the pass at %s comes back at %s, want %s", clock.Now(), back, want)
+			t.Errorf("the run at %s comes back at %s, want %s", clock.Now(), back, want)
 		}
 	}
 	renewal := certs.RenewalTime(parseTLS(t, secretOf(t, cp, "dev-apiserver-serving")).Cert)
@@ -491,10 +491,10 @@ func TestARequestCAIsWrittenLateAndJoinsTheBundleOnTheNextPass(t *testing.T) {
 	}
 	refused := secretsOf(t, cp)
 	if refused["dev-cakey-kubeconfig-requests"] != nil || refused["dev-front-proxy-client"] == nil {
-		t.Fatal("five passes that cannot write the request CA wrote it, or not the front-proxy client certificate")
+		t.Fatal("five runs that cannot write the request CA wrote it, or not the front-proxy client certificate")
 	}
 	for name, s := range first {
-		if strings.Contains(name, "-cakey-") || s.Labels[lodiav1alpha1.EtcdCertificatesLabel] != "" ||
+		if strings.Contains(name, "-cakey-") || etcdGeneration(name) > 0 ||
 			slices.Contains([]string{"dev-ca-bundle", "dev-client-ca", "dev-front-proxy-ca", "dev-etcd-ca", "dev-sa-keys", "dev-encryption-config"}, name) {
 			continue
 		}
@@ -519,7 +519,7 @@ func TestARequestCAIsWrittenLateAndJoinsTheBundleOnTheNextPass(t *testing.T) {
 	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 	reconcileFails(t, r, cp)
 	if !parseTLS(t, secretsOf(t, cp)["dev-cakey-kubeconfig-requests"]).Cert.Equal(stored) {
-		t.Fatal("a pass whose bundle write failed replaced the stored request CA")
+		t.Fatal("a run whose bundle write failed replaced the stored request CA")
 	}
 	expectBundle(t, cp, clientCA, renewed, signer, original)
 
@@ -529,7 +529,7 @@ func TestARequestCAIsWrittenLateAndJoinsTheBundleOnTheNextPass(t *testing.T) {
 	before, _ := resourceVersions(t, cp)
 	reconcileOnce(t, r, cp)
 	if after, _ := resourceVersions(t, cp); !maps.Equal(before, after) {
-		t.Error("a pass after the request CA joined the bundle wrote a Secret")
+		t.Error("a run after the request CA joined the bundle wrote a Secret")
 	}
 	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 }

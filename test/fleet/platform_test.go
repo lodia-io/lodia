@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/rest"
@@ -43,6 +44,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
 	"go.lodia.io/lodia/internal/operator"
 )
@@ -338,9 +340,9 @@ func (d deployments) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 type druid struct{ client.Client }
 
 // Reconcile serves a new Etcd unasked and any other on request, as etcd-druid
-// does with enableEtcdSpecAutoReconcile off: it syncs the StatefulSet, removes
-// the request and writes a succeeded spec reconcile under a new run ID with
-// every member ready.
+// does with enableEtcdSpecAutoReconcile off: it puts its finalizer on the
+// Secrets that the Etcd names, syncs the StatefulSet, removes the request and
+// writes a succeeded spec reconcile under a new run ID with every member ready.
 func (d druid) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	etcd := &druidv1alpha1.Etcd{}
 	if err := d.Get(ctx, req.NamespacedName, etcd); err != nil {
@@ -349,6 +351,9 @@ func (d druid) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, er
 	asked := druidv1alpha1.HasReconcileOperationAnnotation(etcd.ObjectMeta)
 	if !etcd.DeletionTimestamp.IsZero() || etcd.Status.LastOperation != nil && !asked {
 		return ctrl.Result{}, nil
+	}
+	if err := d.holdSecrets(ctx, etcd); err != nil {
+		return ctrl.Result{}, err
 	}
 	if err := d.statefulSet(ctx, etcd); err != nil {
 		return ctrl.Result{}, err
@@ -381,6 +386,16 @@ func (d druid) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, er
 		Type: druidv1alpha1.LastOperationTypeReconcile, State: druidv1alpha1.LastOperationStateSucceeded, Description: "served by the fleet's stand-in", RunID: string(uuid.NewUUID()), LastUpdateTime: now,
 	}
 	return ctrl.Result{}, client.IgnoreNotFound(d.Status().Patch(ctx, etcd, client.MergeFrom(before)))
+}
+
+func (d druid) holdSecrets(ctx context.Context, etcd *druidv1alpha1.Etcd) error {
+	hold := client.RawPatch(types.StrategicMergePatchType, []byte(`{"metadata":{"finalizers":["`+druidapicommon.EtcdFinalizerName+`"]}}`))
+	for _, name := range (&etcddruid.Engine{}).StoreOf(etcd).Secrets() {
+		if err := d.Patch(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: etcd.Namespace}}, hold); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (d druid) statefulSet(ctx context.Context, etcd *druidv1alpha1.Etcd) error {

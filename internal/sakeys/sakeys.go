@@ -98,8 +98,13 @@ func newKey(public crypto.PublicKey) (Key, error) {
 	if err != nil {
 		return Key{}, err
 	}
+	// The public key that a private key gives points into it, and would keep it in memory.
+	parsed, err := x509.ParsePKIXPublicKey(der)
+	if err != nil {
+		return Key{}, err
+	}
 	sum := sha256.Sum256(der)
-	return Key{ID: base64.RawURLEncoding.EncodeToString(sum[:]), Algorithm: alg, Public: public, PKIX: der}, nil
+	return Key{ID: base64.RawURLEncoding.EncodeToString(sum[:]), Algorithm: alg, Public: parsed, PKIX: der}, nil
 }
 
 func Algorithm(public crypto.PublicKey) (jose.SignatureAlgorithm, error) {

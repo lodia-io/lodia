@@ -60,16 +60,18 @@ func publishGateway(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	}})
 }
 
-func gatewayIssuer() *pki.Reconciler {
+func gatewayIssuer() *pki.Part {
 	const year = 365 * 24 * time.Hour
-	return &pki.Reconciler{Client: k8s, Reader: k8s, LeafLifetime: year, CALifetime: 5 * year, TrustAnchorLifetime: 10 * year, CAExpiryNotice: year, Clock: clock.RealClock{}}
+	r := issuer()
+	r.LeafLifetime, r.CALifetime, r.TrustAnchorLifetime, r.CAExpiryNotice = year, 5*year, 10*year, year
+	return r
 }
 
 func gatewayTenantWithoutAccess(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane, *tenantClient) {
 	t.Helper()
 	cp := controlPlane(t, namespace, gatewayMode)
 	publishGateway(t, cp)
-	reconcilePKI(t, gatewayIssuer(), cp)
+	writeCertificates(t, gatewayIssuer(), cp)
 	admin := startTenant(t, cp)
 	setDial(t, admin.host)
 	return cp, admin
@@ -219,7 +221,7 @@ func TestOnlyGatewayModeReadsTheTunnelsClient(t *testing.T) {
 	} {
 		cp := controlPlane(t, c.namespace, c.mode)
 		c.published(t, cp)
-		reconcilePKI(t, gatewayIssuer(), cp)
+		writeCertificates(t, gatewayIssuer(), cp)
 		pause(t, cp)
 		refresh(t, cp)
 		applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAPIServerReady, map[string]any{"conditions": []any{
@@ -446,7 +448,7 @@ func TestABlockingDialCostsDeliveryItsTimeoutAndThePassReports(t *testing.T) {
 	t.Parallel()
 	cp := controlPlane(t, "tenant-delivery-blocked", gatewayMode)
 	publishGateway(t, cp)
-	reconcilePKI(t, gatewayIssuer(), cp)
+	writeCertificates(t, gatewayIssuer(), cp)
 	pause(t, cp)
 	applyStatus(t, cp, tenant.FieldManager, map[string]any{"conditions": []any{
 		conditionAt(lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound, cp.Generation),
@@ -505,7 +507,7 @@ func TestWhatStopsDelivery(t *testing.T) {
 	ctx := t.Context()
 	cp := controlPlane(t, "tenant-delivery-stops", gatewayMode)
 	publishGateway(t, cp)
-	reconcilePKI(t, gatewayIssuer(), cp)
+	writeCertificates(t, gatewayIssuer(), cp)
 	var dials atomic.Int32
 	counting := func(context.Context, string, string) (net.Conn, error) {
 		dials.Add(1)
@@ -549,7 +551,7 @@ func TestWhatStopsDelivery(t *testing.T) {
 		if pass(); dials.Load() != 0 {
 			t.Errorf("a pass dialled the tenant without %s", name)
 		}
-		reconcilePKI(t, gatewayIssuer(), cp)
+		writeCertificates(t, gatewayIssuer(), cp)
 	}
 
 	pause(t, cp)
@@ -570,7 +572,7 @@ func TestWhatStopsDelivery(t *testing.T) {
 
 	other := controlPlane(t, "tenant-delivery-other-mode")
 	publish(t, other)
-	reconcilePKI(t, gatewayIssuer(), other)
+	writeCertificates(t, gatewayIssuer(), other)
 	dials.Store(0)
 	result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(other)})
 	if err != nil {
@@ -981,7 +983,7 @@ func slowSetUp(t *testing.T, namespace string, mode endpointMode, held bool, del
 	t.Helper()
 	cp := controlPlane(t, namespace, mode.set)
 	mode.publish(t, cp)
-	reconcilePKI(t, gatewayIssuer(), cp)
+	writeCertificates(t, gatewayIssuer(), cp)
 	pause(t, cp)
 	setAPIServerReady(t, cp)
 	var listed []string
@@ -1025,7 +1027,7 @@ func TestATenantThatAnswersNothingCostsThePassItsTimeoutsAndThePassReports(t *te
 			t.Parallel()
 			cp := controlPlane(t, c.namespace, c.mode)
 			c.published(t, cp)
-			reconcilePKI(t, gatewayIssuer(), cp)
+			writeCertificates(t, gatewayIssuer(), cp)
 			pause(t, cp)
 			setAPIServerReady(t, cp)
 			if c.applied {
@@ -1218,7 +1220,7 @@ func (c *countingSecrets) Get(ctx context.Context, key client.ObjectKey, obj cli
 func TestACopyOfASecretThatLagsMakesNoPassWaitAndAPassThatWaitsReadsItLive(t *testing.T) {
 	cp := controlPlane(t, "tenant-copy-lags", gatewayMode)
 	publishGateway(t, cp)
-	reconcilePKI(t, gatewayIssuer(), cp)
+	writeCertificates(t, gatewayIssuer(), cp)
 	pause(t, cp)
 	setAPIServerReady(t, cp)
 	refresh(t, cp)
@@ -1263,7 +1265,7 @@ func (c goneControlPlane) Get(ctx context.Context, key client.ObjectKey, obj cli
 func TestAControlPlaneThatIsGoneLeavesNoClientAndNoConnectionOfTenant(t *testing.T) {
 	cp := controlPlane(t, "tenant-forgotten", gatewayMode)
 	publishGateway(t, cp)
-	reconcilePKI(t, gatewayIssuer(), cp)
+	writeCertificates(t, gatewayIssuer(), cp)
 	pause(t, cp)
 	setAPIServerReady(t, cp)
 	refresh(t, cp)

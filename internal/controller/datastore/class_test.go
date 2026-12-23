@@ -40,7 +40,6 @@ func decidedTenant(t *testing.T, ns, name, class string) *controlplane.Reconcile
 	leave(ns)
 	cp := controlPlane(ns, name, class)
 	create(t, cp)
-	writeGeneration(t, ns, name, 1)
 	r := operatorAt(k8s, revision)
 	buildertest.Decide(t, r, cp)
 	return r
@@ -153,9 +152,9 @@ func TestAClassEditWaitsUntilItsGenerationIsGranted(t *testing.T) {
 				t.Errorf("DatastoreReady says %q, want it to end with %q", message, waits("2"))
 			}
 
-			writeGeneration(t, ns, cp, 2)
+			renewed := renewCertificates(t, ns, cp)
 			mustPass(t, r, ns, cp)
-			waitEtcd(t, ns, cp, namesGeneration(2))
+			waitEtcd(t, ns, cp, namesGeneration(renewed))
 			runsClass(t, ns, cp, c.quota, "1")
 
 			applyTarget(t, getControlPlane(t, ns, cp), "v1.38.1", revision, classAt(t, cp, 1))
@@ -535,7 +534,7 @@ func TestAPassThatFindsEverythingAsItLeftItSendsNothingAndReadsNothingLive(t *te
 	mustPass(t, r, ns, cp)
 	var writes, live testenv.Requests
 	r.Client, r.Reader = writes.Writes(k8s), live.Server(k8s)
-	buildertest.Drive(r)
+	buildertest.Drive(r).PKI.Reader = k8s
 	for _, later := range []time.Duration{0, 58 * time.Minute} {
 		ahead(r, later, func() {
 			unchanged(t, getControlPlane(t, ns, cp), func() { mustPass(t, r, ns, cp) })

@@ -259,7 +259,6 @@ type Sources struct {
 }
 
 type controllers struct {
-	pki             *pki.Reconciler
 	requests        *pki.KubeconfigRequestReconciler
 	credentials     *pki.ComponentCredentialReconciler
 	backup          *datastore.BackupReconciler
@@ -301,20 +300,20 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 	latches := datastore.NewLatches()
 	store := objectstore.New(storeCalls)
 	c := &controllers{
-		pki: &pki.Reconciler{
-			LeafLifetime:        365 * 24 * time.Hour,
-			CALifetime:          5 * 365 * 24 * time.Hour,
-			TrustAnchorLifetime: 10 * 365 * 24 * time.Hour,
-			CAExpiryNotice:      365 * 24 * time.Hour,
-			SignerPropagation:   signerPropagation,
-			PolicyGrace:         10 * time.Second,
-			Clock:               clock.RealClock{},
-		},
 		requests:    &pki.KubeconfigRequestReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Clock: clock.RealClock{}, PolicyGrace: 10 * time.Second},
 		credentials: &pki.ComponentCredentialReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: secrets, Clock: clock.RealClock{}, Dial: in.Dial},
 		sampler:     &datastore.SampleReconciler{Cache: mgr.GetCache(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches},
 		controlPlane: &controlplane.Reconciler{
 			Decider: newDecider(in.Config, revision),
+			PKI: &pki.Part{
+				LeafLifetime:        365 * 24 * time.Hour,
+				CALifetime:          5 * 365 * 24 * time.Hour,
+				TrustAnchorLifetime: 10 * 365 * 24 * time.Hour,
+				CAExpiryNotice:      365 * 24 * time.Hour,
+				SignerPropagation:   signerPropagation,
+				PolicyGrace:         10 * time.Second,
+				Clock:               clock.RealClock{},
+			},
 			Datastore: &datastore.Part{
 				Druid: druid, Revision: revision, OperatorNamespace: in.OperatorNamespace, Network: in.Config.Network, Resources: in.Config.Defaults.Resources,
 				EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches, Store: store, RestoreLooks: restoreLooks,
@@ -322,7 +321,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 			Parts: &workloads.Parts{
 				SignerImage: in.SignerImage, ExecImage: in.ExecImage, GatewayAPI: in.Served.GatewayAPI, BackendTrafficPolicy: in.Served.BackendTrafficPolicy,
 				Revision: revision, Network: in.Config.Network, Resources: in.Config.Defaults.Resources,
-				DiscoveryURL: in.Config.Discovery.URL, DiscoveryNamespace: in.Config.Discovery.Namespace, Secrets: secrets,
+				DiscoveryURL: in.Config.Discovery.URL, DiscoveryNamespace: in.Config.Discovery.Namespace,
 			},
 		},
 		tenant:    &tenant.Reconciler{Secrets: secrets, Clock: clock.RealClock{}, ApplyPeriod: 10 * time.Minute, SignerPropagation: signerPropagation, ExecImage: in.ExecImage, Revision: revision, Dial: in.Dial},
@@ -346,7 +345,6 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 		client *client.Client
 		reader *client.Reader
 	}{
-		{&c.pki.Record, &c.pki.Client, &c.pki.Reader},
 		{&c.controlPlane.Record, &c.controlPlane.Client, &c.controlPlane.Reader},
 		{&c.tenant.Record, &c.tenant.Client, &c.tenant.Reader},
 		{&c.health.Record, &c.health.Client, &c.health.Reader},
@@ -377,9 +375,6 @@ func Setup(mgr ctrl.Manager, in Inputs) (*Sources, error) {
 	c, err := newControllers(mgr, in, revision)
 	if err != nil {
 		return nil, err
-	}
-	if err := c.pki.SetupWithManager(mgr, workers.PKI.ConcurrentSyncs); err != nil {
-		return nil, fmt.Errorf("set up the pki controller: %w", err)
 	}
 	if err := c.requests.SetupWithManager(mgr, workers.KubeconfigRequest.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the kubeconfig request reconciler: %w", err)

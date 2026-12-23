@@ -22,16 +22,11 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/config"
-	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
-	"go.lodia.io/lodia/internal/operator"
-	"go.lodia.io/lodia/internal/testenv"
 )
 
 func enforceRotations(t *testing.T) {
@@ -212,60 +207,6 @@ func TestARotationLeavesTheSecretsOfAnotherControlPlaneInItsNamespaceAlone(t *te
 	staged(t, r, clock, cp, o)
 }
 
-func TestAnObjectCreatedBesideATenantAtRestStartsItsRotation(t *testing.T) {
-	cp := controlPlane(t, "driver-watch")
-	publishEndpoint(t, cp)
-	options, err := operator.Cache(false, operator.DiscoveryConfig{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	options.NewInformer = testenv.Within(cp.Namespace)
-	options.ReaderFailOnMissingInformer = true
-	mgr, err := ctrl.NewManager(controllerCfg, ctrl.Options{
-		Scheme:                 scheme,
-		Metrics:                metricsserver.Options{BindAddress: "0"},
-		HealthProbeBindAddress: "0",
-		Cache:                  options,
-		Controller:             config.Controller{SkipNameValidation: new(true)},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := longLived()
-	recorded, err := testenv.Records(mgr, operator.Served{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.Record, r.Client, r.Reader = recorded()
-	r.SignerPropagation = propagation
-	if err := r.SetupWithManager(mgr, 1); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- mgr.Start(ctx) }()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
-	})
-	waitFor(t, 30*time.Second, func() bool {
-		c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
-		return c != nil && c.Reason == lodiav1alpha1.ReasonIssued
-	})
-	settled(t, cp)
-	o := newRotation(t, cp, "rotate", 0)
-	for deadline := time.Now().Add(10 * time.Second); secretsOf(t, cp)["dev-cakey-client-next"] == nil; time.Sleep(100 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("a CredentialRotation created beside a tenant at rest started nothing within ten seconds")
-		}
-	}
-	if got := uidOn(t, secretOf(t, cp, "dev-cakey-client-next")); got != o.UID {
-		t.Errorf("the staged CA names %s, want the object %s", got, o.UID)
-	}
-}
-
 func TestATakeOverOnlyLowersTheTime(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "driver-take-over")
 	o := newRotation(t, cp, "rotate", 7200, revoking)
@@ -318,10 +259,10 @@ func TestAPassThatFinishesAPromotionKeepsTheTakeOverItsFirstWriteRecorded(t *tes
 	pass(t, r, clock, cp)
 	done := readClientCAs(t, cp)
 	if done.next != nil || !done.signer.Equal(s.stagedSigner) {
-		t.Fatal("the next pass did not finish the promotion")
+		t.Fatal("the next run did not finish the promotion")
 	}
 	if uidOn(t, done.key) != hurry.UID || !distrustOn(t, done.key).Equal(start) {
-		t.Errorf("the pass that finished the promotion left UID %s and time %s, want the taker %s, lowered to %s", uidOn(t, done.key), distrustOn(t, done.key), hurry.UID, start)
+		t.Errorf("the run that finished the promotion left UID %s and time %s, want the taker %s, lowered to %s", uidOn(t, done.key), distrustOn(t, done.key), hurry.UID, start)
 	}
 	expectRotation(t, hurry, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 	expectMarked(t, hurry)
@@ -354,10 +295,10 @@ func TestAPassThatFinishesAPromotionKeepsTheLoweringItsFirstWriteRecorded(t *tes
 	pass(t, r, clock, cp)
 	done := readClientCAs(t, cp)
 	if done.next != nil {
-		t.Fatal("the next pass did not finish the promotion")
+		t.Fatal("the next run did not finish the promotion")
 	}
 	if got := distrustOn(t, done.key); !got.Equal(start) {
-		t.Errorf("the pass that finished the promotion raised the time on dev-cakey-client from %s to %s", start, got)
+		t.Errorf("the run that finished the promotion raised the time on dev-cakey-client from %s to %s", start, got)
 	}
 }
 
@@ -391,7 +332,7 @@ func TestAPassThatFinishesAPromotionAndCannotDeleteTheKeySecretReadsTheTakeOverF
 					t.Fatal(err)
 				}
 				cluster := secretOf(t, cp, "dev-cakey-cluster")
-				delete(cluster.Annotations, lodiav1alpha1.DataHashAnnotation)
+				delete(cluster.Labels, lodiav1alpha1.ControlPlaneLabel)
 				if err := k8s.Update(t.Context(), cluster); err != nil {
 					t.Fatal(err)
 				}
@@ -432,7 +373,7 @@ func TestAnObjectWhoseStagedSecretAStartCannotDeleteIsNotRecordLost(t *testing.T
 	}
 	newRotation(t, cp, "start", 0)
 	cluster := secretOf(t, cp, "dev-cakey-cluster")
-	delete(cluster.Annotations, lodiav1alpha1.DataHashAnnotation)
+	delete(cluster.Labels, lodiav1alpha1.ControlPlaneLabel)
 	if err := k8s.Update(t.Context(), cluster); err != nil {
 		t.Fatal(err)
 	}
@@ -516,7 +457,7 @@ func TestATakeOverWhoseWriteFailsIsNeitherMarkedNorRefusedAndTakesOverOnTheNextP
 	r.Client = controller
 	for _, waiting := range []*lodiav1alpha1.CredentialRotation{hurry, younger} {
 		if ready := meta.FindStatusCondition(freshRotation(t, waiting).Status.Conditions, lodiav1alpha1.ConditionReady); ready != nil || marked(t, waiting) {
-			t.Fatalf("%s reads %+v and is marked %t after the write of the take-over failed, want neither, for the next pass", waiting.Name, ready, marked(t, waiting))
+			t.Fatalf("%s reads %+v and is marked %t after the write of the take-over failed, want neither, for the next run", waiting.Name, ready, marked(t, waiting))
 		}
 	}
 	pass(t, r, clock, cp)
@@ -548,7 +489,7 @@ func TestATakeOverOfARotationOverALostKeyWhoseWriteFailsWaitsForTheNextPass(t *t
 	reconcileFails(t, r, cp)
 	r.Client = controller
 	if ready := meta.FindStatusCondition(freshRotation(t, hurry).Status.Conditions, lodiav1alpha1.ConditionReady); ready != nil || marked(t, hurry) {
-		t.Fatalf("hurry reads %+v and is marked %t after the write of the take-over failed, want neither, for the next pass", ready, marked(t, hurry))
+		t.Fatalf("hurry reads %+v and is marked %t after the write of the take-over failed, want neither, for the next run", ready, marked(t, hurry))
 	}
 	pass(t, r, clock, cp)
 	if got := uidOn(t, secretOf(t, cp, "dev-cakey-client-next")); got != hurry.UID {
@@ -594,7 +535,7 @@ func TestTheMarkFollowsTheSecretThatNamesTheObject(t *testing.T) {
 	expectMarked(t, o)
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
 	if uidOn(t, readClientCAs(t, cp).next) != o.UID {
-		t.Error("the pass after a refused mark staged another rotation")
+		t.Error("the run after a refused mark staged another rotation")
 	}
 }
 
@@ -817,7 +758,9 @@ func TestACandidateThatWaitedAcrossAPolicyCreatedAgainIsOnePKICannotTellWasCheck
 		t.Fatal(err)
 	}
 	o := newRotation(t, cp, "rotate", 0)
-	pass(t, r, clock, cp)
+	if err := r.Wait(t.Context(), freshControlPlane(t, cp)); err != nil {
+		t.Fatal(err)
+	}
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPaused)
 	time.Sleep(time.Until(o.CreationTimestamp.Add(1100 * time.Millisecond)))
 	for _, obj := range []client.Object{
@@ -893,26 +836,5 @@ func TestAnObjectOlderThanItsControlPlaneIsControlPlaneNotFoundForGood(t *testin
 	pass(t, r, clock, cp)
 	if secretsOf(t, cp)["dev-cakey-client-next"] != nil {
 		t.Fatal("an object older than its ControlPlane started a rotation")
-	}
-}
-
-type missingFromTheCache struct {
-	client.Client
-}
-
-func (c missingFromTheCache) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-		return apierrors.NewNotFound(lodiav1alpha1.GroupVersion.WithResource("controlplanes").GroupResource(), key.Name)
-	}
-	return c.Client.Get(ctx, key, obj, opts...)
-}
-
-func TestControlPlaneNotFoundIsWrittenOnlyOnceTheAPIServerConfirmsIt(t *testing.T) {
-	cp, r, _ := rotatingTenant(t, "driver-cache-miss")
-	o := newRotation(t, cp, "rotate", 0)
-	r.Client = missingFromTheCache{Client: controller}
-	reconcileOnce(t, r, cp)
-	if ready := meta.FindStatusCondition(freshRotation(t, o).Status.Conditions, lodiav1alpha1.ConditionReady); ready != nil {
-		t.Fatalf("a ControlPlane missing from the cache alone wrote %s", ready.Reason)
 	}
 }

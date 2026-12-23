@@ -26,15 +26,10 @@ import (
 	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
 	"k8s.io/client-go/tools/events"
 	clocktesting "k8s.io/utils/clock/testing"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/config"
-	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/operator"
-	"go.lodia.io/lodia/internal/testenv"
 )
 
 const backupName = "a-1"
@@ -53,28 +48,27 @@ func TestARestoreAdoptsNoSecret(t *testing.T) {
 		labelled bool
 		plant    func(cp *lodiav1alpha1.ControlPlane) map[string][]metav1.OwnerReference
 		reason   string
-		requeue  time.Duration
 	}{
-		{"an ownerless CA bundle", true, ownerless("dev-ca-bundle"), lodiav1alpha1.ReasonSecretsExist, time.Minute},
-		{"an ownerless encryption configuration", false, ownerless("dev-encryption-config"), lodiav1alpha1.ReasonSecretsExist, time.Minute},
-		{"an ownerless CA key", false, ownerless("dev-cakey-cluster"), lodiav1alpha1.ReasonSecretsExist, time.Minute},
-		{"an ownerless staged kubelet signer", true, ownerless("dev-kubelet-signer-next"), lodiav1alpha1.ReasonSecretsExist, time.Minute},
-		{"an ownerless request CA", false, ownerless("dev-cakey-kubeconfig-requests"), lodiav1alpha1.ReasonSecretsExist, time.Minute},
-		{"an ownerless etcd generation", true, ownerless("dev-etcd-ca-1", "dev-etcd-server-1"), lodiav1alpha1.ReasonSecretsExist, time.Minute},
+		{"an ownerless CA bundle", true, ownerless("dev-ca-bundle"), lodiav1alpha1.ReasonSecretsExist},
+		{"an ownerless encryption configuration", false, ownerless("dev-encryption-config"), lodiav1alpha1.ReasonSecretsExist},
+		{"an ownerless CA key", false, ownerless("dev-cakey-cluster"), lodiav1alpha1.ReasonSecretsExist},
+		{"an ownerless staged kubelet signer", true, ownerless("dev-kubelet-signer-next"), lodiav1alpha1.ReasonSecretsExist},
+		{"an ownerless request CA", false, ownerless("dev-cakey-kubeconfig-requests"), lodiav1alpha1.ReasonSecretsExist},
+		{"an ownerless etcd generation", true, ownerless("dev-etcd-ca-1", "dev-etcd-server-1"), lodiav1alpha1.ReasonSecretsExist},
 		{"owners but no controller", true, func(*lodiav1alpha1.ControlPlane) map[string][]metav1.OwnerReference {
 			return map[string][]metav1.OwnerReference{"dev-sa-keys": {configMap}}
-		}, lodiav1alpha1.ReasonSecretsExist, time.Minute},
+		}, lodiav1alpha1.ReasonSecretsExist},
 		{"this ControlPlane as an owner but not the controller", false, func(cp *lodiav1alpha1.ControlPlane) map[string][]metav1.OwnerReference {
 			return map[string][]metav1.OwnerReference{"dev-lodia-kubeconfig": {{APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: "ControlPlane", Name: cp.Name, UID: cp.UID}}}
-		}, lodiav1alpha1.ReasonSecretsExist, time.Minute},
+		}, lodiav1alpha1.ReasonSecretsExist},
 		{"a controller of another kind beside an ownerless Secret", true, func(*lodiav1alpha1.ControlPlane) map[string][]metav1.OwnerReference {
 			controller := configMap
 			controller.Controller = new(true)
 			return map[string][]metav1.OwnerReference{"dev-front-proxy-client": {controller}, "dev-ca-bundle": nil}
-		}, lodiav1alpha1.ReasonSecretsControlledElsewhere, time.Minute},
+		}, lodiav1alpha1.ReasonSecretsControlledElsewhere},
 		{"a predecessor's reference", true, func(*lodiav1alpha1.ControlPlane) map[string][]metav1.OwnerReference {
 			return map[string][]metav1.OwnerReference{"dev-apiserver-kubelet-client": {{APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: "ControlPlane", Name: "dev", UID: other}}}
-		}, lodiav1alpha1.ReasonSecretsControlledElsewhere, 10 * time.Second},
+		}, lodiav1alpha1.ReasonSecretsControlledElsewhere},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -111,8 +105,8 @@ func TestARestoreAdoptsNoSecret(t *testing.T) {
 			if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {
 				t.Errorf("a restore wrote Secrets beside the ones it found: %v, then %v", before, after)
 			}
-			if result.RequeueAfter != c.requeue {
-				t.Errorf("requeue after %s, want %s", result.RequeueAfter, c.requeue)
+			if result.RequeueAfter != time.Minute {
+				t.Errorf("requeue after %s, want a minute", result.RequeueAfter)
 			}
 
 			for name := range planted {
@@ -318,14 +312,14 @@ func TestARestoreIssuesNothingBeforeItsKeys(t *testing.T) {
 		seal(t, cp.Namespace, encryptionConfiguration(t, secretboxKey()))
 		reconcileOnce(t, r, cp)
 		if got, want := len(secretsOf(t, cp)), len(secretTable(cp.Name)); got != want {
-			t.Errorf("the pass after the Backup completed wrote %d Secrets, want %d", got, want)
+			t.Errorf("the run after the Backup completed wrote %d Secrets, want %d", got, want)
 		}
 		expectGenerations(t, cp, 1)
 		expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 		expectCondition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable, metav1.ConditionTrue, lodiav1alpha1.ReasonValid)
 	})
 
-	t.Run("a generation refused in that pass", func(t *testing.T) {
+	t.Run("a generation refused in that run", func(t *testing.T) {
 		cp := controlPlane(t, "pki-restore-nothing-refused", restoring)
 		publishEndpoint(t, cp)
 		seal(t, cp.Namespace, encryptionConfiguration(t, secretboxKey()))
@@ -482,7 +476,6 @@ func TestARestoreCopiesTheBackupsKeysBehindANewOne(t *testing.T) {
 	for _, restore := range []bool{false, true} {
 		if restore {
 			restored(t, cp, b)
-			restarted.Client = noBackupReads{controller}
 		}
 		reconcile(t, restarted, cp)
 		expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
@@ -554,7 +547,6 @@ func TestARestoreTakesKeysBeingDeleted(t *testing.T) {
 }
 
 func TestATransientErrorReadingTheBackupWritesNothing(t *testing.T) {
-	ctx := t.Context()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-restore-read-fails", restoring)
 	publishEndpoint(t, cp)
@@ -571,11 +563,11 @@ func TestATransientErrorReadingTheBackupWritesNothing(t *testing.T) {
 		{"its keys", controller, noBackupKeyReads{apiReader}},
 	} {
 		r.Client, r.Reader = down.client, down.reader
-		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err == nil || err.Error() != "the API server is down" {
-			t.Errorf("a pass that cannot read %s returned %v, want the read's error", down.name, err)
+		if _, err := attempt(t, r, cp); err == nil || err.Error() != "the API server is down" {
+			t.Errorf("a run that cannot read %s returned %v, want the read's error", down.name, err)
 		}
 		if after, afterStatus := resourceVersions(t, cp); !maps.Equal(after, secrets) || afterStatus != status {
-			t.Errorf("a pass that cannot read %s wrote", down.name)
+			t.Errorf("a run that cannot read %s wrote", down.name)
 		}
 	}
 	r.Client, r.Reader = controller, apiReader
@@ -588,70 +580,11 @@ func TestATransientErrorReadingTheBackupWritesNothing(t *testing.T) {
 	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForBackup)
 	secrets, status = resourceVersions(t, cp)
 	r.Client = noBackupReads{controller}
-	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err == nil || err.Error() != "the API server is down" {
-		t.Errorf("a pass that cannot read the Backup after its keys were copied returned %v, want the read's error", err)
+	if _, err := attempt(t, r, cp); err == nil || err.Error() != "the API server is down" {
+		t.Errorf("a run that cannot read the Backup after its keys were copied returned %v, want the read's error", err)
 	}
 	if after, afterStatus := resourceVersions(t, cp); !maps.Equal(after, secrets) || afterStatus != status {
-		t.Error("a pass that cannot read the Backup after its keys were copied wrote")
-	}
-}
-
-func TestARestoreGoesOnWhenItsBackupCompletes(t *testing.T) {
-	cp := controlPlane(t, "pki-restore-watch-"+strconv.FormatInt(time.Now().UnixNano(), 36), restoring)
-	publishEndpoint(t, cp)
-	b := newBackup(t, cp.Namespace)
-	setReady(t, b, metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying)
-	options, err := operator.Cache(false, operator.DiscoveryConfig{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	options.NewInformer = testenv.Within(cp.Namespace)
-	options.ReaderFailOnMissingInformer = true
-	mgr, err := ctrl.NewManager(controllerCfg, ctrl.Options{
-		Scheme:                 scheme,
-		Metrics:                metricsserver.Options{BindAddress: "0"},
-		HealthProbeBindAddress: "0",
-		Cache:                  options,
-		Controller:             config.Controller{SkipNameValidation: new(true)},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := newReconciler(time.Hour)
-	recorded, err := testenv.Records(mgr, operator.Served{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.Record, r.Client, r.Reader = recorded()
-	if err := r.SetupWithManager(mgr, 10); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- mgr.Start(ctx) }()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
-	})
-
-	waitFor(t, 30*time.Second, func() bool {
-		c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
-		return c != nil && c.Reason == lodiav1alpha1.ReasonWaitingForBackup
-	})
-	settled(t, cp)
-	if secrets := secretsOf(t, cp); len(secrets) != 0 {
-		t.Fatalf("a restore wrote %v before its Backup completed", slices.Sorted(maps.Keys(secrets)))
-	}
-	writeBackupKeys(t, b, controllerOf(b), true, encryptionConfiguration(t, secretboxKey()))
-	setReady(t, b, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
-	waitFor(t, 30*time.Second, func() bool {
-		c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
-		return c != nil && c.Status == metav1.ConditionTrue && c.Reason == lodiav1alpha1.ReasonIssued && secretsOf(t, cp)["dev-etcd-ca-1"] != nil
-	})
-	if got := writtenProviders(t, cp)[1:]; !reflect.DeepEqual(got, backupProviders(t, b)) {
-		t.Errorf("the configuration holds %+v after its new key, want the Backup's", got)
+		t.Error("a run that cannot read the Backup after its keys were copied wrote")
 	}
 }
 
@@ -822,12 +755,11 @@ func TestARewriteOfAnUnchangedRestoredConfigurationKeepsItsRecord(t *testing.T) 
 	r := newReconciler(time.Hour)
 	reconcile(t, r, cp)
 	s := secretsOf(t, cp)["dev-encryption-config"]
-	if err := k8s.Patch(t.Context(), s, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"`+lodiav1alpha1.DataHashAnnotation+`":null}}}`)), client.FieldOwner("test/person")); err != nil {
+	if err := k8s.Patch(t.Context(), s, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"`+lodiav1alpha1.ControlPlaneLabel+`":null}}}`)), client.FieldOwner("test/person")); err != nil {
 		t.Fatal(err)
 	}
 	reconcile(t, r, cp)
-	s = secretsOf(t, cp)["dev-encryption-config"]
-	if s.Annotations[lodiav1alpha1.DataHashAnnotation] == "" {
+	if s = secretsOf(t, cp)["dev-encryption-config"]; s == nil {
 		t.Fatal("PKI did not write the configuration again")
 	}
 	if got := s.Labels["lodia.io/backup-uid"]; got != string(b.UID) {

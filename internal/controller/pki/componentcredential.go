@@ -176,6 +176,10 @@ func (c *credential) identity() string {
 
 // +kubebuilder:rbac:groups=lodia.io,resources=componentcredentials,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=lodia.io,resources=componentcredentials/status,verbs=patch
+// +kubebuilder:rbac:groups=lodia.io,resources=controlplanes,verbs=get;list;watch
+// +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/finalizers,verbs=update
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 func (r *ComponentCredentialReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	defer consistency.ComeBack(&result, &err)

@@ -307,37 +307,6 @@ func TestEachConfigMapRollsTheComponentThatMountsItAndNoOther(t *testing.T) {
 	}
 }
 
-func TestTheWatchAdmitsTheSecretsAPassReadsAndNoOther(t *testing.T) {
-	all := []lodiav1alpha1.Secret{
-		lodiav1alpha1.CABundleSecret, lodiav1alpha1.ClientCASecret, lodiav1alpha1.FrontProxyCASecret, lodiav1alpha1.EtcdCASecret,
-		lodiav1alpha1.KubeletSignerSecret, lodiav1alpha1.APIServerServingSecret, lodiav1alpha1.APIServerKubeletClientSecret, lodiav1alpha1.APIServerEtcdClientSecret,
-		lodiav1alpha1.FrontProxyClientSecret, lodiav1alpha1.KonnectivityServerSecret, lodiav1alpha1.TunnelServingSecret, lodiav1alpha1.TunnelCASecret, lodiav1alpha1.TunnelClientSecret,
-		lodiav1alpha1.KonnectivityKubeconfigSecret, lodiav1alpha1.ControllerManagerKubeconfigSecret, lodiav1alpha1.SchedulerKubeconfigSecret,
-		lodiav1alpha1.LodiaKubeconfigSecret, lodiav1alpha1.ServiceAccountKeysSecret, lodiav1alpha1.EncryptionConfigSecret,
-		lodiav1alpha1.EtcdBackupSecret,
-	}
-	for discovery, want := range map[string][]string{
-		"":                           {"dev-ca-bundle", "dev-client-ca", "dev-etcd-ca", "dev-konnectivity-server"},
-		"https://issuer.example.com": {"dev-ca-bundle", "dev-client-ca", "dev-etcd-ca", "dev-konnectivity-server", "dev-sa-keys"},
-	} {
-		p := &Parts{DiscoveryURL: discovery}
-		var admitted []string
-		for _, s := range all {
-			secret := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: s.Name("dev"), Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: "dev"}}}
-			if p.watches(secret) {
-				admitted = append(admitted, secret.Name)
-			}
-			secret.Labels = nil
-			if p.watches(secret) {
-				t.Errorf("the watch admits %s without its label", secret.Name)
-			}
-		}
-		if slices.Sort(admitted); !slices.Equal(admitted, want) {
-			t.Errorf("with discovery.url %q the watch admits %v, want %v", discovery, admitted, want)
-		}
-	}
-}
-
 func TestTheSchedulerReadsItsFileAndItsKubeconfigWhereItsPodsMountThemAndTakesNoKubeconfigFlag(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"}}
 	written, _, err := configMaps(cp)

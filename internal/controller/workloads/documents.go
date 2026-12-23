@@ -26,16 +26,15 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/admissionpolicy"
 	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/controller/pki"
 	publicdiscovery "go.lodia.io/lodia/internal/discovery"
 	"go.lodia.io/lodia/internal/objectwrite"
-	"go.lodia.io/lodia/internal/ownership"
-	"go.lodia.io/lodia/internal/sakeys"
 )
 
 type publication struct {
 	// waits says that the public issuer is wanted and its documents are not served, so that no change to it begins.
 	waits bool
-	// unserved says why the documents are not served. It is empty, too, while PKI has not written the keys.
+	// unserved says why the documents are not served. It is empty, too, while the pass knows of no keys.
 	unserved string
 	// requeue is how soon the write policy's grace ends.
 	requeue time.Duration
@@ -44,7 +43,7 @@ type publication struct {
 // publish writes the documents while the public issuer is wanted or still accepted, on a held pass, too
 // (docs/decisions/public-discovery.md).
 // An error without a reason in the publication says nothing of what is served.
-func (p *Parts) publish(ctx context.Context, cp *lodiav1alpha1.ControlPlane, pass *objectwrite.Pass, memory *Memory, wanted string, list []lodiav1alpha1.ServiceAccountIssuer, now time.Time) (*publication, error) {
+func (p *Parts) publish(ctx context.Context, cp *lodiav1alpha1.ControlPlane, pass *objectwrite.Pass, memory *Memory, certificates *pki.Answer, wanted string, list []lodiav1alpha1.ServiceAccountIssuer, now time.Time) (*publication, error) {
 	if p.DiscoveryURL == "" {
 		return &publication{}, nil
 	}
@@ -95,17 +94,14 @@ func (p *Parts) publish(ctx context.Context, cp *lodiav1alpha1.ControlPlane, pas
 		pub.unserved = p.beingDeleted(unpublished, stored.Name)
 		return pub, nil
 	}
-	set, unloaded, err := p.keySet(ctx, cp)
 	switch {
-	case err != nil:
-		return pub, err
-	case set == nil && unloaded == "":
+	case certificates == nil || len(certificates.ServiceAccountKeys) == 0 && certificates.KeysUnloaded == "":
 		return pub, nil
-	case set == nil:
-		pub.unserved = unpublished + ": " + unloaded
+	case certificates.KeysUnloaded != "":
+		pub.unserved = unpublished + ": " + certificates.KeysUnloaded
 		return p.kept(ctx, pub, stored, unpublished, &from)
 	}
-	data, err := publicdiscovery.Render(issuer, set)
+	data, err := publicdiscovery.Render(issuer, certificates.ServiceAccountKeys)
 	if err != nil {
 		return pub, err
 	}
@@ -156,7 +152,7 @@ func (p *Parts) publish(ctx context.Context, cp *lodiav1alpha1.ControlPlane, pas
 	return pub, nil
 }
 
-// kept is for a key set that does not load.
+// kept is for keys that do not load.
 // The stored documents stay, as the signer goes on with its last good set, and count as served by the discovery server's own rule.
 func (p *Parts) kept(ctx context.Context, pub *publication, doc *metav1.PartialObjectMetadata, unpublished string, from *metav1.Time) (*publication, error) {
 	if doc == nil {
@@ -288,31 +284,6 @@ func (p *Parts) documentsPolicy(ctx context.Context) (*admissionregistrationv1.V
 		binding = nil
 	}
 	return policy, binding, nil
-}
-
-// keySet gives the keys, or why there are none, and neither while PKI has not written them.
-func (p *Parts) keySet(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*sakeys.Set, string, error) {
-	key := client.ObjectKey{Namespace: cp.Namespace, Name: lodiav1alpha1.ServiceAccountKeysSecret.Name(cp.Name)}
-	secret := &corev1.Secret{}
-	if err := p.Secrets.Get(ctx, key, secret); err != nil {
-		return nil, "", client.IgnoreNotFound(err)
-	}
-	if set, err := sakeys.Load(secret.Data); err == nil && ownership.ControlledElsewhere(secret, cp) == nil {
-		return set, "", nil
-	}
-	// Read live, since the cache never decides that the keys are of no use.
-	secret = &corev1.Secret{}
-	if err := p.Reader.Get(ctx, key, secret); err != nil {
-		return nil, "", client.IgnoreNotFound(err)
-	}
-	if owner := ownership.ControlledElsewhere(secret, cp); owner != nil {
-		return nil, fmt.Sprintf("another owner keeps Secret %s: %s %s (UID %s)", key.Name, owner.Kind, owner.Name, owner.UID), nil
-	}
-	set, err := sakeys.Load(secret.Data)
-	if err != nil {
-		return nil, fmt.Sprintf("Secret %s does not load: %v", key.Name, err), nil
-	}
-	return set, "", nil
 }
 
 func created(obj client.Object) *metav1.Time { return new(obj.GetCreationTimestamp()) }

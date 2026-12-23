@@ -177,12 +177,13 @@ func TestDiscoveryUnsupportedStandsOnEveryPassAndHoldsNothing(t *testing.T) {
 		t.Errorf("a pass: %v", err)
 	}
 	expectIssuers(t, cp, []string{defaultIssuer}, defaultIssuer)
-	setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, "")
+	putBack := takeSecrets(t, cp, konnectivityCertificate...)
 	passOf(t, unpublished, cp)
 	if err := expectAt(cp, g, metav1.ConditionTrue, lodiav1alpha1.ReasonDiscoveryUnsupported, note); err != nil {
 		t.Errorf("a wait: %v", err)
 	}
-	createSecrets(t, cp, "one")
+	putBack()
+	passOf(t, unpublished, cp)
 	held := operatorAt(unpaused(), next)
 	if after := buildertest.Decide(t, held, cp).Status; after.Target.OperatorRevision != next || after.Maintenance == nil || after.Maintenance.SlotAcquireTime == nil {
 		t.Errorf("target %+v and maintenance %+v under DiscoveryUnsupported, want %s granted in a slot", after.Target, after.Maintenance, next)

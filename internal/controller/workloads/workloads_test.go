@@ -43,6 +43,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/buildertest"
+	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/controller/workloads"
@@ -151,7 +152,7 @@ func TestMain(m *testing.M) {
 	secrets := secretcache.New(mgr.GetCache(), apiReader)
 	built := buildertest.Builder(managerReads, reader, revision)
 	built.Record = record
-	built.Parts.BackendTrafficPolicy, built.Parts.DiscoveryURL, built.Parts.DiscoveryNamespace, built.Parts.Secrets = true, discoveryURL, discoveryNamespace, secrets
+	built.Parts.BackendTrafficPolicy, built.Parts.DiscoveryURL, built.Parts.DiscoveryNamespace = true, discoveryURL, discoveryNamespace
 	if err := built.SetupWithManager(mgr, 1); err != nil {
 		env.Fatal("controller", err)
 	}
@@ -219,7 +220,7 @@ func TestTheEndpointIsPublishedBeforeAnythingWaits(t *testing.T) {
 
 	setIngress(t, cp, corev1.LoadBalancerIngress{Hostname: "lb.example.com"})
 	testenv.Eventually(t, func() error {
-		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
+		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore)
 	})
 	want := lodiav1alpha1.EndpointStatus{
 		APIServer:    lodiav1alpha1.HostPort{Host: "lb.example.com", Port: 443},
@@ -267,7 +268,7 @@ func TestAHostIsPublishedOnTheFirstPassBeforeTheServiceHasAnIngress(t *testing.T
 				}
 			}
 			for conditionType, reason := range map[string]string{
-				lodiav1alpha1.ConditionAPIServerReady: lodiav1alpha1.ReasonWaitingForCertificates, lodiav1alpha1.ConditionLoadBalancerReady: lodiav1alpha1.ReasonWaitingForLoadBalancer,
+				lodiav1alpha1.ConditionAPIServerReady: lodiav1alpha1.ReasonWaitingForDatastore, lodiav1alpha1.ConditionLoadBalancerReady: lodiav1alpha1.ReasonWaitingForLoadBalancer,
 			} {
 				if c := meta.FindStatusCondition(first.Status.Conditions, conditionType); c == nil || c.Status != metav1.ConditionFalse || c.Reason != reason {
 					t.Errorf("the first %s is %+v, want False/%s", conditionType, c, reason)
@@ -278,7 +279,7 @@ func TestAHostIsPublishedOnTheFirstPassBeforeTheServiceHasAnIngress(t *testing.T
 			}
 
 			testenv.Eventually(t, func() error {
-				return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
+				return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore)
 			})
 			if err := expectBalancer(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForLoadBalancer, of+" reports no address yet; "+ofKonnectivity+" reports no address yet"); err != nil {
 				t.Error(err)
@@ -299,7 +300,7 @@ func TestANodePortControlPlanePublishesItsNodePorts(t *testing.T) {
 	createNode(t, "node-c", true, "192.0.2.12")
 	cp := controlPlane(t, lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}})
 	testenv.Eventually(t, func() error {
-		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
+		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore)
 	})
 	svc := getService(t, cp)
 	api, konnectivity := nodePort(svc, 443), nodePort(getNamedService(t, cp, "dev-konnectivity"), 8132)
@@ -354,34 +355,16 @@ func TestAControlPlaneRollsOutOnceItsInputsAreReady(t *testing.T) {
 	cp := controlPlane(t, loadBalancer())
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
 	testenv.Eventually(t, func() error {
-		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
+		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore)
 	})
 	if target := get(t, cp).Status.Target; target == nil || target.Version != version || target.OperatorRevision != revision {
 		t.Errorf("status.target is %+v while the control plane waits, want %s and %s", target, version, revision)
 	}
-	setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued")
-	testenv.Eventually(t, func() error {
-		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore)
-	})
-	setDatastore(t, cp)
-	unhashed := "dev-ca-bundle, dev-etcd-ca, dev-konnectivity-server"
-	testenv.Eventually(t, func() error {
-		c := condition(t, cp)
-		if c == nil || c.Reason != lodiav1alpha1.ReasonWaitingForCertificates || !strings.HasSuffix(c.Message, ": "+unhashed) {
-			return fmt.Errorf("APIServerReady is %+v, want the restart-only Secrets named", c)
-		}
-		return nil
-	})
-	createSecrets(t, cp, "")
-	reconcileNow(t, cp)
-	if c := condition(t, cp); c.Reason != lodiav1alpha1.ReasonWaitingForCertificates || !strings.HasSuffix(c.Message, ": "+unhashed) {
-		t.Errorf("APIServerReady is %s %q while no Secret carries its data hash", c.Reason, c.Message)
-	}
 	if deployments(t, cp) != 0 {
-		t.Fatal("a Deployment was created before PKI wrote the Secrets it reads once with their data hash")
+		t.Fatal("a Deployment was created before its etcd serves")
 	}
 
-	createSecrets(t, cp, "one")
+	inputsReady(t, cp)
 	testenv.Eventually(t, func() error { return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable) })
 	if c := condition(t, cp); c.Message != "kube-apiserver has 0 of 1 replicas ready; kube-controller-manager has 0 of 1 replicas ready; kube-scheduler has 0 of 1 replicas ready" {
 		t.Errorf("APIServerReady says %q", c.Message)
@@ -428,14 +411,15 @@ func TestOnlyARestartOnlyInputRollsItsComponent(t *testing.T) {
 	generations := generationsOf(t, cp)
 
 	for _, reloaded := range []lodiav1alpha1.Secret{lodiav1alpha1.APIServerServingSecret, lodiav1alpha1.FrontProxyClientSecret, lodiav1alpha1.KonnectivityKubeconfigSecret} {
-		setSecret(t, cp, reloaded, "renewed")
+		buildertest.DeleteSecret(t, k8s, cp, reloaded.Name(cp.Name))
 		reconcileNow(t, cp)
+		secretOf(t, cp, reloaded)
 		if after := generationsOf(t, cp); fmt.Sprint(after) != fmt.Sprint(generations) {
 			t.Errorf("a renewal of the reloaded %s alone rolled: generations %v, then %v", reloaded, generations, after)
 		}
 	}
 
-	setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, "renewed")
+	buildertest.DeleteSecret(t, k8s, cp, lodiav1alpha1.KonnectivityServerSecret.Name(cp.Name))
 	testenv.Eventually(t, func() error {
 		if after := hashes(t, cp); after["kube-apiserver"] == before["kube-apiserver"] || after["kube-controller-manager"] != before["kube-controller-manager"] || after["kube-scheduler"] != before["kube-scheduler"] {
 			return fmt.Errorf("restart hashes %v, then %v: want the API server's alone to change", before, after)
@@ -444,10 +428,10 @@ func TestOnlyARestartOnlyInputRollsItsComponent(t *testing.T) {
 	})
 
 	middle := hashes(t, cp)
-	setSecret(t, cp, lodiav1alpha1.CABundleSecret, "renewed")
+	replaceCA(t, cp, "cluster")
 	testenv.Eventually(t, func() error {
-		if after := hashes(t, cp); after["kube-controller-manager"] == middle["kube-controller-manager"] || after["kube-apiserver"] != middle["kube-apiserver"] || after["kube-scheduler"] != middle["kube-scheduler"] {
-			return fmt.Errorf("restart hashes %v, then %v: want the controller manager's alone to change", middle, after)
+		if after := hashes(t, cp); after["kube-controller-manager"] == middle["kube-controller-manager"] || after["kube-apiserver"] == middle["kube-apiserver"] || after["kube-scheduler"] != middle["kube-scheduler"] {
+			return fmt.Errorf("restart hashes %v, then %v: want the controller manager's to change with the CA bundle and the API server's with konnectivity's certificate", middle, after)
 		}
 		return nil
 	})
@@ -1111,9 +1095,12 @@ func TestAnObjectAnotherControlPlaneKeepsIsLeftAloneAndEveryOtherIsWritten(t *te
 	if c := condition(t, cp); !strings.Contains(c.Message, "Deployment dev-kube-scheduler by ControlPlane prod (UID "+string(other)+")") {
 		t.Errorf("APIServerReady says %q", c.Message)
 	}
-	if result := reconcileNow(t, cp); result.RequeueAfter != time.Minute {
-		t.Errorf("requeue after %s, want a minute while another ControlPlane keeps a Deployment", result.RequeueAfter)
-	}
+	testenv.Eventually(t, func() error {
+		if result := reconcileNow(t, cp); result.RequeueAfter != time.Minute {
+			return fmt.Errorf("requeue after %s, want a minute while another ControlPlane keeps a Deployment", result.RequeueAfter)
+		}
+		return nil
+	})
 	if fresh := deployment(t, cp, "kube-scheduler"); fresh.ResourceVersion != held.ResourceVersion {
 		t.Errorf("the other ControlPlane's Deployment went from resourceVersion %s to %s", held.ResourceVersion, fresh.ResourceVersion)
 	}
@@ -1221,8 +1208,14 @@ func TestAWaitOverWhatIsNotThereSaysSoAtTheObjectsGeneration(t *testing.T) {
 			},
 		},
 	}
-	if err := k8s.Create(t.Context(), held); err != nil {
-		t.Fatal(err)
+	foreign := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+		Name: lodiav1alpha1.CABundleSecret.Name("dev"), Namespace: ns, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: "dev"},
+		OwnerReferences: []metav1.OwnerReference{foreignController()},
+	}}
+	for _, obj := range []client.Object{held, foreign} {
+		if err := k8s.Create(t.Context(), obj); err != nil {
+			t.Fatal(err)
+		}
 	}
 	markAvailable(t, held)
 	cp := create(t, ns, loadBalancer())
@@ -1230,13 +1223,8 @@ func TestAWaitOverWhatIsNotThereSaysSoAtTheObjectsGeneration(t *testing.T) {
 	testenv.Eventually(t, func() error {
 		return expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "CertificatesReady is not True for generation 1")
 	})
-	setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued")
-	const datastore = "DatastoreReady is not True"
-	testenv.Eventually(t, func() error {
-		return expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, datastore)
-	})
 
-	changeSpec(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
+	update(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: []lodiav1alpha1.Arg{{Name: "max-requests-inflight", Value: new(lodiav1alpha1.FlagValue("700"))}}}
 	})
 	for _, step := range []struct {
@@ -1247,11 +1235,6 @@ func TestAWaitOverWhatIsNotThereSaysSoAtTheObjectsGeneration(t *testing.T) {
 		{"a target that this Lodia does not run", lodiav1alpha1.ReasonWaitingForTarget, "status.target.version v1.34.1 is not a version Lodia runs",
 			func() { setTargetVersion(t, cp, "v1.34.1") }},
 		{"a target that this Lodia runs", lodiav1alpha1.ReasonWaitingForCertificates, "CertificatesReady is not True for generation 2", func() { setTargetVersion(t, cp, version) }},
-		{"CertificatesReady at the new generation", lodiav1alpha1.ReasonWaitingForDatastore, datastore,
-			func() { setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued") }},
-		{"the first ready member", lodiav1alpha1.ReasonWaitingForCertificates,
-			"the Secrets that the control plane reads once are missing or have no data hash yet: dev-ca-bundle, dev-etcd-ca, dev-konnectivity-server",
-			func() { setDatastore(t, cp) }},
 	} {
 		step.change()
 		testenv.Eventually(t, func() error {
@@ -1261,16 +1244,15 @@ func TestAWaitOverWhatIsNotThereSaysSoAtTheObjectsGeneration(t *testing.T) {
 			return nil
 		})
 	}
+	if err := k8s.Delete(t.Context(), foreign); err != nil {
+		t.Fatal(err)
+	}
+	testenv.Eventually(t, func() error {
+		return expectAt(cp, 2, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere,
+			"another owner keeps Deployment dev-kube-apiserver by ControlPlane dev (UID "+string(predecessor)+")"+untilItIsGone)
+	})
 	if c := get(t, cp).Status.Components; c != nil {
 		t.Errorf("status.components is %+v from the predecessor's Deployment", c)
-	}
-
-	createSecrets(t, cp, "one")
-	testenv.Eventually(t, func() error {
-		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere)
-	})
-	if c := condition(t, cp); !strings.Contains(c.Message, "Deployment dev-kube-apiserver by ControlPlane dev (UID "+string(predecessor)+")") {
-		t.Errorf("APIServerReady says %q", c.Message)
 	}
 }
 
@@ -1278,7 +1260,7 @@ func TestAWaitKeepsTheEndpointAndItsRequeue(t *testing.T) {
 	createNode(t, "waiting-node", true, "192.0.2.50")
 	cp := controlPlane(t, lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}})
 	testenv.Eventually(t, func() error {
-		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
+		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore)
 	})
 	published := get(t, cp).Status.Endpoint
 	check := func(step string, generation int64, status metav1.ConditionStatus, reason string) {
@@ -1301,23 +1283,25 @@ func TestAWaitKeepsTheEndpointAndItsRequeue(t *testing.T) {
 		}
 	}
 
-	check("a wait at its generation", 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
+	check("a wait at its generation", 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore)
 
-	changeSpec(t, cp, inflight("700"))
-	check("a wait at the next generation", 2, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
+	update(t, cp, inflight("700"))
+	check("a wait at the next generation", 2, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore)
 
 	inputsReady(t, cp)
 	for _, component := range []string{"kube-apiserver", "kube-controller-manager", "kube-scheduler"} {
 		markAvailable(t, eventuallyDeployment(t, cp, component))
 	}
 	testenv.Eventually(t, func() error { return expectCondition(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady) })
-	changeSpec(t, cp, inflight("800"))
+	stopCertificates(t, cp)
+	update(t, cp, inflight("800"))
 	check("a counted wait", 2, metav1.ConditionTrue, lodiav1alpha1.ReasonReady)
 }
 
 func TestAPassThatCannotReadItsDeploymentsKeepsWhatTheyReported(t *testing.T) {
 	cp := running(t)
-	changeSpec(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
+	stopCertificates(t, cp)
+	update(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: []lodiav1alpha1.Arg{{Name: "max-requests-inflight", Value: new(lodiav1alpha1.FlagValue("700"))}}}
 	})
 	reconcileNow(t, cp)
@@ -1552,9 +1536,7 @@ func runningOnNodePort(t *testing.T, change ...func(*lodiav1alpha1.ControlPlaneS
 
 func inputsReady(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
-	setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued")
-	setDatastore(t, cp)
-	buildertest.SetSecrets(t, k8s, cp, "one")
+	buildertest.SetDatastore(t, k8s, cp, revision)
 }
 
 func reconcile(t *testing.T, b *controlplane.Reconciler, cp *lodiav1alpha1.ControlPlane) (result ctrl.Result, err error) {
@@ -1648,26 +1630,82 @@ func applyStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane, owner string, sta
 	buildertest.Report(t, k8s, cp, owner, status)
 }
 
-func setDatastore(t *testing.T, cp *lodiav1alpha1.ControlPlane, class ...*lodiav1alpha1.DatastoreClass) {
-	t.Helper()
-	buildertest.SetDatastore(t, k8s, cp, revision, class...)
-}
-
 func setTrue(t *testing.T, cp *lodiav1alpha1.ControlPlane, conditionType, reason string) {
 	t.Helper()
 	buildertest.SetCondition(t, k8s, cp, conditionType, metav1.ConditionTrue, reason, "set by the test")
 }
 
-func createSecrets(t *testing.T, cp *lodiav1alpha1.ControlPlane, hash string) {
+const frontProxyKey = "dev-cakey-front-proxy"
+
+var konnectivityCertificate = []string{"dev-cakey-cluster", "dev-konnectivity-server"}
+
+func secretOf(t *testing.T, cp *lodiav1alpha1.ControlPlane, s lodiav1alpha1.Secret) *corev1.Secret {
 	t.Helper()
-	for _, s := range buildertest.ReadOnce {
-		setSecret(t, cp, s, hash)
+	secret := &corev1.Secret{}
+	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: s.Name(cp.Name)}, secret); err != nil {
+		t.Fatal(err)
+	}
+	return secret
+}
+
+func takeSecrets(t *testing.T, cp *lodiav1alpha1.ControlPlane, names ...string) (putBack func()) {
+	t.Helper()
+	var taken []*corev1.Secret
+	for _, name := range names {
+		s := &corev1.Secret{}
+		if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: name}, s); err != nil {
+			t.Fatal(err)
+		}
+		if err := k8s.Delete(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+		taken = append(taken, s)
+	}
+	return func() {
+		t.Helper()
+		for _, s := range taken {
+			back := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: s.Name, Namespace: s.Namespace, Labels: s.Labels, OwnerReferences: s.OwnerReferences},
+				Type:       s.Type, Data: s.Data,
+			}
+			if err := k8s.Create(t.Context(), back); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }
 
-func setSecret(t *testing.T, cp *lodiav1alpha1.ControlPlane, s lodiav1alpha1.Secret, hash string) {
+func stopCertificates(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
-	buildertest.SetSecret(t, k8s, cp, s, hash)
+	takeSecrets(t, cp, frontProxyKey)
+	testenv.Eventually(t, func() error {
+		if c := meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionCertificatesReady); c == nil || c.Status != metav1.ConditionFalse {
+			return fmt.Errorf("CertificatesReady is %+v without %s, want False", c, frontProxyKey)
+		}
+		return nil
+	})
+}
+
+func replaceCA(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string) []byte {
+	t.Helper()
+	ca, err := certs.NewCA(name+"-ca@"+cp.Name, time.Now(), 10*365*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := certs.CertPEM(ca.Cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := certs.KeyPEM(ca.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := secretOf(t, cp, lodiav1alpha1.Secret("cakey-"+name))
+	stored.Data = map[string][]byte{lodiav1alpha1.TLSCertKey: cert, lodiav1alpha1.TLSPrivateKeyKey: key}
+	if err := k8s.Update(t.Context(), stored); err != nil {
+		t.Fatal(err)
+	}
+	return cert
 }
 
 func setIngress(t *testing.T, cp *lodiav1alpha1.ControlPlane, ingress corev1.LoadBalancerIngress) {
@@ -1864,12 +1902,6 @@ func expectFlags(t *testing.T, command []string, flags ...string) {
 }
 
 func update(t *testing.T, cp *lodiav1alpha1.ControlPlane, change func(*lodiav1alpha1.ControlPlaneSpec)) {
-	t.Helper()
-	changeSpec(t, cp, change)
-	setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued")
-}
-
-func changeSpec(t *testing.T, cp *lodiav1alpha1.ControlPlane, change func(*lodiav1alpha1.ControlPlaneSpec)) {
 	t.Helper()
 	testenv.Eventually(t, func() error {
 		fresh := get(t, cp)

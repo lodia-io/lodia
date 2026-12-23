@@ -66,7 +66,7 @@ func ran(t *testing.T, change ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1
 		each(&cp.Spec)
 	}
 	create(t, cp)
-	buildertest.SetSecrets(t, k8s, cp, "one")
+	buildertest.Certify(t, operatorAt(k8s, revision), cp)
 	buildertest.SetDatastore(t, k8s, cp, revision, class)
 	buildertest.SetAddons(t, k8s, cp, cp.Spec.Version, revision)
 	buildertest.TakeUp(t, k8s, cp)
@@ -145,10 +145,10 @@ func TestARestoredMemberIsReportedUntilEveryComponentHasRestarted(t *testing.T) 
 
 			completed := liveRecord(t, cp)
 			if row.revision == revision {
-				buildertest.SetSecret(t, k8s, cp, lodiav1alpha1.EtcdCASecret, "two")
+				buildertest.DeleteSecret(t, k8s, cp, lodiav1alpha1.KonnectivityServerSecret.Name(cp.Name))
 				passes(at + " " + at + " " + at)
 				if rollout := getControlPlane(t, cp.Namespace, cp.Name).Status.Components.APIServer.UpdatedReplicas; ptr.Deref(rollout, -1) == 1 {
-					t.Fatal("a new certificate authority of the etcd rolled no API server")
+					t.Fatal("a new certificate of the konnectivity server rolled no API server")
 				}
 			}
 			mustPass(t, r, cp.Namespace, cp.Name)
@@ -196,7 +196,6 @@ func TestAHeldClassKeepsItsReasonAndTheMessageNamesTheRestore(t *testing.T) {
 	create(t, credentials(credentialsNamespace))
 	createClass(t, fullClass("heldrestore", credentialsNamespace))
 	create(t, controlPlane(ns, name, "heldrestore"))
-	writeGeneration(t, ns, name, 1)
 	waitEtcd(t, ns, name, namesGeneration(1))
 	readyOn(t, ns, name, 1)
 	if err := k8s.Delete(t.Context(), credentials(credentialsNamespace)); err != nil {
