@@ -177,7 +177,7 @@ func applyBindings(ctx context.Context, a tenantAPI, forbiddenStops bool) ([]*fa
 // After a second the pass goes on, and its next request says what is wrong.
 func settle(ctx context.Context, a tenantAPI) error {
 	err := wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, time.Second, true, func(ctx context.Context) (bool, error) {
-		existing, err := a.lookAgain(ctx, bindingEntry(contract.OperatorUser), nil)
+		existing, err := a.look(ctx, bindingEntry(contract.OperatorUser), nil)
 		if _, _, answered := outcome(err); answered {
 			return false, nil
 		}
