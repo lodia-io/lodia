@@ -230,14 +230,11 @@ type operatorStats struct {
 	Reconciles map[string]float64 `json:"reconciles"`
 	Errors     map[string]float64 `json:"errors"`
 	Depth      map[string]float64 `json:"depth"`
-	Workers    map[string]float64 `json:"workers"`
 	HeapInuse  uint64             `json:"heapInuse"`
 	HeapLive   uint64             `json:"heapLive"`
 	HeapAlloc  uint64             `json:"heapAlloc"`
 	Stacks     uint64             `json:"stacks"`
-	Sys        uint64             `json:"sys"`
 	Goroutines int                `json:"goroutines"`
-	NumGC      uint32             `json:"numGC"`
 	CPU        float64            `json:"cpu"`
 	at         time.Time
 }
@@ -255,7 +252,7 @@ func statsHandler(counted *requests) http.Handler {
 			runtime.GC()
 			debug.FreeOSMemory()
 		}
-		s := operatorStats{Reconciles: map[string]float64{}, Errors: map[string]float64{}, Depth: map[string]float64{}, Workers: map[string]float64{}}
+		s := operatorStats{Reconciles: map[string]float64{}, Errors: map[string]float64{}, Depth: map[string]float64{}}
 		counted.mu.Lock()
 		s.Requests, s.Tracked, s.Conflicts = maps.Clone(counted.all), maps.Clone(counted.tracked), maps.Clone(counted.conflicts)
 		counted.mu.Unlock()
@@ -277,8 +274,6 @@ func statsHandler(counted *requests) http.Handler {
 					s.Errors[labels["controller"]] += m.GetCounter().GetValue()
 				case "workqueue_depth":
 					s.Depth[labels["name"]] += m.GetGauge().GetValue()
-				case "controller_runtime_active_workers":
-					s.Workers[labels["controller"]] += m.GetGauge().GetValue()
 				}
 			}
 		}
@@ -286,7 +281,7 @@ func statsHandler(counted *requests) http.Handler {
 		runtime.ReadMemStats(&ms)
 		live := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
 		metrics.Read(live)
-		s.HeapInuse, s.HeapAlloc, s.Stacks, s.Sys, s.NumGC = ms.HeapInuse, ms.HeapAlloc, ms.StackInuse, ms.Sys, ms.NumGC
+		s.HeapInuse, s.HeapAlloc, s.Stacks = ms.HeapInuse, ms.HeapAlloc, ms.StackInuse
 		s.HeapLive, s.Goroutines = live[0].Value.Uint64(), runtime.NumGoroutine()
 		var usage syscall.Rusage
 		if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err == nil {
