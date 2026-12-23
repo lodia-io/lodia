@@ -480,15 +480,55 @@ func TestRow14TakesAFreeLeaseOrAnExpiredOneOrAPodsOwn(t *testing.T) {
 }
 
 func TestMachinesThatAreCordonedAndGoSilentBeginNoHold(t *testing.T) {
-	h := sampling(t, "a", "b", "c", "d", "e")
-	h.nodes = []string{"d", "e"}
-	cordon(t, "a", "b", "c")
-	h.back(0, 20)
-	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonNotHeld, silent(0, 2))
-	if lease := h.lease(); lease != nil {
-		t.Fatalf("three cordoned machines of five got the Lease %+v", lease.Spec)
+	for name, cordonedAt := range map[string]int{"before the last list of the Nodes": 0, "after it": 5} {
+		t.Run(name, func(t *testing.T) {
+			h := sampling(t, "a", "b", "c", "d", "e")
+			h.nodes = []string{"d", "e"}
+			for _, at := range []int{0, 5, 20} {
+				if at == cordonedAt {
+					cordon(t, "a", "b", "c")
+				}
+				h.back(at)
+			}
+			h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonNotHeld, silent(0, 2))
+			if lease := h.lease(); lease != nil {
+				t.Fatalf("three cordoned machines of five got the Lease %+v", lease.Spec)
+			}
+			expectNodes(t, h.cp, nodesOf(5, 5, "v1.38.0"))
+		})
 	}
-	expectNodes(t, h.cp, nodesOf(5, 5, "v1.38.0"))
+}
+
+func TestANewListOfTooManyNodesBeginsNoHold(t *testing.T) {
+	h := sampling(t, "a", "b", "c")
+	h.r.MaxNodes = 3
+	h.at(0)
+	addNode(t, "d", corev1.ConditionTrue, h.start, "v1.38.0")
+	h.at(20)
+	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonTooManyNodes, tooManyNodes(3))
+	expectNoCounts(t, h.r, h.cp)
+	if lease := h.lease(); lease != nil {
+		t.Fatalf("a tenant beyond the bound got the Lease %+v", lease.Spec)
+	}
+}
+
+func TestAHoldBeginsOnTheLastListOfTheNodesWhereANewOneGetsNoAnswer(t *testing.T) {
+	h := sampling(t, "a", "b", "c")
+	h.r.Timeout = 300 * time.Millisecond
+	h.at(0)
+	h.inject(func(w http.ResponseWriter, req *http.Request) bool {
+		if req.URL.Path != nodeListPath {
+			return false
+		}
+		hang(w, req)
+		return true
+	})
+	h.at(20)
+	h.expectSilent(taken(3, 3, "60"))
+	h.expectHealth(3, 3)
+	if holder := h.holder(); holder != contract.HoldHolderIdentity {
+		t.Fatalf("a take without a new list of the Nodes left holder %q", holder)
+	}
 }
 
 func TestATakeWritesItsOwnAcquireTimeOverTheLeaders(t *testing.T) {
@@ -775,7 +815,7 @@ func TestAWriteThatConflictsEveryTryIsRepeatedByTheNextPass(t *testing.T) {
 	h := sampling(t, "a", "b", "c")
 	h.at(0)
 	renew(t, contract.ControllerManagerLease, "", time.Now())
-	var patches, reads, lists, others atomic.Int32
+	var patches, reads, lists, nodeLists, others atomic.Int32
 	h.inject(func(w http.ResponseWriter, req *http.Request) bool {
 		switch {
 		case req.Method == http.MethodPatch && req.URL.Path == managerLease:
@@ -786,15 +826,17 @@ func TestAWriteThatConflictsEveryTryIsRepeatedByTheNextPass(t *testing.T) {
 			reads.Add(1)
 		case req.URL.Path == leaseListPath:
 			lists.Add(1)
+		case req.URL.Path == nodeListPath:
+			nodeLists.Add(1)
 		default:
 			others.Add(1)
 		}
 		return false
 	})
 	h.at(20)
-	if patches.Load() != 5 || reads.Load() != 5 || lists.Load() != 1 || others.Load() != 0 {
-		t.Errorf("the pass sent %d patches, %d reads of the Lease, %d lists of the node Leases and %d other requests, want 5, 5, 1 and 0: the read, the patch and, on each conflict, the read and the patch again, up to retry.DefaultRetry's 5 tries",
-			patches.Load(), reads.Load(), lists.Load(), others.Load())
+	if patches.Load() != 5 || reads.Load() != 5 || lists.Load() != 1 || nodeLists.Load() != 1 || others.Load() != 0 {
+		t.Errorf("the pass sent %d patches, %d reads of the Lease, %d lists of the node Leases, %d of the Nodes and %d other requests, want 5, 5, 1, 1 and 0: the read, the patch and, on each conflict, the read and the patch again, up to retry.DefaultRetry's 5 tries",
+			patches.Load(), reads.Load(), lists.Load(), nodeLists.Load(), others.Load())
 	}
 	if holder := h.holder(); holder != "" {
 		t.Fatalf("a write that conflicted every try left holder %q", holder)
@@ -1154,14 +1196,14 @@ func TestAHoldOfOneCountedNodeEndsByTheRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.nodes = []string{"a"}
-	h.back(30)
+	h.back(50)
 	h.expectSilent(silent(0, 1) + fewerThanTwo + ", below 60%" + holdsUntil)
 	h.expectHealth(0, 1)
-	h.back(149)
+	h.back(169)
 	if holder := h.holder(); holder != contract.HoldHolderIdentity {
 		t.Fatalf("the hold ended before releaseAfter, holder %q", holder)
 	}
-	h.back(150)
+	h.back(170)
 	if holder := h.holder(); holder != "" {
 		t.Fatalf("a hold of one counted node did not end, holder %q", holder)
 	}
@@ -1180,13 +1222,13 @@ func TestAHoldOfNoCountedNodeEndsByTheRelease(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := holding(t, "a", "b", "c")
 			remove(t)
-			h.at(30)
+			h.at(50)
 			h.expectSilent(silent(0, 0) + fewerThanTwo + ", below 60%" + holdsUntil)
-			h.at(149)
+			h.at(169)
 			if holder := h.holder(); holder != contract.HoldHolderIdentity {
 				t.Fatalf("the hold ended before releaseAfter, holder %q", holder)
 			}
-			h.at(150)
+			h.at(170)
 			if holder := h.holder(); holder != "" {
 				t.Fatalf("a hold of no counted node did not end, holder %q", holder)
 			}

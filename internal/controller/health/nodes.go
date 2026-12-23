@@ -118,6 +118,8 @@ type sampling struct {
 	count *nodeCount
 	// ranOut says that a read of this pass ran into its Timeout.
 	ranOut bool
+	// listsEnd is when the one Timeout that the lists of this pass share runs out.
+	listsEnd time.Time
 }
 
 // restart is for a pass without a list of the Leases, and while the last list of them or of the Nodes stopped at its bound.
@@ -239,9 +241,13 @@ func (r *NodesReconciler) again(now time.Time, ranOut bool) (ctrl.Result, time.T
 	return ctrl.Result{RequeueAfter: after}, end.Add(after)
 }
 
-// within bounds a read by Timeout, and its cancel notes whether it ran out.
+// within bounds a read by Timeout, and until by end. The cancel of either notes whether that ran out.
 func (r *NodesReconciler) within(ctx context.Context, s *sampling) (context.Context, context.CancelFunc) {
-	bounded, cancel := context.WithTimeout(ctx, r.Timeout)
+	return s.until(ctx, time.Now().Add(r.Timeout))
+}
+
+func (s *sampling) until(ctx context.Context, end time.Time) (context.Context, context.CancelFunc) {
+	bounded, cancel := context.WithDeadline(ctx, end)
 	return bounded, func() {
 		if errors.Is(bounded.Err(), context.DeadlineExceeded) {
 			s.ranOut = true
@@ -270,21 +276,36 @@ func (r *NodesReconciler) sample(ctx context.Context, cp, stored *lodiav1alpha1.
 }
 
 func (r *NodesReconciler) list(ctx context.Context, tenant *tenant, s *sampling, now time.Time) ([]leaseVersion, error) {
-	listing, cancel := r.within(ctx, s)
+	s.listsEnd = time.Now().Add(r.Timeout)
+	listing, cancel := s.until(ctx, s.listsEnd)
 	defer cancel()
 	leases, leaseStop, leaseErr := r.listLeases(listing, tenant)
 	if s.listedAt.IsZero() || now.Sub(s.listedAt) >= nodesEvery {
-		if nodes, nodeStop, err := r.listNodes(listing, tenant); err != nil {
-			logf.FromContext(ctx).Error(err, "list the tenant's Nodes")
-		} else {
-			s.nodes, s.nodesStop, s.listedAt = nodes, nodeStop, now
-		}
+		r.refreshNodes(listing, tenant, s, now)
 	}
 	if leaseErr != nil {
 		return nil, leaseErr
 	}
 	s.leasesStop = leaseStop
 	return leases, nil
+}
+
+// listNodesAgain has what the lists before it left of their Timeout.
+func (r *NodesReconciler) listNodesAgain(ctx context.Context, tenant *tenant, s *sampling, now time.Time) bool {
+	listing, cancel := s.until(ctx, s.listsEnd)
+	defer cancel()
+	return r.refreshNodes(listing, tenant, s, now)
+}
+
+func (r *NodesReconciler) refreshNodes(ctx context.Context, tenant *tenant, s *sampling, now time.Time) bool {
+	nodes, stop, err := r.listNodes(ctx, tenant)
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "list the tenant's Nodes")
+		return false
+	}
+	// A count of this pass was of the last list.
+	s.nodes, s.nodesStop, s.listedAt, s.count = nodes, stop, now, nil
+	return true
 }
 
 func (r *NodesReconciler) listLeases(ctx context.Context, tenant *tenant) ([]leaseVersion, string, error) {

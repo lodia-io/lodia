@@ -82,6 +82,12 @@ func (r *NodesReconciler) holdOrRelease(ctx context.Context, cp, stored *lodiav1
 		if chosen, err = r.selectRow(ctx, cp, s, lease, readErr, listed, now); err != nil {
 			return err
 		}
+		// A machine can be cordoned and gone since the last list of the Nodes, so a hold begins on a new one, or on the last where that fails.
+		if chosen.write == takeLease && !s.listedAt.Equal(now) && r.listNodesAgain(ctx, t, s, now) {
+			if chosen, err = r.selectRow(ctx, cp, s, lease, readErr, listed, now); err != nil {
+				return err
+			}
+		}
 		written, err := r.writeLease(ctx, t, s, lease, chosen.write, now)
 		if err == nil {
 			lease = written

@@ -428,7 +428,7 @@ func TestFewerThanTwoCountedNodesIsBelowTheFractionWhateverTheShare(t *testing.T
 	}
 }
 
-func TestNodesAreListedOnceIn30SecondsAndLeasesEveryPassConsistently(t *testing.T) {
+func TestNodesAreListedOnceIn30SecondsAndBeforeATakeAndLeasesEveryPassConsistently(t *testing.T) {
 	cp := tenantControlPlane(t)
 	var nodeLists, leaseLists atomic.Int32
 	var inconsistent atomic.Value
@@ -448,10 +448,11 @@ func TestNodesAreListedOnceIn30SecondsAndLeasesEveryPassConsistently(t *testing.
 	now := clocktesting.NewFakePassiveClock(start)
 	r := nodesReconciler(now)
 	joined(t, "a", corev1.ConditionTrue, start)
+	joined(t, "b", corev1.ConditionTrue, start)
 	for _, step := range []struct {
 		at                int
 		nodeLists, leases int32
-	}{{0, 1, 1}, {5, 1, 2}, {10, 1, 3}, {29, 1, 4}, {30, 2, 5}, {35, 2, 6}, {59, 2, 7}, {60, 3, 8}} {
+	}{{0, 1, 1}, {5, 1, 2}, {10, 1, 3}, {25, 2, 4}, {30, 2, 5}, {54, 2, 6}, {55, 3, 7}, {84, 3, 8}, {85, 4, 9}} {
 		now.SetTime(start.Add(time.Duration(step.at) * time.Second))
 		sample(t, r, cp)
 		if nodeLists.Load() != step.nodeLists || leaseLists.Load() != step.leases {

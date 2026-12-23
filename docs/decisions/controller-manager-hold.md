@@ -16,7 +16,7 @@ A node is silent once its lease has not changed for 20 seconds by the operator's
   Health takes a lease that has expired or that a pod of this `ControlPlane` holds, and leaves any other alone.
 - **It fails safe.**
   The lease ends by itself 60 seconds after Lodia stops renewing it.
-- **A node that is cordoned or being deleted does not count**.
+- **A node that is cordoned or being deleted does not count**, and a hold begins on a new list of the Nodes.
 - **A tenant with one node that counts is never held**, since a broken link looks like a dead machine.
 
 `spec.health.holdControllerManager: false` turns it off for a tenant.
