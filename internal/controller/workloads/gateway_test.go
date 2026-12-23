@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -588,39 +589,68 @@ func TestAfterALostWriteTheNextWriteOfItsHostnameFindsItOnTheAPIServer(t *testin
 	b := pausedOnGateway(t, namespace(t), "b", onGateway(ns, "lost"))
 	expectAFenceOfItsOwn(t, "api.lost."+zone, "konnectivity.lost."+zone, "tunnel.lost."+zone)
 	unanswered := errors.New("injected: the connection broke")
+	landed, looked, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	land, look := sync.OnceFunc(func() { close(landed) }), sync.OnceFunc(func() { close(looked) })
 	landing := interceptor.NewClient(unpaused(), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 		err := c.Apply(ctx, obj, opts...)
 		if err == nil && kindOf(t, obj) == "TLSRoute" && keyOf(t, obj).Name == "a-kube-apiserver" {
+			land()
+			select {
+			case <-looked:
+				time.Sleep(100 * time.Millisecond)
+			case <-ctx.Done():
+			}
 			return unanswered
 		}
 		return err
 	}})
-	cache := interceptor.NewClient(lackingRoutes(t, landing), interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-		if _, ok := list.(*lodiav1alpha1.ControlPlaneList); ok {
-			return nil
-		}
-		return c.List(ctx, list, opts...)
-	}})
+	cache := interceptor.NewClient(lackingRoutes(t, landing), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*gatewayv1.TLSRoute); ok && key.Name == "b-kube-apiserver" {
+				look()
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*lodiav1alpha1.ControlPlaneList); ok {
+				return nil
+			}
+			return c.List(ctx, list, opts...)
+		},
+	})
 	r := operatorAt(cache, revision)
 	var lists atomic.Int32
 	r.Reader = interceptor.NewClient(k8s, interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 		if _, ok := list.(*gatewayv1.TLSRouteList); ok && lists.Add(1) == 1 {
+			select {
+			case <-ended:
+			case <-ctx.Done():
+			}
 			return unanswered
 		}
 		return c.List(ctx, list, opts...)
 	}})
 	buildertest.Drive(r)
-	if err := heldPass(t, r, a); !errors.Is(err, unanswered) {
-		t.Fatalf("a pass whose route's write got no answer returned %v", err)
-	}
-	if tlsRouteOrNil(t, a.Namespace, "a-kube-apiserver") == nil || lists.Load() != 0 {
-		t.Fatalf("the write without an answer did not land, or its pass read the routes without the cache %d times", lists.Load())
+	buildertest.Decide(t, r, a)
+	var lost error
+	go func() {
+		defer close(ended)
+		_, lost = r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+	}()
+	select {
+	case <-landed:
+	case <-ended:
+		t.Fatalf("the pass ended before it wrote its route: %v", lost)
 	}
 
 	if err := heldPass(t, r, b); !errors.Is(err, unanswered) || lists.Load() != 1 {
-		t.Errorf("a pass whose list of the routes without the cache failed returned %v after %d such lists, want its error after one", err, lists.Load())
+		t.Errorf("a pass that waited for the write that was lost, and whose list of the routes without the cache failed, returned %v after %d such lists, want its error after one", err, lists.Load())
 	}
 	expectNoRoutes(t, b)
+	<-ended
+	if !errors.Is(lost, unanswered) {
+		t.Fatalf("the pass whose route's write got no answer returned %v", lost)
+	}
 
 	passOf(t, r, b)
 	expectNoRoutes(t, b)
@@ -711,14 +741,22 @@ func TestAWriteFindsWhoHoldsItsHostnameInTheCacheAloneWhateverItsLag(t *testing.
 	}
 	gw := sharedGateway(ns)
 	gw.Spec.Listeners = append(gw.Spec.Listeners, passthrough("exact", "api.wild."+zone, 443))
-	const lag = 300 * time.Millisecond
+	const lag, never = 10, math.MaxInt
 	var mu sync.Mutex
-	shownAt := map[client.ObjectKey]time.Time{}
-	hidden := func(key client.ObjectKey) bool {
+	unread := map[client.ObjectKey]int{}
+	hide := func(name string, reads int) {
 		mu.Lock()
 		defer mu.Unlock()
-		at, ok := shownAt[key]
-		return ok && time.Now().Before(at)
+		unread[client.ObjectKey{Namespace: ns, Name: name}] = reads
+	}
+	hidden := func(key client.ObjectKey, reads int) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if unread[key] == 0 {
+			return false
+		}
+		unread[key] -= reads
+		return true
 	}
 	var unrelated atomic.Int32
 	cache := interceptor.NewClient(indexed(k8s), interceptor.Funcs{
@@ -728,7 +766,7 @@ func TestAWriteFindsWhoHoldsItsHostnameInTheCacheAloneWhateverItsLag(t *testing.
 				gw.DeepCopyInto(o)
 				return nil
 			case *gatewayv1.TLSRoute:
-				if hidden(key) {
+				if hidden(key, 1) {
 					return apierrors.NewNotFound(schema.GroupResource{Group: gatewayv1.GroupName, Resource: "tlsroutes"}, key.Name)
 				}
 			}
@@ -742,7 +780,7 @@ func TestAWriteFindsWhoHoldsItsHostnameInTheCacheAloneWhateverItsLag(t *testing.
 				if err := c.List(ctx, list, opts...); err != nil {
 					return err
 				}
-				l.Items = slices.DeleteFunc(l.Items, func(route gatewayv1.TLSRoute) bool { return hidden(client.ObjectKeyFromObject(&route)) })
+				l.Items = slices.DeleteFunc(l.Items, func(route gatewayv1.TLSRoute) bool { return hidden(client.ObjectKeyFromObject(&route), 0) })
 				for _, route := range l.Items {
 					if route.Namespace == ns && !strings.HasPrefix(route.Name, "a-") && !strings.HasPrefix(route.Name, "b-") {
 						unrelated.Add(1)
@@ -755,9 +793,7 @@ func TestAWriteFindsWhoHoldsItsHostnameInTheCacheAloneWhateverItsLag(t *testing.
 		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 			err := c.Apply(ctx, obj, opts...)
 			if kindOf(t, obj) == "TLSRoute" {
-				mu.Lock()
-				shownAt[keyOf(t, obj)] = time.Now().Add(lag)
-				mu.Unlock()
+				hide(keyOf(t, obj).Name, lag)
 			}
 			return err
 		},
@@ -766,16 +802,15 @@ func TestAWriteFindsWhoHoldsItsHostnameInTheCacheAloneWhateverItsLag(t *testing.
 	r := operatorAt(cache, revision)
 	r.Reader = countingLists(&lists)
 	buildertest.Drive(r)
-	for _, what := range []string{"writes", "applies that change nothing"} {
-		mu.Lock()
+	for _, what := range []string{"write", "apply that changes nothing"} {
 		for _, name := range routeNames(first) {
-			shownAt[client.ObjectKey{Namespace: ns, Name: name}] = time.Now().Add(time.Hour)
+			hide(name, never)
 		}
-		mu.Unlock()
-		start := time.Now()
 		reconcileAtOnce(t, r, first)
-		if took := time.Since(start); took < 3*lag {
-			t.Errorf("three %s took %s, want each to wait %s for the cache to show it", what, took, lag)
+		for _, name := range routeNames(first) {
+			if hidden(client.ObjectKey{Namespace: ns, Name: name}, 0) {
+				t.Errorf("the pass went on after the %s of TLSRoute %s before the cache showed it", what, name)
+			}
 		}
 	}
 
@@ -790,9 +825,7 @@ func TestAWriteFindsWhoHoldsItsHostnameInTheCacheAloneWhateverItsLag(t *testing.
 	}
 
 	foreign := newRoute(ns, "c-kube-apiserver", "api.kept."+zone, ns, "tls", foreignController())
-	mu.Lock()
-	shownAt[client.ObjectKeyFromObject(foreign)] = time.Now().Add(time.Hour)
-	mu.Unlock()
+	hide(foreign.Name, never)
 	if err := k8s.Create(t.Context(), foreign); err != nil {
 		t.Fatal(err)
 	}
@@ -1462,7 +1495,7 @@ func expectNoRouteWrites(t *testing.T, cp *lodiav1alpha1.ControlPlane, what stri
 	r.Reader = counting
 	passOf(t, buildertest.Drive(r), cp)
 	if writes.Load() > 0 || lists.Load() > 0 || statuses.Load() > 0 {
-		t.Errorf("a pass over %s wrote %d routes, read them without the cache %d times and wrote %d statuses", what, writes.Load(), lists.Load(), statuses.Load())
+		t.Errorf("a pass over %s wrote %d routes, looked %d times for another holder of a hostname and wrote %d statuses", what, writes.Load(), lists.Load(), statuses.Load())
 	}
 }
 

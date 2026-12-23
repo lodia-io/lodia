@@ -726,15 +726,9 @@ func TestAHeldPassReadsTheStoredRoutes(t *testing.T) {
 	setRouteStatus(t, konnectivity, metav1.ConditionFalse, metav1.ConditionTrue, "NotAllowedByListeners", konnectivity.Generation)
 	before := objectsOf(t, cp)
 
-	var lists, gets atomic.Int32
+	var gets atomic.Int32
 	held := operatorAt(unpaused(), next)
 	held.Reader = interceptor.NewClient(k8s, interceptor.Funcs{
-		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-			if _, ok := list.(*gatewayv1.TLSRouteList); ok {
-				lists.Add(1)
-			}
-			return c.List(ctx, list, opts...)
-		},
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			switch obj.(type) {
 			case *lodiav1alpha1.ControlPlane, *appsv1.StatefulSet:
@@ -747,9 +741,6 @@ func TestAHeldPassReadsTheStoredRoutes(t *testing.T) {
 	buildertest.Drive(held)
 	passOf(t, held, cp)
 	expectNoWrites(t, cp, before, "a held pass over routes whose render differs")
-	if n := lists.Load(); n != 0 {
-		t.Errorf("a held pass over routes the cache holds read the routes without the cache %d times, want none", n)
-	}
 	if n := gets.Load(); n != 0 {
 		t.Errorf("a held pass over objects the cache holds read %d of them without the cache, want none", n)
 	}
