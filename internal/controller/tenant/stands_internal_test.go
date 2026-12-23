@@ -66,6 +66,7 @@ func TestAnObjectStandsWhereAnApplyOfItsRenderWouldChangeNothing(t *testing.T) {
 		{"with a field that somebody else has taken", `"f:replicas":{},`, ``, false},
 		{"with a former field in the place of one that somebody else has taken", `"f:replicas":{},`, `"f:former":{},`, false},
 		{"with a former variable in the place of one that somebody else has taken", env, strings.Replace(env, "MOOD", "FORMER", 1), false},
+		{"with an element of a list named by its value", env, `"v:\"x\"":{}`, false},
 		{"without fields", `,` + fields, ``, false},
 		{"with fields that cannot be read beside those that can", `"managedFields":[`, `"managedFields":[{"manager":"` + FieldManager + `","operation":"Apply","fieldsV1":"x"},`, false},
 		{"with fields past the bound", `"managedFields":[`, `"managedFields":[` + padded + padded, false},
