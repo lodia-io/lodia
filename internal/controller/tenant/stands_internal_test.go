@@ -44,10 +44,11 @@ func TestAnObjectStandsWhereAnApplyOfItsRenderWouldChangeNothing(t *testing.T) {
 		{"with a string escaped otherwise", `"--loud"`, `"\u002d-loud"`, true},
 		{"with another value", `"replicas":2`, `"replicas":3`, false},
 		{"without a value", `"paused":true,"replicas"`, `"replicas"`, false},
-		{"with a number as a string", `"replicas":2`, `"replicas":"2"`, false},
+		{"with a number as a string", `[{"containerPort":53,`, `[{"containerPort":"53",`, false},
 		{"with a boolean as a string", `"paused":true`, `"paused":"true"`, false},
 		{"with a longer list", `"--loud"]`, `"--loud","--long"]`, false},
 		{"with a shorter list", `,"--loud"]`, `]`, false},
+		{"with a string for a list", `["--say=\"hello\"","--loud"]`, `"--loud"`, false},
 		{"with a list in another order", `"--say=\"hello\"","--loud"`, `"--loud","--say=\"hello\""`, false},
 		{"with a key more in a value that is taken whole", `"matchLabels":{"app":"web"}`, `"matchLabels":{"app":"web","theirs":"x"}`, false},
 		{"without managedFields", `"managedFields"`, `"others"`, false},
@@ -57,7 +58,7 @@ func TestAnObjectStandsWhereAnApplyOfItsRenderWouldChangeNothing(t *testing.T) {
 		{"with a former port under the number of one that stays", port, port + `,"k:{\"containerPort\":53,\"protocol\":\"UDP\"}":{".":{},"f:containerPort":{}}`, false},
 		{"with a field that somebody else has taken", `"f:replicas":{},`, ``, false},
 		{"without fields", `,` + fields, ``, false},
-		{"with fields that are no set", fields, `"fieldsV1":"x"`, false},
+		{"with fields that cannot be read beside those that can", `"managedFields":[`, `"managedFields":[{"manager":"` + FieldManager + `","operation":"Apply","fieldsV1":"x"},`, false},
 		{"with fields past the bound", `"managedFields":[`, `"managedFields":[` + padded + padded, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {

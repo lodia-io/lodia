@@ -68,7 +68,7 @@ func TestATenantThatHasEverythingIsSentNoWriteInAnyMode(t *testing.T) {
 	}{
 		{"tenant-rests-direct", direct},
 		{"tenant-rests-proxied", proxied},
-		{"tenant-rests-tunnel", tunnel},
+		{"tenant-rests-tunnel", tunnelWithAgentDeployment},
 	} {
 		t.Run(c.namespace, func(t *testing.T) {
 			cp := controlPlane(t, c.namespace, c.mode.set)
@@ -115,10 +115,6 @@ func (s *slowTenant) keepsWithHash(workload string) bool {
 
 func TestAWorkloadTakesTheHashOfItsFileOnlyOnceTheTenantHasTheFile(t *testing.T) {
 	t.Parallel()
-	agentDeployment := endpointMode{func(cp *lodiav1alpha1.ControlPlane) {
-		gatewayMode(cp)
-		cp.Spec.Addons = &lodiav1alpha1.Addons{Konnectivity: &lodiav1alpha1.Konnectivity{Agent: &lodiav1alpha1.KonnectivityAgent{Mode: "Deployment"}}}
-	}, publishGateway}
 	for _, c := range []struct {
 		namespace        string
 		mode             endpointMode
@@ -127,7 +123,7 @@ func TestAWorkloadTakesTheHashOfItsFileOnlyOnceTheTenantHasTheFile(t *testing.T)
 	}{
 		{"tenant-file-kube-proxy", direct, kubeSystemConfigMaps + "kube-proxy", kubeSystemWorkloads + "daemonsets/kube-proxy", false, false},
 		{"tenant-file-agents", tunnel, kubeSystemConfigMaps + "konnectivity-agent-kubeconfig", kubeSystemWorkloads + "daemonsets/konnectivity-agent", false, false},
-		{"tenant-file-agent-deployment", agentDeployment, kubeSystemConfigMaps + "konnectivity-agent-kubeconfig", kubeSystemWorkloads + "deployments/konnectivity-agent", false, false},
+		{"tenant-file-agent-deployment", tunnelWithAgentDeployment, kubeSystemConfigMaps + "konnectivity-agent-kubeconfig", kubeSystemWorkloads + "deployments/konnectivity-agent", false, false},
 		{"tenant-file-foreign", direct, kubeSystemConfigMaps + "kube-proxy", kubeSystemWorkloads + "daemonsets/kube-proxy", true, false},
 		{"tenant-file-missing-workload", direct, kubeSystemConfigMaps + "kube-proxy", kubeSystemWorkloads + "daemonsets/kube-proxy", false, true},
 	} {

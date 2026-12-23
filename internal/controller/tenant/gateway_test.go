@@ -1007,6 +1007,11 @@ var (
 	direct  = endpointMode{func(*lodiav1alpha1.ControlPlane) {}, publish}
 	proxied = endpointMode{nameHostMode, publishNameHost}
 	tunnel  = endpointMode{gatewayMode, publishGateway}
+
+	tunnelWithAgentDeployment = endpointMode{func(cp *lodiav1alpha1.ControlPlane) {
+		gatewayMode(cp)
+		cp.Spec.Addons = &lodiav1alpha1.Addons{Konnectivity: &lodiav1alpha1.Konnectivity{Agent: &lodiav1alpha1.KonnectivityAgent{Mode: "Deployment"}}}
+	}, publishGateway}
 )
 
 func slowSetUp(t *testing.T, namespace string, mode endpointMode, held bool, delay time.Duration) (*tenant.Reconciler, *lodiav1alpha1.ControlPlane, *slowTenant) {
