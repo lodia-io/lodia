@@ -35,7 +35,7 @@ The minutes are the whole job's.
 | `e2e-upgrade` | `nightly-upgrade`, 10 | `TestMinorUpgradeChain` | An upgrade over two minors takes them in turn, each after a `Backup`, and the older nodes stay. |
 | `e2e-upgrade-ha` | `nightly-upgrade`, 10 | `TestHighAvailabilityUpgrade` | A minor upgrade of a highly available tenant loses no request. Then a `Backup` of it, taken as its class moves to another prefix, is `Ready`, restored by its Job, with a full snapshot in its new place. |
 | `e2e-maintenance` | `nightly-upgrade`, 9 | `TestFleetLimitInQueueOrder` | With a fleet limit of one, a release reaches four tenants one by one, in their order. |
-| `e2e-maintenance` | `nightly-etcd-druid`, 8 | `TestEtcdDruidUpgradeUnderAHeldTenant` | A new etcd-druid changes a tenant's etcd only in its window, once, and after the old one is gone. |
+| `e2e-maintenance` | `nightly-etcd-druid`, 8 | `TestEtcdDruidUpgradeUnderAHeldTenant` | Unless a certificate is renewed, a new etcd-druid changes a tenant's etcd only in its window, once, after the old one is gone. |
 | `e2e-restore` | `nightly-restore`, 20 | `TestOneMemberRestoredThroughDeltas` | A lone etcd member that loses its volume comes back from its snapshots, and the tenant shows nothing that was lost. When a delta is missing from the bucket, `BackupReady` turns `False`, and `True` again after a `Backup`. |
 | `e2e-last-release` | `nightly-last-release`, 15 | `TestUpgradeFromTheLastRelease` | A highly available tenant of the last release moves to the one that is tested, stays `Ready` and loses no request. |
 | `e2e-rotation` | `nightly-rotation`, 37 | `TestClientCARotation` | The client CA is replaced while two nodes stay `Ready` and a pod loses no request, and then the CA of `KubeconfigRequest`s. Old kubeconfigs end with each, the one that [the runbook](../../docs/runbooks/ca-key.md#when-the-operator-is-down) makes among them. |
@@ -80,7 +80,7 @@ kind has no image of Kubernetes 1.38 yet, so the second line builds one, which i
 Another target's tags and time are its `E2E_TAGS` and `E2E_TIMEOUT` in the `Makefile`, and its `E2E_KIND_CONFIG` goes into kind's `--config`.
 Lodia stays installed, and looks for the Gateway's kinds only when it starts, so the tags `gateway` and `hold` need a new cluster.
 
-A run that you interrupt can leave its cluster and its nodes behind:
+An interrupted run can leave its cluster and its nodes behind:
 
 ```sh
 go tool kind delete cluster --name lodia-e2e-local --kubeconfig work/e2e/lodia-e2e-local/kubeconfig
@@ -89,7 +89,7 @@ docker rm --force --volumes $(docker ps --all --quiet --filter label=io.lodia.e2
 
 ## When one fails
 
-Each of these jobs uploads its artifacts, and `gh run download <run id>` fetches them.
+Each job uploads its artifacts, and `gh run download <run id>` fetches them.
 `make` leaves the same in `work/e2e/<cluster>/_artifacts/`.
 
 | Path | Holds |
