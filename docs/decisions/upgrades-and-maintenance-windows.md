@@ -52,9 +52,10 @@ Lodia never writes `spec`: an automatic patch moves `status.target.version`.
 
 ## Consequences
 
-- A repair reaches a tenant that waits for a release, unless that does not know its version, and one whose changed file is refused.
-  The builder then writes only the repair's annotation into the stored Deployment, so the pods restart as they were.
-- Both repairs wait for `CertificatesReady` and `DatastoreReady`, and while a file of the pods is missing or another owner's.
+- A repair also reaches a tenant that waits for a release, if that release knows its version.
+  A refused file does not hold it up.
+  Either way only the repair's annotation goes into the stored Deployment, so the pods restart as they were.
+- Both repairs wait for `CertificatesReady` and `DatastoreReady`, and while a file of that Deployment is missing or another owner's.
 - A renewal restarts etcd and the API server outside the window, [about every eight months](../guides/rotate-credentials.md).
 
 ## Code
