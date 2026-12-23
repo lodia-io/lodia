@@ -85,7 +85,7 @@ func (a *Answered) Lay(next *lodiav1alpha1.ControlPlane) {
 // Without it a pass runs.
 type Memory struct {
 	answer *Answer
-	// inputs are what the last run went by, ran is when it did, and due when the next one has to come by the time alone, or zero.
+	// inputs are what the last run went by, ran is when it did, and due when the next one has to come by the time alone.
 	inputs   inputs
 	ran, due time.Time
 	// settled says that the last run ended without an error and with CertificatesReady True.
@@ -158,7 +158,7 @@ func (r *Part) Answer(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpo
 			found.secrets[secrets[i].Name] = versionOf(&secrets[i])
 		}
 	}
-	if memory.settled && memory.inputs.equal(found) && !now.Before(memory.ran) && (memory.due.IsZero() || now.Before(memory.due)) {
+	if memory.settled && memory.inputs.equal(found) && !now.Before(memory.ran) && now.Before(memory.due) {
 		return &Answered{Again: until(now, memory.due), Answer: memory.answer, stands: true}
 	}
 	answer, err := r.run(ctx, t, objects)
@@ -173,12 +173,8 @@ func (r *Part) Answer(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpo
 	return &Answered{Err: err, Again: until(now, t.wake), Answer: answer, Fresh: true, stands: true}
 }
 
-// until is zero where nothing is due.
-// It rounds up, so that no pass that a time brings starts before it.
+// until rounds up, so that no pass that a time brings starts before it.
 func until(now, due time.Time) time.Duration {
-	if due.IsZero() {
-		return 0
-	}
 	return (due.Sub(now) + time.Second - 1).Truncate(time.Second)
 }
 
