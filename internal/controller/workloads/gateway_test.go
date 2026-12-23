@@ -741,7 +741,7 @@ func TestAWriteFindsWhoHoldsItsHostnameInTheCacheAloneWhateverItsLag(t *testing.
 	}
 	gw := sharedGateway(ns)
 	gw.Spec.Listeners = append(gw.Spec.Listeners, passthrough("exact", "api.wild."+zone, 443))
-	const lag, never = 10, math.MaxInt
+	const lag, never = 60, math.MaxInt
 	var mu sync.Mutex
 	unread := map[client.ObjectKey]int{}
 	hide := func(name string, reads int) {
