@@ -178,9 +178,9 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 
 | Reason | What it means, and what to do |
 |---|---|
-| `Idle` | Nothing changes and nothing waits. |
-| `RollingOut` | Pods are being replaced. If this stays, read the events of what the message names. |
-| `Upgrading` | The Kubernetes version is changing, and the message says how far it is. |
+| `Idle` | Nothing changes or waits. |
+| `RollingOut` | Pods are replaced or missing. Lodia's changes wait for those of etcd. If this stays, read the events of what the message names. |
+| `Upgrading` | The Kubernetes version is changing, and the message says how far. |
 | `Maintaining` | A change that Lodia started is under way or being watched. |
 | `WaitingForWindow` | A change waits for [the window](../guides/upgrade-kubernetes.md#maintenance-windows). |
 | `WaitingForReady` | A change waits until the cluster is `Ready`. |
@@ -188,7 +188,7 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 | `WaitingForNodes` | An upgrade waits for kubelets that are more than three minor versions behind, or that Lodia cannot count. |
 | `ControllerManagerHeld` | An upgrade waits until the [silent nodes](../runbooks/nodes-cut-off.md) are back. |
 | `MaintenanceFailed` | A change that Lodia started [has failed](../runbooks/stuck-upgrade.md#3-if-it-was-an-update-by-lodia). |
-| `TimeZoneUnsupported` | Lodia does not know the window's time zone. Write it like `Europe/Kyiv`. |
+| `TimeZoneUnsupported` | The window's time zone is unknown. Write it like `Europe/Kyiv`. |
 | `Unsupported` | This release does not run [the version](versions.md) that the message names. |
 
 ## Rehearsed

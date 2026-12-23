@@ -233,6 +233,14 @@ func (f facts) grant(m *maintenance, c *change, p pendingChanges, w *window, req
 		m.waiting = newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, stops.Reason, message)
 		return
 	}
+	// A roll that begins while a member is away, or between two members of another roll, can take a second one, and the quorum with it
+	// (docs/decisions/etcd-druid-assumptions.md).
+	// Progressing already says RollingOut then, since a member that is not ready does not count as updated.
+	etcd := f.rollouts[Etcd].Count
+	members := ptr.Deref(etcd.DesiredReplicas, 0)
+	if ptr.Deref(etcd.ReadyReplicas, 0) < members || ptr.Deref(etcd.UpdatedReplicas, members) < members {
+		return
+	}
 	// Rule 8.
 	key := f.key()
 	if f.free(key) {

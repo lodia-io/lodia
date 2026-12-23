@@ -28,6 +28,7 @@ Name the version: every release is a pre-release for now, and Helm skips those o
 A new release does not restart every cluster at once.
 Each cluster moves to it in its own [maintenance window](../guides/upgrade-kubernetes.md#maintenance-windows), five at a time.
 A cluster without a window moves when its turn comes.
+One that lacks a member of its etcd waits until that is back.
 
 1,000 clusters take about three and a half hours this way.
 `fleet.maxConcurrentRollouts` in the [chart's values](../reference/configuration.md) sets how many move at once.
@@ -39,6 +40,8 @@ So does this, once the change is there to be made:
 kubectl -n team-a annotate controlplane prod-eu --overwrite \
   lodia.io/maintain-requested-at="$(date -u +%FT%TZ)"
 ```
+
+While a member of its etcd is away, either can stop the cluster's API if the management cluster is [older than 1.37](README.md#what-the-management-cluster-needs).
 
 `Progressing` says what a cluster waits for, and the dashboard `Lodia / Fleet` shows how far the release has come.
 

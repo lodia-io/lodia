@@ -126,14 +126,13 @@ func classGrant(class *lodiav1alpha1.DatastoreClass, generation int64) map[strin
 	return map[string]any{"version": "v1.37.1", "operatorRevision": runningRevision, "datastoreClass": map[string]any{"uid": string(class.UID), "generation": generation}}
 }
 
-func TestAClassEditReachesAnEtcdThatNeverRolledOut(t *testing.T) {
+func TestAClassEditReachesAnEtcdThatNeverRolledOutOnATokenAlone(t *testing.T) {
 	for _, row := range []struct {
 		name, begin string
-		token       bool
-		reason      string
+		scheduled   bool
 	}{
-		{"on a token", "20:00", true, lodiav1alpha1.ReasonRollingOut},
-		{"in its window", "11:00", false, lodiav1alpha1.ReasonMaintaining},
+		{"outside its window", "20:00", true},
+		{"in its window", "11:00", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			class := datastoreClass(t, quiet, "lifecycle-unrolled-"+row.begin[:2])
@@ -156,19 +155,17 @@ func TestAClassEditReachesAnEtcdThatNeverRolledOut(t *testing.T) {
 			}
 
 			generation := editClass(t, quiet, class.Name)
-			if row.token {
-				mustPass(t, r, cp)
-				fresh := expectMaintenance(t, cp, lodiav1alpha1.ReasonRollingOut, runningRevision)
-				if classTarget(fresh) != classAt(class, 1) || fresh.Status.Target.ScheduleTime == nil {
-					t.Errorf("a class edit outside the window left target %+v, want generation 1 and a scheduleTime", fresh.Status.Target)
-				}
-				fresh.Annotations = map[string]string{lodiav1alpha1.MaintainRequestedAtAnnotation: "2026-11-09T11:00:00Z"}
-				if err := quiet.Update(t.Context(), fresh); err != nil {
-					t.Fatal(err)
-				}
+			mustPass(t, r, cp)
+			fresh = expectMaintenance(t, cp, lodiav1alpha1.ReasonRollingOut, runningRevision)
+			if classTarget(fresh) != classAt(class, 1) || (fresh.Status.Target.ScheduleTime != nil) != row.scheduled {
+				t.Errorf("a class edit %s left target %+v, want generation 1 and a scheduleTime: %t", row.name, fresh.Status.Target, row.scheduled)
+			}
+			fresh.Annotations = map[string]string{lodiav1alpha1.MaintainRequestedAtAnnotation: "2026-11-09T11:00:00Z"}
+			if err := quiet.Update(t.Context(), fresh); err != nil {
+				t.Fatal(err)
 			}
 			mustPass(t, r, cp)
-			fresh = expectMaintenance(t, cp, row.reason, runningRevision)
+			fresh = expectMaintenance(t, cp, lodiav1alpha1.ReasonRollingOut, runningRevision)
 			if c := meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionProgressing); classTarget(fresh) != classAt(class, generation) || !strings.Contains(c.Message, "etcd: runs DatastoreClass "+class.Name+" generation 1, not 2") {
 				t.Errorf("the grant left target %+v and Progressing %q, want generation 2 rolling", fresh.Status.Target, c.Message)
 			}

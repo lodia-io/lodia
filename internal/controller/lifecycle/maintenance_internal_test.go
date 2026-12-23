@@ -59,6 +59,14 @@ func etcdRolls(f *facts) {
 	f.rollouts[Etcd] = etcd
 }
 
+func ofThreeMembers(ready int32, updated *int32) func(*facts) {
+	return func(f *facts) {
+		etcd := f.rollouts[Etcd]
+		etcd.Count = lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(3)), ReadyReplicas: &ready, UpdatedReplicas: updated}
+		f.rollouts[Etcd] = etcd
+	}
+}
+
 func withoutADeployment(component string) func(*facts) {
 	return func(f *facts) { delete(f.rollouts, component) }
 }
@@ -330,6 +338,10 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 		{"3: not a restored tenant whose controller manager runs", held(closedWindow, func(f *facts) {
 			f.cp.Spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: "a-1"}}
 		}), granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
+		{"3: a token while a member of etcd is away", held(closedWindow, ofThreeMembers(2, new(int32(2))), requested("t1")),
+			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut, lastHandled: "t1"}},
+		{"3: a tenant in its slot while a member of etcd is away", held(closedWindow, ofThreeMembers(2, new(int32(2))), slotted(lodiav1alpha1.ReasonMaintaining, 3)),
+			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true}},
 		{"4: Unsupported is the owner's to fix", held(func(f *facts) { f.cp.Spec.Version = "v1.99.0" }),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUnsupported, message: "spec.version v1.99.0"}},
 		{"4: so is Failed", held(condition(pastDeadline), carrying(lodiav1alpha1.SchedulerComponent, revisionC)),
@@ -439,6 +451,14 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, takesSlot: true, slot: true}},
 		{"7: but not without AccessReady", held(condition(waitingForAccess), condition(metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonBinding, Message: "not confirmed"})),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonBinding, message: "AccessReady: not confirmed"}},
+		{"7: a member of etcd is away", held(ofThreeMembers(2, new(int32(2)))),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: "etcd: 2 of 3 members updated"}},
+		{"7: every member of etcd is ready, and the roll under way has two to go", held(ofThreeMembers(3, new(int32(1)))),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: "etcd: 1 of 3 members updated"}},
+		{"7: every member of etcd is ready", held(ofThreeMembers(3, new(int32(3)))),
+			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, takesSlot: true}},
+		{"7: every member of etcd is ready, and etcd-druid has a request to serve", held(ofThreeMembers(3, nil)),
+			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, takesSlot: true}},
 		{"8: a free slot: Maintaining in the same apply as the grant", held(inWindow("12:00", "13:00", "")),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "the change Lodia started rolls: kube-apiserver: reports operator revision " + revisionA + ", not " + revisionB, takesSlot: true}},
 		{"8: no slot: FleetLimit, scheduleTime when it became eligible", held(fleet(holding("a", "a"), holding("b", "b")), func(f *facts) { f.limit = 2 }),
