@@ -657,21 +657,23 @@ func (p *Parts) validated(ctx context.Context, cp *lodiav1alpha1.ControlPlane, p
 	return written, serves, nil
 }
 
-// storedFiles are hashed with these two files as stored: a Deployment that a held pass creates mounts those, and the grant's write has to roll it.
+// storedFiles are hashed as stored: a Deployment that a held pass creates mounts those, and the grant's write has to roll it.
+// The authentication file is hashed without its JWT authenticators, as in configMaps, or whole where it does not decode.
 func (p *Parts) storedFiles(ctx context.Context, cp *lodiav1alpha1.ControlPlane, hashed []*corev1.ConfigMap) ([]*corev1.ConfigMap, error) {
 	out := slices.Clone(hashed)
-	for _, suffix := range []string{"audit-policy", "scheduler-config"} {
-		file := named(out, cp, suffix)
-		if file == nil {
-			continue
-		}
+	for i, file := range hashed {
 		stored := &corev1.ConfigMap{}
 		switch err := p.Reader.Get(ctx, client.ObjectKeyFromObject(file), stored); {
 		case apierrors.IsNotFound(err):
 		case err != nil:
 			return nil, fmt.Errorf("read ConfigMap %s: %w", file.Name, err)
 		case ownership.ControlledElsewhere(stored, cp) == nil:
-			out[slices.Index(out, file)] = stored
+			if data, ok := stored.Data[authenticationFile]; ok {
+				if bare, err := withoutAuthenticators(data); err == nil {
+					stored.Data[authenticationFile] = string(bare)
+				}
+			}
+			out[i] = stored
 		}
 	}
 	return out, nil

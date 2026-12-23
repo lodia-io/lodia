@@ -86,6 +86,9 @@ func TestTheRestartHashIsTheSameWhateverTheJWTAuthenticators(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if bare, err := withoutAuthenticators(written[1].Data[authenticationFile]); err != nil || string(bare) != hashed[1].Data[authenticationFile] {
+			t.Errorf("with %d JWT authenticators the hash takes the stored file as\n%s\n%v, want\n%s", len(jwt), bare, err, hashed[1].Data[authenticationFile])
+		}
 		got := restartHashes(cp.Name, restartInputs(cp.Name), hashed)
 		if got[apiServer] != anonymousAPIServerHash || got[controllerManager] != anonymousControllerManagerHash || got[scheduler] != anonymousSchedulerHash {
 			t.Errorf("with %d JWT authenticators the restart hashes are %v, want %s, %s and %s", len(jwt), got, anonymousAPIServerHash, anonymousControllerManagerHash, anonymousSchedulerHash)

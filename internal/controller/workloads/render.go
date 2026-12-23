@@ -251,11 +251,24 @@ func authentication(jwt []apiserverv1.JWTAuthenticator) ([]byte, error) {
 	for _, path := range anonymousPaths {
 		anonymous.Conditions = append(anonymous.Conditions, apiserverv1.AnonymousAuthCondition{Path: path})
 	}
-	return yamlsafe.JSON(apiserverv1.AuthenticationConfiguration{
+	return authenticating(apiserverv1.AuthenticationConfiguration{
 		TypeMeta:  metav1.TypeMeta{APIVersion: apiserverv1.SchemeGroupVersion.String(), Kind: "AuthenticationConfiguration"},
-		JWT:       append([]apiserverv1.JWTAuthenticator{}, jwt...),
 		Anonymous: anonymous,
-	})
+	}, jwt)
+}
+
+func authenticating(file apiserverv1.AuthenticationConfiguration, jwt []apiserverv1.JWTAuthenticator) ([]byte, error) {
+	file.JWT = append([]apiserverv1.JWTAuthenticator{}, jwt...)
+	return yamlsafe.JSON(file)
+}
+
+// withoutAuthenticators is a stored authentication file as the restart hash takes it (configMaps).
+func withoutAuthenticators(stored string) ([]byte, error) {
+	file := apiserverv1.AuthenticationConfiguration{}
+	if err := yaml.UnmarshalStrict([]byte(stored), &file); err != nil {
+		return nil, err
+	}
+	return authenticating(file, nil)
 }
 
 func jwtAuthenticators(cp *lodiav1alpha1.ControlPlane) ([]apiserverv1.JWTAuthenticator, error) {
