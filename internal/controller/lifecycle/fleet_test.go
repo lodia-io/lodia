@@ -472,8 +472,14 @@ func TestAGrantHoldsTheFenceUntilTheCacheShowsItSoTheNextCountsIt(t *testing.T) 
 			return nil
 		},
 		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
-			err := c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
-			if err == nil && slotOn(getQuiet(t, x)) != nil {
+			if err := c.SubResource(subResource).Patch(ctx, obj, patch, opts...); err != nil {
+				return err
+			}
+			written := &lodiav1alpha1.ControlPlane{}
+			if err := quiet.Get(ctx, client.ObjectKeyFromObject(x), written); err != nil {
+				return err
+			}
+			if slotOn(written) != nil {
 				mu.Lock()
 				first := shownAt.IsZero()
 				if first {
@@ -484,18 +490,20 @@ func TestAGrantHoldsTheFenceUntilTheCacheShowsItSoTheNextCountsIt(t *testing.T) 
 					close(granted)
 				}
 			}
-			return err
+			return nil
 		},
 	})
 	lists := 0
 	r := deciding(cache, listCounting(&lists), later, 1)
-	held := make(chan time.Duration, 1)
+	type returned struct {
+		after time.Duration
+		err   error
+	}
+	held := make(chan returned, 1)
 	go func() {
 		start := time.Now()
-		if _, err := passOf(context.Background(), r, x); err != nil {
-			t.Error(err)
-		}
-		held <- time.Since(start)
+		_, err := passOf(context.Background(), r, x)
+		held <- returned{time.Since(start), err}
 	}()
 	select {
 	case <-granted:
@@ -504,9 +512,12 @@ func TestAGrantHoldsTheFenceUntilTheCacheShowsItSoTheNextCountsIt(t *testing.T) 
 	}
 	mustPass(t, r, y)
 	select {
-	case took := <-held:
-		if took < lag {
-			t.Errorf("the grant's pass returned after %s, before the cache showed the grant %s after the write", took, lag)
+	case pass := <-held:
+		if pass.err != nil {
+			t.Error(pass.err)
+		}
+		if pass.after < lag {
+			t.Errorf("the grant's pass returned after %s, before the cache showed the grant %s after the write", pass.after, lag)
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatalf("the grant's pass has not returned 30s after that over %s", y.Namespace)
