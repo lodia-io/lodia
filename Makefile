@@ -30,7 +30,7 @@ KUBE_SCHEDULER_DIR ?= $(CURDIR)/work/kube-scheduler
 KUBE_SCHEDULER_BINARIES = LODIA_KUBE_SCHEDULER_DIR="$$(go run ./test/schedulerbinary $(KUBE_SCHEDULER_DIR))"
 CHART = charts/lodia
 AUDIT_POLICY_MODULES = $(wildcard test/auditpolicy/*)
-CONTROLLER_PACKAGES = controlplane datastore health pki tenant workloads
+CONTROLLER_PACKAGES = $(notdir $(patsubst %/.,%,$(wildcard internal/controller/*/.)))
 RACE_PACKAGES = ./internal/auditcopy ./internal/controller/health ./internal/metrics
 DASHBOARDS = $(wildcard $(CHART)/files/dashboards/*.json)
 METRICS = metrics.service.enabled=true,metrics.serviceMonitor.enabled=true,metrics.rules.enabled=true,metrics.dashboards.enabled=true
