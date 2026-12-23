@@ -62,8 +62,9 @@ type informed struct {
 	selector labels.Selector
 	store    toolscache.Store
 	// found is the highest version among the objects that this process found live at its start.
-	listed bool
-	found  string
+	// Until all are listed, next is the token of the page to go on with.
+	listed      bool
+	next, found string
 }
 
 // New fails where an informer does not say which version it has come to.
@@ -117,6 +118,7 @@ func (c *Cache) caughtUp(ctx context.Context) (bool, error) {
 	}
 	for _, k := range c.kinds {
 		if err := c.list(ctx, k); err != nil {
+			c.lag.begin()
 			return false, fmt.Errorf("list %s: %w", k.gvk.Kind, err)
 		}
 	}
@@ -131,23 +133,23 @@ func (c *Cache) caughtUp(ctx context.Context) (bool, error) {
 }
 
 func (c *Cache) list(ctx context.Context, k *informed) error {
-	if k.listed {
-		return nil
-	}
-	list := &metav1.PartialObjectMetadataList{}
-	for {
-		list.SetGroupVersionKind(k.gvk.GroupVersion().WithKind(k.gvk.Kind + "List"))
-		if err := c.live.List(ctx, list, client.MatchingLabelsSelector{Selector: k.selector}, client.Limit(listPage), client.Continue(list.Continue)); err != nil {
+	for !k.listed {
+		page := &metav1.PartialObjectMetadataList{}
+		page.SetGroupVersionKind(k.gvk.GroupVersion().WithKind(k.gvk.Kind + "List"))
+		err := c.live.List(ctx, page, client.MatchingLabelsSelector{Selector: k.selector}, client.Limit(listPage), client.Continue(k.next))
+		switch {
+		case apierrors.IsResourceExpired(err) && k.next != "":
+			k.next = ""
+			continue
+		case err != nil:
 			return err
 		}
-		for i := range list.Items {
-			k.found = later(k.found, list.Items[i].ResourceVersion)
+		for i := range page.Items {
+			k.found = later(k.found, page.Items[i].ResourceVersion)
 		}
-		if list.Continue == "" {
-			k.listed = true
-			return nil
-		}
+		k.next, k.listed = page.Continue, page.Continue == ""
 	}
+	return nil
 }
 
 func (c *Cache) kind(gvk schema.GroupVersionKind) *informed {
@@ -346,10 +348,12 @@ func (l *lag) lasted() time.Duration {
 	return time.Since(*since)
 }
 
+func (l *lag) begin() {
+	l.since.CompareAndSwap(nil, new(time.Now()))
+}
+
 func (l *lag) tooLong(behind string) error {
-	if l.since.Load() == nil {
-		l.since.Store(new(time.Now()))
-	}
+	l.begin()
 	lasted := l.lasted()
 	if lasted < behindAtMost {
 		return nil
