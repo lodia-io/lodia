@@ -71,6 +71,25 @@ func authenticationConfig(t *testing.T, cp *lodiav1alpha1.ControlPlane) *corev1.
 	return c
 }
 
+func withARefusedFile(t *testing.T) *lodiav1alpha1.ControlPlane {
+	t.Helper()
+	cp := running(t, withJWT(oidc()))
+	refuse(t, cp.Namespace, "", "configmaps", cp.Name+"-authentication-config", authenticationConfig(t, cp))
+	jwt := oidc()
+	jwt[0].Issuer.URL = "https://other.example.com"
+	update(t, cp, withJWT(jwt))
+	testenv.Eventually(t, func() error { return refusesTheFile(t, cp) })
+	return cp
+}
+
+func refusesTheFile(t *testing.T, cp *lodiav1alpha1.ControlPlane) error {
+	t.Helper()
+	if c := condition(t, cp); c == nil || c.Reason != lodiav1alpha1.ReasonRefused || !strings.Contains(c.Message, "ConfigMap "+cp.Name+"-authentication-config") {
+		return fmt.Errorf("APIServerReady is %+v, want the refusal of the authentication file", c)
+	}
+	return nil
+}
+
 func egressData(t *testing.T, cp *lodiav1alpha1.ControlPlane) []byte {
 	t.Helper()
 	c := &corev1.ConfigMap{}

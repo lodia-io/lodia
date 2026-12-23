@@ -37,7 +37,7 @@ func (p *Pass) Try(ctx context.Context, objects ...Object) error {
 		if o.Grant != nil {
 			granted = o.Grant
 		}
-		if !p.Tries(o) || p.settled[id] || p.made[id] && o.Grant == nil || slices.ContainsFunc(files(granted), func(file object) bool { return p.unwritten[file] }) {
+		if !p.Tries(o) || p.settled[id] || p.made[id] && o.Grant == nil || len(p.unwrittenFiles(granted)) > 0 {
 			continue
 		}
 		v, err := p.try(ctx, o, granted)
@@ -47,7 +47,7 @@ func (p *Pass) Try(ctx context.Context, objects ...Object) error {
 		}
 		p.remember(o, *v)
 		if v.reason == lodiav1alpha1.ReasonRefused {
-			p.unwritten[id] = true
+			p.unwritten[id] = Result{}
 		}
 	}
 	return errors.Join(errs...)

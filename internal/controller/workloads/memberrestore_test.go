@@ -121,6 +121,21 @@ func TestARestoredMemberRollsTheAPIServerThenTheControllerManagerAndTheScheduler
 	}
 }
 
+func TestARestoredMemberRollsAnAPIServerWhoseFileIsRefused(t *testing.T) {
+	cp := withARefusedFile(t)
+	at := firstRestore.UTC().Format(time.RFC3339)
+	recordRestore(t, cp, firstRestore)
+	eventuallyRolls(t, cp, at+" none none")
+	markAvailable(t, deployment(t, cp, "kube-apiserver"))
+	eventuallyRolls(t, cp, at+" "+at+" "+at)
+	markAvailable(t, deployment(t, cp, "kube-controller-manager"))
+	markAvailable(t, deployment(t, cp, "kube-scheduler"))
+	eventuallyComplete(t, cp)
+	if err := refusesTheFile(t, cp); err != nil {
+		t.Errorf("once all of it has restarted %v", err)
+	}
+}
+
 func TestAHeldTenantRollsForARestoredMemberByAPatchOfTheAnnotationAlone(t *testing.T) {
 	cp := running(t)
 	pause(t, cp)

@@ -52,13 +52,14 @@ Lodia never writes `spec`: an automatic patch moves `status.target.version`.
 
 ## Consequences
 
-- A repair reaches a tenant that waits for a release, too, unless its version is one that the release does not know.
+- A repair reaches a tenant that waits for a release, unless that does not know its version, and one whose changed file is refused.
   The builder then writes only the repair's annotation into the stored Deployment, so the pods restart as they were.
+- Both repairs wait for `CertificatesReady` and `DatastoreReady`, and while a file of the pods is missing or another owner's.
 - A renewal restarts etcd and the API server outside the window, [about every eight months](../guides/rotate-credentials.md).
 
 ## Code
 
 - `internal/controller/lifecycle/maintenance.go` — `pendingChanges`, what waits; `window.go`, the window.
-- `internal/controller/workloads/workloads.go` — `repairs`, what rolls on a tenant that waits.
+- `internal/controller/workloads/workloads.go` — `repairs`, what rolls although the rest waits.
 - `internal/controller/datastore/datastore.go` — `holdClass`, the class that waits.
 - `TestOperatorUpgradeInWindows` in `test/e2e/maintenance_test.go` fails if a release reaches a tenant outside its window.

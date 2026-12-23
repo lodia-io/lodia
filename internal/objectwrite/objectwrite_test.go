@@ -328,6 +328,153 @@ func TestWhatIsNotWrittenLeavesOutOnlyWhatMountsIt(t *testing.T) {
 	}
 }
 
+func image(d *appsv1.Deployment, image string) *appsv1.Deployment {
+	d.Spec.Template.Spec.Containers[0].Image = image
+	return d
+}
+
+func running(t *testing.T, cp *lodiav1alpha1.ControlPlane) string {
+	t.Helper()
+	d := &appsv1.Deployment{}
+	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: "main"}, d); err != nil {
+		if apierrors.IsNotFound(err) {
+			return ""
+		}
+		t.Fatal(err)
+	}
+	return d.Spec.Template.Spec.Containers[0].Image + " restarted " + d.Spec.Template.Annotations["example.com/restarted"]
+}
+
+func restart(value string) func(client.Object) ([]byte, error) {
+	return func(client.Object) ([]byte, error) {
+		if value == "" {
+			return nil, nil
+		}
+		return []byte(`{"spec":{"template":{"metadata":{"annotations":{"example.com/restarted":"` + value + `"}}}}}`), nil
+	}
+}
+
+func TestADeploymentThatIsLeftOutIsRepairedWhileEveryFileThatKeepsItOutIsStored(t *testing.T) {
+	const before, repaired = "example.com/main:v1 restarted ", "example.com/main:v1 restarted now"
+	for _, row := range []struct {
+		name            string
+		held            bool
+		unstored, files []string
+		theirs          bool
+		repair          string
+		on              map[string]error
+		left, sent      []string
+		running         string
+	}{
+		{
+			name: "refused", files: []string{"file"}, repair: "now", on: map[string]error{"ConfigMap file": denied},
+			left: []string{"ConfigMap file refused", "Deployment main left out"},
+			sent: []string{"ConfigMap file", "patch of Deployment main"}, running: repaired,
+		},
+		{
+			name: "without an answer", files: []string{"file"}, repair: "now", on: map[string]error{"ConfigMap file": starting},
+			left: []string{"ConfigMap file failed", "Deployment main left out"},
+			sent: []string{"ConfigMap file", "patch of Deployment main"}, running: repaired,
+		},
+		{
+			name: "refused to a held pass", held: true, files: []string{"file"}, repair: "now", on: map[string]error{"ConfigMap file": denied},
+			left: []string{"ConfigMap file refused", "Deployment main left out"},
+			sent: []string{"ConfigMap file", "patch of Deployment main"}, running: repaired,
+		},
+		{
+			name: "written by a held pass", held: true, files: []string{"file"}, repair: "now",
+			left: []string{"ConfigMap file applied", "Deployment main as it was"},
+			sent: []string{"ConfigMap file", "patch of Deployment main"}, running: repaired,
+		},
+		{
+			name: "with a repair that is refused, too", files: []string{"file"}, repair: "now", on: map[string]error{"ConfigMap file": denied, "patch of Deployment main": denied},
+			left: []string{"ConfigMap file refused", "Deployment main refused"},
+			sent: []string{"ConfigMap file", "patch of Deployment main"}, running: before,
+		},
+		{
+			name: "without a repair that is due", files: []string{"file"}, on: map[string]error{"ConfigMap file": denied},
+			left: []string{"ConfigMap file refused", "Deployment main left out"},
+			sent: []string{"ConfigMap file"}, running: before,
+		},
+		{
+			name: "missing", files: []string{"file"}, unstored: []string{"file"}, repair: "now", on: map[string]error{"ConfigMap file": denied},
+			left: []string{"ConfigMap file refused", "Deployment main left out"},
+			sent: []string{"ConfigMap file"}, running: before,
+		},
+		{
+			name: "one of two missing", files: []string{"file", "second"}, unstored: []string{"second"}, repair: "now", on: map[string]error{"ConfigMap file": denied, "ConfigMap second": denied},
+			left: []string{"ConfigMap file refused", "ConfigMap second refused", "Deployment main left out"},
+			sent: []string{"ConfigMap file", "ConfigMap second"}, running: before,
+		},
+		{
+			name: "another owner's", files: []string{"file"}, theirs: true, repair: "now",
+			left: []string{"ConfigMap file kept by ControlPlane other", "Deployment main left out"}, running: before,
+		},
+		{
+			name: "of a Deployment that is missing", files: []string{"file"}, unstored: []string{"main"}, repair: "now", on: map[string]error{"ConfigMap file": denied},
+			left: []string{"ConfigMap file refused", "Deployment main left out"},
+			sent: []string{"ConfigMap file"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cp := controlPlane(t)
+			c := started()
+			owner := cp
+			if row.theirs {
+				owner = another(cp.Namespace)
+			}
+			stands := []client.Object{deployment(cp, "main", row.files...)}
+			objects := []objectwrite.Object{}
+			for _, n := range row.files {
+				stands = append(stands, file(owner, n, "a"))
+				objects = append(objects, objectwrite.Object{Render: file(cp, n, "b"), Always: true})
+			}
+			for _, obj := range stands {
+				if !slices.Contains(row.unstored, obj.GetName()) {
+					create(t, obj)
+					c.sees(t, obj, obj.GetResourceVersion())
+				}
+			}
+			for what, answer := range row.on {
+				c.on[what] = func() error { return answer }
+			}
+			objects = append(objects, objectwrite.Object{Render: image(deployment(cp, "main", row.files...), "example.com/main:v2"), Repair: restart(row.repair)})
+			ctx, pass := c.pass(t, cp, row.held)
+			results := pass.Apply(ctx, objects...)
+			expect(t, "the pass left", outcomes(results), row.left)
+			expect(t, "the pass sent", c.sent, row.sent)
+			if results[len(results)-1].Applied {
+				t.Error("the Deployment is said to be stored as it was rendered")
+			}
+			if got := running(t, cp); got != row.running {
+				t.Errorf("the Deployment runs %q, want %q", got, row.running)
+			}
+		})
+	}
+}
+
+func TestADeploymentThatWasLeftOutAndRepairedIsAppliedWholeOnceItsFileIs(t *testing.T) {
+	cp := controlPlane(t)
+	c := started()
+	c.apply(t, cp, file(cp, "file", "a"), deployment(cp, "main", "file"))
+	objects := []objectwrite.Object{
+		{Render: file(cp, "file", "b")},
+		{Render: image(deployment(cp, "main", "file"), "example.com/main:v2"), Repair: restart("now")},
+	}
+	c.on["ConfigMap file"] = func() error { return denied }
+	ctx, pass := c.pass(t, cp, false)
+	pass.Apply(ctx, objects...)
+	expect(t, "while the file is refused the pass sent", c.sent, []string{"ConfigMap file", "patch of Deployment main"})
+	clear(c.on)
+	ctx, pass = c.pass(t, cp, false)
+	expect(t, "once it is not the pass left", outcomes(pass.Apply(ctx, objects...)), []string{"ConfigMap file applied", "Deployment main applied"})
+	expect(t, "once it is not the pass sent", c.sent, []string{"ConfigMap file", "Deployment main"})
+	expect(t, "the ConfigMap holds", texts(t, cp, "file"), []string{"file b"})
+	if got, want := running(t, cp), "example.com/main:v2 restarted now"; got != want {
+		t.Errorf("the Deployment runs %q, want %q", got, want)
+	}
+}
+
 func TestAnObjectThatStandsAsAnApplyLeftItIsNotSent(t *testing.T) {
 	cp := controlPlane(t)
 	objects := []client.Object{file(cp, "file", "a"), deployment(cp, "main", "file"), service(cp, "main")}

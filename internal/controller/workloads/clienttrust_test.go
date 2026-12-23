@@ -144,6 +144,17 @@ func TestAReductionOfTheClientCABundlesTrustRollsTheAPIServerAlone(t *testing.T)
 	}
 }
 
+func TestAReductionOfTheClientCABundlesTrustRollsAnAPIServerWhoseFileIsRefused(t *testing.T) {
+	cp := withARefusedFile(t)
+	stampBundle(t, cp, firstReduction)
+	eventuallyReduces(t, cp, firstReduction+" none none")
+	markAvailable(t, deployment(t, cp, "kube-apiserver"))
+	eventuallyReported(t, cp, firstReduction)
+	if err := refusesTheFile(t, cp); err != nil {
+		t.Errorf("once the API server has restarted %v", err)
+	}
+}
+
 func TestTheReportWaitsForTheLastPodOfAnOlderTemplate(t *testing.T) {
 	cp := running(t)
 	issued := bundleReduction(t, cp)

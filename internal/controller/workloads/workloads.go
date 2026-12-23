@@ -1382,7 +1382,7 @@ func deletePodDisruptionBudgets(ctx context.Context, cp *lodiav1alpha1.ControlPl
 	return nil
 }
 
-// repairs are the annotations of a pod template that restart a component on a held tenant, too
+// repairs are the annotations of a pod template that restart a component on a held tenant and past a refused file, too
 // (docs/decisions/upgrades-and-maintenance-windows.md).
 var repairs = []string{lodiav1alpha1.MemberRestoreDetectionTimeAnnotation, lodiav1alpha1.ClientTrustReductionTimeAnnotation}
 
