@@ -11,8 +11,7 @@ Decided 2026-10-25.
   One more is a field that the render has dropped, and one fewer a field that [somebody else has changed](https://github.com/kubernetes-sigs/structured-merge-diff/blob/v6.4.2/merge/update.go#L131-L147).
   Other fields and elements are defaults or another's, but in a value that the API takes whole, such as a node selector.
 - **What was refused or got no answer goes last in the next pass**, in the order in which it failed.
-  Only [the bindings that give Lodia its rights](no-system-masters.md) always go first, since nothing works without them.
-  In gateway mode a renewed certificate of the tunnel goes before even those, since an expired one takes the API away from every pod.
+  [The bindings that give Lodia its rights](no-system-masters.md) always go first, since nothing works without them, and only a renewed certificate of the tunnel goes before them.
 - **A workload whose pods read a ConfigMap only as they start names its hash, and waits behind it.**
   Those are kube-proxy, which [does not notice a new version of a mounted file](https://github.com/kubernetes/kubernetes/blob/v1.37.3/cmd/kube-proxy/app/options.go#L294-L313), and [the konnectivity agents](https://github.com/kubernetes-sigs/apiserver-network-proxy/blob/v0.35.0/cmd/agent/app/server.go#L146-L166).
   Where the ConfigMap is refused or another owner's, the workload stays as it is, or is made without the hash if it is missing.
