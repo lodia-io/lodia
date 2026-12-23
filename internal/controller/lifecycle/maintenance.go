@@ -15,7 +15,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/versions"
 )
@@ -296,7 +296,7 @@ func (f facts) endpointMoved() bool {
 // issuerStepDue says whether the second step of a change of issuer may be due.
 // A release that lands between the two would hold it until the window (docs/decisions/service-account-issuer.md).
 func (f facts) issuerStepDue() bool {
-	return len(contract.SteppingIssuers(f.cp.Status.ServiceAccount.Issuers)) > 0 && len(f.each(part.updating)) == 0 &&
+	return len(workloads.SteppingIssuers(f.cp.Status.ServiceAccount.Issuers)) > 0 && len(f.each(part.updating)) == 0 &&
 		f.rollouts[lodiav1alpha1.APIServerComponent].Whole && apiServerRenders(f.cp)
 }
 

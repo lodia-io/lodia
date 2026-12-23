@@ -681,7 +681,7 @@ func elsewhere(kind string, obj client.Object) string {
 	if ref := metav1.GetControllerOfNoCopy(obj); ref != nil {
 		owner = fmt.Sprintf("its controller is %s %s with UID %s", ref.Kind, ref.Name, ref.UID)
 	}
-	return fmt.Sprintf("%s %s exists and %s; the backup reconciler writes it only where none exists: delete it", kind, obj.GetName(), owner)
+	return fmt.Sprintf("%s %s exists and %s; Lodia writes it only where none exists: delete it", kind, obj.GetName(), owner)
 }
 
 func (r *BackupReconciler) sourceEtcd(ctx context.Context, source *lodiav1alpha1.ControlPlane) (*etcddruid.Store, error) {
@@ -864,7 +864,7 @@ func taskMeta(backup *lodiav1alpha1.Backup, source *lodiav1alpha1.ControlPlane, 
 }
 
 // writeKeys copies the source's encryption keys after the copy of its data.
-// PKI keeps every key that it ever wrote there, so they open all that the copy holds.
+// The builder keeps every key that it ever wrote there, so they open all that the copy holds.
 func (r *BackupReconciler) writeKeys(ctx context.Context, backup *lodiav1alpha1.Backup, source *lodiav1alpha1.ControlPlane) (string, string, error) {
 	name := lodiav1alpha1.BackupEncryptionConfigSecretName(backup.Name)
 	existing := &metav1.PartialObjectMetadata{}
@@ -884,7 +884,7 @@ func (r *BackupReconciler) writeKeys(ctx context.Context, backup *lodiav1alpha1.
 		if ref := metav1.GetControllerOfNoCopy(existing); ref != nil {
 			owner = fmt.Sprintf("its controller is %s %s with UID %s", ref.Kind, ref.Name, ref.UID)
 		}
-		return lodiav1alpha1.ReasonObjectsControlledElsewhere, fmt.Sprintf("Secret %s exists and %s; the backup reconciler writes it only where none exists: delete it", name, owner), nil
+		return lodiav1alpha1.ReasonObjectsControlledElsewhere, fmt.Sprintf("Secret %s exists and %s; Lodia writes it only where none exists: delete it", name, owner), nil
 	case !apierrors.IsNotFound(err):
 		return "", "", err
 	}

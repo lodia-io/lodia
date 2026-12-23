@@ -46,7 +46,6 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
-	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/controller/tenant"
 	"go.lodia.io/lodia/internal/operator"
@@ -1269,7 +1268,7 @@ func expectOperator(t *testing.T, admin *tenantClient, request authorizationv1.R
 
 func issuer() *pki.Part {
 	return &pki.Part{
-		Client: k8s, Reader: k8s, Manager: controlplane.FieldManager, Events: &events.FakeRecorder{},
+		Client: k8s, Reader: k8s, Events: &events.FakeRecorder{},
 		LeafLifetime: time.Hour, CALifetime: 24 * time.Hour, TrustAnchorLifetime: 48 * time.Hour, CAExpiryNotice: time.Hour, Clock: clock.RealClock{},
 	}
 }

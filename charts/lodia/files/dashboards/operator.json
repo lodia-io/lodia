@@ -1,7 +1,7 @@
 {
   "uid": "lodia-operator",
   "title": "Lodia / Operator",
-  "description": "Lodia's operator: its leader, reconciles and errors per controller, queues, Health's sampling and memory.",
+  "description": "Lodia's operator: its leader, reconciles and errors per controller, queues, the health sampling and memory.",
   "tags": [
     "lodia"
   ],
@@ -675,7 +675,7 @@
     {
       "type": "timeseries",
       "title": "Failed probes per second",
-      "description": "Health's probes that failed, by path.",
+      "description": "Lodia's health probes that failed, by path.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

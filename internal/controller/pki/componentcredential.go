@@ -238,7 +238,7 @@ func (r *ComponentCredentialReconciler) Reconcile(ctx context.Context, req ctrl.
 		return ctrl.Result{}, err
 	}
 	if kubeconfig == nil || bundle == nil {
-		return r.retry(ctx, c, lodiav1alpha1.ReasonWaitingForAccess, "waiting for PKI to write "+lodiav1alpha1.LodiaKubeconfigSecret.Name(c.cp.Name)+" and "+lodiav1alpha1.CABundleSecret.Name(c.cp.Name))
+		return r.retry(ctx, c, lodiav1alpha1.ReasonWaitingForAccess, "waiting for Lodia's kubeconfig, Secret "+lodiav1alpha1.LodiaKubeconfigSecret.Name(c.cp.Name)+", and the CA bundle, Secret "+lodiav1alpha1.CABundleSecret.Name(c.cp.Name))
 	}
 	// A renewal does not wait: AccessReady is also False while only the scheduler has no ready replica.
 	if !c.ours && !accessReady(c.cp) {
@@ -290,7 +290,7 @@ func accessReady(cp *lodiav1alpha1.ControlPlane) bool {
 	return c != nil && c.Status == metav1.ConditionTrue
 }
 
-// input is a Secret of PKI's that this ControlPlane controls, nil if there is none.
+// input is a Secret of the builder's that this ControlPlane controls, nil if there is none.
 func (r *ComponentCredentialReconciler) input(ctx context.Context, cp *lodiav1alpha1.ControlPlane, name string) (*corev1.Secret, error) {
 	key := client.ObjectKey{Namespace: cp.Namespace, Name: name}
 	s := &corev1.Secret{}
@@ -630,7 +630,7 @@ func (r *ComponentCredentialReconciler) delete(ctx context.Context, c *credentia
 		return ctrl.Result{}, err
 	}
 	if kubeconfig == nil {
-		return r.retry(ctx, c, lodiav1alpha1.ReasonDeleting, "waiting for PKI to write "+lodiav1alpha1.LodiaKubeconfigSecret.Name(c.cp.Name)+" to reach the tenant")
+		return r.retry(ctx, c, lodiav1alpha1.ReasonDeleting, "waiting for Lodia's kubeconfig, Secret "+lodiav1alpha1.LodiaKubeconfigSecret.Name(c.cp.Name)+", to reach the tenant")
 	}
 	if c.tenant, err = r.clientOf(key, kubeconfig.Data[lodiav1alpha1.KubeconfigKey]); err != nil {
 		return ctrl.Result{}, err

@@ -59,8 +59,8 @@ func TestDatastoreOnKind(t *testing.T) {
 			})
 			return ctx
 		}).
-		Assess("DatastoreReady=True with the member running on PKI's generation 1", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			until(ctx, t, 2*time.Minute, "PKI issued generation 1 of the etcd certificates", func(ctx context.Context) error {
+		Assess("DatastoreReady=True with the member running on generation 1 of the etcd certificates", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			until(ctx, t, 2*time.Minute, "generation 1 of the etcd certificates is issued", func(ctx context.Context) error {
 				return issued(ctx, k8s, 1)
 			})
 			until(ctx, t, 5*time.Minute, "DatastoreReady=True for generation 1", func(ctx context.Context) error {
@@ -90,7 +90,7 @@ func TestDatastoreOnKind(t *testing.T) {
 			logEtcd(ctx, t, k8s)
 			return ctx
 		}).
-		Assess("a member Secret deleted, PKI issues generation 2 under the same CA and the member rolls onto it", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("a member Secret deleted, generation 2 is issued under the same CA and the member rolls onto it", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			first := &corev1.Secret{}
 			if err := k8s.Get(ctx, client.ObjectKey{Namespace: tenant, Name: contract.EtcdCertificateSecretName(controlPlane, contract.EtcdCARole, 1)}, first); err != nil {
 				t.Fatal(err)
@@ -100,7 +100,7 @@ func TestDatastoreOnKind(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Logf("Secret %s of generation 1 deleted", member.Name)
-			until(ctx, t, 2*time.Minute, "PKI issued generation 2 of the etcd certificates", func(ctx context.Context) error {
+			until(ctx, t, 2*time.Minute, "generation 2 of the etcd certificates is issued", func(ctx context.Context) error {
 				return issued(ctx, k8s, 2)
 			})
 			second := &corev1.Secret{}

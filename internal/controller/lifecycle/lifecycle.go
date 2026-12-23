@@ -24,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/statuswrite"
@@ -59,8 +60,6 @@ type Decider struct {
 	Reader client.Reader
 	Events events.EventRecorder
 	Clock  clock.PassiveClock
-	// Manager is the field manager of every write.
-	Manager string
 	// Revision is the running operator's (docs/decisions/release-by-grant.md).
 	Revision              string
 	MaxConcurrentRollouts int
@@ -110,9 +109,9 @@ func (r *Decider) Write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rol
 		fleet.err = fmt.Errorf("wait for the fence of the fleet's slots: %w", err)
 	} else {
 		defer r.slots.Release()
-		from := r.Reader
-		if r.slots.Cached() {
-			from = r.Client
+		var from client.Reader = r.Client
+		if r.slots.Lost() {
+			from = r.Reader
 		}
 		fleet = readFleet(waiting, from)
 	}
@@ -123,7 +122,7 @@ func (r *Decider) Write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rol
 func (r *Decider) write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rollouts map[string]workloads.Rollout, lay func(next *lodiav1alpha1.ControlPlane), fleet *reading) (*lodiav1alpha1.ControlPlane, *Decision, error) {
 	var d *Decision
 	var unread error
-	written, err := statuswrite.Write(ctx, statuswrite.Writer{Client: r.Client, Manager: r.Manager, Events: r.Events}, cp, func(next *lodiav1alpha1.ControlPlane) {
+	written, err := statuswrite.Write(ctx, statuswrite.Writer{Client: r.Client, Manager: contract.BuilderFieldManager, Events: r.Events}, cp, func(next *lodiav1alpha1.ControlPlane) {
 		// The event of either brings the pass that goes by it from its start.
 		if ptr.Deref(next.Spec.Paused, false) != ptr.Deref(cp.Spec.Paused, false) || next.DeletionTimestamp.IsZero() != cp.DeletionTimestamp.IsZero() {
 			return

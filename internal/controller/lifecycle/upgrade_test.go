@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +27,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/consistency"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/testenv"
 )
@@ -96,7 +96,7 @@ func quietConditions(cp *lodiav1alpha1.ControlPlane, overrides ...metav1.Conditi
 
 func seedQuiet(t *testing.T, cp *lodiav1alpha1.ControlPlane, target string, step lodiav1alpha1.UpgradeStep, reports [4]string, oldestKubeletVersion string) {
 	t.Helper()
-	applyQuiet(t, cp, controlplane.FieldManager, lifecycleStatus(target, step, startedAt))
+	applyQuiet(t, cp, contract.BuilderFieldManager, lifecycleStatus(target, step, startedAt))
 	components := map[string]any{}
 	for i, key := range []string{"apiServer", "controllerManager", "scheduler"} {
 		components[key] = map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1), "updatedReplicas": int64(1), "version": reports[i]}
@@ -308,7 +308,7 @@ func TestStepAndStartTimeSurviveARestartAndThePreflightIsNotRerun(t *testing.T) 
 	}
 	backup := &lodiav1alpha1.Backup{}
 	if err := quiet.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: preUpgrade(cp)}, backup); err != nil {
-		t.Fatalf("the Backup a hold and a Datastore's fall did not stop: %v", err)
+		t.Fatalf("the Backup a hold and a datastore's fall did not stop: %v", err)
 	}
 	backup.Status.Conditions = []metav1.Condition{{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonCompleted, LastTransitionTime: metav1.NewTime(startedAt)}}
 	if err := quiet.Status().Update(t.Context(), backup); err != nil {
@@ -317,7 +317,7 @@ func TestStepAndStartTimeSurviveARestartAndThePreflightIsNotRerun(t *testing.T) 
 	quietPass(t, cp)
 	fresh = getQuiet(t, cp)
 	if fresh.Status.Target.Version != "v1.38.1" || fresh.Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepAPIServer || !fresh.Status.Kubernetes.Upgrade.StartTime.Time.Equal(startedAt) {
-		t.Errorf("a Completed Backup under a hold and a Datastore's fall: target %s, upgrade %+v", fresh.Status.Target.Version, fresh.Status.Kubernetes.Upgrade)
+		t.Errorf("a Completed Backup under a hold and a datastore's fall: target %s, upgrade %+v", fresh.Status.Target.Version, fresh.Status.Kubernetes.Upgrade)
 	}
 }
 
@@ -388,23 +388,20 @@ func TestAnEditThatOvertakesTheWriteMovingTheTargetIsRehearsedFirst(t *testing.T
 			if tc.takesSlot {
 				class := datastoreClass(t, quiet, "overtaken-"+cp.Namespace)
 				applyQuiet(t, cp, "test/datastore", runsClass(class))
-				applyQuiet(t, cp, controlplane.FieldManager, map[string]any{
+				applyQuiet(t, cp, contract.BuilderFieldManager, map[string]any{
 					"target":     map[string]any{"version": "v1.37.6", "operatorRevision": runningRevision, "datastoreClass": map[string]any{"uid": string(class.UID), "generation": int64(1)}},
 					"kubernetes": map[string]any{"upgrade": map[string]any{"step": string(lodiav1alpha1.UpgradeStepBackup), "startTime": startedAt.Format(time.RFC3339)}},
 				})
 				editClass(t, quiet, class.Name)
 			}
-			var fleetLists atomic.Int32
-			reader := interceptor.NewClient(quiet, interceptor.Funcs{
+			counts, edited := 0, false
+			overtaken := interceptor.NewClient(quiet, interceptor.Funcs{
 				List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 					if _, ok := list.(*lodiav1alpha1.ControlPlaneList); ok {
-						fleetLists.Add(1)
+						counts++
 					}
 					return c.List(ctx, list, opts...)
 				},
-			})
-			edited := false
-			overtaken := interceptor.NewClient(quiet, interceptor.Funcs{
 				SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 					if !edited {
 						edited = true
@@ -418,21 +415,21 @@ func TestAnEditThatOvertakesTheWriteMovingTheTargetIsRehearsedFirst(t *testing.T
 					return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 				},
 			})
-			pass := func(c client.Client, reader client.Reader) (ctrl.Result, error) {
-				r := deciding(c, reader, later, 5)
+			pass := func(c client.Client) (ctrl.Result, error) {
+				r := deciding(c, quiet, later, 5)
 				r.MaxConcurrentRehearsals = 5
 				return passOf(t.Context(), r, cp)
 			}
-			if result, err := pass(overtaken, reader); err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
+			if result, err := pass(overtaken); err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
 				t.Fatalf("the pass an edit overtook returned %+v, %v, want a requeue after %s and no error", result, err, consistency.Stale)
 			}
-			if taken := fleetLists.Load() > 0; taken != tc.takesSlot {
-				t.Errorf("the pass listed the fleet from the API server %d times, want it to take a slot: %t", fleetLists.Load(), tc.takesSlot)
+			if again := counts == 2; again != tc.takesSlot {
+				t.Errorf("the pass counted the fleet %d times, want it to take a slot and so to count again under the fence: %t", counts, tc.takesSlot)
 			}
 			if fresh := getQuiet(t, cp); fresh.Status.Target.Version != "v1.37.6" || fresh.Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepBackup {
 				t.Fatalf("after the edit overtook the write the target is %s and the upgrade %+v, want v1.37.6 at step Backup", fresh.Status.Target.Version, fresh.Status.Kubernetes.Upgrade)
 			}
-			if _, err := pass(quiet, quiet); err != nil {
+			if _, err := pass(quiet); err != nil {
 				t.Fatal(err)
 			}
 			if fresh := getQuiet(t, cp); fresh.Status.Target.Version != "v1.37.6" || fresh.Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepRehearsal || !fresh.Status.Kubernetes.Upgrade.StartTime.Time.Equal(startedAt) {

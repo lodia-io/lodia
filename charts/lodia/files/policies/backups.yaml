@@ -11,7 +11,7 @@ spec:
         operations: [DELETE]
         resources: [backups]
   # Only a Backup that a restore could use: Completed and marked with its own UID, or not marked yet.
-  # A Failed, SealLost, unfinished or storeless one is deleted unconfirmed, as the builder tells a person to.
+  # A Failed, SealLost, unfinished or storeless one is deleted unconfirmed, as Lodia tells a person to.
   variables:
     - name: restorable
       expression: >-

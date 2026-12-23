@@ -19,9 +19,7 @@ import (
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/buildertest"
@@ -274,44 +272,6 @@ func TestAConditionOutsideReadyHoldsNoChange(t *testing.T) {
 		}
 		return expectReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, allTrue, 2, 2)
 	})
-}
-
-func TestAPassThatChangesNothingWritesNothing(t *testing.T) {
-	cp := ran(t, "v1.38.0")
-	if k := get(t, cp).Status.Kubernetes; k == nil || k.Version != "v1.38.0" {
-		t.Errorf("status.kubernetes is %+v, want version v1.38.0", k)
-	}
-	expectNoWrite(t, cp, lodiav1alpha1.ConditionReady, lodiav1alpha1.ReasonReady)
-
-	setVersion(t, cp, "v1.38.1")
-	expectNoWrite(t, cp, lodiav1alpha1.ConditionProgressing, lodiav1alpha1.ReasonLatestGenerationNotObserved)
-}
-
-func expectNoWrite(t *testing.T, cp *lodiav1alpha1.ControlPlane, conditionType, reason string) {
-	t.Helper()
-	var settled string
-	testenv.Eventually(t, func() error {
-		fresh := get(t, cp)
-		c := meta.FindStatusCondition(fresh.Status.Conditions, conditionType)
-		if c == nil || c.Reason != reason || settled != fresh.ResourceVersion {
-			settled = fresh.ResourceVersion
-			return fmt.Errorf("resourceVersion %s, %s %v", fresh.ResourceVersion, conditionType, c)
-		}
-		return nil
-	})
-	writes := 0
-	counting := interceptor.NewClient(k8s, interceptor.Funcs{
-		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
-			writes++
-			return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
-		},
-	})
-	if _, err := buildertest.Drive(builder(counting, k8s, wall)).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
-		t.Fatal(err)
-	}
-	if after := get(t, cp).ResourceVersion; writes > 0 || after != settled {
-		t.Errorf("a pass over an unchanged ControlPlane sent %d writes; resourceVersion %s, then %s", writes, settled, after)
-	}
 }
 
 func controlPlane(t *testing.T, version string, change ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane {

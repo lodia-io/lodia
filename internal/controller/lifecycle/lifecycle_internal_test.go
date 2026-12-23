@@ -40,7 +40,7 @@ func releasing(t *testing.T) (r *Decider, cp *lodiav1alpha1.ControlPlane, pass f
 			return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 		},
 	}).Build()
-	r = &Decider{Client: server, Reader: server, Clock: clocktesting.NewFakePassiveClock(present), Manager: "lodia/builder", Revision: revisionB, MaxConcurrentRollouts: 1, Settling: settling}
+	r = &Decider{Client: server, Reader: server, Clock: clocktesting.NewFakePassiveClock(present), Revision: revisionB, MaxConcurrentRollouts: 1, Settling: settling}
 	cp = atServer(t, r, f.cp)
 	return r, cp, func() error {
 		_, _, err := r.Write(t.Context(), cp, f.rollouts, func(*lodiav1alpha1.ControlPlane) {})
@@ -113,7 +113,8 @@ func TestAPassGivesTheSecondCountUpAndWritesThatItsChangeWaits(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
-		"in a read of the fleet that gets no answer": func(_ *testing.T, r *Decider) {
+		"in a live read of the fleet, after a grant without an answer, that gets none either": func(t *testing.T, r *Decider) {
+			_ = r.slots.Wrote(t.Context(), r.Client, nil, errors.New("no answer"))
 			r.Reader = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
 				List: func(ctx context.Context, _ client.WithWatch, _ client.ObjectList, _ ...client.ListOption) error {
 					<-ctx.Done()

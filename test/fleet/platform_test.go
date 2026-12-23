@@ -187,7 +187,6 @@ func asOperator(cfg *rest.Config) *rest.Config {
 
 type platform struct {
 	mgr     ctrl.Manager
-	paused  atomic.Bool
 	refresh atomic.Int64
 }
 
@@ -341,8 +340,9 @@ type druid struct{ client.Client }
 
 // Reconcile serves a new Etcd unasked and any other on request, as etcd-druid
 // does with enableEtcdSpecAutoReconcile off: it puts its finalizer on the
-// Secrets that the Etcd names, syncs the StatefulSet, removes the request and
-// writes a succeeded spec reconcile under a new run ID with every member ready.
+// Secrets that the Etcd names, syncs the StatefulSet with the claims of its
+// members, removes the request and writes a succeeded spec reconcile under a
+// new run ID with every member ready.
 func (d druid) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	etcd := &druidv1alpha1.Etcd{}
 	if err := d.Get(ctx, req.NamespacedName, etcd); err != nil {
@@ -412,11 +412,30 @@ func (d druid) statefulSet(ctx context.Context, etcd *druidv1alpha1.Etcd) error 
 	}); err != nil {
 		return err
 	}
+	if err := d.claims(ctx, etcd, labels); err != nil {
+		return err
+	}
 	replicas := etcd.Spec.Replicas
 	sts.Status = appsv1.StatefulSetStatus{
 		ObservedGeneration: sts.Generation, Replicas: replicas, ReadyReplicas: replicas, CurrentReplicas: replicas, UpdatedReplicas: replicas, AvailableReplicas: replicas,
 	}
 	return d.Status().Update(ctx, sts)
+}
+
+func (d druid) claims(ctx context.Context, etcd *druidv1alpha1.Etcd, labels map[string]string) error {
+	for i := range etcd.Spec.Replicas {
+		claim := &corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-%s-%d", etcd.Name, etcd.Name, i), Namespace: etcd.Namespace, Labels: labels},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: *etcd.Spec.StorageCapacity}},
+			},
+		}
+		if err := client.IgnoreAlreadyExists(d.Create(ctx, claim)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // refreshEtcds writes new timestamps into every served Etcd's conditions
@@ -426,14 +445,14 @@ func (p *platform) refreshEtcds(ctx context.Context) {
 	c := p.mgr.GetClient()
 	for ctx.Err() == nil {
 		list := &druidv1alpha1.EtcdList{}
-		if err := c.List(ctx, list); err != nil || len(list.Items) == 0 || p.paused.Load() {
+		if err := c.List(ctx, list); err != nil || len(list.Items) == 0 {
 			sleep(ctx, period)
 			continue
 		}
 		gap := period / time.Duration(len(list.Items))
 		for i := range list.Items {
 			etcd := &list.Items[i]
-			if etcd.Status.LastOperation != nil && !p.paused.Load() {
+			if etcd.Status.LastOperation != nil {
 				before := etcd.DeepCopy()
 				now := metav1.Now()
 				for j := range etcd.Status.Conditions {

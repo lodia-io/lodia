@@ -51,9 +51,7 @@ type Part struct {
 	client.Client
 	// Reader must not be a cache.
 	Reader client.Reader
-	// Manager is the field manager of every write.
-	Manager string
-	Druid   *etcddruid.Engine
+	Druid  *etcddruid.Engine
 	// Revision is the running operator's, granted or not.
 	Revision          string
 	OperatorNamespace string
@@ -186,7 +184,7 @@ func (r *Part) Hold(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*lodia
 
 // setFinalizer patches and never applies: an apply would create a ControlPlane that the cache still shows after its deletion.
 func (r *Part) setFinalizer(ctx context.Context, cp *lodiav1alpha1.ControlPlane, set func(*lodiav1alpha1.ControlPlane)) (*lodiav1alpha1.ControlPlane, error) {
-	return statuswrite.Finalizers(ctx, statuswrite.Writer{Client: r.Client, Manager: r.Manager}, cp, set)
+	return statuswrite.Finalizers(ctx, statuswrite.Writer{Client: r.Client, Manager: contract.BuilderFieldManager}, cp, set)
 }
 
 // Built is what the part leaves.
@@ -558,7 +556,7 @@ func (r *Part) applyEtcd(ctx context.Context, p *pass) error {
 	}
 	p.failed = errors.Join(p.failed, r.labelMembersClaims(ctx, p))
 
-	requested, waiting, err := r.Druid.RequestReconcile(ctx, r.Client, r.Reader, r.Clock, &p.memory.engine, r.Manager, p.etcd)
+	requested, waiting, err := r.Druid.RequestReconcile(ctx, r.Client, r.Reader, r.Clock, &p.memory.engine, p.etcd)
 	p.note("", waiting)
 	if requested == nil {
 		return err
@@ -608,7 +606,7 @@ func sent(p *pass, rendered *etcddruid.Store) string {
 }
 
 func (r *Part) whyRefused(ctx context.Context, rendered *etcddruid.Store, refused error) (string, error) {
-	held, explained, err := r.Druid.HeldEmpty(ctx, r.Reader, r.Manager, rendered, refused)
+	held, explained, err := r.Druid.HeldEmpty(ctx, r.Reader, rendered, refused)
 	var why string
 	if len(held) > 0 {
 		why = ": the apply empties " + strings.Join(held, ", and ") + "; the API server leaves an object emptied while another manager holds it null, or empty without the fields it requires, and the Etcd's schema refuses either"
@@ -777,7 +775,7 @@ func (r *Part) labelClaims(ctx context.Context, cp *lodiav1alpha1.ControlPlane, 
 			patch := client.MergeFrom(claim.DeepCopy())
 			metav1.SetMetaDataLabel(&claim.ObjectMeta, lodiav1alpha1.ControlPlaneUIDLabel, string(cp.UID))
 			metav1.SetMetaDataAnnotation(&claim.ObjectMeta, lodiav1alpha1.DatastoreClassAnnotation, class)
-			if err := r.Patch(ctx, claim, patch, client.FieldOwner(r.Manager)); err != nil {
+			if err := r.Patch(ctx, claim, patch, client.FieldOwner(contract.BuilderFieldManager)); err != nil {
 				failed = errors.Join(failed, writeOf("PersistentVolumeClaim "+claim.Name, client.IgnoreNotFound(err)))
 				continue
 			}

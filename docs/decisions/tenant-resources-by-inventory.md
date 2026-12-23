@@ -6,7 +6,7 @@ Decided 2026-10-25.
 
 - **Tenant applies its objects when something that they are rendered from changes, and again every ten minutes.**
   Lodia opens no watch in a tenant.
-  A new certificate or CA alone brings no pass, since nothing watches those Secrets: the next pass takes it up.
+  A new certificate or CA alone brings no pass, since Tenant watches none of those Secrets: the next pass takes it up.
 - **An inventory names what Lodia applied:** the ConfigMap `kube-system/lodia-inventory`.
   What it names and the render no longer holds is deleted.
 - **Another owner's object is neither taken over nor deleted.**

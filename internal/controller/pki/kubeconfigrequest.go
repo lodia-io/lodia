@@ -158,7 +158,7 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	if why, err := unenforced(ctx, r.Reader, lodiav1alpha1.KubeconfigRequestPolicy, "the request", kr.CreationTimestamp.Time, r.PolicyGrace); err != nil {
 		return ctrl.Result{}, err
 	} else if why != "" {
-		return notReady(lodiav1alpha1.ReasonPolicyNotEnforced, "PKI cannot tell whether the admission policy "+lodiav1alpha1.KubeconfigRequestPolicy+" checked this request: "+why+"; nothing is issued for it, create another once the policy is in place")
+		return notReady(lodiav1alpha1.ReasonPolicyNotEnforced, "Lodia cannot tell whether the admission policy "+lodiav1alpha1.KubeconfigRequestPolicy+" checked this request: "+why+"; nothing is issued for it, create another once the policy is in place")
 	}
 	csr, why := parseRequest(kr.Spec.Request)
 	if why != "" {
@@ -188,7 +188,7 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		return ctrl.Result{}, err
 	}
 	if signer == nil || !now.Before(signer.Cert.NotAfter) || !trusts(trusted, signer.Cert) || len(data(bundle, lodiav1alpha1.CACertKey)) == 0 {
-		return notReady(lodiav1alpha1.ReasonWaitingForCertificates, "waiting for PKI to write the request CA "+cp.Name+"-cakey-"+requestCA+", the client CA bundle "+lodiav1alpha1.ClientCASecret.Name(cp.Name)+" that trusts it, and the cluster CA bundle "+lodiav1alpha1.CABundleSecret.Name(cp.Name))
+		return notReady(lodiav1alpha1.ReasonWaitingForCertificates, "waiting for the request CA, Secret "+cp.Name+"-cakey-"+requestCA+", the client CA bundle that trusts it, Secret "+lodiav1alpha1.ClientCASecret.Name(cp.Name)+", and the cluster CA bundle, Secret "+lodiav1alpha1.CABundleSecret.Name(cp.Name))
 	}
 
 	user := userPrefix + kr.Spec.Username
@@ -204,7 +204,7 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	kubeconfig, err := requestKubeconfig(cp.Name, &endpoint{host: cp.Status.Endpoint.APIServer.Host, port: cp.Status.Endpoint.APIServer.Port}, bundle.Data[lodiav1alpha1.CACertKey], user, cert)
+	kubeconfig, err := requestKubeconfig(cp.Name, cp.Status.Endpoint.APIServer, bundle.Data[lodiav1alpha1.CACertKey], user, cert)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -301,22 +301,13 @@ func trusts(bundle *corev1.Secret, ca *x509.Certificate) bool {
 	return err == nil && slices.ContainsFunc(list, ca.Equal)
 }
 
-type endpoint struct {
-	host string
-	port int32
-}
-
-func (e *endpoint) url() string {
-	return "https://" + net.JoinHostPort(e.host, strconv.Itoa(int(e.port)))
-}
-
 // requestKubeconfig has no key: its holder adds theirs.
-func requestKubeconfig(controlPlane string, e *endpoint, caBundle []byte, user string, cert *x509.Certificate) ([]byte, error) {
+func requestKubeconfig(controlPlane string, api lodiav1alpha1.HostPort, caBundle []byte, user string, cert *x509.Certificate) ([]byte, error) {
 	certPEM, err := certs.CertPEM(cert)
 	if err != nil {
 		return nil, err
 	}
-	return certs.Kubeconfig(controlPlane, e.url(), user, caBundle, certPEM, nil, true)
+	return certs.Kubeconfig(controlPlane, "https://"+net.JoinHostPort(api.Host, strconv.Itoa(int(api.Port))), user, caBundle, certPEM, nil, true)
 }
 
 func (r *KubeconfigRequestReconciler) applyStatus(ctx context.Context, kr *lodiav1alpha1.KubeconfigRequest, now time.Time, c metav1.Condition, kubeconfig []byte, expiration *metav1.Time) error {

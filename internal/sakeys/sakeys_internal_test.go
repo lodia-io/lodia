@@ -11,6 +11,6 @@ import (
 
 func TestTheSetReadsTheKeyPKIWrites(t *testing.T) {
 	if signingKeyFile != lodiav1alpha1.SigningKeyKey {
-		t.Errorf("the set reads %s, PKI writes the signing key under %s", signingKeyFile, lodiav1alpha1.SigningKeyKey)
+		t.Errorf("the set reads %s, and the signing key is written under %s", signingKeyFile, lodiav1alpha1.SigningKeyKey)
 	}
 }

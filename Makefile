@@ -21,6 +21,7 @@ E2E_UPGRADE_TEST ?= TestMinorUpgradeGate
 E2E_MAINTENANCE_TEST ?= TestOperatorUpgradeInWindows
 FLEET_TENANTS ?= 1000
 FLEET_HANGING ?= 0.1
+FLEET_DELAY ?= 0s
 FLEET_DIR ?= $(CURDIR)/work/fleet
 GETTING_STARTED_PAGE ?= released
 ETCD_DIR ?= $(CURDIR)/work/etcd
@@ -29,7 +30,7 @@ KUBE_SCHEDULER_DIR ?= $(CURDIR)/work/kube-scheduler
 KUBE_SCHEDULER_BINARIES = LODIA_KUBE_SCHEDULER_DIR="$$(go run ./test/schedulerbinary $(KUBE_SCHEDULER_DIR))"
 CHART = charts/lodia
 AUDIT_POLICY_MODULES = $(wildcard test/auditpolicy/*)
-CONTROLLERS = controlplane datastore health pki tenant workloads
+CONTROLLER_PACKAGES = $(notdir $(patsubst %/.,%,$(wildcard internal/controller/*/.)))
 RACE_PACKAGES = ./internal/auditcopy ./internal/controller/health ./internal/metrics
 DASHBOARDS = $(wildcard $(CHART)/files/dashboards/*.json)
 METRICS = metrics.service.enabled=true,metrics.serviceMonitor.enabled=true,metrics.rules.enabled=true,metrics.dashboards.enabled=true
@@ -66,13 +67,13 @@ cd $(1)/charts && $(SHA256) --check --strict $(DRUID_SUM) || { echo "the etcd-dr
 endef
 
 .PHONY: generate
-generate: ## regenerate deepcopy functions, CRDs and docs/reference/api.md from api/, the chart's copies of the CRDs and of the admission policies in api/policies, and each controller's ClusterRole from its RBAC markers
+generate: ## regenerate deepcopy functions, CRDs and docs/reference/api.md from api/, the chart's copies of the CRDs and of the admission policies in api/policies, and the ClusterRole of each package under internal/controller from its RBAC markers
 	go tool controller-gen object:headerFile=hack/boilerplate.go.txt paths="./api/...;./internal/envoygateway/..."
 	go tool controller-gen crd paths=./api/... output:crd:artifacts:config=api/crds
 	rm -f $(CHART)/files/crds/*.yaml && cp api/crds/*.yaml $(CHART)/files/crds/
 	rm -f $(CHART)/files/policies/*.yaml && cp api/policies/*.yaml $(CHART)/files/policies/
 	rm -f $(CHART)/files/rbac/*.yaml
-	for c in $(CONTROLLERS); do go tool controller-gen rbac:roleName=lodia-$$c,fileName=$$c.yaml paths=./internal/controller/$$c output:rbac:artifacts:config=$(CHART)/files/rbac || exit 1; done
+	for c in $(CONTROLLER_PACKAGES); do go tool controller-gen rbac:roleName=lodia-$$c,fileName=$$c.yaml paths=./internal/controller/$$c output:rbac:artifacts:config=$(CHART)/files/rbac || exit 1; done
 	$(CRD_REF_DOCS) --log-level=ERROR --source-path=api/v1alpha1 --config=hack/apidocs/config.yaml --templates-dir=hack/apidocs/templates --renderer=markdown --output-path=docs/reference/api.md
 
 .PHONY: lint
@@ -121,9 +122,9 @@ test-rest: kube-scheduler ## the tests of RACE_PACKAGES with the race detector, 
 	for module in $(AUDIT_POLICY_MODULES); do (cd $$module && go test ./...) || exit 1; done
 
 .PHONY: fleet
-fleet: etcd ## the operator against a synthetic fleet of FLEET_TENANTS ControlPlanes on envtest, FLEET_HANGING of whose tenants hang in one phase; the report and the logs go to FLEET_DIR
+fleet: etcd ## the operator against a synthetic fleet of FLEET_TENANTS ControlPlanes on envtest, FLEET_HANGING of whose tenants hang in one phase; with FLEET_DELAY each request of the operator to the API server but a watch waits about that long, and the fleet is only created; the report and the logs go to FLEET_DIR
 	mkdir -p $(FLEET_DIR)
-	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" $(ETCD_BINARY) LODIA_FLEET_TENANTS=$(FLEET_TENANTS) LODIA_FLEET_HANGING=$(FLEET_HANGING) LODIA_FLEET_REPORT=$(FLEET_DIR)/report.txt \
+	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" $(ETCD_BINARY) LODIA_FLEET_TENANTS=$(FLEET_TENANTS) LODIA_FLEET_HANGING=$(FLEET_HANGING) LODIA_FLEET_DELAY=$(FLEET_DELAY) LODIA_FLEET_REPORT=$(FLEET_DIR)/report.txt \
 		go test -count=1 -v -timeout 4h -run '^TestFleet$$' ./test/fleet
 
 .PHONY: getting-started

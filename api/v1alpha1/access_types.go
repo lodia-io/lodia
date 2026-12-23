@@ -90,7 +90,7 @@ const (
 // Inside the tenant, Tenant binds the group to its ClusterRole lodia:viewer, which reads what upstream's view reads, and nodes, persistent volumes, storage classes and CRDs, but no Secrets, and changes nothing; a platform may bind it to more.
 const KubeconfigViewersGroup = "lodia:viewers"
 
-// KubeconfigRequestStatus is the issued kubeconfig. The kubeconfig request reconciler writes it.
+// KubeconfigRequestStatus is the issued kubeconfig.
 // +kubebuilder:validation:MinProperties=1
 type KubeconfigRequestStatus struct {
 	// conditions include Ready.
@@ -166,7 +166,7 @@ const (
 	ComponentAccessClusterAdmin ComponentAccess = "ClusterAdmin"
 )
 
-// ComponentCredentialStatus says whether the Secret holds a token that works. The component credential reconciler writes it.
+// ComponentCredentialStatus says whether the Secret holds a token that works.
 // +kubebuilder:validation:MinProperties=1
 type ComponentCredentialStatus struct {
 	// conditions include Ready.
@@ -221,7 +221,6 @@ type BackupSpec struct {
 }
 
 // BackupStatus is the copy's progress, what it was taken of, and where it is.
-// The backup reconciler writes it.
 // +kubebuilder:validation:MinProperties=1
 type BackupStatus struct {
 	// conditions include Ready.
@@ -316,7 +315,7 @@ type StoreSecretFields struct {
 }
 
 // CredentialRotation asks for one credential of a ControlPlane to be replaced, and records how the replacement stands.
-// PKI replaces it from its own Secrets, which hold what was asked, so a replacement that has started runs to its end whatever becomes of the object.
+// Lodia keeps what was asked in its own Secrets, so a replacement that has started runs to its end whatever becomes of the object.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:validation:XValidation:rule="self.spec == oldSelf.spec || !(has(oldSelf.status) && has(oldSelf.status.conditions) && oldSelf.status.conditions.exists(c, c.type == 'Ready' && (c.status == 'True' || c.reason in ['Completing', 'ControlPlaneNotFound', 'PolicyNotEnforced', 'RecordLost', 'RotationInProgress'])))",message="spec cannot change once Ready is True or its reason is Completing, ControlPlaneNotFound, PolicyNotEnforced, RecordLost or RotationInProgress",fieldPath=".spec"
@@ -417,7 +416,7 @@ const (
 	KubeletCertificatesRevoke KubeletCertificates = "Revoke"
 )
 
-// CredentialRotationStatus is where the rotation stands. PKI writes it.
+// CredentialRotationStatus is where the rotation stands.
 // +kubebuilder:validation:MinProperties=1
 type CredentialRotationStatus struct {
 	// conditions include Ready.

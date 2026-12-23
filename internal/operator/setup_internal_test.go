@@ -112,9 +112,9 @@ func TestTheBuilderPollsARequestOfEtcdDruids(t *testing.T) {
 	}
 }
 
-func TestPKIAndTenantGiveAChangeOfTheClientCABundleFiveMinutesToReachEveryAPIServer(t *testing.T) {
+func TestTheBuilderAndTenantGiveAChangeOfTheClientCABundleFiveMinutesToReachEveryAPIServer(t *testing.T) {
 	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, Inputs{Config: DefaultConfig()})
-	for name, got := range map[string]time.Duration{"PKI": c.controlPlane.PKI.SignerPropagation, "Tenant": c.tenant.SignerPropagation} {
+	for name, got := range map[string]time.Duration{"the builder": c.controlPlane.PKI.SignerPropagation, "Tenant": c.tenant.SignerPropagation} {
 		if got != 5*time.Minute {
 			t.Errorf("%s waits %s after a change of the client CA bundle, want 5m", name, got)
 		}

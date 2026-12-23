@@ -85,7 +85,7 @@ func TestTheLargestRequestKubeconfigFitsItsStatus(t *testing.T) {
 		cert := longest(func() (*x509.Certificate, error) {
 			return signer.Sign(certs.Profile{CommonName: user, Organizations: []string{level.group}, Usages: clientAuth}, key, now, certs.KubeconfigRequestLifetime)
 		})
-		kubeconfig, err := requestKubeconfig(strings.Repeat("a", 32), &endpoint{host: strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 61), port: 65535}, bundle, user, cert)
+		kubeconfig, err := requestKubeconfig(strings.Repeat("a", 32), lodiav1alpha1.HostPort{Host: strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 61), Port: 65535}, bundle, user, cert)
 		if err != nil {
 			t.Fatal(err)
 		}

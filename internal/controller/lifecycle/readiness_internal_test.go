@@ -105,13 +105,13 @@ func TestReadyTrueTakesTheFirstRefusalAmongItsInputs(t *testing.T) {
 	}
 }
 
-// Ready keeps the first input's status and reason and ends its message with every other input in trouble, so a restore whose Backup was replaced names DatastoreReady's RestoreFailed beside PKI's wait.
+// Ready keeps the first input's status and reason and ends its message with every other input in trouble, so a restore whose Backup was replaced names DatastoreReady's RestoreFailed beside CertificatesReady's wait.
 func TestReadyNamesEveryOtherInputInTrouble(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Generation: 3}}
 	for _, conditionType := range readiness(cp) {
 		cp.Status.Conditions = append(cp.Status.Conditions, metav1.Condition{Type: conditionType, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, ObservedGeneration: 3})
 	}
-	const wait = "dev-encryption-config holds the keys of Backup a-1 with UID 1, and the Backup of that name now has UID 2; PKI checks the Backup's UID and not its keys, and waits while the Backup of that name exists, until status.restore names UID 1; DatastoreReady says how the restore goes"
+	const wait = "dev-encryption-config holds the keys of Backup a-1 with UID 1, and the Backup of that name now has UID 2; Lodia checks the Backup's UID and not its keys, and waits while the Backup of that name exists, until status.restore names UID 1; DatastoreReady says how the restore goes"
 	meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionCertificatesReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForBackup, Message: wait, ObservedGeneration: 3})
 	meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonRestoreFailed, Message: "the restored etcd lacks the seal of Backup a-1", ObservedGeneration: 3})
 	meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "ClusterRoleBinding lodia:operator is refused", ObservedGeneration: 3})

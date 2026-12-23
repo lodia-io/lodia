@@ -94,7 +94,7 @@ func TestTheJobPoliciesSelectTheirJobsPodsAlone(t *testing.T) {
 		if err := e.CopyTo(ctx, c, "lodia", meta(name+"-backup"), store, location); err != nil {
 			t.Fatal(err)
 		}
-		if err := e.CopyFrom(ctx, c, "lodia", meta(name+"-restore"), location, "credentials", store); err != nil {
+		if err := e.CopyFrom(ctx, c, meta(name+"-restore"), location, "credentials", store); err != nil {
 			t.Fatal(err)
 		}
 		for _, task := range []string{name + "-backup", name + "-restore"} {

@@ -131,8 +131,6 @@ var (
 
 type tenant struct {
 	cp *lodiav1alpha1.ControlPlane
-	// manager is the part's field manager.
-	manager string
 	// backup is the one of spec.restoreFrom, and empty without one.
 	backup *lodiav1alpha1.Backup
 	// labelled are the versions of the Secrets under PKI's names with the ControlPlane's label, another owner's too, as the run has read them.
@@ -190,8 +188,8 @@ type foreign struct {
 	owner metav1.OwnerReference
 }
 
-func newTenant(cp *lodiav1alpha1.ControlPlane, now time.Time, manager string) *tenant {
-	t := &tenant{cp: cp, manager: manager, backup: &lodiav1alpha1.Backup{}, labelled: map[string]version{}, existing: map[string]*corev1.Secret{}, generations: map[int]bool{}, now: now, cas: map[string]*certs.Certificate{}, caCerts: map[string]*x509.Certificate{}}
+func newTenant(cp *lodiav1alpha1.ControlPlane, now time.Time) *tenant {
+	t := &tenant{cp: cp, backup: &lodiav1alpha1.Backup{}, labelled: map[string]version{}, existing: map[string]*corev1.Secret{}, generations: map[int]bool{}, now: now, cas: map[string]*certs.Certificate{}, caCerts: map[string]*x509.Certificate{}}
 	e := cp.Status.Endpoint
 	t.apiServerHost, t.konnectivityHost = e.APIServer.Host, e.Konnectivity.Host
 	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
@@ -762,7 +760,7 @@ func (t *tenant) signs(ca, c *x509.Certificate) bool {
 // What waits for that time then goes on at once: PKI does not write again what is right already, so the entry would never come back.
 func (t *tenant) appliedAt(s *corev1.Secret) time.Time {
 	for _, f := range s.ManagedFields {
-		if f.Manager == t.manager && f.Operation == metav1.ManagedFieldsOperationApply && f.Time != nil {
+		if f.Manager == contract.BuilderFieldManager && f.Operation == metav1.ManagedFieldsOperationApply && f.Time != nil {
 			return f.Time.Time
 		}
 	}
@@ -855,7 +853,7 @@ func (r *Part) applyExactly(ctx context.Context, t *tenant, name string, content
 			patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"resourceVersion": s.ResourceVersion}, "data": data})
 			patched := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: s.Namespace}}
 			if err == nil {
-				err = r.Patch(ctx, patched, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(r.Manager))
+				err = r.Patch(ctx, patched, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(contract.BuilderFieldManager))
 			}
 			if err != nil {
 				t.writeErr = fmt.Errorf("remove %s from Secret %s: %w", strings.Join(slices.Sorted(maps.Keys(dropped)), ", "), name, err)
@@ -1193,7 +1191,7 @@ func (r *Part) backupKeys(ctx context.Context, t *tenant) error {
 			return nil
 		}
 		if backup.UID != "" && string(backup.UID) != uid {
-			t.waitingForBackup = fmt.Sprintf("%s holds the keys of Backup %s with UID %s, and the Backup of that name now has UID %s; PKI checks the Backup's UID and not its keys, and waits while the Backup of that name exists, until status.restore names UID %s; DatastoreReady says how the restore goes",
+			t.waitingForBackup = fmt.Sprintf("%s holds the keys of Backup %s with UID %s, and the Backup of that name now has UID %s; Lodia checks the Backup's UID and not its keys, and waits while the Backup of that name exists, until status.restore names UID %s; DatastoreReady says how the restore goes",
 				s.Name, name, uid, backup.UID, uid)
 		}
 		return nil
@@ -1502,14 +1500,14 @@ func (r *Part) write(ctx context.Context, t *tenant, name string, typ corev1.Sec
 	if err != nil {
 		return err
 	}
-	if err := r.Apply(ctx, client.ApplyConfigurationFromUnstructured(applied), client.FieldOwner(r.Manager), client.ForceOwnership); err != nil {
+	if err := r.Apply(ctx, client.ApplyConfigurationFromUnstructured(applied), client.FieldOwner(contract.BuilderFieldManager), client.ForceOwnership); err != nil {
 		return fmt.Errorf("apply Secret %s: %w", name, err)
 	}
 	t.existing[name] = &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cp.Namespace, Labels: labels, Annotations: annotations,
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: *owner.APIVersion, Kind: kind, Name: cp.Name, UID: cp.UID, Controller: owner.Controller}},
 			// As the API server keeps it, for appliedAt.
-			ManagedFields: []metav1.ManagedFieldsEntry{{Manager: r.Manager, Operation: metav1.ManagedFieldsOperationApply, Time: &metav1.Time{Time: t.now.Truncate(time.Second)}}}},
+			ManagedFields: []metav1.ManagedFieldsEntry{{Manager: contract.BuilderFieldManager, Operation: metav1.ManagedFieldsOperationApply, Time: &metav1.Time{Time: t.now.Truncate(time.Second)}}}},
 		Type:      typ,
 		Data:      content,
 		Immutable: secret.Immutable,

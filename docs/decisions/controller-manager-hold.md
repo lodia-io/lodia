@@ -49,7 +49,7 @@ A node is silent once its lease has not changed for 20 seconds by the operator's
   They are constants in `internal/contract`, the schema refuses the flags, and the operator does not start with settings that break the margin.
 - The clock is in memory, and a list that fails starts it again, since the kubelets could not renew then either.
   So a hold can come too late when the operator fails over during a cut, or when a read hangs in the first half minute of one.
-- Health has a hundred workers for its probes and a hundred for the nodes, the other controllers ten.
+- Health has a hundred workers for its probes and a hundred for the nodes, the builder twenty, and the other controllers ten.
   A tenant that hangs holds one for half of the time, and many hang at once just when the others need their hold.
 - Where Health cannot list the leases it keeps the hold that it has and takes none.
 - A tenant with more nodes than `health.maxNodes`, 5,000 by default, is never held, and a hold that it has ends at once.

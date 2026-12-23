@@ -139,7 +139,7 @@ func (r *Part) Answer(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpo
 	// Everything in the run is issued and verified at this one time.
 	// It is the wall clock's, since that can be set back.
 	now := r.Clock.Now().Round(0)
-	t := newTenant(reads(cp, endpoint), now, r.Manager)
+	t := newTenant(reads(cp, endpoint), now)
 	objects, err := rotationsIn(ctx, r.Client, cp.Namespace, cp.Name)
 	if err != nil {
 		return &Answered{Err: err, Answer: memory.answer}

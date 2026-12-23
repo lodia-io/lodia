@@ -68,13 +68,14 @@ func (f *Fence) Release() {
 	f.lock.Release(1)
 }
 
-// Cached says whether the holder may check in the cache. Otherwise it has to ask the API server.
+// Cached says whether the cache showed the last write under the fence, and before a first one it says no.
+// It is for a holder whose first pass may begin before the cache has what stood at the start.
 func (f *Fence) Cached() bool {
 	return f.cached
 }
 
 // Lost says whether the cache may lack what the last write under the fence left.
-// It is enough for a holder whose cache had everything that stood before the first write.
+// It is enough where no pass begins before the cache holds what stood at the start (docs/decisions/a-pass-starts-from-the-cache.md).
 func (f *Fence) Lost() bool {
 	return f.lost
 }

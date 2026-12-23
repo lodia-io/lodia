@@ -552,7 +552,7 @@ func TestAMissingOrForeignKubeconfigWaitsForAccessWithNoCallToTheTenant(t *testi
 	}
 	before := h.lease()
 	h.at(25)
-	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "waiting for PKI to write dev-lodia-kubeconfig")
+	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "waiting for Lodia's kubeconfig, Secret dev-lodia-kubeconfig")
 	h.expectNoHealth()
 	h.expectUntouched(before)
 	if called.Load() {
@@ -1070,7 +1070,7 @@ func TestAMissingKubeconfigClearsTheCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.at(135)
-	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "waiting for PKI to write dev-lodia-kubeconfig")
+	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "waiting for Lodia's kubeconfig, Secret dev-lodia-kubeconfig")
 	writeKubeconfig(t, h.cp, tenantKubeconfig)
 	h.back(140, 160, 279)
 	if holder := h.holder(); holder != contract.HoldHolderIdentity {

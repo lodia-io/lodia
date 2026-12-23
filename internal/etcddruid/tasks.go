@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
 )
 
 func (s *Store) FullSnapshotLease() string {
@@ -101,7 +102,7 @@ func (s *Store) NoSnapshotYet() string {
 
 // RestoredSnapshot asks for full snapshots until the caller finds one that holds what it needs, since a task does not say which revision it reached.
 // It counts the wait of Resend from when the Etcd became Ready.
-func (e *Engine) RestoredSnapshot(ctx context.Context, c client.Client, clk clock.PassiveClock, manager string, meta metav1.ObjectMeta, s *Store) (string, time.Duration, error) {
+func (e *Engine) RestoredSnapshot(ctx context.Context, c client.Client, clk clock.PassiveClock, meta metav1.ObjectMeta, s *Store) (string, time.Duration, error) {
 	t, err := e.SnapshotOf(ctx, c, client.ObjectKey{Namespace: meta.Namespace, Name: meta.Name})
 	switch {
 	case err != nil:
@@ -109,7 +110,7 @@ func (e *Engine) RestoredSnapshot(ctx context.Context, c client.Client, clk cloc
 	case t == nil && s.NoSnapshotYet() != "":
 		return "not created: " + s.NoSnapshotYet(), 0, nil
 	case t == nil:
-		return "created", 0, e.FullSnapshot(ctx, c, manager, meta, s)
+		return "created", 0, e.FullSnapshot(ctx, c, contract.BuilderFieldManager, meta, s)
 	case !t.Ended():
 		return t.State(), 0, nil
 	}
@@ -200,7 +201,7 @@ func (e *Engine) CopyTo(ctx context.Context, c client.Client, manager string, me
 
 // CopyFrom copies every set at from, without maxBackups: a restore takes the set of the highest revision, and a copy of one set the set saved last
 // (etcd-backup-restore@v0.46.0 pkg/miscellaneous/miscellaneous.go#L129-L150, #L175-L177).
-func (e *Engine) CopyFrom(ctx context.Context, c client.Client, manager string, meta metav1.ObjectMeta, from lodiav1alpha1.SnapshotLocation, secret string, to *Store) error {
+func (e *Engine) CopyFrom(ctx context.Context, c client.Client, meta metav1.ObjectMeta, from lodiav1alpha1.SnapshotLocation, secret string, to *Store) error {
 	source := druidv1alpha1.StoreSpec{
 		Provider:  new(druidv1alpha1.StorageProvider(from.Provider)),
 		Container: new(from.Bucket),
@@ -210,7 +211,7 @@ func (e *Engine) CopyFrom(ctx context.Context, c client.Client, manager string, 
 	if from.Endpoint != "" {
 		source.EndpointOverride = new(from.Endpoint)
 	}
-	return createCopy(ctx, c, manager, &druidv1alpha1.EtcdCopyBackupsTask{
+	return createCopy(ctx, c, contract.BuilderFieldManager, &druidv1alpha1.EtcdCopyBackupsTask{
 		ObjectMeta: meta,
 		Spec:       druidv1alpha1.EtcdCopyBackupsTaskSpec{SourceStore: source, TargetStore: *to.etcd.Spec.Backup.Store.DeepCopy(), PodLabels: copyPodLabels(meta.Labels[lodiav1alpha1.ControlPlaneLabel])},
 	})

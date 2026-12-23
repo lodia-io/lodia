@@ -5,7 +5,7 @@ Decided 2026-10-25.
 ## Decision
 
 - `lodia-signer` runs in each API server pod, and signs every ServiceAccount token that kube-apiserver asks it for, over a Unix socket.
-- It reads the Secret `<cp>-sa-keys`, which PKI writes: `signing.key` signs, and each `verify-*.pub` is only published, so that tokens of that key are accepted.
+- It reads the Secret `<cp>-sa-keys`, which the builder writes: `signing.key` signs, and each `verify-*.pub` is only published, so that tokens of that key are accepted.
   It takes up a changed Secret without a restart.
 - Neither kube-apiserver nor the controller manager gets a key.
 

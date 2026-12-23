@@ -32,6 +32,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/buildertest"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/envoygateway"
 	"go.lodia.io/lodia/internal/etcddruid"
@@ -374,7 +375,7 @@ func setTargetVersion(t *testing.T, cp *lodiav1alpha1.ControlPlane, to string) {
 	fresh := get(t, cp)
 	patch := client.MergeFrom(fresh.DeepCopy())
 	fresh.Status.Target.Version = to
-	if err := k8s.Status().Patch(t.Context(), fresh, patch, client.FieldOwner(controlplane.FieldManager)); err != nil {
+	if err := k8s.Status().Patch(t.Context(), fresh, patch, client.FieldOwner(contract.BuilderFieldManager)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -794,41 +795,6 @@ func TestAHeldPassDeletesThePodDisruptionBudgetsARemovedHighAvailabilityLeaves(t
 			t.Errorf("a held pass left the PodDisruptionBudget of %s", component)
 		}
 	}
-}
-
-func TestAStaleCacheWithAnOlderRevisionHoldsThePass(t *testing.T) {
-	cp := running(t)
-	pause(t, cp)
-	grant(t, cp)
-	r := operatorAt(unpaused(), next)
-	passOf(t, r, cp)
-	before := objectsOf(t, cp)
-	r.Client = interceptor.NewClient(unpaused(), interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if err := c.Get(ctx, key, obj, opts...); err != nil {
-				return err
-			}
-			if cached, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-				cached.Status.Target.OperatorRevision = revision
-			}
-			return nil
-		},
-	})
-	r.Parts.SignerImage = "registry.example/lodia-signer:next"
-	buildertest.Drive(r)
-	passOf(t, r, cp)
-	expectNoWrites(t, cp, before, "a pass on a cache that holds the previous revision")
-	if err := expectCondition(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady); err != nil {
-		t.Error(err)
-	}
-
-	r.Client = unpaused()
-	buildertest.Drive(r)
-	passOf(t, r, cp)
-	if signer := initContainer(t, deployment(t, cp, "kube-apiserver").Spec.Template.Spec, "lodia-signer").Image; signer != r.Parts.SignerImage {
-		t.Errorf("the signer runs %s once the cache holds the grant, want %s", signer, r.Parts.SignerImage)
-	}
-	expectStamps(t, cp, next)
 }
 
 func TestAHeldCreateThatFailsMidPassIsFinishedByTheNextPass(t *testing.T) {

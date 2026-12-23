@@ -70,7 +70,7 @@ func TestARotationEndsOnlyByTheReportOfTheBundleWithoutTheOldCA(t *testing.T) {
 				}
 				cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev"}}
 				cp.Status.Addons = c.addons
-				tn := newTenant(cp, now, "lodia/controlplane")
+				tn := newTenant(cp, now)
 				tn.cas[clientCA] = client
 				tn.existing["dev-client-ca"] = &corev1.Secret{
 					ObjectMeta: metav1.ObjectMeta{Name: "dev-client-ca", Annotations: map[string]string{lodiav1alpha1.ClientTrustReductionTimeAnnotation: stamp.Format(time.RFC3339)}},
@@ -86,7 +86,7 @@ func TestARotationEndsOnlyByTheReportOfTheBundleWithoutTheOldCA(t *testing.T) {
 				if done := c.reason == lodiav1alpha1.ReasonCompleted; (status.completion != nil) != done || done && !status.completion.Time.Equal(now) {
 					t.Errorf("completionTime is %v at %s", status.completion, now)
 				}
-				if waits := c.reason == lodiav1alpha1.ReasonCompleting && !c.keepsOld; strings.Contains(status.ready.Message, "restarted for the bundle's time "+stamp.Format(time.RFC3339)+" and Tenant has found") != waits {
+				if waits := c.reason == lodiav1alpha1.ReasonCompleting && !c.keepsOld; strings.Contains(status.ready.Message, "restarted for the bundle's time "+stamp.Format(time.RFC3339)+" and Lodia has found") != waits {
 					t.Errorf("the rotation says %q, want the time it waits for: %t", status.ready.Message, waits)
 				}
 			})
@@ -145,7 +145,7 @@ func TestAStagedClientCAIsUsedOnlyBeforeItsEndAndWithASignerOfItsOwn(t *testing.
 			if content[signerKeyKey], err = certs.KeyPEM(c.signer.Key); err != nil {
 				t.Fatal(err)
 			}
-			staged, stagedSigner := newTenant(&lodiav1alpha1.ControlPlane{}, c.at, "lodia/controlplane").readStaged(&corev1.Secret{Data: content})
+			staged, stagedSigner := newTenant(&lodiav1alpha1.ControlPlane{}, c.at).readStaged(&corev1.Secret{Data: content})
 			if (staged != nil) != c.usable || (stagedSigner != nil) != c.usable {
 				t.Errorf("the staged client CA is taken for usable: %t, its signer: %t, want %t", staged != nil, stagedSigner != nil, c.usable)
 			}

@@ -610,19 +610,35 @@ func TestACopyLeftBesideAPassedVerdictIsDeleted(t *testing.T) {
 	}
 }
 
-func TestPlaceFindsTheCopyTheCacheMissed(t *testing.T) {
+func TestPlaceLooksInTheCacheThenAtTheAPIServerWhereTheCacheMayLackACopy(t *testing.T) {
 	s := scheme(t)
 	if err := corev1.AddToScheme(s); err != nil {
 		t.Fatal(err)
 	}
+	unanswered := errors.New("injected: the API server did not answer")
+	api, behind := fake.NewClientBuilder().WithScheme(s).Build(), fake.NewClientBuilder().WithScheme(s).Build()
+	live := 0
+	r := &RehearsalReconciler{MaxConcurrent: 5, Client: interceptor.NewClient(behind, interceptor.Funcs{
+		Create: func(ctx context.Context, _ client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			return errors.Join(api.Create(ctx, obj, opts...), unanswered)
+		},
+	}), Reader: interceptor.NewClient(api, interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			live++
+			return c.List(ctx, list, opts...)
+		},
+	})}
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", UID: "cp-uid"}}
-	created := &corev1.Pod{ObjectMeta: objectMeta(cp, copyName(cp.Name)+"-created")}
-	created.Labels = podLabels(cp.Name, lodiav1alpha1.RehearsalComponent)
-	api := fake.NewClientBuilder().WithScheme(s).WithObjects(created).Build()
-	r := &RehearsalReconciler{Client: fake.NewClientBuilder().WithScheme(s).Build(), Reader: api, MaxConcurrent: 5}
-	another := &corev1.Pod{ObjectMeta: objectMeta(cp, "")}
-	another.GenerateName, another.Labels = copyName(cp.Name)+"-", created.Labels
-	if _, err := r.place(t.Context(), cp, another); !errors.Is(err, errCopied) {
-		t.Errorf("place over a copy the cache lacks ends with %v, want errCopied", err)
+	place := func() error {
+		pod := &corev1.Pod{ObjectMeta: objectMeta(cp, "")}
+		pod.GenerateName, pod.Labels = copyName(cp.Name)+"-", podLabels(cp.Name, lodiav1alpha1.RehearsalComponent)
+		_, err := r.place(t.Context(), cp, pod)
+		return err
+	}
+	if err := place(); !errors.Is(err, unanswered) || live != 0 {
+		t.Errorf("the first place ended with %v and listed the copies without the cache %d times, want its Pod's error and none: the cache holds what stood at the start", err, live)
+	}
+	if err := place(); !errors.Is(err, errCopied) {
+		t.Errorf("a place after a create without an answer, whose copy the cache lacks, ended with %v, want %v", err, errCopied)
 	}
 }

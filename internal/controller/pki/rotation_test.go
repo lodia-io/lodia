@@ -1176,7 +1176,7 @@ func TestADepartureWhoseWriteFailsIsCompletedOnlyOnceTenantReportsTheBundleWitho
 			if len(d.replaced) != 0 || !distrustOn(t, d.key).Equal(left) {
 				t.Errorf("dev-cakey-client records %v until %s, want nothing on the record and the time the old CA left, %s", subjects(d.replaced), distrustOn(t, d.key), left)
 			}
-			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); !strings.Contains(message, "leaves dev-client-ca at PKI's next write of it") {
+			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); !strings.Contains(message, "leaves dev-client-ca next") {
 				t.Errorf("Completing says %q, want the bundle's write still owed", message)
 			}
 			if fresh := freshRotation(t, o); fresh.Status.DistrustTime == nil || !fresh.Status.DistrustTime.Time.Equal(left) {

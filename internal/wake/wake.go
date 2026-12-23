@@ -2,16 +2,21 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package wake builds a controller's watch of its ControlPlane from the copy that its pass reads
-// (docs/decisions/a-controller-wakes-for-what-it-reads.md).
+// (docs/decisions/a-controller-wakes-for-what-it-reads.md),
+// and finds the ControlPlane of what carries its label.
 package wake
 
 import (
+	"context"
 	"slices"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
@@ -91,4 +96,12 @@ func Endpoint(c *lodiav1alpha1.ControlPlane) {
 	if e := &c.Status.Endpoint; e.APIServer != (lodiav1alpha1.HostPort{}) {
 		*e = lodiav1alpha1.EndpointStatus{APIServer: e.APIServer}
 	}
+}
+
+func Labelled(_ context.Context, obj client.Object) []reconcile.Request {
+	cp, ok := obj.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
+	if !ok {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: obj.GetNamespace(), Name: cp}}}
 }

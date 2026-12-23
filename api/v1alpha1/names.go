@@ -12,10 +12,10 @@ import (
 )
 
 // The names of the objects in a tenant namespace that an integrator reads, or that a platform keeps free and may back up: each is "<ControlPlane>-<suffix>".
-// The names only Lodia's controllers share are in internal/contract, and a name only its writer uses stays in the writer's package.
+// The names only Lodia's own packages share are in internal/contract, and a name only its writer uses stays in the writer's package.
 
-// Secret is a Secret one controller writes and others read, by its suffix.
-// Each group below is written by PKI, with the keys its readers name.
+// Secret is a Secret that the builder writes for a ControlPlane, by its suffix.
+// The keys in each group below are those that its readers name.
 type Secret string
 
 // The CA bundles: their CAs' PEM certificates under CACertKey.
@@ -41,7 +41,7 @@ const (
 	TLSPrivateKeyKey = corev1.TLSPrivateKeyKey
 )
 
-// The in-cluster tunnel's Secrets, which PKI writes for a ControlPlane with endpoint.gateway only: TunnelServingSecret, from the cluster CA, which the tunnel sidecar in every API server pod serves; TunnelCASecret, the CA of the tunnel's clients under CACertKey, which the sidecar requires a client certificate of; TunnelClientSecret, that client certificate, which Tenant delivers to apiserver-proxy and Health presents.
+// The in-cluster tunnel's Secrets, written for a ControlPlane with endpoint.gateway only: TunnelServingSecret, from the cluster CA, which the tunnel sidecar in every API server pod serves; TunnelCASecret, the CA of the tunnel's clients under CACertKey, which the sidecar requires a client certificate of; TunnelClientSecret, that client certificate, which Tenant delivers to apiserver-proxy and Health presents.
 const (
 	TunnelServingSecret Secret = "tunnel-serving"
 	TunnelCASecret      Secret = "tunnel-ca"
@@ -74,13 +74,12 @@ const (
 	EncryptionConfigKey = "encryption-config.yaml"
 )
 
-// Written by the builder.
 const EtcdBackupSecret Secret = "etcd-backup"
 
 // Name is the Secret's name for a ControlPlane.
 func (s Secret) Name(controlPlane string) string { return controlPlane + "-" + string(s) }
 
-// APIServerServiceName is the API server's in-namespace Service, which the builder writes and PKI names in certificates and kubeconfigs.
+// APIServerServiceName is the API server's in-namespace Service, which the builder writes, and names in certificates and kubeconfigs.
 func APIServerServiceName(controlPlane string) string { return controlPlane + "-kube-apiserver" }
 
 // KonnectivityServiceName is konnectivity-server's Service, which the builder writes and which publishes the API server's pods before they are ready, so that the agents reach a new pod's konnectivity-server before its kube-apiserver serves.
@@ -98,10 +97,10 @@ func PreUpgradeBackupName(controlPlane, minor string, uid types.UID) string {
 	return controlPlane + "-pre-upgrade-v" + minor + "-" + string(uid)
 }
 
-// BackupEncryptionConfigSecretName is "<Backup>.encryption-config": the union of the source's encryption keys when the Backup was sealed, under EncryptionConfigKey, immutable and owned by the Backup, which the backup reconciler writes and PKI copies into each ControlPlane restored from it.
+// BackupEncryptionConfigSecretName is "<Backup>.encryption-config": the union of the source's encryption keys when the Backup was sealed, under EncryptionConfigKey, immutable and owned by the Backup, which the backup reconciler writes and the builder copies into each ControlPlane restored from it.
 func BackupEncryptionConfigSecretName(backup string) string { return backup + ".encryption-config" }
 
-// ComponentCredentialSecretName is "<ComponentCredential>.kubeconfig", which PKI writes in the credential's namespace, controlled by its ControlPlane.
+// ComponentCredentialSecretName is "<ComponentCredential>.kubeconfig", which the component credential reconciler writes in the credential's namespace, controlled by its ControlPlane.
 // KubeconfigKey names the API server's Service, with the CA and the token as the files CACertKey and TokenKey beside it, for a pod that mounts the Secret; ValueKey holds the same with both inline, for a reader through the API.
 func ComponentCredentialSecretName(credential string) string { return credential + ".kubeconfig" }
 
@@ -111,21 +110,21 @@ const (
 	TokenKey = "token"
 )
 
-// ComponentServiceAccountName is "lodia-<component>", a ComponentCredential's ServiceAccount in the tenant's kube-system, which PKI writes.
+// ComponentServiceAccountName is "lodia-<component>", a ComponentCredential's ServiceAccount in the tenant's kube-system, which the component credential reconciler writes.
 func ComponentServiceAccountName(component string) string { return "lodia-" + component }
 
-// ComponentClusterRoleBindingName is "lodia:component:<component>", the tenant's ClusterRoleBinding of a ComponentCredential with access ClusterAdmin, which PKI writes.
+// ComponentClusterRoleBindingName is "lodia:component:<component>", the tenant's ClusterRoleBinding of a ComponentCredential with access ClusterAdmin, which the component credential reconciler writes.
 func ComponentClusterRoleBindingName(component string) string { return "lodia:component:" + component }
 
-// KubeconfigRequestPolicy names both the ValidatingAdmissionPolicy that decides who may create a KubeconfigRequest and its binding, which the chart writes and the kubeconfig request reconciler of PKI reads.
+// KubeconfigRequestPolicy names both the ValidatingAdmissionPolicy that decides who may create a KubeconfigRequest and its binding, which the chart writes and the kubeconfig request reconciler reads.
 const KubeconfigRequestPolicy = "kubeconfigrequests.lodia.io"
 
 // CredentialRotationPolicy names both the ValidatingAdmissionPolicy that decides who may create a CredentialRotation, who may change its spec and whether its DecidedUIDAnnotation may change, and its binding, which the chart writes.
 const CredentialRotationPolicy = "credentialrotations.lodia.io"
 
-// The values beside the names that one controller renders and another relies on.
+// The values beside the names that several of Lodia's packages share or a platform relies on.
 const (
-	// APIServerServicePort is APIServerServiceName's port for the API server, which PKI's kubeconfigs dial.
+	// APIServerServicePort is APIServerServiceName's port for the API server, which every kubeconfig that names the Service dials.
 	APIServerServicePort = 443
 
 	// APIServerComponent is the ComponentLabel of the API server's pods, which the builder writes and etcd's NetworkPolicy admits, and the name of the API server's container, which a platform's log collector selects the tenant's logs by.

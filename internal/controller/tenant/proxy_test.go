@@ -85,7 +85,7 @@ func TestATenantWhosePodsDoNotDialAnIPHostGetsApiserverProxyWithoutTheTunnel(t *
 			}
 			for _, name := range []string{"dev-cakey-tunnel", "dev-tunnel-ca", "dev-tunnel-serving", "dev-tunnel-client"} {
 				if err := k8s.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, &corev1.Secret{}); !apierrors.IsNotFound(err) {
-					t.Errorf("PKI wrote %s outside gateway mode: %v", name, err)
+					t.Errorf("%s is there outside gateway mode: %v", name, err)
 				}
 			}
 

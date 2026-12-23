@@ -125,7 +125,7 @@ func TestASecretAnotherOwnerKeepsBlocksEveryWrite(t *testing.T) {
 				t.Fatalf("CertificatesReady is %s: %s", got.Reason, got.Message)
 			}
 			if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {
-				t.Error("a Secret was written while another owner keeps one under PKI's names")
+				t.Error("a Secret was written while another owner keeps one under a name of the ControlPlane's")
 			}
 			if result.RequeueAfter != time.Minute {
 				t.Errorf("requeue after %s, want a minute", result.RequeueAfter)
@@ -201,7 +201,7 @@ func TestLeftoversUnderPKINames(t *testing.T) {
 		t.Error("the leftover of generation 1, older than the current one, was kept")
 	}
 	if after["dev-etcd-ca-01"] != before["dev-etcd-ca-01"] {
-		t.Error("dev-etcd-ca-01, not one of PKI's names, was written or deleted")
+		t.Error("dev-etcd-ca-01, which is no name of an etcd certificate's Secret, was written or deleted")
 	}
 
 	secrets := secretsOf(t, cp)
@@ -333,12 +333,12 @@ func TestAnOldGenerationChangedSinceItWasReadIsKept(t *testing.T) {
 	r.Client = changedBeforeDelete{Client: controller}
 	reconcileFails(t, r, cp)
 	if _, kept := namespaceSecrets(t, cp.Namespace)["dev-etcd-ca-1"]; !kept {
-		t.Fatal("a Secret changed after PKI read it was deleted")
+		t.Fatal("a Secret changed after the run read it was deleted")
 	}
 	r.Client = controller
 	reconcile(t, r, cp)
 	if _, kept := namespaceSecrets(t, cp.Namespace)["dev-etcd-ca-1"]; kept {
-		t.Error("the old generation was kept once PKI had read it as it is")
+		t.Error("the old generation was kept once a run had read it as it is")
 	}
 }
 
@@ -351,7 +351,7 @@ func (c changedBeforeDelete) Delete(ctx context.Context, obj client.Object, opts
 	if err := k8s.Get(ctx, client.ObjectKeyFromObject(obj), changed); err != nil {
 		return err
 	}
-	changed.Annotations = map[string]string{"changed": "after PKI read it"}
+	changed.Annotations = map[string]string{"changed": "after the run read it"}
 	if err := k8s.Update(ctx, changed); err != nil {
 		return err
 	}
@@ -448,10 +448,10 @@ func TestKeyMaterialPKICannotReadIsNeverReplaced(t *testing.T) {
 			}
 			after := secretsOf(t, cp)
 			if !maps.EqualFunc(after[c.secret].Data, c.data, bytes.Equal) {
-				t.Errorf("%s, which PKI cannot read, was replaced", c.secret)
+				t.Errorf("%s, which the run cannot read, was replaced", c.secret)
 			}
 			if after["dev-cakey-kubeconfig-requests"] == nil {
-				t.Fatalf("%s, which PKI cannot read, kept the lost request CA from being replaced", c.secret)
+				t.Fatalf("%s, which the run cannot read, kept the lost request CA from being replaced", c.secret)
 			}
 			stored := parseTLS(t, after["dev-cakey-kubeconfig-requests"]).Cert
 			expectBundle(t, cp, parseTLS(t, after["dev-cakey-client"]).Cert, parseTLS(t, after["dev-kubelet-signer"]).Cert, stored, lost)

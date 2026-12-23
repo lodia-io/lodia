@@ -11,9 +11,6 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
@@ -71,7 +68,7 @@ func Final(backup *lodiav1alpha1.Backup, ready *metav1.Condition) bool {
 	return false
 }
 
-// Failed says whether the builder and PKI stop waiting for a Backup and ask a person to restore another.
+// Failed says whether the builder stops waiting for a Backup and asks a person to restore another.
 // An object of another owner's is enough for that, although the Backup goes on once that object is gone.
 func Failed(backup *lodiav1alpha1.Backup, ready *metav1.Condition) bool {
 	if Final(backup, ready) {
@@ -79,21 +76,4 @@ func Failed(backup *lodiav1alpha1.Backup, ready *metav1.Condition) bool {
 	}
 	return ready != nil && ready.Status == metav1.ConditionFalse &&
 		(ready.Reason == lodiav1alpha1.ReasonSealLost || ready.Reason == lodiav1alpha1.ReasonObjectsControlledElsewhere)
-}
-
-func RestoresOf(reader client.Reader) handler.MapFunc {
-	return func(ctx context.Context, backup client.Object) []reconcile.Request {
-		list := &lodiav1alpha1.ControlPlaneList{}
-		if err := reader.List(ctx, list, client.InNamespace(backup.GetNamespace())); err != nil {
-			logf.FromContext(ctx).Error(err, "list the ControlPlanes restored from a Backup", "backup", backup.GetName())
-			return nil
-		}
-		var requests []reconcile.Request
-		for i := range list.Items {
-			if list.Items[i].Spec.RestoreFrom.BackupRef.Name == backup.GetName() {
-				requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
-			}
-		}
-		return requests
-	}
 }

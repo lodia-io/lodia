@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -57,6 +58,7 @@ type operatorSettings struct {
 	MaxConcurrentRollouts int           `json:"maxConcurrentRollouts"`
 	Stats                 string        `json:"stats"`
 	Lag                   time.Duration `json:"lag"`
+	Delay                 time.Duration `json:"delay"`
 }
 
 func logger(w io.Writer) logr.Logger {
@@ -92,7 +94,7 @@ func operate(s operatorSettings) error {
 	}
 	cfg := asOperator(admin)
 	cfg.QPS = -1
-	counted := &requests{all: map[string]int64{}, tracked: map[string]int64{}, conflicts: map[string]int64{}}
+	counted := &requests{all: map[string]int64{}, tracked: map[string]int64{}, conflicts: map[string]int64{}, delay: s.Delay}
 	cfg.Wrap(counted.wrap)
 	served, err := operator.Discover(cfg)
 	if err != nil {
@@ -162,11 +164,22 @@ type requests struct {
 	tracked   map[string]int64
 	track     string
 	conflicts map[string]int64
+	delay     time.Duration
 }
 
 func (c *requests) wrap(next http.RoundTripper) http.RoundTripper {
 	return roundTripper(func(req *http.Request) (*http.Response, error) {
 		key, namespace := requestKey(req)
+		if c.delay > 0 && !strings.HasPrefix(key, "watch ") {
+			select {
+			case <-time.After(c.delay/2 + rand.N(c.delay)):
+			case <-req.Context().Done():
+				if req.Body != nil {
+					_ = req.Body.Close()
+				}
+				return nil, req.Context().Err()
+			}
+		}
 		c.mu.Lock()
 		c.all[key]++
 		if c.track != "" && namespace == c.track {
@@ -217,14 +230,11 @@ type operatorStats struct {
 	Reconciles map[string]float64 `json:"reconciles"`
 	Errors     map[string]float64 `json:"errors"`
 	Depth      map[string]float64 `json:"depth"`
-	Workers    map[string]float64 `json:"workers"`
 	HeapInuse  uint64             `json:"heapInuse"`
 	HeapLive   uint64             `json:"heapLive"`
 	HeapAlloc  uint64             `json:"heapAlloc"`
 	Stacks     uint64             `json:"stacks"`
-	Sys        uint64             `json:"sys"`
 	Goroutines int                `json:"goroutines"`
-	NumGC      uint32             `json:"numGC"`
 	CPU        float64            `json:"cpu"`
 	at         time.Time
 }
@@ -242,7 +252,7 @@ func statsHandler(counted *requests) http.Handler {
 			runtime.GC()
 			debug.FreeOSMemory()
 		}
-		s := operatorStats{Reconciles: map[string]float64{}, Errors: map[string]float64{}, Depth: map[string]float64{}, Workers: map[string]float64{}}
+		s := operatorStats{Reconciles: map[string]float64{}, Errors: map[string]float64{}, Depth: map[string]float64{}}
 		counted.mu.Lock()
 		s.Requests, s.Tracked, s.Conflicts = maps.Clone(counted.all), maps.Clone(counted.tracked), maps.Clone(counted.conflicts)
 		counted.mu.Unlock()
@@ -264,8 +274,6 @@ func statsHandler(counted *requests) http.Handler {
 					s.Errors[labels["controller"]] += m.GetCounter().GetValue()
 				case "workqueue_depth":
 					s.Depth[labels["name"]] += m.GetGauge().GetValue()
-				case "controller_runtime_active_workers":
-					s.Workers[labels["controller"]] += m.GetGauge().GetValue()
 				}
 			}
 		}
@@ -273,7 +281,7 @@ func statsHandler(counted *requests) http.Handler {
 		runtime.ReadMemStats(&ms)
 		live := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
 		metrics.Read(live)
-		s.HeapInuse, s.HeapAlloc, s.Stacks, s.Sys, s.NumGC = ms.HeapInuse, ms.HeapAlloc, ms.StackInuse, ms.Sys, ms.NumGC
+		s.HeapInuse, s.HeapAlloc, s.Stacks = ms.HeapInuse, ms.HeapAlloc, ms.StackInuse
 		s.HeapLive, s.Goroutines = live[0].Value.Uint64(), runtime.NumGoroutine()
 		var usage syscall.Rusage
 		if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err == nil {

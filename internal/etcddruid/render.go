@@ -356,7 +356,7 @@ func (s *Store) Content() (*unstructured.Unstructured, error) {
 // HeldEmpty names each object that the apply empties while another manager holds it.
 // The API server leaves it null then, or empty without a field that the schema requires, and refuses the apply.
 // explained says that the refusal has no other cause. The cache keeps no managedFields of others, so reader must not be it.
-func (e *Engine) HeldEmpty(ctx context.Context, reader client.Reader, manager string, rendered *Store, refused error) (held []string, explained bool, err error) {
+func (e *Engine) HeldEmpty(ctx context.Context, reader client.Reader, rendered *Store, refused error) (held []string, explained bool, err error) {
 	var status apierrors.APIStatus
 	if !errors.As(refused, &status) || status.Status().Details == nil {
 		return nil, false, nil
@@ -402,7 +402,7 @@ func (e *Engine) HeldEmpty(ctx context.Context, reader client.Reader, manager st
 				inside = inside.WithPrefix(element)
 			}
 			switch {
-			case entry.Manager == manager && entry.Operation == metav1.ManagedFieldsOperationApply:
+			case entry.Manager == contract.BuilderFieldManager && entry.Operation == metav1.ManagedFieldsOperationApply:
 				ours = !inside.Empty()
 			case !inside.Empty():
 				others = true

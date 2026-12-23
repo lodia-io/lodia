@@ -281,7 +281,7 @@ func untilAnswered(ctx context.Context, kubeconfig string, most time.Duration, l
 	}
 }
 
-// ask has a client of its own, since a client reads its files once and PKI may replace the CA between two tries.
+// ask has a client of its own, since a client reads its files once and Lodia may replace the CA between two tries.
 func ask(ctx context.Context, kubeconfig string) error {
 	cfg, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
 	if err != nil {

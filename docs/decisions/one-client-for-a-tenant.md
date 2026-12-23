@@ -35,7 +35,7 @@ Decided 2026-11-18.
   Every pass ends at the same object, the rest is never applied, and `AddonsApplied` stays True if it was.
   Each object added to the render lowers that bound.
 - A copy of a Secret can be as old as the cache.
-  That is harmless only for what its writer still honours after replacing it, as PKI does with a certificate, which it renews long before the end.
+  That is harmless only for what its writer still honours after replacing it, as the builder does with a certificate, which it renews long before the end.
 
 ## Code
 

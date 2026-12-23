@@ -2009,7 +2009,7 @@ spec:
             minProperties: 1
             properties:
               addons:
-                description: addons is what Tenant last applied in full inside the
+                description: addons is what Lodia last applied in full inside the
                   tenant, the endpoint the tenant is rendered for, and the client
                   trust it has lost.
                 properties:
@@ -2054,7 +2054,7 @@ spec:
                       inCluster:
                         description: 'inCluster is where the tenant''s pods reach
                           the API server: the endpoint of its kubernetes Service,
-                          which Tenant writes.'
+                          which Lodia writes.'
                         properties:
                           host:
                             description: 'host is an IP address, an IPv6 one without
@@ -2149,7 +2149,7 @@ spec:
                 type: object
               certificatesNotAfter:
                 description: |-
-                  certificatesNotAfter is the earliest expiry among the certificates PKI's Secrets hold for this ControlPlane, its CAs among them.
+                  certificatesNotAfter is the earliest expiry among the certificates that Lodia keeps in Secrets for this ControlPlane, its CAs among them.
                   It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged client CA and kubelet signer, and a previous etcd generation.
                 format: date-time
                 type: string
@@ -2260,8 +2260,8 @@ spec:
                     type: object
                 type: object
               conditions:
-                description: conditions are each written by the one controller that
-                  owns its type, and Progressing and Ready by the builder.
+                description: conditions are what the parts of the control plane report;
+                  Ready is True while the cluster can be used.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -2400,7 +2400,7 @@ spec:
                     type: object
                   inCluster:
                     description: 'inCluster is where the tenant''s pods reach the
-                      API server: the endpoint of its kubernetes Service, which Tenant
+                      API server: the endpoint of its kubernetes Service, which Lodia
                       writes.'
                     properties:
                       host:
@@ -2627,7 +2627,7 @@ spec:
                     minimum: 0
                     type: integer
                   truncated:
-                    description: 'truncated is true when Health stopped listing the
+                    description: 'truncated is true when Lodia stopped listing the
                       Nodes at a bound: total and ready count what it read, and outdatedKubelets
                       and oldestKubeletVersion are absent.'
                     type: boolean
@@ -2662,7 +2662,7 @@ spec:
               restore:
                 description: |-
                   restore is the restore this ControlPlane's data came from.
-                  The builder writes it and keeps it for the ControlPlane's life, with or without a store.
+                  Lodia writes it and keeps it for the ControlPlane's life, with or without a store.
                 properties:
                   backupRef:
                     description: backupRef is the Backup restored.
@@ -2751,7 +2751,7 @@ spec:
               snapshots:
                 description: |-
                   snapshots is where this ControlPlane's continuous snapshots are.
-                  The builder writes it from the Etcd while one exists, and from the target of a restore's copy before that copy starts, keeps it while no Etcd exists, and removes it during the deletion once the prefix is found empty or kept.
+                  Lodia writes it from the Etcd while one exists, and from the target of a restore's copy before that copy starts, keeps it while no Etcd exists, and removes it during the deletion once the prefix is found empty or kept.
                 properties:
                   bucket:
                     description: bucket is the bucket in the store.

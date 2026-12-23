@@ -28,9 +28,8 @@ const kind = "ControlPlane"
 type Part struct {
 	client.Client
 	// Reader must not be a cache: the manager's has no data of a Secret.
-	Reader  client.Reader
-	Manager string
-	Events  events.EventRecorder
+	Reader client.Reader
+	Events events.EventRecorder
 	// LeafLifetime is the kubelet signer's and the request CA's as well, and TrustAnchorLifetime the cluster CA's.
 	LeafLifetime        time.Duration
 	CALifetime          time.Duration
@@ -59,7 +58,7 @@ func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.Crede
 		}
 		answer := t.answer(blocked)
 		answer.blocked = true
-		return answer, r.waitRotations(ctx, t.cp, objects, lodiav1alpha1.ReasonWaitingForCertificates, "PKI writes none of ControlPlane "+t.cp.Name+"'s Secrets: CertificatesReady is "+blocked.Reason)
+		return answer, r.waitRotations(ctx, t.cp, objects, lodiav1alpha1.ReasonWaitingForCertificates, "none of ControlPlane "+t.cp.Name+"'s certificates and keys is written: CertificatesReady is "+blocked.Reason)
 	}
 	t.readRotation()
 	for _, rot := range t.rotations() {
@@ -87,7 +86,7 @@ func (r *Part) Wait(ctx context.Context, cp *lodiav1alpha1.ControlPlane) error {
 	if !cp.DeletionTimestamp.IsZero() {
 		return r.waitRotations(ctx, cp, objects, lodiav1alpha1.ReasonControlPlaneNotFound, "ControlPlane "+cp.Name+" is being deleted, and its Secrets with it")
 	}
-	return r.waitRotations(ctx, cp, objects, lodiav1alpha1.ReasonPaused, "ControlPlane "+cp.Name+" is paused: PKI writes none of its Secrets, and the rotation goes on once spec.paused is false")
+	return r.waitRotations(ctx, cp, objects, lodiav1alpha1.ReasonPaused, "ControlPlane "+cp.Name+" is paused: none of its certificates and keys is written, and the rotation goes on once spec.paused is false")
 }
 
 var trustedBy = map[string]string{
@@ -114,7 +113,7 @@ func (t *tenant) missingCAMessage(signer bool) string {
 		key := t.name("cakey-" + ca.ca)
 		fmt.Fprintf(&message, "; %s and %s are gone while etcd generation %d exists, %s: restore %s from a copy", key, t.secret(ca.bundle), t.bareGeneration, trustedBy[ca.ca], key)
 		if ca.ca == clientCA {
-			message.WriteString(", and PKI then writes " + t.secret(lodiav1alpha1.ClientCASecret) + " again from its records or names what it needs")
+			message.WriteString(", and Lodia then writes " + t.secret(lodiav1alpha1.ClientCASecret) + " again from its records or names what it needs")
 		}
 	}
 	if signer {
@@ -150,7 +149,7 @@ func (t *tenant) clientCAWay(lost bool) string {
 }
 
 func (t *tenant) unreadableMessage() string {
-	return "missing or unreadable: " + strings.Join(t.unreadable, ", ") + "; restore it, PKI never replaces a key it cannot read nor makes one beside an etcd generation"
+	return "missing or unreadable: " + strings.Join(t.unreadable, ", ") + "; restore it, Lodia never replaces a key it cannot read nor makes one beside an etcd generation"
 }
 
 // putBack asks for the owner, since a restored ControlPlane adopts no Secret that it does not control.

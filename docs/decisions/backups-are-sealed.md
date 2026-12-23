@@ -11,7 +11,7 @@ Decided 2026-10-27.
 - **The copy is the newest full snapshot with the deltas after it,** under a prefix of the `Backup`'s own, where nothing else ever writes.
 - **The encryption key never goes into the bucket.**
   It stays beside the `Backup` as the Secret `<backup>.encryption-config`, with every key that encrypted anything in the copy.
-  PKI puts them behind a new key of the restored `ControlPlane`.
+  The builder puts them behind a new key of the restored `ControlPlane`.
 - **A `Backup` is held for those that restore from it.**
   Each `ControlPlane` registers on it before the copy is marked as going, or is refused.
 - **On S3 its copy goes with it,** unless `lodia.io/keep-snapshots` says otherwise ([Back up a cluster](../guides/backup.md#delete-a-backup)).

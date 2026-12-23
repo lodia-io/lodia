@@ -119,7 +119,7 @@ func (r *reads) leaves(cp *lodiav1alpha1.ControlPlane) bool {
 }
 
 func TestMain(m *testing.M) {
-	testenv.SkipUnlessAvailable("the workloads controller tests")
+	testenv.SkipUnlessAvailable("the workloads' tests")
 	gatewayAPI, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "sigs.k8s.io/gateway-api").Output()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "find the Gateway API module:", err)

@@ -38,7 +38,6 @@ At most `fleet.maxConcurrentRehearsals` copies run at a time, five by default, a
 - **The snapshot of the pre-upgrade `Backup`:** a class without a store would have no rehearsal.
 - **A snapshot that the operator takes:** the tenant's data would pass through the operator.
 - **Counting the objects on both sides:** the copy's own first writes make the counts differ, and an object that cannot be read fails its list anyway.
-- **A controller of its own:** it would need the builder's render for this alone.
 - **A field that skips it for one tenant:** the API would carry it for good, and the operator's switch is enough.
 
 ## Consequences

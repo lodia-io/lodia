@@ -56,7 +56,7 @@ const (
 	oomKilled = "OOMKilled"
 )
 
-// RehearsalReconciler rehearses a minor step on a copy, as a controller of its own (docs/decisions/rehearse-a-minor-step.md).
+// RehearsalReconciler rehearses a minor step on a copy (docs/decisions/rehearse-a-minor-step.md).
 type RehearsalReconciler struct {
 	client.Client
 	// Reader reads past the cache.
@@ -218,7 +218,7 @@ func verdictOf(cp *lodiav1alpha1.ControlPlane, version string) *metav1.Condition
 }
 
 // copyOf leaves out a copy that is being deleted: on a node that is gone it would stand in the way for long.
-// One that the cache does not show yet is found by place.
+// One whose create got no answer is found by place.
 func (r *RehearsalReconciler) copyOf(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*corev1.Pod, error) {
 	list := &corev1.PodList{}
 	if err := r.List(ctx, list, client.InNamespace(cp.Namespace), client.MatchingLabels(podLabels(cp.Name, lodiav1alpha1.RehearsalComponent))); err != nil {
@@ -294,9 +294,9 @@ func (r *RehearsalReconciler) place(ctx context.Context, cp *lodiav1alpha1.Contr
 		return 0, err
 	}
 	defer r.places.Release()
-	copies := r.Reader
-	if r.places.Cached() {
-		copies = r.Client
+	var copies client.Reader = r.Client
+	if r.places.Lost() {
+		copies = r.Reader
 	}
 	list := &corev1.PodList{}
 	if err := copies.List(ctx, list, client.MatchingLabels{lodiav1alpha1.ComponentLabel: lodiav1alpha1.RehearsalComponent}, client.HasLabels{lodiav1alpha1.ControlPlaneLabel}); err != nil {

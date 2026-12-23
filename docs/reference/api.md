@@ -561,7 +561,7 @@ ControlPlaneStatus is what Lodia observed and did.
 
 | Field | Type | |
 | --- | --- | --- |
-| `conditions` | list of [Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) | Each written by the one controller that owns its type, and Progressing and Ready by the builder. |
+| `conditions` | list of [Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) | What the parts of the control plane report; Ready is True while the cluster can be used. |
 | `observedGeneration` | integer | The newest generation every readiness condition has been reported for. |
 | `target` | [Target](#target) | What Lodia rolls now. |
 | `operatorRevision` | string | Target.operatorRevision once every part of the control plane has run it whole; absent from the grant of another revision until then. |
@@ -569,12 +569,12 @@ ControlPlaneStatus is what Lodia observed and did.
 | `rehearsal` | [RehearsalStatus](#rehearsalstatus) | The minor step the condition Rehearsed is about. |
 | `components` | [ComponentsStatus](#componentsstatus) | The rollouts of the API server, the controller manager and the scheduler. |
 | `serviceAccount` | [ServiceAccountStatus](#serviceaccountstatus) | The ServiceAccount issuers the API server accepts. |
-| `addons` | [AddonsStatus](#addonsstatus) | What Tenant last applied in full inside the tenant, the endpoint the tenant is rendered for, and the client trust it has lost. |
+| `addons` | [AddonsStatus](#addonsstatus) | What Lodia last applied in full inside the tenant, the endpoint the tenant is rendered for, and the client trust it has lost. |
 | `endpoint` | [EndpointStatus](#endpointstatus) | Where the control plane is reachable. |
-| `certificatesNotAfter` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The earliest expiry among the certificates PKI's Secrets hold for this ControlPlane, its CAs among them. It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged client CA and kubelet signer, and a previous etcd generation. |
+| `certificatesNotAfter` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The earliest expiry among the certificates that Lodia keeps in Secrets for this ControlPlane, its CAs among them. It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged client CA and kubelet signer, and a previous etcd generation. |
 | `datastore` | [DatastoreStatus](#datastorestatus) | The store in use. |
-| `snapshots` | [SnapshotLocation](#snapshotlocation) | Where this ControlPlane's continuous snapshots are. The builder writes it from the Etcd while one exists, and from the target of a restore's copy before that copy starts, keeps it while no Etcd exists, and removes it during the deletion once the prefix is found empty or kept. |
-| `restore` | [RestoreStatus](#restorestatus) | The restore this ControlPlane's data came from. The builder writes it and keeps it for the ControlPlane's life, with or without a store. |
+| `snapshots` | [SnapshotLocation](#snapshotlocation) | Where this ControlPlane's continuous snapshots are. Lodia writes it from the Etcd while one exists, and from the target of a restore's copy before that copy starts, keeps it while no Etcd exists, and removes it during the deletion once the prefix is found empty or kept. |
+| `restore` | [RestoreStatus](#restorestatus) | The restore this ControlPlane's data came from. Lodia writes it and keeps it for the ControlPlane's life, with or without a store. |
 | `memberRestore` | [MemberRestoreStatus](#memberrestorestatus) | The last etcd member that came back from the store's snapshots or empty; Lodia restarts the API server, then the controller manager and the scheduler, once for each. The next one replaces it. |
 | `nodes` | [NodesStatus](#nodesstatus) | nodes summarise the tenant's nodes. |
 | `health` | [HealthStatus](#healthstatus) | Present while Lodia holds the controller manager. |
@@ -691,7 +691,7 @@ ServiceAccountIssuer is a ServiceAccount issuer the API server accepts.
 
 ### AddonsStatus
 
-AddonsStatus is what Tenant last applied in full inside the tenant, the endpoint the granted operator revision has rendered the tenant for, and the client trust the tenant has lost.
+AddonsStatus is what Lodia last applied in full inside the tenant, the endpoint the granted operator revision has rendered the tenant for, and the client trust the tenant has lost.
 It can exist before the addons were ever applied in full, and has no version then.
 
 | Field | Type | |
@@ -710,7 +710,7 @@ It is written whole once the API server's and konnectivity's public addresses ex
 | --- | --- | --- |
 | `apiServer` **required** | [HostPort](#hostport) | The API server's public endpoint. |
 | `konnectivity` **required** | [HostPort](#hostport) | Where konnectivity agents reach the konnectivity server. |
-| `inCluster` **required** | [HostPort](#hostport) | Where the tenant's pods reach the API server: the endpoint of its kubernetes Service, which Tenant writes. |
+| `inCluster` **required** | [HostPort](#hostport) | Where the tenant's pods reach the API server: the endpoint of its kubernetes Service, which Lodia writes. |
 | `tunnel` | [HostPort](#hostport) | Where apiserver-proxy reaches the API server for the tenant's pods; in gateway mode only. |
 
 ### HostPort
@@ -724,7 +724,7 @@ HostPort is a host and a port.
 
 ### DatastoreStatus
 
-DatastoreStatus is the store the API server uses. The builder writes it whole once the store exists.
+DatastoreStatus is the store the API server uses. Lodia writes it whole once the store exists.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -761,7 +761,7 @@ StoreProvider is the kind of an object store: S3, GCS, ABS or Swift.
 
 ### RestoreStatus
 
-RestoreStatus is a completed restore from a Backup: the builder writes it once the restored data is cleaned up and a full snapshot of it is in the store.
+RestoreStatus is a completed restore from a Backup: Lodia writes it once the restored data is cleaned up and a full snapshot of it is in the store.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -809,7 +809,7 @@ NodesStatus summarises the tenant's nodes.
 | `ready` **required** | integer | ready never exceeds Total. At least 0. |
 | `outdatedKubelets` | integer | outdatedKubelets run an older minor than the control plane. |
 | `oldestKubeletVersion` | string | The oldest version a node's kubelet reports. |
-| `truncated` | boolean | True when Health stopped listing the Nodes at a bound: total and ready count what it read, and outdatedKubelets and oldestKubeletVersion are absent. |
+| `truncated` | boolean | True when Lodia stopped listing the Nodes at a bound: total and ready count what it read, and outdatedKubelets and oldestKubeletVersion are absent. |
 
 ### HealthStatus
 
@@ -962,7 +962,7 @@ KubeconfigAccess is what a KubeconfigRequest's certificate carries beyond the us
 
 ### KubeconfigRequestStatus
 
-KubeconfigRequestStatus is the issued kubeconfig. The kubeconfig request reconciler writes it.
+KubeconfigRequestStatus is the issued kubeconfig.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -1002,7 +1002,7 @@ ComponentAccess is what Lodia binds to a component's ServiceAccount in the tenan
 
 ### ComponentCredentialStatus
 
-ComponentCredentialStatus says whether the Secret holds a token that works. The component credential reconciler writes it.
+ComponentCredentialStatus says whether the Secret holds a token that works.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -1031,7 +1031,6 @@ BackupSpec names the ControlPlane to snapshot.
 ### BackupStatus
 
 BackupStatus is the copy's progress, what it was taken of, and where it is.
-The backup reconciler writes it.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -1076,7 +1075,7 @@ Each is one provider's.
 ## CredentialRotation
 
 CredentialRotation asks for one credential of a ControlPlane to be replaced, and records how the replacement stands.
-PKI replaces it from its own Secrets, which hold what was asked, so a replacement that has started runs to its end whatever becomes of the object.
+Lodia keeps what was asked in its own Secrets, so a replacement that has started runs to its end whatever becomes of the object.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -1116,7 +1115,7 @@ KubeletCertificates says whether the kubelet signers of the old client CA are ke
 
 ### CredentialRotationStatus
 
-CredentialRotationStatus is where the rotation stands. PKI writes it.
+CredentialRotationStatus is where the rotation stands.
 
 | Field | Type | |
 | --- | --- | --- |

@@ -15,7 +15,6 @@ import (
 	"k8s.io/utils/ptr"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/contract"
 	publicdiscovery "go.lodia.io/lodia/internal/discovery"
 )
 
@@ -285,6 +284,18 @@ func listedIssuers(cp *lodiav1alpha1.ControlPlane, url string) []string {
 	return out
 }
 
+// SteppingIssuers are the issuers that a change under way brings in, or takes the signing from
+// (docs/decisions/service-account-issuer.md).
+func SteppingIssuers(list []lodiav1alpha1.ServiceAccountIssuer) []string {
+	var out []string
+	for i := 1; i < len(list); i++ {
+		if list[i].StoppedSigningTime == nil {
+			out = append(out, list[i].URL)
+		}
+	}
+	return out
+}
+
 func (p *Parts) issuerInputs(cp *lodiav1alpha1.ControlPlane, stored *appsv1.Deployment, now time.Time) issuerInputs {
 	var jwt []string
 	if a := cp.Spec.APIServer; a != nil && a.Authentication != nil {
@@ -305,7 +316,7 @@ func (p *issuers) notes(cp *lodiav1alpha1.ControlPlane, list []lodiav1alpha1.Ser
 		notes = append(notes, metav1.Condition{Message: issuerNote + " " + strings.Join(pending, ", ") +
 			" keeps out the JWT authenticators of spec.apiServer.authentication with that issuer until no replica of the API server accepts it" + terminating(p.in.stored)})
 	}
-	if len(contract.SteppingIssuers(list)) > 0 {
+	if len(SteppingIssuers(list)) > 0 {
 		note := issuerNote + " " + list[0].URL + " signs once kube-apiserver has rolled out on every replica"
 		if p.in.wanted != "" && list[0].URL != p.in.wanted {
 			note = issuerNote + " " + p.in.wanted + " signs after two rollouts of kube-apiserver, the first to accept it on every replica"

@@ -13,7 +13,9 @@ All three work on the same `ControlPlane`: each does one part and reports it in 
 | Tenant | what is inside the cluster: the rights of Lodia and the administrators, kube-proxy, CoreDNS, the agents, the rules that `kubeadm join` needs | `AccessReady`, `AddonsApplied`, `AddonsAvailable` |
 | Health | whether the API answers, and whether the nodes do | `Reachable`, `ControllersLeading`, `ControllerManagerHeld` |
 
-They never call each other.
+Of these, rehearsals, backups and the credentials that you ask for have workers of their own, so a long one holds up nothing else.
+
+The controllers never call each other.
 A controller waits until the conditions it needs are true, does its part, and sets its own:
 
 ```mermaid

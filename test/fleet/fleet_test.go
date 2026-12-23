@@ -46,6 +46,9 @@ const (
 	tenantsEnv = "LODIA_FLEET_TENANTS"
 	// hangingEnv is the share of the fleet whose tenants hang, 0.1 when unset.
 	hangingEnv = "LODIA_FLEET_HANGING"
+	// delayEnv is how long a request to the API server waits before the operator sends it, from half of that to one and a half, at random.
+	// No watch waits, and with a delay the test only creates the fleet.
+	delayEnv = "LODIA_FLEET_DELAY"
 	// reportEnv, when set, is a file the report is also written to.
 	reportEnv = "LODIA_FLEET_REPORT"
 
@@ -61,16 +64,19 @@ const (
 	thirdVersion = "v0.0.2-fleet"
 	defaultWave  = 10 * time.Minute
 
-	createRequestsPerTenant    = 210
-	restRequestsPerTenant      = 3
-	healthPassP99              = 10 * time.Second
-	liveHeap                   = 32 << 20
-	liveHeapPerTenant          = 1 << 20
-	updateAllRequestsPerTenant = 48
-	updateAllTime              = 2 * time.Minute
-	waveRequestsPerTenant      = 300
-	waveStatusWritesPerTenant  = 20
-	boundedRSS                 = 1536 << 20
+	createRequestsPerTenant = 160
+	// Where nothing changes the operator only opens its watches again, whatever the size of the fleet.
+	idleRequests              = 30
+	healthPassP99             = 10 * time.Second
+	liveHeap                  = 32 << 20
+	liveHeapPerTenant         = 1 << 20
+	updateAllTime             = 20 * time.Second
+	waveRequestsPerTenant     = 45
+	waveStatusWritesPerTenant = 8
+	boundedRSS                = 1536 << 20
+	// The bounds of a creation with a delay are for the fleet of nightly-fleet's second job, 40 tenants at 80ms.
+	delayedCreateTime       = 25 * time.Second
+	statusWritesPerConflict = 50
 )
 
 // periodic are the controllers that pass every tenant on a period of their
@@ -106,16 +112,22 @@ func (f *fleet) report(format string, args ...any) {
 }
 
 func TestFleet(t *testing.T) {
-	size, hanging := knobs(t)
+	size, hanging, delay := knobs(t)
 	dir := t.TempDir()
 	if keep := os.Getenv(reportEnv); keep != "" {
 		dir = filepath.Dir(keep)
 	}
 	f := startFleet(t, dir)
 	f.report("fleet of %d gateway tenants on one Gateway, %d nodes each, %.0f%% of them hanging in their phase; GOMAXPROCS %s, %s", size, nodesPerTenant, hanging*100, os.Getenv("GOMAXPROCS"), runtimeVersion())
+	f.settings.Delay = delay
 	f.op = startOperator(t, dir, f.cfg, f.settings)
 
 	f.create(1, size)
+	if delay > 0 {
+		f.report("each request of the operator to the API server but a watch waited %s to %s before it was sent, and only the creation was measured", delay/2, delay/2+delay)
+		f.write()
+		return
+	}
 	f.rest()
 	f.idleConnections()
 	f.objectSize()
@@ -123,7 +135,6 @@ func TestFleet(t *testing.T) {
 	f.updateAll()
 	f.batch()
 	f.op.stop(t)
-	f.lists()
 	f.restart()
 	f.wave()
 	f.hang(hanging)
@@ -178,7 +189,7 @@ func startFleet(t *testing.T, dir string) *fleet {
 	return f
 }
 
-func knobs(t *testing.T) (int, float64) {
+func knobs(t *testing.T) (int, float64, time.Duration) {
 	raw := os.Getenv(tenantsEnv)
 	if raw == "" {
 		t.Skip(tenantsEnv + " is not set; run make fleet")
@@ -193,7 +204,13 @@ func knobs(t *testing.T) (int, float64) {
 			t.Fatalf("%s is %q, want a share from 0 to below 1", hangingEnv, raw)
 		}
 	}
-	return size, hanging
+	var delay time.Duration
+	if raw := os.Getenv(delayEnv); raw != "" {
+		if delay, err = time.ParseDuration(raw); err != nil || delay < 0 {
+			t.Fatalf("%s is %q, want a duration such as 80ms", delayEnv, raw)
+		}
+	}
+	return size, hanging, delay
 }
 
 func runtimeVersion() string {
@@ -218,6 +235,15 @@ func (f *fleet) create(from, to int) {
 		took.Round(time.Second), total(d.requests), float64(total(d.requests))/float64(n), counts(d.requests, 0))
 	f.report("the creation: passes %s; status writes %d, %.1f a tenant, %.1f/s, at most %d in a second; the status writes that conflicted: %s",
 		counts(d.reconciles, 0), d.requests[statusWrites], float64(d.requests[statusWrites])/float64(n), float64(d.requests[statusWrites])/took.Seconds(), busiest, counts(d.conflicts, 0))
+	if f.settings.Delay > 0 {
+		if ready > delayedCreateTime {
+			f.t.Errorf("with a delay the last tenant was Ready %s after the start, want at most %s: passes wait for one another", ready.Round(time.Second), delayedCreateTime)
+		}
+		if refused := total(d.conflicts); refused*statusWritesPerConflict > d.requests[statusWrites] {
+			f.t.Errorf("with a delay the API server refused %d of %d status writes, want at most one in %d: %s", refused, d.requests[statusWrites], statusWritesPerConflict, counts(d.conflicts, 0))
+		}
+		return
+	}
 	if most := int64(createRequestsPerTenant * n); total(d.requests) > most {
 		f.t.Errorf("the creation took %d requests, want at most %d, %d a tenant: %s", total(d.requests), most, createRequestsPerTenant, counts(d.requests, 0))
 	}
@@ -432,8 +458,8 @@ func (f *fleet) rest() {
 	if n := d.requests[statusWrites]; n > 0 {
 		f.t.Errorf("at rest the operator wrote a status %d times in %s, want never", n, restWindow)
 	}
-	if n, most := total(d.requests), int64(restRequestsPerTenant*f.size); n > most {
-		f.t.Errorf("at rest the operator sent %d requests in %s, want at most %d, %d a tenant: %s", n, restWindow, most, restRequestsPerTenant, counts(d.requests, restWindow))
+	if n := total(d.requests); n > idleRequests {
+		f.t.Errorf("at rest the operator sent %d requests in %s, want at most %d: %s", n, restWindow, idleRequests, counts(d.requests, restWindow))
 	}
 	f.healthWithin("at rest", intervals[kindProbe+"/"+classHonest])
 	if most := uint64(liveHeap + f.size*liveHeapPerTenant); last.HeapLive > most {
@@ -582,8 +608,8 @@ func (f *fleet) updateAll() {
 	caused := f.net(d.requests, after.at.Sub(before.at))
 	f.report("every ControlPlane updated at once: settled in %s; passes %s; requests %d, of which besides those of %d tenants at rest over %s %d: %s; the status writes that conflicted: %s; peak %s",
 		took.Round(time.Second), counts(only(d.reconciles), 0), total(d.requests), f.size, after.at.Sub(before.at).Round(time.Second), total(caused), counts(caused, 0), counts(d.conflicts, 0), peak)
-	if most := int64(updateAllRequestsPerTenant * f.size); total(d.requests) > most {
-		f.t.Errorf("an update of every ControlPlane took %d requests, want at most %d, %d a tenant: %s", total(d.requests), most, updateAllRequestsPerTenant, counts(d.requests, 0))
+	if n := total(d.requests); n > idleRequests {
+		f.t.Errorf("an update of every ControlPlane that changes nothing took %d requests, want at most %d: %s", n, idleRequests, counts(d.requests, 0))
 	}
 	if took > updateAllTime {
 		f.t.Errorf("an update of every ControlPlane settled in %s, want at most %s", took.Round(time.Second), updateAllTime)
@@ -622,33 +648,6 @@ func (f *fleet) batch() {
 	})
 	ready := f.waitFor("every ControlPlane Ready", start, 10*time.Minute, readyAt)
 	f.report("a batch of %d gateway tenants beside %d routes: RoutesReady after the batch's start %s; Ready %s", n, len(routes.Items), quantiles(since(accepted, from)), quantiles(since(ready, from)))
-}
-
-func (f *fleet) lists() {
-	f.platform.paused.Store(true)
-	defer f.platform.paused.Store(false)
-	cached, cachedBytes, err := timed(20, func() error { return f.cache.List(f.t.Context(), &lodiav1alpha1.ControlPlaneList{}) })
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	reader, wire, err := uncached(f.cfg)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	live, liveBytes, err := timed(10, func() error { return reader.List(f.t.Context(), &lodiav1alpha1.ControlPlaneList{}) })
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	liveWire := uint64(wire.n.Load() / 10)
-	shared, sharedBytes, err := timed(20, func() error {
-		return f.cache.List(f.t.Context(), &lodiav1alpha1.ControlPlaneList{}, client.UnsafeDisableDeepCopy)
-	})
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	f.report("a list of the %d ControlPlanes from the cache with copies, a gateway tenant's pass: %s, %s allocated", f.size, cached, mib(cachedBytes))
-	f.report("a list of the %d ControlPlanes from the cache without copies, a slot's count: %s, %s allocated", f.size, shared, mib(sharedBytes))
-	f.report("an uncached list of the %d ControlPlanes, the first grant of an operator: %s, %s on the wire, %s allocated", f.size, live, mib(liveWire), mib(liveBytes))
 }
 
 func (f *fleet) restart() {

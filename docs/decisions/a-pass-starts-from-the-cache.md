@@ -13,14 +13,14 @@ Decided 2026-12-22.
 - **The record goes by the tenant's name, not its UID**, so a new tenant waits for what was seen of the one before it.
 - **A write without an answer may have landed.**
   The next pass reads that object live first, and waits for the version it finds.
-- **A write that conflicted holds the next pass while the cached copy is the one that it was locked on, or an older one.**
+- **A write that conflicted holds the next pass while the cached copy is the one it was locked on, or older.**
 - **A new process lists the metadata of each of these kinds once, live, when it leads.**
   No pass begins before the cache holds all that the list has found, the last writes of the leader before included.
-- A live read stays only where no cache holds the object, where two watches have to agree, or right before something that cannot be undone.
+- A live read stays only where no cache holds the object, where two watches must agree, or right before something irreversible.
 - **An apply that would change nothing is not sent.**
   Lodia remembers a SHA-256 of what its last apply sent, and what that left: the UID, the generation, and Lodia's own entry in `managedFields` with its time.
   While the cached object agrees, it counts as applied.
-- **In the place of `managedFields` the cache keeps a digest of each such entry**, and nothing of other managers.
+- **Instead of `managedFields` the cache keeps a digest of each such entry**, and nothing of other managers.
 - **Nothing is remembered of a write that was refused or got no answer, nor of a merge patch.**
   After a start each object is applied once.
 
@@ -38,19 +38,19 @@ Decided 2026-12-22.
 - **controller-runtime's `EnableReadYourWritesConsistency`:** a write holds up only reads of the same representation ([consistency.go](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/client/consistency.go#L346-L382)).
   Lodia writes Secrets and ConfigMaps whole, and caches only their metadata.
   It knows neither a write without an answer nor the leader before.
-- **A live read of each `ControlPlane` in the first pass of each controller:** the lists are a few requests a kind, not one a tenant.
+- **A live read of each `ControlPlane` at the start:** the lists are a few requests a kind, not one a tenant.
 - **A wait for the version of the list itself:** a quiet kind comes to it only with its next event or bookmark.
 - **A memory by `resourceVersion`:** every write of a Deployment's status moves it.
 - **A clock:** it sends what stands already, and leaves an edit standing until it strikes.
 
 ## Consequences
 
-- A delete names the UID, so nothing waits for it.
-  What was remembered of the object goes with it, since the cache can still show it.
+- A delete names the UID, so nothing waits for it, and what was remembered of the object goes with it.
 - A kind whose watch is stuck holds up the tenants whose objects of it have changed, and at a start all.
   [`LodiaCacheBehind`](../operate/alerts.md#lodiacachebehind) tells of it.
 - A policy that would refuse an object as it stands is met only with the next change.
-- An entry's time is in seconds, so a former leader's write in the same second stays unseen where it moves no generation, as that of a label.
+- What a former leader writes after that list counts only once the watch shows it, so one rollout or copy too many can start.
+- An entry's time is in seconds, so a former leader's write in the same second stays unseen where it moves no generation.
 
 ## Code
 

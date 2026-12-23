@@ -458,7 +458,7 @@ func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
 				key := issued[row.key]
 				lost := []string{row.key}
 				reason := lodiav1alpha1.ReasonSecretUnreadable
-				message := "missing or unreadable: " + row.key + "; restore it, PKI never replaces a key it cannot read nor makes one beside an etcd generation"
+				message := "missing or unreadable: " + row.key + "; restore it, Lodia never replaces a key it cannot read nor makes one beside an etcd generation"
 				if row.bundle != "" {
 					lost = append(lost, row.bundle)
 					reason = lodiav1alpha1.ReasonCAMissing
@@ -468,7 +468,7 @@ func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
 					}
 					message += fmt.Sprintf("; %s and %s are gone while etcd generation 2 exists, %s: restore %s from a copy", row.key, row.bundle, row.trustedBy, row.key)
 					if row.name == "client" {
-						message += ", and PKI then writes dev-client-ca again from its records or names what it needs"
+						message += ", and Lodia then writes dev-client-ca again from its records or names what it needs"
 					}
 				}
 				way := wayBack(cp)
@@ -646,10 +646,10 @@ func TestNoCAIsCreatedBesideAnEtcdGenerationBeingDeleted(t *testing.T) {
 	all := "missing or unreadable CA key: cluster, client, front-proxy, etcd, tunnel; restore it, nothing it signs is written" +
 		"; a CredentialRotation of the client CA replaces it once dev-client-ca is back, and a copy of dev-cakey-client taken before its last rotation is not the way back" +
 		clause("dev-cakey-cluster", "dev-ca-bundle", "which every node and every kubeconfig handed out trusts") +
-		clause("dev-cakey-client", "dev-client-ca", "whose certificates every kubelet presents") + ", and PKI then writes dev-client-ca again from its records or names what it needs" +
+		clause("dev-cakey-client", "dev-client-ca", "whose certificates every kubelet presents") + ", and Lodia then writes dev-client-ca again from its records or names what it needs" +
 		clause("dev-cakey-front-proxy", "dev-front-proxy-ca", "which the tenant's aggregated API servers trust") + etcd +
 		clause("dev-cakey-tunnel", "dev-tunnel-ca", "whose certificate apiserver-proxy presents on every node")
-	keys := "; missing or unreadable: dev-sa-keys, dev-encryption-config; restore it, PKI never replaces a key it cannot read nor makes one beside an etcd generation"
+	keys := "; missing or unreadable: dev-sa-keys, dev-encryption-config; restore it, Lodia never replaces a key it cannot read nor makes one beside an etcd generation"
 	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != all+keys+wayBack(cp) {
 		t.Errorf("CertificatesReady is %s: %q, want %q", c.Reason, c.Message, all+keys+wayBack(cp))
 	}
@@ -912,7 +912,7 @@ func TestAPreviousEtcdGenerationIsKeptOnlyIfItChains(t *testing.T) {
 			expectGenerations(t, cp, c.want...)
 			for name, s := range secretsOf(t, cp) {
 				if etcdGeneration(name) > 0 && !metav1.IsControlledBy(s, cp) {
-					t.Errorf("%s, which PKI keeps, was not adopted", name)
+					t.Errorf("%s, which the run keeps, was not adopted", name)
 				}
 			}
 		})

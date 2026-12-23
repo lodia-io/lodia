@@ -354,7 +354,7 @@ func TestARestoreIssuesNothingBeforeItsKeys(t *testing.T) {
 			deleteSecrets(t, cp, "dev-encryption-config")
 			now.SetTime(start.Add(41 * time.Minute))
 			reconcileOnce(t, r, cp)
-			want := "missing or unreadable: dev-encryption-config; restore it, PKI never replaces a key it cannot read nor makes one beside an etcd generation" + wayBack(cp)
+			want := "missing or unreadable: dev-encryption-config; restore it, Lodia never replaces a key it cannot read nor makes one beside an etcd generation" + wayBack(cp)
 			if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonSecretUnreadable || c.Message != want {
 				t.Errorf("CertificatesReady is %s: %q, want SecretUnreadable %q", c.Reason, c.Message, want)
 			}
@@ -697,7 +697,7 @@ func TestABackupReplacedAfterItsKeysWereCopiedHoldsTheRestoreUntilItsStatusNames
 			}
 			reconcile(t, r, cp)
 			wait := "dev-encryption-config holds the keys of Backup " + backupName + " with UID " + string(first.UID) + ", and the Backup of that name now has UID " + string(second.UID) +
-				"; PKI checks the Backup's UID and not its keys, and waits while the Backup of that name exists, until status.restore names UID " + string(first.UID) + "; DatastoreReady says how the restore goes"
+				"; Lodia checks the Backup's UID and not its keys, and waits while the Backup of that name exists, until status.restore names UID " + string(first.UID) + "; DatastoreReady says how the restore goes"
 			mismatch("before status.restore", wait)
 
 			switch c.restores {
@@ -760,7 +760,7 @@ func TestARewriteOfAnUnchangedRestoredConfigurationKeepsItsRecord(t *testing.T) 
 	}
 	reconcile(t, r, cp)
 	if s = secretsOf(t, cp)["dev-encryption-config"]; s == nil {
-		t.Fatal("PKI did not write the configuration again")
+		t.Fatal("the run did not write the configuration again")
 	}
 	if got := s.Labels["lodia.io/backup-uid"]; got != string(b.UID) {
 		t.Errorf("the configuration written again records Backup UID %q, want %s", got, b.UID)

@@ -136,7 +136,7 @@ func TestReachableFollowsTheProbe(t *testing.T) {
 	e := serve(t)
 	publish(t, cp, e)
 	testenv.Eventually(t, func() error {
-		return expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "waiting for PKI to write the CA bundle dev-ca-bundle")
+		return expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "waiting for the CA bundle, Secret dev-ca-bundle")
 	})
 
 	const failures = 4
@@ -204,7 +204,7 @@ func TestACABundleKeptElsewhereOrWithoutACertificateWaitsForCertificates(t *test
 	publish(t, cp, e)
 	name := lodiav1alpha1.CABundleSecret.Name(cp.Name)
 	testenv.Eventually(t, func() error {
-		return expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "waiting for PKI to write the CA bundle "+name)
+		return expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "waiting for the CA bundle, Secret "+name)
 	})
 	foreign := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
@@ -359,7 +359,7 @@ func TestAFailedStatusWriteAfterAFailedProbeCountsNoFailure(t *testing.T) {
 	publish(t, cp, e)
 	setAccess(t, cp)
 	testenv.Eventually(t, func() error {
-		return expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "waiting for PKI to write dev-lodia-kubeconfig")
+		return expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "waiting for Lodia's kubeconfig, Secret dev-lodia-kubeconfig")
 	})
 	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered()); err != nil {
 		t.Fatal(err)
@@ -393,7 +393,7 @@ func TestAFailedProbeOfAReachableThatIsNotTrueIsAFailure(t *testing.T) {
 	e.code.Store(http.StatusServiceUnavailable)
 	publish(t, cp, e)
 	testenv.Eventually(t, func() error {
-		return expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "waiting for PKI to write the CA bundle dev-ca-bundle")
+		return expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "waiting for the CA bundle, Secret dev-ca-bundle")
 	})
 	probe := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: time.Second, Clock: clock.RealClock{}}
 	writeBundle(t, cp, e)
@@ -467,7 +467,7 @@ func TestAPassWhoseServiceHangsStillWaitsForAccessAndForgetsTheLeases(t *testing
 	publish(t, cp, e)
 	setAccess(t, cp)
 	testenv.Eventually(t, func() error {
-		return expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "waiting for PKI to write dev-lodia-kubeconfig")
+		return expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "waiting for Lodia's kubeconfig, Secret dev-lodia-kubeconfig")
 	})
 	pause(t, cp)
 	writeKubeconfig(t, cp, tenantKubeconfig)
@@ -502,7 +502,7 @@ func TestAPassWhoseServiceHangsStillWaitsForAccessAndForgetsTheLeases(t *testing
 			if err := k8s.Delete(t.Context(), secret); err != nil {
 				t.Fatal(err)
 			}
-		}, "waiting for PKI to write dev-lodia-kubeconfig"},
+		}, "waiting for Lodia's kubeconfig, Secret dev-lodia-kubeconfig"},
 	} {
 		c.change()
 		began := time.Now()
@@ -536,7 +536,7 @@ func TestControllersLeadingFollowsTheLeaderLeases(t *testing.T) {
 	})
 	setAccess(t, cp)
 	testenv.Eventually(t, func() error {
-		return expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "waiting for PKI to write dev-lodia-kubeconfig")
+		return expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "waiting for Lodia's kubeconfig, Secret dev-lodia-kubeconfig")
 	})
 	start := time.Now().Truncate(time.Second)
 	now := clocktesting.NewFakePassiveClock(start)
@@ -614,7 +614,7 @@ func TestAFailedLeaseReadKeepsControllersLeading(t *testing.T) {
 	cp := controlPlane(t)
 	setAccess(t, cp)
 	testenv.Eventually(t, func() error {
-		return expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "waiting for PKI to write dev-lodia-kubeconfig")
+		return expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "waiting for Lodia's kubeconfig, Secret dev-lodia-kubeconfig")
 	})
 	pause(t, cp)
 	start := time.Now().Truncate(time.Second)
@@ -655,7 +655,7 @@ func TestAKeptConditionIsWrittenAtTheObjectsGeneration(t *testing.T) {
 	publish(t, cp, e)
 	setAccess(t, cp)
 	testenv.Eventually(t, func() error {
-		return expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "waiting for PKI to write dev-lodia-kubeconfig")
+		return expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "waiting for Lodia's kubeconfig, Secret dev-lodia-kubeconfig")
 	})
 	pause(t, cp)
 	writeKubeconfig(t, cp, tenantKubeconfig)
@@ -696,7 +696,7 @@ func TestControllersLeadingWaitsForAccessReadyAtAnyGeneration(t *testing.T) {
 	cp := controlPlane(t)
 	setAccess(t, cp)
 	testenv.Eventually(t, func() error {
-		return expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "waiting for PKI to write dev-lodia-kubeconfig")
+		return expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "waiting for Lodia's kubeconfig, Secret dev-lodia-kubeconfig")
 	})
 	pause(t, cp)
 	start := time.Now().Truncate(time.Second)
