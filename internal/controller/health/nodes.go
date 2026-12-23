@@ -142,6 +142,9 @@ type node struct {
 	ready   corev1.ConditionStatus
 	since   time.Time
 	kubelet string
+	// leaving holds for a node that is cordoned or being deleted: what removes a machine by order marks it so first
+	// (docs/decisions/controller-manager-hold.md).
+	leaving bool
 }
 
 func (r *NodesReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
@@ -422,7 +425,7 @@ func summarize(nodes []nodeObject) ([]node, listEnd) {
 		if len(n.Metadata.Name) > tenantclient.MaxName {
 			continue
 		}
-		summary := node{name: n.Metadata.Name}
+		summary := node{name: n.Metadata.Name, leaving: !n.Metadata.DeletionTimestamp.IsZero() || ptr.Deref(n.Spec.Unschedulable, false)}
 		if len(n.Status.NodeInfo.KubeletVersion) <= maxKubeletVersion {
 			summary.kubelet = n.Status.NodeInfo.KubeletVersion
 		}
@@ -445,9 +448,9 @@ func conditionStatus(status corev1.ConditionStatus) corev1.ConditionStatus {
 }
 
 // counts holds for a node that its kubelet reports Ready, or that the controller manager marked Unknown less than unknownGrace before began.
-// It does not for one that its kubelet reports NotReady.
+// It does not for one that its kubelet reports NotReady, nor for one that is leaving, whose silence says nothing about the link.
 func (n node) counts(began time.Time) bool {
-	return n.ready == corev1.ConditionTrue || n.ready == corev1.ConditionUnknown && began.Sub(n.since) < unknownGrace
+	return !n.leaving && (n.ready == corev1.ConditionTrue || n.ready == corev1.ConditionUnknown && began.Sub(n.since) < unknownGrace)
 }
 
 // silence takes as began when the hold began, or now without one.

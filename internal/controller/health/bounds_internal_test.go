@@ -70,6 +70,7 @@ func TestEveryKeptFieldIsReadAtItsBoundAndOneBytePastItStopsOrFailsTheRead(t *te
 		{"a Lease's name", leases, "metadata.name", 2048, quotedOf, item(`{"metadata":{"name":TOKEN}}`), leases, ""},
 		{"a Lease's resourceVersion", leases, "metadata.resourceVersion", 64, quotedOf, item(`{"metadata":{"name":"n","resourceVersion":TOKEN}}`), leases, ""},
 		{"a Node's name", nodes, "metadata.name", 2048, quotedOf, item(`{"metadata":{"name":TOKEN}}`), nodes, ""},
+		{"a Node's deletionTimestamp", nodes, "metadata.deletionTimestamp", 64, timeOfLength, item(`{"metadata":{"name":"n","deletionTimestamp":TOKEN}}`), nodes, ""},
 		{"a Node's kubelet version", nodes, "status.nodeInfo.kubeletVersion", 384, quotedOf, item(`{"metadata":{"name":"n"},"status":{"nodeInfo":{"kubeletVersion":TOKEN}}}`), nodes, ""},
 		{"a Ready condition's time", nodes, "status.conditions.lastTransitionTime", 64, timeOfLength, item(`{"metadata":{"name":"n"},"status":{"conditions":[{"type":"Ready","lastTransitionTime":TOKEN}]}}`), nodes, ""},
 		{"a leader Lease's resourceVersion", "a leader Lease", "metadata.resourceVersion", 64, quotedOf, whole(`{"metadata":{"resourceVersion":TOKEN}}`), "", ""},
@@ -333,8 +334,8 @@ func TestAKeptFieldThatIsNullIsAbsent(t *testing.T) {
 			`{"metadata":null}`,
 		}},
 		{"a Node", readerOf(nodeOf), `{}`, []string{
-			`{"metadata":{"name":null},"status":{"nodeInfo":{"kubeletVersion":null},"conditions":null}}`,
-			`{"metadata":null,"status":null}`,
+			`{"metadata":{"name":null,"deletionTimestamp":null},"spec":{"unschedulable":null},"status":{"nodeInfo":{"kubeletVersion":null},"conditions":null}}`,
+			`{"metadata":null,"spec":null,"status":null}`,
 			`{"status":{"nodeInfo":null}}`,
 		}},
 		{"a Ready condition", readerOf(func(data []byte) (nodeCondition, error) {

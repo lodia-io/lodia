@@ -1,16 +1,23 @@
 ---
-description: "Runbook: most nodes are NotReady at once because the link to the control plane broke. Find the break while the pods run on."
+description: "Runbook: most nodes are NotReady at once because the link to the control plane broke, or because their machines are gone. Find out which."
 ---
 
 # Nodes are cut off
 
 Alert: [`LodiaControllerManagerHeld`](../operate/alerts.md#lodiacontrollermanagerheld).
 
-Most nodes of a cluster went silent together, so the link to them is broken, not the machines.
-Their pods keep running.
-Lodia has [stopped the controller manager](../concepts/silent-nodes.md), so that nothing moves them.
+Most nodes of a cluster went silent together: the link to them is broken, or their machines were removed without a drain.
+Lodia cannot tell which.
+It has [stopped the controller manager](../concepts/silent-nodes.md), so that nothing moves the pods, which keep running behind a broken link.
 
-## 1. See how bad it is
+## 1. See whether the machines are there
+
+Look at the list of instances in the cloud, or ask whoever runs the machines.
+
+- They are there: the link is broken, so go on with step 2.
+- They are gone: [delete their Nodes](#if-the-machines-are-gone), and that is all.
+
+## 2. See how bad it is
 
 ```sh
 kubectl -n team-a get controlplane prod-eu \
@@ -19,7 +26,7 @@ kubectl -n team-a get controlplane prod-eu \
 
 It says since when, and how many nodes are silent.
 
-## 2. Mend the link
+## 3. Mend the link
 
 Check in this order:
 
@@ -30,12 +37,13 @@ Check in this order:
 On a node, `curl -k https://<the endpoint>/readyz` should print `ok`, and `journalctl -u kubelet` shows the requests that fail.
 
 Leave the controller manager alone: that it stands still is what keeps the pods in place.
+Do not cordon or drain the silent nodes either: they no longer count then, and the controller manager starts again.
 
 Two minutes after the nodes are back, everything goes on by itself.
 
-## If the nodes are gone for good
+## If the machines are gone
 
-Once you are sure that the machines are off, delete their Nodes:
+Once you are sure that they are off, delete their Nodes:
 
 ```sh
 kubectl --kubeconfig prod-eu.kubeconfig delete node <node>

@@ -479,6 +479,18 @@ func TestRow14TakesAFreeLeaseOrAnExpiredOneOrAPodsOwn(t *testing.T) {
 	})
 }
 
+func TestMachinesThatAreCordonedAndGoSilentBeginNoHold(t *testing.T) {
+	h := sampling(t, "a", "b", "c", "d", "e")
+	h.nodes = []string{"d", "e"}
+	cordon(t, "a", "b", "c")
+	h.back(0, 20)
+	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonNotHeld, silent(0, 2))
+	if lease := h.lease(); lease != nil {
+		t.Fatalf("three cordoned machines of five got the Lease %+v", lease.Spec)
+	}
+	expectNodes(t, h.cp, nodesOf(5, 5, "v1.38.0"))
+}
+
 func TestATakeWritesItsOwnAcquireTimeOverTheLeaders(t *testing.T) {
 	h := sampling(t, "a", "b", "c")
 	h.at(0)
@@ -1156,21 +1168,29 @@ func TestAHoldOfOneCountedNodeEndsByTheRelease(t *testing.T) {
 	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonNotHeld, silent(0, 1)+fewerThanTwo)
 }
 
-func TestAHoldOfNoCountedNodeAfterTheOwnerDeletesThemEndsByTheRelease(t *testing.T) {
-	h := holding(t, "a", "b", "c")
-	if err := tenant.DeleteAllOf(t.Context(), &corev1.Node{}); err != nil {
-		t.Fatal(err)
-	}
-	h.nodes = nil
-	h.at(30)
-	h.expectSilent(silent(0, 0) + fewerThanTwo + ", below 60%" + holdsUntil)
-	h.at(149)
-	if holder := h.holder(); holder != contract.HoldHolderIdentity {
-		t.Fatalf("the hold ended before releaseAfter, holder %q", holder)
-	}
-	h.at(150)
-	if holder := h.holder(); holder != "" {
-		t.Fatalf("a hold of no counted node did not end, holder %q", holder)
+func TestAHoldOfNoCountedNodeEndsByTheRelease(t *testing.T) {
+	for name, remove := range map[string]func(*testing.T){
+		"after the owner deletes them": func(t *testing.T) {
+			if err := tenant.DeleteAllOf(t.Context(), &corev1.Node{}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"after the owner cordons them": func(t *testing.T) { cordon(t, "a", "b", "c") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := holding(t, "a", "b", "c")
+			remove(t)
+			h.at(30)
+			h.expectSilent(silent(0, 0) + fewerThanTwo + ", below 60%" + holdsUntil)
+			h.at(149)
+			if holder := h.holder(); holder != contract.HoldHolderIdentity {
+				t.Fatalf("the hold ended before releaseAfter, holder %q", holder)
+			}
+			h.at(150)
+			if holder := h.holder(); holder != "" {
+				t.Fatalf("a hold of no counted node did not end, holder %q", holder)
+			}
+		})
 	}
 }
 

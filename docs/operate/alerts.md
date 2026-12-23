@@ -51,15 +51,14 @@ The message of `Ready` names the part that fails.
 ### LodiaControllerManagerHeld
 
 Critical, after 15 minutes.
-Most nodes are cut off from the control plane.
-Their pods keep running.
+Most nodes are silent: the link to them is broken, or their machines are gone.
 See [Nodes are cut off](../runbooks/nodes-cut-off.md).
 
 ### LodiaControllerManagerHoldBlocked
 
 Critical, after a minute.
 Most nodes are silent, and Lodia cannot stop the controller manager, so Kubernetes will evict their pods.
-Mend the link to the nodes first; the message of `ControllerManagerHeld` says what blocks the hold.
+Mend the link first; the message of `ControllerManagerHeld` says what blocks the hold.
 
 ### LodiaRedundancyLost
 
