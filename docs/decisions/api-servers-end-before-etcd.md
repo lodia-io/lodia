@@ -40,6 +40,8 @@ Decided 2026-12-21.
 - **Deleting the Deployment:** its status says when the last pod has ended ([`terminatingReplicas`](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/api/apps/v1/types.go#L554-L559)), so an event ends the wait.
   Deleted in the background it is gone before its pods, which somebody would have to list again and again.
   Deleted in the foreground it stays as long as a pod on a lost node, and blocks a new tenant of the name.
+- **`--cascade=orphan`:** the garbage collector [takes the owner off all objects at once](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/garbagecollector/garbagecollector.go#L680-L702), so the `Etcd` could go under API servers that run on.
+  [Nothing can take over](etcd-data-belongs-to-a-uid.md) what is left, so [a policy](no-admission-webhooks.md) refuses it.
 - **A wait without a bound:** a pod on a lost node never goes, and a policy may refuse the scale for good.
 
 ## Consequences

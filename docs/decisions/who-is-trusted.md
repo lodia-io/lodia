@@ -10,6 +10,7 @@ Decided 2026-11-12.
   Lodia reads what a tenant serves as if an adversary had written it: bounded in bytes, items and time.
 - **Deleting a `ControlPlane`, a `Backup` that a restore could use, or the CRD of either needs a confirmation:** the annotation `lodia.io/deletion-confirmed: "true"`.
   A deletion of the whole namespace passes.
+- **A `ControlPlane` is never deleted with `--cascade=orphan`,** confirmed or not, since [nothing can take over what it would leave](etcd-data-belongs-to-a-uid.md).
 - **Besides the operator, only the chart's installer and the owner of the route write in [the discovery namespace](public-discovery.md).**
   Whoever writes there can sign in to the clouds as any published tenant.
 
@@ -22,6 +23,7 @@ Decided 2026-11-12.
 - A wrong selector or a GitOps prune deletes a tenant without anybody meaning it.
 - Deleting a CRD removes its objects straight from storage, with no admission ([crd_finalizer.go](https://github.com/kubernetes/kubernetes/blob/v1.37.1/staging/src/k8s.io/apiextensions-apiserver/pkg/controller/finalizer/crd_finalizer.go#L182-L184)), so the CRDs need policies of their own.
 - The namespace controller deletes everything else in a namespace anyway: refusing the `ControlPlane` there would only leave it without its objects.
+  It never [asks to orphan](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/namespace/deletion/namespaced_resources_deleter.go#L319-L324), so that is refused there, too.
 
 ## Rejected
 
@@ -39,5 +41,5 @@ Decided 2026-11-12.
 ## Code
 
 - `internal/tenantclient` — every read of a tenant, with its bounds.
-- `api/policies/controlplanes.yaml`, `api/policies/backups.yaml` — the confirmations, held by `test/api/policy_test.go`.
+- `api/policies/controlplanes.yaml`, `api/policies/backups.yaml` — the confirmations and the refusal to orphan, held by `test/api/policy_test.go`.
 - `charts/lodia/templates/discovery.yaml`, `internal/discovery` — the documents, and who may write them.

@@ -7,7 +7,8 @@ Decided 2026-10-25.
 - **The schema of a CRD checks its objects**, with CEL rules and OpenAPI constraints.
   It fills in defaults too, but none below an object that is absent, so a controller repeats them.
 - **What a schema cannot see, an admission policy of the chart checks.**
-  That is who may ask for a kubeconfig or a rotation, who may write the documents of the public discovery, and whether a deletion is confirmed.
+  That is who may ask for a kubeconfig or a rotation, and who may write the documents of the public discovery.
+  It is also whether a deletion is confirmed, and that a `ControlPlane`'s orphans no object.
 - **What depends on another object is accepted, and reported if it is wrong.**
   A `DatastoreClass` that does not exist becomes a condition with a reason.
 - **`v1alpha1` is the only version served and stored.**

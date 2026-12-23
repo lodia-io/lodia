@@ -23,6 +23,7 @@ If another object owns the cluster, deleting that object deletes the cluster onl
 The API servers and the load balancers go first.
 etcd follows once the API servers have ended, or after two minutes.
 With `--cascade=foreground`, or with [the namespace](#delete-a-namespace), everything goes at once, and the API servers take the 90 seconds of their grace period.
+With `--cascade=orphan` the API server refuses, confirmed or not: nothing can take over what such a deletion would leave.
 
 The machines are yours, and the cluster's pods go on running on them.
 Run `kubeadm reset` on each, or switch it off.
