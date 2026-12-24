@@ -63,14 +63,16 @@ func TestABuildOfMainIsPublishedAsAReleaseIsButForItsNameAndTheChartsAddress(t *
 		s.Run = strings.ReplaceAll(s.Run, "$GITHUB_REF_NAME", "$TAG")
 		release[action+s.Name] = s
 	}
-	source, chart, verify := release[checkout], release[pushChart], release[verifySigned]
+	const signer = " RELEASE_WORKFLOW=lodia-io/lodia/.github/workflows/ci.yml RELEASE_REF=refs/heads/main"
+	source, chart, signed, verify := release[checkout], release[pushChart], release[sign], release[verifySigned]
 	source.With = map[string]any{"persist-credentials": false}
 	chart.Run += " CHART_REGISTRY=ghcr.io/lodia-io/charts-dev"
-	verify.Run += " RELEASE_WORKFLOW=lodia-io/lodia/.github/workflows/ci.yml RELEASE_REF=refs/heads/main"
+	signed.Run += signer
+	verify.Run += signer
 	want := []step{
 		source, release[setupGo], release[cosign], release[setupHelm],
 		{Name: "Name the build", Run: `echo "TAG=$(make --no-print-directory main-tag)" >> "$GITHUB_ENV"`},
-		release[login], release[pushImages], chart, release[pull], release[sign], verify,
+		release[login], release[pushImages], chart, release[pull], signed, verify,
 	}
 	w := readWorkflow(t, ciWorkflow)
 	job := w.Jobs[publishJob]

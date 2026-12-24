@@ -55,6 +55,12 @@ GITHUB_REPO = lodia-io/lodia
 RELEASE_WORKFLOW = $(GITHUB_REPO)/.github/workflows/release.yml
 RELEASE_REF = refs/tags/$(TAG)
 VERIFY_IDENTITY = --certificate-identity https://github.com/$(RELEASE_WORKFLOW)@$(RELEASE_REF) --certificate-oidc-issuer https://token.actions.githubusercontent.com
+# One identity signs a digest once, however many commits build it: cosign verify fetches each of its signatures in turn
+# (https://github.com/sigstore/cosign/blob/v3.1.4/pkg/cosign/verify.go#L1776-L1788).
+SIGNED = signed() { \
+	cosign verify $(VERIFY_IDENTITY) $$1 && \
+	digests="$$($(CRANE) manifest $$1 | jq -r '.manifests[].digest')" && [ -n "$$digests" ] && \
+	for digest in $$digests; do cosign verify $(VERIFY_IDENTITY) $${1%@*}@$$digest || return 1; done; }
 VERIFY_ATTESTATION = -R $(GITHUB_REPO) --signer-workflow $(RELEASE_WORKFLOW) --source-ref $(RELEASE_REF)
 DRUID_SUM = $(CURDIR)/charts/etcd-druid.sha256
 SITE_DIR ?= work/docs
@@ -282,20 +288,16 @@ release-pull: ## pull the three images of $(IMAGES_ENV), every platform of each,
 	set -- $(RELEASE_DIR)/pull/chart/*.tgz && [ $$# = 1 ] && $(MAKE) --no-print-directory release-render-check CHART=$$1
 
 .PHONY: release-sign
-release-sign: ## sign keyless, with the workflow's OIDC token, each image of $(IMAGES_ENV) by its digest, its index and every image the index lists, and the chart of $(CHART_ENV) by its digest
-	. $(IMAGES_ENV) && . $(CHART_ENV) && \
-	for image in $$LODIA_IMAGE $$SIGNER_IMAGE $$EXEC_IMAGE; do cosign sign --yes --recursive $$image || exit 1; done && \
+release-sign: ## sign keyless, with the workflow's OIDC token, each image of $(IMAGES_ENV) by its digest, its index and every image the index lists, unless RELEASE_WORKFLOW at RELEASE_REF, which are release.yml and refs/tags/TAG unless set, has signed all of these already, and the chart of $(CHART_ENV) by its digest
+	. $(IMAGES_ENV) && . $(CHART_ENV) && $(SIGNED) && \
+	for image in $$LODIA_IMAGE $$SIGNER_IMAGE $$EXEC_IMAGE; do signed $$image || cosign sign --yes --recursive $$image || exit 1; done && \
 	cosign sign --yes $$CHART_IMAGE
 
 .PHONY: release-verify-signatures
 release-verify-signatures: ## run what a user runs for TAG, with DOCKER_CONFIG empty and the signer pinned to RELEASE_WORKFLOW at RELEASE_REF, which are release.yml and refs/tags/TAG unless set: cosign verify of each image's index by its digest, of each image that the index lists, and of the chart by its digest
-	. $(IMAGES_ENV) && . $(CHART_ENV) && \
+	. $(IMAGES_ENV) && . $(CHART_ENV) && $(SIGNED) && \
 	export DOCKER_CONFIG="$$(mktemp -d)" && \
-	for image in $$LODIA_IMAGE $$SIGNER_IMAGE $$EXEC_IMAGE; do \
-		cosign verify $(VERIFY_IDENTITY) $$image || exit 1; \
-		digests="$$($(CRANE) manifest $$image | jq -r '.manifests[].digest')" && [ -n "$$digests" ] || exit 1; \
-		for digest in $$digests; do cosign verify $(VERIFY_IDENTITY) $${image%@*}@$$digest || exit 1; done; \
-	done && \
+	for image in $$LODIA_IMAGE $$SIGNER_IMAGE $$EXEC_IMAGE; do signed $$image || exit 1; done && \
 	cosign verify $(VERIFY_IDENTITY) $$CHART_IMAGE
 
 .PHONY: release-verify-attestations

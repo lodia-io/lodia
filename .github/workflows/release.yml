@@ -46,7 +46,7 @@ jobs:
       - name: Pull all four without credentials
         run: DOCKER_CONFIG="$(mktemp -d)" HELM_REGISTRY_CONFIG="$(mktemp -d)/config.json" make release-pull
       - name: Sign the images and the chart
-        run: make release-sign
+        run: make release-sign TAG="$GITHUB_REF_NAME"
       - name: Verify the signatures as a user does
         run: DOCKER_CONFIG="$(mktemp -d)" make release-verify-signatures TAG="$GITHUB_REF_NAME"
       - name: Name the artifacts by their digests
