@@ -787,6 +787,24 @@ func TestTheCacheIsBehindFromAListThatFailedUntilTheStartIsOver(t *testing.T) {
 	})
 }
 
+func TestTheFirstWaitForTheCacheIsNoErrorAfterListsThatFailed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		r := w.cache.Record()
+		w.server.stands = []*metav1.PartialObjectMetadata{standing(deployments, "dev", "7")}
+		w.server.unread = errors.New("injected: the API server does not answer")
+		if _, _, err := r.Begin(t.Context(), dev); !errors.Is(err, w.server.unread) {
+			t.Fatalf("a pass whose list fails returned %v, want the list's error", err)
+		}
+		time.Sleep(3 * time.Minute)
+		w.server.unread = nil
+		expect(t, r, dev, false, "once the lists answer, on a cache that lacks what they found")
+		if got := w.cache.Behind(); got != 3*time.Minute {
+			t.Errorf("3 minutes after the first list failed the cache is behind for %s", got)
+		}
+	})
+}
+
 func TestHowLongTheCacheIsBehindIsToldWhileAListOfTheStartHangs(t *testing.T) {
 	w := newWorld(t)
 	w.server.listing = func(string) {
