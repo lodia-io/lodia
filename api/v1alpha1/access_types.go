@@ -435,7 +435,7 @@ type CredentialRotationStatus struct {
 	// +optional
 	DistrustTime *metav1.Time `json:"distrustTime,omitempty"`
 
-	// completionTime is when Lodia found that nothing trusts the old credential any more; if the status is lost, Lodia finds it again, and the time is later.
+	// completionTime is when Lodia found that nothing trusts the old credential any more.
 	// +optional
 	CompletionTime *metav1.Time `json:"completionTime,omitempty"`
 }
