@@ -33,7 +33,7 @@ It takes its reason from one of these that is wrong, and its message lists the o
 | `Reachable` | the endpoint answers |
 | `ControllersLeading` | the controller manager and the scheduler are at work |
 
-It says nothing about nodes or these, so watch them too:
+It covers neither the nodes nor these, so watch them too:
 
 | Condition | True while |
 |---|---|
@@ -109,7 +109,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | `Restoring` | The `Backup` is being copied in. |
 | `BackupNotFound` | No such `Backup` is in this namespace. Create the cluster again with the right name. |
 | `BackupIncompatible` | The version, the address ranges or the quota differ from the `Backup`'s. Create the cluster again as the message says. |
-| `CAPredatesControlPlane` | The cluster's Secrets came back without its data. If all clusters are so, restore the management cluster's etcd. Create it again from a [`Backup`](../guides/replace.md), or put in [a new CA](../runbooks/ca-key.md#cakey-cluster) to start empty. |
+| `CAPredatesControlPlane` | The cluster's Secrets came back without its data. If every cluster says this, restore the management cluster's etcd. Create it again from a [`Backup`](../guides/replace.md), or put in [a new CA](../runbooks/ca-key.md#cakey-cluster) to start empty. |
 
 ## APIServerReady
 
