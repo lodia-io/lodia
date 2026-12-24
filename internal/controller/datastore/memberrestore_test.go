@@ -98,7 +98,9 @@ func TestARestoredMemberIsReportedUntilEveryComponentHasRestarted(t *testing.T) 
 		name, revision string
 		spec           func(*lodiav1alpha1.ControlPlaneSpec)
 	}{
-		{"a granted tenant", revision, func(*lodiav1alpha1.ControlPlaneSpec) {}},
+		{"a granted tenant", revision, func(spec *lodiav1alpha1.ControlPlaneSpec) {
+			spec.Addons = &lodiav1alpha1.Addons{Konnectivity: &lodiav1alpha1.Konnectivity{Version: "v0.37.2"}}
+		}},
 		{"a held tenant", nextRevision, func(spec *lodiav1alpha1.ControlPlaneSpec) { spec.Maintenance = buildertest.ClosedWindow() }},
 	} {
 		t.Run(row.name, func(t *testing.T) {

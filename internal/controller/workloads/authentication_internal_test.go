@@ -22,6 +22,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/authnconfig"
+	"go.lodia.io/lodia/internal/versions"
 )
 
 const (
@@ -61,7 +62,7 @@ func acceptance() []lodiav1alpha1.JWTAuthenticator {
 
 func restartInputs(cp string) map[string]string {
 	data := map[string]string{}
-	for _, secrets := range restartOnly {
+	for _, secrets := range restartOnly(versions.Images{}) {
 		for _, s := range secrets {
 			data[s.Name(cp)] = "sha256:" + s.Name(cp)
 		}
@@ -89,7 +90,7 @@ func TestTheRestartHashIsTheSameWhateverTheJWTAuthenticators(t *testing.T) {
 		if bare, err := withoutAuthenticators(written[1].Data[authenticationFile]); err != nil || string(bare) != hashed[1].Data[authenticationFile] {
 			t.Errorf("with %d JWT authenticators the hash takes the stored file as\n%s\n%v, want\n%s", len(jwt), bare, err, hashed[1].Data[authenticationFile])
 		}
-		got := restartHashes(cp.Name, restartInputs(cp.Name), hashed)
+		got := restartHashes(cp.Name, versions.Images{}, restartInputs(cp.Name), hashed)
 		if got[apiServer] != anonymousAPIServerHash || got[controllerManager] != anonymousControllerManagerHash || got[scheduler] != anonymousSchedulerHash {
 			t.Errorf("with %d JWT authenticators the restart hashes are %v, want %s, %s and %s", len(jwt), got, anonymousAPIServerHash, anonymousControllerManagerHash, anonymousSchedulerHash)
 		}

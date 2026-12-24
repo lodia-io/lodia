@@ -378,7 +378,7 @@ func TestAHeldPassOrAWaitCountsWhatServesOnceTheIssuerMovesOntoAJWTIssuer(t *tes
 	}{
 		"a held pass": {func(t *testing.T, cp *lodiav1alpha1.ControlPlane) func() { return func() { grant(t, cp) } }, next, metav1.ConditionTrue},
 		"a wait for the certificates": {func(t *testing.T, cp *lodiav1alpha1.ControlPlane) func() {
-			return takeSecrets(t, cp, konnectivityCertificate...)
+			return takeSecrets(t, cp, clusterCASecrets...)
 		}, revision, metav1.ConditionFalse},
 	} {
 		t.Run(name, func(t *testing.T) {

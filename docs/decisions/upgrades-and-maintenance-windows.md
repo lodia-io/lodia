@@ -40,9 +40,9 @@ Lodia never writes `spec`: an automatic patch moves `status.target.version`.
 - **Neither of these two takes a slot.**
   No release renders them, and a limit would only make real repairs wait for each other.
 - **A moved endpoint** has already brought the disruption that a window would put off: until the roll, the tenant's pods call the API at the old address.
-- **A renewed certificate** can wait for a release, since the old one is valid for another third of its life.
+- **A renewed certificate** can wait for a release, since the old one has another third of its life.
 - **`spec` has one writer, its owner.**
-  A GitOps tool would take back a version that Lodia wrote there.
+  A GitOps tool would take back what Lodia wrote there.
 
 ## Rejected
 
@@ -56,7 +56,7 @@ Lodia never writes `spec`: an automatic patch moves `status.target.version`.
   A refused file does not hold it up.
   Only the repair's annotation goes into the stored Deployment, on which the pods restart.
 - Both repairs wait for `CertificatesReady` and `DatastoreReady`, and while a file of that Deployment is missing or another owner's.
-- A renewal restarts etcd and the API server outside the window, [about every eight months](../guides/rotate-credentials.md).
+- A renewal restarts etcd outside the window, and the API server on 1.35 and 1.36, [about every eight months](../guides/rotate-credentials.md).
 
 ## Code
 
