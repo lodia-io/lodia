@@ -88,7 +88,7 @@ var (
 	nodesSilent = perControlPlane("lodia_controlplane_nodes_silent",
 		"The nodes that count whose Lease Lodia has not seen change for health.silentAfter, in its last list of the node Leases. Absent while that list is missing, or a list of the Leases or of the Nodes stopped at a bound, or the tenant's hold is off, before Lodia's first list of the Nodes, and until Lodia's clock of the Leases has run health.silentAfter.")
 	nodesCounted = perControlPlane("lodia_controlplane_nodes_counted",
-		"The nodes that count towards the hold of the controller manager in Lodia's last list of the node Leases: those with a Lease that are Ready, or turned Unknown less than 5 minutes before the hold began. Absent while lodia_controlplane_nodes_silent is.")
+		"The nodes that count towards the hold of the controller manager in Lodia's last list of the node Leases: those with a Lease that are Ready, or turned Unknown less than 5 minutes before the hold began, but for the silent ones that are cordoned or being deleted. Absent while lodia_controlplane_nodes_silent is.")
 	cacheBehind = prometheus.NewDesc("lodia_cache_behind_seconds",
 		"How long the longest wait of a pass for the manager's cache has lasted, 0 while none waits. A pass waits until the cache holds everything that its controller has written and read live, and after a start also what the first live list of each kind found.", nil, nil)
 	maxConcurrentRollouts = prometheus.NewDesc("lodia_fleet_max_concurrent_rollouts",
