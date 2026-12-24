@@ -93,7 +93,7 @@ func deletesSince(t *testing.T, c *clientv3.Client, revision int64, want int) ma
 			t.Fatal(err)
 		}
 		for _, event := range response.Events {
-			each[event.Kv.GetModRevision()]++
+			each[event.GetKv().GetModRevision()]++
 			seen++
 		}
 		if seen >= want {
