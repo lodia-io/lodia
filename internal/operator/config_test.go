@@ -106,7 +106,7 @@ func TestTheChartsValuesAreTheDefaults(t *testing.T) {
 }
 
 func TestEachControllersConcurrentSyncsComeFromItsKey(t *testing.T) {
-	names := []string{"kubeconfigRequest", "componentCredential", datastore.BackupName, "backupRehearsal", "datastoreSample", "controlPlane", tenant.Name, health.Name, "healthNodes"}
+	names := []string{"kubeconfigRequest", "componentCredential", datastore.BackupName, "backupRehearsal", "datastoreSample", "controlPlane", tenant.Name, health.Name, "healthNodes", "rehearsal"}
 	var content strings.Builder
 	content.WriteString("controllers:\n")
 	for i, name := range names {
@@ -117,7 +117,7 @@ func TestEachControllersConcurrentSyncsComeFromItsKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := got.Controllers
-	for i, field := range []operator.ControllerConfig{c.KubeconfigRequest, c.ComponentCredential, c.Backup, c.BackupRehearsal, c.DatastoreSample, c.ControlPlane, c.Tenant, c.Health, c.HealthNodes} {
+	for i, field := range []operator.ControllerConfig{c.KubeconfigRequest, c.ComponentCredential, c.Backup, c.BackupRehearsal, c.DatastoreSample, c.ControlPlane, c.Tenant, c.Health, c.HealthNodes, c.Rehearsal} {
 		if field.ConcurrentSyncs != 11+i {
 			t.Errorf("controllers.%s.concurrentSyncs is %d, want %d", names[i], field.ConcurrentSyncs, 11+i)
 		}
@@ -547,6 +547,13 @@ func TestTheChartRendersTheDefaultResourcesEntryByEntry(t *testing.T) {
 	}
 	if _, err := render(t, "defaults:\n  resources:\n    kube-schedular:\n      requests:\n        cpu: 1m\n"); err == nil || !strings.Contains(err.Error(), "kube-schedular") {
 		t.Errorf("a misspelt container through the chart gives %v, want it refused", err)
+	}
+	got, err = render(t, "health:\n  period: 4s\n  failureThreshold: 4\n  silentAfter: 19s\n  nodeLeaseFailureFraction: 0.7\n  releaseAfter: 3m\n  maxNodes: 120\nfleet:\n  maxConcurrentRollouts: 2\n  maxConcurrentRehearsals: 3\n  maxConcurrentRestoreRehearsals: 4\n")
+	want = operator.DefaultConfig()
+	want.Health = operator.HealthConfig{Period: seconds(4), FailureThreshold: 4, SilentAfter: seconds(19), NodeLeaseFailureFraction: 700, ReleaseAfter: seconds(180), MaxNodes: 120}
+	want.Fleet = operator.FleetConfig{MaxConcurrentRollouts: 2, MaxConcurrentRehearsals: 3, MaxConcurrentRestoreRehearsals: 4}
+	if err != nil || !semantic.DeepEqual(got, want) {
+		t.Errorf("the chart's health and fleet values give %+v, %v, want %+v", got, err, want)
 	}
 	got, err = render(t, "discovery:\n  url: https://oidc.example.com/lodia\n  namespace: lodia-oidc\n")
 	if want := (operator.DiscoveryConfig{URL: "https://oidc.example.com/lodia", Namespace: "lodia-oidc"}); err != nil || got.Discovery != want {
