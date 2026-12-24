@@ -74,7 +74,7 @@ func (r *NodesReconciler) holdOrRelease(ctx context.Context, cp, stored *lodiav1
 		}
 	}
 	var chosen row
-	var unanswered error
+	var takeErr error
 	first := true
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		// A conflict chooses a row again from the Lease as it is now, so that no retry writes over a holder that row 14 does not allow.
@@ -102,8 +102,8 @@ func (r *NodesReconciler) holdOrRelease(ctx context.Context, cp, stored *lodiav1
 			chosen = refusedRow(cp, chosen, err)
 			return nil
 		case chosen.write == takeLease && !apierrors.IsConflict(err) && !apierrors.IsAlreadyExists(err):
-			unanswered = fmt.Errorf("hold the controller manager: %w", err)
-			chosen = unansweredRow(cp, chosen)
+			takeErr = fmt.Errorf("hold the controller manager: %w", err)
+			chosen = failedRow(cp, chosen)
 			return nil
 		}
 		return err
@@ -114,7 +114,7 @@ func (r *NodesReconciler) holdOrRelease(ctx context.Context, cp, stored *lodiav1
 	if chosen.condition == nil {
 		return r.report(ctx, stored, nil, nil, nil)
 	}
-	return errors.Join(unanswered, r.report(ctx, stored, s.status(cp), holdStatus(chosen, lease), chosen.condition))
+	return errors.Join(takeErr, r.report(ctx, stored, s.status(cp), holdStatus(chosen, lease), chosen.condition))
 }
 
 func (r *NodesReconciler) readLease(ctx context.Context, t *tenant, s *sampling) (*leaderLease, error) {
@@ -249,9 +249,9 @@ func refusedRow(cp *lodiav1alpha1.ControlPlane, chosen row, err error) row {
 	return chosen
 }
 
-// unansweredRow is for a take. It may have landed all the same: then the next pass finds the Lease Lodia's own.
-func unansweredRow(cp *lodiav1alpha1.ControlPlane, chosen row) row {
-	return row{condition: held(cp, lodiav1alpha1.ReasonHoldBlocked, chosen.share+", but the take of Lease "+contract.LeaderElectionNamespace+"/"+contract.ControllerManagerLease+" got no answer; the error is in Lodia's log")}
+// failedRow is for a take. It may have landed all the same: then the next pass finds the Lease Lodia's own.
+func failedRow(cp *lodiav1alpha1.ControlPlane, chosen row) row {
+	return row{condition: held(cp, lodiav1alpha1.ReasonHoldBlocked, chosen.share+", but the take of Lease "+contract.LeaderElectionNamespace+"/"+contract.ControllerManagerLease+" failed; the error is in Lodia's log")}
 }
 
 func quoted(text string) string {

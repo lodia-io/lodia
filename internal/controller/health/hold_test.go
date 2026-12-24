@@ -41,7 +41,7 @@ const (
 	notTrue      = "AccessReady is not True"
 	notListed    = "the nodes are not listed yet"
 	disabled     = "spec.health.holdControllerManager is false"
-	unanswered   = atOrAbove + "60%, but the take of Lease kube-system/kube-controller-manager got no answer; the error is in Lodia's log"
+	takeFailed   = atOrAbove + "60%, but the take of Lease kube-system/kube-controller-manager failed; the error is in Lodia's log"
 )
 
 type holdRun struct {
@@ -1423,7 +1423,7 @@ func TestARefusedReleaseKeepsNodesSilentAndTriesAgain(t *testing.T) {
 	h.expectNoHealth()
 }
 
-func TestATakeWithoutAnAnswerIsHoldBlockedAndRepeatedByTheNextPass(t *testing.T) {
+func TestATakeThatFailsIsHoldBlockedAndRepeatedByTheNextPass(t *testing.T) {
 	for name, method := range map[string]func(http.ResponseWriter, *http.Request) bool{
 		"timing out": func(w http.ResponseWriter, req *http.Request) bool {
 			if req.URL.Path != managerLease || req.Method != http.MethodPatch {
@@ -1471,7 +1471,7 @@ func TestATakeWithoutAnAnswerIsHoldBlockedAndRepeatedByTheNextPass(t *testing.T)
 			renew(t, contract.ControllerManagerLease, "", time.Now())
 			h.inject(method)
 			h.at(20)
-			h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonHoldBlocked, silent(3, 3)+unanswered)
+			h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonHoldBlocked, silent(3, 3)+takeFailed)
 			h.expectNoHealth()
 			h.r.Client = noControlPlaneWrite(t, k8s)
 			h.at(25)
@@ -1499,7 +1499,7 @@ func TestATakeThatLandsWithoutAnAnswerIsRenewedByTheNextPass(t *testing.T) {
 		return true
 	})
 	h.at(20)
-	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonHoldBlocked, silent(3, 3)+unanswered)
+	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonHoldBlocked, silent(3, 3)+takeFailed)
 	h.inject(nil)
 	h.at(25)
 	h.expectSilent(taken(3, 3, "60"))
