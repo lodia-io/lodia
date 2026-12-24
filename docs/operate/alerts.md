@@ -6,7 +6,7 @@ description: "Every alert of Lodia: what it means for the cluster, how urgent it
 
 `metrics.rules.enabled` turns on the chart's 23 alerts for prometheus-operator.
 
-**Critical** means that a cluster's API, its etcd, the link to its nodes or Lodia itself is down.
+**Critical** means that a cluster's API, etcd, the link to its nodes or Lodia itself is down.
 **Warning** can wait until morning.
 An alert outlives its cause by four minutes.
 A paused cluster raises almost none.
@@ -30,8 +30,8 @@ Lodia's log says why: search for `"controller":"<name>"`.
 ### LodiaCacheBehind
 
 Critical, after 5 minutes.
-Lodia sees its own changes too late, so clusters wait.
-Its log names the kind: search for `the cache has been behind`.
+Lodia sees its own changes too late, or cannot list its objects at its start, so clusters wait.
+Its log names the kind: search for `the cache has been behind` or `"error":"list`.
 Delete the pod that logs it: the other has its own watches.
 If the error stays, every cluster waits: look at the management cluster's API server.
 
@@ -96,8 +96,8 @@ Act before it is [full](../runbooks/etcd-full.md).
 ### LodiaEtcdMemberRestored
 
 Warning, for a day.
-etcd lost its data and came back from its snapshots.
-The writes of the last few minutes are lost: tell the cluster's owner.
+etcd lost its data and came back from snapshots.
+The last few minutes' writes are lost: tell the cluster's owner.
 
 ### LodiaEtcdMemberStartedEmpty
 
@@ -137,12 +137,12 @@ See [An upgrade is stuck](../runbooks/stuck-upgrade.md).
 
 Warning, after an hour.
 A change does not finish rolling out.
-Look at the events of its new pods.
+Look at its new pods' events.
 
 ### LodiaMaintenanceSlotHeldLong
 
 Warning, after an hour.
-One cluster's update takes too long and keeps others waiting.
+One cluster's long update keeps others waiting.
 The message of `Progressing` says why.
 
 ### LodiaMaintenanceHalted
@@ -159,7 +159,7 @@ kubectl get controlplanes -A -o jsonpath=\
 ### LodiaKubernetesEndOfSupport
 
 Warning, from 30 days before the date.
-The cluster's Kubernetes version goes out of support.
+The cluster's Kubernetes goes out of support.
 [Upgrade it](../guides/upgrade-kubernetes.md).
 
 ## Certificates

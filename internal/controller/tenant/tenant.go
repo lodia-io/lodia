@@ -120,13 +120,10 @@ func tenantReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 
 func tenantWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 	wake.Clear(c)
-	// Of its own conditions a pass acts by the status of AccessReady and the status and reason of AddonsApplied alone.
-	// The rest decides what it reports, and when it looks again.
-	c.Status.Conditions = wake.Conditions(c, map[string]wake.Part{
-		lodiav1alpha1.ConditionAPIServerReady: wake.Status | wake.ObservedGeneration,
-		lodiav1alpha1.ConditionAccessReady:    wake.Status,
-		lodiav1alpha1.ConditionAddonsApplied:  wake.Status | wake.Reason,
-	})
+	// Only Tenant writes status.addons and its own conditions, and no pass that changes one leaves its next step to that event.
+	// It goes on with what it wrote, or ends with an error, a time to come back, or a wait for a field that stays here.
+	c.Status.Addons = nil
+	c.Status.Conditions = wake.Conditions(c, map[string]wake.Part{lodiav1alpha1.ConditionAPIServerReady: wake.Status | wake.ObservedGeneration})
 	return c
 }
 
