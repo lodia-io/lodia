@@ -6,7 +6,7 @@ Decided 2026-10-25.
 
 - **What ships:** three images and the chart, all in `ghcr.io/lodia-io`.
   `ko` builds the images for amd64 and arm64 on distroless, each with [an SBOM](https://ko.build/features/sboms/), and the chart names them by digest.
-- **`lodia-signer` and `lodia-exec` change only with what they are built from:** `.ko.yaml` keeps out the commit that Go [writes](https://pkg.go.dev/cmd/go@go1.27.5#hdr-Compile_packages_and_dependencies) into a program.
+- **`lodia-signer` and `lodia-exec` change only with what they are built from:** `.ko.yaml` keeps out the commit that Go [writes](https://pkg.go.dev/cmd/go@go1.27.5#hdr-Compile_packages_and_dependencies) into programs.
 - **Two tags at one commit** cut it, `v<version>` and `api/v<version>`, both signed by the maintainer.
   The second is [how Go finds](https://go.dev/ref/mod#vcs-version) the version of a module in a subdirectory.
   A ruleset keeps both from being moved or deleted.
@@ -25,7 +25,7 @@ Decided 2026-10-25.
 ## Why
 
 - With the commit in those two, every release would restart each API server, scheduler and node proxy.
-- Without a key there is none to guard or replace.
+- A signature without a key leaves none to guard or replace.
 - A user checks the tag in a signature, so a tag has to mean one commit for good, and its faults to be found before the push.
 - With the release last, none exists that somebody cannot pull or verify.
 - Helm [never upgrades](https://github.com/helm/helm-www/blob/d869ccd3db838b63cee08bffb8400e1a9221c3ee/docs/topics/charts.mdx?plain=1#L1052-L1056) what is in a chart's `crds/`.

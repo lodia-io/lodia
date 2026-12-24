@@ -45,9 +45,10 @@ While a member of its etcd is away, either can stop the cluster's API if the man
 
 `Progressing` says what a cluster waits for, and the dashboard `Lodia / Fleet` shows how far the release has come.
 
-A release with a new `lodia-exec` image also restarts the proxy on every node.
+A release restarts only the pods that it changes.
+A new `lodia-signer` image restarts the API server.
+A new `lodia-exec` image restarts the API server, the scheduler and, where there is one, [the proxy on every node](../concepts/networking.md#from-a-pod-to-the-api).
 That ends the connections of the cluster's pods to their API, and they connect again.
-Without a new `lodia-exec` or `lodia-signer`, a release restarts nothing in a cluster but what it changes in another way.
 
 ## When a release breaks clusters
 
