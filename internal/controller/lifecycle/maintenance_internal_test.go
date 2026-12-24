@@ -463,6 +463,8 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, takesSlot: true}},
 		{"7: every member of etcd is ready, and etcd-druid has a request to serve", held(ofThreeMembers(3, nil)),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, takesSlot: true}},
+		{"7: the only member of etcd is ready and does not count as updated", held(func(f *facts) { *f.rollouts[Etcd].Count.UpdatedReplicas = 0 }),
+			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "etcd: 0 of 1 members updated", takesSlot: true}},
 		{"8: a free slot: Maintaining in the same apply as the grant", held(inWindow("12:00", "13:00", "")),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "the change Lodia started rolls: kube-apiserver: reports operator revision " + revisionA + ", not " + revisionB, takesSlot: true}},
 		{"8: no slot: FleetLimit, scheduleTime when it became eligible", held(fleet(holding("a", "a"), holding("b", "b")), func(f *facts) { f.limit = 2 }),

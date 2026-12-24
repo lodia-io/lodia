@@ -5,7 +5,7 @@ Decided 2026-10-27.
 ## Decision
 
 **The revision.**
-The operator's version and a digest of the settings that it renders from make an operator revision.
+The operator's version and a digest of the settings it renders from make an operator revision.
 Revisions have no order, since a rollback has to reach the tenants.
 
 **The hold.**
@@ -15,7 +15,7 @@ What cannot wait goes through: [repairs](upgrades-and-maintenance-windows.md), r
 
 **The grant.**
 An edit of the tenant's `DatastoreClass` and an automatic patch wait, too.
-The builder grants all three by these rules, in this order:
+The builder grants all three by these rules, in order:
 
 1. A new value of `lodia.io/maintain-requested-at` is a request, recorded even if nothing waits.
 2. Nothing, if the running release does not know a minor that the tenant is at.
@@ -26,13 +26,13 @@ The builder grants all three by these rules, in this order:
 5. At once and without a slot, the revision: for an endpoint that moved, and between the two rollouts of a new ServiceAccount issuer.
    Here every refusal counts.
 6. Nothing outside the window.
-7. Nothing while the tenant is not `Ready`, its etcd lacks a member or rolls, or a rollout is past its deadline.
+7. Nothing while the tenant is not `Ready`, its etcd of three lacks a member or rolls, or a rollout is past its deadline.
 8. Everything, in one slot, who has waited longest first.
 
 **The slots.**
 At most `fleet.maxConcurrentRollouts` tenants have one, five by default, counted from `status`.
 A tenant gives it back once `Ready` has stayed true for a settling time after the rollout, 30 seconds by default.
-A change that fails keeps its slot, and neither an edit nor a pause frees it.
+A failed change keeps its slot, and neither an edit nor a pause frees it.
 So a release that breaks tenants stops after the fifth.
 
 ## Why
@@ -43,13 +43,14 @@ So a release that breaks tenants stops after the fifth.
 - **Rule 2 comes before every grant:** a controller that does not know a minor reports a working cluster as down.
 - **Rule 3 comes before 4 and 7:** a tenant that a release broke becomes `Ready` only with the next one.
 - **Rule 5 comes after 4:** the grant's first write would be refused, and the rest would roll outside the window.
-- **Rule 7 counts etcd's members:** with one of three away the tenant is `Ready`, and a roll [can take a second one](etcd-druid-assumptions.md#pods-jobs-and-secrets) and the quorum.
+- **Rule 7 counts etcd's members:** with one away the tenant is `Ready`, and a roll [can take a second](etcd-druid-assumptions.md#pods-jobs-and-secrets) and the quorum.
+  A single member has none to lose.
   [Cluster API](https://github.com/kubernetes-sigs/cluster-api/blob/v1.15.0/controlplane/kubeadm/reconcilers/kubeadmcontrolplane/preflight.go#L153-L207) waits for every member.
 
 ## Rejected
 
-- **Every tenant at once:** the simplest code, and one bug reaches the whole fleet.
-- **A hold of the pod templates alone:** a NetworkPolicy or kube-proxy's configuration reaches the fleet just as fast.
+- **Every tenant at once:** the simplest code, and one bug reaches the fleet.
+- **A hold of the pod templates alone:** a NetworkPolicy or kube-proxy's configuration reaches the fleet as fast.
 - **An operator for each tenant**, as [HyperShift](https://github.com/openshift/hypershift/blob/v0.1.86/ARCHITECTURE.md) has: one more pod each, and a second way to upgrade.
 
 ## Consequences
@@ -57,7 +58,7 @@ So a release that breaks tenants stops after the fifth.
 - **A setting that a render reads goes into the digest:** one left out changes every tenant at once.
 - **An object that a release adds reaches every tenant at once** if the builder writes it, a NetworkPolicy too, since it keeps no list of what it wrote.
   One that Tenant adds waits: the tenant's inventory does not name it yet.
-- What somebody changed by hand stays until the grant.
+- A change by hand stays until the grant.
 - **Rule 7 does not cover** what rules 3 and 5 grant, a renewed certificate of etcd, or a member lost during the roll.
 - Where a member can never start, a class edit or a patch needs a request, and a release a request or an owner's edit.
 
