@@ -212,27 +212,27 @@ func TestASummaryKeepsNoKubeletVersionOrReadyStatusBeyondItsBound(t *testing.T) 
 	}
 }
 
-func TestANodeThatIsCordonedOrBeingDeletedIsInNeitherNumber(t *testing.T) {
+func TestANodeThatIsCordonedOrBeingDeletedCountsUntilItGoesSilent(t *testing.T) {
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
 	r := &NodesReconciler{SilentAfter: 20 * time.Second}
 	for _, c := range []struct {
 		name, metadata, spec string
-		counts               bool
+		quiet                int
 	}{
-		{"without either mark", ``, `{}`, true},
-		{"uncordoned", ``, `{"unschedulable":false}`, true},
-		{"cordoned", ``, `{"unschedulable":true}`, false},
-		{"being deleted", `,"deletionTimestamp":"2026-12-23T11:59:00Z"`, `{}`, false},
+		{"without either mark", ``, `{}`, 1},
+		{"uncordoned", ``, `{"unschedulable":false}`, 1},
+		{"cordoned", ``, `{"unschedulable":true}`, 0},
+		{"being deleted", `,"deletionTimestamp":"2026-12-23T11:59:00Z"`, `{}`, 0},
 	} {
 		read, err := nodeOf([]byte(`{"metadata":{"name":"n"` + c.metadata + `},"spec":` + c.spec + `,"status":{"conditions":[{"type":"Ready","status":"True"}]}}`))
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 		nodes, _ := summarize([]nodeObject{read})
-		for quiet, wantSilent := range map[time.Duration]bool{0: false, r.SilentAfter: true} {
-			silent, counted := r.silence(&sampling{nodes: nodes, leases: map[string]renewal{"n": {at: now.Add(-quiet)}}}, now, now)
-			if (counted == 1) != c.counts || (silent == 1) != (c.counts && wantSilent) {
-				t.Errorf("a node %s, %s after its Lease changed, is %d silent of %d counted", c.name, quiet, silent, counted)
+		for since, want := range map[time.Duration]nodeCount{0: {counted: 1}, r.SilentAfter: {silent: c.quiet, counted: c.quiet}} {
+			silent, counted := r.silence(&sampling{nodes: nodes, leases: map[string]renewal{"n": {at: now.Add(-since)}}}, now, now)
+			if silent != want.silent || counted != want.counted {
+				t.Errorf("a node %s, %s after its Lease changed, is %d silent of %d counted, want %d of %d", c.name, since, silent, counted, want.silent, want.counted)
 			}
 		}
 		if status := nodesStatus(nodes, "v1.38.0", false); *status.Total != 1 || *status.Ready != 1 {

@@ -8,15 +8,16 @@ Every five seconds Health reads the leases of the tenant's nodes from inside the
 A node is silent once its lease has not changed for 20 seconds by the operator's clock.
 
 - **The hold.**
-  When 60% of its nodes are silent and the API server answers, Health takes the leader lease of the controller manager.
+  When 60% of its nodes are silent and the API server answers, Health takes the controller manager's leader lease.
   That one exits and waits, so nothing marks a node or evicts a pod.
 - **The release.**
   Once fewer have been silent for two minutes, Health gives the lease back.
 - **It never fights.**
-  Health takes a lease that has expired or that a pod of this `ControlPlane` holds, and leaves any other alone.
+  Health takes a lease only if it has expired or a pod of this `ControlPlane` holds it.
 - **It fails safe.**
   The lease ends by itself 60 seconds after Lodia stops renewing it.
-- **A node that is cordoned or being deleted does not count**, and a hold begins on a new list of the Nodes.
+- **A node that is cordoned or being deleted counts only while it renews its lease**, which proves the link.
+  A hold begins on a new list of the Nodes.
 - **A tenant with one node that counts is never held**, since a broken link looks like a dead machine.
 
 `spec.health.holdControllerManager: false` turns it off for a tenant.
@@ -39,29 +40,29 @@ A node is silent once its lease has not changed for 20 seconds by the operator's
 
 - **Scaling the controller manager to zero**, as Gardener's [dependency-watchdog](https://github.com/gardener/dependency-watchdog/blob/v1.8.0/internal/prober/scaler/scale.go#L22-L31) does: it would fight the builder over the replicas.
 - **Longer tolerations:** the pods of a dead machine would wait as long.
-- **A longer grace period alone:** the eviction comes later, but it comes.
+- **A longer grace period alone:** the eviction still comes.
 - **Upstream's 50 seconds with a sample every two:** a margin of 5.6 seconds, for 2.5 times the reads.
-- **No node lifecycle controller:** no pod would ever leave a dead node.
-- **cluster-autoscaler's [taint](https://github.com/kubernetes/autoscaler/blob/cluster-autoscaler-1.35.0/cluster-autoscaler/utils/taints/taints.go#L239-L257)** as a mark: the cordon comes with it in every minor that Lodia runs.
+- **No node lifecycle controller:** no pod would leave a dead node.
+- **cluster-autoscaler's [taint](https://github.com/kubernetes/autoscaler/blob/cluster-autoscaler-1.35.0/cluster-autoscaler/utils/taints/taints.go#L239-L257):** the cordon comes with it in every minor that Lodia runs.
 - **The kubelet's own [report of a shutdown](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/nodeshutdown/nodeshutdown_manager_linux.go#L315-L318):** it takes `shutdownGracePeriod`, which kOps [turns off](https://github.com/kubernetes/kops/blob/v1.37.0/pkg/model/components/kubelet.go#L156-L164) with Amazon's CNI.
 
 ## Consequences
 
-- During a hold there are no new ReplicaSets, no garbage collection and no certificates for nodes that join.
+- A hold stops new ReplicaSets, garbage collection and the certificates of nodes that join.
   The hold itself takes nothing from `Ready`.
 - The timings change only together.
-  They are constants in `internal/contract`, the schema refuses the flags, and the operator does not start with settings that break the margin.
+  They are constants in `internal/contract`, the schema refuses the flags, and the operator settings that break the margin.
 - The clock is in memory, and a failed list of the leases starts it again, keeps a hold and begins none.
   So a hold can come too late when the operator fails over during a cut, or a read hangs in its first half minute.
-- Health has a hundred workers for its probes and a hundred for the nodes.
-  A tenant that hangs holds one half of the time, and many hang just when the others need a hold.
+- Health has a hundred workers each for probes and for nodes.
+  A tenant that hangs holds one half of the time, and many hang just when others need a hold.
 - A tenant with more nodes than `health.maxNodes` is never held, and its hold ends at once.
 - Machines that go without a mark look like a cut until somebody [deletes their Nodes](../runbooks/nodes-cut-off.md#if-the-machines-are-gone).
   So does a rotation that revokes the kubelets' certificates: the hold is [turned off first](../guides/rotate-credentials.md#when-the-nodes-have-to-join-again).
-- A tenant of two with one node cordoned is not held, and cordoning the silent nodes ends a hold.
+- A tenant of two with one cordoned is not held, and cordoning the silent nodes ends a hold.
 
 ## Code
 
 - `internal/controller/health/nodes.go` — who is silent; `hold.go`, the lease.
 - `validate` in `internal/operator/config.go` — the margin, held by `TestTheHealthSettingsAreCheckedBeforeTheManagerStarts`.
-- `test/e2e/hold_test.go` — every night both nodes of a tenant are cut off for ten minutes, and no pod may move.
+- `test/e2e/hold_test.go` — a nightly ten-minute cut of a tenant's two nodes: no pod may move.

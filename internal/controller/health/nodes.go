@@ -469,20 +469,25 @@ func conditionStatus(status corev1.ConditionStatus) corev1.ConditionStatus {
 }
 
 // counts holds for a node that its kubelet reports Ready, or that the controller manager marked Unknown less than unknownGrace before began.
-// It does not for one that its kubelet reports NotReady, nor for one that is leaving, whose silence says nothing about the link.
+// It does not for one that its kubelet reports NotReady.
 func (n node) counts(began time.Time) bool {
-	return !n.leaving && (n.ready == corev1.ConditionTrue || n.ready == corev1.ConditionUnknown && began.Sub(n.since) < unknownGrace)
+	return n.ready == corev1.ConditionTrue || n.ready == corev1.ConditionUnknown && began.Sub(n.since) < unknownGrace
 }
 
 // silence takes as began when the hold began, or now without one.
+// A node that is leaving counts until it goes silent: its renewals show that the link works, and its silence says nothing about it.
 func (r *NodesReconciler) silence(s *sampling, now, began time.Time) (silent, counted int) {
 	for _, n := range s.nodes {
 		lease, ok := s.leases[n.name]
 		if !ok || !n.counts(began) {
 			continue
 		}
+		quiet := now.Sub(lease.at) >= r.SilentAfter
+		if quiet && n.leaving {
+			continue
+		}
 		counted++
-		if now.Sub(lease.at) >= r.SilentAfter {
+		if quiet {
 			silent++
 		}
 	}

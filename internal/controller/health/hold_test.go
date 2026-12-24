@@ -480,22 +480,31 @@ func TestRow14TakesAFreeLeaseOrAnExpiredOneOrAPodsOwn(t *testing.T) {
 	})
 }
 
-func TestMachinesThatAreCordonedAndGoSilentBeginNoHold(t *testing.T) {
-	for name, cordonedAt := range map[string]int{"before the last list of the Nodes": 0, "after it": 5} {
+func TestMachinesThatAreCordonedBeginNoHold(t *testing.T) {
+	for name, c := range map[string]struct {
+		nodes, cordoned, alive string
+		cordonedAt             int
+		message                string
+	}{
+		"silent, and cordoned before the last list of the Nodes": {"abcde", "abc", "de", 0, silent(0, 2)},
+		"silent, and cordoned after it":                          {"abcde", "abc", "de", 5, silent(0, 2)},
+		"alive, beside three others of which two are silent":     {"abcdefghijk", "abcdefgh", "abcdefghk", 0, silent(2, 11)},
+	} {
 		t.Run(name, func(t *testing.T) {
-			h := sampling(t, "a", "b", "c", "d", "e")
-			h.nodes = []string{"d", "e"}
+			h := sampling(t, strings.Split(c.nodes, "")...)
+			h.nodes = strings.Split(c.alive, "")
 			for _, at := range []int{0, 5, 20} {
-				if at == cordonedAt {
-					cordon(t, "a", "b", "c")
+				if at == c.cordonedAt {
+					cordon(t, strings.Split(c.cordoned, "")...)
 				}
 				h.back(at)
 			}
-			h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonNotHeld, silent(0, 2))
+			h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonNotHeld, c.message)
 			if lease := h.lease(); lease != nil {
-				t.Fatalf("three cordoned machines of five got the Lease %+v", lease.Spec)
+				t.Fatalf("a tenant with the nodes %s cordoned got the Lease %+v", c.cordoned, lease.Spec)
 			}
-			expectNodes(t, h.cp, nodesOf(5, 5, "v1.38.0"))
+			total := int32(len(c.nodes))
+			expectNodes(t, h.cp, nodesOf(total, total, "v1.38.0"))
 		})
 	}
 }

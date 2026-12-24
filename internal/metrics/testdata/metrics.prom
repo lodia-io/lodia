@@ -921,7 +921,7 @@ lodia_controlplane_nodes{controlplane="restored",namespace="tenants"} 0
 lodia_controlplane_nodes{controlplane="rolling",namespace="tenants"} 2
 lodia_controlplane_nodes{controlplane="upgrading",namespace="tenants"} 2
 lodia_controlplane_nodes{controlplane="waiting",namespace="tenants"} 2
-# HELP lodia_controlplane_nodes_counted The nodes that count towards the hold of the controller manager in Lodia's last list of the node Leases: those with a Lease that are neither cordoned nor being deleted, and are Ready or turned Unknown less than 5 minutes before the hold began. Absent while lodia_controlplane_nodes_silent is.
+# HELP lodia_controlplane_nodes_counted The nodes that count towards the hold of the controller manager in Lodia's last list of the node Leases: those with a Lease that are Ready, or turned Unknown less than 5 minutes before the hold began, but for the silent ones that are cordoned or being deleted. Absent while lodia_controlplane_nodes_silent is.
 # TYPE lodia_controlplane_nodes_counted gauge
 lodia_controlplane_nodes_counted{controlplane="edge",namespace="tenants"} 4
 lodia_controlplane_nodes_counted{controlplane="failed",namespace="tenants"} 2
