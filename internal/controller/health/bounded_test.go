@@ -205,7 +205,7 @@ func TestRow5AHoldIsReleasedByAStopOfTheNodesWhileTheLeaseListFails(t *testing.T
 	h.r.MaxNodes = 3
 	addNode(t, "d", corev1.ConditionTrue, h.start, "v1.38.0")
 	h.fail(leaseListPath, http.MethodGet, http.StatusInternalServerError, metav1.StatusReasonInternalError)
-	h.at(30)
+	h.at(50)
 	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonTooManyNodes, tooManyNodes(3))
 	h.expectNoHealth()
 	expectNodes(t, h.cp, truncatedNodes(3, 3))

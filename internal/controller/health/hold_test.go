@@ -41,6 +41,7 @@ const (
 	notTrue      = "AccessReady is not True"
 	notListed    = "the nodes are not listed yet"
 	disabled     = "spec.health.holdControllerManager is false"
+	takeFailed   = atOrAbove + "60%, but the take of Lease kube-system/kube-controller-manager failed; the error is in Lodia's log"
 )
 
 type holdRun struct {
@@ -479,6 +480,67 @@ func TestRow14TakesAFreeLeaseOrAnExpiredOneOrAPodsOwn(t *testing.T) {
 	})
 }
 
+func TestMachinesThatAreCordonedBeginNoHold(t *testing.T) {
+	for name, c := range map[string]struct {
+		nodes, cordoned, alive string
+		cordonedAt             int
+		message                string
+	}{
+		"silent, and cordoned before the last list of the Nodes": {"abcde", "abc", "de", 0, silent(0, 2)},
+		"silent, and cordoned after it":                          {"abcde", "abc", "de", 5, silent(0, 2)},
+		"alive, beside three others of which two are silent":     {"abcdefghijk", "abcdefgh", "abcdefghk", 0, silent(2, 11)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := sampling(t, strings.Split(c.nodes, "")...)
+			h.nodes = strings.Split(c.alive, "")
+			for _, at := range []int{0, 5, 20} {
+				if at == c.cordonedAt {
+					cordon(t, strings.Split(c.cordoned, "")...)
+				}
+				h.back(at)
+			}
+			h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonNotHeld, c.message)
+			if lease := h.lease(); lease != nil {
+				t.Fatalf("a tenant with the nodes %s cordoned got the Lease %+v", c.cordoned, lease.Spec)
+			}
+			total := int32(len(c.nodes))
+			expectNodes(t, h.cp, nodesOf(total, total, "v1.38.0"))
+		})
+	}
+}
+
+func TestANewListOfTooManyNodesBeginsNoHold(t *testing.T) {
+	h := sampling(t, "a", "b", "c")
+	h.r.MaxNodes = 3
+	h.at(0)
+	addNode(t, "d", corev1.ConditionTrue, h.start, "v1.38.0")
+	h.at(20)
+	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonTooManyNodes, tooManyNodes(3))
+	expectNoCounts(t, h.r, h.cp)
+	if lease := h.lease(); lease != nil {
+		t.Fatalf("a tenant beyond the bound got the Lease %+v", lease.Spec)
+	}
+}
+
+func TestAHoldBeginsOnTheLastListOfTheNodesWhereANewOneGetsNoAnswer(t *testing.T) {
+	h := sampling(t, "a", "b", "c")
+	h.r.Timeout = 300 * time.Millisecond
+	h.at(0)
+	h.inject(func(w http.ResponseWriter, req *http.Request) bool {
+		if req.URL.Path != nodeListPath {
+			return false
+		}
+		hang(w, req)
+		return true
+	})
+	h.at(20)
+	h.expectSilent(taken(3, 3, "60"))
+	h.expectHealth(3, 3)
+	if holder := h.holder(); holder != contract.HoldHolderIdentity {
+		t.Fatalf("a take without a new list of the Nodes left holder %q", holder)
+	}
+}
+
 func TestATakeWritesItsOwnAcquireTimeOverTheLeaders(t *testing.T) {
 	h := sampling(t, "a", "b", "c")
 	h.at(0)
@@ -763,7 +825,7 @@ func TestAWriteThatConflictsEveryTryIsRepeatedByTheNextPass(t *testing.T) {
 	h := sampling(t, "a", "b", "c")
 	h.at(0)
 	renew(t, contract.ControllerManagerLease, "", time.Now())
-	var patches, reads, lists, others atomic.Int32
+	var patches, reads, lists, nodeLists, others atomic.Int32
 	h.inject(func(w http.ResponseWriter, req *http.Request) bool {
 		switch {
 		case req.Method == http.MethodPatch && req.URL.Path == managerLease:
@@ -774,15 +836,17 @@ func TestAWriteThatConflictsEveryTryIsRepeatedByTheNextPass(t *testing.T) {
 			reads.Add(1)
 		case req.URL.Path == leaseListPath:
 			lists.Add(1)
+		case req.URL.Path == nodeListPath:
+			nodeLists.Add(1)
 		default:
 			others.Add(1)
 		}
 		return false
 	})
 	h.at(20)
-	if patches.Load() != 5 || reads.Load() != 5 || lists.Load() != 1 || others.Load() != 0 {
-		t.Errorf("the pass sent %d patches, %d reads of the Lease, %d lists of the node Leases and %d other requests, want 5, 5, 1 and 0: the read, the patch and, on each conflict, the read and the patch again, up to retry.DefaultRetry's 5 tries",
-			patches.Load(), reads.Load(), lists.Load(), others.Load())
+	if patches.Load() != 5 || reads.Load() != 5 || lists.Load() != 1 || nodeLists.Load() != 1 || others.Load() != 0 {
+		t.Errorf("the pass sent %d patches, %d reads of the Lease, %d lists of the node Leases, %d of the Nodes and %d other requests, want 5, 5, 1, 1 and 0: the read, the patch and, on each conflict, the read and the patch again, up to retry.DefaultRetry's 5 tries",
+			patches.Load(), reads.Load(), lists.Load(), nodeLists.Load(), others.Load())
 	}
 	if holder := h.holder(); holder != "" {
 		t.Fatalf("a write that conflicted every try left holder %q", holder)
@@ -1142,35 +1206,43 @@ func TestAHoldOfOneCountedNodeEndsByTheRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.nodes = []string{"a"}
-	h.back(30)
+	h.back(50)
 	h.expectSilent(silent(0, 1) + fewerThanTwo + ", below 60%" + holdsUntil)
 	h.expectHealth(0, 1)
-	h.back(149)
+	h.back(169)
 	if holder := h.holder(); holder != contract.HoldHolderIdentity {
 		t.Fatalf("the hold ended before releaseAfter, holder %q", holder)
 	}
-	h.back(150)
+	h.back(170)
 	if holder := h.holder(); holder != "" {
 		t.Fatalf("a hold of one counted node did not end, holder %q", holder)
 	}
 	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonNotHeld, silent(0, 1)+fewerThanTwo)
 }
 
-func TestAHoldOfNoCountedNodeAfterTheOwnerDeletesThemEndsByTheRelease(t *testing.T) {
-	h := holding(t, "a", "b", "c")
-	if err := tenant.DeleteAllOf(t.Context(), &corev1.Node{}); err != nil {
-		t.Fatal(err)
-	}
-	h.nodes = nil
-	h.at(30)
-	h.expectSilent(silent(0, 0) + fewerThanTwo + ", below 60%" + holdsUntil)
-	h.at(149)
-	if holder := h.holder(); holder != contract.HoldHolderIdentity {
-		t.Fatalf("the hold ended before releaseAfter, holder %q", holder)
-	}
-	h.at(150)
-	if holder := h.holder(); holder != "" {
-		t.Fatalf("a hold of no counted node did not end, holder %q", holder)
+func TestAHoldOfNoCountedNodeEndsByTheRelease(t *testing.T) {
+	for name, remove := range map[string]func(*testing.T){
+		"after the owner deletes them": func(t *testing.T) {
+			if err := tenant.DeleteAllOf(t.Context(), &corev1.Node{}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"after the owner cordons them": func(t *testing.T) { cordon(t, "a", "b", "c") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := holding(t, "a", "b", "c")
+			remove(t)
+			h.at(50)
+			h.expectSilent(silent(0, 0) + fewerThanTwo + ", below 60%" + holdsUntil)
+			h.at(169)
+			if holder := h.holder(); holder != contract.HoldHolderIdentity {
+				t.Fatalf("the hold ended before releaseAfter, holder %q", holder)
+			}
+			h.at(170)
+			if holder := h.holder(); holder != "" {
+				t.Fatalf("a hold of no counted node did not end, holder %q", holder)
+			}
+		})
 	}
 }
 
@@ -1351,7 +1423,7 @@ func TestARefusedReleaseKeepsNodesSilentAndTriesAgain(t *testing.T) {
 	h.expectNoHealth()
 }
 
-func TestAWriteTimingOutOrFailingAppliesNothing(t *testing.T) {
+func TestATakeThatFailsIsHoldBlockedAndRepeatedByTheNextPass(t *testing.T) {
 	for name, method := range map[string]func(http.ResponseWriter, *http.Request) bool{
 		"timing out": func(w http.ResponseWriter, req *http.Request) bool {
 			if req.URL.Path != managerLease || req.Method != http.MethodPatch {
@@ -1398,16 +1470,43 @@ func TestAWriteTimingOutOrFailingAppliesNothing(t *testing.T) {
 			h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonNotHeld, silent(0, 3))
 			renew(t, contract.ControllerManagerLease, "", time.Now())
 			h.inject(method)
-			h.r.Client = noControlPlaneWrite(t, k8s)
 			h.at(20)
-			h.r.Client = k8s
-			h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonNotHeld, silent(0, 3))
-			h.inject(nil)
+			h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonHoldBlocked, silent(3, 3)+takeFailed)
+			h.expectNoHealth()
+			h.r.Client = noControlPlaneWrite(t, k8s)
 			h.at(25)
+			h.r.Client = k8s
+			h.inject(nil)
+			h.at(30)
 			if holder := h.holder(); holder != contract.HoldHolderIdentity {
 				t.Fatalf("the next pass did not take the Lease, holder %q", holder)
 			}
 		})
+	}
+}
+
+func TestATakeThatLandsWithoutAnAnswerIsRenewedByTheNextPass(t *testing.T) {
+	h := sampling(t, "a", "b", "c")
+	h.at(0)
+	renew(t, contract.ControllerManagerLease, "", time.Now())
+	takenAt := h.start.Add(20 * time.Second)
+	h.inject(func(w http.ResponseWriter, req *http.Request) bool {
+		if req.URL.Path != managerLease || req.Method != http.MethodPatch {
+			return false
+		}
+		h.acquiredBy(contract.HoldHolderIdentity, takenAt)
+		hang(w, req)
+		return true
+	})
+	h.at(20)
+	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonHoldBlocked, silent(3, 3)+takeFailed)
+	h.inject(nil)
+	h.at(25)
+	h.expectSilent(taken(3, 3, "60"))
+	h.expectHealth(3, 3)
+	h.renewedAt(25)
+	if at := h.lease().Spec.AcquireTime; !at.Time.Equal(takenAt) {
+		t.Errorf("the pass after a take that landed left acquireTime %v, want the take's, %v", at, takenAt)
 	}
 }
 

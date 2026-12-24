@@ -6,6 +6,7 @@ package health
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -53,6 +54,8 @@ type row struct {
 	write leaseWrite
 	// condition is nil where the pass reports nothing.
 	condition *metav1.Condition
+	// share is what a message says of the counts.
+	share string
 	// counts says that silent and counted are set, as status.health reports them.
 	silent, counted int
 	counts          bool
@@ -71,6 +74,7 @@ func (r *NodesReconciler) holdOrRelease(ctx context.Context, cp, stored *lodiav1
 		}
 	}
 	var chosen row
+	var takeErr error
 	first := true
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		// A conflict chooses a row again from the Lease as it is now, so that no retry writes over a holder that row 14 does not allow.
@@ -82,17 +86,27 @@ func (r *NodesReconciler) holdOrRelease(ctx context.Context, cp, stored *lodiav1
 		if chosen, err = r.selectRow(ctx, cp, s, lease, readErr, listed, now); err != nil {
 			return err
 		}
+		// A machine can be cordoned and gone since the last list of the Nodes, so a hold begins on a new one, or on the last where that fails.
+		if chosen.write == takeLease && !s.listedAt.Equal(now) && r.listNodesAgain(ctx, t, s, now) {
+			if chosen, err = r.selectRow(ctx, cp, s, lease, readErr, listed, now); err != nil {
+				return err
+			}
+		}
 		written, err := r.writeLease(ctx, t, s, lease, chosen.write, now)
-		if err == nil {
+		switch {
+		case err == nil:
 			lease = written
 			return nil
+		case apistatus.Refused(err):
+			logf.FromContext(ctx).Error(err, "the API server refused a write of the controller manager's Lease")
+			chosen = refusedRow(cp, chosen, err)
+			return nil
+		case chosen.write == takeLease && !apierrors.IsConflict(err) && !apierrors.IsAlreadyExists(err):
+			takeErr = fmt.Errorf("hold the controller manager: %w", err)
+			chosen = failedRow(cp, chosen)
+			return nil
 		}
-		if !apistatus.Refused(err) {
-			return err
-		}
-		logf.FromContext(ctx).Error(err, "the API server refused a write of the controller manager's Lease")
-		chosen = refusedRow(cp, chosen, err)
-		return nil
+		return err
 	})
 	if err != nil {
 		return fmt.Errorf("hold the controller manager: %w", err)
@@ -100,7 +114,7 @@ func (r *NodesReconciler) holdOrRelease(ctx context.Context, cp, stored *lodiav1
 	if chosen.condition == nil {
 		return r.report(ctx, stored, nil, nil, nil)
 	}
-	return r.report(ctx, stored, s.status(cp), holdStatus(chosen, lease), chosen.condition)
+	return errors.Join(takeErr, r.report(ctx, stored, s.status(cp), holdStatus(chosen, lease), chosen.condition))
 }
 
 func (r *NodesReconciler) readLease(ctx context.Context, t *tenant, s *sampling) (*leaderLease, error) {
@@ -175,10 +189,10 @@ func (r *NodesReconciler) selectRow(ctx context.Context, cp *lodiav1alpha1.Contr
 	if trusted {
 		s.count = &nodeCount{uid: s.uid, silent: silent, counted: counted}
 	}
-	decide := func(write leaseWrite, condition *metav1.Condition) (row, error) {
-		return row{write: write, condition: condition, silent: silent, counted: counted, counts: true}, nil
-	}
 	share := strconv.Itoa(silent) + " of " + strconv.Itoa(counted) + " counted nodes are silent"
+	decide := func(write leaseWrite, condition *metav1.Condition) (row, error) {
+		return row{write: write, condition: condition, share: share, silent: silent, counted: counted, counts: true}, nil
+	}
 	percent := strconv.FormatFloat(float64(r.NodeLeaseFailureFraction)/10, 'f', -1, 64) + "%"
 	if counted >= 2 && silent*1000 >= r.NodeLeaseFailureFraction*counted {
 		s.below = time.Time{}
@@ -233,6 +247,11 @@ func refusedRow(cp *lodiav1alpha1.ControlPlane, chosen row, err error) row {
 	// After a refused renewal or release the Lease is still Lodia's.
 	chosen.condition = nodesSilent(cp, message)
 	return chosen
+}
+
+// failedRow is for a take. It may have landed all the same: then the next pass finds the Lease Lodia's own.
+func failedRow(cp *lodiav1alpha1.ControlPlane, chosen row) row {
+	return row{condition: held(cp, lodiav1alpha1.ReasonHoldBlocked, chosen.share+", but the take of Lease "+contract.LeaderElectionNamespace+"/"+contract.ControllerManagerLease+" failed; the error is in Lodia's log")}
 }
 
 func quoted(text string) string {
