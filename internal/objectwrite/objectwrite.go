@@ -98,7 +98,7 @@ type Object struct {
 	Always bool
 	// Repair is the merge patch that a held pass sends over a stored one, and nil where there is nothing to repair.
 	// Any pass sends it over one that is left out, or whose apply was refused, unless a ConfigMap that the stored one mounts is missing or another owner's.
-	// After an apply without an answer none goes, since it would wait for the same webhook.
+	// After an apply without a verdict none goes, since the next pass sends the whole one again.
 	Repair func(stored client.Object) ([]byte, error)
 	// Grant is what the grant would send, where that is not Render.
 	Grant client.Object
