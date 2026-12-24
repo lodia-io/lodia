@@ -14,6 +14,7 @@ When [the builder](one-controller-builds-a-control-plane.md) takes a certificate
    A refused write of a file does not, unless the pods mount that file and it is missing.
 3. Once no older pod is left and five minutes have passed since that time, Tenant writes the bundle into the tenant's copy of it.
    That is `client-ca-file` in the ConfigMap `kube-system/extension-apiserver-authentication`.
+   Tenant waits while an edit of `spec` is not taken up, such as one whose file is refused, and the rotation with it.
 
 Tenant then reports that time in `status.addons.clientTrustReductionTime`, and a rotation is `Completed` once it is the one on the Secret.
 
