@@ -453,6 +453,8 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonBinding, message: "AccessReady: not confirmed"}},
 		{"7: a member of etcd is away", held(ofThreeMembers(2, new(int32(2)))),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: "etcd: 2 of 3 members updated; operator revision " + revisionB + " waits until every member of etcd is ready and updated"}},
+		{"7: a member of etcd is away, and etcd-druid has a request to serve", held(ofThreeMembers(2, nil)),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: "etcd: its updated members are not reported yet; operator revision " + revisionB + " waits until every member of etcd is ready and updated"}},
 		{"7: beside a token over 256 characters", held(ofThreeMembers(2, new(int32(2))), requested(long)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: "holds more than 256 characters and is not handled; operator revision " + revisionB + " waits until every member of etcd is ready and updated"}},
 		{"7: every member of etcd is ready, and the roll under way has two to go", held(ofThreeMembers(3, new(int32(1)))),
