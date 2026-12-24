@@ -79,7 +79,7 @@ kubectl -n team-a get etcd prod-eu-etcd -o jsonpath='{.spec.etcd.quota} of {.spe
 ```
 
 The change reaches every cluster on the class, each in its window.
-One that is not `Ready` has to be told to take it:
+One that is not `Ready`, or lacks a member of its etcd, has to be told to take it:
 
 ```sh
 kubectl -n team-a annotate controlplane prod-eu --overwrite \

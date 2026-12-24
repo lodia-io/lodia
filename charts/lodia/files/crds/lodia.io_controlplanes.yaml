@@ -2825,7 +2825,8 @@ spec:
                     description: 'scheduleTime is when a change Lodia initiates may
                       roll: while it waits for the window, the window''s next start;
                       while it waits for a slot of the fleet, when it became eligible,
-                      in its window and Ready, which orders the queue.'
+                      in its window, Ready and with every member of its etcd, which
+                      orders the queue.'
                     format: date-time
                     type: string
                   version:
