@@ -49,7 +49,7 @@ Decided 2026-10-25.
 
 - A breaking change is a pull request whose title has a `!`.
   Without one the next release takes over the tenants of the last, which [a nightly test](../../test/e2e/README.md#what-each-run-proves) holds.
-  The release notes are GitHub's list of those titles alone, so the maintainer writes above it what is new and what to do before the upgrade.
+  The release notes are GitHub's list of pull request titles, so the maintainer writes above it what is new and what to do before the upgrade.
 - etcd-druid's chart, image and Go module move in one pull request.
   [People apply its CRDs](../install/upgrade.md) before the upgrade, and the release notes say when.
 - Not built: OpenSSF's Scorecard, published from CI.
