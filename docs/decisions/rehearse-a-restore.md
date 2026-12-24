@@ -12,7 +12,7 @@ Decided 2026-12-15.
 - **The Job is the memory of a rehearsal.**
   Its answer, *proven*, *failed* or *none*, and what it was made for are its annotations.
 - **An exit code says what the copy is.**
-  3 is *failed*: nothing is saved there, every try found the set and failed, what had to come back did not, or a `Backup`'s cleanup would be refused.
+  3 is *failed*: nothing is saved there, every try found the set and failed, or what had to come back did not.
   4 is an etcd that does not start; three are *failed* too.
   Everything else is *none*: a store that is away, a kill for memory, no node, a live etcd without the mark.
 - **`BackupReady` takes two signals:** the Leases say whether snapshots arrive, and the Jobs whether they restore.

@@ -64,7 +64,7 @@ Lodia asks every etcd once a minute.
 
 | Metric | Meaning |
 |---|---|
-| `lodia_cache_behind_seconds` | for how long clusters have waited for Lodia to see its own last writes; 0 while none waits |
+| `lodia_cache_behind_seconds` | for how long clusters have waited for Lodia to see its own last writes, or what stood at its start; 0 while none waits |
 | `lodia_fleet_max_concurrent_rollouts` | how many clusters Lodia changes at once |
 | `lodia_health_hold_threshold_ratio` | the share of silent nodes that makes Lodia stop a controller manager |
 | `lodia_health_nodes_sample_lag_seconds` | how late a check of the nodes started, a histogram |

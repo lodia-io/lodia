@@ -160,7 +160,7 @@ func (p program) judge(ctx context.Context, child *etcdProcess, f checkFlags) (i
 	}
 	// A request to an etcd that has ended waits for a ready connection until its timeout, so the steps end with the copy's etcd
 	// (https://github.com/etcd-io/etcd/blob/client/v3.7.4/client/v3/options.go#L26-L29).
-	// A step cut so returns an error, which the copy's end then outranks below, and never a lost key or a refused cleanup.
+	// A step cut so returns an error, which the copy's end then outranks below, and never a lost key.
 	alive, cut := context.WithCancel(ctx)
 	defer cut()
 	go func() {
@@ -285,18 +285,12 @@ func (f checkFlags) held(ctx context.Context, live clientv3.KV) (int64, error) {
 
 // cleanUp runs the restore's cleanup on the copy, as a new ControlPlane does before its first API server starts.
 func cleanUp(ctx context.Context, copied *clientv3.Client, mark string) (int, string) {
-	var keys, revision int64
-	err := request(ctx, func(ctx context.Context) (err error) {
-		keys, revision, err = restore.Cleanup(ctx, copied, types.UID(mark), []byte(mark))
-		return err
-	})
+	keys, _, err := restore.Cleanup(ctx, copied, requestTimeout, types.UID(mark), []byte(mark))
 	switch {
 	case errors.Is(err, rpctypes.ErrNoSpace):
 		return exitNoAnswer, fmt.Sprintf("the copy's etcd refuses the restore's cleanup: %v", err)
 	case err != nil:
 		return exitNoAnswer, fmt.Sprintf("the restore's cleanup: %v", err)
-	case revision == 0:
-		return exitFailed, fmt.Sprintf("the restore's cleanup would delete %d keys, and etcd-backup-restore replays a revision as one transaction of at most %d operations", keys, restore.CleanupBound)
 	}
 	return 0, fmt.Sprintf("the restore's cleanup deletes %d keys", keys)
 }

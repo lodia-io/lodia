@@ -90,7 +90,7 @@ var (
 	nodesCounted = perControlPlane("lodia_controlplane_nodes_counted",
 		"The nodes that count towards the hold of the controller manager in Lodia's last list of the node Leases: those with a Lease that are Ready, or turned Unknown less than 5 minutes before the hold began. Absent while lodia_controlplane_nodes_silent is.")
 	cacheBehind = prometheus.NewDesc("lodia_cache_behind_seconds",
-		"How long the longest wait of a pass for the manager's cache has lasted, 0 while none waits. A pass waits until the cache holds everything that its controller has written and read live.", nil, nil)
+		"How long the longest wait of a pass for the manager's cache has lasted, 0 while none waits. A pass waits until the cache holds everything that its controller has written and read live, and after a start also what the first live list of each kind found.", nil, nil)
 	maxConcurrentRollouts = prometheus.NewDesc("lodia_fleet_max_concurrent_rollouts",
 		"fleet.maxConcurrentRollouts: how many tenants may hold a slot of the fleet at once.", nil, nil)
 	holdThresholdRatio = prometheus.NewDesc("lodia_health_hold_threshold_ratio",
