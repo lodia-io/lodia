@@ -124,8 +124,12 @@ func leaderLeaseFrom(data []byte) (*leaderLease, error) {
 }
 
 type nodeObject struct {
-	Metadata struct{ Name string }
-	Status   struct {
+	Metadata struct {
+		Name              string
+		DeletionTimestamp time.Time
+	}
+	Spec   struct{ Unschedulable *bool }
+	Status struct {
 		NodeInfo   struct{ KubeletVersion string }
 		Conditions tenantclient.Array[nodeCondition]
 	}
@@ -135,7 +139,22 @@ func nodeOf(data []byte) (n nodeObject, err error) {
 	err = jsonscan.Walk("a Node", data, func(key, value []byte) (err error) {
 		switch string(key) {
 		case "metadata":
-			err = metadata(value, &n.Metadata.Name, nil, nil)
+			err = jsonscan.Walk("metadata", value, func(key, value []byte) (err error) {
+				switch string(key) {
+				case "name":
+					n.Metadata.Name, err = tenantclient.ObjectName("metadata.name", value)
+				case "deletionTimestamp":
+					n.Metadata.DeletionTimestamp, err = timeOf("metadata.deletionTimestamp", value, time.RFC3339)
+				}
+				return err
+			})
+		case "spec":
+			err = jsonscan.Walk("spec", value, func(key, value []byte) (err error) {
+				if string(key) == "unschedulable" {
+					n.Spec.Unschedulable, err = jsonscan.Boolean("spec.unschedulable", value)
+				}
+				return err
+			})
 		case "status":
 			err = jsonscan.Walk("status", value, func(key, value []byte) (err error) {
 				switch string(key) {

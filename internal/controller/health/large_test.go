@@ -18,6 +18,8 @@ import (
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
 const seedWorkers = 16
@@ -163,10 +165,11 @@ func countATenantOfMaxNodes(t *testing.T, timeout time.Duration) {
 	if max(leaseToken, nodeToken) > 1024 {
 		t.Errorf("a kube-apiserver gave a continue token of %d bytes, want under a quarter of the 4,096 Health reads", max(leaseToken, nodeToken))
 	}
-	now := clocktesting.NewFakePassiveClock(time.Now().Truncate(time.Second))
+	start := time.Now().Truncate(time.Second)
+	now := clocktesting.NewFakePassiveClock(start)
+	r := nodesReconciler(now)
+	r.Timeout = timeout
 	pass := func() time.Duration {
-		r := nodesReconciler(now)
-		r.Timeout = timeout
 		begun := time.Now()
 		sample(t, r, cp)
 		return time.Since(begun)
@@ -177,6 +180,16 @@ func countATenantOfMaxNodes(t *testing.T, timeout time.Duration) {
 	expectNotHeld(t, cp, silent(0, maxNodes))
 	expectNodes(t, cp, nodesOf(maxNodes, maxNodes, "v1.38.0"))
 
+	cordon(t, "node-00000")
+	now.SetTime(start.Add(20 * time.Second))
+	took = pass()
+	t.Logf("a pass that lists %d Nodes again before a take took %v", maxNodes, took)
+	if err := expectHeld(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonNodesSilent, taken(maxNodes-1, maxNodes-1, "60")); err != nil {
+		t.Error(err)
+	}
+
+	r = nodesReconciler(now)
+	r.Timeout = timeout
 	create(t, tenant, kubeletNode(fmt.Sprintf("node-%05d", maxNodes), time.Now()))
 	took = pass()
 	t.Logf("a first pass of %d Nodes took %v", maxNodes+1, took)

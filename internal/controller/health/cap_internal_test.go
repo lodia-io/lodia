@@ -465,33 +465,46 @@ func TestAPassNeedsNoMoreConnectionsThanItsCapWhenTheCapIsLifted(t *testing.T) {
 }
 
 func TestTheNodesListedAfterTheLeasesShareTheirTimeoutAndOneCutKeepsTheLastList(t *testing.T) {
-	var slow atomic.Bool
-	r, tenant := tenantOf(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		switch {
-		case slow.Load() && req.URL.Path == nodesPath:
-			<-req.Context().Done()
-			return
-		case slow.Load() && req.URL.Path == nodeLeasesPath:
-			time.Sleep(250 * time.Millisecond)
-		}
-		answerHonestly(w, req)
-	}))
-	r.Timeout = 300 * time.Millisecond
-	s := &sampling{}
-	if _, err := r.list(t.Context(), tenant, s, renewedAt); err != nil || len(s.nodes) != 1 {
-		t.Fatalf("the first lists returned %d Nodes, error %v, want one", len(s.nodes), err)
-	}
-	slow.Store(true)
-	begun := time.Now()
-	leases, err := r.list(t.Context(), tenant, s, renewedAt.Add(nodesEvery))
-	took := time.Since(begun)
-	if err != nil || len(leases) != 1 {
-		t.Errorf("the Leases answered within the Timeout returned %d, error %v, want one", len(leases), err)
-	}
-	if took < r.Timeout || took > r.Timeout+150*time.Millisecond {
-		t.Errorf("the two lists took %v, want their one Timeout of %v: the Leases took 250ms of it", took, r.Timeout)
-	}
-	if len(s.nodes) != 1 || !s.listedAt.Equal(renewedAt) {
-		t.Errorf("the list of Nodes the Timeout cut left %d Nodes listed at %v, want the last good list, of %v", len(s.nodes), s.listedAt, renewedAt)
+	for name, c := range map[string]struct {
+		after time.Duration
+		again bool
+	}{
+		"when they are due":   {after: nodesEvery},
+		"again before a take": {after: time.Second, again: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var slow atomic.Bool
+			r, tenant := tenantOf(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				switch {
+				case slow.Load() && req.URL.Path == nodesPath:
+					<-req.Context().Done()
+					return
+				case slow.Load() && req.URL.Path == nodeLeasesPath:
+					time.Sleep(250 * time.Millisecond)
+				}
+				answerHonestly(w, req)
+			}))
+			r.Timeout = 300 * time.Millisecond
+			s := &sampling{}
+			if _, err := r.list(t.Context(), tenant, s, renewedAt); err != nil || len(s.nodes) != 1 {
+				t.Fatalf("the first lists returned %d Nodes, error %v, want one", len(s.nodes), err)
+			}
+			slow.Store(true)
+			begun := time.Now()
+			leases, err := r.list(t.Context(), tenant, s, renewedAt.Add(c.after))
+			if c.again && r.listNodesAgain(t.Context(), tenant, s, renewedAt.Add(c.after)) {
+				t.Error("a list of Nodes that got no answer is taken for a new one")
+			}
+			took := time.Since(begun)
+			if err != nil || len(leases) != 1 {
+				t.Errorf("the Leases answered within the Timeout returned %d, error %v, want one", len(leases), err)
+			}
+			if took < r.Timeout || took > r.Timeout+150*time.Millisecond {
+				t.Errorf("the two lists took %v, want their one Timeout of %v: the Leases took 250ms of it", took, r.Timeout)
+			}
+			if len(s.nodes) != 1 || !s.listedAt.Equal(renewedAt) {
+				t.Errorf("the list of Nodes the Timeout cut left %d Nodes listed at %v, want the last good list, of %v", len(s.nodes), s.listedAt, renewedAt)
+			}
+		})
 	}
 }

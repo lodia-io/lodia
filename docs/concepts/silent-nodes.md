@@ -30,6 +30,19 @@ Lodia stops it by holding its leader lease, before it has marked the first node.
 When the nodes have been back for two minutes, Lodia lets go.
 No node was marked, and no pod was moved.
 
+## Machines that are removed
+
+A machine that somebody removes goes silent too, and that says nothing about the link.
+So a node that is cordoned or being deleted never counts as silent.
+While it still reports in, it counts like any other: it shows that the link works.
+`kubectl drain`, the drain of Cluster API and cluster-autoscaler cordon a node before its machine goes, and Karpenter deletes it first.
+
+In a cluster of two with one node cordoned, only the other can count as silent, so Lodia leaves that cluster alone, too.
+
+Machines that go without a drain still look like a broken link.
+That is so for a node group set to zero in the cloud's console, and for spot machines taken back with nothing to drain them.
+When they are most of a cluster, its controller manager stands still until somebody [deletes their nodes](../runbooks/nodes-cut-off.md#if-the-machines-are-gone).
+
 ## What waits meanwhile
 
 The API keeps answering.

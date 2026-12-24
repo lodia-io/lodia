@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/util/retry"
@@ -135,6 +136,16 @@ func renewNodeLease(t *testing.T, name string, at time.Time) {
 	}
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func cordon(t *testing.T, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		if err := tenant.Patch(t.Context(), node, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"unschedulable":true}}`))); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -417,7 +428,7 @@ func TestFewerThanTwoCountedNodesIsBelowTheFractionWhateverTheShare(t *testing.T
 	}
 }
 
-func TestNodesAreListedOnceIn30SecondsAndLeasesEveryPassConsistently(t *testing.T) {
+func TestNodesAreListedOnceIn30SecondsAndBeforeATakeAndLeasesEveryPassConsistently(t *testing.T) {
 	cp := tenantControlPlane(t)
 	var nodeLists, leaseLists atomic.Int32
 	var inconsistent atomic.Value
@@ -437,10 +448,11 @@ func TestNodesAreListedOnceIn30SecondsAndLeasesEveryPassConsistently(t *testing.
 	now := clocktesting.NewFakePassiveClock(start)
 	r := nodesReconciler(now)
 	joined(t, "a", corev1.ConditionTrue, start)
+	joined(t, "b", corev1.ConditionTrue, start)
 	for _, step := range []struct {
 		at                int
 		nodeLists, leases int32
-	}{{0, 1, 1}, {5, 1, 2}, {10, 1, 3}, {29, 1, 4}, {30, 2, 5}, {35, 2, 6}, {59, 2, 7}, {60, 3, 8}} {
+	}{{0, 1, 1}, {5, 1, 2}, {10, 1, 3}, {25, 2, 4}, {30, 2, 5}, {54, 2, 6}, {55, 3, 7}, {84, 3, 8}, {85, 4, 9}} {
 		now.SetTime(start.Add(time.Duration(step.at) * time.Second))
 		sample(t, r, cp)
 		if nodeLists.Load() != step.nodeLists || leaseLists.Load() != step.leases {
