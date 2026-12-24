@@ -97,7 +97,8 @@ type Object struct {
 	// Always has a held pass send Render over a stored one, too.
 	Always bool
 	// Repair is the merge patch that a held pass sends over a stored one, and nil where there is nothing to repair.
-	// Any pass sends it over one that is left out, unless a ConfigMap that the stored one mounts is missing or another owner's.
+	// Any pass sends it over one that is left out, or whose apply was refused, unless a ConfigMap that the stored one mounts is missing or another owner's.
+	// After an apply without an answer none goes, since it would wait for the same webhook.
 	Repair func(stored client.Object) ([]byte, error)
 	// Grant is what the grant would send, where that is not Render.
 	Grant client.Object
@@ -276,8 +277,9 @@ func (p *Pass) write(ctx context.Context, o Object, result *Result) {
 			return
 		}
 	}
+	whole := !result.LeftOut && (missing || !p.held || o.Always)
 	switch {
-	case !result.LeftOut && (missing || !p.held || o.Always):
+	case whole:
 		stored, err = p.apply(ctx, id, render, stored)
 		result.Applied = err == nil
 		p.made[id] = missing && err == nil
@@ -311,9 +313,14 @@ func (p *Pass) write(ctx context.Context, o Object, result *Result) {
 		result.Failed = err
 		return
 	}
-	var unexplained error
+	var unexplained, unrepaired error
 	result.Why, unexplained = o.explain(ctx, err)
-	result.Refused = errors.Join(err, unexplained)
+	if whole && !missing && o.Repair != nil && p.filesStored(result.Stored) {
+		if stored, unrepaired = p.repair(ctx, o, result.Stored); unrepaired == nil {
+			result.Stored = stored
+		}
+	}
+	result.Refused = errors.Join(err, unexplained, unrepaired)
 }
 
 // apply sends nothing while stored is as the last apply of the same content left it.

@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -342,12 +343,16 @@ func running(t *testing.T, cp *lodiav1alpha1.ControlPlane) string {
 		}
 		t.Fatal(err)
 	}
+	return runs(d)
+}
+
+func runs(d *appsv1.Deployment) string {
 	return d.Spec.Template.Spec.Containers[0].Image + " restarted " + d.Spec.Template.Annotations["example.com/restarted"]
 }
 
 func restart(value string) func(client.Object) ([]byte, error) {
-	return func(client.Object) ([]byte, error) {
-		if value == "" {
+	return func(stored client.Object) ([]byte, error) {
+		if stored.(*appsv1.Deployment).Spec.Template.Annotations["example.com/restarted"] == value {
 			return nil, nil
 		}
 		return []byte(`{"spec":{"template":{"metadata":{"annotations":{"example.com/restarted":"` + value + `"}}}}}`), nil
@@ -479,6 +484,108 @@ func TestADeploymentThatWasLeftOutAndRepairedIsAppliedWholeOnceItsFileIs(t *test
 	expect(t, "once it is not the pass left", outcomes(pass.Apply(ctx, objects...)), []string{"ConfigMap file applied", "Deployment main applied"})
 	expect(t, "once it is not the pass sent", c.sent, []string{"ConfigMap file", "Deployment main"})
 	expect(t, "the ConfigMap holds", texts(t, cp, "file"), []string{"file b"})
+	if got, want := running(t, cp), "example.com/main:v2 restarted now"; got != want {
+		t.Errorf("the Deployment runs %q, want %q", got, want)
+	}
+}
+
+func TestADeploymentWhoseOwnApplyIsRefusedIsRepaired(t *testing.T) {
+	const before, repaired = "example.com/main:v1 restarted ", "example.com/main:v1 restarted now"
+	for _, row := range []struct {
+		name       string
+		missing    bool
+		mounted    []string
+		repair     string
+		on         map[string]error
+		left, sent []string
+		running    string
+	}{
+		{
+			name: "refused", repair: "now", on: map[string]error{"Deployment main": denied},
+			left: []string{"Deployment main refused"}, sent: []string{"Deployment main", "patch of Deployment main"}, running: repaired,
+		},
+		{
+			name: "without an answer", repair: "now", on: map[string]error{"Deployment main": starting},
+			left: []string{"Deployment main failed"}, sent: []string{"Deployment main"}, running: before,
+		},
+		{
+			name: "with a repair that is refused, too", repair: "now", on: map[string]error{"Deployment main": denied, "patch of Deployment main": denied},
+			left: []string{"Deployment main refused"}, sent: []string{"Deployment main", "patch of Deployment main"}, running: before,
+		},
+		{
+			name: "with a repair that gets no answer", repair: "now", on: map[string]error{"Deployment main": denied, "patch of Deployment main": starting},
+			left: []string{"Deployment main refused"}, sent: []string{"Deployment main", "patch of Deployment main"}, running: before,
+		},
+		{
+			name: "without a repair that is due", on: map[string]error{"Deployment main": denied},
+			left: []string{"Deployment main refused"}, sent: []string{"Deployment main"}, running: before,
+		},
+		{
+			name: "a stored one that mounts a missing file", mounted: []string{"file"}, repair: "now", on: map[string]error{"ConfigMap file": denied, "Deployment main": denied},
+			left: []string{"ConfigMap file refused", "Deployment main refused"}, sent: []string{"ConfigMap file", "Deployment main"}, running: before,
+		},
+		{
+			name: "one that is missing", missing: true, repair: "now", on: map[string]error{"Deployment main": denied},
+			left: []string{"Deployment main refused"}, sent: []string{"Deployment main"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cp := controlPlane(t)
+			c := started()
+			if !row.missing {
+				stands := create(t, deployment(cp, "main", row.mounted...))
+				c.sees(t, stands, stands.GetResourceVersion())
+			}
+			for what, answer := range row.on {
+				c.on[what] = func() error { return answer }
+			}
+			var objects []objectwrite.Object
+			for _, n := range row.mounted {
+				objects = append(objects, objectwrite.Object{Render: file(cp, n, "a")})
+			}
+			objects = append(objects, objectwrite.Object{Render: image(deployment(cp, "main"), "example.com/main:v2"), Repair: restart(row.repair)})
+			ctx, pass := c.pass(t, cp, false)
+			results := pass.Apply(ctx, objects...)
+			expect(t, "the pass left", outcomes(results), row.left)
+			expect(t, "the pass sent", c.sent, row.sent)
+			result := results[len(results)-1]
+			if result.Applied {
+				t.Error("the Deployment is said to be stored as it was rendered")
+			}
+			answered := result.Err()
+			for what, answer := range row.on {
+				if strings.HasSuffix(what, "Deployment main") && !errors.Is(answered, answer) {
+					t.Errorf("the pass left %v, which lacks the answer to %s, %v", answered, what, answer)
+				}
+			}
+			if got := running(t, cp); got != row.running {
+				t.Errorf("the Deployment runs %q, want %q", got, row.running)
+			}
+			if row.missing {
+				return
+			}
+			if got := runs(result.Stored.(*appsv1.Deployment)); got != row.running {
+				t.Errorf("the pass left the stored Deployment as %q, want %q", got, row.running)
+			}
+		})
+	}
+}
+
+func TestARepairThatIsThereIsNotSentAgainWhileTheRefusalStands(t *testing.T) {
+	cp := controlPlane(t)
+	c := started()
+	c.apply(t, cp, deployment(cp, "main"))
+	o := objectwrite.Object{Render: image(deployment(cp, "main"), "example.com/main:v2"), Repair: restart("now")}
+	c.on["Deployment main"] = func() error { return denied }
+	for _, sent := range [][]string{{"Deployment main", "patch of Deployment main"}, {"Deployment main"}, {"Deployment main"}} {
+		ctx, pass := c.pass(t, cp, false)
+		expect(t, "while its apply is refused the pass left", outcomes(pass.Apply(ctx, o)), []string{"Deployment main refused"})
+		expect(t, "while its apply is refused the pass sent", c.sent, sent)
+	}
+	clear(c.on)
+	ctx, pass := c.pass(t, cp, false)
+	expect(t, "once it is not the pass left", outcomes(pass.Apply(ctx, o)), []string{"Deployment main applied"})
+	expect(t, "once it is not the pass sent", c.sent, []string{"Deployment main"})
 	if got, want := running(t, cp), "example.com/main:v2 restarted now"; got != want {
 		t.Errorf("the Deployment runs %q, want %q", got, want)
 	}
