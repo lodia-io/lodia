@@ -275,8 +275,6 @@ func (r *Part) checkRestore(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		return unanswered(ctx, cp, etcd, fmt.Errorf("connect to the etcd of Etcd %s: %w", etcd.Name(), err)), nil
 	}
 	defer func() { _ = c.Close() }()
-	// Read before the cleanup is sent: at its quota etcd refuses a transaction that holds a Put whichever branch it takes
-	// (etcd@v3.5.27 server/etcdserver/quota.go#L160-L173).
 	var marker *clientv3.GetResponse
 	if err := request(ctx, func(ctx context.Context) (err error) {
 		marker, err = c.Get(ctx, restore.MarkerKey(cp.UID))
@@ -357,20 +355,12 @@ func (r *Part) cleanUp(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd
 	if err != nil {
 		return restoreMarker{}, 0, nil, err
 	}
-	var keys, revision int64
-	err = request(ctx, func(ctx context.Context) (err error) {
-		keys, revision, err = restore.Cleanup(ctx, c, cp.UID, content)
-		return err
-	})
+	_, revision, err := restore.Cleanup(ctx, c, etcdRequestTimeout, cp.UID, content)
 	switch {
 	case errors.Is(err, rpctypes.ErrNoSpace):
 		return restoreMarker{}, 0, &restoreCheck{condition: restoring(fmt.Sprintf(`etcd refuses the cleanup: %v; see https://docs.lodia.io/runbooks/etcd-full/`, err)), requeueAfter: time.Minute}, nil
 	case err != nil:
 		return restoreMarker{}, 0, new(unanswered(ctx, cp, etcd, err)), nil
-	case revision == 0:
-		condition := notReady(lodiav1alpha1.ReasonRestoreFailed, fmt.Sprintf(
-			"the cleanup would delete %d keys; etcd-backup-restore replays a revision as one transaction of at most %d operations (pkg/types/restorer.go:27)", keys, restore.CleanupBound))
-		return restoreMarker{}, 0, &restoreCheck{condition: &condition}, nil
 	}
 	return value, revision, nil, nil
 }

@@ -455,31 +455,12 @@ func TestCheckComparesValuesOfAMebibytePastOnePage(t *testing.T) {
 	}
 }
 
-func TestCheckRunsTheRestoresCleanupWithinItsBound(t *testing.T) {
+func TestCheckRunsTheRestoresCleanup(t *testing.T) {
 	p := testProgram(t)
-	source := etcdOf(t, mark())
-	nodes := func(from, to int) {
-		for start := from; start < to; start += 100 {
-			var ops []clientv3.Op
-			for i := start; i < min(start+100, to); i++ {
-				ops = append(ops, clientv3.OpPut(fmt.Sprintf("/registry/minions/node-%05d", i), "{}"))
-			}
-			if _, err := source.Txn(t.Context()).Then(ops...).Commit(); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	nodes(0, 10239)
-	within := p.restored(t, source)
-	nodes(10239, 10240)
-	over := p.restored(t, source)
+	data := p.restored(t, etcdOf(t, mark(), put("/registry/minions/node-1", "{}"), put("/registry/minions/node-2", "{}")))
 
-	if code, words := p.checked(t, within, "--restore-cleanup"); code != 0 || !strings.Contains(words, "the restore's cleanup deletes 10239 keys") {
-		t.Errorf("with 10,239 Nodes check ended with %d and %q, want 0 and the cleanup of 10239 keys", code, words)
-	}
-	p = testProgram(t)
-	if code, words := p.checked(t, over, "--restore-cleanup"); code != exitFailed || !strings.Contains(words, "the restore's cleanup would delete 10240 keys") {
-		t.Errorf("with 10,240 Nodes check ended with %d and %q, want %d and the bound", code, words, exitFailed)
+	if code, words := p.checked(t, data, "--restore-cleanup"); code != 0 || !strings.Contains(words, "the restore's cleanup deletes 2 keys") {
+		t.Errorf("check ended with %d and %q, want 0 and the cleanup of 2 keys", code, words)
 	}
 }
 

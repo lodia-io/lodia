@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -64,8 +65,8 @@ type server struct {
 	unread  error
 	writes  int
 	gets    int
-	lists   []schema.GroupVersionKind
-	listing func()
+	lists   map[schema.GroupVersionKind][]string
+	listing func(from string)
 	endless int
 }
 
@@ -131,14 +132,14 @@ func (s *server) List(ctx context.Context, list client.ObjectList, opts ...clien
 	found := list.(*metav1.PartialObjectMetadataList)
 	gvk := found.GroupVersionKind()
 	gvk.Kind = strings.TrimSuffix(gvk.Kind, "List")
-	s.lists = append(s.lists, gvk)
+	o := (&client.ListOptions{}).ApplyOptions(opts)
+	s.lists[gvk] = append(s.lists[gvk], o.Continue)
 	if s.listing != nil {
-		s.listing()
+		s.listing(o.Continue)
 	}
 	if s.unread != nil {
 		return s.unread
 	}
-	o := (&client.ListOptions{}).ApplyOptions(opts)
 	*found = metav1.PartialObjectMetadataList{TypeMeta: found.TypeMeta, ListMeta: metav1.ListMeta{ResourceVersion: "900"}}
 	from := 0
 	if o.Continue != "" {
@@ -181,7 +182,7 @@ func newWorld(t *testing.T) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &world{server: &server{version: "7"}, informers: informers{stores: map[schema.GroupVersionKind]toolscache.SharedIndexInformer{}}}
+	w := &world{server: &server{version: "7", lists: map[schema.GroupVersionKind][]string{}}, informers: informers{stores: map[schema.GroupVersionKind]toolscache.SharedIndexInformer{}}}
 	if w.cache, err = consistency.New(t.Context(), operator.Scheme(), w.informers, w.server, kinds); err != nil {
 		t.Fatal(err)
 	}
@@ -549,26 +550,70 @@ func TestNoPassBeginsBeforeTheCacheHasWhatStoodAtTheStart(t *testing.T) {
 	store.Bookmark("701")
 	expect(t, first, dev, true, "on a cache that has every object, whose version the list itself is past")
 	expect(t, second, dev, true, "on a cache that has every object, whose version the list itself is past")
-	listed := map[schema.GroupVersionKind]int{}
-	for _, gvk := range w.server.lists {
-		listed[gvk]++
-	}
 	for gvk := range w.informers.stores {
-		if want := map[bool]int{true: 2, false: 1}[gvk == deployments]; listed[gvk] != want {
-			t.Errorf("%s was listed %d times, want %d", gvk.Kind, listed[gvk], want)
+		if want := map[bool]int{true: 2, false: 1}[gvk == deployments]; len(w.server.lists[gvk]) != want {
+			t.Errorf("%s was listed %d times, want %d", gvk.Kind, len(w.server.lists[gvk]), want)
 		}
 	}
 }
 
 func TestAListAtTheStartThatFailsIsThatPassesErrorAndIsTriedAgain(t *testing.T) {
-	w := newWorld(t)
-	r := w.cache.Record()
-	w.server.unread = errors.New("injected: the API server does not answer")
-	if _, begins, err := r.Begin(t.Context(), dev); !errors.Is(err, w.server.unread) || begins {
-		t.Errorf("a pass whose list fails begins: %t, %v, want the list's error", begins, err)
+	for _, unread := range []error{errors.New("injected: the API server does not answer"), apierrors.NewResourceExpired("injected: before any page")} {
+		w := newWorld(t)
+		r := w.cache.Record()
+		w.server.unread = unread
+		if _, begins, err := r.Begin(t.Context(), dev); !errors.Is(err, unread) || begins {
+			t.Errorf("a pass whose list fails begins: %t, %v, want the list's error, %v", begins, err, unread)
+		}
+		w.server.unread = nil
+		expect(t, r, dev, true, "after a list that failed")
 	}
-	w.server.unread = nil
-	expect(t, r, dev, true, "after a list that failed")
+}
+
+func TestAListAtTheStartGoesOnAtThePageThatFailed(t *testing.T) {
+	w := newWorld(t)
+	for i := range 1200 {
+		w.server.stands = append(w.server.stands, standing(deployments, fmt.Sprintf("dev-%d", i), fmt.Sprint(2+i)))
+	}
+	unread := errors.New("injected: the API server does not answer")
+	w.server.listing = func(from string) {
+		if from == "1000" {
+			w.server.unread = unread
+		}
+	}
+	r := w.cache.Record()
+	if _, begins, err := r.Begin(t.Context(), dev); !errors.Is(err, unread) || begins {
+		t.Fatalf("a pass whose third page fails begins: %t, %v, want the page's error", begins, err)
+	}
+	w.server.unread, w.server.listing = nil, nil
+	w.informers.stores[deployments].GetStore().Bookmark("1201")
+	expect(t, r, dev, true, "once the third page answers")
+	if got, want := w.server.lists[deployments], []string{"", "500", "1000", "1000"}; !slices.Equal(got, want) {
+		t.Errorf("the pages were asked for by the tokens %q, want %q", got, want)
+	}
+}
+
+func TestAListAtTheStartWhoseTokenExpiredBeginsAnewWithWhatItFound(t *testing.T) {
+	w := newWorld(t)
+	w.server.stands = []*metav1.PartialObjectMetadata{standing(deployments, "deleted-since", "5000")}
+	for i := range 700 {
+		w.server.stands = append(w.server.stands, standing(deployments, fmt.Sprintf("dev-%d", i), fmt.Sprint(2+i)))
+	}
+	w.server.listing = func(from string) {
+		w.server.unread = nil
+		if from != "" && len(w.server.stands) == 701 {
+			w.server.unread, w.server.stands = apierrors.NewResourceExpired("injected: the token is too old"), w.server.stands[1:]
+		}
+	}
+	r := w.cache.Record()
+	store := w.informers.stores[deployments].GetStore()
+	store.Bookmark("701")
+	expect(t, r, dev, false, "on a cache behind an object of the page before the token expired")
+	store.Bookmark("5000")
+	expect(t, r, dev, true, "on a cache that has come to that object's version")
+	if got, want := w.server.lists[deployments], []string{"", "500", "", "500"}; !slices.Equal(got, want) {
+		t.Errorf("the pages were asked for by the tokens %q, want %q", got, want)
+	}
 }
 
 func TestWithoutAPassNothingIsOnRecord(t *testing.T) {
@@ -720,9 +765,49 @@ func TestTheCacheIsBehindForAsLongAsTheLongestWaitThatGoesOn(t *testing.T) {
 	})
 }
 
+func TestTheCacheIsBehindFromAListThatFailedUntilTheStartIsOver(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		r := w.cache.Record()
+		w.server.unread = errors.New("injected: the API server does not answer")
+		for _, waited := range []time.Duration{0, 20 * time.Second, 40 * time.Second} {
+			if got := w.cache.Behind(); got != waited {
+				t.Errorf("%s after the first list failed the cache is behind for %s", waited, got)
+			}
+			if _, _, err := r.Begin(t.Context(), dev); !errors.Is(err, w.server.unread) {
+				t.Errorf("a pass whose list fails returned %v, want the list's error", err)
+			}
+			time.Sleep(20 * time.Second)
+		}
+		w.server.unread = nil
+		expect(t, r, dev, true, "once the lists answer")
+		if got := w.cache.Behind(); got != 0 {
+			t.Errorf("once the start is over the cache is behind for %s, want 0", got)
+		}
+	})
+}
+
+func TestTheFirstWaitForTheCacheIsNoErrorAfterListsThatFailed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		r := w.cache.Record()
+		w.server.stands = []*metav1.PartialObjectMetadata{standing(deployments, "dev", "7")}
+		w.server.unread = errors.New("injected: the API server does not answer")
+		if _, _, err := r.Begin(t.Context(), dev); !errors.Is(err, w.server.unread) {
+			t.Fatalf("a pass whose list fails returned %v, want the list's error", err)
+		}
+		time.Sleep(3 * time.Minute)
+		w.server.unread = nil
+		expect(t, r, dev, false, "once the lists answer, on a cache that lacks what they found")
+		if got := w.cache.Behind(); got != 3*time.Minute {
+			t.Errorf("3 minutes after the first list failed the cache is behind for %s", got)
+		}
+	})
+}
+
 func TestHowLongTheCacheIsBehindIsToldWhileAListOfTheStartHangs(t *testing.T) {
 	w := newWorld(t)
-	w.server.listing = func() {
+	w.server.listing = func(string) {
 		w.server.listing = nil
 		told := make(chan time.Duration, 1)
 		go func() { told <- w.cache.Behind() }()

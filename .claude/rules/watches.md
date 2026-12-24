@@ -12,7 +12,10 @@ paths:
 - A new read of a run of PKI adds its field to `reads`, or its object to `inputs`: no other change of it brings a run.
   The reader that the tests of `internal/controller/pki` hand to a run fails for an object that is not there.
 - A new read adds its field to that copy, and to what wakes the controller unless `…Wakes` clears it under a comment that says why.
-  It clears a field whose change alone cannot change what the pass does, such as an own field that a pass only writes back.
+  It clears a field whose change alone cannot change what the pass does.
+  It clears an own field where no pass that changes it leaves its next step to that event.
+  Each such pass goes on with what it wrote, or ends with an error, a time to come back, or a wait for another field that wakes.
+  Walk every exit before you clear one.
   In Health it also clears what waits for the `Period`.
 - A pass may leave its next step to the event of an object that it watches, or of a field that its `…Wakes` keeps.
   Any other work left undone, as after a conflict, ends with an error or a requeue: another write of the `ControlPlane` may wake nothing.

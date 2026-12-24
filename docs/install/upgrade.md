@@ -30,7 +30,7 @@ Each cluster moves to it in its own [maintenance window](../guides/upgrade-kuber
 A cluster without a window moves when its turn comes.
 One that lacks a member of its etcd waits until that is back.
 
-1,000 clusters take about three and a half hours this way.
+1,000 clusters take about two hours this way.
 `fleet.maxConcurrentRollouts` in the [chart's values](../reference/configuration.md) sets how many move at once.
 
 An edit of a cluster's `spec` moves that cluster at once.

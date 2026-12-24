@@ -13,8 +13,9 @@ Decided 2026-12-21.
 - **Its watch wakes it for an update only where two copies differ once cleared.**
   Clearing takes out the `resourceVersion`, the `creationTimestamp`, the finalizers, and each condition's message and `lastTransitionTime`.
   It also takes out a field whose change alone cannot change what the pass does.
-  Such is an own field that the next pass only writes back.
-  An own field that decides the next pass wakes it, even where that pass then does nothing new: that costs less than a guard no test can hold.
+  An own field goes too where no pass that changes it leaves its next step to that event.
+  Each of Tenant's goes on with what it wrote, or ends with an error, a time to come back, or a wait for another field that wakes it.
+  Both rehearsals keep theirs: a pass that does nothing new costs less than a guard no test can hold.
 - **An update that keeps the `resourceVersion` wakes these watches:** it is the cache's resync, every 10 hours ([controller-runtime](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/cache/cache.go#L94-L128)).
 - The `KubeconfigRequest`s that name a `ControlPlane`, and the Backup reconciler, read it through such a copy too, and filter the watch that maps it by that copy.
   The builder wakes a tenant that replaces another `ControlPlane` only for that one's deletion and new UID (`replacements`).
@@ -33,7 +34,7 @@ Decided 2026-12-21.
 
 ## Rejected
 
-- **A list of fields in a predicate, apart from the copy that the pass reads:** Tenant's missed its own `status.addons`, and none compared the UID.
+- **A list of fields in a predicate, apart from the copy that the pass reads:** none of ours compared the UID.
   A field it misses can stop a tenant until the resync, 10 hours later.
 - **A filter for the builder:** it reads nearly every field, so the filter would let nearly every update through, and could still miss one.
 
