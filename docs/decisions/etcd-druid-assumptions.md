@@ -1,6 +1,6 @@
 # What Lodia relies on in etcd-druid and its sidecar
 
-Read at etcd-druid v0.40.1 and at etcd-backup-restore v0.46.0, the sidecar that it runs.
+Read at etcd-druid v0.40.1 and etcd-backup-restore v0.46.0, its sidecar.
 
 Lodia rests on what the two do, not only on their API ([etcd-druid-behind-a-seam](etcd-druid-behind-a-seam.md)).
 A new release may change any line below without saying so.
@@ -27,12 +27,12 @@ A test may run on them, but on what Lodia takes them to be.
 
 | What they do | What relies on it |
 |---|---|
-| A spec reconcile writes `lastOperation` at its start and at its end only ([reconcile_spec.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcd/reconcile_spec.go#L33-L49)), and a request in between waits for the next periodic pass ([register.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcd/register.go#L61-L64)). | `inFlight`, which asks for nothing meanwhile, for three minutes at most |
+| A spec reconcile writes `lastOperation` at its start and end only ([reconcile_spec.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcd/reconcile_spec.go#L33-L49)), and a request in between waits for the next periodic pass ([register.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcd/register.go#L61-L64)). | `inFlight`, which asks for nothing meanwhile, for three minutes at most |
 | A spec reconcile that runs when a request lands removes that request's annotation at its end ([reconcile_complete.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcd/reconcile_complete.go#L44-L55)), once it has left `Processing` ([reconciler.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcd/reconciler.go#L118-L145)). | `inFlight`: a request in between costs one more reconcile at most |
 | A spec reconcile syncs the StatefulSet ([reconciler.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcd/reconciler.go#L119-L142)), then sets `observedGeneration`, then removes the annotation ([reconcile_complete.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcd/reconcile_complete.go#L19-L22)). | `Engine.Rollout` and `updatedReplicas` |
 | The first reconcile of a new `Etcd` has a run ID and the type `Reconcile`, as any other ([reconcile_spec.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcd/reconcile_spec.go#L112-L118)). | `served` |
 | A spec reconcile renders the StatefulSet ([builder.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/component/statefulset/builder.go#L117-L205)) and the etcd configuration, whose checksum the members carry ([etcdconfig.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/component/configmap/etcdconfig.go#L80-L120)), from the `Etcd` without its status. | `settled`: another reconcile of a spec that was served gives the same StatefulSet |
-| `ScaleOperationComplete` is False while the `Etcd` asks for more or fewer members than run ([reconcile_scale.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcd/reconcile_scale.go#L51-L83), [reconcile_spec.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcd/reconcile_spec.go#L120-L148)). | `membersHeld` |
+| A spec reconcile that changes the number of members turns `ScaleOperationComplete` False ([reconcile_scale.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcd/reconcile_scale.go#L51-L83)) until the StatefulSet has that number and etcd no surplus member ([reconcile_spec.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcd/reconcile_spec.go#L120-L148)). | `membersHeld` |
 | `status.members` calls a member ready while it renews its Lease ([check_ready.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/health/etcdmember/check_ready.go#L59-L111)). | `keptMember` |
 
 ### Pods, Jobs and Secrets
@@ -94,7 +94,7 @@ G2 and G3 are [gates](../../test/e2e/README.md), and the nightly is `TestEtcdDru
 | A spec reconcile writes a new run ID first, syncs the `Etcd` that this write returned ([reconcile_spec.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcd/reconcile_spec.go#L33-L42)), and removes the annotation once it has succeeded ([reconcile_complete.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcd/reconcile_complete.go#L44-L55)). | `served` | the nightly |
 | With leader election one etcd-druid reconciles at a time, so a new run ID is a later reconcile, and its Deployment shows which version serves. | `served` and `druidPending` | `make chart` for the setting, the nightly |
 | The StatefulSet has the name of its `Etcd`, which controls it, and the label `app.kubernetes.io/managed-by: etcd-druid` ([builder.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/component/statefulset/builder.go#L125-L140)). | `DatastoreReady` and the watch that brings it | every gate for the name and the owner, `TestTheCacheHoldsTheStatefulSetsOfEtcdDruid` for the label |
-| A new etcd-druid renders anew every `Etcd` that it reconciles. | etcd-druid's version in the operator revision | the nightly |
+| A new etcd-druid renders anew every `Etcd` it reconciles. | etcd-druid's version in the operator revision | the nightly |
 
 ### Certificates and Services
 
