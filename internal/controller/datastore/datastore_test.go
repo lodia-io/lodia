@@ -1091,12 +1091,17 @@ func TestDatastoreClassNotFound(t *testing.T) {
 	create(t, controlPlane(ns, "unnamed", ""))
 	waitCondition(t, ns, "unnamed", metav1.ConditionFalse, lodiav1alpha1.ReasonDatastoreClassNotFound, "no DatastoreClass is annotated")
 
+	pause(t, ns, "unnamed")
 	for _, name := range []string{"default-a", "default-b"} {
 		class := newClass(name, "Retain")
 		class.Annotations = map[string]string{lodiav1alpha1.DefaultClassAnnotation: "true"}
 		class.Spec.Storage.Size = resource.MustParse("9Gi")
 		createClass(t, class)
+		testenv.Eventually(t, func() error {
+			return cached.Get(t.Context(), client.ObjectKeyFromObject(class), &lodiav1alpha1.DatastoreClass{})
+		})
 	}
+	setPaused(t, ns, "unnamed", false)
 	waitCondition(t, ns, "unnamed", metav1.ConditionFalse, lodiav1alpha1.ReasonDatastoreClassAmbiguous, "2 DatastoreClasses are annotated")
 
 	if err := k8s.Delete(t.Context(), newClass("default-b", "")); err != nil {

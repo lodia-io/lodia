@@ -694,7 +694,7 @@ func unrolledTenant(t *testing.T, ns, name string) *controlplane.Reconciler {
 	mustPass(t, r, ns, name)
 	answer(t, ns, name)
 	runStatefulSet(t, ns, name, 1)
-	setStatefulSetStatus(t, ns, name, func(s *appsv1.StatefulSetStatus) { s.AvailableReplicas, s.ReadyReplicas = 0, 0 })
+	setStatefulSetStatus(t, ns, name, func(s *appsv1.StatefulSetStatus) { s.UpdatedReplicas = 0 })
 	setEtcdStatus(t, ns, name)
 	mustPass(t, r, ns, name)
 	return r

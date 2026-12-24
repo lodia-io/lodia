@@ -193,6 +193,42 @@ func TestTheReleaseBinaryTellsARestoreThroughDeltasAndAnEmptyStartAndNothingElse
 	})
 }
 
+func TestAnEmptyStartThatHasAppliedMoreThanTheLifeBeforeIsToldByItsRevision(t *testing.T) {
+	t.Parallel()
+	member := testetcd.Start(t, asEtcdDruid)
+	cp, etcd := sampledControlPlane("overtaken", "uid-overtaken")
+	key := client.ObjectKeyFromObject(cp)
+	r, _ := sampler(cp, etcd)
+	drain(t, r.Latches)
+	r.EtcdClient = dialURL(member.ClientURL)
+	full := etcdClient(t, member.ClientURL)
+	for i := range 20 {
+		if _, err := full.Put(t.Context(), fmt.Sprintf("/registry/k%d", i), "v"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	samplePass(t, r, key)
+	before := status(t, member)
+
+	member.StartEmpty(asEtcdDruid)
+	r.EtcdClient = dialURL(member.ClientURL)
+	empty := etcdClient(t, member.ClientURL)
+	for range 50 {
+		if _, err := empty.Txn(t.Context()).If(clientv3.Compare(clientv3.Value("/registry/k0"), "=", "never")).Then(clientv3.OpPut("/registry/k0", "v")).Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after := status(t, member)
+	if after.Header.GetClusterId() != before.Header.GetClusterId() || after.RaftTerm != before.RaftTerm ||
+		after.Header.GetRevision()-int64(after.RaftIndex) > before.Header.GetRevision()-int64(before.RaftAppliedIndex) {
+		t.Fatalf("the empty start answers %+v after %+v, want one that only the revision tells from the life before", after, before)
+	}
+	samplePass(t, r, key)
+	if got := datastore.Latched(r.Latches, key); got == nil || got.From != lodiav1alpha1.MemberRestoreFromEmpty {
+		t.Errorf("one pass after an empty start at revision %d, with %d before, told %+v, want it told as Empty", after.Header.GetRevision(), before.Header.GetRevision(), got)
+	}
+}
+
 func TestASendNobodyTakesEndsWithThePassAndTheNextPassSendsAgain(t *testing.T) {
 	t.Parallel()
 	cp, _ := sampledControlPlane("unread", "uid-unread")

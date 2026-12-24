@@ -881,6 +881,38 @@ func TestTheOperatorRevisionGoesWithAGrantAndComesOnceEveryPartIsWhole(t *testin
 	expectRevisions(t, cp, revisionA, "")
 }
 
+func TestAReleaseWaitsUntilTheStatefulSetCountsEveryMemberOfEtcd(t *testing.T) {
+	cp := ran(t, func(spec *lodiav1alpha1.ControlPlaneSpec) {
+		spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}
+	})
+	count := func(ready int32) {
+		t.Helper()
+		sts, err := druidtest.StatefulSet(t.Context(), k8s, etcdOf(t, cp))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sts.Status.ReadyReplicas, sts.Status.AvailableReplicas = ready, ready
+		if err := k8s.Status().Update(t.Context(), sts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	release := operatorAt(k8s, revisionB)
+
+	count(2)
+	mustPass(t, release, cp)
+	expectRevisions(t, cp, revisionA, revisionA)
+	if err := expectProgressing(t, cp, revisionA, lodiav1alpha1.ReasonRollingOut); err != nil {
+		t.Error(err)
+	}
+	if c, waits := condition(t, cp, lodiav1alpha1.ConditionProgressing), "operator revision "+revisionB+" waits until every member of etcd is ready and updated"; !strings.HasSuffix(c.Message, waits) {
+		t.Errorf("Progressing says %q, want it to end with %q", c.Message, waits)
+	}
+
+	count(3)
+	mustPass(t, release, cp)
+	expectRevisions(t, cp, revisionB, "")
+}
+
 func TestATenantThatWaitsForItsReleaseComesBackInTheTimeOfTheDecision(t *testing.T) {
 	for _, row := range []struct {
 		name   string

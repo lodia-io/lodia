@@ -60,18 +60,19 @@ func answered(t *testing.T, r *SampleReconciler, cp *lodiav1alpha1.ControlPlane,
 }
 
 func TestEachSignalTellsANewLifeAndTheBoundsAtEqualityDoNot(t *testing.T) {
-	kept := answer{cluster: druidCluster, term: 3, lower: -20, upper: -18}
+	kept := answer{cluster: druidCluster, term: 3, revision: 500, lower: -20, upper: -18}
 	for _, c := range []struct {
 		name string
 		got  answer
 		new  bool
 	}{
 		{"the same answer", kept, false},
-		{"the lower bound at the kept upper bound", answer{cluster: druidCluster, term: 3, lower: -18, upper: -18}, false},
-		{"the lower bound past the kept upper bound", answer{cluster: druidCluster, term: 3, lower: -17, upper: -17}, true},
-		{"a higher term with an offset below", answer{cluster: druidCluster, term: 4, lower: -40, upper: -39}, false},
-		{"a lower term", answer{cluster: druidCluster, term: 2, lower: -40, upper: -39}, true},
-		{"another cluster ID", answer{cluster: restoredCluster, term: 3, lower: -40, upper: -39}, true},
+		{"the lower bound at the kept upper bound", answer{cluster: druidCluster, term: 3, revision: 500, lower: -18, upper: -18}, false},
+		{"the lower bound past the kept upper bound", answer{cluster: druidCluster, term: 3, revision: 500, lower: -17, upper: -17}, true},
+		{"a higher term with an offset below", answer{cluster: druidCluster, term: 4, revision: 500, lower: -40, upper: -39}, false},
+		{"a lower term", answer{cluster: druidCluster, term: 2, revision: 500, lower: -40, upper: -39}, true},
+		{"a lower revision with an offset below", answer{cluster: druidCluster, term: 3, revision: 499, lower: -40, upper: -39}, true},
+		{"another cluster ID", answer{cluster: restoredCluster, term: 3, revision: 500, lower: -40, upper: -39}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp := ruleControlPlane()
@@ -256,7 +257,7 @@ func TestTheBoundsTakeTheSecondCallsCommittedIndexAndTheFirstCallsAppliedIndex(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (answer{cluster: druidCluster, term: 3, lower: 200 - 203, upper: 200 - 181}); got != want || b.Header.GetRevision() != 200 {
+	if want := (answer{cluster: druidCluster, term: 3, revision: 200, lower: 200 - 203, upper: 200 - 181}); got != want || b.Header.GetRevision() != 200 {
 		t.Errorf("two calls give %+v with the second's revision %d, want %+v with 200", got, b.Header.GetRevision(), want)
 	}
 }

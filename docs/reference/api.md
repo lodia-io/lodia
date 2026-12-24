@@ -589,7 +589,7 @@ Target is the state Lodia rolls towards now.
 | `version` | string | The Kubernetes version the API server rolls to now: one minor at a time towards spec.version, and with maintenance.autoUpdate.kubernetesVersion the newest patch of that minor, moved in the window. |
 | `operatorRevision` | string | The operator revision this tenant may be rendered with: the operator's build version and a digest of its rendering configuration, compared for equality only. |
 | `datastoreClass` | [DatastoreClassGeneration](#datastoreclassgeneration) | The UID and generation of the DatastoreClass that status.datastore.classRef names which the Etcd may run: an edit of the class, or a class created again under its name, reaches the Etcd once it is granted, in the window. |
-| `scheduleTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When a change Lodia initiates may roll: while it waits for the window, the window's next start; while it waits for a slot of the fleet, when it became eligible, in its window and Ready, which orders the queue. |
+| `scheduleTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When a change Lodia initiates may roll: while it waits for the window, the window's next start; while it waits for a slot of the fleet, when it became eligible, in its window, Ready and with every member of its etcd, which orders the queue. |
 
 ### DatastoreClassGeneration
 

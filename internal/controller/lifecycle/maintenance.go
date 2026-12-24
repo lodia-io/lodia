@@ -233,6 +233,20 @@ func (f facts) grant(m *maintenance, c *change, p pendingChanges, w *window, req
 		m.waiting = newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, stops.Reason, message)
 		return
 	}
+	// A roll that begins while a member is away, or between two members of another roll, can take a second one, and the quorum with it
+	// (docs/decisions/etcd-druid-assumptions.md).
+	// One member alone has no quorum to lose, and the pod of a removed one that cannot end would keep it from counting as updated.
+	// The note says so, since RollingOut would hide m.waiting: a member that is not ready does not count as updated.
+	etcd := f.rollouts[Etcd].Count
+	members := ptr.Deref(etcd.DesiredReplicas, 0)
+	if members > 1 && (ptr.Deref(etcd.ReadyReplicas, 0) < members || ptr.Deref(etcd.UpdatedReplicas, members) < members) {
+		waits := p.describe(f) + " until every member of etcd is ready and updated"
+		if m.note != "" {
+			waits = m.note + "; " + waits
+		}
+		m.note = waits
+		return
+	}
 	// Rule 8.
 	key := f.key()
 	if f.free(key) {
