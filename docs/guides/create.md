@@ -68,6 +68,7 @@ Every component then runs twice and etcd three times, each copy on another node,
 
 `Zone` spreads them over zones, too, and needs three.
 With two, the third member of etcd never starts, and the loss of either zone stops the API.
+Each release of Lodia then waits until you [ask for it](../install/upgrade.md#how-it-reaches-your-clusters).
 
 Draining a node then takes one copy at a time.
 Without it, a drain takes the whole control plane down until its pods run elsewhere.
