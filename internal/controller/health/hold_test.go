@@ -295,9 +295,6 @@ func TestRow2AFailedReadWithAccessKeepsTheConditionAndWritesNothing(t *testing.T
 func TestRow3DisabledReleasesAHoldAtOnce(t *testing.T) {
 	for name, setup := range map[string]func(*holdRun){
 		"as is": func(*holdRun) {},
-		"with AccessReady not True": func(h *holdRun) {
-			setAccessAt(h.t, h.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding, get(h.t, h.cp).Generation)
-		},
 		"with a failed Lease list": func(h *holdRun) {
 			h.fail(leaseListPath, http.MethodGet, http.StatusInternalServerError, metav1.StatusReasonInternalError)
 		},
@@ -352,31 +349,7 @@ func TestRow4DisabledTakesNothingAtOrAboveTheFraction(t *testing.T) {
 	expectNodes(t, h.cp, nodesOf(3, 3, "v1.38.0"))
 }
 
-func TestRow7WithoutAccessAHoldRenews(t *testing.T) {
-	h := holding(t, "a", "b", "c")
-	acquired := h.lease().Spec.AcquireTime
-	setAccessAt(t, h.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding, get(t, h.cp).Generation)
-	h.at(25)
-	h.expectSilent(notTrue + keepsHolding)
-	h.expectUncountedHealth()
-	h.renewedAt(25)
-	if lease := h.lease(); !lease.Spec.AcquireTime.Equal(acquired) || ptr.Deref(lease.Spec.LeaseTransitions, 0) != 1 {
-		t.Errorf("a renewal changed acquireTime to %v and transitions to %d", lease.Spec.AcquireTime, ptr.Deref(lease.Spec.LeaseTransitions, 0))
-	}
-}
-
-func TestRow8WithoutAccessNotHeldWaits(t *testing.T) {
-	h := sampling(t, "a", "b", "c")
-	h.at(0)
-	setAccessAt(t, h.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding, get(t, h.cp).Generation)
-	h.at(20)
-	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, notTrue)
-	if h.lease() != nil {
-		t.Fatal("a wait for access wrote the Lease")
-	}
-}
-
-func TestRow9AFailedLeaseListRenewsAHold(t *testing.T) {
+func TestRow7AFailedLeaseListRenewsAHold(t *testing.T) {
 	h := holding(t, "a", "b", "c")
 	h.fail(leaseListPath, http.MethodGet, http.StatusInternalServerError, metav1.StatusReasonInternalError)
 	h.at(25)
@@ -385,7 +358,7 @@ func TestRow9AFailedLeaseListRenewsAHold(t *testing.T) {
 	h.renewedAt(25)
 }
 
-func TestRow10AFailedLeaseListWithoutAHoldReportsNotHeld(t *testing.T) {
+func TestRow8AFailedLeaseListWithoutAHoldReportsNotHeld(t *testing.T) {
 	h := sampling(t, "a", "b", "c")
 	renew(t, contract.ControllerManagerLease, "another_1", time.Now())
 	h.fail(leaseListPath, http.MethodGet, http.StatusInternalServerError, metav1.StatusReasonInternalError)
@@ -396,7 +369,7 @@ func TestRow10AFailedLeaseListWithoutAHoldReportsNotHeld(t *testing.T) {
 	h.expectUntouched(before)
 }
 
-func TestRow11WithNoNodeListAHoldRenews(t *testing.T) {
+func TestRow9WithNoNodeListAHoldRenews(t *testing.T) {
 	h := holding(t, "a", "b", "c")
 	h.r = nodesReconciler(h.now)
 	h.fail(nodeListPath, http.MethodGet, http.StatusInternalServerError, metav1.StatusReasonInternalError)
@@ -406,7 +379,7 @@ func TestRow11WithNoNodeListAHoldRenews(t *testing.T) {
 	h.renewedAt(25)
 }
 
-func TestRow12WithNoNodeListAndAnothersLeaseNotHeld(t *testing.T) {
+func TestRow10WithNoNodeListAndAnothersLeaseNotHeld(t *testing.T) {
 	h := sampling(t, "a", "b", "c")
 	renew(t, contract.ControllerManagerLease, "another_1", time.Now())
 	h.fail(nodeListPath, http.MethodGet, http.StatusInternalServerError, metav1.StatusReasonInternalError)
@@ -417,7 +390,7 @@ func TestRow12WithNoNodeListAndAnothersLeaseNotHeld(t *testing.T) {
 	h.expectUntouched(before)
 }
 
-func TestRow13AtOrAboveAHoldRenewsAndKeepsAcquireTime(t *testing.T) {
+func TestRow11AtOrAboveAHoldRenewsAndKeepsAcquireTime(t *testing.T) {
 	h := holding(t, "a", "b", "c")
 	acquired := h.lease().Spec.AcquireTime
 	h.at(25)
@@ -429,7 +402,7 @@ func TestRow13AtOrAboveAHoldRenewsAndKeepsAcquireTime(t *testing.T) {
 	}
 }
 
-func TestRow14TakesAFreeLeaseOrAnExpiredOneOrAPodsOwn(t *testing.T) {
+func TestRow12TakesAFreeLeaseOrAnExpiredOneOrAPodsOwn(t *testing.T) {
 	t.Run("no Lease", func(t *testing.T) {
 		h := sampling(t, "a", "b", "c")
 		h.at(0)
@@ -554,7 +527,7 @@ func TestATakeWritesItsOwnAcquireTimeOverTheLeaders(t *testing.T) {
 	}
 }
 
-func TestRow15AnotherHolderIsNamedAndLeftAlone(t *testing.T) {
+func TestRow13AnotherHolderIsNamedAndLeftAlone(t *testing.T) {
 	h := sampling(t, "a", "b", "c")
 	h.at(0)
 	renew(t, contract.ControllerManagerLease, "a-watchdog_1", time.Now())
@@ -565,7 +538,7 @@ func TestRow15AnotherHolderIsNamedAndLeftAlone(t *testing.T) {
 	h.expectUntouched(before)
 }
 
-func TestRow16BelowAHoldRenewsUntilReleaseAfter(t *testing.T) {
+func TestRow14BelowAHoldRenewsUntilReleaseAfter(t *testing.T) {
 	h := holding(t, "a", "b", "c")
 	h.back(25, 55)
 	h.expectSilent(silent(0, 3) + ", below 60%" + holdsUntil)
@@ -576,7 +549,7 @@ func TestRow16BelowAHoldRenewsUntilReleaseAfter(t *testing.T) {
 	}
 }
 
-func TestRow17BelowForReleaseAfterReleasesLikeClientGo(t *testing.T) {
+func TestRow15BelowForReleaseAfterReleasesLikeClientGo(t *testing.T) {
 	h := holding(t, "a", "b", "c")
 	transitions := ptr.Deref(h.lease().Spec.LeaseTransitions, 0)
 	h.back(25, 145)
@@ -590,7 +563,7 @@ func TestRow17BelowForReleaseAfterReleasesLikeClientGo(t *testing.T) {
 	}
 }
 
-func TestRow18BelowWithoutAHoldWritesNothing(t *testing.T) {
+func TestRow16BelowWithoutAHoldWritesNothing(t *testing.T) {
 	h := sampling(t, "a", "b", "c")
 	renew(t, contract.ControllerManagerLease, "dev-kube-controller-manager-7d9_1", time.Now())
 	before := h.lease()
@@ -1109,21 +1082,46 @@ func TestALeaseListFailingLongerThan60SecondsKeepsRenewing(t *testing.T) {
 	}
 }
 
-func TestAWaitForAccessClearsTheCount(t *testing.T) {
-	h := holding(t, "a", "b", "c")
-	h.back(25, 130)
-	setAccessAt(t, h.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding, get(t, h.cp).Generation)
-	h.back(135)
-	h.expectSilent(notTrue + keepsHolding)
-	setAccessAt(t, h.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonBound, get(t, h.cp).Generation)
-	h.back(140, 160, 279)
+func TestAHoldBeginsWhileOnlyAComponentBesideTheAPIServerIsAway(t *testing.T) {
+	h := sampling(t, "a", "b", "c")
+	h.at(0)
+	setAccessAt(t, h.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer, get(t, h.cp).Generation)
+	h.at(20)
+	h.expectSilent(taken(3, 3, "60"))
 	if holder := h.holder(); holder != contract.HoldHolderIdentity {
-		t.Fatalf("the count survived the wait for access, holder %q", holder)
+		t.Fatalf("20 seconds of silence left the Lease with holder %q", holder)
 	}
-	h.back(280)
+}
+
+func TestAHoldEndsWhileOnlyAComponentBesideTheAPIServerIsAway(t *testing.T) {
+	h := holding(t, "a", "b", "c")
+	setAccessAt(t, h.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer, get(t, h.cp).Generation)
+	h.back(25, 144)
+	h.expectSilent(silent(0, 3) + ", below 60%" + holdsUntil)
+	h.back(145)
+	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonNotHeld, silent(0, 3))
 	if holder := h.holder(); holder != "" {
-		t.Fatalf("the hold did not end at silentAfter and releaseAfter after the wait, holder %q", holder)
+		t.Fatalf("the hold did not end 2 minutes after the nodes were back, holder %q", holder)
 	}
+}
+
+func TestAnOutageOfTheAPIServerBeginsTheSilenceAfresh(t *testing.T) {
+	h := sampling(t, "a", "b", "c")
+	h.at(0)
+	setAccessAt(t, h.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer, get(t, h.cp).Generation)
+	h.fail(managerLease, http.MethodGet, http.StatusInternalServerError, metav1.StatusReasonInternalError)
+	h.at(5)
+	h.at(60)
+	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, notTrue)
+	h.inject(nil)
+	h.at(65)
+	h.at(84)
+	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonNotHeld, silent(0, 3))
+	if h.lease() != nil {
+		t.Fatal("a hold began 19 seconds after the outage")
+	}
+	h.at(85)
+	h.expectSilent(taken(3, 3, "60"))
 }
 
 func TestAMissingKubeconfigClearsTheCount(t *testing.T) {
