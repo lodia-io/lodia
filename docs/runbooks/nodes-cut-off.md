@@ -1,21 +1,21 @@
 ---
-description: "Runbook: most nodes are NotReady at once because the link to the control plane broke, or because their machines are gone. Find out which."
+description: "Runbook: most nodes went silent at once because the link to the control plane broke, or because their machines are gone. Find out which."
 ---
 
 # Nodes are cut off
 
 Alert: [`LodiaControllerManagerHeld`](../operate/alerts.md#lodiacontrollermanagerheld).
 
-Most nodes of a cluster went silent together: the link to them is broken, or their machines were removed without a drain.
+Most nodes of a cluster went silent together: the link to them is broken, or their machines were removed or stopped without a drain.
 Lodia cannot tell which.
 It has [stopped the controller manager](../concepts/silent-nodes.md), so that nothing moves the pods, which keep running behind a broken link.
 
-## 1. See whether the machines are there
+## 1. See whether the machines run
 
 Look at the list of instances in the cloud, or ask whoever runs the machines.
 
-- They are there: the link is broken, so go on with step 2.
-- They are gone: [delete their Nodes](#if-the-machines-are-gone), and that is all.
+- They run: the link is broken, so go on with step 2.
+- They are gone or stopped: [delete their Nodes](#if-the-machines-are-gone), and that is all.
 
 ## 2. See how bad it is
 
@@ -43,6 +43,7 @@ Two minutes after the nodes are back, everything goes on by itself.
 
 ## If the machines are gone
 
+`kubectl get nodes` still shows their Nodes as `Ready`, since the stopped controller manager is what would mark them.
 Once you are sure that they are off, delete their Nodes:
 
 ```sh
