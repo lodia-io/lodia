@@ -100,6 +100,9 @@ func NewProxy(listen, upstream, certDir, caDir, socket string, log *slog.Logger)
 		spliceLog: everyMinute(),
 	}
 	p.connect = connectTCP
+	if addr, err := netip.ParseAddr(host); err == nil {
+		p.addrs.Store(&[]netip.Addr{addr})
+	}
 	return p, nil
 }
 
@@ -118,7 +121,9 @@ func (p *Proxy) Run(ctx context.Context) error {
 		g.Go(func() error { p.pair.watch(ctx); return nil })
 		loaded = append(loaded, p.pair.loaded, p.ca.loaded)
 	}
-	g.Go(func() error { p.refresh(ctx); return nil })
+	if _, err := netip.ParseAddr(p.host); err != nil {
+		g.Go(func() error { p.refresh(ctx); return nil })
+	}
 	g.Go(func() error {
 		if !allLoaded(ctx, loaded...) {
 			return nil
@@ -129,10 +134,6 @@ func (p *Proxy) Run(ctx context.Context) error {
 }
 
 func (p *Proxy) refresh(ctx context.Context) {
-	if addr, err := netip.ParseAddr(p.host); err == nil {
-		p.addrs.Store(&[]netip.Addr{addr})
-		return
-	}
 	tick := time.NewTicker(p.RefreshPeriod)
 	defer tick.Stop()
 	for {

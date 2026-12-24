@@ -165,6 +165,22 @@ func TestProxyRefusesAServer(t *testing.T) {
 	}
 }
 
+func TestAnUpstreamThatIsAnAddressIsKnownBeforeTheProxyRuns(t *testing.T) {
+	for upstream, want := range map[string]string{"192.0.2.1:6443": "[192.0.2.1]", "[2001:db8::1]:6443": "[2001:db8::1]", "api.example.com:6443": "[]"} {
+		p, err := NewProxy("240.0.0.1:6443", upstream, "c", "a", "s", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []netip.Addr
+		if addrs := p.addrs.Load(); addrs != nil {
+			got = *addrs
+		}
+		if fmt.Sprint(got) != want {
+			t.Errorf("the proxy to %s begins with the addresses %s, want %s", upstream, got, want)
+		}
+	}
+}
+
 func TestProxyResumesSessions(t *testing.T) {
 	ca := newCA(t, "cluster")
 	upstream := startTLSUpstream(t, serving(t, ca), nil)
@@ -1222,7 +1238,6 @@ func TestAPanicInAProxyConnectionEndsOnlyThatConnection(t *testing.T) {
 	panicking := atomic.Bool{}
 	panicking.Store(true)
 	upstream := startPlainUpstream(t, echo)
-	p.addrs.Store(&[]netip.Addr{netip.MustParseAddr("127.0.0.1")})
 	p.connect = func(ctx context.Context, _ netip.AddrPort) (conn, error) {
 		if panicking.Load() {
 			panic("boom")

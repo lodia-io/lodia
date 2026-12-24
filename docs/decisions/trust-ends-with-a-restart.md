@@ -8,10 +8,13 @@ When [the builder](one-controller-builds-a-control-plane.md) takes a certificate
 
 1. The write that takes it out also puts its time on that Secret, as the annotation `lodia.io/client-trust-reduction-time`.
 2. The builder copies that time into the API server's pod template, which restarts every replica: at once, [outside the window](upgrades-and-maintenance-windows.md), and also on a tenant that waits for a release.
-   It comes later while `CertificatesReady` or `DatastoreReady` is not True, or the waiting release does not run the tenant's version.
-   Another owner delays it only by keeping a Service, the API server's Deployment or a file that this one mounts.
+   It comes later while `CertificatesReady` or `DatastoreReady` is not True, the tenant is paused, or the waiting release does not run its version.
+   Beside that, another owner delays it only by keeping the API server's Deployment or a file that its pods mount.
+   A refused write of the Deployment delays it, too.
+   A refused write of a file does not, unless the pods mount that file and it is missing.
 3. Once no older pod is left and five minutes have passed since that time, Tenant writes the bundle into the tenant's copy of it.
    That is `client-ca-file` in the ConfigMap `kube-system/extension-apiserver-authentication`.
+   Tenant waits while an edit of `spec` is not taken up, such as one whose file is refused, and the rotation with it.
 
 Tenant then reports that time in `status.addons.clientTrustReductionTime`, and a rotation is `Completed` once it is the one on the Secret.
 

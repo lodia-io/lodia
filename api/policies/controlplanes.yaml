@@ -19,6 +19,13 @@ spec:
         ' is deleted only once confirmed: kubectl annotate controlplane ' + oldObject.metadata.name +
         ' --namespace ' + oldObject.metadata.namespace + ' --overwrite lodia.io/deletion-confirmed=true'
       reason: Forbidden
+    - expression: >-
+        request.?options.?propagationPolicy.orValue('') != 'Orphan' &&
+        !request.?options.?orphanDependents.orValue(false)
+      messageExpression: >-
+        'ControlPlane ' + oldObject.metadata.namespace + '/' + oldObject.metadata.name +
+        ' is deleted only with its objects, since nothing can take them over: delete it without --cascade=orphan'
+      reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

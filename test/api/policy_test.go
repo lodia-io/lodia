@@ -394,14 +394,22 @@ func TestAControlPlaneIsDeletedOnlyOnceConfirmed(t *testing.T) {
 	message := func(obj *unstructured.Unstructured) string {
 		return "ControlPlane " + obj.GetNamespace() + "/" + obj.GetName() + " is deleted only once confirmed: kubectl annotate controlplane " + obj.GetName() + " --namespace " + obj.GetNamespace() + " --overwrite " + confirmed + "=true"
 	}
+	orphaning := func(obj *unstructured.Unstructured) string {
+		return "ControlPlane " + obj.GetNamespace() + "/" + obj.GetName() + " is deleted only with its objects, since nothing can take them over: delete it without --cascade=orphan"
+	}
+	refusedWith := func(t *testing.T, err error, obj *unstructured.Unstructured, want string) {
+		t.Helper()
+		if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), want) {
+			t.Fatalf("want Forbidden with %q, got %v", want, err)
+		}
+		left := obj.DeepCopy()
+		if err := k8s.Get(ctx, client.ObjectKeyFromObject(obj), left); err != nil || !left.GetDeletionTimestamp().IsZero() {
+			t.Fatalf("the refused ControlPlane is being deleted since %v: %v", left.GetDeletionTimestamp(), err)
+		}
+	}
 	refused := func(t *testing.T, err error, obj *unstructured.Unstructured) {
 		t.Helper()
-		if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), message(obj)) {
-			t.Fatalf("want Forbidden with %q, got %v", message(obj), err)
-		}
-		if err := k8s.Get(ctx, client.ObjectKeyFromObject(obj), obj.DeepCopy()); err != nil {
-			t.Fatalf("the refused ControlPlane: %v", err)
-		}
+		refusedWith(t, err, obj, message(obj))
 	}
 	deleted := func(t *testing.T, err error, obj *unstructured.Unstructured) {
 		t.Helper()
@@ -474,6 +482,48 @@ func TestAControlPlaneIsDeletedOnlyOnceConfirmed(t *testing.T) {
 		})
 	}
 
+	orphanDependents := func(orphan bool) client.DeleteOption {
+		return &client.DeleteOptions{Raw: &metav1.DeleteOptions{OrphanDependents: &orphan}} //nolint:staticcheck // SA1019: deprecated, and an API server still acts on it
+	}
+	for i, c := range []struct {
+		name     string
+		option   client.DeleteOption
+		admitted bool
+	}{
+		{name: "Orphan", option: client.PropagationPolicy(metav1.DeletePropagationOrphan)},
+		{name: "orphanDependents", option: orphanDependents(true)},
+		{name: "orphanDependents, false", option: orphanDependents(false), admitted: true},
+		{name: "Background", option: client.PropagationPolicy(metav1.DeletePropagationBackground), admitted: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			obj := controlPlane(live, fmt.Sprintf("cascade-%d", i), map[string]string{confirmed: "true"})
+			if err := k8s.Create(ctx, obj); err != nil {
+				t.Fatal(err)
+			}
+			if c.admitted {
+				deleted(t, k8s.Delete(ctx, obj, c.option), obj)
+			} else {
+				refusedWith(t, k8s.Delete(ctx, obj, c.option), obj, orphaning(obj))
+			}
+		})
+	}
+
+	t.Run("Foreground", func(t *testing.T) {
+		obj := controlPlane(live, "cascade-foreground", map[string]string{confirmed: "true"})
+		if err := k8s.Create(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+		if err := k8s.Delete(ctx, obj, client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil {
+			t.Fatalf("want admitted, got %v", err)
+		}
+		leaving := obj.DeepCopy()
+		if err := k8s.Get(ctx, client.ObjectKeyFromObject(obj), leaving); err != nil || leaving.GetDeletionTimestamp().IsZero() {
+			t.Fatalf("the ControlPlane is not being deleted: %v", err)
+		}
+		leaving.SetFinalizers(nil)
+		deleted(t, k8s.Update(ctx, leaving), obj)
+	})
+
 	t.Run("a dry run", func(t *testing.T) {
 		open, sealed := controlPlane(live, "dry-open", nil), controlPlane(live, "dry-confirmed", map[string]string{confirmed: "true"})
 		for _, obj := range []*unstructured.Unstructured{open, sealed} {
@@ -494,9 +544,11 @@ func TestAControlPlaneIsDeletedOnlyOnceConfirmed(t *testing.T) {
 		if err := k8s.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ending}}); err != nil {
 			t.Fatal(err)
 		}
-		obj := controlPlane(ending, "left", nil)
-		if err := k8s.Create(ctx, obj); err != nil {
-			t.Fatal(err)
+		obj, kept := controlPlane(ending, "left", nil), controlPlane(ending, "kept", nil)
+		for _, left := range []*unstructured.Unstructured{obj, kept} {
+			if err := k8s.Create(ctx, left); err != nil {
+				t.Fatal(err)
+			}
 		}
 		refused(t, k8s.Delete(ctx, obj, client.DryRunAll), obj)
 		if err := k8s.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ending}}); err != nil {
@@ -513,6 +565,7 @@ func TestAControlPlaneIsDeletedOnlyOnceConfirmed(t *testing.T) {
 			t.Fatalf("the policy refused a delete in a namespace being deleted: %v", err)
 		}
 		deleted(t, nil, obj)
+		refusedWith(t, k8s.Delete(ctx, kept, client.PropagationPolicy(metav1.DeletePropagationOrphan)), kept, orphaning(kept))
 	})
 
 	t.Run("a collection", func(t *testing.T) {
@@ -531,6 +584,7 @@ func TestAControlPlaneIsDeletedOnlyOnceConfirmed(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		refusedWith(t, k8s.DeleteAllOf(ctx, first, client.InNamespace(collection), client.PropagationPolicy(metav1.DeletePropagationOrphan)), first, orphaning(first))
 		if err := k8s.DeleteAllOf(ctx, first, client.InNamespace(collection)); err != nil {
 			t.Fatalf("want admitted, got %v", err)
 		}

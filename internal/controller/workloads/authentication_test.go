@@ -71,6 +71,113 @@ func authenticationConfig(t *testing.T, cp *lodiav1alpha1.ControlPlane) *corev1.
 	return c
 }
 
+func withARefusedFile(t *testing.T) *lodiav1alpha1.ControlPlane {
+	t.Helper()
+	cp := running(t, withJWT(oidc()))
+	refuse(t, cp.Namespace, "", "configmaps", cp.Name+"-authentication-config", authenticationConfig(t, cp))
+	jwt := oidc()
+	jwt[0].Issuer.URL = "https://other.example.com"
+	update(t, cp, withJWT(jwt))
+	testenv.Eventually(t, func() error { return refusesTheFile(t, cp) })
+	return cp
+}
+
+func refusesTheFile(t *testing.T, cp *lodiav1alpha1.ControlPlane) error {
+	t.Helper()
+	if c := condition(t, cp); c == nil || c.Reason != lodiav1alpha1.ReasonRefused || !strings.Contains(c.Message, "ConfigMap "+cp.Name+"-authentication-config") {
+		return fmt.Errorf("APIServerReady is %+v, want the refusal of the authentication file", c)
+	}
+	return nil
+}
+
+func TestAHeldPassCreatesTheAPIServerOnTheStoredEgressFileWhichTheGrantRolls(t *testing.T) {
+	createdOnTheStoredFile(t, "egress-selector", "egress-selector.yaml", func(file string) string {
+		return file + "# as another release renders it\n"
+	})
+}
+
+func TestAHeldPassCreatesTheAPIServerOnTheStoredAnonymousSectionWhichTheGrantRolls(t *testing.T) {
+	for name, change := range map[string]func(string) string{
+		"another anonymous section":      func(file string) string { return strings.Replace(file, `{"path":"/healthz"},`, "", 1) },
+		"a file that does not decode":    func(string) string { return "edited" },
+		"a field that nobody can decode": func(file string) string { return strings.Replace(file, `"jwt":`, `"edited":true,"jwt":`, 1) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			createdOnTheStoredFile(t, "authentication-config", "authentication-config.yaml", change)
+		})
+	}
+}
+
+func createdOnTheStoredFile(t *testing.T, suffix, key string, change func(string) string) {
+	t.Helper()
+	cp := running(t, withJWT(oidc()))
+	onTheRendered := hashes(t, cp)["kube-apiserver"]
+	pause(t, cp)
+	file := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name + "-" + suffix}}
+	var rendered, stored string
+	byHand(t, file, func() {
+		rendered = file.Data[key]
+		stored = change(rendered)
+		file.Data[key] = stored
+	})
+	if stored == rendered {
+		t.Fatalf("the change leaves the file as it is rendered\n%s", rendered)
+	}
+	if err := k8s.Delete(t.Context(), deployment(t, cp, "kube-apiserver")); err != nil {
+		t.Fatal(err)
+	}
+	holds := func(want string) {
+		t.Helper()
+		if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(file), file); err != nil {
+			t.Fatal(err)
+		}
+		if file.Data[key] != want {
+			t.Errorf("the stored file holds\n%s\nwant\n%s", file.Data[key], want)
+		}
+	}
+
+	held := operatorAt(unpaused(), next)
+	passOf(t, held, cp)
+	holds(stored)
+	if created := hashes(t, cp)["kube-apiserver"]; created == onTheRendered {
+		t.Errorf("the Deployment a held pass created hashes %s, the rendered file's, while its pods mount another", created)
+	}
+
+	grant(t, cp)
+	passOf(t, held, cp)
+	holds(rendered)
+	if granted := hashes(t, cp)["kube-apiserver"]; granted != onTheRendered {
+		t.Errorf("the grant's write of the file leaves the restart hash at %s, want %s", granted, onTheRendered)
+	}
+}
+
+func TestAHeldPassCreatesTheAPIServerOnTheHashOfAFileWithOtherAuthenticators(t *testing.T) {
+	cp := running(t, withJWT(oidc()))
+	before := hashes(t, cp)["kube-apiserver"]
+	pause(t, cp)
+	jwt := oidc()
+	jwt[0].Issuer.URL = "https://other.example.com"
+	update(t, cp, withJWT(jwt))
+	if err := k8s.Delete(t.Context(), deployment(t, cp, "kube-apiserver")); err != nil {
+		t.Fatal(err)
+	}
+	held := operatorAt(unpaused(), next)
+	expectAuthenticator := func(who, issuer string) {
+		t.Helper()
+		if file := authenticationConfig(t, cp).Data["authentication-config.yaml"]; !strings.Contains(file, `"url":"`+issuer+`"`) {
+			t.Errorf("after the pass of %s the file names another issuer than %s\n%s", who, issuer, file)
+		}
+		if hash := hashes(t, cp)["kube-apiserver"]; hash != before {
+			t.Errorf("after the pass of %s the restart hash is %s, want %s whatever the authenticators", who, hash, before)
+		}
+	}
+	passOf(t, held, cp)
+	expectAuthenticator("a held tenant", oidc()[0].Issuer.URL)
+	grant(t, cp)
+	passOf(t, held, cp)
+	expectAuthenticator("the grant", jwt[0].Issuer.URL)
+}
+
 func egressData(t *testing.T, cp *lodiav1alpha1.ControlPlane) []byte {
 	t.Helper()
 	c := &corev1.ConfigMap{}

@@ -97,6 +97,7 @@ type Object struct {
 	// Always has a held pass send Render over a stored one, too.
 	Always bool
 	// Repair is the merge patch that a held pass sends over a stored one, and nil where there is nothing to repair.
+	// Any pass sends it over one that is left out, unless a ConfigMap that the stored one mounts is missing or another owner's.
 	Repair func(stored client.Object) ([]byte, error)
 	// Grant is what the grant would send, where that is not Render.
 	Grant client.Object
@@ -135,7 +136,7 @@ type Result struct {
 	Why string
 	// Owner keeps the object in this tenant's place.
 	Owner *metav1.OwnerReference
-	// LeftOut says that it mounts a ConfigMap that did not get written.
+	// LeftOut says that it mounts a ConfigMap that did not get written, so nothing but its Repair can have been sent.
 	LeftOut bool
 }
 
@@ -154,8 +155,8 @@ type Pass struct {
 	Writer
 	controlPlane *lodiav1alpha1.ControlPlane
 	held         bool
-	// unwritten are the ConfigMaps that this pass did not get written, or whose dry run was refused.
-	unwritten map[object]bool
+	// unwritten are what became of the ConfigMaps that this pass did not get written, or whose dry run was refused.
+	unwritten map[object]Result
 	// settled are the objects whose dry run would say nothing more, made those that the pass has created.
 	settled, made map[object]bool
 	// rendered is what the pass was handed, with the condition of each.
@@ -163,7 +164,7 @@ type Pass struct {
 }
 
 func (w Writer) Pass(controlPlane *lodiav1alpha1.ControlPlane, held bool) *Pass {
-	return &Pass{Writer: w, controlPlane: controlPlane, held: held, unwritten: map[object]bool{}, settled: map[object]bool{}, made: map[object]bool{}, rendered: map[object]string{}}
+	return &Pass{Writer: w, controlPlane: controlPlane, held: held, unwritten: map[object]Result{}, settled: map[object]bool{}, made: map[object]bool{}, rendered: map[object]string{}}
 }
 
 // Apply writes objects in their order, but last those that the last pass did not get written, with what mounts them.
@@ -174,7 +175,7 @@ func (p *Pass) Apply(ctx context.Context, objects ...Object) []Result {
 	for _, i := range p.order(objects) {
 		o := objects[i]
 		result := p.look(ctx, o.Render)
-		if result.Failed == nil && result.Owner == nil && !result.LeftOut {
+		if result.Failed == nil && result.Owner == nil && (!result.LeftOut || result.Stored != nil && p.filesStored(result.Stored)) {
 			p.write(ctx, o, &result)
 		}
 		p.Judge(o, result)
@@ -209,7 +210,7 @@ func (p *Pass) Judge(o Object, result Result) {
 	p.judge(o, result)
 	unwritten := result.Err() != nil || result.Owner != nil
 	if unwritten {
-		p.unwritten[id] = true
+		p.unwritten[id] = result
 	}
 	if unwritten || result.LeftOut {
 		p.settled[id] = true
@@ -230,9 +231,25 @@ func (p *Pass) order(objects []Object) []int {
 	return order
 }
 
+// unwrittenFiles are what became of the ConfigMaps that obj mounts and that this pass did not get written.
+func (p *Pass) unwrittenFiles(obj client.Object) []Result {
+	var out []Result
+	for _, file := range files(obj) {
+		if result, unwritten := p.unwritten[file]; unwritten {
+			out = append(out, result)
+		}
+	}
+	return out
+}
+
+// filesStored says that the pods of stored can restart on its own template: this pass found no file of that missing or another owner's.
+func (p *Pass) filesStored(stored client.Object) bool {
+	return !slices.ContainsFunc(p.unwrittenFiles(stored), func(file Result) bool { return file.Stored == nil })
+}
+
 // look goes by the cache alone.
 func (p *Pass) look(ctx context.Context, obj client.Object) Result {
-	result := Result{Name: kindAndName(obj), LeftOut: slices.ContainsFunc(files(obj), func(file object) bool { return p.unwritten[file] })}
+	result := Result{Name: kindAndName(obj), LeftOut: len(p.unwrittenFiles(obj)) > 0}
 	current, err := p.empty(obj.GetObjectKind().GroupVersionKind())
 	if err == nil {
 		err = p.Client.Get(ctx, client.ObjectKeyFromObject(obj), current)
@@ -260,7 +277,7 @@ func (p *Pass) write(ctx context.Context, o Object, result *Result) {
 		}
 	}
 	switch {
-	case missing || !p.held || o.Always:
+	case !result.LeftOut && (missing || !p.held || o.Always):
 		stored, err = p.apply(ctx, id, render, stored)
 		result.Applied = err == nil
 		p.made[id] = missing && err == nil

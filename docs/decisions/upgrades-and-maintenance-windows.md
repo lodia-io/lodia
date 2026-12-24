@@ -17,7 +17,7 @@ Some cases wait for none of these ([rules 3 and 5](release-by-grant.md)): the ne
 | new keys for the class's bucket, in a Secret that `secretRef` newly names | at once, and nothing restarts |
 | a newer patch, with `autoUpdate.kubernetesVersion` | in the window |
 | a ServiceAccount issuer that may leave [after its year](service-account-issuer.md) | with the next release, the next change of issuer, or a JWT authenticator that names it |
-| a renewed certificate that a component reads only at its start | at once, but while a release waits, only etcd's does, and the control plane's comes with the release |
+| a renewed certificate that a component reads only at its start | at once; while a release waits, only etcd's does, and brings the images of that release's etcd-druid, and the control plane's comes with the release |
 | an etcd member that came back from snapshots or empty | at once |
 | a [loss of client trust](trust-ends-with-a-restart.md), such as the end of an old client CA | at once, the API server alone |
 | an endpoint that moved | at once, and with it a release that waits |
@@ -52,13 +52,15 @@ Lodia never writes `spec`: an automatic patch moves `status.target.version`.
 
 ## Consequences
 
-- A repair reaches a tenant that waits for a release, too, unless its version is one that the release does not know.
-  The builder then writes only the repair's annotation into the stored Deployment, so the pods restart as they were.
+- A repair also reaches a tenant that waits for a release, if that release knows its version.
+  A refused file does not hold it up.
+  Only the repair's annotation goes into the stored Deployment, on which the pods restart.
+- Both repairs wait for `CertificatesReady` and `DatastoreReady`, and while a file of that Deployment is missing or another owner's.
 - A renewal restarts etcd and the API server outside the window, [about every eight months](../guides/rotate-credentials.md).
 
 ## Code
 
 - `internal/controller/lifecycle/maintenance.go` — `pendingChanges`, what waits; `window.go`, the window.
-- `internal/controller/workloads/workloads.go` — `repairs`, what rolls on a tenant that waits.
+- `internal/controller/workloads/workloads.go` — `repairs`, what rolls although the rest waits.
 - `internal/controller/datastore/datastore.go` — `holdClass`, the class that waits.
 - `TestOperatorUpgradeInWindows` in `test/e2e/maintenance_test.go` fails if a release reaches a tenant outside its window.

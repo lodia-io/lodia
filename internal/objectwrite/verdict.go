@@ -47,7 +47,7 @@ func (p *Pass) judge(o Object, result Result) {
 		}
 		return
 	case result.Applied || last.reason == lodiav1alpha1.ReasonObjectsControlledElsewhere:
-	// Nothing was asked about it, and the verdict on what keeps it out stands for both.
+	// Nothing was asked about its render, and the verdict on what keeps it out stands for both.
 	case result.LeftOut && !judged && slices.ContainsFunc(files(o.Render), p.stopped):
 	default:
 		return

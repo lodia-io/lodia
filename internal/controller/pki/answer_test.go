@@ -5,6 +5,7 @@ package pki_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -297,6 +298,35 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 				t.Errorf("the pass at %s ran: %t (%v), want a run", c.name, at.Fresh, at.Err)
 			}
 		})
+	}
+}
+
+func TestASecretWithoutTheLabelUnderAFreeNameIsFoundByTheNextRunThatIsDue(t *testing.T) {
+	cp := controlPlane(t, "answer-unlabelled")
+	publishEndpoint(t, cp)
+	k := remembering(cp)
+	k.settle(t)
+	held := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-kubelet-signer-next", Namespace: cp.Namespace, OwnerReferences: []metav1.OwnerReference{
+		{APIVersion: "v1", Kind: "ConfigMap", Name: "other", UID: "other-uid", Controller: new(true)},
+	}}}
+	if err := k8s.Create(t.Context(), held); err != nil {
+		t.Fatal(err)
+	}
+	rests := func(when string) *pki.Answered {
+		t.Helper()
+		answered := k.pass(t)
+		if answered.Err != nil || answered.Fresh || answered.Answer.Certificates.Status != metav1.ConditionTrue || answered.Again <= 0 {
+			t.Fatalf("the pass %s ran: %t (%v), with the answer %+v and the next in %s, want none and the last answer", when, answered.Fresh, answered.Err, answered.Answer.Certificates, answered.Again)
+		}
+		return answered
+	}
+	due := k.clock.Now().Add(rests("after the Secret came").Again)
+	k.clock.SetTime(due.Add(-time.Second))
+	rests("a second before the next run is due")
+	k.clock.SetTime(due)
+	answered := k.pass(t)
+	if c := answered.Answer.Certificates; answered.Err != nil || !answered.Fresh || c.Reason != lodiav1alpha1.ReasonSecretsControlledElsewhere || !strings.Contains(c.Message, held.Name+" by ConfigMap other") {
+		t.Errorf("the pass at the time that is due ran: %t (%v), with the answer %+v, want a run that reports %s", answered.Fresh, answered.Err, c, held.Name)
 	}
 }
 

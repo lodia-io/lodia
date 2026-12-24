@@ -109,6 +109,7 @@ kubectl -n team-a get controlplane prod-eu -o jsonpath='{.status.memberRestore}'
 ```
 
 Once `completionTime` is there, all of it has restarted.
+If it does not come within ten minutes, `Progressing`, `CertificatesReady` or `APIServerReady` says what holds the restart up: mend that.
 If `detectionTime` is missing or older than this loss, restart them yourself, the API server first:
 
 ```sh
