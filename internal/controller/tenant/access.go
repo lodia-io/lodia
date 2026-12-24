@@ -71,7 +71,8 @@ func (r *Reconciler) access(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	switch {
 	case len(unbound) == 0:
 		return new(statuswrite.Refusing(bound, c)), look, refused, nil
-	case !stands:
+	// Another binding got no answer then, so nothing says that all are bound.
+	case !confirmed && !stands:
 		return &c, look, refused, err
 	}
 	// True only while lodia:operator can read each binding that was refused.
@@ -85,7 +86,10 @@ func (r *Reconciler) access(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 			return &c, look, refused, err
 		}
 	}
-	return new(at(statuswrite.Refusing(bound, c), kept.ObservedGeneration)), look, refused, err
+	if stands {
+		bound.ObservedGeneration = kept.ObservedGeneration
+	}
+	return new(statuswrite.Refusing(bound, c)), look, refused, err
 }
 
 // bind applies the bindings as lodia:operator and, where that is forbidden, with a certificate that is never stored
