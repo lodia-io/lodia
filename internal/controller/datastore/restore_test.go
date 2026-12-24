@@ -1638,7 +1638,9 @@ func TestACleanupTheEtcdRefusesAtItsQuota(t *testing.T) {
 	if r.marker(t) != 0 {
 		t.Fatal("a cleanup the etcd refused left the marker")
 	}
-	r.etcd.present(t, keptKeys...)
+	inPages, withTheMarker := cleanedKeys[:len(cleanedKeys)-1], cleanedKeys[len(cleanedKeys)-1]
+	r.etcd.absent(t, inPages...)
+	r.etcd.present(t, append(slices.Clone(keptKeys), withTheMarker)...)
 }
 
 func TestARestoreCompletesOnItsFullSnapshotWithoutAnEvent(t *testing.T) {
