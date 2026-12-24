@@ -17,7 +17,7 @@ A node is silent once its lease has not changed for 20 seconds by the operator's
 - **It fails safe.**
   The lease ends by itself 60 seconds after Lodia stops renewing it.
 - **A node that is cordoned or being deleted counts only while it renews its lease**, which proves the link.
-  A hold begins on a new list of the Nodes.
+  A hold begins on a new list of the Nodes, or on the last where that fails.
 - **A tenant with one node that counts is never held**, since a broken link looks like a dead machine.
 
 `spec.health.holdControllerManager: false` turns it off for a tenant.
@@ -29,8 +29,9 @@ A node is silent once its lease has not changed for 20 seconds by the operator's
 - Kubernetes stops evicting when all nodes go silent at once, but a taint added before [stays](https://github.com/kubernetes/kubernetes/issues/131481).
   On 2026-10-20 that cost one node every pod but its DaemonSets'.
 - What removes a machine by order marks its Node first:
-  `kubectl drain`, [Cluster API's drain](https://github.com/kubernetes-sigs/cluster-api/blob/v1.15.0/core/reconcilers/machine/machine_controller.go#L939) and [cluster-autoscaler](https://github.com/kubernetes/autoscaler/blob/cluster-autoscaler-1.34.0/cluster-autoscaler/config/flags/flags.go#L177), by default since 1.34, cordon it, and Karpenter [deletes it](https://github.com/kubernetes-sigs/karpenter/blob/v1.15.3/pkg/controllers/nodeclaim/lifecycle/controller.go#L223-L226), with a finalizer [until the instance is gone](https://github.com/kubernetes-sigs/karpenter/blob/v1.15.3/pkg/controllers/node/termination/controller.go#L279-L299).
-  Counted, they would keep a hold for good, since the cloud's controller [deletes no Node that is Ready](https://github.com/kubernetes/cloud-provider/blob/v0.38.0/controllers/nodelifecycle/node_lifecycle_controller.go#L161-L167).
+  `kubectl drain`, [Cluster API's drain](https://github.com/kubernetes-sigs/cluster-api/blob/v1.15.0/core/reconcilers/machine/machine_controller.go#L939) and [cluster-autoscaler](https://github.com/kubernetes/autoscaler/blob/cluster-autoscaler-1.34.0/cluster-autoscaler/config/flags/flags.go#L177), by default since 1.34, cordon it, and Karpenter [deletes it](https://github.com/kubernetes-sigs/karpenter/blob/v1.15.3/pkg/controllers/nodeclaim/lifecycle/controller.go#L223-L226).
+  Once the machine is gone, Cluster API [deletes the Node](https://github.com/kubernetes-sigs/cluster-api/blob/v1.15.0/core/reconcilers/machine/machine_controller.go#L654-L666) and Karpenter [drops its finalizer](https://github.com/kubernetes-sigs/karpenter/blob/v1.15.3/pkg/controllers/node/termination/controller.go#L279-L299).
+  After `kubectl drain` and cluster-autoscaler it stays, since the cloud's controller [deletes no Node that is Ready](https://github.com/kubernetes/cloud-provider/blob/v0.38.0/controllers/nodelifecycle/node_lifecycle_controller.go#L161-L167): its silence, if counted, would keep a hold for good.
 - A lease rolls nothing and needs nothing from upstream.
 - The share is over one half, so that one dead machine of two is still evicted.
 - **The timings are a race:** the controller manager has to exit before it marks the first node.
