@@ -191,8 +191,9 @@ func countMembers(ctx context.Context, c client.Client, etcd *druidv1alpha1.Etcd
 		return err
 	}
 	s, replicas, ready := &sts.Status, etcd.Status.Replicas, etcd.Status.ReadyReplicas
-	s.Replicas, s.CurrentReplicas, s.ReadyReplicas = replicas, replicas, ready
-	s.UpdatedReplicas, s.AvailableReplicas = min(s.UpdatedReplicas, replicas), min(s.AvailableReplicas, ready)
+	// etcd-druid sets no minReadySeconds (internal/component/statefulset/builder.go#L125-L162), so a member that is ready is available.
+	s.Replicas, s.CurrentReplicas, s.ReadyReplicas, s.AvailableReplicas = replicas, replicas, ready, ready
+	s.UpdatedReplicas = min(s.UpdatedReplicas, replicas)
 	return c.Status().Update(ctx, sts)
 }
 
