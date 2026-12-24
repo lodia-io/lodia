@@ -67,7 +67,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | `WaitingForAccess` | See `AccessReady`, or the cluster's API does not answer Lodia. |
 | `WaitingForTarget` | Lodia has not allowed the first start yet. If this stays, `Progressing` names a version this release does not run. |
 | `WaitingForBackup` | The restore waits for its `Backup`. If the message says there is none, or to restore another, create the cluster again with the right one. |
-| `DatastoreClassNotFound` | The class does not exist, or none is marked as the default. A running etcd goes on. |
+| `DatastoreClassNotFound` | The class does not exist, or none is marked as default. A running etcd goes on. |
 | `SecretNotFound` | The Secret with the bucket's credentials is gone. Put it back. |
 | `NoBackupStore` | The class has [no bucket](../install/backups.md), so nothing is saved. |
 | `RestoreFailed` | This `Backup` cannot be restored. If the message names another bucket, create the cluster again with a class of its own for that bucket; otherwise from another `Backup`. |
@@ -107,7 +107,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | `VolumesExist` | Disks that belong to another UID are in the way. If the management cluster was restored, they hold this cluster's data: keep them, and restore [its etcd](../operate/ca-keys.md#the-management-cluster-itself) instead. If they are of an earlier cluster with this name and unneeded, [delete them](../guides/delete.md#what-happens-to-the-data). |
 | `DatastoreClassAmbiguous` | Several classes are marked as the default. Leave the mark on one. |
 | `Restoring` | The `Backup` is being copied in. |
-| `BackupNotFound` | No such `Backup` is in this namespace. Create the cluster again with the right name. |
+| `BackupNotFound` | This namespace has no such `Backup`. Create the cluster again with the right name. |
 | `BackupIncompatible` | The version, the address ranges or the quota differ from the `Backup`'s. Create the cluster again as the message says. |
 | `CAPredatesControlPlane` | The cluster's Secrets came back without its data. If every cluster says this, restore the management cluster's etcd. Create it again from a [`Backup`](../guides/replace.md), or put in [a new CA](../runbooks/ca-key.md#cakey-cluster) to start empty. |
 
@@ -119,7 +119,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | `ProgressDeadlineExceeded` | New pods are not ready after ten minutes; old ones may still work. [See why](../operate/troubleshooting.md#a-pod-does-not-start). |
 | `AuthenticationInvalid` | `apiServer.authentication` has an error, quoted in the message. The API server goes on with what it had, or without any provider if that no longer loads either. |
 | `DiscoveryUnsupported` | The cluster works, but its [public issuer](../guides/workload-identity.md) is not in use. The message says why. |
-| `TooManyIssuers` | The cluster still accepts ten old issuers, so the next change waits until the day in the message. |
+| `TooManyIssuers` | The cluster still accepts ten old issuers, so the next change of issuer waits until the day in the message. |
 
 ## RoutesReady and LoadBalancerReady
 
