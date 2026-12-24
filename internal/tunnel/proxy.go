@@ -121,7 +121,7 @@ func (p *Proxy) Run(ctx context.Context) error {
 		g.Go(func() error { p.pair.watch(ctx); return nil })
 		loaded = append(loaded, p.pair.loaded, p.ca.loaded)
 	}
-	if p.addrs.Load() == nil {
+	if _, err := netip.ParseAddr(p.host); err != nil {
 		g.Go(func() error { p.refresh(ctx); return nil })
 	}
 	g.Go(func() error {
