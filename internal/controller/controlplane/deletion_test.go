@@ -492,8 +492,9 @@ func TestWhatATenantLeavesGoesOnceOneLiveReadFindsTheTenantGone(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			var rotation *lodiav1alpha1.CredentialRotation
 			if row.rotates {
-				rotate(t, cp, "rotate", lodiav1alpha1.RotationCredentialClientCA)
+				rotation = rotate(t, cp, "rotate", lodiav1alpha1.RotationCredentialClientCA)
 			}
 			requests := &testenv.Requests{Answer: func(request string) error {
 				if request == row.unanswered {
@@ -523,6 +524,9 @@ func TestWhatATenantLeavesGoesOnceOneLiveReadFindsTheTenantGone(t *testing.T) {
 			mustPass(t, b, cp)
 			if sent := requests.Take(); len(sent) != 0 {
 				t.Errorf("the next pass sent %q, want nothing left to do", sent)
+			}
+			if rotation != nil {
+				expectTold(t, rotation, lodiav1alpha1.ReasonControlPlaneNotFound)
 			}
 		})
 	}
