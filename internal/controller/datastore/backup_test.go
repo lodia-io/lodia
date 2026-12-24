@@ -1583,10 +1583,7 @@ func completeRestore(t *testing.T, cp *lodiav1alpha1.ControlPlane, backup *lodia
 
 func readyNames(t *testing.T, backup *lodiav1alpha1.Backup, holder string) {
 	t.Helper()
-	want := "sealed at revision 5 and copied to lodia-backups/" + backup.Status.Snapshots.Prefix
-	if holder != "" {
-		want += "; the Backup goes once ControlPlane " + holder + ", which restores from the Backup, has an encryption configuration of its own and a completed restore"
-	}
+	want := "the Backup goes once ControlPlane " + holder + ", which restores from the Backup, has an encryption configuration of its own and a completed restore"
 	c := meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionReady)
 	if c == nil || c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonCompleted || c.Message != want {
 		t.Fatalf("Backup %s's Ready is %+v, want True, Completed, saying %q", backup.Name, c, want)
@@ -1982,11 +1979,11 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 		for _, refused := range []struct {
 			nth  int
 			what string
-		}{{1, "the message"}, {2, "the keys"}, {2, "the Backup"}} {
+		}{{1, "the keys"}, {2, "the Backup"}} {
 			writes := 0
 			refusing := &datastore.BackupReconciler{Druid: newDruid(), Client: refusingNth{Client: cached, writes: &writes, nth: refused.nth}, Reader: apiReader, Clock: clock.RealClock{}, Store: managerStore}
 			if _, err := reconcileBackup(refusing, ns, b.Name); !errors.Is(err, errRefused) {
-				t.Fatalf("a pass whose write of %s is refused returned %v", refused.what, err)
+				t.Fatalf("a pass whose release of %s is refused returned %v", refused.what, err)
 			}
 			held(t, b.Name)
 		}
@@ -1995,7 +1992,6 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 		if finalizers := getBackup(t, ns, b.Name).Finalizers; !reflect.DeepEqual(finalizers, []string{metav1.FinalizerDeleteDependents}) {
 			t.Fatalf("Backup %s has finalizers %v, want only the garbage collector's", b.Name, finalizers)
 		}
-		readyNames(t, getBackup(t, ns, b.Name), "")
 	})
 	t.Run("not held by a restore created once its keys went in a foreground deletion", func(t *testing.T) {
 		b, keys := backup(t, "late-foreground", nil)

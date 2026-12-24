@@ -12,7 +12,6 @@ import (
 	"path"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
@@ -972,13 +971,18 @@ func (r *BackupReconciler) release(ctx context.Context, backup *lodiav1alpha1.Ba
 		return ctrl.Result{}, err
 	}
 	at, status := where(backup.Status.Snapshots.SnapshotLocation), backup.Status.DeepCopy()
+	say := func(condition string, conditionStatus metav1.ConditionStatus, reason, message string) {
+		meta.SetStatusCondition(&status.Conditions, metav1.Condition{
+			Type: condition, Status: conditionStatus, Reason: reason, Message: message, ObservedGeneration: backup.Generation,
+		})
+	}
 	switch {
 	case decided.goes && !copyMarked(backup):
 		return r.markCopy(ctx, backup)
 	case decided.keep != "":
 		logf.FromContext(ctx).Info("keeping the copy", "location", at, "why", decided.keep)
 		if copyMarked(backup) {
-			setCopyDeleted(backup, status, metav1.ConditionFalse, lodiav1alpha1.ReasonKept, fmt.Sprintf("the copy at %s stays, since %s; without it again while the Backup is held, the copy goes", at, decided.keep))
+			say(lodiav1alpha1.ConditionCopyDeleted, metav1.ConditionFalse, lodiav1alpha1.ReasonKept, fmt.Sprintf("the copy at %s stays, since %s; without it again while the Backup is held, the copy goes", at, decided.keep))
 		}
 	}
 	keys := &metav1.PartialObjectMetadata{}
@@ -995,15 +999,19 @@ func (r *BackupReconciler) release(ctx context.Context, backup *lodiav1alpha1.Ba
 			return ctrl.Result{}, err
 		}
 	}
-	if decided.goes {
-		if holder != "" {
-			return ctrl.Result{}, r.copyDeleted(ctx, backup, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, fmt.Sprintf("the copy at %s goes once %s", at, neededBy(holder)))
-		}
+	waits := fmt.Sprintf("goes once ControlPlane %s, which restores from the Backup, has an encryption configuration of its own and a completed restore", holder)
+	switch {
+	case holder != "" && decided.goes:
+		return ctrl.Result{}, r.copyDeleted(ctx, backup, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, fmt.Sprintf("the copy at %s %s", at, waits))
+	case decided.goes:
 		if result, done, err := r.deleteCopy(ctx, backup, decided); !done || err != nil {
 			return result, err
 		}
-	} else {
-		setHolder(backup, status, holder)
+	default:
+		// CopyDeleted cannot name the holder where the copy stays, since that condition refuses every later restore (copyMarked).
+		if holder != "" {
+			say(lodiav1alpha1.ConditionReady, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, "the Backup "+waits)
+		}
 		if err := r.applyStatus(ctx, backup, status); err != nil || holder != "" {
 			return ctrl.Result{}, err
 		}
@@ -1014,28 +1022,6 @@ func (r *BackupReconciler) release(ctx context.Context, backup *lodiav1alpha1.Ba
 		}
 	}
 	return ctrl.Result{}, r.setFinalizer(ctx, backup, false)
-}
-
-func neededBy(holder string) string {
-	return fmt.Sprintf("ControlPlane %s, which restores from the Backup, has an encryption configuration of its own and a completed restore", holder)
-}
-
-// setHolder ends the message of Ready with the ControlPlane that holds a Backup, or with none.
-// CopyDeleted cannot name it where the copy stays, since that condition refuses every later restore (copyMarked).
-// The words before are read back, since the Job that they quote is gone.
-func setHolder(backup *lodiav1alpha1.Backup, status *lodiav1alpha1.BackupStatus, holder string) {
-	ready := meta.FindStatusCondition(status.Conditions, lodiav1alpha1.ConditionReady)
-	if ready == nil {
-		return
-	}
-	const held = "; the Backup goes once "
-	message, _, _ := strings.Cut(ready.Message, held)
-	if holder != "" {
-		message += held + neededBy(holder)
-	}
-	if message != ready.Message {
-		ready.Message, ready.ObservedGeneration = message, backup.Generation
-	}
 }
 
 // restoring names a ControlPlane that still needs the Backup: its restore is not complete, or it has no encryption configuration of its own yet.

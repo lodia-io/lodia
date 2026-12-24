@@ -149,18 +149,12 @@ func (r *BackupReconciler) markCopy(ctx context.Context, backup *lodiav1alpha1.B
 	return ctrl.Result{RequeueAfter: time.Second}, nil
 }
 
-// copyDeleted names what holds a copy that goes, so Ready no longer does.
-func (r *BackupReconciler) copyDeleted(ctx context.Context, backup *lodiav1alpha1.Backup, conditionStatus metav1.ConditionStatus, reason, message string) error {
-	status := backup.Status.DeepCopy()
-	setHolder(backup, status, "")
-	setCopyDeleted(backup, status, conditionStatus, reason, message)
-	return r.applyStatus(ctx, backup, status)
-}
-
-func setCopyDeleted(backup *lodiav1alpha1.Backup, status *lodiav1alpha1.BackupStatus, conditionStatus metav1.ConditionStatus, reason, message string) {
-	meta.SetStatusCondition(&status.Conditions, metav1.Condition{
-		Type: lodiav1alpha1.ConditionCopyDeleted, Status: conditionStatus, Reason: reason, Message: message, ObservedGeneration: backup.Generation,
+func (r *BackupReconciler) copyDeleted(ctx context.Context, backup *lodiav1alpha1.Backup, status metav1.ConditionStatus, reason, message string) error {
+	desired := backup.Status.DeepCopy()
+	meta.SetStatusCondition(&desired.Conditions, metav1.Condition{
+		Type: lodiav1alpha1.ConditionCopyDeleted, Status: status, Reason: reason, Message: message, ObservedGeneration: backup.Generation,
 	})
+	return r.applyStatus(ctx, backup, desired)
 }
 
 // deleteCopy makes one call to the store in a pass, and is done once a call finds the prefix empty.

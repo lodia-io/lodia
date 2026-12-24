@@ -16,7 +16,7 @@ paths:
   The other writers do it with `statuswrite.Refusing`.
   `CertificatesReady` is False as soon as one Secret cannot be written, and an object that another owner keeps is not there: a Secret, the `Etcd`, a Deployment, a route or its policy, a Service.
 - Tenant, whose `AccessReady` and `AddonsApplied` each say that every object is applied, applies past an object refused, and is True under a refusal only while every object refused exists and every other is applied, but for a workload that waits for its ConfigMap.
-- Nothing reads a condition's message, but for a `Backup`'s own writer, which takes off its `Ready` the holder that an earlier pass named there (`setHolder`).
+- Nothing reads a condition's message.
 - A writer held by `status.target.operatorRevision` reports what runs, at the generation its condition describes; the builder does so by the same function, as for any other wait ([decision](../../docs/decisions/held-writes-by-dry-run.md)).
   While a condition of its is not True or names a refusal (`contract.Refusals`), it sends, after the pass's last write, the grant's writes under that condition by dry run (`Pass.Try`), but for the request to etcd-druid, and runs Lodia's own checks on that render.
   A dry run refused is `Refused`, which holds every grant, and one that a webhook of the management cluster does not support (`apistatus.DryRunUnsupported`) is `RefusedBeforeHold`, which is granted in the window.

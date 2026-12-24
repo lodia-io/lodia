@@ -281,7 +281,6 @@ func TestTheAnnotationRemovedFromAKeptCopyLetsItGo(t *testing.T) {
 	s.annotate(t, lodiav1alpha1.KeepSnapshotsAnnotation, "")
 	s.pass(t, r)
 	s.holds(t, lodiav1alpha1.ReasonDeleting, "ControlPlane holder")
-	readyNames(t, s.get(t), "")
 	ownKeys(t, holder)
 	completeRestore(t, holder, s.backup)
 	s.passUntilGone(t, r)
