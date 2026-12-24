@@ -102,7 +102,7 @@ To start the container once more, give it another name than `read`, in every lin
 If no pod runs, only a new `sa-keys` helps.
 Every ServiceAccount token stops working.
 Pods get new ones within a day, and Lodia replaces those of [components](../guides/access.md#for-a-component) within ten minutes.
-Others have to be asked for again.
+Others must be asked for again.
 To make the new `sa-keys`:
 
 ```sh
@@ -121,7 +121,7 @@ The nodes stay.
 
 First set `spec.health.holdControllerManager: false`, or Lodia takes the cut-off nodes for a broken link and none can join.
 Then make a new CA.
-Every node has to [join again](../guides/join-nodes.md), and everybody has to fetch a new kubeconfig:
+Every node must [join again](../guides/join-nodes.md), and everybody must fetch a new kubeconfig:
 
 ```sh
 ca=cakey-cluster
@@ -134,16 +134,21 @@ put "prod-eu-$ca.yaml"
 ```
 
 Once the nodes have joined, set `holdControllerManager` back to `true`.
+Then restart the API server, so that a node you missed shows `NotReady`:
+
+```sh
+kubectl -n team-a rollout restart deployment/prod-eu-kube-apiserver
+```
 
 ### cakey-front-proxy and cakey-tunnel
 
-Make a new CA in the same way, with `ca=cakey-front-proxy` or `ca=cakey-tunnel` in the first line.
+Make a new CA the same way, with `ca=cakey-front-proxy` or `ca=cakey-tunnel` in the first line.
 With a new `cakey-tunnel`, the cluster's pods lose the API for up to ten minutes.
 An extension API server that keeps the front proxy's CA in a file of its own needs the new one by hand.
 
 ### cakey-etcd
 
-Make a new CA in the same way, with `ca=cakey-etcd` in the first line.
+Make a new CA the same way, with `ca=cakey-etcd` in the first line.
 The API is down for a minute or two, and no data is lost.
 
 Of three members only `prod-eu-etcd-2` restarts, and the others refuse its certificate.
@@ -156,7 +161,7 @@ kubectl -n team-a delete pod prod-eu-etcd-0 prod-eu-etcd-1
 ### cakey-kubeconfig-requests
 
 Lodia makes a new one by itself.
-The kubeconfigs that people have already work until they expire, and only a [rotation](../guides/rotate-credentials.md) ends them sooner.
+Existing kubeconfigs work until they expire, and only a [rotation](../guides/rotate-credentials.md) ends them sooner.
 
 ### client-ca, together with the kubelet signer or cakey-client
 
@@ -187,7 +192,7 @@ for key in tls replaced; do
 grep -c 'BEGIN CERTIFICATE' root.crt ca.crt
 ```
 
-If one of the two counts is 0, stop: something was not read, and the errors say what.
+If either count is 0, stop: something was not read, and the errors say what.
 Mend that, such as a busy port 6443, and begin again in a new folder.
 Only if the cluster's API no longer answers, or Lodia's kubeconfig is gone or refused, [replace the cluster](../guides/replace.md) from a `Backup`.
 

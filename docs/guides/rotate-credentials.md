@@ -5,7 +5,8 @@ description: "End a leaked kubeconfig of a hosted Kubernetes cluster, or replace
 # Rotate credentials
 
 Lodia renews certificates by itself, and no node notices.
-About every eight months that restarts etcd, whatever the maintenance window says, and on Kubernetes 1.35 and 1.36 the API server, too.
+About every eight months that restarts etcd, whatever the maintenance window says.
+Where konnectivity is older than v0.37.3, as on Kubernetes 1.35 and 1.36, the API server restarts, too.
 With a single etcd the API is then gone for about 20 seconds.
 
 Rotate when something has leaked, or before a CA expires.

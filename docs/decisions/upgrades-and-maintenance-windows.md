@@ -48,7 +48,7 @@ Lodia never writes `spec`: an automatic patch moves `status.target.version`.
 
 - **Minor upgrades that Lodia starts:** a minor can drop an API that a workload uses, so the owner asks for each in `spec.version`.
 - **An endpoint's move that a waiting tenant renders without a grant:** two controllers would patch an address into the objects of another release.
-- **A reason in `status.target`:** it repeated `Progressing`, the one place that says why a change waits.
+- **A reason in `status.target`:** it repeated `Progressing`, which says why a change waits.
 
 ## Consequences
 
@@ -56,7 +56,7 @@ Lodia never writes `spec`: an automatic patch moves `status.target.version`.
   A refused file does not hold it up.
   Only the repair's annotation goes into the stored Deployment, on which the pods restart.
 - Both repairs wait for `CertificatesReady` and `DatastoreReady`, and while a file of that Deployment is missing or another owner's.
-- A renewal restarts etcd outside the window, and the API server on 1.35 and 1.36, [about every eight months](../guides/rotate-credentials.md).
+- A renewal restarts etcd outside the window, and the API server where konnectivity is older than v0.37.3, [about every eight months](../guides/rotate-credentials.md).
 
 ## Code
 
