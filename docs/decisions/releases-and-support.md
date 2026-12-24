@@ -6,10 +6,11 @@ Decided 2026-10-25.
 
 - **What ships:** three images and the chart, all in `ghcr.io/lodia-io`.
   `ko` builds the images for amd64 and arm64 on distroless, each with [an SBOM](https://ko.build/features/sboms/), and the chart names them by digest.
+- **`lodia-signer` and `lodia-exec` change only with what they are built from:** `.ko.yaml` keeps out the commit that Go [writes](https://pkg.go.dev/cmd/go@go1.27.5#hdr-Compile_packages_and_dependencies) into a program.
 - **Two tags at one commit** cut it, `v<version>` and `api/v<version>`, both signed by the maintainer.
   The second is [how Go finds](https://go.dev/ref/mod#vcs-version) the version of a module in a subdirectory.
   A ruleset keeps both from being moved or deleted.
-- **The tag is checked before it is pushed**, with `make release-check`, and once more by the workflow.
+- **The tag is checked before it is pushed**, with `make release-check`, and again by the workflow.
   Its commit has to be on `main`, with CI and every nightly green at it.
 - **The GitHub release comes last.**
   The workflow pushes all four, pulls them with no credentials, signs them, attests where they came from, and [verifies all that](../install/verify.md) as a user does.
@@ -18,19 +19,19 @@ Decided 2026-10-25.
   Its version is `0.0.0-<time>-<commit>`, [Go's form](https://go.dev/ref/mod#pseudo-versions) for a commit with no release before it, and its chart goes to `charts-dev`.
   It is [for trying things out](../install/README.md#a-build-of-main), and nothing deletes it.
 - **Lodia's CRDs are templates of the chart**, and they stay when the chart is uninstalled.
-- **Renovate** opens its pull requests once a week, most small updates in one; a fix for a security alert comes at any time.
+- **Renovate** opens its pull requests once a week, most small updates in one, and a fix for a security alert at any time.
 - **Support:** until 1.0 only the newest release gets fixes, from 1.0 on the two newest minors.
 
 ## Why
 
-- A signature without a key leaves no key to guard or to replace.
-- What a user checks in a signature is the tag, so a tag has to mean one commit for good.
-  What is wrong with it therefore has to be found before the push.
-- The order keeps a release from existing while somebody cannot pull it or verify it.
+- With the commit in those two, every release would restart each API server, scheduler and node proxy.
+- Without a key there is none to guard or replace.
+- A user checks the tag in a signature, so a tag has to mean one commit for good, and its faults to be found before the push.
+- With the release last, none exists that somebody cannot pull or verify.
 - Helm [never upgrades](https://github.com/helm/helm-www/blob/d869ccd3db838b63cee08bffb8400e1a9221c3ee/docs/topics/charts.mdx?plain=1#L1052-L1056) what is in a chart's `crds/`.
   With old CRDs the API server refuses an apply that carries a new field, the operator's own too, and [drops](https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definitions/#field-pruning) it from other writes.
   As templates they come with the operator that needs them.
-- A fix on `main` helps nobody until the next release, unless it can be installed.
+- Without builds of `main` a fix helps nobody until the next release.
   [Envoy Gateway](https://github.com/envoyproxy/gateway/blob/01556dfc50dae02bbfc224de407888a043f314e7/.github/workflows/build_and_test.yaml) waits for its tests before it publishes `main`, and [Cilium](https://github.com/cilium/cilium/blob/c654121f77d16598b823da51910ba7219ab9a1de/.github/workflows/push-chart-ci.yaml) has another address for such charts.
 
 ## Rejected
@@ -48,16 +49,15 @@ Decided 2026-10-25.
 
 - A breaking change is a pull request whose title has a `!`.
   Without one the next release takes over the tenants of the last, which [a nightly test](../../test/e2e/README.md#what-each-run-proves) holds.
-  The release notes are GitHub's list of those titles since the last release, which shows nothing else of a commit.
-  So the maintainer writes above it what is new and what to do before the upgrade.
-- etcd-druid's chart, image and Go module move in one pull request, never apart.
-  Its CRDs are in its own chart's `crds/`, so [people apply them](../install/upgrade.md) before the upgrade, and the release notes say when.
+  The release notes are GitHub's list of those titles alone, so the maintainer writes above it what is new and what to do before the upgrade.
+- etcd-druid's chart, image and Go module move in one pull request.
+  [People apply its CRDs](../install/upgrade.md) before the upgrade, and the release notes say when.
 - Not built: OpenSSF's Scorecard, published from CI.
 
 ## Code
 
 - `.github/workflows/release.yml` — the release, whose order `TestTheReleaseWorkflowRunsItsStepsInOrder` holds.
-- The job `publish` of `.github/workflows/ci.yml` — the build of each commit of `main`, held by `hack/releasecheck/mainbuild_test.go`.
+- The job `publish` of `.github/workflows/ci.yml` — the builds of `main`, held by `hack/releasecheck/mainbuild_test.go`.
 - `hack/releasecheck` — the check of a tag.
 - `.ko.yaml`, the `release-*` targets of the `Makefile`, `.github/renovate.json5`.
 - [CONTRIBUTING](../../CONTRIBUTING.md#releasing) — how to cut one, and what to do when a run fails.

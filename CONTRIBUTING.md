@@ -100,5 +100,6 @@ A run that fails:
   A refusal on the commit's content never reaches the workflow, because `make release-check` refuses it before the push.
 - Any other failure: fix it on `main` and cut the next pre-release the same way, `v0.1.0-alpha.2` after `v0.1.0-alpha.1`.
   The failed tags stay, because the tag ruleset `release-tags` blocks moving and deleting them.
-  Delete the failed run's versions from the four packages by hand, with a classic token that has `read:packages` and `delete:packages` ([the endpoint](https://github.com/github/rest-api-description/blob/c9c95fe34ced05fe076001f5c55704742bc8e7f8/descriptions/api.github.com/api.github.com.2022-11-28.yaml#L41855-L41859)), so that no unsigned, unreleased chart stays installable.
+  Delete the failed run's versions of `charts/lodia` and `lodia` by hand, with a classic token that has `read:packages` and `delete:packages` ([the endpoint](https://github.com/github/rest-api-description/blob/c9c95fe34ced05fe076001f5c55704742bc8e7f8/descriptions/api.github.com/api.github.com.2022-11-28.yaml#L41855-L41859)), so that no unsigned, unreleased chart stays installable.
+  Leave those of `lodia-signer` and `lodia-exec`: another release or a build of `main` may run the same digest.
   Never delete a package whole: it holds the other releases and the builds of `main`.

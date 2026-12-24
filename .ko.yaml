@@ -5,3 +5,11 @@ builds:
     main: ./cmd/lodia
     ldflags:
       - -X main.version={{.Env.VERSION}}
+  - id: lodia-signer
+    main: ./cmd/lodia-signer
+    flags:
+      - -buildvcs=false
+  - id: lodia-exec
+    main: ./cmd/lodia-exec
+    flags:
+      - -buildvcs=false
