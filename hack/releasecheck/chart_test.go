@@ -340,6 +340,7 @@ func TestVerifyReleaseChecksTheRenderOfTheChartItPackaged(t *testing.T) {
 			archive := filepath.Join(box.release, "lodia-0.0.0-verify.tgz")
 			want := lines(
 				"VERSION=v0.0.0-verify KO_DOCKER_REPO="+imageRegistry+" ko build --push=false --base-import-paths --platform=linux/amd64,linux/arm64 --tags=0.0.0-verify ./cmd/lodia ./cmd/lodia-signer ./cmd/lodia-exec",
+				"VERSION=v0.0.1-verify KO_DOCKER_REPO="+imageRegistry+" ko build --push=false --base-import-paths --platform=linux/amd64,linux/arm64 --tags=0.0.1-verify ./cmd/lodia-signer ./cmd/lodia-exec",
 				"helm template lodia "+archive+" --namespace lodia-system",
 			)
 			if calls != want {

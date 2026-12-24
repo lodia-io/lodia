@@ -45,6 +45,7 @@ IMAGE_REGISTRY = ghcr.io/lodia-io
 CHART_REGISTRY = ghcr.io/lodia-io/charts
 PLATFORMS = linux/amd64,linux/arm64
 KO_PUSH ?= true
+IMAGES = LODIA_IMAGE:lodia SIGNER_IMAGE:lodia-signer EXEC_IMAGE:lodia-exec
 HELM_PUSH ?= false
 RELEASE_DIR ?= work/release
 IMAGES_ENV = $(RELEASE_DIR)/images.env
@@ -214,17 +215,22 @@ release-login: ## log in to the registry of IMAGE_REGISTRY as $$GITHUB_ACTOR wit
 	@printf '%s' "$$GITHUB_TOKEN" | helm registry login $(firstword $(subst /, ,$(CHART_REGISTRY))) --username "$$GITHUB_ACTOR" --password-stdin
 
 .PHONY: release-images
-release-images: ## build the three images with ko for PLATFORMS, tagged CHART_VERSION, pushed unless KO_PUSH=false, and write the reference of each by its digest to $(IMAGES_ENV); each digest is the one ko printed for the repository of that image, whatever the order of ko's output
+release-images: ## build the three images, or those of IMAGES, with ko for PLATFORMS, tagged CHART_VERSION, pushed unless KO_PUSH=false, and write the reference of each by its digest to $(IMAGES_ENV); each digest is the one ko printed for the repository of that image, whatever the order of ko's output
 	@[ -n "$(TAG)" ] || { echo "usage: make release-images TAG=vX.Y.Z [KO_PUSH=false]"; exit 1; }
 	mkdir -p $(RELEASE_DIR)
 	rm -f $(IMAGES_ENV) $(CHART_ENV)
-	refs="$$(VERSION=$(TAG) KO_DOCKER_REPO=$(IMAGE_REGISTRY) $(KO) build --push=$(KO_PUSH) --base-import-paths --platform=$(PLATFORMS) --tags=$(CHART_VERSION) ./cmd/lodia ./cmd/lodia-signer ./cmd/lodia-exec)" && \
+	refs="$$(VERSION=$(TAG) KO_DOCKER_REPO=$(IMAGE_REGISTRY) $(KO) build --push=$(KO_PUSH) --base-import-paths --platform=$(PLATFORMS) --tags=$(CHART_VERSION) $(foreach image,$(IMAGES),./cmd/$(lastword $(subst :, ,$(image)))))" && \
 	digest() { printf '%s\n' "$$refs" | awk -v repository="$(IMAGE_REGISTRY)/$$1" '{ at = index($$0, "@"); name = substr($$0, 1, at - 1); sub(/:[^\/]*$$/, "", name); if (name == repository) print substr($$0, at + 1) }'; } && \
-	for entry in LODIA_IMAGE:lodia SIGNER_IMAGE:lodia-signer EXEC_IMAGE:lodia-exec; do \
+	for entry in $(IMAGES); do \
 		digest="$$(digest $${entry#*:})"; \
 		[ "$$(printf '%s\n' "$$digest" | grep -c .)" = 1 ] && printf '%s\n' "$$digest" | grep -Eqx 'sha256:[0-9a-f]{64}' || { echo "ko printed [$$digest] for $(IMAGE_REGISTRY)/$${entry#*:}, want one digest" >&2; exit 1; }; \
 		echo "$${entry%:*}=$(IMAGE_REGISTRY)/$${entry#*:}@$$digest"; \
 	done > $(IMAGES_ENV).tmp && mv $(IMAGES_ENV).tmp $(IMAGES_ENV)
+
+.PHONY: release-digests-check
+release-digests-check: ## fail unless every image of $(IMAGES_ENV) but the operator's keeps its digest when it is built with no push under another TAG and where git finds no commit
+	GIT_DIR=/nonexistent $(MAKE) --no-print-directory release-images TAG=v0.0.1-verify KO_PUSH=false RELEASE_DIR=$(RELEASE_DIR)/again IMAGES='$(filter-out LODIA_IMAGE:%,$(IMAGES))'
+	grep -v '^LODIA_IMAGE=' $(IMAGES_ENV) | diff - $(RELEASE_DIR)/again/images.env || { echo "an image changes with the commit or the version that it is built at, so each release would restart the pods that run it"; exit 1; }
 
 .PHONY: release-chart
 release-chart: ## package the chart as version and appVersion CHART_VERSION into $(RELEASE_DIR)/lodia-CHART_VERSION.tgz, with the digests of $(IMAGES_ENV) in its values.yaml, after checking the vendored etcd-druid chart; its values.yaml must differ from the tree's in the three digest lines alone; every file in it and the archive itself are dated at the commit, with git, touch and helm push under TZ=UTC0 whatever the host's zone, so that one commit packages to one archive and pushes to one manifest; HELM_PUSH=true pushes it to oci://$(CHART_REGISTRY) and writes $(CHART_ENV) with its reference by the digest helm push prints
@@ -301,8 +307,9 @@ release-verify-attestations: ## run what a user runs for TAG, with the repositor
 .PHONY: verify-release
 verify-release: TAG = v0.0.0-verify
 verify-release: RELEASE_DIR = work/verify-release
-verify-release: ## the release's images built with no push, its chart packaged with their digests and the render check of that chart
+verify-release: ## the release's images built with no push, the check that lodia-signer and lodia-exec keep their digests at another commit and version, the chart packaged with the digests and the render check of that chart
 	$(MAKE) --no-print-directory release-images TAG=$(TAG) KO_PUSH=false RELEASE_DIR=$(RELEASE_DIR)
+	$(MAKE) --no-print-directory release-digests-check RELEASE_DIR=$(RELEASE_DIR)
 	$(MAKE) --no-print-directory release-chart TAG=$(TAG) RELEASE_DIR=$(RELEASE_DIR)
 	$(MAKE) --no-print-directory release-render-check CHART=$(RELEASE_DIR)/lodia-$(CHART_VERSION).tgz RELEASE_DIR=$(RELEASE_DIR)
 
