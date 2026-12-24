@@ -329,8 +329,8 @@ func TestWhatIsNotWrittenLeavesOutOnlyWhatMountsIt(t *testing.T) {
 	}
 }
 
-func image(d *appsv1.Deployment, image string) *appsv1.Deployment {
-	d.Spec.Template.Spec.Containers[0].Image = image
+func nextImage(d *appsv1.Deployment) *appsv1.Deployment {
+	d.Spec.Template.Spec.Containers[0].Image = "example.com/main:v2"
 	return d
 }
 
@@ -452,7 +452,7 @@ func TestADeploymentThatIsLeftOutIsRepairedWhileEveryFileThatTheStoredOneMountsI
 			for what, answer := range row.on {
 				c.on[what] = func() error { return answer }
 			}
-			objects = append(objects, objectwrite.Object{Render: image(deployment(cp, "main", mounted...), "example.com/main:v2"), Repair: restart(row.repair)})
+			objects = append(objects, objectwrite.Object{Render: nextImage(deployment(cp, "main", mounted...)), Repair: restart(row.repair)})
 			ctx, pass := c.pass(t, cp, row.held)
 			results := pass.Apply(ctx, objects...)
 			expect(t, "the pass left", outcomes(results), row.left)
@@ -473,7 +473,7 @@ func TestADeploymentThatWasLeftOutAndRepairedIsAppliedWholeOnceItsFileIs(t *test
 	c.apply(t, cp, file(cp, "file", "a"), deployment(cp, "main", "file"))
 	objects := []objectwrite.Object{
 		{Render: file(cp, "file", "b")},
-		{Render: image(deployment(cp, "main", "file"), "example.com/main:v2"), Repair: restart("now")},
+		{Render: nextImage(deployment(cp, "main", "file")), Repair: restart("now")},
 	}
 	c.on["ConfigMap file"] = func() error { return denied }
 	ctx, pass := c.pass(t, cp, false)
@@ -543,7 +543,7 @@ func TestADeploymentWhoseOwnApplyIsRefusedIsRepaired(t *testing.T) {
 			for _, n := range row.mounted {
 				objects = append(objects, objectwrite.Object{Render: file(cp, n, "a")})
 			}
-			objects = append(objects, objectwrite.Object{Render: image(deployment(cp, "main"), "example.com/main:v2"), Repair: restart(row.repair)})
+			objects = append(objects, objectwrite.Object{Render: nextImage(deployment(cp, "main")), Repair: restart(row.repair)})
 			ctx, pass := c.pass(t, cp, false)
 			results := pass.Apply(ctx, objects...)
 			expect(t, "the pass left", outcomes(results), row.left)
@@ -575,7 +575,7 @@ func TestARepairThatIsThereIsNotSentAgainWhileTheRefusalStands(t *testing.T) {
 	cp := controlPlane(t)
 	c := started()
 	c.apply(t, cp, deployment(cp, "main"))
-	o := objectwrite.Object{Render: image(deployment(cp, "main"), "example.com/main:v2"), Repair: restart("now")}
+	o := objectwrite.Object{Render: nextImage(deployment(cp, "main")), Repair: restart("now")}
 	c.on["Deployment main"] = func() error { return denied }
 	for _, sent := range [][]string{{"Deployment main", "patch of Deployment main"}, {"Deployment main"}, {"Deployment main"}} {
 		ctx, pass := c.pass(t, cp, false)

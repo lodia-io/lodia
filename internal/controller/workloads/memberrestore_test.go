@@ -190,7 +190,7 @@ func refusedUntil(t *testing.T, b *controlplane.Reconciler, cp *lodiav1alpha1.Co
 	t.Helper()
 	testenv.Eventually(t, func() error {
 		if _, err := reconcile(t, b, cp); !apistatus.Refused(err) {
-			return fmt.Errorf("a pass whose Deployment is refused returned %v", err)
+			return fmt.Errorf("a pass whose Deployment is refused returned %w", err)
 		}
 		return holds()
 	})
