@@ -6,7 +6,7 @@ description: "Every alert of Lodia: what it means for the cluster, how urgent it
 
 `metrics.rules.enabled` turns on the chart's 23 alerts for prometheus-operator.
 
-**Critical** means that a cluster's API, its etcd, the link to its nodes or Lodia itself is down.
+**Critical** means that a cluster's API, etcd, the link to its nodes or Lodia itself is down.
 **Warning** can wait until morning.
 An alert outlives its cause by four minutes.
 A paused cluster raises almost none.
@@ -96,7 +96,7 @@ Act before it is [full](../runbooks/etcd-full.md).
 ### LodiaEtcdMemberRestored
 
 Warning, for a day.
-etcd lost its data and came back from its snapshots.
+etcd lost its data and came back from snapshots.
 The last few minutes' writes are lost: tell the cluster's owner.
 
 ### LodiaEtcdMemberStartedEmpty
@@ -149,7 +149,7 @@ The message of `Progressing` says why.
 
 Warning, after 15 minutes.
 Failed or paused clusters hold every maintenance slot, so Lodia updates no other.
-Mend them as in [An upgrade is stuck](../runbooks/stuck-upgrade.md):
+Find and mend them, as in [An upgrade is stuck](../runbooks/stuck-upgrade.md):
 
 ```sh
 kubectl get controlplanes -A -o jsonpath=\
@@ -159,7 +159,7 @@ kubectl get controlplanes -A -o jsonpath=\
 ### LodiaKubernetesEndOfSupport
 
 Warning, from 30 days before the date.
-Its Kubernetes version goes out of support.
+The cluster's Kubernetes goes out of support.
 [Upgrade it](../guides/upgrade-kubernetes.md).
 
 ## Certificates
