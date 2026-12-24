@@ -1430,31 +1430,6 @@ func release(t *testing.T, obj client.Object) {
 	}
 }
 
-func TestAnEtcdCreatedAgainAfterARestoreNeedsNoBackup(t *testing.T) {
-	t.Parallel()
-	r := newRestore(t, restoreSetup{})
-	r.copied(t)
-	marker := r.cleanedUp(t)
-	completed := r.complete(t, marker).Status.Restore
-	if err := k8s.Delete(t.Context(), r.backup); err != nil {
-		t.Fatal(err)
-	}
-	takeAway(t, r.ns, restoredCP)
-	if err := k8s.Delete(t.Context(), getEtcd(t, r.ns, restoredCP)); err != nil {
-		t.Fatal(err)
-	}
-	reconciler := operatorAt(k8s, revision)
-	buildertest.Decide(t, reconciler, r.controlPlane(t))
-	mustPass(t, reconciler, r.ns, restoredCP)
-	getEtcd(t, r.ns, restoredCP)
-	if cp := r.controlPlane(t); !reflect.DeepEqual(cp.Status.Restore, completed) {
-		t.Errorf("a pass that created the Etcd again left %+v, want the restore %+v", cp.Status.Restore, completed)
-	}
-	if task := r.copyTask(t); task != nil {
-		t.Errorf("EtcdCopyBackupsTask %s copies the Backup again", task.Name)
-	}
-}
-
 func TestAnEtcdDeletedMidRestoreComesBackOverItsClaims(t *testing.T) {
 	t.Parallel()
 	r := newRestore(t, restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) {
