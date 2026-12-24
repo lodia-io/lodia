@@ -142,8 +142,8 @@ func TestTheCleanupDeletesWhatBindsTheDataToItsSource(t *testing.T) {
 		}
 	}
 
-	keys, revision, err := restore.Cleanup(ctx, etcd, "5e1f7c3a-0000-4000-8000-0000000000aa", []byte(`{}`))
-	if err != nil || revision == 0 || keys < int64(len(deleted)) {
+	keys, revision, err := restore.Cleanup(ctx, etcd, 10*time.Second, "5e1f7c3a-0000-4000-8000-0000000000aa", []byte(`{}`))
+	if err != nil || keys < int64(len(deleted)) {
 		t.Fatalf("the cleanup deleted %d keys at revision %d, %v; want at least %d", keys, revision, err, len(deleted))
 	}
 	for _, o := range deleted {

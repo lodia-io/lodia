@@ -12,8 +12,9 @@ Decided 2026-10-27.
   A component that signs in through `spec.apiServer.authentication.jwt` is not held back, so [the guide](../guides/replace.md) stops it first.
 - **Its identity is new:** PKI makes new CAs and keys, and adopts none that it finds under its names.
   So the old nodes join again.
-- **One etcd transaction unbinds the data before any API server reads it.**
-  It deletes the source's Nodes, the Leases of its nodes and components, certificate requests and bootstrap tokens, and leaves a key that says so.
+- **The data is unbound before any API server reads it.**
+  Lodia deletes the source's Nodes, the Leases of its nodes and components, certificate requests and bootstrap tokens, and at the end leaves a key that says so.
+  Each etcd transaction deletes at most 1,000 keys, and nothing once that key exists.
 - **`DatastoreReady` waits for a full snapshot taken after that.**
   So a member that loses its disk later never brings the source's data back.
   Lodia asks the etcd only until `status.restore` is on record, and a record that is lost comes back from the key.
@@ -34,6 +35,7 @@ Decided 2026-10-27.
 - **Holding the controller manager by its Lease,** as for [silent nodes](controller-manager-hold.md): that fails open by design, and races the first start.
 - **The release as an annotation:** it falls away once its applier stops naming it, and the schema cannot check it.
   A field of `spec` that moves one way fails loudly.
+- **One transaction for the whole clean-up:** the sidecar [replays no more than 10,240 operations](etcd-druid-assumptions.md#snapshots-and-restores) of one, so a cluster of about 5,000 nodes could not be restored.
 - **The clean-up recorded in `status`:** a status is lost when the management cluster moves, and a key in etcd is not.
 
 ## Consequences

@@ -22090,7 +22090,7 @@ tests:
               severity: critical
             exp_annotations: &a71
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiacachebehind'
-              summary: 'Lodia''s cache has been behind its own writes for more than 5 minutes, so clusters wait.'
+              summary: 'For more than 5 minutes Lodia''s cache has been behind its own writes, or Lodia could not list a kind at its start, so clusters wait.'
       - eval_time: 10m
         alertname: LodiaCacheBehind
         exp_alerts:

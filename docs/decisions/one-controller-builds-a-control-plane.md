@@ -16,7 +16,7 @@ A pass takes these steps:
 
 Its rules:
 
-- **Nothing acts on a decision that is not on record**, so a new process goes on where the last one stopped.
+- **Nothing acts on a decision that is not on record**, so a new process goes on where the last stopped.
 - **To decide again on what was just written moves nothing.**
   Otherwise two passes would write in turns for ever.
 - **A part leaves the status to the pass, and stops no other part.**
@@ -55,13 +55,14 @@ Its rules:
 
 - A webhook that hangs holds each worker whose pass writes what it checks, for 220 seconds, dry runs included.
   After a start each object is sent once, so all tenants wait, and what runs goes on.
-- A failed pass comes back after a second, then after twice as long each time, up to a minute.
+- A failed pass comes back after a second, then after twice as long, up to a minute.
 
 ## Code
 
 - `internal/controller/controlplane` — the pass, held by `controlplane_test.go`.
-  `TestAPassOverWhatAWholePassWroteMovesNothing` and `expectNoMoveAfter` hold the second rule.
+  `TestAPassOverWhatAWholePassWroteMovesNothing` holds the second rule.
 - `internal/controller/lifecycle` — the decision, its fence and the write.
+  `expectNoMoveAfter` holds the second rule there.
 - `internal/controller/workloads` — the parts `Expose` and `Deploy`, and `End`.
 - `internal/controller/pki/answer.go` — PKI's part: `Answer`, held by `answer_test.go`.
 - `internal/controller/datastore` — etcd's part: `Look`, `Build` and `Finalize`.
