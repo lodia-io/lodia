@@ -33,10 +33,12 @@ import (
 // (docs/decisions/no-system-masters.md).
 const bootstrapLifetime = 10 * time.Minute
 
-// bindings are named as whom they bind.
-var bindings = []struct {
+// binding is named as whom it binds.
+type binding struct {
 	name, kind, role string
-}{
+}
+
+var bindings = []binding{
 	{contract.OperatorUser, rbacv1.UserKind, "cluster-admin"},
 	{contract.ClusterAdminsGroup, rbacv1.GroupKind, "cluster-admin"},
 	{contract.KubeletAPIAdminsGroup, rbacv1.GroupKind, "system:kubelet-api-admin"},
@@ -94,8 +96,9 @@ func (r *Reconciler) access(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 
 // bind applies the bindings as lodia:operator and, where that is forbidden, with a certificate that is never stored
 // (docs/decisions/no-system-masters.md).
+// Without an error each has been asked for, so none is missing without a refusal.
 func (r *Reconciler) bind(ctx context.Context, cp *lodiav1alpha1.ControlPlane, tenant tenantAPI, kubeconfig []byte) ([]*failure, error) {
-	refused, err := applyBindings(ctx, tenant, true)
+	refused, unasked, err := applyBindings(ctx, tenant, bindings, true)
 	// A Forbidden ended the apply, so it is the last one.
 	last := len(refused) - 1
 	if last < 0 || !apierrors.IsForbidden(refused[last]) {
@@ -104,10 +107,11 @@ func (r *Reconciler) bind(ctx context.Context, cp *lodiav1alpha1.ControlPlane, t
 	masters, err := r.bootstrap(ctx, cp, kubeconfig)
 	if err != nil {
 		refused[last].err = errors.Join(refused[last].err, fmt.Errorf("lodia:operator is forbidden, and no bootstrap certificate can be issued: %w", err))
-		return refused, nil
+		more, _, err := applyBindings(ctx, tenant, unasked, false)
+		return append(refused, more...), err
 	}
 	defer masters.Close()
-	again, err := applyBindings(ctx, tenantAPI{client: masters, seen: map[entry]*object{}, kept: tenant.kept}, false)
+	again, _, err := applyBindings(ctx, tenantAPI{client: masters, seen: map[entry]*object{}, kept: tenant.kept}, bindings, false)
 	switch {
 	// Without an answer the refusals of lodia:operator stand.
 	case err != nil && len(again) == 0:
@@ -151,30 +155,30 @@ func (r *Reconciler) bootstrap(ctx context.Context, cp *lodiav1alpha1.ControlPla
 }
 
 // applyBindings goes on past a binding that the tenant refuses, and stops at one without an answer.
-func applyBindings(ctx context.Context, a tenantAPI, forbiddenStops bool) ([]*failure, error) {
+// Where a Forbidden stops it, too, it returns those that it has not asked for: lodia:operator gets one for every binding once its own is gone.
+func applyBindings(ctx context.Context, a tenantAPI, wanted []binding, forbiddenStops bool) ([]*failure, []binding, error) {
 	var refused []*failure
-	for _, b := range bindings {
+	for i, b := range wanted {
 		rendered, err := runtime.DefaultUnstructuredConverter.ToUnstructured(rbacv1ac.ClusterRoleBinding(b.name).
 			WithLabels(map[string]string{lodiav1alpha1.ManagedByLabel: lodiav1alpha1.ManagedBy}).
 			WithSubjects(rbacv1ac.Subject().WithKind(b.kind).WithAPIGroup(rbacv1.GroupName).WithName(b.name)).
 			WithRoleRef(rbacv1ac.RoleRef().WithAPIGroup(rbacv1.GroupName).WithKind("ClusterRole").WithName(b.role)))
 		if err != nil {
-			return refused, err
+			return refused, nil, err
 		}
 		if err = a.apply(ctx, &unstructured.Unstructured{Object: rendered}, true); err == nil {
 			continue
 		}
 		f, ok := errors.AsType[*failure](err)
 		if !ok || f.verdict == "" {
-			return refused, err
+			return refused, nil, err
 		}
 		refused = append(refused, f)
-		// lodia:operator gets it for every binding once its own is gone.
 		if forbiddenStops && apierrors.IsForbidden(err) {
-			break
+			return refused, wanted[i+1:], nil
 		}
 	}
-	return refused, nil
+	return refused, nil, nil
 }
 
 // settle waits for the tenant's authorizer, which learns of a new binding by a watch and refuses lodia:operator until then.

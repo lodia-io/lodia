@@ -170,6 +170,63 @@ func TestARefusedBindingBesideOneWithoutAnAnswerKeepsATrueAccessReadyAlone(t *te
 	}
 }
 
+func TestNoBindingIsMissingUnderATrueAccessReadyWhileNoBootstrapIsIssued(t *testing.T) {
+	const operator, kubelets, inLog = "ClusterRoleBinding lodia:operator is refused by the tenant's API server; ", "ClusterRoleBinding lodia:kubelet-api-admins is refused by the tenant's API server; ", "the reason is in Lodia's log"
+	for _, c := range []struct {
+		name string
+		kept []metav1.Condition
+	}{
+		{"a wait", []metav1.Condition{accessReady(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer, "waits", 2)}},
+		{"no condition", nil},
+		{"True", []metav1.Condition{accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonBound, allBound, 1)}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var allowed, made atomic.Bool
+			api := standingIn(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				missing := strings.HasSuffix(r.URL.Path, "/lodia:kubelet-api-admins") && !made.Load()
+				switch {
+				case r.Method == http.MethodPatch && (strings.HasSuffix(r.URL.Path, "/lodia:operator") || missing && !allowed.Load()):
+					answerStatus(http.StatusForbidden, metav1.StatusReasonForbidden)(w, r)
+				case r.Method == http.MethodGet && missing:
+					answerStatus(http.StatusNotFound, metav1.StatusReasonNotFound)(w, r)
+				default:
+					made.Store(made.Load() || missing)
+					answerEmpty(w, r)
+				}
+			}))
+			cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", UID: "a7", Generation: 2}}
+			cp.Status.Conditions = c.kept
+			r := &Reconciler{Reader: fake.NewClientBuilder().Build(), Clock: clock.RealClock{}}
+			for _, pass := range []struct {
+				allowed bool
+				refused int
+				want    metav1.Condition
+			}{
+				{false, 2, accessReady(metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, operator+kubelets+inLog, 2)},
+				{true, 1, accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allBound+"; "+operator+inLog, 2)},
+			} {
+				allowed.Store(pass.allowed)
+				api.seen = map[entry]*object{}
+				found, _, refusals, err := r.access(t.Context(), cp, api, nil, nil)
+				got := accessAfter(cp, found)
+				if !equality.Semantic.DeepEqual(got, pass.want) {
+					t.Errorf("after a pass that may make the missing binding, %t, AccessReady is %+v, want %+v", pass.allowed, got, pass.want)
+				}
+				if err != nil || len(refusals) != pass.refused {
+					t.Fatalf("a pass that may make the missing binding, %t, returned %v, %v, want %d refusals", pass.allowed, joined(refusals), err, pass.refused)
+				}
+				if said := strings.Count(joined(refusals).Error(), "no bootstrap certificate can be issued"); said != 1 {
+					t.Errorf("the refusals say %d times why no bootstrap certificate can be issued, want once: %v", said, joined(refusals))
+				}
+				cp.Status.Conditions = []metav1.Condition{got}
+			}
+			if !made.Load() {
+				t.Error("no pass made the missing binding")
+			}
+		})
+	}
+}
+
 func TestAPassWithoutAnAnswerKeepsATrueAccessReadyAlone(t *testing.T) {
 	const unconfirmed = "the tenant has not confirmed the bindings since its API server became ready; the error is in the log"
 	binding := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonBinding, Message: unconfirmed, ObservedGeneration: 2}
