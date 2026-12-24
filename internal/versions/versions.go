@@ -97,10 +97,10 @@ var konnectivityReload = version.MustParseSemantic("v0.37.3")
 
 // KonnectivityReloads says that this konnectivity-server has --enable-tls-certificate-reload
 // (https://github.com/kubernetes-sigs/apiserver-network-proxy/blob/v0.37.3/cmd/server/app/options/options.go#L179).
-// An earlier one refuses to start with it, so a tag that is no plain version counts as earlier.
+// An earlier one refuses to start with it.
 func (i Images) KonnectivityReloads() bool {
 	v, err := version.ParseSemantic(i.KonnectivityServer[strings.LastIndex(i.KonnectivityServer, ":")+1:])
-	return err == nil && v.PreRelease() == "" && v.AtLeast(konnectivityReload)
+	return err == nil && v.AtLeast(konnectivityReload)
 }
 
 func withTag(image, tag string) (string, error) {

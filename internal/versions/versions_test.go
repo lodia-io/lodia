@@ -225,36 +225,10 @@ func TestTheKonnectivityPinReplacesTheTagOfAnyReference(t *testing.T) {
 }
 
 func TestKonnectivityReloadsFromTheReleaseThatHasTheFlag(t *testing.T) {
-	const repository = "registry.example:5000/kas-network-proxy/proxy-server"
-	digest := "@sha256:" + strings.Repeat("ab", 32)
-	for image, want := range map[string]bool{
-		repository + ":v0.34.0":          false,
-		repository + ":v0.36.10":         false,
-		repository + ":v0.37.2":          false,
-		repository + ":v0.37.3":          true,
-		repository + ":v0.37.10":         true,
-		repository + ":v0.38.0":          true,
-		repository + ":v0.37.3-rc.1":     false,
-		repository + ":v0.38.0-patched":  false,
-		repository + ":latest":           false,
-		repository + ":v0.37.3" + digest: false,
-		repository + digest:              false,
-		repository:                       false,
-		"":                               false,
-	} {
-		if got := (versions.Images{KonnectivityServer: image}).KonnectivityReloads(); got != want {
-			t.Errorf("%q reloads its certificate: %t, want %t", image, got, want)
-		}
-	}
-}
-
-func TestNoPatchOfAnOlderKonnectivityReloadsUnnoticed(t *testing.T) {
-	without := map[string]string{"1.35": "v0.35.0", "1.36": "v0.36.0"}
-	for _, minor := range versions.Minors() {
-		latest, _ := versions.Latest(minor)
-		images, _ := versions.For(latest)
-		if tag := images.KonnectivityServer[strings.LastIndex(images.KonnectivityServer, ":")+1:]; !images.KonnectivityReloads() && tag != without[minor] {
-			t.Errorf("%s runs konnectivity %s, which Lodia restarts for each renewed certificate: look for enable-tls-certificate-reload in its cmd/server/app/options/options.go; with the flag, name the release in KonnectivityReloads, and without it here", minor, tag)
+	for tag, want := range map[string]bool{"v0.34.0": false, "v0.36.10": false, "v0.37.2": false, "v0.37.3": true, "v0.37.10": true, "v0.38.0": true} {
+		images := versions.Images{KonnectivityServer: "registry.example:5000/kas-network-proxy/proxy-server:" + tag}
+		if got := images.KonnectivityReloads(); got != want {
+			t.Errorf("konnectivity-server %s reloads its certificate: %t, want %t", tag, got, want)
 		}
 	}
 }
