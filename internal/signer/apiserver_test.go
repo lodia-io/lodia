@@ -49,15 +49,13 @@ func TestRotationUnderARunningAPIServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	watched, served := make(chan error, 1), make(chan error, 1)
-	go func() { watched <- s.Watch(ctx) }()
+	watch(t, s)
+	served := make(chan error, 1)
 	go func() { served <- s.Serve(ctx, lis) }()
 	t.Cleanup(func() {
 		cancel()
-		for _, ch := range []chan error{watched, served} {
-			if err := <-ch; err != nil {
-				t.Error(err)
-			}
+		if err := <-served; err != nil {
+			t.Error(err)
 		}
 	})
 	waitFor(t, 5*time.Second, s.Ready)

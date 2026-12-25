@@ -17,12 +17,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/fsnotify/fsnotify"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	externaljwtv1 "k8s.io/externaljwt/apis/v1"
+
+	"go.lodia.io/lodia/internal/volumewatch"
 )
 
 type Signer struct {
@@ -45,44 +46,28 @@ func (s *Signer) Ready() bool {
 	return s.current.Load() != nil
 }
 
-func (s *Signer) Reload() {
+// Reload says whether the key set of the directory is the one in use.
+func (s *Signer) Reload() bool {
 	next, err := loadKeySet(s.dir)
 	if err != nil {
 		s.log.Error("key set not loaded, serving the last one", "dir", s.dir, "error", err)
-		return
+		return false
 	}
 	prev := s.current.Load()
 	next.loadedAt = time.Now()
 	if prev != nil && slices.Equal(prev.kids(), next.kids()) {
 		if prev.signingKID == next.signingKID {
-			return
+			return true
 		}
 		next.loadedAt = prev.loadedAt
 	}
 	s.current.Store(next)
 	s.log.Info("key set loaded", "signing", next.signingKID, "keys", next.kids())
+	return true
 }
 
-func (s *Signer) Watch(ctx context.Context) error {
-	w, err := fsnotify.NewWatcher()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = w.Close() }()
-	if err := w.Add(s.dir); err != nil {
-		return err
-	}
-	s.Reload()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-w.Events:
-			s.Reload()
-		case err := <-w.Errors:
-			s.log.ErrorContext(ctx, "watch the key directory", "dir", s.dir, "error", err)
-		}
-	}
+func (s *Signer) Watch(ctx context.Context) {
+	volumewatch.Run(ctx, s.dir, volumewatch.Retry, s.log, func(context.Context) bool { return s.Reload() })
 }
 
 func Listen(path string) (net.Listener, error) {

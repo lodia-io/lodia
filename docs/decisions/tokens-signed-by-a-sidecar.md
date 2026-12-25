@@ -32,5 +32,6 @@ Decided 2026-10-25.
 
 - `cmd/lodia-signer`, `internal/signer` — the sidecar.
   `TestRotationUnderARunningAPIServer` takes one kube-apiserver through all three steps.
+- `internal/volumewatch` — how the sidecar and [the tunnel](apiserver-proxy.md) follow a mounted directory, also on a node with no inotify instance left.
 - `internal/sakeys` — what the Secret may hold.
   The builder reads it there, too, for the public documents.

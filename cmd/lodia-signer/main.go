@@ -77,7 +77,7 @@ func run(socket, keysDir, probeAddr string, maxTokenExpiration, refreshHint time
 	probes := &http.Server{Addr: probeAddr, Handler: mux, ReadHeaderTimeout: probeTimeout, ReadTimeout: probeTimeout, WriteTimeout: probeTimeout}
 
 	g, ctx := errgroup.WithContext(ctx)
-	g.Go(func() error { return s.Watch(ctx) })
+	g.Go(func() error { s.Watch(ctx); return nil })
 	g.Go(func() error { return s.Serve(ctx, lis) })
 	g.Go(func() error {
 		if err := probes.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {

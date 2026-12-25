@@ -388,23 +388,65 @@ func TestAnUpdateBetweenTwoFilesMixesNoVersionsOfTheSecret(t *testing.T) {
 	}
 }
 
+func watch(t *testing.T, s *signer.Signer) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.Watch(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+}
+
 func TestWatchPicksUpASecretUpdate(t *testing.T) {
 	dir := t.TempDir()
 	writeSecretVolume(t, dir, map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, rsaKey)})
 	s := newSigner(t, dir)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error)
-	go func() { done <- s.Watch(ctx) }()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
-	})
+	watch(t, s)
 
 	waitFor(t, 5*time.Second, func() bool { return s.Ready() })
 	writeSecretVolume(t, dir, map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, p256Key), "verify-k1.pub": sakeystest.PublicPEM(t, rsaKey)})
 	waitFor(t, 5*time.Second, func() bool {
+		h, _ := sign(t, s, "e30")
+		return h.Kid == sakeystest.KID(t, p256Key)
+	})
+}
+
+func TestWhereNoWatcherCanBeMadeItIsReadyAndTakesANewKeySet(t *testing.T) {
+	dir := t.TempDir()
+	for version, key := range map[string]crypto.Signer{"..first": rsaKey, "..second": p256Key} {
+		if err := os.Mkdir(filepath.Join(dir, version), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, version, lodiav1alpha1.SigningKeyKey), sakeystest.PrivatePEM(t, key), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := func(version string) {
+		t.Helper()
+		if err := os.Symlink(version, filepath.Join(dir, "..data_tmp")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(filepath.Join(dir, "..data_tmp"), filepath.Join(dir, "..data")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link("..first")
+	const unreadable = 0o300
+	if err := os.Chmod(dir, unreadable); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	s := newSigner(t, dir)
+	watch(t, s)
+
+	waitFor(t, 5*time.Second, s.Ready)
+	link("..second")
+	waitFor(t, 30*time.Second, func() bool {
 		h, _ := sign(t, s, "e30")
 		return h.Kid == sakeystest.KID(t, p256Key)
 	})

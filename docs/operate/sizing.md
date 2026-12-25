@@ -27,6 +27,8 @@ A node holds as many single clusters as the smallest of these allows:
 - **Pods.** The kubelet runs 110 pods by default, so 27 clusters.
 - **Volumes.** Every etcd member takes one, and a cloud machine attaches only so many.
 - **CPU requests.** Four vCPUs hold about 13 clusters.
+- **inotify instances.** A cluster takes 11 to 14, and by default a node has 128 for each user, so about ten clusters.
+  Set `fs.inotify.max_user_instances` to 8192, as the images of EKS and Cluster API do.
 
 | Node | Pods | Clusters by pods | Clusters by volumes |
 |---|---:|---:|---:|

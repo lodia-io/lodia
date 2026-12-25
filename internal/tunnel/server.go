@@ -19,6 +19,8 @@ import (
 
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/time/rate"
+
+	"go.lodia.io/lodia/internal/volumewatch"
 )
 
 type Server struct {
@@ -55,7 +57,7 @@ func NewServer(listen, hostname, certDir, clientCADir, upstream, healthAddr stri
 		MaxSessions:      10_000,
 		DialTimeout:      2 * time.Second,
 		HealthTimeout:    5 * time.Second,
-		ReloadRetry:      reloadRetry,
+		ReloadRetry:      volumewatch.Retry,
 
 		evictLog:  everyMinute(),
 		refuseLog: everyMinute(),

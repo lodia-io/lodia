@@ -17,7 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/fsnotify/fsnotify"
+	"go.lodia.io/lodia/internal/volumewatch"
 )
 
 const (
@@ -25,8 +25,6 @@ const (
 	tlsKeyFile  = "tls.key"
 	caCertFile  = "ca.crt"
 	dataLink    = "..data"
-
-	reloadRetry = 5 * time.Second
 )
 
 // source is the parsed content of a mounted directory. A version that does not load leaves the last good one in use.
@@ -86,54 +84,7 @@ func parseCA(raw [][]byte) (*x509.CertPool, error) {
 }
 
 func (s *source[T]) watch(ctx context.Context) {
-	s.watchWith(ctx, s.newWatcher)
-}
-
-func (s *source[T]) watchWith(ctx context.Context, newWatcher func(context.Context) *fsnotify.Watcher) {
-	var w *fsnotify.Watcher
-	defer func() {
-		if w != nil {
-			_ = w.Close()
-		}
-	}()
-	for {
-		if w == nil {
-			w = newWatcher(ctx)
-		}
-		ok := s.reload(ctx)
-
-		var events chan fsnotify.Event
-		var errs chan error
-		var retry <-chan time.Time
-		if w != nil {
-			events, errs = w.Events, w.Errors
-		}
-		// After a failed load no event may follow: the kubelet's swap is over.
-		if w == nil || !ok {
-			retry = time.After(s.retry)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-events:
-		// inotify reports an error when it has dropped events.
-		case err := <-errs:
-			s.log.WarnContext(ctx, "watch failed, reloading", "dir", s.dir, "error", err)
-		case <-retry:
-		}
-	}
-}
-
-func (s *source[T]) newWatcher(ctx context.Context) *fsnotify.Watcher {
-	w, err := fsnotify.NewWatcher()
-	if err == nil {
-		if err = w.Add(s.dir); err == nil {
-			return w
-		}
-		_ = w.Close()
-	}
-	s.log.WarnContext(ctx, "not watching, retrying", "dir", s.dir, "error", err)
-	return nil
+	volumewatch.Run(ctx, s.dir, s.retry, s.log, s.reload)
 }
 
 // reload says whether the content of the directory is the one in use.
