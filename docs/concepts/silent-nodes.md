@@ -8,7 +8,7 @@ Every node tells its API server every ten seconds that it is alive.
 When Kubernetes stops hearing from a node, it takes the machine for dead and starts its pods somewhere else.
 
 That is right when one machine dies.
-It is wrong when the link between the nodes and the control plane breaks: every machine is fine, and every pod is thrown out.
+It is wrong when the link between the nodes and the control plane breaks: every machine is fine, and pods that work are thrown out.
 With nodes far from their control plane, links do break.
 
 ## How Lodia tells them apart
@@ -23,12 +23,13 @@ So Lodia counts the silent nodes of each cluster every five seconds:
 | The pods | Kubernetes moves them | stay where they are and keep running |
 
 A cluster with a single node has nothing to compare, so Lodia leaves it alone.
+It also leaves alone one with more than [5,000 nodes](../reference/configuration.md#clusters).
 
 The controller manager is the part of Kubernetes that gives up on nodes and removes their pods.
 Lodia stops it by holding its leader lease, before it has marked the first node.
 
 When the nodes have been back for two minutes, Lodia lets go.
-No node was marked, and no pod was moved.
+No node was marked, and no pod was moved, unless Lodia itself restarted just as the link broke.
 
 ## Machines that are removed
 
