@@ -351,9 +351,9 @@ type CredentialRotationList struct {
 // CredentialRotationSpec is which credential of which ControlPlane is replaced, who asked, and how long the old credential stays trusted.
 // Only the grace changes after creation, and only downwards; the whole spec stays as it is once Ready is True or its reason is Completing, ControlPlaneNotFound, PolicyNotEnforced, RecordLost or RotationInProgress.
 // +kubebuilder:validation:XValidation:rule="has(self.kubeletCertificates) == has(oldSelf.kubeletCertificates) && (!has(self.kubeletCertificates) || self.kubeletCertificates == oldSelf.kubeletCertificates)",message="kubeletCertificates cannot be set, unset or changed after creation"
-// +kubebuilder:validation:XValidation:rule="!has(self.credential) || self.credential != 'KubeconfigRequestCA' || self.gracePeriodSeconds <= 86400",message="gracePeriodSeconds is at most 86400 for KubeconfigRequestCA, since no certificate the request CA signs lives longer"
-// +kubebuilder:validation:XValidation:rule="!has(self.kubeletCertificates) || has(self.credential) && self.credential == 'ClientCA'",message="kubeletCertificates is set only with ClientCA"
-// +kubebuilder:validation:XValidation:rule="self.gracePeriodSeconds == 0 || has(self.credential) && self.credential == 'KubeconfigRequestCA' || has(self.kubeletCertificates) && self.kubeletCertificates == 'Revoke'",message="gracePeriodSeconds is above 0 only with KubeconfigRequestCA, or with ClientCA and kubeletCertificates Revoke"
+// +kubebuilder:validation:XValidation:rule="self.credential != 'KubeconfigRequestCA' || self.gracePeriodSeconds <= 86400",message="gracePeriodSeconds is at most 86400 for KubeconfigRequestCA, since no certificate the request CA signs lives longer"
+// +kubebuilder:validation:XValidation:rule="!has(self.kubeletCertificates) || self.credential == 'ClientCA'",message="kubeletCertificates is set only with ClientCA"
+// +kubebuilder:validation:XValidation:rule="self.gracePeriodSeconds == 0 || self.credential == 'KubeconfigRequestCA' || has(self.kubeletCertificates) && self.kubeletCertificates == 'Revoke'",message="gracePeriodSeconds is above 0 only with KubeconfigRequestCA, or with ClientCA and kubeletCertificates Revoke"
 type CredentialRotationSpec struct {
 	// controlPlaneRef names a ControlPlane in this namespace.
 	// +required
