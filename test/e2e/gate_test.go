@@ -194,7 +194,7 @@ func TestPhase1Gate(t *testing.T) {
 			return ctx
 		}).
 		Assess("lodiactl prints a kubeconfig that reads the node", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			lodiactlGivesAKubeconfig(ctx, t, cfg, key, node)
+			lodiactlGivesAKubeconfig(ctx, t, cfg, k8s, key, node)
 			return ctx
 		}).
 		Assess("a ServiceAccount gets kubeconfigs for a key of its own, in lodia:cluster-admins or lodia:viewers only with each one's permission, and in another user's name only with controlplanes/userkubeconfig", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {

@@ -150,18 +150,21 @@ func request(ctx context.Context, c client.Client, controlPlane client.ObjectKey
 }
 
 func answered(ctx context.Context, c client.Client, kr *lodiav1alpha1.KubeconfigRequest) error {
-	key, why := client.ObjectKeyFromObject(kr), "no answer, so Lodia may be down"
+	const silence = "no answer, so Lodia may be down"
+	key, why := client.ObjectKeyFromObject(kr), silence
 	err := wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, time.Minute, true, func(ctx context.Context) (bool, error) {
 		if err := c.Get(ctx, key, kr); apierrors.IsForbidden(err) || apierrors.IsNotFound(err) {
 			return false, err
 		} else if err != nil {
-			if ctx.Err() == nil {
+			// A read past the deadline fails of itself, at times before ctx.Err() says so.
+			if deadline, _ := ctx.Deadline(); time.Now().Before(deadline) {
 				why = err.Error()
 			}
 			return false, nil
 		}
 		ready := meta.FindStatusCondition(kr.Status.Conditions, lodiav1alpha1.ConditionReady)
 		if ready == nil {
+			why = silence
 			return false, nil
 		}
 		why = ready.Message

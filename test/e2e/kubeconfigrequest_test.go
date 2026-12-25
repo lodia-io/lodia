@@ -115,8 +115,13 @@ func whoAmI(ctx context.Context, t *testing.T, k8s client.Client) string {
 	return review.Status.UserInfo.Username
 }
 
-func lodiactlGivesAKubeconfig(ctx context.Context, t *testing.T, cfg *envconf.Config, key client.ObjectKey, node string) {
+func lodiactlGivesAKubeconfig(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client.Client, key client.ObjectKey, node string) {
 	t.Helper()
+	defer func() {
+		if err := k8s.DeleteAllOf(context.Background(), &lodiav1alpha1.KubeconfigRequest{}, client.InNamespace(key.Namespace)); err != nil {
+			t.Error(err)
+		}
+	}()
 	kubeconfig, err := filepath.Abs(cfg.KubeconfigFile())
 	if err != nil {
 		t.Fatal(err)

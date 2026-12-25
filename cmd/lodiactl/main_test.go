@@ -171,26 +171,35 @@ func TestTheKubeconfigSignsInWithAKeyThatTheRequestDoesNotHold(t *testing.T) {
 }
 
 func TestARequestThatIsNotAnsweredSaysWhy(t *testing.T) {
+	always := func(err error) func(int) error { return func(int) error { return err } }
 	for _, tt := range []struct {
 		name   string
 		status lodiav1alpha1.KubeconfigRequestStatus
-		read   error
+		read   func(reads int) error
 		want   string
 		after  time.Duration
 	}{
-		{name: "no such ControlPlane", status: ready(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane demo in this namespace"), want: "no ControlPlane demo in this namespace"},
-		{name: "a request that no policy checked", status: ready(metav1.ConditionFalse, lodiav1alpha1.ReasonPolicyNotEnforced, "create another"), want: "create another"},
-		{name: "a ControlPlane with no endpoint yet", status: ready(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint, "status.endpoint is not published yet"), want: "not answered in a minute: status.endpoint is not published yet", after: time.Minute},
-		{name: "a requester who may not read the request", read: apierrors.NewForbidden(schema.GroupResource{}, "demo", errors.New("no get")), want: "no get"},
-		{name: "a management cluster that answers no read", read: apierrors.NewServiceUnavailable("etcd is away"), want: "not answered in a minute: etcd is away", after: time.Minute},
-		{name: "Lodia is down", want: "Lodia may be down", after: time.Minute},
+		{name: "no such ControlPlane", read: always(nil), status: ready(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane demo in this namespace"), want: "no ControlPlane demo in this namespace"},
+		{name: "a request that no policy checked", read: always(nil), status: ready(metav1.ConditionFalse, lodiav1alpha1.ReasonPolicyNotEnforced, "create another"), want: "create another"},
+		{name: "a ControlPlane with no endpoint yet", read: always(nil), status: ready(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint, "status.endpoint is not published yet"), want: "not answered in a minute: status.endpoint is not published yet", after: time.Minute},
+		{name: "a requester who may not read the request", read: always(apierrors.NewForbidden(schema.GroupResource{}, "demo", errors.New("no get"))), want: "no get"},
+		{name: "a request that is gone", read: always(apierrors.NewNotFound(schema.GroupResource{}, "demo")), want: "not found"},
+		{name: "a management cluster that answers no read", read: always(apierrors.NewServiceUnavailable("etcd is away")), want: "not answered in a minute: etcd is away", after: time.Minute},
+		{name: "Lodia is down, and one read failed", read: func(reads int) error {
+			if reads == 1 {
+				return apierrors.NewServiceUnavailable("etcd is away")
+			}
+			return nil
+		}, want: "Lodia may be down", after: time.Minute},
+		{name: "Lodia is down", read: always(nil), want: "Lodia may be down", after: time.Minute},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				start := time.Now()
+				start, reads := time.Now(), 0
 				c := management(t, func(kr *lodiav1alpha1.KubeconfigRequest) error {
 					kr.Status = tt.status
-					return tt.read
+					reads++
+					return tt.read(reads)
 				})
 
 				_, err := request(t.Context(), c, demo, "", 0)

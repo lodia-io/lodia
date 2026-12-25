@@ -69,6 +69,7 @@ It can then act as any user of that cluster, so name the cluster in `resourceNam
 The user makes a key and gives the backend `me.csr`, which goes into the [`KubeconfigRequest`](../examples/kubeconfigrequest.yaml):
 
 ```sh
+umask 077
 openssl ecparam -name prime256v1 -genkey -noout -out me.key
 openssl req -new -key me.key -subj /CN=me -out me.csr
 ```
@@ -76,6 +77,7 @@ openssl req -new -key me.key -subj /CN=me -out me.csr
 The kubeconfig in its status has no key, so the backend never sees one, and the user adds theirs:
 
 ```sh
+chmod 600 prod-eu.kubeconfig
 name=$(kubectl config view --kubeconfig=prod-eu.kubeconfig -o jsonpath='{.users[0].name}')
 kubectl config set-credentials "$name" --client-key=me.key --embed-certs --kubeconfig=prod-eu.kubeconfig
 ```
