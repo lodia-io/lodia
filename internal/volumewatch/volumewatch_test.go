@@ -76,8 +76,14 @@ func (l *loop) expect(what string, ok bool) {
 
 func (l *loop) warned(what string) {
 	l.t.Helper()
-	if n := strings.Count(l.logged.String(), what); n != 1 {
-		l.t.Errorf("%q is in the log %d times, want once", what, n)
+	n := 0
+	for line := range strings.Lines(l.logged.String()) {
+		if strings.Contains(line, "level=WARN") && strings.Contains(line, what) {
+			n++
+		}
+	}
+	if n != 1 {
+		l.t.Errorf("%d warnings say %q, want one", n, what)
 	}
 }
 
@@ -114,8 +120,12 @@ func TestAFailedLoadIsTriedAgainWithoutAnEventUntilItSucceeds(t *testing.T) {
 	w := silent(t)
 	events := make(chan fsnotify.Event)
 	w.Events = events
+	watches := 0
 	l.start(func(ctx context.Context) {
-		run(ctx, "volume", soon, l.log, l.load, func(context.Context) *fsnotify.Watcher { return w })
+		run(ctx, "volume", soon, l.log, l.load, func(context.Context) *fsnotify.Watcher {
+			watches++
+			return w
+		})
 	})
 	l.expect("at the start", false)
 	l.expect("after the first failed", false)
@@ -123,7 +133,11 @@ func TestAFailedLoadIsTriedAgainWithoutAnEventUntilItSucceeds(t *testing.T) {
 	l.expectNone(10*soon, "after a good one, with a watch to wake it")
 	send(t, events, fsnotify.Event{})
 	l.expect("at an event", false)
-	l.expect("after the one at the event failed", true)
+	l.loading("after the one at the event failed")
+	if watches != 1 {
+		t.Errorf("%d watches were made, want one for all the loads", watches)
+	}
+	l.answer <- true
 }
 
 func TestAnErrorOfTheWatchLoadsAgainSinceEventsWereDropped(t *testing.T) {
@@ -138,7 +152,8 @@ func TestAnErrorOfTheWatchLoadsAgainSinceEventsWereDropped(t *testing.T) {
 	send(t, failures, errors.New("events dropped"))
 	l.loading("after the error")
 	l.warned("events dropped")
-	l.answer <- true
+	l.answer <- false
+	l.expectNone(10*soon, "before the retry is due")
 }
 
 func TestWithoutAWatchItLoadsAtOnceAndEveryRetryUntilThereIsOne(t *testing.T) {
@@ -200,6 +215,7 @@ func TestAnAttemptThatCannotWatchLeavesNothingOpen(t *testing.T) {
 		}
 	}
 	attempt()
+	time.Sleep(soon)
 	before := open()
 	for range 50 {
 		attempt()
