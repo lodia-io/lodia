@@ -309,7 +309,7 @@ release-verify-attestations: ## run what a user runs for TAG, with the repositor
 .PHONY: verify-release
 verify-release: TAG = v0.0.0-verify
 verify-release: RELEASE_DIR = work/verify-release
-verify-release: ## the release's images built with no push, the check that lodia-signer and lodia-exec keep their digests at another commit and version, the chart packaged with the digests and the render check of that chart
+verify-release: ## the release's images built with no push, the check that lodia-signer and lodia-exec keep their digests under another version and where git finds no commit, the chart packaged with the digests and the render check of that chart
 	$(MAKE) --no-print-directory release-images TAG=$(TAG) KO_PUSH=false RELEASE_DIR=$(RELEASE_DIR)
 	$(MAKE) --no-print-directory release-digests-check RELEASE_DIR=$(RELEASE_DIR)
 	$(MAKE) --no-print-directory release-chart TAG=$(TAG) RELEASE_DIR=$(RELEASE_DIR)
