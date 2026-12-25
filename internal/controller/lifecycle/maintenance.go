@@ -294,7 +294,7 @@ func (f facts) atOnce(c change) bool {
 	case targetOf(cp) == "" || revisionOf(cp) == "":
 	case progressing == nil || progressing.ObservedGeneration < cp.Generation:
 	// An upgrade that has not moved the version restarts nothing yet.
-	case c.upgrade != nil && !(recorded(c.upgrade.Step) && f.aloneWithoutBucket()):
+	case c.upgrade != nil && (!recorded(c.upgrade.Step) || !f.aloneWithoutBucket()):
 	// From here on only the grant can bring the tenant back to Ready.
 	case (addons == nil || addons.Status != metav1.ConditionTrue) &&
 		(cp.Status.Addons == nil || cp.Status.Addons.Version == "" || addons != nil && addons.Reason == lodiav1alpha1.ReasonApplying):
