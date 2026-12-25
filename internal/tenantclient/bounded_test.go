@@ -89,7 +89,6 @@ func chunked(size int) func(http.ResponseWriter) {
 	}
 }
 
-// A read cut at the bound closes its connection, also when the rest of the answer is short enough for net/http to drain it, and a read to its end or an answer with no body closed unread leaves its connection to the next read.
 func TestAReadCutAtTheBoundClosesItsConnectionAndOneReadToItsEndOrWithNoBodyLeavesItToTheNext(t *testing.T) {
 	for _, c := range []struct {
 		name        string
@@ -97,7 +96,7 @@ func TestAReadCutAtTheBoundClosesItsConnectionAndOneReadToItsEndOrWithNoBodyLeav
 		cut, unread bool
 	}{
 		{"cut, a chunked answer 1 MiB past the bound", chunked(MaxResponseBytes + 1<<20), true, false},
-		{"cut, a chunked answer 100 KiB past the bound", chunked(MaxResponseBytes + 100<<10), true, false},
+		{"cut, a chunked answer 100 KiB past the bound, a rest that net/http would drain", chunked(MaxResponseBytes + 100<<10), true, false},
 		{"a chunked answer of 1 MiB read to its end", chunked(1 << 20), false, false},
 		{"no content, closed unread", func(w http.ResponseWriter) { w.WriteHeader(http.StatusNoContent) }, false, true},
 		{"a length of 0, closed unread", func(w http.ResponseWriter) { w.Header().Set("Content-Length", "0") }, false, true},

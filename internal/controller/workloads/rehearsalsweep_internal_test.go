@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/objectwrite"
 	"go.lodia.io/lodia/internal/tenantclient"
 )
 
@@ -237,11 +238,21 @@ func TestATransientErrorThroughEithersDiscoveryIsReadAgain(t *testing.T) {
 }
 
 func TestAnErrorThroughTheCopyThatIsNotTransientIsAFinding(t *testing.T) {
-	copyClient, _ := stub(t, map[string][]answer{configMapsPath: {undecodable}})
-	tenant, _ := stub(t, nil)
-	s := &sweep{copy: copyClient, tenant: tenant}
-	if again := sweptAll(t, s); again != 0 || !slices.Equal(s.stopping, []string{"configmaps of v1 lists through the tenant and not through the copy: proto: illegal wireType 6"}) {
-		t.Errorf("the sweep sent %d reads again and stops on %q", again, s.stopping)
+	for _, c := range []struct {
+		name, want string
+		answer     answer
+	}{
+		{"an object that it cannot decode", "proto: illegal wireType 6", undecodable},
+		{"an answer that is no Table", "the answer is no Table", body(emptyList)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			copyClient, _ := stub(t, map[string][]answer{configMapsPath: {c.answer}})
+			tenant, _ := stub(t, nil)
+			s := &sweep{copy: copyClient, tenant: tenant}
+			if again := sweptAll(t, s); again != 0 || !slices.Equal(s.stopping, []string{"configmaps of v1 lists through the tenant and not through the copy: " + c.want}) {
+				t.Errorf("the sweep sent %d reads again and stops on %q", again, s.stopping)
+			}
+		})
 	}
 }
 
@@ -470,14 +481,18 @@ func crdsOfTheCopy(crds ...string) answer {
 	return body(`{"kind":"List","metadata":{},"items":[` + strings.Join(items, ",") + `]}`)
 }
 
-func serves(versions map[string][]string) answer {
+func serves(versions map[string][]string, stale ...string) answer {
 	var out []string
 	for _, version := range slices.Sorted(maps.Keys(versions)) {
 		var resources []string
 		for _, r := range versions[version] {
 			resources = append(resources, `{"resource":"`+r+`","verbs":["list"]}`)
 		}
-		out = append(out, `{"version":"`+version+`","resources":[`+strings.Join(resources, ",")+`]}`)
+		freshness := "Current"
+		if slices.Contains(stale, version) {
+			freshness = "Stale"
+		}
+		out = append(out, `{"version":"`+version+`","freshness":"`+freshness+`","resources":[`+strings.Join(resources, ",")+`]}`)
 	}
 	if len(out) == 0 {
 		return body(noGroups)
@@ -517,7 +532,79 @@ func TestACustomResourceTheTenantServesStopsTheStepOnlyWhenTheCopysOwnCRDServesI
 	}
 }
 
-func TestAControlPlaneGoneTakesItsSweepsAndVerdictTimeAlong(t *testing.T) {
+func TestWhatOnlyTheCopyServesOrADiscoveryMarksStaleStopsNoStep(t *testing.T) {
+	as := map[string][]string{"v1": {"as"}}
+	for _, c := range []struct {
+		name               string
+		copyServes, tenant answer
+		reported           []string
+		lists              int
+	}{
+		{"a version that only the copy serves", serves(as), serves(nil), []string{"only the copy serves example.com/v1"}, 2},
+		{"a resource that only the copy serves", serves(map[string][]string{"v1": {"as", "bs"}}), serves(as), []string{"only the copy serves bs of example.com/v1"}, 3},
+		{"a version stale in the copy's discovery", serves(as, "v1"), serves(as), []string{"the copy's discovery marks example.com/v1 stale"}, 1},
+		{"a version stale in the tenant's discovery, with a resource since gone", serves(as), serves(map[string][]string{"v1": {"as", "bs"}}, "v1"), nil, 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			copyClient, _ := stub(t, map[string][]answer{
+				"/apis":                   {c.copyServes},
+				"/apis/example.com/v1/as": {rows(1, "")},
+				"/apis/example.com/v1/bs": {rows(1, "")},
+			})
+			tenant, _ := stub(t, map[string][]answer{"/apis": {c.tenant}})
+			s := &sweep{copy: copyClient, tenant: tenant}
+			sweptAll(t, s)
+			if len(s.stopping) > 0 || !slices.Equal(s.reported, c.reported) || len(s.lists) != c.lists {
+				t.Errorf("the sweep stops on %q, reports %q and lists %d resources, want nothing, %q and %d", s.stopping, s.reported, len(s.lists), c.reported, c.lists)
+			}
+		})
+	}
+}
+
+func TestAnAnswerThatListsMoreThanASweepReadsIsNotTakenForWhole(t *testing.T) {
+	discovery := func(items string) error {
+		_, err := discoveryOf([]byte(`{"kind":"APIGroupDiscoveryList","items":` + items + `}`))
+		return err
+	}
+	crds := func(items string) error {
+		_, err := crdsOf([]byte(`{"items":` + items + `}`))
+		return err
+	}
+	for _, c := range []struct {
+		want string
+		most int
+		read func(string) error
+	}{
+		{"the discovery lists more than 10000 groups", maxGroups, discovery},
+		{"a group lists more than 100 versions", maxVersions, func(versions string) error { return discovery(`[{"versions":` + versions + `}]`) }},
+		{"a version lists more than 10000 resources", maxResources, func(resources string) error { return discovery(`[{"versions":[{"resources":` + resources + `}]}]`) }},
+		{"a CustomResourceDefinition lists more than 100 versions", maxVersions, func(versions string) error { return crds(`[{"spec":{"versions":` + versions + `}}]`) }},
+		{"a page lists more than the 5 items it asked for", crdPage, crds},
+	} {
+		t.Run(c.want, func(t *testing.T) {
+			list := func(n int) string { return "[" + strings.TrimSuffix(strings.Repeat("{},", n), ",") + "]" }
+			if err := c.read(list(c.most)); err != nil {
+				t.Errorf("%d are refused: %v", c.most, err)
+			}
+			if err := c.read(list(c.most + 1)); err == nil || err.Error() != c.want {
+				t.Errorf("%d end the read with %v, want %q", c.most+1, err, c.want)
+			}
+		})
+	}
+}
+
+func TestAVerdictNamesFiveFindingsAndCountsTheRest(t *testing.T) {
+	all := []string{"a", "b", "c", "d", "e", "f", "g"}
+	if got := findings(all[:5]); got != "a; b; c; d; e" {
+		t.Errorf("five findings read %q", got)
+	}
+	if got := findings(all); got != "a; b; c; d; e; and 2 more" {
+		t.Errorf("seven findings read %q", got)
+	}
+}
+
+func TestAControlPlaneGoneTakesAllThatIsRememberedOfItAlong(t *testing.T) {
+	const kubeconfig = `{"clusters":[{"name":"tenant","cluster":{"server":"https://tenant.example"}}],"contexts":[{"name":"tenant","context":{"cluster":"tenant"}}],"current-context":"tenant"}`
 	key := types.NamespacedName{Namespace: "team-a", Name: "dev"}
 	for _, deleting := range []bool{false, true} {
 		c := fake.NewClientBuilder().WithScheme(scheme(t)).Build()
@@ -535,11 +622,30 @@ func TestAControlPlaneGoneTakesItsSweepsAndVerdictTimeAlong(t *testing.T) {
 		r := &RehearsalReconciler{Client: c, Reader: c, MaxConcurrent: 1, Timeout: time.Second}
 		r.sweeps = map[types.UID]*sweep{"copy-uid": {controlPlane: "cp-uid", key: key, copy: copyClient, lists: make([]list, 10000)}, "other-copy-uid": {controlPlane: "other-uid", key: types.NamespacedName{Namespace: "team-b", Name: "dev"}, copy: other}}
 		r.verdicts = map[types.UID]verdictAt{"cp-uid": {key: key, at: time.Now()}, "other-uid": {key: types.NamespacedName{Namespace: "team-b", Name: "dev"}, at: time.Now()}}
+		r.tenants = tenantclient.NewClients(tenantclient.Options{Connections: 1, Timeout: time.Second})
+		tenant := func() *tenantclient.Client {
+			c, err := r.tenants.Of(key, []byte(kubeconfig))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return c
+		}
+		writes := func() *objectwrite.Pass {
+			return r.pass(&lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}})
+		}
+		remembered := tenant()
+		writes().Whole(lodiav1alpha1.ConditionRehearsed)
 		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
 			t.Fatal(err)
 		}
 		if _, kept := r.sweeps["copy-uid"]; kept || len(r.sweeps) != 1 || len(r.verdicts) != 1 {
 			t.Errorf("deleting %t: the reconciler keeps the sweeps %v and the verdict times %v, want the other ControlPlane's alone", deleting, slices.Collect(maps.Keys(r.sweeps)), r.verdicts)
+		}
+		if tenant() == remembered {
+			t.Errorf("deleting %t: the reconciler keeps the tenant's client", deleting)
+		}
+		if _, untold := writes().Refusals(lodiav1alpha1.ConditionRehearsed); len(untold) == 0 {
+			t.Errorf("deleting %t: the reconciler remembers what it has written", deleting)
 		}
 	}
 }

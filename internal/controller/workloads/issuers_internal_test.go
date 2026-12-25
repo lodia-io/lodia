@@ -772,10 +772,6 @@ func TestTheIssuerFlagRepeatsInOrderAndTheAudienceIsFixed(t *testing.T) {
 func TestTheValidationsAreKeptByTheIssuersAsAList(t *testing.T) {
 	memory := &Memory{}
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
-	egress, err := egressSelector()
-	if err != nil {
-		t.Fatal(err)
-	}
 	jwt := acceptance()
 	jwt[0].Issuer.URL = "https://a.example.com,https://b.example.com"
 	cp.Spec.APIServer = &lodiav1alpha1.APIServer{Authentication: &lodiav1alpha1.Authentication{JWT: jwt}}
@@ -784,10 +780,10 @@ func TestTheValidationsAreKeptByTheIssuersAsAList(t *testing.T) {
 		t.Fatal(err)
 	}
 	file := config[1].Data[authenticationFile]
-	if err := memory.validate(file, []string{"https://a.example.com", "https://b.example.com"}, string(egress)); err != nil {
+	if err := memory.validate(file, []string{"https://a.example.com", "https://b.example.com"}); err != nil {
 		t.Fatalf("the file is refused under two other issuers: %v", err)
 	}
-	if err := memory.validate(file, []string{"https://a.example.com,https://b.example.com"}, string(egress)); err == nil {
+	if err := memory.validate(file, []string{"https://a.example.com,https://b.example.com"}); err == nil {
 		t.Error("the file naming the one issuer is admitted from the validation of two issuers whose join is its URL")
 	}
 }

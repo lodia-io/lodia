@@ -47,7 +47,7 @@ func TestTheDocumentsAreKubeAPIServersOwnAndAKeptIssuersTokenPasses(t *testing.T
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
 	socket := filepath.Join(socketDir, "s.sock")
-	s := signer.New(keysDir, 8760*time.Hour, time.Minute, slog.New(slog.NewTextHandler(t.Output(), nil)))
+	s := signer.New(keysDir, time.Minute, slog.New(slog.NewTextHandler(t.Output(), nil)))
 	s.Reload()
 	if !s.Ready() {
 		t.Fatal("no key set loaded")

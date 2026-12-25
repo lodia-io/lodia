@@ -31,7 +31,6 @@ func dryRun(opts []client.ApplyOption) bool {
 	return len((&client.ApplyOptions{}).ApplyOptions(opts).DryRun) > 0
 }
 
-// A held pass over a refused render whose message the emptied fields explain tries the render by dry run and reports what its refusal says, and once the other manager releases the field the next held pass reports what serves.
 func TestAHeldPassTriesARenderTheEmptiedFieldsRefuse(t *testing.T) {
 	t.Parallel()
 	const cp = "held-empty"
@@ -108,7 +107,6 @@ func TestAHeldDryRunWithoutAnAnswerIsThePasssErrorAndEndsNoRefusal(t *testing.T)
 	}
 }
 
-// A held pass sends no dry run while DatastoreReady holds no refusal, nor a pass at the granted revision under one, and a held pass under one sends the writes of the grant's first pass, the NetworkPolicies of the etcd's Jobs, the Etcd's render and its NetworkPolicy, after its own last write.
 func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
@@ -124,7 +122,7 @@ func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 		if dryRun(opts) {
 			dryRuns.Add(1)
 		} else if n := dryRuns.Load(); n > 0 {
-			t.Errorf("%s was written after %d dry runs", obj.(client.Object).GetName(), n)
+			t.Errorf("%s was written after %d dry runs: a held pass tries the grant after its own last write", obj.(client.Object).GetName(), n)
 		}
 		return c.Apply(ctx, obj, opts...)
 	}})
@@ -147,7 +145,7 @@ func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 		t.Fatalf("a held pass under the refusal returned %v", err)
 	}
 	if n := dryRuns.Load(); n != 5 {
-		t.Errorf("a held pass under a refusal sent %d dry runs, want 5", n)
+		t.Errorf("a held pass under a refusal sent %d dry runs, want 5, of the Etcd and of its four NetworkPolicies", n)
 	}
 	const tried = "the grant's write of NetworkPolicy counted-held-etcd, NetworkPolicy counted-held-etcd-compaction, NetworkPolicy counted-held-etcd-copy, NetworkPolicy counted-held-etcd-rehearsal would be refused"
 	if c := meta.FindStatusCondition(getControlPlane(t, ns, name).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c.Reason != lodiav1alpha1.ReasonRefused || !strings.Contains(c.Message, tried) {
@@ -207,7 +205,6 @@ func expectDatastoreReady(t *testing.T, ns, name string, status metav1.Condition
 	}
 }
 
-// A held pass that writes a lost quorum over a refusal its dry run found tries the grant again on the next held pass, so the refusal stands once the member is back.
 func TestAHeldPassOverALostQuorumTriesTheGrantAgain(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
@@ -232,7 +229,6 @@ func TestAHeldPassOverALostQuorumTriesTheGrantAgain(t *testing.T) {
 	heldRefused(t, held, ns, name, "Etcd quorum-held-etcd has quorum, 1 of 1 members ready"+tried, described)
 }
 
-// A held pass tries the Etcd's render stamped with the running revision, as the grant's first pass sends it.
 func TestAHeldPassTriesTheEtcdStampedWithTheRunningRevision(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
@@ -247,12 +243,11 @@ func TestAHeldPassTriesTheEtcdStampedWithTheRunningRevision(t *testing.T) {
 	held := operatorAt(k8s, revision)
 	mustPass(t, held, ns, name)
 	if _, err := passOf(t, held, ns, name); !apistatus.Refused(err) {
-		t.Fatalf("a held pass whose dry run of the stamped render is refused returned %v", err)
+		t.Fatalf("a held pass whose dry run of the Etcd, stamped as the grant's first pass stamps it, is refused returned %v", err)
 	}
 	expectDatastoreReady(t, ns, name, metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost, "Etcd stamped-held-etcd has 0 of 1 members ready; the grant's write of Etcd stamped-held-etcd on certificate generation 1 with the fields of DatastoreClass stamping-held generation 1 would be refused: the API server refuses the dry run; the reason is in Lodia's log", getControlPlane(t, ns, name).Generation)
 }
 
-// A held pass sends the request that etcd-druid reconcile the Etcd for real while one is due and meets its refusal, which reads as gone while the request waits for etcd-druid's Deployment.
 func TestAHeldPassMeetsARefusedRequestOnceItIsSent(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)

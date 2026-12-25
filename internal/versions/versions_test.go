@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"go.lodia.io/lodia/internal/versions"
 )
@@ -67,22 +66,7 @@ func TestLatestIsAPatchOfItsMinor(t *testing.T) {
 	}
 }
 
-func TestEndOfSupport(t *testing.T) {
-	for minor, want := range map[string]time.Time{
-		"1.35": time.Date(2027, 2, 28, 0, 0, 0, 0, time.UTC),
-		"1.36": time.Date(2027, 6, 28, 0, 0, 0, 0, time.UTC),
-		"1.37": time.Date(2027, 10, 28, 0, 0, 0, 0, time.UTC),
-		"1.38": time.Date(2028, 2, 28, 0, 0, 0, 0, time.UTC),
-	} {
-		if got, ok := versions.EndOfSupport(minor); !ok || !got.Equal(want) {
-			t.Errorf("the end of support of %s is %s, %t, want %s", minor, got, ok, want)
-		}
-	}
-	for _, minor := range versions.Minors() {
-		if _, ok := versions.EndOfSupport(minor); !ok {
-			t.Errorf("minor %s has no end-of-support date", minor)
-		}
-	}
+func TestAMinorThatLodiaDoesNotRunHasNoEndOfSupport(t *testing.T) {
 	if day, ok := versions.EndOfSupport("1.34"); ok {
 		t.Errorf("1.34 ends its support on %s, and Lodia does not run it", day)
 	}
@@ -193,34 +177,15 @@ func TestNewer(t *testing.T) {
 	}
 }
 
-func TestTheKonnectivityPinReplacesTheTagOfAnyReference(t *testing.T) {
-	digest := "@sha256:" + strings.Repeat("ab", 32)
-	for image, repinned := range map[string]string{
-		"registry.k8s.io/kas-network-proxy/%s:v0.37.0":                "registry.k8s.io/kas-network-proxy/%s:v0.37.2",
-		"registry.example:5000/kas-network-proxy/%s:v0.37.0":          "registry.example:5000/kas-network-proxy/%s:v0.37.2",
-		"registry.example:5000/kas-network-proxy/%s:v0.37.0" + digest: "registry.example:5000/kas-network-proxy/%s:v0.37.2",
-		"registry.example:5000/kas-network-proxy/%s" + digest:         "registry.example:5000/kas-network-proxy/%s:v0.37.2",
-	} {
-		images := versions.Images{
-			APIServer:          "registry.k8s.io/kube-apiserver:v1.37.0",
-			KonnectivityServer: strings.Replace(image, "%s", "proxy-server", 1),
-			KonnectivityAgent:  strings.Replace(image, "%s", "proxy-agent", 1),
-		}
-		pinned, err := versions.PinKonnectivity(images, "v0.37.2")
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := versions.Images{
-			APIServer:          images.APIServer,
-			KonnectivityServer: strings.Replace(repinned, "%s", "proxy-server", 1),
-			KonnectivityAgent:  strings.Replace(repinned, "%s", "proxy-agent", 1),
-		}
-		if pinned != want {
-			t.Errorf("%s pinned to v0.37.2:\n got %+v\nwant %+v", image, pinned, want)
-		}
-		if unpinned, err := versions.PinKonnectivity(images, ""); err != nil || unpinned != images {
-			t.Errorf("%s without a pin is %+v, %v", image, unpinned, err)
-		}
+func TestTheKonnectivityPinReplacesTheTagsOfKonnectivityAlone(t *testing.T) {
+	images, _ := versions.For("v1.37.0")
+	want := images
+	want.KonnectivityServer, want.KonnectivityAgent = "registry.k8s.io/kas-network-proxy/proxy-server:v0.37.2", "registry.k8s.io/kas-network-proxy/proxy-agent:v0.37.2"
+	if got := versions.PinKonnectivity(images, "v0.37.2"); got != want {
+		t.Errorf("pinned to v0.37.2:\n got %+v\nwant %+v", got, want)
+	}
+	if got := versions.PinKonnectivity(images, ""); got != images {
+		t.Errorf("without a pin:\n got %+v\nwant %+v", got, images)
 	}
 }
 

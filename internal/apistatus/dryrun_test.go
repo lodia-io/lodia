@@ -20,8 +20,7 @@ func unsupportedBy(name string) error {
 	return apierrors.NewBadRequest(fmt.Sprintf("admission webhook %q does not support dry run", name))
 }
 
-// DryRunUnsupported names the webhook of the API server's answer to a dry run that webhook cannot take, and of nothing else, and that answer is no verdict.
-func TestDryRunUnsupported(t *testing.T) {
+func TestDryRunUnsupportedNamesOnlyAWebhookThatTakesNoDryRun(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		err  error

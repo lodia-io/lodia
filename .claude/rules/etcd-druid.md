@@ -7,7 +7,7 @@ paths:
 
 # etcd-druid
 
-- Only `internal/etcddruid` names etcd-druid in production code: its types, annotations, labels, ports, task kinds, Lease names, StatefulSet and source lines; a controller calls the engine and gets Lodia's values back, and `internal/etcddruid/seam_test.go` fails on an import elsewhere ([decision](../../docs/decisions/etcd-druid-behind-a-seam.md)).
+- Only `internal/etcddruid` names etcd-druid in production code: its types, annotations, labels, ports, task kinds, Lease names, StatefulSet and source lines; a controller calls the engine and gets Lodia's values back, and depguard, in `.golangci.yml`, refuses an import elsewhere ([decision](../../docs/decisions/etcd-druid-behind-a-seam.md)).
   PKI is bound to etcd-druid by shape alone: its etcd certificates carry the names of etcd-druid's Services and `<etcd>-local`, and each generation is a Secret of a new name, since etcd-druid rolls the members only for one (`internal/controller/pki/secrets.go`, [its rows](../../docs/decisions/etcd-druid-assumptions.md)).
 - A test that writes what etcd-druid writes calls `internal/etcddruid/druidtest`, but for the fleet test, which has a stand-in of its own (`druid` in `test/fleet/platform_test.go`), and a new assumption about etcd-druid gets a row in [the list](../../docs/decisions/etcd-druid-assumptions.md).
 - A test of Lodia's calls to a tenant's etcd starts it with `internal/testetcd`, etcd's release binary at `versions.EtcdVersion`, and never an embedded etcd, which keeps `go.etcd.io/etcd/server/v3` out of `go.mod`.

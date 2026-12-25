@@ -451,7 +451,7 @@ func TestAListOfAHeldRestoreBeyondItsBoundsIsAKindThatCouldNotBeListed(t *testin
 		services      = "0 LoadBalancer Services"
 		webhooks      = "0 webhooks that call a URL or fail closed"
 		rest          = "; 0 PersistentVolumes with reclaimPolicy Delete; 0 pending PersistentVolumeClaims; "
-		afterWebhooks = "; 0 APIServices served by a Service; 0 CronJobs not suspended"
+		afterWebhooks = "; 0 CronJobs not suspended"
 	)
 	configuration := func(webhooks int) string {
 		return itemsOf(1, func(int) string {

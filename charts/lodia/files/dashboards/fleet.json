@@ -87,7 +87,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_info)) or vector(0)",
+          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_info)) or 0 * max(lodia_fleet_max_concurrent_rollouts)",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -128,7 +128,20 @@
           },
           "color": {
             "mode": "thresholds"
-          }
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "color": "blue",
+                  "index": 0,
+                  "text": "No data"
+                }
+              }
+            }
+          ]
         },
         "overrides": []
       },
@@ -155,7 +168,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_condition{type=\"Ready\",status=\"True\"}) == 0) or vector(0)",
+          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_condition{type=\"Ready\",status=\"True\"}) == 0) or 0 * max(lodia_fleet_max_concurrent_rollouts)",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -425,7 +438,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_maintenance_slot_acquire_timestamp_seconds)) or vector(0)",
+          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_maintenance_slot_acquire_timestamp_seconds)) or 0 * max(lodia_fleet_max_concurrent_rollouts)",
           "legendFormat": "slots in use",
           "refId": "A",
           "range": true
@@ -514,7 +527,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_maintenance_schedule_timestamp_seconds) <= time()) or vector(0)",
+          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_maintenance_schedule_timestamp_seconds) <= time()) or 0 * max(lodia_fleet_max_concurrent_rollouts)",
           "legendFormat": "queued for a slot",
           "refId": "A",
           "range": true
@@ -525,7 +538,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_maintenance_schedule_timestamp_seconds) > time()) or vector(0)",
+          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_maintenance_schedule_timestamp_seconds) > time()) or 0 * max(lodia_fleet_max_concurrent_rollouts)",
           "legendFormat": "waiting for the window",
           "refId": "B",
           "range": true
@@ -603,7 +616,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(max by (namespace, controlplane) (lodia_controlplane_operator_revision_granted)) or vector(0)",
+          "expr": "sum(max by (namespace, controlplane) (lodia_controlplane_operator_revision_granted)) or 0 * max(lodia_fleet_max_concurrent_rollouts)",
           "legendFormat": "on the running revision",
           "refId": "A",
           "range": true
@@ -614,7 +627,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_operator_revision_granted) == 0) or vector(0)",
+          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_operator_revision_granted) == 0) or 0 * max(lodia_fleet_max_concurrent_rollouts)",
           "legendFormat": "not reached yet",
           "refId": "B",
           "range": true
@@ -692,7 +705,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_condition{type=\"ControllerManagerHeld\",status=\"True\"}) == 1) or vector(0)",
+          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_condition{type=\"ControllerManagerHeld\",status=\"True\"}) == 1) or 0 * max(lodia_fleet_max_concurrent_rollouts)",
           "legendFormat": "held",
           "refId": "A",
           "range": true
@@ -703,7 +716,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_condition_reason{type=\"ControllerManagerHeld\",reason=\"HoldBlocked\"})) or vector(0)",
+          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_condition_reason{type=\"ControllerManagerHeld\",reason=\"HoldBlocked\"})) or 0 * max(lodia_fleet_max_concurrent_rollouts)",
           "legendFormat": "hold blocked",
           "refId": "B",
           "range": true
@@ -972,7 +985,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_datastore_has_leader) == 0) or vector(0)",
+          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_datastore_has_leader) == 0) or 0 * max(lodia_fleet_max_concurrent_rollouts)",
           "legendFormat": "no leader",
           "refId": "A",
           "range": true
@@ -983,7 +996,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_datastore_alarm) == 1) or vector(0)",
+          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_datastore_alarm) == 1) or 0 * max(lodia_fleet_max_concurrent_rollouts)",
           "legendFormat": "alarm armed",
           "refId": "B",
           "range": true
@@ -994,7 +1007,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_datastore_db_size_bytes) / max by (namespace, controlplane) (lodia_controlplane_datastore_quota_bytes) > 0.8) or vector(0)",
+          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_datastore_db_size_bytes) / max by (namespace, controlplane) (lodia_controlplane_datastore_quota_bytes) > 0.8) or 0 * max(lodia_fleet_max_concurrent_rollouts)",
           "legendFormat": "above 80% of the quota",
           "refId": "C",
           "range": true

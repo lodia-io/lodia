@@ -26,18 +26,22 @@ import (
 	"go.lodia.io/lodia/internal/volumewatch"
 )
 
+// maxTokenExpiration is a year, since kube-apiserver cuts its extension of a pod's default token to this, and a client that never reloads its token lives on the extension
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controlplane/apiserver/options/options.go#L341-L342).
+const maxTokenExpiration = 8760 * time.Hour
+
 type Signer struct {
 	externaljwtv1.UnimplementedExternalJWTSignerServer
 
-	dir                string
-	maxTokenExpiration time.Duration
-	refreshHint        time.Duration
-	log                *slog.Logger
-	current            atomic.Pointer[keySet]
+	dir         string
+	refreshHint time.Duration
+	log         *slog.Logger
+	current     atomic.Pointer[keySet]
 }
 
-func New(dir string, maxTokenExpiration, refreshHint time.Duration, log *slog.Logger) *Signer {
-	return &Signer{dir: dir, maxTokenExpiration: maxTokenExpiration, refreshHint: refreshHint, log: log}
+// New returns a Signer whose keys kube-apiserver fetches again each refreshHint.
+func New(dir string, refreshHint time.Duration, log *slog.Logger) *Signer {
+	return &Signer{dir: dir, refreshHint: refreshHint, log: log}
 }
 
 // Ready stays true when a later key set does not load.
@@ -136,5 +140,5 @@ func (s *Signer) FetchKeys(context.Context, *externaljwtv1.FetchKeysRequest) (*e
 }
 
 func (s *Signer) Metadata(context.Context, *externaljwtv1.MetadataRequest) (*externaljwtv1.MetadataResponse, error) {
-	return &externaljwtv1.MetadataResponse{MaxTokenExpirationSeconds: int64(s.maxTokenExpiration.Seconds())}, nil
+	return &externaljwtv1.MetadataResponse{MaxTokenExpirationSeconds: int64(maxTokenExpiration.Seconds())}, nil
 }

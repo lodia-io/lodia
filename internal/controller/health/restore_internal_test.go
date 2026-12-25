@@ -44,7 +44,7 @@ func TestAWebhookActsOutsideWhenItCallsAURLOrFailsClosed(t *testing.T) {
 func TestEveryKindOfAHeldRestoreSaysOrMoreWhenItsPageHasANextAndOnlyThen(t *testing.T) {
 	const (
 		nothing = "0 LoadBalancer Services; 0 PersistentVolumes with reclaimPolicy Delete; 0 pending PersistentVolumeClaims" +
-			"; 0 webhooks that call a URL or fail closed; 0 APIServices served by a Service; 0 CronJobs not suspended"
+			"; 0 webhooks that call a URL or fail closed; 0 CronJobs not suspended"
 		configuration = `{"metadata":{"name":"c"},"webhooks":[{"name":"w"}]}`
 		webhooks      = "webhooks that call a URL or fail closed"
 	)
@@ -54,7 +54,6 @@ func TestEveryKindOfAHeldRestoreSaysOrMoreWhenItsPageHasANextAndOnlyThen(t *test
 		{claimsPath, `{"metadata":{"namespace":"n","name":"c"},"status":{"phase":"Pending"}}`, "pending PersistentVolumeClaims", "n/c"},
 		{validatingPath, configuration, webhooks, "c/w"},
 		{mutatingPath, configuration, webhooks, "c/w"},
-		{apiServicePath, `{"metadata":{"name":"a"},"spec":{"service":{}}}`, "APIServices served by a Service", "a"},
 		{cronJobsPath, `{"metadata":{"namespace":"n","name":"j"},"spec":{}}`, "CronJobs not suspended", "n/j"},
 	} {
 		for _, page := range []struct{ name, next, count, ellipsis string }{
@@ -129,7 +128,7 @@ func TestHeldRestoresListAtMostHeldRestoresAtOnceWhateverTheWorkers(t *testing.T
 		t.Errorf("%d passes over held restores had %d lists in flight at once, want %d, those of %d passes", len(took), got, want, heldRestores)
 	}
 	for i := range took {
-		if took[i] > timeout+300*time.Millisecond || strings.Count(said[i], "could not be listed") != 6 {
+		if took[i] > timeout+300*time.Millisecond || strings.Count(said[i], "could not be listed") != 5 {
 			t.Errorf("a pass took %s and said %q, want every kind not listed within its Timeout", took[i], said[i])
 		}
 	}

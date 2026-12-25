@@ -358,9 +358,7 @@ func (p *Parts) read(ctx context.Context, cp *lodiav1alpha1.ControlPlane, certif
 	in.issuers = p.issuerInputs(cp, in.deployments[apiServer], now)
 	in.images, in.target, in.report = imagesOf(cp)
 	if a := cp.Spec.Addons; in.target == "" && a != nil && a.Konnectivity != nil {
-		if in.images, err = versions.PinKonnectivity(in.images, a.Konnectivity.Version); err != nil {
-			return nil, err
-		}
+		in.images = versions.PinKonnectivity(in.images, a.Konnectivity.Version)
 	}
 	if certificates != nil {
 		in.hashes = certificates.Hashes
@@ -552,9 +550,7 @@ func (p *Parts) files(ctx context.Context, cp *lodiav1alpha1.ControlPlane, plan 
 		return out, err
 	}
 	out.hashed = hashed
-	if out.refused, err = memory.refusal(cp, plan.checked, config); err != nil {
-		return out, err
-	}
+	out.refused = memory.refusal(cp, plan.checked, config)
 	out.pending = pendingIssuers(plan, out.refused)
 	if out.refused == "" && len(out.pending) == 0 {
 		out.written = config
@@ -570,18 +566,16 @@ func (p *Parts) files(ctx context.Context, cp *lodiav1alpha1.ControlPlane, plan 
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/core/validation/validation.go#L8215-L8217).
 const configMapData = 1 << 20
 
-func (m *Memory) refusal(cp *lodiav1alpha1.ControlPlane, issuers []string, config []*corev1.ConfigMap) (string, error) {
+func (m *Memory) refusal(cp *lodiav1alpha1.ControlPlane, issuers []string, config []*corev1.ConfigMap) string {
 	file := named(config, cp, "authentication-config").Data[authenticationFile]
 	// The refusal of a ConfigMap would keep the Deployment that mounts it from being written.
 	if size := len(file); size > configMapData {
-		return notWritten + fmt.Sprintf("its file of %d bytes does not fit the %d a ConfigMap holds", size, configMapData), nil
+		return notWritten + fmt.Sprintf("its file of %d bytes does not fit the %d a ConfigMap holds", size, configMapData)
 	}
-	err := m.validate(file, issuers, named(config, cp, "egress-selector").Data[egressFile])
-	var invalid *authnconfig.Invalid
-	if !errors.As(err, &invalid) {
-		return "", err
+	if err := m.validate(file, issuers); err != nil {
+		return notWritten + err.Error()
 	}
-	return notWritten + invalid.Error(), nil
+	return ""
 }
 
 // pendingIssuers are named by a JWT authenticator while some replica may still accept them for ServiceAccounts, and kube-apiserver refuses that
@@ -638,12 +632,8 @@ func (p *Parts) validated(ctx context.Context, cp *lodiav1alpha1.ControlPlane, p
 	case err != nil:
 		return nil, "", fmt.Errorf("read ConfigMap %s: %w", replacement.Name, err)
 	case metav1.IsControlledBy(stored, cp):
-		err := memory.validate(stored.Data[authenticationFile], plan.accepted(), named(config, cp, "egress-selector").Data[egressFile])
-		if _, invalid := errors.AsType[*authnconfig.Invalid](err); invalid {
+		if memory.validate(stored.Data[authenticationFile], plan.accepted()) != nil {
 			break
-		}
-		if err != nil {
-			return nil, "", err
 		}
 		if file, err := authnconfig.Decode([]byte(stored.Data[authenticationFile])); err == nil && len(file.JWT) > 0 && serves != "" {
 			serves = servesLast
@@ -693,17 +683,12 @@ func withoutStoredSchedulerFile(ctx context.Context, cp *lodiav1alpha1.ControlPl
 	return slices.DeleteFunc(slices.Clone(config), func(c *corev1.ConfigMap) bool { return c == file }), nil
 }
 
-func (m *Memory) validate(data string, issuers []string, egress string) error {
-	listed, err := json.Marshal(issuers)
-	if err != nil {
-		return err
-	}
-	sum, egressSum := sha256.Sum256([]byte(data)), sha256.Sum256([]byte(egress))
-	key := hex.EncodeToString(sum[:]) + "/" + string(listed) + "/" + hex.EncodeToString(egressSum[:])
+func (m *Memory) validate(data string, issuers []string) error {
+	key := fmt.Sprintf("%x %q", sha256.Sum256([]byte(data)), issuers)
 	if i := slices.IndexFunc(m.validations, func(v validation) bool { return v.key == key }); i >= 0 {
 		return m.validations[i].err
 	}
-	err = authnconfig.Validate([]byte(data), issuers, []byte(egress))
+	err := authnconfig.Validate([]byte(data), issuers)
 	// The last two: a pass asks for the spec's file and, when that is refused, for the stored one.
 	m.validations = append([]validation{{key: key, err: err}}, m.validations[:min(len(m.validations), 1)]...)
 	return err
@@ -885,7 +870,7 @@ func newestExit(pods []corev1.Pod, component string) string {
 		exited += "'s " + container
 	}
 	exit := fmt.Sprintf("%s last exited %d (%s)", exited, ended.ExitCode, ended.Reason)
-	// Never quoted, since a pod that an older Lodia rendered without the policy File has its log as its message.
+	// Never quoted, since a tenant can forge a klog line in their logs.
 	if slices.Contains(tenantsLogged, container) {
 		// The log has the cause of an error, and not of an exit at the memory limit or on the SIGTERM after a failed probe.
 		if ended.Reason == exitedOnError {

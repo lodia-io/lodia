@@ -52,7 +52,6 @@ func (c readCounted) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// A probe answered with a chunked body and no Connection: close closes its connection without reading what the server sends after.
 func TestAProbeAnsweredWithABodyAndNoConnectionCloseReadsNothingMoreOfItAndClosesItsConnection(t *testing.T) {
 	config, certificate := localTLS(t)
 	raw, err := net.Listen("tcp", "127.0.0.1:0")
@@ -122,7 +121,7 @@ func TestTheTenantClientsFollowNoRedirectAndNameNoByteOfItsLocation(t *testing.T
 				http.Redirect(w, req, "http://"+other.listener.Addr().String()+"/"+marker+req.URL.RequestURI(), http.StatusFound)
 			}))
 			tenant, pass := c.start(t, origin.kubeconfig, time.Minute)
-			var sockets socketCount
+			var sockets socketsFromTheirFirstWrite
 			sockets.watch(transportOf(t, tenant))
 			_, err := tenant.getLease(t.Context(), "kube-controller-manager")
 			if err == nil || strings.Contains(err.Error(), marker) {
@@ -137,7 +136,7 @@ func TestTheTenantClientsFollowNoRedirectAndNameNoByteOfItsLocation(t *testing.T
 			holding.Store(true)
 			readsAtOnce(t, tenant, 2*c.reads)
 			if reached.Load() != 0 || sockets.peak.Load() > int64(c.reads) {
-				t.Errorf("10 passes and %d reads at once redirected to 5 hosts reached the others %d times and had %d sockets open at most, want 0 and at most the cap, %d", 2*c.reads, reached.Load(), sockets.peak.Load(), c.reads)
+				t.Errorf("10 passes and %d reads at once redirected to 5 hosts reached the others %d times and had %d sockets open at most, want 0 and at most the cap, %d; a socket counts from its first write, since net/http (persistConn.closeLocked) lets the next be dialled before it closes one", 2*c.reads, reached.Load(), sockets.peak.Load(), c.reads)
 			}
 		})
 	}

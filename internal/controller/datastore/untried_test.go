@@ -21,7 +21,6 @@ import (
 	"go.lodia.io/lodia/internal/testenv"
 )
 
-// A held pass whose dry run of the grant's write a webhook does not support reports RefusedBeforeHold naming the webhook, as the API server answers, which is granted in the window.
 func TestAHeldPassReportsAWriteNoDryRunCanTry(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)

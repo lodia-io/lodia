@@ -83,6 +83,8 @@ type tenant struct {
 // +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcds,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcdopstasks;etcdcopybackupstasks,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch
+// No code deletes a Deployment: OwnerReferencesPermissionEnforcement asks for the right when an ownerless one is adopted
+// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/plugin/pkg/admission/gc/gc_admission.go#L103-L118).
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=apps,resources=replicasets,verbs=list
 // +kubebuilder:rbac:groups="",resources=services;configmaps,verbs=get;list;watch;create;patch;delete

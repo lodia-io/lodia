@@ -867,7 +867,6 @@ func TestAHandWrittenCAIsTakenInPlaceOfALostOne(t *testing.T) {
 	}
 }
 
-// A previous etcd generation is kept only if its ca.crt holds the etcd CA alone and the etcd CA signed each of its leaves, expired or not.
 func TestAPreviousEtcdGenerationIsKeptOnlyIfItChains(t *testing.T) {
 	other, err := certs.NewCA("etcd-ca@1", time.Now(), time.Hour)
 	if err != nil {
@@ -919,7 +918,6 @@ func TestAPreviousEtcdGenerationIsKeptOnlyIfItChains(t *testing.T) {
 	}
 }
 
-// A current etcd generation whose ca Secret holds the etcd CA beside another, or is not immutable, is replaced by the next, and the old one is kept as previous only if it still chains.
 func TestACurrentEtcdGenerationNeedsItsCASecretImmutableAndHoldingTheEtcdCAAlone(t *testing.T) {
 	other, err := certs.NewCA("etcd-ca@1", time.Now(), time.Hour)
 	if err != nil {
@@ -931,8 +929,8 @@ func TestACurrentEtcdGenerationNeedsItsCASecretImmutableAndHoldingTheEtcdCAAlone
 		immutable bool
 		want      []int
 	}{
-		{"holding another CA beside the etcd CA", func(etcd []byte) []byte { return append(etcd, mustPEM(t, other.Cert)...) }, true, []int{2}},
-		{"not immutable", func(etcd []byte) []byte { return etcd }, false, []int{1, 2}},
+		{"holding another CA beside the etcd CA, so that it chains no more", func(etcd []byte) []byte { return append(etcd, mustPEM(t, other.Cert)...) }, true, []int{2}},
+		{"not immutable, though it chains", func(etcd []byte) []byte { return etcd }, false, []int{1, 2}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ctx := t.Context()

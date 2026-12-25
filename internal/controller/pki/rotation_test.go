@@ -35,8 +35,6 @@ import (
 
 const propagation = 5 * time.Minute
 
-// rotatingTenant is a tenant after its first runs, under a clock that
-// follows the API server's unless a test moves it ahead.
 func rotatingTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane, *pki.Part, *clocktesting.FakePassiveClock) {
 	t.Helper()
 	clock := clocktesting.NewFakePassiveClock(time.Now())
@@ -48,7 +46,6 @@ func rotatingTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane
 	return cp, r, clock
 }
 
-// pass reconciles once at the later of the clock and the API server's time.
 func pass(t *testing.T, r *pki.Part, clock *clocktesting.FakePassiveClock, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
 	if now := time.Now(); now.After(clock.Now()) {
@@ -112,7 +109,6 @@ func lowerGrace(t *testing.T, o *lodiav1alpha1.CredentialRotation, grace int64) 
 	}
 }
 
-// clientCAs are the client CA's Secrets as the API server holds them.
 type clientCAs struct {
 	ca, staged, signer, stagedSigner *x509.Certificate
 	replaced, record, bundle         []*x509.Certificate
@@ -168,7 +164,6 @@ func expectKubeconfigsUnder(t *testing.T, cp *lodiav1alpha1.ControlPlane, ca *x5
 	}
 }
 
-// backdateSecret moves the time of PKI's last write of name back by by.
 func backdateSecret(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string, by time.Duration) {
 	t.Helper()
 	s := secretOf(t, cp, name)
@@ -190,8 +185,6 @@ func backdateSecret(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string, b
 	}
 }
 
-// staged makes the runs that stage the new client CA and have the bundle
-// trust it, and leaves it due for its promotion.
 func staged(t *testing.T, r *pki.Part, clock *clocktesting.FakePassiveClock, cp *lodiav1alpha1.ControlPlane, o *lodiav1alpha1.CredentialRotation) clientCAs {
 	t.Helper()
 	before := readClientCAs(t, cp)
@@ -219,8 +212,6 @@ func staged(t *testing.T, r *pki.Part, clock *clocktesting.FakePassiveClock, cp 
 	return s
 }
 
-// promoted backdates the bundle past SignerPropagation and makes the run that
-// promotes the staged CA.
 func promoted(t *testing.T, r *pki.Part, clock *clocktesting.FakePassiveClock, cp *lodiav1alpha1.ControlPlane, before clientCAs) clientCAs {
 	t.Helper()
 	backdateSecret(t, cp, "dev-client-ca", propagation+2*time.Second)
@@ -1218,9 +1209,6 @@ func TestTheTimeOfADepartureLandsInTheWriteThatEndsItsRecord(t *testing.T) {
 	}
 }
 
-// rotateRefusing runs a rotation with no grace, refusing the nth write of a
-// Secret, and checks after every run that no client of Lodia's and no node
-// loses its trust anchor and that the promotion's order holds.
 func rotateRefusing(t *testing.T, namespace string, nth int) int {
 	t.Helper()
 	cp, r, clock := rotatingTenant(t, namespace)

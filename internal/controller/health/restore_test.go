@@ -14,9 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
-	apiregistrationv1 "k8s.io/kube-aggregator/pkg/apis/apiregistration/v1"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -86,13 +84,6 @@ func TestAHeldRestoreNamesWhatItsControllerManagerActsOn(t *testing.T) {
 			SideEffects: inject.SideEffects, AdmissionReviewVersions: inject.AdmissionReviewVersions,
 		}},
 	})
-	create(t, inside, &apiregistrationv1.APIService{
-		ObjectMeta: metav1.ObjectMeta{Name: "v1.widgets.example.com"},
-		Spec: apiregistrationv1.APIServiceSpec{
-			Group: "widgets.example.com", Version: "v1", GroupPriorityMinimum: 1000, VersionPriority: 15, InsecureSkipTLSVerify: true,
-			Service: &apiregistrationv1.ServiceReference{Namespace: "shop", Name: "widgets"},
-		},
-	})
 	for name, suspended := range map[string]bool{"nightly": false, "hourly": true} {
 		create(t, inside, &batchv1.CronJob{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: name},
@@ -115,7 +106,7 @@ func TestAHeldRestoreNamesWhatItsControllerManagerActsOn(t *testing.T) {
 	reconcile(t, r, cp)
 	rest := "; 2 PersistentVolumes with reclaimPolicy Delete (pv-a, pv-b); 1 pending PersistentVolumeClaims (shop/data)" +
 		"; 3 webhooks that call a URL or fail closed (audit/x.audit.example.com, guard/b.guard.example.com, guard/c.guard.example.com)" +
-		"; 1 APIServices served by a Service (v1.widgets.example.com); 1 CronJobs not suspended (shop/nightly)"
+		"; 1 CronJobs not suspended (shop/nightly)"
 	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAwaitingRelease, actsOn+"4 LoadBalancer Services (shop/api, shop/cache, shop/db…)"+rest); err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +132,7 @@ func TestAKindTheTenantDoesNotServeIsSaidInItsPlace(t *testing.T) {
 	writeKubeconfig(t, cp, kubeconfig)
 	reconcile(t, &health.Reconciler{Client: unpaused(t, cp), Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, Period: time.Hour, Timeout: 2 * time.Second, Clock: clock.RealClock{}}, cp)
 	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAwaitingRelease, actsOn+"0 LoadBalancer Services; 0 PersistentVolumes with reclaimPolicy Delete"+
-		"; 0 pending PersistentVolumeClaims; 0 webhooks that call a URL or fail closed; 0 APIServices served by a Service; CronJobs could not be listed"); err != nil {
+		"; 0 pending PersistentVolumeClaims; 0 webhooks that call a URL or fail closed; CronJobs could not be listed"); err != nil {
 		t.Error(err)
 	}
 }
@@ -166,7 +157,7 @@ func TestARestoreLeadsOnceReleasedWithItsSourceGone(t *testing.T) {
 	r.Client = unpaused(t, cp)
 	reconcile(t, r, cp)
 	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAwaitingRelease, actsOn+"0 LoadBalancer Services; 0 PersistentVolumes with reclaimPolicy Delete"+
-		"; 0 pending PersistentVolumeClaims; 0 webhooks that call a URL or fail closed; 0 APIServices served by a Service; 0 CronJobs not suspended"); err != nil {
+		"; 0 pending PersistentVolumeClaims; 0 webhooks that call a URL or fail closed; 0 CronJobs not suspended"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -260,13 +251,7 @@ func startTenant(t *testing.T, configure func(*envtest.APIServer)) ([]byte, clie
 	if err != nil {
 		t.Fatal(err)
 	}
-	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, apiregistrationv1.AddToScheme} {
-		if err := add(scheme); err != nil {
-			t.Fatal(err)
-		}
-	}
-	inside, err := client.New(cfg, client.Options{Scheme: scheme})
+	inside, err := client.New(cfg, client.Options{Scheme: clientgoscheme.Scheme})
 	if err != nil {
 		t.Fatal(err)
 	}

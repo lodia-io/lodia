@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	crzap "sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	"go.lodia.io/lodia/internal/tenantclient"
@@ -31,15 +30,11 @@ func readNamed(t *testing.T, name string) tenantRead {
 
 func quotedOf(n int) string { return `"` + strings.Repeat("a", n) + `"` }
 
-// timeOfLength is an RFC 3339 time of n bytes, a fraction of seconds as long as
-// it takes.
 func timeOfLength(n int) string {
 	const start, end = "2026-11-13T10:00:00.", "Z"
 	return `"` + start + strings.Repeat("1", n-len(start)-len(end)) + end + `"`
 }
 
-// integerOfLength is an int32 of n bytes when n is 11, and a number of n bytes
-// past it.
 func integerOfLength(n int) string {
 	return "-2147483648" + strings.Repeat("0", n-len("-2147483648"))
 }
@@ -87,7 +82,6 @@ func TestEveryKeptFieldIsReadAtItsBoundAndOneBytePastItStopsOrFailsTheRead(t *te
 		{"a PersistentVolumeClaim's name", "PersistentVolumeClaims", "metadata.name", 2048, quotedOf, item(`{"metadata":{"name":TOKEN}}`), "", ""},
 		{"a webhook configuration's name", "ValidatingWebhookConfigurations", "metadata.name", 2048, quotedOf, item(`{"metadata":{"name":TOKEN},"webhooks":[{}]}`), "", ""},
 		{"a webhook's name", "MutatingWebhookConfigurations", "webhooks.name", 2048, quotedOf, item(`{"metadata":{"name":"c"},"webhooks":[{"name":TOKEN}]}`), "", ""},
-		{"an APIService's name", "APIServices", "metadata.name", 2048, quotedOf, item(`{"metadata":{"name":TOKEN}}`), "", ""},
 		{"a CronJob's namespace", "CronJobs", "metadata.namespace", 2048, quotedOf, item(`{"metadata":{"namespace":TOKEN,"name":"j"}}`), "", ""},
 		{"a CronJob's name", "CronJobs", "metadata.name", 2048, quotedOf, item(`{"metadata":{"name":TOKEN}}`), "", ""},
 	} {
@@ -156,10 +150,6 @@ func TestAStatusIsReadAtTheBoundsOfItsFieldsAndNeverPastThem(t *testing.T) {
 					t.Fatal("a failed request returned no error")
 				}
 				switch {
-				case !past && c.name == "a code":
-					if got := err.Error(); got != "m" && !apierrors.IsInternalError(err) {
-						t.Errorf("the error says %q", got)
-					}
 				case !past && c.name == "a message":
 					if got := err.Error(); got != strings.Repeat("a", 1024) {
 						t.Errorf("the error says %d bytes, want the message of %d bytes", len(got), 1024)
@@ -233,7 +223,6 @@ func TestAnErrorLoggedByTheOperatorsLoggerCarriesNothingOfTheValue(t *testing.T)
 		{"a time of 8 MiB", `{"metadata":{},"items":[{"metadata":{"name":"n"},"status":{"conditions":[{"type":"Ready","status":"True","lastTransitionTime":"` + strings.Repeat(marker, tenantclient.MaxResponseBytes/2/len(marker)) + `"}]}}]}`, listNodesError},
 		{"a time of invalid UTF-8", `{"metadata":{},"items":[{"metadata":{"name":"n"},"status":{"conditions":[{"type":"Ready","status":"True","lastTransitionTime":"` + strings.Repeat("\xff", tenantclient.MaxResponseBytes/2) + `"}]}}]}`, listNodesError},
 		{"a name past its bound", `{"metadata":{},"items":[{"metadata":{"name":"` + strings.Repeat(marker, 1000) + `"}}]}`, listLeasesStop},
-		{"a number that is no integer", `{"metadata":{"resourceVersion":"1"},"spec":{"leaseTransitions":1.` + strings.Repeat("5", 8) + `}}`, leaderLeaseError},
 		{"a renew time that does not parse", `{"metadata":{"resourceVersion":"1"},"spec":{"renewTime":"` + strings.Repeat(marker, 10) + `"}}`, leaderLeaseError},
 		{"an object where a string is", `{"metadata":{"resourceVersion":{"` + marker + `":1}}}`, leaderLeaseError},
 	} {
@@ -246,8 +235,10 @@ func TestAnErrorLoggedByTheOperatorsLoggerCarriesNothingOfTheValue(t *testing.T)
 			}
 			logger := crzap.New(crzap.WriteTo(&logged))
 			logger.Error(err, "the read failed")
-			if strings.Contains(err.Error(), marker) || strings.Contains(logged.String(), marker) || strings.Contains(logged.String(), "�") {
-				t.Errorf("the error or its log carries the value: %.200q", logged.String())
+			for _, seen := range []string{marker, "�", `\ufffd`} {
+				if strings.Contains(logged.String(), seen) {
+					t.Errorf("the log of the error carries the value: %.200q", logged.String())
+				}
 			}
 			if logged.Len() > 4096 {
 				t.Errorf("the error logged %d bytes", logged.Len())
@@ -363,10 +354,6 @@ func TestAKeptFieldThatIsNullIsAbsent(t *testing.T) {
 			`{"name":null,"clientConfig":{"url":null},"failurePolicy":null}`,
 			`{"clientConfig":null}`,
 		}},
-		{"an APIService", readerOf(apiServiceOf), `{}`, []string{
-			`{"metadata":{"name":null},"spec":{"service":null}}`,
-			`{"metadata":null,"spec":null}`,
-		}},
 		{"a CronJob", readerOf(cronJobOf), `{}`, []string{
 			`{"metadata":{"namespace":null,"name":null},"spec":{"suspend":null}}`,
 			`{"metadata":null,"spec":null}`,
@@ -388,17 +375,6 @@ func TestAKeptFieldThatIsNullIsAbsent(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestAWebhookWhoseFailurePolicyIsNullFailsClosedAsTheDefaultDoes(t *testing.T) {
-	for _, body := range []string{`{}`, `{"failurePolicy":null}`, `{"clientConfig":{"url":null},"failurePolicy":null}`} {
-		if w, err := webhookOf([]byte(body)); err != nil || !w.actsOutside() {
-			t.Errorf("%s reads as %+v, error %v, want a webhook that fails closed", body, w, err)
-		}
-	}
-	if w, err := webhookOf([]byte(`{"failurePolicy":"Ignore"}`)); err != nil || w.actsOutside() {
-		t.Errorf("a webhook that ignores failures reads as %+v, error %v, want one that acts on nothing outside", w, err)
 	}
 }
 

@@ -338,6 +338,17 @@ func rehearse(t *testing.T, r *workloads.RehearsalReconciler, cp *lodiav1alpha1.
 	return result, err
 }
 
+func expectLookAgainWithin(t *testing.T, cp *lodiav1alpha1.ControlPlane, most time.Duration) {
+	t.Helper()
+	restarted, err := startedRehearsal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result, err := rehearse(t, restarted, cp); err != nil || result.RequeueAfter <= 0 || result.RequeueAfter > most {
+		t.Errorf("a pass over the copy ends with %v and waits %s, want a look again within %s", err, result.RequeueAfter, most)
+	}
+}
+
 func readyForRehearsal(t *testing.T, cp *lodiav1alpha1.ControlPlane, class ...*lodiav1alpha1.DatastoreClass) *lodiav1alpha1.ControlPlane {
 	t.Helper()
 	runsAt(t, cp, rehearsedFrom)
@@ -1106,6 +1117,31 @@ func TestARunAgainThatFailsWaitsForTheNextMarkFromItsEnd(t *testing.T) {
 	}
 }
 
+func TestARunAgainThatFindsNoPlaceKeepsItsVerdictAndLooksForOneAgain(t *testing.T) {
+	cp := rehearsing(t)
+	setCopy(t, eventuallyCopy(t, cp, get(t, cp).Generation), exitedCopy(unknownGate))
+	expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed)
+	expectNoCopy(t, cp)
+	other := rehearsing(t)
+	eventuallyCopy(t, other, get(t, other).Generation)
+
+	restarted, err := startedRehearsal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rehearse(t, restarted, cp); err != nil {
+		t.Fatal(err)
+	}
+	rehearsalClock.offset.Store(int64(11 * time.Minute))
+	t.Cleanup(func() { rehearsalClock.offset.Store(0) })
+	if result, err := rehearse(t, restarted, cp); err != nil || result.RequeueAfter != 30*time.Second {
+		t.Errorf("a run again that finds no place ends with %v and waits %s, want a look for one in 30 s", err, result.RequeueAfter)
+	}
+	if c, _ := rehearsed(t, cp); c == nil || c.Reason != lodiav1alpha1.ReasonAPIServerFailed {
+		t.Errorf("Rehearsed is %+v while the run again waits for a place, want the failed verdict", c)
+	}
+}
+
 func watchCopies(t *testing.T, cp *lodiav1alpha1.ControlPlane) <-chan watch.Event {
 	t.Helper()
 	w, err := k8s.Watch(t.Context(), &corev1.PodList{}, client.InNamespace(cp.Namespace), client.MatchingLabels{lodiav1alpha1.ControlPlaneLabel: cp.Name, lodiav1alpha1.ComponentLabel: lodiav1alpha1.RehearsalComponent})
@@ -1152,6 +1188,9 @@ func TestAPolicyAnotherOwnerKeepsIsTriedAgainSooner(t *testing.T) {
 	}
 	startRehearsal(t, cp)
 	expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere, "NetworkPolicy "+cp.Name+"-rehearsal")
+	if result, err := rehearse(t, newRehearsal(), cp); err != nil || result.RequeueAfter != time.Minute {
+		t.Errorf("a pass over a NetworkPolicy of another owner ends with %v and waits %s, want a look again in a minute", err, result.RequeueAfter)
+	}
 	if err := k8s.Delete(t.Context(), foreign); err != nil {
 		t.Fatal(err)
 	}
@@ -1243,7 +1282,7 @@ func TestANewGenerationAfterAFailedVerdictIsRehearsedAtOnce(t *testing.T) {
 
 func TestAChainsSecondMinorIsRehearsedAtTheGenerationTheFirstPassedAt(t *testing.T) {
 	cp := controlPlaneForRehearsal(t)
-	latest136, _ := versions.Latest("1.37")
+	latest137, _ := versions.Latest("1.37")
 	runsAt(t, cp, "v1.36.10")
 	startRehearsal(t, cp)
 	generation := get(t, cp).Generation
@@ -1263,8 +1302,8 @@ func TestAChainsSecondMinorIsRehearsedAtTheGenerationTheFirstPassedAt(t *testing
 		})
 		expectNoCopy(t, cp)
 	}
-	passed(latest136)
-	runsAt(t, cp, latest136)
+	passed(latest137)
+	runsAt(t, cp, latest137)
 	applyStatus(t, cp, "test/upgrade", map[string]any{"kubernetes": map[string]any{"upgrade": map[string]any{"step": string(lodiav1alpha1.UpgradeStepRehearsal), "startTime": "2026-11-20T01:00:00Z"}}})
 	passed(version)
 	if g := get(t, cp).Generation; g != generation {
@@ -1289,6 +1328,7 @@ func TestACopyThatDoesNotRunItsAPIServerFailsTheStep(t *testing.T) {
 		Name: "kube-apiserver", Started: new(true), Image: "registry.k8s.io/kube-apiserver:" + version,
 		State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.Now()}},
 	}}})
+	expectLookAgainWithin(t, stuck, 5*time.Minute)
 	rehearsalClock.offset.Store(int64(6 * time.Minute))
 	t.Cleanup(func() { rehearsalClock.offset.Store(0) })
 	wakeRehearsal(t, stuck)
@@ -1298,6 +1338,7 @@ func TestACopyThatDoesNotRunItsAPIServerFailsTheStep(t *testing.T) {
 
 	unscheduled := rehearsing(t)
 	eventuallyCopy(t, unscheduled, get(t, unscheduled).Generation)
+	expectLookAgainWithin(t, unscheduled, 15*time.Minute)
 	rehearsalClock.offset.Store(int64(16 * time.Minute))
 	t.Cleanup(func() { rehearsalClock.offset.Store(0) })
 	wakeRehearsal(t, unscheduled)

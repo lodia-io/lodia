@@ -49,8 +49,7 @@ func configMapsWebhook(t *testing.T, hook testenv.Hook, ns string, failure admis
 	return configuration
 }
 
-// The API server answers a dry run as it answers the write, which a held pass's trial of the grant relies on: a ResourceQuota refuses it without recording usage, a ValidatingAdmissionPolicy evaluates it, a webhook whose sideEffects are None or NoneOnDryRun is called, and one whose sideEffects are any other keeps it from a verdict, whatever its failurePolicy, while it still answers the write.
-func TestTheAPIServerAnswersADryRunAsTheWrite(t *testing.T) {
+func TestTheAPIServerAnswersADryRunAsItDoesTheWriteWhichTheTrialOfAGrantReliesOn(t *testing.T) {
 	t.Run("a ResourceQuota", func(t *testing.T) {
 		ns := namespace(t)
 		quota := &corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "configmaps"}, Spec: corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{"count/configmaps": resource.MustParse("2")}}}

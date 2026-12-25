@@ -13,7 +13,7 @@ paths:
 - A bound on memory or time is a round figure with slack, held by one measurement.
 - A golden file holds the render.
   A test beside it is for a rule that nobody would see in a diff of it: a root that can be written, a policy that opens too much.
-- No test of a state that the schema refuses or that only an older Lodia left, and none of the tests' own helpers.
+- No test of a state that the schema refuses or that only an older Lodia left, and none of the tests' own helpers, but for one whose fault would hide a failure.
 - A test that asks for a pass of its own pauses the tenant first, and its client hides the pause (`unpaused`): else the suite's manager passes at the same time.
   Then one of the two may get a conflict, and the test's pass answers with `consistency.Stale`.
   A helper whose pass may run beside the manager's repeats such a pass, so that the test checks the one that decides.

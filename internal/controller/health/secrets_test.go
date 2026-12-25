@@ -16,7 +16,7 @@ import (
 	"go.lodia.io/lodia/internal/controller/health"
 )
 
-func TestThePassReadsTheAccessSecretsThroughTheirCopiesAndSendsNothingElse(t *testing.T) {
+func TestThePassReadsTheAccessSecretsThroughTheirCopiesAndNoneFromTheAPIServer(t *testing.T) {
 	f := newGateway(t)
 	f.publishWorking(t)
 	setAccess(t, f.cp)
@@ -34,7 +34,7 @@ func TestThePassReadsTheAccessSecretsThroughTheirCopiesAndSendsNothingElse(t *te
 	}
 }
 
-func TestHealthNodesReadsLodiasKubeconfigThroughItsCopyAndSendsNothingElse(t *testing.T) {
+func TestHealthNodesReadsLodiasKubeconfigThroughItsCopyAndNoSecretFromTheAPIServer(t *testing.T) {
 	cp := tenantControlPlane(t)
 	joined(t, "a", corev1.ConditionTrue, time.Now())
 	copies, copied := readsOf(t)

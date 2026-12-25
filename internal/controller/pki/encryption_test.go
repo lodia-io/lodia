@@ -88,8 +88,7 @@ func TestANewEncryptionKeyIsNamedAfterItsNanosecond(t *testing.T) {
 	}
 }
 
-// TestAProviderAHandEditMovedGetsAKeyNameOfItsOwnBack puts the spec's provider back first under a new name.
-func TestAProviderAHandEditMovedGetsAKeyNameOfItsOwnBack(t *testing.T) {
+func TestAProviderThatAHandEditMovedComesBackFirstUnderAKeyNameOfItsOwn(t *testing.T) {
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-provider-back")
 	reconcile(t, r, cp)

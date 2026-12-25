@@ -224,11 +224,7 @@ func newValues(cp *lodiav1alpha1.ControlPlane, clusterCA []byte) (*values, strin
 			}
 		}
 		if k := addons.Konnectivity; k != nil {
-			pinned, err := versions.PinKonnectivity(images, k.Version)
-			if err != nil {
-				return nil, "", err
-			}
-			v.AgentImage = pinned.KonnectivityAgent
+			v.AgentImage = versions.PinKonnectivity(images, k.Version).KonnectivityAgent
 			if a := k.Agent; a != nil && a.Mode == "Deployment" {
 				v.AgentDeployment = true
 				if a.Replicas != 0 {

@@ -363,7 +363,7 @@
     {
       "type": "table",
       "title": "Conditions and since when",
-      "description": "Each condition's status and reason, and how long it has had them.",
+      "description": "Each condition's status and reason, and how long it has had that status.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -418,11 +418,11 @@
                     "type": "value",
                     "options": {
                       "True": {
-                        "color": "green",
+                        "color": "text",
                         "index": 0
                       },
                       "False": {
-                        "color": "red",
+                        "color": "text",
                         "index": 1
                       },
                       "Unknown": {
@@ -919,9 +919,19 @@
                   "text": "Leader"
                 }
               }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "color": "blue",
+                  "index": 2,
+                  "text": "No sample"
+                }
+              }
             }
-          ],
-          "noValue": "none"
+          ]
         },
         "overrides": []
       },

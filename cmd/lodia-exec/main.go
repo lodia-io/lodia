@@ -109,17 +109,17 @@ func run(args []string, stderr io.Writer) int {
 
 func serve(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger) int {
 	flags := newFlags("serve", stderr)
-	listen := flags.String("listen", ":6444", "Address the outer TLS sessions arrive on.")
+	listen := flags.String("listen", "", "Address the outer TLS sessions arrive on. Required.")
 	hostname := flags.String("hostname", "", "The tunnel's host; any other server name is refused. Required.")
 	certDir := flags.String("cert-dir", "", "Directory of the mounted serving pair: tls.crt and tls.key. Required.")
 	clientCA := flags.String("client-ca", "", "Directory of the mounted CA of the tunnel's clients: ca.crt. Required.")
-	upstream := flags.String("upstream", "127.0.0.1:6443", "Address of the API server each session is spliced to.")
-	healthAddr := flags.String("health-probe-bind-address", ":8135", "Address of /healthz, which answers while the accept loop runs.")
+	upstream := flags.String("upstream", "", "Address of the API server each session is spliced to. Required.")
+	healthAddr := flags.String("health-probe-bind-address", "", "Address of /healthz, which answers while the accept loop runs. Required.")
 	if code, done := parse(flags, args); done {
 		return code
 	}
-	if *hostname == "" || *certDir == "" || *clientCA == "" {
-		log.ErrorContext(ctx, "--hostname, --cert-dir and --client-ca are required")
+	if *listen == "" || *hostname == "" || *certDir == "" || *clientCA == "" || *upstream == "" || *healthAddr == "" {
+		log.ErrorContext(ctx, "--listen, --hostname, --cert-dir, --client-ca, --upstream and --health-probe-bind-address are required")
 		return exitUsage
 	}
 	return finish(log, tunnel.NewServer(*listen, *hostname, *certDir, *clientCA, *upstream, *healthAddr, log).Run(ctx))
@@ -324,13 +324,13 @@ func serveDiscovery(ctx context.Context, args []string, stderr io.Writer, log *s
 	flags := newFlags("discovery", stderr)
 	baseURL := flags.String("url", "", "The base URL of every published tenant's issuer, <url>/<ControlPlane UID>: https, a lowercase DNS host, no port. Required.")
 	namespace := flags.String("namespace", "", "The namespace of the documents' ConfigMaps. Required.")
-	listen := flags.String("listen", ":8080", "Address the documents are served on.")
-	probeListen := flags.String("probe-listen", ":8081", "Address of /healthz and /readyz.")
+	listen := flags.String("listen", "", "Address the documents are served on. Required.")
+	probeListen := flags.String("probe-listen", "", "Address of /healthz and /readyz. Required.")
 	if code, done := parse(flags, args); done {
 		return code
 	}
-	if *baseURL == "" || *namespace == "" {
-		log.ErrorContext(ctx, "--url and --namespace are required")
+	if *baseURL == "" || *namespace == "" || *listen == "" || *probeListen == "" {
+		log.ErrorContext(ctx, "--url, --namespace, --listen and --probe-listen are required")
 		return exitUsage
 	}
 	// A bad value then stalls the rollout, and the old replicas serve on.

@@ -655,6 +655,7 @@ func (r rendering) controllerManager() *appsv1.Deployment {
 		"client-ca-file":                           "/etc/lodia/client-ca/" + lodiav1alpha1.CACertKey,
 		"cluster-cidr":                             joined(cp.Spec.Networking.PodCIDRs),
 		"cluster-name":                             cp.Name,
+		"cluster-signing-duration":                 certs.KubeletClientLifetime.String(),
 		"cluster-signing-kubelet-client-cert-file": "/etc/lodia/kubelet-signer/" + lodiav1alpha1.TLSCertKey,
 		"cluster-signing-kubelet-client-key-file":  "/etc/lodia/kubelet-signer/" + lodiav1alpha1.TLSPrivateKeyKey,
 		"controllers":                              "*,bootstrap-signer-controller,token-cleaner-controller",
@@ -672,9 +673,6 @@ func (r rendering) controllerManager() *appsv1.Deployment {
 		"root-ca-file":                             "/etc/lodia/ca-bundle/" + lodiav1alpha1.CACertKey,
 		"service-cluster-ip-range":                 joined(cp.Spec.Networking.ServiceCIDRs),
 		"use-service-account-credentials":          "true",
-	}
-	if !slices.ContainsFunc(settings.ExtraArgs, func(a lodiav1alpha1.Arg) bool { return a.Name == "cluster-signing-duration" }) {
-		flags["cluster-signing-duration"] = certs.KubeletClientLifetime.String()
 	}
 	container := corev1.Container{
 		Name:                     controllerManager,
@@ -964,16 +962,14 @@ func apiServersEgress(cp *lodiav1alpha1.ControlPlane) networkingv1.NetworkPolicy
 }
 
 // merged are the list flags to which a tenant may add.
-// The schema refuses the others that Lodia sets, all but cluster-signing-duration, which controllerManager leaves to the tenant.
+// The schema refuses the others that Lodia sets, all but cluster-signing-duration, which the tenant's value replaces.
 var merged = []string{"enable-admission-plugins", "controllers", "api-audiences"}
 
 func command(binary string, flags map[string]string, repeated map[string][]string, extra []lodiav1alpha1.Arg, gates map[string]bool) []string {
 	all := maps.Clone(flags)
 	for _, arg := range extra {
 		name, value := arg.Name, string(ptr.Deref(arg.Value, ""))
-		own, set := flags[name]
-		switch {
-		case set && slices.Contains(merged, name):
+		if own, set := flags[name]; set && slices.Contains(merged, name) {
 			entries := strings.Split(own, ",")
 			for entry := range strings.SplitSeq(value, ",") {
 				if entry != "" && !slices.Contains(entries, entry) {
@@ -981,9 +977,6 @@ func command(binary string, flags map[string]string, repeated map[string][]strin
 				}
 			}
 			value = strings.Join(entries, ",")
-		case set:
-			// The schema refuses it, but an object stored before that rule may hold it.
-			continue
 		}
 		all[name] = value
 	}

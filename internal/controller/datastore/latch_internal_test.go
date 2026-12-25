@@ -45,9 +45,8 @@ func TestALatchGoesOnceAPassFindsItsRecordOnItsCopyAndNotBefore(t *testing.T) {
 	second := restoredMember("dev-etcd-0", -time.Minute, lodiav1alpha1.MemberRestoreFromEmpty)
 	others := restoredMember("dev-etcd-0", time.Hour, lodiav1alpha1.MemberRestoreFromEmpty)
 	for _, c := range []struct {
-		name string
-		// lands is what the next pass finds on record, after one that sent the first.
-		lands  lodiav1alpha1.MemberRestoreStatus
+		name   string
+		found  lodiav1alpha1.MemberRestoreStatus
 		told   *lodiav1alpha1.MemberRestoreStatus
 		wants  lodiav1alpha1.MemberRestoreStatus
 		stands bool
@@ -67,10 +66,10 @@ func TestALatchGoesOnceAPassFindsItsRecordOnItsCopyAndNotBefore(t *testing.T) {
 			if c.told != nil {
 				latches.tell(key, cp.UID, *c.told)
 			}
-			cp.Status.MemberRestore = c.lands
+			cp.Status.MemberRestore = c.found
 			for range 2 {
 				if got := latches.Record(cp); !same(got, c.wants) {
-					t.Errorf("the next pass records %+v, want %+v", got, c.wants)
+					t.Errorf("the next pass, which finds %+v on record, records %+v, want %+v", c.found, got, c.wants)
 				}
 			}
 			if _, stands := latches.newest(key, cp.UID); stands != c.stands {

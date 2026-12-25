@@ -40,7 +40,7 @@ func TestAFailedAnswerThatIsNoStatusCarriesNoByteOfItsBody(t *testing.T) {
 			seen []string
 		}{
 			{"letters", strings.Repeat(marker, 4096/len(marker)), []string{marker}},
-			{"0xff", strings.Repeat("\xff", 4096), []string{"\xff", `\xff`, `\\xff`, "�", `�`}},
+			{"0xff", strings.Repeat("\xff", 4096), []string{"\xff", `\xff`, `\\xff`, "�", `\ufffd`}},
 		} {
 			for _, request := range []struct {
 				name string

@@ -329,7 +329,6 @@ func TestOnlyTheProxysUIDReadsTheClientKey(t *testing.T) {
 	}
 }
 
-// TestAgentsAsADeploymentWithoutReplicasRunOne renders one agent for agent: {mode: Deployment}.
 func TestAgentsAsADeploymentWithoutReplicasRunOne(t *testing.T) {
 	cp := proxiedControlPlane(nameHost("api.dev.example.test"), "api.dev.example.test", "240.0.0.1")
 	cp.Spec.Addons = &lodiav1alpha1.Addons{Konnectivity: &lodiav1alpha1.Konnectivity{Agent: &lodiav1alpha1.KonnectivityAgent{Mode: "Deployment"}}}

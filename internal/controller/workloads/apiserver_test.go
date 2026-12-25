@@ -121,9 +121,6 @@ func (is *issuer) authenticators() []lodiav1alpha1.JWTAuthenticator {
 	}}
 }
 
-// tenantAPIServer is a kube-apiserver started on the file Lodia wrote,
-// beside the egress selections Lodia wrote, each dialing directly, as
-// konnectivity would from a node.
 type tenantAPIServer struct {
 	file   string
 	config *rest.Config
@@ -341,7 +338,7 @@ func TestWhatWouldStopKubeAPIServerNeverReachesTheConfigMap(t *testing.T) {
 	minor := envtestMinor(t)
 
 	unknown := bytes.Replace(written, []byte(`"jwt":[`), []byte(`"notAField":1,"jwt":[`), 1)
-	if err := authnconfig.Validate(unknown, nil, egress); err == nil || !strings.Contains(err.Error(), `unknown field "notAField"`) {
+	if err := authnconfig.Validate(unknown, nil); err == nil || !strings.Contains(err.Error(), `unknown field "notAField"`) {
 		t.Errorf("the file with an unknown field validates: %v", err)
 	}
 	tenant, err := startTenantAPIServer(t, egress, unknown)
@@ -354,7 +351,7 @@ func TestWhatWouldStopKubeAPIServerNeverReachesTheConfigMap(t *testing.T) {
 	}
 
 	overlap := "URL must not overlap with disallowed issuers: [" + is.server.URL + "]"
-	if err := authnconfig.Validate(written, []string{is.server.URL}, egress); err == nil || !strings.Contains(err.Error(), overlap) {
+	if err := authnconfig.Validate(written, []string{is.server.URL}); err == nil || !strings.Contains(err.Error(), overlap) {
 		t.Errorf("the file validates with its JWT issuer as the ServiceAccount issuer: %v", err)
 	}
 	tenant, err = startTenantAPIServer(t, egress, written, is.server.URL)
@@ -364,18 +361,5 @@ func TestWhatWouldStopKubeAPIServerNeverReachesTheConfigMap(t *testing.T) {
 		t.Errorf("kube-apiserver stops for another reason than the issuer overlap:\n%s", tenant.log)
 	} else {
 		t.Logf("kube-apiserver %s stops with its ServiceAccount issuer as a JWT issuer: %s", minor, failure)
-	}
-
-	controlPlane := bytes.ReplaceAll(written, []byte(`"egressSelectorType":"cluster"`), []byte(`"egressSelectorType":"controlplane"`))
-	if err := authnconfig.Validate(controlPlane, nil, egress); err == nil || !strings.Contains(err.Error(), `jwt[0].issuer.egressSelectorType: Invalid value: "controlplane": egress lookup for "controlplane" is not configured`) {
-		t.Errorf("the file whose issuer is reached through an egress Lodia does not configure validates: %v", err)
-	}
-	tenant, err = startTenantAPIServer(t, egress, controlPlane)
-	if err == nil {
-		t.Error("kube-apiserver starts with an issuer reached through an egress it is not given")
-	} else if failure := tenant.failure(); !strings.Contains(failure, `egress lookup for \"controlplane\" is not configured`) {
-		t.Errorf("kube-apiserver stops for another reason than the egress it is not given:\n%s", tenant.log)
-	} else {
-		t.Logf("kube-apiserver %s stops with an issuer reached through an egress it is not given: %s", minor, failure)
 	}
 }

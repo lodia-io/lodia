@@ -9,12 +9,10 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
-	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/apiserver/pkg/apis/apiserver"
 	"k8s.io/apiserver/pkg/apis/apiserver/install"
 	"k8s.io/apiserver/pkg/apis/apiserver/validation"
 	authenticationcel "k8s.io/apiserver/pkg/authentication/cel"
-	"k8s.io/apiserver/pkg/server/egressselector"
 )
 
 const (
@@ -30,12 +28,12 @@ var codecs = func() serializer.CodecFactory {
 	return serializer.NewCodecFactory(scheme, serializer.EnableStrict)
 }()
 
-type Invalid struct {
+type invalid struct {
 	Minor  string
 	Errors []string
 }
 
-func (i *Invalid) Error() string {
+func (i *invalid) Error() string {
 	var parts []string
 	for _, e := range i.Errors[:min(len(i.Errors), shown)] {
 		if len(e) > cut {
@@ -52,87 +50,33 @@ func (i *Invalid) Error() string {
 	return "kube-apiserver " + i.Minor + " refuses it: " + strings.Join(parts, "; ")
 }
 
-// Validate loads data as kube-apiserver of minor loads its --authentication-config beside egress, its --egress-selector-config-file.
+// Validate loads data as kube-apiserver of minor loads its --authentication-config.
 // One of an older minor may still refuse it. No JWT authenticator may name one of issuers, the ServiceAccount issuers.
-// An *Invalid refuses data, and any other error says nothing of it.
-func Validate(data []byte, issuers []string, egress []byte) error {
-	lookup, err := egressLookup(egress)
-	if err != nil {
-		return err
-	}
+func Validate(data []byte, issuers []string) error {
 	config, err := Decode(data)
 	if err != nil {
 		return err
 	}
 	// It reads the feature gates of this process, not those of the tenant.
 	errs := validation.ValidateAuthenticationConfiguration(authenticationcel.NewDefaultCompiler(), config, issuers)
-	// kube-apiserver looks the egress up only when it builds the authenticator.
-	for i, a := range config.JWT {
-		if refused := undialed(lookup, a.Issuer.EgressSelectorType); refused != "" {
-			errs = append(errs, field.Invalid(field.NewPath("jwt").Index(i).Child("issuer", "egressSelectorType"), a.Issuer.EgressSelectorType, refused))
-		}
-	}
 	if len(errs) == 0 {
 		return nil
 	}
-	invalid := &Invalid{Minor: minor}
+	refused := &invalid{Minor: minor}
 	for _, e := range errs {
-		invalid.Errors = append(invalid.Errors, e.Error())
+		refused.Errors = append(refused.Errors, e.Error())
 	}
-	return invalid
+	return refused
 }
 
 func Decode(data []byte) (*apiserver.AuthenticationConfiguration, error) {
 	decoded, err := runtime.Decode(codecs.UniversalDecoder(), data)
 	if err != nil {
-		return nil, &Invalid{Errors: []string{err.Error()}}
+		return nil, &invalid{Errors: []string{err.Error()}}
 	}
 	config, ok := decoded.(*apiserver.AuthenticationConfiguration)
 	if !ok {
-		return nil, &Invalid{Errors: []string{fmt.Sprintf("it decodes as %T", decoded)}}
+		return nil, &invalid{Errors: []string{fmt.Sprintf("it decodes as %T", decoded)}}
 	}
 	return config, nil
-}
-
-func egressLookup(egress []byte) (egressselector.Lookup, error) {
-	decoded, err := runtime.Decode(codecs.UniversalDecoder(), egress)
-	if err != nil {
-		return nil, fmt.Errorf("decode the egress selector configuration: %w", err)
-	}
-	config, ok := decoded.(*apiserver.EgressSelectorConfiguration)
-	if !ok {
-		return nil, fmt.Errorf("the egress selector configuration decodes as %T", decoded)
-	}
-	selector, err := egressselector.NewEgressSelector(config)
-	// Without a selection kube-apiserver gives its authenticators no lookup
-	// (kubernetes@v1.37.1 pkg/kubeapiserver/options/authentication.go#L737-L744).
-	if selector == nil || err != nil {
-		return nil, err
-	}
-	return selector.Lookup, nil
-}
-
-// undialed says why kube-apiserver would not build an authenticator with this egress selector type
-// (k8s.io/apiserver@v0.37.1 plugin/pkg/authenticator/token/oidc/oidc.go#L316-L330, #L473-L487).
-func undialed(lookup egressselector.Lookup, selectorType apiserver.EgressSelectorType) string {
-	var egress egressselector.EgressType
-	switch selectorType {
-	case apiserver.EgressSelectorControlPlane:
-		egress = egressselector.ControlPlane
-	case apiserver.EgressSelectorCluster:
-		egress = egressselector.Cluster
-	default:
-		return ""
-	}
-	if lookup == nil {
-		return fmt.Sprintf("egress lookup required with egress selector type %q", egress)
-	}
-	dial, err := lookup(egress.AsNetworkContext())
-	switch {
-	case err != nil:
-		return fmt.Sprintf("egress lookup for %q failed: %v", egress, err)
-	case dial == nil:
-		return fmt.Sprintf("egress lookup for %q is not configured", egress)
-	}
-	return ""
 }

@@ -506,27 +506,21 @@ func chartWithoutDependencies(t *testing.T) (helm, chart string) {
 	return helm, chart
 }
 
-func TestTheChartRendersTheDefaultResourcesEntryByEntry(t *testing.T) {
-	helm, chart := chartWithoutDependencies(t)
-	render := func(t *testing.T, values string) (operator.Config, error) {
-		t.Helper()
-		dir := t.TempDir()
-		file := filepath.Join(dir, "values.yaml")
-		if err := os.WriteFile(file, []byte(values), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		out, err := exec.CommandContext(t.Context(), helm, "template", "lodia", chart, "--kubeconfig", filepath.Join(dir, "none"), "--namespace", "lodia-system",
-			"--show-only", "templates/configmap.yaml", "--values", file).Output()
-		if err != nil {
-			t.Fatalf("render the chart: %v", err)
-		}
-		var rendered corev1.ConfigMap
-		if err := yaml.Unmarshal(out, &rendered); err != nil {
-			t.Fatal(err)
-		}
-		return load(t, rendered.Data["config.yaml"])
+func loadThroughTheChart(t *testing.T, values string) (operator.Config, error) {
+	t.Helper()
+	out, err := rendered(t, values, "templates/configmap.yaml")
+	if err != nil {
+		t.Fatal(err)
 	}
-	got, err := render(t, "defaults:\n  resources:\n    kube-apiserver:\n      limits: null\n    kube-scheduler: null\n")
+	var configMap corev1.ConfigMap
+	if err := yaml.Unmarshal(out, &configMap); err != nil {
+		t.Fatal(err)
+	}
+	return load(t, configMap.Data["config.yaml"])
+}
+
+func TestTheChartRendersTheDefaultResourcesEntryByEntry(t *testing.T) {
+	got, err := loadThroughTheChart(t, "defaults:\n  resources:\n    kube-apiserver:\n      limits: null\n    kube-scheduler: null\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -536,7 +530,7 @@ func TestTheChartRendersTheDefaultResourcesEntryByEntry(t *testing.T) {
 	if !semantic.DeepEqual(got.Defaults, want.Defaults) {
 		t.Errorf("the chart gives %+v, want %+v: kube-apiserver without a limit, kube-scheduler empty, the others as compiled", got.Defaults, want.Defaults)
 	}
-	got, err = render(t, "")
+	got, err = loadThroughTheChart(t, "")
 	if err != nil || !semantic.DeepEqual(got, operator.DefaultConfig()) {
 		t.Errorf("the chart's own values give %+v, %v, want the compiled defaults", got, err)
 	}
@@ -545,10 +539,10 @@ func TestTheChartRendersTheDefaultResourcesEntryByEntry(t *testing.T) {
 	if a, b := revisionOf(t, fromChart), revisionOf(t, compiled); a != b {
 		t.Errorf("the chart's own values give the revision %q, the compiled defaults %q", a, b)
 	}
-	if _, err := render(t, "defaults:\n  resources:\n    kube-schedular:\n      requests:\n        cpu: 1m\n"); err == nil || !strings.Contains(err.Error(), "kube-schedular") {
+	if _, err := loadThroughTheChart(t, "defaults:\n  resources:\n    kube-schedular:\n      requests:\n        cpu: 1m\n"); err == nil || !strings.Contains(err.Error(), "kube-schedular") {
 		t.Errorf("a misspelt container through the chart gives %v, want it refused", err)
 	}
-	got, err = render(t, "health:\n  period: 4s\n  failureThreshold: 4\n  silentAfter: 19s\n  nodeLeaseFailureFraction: 0.7\n  releaseAfter: 3m\n  maxNodes: 120\nfleet:\n  maxConcurrentRollouts: 2\n  maxConcurrentRehearsals: 3\n  maxConcurrentRestoreRehearsals: 4\ncontrollers:\n  rehearsal:\n    concurrentSyncs: 17\n")
+	got, err = loadThroughTheChart(t, "health:\n  period: 4s\n  failureThreshold: 4\n  silentAfter: 19s\n  nodeLeaseFailureFraction: 0.7\n  releaseAfter: 3m\n  maxNodes: 120\nfleet:\n  maxConcurrentRollouts: 2\n  maxConcurrentRehearsals: 3\n  maxConcurrentRestoreRehearsals: 4\ncontrollers:\n  rehearsal:\n    concurrentSyncs: 17\n")
 	want = operator.DefaultConfig()
 	want.Health = operator.HealthConfig{Period: seconds(4), FailureThreshold: 4, SilentAfter: seconds(19), NodeLeaseFailureFraction: 700, ReleaseAfter: seconds(180), MaxNodes: 120}
 	want.Fleet = operator.FleetConfig{MaxConcurrentRollouts: 2, MaxConcurrentRehearsals: 3, MaxConcurrentRestoreRehearsals: 4}
@@ -556,9 +550,35 @@ func TestTheChartRendersTheDefaultResourcesEntryByEntry(t *testing.T) {
 	if err != nil || !semantic.DeepEqual(got, want) {
 		t.Errorf("the chart's health, fleet and controllers values give %+v, %v, want %+v", got, err, want)
 	}
-	got, err = render(t, "discovery:\n  url: https://oidc.example.com/lodia\n  namespace: lodia-oidc\n")
+	got, err = loadThroughTheChart(t, "discovery:\n  url: https://oidc.example.com/lodia\n  namespace: lodia-oidc\n")
 	if want := (operator.DiscoveryConfig{URL: "https://oidc.example.com/lodia", Namespace: "lodia-oidc"}); err != nil || got.Discovery != want {
 		t.Errorf("the chart's discovery values give %+v, %v, want %+v", got.Discovery, err, want)
+	}
+}
+
+func TestTheChartHandsItsNumbersOnAsWritten(t *testing.T) {
+	got, err := loadThroughTheChart(t, "health: {maxNodes: null}\nfleet: {maxConcurrentRollouts: null, maxConcurrentRehearsals: null, maxConcurrentRestoreRehearsals: null}\ncontrollers: {health: {concurrentSyncs: null}}\n")
+	if err != nil || !semantic.DeepEqual(got, operator.DefaultConfig()) {
+		t.Errorf("numbers set to null give %+v, %v, want the defaults", got, err)
+	}
+	got, err = loadThroughTheChart(t, "fleet: {maxConcurrentRehearsals: 0, maxConcurrentRestoreRehearsals: 0}\n")
+	want := operator.DefaultConfig()
+	want.Fleet.MaxConcurrentRehearsals, want.Fleet.MaxConcurrentRestoreRehearsals = 0, 0
+	if err != nil || !semantic.DeepEqual(got, want) {
+		t.Errorf("rehearsals turned off through the chart give %+v, %v, want %+v", got, err, want)
+	}
+	for _, c := range []struct{ field, values string }{
+		{"health.maxNodes", "health: {maxNodes: %s}"},
+		{"fleet.maxConcurrentRollouts", "fleet: {maxConcurrentRollouts: %s}"},
+		{"fleet.maxConcurrentRehearsals", "fleet: {maxConcurrentRehearsals: %s}"},
+		{"fleet.maxConcurrentRestoreRehearsals", "fleet: {maxConcurrentRestoreRehearsals: %s}"},
+		{"controllers.health.concurrentSyncs", "controllers: {health: {concurrentSyncs: %s}}"},
+	} {
+		for _, value := range []string{"five", "1.5", `"5"`} {
+			if got, err := loadThroughTheChart(t, fmt.Sprintf(c.values, value)); err == nil || !strings.Contains(err.Error(), c.field) {
+				t.Errorf("%s: %s through the chart gives %+v, %v, want a refusal that names it", c.field, value, got, err)
+			}
+		}
 	}
 }
 

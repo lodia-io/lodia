@@ -20,7 +20,6 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-// PKI reads exactly the encryption configurations of its shape, one resource entry for secrets, that kube-apiserver's loader loads with reload on.
 func TestPKIReadsTheConfigurationsOfItsShapeThatKubeAPIServerLoads(t *testing.T) {
 	key := func(n int) string { return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{'k'}, n)) }
 	head := "apiVersion: apiserver.config.k8s.io/v1\nkind: EncryptionConfiguration\n"
@@ -72,7 +71,7 @@ func TestPKIReadsTheConfigurationsOfItsShapeThatKubeAPIServerLoads(t *testing.T)
 			}
 			_, err := encryptionconfig.LoadEncryptionConfig(t.Context(), path, true, "lodia")
 			if loads := err == nil; loads != c.loads {
-				t.Fatalf("kube-apiserver loads it: %v (%v), want %v", loads, err, c.loads)
+				t.Fatalf("kube-apiserver loads it with its reload on: %v (%v), want %v", loads, err, c.loads)
 			}
 			if _, read := readEncryptionConfig([]byte(c.content)); read != (c.shape && c.loads) {
 				t.Errorf("the run reads it: %v, want %v", read, c.shape && c.loads)

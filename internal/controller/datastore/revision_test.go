@@ -1441,7 +1441,6 @@ func heldRefused(t *testing.T, held *controlplane.Reconciler, ns, name, message 
 	}
 }
 
-// A held pass over a refused update of one of the etcd's NetworkPolicies tries the grant's write by dry run on every pass and reports its refusal, which blocks, writing nothing; once the cause is gone the next held pass reports what serves and the granted pass writes the policy.
 func TestAHeldPassTriesARefusedPolicyUpdateUntilItsCauseIsGone(t *testing.T) {
 	t.Parallel()
 	createClass(t, newClass("walling-held", "Retain"))
@@ -1477,7 +1476,6 @@ func TestAHeldPassTriesARefusedPolicyUpdateUntilItsCauseIsGone(t *testing.T) {
 	}
 }
 
-// A held pass that creates the missing etcd NetworkPolicy and is refused meets that refusal itself, which blocks, and tries nothing of a policy it did not find.
 func TestAHeldPassMeetsARefusedCreateOfThePolicy(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
@@ -1501,7 +1499,6 @@ func TestAHeldPassMeetsARefusedCreateOfThePolicy(t *testing.T) {
 	expectReady(t, ns, name, lodiav1alpha1.ReasonRefused, "Etcd walled-create-etcd has quorum, 1 of 1 members ready; the API server refuses NetworkPolicy walled-create-etcd; the reason is in Lodia's log", described)
 }
 
-// A held pass over a refused render of the Etcd tries the render by dry run on every pass and reports its refusal, also beside a refusal of its own copy, which it meets, and the granted revision's pass meets the render's again.
 func TestAHeldPassTriesTheEtcdsRender(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
@@ -1533,7 +1530,6 @@ func TestAHeldPassTriesTheEtcdsRender(t *testing.T) {
 	expectReady(t, ns, name, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses Etcd rendered-held-etcd on certificate generation 3 with the fields of DatastoreClass rendering-held generation 2; the reason is in Lodia's log", described)
 }
 
-// A held pass whose copy of the Etcd is refused meets that refusal itself, Refused, and once the copy is applied the refusal ends.
 func TestAHeldPassMeetsARefusalOfItsCopyUntilTheCopyIsApplied(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
@@ -1561,7 +1557,6 @@ func TestAHeldPassMeetsARefusalOfItsCopyUntilTheCopyIsApplied(t *testing.T) {
 	})
 }
 
-// A held pass that keeps the Etcd and its credentials copy on the store the Etcd names, under a granted store whose copy is refused, tries the grant's copy by dry run and reports its refusal, leaving the copy as it is, and the granted revision's pass meets it again.
 func TestAHeldPassTriesTheCredentialsCopyItKeeps(t *testing.T) {
 	t.Parallel()
 	ns, credentialsNamespace := namespace(t), namespace(t)

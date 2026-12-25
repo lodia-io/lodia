@@ -43,7 +43,7 @@ func TestRotationUnderARunningAPIServer(t *testing.T) {
 	keysDir := t.TempDir()
 	writeSecretVolume(t, keysDir, map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, k1)})
 
-	s := signer.New(keysDir, 8760*time.Hour, refreshHint, slog.New(slog.NewTextHandler(t.Output(), nil)))
+	s := signer.New(keysDir, refreshHint, slog.New(slog.NewTextHandler(t.Output(), nil)))
 	ctx, cancel := context.WithCancel(context.Background())
 	lis, err := signer.Listen(socket)
 	if err != nil {

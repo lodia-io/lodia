@@ -18,7 +18,7 @@ Each carries the labels `namespace` and `controlplane`.
 | `lodia_controlplane_info` | always 1; labels `uid`, `kubernetes_version` and `endpoint_mode` |
 | `lodia_controlplane_condition` | 1 for the status a condition has, 0 for the other two; labels `type` and `status` |
 | `lodia_controlplane_condition_reason` | 1 for the reason a condition has; labels `type` and `reason` |
-| `lodia_controlplane_condition_last_transition_timestamp_seconds` | when a condition last changed; label `type` |
+| `lodia_controlplane_condition_last_transition_timestamp_seconds` | when a condition's status last changed; label `type` |
 | `lodia_controlplane_metadata_generation` | the generation of the object |
 | `lodia_controlplane_status_observed_generation` | the generation that `status` describes |
 | `lodia_controlplane_component_replicas` | how many pods a component should have; label `component` |

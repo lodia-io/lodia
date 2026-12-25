@@ -7,10 +7,13 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -31,23 +34,33 @@ func placementOf(pod corev1.PodSpec) placement {
 	return placement{NodeSelector: pod.NodeSelector, Affinity: pod.Affinity, Tolerations: pod.Tolerations}
 }
 
-func renderedPods(t *testing.T, values map[string]any) map[string]corev1.PodSpec {
+func rendered(t *testing.T, values string, templates ...string) ([]byte, error) {
 	t.Helper()
 	helm, chart := chartWithoutDependencies(t)
 	dir := t.TempDir()
+	file := filepath.Join(dir, "values.yaml")
+	if err := os.WriteFile(file, []byte(values), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"template", "lodia", chart, "--kubeconfig", filepath.Join(dir, "none"), "--namespace", "lodia-system", "--values", file}
+	for _, template := range templates {
+		args = append(args, "--show-only", template)
+	}
+	out, err := exec.CommandContext(t.Context(), helm, args...).Output()
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+		return nil, fmt.Errorf("render the chart: %w\n%s", err, exit.Stderr)
+	}
+	return out, err
+}
+
+func renderedPods(t *testing.T, values map[string]any) map[string]corev1.PodSpec {
+	t.Helper()
 	raw, err := yaml.Marshal(values)
 	if err != nil {
 		t.Fatal(err)
 	}
-	file := filepath.Join(dir, "values.yaml")
-	if err := os.WriteFile(file, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	out, err := exec.CommandContext(t.Context(), helm, "template", "lodia", chart, "--kubeconfig", filepath.Join(dir, "none"), "--namespace", "lodia-system",
-		"--show-only", "templates/deployment.yaml", "--show-only", "templates/discovery.yaml", "--values", file).Output()
-	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
-		t.Fatalf("render the chart: %v\n%s", err, exit.Stderr)
-	} else if err != nil {
+	out, err := rendered(t, string(raw), "templates/deployment.yaml", "templates/discovery.yaml")
+	if err != nil {
 		t.Fatal(err)
 	}
 	pods := map[string]corev1.PodSpec{}
@@ -127,6 +140,27 @@ func TestWithoutPlacementValuesNeitherPodIsPlaced(t *testing.T) {
 		}
 		if got := placementOf(pod); got.NodeSelector != nil || got.Affinity != nil || got.Tolerations != nil {
 			t.Errorf("the pods of %s are placed by %+v, want no placement", name, got)
+		}
+	}
+}
+
+func TestTheNewPodsOfARolloutSpreadAmongThemselves(t *testing.T) {
+	pods := renderedPods(t, map[string]any{"discovery": map[string]any{"url": "https://oidc.example.com/lodia"}})
+	for _, name := range []string{"lodia", "lodia-discovery"} {
+		spread := pods[name].TopologySpreadConstraints
+		if len(spread) != 1 || !slices.Equal(spread[0].MatchLabelKeys, []string{appsv1.DefaultDeploymentUniqueLabelKey}) {
+			t.Errorf("the pods of %s are spread by %+v, want those of one ReplicaSet counted alone", name, spread)
+		}
+	}
+}
+
+func TestTheDiscoveryServersPolicyIsNotRenderedWithoutThePortsThatItOpens(t *testing.T) {
+	for _, ports := range []string{"dnsPorts", "managementAPIPorts"} {
+		for _, none := range []string{"null", "[]"} {
+			out, err := rendered(t, "discovery: {url: https://oidc.example.com/lodia}\nnetwork: {"+ports+": "+none+"}\n", "templates/discovery.yaml")
+			if err == nil || !strings.Contains(err.Error(), "network."+ports) {
+				t.Errorf("with network.%s at %s the chart renders\n%s\n%v, want a refusal that names it", ports, none, out, err)
+			}
 		}
 	}
 }

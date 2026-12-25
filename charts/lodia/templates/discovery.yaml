@@ -131,6 +131,7 @@ spec:
           labelSelector:
             matchLabels:
               {{- include "lodia.discoverySelectorLabels" . | nindent 14 }}
+          matchLabelKeys: [pod-template-hash]
       {{- with .Values.discovery.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -215,6 +216,8 @@ spec:
         - protocol: TCP
           port: {{ . }}
         {{- end }}
+    {{- else }}
+    {{- fail "network.managementAPIPorts must name the ports of the management API server while discovery.url is set" }}
     {{- end }}
     {{- with .Values.network.dnsPorts }}
     - ports:
@@ -224,6 +227,8 @@ spec:
         - protocol: TCP
           port: {{ . }}
         {{- end }}
+    {{- else }}
+    {{- fail "network.dnsPorts must name the ports of the cluster's DNS while discovery.url is set" }}
     {{- end }}
 ---
 {{- /* The server trusts a document by its age against this policy's and its

@@ -50,7 +50,7 @@ const (
 	FieldManager = "lodia/" + Name
 
 	// restoreReads is how many lists actedOn has, which it reads at once.
-	restoreReads = 7
+	restoreReads = 6
 
 	// heldRestores is how many passes list for a held restore at once, so that the memory of their lists does not grow with the workers.
 	heldRestores = 10
@@ -502,19 +502,6 @@ func (r *Reconciler) actedOn(ctx context.Context, t *tenant) string {
 				return outsideWebhooks(ctx, t, "/apis/admissionregistration.k8s.io/v1/mutatingwebhookconfigurations")
 			}},
 		}},
-		{"APIServices served by a Service", []list{{"APIServices", func(ctx context.Context) (tally, error) {
-			l, err := firstPage(ctx, t, "/apis/apiregistration.k8s.io/v1/apiservices", apiServiceOf)
-			if err != nil {
-				return tally{}, err
-			}
-			found := tally{more: l.Metadata.Continue != ""}
-			for _, a := range l.Items.Items {
-				if a.Spec.Service {
-					found.add(a.Metadata.Name)
-				}
-			}
-			return found, nil
-		}}}},
 		{"CronJobs not suspended", []list{{"CronJobs", func(ctx context.Context) (tally, error) {
 			l, err := firstPage(ctx, t, "/apis/batch/v1/cronjobs", cronJobOf)
 			if err != nil {
@@ -687,7 +674,7 @@ func (r *Reconciler) stale(key types.NamespacedName, name string, lease *leaderL
 		renewed = t.UTC().Format(time.RFC3339)
 	}
 	if holder := ptr.Deref(lease.Spec.HolderIdentity, ""); holder != "" {
-		return fmt.Sprintf("Lease %s/%s of %s was last renewed %s", contract.LeaderElectionNamespace, name, quoted(holder), renewed)
+		return fmt.Sprintf("Lease %s/%s of %s was last renewed %s", contract.LeaderElectionNamespace, name, holder, renewed)
 	}
 	return fmt.Sprintf("Lease %s/%s has no holder; it was last renewed %s", contract.LeaderElectionNamespace, name, renewed)
 }

@@ -307,7 +307,6 @@ func TestAHeldPassCreatesOnlyWhatTheInventoryListsAndTheTenantLacks(t *testing.T
 	expectSame(t, cp, available)
 }
 
-// A held create the tenant refuses is recorded beside the rollout of what the inventory lists, stops no create after it, and the next pass finishes it and ends the refusal.
 func TestAHeldCreateTheTenantRefusesIsRefusedAndTheNextPassFinishesIt(t *testing.T) {
 	cp, admin := heldTenant(t, "tenant-held-refused")
 	applied := *condition(t, cp, lodiav1alpha1.ConditionAddonsApplied)
@@ -349,7 +348,6 @@ func TestAHeldCreateTheTenantRefusesIsRefusedAndTheNextPassFinishesIt(t *testing
 	expectAt(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, applied.ObservedGeneration)
 }
 
-// A held create that a fail-closed webhook the tenant cannot call keeps out is the tenant's refusal, named with the webhook, and the Deployment stays missing.
 func TestAHeldCreateAWebhookTheTenantCannotCallKeepsOutIsRefused(t *testing.T) {
 	ctx := t.Context()
 	cp, admin := heldTenant(t, "tenant-held-create-fails")
@@ -403,7 +401,6 @@ func TestAHeldCreateAWebhookTheTenantCannotCallKeepsOutIsRefused(t *testing.T) {
 	}
 }
 
-// A held create the tenant does not answer, held past the pass's deadline by a slow webhook that fails open, changes nothing.
 func TestAHeldCreateTheTenantDoesNotAnswerChangesNothing(t *testing.T) {
 	ctx := t.Context()
 	cp, admin := heldTenant(t, "tenant-held-create-unanswered")
@@ -883,7 +880,6 @@ func TestARenewalReachesAHeldTenant(t *testing.T) {
 	}
 }
 
-// A held pass over a refused update tries the grant's writes by dry run on every pass and reports the refusal, which blocks, and once the cause is gone the next held pass reports what runs.
 func TestAHeldPassTriesARefusedUpdateUntilItsCauseIsGone(t *testing.T) {
 	const refused = "ConfigMap kube-system/kube-proxy is refused by the tenant's API server; the reason is in Lodia's log"
 	const tried = "the grant's write of ConfigMap kube-system/kube-proxy would be refused: the dry run is refused by the tenant's API server; the reason is in Lodia's log"
@@ -919,8 +915,7 @@ func TestAHeldPassTriesARefusedUpdateUntilItsCauseIsGone(t *testing.T) {
 	}
 }
 
-// A held pass checks the objects of the render the inventory does not list on every pass: another owner's is a refusal it meets, under its own reason, ended once the object is gone.
-func TestAHeldPassMeetsAnotherOwnersObject(t *testing.T) {
+func TestAHeldPassReportsAnotherOwnersObjectThatTheInventoryLacksUntilItIsGone(t *testing.T) {
 	cp, admin := heldTenant(t, "tenant-held-others")
 	generation := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied).ObservedGeneration
 	inventory := storedInventory(t, admin)
@@ -941,7 +936,6 @@ func TestAHeldPassMeetsAnotherOwnersObject(t *testing.T) {
 	}
 }
 
-// A held pass whose trial is refused over a wait, on an inventory that an administrator's object under a listed name keeps from whole, writes False Refused, and a real decision holds the grant over it, as over every refusal.
 func TestAHeldPassWhoseTrialIsRefusedOverAWaitHoldsTheGrant(t *testing.T) {
 	const tried = "the grant's write of ConfigMap kube-system/kube-proxy would be refused: the dry run is refused by the tenant's API server; the reason is in Lodia's log"
 	cp, admin := heldTenant(t, "tenant-held-not-whole")
@@ -982,7 +976,6 @@ func admitConfigMap(t *testing.T, admin *tenantClient, name string) {
 	})
 }
 
-// A refused narrowing of the inventory, whose pruned objects the inventory still lists, is tried by dry run through the hold and ends once the cause is gone, though the inventory lists what the tenant lacks.
 func TestAHeldPassTriesARefusedNarrowingOfTheInventory(t *testing.T) {
 	const tried = "the grant's write of ConfigMap kube-system/lodia-inventory would be refused: the dry run is refused by the tenant's API server; the reason is in Lodia's log"
 	cp, admin := servedTenant(t, "tenant-held-narrowing")

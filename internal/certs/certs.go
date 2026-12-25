@@ -15,7 +15,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"math/big"
 	"net"
 	"slices"
 	"strings"
@@ -58,10 +57,7 @@ func NewCA(commonName string, now time.Time, lifetime time.Duration) (*Certifica
 	if err != nil {
 		return nil, err
 	}
-	tmpl, err := template(Profile{CommonName: commonName, CA: true}, now, lifetime)
-	if err != nil {
-		return nil, err
-	}
+	tmpl := template(Profile{CommonName: commonName, CA: true}, now, lifetime)
 	cert, err := create(tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
 		return nil, err
@@ -85,10 +81,7 @@ func (c *Certificate) Sign(p Profile, public crypto.PublicKey, now time.Time, li
 	if !now.Before(c.Cert.NotAfter) {
 		return nil, fmt.Errorf("the CA %s expired at %s", c.Cert.Subject.CommonName, c.Cert.NotAfter.UTC().Format(time.RFC3339))
 	}
-	tmpl, err := template(p, now, lifetime)
-	if err != nil {
-		return nil, err
-	}
+	tmpl := template(p, now, lifetime)
 	if tmpl.NotAfter.After(c.Cert.NotAfter) {
 		tmpl.NotAfter = c.Cert.NotAfter
 	}
@@ -99,15 +92,10 @@ func (c *Certificate) Sign(p Profile, public crypto.PublicKey, now time.Time, li
 // Certify gives the intermediate of another CA a certificate of this one, for the same key.
 // What it has signed names its issuer by subject and key identifier, so it verifies against the new certificate, too.
 func (c *Certificate) Certify(old *x509.Certificate, notAfter time.Time) (*x509.Certificate, error) {
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-	if err != nil {
-		return nil, err
-	}
 	if c.Cert.NotAfter.Before(notAfter) {
 		notAfter = c.Cert.NotAfter
 	}
 	tmpl := &x509.Certificate{
-		SerialNumber:          serial,
 		RawSubject:            old.RawSubject,
 		SubjectKeyId:          old.SubjectKeyId,
 		NotBefore:             old.NotBefore,
@@ -122,13 +110,8 @@ func (c *Certificate) Certify(old *x509.Certificate, notAfter time.Time) (*x509.
 	return create(tmpl, c.Cert, old.PublicKey, c.Key)
 }
 
-func template(p Profile, now time.Time, lifetime time.Duration) (*x509.Certificate, error) {
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-	if err != nil {
-		return nil, err
-	}
+func template(p Profile, now time.Time, lifetime time.Duration) *x509.Certificate {
 	tmpl := &x509.Certificate{
-		SerialNumber:          serial,
 		Subject:               pkix.Name{CommonName: p.CommonName, Organization: p.Organizations},
 		DNSNames:              p.DNSNames,
 		IPAddresses:           p.IPAddresses,
@@ -142,7 +125,7 @@ func template(p Profile, now time.Time, lifetime time.Duration) (*x509.Certifica
 	if p.CA {
 		tmpl.KeyUsage |= x509.KeyUsageCertSign | x509.KeyUsageCRLSign
 	}
-	return tmpl, nil
+	return tmpl
 }
 
 func create(tmpl, parent *x509.Certificate, public crypto.PublicKey, signer *ecdsa.PrivateKey) (*x509.Certificate, error) {
@@ -176,9 +159,6 @@ func ipStrings(ips []net.IP) []string {
 
 func RenewalTime(c *x509.Certificate) time.Time {
 	issued := c.NotBefore.Add(Backdate)
-	if issued.After(c.NotAfter) {
-		issued = c.NotBefore
-	}
 	return issued.Add(c.NotAfter.Sub(issued) * 2 / 3)
 }
 

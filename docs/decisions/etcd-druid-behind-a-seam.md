@@ -23,7 +23,6 @@ Decided 2026-11-21.
 - **An interface now:** there is one engine.
   The interface comes with the second, as a second package with the same methods.
 - **An engine with clients and a clock of its own:** a test that intercepts a reconciler's client, or moves its clock, would miss the engine's calls.
-- **depguard for the rule:** `.golangci.yml` is the same in every Segla repository, so a test holds it.
 
 ## Consequences
 
@@ -35,5 +34,6 @@ Decided 2026-11-21.
 ## Code
 
 - `internal/etcddruid` — the engine.
-- `internal/etcddruid/seam_test.go` — fails on an import of etcd-druid anywhere else but in tests.
+- `.golangci.yml` — depguard's rule `etcd-druid` refuses an import of etcd-druid anywhere else but in tests.
+  CI lints for Linux alone, so it does not read the stubs for other systems.
 - `internal/etcddruid/versions_test.go` — one version in `go.mod`, the chart, its lock and its values.
