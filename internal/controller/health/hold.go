@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -35,9 +34,6 @@ const (
 	// What client-go leaves on a Lease that its holder releases
 	// (https://github.com/kubernetes/client-go/blob/v0.37.1/tools/leaderelection/leaderelection.go#L341-L347).
 	releasedLeaseSeconds int32 = 1
-
-	// maxQuoted bounds what a message quotes of the tenant's text, so that the rest of the message has room.
-	maxQuoted = 1024
 )
 
 type leaseWrite int
@@ -201,7 +197,7 @@ func (r *NodesReconciler) selectRow(ctx context.Context, cp *lodiav1alpha1.Contr
 				return row{}, fmt.Errorf("list the pods of the ControlPlane: %w", err)
 			}
 			if !pod {
-				return row{condition: held(cp, lodiav1alpha1.ReasonHoldBlocked, share+", but "+quoted(holder)+" holds Lease "+contract.LeaderElectionNamespace+"/"+contract.ControllerManagerLease)}, nil // row 13
+				return row{condition: held(cp, lodiav1alpha1.ReasonHoldBlocked, share+", but "+holder+" holds Lease "+contract.LeaderElectionNamespace+"/"+contract.ControllerManagerLease)}, nil // row 13
 			}
 		}
 		return decide(takeLease, nodesSilent(cp, share+holds)) // row 12
@@ -232,9 +228,9 @@ func nodesSilent(cp *lodiav1alpha1.ControlPlane, message string) *metav1.Conditi
 
 func refusedRow(cp *lodiav1alpha1.ControlPlane, chosen row, err error) row {
 	write := map[leaseWrite]string{takeLease: "take", renewLease: "renewal", releaseLease: "release"}[chosen.write] + " of Lease " + contract.LeaderElectionNamespace + "/" + contract.ControllerManagerLease
-	message := "the API server refused the " + write + ": " + quoted(err.Error())
+	message := "the API server refused the " + write + ": " + err.Error()
 	if name, _ := apistatus.Webhook(err); name != "" {
-		message = "the " + write + " " + tenantclient.Refused(err) + ": " + quoted(err.Error())
+		message = "the " + write + " " + tenantclient.Refused(err) + ": " + err.Error()
 	}
 	if chosen.write == takeLease {
 		return row{condition: held(cp, lodiav1alpha1.ReasonHoldBlocked, message)}
@@ -247,13 +243,6 @@ func refusedRow(cp *lodiav1alpha1.ControlPlane, chosen row, err error) row {
 // failedRow is for a take. It may have landed all the same: then the next pass finds the Lease Lodia's own.
 func failedRow(cp *lodiav1alpha1.ControlPlane, chosen row) row {
 	return row{condition: held(cp, lodiav1alpha1.ReasonHoldBlocked, chosen.share+", but the take of Lease "+contract.LeaderElectionNamespace+"/"+contract.ControllerManagerLease+" failed; the error is in Lodia's log")}
-}
-
-func quoted(text string) string {
-	if utf8.RuneCountInString(text) <= maxQuoted {
-		return text
-	}
-	return string([]rune(text)[:maxQuoted])
 }
 
 func holdStatus(chosen row, lease *leaderLease) *lodiav1alpha1.HealthStatus {
