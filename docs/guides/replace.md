@@ -68,9 +68,11 @@ First save what you will bring back at the end, with the `new` from above.
 Do it only once: a second run would save what the steps below have changed.
 
 ```sh
-new get pv,pvc,cronjobs,deployments,daemonsets,statefulsets,validatingwebhookconfigurations,mutatingwebhookconfigurations \
+new get pvc,deployments,daemonsets,statefulsets,validatingwebhookconfigurations,mutatingwebhookconfigurations \
   -A -o yaml > before.yaml
-new get volumesnapshotcontents -o yaml > snapshots.yaml
+new get pv --no-headers -o custom-columns=:.metadata.name,:.spec.persistentVolumeReclaimPolicy > volumes.txt
+new get volumesnapshotcontents --no-headers -o custom-columns=:.metadata.name,:.spec.deletionPolicy > contents.txt
+new get cronjobs -A --no-headers -o custom-columns=:.metadata.namespace,:.metadata.name,:.spec.suspend > cronjobs.txt
 ```
 
 Then, in this order:
@@ -105,14 +107,24 @@ Then, in this order:
     ```
 
 Until the release, delete no namespace and no Service of type `LoadBalancer`.
-Once the nodes are back, put everything back as the two files have it:
+Once the nodes are back, look at `new get pv`.
+A volume that is `Released` has lost its claim, and under `Delete` its disk goes, too: if you need it, take its line out of `volumes.txt`.
+Then put back what the steps changed and deleted:
 
 ```sh
-for file in snapshots.yaml before.yaml; do
-  kubectl patch --local -f "$file" --type merge -p '{"metadata":{"resourceVersion":null,"uid":null}}' -o json |
-    new apply --server-side --force-conflicts -f -
-done
+while read -r pv policy; do
+  new patch pv "$pv" --type merge -p '{"spec":{"persistentVolumeReclaimPolicy":"'"$policy"'"}}'; done < volumes.txt
+while read -r content policy; do
+  new patch volumesnapshotcontent "$content" --type merge -p '{"spec":{"deletionPolicy":"'"$policy"'"}}'; done < contents.txt
+while read -r ns name suspend; do
+  new -n "$ns" patch cronjob "$name" --type merge -p '{"spec":{"suspend":'"$suspend"'}}'; done < cronjobs.txt
+kubectl patch --local -f before.yaml --type merge -o json \
+  -p '{"metadata":{"resourceVersion":null,"uid":null,"annotations":{"kubectl.kubernetes.io/last-applied-configuration":null}}}' |
+  new create -f -
 ```
+
+A CronJob that missed a run starts one at once.
+The last command makes only what is gone, and says `AlreadyExists` of the rest.
 
 Never use `kubectl replace --force` for it: that makes the claims and volumes anew, and Kubernetes then deletes the disks.
 
