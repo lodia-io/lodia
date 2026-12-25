@@ -18,15 +18,19 @@ import (
 )
 
 const (
-	originMain = "refs/remotes/origin/main"
-	chartFile  = "charts/lodia/Chart.yaml"
-	devVersion = "0.0.0-dev"
+	originMain      = "refs/remotes/origin/main"
+	chartFile       = "charts/lodia/Chart.yaml"
+	devVersion      = "0.0.0-dev"
+	lastReleaseTest = "test/e2e/lastrelease_nightly_test.go"
 
 	completed = "completed"
 	success   = "success"
 )
 
-var installDocs = []string{"README.md", "docs/getting-started.md", "docs/install/README.md", "docs/install/upgrade.md"}
+var (
+	installDocs     = []string{"README.md", "docs/getting-started.md", "docs/install/README.md", "docs/install/upgrade.md"}
+	brokenOnPurpose = regexp.MustCompile(`(?m)^\s*brokenOnPurpose\s*=\s*"([^"]*)"$`)
+)
 
 type Run struct {
 	ID         int64
@@ -62,6 +66,7 @@ func checkTag(ctx context.Context, dir string, gh GitHub, tag, commit string) (s
 		requireAbovePublished(ctx, gh, v),
 		requireGreenCI(ctx, gh, sha),
 		requireGreenNightlies(ctx, dir, gh, sha),
+		requireNoneBrokenOnPurpose(ctx, dir, sha),
 		requireDevChart(ctx, dir, sha),
 		requireInstallCommands(ctx, dir, sha, strings.TrimPrefix(tag, "v")),
 	); err != nil {
@@ -133,6 +138,21 @@ func requireAbovePublished(ctx context.Context, gh GitHub, tag *version.Version)
 	}
 	if newest != nil {
 		return fmt.Errorf("v%s is published in the line %d.%d, and v%s is not above it: tag the next version of the line", newest, tag.Major(), tag.Minor(), tag)
+	}
+	return nil
+}
+
+// nightly-last-release skips itself, and is green, while its test names the newest release.
+func requireNoneBrokenOnPurpose(ctx context.Context, dir, sha string) error {
+	raw, err := git(ctx, dir, "show", sha+":"+lastReleaseTest)
+	if err != nil {
+		return err
+	}
+	switch named := brokenOnPurpose.FindSubmatch(raw); {
+	case named == nil:
+		return fmt.Errorf("%s at %s has no constant brokenOnPurpose, so it is not known whether nightly-last-release skipped itself", lastReleaseTest, sha)
+	case len(named[1]) > 0:
+		return fmt.Errorf("%s at %s names %s as broken on purpose, so nightly-last-release is green without a check: have the test take the steps that the release notes ask of people, and empty the name", lastReleaseTest, sha, named[1])
 	}
 	return nil
 }

@@ -36,6 +36,10 @@ func upgradeCommand(version string) string {
 	return "helm upgrade lodia oci://ghcr.io/lodia-io/charts/lodia --version " + version + " \\\n  -n lodia-system\n"
 }
 
+func upgradeTest(broken string) string {
+	return "package e2e\n\nconst (\n\tbrokenOnPurpose = \"" + broken + "\"\n)\n"
+}
+
 func goodFiles(version string) map[string]string {
 	return map[string]string{
 		".github/workflows/ci.yml":          "name: ci\n",
@@ -43,6 +47,7 @@ func goodFiles(version string) map[string]string {
 		".github/workflows/" + nightlyHA:    "name: nightly-ha\n",
 		".github/workflows/" + nightlyFleet: "name: nightly-fleet\nrun-name: nightly-fleet, ${{ inputs.tenants || '300' }} tenants\non:\n  workflow_dispatch:\n    inputs:\n      tenants:\n        default: \"300\"\n",
 		".github/workflows/release.yml":     "name: release\n",
+		lastReleaseTest:                     upgradeTest(""),
 		chartFile:                           "apiVersion: v2\nname: lodia\nversion: 0.0.0-dev\nappVersion: 0.0.0-dev\n",
 		"README.md":                         installCommand(version),
 		"docs/install/README.md":            "# Install Lodia\n\n" + installCommand(version),
@@ -503,6 +508,12 @@ func TestTheTagCheckRefuses(t *testing.T) {
 			dispatched.Title = "nightly-ha, 8 shards"
 			w.nightly(nightlyHA, dispatched)
 		}, want: "nightly-ha.yml has no completed run"},
+		{name: "an upgrade test that names a release as broken on purpose", change: func(w *world) {
+			w.files[lastReleaseTest] = upgradeTest("v0.1.0-alpha.0")
+		}, want: "names v0.1.0-alpha.0 as broken on purpose"},
+		{name: "an upgrade test without the constant that names one", change: func(w *world) {
+			w.files[lastReleaseTest] = "package e2e\n"
+		}, want: "has no constant brokenOnPurpose"},
 		{name: "a chart that is not at 0.0.0-dev", change: func(w *world) {
 			w.files[chartFile] = "apiVersion: v2\nname: lodia\nversion: 0.1.0-alpha.1\nappVersion: 0.0.0-dev\n"
 		}, want: `has version "0.1.0-alpha.1" and appVersion "0.0.0-dev"`},
@@ -557,6 +568,7 @@ func TestTheTagCheckNamesEveryRuleTheTagBreaks(t *testing.T) {
 	w.gh.runs[ciWorkflow] = []Run{done(1, pushEvent, "failure", 0)}
 	w.nightly(nightlyHA)
 	w.nightly(nightlyFleet, done(3, scheduleEvent, "failure", 0))
+	w.files[lastReleaseTest] = upgradeTest("v0.1.0-alpha.0")
 	w.files[chartFile] = "apiVersion: v2\nname: lodia\nversion: 0.1.0-alpha.1\nappVersion: 0.1.0-alpha.1\n"
 	w.files["README.md"] = "no install command\n"
 	w.files["docs/install/upgrade.md"] = "no upgrade command\n"
@@ -576,6 +588,7 @@ func TestTheTagCheckNamesEveryRuleTheTagBreaks(t *testing.T) {
 		"ci.yml is not green",
 		"nightly-ha.yml has no completed run",
 		"runs/3, the newest run of nightly-fleet.yml",
+		"as broken on purpose",
 		"has version",
 		"README.md at",
 		"docs/install/upgrade.md at",
@@ -588,6 +601,16 @@ func TestTheTagCheckNamesEveryRuleTheTagBreaks(t *testing.T) {
 		if strings.Contains(err.Error(), unwanted) {
 			t.Errorf("want the refusal not to contain %q, got:\n%v", unwanted, err)
 		}
+	}
+}
+
+func TestTheUpgradeTestNamesABrokenReleaseAsTheCheckReadsIt(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(root, lastReleaseTest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !brokenOnPurpose.Match(raw) {
+		t.Errorf("%s has no line that matches %s, so the next release is refused", lastReleaseTest, brokenOnPurpose)
 	}
 }
 

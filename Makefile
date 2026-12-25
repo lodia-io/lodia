@@ -437,7 +437,7 @@ e2e-last-release: E2E_TAGS = e2e,ha,lastrelease
 e2e-last-release: E2E_TIMEOUT = 45m
 e2e-last-release: E2E_RUN = TestUpgradeFromTheLastRelease
 e2e-last-release: E2E_KIND_CONFIG = test/e2e/testdata/kind-ha.yaml
-e2e-last-release: ## an upgrade of Lodia from the newest chart on ghcr.io to the tree's, under a highly available tenant of the former, on a kind cluster of its own with three workers in three zones, that it deletes afterwards; needs the history and the tags of git, and skips itself once a commit since that release has a ! in its title
+e2e-last-release: ## an upgrade of Lodia from the newest chart on ghcr.io to the tree's, under a highly available tenant of the former, on a kind cluster of its own with three workers in three zones, that it deletes afterwards; skips itself while brokenOnPurpose in its test names that release
 	$(e2e-on-kind)
 
 .PHONY: e2e-rotation
@@ -464,7 +464,7 @@ conformance: ## the Kubernetes conformance suite through hydrophone against a te
 COMMIT ?= HEAD
 
 .PHONY: release-check
-release-check: ## refuse TAG before it is pushed, naming every rule it breaks: a semver tag above every published release of its line, COMMIT on origin/main with ci.yml and every nightly green at it, the local tags TAG and api/TAG at COMMIT, the chart at 0.0.0-dev, README.md, docs/getting-started.md, docs/install/README.md and docs/install/upgrade.md naming `--version` of TAG; reads GitHub with $$GITHUB_TOKEN, else with gh's
+release-check: ## refuse TAG before it is pushed, naming every rule it breaks: a semver tag above every published release of its line, COMMIT on origin/main with ci.yml and every nightly green at it and no release named as broken on purpose, the local tags TAG and api/TAG at COMMIT, the chart at 0.0.0-dev, README.md, docs/getting-started.md, docs/install/README.md and docs/install/upgrade.md naming `--version` of TAG; reads GitHub with $$GITHUB_TOKEN, else with gh's
 	@[ -n "$(TAG)" ] || { echo "usage: make release-check TAG=vX.Y.Z [COMMIT=<sha>]"; exit 1; }
 	git fetch --quiet --tags origin main
 	GITHUB_TOKEN="$${GITHUB_TOKEN:-$$(gh auth token)}" go run ./hack/releasecheck tag --commit="$(COMMIT)" "$(TAG)"

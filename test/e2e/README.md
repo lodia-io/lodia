@@ -122,16 +122,15 @@ A run may take its target's `E2E_TIMEOUT`, 30 to 110 minutes, and the job 5 to 1
 A loop is a client that sends 20 requests a second through a step, from outside the tenant or from a pod in it.
 Half of them take a new connection each, and half share one.
 
-Until something upstream changes:
+For now:
 
 - **G2 and `nightly-last-release`: each loop may lose one request on each kind of connection when etcd's leader goes.**
   It is answered 500, since etcd ends calls without a status when it stops ([`loops.go`](loops.go)).
   This ends once etcd-druid gives etcd's gRPC a listener of its own ([`todo.md`](../../todo.md#etcd-druid-and-etcd-backup-restore)).
 - **`nightly-ha`: `Ready` may drop while high availability is taken away.**
   etcd-druid then restarts the last member ([`todo.md`](../../todo.md#asks-of-other-projects)).
-
-- **`nightly-last-release`: it skips itself once a change since the last release has a `!` in its title.**
-  Until the API is frozen such a change [may break](../../docs/reference/versions.md#the-api) the tenants there are.
+- **`nightly-last-release`: it skips itself while the newest release is the one that the test names as broken on purpose.**
+  Until the API is frozen a change [may break](../../docs/reference/versions.md#the-api) tenants, but a release waits until the test runs again.
 
 For good:
 
