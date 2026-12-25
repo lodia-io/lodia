@@ -74,7 +74,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | `CAMissing` | [A CA key is lost](../runbooks/ca-key.md), and nothing that it signs is renewed. |
 | `Failed` | A change stopped. Mend what the message quotes, and it goes on. A failed `Backup` stays failed: create another. |
 | `Completed` | It is done. |
-| `Issued` | It is issued and valid. |
+| `Issued` | It is valid. |
 | `ControlPlaneNotFound` | The cluster that this object names does not exist, or is not the one that it was made for. |
 | `PolicyNotEnforced` | Lodia's admission policies were missing or only seconds old. Create the object again. |
 
@@ -190,7 +190,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | `TimeZoneUnsupported` | The window's time zone is unknown. Write it like `Europe/Kyiv`. |
 | `Unsupported` | This release does not run [the version](versions.md) that the message names. Set another. |
 
-While the cluster is not `Ready`, a change waits, and `Progressing` carries the reason and message of what is wrong.
+While the cluster is not `Ready`, or a single etcd's bucket fails, a change waits, and `Progressing` carries the reason of that.
 
 ## Rehearsed
 

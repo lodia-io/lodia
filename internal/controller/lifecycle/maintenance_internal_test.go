@@ -67,6 +67,10 @@ func ofThreeMembers(ready int32, updated *int32) func(*facts) {
 	}
 }
 
+func backupReadyFalse(reason string) func(*facts) {
+	return condition(metav1.Condition{Type: lodiav1alpha1.ConditionBackupReady, Status: metav1.ConditionFalse, Reason: reason})
+}
+
 func withoutADeployment(component string) func(*facts) {
 	return func(f *facts) { delete(f.rollouts, component) }
 }
@@ -342,6 +346,8 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut, lastHandled: "t1"}},
 		{"3: a tenant in its slot while a member of etcd is away", held(closedWindow, ofThreeMembers(2, new(int32(2))), slotted(lodiav1alpha1.ReasonMaintaining, 3)),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true}},
+		{"3: a token while the bucket of a single etcd fails", held(backupReadyFalse(lodiav1alpha1.ReasonBackupFailed), requested("t1")),
+			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut, lastHandled: "t1"}},
 		{"4: Unsupported is the owner's to fix", held(func(f *facts) { f.cp.Spec.Version = "v1.99.0" }),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUnsupported, message: "spec.version v1.99.0"}},
 		{"4: so is Failed", held(condition(pastDeadline), carrying(lodiav1alpha1.SchedulerComponent, revisionC)),
@@ -463,6 +469,12 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: "etcd: its updated members are not reported yet; operator revision " + revisionB + " waits until every member of etcd is ready and updated"}},
 		{"7: the only member of etcd is ready and does not count as updated", held(func(f *facts) { *f.rollouts[Etcd].Count.UpdatedReplicas = 0 }),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "etcd: 0 of 1 members updated", takesSlot: true}},
+		{"7: the bucket of a single etcd fails", held(backupReadyFalse(lodiav1alpha1.ReasonBackupFailed)),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonBackupFailed, message: "operator revision " + revisionB + " waits until snapshots arrive in the bucket again, since an etcd of one member starts only while the bucket answers: mend the bucket, or give the annotation lodia.io/maintain-requested-at a new value"}},
+		{"7: the bucket of an etcd of three fails", held(ofThreeMembers(3, new(int32(3))), backupReadyFalse(lodiav1alpha1.ReasonBackupFailed)),
+			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, takesSlot: true}},
+		{"7: the bucket of a single etcd answers, and no restore from it succeeds", held(backupReadyFalse(lodiav1alpha1.ReasonRehearsalFailed)),
+			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, takesSlot: true}},
 		{"8: a free slot: Maintaining in the same apply as the grant", held(inWindow("12:00", "13:00", "")),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "the change Lodia started rolls: kube-apiserver: reports operator revision " + revisionA + ", not " + revisionB, takesSlot: true}},
 		{"8: no slot: FleetLimit, scheduleTime when it became eligible", held(fleet(holding("a", "a"), holding("b", "b")), func(f *facts) { f.limit = 2 }),

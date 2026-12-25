@@ -239,12 +239,22 @@ func (f facts) grant(m *maintenance, c *change, p pendingChanges, w *window, req
 	// One member alone has no quorum to lose, and the pod of a removed one that cannot end would keep it from counting as updated.
 	// The note says so, since RollingOut hides m.waiting.
 	etcd := f.rollouts[Etcd].Count
-	if members := ptr.Deref(etcd.DesiredReplicas, 0); members > 1 && ptr.Deref(etcd.UpdatedReplicas, 0) < members {
+	members := ptr.Deref(etcd.DesiredReplicas, 0)
+	if members > 1 && ptr.Deref(etcd.UpdatedReplicas, 0) < members {
 		waits := p.describe(f) + " until every member of etcd is ready and updated"
 		if m.note != "" {
 			waits = m.note + "; " + waits
 		}
 		m.note = waits
+		return
+	}
+	// Alone it starts only while its bucket answers (docs/decisions/etcd-druid-assumptions.md), and a release may restart it.
+	// A patch never does, and an edit of the class may be what mends the bucket.
+	backup := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionBackupReady)
+	if members == 1 && p.revision && p.class == noClass && backup != nil && backup.Reason == lodiav1alpha1.ReasonBackupFailed {
+		m.waiting = newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, backup.Reason,
+			fmt.Sprintf("%s until snapshots arrive in the bucket again, since an etcd of one member starts only while the bucket answers: mend the bucket, or give the annotation %s a new value to go on all the same",
+				p.describe(f), lodiav1alpha1.MaintainRequestedAtAnnotation))
 		return
 	}
 	// Rule 8.

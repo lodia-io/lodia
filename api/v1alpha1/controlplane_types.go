@@ -833,7 +833,7 @@ type Target struct {
 	// +optional
 	DatastoreClass DatastoreClassGeneration `json:"datastoreClass,omitzero"`
 
-	// scheduleTime is when a change Lodia initiates may roll: while it waits for the window, the window's next start; while it waits for a slot of the fleet, when it became eligible, in its window, Ready and with every member of its etcd, which orders the queue.
+	// scheduleTime is when a change Lodia initiates may roll: while it waits for the window, the window's next start; while it waits for a slot of the fleet, the time from which it has waited for nothing else, which orders the queue.
 	// +optional
 	ScheduleTime *metav1.Time `json:"scheduleTime,omitempty"`
 }

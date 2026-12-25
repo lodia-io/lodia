@@ -5,28 +5,29 @@ Decided 2026-10-27.
 ## Decision
 
 **The revision.**
-The operator's version and a digest of the settings it renders from make an operator revision.
-Revisions have no order, since a rollback must reach the tenants.
+The operator's version and a digest of its render settings make an operator revision.
+It has no order, since a rollback must reach the tenants.
 
 **The hold.**
 [The builder](one-controller-builds-a-control-plane.md) and Tenant render a tenant with the running revision only once `status.target.operatorRevision` names it.
 Until then they create what is missing and leave the rest.
-What cannot wait goes through: [repairs](upgrades-and-maintenance-windows.md), certificates of etcd and of the tunnel, new keys for a class's bucket, and the public discovery documents.
+What cannot wait goes through: [repairs](upgrades-and-maintenance-windows.md), certificates of etcd and the tunnel, new keys for a class's bucket, and the public discovery documents.
 
 **The grant.**
-An edit of the tenant's `DatastoreClass` and an automatic patch wait, too.
+An edit of the `DatastoreClass` and an automatic patch wait, too.
 The builder grants all three by these rules, in order:
 
 1. A new value of `lodia.io/maintain-requested-at` is a request, recorded even if nothing waits.
 2. Nothing, if the running release does not know a minor that the tenant is at.
-3. At once and without a slot, everything: to a new tenant, on a request, and to a tenant that already has a slot.
+3. At once, without a slot, everything: to a new tenant, on a request, and to one in a slot.
    The revision alone: with an owner's edit or upgrade, and to a tenant whose addons or restore only it can finish.
 4. Nothing while the owner has something to mend: a refusal, a failed upgrade, a version that Lodia does not run.
    [A refusal that only the grant can try](held-writes-by-dry-run.md) does not count.
-5. At once and without a slot, the revision: for an endpoint that moved, and between the two rollouts of a new ServiceAccount issuer.
+5. At once, without a slot, the revision: for an endpoint that moved, and between the two rollouts of a new ServiceAccount issuer.
    Here every refusal counts.
 6. Nothing outside the window.
 7. Nothing while the tenant is not `Ready`, its etcd of three lacks a member or rolls, or a rollout is past its deadline.
+   No revision, nor a patch beside it, while a single etcd's bucket fails (`BackupFailed`), unless the class was edited.
 8. Everything, in one slot, who has waited longest first.
 
 **The slots.**
@@ -44,8 +45,8 @@ So a release that breaks tenants stops after the fifth.
 - **Rule 3 comes before 4 and 7:** a tenant that a release broke in its slot becomes `Ready` only with the next one.
 - **Rule 5 comes after 4:** the grant's first write would be refused, and the rest would roll outside the window.
 - **Rule 7 counts etcd's members:** with one away the tenant is `Ready`, and a roll [can take a second](etcd-druid-assumptions.md#pods-jobs-and-secrets) and the quorum.
-  A single member has none to lose.
   [Cluster API](https://github.com/kubernetes-sigs/cluster-api/blob/v1.15.0/controlplane/kubeadm/reconcilers/kubeadmcontrolplane/preflight.go#L153-L207) waits for every member.
+- **A single member starts only [while its bucket answers](etcd-druid-assumptions.md#snapshots-and-restores)**, which an edit of the class may mend.
 
 ## Rejected
 
@@ -55,12 +56,11 @@ So a release that breaks tenants stops after the fifth.
 ## Consequences
 
 - **A setting that a render reads goes into the digest:** one left out changes every tenant at once.
-- **An object that a release adds reaches every tenant at once** if the builder writes it, a NetworkPolicy too, since it keeps no list of what it wrote.
-  One that Tenant adds waits: the tenant's inventory does not name it yet.
-- **Certificates and [Lodia's bindings](no-system-masters.md) know no grant:** a changed one reaches every tenant at once, and etcd's restarts every etcd.
-- A change by hand stays until the grant.
+- **An object that a release adds reaches every tenant at once** if the builder writes it, since it keeps no list of what it wrote.
+  One that Tenant adds waits: the inventory does not name it yet.
+- **Certificates and [Lodia's bindings](no-system-masters.md) know no grant:** a changed one reaches every tenant at once, and etcd's restarts it.
 - **Rule 7 does not cover** what rules 3 and 5 grant, a new certificate of etcd, or a member lost during the roll.
-- **A broken tenant without a slot** needs a request, or for a release an owner's edit.
+  It sees a failing bucket once a snapshot is late.
 
 ## Code
 

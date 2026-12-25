@@ -29,6 +29,7 @@ A new release does not restart every cluster at once.
 Each cluster moves to it in its own [maintenance window](../guides/upgrade-kubernetes.md#maintenance-windows), five at a time.
 A cluster without a window moves when its turn comes.
 One that lacks a member of its etcd waits until that is back.
+One with a single etcd waits while its bucket fails, since that etcd starts only while the bucket answers: [mend the bucket](../operate/alerts.md#lodiabackupnotready).
 
 Each cluster holds its place until its pods have rolled, and 30 seconds more.
 So 1,000 clusters take two hours or more.
@@ -43,6 +44,7 @@ kubectl -n team-a annotate controlplane prod-eu --overwrite \
 ```
 
 While a member of its etcd is away, either can stop the cluster's API if the management cluster is [older than 1.37](README.md#what-the-management-cluster-needs).
+While the bucket of a single etcd fails, either can stop the API until the bucket answers.
 
 `Progressing` says what a cluster waits for, and the dashboard `Lodia / Fleet` shows how far the release has come.
 
