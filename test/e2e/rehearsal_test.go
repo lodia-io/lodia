@@ -92,7 +92,7 @@ func expectNoCopy(ctx context.Context, t *testing.T, k8s client.Client, key clie
 		case len(pods) > 0:
 			return fmt.Errorf("Pod %s is there", pods[0].Name)
 		}
-		name := client.ObjectKey{Namespace: key.Namespace, Name: key.Name + "-rehearsal"}
+		name := client.ObjectKey{Namespace: key.Namespace, Name: key.Name + "-upgrade-rehearsal"}
 		if err := k8s.Get(ctx, name, &networkingv1.NetworkPolicy{}); !apierrors.IsNotFound(err) {
 			return fmt.Errorf("NetworkPolicy %s: %w", name.Name, err)
 		}
@@ -254,7 +254,7 @@ func noCopyIdentity(ctx context.Context, t *testing.T, access *tenantAccess, key
 	var hosts []string
 	for _, l := range leases.Items {
 		hosts = append(hosts, l.Labels[corev1.LabelHostname])
-		if strings.HasPrefix(l.Labels[corev1.LabelHostname], key.Name+"-rehearsal-") {
+		if strings.HasPrefix(l.Labels[corev1.LabelHostname], key.Name+"-upgrade-rehearsal-") {
 			t.Errorf("the tenant holds the copy's identity Lease %s", l.Name)
 		}
 	}

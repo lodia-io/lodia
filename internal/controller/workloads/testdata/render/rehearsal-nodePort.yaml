@@ -5,7 +5,7 @@ metadata:
   annotations:
     lodia.io/rehearsal-generation: "3"
     lodia.io/rehearsal-version: v1.38.1
-  generateName: dev-rehearsal-
+  generateName: dev-upgrade-rehearsal-
   labels:
     app.kubernetes.io/name: rehearsal
     lodia.io/control-plane: dev
@@ -341,7 +341,7 @@ kind: NetworkPolicy
 metadata:
   labels:
     lodia.io/control-plane: dev
-  name: dev-rehearsal
+  name: dev-upgrade-rehearsal
   namespace: team-a
   ownerReferences:
   - apiVersion: lodia.io/v1alpha1

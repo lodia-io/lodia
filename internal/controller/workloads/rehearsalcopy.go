@@ -40,7 +40,7 @@ const (
 // webhookPlugins are off in the copy, which reaches no webhook: each call would wait for the webhook's whole timeout.
 var webhookPlugins = []string{"MutatingAdmissionWebhook", "ValidatingAdmissionWebhook"}
 
-func copyName(cp string) string { return cp + "-rehearsal" }
+func copyName(cp string) string { return cp + "-upgrade-rehearsal" }
 
 // rehearsalCopy is the API server's render with only the changes that docs/decisions/rehearse-a-minor-step.md lists.
 func (r rendering) rehearsalCopy(version string, generation int64, quota resource.Quantity, etcd corev1.ResourceRequirements) *corev1.Pod {
