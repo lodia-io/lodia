@@ -12,7 +12,7 @@ import (
 
 const (
 	maxDescription = 160
-	maxSearchTitle = 65
+	maxSearchTitle = 57
 )
 
 var head = regexp.MustCompile(`\A---\n(?:search_title: "([^"]+)"\n)?description: "([^"]+)"\n---\n`)
@@ -27,12 +27,12 @@ func TestEveryPageOfTheSiteHasATitleAndADescriptionOfItsOwn(t *testing.T) {
 		}
 		found := head.FindStringSubmatch(page)
 		if found == nil {
-			t.Errorf("docs/%s does not open with a description in its front matter: the site would show its own one for the page", name)
+			t.Errorf("docs/%s does not open with a front matter of a description, or of a search_title and then a description, each in double quotes: the site would show its own one for the page", name)
 			continue
 		}
 		title, description := found[1], found[2]
 		if n := utf8.RuneCountInString(title); n > maxSearchTitle {
-			t.Errorf("docs/%s: a search_title of %d characters, at most %d: a search result cuts the rest", name, n, maxSearchTitle)
+			t.Errorf("docs/%s: a search_title of %d characters, at most %d before the site's name: a search result cuts the rest", name, n, maxSearchTitle)
 		}
 		if n := utf8.RuneCountInString(description); n > maxDescription {
 			t.Errorf("docs/%s: a description of %d characters, at most %d: a search result cuts the rest", name, n, maxDescription)

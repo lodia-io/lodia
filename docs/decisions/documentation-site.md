@@ -12,6 +12,7 @@ Decided 2026-12-12.
 - The decisions and the review checklist are for contributors: they stay on GitHub, and links to them lead there.
 - `make site` builds the site, and the job `docs` runs that on every pull request: a relative link, an anchor or a picture that leads nowhere fails it.
   So does an address of the site, in any file of the repository, that names no page or heading of `docs/`.
+  So does a `search_title` that no built page shows.
 - Get started is run as its reader runs it: every night the page of the newest release, and on every pull request the form of the tree's page ([`test/gettingstarted`](../../test/gettingstarted)).
 - `site.yml` publishes it once a release's run has succeeded, at the release's commit, or by hand.
 - Links inside the repository stay relative; `hack/sitelinks` points those that leave the site at GitHub, in the copy that is built.
