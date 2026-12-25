@@ -10,35 +10,35 @@ The minutes are the whole job's.
 
 | `make` | CI, minutes | Test | It proves |
 |---|---|---|---|
-| `e2e` | PR, 15 | `TestPhase1Gate` | **The phase 1 gate.** A tenant is `Ready` within 90 seconds, a node joins, `logs`, `exec` and `port-forward` reach its pods, and an API server rollout loses no request. A renewed certificate reaches the running konnectivity-server. Network policies limit what the control plane dials. Kubeconfigs follow RBAC. A deletion needs its confirmation, and the API server ends by itself before the `Etcd` goes. A component's credential reads the tenant through its Service, and gets 401 within 15 seconds of its deletion. A deleted CoreDNS comes back by itself. **G7.** The operator's leader serves the tenants' metrics, to those who may read them. |
+| `e2e` | PR, 16 | `TestPhase1Gate` | **The phase 1 gate.** A tenant is `Ready` within 90 seconds, a node joins, `logs`, `exec` and `port-forward` reach its pods, and an API server rollout loses no request. A renewed certificate reaches the running konnectivity-server. Network policies limit what the control plane dials. Kubeconfigs follow RBAC. A deletion needs its confirmation, and the API server ends by itself before the `Etcd` goes. A component's credential reads the tenant through its Service, and gets 401 within 15 seconds of its deletion. A deleted CoreDNS comes back by itself. **G7.** The operator's leader serves the tenants' metrics, to those who may read them. |
 | | | `TestStructuredAuthenticationOnKind` | A token of an OIDC provider, in the tenant or beside Lodia, signs a user in, and another provider needs no restart. |
 | | | `TestAuditOnKind` | The tenant's audit log holds a request as its policy says, also after an edit. |
 | | | `TestDatastoreOnKind` | etcd moves to new certificates of the same CA. With etcd down, a deletion waits for no API server. |
 | | | `TestAPIServerOnKind`, `TestOperatorFromTheChart` | The operator's pods and a control plane's, all but etcd's, pass Pod Security `restricted`. |
 | | | `TestExamplesOnAKindCluster` | The installed CRDs accept all of [the examples](../../docs/examples/). |
-| `e2e-upgrade` | PR, 8 | `TestMinorUpgradeGate` | **G1.** A minor upgrade loses no request, keeps the tenant `Ready` and runs no part newer than the API server, or stops at its rehearsal with the API server untouched. |
-| `e2e-ha` | PR, 8 | `TestHighAvailabilityGate` | **G2.** A highly available tenant spreads over the zones, and stays `Ready` when an API server pod or etcd's leader goes, and takes writes again within 10 seconds. Both API servers end before its `Etcd`. |
-| `e2e-restore` | PR, 15 | `TestRestoreGate` | **G3.** A `Backup` is `Ready` once a Job restored its copy, and `Failed` when its copy lacks the seal. Another Job finds in the source's own snapshots what the source holds. A tenant restored from it has its source's data and none of its credentials, and passes 16 conformance tests. It runs no controllers and issues no component's credential until the source is gone. |
+| `e2e-upgrade` | PR, 10 | `TestMinorUpgradeGate` | **G1.** A minor upgrade loses no request, keeps the tenant `Ready` and runs no part newer than the API server, or stops at its rehearsal with the API server untouched. |
+| `e2e-ha` | PR, 12 | `TestHighAvailabilityGate` | **G2.** A highly available tenant spreads over the zones, and stays `Ready` when an API server pod or etcd's leader goes, and takes writes again within 10 seconds. Both API servers end before its `Etcd`. |
+| `e2e-restore` | PR, 17 | `TestRestoreGate` | **G3.** A `Backup` is `Ready` once a Job restored its copy, and `Failed` when its copy lacks the seal. Another Job finds in the source's own snapshots what the source holds. A tenant restored from it has its source's data and none of its credentials, and passes 16 conformance tests. It runs no controllers and issues no component's credential until the source is gone. |
 | `e2e-restore` | PR's `e2e-snapshots`, 15 | `TestDeletedTenantSnapshots` | A deleted tenant or `Backup` leaves nothing in the bucket, old versions and unfinished uploads included. |
 | | | `TestSnapshotCompaction` | etcd-druid's compaction reaches the bucket through its network policy. |
-| `e2e-maintenance` | PR, 7 | `TestOperatorUpgradeInWindows` | **G5.** A release of Lodia changes a tenant only in its maintenance window, or at once with an edit by its owner. |
-| `e2e-gateway` | PR, 12 | `TestGatewayGate` | **The gateway gate.** Behind a shared Gateway each hostname has one owner, nodes and pods reach the API, and its rollout loses no request. |
+| `e2e-maintenance` | PR, 10 | `TestOperatorUpgradeInWindows` | **G5.** A release of Lodia changes a tenant only in its maintenance window, or at once with an edit by its owner. |
+| `e2e-gateway` | PR, 14 | `TestGatewayGate` | **The gateway gate.** Behind a shared Gateway each hostname has one owner, nodes and pods reach the API, and its rollout loses no request. |
 | | | `TestPublicDiscoveryOnKind` | A running tenant's ServiceAccount issuer becomes public without a refused token, and outsiders can verify its tokens. |
-| `e2e-loadbalancer` | PR, 13 | `TestLoadBalancerGate` | **The loadBalancer gate.** Nodes and pods reach the API behind a load balancer, by address or by name, and a balancer with another address than the spec's is reported. At a deletion the balancers go first. |
-| `e2e-hold` | `nightly-hold`, 28 | `TestControllerManagerHold` | **G4.** When both nodes lose the API for ten minutes, no pod is evicted. When one of the two does, its pods move. |
-| `e2e-gateway-g6` | `nightly-gateway`, 7 | `TestGatewayOverhead` | **G6.** The Gateway adds less than 5 ms to the p99 of a request, and the tunnel from the pods at most 2.2 times what a direct one takes. |
+| `e2e-loadbalancer` | PR, 16 | `TestLoadBalancerGate` | **The loadBalancer gate.** Nodes and pods reach the API behind a load balancer, by address or by name, and a balancer with another address than the spec's is reported. At a deletion the balancers go first. |
+| `e2e-hold` | `nightly-hold`, 30 | `TestControllerManagerHold` | **G4.** When both nodes lose the API for ten minutes, no pod is evicted. When one of the two does, its pods move. |
+| `e2e-gateway-g6` | `nightly-gateway`, 10 | `TestGatewayOverhead` | **G6.** The Gateway adds less than 5 ms to the p99 of a request, and the tunnel from the pods at most 2.2 times what a direct one takes. |
 | `conformance` | `nightly`, 60 | `TestConformance` | On each minor that Lodia runs, a tenant with two nodes passes Kubernetes' whole conformance list, none skipped. Its control plane's idle CPU, idle memory and peak memory are recorded. |
-| `conformance-gateway` | `nightly-gateway`, 48 | `TestGatewayConformance` | A tenant behind the Gateway passes the suite, too. |
-| `e2e-ha` | `nightly-ha`, 9 | `TestHighAvailabilityRemovedAndRestored` | A tenant goes from three etcd members to one and back, and stays `Ready` on the way back. |
-| `e2e-upgrade` | `nightly-upgrade`, 10 | `TestMinorUpgradeChain` | An upgrade over two minors takes them in turn, each after a `Backup`, and the older nodes stay. |
-| `e2e-upgrade-ha` | `nightly-upgrade`, 10 | `TestHighAvailabilityUpgrade` | A minor upgrade of a highly available tenant loses no request. Then a `Backup` of it, taken as its class moves to another prefix, is `Ready`, restored by its Job, with a full snapshot in its new place. |
-| `e2e-maintenance` | `nightly-upgrade`, 9 | `TestFleetLimitInQueueOrder` | With a fleet limit of one, a release reaches four tenants one by one, in their order. |
-| `e2e-maintenance` | `nightly-etcd-druid`, 8 | `TestEtcdDruidUpgradeUnderAHeldTenant` | Unless a certificate is renewed, a new etcd-druid changes a tenant's etcd only in its window, once, after the old one is gone. |
-| `e2e-restore` | `nightly-restore`, 20 | `TestOneMemberRestoredThroughDeltas` | A lone etcd member that loses its volume comes back from its snapshots, and the tenant shows nothing that was lost. When a delta is missing from the bucket, `BackupReady` turns `False`, and `True` again after a `Backup`. |
+| `conformance-gateway` | `nightly-gateway`, 52 | `TestGatewayConformance` | A tenant behind the Gateway passes the suite, too. |
+| `e2e-ha` | `nightly-ha`, 13 | `TestHighAvailabilityRemovedAndRestored` | A tenant goes from three etcd members to one and back, and stays `Ready` on the way back. |
+| `e2e-upgrade` | `nightly-upgrade`, 13 | `TestMinorUpgradeChain` | An upgrade over two minors takes them in turn, each after a `Backup`, and the older nodes stay. |
+| `e2e-upgrade-ha` | `nightly-upgrade`, 15 | `TestHighAvailabilityUpgrade` | A minor upgrade of a highly available tenant loses no request. Then a `Backup` of it, taken as its class moves to another prefix, is `Ready`, restored by its Job, with a full snapshot in its new place. |
+| `e2e-maintenance` | `nightly-upgrade`, 11 | `TestFleetLimitInQueueOrder` | With a fleet limit of one, a release reaches four tenants one by one, in their order. |
+| `e2e-maintenance` | `nightly-etcd-druid`, 11 | `TestEtcdDruidUpgradeUnderAHeldTenant` | Unless a certificate is renewed, a new etcd-druid changes a tenant's etcd only in its window, once, after the old one is gone. |
+| `e2e-restore` | `nightly-restore`, 22 | `TestOneMemberRestoredThroughDeltas` | A lone etcd member that loses its volume comes back from its snapshots, and the tenant shows nothing that was lost. When a delta is missing from the bucket, `BackupReady` turns `False`, and `True` again after a `Backup`. |
 | `e2e-last-release` | `nightly-last-release`, 15 | `TestUpgradeFromTheLastRelease` | A highly available tenant of the last release moves to the one that is tested, stays `Ready` and loses no request. |
-| `e2e-rotation` | `nightly-rotation`, 37 | `TestClientCARotation` | The client CA is replaced while two nodes stay `Ready` and a pod loses no request, and then the CA of `KubeconfigRequest`s. Old kubeconfigs end with each, the one that [the runbook](../../docs/runbooks/ca-key.md#when-the-operator-is-down) makes among them. |
+| `e2e-rotation` | `nightly-rotation`, 38 | `TestClientCARotation` | The client CA is replaced while two nodes stay `Ready` and a pod loses no request, and then the CA of `KubeconfigRequest`s. Old kubeconfigs end with each, the one that [the runbook](../../docs/runbooks/ca-key.md#when-the-operator-is-down) makes among them. |
 
-A step is named by what it proves: `grep 'Assess(' test/e2e/gate_test.go` lists those of the first test.
+A step is named by what it proves: `grep 'Assess(' test/e2e/gate_test.go` lists the first test's.
 
 No run proves the network policies on another engine than kind's kindnet.
 `make chart` checks the ServiceMonitor, and `TestTheQueueForASlot` that a fleet's longest wait ends first.
@@ -109,9 +109,9 @@ Where to look first:
 3. `logs/lodia-system/`, for etcd-druid and the operator, of whose replicas only the leader works.
 4. `containers/`, if a node is not `Ready` or a tenant's pod does not start.
 
-These are known, and a second run mostly passes:
+Known, and a second run mostly passes:
 
-- **An image did not come:** `objects/events.yaml` has the registry's answer, mostly `429 Too Many Requests`.
+- **An image did not come:** `objects/events.yaml` or the job's log has the registry's answer, mostly `429 Too Many Requests`.
 - **`nightly-restore`, `mismatched event revision` in the log of `backup-restore`:** an open defect of etcd-backup-restore ([`todo.md`](../../todo.md#etcd-druid-and-etcd-backup-restore)).
 
 A run may take its target's `E2E_TIMEOUT`, and the job 5 to 15 minutes more, to upload the dump.
