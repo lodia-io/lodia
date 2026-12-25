@@ -173,8 +173,7 @@ func (r *BackupReconciler) restoredKeys(ctx context.Context, secret client.Objec
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
-// Reconcile writes one status in a pass at most.
-// That conflicts where what it would change has changed since the pass read it, so a write from a stale copy drops no field that was recorded.
+// Reconcile's write of the status conflicts where what it would change has changed since the pass read it, so one from a stale copy drops no field that was recorded.
 func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	defer consistency.ComeBack(&result, &err)
 	backup := &lodiav1alpha1.Backup{}
