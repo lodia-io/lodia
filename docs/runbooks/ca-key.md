@@ -133,12 +133,13 @@ kubectl -n team-a create secret tls "prod-eu-$ca" \
 put "prod-eu-$ca.yaml"
 ```
 
-Once the nodes have joined, set `holdControllerManager` back to `true`.
-Then restart the API server, so that a node you missed shows `NotReady`:
+Once the nodes have joined, restart the API server, so that a node you missed shows `NotReady`:
 
 ```sh
 kubectl -n team-a rollout restart deployment/prod-eu-kube-apiserver
 ```
+
+Once all are `Ready`, set `holdControllerManager` back to `true`.
 
 ### cakey-front-proxy and cakey-tunnel
 
