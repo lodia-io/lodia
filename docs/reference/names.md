@@ -69,19 +69,26 @@ Lodia makes them again if they are lost, but leave `<cluster>-etcd-…` alone: a
 | a `KubeconfigRequest` | `lodia:user:<username>` | `lodia:cluster-admins` with `ClusterAdmin` |
 | a `KubeconfigRequest` for `View` | `lodia:viewer:<username>` | `lodia:viewers` |
 | Lodia | `lodia:operator` | |
+| Lodia, only while it sets its own rights up again | `lodia:bootstrap` | `system:masters` |
 | a `ComponentCredential` | `system:serviceaccount:kube-system:lodia-<component>`, bound by `lodia:component:<component>` with `ClusterAdmin` | `system:serviceaccounts`, `system:serviceaccounts:kube-system` |
 
 ## Lodia's own marks
 
 Leave these alone, and do not copy them to another object:
 
-| On | Annotations and finalizers |
+| On | Annotations, labels and finalizers |
 |---|---|
 | a `ControlPlane` | the finalizer `lodia.io/datastore` |
 | a `Backup` | the finalizer `lodia.io/restore-source`; `lodia.io/restores`, `lodia.io/sealed-uid` |
 | a `CredentialRotation` | `lodia.io/decided-uid` |
 | a `ComponentCredential` | the finalizer `lodia.io/component-credential` |
-| the Job that rehearses a restore, `backup-<UID>` of a `Backup` and `<cluster>-rehearsal-<minute>` of a cluster | `lodia.io/rehearsal-answer`, `lodia.io/rehearsal-answered`, `lodia.io/rehearsal-words`, `lodia.io/rehearsal-resumed`, and of a cluster's also `lodia.io/rehearsal-place`, `lodia.io/rehearsal-template`, `lodia.io/rehearsal-marked`, `lodia.io/rehearsal-revision`, `lodia.io/rehearsal-credentials` |
+| the Pod that rehearses an upgrade | `lodia.io/rehearsal-version`, `lodia.io/rehearsal-generation` |
+| the Job that rehearses a restore, `backup-<UID>` of a `Backup` and `<cluster>-rehearsal-<minute>` of a cluster | the label `lodia.io/rehearsal`, also on its pods; `lodia.io/rehearsal-answer`, `lodia.io/rehearsal-answered`, `lodia.io/rehearsal-words`, `lodia.io/rehearsal-resumed`, and of a cluster's also `lodia.io/rehearsal-place`, `lodia.io/rehearsal-template`, `lodia.io/rehearsal-marked`, `lodia.io/rehearsal-revision`, `lodia.io/rehearsal-credentials` |
 | an `Etcd` and its volumes | `lodia.io/datastore-class`, `lodia.io/datastore-class-generation`, `lodia.io/datastore-class-uid`, `lodia.io/etcd-formed`, `lodia.io/etcd-reconcile-requested`, `lodia.io/operator-revision` |
-| Deployments and their pods | `lodia.io/operator-revision`, `lodia.io/member-restore-detection-time`, `lodia.io/client-trust-reduction-time` |
+| Deployments and their pods | `lodia.io/operator-revision`, `lodia.io/restart-hash`, `lodia.io/member-restore-detection-time`, `lodia.io/client-trust-reduction-time` |
 | Secrets | `lodia.io/client-trust-reduction-time`, `lodia.io/token-renewal-time` |
+| `<cluster>-etcd-backup` | the finalizer `lodia.io/datastore` |
+| `<backup>.encryption-config` | the finalizer `lodia.io/restore-source` |
+| `<cluster>-encryption-config` of a cluster from a `Backup` | the label `lodia.io/backup-uid` |
+| the ConfigMaps of [public issuers](../guides/workload-identity.md), in `lodia-discovery` | the labels `lodia.io/control-plane-namespace`, `lodia.io/control-plane-uid` |
+| inside a cluster, the pods of kube-proxy and of the konnectivity agents | `lodia.io/config-hash` |
