@@ -309,11 +309,13 @@ func TestPhase1Gate(t *testing.T) {
 			})
 			etcd := contract.EtcdName(controlPlane)
 			kept := []string{"PersistentVolumeClaim " + etcd + "-" + etcd + "-0"}
-			served, err := discovery.NewDiscoveryClientForConfig(cfg.Client().RESTConfig())
+			unthrottled := rest.CopyConfig(cfg.Client().RESTConfig())
+			unthrottled.QPS = -1
+			served, err := discovery.NewDiscoveryClientForConfig(unthrottled)
 			if err != nil {
 				t.Fatal(err)
 			}
-			objects, err := metadata.NewForConfig(cfg.Client().RESTConfig())
+			objects, err := metadata.NewForConfig(unthrottled)
 			if err != nil {
 				t.Fatal(err)
 			}
