@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -61,14 +62,15 @@ func TestAPreUpgradeBackupNameIsABackupName(t *testing.T) {
 	digits := int(*at(t, crdSchema(t, manifest), "status.target.version").MaxLength) - len("v1..")
 	minor := "1." + strings.Repeat("9", digits/2)
 	uid := types.UID(strings.Repeat("f", 8) + "-ffff-ffff-ffff-" + strings.Repeat("f", 12))
-	name := lodiav1alpha1.PreUpgradeBackupName(strings.Repeat("a", 32), minor, uid)
+	started := metav1.NewTime(time.Date(2026, 12, 25, 12, 30, 0, 0, time.FixedZone("", 2*60*60)))
+	name := lodiav1alpha1.PreUpgradeBackupName(strings.Repeat("a", 32), minor, uid, started)
 	if errs := validation.IsDNS1123Subdomain(name); len(errs) > 0 || len(name) > 235 {
 		t.Errorf("%s, %d characters, is no Backup name: %v", name, len(name), errs)
 	}
-	if want := strings.Repeat("a", 32) + "-pre-upgrade-v" + minor + "-" + string(uid); name != want {
+	if want := strings.Repeat("a", 32) + "-pre-upgrade-v" + minor + "-" + string(uid) + "-20261225103000"; name != want {
 		t.Errorf("the name is %s, want %s", name, want)
 	}
-	if got := lodiav1alpha1.PreUpgradeBackupName("dev", "1.37", "u"); got != "dev-pre-upgrade-v1.37-u" {
+	if got := lodiav1alpha1.PreUpgradeBackupName("dev", "1.37", "u", started); got != "dev-pre-upgrade-v1.37-u-20261225103000" {
 		t.Errorf("the name of the example is %s", got)
 	}
 }

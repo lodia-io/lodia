@@ -26,7 +26,7 @@ ControlPlaneSpec is what the owner of the cluster wants.
 
 | Field | Type | |
 | --- | --- | --- |
-| `version` **required** | string | The Kubernetes version, vMAJOR.MINOR.PATCH, any patch of a minor Lodia runs. The minor never decreases; Lodia upgrades one minor at a time towards it. |
+| `version` **required** | string | The Kubernetes version, vMAJOR.MINOR.PATCH, any patch of a minor Lodia runs. Lodia upgrades one minor at a time towards it. The minor may go back to that of status.target.version, which gives up a step that has not moved the target yet, and never below it. |
 | `highAvailability` | [HighAvailability](#highavailability) | Runs every component with more than one replica, spread by FailureTolerance, and etcd with three members. |
 | `datastoreClassName` | string | Names the DatastoreClass the tenant's own etcd is built from; absent, the default class. |
 | `endpoint` **required** | [Endpoint](#endpoint) | How nodes, people and pods reach the API server. |
@@ -608,7 +608,7 @@ KubernetesStatus is the running version and the upgrade in progress.
 | Field | Type | |
 | --- | --- | --- |
 | `version` | string | The oldest of the versions the components and the addons report, and absent until all of them do. |
-| `upgrade` | [UpgradeStatus](#upgradestatus) | Present from the moment a version change starts, a patch moving the target or a minor step passing its preflight, until every component and the addons run target.version. |
+| `upgrade` | [UpgradeStatus](#upgradestatus) | Present from the moment a version change starts, a patch moving the target or a minor step passing its preflight, until every component and the addons run target.version. It ends early when spec.version goes back to the target's minor before the step has moved the target. |
 
 ### UpgradeStatus
 

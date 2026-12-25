@@ -177,7 +177,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 
 | Reason | What it means, and what to do |
 |---|---|
-| `Idle` | Nothing changes and nothing waits. |
+| `Idle` | Nothing changes or waits. |
 | `RollingOut` | Pods are being replaced or are missing: the message says whose, and what waits for etcd's. If this stays, read their events. |
 | `Upgrading` | The Kubernetes version is changing, and the message says how far. |
 | `Maintaining` | A change that Lodia started is under way or being watched. |
@@ -188,7 +188,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | `ControllerManagerHeld` | An upgrade waits until the [silent nodes](../runbooks/nodes-cut-off.md) are back. |
 | `MaintenanceFailed` | A change that Lodia started [has failed](../runbooks/stuck-upgrade.md#3-if-it-was-an-update-by-lodia). |
 | `TimeZoneUnsupported` | The window's time zone is unknown. Write it like `Europe/Kyiv`. |
-| `Unsupported` | This release does not run [the version](versions.md) that the message names. |
+| `Unsupported` | This release does not run [the version](versions.md) that the message names. Set another. |
 
 While the cluster is not `Ready`, a change waits, and `Progressing` carries the reason and message of what is wrong.
 
@@ -196,7 +196,7 @@ While the cluster is not `Ready`, a change waits, and `Progressing` carries the 
 
 | Reason | What it means, and what to do |
 |---|---|
-| `Rehearsing` | The copy is running. |
+| `Rehearsing` | The copy runs. |
 | `RehearsalLimit` | Enough other copies are running. |
 | `Passed` | It went well, and the upgrade goes on. |
 | `APIServerFailed`, `ListFailed`, `CopyFailed` | [The copy failed](../concepts/rehearsed-upgrades.md#when-the-copy-fails). |

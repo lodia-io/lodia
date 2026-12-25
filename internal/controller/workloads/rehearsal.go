@@ -176,7 +176,10 @@ func (r *RehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	r.endSweeps(cp.UID, running)
 	version, wanted := r.rehearsing(cp)
 	if !wanted {
-		return ctrl.Result{}, r.remove(ctx, cp, pod)
+		if err := r.remove(ctx, cp, pod); err != nil || !givenUp(cp) {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{}, r.withdraw(ctx, stored)
 	}
 	verdict := verdictOf(cp, version)
 	if verdict != nil && verdict.Status == metav1.ConditionTrue {
@@ -204,8 +207,22 @@ func (r *RehearsalReconciler) rehearsing(cp *lodiav1alpha1.ControlPlane) (string
 	if r.MaxConcurrent == 0 || k == nil || k.Upgrade == (lodiav1alpha1.UpgradeStatus{}) || k.Upgrade.Step != lodiav1alpha1.UpgradeStepRehearsal || cp.Status.Target == nil {
 		return "", false
 	}
+	// An edit back to the target's minor gives the step up, though the builder may not have ended it yet.
+	if ahead, _ := versions.MinorsAhead(cp.Status.Target.Version, cp.Spec.Version); ahead <= 0 {
+		return "", false
+	}
 	version, _, inTable := versions.Step(cp.Spec.Version, cp.Status.Target.Version)
 	return version, inTable
+}
+
+// givenUp says whether Rehearsed is about a step that ended before it moved the target.
+func givenUp(cp *lodiav1alpha1.ControlPlane) bool {
+	k := cp.Status.Kubernetes
+	if k != nil && (k.Upgrade.Step == lodiav1alpha1.UpgradeStepRehearsal || k.Upgrade.Step == lodiav1alpha1.UpgradeStepBackup) || cp.Status.Target == nil {
+		return false
+	}
+	ahead, _ := versions.MinorsAhead(cp.Status.Target.Version, cp.Status.Rehearsal.Version)
+	return ahead > 0
 }
 
 // verdictOf compares the version, too, since the steps over several minors share one generation.
@@ -532,11 +549,21 @@ func (r *RehearsalReconciler) refused(ctx context.Context, stored *lodiav1alpha1
 }
 
 func (r *RehearsalReconciler) report(ctx context.Context, stored *lodiav1alpha1.ControlPlane, version string, status metav1.ConditionStatus, reason, message string) error {
-	w := statuswrite.Writer{Client: r.Client, Manager: RehearsalFieldManager, Events: r.Events}
-	_, err := statuswrite.Write(ctx, w, stored, func(next *lodiav1alpha1.ControlPlane) {
+	return r.write(ctx, stored, func(next *lodiav1alpha1.ControlPlane) {
 		next.Status.Rehearsal = lodiav1alpha1.RehearsalStatus{Version: version}
 		meta.SetStatusCondition(&next.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionRehearsed, Status: status, Reason: reason, Message: message, ObservedGeneration: stored.Generation})
 	})
+}
+
+func (r *RehearsalReconciler) withdraw(ctx context.Context, stored *lodiav1alpha1.ControlPlane) error {
+	return r.write(ctx, stored, func(next *lodiav1alpha1.ControlPlane) {
+		next.Status.Rehearsal = lodiav1alpha1.RehearsalStatus{}
+		meta.RemoveStatusCondition(&next.Status.Conditions, lodiav1alpha1.ConditionRehearsed)
+	})
+}
+
+func (r *RehearsalReconciler) write(ctx context.Context, stored *lodiav1alpha1.ControlPlane, set func(next *lodiav1alpha1.ControlPlane)) error {
+	_, err := statuswrite.Write(ctx, statuswrite.Writer{Client: r.Client, Manager: RehearsalFieldManager, Events: r.Events}, stored, set)
 	return err
 }
 

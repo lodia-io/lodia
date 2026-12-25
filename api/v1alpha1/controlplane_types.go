@@ -14,6 +14,7 @@ import (
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=cp
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 32 && self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')",message="the name must be a DNS-1035 label of at most 32 characters"
+// +kubebuilder:validation:XValidation:rule="!has(self.status) || !has(self.status.target) || !has(self.status.target.version) || int(self.spec.version.split('.')[1]) >= int(self.status.target.version.split('.')[1])",message="the minor version cannot go below that of status.target.version, which the cluster runs or is being upgraded to",fieldPath=".spec.version"
 // +kubebuilder:printcolumn:name="Version",type=string,JSONPath=".spec.version"
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].status"
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].reason"
@@ -71,12 +72,12 @@ type ControlPlaneList struct {
 // +kubebuilder:validation:XValidation:rule="!(has(self.apiServer) && has(self.apiServer.featureGates) && 'CoordinatedLeaderElection' in self.apiServer.featureGates && self.apiServer.featureGates['CoordinatedLeaderElection']) || has(self.apiServer.extraArgs) && self.apiServer.extraArgs.exists(a, a.name == 'runtime-config' && a.value.matches('(^|,)coordination[.]k8s[.]io/v1beta1=true(,|$)') && !a.value.matches('(^|,)coordination[.]k8s[.]io/v1beta1(/leasecandidates)?=false(,|$)'))",message="CoordinatedLeaderElection on kube-apiserver needs apiServer.extraArgs' runtime-config to hold coordination.k8s.io/v1beta1=true and to turn neither it nor its leasecandidates off: kube-apiserver waits for its informer of LeaseCandidates, which that group version serves, and is never ready without it"
 type ControlPlaneSpec struct {
 	// version is the Kubernetes version, vMAJOR.MINOR.PATCH, any patch of a minor Lodia runs.
-	// The minor never decreases; Lodia upgrades one minor at a time towards it.
+	// Lodia upgrades one minor at a time towards it.
+	// The minor may go back to that of status.target.version, which gives up a step that has not moved the target yet, and never below it.
 	// +required
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=16
 	// +kubebuilder:validation:Pattern=`^v1\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`
-	// +kubebuilder:validation:XValidation:rule="int(self.split('.')[1]) >= int(oldSelf.split('.')[1])",message="the Kubernetes minor version cannot decrease"
 	Version string `json:"version,omitempty"`
 
 	// highAvailability runs every component with more than one replica, spread by FailureTolerance, and etcd with three members.
@@ -846,6 +847,7 @@ type KubernetesStatus struct {
 	Version string `json:"version,omitempty"`
 
 	// upgrade is present from the moment a version change starts, a patch moving the target or a minor step passing its preflight, until every component and the addons run target.version.
+	// It ends early when spec.version goes back to the target's minor before the step has moved the target.
 	// +optional
 	Upgrade UpgradeStatus `json:"upgrade,omitzero"`
 }

@@ -383,6 +383,9 @@ func (r *Part) tidyRestore(ctx context.Context, cp *lodiav1alpha1.ControlPlane) 
 	return errors.Join(errs...)
 }
 
+// clockSkew is how far the operator's clock may be from the API server's, which gives a creationTimestamp.
+const clockSkew = time.Minute
+
 // caPredates refuses an empty etcd under a cluster CA that is older than the ControlPlane
 // (docs/decisions/etcd-data-belongs-to-a-uid.md).
 func caPredates(cp *lodiav1alpha1.ControlPlane, ca *pki.ClusterCA) *metav1.Condition {
@@ -391,7 +394,7 @@ func caPredates(cp *lodiav1alpha1.ControlPlane, ca *pki.ClusterCA) *metav1.Condi
 	case ca == nil:
 		return new(notReady(lodiav1alpha1.ReasonWaitingForCertificates,
 			"the key of the cluster CA in "+key+" is missing or cannot be read, and the first Etcd waits for it, since the age of that CA decides whether an empty etcd may start; CertificatesReady says what to restore"))
-	case ca.Issued.Add(contract.ClockSkew).Before(cp.CreationTimestamp.Time):
+	case ca.Issued.Add(clockSkew).Before(cp.CreationTimestamp.Time):
 		return new(notReady(lodiav1alpha1.ReasonCAPredatesControlPlane, fmt.Sprintf(
 			"the cluster CA %s in %s was issued at %s, before this ControlPlane was created at %s: its Secrets came back and its data did not, and nodes that trust it would join an empty cluster. Restore the management cluster from a backup that keeps UIDs, or, for a new identity, write a new CA into %s, which Lodia then writes into %s",
 			ca.Subject, key, ca.Issued.UTC().Format(time.RFC3339), cp.CreationTimestamp.UTC().Format(time.RFC3339), key, lodiav1alpha1.CABundleSecret.Name(cp.Name))))

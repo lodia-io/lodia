@@ -1805,14 +1805,12 @@ spec:
               version:
                 description: |-
                   version is the Kubernetes version, vMAJOR.MINOR.PATCH, any patch of a minor Lodia runs.
-                  The minor never decreases; Lodia upgrades one minor at a time towards it.
+                  Lodia upgrades one minor at a time towards it.
+                  The minor may go back to that of status.target.version, which gives up a step that has not moved the target yet, and never below it.
                 maxLength: 16
                 minLength: 1
                 pattern: ^v1\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$
                 type: string
-                x-kubernetes-validations:
-                - message: the Kubernetes minor version cannot decrease
-                  rule: int(self.split('.')[1]) >= int(oldSelf.split('.')[1])
             required:
             - endpoint
             - networking
@@ -2508,9 +2506,9 @@ spec:
                   upgrade in progress.
                 properties:
                   upgrade:
-                    description: upgrade is present from the moment a version change
-                      starts, a patch moving the target or a minor step passing its
-                      preflight, until every component and the addons run target.version.
+                    description: |-
+                      upgrade is present from the moment a version change starts, a patch moving the target or a minor step passing its preflight, until every component and the addons run target.version.
+                      It ends early when spec.version goes back to the target's minor before the step has moved the target.
                     properties:
                       startTime:
                         description: startTime is when the version change started.
@@ -2844,6 +2842,11 @@ spec:
         x-kubernetes-validations:
         - message: the name must be a DNS-1035 label of at most 32 characters
           rule: self.metadata.name.size() <= 32 && self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')
+        - fieldPath: .spec.version
+          message: the minor version cannot go below that of status.target.version,
+            which the cluster runs or is being upgraded to
+          rule: '!has(self.status) || !has(self.status.target) || !has(self.status.target.version)
+            || int(self.spec.version.split(''.'')[1]) >= int(self.status.target.version.split(''.'')[1])'
     served: true
     storage: true
     subresources:

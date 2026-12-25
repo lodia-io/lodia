@@ -8,6 +8,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -139,7 +140,7 @@ func TestMinorUpgradeGate(t *testing.T) {
 				t.Errorf("the API server is %+v after the failed rehearsal, want %+v", after, before)
 			}
 			cp := getControlPlane(ctx, t, k8s, key)
-			if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: lodiav1alpha1.PreUpgradeBackupName(key.Name, "1.38", cp.UID)}, &lodiav1alpha1.Backup{}); !apierrors.IsNotFound(err) {
+			if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: lodiav1alpha1.PreUpgradeBackupName(key.Name, "1.38", cp.UID, cp.Status.Kubernetes.Upgrade.StartTime)}, &lodiav1alpha1.Backup{}); !apierrors.IsNotFound(err) {
 				t.Errorf("the pre-upgrade Backup exists after a failed rehearsal: %v", err)
 			}
 			return ctx
@@ -306,10 +307,13 @@ func getControlPlane(ctx context.Context, t *testing.T, k8s client.Client, key c
 
 func expectBackupCompleted(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey, minor, from, to string, upgrade *watchedUpgrade) *lodiav1alpha1.Backup {
 	t.Helper()
-	cp := getControlPlane(ctx, t, k8s, key)
-	name := lodiav1alpha1.PreUpgradeBackupName(key.Name, minor, cp.UID)
 	backup := &lodiav1alpha1.Backup{}
-	until(ctx, t, 5*time.Minute, "Backup "+name+" is Completed", func(ctx context.Context) error {
+	until(ctx, t, 5*time.Minute, "the Backup before "+to+" is Completed", func(ctx context.Context) error {
+		cp := getControlPlane(ctx, t, k8s, key)
+		if cp.Status.Kubernetes == nil || cp.Status.Kubernetes.Upgrade == (lodiav1alpha1.UpgradeStatus{}) {
+			return errors.New("no upgrade is on record")
+		}
+		name := lodiav1alpha1.PreUpgradeBackupName(key.Name, minor, cp.UID, cp.Status.Kubernetes.Upgrade.StartTime)
 		if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: name}, backup); err != nil {
 			return err
 		}
@@ -319,10 +323,10 @@ func expectBackupCompleted(ctx context.Context, t *testing.T, k8s client.Client,
 		return nil
 	})
 	if len(backup.OwnerReferences) != 0 {
-		t.Errorf("Backup %s has owners %+v", name, backup.OwnerReferences)
+		t.Errorf("Backup %s has owners %+v", backup.Name, backup.OwnerReferences)
 	}
 	if backup.Status.KubernetesVersion != from {
-		t.Errorf("Backup %s recorded version %q, want %s, what the source ran when it was sealed", name, backup.Status.KubernetesVersion, from)
+		t.Errorf("Backup %s recorded version %q, want %s, what the source ran when it was sealed", backup.Name, backup.Status.KubernetesVersion, from)
 	}
 	until(ctx, t, time.Minute, "the target moves to "+to, func(ctx context.Context) error {
 		cp := &lodiav1alpha1.ControlPlane{}

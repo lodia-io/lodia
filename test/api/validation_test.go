@@ -1249,7 +1249,6 @@ func TestControlPlaneTransitions(t *testing.T) {
 		mutate func(*testing.T, *unstructured.Unstructured)
 		want   string
 	}{
-		{"minor down", func(t *testing.T, o *unstructured.Unstructured) { set(t, o, "v1.36.4", "spec", "version") }, "the Kubernetes minor version cannot decrease"},
 		{"patch down", func(t *testing.T, o *unstructured.Unstructured) { set(t, o, "v1.37.0", "spec", "version") }, ""},
 		{"minor up", func(t *testing.T, o *unstructured.Unstructured) { set(t, o, "v1.38.0", "spec", "version") }, ""},
 		{"networking changed", func(t *testing.T, o *unstructured.Unstructured) {
@@ -1270,6 +1269,47 @@ func TestControlPlaneTransitions(t *testing.T) {
 			update(t, o, c.mutate, c.want)
 		})
 	}
+}
+
+func TestTheMinorGoesBackToThatOfTheTargetAndNoFurther(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	const refused = "spec.version: Invalid value: the minor version cannot go below that of status.target.version"
+	for i, c := range []struct{ name, spec, target, step, back, want string }{
+		{"before the first target", "v1.38.1", "", "", "v1.36.4", ""},
+		{"from a minor that Lodia does not run", "v1.99.0", "v1.37.6", "", "v1.37.6", ""},
+		{"during the rehearsal", "v1.38.1", "v1.37.6", "Rehearsal", "v1.37.4", ""},
+		{"during the Backup", "v1.38.1", "v1.37.6", "Backup", "v1.37.6", ""},
+		{"below the target", "v1.38.1", "v1.37.6", "Rehearsal", "v1.36.4", refused},
+		{"once the target has moved", "v1.38.1", "v1.38.1", "APIServer", "v1.37.6", refused},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			obj := example(t, "controlplane-single.yaml", fmt.Sprintf("minor-%d", i))
+			set(t, obj, c.spec, "spec", "version")
+			update(t, obj, func(t *testing.T, o *unstructured.Unstructured) {
+				if c.target != "" {
+					set(t, o, map[string]any{"version": c.target}, "status", "target")
+				}
+				if c.step != "" {
+					set(t, o, map[string]any{"upgrade": map[string]any{"step": c.step, "startTime": "2026-10-27T02:00:00Z"}}, "status", "kubernetes")
+				}
+				if err := k8s.Status().Update(context.Background(), o); err != nil {
+					t.Fatal(err)
+				}
+				set(t, o, c.back, "spec", "version")
+			}, c.want)
+		})
+	}
+	t.Run("a target above the minor of the spec", func(t *testing.T) {
+		obj := example(t, "controlplane-single.yaml", "minor-above")
+		set(t, obj, "v1.37.6", "spec", "version")
+		if err := k8s.Create(context.Background(), obj); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = k8s.Delete(context.Background(), obj) })
+		set(t, obj, map[string]any{"version": "v1.38.1"}, "status", "target")
+		expect(t, k8s.Status().Update(context.Background(), obj), refused)
+	})
 }
 
 func eventually(t *testing.T, f func() error) {

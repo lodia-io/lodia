@@ -22,6 +22,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/uuid"
@@ -713,6 +714,62 @@ func TestACopyLeftBesideAPassedVerdictIsDeleted(t *testing.T) {
 	}
 	if err := c.Get(t.Context(), client.ObjectKeyFromObject(left), &corev1.Pod{}); !apierrors.IsNotFound(err) {
 		t.Errorf("the copy left beside a Passed verdict is still there: %v", err)
+	}
+}
+
+func TestAStepGivenUpTakesItsCopyAndItsVerdictAlong(t *testing.T) {
+	s := scheme(t)
+	if err := corev1.AddToScheme(s); err != nil {
+		t.Fatal(err)
+	}
+	if err := networkingv1.AddToScheme(s); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, spec, target string
+		step               lodiav1alpha1.UpgradeStep
+		stays              bool
+	}{
+		{"an edit back that the builder has yet to take up", "v1.37.6", "v1.37.6", lodiav1alpha1.UpgradeStepRehearsal, true},
+		{"an edit back", "v1.37.6", "v1.37.6", "", false},
+		{"an edit back to another patch, which rolls", "v1.37.7", "v1.37.7", lodiav1alpha1.UpgradeStepAPIServer, false},
+		{"a step at its Backup", "v1.38.1", "v1.37.6", lodiav1alpha1.UpgradeStepBackup, true},
+		{"a step that moved the target", "v1.38.1", "v1.38.1", lodiav1alpha1.UpgradeStepAPIServer, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cp := &lodiav1alpha1.ControlPlane{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", UID: uuid.NewUUID(), Generation: 3},
+				Spec:       lodiav1alpha1.ControlPlaneSpec{Version: row.spec},
+				Status: lodiav1alpha1.ControlPlaneStatus{
+					Target:     &lodiav1alpha1.Target{Version: row.target},
+					Kubernetes: &lodiav1alpha1.KubernetesStatus{Version: "v1.37.6", Upgrade: lodiav1alpha1.UpgradeStatus{Step: row.step}},
+					Rehearsal:  lodiav1alpha1.RehearsalStatus{Version: "v1.38.1"},
+					Conditions: []metav1.Condition{{Type: lodiav1alpha1.ConditionRehearsed, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonPassed, ObservedGeneration: 2, LastTransitionTime: metav1.Now()}},
+				},
+			}
+			pod := &corev1.Pod{ObjectMeta: objectMeta(cp, copyName(cp.Name)+"-left")}
+			pod.Labels = podLabels(cp.Name, lodiav1alpha1.RehearsalComponent)
+			pod.Annotations = map[string]string{versionAnnotation: "v1.38.1", generationAnnotation: "2"}
+			policy := &networkingv1.NetworkPolicy{ObjectMeta: objectMeta(cp, copyName(cp.Name))}
+			c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, pod, policy).WithStatusSubresource(cp).Build()
+			r := &RehearsalReconciler{Client: c, Reader: c, MaxConcurrent: 1, Clock: clock.RealClock{}}
+			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+				t.Fatal(err)
+			}
+			for _, obj := range []client.Object{pod, policy} {
+				if err := c.Get(t.Context(), client.ObjectKeyFromObject(obj), obj); !apierrors.IsNotFound(err) {
+					t.Errorf("the copy's %T is still there: %v", obj, err)
+				}
+			}
+			after := &lodiav1alpha1.ControlPlane{}
+			if err := c.Get(t.Context(), client.ObjectKeyFromObject(cp), after); err != nil {
+				t.Fatal(err)
+			}
+			verdict := meta.FindStatusCondition(after.Status.Conditions, lodiav1alpha1.ConditionRehearsed)
+			if (verdict != nil) != row.stays || (after.Status.Rehearsal != lodiav1alpha1.RehearsalStatus{}) != row.stays {
+				t.Errorf("Rehearsed is %+v and status.rehearsal %+v, want both kept: %t", verdict, after.Status.Rehearsal, row.stays)
+			}
+		})
 	}
 }
 
