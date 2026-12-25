@@ -870,7 +870,7 @@ func newestExit(pods []corev1.Pod, component string) string {
 		exited += "'s " + container
 	}
 	exit := fmt.Sprintf("%s last exited %d (%s)", exited, ended.ExitCode, ended.Reason)
-	// Never quoted, since a pod that an older Lodia rendered without the policy File has its log as its message.
+	// Never quoted, since a tenant can forge a klog line in their logs.
 	if slices.Contains(tenantsLogged, container) {
 		// The log has the cause of an error, and not of an exit at the memory limit or on the SIGTERM after a failed probe.
 		if ended.Reason == exitedOnError {

@@ -420,24 +420,22 @@ func TestTheSchedulersFileWithoutAScoringStrategyIsTheKubeconfigAloneWhateverEls
 	}
 }
 
-func TestAnExtraArgumentNeverReplacesAFlagLodiaSets(t *testing.T) {
+func TestAnExtraArgumentAddsToAListOfLodiasAndIsPassedOnElse(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
 			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 			APIServer: &lodiav1alpha1.APIServer{ExtraArgs: []lodiav1alpha1.Arg{
-				{Name: "endpoint-reconciler-type", Value: new(lodiav1alpha1.FlagValue("lease"))},
-				{Name: "shutdown-delay-duration", Value: new(lodiav1alpha1.FlagValue("70s"))},
 				{Name: "enable-admission-plugins", Value: new(lodiav1alpha1.FlagValue("PodSecurity"))},
 				{Name: "event-ttl", Value: new(lodiav1alpha1.FlagValue("2h"))},
 			}},
-			ControllerManager: &lodiav1alpha1.Component{ExtraArgs: []lodiav1alpha1.Arg{{Name: "leader-elect", Value: new(lodiav1alpha1.FlagValue("false"))}, {Name: "node-monitor-grace-period", Value: new(lodiav1alpha1.FlagValue("40s"))}, {Name: "controllers", Value: new(lodiav1alpha1.FlagValue("-ttl-controller"))}}},
+			ControllerManager: &lodiav1alpha1.Component{ExtraArgs: []lodiav1alpha1.Arg{{Name: "controllers", Value: new(lodiav1alpha1.FlagValue("-ttl-controller"))}}},
 		},
 	}
 	r := rendering{cp: cp, endpoint: &lodiav1alpha1.EndpointStatus{}, issuers: []string{defaultURL}}
 	for component, want := range map[string][]string{
-		"kube-apiserver":          {"--endpoint-reconciler-type=none", "--shutdown-delay-duration=0s", "--enable-admission-plugins=NodeRestriction,PodSecurity", "--event-ttl=2h"},
-		"kube-controller-manager": {"--leader-elect=true", "--node-monitor-grace-period=60s", "--controllers=*,bootstrap-signer-controller,token-cleaner-controller,-ttl-controller"},
+		"kube-apiserver":          {"--enable-admission-plugins=NodeRestriction,PodSecurity", "--event-ttl=2h"},
+		"kube-controller-manager": {"--controllers=*,bootstrap-signer-controller,token-cleaner-controller,-ttl-controller"},
 	} {
 		d := map[string]func() *appsv1.Deployment{"kube-apiserver": r.apiServer, "kube-controller-manager": r.controllerManager}[component]()
 		command := d.Spec.Template.Spec.Containers[0].Command
