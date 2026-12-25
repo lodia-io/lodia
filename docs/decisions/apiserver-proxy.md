@@ -47,7 +47,7 @@ Decided 2026-10-25.
   Readiness steers only its rollout and `AddonsAvailable`.
 - Kubelets and kube-proxy dial the public endpoint itself and do not need it.
 - Behind a Gateway each connection of a pod carries a second TLS session.
-  The nightly `TestGatewayOverhead` wants it to cost less than 5 ms at p99.
+  The nightly `TestGatewayOverhead` holds it to 2.2 times what a direct request takes.
 - An endpoint that somebody edits in the tenant comes back within a minute, or with the release that the tenant waits for.
 
 ## Code
