@@ -126,9 +126,8 @@ Every node must [join again](../guides/join-nodes.md), and everybody must fetch 
 ```sh
 ca=cakey-cluster
 openssl ecparam -name prime256v1 -genkey -noout -out tls.key
-openssl req -x509 -new -key tls.key -days 1825 -subj "/CN=$ca" \
-  -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign \
-  -addext subjectKeyIdentifier=hash -out tls.crt
+printf '[req]\ndistinguished_name=dn\nx509_extensions=ca\n[dn]\n[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n' > ca.cnf
+openssl req -x509 -new -key tls.key -days 1825 -subj "/CN=$ca" -config ca.cnf -out tls.crt
 kubectl -n team-a create secret tls "prod-eu-$ca" \
   --cert tls.crt --key tls.key --dry-run=client -o yaml > "prod-eu-$ca.yaml"
 put "prod-eu-$ca.yaml"
