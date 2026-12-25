@@ -120,7 +120,7 @@ func writeSecretVolume(t *testing.T, dir string, files map[string][]byte) {
 
 func newSigner(t *testing.T, dir string) *signer.Signer {
 	t.Helper()
-	return signer.New(dir, 8760*time.Hour, time.Minute, slog.New(slog.NewTextHandler(t.Output(), nil)))
+	return signer.New(dir, time.Minute, slog.New(slog.NewTextHandler(t.Output(), nil)))
 }
 
 func loaded(t *testing.T, files map[string][]byte) (*signer.Signer, string) {

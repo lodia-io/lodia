@@ -36,7 +36,7 @@ func command(ctx context.Context, stderr *strings.Builder, args ...string) *exec
 	return cmd
 }
 
-func TestAFlagThatIsMissingOrOutOfItsBoundsExitsTwo(t *testing.T) {
+func TestAMissingFlagExitsTwoAndASocketThatCannotBeMadeOne(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
 	socket, keys := "--socket="+filepath.Join(missing, "s"), "--keys-dir="+missing
 	for _, c := range []struct {
@@ -47,9 +47,7 @@ func TestAFlagThatIsMissingOrOutOfItsBoundsExitsTwo(t *testing.T) {
 	}{
 		{"no --socket", []string{keys}, 2, "--socket"},
 		{"no --keys-dir", []string{socket}, 2, "--keys-dir"},
-		{"--max-token-expiration under ten minutes", []string{socket, keys, "--max-token-expiration=9m59s"}, 2, "--max-token-expiration"},
-		{"--refresh-hint under a second", []string{socket, keys, "--refresh-hint=999ms"}, 2, "--refresh-hint"},
-		{"each bound itself, and a socket that cannot be made", []string{socket, keys, "--max-token-expiration=10m", "--refresh-hint=1s"}, 1, "listen on"},
+		{"a socket that cannot be made", []string{socket, keys}, 1, "listen on"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
