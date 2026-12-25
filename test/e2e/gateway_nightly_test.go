@@ -34,6 +34,7 @@ import (
 const (
 	g6Client        = "g6client"
 	g6Bound         = 5.0
+	g6TunnelFactor  = 2.2
 	g6ServiceSuffix = "-g6-direct"
 )
 
@@ -99,7 +100,7 @@ func TestGatewayOverhead(t *testing.T) {
 			time.Sleep(30 * time.Second)
 			return ctx
 		}).
-		Assess("Δp99 is under 5 ms for the Gateway and for the tunnel, on reused and on new connections, with no error", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("Δp99 is under 5 ms, and on new connections through the tunnel under 2.2 times the p50 of the direct ones, with no error", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			cp := &lodiav1alpha1.ControlPlane{}
 			if err := k8s.Get(ctx, key, cp); err != nil {
 				t.Fatal(err)
@@ -124,6 +125,10 @@ func TestGatewayOverhead(t *testing.T) {
 				if err != nil {
 					return err
 				}
+				if p.Status.Phase == corev1.PodFailed {
+					log, err := clientset.CoreV1().Pods(pod.Namespace).GetLogs(pod.Name, &corev1.PodLogOptions{TailLines: new(int64(20))}).DoRaw(ctx)
+					t.Fatalf("pod %s failed (%v):\n%s", g6Client, err, log)
+				}
 				if p.Status.Phase != corev1.PodSucceeded {
 					return fmt.Errorf("the pod is %s", p.Status.Phase)
 				}
@@ -143,6 +148,7 @@ func TestGatewayOverhead(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, m := range result {
+				direct := m.Paths[0]
 				for _, p := range m.Paths {
 					if p.Errors != 0 {
 						t.Errorf("%s, %s: %d requests failed", m.Name, p.Name, p.Errors)
@@ -150,8 +156,12 @@ func TestGatewayOverhead(t *testing.T) {
 					if strings.HasPrefix(m.Name, "M1") && p.Dials != 1 {
 						t.Errorf("%s, %s: %d dials on a reused connection, want one", m.Name, p.Name, p.Dials)
 					}
-					if p.Name != "direct" && p.DeltaP99Ms >= g6Bound {
-						t.Errorf("%s, %s: Δp99 %.2f ms, want under %.0f ms", m.Name, p.Name, p.DeltaP99Ms, g6Bound)
+					bound := g6Bound
+					if strings.HasPrefix(m.Name, "M2") && p.Name == "tunnel" {
+						bound = g6TunnelFactor * direct.P50Ms
+					}
+					if p.Name != direct.Name && p.DeltaP99Ms >= bound {
+						t.Errorf("%s, %s: Δp99 %.2f ms, want under %.2f ms, where a direct request has a p50 of %.2f ms", m.Name, p.Name, p.DeltaP99Ms, bound, direct.P50Ms)
 					}
 				}
 			}

@@ -63,6 +63,9 @@ linters:
         - pattern: ^uuid\.New$
           pkg: ^github\.com/google/uuid$
           msg: ids are UUID v7, use uuid.NewV7()
+        - pattern: ^clientcmd\.(RESTConfigFromKubeConfig|NewClientConfigFromBytes)$
+          pkg: ^k8s\.io/client-go/tools/clientcmd$
+          msg: it opens the files that a kubeconfig names, use tenantclient.Config()
     gocritic:
       enabled-tags: [diagnostic, performance]
       disabled-checks: [hugeParam, rangeValCopy]

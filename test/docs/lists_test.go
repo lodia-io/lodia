@@ -20,8 +20,6 @@ func TestWhatBelongsToAListItemIsIndentedByFourSpaces(t *testing.T) {
 	}
 }
 
-// outsideTheirItem are the blocks and the nested items that the site's
-// Markdown takes out of the list item above them, where GitHub does not.
 func outsideTheirItem(page string) []string {
 	var out []string
 	listed, blank, fenced := false, false, false
@@ -54,9 +52,6 @@ func TestAnItemWithNoBlankLineAboveContinuesAList(t *testing.T) {
 	}
 }
 
-// intoTheBlockAbove are the list items that the site's Markdown reads as more of the block above, where GitHub does not.
-// An item right under a heading that it reaches is none, nor one that continues a list begun at its indent or a lower one.
-// A # line is a heading only at its block's column: 0, or the indent of a block that starts four spaces in or more after a blank line.
 func intoTheBlockAbove(page string) []string {
 	var out []string
 	start, column, floor, blank, fresh, fenced := -1, 0, 0, true, true, false

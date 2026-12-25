@@ -18,7 +18,7 @@ Decided 2026-12-05.
 
 - On kube-apiserver's own stdout the events would break.
   A container runtime cuts a long line into pieces, containerd at 16 KiB ([logger.go](https://github.com/containerd/containerd/blob/v2.4.3/internal/cri/io/logger.go#L114-L202)).
-  A line of stderr, which any client causes with a failed sign-in, can land between them, and a collector joins it into the event.
+  A line of stderr, which any client causes with a failed sign-in, can land between them, and [a collector](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.167.0/pkg/stanza/operator/parser/container/config.go#L24-L25) joins it into the event.
 - An event holds a request's body as it came.
   If Lodia parsed it, a client could send what the parser refuses, and its event would be dropped.
 - kube-apiserver checks each rule of a policy by its own fields ([validation.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/apis/audit/validation/validation.go)), so a schema can do the same.

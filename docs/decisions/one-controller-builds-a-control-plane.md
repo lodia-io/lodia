@@ -24,7 +24,7 @@ Its rules:
   PKI returns its conditions as they are.
 - **Each part has 40 seconds, and a run of PKI a minute.**
   A webhook may take [30 at most](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/admissionregistration/validation/validation.go#L443-L445), so the API server's verdict comes first.
-  The five Secrets of an etcd generation count only together, and a webhook that hangs takes ten seconds of each by default.
+  The five Secrets of an etcd generation count only together, and a webhook that hangs takes [ten seconds](https://github.com/kubernetes/api/blob/v0.37.2/admissionregistration/v1/types.go#L907-L908) of each by default.
 - **A slot is taken under a fence**, held from a second count of the fleet to the write.
   A write waits for it 40 seconds at most, before its turn.
   A fleet that cannot be read stops nothing else.

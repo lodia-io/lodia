@@ -45,9 +45,9 @@ Each by its test, on every pull request or every night:
 - A minor upgrade loses no API request ([G1](test/e2e/README.md#what-each-run-proves)).
   It is tried on a copy of the cluster first, and stops there if the new version refuses something.
 - When every node of a cluster of two or more is cut off for 10 minutes, no pod is evicted ([G4](test/e2e/README.md#what-each-run-proves)).
-- A new release of Lodia reaches a cluster only in its maintenance window ([G5](test/e2e/README.md#what-each-run-proves)).
-- An idle control plane with its etcd takes about 45 millicores and 360 MiB ([sizing](docs/operate/sizing.md), from [the conformance run](test/e2e/README.md#what-each-run-proves)).
-- One operator brings 1,000 synthetic clusters to `Ready` within 5 minutes; every night it runs 300 (`make fleet`).
+- A new release of Lodia reaches a cluster only in its maintenance window, or with an edit by its owner ([G5](test/e2e/README.md#what-each-run-proves)).
+- An idle control plane with its etcd takes about 60 millicores and 330 MiB ([sizing](docs/operate/sizing.md), from [the conformance run](test/e2e/README.md#what-each-run-proves)).
+- One operator brings 300 synthetic clusters to `Ready` every night (`make fleet`); once, on a larger machine, it brought 1,000 there in under 5 minutes.
 
 ## In this repository
 

@@ -17,6 +17,8 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/e2e-framework/pkg/envconf"
@@ -31,6 +33,8 @@ const (
 	haClass   = "e2e-ha"
 	gateBound = 5 * time.Second
 	settle    = 30 * time.Second
+	etcdLoop  = apiLoop + "-etcd"
+	writeGap  = 10 * time.Second
 )
 
 func TestHighAvailabilityGate(t *testing.T) {
@@ -138,7 +142,8 @@ func TestHighAvailabilityGate(t *testing.T) {
 			gatesExited(ctx, t, cfg, k8s, key, pods)
 			return ctx
 		}).
-		Assess("the etcd leader's pod deleted, Ready stays True and each loop loses at most one request on each kind of connection, to a call etcd ended without a status", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("the etcd leader's pod deleted, Ready stays True, each loop loses at most one request on each kind of connection, to a call etcd ended without a status, and writes into etcd are answered again within "+writeGap.String(), func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			writes := writeIntoEtcd(ctx, t, cfg, k8s, access, key, loop)
 			before := readLoops(ctx, t, "every loop's counts are read before the step", loops)
 			leader := etcdLeader(ctx, t, k8s, key)
 			start := time.Now()
@@ -162,6 +167,8 @@ func TestHighAvailabilityGate(t *testing.T) {
 			history.check(t, start, end, gateBound)
 			after, logs := readLoopsPast(ctx, t, end, loops)
 			checkLoops(t, loops, before, after, logs, endedWithoutStatus...)
+			checkWrites(ctx, t, end, writes)
+			loops = append(loops, writes)
 			return ctx
 		}).
 		Assess("deleting the ControlPlane, both API servers end by themselves within "+apiServerEndsWithin.String()+" and before the Etcd is deleted", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -181,6 +188,38 @@ func TestHighAvailabilityGate(t *testing.T) {
 		}).
 		Feature()
 	testenv.Test(t, f)
+}
+
+func writeIntoEtcd(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client.Client, access *tenantAccess, key client.ObjectKey, image reference.NamedTagged) apiLoopRun {
+	t.Helper()
+	cp := &lodiav1alpha1.ControlPlane{}
+	if err := k8s.Get(ctx, key, cp); err != nil {
+		t.Fatal(err)
+	}
+	written := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: metav1.NamespaceDefault, Name: etcdLoop}}
+	create(ctx, t, access.client, written)
+	server := apiServerURL(cp)
+	pod := loopPod(key.Namespace, etcdLoop, apiLoop, image, server, "--write="+written.Namespace+"/"+written.Name, "--change")
+	create(ctx, t, k8s, pod)
+	writes := apiLoopRun{writesIntoEtcd, "outside the tenant, writing into etcd, to " + server, pod, kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig())}
+	readLoops(ctx, t, "the loop that writes into etcd answers on new and reused connections", []apiLoopRun{writes})
+	return writes
+}
+
+func checkWrites(ctx context.Context, t *testing.T, end time.Time, writes apiLoopRun) {
+	t.Helper()
+	counts, logs := readLoopsPast(ctx, t, end, []apiLoopRun{writes})
+	for _, mode := range []string{"fresh", "reused"} {
+		gap, err := longestGap(logs[0], mode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		total := counts[0].of(mode)
+		t.Logf("%s on %s connections: %d answered, %d failed, %s at the longest without an answer: %q", writes.where, mode, total.OK, total.Failed, gap, failures(logs[0], mode, 0, total.Failed))
+		if gap > writeGap {
+			t.Errorf("%s on %s connections: no answer for %s, want one within %s", writes.where, mode, gap, writeGap)
+		}
+	}
 }
 
 func zonesOf(ctx context.Context, k8s client.Client, key client.ObjectKey, name string) ([]string, error) {

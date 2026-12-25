@@ -7,6 +7,7 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -232,10 +233,17 @@ func watchPods(ctx context.Context, t *testing.T, k8s client.WithWatch, logs kub
 	}
 	var mu sync.Mutex
 	var lines, restarted []string
+	var broken error
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for event := range w.ResultChan() {
+			if event.Type == watch.Error {
+				mu.Lock()
+				broken = errors.Join(broken, apierrors.FromObject(event.Object))
+				mu.Unlock()
+				continue
+			}
 			pod, ok := event.Object.(*corev1.Pod)
 			if !ok {
 				continue
@@ -279,6 +287,9 @@ func watchPods(ctx context.Context, t *testing.T, k8s client.WithWatch, logs kub
 		defer mu.Unlock()
 		for _, line := range lines {
 			t.Log(line)
+		}
+		if broken != nil {
+			t.Errorf("the watch of the control plane's pods broke, so a restart after that is not known: %v", broken)
 		}
 		return restarted
 	}

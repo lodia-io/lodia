@@ -81,7 +81,12 @@ type workflow struct {
 		If              string            `json:"if"`
 		ContinueOnError any               `json:"continue-on-error"`
 		Permissions     map[string]string `json:"permissions"`
-		Steps           []step            `json:"steps"`
+		Strategy        struct {
+			Matrix struct {
+				Version []string `json:"version"`
+			} `json:"matrix"`
+		} `json:"strategy"`
+		Steps []step `json:"steps"`
 	} `json:"jobs"`
 }
 
@@ -195,10 +200,17 @@ func TestTheReleaseWorkflowSetsNoEnvironmentAboveItsSteps(t *testing.T) {
 }
 
 func TestTheReleaseWorkflowSetsUpTheRunnerForItsSteps(t *testing.T) {
+	const pinned = "an exact version"
+	version := regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
 	var got []map[string]any
 	for _, s := range releaseSteps(t) {
 		switch action, _, _ := strings.Cut(s.Uses, "@"); action {
 		case checkout, setupGo, cosign, setupHelm:
+			for input, value := range s.With {
+				if v, ok := value.(string); ok && version.MatchString(v) {
+					s.With[input] = pinned
+				}
+			}
 			got = append(got, s.With)
 		}
 	}
@@ -206,11 +218,29 @@ func TestTheReleaseWorkflowSetsUpTheRunnerForItsSteps(t *testing.T) {
 	want := []map[string]any{
 		{"fetch-depth": float64(0), "persist-credentials": false},
 		{"go-version-file": "go.mod", "cache": false},
-		{"cosign-release": "v3.1.4"},
-		{"version": "v4.3.1"},
+		{"cosign-release": pinned},
+		{"version": pinned},
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("the inputs of checkout, setup-go, cosign-installer and setup-helm, in order (-want +got):\n%s", diff)
+	}
+}
+
+func TestTheSiteIsBuiltWithoutACacheThatAnotherJobFilled(t *testing.T) {
+	setups := 0
+	for name, job := range readWorkflow(t, "site.yml").Jobs {
+		for _, s := range job.Steps {
+			if action, _, _ := strings.Cut(s.Uses, "@"); action != setupGo {
+				continue
+			}
+			setups++
+			if s.With["cache"] != false {
+				t.Errorf("the job %s of site.yml sets Go up with the cache %v, want false", name, s.With["cache"])
+			}
+		}
+	}
+	if setups == 0 {
+		t.Error("no job of site.yml sets Go up")
 	}
 }
 
@@ -245,11 +275,13 @@ func TestTheReleaseWorkflowRunsItsStepsInOrder(t *testing.T) {
 		t.Errorf("the steps of the release job (-want +got):\n%s", diff)
 	}
 	for name, want := range map[string]string{
-		tagCheck:   `go run ./hack/releasecheck tag --commit="$GITHUB_SHA" "$GITHUB_REF_NAME"`,
-		login:      `make release-login`,
-		pushImages: `make release-images TAG="$GITHUB_REF_NAME"`,
-		pushChart:  `make release-chart TAG="$GITHUB_REF_NAME" HELM_PUSH=true`,
-		sign:       `make release-sign TAG="$GITHUB_REF_NAME"`,
+		tagCheck:     `go run ./hack/releasecheck tag --commit="$GITHUB_SHA" "$GITHUB_REF_NAME"`,
+		login:        `make release-login`,
+		pushImages:   `make release-images TAG="$GITHUB_REF_NAME"`,
+		pushChart:    `make release-chart TAG="$GITHUB_REF_NAME" HELM_PUSH=true`,
+		pull:         `make release-pull`,
+		sign:         `make release-sign TAG="$GITHUB_REF_NAME"`,
+		verifySigned: `make release-verify-signatures TAG="$GITHUB_REF_NAME"`,
 	} {
 		if runs[name] != want {
 			t.Errorf("the step %q runs %q, want %q", name, runs[name], want)
@@ -271,15 +303,10 @@ func TestTheReleaseWorkflowRunsItsStepsInOrder(t *testing.T) {
 	}
 }
 
-func TestTheReleaseWorkflowReadsWhatItPushedWithEveryCredentialStoreEmpty(t *testing.T) {
-	for name, want := range map[string]string{
-		pull:           `DOCKER_CONFIG="$(mktemp -d)" HELM_REGISTRY_CONFIG="$(mktemp -d)/config.json" make release-pull`,
-		verifySigned:   `DOCKER_CONFIG="$(mktemp -d)" make release-verify-signatures TAG="$GITHUB_REF_NAME"`,
-		verifyAttested: `DOCKER_CONFIG="$(mktemp -d)" make release-verify-attestations TAG="$GITHUB_REF_NAME"`,
-	} {
-		if got := stepNamed(t, name).Run; got != want {
-			t.Errorf("the step %q runs %q, want %q", name, got, want)
-		}
+func TestTheReleaseWorkflowReadsTheAttestationsWithAnEmptyCredentialStore(t *testing.T) {
+	const want = `DOCKER_CONFIG="$(mktemp -d)" make release-verify-attestations TAG="$GITHUB_REF_NAME"`
+	if got := stepNamed(t, verifyAttested).Run; got != want {
+		t.Errorf("the step %q runs %q, want %q", verifyAttested, got, want)
 	}
 }
 

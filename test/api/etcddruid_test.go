@@ -38,7 +38,7 @@ var acknowledgedEtcdRules = []struct {
 	path, why string
 	rules     []string
 }{
-	{"", "they read additionalAdvertisedURLs or bootstrapWithExistingCluster, which Lodia never sets, or a change of replicas, which it keeps at 1", []string{
+	{"", "they read additionalAdvertisedURLs or bootstrapWithExistingCluster, which Lodia never sets, or a change of replicas, which membersHeld puts off while etcd-druid scales", []string{
 		`!has(self.spec.etcd.additionalAdvertisedURLs) || !has(self.spec.etcd.additionalAdvertisedURLs.peerURLs) || self.spec.etcd.additionalAdvertisedURLs.peerURLs.members.all(m, has(self.spec.memberNamePrefix) ? m.name.startsWith(self.spec.memberNamePrefix + '-' + self.metadata.name + '-') : m.name.startsWith(self.metadata.name + '-'))`,
 		`!has(self.spec.etcd.additionalAdvertisedURLs) || !has(self.spec.etcd.additionalAdvertisedURLs.peerURLs) || self.spec.etcd.additionalAdvertisedURLs.peerURLs.members.all(m, int(m.name.substring(m.name.lastIndexOf('-')+1)) < self.spec.replicas)`,
 		`!has(self.spec.etcd.additionalAdvertisedURLs) || !has(self.spec.etcd.additionalAdvertisedURLs.clientURLs) || self.spec.etcd.additionalAdvertisedURLs.clientURLs.members.all(m, has(self.spec.memberNamePrefix) ? m.name.startsWith(self.spec.memberNamePrefix + '-' + self.metadata.name + '-') : m.name.startsWith(self.metadata.name + '-'))`,

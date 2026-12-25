@@ -50,8 +50,8 @@ func TestRequireNamedCluster(t *testing.T) {
 	}{
 		{"no kubeconfig", "", "E2E_KUBECONFIG is not set"},
 		{"missing file", filepath.Join(t.TempDir(), "absent"), "read "},
-		{"two contexts", kubeconfig(t, "kind-lodia-e2e-local", "kind-lodia-e2e-local", "segla-wg"), "needs exactly one"},
-		{"someone's cluster", kubeconfig(t, "segla-wg", "segla-wg"), "does not start with"},
+		{"two contexts", kubeconfig(t, "kind-lodia-e2e-local", "kind-lodia-e2e-local", "production"), "needs exactly one"},
+		{"someone's cluster", kubeconfig(t, "production", "production"), "does not start with"},
 		{"another kind cluster", kubeconfig(t, "kind-lodia-hardway", "kind-lodia-hardway"), "does not start with"},
 		{"current context absent", kubeconfig(t, "kind-lodia-e2e-x", "kind-lodia-e2e-y"), "does not exist"},
 		{"the e2e cluster", kubeconfig(t, "kind-lodia-e2e-local", "kind-lodia-e2e-local"), ""},
@@ -71,7 +71,7 @@ func TestRequireNamedCluster(t *testing.T) {
 
 func TestRequireNamedClusterHidesTheCurrentContextFromWhatTheSuiteStarts(t *testing.T) {
 	withoutHelmKubeVariables(t)
-	t.Setenv("KUBECONFIG", kubeconfig(t, "segla-wg", "segla-wg"))
+	t.Setenv("KUBECONFIG", kubeconfig(t, "production", "production"))
 	if err := RequireNamedCluster(kubeconfig(t, "kind-lodia-e2e-local", "kind-lodia-e2e-local")); err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestRequireNamedClusterRefusesTheVariablesHelmLaysOverItsKubeconfig(t *test
 		name, want string
 		env        map[string]string
 	}{
-		{"the context", "sets HELM_KUBECONTEXT:", map[string]string{"HELM_KUBECONTEXT": "segla-wg"}},
+		{"the context", "sets HELM_KUBECONTEXT:", map[string]string{"HELM_KUBECONTEXT": "production"}},
 		{"the API server and a token", "sets HELM_KUBEAPISERVER, HELM_KUBETOKEN:", map[string]string{"HELM_KUBETOKEN": "t", "HELM_KUBEAPISERVER": "https://192.0.2.1"}},
 		{"a variable set empty", "", map[string]string{"HELM_KUBECONTEXT": ""}},
 		{"variables of helm that name no cluster", "", map[string]string{"HELM_DEBUG": "true", "HELM_NAMESPACE": "x"}},

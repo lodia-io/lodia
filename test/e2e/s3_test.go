@@ -26,26 +26,37 @@ import (
 )
 
 const (
-	s3Namespace = "lodia-e2e-s3"
-	s3Bucket    = "lodia-e2e"
-	s3Secret    = "e2e-s3"
-	s3Region    = "us-east-1"
-	versitygw   = "mirror.gcr.io/versity/versitygw:v1.10.0@sha256:89cad13cc981986ee284cbafea4613f9533ce6fd5f37a2c96c4c4fb8adb3a316"
-	awsCLI      = "mirror.gcr.io/amazon/aws-cli:2.39.3@sha256:d557b3524475d70dd3104cf44d96568ee3188897b73a6ece2b37aa50e1af362f"
+	s3Bucket  = "lodia-e2e"
+	s3Region  = "us-east-1"
+	versitygw = "mirror.gcr.io/versity/versitygw:v1.10.0@sha256:89cad13cc981986ee284cbafea4613f9533ce6fd5f37a2c96c4c4fb8adb3a316"
+	awsCLI    = "mirror.gcr.io/amazon/aws-cli:2.39.3@sha256:d557b3524475d70dd3104cf44d96568ee3188897b73a6ece2b37aa50e1af362f"
 )
 
-var s3Endpoint = "http://versitygw." + s3Namespace + ".svc:7070"
+type s3Store struct {
+	namespace, secret string
+	versioned         bool
+}
 
-func startStore(ctx context.Context, t *testing.T, k8s client.Client) {
+var plainStore = s3Store{namespace: "lodia-e2e-s3", secret: "e2e-s3"}
+
+func (s s3Store) endpoint() string {
+	return "http://versitygw." + s.namespace + ".svc:7070"
+}
+
+func (s s3Store) start(ctx context.Context, t *testing.T, k8s client.Client) {
 	t.Helper()
 	access, secret := random(t, 10), random(t, 20)
 	labels := map[string]string{"app.kubernetes.io/name": "versitygw"}
 	keys := map[string]string{"accessKeyID": access, "secretAccessKey": secret}
-	namespacesGone(ctx, t, k8s, s3Namespace)
-	create(ctx, t, k8s, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: s3Namespace}})
-	create(ctx, t, k8s, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: s3Namespace, Name: "root"}, StringData: keys})
+	args := []string{"--port", ":7070", "posix"}
+	if s.versioned {
+		args = append(args, "--versioning-dir", "/versions")
+	}
+	namespacesGone(ctx, t, k8s, s.namespace)
+	create(ctx, t, k8s, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: s.namespace}})
+	create(ctx, t, k8s, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: s.namespace, Name: "root"}, StringData: keys})
 	create(ctx, t, k8s, &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Namespace: s3Namespace, Name: "versitygw"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: s.namespace, Name: "versitygw"},
 		Spec: appsv1.DeploymentSpec{
 			Selector: &metav1.LabelSelector{MatchLabels: labels},
 			Template: corev1.PodTemplateSpec{
@@ -54,24 +65,27 @@ func startStore(ctx context.Context, t *testing.T, k8s client.Client) {
 					Containers: []corev1.Container{{
 						Name:           "versitygw",
 						Image:          versitygw,
-						Args:           []string{"--port", ":7070", "posix", "/data"},
+						Args:           append(args, "/data"),
 						Env:            []corev1.EnvVar{rootKey("ROOT_ACCESS_KEY", "accessKeyID"), rootKey("ROOT_SECRET_KEY", "secretAccessKey")},
 						Ports:          []corev1.ContainerPort{{Name: "s3", ContainerPort: 7070}},
 						ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromString("s3")}}},
-						VolumeMounts:   []corev1.VolumeMount{{Name: "data", MountPath: "/data"}},
+						VolumeMounts:   []corev1.VolumeMount{{Name: "data", MountPath: "/data"}, {Name: "versions", MountPath: "/versions"}},
 					}},
-					Volumes: []corev1.Volume{{Name: "data", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}},
+					Volumes: []corev1.Volume{
+						{Name: "data", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+						{Name: "versions", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+					},
 				},
 			},
 		},
 	})
 	create(ctx, t, k8s, &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{Namespace: s3Namespace, Name: "versitygw"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: s.namespace, Name: "versitygw"},
 		Spec:       corev1.ServiceSpec{Selector: labels, Ports: []corev1.ServicePort{{Name: "s3", Port: 7070, TargetPort: intstr.FromString("s3")}}},
 	})
-	until(ctx, t, 3*time.Minute, "versitygw is Available", func(ctx context.Context) error {
+	until(ctx, t, 3*time.Minute, "versitygw of "+s.namespace+" is Available", func(ctx context.Context) error {
 		deployment := &appsv1.Deployment{}
-		if err := k8s.Get(ctx, client.ObjectKey{Namespace: s3Namespace, Name: "versitygw"}, deployment); err != nil {
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: s.namespace, Name: "versitygw"}, deployment); err != nil {
 			return err
 		}
 		for _, c := range deployment.Status.Conditions {
@@ -81,9 +95,20 @@ func startStore(ctx context.Context, t *testing.T, k8s client.Client) {
 		}
 		return fmt.Errorf("conditions %+v", deployment.Status.Conditions)
 	})
-	runAWS(ctx, t, k8s, "bucket", "s3api", "create-bucket", "--bucket", s3Bucket)
+	s.aws(ctx, t, k8s, "bucket", "s3api", "create-bucket", "--bucket", s3Bucket)
+	if s.versioned {
+		s.aws(ctx, t, k8s, "versioning", "s3api", "put-bucket-versioning", "--bucket", s3Bucket, "--versioning-configuration", "Status=Enabled")
+	}
 	keys["region"], keys["s3ForcePathStyle"] = s3Region, "true"
-	create(ctx, t, k8s, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: operatorNamespace, Name: s3Secret}, StringData: keys})
+	create(ctx, t, k8s, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: operatorNamespace, Name: s.secret}, StringData: keys})
+}
+
+func (s s3Store) stop(ctx context.Context, t *testing.T, k8s client.Client) {
+	t.Helper()
+	if err := client.IgnoreNotFound(k8s.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: operatorNamespace, Name: s.secret}})); err != nil {
+		t.Error(err)
+	}
+	namespacesGone(ctx, t, k8s, s.namespace)
 }
 
 func closeStoreTenant(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey, class string) {
@@ -95,15 +120,7 @@ func closeStoreTenant(ctx context.Context, t *testing.T, k8s client.Client, key 
 	if err := client.IgnoreNotFound(k8s.Delete(ctx, &lodiav1alpha1.DatastoreClass{ObjectMeta: metav1.ObjectMeta{Name: class}})); err != nil {
 		t.Error(err)
 	}
-	stopStore(ctx, t, k8s)
-}
-
-func stopStore(ctx context.Context, t *testing.T, k8s client.Client) {
-	t.Helper()
-	if err := client.IgnoreNotFound(k8s.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: operatorNamespace, Name: s3Secret}})); err != nil {
-		t.Error(err)
-	}
-	namespacesGone(ctx, t, k8s, s3Namespace)
+	plainStore.stop(ctx, t, k8s)
 }
 
 func namespacesGone(ctx context.Context, t *testing.T, k8s client.Client, names ...string) {
@@ -127,10 +144,10 @@ func rootKey(name, key string) corev1.EnvVar {
 	return corev1.EnvVar{Name: name, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "root"}, Key: key}}}
 }
 
-func runAWS(ctx context.Context, t *testing.T, k8s client.Client, name string, args ...string) {
+func (s s3Store) aws(ctx context.Context, t *testing.T, k8s client.Client, name string, args ...string) {
 	t.Helper()
 	job := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Namespace: s3Namespace, Name: name},
+		ObjectMeta: metav1.ObjectMeta{Namespace: s.namespace, Name: name},
 		Spec: batchv1.JobSpec{
 			BackoffLimit: new(int32(3)),
 			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
@@ -138,7 +155,7 @@ func runAWS(ctx context.Context, t *testing.T, k8s client.Client, name string, a
 				Containers: []corev1.Container{{
 					Name:  "aws",
 					Image: awsCLI,
-					Args:  append([]string{"--endpoint-url", s3Endpoint}, args...),
+					Args:  append([]string{"--endpoint-url", s.endpoint()}, args...),
 					Env: []corev1.EnvVar{
 						rootKey("AWS_ACCESS_KEY_ID", "accessKeyID"), rootKey("AWS_SECRET_ACCESS_KEY", "secretAccessKey"),
 						{Name: "AWS_DEFAULT_REGION", Value: s3Region},
@@ -161,11 +178,11 @@ func runAWS(ctx context.Context, t *testing.T, k8s client.Client, name string, a
 	})
 }
 
-func awsOutput(ctx context.Context, t *testing.T, k8s client.Client, logs kubernetes.Interface, name string, args ...string) []byte {
+func (s s3Store) awsOutput(ctx context.Context, t *testing.T, k8s client.Client, logs kubernetes.Interface, name string, args ...string) []byte {
 	t.Helper()
-	runAWS(ctx, t, k8s, name, args...)
+	s.aws(ctx, t, k8s, name, args...)
 	pods := &corev1.PodList{}
-	if err := k8s.List(ctx, pods, client.InNamespace(s3Namespace), client.MatchingLabels{batchv1.JobNameLabel: name}); err != nil {
+	if err := k8s.List(ctx, pods, client.InNamespace(s.namespace), client.MatchingLabels{batchv1.JobNameLabel: name}); err != nil {
 		t.Fatal(err)
 	}
 	for _, pod := range pods.Items {

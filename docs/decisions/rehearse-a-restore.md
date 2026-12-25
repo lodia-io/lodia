@@ -41,7 +41,7 @@ Decided 2026-12-15.
 - **etcd-druid's `BackupReady`:** it says that the Leases are renewed ([check_backup_ready.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/health/condition/check_backup_ready.go#L34-L125)), never that a snapshot restores, and is `Unknown` without deltas.
 - **The Leases' holders as the only sign of a saved mark:** an etcd that lost its volume can be at a lower revision ([heartbeat.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/health/heartbeat/heartbeat.go#L203-L216)).
 - **The answer in a status:** a crash before that write loses it.
-- **The compaction Job as the rehearsal:** it starts only after a million changes, and writes to the bucket.
+- **The compaction Job as the rehearsal:** it starts only after [a million changes](https://github.com/gardener/etcd-druid/blob/v0.40.1/api/config/v1alpha1/defaults.go#L130-L131), and writes to the bucket.
 - **A snapshot after each failure:** each pushes an older one out of the bucket.
 
 ## Consequences

@@ -105,6 +105,29 @@ func TestAWriteIsAMergePatchOfTheConfigMapAndItsAnswerIsNeverAnEmptySlice(t *tes
 	}
 }
 
+func TestAChangingLoopRepeatsNoValue(t *testing.T) {
+	asked := make(chan string)
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		select {
+		case asked <- string(body):
+		case <-t.Context().Done():
+		}
+	}))
+	t.Cleanup(server.Close)
+	for _, name := range []string{"fresh", "reused"} {
+		go send(t.Context(), server.Client(), request{url: server.URL, patch: []byte(writePatch), change: true}, name, 100, time.Minute, &counter{})
+	}
+	seen := map[string]bool{}
+	for range 10 {
+		body := <-asked
+		if seen[body] {
+			t.Fatalf("the patch %s came twice, so etcd need not store it", body)
+		}
+		seen[body] = true
+	}
+}
+
 func TestBothLoopsSendTheConfigurationsToken(t *testing.T) {
 	server, asked := authorized(t)
 	fresh, reused, err := clients(&rest.Config{Host: server.URL, BearerToken: "token"})

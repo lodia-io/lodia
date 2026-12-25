@@ -55,7 +55,7 @@ func TestMinorUpgradeChain(t *testing.T) {
 	f := features.New("nightly on kind: a chain of two minors through the table's latest, a Backup before each").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
-			startStore(ctx, t, k8s)
+			plainStore.start(ctx, t, k8s)
 			createStoreTenant(ctx, t, k8s, key, class, from)
 			nodeImage = nodeImage135
 			return ctx
@@ -158,7 +158,7 @@ func TestHighAvailabilityUpgrade(t *testing.T) {
 	f := features.New("nightly on kind: a minor upgrade of a highly available tenant under three loops").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
-			startStore(ctx, t, k8s)
+			plainStore.start(ctx, t, k8s)
 			createStoreTenant(ctx, t, k8s, key, class, from, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 				spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Zone"}
 			})
@@ -270,7 +270,7 @@ func TestHighAvailabilityUpgrade(t *testing.T) {
 			})
 			logs := kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig())
 			prefix := backup.Status.Snapshots.Prefix
-			objects := strings.Fields(string(awsOutput(ctx, t, k8s, logs, "list-moving", "s3api", "list-objects-v2", "--bucket", s3Bucket, "--prefix", prefix+"/", "--query", "Contents[].Key", "--output", "text")))
+			objects := strings.Fields(string(plainStore.awsOutput(ctx, t, k8s, logs, "list-moving", "s3api", "list-objects-v2", "--bucket", s3Bucket, "--prefix", prefix+"/", "--query", "Contents[].Key", "--output", "text")))
 			if !strings.HasPrefix(prefix, "e2e-moved/") || !slices.ContainsFunc(objects, func(key string) bool { return strings.HasPrefix(path.Base(key), "Full-") }) {
 				t.Errorf("the Backup's place %s holds %v, want a full snapshot under the new prefix", prefix, objects)
 			}

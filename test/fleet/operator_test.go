@@ -46,8 +46,6 @@ import (
 	"go.lodia.io/lodia/internal/testenv"
 )
 
-// operatorEnv makes the test binary the operator: it holds the settings the
-// fleet hands it, as JSON.
 const operatorEnv = "LODIA_FLEET_OPERATOR"
 
 type operatorSettings struct {
@@ -137,8 +135,6 @@ func operate(s operatorSettings) error {
 	return mgr.Start(ctrl.SetupSignalHandler())
 }
 
-// sampleEtcd reads the two Secrets etcddruid.Engine.Dial reads, and connects to
-// the one member that stands in for every tenant's etcd, without TLS.
 func sampleEtcd(cache, reader client.Reader, endpoint string) func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
 	return func(ctx context.Context, store *etcddruid.Store) (*clientv3.Client, error) {
 		etcd := &druidv1alpha1.Etcd{}
@@ -149,7 +145,8 @@ func sampleEtcd(cache, reader client.Reader, endpoint string) func(context.Conte
 		if refs == nil {
 			return nil, fmt.Errorf("no client TLS in Etcd %s", etcd.Name)
 		}
-		for _, name := range []string{refs.ClientTLSSecretRef.Name, refs.TLSCASecretRef.Name} {
+		readByTheEnginesDial := []string{refs.ClientTLSSecretRef.Name, refs.TLSCASecretRef.Name}
+		for _, name := range readByTheEnginesDial {
 			if err := reader.Get(ctx, client.ObjectKey{Namespace: etcd.Namespace, Name: name}, &corev1.Secret{}); err != nil {
 				return nil, err
 			}

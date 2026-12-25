@@ -25,7 +25,7 @@ Decided 2026-12-02.
 ## Rejected
 
 - **`GOMEMLIMIT` for etcd-backup-restore:** etcd-druid copies its environment into the compaction Job, which has no limit and needs gigabytes (`todo.md`).
-- **`GOGC=50`:** an idle control plane takes 310 MiB in place of 360, but a node runs out of pods, volumes or CPU requests [before memory](../operate/sizing.md#what-runs-out-first).
+- **`GOGC=50`:** an idle control plane of Kubernetes 1.37 takes 310 MiB in place of 360, but a node runs out of pods, volumes or CPU requests [before memory](../operate/sizing.md#what-runs-out-first).
   The API server collects twice as often for it.
   Under load it takes a tenth more CPU, and the slowest hundredth of its requests takes a tenth to a fifth longer.
   OpenShift accepts no less than 63 ([targetconfigcontroller.go](https://github.com/openshift/cluster-kube-apiserver-operator/blob/b963b3d37b7563c066ecc223ad6345fb56e60ca4/pkg/operator/targetconfigcontroller/targetconfigcontroller.go#L642-L648)).

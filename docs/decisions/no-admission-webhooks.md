@@ -5,7 +5,7 @@ Decided 2026-10-25.
 ## Decision
 
 - **The schema of a CRD checks its objects**, with CEL rules and OpenAPI constraints.
-  It fills in defaults too, but none below an object that is absent, so a controller repeats them.
+  It fills in defaults too, but [none below an object that is absent](https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/schema/defaulting/algorithm.go#L34-L58), so a controller repeats them.
 - **What a schema cannot see, an admission policy of the chart checks.**
   That is who may ask for a kubeconfig or a rotation, and who may write the documents of the public discovery.
   It is also whether a deletion is confirmed, and that a `ControlPlane`'s orphans no object.

@@ -13,7 +13,8 @@ Decided 2026-10-27.
 - **Its identity is new:** PKI makes new CAs and keys, and adopts none that it finds under its names.
   So the old nodes join again.
 - **The data is unbound before any API server reads it.**
-  Lodia deletes the source's Nodes, the Leases of its nodes and components, certificate requests and bootstrap tokens, and at the end leaves a key that says so.
+  Lodia deletes the source's Nodes, the Leases of its nodes and components, certificate requests, bootstrap tokens and the copy of its client CAs, to which the API server [only adds](trust-ends-with-a-restart.md).
+  At the end it leaves a key that says so.
   Each etcd transaction deletes at most 1,000 keys, and nothing once that key exists.
 - **`DatastoreReady` waits for a full snapshot taken after that.**
   So a member that loses its disk later never brings the source's data back.

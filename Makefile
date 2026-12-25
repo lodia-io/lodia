@@ -33,7 +33,7 @@ KUBE_SCHEDULER_BINARIES = LODIA_KUBE_SCHEDULER_DIR="$$(go run ./test/schedulerbi
 CHART = charts/lodia
 AUDIT_POLICY_MODULES = $(wildcard test/auditpolicy/*)
 CONTROLLER_PACKAGES = $(notdir $(patsubst %/.,%,$(wildcard internal/controller/*/.)))
-RACE_PACKAGES = ./internal/auditcopy ./internal/controller/health ./internal/metrics
+RACE_PACKAGES = ./internal/auditcopy ./internal/controller/health ./internal/discoveryserver ./internal/konnectivitygate ./internal/metrics ./internal/secretcache ./internal/signer ./internal/tenantclient ./internal/tunnel ./internal/volumewatch
 DASHBOARDS = $(wildcard $(CHART)/files/dashboards/*.json)
 METRICS = metrics.service.enabled=true,metrics.serviceMonitor.enabled=true,metrics.rules.enabled=true,metrics.dashboards.enabled=true
 GENERATED = api/v1alpha1/zz_generated.deepcopy.go internal/envoygateway/zz_generated.deepcopy.go api/crds/*.yaml $(CHART)/files/crds/*.yaml $(CHART)/files/policies/*.yaml $(CHART)/files/rbac/*.yaml docs/reference/api.md
@@ -112,7 +112,7 @@ etcd: ## fetch etcd's release binary at the version etcd-wrapper runs into ETCD_
 	go run ./test/etcdbinary $(ETCD_DIR)
 
 .PHONY: kube-scheduler
-kube-scheduler: ## build kube-scheduler from each module of test/schedulerconfig into KUBE_SCHEDULER_DIR, unless a binary is there whose build info names every module at the version its module's go.mod gives it, each in caches of its own that it then deletes, and print the directory
+kube-scheduler: ## build kube-scheduler from each module of test/schedulerconfig into KUBE_SCHEDULER_DIR, unless a binary is there whose build info names every module at the version its module's go.mod gives it, each in caches of its own that it then deletes and only from a module that go mod tidy leaves as it is, and print the directory
 	go run ./test/schedulerbinary $(KUBE_SCHEDULER_DIR)
 
 .PHONY: test
@@ -122,9 +122,11 @@ test: test-suites test-rest ## every test that needs no kind cluster
 test-suites: etcd kube-scheduler ## unit and envtest tests, without those of RACE_PACKAGES; envtest runs a real API server and etcd, the tests of Lodia's calls to etcd run the binary that make etcd fetches, and the tests of the scheduler's file run the binaries that make kube-scheduler builds
 	$(call envtest,$(ENVTEST_K8S_VERSION)) $(ETCD_BINARY) $(KUBE_SCHEDULER_BINARIES) go test -timeout 20m $$(go list ./... | grep -vxF "$$(go list $(RACE_PACKAGES))")
 
+# The tests of health hold a pass to its Timeout and at most 150 ms more, so no other suite runs beside them.
 .PHONY: test-rest
 test-rest: kube-scheduler ## the tests of RACE_PACKAGES with the race detector, the tests of health that count a tenant of 5,000 Nodes at the operator's Timeout and that bound the heap of a worker over every answer of a tenant without it, those of the API on the oldest Kubernetes of a management cluster, and those of api/ and of each audit policy's module
-	$(call envtest,$(ENVTEST_K8S_VERSION)) go test -race $(RACE_PACKAGES)
+	$(call envtest,$(ENVTEST_K8S_VERSION)) go test -race $(filter-out ./internal/controller/health,$(RACE_PACKAGES))
+	$(call envtest,$(ENVTEST_K8S_VERSION)) go test -race ./internal/controller/health
 	$(call envtest,$(ENVTEST_K8S_VERSION)) go test -count=1 -run '^(TestATenantOfMaxNodesNodesIsCountedWholeAtTheOperatorsTimeout|TestNoAnswerOfATenantHoldsMoreThan30MiBOfHeapForAWorker)$$' ./internal/controller/health
 	$(call envtest,$(ENVTEST_OLDEST_K8S_VERSION)) $(KUBE_SCHEDULER_BINARIES) go test -count=1 ./test/api
 	cd api && go test ./...
@@ -148,7 +150,7 @@ restore-keys: ## against the API server of each minor Lodia runs: the etcd keys 
 	done
 
 .PHONY: chart
-chart: ## check the vendored etcd-druid chart against charts/etcd-druid.sha256, lint and render the chart with image tags, then with image digests; every CRD it renders carries helm.sh/resource-policy: keep; with crds.enabled=false it must still render the policies kubeconfigrequests.lodia.io, credentialrotations.lodia.io, controlplanes.lodia.io, controlplanes-crd.lodia.io, backups.lodia.io and backups-crd.lodia.io and their bindings; the operator's pods labelled app.kubernetes.io/name: lodia and etcd-druid's gardener.cloud/role: etcd-druid, which each etcd's NetworkPolicy admits, rendered from a copy of the chart under another name, as a parent chart's alias renames it; the metrics Service and ServiceMonitor only once their values are on, rendered as the release check, and the ServiceMonitor scraping that Service alone over https, with the labels it is given; the PrometheusRule only once its value is on, with the labels it is given, holding the rule file with every runbook at the release's tag unless appVersion ends in -dev; the dashboards only once their value is on, a ConfigMap each, holding its file as lodia-<file>, with the labels it is given
+chart: ## check the vendored etcd-druid chart against charts/etcd-druid.sha256, lint and render the chart with image tags, then with image digests; every CRD it renders carries helm.sh/resource-policy: keep; with crds.enabled=false it must still render the policies kubeconfigrequests.lodia.io, credentialrotations.lodia.io, controlplanes.lodia.io, controlplanes-crd.lodia.io, backups.lodia.io and backups-crd.lodia.io and their bindings; the operator's pods labelled app.kubernetes.io/name: lodia and etcd-druid's gardener.cloud/role: etcd-druid, which each etcd's NetworkPolicy admits, rendered from a copy of the chart under another name, as a parent chart's alias renames it; the metrics Service and ServiceMonitor only once their values are on, rendered as the release check, and the ServiceMonitor scraping that Service alone over https, with the labels it is given; the PrometheusRule only once its value is on, with the labels it is given, holding the rule file with every runbook at the release's tag unless appVersion starts with 0.0.0-; the dashboards only once their value is on, a ConfigMap each, holding its file as lodia-<file>, with the labels it is given
 	helm dependency build $(CHART)
 	$(call check-druid-sum,$(CHART))
 	helm lint --strict $(CHART)
@@ -437,7 +439,7 @@ e2e-last-release: E2E_TAGS = e2e,ha,lastrelease
 e2e-last-release: E2E_TIMEOUT = 45m
 e2e-last-release: E2E_RUN = TestUpgradeFromTheLastRelease
 e2e-last-release: E2E_KIND_CONFIG = test/e2e/testdata/kind-ha.yaml
-e2e-last-release: ## an upgrade of Lodia from the newest chart on ghcr.io to the tree's, under a highly available tenant of the former, on a kind cluster of its own with three workers in three zones, that it deletes afterwards; needs the history and the tags of git, and skips itself once a commit since that release has a ! in its title
+e2e-last-release: ## an upgrade of Lodia from the newest chart on ghcr.io to the tree's, under a highly available tenant of the former, on a kind cluster of its own with three workers in three zones, that it deletes afterwards; skips itself while brokenOnPurpose in its test names that release
 	$(e2e-on-kind)
 
 .PHONY: e2e-rotation
@@ -458,13 +460,13 @@ conformance-gateway: ## the Kubernetes conformance suite through hydrophone agai
 conformance: E2E_TAGS = e2e,conformance
 conformance: E2E_TIMEOUT = 110m
 conformance: E2E_RUN = TestConformance
-conformance: ## the Kubernetes conformance suite through hydrophone against a tenant with two nodes, on a kind cluster of its own that it deletes afterwards; results in $(E2E_DIR)/_artifacts; CONFORMANCE_FOCUS=<regexp> runs only the tests it matches
+conformance: ## the Kubernetes conformance suite through hydrophone against a tenant with two nodes, on a kind cluster of its own that it deletes afterwards; results in $(E2E_DIR)/_artifacts; CONFORMANCE_FOCUS=<regexp> runs only the tests it matches, and E2E_NODE_VERSION=<version> runs the suite, the tenant and the management cluster on another Kubernetes
 	$(e2e-on-kind)
 
 COMMIT ?= HEAD
 
 .PHONY: release-check
-release-check: ## refuse TAG before it is pushed, naming every rule it breaks: a semver tag above every published release of its line, COMMIT on origin/main with ci.yml and every nightly green at it, the local tags TAG and api/TAG at COMMIT, the chart at 0.0.0-dev, README.md, docs/getting-started.md, docs/install/README.md and docs/install/upgrade.md naming `--version` of TAG; reads GitHub with $$GITHUB_TOKEN, else with gh's
+release-check: ## refuse TAG before it is pushed, naming every rule it breaks: a semver tag above every published release of its line, COMMIT on origin/main with ci.yml and every nightly green at it and no release named as broken on purpose, the local tags TAG and api/TAG annotated, signed and at COMMIT, the chart at 0.0.0-dev, README.md, docs/getting-started.md, docs/install/README.md and docs/install/upgrade.md naming `--version` of TAG; reads GitHub with $$GITHUB_TOKEN, else with gh's
 	@[ -n "$(TAG)" ] || { echo "usage: make release-check TAG=vX.Y.Z [COMMIT=<sha>]"; exit 1; }
 	git fetch --quiet --tags origin main
 	GITHUB_TOKEN="$${GITHUB_TOKEN:-$$(gh auth token)}" go run ./hack/releasecheck tag --commit="$(COMMIT)" "$(TAG)"

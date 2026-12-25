@@ -1,8 +1,6 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package docs holds the pages of docs/, the decisions included, and the
-// comments of the code to a length that a person reads.
 package docs
 
 import (
@@ -19,9 +17,9 @@ const (
 	maxPage      = 700
 	maxReference = 2000
 
-	// assumptions is a list to look things up in, beside the decisions.
 	assumptions = "decisions/etcd-druid-assumptions.md"
 	gates       = "../test/e2e/README.md"
+	generated   = "reference/api.md"
 )
 
 var (
@@ -55,7 +53,6 @@ func TestAPageIsShortEnoughToRead(t *testing.T) {
 	}
 }
 
-// pages are the pages that a person writes, by their path in docs/.
 func pages(t *testing.T) map[string]string {
 	t.Helper()
 	root := filepath.Join("..", "..", "docs")
@@ -69,7 +66,7 @@ func pages(t *testing.T) map[string]string {
 			return err
 		}
 		name = filepath.ToSlash(name)
-		if entry.IsDir() || filepath.Ext(name) != ".md" || name == "reference/api.md" {
+		if entry.IsDir() || filepath.Ext(name) != ".md" || name == generated {
 			return nil
 		}
 		raw, err := os.ReadFile(file)
@@ -88,8 +85,6 @@ func pages(t *testing.T) map[string]string {
 	return out
 }
 
-// sentences are the page's prose without its front matter and code blocks, one
-// sentence, list item or table cell each.
 func sentences(page string) []string {
 	var out []string
 	fenced := false

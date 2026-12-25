@@ -25,11 +25,10 @@ func runConformance(ctx context.Context, t *testing.T, access *tenantAccess, out
 	}
 	runHydrophone(ctx, t, access, outputDir, "--conformance")
 	list := conformanceList(ctx, t, version)
-	// hydrophone exits 0 over a test that skipped itself, too.
 	passed := passedSpecs(t, filepath.Join(outputDir, "junit_01.xml"))
 	missing := slices.DeleteFunc(slices.Clone(list), func(test string) bool { return slices.Contains(passed, test) })
 	for _, test := range missing {
-		t.Errorf("did not pass: %s", test)
+		t.Errorf("did not pass, though hydrophone exited 0, as it does over a test that skipped itself: %s", test)
 	}
 	t.Logf("%d of the %d conformance tests of %s passed", len(list)-len(missing), len(list), version)
 }

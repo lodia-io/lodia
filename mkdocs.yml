@@ -55,7 +55,6 @@ markdown_extensions:
         kwds:
           case: lower
   - tables
-  - admonition
   - pymdownx.superfences:
       custom_fences:
         - name: mermaid

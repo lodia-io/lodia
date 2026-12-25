@@ -71,7 +71,8 @@ With two, the third member of etcd never starts, and the loss of either zone sto
 Each release of Lodia then waits until you [ask for it](../install/upgrade.md#how-it-reaches-your-clusters).
 
 Draining a node then takes one copy at a time.
-Without it, a drain takes the whole control plane down until its pods run elsewhere.
+When a node is lost without a drain, some requests to the API fail for up to three minutes.
+Without high availability, a drain takes the whole control plane down until its pods run elsewhere.
 cluster-autoscaler drains the nodes that it removes, too.
 `apiServer.replicas` alone adds pods, but does not spread them.
 

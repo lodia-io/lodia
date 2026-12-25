@@ -33,7 +33,7 @@ The kubelet calls the cluster's [endpoint](../install/endpoints.md), an address 
 `kubectl logs` and `exec`, and webhooks inside the cluster, go the other way.
 For them an agent on the node keeps a tunnel open to the control plane, and the API server sends its requests back through it.
 This is [konnectivity](https://kubernetes.io/docs/tasks/extend-kubernetes/setup-konnectivity/), a part of Kubernetes.
-While no agent is connected, `logs`, `exec` and webhooks fail, and the rest of the API works.
+While no agent is connected, `logs`, `exec`, webhooks and aggregated APIs such as `metrics.k8s.io` fail, and the rest of the API works.
 
 ## From a pod to the API
 

@@ -42,11 +42,8 @@ const (
 	pathKonnectivity = "konnectivity"
 )
 
-// hangFor is how long a hanging tenant holds a connection: past any Timeout
-// of the operator's.
-const hangFor = 15 * time.Second
+const pastEveryTimeout = 15 * time.Second
 
-// slowAnswer is how long a slow tenant takes to answer each request for an object.
 const slowAnswer = 150 * time.Millisecond
 
 type tenantServer struct {
@@ -83,9 +80,6 @@ type stubTenant struct {
 	objects map[string]stored
 }
 
-// tenantApply is what the stub does with an apply of Tenant's to key whose
-// body holds contains: it refuses it, or it holds the first one until release
-// is closed and closes seen as it comes.
 type tenantApply struct {
 	key, contains string
 	refuse        bool
@@ -124,7 +118,7 @@ func startTenants(t *testing.T, admin client.Client, cfg *rest.Config, nodes int
 	}
 	s.server = &http.Server{
 		Handler:           s,
-		ReadHeaderTimeout: hangFor,
+		ReadHeaderTimeout: pastEveryTimeout,
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			return context.WithValue(ctx, connKey{}, c.(*tenantConn))
 		},
@@ -208,12 +202,12 @@ func (s *tenantServer) handshake(raw net.Conn) {
 			return nil, fmt.Errorf("no tenant answers %q", hello.ServerName)
 		}
 		if tenant.hanging.Load() {
-			time.Sleep(hangFor)
+			time.Sleep(pastEveryTimeout)
 			return nil, errors.New("hanging")
 		}
 		return s.serving(tenant, path)
 	}})
-	_ = raw.SetDeadline(time.Now().Add(hangFor))
+	_ = raw.SetDeadline(time.Now().Add(pastEveryTimeout))
 	if err := outer.Handshake(); err != nil {
 		_ = raw.Close()
 		return
@@ -238,7 +232,7 @@ func (s *tenantServer) handshake(raw net.Conn) {
 	_ = raw.SetDeadline(time.Time{})
 	select {
 	case s.conns <- &tenantConn{Conn: conn, tenant: tenant, path: path}:
-	case <-time.After(hangFor):
+	case <-time.After(pastEveryTimeout):
 		_ = raw.Close()
 	}
 }
@@ -309,7 +303,7 @@ func (s *tenantServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if t.hanging.Load() {
 		select {
 		case <-r.Context().Done():
-		case <-time.After(hangFor):
+		case <-time.After(pastEveryTimeout):
 		}
 		return
 	}
@@ -397,14 +391,14 @@ func (s *tenantServer) writeClientCAs(w http.ResponseWriter, r *http.Request, t 
 	})
 }
 
-// leaderLease is renewed every 2 s, the retry period that Lodia renders for the components.
 func (s *tenantServer) leaderLease(name string) *coordinationv1.Lease {
+	const retryPeriodSeconds = 2
 	now := time.Now()
 	return &coordinationv1.Lease{
 		TypeMeta: metav1.TypeMeta{APIVersion: "coordination.k8s.io/v1", Kind: "Lease"},
 		ObjectMeta: metav1.ObjectMeta{
 			Name: name, Namespace: metav1.NamespaceSystem, UID: types.UID("lease-" + name),
-			ResourceVersion: strconv.FormatInt(now.Unix()/2, 10),
+			ResourceVersion: strconv.FormatInt(now.Unix()/retryPeriodSeconds, 10),
 		},
 		Spec: coordinationv1.LeaseSpec{
 			HolderIdentity:       new(controlPlaneName + "-" + name + "-0_" + string(uuid.NewUUID())),
@@ -414,14 +408,14 @@ func (s *tenantServer) leaderLease(name string) *coordinationv1.Lease {
 	}
 }
 
-// nodeLeases are renewed every 10 s, as a kubelet renews its Lease.
 func (s *tenantServer) nodeLeases() *coordinationv1.LeaseList {
+	const kubeletRenewsAfterSeconds = 10
 	now := time.Now()
 	list := &coordinationv1.LeaseList{TypeMeta: metav1.TypeMeta{APIVersion: "coordination.k8s.io/v1", Kind: "LeaseList"}, ListMeta: metav1.ListMeta{ResourceVersion: strconv.FormatInt(now.Unix(), 10)}}
 	for i := range s.nodes {
 		name := nodeName(i)
 		list.Items = append(list.Items, coordinationv1.Lease{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: corev1.NamespaceNodeLease, ResourceVersion: strconv.FormatInt((now.Unix()+int64(i))/10, 10)},
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: corev1.NamespaceNodeLease, ResourceVersion: strconv.FormatInt((now.Unix()+int64(i))/kubeletRenewsAfterSeconds, 10)},
 			Spec:       coordinationv1.LeaseSpec{HolderIdentity: new(name), LeaseDurationSeconds: new(int32(40)), RenewTime: &metav1.MicroTime{Time: now}},
 		})
 	}
@@ -654,9 +648,6 @@ func (t *stubTenant) list(res apiPath) map[string]any {
 	return map[string]any{"kind": kind + "List", "apiVersion": strings.TrimPrefix(res.group+"/"+res.version, "/"), "metadata": map[string]any{}, "items": items}
 }
 
-// discovery answers the discovery documents the management API server
-// answers, fetched once for each path and Accept: the tenant runs the same
-// kinds.
 type discovery struct {
 	client *http.Client
 	host   string

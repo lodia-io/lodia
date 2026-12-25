@@ -110,6 +110,19 @@ func TestTheEtcdStepToleratesOneRequestOnEachKindOfConnectionLostToACallEtcdEnde
 	}
 }
 
+func TestTheLongestGapIsTheTimeInWhichTheAnswersStoodStill(t *testing.T) {
+	start := time.Date(2026, 12, 25, 13, 0, 0, 0, time.UTC)
+	var log strings.Builder
+	for second, ok := range [][2]int64{{0, 0}, {0, 0}, {0, 0}, {5, 10}, {15, 20}, {15, 30}, {15, 40}, {15, 50}, {20, 60}, {30, 70}, {40, 70}, {50, 70}} {
+		fmt.Fprintf(&log, "failed %s fresh 1: context deadline exceeded\ncounts {\"time\":%q,\"fresh\":{\"ok\":%d},\"reused\":{\"ok\":%d}}\n", start.Format(time.RFC3339Nano), start.Add(time.Duration(second)*time.Second).Format(time.RFC3339Nano), ok[0], ok[1])
+	}
+	for mode, want := range map[string]time.Duration{"fresh": 4 * time.Second, "reused": 2 * time.Second} {
+		if got, err := longestGap(log.String(), mode); err != nil || got != want {
+			t.Errorf("the longest gap on %s connections is %s and %v, want %s", mode, got, err, want)
+		}
+	}
+}
+
 func TestAStepWithFewerAnswersThanTheRateSendsOrAnEmptySliceFails(t *testing.T) {
 	slow := step("outside the tenant", 0)
 	slow.after.Reused.OK = slow.before.Reused.OK + 284

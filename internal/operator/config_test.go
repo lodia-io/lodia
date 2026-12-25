@@ -479,7 +479,7 @@ func chartWithoutDependencies(t *testing.T) (helm, chart string) {
 	t.Helper()
 	helm, err := exec.LookPath("helm")
 	if err != nil {
-		t.Skip("helm is not on the PATH; make verify installs it")
+		t.Fatal("helm is not on the PATH: the chart is rendered with it")
 	}
 	chart = filepath.Join(t.TempDir(), "lodia")
 	if err := os.CopyFS(chart, os.DirFS(filepath.Join("..", "..", "charts", "lodia"))); err != nil {

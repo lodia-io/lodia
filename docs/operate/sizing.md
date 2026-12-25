@@ -11,7 +11,7 @@ description: "How much CPU, memory and disk a hosted control plane with its etcd
 | Memory requests | 656 MiB | 1,568 MiB |
 | Volumes | 1 | 3 |
 
-An idle single cluster really uses about 45m of CPU and 360 MiB of memory.
+An idle single cluster really uses about 60m of CPU and 330 MiB of memory.
 Under Kubernetes' whole conformance suite it takes up to 750 MiB.
 
 Two options add to every API server pod:
@@ -50,7 +50,7 @@ For highly available clusters, divide the pods of all nodes by 9 and their volum
   Lodia rolls at most five clusters at a time on its own; an owner's edit rolls at once.
 - **A minor upgrade** runs one more pod for about a minute: 160m of CPU, 400 MiB, and up to twice etcd's quota on the node's disk.
 - **A [trial restore](../concepts/rehearsed-restores.md)** runs one more pod for a few minutes, once a day for each cluster and once for each `Backup`.
-  It has the requests of etcd and its `backup-restore`, and needs twice the database on the node's disk.
+  It has the larger of the requests of etcd and its `backup-restore`, and needs twice the database on the node's disk.
   `fleet.maxConcurrentRestoreRehearsals` of them run at a time, five by default, and one place stays free for a `Backup`.
   At five minutes each, the other four serve about 1,100 clusters a day.
 - **etcd's compaction** is a job that requests 600m and 3 GiB for up to three hours.

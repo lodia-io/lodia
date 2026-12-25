@@ -12,7 +12,7 @@ Decided 2026-12-07.
   The API server writes upstream's defaults into it, and the schema refuses what kube-scheduler would change without a word, such as a weight of 0.
 - **The schema is held to kube-scheduler itself:** a test sends each case through the binary of every minor that Lodia runs.
 - **`extraArgs` refuses the six flags that kube-scheduler ignores beside a file.**
-  Leader election stays in flags, which apply over the file.
+  Leader election stays in flags, which [apply over the file](https://github.com/kubernetes/kubernetes/blob/v1.37.4/cmd/kube-scheduler/app/options/options.go#L234-L240).
 
 ## Why
 
@@ -20,7 +20,7 @@ Decided 2026-12-07.
 - To pack pods onto fewer nodes, above all where GPUs are scarce, is what a platform asks of the scheduler first.
 - A flag that is ignored without a warning is one that a platform sets and sees do nothing.
 - The binary loads the file as a tenant's pod does.
-  A program of ours that calls its packages would be code to keep alike for three minors.
+  A program of ours that calls its packages would be code to keep alike for every minor.
 
 ## Rejected
 

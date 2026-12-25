@@ -295,7 +295,7 @@ func TestReleaseChartPackagesOneCommitToOneArchive(t *testing.T) {
 
 			if sums[0] != sums[1] {
 				version, _ := exec.CommandContext(t.Context(), "helm", "version", "--short").Output()
-				t.Errorf("two packages of one commit have the sha256 %s and %s with %s, want one; the release pins v4.3.1", sums[0], sums[1], strings.TrimSpace(string(version)))
+				t.Errorf("two packages of one commit have the sha256 %s and %s with %s, want one; the release packages with the helm that release.yml pins", sums[0], sums[1], strings.TrimSpace(string(version)))
 			}
 		})
 	}

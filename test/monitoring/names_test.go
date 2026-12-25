@@ -40,6 +40,7 @@ const (
 	dashboardGlob = "../../charts/lodia/files/dashboards/*.json"
 	lintFile      = "../../charts/lodia/files/dashboards/.lint"
 	goldenFile    = "../../internal/metrics/testdata/metrics.prom"
+	apiDir        = "../../api/v1alpha1"
 )
 
 var (
@@ -100,6 +101,7 @@ type family struct {
 type served struct {
 	described map[string]bool
 	families  map[string]family
+	declared  map[string][]string
 }
 
 func (s served) lookup(name string) (family, string, string) {
@@ -136,7 +138,7 @@ func (s served) lookup(name string) (family, string, string) {
 
 func servedMetrics(t *testing.T) served {
 	t.Helper()
-	s := served{described: map[string]bool{}, families: map[string]family{}}
+	s := served{described: map[string]bool{}, families: map[string]family{}, declared: declaredValues(t)}
 	lodia := &metrics.Collector{SampleLag: metrics.NewSampleLag(), ProbeFailures: metrics.NewProbeFailures()}
 	for _, c := range []prometheus.Collector{lodia, ctrlmetrics.Registry.(prometheus.Collector)} {
 		descs := make(chan *prometheus.Desc)
@@ -177,6 +179,27 @@ func servedMetrics(t *testing.T) served {
 		}
 	}
 	return s
+}
+
+func declaredValues(t *testing.T) map[string][]string {
+	t.Helper()
+	declared := map[string][]string{}
+	for label, constants := range map[string]struct{ file, prefix string }{
+		"type":   {"conditions.go", "Condition"},
+		"reason": {"conditions.go", "Reason"},
+		"from":   {"controlplane_types.go", "MemberRestoreFrom"},
+	} {
+		source, err := os.ReadFile(filepath.Join(apiDir, constants.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var values []string
+		for _, found := range regexp.MustCompile(`(?m)^\t`+constants.prefix+`\w+ .*= "(\w+)"`).FindAllSubmatch(source, -1) {
+			values = append(values, string(found[1]))
+		}
+		declared[label] = values
+	}
+	return declared
 }
 
 type read struct {
@@ -243,6 +266,15 @@ func (r read) problems(s served) []string {
 			for _, m := range n.LabelMatchers {
 				if m.Name != model.MetricNameLabel && !own[m.Name] && !slices.Contains(targetLabels, m.Name) {
 					problems = append(problems, fmt.Sprintf("matches %s on %s, which none of its series carries", n.Name, m.Name))
+				}
+				values, ok := s.declared[m.Name]
+				if !ok {
+					continue
+				}
+				for value := range strings.SplitSeq(m.Value, "|") {
+					if !slices.Contains(values, value) {
+						problems = append(problems, fmt.Sprintf("matches %s on the %s %q, which api/v1alpha1 does not declare", n.Name, m.Name, value))
+					}
 				}
 			}
 		case *parser.AggregateExpr:
@@ -710,6 +742,22 @@ func TestALabelIsOneTheSeriesCarry(t *testing.T) {
 		`a_gauge unless ignoring (reason) other`:                                       0,
 		`a_gauge unless ignoring (resaon) other`:                                       1,
 		`count by (reason) (max by (namespace, reason) (other)) or vector(0) > bool 1`: 0,
+	} {
+		if got := (read{expr: expr}).problems(s); len(got) != want {
+			t.Errorf("%s: %d problems %q, want %d", expr, len(got), got, want)
+		}
+	}
+}
+
+func TestAValueIsOneTheAPIDeclares(t *testing.T) {
+	s := served{
+		families: map[string]family{"a_gauge": {kind: dto.MetricType_GAUGE, labels: map[string]bool{"type": true, "reason": true}}},
+		declared: map[string][]string{"type": {"Ready"}, "reason": {"Paused", "Deleting"}},
+	}
+	for expr, want := range map[string]int{
+		`a_gauge{type="Ready",reason=~"Paused|Deleting"}`: 0,
+		`a_gauge{type="Raedy"}`:                           1,
+		`a_gauge{reason=~"Paused|Deletnig"}`:              1,
 	} {
 		if got := (read{expr: expr}).problems(s); len(got) != want {
 			t.Errorf("%s: %d problems %q, want %d", expr, len(got), got, want)

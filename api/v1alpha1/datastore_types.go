@@ -11,7 +11,7 @@ import (
 // DatastoreClass is how a dedicated etcd is built.
 // The class annotated lodia.io/is-default-class: "true" serves ControlPlanes that name none.
 // An edit of etcd, backup or placement restarts the etcd of every ControlPlane on the class, each in its maintenance window.
-// New credentials reach them at once and restart nothing.
+// New credentials and a new region reach them at once and restart nothing.
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Cluster,shortName=dsc
 // +kubebuilder:printcolumn:name="Storage",type=string,JSONPath=".spec.storage.storageClassName"
@@ -85,6 +85,7 @@ type EtcdSettings struct {
 
 	// defragmentationSchedule is a cron expression of five fields separated by single spaces, without lists, whose ranges ascend and whose days of the week run from 1 to 6, since etcd-druid refuses 0 and the backup sidecar 7; */7 selects Sunday.
 	// Defragmentation runs followers first, the leader last.
+	// Without a schedule it runs at midnight UTC every third day.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	DefragmentationSchedule CronSchedule `json:"defragmentationSchedule,omitempty"`
@@ -203,7 +204,7 @@ type StoreProvider string
 // BackupRetention is how many snapshots are kept.
 type BackupRetention struct {
 	// fullSnapshots is how many full snapshots a running ControlPlane keeps, the newest.
-	// Each Backup and each roll of etcd takes one too, so they span fewer days than the schedule.
+	// Each Backup takes one too, and so does a roll that changes an image or the number of members, so they span fewer days than the schedule.
 	// Only the newest keeps the delta snapshots after it: an older one restores to its own revision.
 	// +optional
 	// +kubebuilder:default=30

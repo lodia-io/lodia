@@ -639,7 +639,7 @@ type Maintenance struct {
 	AutoUpdate *AutoUpdate `json:"autoUpdate,omitempty"`
 }
 
-// MaintenanceWindow is daily, from Begin up to End in its time zone; it crosses midnight when End is before Begin.
+// MaintenanceWindow is daily, from begin up to end in its time zone; it crosses midnight when end is before begin.
 // +kubebuilder:validation:XValidation:rule="self.begin != self.end",message="begin and end must differ"
 type MaintenanceWindow struct {
 	// begin is HH:MM.
@@ -683,7 +683,7 @@ type Health struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.issuer) || !has(self.discovery)",message="set at most one of issuer and discovery: discovery: Public makes the issuer the operator's discovery URL with this ControlPlane's UID"
 type ServiceAccount struct {
 	// issuer is the tokens' issuer, for a platform that serves the discovery documents itself; https://kubernetes.default.svc.<networking.clusterDomain> by default, as in every kubeadm cluster.
-	// A change rolls the API server twice, and the issuer it replaces stays accepted for 366 days.
+	// A change rolls the API server twice, and the issuer it replaces stays accepted for at least 366 days.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=512
@@ -747,7 +747,7 @@ type ControlPlaneStatus struct {
 	// +optional
 	Target *Target `json:"target,omitempty"`
 
-	// operatorRevision is target.operatorRevision once every part of the control plane has run it whole; absent from the grant of another revision until then.
+	// operatorRevision is the one of target once every part of the control plane has run it whole; absent from the grant of another revision until then.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=128
@@ -909,7 +909,7 @@ type APIServerStatus struct {
 // +kubebuilder:validation:MinProperties=1
 type ServiceAccountStatus struct {
 	// issuers are the ServiceAccount issuers the API server accepts, the one it signs with first.
-	// One it no longer signs with stays for 366 days, and there are 10 at most.
+	// One it no longer signs with stays for at least 366 days, and a change of issuer adds none past 10.
 	// Register <discovery.url>/<metadata.uid> with a cloud once it is listed, and remove it there once it leaves.
 	// +optional
 	// +listType=map
@@ -1064,7 +1064,7 @@ type RestoreStatus struct {
 	CompletionTime metav1.Time `json:"completionTime,omitzero"`
 }
 
-// MemberRestoreStatus is a member of the dedicated etcd that came back with a new data life: restored by etcd-backup-restore from the store's snapshots, at the revision of the last delta snapshot, or started empty.
+// MemberRestoreStatus is a member of the dedicated etcd that came back with a new data life: restored by etcd-backup-restore from the store's snapshots, at the revision of the last snapshot, or started empty.
 type MemberRestoreStatus struct {
 	// member is the member's name.
 	// +required
@@ -1076,7 +1076,7 @@ type MemberRestoreStatus struct {
 	// +required
 	DetectionTime metav1.Time `json:"detectionTime,omitzero"`
 
-	// from is Snapshots for a member restored from the store's snapshots, which lost the writes after the last delta snapshot, and Empty for one that started empty, which lost every write.
+	// from is Snapshots for a member restored from the store's snapshots, which lost the writes after the last snapshot, and Empty for one that started empty, which lost every write.
 	// +required
 	From MemberRestoreFrom `json:"from,omitempty"`
 
@@ -1090,15 +1090,15 @@ type MemberRestoreStatus struct {
 type MemberRestoreFrom string
 
 const (
-	// MemberRestoreFromSnapshots is a member restored from the store's snapshots: the writes etcd acknowledged after the last delta snapshot are lost.
+	// MemberRestoreFromSnapshots is a member restored from the store's snapshots: the writes etcd acknowledged after the last snapshot are lost.
 	MemberRestoreFromSnapshots MemberRestoreFrom = "Snapshots"
 	// MemberRestoreFromEmpty is a member that started empty: every write is lost.
 	MemberRestoreFromEmpty MemberRestoreFrom = "Empty"
 )
 
-// RolloutCount counts a component's replicas or an etcd's members: how many the spec asks for, how many of them are ready, and how many run the current spec.
+// RolloutCount counts a component's replicas or an etcd's members: how many its Deployment or its Etcd asks for, how many of them are ready, and how many run the current spec.
 type RolloutCount struct {
-	// desiredReplicas is how many the spec asks for.
+	// desiredReplicas is how many the Deployment or the Etcd asks for.
 	// +required
 	// +kubebuilder:validation:Minimum=0
 	DesiredReplicas *int32 `json:"desiredReplicas,omitempty"`
@@ -1147,7 +1147,7 @@ type Count struct {
 	// +kubebuilder:validation:Minimum=0
 	Total *int32 `json:"total,omitempty"`
 
-	// ready never exceeds Total.
+	// ready never exceeds total.
 	// +required
 	// +kubebuilder:validation:Minimum=0
 	Ready *int32 `json:"ready,omitempty"`
