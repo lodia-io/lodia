@@ -252,30 +252,6 @@ func TestClientCARotation(t *testing.T) {
 	testenv.Test(t, f)
 }
 
-func runWeb(ctx context.Context, t *testing.T, access *tenantAccess, node string) *corev1.Pod {
-	t.Helper()
-	web := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Namespace: metav1.NamespaceDefault, Name: "web"},
-		Spec: corev1.PodSpec{
-			NodeName: node,
-			Containers: []corev1.Container{{
-				Name:  "web",
-				Image: agnhost,
-				Args:  []string{"netexec", "--http-port=8080"},
-				Ports: []corev1.ContainerPort{{ContainerPort: 8080}},
-			}},
-		},
-	}
-	create(ctx, t, access.client, web)
-	until(ctx, t, 3*time.Minute, "pod web runs on node "+node, func(ctx context.Context) error {
-		if err := access.client.Get(ctx, client.ObjectKeyFromObject(web), web); err != nil {
-			return err
-		}
-		return running(web)
-	})
-	return web
-}
-
 func startTokenLoop(ctx context.Context, t *testing.T, cfg *envconf.Config, access *tenantAccess, node string, image reference.NamedTagged) apiLoopRun {
 	t.Helper()
 	create(ctx, t, access.client, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: metav1.NamespaceDefault, Name: tokenLoop}})

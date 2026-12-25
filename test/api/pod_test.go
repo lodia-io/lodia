@@ -147,7 +147,6 @@ var resourcePaths = []struct{ file, name string }{
 	{"datastoreclass.yaml", "spec.etcd.sidecarResources"},
 }
 
-// TestPlacementAndResourcesTakeTheRulesOfPodValidation holds every placement and resources field to what pod validation admits.
 func TestPlacementAndResourcesTakeTheRulesOfPodValidation(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
@@ -171,7 +170,6 @@ func TestPlacementAndResourcesTakeTheRulesOfPodValidation(t *testing.T) {
 	}
 }
 
-// TestResourcesHaveNoClaims refuses resources.claims as an unknown field.
 func TestResourcesHaveNoClaims(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
@@ -187,7 +185,6 @@ func TestResourcesHaveNoClaims(t *testing.T) {
 	}
 }
 
-// TestEveryAcceptedPlacementAndResourcesPassPodValidation converts every accepted row as the builder and the engine do, requires the pod it asks for, and creates a Deployment of it.
 func TestEveryAcceptedPlacementAndResourcesPassPodValidation(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
@@ -200,8 +197,8 @@ func TestEveryAcceptedPlacementAndResourcesPassPodValidation(t *testing.T) {
 				obj := example(t, p.file, "placement")
 				set(t, obj, c.placement, strings.Split(p.name, ".")...)
 				placement := admitted[lodiav1alpha1.Placement](t, obj, p.name)
-				pod := podOf(p.file, corev1.PodSpec{NodeSelector: placement.PodNodeSelector(), Tolerations: placement.PodTolerations(), PriorityClassName: placement.PriorityClassName})
-				if asked := podOf(p.file, decoded[corev1.PodSpec](t, c.placement)); !equality.Semantic.DeepEqual(pod, asked) {
+				pod := renderedFor(p.file, corev1.PodSpec{NodeSelector: placement.PodNodeSelector(), Tolerations: placement.PodTolerations(), PriorityClassName: placement.PriorityClassName})
+				if asked := renderedFor(p.file, decoded[corev1.PodSpec](t, c.placement)); !equality.Semantic.DeepEqual(pod, asked) {
 					t.Fatalf("the conversion renders %+v, the row asks %+v", pod, asked)
 				}
 				expect(t, k8s.Create(context.Background(), deploymentOf(pod, corev1.ResourceRequirements{}), client.DryRunAll), "")
@@ -226,7 +223,6 @@ func TestEveryAcceptedPlacementAndResourcesPassPodValidation(t *testing.T) {
 	}
 }
 
-// TestEveryRefusedPlacementAndResourcesFailPodValidation creates a Deployment of the pod every refused row asks for and requires the API server to refuse it, but for the rows refusedOnPurpose names.
 func TestEveryRefusedPlacementAndResourcesFailPodValidation(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
@@ -236,7 +232,7 @@ func TestEveryRefusedPlacementAndResourcesFailPodValidation(t *testing.T) {
 		}
 		for _, p := range placementPaths {
 			t.Run(p.file+"/"+c.name, func(t *testing.T) {
-				err := k8s.Create(context.Background(), deploymentOf(podOf(p.file, decoded[corev1.PodSpec](t, c.placement)), corev1.ResourceRequirements{}), client.DryRunAll)
+				err := k8s.Create(context.Background(), deploymentOf(renderedFor(p.file, decoded[corev1.PodSpec](t, c.placement)), corev1.ResourceRequirements{}), client.DryRunAll)
 				if !apierrors.IsInvalid(err) {
 					t.Fatalf("pod validation does not refuse a row the schema refuses: %v", err)
 				}
@@ -256,8 +252,7 @@ func TestEveryRefusedPlacementAndResourcesFailPodValidation(t *testing.T) {
 	}
 }
 
-// podOf is pod with its node selector where the file's renderer puts it, a class's in the etcd's node affinity.
-func podOf(file string, pod corev1.PodSpec) corev1.PodSpec {
+func renderedFor(file string, pod corev1.PodSpec) corev1.PodSpec {
 	if file != "datastoreclass.yaml" || len(pod.NodeSelector) == 0 {
 		return pod
 	}

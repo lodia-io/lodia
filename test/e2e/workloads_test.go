@@ -77,7 +77,7 @@ func TestAPIServerOnKind(t *testing.T) {
 			}
 			return ctx
 		}).
-		Assess("every control plane pod passes Pod Security restricted", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("every control plane pod but etcd's passes Pod Security restricted", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			create(ctx, t, k8s, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: apiRestricted, Labels: map[string]string{"pod-security.kubernetes.io/enforce": "restricted"}}})
 			until(ctx, t, time.Minute, "the ServiceAccount default of "+apiRestricted, func(ctx context.Context) error {
 				return k8s.Get(ctx, client.ObjectKey{Namespace: apiRestricted, Name: "default"}, &corev1.ServiceAccount{})

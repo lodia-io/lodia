@@ -46,6 +46,13 @@ type loopCounts struct {
 	Reused loopTally `json:"reused"`
 }
 
+func (c loopCounts) of(mode string) loopTally {
+	if mode == "fresh" {
+		return c.Fresh
+	}
+	return c.Reused
+}
+
 type loopRead struct {
 	where         string
 	before, after loopCounts
@@ -83,6 +90,29 @@ func judgeLoops(reads []loopRead, tolerated []string) (report, faults []string) 
 		}
 	}
 	return report, faults
+}
+
+// longestGap is the longest time that a loop went without an answer, to a second, by the counts that it prints.
+func longestGap(log, mode string) (time.Duration, error) {
+	var longest time.Duration
+	var rose loopCounts
+	for line := range strings.Lines(log) {
+		raw, ok := strings.CutPrefix(line, "counts ")
+		if !ok {
+			continue
+		}
+		var counts loopCounts
+		if err := json.Unmarshal([]byte(raw), &counts); err != nil {
+			return 0, err
+		}
+		if rose.of(mode).OK > 0 {
+			longest = max(longest, counts.Time.Sub(rose.Time))
+		}
+		if counts.of(mode).OK > rose.of(mode).OK {
+			rose = counts
+		}
+	}
+	return longest, nil
 }
 
 // failures reads the lines of test/apiloop for the failures numbered after from and up to to.

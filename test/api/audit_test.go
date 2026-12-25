@@ -19,14 +19,7 @@ import (
 	"go.lodia.io/lodia/internal/auditpolicy"
 )
 
-const (
-	notBoth       = "a rule matches non-resource URLs or resources and namespaces, not both"
-	badURL        = "must be * or a path that starts with /, with * at most as its last character"
-	badGroup      = "must be empty, for the core group, or a lowercase DNS subdomain"
-	everyGroup    = "* matches every group only from Kubernetes 1.36, and kube-apiserver 1.35 refuses it: name each group"
-	namesNeedKind = "resourceNames needs resources"
-	tooMany       = "the rules hold at most 160 entries in all"
-)
+const tooMany = "the rules hold at most 160 entries in all"
 
 func withAudit(t *testing.T, audit map[string]any) *unstructured.Unstructured {
 	t.Helper()

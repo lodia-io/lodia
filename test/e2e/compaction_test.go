@@ -43,7 +43,7 @@ func TestSnapshotCompaction(t *testing.T) {
 	f := features.New("a snapshot compaction Job reaches the store and the management API through its NetworkPolicy").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
-			startStore(ctx, t, k8s)
+			plainStore.start(ctx, t, k8s)
 			full := time.Now().UTC().Add(12 * time.Hour)
 			create(ctx, t, k8s, &lodiav1alpha1.DatastoreClass{
 				ObjectMeta: metav1.ObjectMeta{Name: compactionClass},
@@ -51,8 +51,8 @@ func TestSnapshotCompaction(t *testing.T) {
 					Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("8Gi"), ReclaimPolicy: "Delete"},
 					Backup: lodiav1alpha1.EtcdBackup{
 						Store: lodiav1alpha1.BackupStore{
-							Provider: "S3", Bucket: s3Bucket, Prefix: "compaction", Endpoint: s3Endpoint,
-							SecretRef: lodiav1alpha1.SecretReference{Name: s3Secret, Namespace: operatorNamespace},
+							Provider: "S3", Bucket: s3Bucket, Prefix: "compaction", Endpoint: plainStore.endpoint(),
+							SecretRef: lodiav1alpha1.SecretReference{Name: plainStore.secret, Namespace: operatorNamespace},
 						},
 						FullSnapshotSchedule:       lodiav1alpha1.CronSchedule(fmt.Sprintf("%d %d * * *", full.Minute(), full.Hour())),
 						DeltaSnapshotPeriodSeconds: new(int32(10)),

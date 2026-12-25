@@ -67,7 +67,7 @@ func TestMinorUpgradeGate(t *testing.T) {
 	f := features.New("gate G1 on kind: a minor upgrade under three loops").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
-			startStore(ctx, t, k8s)
+			plainStore.start(ctx, t, k8s)
 			createStoreTenant(ctx, t, k8s, key, upgradeClass, upgradeFrom, func(s *lodiav1alpha1.ControlPlaneSpec) {
 				s.APIServer = &lodiav1alpha1.APIServer{FeatureGates: map[string]bool{removedGate: true}}
 			})
@@ -260,8 +260,8 @@ func createStoreTenant(ctx context.Context, t *testing.T, k8s client.Client, key
 			Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("8Gi"), ReclaimPolicy: "Retain"},
 			Backup: lodiav1alpha1.EtcdBackup{
 				Store: lodiav1alpha1.BackupStore{
-					Provider: "S3", Bucket: s3Bucket, Prefix: "e2e", Endpoint: s3Endpoint,
-					SecretRef: lodiav1alpha1.SecretReference{Name: s3Secret, Namespace: operatorNamespace},
+					Provider: "S3", Bucket: s3Bucket, Prefix: "e2e", Endpoint: plainStore.endpoint(),
+					SecretRef: lodiav1alpha1.SecretReference{Name: plainStore.secret, Namespace: operatorNamespace},
 				},
 				DeltaSnapshotPeriodSeconds: new(int32(10)),
 			},
@@ -340,27 +340,6 @@ func expectBackupCompleted(ctx context.Context, t *testing.T, k8s client.Client,
 		t.Errorf("the target moved at %s, before the Backup completed at %v", moved, backup.Status.CompletionTime)
 	}
 	return backup
-}
-
-func runWeb(ctx context.Context, t *testing.T, access *tenantAccess, node string) *corev1.Pod {
-	t.Helper()
-	web := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Namespace: metav1.NamespaceDefault, Name: "web"},
-		Spec: corev1.PodSpec{NodeName: node, Containers: []corev1.Container{{
-			Name:  "web",
-			Image: agnhost,
-			Args:  []string{"netexec", "--http-port=8080"},
-			Ports: []corev1.ContainerPort{{ContainerPort: 8080}},
-		}}},
-	}
-	create(ctx, t, access.client, web)
-	until(ctx, t, 3*time.Minute, "pod web runs on node "+node, func(ctx context.Context) error {
-		if err := access.client.Get(ctx, client.ObjectKeyFromObject(web), web); err != nil {
-			return err
-		}
-		return running(web)
-	})
-	return web
 }
 
 func imagesOf(t *testing.T, version string) versions.Images {

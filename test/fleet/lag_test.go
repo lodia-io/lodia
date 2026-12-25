@@ -104,8 +104,6 @@ func (o *older) see(fresh *lodiav1alpha1.ControlPlane) {
 	o.mu.Unlock()
 }
 
-// until waits for an update of the ControlPlane, as the API server holds it,
-// that done takes.
 func (o *older) until(t *testing.T, what string, done func(*lodiav1alpha1.ControlPlane) bool) {
 	t.Helper()
 	deadline := time.After(2 * time.Minute)

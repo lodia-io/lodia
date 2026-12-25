@@ -52,7 +52,6 @@ func TestACommentBreaksOnlyBetweenSentences(t *testing.T) {
 	}
 }
 
-// commentsOfTheCode are the comments of the Go files, by file and line, but for those of tests and of generated files.
 func commentsOfTheCode(t *testing.T) map[string]*ast.CommentGroup {
 	t.Helper()
 	root := filepath.Join("..", "..")
@@ -91,7 +90,6 @@ func commentsOfTheCode(t *testing.T) map[string]*ast.CommentGroup {
 	return out
 }
 
-// prose is a comment on one line, without directives, @todo lines and links.
 func prose(group *ast.CommentGroup) string {
 	var out []string
 	for _, c := range group.List {
@@ -110,7 +108,6 @@ func sentencesOf(group *ast.CommentGroup) []int {
 	return out
 }
 
-// broken is the first line that ends inside a sentence. A link, a list and a block stand on lines of their own.
 func broken(group *ast.CommentGroup) string {
 	for i, c := range group.List[:len(group.List)-1] {
 		next := group.List[i+1].Text

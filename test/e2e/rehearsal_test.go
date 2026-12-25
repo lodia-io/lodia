@@ -7,8 +7,6 @@ package e2e
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"fmt"
 	"maps"
 	"slices"
@@ -17,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	appsv1 "k8s.io/api/apps/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -27,7 +24,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/e2e-framework/pkg/envconf"
 
@@ -185,40 +181,7 @@ type etcdEvent struct {
 
 func watchTenantEtcd(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client.Client, key client.ObjectKey) *tenantEtcd {
 	t.Helper()
-	etcd := &druidv1alpha1.Etcd{}
-	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: contract.EtcdName(key.Name)}, etcd); err != nil {
-		t.Fatal(err)
-	}
-	refs := etcd.Spec.Etcd.ClientUrlTLS
-	read := func(name string) *corev1.Secret {
-		secret := &corev1.Secret{}
-		if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: name}, secret); err != nil {
-			t.Fatal(err)
-		}
-		return secret
-	}
-	leaf := read(refs.ClientTLSSecretRef.Name)
-	certificate, err := tls.X509KeyPair(leaf.Data[corev1.TLSCertKey], leaf.Data[corev1.TLSPrivateKeyKey])
-	if err != nil {
-		t.Fatal(err)
-	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(read(refs.TLSCASecretRef.Name).Data[ptr.Deref(refs.TLSCASecretRef.DataKey, lodiav1alpha1.CACertKey)]) {
-		t.Fatal("no etcd CA certificate")
-	}
-	member := &corev1.Pod{}
-	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: etcd.Name + "-0"}, member); err != nil {
-		t.Fatal(err)
-	}
-	local, stopForward := forward(t, cfg.Client().RESTConfig(), member, druidv1alpha1.GetClientPort(etcd))
-	c, err := clientv3.New(clientv3.Config{
-		Context: context.WithoutCancel(ctx), Endpoints: []string{"https://" + local}, DialTimeout: 10 * time.Second,
-		TLS: &tls.Config{Certificates: []tls.Certificate{certificate}, RootCAs: roots, MinVersion: tls.VersionTLS12},
-	})
-	if err != nil {
-		stopForward()
-		t.Fatal(err)
-	}
+	c, stop := dialEtcd(ctx, t, cfg, k8s, key)
 	head, err := c.Get(ctx, "rehearsal", clientv3.WithCountOnly())
 	if err != nil {
 		t.Fatal(err)
@@ -250,8 +213,7 @@ func watchTenantEtcd(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s
 	w.stop = func() {
 		cancel()
 		<-done
-		_ = c.Close()
-		stopForward()
+		stop()
 	}
 	return w
 }

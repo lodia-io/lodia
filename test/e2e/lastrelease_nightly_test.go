@@ -9,8 +9,6 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
-	"regexp"
-	"strings"
 	"testing"
 	"time"
 
@@ -25,9 +23,10 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-const publishedChart = "oci://ghcr.io/lodia-io/charts/lodia"
-
-var breaking = regexp.MustCompile(`^[a-z]+(\([^)]*\))?!:`)
+const (
+	publishedChart  = "oci://ghcr.io/lodia-io/charts/lodia"
+	brokenOnPurpose = ""
+)
 
 func init() { install = installLastRelease }
 
@@ -56,8 +55,9 @@ func TestUpgradeFromTheLastRelease(t *testing.T) {
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
 			last := "v" + operatorDeployment(ctx, t, k8s).Labels["app.kubernetes.io/version"]
-			if title := breakSince(ctx, t, last); title != "" {
-				t.Skipf("%s may break the tenants of %s", title, last)
+			if last == brokenOnPurpose {
+				fmt.Printf("::warning::this run checks nothing: a change breaks the tenants of %s on purpose\n", last)
+				t.Skipf("a change breaks the tenants of %s on purpose", last)
 			}
 			var err error
 			if next, err = buildLodia(ctx, cfg); err != nil {
@@ -95,6 +95,13 @@ func TestUpgradeFromTheLastRelease(t *testing.T) {
 			}
 			revision := cp.Status.Target.OperatorRevision
 			start := time.Now()
+			crds, err := exec.CommandContext(ctx, "helm", "show", "crds", chart).Output()
+			if err != nil || len(crds) == 0 {
+				t.Fatalf("helm shows no CRDs of etcd-druid in the chart: %v", err)
+			}
+			if err := applyManifests(ctx, k8s, crds); err != nil {
+				t.Fatal(err)
+			}
 			if err := next.install(ctx, cfg); err != nil {
 				t.Fatal(err)
 			}
@@ -127,20 +134,4 @@ func TestUpgradeFromTheLastRelease(t *testing.T) {
 		}).
 		Feature()
 	testenv.Test(t, f)
-}
-
-func breakSince(ctx context.Context, t *testing.T, tag string) string {
-	t.Helper()
-	log := exec.CommandContext(ctx, "git", "log", "--format=%s", tag+"..HEAD")
-	log.Dir = root
-	titles, err := log.Output()
-	if err != nil {
-		t.Fatalf("git finds no changes since %s, for which it needs the tags and the whole history: %v", tag, err)
-	}
-	for title := range strings.Lines(string(titles)) {
-		if breaking.MatchString(title) {
-			return strings.TrimSpace(title)
-		}
-	}
-	return ""
 }

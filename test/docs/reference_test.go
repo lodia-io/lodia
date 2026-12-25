@@ -24,15 +24,21 @@ func read(t *testing.T, name ...string) string {
 	return string(raw)
 }
 
-func TestEveryMetricIsDocumented(t *testing.T) {
+func TestTheMetricsPageListsEveryMetricAndNoOther(t *testing.T) {
 	page := read(t, "docs", "reference", "metrics.md")
-	metrics := regexp.MustCompile(`(?m)^# HELP (\S+)`).FindAllStringSubmatch(read(t, "internal", "metrics", "testdata", "metrics.prom"), -1)
+	golden := read(t, "internal", "metrics", "testdata", "metrics.prom")
+	metrics := regexp.MustCompile(`(?m)^# HELP (\S+)`).FindAllStringSubmatch(golden, -1)
 	if len(metrics) == 0 {
 		t.Fatal("the golden holds no metric")
 	}
 	for _, metric := range metrics {
 		if !strings.Contains(page, "| `"+metric[1]+"` |") {
 			t.Errorf("docs/reference/metrics.md has no row for %s", metric[1])
+		}
+	}
+	for _, row := range regexp.MustCompile("(?m)^\\| `(\\w+)` \\|").FindAllStringSubmatch(page, -1) {
+		if !strings.Contains(golden, "# HELP "+row[1]+" ") {
+			t.Errorf("docs/reference/metrics.md has a row for %s, which Lodia does not serve", row[1])
 		}
 	}
 }

@@ -157,7 +157,7 @@ func TestGatewayGate(t *testing.T) {
 			t.Logf("on node %s: %s", node, strings.TrimSpace(listening))
 			return ctx
 		}).
-		Assess("G1: an API server rollout loses no request from outside through the Gateway or from inside through the tunnel", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("an API server rollout loses no request from outside through the Gateway or from inside through the tunnel", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			rollUnderLoops(ctx, t, cfg, k8s, a, loops)
 			return ctx
 		}).
@@ -283,7 +283,7 @@ func TestGatewayGate(t *testing.T) {
 			})
 			return ctx
 		}).
-		Assess("B1: a second ControlPlane naming the first's hostnames gets HostnameConflict and no route", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("a second ControlPlane naming the first's hostnames gets HostnameConflict and no route", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			envoy = readEnvoy(ctx, t, cfg, k8s)
 			owner := &lodiav1alpha1.ControlPlane{}
 			if err := k8s.Get(ctx, a, owner); err != nil {
@@ -311,7 +311,7 @@ func TestGatewayGate(t *testing.T) {
 			}
 			return ctx
 		}).
-		Assess("B1: Envoy rejects no listener update and takes a third tenant's new routes", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("Envoy rejects no listener update and takes a third tenant's new routes", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			createTenant(ctx, t, k8s, c, classes[c], behindTheGateway(c.Namespace))
 			until(ctx, t, 5*time.Minute, c.Namespace+" is Ready, reached by Health through the Gateway", func(ctx context.Context) error {
 				return controlPlaneReady(ctx, k8s, c, &lodiav1alpha1.ControlPlane{})
@@ -324,7 +324,7 @@ func TestGatewayGate(t *testing.T) {
 			envoy = now
 			return ctx
 		}).
-		Assess("B1: deleting the first ControlPlane hands the routes to the second", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("deleting the first ControlPlane hands the routes to the second", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			if err := deleteControlPlane(ctx, k8s, a); err != nil {
 				t.Fatal(err)
 			}
