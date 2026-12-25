@@ -62,6 +62,7 @@ By default a control plane's pods reach each other, every public address, and an
 etcd's pods also reach any address, a private one too, at the ports of the management cluster's API.
 The pods that copy a `Backup` and rehearse a restore reach the bucket as etcd's do, and only the latter reach the cluster's etcd.
 Nothing else that is private is open.
+Private are `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `169.254.0.0/16`, `240.0.0.0/4`, `fc00::/7` and `fe80::/10`, and the IPv4 ones under `64:ff9b::/96` too.
 Lodia limits no pod of yours: give each component that you run there a policy like [the example's](../examples/componentcredential.yaml).
 To allow more, set it in the chart's values.
 It holds for all clusters, whoever edits them, so keep it narrow:

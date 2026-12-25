@@ -16,7 +16,7 @@ Decided 2026-10-25.
 - A pod that dials the `kubernetes` Service names no tenant in its TLS, so a shared Gateway could not tell where to send it.
 - An address that every node holds needs no rewritten packets, and works before the CNI does.
   But a node answers ARP for what is on its loopback ([ip-sysctl.rst](https://github.com/torvalds/linux/blob/v6.17/Documentation/networking/ip-sysctl.rst#L2063-L2075)), so a private address could take the place of a neighbour's.
-  `240.0.0.0/4` is reserved ([RFC 6890](https://www.rfc-editor.org/rfc/rfc6890#section-2.2.2)), and few networks forward it.
+  `240.0.0.0/4` is reserved and not to be forwarded ([RFC 6890](https://www.rfc-editor.org/rfc/rfc6890#section-2.2.2)).
 - kube-apiserver's own reconciler keeps one record for each address, and all replicas of a tenant advertise the same.
   One that stops takes the record away and empties the endpoint ([lease.go](https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/controlplane/reconcilers/lease.go#L227-L234)).
   Every rollout would then refuse the tenant's pods for a while.
