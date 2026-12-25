@@ -58,7 +58,7 @@ func TestTheRenderIsPinned(t *testing.T) {
 		},
 		"agents-as-a-deployment.yaml": {
 			addons: &lodiav1alpha1.Addons{
-				KubeProxy:    &lodiav1alpha1.KubeProxy{Mode: "ipvs", HealthzBindAddress: "[::]:10256", Conntrack: &lodiav1alpha1.KubeProxyConntrack{MaxPerCore: new(int32(0))}},
+				KubeProxy:    &lodiav1alpha1.KubeProxy{Mode: "nftables", HealthzBindAddress: "[::]:10256", Conntrack: &lodiav1alpha1.KubeProxyConntrack{MaxPerCore: new(int32(0))}},
 				CoreDNS:      &lodiav1alpha1.CoreDNS{Replicas: 3},
 				Konnectivity: &lodiav1alpha1.Konnectivity{Version: "v0.34.0", Agent: &lodiav1alpha1.KonnectivityAgent{Mode: "Deployment", Replicas: 2}},
 			},

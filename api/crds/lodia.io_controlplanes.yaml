@@ -153,11 +153,10 @@ spec:
                             + 1)) <= 65535'
                       mode:
                         default: iptables
-                        description: mode is iptables, nftables or ipvs.
+                        description: mode is iptables or nftables.
                         enum:
                         - iptables
                         - nftables
-                        - ipvs
                         type: string
                     type: object
                 type: object

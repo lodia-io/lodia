@@ -34,7 +34,7 @@ spec:
       agent:
         mode: DaemonSet                   # DaemonSet | Deployment
     kubeProxy:
-      mode: nftables                      # iptables | nftables | ipvs
+      mode: nftables                      # iptables | nftables
     coreDNS:
       replicas: 2
   placement:

@@ -544,7 +544,7 @@ type KubeProxy struct {
 	// +kubebuilder:default=true
 	Enabled *bool `json:"enabled,omitempty"`
 
-	// mode is iptables, nftables or ipvs.
+	// mode is iptables or nftables.
 	// +optional
 	// +kubebuilder:default=iptables
 	Mode ProxyMode `json:"mode,omitempty"`
@@ -571,7 +571,7 @@ type KubeProxyConntrack struct {
 }
 
 // ProxyMode is kube-proxy's mode.
-// +kubebuilder:validation:Enum=iptables;nftables;ipvs
+// +kubebuilder:validation:Enum=iptables;nftables
 type ProxyMode string
 
 // CoreDNS configures cluster DNS.

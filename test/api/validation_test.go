@@ -444,8 +444,8 @@ func TestControlPlaneValidation(t *testing.T) {
 			set(t, o, int64(11), "spec", "addons", "konnectivity", "agent", "replicas")
 		}, "spec.addons.konnectivity.agent.replicas in body should be less than or equal to 10"},
 		{"a kube-proxy mode of its own", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, "ebpf", "spec", "addons", "kubeProxy", "mode")
-		}, `spec.addons.kubeProxy.mode: Unsupported value: "ebpf"`},
+			set(t, o, "ipvs", "spec", "addons", "kubeProxy", "mode")
+		}, `spec.addons.kubeProxy.mode: Unsupported value: "ipvs"`},
 		{"a konnectivity agent mode of its own", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, "StatefulSet", "spec", "addons", "konnectivity", "agent", "mode")
 		}, `spec.addons.konnectivity.agent.mode: Unsupported value: "StatefulSet"`},

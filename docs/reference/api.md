@@ -426,7 +426,7 @@ KubeProxy configures kube-proxy.
 | Field | Type | |
 | --- | --- | --- |
 | `enabled` | boolean | False for CNIs that replace kube-proxy. Default: `true`. |
-| `mode` | [ProxyMode](#proxymode) | iptables, nftables or ipvs. Default: `iptables`. One of iptables, nftables, ipvs. |
+| `mode` | [ProxyMode](#proxymode) | iptables or nftables. Default: `iptables`. One of iptables, nftables. |
 | `healthzBindAddress` | string | The IP address and the port kube-proxy serves its health check on, as kube-proxy takes them, an IPv6 address in brackets: beyond loopback for cloud load balancers; 127.0.0.1:10256 by default. |
 | `conntrack` | [KubeProxyConntrack](#kubeproxyconntrack) | Configures kube-proxy's connection tracking. |
 
