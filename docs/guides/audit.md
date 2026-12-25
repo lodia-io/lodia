@@ -31,7 +31,7 @@ spec:
 The first rule that matches a request decides.
 Here the first two leave out Lodia's own requests and the health checks.
 The third keeps the content of Secrets out of the log, and of `TokenReview`s, which hold live tokens.
-Do not record the answers to reads, `RequestResponse`: in our trial that took a third as much memory again and made large lists twice as slow.
+Do not record the answers to reads, `RequestResponse`: in our trial that took a third more memory and made large lists 60% slower.
 
 The policy is [Kubernetes' own](https://kubernetes.io/docs/tasks/debug/debug-cluster/audit/), without its `apiVersion` and `kind`.
 

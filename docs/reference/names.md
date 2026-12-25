@@ -69,7 +69,7 @@ Lodia makes them again if they are lost, but leave `<cluster>-etcd-…` alone: a
 | a `KubeconfigRequest` | `lodia:user:<username>` | `lodia:cluster-admins` with `ClusterAdmin` |
 | a `KubeconfigRequest` for `View` | `lodia:viewer:<username>` | `lodia:viewers` |
 | Lodia | `lodia:operator` | |
-| Lodia, only while it sets its own rights up again | `lodia:bootstrap` | `system:masters` |
+| Lodia, only while it sets up its own rights | `lodia:bootstrap` | `system:masters` |
 | a `ComponentCredential` | `system:serviceaccount:kube-system:lodia-<component>`, bound by `lodia:component:<component>` with `ClusterAdmin` | `system:serviceaccounts`, `system:serviceaccounts:kube-system` |
 
 ## Lodia's own marks

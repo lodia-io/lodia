@@ -96,6 +96,7 @@ konnectivity:
 
 Here [external-dns](https://kubernetes-sigs.github.io/external-dns/), 0.22 or newer, keeps the records.
 You can also make them by hand.
+The management cluster has to resolve the names, too, since Lodia checks the endpoint by them.
 
 Make a record before the cluster if you can.
 A resolver that was told once that a name does not exist goes on saying so for a while.

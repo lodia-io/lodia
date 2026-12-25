@@ -58,4 +58,4 @@ So after five failures the rest are left alone, and the alert [`LodiaMaintenance
 
 Install a fixed release, or go back to the old one with `helm rollback`.
 The clusters that hold a place take it at once.
-One that you moved yourself, by an edit or the annotation, holds none: annotate it again.
+One that holds none waits until you annotate it: one that you moved yourself, by an edit or the annotation, or one that broke later.

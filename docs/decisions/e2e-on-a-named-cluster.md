@@ -20,7 +20,7 @@ Decided 2026-10-25.
 
 ## Why
 
-- On 2026-10-20 the tests of an upstream project ran on Segla's production management cluster, because that was the current context.
+- On 2026-10-20 the tests of an upstream project ran on a production management cluster, because that was the current context.
   So this is a check and not advice.
 - A hosted control plane works only if a real kubelet joins it and `logs` and `exec` reach that node.
   No fake shows that.

@@ -24,7 +24,7 @@ Decided 2026-12-01.
 - The prefix comes from a status, which copies what a person can edit.
   Cut back to the class's prefix, it would take the snapshots of every tenant on the class.
 - An answer of 200 is not yet a listing.
-  The SDK reads an empty body or a web page as a listing without objects ([restxml.go](https://github.com/aws/smithy-go/blob/v1.31.2/transport/http/protocol/restxml/restxml.go#L228-L244), [shape_deserializer.go](https://github.com/aws/smithy-go/blob/v1.31.2/transport/http/protocol/internal/xml/shape_deserializer.go#L150-L159)).
+  The SDK reads an empty body, JSON or a web page as a listing without objects ([handle_200_error.go](https://github.com/aws/aws-sdk-go-v2/blob/service/s3/v1.119.2/service/s3/internal/customizations/handle_200_error.go#L54-L59), [restxml.go](https://github.com/aws/smithy-go/blob/v1.31.2/transport/http/protocol/restxml/restxml.go#L228-L244), [shape_deserializer.go](https://github.com/aws/smithy-go/blob/v1.31.2/transport/http/protocol/internal/xml/shape_deserializer.go#L150-L159)).
   With a wrong endpoint Lodia would forget the snapshots and delete none.
 - Twenty workers build every tenant, and a store that hangs must not take them all.
 

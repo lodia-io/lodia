@@ -129,7 +129,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | `GatewayNotFound` | The Gateway does not exist. Create it under the name that the cluster gives. |
 | `GatewayUnsupported` | The listener is missing, has another port or does not pass TLS through. If the Gateway API came after Lodia, restart Lodia. |
 | `RouteNotAccepted` | The Gateway has not taken a route. Often its listener does not allow this namespace. |
-| `HostnameConflict` | Another route, which the message names, took a name first. |
+| `HostnameConflict` | Another cluster or route, which the message names, was first. |
 | `WaitingForLoadBalancer` | A load balancer has [no address yet](../install/addresses.md#when-the-address-does-not-come). |
 | `AddressMismatch` | It has [another address](../install/addresses.md#when-the-address-does-not-come) than the one you named. |
 | `Unverified` | It reports a name and no address: check the address yourself. |
