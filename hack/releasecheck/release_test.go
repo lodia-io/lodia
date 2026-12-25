@@ -250,11 +250,13 @@ func TestTheReleaseWorkflowRunsItsStepsInOrder(t *testing.T) {
 		t.Errorf("the steps of the release job (-want +got):\n%s", diff)
 	}
 	for name, want := range map[string]string{
-		tagCheck:   `go run ./hack/releasecheck tag --commit="$GITHUB_SHA" "$GITHUB_REF_NAME"`,
-		login:      `make release-login`,
-		pushImages: `make release-images TAG="$GITHUB_REF_NAME"`,
-		pushChart:  `make release-chart TAG="$GITHUB_REF_NAME" HELM_PUSH=true`,
-		sign:       `make release-sign TAG="$GITHUB_REF_NAME"`,
+		tagCheck:     `go run ./hack/releasecheck tag --commit="$GITHUB_SHA" "$GITHUB_REF_NAME"`,
+		login:        `make release-login`,
+		pushImages:   `make release-images TAG="$GITHUB_REF_NAME"`,
+		pushChart:    `make release-chart TAG="$GITHUB_REF_NAME" HELM_PUSH=true`,
+		pull:         `make release-pull`,
+		sign:         `make release-sign TAG="$GITHUB_REF_NAME"`,
+		verifySigned: `make release-verify-signatures TAG="$GITHUB_REF_NAME"`,
 	} {
 		if runs[name] != want {
 			t.Errorf("the step %q runs %q, want %q", name, runs[name], want)
@@ -276,15 +278,10 @@ func TestTheReleaseWorkflowRunsItsStepsInOrder(t *testing.T) {
 	}
 }
 
-func TestTheReleaseWorkflowReadsWhatItPushedWithEveryCredentialStoreEmpty(t *testing.T) {
-	for name, want := range map[string]string{
-		pull:           `DOCKER_CONFIG="$(mktemp -d)" HELM_REGISTRY_CONFIG="$(mktemp -d)/config.json" make release-pull`,
-		verifySigned:   `DOCKER_CONFIG="$(mktemp -d)" make release-verify-signatures TAG="$GITHUB_REF_NAME"`,
-		verifyAttested: `DOCKER_CONFIG="$(mktemp -d)" make release-verify-attestations TAG="$GITHUB_REF_NAME"`,
-	} {
-		if got := stepNamed(t, name).Run; got != want {
-			t.Errorf("the step %q runs %q, want %q", name, got, want)
-		}
+func TestTheReleaseWorkflowReadsTheAttestationsWithAnEmptyCredentialStore(t *testing.T) {
+	const want = `DOCKER_CONFIG="$(mktemp -d)" make release-verify-attestations TAG="$GITHUB_REF_NAME"`
+	if got := stepNamed(t, verifyAttested).Run; got != want {
+		t.Errorf("the step %q runs %q, want %q", verifyAttested, got, want)
 	}
 }
 

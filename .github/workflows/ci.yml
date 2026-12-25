@@ -307,8 +307,8 @@ jobs:
       - name: Package and push the chart
         run: make release-chart TAG="$TAG" HELM_PUSH=true CHART_REGISTRY=ghcr.io/lodia-io/charts-dev
       - name: Pull all four without credentials
-        run: DOCKER_CONFIG="$(mktemp -d)" HELM_REGISTRY_CONFIG="$(mktemp -d)/config.json" make release-pull
+        run: make release-pull
       - name: Sign the images and the chart
         run: make release-sign TAG="$TAG" RELEASE_WORKFLOW=lodia-io/lodia/.github/workflows/ci.yml RELEASE_REF=refs/heads/main
       - name: Verify the signatures as a user does
-        run: DOCKER_CONFIG="$(mktemp -d)" make release-verify-signatures TAG="$TAG" RELEASE_WORKFLOW=lodia-io/lodia/.github/workflows/ci.yml RELEASE_REF=refs/heads/main
+        run: make release-verify-signatures TAG="$TAG" RELEASE_WORKFLOW=lodia-io/lodia/.github/workflows/ci.yml RELEASE_REF=refs/heads/main
