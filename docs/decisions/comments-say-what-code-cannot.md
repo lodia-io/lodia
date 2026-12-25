@@ -8,7 +8,8 @@ Decided 2026-12-13.
   That is a limit of etcd, an order of writes that must hold, an attack, a defect upstream, or why the obvious way was not taken.
 - It stands at the line that would surprise, not above the function.
 - What the code, a name, a test or a decision says already needs none, and an exported name needs none for its own sake.
-- A test needs none: its name and its messages say what it holds.
+- A test has none but an `@todo` or a directive: its name and its messages say what it holds.
+  `test/docs` fails on any other.
 - A claim about Kubernetes, etcd or a neighbour keeps its source, at a version.
 - `test/docs` fails on a sentence of more than 30 words and on a comment of more than 80, links not counted.
 - A line of a comment breaks only between sentences, and short sentences share one.
@@ -39,5 +40,5 @@ Decided 2026-12-13.
 
 ## Code
 
-- `test/docs/comments_test.go` — the limits, and where a line breaks.
+- `test/docs/comments_test.go` — the limits, where a line breaks, and that a test has no comment.
 - `.claude/rules/comments.md` — the rule for whoever writes one.

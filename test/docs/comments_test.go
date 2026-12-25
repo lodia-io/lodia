@@ -21,6 +21,7 @@ const maxComment = 80
 var (
 	address   = regexp.MustCompile(`\(?https?://[^\s,)]+[,)]?`)
 	directive = regexp.MustCompile(`^//(go:|nolint|\s*\+|\s*@todo|\s*Copyright |\s*SPDX-)`)
+	todo      = regexp.MustCompile(`^//\s*@todo`)
 	stop      = regexp.MustCompile(`[.!?]\s+`)
 	ended     = regexp.MustCompile(`[.!?:]["')]*$`)
 	apart     = regexp.MustCompile(`^//(\s*$|\t|   | - | \d+\. | \()`)
@@ -44,6 +45,14 @@ func TestACommentIsShortEnoughToRead(t *testing.T) {
 	}
 }
 
+func TestATestHasNoCommentButATodoOrADirective(t *testing.T) {
+	for at, group := range commentsOfTheTests(t) {
+		if line := forbiddenInATest(group); line != "" {
+			t.Errorf("%s: a test has the comment %q: what a reader needs of it goes into a name or the text of a failure", at, line)
+		}
+	}
+}
+
 func TestACommentBreaksOnlyBetweenSentences(t *testing.T) {
 	for at, group := range commentsOfTheCode(t) {
 		if line := broken(group); line != "" {
@@ -54,6 +63,16 @@ func TestACommentBreaksOnlyBetweenSentences(t *testing.T) {
 
 // commentsOfTheCode are the comments of the Go files, by file and line, but for those of tests and of generated files.
 func commentsOfTheCode(t *testing.T) map[string]*ast.CommentGroup {
+	t.Helper()
+	return commentsOf(t, func(name string) bool { return !strings.HasSuffix(name, "_test.go") })
+}
+
+func commentsOfTheTests(t *testing.T) map[string]*ast.CommentGroup {
+	t.Helper()
+	return commentsOf(t, func(name string) bool { return strings.HasSuffix(name, "_test.go") })
+}
+
+func commentsOf(t *testing.T, wanted func(name string) bool) map[string]*ast.CommentGroup {
 	t.Helper()
 	root := filepath.Join("..", "..")
 	out := map[string]*ast.CommentGroup{}
@@ -69,7 +88,7 @@ func commentsOfTheCode(t *testing.T) map[string]*ast.CommentGroup {
 		switch {
 		case entry.IsDir() && (name == ".git" || name == "work"):
 			return filepath.SkipDir
-		case entry.IsDir() || filepath.Ext(name) != ".go" || strings.HasSuffix(name, "_test.go"):
+		case entry.IsDir() || filepath.Ext(name) != ".go" || !wanted(name):
 			return nil
 		}
 		fset := token.NewFileSet()
@@ -86,7 +105,7 @@ func commentsOfTheCode(t *testing.T) map[string]*ast.CommentGroup {
 		t.Fatal(err)
 	}
 	if len(out) == 0 {
-		t.Fatal("the code has no comment")
+		t.Fatal("no file has a comment, not even the licence")
 	}
 	return out
 }
@@ -121,20 +140,37 @@ func broken(group *ast.CommentGroup) string {
 	return ""
 }
 
+func forbiddenInATest(group *ast.CommentGroup) string {
+	for _, c := range group.List {
+		if todo.MatchString(c.Text) {
+			return ""
+		}
+		if !directive.MatchString(c.Text) {
+			return c.Text
+		}
+	}
+	return ""
+}
+
 func TestACommentIsReadAsAPersonReadsIt(t *testing.T) {
 	for _, c := range []struct {
 		name, comment string
 		words         []int
 		broken        string
+		forbidden     string
 	}{
-		{"one sentence", "// One two three.\n", []int{3}, ""},
-		{"a sentence over two lines", "// One two\n// three.\n", []int{3}, "// One two"},
-		{"two sentences on a line", "// One two. etcd three.\n// Four.\n", []int{2, 2, 1}, ""},
-		{"a link over two lines", "// One two\n// (https://example.com/a/b#L1-L2,\n// https://example.com/c),\n// three.\n", []int{3}, "// https://example.com/c),"},
-		{"a link on a line", "// One two\n// (https://example.com/a/b#L1-L2),\n// three.\n", []int{3}, ""},
-		{"a marker", "// One\n// +optional\n", []int{1}, ""},
-		{"a @todo", "// One.\n// @todo: two three (todo.md).\n", []int{1}, ""},
-		{"a list", "// One:\n//   - two\n//   - three\n", []int{3}, ""},
+		{"one sentence", "// One two three.\n", []int{3}, "", "// One two three."},
+		{"a sentence over two lines", "// One two\n// three.\n", []int{3}, "// One two", "// One two"},
+		{"two sentences on a line", "// One two. etcd three.\n// Four.\n", []int{2, 2, 1}, "", "// One two. etcd three."},
+		{"a link over two lines", "// One two\n// (https://example.com/a/b#L1-L2,\n// https://example.com/c),\n// three.\n", []int{3}, "// https://example.com/c),", "// One two"},
+		{"a link on a line", "// One two\n// (https://example.com/a/b#L1-L2),\n// three.\n", []int{3}, "", "// One two"},
+		{"a marker", "// One\n// +optional\n", []int{1}, "", "// One"},
+		{"a @todo", "// One.\n// @todo: two three (todo.md).\n", []int{1}, "", "// One."},
+		{"a @todo that goes on", "// @todo: one (todo.md).\n// Two three.\n", []int{2}, "", ""},
+		{"a list", "// One:\n//   - two\n//   - three\n", []int{3}, "", "// One:"},
+		{"a block", "/* One two. */\n", []int{2}, "", "/* One two. */"},
+		{"a directive", "//go:build e2e\n", []int{0}, "", ""},
+		{"the licence", "// Copyright 2026 The Lodia Authors.\n// SPDX-License-Identifier: Apache-2.0\n", []int{0}, "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			parsed, err := parser.ParseFile(token.NewFileSet(), "a.go", c.comment+"package a\n", parser.ParseComments)
@@ -147,6 +183,9 @@ func TestACommentIsReadAsAPersonReadsIt(t *testing.T) {
 			}
 			if got := broken(group); got != c.broken {
 				t.Errorf("broken at %q, want %q", got, c.broken)
+			}
+			if got := forbiddenInATest(group); got != c.forbidden {
+				t.Errorf("forbidden in a test is %q, want %q", got, c.forbidden)
 			}
 		})
 	}
