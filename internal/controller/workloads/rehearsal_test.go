@@ -1282,7 +1282,7 @@ func TestANewGenerationAfterAFailedVerdictIsRehearsedAtOnce(t *testing.T) {
 
 func TestAChainsSecondMinorIsRehearsedAtTheGenerationTheFirstPassedAt(t *testing.T) {
 	cp := controlPlaneForRehearsal(t)
-	latest136, _ := versions.Latest("1.37")
+	latest137, _ := versions.Latest("1.37")
 	runsAt(t, cp, "v1.36.10")
 	startRehearsal(t, cp)
 	generation := get(t, cp).Generation
@@ -1302,8 +1302,8 @@ func TestAChainsSecondMinorIsRehearsedAtTheGenerationTheFirstPassedAt(t *testing
 		})
 		expectNoCopy(t, cp)
 	}
-	passed(latest136)
-	runsAt(t, cp, latest136)
+	passed(latest137)
+	runsAt(t, cp, latest137)
 	applyStatus(t, cp, "test/upgrade", map[string]any{"kubernetes": map[string]any{"upgrade": map[string]any{"step": string(lodiav1alpha1.UpgradeStepRehearsal), "startTime": "2026-11-20T01:00:00Z"}}})
 	passed(version)
 	if g := get(t, cp).Generation; g != generation {

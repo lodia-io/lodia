@@ -49,7 +49,7 @@ var EtcdArchives = map[string]string{
 	"etcd-v3.5.27-linux-arm64.tar.gz": "1277309f540c5a0329c428f95455c9f76d24f768c8d28fd2753e891c379053fa",
 }
 
-// EtcdImage runs the etcd of a minor step's rehearsal, which needs the etcdctl and the etcdutl in it
+// EtcdImage runs the etcd of a restore's check, and that of a minor step's rehearsal, which needs the etcdctl and the etcdutl in it
 // (https://github.com/etcd-io/etcd/releases/tag/v3.5.27).
 const EtcdImage = "gcr.io/etcd-development/etcd:" + EtcdVersion + "@sha256:8e402d61918b1d847c322c8eb11541884d76f3dbcc267afd98347493269bd007"
 
