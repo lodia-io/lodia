@@ -7,12 +7,14 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -62,6 +64,116 @@ func TestAControlPlaneKeepsItsTenantClientWhileItsKubeconfigStays(t *testing.T) 
 	clients.Forget(key)
 	if of("https://dev-kube-apiserver.team-a.svc:6443") == second {
 		t.Error("a forgotten ControlPlane kept its client")
+	}
+}
+
+func TestAKubeconfigThatNamesAFileOrAProgramIsRefusedBeforeAnythingIsOpened(t *testing.T) {
+	const content = "the operator's own token"
+	existing := filepath.Join(writeFiles(t, map[string][]byte{"token": []byte(content)}), "token")
+	missing := filepath.Join(t.TempDir(), "missing")
+	for _, c := range []struct {
+		field, value string
+		set          func(*clientcmdapi.AuthInfo, *clientcmdapi.Cluster)
+	}{
+		{"tokenFile", existing, func(u *clientcmdapi.AuthInfo, _ *clientcmdapi.Cluster) { u.TokenFile = existing }},
+		{"exec", missing, func(u *clientcmdapi.AuthInfo, _ *clientcmdapi.Cluster) {
+			u.Exec = &clientcmdapi.ExecConfig{Command: missing, APIVersion: "client.authentication.k8s.io/v1", InteractiveMode: clientcmdapi.NeverExecInteractiveMode}
+		}},
+		{"auth-provider", missing, func(u *clientcmdapi.AuthInfo, _ *clientcmdapi.Cluster) {
+			u.AuthProvider = &clientcmdapi.AuthProviderConfig{Name: "oidc", Config: map[string]string{"idp-certificate-authority": missing}}
+		}},
+		{"client-certificate", missing, func(u *clientcmdapi.AuthInfo, _ *clientcmdapi.Cluster) { u.ClientCertificate = missing }},
+		{"client-key", missing, func(u *clientcmdapi.AuthInfo, _ *clientcmdapi.Cluster) { u.ClientKey = missing }},
+		{"certificate-authority", missing, func(_ *clientcmdapi.AuthInfo, c *clientcmdapi.Cluster) { c.CertificateAuthority = missing }},
+	} {
+		for _, entry := range []string{"current", "other"} {
+			t.Run(c.field+" in the "+entry+" entry", func(t *testing.T) {
+				users := map[string]*clientcmdapi.AuthInfo{"current": {}, "other": {}}
+				clusters := map[string]*clientcmdapi.Cluster{"current": {Server: "https://tenant.example"}, "other": {Server: "https://other.example"}}
+				c.set(users[entry], clusters[entry])
+				kubeconfig, err := clientcmd.Write(clientcmdapi.Config{
+					Clusters:       clusters,
+					AuthInfos:      users,
+					Contexts:       map[string]*clientcmdapi.Context{"current": {Cluster: "current", AuthInfo: "current"}},
+					CurrentContext: "current",
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg, err := Config(kubeconfig)
+				if cfg != nil {
+					t.Errorf("Config returned a config for %s, with the token %q", cfg.Host, cfg.BearerToken)
+				}
+				if err == nil || !strings.Contains(err.Error(), c.field) || strings.Contains(err.Error(), c.value) || strings.Contains(err.Error(), content) {
+					t.Errorf("Config returned the error %v, want one that names %s and not what it holds", err, c.field)
+				}
+			})
+		}
+	}
+}
+
+func TestTheRefusalOfAKubeconfigIsTheSameAtEachTry(t *testing.T) {
+	kubeconfig, err := clientcmd.Write(clientcmdapi.Config{
+		Clusters:  map[string]*clientcmdapi.Cluster{"tenant": {Server: "https://tenant.example", CertificateAuthority: "/ca.crt"}},
+		AuthInfos: map[string]*clientcmdapi.AuthInfo{"a": {TokenFile: "/token"}, "b": {ClientKey: "/tls.key"}, "c": {TokenFile: "/token"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 50 {
+		const want = "the kubeconfig has certificate-authority, client-key, tokenFile, and Lodia opens no file and runs no program that a kubeconfig names"
+		if _, err := Config(kubeconfig); err == nil || err.Error() != want {
+			t.Fatalf("Config returned the error %v, want %s", err, want)
+		}
+	}
+}
+
+func TestTheErrorOfAKubeconfigThatClientGoRefusesQuotesNothingOfIt(t *testing.T) {
+	const user = `{"name": "lodia", "user": {"token": "sesame"}}`
+	for name, kubeconfig := range map[string]string{
+		"a user twice": `{"kind": "Config", "apiVersion": "v1", "users": [` + user + `, ` + user + `]}`,
+		"a proxy of an unknown scheme": `{"kind": "Config", "apiVersion": "v1", "current-context": "tenant", "users": [` + user + `], ` +
+			`"clusters": [{"name": "tenant", "cluster": {"server": "https://tenant.example", "proxy-url": "ftp://lodia:sesame@proxy.example"}}], ` +
+			`"contexts": [{"name": "tenant", "context": {"cluster": "tenant", "user": "lodia"}}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Config([]byte(kubeconfig)); err == nil || strings.Contains(err.Error(), "sesame") {
+				t.Errorf("Config returned the error %v, want one that does not quote the token or the password", err)
+			}
+		})
+	}
+}
+
+func TestANullEntryOfAKubeconfigIsPassedOver(t *testing.T) {
+	const entries = `{"kind": "Config", "apiVersion": "__internal", "current-context": "tenant", ` +
+		`"users": {"lodia": {%s}, "null": null}, "clusters": {"tenant": {"server": "https://tenant.example"}, "null": null}, ` +
+		`"contexts": {"tenant": {"cluster": "tenant", "user": "lodia"}, "null": null}}`
+	cfg, err := Config(fmt.Appendf(nil, entries, `"token": "sesame"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Host != "https://tenant.example" || cfg.BearerToken != "sesame" {
+		t.Errorf("Config returned %s with the token %q, want what the other entries hold", cfg.Host, cfg.BearerToken)
+	}
+	for range 100 {
+		if _, err := Config(fmt.Appendf(nil, entries, `"tokenFile": "/token"`)); err == nil || !strings.Contains(err.Error(), "tokenFile") {
+			t.Fatalf("Config returned the error %v, want one that names tokenFile whichever entry comes first", err)
+		}
+	}
+}
+
+func TestTheKubeconfigThatLodiaWritesIsUsed(t *testing.T) {
+	const server = "https://dev-kube-apiserver.team-a.svc:443"
+	kubeconfig, err := certs.Kubeconfig("dev", server, "lodia:operator", []byte("ca"), []byte("certificate"), []byte("key"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Config(kubeconfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Host != server || string(cfg.CAData) != "ca" || string(cfg.CertData) != "certificate" || string(cfg.KeyData) != "key" {
+		t.Errorf("Config returned %s with the CA %q, the certificate %q and the key %q, want what the kubeconfig holds", cfg.Host, cfg.CAData, cfg.CertData, cfg.KeyData)
 	}
 }
 

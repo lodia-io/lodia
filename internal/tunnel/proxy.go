@@ -22,6 +22,8 @@ import (
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sys/unix"
 	"golang.org/x/time/rate"
+
+	"go.lodia.io/lodia/internal/volumewatch"
 )
 
 const (
@@ -87,7 +89,7 @@ func NewProxy(listen, upstream, certDir, caDir, socket string, log *slog.Logger)
 		ShutdownWait:   30 * time.Second,
 		MaxConns:       1000,
 		MaxPerIP:       128,
-		ReloadRetry:    reloadRetry,
+		ReloadRetry:    volumewatch.Retry,
 
 		host:     host,
 		port:     uint16(portNumber),

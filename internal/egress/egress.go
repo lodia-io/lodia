@@ -41,6 +41,8 @@ var private = []netip.Prefix{
 	netip.MustParsePrefix("100.64.0.0/10"),
 	// The clouds' metadata service answers here.
 	netip.MustParsePrefix("169.254.0.0/16"),
+	// Reserved, but Google Cloud gives it to nodes and pods.
+	netip.MustParsePrefix("240.0.0.0/4"),
 	netip.MustParsePrefix("fc00::/7"),
 	netip.MustParsePrefix("fe80::/10"),
 }

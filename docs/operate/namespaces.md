@@ -62,6 +62,8 @@ By default a control plane's pods reach each other, every public address, and an
 etcd's pods also reach any address, a private one too, at the ports of the management cluster's API.
 The pods that copy a `Backup` and rehearse a restore reach the bucket as etcd's do, and only the latter reach the cluster's etcd.
 Nothing else that is private is open.
+Private are `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `169.254.0.0/16`, `240.0.0.0/4`, `fc00::/7` and `fe80::/10`.
+The IPv4 ranges are also closed in the IPv6 form that NAT64 gives them, under `64:ff9b::/96`.
 Lodia limits no pod of yours: give each component that you run there a policy like [the example's](../examples/componentcredential.yaml).
 To allow more, set it in the chart's values.
 It holds for all clusters, whoever edits them, so keep it narrow:
@@ -86,9 +88,10 @@ For something that runs in the management cluster, name its pods by label instea
   On OpenShift it is `[5353]`.
 - `network.managementAPIPorts` is `[443, 6443]`, the ports at which etcd's pods find the management cluster's API.
   If yours moves to another port, add the new one first.
-- `network.blockCIDRs` takes away public addresses that are really yours, such as global IPv6 ranges of your nodes.
+- `network.blockCIDRs` takes away addresses outside the private ranges that are yours, such as the nodes' global IPv6 ranges or a VPC on `198.18.0.0/15`.
   Without it, an API server can reach every pod and node there.
   With a NAT64 prefix of your own, list the private IPv4 ranges as they look under it.
+  On Azure outside AKS, add `168.63.129.16/32`: the platform serves each machine's own settings there.
 
 A change reaches each cluster in its maintenance window.
 

@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -257,6 +258,17 @@ func TestParseTakesOneCertificateWithItsOwnP256Key(t *testing.T) {
 				t.Errorf("Parse took %s: %t (%v), want %t", c.name, err == nil, err, c.taken)
 			}
 		})
+	}
+}
+
+func TestAnEmbeddedPairIsFoundBesideANullUser(t *testing.T) {
+	const kubeconfig = `{"kind": "Config", "apiVersion": "__internal", "users": {"null": null%s}}`
+	cert, key, err := certs.Embedded(fmt.Appendf(nil, kubeconfig, `, "lodia": {"client-certificate-data": "Y2VydA==", "client-key-data": "a2V5"}`))
+	if err != nil || string(cert) != "cert" || string(key) != "key" {
+		t.Errorf("Embedded returned %q, %q and the error %v, want the pair of the user lodia", cert, key, err)
+	}
+	if cert, key, err := certs.Embedded(fmt.Appendf(nil, kubeconfig, "")); err == nil {
+		t.Errorf("Embedded returned %q and %q, want an error where the only user is null", cert, key)
 	}
 }
 

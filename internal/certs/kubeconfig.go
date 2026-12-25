@@ -49,7 +49,9 @@ func Embedded(kubeconfig []byte) (cert, key []byte, err error) {
 		return nil, nil, err
 	}
 	for _, u := range cfg.AuthInfos {
-		return u.ClientCertificateData, u.ClientKeyData, nil
+		if u != nil {
+			return u.ClientCertificateData, u.ClientKeyData, nil
+		}
 	}
 	return nil, nil, errors.New("no user")
 }
