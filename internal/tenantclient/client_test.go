@@ -155,8 +155,10 @@ func TestANullEntryOfAKubeconfigIsPassedOver(t *testing.T) {
 	if cfg.Host != "https://tenant.example" || cfg.BearerToken != "sesame" {
 		t.Errorf("Config returned %s with the token %q, want what the other entries hold", cfg.Host, cfg.BearerToken)
 	}
-	if _, err := Config(fmt.Appendf(nil, entries, `"tokenFile": "/token"`)); err == nil || !strings.Contains(err.Error(), "tokenFile") {
-		t.Errorf("Config returned the error %v, want one that names tokenFile", err)
+	for range 100 {
+		if _, err := Config(fmt.Appendf(nil, entries, `"tokenFile": "/token"`)); err == nil || !strings.Contains(err.Error(), "tokenFile") {
+			t.Fatalf("Config returned the error %v, want one that names tokenFile whichever entry comes first", err)
+		}
 	}
 }
 

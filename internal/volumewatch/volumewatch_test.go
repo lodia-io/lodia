@@ -4,11 +4,14 @@
 package volumewatch
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,12 +26,15 @@ const (
 type loop struct {
 	t      *testing.T
 	log    *slog.Logger
+	logged bytes.Buffer
 	loads  chan struct{}
 	answer chan bool
 }
 
 func newLoop(t *testing.T) *loop {
-	return &loop{t: t, log: slog.New(slog.NewTextHandler(t.Output(), nil)), loads: make(chan struct{}), answer: make(chan bool)}
+	l := &loop{t: t, loads: make(chan struct{}), answer: make(chan bool)}
+	l.log = slog.New(slog.NewTextHandler(io.MultiWriter(t.Output(), &l.logged), nil))
+	return l
 }
 
 func (l *loop) load(ctx context.Context) bool {
@@ -53,13 +59,25 @@ func (l *loop) start(run func(context.Context)) {
 	})
 }
 
-func (l *loop) expect(what string, ok bool) {
+func (l *loop) loading(what string) {
 	l.t.Helper()
 	select {
 	case <-l.loads:
-		l.answer <- ok
 	case <-time.After(waitFor):
 		l.t.Fatalf("no load %s", what)
+	}
+}
+
+func (l *loop) expect(what string, ok bool) {
+	l.t.Helper()
+	l.loading(what)
+	l.answer <- ok
+}
+
+func (l *loop) warned(what string) {
+	l.t.Helper()
+	if n := strings.Count(l.logged.String(), what); n != 1 {
+		l.t.Errorf("%q is in the log %d times, want once", what, n)
 	}
 }
 
@@ -118,7 +136,9 @@ func TestAnErrorOfTheWatchLoadsAgainSinceEventsWereDropped(t *testing.T) {
 	})
 	l.expect("at the start", true)
 	send(t, failures, errors.New("events dropped"))
-	l.expect("after the error", true)
+	l.loading("after the error")
+	l.warned("events dropped")
+	l.answer <- true
 }
 
 func TestWithoutAWatchItLoadsAtOnceAndEveryRetryUntilThereIsOne(t *testing.T) {
@@ -133,7 +153,11 @@ func TestWithoutAWatchItLoadsAtOnceAndEveryRetryUntilThereIsOne(t *testing.T) {
 			return w
 		})
 	})
-	l.expect("without a watch", true)
+	l.loading("without a watch")
+	if attempts != 1 {
+		t.Errorf("the first load came after %d attempts to watch, want one: a change between the two would be lost", attempts)
+	}
+	l.answer <- true
 	l.expect("a retry later, still without a watch", true)
 	l.expect("once there is a watch", true)
 	l.expectNone(10*soon, "with a watch and no event")
@@ -144,8 +168,11 @@ func TestADirectoryThatAppearsLateIsWatchedOnceItExists(t *testing.T) {
 	l := newLoop(t)
 	dir := filepath.Join(t.TempDir(), "volume")
 	l.start(func(ctx context.Context) { Run(ctx, dir, retry, l.log, l.load) })
-	l.expect("before the directory exists", false)
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	l.loading("before the directory exists")
+	l.warned("not watching")
+	err := os.Mkdir(dir, 0o700)
+	l.answer <- false
+	if err != nil {
 		t.Fatal(err)
 	}
 	l.expect("once it exists", true)
@@ -157,7 +184,6 @@ func TestADirectoryThatAppearsLateIsWatchedOnceItExists(t *testing.T) {
 }
 
 func TestAnAttemptThatCannotWatchLeavesNothingOpen(t *testing.T) {
-	const attempts = 50
 	missing := filepath.Join(t.TempDir(), "volume")
 	open := func() int {
 		t.Helper()
@@ -167,13 +193,20 @@ func TestAnAttemptThatCannotWatchLeavesNothingOpen(t *testing.T) {
 		}
 		return len(files)
 	}
-	before := open()
-	for range attempts {
+	attempt := func() {
+		t.Helper()
 		if w := newWatcher(t.Context(), missing, newLoop(t).log); w != nil {
 			t.Fatal("a directory that does not exist is watched")
 		}
 	}
-	if after := open(); after-before >= attempts {
-		t.Errorf("%d files are open after %d attempts, and %d were before them", after, attempts, before)
+	attempt()
+	before := open()
+	for range 50 {
+		attempt()
+	}
+	for deadline := time.Now().Add(waitFor); open() > before; time.Sleep(soon) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d files are open after 50 attempts, and %d were before them", open(), before)
+		}
 	}
 }

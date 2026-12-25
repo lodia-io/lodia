@@ -42,7 +42,7 @@ type Client struct {
 
 var errUnbounded = errors.New("tenantclient bounds the transport of a client only when it is an *http.Transport")
 
-// errUnusable stands for every error of client-go's parser.
+// errUnusable stands for every error of client-go's.
 // Where a name stands twice it quotes the whole list, tokens and keys included
 // (https://github.com/kubernetes/client-go/blob/v0.37.4/tools/clientcmd/api/v1/conversion.go#L77).
 var errUnusable = errors.New("client-go cannot use the kubeconfig, and its reason may quote a token or a key")
