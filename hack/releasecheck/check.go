@@ -121,7 +121,7 @@ func requireTags(ctx context.Context, dir, tag, sha string) error {
 			return err
 		}
 		if strings.TrimSpace(string(kind)) != "tag signed" {
-			problems = append(problems, fmt.Errorf("the tag %s is not annotated and signed: delete it, then git tag -s -m %s %s %s", of.name, of.name, of.name, sha))
+			problems = append(problems, fmt.Errorf("the tag %s is not annotated and signed: make it again with git tag -f -s -m %s %s %s, or cut the next version if it is pushed", of.name, of.name, of.name, sha))
 		}
 	}
 	return errors.Join(problems...)
