@@ -15,11 +15,11 @@ As of December 2026, as each project describes itself:
 | Project | Kubernetes | Datastore | Nodes |
 |---|---|---|---|
 | **Lodia** | upstream | [an etcd per cluster](concepts/etcd.md) | [`kubeadm join`](guides/join-nodes.md), or Cluster API |
-| [Kamaji](https://kamaji.clastix.io/concepts/tenant-control-plane/) | upstream | etcd, MySQL or PostgreSQL, [shared or one per cluster](https://kamaji.clastix.io/concepts/datastore/) | [`kubeadm join`](https://kamaji.clastix.io/concepts/tenant-worker-nodes/), or Cluster API |
+| [Kamaji](https://kamaji.clastix.io/concepts/tenant-control-plane/) | upstream | etcd, MySQL, PostgreSQL or, still experimental, NATS, [shared or one per cluster](https://kamaji.clastix.io/concepts/datastore/) | [`kubeadm join`](https://kamaji.clastix.io/concepts/tenant-worker-nodes/), or Cluster API |
 | [HyperShift](https://github.com/openshift/hypershift/blob/main/ARCHITECTURE.md) | OpenShift | an etcd per cluster | node pools, in a cloud or on [your own machines](https://github.com/openshift/hypershift/blob/main/docs/content/how-to/agent/create-agent-cluster.md) |
-| [k0smotron](https://docs.k0smotron.io/stable/) | k0s | [an etcd per cluster](https://docs.k0smotron.io/stable/etcd/), or [SQL](https://docs.k0smotron.io/stable/ha/) | [k0s join tokens](https://docs.k0smotron.io/stable/join-nodes/), or Cluster API |
+| [k0smotron](https://docs.k0smotron.io/stable/) | k0s | [an etcd per cluster](https://docs.k0smotron.io/stable/etcd/), [SQL](https://docs.k0smotron.io/stable/ha/) or, still experimental, [NATS](https://docs.k0smotron.io/stable/nats/) | [k0s join tokens](https://docs.k0smotron.io/stable/join-nodes/), or Cluster API |
 | [Gardener](https://gardener.cloud/docs/gardener/concepts/architecture/) | upstream | [two etcds per cluster](https://gardener.cloud/docs/gardener/concepts/etcd/) | machines that Gardener creates |
-| [Kubermatic KKP](https://docs.kubermatic.com/kubermatic/main/architecture/) | upstream | an etcd per cluster | machines that KKP creates |
+| [Kubermatic KKP](https://docs.kubermatic.com/kubermatic/main/architecture/) | upstream | an etcd per cluster | machines that KKP creates, or [`kubeadm join`](https://docs.kubermatic.com/kubermatic/main/) |
 | [vCluster](https://www.vcluster.com/docs/vcluster/deploy/worker-nodes/private-nodes/) | upstream | [SQLite, etcd or SQL](https://www.vcluster.com/docs/vcluster/configure/vcluster-yaml/control-plane/components/backing-store/) | the host cluster's, or your own by a join script |
 | [k3k](https://github.com/rancher/k3k/blob/v1.2.1/docs/advanced-usage.md) | K3s | etcd in the server pods | the host cluster's, pods, or your own |
 | [teuto.net's provider](https://github.com/teutonet/cluster-api-provider-hosted-control-plane/blob/v1.8.0/README.md) | upstream | an etcd per cluster | Cluster API machines |

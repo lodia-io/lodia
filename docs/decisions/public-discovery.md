@@ -33,7 +33,7 @@ Decided 2026-12-06.
 
 - The URL is a part of every published tenant's identity, so it should never change.
   If it does, the server moves at once and each tenant in its own window, and in between the clouds refuse its tokens.
-- The documents are written on every pass, also for a tenant that waits for its window: they follow the keys that sign, and restart nothing.
+- The documents are compared on every pass and written where they differ, also for a tenant that waits for its window: they follow the keys that sign, and restart nothing.
 - A tenant changes to its public issuer only once the server has its documents.
   When a quota or a policy that kept them out goes, all tenants that waited restart at once, outside their windows, but for those that also wait for a release.
 - The server goes by the age of the policy and its binding, which an edit does not change.

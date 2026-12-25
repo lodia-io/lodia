@@ -18,7 +18,7 @@ Decided 2026-11-19.
 
 - Users know upstream's fields, and upstream documents them.
   They are copied and not imported, so that whoever imports Lodia's API module gets neither `k8s.io/apiserver` nor another client-go with it.
-- The tenant's administrator, who is [not trusted](who-is-trusted.md), writes the URL that the API server fetches and the expressions that it runs.
+- A platform may take the URL that the API server fetches, and the expressions that it runs, from the tenant's administrator, who is [not trusted](who-is-trusted.md).
   Through the nodes the API server reaches only what that person's pods reach anyway.
   From its own pod it reaches only what [its egress policy](control-plane-pods-locked-down.md) allows.
 - An expression can turn a token into any name, `system:masters` included.

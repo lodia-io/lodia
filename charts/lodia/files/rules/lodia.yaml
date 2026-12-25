@@ -175,7 +175,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "A member of the etcd of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} was restored from the store's snapshots: the writes after the last delta snapshot are lost."
+          summary: "A member of the etcd of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} was restored from the store's snapshots: the writes after the last snapshot are lost."
           runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdmemberrestored
 
       - alert: LodiaEtcdMemberStartedEmpty

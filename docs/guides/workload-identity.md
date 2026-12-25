@@ -44,7 +44,8 @@ Your route goes with it, and pods lose their roles in the clouds.
 
     On a running cluster it replaces the API server's pods twice.
 
-2. Wait until `status.serviceAccount.issuers` lists `https://oidc.example.com/<UID of the ControlPlane>`.
+2. Wait until `status.serviceAccount.issuers` lists `https://oidc.example.com/<UID of the ControlPlane>` first.
+   On a running cluster wait until the old issuer has a `stoppedSigningTime`, too: until then it may still sign.
 3. Register that issuer:
 
     | | What to register | What to run in the cluster |
@@ -62,7 +63,7 @@ To check, open `<issuer>/.well-known/openid-configuration`.
 
 - Give each cloud a token with an audience of its own.
   Never accept `https://kubernetes.default.svc.cluster.local`: every pod has a token for that.
-- An issuer that a cluster used before stays valid for a year.
+- An issuer that a cluster used before stays valid for at least a year.
   Remove a registration once `status.serviceAccount.issuers` no longer lists it, or when you delete the cluster.
 - A cluster that [replaces another](replace.md) has a new UID, and so a new issuer to register.
 - AWS allows 100 OIDC providers in an account until you ask for more.

@@ -10,8 +10,8 @@ Decided 2026-12-06.
 - A change of issuer takes two restarts of the API server.
   After the first every replica accepts the new issuer, and with the second it signs.
   A change back to an issuer that is still accepted takes only the second.
-- An issuer that no longer signs is accepted for another 366 days.
-  `status.serviceAccount.issuers` lists all that are accepted, ten at most, with the one that signs first.
+- An issuer that no longer signs is accepted for at least 366 days.
+  `status.serviceAccount.issuers` lists all that are accepted, with the one that signs first; a change of issuer adds none past ten.
 
 ## Why
 

@@ -17,6 +17,7 @@ kubectl -n team-a get controlplane prod-eu \
 ```
 
 The first prints the step, the second says what went wrong.
+If the first prints nothing, no upgrade is under way: mend what the second names.
 
 ## 2. Mend it
 
@@ -30,7 +31,8 @@ The message of `Rehearsed` says what.
 - **The copy could not run:** an image, a node or a memory limit.
   Lodia tries again by itself.
 
-If the rehearsal is wrong about your cluster, turn it off for the length of this upgrade, with `fleet.maxConcurrentRehearsals: 0` in the chart's values.
+If the rehearsal is wrong about your cluster, set `fleet.maxConcurrentRehearsals: 0` in the chart's values.
+That turns it off for every cluster, so set it back once the step is past `Backup`.
 
 ### Backup
 
@@ -68,6 +70,7 @@ The message of `AddonsApplied` names it.
 `MaintenanceFailed` means that the cluster did not survive a new release of Lodia or another change that you did not make.
 Mend what the message names.
 A newer release reaches this cluster at once.
+Under `Failed` it does not: if a release came with your edit or the annotation, [annotate the cluster again](../install/upgrade.md#how-it-reaches-your-clusters).
 
 ## 4. Go back
 

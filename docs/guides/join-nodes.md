@@ -7,13 +7,14 @@ description: "Join worker nodes to a hosted control plane with kubeadm join, fro
 A node is any Linux machine with a container runtime, `kubelet` and `kubeadm` ([how to install them](https://kubernetes.io/docs/setup/production-environment/tools/kubeadm/install-kubeadm/)).
 Lodia installs nothing on it.
 
-Print the command, with a [kubeconfig](access.md) that has `ClusterAdmin`:
+Print the command, with a [kubeconfig](access.md) that has `ClusterAdmin`.
+Do it on a Linux machine, since there is no `kubeadm` for a Mac, but not on the node, which should never hold that kubeconfig:
 
 ```sh
 kubeadm token create --print-join-command --kubeconfig prod-eu.kubeconfig
 ```
 
-Then run what it printed on the machine, as root.
+Then run what it printed on the node, as root.
 On a machine that was a node before, run `kubeadm reset` first, and delete its old Node: while that one still says `Ready`, the join is refused.
 The labels and taints that you gave it go with it, so note them first.
 
@@ -37,7 +38,7 @@ kubectl --kubeconfig prod-eu.kubeconfig get nodes
     - a load balancer: ports 443 and 8132;
     - a node port: both ports in `status.endpoint`.
 
-    If only the first port is open, the node joins, but `logs`, `exec` and webhooks do not work.
+    If only the first port is open, the node joins, but `logs`, `exec`, webhooks and aggregated APIs such as `metrics.k8s.io` do not work.
     `curl -k https://<the endpoint>/readyz` on the machine should print `ok`.
 
 - **A kubelet** that is not newer than the cluster, and at most three minor versions older.

@@ -1,5 +1,6 @@
 # A ControlPlane behind its own load balancers at names the platform keeps
-# pointing at them, here through external-dns's annotation on each Service
+# pointing at them, here through the annotation of external-dns, 0.22 or
+# newer, on each Service
 # (https://github.com/kubernetes-sigs/external-dns/blob/v0.24.0/docs/annotations/annotations.md?plain=1#L82-L84):
 # a load balancer may report an IP address, several, or a host name, the
 # agents dial konnectivity's name, and pods reach the API's name through

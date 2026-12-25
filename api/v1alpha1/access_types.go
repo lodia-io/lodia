@@ -82,7 +82,7 @@ type KubeconfigAccess string
 const (
 	// KubeconfigAccessClusterAdmin puts the certificate in lodia:cluster-admins.
 	KubeconfigAccessClusterAdmin KubeconfigAccess = "ClusterAdmin"
-	// KubeconfigAccessView puts the certificate in KubeconfigViewersGroup.
+	// KubeconfigAccessView puts the certificate in lodia:viewers.
 	KubeconfigAccessView KubeconfigAccess = "View"
 )
 

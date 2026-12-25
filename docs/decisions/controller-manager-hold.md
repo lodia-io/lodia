@@ -26,7 +26,7 @@ A node is silent once its lease has not changed for 20 seconds by the operator's
 
 - When the link breaks, every kubelet stops renewing its lease while its pods go on.
   The controller manager marks those nodes, and five minutes later evicts [their pods](https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/#taint-based-evictions).
-- Kubernetes stops evicting when all nodes go silent at once, but a taint added before [stays](https://github.com/kubernetes/kubernetes/issues/131481).
+- When most nodes go silent, Kubernetes may stop evicting, but an earlier taint [can stay](https://github.com/kubernetes/kubernetes/issues/131481).
   On 2026-10-20 that cost one node every pod but its DaemonSets'.
 - What removes a machine by order marks its Node first:
   `kubectl drain`, [Cluster API's drain](https://github.com/kubernetes-sigs/cluster-api/blob/v1.15.0/core/reconcilers/machine/machine_controller.go#L939) and [cluster-autoscaler](https://github.com/kubernetes/autoscaler/blob/cluster-autoscaler-1.34.0/cluster-autoscaler/config/flags/flags.go#L177), by default since 1.34, cordon it, and Karpenter [deletes it](https://github.com/kubernetes-sigs/karpenter/blob/v1.15.3/pkg/controllers/nodeclaim/lifecycle/controller.go#L223-L226).

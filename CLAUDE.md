@@ -10,23 +10,25 @@ The fact that frames everything: **controllers never call each other** — each 
   A change that they would notice updates its page in the same commit, and nothing else goes there ([rule](.claude/rules/docs.md)).
 - `docs/decisions/` — why it is built this way, indexed in `docs/decisions/README.md`.
   Read the relevant ones before changing an API, a controller boundary or a security property; a decision is changed in its file, never worked around in code.
+  One decision is one file: a title that states it, `Decided <date>.`, then **Decision**, **Why**, **Rejected** if there was a choice, **Consequences** and **Code**, all as it stands now.
 - `api/v1alpha1` — the comments of the Go types are the API reference: `kubectl explain` prints them, and `make generate` writes `docs/reference/api.md` from them.
 - `test/e2e/README.md` — the gates, and what each proves.
 - `docs/roadmap.md` — what is ready and what comes next.
-- The platform rules of Segla's handbook apply to how we work (https://gitlab.com/segla/handbook/-/blob/main/README.md): decisions in the format of `writing/decisions.md`, documentation layout from `writing/docs-layout.md`.
 
 ## Working from a task
 
-A task's body is its work order (handbook `process/work-orders.md`).
-Read **Authority** first; **Out of scope** is binding.
+A task's body is its work order.
+Read **Authority** first: what it names is decided, and work that would go against it stops.
+**Out of scope** is binding.
 A finding outside it goes to the task's author, who places it in the plan; one that waits on a condition goes to `todo.md`, opening with it ([decision](docs/decisions/todo-holds-what-waits.md)).
 A task is not Done until **Landing** is paid: the docs above, in the same change.
 
 ## Commands
 
 - `make generate` — deepcopy functions, the CRDs in `api/crds/` and `docs/reference/api.md` from `api/`, the CRDs' copies in `charts/lodia/files/crds/`, the copies of the admission policies of `api/policies/` in `charts/lodia/files/policies/`, and the ClusterRole of each package under `internal/controller` in `charts/lodia/files/rbac/` from its `+kubebuilder:rbac` markers; commit the result.
-- `make verify` — the one check whose exit code says a change is done: generated files current, the patch that the e2e suite builds its second operator from still applying (`test/e2e/testdata/build-b.patch`), the modules tidy (`.`, `api/`, which is `go.lodia.io/lodia/api`, `test/monitoring/` and each `test/auditpolicy/<minor>/`), the chart linted and rendered, the release's images built for two platforms with no push and its chart packaged with their digests and rendered, golangci-lint, kube-api-linter on `api/`, the metrics' golden and the alert rules checked by promtool, the rules' promtool tests, the dashboards linted by dashboard-linter, the metric names they and the rules read checked against what Lodia serves, unit and envtest tests, and what a restore relies on in the etcd of each minor Lodia runs, the keys its cleanup deletes and the leases (`make restore-keys`); `helm`, golangci-lint, promtool and dashboard-linter are installed on their own.
-  CI runs it on every pull request in three jobs, `test` for `make test-suites`, `docs` for `make chart verify-release` and `verify` for the rest, and in `verify` `npx --yes --package renovate@44.257.9 -- renovate-config-validator --strict` too; `make verify` does not validate `.github/renovate.json5`, so run that command when the file changes.
+- `make verify` — the one check whose exit code says a change is done: generated files current, the patch that the e2e suite builds its second operator from still applying (`test/e2e/testdata/build-b.patch`), the modules tidy (`api/`, which is `go.lodia.io/lodia/api`, among them), the chart linted and rendered, the release's images built for two platforms with no push and its chart packaged with their digests and rendered, golangci-lint, kube-api-linter on `api/`, the metrics' golden and the alert rules checked by promtool, the rules' promtool tests, the dashboards linted by dashboard-linter, the metric names they and the rules read checked against what Lodia serves, unit and envtest tests, and what a restore relies on in the etcd of each minor Lodia runs, the keys its cleanup deletes and the leases (`make restore-keys`); `helm`, golangci-lint, promtool and dashboard-linter are installed on their own.
+  CI runs it on every pull request in three jobs, `test` for `make test-suites`, `docs` for `make chart verify-release` and `verify` for the rest.
+  Two of CI's checks it leaves out, so run each when what it checks has changed: `make site` in `docs`, for a link or an anchor that leads nowhere, and `npx --yes --package renovate@44.257.9 -- renovate-config-validator --strict` in `verify`, for `.github/renovate.json5`.
 - `make kube-scheduler` — builds kube-scheduler of each minor Lodia runs from the modules in `test/schedulerconfig/` into `work/kube-scheduler/`, unless a binary there already names every module at the version its module gives it; `make test` runs it first and hands the directory to the tests in `LODIA_KUBE_SCHEDULER_DIR`, and a test of the scheduler's file run without it fails with the command to run.
 - `make e2e` — the suite in `test/e2e` against `E2E_KUBECONFIG`, or against a kind cluster of its own that it deletes afterwards; it refuses any other cluster (`docs/decisions/e2e-on-a-named-cluster.md`).
 
@@ -38,4 +40,4 @@ A task is not Done until **Landing** is paid: the docs above, in the same change
 - Other projects are described, never judged: `docs/analysis.md` states what each does and cites it; our reasons live in `docs/decisions/`.
 - No admission webhooks: validation is CEL in the CRD schema, and the requester's check an admission policy the API server evaluates (`docs/decisions/no-admission-webhooks.md`).
 - Nothing in tests or tooling ever targets the current kube context; e2e takes a named kubeconfig or refuses to run.
-- Commits follow conventional commits (`feat:`, `fix:`, `docs:`, `chore:`), signed, with no generated attribution trailers.
+- Commits follow conventional commits (`feat:`, `fix:`, `docs:`, `chore:`), each signed off with `git commit -s`, with no generated attribution trailers.

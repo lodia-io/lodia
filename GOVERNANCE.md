@@ -30,7 +30,7 @@ A contributor becomes a maintainer after showing, over three months or more:
 - reviews of at least five non-trivial pull requests;
 - at least five non-trivial pull requests of their own, merged;
 - the quality of code or documentation that `CONTRIBUTING.md` asks for;
-- an understanding of how the project works: the decisions in `docs/decisions/`, the roadmap's gates, the tests.
+- an understanding of how the project works: the decisions in `docs/decisions/`, the gates in `test/e2e/README.md`, the tests.
 
 An existing maintainer proposes the contributor in a public issue.
 A simple majority of the maintainers approves.
