@@ -34,7 +34,6 @@ Decided 2026-12-01.
 - **A Job in the operator's namespace:** it would need a copy of every tenant's credentials there.
 - **Comparing the bucket that a listing names:** AWS answers for an access point with another name than the one asked ([ListMultipartUploads](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListMultipartUploads.html#API_ListMultipartUploads_ResponseElements)).
   So the check reads the root element alone.
-- **depguard for the rule:** `.golangci.yml` is the same in every Segla repository, so a test holds it.
 
 ## Consequences
 
@@ -47,5 +46,6 @@ Decided 2026-12-01.
 ## Code
 
 - `internal/objectstore` — `CleanPrefix` and `OwnPrefix` say which prefixes it takes, and `s3.go` checks the answers.
-- `internal/objectstore/seam_test.go` — fails on an import of the SDK anywhere else, tests included.
+- `.golangci.yml` — depguard's rule `object-store` refuses an import of the SDK anywhere else, tests included.
+  CI lints for Linux alone, so it does not read the stubs for other systems.
 - `test/e2e/snapshots_test.go` — `TestDeletedTenantSnapshots`.
