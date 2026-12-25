@@ -47,5 +47,5 @@ Decided 2026-12-01.
 
 - `internal/objectstore` — `CleanPrefix` and `OwnPrefix` say which prefixes it takes, and `s3.go` checks the answers.
 - `.golangci.yml` — depguard's rule `object-store` refuses an import of the SDK anywhere else, tests included.
-  CI lints for Linux alone, so it does not read the stubs for other systems.
+  CI lints for Linux and without the tag `race`, so it reads neither the stubs for other systems nor the one test under that tag.
 - `test/e2e/snapshots_test.go` — `TestDeletedTenantSnapshots`.
