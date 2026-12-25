@@ -112,7 +112,7 @@ etcd: ## fetch etcd's release binary at the version etcd-wrapper runs into ETCD_
 	go run ./test/etcdbinary $(ETCD_DIR)
 
 .PHONY: kube-scheduler
-kube-scheduler: ## build kube-scheduler from each module of test/schedulerconfig into KUBE_SCHEDULER_DIR, unless a binary is there whose build info names every module at the version its module's go.mod gives it, each in caches of its own that it then deletes, and print the directory
+kube-scheduler: ## build kube-scheduler from each module of test/schedulerconfig into KUBE_SCHEDULER_DIR, unless a binary is there whose build info names every module at the version its module's go.mod gives it, each in caches of its own that it then deletes and only from a module that go mod tidy leaves as it is, and print the directory
 	go run ./test/schedulerbinary $(KUBE_SCHEDULER_DIR)
 
 .PHONY: test

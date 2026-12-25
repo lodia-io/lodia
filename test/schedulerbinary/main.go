@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Command schedulerbinary builds kube-scheduler from each module of test/schedulerconfig, unless the binary there has the module's versions already, and prints the directory.
+// It refuses to build a module that go mod tidy would change.
 // The tests get it from make test in LODIA_KUBE_SCHEDULER_DIR.
 package main
 
@@ -72,10 +73,17 @@ func build(ctx context.Context, module, binary string) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(caches)) }()
-	cmd := exec.CommandContext(ctx, "go", "build", "-modcacherw", "-o", binary, "k8s.io/kubernetes/cmd/kube-scheduler") //nolint:gosec // G204: the binary is in the directory this program is given, which make test gives it
-	cmd.Dir = module
-	// In caches of its own, which are removed before the next build, so that three minors of Kubernetes never fill those that all other builds share.
-	cmd.Env = append(os.Environ(), "GOCACHE="+filepath.Join(caches, "build"), "GOMODCACHE="+filepath.Join(caches, "mod"))
-	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
-	return cmd.Run()
+	for _, cmd := range []*exec.Cmd{
+		exec.CommandContext(ctx, "go", "mod", "tidy", "-diff", "-modcacherw"),
+		exec.CommandContext(ctx, "go", "build", "-modcacherw", "-o", binary, "k8s.io/kubernetes/cmd/kube-scheduler"), //nolint:gosec // G204: the binary is in the directory this program is given, which make test gives it
+	} {
+		cmd.Dir = module
+		// In caches of its own, which are removed before the next build, so that the minors of Kubernetes never fill those that all other builds share.
+		cmd.Env = append(os.Environ(), "GOCACHE="+filepath.Join(caches, "build"), "GOMODCACHE="+filepath.Join(caches, "mod"))
+		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("%s: %w", cmd, err)
+		}
+	}
+	return nil
 }
