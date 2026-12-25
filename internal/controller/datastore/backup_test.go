@@ -1581,6 +1581,15 @@ func completeRestore(t *testing.T, cp *lodiav1alpha1.ControlPlane, backup *lodia
 	}
 }
 
+func readyNames(t *testing.T, backup *lodiav1alpha1.Backup, holder string) {
+	t.Helper()
+	want := "the Backup goes once ControlPlane " + holder + ", which restores from the Backup, has an encryption configuration of its own and a completed restore"
+	c := meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionReady)
+	if c == nil || c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonCompleted || c.Message != want {
+		t.Fatalf("Backup %s's Ready is %+v, want True, Completed, saying %q", backup.Name, c, want)
+	}
+}
+
 func heldKeys(t *testing.T, backup *lodiav1alpha1.Backup) *corev1.Secret {
 	t.Helper()
 	keys := &corev1.Secret{
@@ -1693,6 +1702,15 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 		c := meta.FindStatusCondition(getBackup(t, ns, name).Status.Conditions, lodiav1alpha1.ConditionCopyDeleted)
 		if c == nil || c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonDeleting || !strings.Contains(c.Message, "ControlPlane "+holder+",") {
 			t.Fatalf("Backup %s's CopyDeleted is %+v, want False, Deleting, held by ControlPlane %s", name, c, holder)
+		}
+	}
+	heldAndKept := func(t *testing.T, name, holder string) {
+		t.Helper()
+		held(t, name)
+		b := getBackup(t, ns, name)
+		readyNames(t, b, holder)
+		if c := meta.FindStatusCondition(b.Status.Conditions, lodiav1alpha1.ConditionCopyDeleted); c != nil {
+			t.Fatalf("Backup %s, whose copy stays, has CopyDeleted %+v, which refuses later restores", name, c)
 		}
 	}
 	released := func(t *testing.T, name string) {
@@ -1952,6 +1970,7 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 		}
 		pass(t, r, b.Name)
 		held(t, b.Name)
+		readyNames(t, getBackup(t, ns, b.Name), "foreground")
 		if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(keys), keys); err != nil || keys.DeletionTimestamp.IsZero() || !controllerutil.ContainsFinalizer(keys, lodiav1alpha1.RestoreSourceFinalizer) {
 			t.Fatalf("%s is not held while its restore lacks the keys: %v, %v", keys.Name, err, keys.Finalizers)
 		}
@@ -2003,11 +2022,33 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 		}
 		late := getControlPlane(t, ns, "late-background")
 		pass(t, r, b.Name)
-		held(t, b.Name)
+		heldAndKept(t, b.Name, "late-background")
 		ownKeys(t, late)
 		pass(t, r, b.Name)
-		held(t, b.Name)
+		heldAndKept(t, b.Name, "late-background")
 		completeRestore(t, late, b)
+		pass(t, r, b.Name)
+		released(t, b.Name)
+	})
+	t.Run("a Backup whose copy stays names once each restore that holds it", func(t *testing.T) {
+		b, _ := backup(t, "kept-twice", func(b *lodiav1alpha1.Backup) {
+			b.Annotations[lodiav1alpha1.KeepSnapshotsAnnotation] = "true"
+		})
+		first, second := restoring(t, "kept-twice-a", b.Name), restoring(t, "kept-twice-b", b.Name)
+		deleteBackup(t, b.Name)
+		pass(t, r, b.Name)
+		heldAndKept(t, b.Name, first.Name)
+		said := getBackup(t, ns, b.Name).ResourceVersion
+		pass(t, r, b.Name)
+		if now := getBackup(t, ns, b.Name).ResourceVersion; now != said {
+			t.Errorf("a pass that found the same holder wrote Backup %s", b.Name)
+		}
+		ownKeys(t, first)
+		completeRestore(t, first, b)
+		pass(t, r, b.Name)
+		heldAndKept(t, b.Name, second.Name)
+		ownKeys(t, second)
+		completeRestore(t, second, b)
 		pass(t, r, b.Name)
 		released(t, b.Name)
 	})

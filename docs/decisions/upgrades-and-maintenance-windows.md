@@ -31,15 +31,15 @@ Lodia never writes `spec`: an automatic patch moves `status.target.version`.
 
 - A window keeps a restart that nobody asked for out of the working day.
   What its owner starts, they start when it suits them.
-- **An edit brings the waiting release with it**, since only the release that runs can render the edit.
+- **An edit brings the waiting release with it**, since only the running release can render it.
 - **A restored etcd member** comes back at revisions that the API server has already seen, since etcd-backup-restore [does not raise them](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/snapshot/restorer/restorer.go#L240-L248).
   Until it restarts, the API server lists objects that are gone and misses new writes.
   Here the wait is the defect.
 - **A certificate that left the client CA bundle** still holds the requests that it opened, such as a watch or an `exec`, until their API server stops.
   Before that a leaked credential is not cut off.
-- **Neither of these two takes a slot.**
-  No release renders them, and a limit would only make real repairs wait for each other.
-- **A moved endpoint** has already brought the disruption that a window would put off: until the roll, the tenant's pods call the API at the old address.
+- **Neither takes a slot.**
+  No release renders them, and a limit would make repairs wait for each other.
+- **A moved endpoint** has already brought the disruption that a window would put off: until the roll, pods call the API at the old address.
 - **A renewed certificate** can wait for a release, since the old one is valid for another third of its life.
 - **`spec` has one writer, its owner.**
   A GitOps tool would take back a version that Lodia wrote there.
@@ -48,14 +48,13 @@ Lodia never writes `spec`: an automatic patch moves `status.target.version`.
 
 - **Minor upgrades that Lodia starts:** a minor can drop an API that a workload uses, so the owner asks for each in `spec.version`.
 - **An endpoint's move that a waiting tenant renders without a grant:** two controllers would patch an address into the objects of another release.
-- **A reason in `status.target`:** it repeated `Progressing`, the one place that says why a change waits.
+- **A reason in `status.target`:** it repeated `Progressing`, which says why a change waits.
 
 ## Consequences
 
 - A repair also reaches a tenant that waits for a release, if that release knows its version.
-  A refused file does not hold it up.
-  Only the repair's annotation goes into the stored Deployment, on which the pods restart.
-- Both repairs wait for `CertificatesReady` and `DatastoreReady`, and while a file of that Deployment is missing or another owner's.
+  A refused write of a file or of the Deployment does not stop it: only its annotation goes into the stored one, on which the pods restart.
+- Both repairs wait for `CertificatesReady` and `DatastoreReady`, and while a file of that Deployment is missing or another owner's, or the Deployment's write gets no answer.
 - A renewal restarts etcd and the API server outside the window, [about every eight months](../guides/rotate-credentials.md).
 
 ## Code

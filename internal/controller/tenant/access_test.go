@@ -153,6 +153,30 @@ func TestARefusalOfABindingKeepsAccessReadyTrueWhileTheBindingStands(t *testing.
 	}
 }
 
+func TestARefusalOfABindingStaysTrueThroughAWaitForTheAPIServer(t *testing.T) {
+	const binding = "lodia:kubelet-api-admins"
+	refused := "ClusterRoleBinding " + binding + " is refused by the tenant's API server; the reason is in Lodia's log"
+	cp, admin, r := boundTenant(t, "tenant-access-refused-wait")
+	editByHand(t, admin, []string{"ClusterRoleBinding " + binding})
+	refuseBinding(t, admin, binding, admissionregistrationv1.Create, admissionregistrationv1.Update)
+	if err := passWith(t, r, cp); err == nil {
+		t.Fatal("a pass whose binding the tenant refused succeeded")
+	}
+	expectAccessRefused(t, cp, metav1.ConditionTrue, allBound+"; "+refused, cp.Generation)
+
+	applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAPIServerReady, map[string]any{"conditions": []any{conditionAt(lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, cp.Generation)}})
+	if err := passWith(t, r, cp); err != nil {
+		t.Fatal(err)
+	}
+	expectNow(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer)
+
+	setAPIServerReady(t, cp)
+	if err := passWith(t, r, cp); err == nil {
+		t.Fatal("a pass whose binding the tenant refused succeeded")
+	}
+	expectAccessRefused(t, cp, metav1.ConditionTrue, allBound+"; "+refused, cp.Generation)
+}
+
 func TestATenantsWebhookThatRefusesTheBindingsIsNamedByAccessReady(t *testing.T) {
 	cp, admin, r := boundTenant(t, "tenant-access-webhook")
 	for _, c := range []struct {
