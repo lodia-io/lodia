@@ -44,9 +44,6 @@ const (
 	FieldManager = "lodia/" + Name
 )
 
-// waitPeriod is for what no event reports: the addons' pods on the nodes, a ConfigMap that kube-apiserver writes again, and a Secret that is missing or not this ControlPlane's.
-const waitPeriod = time.Minute
-
 // noAccess is the addons' wait for the access, whatever AccessReady says of it.
 const noAccess = "AccessReady is not True for this generation"
 
@@ -59,9 +56,10 @@ type Reconciler struct {
 	Reader client.Reader
 	Record *consistency.Record
 	// Secrets reads copies (internal/secretcache), since the cache drops the data.
-	Secrets     client.Reader
-	Events      events.EventRecorder
-	Clock       clock.PassiveClock
+	Secrets client.Reader
+	Events  events.EventRecorder
+	Clock   clock.PassiveClock
+	// ApplyPeriod brings the next pass where no event does: for what changes inside the tenant, and for a Secret that is missing or not this ControlPlane's.
 	ApplyPeriod time.Duration
 	// SignerPropagation is how long a change of the client CA bundle may take to reach every API server, as pki.Part has it.
 	SignerPropagation time.Duration
@@ -177,7 +175,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 		if err := r.wait(ctx, cp, stored, lodiav1alpha1.ReasonWaitingForAccess, unusable, access); err != nil {
 			return ctrl.Result{}, err
 		}
-		return ctrl.Result{RequeueAfter: min(waitPeriod, r.ApplyPeriod)}, nil
+		return ctrl.Result{RequeueAfter: r.ApplyPeriod}, nil
 	}
 	trust, err := r.clientTrust(ctx, cp)
 	if err != nil {
@@ -279,7 +277,7 @@ func (r *Reconciler) addons(ctx context.Context, cp, stored *lodiav1alpha1.Contr
 	if err := r.applyStatus(ctx, cp, stored, addons, found, rollsOut); err != nil || syncErr != nil {
 		return ctrl.Result{}, errors.Join(syncErr, err)
 	}
-	return r.next(previous(cp, available.Type)), nil
+	return ctrl.Result{RequeueAfter: r.ApplyPeriod}, nil
 }
 
 // hold is a pass before the running revision is granted (docs/decisions/release-by-grant.md).
@@ -349,14 +347,7 @@ func (r *Reconciler) hold(ctx context.Context, cp, stored *lodiav1alpha1.Control
 	if err := r.applyStatus(ctx, cp, stored, lodiav1alpha1.AddonsStatus{}, found, rollsOut); err != nil || refused != nil {
 		return ctrl.Result{}, errors.Join(refused, err)
 	}
-	return r.next(previous(cp, available.Type)), nil
-}
-
-func (r *Reconciler) next(available metav1.Condition) ctrl.Result {
-	if available.Status != metav1.ConditionTrue {
-		return ctrl.Result{RequeueAfter: min(waitPeriod, r.ApplyPeriod)}
-	}
-	return ctrl.Result{RequeueAfter: r.ApplyPeriod}
+	return ctrl.Result{RequeueAfter: r.ApplyPeriod}, nil
 }
 
 func at(c metav1.Condition, generation int64) metav1.Condition {

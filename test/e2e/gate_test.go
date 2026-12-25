@@ -85,6 +85,7 @@ const (
 	apiLoop                 = "apiloop"
 	writeLoop               = apiLoop + "-write"
 	readyWithin             = 90 * time.Second
+	repairedWithin          = 2 * time.Minute
 )
 
 var (
@@ -105,10 +106,13 @@ var everyNamespaceHolds = []string{"ConfigMap kube-root-ca.crt", "ServiceAccount
 
 func TestPhase1Gate(t *testing.T) {
 	var (
-		k8s    client.WithWatch
-		access *tenantAccess
-		node   string
-		loop   reference.NamedTagged
+		k8s        client.WithWatch
+		access     *tenantAccess
+		node       string
+		loop       reference.NamedTagged
+		coreDNS    = &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: metav1.NamespaceSystem, Name: "coredns"}}
+		deletedAt  time.Time
+		generation int64
 	)
 	key := client.ObjectKey{Namespace: gateTenant, Name: controlPlane}
 	f := features.New("the phase 1 gate on kind").
@@ -201,12 +205,58 @@ func TestPhase1Gate(t *testing.T) {
 			credentialEndsAtItsDeletion(ctx, t, kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig()), k8s, key, loop)
 			return ctx
 		}).
+		Assess("with every addon available, somebody deletes the tenant's Deployment coredns", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			until(ctx, t, 3*time.Minute, "AddonsAvailable=True", func(ctx context.Context) error {
+				cp := &lodiav1alpha1.ControlPlane{}
+				if err := k8s.Get(ctx, key, cp); err != nil {
+					return err
+				}
+				if c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionAddonsAvailable); c == nil || c.Status != metav1.ConditionTrue || c.ObservedGeneration != cp.Generation {
+					return fmt.Errorf("AddonsAvailable is %+v at generation %d", c, cp.Generation)
+				}
+				generation = cp.Generation
+				return nil
+			})
+			if err := access.client.Get(ctx, client.ObjectKeyFromObject(coreDNS), coreDNS); err != nil {
+				t.Fatal(err)
+			}
+			deletedAt = time.Now()
+			if err := access.client.Delete(ctx, coreDNS); err != nil {
+				t.Fatal(err)
+			}
+			return ctx
+		}).
 		Assess("a pod runs on the node, and logs, exec and port-forward reach it through the konnectivity tunnel", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			throughKonnectivity(ctx, t, cfg, k8s, key, access, node)
 			return ctx
 		}).
 		Assess("the control plane's pods reach what their NetworkPolicies admit and nothing else", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			egressHolds(ctx, t, cfg, k8s, key, access, node)
+			return ctx
+		}).
+		Assess("the Deployment coredns is back by itself within "+repairedWithin.String()+" of its deletion, with no change of the ControlPlane", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			back := &appsv1.Deployment{}
+			until(ctx, t, repairedWithin, "Deployment coredns is back", func(ctx context.Context) error {
+				if err := access.client.Get(ctx, client.ObjectKeyFromObject(coreDNS), back); err != nil {
+					return err
+				}
+				if back.UID == coreDNS.UID {
+					return errors.New("it is still the one that was deleted")
+				}
+				return nil
+			})
+			took := back.CreationTimestamp.Sub(deletedAt)
+			t.Logf("Deployment coredns came back %s after its deletion", took)
+			if took > repairedWithin {
+				t.Errorf("Deployment coredns came back %s after its deletion, want within %s", took, repairedWithin)
+			}
+			cp := &lodiav1alpha1.ControlPlane{}
+			if err := k8s.Get(ctx, key, cp); err != nil {
+				t.Fatal(err)
+			}
+			if cp.Generation != generation {
+				t.Errorf("the ControlPlane went from generation %d to %d, which has Tenant look by itself", generation, cp.Generation)
+			}
 			return ctx
 		}).
 		Assess("an API server rollout loses no request from outside or inside the tenant, whose kubernetes endpoints never go empty", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {

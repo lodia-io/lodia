@@ -4,7 +4,7 @@ Decided 2026-10-25.
 
 ## Decision
 
-- **Tenant looks at its objects when something that they are rendered from changes, and every ten minutes, and applies those that are not as rendered.**
+- **Tenant looks at its objects when something that they are rendered from changes, and every minute, and applies those that are not as rendered.**
   Lodia opens no watch in a tenant.
   A new certificate or CA alone brings no pass, since Tenant watches none of those Secrets: the next pass takes it up.
 - **An object is as rendered while it has each value of the render, and Lodia's entry in `managedFields` names the same fields.**
@@ -45,10 +45,10 @@ Decided 2026-10-25.
 
 ## Consequences
 
-- Repair is not instant: a CoreDNS that somebody deletes comes back within ten minutes.
+- Repair is not instant: a CoreDNS that somebody deletes comes back within a minute.
   While a tenant waits for [a release](release-by-grant.md), Tenant only makes again what is missing.
-- An autoscaler that changes the replicas of CoreDNS is set back by the next pass.
-- What a webhook or a policy of the cluster changes in the render is sent again in every pass.
+- An autoscaler that changes the replicas of CoreDNS is set back within a minute.
+- What a webhook or a policy of the cluster changes in the render is sent again every minute.
   One that would refuse an object as it stands is met only with its next change.
 - Another owner's object under a name that Lodia renders keeps Lodia's out until it is deleted, and `AddonsApplied` names it.
 

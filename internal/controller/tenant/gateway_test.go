@@ -725,8 +725,8 @@ func TestASecretTenantCannotUseIsReportedAndNothingIsWritten(t *testing.T) {
 							t.Errorf("a pass whose %s %s wrote %s", name, breakage.message, entry)
 						}
 					}
-					if result.RequeueAfter != time.Minute {
-						t.Errorf("while %s %s, the pass requeues after %s, want a minute", name, breakage.message, result.RequeueAfter)
+					if result.RequeueAfter != time.Hour {
+						t.Errorf("while %s %s, the pass requeues after %s, want the apply period", name, breakage.message, result.RequeueAfter)
 					}
 					for _, conditionType := range []string{lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ConditionAddonsAvailable} {
 						expectNow(t, cp, conditionType, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)

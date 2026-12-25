@@ -176,7 +176,7 @@ func secretsHolding(objects ...*corev1.Secret) client.Client {
 }
 
 func looker(at time.Time, copies, live client.Reader) *Reconciler {
-	return &Reconciler{Secrets: copies, Reader: live, Clock: clocktesting.NewFakePassiveClock(at), SignerPropagation: 5 * time.Minute}
+	return &Reconciler{Secrets: copies, Reader: live, Clock: clocktesting.NewFakePassiveClock(at), SignerPropagation: 5 * time.Minute, ApplyPeriod: time.Hour}
 }
 
 func trustIn(t *testing.T, r *Reconciler, cp *lodiav1alpha1.ControlPlane) *clientTrust {
@@ -212,8 +212,8 @@ func TestTheLookDecidesAccessReadyOnlyOnAnAnswer(t *testing.T) {
 		{"the read without an answer over a False AccessReady", []metav1.Condition{binding}, unanswered, nil, boundNow, true, false, 0},
 		{"the read without an answer and no AccessReady", nil, unanswered, nil, boundNow, true, false, 0},
 		{"the read refused", []metav1.Condition{kept}, answerStatus(http.StatusForbidden, metav1.StatusReasonForbidden), nil, refusedNow, false, false, 0},
-		{"the ConfigMap missing", []metav1.Condition{kept}, answerStatus(http.StatusNotFound, metav1.StatusReasonNotFound), nil, boundNow, false, false, time.Minute},
-		{"the ConfigMap gone before the write", []metav1.Condition{kept}, answerFile(""), answerStatus(http.StatusNotFound, metav1.StatusReasonNotFound), boundNow, false, false, time.Minute},
+		{"the ConfigMap missing", []metav1.Condition{kept}, answerStatus(http.StatusNotFound, metav1.StatusReasonNotFound), nil, boundNow, false, false, time.Hour},
+		{"the ConfigMap gone before the write", []metav1.Condition{kept}, answerFile(""), answerStatus(http.StatusNotFound, metav1.StatusReasonNotFound), boundNow, false, false, time.Hour},
 		{"the write without an answer", []metav1.Condition{kept}, answerFile(""), unanswered, kept, true, false, 0},
 		{"the write without an answer over a False AccessReady", []metav1.Condition{binding}, answerFile(""), unanswered, boundNow, true, false, 0},
 		{"the write without an answer and no AccessReady", nil, answerFile(""), unanswered, boundNow, true, false, 0},
