@@ -58,7 +58,7 @@ konnectivity:
     service.beta.kubernetes.io/azure-load-balancer-ipv4: 203.0.113.30
 ```
 
-The public IP has to be in the resource group of the management cluster, or in the one that `service.beta.kubernetes.io/azure-load-balancer-resource-group` names.
+The public IP has to be in the node resource group of the management cluster, which `az aks show` calls `nodeResourceGroup`, or in the one that `service.beta.kubernetes.io/azure-load-balancer-resource-group` names.
 
 ### AWS
 
@@ -94,7 +94,7 @@ konnectivity:
     external-dns.kubernetes.io/hostname: konnectivity.prod-eu.example.com
 ```
 
-Here [external-dns](https://kubernetes-sigs.github.io/external-dns/) keeps the records.
+Here [external-dns](https://kubernetes-sigs.github.io/external-dns/), 0.22 or newer, keeps the records.
 You can also make them by hand.
 
 Make a record before the cluster if you can.
