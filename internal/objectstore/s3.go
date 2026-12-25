@@ -5,6 +5,7 @@ package objectstore
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -329,6 +330,10 @@ func keyErrors(errs []s3types.Error, answer middleware.Metadata) error {
 		}
 		return fmt.Sprintf("%s: %s", key, aws.ToString(e.Message))
 	}
+	// Ceph answers in the order in which it finishes, and a message that changes with each try brings the next try at once.
+	slices.SortFunc(errs, func(a, b s3types.Error) int {
+		return cmp.Or(cmp.Compare(aws.ToString(a.Key), aws.ToString(b.Key)), cmp.Compare(aws.ToString(a.VersionId), aws.ToString(b.VersionId)))
+	})
 	for _, e := range errs {
 		if refusal(aws.ToString(e.Code), 0) {
 			return &Refused{

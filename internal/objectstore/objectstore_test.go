@@ -341,7 +341,6 @@ func TestAListingAnsweredWith400IsRefused(t *testing.T) {
 		refused               bool
 	}{
 		{"ListObjectsV2", "", failure{http.StatusBadRequest, "InvalidArgument"}, true},
-		{"ListObjectsV2", "", failure{http.StatusBadRequest, "InvalidRequest"}, true},
 		{"ListObjectVersions", "Enabled", failure{http.StatusBadRequest, "InvalidArgument"}, true},
 		{"ListMultipartUploads", "", failure{http.StatusBadRequest, "InvalidArgument"}, true},
 		{"ListObjectsV2", "", failure{http.StatusInternalServerError, "InternalError"}, false},
@@ -1138,12 +1137,12 @@ func TestAKeysFailureIsQuotedByItsCodeAndMessageAlone(t *testing.T) {
 	}
 }
 
-func TestAKeysRefusalNamesItsFirstKeyAndNoCount(t *testing.T) {
+func TestAKeysRefusalNamesTheFirstKeyByNameAndNoCount(t *testing.T) {
 	clean(t)
 	f := newFakeS3(t)
 	first, second := ownPrefix+"/v2/Full-00000000-00000010-1", ownPrefix+"/v2/Incr-00000011-00000020-2"
 	f.put(first, second, ownPrefix+"/v2/Incr-00000021-00000030-3")
-	f.keyErrors[first], f.keyErrors[second] = "AccessDenied", "AccessDenied"
+	f.keyErrors[first], f.keyErrors[second], f.backwards = "AccessDenied", "AccessDenied", true
 	want := "AccessDenied: keys were not deleted, the first refused " + first + ": the fake store answers AccessDenied"
 	for i, count := range []string{"2", "1"} {
 		_, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))

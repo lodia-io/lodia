@@ -34,6 +34,7 @@ type fakeS3 struct {
 	canned       map[string]canned
 	keyErrors    map[string]string
 	sticky       map[string]bool
+	backwards    bool
 	ignorePrefix bool
 	finishing    bool
 	replace      map[string]func(string) string
@@ -378,6 +379,9 @@ func (f *fakeS3) deleteObjects(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Amz-Id-2", deleteHostID)
 	var b strings.Builder
 	fmt.Fprintf(&b, `<DeleteResult xmlns="%s">`, s3Namespace)
+	if f.backwards {
+		slices.Reverse(request.Objects)
+	}
 	for _, object := range request.Objects {
 		if code, ok := f.keyErrors[object.Key]; ok {
 			fmt.Fprintf(&b, `<Error><Key>%s</Key><VersionId>%s</VersionId><Code>%s</Code><Message>the fake store answers %s</Message></Error>`, escaped(object.Key), object.VersionID, code, code)
