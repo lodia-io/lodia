@@ -27,6 +27,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes"
@@ -375,8 +376,8 @@ func TestStructuredAuthenticationOnKind(t *testing.T) {
 				"the claim rule": {"sub": "bob", "tenant": "other", "roles": []string{"dev"}},
 				"the user rule":  {"sub": "bob", "tenant": "acme", "roles": []string{"suspended"}},
 			} {
-				if refused, err := login(ctx, access, issuers.token(t, "first", claims)); err == nil {
-					t.Errorf("%s lets %+v in", rule, refused)
+				if user, err := login(ctx, access, issuers.token(t, "first", claims)); !apierrors.IsUnauthorized(err) {
+					t.Errorf("a token against %s is answered %+v and %v, want 401 Unauthorized", rule, user, err)
 				}
 			}
 			var plain authenticationv1.UserInfo
@@ -394,8 +395,8 @@ func TestStructuredAuthenticationOnKind(t *testing.T) {
 				"the group system:masters":       {"sub": "bob", "groups": []string{"system:masters"}},
 				"the group lodia:cluster-admins": {"sub": "bob", "groups": []string{"lodia:cluster-admins"}},
 			} {
-				if refused, err := login(ctx, access, issuers.token(t, "verbatim", claims)); err == nil {
-					t.Errorf("the reserved names let a token mapped to %s in as %+v", name, refused)
+				if user, err := login(ctx, access, issuers.token(t, "verbatim", claims)); !apierrors.IsUnauthorized(err) {
+					t.Errorf("a token mapped to %s, a reserved name, is answered %+v and %v, want 401 Unauthorized", name, user, err)
 				}
 			}
 			return ctx
@@ -420,8 +421,8 @@ func TestStructuredAuthenticationOnKind(t *testing.T) {
 				if _, err := login(ctx, access, issuers.token(t, "second", alice)); err != nil {
 					return err
 				}
-				if _, err := login(ctx, access, issuers.token(t, "first", alice)); err == nil {
-					return fmt.Errorf("the first issuer's token still logs in")
+				if _, err := login(ctx, access, issuers.token(t, "first", alice)); !apierrors.IsUnauthorized(err) {
+					return fmt.Errorf("the first issuer's token is answered %v, want 401 Unauthorized", err)
 				}
 				return nil
 			})
