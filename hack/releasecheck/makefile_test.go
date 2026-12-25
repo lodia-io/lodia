@@ -192,6 +192,9 @@ func TestTheMakefileVerifiesTheImagesAndTheChartOfTheRelease(t *testing.T) {
 	for _, reference := range references {
 		attest = append(attest, "gh attestation verify oci://"+reference+" "+attested)
 	}
+	for _, file := range []string{"lodiactl-Darwin-arm64", "lodiactl-Linux-x86_64"} {
+		attest = append(attest, "gh attestation verify "+filepath.Join(box.release, "lodiactl", file)+" "+attested)
+	}
 
 	writeIndexes(nil)
 	for _, tt := range []struct {
@@ -237,6 +240,23 @@ func TestTheMakefileVerifiesTheImagesAndTheChartOfTheRelease(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestLodiactlIsBuiltUnderTheNameThatUnameGivesEachSystem(t *testing.T) {
+	box := newToolbox(t, map[string]string{"go": "#!/bin/sh\necho \"$CGO_ENABLED $GOOS/$GOARCH $5 $6\" >> \"$CALLS\"\n"})
+
+	got, output, err := box.run(0, nil, "release-lodiactl")
+
+	dir := filepath.Join(box.release, "lodiactl")
+	want := lines(
+		"0 darwin/arm64 "+dir+"/lodiactl-Darwin-arm64 ./cmd/lodiactl",
+		"0 darwin/amd64 "+dir+"/lodiactl-Darwin-x86_64 ./cmd/lodiactl",
+		"0 linux/arm64 "+dir+"/lodiactl-Linux-aarch64 ./cmd/lodiactl",
+		"0 linux/amd64 "+dir+"/lodiactl-Linux-x86_64 ./cmd/lodiactl",
+	)
+	if got != want || err != nil {
+		t.Errorf("built %q and failed with %v and %q, want %q", got, err, output, want)
 	}
 }
 

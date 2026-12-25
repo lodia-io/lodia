@@ -4,7 +4,7 @@ Decided 2026-10-25.
 
 ## Decision
 
-- **What ships:** three images and the chart, all in `ghcr.io/lodia-io`.
+- **What ships:** three images and the chart in `ghcr.io/lodia-io`, and [`lodiactl`](short-lived-kubeconfigs.md) as files of the GitHub release.
   `ko` builds the images for amd64 and arm64 on distroless, each with [an SBOM](https://ko.build/features/sboms/), and the chart names them by digest.
 - **`lodia-signer` and `lodia-exec` change only with what they are built from:** `.ko.yaml` keeps out the commit that Go [writes](https://pkg.go.dev/cmd/go@go1.27.5#hdr-Compile_packages_and_dependencies) into programs.
 - **Two tags at one commit** cut it, `v<version>` and `api/v<version>`, both signed by the maintainer.
@@ -13,7 +13,7 @@ Decided 2026-10-25.
 - **The tag is checked before it is pushed**, with `make release-check`, and again by the workflow.
   Its commit has to be on `main`, with CI and every nightly green at it.
 - **The GitHub release comes last.**
-  The workflow pushes all four, pulls them with no credentials, signs them, attests where they came from, and [verifies all that](../install/verify.md) as a user does.
+  The workflow pushes all four, pulls them with no credentials, signs them, attests where they and `lodiactl` came from, and [verifies all that](../install/verify.md) as a user does.
 - **The signature needs no key:** it names the workflow and the tag, through GitHub's OIDC.
 - **Each commit of `main` is published, too**, once all of `ci.yml` is green at it: the same images and chart, signed.
   Its version is `0.0.0-<time>-<commit>`, [Go's form](https://go.dev/ref/mod#pseudo-versions) for a commit with no release before it, and its chart goes to `charts-dev`.
@@ -49,7 +49,7 @@ Decided 2026-10-25.
 
 - A breaking change is a pull request whose title has a `!`.
   Without one the next release takes over the tenants of the last, which [a nightly test](../../test/e2e/README.md#what-each-run-proves) holds.
-  The release notes are GitHub's list of pull request titles, so the maintainer writes above it what is new and what to do before the upgrade.
+  Above GitHub's list of pull requests the maintainer writes what is new and what to do first.
 - etcd-druid's chart, image and Go module move in one pull request.
   [People apply its CRDs](../install/upgrade.md) before the upgrade, and the release notes say when.
 - Not built: OpenSSF's Scorecard, published from CI.

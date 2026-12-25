@@ -14,7 +14,7 @@
     "One ControlPlane (lodia.io/v1alpha1) describes one cluster. The kind of its endpoint, everything in networking and datastoreClassName cannot change later: settle them with the user first.",
     "Lodia makes no machines and installs no network plugin. Nodes join with kubeadm; to have Cluster API make them, use cluster-api-provider-lodia.",
     "When a ControlPlane does not work, read the message of its Ready condition first, and look the reason up in docs/reference/conditions.md.",
-    "A person gets a kubeconfig through a KubeconfigRequest, and a component hosted beside the cluster a token through a ComponentCredential: docs/guides/access.md has both.",
+    "A person gets a kubeconfig with lodiactl kubeconfig, and a component hosted beside the cluster a token through a ComponentCredential: docs/guides/access.md has both.",
     "Deleting a ControlPlane takes no last snapshot. Take a Backup first, and set the annotation lodia.io/deletion-confirmed=true only once the user has agreed to lose the cluster.",
     "Deleting a namespace deletes the clusters and the Backups in it without any confirmation: never do it to clean up."
   ]

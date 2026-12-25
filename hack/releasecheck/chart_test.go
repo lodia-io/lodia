@@ -330,7 +330,7 @@ func TestVerifyReleaseChecksTheRenderOfTheChartItPackaged(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			box, vendored := chartTools(t)
 			printed := box.write("ko-out", lines(references[0], references[1], references[2]))
-			args := []string{"verify-release", "KO=" + box.tool("ko"), vendored}
+			args := []string{"verify-release", "LODIACTL=", "KO=" + box.tool("ko"), vendored}
 			if tt.edit != nil {
 				args = append(args, "CHART="+chartWithFile(t, "templates/deployment.yaml", tt.edit))
 			}

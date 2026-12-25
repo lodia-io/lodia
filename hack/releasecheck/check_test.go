@@ -36,6 +36,10 @@ func upgradeCommand(version string) string {
 	return "helm upgrade lodia oci://ghcr.io/lodia-io/charts/lodia --version " + version + " \\\n  -n lodia-system\n"
 }
 
+func downloadCommand(version string) string {
+	return "curl -fsSLo lodiactl \"https://github.com/lodia-io/lodia/releases/download/v" + version + "/lodiactl-$(uname -s)-$(uname -m)\"\n"
+}
+
 func goodFiles(version string) map[string]string {
 	return map[string]string{
 		".github/workflows/ci.yml":          "name: ci\n",
@@ -46,7 +50,8 @@ func goodFiles(version string) map[string]string {
 		chartFile:                           "apiVersion: v2\nname: lodia\nversion: 0.0.0-dev\nappVersion: 0.0.0-dev\n",
 		"README.md":                         installCommand(version),
 		"docs/install/README.md":            "# Install Lodia\n\n" + installCommand(version),
-		"docs/getting-started.md":           "# Get started\n\n" + installCommand(version),
+		"docs/getting-started.md":           "# Get started\n\n" + installCommand(version) + downloadCommand(version),
+		"docs/guides/access.md":             "# Give people and components access\n\n" + downloadCommand(version),
 		"docs/install/upgrade.md":           "# Upgrade Lodia\n\n" + upgradeCommand(version),
 	}
 }
@@ -528,6 +533,12 @@ func TestTheTagCheckRefuses(t *testing.T) {
 		{name: "an upgrade page that does not name the version names the fix", change: func(w *world) {
 			w.files["docs/install/upgrade.md"] = "helm upgrade\n"
 		}, want: "does not name `--version 0.1.0-alpha.1`: bump its install and upgrade commands"},
+		{name: "a quick start that downloads lodiactl of another release", change: func(w *world) {
+			w.files["docs/getting-started.md"] = installCommand("0.1.0-alpha.1") + downloadCommand("0.1.0-alpha.10")
+		}, want: "docs/getting-started.md at"},
+		{name: "an access page that downloads lodiactl of another release names the fix", change: func(w *world) {
+			w.files["docs/guides/access.md"] = downloadCommand("0.1.0-alpha.0")
+		}, want: "does not name `/releases/download/v0.1.0-alpha.1/lodiactl-`: bump its download of lodiactl"},
 		{name: "an upgrade page that is gone", change: func(w *world) { delete(w.files, "docs/install/upgrade.md") }, want: "docs/install/upgrade.md"},
 	}
 	for _, tt := range tests {

@@ -26,7 +26,10 @@ const (
 	success   = "success"
 )
 
-var installDocs = []string{"README.md", "docs/getting-started.md", "docs/install/README.md", "docs/install/upgrade.md"}
+var (
+	installDocs  = []string{"README.md", "docs/getting-started.md", "docs/install/README.md", "docs/install/upgrade.md"}
+	downloadDocs = []string{"docs/getting-started.md", "docs/guides/access.md"}
+)
 
 type Run struct {
 	ID         int64
@@ -64,6 +67,7 @@ func checkTag(ctx context.Context, dir string, gh GitHub, tag, commit string) (s
 		requireGreenNightlies(ctx, dir, gh, sha),
 		requireDevChart(ctx, dir, sha),
 		requireInstallCommands(ctx, dir, sha, strings.TrimPrefix(tag, "v")),
+		requireDownloads(ctx, dir, sha, tag),
 	); err != nil {
 		return sha, fmt.Errorf("%s may not be tagged on %s:\n%w", tag, sha, err)
 	}
@@ -165,6 +169,21 @@ func requireInstallCommands(ctx context.Context, dir, sha, chartVersion string) 
 		}
 		if !install.Match(raw) {
 			problems = append(problems, fmt.Errorf("%s at %s does not name `--version %s`: bump its install and upgrade commands in the last pull request before the tag", doc, sha, chartVersion))
+		}
+	}
+	return errors.Join(problems...)
+}
+
+func requireDownloads(ctx context.Context, dir, sha, tag string) error {
+	download := "/releases/download/" + tag + "/lodiactl-"
+	var problems []error
+	for _, doc := range downloadDocs {
+		raw, err := git(ctx, dir, "show", sha+":"+doc)
+		if err != nil {
+			return err
+		}
+		if !bytes.Contains(raw, []byte(download)) {
+			problems = append(problems, fmt.Errorf("%s at %s does not name `%s`: bump its download of lodiactl in the last pull request before the tag", doc, sha, download))
 		}
 	}
 	return errors.Join(problems...)

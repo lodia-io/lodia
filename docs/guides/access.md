@@ -1,51 +1,39 @@
 ---
-description: "Get a kubeconfig for a hosted cluster: short-lived ones for people through KubeconfigRequest, and a token for each component."
+description: "Get a kubeconfig for a hosted cluster: one that expires for each person, with lodiactl, and a token for each component."
 ---
 
 # Give people and components access
 
 ## A kubeconfig for an hour
 
-A person asks for one with a `KubeconfigRequest`, and their private key never leaves their machine.
-For the cluster `prod-eu` in the namespace `team-a`:
+`lodiactl` makes a private key on your machine, asks Lodia for a certificate with a `KubeconfigRequest`, and prints a kubeconfig with both.
+Get it for macOS or Linux:
 
 ```sh
-cluster=prod-eu
+curl -fsSLo lodiactl "https://github.com/lodia-io/lodia/releases/download/v0.1.0-alpha.8/lodiactl-$(uname -s)-$(uname -m)"
+chmod +x lodiactl
+```
+
+For the cluster `prod-eu` in the namespace `team-a`, with `kubectl`'s context at the management cluster:
+
+```sh
 umask 077
-openssl ecparam -name prime256v1 -genkey -noout -out $cluster.key
-openssl req -new -key $cluster.key -subj /CN=$cluster -out $cluster.csr
-user=$(kubectl auth whoami -o jsonpath='{.status.userInfo.username}')
-request=$(kubectl create -n team-a -o name -f - <<EOF
-apiVersion: lodia.io/v1alpha1
-kind: KubeconfigRequest
-metadata: {generateName: $cluster-}
-spec:
-  controlPlaneRef: {name: $cluster}
-  username: "$user"
-  access: ClusterAdmin
-  expirationSeconds: 3600
-  request: $(base64 < $cluster.csr | tr -d '\n')
-EOF
-)
-kubectl wait -n team-a "$request" --for=condition=Ready --timeout=1m
-kubectl get -n team-a "$request" -o jsonpath='{.status.kubeconfig}' | base64 -d > $cluster.kubeconfig
-name=$(kubectl config view --kubeconfig=$cluster.kubeconfig -o jsonpath='{.users[0].name}')
-kubectl config set-credentials "$name" --client-key=$cluster.key --embed-certs --kubeconfig=$cluster.kubeconfig
-kubectl get nodes --kubeconfig=$cluster.kubeconfig
+./lodiactl kubeconfig prod-eu -n team-a --access ClusterAdmin > prod-eu.kubeconfig
+kubectl get nodes --kubeconfig=prod-eu.kubeconfig
 ```
 
 If nobody answers the request because Lodia is down, [sign a kubeconfig yourself](../runbooks/ca-key.md#when-the-operator-is-down).
 
 This asks for `ClusterAdmin`, which is not the default.
-Set `access` to the level you need:
+Set `--access` to the level you need:
 
-| `access` | What it allows |
+| `--access` | What it allows |
 |---|---|
 | `ClusterAdmin` | everything |
 | `View` | reading, but no Secrets and no custom resources |
 | left out, the default | only what the cluster's own RBAC gives the user `lodia:user:<username>` |
 
-`expirationSeconds` is the lifetime, from 10 minutes to 24 hours.
+`--duration` is the lifetime, from `10m` to `24h`.
 Deleting the request does not end the access sooner: only a [rotation](rotate-credentials.md#a-leaked-kubeconfig) does, for every such kubeconfig of the cluster.
 
 ## Who may ask
@@ -78,7 +66,8 @@ The first rule alone lets its holders ask without `access`, in their own name, f
 
 A backend may ask in the name of its users: grant it `create` on `controlplanes/userkubeconfig` beside the level.
 It can then act as any user of that cluster, so name the cluster in `resourceNames` and grant it to that backend alone.
-The kubeconfig comes without a key, and the user adds theirs, so the backend never sees it.
+It creates the [`KubeconfigRequest`](../examples/kubeconfigrequest.yaml) itself, for a key that the user made.
+The kubeconfig comes without that key, and the user adds it, so the backend never sees it.
 
 ## For a component
 

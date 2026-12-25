@@ -48,6 +48,8 @@ CHART_REGISTRY = ghcr.io/lodia-io/charts
 PLATFORMS = linux/amd64,linux/arm64
 KO_PUSH ?= true
 IMAGES = LODIA_IMAGE:lodia SIGNER_IMAGE:lodia-signer EXEC_IMAGE:lodia-exec
+# By what uname -s and uname -m print there, which the download commands of docs/ put into the file's name.
+LODIACTL = Darwin-arm64:darwin/arm64 Darwin-x86_64:darwin/amd64 Linux-aarch64:linux/arm64 Linux-x86_64:linux/amd64
 HELM_PUSH ?= false
 RELEASE_DIR ?= work/release
 IMAGES_ENV = $(RELEASE_DIR)/images.env
@@ -137,7 +139,7 @@ fleet: etcd ## the operator against a synthetic fleet of FLEET_TENANTS ControlPl
 		go test -count=1 -v -timeout 4h -run '^TestFleet$$' ./test/fleet
 
 .PHONY: getting-started
-getting-started: ## run docs/getting-started.md as its reader does, the page of the newest release, or the tree's with GETTING_STARTED_PAGE=tree: its manifests saved under their names, then its commands in order, with the kind, helm, kubectl, openssl and docker of the PATH, on a kind cluster that the page makes and removes; it skips itself while the tree's page installs a release that is not out yet
+getting-started: ## run docs/getting-started.md as its reader does, the page of the newest release, or the tree's with GETTING_STARTED_PAGE=tree: its manifests saved under their names, then its commands in order, with the kind, helm, kubectl, curl and docker of the PATH, on a kind cluster that the page makes and removes; it skips itself while the tree's page installs a release that is not out yet
 	LODIA_GETTING_STARTED_PAGE=$(GETTING_STARTED_PAGE) go test -count=1 -v -timeout 20m -run '^TestGetStartedRunsAsWritten$$' ./test/gettingstarted
 
 .PHONY: restore-keys
@@ -215,6 +217,14 @@ monitoring: ## lint the collector's golden as promtool lints a scrape, check the
 .PHONY: main-tag
 main-tag: ## print the TAG under which ci.yml publishes the build of HEAD, a commit of main: the pseudo-version that Go gives a commit with no release before it, which sorts by the commit's time
 	@TZ=UTC0 git log -1 --abbrev=12 --date=format-local:%Y%m%d%H%M%S --format=v0.0.0-%cd-%h
+
+.PHONY: release-lodiactl
+release-lodiactl: ## build lodiactl for each system of LODIACTL into $(RELEASE_DIR)/lodiactl
+	rm -rf $(RELEASE_DIR)/lodiactl && mkdir -p $(RELEASE_DIR)/lodiactl
+	for entry in $(LODIACTL); do \
+		system="$${entry#*:}"; \
+		CGO_ENABLED=0 GOOS="$${system%/*}" GOARCH="$${system#*/}" go build -trimpath -ldflags='-s -w' -o $(RELEASE_DIR)/lodiactl/lodiactl-$${entry%:*} ./cmd/lodiactl || exit 1; \
+	done
 
 .PHONY: release-login
 release-login: ## log in to the registry of IMAGE_REGISTRY as $$GITHUB_ACTOR with $$GITHUB_TOKEN, ko for the images and helm for the chart
@@ -302,15 +312,16 @@ release-verify-signatures: ## run what a user runs for TAG, with DOCKER_CONFIG e
 	cosign verify $(VERIFY_IDENTITY) $$CHART_IMAGE
 
 .PHONY: release-verify-attestations
-release-verify-attestations: ## run what a user runs for TAG, with the repository, release.yml and refs/tags/TAG pinned: gh attestation verify of each image and of the chart by its digest; gh reads $$GH_TOKEN
+release-verify-attestations: ## run what a user runs for TAG, with the repository, release.yml and refs/tags/TAG pinned: gh attestation verify of each image and of the chart by its digest, and of each file of $(RELEASE_DIR)/lodiactl; gh reads $$GH_TOKEN
 	. $(IMAGES_ENV) && . $(CHART_ENV) && \
-	for image in $$LODIA_IMAGE $$SIGNER_IMAGE $$EXEC_IMAGE $$CHART_IMAGE; do gh attestation verify oci://$$image $(VERIFY_ATTESTATION) || exit 1; done
+	for artifact in oci://$$LODIA_IMAGE oci://$$SIGNER_IMAGE oci://$$EXEC_IMAGE oci://$$CHART_IMAGE $(RELEASE_DIR)/lodiactl/*; do gh attestation verify $$artifact $(VERIFY_ATTESTATION) || exit 1; done
 
 # RELEASE_DIR of its own, so that verify never leaves the digests of an image it did not push where a release's release-chart reads them.
 .PHONY: verify-release
 verify-release: TAG = v0.0.0-verify
 verify-release: RELEASE_DIR = work/verify-release
-verify-release: ## the release's images built with no push, the check that lodia-signer and lodia-exec keep their digests under another version and where git finds no commit, the chart packaged with the digests and the render check of that chart
+verify-release: ## lodiactl built for each system of a release, the release's images built with no push, the check that lodia-signer and lodia-exec keep their digests under another version and where git finds no commit, the chart packaged with the digests and the render check of that chart
+	$(MAKE) --no-print-directory release-lodiactl RELEASE_DIR=$(RELEASE_DIR)
 	$(MAKE) --no-print-directory release-images TAG=$(TAG) KO_PUSH=false RELEASE_DIR=$(RELEASE_DIR)
 	$(MAKE) --no-print-directory release-digests-check RELEASE_DIR=$(RELEASE_DIR)
 	$(MAKE) --no-print-directory release-chart TAG=$(TAG) RELEASE_DIR=$(RELEASE_DIR)

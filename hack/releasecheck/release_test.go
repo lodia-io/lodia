@@ -29,6 +29,7 @@ const (
 	refsStepID = "refs"
 
 	tagCheck       = "Check the tag"
+	buildLodiactl  = "Build lodiactl"
 	login          = "Log in to the registry"
 	pushImages     = "Push the images"
 	pushChart      = "Package and push the chart"
@@ -45,6 +46,8 @@ const (
 		"SIGNER_IMAGE=ghcr.io/lodia-io/lodia-signer@sha256:" + digestB + "\n" +
 		"EXEC_IMAGE=ghcr.io/lodia-io/lodia-exec@sha256:" + digestC + "\n"
 	chartEnv = "CHART_IMAGE=ghcr.io/lodia-io/charts/lodia@sha256:" + digestD + "\n"
+
+	files = "work/release/lodiactl/*"
 
 	digestA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	digestB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -139,7 +142,10 @@ func releaseDir(t *testing.T) string {
 	if err := os.MkdirAll(filepath.Join(dir, "work", "release"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for file, content := range map[string]string{"images.env": imagesEnv, "chart.env": chartEnv} {
+	if err := os.Mkdir(filepath.Join(dir, "work", "release", "lodiactl"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for file, content := range map[string]string{"images.env": imagesEnv, "chart.env": chartEnv, "lodiactl/lodiactl-Darwin-arm64": "", "lodiactl/lodiactl-Linux-x86_64": ""} {
 		if err := os.WriteFile(filepath.Join(dir, "work", "release", file), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -237,19 +243,20 @@ func TestTheReleaseWorkflowRunsItsStepsInOrder(t *testing.T) {
 
 	want := []string{
 		checkout, setupGo, cosign, setupHelm,
-		tagCheck, login, pushImages, pushChart, pull, sign, verifySigned,
-		nameArtifacts, attest, attest, attest, attest,
+		tagCheck, buildLodiactl, login, pushImages, pushChart, pull, sign, verifySigned,
+		nameArtifacts, attest, attest, attest, attest, attest,
 		verifyAttested, publish,
 	}
 	if diff := cmp.Diff(want, order); diff != "" {
 		t.Errorf("the steps of the release job (-want +got):\n%s", diff)
 	}
 	for name, want := range map[string]string{
-		tagCheck:   `go run ./hack/releasecheck tag --commit="$GITHUB_SHA" "$GITHUB_REF_NAME"`,
-		login:      `make release-login`,
-		pushImages: `make release-images TAG="$GITHUB_REF_NAME"`,
-		pushChart:  `make release-chart TAG="$GITHUB_REF_NAME" HELM_PUSH=true`,
-		sign:       `make release-sign TAG="$GITHUB_REF_NAME"`,
+		tagCheck:      `go run ./hack/releasecheck tag --commit="$GITHUB_SHA" "$GITHUB_REF_NAME"`,
+		buildLodiactl: `make release-lodiactl`,
+		login:         `make release-login`,
+		pushImages:    `make release-images TAG="$GITHUB_REF_NAME"`,
+		pushChart:     `make release-chart TAG="$GITHUB_REF_NAME" HELM_PUSH=true`,
+		sign:          `make release-sign TAG="$GITHUB_REF_NAME"`,
 	} {
 		if runs[name] != want {
 			t.Errorf("the step %q runs %q, want %q", name, runs[name], want)
@@ -257,6 +264,7 @@ func TestTheReleaseWorkflowRunsItsStepsInOrder(t *testing.T) {
 	}
 	if diff := cmp.Diff(map[string]map[string]string{
 		tagCheck:       {"GITHUB_TOKEN": "${{ github.token }}"},
+		buildLodiactl:  nil,
 		login:          {"GITHUB_TOKEN": "${{ github.token }}"},
 		pushImages:     nil,
 		pushChart:      nil,
@@ -290,22 +298,26 @@ func TestTheReleaseWorkflowAttestsEachArtifactWithTheSettingsThatWorked(t *testi
 			continue
 		}
 		attested++
-		with := maps.Clone(s.With)
-		for _, subject := range []string{"subject-name", "subject-digest"} {
-			if _, ok := with[subject]; !ok {
-				t.Errorf("attestation %d has no %s", attested, subject)
+		want, with := map[string]any{"push-to-registry": true, "create-storage-record": false}, maps.Clone(s.With)
+		if attested == 5 {
+			want = map[string]any{"subject-path": files}
+		} else {
+			for _, subject := range []string{"subject-name", "subject-digest"} {
+				if _, ok := with[subject]; !ok {
+					t.Errorf("attestation %d has no %s", attested, subject)
+				}
+				delete(with, subject)
 			}
-			delete(with, subject)
 		}
-		if diff := cmp.Diff(map[string]any{"push-to-registry": true, "create-storage-record": false}, with); diff != "" {
-			t.Errorf("attestation %d, the inputs beside its subject (-want +got):\n%s", attested, diff)
+		if diff := cmp.Diff(want, with); diff != "" {
+			t.Errorf("attestation %d, the inputs beside its name and digest (-want +got):\n%s", attested, diff)
 		}
 		if diff := cmp.Diff(map[string]string{"NODE_OPTIONS": "--max-http-header-size=32768"}, s.Env); diff != "" {
 			t.Errorf("attestation %d, its environment (-want +got):\n%s", attested, diff)
 		}
 	}
-	if attested != 4 {
-		t.Errorf("the release attests %d artifacts, want the three images and the chart", attested)
+	if attested != 5 {
+		t.Errorf("the release has %d attestations, want one for each of the three images and the chart, and one for the files of lodiactl", attested)
 	}
 }
 
@@ -343,7 +355,7 @@ func TestTheReleaseWorkflowAttestsExactlyTheReferencesTheEnvFilesName(t *testing
 
 	var got []string
 	for _, s := range releaseSteps(t) {
-		if action, _, _ := strings.Cut(s.Uses, "@"); action == attest {
+		if action, _, _ := strings.Cut(s.Uses, "@"); action == attest && s.With["subject-path"] == nil {
 			got = append(got, resolve(s.With["subject-name"])+"@"+resolve(s.With["subject-digest"]))
 		}
 	}
@@ -395,6 +407,7 @@ for arg in "$@"; do printf '%s\0' "$arg"; done > "$CALLS"
 			if tt.prerelease {
 				want = append(want, "--prerelease")
 			}
+			want = append(want, "work/release/lodiactl/lodiactl-Darwin-arm64", "work/release/lodiactl/lodiactl-Linux-x86_64")
 			if diff := cmp.Diff(want, args); diff != "" {
 				t.Errorf("the arguments of gh (-want +got):\n%s", diff)
 			}
