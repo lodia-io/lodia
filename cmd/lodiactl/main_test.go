@@ -191,6 +191,10 @@ func TestARequestThatIsNotAnsweredSaysWhy(t *testing.T) {
 			}
 			return nil
 		}, want: "Lodia may be down", after: time.Minute},
+		{name: "a read that fails after the deadline", read: func(int) error {
+			time.Sleep(time.Minute + time.Second)
+			return context.DeadlineExceeded
+		}, want: "Lodia may be down", after: time.Minute + time.Second},
 		{name: "Lodia is down", read: always(nil), want: "Lodia may be down", after: time.Minute},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
