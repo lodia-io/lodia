@@ -42,7 +42,7 @@ type Client struct {
 
 var errUnbounded = errors.New("tenantclient bounds the transport of a client only when it is an *http.Transport")
 
-// errUnusable stands for every error of client-go's.
+// errUnusable stands for every error of client-go's parser.
 // Where a name stands twice it quotes the whole list, tokens and keys included
 // (https://github.com/kubernetes/client-go/blob/v0.37.4/tools/clientcmd/api/v1/conversion.go#L77).
 var errUnusable = errors.New("client-go cannot use the kubeconfig, and its reason may quote a token or a key")
@@ -73,6 +73,9 @@ func outside(kubeconfig *clientcmdapi.Config) []string {
 		}
 	}
 	for _, user := range kubeconfig.AuthInfos {
+		if user == nil {
+			continue
+		}
 		note(user.TokenFile != "", "tokenFile")
 		note(user.Exec != nil, "exec")
 		note(user.AuthProvider != nil, "auth-provider")
@@ -80,7 +83,7 @@ func outside(kubeconfig *clientcmdapi.Config) []string {
 		note(user.ClientKey != "", "client-key")
 	}
 	for _, cluster := range kubeconfig.Clusters {
-		note(cluster.CertificateAuthority != "", "certificate-authority")
+		note(cluster != nil && cluster.CertificateAuthority != "", "certificate-authority")
 	}
 	// A map gives its entries in a random order, and the error is to be the same at each try.
 	slices.Sort(fields)

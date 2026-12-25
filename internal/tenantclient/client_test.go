@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -140,6 +141,22 @@ func TestTheErrorOfAKubeconfigThatClientGoRefusesQuotesNothingOfIt(t *testing.T)
 				t.Errorf("Config returned the error %v, want one that does not quote the token or the password", err)
 			}
 		})
+	}
+}
+
+func TestANullEntryOfAKubeconfigIsPassedOver(t *testing.T) {
+	const entries = `{"kind": "Config", "apiVersion": "__internal", "current-context": "tenant", ` +
+		`"users": {"lodia": {%s}, "null": null}, "clusters": {"tenant": {"server": "https://tenant.example"}, "null": null}, ` +
+		`"contexts": {"tenant": {"cluster": "tenant", "user": "lodia"}, "null": null}}`
+	cfg, err := Config(fmt.Appendf(nil, entries, `"token": "sesame"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Host != "https://tenant.example" || cfg.BearerToken != "sesame" {
+		t.Errorf("Config returned %s with the token %q, want what the other entries hold", cfg.Host, cfg.BearerToken)
+	}
+	if _, err := Config(fmt.Appendf(nil, entries, `"tokenFile": "/token"`)); err == nil || !strings.Contains(err.Error(), "tokenFile") {
+		t.Errorf("Config returned the error %v, want one that names tokenFile", err)
 	}
 }
 
