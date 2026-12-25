@@ -86,9 +86,10 @@ For something that runs in the management cluster, name its pods by label instea
   On OpenShift it is `[5353]`.
 - `network.managementAPIPorts` is `[443, 6443]`, the ports at which etcd's pods find the management cluster's API.
   If yours moves to another port, add the new one first.
-- `network.blockCIDRs` takes away public addresses that are really yours, such as global IPv6 ranges of your nodes.
+- `network.blockCIDRs` takes away addresses outside the private ranges that are yours, such as the nodes' global IPv6 ranges or a VPC on `198.18.0.0/15`.
   Without it, an API server can reach every pod and node there.
   With a NAT64 prefix of your own, list the private IPv4 ranges as they look under it.
+  On Azure outside AKS, add `168.63.129.16/32`: the platform serves each machine's own settings there.
 
 A change reaches each cluster in its maintenance window.
 

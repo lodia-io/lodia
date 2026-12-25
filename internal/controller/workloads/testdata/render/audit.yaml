@@ -220,7 +220,7 @@ spec:
     - ipBlock:
         cidr: 208.0.0.0/4
     - ipBlock:
-        cidr: 224.0.0.0/3
+        cidr: 224.0.0.0/4
     - ipBlock:
         cidr: ::/10
     - ipBlock:
@@ -346,7 +346,7 @@ spec:
     - ipBlock:
         cidr: 64:ff9b::d000:0/100
     - ipBlock:
-        cidr: 64:ff9b::e000:0/99
+        cidr: 64:ff9b::e000:0/100
     - ipBlock:
         cidr: 64:ff9b::1:0:0/96
     - ipBlock:

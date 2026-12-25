@@ -8,7 +8,7 @@ Decided 2026-12-02.
   A pod writes only into volumes of its own, so the schema refuses the flags that write elsewhere.
 - **Every pod has one NetworkPolicy that names all it may dial.**
 - **Pods of the control plane are named by their labels, and the world outside by its public addresses.**
-  Public is every address but the private ranges, link-local with the clouds' metadata service, and the images of both under NAT64.
+  Public is every address but the private ranges, the reserved `240.0.0.0/4`, link-local with the clouds' metadata service, and the images of these under NAT64.
 - **Where no address holds on every network plugin, a rule names the port alone:** the DNS, and for etcd the management cluster's API.
 - **A platform opens the rest itself,** in the `network` section of the configuration ([how](../operate/namespaces.md#what-the-pods-may-reach)).
   The operator tries those rules by dry run when it starts, and stops if the management API server refuses them.

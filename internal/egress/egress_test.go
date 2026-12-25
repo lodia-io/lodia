@@ -66,9 +66,9 @@ func TestPublicNetworksLeaveOutThePrivateRangesAndTheirNAT64Images(t *testing.T)
 	}
 	all := slices.Concat(v4, v6)
 	for _, addr := range []string{
-		"10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.1", "100.64.0.1", "100.127.255.255", "169.254.169.254",
+		"10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.1", "100.64.0.1", "100.127.255.255", "169.254.169.254", "240.0.0.1",
 		"fd00::1", "fe80::1",
-		"64:ff9b::a01:203", "64:ff9b::ac10:1", "64:ff9b::c0a8:101", "64:ff9b::6440:1", "64:ff9b::a9fe:a9fe",
+		"64:ff9b::a01:203", "64:ff9b::ac10:1", "64:ff9b::c0a8:101", "64:ff9b::6440:1", "64:ff9b::a9fe:a9fe", "64:ff9b::f000:1",
 	} {
 		if covers(all, addr) {
 			t.Errorf("public networks admit %s", addr)
