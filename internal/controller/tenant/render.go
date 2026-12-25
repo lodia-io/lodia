@@ -273,9 +273,6 @@ func tenthAddress(cidr string) (netip.Addr, error) {
 	for range 10 {
 		addr = addr.Next()
 	}
-	if !prefix.Contains(addr) {
-		return netip.Addr{}, fmt.Errorf("the service range %s has no tenth address", cidr)
-	}
 	return addr, nil
 }
 

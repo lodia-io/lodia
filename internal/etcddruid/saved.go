@@ -81,9 +81,7 @@ func (s *Store) Expected(from time.Time) time.Time {
 	}
 	// A full snapshot that starts within a minute may hold the change or not, since two clocks differ.
 	if schedule, err := cron.ParseStandard(ptr.Deref(backup.FullSnapshotSchedule, "")); err == nil {
-		if next := schedule.Next(from.UTC().Add(time.Minute - time.Nanosecond)); !next.IsZero() {
-			return next.Add(toSave)
-		}
+		return schedule.Next(from.UTC().Add(time.Minute - time.Nanosecond)).Add(toSave)
 	}
 	return from.Add(24*time.Hour + toSave)
 }

@@ -137,8 +137,8 @@ Networking holds the tenant cluster's address ranges.
 
 | Field | Type | |
 | --- | --- | --- |
-| `serviceCIDRs` **required** | list of [CIDR](#cidr) | The ranges Services get addresses from; the first address of the first range is the kubernetes Service, the tenth CoreDNS. |
-| `podCIDRs` **required** | list of [CIDR](#cidr) | The ranges node CIDRs are allocated from: a /24 of IPv4 or a /64 of IPv6 for each node, unless controllerManager.extraArgs sets another mask, so a /16 ends at 256 nodes. |
+| `serviceCIDRs` **required** | list of [CIDR](#cidr) | The ranges Services get addresses from: one, or one of each IP family. The first address of the first range is the kubernetes Service, the tenth CoreDNS. |
+| `podCIDRs` **required** | list of [CIDR](#cidr) | The ranges node CIDRs are allocated from: one, or one of each IP family. A node gets a /24 of IPv4 or a /64 of IPv6, unless controllerManager.extraArgs sets another mask, so a /16 ends at 256 nodes. |
 | `clusterDomain` | [Hostname](#hostname) | The cluster's DNS domain. Default: `cluster.local`. |
 
 ### APIServer
@@ -896,7 +896,7 @@ EtcdBackup is continuous snapshots to object storage.
 | Field | Type | |
 | --- | --- | --- |
 | `store` **required** | [BackupStore](#backupstore) | The bucket. |
-| `fullSnapshotSchedule` | [CronSchedule](#cronschedule) | A cron expression as etcd.defragmentationSchedule takes it. Default: `0 0 * * *`. |
+| `fullSnapshotSchedule` | [CronSchedule](#cronschedule) | A cron expression as etcd.defragmentationSchedule takes it, of a day that comes. Default: `0 0 * * *`. |
 | `deltaSnapshotPeriodSeconds` | integer | How often a delta snapshot is taken: a member restored from the store loses the writes after the last one. 0 takes none, so it loses all since the last full snapshot. Default: `300`. At least 0. |
 | `retention` | [BackupRetention](#backupretention) | How many full snapshots are kept; without it the newest 7, etcd-druid's default. |
 

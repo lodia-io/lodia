@@ -236,6 +236,7 @@ type LoadBalancerEndpoint struct {
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:XValidation:rule="!format.qualifiedName().validate(self).hasValue()",message="must be a qualified name, as the loadBalancerClass of a Service is"
 	LoadBalancerClass string `json:"loadBalancerClass,omitempty"`
 
 	// loadBalancerSourceRanges limit who may connect to either load balancer.
@@ -248,6 +249,7 @@ type LoadBalancerEndpoint struct {
 	// annotations are added to the API server's Service alone; what konnectivity's load balancer needs too, such as an internal scheme, goes into konnectivity.annotations.
 	// +optional
 	// +kubebuilder:validation:MaxProperties=32
+	// +kubebuilder:validation:XValidation:rule="self.all(k, !format.qualifiedName().validate(k.lowerAscii()).hasValue())",message="a key must be a qualified name in any case, as the key of an annotation is"
 	Annotations map[string]string `json:"annotations,omitempty"`
 
 	// konnectivity configures the load balancer of konnectivity's own Service, <ControlPlane>-konnectivity, which the agents dial; its loadBalancerClass and loadBalancerSourceRanges are the ones above.
@@ -264,6 +266,7 @@ type KonnectivityLoadBalancer struct {
 	// annotations are added to konnectivity's Service.
 	// +optional
 	// +kubebuilder:validation:MaxProperties=32
+	// +kubebuilder:validation:XValidation:rule="self.all(k, !format.qualifiedName().validate(k.lowerAscii()).hasValue())",message="a key must be a qualified name in any case, as the key of an annotation is"
 	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
@@ -278,18 +281,23 @@ type NodePortEndpoint struct{}
 
 // Networking holds the tenant cluster's address ranges.
 type Networking struct {
-	// serviceCIDRs are the ranges Services get addresses from; the first address of the first range is the kubernetes Service, the tenth CoreDNS.
+	// serviceCIDRs are the ranges Services get addresses from: one, or one of each IP family.
+	// The first address of the first range is the kubernetes Service, the tenth CoreDNS.
 	// +required
 	// +listType=atomic
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=2
+	// +kubebuilder:validation:XValidation:rule="!isCIDR(self[0]) || cidr(self[0]).prefixLength() <= (cidr(self[0]).ip().family() == 4 ? 28 : 124)",message="the first service range needs at least 16 addresses: its tenth is CoreDNS's"
+	// +kubebuilder:validation:XValidation:rule="size(self) < 2 || !self.all(c, isCIDR(c)) || cidr(self[0]).ip().family() != cidr(self[1]).ip().family()",message="two ranges must be of two IP families"
 	ServiceCIDRs []CIDR `json:"serviceCIDRs,omitempty"`
 
-	// podCIDRs are the ranges node CIDRs are allocated from: a /24 of IPv4 or a /64 of IPv6 for each node, unless controllerManager.extraArgs sets another mask, so a /16 ends at 256 nodes.
+	// podCIDRs are the ranges node CIDRs are allocated from: one, or one of each IP family.
+	// A node gets a /24 of IPv4 or a /64 of IPv6, unless controllerManager.extraArgs sets another mask, so a /16 ends at 256 nodes.
 	// +required
 	// +listType=atomic
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=2
+	// +kubebuilder:validation:XValidation:rule="size(self) < 2 || !self.all(c, isCIDR(c)) || cidr(self[0]).ip().family() != cidr(self[1]).ip().family()",message="two ranges must be of two IP families"
 	PodCIDRs []CIDR `json:"podCIDRs,omitempty"`
 
 	// clusterDomain is the cluster's DNS domain.
@@ -345,7 +353,7 @@ type APIServer struct {
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['bind-address', 'emulated-version', 'emulation-forward-compatible', 'enable-logs-handler', 'etcd-prefix', 'etcd-servers-overrides', 'min-compatibility-version', 'request-timeout', 'runtime-config-emulation-forward-compatible', 'shutdown-send-retry-after'])",message="Lodia relies on this flag's default"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['admission-control', 'anonymous-auth', 'apiserver-count', 'authorization-config', 'authorization-policy-file', 'authorization-webhook-cache-authorized-ttl', 'authorization-webhook-cache-unauthorized-ttl', 'authorization-webhook-config-file', 'authorization-webhook-version', 'cert-dir', 'contention-profiling', 'service-account-key-file', 'service-account-signing-key-file'] || a.name.startsWith('oidc-'))",message="this flag conflicts with one Lodia sets"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name == 'debug-socket-path')",message="this flag has the component write to its filesystem, whose root is read-only, and the pod holds no volume for it"
-	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['admission-control-config-file', 'allow-metric-labels-manifest', 'kubelet-certificate-authority', 'tls-sni-cert-key', 'token-auth-file', 'tracing-config-file'] || a.name.startsWith('authentication-token-webhook-'))",message="this flag names a file, or acts only with one, and the pod holds no file a tenant chooses"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['admission-control-config-file', 'allow-metric-labels-manifest', 'kubelet-certificate-authority', 'storage-compression-config', 'tls-sni-cert-key', 'token-auth-file', 'tracing-config-file'] || a.name.startsWith('authentication-token-webhook-'))",message="this flag names a file, or acts only with one, and the pod holds no file a tenant chooses"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name.startsWith('audit-'))",message="Lodia renders audit from spec.apiServer.audit, and offers no other audit flag"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['peer-advertise-ip', 'peer-advertise-port', 'peer-ca-file'])",message="the mixed-version proxy would reach every replica of the API server at the one address Lodia advertises for all of them"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['help', 'version'])",message="this flag makes the component exit, or report another version than the one it runs"
@@ -420,7 +428,7 @@ type Component struct {
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['allocate-node-cidrs', 'authentication-kubeconfig', 'authorization-kubeconfig', 'bind-address', 'client-ca-file', 'cluster-cidr', 'cluster-name', 'cluster-signing-kubelet-client-cert-file', 'cluster-signing-kubelet-client-key-file', 'feature-gates', 'kubeconfig', 'leader-elect', 'leader-elect-lease-duration', 'leader-elect-renew-deadline', 'leader-elect-resource-lock', 'leader-elect-resource-name', 'leader-elect-resource-namespace', 'leader-elect-retry-period', 'node-monitor-grace-period', 'node-monitor-period', 'requestheader-client-ca-file', 'root-ca-file', 'service-cluster-ip-range', 'use-service-account-credentials'])",message="Lodia sets this flag"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['authorization-always-allow-paths', 'cidr-allocator-type', 'emulated-version', 'min-compatibility-version', 'secure-port'])",message="Lodia relies on this flag's default"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['cluster-signing-cert-file', 'cluster-signing-key-file', 'master', 'service-account-private-key-file'])",message="this flag conflicts with one Lodia sets"
-	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['allow-metric-labels-manifest', 'cloud-config', 'cluster-signing-kube-apiserver-client-cert-file', 'cluster-signing-kube-apiserver-client-key-file', 'cluster-signing-kubelet-serving-cert-file', 'cluster-signing-kubelet-serving-key-file', 'cluster-signing-legacy-unknown-cert-file', 'cluster-signing-legacy-unknown-key-file', 'leader-migration-config', 'pv-recycler-pod-template-filepath-hostpath', 'pv-recycler-pod-template-filepath-nfs', 'tls-cert-file', 'tls-private-key-file', 'tls-sni-cert-key'])",message="this flag names a file, and the pod holds no file a tenant chooses"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['allow-metric-labels-manifest', 'cloud-config', 'cluster-signing-kube-apiserver-client-cert-file', 'cluster-signing-kube-apiserver-client-key-file', 'cluster-signing-kubelet-serving-cert-file', 'cluster-signing-kubelet-serving-key-file', 'cluster-signing-legacy-unknown-cert-file', 'cluster-signing-legacy-unknown-key-file', 'leader-migration-config', 'pv-recycler-pod-template-filepath-hostpath', 'pv-recycler-pod-template-filepath-nfs', 'service-serving-signer-cert', 'service-serving-signer-key', 'service-serving-trust-bundle', 'tls-cert-file', 'tls-private-key-file', 'tls-sni-cert-key'])",message="this flag names a file, and the pod holds no file a tenant chooses"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['cert-dir', 'enable-hostpath-provisioner'])",message="this flag has the component write to its filesystem, whose root is read-only, and the pod holds no volume for it"
 	// +kubebuilder:validation:XValidation:rule="self.all(a, !(a.name in ['node-cidr-mask-size', 'node-cidr-mask-size-ipv4', 'node-cidr-mask-size-ipv6']) || a.value.matches('^[1-9][0-9]*$'))",message="a node mask size is a positive decimal number without a sign or a leading zero, since kube-controller-manager reads 024 as octal and 0 as unset"
 	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'node-cidr-mask-size-ipv4' || int(a.value) <= 32)",message="node-cidr-mask-size-ipv4 is at most 32, the length of an IPv4 address: kube-controller-manager allocates no node range from a longer mask, and says nothing"

@@ -61,7 +61,7 @@ type DatastoreClassSpec struct {
 }
 
 // EtcdSettings configure etcd members.
-// +kubebuilder:validation:XValidation:rule="self.autoCompactionRetention.matches('^[0-9]+$') || self.autoCompactionMode == 'periodic' && duration(self.autoCompactionRetention) >= duration('0s')",message="autoCompactionRetention must be a number, or in periodic mode a duration"
+// +kubebuilder:validation:XValidation:rule="self.autoCompactionMode == 'periodic' ? self.autoCompactionRetention.matches('^[0-9]{1,6}$') || duration(self.autoCompactionRetention) >= duration('0s') : self.autoCompactionRetention.matches('^[0-9]{1,18}$')",message="autoCompactionRetention must be a duration, or hours of at most 6 digits, in periodic mode, and a number of at most 18 digits in revision mode"
 type EtcdSettings struct {
 	// quotaBackendBytes is the database size past which etcd takes no writes but deletes until space is freed.
 	// An existing etcd takes a larger one only up to half of its volume, which never grows.
@@ -133,10 +133,11 @@ type EtcdBackup struct {
 	// +required
 	Store BackupStore `json:"store,omitzero"`
 
-	// fullSnapshotSchedule is a cron expression as etcd.defragmentationSchedule takes it.
+	// fullSnapshotSchedule is a cron expression as etcd.defragmentationSchedule takes it, of a day that comes.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:default="0 0 * * *"
+	// +kubebuilder:validation:XValidation:rule="!self.matches('^[^ ]+ [^ ]+ (3[01](-3[01]|/[0-9]+)? 2(-2|/1[12])?|31(-31)? ([469]|4-4|6-6|9-9|11|11-11|2/[79]|4/([579]|1[0-2])|6/([5789]|1[0-2])|9/([24-9]|1[0-2])|11/([2-9]|1[0-2]))) [*](/1)?$')",message="this day never comes, and the backup sidecar would take one full snapshot after another"
 	FullSnapshotSchedule CronSchedule `json:"fullSnapshotSchedule,omitempty"`
 
 	// deltaSnapshotPeriodSeconds is how often a delta snapshot is taken: a member restored from the store loses the writes after the last one.
@@ -152,6 +153,7 @@ type EtcdBackup struct {
 }
 
 // BackupStore is an object storage bucket.
+// +kubebuilder:validation:XValidation:rule="self.provider != 'Swift' || !has(self.endpoint)",message="Swift's endpoint comes from authURL in the credentials Secret: the backup sidecar ignores this one"
 type BackupStore struct {
 	// provider is the object store's kind.
 	// +required
