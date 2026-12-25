@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/objectwrite"
 	"go.lodia.io/lodia/internal/tenantclient"
 )
 
@@ -602,7 +603,8 @@ func TestAVerdictNamesFiveFindingsAndCountsTheRest(t *testing.T) {
 	}
 }
 
-func TestAControlPlaneGoneTakesItsSweepsAndVerdictTimeAlong(t *testing.T) {
+func TestAControlPlaneGoneTakesAllThatIsRememberedOfItAlong(t *testing.T) {
+	const kubeconfig = `{"clusters":[{"name":"tenant","cluster":{"server":"https://tenant.example"}}],"contexts":[{"name":"tenant","context":{"cluster":"tenant"}}],"current-context":"tenant"}`
 	key := types.NamespacedName{Namespace: "team-a", Name: "dev"}
 	for _, deleting := range []bool{false, true} {
 		c := fake.NewClientBuilder().WithScheme(scheme(t)).Build()
@@ -620,11 +622,30 @@ func TestAControlPlaneGoneTakesItsSweepsAndVerdictTimeAlong(t *testing.T) {
 		r := &RehearsalReconciler{Client: c, Reader: c, MaxConcurrent: 1, Timeout: time.Second}
 		r.sweeps = map[types.UID]*sweep{"copy-uid": {controlPlane: "cp-uid", key: key, copy: copyClient, lists: make([]list, 10000)}, "other-copy-uid": {controlPlane: "other-uid", key: types.NamespacedName{Namespace: "team-b", Name: "dev"}, copy: other}}
 		r.verdicts = map[types.UID]verdictAt{"cp-uid": {key: key, at: time.Now()}, "other-uid": {key: types.NamespacedName{Namespace: "team-b", Name: "dev"}, at: time.Now()}}
+		r.tenants = tenantclient.NewClients(tenantclient.Options{Connections: 1, Timeout: time.Second})
+		tenant := func() *tenantclient.Client {
+			c, err := r.tenants.Of(key, []byte(kubeconfig))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return c
+		}
+		writes := func() *objectwrite.Pass {
+			return r.pass(&lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}})
+		}
+		remembered := tenant()
+		writes().Whole(lodiav1alpha1.ConditionRehearsed)
 		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
 			t.Fatal(err)
 		}
 		if _, kept := r.sweeps["copy-uid"]; kept || len(r.sweeps) != 1 || len(r.verdicts) != 1 {
 			t.Errorf("deleting %t: the reconciler keeps the sweeps %v and the verdict times %v, want the other ControlPlane's alone", deleting, slices.Collect(maps.Keys(r.sweeps)), r.verdicts)
+		}
+		if tenant() == remembered {
+			t.Errorf("deleting %t: the reconciler keeps the tenant's client", deleting)
+		}
+		if _, untold := writes().Refusals(lodiav1alpha1.ConditionRehearsed); len(untold) == 0 {
+			t.Errorf("deleting %t: the reconciler remembers what it has written", deleting)
 		}
 	}
 }

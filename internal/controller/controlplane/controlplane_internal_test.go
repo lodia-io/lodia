@@ -19,6 +19,7 @@ import (
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/controller/workloads"
+	"go.lodia.io/lodia/internal/objectwrite"
 )
 
 func TestTheMemoryOfATenantIsOfOneObjectAndGoesWithIt(t *testing.T) {
@@ -33,18 +34,25 @@ func TestTheMemoryOfATenantIsOfOneObjectAndGoesWithIt(t *testing.T) {
 	of := func(uid types.UID) *lodiav1alpha1.ControlPlane {
 		return &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", UID: uid}}
 	}
+	writes := func() *objectwrite.Pass { return objectwrite.Writer{Memory: &r.written}.Pass(of(""), false) }
+	remembersWrites := func() bool {
+		_, untold := writes().Refusals(lodiav1alpha1.ConditionAPIServerReady)
+		return len(untold) == 0
+	}
 	first := r.tenant(of("first"))
-	if r.tenant(of("first")) != first {
+	writes().Whole(lodiav1alpha1.ConditionAPIServerReady)
+	if r.tenant(of("first")) != first || !remembersWrites() {
 		t.Error("the next pass over the same object has another memory")
 	}
-	if r.tenant(of("second")) == first {
+	if r.tenant(of("second")) == first || remembersWrites() {
 		t.Error("another object of the name has the memory of the first")
 	}
+	writes().Whole(lodiav1alpha1.ConditionAPIServerReady)
 	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(of("second"))}); err != nil {
 		t.Fatal(err)
 	}
-	if len(r.tenants) != 0 {
-		t.Errorf("after a pass that finds no object %d tenants are remembered, want none", len(r.tenants))
+	if len(r.tenants) != 0 || remembersWrites() {
+		t.Errorf("after a pass that finds no object %d tenants are remembered, and their writes: %t, want nothing", len(r.tenants), remembersWrites())
 	}
 }
 
