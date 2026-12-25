@@ -780,7 +780,6 @@ func TestEtcdRefused(t *testing.T) {
 	waitCondition(t, ns, "dev", metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "etcd-druid has not observed generation 1 of Etcd dev-etcd")
 }
 
-// A refused apply over an etcd that serves keeps DatastoreReady True with the refusal, at the generation it took up through an edit.
 func TestARefusedApplyKeepsTheDatastoreThatRuns(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
@@ -3184,7 +3183,6 @@ func TestAFailedNetworkPolicyCallKeepsTheConditionAndReportsWhatTheLookFound(t *
 	}
 }
 
-// A refused NetworkPolicy keeps DatastoreReady at the generation it describes through an edit.
 func TestARefusedPolicyKeepsTheGenerationThroughAnEdit(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

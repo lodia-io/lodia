@@ -21,7 +21,6 @@ import (
 	"go.lodia.io/lodia/internal/tenantclient"
 )
 
-// A webhook's denial with 500 and a message of 2 KiB keeps the first 1,024 bytes of the message, and is still the webhook's verdict.
 func TestALongDenialWithA5xxIsStillTheWebhooksVerdict(t *testing.T) {
 	denial := `admission webhook "probe.lodia.io" denied the request: ` + strings.Repeat("é", 1024)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

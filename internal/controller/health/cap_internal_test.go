@@ -372,18 +372,13 @@ func transportOf(t *testing.T, tenant *tenant) *http.Transport {
 	return transport
 }
 
-// A socket counts from its first write to its Close, not from its dial: the
-// transport hands the place of a connection it closes to a waiting dial before
-// it closes the socket (persistConn.closeLocked,
-// https://github.com/golang/go/blob/go1.27.4/src/net/http/transport.go#L3173-L3194),
-// so a count from the dial reads the cap plus one.
-type socketCount struct {
+type socketsFromTheirFirstWrite struct {
 	open, peak atomic.Int64
 }
 
 type countedSocket struct {
 	net.Conn
-	count *socketCount
+	count *socketsFromTheirFirstWrite
 	state atomic.Int32
 }
 
@@ -407,7 +402,7 @@ func (c *countedSocket) Close() error {
 	return c.Conn.Close()
 }
 
-func (c *socketCount) watch(transport *http.Transport) {
+func (c *socketsFromTheirFirstWrite) watch(transport *http.Transport) {
 	dial := transport.DialContext
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		conn, err := dial(ctx, network, address)
@@ -449,7 +444,7 @@ func TestAPassNeedsNoMoreConnectionsThanItsCapWhenTheCapIsLifted(t *testing.T) {
 				t.Errorf("the transport caps its connections at %d, want the %d reads of a pass of %s", transport.MaxConnsPerHost, c.reads, c.name)
 			}
 			transport.MaxConnsPerHost, transport.MaxIdleConnsPerHost = 0, c.reads
-			var sockets socketCount
+			var sockets socketsFromTheirFirstWrite
 			sockets.watch(transport)
 			for i := range 40 {
 				if err := pass(t.Context()); err != nil {

@@ -834,7 +834,6 @@ func refusedBeforeHold(conditionType, message string) metav1.Condition {
 
 const untried = `cannot be tried: admission webhook "probe.lodia.io" does not support dry run`
 
-// untriedUnderTheHold are the refusals of each held writer whose grant's writes no dry run can try.
 var untriedUnderTheHold = []refusalOn{
 	{"APIServerReady", refusedBeforeHold(lodiav1alpha1.ConditionAPIServerReady, "every replica is ready; the grant's write of ConfigMap dev-egress-selector "+untried), nil},
 	{"LoadBalancerReady", refusedBeforeHold(lodiav1alpha1.ConditionLoadBalancerReady, "the load balancer reports 203.0.113.10; the grant's write of Service dev-apiserver "+untried), loadBalancerMode},
@@ -842,8 +841,7 @@ var untriedUnderTheHold = []refusalOn{
 	{"DatastoreReady", refusedBeforeHold(lodiav1alpha1.ConditionDatastoreReady, "Etcd dev-etcd has quorum; the grant's write of NetworkPolicy dev-etcd "+untried), nil},
 }
 
-// metUnderTheHold are refusals a held writer meets itself or by its dry run of the grant's writes, which it tries again on every pass, True and False, and one beside one no dry run can try.
-var metUnderTheHold = []refusalOn{
+var retriedUnderTheHold = []refusalOn{
 	{"APIServerReady True Refused", metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "every replica is ready; the API server refuses NetworkPolicy dev-kube-scheduler"}, nil},
 	{"APIServerReady True ObjectsControlledElsewhere", metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonObjectsControlledElsewhere, Message: "every replica is ready; another owner keeps ConfigMap dev-egress"}, nil},
 	{"APIServerReady True AuthenticationInvalid", metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonAuthenticationInvalid, Message: "every replica is ready; the authentication configuration is not written"}, nil},
@@ -859,7 +857,6 @@ var metUnderTheHold = []refusalOn{
 	{"AccessReady", metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "the bindings are bound; ClusterRoleBinding lodia:operator is refused"}, nil},
 }
 
-// A refusal no dry run of a held writer can try does not hold the running revision: it waits through a closed window and a full fleet, Failed naming it, and is granted in an open window, or with none, in a slot, also while a renderer is behind both revisions.
 func TestARefusalNoDryRunCanTryIsGrantedInTheWindowAndASlot(t *testing.T) {
 	nextStart := time.Date(2026, 11, 9, 13, 0, 0, 0, time.UTC)
 	nowSecond := now.Rfc3339Copy().Time
@@ -890,7 +887,6 @@ func TestARefusalNoDryRunCanTryIsGrantedInTheWindowAndASlot(t *testing.T) {
 	}
 }
 
-// The slot a refusal no dry run can try leaves open grants everything pending with the revision: a patch update and a class edit.
 func TestTheSlotOverARefusalNoDryRunCanTryGrantsEverythingPending(t *testing.T) {
 	refusal := untriedUnderTheHold[0].refusal
 	failed := "the change Lodia started failed: " + quoted(&refusal)
@@ -900,15 +896,13 @@ func TestTheSlotOverARefusalNoDryRunCanTryGrantsEverythingPending(t *testing.T) 
 	expectClass(t, d, shared(5))
 }
 
-// A revision granted at once, an owner's edit, has its writer send the refused object again, so the refusal no dry run could try then holds a pending patch update as any refusal its writer retries does.
-func TestARevisionGrantedAtOnceLeavesThePatchToTheRefusal(t *testing.T) {
+func TestARevisionGrantedAtOnceLeavesThePatchToTheRefusalThatItsWriterMeetsAgain(t *testing.T) {
 	refusal := untriedUnderTheHold[0].refusal
 	d := expectGrant(t, held(inWindow("12:00", "13:00", ""), patches, edited, condition(refusal)),
 		granted{revision: revisionB, reason: lodiav1alpha1.ReasonFailed, message: quoted(&refusal)})
 	expectVersion(t, d, versioned{version: "v1.37.1"})
 }
 
-// After the grant a refusal no dry run could try that its writer meets again fails the change, which keeps its slot, and one whose cause is gone lets the change roll.
 func TestAfterTheGrantARefusalNoDryRunCouldTryFailsTheChangeOrEnds(t *testing.T) {
 	refusal := untriedUnderTheHold[0].refusal
 	failed := "the change Lodia started failed: " + quoted(&refusal)
@@ -926,9 +920,8 @@ func TestAfterTheGrantARefusalNoDryRunCouldTryFailsTheChangeOrEnds(t *testing.T)
 	expectGrant(t, f, granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, message: "the change Lodia started rolls: kube-apiserver: reports operator revision " + revisionA + ", not " + revisionB, slot: true})
 }
 
-// A refusal its writer tries again on every pass holds every grant, in the window or out of it with no next start set: every one a held writer meets, and one no dry run could try once its writer is no longer held.
 func TestARefusalItsWriterRetriesKeepsEverySlot(t *testing.T) {
-	for _, r := range metUnderTheHold {
+	for _, r := range retriedUnderTheHold {
 		for window, open := range map[string]func(*facts){"open": inWindow("12:00", "13:00", ""), "closed": closedWindow} {
 			t.Run("held, "+r.name+", the window "+window, func(t *testing.T) {
 				expectGrant(t, held(open, r.reported), granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: quoted(&r.refusal)})
@@ -946,8 +939,7 @@ func TestARefusalItsWriterRetriesKeepsEverySlot(t *testing.T) {
 	}
 }
 
-// Progressing and the grant name a refusal that blocks before one no dry run can try that comes first among Ready's inputs, so the operator reads why no grant comes.
-func TestProgressingNamesTheRefusalThatBlocksFirst(t *testing.T) {
+func TestProgressingNamesARefusalThatBlocksBeforeOneThatNoDryRunCanTry(t *testing.T) {
 	blocking := metav1.Condition{Type: lodiav1alpha1.ConditionAddonsApplied, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "ConfigMap kube-system/coredns is refused by the tenant's API server"}
 	first := untriedUnderTheHold[0].refusal
 	for window, open := range map[string]func(*facts){"open": inWindow("12:00", "13:00", ""), "closed": closedWindow} {

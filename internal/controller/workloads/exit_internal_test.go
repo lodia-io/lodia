@@ -23,7 +23,6 @@ const (
 	goPanic    = "panic: runtime error: index out of range [3] with length 3\n\ngoroutine 1 [running]:\nmain.serve(0x14000134000)\n\t/src/cmd/lodia-signer/main.go:81 +0x1c\nmain.main()\n\t/src/cmd/lodia-signer/main.go:42 +0x30\n"
 )
 
-// TestTheExitNamedIsTheNewestOfAPodNotReadyWithTheLineItExitedOnBounded picks the pod and the line a component's exit is named by.
 func TestTheExitNamedIsTheNewestOfAPodNotReadyWithTheLineItExitedOnBounded(t *testing.T) {
 	at := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
 	pod := func(name string, created time.Time, ready, deleting bool, message string) corev1.Pod {
@@ -161,7 +160,6 @@ func TestAHeldControllerManagerWithNoReadyReplicaStillNamesItsNewReplicasExit(t 
 	}
 }
 
-// TestTheRehearsalQuotesTheLineAnExitEndedOn quotes the first fatal line of a container that leaves its logs as its termination message, else the line it printed last.
 func TestTheRehearsalQuotesTheLineAnExitEndedOn(t *testing.T) {
 	gate := `E1128 07:25:08.365324       1 run.go:72] "command failed" err="unrecognized feature gate: APIServerTracing"`
 	startUp := strings.Repeat("W1128 07:25:08.100000       1 options.go:249] a warning the start-up prints\n", 15)
@@ -221,7 +219,6 @@ func TestTheExitOfAStuckRollIsLookedForAfter15sThenAtTwiceTheTimeUpToFiveMinutes
 	}
 }
 
-// TestOnlyAContainerWhoseLogCarriesNoTenantsTextLeavesItAsItsTerminationMessage renders File on kube-apiserver, kube-controller-manager and konnectivity-server, and FallbackToLogsOnError on every other container of the three Deployments.
 func TestOnlyAContainerWhoseLogCarriesNoTenantsTextLeavesItAsItsTerminationMessage(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"},

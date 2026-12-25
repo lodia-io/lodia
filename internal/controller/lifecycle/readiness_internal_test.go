@@ -51,7 +51,6 @@ func TestReadinessTakesTheConditionOfTheWayOutWhereItStandsInTheChainOfCauses(t 
 	}
 }
 
-// With host and no konnectivity.host, LoadBalancerReady comes first while konnectivity's load balancer holds up the endpoint, and just before Reachable once it is published, when the API server's load balancer at AddressMismatch then holds up nothing but reachability.
 func TestKonnectivitysLoadBalancerHoldsUpTheBuildUntilTheEndpointIsPublished(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Generation: 1},
@@ -79,7 +78,6 @@ func TestKonnectivitysLoadBalancerHoldsUpTheBuildUntilTheEndpointIsPublished(t *
 	}
 }
 
-// Ready True takes the first refusal's reason among its inputs, one that blocks before RefusedBeforeHold, which keeps no revision from its grant, and the oldest generation, and a False input still comes first.
 func TestReadyTrueTakesTheFirstRefusalAmongItsInputs(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Generation: 3}}
 	for _, conditionType := range readiness(cp) {
@@ -93,7 +91,7 @@ func TestReadyTrueTakesTheFirstRefusalAmongItsInputs(t *testing.T) {
 	}
 	meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefusedBeforeHold, Message: "every replica is ready; cannot be tried", ObservedGeneration: 2})
 	if got := ready(cp); got.Status != metav1.ConditionTrue || got.Reason != lodiav1alpha1.ReasonRefused || got.Message != "AccessReady: ClusterRoleBinding lodia:operator is refused; also APIServerReady (RefusedBeforeHold)" {
-		t.Errorf("Ready is %+v, want True Refused naming AccessReady, then APIServerReady", got)
+		t.Errorf("Ready is %+v, want True Refused naming AccessReady, which keeps a revision from its grant, then APIServerReady, whose RefusedBeforeHold keeps none", got)
 	}
 	meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, ObservedGeneration: 3})
 	if got := ready(cp); got.Status != metav1.ConditionTrue || got.Reason != lodiav1alpha1.ReasonRefusedBeforeHold || got.Message != "APIServerReady: every replica is ready; cannot be tried" {
@@ -105,7 +103,6 @@ func TestReadyTrueTakesTheFirstRefusalAmongItsInputs(t *testing.T) {
 	}
 }
 
-// Ready keeps the first input's status and reason and ends its message with every other input in trouble, so a restore whose Backup was replaced names DatastoreReady's RestoreFailed beside CertificatesReady's wait.
 func TestReadyNamesEveryOtherInputInTrouble(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Generation: 3}}
 	for _, conditionType := range readiness(cp) {

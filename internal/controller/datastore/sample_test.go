@@ -133,8 +133,7 @@ func TestOneMemberGivesItsLeaderAndItsSize(t *testing.T) {
 	}
 }
 
-// TestAControlPlaneNotPausedInItsSpecIsSampled samples the etcd of a ControlPlane whose spec says paused: false.
-func TestAControlPlaneNotPausedInItsSpecIsSampled(t *testing.T) {
+func TestAControlPlaneWhoseSpecSaysPausedFalseIsSampled(t *testing.T) {
 	t.Parallel()
 	member := testetcd.Start(t, testetcd.Config{})
 	cp, etcd := sampledControlPlane("unpaused", "uid-unpaused")

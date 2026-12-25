@@ -16,7 +16,6 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-// The read back of the objects refused decides AddonsApplied only on an answer: every one held keeps a True, one missing or its read refused gives the refusal, and a read without an answer keeps the condition as it was.
 func TestTheReadBackOfRefusedObjectsDecidesOnlyOnAnAnswer(t *testing.T) {
 	previous := metav1.Condition{Type: lodiav1alpha1.ConditionAddonsApplied, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonApplied, Message: "39 objects are applied and the inventory is pruned", ObservedGeneration: 1}
 	failures := []*failure{
@@ -61,7 +60,6 @@ func TestTheReadBackOfRefusedObjectsDecidesOnlyOnAnAnswer(t *testing.T) {
 	}
 }
 
-// The refusal names the first ten objects refused and counts the rest, so that an inventory of the most entries a tenant may list fits a condition's message.
 func TestTheRefusalNamesTenObjectsAndCountsTheRest(t *testing.T) {
 	long := strings.Repeat("n", 253)
 	verdict := "is refused by the tenant's API server: its admission webhook " + long + " cannot be called"
@@ -78,7 +76,6 @@ func TestTheRefusalNamesTenObjectsAndCountsTheRest(t *testing.T) {
 	}
 }
 
-// One message names every object refused and every object of another owner, each list bounded as the refusals are, under the refusal's reason while there is one.
 func TestTheRefusalNamesTheObjectsOfAnotherOwnerBesideTheRefusedOnes(t *testing.T) {
 	const refusedOne = "ConfigMap kube-system/coredns is refused by the tenant's API server; the reason is in Lodia's log"
 	other := func(name string) foreignObject {
@@ -115,7 +112,6 @@ func TestTheRefusalNamesTheObjectsOfAnotherOwnerBesideTheRefusedOnes(t *testing.
 	}
 }
 
-// The dry run of the grant's writes is named after what the pass met, each write bounded as the refusals are, under the reason of a refusal the pass met, and Refused otherwise.
 func TestTheRefusalNamesWhatTheDryRunOfTheGrantFound(t *testing.T) {
 	const (
 		refusedOne = "ConfigMap kube-system/coredns is refused by the tenant's API server; the reason is in Lodia's log"

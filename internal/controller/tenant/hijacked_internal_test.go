@@ -30,8 +30,6 @@ import (
 	"go.lodia.io/lodia/internal/tenantclient"
 )
 
-// standingIn is a server of the test's own where a tenant's API server is, as
-// the administrator of a tenant can put one in place of a built-in group.
 func standingIn(t *testing.T, handler http.Handler) tenantAPI {
 	t.Helper()
 	server := httptest.NewServer(handler)
@@ -86,7 +84,7 @@ func TestAWorkloadAnswerPastTheBoundIsNotReadWhole(t *testing.T) {
 	}))
 	_, err := rollout(t.Context(), api, &lodiav1alpha1.ControlPlane{}, []entry{proxy}, nil)
 	if !errors.Is(err, tenantclient.ErrResponseTooLong) {
-		t.Fatalf("a DaemonSet of 24 MiB was read as %v, want the error of the bound", err)
+		t.Fatalf("a DaemonSet of 24 MiB, which a server that the tenant's administrator puts in place of apps/v1 can send, was read as %v, want the error of the bound", err)
 	}
 	if reason, message, answered := outcome(err); reason != lodiav1alpha1.ReasonApplying || answered || strings.Contains(message, "xxxx") {
 		t.Errorf("the pass reports %q: %q, answered %t", reason, message, answered)

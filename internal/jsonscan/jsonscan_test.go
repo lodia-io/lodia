@@ -30,8 +30,6 @@ type member struct {
 	value    []byte
 }
 
-// membersByDecoder reads the members of the object in data as a json.Decoder
-// does, which copies each value and unquotes each key.
 func membersByDecoder(tb testing.TB, data []byte) []member {
 	tb.Helper()
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -55,9 +53,7 @@ func membersByDecoder(tb testing.TB, data []byte) []member {
 	return out
 }
 
-// expected is what Walk must yield: every member but one whose key has an escape
-// and is over MaxKey bytes.
-func expected(members []member) []member {
+func withoutLongEscapedKeys(members []member) []member {
 	var out []member
 	for _, m := range members {
 		switch {
@@ -89,7 +85,7 @@ func walked(tb testing.TB, data []byte) []member {
 
 func sameMembers(tb testing.TB, data []byte) {
 	tb.Helper()
-	want, got := expected(membersByDecoder(tb, data)), walked(tb, data)
+	want, got := withoutLongEscapedKeys(membersByDecoder(tb, data)), walked(tb, data)
 	if len(got) != len(want) {
 		tb.Fatalf("Walk yields %d members of %q, want %d", len(got), data, len(want))
 	}
@@ -345,7 +341,6 @@ func TestTextDecodesWhatEncodingJSONDecodesUpToItsBound(t *testing.T) {
 	}
 }
 
-// Head of any string is what encoding/json decodes of it, cut before the rune that crosses the bound.
 func TestHeadIsTheDecodedStringCutBeforeTheRuneThatCrossesItsBound(t *testing.T) {
 	pieces := []string{"a", "é", "😀", `\n`, `\"`, `\\`, `é`, `😀`, `\ud83d`, "\xff", "\xe2\x82", `\/`}
 	random := rand.New(rand.NewPCG(1, 2))
@@ -380,7 +375,6 @@ func TestHeadIsTheDecodedStringCutBeforeTheRuneThatCrossesItsBound(t *testing.T)
 	}
 }
 
-// Head decodes no more of a long string than its bound needs.
 func TestHeadDecodesNothingPastItsBound(t *testing.T) {
 	value := []byte(`"` + strings.Repeat(`é`, 1<<20) + `"`)
 	var before, after runtime.MemStats

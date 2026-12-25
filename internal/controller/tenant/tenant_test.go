@@ -311,7 +311,6 @@ func TestAPassCancelledBeforeTheTenantAnswersWritesNothing(t *testing.T) {
 	}
 }
 
-// An apply the tenant forbids is refused, past which the pass applies the rest, and AddonsApplied stays True naming every object refused.
 func TestAnApplyTheTenantForbidsIsRefused(t *testing.T) {
 	cp, admin := servedTenant(t, "tenant-refused-apply")
 	testenv.Eventually(t, func() error {
@@ -803,7 +802,6 @@ func TestAnObjectTheTenantRefusesIsReportedAndNeverLeaks(t *testing.T) {
 	}
 }
 
-// A refused update of an object the tenant holds keeps AddonsApplied True at the generation it took up, and a refused creation of a missing one turns it False.
 func TestARefusalOfAnObjectTheTenantHoldsKeepsAddonsAppliedTrue(t *testing.T) {
 	ctx := t.Context()
 	cp, admin := servedTenant(t, "tenant-refused-update")
@@ -839,7 +837,6 @@ func TestARefusalOfAnObjectTheTenantHoldsKeepsAddonsAppliedTrue(t *testing.T) {
 	}
 }
 
-// A pass with a refusal, of an apply or of a prune, leaves the inventory listing what left the render, which the first pass without a refusal prunes.
 func TestAPassWithARefusalLeavesItsPruneToTheNext(t *testing.T) {
 	coreDNS := []string{"ConfigMap kube-system/coredns", "Deployment kube-system/coredns", "ServiceAccount kube-system/coredns", "ClusterRole system:coredns"}
 	for _, c := range []struct {
@@ -901,7 +898,6 @@ func TestAPassWithARefusalLeavesItsPruneToTheNext(t *testing.T) {
 	}
 }
 
-// A webhook the tenant cannot call, failing closed, and one that denies with 500 are the tenant's verdict, which AddonsApplied names until the configuration is gone.
 func TestATenantsWebhookThatFailsOrDeniesIsItsVerdict(t *testing.T) {
 	for name, c := range map[string]struct {
 		hook    func(*testing.T) testenv.Hook
@@ -950,7 +946,6 @@ func TestATenantsWebhookThatFailsOrDeniesIsItsVerdict(t *testing.T) {
 	}
 }
 
-// The rollout is read after an apply the tenant refuses, so AddonsAvailable follows CoreDNS while AddonsApplied names the refusal, and both are True once the policy is gone.
 func TestTheRolloutIsReadAfterAnApplyTheTenantRefuses(t *testing.T) {
 	ctx := t.Context()
 	cp, admin := servedTenant(t, "tenant-refused-rollout")
@@ -1263,7 +1258,6 @@ func TestAnInventoryReadTheTenantRefusesIsReported(t *testing.T) {
 	})
 }
 
-// writesButConfigMaps are lodia:operator's rules but for writing ConfigMaps.
 var writesButConfigMaps = []rbacv1.PolicyRule{
 	{APIGroups: []string{"*"}, Resources: []string{"*"}, Verbs: []string{"get", "list", "watch"}},
 	{APIGroups: []string{""}, Resources: []string{"serviceaccounts", "services", "endpoints", "secrets"}, Verbs: []string{"*"}},
@@ -1273,7 +1267,6 @@ var writesButConfigMaps = []rbacv1.PolicyRule{
 
 var configMaps = []string{"ConfigMap kube-public/cluster-info", "ConfigMap kube-system/kubeadm-config", "ConfigMap kube-system/kubelet-config", "ConfigMap kube-system/kube-proxy", "ConfigMap kube-system/coredns"}
 
-// refusedConfigMaps is AddonsApplied's message while the tenant refuses every ConfigMap of the render with verdict.
 func refusedConfigMaps(verdict string) string {
 	var named []string
 	for _, entry := range configMaps {
@@ -1692,7 +1685,6 @@ func refuseConfigMap(t *testing.T, admin *tenantClient, name string) {
 	})
 }
 
-// refuseDelete has the tenant refuse the deletion of the kube-system ConfigMap name until the test ends, and returns the policy's binding.
 func refuseDelete(t *testing.T, admin *tenantClient, name string) string {
 	t.Helper()
 	ctx := t.Context()

@@ -30,15 +30,11 @@ func readNamed(t *testing.T, name string) tenantRead {
 
 func quotedOf(n int) string { return `"` + strings.Repeat("a", n) + `"` }
 
-// timeOfLength is an RFC 3339 time of n bytes, a fraction of seconds as long as
-// it takes.
 func timeOfLength(n int) string {
 	const start, end = "2026-11-13T10:00:00.", "Z"
 	return `"` + start + strings.Repeat("1", n-len(start)-len(end)) + end + `"`
 }
 
-// integerOfLength is an int32 of n bytes when n is 11, and a number of n bytes
-// past it.
 func integerOfLength(n int) string {
 	return "-2147483648" + strings.Repeat("0", n-len("-2147483648"))
 }

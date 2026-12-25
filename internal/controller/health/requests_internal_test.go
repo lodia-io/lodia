@@ -57,8 +57,6 @@ func TestARequestIsSentOnceWhateverTheServerSaysOfWhenToSendItAgain(t *testing.T
 	}
 }
 
-// answerOnTCP answers every request on a connection of its own with head and
-// body, and counts the requests.
 func answerOnTCP(t *testing.T, head, body string) (url string, requests *atomic.Int32) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -99,8 +97,6 @@ func answerOn(t *testing.T, listener net.Listener, head, body string) *atomic.In
 	return requests
 }
 
-// headOf is the status line and headers of an answer with body, padded by one
-// header to exactly size bytes.
 func headOf(size int, body string) string {
 	start := "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + strconv.Itoa(len(body)) + "\r\nX-Pad: "
 	const end = "\r\n\r\n"

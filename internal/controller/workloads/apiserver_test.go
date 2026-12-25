@@ -121,9 +121,6 @@ func (is *issuer) authenticators() []lodiav1alpha1.JWTAuthenticator {
 	}}
 }
 
-// tenantAPIServer is a kube-apiserver started on the file Lodia wrote,
-// beside the egress selections Lodia wrote, each dialing directly, as
-// konnectivity would from a node.
 type tenantAPIServer struct {
 	file   string
 	config *rest.Config

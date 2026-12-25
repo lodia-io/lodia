@@ -248,8 +248,7 @@ func TestASlotIsCountedFromTheCacheThenFromTheAPIServerWhereTheCacheMayLackAGran
 	expectMaintenance(t, y, lodiav1alpha1.ReasonMaintaining, runningRevision)
 }
 
-// TestATenantNotPausedInItsSpecCountsTheFleetsSlots waits for a slot the fleet holds when its spec says paused: false.
-func TestATenantNotPausedInItsSpecCountsTheFleetsSlots(t *testing.T) {
+func TestATenantWhoseSpecSaysPausedFalseWaitsForASlotOfTheFleet(t *testing.T) {
 	x, y := fleetTenant(t, "unpaused-x"), fleetTenant(t, "unpaused-y")
 	mustPass(t, deciding(quiet, quiet, later, 1), x)
 	expectMaintenance(t, x, lodiav1alpha1.ReasonMaintaining, runningRevision)

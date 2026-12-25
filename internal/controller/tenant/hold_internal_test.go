@@ -203,7 +203,6 @@ func TestAHeldPassComesBackAfterThePeriodAlsoWhileARolloutIsPending(t *testing.T
 	}
 }
 
-// A refused dry run of the inventory's first write, which the grant's pass sends before any apply when the render adds an entry, is a refusal of the grant's like any other, not a failure that stops the pass.
 func TestAHeldPassReportsARefusedFirstWriteOfTheInventory(t *testing.T) {
 	refuse := func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/configmaps/"+inventoryName) {
@@ -222,12 +221,11 @@ func TestAHeldPassReportsARefusedFirstWriteOfTheInventory(t *testing.T) {
 		t.Fatal("a held pass whose dry run is refused wrote nothing")
 	}
 	if got := meta.FindStatusCondition((*written).Status.Conditions, lodiav1alpha1.ConditionAddonsApplied); got.Status != metav1.ConditionTrue || got.Reason != lodiav1alpha1.ReasonRefused || got.Message != want {
-		t.Errorf("AddonsApplied is %+v, want True Refused %q", got, want)
+		t.Errorf("AddonsApplied is %+v, want True Refused %q: the grant's pass writes an inventory that lacks an entry before it applies anything", got, want)
 	}
 }
 
-// A held pass whose every dry run passes over a refusal ends it, as Applied while the condition was True and as a wait for the grant while it was False, when a listed object is not Lodia's apply.
-func TestAHeldPassWhoseDryRunPassesKeepsTheStatusItFound(t *testing.T) {
+func TestAHeldPassWhoseDryRunPassesEndsTheRefusalAndKeepsTheStatusItFound(t *testing.T) {
 	accept := func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) }
 	for _, c := range []struct {
 		status metav1.ConditionStatus
@@ -243,13 +241,12 @@ func TestAHeldPassWhoseDryRunPassesKeepsTheStatusItFound(t *testing.T) {
 			}
 			const want = "the tenant accepts by dry run every write of the running operator revision next, which is not granted yet"
 			if got := meta.FindStatusCondition((*written).Status.Conditions, lodiav1alpha1.ConditionAddonsApplied); got.Status != c.status || got.Reason != c.reason || got.Message != want || got.ObservedGeneration != 1 {
-				t.Errorf("AddonsApplied is %+v, want %s %s %q at generation 1", got, c.status, c.reason, want)
+				t.Errorf("AddonsApplied is %+v, want %s %s %q at generation 1, though the listed objects are not Lodia's apply", got, c.status, c.reason, want)
 			}
 		})
 	}
 }
 
-// A held pass tries the prune of an entry that left the render by a dry run of its delete, as the grant's pass would delete it, and deletes nothing.
 func TestAHeldPassTriesAPruneByDryRun(t *testing.T) {
 	left := entry{Version: "v1", Kind: "ConfigMap", Namespace: "kube-system", Name: "left-the-render"}
 	var deletes []metav1.DeleteOptions
@@ -276,7 +273,6 @@ func TestAHeldPassTriesAPruneByDryRun(t *testing.T) {
 	}
 }
 
-// A held pass whose creations of more than ten listed objects are refused names ten and counts the rest, and once it creates every one, and its dry run of the grant passes, reports them applied with no count left.
 func TestAHeldPassThatCreatesEveryRefusedObjectEndsTheRefusal(t *testing.T) {
 	var entries []entry
 	var objects []*unstructured.Unstructured
@@ -337,7 +333,6 @@ func TestAHeldPassThatCreatesEveryRefusedObjectEndsTheRefusal(t *testing.T) {
 	}
 }
 
-// A held pass whose running operator cannot render the tenant's version tries nothing, under a refusal or over a condition not True, and leaves AddonsApplied as it is.
 func TestAHeldPassWithoutARenderTriesNothing(t *testing.T) {
 	accept := func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) }
 	for _, applied := range []metav1.Condition{heldApplied(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused), heldApplied(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)} {
@@ -347,7 +342,7 @@ func TestAHeldPassWithoutARenderTriesNothing(t *testing.T) {
 				t.Fatal(err)
 			}
 			if n := dryRuns.Load(); n != 0 {
-				t.Errorf("a held pass without a render sent %d dry runs", n)
+				t.Errorf("a held pass of an operator that cannot render the tenant's version sent %d dry runs", n)
 			}
 			if *written != nil {
 				if got := meta.FindStatusCondition((*written).Status.Conditions, lodiav1alpha1.ConditionAddonsApplied); *got != applied {
@@ -358,7 +353,6 @@ func TestAHeldPassWithoutARenderTriesNothing(t *testing.T) {
 	}
 }
 
-// A held pass tries the grant's writes while AddonsApplied is not True, and reports a refused one True while every object the inventory lists is Lodia's and a pass has applied in full, over a wait and over a refused creation the tenant has since been given, and False otherwise.
 func TestAHeldPassTriesTheGrantOverAConditionNotTrue(t *testing.T) {
 	const want = "the grant's write of Deployment kube-system/coredns would be refused: the dry run is refused by the tenant's API server; the reason is in Lodia's log"
 	refuse := func(w http.ResponseWriter, r *http.Request) {
@@ -375,7 +369,7 @@ func TestAHeldPassTriesTheGrantOverAConditionNotTrue(t *testing.T) {
 		status                metav1.ConditionStatus
 	}{
 		{"a wait", lodiav1alpha1.ReasonWaitingForAccess, FieldManager, false, metav1.ConditionTrue},
-		{"a refused creation", lodiav1alpha1.ReasonRefused, FieldManager, false, metav1.ConditionTrue},
+		{"a refused creation of an object that the tenant has since been given", lodiav1alpha1.ReasonRefused, FieldManager, false, metav1.ConditionTrue},
 		{"another manager's objects", lodiav1alpha1.ReasonWaitingForAccess, "kubectl", false, metav1.ConditionFalse},
 		{"addons no pass applied in full", lodiav1alpha1.ReasonWaitingForAccess, FieldManager, true, metav1.ConditionFalse},
 	} {
@@ -400,7 +394,6 @@ func TestAHeldPassTriesTheGrantOverAConditionNotTrue(t *testing.T) {
 	}
 }
 
-// A held pass whose dry run of the grant accepts every write over a condition not True that holds no refusal reports what a held pass reports without it: Applied over a wait while the inventory is whole, and an unfinished apply as it is.
 func TestAHeldPassWhoseTrialFindsNothingReportsAsAtRest(t *testing.T) {
 	accept := func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) }
 	const applied = "the 2 objects the inventory lists are applied; the running operator revision next is not granted yet"
@@ -434,7 +427,6 @@ func TestAHeldPassWhoseTrialFindsNothingReportsAsAtRest(t *testing.T) {
 	}
 }
 
-// A held pass whose trial reads back an inventory it cannot decode, one changed since the pass read it, stops with the error and writes no status.
 func TestAHeldPassWhoseTrialCannotReadTheInventoryWritesNoStatus(t *testing.T) {
 	r, stored, _, _, _, written := heldTrial(t, heldApplied(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused), []entry{configMap, dns}, FieldManager, nil)
 	inventory := inventoryListing(t, []entry{configMap, dns})

@@ -1356,7 +1356,6 @@ func TestARefusedTakeIsHoldBlockedAndNeverNodesSilent(t *testing.T) {
 	})
 }
 
-// A take the tenant's webhook refuses, failing closed or denying with 500, is HoldBlocked naming the webhook.
 func TestATakeATenantsWebhookRefusesIsHoldBlockedNamingIt(t *testing.T) {
 	for _, c := range []struct {
 		hook    func(*testing.T) testenv.Hook

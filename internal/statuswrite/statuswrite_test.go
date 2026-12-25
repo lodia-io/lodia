@@ -154,8 +154,7 @@ func TestTrueAt(t *testing.T) {
 	}
 }
 
-// A refusal keeps the status of what serves, takes over a True's reason alone, and ends either's message.
-func TestARefusalKeepsTheStatusOfWhatServes(t *testing.T) {
+func TestARefusalKeepsTheStatusOfWhatServesReplacesTheReasonOfATrueAloneAndEndsTheMessage(t *testing.T) {
 	refused := metav1.Condition{Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonRefused, Message: "the API server refuses ConfigMap x"}
 	for _, c := range []struct {
 		serving metav1.Condition
