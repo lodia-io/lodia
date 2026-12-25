@@ -347,10 +347,8 @@ spec:
                 x-kubernetes-validations:
                 - message: autoCompactionRetention must be a number, or in periodic
                     mode a duration
-                  rule: '!has(self.autoCompactionRetention) || self.autoCompactionRetention.matches(''^[0-9]+$'')
-                    || ((!has(self.autoCompactionMode) || self.autoCompactionMode
-                    == ''periodic'') && duration(self.autoCompactionRetention) >=
-                    duration(''0s''))'
+                  rule: self.autoCompactionRetention.matches('^[0-9]+$') || self.autoCompactionMode
+                    == 'periodic' && duration(self.autoCompactionRetention) >= duration('0s')
               placement:
                 description: placement says where members run.
                 properties:
@@ -496,8 +494,7 @@ spec:
             - message: 'storage.size must be at least twice the etcd quota, etcd.quotaBackendBytes
                 or 4Gi: defragmentation writes a copy of the database beside it'
               rule: '!quantity(string(self.storage.size)).isLessThan((has(self.etcd)
-                && has(self.etcd.quotaBackendBytes) ? quantity(string(self.etcd.quotaBackendBytes))
-                : quantity(''4Gi'')).add(has(self.etcd) && has(self.etcd.quotaBackendBytes)
+                ? quantity(string(self.etcd.quotaBackendBytes)) : quantity(''4Gi'')).add(has(self.etcd)
                 ? quantity(string(self.etcd.quotaBackendBytes)) : quantity(''4Gi'')))'
         required:
         - spec
