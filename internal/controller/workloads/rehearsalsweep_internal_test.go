@@ -237,11 +237,21 @@ func TestATransientErrorThroughEithersDiscoveryIsReadAgain(t *testing.T) {
 }
 
 func TestAnErrorThroughTheCopyThatIsNotTransientIsAFinding(t *testing.T) {
-	copyClient, _ := stub(t, map[string][]answer{configMapsPath: {undecodable}})
-	tenant, _ := stub(t, nil)
-	s := &sweep{copy: copyClient, tenant: tenant}
-	if again := sweptAll(t, s); again != 0 || !slices.Equal(s.stopping, []string{"configmaps of v1 lists through the tenant and not through the copy: proto: illegal wireType 6"}) {
-		t.Errorf("the sweep sent %d reads again and stops on %q", again, s.stopping)
+	for _, c := range []struct {
+		name, want string
+		answer     answer
+	}{
+		{"an object that it cannot decode", "proto: illegal wireType 6", undecodable},
+		{"an answer that is no Table", "the answer is no Table", body(emptyList)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			copyClient, _ := stub(t, map[string][]answer{configMapsPath: {c.answer}})
+			tenant, _ := stub(t, nil)
+			s := &sweep{copy: copyClient, tenant: tenant}
+			if again := sweptAll(t, s); again != 0 || !slices.Equal(s.stopping, []string{"configmaps of v1 lists through the tenant and not through the copy: " + c.want}) {
+				t.Errorf("the sweep sent %d reads again and stops on %q", again, s.stopping)
+			}
+		})
 	}
 }
 
@@ -470,14 +480,18 @@ func crdsOfTheCopy(crds ...string) answer {
 	return body(`{"kind":"List","metadata":{},"items":[` + strings.Join(items, ",") + `]}`)
 }
 
-func serves(versions map[string][]string) answer {
+func serves(versions map[string][]string, stale ...string) answer {
 	var out []string
 	for _, version := range slices.Sorted(maps.Keys(versions)) {
 		var resources []string
 		for _, r := range versions[version] {
 			resources = append(resources, `{"resource":"`+r+`","verbs":["list"]}`)
 		}
-		out = append(out, `{"version":"`+version+`","resources":[`+strings.Join(resources, ",")+`]}`)
+		freshness := "Current"
+		if slices.Contains(stale, version) {
+			freshness = "Stale"
+		}
+		out = append(out, `{"version":"`+version+`","freshness":"`+freshness+`","resources":[`+strings.Join(resources, ",")+`]}`)
 	}
 	if len(out) == 0 {
 		return body(noGroups)
@@ -514,6 +528,77 @@ func TestACustomResourceTheTenantServesStopsTheStepOnlyWhenTheCopysOwnCRDServesI
 				t.Errorf("the sweep stops on %q and reports %q, want %q and %q", s.stopping, s.reported, c.stopping, c.reported)
 			}
 		})
+	}
+}
+
+func TestWhatOnlyTheCopyServesOrADiscoveryMarksStaleStopsNoStep(t *testing.T) {
+	as := map[string][]string{"v1": {"as"}}
+	for _, c := range []struct {
+		name               string
+		copyServes, tenant answer
+		reported           []string
+		lists              int
+	}{
+		{"a version that only the copy serves", serves(as), serves(nil), []string{"only the copy serves example.com/v1"}, 2},
+		{"a resource that only the copy serves", serves(map[string][]string{"v1": {"as", "bs"}}), serves(as), []string{"only the copy serves bs of example.com/v1"}, 3},
+		{"a version stale in the copy's discovery", serves(as, "v1"), serves(as), []string{"the copy's discovery marks example.com/v1 stale"}, 1},
+		{"a version stale in the tenant's discovery, with a resource since gone", serves(as), serves(map[string][]string{"v1": {"as", "bs"}}, "v1"), nil, 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			copyClient, _ := stub(t, map[string][]answer{
+				"/apis":                   {c.copyServes},
+				"/apis/example.com/v1/as": {rows(1, "")},
+				"/apis/example.com/v1/bs": {rows(1, "")},
+			})
+			tenant, _ := stub(t, map[string][]answer{"/apis": {c.tenant}})
+			s := &sweep{copy: copyClient, tenant: tenant}
+			sweptAll(t, s)
+			if len(s.stopping) > 0 || !slices.Equal(s.reported, c.reported) || len(s.lists) != c.lists {
+				t.Errorf("the sweep stops on %q, reports %q and lists %d resources, want nothing, %q and %d", s.stopping, s.reported, len(s.lists), c.reported, c.lists)
+			}
+		})
+	}
+}
+
+func TestAnAnswerThatListsMoreThanASweepReadsIsNotTakenForWhole(t *testing.T) {
+	discovery := func(items string) error {
+		_, err := discoveryOf([]byte(`{"kind":"APIGroupDiscoveryList","items":` + items + `}`))
+		return err
+	}
+	crds := func(items string) error {
+		_, err := crdsOf([]byte(`{"items":` + items + `}`))
+		return err
+	}
+	for _, c := range []struct {
+		want string
+		most int
+		read func(string) error
+	}{
+		{"the discovery lists more than 10000 groups", maxGroups, discovery},
+		{"a group lists more than 100 versions", maxVersions, func(versions string) error { return discovery(`[{"versions":` + versions + `}]`) }},
+		{"a version lists more than 10000 resources", maxResources, func(resources string) error { return discovery(`[{"versions":[{"resources":` + resources + `}]}]`) }},
+		{"a CustomResourceDefinition lists more than 100 versions", maxVersions, func(versions string) error { return crds(`[{"spec":{"versions":` + versions + `}}]`) }},
+		{"a page lists more than the 5 items it asked for", crdPage, crds},
+	} {
+		t.Run(c.want, func(t *testing.T) {
+			list := func(n int) string { return "[" + strings.TrimSuffix(strings.Repeat("{},", n), ",") + "]" }
+			if err := c.read(list(c.most)); err != nil {
+				t.Errorf("%d are refused: %v", c.most, err)
+			}
+			if err := c.read(list(c.most + 1)); err == nil || err.Error() != c.want {
+				t.Errorf("%d end the read with %v, want %q", c.most+1, err, c.want)
+			}
+		})
+	}
+}
+
+func TestAVerdictNamesFiveFindingsAndCountsTheRest(t *testing.T) {
+	all := []string{"a", "b", "c", "d", "e", "f", "g"}
+	if got := findings(all[:5]); got != "a; b; c; d; e" {
+		t.Errorf("five findings read %q", got)
+	}
+	if got := findings(all); got != "a; b; c; d; e; and 2 more" {
+		t.Errorf("seven findings read %q", got)
 	}
 }
 
