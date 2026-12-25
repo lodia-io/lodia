@@ -125,6 +125,10 @@ func TestGatewayOverhead(t *testing.T) {
 				if err != nil {
 					return err
 				}
+				if p.Status.Phase == corev1.PodFailed {
+					log, err := clientset.CoreV1().Pods(pod.Namespace).GetLogs(pod.Name, &corev1.PodLogOptions{TailLines: new(int64(20))}).DoRaw(ctx)
+					t.Fatalf("pod %s failed (%v):\n%s", g6Client, err, log)
+				}
 				if p.Status.Phase != corev1.PodSucceeded {
 					return fmt.Errorf("the pod is %s", p.Status.Phase)
 				}

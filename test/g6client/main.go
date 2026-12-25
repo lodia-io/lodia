@@ -120,6 +120,11 @@ func run(o options) ([]mix, error) {
 			p.samples = make([]float64, 0, m.size)
 		}
 		sample(paths, bearer, m.warmup, m.size)
+		for _, p := range paths {
+			if len(p.samples) == 0 {
+				return nil, fmt.Errorf("%s: no request over the path %q succeeded", m.name, p.Name)
+			}
+		}
 		computeStatistics(paths, o.seed)
 		for _, p := range paths {
 			p.client.CloseIdleConnections()
