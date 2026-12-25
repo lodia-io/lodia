@@ -86,7 +86,6 @@ func TestEveryKeptFieldIsReadAtItsBoundAndOneBytePastItStopsOrFailsTheRead(t *te
 		{"a PersistentVolumeClaim's name", "PersistentVolumeClaims", "metadata.name", 2048, quotedOf, item(`{"metadata":{"name":TOKEN}}`), "", ""},
 		{"a webhook configuration's name", "ValidatingWebhookConfigurations", "metadata.name", 2048, quotedOf, item(`{"metadata":{"name":TOKEN},"webhooks":[{}]}`), "", ""},
 		{"a webhook's name", "MutatingWebhookConfigurations", "webhooks.name", 2048, quotedOf, item(`{"metadata":{"name":"c"},"webhooks":[{"name":TOKEN}]}`), "", ""},
-		{"an APIService's name", "APIServices", "metadata.name", 2048, quotedOf, item(`{"metadata":{"name":TOKEN}}`), "", ""},
 		{"a CronJob's namespace", "CronJobs", "metadata.namespace", 2048, quotedOf, item(`{"metadata":{"namespace":TOKEN,"name":"j"}}`), "", ""},
 		{"a CronJob's name", "CronJobs", "metadata.name", 2048, quotedOf, item(`{"metadata":{"name":TOKEN}}`), "", ""},
 	} {
@@ -358,10 +357,6 @@ func TestAKeptFieldThatIsNullIsAbsent(t *testing.T) {
 		{"a webhook", readerOf(webhookOf), `{}`, []string{
 			`{"name":null,"clientConfig":{"url":null},"failurePolicy":null}`,
 			`{"clientConfig":null}`,
-		}},
-		{"an APIService", readerOf(apiServiceOf), `{}`, []string{
-			`{"metadata":{"name":null},"spec":{"service":null}}`,
-			`{"metadata":null,"spec":null}`,
 		}},
 		{"a CronJob", readerOf(cronJobOf), `{}`, []string{
 			`{"metadata":{"namespace":null,"name":null},"spec":{"suspend":null}}`,

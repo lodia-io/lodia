@@ -20,7 +20,6 @@ const (
 	claimsPath     = "/api/v1/persistentvolumeclaims"
 	validatingPath = "/apis/admissionregistration.k8s.io/v1/validatingwebhookconfigurations"
 	mutatingPath   = "/apis/admissionregistration.k8s.io/v1/mutatingwebhookconfigurations"
-	apiServicePath = "/apis/apiregistration.k8s.io/v1/apiservices"
 	cronJobsPath   = "/apis/batch/v1/cronjobs"
 
 	emptyList = `{"metadata":{},"items":[]}`
@@ -163,7 +162,7 @@ func TestAPageOf128000EmptyWebhooksIsACountAndThreeNamesInEachKindOfConfiguratio
 					if c.kept != "" {
 						want += " " + c.kept
 					}
-					want = "0 LoadBalancer Services; 0 PersistentVolumes with reclaimPolicy Delete; 0 pending PersistentVolumeClaims; " + want + "; 0 APIServices served by a Service; 0 CronJobs not suspended"
+					want = "0 LoadBalancer Services; 0 PersistentVolumes with reclaimPolicy Delete; 0 pending PersistentVolumeClaims; " + want + "; 0 CronJobs not suspended"
 					if message != want {
 						t.Errorf("the message says %q, want %q", message, want)
 					}
@@ -213,9 +212,6 @@ func TestTheMessageOfAHeldRestoreStaysUnderTheSchemasBoundWhateverTheTenantAnswe
 				mutatingPath: objectsOf(descending, func(i int) string {
 					return `{"metadata":{"name":"` + name(i) + `"},"webhooks":[{"name":"` + name(i) + `"}]}`
 				}),
-				apiServicePath: objectsOf(descending, func(i int) string {
-					return `{"metadata":{"name":"` + name(i) + `"},"spec":{"service":{}}}`
-				}),
 				cronJobsPath: objectsOf(descending, func(i int) string {
 					return `{"metadata":{"namespace":"` + namespace(i) + `","name":"` + name(i) + `"},"spec":{}}`
 				}),
@@ -234,7 +230,6 @@ func TestTheMessageOfAHeldRestoreStaysUnderTheSchemasBoundWhateverTheTenantAnswe
 				strconv.Itoa(listLimit) + " PersistentVolumes with reclaimPolicy Delete" + quote(name, 0, 1, 2),
 				strconv.Itoa(listLimit) + " pending PersistentVolumeClaims" + quote(pair, 0, 1, 2),
 				strconv.Itoa(2*listLimit) + " webhooks that call a URL or fail closed" + quote(func(i int) string { return name(i) + "/" + name(i) }, 0, 0, 1),
-				strconv.Itoa(listLimit) + " APIServices served by a Service" + quote(name, 0, 1, 2),
 				strconv.Itoa(listLimit) + " CronJobs not suspended" + quote(pair, 0, 1, 2),
 			}, "; ")
 			if message != want {

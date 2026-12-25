@@ -180,10 +180,6 @@ func everyRead() []tenantRead {
 			_, err := outsideWebhooks(ctx, t, mutatingPath)
 			return err
 		}), ""},
-		{"APIServices", failed(func(ctx context.Context, t *tenant) error {
-			_, err := firstPage(ctx, t, apiServicePath, apiServiceOf)
-			return err
-		}), ""},
 		{"CronJobs", failed(func(ctx context.Context, t *tenant) error {
 			_, err := firstPage(ctx, t, cronJobsPath, cronJobOf)
 			return err

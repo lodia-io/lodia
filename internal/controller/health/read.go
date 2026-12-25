@@ -358,29 +358,6 @@ func (w webhook) actsOutside() bool {
 	return bool(w.ClientConfig.URL) || ptr.Deref(w.FailurePolicy, admissionregistrationv1.Fail) == admissionregistrationv1.Fail
 }
 
-type apiService struct {
-	Metadata named
-	Spec     struct{ Service present }
-}
-
-func apiServiceOf(data []byte) (a apiService, err error) {
-	err = jsonscan.Walk("an APIService", data, func(key, value []byte) error {
-		switch string(key) {
-		case "metadata":
-			return metadata(value, &a.Metadata.Name, nil, nil)
-		case "spec":
-			return jsonscan.Walk("spec", value, func(key, value []byte) error {
-				if string(key) == "service" {
-					a.Spec.Service.set(value)
-				}
-				return nil
-			})
-		}
-		return nil
-	})
-	return a, err
-}
-
 type cronJob struct {
 	Metadata namespaced
 	Spec     struct{ Suspend *bool }

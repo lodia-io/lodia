@@ -185,7 +185,6 @@ func amplifiers(size int) []amplifier {
 		{"a list of PersistentVolumeClaims of empty items", 200, items, readFirstPage("/api/v1/persistentvolumeclaims", persistentVolumeClaimOf), overItems},
 		{"a list of webhook configurations of empty items", 200, items, readWebhooks("/apis/admissionregistration.k8s.io/v1/validatingwebhookconfigurations"), "named 0, more false, " + overItems},
 		{"a webhook configuration with empty webhooks", 200, fill(size, `{"items":[{"metadata":{"name":"c"},"webhooks":[`, `]}]}`), readWebhooks("/apis/admissionregistration.k8s.io/v1/mutatingwebhookconfigurations"), "named 0, more false, error read the response: " + strings.TrimPrefix(overItems, "error ")},
-		{"a list of APIServices of empty items", 200, items, readFirstPage("/apis/apiregistration.k8s.io/v1/apiservices", apiServiceOf), overItems},
 		{"a list of CronJobs of empty items", 200, items, readFirstPage("/apis/batch/v1/cronjobs", cronJobOf), overItems},
 		{"a page of Leases of one Lease padded", 200, padding(size, `{"metadata":{},"items":[{"metadata":{"name":"n","resourceVersion":"1","annotations":{"pad":"`, `"}}}]}`), readLeases, `kept 1, stopped "", error <nil>`},
 		{"a leader Lease padded", 200, padding(size, `{"metadata":{"resourceVersion":"1","annotations":{"pad":"`, `"}},"spec":{"holderIdentity":"h"}}`), readLeader, leaseHolder},
