@@ -4,6 +4,7 @@
 package workloads_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -13,10 +14,14 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/testenv"
@@ -136,6 +141,61 @@ func TestARestoredMemberRollsAnAPIServerWhoseFileIsRefused(t *testing.T) {
 	if err := refusesTheFile(t, cp); err != nil {
 		t.Errorf("once all of it has restarted %v", err)
 	}
+}
+
+func TestARestoredMemberRollsAnAPIServerWhoseOwnWriteIsRefused(t *testing.T) {
+	cp := running(t)
+	pause(t, cp)
+	refusing := operatorAt(refusingTheAPIServer(t), revision)
+	at := firstRestore.UTC().Format(time.RFC3339)
+	recordRestore(t, cp, firstRestore)
+	refusedUntil(t, refusing, cp, func() error { return carry(rollsOf(t, cp), at+" none none") })
+	refusedUntil(t, refusing, cp, func() error { return nil })
+	if err := carry(rollsOf(t, cp), at+" none none"); err != nil {
+		t.Fatalf("before the API server has rolled %v", err)
+	}
+	markAvailable(t, deployment(t, cp, "kube-apiserver"))
+	refusedUntil(t, refusing, cp, func() error { return carry(rollsOf(t, cp), at+" "+at+" "+at) })
+	if record := get(t, cp).Status.MemberRestore; record.CompletionTime != nil {
+		t.Errorf("before every component has rolled status.memberRestore is %+v, want no completionTime", record)
+	}
+	markAvailable(t, deployment(t, cp, "kube-controller-manager"))
+	markAvailable(t, deployment(t, cp, "kube-scheduler"))
+	refusedUntil(t, refusing, cp, func() error {
+		if record := get(t, cp).Status.MemberRestore; record.CompletionTime == nil {
+			return fmt.Errorf("status.memberRestore is %+v, want a completionTime", record)
+		}
+		return nil
+	})
+	if c := condition(t, cp); c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonRefused || !strings.Contains(c.Message, "Deployment dev-kube-apiserver") {
+		t.Errorf("APIServerReady is %+v, want True with the refusal of the API server's Deployment", c)
+	}
+}
+
+func carry(got, want string) error {
+	if got != want {
+		return fmt.Errorf("the templates carry %s, want %s", got, want)
+	}
+	return nil
+}
+
+func refusingTheAPIServer(t *testing.T) client.WithWatch {
+	return interceptor.NewClient(unpaused(), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+		if kindOf(t, obj) == "Deployment" && keyOf(t, obj).Name == "dev-kube-apiserver" {
+			return apierrors.NewForbidden(appsv1.Resource("deployments"), "dev-kube-apiserver", errors.New("denied by a policy"))
+		}
+		return c.Apply(ctx, obj, opts...)
+	}})
+}
+
+func refusedUntil(t *testing.T, b *controlplane.Reconciler, cp *lodiav1alpha1.ControlPlane, holds func() error) {
+	t.Helper()
+	testenv.Eventually(t, func() error {
+		if _, err := reconcile(t, b, cp); !apistatus.Refused(err) {
+			return fmt.Errorf("a pass whose Deployment is refused returned %w", err)
+		}
+		return holds()
+	})
 }
 
 func TestAHeldTenantRollsForARestoredMemberByAPatchOfTheAnnotationAlone(t *testing.T) {

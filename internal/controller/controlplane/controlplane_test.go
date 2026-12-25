@@ -913,6 +913,29 @@ func TestAReleaseWaitsUntilTheStatefulSetCountsEveryMemberOfEtcd(t *testing.T) {
 	expectRevisions(t, cp, revisionB, "")
 }
 
+func TestAReleaseWaitsUntilEtcdDruidHasServedTheEtcd(t *testing.T) {
+	cp := ran(t, func(spec *lodiav1alpha1.ControlPlaneSpec) {
+		spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}
+	})
+	edit := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"etcd":{"metrics":"extensive"}}}`))
+	if err := k8s.Patch(t.Context(), etcdOf(t, cp), edit, client.FieldOwner("kubectl-edit")); err != nil {
+		t.Fatal(err)
+	}
+	release := operatorAt(k8s, revisionB)
+
+	mustPass(t, release, cp)
+	expectRevisions(t, cp, revisionA, revisionA)
+	if c, says := condition(t, cp, lodiav1alpha1.ConditionProgressing), "etcd: its updated members are not reported yet; operator revision "+revisionB+" waits until every member of etcd is ready and updated"; c.Message != says {
+		t.Errorf("Progressing says %q, want %q", c.Message, says)
+	}
+
+	if err := druidtest.Serve(t.Context(), k8s, cp.Namespace, cp.Name); err != nil {
+		t.Fatal(err)
+	}
+	mustPass(t, release, cp)
+	expectRevisions(t, cp, revisionB, "")
+}
+
 func TestATenantThatWaitsForItsReleaseComesBackInTheTimeOfTheDecision(t *testing.T) {
 	for _, row := range []struct {
 		name   string

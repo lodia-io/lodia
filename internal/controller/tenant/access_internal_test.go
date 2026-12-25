@@ -80,15 +80,18 @@ func TestAfterTheBootstrapTheReadOfARefusedBindingDecidesOnlyOnAnAnswer(t *testi
 		ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev-cakey-client", OwnerReferences: []metav1.OwnerReference{{APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: "ControlPlane", Name: "dev", UID: "a7", Controller: new(true)}}},
 		Data:       map[string][]byte{corev1.TLSCertKey: []byte(pemOf(t, ca.Cert)), corev1.TLSPrivateKeyKey: key},
 	}
+	unbound := accessReady(metav1.ConditionFalse, lodiav1alpha1.ReasonBinding, bindingFails, 1)
 	for _, c := range []struct {
 		name  string
+		kept  metav1.Condition
 		read  http.HandlerFunc
 		want  metav1.Condition
 		fails bool
 	}{
-		{"no answer", unanswered, kept, true},
-		{"the read refused", answerStatus(http.StatusForbidden, metav1.StatusReasonForbidden), accessReady(metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, refused, 2), false},
-		{"the binding there", answerEmpty, accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allBound+"; "+refused, 1), false},
+		{"no answer", kept, unanswered, kept, true},
+		{"no answer, over a False", unbound, unanswered, unbound, true},
+		{"the read refused", kept, answerStatus(http.StatusForbidden, metav1.StatusReasonForbidden), accessReady(metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, refused, 2), false},
+		{"the binding there", kept, answerEmpty, accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allBound+"; "+refused, 1), false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var forbidden atomic.Bool
@@ -117,7 +120,7 @@ func TestAfterTheBootstrapTheReadOfARefusedBindingDecidesOnlyOnAnAnswer(t *testi
 				t.Fatal(err)
 			}
 			cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", UID: "a7", Generation: 2}}
-			cp.Status.Conditions = []metav1.Condition{kept}
+			cp.Status.Conditions = []metav1.Condition{c.kept}
 			r := &Reconciler{Reader: fake.NewClientBuilder().WithObjects(pair.DeepCopy()).Build(), Clock: clock.RealClock{}}
 			api, err := r.reach(client.ObjectKeyFromObject(cp), kubeconfig)
 			if err != nil {
@@ -129,6 +132,96 @@ func TestAfterTheBootstrapTheReadOfARefusedBindingDecidesOnlyOnAnAnswer(t *testi
 			}
 			if got := accessAfter(cp, found); !equality.Semantic.DeepEqual(got, c.want) {
 				t.Errorf("AccessReady is %+v, want %+v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestARefusedBindingBesideOneWithoutAnAnswerKeepsATrueAccessReadyAlone(t *testing.T) {
+	const refused = "ClusterRoleBinding lodia:operator is refused by the tenant's API server; the reason is in Lodia's log"
+	for _, c := range []struct {
+		name       string
+		kept, want metav1.Condition
+	}{
+		{"True", accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonBound, allBound, 1), accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allBound+"; "+refused, 1)},
+		{"a wait", accessReady(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer, "waits", 2), accessReady(metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, refused, 2)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			api := standingIn(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/lodia:cluster-admins"):
+					unanswered(w, r)
+				case r.Method == http.MethodPatch:
+					answerStatus(http.StatusUnprocessableEntity, metav1.StatusReasonInvalid)(w, r)
+				default:
+					answerEmpty(w, r)
+				}
+			}))
+			cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", Generation: 2}}
+			cp.Status.Conditions = []metav1.Condition{c.kept}
+			found, _, refusals, err := (&Reconciler{}).access(t.Context(), cp, api, nil, nil)
+			if err == nil || len(refusals) != 1 {
+				t.Errorf("the pass returned %v, %v, want one refusal and an error", joined(refusals), err)
+			}
+			if got := accessAfter(cp, found); !equality.Semantic.DeepEqual(got, c.want) {
+				t.Errorf("AccessReady is %+v, want %+v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestNoBindingIsMissingUnderATrueAccessReadyWhileNoBootstrapIsIssued(t *testing.T) {
+	const operator, kubelets, inLog = "ClusterRoleBinding lodia:operator is refused by the tenant's API server; ", "ClusterRoleBinding lodia:kubelet-api-admins is refused by the tenant's API server; ", "the reason is in Lodia's log"
+	for _, c := range []struct {
+		name string
+		kept []metav1.Condition
+	}{
+		{"a wait", []metav1.Condition{accessReady(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer, "waits", 2)}},
+		{"no condition", nil},
+		{"True", []metav1.Condition{accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonBound, allBound, 1)}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var allowed, made atomic.Bool
+			api := standingIn(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				missing := strings.HasSuffix(r.URL.Path, "/lodia:kubelet-api-admins") && !made.Load()
+				switch {
+				case r.Method == http.MethodPatch && (strings.HasSuffix(r.URL.Path, "/lodia:operator") || missing && !allowed.Load()):
+					answerStatus(http.StatusForbidden, metav1.StatusReasonForbidden)(w, r)
+				case r.Method == http.MethodGet && missing:
+					answerStatus(http.StatusNotFound, metav1.StatusReasonNotFound)(w, r)
+				default:
+					made.Store(made.Load() || missing)
+					answerEmpty(w, r)
+				}
+			}))
+			cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", UID: "a7", Generation: 2}}
+			cp.Status.Conditions = c.kept
+			r := &Reconciler{Reader: fake.NewClientBuilder().Build(), Clock: clock.RealClock{}}
+			for _, pass := range []struct {
+				allowed bool
+				refused int
+				want    metav1.Condition
+			}{
+				{false, 2, accessReady(metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, operator+kubelets+inLog, 2)},
+				{true, 1, accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allBound+"; "+operator+inLog, 2)},
+			} {
+				allowed.Store(pass.allowed)
+				api.seen = map[entry]*object{}
+				found, _, refusals, err := r.access(t.Context(), cp, api, nil, nil)
+				got := accessAfter(cp, found)
+				if !equality.Semantic.DeepEqual(got, pass.want) {
+					t.Errorf("after a pass that may make the missing binding, %t, AccessReady is %+v, want %+v", pass.allowed, got, pass.want)
+				}
+				if err != nil || len(refusals) != pass.refused {
+					t.Fatalf("a pass that may make the missing binding, %t, returned %v, %v, want %d refusals", pass.allowed, joined(refusals), err, pass.refused)
+				}
+				if said := strings.Count(joined(refusals).Error(), "no bootstrap certificate can be issued"); said != 1 {
+					t.Errorf("the refusals say %d times why no bootstrap certificate can be issued, want once: %v", said, joined(refusals))
+				}
+				cp.Status.Conditions = []metav1.Condition{got}
+			}
+			if !made.Load() {
+				t.Error("no pass made the missing binding")
 			}
 		})
 	}

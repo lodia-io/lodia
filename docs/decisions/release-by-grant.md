@@ -6,7 +6,7 @@ Decided 2026-10-27.
 
 **The revision.**
 The operator's version and a digest of the settings it renders from make an operator revision.
-Revisions have no order, since a rollback has to reach the tenants.
+Revisions have no order, since a rollback must reach the tenants.
 
 **The hold.**
 [The builder](one-controller-builds-a-control-plane.md) and Tenant render a tenant with the running revision only once `status.target.operatorRevision` names it.
@@ -32,7 +32,7 @@ The builder grants all three by these rules, in order:
 **The slots.**
 At most `fleet.maxConcurrentRollouts` tenants have one, five by default, counted from `status`.
 A tenant gives it back once `Ready` has stayed true for a settling time after the rollout, 30 seconds by default.
-A failed change keeps its slot, and neither an edit nor a pause frees it.
+A failed change keeps its slot through an edit and a pause.
 So a release that breaks tenants stops after the fifth.
 
 ## Why
@@ -49,7 +49,7 @@ So a release that breaks tenants stops after the fifth.
 
 ## Rejected
 
-- **Every tenant at once:** the simplest code, and one bug reaches the fleet.
+- **Every tenant at once:** simple, and one bug reaches the fleet.
 - **A hold of the pod templates alone:** a NetworkPolicy or kube-proxy's configuration reaches the fleet as fast.
 - **An operator for each tenant**, as [HyperShift](https://github.com/openshift/hypershift/blob/v0.1.86/ARCHITECTURE.md) has: one more pod each, and a second way to upgrade.
 
@@ -60,7 +60,7 @@ So a release that breaks tenants stops after the fifth.
   One that Tenant adds waits: the tenant's inventory does not name it yet.
 - A change by hand stays until the grant.
 - **Rule 7 does not cover** what rules 3 and 5 grant, a renewed certificate of etcd, or a member lost during the roll.
-- Where a member can never start, a class edit or a patch needs a request, and a release a request or an owner's edit.
+- Where a member can never start, or etcd-druid keeps failing, a class edit or a patch needs a request, and a release a request or an owner's edit.
 
 ## Code
 

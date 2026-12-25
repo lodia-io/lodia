@@ -173,8 +173,7 @@ func (r *BackupReconciler) restoredKeys(ctx context.Context, secret client.Objec
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
-// Reconcile writes one status in a pass at most.
-// That conflicts where what it would change has changed since the pass read it, so a write from a stale copy drops no field that was recorded.
+// Reconcile's write of the status conflicts where what it would change has changed since the pass read it, so one from a stale copy drops no field that was recorded.
 func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	defer consistency.ComeBack(&result, &err)
 	backup := &lodiav1alpha1.Backup{}
@@ -992,14 +991,19 @@ func (r *BackupReconciler) release(ctx context.Context, backup *lodiav1alpha1.Ba
 	// No restore needs a Backup that is not sealed, and no seal is made once the deletion has started.
 	if completed && backup.Annotations[lodiav1alpha1.SealedUIDAnnotation] == string(backup.UID) {
 		holder, err := r.restoring(ctx, backup, found)
+		waits := fmt.Sprintf("goes once ControlPlane %s, which restores from the Backup, has an encryption configuration of its own and a completed restore", holder)
 		switch {
 		case err != nil:
 			return ctrl.Result{}, err
 		case holder != "" && decided.goes:
-			return ctrl.Result{}, r.copyDeleted(ctx, backup, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting,
-				fmt.Sprintf("the copy at %s goes once ControlPlane %s, which restores from the Backup, has an encryption configuration of its own and a completed restore", at, holder))
+			return ctrl.Result{}, r.copyDeleted(ctx, backup, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, fmt.Sprintf("the copy at %s %s", at, waits))
 		case holder != "":
-			return ctrl.Result{}, nil
+			// CopyDeleted cannot name the holder where the copy stays, since that condition refuses every later restore (copyMarked).
+			status := backup.Status.DeepCopy()
+			meta.SetStatusCondition(&status.Conditions, metav1.Condition{
+				Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonCompleted, Message: "the Backup " + waits, ObservedGeneration: backup.Generation,
+			})
+			return ctrl.Result{}, r.applyStatus(ctx, backup, status)
 		}
 	}
 	if decided.goes {

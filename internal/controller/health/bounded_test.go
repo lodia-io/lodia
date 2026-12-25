@@ -181,7 +181,7 @@ func TestRow6ATenantBeyondTheBoundIsNotHeldWhateverIsSilent(t *testing.T) {
 	}
 }
 
-func TestRow5AHoldIsReleasedByAStopKnownFromAnEarlierPassWhileAccessReadyIsNotTrue(t *testing.T) {
+func TestRow5AHoldIsReleasedByAStopKnownFromAnEarlierPassWhileTheLeaseListFails(t *testing.T) {
 	h := holding(t, "a", "b", "c")
 	h.r.MaxNodes = 3
 	joined(t, "d", corev1.ConditionTrue, h.start)
@@ -190,13 +190,12 @@ func TestRow5AHoldIsReleasedByAStopKnownFromAnEarlierPassWhileAccessReadyIsNotTr
 	if holder := h.holder(); holder != contract.HoldHolderIdentity {
 		t.Fatalf("a failed release left holder %q", holder)
 	}
-	h.inject(nil)
-	setAccessAt(t, h.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding, get(t, h.cp).Generation)
+	h.fail(leaseListPath, http.MethodGet, http.StatusInternalServerError, metav1.StatusReasonInternalError)
 	h.at(30)
 	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonTooManyNodes, tooManyLeases(3))
 	h.expectNoHealth()
 	if holder := h.holder(); holder != "" {
-		t.Fatalf("a tenant beyond the bound left holder %q while AccessReady was not True", holder)
+		t.Fatalf("a tenant beyond the bound left holder %q while its Lease list failed after a full one", holder)
 	}
 }
 
@@ -214,29 +213,18 @@ func TestRow5AHoldIsReleasedByAStopOfTheNodesWhileTheLeaseListFails(t *testing.T
 	}
 }
 
-func TestRow6ATenantBeyondTheBoundWithAFailingLeaseListOrNoAccessIsTooManyNodes(t *testing.T) {
-	for name, setup := range map[string]func(*holdRun){
-		"a failing Lease list": func(h *holdRun) {
-			h.fail(leaseListPath, http.MethodGet, http.StatusInternalServerError, metav1.StatusReasonInternalError)
-		},
-		"AccessReady not True": func(h *holdRun) {
-			setAccessAt(h.t, h.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding, get(h.t, h.cp).Generation)
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			h := sampling(t, "a", "b", "c")
-			h.r.MaxNodes = 3
-			h.at(0)
-			addNode(t, "d", corev1.ConditionTrue, h.start, "v1.38.0")
-			h.at(30)
-			h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonTooManyNodes, tooManyNodes(3))
-			setup(h)
-			h.at(35)
-			h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonTooManyNodes, tooManyNodes(3))
-			if lease := h.lease(); lease != nil {
-				t.Fatalf("a tenant beyond the bound got the Lease %+v", lease.Spec)
-			}
-		})
+func TestRow6ATenantBeyondTheBoundWithAFailingLeaseListIsTooManyNodes(t *testing.T) {
+	h := sampling(t, "a", "b", "c")
+	h.r.MaxNodes = 3
+	h.at(0)
+	addNode(t, "d", corev1.ConditionTrue, h.start, "v1.38.0")
+	h.at(30)
+	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonTooManyNodes, tooManyNodes(3))
+	h.fail(leaseListPath, http.MethodGet, http.StatusInternalServerError, metav1.StatusReasonInternalError)
+	h.at(35)
+	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonTooManyNodes, tooManyNodes(3))
+	if lease := h.lease(); lease != nil {
+		t.Fatalf("a tenant beyond the bound got the Lease %+v", lease.Spec)
 	}
 }
 
@@ -533,7 +521,7 @@ func endConnection(t *testing.T, w http.ResponseWriter, reset bool) {
 	_ = conn.Close()
 }
 
-func TestRow9ALeaseListCutShortIsAFailedReadAndNeverAStop(t *testing.T) {
+func TestRow7ALeaseListCutShortIsAFailedReadAndNeverAStop(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		cut  func(*testing.T, http.ResponseWriter, *http.Request)

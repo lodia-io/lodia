@@ -75,6 +75,14 @@ func refusingKubeletAPIAdmins(w http.ResponseWriter, r *http.Request) {
 	answerEmpty(w, r)
 }
 
+func refusingMissingKubeletAPIAdmins(w http.ResponseWriter, r *http.Request) {
+	if strings.HasSuffix(r.URL.Path, "/lodia:kubelet-api-admins") && r.Method == http.MethodGet {
+		answerStatus(http.StatusNotFound, metav1.StatusReasonNotFound)(w, r)
+		return
+	}
+	refusingKubeletAPIAdmins(w, r)
+}
+
 type standInFile struct {
 	tenantAPI
 	mu      sync.Mutex
@@ -407,23 +415,31 @@ func TestTheLookIsMadeWhileABindingIsRefused(t *testing.T) {
 	const binding = "ClusterRoleBinding lodia:kubelet-api-admins is refused by the tenant's API server"
 	file := pemOf(t, newTestCA(t, "client-ca@2", stamp, 24*time.Hour).Cert)
 	forbidden := answerStatus(http.StatusForbidden, metav1.StatusReasonForbidden)
+	bound := []metav1.Condition{accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonBound, allBound, 1)}
+	standing := func(generation int64) metav1.Condition {
+		return accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allBound+"; "+binding+"; the reason is in Lodia's log", generation)
+	}
 	for _, c := range []struct {
 		name     string
-		kept     metav1.Condition
+		kept     []metav1.Condition
+		bindings http.HandlerFunc
 		read     http.HandlerFunc
 		want     metav1.Condition
 		reported bool
 	}{
-		{"both refused, over a False", accessReady(metav1.ConditionFalse, lodiav1alpha1.ReasonBinding, bindingFails, 2), forbidden,
-			accessReady(metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, binding+"; "+fileRefused, 2), false},
-		{"both refused, over a True", accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonBound, allBound, 1), forbidden,
+		{"both refused, over a False", []metav1.Condition{accessReady(metav1.ConditionFalse, lodiav1alpha1.ReasonBinding, bindingFails, 2)}, refusingKubeletAPIAdmins, forbidden,
+			accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allBound+"; "+binding+"; "+fileRefused, 2), false},
+		{"both refused, over a True", bound, refusingKubeletAPIAdmins, forbidden,
 			accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allBound+"; "+binding+"; "+fileRefused, 1), false},
-		{"the file holding the bundle", accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonBound, allBound, 1), answerFile(file),
-			accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allBound+"; "+binding+"; the reason is in Lodia's log", 1), true},
+		{"the file holding the bundle", bound, refusingKubeletAPIAdmins, answerFile(file), standing(1), true},
+		{"after a wait for the API server at an earlier generation", []metav1.Condition{accessReady(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer, "waits", 1)}, refusingKubeletAPIAdmins, answerFile(file), standing(2), true},
+		{"on the first pass", nil, refusingKubeletAPIAdmins, answerFile(file), standing(2), true},
+		{"on the first pass, with the binding missing", nil, refusingMissingKubeletAPIAdmins, answerFile(file),
+			accessReady(metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, binding+"; the reason is in Lodia's log", 2), true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			api := standInWithFile(t, refusingKubeletAPIAdmins, c.read, nil)
-			cp := rolledFor(stamp, c.kept)
+			api := standInWithFile(t, c.bindings, c.read, nil)
+			cp := rolledFor(stamp, c.kept...)
 			secrets := secretsHolding(ownBundle(cp, stamp, file))
 			r := looker(stamp.Add(time.Hour), secrets, secrets)
 			found, look, refused, err := r.access(t.Context(), cp, api.tenantAPI, nil, trustIn(t, r, cp))

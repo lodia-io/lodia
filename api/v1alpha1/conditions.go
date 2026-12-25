@@ -152,7 +152,7 @@ const (
 	ReasonRehearsalFailed  = "RehearsalFailed"
 )
 
-// A Backup's Ready: Snapshotting, Copying and Rehearsing, Unknown, while it is taken, copied and restored by a Job; Completed, True, once the Job found the seal in the copy, or the message says why the copy was not rehearsed; Failed, False, for good.
+// A Backup's Ready: Snapshotting, Copying and Rehearsing, Unknown, while it is taken, copied and restored by a Job; Completed, True, once the Job found the seal in the copy, or the message says why the copy was not rehearsed, or which ControlPlane still holds a deleted Backup; Failed, False, for good.
 const (
 	ReasonControlPlaneNotFound = "ControlPlaneNotFound"
 	ReasonSnapshotting         = "Snapshotting"
