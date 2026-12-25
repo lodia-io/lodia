@@ -50,7 +50,7 @@ metadata:
 rules:
 - apiGroups: [lodia.io]
   resources: [kubeconfigrequests]
-  verbs: [create, get, list, watch]
+  verbs: [create, get]
 - apiGroups: [lodia.io]
   resources: [controlplanes/viewerkubeconfig]
   resourceNames: [prod-eu]
@@ -66,8 +66,19 @@ The first rule alone lets its holders ask without `access`, in their own name, f
 
 A backend may ask in the name of its users: grant it `create` on `controlplanes/userkubeconfig` beside the level.
 It can then act as any user of that cluster, so name the cluster in `resourceNames` and grant it to that backend alone.
-It creates the [`KubeconfigRequest`](../examples/kubeconfigrequest.yaml) itself, for a key that the user made.
-The kubeconfig comes without that key, and the user adds it, so the backend never sees it.
+The user makes a key and gives the backend `me.csr`, which goes into the [`KubeconfigRequest`](../examples/kubeconfigrequest.yaml):
+
+```sh
+openssl ecparam -name prime256v1 -genkey -noout -out me.key
+openssl req -new -key me.key -subj /CN=me -out me.csr
+```
+
+The kubeconfig in its status has no key, so the backend never sees one, and the user adds theirs:
+
+```sh
+name=$(kubectl config view --kubeconfig=prod-eu.kubeconfig -o jsonpath='{.users[0].name}')
+kubectl config set-credentials "$name" --client-key=me.key --embed-certs --kubeconfig=prod-eu.kubeconfig
+```
 
 ## For a component
 

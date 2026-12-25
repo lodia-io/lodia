@@ -8,6 +8,9 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -16,8 +19,10 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -29,7 +34,7 @@ import (
 
 var demo = client.ObjectKey{Namespace: "team-a", Name: "demo"}
 
-func management(t *testing.T, answer func(*lodiav1alpha1.KubeconfigRequest)) client.Client {
+func management(t *testing.T, answer func(*lodiav1alpha1.KubeconfigRequest) error) client.Client {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{lodiav1alpha1.AddToScheme, authenticationv1.AddToScheme} {
@@ -49,10 +54,58 @@ func management(t *testing.T, answer func(*lodiav1alpha1.KubeconfigRequest)) cli
 			if err := c.Get(ctx, key, obj, opts...); err != nil {
 				return err
 			}
-			answer(obj.(*lodiav1alpha1.KubeconfigRequest))
-			return nil
+			return answer(obj.(*lodiav1alpha1.KubeconfigRequest))
 		},
 	}).Build()
+}
+
+func TestTheFlagsLeadToTheControlPlaneThatTheyName(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "kubeconfig")
+	if err := os.WriteFile(file, []byte(`apiVersion: v1
+kind: Config
+current-context: here
+clusters:
+- {name: here, cluster: {server: "https://here.example"}}
+- {name: there, cluster: {server: "https://there.example"}}
+contexts:
+- {name: here, context: {cluster: here, namespace: team-a}}
+- {name: there, context: {cluster: there}}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name  string
+		flags []string
+		host  string
+		want  arguments
+	}{
+		{name: "none", host: "https://here.example", want: arguments{controlPlane: demo}},
+		{
+			name: "all", flags: []string{"--context", "there", "-n", "team-b", "--access", "View", "--duration", "24h"}, host: "https://there.example",
+			want: arguments{controlPlane: client.ObjectKey{Namespace: "team-b", Name: "demo"}, access: lodiav1alpha1.KubeconfigAccessView, duration: 24 * time.Hour},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var stderr strings.Builder
+
+			got, err := parse(append([]string{"kubeconfig", "demo", "--kubeconfig", file}, tt.flags...), &stderr)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got.management.Host != tt.host {
+				t.Errorf("asks %s, want %s", got.management.Host, tt.host)
+			}
+			got.management.WarningHandler.HandleWarningHeader(299, "", "deprecated")
+			if !strings.Contains(stderr.String(), "deprecated") {
+				t.Errorf("a warning of the API server is not on stderr, which holds %q", stderr.String())
+			}
+			got.management = nil
+			if got != tt.want {
+				t.Errorf("asks for %+v, want %+v", got, tt.want)
+			}
+		})
+	}
 }
 
 func ready(status metav1.ConditionStatus, reason, message string) lodiav1alpha1.KubeconfigRequestStatus {
@@ -65,7 +118,11 @@ func TestTheKubeconfigSignsInWithAKeyThatTheRequestDoesNotHold(t *testing.T) {
 		t.Fatal(err)
 	}
 	var asked lodiav1alpha1.KubeconfigRequestSpec
-	c := management(t, func(kr *lodiav1alpha1.KubeconfigRequest) {
+	reads := 0
+	c := management(t, func(kr *lodiav1alpha1.KubeconfigRequest) error {
+		if reads++; reads == 1 {
+			return apierrors.NewInternalError(errors.New("etcdserver: leader changed"))
+		}
 		asked = kr.Spec
 		block, rest := pem.Decode(kr.Spec.Request)
 		if block == nil || len(rest) != 0 {
@@ -87,6 +144,7 @@ func TestTheKubeconfigSignsInWithAKeyThatTheRequestDoesNotHold(t *testing.T) {
 		if kr.Status.Kubeconfig, err = certs.Kubeconfig("demo", "https://demo.example:6443", "lodia:user:serhii", []byte("CA"), certPEM, nil, true); err != nil {
 			t.Fatal(err)
 		}
+		return nil
 	})
 
 	kubeconfig, err := request(t.Context(), c, demo, lodiav1alpha1.KubeconfigAccessView, 2*time.Hour)
@@ -116,18 +174,24 @@ func TestARequestThatIsNotAnsweredSaysWhy(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
 		status lodiav1alpha1.KubeconfigRequestStatus
+		read   error
 		want   string
 		after  time.Duration
 	}{
 		{name: "no such ControlPlane", status: ready(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane demo in this namespace"), want: "no ControlPlane demo in this namespace"},
 		{name: "a request that no policy checked", status: ready(metav1.ConditionFalse, lodiav1alpha1.ReasonPolicyNotEnforced, "create another"), want: "create another"},
 		{name: "a ControlPlane with no endpoint yet", status: ready(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint, "status.endpoint is not published yet"), want: "not answered in a minute: status.endpoint is not published yet", after: time.Minute},
+		{name: "a requester who may not read the request", read: apierrors.NewForbidden(schema.GroupResource{}, "demo", errors.New("no get")), want: "no get"},
+		{name: "a management cluster that answers no read", read: apierrors.NewServiceUnavailable("etcd is away"), want: "not answered in a minute: etcd is away", after: time.Minute},
 		{name: "Lodia is down", want: "Lodia may be down", after: time.Minute},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				start := time.Now()
-				c := management(t, func(kr *lodiav1alpha1.KubeconfigRequest) { kr.Status = tt.status })
+				c := management(t, func(kr *lodiav1alpha1.KubeconfigRequest) error {
+					kr.Status = tt.status
+					return tt.read
+				})
 
 				_, err := request(t.Context(), c, demo, "", 0)
 

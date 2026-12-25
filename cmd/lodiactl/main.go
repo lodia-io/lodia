@@ -19,6 +19,7 @@ import (
 
 	"github.com/spf13/pflag"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -48,6 +49,34 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	a, err := parse(args, stderr)
+	if err != nil {
+		return err
+	}
+	scheme := runtime.NewScheme()
+	if err := errors.Join(lodiav1alpha1.AddToScheme(scheme), authenticationv1.AddToScheme(scheme)); err != nil {
+		return err
+	}
+	c, err := client.New(a.management, client.Options{Scheme: scheme})
+	if err != nil {
+		return err
+	}
+	kubeconfig, err := request(ctx, c, a.controlPlane, a.access, a.duration)
+	if err != nil {
+		return err
+	}
+	_, err = stdout.Write(kubeconfig)
+	return err
+}
+
+type arguments struct {
+	management   *rest.Config
+	controlPlane client.ObjectKey
+	access       lodiav1alpha1.KubeconfigAccess
+	duration     time.Duration
+}
+
+func parse(args []string, stderr io.Writer) (arguments, error) {
 	flags := pflag.NewFlagSet("lodiactl", pflag.ContinueOnError)
 	flags.Usage = func() { _, _ = fmt.Fprint(stderr, usage, flags.FlagUsages()) }
 	rules, overrides := clientcmd.NewDefaultClientConfigLoadingRules(), &clientcmd.ConfigOverrides{}
@@ -57,36 +86,23 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	access := flags.String("access", "", "ClusterAdmin or View; unless set, what the cluster's own RBAC gives you")
 	duration := flags.Duration("duration", 0, "lifetime from 10m to 24h, an hour unless set")
 	if err := flags.Parse(args); err != nil {
-		return err
+		return arguments{}, err
 	}
 	if flags.NArg() != 2 || flags.Arg(0) != "kubeconfig" {
-		return errors.New("want kubeconfig and the name of one ControlPlane; see lodiactl --help")
+		return arguments{}, errors.New("want kubeconfig and the name of one ControlPlane; see lodiactl --help")
 	}
 
 	config := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, overrides)
 	namespace, _, err := config.Namespace()
 	if err != nil {
-		return err
+		return arguments{}, err
 	}
 	management, err := config.ClientConfig()
 	if err != nil {
-		return err
+		return arguments{}, err
 	}
 	management.WarningHandler = rest.NewWarningWriter(stderr, rest.WarningWriterOptions{})
-	scheme := runtime.NewScheme()
-	if err := errors.Join(lodiav1alpha1.AddToScheme(scheme), authenticationv1.AddToScheme(scheme)); err != nil {
-		return err
-	}
-	c, err := client.New(management, client.Options{Scheme: scheme})
-	if err != nil {
-		return err
-	}
-	kubeconfig, err := request(ctx, c, client.ObjectKey{Namespace: namespace, Name: flags.Arg(1)}, lodiav1alpha1.KubeconfigAccess(*access), *duration)
-	if err != nil {
-		return err
-	}
-	_, err = stdout.Write(kubeconfig)
-	return err
+	return arguments{management, client.ObjectKey{Namespace: namespace, Name: flags.Arg(1)}, lodiav1alpha1.KubeconfigAccess(*access), *duration}, nil
 }
 
 func request(ctx context.Context, c client.Client, controlPlane client.ObjectKey, access lodiav1alpha1.KubeconfigAccess, duration time.Duration) ([]byte, error) {
@@ -134,10 +150,15 @@ func request(ctx context.Context, c client.Client, controlPlane client.ObjectKey
 }
 
 func answered(ctx context.Context, c client.Client, kr *lodiav1alpha1.KubeconfigRequest) error {
-	why := "no answer, so Lodia may be down"
+	key, why := client.ObjectKeyFromObject(kr), "no answer, so Lodia may be down"
 	err := wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, time.Minute, true, func(ctx context.Context) (bool, error) {
-		if err := c.Get(ctx, client.ObjectKeyFromObject(kr), kr); err != nil {
+		if err := c.Get(ctx, key, kr); apierrors.IsForbidden(err) || apierrors.IsNotFound(err) {
 			return false, err
+		} else if err != nil {
+			if ctx.Err() == nil {
+				why = err.Error()
+			}
+			return false, nil
 		}
 		ready := meta.FindStatusCondition(kr.Status.Conditions, lodiav1alpha1.ConditionReady)
 		if ready == nil {
