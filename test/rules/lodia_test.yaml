@@ -14229,7 +14229,7 @@ tests:
               severity: warning
             exp_annotations: &a43
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdmemberrestored'
-              summary: 'A member of the etcd of ControlPlane tenants/paused was restored from the store''s snapshots: the writes after the last delta snapshot are lost.'
+              summary: 'A member of the etcd of ControlPlane tenants/paused was restored from the store''s snapshots: the writes after the last snapshot are lost.'
           - exp_labels:
               container: lodia
               controlplane: restored
@@ -14241,7 +14241,7 @@ tests:
               severity: warning
             exp_annotations: &a44
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdmemberrestored'
-              summary: 'A member of the etcd of ControlPlane tenants/restored was restored from the store''s snapshots: the writes after the last delta snapshot are lost.'
+              summary: 'A member of the etcd of ControlPlane tenants/restored was restored from the store''s snapshots: the writes after the last snapshot are lost.'
       - eval_time: 23h59m30s
         alertname: LodiaEtcdMemberRestored
         exp_alerts:
@@ -14441,7 +14441,7 @@ tests:
               severity: warning
             exp_annotations: &a45
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdmemberrestored'
-              summary: 'A member of the etcd of ControlPlane tenants/again was restored from the store''s snapshots: the writes after the last delta snapshot are lost.'
+              summary: 'A member of the etcd of ControlPlane tenants/again was restored from the store''s snapshots: the writes after the last snapshot are lost.'
       - eval_time: 36h3m30s
         alertname: LodiaEtcdMemberRestored
         exp_alerts:
@@ -14610,7 +14610,7 @@ tests:
               severity: warning
             exp_annotations: &a46
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdmemberrestored'
-              summary: 'A member of the etcd of ControlPlane tenants/changed was restored from the store''s snapshots: the writes after the last delta snapshot are lost.'
+              summary: 'A member of the etcd of ControlPlane tenants/changed was restored from the store''s snapshots: the writes after the last snapshot are lost.'
       - eval_time: 1h
         alertname: LodiaEtcdMemberStartedEmpty
       - eval_time: 1h30s
@@ -14692,7 +14692,7 @@ tests:
               severity: warning
             exp_annotations: &a48
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdmemberrestored'
-              summary: 'A member of the etcd of ControlPlane tenants/a was restored from the store''s snapshots: the writes after the last delta snapshot are lost.'
+              summary: 'A member of the etcd of ControlPlane tenants/a was restored from the store''s snapshots: the writes after the last snapshot are lost.'
       - eval_time: 15m30s
         alertname: LodiaEtcdMemberRestored
         exp_alerts:

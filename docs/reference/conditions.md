@@ -57,7 +57,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | `LatestGenerationNotObserved` | Lodia is still taking up your last edit. If this stays, see the condition that the message names. |
 | `Paused` | `spec.paused` is true, so nothing changes. |
 | `Deleting` | It is being deleted, and the message says [what that waits for](../guides/delete.md#when-the-deletion-hangs). |
-| `Refused` | A quota, a policy or a webhook refuses an object, which the message names. Lodia tries again, and its log has the answer. On `CopyDeleted` the bucket refuses: mend its credentials or its policy. On a `ComponentCredential` Lodia may refuse the cluster's answer instead, as the message says. |
+| `Refused` | A quota, a policy or a webhook refuses an object, which the message names. Lodia tries again, and its log has the answer. On `CopyDeleted` the bucket refuses: mend its credentials or its policy. On a `ComponentCredential` Lodia may refuse the cluster's answer instead. |
 | `RefusedBeforeHold` | A webhook allows no dry run, so Lodia cannot try a new release of its own. Give the webhook `sideEffects: None` or `NoneOnDryRun`. |
 | `ObjectsControlledElsewhere` | Something else owns an object whose name Lodia needs. Delete it, unless a deleted cluster is just taking it along. |
 | `WaitingForEndpoint` | The cluster has no address yet: see `LoadBalancerReady` or `RoutesReady`. |
@@ -102,7 +102,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | Reason | What it means, and what to do |
 |---|---|
 | `Provisioning` | etcd is being made, or the message names what it lacks, such as [a certificate](../operate/troubleshooting.md#a-certificate-of-etcd-is-gone). If this stays, read the events and logs of its pods and of etcd-druid. |
-| `QuorumLost` | [Too few members work](../runbooks/etcd-quorum.md), so the API is down. A single member that restarts comes back by itself. |
+| `QuorumLost` | [Too few members work](../runbooks/etcd-quorum.md), so the API is down. A single member comes back by itself once its bucket answers. |
 | `MemberRestored` | A member lost its data, and the newest writes are gone, or all if the message says it started empty. [See that the rest restarted](../runbooks/etcd-quorum.md#4-after-a-restore-see-that-the-rest-restarted), or [replace the cluster](../guides/replace.md). |
 | `VolumesExist` | Disks that belong to another UID are in the way. If the management cluster was restored, they hold this cluster's data: keep them, and restore [its etcd](../operate/ca-keys.md#the-management-cluster-itself) instead. If they are of an earlier cluster with this name and unneeded, [delete them](../guides/delete.md#what-happens-to-the-data). |
 | `DatastoreClassAmbiguous` | Several classes are marked as the default. Leave the mark on one. |
@@ -119,7 +119,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | `ProgressDeadlineExceeded` | New pods are not ready after ten minutes; old ones may still work. [See why](../operate/troubleshooting.md#a-pod-does-not-start). |
 | `AuthenticationInvalid` | `apiServer.authentication` has an error, quoted in the message. The API server goes on with what it had, or without any provider if that no longer loads either. |
 | `DiscoveryUnsupported` | The cluster works, but its [public issuer](../guides/workload-identity.md) is not in use. The message says why. |
-| `TooManyIssuers` | The cluster still accepts ten old issuers, so the next change of issuer waits until the day in the message. |
+| `TooManyIssuers` | The cluster accepts ten issuers already, so the next change of issuer waits until the day in the message. |
 
 ## RoutesReady and LoadBalancerReady
 
@@ -129,7 +129,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | `GatewayNotFound` | The Gateway does not exist. Create it under the name that the cluster gives. |
 | `GatewayUnsupported` | The listener is missing, has another port or does not pass TLS through. If the Gateway API came after Lodia, restart Lodia. |
 | `RouteNotAccepted` | The Gateway has not taken a route. Often its listener does not allow this namespace. |
-| `HostnameConflict` | Another cluster, which the message names, took a name first. |
+| `HostnameConflict` | Another route, which the message names, took a name first. |
 | `WaitingForLoadBalancer` | A load balancer has [no address yet](../install/addresses.md#when-the-address-does-not-come). |
 | `AddressMismatch` | It has [another address](../install/addresses.md#when-the-address-does-not-come) than the one you named. |
 | `Unverified` | It reports a name and no address: check the address yourself. |
@@ -162,7 +162,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | `NotHeld` | The usual state. |
 | `HoldBlocked` | Most nodes are silent, but Lodia could not take the controller manager's Lease. The message or Lodia's log says why. |
 | `Disabled` | `health.holdControllerManager` is false. |
-| `TooManyNodes` | The cluster has more nodes than [`health.maxNodes`](configuration.md#clusters), so Lodia counts none. |
+| `TooManyNodes` | The nodes are past [`health.maxNodes`](configuration.md#clusters) or another bound the message names: Lodia counts none. |
 
 ## BackupReady
 
