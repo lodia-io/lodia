@@ -136,7 +136,7 @@ func (r *repository) commit(files map[string]string) string {
 
 func (r *repository) tag(name, sha string) {
 	r.t.Helper()
-	r.git("tag", "--annotate", "--message", name, name, sha)
+	r.git("tag", "--annotate", "--message", name+"\n\n-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----", name, sha)
 }
 
 func (r *repository) originMain(sha string) {
@@ -219,9 +219,11 @@ type world struct {
 }
 
 const (
-	here  = ""
-	none  = "none"
-	other = "other"
+	here        = ""
+	none        = "none"
+	other       = "other"
+	lightweight = "lightweight"
+	unsigned    = "unsigned"
 )
 
 func newWorld(t *testing.T) *world {
@@ -259,6 +261,10 @@ func (w *world) check() (string, string, error) {
 			w.repo.tag(name, sha)
 		case other:
 			w.repo.tag(name, earlier)
+		case lightweight:
+			w.repo.git("tag", name, sha)
+		case unsigned:
+			w.repo.git("tag", "--annotate", "--message", name, name, sha)
 		}
 	}
 	if w.after != nil {
@@ -386,6 +392,8 @@ func TestTheTagCheckRefuses(t *testing.T) {
 		{name: "a tag of the release at another commit", change: func(w *world) { w.releaseTag = other }, want: "the tag v0.1.0-alpha.1 is at"},
 		{name: "no tag of the API module", change: func(w *world) { w.apiTag = none }, want: "the tag api/v0.1.0-alpha.1 does not exist here"},
 		{name: "a tag of the API module at another commit", change: func(w *world) { w.apiTag = other }, want: "the tag api/v0.1.0-alpha.1 is at"},
+		{name: "a lightweight tag of the release", change: func(w *world) { w.releaseTag = lightweight }, want: "the tag v0.1.0-alpha.1 is not annotated and signed"},
+		{name: "a tag of the API module without a signature", change: func(w *world) { w.apiTag = unsigned }, want: "the tag api/v0.1.0-alpha.1 is not annotated and signed"},
 		{name: "a tag of another version is no tag of the API module", change: func(w *world) {
 			w.apiTag = none
 			w.after = func(r *repository) { r.tag("api/v0.1.0-alpha.2", r.git("rev-parse", "HEAD")) }

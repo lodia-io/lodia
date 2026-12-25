@@ -116,6 +116,13 @@ func requireTags(ctx context.Context, dir, tag, sha string) error {
 		if got := strings.TrimSpace(string(out)); got != sha {
 			problems = append(problems, fmt.Errorf("the tag %s is at %s, not at %s: both tags of a release name one commit", of.name, got, sha))
 		}
+		kind, err := git(ctx, dir, "for-each-ref", "--format=%(objecttype)%(if)%(contents:signature)%(then) signed%(end)", "refs/tags/"+of.name)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(string(kind)) != "tag signed" {
+			problems = append(problems, fmt.Errorf("the tag %s is not annotated and signed: delete it, then git tag -s -m %s %s %s", of.name, of.name, of.name, sha))
+		}
 	}
 	return errors.Join(problems...)
 }
