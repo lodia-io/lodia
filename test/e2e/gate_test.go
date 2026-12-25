@@ -10,6 +10,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
@@ -189,6 +190,10 @@ func TestPhase1Gate(t *testing.T) {
 			}
 			return ctx
 		}).
+		Assess("the running konnectivity-server serves a renewed certificate, and the API server neither rolls nor restarts for it", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			konnectivityServesARenewedCertificate(ctx, t, cfg, k8s, key, access)
+			return ctx
+		}).
 		Assess("a container of kind's node image joins with kubeadm join --token and its node turns Ready", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			node = joinOneNode(ctx, t, cfg, k8s, key, access)
 			return ctx
@@ -317,6 +322,80 @@ func logStages(ctx context.Context, t *testing.T, k8s client.Client, cp *lodiav1
 	t.Logf("the stages of ControlPlane %s/%s from its creation at %s, each at the time its object records:", cp.Namespace, cp.Name, cp.CreationTimestamp.UTC().Format(time.RFC3339))
 	for _, line := range timeline(cp.CreationTimestamp.Time, stages) {
 		t.Log(line)
+	}
+}
+
+func konnectivityServesARenewedCertificate(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client.Client, key client.ObjectKey, access *tenantAccess) {
+	t.Helper()
+	name := lodiav1alpha1.KonnectivityServerSecret.Name(key.Name)
+	stored := func(ctx context.Context) (*x509.Certificate, error) {
+		secret := &corev1.Secret{}
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: name}, secret); err != nil {
+			return nil, err
+		}
+		chain, err := certs.ParseCerts(secret.Data[lodiav1alpha1.TLSCertKey])
+		if err != nil {
+			return nil, err
+		}
+		return chain[0], nil
+	}
+	pod := apiServerPod(ctx, t, k8s, key)
+	address, stop := forward(t, cfg.Client().RESTConfig(), pod.DeepCopy(), 8132)
+	defer stop()
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(access.cfg.CAData) {
+		t.Fatal("the tenant's kubeconfig holds no CA")
+	}
+	dialer := &tls.Dialer{Config: &tls.Config{RootCAs: roots, ServerName: "localhost", NextProtos: []string{"h2"}, MinVersion: tls.VersionTLS12}}
+	serves := func(ctx context.Context, want *x509.Certificate) error {
+		conn, err := dialer.DialContext(ctx, "tcp", address)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = conn.Close() }()
+		if got := conn.(*tls.Conn).ConnectionState().PeerCertificates[0]; !got.Equal(want) {
+			return fmt.Errorf("konnectivity-server serves the certificate %x, want %x", got.SerialNumber, want.SerialNumber)
+		}
+		return nil
+	}
+	generation := func() int64 {
+		deployment := &appsv1.Deployment{}
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: key.Name + "-" + lodiav1alpha1.APIServerComponent}, deployment); err != nil {
+			t.Fatal(err)
+		}
+		return deployment.Generation
+	}
+
+	first, err := stored(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := serves(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	rendered, pods := generation(), apiServers(ctx, t, k8s, key)
+	if err := k8s.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: name}}); err != nil {
+		t.Fatal(err)
+	}
+	var renewed *x509.Certificate
+	until(ctx, t, time.Minute, "Secret "+name+" holds a new certificate", func(ctx context.Context) error {
+		if renewed, err = stored(ctx); err == nil && renewed.Equal(first) {
+			return errors.New("it holds the one of before")
+		}
+		return err
+	})
+	until(ctx, t, 2*time.Minute, "the running konnectivity-server serves the new certificate", func(ctx context.Context) error {
+		refresh := fmt.Appendf(nil, `{"metadata":{"annotations":{"e2e.lodia.io/refresh":%q}}}`, time.Now().Format(time.RFC3339Nano))
+		if err := k8s.Patch(ctx, pod, client.RawPatch(types.MergePatchType, refresh)); err != nil {
+			return err
+		}
+		return serves(ctx, renewed)
+	})
+	if after := apiServers(ctx, t, k8s, key); !maps.Equal(after, pods) {
+		t.Errorf("the API server's pods are %v, then %v", pods, after)
+	}
+	if after := generation(); after != rendered {
+		t.Errorf("the API server's Deployment went from generation %d to %d", rendered, after)
 	}
 }
 

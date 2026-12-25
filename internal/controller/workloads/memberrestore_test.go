@@ -83,7 +83,9 @@ func eventuallyComplete(t *testing.T, cp *lodiav1alpha1.ControlPlane) lodiav1alp
 }
 
 func TestARestoredMemberRollsTheAPIServerThenTheControllerManagerAndTheSchedulerOnce(t *testing.T) {
-	cp := running(t)
+	cp := running(t, func(spec *lodiav1alpha1.ControlPlaneSpec) {
+		spec.Addons = &lodiav1alpha1.Addons{Konnectivity: &lodiav1alpha1.Konnectivity{Version: "v0.37.2"}}
+	})
 	if got := rollsOf(t, cp); got != "none none none" {
 		t.Fatalf("a tenant without a record has templates carrying %s, want none", got)
 	}

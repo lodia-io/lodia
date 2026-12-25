@@ -97,9 +97,16 @@ func messagePolicy(container string) corev1.TerminationMessagePolicy {
 
 // restartOnly are PKI's Secrets that a component reads only when it starts, so that a renewal has to restart it.
 // It reloads the others.
-var restartOnly = map[string][]lodiav1alpha1.Secret{
-	apiServer:         {lodiav1alpha1.EtcdCASecret, lodiav1alpha1.KonnectivityServerSecret},
-	controllerManager: {lodiav1alpha1.CABundleSecret},
+func restartOnly(images versions.Images) map[string][]lodiav1alpha1.Secret {
+	out := map[string][]lodiav1alpha1.Secret{
+		apiServer:         {lodiav1alpha1.EtcdCASecret},
+		controllerManager: {lodiav1alpha1.CABundleSecret},
+	}
+	// @todo: goes once every konnectivity-server that a tenant can run reloads its certificate (todo.md).
+	if !images.KonnectivityReloads() {
+		out[apiServer] = append(out[apiServer], lodiav1alpha1.KonnectivityServerSecret)
+	}
+	return out
 }
 
 // anonymousPaths are all that the API server answers without credentials.
@@ -476,31 +483,35 @@ func (r rendering) apiServer() *appsv1.Deployment {
 	if audited(cp) {
 		container.VolumeMounts = append(container.VolumeMounts, append(mounts("audit-policy"), corev1.VolumeMount{Name: "audit-log", MountPath: auditLogDir})...)
 	}
+	konnectivityFlags := map[string]string{
+		"uds-name":                  konnectivitySocket,
+		"delete-existing-uds-file":  "true",
+		"server-port":               "0",
+		"mode":                      "grpc",
+		"agent-port":                strconv.Itoa(konnectivityPort),
+		"admin-port":                strconv.Itoa(konnectivityAdminPort),
+		"health-port":               "8134",
+		"cluster-cert":              "/etc/lodia/konnectivity-server/" + lodiav1alpha1.TLSCertKey,
+		"cluster-key":               "/etc/lodia/konnectivity-server/" + lodiav1alpha1.TLSPrivateKeyKey,
+		"kubeconfig":                "/etc/lodia/konnectivity-kubeconfig/" + lodiav1alpha1.KubeconfigKey,
+		"agent-namespace":           "kube-system",
+		"agent-service-account":     "konnectivity-agent",
+		"authentication-audience":   "system:konnectivity-server",
+		"proxy-strategies":          "destHost,default",
+		"enable-lease-controller":   "true",
+		"lease-namespace":           metav1.NamespacePublic,
+		"graceful-shutdown-timeout": konnectivityGrace.String(),
+		"keepalive-time":            "30s",
+	}
+	if r.images.KonnectivityReloads() {
+		konnectivityFlags["enable-tls-certificate-reload"] = "true"
+	}
 	konnectivity := corev1.Container{
 		Name:          "konnectivity-server",
 		Image:         r.images.KonnectivityServer,
 		RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
-		Command: command("/proxy-server", map[string]string{
-			"uds-name":                  konnectivitySocket,
-			"delete-existing-uds-file":  "true",
-			"server-port":               "0",
-			"mode":                      "grpc",
-			"agent-port":                strconv.Itoa(konnectivityPort),
-			"admin-port":                strconv.Itoa(konnectivityAdminPort),
-			"health-port":               "8134",
-			"cluster-cert":              "/etc/lodia/konnectivity-server/" + lodiav1alpha1.TLSCertKey,
-			"cluster-key":               "/etc/lodia/konnectivity-server/" + lodiav1alpha1.TLSPrivateKeyKey,
-			"kubeconfig":                "/etc/lodia/konnectivity-kubeconfig/" + lodiav1alpha1.KubeconfigKey,
-			"agent-namespace":           "kube-system",
-			"agent-service-account":     "konnectivity-agent",
-			"authentication-audience":   "system:konnectivity-server",
-			"proxy-strategies":          "destHost,default",
-			"enable-lease-controller":   "true",
-			"lease-namespace":           metav1.NamespacePublic,
-			"graceful-shutdown-timeout": konnectivityGrace.String(),
-			"keepalive-time":            "30s",
-		}, nil, nil, nil),
-		Ports: []corev1.ContainerPort{{Name: "konnectivity", ContainerPort: konnectivityPort, Protocol: corev1.ProtocolTCP}},
+		Command:       command("/proxy-server", konnectivityFlags, nil, nil, nil),
+		Ports:         []corev1.ContainerPort{{Name: "konnectivity", ContainerPort: konnectivityPort, Protocol: corev1.ProtocolTCP}},
 		StartupProbe: &corev1.Probe{
 			ProbeHandler:     corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromInt32(8134)}},
 			PeriodSeconds:    1,
