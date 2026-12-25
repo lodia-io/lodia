@@ -410,6 +410,12 @@ func badCAVolumes(t *testing.T, ca *certs.Certificate) map[string]func(dir strin
 		"a bundle cut in half": func(dir string) {
 			writeVolume(t, dir, map[string][]byte{caCertFile: append(bytes.Clone(good), good[:len(good)/2]...)})
 		},
+		"a damaged certificate before a good one": func(dir string) {
+			writeVolume(t, dir, map[string][]byte{caCertFile: append(bytes.Replace(good, []byte("\n"), []byte("\n!"), 1), good...)})
+		},
+		"a certificate without its first line before a good one": func(dir string) {
+			writeVolume(t, dir, map[string][]byte{caCertFile: append(bytes.Clone(good[bytes.IndexByte(good, '\n')+1:]), good...)})
+		},
 		"a bundle with a key in it": func(dir string) {
 			writeVolume(t, dir, map[string][]byte{caCertFile: append(bytes.Clone(good), pairFiles(t, client(t, ca))[tlsKeyFile]...)})
 		},

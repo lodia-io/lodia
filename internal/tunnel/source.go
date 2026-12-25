@@ -61,7 +61,7 @@ func parsePair(raw [][]byte) (*tls.Certificate, error) {
 }
 
 // parseCA refuses a bundle that it cannot parse whole.
-// AppendCertsFromPEM would skip a part, and in a rotation that drops a CA in use.
+// AppendCertsFromPEM would skip a part, as pem.Decode does, and in a rotation that drops a CA in use.
 func parseCA(raw [][]byte) (*x509.CertPool, error) {
 	pool := x509.NewCertPool()
 	rest := bytes.TrimSpace(raw[0])
@@ -70,7 +70,7 @@ func parseCA(raw [][]byte) (*x509.CertPool, error) {
 	}
 	for len(rest) > 0 {
 		block, tail := pem.Decode(rest)
-		if block == nil {
+		if block == nil || bytes.LastIndex(rest[:len(rest)-len(tail)], []byte("-----BEGIN ")) != 0 {
 			return nil, errors.New("not PEM")
 		}
 		cert, err := x509.ParseCertificate(block.Bytes)
