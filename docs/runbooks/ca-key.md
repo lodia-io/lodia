@@ -137,6 +137,8 @@ Once the nodes have joined, restart the API server, so that a missed node shows 
 
 ```sh
 kubectl -n team-a rollout restart deployment/prod-eu-kube-apiserver
+kubectl -n team-a rollout status deployment/prod-eu-kube-apiserver
+sleep 120
 ```
 
 Once all are `Ready`, set `holdControllerManager` to `true` again.
