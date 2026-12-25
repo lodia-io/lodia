@@ -604,7 +604,9 @@ func TestLiveFailsOnASocketThatDoesNotAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = ln.Close() }()
-	if err := Live(context.Background(), path); err == nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if err := Live(ctx, path); err == nil {
 		t.Fatal("probe answered with no one accepting")
 	}
 }
