@@ -23,9 +23,10 @@
     },
     {
       customType: "regex",
-      managerFilePatterns: ["/^internal/versions/versions\\.go$/"],
+      managerFilePatterns: ["/^internal/versions/versions\\.go$/", "/^\\.github/workflows/nightly\\.yml$/"],
       matchStrings: [
         "\"1\\.(?<kubeMinor>\\d+)\": \\{\"v[^\"]+\", \"v[^\"]+\", \"(?<currentValue>v[^\"]+)\"",
+        "- (?<currentValue>v1\\.(?<kubeMinor>\\d+)\\.\\d+)\\n",
       ],
       depNameTemplate: "registry.k8s.io/kube-apiserver 1.{{{kubeMinor}}}",
       packageNameTemplate: "registry.k8s.io/kube-apiserver",
@@ -42,6 +43,28 @@
       packageNameTemplate: "registry.k8s.io/kas-network-proxy/proxy-server",
       datasourceTemplate: "docker",
       versioningTemplate: "regex:^v(?<major>0)\\.(?<minor>{{{kubeMinor}}})\\.(?<patch>\\d+)$",
+    },
+    {
+      customType: "regex",
+      managerFilePatterns: ["/^Makefile$/", "/^CONTRIBUTING\\.md$/", "/^test/e2e/(hydrophone|suite)_test\\.go$/"],
+      matchStrings: [
+        "(?<depName>[a-z0-9.-]+\\.[a-z]+/[^@\\s\"]+?)(?:/cmd/[^@\\s\"]+)?@(?<currentValue>v[^\\s\"]+)",
+      ],
+      datasourceTemplate: "go",
+    },
+    {
+      customType: "regex",
+      managerFilePatterns: ["/^\\.github/workflows/ci\\.yml$/"],
+      matchStrings: [
+        "VERSION: (?<currentValue>v\\S+)\\n\\s+SHA256: (?<currentDigest>[a-f0-9]{64})\\n\\s+run: \\|\\n.*https://github\\.com/(?<depName>[^/\\s]+/[^/\\s]+)/releases/download/",
+      ],
+      datasourceTemplate: "github-release-attachments",
+    },
+    {
+      customType: "regex",
+      managerFilePatterns: ["/^\\.github/workflows/ci\\.yml$/", "/^(CLAUDE|CONTRIBUTING)\\.md$/"],
+      matchStrings: ["(?<depName>renovate)@(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+      datasourceTemplate: "npm",
     },
   ],
   packageRules: [
@@ -85,7 +108,7 @@
     },
     {
       matchManagers: ["github-actions"],
-      matchDepTypes: ["uses-with", "github-runner"],
+      matchDepTypes: ["github-runner"],
       enabled: false,
     },
   ],

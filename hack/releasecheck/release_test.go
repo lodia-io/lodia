@@ -200,10 +200,17 @@ func TestTheReleaseWorkflowSetsNoEnvironmentAboveItsSteps(t *testing.T) {
 }
 
 func TestTheReleaseWorkflowSetsUpTheRunnerForItsSteps(t *testing.T) {
+	const pinned = "an exact version"
+	version := regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
 	var got []map[string]any
 	for _, s := range releaseSteps(t) {
 		switch action, _, _ := strings.Cut(s.Uses, "@"); action {
 		case checkout, setupGo, cosign, setupHelm:
+			for input, value := range s.With {
+				if v, ok := value.(string); ok && version.MatchString(v) {
+					s.With[input] = pinned
+				}
+			}
 			got = append(got, s.With)
 		}
 	}
@@ -211,8 +218,8 @@ func TestTheReleaseWorkflowSetsUpTheRunnerForItsSteps(t *testing.T) {
 	want := []map[string]any{
 		{"fetch-depth": float64(0), "persist-credentials": false},
 		{"go-version-file": "go.mod", "cache": false},
-		{"cosign-release": "v3.1.4"},
-		{"version": "v4.3.1"},
+		{"cosign-release": pinned},
+		{"version": pinned},
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("the inputs of checkout, setup-go, cosign-installer and setup-helm, in order (-want +got):\n%s", diff)

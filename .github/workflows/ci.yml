@@ -31,15 +31,21 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v4.3.1
-      - run: |
-          curl -fsSL -o "$RUNNER_TEMP/prometheus.tar.gz" https://github.com/prometheus/prometheus/releases/download/v3.15.1/prometheus-3.15.1.linux-amd64.tar.gz
-          echo "6a726885328ad9efebbf36e876ce2fb6225468a71fd1e7ce3ba666d5f4d97a84  $RUNNER_TEMP/prometheus.tar.gz" | sha256sum --check --strict
+      - env:
+          VERSION: v3.15.1
+          SHA256: 6a726885328ad9efebbf36e876ce2fb6225468a71fd1e7ce3ba666d5f4d97a84
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/prometheus.tar.gz" "https://github.com/prometheus/prometheus/releases/download/$VERSION/prometheus-${VERSION#v}.linux-amd64.tar.gz"
+          echo "$SHA256  $RUNNER_TEMP/prometheus.tar.gz" | sha256sum --check --strict
           mkdir "$RUNNER_TEMP/promtool"
-          tar -xzf "$RUNNER_TEMP/prometheus.tar.gz" -C "$RUNNER_TEMP/promtool" --strip-components=1 prometheus-3.15.1.linux-amd64/promtool
+          tar -xzf "$RUNNER_TEMP/prometheus.tar.gz" -C "$RUNNER_TEMP/promtool" --strip-components=1 "prometheus-${VERSION#v}.linux-amd64/promtool"
           echo "$RUNNER_TEMP/promtool" >> "$GITHUB_PATH"
-      - run: |
-          curl -fsSL -o "$RUNNER_TEMP/dashboard-linter.tar.gz" https://github.com/grafana/dashboard-linter/releases/download/v0.4.0/dashboard-linter_0.4.0_linux_amd64.tar.gz
-          echo "df9a94834b5ea1273a2a79c649f0513913771a81ae25f194dc2244b7f45fef51  $RUNNER_TEMP/dashboard-linter.tar.gz" | sha256sum --check --strict
+      - env:
+          VERSION: v0.4.0
+          SHA256: df9a94834b5ea1273a2a79c649f0513913771a81ae25f194dc2244b7f45fef51
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/dashboard-linter.tar.gz" "https://github.com/grafana/dashboard-linter/releases/download/$VERSION/dashboard-linter_${VERSION#v}_linux_amd64.tar.gz"
+          echo "$SHA256  $RUNNER_TEMP/dashboard-linter.tar.gz" | sha256sum --check --strict
           mkdir "$RUNNER_TEMP/dashboard-linter"
           tar -xzf "$RUNNER_TEMP/dashboard-linter.tar.gz" -C "$RUNNER_TEMP/dashboard-linter" dashboard-linter
           echo "$RUNNER_TEMP/dashboard-linter" >> "$GITHUB_PATH"
