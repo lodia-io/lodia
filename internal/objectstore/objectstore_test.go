@@ -1217,21 +1217,36 @@ func tlsStore(t *testing.T, template *x509.Certificate) (objectstore.Location, o
 	return objectstore.Location{Provider: "S3", Endpoint: server.URL, Bucket: bucket, Prefix: ownPrefix}, credentials
 }
 
-func TestAStoreWhoseCertificateNobodySignedIsRefusedWhenNoCAIsNamed(t *testing.T) {
-	clean(t)
-	f := newFakeS3(t)
-	server := httptest.NewTLSServer(http.HandlerFunc(f.serve))
-	server.Config.ErrorLog = log.New(io.Discard, "", 0)
-	t.Cleanup(server.Close)
-	progress, err := objectstore.Delete(t.Context(), objectstore.Location{Provider: "S3", Endpoint: server.URL, Bucket: bucket, Prefix: ownPrefix}, secret(""))
-	if _, ok := errors.AsType[x509.UnknownAuthorityError](err); !ok {
-		t.Errorf("got %v, want a failure of the store's certificate, which no CA signed", err)
-	}
-	if progress.Empty {
-		t.Error("Delete says the prefix is empty on the word of a store whose certificate nobody signed")
-	}
-	if calls := f.calls(); len(calls) > 0 {
-		t.Errorf("the store was called over a connection whose certificate nobody signed: %v", calls)
+func TestAStoreWhoseCertificateNobodySignedIsCalledOnlyWhereTheSecretSaysSoAndNamesNoCA(t *testing.T) {
+	now := time.Now()
+	_, another := tlsStore(t, &x509.Certificate{NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour)})
+	for _, c := range []struct {
+		name   string
+		edit   func(objectstore.Credentials)
+		called bool
+	}{
+		{"no CA", func(objectstore.Credentials) {}, false},
+		{"insecureSkipVerify", func(c objectstore.Credentials) { c["insecureSkipVerify"] = []byte("true") }, true},
+		{"insecureSkipVerify beside another store's CA", func(c objectstore.Credentials) {
+			c["insecureSkipVerify"], c["trustedCaCert"] = []byte("true"), another["trustedCaCert"]
+		}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			clean(t)
+			f := newFakeS3(t)
+			server := httptest.NewTLSServer(http.HandlerFunc(f.serve))
+			server.Config.ErrorLog = log.New(io.Discard, "", 0)
+			t.Cleanup(server.Close)
+			credentials := secret("")
+			c.edit(credentials)
+			progress, err := objectstore.Delete(t.Context(), objectstore.Location{Provider: "S3", Endpoint: server.URL, Bucket: bucket, Prefix: ownPrefix}, credentials)
+			if _, unsigned := errors.AsType[x509.UnknownAuthorityError](err); unsigned == c.called || c.called && err != nil {
+				t.Errorf("got %v, want a failure of the store's certificate: %t", err, !c.called)
+			}
+			if calls := f.calls(); progress.Empty != c.called || len(calls) > 0 != c.called {
+				t.Errorf("Delete says the prefix is empty: %t, after the calls %v, want both: %t", progress.Empty, calls, c.called)
+			}
+		})
 	}
 }
 
