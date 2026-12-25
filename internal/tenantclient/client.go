@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,6 +24,7 @@ import (
 	utilnet "k8s.io/apimachinery/pkg/util/net"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
 type Options struct {
@@ -39,8 +42,49 @@ type Client struct {
 
 var errUnbounded = errors.New("tenantclient bounds the transport of a client only when it is an *http.Transport")
 
+// errUnusable stands for every error of client-go's.
+// Where a name stands twice it quotes the whole list, tokens and keys included
+// (https://github.com/kubernetes/client-go/blob/v0.37.4/tools/clientcmd/api/v1/conversion.go#L77).
+var errUnusable = errors.New("client-go cannot use the kubeconfig, and its reason may quote a token or a key")
+
+// Config refuses a kubeconfig that names a file or a program before client-go opens anything.
+// Whoever may write the Secret could else have the operator send its own ServiceAccount token to a server of their choice
+// (https://github.com/kubernetes/client-go/blob/v0.37.4/tools/clientcmd/client_config.go#L278-L286).
 func Config(kubeconfig []byte) (*rest.Config, error) {
-	return clientcmd.RESTConfigFromKubeConfig(kubeconfig)
+	parsed, err := clientcmd.Load(kubeconfig)
+	if err != nil {
+		return nil, errUnusable
+	}
+	if fields := outside(parsed); len(fields) > 0 {
+		return nil, fmt.Errorf("the kubeconfig has %s, and Lodia opens no file and runs no program that a kubeconfig names", strings.Join(fields, ", "))
+	}
+	cfg, err := clientcmd.NewNonInteractiveClientConfig(*parsed, "", &clientcmd.ConfigOverrides{}, nil).ClientConfig()
+	if err != nil {
+		return nil, errUnusable
+	}
+	return cfg, nil
+}
+
+func outside(kubeconfig *clientcmdapi.Config) []string {
+	var fields []string
+	note := func(set bool, field string) {
+		if set {
+			fields = append(fields, field)
+		}
+	}
+	for _, user := range kubeconfig.AuthInfos {
+		note(user.TokenFile != "", "tokenFile")
+		note(user.Exec != nil, "exec")
+		note(user.AuthProvider != nil, "auth-provider")
+		note(user.ClientCertificate != "", "client-certificate")
+		note(user.ClientKey != "", "client-key")
+	}
+	for _, cluster := range kubeconfig.Clusters {
+		note(cluster.CertificateAuthority != "", "certificate-authority")
+	}
+	// A map gives its entries in a random order, and the error is to be the same at each try.
+	slices.Sort(fields)
+	return slices.Compact(fields)
 }
 
 func New(cfg *rest.Config, opts Options) (*Client, error) {

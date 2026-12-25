@@ -7,6 +7,7 @@ Decided 2026-11-18.
 - **Only `internal/tenantclient` builds a client of a tenant's API server.**
   It ends a dial in time, cuts an answer at a size, and sends a request once.
   Health's probes alone stand outside: they look at the status code and read no body.
+- **The operator refuses a tenant's kubeconfig that names a file or a program**, so it opens and runs neither.
 - **A caller gives each request a deadline, and reads the answer into the fields that it keeps**, never into an API type or `unstructured`.
 - **Each controller keeps a client of its own for each tenant**, until the kubeconfig changes or the tenant is gone.
 - **Tenant finds the path of a kind in a table, not by discovery.**
@@ -18,6 +19,9 @@ Decided 2026-11-18.
   Before, three controllers built their clients in three ways: one had no timeout, and two decoded and logged whatever came back.
 - client-go sends a request up to ten times more when the answer carries `Retry-After` ([request.go](https://github.com/kubernetes/client-go/blob/v0.37.1/rest/request.go#L167)), and the server says how long it waits each time.
   The next pass is retry enough.
+- Whoever may write a Secret in a tenant's namespace can change its kubeconfig.
+  client-go would read the `tokenFile` in it from the operator's own disk, and send the token to the `server` beside it ([client_config.go](https://github.com/kubernetes/client-go/blob/v0.37.4/tools/clientcmd/client_config.go#L278-L286)).
+  The operator's own token reads every Secret of the management cluster.
 - Health looks at every tenant every five seconds.
   For 1,000 tenants the operator read Secrets from the management API 833 times a second.
   At rest two Secrets are still read: that of each `ComponentCredential`, every ten minutes, and for each tenant the credentials of its class's bucket, every hour.
