@@ -10,8 +10,9 @@
 {{- define "walk" -}}
 {{- $type := .type -}}
 {{- $seen := .seen -}}
-{{- /* 4 is a pointer and 5 a slice: what they hold is the type to show. */ -}}
+{{- /* 3 is a map, 4 a pointer and 5 a slice: what they hold is the type to show. */ -}}
 {{- range until 2 -}}
+{{- if and $type (eq (int $type.Kind) 3) }}{{ $type = $type.ValueType }}{{ end -}}
 {{- if and $type (has (int $type.Kind) (list 4 5)) }}{{ $type = $type.UnderlyingType }}{{ end -}}
 {{- end -}}
 {{- if and $type (hasPrefix "go.lodia.io/" $type.Package) (not (hasKey $seen $type.Name)) -}}

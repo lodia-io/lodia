@@ -565,8 +565,9 @@ spec:
                                 whom they are for.
                               properties:
                                 audienceMatchPolicy:
-                                  description: audienceMatchPolicy is MatchAny, required
-                                    with more than one audience.
+                                  description: |-
+                                    audienceMatchPolicy is MatchAny, required with more than one audience.
+                                    An empty one is the same as none.
                                   enum:
                                   - ""
                                   - MatchAny
@@ -600,12 +601,9 @@ spec:
                                       && !self.matches('[?][^#]') && !self.matches('#.')
                                 egressSelectorType:
                                   default: cluster
-                                  description: 'egressSelectorType is cluster, where
-                                    the API server reaches the issuer from the tenant''s
-                                    nodes, so nobody signs in before the first node
-                                    joins, or controlplane, where it dials the issuer
-                                    from its own pod: a private address then needs
-                                    a rule of the operator''s network.apiServerEgress.'
+                                  description: |-
+                                    egressSelectorType is cluster, where the API server reaches the issuer from the tenant's nodes, so nobody signs in before the first node joins, or controlplane, where it dials the issuer from its own pod: a private address then needs a rule of the operator's network.apiServerEgress.
+                                    An empty one is cluster.
                                   enum:
                                   - ""
                                   - cluster
@@ -1791,7 +1789,7 @@ spec:
                   issuer:
                     description: |-
                       issuer is the tokens' issuer, for a platform that serves the discovery documents itself; https://kubernetes.default.svc.<networking.clusterDomain> by default, as in every kubeadm cluster.
-                      A change rolls the API server twice, and the issuer it replaces stays accepted for 366 days.
+                      A change rolls the API server twice, and the issuer it replaces stays accepted for at least 366 days.
                     maxLength: 512
                     minLength: 1
                     type: string
@@ -2168,7 +2166,8 @@ spec:
                         format: date-time
                         type: string
                       desiredReplicas:
-                        description: desiredReplicas is how many the spec asks for.
+                        description: desiredReplicas is how many the Deployment or
+                          the Etcd asks for.
                         format: int32
                         minimum: 0
                         type: integer
@@ -2200,7 +2199,8 @@ spec:
                       manager.
                     properties:
                       desiredReplicas:
-                        description: desiredReplicas is how many the spec asks for.
+                        description: desiredReplicas is how many the Deployment or
+                          the Etcd asks for.
                         format: int32
                         minimum: 0
                         type: integer
@@ -2231,7 +2231,8 @@ spec:
                     description: scheduler is the rollout of the scheduler.
                     properties:
                       desiredReplicas:
-                        description: desiredReplicas is how many the spec asks for.
+                        description: desiredReplicas is how many the Deployment or
+                          the Etcd asks for.
                         format: int32
                         minimum: 0
                         type: integer
@@ -2350,7 +2351,8 @@ spec:
                     - uid
                     type: object
                   desiredReplicas:
-                    description: desiredReplicas is how many the spec asks for.
+                    description: desiredReplicas is how many the Deployment or the
+                      Etcd asks for.
                     format: int32
                     minimum: 0
                     type: integer
@@ -2585,9 +2587,8 @@ spec:
                     type: string
                   from:
                     description: from is Snapshots for a member restored from the
-                      store's snapshots, which lost the writes after the last delta
-                      snapshot, and Empty for one that started empty, which lost every
-                      write.
+                      store's snapshots, which lost the writes after the last snapshot,
+                      and Empty for one that started empty, which lost every write.
                     enum:
                     - Snapshots
                     - Empty
@@ -2617,7 +2618,7 @@ spec:
                     format: int32
                     type: integer
                   ready:
-                    description: ready never exceeds Total.
+                    description: ready never exceeds total.
                     format: int32
                     minimum: 0
                     type: integer
@@ -2641,9 +2642,9 @@ spec:
                 format: int64
                 type: integer
               operatorRevision:
-                description: operatorRevision is target.operatorRevision once every
-                  part of the control plane has run it whole; absent from the grant
-                  of another revision until then.
+                description: operatorRevision is the one of target once every part
+                  of the control plane has run it whole; absent from the grant of
+                  another revision until then.
                 maxLength: 128
                 minLength: 1
                 type: string
@@ -2719,7 +2720,7 @@ spec:
                   issuers:
                     description: |-
                       issuers are the ServiceAccount issuers the API server accepts, the one it signs with first.
-                      One it no longer signs with stays for 366 days, and there are 10 at most.
+                      One it no longer signs with stays for at least 366 days, and a change of issuer adds none past 10.
                       Register <discovery.url>/<metadata.uid> with a cloud once it is listed, and remove it there once it leaves.
                     items:
                       description: ServiceAccountIssuer is a ServiceAccount issuer
