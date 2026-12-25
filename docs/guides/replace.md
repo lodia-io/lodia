@@ -126,6 +126,6 @@ kubectl patch --local -f before.yaml --type merge -o json \
 A CronJob that missed a run starts one at once.
 The last command makes only what is gone, and says `AlreadyExists` of the rest.
 
-Never use `kubectl replace --force` for it: that makes the claims and volumes anew, and Kubernetes then deletes the disks.
+Never use `kubectl replace --force` for it: that makes the claims anew, and Kubernetes then deletes their disks.
 
 Then start the components beside the cluster with the Secrets of their new credentials, and let their NetworkPolicies reach the new cluster.

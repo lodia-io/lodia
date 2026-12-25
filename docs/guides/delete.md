@@ -8,6 +8,10 @@ Lodia takes no last snapshot.
 If you may want the cluster back, [take a `Backup`](backup.md) first, and see that [a cluster starts from it](replace.md).
 It stays when the cluster goes.
 
+The disks, load balancers and DNS records that the cluster made in a cloud stay, too.
+A cluster that [replaces](replace.md) this one needs them.
+If you do not need them, delete inside the cluster first, while its nodes run: claims with their workloads, Services of type `LoadBalancer`, Ingresses and Gateways.
+
 Confirm, then delete:
 
 ```sh
@@ -27,10 +31,6 @@ With `--cascade=orphan` the API server refuses, confirmed or not: nothing can ta
 
 The machines are yours, and the cluster's pods go on running on them.
 Run `kubeadm reset` on each, or switch it off.
-
-The disks, load balancers and DNS records that the cluster made in a cloud stay, too.
-A cluster that [replaces](replace.md) this one needs them.
-If you do not need them, delete inside the cluster first, while its nodes run: claims with their workloads, Services of type `LoadBalancer`, Ingresses and Gateways.
 
 The cluster's [`ComponentCredential`s](access.md#for-a-component) stay.
 Delete them, too, or a new cluster of the same name gives the same components access.
