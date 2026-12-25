@@ -32,7 +32,8 @@ Check in this order:
 
 1. the Gateway or the load balancer of the cluster's endpoint;
 2. the DNS name of the endpoint, as the nodes resolve it;
-3. the network between the nodes and the endpoint.
+3. the network between the nodes and the endpoint;
+4. the endpoint itself: if it changed, [give the nodes the new one](../operate/troubleshooting.md#nodes-go-silent-after-the-endpoint-changed).
 
 On a node, `curl -k https://<the endpoint>/readyz` should print `ok`, and `journalctl -u kubelet` shows the requests that fail.
 
@@ -52,7 +53,7 @@ kubectl --kubeconfig prod-eu.kubeconfig delete node <node>
 
 Within five minutes the controller manager works again, and their pods start on the nodes that are left.
 
-To turn the hold off instead is not enough: while most nodes of a small cluster are not ready, Kubernetes itself moves no pod.
+To turn the hold off instead may not be enough: in some clusters Kubernetes itself moves no pod while most nodes are not ready.
 
 ## If the cut lasted more than three days
 
@@ -71,5 +72,7 @@ kubectl -n team-a patch controlplane prod-eu --type merge \
   -p '{"spec":{"health":{"holdControllerManager":false}}}'
 ```
 
+About six minutes later Kubernetes may start to move the pods of the nodes that have not joined yet.
+
 Afterwards set it back to `true`.
-Until then the next broken link moves every pod, and no alert warns you.
+Until then the next broken link can move the pods, too, and no alert warns you.

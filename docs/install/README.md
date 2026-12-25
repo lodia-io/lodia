@@ -21,7 +21,7 @@ To try Lodia on one machine, [start on kind](../getting-started.md) instead.
   Azure Network Policy Manager does not work with Lodia.
 - **A StorageClass with a fast disk**, for etcd.
 - **A bucket**, for [backups](backups.md).
-  Lodia runs without one, but then a lost disk is a lost cluster.
+  Lodia runs without one, but then a single etcd that loses its disk is a lost cluster.
 
 For clusters behind a Gateway, [install that first](endpoints.md#gateway).
 

@@ -13,7 +13,7 @@ Decided 2026-10-25.
 ## Why
 
 - cloud-init, Ansible, Cluster API and every tutorial speak `kubeadm join`, so any Linux machine that can run a kubelet can be a node.
-- kubeadm's types live in `k8s.io/kubernetes`.
+- [kubeadm's types](https://github.com/kubernetes/kubernetes/tree/v1.37.4/cmd/kubeadm/app/apis/kubeadm) live in `k8s.io/kubernetes`.
   That module would tie the operator to one Kubernetes minor and bring all its dependencies, for a few small documents that have versions of their own.
 
 ## Rejected

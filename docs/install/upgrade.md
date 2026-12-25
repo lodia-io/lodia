@@ -57,4 +57,5 @@ A cluster that does not become `Ready` again keeps its place.
 So after five failures the rest are left alone, and the alert [`LodiaMaintenanceHalted`](../operate/alerts.md#lodiamaintenancehalted) fires.
 
 Install a fixed release, or go back to the old one with `helm rollback`.
-The clusters that failed take it at once.
+The clusters that hold a place take it at once.
+One that holds none waits until you annotate it: one that you moved yourself, by an edit or the annotation, or one that broke later.

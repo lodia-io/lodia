@@ -8,6 +8,10 @@ Lodia takes no last snapshot.
 If you may want the cluster back, [take a `Backup`](backup.md) first, and see that [a cluster starts from it](replace.md).
 It stays when the cluster goes.
 
+The disks, load balancers and DNS records that the cluster made in a cloud stay, too.
+A cluster that [replaces](replace.md) this one needs them.
+If you do not need them, delete inside the cluster first, while its nodes run: claims with their workloads, Services of type `LoadBalancer`, Ingresses and Gateways.
+
 Confirm, then delete:
 
 ```sh

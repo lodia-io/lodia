@@ -15,7 +15,7 @@ paths:
 - A page is for someone who runs Lodia, perhaps at night with an alert: one task or one question, what to type first, and how to see that it worked.
 - It leaves out how Lodia does it inside, which controller writes what, measurements, lists of tests and reasons: the code, the tests, commit messages and `docs/decisions/` hold those.
 - Plain words and short sentences: `test/docs` fails on a sentence of more than 30 words and on a page of more than 700, in a decision too.
-  A page to look things up in may have 2,000: `docs/reference/` and `test/e2e/README.md`.
+  A page to look things up in may have 2,000: `docs/reference/`, `test/e2e/README.md` and `docs/decisions/etcd-druid-assumptions.md`.
 - A decision is for someone about to change what it decides: what was decided, why, what was rejected and what follows, as it stands now.
   What a comment, a test or a rule says already stays out of it, and a decision that somebody would look up by itself gets a file and a line in `docs/decisions/README.md`.
 - A change replaces text: when a page grows, something in it goes.

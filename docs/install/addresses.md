@@ -58,7 +58,7 @@ konnectivity:
     service.beta.kubernetes.io/azure-load-balancer-ipv4: 203.0.113.30
 ```
 
-The public IP has to be in the resource group of the management cluster, or in the one that `service.beta.kubernetes.io/azure-load-balancer-resource-group` names.
+The public IP has to be in the node resource group of the management cluster, which `az aks show` calls `nodeResourceGroup`, or in the one that `service.beta.kubernetes.io/azure-load-balancer-resource-group` names.
 
 ### AWS
 
@@ -94,8 +94,9 @@ konnectivity:
     external-dns.kubernetes.io/hostname: konnectivity.prod-eu.example.com
 ```
 
-Here [external-dns](https://kubernetes-sigs.github.io/external-dns/) keeps the records.
+Here [external-dns](https://kubernetes-sigs.github.io/external-dns/), 0.22 or newer, keeps the records.
 You can also make them by hand.
+The management cluster has to resolve the names, too, since Lodia checks the endpoint by them.
 
 Make a record before the cluster if you can.
 A resolver that was told once that a name does not exist goes on saying so for a while.

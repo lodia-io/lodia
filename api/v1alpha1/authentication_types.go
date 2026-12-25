@@ -72,11 +72,13 @@ type Issuer struct {
 	Audiences []string `json:"audiences"`
 
 	// audienceMatchPolicy is MatchAny, required with more than one audience.
+	// An empty one is the same as none.
 	// +optional
 	// +kubebuilder:validation:Enum="";MatchAny
 	AudienceMatchPolicy string `json:"audienceMatchPolicy,omitempty"`
 
 	// egressSelectorType is cluster, where the API server reaches the issuer from the tenant's nodes, so nobody signs in before the first node joins, or controlplane, where it dials the issuer from its own pod: a private address then needs a rule of the operator's network.apiServerEgress.
+	// An empty one is cluster.
 	// +optional
 	// +kubebuilder:default=cluster
 	// +kubebuilder:validation:Enum="";cluster;controlplane

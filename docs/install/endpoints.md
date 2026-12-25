@@ -41,7 +41,7 @@ spec:
       namespaces: {from: All}
 ```
 
-Point `*.k8s.example.com` at its address, in a DNS that your nodes can ask.
+Point `*.k8s.example.com` at its address, in a DNS that your nodes and the management cluster can ask, since Lodia checks the endpoint by its names.
 Every cluster then takes three names of its own:
 
 ```yaml

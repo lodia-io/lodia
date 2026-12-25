@@ -186,8 +186,8 @@ Issuer is where the tokens come from and whom they are for.
 | `discoveryURL` | string | Where the discovery document is fetched from, when not under url. |
 | `certificateAuthority` | string | The PEM bundle the issuer's serving certificate is verified against; the API server image's roots when empty. |
 | `audiences` **required** | list of string | The aud values a token may carry. |
-| `audienceMatchPolicy` | string | MatchAny, required with more than one audience. One of , MatchAny. |
-| `egressSelectorType` | string | Cluster, where the API server reaches the issuer from the tenant's nodes, so nobody signs in before the first node joins, or controlplane, where it dials the issuer from its own pod: a private address then needs a rule of the operator's network.apiServerEgress. Default: `cluster`. One of , cluster, controlplane. |
+| `audienceMatchPolicy` | string | MatchAny, required with more than one audience. An empty one is the same as none. One of "", MatchAny. |
+| `egressSelectorType` | string | cluster, where the API server reaches the issuer from the tenant's nodes, so nobody signs in before the first node joins, or controlplane, where it dials the issuer from its own pod: a private address then needs a rule of the operator's network.apiServerEgress. An empty one is cluster. Default: `cluster`. One of "", cluster, controlplane. |
 
 ### ClaimValidationRule
 
@@ -306,7 +306,7 @@ Encryption is how Secrets are encrypted in the datastore.
 
 | Field | Type | |
 | --- | --- | --- |
-| `provider` | [EncryptionProvider](#encryptionprovider) | Secretbox or aescbc, which encrypt Secrets with a key Lodia makes, or identity, which stores them unencrypted. Default: `secretbox`. One of identity, secretbox, aescbc. |
+| `provider` | [EncryptionProvider](#encryptionprovider) | secretbox or aescbc, which encrypt Secrets with a key Lodia makes, or identity, which stores them unencrypted. Default: `secretbox`. One of identity, secretbox, aescbc. |
 
 ### EncryptionProvider
 
@@ -329,6 +329,11 @@ FlagValue is a flag's value as a component reads it.
 
 Resources are a container's requests and limits of cpu, memory and ephemeral-storage, as pod validation takes them.
 They merge over the operator's defaults.resources by name: a name set here, in requests or limits, takes this request and limit of that name together in place of the default's, and a name left out keeps the default's.
+
+| Field | Type | |
+| --- | --- | --- |
+| `requests` | map of string to [Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#quantity-resource-core) | What the container is scheduled by. |
+| `limits` | map of string to [Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#quantity-resource-core) | The most the container may use. A limit without a request becomes the request too, as Kubernetes defaults it. |
 
 ### Component
 
@@ -367,7 +372,7 @@ ScoringStrategy is the field of kube-scheduler's NodeResourcesFitArgs of the sam
 | Field | Type | |
 | --- | --- | --- |
 | `type` **required** | [ScoringStrategyType](#scoringstrategytype) | LeastAllocated, which prefers the nodes with the most of the resources left and spreads pods across nodes, kube-scheduler's default, or MostAllocated, which prefers the nodes with the least of the resources left and packs pods onto fewer nodes. The scheduler's default spreading of one workload's replicas is scored beside either and can outweigh it. One of LeastAllocated, MostAllocated. |
-| `resources` | list of [ScoringResource](#scoringresource) | The resources whose use a node's score counts, each with a weight against the others; cpu and memory, each at weight 1, by default. A resource other than cpu, memory and ephemeral-storage weighs nothing for a pod that does not request it. Default: `[map[name:cpu weight:1] map[name:memory weight:1]]`. |
+| `resources` | list of [ScoringResource](#scoringresource) | The resources whose use a node's score counts, each with a weight against the others; cpu and memory, each at weight 1, by default. A resource other than cpu, memory and ephemeral-storage weighs nothing for a pod that does not request it. |
 
 ### ScoringStrategyType
 
@@ -421,7 +426,7 @@ KubeProxy configures kube-proxy.
 | Field | Type | |
 | --- | --- | --- |
 | `enabled` | boolean | False for CNIs that replace kube-proxy. Default: `true`. |
-| `mode` | [ProxyMode](#proxymode) | Iptables, nftables or ipvs. Default: `iptables`. One of iptables, nftables, ipvs. |
+| `mode` | [ProxyMode](#proxymode) | iptables, nftables or ipvs. Default: `iptables`. One of iptables, nftables, ipvs. |
 | `healthzBindAddress` | string | The IP address and the port kube-proxy serves its health check on, as kube-proxy takes them, an IPv6 address in brackets: beyond loopback for cloud load balancers; 127.0.0.1:10256 by default. |
 | `conntrack` | [KubeProxyConntrack](#kubeproxyconntrack) | Configures kube-proxy's connection tracking. |
 
@@ -456,9 +461,9 @@ Placement says where pods run, as pod validation takes it.
 | `tolerations` | list of [Toleration](#toleration) | tolerations for every pod. |
 | `priorityClassName` | string | priorityClassName for every pod, a lowercase DNS subdomain. While no PriorityClass has that name, no new pod is created. |
 
-### map[string]LabelValue
+### LabelValue
 
-
+LabelValue is a label's value: empty, or at most 63 alphanumerics, dashes, underscores and dots that begin and end with an alphanumeric.
 
 ### Toleration
 
@@ -467,14 +472,10 @@ Toleration is a pod's toleration as pod validation takes it, without the operato
 | Field | Type | |
 | --- | --- | --- |
 | `key` | string | The taint's key, a label's name; without it, and with operator Exists, the toleration matches every taint. |
-| `operator` | [TolerationOperator](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#tolerationoperator-v1-core) | Equal, the taint's value equal to value, or Exists, any value; Equal by default. One of Equal, Exists. |
+| `operator` | string | Equal, the taint's value equal to value, or Exists, any value; Equal by default. One of Equal, Exists. |
 | `value` | [LabelValue](#labelvalue) | The taint's value that operator Equal matches. |
-| `effect` | [TaintEffect](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#tainteffect-v1-core) | The taint's effect, NoSchedule, PreferNoSchedule or NoExecute; without it the toleration matches every effect. One of NoSchedule, PreferNoSchedule, NoExecute. |
+| `effect` | string | The taint's effect, NoSchedule, PreferNoSchedule or NoExecute; without it the toleration matches every effect. One of NoSchedule, PreferNoSchedule, NoExecute. |
 | `tolerationSeconds` | integer | How long a pod stays on a node tainted NoExecute; without it, for as long as the taint. |
-
-### LabelValue
-
-LabelValue is a label's value: empty, or at most 63 alphanumerics, dashes, underscores and dots that begin and end with an alphanumeric.
 
 ### Maintenance
 
@@ -487,7 +488,7 @@ Maintenance is when Lodia may roll the changes it initiates.
 
 ### MaintenanceWindow
 
-MaintenanceWindow is daily, from Begin up to End in its time zone; it crosses midnight when End is before Begin.
+MaintenanceWindow is daily, from begin up to end in its time zone; it crosses midnight when end is before begin.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -517,7 +518,7 @@ ServiceAccount configures ServiceAccount tokens.
 
 | Field | Type | |
 | --- | --- | --- |
-| `issuer` | string | The tokens' issuer, for a platform that serves the discovery documents itself; https://kubernetes.default.svc.&lt;networking.clusterDomain&gt; by default, as in every kubeadm cluster. A change rolls the API server twice, and the issuer it replaces stays accepted for 366 days. |
+| `issuer` | string | The tokens' issuer, for a platform that serves the discovery documents itself; https://kubernetes.default.svc.&lt;networking.clusterDomain&gt; by default, as in every kubeadm cluster. A change rolls the API server twice, and the issuer it replaces stays accepted for at least 366 days. |
 | `discovery` | [ServiceAccountDiscovery](#serviceaccountdiscovery) | discovery Public makes the issuer the operator's discovery URL with this ControlPlane's UID as its last segment, &lt;discovery.url&gt;/&lt;metadata.uid&gt;, whose discovery document and key set the operator publishes to anyone. While the operator has no discovery URL, the API server keeps signing with the issuer it has, and APIServerReady says why (DiscoveryUnsupported). One of Public. |
 
 ### ServiceAccountDiscovery
@@ -564,7 +565,7 @@ ControlPlaneStatus is what Lodia observed and did.
 | `conditions` | list of [Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) | What the parts of the control plane report; Ready is True while the cluster can be used. |
 | `observedGeneration` | integer | The newest generation every readiness condition has been reported for. |
 | `target` | [Target](#target) | What Lodia rolls now. |
-| `operatorRevision` | string | Target.operatorRevision once every part of the control plane has run it whole; absent from the grant of another revision until then. |
+| `operatorRevision` | string | The one of target once every part of the control plane has run it whole; absent from the grant of another revision until then. |
 | `kubernetes` | [KubernetesStatus](#kubernetesstatus) | The version every component runs and the upgrade in progress. |
 | `rehearsal` | [RehearsalStatus](#rehearsalstatus) | The minor step the condition Rehearsed is about. |
 | `components` | [ComponentsStatus](#componentsstatus) | The rollouts of the API server, the controller manager and the scheduler. |
@@ -597,7 +598,7 @@ DatastoreClassGeneration is a generation of one DatastoreClass: a class deleted 
 
 | Field | Type | |
 | --- | --- | --- |
-| `uid` **required** | [UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#uid-types-pkg) | uid of the class. |
+| `uid` **required** | string | uid of the class. |
 | `generation` **required** | integer | The class's generation. At least 1. |
 
 ### KubernetesStatus
@@ -655,7 +656,7 @@ APIServerStatus is the API server's rollout and the client trust it has lost.
 
 | Field | Type | |
 | --- | --- | --- |
-| `desiredReplicas` **required** | integer | How many the spec asks for. At least 0. |
+| `desiredReplicas` **required** | integer | How many the Deployment or the Etcd asks for. At least 0. |
 | `readyReplicas` **required** | integer | readyReplicas never exceeds desiredReplicas. At least 0. |
 | `updatedReplicas` | integer | updatedReplicas run the current spec and are available, where a Deployment's counts every replica of the current spec; absent until the controllers that roll them out have taken up the last change. At least 0. |
 | `version` | string | The Kubernetes version that every replica of the component last ran. |
@@ -667,7 +668,7 @@ ComponentStatus counts one component's replicas, those its Deployment asks for, 
 
 | Field | Type | |
 | --- | --- | --- |
-| `desiredReplicas` **required** | integer | How many the spec asks for. At least 0. |
+| `desiredReplicas` **required** | integer | How many the Deployment or the Etcd asks for. At least 0. |
 | `readyReplicas` **required** | integer | readyReplicas never exceeds desiredReplicas. At least 0. |
 | `updatedReplicas` | integer | updatedReplicas run the current spec and are available, where a Deployment's counts every replica of the current spec; absent until the controllers that roll them out have taken up the last change. At least 0. |
 | `version` | string | The Kubernetes version that every replica of the component last ran. |
@@ -678,7 +679,7 @@ ServiceAccountStatus is the ServiceAccount issuers the API server accepts.
 
 | Field | Type | |
 | --- | --- | --- |
-| `issuers` | list of [ServiceAccountIssuer](#serviceaccountissuer) | The ServiceAccount issuers the API server accepts, the one it signs with first. One it no longer signs with stays for 366 days, and there are 10 at most. Register &lt;discovery.url&gt;/&lt;metadata.uid&gt; with a cloud once it is listed, and remove it there once it leaves. |
+| `issuers` | list of [ServiceAccountIssuer](#serviceaccountissuer) | The ServiceAccount issuers the API server accepts, the one it signs with first. One it no longer signs with stays for at least 366 days, and a change of issuer adds none past 10. Register &lt;discovery.url&gt;/&lt;metadata.uid&gt; with a cloud once it is listed, and remove it there once it leaves. |
 
 ### ServiceAccountIssuer
 
@@ -729,7 +730,7 @@ DatastoreStatus is the store the API server uses. Lodia writes it whole once the
 | Field | Type | |
 | --- | --- | --- |
 | `classRef` | [DatastoreClassStatus](#datastoreclassstatus) | The DatastoreClass that every member of a dedicated etcd last ran; a first class, and one of another name, is there as soon as the Etcd names it. |
-| `desiredReplicas` **required** | integer | How many the spec asks for. At least 0. |
+| `desiredReplicas` **required** | integer | How many the Deployment or the Etcd asks for. At least 0. |
 | `readyReplicas` **required** | integer | readyReplicas never exceeds desiredReplicas. At least 0. |
 | `updatedReplicas` | integer | updatedReplicas run the current spec and are available, where a Deployment's counts every replica of the current spec; absent until the controllers that roll them out have taken up the last change. At least 0. |
 
@@ -740,7 +741,7 @@ DatastoreClassStatus is a DatastoreClass at the generation that every member of 
 | Field | Type | |
 | --- | --- | --- |
 | `name` **required** | string | The DatastoreClass's name. |
-| `uid` **required** | [UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#uid-types-pkg) | uid of the class. |
+| `uid` **required** | string | uid of the class. |
 | `generation` **required** | integer | The class's generation. At least 1. |
 
 ### SnapshotLocation
@@ -777,17 +778,17 @@ A field that holds one is named fooRef, as the API conventions name a reference 
 | Field | Type | |
 | --- | --- | --- |
 | `name` **required** | string | name of the object. |
-| `uid` **required** | [UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#uid-types-pkg) | uid of the object. |
+| `uid` **required** | string | uid of the object. |
 
 ### MemberRestoreStatus
 
-MemberRestoreStatus is a member of the dedicated etcd that came back with a new data life: restored by etcd-backup-restore from the store's snapshots, at the revision of the last delta snapshot, or started empty.
+MemberRestoreStatus is a member of the dedicated etcd that came back with a new data life: restored by etcd-backup-restore from the store's snapshots, at the revision of the last snapshot, or started empty.
 
 | Field | Type | |
 | --- | --- | --- |
 | `member` **required** | string | The member's name. |
 | `detectionTime` **required** | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When an operator replica found the new data life, up to about two minutes after it began, or one second after the detectionTime of the record it replaced when that is not earlier. |
-| `from` **required** | [MemberRestoreFrom](#memberrestorefrom) | Snapshots for a member restored from the store's snapshots, which lost the writes after the last delta snapshot, and Empty for one that started empty, which lost every write. One of Snapshots, Empty. |
+| `from` **required** | [MemberRestoreFrom](#memberrestorefrom) | Snapshots for a member restored from the store's snapshots, which lost the writes after the last snapshot, and Empty for one that started empty, which lost every write. One of Snapshots, Empty. |
 | `completionTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When Lodia found the API server, the controller manager and the scheduler restarted for it, every replica of theirs; until then DatastoreReady says MemberRestored. |
 
 ### MemberRestoreFrom
@@ -796,7 +797,7 @@ MemberRestoreFrom is what a member's new data life came from.
 
 | Value | |
 | --- | --- |
-| `Snapshots` | Is a member restored from the store's snapshots: the writes etcd acknowledged after the last delta snapshot are lost. |
+| `Snapshots` | Is a member restored from the store's snapshots: the writes etcd acknowledged after the last snapshot are lost. |
 | `Empty` | Is a member that started empty: every write is lost. |
 
 ### NodesStatus
@@ -806,7 +807,7 @@ NodesStatus summarises the tenant's nodes.
 | Field | Type | |
 | --- | --- | --- |
 | `total` **required** | integer | How many there are. At least 0. |
-| `ready` **required** | integer | ready never exceeds Total. At least 0. |
+| `ready` **required** | integer | ready never exceeds total. At least 0. |
 | `outdatedKubelets` | integer | outdatedKubelets run an older minor than the control plane. |
 | `oldestKubeletVersion` | string | The oldest version a node's kubelet reports. |
 | `truncated` | boolean | True when Lodia stopped listing the Nodes at a bound: total and ready count what it read, and outdatedKubelets and oldestKubeletVersion are absent. |
@@ -844,7 +845,7 @@ MaintenanceStatus is the maintenance Lodia was asked for and did.
 DatastoreClass is how a dedicated etcd is built.
 The class annotated lodia.io/is-default-class: "true" serves ControlPlanes that name none.
 An edit of etcd, backup or placement restarts the etcd of every ControlPlane on the class, each in its maintenance window.
-New credentials reach them at once and restart nothing.
+New credentials and a new region reach them at once and restart nothing.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -867,10 +868,10 @@ EtcdSettings configure etcd members.
 
 | Field | Type | |
 | --- | --- | --- |
-| `quotaBackendBytes` | [Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#quantity-resource-api) | The database size past which etcd takes no writes but deletes until space is freed. An existing etcd takes a larger one only up to half of its volume, which never grows. Default: `4Gi`. |
+| `quotaBackendBytes` | [Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#quantity-resource-core) | The database size past which etcd takes no writes but deletes until space is freed. An existing etcd takes a larger one only up to half of its volume, which never grows. Default: `4Gi`. |
 | `autoCompactionMode` | string | Etcd's own compaction's mode, periodic or revision. Default: `periodic`. One of periodic, revision. |
 | `autoCompactionRetention` | string | A number of hours or a duration in periodic mode, a revision count in revision mode; etcd refuses to start with anything else. Default: `15m`. |
-| `defragmentationSchedule` | [CronSchedule](#cronschedule) | A cron expression of five fields separated by single spaces, without lists, whose ranges ascend and whose days of the week run from 1 to 6, since etcd-druid refuses 0 and the backup sidecar 7; */7 selects Sunday. Defragmentation runs followers first, the leader last. |
+| `defragmentationSchedule` | [CronSchedule](#cronschedule) | A cron expression of five fields separated by single spaces, without lists, whose ranges ascend and whose days of the week run from 1 to 6, since etcd-druid refuses 0 and the backup sidecar 7; */7 selects Sunday. Defragmentation runs followers first, the leader last. Without a schedule it runs at midnight UTC every third day. |
 | `resources` | [Resources](#resources) | resources of each member's etcd, merged by name over the operator's defaults.resources.etcd. |
 | `sidecarResources` | [Resources](#resources) | sidecarResources of each member's backup-restore sidecar, which runs in every member, a class without a store included, merged by name over the operator's defaults.resources.etcd-backup-restore. |
 
@@ -885,7 +886,7 @@ EtcdStorage is the members' persistent volumes.
 | Field | Type | |
 | --- | --- | --- |
 | `storageClassName` | string | The StorageClass; absent means the cluster's default. A change reaches only an etcd created after it. |
-| `size` **required** | [Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#quantity-resource-api) | size of each member's volume. A change reaches only an etcd created after it: the volumes of a running one never grow. |
+| `size` **required** | [Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#quantity-resource-core) | size of each member's volume. A change reaches only an etcd created after it: the volumes of a running one never grow. |
 | `reclaimPolicy` | string | What happens to the volumes and the continuous snapshots of a deleted ControlPlane: Delete deletes both, the snapshots on S3-compatible stores alone; Retain keeps both, and so does a class that is gone. Default: `Retain`. One of Delete, Retain. |
 
 ### EtcdBackup
@@ -927,7 +928,7 @@ BackupRetention is how many snapshots are kept.
 
 | Field | Type | |
 | --- | --- | --- |
-| `fullSnapshots` | integer | How many full snapshots a running ControlPlane keeps, the newest. Each Backup and each roll of etcd takes one too, so they span fewer days than the schedule. Only the newest keeps the delta snapshots after it: an older one restores to its own revision. Default: `30`. At least 1. At most 3650. |
+| `fullSnapshots` | integer | How many full snapshots a running ControlPlane keeps, the newest. Each Backup takes one too, and so does a roll that changes an image or the number of members, so they span fewer days than the schedule. Only the newest keeps the delta snapshots after it: an older one restores to its own revision. Default: `30`. At least 1. At most 3650. |
 
 ## KubeconfigRequest
 
@@ -958,7 +959,7 @@ KubeconfigAccess is what a KubeconfigRequest's certificate carries beyond the us
 | Value | |
 | --- | --- |
 | `ClusterAdmin` | Puts the certificate in lodia:cluster-admins. |
-| `View` | Puts the certificate in KubeconfigViewersGroup. |
+| `View` | Puts the certificate in lodia:viewers. |
 
 ### KubeconfigRequestStatus
 
@@ -1039,7 +1040,7 @@ BackupStatus is the copy's progress, what it was taken of, and where it is.
 | `kubernetesVersion` | string | The version of the source's API servers, which alone write its etcd, when the Backup started: its status.components.apiServer.version, or its status.target.version while there is none. A ControlPlane restored from the Backup runs the same minor. |
 | `networking` | [Networking](#networking) | The source's networking, which a ControlPlane restored from the Backup must have too. |
 | `snapshots` | [BackupSnapshotLocation](#backupsnapshotlocation) | Where the copy is: the store it was sealed in and the Backup's own prefix there. |
-| `quotaBackendBytes` | [Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#quantity-resource-api) | The source etcd's quota when the Backup started, the one bound Lodia has on the size of the copy: a ControlPlane restored from the Backup needs at least this quota. |
+| `quotaBackendBytes` | [Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#quantity-resource-core) | The source etcd's quota when the Backup started, the one bound Lodia has on the size of the copy: a ControlPlane restored from the Backup needs at least this quota. |
 | `startTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When the Backup started. |
 | `completionTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When the Backup was complete. |
 
@@ -1092,7 +1093,7 @@ Only the grace changes after creation, and only downwards; the whole spec stays 
 | `controlPlaneRef` **required** | [LocalReference](#localreference) | Names a ControlPlane in this namespace. |
 | `credential` **required** | [RotationCredential](#rotationcredential) | The credential to replace: ClientCA, which ends every copy of the kubeconfigs of Lodia and of the control plane's components and touches the nodes as kubeletCertificates says; or KubeconfigRequestCA, which ends every kubeconfig of a KubeconfigRequest and nothing else. One of ClientCA, KubeconfigRequestCA. |
 | `requestedBy` **required** | string | The username of whoever asks for the rotation, which the admission policy credentialrotations.lodia.io requires to be the requester's own, who must also be allowed to create controlplanes/credentialrotation for the ControlPlane. |
-| `gracePeriodSeconds` | integer | How long after the rotation's start the old credential stays trusted. With ClientCA and kubeletCertificates Revoke it is at most 30 days, within which the nodes join again one at a time. With KubeconfigRequestCA it is at most a day, since no certificate the request CA signs lives longer. With ClientCA and kubeletCertificates Keep it is 0, since there is nothing that it would wait for. It may only be lowered, which hurries the rotation; the old client CA leaves no sooner than Lodia's own clients run on the new one. Default: `0`. At least 0. At most 2.592e+06. |
+| `gracePeriodSeconds` | integer | How long after the rotation's start the old credential stays trusted. With ClientCA and kubeletCertificates Revoke it is at most 30 days, within which the nodes join again one at a time. With KubeconfigRequestCA it is at most a day, since no certificate the request CA signs lives longer. With ClientCA and kubeletCertificates Keep it is 0, since there is nothing that it would wait for. It may only be lowered, which hurries the rotation; the old client CA leaves no sooner than Lodia's own clients run on the new one. Default: `0`. At least 0. At most 2592000. |
 | `kubeletCertificates` | [KubeletCertificates](#kubeletcertificates) | What becomes of the nodes: Keep, also when absent, and they go on working; or Revoke, and every node that still shows a certificate of an old signer is refused until it joins again. With Revoke set the ControlPlane's spec.health.holdControllerManager to false first, since the controller manager signs their new certificates. If a kubelet signer or a node's certificate leaked, turn the approval of kubelet certificates off too, the controller manager's or the platform's own: while both CAs are trusted, a node with an old certificate would get one of the new signer. Turn it back on only once the rotation is Completed and the requests to kubernetes.io/kube-apiserver-client-kubelet filed meanwhile are deleted. Otherwise leave the approval on, since the nodes that join again need it. It is set only with ClientCA, at creation or never. One of Keep, Revoke. |
 
 ### RotationCredential

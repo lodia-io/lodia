@@ -33,7 +33,7 @@ So the new one answers requests, but its controllers wait until the old one is g
     new get namespaces
     ```
 
-3. Save the old cluster's Nodes, since the new one starts without them, and so without your labels and taints:
+3. If the old cluster still answers, save its Nodes, since the new one starts without them, and so without your labels and taints:
 
     ```sh
     kubectl --kubeconfig prod-eu.kubeconfig get nodes -o yaml > nodes.yaml
@@ -54,7 +54,7 @@ So the new one answers requests, but its controllers wait until the old one is g
 6. Run `kubeadm reset` on every old node, or switch it off: until then its pods run on and write to the same volumes.
    Then [join the nodes](join-nodes.md), give them their labels and taints back, and hand out new kubeconfigs: the new cluster has new CAs.
 
-If the old cluster is already lost, only step 3 falls away, so leave no annotations out in step 1.
+If the `ControlPlane` of the old cluster is already gone, only step 3 falls away, so leave no annotations out in step 1.
 Its disks, load balancers and DNS records are still there.
 
 If you only wanted to see that the `Backup` restores, delete the new cluster after step 2, and never release it.
@@ -68,9 +68,11 @@ First save what you will bring back at the end, with the `new` from above.
 Do it only once: a second run would save what the steps below have changed.
 
 ```sh
-new get pv,pvc,cronjobs,deployments,daemonsets,statefulsets,validatingwebhookconfigurations,mutatingwebhookconfigurations \
+new get pvc,deployments,daemonsets,statefulsets,validatingwebhookconfigurations,mutatingwebhookconfigurations \
   -A -o yaml > before.yaml
-new get volumesnapshotcontents -o yaml > snapshots.yaml
+new get pv --no-headers -o custom-columns=:.metadata.name,:.spec.persistentVolumeReclaimPolicy > volumes.txt
+new get volumesnapshotcontents --no-headers -o custom-columns=:.metadata.name,:.spec.deletionPolicy > contents.txt
+new get cronjobs -A --no-headers -o custom-columns=:.metadata.namespace,:.metadata.name,:.spec.suspend > cronjobs.txt
 ```
 
 Then, in this order:
@@ -105,5 +107,25 @@ Then, in this order:
     ```
 
 Until the release, delete no namespace and no Service of type `LoadBalancer`.
-Once the nodes are back, put everything back as `before.yaml` has it.
+Once the nodes are back, look at `new get pv`.
+A volume that is `Released` has lost its claim, and under `Delete` its disk goes, too: if you need it, take its line out of `volumes.txt`.
+Then put back what the steps changed and deleted:
+
+```sh
+while read -r pv policy; do
+  new patch pv "$pv" --type merge -p '{"spec":{"persistentVolumeReclaimPolicy":"'"$policy"'"}}'; done < volumes.txt
+while read -r content policy; do
+  new patch volumesnapshotcontent "$content" --type merge -p '{"spec":{"deletionPolicy":"'"$policy"'"}}'; done < contents.txt
+while read -r ns name suspend; do
+  new -n "$ns" patch cronjob "$name" --type merge -p '{"spec":{"suspend":'"$suspend"'}}'; done < cronjobs.txt
+kubectl patch --local -f before.yaml --type merge -o json \
+  -p '{"metadata":{"resourceVersion":null,"uid":null,"annotations":{"kubectl.kubernetes.io/last-applied-configuration":null}}}' |
+  new create -f -
+```
+
+A CronJob that missed a run starts one at once.
+The last command makes only what is gone, and says `AlreadyExists` of the rest.
+
+Never use `kubectl replace --force` for it: that makes the claims anew, and Kubernetes then deletes their disks.
+
 Then start the components beside the cluster with the Secrets of their new credentials, and let their NetworkPolicies reach the new cluster.

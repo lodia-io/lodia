@@ -25,7 +25,7 @@ const (
 )
 
 // Reasons several conditions share. Reconciling, Unknown, is that of a condition whose writer has not looked yet.
-// WaitingFor<X> is an input awaited, False but on a ComponentCredential, whose Ready keeps its last word on the token: X is a condition type without "Ready", or Ready itself (WaitingForReady), a spec or status field (WaitingForWindow, WaitingForNodes), or the kind of a named object that is not ready yet.
+// WaitingFor<X> is an input awaited, False but on CAValidityAcceptable, which is Unknown, and on a ComponentCredential, whose Ready keeps its last word on the token: X is a condition type without "Ready", or Ready itself (WaitingForReady), a spec or status field (WaitingForWindow, WaitingForNodes), or the kind of a named object that is not ready yet.
 // Unsupported is a Kubernetes version this release does not run, or a minor step it does not take, the version or the minor named in the message; <Capability>Unsupported is an environment that cannot serve the spec.
 // <Kind>NotFound is a named object that does not exist.
 // Refused is the API server a controller writes to refusing one of its objects, the object named in the message.

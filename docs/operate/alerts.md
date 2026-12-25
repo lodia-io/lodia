@@ -46,30 +46,30 @@ Look at its pods' CPU and log.
 ### LodiaControlPlaneNotReady
 
 Critical, after 10 minutes.
-The message of `Ready` names the part that fails.
+The message of `Ready` names [the part that fails](../reference/conditions.md).
 
 ### LodiaControllerManagerHeld
 
 Critical, after 15 minutes.
-Most nodes are silent: the link to them is broken, or their machines are gone.
+Most nodes are silent.
 See [Nodes are cut off](../runbooks/nodes-cut-off.md).
 
 ### LodiaControllerManagerHoldBlocked
 
 Critical, after a minute.
-Most nodes are silent, and Lodia cannot stop the controller manager, so Kubernetes will evict their pods.
+Most nodes are silent, and Lodia cannot stop the controller manager, so Kubernetes may evict their pods.
 Mend the link first; the message of `ControllerManagerHeld` says what blocks the hold.
 
 ### LodiaRedundancyLost
 
 Warning, after 15 minutes.
 A component lacks copies, and one more loss is an outage.
-Look at its pods and their nodes.
+[Look at its pods](troubleshooting.md#a-pod-does-not-start) and their nodes.
 
 ### LodiaControlPlaneDeletionStuck
 
 Warning, after 30 minutes.
-A deletion waits for the step that `Ready` names.
+A deletion [waits for the step](../guides/delete.md#when-the-deletion-hangs) that `Ready` names.
 
 ## etcd and backups
 
@@ -96,7 +96,7 @@ Act before it is [full](../runbooks/etcd-full.md).
 
 Warning, for a day.
 etcd lost its data and came back from snapshots.
-The last few minutes' writes are lost: tell the cluster's owner.
+The writes since the last snapshot are lost: tell the cluster's owner.
 
 ### LodiaEtcdMemberStartedEmpty
 
@@ -110,6 +110,7 @@ Warning, after 30 minutes.
 `BackupReady` says whether snapshots stopped arriving or do not [restore](../concepts/rehearsed-restores.md):
 
 - `BackupFailed`: no new ones arrive; the message names the log with the reason.
+  A single etcd that restarts meanwhile may stay down.
 - `RehearsalFailed`, and a Job failed: create a [`Backup`](../guides/backup.md), which takes a full snapshot.
   If `BackupReady` then names a Job to delete, delete it: the next trial starts at once.
 - `RehearsalFailed`, and none worked for days: mend what the message names.
@@ -122,7 +123,7 @@ After a pause of over two days it can fire until then.
 ### LodiaUpgradeFailed
 
 Warning, at once.
-An upgrade or another change has stopped.
+A change has stopped, or something is refused.
 The message of `Progressing` says why.
 See [An upgrade is stuck](../runbooks/stuck-upgrade.md).
 
@@ -136,7 +137,7 @@ See [An upgrade is stuck](../runbooks/stuck-upgrade.md).
 
 Warning, after an hour.
 A change does not finish rolling out.
-Look at its new pods' events.
+Look at [its new pods' events](troubleshooting.md#a-pod-does-not-start).
 
 ### LodiaMaintenanceSlotHeldLong
 

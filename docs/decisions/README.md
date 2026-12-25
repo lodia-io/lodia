@@ -14,7 +14,7 @@ A change of mind changes the file, and git keeps the old text.
 
 ## Controllers
 
-- [independent-controllers](independent-controllers.md) — three controllers meet only in an object's conditions.
+- [independent-controllers](independent-controllers.md) — three controllers meet only in an object's status.
 - [one-controller-builds-a-control-plane](one-controller-builds-a-control-plane.md) — one of them decides and builds.
 - [api-servers-end-before-etcd](api-servers-end-before-etcd.md) — the order of a deletion.
 - [a-pass-starts-from-the-cache](a-pass-starts-from-the-cache.md) — a pass waits for its cache, and sends only what changes.

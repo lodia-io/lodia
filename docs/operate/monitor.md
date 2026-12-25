@@ -48,6 +48,9 @@ If you write the scrape configuration yourself, call the job `lodia` and set `ho
 Lodia runs twice, and only the copy that leads reports the clusters.
 The other one is not broken.
 
+A Lodia that crashes and comes back every few minutes raises no alert of its own, and most alerts about the clusters stay silent, too.
+So alert on pods in a crash loop in Lodia's namespace, as kube-prometheus-stack's `KubePodCrashLooping` does.
+
 ## Send the alerts on
 
 An alert about a cluster carries the cluster's namespace, not Lodia's.

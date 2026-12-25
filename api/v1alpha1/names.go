@@ -97,7 +97,7 @@ func PreUpgradeBackupName(controlPlane, minor string, uid types.UID) string {
 	return controlPlane + "-pre-upgrade-v" + minor + "-" + string(uid)
 }
 
-// BackupEncryptionConfigSecretName is "<Backup>.encryption-config": the union of the source's encryption keys when the Backup was sealed, under EncryptionConfigKey, immutable and owned by the Backup, which the backup reconciler writes and the builder copies into each ControlPlane restored from it.
+// BackupEncryptionConfigSecretName is "<Backup>.encryption-config": the union of the source's encryption keys once its data was copied, under EncryptionConfigKey, immutable and owned by the Backup, which the backup reconciler writes and the builder copies into each ControlPlane restored from it.
 func BackupEncryptionConfigSecretName(backup string) string { return backup + ".encryption-config" }
 
 // ComponentCredentialSecretName is "<ComponentCredential>.kubeconfig", which the component credential reconciler writes in the credential's namespace, controlled by its ControlPlane.
