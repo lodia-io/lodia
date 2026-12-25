@@ -50,4 +50,6 @@ To keep the copy, annotate it with `lodia.io/keep-snapshots=true` first, and sav
 Lodia starts no cluster from such a copy.
 On `GCS`, `ABS` and `Swift` the copy always stays, and you delete it yourself.
 
+The deletion waits for a cluster that still starts from the `Backup`, and the conditions name that cluster.
+
 The ones from before an upgrade stay until you delete them, even after their cluster is gone.

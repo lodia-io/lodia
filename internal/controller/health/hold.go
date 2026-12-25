@@ -64,7 +64,7 @@ type row struct {
 func (r *NodesReconciler) holdOrRelease(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, t *tenant, s *sampling, now time.Time) error {
 	lease, readErr := r.readLease(ctx, t, s)
 	listed := false
-	if readErr == nil && access(cp) {
+	if readErr == nil {
 		items, err := r.list(ctx, t, s, now)
 		if err != nil {
 			logf.FromContext(ctx).Error(err, "list the node Leases")
@@ -77,7 +77,7 @@ func (r *NodesReconciler) holdOrRelease(ctx context.Context, cp, stored *lodiav1
 	var takeErr error
 	first := true
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		// A conflict chooses a row again from the Lease as it is now, so that no retry writes over a holder that row 14 does not allow.
+		// A conflict chooses a row again from the Lease as it is now, so that no retry writes over a holder that row 12 does not allow.
 		if !first {
 			lease, readErr = r.readLease(ctx, t, s)
 		}
@@ -162,23 +162,18 @@ func (r *NodesReconciler) selectRow(ctx context.Context, cp *lodiav1alpha1.Contr
 			return row{write: releaseLease, condition: beyond}, nil // row 5
 		}
 		return row{condition: beyond}, nil // row 6
-	case !access(cp):
-		if ours {
-			return row{write: renewLease, condition: nodesSilent(cp, accessNotTrue+keepsHolding)}, nil // row 7
-		}
-		return row{condition: held(cp, lodiav1alpha1.ReasonWaitingForAccess, accessNotTrue)}, nil // row 8
 	case !listed:
 		const failed = "the Leases of " + corev1.NamespaceNodeLease + " could not be listed"
 		if ours {
-			return row{write: renewLease, condition: nodesSilent(cp, failed+keepsHolding)}, nil // row 9
+			return row{write: renewLease, condition: nodesSilent(cp, failed+keepsHolding)}, nil // row 7
 		}
-		return row{condition: held(cp, lodiav1alpha1.ReasonNotHeld, failed)}, nil // row 10
+		return row{condition: held(cp, lodiav1alpha1.ReasonNotHeld, failed)}, nil // row 8
 	case s.listedAt.IsZero():
 		const notListed = "the nodes are not listed yet"
 		if ours {
-			return row{write: renewLease, condition: nodesSilent(cp, notListed+keepsHolding)}, nil // row 11
+			return row{write: renewLease, condition: nodesSilent(cp, notListed+keepsHolding)}, nil // row 9
 		}
-		return row{condition: held(cp, lodiav1alpha1.ReasonNotHeld, notListed)}, nil // row 12
+		return row{condition: held(cp, lodiav1alpha1.ReasonNotHeld, notListed)}, nil // row 10
 	}
 	began := now
 	if ours && lease.Spec.AcquireTime != nil {
@@ -198,7 +193,7 @@ func (r *NodesReconciler) selectRow(ctx context.Context, cp *lodiav1alpha1.Contr
 		s.below = time.Time{}
 		share += ", at or above " + percent
 		if ours {
-			return decide(renewLease, nodesSilent(cp, share+holds)) // row 13
+			return decide(renewLease, nodesSilent(cp, share+holds)) // row 11
 		}
 		if holder != "" && !s.expired(lease, now) {
 			pod, err := r.podOfControlPlane(ctx, cp, holder)
@@ -206,24 +201,24 @@ func (r *NodesReconciler) selectRow(ctx context.Context, cp *lodiav1alpha1.Contr
 				return row{}, fmt.Errorf("list the pods of the ControlPlane: %w", err)
 			}
 			if !pod {
-				return row{condition: held(cp, lodiav1alpha1.ReasonHoldBlocked, share+", but "+quoted(holder)+" holds Lease "+contract.LeaderElectionNamespace+"/"+contract.ControllerManagerLease)}, nil // row 15
+				return row{condition: held(cp, lodiav1alpha1.ReasonHoldBlocked, share+", but "+quoted(holder)+" holds Lease "+contract.LeaderElectionNamespace+"/"+contract.ControllerManagerLease)}, nil // row 13
 			}
 		}
-		return decide(takeLease, nodesSilent(cp, share+holds)) // row 14
+		return decide(takeLease, nodesSilent(cp, share+holds)) // row 12
 	}
 	if counted < 2 {
 		share += "; fewer than 2 are counted"
 	}
 	if !ours {
-		return row{condition: held(cp, lodiav1alpha1.ReasonNotHeld, share)}, nil // row 18
+		return row{condition: held(cp, lodiav1alpha1.ReasonNotHeld, share)}, nil // row 16
 	}
 	if s.below.IsZero() && trusted {
 		s.below = now
 	}
 	if !s.below.IsZero() && now.Sub(s.below) >= r.ReleaseAfter {
-		return decide(releaseLease, held(cp, lodiav1alpha1.ReasonNotHeld, share)) // row 17
+		return decide(releaseLease, held(cp, lodiav1alpha1.ReasonNotHeld, share)) // row 15
 	}
-	return decide(renewLease, nodesSilent(cp, share+", below "+percent+holds+" until they have been back for "+r.ReleaseAfter.String())) // row 16
+	return decide(renewLease, nodesSilent(cp, share+", below "+percent+holds+" until they have been back for "+r.ReleaseAfter.String())) // row 14
 }
 
 const (

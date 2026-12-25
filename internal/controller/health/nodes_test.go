@@ -546,7 +546,7 @@ func TestAPassOfTheNodesWhoseStatusWritesConflictComesBackAndLogsNoError(t *test
 	}
 }
 
-func TestAWaitForAccessLeavesStatusNodesAndRestartsTheClock(t *testing.T) {
+func TestAWaitForTheKubeconfigLeavesStatusNodesAndRestartsTheClock(t *testing.T) {
 	cp := tenantControlPlane(t)
 	start := time.Now().Truncate(time.Second)
 	now := clocktesting.NewFakePassiveClock(start)
@@ -557,20 +557,11 @@ func TestAWaitForAccessLeavesStatusNodesAndRestartsTheClock(t *testing.T) {
 	sample(t, r, cp)
 	expectNodes(t, cp, nodesOf(2, 2, "v1.38.0"))
 
-	generation := get(t, cp).Generation
-	setAccessAt(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding, generation)
-	now.SetTime(start.Add(21 * time.Second))
-	sample(t, r, cp)
-	if err := expectHeld(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "AccessReady is not True"); err != nil {
-		t.Error(err)
-	}
-	expectNodes(t, cp, nodesOf(2, 2, "v1.38.0"))
-
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: lodiav1alpha1.LodiaKubeconfigSecret.Name(cp.Name)}}
 	if err := k8s.Delete(t.Context(), secret); err != nil {
 		t.Fatal(err)
 	}
-	setAccessAt(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonBound, generation)
+	now.SetTime(start.Add(21 * time.Second))
 	sample(t, r, cp)
 	if err := expectHeld(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "waiting for Lodia's kubeconfig, Secret dev-lodia-kubeconfig"); err != nil {
 		t.Error(err)

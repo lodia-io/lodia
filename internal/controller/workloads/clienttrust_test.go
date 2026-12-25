@@ -155,6 +155,25 @@ func TestAReductionOfTheClientCABundlesTrustRollsAnAPIServerWhoseFileIsRefused(t
 	}
 }
 
+func TestAReductionOfTheClientCABundlesTrustRollsAnAPIServerWhoseOwnWriteIsRefused(t *testing.T) {
+	cp := running(t)
+	issued := bundleReduction(t, cp)
+	pause(t, cp)
+	refusing := operatorAt(refusingTheAPIServer(t), revision)
+	stampBundle(t, cp, firstReduction)
+	refusedUntil(t, refusing, cp, func() error { return carry(reductionsOf(t, cp), firstReduction+" none none") })
+	if got := reportedReduction(t, cp); got != issued {
+		t.Errorf("before the API server rolled the report is %s, want %s", got, issued)
+	}
+	markAvailable(t, deployment(t, cp, "kube-apiserver"))
+	refusedUntil(t, refusing, cp, func() error {
+		if got := reportedReduction(t, cp); got != firstReduction {
+			return fmt.Errorf("once the API server has rolled the report is %s, want %s", got, firstReduction)
+		}
+		return nil
+	})
+}
+
 func TestTheReportWaitsForTheLastPodOfAnOlderTemplate(t *testing.T) {
 	cp := running(t)
 	issued := bundleReduction(t, cp)

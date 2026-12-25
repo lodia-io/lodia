@@ -17,12 +17,12 @@ Decided 2026-10-25.
 - **A controller that cannot go on says so in a condition, with a reason.**
   It takes up an edit only once the conditions it waits for are True for that edit.
   Until then its own condition goes on describing the generation before ([what a condition says](conditions-report-availability.md)).
-  Health is the exception: it waits for `AccessReady` at any generation, and writes its conditions at the object's own.
+  Health is the exception: it waits at most for `AccessReady`, at any generation, and writes its conditions at the object's own.
 - **What another owner keeps is neither used nor overwritten.**
 
 ## Why
 
-- Each controller has a queue of its own, so a failure stays where it happened: a tenant whose API does not answer delays no renewal of a certificate.
+- Each controller has its own queue, so a failure stays where it happened: a tenant whose API does not answer delays no renewal of a certificate.
 - Conditions are how Kubernetes says that a part is done, and a platform watches them anyway.
 
 ## Rejected

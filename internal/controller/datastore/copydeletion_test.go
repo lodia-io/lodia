@@ -250,6 +250,7 @@ func TestAControlPlaneTheMarkRefusedHoldsNothing(t *testing.T) {
 			s.pass(t, r)
 			if kept {
 				s.holds(t, lodiav1alpha1.ReasonKept, "the copy at "+where(s.backup.Status.Snapshots.SnapshotLocation)+" stays")
+				readyNames(t, s.get(t), "completed")
 			} else {
 				s.holds(t, lodiav1alpha1.ReasonDeleting, "ControlPlane completed")
 			}
@@ -276,6 +277,7 @@ func TestTheAnnotationRemovedFromAKeptCopyLetsItGo(t *testing.T) {
 	s.annotate(t, lodiav1alpha1.KeepSnapshotsAnnotation, "true")
 	s.pass(t, r)
 	s.holds(t, lodiav1alpha1.ReasonKept, "stays, since "+lodiav1alpha1.KeepSnapshotsAnnotation)
+	readyNames(t, s.get(t), "holder")
 	s.annotate(t, lodiav1alpha1.KeepSnapshotsAnnotation, "")
 	s.pass(t, r)
 	s.holds(t, lodiav1alpha1.ReasonDeleting, "ControlPlane holder")
