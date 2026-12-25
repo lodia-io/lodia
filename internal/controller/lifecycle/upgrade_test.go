@@ -349,8 +349,8 @@ func TestTheBackupIsCreatedOnceWithTheUpgradesNameAndNoOwner(t *testing.T) {
 	if err := quiet.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: want}, backup); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasSuffix(want, "-pre-upgrade-v1.38-"+string(cp.UID)+"-20261109110000") || len(backup.OwnerReferences) != 0 || backup.Spec.ControlPlaneRef.Name != cp.Name {
-		t.Errorf("Backup %s has owners %+v and refers to %+v", backup.Name, backup.OwnerReferences, backup.Spec.ControlPlaneRef)
+	if !strings.HasSuffix(want, "-pre-upgrade-v1.38-"+string(cp.UID)+"-20261109110000") || len(backup.OwnerReferences) != 0 || backup.Labels[lodiav1alpha1.ControlPlaneLabel] != cp.Name || backup.Spec.ControlPlaneRef.Name != cp.Name {
+		t.Errorf("Backup %s has owners %+v and the labels %v, and refers to %+v", backup.Name, backup.OwnerReferences, backup.Labels, backup.Spec.ControlPlaneRef)
 	}
 
 	gone := interceptor.NewClient(quiet, interceptor.Funcs{

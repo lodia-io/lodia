@@ -314,7 +314,7 @@ func within(ctx context.Context, timeout time.Duration, run func(context.Context
 
 func (r *Reconciler) createBackup(ctx context.Context, cp *lodiav1alpha1.ControlPlane, name string) error {
 	err := r.Create(ctx, &lodiav1alpha1.Backup{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cp.Namespace},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cp.Namespace, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name}},
 		Spec:       lodiav1alpha1.BackupSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: cp.Name}},
 	}, client.FieldOwner(contract.BuilderFieldManager))
 	if client.IgnoreAlreadyExists(err) != nil {
