@@ -1,5 +1,5 @@
 processor:
-  ignoreTypes: ["List$"]
+  ignoreTypes: ["/v1alpha1\\.[A-Za-z]+List$"]
   ignoreFields: ["TypeMeta$"]
 render:
   kubernetesVersion: "1.37"

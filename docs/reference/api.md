@@ -330,6 +330,11 @@ FlagValue is a flag's value as a component reads it.
 Resources are a container's requests and limits of cpu, memory and ephemeral-storage, as pod validation takes them.
 They merge over the operator's defaults.resources by name: a name set here, in requests or limits, takes this request and limit of that name together in place of the default's, and a name left out keeps the default's.
 
+| Field | Type | |
+| --- | --- | --- |
+| `requests` | map of string to [Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#quantity-resource-core) | What the container is scheduled by. |
+| `limits` | map of string to [Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#quantity-resource-core) | The most the container may use. A limit without a request becomes the request too, as Kubernetes defaults it. |
+
 ### Component
 
 Component configures kube-controller-manager.
