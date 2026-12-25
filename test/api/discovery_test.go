@@ -269,8 +269,6 @@ func TestTheDiscoveryNetworkPolicyAdmitsItsPortsFromAnywhereAndDialsTheManagemen
 	}{
 		{"by default", nil, []string{"TCP/443 TCP/6443", "UDP/53 TCP/53"}},
 		{"other ports", []string{"network.managementAPIPorts={6443}", "network.dnsPorts={53,5353}"}, []string{"TCP/6443", "UDP/53 TCP/53 UDP/5353 TCP/5353"}},
-		{"no management API port", []string{"network.managementAPIPorts=null"}, []string{"UDP/53 TCP/53"}},
-		{"no DNS port", []string{"network.dnsPorts=null"}, []string{"TCP/443 TCP/6443"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			np := typed[networkingv1.NetworkPolicy](t, discoveryObjects(t, "lodia", "lodia-system", c.set...), "NetworkPolicy lodia-discovery/lodia-discovery")

@@ -156,9 +156,11 @@ func TestTheNewPodsOfARolloutSpreadAmongThemselves(t *testing.T) {
 
 func TestTheDiscoveryServersPolicyIsNotRenderedWithoutThePortsThatItOpens(t *testing.T) {
 	for _, ports := range []string{"dnsPorts", "managementAPIPorts"} {
-		out, err := rendered(t, "discovery: {url: https://oidc.example.com/lodia}\nnetwork: {"+ports+": null}\n", "templates/discovery.yaml")
-		if err == nil || !strings.Contains(err.Error(), "network."+ports) {
-			t.Errorf("without network.%s the chart renders\n%s\n%v, want a refusal that names it", ports, out, err)
+		for _, none := range []string{"null", "[]"} {
+			out, err := rendered(t, "discovery: {url: https://oidc.example.com/lodia}\nnetwork: {"+ports+": "+none+"}\n", "templates/discovery.yaml")
+			if err == nil || !strings.Contains(err.Error(), "network."+ports) {
+				t.Errorf("with network.%s at %s the chart renders\n%s\n%v, want a refusal that names it", ports, none, out, err)
+			}
 		}
 	}
 }

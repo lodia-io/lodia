@@ -210,14 +210,16 @@ spec:
         - protocol: TCP
           port: 8081
   egress:
-    {{- with required "network.managementAPIPorts must name the ports of the management API server while discovery.url is set" .Values.network.managementAPIPorts }}
+    {{- with .Values.network.managementAPIPorts }}
     - ports:
         {{- range . }}
         - protocol: TCP
           port: {{ . }}
         {{- end }}
+    {{- else }}
+    {{- fail "network.managementAPIPorts must name the ports of the management API server while discovery.url is set" }}
     {{- end }}
-    {{- with required "network.dnsPorts must name the ports of the cluster's DNS while discovery.url is set" .Values.network.dnsPorts }}
+    {{- with .Values.network.dnsPorts }}
     - ports:
         {{- range . }}
         - protocol: UDP
@@ -225,6 +227,8 @@ spec:
         - protocol: TCP
           port: {{ . }}
         {{- end }}
+    {{- else }}
+    {{- fail "network.dnsPorts must name the ports of the cluster's DNS while discovery.url is set" }}
     {{- end }}
 ---
 {{- /* The server trusts a document by its age against this policy's and its
