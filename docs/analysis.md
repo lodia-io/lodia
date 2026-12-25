@@ -1,6 +1,6 @@
 ---
 search_title: "Hosted control planes compared: Kamaji, k0smotron, HyperShift"
-description: "Lodia beside Kamaji, HyperShift, k0smotron, Gardener, vCluster, Kubermatic KKP and k3k: the Kubernetes, the datastore and the nodes of each."
+description: "Lodia beside Kamaji, HyperShift, k0smotron, Gardener, vCluster, Kubermatic KKP and k3k: the datastore, nodes, licence and releases of each."
 ---
 
 # Lodia and other hosted control planes
@@ -13,17 +13,17 @@ Here is how they differ.
 
 As of December 2026, as each project describes itself:
 
-| Project | Kubernetes | Datastore | Nodes |
-|---|---|---|---|
-| **Lodia** | upstream | [an etcd per cluster](concepts/etcd.md) | [`kubeadm join`](guides/join-nodes.md), or Cluster API |
-| [Kamaji](https://kamaji.clastix.io/concepts/tenant-control-plane/) | upstream | etcd, MySQL, PostgreSQL or, still experimental, NATS, [shared or one per cluster](https://kamaji.clastix.io/concepts/datastore/) | [`kubeadm join`](https://kamaji.clastix.io/concepts/tenant-worker-nodes/), or Cluster API |
-| [HyperShift](https://github.com/openshift/hypershift/blob/main/ARCHITECTURE.md) | OpenShift | an etcd per cluster | node pools, in a cloud or on [your own machines](https://github.com/openshift/hypershift/blob/main/docs/content/how-to/agent/create-agent-cluster.md) |
-| [k0smotron](https://docs.k0smotron.io/stable/) | k0s | [an etcd per cluster](https://docs.k0smotron.io/stable/etcd/), [SQL](https://docs.k0smotron.io/stable/ha/) or, still experimental, [NATS](https://docs.k0smotron.io/stable/nats/) | [k0s join tokens](https://docs.k0smotron.io/stable/join-nodes/), or Cluster API |
-| [Gardener](https://gardener.cloud/docs/gardener/concepts/architecture/) | upstream | [two etcds per cluster](https://gardener.cloud/docs/gardener/concepts/etcd/) | machines that Gardener creates |
-| [Kubermatic KKP](https://docs.kubermatic.com/kubermatic/main/architecture/) | upstream | an etcd per cluster | machines that KKP creates, or [`kubeadm join`](https://docs.kubermatic.com/kubermatic/main/) |
-| [vCluster](https://www.vcluster.com/docs/vcluster/deploy/worker-nodes/private-nodes/) | upstream | [SQLite, etcd or SQL](https://www.vcluster.com/docs/vcluster/configure/vcluster-yaml/control-plane/components/backing-store/) | the host cluster's, or your own by a join script |
-| [k3k](https://github.com/rancher/k3k/blob/v1.2.1/docs/advanced-usage.md) | K3s | etcd in the server pods | the host cluster's, pods, or your own |
-| [teuto.net's provider](https://github.com/teutonet/cluster-api-provider-hosted-control-plane/blob/v1.8.0/README.md) | upstream | an etcd per cluster | Cluster API machines |
+| Project | Kubernetes | Datastore | Nodes | Licence | Stable releases |
+|---|---|---|---|---|---|
+| **Lodia** | upstream | [an etcd per cluster](concepts/etcd.md) | [`kubeadm join`](guides/join-nodes.md), or Cluster API | Apache 2.0 | none yet, only [alphas](reference/versions.md#lodia) |
+| [Kamaji](https://kamaji.clastix.io/concepts/tenant-control-plane/) | upstream | etcd, MySQL, PostgreSQL or, still experimental, NATS, [shared or one per cluster](https://kamaji.clastix.io/concepts/datastore/) | [`kubeadm join`](https://kamaji.clastix.io/concepts/tenant-worker-nodes/), or Cluster API | Apache 2.0 | [by subscription](https://kamaji.clastix.io/reference/versioning/#stable-releases); edge releases every week |
+| [HyperShift](https://github.com/openshift/hypershift/blob/main/ARCHITECTURE.md) | OpenShift | an etcd per cluster | node pools, in a cloud or on [your own machines](https://github.com/openshift/hypershift/blob/main/docs/content/how-to/agent/create-agent-cluster.md) | Apache 2.0 | production asks for [Red Hat's product](https://github.com/openshift/hypershift/blob/main/docs/content/reference/versioning-support.md#production-use-cases) |
+| [k0smotron](https://docs.k0smotron.io/stable/) | k0s | [an etcd per cluster](https://docs.k0smotron.io/stable/etcd/), [SQL](https://docs.k0smotron.io/stable/ha/) or, still experimental, [NATS](https://docs.k0smotron.io/stable/nats/) | [k0s join tokens](https://docs.k0smotron.io/stable/join-nodes/), or Cluster API | Apache 2.0 | [yes](https://github.com/k0sproject/k0smotron/releases) |
+| [Gardener](https://gardener.cloud/docs/gardener/concepts/architecture/) | upstream | [two etcds per cluster](https://gardener.cloud/docs/gardener/concepts/etcd/) | machines that Gardener creates | Apache 2.0 | [yes](https://github.com/gardener/gardener/releases) |
+| [Kubermatic KKP](https://docs.kubermatic.com/kubermatic/main/architecture/) | upstream | an etcd per cluster | machines that KKP creates, or [`kubeadm join`](https://docs.kubermatic.com/kubermatic/main/) | Apache 2.0, and a paid [Enterprise Edition](https://github.com/kubermatic/kubermatic#editions) | [yes](https://github.com/kubermatic/kubermatic/releases) |
+| [vCluster](https://www.vcluster.com/docs/vcluster/deploy/worker-nodes/private-nodes/) | upstream | [SQLite, etcd or SQL](https://www.vcluster.com/docs/vcluster/configure/vcluster-yaml/control-plane/components/backing-store/) | the host cluster's, or your own by a join script | Apache 2.0; nodes of your own take [its free or paid plan](https://www.vcluster.com/pricing) | [yes](https://github.com/loft-sh/vcluster/releases) |
+| [k3k](https://github.com/rancher/k3k/blob/v1.2.1/docs/advanced-usage.md) | K3s | etcd in the server pods | the host cluster's, pods, or your own | Apache 2.0 | [yes](https://github.com/rancher/k3k/releases) |
+| [teuto.net's provider](https://github.com/teutonet/cluster-api-provider-hosted-control-plane/blob/v1.8.0/README.md) | upstream | an etcd per cluster | Cluster API machines | AGPL 3.0 | [yes](https://github.com/teutonet/cluster-api-provider-hosted-control-plane/releases) |
 
 ## Which one fits
 
