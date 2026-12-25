@@ -32,7 +32,7 @@ Decided 2026-10-24.
 - **[etcd-io/etcd-operator](https://github.com/etcd-io/etcd-operator/blob/v0.3.0/docs/roadmap.md):** a pre-release without backups, to be weighed again once it has them.
 - **[Cozystack's etcd-operator](https://github.com/cozystack/etcd-operator):** an early alpha that takes a snapshot only when asked.
 - **A StatefulSet of our own with etcd-backup-restore:** it covers one member well, and three only as a fixed number.
-- **kine with SQL or NATS:** one more kind of storage to know, and without an access control of its own, so each tenant would need a database and a user.
+- **kine with SQL or NATS:** one more kind of storage to know, and [without an access control of its own](https://github.com/k3s-io/kine/blob/v0.18.0/pkg/server/server.go#L37-L41), so each tenant would need a database and a user.
 
 ## Consequences
 
