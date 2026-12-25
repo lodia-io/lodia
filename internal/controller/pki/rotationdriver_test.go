@@ -89,8 +89,21 @@ func TestTheOldestCandidateStartsAndTheOthersAreRefused(t *testing.T) {
 	expectMarked(t, newer)
 }
 
+type backwards struct {
+	client.Reader
+}
+
+func (r backwards) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	err := r.Reader.List(ctx, list, opts...)
+	if rotations, ok := list.(*lodiav1alpha1.CredentialRotationList); ok {
+		slices.Reverse(rotations.Items)
+	}
+	return err
+}
+
 func TestTwoCandidatesOfOneSecondStartByName(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "driver-same-second")
+	r.Reader = backwards{Reader: apiReader}
 	b := newRotation(t, cp, "b", 0)
 	a := newRotation(t, cp, "a", 0)
 	pass(t, r, clock, cp)

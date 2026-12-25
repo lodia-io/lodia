@@ -1114,7 +1114,7 @@ type RolloutCount struct {
 	UpdatedReplicas *int32 `json:"updatedReplicas,omitempty"`
 }
 
-// DatastoreClassStatus is a DatastoreClass at the generation an etcd was built from.
+// DatastoreClassStatus is a DatastoreClass at the generation that every member of etcd last ran.
 type DatastoreClassStatus struct {
 	// name is the DatastoreClass's name.
 	// +required

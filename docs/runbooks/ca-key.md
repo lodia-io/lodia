@@ -6,7 +6,7 @@ description: "Runbook: the CA key of a hosted Kubernetes cluster is missing or u
 
 `CertificatesReady` says `CAMissing` or `SecretUnreadable`, and its message names the Secret.
 
-The cluster goes on working, but nothing is renewed, and no change of `spec` is applied.
+The cluster goes on working, but nothing that the lost CA signs is renewed, and no change of `spec` reaches its API server, controller manager or scheduler.
 Lodia does not make a new key by itself, because that would cut off everything that trusts the old one.
 
 **Until the Secrets are back, restart no API server pod and drain no node under one.**
@@ -21,7 +21,7 @@ kubectl -n team-a annotate pod --overwrite \
 
 ## Put a Secret back
 
-These commands take a Secret from a file of the same name and make it belong to this cluster again:
+These commands take a Secret from a file of its name and make it belong to this cluster again:
 
 ```sh
 umask 077
@@ -39,7 +39,7 @@ put() {
 }
 ```
 
-With [the copies that you keep](../operate/ca-keys.md), that is all there is to do:
+With [the copies that you keep](../operate/ca-keys.md), this is all:
 
 ```sh
 put "$uid/prod-eu-encryption-config.yaml"
@@ -54,7 +54,7 @@ Put back only what is missing: first `encryption-config`, then `sa-keys`, then t
 
 ## Without a copy
 
-Each of these makes files with the cluster's keys in the folder where you are.
+Each of these makes files with the cluster's keys in the current folder.
 Delete them afterwards: whoever has them has the cluster.
 
 ### encryption-config
@@ -95,9 +95,9 @@ kubectl -n team-a create secret generic prod-eu-sa-keys \
 ```
 
 Look into both files, then `put` them back.
-An empty one would reach the running pods, too, and take the place of the last copy.
+An empty one would reach the running pods, too, and replace the last copy.
 
-To start the container once more, give it another name than `read`, in every line: under the old one the command does nothing.
+To start the container again, give it another name than `read`, in every line: under the old one the command does nothing.
 
 If no pod runs, only a new `sa-keys` helps.
 Every ServiceAccount token stops working.
