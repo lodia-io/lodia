@@ -2,6 +2,8 @@
 paths:
   - "internal/controller/**"
   - "internal/consistency/**"
+  - "internal/statuswrite/**"
+  - "internal/objectwrite/**"
 ---
 
 # Conditions while a controller waits
