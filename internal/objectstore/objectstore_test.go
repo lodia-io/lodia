@@ -1016,6 +1016,12 @@ func sendFailure(cause error) error {
 }
 
 func TestASendFailureIsQuotedWithoutItsAddresses(t *testing.T) {
+	lookup := func(port int) error {
+		return &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{
+			Err:  fmt.Sprintf("read udp 10.0.0.7:%d->10.96.0.10:53: read: connection refused", port),
+			Name: "store.example.com", Server: "10.96.0.10:53", IsTemporary: true,
+		}}
+	}
 	for _, c := range []struct {
 		name  string
 		cause [2]error
@@ -1029,6 +1035,7 @@ func TestASendFailureIsQuotedWithoutItsAddresses(t *testing.T) {
 			&net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.IPv4(52, 216, 1, 9), Port: 443}, Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)},
 			&net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.IPv4(52, 216, 4, 33), Port: 443}, Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)},
 		}, "dial tcp: connect: connection refused"},
+		{"a refused lookup", [2]error{lookup(40312), lookup(40978)}, "dial tcp: lookup store.example.com on 10.96.0.10:53: temporary failure in name resolution"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			first, second := sendFailure(c.cause[0]), sendFailure(c.cause[1])
@@ -1058,6 +1065,13 @@ func TestARefusedConnectionIsQuotedWithoutTheStoresAddress(t *testing.T) {
 		if got := objectstore.Quote(err); got != "dial tcp: connect: connection refused" {
 			t.Errorf("Quote is %q, want the network error without its address", got)
 		}
+	}
+}
+
+func TestAHostThatDoesNotExistIsQuotedAsSuch(t *testing.T) {
+	err := sendFailure(&net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "store.example.com", Server: "10.96.0.10:53", IsNotFound: true}})
+	if got, want := objectstore.Quote(err), "dial tcp: lookup store.example.com on 10.96.0.10:53: no such host"; got != want {
+		t.Errorf("Quote is %q, want %q", got, want)
 	}
 }
 
