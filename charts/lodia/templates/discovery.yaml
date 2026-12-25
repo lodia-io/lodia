@@ -209,14 +209,14 @@ spec:
         - protocol: TCP
           port: 8081
   egress:
-    {{- with .Values.network.managementAPIPorts }}
+    {{- with required "network.managementAPIPorts must name the ports of the management API server while discovery.url is set" .Values.network.managementAPIPorts }}
     - ports:
         {{- range . }}
         - protocol: TCP
           port: {{ . }}
         {{- end }}
     {{- end }}
-    {{- with .Values.network.dnsPorts }}
+    {{- with required "network.dnsPorts must name the ports of the cluster's DNS while discovery.url is set" .Values.network.dnsPorts }}
     - ports:
         {{- range . }}
         - protocol: UDP

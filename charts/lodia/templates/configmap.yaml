@@ -13,15 +13,15 @@ data:
       silentAfter: {{ .Values.health.silentAfter | quote }}
       nodeLeaseFailureFraction: {{ float64 .Values.health.nodeLeaseFailureFraction }}
       releaseAfter: {{ .Values.health.releaseAfter | quote }}
-      maxNodes: {{ int .Values.health.maxNodes }}
+      maxNodes: {{ toJson .Values.health.maxNodes }}
     fleet:
-      maxConcurrentRollouts: {{ int .Values.fleet.maxConcurrentRollouts }}
-      maxConcurrentRehearsals: {{ int .Values.fleet.maxConcurrentRehearsals }}
-      maxConcurrentRestoreRehearsals: {{ int .Values.fleet.maxConcurrentRestoreRehearsals }}
+      maxConcurrentRollouts: {{ toJson .Values.fleet.maxConcurrentRollouts }}
+      maxConcurrentRehearsals: {{ toJson .Values.fleet.maxConcurrentRehearsals }}
+      maxConcurrentRestoreRehearsals: {{ toJson .Values.fleet.maxConcurrentRestoreRehearsals }}
     controllers:
       {{- range $name, $controller := .Values.controllers }}
       {{ $name }}:
-        concurrentSyncs: {{ int $controller.concurrentSyncs }}
+        concurrentSyncs: {{ toJson $controller.concurrentSyncs }}
       {{- end }}
     network:
       {{- toYaml .Values.network | nindent 6 }}
