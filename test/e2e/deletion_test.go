@@ -82,7 +82,9 @@ func deleteInOrder(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s c
 			t.Logf("kube-apiserver in pod %s ended with exit code %d, %s after the delete of its pod", obj.Name, end.ExitCode, took)
 			if end.ExitCode != 0 || took > apiServerEndsWithin {
 				wrong = append(wrong, fmt.Sprintf("in pod %s with exit code %d after %s", obj.Name, end.ExitCode, took))
-				t.Logf("the log of kube-apiserver in pod %s since the delete:\n%s", obj.Name, <-logs[obj.Name])
+				if log, ok := logs[obj.Name]; ok {
+					t.Logf("the log of kube-apiserver in pod %s since the delete:\n%s", obj.Name, <-log)
+				}
 			}
 		case *druidv1alpha1.Etcd:
 			if etcdDeleted || obj.DeletionTimestamp.IsZero() {

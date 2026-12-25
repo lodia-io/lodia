@@ -26,6 +26,8 @@ FLEET_DIR ?= $(CURDIR)/work/fleet
 GETTING_STARTED_PAGE ?= released
 ETCD_DIR ?= $(CURDIR)/work/etcd
 ETCD_BINARY = LODIA_ETCD_BINARY="$$(go run ./test/etcdbinary $(ETCD_DIR))"
+# The suites skip themselves where KUBEBUILDER_ASSETS is empty, so a recipe ends where setup-envtest fails.
+envtest = assets="$$(go tool setup-envtest use $(1) -p path)" && KUBEBUILDER_ASSETS="$$assets"
 KUBE_SCHEDULER_DIR ?= $(CURDIR)/work/kube-scheduler
 KUBE_SCHEDULER_BINARIES = LODIA_KUBE_SCHEDULER_DIR="$$(go run ./test/schedulerbinary $(KUBE_SCHEDULER_DIR))"
 CHART = charts/lodia
@@ -111,20 +113,20 @@ test: test-suites test-rest ## every test that needs no kind cluster
 
 .PHONY: test-suites
 test-suites: etcd kube-scheduler ## unit and envtest tests, without those of RACE_PACKAGES; envtest runs a real API server and etcd, the tests of Lodia's calls to etcd run the binary that make etcd fetches, and the tests of the scheduler's file run the binaries that make kube-scheduler builds
-	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" $(ETCD_BINARY) $(KUBE_SCHEDULER_BINARIES) go test -timeout 20m $$(go list ./... | grep -vxF "$$(go list $(RACE_PACKAGES))")
+	$(call envtest,$(ENVTEST_K8S_VERSION)) $(ETCD_BINARY) $(KUBE_SCHEDULER_BINARIES) go test -timeout 20m $$(go list ./... | grep -vxF "$$(go list $(RACE_PACKAGES))")
 
 .PHONY: test-rest
 test-rest: kube-scheduler ## the tests of RACE_PACKAGES with the race detector, the tests of health that count a tenant of 5,000 Nodes at the operator's Timeout and that bound the heap of a worker over every answer of a tenant without it, those of the API on the oldest Kubernetes of a management cluster, and those of api/ and of each audit policy's module
-	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" go test -race $(RACE_PACKAGES)
-	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" go test -count=1 -run '^(TestATenantOfMaxNodesNodesIsCountedWholeAtTheOperatorsTimeout|TestNoAnswerOfATenantHoldsMoreThan30MiBOfHeapForAWorker)$$' ./internal/controller/health
-	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_OLDEST_K8S_VERSION) -p path)" $(KUBE_SCHEDULER_BINARIES) go test -count=1 ./test/api
+	$(call envtest,$(ENVTEST_K8S_VERSION)) go test -race $(RACE_PACKAGES)
+	$(call envtest,$(ENVTEST_K8S_VERSION)) go test -count=1 -run '^(TestATenantOfMaxNodesNodesIsCountedWholeAtTheOperatorsTimeout|TestNoAnswerOfATenantHoldsMoreThan30MiBOfHeapForAWorker)$$' ./internal/controller/health
+	$(call envtest,$(ENVTEST_OLDEST_K8S_VERSION)) $(KUBE_SCHEDULER_BINARIES) go test -count=1 ./test/api
 	cd api && go test ./...
 	for module in $(AUDIT_POLICY_MODULES); do (cd $$module && go test ./...) || exit 1; done
 
 .PHONY: fleet
 fleet: etcd ## the operator against a synthetic fleet of FLEET_TENANTS ControlPlanes on envtest, FLEET_HANGING of whose tenants hang in one phase; with FLEET_DELAY each request of the operator to the API server but a watch waits about that long, and the fleet is only created; the report and the logs go to FLEET_DIR
 	mkdir -p $(FLEET_DIR)
-	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" $(ETCD_BINARY) LODIA_FLEET_TENANTS=$(FLEET_TENANTS) LODIA_FLEET_HANGING=$(FLEET_HANGING) LODIA_FLEET_DELAY=$(FLEET_DELAY) LODIA_FLEET_REPORT=$(FLEET_DIR)/report.txt \
+	$(call envtest,$(ENVTEST_K8S_VERSION)) $(ETCD_BINARY) LODIA_FLEET_TENANTS=$(FLEET_TENANTS) LODIA_FLEET_HANGING=$(FLEET_HANGING) LODIA_FLEET_DELAY=$(FLEET_DELAY) LODIA_FLEET_REPORT=$(FLEET_DIR)/report.txt \
 		go test -count=1 -v -timeout 4h -run '^TestFleet$$' ./test/fleet
 
 .PHONY: getting-started
@@ -135,8 +137,7 @@ getting-started: ## run docs/getting-started.md as its reader does, the page of 
 restore-keys: ## against the API server of each minor Lodia runs: the etcd keys a restore's cleanup deletes, and that only an Event is under an etcd lease
 	@minors="$$(go run ./test/restorekeys/minors)" && [ -n "$$minors" ] || { echo "no minors to run"; exit 1; }; \
 	for minor in $$minors; do \
-		assets="$$(go tool setup-envtest use $$minor -p path)" && \
-		KUBEBUILDER_ASSETS="$$assets" RESTORE_KEYS_MINOR="$$minor" go test -count=1 -v ./test/restorekeys || exit 1; \
+		$(call envtest,$$minor) RESTORE_KEYS_MINOR="$$minor" go test -count=1 -v ./test/restorekeys || exit 1; \
 	done
 
 .PHONY: chart

@@ -173,6 +173,13 @@ func holdReleases(t *testing.T, ns, name string) {
 	buildertest.SetCondition(t, k8s, cp, progressing.Type, progressing.Status, progressing.Reason, progressing.Message)
 }
 
+func wasHeld(t *testing.T, ns, name, running string) {
+	t.Helper()
+	if target := getControlPlane(t, ns, name).Status.Target; target == nil || target.OperatorRevision == running {
+		t.Fatalf("the pass of operator revision %s was not held: status.target is %+v", running, target)
+	}
+}
+
 func managedBy(t *testing.T, obj client.Object, operation metav1.ManagedFieldsOperationType) []string {
 	t.Helper()
 	var paths []string
@@ -381,6 +388,7 @@ func TestAHeldPassCopiesTheCredentialsOfTheStoreTheEtcdNames(t *testing.T) {
 	editClass(t, cp, func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Backup.Store.SecretRef.Name = "s3-third" })
 	mustPass(t, held, ns, cp)
 	copied(t, "other-access", "eu-west-1")
+	wasHeld(t, ns, cp, revision)
 
 	grant(t, getControlPlane(t, ns, cp), revision)
 	grantClass(t, ns, cp, cp)
@@ -403,6 +411,7 @@ func TestAHeldPassOverAGoneClassKeepsTheEtcd(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustPass(t, operatorAt(k8s, revision), ns, cp)
+	wasHeld(t, ns, cp, revision)
 	if after := getEtcd(t, ns, cp); !reflect.DeepEqual(after.Spec, before.Spec) {
 		t.Errorf("a held pass over a gone class changed the Etcd's spec from\n%+v\nto\n%+v", before.Spec, after.Spec)
 	}
@@ -433,6 +442,7 @@ func TestAHeldPassWithoutAnEtcdCopiesTheCredentialsOfTheStoreItRenders(t *testin
 		t.Fatal(err)
 	}
 	mustPass(t, held, ns, cp)
+	wasHeld(t, ns, cp, revision)
 	if got := getEtcd(t, ns, cp).Spec.Backup.Store.Container; *got != "other-bucket" {
 		t.Errorf("a held pass without an Etcd created one on bucket %s, want the class's other-bucket", *got)
 	}
@@ -492,6 +502,7 @@ func TestAHeldPassCreatesAMissingEtcdFromTheFullRender(t *testing.T) {
 	buildertest.Decide(t, operatorAt(k8s, previousRevision), plane)
 	holdReleases(t, ns, cp)
 	mustPass(t, operatorAt(k8s, revision), ns, cp)
+	wasHeld(t, ns, cp, revision)
 	etcd := getEtcd(t, ns, cp)
 	if stamped(etcd) != revision || etcd.Annotations[lodiav1alpha1.DatastoreClassAnnotation] != "held-create" || quantity(etcd.Spec.Etcd.Quota) != "4Gi" || quantity(etcd.Spec.StorageCapacity) != "8Gi" {
 		t.Errorf("a held pass created an Etcd stamped %q, of class %q, quota %s, capacity %s; want the full render of class held-create, stamped %s",
@@ -506,6 +517,7 @@ func TestAHeldPassCreatesAMissingEtcdFromTheFullRender(t *testing.T) {
 	runStatefulSet(t, ns, cp, 1)
 	setEtcdStatus(t, ns, cp)
 	mustPass(t, operatorAt(k8s, revision), ns, cp)
+	wasHeld(t, ns, cp, revision)
 	if etcd := getEtcd(t, ns, cp); etcd.Annotations[lodiav1alpha1.EtcdFormedAnnotation] != string(etcd.UID) {
 		t.Errorf("a held pass over an Etcd with a ready member left it annotated %v", etcd.Annotations)
 	}
@@ -1485,6 +1497,7 @@ func TestAHeldPassMeetsARefusedCreateOfThePolicy(t *testing.T) {
 		}
 		return nil
 	})
+	wasHeld(t, ns, name, revision)
 	expectReady(t, ns, name, lodiav1alpha1.ReasonRefused, "Etcd walled-create-etcd has quorum, 1 of 1 members ready; the API server refuses NetworkPolicy walled-create-etcd; the reason is in Lodia's log", described)
 }
 
