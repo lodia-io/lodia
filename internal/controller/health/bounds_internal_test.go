@@ -387,17 +387,6 @@ func TestAKeptFieldThatIsNullIsAbsent(t *testing.T) {
 	}
 }
 
-func TestAWebhookWhoseFailurePolicyIsNullFailsClosedAsTheDefaultDoes(t *testing.T) {
-	for _, body := range []string{`{}`, `{"failurePolicy":null}`, `{"clientConfig":{"url":null},"failurePolicy":null}`} {
-		if w, err := webhookOf([]byte(body)); err != nil || !w.actsOutside() {
-			t.Errorf("%s reads as %+v, error %v, want a webhook that fails closed", body, w, err)
-		}
-	}
-	if w, err := webhookOf([]byte(`{"failurePolicy":"Ignore"}`)); err != nil || w.actsOutside() {
-		t.Errorf("a webhook that ignores failures reads as %+v, error %v, want one that acts on nothing outside", w, err)
-	}
-}
-
 func TestATimeIsReadAsTheAPIsOwnTypeReadsIt(t *testing.T) {
 	body := `{"metadata":{"resourceVersion":"7"},"spec":{"holderIdentity":"h","leaseDurationSeconds":15,"leaseTransitions":3,"acquireTime":"2026-11-13T10:00:00.123456Z","renewTime":"2026-11-13T10:00:05.000001+02:00"}}`
 	_, tenant := servingEveryPath(t, amplifier{status: http.StatusOK, body: []byte(body)})

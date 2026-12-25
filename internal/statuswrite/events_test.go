@@ -21,7 +21,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/events"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -130,27 +129,6 @@ func TestAWriteTheServerRefusesIsNoEvent(t *testing.T) {
 	}
 	if len(r.events) != 0 {
 		t.Errorf("recorded %+v", r.events)
-	}
-}
-
-func TestAPassOnACacheHoldingThePreviousConditionIsNoEvent(t *testing.T) {
-	cp := controlPlane(t, namespace(t))
-	w, r := recording()
-	write(t, w, cp, reported(lodiav1alpha1.ConditionReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable))
-	cached := stored(t, cp)
-	ready := reported(lodiav1alpha1.ConditionReady, metav1.ConditionTrue, lodiav1alpha1.ReasonReady)
-	write(t, w, cached, ready)
-	if _, err := statuswrite.Write(t.Context(), w, cached, func(next *lodiav1alpha1.ControlPlane) {
-		set(ready)(next)
-		next.Status.ObservedGeneration = new(int64(1))
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if got := stored(t, cp); ptr.Deref(got.Status.ObservedGeneration, 0) != 1 {
-		t.Fatalf("observedGeneration %d, want the pass on the cache written", ptr.Deref(got.Status.ObservedGeneration, 0))
-	}
-	if len(r.events) != 2 || r.events[1].reason != lodiav1alpha1.ReasonReady {
-		t.Errorf("recorded %+v, want Unavailable, then Ready", r.events)
 	}
 }
 

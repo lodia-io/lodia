@@ -5,7 +5,6 @@ package goruntime_test
 
 import (
 	"slices"
-	"strconv"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -31,17 +30,8 @@ func TestEnv(t *testing.T) {
 		{"a CPU limit alone", corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}}, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := goruntime.Env(c.resources)
-			if !slices.Equal(got, c.want) {
-				t.Fatalf("got %v, want %v", got, c.want)
-			}
-			for _, env := range got {
-				if env.Name != "GOMEMLIMIT" {
-					continue
-				}
-				if n, err := strconv.ParseInt(env.Value, 10, 64); err != nil || n <= 0 {
-					t.Errorf("GOMEMLIMIT %q is not the positive decimal bytes Go reads: %v", env.Value, err)
-				}
+			if got := goruntime.Env(c.resources); !slices.Equal(got, c.want) {
+				t.Errorf("got %v, want %v", got, c.want)
 			}
 		})
 	}

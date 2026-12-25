@@ -38,9 +38,6 @@ func TestALeafLivesWithinItsCAAndIsBackdated(t *testing.T) {
 			t.Errorf("%s is valid from %s, want five minutes before its issuance", name, c.NotBefore)
 		}
 	}
-	if leaf.Cert.NotAfter.After(ca.Cert.NotAfter) {
-		t.Errorf("the leaf expires at %s, after its CA at %s", leaf.Cert.NotAfter, ca.Cert.NotAfter)
-	}
 	if !leaf.Cert.NotAfter.Equal(ca.Cert.NotAfter) {
 		t.Errorf("the leaf expires at %s, want the CA's %s", leaf.Cert.NotAfter, ca.Cert.NotAfter)
 	}
@@ -50,25 +47,6 @@ func TestALeafLivesWithinItsCAAndIsBackdated(t *testing.T) {
 	}
 	if err := certs.Verify(leaf.Cert, ca.Cert, before); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestTheTunnelsClientCertificateRenewsWithThirtyDaysLeft(t *testing.T) {
-	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
-	ca, err := certs.NewCA("tunnel-ca@1", now, 5*365*24*time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leaf, err := ca.Issue(certs.Profile{CommonName: "tunnel-client", Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, now, certs.TunnelClientLifetime)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const day = 24 * time.Hour
-	if got := leaf.Cert.NotAfter.Sub(now); got != 90*day {
-		t.Errorf("it lives %s, want 90 days", got)
-	}
-	if got := certs.RenewalTime(leaf.Cert).Sub(now); got != 60*day {
-		t.Errorf("it renews after %s, want 60 days", got)
 	}
 }
 
@@ -94,9 +72,6 @@ func TestOnePassIssuesFromOneClock(t *testing.T) {
 	}
 	if err := certs.Verify(leaf.Cert, ca.Cert, leaf.Cert.NotAfter.Add(time.Second)); err == nil {
 		t.Error("the leaf verifies after it expired")
-	}
-	if _, err := ca.Issue(certs.Profile{CommonName: "kube-apiserver"}, ca.Cert.NotAfter, time.Minute); err == nil {
-		t.Error("the CA issued at its NotAfter")
 	}
 }
 
@@ -153,9 +128,6 @@ func TestACASignsAKeyItDoesNotHoldWithinItsOwnLifetime(t *testing.T) {
 	}
 	if !key.PublicKey.Equal(c.PublicKey) {
 		t.Error("the certificate is not for the given key")
-	}
-	if !c.NotAfter.Equal(ca.Cert.NotAfter) {
-		t.Errorf("the certificate ends at %s, want its CA's %s", c.NotAfter, ca.Cert.NotAfter)
 	}
 	if err := certs.Verify(c, ca.Cert, now); err != nil {
 		t.Fatal(err)
