@@ -11,7 +11,7 @@ Decided 2026-10-25.
 
 ## Why
 
-- kube-apiserver reads a ServiceAccount key only at its start, so a new key would restart every API server.
+- kube-apiserver reads a ServiceAccount key [only at its start](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubeapiserver/options/authentication.go#L620-L633), so a new key would restart every API server.
   Kubernetes lets an external signer do it instead, for that very reason ([KEP-740](https://github.com/kubernetes/enhancements/blob/master/keps/sig-auth/740-service-account-external-signing/README.md)).
 - The feature is on in every minor that Lodia runs, and cannot be turned off since 1.36 ([kube_features.go](https://github.com/kubernetes/kubernetes/blob/v1.37.0/pkg/features/kube_features.go#L1612-L1616)).
 

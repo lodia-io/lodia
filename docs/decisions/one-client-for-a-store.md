@@ -19,12 +19,12 @@ Decided 2026-12-01.
 ## Why
 
 - Nothing else can do it in every deletion.
-  Neither etcd-druid nor its sidecar deletes a prefix, and no Job can be created in a namespace that is being deleted ([admission.go](https://github.com/kubernetes/apiserver/blob/v0.37.3/pkg/admission/plugin/namespace/lifecycle/admission.go#L174-L183)).
+  Neither etcd-druid nor its sidecar [deletes a prefix](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/snapshot/snapshotter/garbagecollector.go), and no Job can be created in a namespace that is being deleted ([admission.go](https://github.com/kubernetes/apiserver/blob/v0.37.3/pkg/admission/plugin/namespace/lifecycle/admission.go#L174-L183)).
 - With an empty key in the Secret, the default chain would fall back to the operator's own identity, which may reach other buckets.
 - The prefix comes from a status, which copies what a person can edit.
   Cut back to the class's prefix, it would take the snapshots of every tenant on the class.
 - An answer of 200 is not yet a listing.
-  The SDK reads an empty body, JSON or a web page as a listing without objects ([deserializers.go](https://github.com/aws/aws-sdk-go-v2/blob/service/s3/v1.117.1/service/s3/deserializers.go#L11841-L11843)).
+  The SDK reads an empty body or a web page as a listing without objects ([restxml.go](https://github.com/aws/smithy-go/blob/v1.31.2/transport/http/protocol/restxml/restxml.go#L228-L244), [shape_deserializer.go](https://github.com/aws/smithy-go/blob/v1.31.2/transport/http/protocol/internal/xml/shape_deserializer.go#L150-L159)).
   With a wrong endpoint Lodia would forget the snapshots and delete none.
 - Twenty workers build every tenant, and a store that hangs must not take them all.
 

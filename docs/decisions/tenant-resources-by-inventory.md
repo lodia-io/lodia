@@ -25,7 +25,7 @@ Decided 2026-10-25.
 
 ## Why
 
-- A cluster's webhooks are called for each write, also for one that changes nothing.
+- A cluster's webhooks are called for [each write](https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/endpoints/handlers/patch.go#L639-L642), also for one that changes nothing.
   One that hangs holds each write for its whole timeout, and a pass has a minute.
 - A workload that went before its ConfigMap would roll on the old one, and nothing would roll it again.
 - Without an inventory an addon that is switched off would leave its objects behind for good.
