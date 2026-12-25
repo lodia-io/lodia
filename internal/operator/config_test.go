@@ -574,7 +574,7 @@ func TestTheChartHandsItsNumbersOnAsWritten(t *testing.T) {
 		{"fleet.maxConcurrentRestoreRehearsals", "fleet: {maxConcurrentRestoreRehearsals: %s}"},
 		{"controllers.health.concurrentSyncs", "controllers: {health: {concurrentSyncs: %s}}"},
 	} {
-		for _, value := range []string{"five", "1.5"} {
+		for _, value := range []string{"five", "1.5", `"5"`} {
 			if got, err := loadThroughTheChart(t, fmt.Sprintf(c.values, value)); err == nil || !strings.Contains(err.Error(), c.field) {
 				t.Errorf("%s: %s through the chart gives %+v, %v, want a refusal that names it", c.field, value, got, err)
 			}
