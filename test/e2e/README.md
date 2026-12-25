@@ -27,7 +27,7 @@ The minutes are the whole job's.
 | `e2e-loadbalancer` | PR, 13 | `TestLoadBalancerGate` | **The loadBalancer gate.** Nodes and pods reach the API behind a load balancer, by address or by name, and a balancer with another address than the spec's is reported. At a deletion the balancers go first. |
 | `e2e-hold` | `nightly-hold`, 28 | `TestControllerManagerHold` | **G4.** When both nodes lose the API for ten minutes, no pod is evicted. When one of the two does, its pods move. |
 | `e2e-gateway-g6` | `nightly-gateway`, 7 | `TestGatewayOverhead` | **G6.** The Gateway and the tunnel from the pods each add less than 5 ms to the p99 of a request. |
-| `conformance` | `nightly`, 56 | `TestConformance` | A tenant with two nodes passes every test on Kubernetes' conformance list, none skipped. Its control plane's idle CPU and memory, and its peak memory, are recorded. |
+| `conformance` | `nightly`, 60 | `TestConformance` | On each minor that Lodia runs, a tenant with two nodes passes Kubernetes' whole conformance list, none skipped. Its control plane's idle CPU, idle memory and peak memory are recorded. |
 | `conformance-gateway` | `nightly-gateway`, 48 | `TestGatewayConformance` | A tenant behind the Gateway passes the suite, too. |
 | `e2e-ha` | `nightly-ha`, 9 | `TestHighAvailabilityRemovedAndRestored` | A tenant goes from three etcd members to one and back, and stays `Ready` on the way back. |
 | `e2e-upgrade` | `nightly-upgrade`, 10 | `TestMinorUpgradeChain` | An upgrade over two minors takes them in turn, each after a `Backup`, and the older nodes stay. |

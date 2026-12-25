@@ -81,7 +81,12 @@ type workflow struct {
 		If              string            `json:"if"`
 		ContinueOnError any               `json:"continue-on-error"`
 		Permissions     map[string]string `json:"permissions"`
-		Steps           []step            `json:"steps"`
+		Strategy        struct {
+			Matrix struct {
+				Version []string `json:"version"`
+			} `json:"matrix"`
+		} `json:"strategy"`
+		Steps []step `json:"steps"`
 	} `json:"jobs"`
 }
 

@@ -458,7 +458,7 @@ conformance-gateway: ## the Kubernetes conformance suite through hydrophone agai
 conformance: E2E_TAGS = e2e,conformance
 conformance: E2E_TIMEOUT = 110m
 conformance: E2E_RUN = TestConformance
-conformance: ## the Kubernetes conformance suite through hydrophone against a tenant with two nodes, on a kind cluster of its own that it deletes afterwards; results in $(E2E_DIR)/_artifacts; CONFORMANCE_FOCUS=<regexp> runs only the tests it matches
+conformance: ## the Kubernetes conformance suite through hydrophone against a tenant with two nodes, on a kind cluster of its own that it deletes afterwards; results in $(E2E_DIR)/_artifacts; CONFORMANCE_FOCUS=<regexp> runs only the tests it matches, and E2E_NODE_VERSION=<version> runs the suite, the tenant and the management cluster on another Kubernetes
 	$(e2e-on-kind)
 
 COMMIT ?= HEAD
