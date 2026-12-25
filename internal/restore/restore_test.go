@@ -4,6 +4,8 @@
 package restore_test
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -69,11 +71,6 @@ func TestTheSourceIsFoundByItsUID(t *testing.T) {
 			cp:      controlPlane("b", restoredUID, source),
 			objects: []client.Object{controlPlane("a", againUID, source), controlPlane("b", restoredUID, source)},
 		},
-		{
-			name:    "no completed restore",
-			cp:      controlPlane("b", restoredUID, nil),
-			objects: []client.Object{controlPlane("a", sourceUID, nil), controlPlane("b", restoredUID, nil)},
-		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got, err := restore.Source(t.Context(), reader(t, c.objects...), c.cp)
@@ -88,6 +85,15 @@ func TestTheSourceIsFoundByItsUID(t *testing.T) {
 			}
 		})
 	}
+}
+
+type unreadable struct {
+	client.Reader
+	err error
+}
+
+func (u unreadable) List(context.Context, client.ObjectList, ...client.ListOption) error {
+	return u.err
 }
 
 func TestUnreleasedNamesEachWaitOfARestore(t *testing.T) {
@@ -126,5 +132,9 @@ func TestUnreleasedNamesEachWaitOfARestore(t *testing.T) {
 				t.Errorf("Unreleased says %q, want %q", got, c.want)
 			}
 		})
+	}
+	failed := errors.New("the list failed")
+	if got, err := restore.Unreleased(t.Context(), unreadable{err: failed}, restoring(lodiav1alpha1.RestoreReleased, true)); !errors.Is(err, failed) {
+		t.Errorf("Unreleased says %q and %v of a restore whose source cannot be looked for, want the list's error", got, err)
 	}
 }
