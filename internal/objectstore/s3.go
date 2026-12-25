@@ -43,7 +43,6 @@ type S3Credentials struct {
 	TrustedCaCert              *string `json:"trustedCaCert,omitempty"`
 	RequestChecksumCalculation *string `json:"requestChecksumCalculation,omitempty"`
 	ResponseChecksumValidation *string `json:"responseChecksumValidation,omitempty"`
-	RoleARN                    string  `json:"roleARN"`
 }
 
 // hostLabel is what a region has to be, since the SDK puts it into a host name.
@@ -83,7 +82,7 @@ func ParseS3(credentials Credentials) (S3Credentials, error) {
 	if parsed.InsecureSkipVerify, err = flag("insecureSkipVerify"); err != nil {
 		return S3Credentials{}, err
 	}
-	parsed.AccessKeyID, parsed.SecretAccessKey, parsed.RoleARN = string(credentials["accessKeyID"]), string(credentials["secretAccessKey"]), string(credentials["roleARN"])
+	parsed.AccessKeyID, parsed.SecretAccessKey = string(credentials["accessKeyID"]), string(credentials["secretAccessKey"])
 	parsed.Region, parsed.Endpoint, parsed.TrustedCaCert = text("region"), text("endpoint"), text("trustedCaCert")
 	parsed.RequestChecksumCalculation, parsed.ResponseChecksumValidation = text("requestChecksumCalculation"), text("responseChecksumValidation")
 	return parsed, nil

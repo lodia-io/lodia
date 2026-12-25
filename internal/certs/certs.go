@@ -159,9 +159,6 @@ func ipStrings(ips []net.IP) []string {
 
 func RenewalTime(c *x509.Certificate) time.Time {
 	issued := c.NotBefore.Add(Backdate)
-	if issued.After(c.NotAfter) {
-		issued = c.NotBefore
-	}
 	return issued.Add(c.NotAfter.Sub(issued) * 2 / 3)
 }
 

@@ -157,8 +157,8 @@ func Standing(_ context.Context, cp *lodiav1alpha1.ControlPlane) (map[string]wor
 	return out, nil
 }
 
-// Running has them as b finds them.
-func Running(b *controlplane.Reconciler) func(context.Context, *lodiav1alpha1.ControlPlane) (map[string]workloads.Rollout, error) {
+// running has them as b finds them.
+func running(b *controlplane.Reconciler) func(context.Context, *lodiav1alpha1.ControlPlane) (map[string]workloads.Rollout, error) {
 	return func(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (map[string]workloads.Rollout, error) {
 		rollouts, err := b.Parts.Rollouts(ctx, cp)
 		if err != nil {
@@ -178,7 +178,7 @@ func Running(b *controlplane.Reconciler) func(context.Context, *lodiav1alpha1.Co
 // Decide has b decide until that moves nothing, so that its next pass acts, and returns the ControlPlane.
 func Decide(t *testing.T, b *controlplane.Reconciler, cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 	t.Helper()
-	decisions := &Decisions{Decider: b.Decider, Rollouts: Running(b)}
+	decisions := &Decisions{Decider: b.Decider, Rollouts: running(b)}
 	testenv.Eventually(t, func() error {
 		switch _, moved, err := decisions.pass(t.Context(), client.ObjectKeyFromObject(cp)); {
 		case err != nil:

@@ -1,7 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-package yamlsafe_test
+package yamlsafe
 
 import (
 	"encoding/json"
@@ -10,8 +10,6 @@ import (
 	"unicode/utf8"
 
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
-
-	"go.lodia.io/lodia/internal/yamlsafe"
 )
 
 func TestEveryRuneAnApplysReaderRefusesOrChangesIsEscapedAndNoOther(t *testing.T) {
@@ -27,7 +25,7 @@ func TestEveryRuneAnApplysReaderRefusesOrChangesIsEscapedAndNoOther(t *testing.T
 		read := map[string]any{}
 		harmed := utilyaml.Unmarshal(raw, &read) != nil || read["k"] != in
 
-		got := yamlsafe.String(in)
+		got := safe(in)
 		escaped := got != in
 		if escaped != harmed {
 			t.Errorf("U+%04X: escaped %t, but an apply's reader harms it raw: %t", r, escaped, harmed)
@@ -36,7 +34,7 @@ func TestEveryRuneAnApplysReaderRefusesOrChangesIsEscapedAndNoOther(t *testing.T
 			t.Errorf("U+%04X is written as %q", r, got)
 		}
 
-		file, err := yamlsafe.JSON(map[string]string{"k": in})
+		file, err := JSON(map[string]string{"k": in})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -48,7 +46,7 @@ func TestEveryRuneAnApplysReaderRefusesOrChangesIsEscapedAndNoOther(t *testing.T
 }
 
 func TestTheFileIsCompactJSONWithoutHTMLEscapes(t *testing.T) {
-	got, err := yamlsafe.JSON(map[string]any{"a": "<&>", "b": []string{"é", "\u0085"}})
+	got, err := JSON(map[string]any{"a": "<&>", "b": []string{"é", "\u0085"}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -23,10 +23,10 @@ func JSON(v any) ([]byte, error) {
 	if err := encoder.Encode(v); err != nil {
 		return nil, err
 	}
-	return []byte(String(strings.TrimSuffix(b.String(), "\n"))), nil
+	return []byte(safe(strings.TrimSuffix(b.String(), "\n"))), nil
 }
 
-func String(s string) string {
+func safe(s string) string {
 	if strings.IndexFunc(s, unsafe) < 0 {
 		return s
 	}
