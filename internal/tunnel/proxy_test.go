@@ -593,6 +593,7 @@ func TestLiveAnswersWhileTheAcceptLoopRuns(t *testing.T) {
 }
 
 func TestLiveFailsOnASocketThatDoesNotAnswer(t *testing.T) {
+	t.Parallel()
 	missing := socketPath(t)
 	if err := Live(context.Background(), missing); err == nil {
 		t.Fatal("probe answered with no socket")
@@ -604,9 +605,7 @@ func TestLiveFailsOnASocketThatDoesNotAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = ln.Close() }()
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
-	if err := Live(ctx, path); err == nil {
+	if err := Live(context.Background(), path); err == nil {
 		t.Fatal("probe answered with no one accepting")
 	}
 }

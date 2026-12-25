@@ -33,7 +33,7 @@ Decided 2026-10-25.
 - **TLS that ends on the Gateway:** a Gateway that cannot mix such a listener with passthrough on port 443 refuses them all ([GEP-2643](https://github.com/kubernetes-sigs/gateway-api/blob/v1.6.3/geps/gep-2643/index.md#L407-L408)).
 - **A PROXY header or HTTP CONNECT in place of the second TLS session**, as [Gardener](https://github.com/gardener/enhancements/blob/main/geps/0030-apiserver-proxy/README.md) has it: the Gateway would need filters that the Gateway API does not define.
 - **`KUBERNETES_SERVICE_HOST` set by a webhook:** whoever dials the Service needs the proxy all the same.
-- **The scope `host` for the address, or a dummy device:** either would keep the kubelet from probing pods from `240.0.0.1`, which [AWS's network policies](https://github.com/aws/aws-network-policy-agent/blob/v1.6.1/pkg/fwruleprocessor/fw_rule_processor.go#L440-L451) [drop](../guides/join-nodes.md#what-the-cluster-has-to-allow).
+- **The scope `host` for the address, or a dummy device:** either would keep the kubelet from probing pods from `240.0.0.1`, which [AWS's network policies](https://github.com/aws/aws-network-policy-agent/blob/v1.6.1/pkg/fwruleprocessor/fw_rule_processor.go#L89-L93) [drop](../guides/join-nodes.md#what-the-cluster-has-to-allow).
   But the first can [take the API](https://github.com/cilium/cilium/commit/7638b511a23a9e38619c53dd350cfea1781084c8) from pods behind Cilium before 1.19, and not every node [loads](https://docs.mirantis.com/mke/3.8/ops/tshoot-cluster/tshoot-nodelocaldns.html) the second's module.
 - **Envoy or HAProxy as the proxy:** a small Go program does.
 - **One container for the address and the proxy:** the first takes `NET_ADMIN`, and a proxy broken into would own the node's network.
