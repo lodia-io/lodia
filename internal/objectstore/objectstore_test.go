@@ -571,6 +571,17 @@ func TestAnAnswerThatIsNotTheListingAskedIsRefused(t *testing.T) {
 	}
 }
 
+func TestAnEmptyPageThatSaysThatMoreFollowIsRefused(t *testing.T) {
+	for _, l := range listings {
+		t.Run(l.name, func(t *testing.T) {
+			f := l.store(t)
+			f.page = 0
+			_, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
+			refused(t, err, "ListingIncomplete")
+		})
+	}
+}
+
 func TestAnAnswerWithTheRootAskedIsTakenWhateverItNames(t *testing.T) {
 	asked := ownPrefix + "/"
 	for _, c := range []struct {

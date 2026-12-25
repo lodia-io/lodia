@@ -196,6 +196,7 @@ func deleteS3(ctx context.Context, location Location, credentials Credentials) (
 func listObjects(ctx context.Context, client *s3.Client, bucket, prefix string, versioned bool) ([]s3types.ObjectIdentifier, error) {
 	// The first page alone: the next round lists from the start again, so that a call deletes what it has time for.
 	var objects []s3types.ObjectIdentifier
+	var truncated *bool
 	if versioned {
 		page, err := client.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: &bucket, Prefix: &prefix}, answersWith("ListVersionsResult", prefix))
 		if err != nil {
@@ -207,6 +208,7 @@ func listObjects(ctx context.Context, client *s3.Client, bucket, prefix string, 
 		for _, marker := range page.DeleteMarkers {
 			objects = append(objects, s3types.ObjectIdentifier{Key: marker.Key, VersionId: marker.VersionId})
 		}
+		truncated = page.IsTruncated
 	} else {
 		page, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: &bucket, Prefix: &prefix}, answersWith("ListBucketResult", prefix))
 		if err != nil {
@@ -215,6 +217,10 @@ func listObjects(ctx context.Context, client *s3.Client, bucket, prefix string, 
 		for _, object := range page.Contents {
 			objects = append(objects, s3types.ObjectIdentifier{Key: object.Key})
 		}
+		truncated = page.IsTruncated
+	}
+	if err := ended(prefix, len(objects), truncated); err != nil {
+		return nil, err
 	}
 	for _, object := range objects {
 		if err := under(prefix, object.Key); err != nil {
@@ -284,6 +290,15 @@ func under(prefix string, key *string) error {
 	return nil
 }
 
+// ended is for a store that answers with an empty page and says that more follow
+// (https://github.com/gaul/s3proxy/issues/329).
+func ended(prefix string, entries int, truncated *bool) error {
+	if entries == 0 && aws.ToBool(truncated) {
+		return &Refused{Code: "ListingIncomplete", Message: fmt.Sprintf("a listing under %q was answered with an empty page that says that more follow", prefix)}
+	}
+	return nil
+}
+
 // deleteObjects reads the errors of an answer, which is 200 whatever became of each key
 // (https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObjects.html).
 func deleteObjects(ctx context.Context, client *s3.Client, bucket string, objects []s3types.ObjectIdentifier) (int, error) {
@@ -339,6 +354,9 @@ func (k *keyFailure) ErrorMessage() string { return k.message }
 func abortUploads(ctx context.Context, client *s3.Client, bucket, prefix string) (int, error) {
 	page, err := client.ListMultipartUploads(ctx, &s3.ListMultipartUploadsInput{Bucket: &bucket, Prefix: &prefix}, answersWith("ListMultipartUploadsResult", prefix))
 	if err != nil {
+		return 0, err
+	}
+	if err := ended(prefix, len(page.Uploads), page.IsTruncated); err != nil {
 		return 0, err
 	}
 	for _, upload := range page.Uploads {

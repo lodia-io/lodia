@@ -10,7 +10,8 @@ Decided 2026-12-01.
   The SDK's default chain is never used: no environment, no file, no identity of the machine.
 - **`Delete` takes only a prefix that ends in an object's own UIDs.**
   It refuses the call as soon as the store lists a key outside it.
-- **A prefix is empty only when a listing says so,** with old versions and unfinished uploads in it, and only when the answer is the listing that was asked for.
+- **A prefix is empty only when a listing says so,** with old versions and unfinished uploads in it.
+  The answer has to be the listing that was asked for, to its end.
   A bucket that the store calls gone counts as empty, too: either nothing is left, or the endpoint is another store's and the snapshots stay.
 - **At most three calls run at once in the operator, each for 30 seconds at most.**
 - **S3 and compatible stores only.**
@@ -38,7 +39,7 @@ Decided 2026-12-01.
 ## Consequences
 
 - A store that refuses holds the deletion until a person mends it, or keeps the snapshots with `lodia.io/keep-snapshots`.
-  It refuses by an object lock, by its permissions, by not knowing a request, or by answers that are no listing.
+  It refuses by an object lock, by its permissions, by not knowing a request, or by answers that are no listing or only the start of one.
 - `GetBucketVersioning` is taken at its word: a store that keeps old versions without saying so keeps them after a deletion.
 - No CI job runs against AWS.
   The gates use versitygw, with versions and without.
