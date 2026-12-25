@@ -17,7 +17,7 @@ The minutes are the whole job's.
 | | | `TestAPIServerOnKind`, `TestOperatorFromTheChart` | The operator's pods and a control plane's, all but etcd's, pass Pod Security `restricted`. |
 | | | `TestExamplesOnAKindCluster` | The installed CRDs accept all of [the examples](../../docs/examples/). |
 | `e2e-upgrade` | PR, 8 | `TestMinorUpgradeGate` | **G1.** A minor upgrade loses no request, keeps the tenant `Ready` and runs no part newer than the API server, or stops at its rehearsal with the API server untouched. |
-| `e2e-ha` | PR, 8 | `TestHighAvailabilityGate` | **G2.** A highly available tenant spreads over the zones, and stays `Ready` when an API server pod or etcd's leader goes. Both API servers end before its `Etcd`. |
+| `e2e-ha` | PR, 8 | `TestHighAvailabilityGate` | **G2.** A highly available tenant spreads over the zones, and stays `Ready` when an API server pod or etcd's leader goes, and takes writes again within 10 seconds. Both API servers end before its `Etcd`. |
 | `e2e-restore` | PR, 15 | `TestRestoreGate` | **G3.** A `Backup` is `Ready` once a Job restored its copy, and `Failed` when its copy lacks the seal. Another Job finds in the source's own snapshots what the source holds. A tenant restored from it has its source's data and none of its credentials, and passes 16 conformance tests. It runs no controllers and issues no component's credential until the source is gone. |
 | `e2e-restore` | PR's `e2e-snapshots`, 15 | `TestDeletedTenantSnapshots` | A deleted tenant or `Backup` leaves nothing in the bucket, old versions and unfinished uploads included. |
 | | | `TestSnapshotCompaction` | etcd-druid's compaction reaches the bucket through its network policy. |
@@ -38,7 +38,7 @@ The minutes are the whole job's.
 | `e2e-last-release` | `nightly-last-release`, 15 | `TestUpgradeFromTheLastRelease` | A highly available tenant of the last release moves to the one that is tested, stays `Ready` and loses no request. |
 | `e2e-rotation` | `nightly-rotation`, 37 | `TestClientCARotation` | The client CA is replaced while two nodes stay `Ready` and a pod loses no request, and then the CA of `KubeconfigRequest`s. Old kubeconfigs end with each, the one that [the runbook](../../docs/runbooks/ca-key.md#when-the-operator-is-down) makes among them. |
 
-Each step of a test is named by what it proves: `grep 'Assess(' test/e2e/gate_test.go` lists those of the first.
+A step is named by what it proves: `grep 'Assess(' test/e2e/gate_test.go` lists those of the first test.
 
 No run proves the network policies on another engine than kind's kindnet.
 `make chart` checks the ServiceMonitor, and `TestTheQueueForASlot` that a fleet's longest wait ends first.
@@ -74,11 +74,11 @@ go tool kind delete cluster --name lodia-e2e-dev --kubeconfig work/e2e/dev.kubec
 ```
 
 Without `--kubeconfig` kind writes into your own.
-kind has no image of Kubernetes 1.38 yet, so the second line builds one, which is needed once; the suite's nodes take it from `E2E_NODE_IMAGE`.
+kind has no image of Kubernetes 1.38 yet, so the second line builds one; the suite's nodes take it from `E2E_NODE_IMAGE`.
 Another target's tags and time are its `E2E_TAGS` and `E2E_TIMEOUT` in the `Makefile`, and its `E2E_KIND_CONFIG` goes into kind's `--config`.
 Lodia stays installed, and looks for the Gateway's kinds only when it starts, so the tags `gateway` and `hold` need a new cluster.
 
-An interrupted run can leave its cluster and its nodes behind:
+An interrupted run can leave its cluster and nodes behind:
 
 ```sh
 go tool kind delete cluster --name lodia-e2e-local --kubeconfig work/e2e/lodia-e2e-local/kubeconfig
@@ -112,9 +112,9 @@ Where to look first:
 These are known, and a second run mostly passes:
 
 - **An image did not come:** `objects/events.yaml` has the registry's answer, mostly `429 Too Many Requests`.
-- **`nightly-restore`, `mismatched event revision` in the log of `backup-restore`:** an open defect of etcd-backup-restore ([`todo.md`](../../todo.md#etcd-druid-and-etcd-backup-restore)), which has turned no nightly red yet.
+- **`nightly-restore`, `mismatched event revision` in the log of `backup-restore`:** an open defect of etcd-backup-restore ([`todo.md`](../../todo.md#etcd-druid-and-etcd-backup-restore)).
 
-A run may take its target's `E2E_TIMEOUT`, 30 to 110 minutes, and the job 5 to 15 more, so that the dump is still uploaded.
+A run may take its target's `E2E_TIMEOUT`, and the job 5 to 15 minutes more, to upload the dump.
 
 ## What it allows, and why
 
@@ -135,6 +135,8 @@ For good:
 
 - **Every loop: an answer may come on the second try**, after a `Retry-After`: Lodia promises no more [than that](../../docs/decisions/konnectivity.md#consequences).
 - **G2 and `nightly-last-release`: `Ready` may be away for five seconds**, the time between two of Lodia's probes.
+- **G2: the loop that writes into etcd may lose requests for ten seconds when the leader goes**, until the members have another.
+  Every other loop reads, or sends a patch that changes nothing.
 - **The gateway gate: requests may fail while `apiserver-proxy` is replaced**, since the old proxy takes its open connections along.
 - **`TestPublicDiscoveryOnKind`: a call may get no answer.**
   Only a refused token fails the test.
@@ -166,4 +168,3 @@ For good:
 - **`TestSnapshotCompaction` takes no `Backup`, and the daily snapshot comes 12 hours later:** either would race with the compaction.
 - **`TestPublicDiscoveryOnKind` makes a connection for each call**, so that every replica meets tokens that another one signed.
 - **hydrophone runs with `--disable-progress-status`:** its report [ends the run](https://github.com/kubernetes-sigs/hydrophone/blob/v0.8.0/pkg/conformance/client/logs.go#L218-L221) when the log has no number of tests yet.
-  With `--parallel 4`, tests marked `Serial` still run [alone, at the end](https://github.com/onsi/ginkgo/blob/v2.32.0/internal/ordering.go#L179-L189).

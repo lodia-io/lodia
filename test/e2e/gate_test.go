@@ -1189,6 +1189,7 @@ const (
 	readsOutside loopRole = iota
 	readsInside
 	writesThroughTheTunnel
+	writesIntoEtcd
 )
 
 type apiLoopRun struct {
@@ -1196,6 +1197,10 @@ type apiLoopRun struct {
 	where string
 	pod   *corev1.Pod
 	api   kubernetes.Interface
+}
+
+func apiServerURL(cp *lodiav1alpha1.ControlPlane) string {
+	return "https://" + net.JoinHostPort(cp.Status.Endpoint.APIServer.Host, strconv.Itoa(int(cp.Status.Endpoint.APIServer.Port)))
 }
 
 func startLoops(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client.Client, access *tenantAccess, key client.ObjectKey, node string, image reference.NamedTagged) []apiLoopRun {
@@ -1215,7 +1220,7 @@ func startLoops(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s clie
 		})
 	}
 	loadImage(ctx, t, cfg.KubeconfigFile(), node, image)
-	endpoint := "https://" + net.JoinHostPort(cp.Status.Endpoint.APIServer.Host, strconv.Itoa(int(cp.Status.Endpoint.APIServer.Port)))
+	endpoint := apiServerURL(cp)
 	outside := loopPod(key.Namespace, apiLoop, apiLoop, image, endpoint)
 	inside := loopPod(metav1.NamespaceDefault, apiLoop, apiLoop, image, "https://kubernetes.default")
 	inside.Spec.NodeName = node

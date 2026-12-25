@@ -67,19 +67,21 @@ func main() {
 	rate := flag.Int("rate", 10, "requests per second on each kind of connection")
 	timeout := flag.Duration("timeout", 5*time.Second, "how long one request may take")
 	write := flag.String("write", "", "a ConfigMap, as namespace/name, to patch instead of reading the kubernetes EndpointSlice")
+	change := flag.Bool("change", false, "give the ConfigMap of --write another value with each patch, so that etcd has to store it")
 	flag.Parse()
-	if err := run(*kubeconfig, *server, *write, *rate, *timeout); err != nil {
+	if err := run(*kubeconfig, *server, *write, *change, *rate, *timeout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
 type request struct {
-	url   string
-	patch []byte
+	url    string
+	patch  []byte
+	change bool
 }
 
-func run(kubeconfig, server, write string, rate int, timeout time.Duration) error {
+func run(kubeconfig, server, write string, change bool, rate int, timeout time.Duration) error {
 	cfg, err := clientcmd.BuildConfigFromFlags(server, kubeconfig)
 	if err != nil {
 		return err
@@ -90,7 +92,7 @@ func run(kubeconfig, server, write string, rate int, timeout time.Duration) erro
 		if !ok {
 			return fmt.Errorf("--write=%s is not namespace/name", write)
 		}
-		target = request{url: cfg.Host + "/api/v1/namespaces/" + namespace + "/configmaps/" + name, patch: []byte(writePatch)}
+		target = request{url: cfg.Host + "/api/v1/namespaces/" + namespace + "/configmaps/" + name, patch: []byte(writePatch), change: change}
 	}
 	fresh, reused, err := clients(cfg)
 	if err != nil {
@@ -149,9 +151,12 @@ func send(ctx context.Context, c *http.Client, r request, name string, rate int,
 		case <-ctx.Done():
 			return
 		case start := <-tick.C:
-			n.sent.Add(1)
+			sent, next := n.sent.Add(1), r
+			if r.change {
+				next.patch = fmt.Appendf(nil, `{"data":{"apiloop":"%s %d"}}`, name, sent)
+			}
 			go func() {
-				empty, followed, err := call(ctx, c, r, timeout)
+				empty, followed, err := call(ctx, c, next, timeout)
 				switch {
 				case ctx.Err() != nil:
 					return
