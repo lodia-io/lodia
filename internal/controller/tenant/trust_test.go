@@ -254,6 +254,7 @@ func TestABundleThatIsGoneStopsTheLookAndNothingElse(t *testing.T) {
 
 func TestAPassThatWaitsForTheFiveMinutesComesBackWhenTheyAreOver(t *testing.T) {
 	cp, _, r, now := distrustingTenant(t, "tenant-trust-due")
+	r.ApplyPeriod = 2 * time.Minute
 	_, stamp, _ := bundleOf(t, cp)
 	after := func() time.Duration {
 		t.Helper()
@@ -272,7 +273,7 @@ func TestAPassThatWaitsForTheFiveMinutesComesBackWhenTheyAreOver(t *testing.T) {
 	now.SetTime(stamp.Add(4*time.Minute + 30*time.Second))
 	expect("30 s before the five minutes are over", 30*time.Second)
 	now.SetTime(stamp.Add(time.Minute))
-	expect("while the addons' pods are looked at sooner", time.Minute)
+	expect("while the next pass over the addons comes sooner", 2*time.Minute)
 	applyStatus(t, cp, "test/target", map[string]any{})
 	expect("while the addons wait for a target", 4*time.Minute)
 	expectNow(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget)

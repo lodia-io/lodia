@@ -1170,7 +1170,7 @@ spec:
             path: /readyz
             port: 10259
             scheme: HTTPS
-          periodSeconds: 1
+          periodSeconds: 10
           timeoutSeconds: 15
         resources:
           limits:
@@ -1185,9 +1185,9 @@ spec:
             - ALL
           readOnlyRootFilesystem: true
         startupProbe:
-          failureThreshold: 240
+          failureThreshold: 3600
           httpGet:
-            path: /livez
+            path: /readyz
             port: 10259
             scheme: HTTPS
           periodSeconds: 1

@@ -878,8 +878,10 @@ func TestConditionsFromState(t *testing.T) {
 		t.Errorf("the first APIServerReady is %s/%s %q, want False/%s", first.Status, first.Reason, first.Message, lodiav1alpha1.ReasonWaitingForEndpoint)
 	}
 
+	pause(t, cp)
+	passOf(t, operatorAt(unpaused(), revision), cp)
 	injected := errors.New("injected: the API server did not answer")
-	failing := noControlPlaneWrite(t, interceptor.NewClient(k8s, interceptor.Funcs{
+	failing := noControlPlaneWrite(t, interceptor.NewClient(unpaused(), interceptor.Funcs{
 		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 			return injected
 		},

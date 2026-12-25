@@ -112,6 +112,13 @@ func TestTheBuilderPollsARequestOfEtcdDruids(t *testing.T) {
 	}
 }
 
+func TestTenantLooksInsideEachTenantOnceAMinute(t *testing.T) {
+	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, Inputs{Config: DefaultConfig()})
+	if got := c.tenant.ApplyPeriod; got != time.Minute {
+		t.Errorf("Tenant looks inside a tenant every %s, want 1m", got)
+	}
+}
+
 func TestTheBuilderAndTenantGiveAChangeOfTheClientCABundleFiveMinutesToReachEveryAPIServer(t *testing.T) {
 	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, Inputs{Config: DefaultConfig()})
 	for name, got := range map[string]time.Duration{"the builder": c.controlPlane.PKI.SignerPropagation, "Tenant": c.tenant.SignerPropagation} {

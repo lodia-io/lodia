@@ -111,7 +111,7 @@ func (r *Reconciler) look(ctx context.Context, cp *lodiav1alpha1.ControlPlane, t
 		return trustLook{refused: f}, nil
 	case !found:
 		// kube-apiserver writes it again within a minute.
-		return trustLook{after: waitPeriod}, nil
+		return trustLook{after: r.ApplyPeriod}, nil
 	}
 	return trustLook{stamp: &metav1.Time{Time: trust.stamp}}, nil
 }

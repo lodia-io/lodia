@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -179,6 +180,26 @@ func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAHeldPassComesBackAfterThePeriodAlsoWhileARolloutIsPending(t *testing.T) {
+	r, stored, _, _, _, written := heldTrial(t, heldApplied(metav1.ConditionTrue, lodiav1alpha1.ReasonApplied), nil, FieldManager, nil)
+	r.ApplyPeriod = time.Hour
+	inventory := inventoryListing(t, []entry{dns})
+	api := standingIn(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		body := []byte(`{"metadata":{"uid":"7a3c","resourceVersion":"42","generation":1,"managedFields":[{"manager":"` + FieldManager + `","operation":"Apply"}]},"spec":{"replicas":1},"status":{"observedGeneration":1,"updatedReplicas":1}}`)
+		if strings.HasSuffix(req.URL.Path, "/configmaps/"+inventoryName) {
+			body = inventory
+		}
+		answering(body).ServeHTTP(w, req)
+	}))
+	result, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects()[1:], stored.Status.Conditions[0], stored.Status.Conditions[1])
+	if err != nil || result.RequeueAfter != time.Hour {
+		t.Errorf("the pass comes back after %s, %v, want the apply period, an hour", result.RequeueAfter, err)
+	}
+	if *written == nil || !meta.IsStatusConditionFalse((*written).Status.Conditions, lodiav1alpha1.ConditionAddonsAvailable) {
+		t.Errorf("the pass wrote %+v, want AddonsAvailable False over a Deployment without an available replica", *written)
 	}
 }
 

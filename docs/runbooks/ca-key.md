@@ -146,7 +146,7 @@ Once all are `Ready`, set `holdControllerManager` to `true` again.
 ### cakey-front-proxy and cakey-tunnel
 
 Make a new CA the same way, with `ca=cakey-front-proxy` or `ca=cakey-tunnel` in the first line.
-With a new `cakey-tunnel`, pods lose the API for up to ten minutes.
+With a new `cakey-tunnel`, pods lose the API for up to three minutes.
 An extension API server that keeps the front proxy's CA in a file of its own needs the new one by hand.
 
 ### cakey-etcd

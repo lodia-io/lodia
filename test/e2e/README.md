@@ -3,8 +3,6 @@
 A run installs Lodia from the checkout, with its chart, on a kind cluster.
 There it makes tenants, the clusters that Lodia hosts, and joins nodes with `kubeadm`.
 
-This page holds what the steps and the messages of the tests do not say.
-
 ## What each run proves
 
 Decisions, `todo.md` and comments call some runs gates, by a number or a name.
@@ -12,7 +10,7 @@ The minutes are the whole job's.
 
 | `make` | CI, minutes | Test | It proves |
 |---|---|---|---|
-| `e2e` | PR, 15 | `TestPhase1Gate` | **The phase 1 gate.** A tenant is `Ready` within 90 seconds, a node joins, `logs`, `exec` and `port-forward` reach its pods, and an API server rollout loses no request. A renewed certificate reaches the running konnectivity-server. Network policies limit what the control plane dials. Kubeconfigs follow RBAC. A deletion needs its confirmation, and the API server ends by itself before the `Etcd` goes. A component's credential reads the tenant through its Service, and gets 401 within 15 seconds of its deletion. **G7.** The operator's leader serves the tenants' metrics, to those who may read them. |
+| `e2e` | PR, 15 | `TestPhase1Gate` | **The phase 1 gate.** A tenant is `Ready` within 90 seconds, a node joins, `logs`, `exec` and `port-forward` reach its pods, and an API server rollout loses no request. A renewed certificate reaches the running konnectivity-server. Network policies limit what the control plane dials. Kubeconfigs follow RBAC. A deletion needs its confirmation, and the API server ends by itself before the `Etcd` goes. A component's credential reads the tenant through its Service, and gets 401 within 15 seconds of its deletion. A deleted CoreDNS comes back by itself. **G7.** The operator's leader serves the tenants' metrics, to those who may read them. |
 | | | `TestStructuredAuthenticationOnKind` | A token of an OIDC provider, in the tenant or beside Lodia, signs a user in, and another provider needs no restart. |
 | | | `TestAuditOnKind` | The tenant's audit log holds a request as its policy says, also after an edit. |
 | | | `TestDatastoreOnKind` | etcd moves to new certificates of the same CA. With etcd down, a deletion waits for no API server. |

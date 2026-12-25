@@ -59,8 +59,7 @@ const (
 	// requestTimeout is kube-apiserver's default --request-timeout
 	// (https://github.com/kubernetes/kubernetes/blob/v1.37.1/staging/src/k8s.io/apiserver/pkg/server/config.go#L453).
 	requestTimeout = time.Minute
-	// schedulerWait leaves a minute of the startup probe's four to spare.
-	// kube-scheduler itself spends one on two reads of 30 s before it serves, when its API server drops every packet.
+	// schedulerWait is short, since a wait that is wrong about the API server must not hold the scheduler back for long.
 	schedulerWait = 2 * time.Minute
 
 	restartHashAnnotation = "lodia.io/restart-hash"
@@ -721,13 +720,19 @@ func (r rendering) scheduler() *appsv1.Deployment {
 		Name:                     scheduler,
 		Image:                    r.images.Scheduler,
 		Command:                  command(scheduler, flags, nil, settings.ExtraArgs, settings.FeatureGates),
-		ReadinessProbe:           readinessProbe("/readyz", intstr.FromInt32(10259)),
 		LivenessProbe:            livenessProbe("/livez", intstr.FromInt32(10259)),
-		StartupProbe:             startupProbe("/livez", intstr.FromInt32(10259)),
 		TerminationMessagePolicy: messagePolicy(scheduler),
 		Resources:                r.resources(scheduler, settings.Resources),
 		VolumeMounts:             mounts("kubeconfig", "config"),
 	}
+	// Every probe costs a TLS handshake, so readiness is asked every ten seconds.
+	// The kubelet first asks as soon as the startup probe has passed
+	// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/prober/prober_manager.go#L373-L383),
+	// so that one asks /readyz too, or a start could take ten seconds longer.
+	// It gives up after an hour at the earliest: a scheduler killed within ten minutes of its start, while its API server is away, would start again ever later
+	// (https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#restart-policy).
+	container.ReadinessProbe = httpsProbe("/readyz", intstr.FromInt32(10259), 0, 3, 10)
+	container.StartupProbe = httpsProbe("/readyz", intstr.FromInt32(10259), 0, 3600, 1)
 	// Its informers retry at growing intervals, of up to a minute
 	// (https://github.com/kubernetes/client-go/blob/v0.38.0/tools/cache/reflector.go#L57-L68),
 	// so one that starts before the API server is ready long after it.
@@ -1007,6 +1012,7 @@ func command(binary string, flags map[string]string, repeated map[string][]strin
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.1/cmd/kubeadm/app/util/staticpod/utils.go#L255-L296, https://github.com/kubernetes/kubernetes/blob/v1.37.1/cmd/kubeadm/app/phases/controlplane/manifests.go#L67-L107),
 // but the startup probe asks every second, where kubeadm's waits ten and asks every ten.
 // Its 240 failures are kubeadm's four minutes for a component that refuses the probe, and an hour for one that lets each run into its timeout.
+// The scheduler has a readiness and a startup probe of its own.
 func livenessProbe(path string, port intstr.IntOrString) *corev1.Probe {
 	return httpsProbe(path, port, 10, 8, 10)
 }

@@ -56,12 +56,10 @@ const (
 	hangWindow     = 60 * time.Second
 	boundsWindow   = 30 * time.Second
 	settledFor     = 5 * time.Second
-	// idleTimeout outlasts client-go's IdleConnTimeout of 90 s, after which the connections that the creation left idle are closed.
-	idleTimeout  = 100 * time.Second
-	firstVersion = "v0.0.0-fleet"
-	nextVersion  = "v0.0.1-fleet"
-	thirdVersion = "v0.0.2-fleet"
-	defaultWave  = 10 * time.Minute
+	firstVersion   = "v0.0.0-fleet"
+	nextVersion    = "v0.0.1-fleet"
+	thirdVersion   = "v0.0.2-fleet"
+	defaultWave    = 10 * time.Minute
 
 	createRequestsPerTenant = 160
 	// Where nothing changes the operator only opens its watches again, whatever the size of the fleet.
@@ -391,7 +389,6 @@ func (f *fleet) rest() {
 		return cp.Status.Addons != nil && cp.Status.Addons.ClientTrustReductionTime != nil
 	})
 	f.settle(10 * time.Minute)
-	time.Sleep(idleTimeout)
 	before, err := f.op.read(f.t.Context())
 	if err != nil {
 		f.t.Fatal(err)
