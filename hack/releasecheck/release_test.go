@@ -226,6 +226,24 @@ func TestTheReleaseWorkflowSetsUpTheRunnerForItsSteps(t *testing.T) {
 	}
 }
 
+func TestTheSiteIsBuiltWithoutACacheThatAnotherJobFilled(t *testing.T) {
+	setups := 0
+	for name, job := range readWorkflow(t, "site.yml").Jobs {
+		for _, s := range job.Steps {
+			if action, _, _ := strings.Cut(s.Uses, "@"); action != setupGo {
+				continue
+			}
+			setups++
+			if s.With["cache"] != false {
+				t.Errorf("the job %s of site.yml sets Go up with the cache %v, want false", name, s.With["cache"])
+			}
+		}
+	}
+	if setups == 0 {
+		t.Error("no job of site.yml sets Go up")
+	}
+}
+
 func TestTheReleaseWorkflowRunsItsStepsInOrder(t *testing.T) {
 	var order []string
 	runs := map[string]string{}
