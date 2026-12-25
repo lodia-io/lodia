@@ -331,7 +331,7 @@ func TestAHeldWaitWithoutARenderCountsWhatRunsUnderTheRefusalThatStands(t *testi
 		}
 		return expectAt(cp, taken, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, "kube-apiserver has 0 of 1 replicas ready; "+triedScheduler)
 	})
-	putBack := takeSecrets(t, cp, konnectivityCertificate...)
+	putBack := takeSecrets(t, cp, clusterCASecrets...)
 	setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) { s.ReadyReplicas, s.AvailableReplicas = 1, 1 })
 	for range 2 {
 		if err := heldPass(t, held, cp); err != nil {
@@ -404,7 +404,7 @@ func TestAHeldGatewayWaitWithoutARenderNamesARefusedService(t *testing.T) {
 		t.Fatalf("a pass whose Service is refused returned %v", err)
 	}
 	held := operatorAt(refusing, next)
-	putBack := takeSecrets(t, cp, konnectivityCertificate...)
+	putBack := takeSecrets(t, cp, clusterCASecrets...)
 	for _, pass := range []struct {
 		name   string
 		before func()
@@ -428,7 +428,7 @@ func TestAHeldWaitTriesTheServiceWhileLoadBalancerReadyIsNotTrue(t *testing.T) {
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: "203.0.113.99"})
 	passOf(t, operatorAt(unpaused(), revision), cp)
 	held := operatorAt(refusingApplies(t, unpaused(), "Service", corev1.Resource("services"), lodiav1alpha1.APIServerServiceName(cp.Name)), next)
-	putBack := takeSecrets(t, cp, konnectivityCertificate...)
+	putBack := takeSecrets(t, cp, clusterCASecrets...)
 	for _, step := range []struct {
 		name, ingress string
 		before        func()

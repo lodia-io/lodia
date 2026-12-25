@@ -288,7 +288,7 @@ func TestEachConfigMapRollsTheComponentThatMountsItAndNoOther(t *testing.T) {
 			}
 		}
 	}
-	before := restartHashes(cp.Name, nil, config)
+	before := restartHashes(cp.Name, versions.Images{}, nil, config)
 	for i, c := range config {
 		if len(mounted[c.Name]) == 0 {
 			t.Errorf("no Deployment mounts %s", c.Name)
@@ -298,10 +298,50 @@ func TestEachConfigMapRollsTheComponentThatMountsItAndNoOther(t *testing.T) {
 		for key := range changed[i].Data {
 			changed[i].Data[key] += "\n"
 		}
-		after := restartHashes(cp.Name, nil, changed)
+		after := restartHashes(cp.Name, versions.Images{}, nil, changed)
 		for _, component := range components {
 			if rolls, mounts := after[component] != before[component], slices.Contains(mounted[c.Name], component); rolls != mounts {
 				t.Errorf("a change to %s rolls %s: %t, while its pods mount it: %t", c.Name, component, rolls, mounts)
+			}
+		}
+	}
+}
+
+func TestKonnectivityServerEitherReloadsItsCertificateOrRestartsForIt(t *testing.T) {
+	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
+	const flag = "--enable-tls-certificate-reload=true"
+	reloads := map[string]map[string]bool{
+		"1.35": {"": false, "v0.37.2": false, "v0.37.3": true},
+		"1.36": {"": false, "v0.37.2": false, "v0.37.3": true},
+		"1.37": {"": true, "v0.34.0": false, "v0.37.2": false, "v0.37.3": true},
+		"1.38": {"": true, "v0.34.0": false, "v0.37.2": false, "v0.37.3": true},
+	}
+	for _, minor := range versions.Minors() {
+		if len(reloads[minor]) == 0 {
+			t.Errorf("no case for %s", minor)
+		}
+		latest, _ := versions.Latest(minor)
+		table, _ := versions.For(latest)
+		for pin, want := range reloads[minor] {
+			images, err := versions.PinKonnectivity(table, pin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pod := (rendering{cp: cp, images: images, endpoint: &lodiav1alpha1.EndpointStatus{}, issuers: []string{defaultURL}}).apiServer().Spec.Template.Spec
+			server := pod.InitContainers[slices.IndexFunc(pod.InitContainers, func(c corev1.Container) bool { return c.Name == "konnectivity-server" })]
+			if told := slices.Contains(server.Command, flag); server.Image != images.KonnectivityServer || told != want {
+				t.Errorf("%s pinned to %q runs %s with %s: %t, want %t", minor, pin, server.Image, flag, told, want)
+			}
+			secret := lodiav1alpha1.KonnectivityServerSecret.Name(cp.Name)
+			stored := map[string]string{secret: "stored", lodiav1alpha1.EtcdCASecret.Name(cp.Name): "etcd", lodiav1alpha1.CABundleSecret.Name(cp.Name): "cluster"}
+			renewed, missing := maps.Clone(stored), maps.Clone(stored)
+			renewed[secret] = "renewed"
+			delete(missing, secret)
+			if rolls := restartHashes(cp.Name, images, renewed, nil)[apiServer] != restartHashes(cp.Name, images, stored, nil)[apiServer]; rolls == want {
+				t.Errorf("a renewal of %s rolls the API server of %s pinned to %q: %t", secret, minor, pin, rolls)
+			}
+			if rendered := (&inputs{images: images, hashes: missing}).hashed(cp.Name); rendered != want {
+				t.Errorf("without %s the API server of %s pinned to %q is rendered: %t, want %t", secret, minor, pin, rendered, want)
 			}
 		}
 	}

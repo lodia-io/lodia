@@ -392,7 +392,7 @@ func (in *inputs) awaited(cp *lodiav1alpha1.ControlPlane, exposed *Exposed, serv
 
 // hashed says whether each Secret that a component reads only when it starts has a hash.
 func (in *inputs) hashed(cp string) bool {
-	for _, secrets := range restartOnly {
+	for _, secrets := range restartOnly(in.images) {
 		if slices.ContainsFunc(secrets, func(s lodiav1alpha1.Secret) bool { return in.hashes[s.Name(cp)] == "" }) {
 			return false
 		}
@@ -505,7 +505,7 @@ func (p *Parts) deployments(cp *lodiav1alpha1.ControlPlane, in *inputs, plan *is
 		execImage:   p.ExecImage,
 		revision:    p.Revision,
 		endpoint:    endpoint,
-		hashes:      restartHashes(cp.Name, in.hashes, files.hashed),
+		hashes:      restartHashes(cp.Name, in.images, in.hashes, files.hashed),
 		restarts:    restarts(cp, in.deployments),
 		defaults:    p.Resources,
 		issuers:     plan.render,
@@ -525,7 +525,7 @@ func (p *Parts) deployments(cp *lodiav1alpha1.ControlPlane, in *inputs, plan *is
 				return nil, err
 			}
 			created := r
-			created.hashes = restartHashes(cp.Name, in.hashes, stored)
+			created.hashes = restartHashes(cp.Name, in.images, in.hashes, stored)
 			return created.deployments()[i], nil
 		}
 		if i == 0 && !slices.Equal(plan.checked, plan.render) {
@@ -1168,8 +1168,8 @@ func trustReduction(certificates *pki.Answer, stored *appsv1.Deployment) *metav1
 }
 
 // restartHashes are by component, so that a change rolls only the one that mounts it.
-func restartHashes(cp string, data map[string]string, config []*corev1.ConfigMap) map[string]string {
-	out := map[string]string{}
+func restartHashes(cp string, images versions.Images, data map[string]string, config []*corev1.ConfigMap) map[string]string {
+	out, secrets := map[string]string{}, restartOnly(images)
 	for _, component := range components {
 		h := sha256.New()
 		for _, c := range config {
@@ -1181,7 +1181,7 @@ func restartHashes(cp string, data map[string]string, config []*corev1.ConfigMap
 				h.Write([]byte(c.Name + "/" + key + "=" + hex.EncodeToString(sum[:]) + "\n"))
 			}
 		}
-		for _, s := range restartOnly[component] {
+		for _, s := range secrets[component] {
 			h.Write([]byte(s.Name(cp) + "=" + data[s.Name(cp)] + "\n"))
 		}
 		out[component] = hex.EncodeToString(h.Sum(nil))

@@ -411,7 +411,7 @@ func TestOnlyARestartOnlyInputRollsItsComponent(t *testing.T) {
 	}
 	generations := generationsOf(t, cp)
 
-	for _, reloaded := range []lodiav1alpha1.Secret{lodiav1alpha1.APIServerServingSecret, lodiav1alpha1.FrontProxyClientSecret, lodiav1alpha1.KonnectivityKubeconfigSecret} {
+	for _, reloaded := range []lodiav1alpha1.Secret{lodiav1alpha1.APIServerServingSecret, lodiav1alpha1.FrontProxyClientSecret, lodiav1alpha1.KonnectivityServerSecret, lodiav1alpha1.KonnectivityKubeconfigSecret} {
 		buildertest.DeleteSecret(t, k8s, cp, reloaded.Name(cp.Name))
 		reconcileNow(t, cp)
 		secretOf(t, cp, reloaded)
@@ -420,22 +420,76 @@ func TestOnlyARestartOnlyInputRollsItsComponent(t *testing.T) {
 		}
 	}
 
-	buildertest.DeleteSecret(t, k8s, cp, lodiav1alpha1.KonnectivityServerSecret.Name(cp.Name))
-	testenv.Eventually(t, func() error {
-		if after := hashes(t, cp); after["kube-apiserver"] == before["kube-apiserver"] || after["kube-controller-manager"] != before["kube-controller-manager"] || after["kube-scheduler"] != before["kube-scheduler"] {
-			return fmt.Errorf("restart hashes %v, then %v: want the API server's alone to change", before, after)
-		}
-		return nil
-	})
-
-	middle := hashes(t, cp)
 	replaceCA(t, cp, "cluster")
 	testenv.Eventually(t, func() error {
-		if after := hashes(t, cp); after["kube-controller-manager"] == middle["kube-controller-manager"] || after["kube-apiserver"] == middle["kube-apiserver"] || after["kube-scheduler"] != middle["kube-scheduler"] {
-			return fmt.Errorf("restart hashes %v, then %v: want the controller manager's to change with the CA bundle and the API server's with konnectivity's certificate", middle, after)
+		if after := hashes(t, cp); after["kube-controller-manager"] == before["kube-controller-manager"] || after["kube-apiserver"] != before["kube-apiserver"] || after["kube-scheduler"] != before["kube-scheduler"] {
+			return fmt.Errorf("restart hashes %v, then %v: want the controller manager's alone to change, with the CA bundle", before, after)
 		}
 		return nil
 	})
+}
+
+func TestARenewalOfKonnectivitysCertificateRollsTheAPIServerOnlyWhereItCannotReload(t *testing.T) {
+	latest136, _ := versions.Latest("1.36")
+	for _, c := range []struct {
+		version, pin string
+		rolls        bool
+	}{
+		{latest136, "", true},
+		{latest136, "v0.37.3", false},
+		{version, "", false},
+		{version, "v0.37.2", true},
+	} {
+		t.Run(c.version+" pinned to "+cmp.Or(c.pin, "nothing"), func(t *testing.T) {
+			cp := controlPlane(t, loadBalancer(), func(spec *lodiav1alpha1.ControlPlaneSpec) {
+				spec.Version = c.version
+				if c.pin != "" {
+					spec.Addons = &lodiav1alpha1.Addons{Konnectivity: &lodiav1alpha1.Konnectivity{Version: c.pin}}
+				}
+			})
+			setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
+			inputsReady(t, cp)
+			for _, component := range componentNames {
+				eventuallyDeployment(t, cp, component)
+			}
+			server := initContainer(t, deployment(t, cp, "kube-apiserver").Spec.Template.Spec, "konnectivity-server")
+			if told := slices.Contains(server.Command, "--enable-tls-certificate-reload=true"); told == c.rolls {
+				t.Errorf("%s is told to reload its certificate: %t", server.Image, told)
+			}
+
+			before, replaced := hashes(t, cp), secretOf(t, cp, lodiav1alpha1.KonnectivityServerSecret)
+			buildertest.DeleteSecret(t, k8s, cp, replaced.Name)
+			reconcileNow(t, cp)
+			if renewed := secretOf(t, cp, lodiav1alpha1.KonnectivityServerSecret); renewed.UID == replaced.UID {
+				t.Fatalf("Secret %s is the one of before", renewed.Name)
+			}
+			testenv.Eventually(t, func() error {
+				if after := hashes(t, cp); (after["kube-apiserver"] != before["kube-apiserver"]) != c.rolls || after["kube-controller-manager"] != before["kube-controller-manager"] || after["kube-scheduler"] != before["kube-scheduler"] {
+					return fmt.Errorf("a renewal took the restart hashes from %v to %v, want the API server's to change: %t", before, after, c.rolls)
+				}
+				return nil
+			})
+		})
+	}
+}
+
+func TestAHeldTenantWhoseKonnectivityReloadsMissesNoRestartWhenItsCertificateIsRenewed(t *testing.T) {
+	cp := running(t)
+	pause(t, cp)
+	held := operatorAt(unpaused(), next)
+	before, replaced := hashes(t, cp), secretOf(t, cp, lodiav1alpha1.KonnectivityServerSecret)
+	buildertest.DeleteSecret(t, k8s, cp, replaced.Name)
+	passOf(t, held, cp)
+	if renewed := secretOf(t, cp, lodiav1alpha1.KonnectivityServerSecret); renewed.UID == replaced.UID {
+		t.Fatalf("Secret %s is the one of before", renewed.Name)
+	}
+	expectStamps(t, cp, revision)
+	grant(t, cp)
+	passOf(t, held, cp)
+	expectStamps(t, cp, next)
+	if after := hashes(t, cp); !maps.Equal(after, before) {
+		t.Errorf("a renewal under the hold took the restart hashes from %v to %v with the grant", before, after)
+	}
 }
 
 func TestTheSpecIsRendered(t *testing.T) {
@@ -1640,7 +1694,7 @@ func setTrue(t *testing.T, cp *lodiav1alpha1.ControlPlane, conditionType, reason
 
 const frontProxyKey = "dev-cakey-front-proxy"
 
-var konnectivityCertificate = []string{"dev-cakey-cluster", "dev-konnectivity-server"}
+var clusterCASecrets = []string{"dev-cakey-cluster", "dev-ca-bundle"}
 
 func secretOf(t *testing.T, cp *lodiav1alpha1.ControlPlane, s lodiav1alpha1.Secret) *corev1.Secret {
 	t.Helper()

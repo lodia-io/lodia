@@ -777,6 +777,7 @@ spec:
         - --cluster-key=/etc/lodia/konnectivity-server/tls.key
         - --delete-existing-uds-file=true
         - --enable-lease-controller=true
+        - --enable-tls-certificate-reload=true
         - --graceful-shutdown-timeout=10s
         - --health-port=8134
         - --keepalive-time=30s

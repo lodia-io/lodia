@@ -22,7 +22,8 @@ Two starts wait for another component, and only for a time:
 - A rollout starts the new pods before it ends the old ones, so the API stays up.
   Two replicas and a PodDisruptionBudget keep it up while a node is drained, too.
 - A renewed serving certificate needs no rollout, since kube-apiserver reloads the file.
-  konnectivity-server does not reload its own, so that renewal still rolls the pod (`todo.md`).
+  konnectivity-server reloads its own [from v0.37.3 on](https://github.com/kubernetes-sigs/apiserver-network-proxy/blob/v0.37.3/cmd/server/app/options/options.go#L179).
+  An earlier one, that of Kubernetes 1.35 and 1.36 or of a pin, does not, so a renewal rolls the pod (`todo.md`).
 - A scheduler that starts before its API server asks again at growing intervals, of up to a minute ([reflector.go](https://github.com/kubernetes/client-go/blob/v0.38.0/tools/cache/reflector.go#L57-L68)).
   It works only once every one of its informers has got through.
   It also exits when it loses its Lease ([server.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/cmd/kube-scheduler/app/server.go#L334-L345)), so an API server that is away for more than ten seconds has it start again.

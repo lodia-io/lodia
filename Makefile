@@ -47,6 +47,7 @@ IMAGE_REGISTRY = ghcr.io/lodia-io
 CHART_REGISTRY = ghcr.io/lodia-io/charts
 PLATFORMS = linux/amd64,linux/arm64
 KO_PUSH ?= true
+IMAGES = LODIA_IMAGE:lodia SIGNER_IMAGE:lodia-signer EXEC_IMAGE:lodia-exec
 HELM_PUSH ?= false
 RELEASE_DIR ?= work/release
 IMAGES_ENV = $(RELEASE_DIR)/images.env
@@ -56,6 +57,12 @@ GITHUB_REPO = lodia-io/lodia
 RELEASE_WORKFLOW = $(GITHUB_REPO)/.github/workflows/release.yml
 RELEASE_REF = refs/tags/$(TAG)
 VERIFY_IDENTITY = --certificate-identity https://github.com/$(RELEASE_WORKFLOW)@$(RELEASE_REF) --certificate-oidc-issuer https://token.actions.githubusercontent.com
+# One identity signs a digest once, however many commits build it: cosign verify fetches each of its signatures in turn
+# (https://github.com/sigstore/cosign/blob/v3.1.4/pkg/cosign/verify.go#L1776-L1788).
+SIGNED = signed() { \
+	cosign verify $(VERIFY_IDENTITY) $$1 && \
+	digests="$$($(CRANE) manifest $$1 | jq -r '.manifests[].digest')" && [ -n "$$digests" ] && \
+	for digest in $$digests; do cosign verify $(VERIFY_IDENTITY) $${1%@*}@$$digest || return 1; done; }
 VERIFY_ATTESTATION = -R $(GITHUB_REPO) --signer-workflow $(RELEASE_WORKFLOW) --source-ref $(RELEASE_REF)
 DRUID_SUM = $(CURDIR)/charts/etcd-druid.sha256
 SITE_DIR ?= work/docs
@@ -215,17 +222,22 @@ release-login: ## log in to the registry of IMAGE_REGISTRY as $$GITHUB_ACTOR wit
 	@printf '%s' "$$GITHUB_TOKEN" | helm registry login $(firstword $(subst /, ,$(CHART_REGISTRY))) --username "$$GITHUB_ACTOR" --password-stdin
 
 .PHONY: release-images
-release-images: ## build the three images with ko for PLATFORMS, tagged CHART_VERSION, pushed unless KO_PUSH=false, and write the reference of each by its digest to $(IMAGES_ENV); each digest is the one ko printed for the repository of that image, whatever the order of ko's output
+release-images: ## build the three images, or those of IMAGES, with ko for PLATFORMS, tagged CHART_VERSION, pushed unless KO_PUSH=false, and write the reference of each by its digest to $(IMAGES_ENV); each digest is the one ko printed for the repository of that image, whatever the order of ko's output
 	@[ -n "$(TAG)" ] || { echo "usage: make release-images TAG=vX.Y.Z [KO_PUSH=false]"; exit 1; }
 	mkdir -p $(RELEASE_DIR)
 	rm -f $(IMAGES_ENV) $(CHART_ENV)
-	refs="$$(VERSION=$(TAG) KO_DOCKER_REPO=$(IMAGE_REGISTRY) $(KO) build --push=$(KO_PUSH) --base-import-paths --platform=$(PLATFORMS) --tags=$(CHART_VERSION) ./cmd/lodia ./cmd/lodia-signer ./cmd/lodia-exec)" && \
+	refs="$$(VERSION=$(TAG) KO_DOCKER_REPO=$(IMAGE_REGISTRY) $(KO) build --push=$(KO_PUSH) --base-import-paths --platform=$(PLATFORMS) --tags=$(CHART_VERSION) $(foreach image,$(IMAGES),./cmd/$(lastword $(subst :, ,$(image)))))" && \
 	digest() { printf '%s\n' "$$refs" | awk -v repository="$(IMAGE_REGISTRY)/$$1" '{ at = index($$0, "@"); name = substr($$0, 1, at - 1); sub(/:[^\/]*$$/, "", name); if (name == repository) print substr($$0, at + 1) }'; } && \
-	for entry in LODIA_IMAGE:lodia SIGNER_IMAGE:lodia-signer EXEC_IMAGE:lodia-exec; do \
+	for entry in $(IMAGES); do \
 		digest="$$(digest $${entry#*:})"; \
 		[ "$$(printf '%s\n' "$$digest" | grep -c .)" = 1 ] && printf '%s\n' "$$digest" | grep -Eqx 'sha256:[0-9a-f]{64}' || { echo "ko printed [$$digest] for $(IMAGE_REGISTRY)/$${entry#*:}, want one digest" >&2; exit 1; }; \
 		echo "$${entry%:*}=$(IMAGE_REGISTRY)/$${entry#*:}@$$digest"; \
 	done > $(IMAGES_ENV).tmp && mv $(IMAGES_ENV).tmp $(IMAGES_ENV)
+
+.PHONY: release-digests-check
+release-digests-check: ## fail unless every image of $(IMAGES_ENV) but the operator's keeps its digest when it is built with no push under another TAG and where git finds no commit
+	GIT_DIR=/nonexistent $(MAKE) --no-print-directory release-images TAG=v0.0.1-verify KO_PUSH=false RELEASE_DIR=$(RELEASE_DIR)/again IMAGES='$(filter-out LODIA_IMAGE:%,$(IMAGES))'
+	grep -v '^LODIA_IMAGE=' $(IMAGES_ENV) | diff - $(RELEASE_DIR)/again/images.env || { echo "an image changes with the commit or the version that it is built at, so each release would restart the pods that run it"; exit 1; }
 
 .PHONY: release-chart
 release-chart: ## package the chart as version and appVersion CHART_VERSION into $(RELEASE_DIR)/lodia-CHART_VERSION.tgz, with the digests of $(IMAGES_ENV) in its values.yaml, after checking the vendored etcd-druid chart; its values.yaml must differ from the tree's in the three digest lines alone; every file in it and the archive itself are dated at the commit, with git, touch and helm push under TZ=UTC0 whatever the host's zone, so that one commit packages to one archive and pushes to one manifest; HELM_PUSH=true pushes it to oci://$(CHART_REGISTRY) and writes $(CHART_ENV) with its reference by the digest helm push prints
@@ -277,20 +289,16 @@ release-pull: ## pull the three images of $(IMAGES_ENV), every platform of each,
 	set -- $(RELEASE_DIR)/pull/chart/*.tgz && [ $$# = 1 ] && $(MAKE) --no-print-directory release-render-check CHART=$$1
 
 .PHONY: release-sign
-release-sign: ## sign keyless, with the workflow's OIDC token, each image of $(IMAGES_ENV) by its digest, its index and every image the index lists, and the chart of $(CHART_ENV) by its digest
-	. $(IMAGES_ENV) && . $(CHART_ENV) && \
-	for image in $$LODIA_IMAGE $$SIGNER_IMAGE $$EXEC_IMAGE; do cosign sign --yes --recursive $$image || exit 1; done && \
+release-sign: ## sign keyless, with the workflow's OIDC token, each image of $(IMAGES_ENV) by its digest, its index and every image the index lists, unless RELEASE_WORKFLOW at RELEASE_REF, which are release.yml and refs/tags/TAG unless set, has signed all of these already, and the chart of $(CHART_ENV) by its digest
+	. $(IMAGES_ENV) && . $(CHART_ENV) && $(SIGNED) && \
+	for image in $$LODIA_IMAGE $$SIGNER_IMAGE $$EXEC_IMAGE; do signed $$image || cosign sign --yes --recursive $$image || exit 1; done && \
 	cosign sign --yes $$CHART_IMAGE
 
 .PHONY: release-verify-signatures
 release-verify-signatures: ## run what a user runs for TAG, with DOCKER_CONFIG empty and the signer pinned to RELEASE_WORKFLOW at RELEASE_REF, which are release.yml and refs/tags/TAG unless set: cosign verify of each image's index by its digest, of each image that the index lists, and of the chart by its digest
-	. $(IMAGES_ENV) && . $(CHART_ENV) && \
+	. $(IMAGES_ENV) && . $(CHART_ENV) && $(SIGNED) && \
 	export DOCKER_CONFIG="$$(mktemp -d)" && \
-	for image in $$LODIA_IMAGE $$SIGNER_IMAGE $$EXEC_IMAGE; do \
-		cosign verify $(VERIFY_IDENTITY) $$image || exit 1; \
-		digests="$$($(CRANE) manifest $$image | jq -r '.manifests[].digest')" && [ -n "$$digests" ] || exit 1; \
-		for digest in $$digests; do cosign verify $(VERIFY_IDENTITY) $${image%@*}@$$digest || exit 1; done; \
-	done && \
+	for image in $$LODIA_IMAGE $$SIGNER_IMAGE $$EXEC_IMAGE; do signed $$image || exit 1; done && \
 	cosign verify $(VERIFY_IDENTITY) $$CHART_IMAGE
 
 .PHONY: release-verify-attestations
@@ -302,8 +310,9 @@ release-verify-attestations: ## run what a user runs for TAG, with the repositor
 .PHONY: verify-release
 verify-release: TAG = v0.0.0-verify
 verify-release: RELEASE_DIR = work/verify-release
-verify-release: ## the release's images built with no push, its chart packaged with their digests and the render check of that chart
+verify-release: ## the release's images built with no push, the check that lodia-signer and lodia-exec keep their digests under another version and where git finds no commit, the chart packaged with the digests and the render check of that chart
 	$(MAKE) --no-print-directory release-images TAG=$(TAG) KO_PUSH=false RELEASE_DIR=$(RELEASE_DIR)
+	$(MAKE) --no-print-directory release-digests-check RELEASE_DIR=$(RELEASE_DIR)
 	$(MAKE) --no-print-directory release-chart TAG=$(TAG) RELEASE_DIR=$(RELEASE_DIR)
 	$(MAKE) --no-print-directory release-render-check CHART=$(RELEASE_DIR)/lodia-$(CHART_VERSION).tgz RELEASE_DIR=$(RELEASE_DIR)
 

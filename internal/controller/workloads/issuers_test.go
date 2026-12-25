@@ -178,7 +178,7 @@ func TestDiscoveryUnsupportedStandsOnEveryPassAndHoldsNothing(t *testing.T) {
 		t.Errorf("a pass: %v", err)
 	}
 	expectIssuers(t, cp, []string{defaultIssuer}, defaultIssuer)
-	putBack := takeSecrets(t, cp, konnectivityCertificate...)
+	putBack := takeSecrets(t, cp, clusterCASecrets...)
 	passOf(t, unpublished, cp)
 	if err := expectAt(cp, g, metav1.ConditionTrue, lodiav1alpha1.ReasonDiscoveryUnsupported, note); err != nil {
 		t.Errorf("a wait: %v", err)

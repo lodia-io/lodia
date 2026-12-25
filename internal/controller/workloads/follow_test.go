@@ -56,6 +56,28 @@ func TestTheControllerManagerAndSchedulerFollowTheAPIServerAMinorApart(t *testin
 	expectVersions(t, cp, "v1.38.1 v1.38.1 v1.38.1")
 }
 
+func TestAnUpgradeToAKonnectivityThatReloadsRollsTheAPIServerOnce(t *testing.T) {
+	from, _ := versions.Latest("1.36")
+	to, _ := versions.Latest("1.37")
+	cp := controlPlane(t, loadBalancer(), func(spec *lodiav1alpha1.ControlPlaneSpec) { spec.Version = from })
+	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
+	inputsReady(t, cp)
+	for _, component := range componentNames {
+		markAvailable(t, eventuallyDeployment(t, cp, component))
+	}
+	expectVersions(t, cp, from+" "+from+" "+from)
+	before := deployment(t, cp, "kube-apiserver").Generation
+
+	setTargetVersion(t, cp, to)
+	eventuallyImages(t, cp, to, "kube-apiserver")
+	expectImagesAfterAPass(t, cp, to, "kube-apiserver")
+	upgraded := deployment(t, cp, "kube-apiserver")
+	expectFlags(t, initContainer(t, upgraded.Spec.Template.Spec, "konnectivity-server").Command, "--enable-tls-certificate-reload=true")
+	if upgraded.Generation != before+1 {
+		t.Errorf("the API server's Deployment went from generation %d to %d, want one step", before, upgraded.Generation)
+	}
+}
+
 func indexOfContainer(containers []corev1.Container, name string) int {
 	for i := range containers {
 		if containers[i].Name == name {

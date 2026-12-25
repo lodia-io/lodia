@@ -35,14 +35,14 @@ Lodia never writes `spec`: an automatic patch moves `status.target.version`.
 - **A restored etcd member** comes back at revisions that the API server has already seen, since etcd-backup-restore [does not raise them](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/snapshot/restorer/restorer.go#L240-L248).
   Until it restarts, the API server lists objects that are gone and misses new writes.
   Here the wait is the defect.
-- **A certificate that left the client CA bundle** still holds the requests that it opened, such as a watch or an `exec`, until their API server stops.
+- **A certificate that left the client CA bundle** still holds the requests that it opened, such as a watch or `exec`, until their API server stops.
   Before that a leaked credential is not cut off.
 - **Neither takes a slot.**
   No release renders them, and a limit would make repairs wait for each other.
-- **A moved endpoint** has already brought the disruption that a window would put off: until the roll, pods call the API at the old address.
-- **A renewed certificate** can wait for a release, since the old one is valid for another third of its life.
+- **A moved endpoint** has already brought the disruption that a window puts off: until the roll, pods call the API at the old address.
+- **A renewed certificate** can wait for a release, since the old one has another third of its life.
 - **`spec` has one writer, its owner.**
-  A GitOps tool would take back a version that Lodia wrote there.
+  A GitOps tool would take back what Lodia wrote there.
 
 ## Rejected
 
@@ -55,7 +55,7 @@ Lodia never writes `spec`: an automatic patch moves `status.target.version`.
 - A repair also reaches a tenant that waits for a release, if that release knows its version.
   A refused write of a file or of the Deployment does not stop it: only its annotation goes into the stored one, on which the pods restart.
 - Both repairs wait for `CertificatesReady` and `DatastoreReady`, and while a file of that Deployment is missing or another owner's, or the Deployment's write gets no answer.
-- A renewal restarts etcd and the API server outside the window, [about every eight months](../guides/rotate-credentials.md).
+- A renewal restarts etcd outside the window, and the API server where konnectivity is older than v0.37.3, [about every eight months](../guides/rotate-credentials.md).
 
 ## Code
 

@@ -15,6 +15,17 @@ const koTool = `#!/bin/sh
 cat "$KO_OUT"
 `
 
+const stampingKoTool = `#!/bin/sh
+for image in lodia lodia-signer lodia-exec; do
+	case "$image" in
+	"$NAMES_COMMIT") stamp="$(git rev-parse HEAD)" ;;
+	"$NAMES_VERSION") stamp="$VERSION" ;;
+	*) stamp="" ;;
+	esac
+	printf '%s/%s@sha256:%064d\n' "$KO_DOCKER_REPO" "$image" "$(printf '%s' "$stamp" | cksum | cut -d ' ' -f 1)"
+done
+`
+
 func TestReleaseImagesTakesEachDigestFromTheRepositoryItNames(t *testing.T) {
 	const (
 		operator = "sha256:" + "1111111111111111111111111111111111111111111111111111111111111111"
@@ -98,6 +109,25 @@ func TestReleaseImagesBuildsTwoPlatformsTaggedWithTheVersionWithoutItsV(t *testi
 			want := lines("VERSION=" + releaseTag + " KO_DOCKER_REPO=" + imageRegistry + " " + fmt.Sprintf(build, tt.push))
 			if got != want || err != nil {
 				t.Errorf("ko was called as %q and the target failed with %v and %q, want %q", got, err, output, want)
+			}
+		})
+	}
+}
+
+func TestReleaseDigestsCheckRefusesAnImageThatChangesWithTheCommitOrTheVersion(t *testing.T) {
+	for _, tt := range []struct {
+		name, stamp, changed string
+	}{
+		{name: "a signer that names its commit", stamp: "NAMES_COMMIT=lodia-signer", changed: "SIGNER_IMAGE"},
+		{name: "a lodia-exec that names its version", stamp: "NAMES_VERSION=lodia-exec", changed: "EXEC_IMAGE"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			box := newToolbox(t, map[string]string{"ko": stampingKoTool})
+
+			_, output, err := box.run(0, []string{tt.stamp}, "release-images", "release-digests-check", "TAG="+releaseTag, "KO="+box.tool("ko"))
+
+			if err == nil || !strings.Contains(output, "\n> "+tt.changed+"=") {
+				t.Errorf("want a failure that shows the other digest of %s, got %v and %q", tt.changed, err, output)
 			}
 		})
 	}

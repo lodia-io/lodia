@@ -223,3 +223,12 @@ func TestTheKonnectivityPinReplacesTheTagOfAnyReference(t *testing.T) {
 		}
 	}
 }
+
+func TestKonnectivityReloadsFromTheReleaseThatHasTheFlag(t *testing.T) {
+	for tag, want := range map[string]bool{"v0.34.0": false, "v0.36.10": false, "v0.37.2": false, "v0.37.3": true, "v0.37.10": true, "v0.38.0": true} {
+		images := versions.Images{KonnectivityServer: "registry.example:5000/kas-network-proxy/proxy-server:" + tag}
+		if got := images.KonnectivityReloads(); got != want {
+			t.Errorf("konnectivity-server %s reloads its certificate: %t, want %t", tag, got, want)
+		}
+	}
+}
