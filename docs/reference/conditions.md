@@ -179,18 +179,19 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 |---|---|
 | `Idle` | Nothing changes or waits. |
 | `RollingOut` | Pods are being replaced or are missing: the message says whose, and what waits for etcd's. If this stays, read their events. |
-| `Upgrading` | The Kubernetes version is changing, and the message says how far. |
+| `Upgrading` | The Kubernetes version is changing: the message says how far. |
 | `Maintaining` | A change that Lodia started is under way or being watched. |
 | `WaitingForWindow` | A change waits for [the window](../guides/upgrade-kubernetes.md#maintenance-windows). |
 | `WaitingForReady` | A change waits until Lodia knows whether the cluster is `Ready`. |
 | `FleetLimit` | A change waits its turn behind [other clusters](../install/upgrade.md#how-it-reaches-your-clusters). |
 | `WaitingForNodes` | An upgrade waits for kubelets more than three minor versions behind, or that Lodia cannot count. |
-| `ControllerManagerHeld` | An upgrade waits until the [silent nodes](../runbooks/nodes-cut-off.md) are back. |
+| `ControllerManagerHeld` | An upgrade waits for the [silent nodes](../runbooks/nodes-cut-off.md). |
 | `MaintenanceFailed` | A change that Lodia started [has failed](../runbooks/stuck-upgrade.md#3-if-it-was-an-update-by-lodia). |
 | `TimeZoneUnsupported` | The window's time zone is unknown. Write it like `Europe/Kyiv`. |
-| `Unsupported` | This release does not run [the version](versions.md) that the message names. Set another. |
+| `Unsupported` | This release lacks [the version](versions.md) in the message. Set another, or run a release with it. |
 
-While the cluster is not `Ready`, or a single etcd's bucket fails, a change waits, and `Progressing` carries the reason of that.
+While the cluster is not `Ready`, a change waits under that reason.
+So does a release, under `BackupFailed` of a single etcd.
 
 ## Rehearsed
 

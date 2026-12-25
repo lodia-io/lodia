@@ -248,11 +248,9 @@ func (f facts) grant(m *maintenance, c *change, p pendingChanges, w *window, req
 		m.note = waits
 		return
 	}
-	// Alone it starts only while its bucket answers (docs/decisions/etcd-druid-assumptions.md), and a release may restart it.
-	// A patch never does, and an edit of the class may be what mends the bucket.
-	backup := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionBackupReady)
-	if members == 1 && p.revision && p.class == noClass && backup != nil && backup.Reason == lodiav1alpha1.ReasonBackupFailed {
-		m.waiting = newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, backup.Reason,
+	// A release may restart etcd, a patch never does, and an edit of the class may be what mends the bucket.
+	if p.revision && p.class == noClass && f.aloneWithoutBucket() {
+		m.waiting = newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, lodiav1alpha1.ReasonBackupFailed,
 			fmt.Sprintf("%s until snapshots arrive in the bucket again, since an etcd of one member starts only while the bucket answers: mend the bucket, or give the annotation %s a new value to go on all the same",
 				p.describe(f), lodiav1alpha1.MaintainRequestedAtAnnotation))
 		return
@@ -295,7 +293,8 @@ func (f facts) atOnce(c change) bool {
 	switch {
 	case targetOf(cp) == "" || revisionOf(cp) == "":
 	case progressing == nil || progressing.ObservedGeneration < cp.Generation:
-	case c.upgrade != nil:
+	// An upgrade that has not moved the version restarts nothing yet.
+	case c.upgrade != nil && !(recorded(c.upgrade.Step) && f.aloneWithoutBucket()):
 	// From here on only the grant can bring the tenant back to Ready.
 	case (addons == nil || addons.Status != metav1.ConditionTrue) &&
 		(cp.Status.Addons == nil || cp.Status.Addons.Version == "" || addons != nil && addons.Reason == lodiav1alpha1.ReasonApplying):
@@ -304,6 +303,12 @@ func (f facts) atOnce(c change) bool {
 		return false
 	}
 	return true
+}
+
+// aloneWithoutBucket says that a restart may stop etcd: one member alone starts only while its bucket answers (docs/decisions/etcd-druid-assumptions.md).
+func (f facts) aloneWithoutBucket() bool {
+	backup := meta.FindStatusCondition(f.cp.Status.Conditions, lodiav1alpha1.ConditionBackupReady)
+	return ptr.Deref(f.rollouts[Etcd].Count.DesiredReplicas, 0) == 1 && backup != nil && backup.Reason == lodiav1alpha1.ReasonBackupFailed
 }
 
 // endpointMoved says whether status.endpoint is another than the one that the API server or the tenant is rendered for.

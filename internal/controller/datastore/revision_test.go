@@ -523,6 +523,36 @@ func TestAHeldPassCreatesAMissingEtcdFromTheFullRender(t *testing.T) {
 	}
 }
 
+func TestAHeldPassWritesTheNetworkPoliciesOfAnEtcdWhoseSnapshotsFail(t *testing.T) {
+	t.Parallel()
+	ns := namespace(t)
+	const cp = "cut-off"
+	createClass(t, newClass(cp, "Retain"))
+	heldTenant(t, ns, cp, cp, nil)
+	held := operatorAt(k8s, revision)
+	held.Datastore.Network.DNSPorts = []int32{5353}
+	for _, step := range []struct {
+		reason string
+		writes bool
+	}{
+		{lodiav1alpha1.ReasonRehearsalFailed, false},
+		{lodiav1alpha1.ReasonBackupFailed, true},
+	} {
+		buildertest.SetCondition(t, k8s, getControlPlane(t, ns, cp), lodiav1alpha1.ConditionBackupReady, metav1.ConditionFalse, step.reason, "said by the test")
+		mustPass(t, held, ns, cp)
+		wasHeld(t, ns, cp, revision)
+		for _, policy := range []string{"etcd", "etcd-compaction", "etcd-copy"} {
+			rules, err := json.Marshal(waitPolicyNamed(t, ns, cp+"-"+policy, nil).Spec.Egress)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(string(rules), `"port":5353`); got != step.writes {
+				t.Errorf("under %s a held pass left %s-%s with the new DNS port: %t, want %t", step.reason, cp, policy, got, step.writes)
+			}
+		}
+	}
+}
+
 func TestAHeldPassWritesTheNetworkPolicyOnlyWhenItIsMissing(t *testing.T) {
 	t.Parallel()
 	createClass(t, newClass("held-policy", "Retain"))

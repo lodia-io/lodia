@@ -67,6 +67,13 @@ func ofThreeMembers(ready int32, updated *int32) func(*facts) {
 	}
 }
 
+func upgradingAt(step lodiav1alpha1.UpgradeStep) func(*facts) {
+	return func(f *facts) {
+		f.cp.Spec.Version = "v1.38.1"
+		f.cp.Status.Kubernetes = &lodiav1alpha1.KubernetesStatus{Upgrade: lodiav1alpha1.UpgradeStatus{Step: step, StartTime: started}}
+	}
+}
+
 func backupReadyFalse(reason string) func(*facts) {
 	return condition(metav1.Condition{Type: lodiav1alpha1.ConditionBackupReady, Status: metav1.ConditionFalse, Reason: reason})
 }
@@ -346,6 +353,18 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut, lastHandled: "t1"}},
 		{"3: a tenant in its slot while a member of etcd is away", held(closedWindow, ofThreeMembers(2, new(int32(2))), slotted(lodiav1alpha1.ReasonMaintaining, 3)),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true}},
+		{"3: an upgrade that has not moved the version", held(closedWindow, upgradingAt(lodiav1alpha1.UpgradeStepBackup)),
+			granted{revision: revisionB, reason: lodiav1alpha1.ReasonUpgrading}},
+		{"3: not such an upgrade at its rehearsal while the bucket of a single etcd fails", held(upgradingAt(lodiav1alpha1.UpgradeStepRehearsal), func(f *facts) { f.rehearsals = 1 }, backupReadyFalse(lodiav1alpha1.ReasonBackupFailed)),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUpgrading}},
+		{"3: nor at its Backup", held(upgradingAt(lodiav1alpha1.UpgradeStepBackup), backupReadyFalse(lodiav1alpha1.ReasonBackupFailed)),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUpgrading}},
+		{"3: such an upgrade while the bucket of an etcd of three fails", held(closedWindow, upgradingAt(lodiav1alpha1.UpgradeStepBackup), ofThreeMembers(3, new(int32(3))), backupReadyFalse(lodiav1alpha1.ReasonBackupFailed)),
+			granted{revision: revisionB, reason: lodiav1alpha1.ReasonUpgrading}},
+		{"3: an upgrade that has moved the version while the bucket of a single etcd fails", held(closedWindow, backupReadyFalse(lodiav1alpha1.ReasonBackupFailed), func(f *facts) {
+			f.cp.Status.Kubernetes = &lodiav1alpha1.KubernetesStatus{Upgrade: lodiav1alpha1.UpgradeStatus{Step: lodiav1alpha1.UpgradeStepAddons, StartTime: started}}
+			f.cp.Status.Addons.Version = "v1.37.0"
+		}), granted{revision: revisionB, reason: lodiav1alpha1.ReasonUpgrading}},
 		{"3: a token while the bucket of a single etcd fails", held(backupReadyFalse(lodiav1alpha1.ReasonBackupFailed), requested("t1")),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut, lastHandled: "t1"}},
 		{"4: Unsupported is the owner's to fix", held(func(f *facts) { f.cp.Spec.Version = "v1.99.0" }),
@@ -379,6 +398,8 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 		{"5: a rollout past its deadline at rest, which rule 4 does not count", held(closedWindow, condition(pastDeadline), endpoints("203.0.113.10", "203.0.113.20")),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonFailed, message: "past the deadline"}},
 		{"5: before Ready", held(closedWindow, condition(unreachable), endpoints("203.0.113.10", "203.0.113.20")),
+			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut}},
+		{"5: before the wait for the bucket of a single etcd", held(closedWindow, backupReadyFalse(lodiav1alpha1.ReasonBackupFailed), endpoints("203.0.113.10", "203.0.113.20")),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut}},
 		{"5: before TimeZoneUnsupported", held(inWindow("13:00", "14:00", "Mars/Olympus_Mons"), endpoints("203.0.113.10", "203.0.113.20")),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonTimeZoneUnsupported}},
