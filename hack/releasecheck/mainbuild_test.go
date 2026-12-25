@@ -40,7 +40,7 @@ func TestWhatVerifySkipsInCIRunsInAnotherJob(t *testing.T) {
 	for name, job := range readWorkflow(t, ciWorkflow).Jobs {
 		for _, s := range job.Steps {
 			targets, isMake := strings.CutPrefix(s.Run, "make ")
-			if !isMake {
+			if !isMake || job.If != "" || s.If != nil {
 				continue
 			}
 			if name != verify {
