@@ -30,7 +30,7 @@ Run `kubeadm reset` on each, or switch it off.
 
 The disks, load balancers and DNS records that the cluster made in a cloud stay, too.
 A cluster that [replaces](replace.md) this one needs them.
-If you do not need them, delete its claims with the workloads that use them, its Services of type `LoadBalancer`, its Ingresses and Gateways first, while its nodes still run.
+If you do not need them, delete inside the cluster first, while its nodes run: claims with their workloads, Services of type `LoadBalancer`, Ingresses and Gateways.
 
 The cluster's [`ComponentCredential`s](access.md#for-a-component) stay.
 Delete them, too, or a new cluster of the same name gives the same components access.
