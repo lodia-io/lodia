@@ -33,7 +33,7 @@ So the new one answers requests, but its controllers wait until the old one is g
     new get namespaces
     ```
 
-3. Save the old cluster's Nodes, since the new one starts without them, and so without your labels and taints:
+3. If the old cluster still answers, save its Nodes, since the new one starts without them, and so without your labels and taints:
 
     ```sh
     kubectl --kubeconfig prod-eu.kubeconfig get nodes -o yaml > nodes.yaml
@@ -54,7 +54,7 @@ So the new one answers requests, but its controllers wait until the old one is g
 6. Run `kubeadm reset` on every old node, or switch it off: until then its pods run on and write to the same volumes.
    Then [join the nodes](join-nodes.md), give them their labels and taints back, and hand out new kubeconfigs: the new cluster has new CAs.
 
-If the old cluster is already lost, only step 3 falls away, so leave no annotations out in step 1.
+If the `ControlPlane` of the old cluster is already gone, only step 3 falls away, so leave no annotations out in step 1.
 Its disks, load balancers and DNS records are still there.
 
 If you only wanted to see that the `Backup` restores, delete the new cluster after step 2, and never release it.
@@ -105,5 +105,15 @@ Then, in this order:
     ```
 
 Until the release, delete no namespace and no Service of type `LoadBalancer`.
-Once the nodes are back, put everything back as `before.yaml` has it.
+Once the nodes are back, put everything back as the two files have it:
+
+```sh
+for file in snapshots.yaml before.yaml; do
+  kubectl patch --local -f "$file" --type merge -p '{"metadata":{"resourceVersion":null,"uid":null}}' -o json |
+    new apply --server-side --force-conflicts -f -
+done
+```
+
+Never use `kubectl replace --force` for it: that makes the claims and volumes anew, and Kubernetes then deletes the disks.
+
 Then start the components beside the cluster with the Secrets of their new credentials, and let their NetworkPolicies reach the new cluster.
