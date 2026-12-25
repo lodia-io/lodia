@@ -36,8 +36,7 @@ func (netlinkKernel) AddAddress(a HostAddress) error {
 	if err != nil {
 		return err
 	}
-	// With the global scope the kernel may take the address as the source of the node's own traffic to a pod.
-	return netlink.AddrAdd(link, &netlink.Addr{IPNet: toIPNet(a.Prefix), Label: a.Label, Scope: int(netlink.SCOPE_HOST)})
+	return netlink.AddrAdd(link, &netlink.Addr{IPNet: toIPNet(a.Prefix), Label: a.Label})
 }
 
 func (netlinkKernel) DeleteAddress(a HostAddress) error {
