@@ -29,7 +29,7 @@ kubectl --kubeconfig prod-eu.kubeconfig create clusterrolebinding team-a-admins 
 
 The fields are Kubernetes' own: its documentation covers [claims, rules and expressions](https://kubernetes.io/docs/reference/access-authn-authz/authentication/#using-authentication-configuration).
 A token that maps to a name starting with `system:` or `lodia:` is refused, so use a prefix of your own.
-On a cluster older than 1.37, use only what its own version supports: Lodia does not check that for you.
+On a cluster older than 1.37, use only what its own version supports: Lodia does not check that for you, and [its API server may not start again](#when-an-edit-does-not-take-effect).
 On 1.38 Lodia still checks by 1.37's rules, so it refuses `isMask()`, which 1.38 adds.
 [This example](../examples/README.md) maps claims with expressions, in which a list has to be written as `dyn(claims.roles)`.
 
@@ -55,6 +55,9 @@ The API server goes on with what it had, or without any provider if that would n
 The API server loads a change only once every provider in the list answers.
 Until then it goes on with what it had, and its log says `failed to update authentication config`.
 Take the provider that is gone out of the list.
+
+If its log says `failed to validate authentication config`, the list has something that the cluster's version does not support.
+Take that out at once: the API server goes on with the old list, but does not start again with this one.
 
 The metric `apiserver_authentication_config_controller_last_config_info` of the API server carries the SHA-256 of the file it uses.
 That file is in the ConfigMap `<cluster>-authentication-config`.
