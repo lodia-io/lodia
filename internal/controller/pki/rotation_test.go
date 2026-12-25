@@ -900,6 +900,10 @@ func TestARotationOfALostKeyWritesNoBundleOfItsOwnWhereTheBundleIsLostAfterItsSt
 	o := newRotation(t, cp, "rotate", 0)
 	pass(t, r, clock, cp)
 	pass(t, r, clock, cp)
+	ca, signer := stagedPair(t, cp)
+	if trusted := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey); !containsCert(trusted, ca) || !containsCert(trusted, signer) {
+		t.Fatalf("the bundle holds %v, want the staged CA and signer in it before it is lost", subjects(trusted))
+	}
 	deleteSecrets(t, cp, "dev-client-ca")
 	pass(t, r, clock, cp)
 	if b := secretsOf(t, cp)["dev-client-ca"]; b != nil {
@@ -1197,6 +1201,20 @@ func TestADepartureWhoseWriteFailsIsCompletedOnlyOnceTenantReportsTheBundleWitho
 				t.Errorf("Completed with distrustTime %v and %s on dev-cakey-client, want the time the old CA left, %s", fresh.Status.DistrustTime, distrustOn(t, readClientCAs(t, cp).key), left)
 			}
 		})
+	}
+}
+
+func TestTheTimeOfADepartureLandsInTheWriteThatEndsItsRecord(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "rotation-departure-one-write")
+	promoted(t, r, clock, cp, staged(t, r, clock, cp, newRotation(t, cp, "rotate", 0)))
+	clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
+	left := clock.Now().UTC().Truncate(time.Second)
+	r.Client = failingApply{Client: controller, secret: "dev-cakey-client"}
+	if _, err := attempt(t, r, cp); err != nil {
+		t.Fatalf("the departure left something of dev-cakey-client to a second write: %v", err)
+	}
+	if d := readClientCAs(t, cp); len(d.replaced) != 0 || !distrustOn(t, d.key).Equal(left) {
+		t.Errorf("dev-cakey-client records %v until %s, want nothing on the record and the time the old CA left, %s", subjects(d.replaced), distrustOn(t, d.key), left)
 	}
 }
 

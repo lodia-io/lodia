@@ -240,7 +240,7 @@ func (r *SampleReconciler) sample(ctx context.Context, etcd *etcddruid.Store) (m
 }
 
 // status calls Status twice on one connection, where Client.Status would dial one for each call
-// (etcd@v3.7.4 client/v3/maintenance.go#L114-L132, #L204-L215).
+// (etcd@v3.7.5 client/v3/maintenance.go#L114-L132, #L204-L215).
 // The client's own wrappers keep its call options and retries.
 func status(ctx context.Context, c *clientv3.Client, url string) (*clientv3.StatusResponse, answer, error) {
 	conn, err := c.Dial(url)

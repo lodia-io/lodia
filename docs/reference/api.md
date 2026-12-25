@@ -735,7 +735,7 @@ DatastoreStatus is the store the API server uses. Lodia writes it whole once the
 
 ### DatastoreClassStatus
 
-DatastoreClassStatus is a DatastoreClass at the generation an etcd was built from.
+DatastoreClassStatus is a DatastoreClass at the generation that every member of etcd last ran.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -1122,4 +1122,4 @@ CredentialRotationStatus is where the rotation stands.
 | `conditions` | list of [Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) | conditions include Ready. |
 | `startTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When the new credential was issued: its NotBefore plus the backdate of Lodia's certificates. The grace counts from it. |
 | `distrustTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When the old credential leaves the bundle: while the rotation is Prepared, the time its Secret records, or, for the client CA, the end of the floor before which Lodia's own clients may not be left on the old one where that is later; from then on, the time it left. |
-| `completionTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When nothing trusted the old credential any more. |
+| `completionTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When Lodia found that nothing trusts the old credential any more. |

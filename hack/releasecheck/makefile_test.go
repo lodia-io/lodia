@@ -34,6 +34,14 @@ case "${0##*/} $1" in
 esac
 exit 0
 `
+
+	goWithoutEnvtest = `#!/bin/sh
+case "$1 $2" in
+"tool setup-envtest") exit 2 ;;
+"run ./test/restorekeys/minors") echo 1.38.0 ;;
+"test "*) [ -n "$KUBEBUILDER_ASSETS" ] || echo "go $*" >> "$CALLS" ;;
+esac
+`
 )
 
 func runMakeEnv(t *testing.T, env []string, args ...string) (string, string, error) {
@@ -229,5 +237,21 @@ func TestTheMakefileVerifiesTheImagesAndTheChartOfTheRelease(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestNoSuiteRunsWhereItsKubernetesCannotBeFetched(t *testing.T) {
+	for _, target := range []string{"test-suites", "test-rest", "fleet", "restore-keys"} {
+		t.Run(target, func(t *testing.T) {
+			box := newToolbox(t, map[string]string{"go": goWithoutEnvtest})
+			env, fleet := []string{"KUBEBUILDER_ASSETS=the caller's"}, "FLEET_DIR="+box.dir
+
+			if _, output, err := box.run(0, env, target, fleet); err == nil {
+				t.Errorf("make %s ends as if its suites had passed:\n%s", target, output)
+			}
+			if ran, output, err := box.run(0, env, "--ignore-errors", target, fleet); err != nil || ran != "" {
+				t.Errorf("make %s runs suites that skip themselves, with KUBEBUILDER_ASSETS empty:\n%s%v\n%s", target, ran, err, output)
+			}
+		})
 	}
 }

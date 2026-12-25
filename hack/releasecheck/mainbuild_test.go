@@ -33,6 +33,35 @@ func TestABuildOfMainWaitsForEveryOtherJobOfCI(t *testing.T) {
 	}
 }
 
+func TestWhatVerifySkipsInCIRunsInAnotherJob(t *testing.T) {
+	const verify = "verify"
+	var skipped []string
+	ran := map[string]bool{}
+	for name, job := range readWorkflow(t, ciWorkflow).Jobs {
+		for _, s := range job.Steps {
+			targets, isMake := strings.CutPrefix(s.Run, "make ")
+			if !isMake {
+				continue
+			}
+			if name != verify {
+				for target := range strings.FieldsSeq(targets) {
+					ran[target] = true
+				}
+			} else if _, skip, skips := strings.Cut(targets, "VERIFY_SKIP="); skips {
+				skipped = strings.Fields(strings.Trim(skip, "'"))
+			}
+		}
+	}
+	if len(skipped) == 0 {
+		t.Fatalf("no VERIFY_SKIP in the job %s of %s", verify, ciWorkflow)
+	}
+	for _, target := range skipped {
+		if !ran[target] {
+			t.Errorf("the job %s of %s skips %s, and no other job runs make %s", verify, ciWorkflow, target, target)
+		}
+	}
+}
+
 func TestOnlyAPushToMainPublishesABuild(t *testing.T) {
 	w := readWorkflow(t, ciWorkflow)
 

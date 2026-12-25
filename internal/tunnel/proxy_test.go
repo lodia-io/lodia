@@ -141,7 +141,9 @@ func TestProxyRefusesAServer(t *testing.T) {
 			CommonName: "other.lodia.test", DNSNames: []string{"other.lodia.test"}, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		}, time.Now())},
 		{name: "expired", leaf: expired(t, ca, profile)},
-		{name: "with a certificate without serverAuth", leaf: client(t, ca)},
+		{name: "with a certificate without serverAuth", leaf: issue(t, ca, certs.Profile{
+			CommonName: tunnelHost, DNSNames: []string{tunnelHost}, IPAddresses: []net.IP{loopbackIP}, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		}, time.Now())},
 		{name: "on TLS 1.2", leaf: serving(t, ca), tune: func(c *tls.Config) { c.MinVersion, c.MaxVersion = tls.VersionTLS12, tls.VersionTLS12 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -937,8 +939,13 @@ func TestProxyWithoutTheTunnelSplicesAsItIsAtOnceWhileTheCADirectoryHoldsNoCA(t 
 }
 
 func TestPlainProxyCarriesAHalfCloseAndRemembersTheAddressOfItsFirstByte(t *testing.T) {
+	var arrived atomic.Bool
 	upstream := startPlainUpstream(t, func(c *net.TCPConn) {
-		if _, err := io.ReadFull(c, make([]byte, len("request."))); err != nil {
+		if _, err := io.ReadFull(c, make([]byte, len("request"))); err != nil {
+			return
+		}
+		arrived.Store(true)
+		if _, err := io.ReadFull(c, make([]byte, len("."))); err != nil {
 			return
 		}
 		if _, err := c.Write([]byte("ok")); err != nil {
@@ -964,6 +971,7 @@ func TestPlainProxyCarriesAHalfCloseAndRemembersTheAddressOfItsFirstByte(t *test
 	if _, err := c.Write([]byte("request")); err != nil {
 		t.Fatal(err)
 	}
+	eventually(t, "the request to reach the upstream", arrived.Load)
 	if f.answered.Load() != nil {
 		t.Fatal("remembered an address before any byte came from it")
 	}

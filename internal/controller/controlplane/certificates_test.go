@@ -199,12 +199,7 @@ func TestTheRotationsOfAPausedOrDeletedTenantSayWhyAndNoSecretIsWritten(t *testi
 				t.Errorf("the passes sent %q, want no Secret written", sent)
 			}
 			for _, rotation := range rotations {
-				if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(rotation), rotation); err != nil {
-					t.Fatal(err)
-				}
-				if c := meta.FindStatusCondition(rotation.Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != row.reason {
-					t.Errorf("Ready of CredentialRotation %s is %+v, want False %s", rotation.Name, c, row.reason)
-				}
+				expectTold(t, rotation, row.reason)
 			}
 		})
 	}
@@ -220,4 +215,14 @@ func rotate(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string, credentia
 		t.Fatal(err)
 	}
 	return rotation
+}
+
+func expectTold(t *testing.T, rotation *lodiav1alpha1.CredentialRotation, reason string) {
+	t.Helper()
+	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(rotation), rotation); err != nil {
+		t.Fatal(err)
+	}
+	if c := meta.FindStatusCondition(rotation.Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != reason {
+		t.Errorf("Ready of CredentialRotation %s is %+v, want False %s", rotation.Name, c, reason)
+	}
 }
