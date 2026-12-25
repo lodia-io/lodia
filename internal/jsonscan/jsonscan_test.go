@@ -198,6 +198,28 @@ func TestWalkStopsAtTheFirstErrorOfItsVisitor(t *testing.T) {
 	}
 }
 
+func TestAWalkOverAMillionEmptyObjectsAllocatesNothingForThem(t *testing.T) {
+	const objects = 1 << 20
+	list := []byte(`[` + strings.Repeat(`{},`, objects-1) + `{}]`)
+	walks := 0
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	for object := range jsonscan.Elements(list) {
+		if err := jsonscan.Walk("an object", object, func(_, _ []byte) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		walks++
+	}
+	runtime.ReadMemStats(&after)
+	if walks != objects {
+		t.Fatalf("walked %d objects, want %d", walks, objects)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 1<<16 {
+		t.Errorf("the walk over %d empty objects allocated %d bytes", objects, allocated)
+	}
+}
+
 func randomValue(rng *rand.Rand, depth int) any {
 	switch n := rng.IntN(8); {
 	case n == 0 || depth == 0 && n < 3:
