@@ -63,9 +63,12 @@ func TestUsageExitsTwo(t *testing.T) {
 		{"no mode", nil, "usage"},
 		{"an unknown mode", []string{"tunnel"}, "usage"},
 		{"a stray argument", []string{"probe", "--socket=s", "stray"}, "stray"},
-		{"serve without --hostname", []string{"serve", "--cert-dir=c", "--client-ca=a"}, "--hostname"},
-		{"serve without --cert-dir", []string{"serve", "--hostname=h", "--client-ca=a"}, "--cert-dir"},
-		{"serve without --client-ca", []string{"serve", "--hostname=h", "--cert-dir=c"}, "--client-ca"},
+		{"serve without --listen", []string{"serve", "--hostname=h", "--cert-dir=c", "--client-ca=a", "--upstream=u:1", "--health-probe-bind-address=p:1"}, "--listen"},
+		{"serve without --hostname", []string{"serve", "--listen=l:1", "--cert-dir=c", "--client-ca=a", "--upstream=u:1", "--health-probe-bind-address=p:1"}, "--hostname"},
+		{"serve without --cert-dir", []string{"serve", "--listen=l:1", "--hostname=h", "--client-ca=a", "--upstream=u:1", "--health-probe-bind-address=p:1"}, "--cert-dir"},
+		{"serve without --client-ca", []string{"serve", "--listen=l:1", "--hostname=h", "--cert-dir=c", "--upstream=u:1", "--health-probe-bind-address=p:1"}, "--client-ca"},
+		{"serve without --upstream", []string{"serve", "--listen=l:1", "--hostname=h", "--cert-dir=c", "--client-ca=a", "--health-probe-bind-address=p:1"}, "--upstream"},
+		{"serve without --health-probe-bind-address", []string{"serve", "--listen=l:1", "--hostname=h", "--cert-dir=c", "--client-ca=a", "--upstream=u:1"}, "--health-probe-bind-address"},
 		{"addr without --address", []string{"addr"}, "--address"},
 		{"addr without --address, checking", []string{"addr", "--check"}, "--address"},
 		{"addr with no IP", []string{"addr", "--address=tunnel.lodia.test"}, "--address"},
@@ -87,11 +90,13 @@ func TestUsageExitsTwo(t *testing.T) {
 		{"wait without a command", []string{"wait", "--kubeconfig=k", "--for=1m"}, "command"},
 		{"audit without --file", []string{"audit", "--position=p"}, "--file"},
 		{"audit without --position", []string{"audit", "--file=f"}, "--position"},
-		{"discovery without --url", []string{"discovery", "--namespace=n"}, "--url"},
-		{"discovery without --namespace", []string{"discovery", "--url=https://oidc.lodia.test"}, "--namespace"},
-		{"discovery with a port in --url", []string{"discovery", "--url=https://oidc.lodia.test:443", "--namespace=n"}, "--url"},
-		{"discovery with a trailing / in --url", []string{"discovery", "--url=https://oidc.lodia.test/", "--namespace=n"}, "--url"},
-		{"discovery with http in --url", []string{"discovery", "--url=http://oidc.lodia.test", "--namespace=n"}, "--url"},
+		{"discovery without --url", []string{"discovery", "--namespace=n", "--listen=l:1", "--probe-listen=p:1"}, "--url"},
+		{"discovery without --namespace", []string{"discovery", "--url=https://oidc.lodia.test", "--listen=l:1", "--probe-listen=p:1"}, "--namespace"},
+		{"discovery without --listen", []string{"discovery", "--url=https://oidc.lodia.test", "--namespace=n", "--probe-listen=p:1"}, "--listen"},
+		{"discovery without --probe-listen", []string{"discovery", "--url=https://oidc.lodia.test", "--namespace=n", "--listen=l:1"}, "--probe-listen"},
+		{"discovery with a port in --url", []string{"discovery", "--url=https://oidc.lodia.test:443", "--namespace=n", "--listen=l:1", "--probe-listen=p:1"}, "--url"},
+		{"discovery with a trailing / in --url", []string{"discovery", "--url=https://oidc.lodia.test/", "--namespace=n", "--listen=l:1", "--probe-listen=p:1"}, "--url"},
+		{"discovery with http in --url", []string{"discovery", "--url=http://oidc.lodia.test", "--namespace=n", "--listen=l:1", "--probe-listen=p:1"}, "--url"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stderr strings.Builder
@@ -109,7 +114,7 @@ func TestDiscoveryOutsideAClusterExitsOne(t *testing.T) {
 	t.Setenv("KUBERNETES_SERVICE_HOST", "")
 	t.Setenv("KUBERNETES_SERVICE_PORT", "")
 	var stderr strings.Builder
-	if code := run([]string{"discovery", "--url=https://oidc.lodia.test", "--namespace=n"}, &stderr); code != exitFailed {
+	if code := run([]string{"discovery", "--url=https://oidc.lodia.test", "--namespace=n", "--listen=l:1", "--probe-listen=p:1"}, &stderr); code != exitFailed {
 		t.Fatalf("exit %d, want %d; %s", code, exitFailed, stderr.String())
 	}
 }
@@ -117,23 +122,6 @@ func TestDiscoveryOutsideAClusterExitsOne(t *testing.T) {
 func TestHelpExitsZero(t *testing.T) {
 	if code := run([]string{"serve", "-h"}, io.Discard); code != 0 {
 		t.Fatalf("exit %d", code)
-	}
-}
-
-func TestServeDefaultsToThePortsItsPodIsRenderedWith(t *testing.T) {
-	var stderr strings.Builder
-	if code := run([]string{"serve", "-h"}, &stderr); code != 0 {
-		t.Fatalf("exit %d", code)
-	}
-	for name, value := range map[string]string{
-		"listen":                    ":6444",
-		"upstream":                  "127.0.0.1:6443",
-		"health-probe-bind-address": ":8135",
-	} {
-		want := regexp.MustCompile("-" + name + ` string\n.*\(default "` + regexp.QuoteMeta(value) + `"\)`)
-		if !want.MatchString(stderr.String()) {
-			t.Errorf("--%s does not default to %s:\n%s", name, value, stderr.String())
-		}
 	}
 }
 
