@@ -205,7 +205,7 @@ func TestTheReleaseWorkflowSetsUpTheRunnerForItsSteps(t *testing.T) {
 
 	want := []map[string]any{
 		{"fetch-depth": float64(0), "persist-credentials": false},
-		{"go-version-file": "go.mod"},
+		{"go-version-file": "go.mod", "cache": false},
 		{"cosign-release": "v3.1.4"},
 		{"version": "v4.3.1"},
 	}
