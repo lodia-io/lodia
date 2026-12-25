@@ -31,12 +31,14 @@ How an etcd looks is written once, in a `DatastoreClass` that many clusters shar
 
 | | One member | Three members |
 |---|---|---|
-| It restarts | the API pauses for about 20 seconds | nothing happens |
+| It restarts | the API pauses for about 20 seconds | a few requests may fail |
+| Its node is lost | the API is down until the node is back, or you [let its pods go](../operate/troubleshooting.md#a-node-of-the-management-cluster-is-lost) | some requests fail for up to a minute, or three minutes if an API server ran there, too |
 | It loses its disk | it comes back from the last snapshot, and the writes of the last few minutes are lost | the other two fill it again, and nothing is lost |
 | It loses its disk, and there is no bucket | the cluster starts again empty | the other two fill it again, and nothing is lost |
 | Two members are gone | | nothing can be written until [you bring the quorum back](../runbooks/etcd-quorum.md) |
 
-So give every class a [bucket for backups](../install/backups.md).
+So give every class a [bucket for backups](../install/backups.md), and keep it within reach: a single member starts only while its bucket answers.
+A member whose disk is gone for good comes back once you [delete its claim](../runbooks/etcd-quorum.md#2-bring-them-back).
 
 ## Space
 

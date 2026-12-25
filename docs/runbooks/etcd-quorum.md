@@ -10,7 +10,7 @@ Alert: [`LodiaEtcdNoLeader`](../operate/alerts.md#lodiaetcdnoleader).
 Too few members of the cluster's etcd work to agree on a write.
 The cluster's API is down, and its pods keep running.
 
-A single member that restarts shows the same for a minute and comes back by itself.
+A single member that restarts shows the same for a minute, and comes back by itself while its bucket answers.
 
 ## 1. See what the members do
 
@@ -36,6 +36,11 @@ Two working members of three are enough.
 
     On a management cluster older than 1.37, also delete the pods that still run with the old limit.
 
+- **A single one runs and does not become ready:** it starts only while its bucket answers, and the log of `backup-restore` says what is wrong.
+  Mend the bucket or its credentials, and etcd starts by itself.
+  Do not delete its disk for this: it holds what the bucket lacks.
+- **All of them are ready:** etcd works, and Lodia cannot reach it.
+  [Lodia's log](../operate/troubleshooting.md) says why after `list the etcd's members`; a network policy may stand between them.
 - **`Pending`:** their events say what they wait for.
 - **One disk is gone for good:** delete the claim and the pod of its member `<n>`, and of no other.
   The member starts on a new disk and fills up from the other two.
@@ -50,7 +55,7 @@ Two working members of three are enough.
 ## 3. If two of three disks are gone
 
 Start etcd again from its snapshots in the bucket.
-The writes of the last few minutes are lost, but the nodes and the kubeconfigs stay.
+The writes since the last snapshot are lost, but the nodes and the kubeconfigs stay.
 
 **Without a bucket, stop here:** the disk that is left is the last copy.
 
@@ -85,6 +90,8 @@ kubectl -n team-a get configmap prod-eu-etcd-config -o yaml |
   sed -e '/prod-eu-etcd-[12]:$/d' -e '/- https:..prod-eu-etcd-[12]\./d' -e 's/,prod-eu-etcd-[12]=[^,]*//g' |
   kubectl replace -f -
 ```
+
+If the `wait` runs out, a pod sits on a lost node: [let it go](../operate/troubleshooting.md#a-node-of-the-management-cluster-is-lost), and begin again at the `wait`.
 
 Start one member, which restores itself, and then let etcd-druid add the other two:
 

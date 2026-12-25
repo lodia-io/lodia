@@ -5,7 +5,7 @@ description: "Back up the etcd of every hosted cluster to a bucket all the time:
 # Store backups
 
 With a bucket, Lodia saves the etcd of every cluster all the time: everything once a day, and the changes every five minutes.
-An etcd that loses its only disk comes back from there by itself, and only the last few minutes are lost.
+An etcd that loses its only disk comes back from there once you [delete its claim](../runbooks/etcd-quorum.md#2-bring-them-back), and only the last few minutes are lost.
 
 ## Give a class a bucket
 
@@ -41,7 +41,7 @@ The keys of the Secret differ for each: etcd-backup-restore has [an example of e
 |---|---|---|
 | `fullSnapshotSchedule` | `0 0 * * *` | when everything is saved |
 | `deltaSnapshotPeriodSeconds` | `300` | how often the changes are, and so how much a restore can lose |
-| `retention.fullSnapshots` | `7` without `retention` | how many full ones stay, the newest; those of a `Backup` and of a restart of etcd count, too |
+| `retention.fullSnapshots` | `7` without `retention` | how many full ones stay, the newest; a `Backup` and a change of etcd's image or members take one, too |
 
 Once a day Lodia [restores the snapshots of every cluster](../concepts/rehearsed-restores.md), and `BackupReady` of the cluster says whether that worked.
 The alert [`LodiaBackupNotReady`](../operate/alerts.md#lodiabackupnotready) fires when it did not, or when snapshots stop arriving.
@@ -75,6 +75,7 @@ These credentials reach the snapshots of every cluster on the class, so [guard t
    Every cluster that is not paused gets them at once, and nothing restarts.
    An edit of the old Secret can go unnoticed for an hour.
 2. Wait until the container `backup-restore` of every cluster's etcd logs, after your change, `Updated the snapstore object with new credentials` and then `Successfully saved delta snapshot`.
+   With `deltaSnapshotPeriodSeconds: 0` it is a `full snapshot`, up to a day later.
    It logs the same after every start, so look at the time.
    Of three members only the one that leads logs it.
 3. Revoke the old keys.
@@ -90,6 +91,7 @@ A `Backup` meanwhile waits until every member saves to the new place.
 
 Lodia forgets the old bucket.
 Keep it and its keys until `BackupReady` of every cluster is true and its message names the new place.
+A `Backup` from before the move needs both longer: only a class of its own that names the old bucket restores it.
 With trial restores turned off, `BackupReady` says nothing about the new bucket.
 Look there for a file `Full-…` under the `prefix` of each cluster's `status.snapshots`.
 A cluster that has not moved saves to the old one alone, and a single etcd does not start without it.
