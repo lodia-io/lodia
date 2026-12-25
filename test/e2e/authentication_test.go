@@ -47,8 +47,6 @@ const (
 	platformOIDCIssuers = "lodia-e2e-oidc"
 )
 
-// testIssuers are OIDC issuers at paths of one Service, oidcissuer in the
-// namespace, each with a key of the test's.
 type testIssuers struct {
 	namespace string
 	ca        *certs.Certificate
@@ -76,8 +74,6 @@ func (is *testIssuers) url(path string) string { return "https://" + is.host() +
 
 func base64URL(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
 
-// files are the discovery documents and keys the issuer serves, by the key of
-// the ConfigMap that holds them and the path it is mounted at.
 func (is *testIssuers) files(t *testing.T) (map[string]string, []corev1.KeyToPath) {
 	t.Helper()
 	data := map[string]string{}
@@ -153,8 +149,6 @@ func (is *testIssuers) authenticators(t *testing.T, path string) []lodiav1alpha1
 	}}
 }
 
-// verbatim is an authenticator of the issuer verbatim that maps the claims
-// sub and groups as they are.
 func (is *testIssuers) verbatim(t *testing.T) lodiav1alpha1.JWTAuthenticator {
 	t.Helper()
 	ca, err := certs.CertPEM(is.ca.Cert)
@@ -182,8 +176,6 @@ func (is *testIssuers) onControlPlane(t *testing.T, path string) lodiav1alpha1.J
 	}
 }
 
-// deploy runs the issuer behind the Service oidcissuer of its namespace, which
-// it creates through c, on node unless it is empty.
 func (is *testIssuers) deploy(ctx context.Context, t *testing.T, c client.Client, image reference.NamedTagged, node string) {
 	t.Helper()
 	serving, err := is.ca.Issue(certs.Profile{CommonName: is.host(), DNSNames: []string{is.host()}, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}, time.Now(), 24*time.Hour)
@@ -264,8 +256,6 @@ func login(ctx context.Context, access *tenantAccess, token string) (authenticat
 	return review.Status.UserInfo, nil
 }
 
-// apiServers are the API server's pods, by name, with their UIDs and restart
-// counts.
 func apiServers(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey) map[string]string {
 	t.Helper()
 	pods := &corev1.PodList{}
@@ -285,8 +275,6 @@ func apiServers(ctx context.Context, t *testing.T, k8s client.Client, key client
 	return out
 }
 
-// loadedHash is the hash of the authentication configuration that an API
-// server pod serves, read from its metrics through a port-forward.
 func loadedHash(ctx context.Context, t *testing.T, cfg *envconf.Config, access *tenantAccess, pod *corev1.Pod) string {
 	t.Helper()
 	address, stop := forward(t, cfg.Client().RESTConfig(), pod, 6443)

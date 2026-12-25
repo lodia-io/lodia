@@ -603,9 +603,6 @@ type gateExit struct {
 	Seconds    float64 `json:"seconds"`
 }
 
-// gatesExited waits until konnectivity-gate has logged its exit in every API
-// server pod that is not among before and not being deleted, at least one,
-// logs each exit, and wants each on the agents.
 func gatesExited(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client.Client, key client.ObjectKey, before map[types.UID]bool) {
 	t.Helper()
 	logs := kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig()).CoreV1().Pods(key.Namespace)
@@ -1167,14 +1164,13 @@ func loadImage(ctx context.Context, t *testing.T, kubeconfig, node string, image
 	if err != nil || len(nodes) == 0 {
 		t.Fatalf("the nodes of kind cluster %s: %d, %v", cluster, len(nodes), err)
 	}
-	// The export is local: through the transfer API, ctr exits while a
-	// goroutine still writes the end of the archive
-	// (https://github.com/containerd/containerd/blob/v2.3.4/core/transfer/archive/exporter.go#L119-L125).
-	// The archive stays outside /tmp, a tmpfs on both nodes, which docker cp
-	// cannot reach.
-	archive, local := "/root/"+apiLoop+".tar", filepath.Join(t.TempDir(), apiLoop+".tar")
+	const (
+		waitsForTheWholeArchive = "--local"
+		dirThatDockerCpReaches  = "/root/"
+	)
+	archive, local := dirThatDockerCpReaches+apiLoop+".tar", filepath.Join(t.TempDir(), apiLoop+".tar")
 	for _, args := range [][]string{
-		{"exec", nodes[0].String(), "ctr", "--namespace=k8s.io", "images", "export", "--local", archive, image.String()},
+		{"exec", nodes[0].String(), "ctr", "--namespace=k8s.io", "images", "export", waitsForTheWholeArchive, archive, image.String()},
 		{"cp", nodes[0].String() + ":" + archive, local},
 		{"cp", local, node + ":" + archive},
 		{"exec", node, "ctr", "--namespace=k8s.io", "images", "import", "--digests", archive},
@@ -1228,7 +1224,7 @@ func startLoops(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s clie
 	inside.Spec.NodeName = node
 	create(ctx, t, k8s, outside)
 	create(ctx, t, access.client, inside)
-	serveWebhook(ctx, t, access, node)
+	serveWebhookBehindTheTunnel(ctx, t, access, node)
 	writer := loopPod(key.Namespace, writeLoop, apiLoop, image, endpoint, "--write="+writeLoop+"/"+apiLoop)
 	create(ctx, t, k8s, writer)
 	management := kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig())
@@ -1239,11 +1235,7 @@ func startLoops(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s clie
 	}
 }
 
-// serveWebhook runs agnhost's webhook on node behind a Service and makes its
-// /configmaps the fail-closed webhook of every write of a ConfigMap in the
-// namespace writeLoop, so that kube-apiserver calls it through konnectivity;
-// the write loop's ConfigMap exists before the webhook applies.
-func serveWebhook(ctx context.Context, t *testing.T, access *tenantAccess, node string) {
+func serveWebhookBehindTheTunnel(ctx context.Context, t *testing.T, access *tenantAccess, node string) {
 	t.Helper()
 	host := writeLoop + "." + writeLoop + ".svc"
 	ca, err := certs.NewCA(writeLoop, time.Now(), 24*time.Hour)

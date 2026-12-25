@@ -201,7 +201,6 @@ func inNewestWords(err error) string {
 	return olderTooFew.ReplaceAllString(said, "Too few: 0: must have at least 1 item")
 }
 
-// TestEveryPrinterColumnReadsAFieldOfItsSchema finds each printer column's JSONPath, up to its first filter, in its CRD's schema.
 func TestEveryPrinterColumnReadsAFieldOfItsSchema(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join("..", "..", "api", "crds", "*.yaml"))
 	if err != nil || len(files) == 0 {
@@ -948,7 +947,6 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 	}
 }
 
-// TestFeatureGatesRefuseAllAlphaAndAllBetaAndAdmitAGateByName refuses AllAlpha and AllBeta, true or false, on each component, and admits a gate set by name, the controller manager's with the same on kube-apiserver.
 func TestFeatureGatesRefuseAllAlphaAndAllBetaAndAdmitAGateByName(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
@@ -976,7 +974,6 @@ func TestFeatureGatesRefuseAllAlphaAndAllBetaAndAdmitAGateByName(t *testing.T) {
 	}
 }
 
-// TestAControllerManagerGateHasTheSameValueOnKubeAPIServer refuses a gate of the controller manager that kube-apiserver lacks or sets otherwise, naming the first such gate by name, and admits it at the same value.
 func TestAControllerManagerGateHasTheSameValueOnKubeAPIServer(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
@@ -1042,7 +1039,6 @@ func TestAControllerManagerGateHasTheSameValueOnKubeAPIServer(t *testing.T) {
 	}
 }
 
-// TestAFeatureGateIsKeyedByItsBareName refuses, on each component, a key that is not a gate's bare name, the prefixed names of the gates other rules name among them, and admits a bare name with digits.
 func TestAFeatureGateIsKeyedByItsBareName(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
@@ -1188,7 +1184,6 @@ func TestExtraArgsRefuseBindAddressInEverySpellingAndMode(t *testing.T) {
 	}
 }
 
-// TestTheEncryptionProviderCannotChange holds the provider an object was created with, an absent one counting as secretbox.
 func TestTheEncryptionProviderCannotChange(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
@@ -2403,7 +2398,6 @@ func TestKubeconfigRequestValidation(t *testing.T) {
 	}
 }
 
-// TestDatastoreClassDefaults takes a delta snapshot every 300 seconds when a class names no period.
 func TestDatastoreClassDefaults(t *testing.T) {
 	needsEnvtest(t)
 	obj := example(t, "datastoreclass.yaml", "defaults")

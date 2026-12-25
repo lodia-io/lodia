@@ -1,9 +1,6 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package fleet runs the operator against a synthetic fleet of ControlPlanes
-// on envtest, with their tenants and the management cluster's other
-// controllers stood in for, and measures what it costs.
 package fleet
 
 import (
@@ -41,15 +38,10 @@ import (
 )
 
 const (
-	// tenantsEnv is the size of the fleet; the test runs only when it is set.
 	tenantsEnv = "LODIA_FLEET_TENANTS"
-	// hangingEnv is the share of the fleet whose tenants hang, 0.1 when unset.
 	hangingEnv = "LODIA_FLEET_HANGING"
-	// delayEnv is how long a request to the API server waits before the operator sends it, from half of that to one and a half, at random.
-	// No watch waits, and with a delay the test only creates the fleet.
-	delayEnv = "LODIA_FLEET_DELAY"
-	// reportEnv, when set, is a file the report is also written to.
-	reportEnv = "LODIA_FLEET_REPORT"
+	delayEnv   = "LODIA_FLEET_DELAY"
+	reportEnv  = "LODIA_FLEET_REPORT"
 
 	nodesPerTenant = 3
 	restWindow     = time.Minute
@@ -61,8 +53,7 @@ const (
 	thirdVersion   = "v0.0.2-fleet"
 	defaultWave    = 10 * time.Minute
 
-	createRequestsPerTenant = 160
-	// Where nothing changes the operator only opens its watches again, whatever the size of the fleet.
+	createRequestsPerTenant   = 160
 	idleRequests              = 30
 	healthPassP99             = 10 * time.Second
 	liveHeap                  = 32 << 20
@@ -71,13 +62,10 @@ const (
 	waveRequestsPerTenant     = 45
 	waveStatusWritesPerTenant = 8
 	boundedRSS                = 1536 << 20
-	// The bounds of a creation with a delay are for the fleet of nightly-fleet's second job, 40 tenants at 80ms.
-	delayedCreateTime       = 25 * time.Second
-	statusWritesPerConflict = 50
+	delayedCreateTime         = 25 * time.Second
+	statusWritesPerConflict   = 50
 )
 
-// periodic are the controllers that pass every tenant on a period of their
-// own, which a settled fleet keeps doing.
 var periodic = []string{health.Name, health.NodesName, datastore.SampleName, tenant.Name}
 
 func TestMain(m *testing.M) {
@@ -218,7 +206,7 @@ func (f *fleet) create(from, to int) {
 		counts(d.reconciles, 0), d.requests[statusWrites], float64(d.requests[statusWrites])/float64(n), float64(d.requests[statusWrites])/took.Seconds(), busiest, counts(d.conflicts, 0))
 	if f.settings.Delay > 0 {
 		if ready > delayedCreateTime {
-			f.t.Errorf("with a delay the last tenant was Ready %s after the start, want at most %s: passes wait for one another", ready.Round(time.Second), delayedCreateTime)
+			f.t.Errorf("with a delay the last tenant was Ready %s after the start, want at most %s, the bound for 40 tenants at 80ms: passes wait for one another", ready.Round(time.Second), delayedCreateTime)
 		}
 		if refused := total(d.conflicts); refused*statusWritesPerConflict > d.requests[statusWrites] {
 			f.t.Errorf("with a delay the API server refused %d of %d status writes, want at most one in %d: %s", refused, d.requests[statusWrites], statusWritesPerConflict, counts(d.conflicts, 0))
@@ -415,7 +403,7 @@ func (f *fleet) rest() {
 		f.t.Errorf("at rest the operator wrote a status %d times in %s, want never", n, restWindow)
 	}
 	if n := total(d.requests); n > idleRequests {
-		f.t.Errorf("at rest the operator sent %d requests in %s, want at most %d: %s", n, restWindow, idleRequests, counts(d.requests, restWindow))
+		f.t.Errorf("at rest the operator sent %d requests in %s, want at most %d for the watches that it opens again, however many tenants it has: %s", n, restWindow, idleRequests, counts(d.requests, restWindow))
 	}
 	f.healthWithin("at rest", intervals[kindProbe+"/"+classHonest])
 	if most := uint64(liveHeap + f.size*liveHeapPerTenant); last.HeapLive > most {

@@ -87,7 +87,6 @@ func installLodia(ctx context.Context, cfg *envconf.Config) (context.Context, er
 	return ctx, images.install(ctx, cfg)
 }
 
-// lodiaImages are the images of the checkout's build, by the value of the chart that names each.
 type lodiaImages map[string]reference.NamedTagged
 
 func buildLodia(ctx context.Context, cfg *envconf.Config) (lodiaImages, error) {

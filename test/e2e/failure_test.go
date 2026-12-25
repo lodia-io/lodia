@@ -27,8 +27,6 @@ var (
 	dumped  sync.Map
 )
 
-// dumpCluster writes a dump of the cluster into E2E_DUMPS/name, once for each
-// name, where the variable is set, in place of what an earlier run left there.
 func dumpCluster(ctx context.Context, cfg *envconf.Config, name string) {
 	if dumpDir == "" {
 		return
@@ -53,17 +51,12 @@ func dumpCluster(ctx context.Context, cfg *envconf.Config, name string) {
 	fmt.Fprintf(os.Stderr, "the dump %s is in %s\n", name, dir)
 }
 
-// dumpBeforeTimeout dumps the cluster dumpMargin before the timeout of go test,
-// counted from now, which kills the process with no chance to dump after it.
 func dumpBeforeTimeout(cfg *envconf.Config, timeout time.Duration) {
 	if timeout > 0 {
 		time.AfterFunc(timeout-dumpMargin, func() { dumpCluster(context.Background(), cfg, "timeout") })
 	}
 }
 
-// dumping dumps the cluster at the first Setup func of the environment or the
-// first step that fails, before a Finish func or a teardown deletes what the
-// failure left.
 type dumping struct{ env.Environment }
 
 func (e dumping) Setup(funcs ...env.Func) env.Environment {

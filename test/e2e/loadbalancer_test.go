@@ -68,7 +68,7 @@ func TestLoadBalancerGate(t *testing.T) {
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			setup(ctx, t, cfg)
 			deletePool(ctx, t, k8s)
-			createTenant(ctx, t, k8s, direct.key, direct.class, balancer(ipHost, "", shared(ipHost)), konnectivityAt(ipHost, shared(ipHost)))
+			createTenant(ctx, t, k8s, direct.key, direct.class, balancer(ipHost, "", sharedAtANamedAddress(ipHost)), konnectivityAt(ipHost, sharedAtANamedAddress(ipHost)))
 			return ctx
 		}).
 		Assess("with no pool the Service has no address, and status.endpoint is host:443 with the tenant built, LoadBalancerReady False, WaitingForLoadBalancer", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -208,7 +208,7 @@ func TestLoadBalancerGate(t *testing.T) {
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			setup(ctx, t, cfg)
 			createPool(ctx, t, k8s)
-			createTenant(ctx, t, k8s, byName.key, byName.class, balancer(nameHost, "", shared(nameShared)), konnectivityAt(nameHost, shared(nameShared)))
+			createTenant(ctx, t, k8s, byName.key, byName.class, balancer(nameHost, "", sharedAtANamedAddress(nameShared)), konnectivityAt(nameHost, sharedAtANamedAddress(nameShared)))
 			return ctx
 		}).
 		Assess("the endpoint is the name before any record exists: LoadBalancerReady is Ready, and Reachable fails until the name resolves", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -372,11 +372,7 @@ func konnectivityAt(host string, annotations map[string]string) func(*lodiav1alp
 	}
 }
 
-// shared are the annotations of each of a tenant's two Services that share
-// address: MetalLB colocates Services of one sharing key only at an address
-// they name, or at one it picks that happens to fit both
-// (https://github.com/metallb/metallb/blob/v0.16.2/internal/allocator/allocator.go#L717-L764).
-func shared(address string) map[string]string {
+func sharedAtANamedAddress(address string) map[string]string {
 	return map[string]string{metallbAnnotation: address, metallbSharing: address}
 }
 
