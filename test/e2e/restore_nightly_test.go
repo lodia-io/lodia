@@ -78,15 +78,15 @@ func TestOneMemberRestoredThroughDeltas(t *testing.T) {
 	f := features.New("nightly on kind: a one-member tenant that loses its volume is restored from the store through delta snapshots").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
-			startStore(ctx, t, k8s)
+			plainStore.start(ctx, t, k8s)
 			create(ctx, t, k8s, &lodiav1alpha1.DatastoreClass{
 				ObjectMeta: metav1.ObjectMeta{Name: deltasClass},
 				Spec: lodiav1alpha1.DatastoreClassSpec{
 					Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("8Gi"), ReclaimPolicy: "Retain"},
 					Backup: lodiav1alpha1.EtcdBackup{
 						Store: lodiav1alpha1.BackupStore{
-							Provider: "S3", Bucket: s3Bucket, Prefix: "e2e-deltas", Endpoint: s3Endpoint,
-							SecretRef: lodiav1alpha1.SecretReference{Name: s3Secret, Namespace: operatorNamespace},
+							Provider: "S3", Bucket: s3Bucket, Prefix: "e2e-deltas", Endpoint: plainStore.endpoint(),
+							SecretRef: lodiav1alpha1.SecretReference{Name: plainStore.secret, Namespace: operatorNamespace},
 						},
 						DeltaSnapshotPeriodSeconds: new(int32(10)),
 					},
@@ -430,14 +430,14 @@ func TestOneMemberRestoredThroughDeltas(t *testing.T) {
 			}
 			var missing string
 			until(ctx, t, 3*time.Minute, "three deltas after the last full snapshot", func(ctx context.Context) error {
-				deltas := deltasAfterTheLastFull(listed(ctx, t, k8s, logs, s3Namespace, s3Endpoint, "list-objects-v2", cp.Status.Snapshots.Prefix, "Contents[].Key"))
+				deltas := deltasAfterTheLastFull(listed(ctx, t, k8s, logs, plainStore, "list-objects-v2", cp.Status.Snapshots.Prefix, "Contents[].Key"))
 				if len(deltas) < 3 {
 					return fmt.Errorf("the deltas %v", deltas)
 				}
 				missing = deltas[1]
 				return nil
 			})
-			runAWS(ctx, t, k8s, "lose-a-delta", "s3", "rm", "s3://"+s3Bucket+"/"+missing)
+			plainStore.aws(ctx, t, k8s, "lose-a-delta", "s3", "rm", "s3://"+s3Bucket+"/"+missing)
 			t.Logf("%s is deleted", missing)
 			rehearseAgain(ctx, t, k8s, key)
 			rehearsalSays(ctx, t, k8s, key, 16*time.Minute, metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed, "found the snapshots and failed to restore them")

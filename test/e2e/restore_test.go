@@ -12,7 +12,6 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
@@ -33,7 +32,6 @@ import (
 
 	"github.com/distribution/reference"
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
-	clientv3 "go.etcd.io/etcd/client/v3"
 	appsv1 "k8s.io/api/apps/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -120,15 +118,15 @@ func TestRestoreGate(t *testing.T) {
 				t.Fatalf("%s is not of %s, the version of the node image: check the smoke subset against that version's conformance.yaml and pin its conformance image", conformanceImage, kindNodeVersion(t))
 			}
 			k8s = newClient(t, cfg)
-			startStore(ctx, t, k8s)
+			plainStore.start(ctx, t, k8s)
 			create(ctx, t, k8s, &lodiav1alpha1.DatastoreClass{
 				ObjectMeta: metav1.ObjectMeta{Name: restoreClass},
 				Spec: lodiav1alpha1.DatastoreClassSpec{
 					Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("8Gi"), ReclaimPolicy: "Retain"},
 					Backup: lodiav1alpha1.EtcdBackup{
 						Store: lodiav1alpha1.BackupStore{
-							Provider: "S3", Bucket: s3Bucket, Prefix: "e2e", Endpoint: s3Endpoint,
-							SecretRef: lodiav1alpha1.SecretReference{Name: s3Secret, Namespace: operatorNamespace},
+							Provider: "S3", Bucket: s3Bucket, Prefix: "e2e", Endpoint: plainStore.endpoint(),
+							SecretRef: lodiav1alpha1.SecretReference{Name: plainStore.secret, Namespace: operatorNamespace},
 						},
 						DeltaSnapshotPeriodSeconds: new(int32(10)),
 					},
@@ -269,7 +267,7 @@ func TestRestoreGate(t *testing.T) {
 			}
 			sourcePrefix := path.Join("e2e", string(ns.UID), "controlplanes", string(source.UID))
 			oldest, last := "", int64(math.MaxInt64)
-			for object := range strings.FieldsSeq(string(awsOutput(ctx, t, k8s, logs, "list-"+unsealed.Name, "s3api", "list-objects-v2", "--bucket", s3Bucket, "--prefix", sourcePrefix+"/", "--query", "Contents[].Key", "--output", "text"))) {
+			for object := range strings.FieldsSeq(string(plainStore.awsOutput(ctx, t, k8s, logs, "list-"+unsealed.Name, "s3api", "list-objects-v2", "--bucket", s3Bucket, "--prefix", sourcePrefix+"/", "--query", "Contents[].Key", "--output", "text"))) {
 				name := strings.Split(path.Base(object), "-")
 				if len(name) != 4 || name[0] != "Full" {
 					continue
@@ -282,8 +280,8 @@ func TestRestoreGate(t *testing.T) {
 				t.Fatalf("no full snapshot under %s", sourcePrefix)
 			}
 			copyPrefix := unsealed.Status.Snapshots.Prefix
-			runAWS(ctx, t, k8s, "empty-"+unsealed.Name, "s3", "rm", "--recursive", "s3://"+s3Bucket+"/"+copyPrefix+"/")
-			runAWS(ctx, t, k8s, "older-"+unsealed.Name, "s3", "cp", "s3://"+s3Bucket+"/"+oldest, "s3://"+s3Bucket+"/"+copyPrefix+"/"+strings.TrimPrefix(oldest, sourcePrefix+"/"))
+			plainStore.aws(ctx, t, k8s, "empty-"+unsealed.Name, "s3", "rm", "--recursive", "s3://"+s3Bucket+"/"+copyPrefix+"/")
+			plainStore.aws(ctx, t, k8s, "older-"+unsealed.Name, "s3", "cp", "s3://"+s3Bucket+"/"+oldest, "s3://"+s3Bucket+"/"+copyPrefix+"/"+strings.TrimPrefix(oldest, sourcePrefix+"/"))
 			places()
 			until(ctx, t, 5*time.Minute, "the Backup whose copy lacks its seal is Failed", func(ctx context.Context) error {
 				if err := k8s.Get(ctx, client.ObjectKeyFromObject(unsealed), unsealed); err != nil {
@@ -311,19 +309,20 @@ func TestRestoreGate(t *testing.T) {
 				Spec:       restoreSpec(t, lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: backup.Name}}),
 			})
 			until(ctx, t, 5*time.Minute, "b's DatastoreReady=True, its status.restore naming the Backup and its source", func(ctx context.Context) error {
-				cp, _, err := conditionOf(ctx, k8s, restoredKey, lodiav1alpha1.ConditionDatastoreReady, metav1.ConditionTrue, lodiav1alpha1.ReasonReady)
+				cp, err := conditionAt(ctx, k8s, restoredKey, lodiav1alpha1.ConditionDatastoreReady, metav1.ConditionTrue, lodiav1alpha1.ReasonReady)
 				if err != nil {
 					return err
 				}
 				return restoredFrom(cp, backup, sourceUID)
 			})
 			until(ctx, t, 5*time.Minute, "b's APIServerReady=True, its controller manager held", func(ctx context.Context) error {
-				_, c, err := conditionOf(ctx, k8s, restoredKey, lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionTrue, lodiav1alpha1.ReasonReady)
+				cp, err := conditionAt(ctx, k8s, restoredKey, lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionTrue, lodiav1alpha1.ReasonReady)
 				if err != nil {
 					return err
 				}
-				if held := "kube-controller-manager is held at 0 replicas until the restore is released: spec.restoreFrom.release is Pending"; !strings.Contains(c.Message, held) {
-					return fmt.Errorf("APIServerReady's message lacks %q: %s", held, c.Message)
+				held := "kube-controller-manager is held at 0 replicas until the restore is released: spec.restoreFrom.release is Pending"
+				if m := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady).Message; !strings.Contains(m, held) {
+					return fmt.Errorf("APIServerReady's message lacks %q: %s", held, m)
 				}
 				return nil
 			})
@@ -331,17 +330,18 @@ func TestRestoreGate(t *testing.T) {
 				t.Error(err)
 			}
 			until(ctx, t, 3*time.Minute, "b's AddonsApplied=True", func(ctx context.Context) error {
-				_, _, err := conditionOf(ctx, k8s, restoredKey, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
+				_, err := conditionAt(ctx, k8s, restoredKey, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
 				return err
 			})
 			until(ctx, t, 3*time.Minute, "b's ControllersLeading=False, AwaitingRelease, naming the LoadBalancer Service, the PersistentVolume and the CronJob", func(ctx context.Context) error {
-				_, c, err := conditionOf(ctx, k8s, restoredKey, lodiav1alpha1.ConditionControllersLeading, metav1.ConditionFalse, lodiav1alpha1.ReasonAwaitingRelease)
+				cp, err := conditionAt(ctx, k8s, restoredKey, lodiav1alpha1.ConditionControllersLeading, metav1.ConditionFalse, lodiav1alpha1.ReasonAwaitingRelease)
 				if err != nil {
 					return err
 				}
+				m := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionControllersLeading).Message
 				for _, name := range []string{"restore-a/public", "cloud-disk", "restore-a/nightly"} {
-					if !strings.Contains(c.Message, name) {
-						return fmt.Errorf("ControllersLeading's message names no %s: %s", name, c.Message)
+					if !strings.Contains(m, name) {
+						return fmt.Errorf("ControllersLeading's message names no %s: %s", name, m)
 					}
 				}
 				return nil
@@ -512,16 +512,16 @@ func TestRestoreGate(t *testing.T) {
 				t.Fatal(err)
 			}
 			until(ctx, t, 3*time.Minute, "b's ControllersLeading=False, SourceExists", func(ctx context.Context) error {
-				_, _, err := conditionOf(ctx, k8s, restoredKey, lodiav1alpha1.ConditionControllersLeading, metav1.ConditionFalse, lodiav1alpha1.ReasonSourceExists)
+				_, err := conditionAt(ctx, k8s, restoredKey, lodiav1alpha1.ConditionControllersLeading, metav1.ConditionFalse, lodiav1alpha1.ReasonSourceExists)
 				return err
 			})
 			until(ctx, t, 3*time.Minute, "b's APIServerReady=True, held while the source exists", func(ctx context.Context) error {
-				_, c, err := conditionOf(ctx, k8s, restoredKey, lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionTrue, lodiav1alpha1.ReasonReady)
+				cp, err := conditionAt(ctx, k8s, restoredKey, lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionTrue, lodiav1alpha1.ReasonReady)
 				if err != nil {
 					return err
 				}
-				if !strings.HasSuffix(c.Message, fmt.Sprintf("until the restore is released: ControlPlane %s (UID %s), the Backup's source, exists", restoreSource, sourceUID)) {
-					return fmt.Errorf("APIServerReady's message: %s", c.Message)
+				if m := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady).Message; !strings.HasSuffix(m, fmt.Sprintf("until the restore is released: ControlPlane %s (UID %s), the Backup's source, exists", restoreSource, sourceUID)) {
+					return fmt.Errorf("APIServerReady's message: %s", m)
 				}
 				return nil
 			})
@@ -542,7 +542,7 @@ func TestRestoreGate(t *testing.T) {
 				return controllerManagerAt(ctx, k8s, restoredKey, 1)
 			})
 			until(ctx, t, 3*time.Minute, "b's ControllersLeading=True", func(ctx context.Context) error {
-				_, _, err := conditionOf(ctx, k8s, restoredKey, lodiav1alpha1.ConditionControllersLeading, metav1.ConditionTrue, lodiav1alpha1.ReasonLeading)
+				_, err := conditionAt(ctx, k8s, restoredKey, lodiav1alpha1.ConditionControllersLeading, metav1.ConditionTrue, lodiav1alpha1.ReasonLeading)
 				return err
 			})
 			until(ctx, t, 3*time.Minute, "b's Ready=True", func(ctx context.Context) error {
@@ -623,13 +623,14 @@ func TestRestoreGate(t *testing.T) {
 				Spec:       restoreSpec(t, lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: backup.Name}, Release: lodiav1alpha1.RestoreReleased}),
 			})
 			until(ctx, t, 5*time.Minute, "the new a's DatastoreReady=False, VolumesExist, naming the old a's claims", func(ctx context.Context) error {
-				_, c, err := conditionOf(ctx, k8s, key, lodiav1alpha1.ConditionDatastoreReady, metav1.ConditionFalse, lodiav1alpha1.ReasonVolumesExist)
+				cp, err := conditionAt(ctx, k8s, key, lodiav1alpha1.ConditionDatastoreReady, metav1.ConditionFalse, lodiav1alpha1.ReasonVolumesExist)
 				if err != nil {
 					return err
 				}
+				m := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady).Message
 				for _, claim := range claims.Items {
-					if !strings.Contains(c.Message, claim.Name) {
-						return fmt.Errorf("DatastoreReady's message names no %s: %s", claim.Name, c.Message)
+					if !strings.Contains(m, claim.Name) {
+						return fmt.Errorf("DatastoreReady's message names no %s: %s", claim.Name, m)
 					}
 				}
 				return nil
@@ -683,11 +684,11 @@ func TestRestoreGate(t *testing.T) {
 				t.Errorf("Backup %s went before every restore of it completed: %s", backup.Name, strings.Join(early, "; "))
 			}
 			until(ctx, t, 5*time.Minute, "the new a's DatastoreReady=True", func(ctx context.Context) error {
-				_, _, err := conditionOf(ctx, k8s, key, lodiav1alpha1.ConditionDatastoreReady, metav1.ConditionTrue, lodiav1alpha1.ReasonReady)
+				_, err := conditionAt(ctx, k8s, key, lodiav1alpha1.ConditionDatastoreReady, metav1.ConditionTrue, lodiav1alpha1.ReasonReady)
 				return err
 			})
 			until(ctx, t, 5*time.Minute, "the new a's APIServerReady=True", func(ctx context.Context) error {
-				_, _, err := conditionOf(ctx, k8s, key, lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionTrue, lodiav1alpha1.ReasonReady)
+				_, err := conditionAt(ctx, k8s, key, lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionTrue, lodiav1alpha1.ReasonReady)
 				return err
 			})
 			revived := openTenant(ctx, t, k8s, key)
@@ -728,7 +729,7 @@ func TestRestoreGate(t *testing.T) {
 			prefix := backup.Status.Snapshots.Prefix + "/"
 			logs := kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig())
 			for _, list := range [][2]string{{"list-objects-v2", "Contents[].Key"}, {"list-multipart-uploads", "Uploads[].Key"}} {
-				left := strings.Fields(string(awsOutput(ctx, t, k8s, logs, "left-"+list[0], "s3api", list[0], "--bucket", s3Bucket, "--prefix", prefix, "--query", list[1], "--output", "text")))
+				left := strings.Fields(string(plainStore.awsOutput(ctx, t, k8s, logs, "left-"+list[0], "s3api", list[0], "--bucket", s3Bucket, "--prefix", prefix, "--query", list[1], "--output", "text")))
 				if slices.ContainsFunc(left, func(object string) bool { return strings.HasPrefix(object, prefix) }) {
 					t.Errorf("%s finds under %s, once Backup %s is gone: %v", list[0], prefix, backup.Name, left)
 				}
@@ -830,11 +831,12 @@ func rehearsalSays(ctx context.Context, t *testing.T, k8s client.Client, key cli
 	t.Helper()
 	var message string
 	until(ctx, t, timeout, fmt.Sprintf("BackupReady of %s is %s, %s, with %q", key, status, reason, words), func(ctx context.Context) error {
-		_, c, err := conditionOf(ctx, k8s, key, lodiav1alpha1.ConditionBackupReady, status, reason)
+		cp, err := conditionAt(ctx, k8s, key, lodiav1alpha1.ConditionBackupReady, status, reason)
 		if err != nil {
 			return err
 		}
-		if message = c.Message; !strings.Contains(message, words) {
+		message = meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionBackupReady).Message
+		if !strings.Contains(message, words) {
 			return fmt.Errorf("BackupReady's message: %s", message)
 		}
 		return nil
@@ -853,18 +855,6 @@ func restoreSpec(t *testing.T, from lodiav1alpha1.RestoreFrom) lodiav1alpha1.Con
 		Addons:             &lodiav1alpha1.Addons{KubeProxy: &lodiav1alpha1.KubeProxy{Conntrack: &lodiav1alpha1.KubeProxyConntrack{MaxPerCore: new(int32(0))}}},
 		RestoreFrom:        from,
 	}
-}
-
-func conditionOf(ctx context.Context, k8s client.Client, key client.ObjectKey, conditionType string, status metav1.ConditionStatus, reason string) (*lodiav1alpha1.ControlPlane, *metav1.Condition, error) {
-	cp := &lodiav1alpha1.ControlPlane{}
-	if err := k8s.Get(ctx, key, cp); err != nil {
-		return nil, nil, err
-	}
-	c := meta.FindStatusCondition(cp.Status.Conditions, conditionType)
-	if c == nil || c.Status != status || c.Reason != reason || c.ObservedGeneration != cp.Generation {
-		return nil, nil, fmt.Errorf("%s of %s is %+v at generation %d", conditionType, key.Name, c, cp.Generation)
-	}
-	return cp, c, nil
 }
 
 func restoredFrom(cp *lodiav1alpha1.ControlPlane, backup *lodiav1alpha1.Backup, source types.UID) error {
@@ -954,54 +944,16 @@ func encryptionProviders(ctx context.Context, t *testing.T, k8s client.Client, n
 
 func etcdValue(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client.Client, key client.ObjectKey, etcdKey string) []byte {
 	t.Helper()
-	etcd := &druidv1alpha1.Etcd{}
-	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: contract.EtcdName(key.Name)}, etcd); err != nil {
-		t.Fatal(err)
-	}
-	refs := etcd.Spec.Etcd.ClientUrlTLS
-	if refs == nil {
-		t.Fatalf("Etcd %s has no client TLS", etcd.Name)
-	}
-	read := func(name string) *corev1.Secret {
-		secret := &corev1.Secret{}
-		if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: name}, secret); err != nil {
-			t.Fatal(err)
-		}
-		return secret
-	}
-	leaf := read(refs.ClientTLSSecretRef.Name)
-	certificate, err := tls.X509KeyPair(leaf.Data[corev1.TLSCertKey], leaf.Data[corev1.TLSPrivateKeyKey])
-	if err != nil {
-		t.Fatalf("Secret %s: %v", leaf.Name, err)
-	}
-	roots := x509.NewCertPool()
-	if bundle := read(refs.TLSCASecretRef.Name); !roots.AppendCertsFromPEM(bundle.Data[ptr.Deref(refs.TLSCASecretRef.DataKey, lodiav1alpha1.CACertKey)]) {
-		t.Fatalf("Secret %s holds no CA certificate", bundle.Name)
-	}
-	member := &corev1.Pod{}
-	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: etcd.Name + "-0"}, member); err != nil {
-		t.Fatal(err)
-	}
-	local, stop := forward(t, cfg.Client().RESTConfig(), member, druidv1alpha1.GetClientPort(etcd))
+	c, stop := dialEtcd(ctx, t, cfg, k8s, key)
 	defer stop()
-	etcdClient, err := clientv3.New(clientv3.Config{
-		Context:     ctx,
-		Endpoints:   []string{"https://" + local},
-		DialTimeout: 10 * time.Second,
-		TLS:         &tls.Config{Certificates: []tls.Certificate{certificate}, RootCAs: roots, MinVersion: tls.VersionTLS12},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = etcdClient.Close() }()
 	reading, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	got, err := etcdClient.Get(reading, etcdKey)
+	got, err := c.Get(reading, etcdKey)
 	if err != nil {
-		t.Fatalf("read %s from Etcd %s: %v", etcdKey, etcd.Name, err)
+		t.Fatalf("read %s from the etcd of %s: %v", etcdKey, key, err)
 	}
 	if len(got.Kvs) != 1 {
-		t.Fatalf("Etcd %s holds %d values under %s", etcd.Name, len(got.Kvs), etcdKey)
+		t.Fatalf("the etcd of %s holds %d values under %s", key, len(got.Kvs), etcdKey)
 	}
 	return got.Kvs[0].GetValue()
 }
