@@ -1,4 +1,5 @@
 ---
+search_title: "Prevent pod eviction when nodes go NotReady"
 description: "Nodes are NotReady after a network partition: how Lodia keeps Kubernetes from evicting healthy pods when the link breaks."
 ---
 

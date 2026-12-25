@@ -1,4 +1,5 @@
 ---
+search_title: "Test a Kubernetes upgrade on a copy of etcd first"
 description: "How Lodia tries a Kubernetes minor upgrade on a copy of the cluster's etcd first, and what such a rehearsal cannot find."
 ---
 

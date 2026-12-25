@@ -1,4 +1,5 @@
 ---
+search_title: "Hosted control planes compared: Kamaji, k0smotron, HyperShift"
 description: "Lodia beside Kamaji, HyperShift, k0smotron, Gardener, vCluster, Kubermatic KKP and k3k: the Kubernetes, the datastore and the nodes of each."
 ---
 

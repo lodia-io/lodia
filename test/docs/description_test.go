@@ -10,11 +10,14 @@ import (
 	"unicode/utf8"
 )
 
-const maxDescription = 160
+const (
+	maxDescription = 160
+	maxSearchTitle = 65
+)
 
-var description = regexp.MustCompile(`\A---\ndescription: "([^"]+)"\n---\n`)
+var head = regexp.MustCompile(`\A---\n(?:search_title: "([^"]+)"\n)?description: "([^"]+)"\n---\n`)
 
-func TestEveryPageOfTheSiteHasADescriptionOfItsOwn(t *testing.T) {
+func TestEveryPageOfTheSiteHasATitleAndADescriptionOfItsOwn(t *testing.T) {
 	site := pages(t)
 	site["reference/api.md"] = read(t, "docs", "reference", "api.md")
 	pageOf := map[string]string{}
@@ -22,17 +25,23 @@ func TestEveryPageOfTheSiteHasADescriptionOfItsOwn(t *testing.T) {
 		if name == "README.md" || name == "review-checklist.md" || strings.HasPrefix(name, "decisions/") {
 			continue
 		}
-		found := description.FindStringSubmatch(page)
+		found := head.FindStringSubmatch(page)
 		if found == nil {
 			t.Errorf("docs/%s does not open with a description in its front matter: the site would show its own one for the page", name)
 			continue
 		}
-		if n := utf8.RuneCountInString(found[1]); n > maxDescription {
+		title, description := found[1], found[2]
+		if n := utf8.RuneCountInString(title); n > maxSearchTitle {
+			t.Errorf("docs/%s: a search_title of %d characters, at most %d: a search result cuts the rest", name, n, maxSearchTitle)
+		}
+		if n := utf8.RuneCountInString(description); n > maxDescription {
 			t.Errorf("docs/%s: a description of %d characters, at most %d: a search result cuts the rest", name, n, maxDescription)
 		}
-		if other, taken := pageOf[found[1]]; taken {
-			t.Errorf("docs/%s and docs/%s have the same description", name, other)
+		for _, text := range []string{title, description} {
+			if other, taken := pageOf[text]; taken && text != "" {
+				t.Errorf("docs/%s and docs/%s have the same search_title or description", name, other)
+			}
+			pageOf[text] = name
 		}
-		pageOf[found[1]] = name
 	}
 }
