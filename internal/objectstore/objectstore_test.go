@@ -307,6 +307,7 @@ func TestTheStoresRefusalsHold(t *testing.T) {
 		{"an expired token", http.StatusBadRequest, "ExpiredToken"},
 		{"a token that is no token", http.StatusBadRequest, "InvalidToken"},
 		{"a bucket the region's constraint refuses", http.StatusBadRequest, "IllegalLocationConstraintException"},
+		{"a gateway without GetBucketVersioning", http.StatusNotImplemented, "NotImplemented"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			clean(t)
@@ -1288,6 +1289,7 @@ func TestAKeysAnswerKeepsItsRequestsIDsForTheLogAndOutOfTheQuote(t *testing.T) {
 	}{
 		{"InternalError", false},
 		{"AccessDenied", true},
+		{"InvalidRequest", true},
 	} {
 		t.Run(c.code, func(t *testing.T) {
 			clean(t)

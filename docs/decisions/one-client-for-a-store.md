@@ -38,7 +38,7 @@ Decided 2026-12-01.
 ## Consequences
 
 - A store that refuses holds the deletion until a person mends it, or keeps the snapshots with `lodia.io/keep-snapshots`.
-  It refuses by an object lock, by its permissions, or by answers that are no listing.
+  It refuses by an object lock, by its permissions, by not knowing a request, or by answers that are no listing.
 - `GetBucketVersioning` is taken at its word: a store that keeps old versions without saying so keeps them after a deletion.
 - No CI job runs against AWS.
   The gates use versitygw, with versions and without.

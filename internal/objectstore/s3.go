@@ -399,11 +399,13 @@ func done(ctx context.Context, progress Progress, err error) (Progress, error) {
 }
 
 // refusal takes a redirect as well, by which S3 answers for a bucket in another region.
+// InvalidRequest is what MinIO answers for a key under an object lock
+// (https://github.com/minio/minio/blob/RELEASE.2025-10-15T17-29-55Z/cmd/api-errors.go#L1073-L1077).
 func refusal(code string, status int) bool {
 	switch code {
 	case "AccessDenied", "AllAccessDisabled", "AccountProblem", "InvalidAccessKeyId", "SignatureDoesNotMatch", "ExpiredToken", "InvalidToken",
-		"ObjectLocked", "PermanentRedirect", "TemporaryRedirect", "AuthorizationHeaderMalformed", "IllegalLocationConstraintException":
+		"InvalidRequest", "PermanentRedirect", "TemporaryRedirect", "AuthorizationHeaderMalformed", "IllegalLocationConstraintException":
 		return true
 	}
-	return status == http.StatusUnauthorized || status == http.StatusForbidden || status >= 300 && status < 400
+	return status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusNotImplemented || status >= 300 && status < 400
 }
