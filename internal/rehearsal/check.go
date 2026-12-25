@@ -159,7 +159,7 @@ func (p program) judge(ctx context.Context, child *etcdProcess, f checkFlags) (i
 		words = append(words, fmt.Sprintf("the mark came back at revision %d", mark.Kvs[0].GetModRevision()))
 	}
 	// A request to an etcd that has ended waits for a ready connection until its timeout, so the steps end with the copy's etcd
-	// (https://github.com/etcd-io/etcd/blob/client/v3.7.4/client/v3/options.go#L26-L29).
+	// (https://github.com/etcd-io/etcd/blob/client/v3.7.5/client/v3/options.go#L26-L29).
 	// A step cut so returns an error, which the copy's end then outranks below, and never a lost key.
 	alive, cut := context.WithCancel(ctx)
 	defer cut()

@@ -919,6 +919,28 @@ func (f *credentialTenant) replaceControlPlane(t *testing.T) *lodiav1alpha1.Cont
 	return old
 }
 
+type predecessors struct {
+	client.Reader
+}
+
+func (r predecessors) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	err := r.Reader.Get(ctx, key, obj, opts...)
+	owners := obj.GetOwnerReferences()
+	for i := range owners {
+		owners[i].UID = "predecessor"
+	}
+	obj.SetOwnerReferences(owners)
+	return err
+}
+
+func TestACredentialIsIssuedWhileTheCopiesOfItsInputsAreAPredecessors(t *testing.T) {
+	f := newCredentialTenant(t, "cc-predecessor")
+	f.r.Secrets = predecessors{Reader: pkiReader}
+	cc := newCredential(t, f.cp, "predecessor", "")
+	f.pass(t, cc)
+	expectCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued, "")
+}
+
 func TestAControlPlaneMadeAgainUnderItsNameGetsNoTokenOfTheOldOne(t *testing.T) {
 	f := newCredentialTenant(t, "cc-successor")
 	cc := newCredential(t, f.cp, "successor", "")

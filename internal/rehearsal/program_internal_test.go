@@ -464,6 +464,33 @@ func TestCheckRunsTheRestoresCleanup(t *testing.T) {
 	}
 }
 
+func TestCheckSaysNothingOfACopyWhoseEtcdRefusesTheRestoresCleanup(t *testing.T) {
+	p := testProgram(t)
+	data := p.restored(t, etcdOf(t, mark(), put("/registry/minions/node-1", "{}")))
+
+	code, words := p.checked(t, data, "--quota", "1", "--restore-cleanup")
+
+	if want := "the copy's etcd refuses the restore's cleanup: "; code != exitNoAnswer || !strings.HasPrefix(words, want) {
+		t.Errorf("check ended with %d and %q, want %d and %q", code, words, exitNoAnswer, want)
+	}
+}
+
+func TestACleanupThatFailsSaysNothingOfTheCopy(t *testing.T) {
+	copied, err := dial(freeURL(t), "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = copied.Close() })
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	code, words := cleanUp(ctx, copied, markValue)
+
+	if want := "the restore's cleanup: "; code != exitNoAnswer || !strings.HasPrefix(words, want) {
+		t.Errorf("the cleanup ended with %d and %q, want %d and %q", code, words, exitNoAnswer, want)
+	}
+}
+
 func TestAnEtcdThatEndsDuringAStepDoesNotStart(t *testing.T) {
 	p := testProgram(t)
 	data := p.restored(t, etcdOf(t, mark()))

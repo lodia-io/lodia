@@ -79,7 +79,10 @@ kubectl --kubeconfig prod-eu.kubeconfig -n kube-system get pods -l k8s-app=konne
 If the agents run and do not connect, the nodes cannot reach the second port or name of the endpoint.
 [Join nodes](../guides/join-nodes.md#what-a-node-needs) lists what they need.
 
-## Nodes turn `NotReady` after the endpoint changed
+## Nodes go silent after the endpoint changed
+
+`ControllerManagerHeld` says `NodesSilent`, and the nodes still read `Ready`, because Lodia [has stopped what would mark them](../concepts/silent-nodes.md).
+A single node turns `NotReady`, and so does every node if the hold is turned off.
 
 A kubelet goes on calling the address with which it joined.
 On every node, put the one from `status.endpoint.apiServer` into `server` in `/etc/kubernetes/kubelet.conf`, and restart the kubelet.

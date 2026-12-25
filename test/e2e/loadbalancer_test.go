@@ -565,17 +565,24 @@ func (b *balanced) close(ctx context.Context, t *testing.T, k8s client.Client) {
 	if k8s == nil {
 		return
 	}
+	if !t.Failed() {
+		err := eventually(ctx, time.Minute, "ControlPlane "+b.key.String()+" is Ready before its deletion", func(ctx context.Context) error {
+			return controlPlaneReady(ctx, k8s, b.key, &lodiav1alpha1.ControlPlane{})
+		})
+		if err != nil {
+			t.Error(err)
+		}
+	}
 	if b.node != "" {
 		if _, err := docker(ctx, "rm", "--force", "--volumes", b.node); err != nil {
 			t.Error(err)
 		}
 	}
-	served := controlPlaneReady(ctx, k8s, b.key, &lodiav1alpha1.ControlPlane{}) == nil
 	if err := client.IgnoreNotFound(deleteControlPlane(ctx, k8s, b.key)); err != nil {
 		t.Error(err)
 		return
 	}
-	if served {
+	if !t.Failed() {
 		if err := b.balancersGoFirst(ctx, k8s); err != nil {
 			t.Error(err)
 		}

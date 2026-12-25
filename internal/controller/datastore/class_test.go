@@ -682,6 +682,7 @@ func TestAHeldPassGivesTheCredentialsHoldItsReason(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustPass(t, operatorAt(k8s, revision), ns, cp)
+	wasHeld(t, ns, cp, revision)
 	want := "; DatastoreClass " + cp + " is held: its credentials Secret " + credentialsNamespace + "/s3 is missing"
 	if message := trueWith(t, ns, cp, lodiav1alpha1.ReasonSecretNotFound); !strings.HasSuffix(message, want) {
 		t.Errorf("under the operator hold DatastoreReady says %q, want it to end with %q", message, want)
@@ -896,6 +897,7 @@ func TestTheCapNoteStaysWhileAClassEditWaits(t *testing.T) {
 	}
 	holdReleases(t, ns, cp)
 	mustPass(t, operatorAt(k8s, nextRevision), ns, cp)
+	wasHeld(t, ns, cp, nextRevision)
 	if message := readyMessage(t, ns, cp); !strings.HasSuffix(message, want) {
 		t.Errorf("while an edit waits under the operator hold DatastoreReady says %q, want it to end with %q", message, want)
 	}
@@ -1033,4 +1035,5 @@ func TestAnEtcdAPersonTookTheQuotaFromNotesNoCap(t *testing.T) {
 			t.Errorf("an Etcd without a quota under operator %s notes %q", operator, message)
 		}
 	}
+	wasHeld(t, ns, cp, nextRevision)
 }
