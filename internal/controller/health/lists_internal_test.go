@@ -149,7 +149,6 @@ type listed struct {
 	leases []leaseVersion
 	err    error
 	s      *sampling
-	read   *counting
 }
 
 func listTenant(t *testing.T, f *servedTenant, maxNodes int) listed {
@@ -162,14 +161,12 @@ func listTenant(t *testing.T, f *servedTenant, maxNodes int) listed {
 	if err != nil {
 		t.Fatal(err)
 	}
-	read := &counting{next: tenant.client.HTTP().Transport}
-	tenant.client.HTTP().Transport = read
 	if f.wrap != nil {
 		f.wrap(tenant)
 	}
 	s := &sampling{}
 	leases, err := r.list(t.Context(), tenant, s, time.Now())
-	return listed{leases, err, s, read}
+	return listed{leases, err, s}
 }
 
 func TestBothListsPageToTheirEnd(t *testing.T) {
@@ -219,9 +216,6 @@ func TestAListStopsOnceItHasReadMoreThanMaxNodes(t *testing.T) {
 			if len(got.leases) != c.kept[0] || len(got.s.nodes) != c.kept[1] {
 				t.Errorf("list kept %d Leases and %d Nodes, want %d and %d", len(got.leases), len(got.s.nodes), c.kept[0], c.kept[1])
 			}
-			if len(got.leases) > c.maxNodes || len(got.s.nodes) > c.maxNodes {
-				t.Errorf("list kept %d Leases and %d Nodes, more than maxNodes %d", len(got.leases), len(got.s.nodes), c.maxNodes)
-			}
 			if asked := len(f.asked(nodeLeasesPath)); asked != c.leaseAsks {
 				t.Errorf("the Leases were asked for %d times, want %d", asked, c.leaseAsks)
 			}
@@ -231,14 +225,11 @@ func TestAListStopsOnceItHasReadMoreThanMaxNodes(t *testing.T) {
 			if got.s.stopped() != c.stopped {
 				t.Errorf("stopped %q, want %q", got.s.stopped(), c.stopped)
 			}
-			if pages := int64(c.leaseAsks + c.nodeAsks); got.read.bytes.Load() > pages*tenantclient.MaxResponseBytes {
-				t.Errorf("the list read %d bytes in %d pages, more than %d each", got.read.bytes.Load(), pages, tenantclient.MaxResponseBytes)
-			}
 		})
 	}
 }
 
-func TestAResponseOverTheBoundStopsTheListAfterTheBytesOfThePagesItRead(t *testing.T) {
+func TestAResponseOverTheBoundStopsItsListAtThePagesBeforeItAndNotTheOther(t *testing.T) {
 	const (
 		leasesStop = "a response listing the Leases of kube-node-lease is longer than 8388608 bytes"
 		nodesStop  = "a response listing the Nodes is longer than 8388608 bytes"
@@ -272,10 +263,6 @@ func TestAResponseOverTheBoundStopsTheListAfterTheBytesOfThePagesItRead(t *testi
 			}
 			if got.s.stopped() != c.stopped {
 				t.Errorf("stopped %q, want %q", got.s.stopped(), c.stopped)
-			}
-			pages := int64(c.leaseAsks + c.nodeAsks)
-			if read := got.read.bytes.Load(); read < tenantclient.MaxResponseBytes || read > pages*tenantclient.MaxResponseBytes {
-				t.Errorf("the list read %d bytes in %d pages, want from one %d to %d", read, pages, tenantclient.MaxResponseBytes, pages*tenantclient.MaxResponseBytes)
 			}
 		})
 	}

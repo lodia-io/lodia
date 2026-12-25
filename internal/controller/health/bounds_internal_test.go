@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	crzap "sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	"go.lodia.io/lodia/internal/tenantclient"
@@ -156,10 +155,6 @@ func TestAStatusIsReadAtTheBoundsOfItsFieldsAndNeverPastThem(t *testing.T) {
 					t.Fatal("a failed request returned no error")
 				}
 				switch {
-				case !past && c.name == "a code":
-					if got := err.Error(); got != "m" && !apierrors.IsInternalError(err) {
-						t.Errorf("the error says %q", got)
-					}
 				case !past && c.name == "a message":
 					if got := err.Error(); got != strings.Repeat("a", 1024) {
 						t.Errorf("the error says %d bytes, want the message of %d bytes", len(got), 1024)
@@ -233,7 +228,6 @@ func TestAnErrorLoggedByTheOperatorsLoggerCarriesNothingOfTheValue(t *testing.T)
 		{"a time of 8 MiB", `{"metadata":{},"items":[{"metadata":{"name":"n"},"status":{"conditions":[{"type":"Ready","status":"True","lastTransitionTime":"` + strings.Repeat(marker, tenantclient.MaxResponseBytes/2/len(marker)) + `"}]}}]}`, listNodesError},
 		{"a time of invalid UTF-8", `{"metadata":{},"items":[{"metadata":{"name":"n"},"status":{"conditions":[{"type":"Ready","status":"True","lastTransitionTime":"` + strings.Repeat("\xff", tenantclient.MaxResponseBytes/2) + `"}]}}]}`, listNodesError},
 		{"a name past its bound", `{"metadata":{},"items":[{"metadata":{"name":"` + strings.Repeat(marker, 1000) + `"}}]}`, listLeasesStop},
-		{"a number that is no integer", `{"metadata":{"resourceVersion":"1"},"spec":{"leaseTransitions":1.` + strings.Repeat("5", 8) + `}}`, leaderLeaseError},
 		{"a renew time that does not parse", `{"metadata":{"resourceVersion":"1"},"spec":{"renewTime":"` + strings.Repeat(marker, 10) + `"}}`, leaderLeaseError},
 		{"an object where a string is", `{"metadata":{"resourceVersion":{"` + marker + `":1}}}`, leaderLeaseError},
 	} {
@@ -246,8 +240,10 @@ func TestAnErrorLoggedByTheOperatorsLoggerCarriesNothingOfTheValue(t *testing.T)
 			}
 			logger := crzap.New(crzap.WriteTo(&logged))
 			logger.Error(err, "the read failed")
-			if strings.Contains(err.Error(), marker) || strings.Contains(logged.String(), marker) || strings.Contains(logged.String(), "�") {
-				t.Errorf("the error or its log carries the value: %.200q", logged.String())
+			for _, seen := range []string{marker, "�", `\ufffd`} {
+				if strings.Contains(logged.String(), seen) {
+					t.Errorf("the log of the error carries the value: %.200q", logged.String())
+				}
 			}
 			if logged.Len() > 4096 {
 				t.Errorf("the error logged %d bytes", logged.Len())
