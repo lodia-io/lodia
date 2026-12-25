@@ -135,7 +135,7 @@ func Boolean(field string, value []byte) (*bool, error) {
 
 // Walk visits the members of an object.
 // A json.Decoder would copy each value into a buffer of its own, and a value may be most of the document.
-// A jsontext.Decoder would not, but it takes some hundred bytes itself, and a hostile list can have an object in every three.
+// A jsontext.Decoder would not, but one for each object of a hostile list is a hundred times the list in garbage, and a pool of them is several times slower.
 func Walk(field string, data []byte, visit func(key, value []byte) error) error {
 	switch {
 	case Null(data):
