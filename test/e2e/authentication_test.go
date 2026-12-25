@@ -14,6 +14,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math/big"
@@ -409,8 +410,11 @@ func TestStructuredAuthenticationOnKind(t *testing.T) {
 				if _, err := login(ctx, access, issuers.token(t, "second", alice)); err != nil {
 					return err
 				}
-				if _, err := login(ctx, access, issuers.token(t, "first", alice)); !apierrors.IsUnauthorized(err) {
-					return fmt.Errorf("the first issuer's token is answered %v, want 401 Unauthorized", err)
+				switch _, err := login(ctx, access, issuers.token(t, "first", alice)); {
+				case err == nil:
+					return errors.New("the first issuer's token still logs in")
+				case !apierrors.IsUnauthorized(err):
+					return fmt.Errorf("the first issuer's token is not refused with 401 Unauthorized: %w", err)
 				}
 				return nil
 			})
