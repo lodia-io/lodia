@@ -275,14 +275,13 @@ func expectAReplicaLoads(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	}
 	issuers := serviceAccountIssuers(container.Command)
 	file := authenticationConfig(t, cp).Data["authentication-config.yaml"]
-	egress := egressData(t, cp)
-	if err := authnconfig.Validate([]byte(file), issuers, egress); err != nil {
+	if err := authnconfig.Validate([]byte(file), issuers); err != nil {
 		t.Errorf("with --service-account-issuer %v Validate refuses the file that Lodia keeps: %v\n%s", issuers, err, file)
 	}
 	if minor != envtestMinor(t) {
 		return
 	}
-	if s, err := startTenantAPIServer(t, egress, []byte(file), issuers...); err != nil {
+	if s, err := startTenantAPIServer(t, egressData(t, cp), []byte(file), issuers...); err != nil {
 		t.Errorf("kube-apiserver %s with --service-account-issuer %v does not start on the file that Lodia keeps: %v; %s", minor, issuers, err, s.failure())
 		return
 	}

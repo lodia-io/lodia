@@ -120,8 +120,8 @@ func TestAJWTAuthenticatorOnControlplaneIsRenderedWithoutATypeAndEveryOtherOnClu
 			t.Errorf("authenticator %d reaches its issuer through %q, want %q", i, got, want)
 		}
 	}
-	if err := authnconfig.Validate([]byte(written[1].Data[authenticationFile]), nil, []byte(written[0].Data[egressFile])); err != nil {
-		t.Errorf("kube-apiserver refuses the authentication configuration beside the egress file:\n%s\n%v", written[0].Data[egressFile], err)
+	if err := authnconfig.Validate([]byte(written[1].Data[authenticationFile]), nil); err != nil {
+		t.Errorf("kube-apiserver refuses the authentication configuration: %v", err)
 	}
 	for i, a := range authn.JWT {
 		if n := slices.IndexFunc(a.UserValidationRules, func(r apiserverv1.UserValidationRule) bool { return r.Expression == reservedNames.Expression }); n < 0 ||
