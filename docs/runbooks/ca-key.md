@@ -133,18 +133,18 @@ kubectl -n team-a create secret tls "prod-eu-$ca" \
 put "prod-eu-$ca.yaml"
 ```
 
-Once the nodes have joined, restart the API server, so that a node you missed shows `NotReady`:
+Once the nodes have joined, restart the API server, so that a missed node shows `NotReady`:
 
 ```sh
 kubectl -n team-a rollout restart deployment/prod-eu-kube-apiserver
 ```
 
-Once all are `Ready`, set `holdControllerManager` back to `true`.
+Once all are `Ready`, set `holdControllerManager` to `true` again.
 
 ### cakey-front-proxy and cakey-tunnel
 
 Make a new CA the same way, with `ca=cakey-front-proxy` or `ca=cakey-tunnel` in the first line.
-With a new `cakey-tunnel`, the cluster's pods lose the API for up to ten minutes.
+With a new `cakey-tunnel`, pods lose the API for up to ten minutes.
 An extension API server that keeps the front proxy's CA in a file of its own needs the new one by hand.
 
 ### cakey-etcd
