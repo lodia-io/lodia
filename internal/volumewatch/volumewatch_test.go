@@ -17,7 +17,6 @@ import (
 
 const (
 	soon    = 10 * time.Millisecond
-	silence = 100 * time.Millisecond
 	waitFor = 10 * time.Second
 )
 
@@ -64,7 +63,7 @@ func (l *loop) expect(what string, ok bool) {
 	}
 }
 
-func (l *loop) expectNone(what string) {
+func (l *loop) expectNone(silence time.Duration, what string) {
 	l.t.Helper()
 	select {
 	case <-l.loads:
@@ -103,7 +102,7 @@ func TestAFailedLoadIsTriedAgainWithoutAnEventUntilItSucceeds(t *testing.T) {
 	l.expect("at the start", false)
 	l.expect("after the first failed", false)
 	l.expect("after the second failed", true)
-	l.expectNone("after a good one, with a watch to wake it")
+	l.expectNone(10*soon, "after a good one, with a watch to wake it")
 	send(t, events, fsnotify.Event{})
 	l.expect("at an event", false)
 	l.expect("after the one at the event failed", true)
@@ -137,21 +136,44 @@ func TestWithoutAWatchItLoadsAtOnceAndEveryRetryUntilThereIsOne(t *testing.T) {
 	l.expect("without a watch", true)
 	l.expect("a retry later, still without a watch", true)
 	l.expect("once there is a watch", true)
-	l.expectNone("with a watch and no event")
+	l.expectNone(10*soon, "with a watch and no event")
 }
 
 func TestADirectoryThatAppearsLateIsWatchedOnceItExists(t *testing.T) {
+	const retry = time.Second
 	l := newLoop(t)
 	dir := filepath.Join(t.TempDir(), "volume")
-	l.start(func(ctx context.Context) { Run(ctx, dir, time.Second, l.log, l.load) })
+	l.start(func(ctx context.Context) { Run(ctx, dir, retry, l.log, l.load) })
 	l.expect("before the directory exists", false)
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	l.expect("once it exists", true)
-	l.expectNone("without a change")
+	l.expectNone(2*retry, "without a change")
 	if err := os.WriteFile(filepath.Join(dir, "new"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	l.expect("at a change", true)
+}
+
+func TestAnAttemptThatCannotWatchLeavesNothingOpen(t *testing.T) {
+	const attempts = 50
+	missing := filepath.Join(t.TempDir(), "volume")
+	open := func() int {
+		t.Helper()
+		files, err := os.ReadDir("/dev/fd")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(files)
+	}
+	before := open()
+	for range attempts {
+		if w := newWatcher(t.Context(), missing, newLoop(t).log); w != nil {
+			t.Fatal("a directory that does not exist is watched")
+		}
+	}
+	if after := open(); after-before >= attempts {
+		t.Errorf("%d files are open after %d attempts, and %d were before them", after, attempts, before)
+	}
 }
