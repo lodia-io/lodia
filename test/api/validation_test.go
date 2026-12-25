@@ -468,6 +468,7 @@ func TestNetworkRanges(t *testing.T) {
 	const (
 		tenth    = "the first service range needs at least 16 addresses: its tenth is CoreDNS's"
 		families = "two ranges must be of two IP families"
+		largest  = "an IPv6 service range must be a /64 or smaller: the API server gives no Service an address of a larger one"
 	)
 	for _, c := range []struct {
 		name, field string
@@ -478,6 +479,9 @@ func TestNetworkRanges(t *testing.T) {
 		{"8 IPv4 addresses for Services", "serviceCIDRs", []any{"10.96.0.0/29"}, tenth},
 		{"16 IPv6 addresses for Services", "serviceCIDRs", []any{"fd00:10:96::/124"}, ""},
 		{"8 IPv6 addresses for Services", "serviceCIDRs", []any{"fd00:10:96::/125"}, tenth},
+		{"an IPv6 /64 for Services", "serviceCIDRs", []any{"fd00:10:96::/64"}, ""},
+		{"an IPv6 /63 for Services", "serviceCIDRs", []any{"fd00:10:96::/63"}, largest},
+		{"an IPv6 /63 as the second service range", "serviceCIDRs", []any{"10.96.0.0/16", "fd00:10:96::/63"}, largest},
 		{"8 addresses in the second service range", "serviceCIDRs", []any{"10.96.0.0/16", "fd00:10:96::/125"}, ""},
 		{"two IPv4 service ranges", "serviceCIDRs", []any{"10.96.0.0/16", "10.97.0.0/16"}, families},
 		{"two IPv6 pod ranges", "podCIDRs", []any{"fd00:10:244::/56", "fd00:10:245::/56"}, families},
@@ -2766,7 +2770,7 @@ func TestAFullSnapshotIsRefusedOnlyOnADayThatNeverComes(t *testing.T) {
 	for _, day := range days {
 		for _, month := range months {
 			for _, weekday := range []string{"*", "*/1", "*/2", "1"} {
-				expression := "0 0 " + day + " " + month + " " + weekday
+				expression := "30 3 " + day + " " + month + " " + weekday
 				schedule, err := cron.ParseStandard(expression)
 				if err != nil {
 					t.Fatal(err)

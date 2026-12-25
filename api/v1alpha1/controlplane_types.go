@@ -288,6 +288,7 @@ type Networking struct {
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=2
 	// +kubebuilder:validation:XValidation:rule="!isCIDR(self[0]) || cidr(self[0]).prefixLength() <= (cidr(self[0]).ip().family() == 4 ? 28 : 124)",message="the first service range needs at least 16 addresses: its tenth is CoreDNS's"
+	// +kubebuilder:validation:XValidation:rule="self.all(c, !isCIDR(c) || cidr(c).ip().family() == 4 || cidr(c).prefixLength() >= 64)",message="an IPv6 service range must be a /64 or smaller: the API server gives no Service an address of a larger one"
 	// +kubebuilder:validation:XValidation:rule="size(self) < 2 || !self.all(c, isCIDR(c)) || cidr(self[0]).ip().family() != cidr(self[1]).ip().family()",message="two ranges must be of two IP families"
 	ServiceCIDRs []CIDR `json:"serviceCIDRs,omitempty"`
 

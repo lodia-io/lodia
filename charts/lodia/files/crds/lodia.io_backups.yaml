@@ -206,6 +206,10 @@ spec:
                         its tenth is CoreDNS''s'
                       rule: '!isCIDR(self[0]) || cidr(self[0]).prefixLength() <= (cidr(self[0]).ip().family()
                         == 4 ? 28 : 124)'
+                    - message: 'an IPv6 service range must be a /64 or smaller: the
+                        API server gives no Service an address of a larger one'
+                      rule: self.all(c, !isCIDR(c) || cidr(c).ip().family() == 4 ||
+                        cidr(c).prefixLength() >= 64)
                     - message: two ranges must be of two IP families
                       rule: size(self) < 2 || !self.all(c, isCIDR(c)) || cidr(self[0]).ip().family()
                         != cidr(self[1]).ip().family()
