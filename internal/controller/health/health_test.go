@@ -446,11 +446,7 @@ func TestASuccessfulProbeClearsTheCountInAPassThatFails(t *testing.T) {
 }
 
 func TestAPassOverATenantThatHangsEverywhereHoldsItsWorkerForOneTimeout(t *testing.T) {
-	cp := controlPlane(t)
-	pause(t, cp)
-	e := serve(t)
-	publish(t, cp, e)
-	writeBundle(t, cp, e)
+	cp := modes[0].start(t).cp
 	setAccess(t, cp)
 	writeKubeconfig(t, cp, tenantKubeconfig)
 	const timeout = 500 * time.Millisecond
