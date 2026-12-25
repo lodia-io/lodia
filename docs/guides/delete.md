@@ -28,6 +28,9 @@ With `--cascade=orphan` the API server refuses, confirmed or not: nothing can ta
 The machines are yours, and the cluster's pods go on running on them.
 Run `kubeadm reset` on each, or switch it off.
 
+The disks, load balancers and DNS records that the cluster made in a cloud stay, too.
+If you do not need them, delete its claims, with the pods that use them, and its Services of type `LoadBalancer` first, while its nodes still run.
+
 The cluster's [`ComponentCredential`s](access.md#for-a-component) stay.
 Delete them, too, or a new cluster of the same name gives the same components access.
 
