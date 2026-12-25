@@ -6,6 +6,7 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -17,6 +18,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -110,6 +113,34 @@ func whoAmI(ctx context.Context, t *testing.T, k8s client.Client) string {
 	review := &authenticationv1.SelfSubjectReview{}
 	create(ctx, t, k8s, review)
 	return review.Status.UserInfo.Username
+}
+
+func lodiactlGivesAKubeconfig(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client.Client, key client.ObjectKey, node string) {
+	t.Helper()
+	defer func() {
+		if err := k8s.DeleteAllOf(context.Background(), &lodiav1alpha1.KubeconfigRequest{}, client.InNamespace(key.Namespace)); err != nil {
+			t.Error(err)
+		}
+	}()
+	kubeconfig, err := filepath.Abs(cfg.KubeconfigFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lodiactl := exec.CommandContext(ctx, "go", "run", "./cmd/lodiactl", "kubeconfig", key.Name, "-n", key.Namespace, "--access", "ClusterAdmin", "--kubeconfig", kubeconfig)
+	lodiactl.Dir = root
+	var stderr bytes.Buffer
+	lodiactl.Stderr = &stderr
+	out, err := lodiactl.Output()
+	if err != nil {
+		t.Fatalf("lodiactl: %v\n%s", err, stderr.String())
+	}
+	given, err := clientcmd.Load(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := connect(t, given).client.Get(ctx, client.ObjectKey{Name: node}, &corev1.Node{}); err != nil {
+		t.Errorf("the kubeconfig of lodiactl does not read the node %s: %v", node, err)
+	}
 }
 
 func requestKubeconfigs(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client.Client, key client.ObjectKey, node string) {
@@ -301,9 +332,9 @@ func requestKubeconfigs(ctx context.Context, t *testing.T, cfg *envconf.Config, 
 	if err := tenant.List(ctx, &corev1.SecretList{}); !apierrors.IsForbidden(err) {
 		t.Errorf("the View kubeconfig lists Secrets: %v", err)
 	}
-	exec := kubernetes.NewForConfigOrDie(tenantCfg).CoreV1().RESTClient().Post().Resource("pods").Namespace(pods.Items[0].Namespace).Name(pods.Items[0].Name).SubResource("exec").
+	execute := kubernetes.NewForConfigOrDie(tenantCfg).CoreV1().RESTClient().Post().Resource("pods").Namespace(pods.Items[0].Namespace).Name(pods.Items[0].Name).SubResource("exec").
 		VersionedParams(&corev1.PodExecOptions{Command: []string{"true"}, Stdout: true}, scheme.ParameterCodec)
-	if err := exec.Do(ctx).Error(); !apierrors.IsForbidden(err) {
+	if err := execute.Do(ctx).Error(); !apierrors.IsForbidden(err) {
 		t.Errorf("the View kubeconfig's exec in pod %s/%s: %v, want Forbidden", pods.Items[0].Namespace, pods.Items[0].Name, err)
 	}
 

@@ -1,5 +1,5 @@
 ---
-description: "Verify the signatures and the build provenance of Lodia's Helm chart and images with cosign and the GitHub CLI."
+description: "Verify the signatures and the build provenance of Lodia's Helm chart, images and lodiactl with cosign and the GitHub CLI."
 ---
 
 # Verify a release
@@ -27,6 +27,14 @@ The first command proves that Lodia's release workflow signed the image, the sec
 
 The other three are `lodia-signer`, `lodia-exec` and `charts/lodia`.
 The chart names its images by digest, so what you checked is what it installs.
+
+[`lodiactl`](../guides/access.md#a-kubeconfig-for-an-hour) has the record alone, so check the file with the second command:
+
+```sh
+gh attestation verify lodiactl -R lodia-io/lodia \
+  --signer-workflow lodia-io/lodia/.github/workflows/release.yml \
+  --source-ref "refs/tags/$TAG"
+```
 
 ## A build of `main`
 

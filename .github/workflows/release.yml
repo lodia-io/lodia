@@ -36,6 +36,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: go run ./hack/releasecheck tag --commit="$GITHUB_SHA" "$GITHUB_REF_NAME"
+      - name: Build lodiactl
+        run: make release-lodiactl
       - name: Log in to the registry
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -97,6 +99,11 @@ jobs:
           subject-digest: ${{ steps.refs.outputs.chart-digest }}
           push-to-registry: true
           create-storage-record: false
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        env:
+          NODE_OPTIONS: --max-http-header-size=32768
+        with:
+          subject-path: work/release/lodiactl/*
       - name: Verify the attestations as a user does
         env:
           GH_TOKEN: ${{ github.token }}
@@ -113,4 +120,4 @@ jobs:
           previous="$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[].tagName')"
           flags=()
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --notes-start-tag "$previous" --notes "$notes" "${flags[@]}"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --notes-start-tag "$previous" --notes "$notes" "${flags[@]}" work/release/lodiactl/*

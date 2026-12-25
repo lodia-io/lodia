@@ -10,13 +10,13 @@ Taking part means following the [code of conduct](CODE_OF_CONDUCT.md).
 
 You need Go (the version in `go.mod`), Docker for the end-to-end suite, [golangci-lint](https://golangci-lint.run/) v2.15.0, [Helm](https://helm.sh/) v4.3.1, promtool from [Prometheus v3.15.1](https://github.com/prometheus/prometheus/releases/tag/v3.15.1) and dashboard-linter [v0.4.0](https://github.com/grafana/dashboard-linter/releases/tag/v0.4.0).
 Every other tool runs through `go tool`, except ko, hydrophone, yq, crane, kube-api-linter and crd-ref-docs, which run through `go run` at a version of their own (`Makefile`).
-`make getting-started` runs the `kind`, `helm`, `kubectl` and `openssl` of your `PATH`, as the reader of [Get started](docs/getting-started.md) does.
+`make getting-started` runs the `kind`, `helm`, `kubectl` and `curl` of your `PATH`, as the reader of [Get started](docs/getting-started.md) does.
 It runs the page of the newest release, and with `GETTING_STARTED_PAGE=tree` the one you have changed.
 
 | command | does |
 |---|---|
 | `make generate` | deepcopy functions, CRDs and `docs/reference/api.md` from `api/`, the CRDs' copies in the chart, and the ClusterRole of each package under `internal/controller` from its RBAC markers; commit the result |
-| `make verify` | the check that says a change is done: generated files current, the patch that the e2e suite builds its second operator from still applying (`test/e2e/testdata/build-b.patch`), the chart linted and rendered, the release's images built for two platforms with no push, `lodia-signer` and `lodia-exec` with the same digest under another version and where git finds no commit, and its chart packaged with their digests and rendered, lint, the metrics' golden and the alert rules checked by promtool, the rules' promtool tests, the dashboards linted by dashboard-linter, the metric names they and the rules read checked against what Lodia serves, unit and envtest tests, and the etcd keys a restore's cleanup deletes against each minor Lodia runs (`make restore-keys`); it does not validate `.github/renovate.json5`, which CI's `verify` job does with `npx --yes --package renovate@44.257.9 -- renovate-config-validator --strict`, so run that when the file changes |
+| `make verify` | the check that says a change is done: generated files current, the patch that the e2e suite builds its second operator from still applying (`test/e2e/testdata/build-b.patch`), the chart linted and rendered, `lodiactl` built for each system of a release, the release's images built for two platforms with no push, `lodia-signer` and `lodia-exec` with the same digest under another version and where git finds no commit, and its chart packaged with their digests and rendered, lint, the metrics' golden and the alert rules checked by promtool, the rules' promtool tests, the dashboards linted by dashboard-linter, the metric names they and the rules read checked against what Lodia serves, unit and envtest tests, and the etcd keys a restore's cleanup deletes against each minor Lodia runs (`make restore-keys`); it does not validate `.github/renovate.json5`, which CI's `verify` job does with `npx --yes --package renovate@44.257.9 -- renovate-config-validator --strict`, so run that when the file changes |
 | `make e2e` | the end-to-end suite on a kind cluster of its own ([`test/e2e/README.md`](test/e2e/README.md)) |
 | `make conformance` | the Kubernetes conformance suite against a tenant with two nodes, on a kind cluster of its own ([`test/e2e/README.md`](test/e2e/README.md#run-one-yourself)) |
 
@@ -74,10 +74,10 @@ When that job fails for a cause outside the commit, re-run it: a release needs t
 
 ## Releasing
 
-A release is two signed annotated tags at one commit, `v<version>` and `api/v<version>`, which the maintainer cuts; `release.yml` runs on `v<version>` and publishes the images and the chart ([releases-and-support](docs/decisions/releases-and-support.md)).
+A release is two signed annotated tags at one commit, `v<version>` and `api/v<version>`, which the maintainer cuts; `release.yml` runs on `v<version>` and publishes the images, the chart and `lodiactl` ([releases-and-support](docs/decisions/releases-and-support.md)).
 `make release-check` reads GitHub with `GITHUB_TOKEN`, else with the signed-in GitHub CLI's.
 
-1. Merge the pull request that names `--version <version>` in the install commands of `README.md`, `docs/getting-started.md` and `docs/install/README.md` and in the upgrade command of `docs/install/upgrade.md`.
+1. Merge the pull request that names `--version <version>` in the install commands of `README.md`, `docs/getting-started.md` and `docs/install/README.md` and in the upgrade command of `docs/install/upgrade.md`, and `v<version>` in the downloads of `lodiactl` in `docs/getting-started.md` and `docs/guides/access.md`.
    It is the last merge before the tag: every nightly must have passed at the commit that gets the tag, and a later merge moves `main` past it.
    Until the release is out, `main`'s docs name a version that does not exist yet, and `nightly-getting-started` passes without running the page.
 2. Run `make release-check TAG=v<version> COMMIT=<commit>`, `<commit>` being that merge.
