@@ -358,9 +358,7 @@ func (p *Parts) read(ctx context.Context, cp *lodiav1alpha1.ControlPlane, certif
 	in.issuers = p.issuerInputs(cp, in.deployments[apiServer], now)
 	in.images, in.target, in.report = imagesOf(cp)
 	if a := cp.Spec.Addons; in.target == "" && a != nil && a.Konnectivity != nil {
-		if in.images, err = versions.PinKonnectivity(in.images, a.Konnectivity.Version); err != nil {
-			return nil, err
-		}
+		in.images = versions.PinKonnectivity(in.images, a.Konnectivity.Version)
 	}
 	if certificates != nil {
 		in.hashes = certificates.Hashes

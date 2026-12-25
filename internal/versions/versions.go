@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/distribution/reference"
 	"k8s.io/apimachinery/pkg/util/version"
 )
 
@@ -77,20 +76,17 @@ func For(version string) (Images, bool) {
 	}, true
 }
 
-func PinKonnectivity(images Images, pin string) (Images, error) {
+func PinKonnectivity(images Images, pin string) Images {
 	if pin == "" {
-		return images, nil
+		return images
 	}
-	server, err := withTag(images.KonnectivityServer, pin)
-	if err != nil {
-		return Images{}, err
-	}
-	agent, err := withTag(images.KonnectivityAgent, pin)
-	if err != nil {
-		return Images{}, err
-	}
-	images.KonnectivityServer, images.KonnectivityAgent = server, agent
-	return images, nil
+	images.KonnectivityServer, images.KonnectivityAgent = withTag(images.KonnectivityServer, pin), withTag(images.KonnectivityAgent, pin)
+	return images
+}
+
+func withTag(image, tag string) string {
+	name, _, _ := strings.Cut(image, ":")
+	return name + ":" + tag
 }
 
 var konnectivityReload = version.MustParseSemantic("v0.37.3")
@@ -101,19 +97,6 @@ var konnectivityReload = version.MustParseSemantic("v0.37.3")
 func (i Images) KonnectivityReloads() bool {
 	v, err := version.ParseSemantic(i.KonnectivityServer[strings.LastIndex(i.KonnectivityServer, ":")+1:])
 	return err == nil && v.AtLeast(konnectivityReload)
-}
-
-func withTag(image, tag string) (string, error) {
-	named, err := reference.ParseNormalizedNamed(image)
-	if err != nil {
-		return "", err
-	}
-	// Without its digest, which would count before the tag.
-	tagged, err := reference.WithTag(reference.TrimNamed(named), tag)
-	if err != nil {
-		return "", err
-	}
-	return tagged.String(), nil
 }
 
 func Minor(version string) (string, bool) {

@@ -323,10 +323,7 @@ func TestKonnectivityServerEitherReloadsItsCertificateOrRestartsForIt(t *testing
 		latest, _ := versions.Latest(minor)
 		table, _ := versions.For(latest)
 		for pin, want := range reloads[minor] {
-			images, err := versions.PinKonnectivity(table, pin)
-			if err != nil {
-				t.Fatal(err)
-			}
+			images := versions.PinKonnectivity(table, pin)
 			pod := (rendering{cp: cp, images: images, endpoint: &lodiav1alpha1.EndpointStatus{}, issuers: []string{defaultURL}}).apiServer().Spec.Template.Spec
 			server := pod.InitContainers[slices.IndexFunc(pod.InitContainers, func(c corev1.Container) bool { return c.Name == "konnectivity-server" })]
 			if told := slices.Contains(server.Command, flag); server.Image != images.KonnectivityServer || told != want {
