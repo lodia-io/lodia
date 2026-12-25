@@ -79,3 +79,5 @@ At `Rehearsal` and `Backup` nothing has changed in the cluster yet: set `spec.ve
 At any later step Lodia does not go back to an older minor version in place.
 [Replace the cluster](../guides/replace.md) with the `Backup` from before the upgrade, and the old version in `spec.version`.
 Everything written since then is lost.
+
+On the way over several minor versions, an upgrade can end at the one that it moves to: set that in `spec.version`.

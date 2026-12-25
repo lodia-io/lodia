@@ -86,5 +86,5 @@ You can return to an older patch: turn automatic patches off and set it in `spec
 You can give up a new minor version before step 3, while nothing has changed in the cluster: set `spec.version` to what `status.kubernetes.version` shows.
 A `Backup` from step 2 stays until [you delete it](backup.md#delete-a-backup).
 
-From step 3 on, Lodia takes no older minor version.
+From step 3 on, Lodia takes no minor version older than the one that it moves to.
 [Replace the cluster](replace.md) with the `Backup` from step 2 instead.
