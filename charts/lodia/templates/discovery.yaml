@@ -131,6 +131,7 @@ spec:
           labelSelector:
             matchLabels:
               {{- include "lodia.discoverySelectorLabels" . | nindent 14 }}
+          matchLabelKeys: [pod-template-hash]
       {{- with .Values.discovery.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -139,6 +140,16 @@ func TestWithoutPlacementValuesNeitherPodIsPlaced(t *testing.T) {
 		}
 		if got := placementOf(pod); got.NodeSelector != nil || got.Affinity != nil || got.Tolerations != nil {
 			t.Errorf("the pods of %s are placed by %+v, want no placement", name, got)
+		}
+	}
+}
+
+func TestTheNewPodsOfARolloutSpreadAmongThemselves(t *testing.T) {
+	pods := renderedPods(t, map[string]any{"discovery": map[string]any{"url": "https://oidc.example.com/lodia"}})
+	for _, name := range []string{"lodia", "lodia-discovery"} {
+		spread := pods[name].TopologySpreadConstraints
+		if len(spread) != 1 || !slices.Equal(spread[0].MatchLabelKeys, []string{appsv1.DefaultDeploymentUniqueLabelKey}) {
+			t.Errorf("the pods of %s are spread by %+v, want those of one ReplicaSet counted alone", name, spread)
 		}
 	}
 }
