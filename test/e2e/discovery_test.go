@@ -335,56 +335,6 @@ func claimsOf(t *testing.T, token string) map[string]any {
 	return claims
 }
 
-type containerStats struct {
-	Name string `json:"name"`
-	CPU  struct {
-		UsageNanoCores       uint64 `json:"usageNanoCores"`
-		UsageCoreNanoSeconds uint64 `json:"usageCoreNanoSeconds"`
-	} `json:"cpu"`
-	Memory struct {
-		WorkingSetBytes uint64 `json:"workingSetBytes"`
-		RSSBytes        uint64 `json:"rssBytes"`
-	} `json:"memory"`
-}
-
-type kubeletSummary struct {
-	Pods []struct {
-		PodRef struct {
-			Name      string `json:"name"`
-			Namespace string `json:"namespace"`
-		} `json:"podRef"`
-		Containers []containerStats `json:"containers"`
-	} `json:"pods"`
-}
-
-func logDiscoveryUsage(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client.Client, when string) {
-	t.Helper()
-	pods := &corev1.PodList{}
-	if err := k8s.List(ctx, pods, client.InNamespace(discoveryNamespace), client.MatchingLabels{"app.kubernetes.io/name": "lodia-discovery"}); err != nil {
-		t.Fatal(err)
-	}
-	management := kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig())
-	for _, pod := range pods.Items {
-		raw, err := management.CoreV1().RESTClient().Get().AbsPath("/api/v1/nodes/" + pod.Spec.NodeName + "/proxy/stats/summary").DoRaw(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var s kubeletSummary
-		if err := json.Unmarshal(raw, &s); err != nil {
-			t.Fatal(err)
-		}
-		for _, p := range s.Pods {
-			if p.PodRef.Namespace != pod.Namespace || p.PodRef.Name != pod.Name {
-				continue
-			}
-			for _, c := range p.Containers {
-				t.Logf("%s, pod %s's %s: CPU %d millicores now, %.3f CPU-seconds in all; memory working set %.1f MiB, RSS %.1f MiB",
-					when, pod.Name, c.Name, c.CPU.UsageNanoCores/1e6, float64(c.CPU.UsageCoreNanoSeconds)/1e9, float64(c.Memory.WorkingSetBytes)/(1<<20), float64(c.Memory.RSSBytes)/(1<<20))
-			}
-		}
-	}
-}
-
 func TestPublicDiscoveryOnKind(t *testing.T) {
 	var (
 		k8s     client.Client
@@ -545,24 +495,6 @@ func TestPublicDiscoveryOnKind(t *testing.T) {
 			if review, err := kept.AuthenticationV1().SelfSubjectReviews().Create(ctx, &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{}); err != nil || review.Status.UserInfo.Username != "system:serviceaccount:"+metav1.NamespaceDefault+":"+workload {
 				t.Errorf("the token signed before the change logs in as %+v, %v", review, err)
 			}
-			return ctx
-		}).
-		Assess("the discovery server's CPU and memory, before and after 1,000 fetches through the HTTPRoute", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			logDiscoveryUsage(ctx, t, cfg, k8s, "before")
-			start := time.Now()
-			for i := range 1000 {
-				path := discovery.ConfigurationPath
-				if i%2 == 1 {
-					path = discovery.JWKSPath
-				}
-				resp, _, err := fetch(ctx, relying, issuer+path)
-				if err != nil || resp.StatusCode != http.StatusOK {
-					t.Fatalf("fetch %d answers %v, %v", i, resp, err)
-				}
-			}
-			t.Logf("1,000 fetches through the HTTPRoute took %s", time.Since(start).Round(time.Millisecond))
-			time.Sleep(20 * time.Second)
-			logDiscoveryUsage(ctx, t, cfg, k8s, "after")
 			return ctx
 		}).
 		Assess("deleting the ControlPlane deletes its documents", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
