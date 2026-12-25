@@ -249,7 +249,7 @@ func TestTheReleaseWorkflowRunsItsStepsInOrder(t *testing.T) {
 		login:      `make release-login`,
 		pushImages: `make release-images TAG="$GITHUB_REF_NAME"`,
 		pushChart:  `make release-chart TAG="$GITHUB_REF_NAME" HELM_PUSH=true`,
-		sign:       `make release-sign`,
+		sign:       `make release-sign TAG="$GITHUB_REF_NAME"`,
 	} {
 		if runs[name] != want {
 			t.Errorf("the step %q runs %q, want %q", name, runs[name], want)
