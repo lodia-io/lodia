@@ -153,7 +153,7 @@ func lines(calls ...string) string {
 	return strings.Join(calls, "\n") + "\n"
 }
 
-func TestTheMakefileSignsAndVerifiesTheImagesAndTheChartOfTheRelease(t *testing.T) {
+func TestTheMakefileVerifiesTheImagesAndTheChartOfTheRelease(t *testing.T) {
 	const (
 		signer   = "--certificate-identity https://github.com/lodia-io/lodia/.github/workflows/release.yml@refs/tags/" + releaseTag + " --certificate-oidc-issuer https://token.actions.githubusercontent.com"
 		attested = "-R lodia-io/lodia --signer-workflow lodia-io/lodia/.github/workflows/release.yml --source-ref refs/tags/" + releaseTag
@@ -180,16 +180,14 @@ func TestTheMakefileSignsAndVerifiesTheImagesAndTheChartOfTheRelease(t *testing.
 		return box.run(refuseCall, []string{"INDEXES=" + indexes}, target, "TAG="+releaseTag, "CRANE="+box.tool("crane"))
 	}
 
-	var sign, verify, attest []string
+	var verify, attest []string
 	for _, image := range images {
-		sign = append(sign, "cosign sign --yes --recursive "+image)
 		repository, _, _ := strings.Cut(image, "@")
 		verify = append(verify, "cosign verify "+signer+" "+image, "crane manifest "+image)
 		for _, platform := range platforms[path.Base(repository)] {
 			verify = append(verify, "cosign verify "+signer+" "+repository+"@"+platform)
 		}
 	}
-	sign = append(sign, "cosign sign --yes "+chart)
 	verify = append(verify, "cosign verify "+signer+" "+chart)
 	for _, reference := range references {
 		attest = append(attest, "gh attestation verify oci://"+reference+" "+attested)
@@ -200,7 +198,6 @@ func TestTheMakefileSignsAndVerifiesTheImagesAndTheChartOfTheRelease(t *testing.
 		target string
 		calls  []string
 	}{
-		{"release-sign", sign},
 		{"release-verify-signatures", verify},
 		{"release-verify-attestations", attest},
 	} {

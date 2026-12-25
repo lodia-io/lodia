@@ -446,15 +446,13 @@ func TestASuccessfulProbeClearsTheCountInAPassThatFails(t *testing.T) {
 }
 
 func TestAPassOverATenantThatHangsEverywhereHoldsItsWorkerForOneTimeout(t *testing.T) {
-	cp := controlPlane(t)
-	e := serve(t)
-	publish(t, cp, e)
-	writeBundle(t, cp, e)
+	cp := modes[0].start(t).cp
 	setAccess(t, cp)
 	writeKubeconfig(t, cp, tenantKubeconfig)
 	const timeout = 500 * time.Millisecond
-	r := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: blackHole, Period: time.Hour, Timeout: timeout, Clock: clock.RealClock{}}
+	r := &health.Reconciler{Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: blackHole, Period: time.Hour, Timeout: timeout, Clock: clock.RealClock{}}
 	for pass := range failureThreshold + 1 {
+		r.Client = unpaused(t, cp)
 		start := time.Now()
 		reconcile(t, r, cp)
 		if took := time.Since(start); took < timeout || took > timeout+300*time.Millisecond {
