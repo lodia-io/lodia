@@ -718,7 +718,7 @@ func (r rendering) scheduler() *appsv1.Deployment {
 	// The kubelet first asks as soon as the startup probe has passed
 	// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/prober/prober_manager.go#L373-L383),
 	// so that one asks /readyz too, or a start could take ten seconds longer.
-	// It gives up after an hour at the earliest: a scheduler killed sooner, while its API server is away, would start again ever later
+	// It gives up after an hour at the earliest: a scheduler killed within ten minutes of its start, while its API server is away, would start again ever later
 	// (https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#restart-policy).
 	container.ReadinessProbe = httpsProbe("/readyz", intstr.FromInt32(10259), 0, 3, 10)
 	container.StartupProbe = httpsProbe("/readyz", intstr.FromInt32(10259), 0, 3600, 1)

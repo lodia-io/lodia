@@ -85,7 +85,7 @@ const (
 	apiLoop                 = "apiloop"
 	writeLoop               = apiLoop + "-write"
 	readyWithin             = 90 * time.Second
-	repairedWithin          = 2 * time.Minute
+	repairedWithin          = 90 * time.Second
 )
 
 var (
