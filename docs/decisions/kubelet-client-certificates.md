@@ -26,7 +26,7 @@ Decided 2026-12-08.
 - **A list in Lodia's API of the nodes that may renew:** the platform would have to add each node when it joins, and take it out with its machine.
 - **A longer life:** nothing needs it, and a rotation would cut such nodes off.
 - **An identity that the cloud vouches for**, as on [GKE](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/shielded-gke-nodes): it needs a cloud behind every machine.
-- **Nodes that the control plane creates, not the kubelet**, as on [GKE](https://docs.cloud.google.com/kubernetes-engine/security/control-plane-node-creation), too: upstream cannot do it.
+- **Nodes that the control plane creates, not the kubelet**, as on [GKE](https://docs.cloud.google.com/kubernetes-engine/security/control-plane-node-creation), too: upstream has no controller for it, and a machine without its Node would still renew its certificate.
 - **Join tokens that end soon:** they stop only a kubelet whose certificate has expired already.
 - **Deleting the machine before its Node**, as [Cluster API](https://github.com/kubernetes-sigs/cluster-api/blob/v1.15.0-rc.1/core/reconcilers/machine/machine_controller.go#L624-L666) does: it helps only where the machine goes together with its node.
 

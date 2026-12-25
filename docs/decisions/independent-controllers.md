@@ -1,4 +1,4 @@
-# Three controllers share one object and meet only through its conditions
+# Three controllers share one object and meet only through its status
 
 Decided 2026-10-25.
 

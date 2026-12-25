@@ -14,6 +14,8 @@ Decided 2026-10-25.
 | etcd CA | etcd's certificates, and the API server's one for etcd | etcd and the API server | 5 years |
 | tunnel CA | what the nodes and Lodia show to [the tunnel](apiserver-proxy.md) behind a Gateway | the tunnel | 5 years |
 
+The controller manager, the scheduler and the tenant's extension API servers check clients by the same four as the API server, from the client CA to the front-proxy CA.
+
 Each is a root of its own, but for the kubelet signer, which the client CA signs.
 The signer is also the only CA whose key is in a pod, the controller manager's.
 
