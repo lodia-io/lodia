@@ -615,6 +615,9 @@ func (c change) progressing(f facts, m maintenance) *metav1.Condition {
 	if m.note != "" {
 		condition.Message += "; " + m.note
 	}
+	if m.waiting != nil && condition != m.waiting {
+		condition.Message += "; " + m.waiting.Message
+	}
 	return condition
 }
 

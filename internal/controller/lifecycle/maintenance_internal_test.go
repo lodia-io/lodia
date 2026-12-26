@@ -268,8 +268,8 @@ func expectGrant(t *testing.T, f facts, want granted) *Decision {
 	if c == nil || c.Reason != want.reason || c.Status != progressingStatus(want.reason) || c.ObservedGeneration != f.cp.Generation {
 		t.Fatalf("Progressing is %+v, want %s %s at generation %d", c, progressingStatus(want.reason), want.reason, f.cp.Generation)
 	}
-	if !strings.Contains(c.Message, want.message) {
-		t.Errorf("Progressing's message is %q, want it to say %q", c.Message, want.message)
+	if want.message != "" && strings.Count(c.Message, want.message) != 1 {
+		t.Errorf("Progressing's message is %q, want it to say %q once", c.Message, want.message)
 	}
 	return d
 }
@@ -291,6 +291,7 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 	earlier := func(conditionType string) metav1.Condition {
 		return metav1.Condition{Type: conditionType, Status: metav1.ConditionTrue, Reason: "Fine", ObservedGeneration: 2}
 	}
+	nodesNotListed := func(f *facts) { f.cp.Spec.Version, f.cp.Status.Nodes = "v1.38.1", lodiav1alpha1.NodesStatus{} }
 	nextStart := time.Date(2026, 11, 9, 13, 0, 0, 0, time.UTC)
 	nowSecond := now.Rfc3339Copy().Time
 	for _, c := range []struct {
@@ -390,7 +391,7 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 		{"5: nor while the API server's render is refused", held(closedWindow, condition(refusedRender), endpoints("203.0.113.10", "203.0.113.20")),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: "the API server refuses Deployment dev-kube-apiserver"}},
 		{"5: nor under RefusedBeforeHold, which rule 4 passes over", held(closedWindow, condition(untriedRender), endpoints("203.0.113.10", "203.0.113.20")),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: untried, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: untried + "; operator revision " + revisionB + " waits for the maintenance window", scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"5: nor under Failed from a rollout past its deadline", held(closedWindow, condition(pastDeadline), endpoints("203.0.113.10", "203.0.113.20"), carrying(lodiav1alpha1.SchedulerComponent, revisionC)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: "past the deadline"}},
 		{"5: the same once the rollout is not past its deadline", held(closedWindow, endpoints("203.0.113.10", "203.0.113.20"), carrying(lodiav1alpha1.SchedulerComponent, revisionC)),
@@ -460,11 +461,15 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 		{"6: an Etcd created under the hold carries the running revision, which is not rolling", held(closedWindow, carrying(Etcd, revisionB)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"6: what rolls comes before the wait, which keeps its scheduleTime", held(closedWindow, func(f *facts) { *f.cp.Status.Components.APIServer.UpdatedReplicas = 0 }),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: "kube-apiserver: 0 of 1 replicas updated; operator revision " + revisionB + " waits for the maintenance window", scheduleTime: &nextStart, requeue: 30 * time.Minute}},
+		{"6: so does a minor step that waits", held(closedWindow, nodesNotListed),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForNodes, message: "the nodes are not listed yet; operator revision " + revisionB + " waits for the maintenance window", scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"7: not Ready in an open window: Ready's reason", held(inWindow("12:00", "13:00", ""), condition(unreachable)),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonExternalProbeFailed, message: "Reachable: api: refused"}},
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonExternalProbeFailed, message: "operator revision " + revisionB + " waits until the ControlPlane is Ready: Reachable: api: refused"}},
 		{"7: Ready's reason before a cause standing on an input of Ready", held(inWindow("12:00", "13:00", ""), condition(pastDeadline), condition(unreachable)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonExternalProbeFailed, message: "Reachable: api: refused"}},
+		{"7: not Ready beside a minor step that waits", held(condition(unreachable), nodesNotListed),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForNodes, message: "the nodes are not listed yet; operator revision " + revisionB + " waits until the ControlPlane is Ready: Reachable: api: refused"}},
 		{"7: Ready True at an earlier generation counts", held(func(f *facts) {
 			f.cp.Generation = 4
 			for i := range f.cp.Status.Conditions {
@@ -492,9 +497,8 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "etcd: 0 of 1 members updated", takesSlot: true}},
 		{"7: the bucket of a single etcd fails", held(backupReadyFalse(lodiav1alpha1.ReasonBackupFailed)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonBackupFailed, message: "operator revision " + revisionB + " waits until snapshots arrive in the bucket again, since an etcd of one member starts only while the bucket answers: mend the bucket, or give the annotation lodia.io/maintain-requested-at a new value"}},
-		{"7: the bucket of a single etcd fails beside a minor step that waits", held(backupReadyFalse(lodiav1alpha1.ReasonBackupFailed), func(f *facts) {
-			f.cp.Spec.Version, f.cp.Status.Nodes = "v1.38.1", lodiav1alpha1.NodesStatus{}
-		}), granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForNodes, message: "the nodes are not listed yet; operator revision " + revisionB + " waits until snapshots arrive in the bucket again"}},
+		{"7: the bucket of a single etcd fails beside a minor step that waits", held(backupReadyFalse(lodiav1alpha1.ReasonBackupFailed), nodesNotListed),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForNodes, message: "the nodes are not listed yet; operator revision " + revisionB + " waits until snapshots arrive in the bucket again"}},
 		{"7: the bucket of an etcd of three fails", held(ofThreeMembers(3, new(int32(3))), backupReadyFalse(lodiav1alpha1.ReasonBackupFailed)),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, takesSlot: true}},
 		{"7: the bucket of a single etcd answers, and no restore from it succeeds", held(backupReadyFalse(lodiav1alpha1.ReasonRehearsalFailed)),
@@ -503,6 +507,8 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "the change Lodia started rolls: not of operator revision " + revisionB + " yet: kube-apiserver, ", takesSlot: true}},
 		{"8: no slot: FleetLimit, scheduleTime when it became eligible", held(fleet(holding("a", "a"), holding("b", "b")), func(f *facts) { f.limit = 2 }),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFleetLimit, message: "one of the fleet's 2 slots", scheduleTime: &nowSecond, requeue: 30 * time.Second}},
+		{"8: no slot beside a minor step that waits", held(fleet(holding("a", "a")), func(f *facts) { f.limit = 1 }, nodesNotListed),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForNodes, message: "the nodes are not listed yet; operator revision " + revisionB + " waits for one of the fleet's 1 slots", scheduleTime: &nowSecond, requeue: 30 * time.Second}},
 		{"8: a fleet that could not be read has no free slot", held(func(f *facts) { f.unread = true }),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFleetLimit, scheduleTime: &nowSecond, requeue: 30 * time.Second}},
 		{"8: nor does it take the slot a tenant has", held(slotted(lodiav1alpha1.ReasonMaintaining, 3), func(f *facts) { f.unread = true }),
@@ -1189,7 +1195,7 @@ func TestATenantNotReadyLeavesTheQueue(t *testing.T) {
 func TestADeadlineThatStandsBeforeTheGrantKeepsItWaiting(t *testing.T) {
 	pastDeadline := condition(metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonProgressDeadlineExceeded, Message: "kube-apiserver: ReplicaSet has timed out progressing"})
 	f := held(inWindow("12:00", "13:00", ""), pastDeadline, scheduled(present.Add(-time.Minute)))
-	adopt(f.cp, expectGrant(t, f, granted{revision: revisionA, reason: lodiav1alpha1.ReasonProgressDeadlineExceeded, message: "APIServerReady: kube-apiserver: ReplicaSet has timed out progressing"}))
+	adopt(f.cp, expectGrant(t, f, granted{revision: revisionA, reason: lodiav1alpha1.ReasonProgressDeadlineExceeded, message: "operator revision " + revisionB + " waits until no rollout is past its deadline: APIServerReady: kube-apiserver: ReplicaSet has timed out progressing"}))
 	condition(metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: "Fine"})(&f)
 	adopt(f.cp, expectGrant(t, f, granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, takesSlot: true, slot: true}))
 	pastDeadline(&f)
