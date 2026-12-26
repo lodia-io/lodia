@@ -741,8 +741,12 @@ func TestTheMarkIsWrittenAfterTheSourceIsGone(t *testing.T) {
 	if _, err := reconcileBackup(refusing, src.ns, created.Name); !errors.Is(err, errRefused) {
 		t.Fatalf("the pass with the mark refused returned %v", err)
 	}
-	if b := getBackup(t, src.ns, created.Name); b.Annotations[lodiav1alpha1.SealedUIDAnnotation] != "" {
+	b := getBackup(t, src.ns, created.Name)
+	if b.Annotations[lodiav1alpha1.SealedUIDAnnotation] != "" {
 		t.Fatalf("the refused mark is there: %v", b.Annotations)
+	}
+	if err := readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, "restored by Job")(b); err != nil {
+		t.Fatalf("the refused mark took what the rehearsal said: %v", err)
 	}
 	if getFlush(t, src.ns, created.UID) == nil || getCopyTask(t, src.ns, created.UID) == nil {
 		t.Fatal("the tasks were deleted before the mark")
@@ -763,6 +767,20 @@ func TestTheMarkIsWrittenAfterTheSourceIsGone(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+func TestABackupSaysWhyItsFinalizerIsRefused(t *testing.T) {
+	t.Parallel()
+	ns := namespace(t)
+	created := createBackup(t, ns, "unheld", nil)
+	writes := 0
+	if _, err := reconcileBackup(backupReconciler(refusingNth{Client: cached, writes: &writes, nth: 1}), ns, created.Name); !errors.Is(err, errRefused) {
+		t.Fatalf("the pass with the finalizer refused returned %v", err)
+	}
+	want := "the next step failed and is tried again: write the finalizers of Backup unheld: " + errRefused.Error()
+	if err := readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, want)(getBackup(t, ns, created.Name)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 type staleBackup struct {

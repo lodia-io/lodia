@@ -13,6 +13,7 @@ import (
 	"time"
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -458,6 +459,91 @@ func TestACallThatDoesNotEmptyTheCopyHoldsIt(t *testing.T) {
 			s.passUntilGone(t, r)
 			if n := s.storeCalls(t); n != 2 {
 				t.Errorf("the store was called %d times, want twice", n)
+			}
+		})
+	}
+}
+
+func TestAStepOfADeletionThatFailsIsQuotedUntilItIsTaken(t *testing.T) {
+	t.Parallel()
+	denied := apierrors.NewForbidden(lodiav1alpha1.GroupVersion.WithResource("backups").GroupResource(), "sealed", errors.New("injected: a policy keeps it"))
+	for _, c := range []struct {
+		name, kind, condition, reason, step string
+		given                               func(t *testing.T, s *sealedCopy)
+	}{
+		{"its rehearsal's Job goes", "Job", lodiav1alpha1.ConditionReady, lodiav1alpha1.ReasonCompleted, "delete Job <task>", func(t *testing.T, s *sealedCopy) {
+			create(t, &batchv1.Job{
+				ObjectMeta: metav1.ObjectMeta{Name: task(s.backup.UID), Namespace: s.ns, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(s.backup, lodiav1alpha1.GroupVersion.WithKind("Backup"))}},
+				Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+					RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{{Name: "check", Image: operatorImage}},
+				}}},
+			})
+		}},
+		{"it is marked as sealed", "Backup", lodiav1alpha1.ConditionReady, lodiav1alpha1.ReasonCompleted, "mark Backup sealed as sealed", func(t *testing.T, s *sealedCopy) {
+			s.annotate(t, lodiav1alpha1.SealedUIDAnnotation, "")
+		}},
+		{"a restore is registered", "Backup", lodiav1alpha1.ConditionReady, lodiav1alpha1.ReasonCompleted, "register the restores on Backup sealed", func(t *testing.T, s *sealedCopy) {
+			s.restoring(t, "waiting", nil)
+		}},
+		{"its copy task goes", "EtcdCopyBackupsTask", lodiav1alpha1.ConditionCopyDeleted, lodiav1alpha1.ReasonDeleting, "delete EtcdCopyBackupsTask <task>", func(t *testing.T, s *sealedCopy) {
+			create(t, &druidv1alpha1.EtcdCopyBackupsTask{
+				ObjectMeta: metav1.ObjectMeta{Name: task(s.backup.UID), Namespace: s.ns},
+				Spec:       druidv1alpha1.EtcdCopyBackupsTaskSpec{SourceStore: druidv1alpha1.StoreSpec{Prefix: "source"}, TargetStore: druidv1alpha1.StoreSpec{Prefix: s.backup.Status.Snapshots.Prefix}},
+			})
+		}},
+		{"its keys are let go", "Secret", lodiav1alpha1.ConditionCopyDeleted, lodiav1alpha1.ReasonDeleted, "write the finalizers of Secret sealed.encryption-config", func(*testing.T, *sealedCopy) {}},
+		{"it is let go", "Backup", lodiav1alpha1.ConditionCopyDeleted, lodiav1alpha1.ReasonDeleted, "write the finalizers of Backup sealed", func(*testing.T, *sealedCopy) {}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSealedCopy(t, nil)
+			c.given(t, s)
+			s.delete(t)
+			kept := func(obj client.Object) bool {
+				gvk, err := k8s.GroupVersionKindFor(obj)
+				return err != nil || gvk.Kind == c.kind
+			}
+			refusing := backupReconciler(interceptor.NewClient(k8s, interceptor.Funcs{
+				Patch: func(ctx context.Context, w client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					if kept(obj) {
+						return denied
+					}
+					return w.Patch(ctx, obj, patch, opts...)
+				},
+				Delete: func(ctx context.Context, w client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					if kept(obj) {
+						return denied
+					}
+					return w.Delete(ctx, obj, opts...)
+				},
+			}))
+			var err error
+			for range 5 {
+				if _, err = reconcileBackup(refusing, s.ns, s.name); err != nil {
+					break
+				}
+			}
+			if !errors.Is(err, denied) {
+				t.Fatalf("the passes returned %v, want the denial", err)
+			}
+			want := "the next step failed and is tried again: " + strings.ReplaceAll(c.step, "<task>", task(s.backup.UID)) + ": " + denied.Error()
+			if told := meta.FindStatusCondition(s.get(t).Status.Conditions, c.condition); told == nil || told.Reason != c.reason || told.Message != want {
+				t.Fatalf("%s is %+v, want %s, saying %q", c.condition, told, c.reason, want)
+			}
+			live := backupReconciler(k8s)
+			for range 5 {
+				s.pass(t, live)
+				if s.gone(t) {
+					return
+				}
+				if s.copyDeleted(t) != nil {
+					break
+				}
+			}
+			for _, each := range s.get(t).Status.Conditions {
+				if strings.Contains(each.Message, "failed") {
+					t.Errorf("%s still says %q once the step is taken", each.Type, each.Message)
+				}
 			}
 		})
 	}

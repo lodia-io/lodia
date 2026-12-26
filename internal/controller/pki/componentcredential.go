@@ -203,11 +203,12 @@ func (r *ComponentCredentialReconciler) Reconcile(ctx context.Context, req ctrl.
 	c.cp = &lodiav1alpha1.ControlPlane{}
 	if err := r.Get(ctx, key, c.cp); apierrors.IsNotFound(err) {
 		r.forget(key)
+		c.problems = append(c.problems, "no ControlPlane "+controlPlane+" in this namespace")
 		// The finalizer stands for one tenant, and a ControlPlane that takes the name later is another.
 		if err := r.setFinalizer(ctx, cc, false); err != nil {
-			return ctrl.Result{}, err
+			return ctrl.Result{}, r.failed(ctx, c, lodiav1alpha1.ReasonControlPlaneNotFound, err)
 		}
-		return ctrl.Result{}, r.report(ctx, c, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane "+controlPlane+" in this namespace")
+		return ctrl.Result{}, r.report(ctx, c, lodiav1alpha1.ReasonControlPlaneNotFound, c.told())
 	} else if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -250,7 +251,7 @@ func (r *ComponentCredentialReconciler) Reconcile(ctx context.Context, req ctrl.
 	}
 
 	if err := r.setFinalizer(ctx, cc, true); err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, r.failed(ctx, c, "", err)
 	}
 	if err := c.apply(ctx); err != nil {
 		return ctrl.Result{}, err
@@ -271,7 +272,7 @@ func (r *ComponentCredentialReconciler) Reconcile(ctx context.Context, req ctrl.
 	}
 	if token != nil {
 		if err := r.store(ctx, c, token, bundle.Data[lodiav1alpha1.CACertKey]); err != nil {
-			return ctrl.Result{}, err
+			return ctrl.Result{}, r.failed(ctx, c, "", err)
 		}
 		if fresh {
 			c.works = new(true)
@@ -317,7 +318,10 @@ func (r *ComponentCredentialReconciler) setFinalizer(ctx context.Context, cc *lo
 	} else {
 		controllerutil.RemoveFinalizer(cc, lodiav1alpha1.ComponentCredentialFinalizer)
 	}
-	return consistency.Locked(r.Patch(ctx, cc, patch, client.FieldOwner(componentCredentialFieldManager)))
+	if err := consistency.Locked(r.Patch(ctx, cc, patch, client.FieldOwner(componentCredentialFieldManager))); err != nil {
+		return fmt.Errorf("write the finalizers of ComponentCredential %s: %w", cc.Name, err)
+	}
+	return nil
 }
 
 // tokenReview is the request that carries a token.
@@ -570,7 +574,20 @@ func (r *ComponentCredentialReconciler) retry(ctx context.Context, c *credential
 	return ctrl.Result{RequeueAfter: min(c.renewal.Sub(c.now), credentialRecheck)}, nil
 }
 
+// failed has Ready quote why a write failed, and returns the error, which has it tried again.
+func (r *ComponentCredentialReconciler) failed(ctx context.Context, c *credential, reason string, err error) error {
+	if err == nil || consistency.Overtaken(err) {
+		return err
+	}
+	if reason == "" && apistatus.Refused(err) {
+		reason = lodiav1alpha1.ReasonRefused
+	}
+	c.problems = append(c.problems, "the next step failed and is tried again: "+apistatus.Failure(err))
+	return errors.Join(err, r.report(ctx, c, reason, c.told()))
+}
+
 // report writes Ready, which only a verdict on the token moves while the Secret is this ControlPlane's.
+// Without a reason it keeps the one that stands.
 // It decides on the credential read live, since the watch drops its status updates: a pass on a cache that lags the last write would see nothing to change.
 func (r *ComponentCredentialReconciler) report(ctx context.Context, c *credential, reason, detail string) error {
 	cc := &lodiav1alpha1.ComponentCredential{}
@@ -583,6 +600,13 @@ func (r *ComponentCredentialReconciler) report(ctx context.Context, c *credentia
 		return nil
 	}
 	kept := meta.FindStatusCondition(cc.Status.Conditions, lodiav1alpha1.ConditionReady)
+	switch {
+	case reason != "":
+	case kept != nil:
+		reason = kept.Reason
+	default:
+		reason = lodiav1alpha1.ReasonWaitingForAccess
+	}
 	status := metav1.ConditionFalse
 	switch {
 	case !c.ours:
@@ -621,7 +645,7 @@ func (r *ComponentCredentialReconciler) delete(ctx context.Context, c *credentia
 	c.cp = &lodiav1alpha1.ControlPlane{}
 	if err := r.Get(ctx, key, c.cp); apierrors.IsNotFound(err) {
 		r.forget(key)
-		return ctrl.Result{}, r.setFinalizer(ctx, c.cc, false)
+		return ctrl.Result{}, r.failed(ctx, c, lodiav1alpha1.ReasonDeleting, r.setFinalizer(ctx, c.cc, false))
 	} else if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -650,10 +674,10 @@ func (r *ComponentCredentialReconciler) delete(ctx context.Context, c *credentia
 	}
 	if c.ours {
 		if err := client.IgnoreNotFound(r.Delete(ctx, c.stored, client.Preconditions{UID: &c.stored.UID})); err != nil {
-			return ctrl.Result{}, err
+			return ctrl.Result{}, r.failed(ctx, c, lodiav1alpha1.ReasonDeleting, fmt.Errorf("delete Secret %s: %w", c.secret, err))
 		}
 	}
-	return ctrl.Result{}, r.setFinalizer(ctx, c.cc, false)
+	return ctrl.Result{}, r.failed(ctx, c, lodiav1alpha1.ReasonDeleting, r.setFinalizer(ctx, c.cc, false))
 }
 
 func (r *ComponentCredentialReconciler) clientOf(key types.NamespacedName, kubeconfig []byte) (*tenantclient.Client, error) {

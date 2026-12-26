@@ -30,6 +30,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -1130,6 +1131,72 @@ func TestACredentialWhoseWriteConflictsComesBackWithoutAnError(t *testing.T) {
 			t.Errorf("a pass whose write of the %s conflicts returned %+v, want a requeue after %s", overtaken, result, consistency.Stale)
 		}
 	}
+}
+
+func TestReadyQuotesWhatStopsAWriteOfACredential(t *testing.T) {
+	f := newCredentialTenant(t, "cc-stopped")
+	cc, orphan := newCredential(t, f.cp, "stopped", ""), newCredential(t, f.cp, "orphan", "")
+	f.pass(t, orphan)
+	server := k8s.(client.WithWatch)
+	ofCredentials := func(err error) client.Client {
+		return interceptor.NewClient(server, interceptor.Funcs{
+			Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
+				return err
+			},
+		})
+	}
+	ofSecrets := func(err error) client.Client {
+		return interceptor.NewClient(server, interceptor.Funcs{
+			Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error { return err },
+			Apply: func(context.Context, client.WithWatch, runtime.ApplyConfiguration, ...client.ApplyOption) error {
+				return err
+			},
+			Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error { return err },
+		})
+	}
+	down := apierrors.NewInternalError(errors.New("injected: no key"))
+	refused := apierrors.NewForbidden(corev1.Resource("secrets"), "dev.stopped.kubeconfig", errors.New("injected: over the quota"))
+	denied := apierrors.NewConflict(schema.GroupResource{}, cc.Name, nil)
+	denied.ErrStatus.Message = `admission webhook "probe.lodia.io" denied the request: injected`
+	const (
+		none   = "dev.stopped.kubeconfig holds no working token of kube-system/lodia-stopped"
+		holds  = "dev.stopped.kubeconfig holds a token of kube-system/lodia-stopped"
+		failed = "; the next step failed and is tried again: "
+	)
+	stops := func(t *testing.T, cc *lodiav1alpha1.ComponentCredential, c client.Client, err error, status metav1.ConditionStatus, reason, message string) {
+		t.Helper()
+		f.r.Client = c
+		if _, got := f.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cc)}); !errors.Is(got, err) {
+			t.Errorf("the pass returned %v, want %v", got, err)
+		}
+		f.r.Client = pkiClient
+		expectCredential(t, cc, status, reason, message+err.Error())
+	}
+
+	finalizers := "write the finalizers of ComponentCredential dev.stopped: "
+	stops(t, cc, ofCredentials(down), down, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, none+failed+finalizers)
+	stops(t, cc, ofCredentials(denied), denied, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, none+failed+finalizers)
+	stops(t, cc, ofSecrets(refused), refused, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, none+failed+"create Secret dev.stopped.kubeconfig: ")
+	f.pass(t, cc)
+	expectCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued, holds)
+
+	f.step(day + time.Second)
+	stops(t, cc, ofSecrets(down), down, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued, holds+failed+"apply Secret dev.stopped.kubeconfig: ")
+	stops(t, cc, ofSecrets(refused), refused, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, holds+failed+"apply Secret dev.stopped.kubeconfig: ")
+	if err := k8s.Delete(t.Context(), cc); err != nil {
+		t.Fatal(err)
+	}
+	stops(t, cc, ofSecrets(refused), refused, metav1.ConditionTrue, lodiav1alpha1.ReasonDeleting, holds+failed+"delete Secret dev.stopped.kubeconfig: ")
+
+	if err := k8s.Delete(t.Context(), f.cp); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 10*time.Second, func() bool {
+		return apierrors.IsNotFound(k8s.Get(t.Context(), client.ObjectKeyFromObject(f.cp), &lodiav1alpha1.ControlPlane{}))
+	})
+	stops(t, cc, ofCredentials(denied), denied, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, none+failed+finalizers)
+	stops(t, orphan, ofCredentials(denied), denied, metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound,
+		"dev.orphan.kubeconfig holds no working token of kube-system/lodia-orphan; no ControlPlane dev in this namespace"+failed+"write the finalizers of ComponentCredential dev.orphan: ")
 }
 
 func TestAStaleReadPutsNoOlderTokenBack(t *testing.T) {
