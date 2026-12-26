@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/jsonscan"
 	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/tenantclient"
@@ -131,9 +132,9 @@ func (r *RehearsalReconciler) sweep(ctx context.Context, cp, stored *lodiav1alph
 	defer cancel()
 	switch err := s.run(pass); {
 	case errors.Is(err, errBudget):
-		return ctrl.Result{RequeueAfter: min(sweepAgain, left)}, r.rehearsingNow(ctx, stored, version, verdict)
+		return ctrl.Result{RequeueAfter: min(sweepAgain, left)}, r.rehearsingNow(ctx, stored, version, verdict, pod)
 	case errors.Is(err, errAgain):
-		return ctrl.Result{RequeueAfter: min(readAgain, left)}, r.rehearsingNow(ctx, stored, version, verdict)
+		return ctrl.Result{RequeueAfter: min(readAgain, left)}, r.rehearsingNow(ctx, stored, version, verdict, pod)
 	case err != nil:
 		return ctrl.Result{}, err
 	}
@@ -285,7 +286,7 @@ func (s *sweep) run(pass context.Context) error {
 }
 
 func (s *sweep) again(what string, err error, stops bool) error {
-	s.failing = &failing{what: what, err: quoted(err.Error()), stops: stops}
+	s.failing = &failing{what: what, err: apistatus.Why(err), stops: stops}
 	return errAgain
 }
 
@@ -336,7 +337,7 @@ func (s *sweep) failedThroughCopy(what string, err error) error {
 	case transient(err):
 		return s.again(what, err, !isTransport(err))
 	}
-	s.stopping = append(s.stopping, what+": "+quoted(err.Error()))
+	s.stopping = append(s.stopping, what+": "+apistatus.Why(err))
 	s.stage = swept
 	return nil
 }
@@ -494,7 +495,7 @@ func (s *sweep) listCopy(pass context.Context) error {
 	case transient(err):
 		return s.again("the list of "+l.name, err, !isTransport(err))
 	case err != nil:
-		l.err = quoted(err.Error())
+		l.err = apistatus.Why(err)
 		s.failed = append(s.failed, l)
 		s.next, s.token = s.next+1, ""
 		return nil
@@ -525,7 +526,7 @@ func (s *sweep) checkTenant(pass context.Context) error {
 	case transient(err):
 		return s.again("the tenant's list of "+l.name+" (through the copy: "+l.err+")", err, true)
 	case err != nil:
-		s.reported = append(s.reported, l.name+" fails through the tenant too: "+quoted(err.Error())+"; through the copy: "+l.err)
+		s.reported = append(s.reported, l.name+" fails through the tenant too: "+apistatus.Why(err)+"; through the copy: "+l.err)
 	case page.next != "":
 		s.token = page.next
 		return nil

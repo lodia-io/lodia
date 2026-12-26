@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/wake/waketest"
@@ -34,6 +35,20 @@ func TestTheRehearsalOfBackupsWakesForTheCredentialsOfItsStoreAndForNoOtherSecre
 		secret := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: row.name, Labels: row.labels}}
 		if wakes := isBackupSecret(secret); wakes != row.wakes {
 			t.Errorf("Secret %s labelled %v wakes the rehearsal: %t, want %t", row.name, row.labels, wakes, row.wakes)
+		}
+	}
+}
+
+func TestAnotherMessageOfAConditionThatItWritesDoesNotWakeTheBackupReconciler(t *testing.T) {
+	for _, own := range []string{lodiav1alpha1.ConditionReady, lodiav1alpha1.ConditionCopyDeleted} {
+		before := &lodiav1alpha1.Backup{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "nightly", ResourceVersion: "1"},
+			Status:     lodiav1alpha1.BackupStatus{Conditions: []metav1.Condition{{Type: own, Status: metav1.ConditionFalse, Reason: "Example", Message: "a"}}},
+		}
+		after := before.DeepCopy()
+		after.ResourceVersion, after.Status.Conditions[0].Message = "2", "b"
+		if ownWatch.Update(event.UpdateEvent{ObjectOld: before, ObjectNew: after}) {
+			t.Errorf("another message of %s wakes it", own)
 		}
 	}
 }

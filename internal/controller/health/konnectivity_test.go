@@ -66,18 +66,18 @@ func TestOutsideGatewayModeKonnectivityFailingAloneTurnsReachableFalse(t *testin
 	for _, m := range otherModes {
 		t.Run(m.name, func(t *testing.T) {
 			for _, c := range []struct {
-				name  string
-				serve func(t *testing.T, e *endpoint) string
+				name, cause string
+				serve       func(t *testing.T, e *endpoint) string
 			}{
-				{"nothing listens", func(t *testing.T, _ *endpoint) string { return deadAddress(t) }},
-				{"a serving certificate of another CA", func(t *testing.T, _ *endpoint) string {
+				{"nothing listens", "connection refused", func(t *testing.T, _ *endpoint) string { return deadAddress(t) }},
+				{"a serving certificate of another CA", unknownAuthority, func(t *testing.T, _ *endpoint) string {
 					other, err := certs.NewCA("other-ca", time.Now(), time.Hour)
 					if err != nil {
 						t.Fatal(err)
 					}
 					return serveTLS(t, other)
 				}},
-				{"a serving certificate without the host's name", func(t *testing.T, e *endpoint) string {
+				{"a serving certificate without the host's name", "its certificate does not verify: cannot validate certificate for 127.0.0.1 because it doesn't contain any IP SANs", func(t *testing.T, e *endpoint) string {
 					return servePair(t, servingPair(t, e.ca, certs.Profile{DNSNames: []string{"konnectivity.elsewhere.test"}}))
 				}},
 			} {
@@ -86,7 +86,7 @@ func TestOutsideGatewayModeKonnectivityFailingAloneTurnsReachableFalse(t *testin
 					konnectivity := c.serve(t, e)
 					publishEndpoint(t, cp, e.Listener.Addr().String(), konnectivity, "")
 					failures := failUntilFalse(t, cp, e)
-					if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, "konnectivity: "+konnectivity+" did not complete a TLS handshake"); err != nil {
+					if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, "konnectivity: "+konnectivity+" did not complete a TLS handshake: "+c.cause); err != nil {
 						t.Fatal(err)
 					}
 					expectPathFailures(t, failures, map[string]float64{lodiav1alpha1.MetricProbeKonnectivity: failureThreshold})

@@ -380,8 +380,8 @@ func TestASecretQuotaRefusingAnEtcdGenerationLetsTheRequestCARenew(t *testing.T)
 	if secrets["dev-etcd-ca-2"] != nil || secrets["dev-etcd-server-1"] == nil {
 		t.Error("under the quota generation 2 was written or generation 1 deleted")
 	}
-	want := "not written yet: dev-etcd-backup-restore-2, dev-etcd-ca-2, dev-etcd-client-2, dev-etcd-peer-2, dev-etcd-server-2; the error is in the log"
-	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonIssuing || c.Message != want {
+	const pending = "not written yet: dev-etcd-backup-restore-2, dev-etcd-ca-2, dev-etcd-client-2, dev-etcd-peer-2, dev-etcd-server-2; apply Secret dev-etcd-"
+	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonIssuing || !strings.HasPrefix(c.Message, pending) || !strings.Contains(c.Message, " is forbidden: exceeded quota: secrets, ") {
 		t.Errorf("CertificatesReady is %s: %s", c.Reason, c.Message)
 	}
 

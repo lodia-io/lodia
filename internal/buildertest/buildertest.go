@@ -131,7 +131,7 @@ func (d *Decisions) pass(ctx context.Context, key client.ObjectKey) (again time.
 	if err != nil {
 		return 0, false, err
 	}
-	_, decision, err := d.Write(ctx, cp, rollouts, func(*lodiav1alpha1.ControlPlane) {})
+	_, decision, err := d.Write(ctx, cp, rollouts, func(*lodiav1alpha1.ControlPlane) {}, nil)
 	if decision == nil {
 		return 0, false, err
 	}

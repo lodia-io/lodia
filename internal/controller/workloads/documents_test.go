@@ -421,13 +421,40 @@ func TestADocumentBeingDeletedIsWrittenAgainOnlyOnceItIsGone(t *testing.T) {
 func TestEveryOtherDocumentOfAControlPlaneIsDeleted(t *testing.T) {
 	cp, r, issuer := published(t)
 	labels := map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name, discovery.ControlPlaneNamespaceLabel: cp.Namespace, lodiav1alpha1.ControlPlaneUIDLabel: "3f0c2d1e-0000-4000-8000-000000000001"}
-	predecessor := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: discoveryNamespace, Name: labels[lodiav1alpha1.ControlPlaneUIDLabel], Labels: labels, Finalizers: []string{keeper}}}
-	if err := k8s.Create(t.Context(), predecessor); err != nil {
-		t.Fatal(err)
+	plant := func() *corev1.ConfigMap {
+		t.Helper()
+		doc := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: discoveryNamespace, Name: labels[lodiav1alpha1.ControlPlaneUIDLabel], Labels: labels, Finalizers: []string{keeper}}}
+		if err := k8s.Create(t.Context(), doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
 	}
+	predecessor := plant()
 	passOf(t, r, cp)
 	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(predecessor), &corev1.ConfigMap{}); !apierrors.IsNotFound(err) {
 		t.Errorf("a predecessor's document with a finalizer is still there: %v", err)
+	}
+
+	plant()
+	denied := apierrors.NewConflict(corev1.Resource("configmaps"), predecessor.Name, nil)
+	denied.ErrStatus.Message = `admission webhook "probe.lodia.io" denied the request: injected`
+	for _, removal := range []interceptor.Funcs{
+		{Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if obj.GetName() == predecessor.Name {
+				return denied
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		}},
+		{Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if obj.GetName() == predecessor.Name {
+				return denied
+			}
+			return c.Delete(ctx, obj, opts...)
+		}},
+	} {
+		if err := heldPass(t, through(publishing(discoveryURL), interceptor.NewClient(unpaused(), removal)), cp); !errors.Is(err, denied) {
+			t.Errorf("a pass whose removal of a document a webhook denies with a conflict's code returned %v, want the denial", err)
+		}
 	}
 
 	gone := map[string]string{lodiav1alpha1.ControlPlaneLabel: "gone", discovery.ControlPlaneNamespaceLabel: cp.Namespace, lodiav1alpha1.ControlPlaneUIDLabel: "3f0c2d1e-0000-4000-8000-000000000002"}
@@ -570,7 +597,7 @@ func TestAFailedWriteOfTheDocumentsIsDiscoveryUnsupportedAndTriedAgain(t *testin
 	if err := heldPass(t, refused, cp); !apistatus.Refused(err) {
 		t.Fatalf("a pass whose documents are refused returned %v", err)
 	}
-	note := unpublishedNote(issuer) + ": the API server refuses ConfigMap " + discoveryNamespace + "/" + string(cp.UID) + "; the reason is in Lodia's log"
+	note := unpublishedNote(issuer) + ": the API server refuses ConfigMap " + discoveryNamespace + "/" + string(cp.UID) + `: configmaps "` + string(cp.UID) + `" is forbidden: exceeded quota`
 	if err := expectAt(cp, g, metav1.ConditionTrue, lodiav1alpha1.ReasonDiscoveryUnsupported, allReady+note); err != nil {
 		t.Error(err)
 	}

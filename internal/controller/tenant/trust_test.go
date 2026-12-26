@@ -217,7 +217,7 @@ func TestARefusedLookIsMadeAgainUntilItPassesAndTheAddonsGoOn(t *testing.T) {
 		}
 		expectTheTrust(t, admin, "after a refused write", append(slices.Clone(bundle), old)...)
 		expectReported(t, cp, "after a refused write", time.Time{})
-		expectAccessRefused(t, cp, metav1.ConditionTrue, allBound+"; ConfigMap kube-system/extension-apiserver-authentication is refused by the tenant's API server; the reason is in Lodia's log", cp.Generation)
+		expectAccessRefused(t, cp, metav1.ConditionTrue, allBound+"; "+refusedConfigMap(trustConfigMap), cp.Generation)
 		if !exists(t, admin, "ConfigMap kube-system/coredns") {
 			t.Error("a pass whose write of client-ca-file is refused applied no addons")
 		}

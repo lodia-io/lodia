@@ -22,6 +22,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/objectstore"
 )
@@ -73,7 +74,7 @@ func (r *BackupReconciler) dropRestores(ctx context.Context, backup *lodiav1alph
 	// In an older one a ControlPlane that has registered since would be missing, so a conflict ends the pass and no second try uses this list.
 	controlPlanes := &lodiav1alpha1.ControlPlaneList{}
 	if err := r.Reader.List(ctx, controlPlanes, client.InNamespace(backup.Namespace)); err != nil {
-		return err
+		return fmt.Errorf("list the ControlPlanes: %w", err)
 	}
 	kept := slices.DeleteFunc(slices.Clone(registered), func(uid types.UID) bool {
 		i := slices.IndexFunc(controlPlanes.Items, func(cp lodiav1alpha1.ControlPlane) bool { return cp.UID == uid })
@@ -82,7 +83,10 @@ func (r *BackupReconciler) dropRestores(ctx context.Context, backup *lodiav1alph
 	if len(kept) == len(registered) {
 		return nil
 	}
-	return patchRestores(ctx, r.Client, BackupFieldManager, backup, kept)
+	if err := patchRestores(ctx, r.Client, BackupFieldManager, backup, kept); err != nil {
+		return fmt.Errorf("drop the ended restores from Backup %s: %w", backup.Name, err)
+	}
+	return nil
 }
 
 // copyDecision is empty where there is no copy, or none any more.
@@ -126,7 +130,7 @@ func (r *BackupReconciler) decideCopy(ctx context.Context, backup *lodiav1alpha1
 func (r *BackupReconciler) markCopy(ctx context.Context, backup *lodiav1alpha1.Backup) (ctrl.Result, error) {
 	controlPlanes := &lodiav1alpha1.ControlPlaneList{}
 	if err := r.Reader.List(ctx, controlPlanes, client.InNamespace(backup.Namespace)); err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, r.retry(ctx, backup, fmt.Errorf("list the ControlPlanes: %w", err))
 	}
 	registered := restoresOf(backup)
 	missing := false
@@ -138,7 +142,7 @@ func (r *BackupReconciler) markCopy(ctx context.Context, backup *lodiav1alpha1.B
 	if missing {
 		err := patchRestores(ctx, r.Client, BackupFieldManager, backup, registered)
 		if client.IgnoreNotFound(err) != nil {
-			return ctrl.Result{}, err
+			return ctrl.Result{}, r.retry(ctx, backup, fmt.Errorf("register the restores on Backup %s: %w", backup.Name, err))
 		}
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
@@ -151,6 +155,10 @@ func (r *BackupReconciler) markCopy(ctx context.Context, backup *lodiav1alpha1.B
 
 func (r *BackupReconciler) copyDeleted(ctx context.Context, backup *lodiav1alpha1.Backup, status metav1.ConditionStatus, reason, message string) error {
 	desired := backup.Status.DeepCopy()
+	// From the mark on this condition has what fails (retry), so Ready keeps nothing of what failed before.
+	if ready := meta.FindStatusCondition(desired.Conditions, lodiav1alpha1.ConditionReady); ready != nil && !copyMarked(backup) {
+		ready.Message = "the Backup is being deleted: see CopyDeleted"
+	}
 	meta.SetStatusCondition(&desired.Conditions, metav1.Condition{
 		Type: lodiav1alpha1.ConditionCopyDeleted, Status: status, Reason: reason, Message: message, ObservedGeneration: backup.Generation,
 	})
@@ -170,7 +178,7 @@ func (r *BackupReconciler) deleteCopy(ctx context.Context, backup *lodiav1alpha1
 	for kind, task := range map[string]client.Object{"EtcdOpsTask": r.Druid.SnapshotTaskObject(), "EtcdCopyBackupsTask": r.Druid.CopyTaskObject()} {
 		gone, err := r.taskGone(ctx, task, key)
 		if err != nil {
-			return ctrl.Result{}, false, err
+			return ctrl.Result{}, false, r.retry(ctx, backup, fmt.Errorf("delete %s %s: %w", kind, key.Name, err))
 		}
 		if !gone {
 			waiting = append(waiting, kind+" "+key.Name)
@@ -179,7 +187,7 @@ func (r *BackupReconciler) deleteCopy(ctx context.Context, backup *lodiav1alpha1
 	slices.Sort(waiting)
 	writers, err := r.Druid.Writers(ctx, r.Reader, backup.Namespace, key.Name)
 	if err != nil {
-		return ctrl.Result{}, false, err
+		return ctrl.Result{}, false, r.retry(ctx, backup, err)
 	}
 	if waiting = append(waiting, writers...); len(waiting) > 0 {
 		return holds(lodiav1alpha1.ReasonDeleting, fmt.Sprintf("the copy at %s goes once nothing writes there, and %s still may", at, strings.Join(waiting, ", ")), time.Minute)
@@ -189,7 +197,7 @@ func (r *BackupReconciler) deleteCopy(ctx context.Context, backup *lodiav1alpha1
 		if apierrors.IsNotFound(err) {
 			return holds(lodiav1alpha1.ReasonDatastoreClassNotFound, fmt.Sprintf("DatastoreClass %s, whose credentials delete the copy at %s, is gone: create it again with that store%s", recorded.DatastoreClassName, at, keep), time.Minute)
 		}
-		return ctrl.Result{}, false, fmt.Errorf("read DatastoreClass %s: %w", recorded.DatastoreClassName, err)
+		return ctrl.Result{}, false, r.retry(ctx, backup, fmt.Errorf("read DatastoreClass %s: %w", recorded.DatastoreClassName, err))
 	}
 	store := class.Spec.Backup.Store
 	source := &corev1.Secret{}
@@ -197,7 +205,7 @@ func (r *BackupReconciler) deleteCopy(ctx context.Context, backup *lodiav1alpha1
 		if apierrors.IsNotFound(err) {
 			return holds(lodiav1alpha1.ReasonSecretNotFound, fmt.Sprintf("Secret %s/%s, the credentials of DatastoreClass %s that delete the copy at %s, is missing: restore it%s", store.SecretRef.Namespace, store.SecretRef.Name, class.Name, at, keep), time.Minute)
 		}
-		return ctrl.Result{}, false, fmt.Errorf("read Secret %s/%s: %w", store.SecretRef.Namespace, store.SecretRef.Name, err)
+		return ctrl.Result{}, false, r.retry(ctx, backup, fmt.Errorf("read Secret %s/%s: %w", store.SecretRef.Namespace, store.SecretRef.Name, err))
 	}
 	credentials := credentialsData(source, store.Region)
 	named := lodiav1alpha1.SnapshotLocation{Provider: store.Provider, Endpoint: store.Endpoint, Bucket: store.Bucket, Prefix: path.Join(store.Prefix, string(decided.namespaceUID), "backups", string(backup.UID))}
@@ -221,12 +229,11 @@ func (r *BackupReconciler) deleteCopy(ctx context.Context, backup *lodiav1alpha1
 	case errors.Is(err, objectstore.ErrBusy):
 		return holds(lodiav1alpha1.ReasonDeleting, fmt.Sprintf("the copy at %s goes once a call to a store is free", at), 10*time.Second)
 	case errors.As(err, &refused):
-		logf.FromContext(ctx).Info("the store refuses to delete the copy", "location", at, "deleted", progress.Deleted, "code", refused.Code, "message", refused.Message, "cause", refused.Err)
-		return holds(lodiav1alpha1.ReasonRefused, fmt.Sprintf("the store refuses to delete the copy at %s: %s; set the store, the credentials of DatastoreClass %s or the store's policy right%s", at, refused.Error(), class.Name, keep), time.Minute)
+		r.logs.Of(client.ObjectKeyFromObject(backup)).Info(refusedCall(ctx, progress, refused), r.Clock.Now(), "the store refuses to delete the copy", refused, "location", at)
+		return holds(lodiav1alpha1.ReasonRefused, fmt.Sprintf("the store refuses to delete the copy at %s: %s; set the store, the credentials of DatastoreClass %s or the store's policy right%s", at, apistatus.Line(refused.Error()), class.Name, keep), time.Minute)
 	case err != nil:
-		message := fmt.Sprintf("deleting the copy at %s failed and is retried: %s", at, objectstore.Quote(err))
-		logf.FromContext(ctx).Info("deleting the copy failed", "location", at, "deleted", progress.Deleted)
-		err = fmt.Errorf("delete the copy at %s: %w", at, err)
+		message := fmt.Sprintf("deleting the copy at %s failed and is retried: %s", at, apistatus.Line(objectstore.Quote(err)))
+		err = fmt.Errorf("delete the copy at %s, after %d objects: %w", at, progress.Deleted, err)
 		return ctrl.Result{}, false, errors.Join(err, r.copyDeleted(ctx, backup, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, message))
 	case !progress.Empty:
 		logf.FromContext(ctx).Info("deleting the copy", "location", at, "deleted", progress.Deleted)

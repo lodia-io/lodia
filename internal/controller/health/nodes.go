@@ -28,10 +28,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/consistency"
+	"go.lodia.io/lodia/internal/faillog"
 	"go.lodia.io/lodia/internal/jsonscan"
 	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/tenantclient"
@@ -89,6 +89,8 @@ type NodesReconciler struct {
 	clients *tenantclient.Clients
 	// counts is for Counts: a pass writes its sampling without mu.
 	counts map[types.NamespacedName]nodeCount
+	// logs is of the passes that end before their sampling.
+	logs faillog.Logs
 }
 
 type nodeCount struct {
@@ -105,6 +107,8 @@ type sampling struct {
 	// nodesStop and leasesStop say why the last list that did not fail ended early, if it did.
 	nodesStop, leasesStop string
 	listedAt              time.Time
+	// unlisted is why the last list of the Nodes failed, if it did.
+	unlisted error
 	// restarted is when the clock of the node Leases last started.
 	restarted time.Time
 	// below is when a held pass first found too few nodes silent for the hold, once the clock had run SilentAfter: before that no node can be silent.
@@ -120,6 +124,7 @@ type sampling struct {
 	ranOut bool
 	// listsEnd is when the one Timeout that the lists of this pass share runs out.
 	listsEnd time.Time
+	log      faillog.Log
 }
 
 // restart is for a pass without a list of the Leases, and while the last list of them or of the Nodes stopped at its bound.
@@ -185,27 +190,30 @@ func nodesPassWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 
 func (r *NodesReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	now := r.Clock.Now()
-	ctx, begins, err := r.Record.Begin(ctx, req.NamespacedName)
-	if err != nil {
-		logf.FromContext(ctx).Error(err, "begin the pass")
+	// No path returns an error, as again says.
+	unread := func() (ctrl.Result, error) {
 		r.unread(req.NamespacedName)
 		result, _ := r.again(now, false)
 		return result, nil
+	}
+	log := r.logs.Of(req.NamespacedName)
+	ctx, begins, err := r.Record.Begin(ctx, req.NamespacedName)
+	log.Error(ctx, now, "begin the pass", err)
+	if err != nil {
+		return unread()
 	}
 	if !begins {
 		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
 	stored := &lodiav1alpha1.ControlPlane{}
-	if err := r.Get(ctx, req.NamespacedName, stored); err != nil {
+	err = r.Get(ctx, req.NamespacedName, stored)
+	log.Error(ctx, now, "read the ControlPlane", client.IgnoreNotFound(err))
+	if err != nil {
 		if apierrors.IsNotFound(err) {
 			r.forget(req.NamespacedName)
 			return ctrl.Result{}, nil
 		}
-		// No path returns an error, as again says.
-		logf.FromContext(ctx).Error(err, "read the ControlPlane")
-		r.unread(req.NamespacedName)
-		result, _ := r.again(now, false)
-		return result, nil
+		return unread()
 	}
 	cp := nodesPassReads(stored)
 	if !cp.DeletionTimestamp.IsZero() || ptr.Deref(cp.Spec.Paused, false) {
@@ -222,9 +230,7 @@ func (r *NodesReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	result, due := r.again(now, s.ranOut)
 	s.due = due
 	consistency.ComeBack(&result, &sampleErr)
-	if sampleErr != nil {
-		logf.FromContext(ctx).Error(sampleErr, "sample the tenant's nodes")
-	}
+	s.log.Error(ctx, now, "sample the tenant's nodes", sampleErr)
 	return result, nil
 }
 
@@ -299,8 +305,9 @@ func (r *NodesReconciler) listNodesAgain(ctx context.Context, tenant *tenant, s 
 
 func (r *NodesReconciler) refreshNodes(ctx context.Context, tenant *tenant, s *sampling, now time.Time) bool {
 	nodes, stop, err := r.listNodes(ctx, tenant)
+	s.unlisted = err
+	s.log.Info(ctx, now, "list the tenant's Nodes", err)
 	if err != nil {
-		logf.FromContext(ctx).Error(err, "list the tenant's Nodes")
 		return false
 	}
 	// A count of this pass was of the last list.
@@ -631,6 +638,7 @@ func (r *NodesReconciler) forget(key types.NamespacedName) {
 	defer r.mu.Unlock()
 	delete(r.samples, key)
 	delete(r.counts, key)
+	r.logs.Forget(key)
 	if r.clients != nil {
 		r.clients.Forget(key)
 	}

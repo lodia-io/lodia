@@ -62,6 +62,8 @@ const (
 	unknownGate       = `E1119 21:04:24.723547       1 run.go:72] "command failed" err="unrecognized feature gate: APIServerTracing"`
 )
 
+var quotedGate = strings.Join(strings.Fields(unknownGate), " ")
+
 type offsetClock struct{ offset atomic.Int64 }
 
 func (c *offsetClock) Now() time.Time { return time.Now().Add(time.Duration(c.offset.Load())) }
@@ -1016,7 +1018,7 @@ func TestAnAPIServerThatExitsFailsTheRehearsalWhichRunsAgainKeepingItsVerdict(t 
 	cp := rehearsing(t)
 	generation := get(t, cp).Generation
 	setCopy(t, eventuallyCopy(t, cp, generation), exitedCopy(unknownGate))
-	failed := expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed, "exited 1 (Error): "+unknownGate)
+	failed := expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed, "exited 1 (Error): "+quotedGate)
 	expectNoCopy(t, cp)
 
 	updates, err := k8s.Watch(t.Context(), &lodiav1alpha1.ControlPlaneList{}, client.InNamespace(cp.Namespace))
@@ -1100,7 +1102,7 @@ func TestARunAgainThatFailsWaitsForTheNextMarkFromItsEnd(t *testing.T) {
 	at(11 * time.Minute)
 	wakeRehearsal(t, cp)
 	setCopy(t, eventuallyCopy(t, cp, generation), exitedCopy(unknownGate+" again"))
-	again := expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed, unknownGate+" again")
+	again := expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed, quotedGate+" again")
 	expectNoCopy(t, cp)
 	if !again.LastTransitionTime.Equal(&failed.LastTransitionTime) {
 		t.Errorf("the failed verdict's lastTransitionTime moved from %s to %s", failed.LastTransitionTime, again.LastTransitionTime)
@@ -1212,7 +1214,8 @@ func TestAPodTheAPIServerRefusesIsRefusedAndTriedAgainSooner(t *testing.T) {
 		t.Fatal(err)
 	}
 	startRehearsal(t, cp)
-	expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, "the API server refuses Pod "+cp.Name+"-upgrade-rehearsal-…")
+	madeUp := cp.Name + "-upgrade-rehearsal-…"
+	expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, "the API server refuses Pod "+madeUp+`: pods "`+madeUp+`" is forbidden: exceeded quota: no-pods`)
 	if err := k8s.Delete(t.Context(), quota); err != nil {
 		t.Fatal(err)
 	}
@@ -1268,7 +1271,7 @@ func TestANewGenerationReplacesARunningCopy(t *testing.T) {
 func TestANewGenerationAfterAFailedVerdictIsRehearsedAtOnce(t *testing.T) {
 	cp := rehearsing(t)
 	setCopy(t, eventuallyCopy(t, cp, get(t, cp).Generation), exitedCopy(unknownGate))
-	expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed, unknownGate)
+	expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed, quotedGate)
 	expectNoCopy(t, cp)
 	fresh := get(t, cp)
 	patch := client.MergeFrom(fresh.DeepCopy())
@@ -1311,7 +1314,7 @@ func TestAChainsSecondMinorIsRehearsedAtTheGenerationTheFirstPassedAt(t *testing
 	}
 }
 
-func TestACopyThatDoesNotRunItsAPIServerFailsTheStep(t *testing.T) {
+func TestACopyThatDoesNotRunItsAPIServerSaysWhatItWaitsForAndThenFailsTheStep(t *testing.T) {
 	cp := rehearsing(t)
 	setCopy(t, eventuallyCopy(t, cp, get(t, cp).Generation), corev1.PodStatus{
 		Phase: corev1.PodFailed, Reason: "DeadlineExceeded", Message: "Pod was active on the node longer than the specified deadline",
@@ -1328,6 +1331,7 @@ func TestACopyThatDoesNotRunItsAPIServerFailsTheStep(t *testing.T) {
 		Name: "kube-apiserver", Started: new(true), Image: "registry.k8s.io/kube-apiserver:" + version,
 		State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.Now()}},
 	}}})
+	expectRehearsed(t, stuck, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "a copy of the API server at "+version+" runs on a fresh snapshot of the etcd")
 	expectLookAgainWithin(t, stuck, 5*time.Minute)
 	rehearsalClock.offset.Store(int64(6 * time.Minute))
 	t.Cleanup(func() { rehearsalClock.offset.Store(0) })
@@ -1336,13 +1340,19 @@ func TestACopyThatDoesNotRunItsAPIServerFailsTheStep(t *testing.T) {
 	expectNoCopy(t, stuck)
 	rehearsalClock.offset.Store(0)
 
+	const noNode = "not scheduled: Unschedulable: 0/3 nodes are available: 3 Insufficient cpu."
 	unscheduled := rehearsing(t)
-	eventuallyCopy(t, unscheduled, get(t, unscheduled).Generation)
+	pod := eventuallyCopy(t, unscheduled, get(t, unscheduled).Generation)
+	expectRehearsed(t, unscheduled, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "a copy of the API server at "+version+" does not run yet: the pod is Pending")
+	setCopy(t, pod, corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{
+		{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable", Message: "0/3 nodes are available: 3 Insufficient cpu."},
+	}})
+	expectRehearsed(t, unscheduled, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "does not run yet: "+noNode)
 	expectLookAgainWithin(t, unscheduled, 15*time.Minute)
 	rehearsalClock.offset.Store(int64(16 * time.Minute))
 	t.Cleanup(func() { rehearsalClock.offset.Store(0) })
 	wakeRehearsal(t, unscheduled)
-	expectRehearsed(t, unscheduled, metav1.ConditionFalse, lodiav1alpha1.ReasonCopyFailed, "within 15m0s of its creation: the pod is Pending")
+	expectRehearsed(t, unscheduled, metav1.ConditionFalse, lodiav1alpha1.ReasonCopyFailed, "within 15m0s of its creation: "+noNode)
 	expectNoCopy(t, unscheduled)
 }
 

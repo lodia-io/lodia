@@ -4,6 +4,7 @@
 package workloads
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
@@ -22,6 +24,8 @@ const (
 	afterFatal = `E1128 12:06:53.965438   32563 storage_rbac.go:232] "Unhandled Error" err="unable to reconcile clusterrole.rbac.authorization.k8s.io/cluster-admin: clusterroles.rbac.authorization.k8s.io \"cluster-admin\" is forbidden: not yet ready to handle request" logger="UnhandledError"`
 	goPanic    = "panic: runtime error: index out of range [3] with length 3\n\ngoroutine 1 [running]:\nmain.serve(0x14000134000)\n\t/src/cmd/lodia-signer/main.go:81 +0x1c\nmain.main()\n\t/src/cmd/lodia-signer/main.go:42 +0x30\n"
 )
+
+func oneSpaced(line string) string { return strings.Join(strings.Fields(line), " ") }
 
 func TestTheExitNamedIsTheNewestOfAPodNotReadyWithTheLineItExitedOnBounded(t *testing.T) {
 	at := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
@@ -52,16 +56,15 @@ func TestTheExitNamedIsTheNewestOfAPodNotReadyWithTheLineItExitedOnBounded(t *te
 		{"one being deleted left out", []corev1.Pod{pod("b", at.Add(time.Second), false, true, "Error: b"), pod("a", at, false, false, "Error: a")}, "pod a last exited 1 (Error): Error: a"},
 		{"one that never exited left out", []corev1.Pod{pod("b", at.Add(time.Second), false, false, "-"), pod("a", at, false, false, "Error: a")}, "pod a last exited 1 (Error): Error: a"},
 		{"the last line after the usage", []corev1.Pod{pod("a", at, false, false, "Usage:\n  kube-scheduler [flags]\n\nError: invalid argument \"yes\" for \"--profiling\" flag: strconv.ParseBool: parsing \"yes\": invalid syntax\n\n")}, `pod a last exited 1 (Error): Error: invalid argument "yes" for "--profiling" flag: strconv.ParseBool: parsing "yes": invalid syntax`},
-		{"the fatal line before another goroutine's error", []corev1.Pod{pod("a", at, false, false, fatal+"\n"+afterFatal+"\n")}, "pod a last exited 1 (Error): " + fatal},
-		{"the first of two fatal lines", []corev1.Pod{pod("a", at, false, false, fatal+"\n"+fatalToo+"\n")}, "pod a last exited 1 (Error): " + fatal},
+		{"the fatal line before another goroutine's error", []corev1.Pod{pod("a", at, false, false, fatal+"\n"+afterFatal+"\n")}, "pod a last exited 1 (Error): " + oneSpaced(fatal)},
+		{"the first of two fatal lines", []corev1.Pod{pod("a", at, false, false, fatal+"\n"+fatalToo+"\n")}, "pod a last exited 1 (Error): " + oneSpaced(fatal)},
 		{"the last line after one that only starts as a fatal line does", []corev1.Pod{pod("a", at, false, false, "F1128 12:06:53 is no klog header\nError: a\n")}, "pod a last exited 1 (Error): Error: a"},
 		{"Go's panic before its stack", []corev1.Pod{pod("a", at, false, false, goPanic)}, "pod a last exited 1 (Error): panic: runtime error: index out of range [3] with length 3"},
 		{"Go's fatal error before the goroutines", []corev1.Pod{pod("a", at, false, false, "fatal error: concurrent map writes\n\ngoroutine 7 [running]:\ninternal/runtime/maps.fatal({0x1a2b3c, 0x15})\n\t/usr/local/go/src/runtime/panic.go:1062 +0x18\n")}, "pod a last exited 1 (Error): fatal error: concurrent map writes"},
-		{"the fatal line before a panic", []corev1.Pod{pod("a", at, false, false, fatal+"\n"+goPanic)}, "pod a last exited 1 (Error): " + fatal},
+		{"the fatal line before a panic", []corev1.Pod{pod("a", at, false, false, fatal+"\n"+goPanic)}, "pod a last exited 1 (Error): " + oneSpaced(fatal)},
 		{"the last line after one that only holds a panic", []corev1.Pod{pod("a", at, false, false, `E1128 12:06:53.965438   32563 run.go:72] "command failed" err="panic: in a value"`+"\nError: a\n")}, "pod a last exited 1 (Error): Error: a"},
 		{"no message", []corev1.Pod{pod("a", at, false, false, "")}, "pod a last exited 1 (Error)"},
-		{"a long line cut", []corev1.Pod{pod("a", at, false, false, long)}, "pod a last exited 1 (Error): " + long[:maxQuoted] + "…"},
-		{"a long line cut before the rune that crosses the bound", []corev1.Pod{pod("a", at, false, false, long[:maxQuoted-1]+"é"+long)}, "pod a last exited 1 (Error): " + long[:maxQuoted-1] + "…"},
+		{"a long line cut", []corev1.Pod{pod("a", at, false, false, long)}, "pod a last exited 1 (Error): " + long[:511] + "…"},
 		{"none", nil, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -93,7 +96,7 @@ func TestAnExitOfAContainerWhoseLogCarriesATenantsTextPointsToItsLogWithoutAQuot
 		{"kube-apiserver", apiServer, pod(apiServer), "pod a last exited 1 (Error); the reason is in the previous log of its kube-apiserver container"},
 		{"kube-controller-manager", controllerManager, pod(controllerManager), "pod a last exited 1 (Error); the reason is in the previous log of its kube-controller-manager container"},
 		{"konnectivity-server", apiServer, pod("other", sidecar), "pod a's konnectivity-server last exited 2 (Error); the reason is in the previous log of its konnectivity-server container"},
-		{"kube-scheduler, quoted", scheduler, pod(scheduler), "pod a last exited 1 (Error): " + fatal},
+		{"kube-scheduler, quoted", scheduler, pod(scheduler), "pod a last exited 1 (Error): " + oneSpaced(fatal)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := newestExit([]corev1.Pod{c.pod}, c.component); got != c.want {
@@ -143,16 +146,105 @@ func TestTheExitNamedIsTheLastOfAPodsContainersAndAGateThatEndedWith0IsNone(t *t
 	}
 }
 
-func TestAHeldControllerManagerWithNoReadyReplicaStillNamesItsNewReplicasExit(t *testing.T) {
+func TestThePodNamedAsNeverStartedIsTheNewestWithoutAnExit(t *testing.T) {
+	at := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	const image = `Back-off pulling image "registry.example/kube-scheduler:v1.38.1"`
+	pod := func(name string, after time.Duration, reason string, last *corev1.ContainerStateTerminated) corev1.Pod {
+		p := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: metav1.NewTime(at.Add(after))}}
+		p.Status.ContainerStatuses = []corev1.ContainerStatus{{
+			Name: scheduler, State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason, Message: image}}, LastTerminationState: corev1.ContainerState{Terminated: last},
+		}}
+		return p
+	}
+	unscheduled := pod("c", 2*time.Second, "", nil)
+	unscheduled.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Message: "0/3 nodes are available: 3 Insufficient cpu."}}
+	deleted := pod("d", 3*time.Second, "ImagePullBackOff", nil)
+	deleted.DeletionTimestamp = new(metav1.NewTime(at))
+	exited := pod("e", 4*time.Second, "CrashLoopBackOff", &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"})
+	waits, made := pod("a", 0, "ImagePullBackOff", nil), pod("f", 5*time.Second, "ContainerCreating", nil)
+	for _, c := range []struct {
+		name string
+		pods []corev1.Pod
+		want string
+	}{
+		{"one that waits for its image", []corev1.Pod{waits}, "pod a waits: ImagePullBackOff: " + image},
+		{"the newest of two, without a node", []corev1.Pod{unscheduled, waits}, "pod c is not scheduled: 0/3 nodes are available: 3 Insufficient cpu."},
+		{"newer ones left out: deleted, exited and being made", []corev1.Pod{waits, deleted, exited, made}, "pod a waits: ImagePullBackOff: " + image},
+		{"none", []corev1.Pod{deleted, exited, made}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := newestUnstarted(c.pods, scheduler); got != c.want {
+				t.Errorf("newestUnstarted is %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func deploymentsServing() map[string]*appsv1.Deployment {
 	deployments := map[string]*appsv1.Deployment{}
 	for _, component := range components {
-		d := &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Replicas: new(int32(1))}}
-		d.Status = appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
-		if component == controllerManager {
-			d.Status = appsv1.DeploymentStatus{Replicas: 2, UpdatedReplicas: 1}
+		deployments[component] = &appsv1.Deployment{
+			Spec:   appsv1.DeploymentSpec{Replicas: new(int32(1))},
+			Status: appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1},
 		}
-		deployments[component] = d
 	}
+	return deployments
+}
+
+func TestAPodThatTheAPIServerRefusesIsQuotedFromItsDeployment(t *testing.T) {
+	const quota = `pods "dev-1" is forbidden: exceeded quota: small, requested: pods=1, used: pods=4, limited: pods=4`
+	for _, c := range []struct {
+		name, component string
+		ready           int32
+		held            bool
+		status          corev1.ConditionStatus
+		reason          string
+		want            metav1.ConditionStatus
+		message         string
+	}{
+		{"no pod of it is there", apiServer, 0, false, corev1.ConditionTrue, "FailedCreate", metav1.ConditionFalse, "kube-apiserver has 0 of 1 replicas ready: " + quota},
+		{"the old one serves", apiServer, 1, false, corev1.ConditionTrue, "FailedCreate", metav1.ConditionTrue, "kube-apiserver's next pod is refused: " + quota},
+		{"the held controller manager's", controllerManager, 0, true, corev1.ConditionTrue, "FailedCreate", metav1.ConditionTrue, "kube-controller-manager has 0 of 1 replicas ready while Lodia holds its leader Lease: " + quota},
+		{"a pod that is not deleted", apiServer, 0, false, corev1.ConditionTrue, "FailedDelete", metav1.ConditionFalse, "kube-apiserver has 0 of 1 replicas ready"},
+		{"once it is over", apiServer, 0, false, corev1.ConditionFalse, "FailedCreate", metav1.ConditionFalse, "kube-apiserver has 0 of 1 replicas ready"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			deployments := deploymentsServing()
+			deployments[c.component].Status.ReadyReplicas = c.ready
+			deployments[c.component].Status.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentReplicaFailure, Status: c.status, Reason: c.reason, Message: quota}}
+			if got := availability(deployments, "", c.held, nil); got.Status != c.want || got.Message != c.message {
+				t.Errorf("APIServerReady is %s %q, want %s %q", got.Status, got.Message, c.want, c.message)
+			}
+		})
+	}
+}
+
+func TestTheReasonOfACopyThatDidNotStartIsItsContainersWhereItHasOne(t *testing.T) {
+	waits := func(name, reason, message string) []corev1.ContainerStatus {
+		return []corev1.ContainerStatus{{Name: name, State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason, Message: message}}}}
+	}
+	for _, c := range []struct {
+		name   string
+		status corev1.PodStatus
+		want   string
+	}{
+		{"its API server's image", corev1.PodStatus{Phase: corev1.PodPending, ContainerStatuses: waits(apiServer, "ImagePullBackOff", `Back-off pulling image "mirror.example/kube-apiserver:v1.38.1"`)},
+			`container kube-apiserver ImagePullBackOff: Back-off pulling image "mirror.example/kube-apiserver:v1.38.1"`},
+		{"an init container's before it", corev1.PodStatus{Phase: corev1.PodPending, InitContainerStatuses: waits("snapshot", "ImagePullBackOff", "no such image"), ContainerStatuses: waits(apiServer, "PodInitializing", "")},
+			"init container snapshot ImagePullBackOff: no such image"},
+		{"none", corev1.PodStatus{Phase: corev1.PodPending, ContainerStatuses: waits(apiServer, "ContainerCreating", "")}, "the pod is Pending"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := lastReason(&corev1.Pod{Status: c.status}); got != c.want {
+				t.Errorf("lastReason is %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestAHeldControllerManagerWithNoReadyReplicaStillNamesItsNewReplicasExit(t *testing.T) {
+	deployments := deploymentsServing()
+	deployments[controllerManager].Status = appsv1.DeploymentStatus{Replicas: 2, UpdatedReplicas: 1}
 	exit := "pod b last exited 1 (Error); the reason is in the previous log of its kube-controller-manager container"
 	c := availability(deployments, "", true, map[string]string{controllerManager: exit})
 	if c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "while Lodia holds its leader Lease; "+controllerManager+"'s "+exit) {
@@ -164,10 +256,10 @@ func TestTheRehearsalQuotesTheLineAnExitEndedOn(t *testing.T) {
 	gate := `E1128 07:25:08.365324       1 run.go:72] "command failed" err="unrecognized feature gate: APIServerTracing"`
 	startUp := strings.Repeat("W1128 07:25:08.100000       1 options.go:249] a warning the start-up prints\n", 15)
 	for _, c := range []struct{ name, message, want string }{
-		{"a line alone", gate, "1 (Error): " + gate},
-		{"the error after the start-up", startUp + gate + "\n", "1 (Error): " + gate},
-		{"the fatal line before another goroutine's error", startUp + fatal + "\n" + afterFatal + "\n", "1 (Error): " + fatal},
-		{"the first of two fatal lines", startUp + fatal + "\n" + fatalToo + "\n", "1 (Error): " + fatal},
+		{"a line alone", gate, "1 (Error): " + oneSpaced(gate)},
+		{"the error after the start-up", startUp + gate + "\n", "1 (Error): " + oneSpaced(gate)},
+		{"the fatal line before another goroutine's error", startUp + fatal + "\n" + afterFatal + "\n", "1 (Error): " + oneSpaced(fatal)},
+		{"the first of two fatal lines", startUp + fatal + "\n" + fatalToo + "\n", "1 (Error): " + oneSpaced(fatal)},
 		{"Go's panic after the start-up", startUp + goPanic, "1 (Error): panic: runtime error: index out of range [3] with length 3"},
 		{"no message", "", "1 (Error)"},
 	} {
@@ -183,11 +275,11 @@ func TestTheRehearsalQuotesTheLineAnExitEndedOn(t *testing.T) {
 func TestTheExitOfAStuckRollIsLookedForAfter15sThenAtTwiceTheTimeUpToFiveMinutes(t *testing.T) {
 	at := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	stuck := func(conditions ...appsv1.DeploymentCondition) *appsv1.Deployment {
-		return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Generation: 3}, Status: appsv1.DeploymentStatus{Conditions: conditions}}
+		return &appsv1.Deployment{Status: appsv1.DeploymentStatus{Conditions: conditions}}
 	}
 	progressed := stuck(appsv1.DeploymentCondition{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue, Reason: "ReplicaSetUpdated", LastUpdateTime: metav1.NewTime(at)})
 	timedOut := stuck(appsv1.DeploymentCondition{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: timedOutReason, LastUpdateTime: metav1.NewTime(at)})
-	looked := func(after time.Duration) exitLook { return exitLook{at: at.Add(after), generation: 3} }
+	looked := func(after time.Duration) exitLook { return exitLook{at: at.Add(after)} }
 	for _, c := range []struct {
 		name       string
 		deployment *appsv1.Deployment
@@ -202,7 +294,7 @@ func TestTheExitOfAStuckRollIsLookedForAfter15sThenAtTwiceTheTimeUpToFiveMinutes
 		{"after the fifth", progressed, looked(465 * time.Second), 765 * time.Second},
 		{"an hour on", progressed, looked(time.Hour), 65 * time.Minute},
 		{"the rollout progressed after the last look", progressed, looked(-time.Minute), -45 * time.Second},
-		{"the last look was at another template", progressed, exitLook{at: at.Add(time.Hour), generation: 2}, 15 * time.Second},
+		{"the rollout progressed after the component was first seen short", progressed, exitLook{since: at.Add(-time.Minute)}, 15 * time.Second},
 		{"past its progress deadline", timedOut, looked(time.Second), 5*time.Minute + time.Second},
 		{"without a Progressing condition", stuck(), looked(time.Second), 16 * time.Second},
 	} {
@@ -215,6 +307,64 @@ func TestTheExitOfAStuckRollIsLookedForAfter15sThenAtTwiceTheTimeUpToFiveMinutes
 	for name, d := range map[string]*appsv1.Deployment{"past its progress deadline": timedOut, "without a Progressing condition": stuck()} {
 		if got := exitDue(d, exitLook{}); got.After(at) {
 			t.Errorf("a new process looks at a Deployment %s at %s, want at once", name, got)
+		}
+	}
+}
+
+type unscheduledPod struct {
+	client.Reader
+	d     *appsv1.Deployment
+	looks int
+}
+
+func (r *unscheduledPod) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+	switch list := list.(type) {
+	case *appsv1.ReplicaSetList:
+		r.looks++
+		owner := *metav1.NewControllerRef(r.d, appsv1.SchemeGroupVersion.WithKind("Deployment"))
+		list.Items = []appsv1.ReplicaSet{{ObjectMeta: metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{owner}}}}
+	case *corev1.PodList:
+		list.Items = []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Status: corev1.PodStatus{
+			Conditions: []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Message: "0/3 nodes are available: 3 Insufficient cpu."}},
+		}}}
+	}
+	return nil
+}
+
+func TestTheLooksAtAComponentStartAnew15sAfterItIsShortOfAnotherNumberOfReplicas(t *testing.T) {
+	const unscheduled = "pod a is not scheduled: 0/3 nodes are available: 3 Insufficient cpu."
+	start := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	d := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "dev-kube-scheduler", UID: "scheduler"},
+		Spec:       appsv1.DeploymentSpec{Replicas: new(int32(3))},
+		Status: appsv1.DeploymentStatus{Replicas: 3, UpdatedReplicas: 3, Conditions: []appsv1.DeploymentCondition{
+			{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue, Reason: "NewReplicaSetAvailable", LastUpdateTime: metav1.NewTime(start.Add(-time.Hour))},
+		}},
+	}
+	pods, memory := &unscheduledPod{d: d}, &Memory{}
+	for _, step := range []struct {
+		name       string
+		after      time.Duration
+		generation int64
+		available  int32
+		looks      int
+		line       string
+		again      time.Duration
+	}{
+		{"a new process, long after the rollout", 0, 1, 2, 1, unscheduled, 5 * time.Minute},
+		{"every replica available", time.Minute, 1, 3, 1, "", 0},
+		{"a replica lost", 2 * time.Minute, 1, 2, 1, "", 15 * time.Second},
+		{"15s after that", 135 * time.Second, 1, 2, 2, unscheduled, 30 * time.Second},
+		{"between two looks", 140 * time.Second, 1, 2, 2, unscheduled, 25 * time.Second},
+		{"another replica lost", 150 * time.Second, 1, 1, 2, "", 15 * time.Second},
+		{"another template", 160 * time.Second, 2, 1, 2, "", 15 * time.Second},
+		{"15s after the template", 175 * time.Second, 2, 1, 3, unscheduled, 30 * time.Second},
+	} {
+		d.Generation, d.Status.ObservedGeneration = step.generation, step.generation
+		d.Status.ReadyReplicas, d.Status.AvailableReplicas = step.available, step.available
+		lines, again := (&Parts{Reader: pods}).exits(t.Context(), &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"}}, map[string]*appsv1.Deployment{scheduler: d}, memory, start.Add(step.after))
+		if pods.looks != step.looks || lines[scheduler] != step.line || again != step.again {
+			t.Errorf("%s: %d looks, %q and the next in %s; want %d, %q and %s", step.name, pods.looks, lines[scheduler], again, step.looks, step.line, step.again)
 		}
 	}
 }

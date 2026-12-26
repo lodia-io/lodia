@@ -1,9 +1,9 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package wake builds a controller's watch of its ControlPlane from the copy that its pass reads
-// (docs/decisions/a-controller-wakes-for-what-it-reads.md),
-// and finds the ControlPlane of what carries its label.
+// Package wake builds a controller's watch of its ControlPlane from the copy that its pass reads, and of an object that it reads whole
+// (docs/decisions/a-controller-wakes-for-what-it-reads.md).
+// It also finds the ControlPlane of what carries its label.
 package wake
 
 import (
@@ -27,6 +27,28 @@ func On(reads, wakes func(*lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPla
 		before, ok := e.ObjectOld.(*lodiav1alpha1.ControlPlane)
 		after, ok2 := e.ObjectNew.(*lodiav1alpha1.ControlPlane)
 		return !ok || !ok2 || before.ResourceVersion == after.ResourceVersion || !equality.Semantic.DeepEqual(wakes(reads(before)), wakes(reads(after)))
+	}}
+}
+
+// ButForMessages wakes for every update but one that changes nothing except messages of the conditions named, which the controller writes itself.
+// They quote answers, and one that differs at each try would bring the next try at once.
+// An update that keeps the resourceVersion wakes, as with On.
+func ButForMessages[T client.Object](conditions func(T) []metav1.Condition, own ...string) predicate.Funcs {
+	rest := func(obj T) client.Object {
+		out := obj.DeepCopyObject().(T)
+		out.SetResourceVersion("")
+		out.SetManagedFields(nil)
+		for i, c := range conditions(out) {
+			if slices.Contains(own, c.Type) {
+				conditions(out)[i].Message = ""
+			}
+		}
+		return out
+	}
+	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+		before, ok := e.ObjectOld.(T)
+		after, ok2 := e.ObjectNew.(T)
+		return !ok || !ok2 || before.GetResourceVersion() == after.GetResourceVersion() || !equality.Semantic.DeepEqual(rest(before), rest(after))
 	}}
 }
 

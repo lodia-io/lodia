@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -23,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/buildertest"
@@ -353,19 +355,22 @@ func TestARefusalToEndTheAPIServersIsToldAndHoldsTheEtcdForTwoMinutes(t *testing
 					return nil
 				}
 				tries++
-				return apierrors.NewForbidden(schema.GroupResource{}, "", fmt.Errorf("denied by request %d", tries))
+				return apierrors.NewForbidden(schema.GroupResource{}, "", errors.New("denied by a policy"))
 			}}
 			b, clock := operatorWithClock(requests.Writes(k8s))
 			doom(t, b, cp)
+			var lines []string
+			ctx := logf.IntoContext(t.Context(), funcr.New(func(_, args string) { lines = append(lines, args) }, funcr.Options{}))
 			passes := func(after time.Duration) {
 				t.Helper()
-				if result, err := pass(t.Context(), b, cp); err != nil || result.RequeueAfter != after {
+				lines = nil
+				if result, err := pass(ctx, b, cp); err != nil || result.RequeueAfter != after {
 					t.Errorf("the pass returned %+v, %v, want the next one after %s and no error", result, err, after)
 				}
 			}
 			passes(time.Minute)
 			_, object, _ := strings.Cut(refused, " ")
-			words := apiServersFirst + "; the API server refuses " + object + "; the reason is in Lodia's log"
+			words := apiServersFirst + "; the API server refuses Lodia's write of " + object + ": forbidden: denied by a policy"
 			if c := condition(t, cp, lodiav1alpha1.ConditionDatastoreReady); c.Reason != lodiav1alpha1.ReasonDeleting || c.Message != words {
 				t.Errorf("DatastoreReady is %+v, want Deleting: %s", c, words)
 			}
@@ -374,6 +379,9 @@ func TestARefusalToEndTheAPIServersIsToldAndHoldsTheEtcdForTwoMinutes(t *testing
 			passes(30 * time.Second)
 			if tries != 2 || get(t, cp).ResourceVersion != written {
 				t.Errorf("after %d tries the status is %+v, want 2 and what the first wrote", tries, get(t, cp).Status)
+			}
+			if len(lines) > 0 {
+				t.Errorf("a pass whose refusal DatastoreReady has already wrote the lines %q, want none", lines)
 			}
 			if etcdOf(t, cp) == nil {
 				t.Fatal("the Etcd went before two minutes were over")

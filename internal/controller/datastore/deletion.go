@@ -37,7 +37,7 @@ const apiServersEndWithin = 2 * time.Minute
 // Finalize takes the next step of the deletion of cp.
 // Each step that a later one goes by is answered first, and taken once it is on record.
 // So where the snapshots are is known once the Etcd that names the place is gone, and a pass that runs again after a conflict finds nothing left to delete.
-func (r *Part) Finalize(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, apiServersEnded bool, refused []string) *Built {
+func (r *Part) Finalize(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, apiServersEnded bool, refused []apistatus.Refusal) *Built {
 	if !controllerutil.ContainsFinalizer(cp, lodiav1alpha1.DatastoreFinalizer) {
 		// A person removed it. In a foreground deletion the copy would then keep the ControlPlane, its owner.
 		copied, err := r.KeptCopy(ctx, r.Client, client.ObjectKeyFromObject(cp))
@@ -58,14 +58,14 @@ func (r *Part) Finalize(ctx context.Context, cp *lodiav1alpha1.ControlPlane, wri
 	case etcd != nil && etcd.ControlledBy(cp):
 		r.endEtcd(ctx, cp, etcd, memory, apiServersEnded, out)
 	case etcd != nil:
-		logf.FromContext(ctx).Info("leaving the Etcd, its store and the claims its StatefulSet uses alone, the ControlPlane does not control it", "etcd", contract.EtcdName(cp.Name))
+		memory.log.Info(ctx, r.Clock.Now(), "leaving the Etcd, its store and the claims its StatefulSet uses alone", errors.New("the ControlPlane does not control it"), "etcd", contract.EtcdName(cp.Name))
 		out.deletes(fmt.Sprintf("Etcd %s is not this ControlPlane's, so its store and the claims its StatefulSet uses are left alone", contract.EtcdName(cp.Name)))
 		out.Released, out.Err = r.release(ctx, cp)
 	case cp.Status.Snapshots != (lodiav1alpha1.SnapshotLocation{}):
-		r.clearSnapshots(ctx, cp, out)
+		r.clearSnapshots(ctx, cp, memory, out)
 	default:
 		out.deletes("the Etcd is gone, and its claims go as the class says")
-		if out.Err = r.reclaimClaims(ctx, cp); out.Err == nil {
+		if out.Err = r.reclaimClaims(ctx, cp, memory); out.Err == nil {
 			out.Released, out.Err = r.release(ctx, cp)
 		}
 	}
@@ -77,19 +77,19 @@ func (b *Built) deletes(message string) {
 	b.found.Awaited = new(notReady(lodiav1alpha1.ReasonDeleting, "the ControlPlane is being deleted: "+message))
 }
 
-// tellRefused ends the message with the objects, and has the pass come back, since no event tells of the end of a refusal.
+// tellRefused ends the message with the refusals, and has the pass come back, since no event tells of the end of one.
 // In Found.Refused its reason would take the place of Deleting, by which Ready quotes the message.
-func (b *Built) tellRefused(objects []string) {
-	if len(objects) == 0 {
+func (b *Built) tellRefused(refused []apistatus.Refusal) {
+	if len(refused) == 0 {
 		return
 	}
 	b.Again = consistency.Soonest(b.Again, time.Minute)
 	if b.found.Awaited != nil {
-		b.found.Awaited.Message += "; the API server refuses " + strings.Join(objects, ", ") + "; the reason is in Lodia's log"
+		b.found.Awaited.Message += "; " + strings.Join(apistatus.Refusals("the API server refuses Lodia's write of ", refused), "; ")
 	}
 }
 
-// unwritten is a write that failed, with its object: a message names that alone, since the answer may differ at each try.
+// unwritten is a write that failed, with its object.
 type unwritten struct {
 	error
 	object string
@@ -104,19 +104,19 @@ func writeOf(object string, err error) error {
 	return unwritten{err, object}
 }
 
-func refusedIn(err error) []string {
+func refusedIn(err error) []apistatus.Refusal {
 	if joined, ok := errors.AsType[interface {
 		error
 		Unwrap() []error
 	}](err); ok {
-		var objects []string
+		var refused []apistatus.Refusal
 		for _, each := range joined.Unwrap() {
-			objects = append(objects, refusedIn(each)...)
+			refused = append(refused, refusedIn(each)...)
 		}
-		return objects
+		return refused
 	}
 	if write, ok := errors.AsType[unwritten](err); ok && apistatus.Refused(write) {
-		return []string{write.object}
+		return []apistatus.Refusal{{Object: write.object, Why: apistatus.Why(write)}}
 	}
 	return nil
 }
@@ -145,13 +145,16 @@ func (r *Part) endEtcd(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd
 	case waits:
 		out.Again = left
 	default:
-		logf.FromContext(ctx).Info("deleting the Etcd", "etcd", etcd.Name())
-		out.Err = errors.Join(out.Err, writeOf("Etcd "+etcd.Name(), client.IgnoreNotFound(r.Druid.Delete(ctx, r.Client, etcd))))
+		err := client.IgnoreNotFound(r.Druid.Delete(ctx, r.Client, etcd))
+		if err == nil {
+			logf.FromContext(ctx).Info("deleting the Etcd", "etcd", etcd.Name())
+		}
+		out.Err = errors.Join(out.Err, writeOf("Etcd "+etcd.Name(), err))
 	}
 }
 
 // clearSnapshots answers that there are none once they are gone, or stay.
-func (r *Part) clearSnapshots(ctx context.Context, cp *lodiav1alpha1.ControlPlane, out *Built) {
+func (r *Part) clearSnapshots(ctx context.Context, cp *lodiav1alpha1.ControlPlane, memory *Memory, out *Built) {
 	decided, err := r.decide(ctx, cp)
 	if err != nil {
 		out.Err = err
@@ -159,12 +162,12 @@ func (r *Part) clearSnapshots(ctx context.Context, cp *lodiav1alpha1.ControlPlan
 	}
 	at := where(cp.Status.Snapshots)
 	if decided.keep != "" {
-		logf.FromContext(ctx).Info("keeping the snapshots", "location", at, "why", decided.keep)
+		memory.log.Info(ctx, r.Clock.Now(), "keeping the snapshots", errors.New(decided.keep), "location", at)
 		out.deletes(fmt.Sprintf("its snapshots at %s stay, since %s; its claims go as the class says", at, decided.keep))
 		out.snapshots = &lodiav1alpha1.SnapshotLocation{}
 		return
 	}
-	message, empty, again, err := r.deleteSnapshots(ctx, cp, decided)
+	message, empty, again, err := r.deleteSnapshots(ctx, cp, memory, decided)
 	if message == "" && len(refusedIn(err)) > 0 {
 		message = "its snapshots at " + at + " go, then its claims as the class says"
 	}
@@ -239,7 +242,7 @@ func (r *Part) decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (deci
 
 // deleteSnapshots makes one call to the store in a pass, and says when to come back until a call finds the prefix empty.
 // Its message is what the deletion waits for, and empty beside an error that tells nothing new.
-func (r *Part) deleteSnapshots(ctx context.Context, cp *lodiav1alpha1.ControlPlane, decided decision) (message string, empty bool, again time.Duration, err error) {
+func (r *Part) deleteSnapshots(ctx context.Context, cp *lodiav1alpha1.ControlPlane, memory *Memory, decided decision) (message string, empty bool, again time.Duration, err error) {
 	location := cp.Status.Snapshots
 	at := where(location)
 	keep := fmt.Sprintf(`, or keep the snapshots with %s: "true"`, lodiav1alpha1.KeepSnapshotsAnnotation)
@@ -260,7 +263,7 @@ func (r *Part) deleteSnapshots(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		message := fmt.Sprintf("its snapshots at %s go once nothing writes there, and %s still may: a pod stuck terminating on a lost node goes with its forced deletion%s", at, strings.Join(waiting, ", "), keep)
 		return message, false, 10 * time.Second, nil
 	}
-	if err := r.refreshCopy(ctx, cp, decided.class, decided.namespaceUID); err != nil {
+	if err := r.refreshCopy(ctx, cp, memory, decided); err != nil {
 		return "", false, 0, err
 	}
 	name := lodiav1alpha1.EtcdBackupSecret.Name(cp.Name)
@@ -277,11 +280,10 @@ func (r *Part) deleteSnapshots(ctx context.Context, cp *lodiav1alpha1.ControlPla
 	case errors.Is(err, objectstore.ErrBusy):
 		return fmt.Sprintf("its snapshots at %s go once a call to a store is free", at), false, 10 * time.Second, nil
 	case errors.As(err, &refused):
-		logf.FromContext(ctx).Info("the store refuses to delete the snapshots", "location", at, "deleted", progress.Deleted, "code", refused.Code, "message", refused.Message, "cause", refused.Err)
-		return fmt.Sprintf("the store refuses to delete its snapshots at %s: %s; set the store, its credentials in %s or its policy right%s", at, refused.Error(), name, keep), false, time.Minute, nil
+		memory.log.Info(refusedCall(ctx, progress, refused), r.Clock.Now(), "the store refuses to delete the snapshots", refused, "location", at)
+		return fmt.Sprintf("the store refuses to delete its snapshots at %s: %s; set the store, its credentials in %s or its policy right%s", at, apistatus.Line(refused.Error()), name, keep), false, time.Minute, nil
 	case err != nil:
-		logf.FromContext(ctx).Info("deleting the snapshots failed", "location", at, "deleted", progress.Deleted)
-		return fmt.Sprintf("deleting its snapshots at %s failed and is retried: %s", at, objectstore.Quote(err)), false, 0, fmt.Errorf("delete the snapshots at %s: %w", at, err)
+		return fmt.Sprintf("deleting its snapshots at %s failed and is retried: %s", at, apistatus.Line(objectstore.Quote(err))), false, 0, fmt.Errorf("delete the snapshots at %s, after %d objects: %w", at, progress.Deleted, err)
 	case !progress.Empty:
 		logf.FromContext(ctx).Info("deleting the snapshots", "location", at, "deleted", progress.Deleted)
 		return "deleting its snapshots at " + at, false, time.Second, nil
@@ -290,16 +292,22 @@ func (r *Part) deleteSnapshots(ctx context.Context, cp *lodiav1alpha1.ControlPla
 	return fmt.Sprintf("its snapshots at %s are deleted, and its claims go as the class says", at), true, 0, nil
 }
 
+// refusedCall has the logger of ctx hold what differs at each call: among the values of a line, a faillog.Log would take it for another step.
+func refusedCall(ctx context.Context, progress objectstore.Progress, refused *objectstore.Refused) context.Context {
+	return logf.IntoContext(ctx, logf.FromContext(ctx).WithValues("deleted", progress.Deleted, "cause", refused.Err))
+}
+
 // refreshCopy brings rotated keys of the class into the copy.
 // A person revokes the old ones once every sidecar has the new
 // (docs/install/backups.md),
 // and a deletion has no sidecar left.
-func (r *Part) refreshCopy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, namespaceUID types.UID) error {
+func (r *Part) refreshCopy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, memory *Memory, decided decision) error {
+	class := decided.class
 	if class.Spec.Backup == (lodiav1alpha1.EtcdBackup{}) {
 		return nil
 	}
 	location := cp.Status.Snapshots
-	named := r.Druid.Location(cp, class.Spec.Backup, namespaceUID)
+	named := r.Druid.Location(cp, class.Spec.Backup, decided.namespaceUID)
 	if named.DatastoreClassName = location.DatastoreClassName; named != location {
 		return nil
 	}
@@ -320,7 +328,7 @@ func (r *Part) refreshCopy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, 
 	// With the keys of another account the prefix would look empty, and the snapshots would stay.
 	// Two accounts of a store whose bucket names are per account look the same here (docs/install/backups.md).
 	if !sameStore(location.Provider, existing.Data, data) {
-		logf.FromContext(ctx).Info("leaving the credentials copy as it is: the class's Secret names another store", "secret", existing.Name)
+		memory.log.Info(ctx, r.Clock.Now(), "leaving the credentials copy as it is", errors.New("the class's Secret names another store"), "secret", existing.Name)
 		return nil
 	}
 	secret, err := copyContent(cp, data, held(existing))

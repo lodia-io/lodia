@@ -380,6 +380,41 @@ func TestTheBackupIsCreatedOnceWithTheUpgradesNameAndNoOwner(t *testing.T) {
 	}
 }
 
+func TestProgressingSaysWhyTheBackupBeforeAnUpgradeCouldNotBeCreated(t *testing.T) {
+	cp := quietControlPlane(t)
+	seedQuiet(t, cp, "v1.37.6", "", all("v1.37.6"), "v1.37.6")
+	quietPass(t, cp)
+	name := preUpgrade(cp, later)
+	denied := apierrors.NewForbidden(lodiav1alpha1.GroupVersion.WithResource("backups").GroupResource(), name, errors.New("injected: exceeded quota"))
+	refusing := interceptor.NewClient(quiet, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*lodiav1alpha1.Backup); ok {
+				return denied
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	})
+	refusal := "the Backup " + name + ", after which the target moves to v1.38.1, could not be created: " + denied.Error()
+	progressing := func() *metav1.Condition {
+		t.Helper()
+		c := meta.FindStatusCondition(getQuiet(t, cp).Status.Conditions, lodiav1alpha1.ConditionProgressing)
+		if c == nil || c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonUpgrading {
+			t.Fatalf("Progressing is %+v, want True, Upgrading", c)
+		}
+		return c
+	}
+	if _, err := passOf(t.Context(), building(refusing, later), cp); !errors.Is(err, denied) {
+		t.Fatalf("a pass whose Backup is refused returned %v", err)
+	}
+	if c := progressing(); !strings.HasPrefix(c.Message, refusal) {
+		t.Errorf("Progressing says %q, want %q", c.Message, refusal)
+	}
+	mustPass(t, building(quiet, later), cp)
+	if c := progressing(); strings.Contains(c.Message, "could not be created") {
+		t.Errorf("Progressing says %q once the Backup is there", c.Message)
+	}
+}
+
 func TestAnEditThatOvertakesTheWriteMovingTheTargetComesFirst(t *testing.T) {
 	gate := func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.APIServer = &lodiav1alpha1.APIServer{FeatureGates: map[string]bool{"APIServerTracing": true}}

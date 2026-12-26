@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/consistency"
@@ -51,11 +52,12 @@ func Refusing(c, refused metav1.Condition) metav1.Condition {
 	return c
 }
 
-// Writer writes one controller's part of an object's status, and records an event for each transition.
+// Writer writes one controller's part of an object's status, and records each transition by an event and a line of the log.
+// The logger of the ctx has to name the object.
 type Writer struct {
 	Client  client.Client
 	Manager string
-	// Events records nothing when nil.
+	// Without Events nothing is recorded, in the log neither.
 	Events events.EventRecorder
 }
 
@@ -113,7 +115,7 @@ func (p part[T]) write(ctx context.Context) (T, error) {
 		return over, err
 	}
 	writing.keep(written)
-	p.record(p.gvk.Kind, *conditions(over), written)
+	p.record(ctx, p.gvk.Kind, *conditions(over), written)
 	return written, nil
 }
 
@@ -262,7 +264,7 @@ func ownDeadline(ctx context.Context) (context.Context, context.CancelFunc, erro
 	return ctx, cancel, nil
 }
 
-func (w Writer) record(kind string, replaced []metav1.Condition, written client.Object) {
+func (w Writer) record(ctx context.Context, kind string, replaced []metav1.Condition, written client.Object) {
 	if w.Events == nil {
 		return
 	}
@@ -274,6 +276,7 @@ func (w Writer) record(kind string, replaced []metav1.Condition, written client.
 			continue
 		}
 		w.Events.Eventf(regarding, nil, eventType(previous, c.Reason), c.Reason, c.Type, "%s", note(c.Message))
+		logf.FromContext(ctx).Info("condition changed", "type", c.Type, "status", c.Status, "reason", c.Reason, "message", c.Message)
 	}
 }
 

@@ -5,9 +5,11 @@ package tenant
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -116,5 +118,25 @@ func TestWhatDidNotLandGoesLastInItsTurnAndAWorkloadBehindItsFile(t *testing.T) 
 	}
 	if want := []entry{named("c"), named("b"), file, proxy.id(), named("a")}; !slices.Equal(got, want) {
 		t.Errorf("the objects go in the order %v, want %v", got, want)
+	}
+}
+
+func TestNoWriteOfASecretReturnsWhatAWebhookSaidOfIt(t *testing.T) {
+	const said = "tls.key is LS0tLS1CRUdJTg"
+	api := standingIn(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprintf(w, `{"status":"Failure","reason":"Forbidden","code":403,"message":"admission webhook \"probe.lodia.io\" denied the request: %s"}`, said)
+	}))
+	for _, c := range []struct {
+		entry  entry
+		repeat bool
+	}{{entry{Version: "v1", Kind: "Secret", Namespace: "kube-system", Name: "konnectivity-agent"}, false}, {configMap, true}} {
+		_, sent := api.send(t.Context(), c.entry, []byte(`{}`))
+		for write, err := range map[string]error{"apply": sent, "merge": api.merge(t.Context(), c.entry, []byte(`{}`)), "delete": api.delete(t.Context(), c.entry, somewhere)} {
+			if err == nil || !strings.Contains(err.Error(), "denied the request") || strings.Contains(err.Error(), said) != c.repeat {
+				t.Errorf("a refused %s of %s returns %v, with the webhook's words: %t", write, c.entry, err, !c.repeat)
+			}
+		}
 	}
 }

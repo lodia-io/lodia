@@ -26,6 +26,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/admissionpolicy"
 	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/pki"
 	publicdiscovery "go.lodia.io/lodia/internal/discovery"
@@ -213,7 +214,7 @@ func (p *Parts) failed(pub *publication, unpublished, name string, err error) (*
 	case apierrors.HasStatusCause(err, corev1.NamespaceTerminatingCause):
 		pub.unserved = fmt.Sprintf("%s: the namespace %s is being deleted", unpublished, p.DiscoveryNamespace)
 	case apistatus.Refused(err):
-		pub.unserved = fmt.Sprintf("%s: the API server refuses ConfigMap %s/%s; the reason is in Lodia's log", unpublished, p.DiscoveryNamespace, name)
+		pub.unserved = fmt.Sprintf("%s: the API server refuses ConfigMap %s/%s: %s", unpublished, p.DiscoveryNamespace, name, apistatus.Why(err))
 	}
 	return pub, err
 }
@@ -245,7 +246,7 @@ func (p *Parts) discard(ctx context.Context, obj client.Object) error {
 		return err
 	}
 	err := p.Delete(ctx, documentMetadata(obj), client.Preconditions{UID: new(obj.GetUID())})
-	if client.IgnoreNotFound(err) != nil && !apierrors.IsConflict(err) {
+	if client.IgnoreNotFound(err) != nil && !consistency.Overtaken(err) {
 		return fmt.Errorf("delete ConfigMap %s/%s: %w", obj.GetNamespace(), obj.GetName(), err)
 	}
 	return nil
@@ -259,7 +260,7 @@ func (p *Parts) dropFinalizers(ctx context.Context, obj client.Object) error {
 	}
 	patch := fmt.Appendf(nil, `{"metadata":{"finalizers":null,"resourceVersion":%q}}`, obj.GetResourceVersion())
 	err := p.Patch(ctx, documentMetadata(obj), client.RawPatch(types.MergePatchType, patch), client.FieldOwner(contract.BuilderFieldManager))
-	if client.IgnoreNotFound(err) != nil && !apierrors.IsConflict(err) {
+	if client.IgnoreNotFound(err) != nil && !consistency.Overtaken(err) {
 		return fmt.Errorf("remove the finalizers of ConfigMap %s/%s: %w", obj.GetNamespace(), obj.GetName(), err)
 	}
 	return nil
@@ -300,7 +301,7 @@ func (p *Parts) documentsOf(_ context.Context, doc client.Object) []reconcile.Re
 func (p *Parts) publishing(ctx context.Context, _ client.Object) []reconcile.Request {
 	list := &lodiav1alpha1.ControlPlaneList{}
 	if err := p.List(ctx, list, client.UnsafeDisableDeepCopy); err != nil {
-		logf.FromContext(ctx).Error(err, "list the ControlPlanes whose discovery documents the write policy guards")
+		logf.FromContext(ctx).Error(err, "list the ControlPlanes whose discovery documents the write policy guards", "controller", contract.Builder)
 		return nil
 	}
 	var out []reconcile.Request

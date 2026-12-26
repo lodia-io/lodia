@@ -25,7 +25,7 @@ import (
 
 func TestARefusedBindingKeepsAccessReadyTrueOnlyWhileEachStands(t *testing.T) {
 	kept := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonBound, Message: "lodia:operator, lodia:cluster-admins and lodia:kubelet-api-admins are bound", ObservedGeneration: 1}
-	const refused = "ClusterRoleBinding lodia:operator is refused by the tenant's API server; ClusterRoleBinding lodia:kubelet-api-admins is refused by the tenant's API server; the reason is in Lodia's log"
+	const refused = "ClusterRoleBinding lodia:operator is refused by the tenant's API server: the test says so; ClusterRoleBinding lodia:kubelet-api-admins is refused by the tenant's API server: the test says so"
 	held := func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"kind":"ClusterRoleBinding","apiVersion":"rbac.authorization.k8s.io/v1","metadata":{"name":"refused"}}`))
@@ -68,7 +68,7 @@ func TestARefusedBindingKeepsAccessReadyTrueOnlyWhileEachStands(t *testing.T) {
 }
 
 func TestAfterTheBootstrapTheReadOfARefusedBindingDecidesOnlyOnAnAnswer(t *testing.T) {
-	const refused = "ClusterRoleBinding lodia:kubelet-api-admins is refused by the tenant's API server; the reason is in Lodia's log"
+	const refused = "ClusterRoleBinding lodia:kubelet-api-admins is refused by the tenant's API server: the test says so"
 	kept := accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonBound, allBound, 1)
 	now := time.Now()
 	ca := newTestCA(t, "client-ca@1", now, time.Hour)
@@ -138,7 +138,7 @@ func TestAfterTheBootstrapTheReadOfARefusedBindingDecidesOnlyOnAnAnswer(t *testi
 }
 
 func TestARefusedBindingBesideOneWithoutAnAnswerKeepsATrueAccessReadyAlone(t *testing.T) {
-	const refused = "ClusterRoleBinding lodia:operator is refused by the tenant's API server; the reason is in Lodia's log"
+	const refused = "ClusterRoleBinding lodia:operator is refused by the tenant's API server: the test says so"
 	for _, c := range []struct {
 		name       string
 		kept, want metav1.Condition
@@ -171,7 +171,8 @@ func TestARefusedBindingBesideOneWithoutAnAnswerKeepsATrueAccessReadyAlone(t *te
 }
 
 func TestNoBindingIsMissingUnderATrueAccessReadyWhileNoBootstrapIsIssued(t *testing.T) {
-	const operator, kubelets, inLog = "ClusterRoleBinding lodia:operator is refused by the tenant's API server; ", "ClusterRoleBinding lodia:kubelet-api-admins is refused by the tenant's API server; ", "the reason is in Lodia's log"
+	const operator = `ClusterRoleBinding lodia:operator is refused by the tenant's API server: the test says so; no bootstrap certificate can be issued: read Secret dev-cakey-client: secrets "dev-cakey-client" not found`
+	const kubelets = "ClusterRoleBinding lodia:kubelet-api-admins is refused by the tenant's API server: the test says so"
 	for _, c := range []struct {
 		name string
 		kept []metav1.Condition
@@ -202,8 +203,8 @@ func TestNoBindingIsMissingUnderATrueAccessReadyWhileNoBootstrapIsIssued(t *test
 				refused int
 				want    metav1.Condition
 			}{
-				{false, 2, accessReady(metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, operator+kubelets+inLog, 2)},
-				{true, 1, accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allBound+"; "+operator+inLog, 2)},
+				{false, 2, accessReady(metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, operator+"; "+kubelets, 2)},
+				{true, 1, accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allBound+"; "+operator, 2)},
 			} {
 				allowed.Store(pass.allowed)
 				api.seen = map[entry]*object{}
@@ -228,8 +229,7 @@ func TestNoBindingIsMissingUnderATrueAccessReadyWhileNoBootstrapIsIssued(t *test
 }
 
 func TestAPassWithoutAnAnswerKeepsATrueAccessReadyAlone(t *testing.T) {
-	const unconfirmed = "the tenant has not confirmed the bindings since its API server became ready; the error is in the log"
-	binding := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonBinding, Message: unconfirmed, ObservedGeneration: 2}
+	binding := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonBinding, Message: bindingFails, ObservedGeneration: 2}
 	bound := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonBound, Message: "bound", ObservedGeneration: 1}
 	refused := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "bound; one is refused", ObservedGeneration: 2}
 	for _, c := range []struct {
@@ -269,7 +269,7 @@ func TestAForbiddenOperatorIsRefusedWhileTheClientCACannotSignABootstrap(t *test
 	}{
 		{"missing", "not found", nil},
 		{"not this ControlPlane's", "is not controlled by this ControlPlane", []client.Object{pair(nil)}},
-		{"without a key pair", "secret dev-cakey-client: ", []client.Object{pair(own)}},
+		{"without a key pair", "read Secret dev-cakey-client: ", []client.Object{pair(own)}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			api := standingIn(t, answerStatus(http.StatusForbidden, metav1.StatusReasonForbidden))
@@ -280,8 +280,8 @@ func TestAForbiddenOperatorIsRefusedWhileTheClientCACannotSignABootstrap(t *test
 			if refused := joined(refusals); refused == nil || !strings.Contains(refused.Error(), "lodia:operator is forbidden, and no bootstrap certificate can be issued: ") || !strings.Contains(refused.Error(), c.says) {
 				t.Errorf("the pass returned %v, want an error that says why the client CA signs nothing: %s", refused, c.says)
 			}
-			if got.Status != metav1.ConditionFalse || got.Reason != lodiav1alpha1.ReasonRefused || got.ObservedGeneration != 2 || !strings.HasPrefix(got.Message, "ClusterRoleBinding lodia:operator is refused by the tenant's API server") {
-				t.Errorf("AccessReady is %+v, want it False and Refused, naming lodia:operator", got)
+			if got.Status != metav1.ConditionFalse || got.Reason != lodiav1alpha1.ReasonRefused || got.ObservedGeneration != 2 || !strings.HasPrefix(got.Message, "ClusterRoleBinding lodia:operator is refused by the tenant's API server: the test says so; no bootstrap certificate can be issued: ") || !strings.Contains(got.Message, c.says) {
+				t.Errorf("AccessReady is %+v, want it False and Refused, naming lodia:operator and saying %q", got, c.says)
 			}
 		})
 	}

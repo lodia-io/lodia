@@ -36,8 +36,10 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/faillog"
 	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/statuswrite"
@@ -83,6 +85,7 @@ type Reconciler struct {
 	renewals map[types.NamespacedName]map[string]renewal
 	clients  *tenantclient.Clients
 	restores *semaphore.Weighted
+	logs     faillog.Logs
 }
 
 type prober struct {
@@ -297,7 +300,7 @@ func (r *Reconciler) probes(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		})
 	}
 	wg.Wait()
-	log := logf.FromContext(ctx)
+	log := logf.FromContext(ctx).V(1)
 	var failed []string
 	fail := func(path string, cut bool, answer string) {
 		// A probe that the end of the pass cut says nothing about its path.
@@ -308,21 +311,21 @@ func (r *Reconciler) probes(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	}
 	reason := lodiav1alpha1.ReasonExternalProbeFailed
 	if internalCode != http.StatusOK {
-		log.Error(internalErr, "the probe of the in-namespace Service failed", "url", internal, "code", internalCode)
+		log.Info("the probe of the in-namespace Service failed", "url", internal, "code", internalCode, "error", internalErr)
 		reason = lodiav1alpha1.ReasonInternalProbeFailed
-		fail(lodiav1alpha1.MetricProbeInternal, internalCut, lodiav1alpha1.MetricProbeInternal+": "+internal+" "+answered(internalCode))
+		fail(lodiav1alpha1.MetricProbeInternal, internalCut, lodiav1alpha1.MetricProbeInternal+": "+internal+" "+answered(internalCode, internalErr))
 	}
 	if apiCode != http.StatusOK {
-		log.Error(apiErr, "the probe of the public endpoint failed", "url", url, "code", apiCode)
-		fail(lodiav1alpha1.MetricProbeAPI, apiCut, lodiav1alpha1.MetricProbeAPI+": "+url+" "+answered(apiCode))
+		log.Info("the probe of the public endpoint failed", "url", url, "code", apiCode, "error", apiErr)
+		fail(lodiav1alpha1.MetricProbeAPI, apiCut, lodiav1alpha1.MetricProbeAPI+": "+url+" "+answered(apiCode, apiErr))
 	}
 	if gateway && tunnelCode != http.StatusOK {
-		log.Error(tunnelErr, "the probe through the tunnel failed", "tunnel", hostPort(e.Tunnel), "code", tunnelCode)
-		fail(lodiav1alpha1.MetricProbeTunnel, tunnelCut, lodiav1alpha1.MetricProbeTunnel+": "+url+" through "+hostPort(e.Tunnel)+" "+answered(tunnelCode))
+		log.Info("the probe through the tunnel failed", "tunnel", hostPort(e.Tunnel), "code", tunnelCode, "error", tunnelErr)
+		fail(lodiav1alpha1.MetricProbeTunnel, tunnelCut, lodiav1alpha1.MetricProbeTunnel+": "+url+" through "+hostPort(e.Tunnel)+" "+answered(tunnelCode, tunnelErr))
 	}
 	if konnErr != nil {
-		log.Error(konnErr, "the TLS handshake with konnectivity failed", "address", hostPort(e.Konnectivity))
-		fail(lodiav1alpha1.MetricProbeKonnectivity, konnCut, lodiav1alpha1.MetricProbeKonnectivity+": "+hostPort(e.Konnectivity)+" did not complete a TLS handshake")
+		log.Info("the TLS handshake with konnectivity failed", "address", hostPort(e.Konnectivity), "error", konnErr)
+		fail(lodiav1alpha1.MetricProbeKonnectivity, konnCut, lodiav1alpha1.MetricProbeKonnectivity+": "+hostPort(e.Konnectivity)+" did not complete a TLS handshake: "+apistatus.Why(konnErr))
 	}
 	if len(failed) > 0 {
 		return reason, strings.Join(failed, "; ")
@@ -333,9 +336,9 @@ func (r *Reconciler) probes(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	return "", url + " answered 200 at the public endpoint and through the tunnel " + hostPort(e.Tunnel) + ", and " + hostPort(e.Konnectivity) + " completed a TLS handshake"
 }
 
-func answered(code int) string {
-	if code == 0 {
-		return "did not answer"
+func answered(code int, err error) string {
+	if err != nil {
+		return "did not answer: " + apistatus.Why(err)
 	}
 	return fmt.Sprintf("answered %d", code)
 }
@@ -387,14 +390,14 @@ func (r *Reconciler) leading(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 		{contract.SchedulerLease, lodiav1alpha1.ReasonSchedulerNotLeading},
 	} {
 		lease, err := tenant.getLease(reading, l.name)
+		r.logs.Of(key).Info(ctx, now, "read a leader Lease", client.IgnoreNotFound(err), "lease", l.name)
 		var message string
 		switch {
-		case apierrors.IsNotFound(err):
-			message = "Lease " + contract.LeaderElectionNamespace + "/" + l.name + " does not exist"
-		case err != nil:
-			// A tenant that does not answer is Reachable's to report.
-			logf.FromContext(ctx).Error(err, "read a leader Lease", "lease", l.name)
+		case err != nil && !apierrors.IsNotFound(err):
+			// It says nothing about who leads.
 			return nil, nil
+		case err != nil:
+			message = "Lease " + contract.LeaderElectionNamespace + "/" + l.name + " does not exist"
 		case l.name == contract.ControllerManagerLease && ptr.Deref(lease.Spec.HolderIdentity, "") == contract.HoldHolderIdentity:
 			held = true
 		default:
@@ -548,18 +551,17 @@ func (r *Reconciler) actedOn(ctx context.Context, t *tenant) string {
 	var out []string
 	for i, item := range items {
 		var found tally
-		var failed []string
+		var failed, why []string
 		for j, l := range item.lists {
 			got := results[i][j]
 			if got.err != nil {
-				logf.FromContext(ctx).Error(got.err, "list in the tenant", "kind", l.kind)
-				failed = append(failed, l.kind)
+				failed, why = append(failed, l.kind), append(why, apistatus.Why(got.err))
 				continue
 			}
 			found.merge(got.found)
 		}
 		if len(failed) > 0 {
-			out = append(out, strings.Join(failed, " and ")+" could not be listed")
+			out = append(out, strings.Join(failed, " and ")+" could not be listed: "+strings.Join(slices.Compact(why), ", "))
 			continue
 		}
 		out = append(out, counted(item.what, found))
@@ -674,7 +676,7 @@ func (r *Reconciler) stale(key types.NamespacedName, name string, lease *leaderL
 		renewed = t.UTC().Format(time.RFC3339)
 	}
 	if holder := ptr.Deref(lease.Spec.HolderIdentity, ""); holder != "" {
-		return fmt.Sprintf("Lease %s/%s of %s was last renewed %s", contract.LeaderElectionNamespace, name, holder, renewed)
+		return fmt.Sprintf("Lease %s/%s of %s was last renewed %s", contract.LeaderElectionNamespace, name, apistatus.Line(holder), renewed)
 	}
 	return fmt.Sprintf("Lease %s/%s has no holder; it was last renewed %s", contract.LeaderElectionNamespace, name, renewed)
 }
@@ -700,6 +702,7 @@ func (r *Reconciler) forget(key types.NamespacedName) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.renewals, key)
+	r.logs.Forget(key)
 	if r.clients != nil {
 		r.clients.Forget(key)
 	}

@@ -4,14 +4,15 @@ description: "Every condition and reason that Lodia reports for a hosted control
 
 # Conditions
 
-Every part of a cluster reports in `status.conditions`, with a reason and a message:
+Every part of a cluster reports in `status.conditions`, with a reason and a message that says why:
 
 ```sh
 kubectl -n team-a get controlplane prod-eu -o jsonpath=\
 '{range .status.conditions[*]}{.type}{"\t"}{.status}{"\t"}{.reason}{"\t"}{.message}{"\n"}{end}'
 ```
 
-Every change is also an event, which `kubectl describe` shows for an hour.
+Each change of status or reason is also an event, which `kubectl describe` shows for an hour.
+For older ones read [Lodia's log](../operate/troubleshooting.md).
 
 After an edit, `Ready` speaks of your change once its `observedGeneration` equals `metadata.generation`.
 `kubectl wait` checks that by itself.
@@ -57,7 +58,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | `LatestGenerationNotObserved` | Lodia is still taking up your last edit. If this stays, see the condition that the message names. |
 | `Paused` | `spec.paused` is true, so nothing changes. |
 | `Deleting` | It is being deleted, and the message says [what that waits for](../guides/delete.md#when-the-deletion-hangs). |
-| `Refused` | A quota, a policy or a webhook refuses an object, which the message names. Lodia tries again, and its log has the answer. On `CopyDeleted` the bucket refuses: mend its credentials or its policy. On a `ComponentCredential` Lodia may refuse the cluster's answer instead. |
+| `Refused` | A quota, a policy or a webhook refuses an object; the message has the answer, and Lodia tries again. On `CopyDeleted` the bucket refuses: mend its credentials or its policy. On a `ComponentCredential` Lodia may refuse the cluster's answer instead. |
 | `RefusedBeforeHold` | A webhook allows no dry run, so Lodia cannot try a new release of its own. Give the webhook `sideEffects: None` or `NoneOnDryRun`. |
 | `ObjectsControlledElsewhere` | Something else owns an object whose name Lodia needs. Delete it, unless a deleted cluster is just taking it along. |
 | `WaitingForEndpoint` | The cluster has no address yet: see `LoadBalancerReady` or `RoutesReady`. |
@@ -82,7 +83,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 
 | Reason | What it means, and what to do |
 |---|---|
-| `Issuing` | A certificate could not be written yet. Lodia tries again, and its log says why. |
+| `Issuing` | A certificate could not be written yet. Lodia tries again. |
 | `CAExpired` | A CA has ended. [Rotate](../guides/rotate-credentials.md#when-the-nodes-have-to-join-again) the client CA and join the nodes again; for another see [its section](../runbooks/ca-key.md#without-a-copy). |
 | `SecretsControlledElsewhere` | As `ObjectsControlledElsewhere`, for Secrets: nothing is renewed meanwhile. |
 | `SecretUnreadable` | The encryption key or the ServiceAccount key [is lost or damaged](../runbooks/ca-key.md). |
@@ -95,7 +96,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | Reason | What it means, and what to do |
 |---|---|
 | `Bound` | The rights are there. |
-| `Binding` | The cluster has not confirmed them yet. If this stays, read Lodia's log. |
+| `Binding` | The cluster has not confirmed them yet. |
 
 ## DatastoreReady
 
@@ -118,7 +119,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | `Unavailable` | A component has no working pod. [See why](../operate/troubleshooting.md#a-pod-does-not-start). |
 | `ProgressDeadlineExceeded` | New pods are not ready after ten minutes; old ones may still work. [See why](../operate/troubleshooting.md#a-pod-does-not-start). |
 | `AuthenticationInvalid` | `apiServer.authentication` has an error, quoted in the message. The API server goes on with what it had, or without any provider if that no longer loads either. |
-| `DiscoveryUnsupported` | The cluster works, but its [public issuer](../guides/workload-identity.md) is not in use. The message says why. |
+| `DiscoveryUnsupported` | The cluster works, but its [public issuer](../guides/workload-identity.md) is not in use. |
 | `TooManyIssuers` | The cluster accepts ten issuers already, so the next change of issuer waits until the day in the message. |
 
 ## RoutesReady and LoadBalancerReady
@@ -160,7 +161,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | `SourceExists` | You released it, but its source still exists. [Make it safe](../guides/replace.md#before-you-release-it) first, then delete the old one. If you only wanted to look, delete the new one. |
 | `Held`, `NodesSilent` | [Most nodes are silent](../runbooks/nodes-cut-off.md), and Lodia keeps their pods. |
 | `NotHeld` | The usual state. |
-| `HoldBlocked` | Most nodes are silent, but Lodia could not take the controller manager's Lease. The message or Lodia's log says why. |
+| `HoldBlocked` | Most nodes are silent, but Lodia could not take the controller manager's Lease. |
 | `Disabled` | `health.holdControllerManager` is false. |
 | `TooManyNodes` | The nodes are past [`health.maxNodes`](configuration.md#clusters) or another bound the message names: Lodia counts none. |
 
@@ -197,7 +198,7 @@ So does a release, under `BackupFailed` of a single etcd.
 
 | Reason | What it means, and what to do |
 |---|---|
-| `Rehearsing` | The copy runs. |
+| `Rehearsing` | The copy runs, or the message says what its pod waits for. |
 | `RehearsalLimit` | Enough other copies are running. |
 | `Passed` | It went well, and the upgrade goes on. |
 | `APIServerFailed`, `ListFailed`, `CopyFailed` | [The copy failed](../concepts/rehearsed-upgrades.md#when-the-copy-fails). |

@@ -153,7 +153,7 @@ func TestAHeldPassTriesARefusedServiceItLeavesAsStored(t *testing.T) {
 	}
 	refused := meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady)
 	if refused.Status != metav1.ConditionTrue || refused.Reason != lodiav1alpha1.ReasonRefused || refused.ObservedGeneration != taken ||
-		refused.Message != atHostReady+"; the API server refuses Service dev-kube-apiserver; the reason is in Lodia's log" {
+		refused.Message != atHostReady+"; "+refusedAs("Service", "dev-kube-apiserver", "services") {
 		t.Fatalf("after the refused pass LoadBalancerReady is %+v, want True Refused over the stored Service's load balancer at generation %d", refused, taken)
 	}
 	if err := heldPass(t, operatorAt(refusing, next), cp); !apistatus.Refused(err) {
@@ -163,7 +163,7 @@ func TestAHeldPassTriesARefusedServiceItLeavesAsStored(t *testing.T) {
 		t.Fatalf("a held pass applied %v", svc.Spec.LoadBalancerSourceRanges)
 	}
 	held := meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady)
-	if want := atHostReady + "; the grant's write of Service dev-kube-apiserver would be refused: the API server refuses the dry run; the reason is in Lodia's log"; held.Status != metav1.ConditionTrue || held.Reason != lodiav1alpha1.ReasonRefused || held.Message != want || held.ObservedGeneration != taken {
+	if want := atHostReady + "; " + triedAs("Service", "dev-kube-apiserver", "services"); held.Status != metav1.ConditionTrue || held.Reason != lodiav1alpha1.ReasonRefused || held.Message != want || held.ObservedGeneration != taken {
 		t.Errorf("a held pass that left the Service as stored wrote LoadBalancerReady %+v, want True Refused %q at generation %d", held, want, taken)
 	}
 	passOf(t, operatorAt(unpaused(), next), cp)

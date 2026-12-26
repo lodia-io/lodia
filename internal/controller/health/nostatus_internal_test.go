@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"go.uber.org/zap/zapcore"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -67,11 +68,12 @@ func TestAFailedAnswerThatIsNoStatusCarriesNoByteOfItsBody(t *testing.T) {
 						t.Fatal(err)
 					}
 					err = request.do(t.Context(), tenant)
-					if err == nil || !c.check(err) || apierrors.ReasonForError(err) != c.reason || err.Error() != tenantclient.NoStatusMessage {
-						t.Fatalf("the error is %v of reason %q, want one of code %d, reason %q and the message %q", err, apierrors.ReasonForError(err), c.code, c.reason, tenantclient.NoStatusMessage)
+					want := tenantclient.NoStatusMessage(int32(c.code))
+					if err == nil || !c.check(err) || apierrors.ReasonForError(err) != c.reason || err.Error() != want {
+						t.Fatalf("the error is %v of reason %q, want one of code %d, reason %q and the message %q", err, apierrors.ReasonForError(err), c.code, c.reason, want)
 					}
 					var logged bytes.Buffer
-					crzap.New(crzap.WriteTo(&logged)).Error(err, "the API server refused a write of the controller manager's Lease")
+					crzap.New(crzap.WriteTo(&logged), crzap.Level(zapcore.DebugLevel)).V(1).Info("the API server refused a write of the controller manager's Lease", "error", err)
 					condition := refusedRow(&lodiav1alpha1.ControlPlane{}, row{write: renewLease}, err).condition
 					var answered apierrors.APIStatus
 					_ = errors.As(err, &answered)
@@ -106,7 +108,8 @@ func TestAFailedAnswerThatIsNoStatusKeepsItsCodeReasonAndRetryAfter(t *testing.T
 	}
 	_, err = tenant.getLease(t.Context(), "x")
 	seconds, retry := apierrors.SuggestsClientDelay(err)
-	if !apierrors.IsTooManyRequests(err) || apierrors.ReasonForError(err) != metav1.StatusReasonTooManyRequests || !retry || seconds != 7 || err.Error() != tenantclient.NoStatusMessage {
-		t.Errorf("the error is %v of reason %q, delay %d, %t; want a 429 of reason %q that asks for 7 seconds and says %q", err, apierrors.ReasonForError(err), seconds, retry, metav1.StatusReasonTooManyRequests, tenantclient.NoStatusMessage)
+	want := tenantclient.NoStatusMessage(http.StatusTooManyRequests)
+	if !apierrors.IsTooManyRequests(err) || apierrors.ReasonForError(err) != metav1.StatusReasonTooManyRequests || !retry || seconds != 7 || err.Error() != want {
+		t.Errorf("the error is %v of reason %q, delay %d, %t; want a 429 of reason %q that asks for 7 seconds and says %q", err, apierrors.ReasonForError(err), seconds, retry, metav1.StatusReasonTooManyRequests, want)
 	}
 }

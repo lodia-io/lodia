@@ -14,13 +14,15 @@ Decided 2026-10-26.
   Of controller-runtime's metrics Lodia promises the values of the label `controller` alone, so a new name for a controller is such a change, too.
 - **One collector builds them from the operator's cache at every scrape, in the leader alone.**
 - **etcd is sampled, not scraped:** once a minute Lodia asks each member for its size, its leader and its alarms.
-- **Every change of a condition's status or reason is one event.**
+- **Every change of a condition's status or reason is one event, and one line of Lodia's log.**
+  Past a hundred of them in one second, the logger writes only every hundredth ([zap.go](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/log/zap/zap.go#L203-L208)).
   A failure is always a `Warning`.
   A refusal or a loss is one only where something had worked until then, since a tenant that comes up passes from one to the next.
 
 ## Why
 
 - Platforms build rules and dashboards of their own on these names, and a rename breaks them without an error.
+- An event is gone after an hour ([options.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controlplane/apiserver/options/options.go#L129)), and what Lodia did to a cluster is asked later.
 - What is built at the scrape cannot drift from `status`, and a new leader has it at once.
   Only what is in the leader's memory starts anew: etcd's samples, the counts of silent nodes, the failed probes, and the lag of the node checks and of the cache.
 - etcd serves its metrics behind a client certificate ([etcdconfig.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/component/configmap/etcdconfig.go#L136-L146)), and one that may scrape may also read every key.
@@ -45,5 +47,5 @@ Decided 2026-10-26.
 
 - `internal/metrics` — the collector, and in `testdata/metrics.prom` every series that it serves.
 - `internal/controller/datastore/sample.go` — the samples of etcd.
-- `internal/statuswrite`, and `WarningReasons` in `api/v1alpha1/conditions.go` — the events.
+- `internal/statuswrite`, and `WarningReasons` in `api/v1alpha1/conditions.go` — the events and their lines.
 - `charts/lodia/files/rules`, `charts/lodia/files/dashboards` — what the chart reads from the metrics, held by `test/rules` and `test/monitoring`.

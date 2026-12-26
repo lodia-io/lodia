@@ -35,19 +35,22 @@ import (
 	"go.lodia.io/lodia/internal/testenv"
 )
 
-func decidedTenant(t *testing.T, ns, name, class string) *controlplane.Reconciler {
+func decidedTenant(t *testing.T, ns, name, class string, edits ...func(*lodiav1alpha1.ControlPlane)) *controlplane.Reconciler {
 	t.Helper()
 	leave(ns)
 	cp := controlPlane(ns, name, class)
+	for _, edit := range edits {
+		edit(cp)
+	}
 	create(t, cp)
 	r := operatorAt(k8s, revision)
 	buildertest.Decide(t, r, cp)
 	return r
 }
 
-func classTenant(t *testing.T, ns, name, class string) *controlplane.Reconciler {
+func classTenant(t *testing.T, ns, name, class string, edits ...func(*lodiav1alpha1.ControlPlane)) *controlplane.Reconciler {
 	t.Helper()
-	r := decidedTenant(t, ns, name, class)
+	r := decidedTenant(t, ns, name, class, edits...)
 	mustPass(t, r, ns, name)
 	answer(t, ns, name)
 	runStatefulSet(t, ns, name, 1)
@@ -858,9 +861,8 @@ func TestAPassThatKeepsTheClassFromAStaleCacheWritesNoOlderClassBack(t *testing.
 			return c.Get(ctx, key, obj, opts...)
 		},
 	})
-	if _, err := passOf(t, operatorAt(stale, revision), ns, cp); !apierrors.IsConflict(err) {
-		t.Errorf("a pass on a cache that holds the Etcd before the grant returned %v, want a conflict", err)
-	}
+	result, err := passOf(t, operatorAt(stale, revision), ns, cp)
+	wantConflict(t, result, err)
 	if got := getEtcd(t, ns, cp).ResourceVersion; got != current {
 		t.Errorf("a pass on a cache that holds the Etcd before the grant moved it from resourceVersion %s to %s", current, got)
 	}

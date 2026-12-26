@@ -146,7 +146,7 @@ func (r *Part) Answer(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpo
 	}
 	if from := cp.Spec.RestoreFrom; from != (lodiav1alpha1.RestoreFrom{}) {
 		if err := client.IgnoreNotFound(r.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: from.BackupRef.Name}, t.backup)); err != nil {
-			return &Answered{Err: err, Answer: memory.answer}
+			return &Answered{Err: fmt.Errorf("read Backup %s: %w", from.BackupRef.Name, err), Answer: memory.answer}
 		}
 	}
 	found := inputs{controlPlane: t.cp, backup: versionOf(t.backup), rotations: map[string]version{}, secrets: map[string]version{}}

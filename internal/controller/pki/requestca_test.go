@@ -505,7 +505,7 @@ func TestARequestCAIsWrittenLateAndJoinsTheBundleOnTheNextPass(t *testing.T) {
 	expectGenerations(t, cp, 1, 2)
 	renewed := parseTLS(t, refused["dev-kubelet-signer"]).Cert
 	expectBundle(t, cp, clientCA, renewed, signer, original)
-	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonIssuing || c.Message != "not written yet: dev-cakey-kubeconfig-requests; the error is in the log" {
+	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonIssuing || c.Message != "not written yet: dev-cakey-kubeconfig-requests; apply Secret dev-cakey-kubeconfig-requests: the API server refused the apply" {
 		t.Fatalf("CertificatesReady is %s: %s", c.Reason, c.Message)
 	}
 

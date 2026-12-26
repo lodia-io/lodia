@@ -34,6 +34,11 @@ type Hook struct {
 
 func Denying(t *testing.T, code int32) Hook {
 	t.Helper()
+	return DenyingWith(t, code, func() string { return "kept out by the tenant's policy" })
+}
+
+func DenyingWith(t *testing.T, code int32, words func() string) Hook {
+	t.Helper()
 	dryRuns := new(atomic.Int32)
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		review := &admissionv1.AdmissionReview{}
@@ -44,7 +49,7 @@ func Denying(t *testing.T, code int32) Hook {
 		if review.Request.DryRun != nil && *review.Request.DryRun {
 			dryRuns.Add(1)
 		}
-		review.Response = &admissionv1.AdmissionResponse{UID: review.Request.UID, Result: &metav1.Status{Code: code, Message: "kept out by the tenant's policy"}}
+		review.Response = &admissionv1.AdmissionResponse{UID: review.Request.UID, Result: &metav1.Status{Code: code, Message: words()}}
 		review.Request = nil
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(review)

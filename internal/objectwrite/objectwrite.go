@@ -25,6 +25,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/ownership"
 )
 
@@ -119,7 +120,7 @@ func (o Object) id() object {
 
 func (o Object) explain(ctx context.Context, refused error) (string, error) {
 	if o.Explain == nil {
-		return inTheLog, nil
+		return apistatus.Why(refused), nil
 	}
 	return o.Explain(ctx, refused)
 }
@@ -133,7 +134,7 @@ type Result struct {
 	Applied bool
 	// Refused is the API server's answer, and Failed any other error.
 	Refused, Failed error
-	// Why ends the message on Refused, and is empty for the reason that is in the log.
+	// Why ends the message on Refused, and is empty for the answer alone.
 	Why string
 	// Owner keeps the object in this tenant's place.
 	Owner *metav1.OwnerReference
@@ -364,6 +365,9 @@ func (w Writer) send(ctx context.Context, sent *unstructured.Unstructured) (clie
 	}
 	if err = ctx.Err(); err == nil {
 		err = w.Client.Apply(ctx, client.ApplyConfigurationFromUnstructured(sent), client.FieldOwner(w.Manager), client.ForceOwnership)
+	}
+	if sent.GetResourceVersion() != "" {
+		err = consistency.Locked(err)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("apply %s: %w", kindAndName(sent), err)

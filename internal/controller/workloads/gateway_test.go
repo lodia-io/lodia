@@ -973,7 +973,7 @@ func TestARefusedRouteThatIsAcceptedKeepsRoutesReady(t *testing.T) {
 		t.Fatalf("a pass whose route is refused returned %v", err)
 	}
 	if c := routesReady(t, cp); c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonRefused || c.ObservedGeneration != taken ||
-		c.Message != "every route is Accepted by Gateway "+cp.Namespace+"/shared; the API server refuses TLSRoute dev-tunnel; the reason is in Lodia's log" {
+		c.Message != "every route is Accepted by Gateway "+cp.Namespace+"/shared; "+refusedAs("TLSRoute", "dev-tunnel", "tlsroutes.gateway.networking.k8s.io") {
 		t.Errorf("RoutesReady is %+v, want True Refused at generation %d", c, taken)
 	}
 }
@@ -994,7 +994,7 @@ func TestARoutingProblemLeavesTheAPIServerReady(t *testing.T) {
 		}
 		return expectCondition(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady)
 	})
-	if c := routesReady(t, cp); !strings.HasPrefix(c.Message, "the API server refuses TLSRoute dev-tunnel; the reason is in Lodia's log; TLSRoute dev-kube-apiserver has no status from Gateway "+ns+"/shared yet; TLSRoute dev-konnectivity has no status from Gateway "+ns+"/shared yet") {
+	if c := routesReady(t, cp); !strings.HasPrefix(c.Message, "the API server refuses TLSRoute dev-tunnel: "+denialOf("tlsroutes.gateway.networking.k8s.io", "dev-tunnel", "refuse-tlsroutes-in-"+ns, "no dev-tunnel in "+ns)+"; TLSRoute dev-kube-apiserver has no status from Gateway "+ns+"/shared yet; TLSRoute dev-konnectivity has no status from Gateway "+ns+"/shared yet") {
 		t.Errorf("RoutesReady says %q", c.Message)
 	}
 	if tlsRouteOrNil(t, ns, "dev-kube-apiserver") == nil || tlsRouteOrNil(t, ns, "dev-konnectivity") == nil || tlsRouteOrNil(t, ns, "dev-tunnel") != nil {
@@ -1550,6 +1550,10 @@ func refuse(t *testing.T, ns, group, resource, name string, probe client.Object)
 	return binding
 }
 
+func denialOf(resource, name, policy, said string) string {
+	return fmt.Sprintf("%s %q is forbidden: ValidatingAdmissionPolicy '%s' with binding '%[3]s' denied request: %s", resource, name, policy, said)
+}
+
 func kindOf(t *testing.T, obj runtime.ApplyConfiguration) string {
 	t.Helper()
 	raw, err := json.Marshal(obj)
@@ -1585,6 +1589,14 @@ func refusingApplies(t *testing.T, c client.WithWatch, kind string, resource sch
 		}
 		return c.Apply(ctx, obj, opts...)
 	}})
+}
+
+func refusedAs(kind, name, resource string) string {
+	return fmt.Sprintf("the API server refuses %s %s: %s %[2]q is forbidden: denied by a policy", kind, name, resource)
+}
+
+func triedAs(kind, name, resource string) string {
+	return fmt.Sprintf("a dry run shows that the API server would refuse the next write of %s %s: %s %[2]q is forbidden: denied by a policy", kind, name, resource)
 }
 
 func lackingRoutes(t *testing.T, c client.WithWatch) client.WithWatch {

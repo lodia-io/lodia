@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
@@ -144,7 +145,7 @@ func marked(o *lodiav1alpha1.CredentialRotation) bool {
 func rotationsIn(ctx context.Context, reader client.Reader, namespace, name string) ([]lodiav1alpha1.CredentialRotation, error) {
 	var list lodiav1alpha1.CredentialRotationList
 	if err := reader.List(ctx, &list, client.InNamespace(namespace)); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list the CredentialRotations: %w", err)
 	}
 	return slices.DeleteFunc(list.Items, func(o lodiav1alpha1.CredentialRotation) bool {
 		return o.Spec.ControlPlaneRef.Name != name
@@ -922,6 +923,7 @@ func (r *Part) applyRotation(ctx context.Context, o *lodiav1alpha1.CredentialRot
 	c := status.ready
 	c.Type, c.ObservedGeneration, c.LastTransitionTime = lodiav1alpha1.ConditionReady, o.Generation, metav1.NewTime(r.Clock.Now())
 	w := statuswrite.Writer{Client: r.Client, Manager: contract.BuilderFieldManager, Events: r.Events}
+	ctx = logf.IntoContext(ctx, logf.FromContext(ctx).WithValues("credentialRotation", client.ObjectKeyFromObject(o)))
 	if _, err := statuswrite.Write(ctx, w, o, func(next *lodiav1alpha1.CredentialRotation) {
 		next.Status.StartTime, next.Status.DistrustTime, next.Status.CompletionTime = status.start, status.distrust, status.completion
 		meta.SetStatusCondition(&next.Status.Conditions, c)

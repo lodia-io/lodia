@@ -392,7 +392,7 @@ func TestAHeldCreateAWebhookTheTenantCannotCallKeepsOutIsRefused(t *testing.T) {
 		t.Errorf("a held pass whose create the webhook keeps out returned %v, want the refusal", err)
 	}
 	expectAt(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, applied.ObservedGeneration)
-	if c := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied); c.Message != "Deployment kube-system/coredns is refused by the tenant's API server: its admission webhook unreachable.example.test cannot be called; the reason is in Lodia's log" {
+	if c := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied); !strings.HasPrefix(c.Message, `Deployment kube-system/coredns is refused by the tenant's API server: Internal error occurred: failed calling webhook "unreachable.example.test": `) {
 		t.Errorf("AddonsApplied says %q", c.Message)
 	}
 	expectRolloutRead(t, cp, available)
@@ -881,8 +881,7 @@ func TestARenewalReachesAHeldTenant(t *testing.T) {
 }
 
 func TestAHeldPassTriesARefusedUpdateUntilItsCauseIsGone(t *testing.T) {
-	const refused = "ConfigMap kube-system/kube-proxy is refused by the tenant's API server; the reason is in Lodia's log"
-	const tried = "the grant's write of ConfigMap kube-system/kube-proxy would be refused: the dry run is refused by the tenant's API server; the reason is in Lodia's log"
+	refused, tried := refusedConfigMap("kube-proxy"), triedConfigMap("kube-proxy")
 	cp, admin := heldTenant(t, "tenant-held-tries")
 	generation := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied).ObservedGeneration
 	editByHand(t, admin, []string{"ConfigMap kube-system/kube-proxy"})
@@ -937,7 +936,6 @@ func TestAHeldPassReportsAnotherOwnersObjectThatTheInventoryLacksUntilItIsGone(t
 }
 
 func TestAHeldPassWhoseTrialIsRefusedOverAWaitHoldsTheGrant(t *testing.T) {
-	const tried = "the grant's write of ConfigMap kube-system/kube-proxy would be refused: the dry run is refused by the tenant's API server; the reason is in Lodia's log"
 	cp, admin := heldTenant(t, "tenant-held-not-whole")
 	deleteObject(t, admin, "ConfigMap kube-system/kube-proxy")
 	if err := admin.Create(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "kube-proxy"}, Data: map[string]string{"by": "hand"}}, client.FieldOwner("kubectl-create")); err != nil {
@@ -948,7 +946,7 @@ func TestAHeldPassWhoseTrialIsRefusedOverAWaitHoldsTheGrant(t *testing.T) {
 	if err := passWith(t, runningOperator(), cp); !apistatus.Refused(err) {
 		t.Fatalf("a held pass whose dry run is refused returned %v", err)
 	}
-	if err := expectAddonsApplied(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, tried, cp.Generation); err != nil {
+	if err := expectAddonsApplied(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, triedConfigMap("kube-proxy"), cp.Generation); err != nil {
 		t.Fatal(err)
 	}
 	decide(t, cp)
@@ -977,7 +975,6 @@ func admitConfigMap(t *testing.T, admin *tenantClient, name string) {
 }
 
 func TestAHeldPassTriesARefusedNarrowingOfTheInventory(t *testing.T) {
-	const tried = "the grant's write of ConfigMap kube-system/lodia-inventory would be refused: the dry run is refused by the tenant's API server; the reason is in Lodia's log"
 	cp, admin := servedTenant(t, "tenant-held-narrowing")
 	testenv.Eventually(t, func() error {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
@@ -986,7 +983,7 @@ func TestAHeldPassTriesARefusedNarrowingOfTheInventory(t *testing.T) {
 	refuseConfigMap(t, admin, "lodia-inventory")
 	setCoreDNS(t, cp, false)
 	testenv.Eventually(t, func() error {
-		return expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "ConfigMap kube-system/lodia-inventory is refused by the tenant's API server; the reason is in Lodia's log", taken)
+		return expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, refusedConfigMap("lodia-inventory"), taken)
 	})
 	pause(t, cp)
 	setAPIServerReady(t, cp)
@@ -996,7 +993,7 @@ func TestAHeldPassTriesARefusedNarrowingOfTheInventory(t *testing.T) {
 		if err := passWith(t, runningOperator(), cp); !apistatus.Refused(err) {
 			t.Fatalf("a held pass whose dry run is refused returned %v", err)
 		}
-		if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, tried, taken); err != nil {
+		if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, triedConfigMap("lodia-inventory"), taken); err != nil {
 			t.Fatal(err)
 		}
 	}

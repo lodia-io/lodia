@@ -931,12 +931,31 @@ func TestAVersionThatArrivesDuringALiveReadIsNotDecidedByIt(t *testing.T) {
 	testenv.Eventually(t, func() error { return r.serves(t, arrived) })
 }
 
+type written struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (w *written) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.text.Write(p)
+}
+
+func (w *written) count(text string) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return strings.Count(w.text.String(), text)
+}
+
 func TestAFailedLiveReadDecidesNothing(t *testing.T) {
 	t.Parallel()
 	f := published(t)
 	f.waitForTheGrace(t)
 	cm := f.document(t, newUID())
 	s := newServer(t, admin, f)
+	var log written
+	s.Log = slog.New(slog.NewTextHandler(io.MultiWriter(t.Output(), &log), nil))
 	read := s.live
 	var mu sync.Mutex
 	failing, failures := false, 0
@@ -971,11 +990,14 @@ func TestAFailedLiveReadDecidesNothing(t *testing.T) {
 		if err := r.serves(t, cm); err != nil {
 			t.Fatalf("after %d failed live reads: %v", failed(), err)
 		}
-		if n := failed(); n < 2 {
+		if n := failed(); n < 3 {
 			return fmt.Errorf("%d failed live reads since the version arrived, want the read tried again", n)
 		}
 		return nil
 	})
+	if n := log.count("the management API does not answer"); n != 1 {
+		t.Errorf("%d failed live reads in a row wrote %d lines, want one", failed(), n)
+	}
 	mu.Lock()
 	failing = false
 	mu.Unlock()

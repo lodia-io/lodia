@@ -154,6 +154,28 @@ func TestTheNewPodsOfARolloutSpreadAmongThemselves(t *testing.T) {
 	}
 }
 
+func TestTheOperatorLogsAtInfoUntilAnotherLevelIsGiven(t *testing.T) {
+	for want, values := range map[string]map[string]any{
+		"--zap-log-level=info":  {},
+		"--zap-log-level=debug": {"logLevel": "debug"},
+		"--zap-log-level=error": {"logLevel": "error"},
+	} {
+		values["discovery"] = map[string]any{"url": "https://oidc.example.com/lodia"}
+		if args := renderedPods(t, values)["lodia"].Containers[0].Args; !slices.Contains(args, want) {
+			t.Errorf("the operator runs with %q, want %s", args, want)
+		}
+	}
+}
+
+func TestTheChartTakesNoLogLevelButItsThree(t *testing.T) {
+	for _, level := range []string{"warn", "8", `"8"`, "null"} {
+		out, err := rendered(t, "logLevel: "+level+"\n", "templates/deployment.yaml")
+		if err == nil || !strings.Contains(err.Error(), "logLevel must be error, info or debug") {
+			t.Errorf("with logLevel at %s the chart renders\n%s\n%v, want a refusal that names the levels", level, out, err)
+		}
+	}
+}
+
 func TestTheDiscoveryServersPolicyIsNotRenderedWithoutThePortsThatItOpens(t *testing.T) {
 	for _, ports := range []string{"dnsPorts", "managementAPIPorts"} {
 		for _, none := range []string{"null", "[]"} {

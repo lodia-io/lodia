@@ -24,6 +24,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
@@ -34,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/config"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -59,6 +61,7 @@ var (
 type pausedReads struct {
 	client.Client
 	mu     sync.Mutex
+	begun  map[client.ObjectKey]types.UID
 	paused map[client.ObjectKey]int64
 }
 
@@ -66,10 +69,15 @@ func (r *pausedReads) Get(ctx context.Context, key client.ObjectKey, obj client.
 	if err := r.Client.Get(ctx, key, obj, opts...); err != nil {
 		return err
 	}
-	if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok && ptr.Deref(cp.Spec.Paused, false) {
+	if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
 		r.mu.Lock()
-		r.paused[key] = max(r.paused[key], cp.Generation)
-		r.mu.Unlock()
+		defer r.mu.Unlock()
+		pass := controller.ReconcileIDFromContext(ctx)
+		begins := pass != r.begun[key]
+		r.begun[key] = pass
+		if begins && ptr.Deref(cp.Spec.Paused, false) {
+			r.paused[key] = max(r.paused[key], cp.Generation)
+		}
 	}
 	return nil
 }
@@ -102,7 +110,7 @@ func TestMain(m *testing.M) {
 		env.Fatal("records", err)
 	}
 	record, recording, reader := recorded()
-	managerReads = &pausedReads{Client: recording, paused: map[client.ObjectKey]int64{}}
+	managerReads = &pausedReads{Client: recording, begun: map[client.ObjectKey]types.UID{}, paused: map[client.ObjectKey]int64{}}
 	if err := (&health.Reconciler{Client: managerReads, Reader: reader, Record: record, Secrets: secretcache.New(mgr.GetCache(), mgr.GetAPIReader()), FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: 2 * time.Second, Clock: clock.RealClock{}}).SetupWithManager(mgr, 1); err != nil {
 		env.Fatal("controller", err)
 	}
@@ -169,7 +177,7 @@ func TestReachableFollowsTheProbe(t *testing.T) {
 	for range failures {
 		reconcile(t, probe, cp)
 	}
-	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, "api: "+e.url+" did not answer"); err != nil {
+	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, "api: "+e.url+" did not answer: timed out"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -403,6 +411,26 @@ func TestAFailedProbeOfAReachableThatIsNotTrueIsAFailure(t *testing.T) {
 	reconcile(t, probe, cp)
 	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, "api: "+e.url+" answered 503"); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestAFailedProbeWritesNoLineAtTheDefaultLevel(t *testing.T) {
+	cp := controlPlane(t)
+	e := serve(t)
+	e.code.Store(http.StatusServiceUnavailable)
+	writeBundle(t, cp, e)
+	publish(t, cp, e)
+	pause(t, cp)
+	probe := &health.Reconciler{Client: unpaused(t, cp), Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: time.Second, Clock: clock.RealClock{}}
+	var logged []string
+	if _, err := decide(logging(t, &logged), t, probe, cp); err != nil {
+		t.Fatal(err)
+	}
+	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, "api: "+e.url+" answered 503"); err != nil {
+		t.Error(err)
+	}
+	if len(logged) != 0 {
+		t.Errorf("a failed probe, whose cause Reachable has, wrote %q", logged)
 	}
 }
 
@@ -1019,7 +1047,7 @@ func pause(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	generation := get(t, cp).Generation
 	testenv.Eventually(t, func() error {
 		if read := managerReads.pausedAt(client.ObjectKeyFromObject(cp)); read < generation {
-			return fmt.Errorf("the suite's manager has read the ControlPlane paused at generation %d, want %d", read, generation)
+			return fmt.Errorf("the suite's manager has begun a pass over the ControlPlane paused at generation %d, want %d", read, generation)
 		}
 		return nil
 	})

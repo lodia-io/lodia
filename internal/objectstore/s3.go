@@ -330,7 +330,7 @@ func keyErrors(errs []s3types.Error, answer middleware.Metadata) error {
 		}
 		return fmt.Sprintf("%s: %s", key, aws.ToString(e.Message))
 	}
-	// Ceph answers in the order in which it finishes, and a message that changes with each try brings the next try at once.
+	// Ceph answers in the order in which it finishes, and the error is to be the same at each try.
 	slices.SortFunc(errs, func(a, b s3types.Error) int {
 		return cmp.Or(cmp.Compare(aws.ToString(a.Key), aws.ToString(b.Key)), cmp.Compare(aws.ToString(a.VersionId), aws.ToString(b.VersionId)))
 	})

@@ -50,6 +50,7 @@ func configMapsWebhook(t *testing.T, hook testenv.Hook, ns string, failure admis
 }
 
 func TestTheAPIServerAnswersADryRunAsItDoesTheWriteWhichTheTrialOfAGrantReliesOn(t *testing.T) {
+	const denial = `admission webhook "` + testenv.Webhook + `" denied the request`
 	t.Run("a ResourceQuota", func(t *testing.T) {
 		ns := namespace(t)
 		quota := &corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "configmaps"}, Spec: corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{"count/configmaps": resource.MustParse("2")}}}
@@ -133,7 +134,7 @@ func TestTheAPIServerAnswersADryRunAsItDoesTheWriteWhichTheTrialOfAGrantReliesOn
 			}
 			testenv.Eventually(t, func() error {
 				err := k8s.Create(t.Context(), probe(ns), client.DryRunAll)
-				if webhook, denied := apistatus.Webhook(err); !denied || webhook != testenv.Webhook || !apistatus.Refused(err) || hook.DryRuns.Load() == 0 {
+				if !apistatus.Refused(err) || !strings.Contains(err.Error(), denial) || hook.DryRuns.Load() == 0 {
 					return fmt.Errorf("a dry run answers %w after %d dry runs reached the webhook", err, hook.DryRuns.Load())
 				}
 				return nil
@@ -162,7 +163,7 @@ func TestTheAPIServerAnswersADryRunAsItDoesTheWriteWhichTheTrialOfAGrantReliesOn
 					t.Errorf("%d dry runs reached the webhook once the API server held the configuration", n)
 				}
 				err := k8s.Create(t.Context(), probe(ns))
-				if webhook, denied := apistatus.Webhook(err); !denied || webhook != testenv.Webhook {
+				if err == nil || !strings.Contains(err.Error(), denial) {
 					t.Errorf("the write answers %v, want the webhook's denial", err)
 				}
 			})

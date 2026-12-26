@@ -18,9 +18,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/pki"
@@ -177,7 +177,7 @@ func (r *Part) storeDiffers(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	credentials := lodiav1alpha1.EtcdBackupSecret.Name(cp.Name)
 	fromSecret, err := storeSecretFields(ctx, r.Reader, rendered.Namespace(), store.Provider, credentials)
 	if err != nil {
-		return "", fmt.Errorf("read Secret %s: %w", credentials, err)
+		return "", err
 	}
 	key, was, is := storeMoved(recorded, snapshotLocation(*store, fromSecret, backup.UID))
 	switch {
@@ -195,6 +195,8 @@ type restoreCheck struct {
 	// condition is what the Etcd counts as until then.
 	condition    *metav1.Condition
 	requeueAfter time.Duration
+	// unanswered is what kept the etcd from being asked.
+	unanswered error
 }
 
 func (c restoreCheck) reported(cp *lodiav1alpha1.ControlPlane, readiness metav1.Condition) metav1.Condition {
@@ -224,6 +226,7 @@ func (r *Part) restoreMembers(ctx context.Context, p *pass) error {
 	if restores(cp) && p.current != nil {
 		var err error
 		p.check, err = r.checkRestore(ctx, cp, p.current, p.rollout)
+		p.memory.log.Info(ctx, r.Clock.Now(), "the restored etcd does not answer yet", p.check.unanswered, "etcd", p.current.Name())
 		p.again = consistency.Soonest(p.again, p.check.requeueAfter)
 		if err != nil {
 			return err
@@ -272,7 +275,7 @@ func (r *Part) checkRestore(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	}
 	c, err := r.EtcdClient(ctx, etcd)
 	if err != nil {
-		return unanswered(ctx, cp, etcd, fmt.Errorf("connect to the etcd of Etcd %s: %w", etcd.Name(), err)), nil
+		return unanswered(cp, err), nil
 	}
 	defer func() { _ = c.Close() }()
 	var marker *clientv3.GetResponse
@@ -280,7 +283,7 @@ func (r *Part) checkRestore(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		marker, err = c.Get(ctx, restore.MarkerKey(cp.UID))
 		return err
 	}); err != nil {
-		return unanswered(ctx, cp, etcd, err), nil
+		return unanswered(cp, err), nil
 	}
 	var value restoreMarker
 	var revision int64
@@ -291,7 +294,7 @@ func (r *Part) checkRestore(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		revision = marker.Kvs[0].GetCreateRevision()
 	} else {
 		var stop *restoreCheck
-		if value, revision, stop, err = r.cleanUp(ctx, cp, etcd, c); stop != nil || err != nil {
+		if value, revision, stop, err = r.cleanUp(ctx, cp, c); stop != nil || err != nil {
 			return ptr.Deref(stop, restoreCheck{}), err
 		}
 	}
@@ -321,13 +324,12 @@ func request(ctx context.Context, call func(context.Context) error) error {
 	return call(ctx)
 }
 
-func unanswered(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, err error) restoreCheck {
-	logf.FromContext(ctx).Error(err, "check the restore in the etcd", "etcd", etcd.Name())
-	return restoreCheck{condition: restoring("waiting for etcd of " + cp.Name + " to answer"), requeueAfter: 10 * time.Second}
+func unanswered(cp *lodiav1alpha1.ControlPlane, err error) restoreCheck {
+	return restoreCheck{condition: restoring("waiting for the etcd of " + cp.Name + " to answer: " + apistatus.Why(err)), requeueAfter: 10 * time.Second, unanswered: err}
 }
 
 // cleanUp returns the marker's value and revision, or the check that stops the restore here.
-func (r *Part) cleanUp(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, c *clientv3.Client) (restoreMarker, int64, *restoreCheck, error) {
+func (r *Part) cleanUp(ctx context.Context, cp *lodiav1alpha1.ControlPlane, c *clientv3.Client) (restoreMarker, int64, *restoreCheck, error) {
 	name := cp.Spec.RestoreFrom.BackupRef.Name
 	backup := &lodiav1alpha1.Backup{}
 	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, backup); err != nil {
@@ -343,7 +345,7 @@ func (r *Part) cleanUp(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd
 		seal, err = c.Get(ctx, contract.BackupSealKey(value.Backup.UID))
 		return err
 	}); err != nil {
-		return restoreMarker{}, 0, new(unanswered(ctx, cp, etcd, err)), nil
+		return restoreMarker{}, 0, new(unanswered(cp, err)), nil
 	}
 	if len(seal.Kvs) == 0 || string(seal.Kvs[0].GetValue()) != string(value.Backup.UID) {
 		condition := notReady(lodiav1alpha1.ReasonRestoreFailed, fmt.Sprintf(
@@ -360,7 +362,7 @@ func (r *Part) cleanUp(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd
 	case errors.Is(err, rpctypes.ErrNoSpace):
 		return restoreMarker{}, 0, &restoreCheck{condition: restoring(fmt.Sprintf(`etcd refuses the cleanup: %v; see https://docs.lodia.io/runbooks/etcd-full/`, err)), requeueAfter: time.Minute}, nil
 	case err != nil:
-		return restoreMarker{}, 0, new(unanswered(ctx, cp, etcd, err)), nil
+		return restoreMarker{}, 0, new(unanswered(cp, err)), nil
 	}
 	return value, revision, nil, nil
 }

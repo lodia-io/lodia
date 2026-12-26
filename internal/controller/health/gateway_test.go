@@ -20,6 +20,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/utils/clock"
@@ -337,7 +338,9 @@ func addressOf(t *testing.T, address string) lodiav1alpha1.HostPort {
 	return lodiav1alpha1.HostPort{Host: host, Port: int32(p)}
 }
 
-func TestEachGatewayPathFailingAloneNamesItself(t *testing.T) {
+const unknownAuthority = "its certificate does not verify: certificate signed by unknown authority"
+
+func TestEachGatewayPathFailingAloneNamesItselfAndItsCause(t *testing.T) {
 	type broken struct {
 		name    string
 		apply   func(t *testing.T, f *gatewayFixture) (konnectivity, tunnel string)
@@ -356,7 +359,7 @@ func TestEachGatewayPathFailingAloneNamesItself(t *testing.T) {
 		{"the public endpoint hangs", func(t *testing.T, f *gatewayFixture) (string, string) {
 			f.api.hang.Store(true)
 			return unchanged(f)
-		}, func(f *gatewayFixture, _, _ string) string { return "api: " + f.api.url + " did not answer" }},
+		}, func(f *gatewayFixture, _, _ string) string { return "api: " + f.api.url + " did not answer: timed out" }},
 		{"the API server behind the tunnel answers 503", func(t *testing.T, f *gatewayFixture) (string, string) {
 			f.tunnel.code.Store(http.StatusServiceUnavailable)
 			return unchanged(f)
@@ -372,7 +375,7 @@ func TestEachGatewayPathFailingAloneNamesItself(t *testing.T) {
 		{"nothing listens at the tunnel", func(t *testing.T, f *gatewayFixture) (string, string) {
 			return f.konnectivity, deadAddress(t)
 		}, func(f *gatewayFixture, _, tunnel string) string {
-			return "tunnel: " + f.api.url + " through " + tunnel + " did not answer"
+			return "tunnel: " + f.api.url + " through " + tunnel + " did not answer: connection refused"
 		}},
 		{"the tunnel does not take the client certificate", func(t *testing.T, f *gatewayFixture) (string, string) {
 			other, err := certs.NewCA("other-ca", time.Now(), time.Hour)
@@ -384,7 +387,7 @@ func TestEachGatewayPathFailingAloneNamesItself(t *testing.T) {
 			f.tunnel.clientCAs.Store(pool)
 			return unchanged(f)
 		}, func(f *gatewayFixture, _, tunnel string) string {
-			return "tunnel: " + f.api.url + " through " + tunnel + " did not answer"
+			return "tunnel: " + f.api.url + " through " + tunnel + " did not answer: "
 		}},
 		{"the tunnel's serving certificate is not the bundle's", func(t *testing.T, f *gatewayFixture) (string, string) {
 			other, err := certs.NewCA("other-ca", time.Now(), time.Hour)
@@ -393,7 +396,7 @@ func TestEachGatewayPathFailingAloneNamesItself(t *testing.T) {
 			}
 			return f.konnectivity, serveTunnelWithInnerCA(t, other, f.clientCA, f.api.ca).address
 		}, func(f *gatewayFixture, _, tunnel string) string {
-			return "tunnel: " + f.api.url + " through " + tunnel + " did not answer"
+			return "tunnel: " + f.api.url + " through " + tunnel + " did not answer: " + unknownAuthority
 		}},
 		{"the API server behind the tunnel is not the bundle's", func(t *testing.T, f *gatewayFixture) (string, string) {
 			other, err := certs.NewCA("other-ca", time.Now(), time.Hour)
@@ -402,12 +405,12 @@ func TestEachGatewayPathFailingAloneNamesItself(t *testing.T) {
 			}
 			return f.konnectivity, serveTunnelWithInnerCA(t, f.api.ca, f.clientCA, other).address
 		}, func(f *gatewayFixture, _, tunnel string) string {
-			return "tunnel: " + f.api.url + " through " + tunnel + " did not answer"
+			return "tunnel: " + f.api.url + " through " + tunnel + " did not answer: " + unknownAuthority
 		}},
 		{"nothing listens at konnectivity", func(t *testing.T, f *gatewayFixture) (string, string) {
 			return deadAddress(t), f.tunnel.address
 		}, func(f *gatewayFixture, konnectivity, _ string) string {
-			return "konnectivity: " + konnectivity + " did not complete a TLS handshake"
+			return "konnectivity: " + konnectivity + " did not complete a TLS handshake: connection refused"
 		}},
 		{"konnectivity's serving certificate is not the bundle's", func(t *testing.T, f *gatewayFixture) (string, string) {
 			other, err := certs.NewCA("other-ca", time.Now(), time.Hour)
@@ -416,7 +419,7 @@ func TestEachGatewayPathFailingAloneNamesItself(t *testing.T) {
 			}
 			return serveTLS(t, other), f.tunnel.address
 		}, func(f *gatewayFixture, konnectivity, _ string) string {
-			return "konnectivity: " + konnectivity + " did not complete a TLS handshake"
+			return "konnectivity: " + konnectivity + " did not complete a TLS handshake: " + unknownAuthority
 		}},
 	}
 	for _, c := range cases {
@@ -441,8 +444,9 @@ func TestEachGatewayPathFailingAloneNamesItself(t *testing.T) {
 			}
 			probe.Client = unpaused(t, f.cp)
 			reconcile(t, probe, f.cp)
-			if err := expect(t, f.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, c.message(f, konnectivity, tunnel)); err != nil {
-				t.Fatal(err)
+			reachable := meta.FindStatusCondition(get(t, f.cp).Status.Conditions, lodiav1alpha1.ConditionReachable)
+			if want := c.message(f, konnectivity, tunnel); reachable.Status != metav1.ConditionFalse || reachable.Reason != lodiav1alpha1.ReasonExternalProbeFailed || !strings.HasPrefix(reachable.Message, want) || strings.Contains(reachable.Message, "; ") {
+				t.Fatalf("Reachable is %+v, want it False %s with %q and no other path", reachable, lodiav1alpha1.ReasonExternalProbeFailed, want)
 			}
 		})
 	}

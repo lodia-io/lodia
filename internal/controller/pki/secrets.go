@@ -39,6 +39,7 @@ import (
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -231,12 +232,12 @@ func (r *Part) read(ctx context.Context, t *tenant) error {
 	ns := t.cp.Namespace
 	var labelled corev1.SecretList
 	if err := r.Reader.List(ctx, &labelled, client.InNamespace(ns), client.MatchingLabels{lodiav1alpha1.ControlPlaneLabel: t.cp.Name}); err != nil {
-		return err
+		return fmt.Errorf("list the Secrets of the ControlPlane: %w", err)
 	}
 	all := &metav1.PartialObjectMetadataList{}
 	all.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("SecretList"))
 	if err := r.Reader.List(ctx, all, client.InNamespace(ns)); err != nil {
-		return err
+		return fmt.Errorf("list the Secrets of the namespace: %w", err)
 	}
 	whole := make(map[string]*corev1.Secret, len(labelled.Items))
 	for i := range labelled.Items {
@@ -259,7 +260,7 @@ func (r *Part) read(ctx context.Context, t *tenant) error {
 				if apierrors.IsNotFound(err) {
 					continue
 				}
-				return err
+				return fmt.Errorf("read Secret %s: %w", m.Name, err)
 			}
 			if s.Labels[lodiav1alpha1.ControlPlaneLabel] == t.cp.Name {
 				t.labelled[s.Name] = versionOf(s)
@@ -322,21 +323,26 @@ func (t *tenant) notAfter() *metav1.Time {
 		if _, g, ok := contract.ParseEtcdCertificateSecretName(t.cp.Name, name); ok && g != newest || name == t.name(kubeletSignerNext) || name == t.name(clientCANext) {
 			continue
 		}
-		pem := data(s, lodiav1alpha1.TLSCertKey)
-		if kubeconfig := data(s, lodiav1alpha1.KubeconfigKey); pem == nil && kubeconfig != nil {
-			pem, _, _ = certs.Embedded(kubeconfig)
-		}
-		parsed, err := certs.ParseCerts(pem)
-		if err != nil {
-			continue
-		}
-		for _, c := range parsed {
+		for _, c := range ownCertificates(s.Data) {
 			if earliest == nil || c.NotAfter.Before(earliest.Time) {
 				earliest = &metav1.Time{Time: c.NotAfter}
 			}
 		}
 	}
 	return earliest
+}
+
+// ownCertificates are those that a Secret holds for itself, and none where one of them cannot be read.
+func ownCertificates(data map[string][]byte) []*x509.Certificate {
+	pem := data[lodiav1alpha1.TLSCertKey]
+	if kubeconfig := data[lodiav1alpha1.KubeconfigKey]; pem == nil && kubeconfig != nil {
+		pem, _, _ = certs.Embedded(kubeconfig)
+	}
+	parsed, err := certs.ParseCerts(pem)
+	if err != nil {
+		return nil
+	}
+	return parsed
 }
 
 func data(s *corev1.Secret, key string) []byte {
@@ -853,12 +859,13 @@ func (r *Part) applyExactly(ctx context.Context, t *tenant, name string, content
 			patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"resourceVersion": s.ResourceVersion}, "data": data})
 			patched := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: s.Namespace}}
 			if err == nil {
-				err = r.Patch(ctx, patched, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(contract.BuilderFieldManager))
+				err = consistency.Locked(r.Patch(ctx, patched, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(contract.BuilderFieldManager)))
 			}
 			if err != nil {
 				t.writeErr = fmt.Errorf("remove %s from Secret %s: %w", strings.Join(slices.Sorted(maps.Keys(dropped)), ", "), name, err)
 			} else {
 				t.existing[name] = patched
+				logReplaced(ctx, s, content)
 			}
 		}
 	}
@@ -1221,7 +1228,7 @@ func (r *Part) backupKeys(ctx context.Context, t *tenant) error {
 	s := &corev1.Secret{}
 	// Taken also while they are being deleted: the backup reconciler holds them until each restore that needs them has its own (RestoreSourceFinalizer).
 	if err := client.IgnoreNotFound(r.Reader.Get(ctx, client.ObjectKey{Namespace: t.cp.Namespace, Name: keys}, s)); err != nil {
-		return err
+		return fmt.Errorf("read Secret %s: %w", keys, err)
 	}
 	if !metav1.IsControlledBy(s, backup) || !isImmutable(s) {
 		t.waitingForBackup = keys + " does not exist, or is not Backup " + name + "'s"
@@ -1342,8 +1349,8 @@ func (r *Part) remove(ctx context.Context, t *tenant, s *corev1.Secret) bool {
 	if s == nil || s.DeletionTimestamp != nil || t.writeErr != nil {
 		return false
 	}
-	err := r.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: s.Name, Namespace: s.Namespace}},
-		client.Preconditions{UID: &s.UID, ResourceVersion: &s.ResourceVersion})
+	err := consistency.Locked(r.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: s.Name, Namespace: s.Namespace}},
+		client.Preconditions{UID: &s.UID, ResourceVersion: &s.ResourceVersion}))
 	if client.IgnoreNotFound(err) != nil {
 		t.writeErr = fmt.Errorf("delete Secret %s: %w", s.Name, err)
 		return false
@@ -1368,6 +1375,7 @@ func (r *Part) issueEtcd(ctx context.Context, t *tenant, g int, ca *certs.Certif
 		return err
 	}
 	r.applySecret(ctx, t, t.etcdName(contract.EtcdCARole, g), corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.CACertKey: caPEM}, nil, nil, true)
+	var expires time.Time
 	for _, p := range profiles {
 		c, err := ca.Issue(p.profile, t.now, r.LeafLifetime)
 		if err != nil {
@@ -1377,6 +1385,10 @@ func (r *Part) issueEtcd(ctx context.Context, t *tenant, g int, ca *certs.Certif
 		if err := r.applyTLS(ctx, t, t.etcdName(p.role, g), c, true); err != nil {
 			return err
 		}
+		expires = c.Cert.NotAfter
+	}
+	if t.writeErr == nil {
+		logf.FromContext(ctx).Info("wrote a new generation of etcd's certificates", "generation", g, "expires", expires.UTC().Format(time.RFC3339))
 	}
 	return nil
 }
@@ -1475,12 +1487,28 @@ func (r *Part) applySecret(ctx context.Context, t *tenant, name string, typ core
 		return
 	}
 	if t.writeErr == nil {
-		t.writeErr = r.write(ctx, t, name, typ, content, labels, annotations, immutable)
+		if t.writeErr = r.write(ctx, t, name, typ, content, labels, annotations, immutable); t.writeErr == nil && changes && s != nil {
+			logReplaced(ctx, s, content)
+		}
 	}
 	// An etcd generation, which alone is immutable, counts only under its label and its owner.
 	if t.writeErr != nil && (changes || immutable) {
 		t.pending = append(t.pending, name)
 	}
+}
+
+// logReplaced leaves a line where another certificate or key takes the place of the one that s held for itself.
+// A bundle of CAs, the address in a kubeconfig and what a rotation records are none.
+func logReplaced(ctx context.Context, s *corev1.Secret, content map[string][]byte) {
+	own := ownCertificates(content)
+	if _, bundle := content[lodiav1alpha1.CACertKey]; bundle && len(own) == 0 || len(own) > 0 && slices.EqualFunc(own, ownCertificates(s.Data), (*x509.Certificate).Equal) {
+		return
+	}
+	log := logf.FromContext(ctx).WithValues("secret", client.ObjectKeyFromObject(s))
+	if len(own) > 0 {
+		log = log.WithValues("expires", own[0].NotAfter.UTC().Format(time.RFC3339))
+	}
+	log.Info("wrote a certificate or a key")
 }
 
 func (r *Part) write(ctx context.Context, t *tenant, name string, typ corev1.SecretType, content map[string][]byte, labels, annotations map[string]string, immutable bool) error {

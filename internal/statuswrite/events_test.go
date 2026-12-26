@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -22,6 +24,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/statuswrite"
@@ -81,6 +84,25 @@ func TestOneTransitionIsOneEvent(t *testing.T) {
 	want := []recorded{{regarding("ControlPlane", cp), corev1.EventTypeNormal, lodiav1alpha1.ReasonUnavailable, lodiav1alpha1.ConditionReady, unavailable.Message}}
 	if !reflect.DeepEqual(r.events, want) {
 		t.Errorf("recorded %+v, want %+v", r.events, want)
+	}
+}
+
+func TestAnEventHasItsLineInTheLogAndAWriteWithoutOneHasNone(t *testing.T) {
+	cp := controlPlane(t, namespace(t))
+	w, r := recording()
+	var lines []string
+	ctx := logf.IntoContext(t.Context(), funcr.New(func(_, args string) { lines = append(lines, args) }, funcr.Options{}))
+	unavailable := reported(lodiav1alpha1.ConditionReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable)
+	another := unavailable
+	another.Message = "another replica is not ready"
+	for _, c := range []metav1.Condition{statuswrite.FirstPass(cp, lodiav1alpha1.ConditionDatastoreReady), unavailable, another, another} {
+		if _, err := statuswrite.Write(ctx, w, stored(t, cp), set(c)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{fmt.Sprintf(`"level"=0 "msg"="condition changed" "type"="Ready" "status"="False" "reason"="Unavailable" "message"=%q`, unavailable.Message)}
+	if len(r.events) != 1 || !slices.Equal(lines, want) {
+		t.Errorf("four writes with one transition recorded %+v and logged %q, want one event and %q", r.events, lines, want)
 	}
 }
 

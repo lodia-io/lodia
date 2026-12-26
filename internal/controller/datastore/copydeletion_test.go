@@ -13,6 +13,7 @@ import (
 	"time"
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -20,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/clock"
+	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -399,7 +401,7 @@ func TestEachHoldOfACopySaysWhyAndIsRetriedEveryMinute(t *testing.T) {
 	}
 }
 
-func TestAStoresRefusalIsWrittenAsItIsAndASecondPassSendsNothing(t *testing.T) {
+func TestAStoresRefusalIsQuotedOnOneLineAndASecondPassSendsNothing(t *testing.T) {
 	t.Parallel()
 	s := newSealedCopy(t, nil)
 	r := backupReconciler(cached)
@@ -407,7 +409,7 @@ func TestAStoresRefusalIsWrittenAsItIsAndASecondPassSendsNothing(t *testing.T) {
 	s.pass(t, r)
 	managerStore.answer(s.backup.Status.Snapshots.Prefix, storeAnswer{err: &objectstore.Refused{Code: "AccessDenied", Message: "denied by\u0085the bucket's policy"}})
 	s.pass(t, r)
-	s.holds(t, lodiav1alpha1.ReasonRefused, "denied by\u0085the bucket's policy")
+	s.holds(t, lodiav1alpha1.ReasonRefused, ": AccessDenied: denied by the bucket's policy; ")
 	writes := 0
 	counting := backupReconciler(interceptor.NewClient(k8s, interceptor.Funcs{
 		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
@@ -434,7 +436,7 @@ func TestACallThatDoesNotEmptyTheCopyHoldsIt(t *testing.T) {
 	}{
 		{"objects left", storeAnswer{progress: objectstore.Progress{Deleted: 3}}, "deleting the copy at", time.Second, false},
 		{"every call slot taken", storeAnswer{err: objectstore.ErrBusy}, "once a call to a store is free", 10 * time.Second, false},
-		{"a failed call", storeAnswer{err: errors.New("injected: connection reset")}, "failed and is retried: injected: connection reset", 0, true},
+		{"a failed call", storeAnswer{err: errors.New(`Get "https://s3.example/backups?X-Amz-Signature=0123": connection reset`)}, `failed and is retried: Get "https://s3.example/backups": connection reset`, 0, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -458,6 +460,92 @@ func TestACallThatDoesNotEmptyTheCopyHoldsIt(t *testing.T) {
 			s.passUntilGone(t, r)
 			if n := s.storeCalls(t); n != 2 {
 				t.Errorf("the store was called %d times, want twice", n)
+			}
+		})
+	}
+}
+
+func TestAStepOfADeletionThatFailsIsQuotedUntilItIsTaken(t *testing.T) {
+	t.Parallel()
+	denied := apierrors.NewConflict(lodiav1alpha1.GroupVersion.WithResource("backups").GroupResource(), "sealed", nil)
+	denied.ErrStatus.Message = `admission webhook "probe.lodia.io" denied the request: injected`
+	for _, c := range []struct {
+		name, kind, condition, reason, step string
+		given                               func(t *testing.T, s *sealedCopy)
+	}{
+		{"its rehearsal's Job goes", "Job", lodiav1alpha1.ConditionReady, lodiav1alpha1.ReasonCompleted, "delete Job <task>", func(t *testing.T, s *sealedCopy) {
+			create(t, &batchv1.Job{
+				ObjectMeta: metav1.ObjectMeta{Name: task(s.backup.UID), Namespace: s.ns, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(s.backup, lodiav1alpha1.GroupVersion.WithKind("Backup"))}},
+				Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+					RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{{Name: "check", Image: operatorImage}},
+				}}},
+			})
+		}},
+		{"it is marked as sealed", "Backup", lodiav1alpha1.ConditionReady, lodiav1alpha1.ReasonCompleted, "mark Backup sealed as sealed", func(t *testing.T, s *sealedCopy) {
+			s.annotate(t, lodiav1alpha1.SealedUIDAnnotation, "")
+		}},
+		{"a restore is registered", "Backup", lodiav1alpha1.ConditionReady, lodiav1alpha1.ReasonCompleted, "register the restores on Backup sealed", func(t *testing.T, s *sealedCopy) {
+			s.restoring(t, "waiting", nil)
+		}},
+		{"its copy task goes", "EtcdCopyBackupsTask", lodiav1alpha1.ConditionCopyDeleted, lodiav1alpha1.ReasonDeleting, "delete EtcdCopyBackupsTask <task>", func(t *testing.T, s *sealedCopy) {
+			create(t, &druidv1alpha1.EtcdCopyBackupsTask{
+				ObjectMeta: metav1.ObjectMeta{Name: task(s.backup.UID), Namespace: s.ns},
+				Spec:       druidv1alpha1.EtcdCopyBackupsTaskSpec{SourceStore: druidv1alpha1.StoreSpec{Prefix: "source"}, TargetStore: druidv1alpha1.StoreSpec{Prefix: s.backup.Status.Snapshots.Prefix}},
+			})
+		}},
+		{"its keys are let go", "Secret", lodiav1alpha1.ConditionCopyDeleted, lodiav1alpha1.ReasonDeleted, "write the finalizers of Secret sealed.encryption-config", func(*testing.T, *sealedCopy) {}},
+		{"it is let go", "Backup", lodiav1alpha1.ConditionCopyDeleted, lodiav1alpha1.ReasonDeleted, "write the finalizers of Backup sealed", func(*testing.T, *sealedCopy) {}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSealedCopy(t, nil)
+			c.given(t, s)
+			s.delete(t)
+			kept := func(obj client.Object) bool {
+				gvk, err := k8s.GroupVersionKindFor(obj)
+				return err != nil || gvk.Kind == c.kind
+			}
+			refusing := backupReconciler(interceptor.NewClient(k8s, interceptor.Funcs{
+				Patch: func(ctx context.Context, w client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					if kept(obj) {
+						return denied
+					}
+					return w.Patch(ctx, obj, patch, opts...)
+				},
+				Delete: func(ctx context.Context, w client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					if kept(obj) {
+						return denied
+					}
+					return w.Delete(ctx, obj, opts...)
+				},
+			}))
+			var err error
+			for range 5 {
+				if _, err = reconcileBackup(refusing, s.ns, s.name); err != nil {
+					break
+				}
+			}
+			if !errors.Is(err, denied) {
+				t.Fatalf("the passes returned %v, want the denial", err)
+			}
+			want := "the next step failed and is tried again: " + strings.ReplaceAll(c.step, "<task>", task(s.backup.UID)) + ": " + denied.Error()
+			if told := meta.FindStatusCondition(s.get(t).Status.Conditions, c.condition); told == nil || told.Reason != c.reason || told.Message != want {
+				t.Fatalf("%s is %+v, want %s, saying %q", c.condition, told, c.reason, want)
+			}
+			live := backupReconciler(k8s)
+			for range 5 {
+				s.pass(t, live)
+				if s.gone(t) {
+					return
+				}
+				if s.copyDeleted(t) != nil {
+					break
+				}
+			}
+			for _, each := range s.get(t).Status.Conditions {
+				if strings.Contains(each.Message, "failed") {
+					t.Errorf("%s still says %q once the step is taken", each.Type, each.Message)
+				}
 			}
 		})
 	}
@@ -512,7 +600,7 @@ func TestTheMessageOfTheCopysDeletionChangesOnlyWithItsStepOrCause(t *testing.T)
 	}
 }
 
-func TestEachCallsCountOfACopyIsLoggedAndAFailureKeepsItsRequestsIDs(t *testing.T) {
+func TestEachCallOverACopySaysHowManyObjectsWentInALineOrInItsErrorWithTheIDsOfItsRequest(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name   string
@@ -523,7 +611,7 @@ func TestEachCallsCountOfACopyIsLoggedAndAFailureKeepsItsRequestsIDs(t *testing.
 		{"a call that left objects", storeAnswer{progress: objectstore.Progress{Deleted: 1000}}, []string{`"msg"="deleting the copy"`, `"deleted"=1000`}, false},
 		{"a call that emptied the prefix", storeAnswer{progress: objectstore.Progress{Empty: true, Deleted: 3}}, []string{`"msg"="deleted the copy"`, `"deleted"=3`}, false},
 		{"a failed call", storeAnswer{progress: objectstore.Progress{Deleted: 4}, err: apiFailure{"InternalError", "we encountered an internal error", "request-41", "host-41"}},
-			[]string{`"msg"="deleting the copy failed"`, `"deleted"=4`}, true},
+			nil, true},
 		{"a refused call", storeAnswer{progress: objectstore.Progress{Deleted: 5}, err: &objectstore.Refused{Code: "AccessDenied", Message: "the fake store answers AccessDenied", Err: apiFailure{"AccessDenied", "the fake store answers AccessDenied", "request-51", "host-51"}}},
 			[]string{`"msg"="the store refuses to delete the copy"`, `"deleted"=5`, "RequestID: request-51"}, false},
 	} {
@@ -550,8 +638,54 @@ func TestEachCallsCountOfACopyIsLoggedAndAFailureKeepsItsRequestsIDs(t *testing.
 					t.Errorf("the pass logged %q, want %s", lines.text(), want)
 				}
 			}
-			if c.failed && (err == nil || !strings.Contains(err.Error(), "RequestID: request-41")) {
-				t.Errorf("a failed call returned %v, want an error that keeps the IDs of its request", err)
+			if !c.failed {
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "after 4 objects") || !strings.Contains(err.Error(), "RequestID: request-41") {
+				t.Errorf("a failed call returned %v, want an error with its count and the IDs of its request", err)
+			}
+			if strings.Contains(lines.text(), "request-41") {
+				t.Errorf("the pass that returned the error logged it too: %q", lines.text())
+			}
+		})
+	}
+}
+
+func TestALineOverACopyComesOnceAndNotAtEachPass(t *testing.T) {
+	t.Parallel()
+	const times = 5
+	for _, row := range []struct {
+		name, line string
+		before     func(*testing.T, *sealedCopy)
+	}{
+		{"a store that refuses", "the store refuses to delete the copy", func(_ *testing.T, s *sealedCopy) {
+			managerStore.answer(s.backup.Status.Snapshots.Prefix, refusedCalls(times)...)
+		}},
+		{"a copy that stays while a restore holds its Backup", "keeping the copy", func(t *testing.T, s *sealedCopy) {
+			s.annotate(t, lodiav1alpha1.KeepSnapshotsAnnotation, "true")
+			s.restoring(t, "holder", nil)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSealedCopy(t, nil)
+			row.before(t, s)
+			s.delete(t)
+			r := backupReconciler(cached)
+			now := clocktesting.NewFakePassiveClock(time.Now())
+			r.Clock = now
+			var lines logLines
+			for range times {
+				if _, err := r.Reconcile(lines.into(t.Context()), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: s.ns, Name: s.name}}); err != nil {
+					t.Fatal(err)
+				}
+				now.SetTime(now.Now().Add(time.Minute))
+			}
+			if s.gone(t) {
+				t.Fatal("the Backup went, want it held")
+			}
+			if n := strings.Count(lines.text(), `"msg"="`+row.line+`"`); n != 1 {
+				t.Errorf("%d passes wrote %q %d times, want once:\n%s", times, row.line, n, lines.text())
 			}
 		})
 	}

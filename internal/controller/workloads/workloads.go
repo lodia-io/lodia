@@ -32,17 +32,19 @@ import (
 	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/authnconfig"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/egress"
+	"go.lodia.io/lodia/internal/faillog"
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/objectwrite"
 	"go.lodia.io/lodia/internal/ownership"
+	"go.lodia.io/lodia/internal/podstatus"
 	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/versions"
@@ -53,6 +55,10 @@ const (
 	// (https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/controller/deployment/util/deployment_util.go#L85-L86).
 	timedOutReason = "ProgressDeadlineExceeded"
 
+	// failedCreateReason is the ReplicaSet controller's reason for a pod that the API server refused
+	// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/replicaset/replica_set_utils.go#L124-L136).
+	failedCreateReason = "FailedCreate"
+
 	// maxVersion is the MaxLength of version in status.components.
 	maxVersion = 16
 
@@ -61,8 +67,6 @@ const (
 
 	// componentPods is more than a template can have: five replicas, and five that a scale-down still deletes.
 	componentPods = 16
-	exitsAgain    = 15 * time.Second
-	exitsAtMost   = 5 * time.Minute
 
 	// exitedOnError is the reason that a container runtime gives an exit with an error, but not one at the memory limit
 	// (https://github.com/containerd/containerd/blob/v2.4.2/internal/cri/server/helpers.go#L52-L59).
@@ -80,7 +84,8 @@ var (
 
 // Parts are those of a pass that write a ControlPlane's workloads: Expose, and then Deploy with what that found, or End for one that is being deleted.
 // A part that waits or fails stops nothing but itself.
-// Messages are built from the state alone, never from an error, so a pass that changes nothing writes nothing.
+// A message quotes an error through apistatus.
+// One that differs at each try is written at each, and wakes no pass (internal/wake), so the queue's back-off bounds the writes.
 type Parts struct {
 	client.Client
 	// Reader reads past the cache, which holds of most kinds only what carries Lodia's label.
@@ -109,6 +114,7 @@ type Memory struct {
 	exits       map[string]exitLook
 	// replaceAfter is until when a document that came too early stays, so that an API server's slow clock does not have it replaced on every pass.
 	replaceAfter time.Time
+	log          faillog.Log
 }
 
 type validation struct {
@@ -276,7 +282,7 @@ func (d *Deployed) Lay(next *lodiav1alpha1.ControlPlane, writes *objectwrite.Pas
 
 // Deploy writes the rest: the public documents, the files, the NetworkPolicies, the Deployments and their budgets.
 // The Deployments wait for the certificates, and until etcd serves.
-func (p *Parts) Deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, exposed *Exposed, certificates *pki.Answer, serves bool) *Deployed {
+func (p *Parts) Deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, exposed *Exposed, certificates *pki.Answered, serves bool) *Deployed {
 	out := &Deployed{generation: cp.Generation, apiServer: finding{conditionType: lodiav1alpha1.ConditionAPIServerReady}}
 	out.Err = p.deploy(ctx, cp, writes, memory, exposed, certificates, serves, out)
 	return out
@@ -339,8 +345,9 @@ type inputs struct {
 	images      versions.Images
 	// target says why there is no version to render, and report that the API server runs none that Lodia knows (imagesOf).
 	target, report string
-	// certificates is nil where this process has no answer yet, and hashes are of its Secrets.
+	// certificates is nil where this process has no answer yet, for which unread is the reason, and hashes are of its Secrets.
 	certificates *pki.Answer
+	unread       error
 	hashes       map[string]string
 	// reduction is the time of the last loss of client trust.
 	reduction *metav1.Time
@@ -349,8 +356,8 @@ type inputs struct {
 	note       string
 }
 
-func (p *Parts) read(ctx context.Context, cp *lodiav1alpha1.ControlPlane, certificates *pki.Answer, now time.Time) (*inputs, error) {
-	in := &inputs{certificates: certificates}
+func (p *Parts) read(ctx context.Context, cp *lodiav1alpha1.ControlPlane, certificates *pki.Answered, now time.Time) (*inputs, error) {
+	in := &inputs{certificates: certificates.Answer, unread: certificates.Err}
 	var err error
 	if in.deployments, err = p.controlled(ctx, cp); err != nil {
 		return nil, err
@@ -360,10 +367,10 @@ func (p *Parts) read(ctx context.Context, cp *lodiav1alpha1.ControlPlane, certif
 	if a := cp.Spec.Addons; in.target == "" && a != nil && a.Konnectivity != nil {
 		in.images = versions.PinKonnectivity(in.images, a.Konnectivity.Version)
 	}
-	if certificates != nil {
-		in.hashes = certificates.Hashes
+	if in.certificates != nil {
+		in.hashes = in.certificates.Hashes
 	}
-	in.reduction = trustReduction(certificates, in.deployments[apiServer])
+	in.reduction = trustReduction(in.certificates, in.deployments[apiServer])
 	in.unreleased, in.note, err = p.release(ctx, cp)
 	return in, err
 }
@@ -379,7 +386,7 @@ func (in *inputs) awaited(cp *lodiav1alpha1.ControlPlane, exposed *Exposed, serv
 	case in.target != "":
 		return waiting(lodiav1alpha1.ReasonWaitingForTarget, in.target)
 	case in.certificates == nil:
-		return waiting(lodiav1alpha1.ReasonWaitingForCertificates, "the Secrets of ControlPlane "+cp.Name+" could not be read; the error is in the log")
+		return waiting(lodiav1alpha1.ReasonWaitingForCertificates, "the certificates of this ControlPlane could not be checked: "+apistatus.Failure(in.unread))
 	case in.certificates.Certificates.Status != metav1.ConditionTrue || in.certificates.Generation != cp.Generation:
 		return waiting(lodiav1alpha1.ReasonWaitingForCertificates, fmt.Sprintf("%s is not True for generation %d", lodiav1alpha1.ConditionCertificatesReady, cp.Generation))
 	case !serves:
@@ -398,14 +405,14 @@ func (in *inputs) hashed(cp string) bool {
 	return true
 }
 
-func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, exposed *Exposed, certificates *pki.Answer, serves bool, out *Deployed) error {
+func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, exposed *Exposed, certificates *pki.Answered, serves bool, out *Deployed) error {
 	found, held := &out.apiServer.found, p.Held(cp)
 	in, err := p.read(ctx, cp, certificates, time.Now())
 	if err != nil {
 		return err
 	}
 	// Decided before anything that can wait, since a wait reports them, too.
-	pub, pubErr := p.publish(ctx, cp, writes, memory, certificates, in.issuers.wanted, in.issuers.list(), in.issuers.now)
+	pub, pubErr := p.publish(ctx, cp, writes, memory, in.certificates, in.issuers.wanted, in.issuers.list(), in.issuers.now)
 	in.issuers.unpublished, in.issuers.documents = pub.waits, pub.unserved
 	plan := planIssuers(in.issuers)
 	awaited := in.awaited(cp, exposed, serves)
@@ -752,41 +759,42 @@ func newReplicaUnavailable(d *appsv1.Deployment) bool {
 	return count.UpdatedReplicas != nil && *count.UpdatedReplicas < d.Status.UpdatedReplicas
 }
 
-// exitLook is the last look at the pods of a component.
+// exitLook is the last look at the pods of a component that is short of a new replica.
 type exitLook struct {
-	at time.Time
-	// generation is the Deployment's.
+	// generation is the Deployment's, and available how many of its new replicas are.
 	generation int64
-	line       string
+	available  int32
+	// since is from when that many of them have been, and zero where a new process has found it so.
+	since, at time.Time
+	line      string
 }
 
-// exitDue is when to look for the exit of a new replica that is not available.
-// The time doubles with each look, as the kubelet's does between restarts, from 10 seconds to five minutes
-// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/kubelet.go#L172-L173, https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/apis/config/v1beta1/defaults.go#L45).
+// exitDue is when to look at a new replica that is not available.
 func exitDue(d *appsv1.Deployment, last exitLook) time.Time {
-	var progressed time.Time
-	next := exitsAgain
+	since, next := last.since, podstatus.First
 	if i := slices.IndexFunc(d.Status.Conditions, func(c appsv1.DeploymentCondition) bool { return c.Type == appsv1.DeploymentProgressing }); i >= 0 {
 		// Past its deadline, by default ten minutes
 		// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/apps/v1/defaults.go#L69-L72),
 		// a rollout has waited long enough for this.
-		next = exitsAtMost
-		// lastUpdateTime is when the rollout last progressed
+		next = podstatus.Most
+		// lastUpdateTime is when the rollout last progressed, and a pod replaced after its end leaves it as it is
 		// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/deployment/progress.go#L63-L84).
 		if c := d.Status.Conditions[i]; c.Reason != timedOutReason {
-			progressed = c.LastUpdateTime.Time
-			next = min(exitsAtMost, max(exitsAgain, last.at.Sub(progressed)+exitsAgain))
+			if c.LastUpdateTime.After(since) {
+				since = c.LastUpdateTime.Time
+			}
+			next = podstatus.Again(last.at.Sub(since))
 		}
 	}
 	// A new process looks at once at what has stood still.
-	if last.at.IsZero() || last.generation != d.Generation {
-		return progressed.Add(exitsAgain)
+	if last.at.IsZero() {
+		return since.Add(podstatus.First)
 	}
 	return last.at.Add(next)
 }
 
-// exits are by component, and the time is until the next look.
-// Between two looks the line of the last one stands, and it goes once the component is whole.
+// exits say by component why its new replicas are not available, and the time is until the next look.
+// Between two looks the line of the last one stands, and it goes once another number of them is available: the pod that it names may be among them.
 func (p *Parts) exits(ctx context.Context, cp *lodiav1alpha1.ControlPlane, deployments map[string]*appsv1.Deployment, memory *Memory, now time.Time) (map[string]string, time.Duration) {
 	looks, out := map[string]exitLook{}, map[string]string{}
 	var again time.Duration
@@ -794,15 +802,19 @@ func (p *Parts) exits(ctx context.Context, cp *lodiav1alpha1.ControlPlane, deplo
 		if !newReplicaUnavailable(d) {
 			continue
 		}
-		last := memory.exits[component]
+		last, seen := memory.exits[component]
+		available := *rolloutCount(d).UpdatedReplicas
+		if memory.exits != nil && (!seen || last.generation != d.Generation || last.available != available) {
+			last = exitLook{since: now}
+		}
+		last.generation, last.available = d.Generation, available
 		if !now.Before(exitDue(d, last)) {
-			last.at, last.generation = now, d.Generation
+			last.at = now
 			pods, err := p.currentPods(ctx, cp, d, component)
-			if err != nil {
-				// The next look reads them again.
-				logf.FromContext(ctx).Error(err, "read the pods of a new replica not available", "component", component)
-			} else {
-				last.line = newestExit(pods, component)
+			memory.log.Info(ctx, now, "could not read the pods of a component that is not ready", err, "component", component)
+			if err == nil {
+				said := []string{newestExit(pods, component), newestUnstarted(pods, component)}
+				last.line = strings.Join(slices.DeleteFunc(said, func(line string) bool { return line == "" }), "; ")
 			}
 		}
 		looks[component] = last
@@ -857,7 +869,7 @@ func newestExit(pods []corev1.Pod, component string) string {
 	for i := range pods {
 		pod := &pods[i]
 		name, t := lastExit(pod, component)
-		if t == nil || !pod.DeletionTimestamp.IsZero() || podReady(pod) || newest != nil && !newer(pod, newest) {
+		if t == nil || !pod.DeletionTimestamp.IsZero() || podstatus.Ready(pod) || newest != nil && !newer(pod, newest) {
 			continue
 		}
 		newest, container, ended = pod, name, t
@@ -879,9 +891,25 @@ func newestExit(pods []corev1.Pod, component string) string {
 		return exit
 	}
 	if line := exitLine(ended.Message); line != "" {
-		exit += ": " + quoted(line)
+		exit += ": " + apistatus.Line(line)
 	}
 	return exit
+}
+
+// newestUnstarted leaves a pod that has an exit to newestExit.
+func newestUnstarted(pods []corev1.Pod, component string) string {
+	var newest *corev1.Pod
+	var said string
+	for i := range pods {
+		pod := &pods[i]
+		if _, t := lastExit(pod, component); t != nil || !pod.DeletionTimestamp.IsZero() || newest != nil && !newer(pod, newest) {
+			continue
+		}
+		if why := podstatus.Unstarted(pod); why != "" {
+			newest, said = pod, "pod "+pod.Name+" "+why
+		}
+	}
+	return said
 }
 
 func lastExit(pod *corev1.Pod, component string) (string, *corev1.ContainerStateTerminated) {
@@ -902,12 +930,6 @@ func lastExit(pod *corev1.Pod, component string) (string, *corev1.ContainerState
 		name, last = status.Name, t
 	}
 	return name, last
-}
-
-func podReady(pod *corev1.Pod) bool {
-	return slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
-		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
-	})
 }
 
 func newer(a, b *corev1.Pod) bool {
@@ -1192,19 +1214,21 @@ func availability(deployments map[string]*appsv1.Deployment, held string, leaseH
 			short = append(short, held)
 			continue
 		}
-		exit, exited := exits[component]
-		if leaseHeld && component == controllerManager && d.Status.ReadyReplicas == 0 {
-			short = append(short, fmt.Sprintf("%s has 0 of %d replicas ready while Lodia holds its leader Lease", component, want))
-			if exited {
-				short = append(short, component+"'s "+exit)
-			}
-			continue
+		stopped := leaseHeld && component == controllerManager && d.Status.ReadyReplicas == 0
+		refused := refusedReplica(d)
+		switch {
+		case stopped:
+			short = append(short, fmt.Sprintf("%s has 0 of %d replicas ready while Lodia holds its leader Lease%s", component, want, refused))
+		case d.Status.ReadyReplicas < want:
+			short = append(short, fmt.Sprintf("%s has %d of %d replicas ready%s", component, d.Status.ReadyReplicas, want, refused))
+		case refused != "":
+			short = append(short, component+"'s next pod is refused"+refused)
 		}
-		if d.Status.ReadyReplicas < want {
-			short = append(short, fmt.Sprintf("%s has %d of %d replicas ready", component, d.Status.ReadyReplicas, want))
-		}
-		if exited {
+		if exit, ok := exits[component]; ok {
 			short = append(short, component+"'s "+exit)
+		}
+		if stopped {
+			continue
 		}
 		unavailable = unavailable || d.Status.ReadyReplicas == 0
 		if d.Status.ObservedGeneration == d.Generation && slices.ContainsFunc(d.Status.Conditions, func(c appsv1.DeploymentCondition) bool {
@@ -1227,6 +1251,16 @@ func availability(deployments map[string]*appsv1.Deployment, held string, leaseH
 		return newCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonReady, strings.Join(short, "; "))
 	}
 	return newCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "every replica of kube-apiserver, kube-controller-manager and kube-scheduler is ready")
+}
+
+// refusedReplica is what the API server says of a pod of d that it refuses, after a colon, and empty once it takes one.
+func refusedReplica(d *appsv1.Deployment) string {
+	for _, c := range d.Status.Conditions {
+		if c.Type == appsv1.DeploymentReplicaFailure && c.Status == corev1.ConditionTrue && c.Reason == failedCreateReason {
+			return ": " + apistatus.Line(c.Message)
+		}
+	}
+	return ""
 }
 
 // controlled are the Deployments of the ControlPlane by component, as the cache has them.

@@ -405,7 +405,7 @@ func TestABackupIsSealedCopiedAndRestoredByAJob(t *testing.T) {
 	cp := getControlPlane(t, src.ns, sourceName)
 	etcd := getEtcd(t, src.ns, sourceName)
 
-	started := passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "sealing"))
+	started := passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "writing its seal into the etcd of src"))
 	prefix := "prod/" + string(namespaceUID(t, src.ns)) + "/backups/" + string(created.UID)
 	if want := (lodiav1alpha1.BackupStatus{
 		Conditions:        started.Status.Conditions,
@@ -598,9 +598,8 @@ func TestAFinishedFlushReplacedBeforeItsDeleteStays(t *testing.T) {
 	finishFlush(t, src.ns, task(created.UID), druidv1alpha1.TaskStateFailed, finished)
 	now.SetTime(finished.Add(10 * time.Minute))
 	racing := &replacing{WithWatch: k8s, t: t, kind: &druidv1alpha1.EtcdOpsTask{}}
-	racer := *r
-	racer.Client = racing
-	if _, err := reconcileBackup(&racer, src.ns, created.Name); !apierrors.IsConflict(err) {
+	r.Client = racing
+	if _, err := reconcileBackup(r, src.ns, created.Name); !apierrors.IsConflict(err) {
 		t.Fatalf("a pass whose finished EtcdOpsTask was replaced before its delete returned %v, want a conflict", err)
 	}
 	if racing.replaced == "" {
@@ -741,8 +740,12 @@ func TestTheMarkIsWrittenAfterTheSourceIsGone(t *testing.T) {
 	if _, err := reconcileBackup(refusing, src.ns, created.Name); !errors.Is(err, errRefused) {
 		t.Fatalf("the pass with the mark refused returned %v", err)
 	}
-	if b := getBackup(t, src.ns, created.Name); b.Annotations[lodiav1alpha1.SealedUIDAnnotation] != "" {
+	b := getBackup(t, src.ns, created.Name)
+	if b.Annotations[lodiav1alpha1.SealedUIDAnnotation] != "" {
 		t.Fatalf("the refused mark is there: %v", b.Annotations)
+	}
+	if err := readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, "restored by Job")(b); err != nil {
+		t.Fatalf("the refused mark took what the rehearsal said: %v", err)
 	}
 	if getFlush(t, src.ns, created.UID) == nil || getCopyTask(t, src.ns, created.UID) == nil {
 		t.Fatal("the tasks were deleted before the mark")
@@ -763,6 +766,20 @@ func TestTheMarkIsWrittenAfterTheSourceIsGone(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+func TestABackupSaysWhyItsFinalizerIsRefused(t *testing.T) {
+	t.Parallel()
+	ns := namespace(t)
+	created := createBackup(t, ns, "unheld", nil)
+	writes := 0
+	if _, err := reconcileBackup(backupReconciler(refusingNth{Client: cached, writes: &writes, nth: 1}), ns, created.Name); !errors.Is(err, errRefused) {
+		t.Fatalf("the pass with the finalizer refused returned %v", err)
+	}
+	want := "the next step failed and is tried again: write the finalizers of Backup unheld: " + errRefused.Error()
+	if err := readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, want)(getBackup(t, ns, created.Name)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 type staleBackup struct {
@@ -860,7 +877,7 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 		src := newSource(t, nil, nil)
 		r := src.reconciler(cached)
 		created := createBackup(t, src.ns, "b", nil)
-		passes(t, r, src.ns, "b", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "sealing"))
+		passes(t, r, src.ns, "b", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "writing its seal into the etcd of src"))
 		pause(t, src.ns, sourceName)
 		passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "DatastoreReady of src is True (Ready) for generation "))
 		if src.sealKey(t, created.UID) != nil || getFlush(t, src.ns, created.UID) != nil {
@@ -1441,7 +1458,7 @@ func TestAStoreMovedThroughTheCredentialsFailsTheBackup(t *testing.T) {
 			r := src.reconciler(cached)
 			start := func(name string) *lodiav1alpha1.Backup {
 				createBackup(t, src.ns, name, nil)
-				started := passes(t, r, src.ns, name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "sealing"))
+				started := passes(t, r, src.ns, name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "writing its seal into the etcd of src"))
 				if got := started.Status.Snapshots; got.Provider != c.provider || !reflect.DeepEqual(got.FromSecret, &c.want) {
 					t.Fatalf("status.snapshots is %s with fromSecret %+v, want %s with %+v", got.Provider, got.FromSecret, c.provider, c.want)
 				}
@@ -1527,8 +1544,9 @@ func TestABackupWaitsForTheCredentialsCopy(t *testing.T) {
 		}
 		return nil
 	})
-	if b := getBackup(t, src.ns, created.Name); b.Status.StartTime != nil || len(b.Status.Conditions) != 0 {
-		t.Fatalf("a pass that could not read the credentials copy wrote %+v", b.Status)
+	b := getBackup(t, src.ns, created.Name)
+	if err := readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "the next step failed and is tried again: read Secret src-etcd-backup: "+errUnreadable.Error())(b); err != nil || b.Status.StartTime != nil {
+		t.Fatalf("a pass that could not read the credentials copy left startTime %v: %v", b.Status.StartTime, err)
 	}
 	waiting := readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "no Secret src-etcd-backup, whose keys name part of the store")
 	for _, sealedYet := range []bool{false, true} {

@@ -182,7 +182,7 @@ func TestARefusalOutranksAReportOutsideTheTable(t *testing.T) {
 		if err := heldPass(t, operatorAt(refusing, revision), cp); !apierrors.IsForbidden(err) {
 			t.Fatalf("the pass returned %v, want the refusal for the backoff", err)
 		}
-		if err := expectAt(cp, served, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+"the API server refuses Deployment dev-kube-apiserver; the reason is in Lodia's log"); err != nil {
+		if err := expectAt(cp, served, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+refusedAs("Deployment", "dev-kube-apiserver", "deployments.apps")); err != nil {
 			t.Error(err)
 		}
 	})
@@ -197,7 +197,7 @@ func TestARefusalOutranksAReportOutsideTheTable(t *testing.T) {
 		}
 		applyStatus(t, cp, "test/components", anOldAPIServer())
 		passOf(t, r, cp)
-		if err := expectAt(cp, served, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+"the API server refuses Deployment dev-kube-scheduler; the reason is in Lodia's log"); err != nil {
+		if err := expectAt(cp, served, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+refusedAs("Deployment", "dev-kube-scheduler", "deployments.apps")); err != nil {
 			t.Error(err)
 		}
 	})

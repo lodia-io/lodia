@@ -72,12 +72,24 @@ func Full() *lodiav1alpha1.ControlPlane {
 // An element of a list is in brackets too: its name, its value in a list of strings, else its index.
 func Wakes(t *testing.T, p predicate.Predicate, want ...string) {
 	t.Helper()
+	wakes(t, p, true, want)
+}
+
+// WakesButFor fails t unless such an update wakes p exactly where fields does not name the field.
+func WakesButFor(t *testing.T, p predicate.Predicate, fields ...string) {
+	t.Helper()
+	wakes(t, p, false, fields)
+}
+
+// wakes wants p to wake for the fields named, or for all but those.
+func wakes(t *testing.T, p predicate.Predicate, named bool, fields []string) {
+	t.Helper()
 	touched := Full()
 	touched.ResourceVersion = "2"
 	if p.Update(event.UpdateEvent{ObjectOld: Full(), ObjectNew: touched}) {
 		t.Error("an update that changes no field wakes it")
 	}
-	named := map[string]bool{}
+	found := map[string]bool{}
 	for i := range len(leaves(Full())) {
 		before, after := Full(), Full()
 		from, leaf := leaves(before)[i], leaves(after)[i]
@@ -87,19 +99,19 @@ func Wakes(t *testing.T, p predicate.Predicate, want ...string) {
 		}
 		leaf.change()
 		after.ResourceVersion = "2"
-		wanted := false
-		for _, w := range want {
-			if leaf.path == w || strings.HasPrefix(leaf.path, w+".") || strings.HasPrefix(leaf.path, w+"[") {
-				named[w], wanted = true, true
+		wanted := !named
+		for _, field := range fields {
+			if leaf.path == field || strings.HasPrefix(leaf.path, field+".") || strings.HasPrefix(leaf.path, field+"[") {
+				found[field], wanted = true, named
 			}
 		}
 		if woke := p.Update(event.UpdateEvent{ObjectOld: before, ObjectNew: after}); woke != wanted {
 			t.Errorf("a change of %s wakes it: %t, want %t", leaf.path, woke, wanted)
 		}
 	}
-	for _, w := range want {
-		if !named[w] {
-			t.Errorf("%s is no field of the ControlPlane", w)
+	for _, field := range fields {
+		if !found[field] {
+			t.Errorf("%s is no field of the ControlPlane", field)
 		}
 	}
 }

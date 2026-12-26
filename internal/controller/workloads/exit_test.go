@@ -52,6 +52,38 @@ func TestANewReplicasExitIsNamedInAPass(t *testing.T) {
 	}
 }
 
+func TestANewReplicaThatNeverStartsIsNamedInAPass(t *testing.T) {
+	cp := running(t)
+	pause(t, cp)
+	component := "kube-scheduler"
+	current, _ := stuck(t, cp, component)
+	componentPod(t, cp, component, "a-exited", current, false, exitedOn("Error: unknown flag: --misspelt\n"))
+	pod := componentPod(t, cp, component, "b-waits", current, false, nil)
+	image := fmt.Sprintf("Back-off pulling image %q", pod.Spec.Containers[0].Image)
+	pod.Status.ContainerStatuses[0].State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: image}}
+	if err := k8s.Status().Update(t.Context(), pod); err != nil {
+		t.Fatal(err)
+	}
+	passOf(t, operatorAt(unpaused(), revision), cp)
+	want := "kube-scheduler's pod " + cp.Name + "-kube-scheduler-a-exited last exited 1 (Error): Error: unknown flag: --misspelt; pod " + pod.Name + " waits: ImagePullBackOff: " + image
+	if c := condition(t, cp); c == nil || !strings.Contains(c.Message, want) {
+		t.Fatalf("APIServerReady is %+v, want its message to hold %q", c, want)
+	}
+}
+
+func TestARefusedReplicaIsQuotedByAPassThatReadsNoPod(t *testing.T) {
+	cp := running(t)
+	pause(t, cp)
+	const quota = `pods "dev-1" is forbidden: exceeded quota: small, requested: pods=1, used: pods=4, limited: pods=4`
+	setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) {
+		s.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentReplicaFailure, Status: corev1.ConditionTrue, Reason: "FailedCreate", Message: quota}}
+	})
+	passOf(t, operatorReading(withoutPods(t), revision), cp)
+	if c := condition(t, cp); c == nil || !strings.Contains(c.Message, "kube-apiserver's next pod is refused: "+quota) {
+		t.Fatalf("APIServerReady is %+v, want the refusal %q", c, quota)
+	}
+}
+
 func TestTheReadOfAComponentsPodsIsBoundedAfterItsSelection(t *testing.T) {
 	cp := running(t)
 	pause(t, cp)
@@ -185,19 +217,22 @@ func TestTheExitOfANewReplicaIsLookedForOnceItsRolloutHasStoodStillFor15s(t *tes
 	expect("right after the look", 1, 0, 40*time.Second)
 }
 
-func TestAPassAtRestReadsNoReplicaSetOrPod(t *testing.T) {
-	cp := running(t)
-	pause(t, cp)
-	reader := interceptor.NewClient(k8s, interceptor.Funcs{
+func withoutPods(t *testing.T) client.Reader {
+	return interceptor.NewClient(k8s, interceptor.Funcs{
 		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 			switch list.(type) {
 			case *appsv1.ReplicaSetList, *corev1.PodList:
-				t.Errorf("a pass at rest listed %T", list)
+				t.Errorf("a pass listed %T", list)
 			}
 			return c.List(ctx, list, opts...)
 		},
 	})
-	result, err := reconcile(t, operatorReading(reader, revision), cp)
+}
+
+func TestAPassAtRestReadsNoReplicaSetOrPod(t *testing.T) {
+	cp := running(t)
+	pause(t, cp)
+	result, err := reconcile(t, operatorReading(withoutPods(t), revision), cp)
 	if err != nil {
 		t.Fatal(err)
 	}

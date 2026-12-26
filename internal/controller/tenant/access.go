@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/statuswrite"
@@ -65,7 +66,7 @@ func (r *Reconciler) access(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	case err != nil && len(refused) == 0 && stands:
 		return nil, look, nil, err
 	case !confirmed && len(refused) == 0:
-		return new(newCondition(cp, kept.Type, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding, "the tenant has not confirmed the bindings since its API server became ready; the error is in the log")), look, nil, err
+		return new(newCondition(cp, kept.Type, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding, "the tenant has not confirmed the bindings since its API server became ready: "+apistatus.Failure(err))), look, nil, err
 	case len(refused) == 0:
 		return &bound, look, nil, err
 	}
@@ -107,6 +108,7 @@ func (r *Reconciler) bind(ctx context.Context, cp *lodiav1alpha1.ControlPlane, t
 	masters, err := r.bootstrap(ctx, cp, kubeconfig)
 	if err != nil {
 		refused[last].err = errors.Join(refused[last].err, fmt.Errorf("lodia:operator is forbidden, and no bootstrap certificate can be issued: %w", err))
+		refused[last].verdict += "; no bootstrap certificate can be issued: " + apistatus.Failure(err)
 		more, _, err := applyBindings(ctx, tenant, unasked, false)
 		return append(refused, more...), err
 	}
@@ -127,14 +129,14 @@ func (r *Reconciler) bootstrap(ctx context.Context, cp *lodiav1alpha1.ControlPla
 	pair := &corev1.Secret{}
 	name := contract.ClientCAKeySecret.Name(cp.Name)
 	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, pair); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read Secret %s: %w", name, err)
 	}
 	if message := keptApart(pair, cp); message != "" {
 		return nil, errors.New(message)
 	}
 	ca, err := certs.Parse(pair.Data[corev1.TLSCertKey], pair.Data[corev1.TLSPrivateKeyKey])
 	if err != nil {
-		return nil, fmt.Errorf("secret %s: %w", name, err)
+		return nil, fmt.Errorf("read Secret %s: %w", name, err)
 	}
 	issued, err := ca.Issue(certs.Profile{CommonName: "lodia:bootstrap", Organizations: []string{"system:masters"}, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, r.Clock.Now(), bootstrapLifetime)
 	if err != nil {
