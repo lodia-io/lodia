@@ -454,6 +454,8 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: untried, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"6: TimeZoneUnsupported: no grant and no scheduleTime", held(inWindow("13:00", "14:00", "Mars/Olympus_Mons")),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonTimeZoneUnsupported}},
+		{"6: RefusedBeforeHold comes before an unknown zone, which holds the grant and ends the message", held(inWindow("13:00", "14:00", "Mars/Olympus_Mons"), condition(untriedRender)),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: untried + "; spec.maintenance.timeWindow.timeZone Mars/Olympus_Mons is no time zone that Lodia knows"}},
 		{"6: a closed window: WaitingForWindow, scheduleTime its next start", held(closedWindow),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, message: "waits for the maintenance window 13:00-14:00 UTC, which opens at 2026-11-09T13:00:00Z", scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"6: a window that opens in more than an hour is looked at again in one", held(inWindow("20:00", "21:00", "Europe/Kyiv")),

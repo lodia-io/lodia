@@ -615,6 +615,9 @@ func (c change) progressing(f facts, m maintenance) *metav1.Condition {
 	if m.note != "" {
 		condition.Message += "; " + m.note
 	}
+	if m.zone != "" && condition.Reason != lodiav1alpha1.ReasonTimeZoneUnsupported {
+		condition.Message += "; " + m.zone
+	}
 	if m.waiting != nil && condition != m.waiting {
 		condition.Message += "; " + m.waiting.Message
 	}
