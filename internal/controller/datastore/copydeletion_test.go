@@ -478,7 +478,8 @@ func TestACallThatDoesNotEmptyTheCopyHoldsIt(t *testing.T) {
 
 func TestAStepOfADeletionThatFailsIsQuotedUntilItIsTaken(t *testing.T) {
 	t.Parallel()
-	denied := apierrors.NewForbidden(lodiav1alpha1.GroupVersion.WithResource("backups").GroupResource(), "sealed", errors.New("injected: a policy keeps it"))
+	denied := apierrors.NewConflict(lodiav1alpha1.GroupVersion.WithResource("backups").GroupResource(), "sealed", nil)
+	denied.ErrStatus.Message = `admission webhook "probe.lodia.io" denied the request: injected`
 	for _, c := range []struct {
 		name, kind, condition, reason, step string
 		given                               func(t *testing.T, s *sealedCopy)
