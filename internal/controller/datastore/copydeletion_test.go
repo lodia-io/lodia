@@ -400,7 +400,7 @@ func TestEachHoldOfACopySaysWhyAndIsRetriedEveryMinute(t *testing.T) {
 	}
 }
 
-func TestAStoresRefusalIsWrittenAsItIsAndASecondPassSendsNothing(t *testing.T) {
+func TestAStoresRefusalIsQuotedOnOneLineAndASecondPassSendsNothing(t *testing.T) {
 	t.Parallel()
 	s := newSealedCopy(t, nil)
 	r := backupReconciler(cached)
@@ -408,7 +408,7 @@ func TestAStoresRefusalIsWrittenAsItIsAndASecondPassSendsNothing(t *testing.T) {
 	s.pass(t, r)
 	managerStore.answer(s.backup.Status.Snapshots.Prefix, storeAnswer{err: &objectstore.Refused{Code: "AccessDenied", Message: "denied by\u0085the bucket's policy"}})
 	s.pass(t, r)
-	s.holds(t, lodiav1alpha1.ReasonRefused, "denied by\u0085the bucket's policy")
+	s.holds(t, lodiav1alpha1.ReasonRefused, ": AccessDenied: denied by the bucket's policy; ")
 	writes := 0
 	counting := backupReconciler(interceptor.NewClient(k8s, interceptor.Funcs{
 		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
@@ -435,7 +435,7 @@ func TestACallThatDoesNotEmptyTheCopyHoldsIt(t *testing.T) {
 	}{
 		{"objects left", storeAnswer{progress: objectstore.Progress{Deleted: 3}}, "deleting the copy at", time.Second, false},
 		{"every call slot taken", storeAnswer{err: objectstore.ErrBusy}, "once a call to a store is free", 10 * time.Second, false},
-		{"a failed call", storeAnswer{err: errors.New("injected: connection reset")}, "failed and is retried: injected: connection reset", 0, true},
+		{"a failed call", storeAnswer{err: errors.New(`Get "https://s3.example/backups?X-Amz-Signature=0123": connection reset`)}, `failed and is retried: Get "https://s3.example/backups": connection reset`, 0, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

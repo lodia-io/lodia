@@ -6,7 +6,6 @@ package podstatus
 
 import (
 	"slices"
-	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -55,8 +54,8 @@ func Waiting(pod *corev1.Pod) (container, why string) {
 		if waiting == nil || slices.Contains([]string{"", "ContainerCreating", "PodInitializing"}, waiting.Reason) {
 			continue
 		}
-		if message := strings.TrimSpace(waiting.Message); message != "" {
-			return c.Name, waiting.Reason + ": " + apistatus.Line(message)
+		if message := apistatus.Line(waiting.Message); message != "" {
+			return c.Name, waiting.Reason + ": " + message
 		}
 		return c.Name, waiting.Reason
 	}

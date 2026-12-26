@@ -626,7 +626,7 @@ func TestARefusedStepOfADeletionIsToldWithItsAnswerAndHoldsTheRest(t *testing.T)
 func TestAStoreThatRefusesHoldsTheDeletionUntilItIsSetRight(t *testing.T) {
 	t.Parallel()
 	d := newDoomed(t, true)
-	managerStore.answer(d.location.Prefix, storeAnswer{err: &objectstore.Refused{Code: "AccessDenied", Message: "the fake store answers AccessDenied"}})
+	managerStore.answer(d.location.Prefix, storeAnswer{err: &objectstore.Refused{Code: "AccessDenied", Message: "the fake store\nanswers AccessDenied"}})
 	d.delete(t)
 	d.passes(t, d.reconciler(k8s), 2)
 	if message := d.deleting(t); !strings.Contains(message, "the store refuses to delete its snapshots at "+where(d.location)+": AccessDenied: the fake store answers AccessDenied") {
@@ -638,11 +638,11 @@ func TestAStoreThatRefusesHoldsTheDeletionUntilItIsSetRight(t *testing.T) {
 	if !controllerutil.ContainsFinalizer(d.copied(t), lodiav1alpha1.DatastoreFinalizer) {
 		t.Error("the copy was let go while the snapshots wait")
 	}
-	managerStore.answer(d.location.Prefix, storeAnswer{err: errors.New("injected: the store did not answer")})
+	managerStore.answer(d.location.Prefix, storeAnswer{err: errors.New(`Get "https://s3.example/backups?X-Amz-Signature=0123": the store did not answer`)})
 	if _, err := passOf(t, d.reconciler(k8s), d.ns, doomedCP); err == nil || !strings.Contains(err.Error(), "the store did not answer") {
 		t.Errorf("a failed call returned %v, want its error", err)
 	}
-	if message := d.deleting(t); !strings.Contains(message, "failed and is retried: injected: the store did not answer") {
+	if message := d.deleting(t); !strings.Contains(message, `failed and is retried: Get "https://s3.example/backups": the store did not answer`) {
 		t.Errorf("DatastoreReady says %q, want the failure", message)
 	}
 	managerStore.answer(d.location.Prefix, storeAnswer{progress: objectstore.Progress{Deleted: 1000}}, storeAnswer{progress: objectstore.Progress{Empty: true, Deleted: 3}})

@@ -32,7 +32,7 @@ func TestAPodThatDoesNotStartSaysWhatTheSchedulerOrTheKubeletSaysOfIt(t *testing
 			unstarted: "waits: ImagePullBackOff: " + image, container: "kube-apiserver", says: "ImagePullBackOff: " + image},
 		{name: "a signed URL", containers: []corev1.ContainerStatus{waits("etcd", "ErrImagePull", `failed to do request: Get "https://blobs.example/sha256/ab?X-Amz-Signature=0123": EOF`)},
 			unstarted: `waits: ErrImagePull: failed to do request: Get "https://blobs.example/sha256/ab": EOF`, container: "etcd", says: `ErrImagePull: failed to do request: Get "https://blobs.example/sha256/ab": EOF`},
-		{name: "a reason alone", containers: []corev1.ContainerStatus{waits("etcd", "CreateContainerError", "")}, unstarted: "waits: CreateContainerError", container: "etcd", says: "CreateContainerError"},
+		{name: "a reason alone", containers: []corev1.ContainerStatus{waits("etcd", "CreateContainerError", "\n\u200b")}, unstarted: "waits: CreateContainerError", container: "etcd", says: "CreateContainerError"},
 		{name: "an init container before the others", init: []corev1.ContainerStatus{waits("install", "InvalidImageName", "")}, containers: []corev1.ContainerStatus{waits("check", "PodInitializing", "")},
 			unstarted: "waits: InvalidImageName", container: "install", says: "InvalidImageName"},
 		{name: "containers that are being made", init: []corev1.ContainerStatus{waits("install", "PodInitializing", "")}, containers: []corev1.ContainerStatus{waits("check", "ContainerCreating", ""), waits("other", "", "")}},

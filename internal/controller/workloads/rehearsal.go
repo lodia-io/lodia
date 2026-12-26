@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -429,8 +428,8 @@ func lastReason(pod *corev1.Pod) string {
 			out := "init container " + c.Name + " " + c.State.Waiting.Reason
 			if exit := exited(&c); exit != "" {
 				out += ", last exited " + exit
-			} else if m := strings.TrimSpace(c.State.Waiting.Message); m != "" {
-				out += ": " + apistatus.Line(m)
+			} else if m := apistatus.Line(c.State.Waiting.Message); m != "" {
+				out += ": " + m
 			}
 			return out
 		case exited(&c) != "":

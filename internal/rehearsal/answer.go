@@ -8,7 +8,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -16,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/podstatus"
 )
 
@@ -117,14 +117,14 @@ func judged(job *batchv1.Job, pods []corev1.Pod) (Answer, string, bool) {
 		}
 	}
 	if failed := conditionOf(job, batchv1.JobFailed); failed != nil && failed.Reason == batchv1.JobReasonPodFailurePolicy {
-		return Failed, failed.Message, false
+		return Failed, apistatus.Line(failed.Message), false
 	}
 	switch {
 	case condition(job, batchv1.JobComplete):
 		for _, pod := range slices.Backward(pods) {
 			if i := slices.IndexFunc(pod.Status.ContainerStatuses, func(c corev1.ContainerStatus) bool { return c.Name == "check" }); i >= 0 && pod.Status.Phase == corev1.PodSucceeded {
 				if t := pod.Status.ContainerStatuses[i].State.Terminated; t != nil {
-					return Proven, strings.TrimSpace(t.Message), false
+					return Proven, apistatus.Line(t.Message), false
 				}
 			}
 		}
@@ -152,7 +152,7 @@ func judged(job *batchv1.Job, pods []corev1.Pod) (Answer, string, bool) {
 		return Failed, fmt.Sprintf("the restored etcd does not start, in each of %d attempts; the last: %s", len(counted), last), false
 	}
 	failed := conditionOf(job, batchv1.JobFailed)
-	return None, fmt.Sprintf("the Job failed: %s: %s; the last pod: %s", failed.Reason, failed.Message, last), false
+	return None, fmt.Sprintf("the Job failed: %s: %s; the last pod: %s", failed.Reason, apistatus.Line(failed.Message), last), false
 }
 
 // overdue says why a Job that Kubernetes has not ended is over, or else what it waits for and when it would be over.
@@ -203,7 +203,7 @@ func overdue(job *batchv1.Job, pods []corev1.Pod, now time.Time) (string, string
 
 func unscheduled(pod *corev1.Pod) string {
 	if c := slices.IndexFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool { return c.Type == corev1.PodScheduled }); c >= 0 {
-		return cmp.Or(strings.TrimSpace(pod.Status.Conditions[c].Reason+": "+pod.Status.Conditions[c].Message), "not scheduled")
+		return pod.Status.Conditions[c].Reason + ": " + apistatus.Line(pod.Status.Conditions[c].Message)
 	}
 	return "not scheduled"
 }
@@ -242,7 +242,7 @@ func ended(c *corev1.ContainerStatus) string {
 	if t.Reason != "" {
 		out += " (" + t.Reason + ")"
 	}
-	if message := strings.TrimSpace(t.Message); message != "" {
+	if message := apistatus.Line(t.Message); message != "" {
 		out += ": " + message
 	}
 	return out
@@ -253,5 +253,5 @@ func lastEnd(pod corev1.Pod) string {
 	if c := exited(pod, func(t *corev1.ContainerStateTerminated) bool { return t.ExitCode != 0 }); c != nil {
 		return pod.Name + ": " + ended(c)
 	}
-	return fmt.Sprintf("%s: %s: %s", pod.Name, cmp.Or(pod.Status.Reason, string(pod.Status.Phase)), pod.Status.Message)
+	return fmt.Sprintf("%s: %s: %s", pod.Name, cmp.Or(pod.Status.Reason, string(pod.Status.Phase)), apistatus.Line(pod.Status.Message))
 }

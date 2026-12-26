@@ -151,7 +151,7 @@ func TestWhyIsAnAnswerInItsOwnWordsAndFailureTheStepBeforeItToo(t *testing.T) {
 		{"a webhook's words on two lines", fmt.Errorf("apply Etcd dev-etcd: %w", denialAs(http.StatusForbidden, "probe.lodia.io", "no\n\tEtcd here")), `admission webhook "probe.lodia.io" denied the request: no Etcd here`, "apply Etcd dev-etcd: "},
 		{"no wraps", quota, `secrets "dev-ca" is forbidden: exceeded quota: small`, ""},
 		{"one alone among those joined", errors.Join(nil, fmt.Errorf("apply Secret dev-ca: %w", quota)), `secrets "dev-ca" is forbidden: exceeded quota: small`, "apply Secret dev-ca: "},
-		{"no words", fmt.Errorf("read Lease a: %w", &apierrors.StatusError{ErrStatus: metav1.Status{Code: http.StatusBadGateway, Message: "\n"}}), "HTTP status 502", "read Lease a: "},
+		{"no words", fmt.Errorf("read Lease a: %w", &apierrors.StatusError{ErrStatus: metav1.Status{Code: http.StatusBadGateway, Message: "\n\u200b\x1b"}}), "HTTP status 502", "read Lease a: "},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := apistatus.Why(row.err); got != row.why {
@@ -164,7 +164,7 @@ func TestWhyIsAnAnswerInItsOwnWordsAndFailureTheStepBeforeItToo(t *testing.T) {
 	}
 }
 
-func TestALineOfOthersIsOneOf512CharactersThatIsTheSameAtEachTryAndHoldsNoSignature(t *testing.T) {
+func TestALineOfOthersIsOneOf512CharactersWithoutTimesPortsAndTheSecretsOfAURL(t *testing.T) {
 	for _, row := range []struct{ name, text, want string }{
 		{"on two lines", " a\r\n\tb\u2028c ", "a b c"},
 		{"with a colour and a turn of the text's direction", "a\x1b[31mb\u202ec", "a [31mb c"},
@@ -175,6 +175,12 @@ func TestALineOfOthersIsOneOf512CharactersThatIsTheSameAtEachTryAndHoldsNoSignat
 		{"with the port that asked over IPv6", "read udp [fd00::5]:41234->[fd00::a]:53: i/o timeout", "read udp [fd00::a]:53: i/o timeout"},
 		{"with a presigned URL", `failed to do request: Get "https://blobs.example.test/sha256/data?X-Amz-Signature=abc&X-Amz-Security-Token=def": dial tcp 10.0.0.1:443: i/o timeout`, `failed to do request: Get "https://blobs.example.test/sha256/data": dial tcp 10.0.0.1:443: i/o timeout`},
 		{"with a presigned URL in quoted text", `desc = "Get \"https://blobs.example.test/data?sig=a%2Fb\": EOF"`, `desc = "Get \"https://blobs.example.test/data\": EOF"`},
+		{"with a presigned URL in JSON", `{"error":"Get \"https://blobs.example.test/data?expires=60\u0026sig=abc\": EOF"}`, `{"error":"Get \"https://blobs.example.test/data\": EOF"}`},
+		{"with a presigned URL in JSON in JSON", `{"log":"{\"error\":\"https://blobs.example.test/data?expires=60\\u0026sig=abc\"}"}`, `{"log":"{\"error\":\"https://blobs.example.test/data\"}"}`},
+		{"with a presigned URL of an upper-case scheme", `Get "HTTPS://blobs.example.test/data?sig=abc": EOF`, `Get "HTTPS://blobs.example.test/data": EOF`},
+		{"with a presigned URL whose path has an apostrophe", `Get "https://blobs.example.test/prod's/data?sig=abc'd": EOF`, `Get "https://blobs.example.test/prod's/data": EOF`},
+		{"with a password in a URL", `Get "https://puller:hunter2@registry.example.test/v2/": EOF`, `Get "https://registry.example.test/v2/": EOF`},
+		{"with a name that is no URL's", "docker.io/library/etcd@sha256:0123?", "docker.io/library/etcd@sha256:0123?"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			got := apistatus.Line(row.text)

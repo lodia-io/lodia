@@ -5,6 +5,7 @@ package etcddruid_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,7 +38,7 @@ func TestAFailedCopySaysWhyByItsMessageThenItsLastErrorThenItsReason(t *testing.
 		why           string
 	}{
 		{"a message and a lastError", "Job has reached the specified backoff limit", new(deleteFailed), "Job has reached the specified backoff limit"},
-		{"a lastError alone", "", new(deleteFailed), deleteFailed},
+		{"a lastError alone, on two lines", "", new(strings.Replace(deleteFailed, ": ", ":\n\t", 1)), deleteFailed},
 		{"neither", "", nil, "BackoffLimitExceeded"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

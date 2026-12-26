@@ -23,14 +23,14 @@ import (
 const (
 	// maxQuote is in characters.
 	maxQuote = 512
-	// maxAnswers bounds how many a message quotes.
+	// maxAnswers is how many answers Refusals quotes.
 	maxAnswers = 3
 )
 
 var (
 	// x509 names the time of its check, and net the port that asked, which differ at each try.
-	// The query of a URL may hold a signature.
-	passing = regexp.MustCompile(`(current time )\d\S* |((?:tcp|udp)[46]? )\S+->|(https?://[^\s"'?#]+)[?#][^\s"'\\]*`)
+	// A URL may hold a password before its host, and a signature in its query, where JSON escapes the &.
+	passing = regexp.MustCompile(`(current time )\d\S* |((?:tcp|udp)[46]? )\S+->|(\w+://)(?:[^\s"/?#]*@)?([^\s"?#]*)(?:[?#](?:\\+u[[:xdigit:]]{4}|[^\s"\\])*)?`)
 
 	// What a policy or a webhook said follows.
 	denied = regexp.MustCompile(`denied (?:the )?request|failed calling webhook "[^"]*"`)
@@ -52,14 +52,15 @@ func Failure(err error) string {
 	return Line(step + short(cause))
 }
 
-// Line is the text of others on one line of at most maxQuote, without what differs from try to try or may be a secret.
+// Line is the text of others on one line of at most maxQuote, without the times, the ports and the parts of a URL that passing finds.
+// Whatever else an answer changes from try to try stays in it.
 func Line(text string) string {
 	text = strings.Map(func(r rune) rune {
 		if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) {
 			return ' '
 		}
 		return r
-	}, passing.ReplaceAllString(text, "$1$2$3"))
+	}, passing.ReplaceAllString(text, "$1$2$3$4"))
 	line := []rune(strings.Join(strings.Fields(text), " "))
 	if len(line) > maxQuote {
 		line = append(line[:maxQuote-1], '…')
@@ -113,7 +114,7 @@ func Refusals(lead string, all []Refusal) []string {
 func split(err error) (string, error) {
 	cause := err
 	for {
-		switch each := cause.(type) {
+		switch each := cause.(type) { //nolint:errorlint // the loop looks at one error of the chain after the other
 		case apierrors.APIStatus, net.Error, *tls.CertificateVerificationError:
 		case interface{ Unwrap() []error }:
 			if alone := each.Unwrap(); len(alone) == 1 {
@@ -134,10 +135,10 @@ func split(err error) (string, error) {
 }
 
 func short(cause error) string {
-	switch cause := cause.(type) {
+	switch cause := cause.(type) { //nolint:errorlint // split has walked the chain down to cause
 	case apierrors.APIStatus:
 		s := cause.Status()
-		if strings.TrimSpace(s.Message) == "" {
+		if Line(s.Message) == "" {
 			return "HTTP status " + strconv.Itoa(int(s.Code))
 		}
 		return s.Message

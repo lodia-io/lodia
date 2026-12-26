@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/contract"
 )
 
@@ -164,7 +165,7 @@ func (c *Copy) Failed() (string, time.Time, bool) {
 	if why == "" {
 		why = ptr.Deref(c.task.Status.LastError, failed.Reason)
 	}
-	return why, failed.LastTransitionTime.Time, true
+	return apistatus.Line(why), failed.LastTransitionTime.Time, true
 }
 
 func (c *Copy) Succeeded() bool {
