@@ -828,7 +828,7 @@ func TestAnEtcdThatDoesNotAnswerEndsThePassWithinItsDeadline(t *testing.T) {
 	if err == nil || ctx.Err() != nil {
 		t.Errorf("a pass whose mark no etcd answers returned %v, and its 25 s are over: %v; want an error of the mark's own 10 s", err, ctx.Err())
 	}
-	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "the next step of the rehearsal failed, and Lodia's log says why")
+	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "the next step failed and is tried again: put the mark into the etcd of Etcd "+sourceName+"-etcd: timed out")
 }
 
 func TestBackupReadyIsJudgedAlthoughAStepFails(t *testing.T) {
@@ -837,12 +837,8 @@ func TestBackupReadyIsJudgedAlthoughAStepFails(t *testing.T) {
 	d.fresh(t)
 	proven := d.had(t, past{minutes: 100, answer: rehearsal.Proven, marked: day, at: day})
 	d.setBackupReady(t, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, 0)
-	fails := 0
 	away := like(d.r)
-	away.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
-		fails++
-		return nil, fmt.Errorf("%w: try %d", errUnanswered, fails)
-	}
+	away.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) { return nil, errUnanswered }
 	fail := func(after time.Duration) {
 		t.Helper()
 		d.now.SetTime(d.now.Now().Add(after))
@@ -850,7 +846,7 @@ func TestBackupReadyIsJudgedAlthoughAStepFails(t *testing.T) {
 			t.Fatalf("the pass returned %v, want %v", err, errUnanswered)
 		}
 	}
-	const failed = "the next step of the rehearsal failed, and Lodia's log says why"
+	failed := "the next step failed and is tried again: connect to the etcd of Etcd " + sourceName + "-etcd: " + errUnanswered.Error()
 
 	d.save(t)
 	mustPass(t, d.r, d.ns, sourceName)

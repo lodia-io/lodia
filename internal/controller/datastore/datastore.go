@@ -609,13 +609,13 @@ func (r *Part) whyRefused(ctx context.Context, rendered *etcddruid.Store, refuse
 	held, explained, err := r.Druid.HeldEmpty(ctx, r.Reader, rendered, refused)
 	var why string
 	if len(held) > 0 {
-		why = ": the apply empties " + strings.Join(held, ", and ") + "; the API server leaves an object emptied while another manager holds it null, or empty without the fields it requires, and the Etcd's schema refuses either"
+		why = "the apply empties " + strings.Join(held, ", and ") + "; the API server leaves an object emptied while another manager holds it null, or empty without the fields it requires, and the Etcd's schema refuses either"
 	}
 	switch {
 	case len(held) == 0:
-		why += "; the reason is in Lodia's log"
+		why = apistatus.Why(refused)
 	case !explained:
-		why += "; the rest of the refusal is in Lodia's log"
+		why += "; its whole answer: " + apistatus.Why(refused)
 	}
 	return why, err
 }

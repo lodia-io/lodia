@@ -556,7 +556,7 @@ func TestTheClassIsReadLive(t *testing.T) {
 	untouched(t, d.ns, "doomed-etcd-doomed-etcd-0")
 }
 
-func TestARefusedStepOfADeletionIsToldByItsObjectAloneAndHoldsTheRest(t *testing.T) {
+func TestARefusedStepOfADeletionIsToldWithItsAnswerAndHoldsTheRest(t *testing.T) {
 	t.Parallel()
 	const member = "PersistentVolumeClaim doomed-etcd-doomed-etcd-0"
 	noChange := func(*testing.T, *doomed) {}
@@ -592,7 +592,7 @@ func TestARefusedStepOfADeletionIsToldByItsObjectAloneAndHoldsTheRest(t *testing
 					return nil
 				}
 				tries++
-				return apierrors.NewForbidden(schema.GroupResource{}, "", fmt.Errorf("denied by request %d", tries))
+				return apierrors.NewForbidden(schema.GroupResource{}, "", errors.New("denied by a policy"))
 			}}
 			r := d.reconciler(requests.Writes(k8s))
 			for range 4 {
@@ -604,7 +604,7 @@ func TestARefusedStepOfADeletionIsToldByItsObjectAloneAndHoldsTheRest(t *testing
 					t.Fatal(err)
 				}
 			}
-			want := "the ControlPlane is being deleted: " + named.Replace(row.step) + "; the API server refuses " + object + "; the reason is in Lodia's log"
+			want := "the ControlPlane is being deleted: " + named.Replace(row.step) + "; the API server refuses Lodia's write of " + object + ": forbidden: denied by a policy"
 			if message := d.deleting(t); message != want {
 				t.Errorf("DatastoreReady says\n%q, want\n%q", message, want)
 			}

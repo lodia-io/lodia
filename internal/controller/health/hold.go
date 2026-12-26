@@ -99,7 +99,7 @@ func (r *NodesReconciler) holdOrRelease(ctx context.Context, cp, stored *lodiav1
 			return nil
 		case chosen.write == takeLease && !apierrors.IsConflict(err) && !apierrors.IsAlreadyExists(err):
 			takeErr = fmt.Errorf("hold the controller manager: %w", err)
-			chosen = failedRow(cp, chosen)
+			chosen = failedRow(cp, chosen, err)
 			return nil
 		}
 		return err
@@ -227,11 +227,7 @@ func nodesSilent(cp *lodiav1alpha1.ControlPlane, message string) *metav1.Conditi
 }
 
 func refusedRow(cp *lodiav1alpha1.ControlPlane, chosen row, err error) row {
-	write := map[leaseWrite]string{takeLease: "take", renewLease: "renewal", releaseLease: "release"}[chosen.write] + " of Lease " + contract.LeaderElectionNamespace + "/" + contract.ControllerManagerLease
-	message := "the API server refused the " + write + ": " + apistatus.Why(err)
-	if name, _ := apistatus.Webhook(err); name != "" {
-		message = "the " + write + " " + tenantclient.Refused(err) + ": " + apistatus.Why(err)
-	}
+	message := map[leaseWrite]string{takeLease: "taking", renewLease: "renewing", releaseLease: "releasing"}[chosen.write] + " Lease " + contract.LeaderElectionNamespace + "/" + contract.ControllerManagerLease + " " + tenantclient.Refused(err)
 	if chosen.write == takeLease {
 		return row{condition: held(cp, lodiav1alpha1.ReasonHoldBlocked, message)}
 	}
@@ -241,8 +237,8 @@ func refusedRow(cp *lodiav1alpha1.ControlPlane, chosen row, err error) row {
 }
 
 // failedRow is for a take. It may have landed all the same: then the next pass finds the Lease Lodia's own.
-func failedRow(cp *lodiav1alpha1.ControlPlane, chosen row) row {
-	return row{condition: held(cp, lodiav1alpha1.ReasonHoldBlocked, chosen.share+", but the take of Lease "+contract.LeaderElectionNamespace+"/"+contract.ControllerManagerLease+" failed; the error is in Lodia's log")}
+func failedRow(cp *lodiav1alpha1.ControlPlane, chosen row, err error) row {
+	return row{condition: held(cp, lodiav1alpha1.ReasonHoldBlocked, chosen.share+", but Lodia could not take Lease "+contract.LeaderElectionNamespace+"/"+contract.ControllerManagerLease+": "+apistatus.Why(err))}
 }
 
 func holdStatus(chosen row, lease *leaderLease) *lodiav1alpha1.HealthStatus {

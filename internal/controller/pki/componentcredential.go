@@ -319,12 +319,18 @@ func (r *ComponentCredentialReconciler) setFinalizer(ctx context.Context, cc *lo
 	return consistency.Locked(r.Patch(ctx, cc, patch, client.FieldOwner(componentCredentialFieldManager)))
 }
 
+// tokenReview is the request that carries a token.
+const tokenReview = "the TokenReview"
+
 // do sends one request to the tenant, and says whether the tenant took it.
 // Under gone a 404 counts as taken, as a delete's does.
 func (c *credential) do(ctx context.Context, what string, request *rest.Request, gone bool) ([]byte, bool) {
 	ctx, cancel := context.WithTimeout(ctx, credentialTimeout)
 	defer cancel()
 	body, err := c.tenant.Do(ctx, request)
+	if what == tokenReview {
+		err = apistatus.OfSecret(err)
+	}
 	switch {
 	case err == nil:
 		return body, true
@@ -339,7 +345,7 @@ func (c *credential) do(ctx context.Context, what string, request *rest.Request,
 		c.problems = append(c.problems, what+" "+tenantclient.Refused(err))
 	default:
 		c.unanswered = true
-		c.problems = append(c.problems, what+" is not taken by the tenant's API server")
+		c.problems = append(c.problems, "the request to the tenant's API server for "+what+" failed: "+apistatus.Why(err))
 	}
 	return nil, false
 }
@@ -350,7 +356,7 @@ func (c *credential) refuse(ctx context.Context, problem string, err error) {
 }
 
 func (c *credential) told() string {
-	return strings.Join(c.problems, "; ") + "; the reason is in Lodia's log"
+	return strings.Join(c.problems, "; ")
 }
 
 func (c *credential) applyRequest(name string, configuration any) (*rest.Request, error) {
@@ -401,13 +407,13 @@ func (c *credential) review(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	answer, took := c.do(ctx, "the TokenReview", c.tenant.Post().Prefix("apis", authenticationv1.GroupName, "v1").Resource("tokenreviews").Body(body), false)
+	answer, took := c.do(ctx, tokenReview, c.tenant.Post().Prefix("apis", authenticationv1.GroupName, "v1").Resource("tokenreviews").Body(body), false)
 	if !took {
 		return nil, nil
 	}
 	works, err := tenantclient.Decode(answer, nil, authenticated)
 	if err != nil {
-		c.refuse(ctx, "Lodia cannot read the tenant's answer to the TokenReview", err)
+		c.refuse(ctx, "Lodia cannot read the tenant's answer to "+tokenReview+": "+apistatus.Why(err), err)
 		return nil, nil
 	}
 	c.works = works
@@ -454,7 +460,7 @@ func (c *credential) request(ctx context.Context) ([]byte, error) {
 	issued, err := tenantclient.Decode(answer, nil, tokenOf)
 	switch {
 	case err != nil:
-		c.refuse(ctx, "Lodia cannot read the tenant's answer to "+what, err)
+		c.refuse(ctx, "Lodia cannot read the tenant's answer to "+what+": "+apistatus.Why(err), err)
 		return nil, nil
 	case issued.token == "":
 		c.refuse(ctx, "the tenant's answer to "+what+" holds an empty token", nil)

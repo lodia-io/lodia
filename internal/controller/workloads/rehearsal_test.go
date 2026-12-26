@@ -1214,7 +1214,8 @@ func TestAPodTheAPIServerRefusesIsRefusedAndTriedAgainSooner(t *testing.T) {
 		t.Fatal(err)
 	}
 	startRehearsal(t, cp)
-	expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, "the API server refuses Pod "+cp.Name+"-upgrade-rehearsal-…")
+	madeUp := cp.Name + "-upgrade-rehearsal-…"
+	expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, "the API server refuses Pod "+madeUp+`: pods "`+madeUp+`" is forbidden: exceeded quota: no-pods`)
 	if err := k8s.Delete(t.Context(), quota); err != nil {
 		t.Fatal(err)
 	}

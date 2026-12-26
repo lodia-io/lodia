@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/etcddruid"
@@ -206,6 +207,21 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 		}
 		return ctrl.Result{RequeueAfter: requeueAfter}, nil
 	}
+	// The error has the step tried again, and Ready says so under the status and the reason that stand.
+	// Before the first of them the pass has read nothing but the source and its datastore.
+	retry := func(result ctrl.Result, err error) (ctrl.Result, error) {
+		if err == nil || apierrors.IsConflict(err) {
+			return result, err
+		}
+		status := backup.Status.DeepCopy()
+		standing := metav1.Condition{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForDatastore, ObservedGeneration: backup.Generation}
+		if c := meta.FindStatusCondition(status.Conditions, lodiav1alpha1.ConditionReady); c != nil {
+			standing = *c
+		}
+		standing.Message = "the next step failed and is tried again: " + apistatus.Failure(err)
+		meta.SetStatusCondition(&status.Conditions, standing)
+		return result, errors.Join(err, r.applyStatus(ctx, backup, status))
+	}
 	ready := meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionReady)
 	completed := ready != nil && ready.Status == metav1.ConditionTrue && ready.Reason == lodiav1alpha1.ReasonCompleted
 	mark, marked := backup.Annotations[lodiav1alpha1.SealedUIDAnnotation]
@@ -221,16 +237,16 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 	if status.StartTime == nil {
 		src, err := r.source(ctx, backup)
 		if err != nil {
-			return ctrl.Result{}, err
+			return retry(ctrl.Result{}, err)
 		}
-		return r.start(ctx, src, status, report)
+		return retry(r.start(ctx, src, status, report))
 	}
 	held, err := r.keysHeld(ctx, backup)
 	switch {
 	case err != nil:
-		return ctrl.Result{}, err
+		return retry(ctrl.Result{}, err)
 	case held:
-		return r.rehearse(ctx, backup, status, nil, report)
+		return retry(r.rehearse(ctx, backup, status, nil, report))
 	}
 	// A day after its start a Backup without its keys fails, whatever it waits for or meets.
 	day := status.StartTime.Add(backupWithin)
@@ -239,9 +255,9 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 	}
 	fail := func(err error) (ctrl.Result, error) {
 		if r.Clock.Now().Before(day) {
-			return ctrl.Result{}, err
+			return retry(ctrl.Result{}, err)
 		}
-		return failed(err.Error())
+		return failed(apistatus.Failure(err))
 	}
 	src, err := r.source(ctx, backup)
 	if err != nil {
@@ -252,7 +268,7 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 	case err != nil:
 		return fail(err)
 	case reason == "":
-		return r.rehearse(ctx, backup, status, &src, report)
+		return retry(r.rehearse(ctx, backup, status, &src, report))
 	case !restore.Final(backup, &metav1.Condition{Status: conditionStatus, Reason: reason}) && !r.Clock.Now().Before(day):
 		return failed(message)
 	}
@@ -273,11 +289,14 @@ func notRehearsed(status *lodiav1alpha1.BackupStatus, report report, why string)
 func (r *BackupReconciler) keysHeld(ctx context.Context, backup *lodiav1alpha1.Backup) (bool, error) {
 	keys := &metav1.PartialObjectMetadata{}
 	keys.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
-	err := r.Reader.Get(ctx, client.ObjectKey{Namespace: backup.Namespace, Name: lodiav1alpha1.BackupEncryptionConfigSecretName(backup.Name)}, keys)
-	if apierrors.IsNotFound(err) {
-		return false, nil
+	name := lodiav1alpha1.BackupEncryptionConfigSecretName(backup.Name)
+	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: backup.Namespace, Name: name}, keys); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read Secret %s: %w", name, err)
 	}
-	return err == nil && metav1.IsControlledBy(keys, backup), err
+	return metav1.IsControlledBy(keys, backup), nil
 }
 
 // backupWithin bounds a Backup: one that waits longer has no copy, or a copy that nobody can tell is good.
@@ -388,7 +407,7 @@ func (r *BackupReconciler) start(ctx context.Context, src sourceState, status *l
 		status.QuotaBackendBytes = new(quota.DeepCopy())
 	}
 	status.StartTime = new(metav1.Now())
-	return report(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "sealing", 0)
+	return report(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "writing its seal into the etcd of "+src.cp.Name, 0)
 }
 
 // apiServersVersion is the version whose API servers write the etcd. A Backup records it, since a restore runs that minor.
@@ -530,7 +549,7 @@ func (r *BackupReconciler) rehearse(ctx context.Context, backup *lodiav1alpha1.B
 		if now.Before(day) {
 			return ctrl.Result{}, err
 		}
-		return unrehearsed(fmt.Sprintf("no rehearsal answered within %s of its start: %v", backupWithin, err))
+		return unrehearsed(fmt.Sprintf("no rehearsal answered within %s of its start: %s", backupWithin, apistatus.Failure(err)))
 	}
 	answered := func(state rehearsal.State) (ctrl.Result, error) {
 		if state.Answer == rehearsal.Failed {
@@ -549,7 +568,7 @@ func (r *BackupReconciler) rehearse(ctx context.Context, backup *lodiav1alpha1.B
 					return answered(seen)
 				}
 			}
-			return fail(err)
+			return fail(fmt.Errorf("read Job %s: %w", key.Name, err))
 		}
 		job = nil
 	}
@@ -763,7 +782,7 @@ func secretFields(provider lodiav1alpha1.StoreProvider, fields *lodiav1alpha1.St
 func storeSecretFields(ctx context.Context, reader client.Reader, namespace string, provider lodiav1alpha1.StoreProvider, name string) (*lodiav1alpha1.StoreSecretFields, error) {
 	secret := &corev1.Secret{}
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, secret); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read Secret %s: %w", name, err)
 	}
 	fields, err := secretStoreFields(provider, secret.Data)
 	if err != nil {
@@ -845,7 +864,7 @@ func (r *BackupReconciler) seal(ctx context.Context, etcd *etcddruid.Store, uid 
 		Commit()
 	switch {
 	case err != nil:
-		return 0, err
+		return 0, fmt.Errorf("seal the Backup in Etcd %s: %w", etcd.Name(), err)
 	case response.Succeeded:
 		return response.Header.GetRevision(), nil
 	}
@@ -888,7 +907,7 @@ func (r *BackupReconciler) writeKeys(ctx context.Context, backup *lodiav1alpha1.
 		}
 		return lodiav1alpha1.ReasonObjectsControlledElsewhere, fmt.Sprintf("Secret %s exists and %s; Lodia writes it only where none exists: delete it", name, owner), nil
 	case !apierrors.IsNotFound(err):
-		return "", "", err
+		return "", "", fmt.Errorf("read Secret %s: %w", name, err)
 	}
 	keys := &corev1.Secret{}
 	from := lodiav1alpha1.EncryptionConfigSecret.Name(source.Name)
@@ -897,7 +916,7 @@ func (r *BackupReconciler) writeKeys(ctx context.Context, backup *lodiav1alpha1.
 		return lodiav1alpha1.ReasonFailed, "the source's encryption keys could not be read after the copy: Secret " + from + " holds no " + lodiav1alpha1.EncryptionConfigKey + "; create another Backup", nil
 	}
 	if err != nil {
-		return "", "", err
+		return "", "", fmt.Errorf("read Secret %s: %w", from, err)
 	}
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{

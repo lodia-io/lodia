@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -527,11 +528,14 @@ func (r *RehearsalReconciler) pass(cp *lodiav1alpha1.ControlPlane) *objectwrite.
 	return objectwrite.Writer{Client: r.Client, Live: r.Reader, Manager: RehearsalFieldManager, Memory: &r.memory}.Pass(cp, false)
 }
 
+// madeUp is the name of a copy, whose end the API server makes up, another at each try.
+var madeUp = regexp.MustCompile(`(-upgrade-rehearsal-)[a-z0-9]{5}\b`)
+
 func (r *RehearsalReconciler) refused(ctx context.Context, stored *lodiav1alpha1.ControlPlane, version, named string, err error) error {
 	if !apistatus.Refused(err) {
 		return err
 	}
-	message := fmt.Sprintf("the API server refuses %s; the reason is in Lodia's log", named)
+	message := "the API server refuses " + named + ": " + madeUp.ReplaceAllString(apistatus.Why(err), "${1}…")
 	return errors.Join(err, r.report(ctx, stored, version, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, message))
 }
 

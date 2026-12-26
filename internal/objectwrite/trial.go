@@ -29,7 +29,7 @@ func (p *Pass) Tries(o Object) bool {
 // Try sends by dry run what the grant would send, but for what the pass has just created or could not write
 // (docs/decisions/held-writes-by-dry-run.md).
 // It comes after the last write of the pass: a webhook that hangs takes its time again on every one, since no dry run is remembered.
-// Its error holds the refusals, for the log, and the dry runs that got no answer.
+// Its error holds the refusals and the dry runs that got no answer.
 func (p *Pass) Try(ctx context.Context, objects ...Object) error {
 	var errs []error
 	for _, o := range objects {

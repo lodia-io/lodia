@@ -332,7 +332,7 @@ func TestAnApplyTheTenantForbidsIsRefused(t *testing.T) {
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apierrors.IsForbidden(err) {
 		t.Errorf("a pass whose apply was refused returned %v, want the refusal", err)
 	}
-	if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, refusedConfigMaps("is refused by the tenant's API server"), cp.Generation-1); err != nil {
+	if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, refusedConfigMaps(forbiddenPatch), cp.Generation-1); err != nil {
 		t.Error(err)
 	}
 	if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonRolloutPending); err != nil {
@@ -389,8 +389,8 @@ func TestAnotherOwnersObjectStaysReportedBesideAWorkloadThatCannotBeRead(t *test
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apierrors.IsForbidden(err) {
 		t.Errorf("a pass whose read of a DaemonSet was refused returned %v, want the refusal", err)
 	}
-	const refused = "DaemonSet kube-system/konnectivity-agent is refused by the tenant's API server; DaemonSet kube-system/kube-proxy is refused by the tenant's API server; the reason is in Lodia's log; "
-	if err := expectAddonsApplied(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, refused+others, cp.Generation); err != nil {
+	const agent = `DaemonSet kube-system/konnectivity-agent is refused by the tenant's API server: daemonsets.apps "konnectivity-agent" is forbidden: User "lodia:operator" cannot get resource "daemonsets" in API group "apps" in the namespace "kube-system"; `
+	if err := expectAddonsApplied(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, agent+strings.ReplaceAll(agent, "konnectivity-agent", "kube-proxy")+others, cp.Generation); err != nil {
 		t.Error(err)
 	}
 }
@@ -784,7 +784,7 @@ func TestAnObjectTheTenantRefusesIsReportedAndNeverLeaks(t *testing.T) {
 	setCoreDNS(t, cp, true)
 	setAPIServerReady(t, cp)
 	testenv.Eventually(t, func() error {
-		return expectAddonsApplied(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, "Deployment kube-system/coredns is refused by the tenant's API server; the reason is in Lodia's log", cp.Generation)
+		return expectAddonsApplied(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, "Deployment kube-system/coredns is refused by the tenant's API server: "+deniedBy(policy.Name, "deployments.apps", "coredns", "no CoreDNS here"), cp.Generation)
 	})
 	if !exists(t, admin, "ConfigMap kube-system/coredns") || !slices.Contains(inventoryOf(t, admin), "ConfigMap kube-system/coredns") {
 		t.Fatal("the objects before the refused one were not applied, or not recorded before they were")
@@ -815,7 +815,7 @@ func TestARefusalOfAnObjectTheTenantHoldsKeepsAddonsAppliedTrue(t *testing.T) {
 
 	setReplicas(t, cp, 3)
 	setAPIServerReady(t, cp)
-	const refused = "ConfigMap kube-system/coredns is refused by the tenant's API server; the reason is in Lodia's log"
+	refused := refusedConfigMap("coredns")
 	r := runningOperator()
 	if err := passWith(t, r, cp); err == nil {
 		t.Fatal("a pass whose update the tenant refused succeeded")
@@ -844,12 +844,12 @@ func TestAPassWithARefusalLeavesItsPruneToTheNext(t *testing.T) {
 		kept          []string
 		refuse        func(*testing.T, *tenantClient) string
 	}{
-		{"an apply", "ConfigMap kube-system/kube-proxy", coreDNS, func(t *testing.T, admin *tenantClient) string {
+		{"an apply", refusedConfigMap("kube-proxy"), coreDNS, func(t *testing.T, admin *tenantClient) string {
 			editByHand(t, admin, []string{"ConfigMap kube-system/kube-proxy"})
 			refuseConfigMap(t, admin, "kube-proxy")
 			return "no-kube-proxy"
 		}},
-		{"a prune", "ConfigMap kube-system/coredns", coreDNS[:1], func(t *testing.T, admin *tenantClient) string {
+		{"a prune", "ConfigMap kube-system/coredns is refused by the tenant's API server: " + deniedBy("no-delete-coredns", "configmaps", "coredns", "kept by the tenant's policy"), coreDNS[:1], func(t *testing.T, admin *tenantClient) string {
 			return refuseDelete(t, admin, "coredns")
 		}},
 	} {
@@ -868,7 +868,7 @@ func TestAPassWithARefusalLeavesItsPruneToTheNext(t *testing.T) {
 			if err := passWith(t, r, cp); err == nil {
 				t.Fatal("a pass with a refusal succeeded")
 			}
-			if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, c.refused+" is refused by the tenant's API server; the reason is in Lodia's log", taken); err != nil {
+			if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, c.refused, taken); err != nil {
 				t.Error(err)
 			}
 			listed := inventoryOf(t, admin)
@@ -903,8 +903,8 @@ func TestATenantsWebhookThatFailsOrDeniesIsItsVerdict(t *testing.T) {
 		hook    func(*testing.T) testenv.Hook
 		refused string
 	}{
-		"cannot be called": {func(*testing.T) testenv.Hook { return testenv.Uncallable() }, "is refused by the tenant's API server: its admission webhook " + testenv.Webhook + " cannot be called"},
-		"denies with 500":  {func(t *testing.T) testenv.Hook { return testenv.Denying(t, http.StatusInternalServerError) }, "is refused by the tenant's admission webhook " + testenv.Webhook},
+		"cannot be called": {func(*testing.T) testenv.Hook { return testenv.Uncallable() }, webhookNotCalled},
+		"denies with 500":  {func(t *testing.T) testenv.Hook { return testenv.Denying(t, http.StatusInternalServerError) }, webhookDenial},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cp, admin := servedTenant(t, "tenant-webhook-"+strings.ReplaceAll(name, " ", "-"))
@@ -933,7 +933,7 @@ func TestATenantsWebhookThatFailsOrDeniesIsItsVerdict(t *testing.T) {
 			if err := passWith(t, r, cp); err == nil {
 				t.Fatal("a pass whose ConfigMaps the tenant refused succeeded")
 			}
-			if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, refusedConfigMaps(c.refused), taken); err != nil {
+			if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, refusedConfigMaps(func(string, string) string { return c.refused }), taken); err != nil {
 				t.Error(err)
 			}
 
@@ -979,7 +979,7 @@ func TestTheRolloutIsReadAfterAnApplyTheTenantRefuses(t *testing.T) {
 		if err := passWith(t, r, cp); err == nil {
 			t.Fatal("a pass whose apply the tenant refused succeeded")
 		}
-		if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "ConfigMap kube-system/coredns is refused by the tenant's API server; the reason is in Lodia's log", taken); err != nil {
+		if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, refusedConfigMap("coredns"), taken); err != nil {
 			t.Error(err)
 		}
 	}
@@ -1267,12 +1267,26 @@ var writesButConfigMaps = []rbacv1.PolicyRule{
 
 var configMaps = []string{"ConfigMap kube-public/cluster-info", "ConfigMap kube-system/kubeadm-config", "ConfigMap kube-system/kubelet-config", "ConfigMap kube-system/kube-proxy", "ConfigMap kube-system/coredns"}
 
-func refusedConfigMaps(verdict string) string {
+const (
+	webhookNotCalled = `Internal error occurred: failed calling webhook "` + testenv.Webhook + `": failed to call webhook: Post "https://127.0.0.1:1/validate": dial tcp 127.0.0.1:1: connect: connection refused`
+	webhookDenial    = `admission webhook "` + testenv.Webhook + `" denied the request: kept out by the tenant's policy`
+)
+
+func refusedConfigMaps(why func(namespace, name string) string) string {
 	var named []string
-	for _, entry := range configMaps {
-		named = append(named, entry+" "+verdict)
+	for _, entry := range configMaps[:3] {
+		namespace, name, _ := strings.Cut(strings.TrimPrefix(entry, "ConfigMap "), "/")
+		named = append(named, entry+" is refused by the tenant's API server: "+why(namespace, name))
 	}
-	return strings.Join(named, "; ") + "; the reason is in Lodia's log"
+	return strings.Join(named, "; ") + "; 2 more objects are refused"
+}
+
+func forbiddenPatch(namespace, name string) string {
+	return fmt.Sprintf(`configmaps %q is forbidden: User "lodia:operator" cannot patch resource "configmaps" in API group "" in the namespace %q`, name, namespace)
+}
+
+func deniedBy(policy, resource, name, said string) string {
+	return fmt.Sprintf("%s %q is forbidden: ValidatingAdmissionPolicy '%s' with binding '%[3]s' denied request: %s", resource, name, policy, said)
 }
 
 func restrictOperator(t *testing.T, admin *tenantClient, rules []rbacv1.PolicyRule, denied authorizationv1.ResourceAttributes) func() {
@@ -1642,6 +1656,14 @@ func expectAddonsApplied(t *testing.T, cp *lodiav1alpha1.ControlPlane, status me
 		return fmt.Errorf("AddonsApplied is %s %s at generation %d (%s), want %s %s %q at %d", c.Status, c.Reason, c.ObservedGeneration, c.Message, status, reason, message, generation)
 	}
 	return nil
+}
+
+func refusedConfigMap(name string) string {
+	return "ConfigMap kube-system/" + name + " is refused by the tenant's API server: " + deniedBy("no-"+name, "configmaps", name, "kept out by the tenant's policy")
+}
+
+func triedConfigMap(name string) string {
+	return "a dry run shows that the tenant would refuse the next write of ConfigMap kube-system/" + name + ": " + deniedBy("no-"+name, "configmaps", name, "kept out by the tenant's policy")
 }
 
 func refuseConfigMap(t *testing.T, admin *tenantClient, name string) {

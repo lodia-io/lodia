@@ -31,6 +31,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/uuid"
@@ -769,7 +770,7 @@ func TestEtcdRefused(t *testing.T) {
 
 	create(t, controlPlane(ns, "dev", "refused"))
 	waitCondition(t, ns, "dev", metav1.ConditionFalse, lodiav1alpha1.ReasonRefused,
-		"the API server refuses Etcd dev-etcd on certificate generation 1 with the fields of DatastoreClass refused generation 1; the reason is in Lodia's log")
+		"the API server refuses Etcd dev-etcd on certificate generation 1 with the fields of DatastoreClass refused generation 1: "+refusal.of("dev-etcd"))
 	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: "dev-etcd"}, &druidv1alpha1.Etcd{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("want no Etcd while the API server refuses it, got %v", err)
 	}
@@ -847,18 +848,25 @@ func TestACredentialsCopyTheAPIServerRefusesIsThePasssError(t *testing.T) {
 	settle(t, ns, cp)
 	takeAway(t, ns, cp)
 
-	refuse(t, ns, admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"secrets"}}, func() client.Object {
+	refused := refuse(t, ns, admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"secrets"}}, func() client.Object {
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns}}
 	})
 	if _, err := decide(t, operatorAt(k8s, revision), ns, cp); !apistatus.Refused(err) {
-		t.Fatalf("a pass whose credentials copy is refused returned %v, want the refusal, which the log then holds", err)
+		t.Fatalf("a pass whose credentials copy is refused returned %v, want the refusal", err)
 	}
-	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "the API server refuses Secret "+cp+"-etcd-backup; the reason is in Lodia's log; DatastoreClass refused-copy is held: Secret "+cp+"-etcd-backup cannot be written")
+	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused,
+		"the API server refuses Secret "+cp+"-etcd-backup: "+refused.of(cp+"-etcd-backup")+"; DatastoreClass refused-copy is held: Secret "+cp+"-etcd-backup cannot be written")
 }
 
 type refusal struct {
-	binding *admissionregistrationv1.ValidatingAdmissionPolicyBinding
-	probe   func() client.Object
+	binding   *admissionregistrationv1.ValidatingAdmissionPolicyBinding
+	probe     func() client.Object
+	resource  schema.GroupResource
+	namespace string
+}
+
+func (r *refusal) of(object string) string {
+	return fmt.Sprintf("%s %q is forbidden: ValidatingAdmissionPolicy '%s' with binding '%[3]s' denied request: no %s in %s", r.resource, object, r.binding.Name, r.resource.Resource, r.namespace)
 }
 
 func (r *refusal) lift(t *testing.T) {
@@ -925,7 +933,7 @@ func refuseUnless(t *testing.T, ns, name string, rule admissionregistrationv1.Ru
 		}
 		return nil
 	})
-	return &refusal{binding: binding, probe: probe}
+	return &refusal{binding: binding, probe: probe, resource: schema.GroupResource{Group: rule.APIGroups[0], Resource: resource}, namespace: ns}
 }
 
 func TestPaused(t *testing.T) {
@@ -2391,7 +2399,7 @@ func TestQuotaFitsTheVolume(t *testing.T) {
 	refusal := refuseEtcds(t, ns)
 	edit("11Gi")
 	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused,
-		"has quorum, 1 of 1 members ready; the API server refuses Etcd quota-etcd on certificate generation 1 with the fields of DatastoreClass quota generation 3; the reason is in Lodia's log; DatastoreClass quota's quota 11Gi is capped at 10Gi: it needs 22Gi of volume and Etcd quota-etcd's is 20Gi")
+		"has quorum, 1 of 1 members ready; the API server refuses Etcd quota-etcd on certificate generation 1 with the fields of DatastoreClass quota generation 3: "+refusal.of("quota-etcd")+"; DatastoreClass quota's quota 11Gi is capped at 10Gi: it needs 22Gi of volume and Etcd quota-etcd's is 20Gi")
 	refusal.lift(t)
 
 	edit("10Gi")
@@ -3191,12 +3199,12 @@ func TestARefusedPolicyKeepsTheGenerationThroughAnEdit(t *testing.T) {
 		t.Run(row.cp, func(t *testing.T) {
 			ns, cp, policy, class := namespace(t), row.cp, row.policy, "walling-"+strings.TrimPrefix(row.cp, "walled-")
 			createClass(t, newClass(class, "Retain"))
-			refusePolicy(t, ns, cp+"-"+policy)
+			refused := refusePolicy(t, ns, cp+"-"+policy)
 			create(t, controlPlane(ns, cp, class))
 			waitEtcd(t, ns, cp, namesGeneration(1))
 			runStatefulSet(t, ns, cp, 1)
 			setEtcdStatus(t, ns, cp)
-			waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "has quorum, 1 of 1 members ready; the API server refuses NetworkPolicy "+cp+"-"+policy+"; the reason is in Lodia's log")
+			waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "has quorum, 1 of 1 members ready; the API server refuses NetworkPolicy "+cp+"-"+policy+": "+refused.of(cp+"-"+policy))
 			taken := getControlPlane(t, ns, cp)
 			edited := taken.DeepCopy()
 			edited.Spec.Placement = &lodiav1alpha1.Placement{PriorityClassName: "system-cluster-critical"}
@@ -3206,7 +3214,7 @@ func TestARefusedPolicyKeepsTheGenerationThroughAnEdit(t *testing.T) {
 			reconciler := operatorAt(k8s, revision)
 			testenv.Eventually(t, func() error {
 				if _, err := passOf(t, reconciler, ns, cp); !apistatus.Refused(err) {
-					return fmt.Errorf("a pass whose NetworkPolicy %s-%s is refused returned %w, want the refusal, which the log then holds", cp, policy, err)
+					return fmt.Errorf("a pass whose NetworkPolicy %s-%s is refused returned %w, want the refusal", cp, policy, err)
 				}
 				got := getControlPlane(t, ns, cp)
 				c := meta.FindStatusCondition(got.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
@@ -3234,7 +3242,7 @@ func TestAHeldClassKeepsItsNoteBesideARefusedJobPolicy(t *testing.T) {
 	if err := k8s.Delete(t.Context(), credentials(credentialsNamespace)); err != nil {
 		t.Fatal(err)
 	}
-	refusePolicy(t, ns, cp+"-etcd-compaction")
+	refused := refusePolicy(t, ns, cp+"-etcd-compaction")
 	if err := k8s.Delete(t.Context(), &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: cp + "-etcd-compaction"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -3243,5 +3251,5 @@ func TestAHeldClassKeepsItsNoteBesideARefusedJobPolicy(t *testing.T) {
 	})
 	grantClass(t, ns, cp, "holding-walled")
 	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused,
-		"has quorum, 1 of 1 members ready; the API server refuses NetworkPolicy held-walled-etcd-compaction; the reason is in Lodia's log; DatastoreClass holding-walled is held: its credentials Secret "+credentialsNamespace+"/s3 is missing")
+		"has quorum, 1 of 1 members ready; the API server refuses NetworkPolicy held-walled-etcd-compaction: "+refused.of("held-walled-etcd-compaction")+"; DatastoreClass holding-walled is held: its credentials Secret "+credentialsNamespace+"/s3 is missing")
 }

@@ -169,7 +169,7 @@ func TestReachableFollowsTheProbe(t *testing.T) {
 	for range failures {
 		reconcile(t, probe, cp)
 	}
-	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, "api: "+e.url+" did not answer"); err != nil {
+	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, "api: "+e.url+" did not answer: timed out"); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -82,6 +82,11 @@ func refuseBinding(t *testing.T, admin *tenantClient, name string, operations ..
 	return binding
 }
 
+func refusedBinding(name string) string {
+	return "ClusterRoleBinding " + name + " is refused by the tenant's API server: " +
+		deniedBy("no-"+strings.ReplaceAll(name, ":", "-"), "clusterrolebindings.rbac.authorization.k8s.io", name, "failed expression: object.metadata.name != '"+name+"'")
+}
+
 func expectAccessRefused(t *testing.T, cp *lodiav1alpha1.ControlPlane, status metav1.ConditionStatus, message string, generation int64) {
 	t.Helper()
 	if c := condition(t, cp, lodiav1alpha1.ConditionAccessReady); c.Status != status || c.Reason != lodiav1alpha1.ReasonRefused || c.Message != message || c.ObservedGeneration != generation {
@@ -121,7 +126,7 @@ func TestARefusalOfABindingKeepsAccessReadyTrueWhileTheBindingStands(t *testing.
 		{"tenant-access-refused-operator", "lodia:operator"},
 	} {
 		t.Run(c.binding, func(t *testing.T) {
-			refused := "ClusterRoleBinding " + c.binding + " is refused by the tenant's API server; the reason is in Lodia's log"
+			refused := refusedBinding(c.binding)
 			cp, admin, r := boundTenant(t, c.namespace)
 			served := cp.Generation
 			editByHand(t, admin, []string{"ClusterRoleBinding " + c.binding})
@@ -155,7 +160,7 @@ func TestARefusalOfABindingKeepsAccessReadyTrueWhileTheBindingStands(t *testing.
 
 func TestARefusalOfABindingStaysTrueThroughAWaitForTheAPIServer(t *testing.T) {
 	const binding = "lodia:kubelet-api-admins"
-	refused := "ClusterRoleBinding " + binding + " is refused by the tenant's API server; the reason is in Lodia's log"
+	refused := refusedBinding(binding)
 	cp, admin, r := boundTenant(t, "tenant-access-refused-wait")
 	editByHand(t, admin, []string{"ClusterRoleBinding " + binding})
 	refuseBinding(t, admin, binding, admissionregistrationv1.Create, admissionregistrationv1.Update)
@@ -183,9 +188,9 @@ func TestATenantsWebhookThatRefusesTheBindingsIsNamedByAccessReady(t *testing.T)
 		hook    testenv.Hook
 		refused string
 	}{
-		{testenv.Uncallable(), "is refused by the tenant's API server: its admission webhook " + testenv.Webhook + " cannot be called"},
-		{testenv.Denying(t, http.StatusInternalServerError), "is refused by the tenant's admission webhook " + testenv.Webhook},
-		{testenv.Denying(t, http.StatusForbidden), "is refused by the tenant's admission webhook " + testenv.Webhook},
+		{testenv.Uncallable(), "is refused by the tenant's API server: " + webhookNotCalled},
+		{testenv.Denying(t, http.StatusInternalServerError), "is refused by the tenant's API server: " + webhookDenial},
+		{testenv.Denying(t, http.StatusForbidden), "is refused by the tenant's API server: " + webhookDenial},
 	} {
 		editByHand(t, admin, []string{"ClusterRoleBinding lodia:operator", "ClusterRoleBinding lodia:cluster-admins", "ClusterRoleBinding lodia:kubelet-api-admins"})
 		configuration := testenv.RefusingWebhook(c.hook, admissionregistrationv1.RuleWithOperations{
@@ -204,7 +209,7 @@ func TestATenantsWebhookThatRefusesTheBindingsIsNamedByAccessReady(t *testing.T)
 		if err := passWith(t, r, cp); err == nil {
 			t.Fatal("a pass whose bindings the tenant refused succeeded")
 		}
-		expectAccessRefused(t, cp, metav1.ConditionTrue, allBound+"; ClusterRoleBinding lodia:operator "+c.refused+"; ClusterRoleBinding lodia:cluster-admins "+c.refused+"; ClusterRoleBinding lodia:kubelet-api-admins "+c.refused+"; the reason is in Lodia's log", cp.Generation)
+		expectAccessRefused(t, cp, metav1.ConditionTrue, allBound+"; ClusterRoleBinding lodia:operator "+c.refused+"; ClusterRoleBinding lodia:cluster-admins "+c.refused+"; ClusterRoleBinding lodia:kubelet-api-admins "+c.refused, cp.Generation)
 		if err := admin.Delete(t.Context(), configuration); err != nil {
 			t.Fatal(err)
 		}
@@ -214,7 +219,7 @@ func TestATenantsWebhookThatRefusesTheBindingsIsNamedByAccessReady(t *testing.T)
 }
 
 func TestARefusedBindingStopsNoOther(t *testing.T) {
-	const operator, kubelets = "ClusterRoleBinding lodia:operator is refused by the tenant's API server", "ClusterRoleBinding lodia:kubelet-api-admins is refused by the tenant's API server"
+	operator, kubelets := refusedBinding("lodia:operator"), refusedBinding("lodia:kubelet-api-admins")
 	cp, admin, r := boundTenant(t, "tenant-access-refused-past")
 	editByHand(t, admin, []string{"ClusterRoleBinding lodia:operator"})
 	refuseBinding(t, admin, "lodia:operator", admissionregistrationv1.Update)
@@ -223,7 +228,7 @@ func TestARefusedBindingStopsNoOther(t *testing.T) {
 		t.Fatal("a pass whose binding the tenant refused succeeded")
 	}
 	get(t, admin, &rbacv1.ClusterRoleBinding{}, "", "lodia:kubelet-api-admins")
-	expectAccessRefused(t, cp, metav1.ConditionTrue, allBound+"; "+operator+"; the reason is in Lodia's log", cp.Generation)
+	expectAccessRefused(t, cp, metav1.ConditionTrue, allBound+"; "+operator, cp.Generation)
 
 	editByHand(t, admin, []string{"ClusterRoleBinding lodia:kubelet-api-admins"})
 	refuseBinding(t, admin, "lodia:kubelet-api-admins", admissionregistrationv1.Update)
@@ -232,5 +237,5 @@ func TestARefusedBindingStopsNoOther(t *testing.T) {
 		t.Fatal("a pass whose bindings the tenant refused succeeded")
 	}
 	get(t, admin, &rbacv1.ClusterRoleBinding{}, "", "lodia:cluster-admins")
-	expectAccessRefused(t, cp, metav1.ConditionTrue, allBound+"; "+operator+"; "+kubelets+"; the reason is in Lodia's log", cp.Generation)
+	expectAccessRefused(t, cp, metav1.ConditionTrue, allBound+"; "+operator+"; "+kubelets, cp.Generation)
 }

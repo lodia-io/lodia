@@ -205,8 +205,7 @@ func (r *BackupRehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		return ctrl.Result{RequeueAfter: changed.after}, nil
 	}
 	if err != nil {
-		// The error's own text can change from pass to pass, and each change would write the status.
-		c.step, c.stuck = "the next step of the rehearsal failed, and Lodia's log says why", true
+		c.step, c.stuck = "the next step failed and is tried again: "+apistatus.Failure(err), true
 	}
 	if err := errors.Join(err, r.report(ctx, stored, c.condition())); err != nil {
 		return ctrl.Result{}, err
@@ -486,7 +485,7 @@ func (r *BackupRehearsalReconciler) create(ctx context.Context, c *cycle) (bool,
 		return false, again{time.Unix((c.minute()+1)*60, 0).Sub(c.now)}
 	case apistatus.Refused(err):
 		// Without the minute in the name the message stays the same from one try to the next.
-		return waits("the API server refuses the Job of the next rehearsal: "+strings.ReplaceAll(err.Error(), job.Name, c.cp.Name+"-rehearsal"), true)
+		return waits("the API server refuses the Job of the next rehearsal: "+strings.ReplaceAll(apistatus.Why(err), job.Name, c.cp.Name+"-rehearsal"), true)
 	case err != nil:
 		return false, fmt.Errorf("create Job %s: %w", job.Name, err)
 	}

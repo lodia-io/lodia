@@ -90,7 +90,7 @@ func TestSecretsThatCannotBeListedLeaveTheLastAnswerAndWithoutOneTheDeploymentsW
 				cp.Spec.ControllerManager = &lodiav1alpha1.Component{ExtraArgs: []lodiav1alpha1.Arg{{Name: "terminated-pod-gc-threshold", Value: new(lodiav1alpha1.FlagValue("700"))}}}
 			})
 		}, false, "CertificatesReady is not True for generation 2"},
-		{"after a start", operatorAt(k8s, revisionA), func(*testing.T, *lodiav1alpha1.ControlPlane) {}, false, "the Secrets of ControlPlane dev could not be read; the error is in the log"},
+		{"after a start", operatorAt(k8s, revisionA), func(*testing.T, *lodiav1alpha1.ControlPlane) {}, false, "the Secrets of this ControlPlane could not be read: injected"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			row.change(t, cp)

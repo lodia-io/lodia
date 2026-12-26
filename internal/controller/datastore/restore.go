@@ -21,6 +21,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/pki"
@@ -177,7 +178,7 @@ func (r *Part) storeDiffers(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	credentials := lodiav1alpha1.EtcdBackupSecret.Name(cp.Name)
 	fromSecret, err := storeSecretFields(ctx, r.Reader, rendered.Namespace(), store.Provider, credentials)
 	if err != nil {
-		return "", fmt.Errorf("read Secret %s: %w", credentials, err)
+		return "", err
 	}
 	key, was, is := storeMoved(recorded, snapshotLocation(*store, fromSecret, backup.UID))
 	switch {
@@ -272,7 +273,7 @@ func (r *Part) checkRestore(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	}
 	c, err := r.EtcdClient(ctx, etcd)
 	if err != nil {
-		return unanswered(ctx, cp, etcd, fmt.Errorf("connect to the etcd of Etcd %s: %w", etcd.Name(), err)), nil
+		return unanswered(ctx, cp, etcd, err), nil
 	}
 	defer func() { _ = c.Close() }()
 	var marker *clientv3.GetResponse
@@ -323,7 +324,7 @@ func request(ctx context.Context, call func(context.Context) error) error {
 
 func unanswered(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, err error) restoreCheck {
 	logf.FromContext(ctx).Error(err, "check the restore in the etcd", "etcd", etcd.Name())
-	return restoreCheck{condition: restoring("waiting for etcd of " + cp.Name + " to answer"), requeueAfter: 10 * time.Second}
+	return restoreCheck{condition: restoring("waiting for the etcd of " + cp.Name + " to answer: " + apistatus.Why(err)), requeueAfter: 10 * time.Second}
 }
 
 // cleanUp returns the marker's value and revision, or the check that stops the restore here.

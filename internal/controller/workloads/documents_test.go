@@ -570,7 +570,7 @@ func TestAFailedWriteOfTheDocumentsIsDiscoveryUnsupportedAndTriedAgain(t *testin
 	if err := heldPass(t, refused, cp); !apistatus.Refused(err) {
 		t.Fatalf("a pass whose documents are refused returned %v", err)
 	}
-	note := unpublishedNote(issuer) + ": the API server refuses ConfigMap " + discoveryNamespace + "/" + string(cp.UID) + "; the reason is in Lodia's log"
+	note := unpublishedNote(issuer) + ": the API server refuses ConfigMap " + discoveryNamespace + "/" + string(cp.UID) + `: configmaps "` + string(cp.UID) + `" is forbidden: exceeded quota`
 	if err := expectAt(cp, g, metav1.ConditionTrue, lodiav1alpha1.ReasonDiscoveryUnsupported, allReady+note); err != nil {
 		t.Error(err)
 	}

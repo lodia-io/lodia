@@ -598,7 +598,7 @@ func TestARestoreCopiesChecksCleansUpAndSnapshots(t *testing.T) {
 
 	r.etcd.unreachable.Store(true)
 	r.loseRecord(t)
-	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "waiting for etcd of b to answer")
+	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "waiting for the etcd of b to answer: "+errUnanswered.Error())
 	if etcd := getEtcd(t, r.ns, restoredCP); etcd.Spec.Replicas != 3 {
 		t.Errorf("a pass whose check could not run set %d members, want the 3 that the Etcd was raised to", etcd.Spec.Replicas)
 	}
@@ -607,7 +607,7 @@ func TestARestoreCopiesChecksCleansUpAndSnapshots(t *testing.T) {
 func TestARefusedCopyPolicyHoldsARestoreBeforeTheFirstEtcd(t *testing.T) {
 	t.Parallel()
 	r := newRestore(t, restoreSetup{before: func(r *restore) { refusePolicy(t, r.ns, restoredCP+"-etcd-copy") }})
-	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, "the API server refuses NetworkPolicy b-etcd-copy; the reason is in Lodia's log")
+	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, `the API server refuses NetworkPolicy b-etcd-copy: networkpolicies.networking.k8s.io "b-etcd-copy" is forbidden: `)
 	r.waitCopyTask(t)
 	r.noEtcd(t)
 }
@@ -874,7 +874,7 @@ func TestARestoreCheckThatCannotRunHoldsTheRestore(t *testing.T) {
 	r.etcd.unreachable.Store(true)
 	runStatefulSet(t, r.ns, restoredCP, 1)
 	setEtcdStatus(t, r.ns, restoredCP)
-	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "waiting for etcd of b to answer")
+	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "waiting for the etcd of b to answer: "+errUnanswered.Error())
 	if r.marker(t) != 0 {
 		t.Fatal("cleaned up through an etcd that does not answer")
 	}
@@ -1110,7 +1110,7 @@ func TestARestoreSurvivesAFailureAtEachStep(t *testing.T) {
 		r := newRestore(t, restoreSetup{})
 		r.etcd.refuseCleanups.Store(math.MaxInt32)
 		r.copied(t)
-		waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "waiting for etcd of b to answer")
+		waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "waiting for the etcd of b to answer: "+errUnanswered.Error())
 		if r.marker(t) != 0 {
 			t.Fatal("a refused cleanup reached the etcd")
 		}
@@ -1337,7 +1337,7 @@ func TestAnEtcdIsLookedIntoForARestoreOnlyWhereAPlaceIsFree(t *testing.T) {
 	end()
 	hanging.Wait()
 	mustPass(t, r, ns, "fourth")
-	waitCondition(t, ns, "fourth", metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "waiting for etcd of fourth to answer")
+	waitCondition(t, ns, "fourth", metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "waiting for the etcd of fourth to answer: "+errUnanswered.Error())
 }
 
 func TestALeftoverFullSnapshotLeaseCompletesNoRestore(t *testing.T) {
@@ -1648,7 +1648,7 @@ func TestARestoreReadThatFailsIsNoAnswer(t *testing.T) {
 			r := newRestore(t, restoreSetup{})
 			r.etcd.refusedGet.Store(c.key(t, r))
 			r.copied(t)
-			waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "waiting for etcd of b to answer")
+			waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "waiting for the etcd of b to answer: "+errUnanswered.Error())
 			r.reconcileNow(t)
 			consistently(t, func() error {
 				if r.marker(t) != 0 {
@@ -1657,7 +1657,7 @@ func TestARestoreReadThatFailsIsNoAnswer(t *testing.T) {
 				return nil
 			})
 			r.etcd.present(t, cleanedKeys...)
-			waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "waiting for etcd of b to answer")
+			waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "waiting for the etcd of b to answer: "+errUnanswered.Error())
 			r.etcd.refusedGet.Store("")
 			r.complete(t, r.cleanedUp(t))
 		})

@@ -405,7 +405,7 @@ func TestABackupIsSealedCopiedAndRestoredByAJob(t *testing.T) {
 	cp := getControlPlane(t, src.ns, sourceName)
 	etcd := getEtcd(t, src.ns, sourceName)
 
-	started := passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "sealing"))
+	started := passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "writing its seal into the etcd of src"))
 	prefix := "prod/" + string(namespaceUID(t, src.ns)) + "/backups/" + string(created.UID)
 	if want := (lodiav1alpha1.BackupStatus{
 		Conditions:        started.Status.Conditions,
@@ -860,7 +860,7 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 		src := newSource(t, nil, nil)
 		r := src.reconciler(cached)
 		created := createBackup(t, src.ns, "b", nil)
-		passes(t, r, src.ns, "b", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "sealing"))
+		passes(t, r, src.ns, "b", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "writing its seal into the etcd of src"))
 		pause(t, src.ns, sourceName)
 		passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "DatastoreReady of src is True (Ready) for generation "))
 		if src.sealKey(t, created.UID) != nil || getFlush(t, src.ns, created.UID) != nil {
@@ -1441,7 +1441,7 @@ func TestAStoreMovedThroughTheCredentialsFailsTheBackup(t *testing.T) {
 			r := src.reconciler(cached)
 			start := func(name string) *lodiav1alpha1.Backup {
 				createBackup(t, src.ns, name, nil)
-				started := passes(t, r, src.ns, name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "sealing"))
+				started := passes(t, r, src.ns, name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "writing its seal into the etcd of src"))
 				if got := started.Status.Snapshots; got.Provider != c.provider || !reflect.DeepEqual(got.FromSecret, &c.want) {
 					t.Fatalf("status.snapshots is %s with fromSecret %+v, want %s with %+v", got.Provider, got.FromSecret, c.provider, c.want)
 				}
@@ -1527,8 +1527,9 @@ func TestABackupWaitsForTheCredentialsCopy(t *testing.T) {
 		}
 		return nil
 	})
-	if b := getBackup(t, src.ns, created.Name); b.Status.StartTime != nil || len(b.Status.Conditions) != 0 {
-		t.Fatalf("a pass that could not read the credentials copy wrote %+v", b.Status)
+	b := getBackup(t, src.ns, created.Name)
+	if err := readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "the next step failed and is tried again: read Secret src-etcd-backup: "+errUnreadable.Error())(b); err != nil || b.Status.StartTime != nil {
+		t.Fatalf("a pass that could not read the credentials copy left startTime %v: %v", b.Status.StartTime, err)
 	}
 	waiting := readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "no Secret src-etcd-backup, whose keys name part of the store")
 	for _, sealedYet := range []bool{false, true} {

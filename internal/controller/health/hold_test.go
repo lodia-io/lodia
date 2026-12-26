@@ -41,7 +41,7 @@ const (
 	notTrue      = "AccessReady is not True"
 	notListed    = "the nodes are not listed yet"
 	disabled     = "spec.health.holdControllerManager is false"
-	takeFailed   = atOrAbove + "60%, but the take of Lease kube-system/kube-controller-manager failed; the error is in Lodia's log"
+	takeFailed   = atOrAbove + "60%, but Lodia could not take Lease kube-system/kube-controller-manager: "
 )
 
 type holdRun struct {
@@ -1289,7 +1289,7 @@ func TestALongRefusalIsCutInTheMessageAndTheStatusIsWritten(t *testing.T) {
 		h := holding(t, "a", "b", "c")
 		h.inject(longStatus)
 		h.at(25)
-		h.expectSilent("the API server refused the renewal of Lease kube-system/kube-controller-manager: " + tooLong)
+		h.expectSilent("renewing Lease kube-system/kube-controller-manager is refused by the tenant's API server: " + tooLong)
 		h.expectHealth(3, 3)
 	})
 	t.Run("of a take", func(t *testing.T) {
@@ -1298,7 +1298,7 @@ func TestALongRefusalIsCutInTheMessageAndTheStatusIsWritten(t *testing.T) {
 		renew(t, contract.ControllerManagerLease, "", time.Now())
 		h.inject(longStatus)
 		h.at(20)
-		h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonHoldBlocked, "the API server refused the take of Lease kube-system/kube-controller-manager: "+tooLong)
+		h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonHoldBlocked, "taking Lease kube-system/kube-controller-manager is refused by the tenant's API server: "+tooLong)
 	})
 	t.Run("that is no Status", func(t *testing.T) {
 		h := holding(t, "a", "b", "c")
@@ -1308,7 +1308,7 @@ func TestALongRefusalIsCutInTheMessageAndTheStatusIsWritten(t *testing.T) {
 			_, _ = w.Write([]byte(strings.Repeat("d", 40000)))
 		}))
 		h.at(25)
-		h.expectSilent("the API server refused the renewal of Lease kube-system/kube-controller-manager: the answer is no Status Lodia can read")
+		h.expectSilent("renewing Lease kube-system/kube-controller-manager is refused by the tenant's API server: the answer is no Status Lodia can read")
 		h.expectHealth(3, 3)
 	})
 }
@@ -1320,7 +1320,7 @@ func TestARefusedTakeIsHoldBlockedAndNeverNodesSilent(t *testing.T) {
 		renew(t, contract.ControllerManagerLease, "", time.Now())
 		h.fail(managerLease, http.MethodPatch, http.StatusForbidden, metav1.StatusReasonForbidden)
 		h.at(20)
-		h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonHoldBlocked, "the API server refused the take of Lease kube-system/kube-controller-manager: injected: Forbidden")
+		h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonHoldBlocked, "taking Lease kube-system/kube-controller-manager is refused by the tenant's API server: injected: Forbidden")
 		h.expectNoHealth()
 		if holder := h.holder(); holder != "" {
 			t.Fatalf("a refused take left holder %q", holder)
@@ -1331,7 +1331,7 @@ func TestARefusedTakeIsHoldBlockedAndNeverNodesSilent(t *testing.T) {
 		h.at(0)
 		h.fail(managerLeases, http.MethodPost, http.StatusForbidden, metav1.StatusReasonForbidden)
 		h.at(20)
-		h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonHoldBlocked, "the API server refused the take of Lease kube-system/kube-controller-manager: injected: Forbidden")
+		h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonHoldBlocked, "taking Lease kube-system/kube-controller-manager is refused by the tenant's API server: injected: Forbidden")
 		h.expectNoHealth()
 		if h.lease() != nil {
 			t.Fatal("a refused Create wrote the Lease")
@@ -1344,8 +1344,8 @@ func TestATakeATenantsWebhookRefusesIsHoldBlockedNamingIt(t *testing.T) {
 		hook    func(*testing.T) testenv.Hook
 		refused string
 	}{
-		{func(*testing.T) testenv.Hook { return testenv.Uncallable() }, "is refused by the tenant's API server: its admission webhook " + testenv.Webhook + " cannot be called: "},
-		{func(t *testing.T) testenv.Hook { return testenv.Denying(t, http.StatusInternalServerError) }, "is refused by the tenant's admission webhook " + testenv.Webhook + ": "},
+		{func(*testing.T) testenv.Hook { return testenv.Uncallable() }, `Internal error occurred: failed calling webhook "` + testenv.Webhook + `": `},
+		{func(t *testing.T) testenv.Hook { return testenv.Denying(t, http.StatusInternalServerError) }, `admission webhook "` + testenv.Webhook + `" denied the request: `},
 	} {
 		h := sampling(t, "a", "b", "c")
 		h.at(0)
@@ -1365,7 +1365,7 @@ func TestATakeATenantsWebhookRefusesIsHoldBlockedNamingIt(t *testing.T) {
 		})
 		h.at(20)
 		held := meta.FindStatusCondition(get(t, h.cp).Status.Conditions, lodiav1alpha1.ConditionControllerManagerHeld)
-		if want := "the take of Lease " + contract.LeaderElectionNamespace + "/" + contract.ControllerManagerLease + " " + c.refused; held == nil || held.Reason != lodiav1alpha1.ReasonHoldBlocked || !strings.HasPrefix(held.Message, want) {
+		if want := "taking Lease kube-system/kube-controller-manager is refused by the tenant's API server: " + c.refused; held == nil || held.Reason != lodiav1alpha1.ReasonHoldBlocked || !strings.HasPrefix(held.Message, want) {
 			t.Errorf("ControllerManagerHeld is %+v, want HoldBlocked starting %q", held, want)
 		}
 		if err := tenant.Delete(t.Context(), configuration); err != nil {
@@ -1379,7 +1379,7 @@ func TestARefusedRenewalKeepsNodesSilentWithTheLeaseStillLodias(t *testing.T) {
 	h.fail(managerLease, http.MethodPatch, http.StatusForbidden, metav1.StatusReasonForbidden)
 	before := h.lease()
 	h.at(25)
-	h.expectSilent("the API server refused the renewal of Lease kube-system/kube-controller-manager: injected: Forbidden")
+	h.expectSilent("renewing Lease kube-system/kube-controller-manager is refused by the tenant's API server: injected: Forbidden")
 	h.expectHealth(3, 3)
 	h.expectUntouched(before)
 }
@@ -1389,7 +1389,7 @@ func TestARefusedReleaseKeepsNodesSilentAndTriesAgain(t *testing.T) {
 	h.back(25, 130)
 	h.fail(managerLease, http.MethodPatch, http.StatusForbidden, metav1.StatusReasonForbidden)
 	h.back(145)
-	h.expectSilent("the API server refused the release of Lease kube-system/kube-controller-manager: injected: Forbidden")
+	h.expectSilent("releasing Lease kube-system/kube-controller-manager is refused by the tenant's API server: injected: Forbidden")
 	h.expectHealth(0, 3)
 	if holder := h.holder(); holder != contract.HoldHolderIdentity {
 		t.Fatalf("a refused release left holder %q", holder)
@@ -1404,44 +1404,47 @@ func TestARefusedReleaseKeepsNodesSilentAndTriesAgain(t *testing.T) {
 }
 
 func TestATakeThatFailsIsHoldBlockedAndRepeatedByTheNextPass(t *testing.T) {
-	for name, method := range map[string]func(http.ResponseWriter, *http.Request) bool{
-		"timing out": func(w http.ResponseWriter, req *http.Request) bool {
+	for name, c := range map[string]struct {
+		answer func(http.ResponseWriter, *http.Request) bool
+		cause  string
+	}{
+		"timing out": {func(w http.ResponseWriter, req *http.Request) bool {
 			if req.URL.Path != managerLease || req.Method != http.MethodPatch {
 				return false
 			}
 			hang(w, req)
 			return true
-		},
-		"a 500": func(w http.ResponseWriter, req *http.Request) bool {
+		}, "timed out"},
+		"a 500": {func(w http.ResponseWriter, req *http.Request) bool {
 			if req.URL.Path != managerLease || req.Method != http.MethodPatch {
 				return false
 			}
 			refuse(w, http.StatusInternalServerError, metav1.StatusReasonInternalError)
 			return true
-		},
-		"a 404": func(w http.ResponseWriter, req *http.Request) bool {
+		}, "injected: InternalError"},
+		"a 404": {func(w http.ResponseWriter, req *http.Request) bool {
 			if req.URL.Path != managerLease || req.Method != http.MethodPatch {
 				return false
 			}
 			refuse(w, http.StatusNotFound, metav1.StatusReasonNotFound)
 			return true
-		},
-		"a 429 that asks to try again": func(w http.ResponseWriter, req *http.Request) bool {
+		}, "injected: NotFound"},
+		"a 429 that asks to try again": {func(w http.ResponseWriter, req *http.Request) bool {
 			if req.URL.Path != managerLease || req.Method != http.MethodPatch {
 				return false
 			}
 			w.Header().Set("Retry-After", "1")
 			refuse(w, http.StatusTooManyRequests, metav1.StatusReasonTooManyRequests)
 			return true
-		},
-		"a 503 that asks to try again": func(w http.ResponseWriter, req *http.Request) bool {
+		}, "injected: TooManyRequests"},
+		"a 503 that asks to try again": {func(w http.ResponseWriter, req *http.Request) bool {
 			if req.URL.Path != managerLease || req.Method != http.MethodPatch {
 				return false
 			}
 			w.Header().Set("Retry-After", "1")
 			refuse(w, http.StatusServiceUnavailable, metav1.StatusReasonServiceUnavailable)
 			return true
-		},
+		}, "injected: ServiceUnavailable"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := sampling(t, "a", "b", "c")
@@ -1449,9 +1452,9 @@ func TestATakeThatFailsIsHoldBlockedAndRepeatedByTheNextPass(t *testing.T) {
 			h.at(0)
 			h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonNotHeld, silent(0, 3))
 			renew(t, contract.ControllerManagerLease, "", time.Now())
-			h.inject(method)
+			h.inject(c.answer)
 			h.at(20)
-			h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonHoldBlocked, silent(3, 3)+takeFailed)
+			h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonHoldBlocked, silent(3, 3)+takeFailed+c.cause)
 			h.expectNoHealth()
 			h.r.Client = noControlPlaneWrite(t, k8s)
 			h.at(25)
@@ -1479,7 +1482,7 @@ func TestATakeThatLandsWithoutAnAnswerIsRenewedByTheNextPass(t *testing.T) {
 		return true
 	})
 	h.at(20)
-	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonHoldBlocked, silent(3, 3)+takeFailed)
+	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonHoldBlocked, silent(3, 3)+takeFailed+"timed out")
 	h.inject(nil)
 	h.at(25)
 	h.expectSilent(taken(3, 3, "60"))

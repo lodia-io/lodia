@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -149,6 +150,7 @@ func TestWhyIsAnAnswerInItsOwnWordsAndFailureTheStepBeforeItToo(t *testing.T) {
 		{"a quota", fmt.Errorf("apply Secret dev-ca: %w", quota), `secrets "dev-ca" is forbidden: exceeded quota: small`, "apply Secret dev-ca: "},
 		{"a webhook's words on two lines", fmt.Errorf("apply Etcd dev-etcd: %w", denialAs(http.StatusForbidden, "probe.lodia.io", "no\n\tEtcd here")), `admission webhook "probe.lodia.io" denied the request: no Etcd here`, "apply Etcd dev-etcd: "},
 		{"no wraps", quota, `secrets "dev-ca" is forbidden: exceeded quota: small`, ""},
+		{"one alone among those joined", errors.Join(nil, fmt.Errorf("apply Secret dev-ca: %w", quota)), `secrets "dev-ca" is forbidden: exceeded quota: small`, "apply Secret dev-ca: "},
 		{"no words", fmt.Errorf("read Lease a: %w", &apierrors.StatusError{ErrStatus: metav1.Status{Code: http.StatusBadGateway, Message: "\n"}}), "HTTP status 502", "read Lease a: "},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -186,6 +188,24 @@ func TestALineOfOthersIsOneOf512CharactersThatIsTheSameAtEachTryAndHoldsNoSignat
 	}
 }
 
+func TestObjectsRefusedAlikeShareAMessageAndThosePastThreeAnswersAreCounted(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		all  []apistatus.Refusal
+		want []string
+	}{
+		{"none", nil, nil},
+		{"two answers", []apistatus.Refusal{{"Service a", "no"}, {"ConfigMap b", "never"}, {"Service c", "no"}}, []string{"no Service a, Service c: no", "no ConfigMap b: never"}},
+		{"five answers", []apistatus.Refusal{{"a", "1"}, {"b", "2"}, {"c", "3"}, {"d", "4"}, {"e", "5"}, {"f", "4"}, {"g", "2"}}, []string{"no a: 1", "no b, g: 2", "no c: 3", "and 3 more"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := apistatus.Refusals("no ", row.all); !slices.Equal(got, row.want) {
+				t.Errorf("the messages are %q, want %q", got, row.want)
+			}
+		})
+	}
+}
+
 func TestTheErrorOfAWriteOfASecretKeepsWhoRefusedItAndNotWhatTheySaid(t *testing.T) {
 	const said = "tls.key is LS0tLS1CRUdJTg"
 	secrets := schema.GroupResource{Resource: "secrets"}
@@ -209,10 +229,6 @@ func TestTheErrorOfAWriteOfASecretKeepsWhoRefusedItAndNotWhatTheySaid(t *testing
 			}
 			if apistatus.Refused(got) != apistatus.Refused(row.err) {
 				t.Errorf("Refused is %t of the error and %t of what is left of it", apistatus.Refused(row.err), apistatus.Refused(got))
-			}
-			name, denied := apistatus.Webhook(got)
-			if wantName, wantDenied := apistatus.Webhook(row.err); name != wantName || denied != wantDenied {
-				t.Errorf("Webhook is %q, %t of what is left of the error, want %q, %t", name, denied, wantName, wantDenied)
 			}
 		})
 	}

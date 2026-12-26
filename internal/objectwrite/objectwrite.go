@@ -119,7 +119,7 @@ func (o Object) id() object {
 
 func (o Object) explain(ctx context.Context, refused error) (string, error) {
 	if o.Explain == nil {
-		return inTheLog, nil
+		return apistatus.Why(refused), nil
 	}
 	return o.Explain(ctx, refused)
 }
@@ -133,7 +133,7 @@ type Result struct {
 	Applied bool
 	// Refused is the API server's answer, and Failed any other error.
 	Refused, Failed error
-	// Why ends the message on Refused, and is empty for the reason that is in the log.
+	// Why ends the message on Refused, and is empty for the answer alone.
 	Why string
 	// Owner keeps the object in this tenant's place.
 	Owner *metav1.OwnerReference

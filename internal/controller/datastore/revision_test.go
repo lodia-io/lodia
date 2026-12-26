@@ -741,9 +741,9 @@ func TestARequestTheAPIServerRefusesIsRefused(t *testing.T) {
 	}
 	plane := getControlPlane(t, ns, cp)
 	ready := meta.FindStatusCondition(plane.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
-	want := "the API server refuses the request that etcd-druid reconcile Etcd " + cp + "-etcd, the annotations " + druidv1alpha1.DruidOperationAnnotation + " and " + lodiav1alpha1.EtcdReconcileRequestedAnnotation + "; the reason is in Lodia's log"
-	if ready.Status != metav1.ConditionTrue || ready.Reason != lodiav1alpha1.ReasonRefused || ready.Message != "Etcd "+cp+"-etcd has quorum, 1 of 1 members ready; "+want {
-		t.Errorf("a refused request over an etcd with quorum leaves DatastoreReady %s %s %q, want True %s %q", ready.Status, ready.Reason, ready.Message, lodiav1alpha1.ReasonRefused, want)
+	request := "Etcd " + cp + "-etcd has quorum, 1 of 1 members ready; the API server refuses the request that etcd-druid reconcile Etcd " + cp + "-etcd, the annotations " + druidv1alpha1.DruidOperationAnnotation + " and " + lodiav1alpha1.EtcdReconcileRequestedAnnotation + ": "
+	if ready.Status != metav1.ConditionTrue || ready.Reason != lodiav1alpha1.ReasonRefused || ready.Message != request+refused.Error() {
+		t.Errorf("a refused request over an etcd with quorum leaves DatastoreReady %s %s %q, want True %s %q", ready.Status, ready.Reason, ready.Message, lodiav1alpha1.ReasonRefused, request+refused.Error())
 	}
 	if datastore := plane.Status.Datastore; datastore.DesiredReplicas == nil || datastore.UpdatedReplicas != nil {
 		t.Errorf("a refused request leaves status.datastore %+v, want the applied Etcd's with no member counted as updated", datastore)
@@ -756,19 +756,20 @@ func TestARequestTheAPIServerRefusesIsRefused(t *testing.T) {
 	denied := apierrors.NewConflict(druidv1alpha1.Resource("etcds"), cp+"-etcd", nil)
 	denied.ErrStatus.Message = `admission webhook "probe.lodia.io" denied the request: injected`
 	for _, row := range []struct {
-		name          string
-		answer, fails error
+		name                  string
+		answer, fails, stands error
 	}{
-		{"without an answer", unanswered, unanswered},
-		{"that conflicts", apierrors.NewConflict(druidv1alpha1.Resource("etcds"), cp+"-etcd", errors.New("injected")), nil},
-		{"that a webhook denies with a conflict's code", denied, denied},
+		{"without an answer", unanswered, unanswered, refused},
+		{"that conflicts", apierrors.NewConflict(druidv1alpha1.Resource("etcds"), cp+"-etcd", errors.New("injected")), nil, refused},
+		{"that a webhook denies with a conflict's code", denied, denied, denied},
 	} {
 		r.Client = answeringRequests(row.answer)
 		if _, err := passOf(t, buildertest.Drive(r), ns, cp); !errors.Is(err, row.fails) {
 			t.Errorf("a pass with a request %s returned %v, want %v", row.name, err, row.fails)
 		}
+		ready.Message = request + row.stands.Error()
 		if after := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); !reflect.DeepEqual(after, ready) {
-			t.Errorf("a request %s after the refused one leaves DatastoreReady %+v, want it kept as %+v", row.name, after, ready)
+			t.Errorf("a request %s after the refused one leaves DatastoreReady %+v, want %+v", row.name, after, ready)
 		}
 	}
 
@@ -1491,8 +1492,8 @@ func TestAHeldPassTriesARefusedPolicyUpdateUntilItsCauseIsGone(t *testing.T) {
 				t.Fatalf("a granted pass over a refused update of the policy returned %v", err)
 			}
 			described := getControlPlane(t, ns, name).Generation
-			expectReady(t, ns, name, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses NetworkPolicy "+row.policy+"; the reason is in Lodia's log", described)
-			heldRefused(t, held, ns, name, quorum+"; the grant's write of NetworkPolicy "+row.policy+" would be refused: the API server refuses the dry run; the reason is in Lodia's log", described)
+			expectReady(t, ns, name, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses NetworkPolicy "+row.policy+": "+refused.of(row.policy), described)
+			heldRefused(t, held, ns, name, quorum+"; a dry run shows that the API server would refuse the next write of NetworkPolicy "+row.policy+": "+refused.of(row.policy), described)
 
 			refused.lift(t)
 			testenv.Eventually(t, func() error {
@@ -1518,7 +1519,7 @@ func TestAHeldPassMeetsARefusedCreateOfThePolicy(t *testing.T) {
 	createClass(t, newClass("walling-create", "Retain"))
 	heldTenant(t, ns, name, "walling-create", nil)
 	waitPolicy(t, ns, name, nil)
-	refusePolicy(t, ns, name+"-etcd")
+	refused := refusePolicy(t, ns, name+"-etcd")
 	if err := k8s.Delete(t.Context(), &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name + "-etcd"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1531,7 +1532,7 @@ func TestAHeldPassMeetsARefusedCreateOfThePolicy(t *testing.T) {
 		return nil
 	})
 	wasHeld(t, ns, name, revision)
-	expectReady(t, ns, name, lodiav1alpha1.ReasonRefused, "Etcd walled-create-etcd has quorum, 1 of 1 members ready; the API server refuses NetworkPolicy walled-create-etcd; the reason is in Lodia's log", described)
+	expectReady(t, ns, name, lodiav1alpha1.ReasonRefused, "Etcd walled-create-etcd has quorum, 1 of 1 members ready; the API server refuses NetworkPolicy walled-create-etcd: "+refused.of("walled-create-etcd"), described)
 }
 
 func TestAHeldPassTriesTheEtcdsRender(t *testing.T) {
@@ -1546,7 +1547,7 @@ func TestAHeldPassTriesTheEtcdsRender(t *testing.T) {
 	})
 	grantClass(t, ns, name, class)
 	rule := admissionregistrationv1.Rule{APIGroups: []string{druidv1alpha1.SchemeGroupVersion.Group}, APIVersions: []string{"v1alpha1"}, Resources: []string{"etcds"}}
-	refuseUnless(t, ns, "refuse-the-schedule-in-"+ns, rule, "object.metadata.namespace != '"+ns+"' || !has(object.spec.etcd.defragmentationSchedule) || object.spec.etcd.defragmentationSchedule != '"+schedule+"'", func() client.Object {
+	refused := refuseUnless(t, ns, "refuse-the-schedule-in-"+ns, rule, "object.metadata.namespace != '"+ns+"' || !has(object.spec.etcd.defragmentationSchedule) || object.spec.etcd.defragmentationSchedule != '"+schedule+"'", func() client.Object {
 		return &druidv1alpha1.Etcd{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns}, Spec: druidv1alpha1.EtcdSpec{Replicas: 1, Labels: map[string]string{"app": "etcd"}, Etcd: druidv1alpha1.EtcdConfig{DefragmentationSchedule: new(schedule)}}}
 	})
 	granted, held := operatorAt(k8s, previousRevision), operatorAt(k8s, revision)
@@ -1554,15 +1555,15 @@ func TestAHeldPassTriesTheEtcdsRender(t *testing.T) {
 		t.Fatalf("a granted pass over a refused render returned %v", err)
 	}
 	described := getControlPlane(t, ns, name).Generation
-	expectReady(t, ns, name, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses Etcd rendered-held-etcd on certificate generation 1 with the fields of DatastoreClass rendering-held generation 2; the reason is in Lodia's log", described)
-	heldRefused(t, held, ns, name, quorum+"; the grant's write of Etcd rendered-held-etcd on certificate generation 1 with the fields of DatastoreClass rendering-held generation 2 would be refused: the API server refuses the dry run; the reason is in Lodia's log", described)
+	expectReady(t, ns, name, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses Etcd rendered-held-etcd on certificate generation 1 with the fields of DatastoreClass rendering-held generation 2: "+refused.of("rendered-held-etcd"), described)
+	heldRefused(t, held, ns, name, quorum+"; a dry run shows that the API server would refuse the next write of Etcd rendered-held-etcd on certificate generation 1 with the fields of DatastoreClass rendering-held generation 2: "+refused.of("rendered-held-etcd"), described)
 	renewCertificates(t, ns, name)
-	refuseEtcds(t, ns)
-	heldRefused(t, held, ns, name, quorum+"; the API server refuses Etcd rendered-held-etcd on certificate generation 3, the rest of its spec as stored; the reason is in Lodia's log", described)
+	refused = refuseEtcds(t, ns)
+	heldRefused(t, held, ns, name, quorum+"; the API server refuses Etcd rendered-held-etcd on certificate generation 3, the rest of its spec as stored: "+refused.of("rendered-held-etcd"), described)
 	if _, err := passOf(t, granted, ns, name); !apistatus.Refused(err) {
 		t.Errorf("the granted revision's pass returned %v, want the refusal again", err)
 	}
-	expectReady(t, ns, name, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses Etcd rendered-held-etcd on certificate generation 3 with the fields of DatastoreClass rendering-held generation 2; the reason is in Lodia's log", described)
+	waitConditionAt(t, ns, name, described, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses Etcd rendered-held-etcd on certificate generation 3 with the fields of DatastoreClass rendering-held generation 2: ")
 }
 
 func TestAHeldPassMeetsARefusalOfItsCopyUntilTheCopyIsApplied(t *testing.T) {
@@ -1579,7 +1580,7 @@ func TestAHeldPassMeetsARefusalOfItsCopyUntilTheCopyIsApplied(t *testing.T) {
 		t.Fatalf("a held pass whose copy is refused returned %v", err)
 	}
 	described := getControlPlane(t, ns, name).Generation
-	expectReady(t, ns, name, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses Etcd copied-held-etcd on certificate generation 3, the rest of its spec as stored; the reason is in Lodia's log", described)
+	expectReady(t, ns, name, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses Etcd copied-held-etcd on certificate generation 3, the rest of its spec as stored: "+refused.of("copied-held-etcd"), described)
 	refused.lift(t)
 	testenv.Eventually(t, func() error {
 		if _, err := passOf(t, held, ns, name); err != nil {
@@ -1605,16 +1606,16 @@ func TestAHeldPassTriesTheCredentialsCopyItKeeps(t *testing.T) {
 		class.Spec.Backup.Store.Bucket, class.Spec.Backup.Store.SecretRef.Name = "other-bucket", "s3-other"
 	})
 	grantClass(t, ns, cp, cp)
-	refuse(t, ns, admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"secrets"}}, func() client.Object {
+	refused := refuse(t, ns, admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"secrets"}}, func() client.Object {
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns}}
-	})
+	}).of("kept-copy-etcd-backup")
 	granted, held := operatorAt(k8s, previousRevision), operatorAt(k8s, revision)
 	if _, err := passOf(t, granted, ns, cp); !apistatus.Refused(err) {
 		t.Fatalf("a granted pass whose credentials copy is refused returned %v", err)
 	}
 	described := getControlPlane(t, ns, cp).Generation
-	expectReady(t, ns, cp, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses Secret kept-copy-etcd-backup; the reason is in Lodia's log; DatastoreClass kept-copy is held: Secret kept-copy-etcd-backup cannot be written", described)
-	heldRefused(t, held, ns, cp, quorum+"; the grant's write of Secret kept-copy-etcd-backup would be refused: the API server refuses the dry run; the reason is in Lodia's log", described)
+	expectReady(t, ns, cp, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses Secret kept-copy-etcd-backup: "+refused+"; DatastoreClass kept-copy is held: Secret kept-copy-etcd-backup cannot be written", described)
+	heldRefused(t, held, ns, cp, quorum+"; a dry run shows that the API server would refuse the next write of Secret kept-copy-etcd-backup: "+refused, described)
 	if got := string(getCopy(t, ns, cp).Data["accessKeyID"]); got != "spike-access" {
 		t.Errorf("the held pass left accessKeyID %s in the copy, want spike-access of the store the Etcd names", got)
 	}

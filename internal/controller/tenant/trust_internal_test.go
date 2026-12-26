@@ -29,8 +29,8 @@ import (
 
 const (
 	allBound     = "lodia:operator, lodia:cluster-admins and lodia:kubelet-api-admins are bound"
-	fileRefused  = "ConfigMap kube-system/extension-apiserver-authentication is refused by the tenant's API server; the reason is in Lodia's log"
-	bindingFails = "the tenant has not confirmed the bindings since its API server became ready; the error is in the log"
+	fileRefused  = "ConfigMap kube-system/extension-apiserver-authentication is refused by the tenant's API server: the test says so"
+	bindingFails = "the tenant has not confirmed the bindings since its API server became ready: ClusterRoleBinding lodia:operator: the connection was closed"
 )
 
 func accessReady(status metav1.ConditionStatus, reason, message string, generation int64) metav1.Condition {
@@ -257,7 +257,7 @@ func TestWhileTheLookWaitsTheBindingsAloneDecideAccessReady(t *testing.T) {
 	}{
 		{"a refused look", accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allBound+"; "+fileRefused, 1)},
 		{"a bound tenant", accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonBound, allBound, 1)},
-		{"a binding refused and missing", accessReady(metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, "ClusterRoleBinding lodia:operator is refused by the tenant's API server; the reason is in Lodia's log", 1)},
+		{"a binding refused and missing", accessReady(metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, "ClusterRoleBinding lodia:operator is refused by the tenant's API server: the test says so", 1)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			api := standInWithFile(t, answerEmpty, answerFile(""), answerFile(file))
@@ -412,12 +412,12 @@ func TestAnExpiredCertificateIsNeitherPutBackNorAReasonToWrite(t *testing.T) {
 
 func TestTheLookIsMadeWhileABindingIsRefused(t *testing.T) {
 	stamp := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
-	const binding = "ClusterRoleBinding lodia:kubelet-api-admins is refused by the tenant's API server"
+	const binding = "ClusterRoleBinding lodia:kubelet-api-admins is refused by the tenant's API server: the test says so"
 	file := pemOf(t, newTestCA(t, "client-ca@2", stamp, 24*time.Hour).Cert)
 	forbidden := answerStatus(http.StatusForbidden, metav1.StatusReasonForbidden)
 	bound := []metav1.Condition{accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonBound, allBound, 1)}
 	standing := func(generation int64) metav1.Condition {
-		return accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allBound+"; "+binding+"; the reason is in Lodia's log", generation)
+		return accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allBound+"; "+binding, generation)
 	}
 	for _, c := range []struct {
 		name     string
@@ -435,7 +435,7 @@ func TestTheLookIsMadeWhileABindingIsRefused(t *testing.T) {
 		{"after a wait for the API server at an earlier generation", []metav1.Condition{accessReady(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer, "waits", 1)}, refusingKubeletAPIAdmins, answerFile(file), standing(2), true},
 		{"on the first pass", nil, refusingKubeletAPIAdmins, answerFile(file), standing(2), true},
 		{"on the first pass, with the binding missing", nil, refusingMissingKubeletAPIAdmins, answerFile(file),
-			accessReady(metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, binding+"; the reason is in Lodia's log", 2), true},
+			accessReady(metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, binding, 2), true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			api := standInWithFile(t, c.bindings, c.read, nil)
@@ -459,7 +459,7 @@ func TestTheLookIsMadeWhileABindingIsRefused(t *testing.T) {
 func TestARefusedBindingIsNamedThoughTheLookGetsNoAnswer(t *testing.T) {
 	stamp := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 	kept := accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonBound, allBound, 1)
-	want := accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allBound+"; ClusterRoleBinding lodia:kubelet-api-admins is refused by the tenant's API server; the reason is in Lodia's log", 1)
+	want := accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allBound+"; ClusterRoleBinding lodia:kubelet-api-admins is refused by the tenant's API server: the test says so", 1)
 	api := standInWithFile(t, refusingKubeletAPIAdmins, unanswered, nil)
 	cp := rolledFor(stamp, kept)
 	secrets := secretsHolding(ownBundle(cp, stamp, pemOf(t, newTestCA(t, "client-ca@2", stamp, 24*time.Hour).Cert)))

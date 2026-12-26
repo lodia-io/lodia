@@ -311,19 +311,19 @@ func (r *Reconciler) probes(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	if internalCode != http.StatusOK {
 		log.Error(internalErr, "the probe of the in-namespace Service failed", "url", internal, "code", internalCode)
 		reason = lodiav1alpha1.ReasonInternalProbeFailed
-		fail(lodiav1alpha1.MetricProbeInternal, internalCut, lodiav1alpha1.MetricProbeInternal+": "+internal+" "+answered(internalCode))
+		fail(lodiav1alpha1.MetricProbeInternal, internalCut, lodiav1alpha1.MetricProbeInternal+": "+internal+" "+answered(internalCode, internalErr))
 	}
 	if apiCode != http.StatusOK {
 		log.Error(apiErr, "the probe of the public endpoint failed", "url", url, "code", apiCode)
-		fail(lodiav1alpha1.MetricProbeAPI, apiCut, lodiav1alpha1.MetricProbeAPI+": "+url+" "+answered(apiCode))
+		fail(lodiav1alpha1.MetricProbeAPI, apiCut, lodiav1alpha1.MetricProbeAPI+": "+url+" "+answered(apiCode, apiErr))
 	}
 	if gateway && tunnelCode != http.StatusOK {
 		log.Error(tunnelErr, "the probe through the tunnel failed", "tunnel", hostPort(e.Tunnel), "code", tunnelCode)
-		fail(lodiav1alpha1.MetricProbeTunnel, tunnelCut, lodiav1alpha1.MetricProbeTunnel+": "+url+" through "+hostPort(e.Tunnel)+" "+answered(tunnelCode))
+		fail(lodiav1alpha1.MetricProbeTunnel, tunnelCut, lodiav1alpha1.MetricProbeTunnel+": "+url+" through "+hostPort(e.Tunnel)+" "+answered(tunnelCode, tunnelErr))
 	}
 	if konnErr != nil {
 		log.Error(konnErr, "the TLS handshake with konnectivity failed", "address", hostPort(e.Konnectivity))
-		fail(lodiav1alpha1.MetricProbeKonnectivity, konnCut, lodiav1alpha1.MetricProbeKonnectivity+": "+hostPort(e.Konnectivity)+" did not complete a TLS handshake")
+		fail(lodiav1alpha1.MetricProbeKonnectivity, konnCut, lodiav1alpha1.MetricProbeKonnectivity+": "+hostPort(e.Konnectivity)+" did not complete a TLS handshake: "+apistatus.Why(konnErr))
 	}
 	if len(failed) > 0 {
 		return reason, strings.Join(failed, "; ")
@@ -334,9 +334,9 @@ func (r *Reconciler) probes(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	return "", url + " answered 200 at the public endpoint and through the tunnel " + hostPort(e.Tunnel) + ", and " + hostPort(e.Konnectivity) + " completed a TLS handshake"
 }
 
-func answered(code int) string {
-	if code == 0 {
-		return "did not answer"
+func answered(code int, err error) string {
+	if err != nil {
+		return "did not answer: " + apistatus.Why(err)
 	}
 	return fmt.Sprintf("answered %d", code)
 }

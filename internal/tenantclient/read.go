@@ -46,16 +46,9 @@ func (c *Client) Do(ctx context.Context, request *rest.Request) ([]byte, error) 
 
 const NoStatusMessage = "the answer is no Status Lodia can read"
 
-// Refused follows the name of an object in a message, and says who in the tenant refused it.
+// Refused follows the name of an object in a message.
 func Refused(err error) string {
-	name, denied := apistatus.Webhook(err)
-	switch {
-	case name == "":
-		return "is refused by the tenant's API server"
-	case denied:
-		return "is refused by the tenant's admission webhook " + name
-	}
-	return "is refused by the tenant's API server: its admission webhook " + name + " cannot be called"
+	return "is refused by the tenant's API server: " + apistatus.Why(err)
 }
 
 // noStatus is client-go's error without the tenant's text.

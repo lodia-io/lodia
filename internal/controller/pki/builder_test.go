@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -230,6 +231,8 @@ func TestAnObjectCreatedBesideATenantAtRestStartsItsRotation(t *testing.T) {
 	}
 }
 
+const overQuota = `not written yet: dev-kubelet-signer-next; apply Secret dev-kubelet-signer-next: secrets "dev-kubelet-signer-next" is forbidden: exceeded quota: secrets, requested: count/secrets=1, `
+
 func TestASecretQuotaHoldsTheStagedSignerUntilItGoes(t *testing.T) {
 	cp := discoveredControlPlane(t, "signer-quota")
 	publishDiscovered(t, cp, endpointHost)
@@ -246,7 +249,7 @@ func TestASecretQuotaHoldsTheStagedSignerUntilItGoes(t *testing.T) {
 	waitFor(t, 30*time.Second, func() bool {
 		c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
 		ips := parseTLS(t, secretsOf(t, cp)["dev-apiserver-serving"]).Cert.IPAddresses
-		return c != nil && c.Reason == lodiav1alpha1.ReasonIssuing && c.Message == "not written yet: dev-kubelet-signer-next; the error is in the log" &&
+		return c != nil && c.Reason == lodiav1alpha1.ReasonIssuing && strings.HasPrefix(c.Message, overQuota) &&
 			slices.ContainsFunc(ips, func(ip net.IP) bool { return ip.String() == moved })
 	})
 	time.Sleep(2 * time.Second)

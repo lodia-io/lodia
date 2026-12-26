@@ -20,8 +20,12 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
-// maxQuote is in characters.
-const maxQuote = 512
+const (
+	// maxQuote is in characters.
+	maxQuote = 512
+	// maxAnswers bounds how many a message quotes.
+	maxAnswers = 3
+)
 
 var (
 	// x509 names the time of its check, and net the port that asked, which differ at each try.
@@ -78,12 +82,44 @@ func OfSecret(err error) error {
 	return &apierrors.StatusError{ErrStatus: s}
 }
 
+// Refusal is an object that was refused, and why.
+type Refusal struct{ Object, Why string }
+
+// Refusals makes one message, which begins with lead, of the objects refused alike, and counts those past maxAnswers messages.
+func Refusals(lead string, all []Refusal) []string {
+	var whys, out []string
+	objects := map[string][]string{}
+	for _, r := range all {
+		if objects[r.Why] == nil {
+			whys = append(whys, r.Why)
+		}
+		objects[r.Why] = append(objects[r.Why], r.Object)
+	}
+	more := 0
+	for i, why := range whys {
+		if i < maxAnswers {
+			out = append(out, lead+strings.Join(objects[why], ", ")+": "+why)
+		} else {
+			more += len(objects[why])
+		}
+	}
+	if more > 0 {
+		out = append(out, "and "+strconv.Itoa(more)+" more")
+	}
+	return out
+}
+
 // split parts the steps that Lodia's errors name from the answer, or from the error of the library that got none.
 func split(err error) (string, error) {
 	cause := err
 	for {
-		switch cause.(type) {
+		switch each := cause.(type) {
 		case apierrors.APIStatus, net.Error, *tls.CertificateVerificationError:
+		case interface{ Unwrap() []error }:
+			if alone := each.Unwrap(); len(alone) == 1 {
+				cause = alone[0]
+				continue
+			}
 		default:
 			if next := errors.Unwrap(cause); next != nil {
 				cause = next

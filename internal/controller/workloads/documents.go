@@ -213,7 +213,7 @@ func (p *Parts) failed(pub *publication, unpublished, name string, err error) (*
 	case apierrors.HasStatusCause(err, corev1.NamespaceTerminatingCause):
 		pub.unserved = fmt.Sprintf("%s: the namespace %s is being deleted", unpublished, p.DiscoveryNamespace)
 	case apistatus.Refused(err):
-		pub.unserved = fmt.Sprintf("%s: the API server refuses ConfigMap %s/%s; the reason is in Lodia's log", unpublished, p.DiscoveryNamespace, name)
+		pub.unserved = fmt.Sprintf("%s: the API server refuses ConfigMap %s/%s: %s", unpublished, p.DiscoveryNamespace, name, apistatus.Why(err))
 	}
 	return pub, err
 }

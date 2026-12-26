@@ -249,7 +249,7 @@ func TestADayAfterItsStartABackupEnds(t *testing.T) {
 			return nil, errors.New("dial tcp 10.0.0.9:2379: connect: connection refused")
 		}
 		created := createBackup(t, src.ns, "unanswered-seal", nil)
-		backup := passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "sealing"))
+		backup := passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "writing its seal into the etcd of src"))
 		later(r, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
 		passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed,
 			"not copied within 24h0m0s of its start: connect to the etcd of Etcd src-etcd: dial tcp 10.0.0.9:2379: connect: connection refused; create another Backup"))
@@ -260,7 +260,7 @@ func TestADayAfterItsStartABackupEnds(t *testing.T) {
 		backup := src.toCopy(t, r)
 		r.Reader = unreadableSecret{Reader: r.Reader, name: lodiav1alpha1.EtcdBackupSecret.Name(sourceName)}
 		later(r, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
-		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf("not copied within 24h0m0s of its start: %v; create another Backup", errUnreadable)))
+		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf("not copied within 24h0m0s of its start: read Secret src-etcd-backup: %v; create another Backup", errUnreadable)))
 	})
 	t.Run("with its copy", func(t *testing.T) {
 		r := src.reconciler(cached)
@@ -321,7 +321,7 @@ func TestADayAfterItsStartABackupEnds(t *testing.T) {
 		r.Reader = unreadableJobs{r.Reader}
 		later(r, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
 		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted,
-			fmt.Sprintf("and not rehearsed: no rehearsal answered within 24h0m0s of its start: %v", errJobUnread)))
+			fmt.Sprintf("and not rehearsed: no rehearsal answered within 24h0m0s of its start: read Job %s: %v", job.Name, errJobUnread)))
 	})
 	t.Run("with its copy, and a Job answered none that cannot be read", func(t *testing.T) {
 		r := src.reconciler(cached)
@@ -332,7 +332,7 @@ func TestADayAfterItsStartABackupEnds(t *testing.T) {
 		r.Reader = unreadableJobs{r.Reader}
 		later(r, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
 		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted,
-			fmt.Sprintf("and not rehearsed: no rehearsal answered within 24h0m0s of its start: %v", errJobUnread)))
+			fmt.Sprintf("and not rehearsed: no rehearsal answered within 24h0m0s of its start: read Job %s: %v", job.Name, errJobUnread)))
 	})
 	t.Run("with its copy, and a Job that waits for a place", func(t *testing.T) {
 		src := newSource(t, nil, nil)
@@ -550,13 +550,13 @@ func TestABackupStartsOnceItsMembersSaveWhereTheEtcdNamesAndItsAPIServersRunTheT
 		t.Fatal("a Backup started while its members or API servers were elsewhere")
 	}
 	setAPIServers(t, src.ns, sourceName, "v1.38.0")
-	started := passes(t, r, src.ns, "b", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "sealing"))
+	started := passes(t, r, src.ns, "b", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "writing its seal into the etcd of src"))
 	if started.Status.KubernetesVersion != "v1.38.0" {
 		t.Errorf("status.kubernetesVersion is %q, want the API servers' v1.38.0", started.Status.KubernetesVersion)
 	}
 	setAPIServers(t, src.ns, sourceName, "")
 	createBackup(t, src.ns, "c", nil)
-	if started := passes(t, r, src.ns, "c", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "sealing")); started.Status.KubernetesVersion != "v1.38.1" {
+	if started := passes(t, r, src.ns, "c", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "writing its seal into the etcd of src")); started.Status.KubernetesVersion != "v1.38.1" {
 		t.Errorf("with no version from the API servers status.kubernetesVersion is %q, want the target's v1.38.1", started.Status.KubernetesVersion)
 	}
 }
@@ -606,7 +606,7 @@ func TestTheSourceAfterTheCopy(t *testing.T) {
 	}
 }
 
-func TestAReadErrorAfterTheKeysEndsThePassAndNothingElse(t *testing.T) {
+func TestAReadErrorAfterTheKeysEndsThePassAndIsToldUnderTheReasonThatStands(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name, secret string
@@ -631,9 +631,22 @@ func TestAReadErrorAfterTheKeysEndsThePassAndNothingElse(t *testing.T) {
 			if _, err := reconcileBackup(blind, src.ns, backup.Name); !errors.Is(err, errUnreadable) {
 				t.Errorf("a pass that cannot read %s returned %v, want its error", c.secret, err)
 			}
-			if err := readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for the StatefulSet of Etcd src-etcd")(getBackup(t, src.ns, backup.Name)); err != nil {
+			told := getBackup(t, src.ns, backup.Name)
+			if err := readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "the next step failed and is tried again: read Secret "+c.secret+": "+errUnreadable.Error())(told); err != nil {
 				t.Error(err)
 			}
+			if _, err := reconcileBackup(blind, src.ns, backup.Name); !errors.Is(err, errUnreadable) {
+				t.Errorf("the next pass that cannot read %s returned %v, want its error", c.secret, err)
+			}
+			if again := getBackup(t, src.ns, backup.Name); again.ResourceVersion != told.ResourceVersion {
+				t.Errorf("a second pass with the same fault wrote the Backup again: %+v", again.Status.Conditions)
+			}
+			passes(t, src.reconciler(cached), src.ns, backup.Name, func(b *lodiav1alpha1.Backup) error {
+				if ready := meta.FindStatusCondition(b.Status.Conditions, lodiav1alpha1.ConditionReady); strings.Contains(ready.Message, "failed and is tried again") {
+					return errors.New(ready.Message)
+				}
+				return nil
+			})
 		})
 	}
 }

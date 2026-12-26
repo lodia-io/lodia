@@ -31,6 +31,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/ownership"
@@ -380,9 +381,11 @@ func refusing(ctx context.Context, a tenantAPI, previous, refused metav1.Conditi
 	return new(standing(previous, refused)), nil
 }
 
-// maxRefused bounds what a message names of each kind.
 // The tenant's administrator can write an inventory that brings maxEntries refused prunes, which would pass the bound of a message.
-const maxRefused = 10
+const (
+	maxRefused = 3
+	maxForeign = 10
+)
 
 // refusal takes failures and others, which the pass met itself, and tried, the writes that a dry run found refused.
 func refusal(cp *lodiav1alpha1.ControlPlane, conditionType string, failures []*failure, others []foreignObject, tried []*failure) metav1.Condition {
@@ -395,18 +398,18 @@ func refusal(cp *lodiav1alpha1.ControlPlane, conditionType string, failures []*f
 		if more := len(failures) - maxRefused; more > 0 {
 			named = append(named, fmt.Sprintf("%d more objects are refused", more))
 		}
-		parts = append(parts, strings.Join(named, "; ")+"; the reason is in Lodia's log")
+		parts = append(parts, named...)
 	}
 	if len(others) > 0 {
-		named := make([]string, 0, maxRefused+1)
-		for _, o := range others[:min(len(others), maxRefused)] {
+		named := make([]string, 0, maxForeign+1)
+		for _, o := range others[:min(len(others), maxForeign)] {
 			named = append(named, o.String()+" exists and is not Lodia's: "+o.owners())
 		}
 		ending := "; delete it or disable the addon"
 		if len(others) > 1 {
 			ending = "; delete them or disable their addons"
 		}
-		if more := len(others) - maxRefused; more > 0 {
+		if more := len(others) - maxForeign; more > 0 {
 			named = append(named, fmt.Sprintf("%d more objects are another owner's", more))
 		}
 		parts = append(parts, strings.Join(named, "; ")+ending)
@@ -414,12 +417,12 @@ func refusal(cp *lodiav1alpha1.ControlPlane, conditionType string, failures []*f
 	if len(tried) > 0 {
 		named := make([]string, 0, maxRefused+1)
 		for _, f := range tried[:min(len(tried), maxRefused)] {
-			named = append(named, "the grant's write of "+f.entry.String()+" would be refused: the dry run "+f.verdict)
+			named = append(named, "a dry run shows that the tenant would refuse the next write of "+f.entry.String()+": "+apistatus.Why(f.err))
 		}
 		if more := len(tried) - maxRefused; more > 0 {
-			named = append(named, fmt.Sprintf("%d more writes of the grant would be refused", more))
+			named = append(named, fmt.Sprintf("%d more writes would be refused", more))
 		}
-		parts = append(parts, strings.Join(named, "; ")+"; the reason is in Lodia's log")
+		parts = append(parts, named...)
 	}
 	reason := lodiav1alpha1.ReasonRefused
 	// What the pass met itself gives the reason before what a dry run found.
@@ -438,11 +441,14 @@ func joined(failures []*failure) error {
 }
 
 // outcome also says whether the tenant answered.
-func outcome(err error) (string, string, bool) {
+func outcome(err error) (reason, message string, answered bool) {
 	if f, ok := errors.AsType[*failure](err); ok && f.verdict != "" {
-		return f.reason, f.entry.String() + " " + f.verdict + "; the reason is in Lodia's log", true
+		return f.reason, f.entry.String() + " " + f.verdict, true
 	}
-	return lodiav1alpha1.ReasonApplying, "the tenant's API server does not answer; the error is in Lodia's log", false
+	if err != nil {
+		message = "the last request to the tenant's API server failed: " + apistatus.Failure(err)
+	}
+	return lodiav1alpha1.ReasonApplying, message, false
 }
 
 // wait is the addons'. It writes access with them, where that waits, too.

@@ -96,8 +96,8 @@ func TestKonnectivitysServiceIsRefusedAndHeldAsTheAPIServersIs(t *testing.T) {
 		services []string
 		message  string
 	}{
-		{"konnectivity's refused", []string{"dev-konnectivity"}, "the API server refuses Service dev-konnectivity; the reason is in Lodia's log"},
-		{"both refused", []string{"dev-kube-apiserver", "dev-konnectivity"}, "the API server refuses Service dev-konnectivity, Service dev-kube-apiserver; the reason is in Lodia's log"},
+		{"konnectivity's refused", []string{"dev-konnectivity"}, refusedAs("Service", "dev-konnectivity", "services")},
+		{"both refused", []string{"dev-kube-apiserver", "dev-konnectivity"}, refusedAs("Service", "dev-konnectivity", "services") + "; " + refusedAs("Service", "dev-kube-apiserver", "services")},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp := pausedFromTheStart(t, atLBAddress, konnectivityAt(lbAddress))
@@ -152,7 +152,7 @@ func TestAHeldPassCreatesKonnectivitysServiceOnlyWhenMissingAndTriesIt(t *testin
 		t.Fatalf("the refused pass returned %v", err)
 	}
 	if refused := meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady); refused.Status != metav1.ConditionTrue || refused.Reason != lodiav1alpha1.ReasonRefused || refused.ObservedGeneration != taken ||
-		refused.Message != both+"; the API server refuses Service dev-konnectivity; the reason is in Lodia's log" {
+		refused.Message != both+"; "+refusedAs("Service", "dev-konnectivity", "services") {
 		t.Fatalf("after the refused pass LoadBalancerReady is %+v, want True Refused over both stored Services' load balancers at generation %d", refused, taken)
 	}
 	if err := heldPass(t, operatorAt(refusing, next), cp); !apistatus.Refused(err) {
@@ -162,7 +162,7 @@ func TestAHeldPassCreatesKonnectivitysServiceOnlyWhenMissingAndTriesIt(t *testin
 		t.Fatalf("a held pass applied the source ranges %v to konnectivity's Service", svc.Spec.LoadBalancerSourceRanges)
 	}
 	held := meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady)
-	if want := both + "; the grant's write of Service dev-konnectivity would be refused: the API server refuses the dry run; the reason is in Lodia's log"; held.Status != metav1.ConditionTrue || held.Reason != lodiav1alpha1.ReasonRefused || held.Message != want || held.ObservedGeneration != taken {
+	if want := both + "; " + triedAs("Service", "dev-konnectivity", "services"); held.Status != metav1.ConditionTrue || held.Reason != lodiav1alpha1.ReasonRefused || held.Message != want || held.ObservedGeneration != taken {
 		t.Errorf("a held pass that left both Services as stored wrote LoadBalancerReady %+v, want True Refused %q at generation %d", held, want, taken)
 	}
 

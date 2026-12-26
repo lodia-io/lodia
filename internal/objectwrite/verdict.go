@@ -13,9 +13,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/apistatus"
 )
-
-const inTheLog = "; the reason is in Lodia's log"
 
 // verdict is how the last write or dry run of an object ended.
 type verdict struct {
@@ -37,7 +36,7 @@ func (p *Pass) judge(o Object, result Result) {
 	case result.Owner != nil:
 		v.reason, v.why = lodiav1alpha1.ReasonObjectsControlledElsewhere, keptBy(result)
 	case result.Refused != nil:
-		v.reason, v.why = lodiav1alpha1.ReasonRefused, cmp.Or(result.Why, inTheLog)
+		v.reason, v.why = lodiav1alpha1.ReasonRefused, cmp.Or(result.Why, apistatus.Why(result.Refused))
 	case result.Failed != nil:
 		return
 	// The grant sends other content than what this pass has, and only a dry run tells of that.
@@ -122,8 +121,15 @@ func (p *Pass) Refused() (stands bool) {
 // refusals are the conditions that verdicts make, one for each reason.
 func refusals(verdicts []verdict) []metav1.Condition {
 	var kept, untried, webhooks []string
+	var written, tried []apistatus.Refusal
 	for _, v := range verdicts {
 		switch v.reason {
+		case lodiav1alpha1.ReasonRefused:
+			if refused := (apistatus.Refusal{Object: v.name, Why: v.why}); v.tried {
+				tried = append(tried, refused)
+			} else {
+				written = append(written, refused)
+			}
 		case lodiav1alpha1.ReasonObjectsControlledElsewhere:
 			kept = append(kept, v.why)
 		case lodiav1alpha1.ReasonRefusedBeforeHold:
@@ -133,8 +139,8 @@ func refusals(verdicts []verdict) []metav1.Condition {
 			}
 		}
 	}
-	messages := append(refusedAs(verdicts, false, "the API server refuses ", ""),
-		refusedAs(verdicts, true, "the grant's write of ", " would be refused: the API server refuses the dry run")...)
+	messages := append(apistatus.Refusals("the API server refuses ", written),
+		apistatus.Refusals("a dry run shows that the API server would refuse the next write of ", tried)...)
 	var out []metav1.Condition
 	if len(messages) > 0 {
 		out = append(out, metav1.Condition{Reason: lodiav1alpha1.ReasonRefused, Message: strings.Join(messages, "; ")})
@@ -144,25 +150,6 @@ func refusals(verdicts []verdict) []metav1.Condition {
 	}
 	if len(untried) > 0 {
 		out = append(out, metav1.Condition{Reason: lodiav1alpha1.ReasonRefusedBeforeHold, Message: "the grant's write of " + strings.Join(untried, ", ") + " cannot be tried: " + strings.Join(webhooks, ", ")})
-	}
-	return out
-}
-
-// refusedAs makes one message of all the refusals that end alike.
-func refusedAs(verdicts []verdict, tried bool, before, after string) []string {
-	var whys, out []string
-	names := map[string][]string{}
-	for _, v := range verdicts {
-		if v.reason != lodiav1alpha1.ReasonRefused || v.tried != tried {
-			continue
-		}
-		if len(names[v.why]) == 0 {
-			whys = append(whys, v.why)
-		}
-		names[v.why] = append(names[v.why], v.name)
-	}
-	for _, why := range whys {
-		out = append(out, before+strings.Join(names[why], ", ")+after+why)
 	}
 	return out
 }

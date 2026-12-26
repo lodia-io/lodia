@@ -286,7 +286,7 @@ func (r *Reconciler) act(ctx context.Context, record *lodiav1alpha1.ControlPlane
 		out.datastore = r.Datastore.Build(ctx, record, out.writes, &t.datastore, seen.etcd, seen.secrets, out.answered)
 	})
 	within(ctx, partTimeout, func(ctx context.Context) {
-		out.deployed = r.Parts.Deploy(ctx, record, out.writes, &t.workloads, out.exposed, out.answered.Answer, out.datastore.Serves())
+		out.deployed = r.Parts.Deploy(ctx, record, out.writes, &t.workloads, out.exposed, out.answered, out.datastore.Serves())
 	})
 	out.err = errors.Join(out.exposed.Err, out.answered.Err, out.datastore.Err, out.deployed.Err)
 	// After the last write of every part, so that a webhook that hangs holds up none of them.

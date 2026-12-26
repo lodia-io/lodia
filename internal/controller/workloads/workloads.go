@@ -81,7 +81,7 @@ var (
 
 // Parts are those of a pass that write a ControlPlane's workloads: Expose, and then Deploy with what that found, or End for one that is being deleted.
 // A part that waits or fails stops nothing but itself.
-// Messages are built from the state alone, never from an error, so a pass that changes nothing writes nothing.
+// A message quotes an error through apistatus, which leaves out what differs from try to try, so a pass that changes nothing writes nothing.
 type Parts struct {
 	client.Client
 	// Reader reads past the cache, which holds of most kinds only what carries Lodia's label.
@@ -277,7 +277,7 @@ func (d *Deployed) Lay(next *lodiav1alpha1.ControlPlane, writes *objectwrite.Pas
 
 // Deploy writes the rest: the public documents, the files, the NetworkPolicies, the Deployments and their budgets.
 // The Deployments wait for the certificates, and until etcd serves.
-func (p *Parts) Deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, exposed *Exposed, certificates *pki.Answer, serves bool) *Deployed {
+func (p *Parts) Deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, exposed *Exposed, certificates *pki.Answered, serves bool) *Deployed {
 	out := &Deployed{generation: cp.Generation, apiServer: finding{conditionType: lodiav1alpha1.ConditionAPIServerReady}}
 	out.Err = p.deploy(ctx, cp, writes, memory, exposed, certificates, serves, out)
 	return out
@@ -340,8 +340,9 @@ type inputs struct {
 	images      versions.Images
 	// target says why there is no version to render, and report that the API server runs none that Lodia knows (imagesOf).
 	target, report string
-	// certificates is nil where this process has no answer yet, and hashes are of its Secrets.
+	// certificates is nil where this process has no answer yet, for which unread is the reason, and hashes are of its Secrets.
 	certificates *pki.Answer
+	unread       error
 	hashes       map[string]string
 	// reduction is the time of the last loss of client trust.
 	reduction *metav1.Time
@@ -350,8 +351,8 @@ type inputs struct {
 	note       string
 }
 
-func (p *Parts) read(ctx context.Context, cp *lodiav1alpha1.ControlPlane, certificates *pki.Answer, now time.Time) (*inputs, error) {
-	in := &inputs{certificates: certificates}
+func (p *Parts) read(ctx context.Context, cp *lodiav1alpha1.ControlPlane, certificates *pki.Answered, now time.Time) (*inputs, error) {
+	in := &inputs{certificates: certificates.Answer, unread: certificates.Err}
 	var err error
 	if in.deployments, err = p.controlled(ctx, cp); err != nil {
 		return nil, err
@@ -361,10 +362,10 @@ func (p *Parts) read(ctx context.Context, cp *lodiav1alpha1.ControlPlane, certif
 	if a := cp.Spec.Addons; in.target == "" && a != nil && a.Konnectivity != nil {
 		in.images = versions.PinKonnectivity(in.images, a.Konnectivity.Version)
 	}
-	if certificates != nil {
-		in.hashes = certificates.Hashes
+	if in.certificates != nil {
+		in.hashes = in.certificates.Hashes
 	}
-	in.reduction = trustReduction(certificates, in.deployments[apiServer])
+	in.reduction = trustReduction(in.certificates, in.deployments[apiServer])
 	in.unreleased, in.note, err = p.release(ctx, cp)
 	return in, err
 }
@@ -380,7 +381,7 @@ func (in *inputs) awaited(cp *lodiav1alpha1.ControlPlane, exposed *Exposed, serv
 	case in.target != "":
 		return waiting(lodiav1alpha1.ReasonWaitingForTarget, in.target)
 	case in.certificates == nil:
-		return waiting(lodiav1alpha1.ReasonWaitingForCertificates, "the Secrets of ControlPlane "+cp.Name+" could not be read; the error is in the log")
+		return waiting(lodiav1alpha1.ReasonWaitingForCertificates, "the Secrets of this ControlPlane could not be read: "+apistatus.Failure(in.unread))
 	case in.certificates.Certificates.Status != metav1.ConditionTrue || in.certificates.Generation != cp.Generation:
 		return waiting(lodiav1alpha1.ReasonWaitingForCertificates, fmt.Sprintf("%s is not True for generation %d", lodiav1alpha1.ConditionCertificatesReady, cp.Generation))
 	case !serves:
@@ -399,14 +400,14 @@ func (in *inputs) hashed(cp string) bool {
 	return true
 }
 
-func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, exposed *Exposed, certificates *pki.Answer, serves bool, out *Deployed) error {
+func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, exposed *Exposed, certificates *pki.Answered, serves bool, out *Deployed) error {
 	found, held := &out.apiServer.found, p.Held(cp)
 	in, err := p.read(ctx, cp, certificates, time.Now())
 	if err != nil {
 		return err
 	}
 	// Decided before anything that can wait, since a wait reports them, too.
-	pub, pubErr := p.publish(ctx, cp, writes, memory, certificates, in.issuers.wanted, in.issuers.list(), in.issuers.now)
+	pub, pubErr := p.publish(ctx, cp, writes, memory, in.certificates, in.issuers.wanted, in.issuers.list(), in.issuers.now)
 	in.issuers.unpublished, in.issuers.documents = pub.waits, pub.unserved
 	plan := planIssuers(in.issuers)
 	awaited := in.awaited(cp, exposed, serves)

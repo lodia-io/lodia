@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/contract"
 )
 
@@ -157,7 +158,7 @@ func (t *tenant) putBack() string {
 	return fmt.Sprintf("; put a Secret of this ControlPlane's back labelled %s=%s, with metadata.ownerReferences naming it, UID %s, as its controller", lodiav1alpha1.ControlPlaneLabel, t.cp.Name, t.cp.UID)
 }
 
-// certificatesReady counts a failed write as what it would have changed, and leaves its error to the log.
+// certificatesReady counts a failed write as what it would have changed.
 func (t *tenant) certificatesReady() metav1.Condition {
 	c := metav1.Condition{Type: lodiav1alpha1.ConditionCertificatesReady, Status: metav1.ConditionFalse}
 	switch {
@@ -177,7 +178,7 @@ func (t *tenant) certificatesReady() metav1.Condition {
 	case len(t.pending) > 0 || t.signerLost:
 		var issuing []string
 		if len(t.pending) > 0 {
-			issuing = append(issuing, "not written yet: "+listed(t.pending)+"; the error is in the log")
+			issuing = append(issuing, "not written yet: "+listed(t.pending)+"; "+apistatus.Failure(t.writeErr))
 		}
 		if t.signerLost {
 			issuing = append(issuing, t.stagedSigner())

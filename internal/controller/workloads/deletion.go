@@ -25,9 +25,9 @@ import (
 type Ending struct {
 	// Ended says that none of them runs any more, so that their etcd may go.
 	Ended bool
-	// Refused names what the API server refused to change.
+	// Refused is what the API server refused to change.
 	// That is no error: beside one a pass returns no time to come back, and the back-off would stretch every wait after it.
-	Refused []string
+	Refused []apistatus.Refusal
 	Err     error
 }
 
@@ -49,7 +49,7 @@ func (e *Ending) take(ctx context.Context, object string, err error) {
 	switch {
 	case apistatus.Refused(err):
 		logf.FromContext(ctx).Error(err, "the API server refuses a step of the deletion", "object", object)
-		e.Refused = append(e.Refused, object)
+		e.Refused = append(e.Refused, apistatus.Refusal{Object: object, Why: apistatus.Why(err)})
 	case err != nil:
 		e.Err = errors.Join(e.Err, fmt.Errorf("%s: %w", object, err))
 	}

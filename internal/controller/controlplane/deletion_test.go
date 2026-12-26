@@ -353,7 +353,7 @@ func TestARefusalToEndTheAPIServersIsToldAndHoldsTheEtcdForTwoMinutes(t *testing
 					return nil
 				}
 				tries++
-				return apierrors.NewForbidden(schema.GroupResource{}, "", fmt.Errorf("denied by request %d", tries))
+				return apierrors.NewForbidden(schema.GroupResource{}, "", errors.New("denied by a policy"))
 			}}
 			b, clock := operatorWithClock(requests.Writes(k8s))
 			doom(t, b, cp)
@@ -365,7 +365,7 @@ func TestARefusalToEndTheAPIServersIsToldAndHoldsTheEtcdForTwoMinutes(t *testing
 			}
 			passes(time.Minute)
 			_, object, _ := strings.Cut(refused, " ")
-			words := apiServersFirst + "; the API server refuses " + object + "; the reason is in Lodia's log"
+			words := apiServersFirst + "; the API server refuses Lodia's write of " + object + ": forbidden: denied by a policy"
 			if c := condition(t, cp, lodiav1alpha1.ConditionDatastoreReady); c.Reason != lodiav1alpha1.ReasonDeleting || c.Message != words {
 				t.Errorf("DatastoreReady is %+v, want Deleting: %s", c, words)
 			}

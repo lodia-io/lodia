@@ -1142,7 +1142,7 @@ func TestATenantThatAnswersEveryRequestSlowlyHasItsPassEndedByTheMinuteAndItsSta
 					continue
 				}
 				expectNow(t, cp, conditionType, metav1.ConditionFalse, lodiav1alpha1.ReasonApplying)
-				if got := condition(t, cp, conditionType); !strings.Contains(got.Message, "does not answer") {
+				if got := condition(t, cp, conditionType); !strings.HasPrefix(got.Message, "the last request to the tenant's API server failed: ") || !strings.HasSuffix(got.Message, ": timed out") {
 					t.Errorf("%s says %q", conditionType, got.Message)
 				}
 			}

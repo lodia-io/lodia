@@ -4,10 +4,18 @@
 package datastore_test
 
 import (
+	"context"
 	"fmt"
+	"net/http"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -71,4 +79,69 @@ func TestAMessageOfItsOwnBringsNoPassOverABackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitBackup(t, ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane src"))
+}
+
+func TestADenialInOtherWordsAtEachTryIsRetriedByTheBackOffAlone(t *testing.T) {
+	t.Parallel()
+	t.Run("the builder", func(t *testing.T) {
+		ns := namespace(t)
+		const name = "counted"
+		denials := countDenials(t, "etcds", &druidv1alpha1.Etcd{
+			ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns}, Spec: druidv1alpha1.EtcdSpec{Replicas: 1, Labels: map[string]string{"app": "etcd"}},
+		})
+		createClass(t, newClass("counts", "Retain"))
+		create(t, controlPlane(ns, name, "counts"))
+		retriedMoreRarely(t, denials, func(last string) error {
+			c := meta.FindStatusCondition(getControlPlane(t, ns, name).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
+			if c == nil || c.Reason != lodiav1alpha1.ReasonRefused || !strings.HasSuffix(c.Message, last) {
+				return fmt.Errorf("DatastoreReady is %+v, want it Refused with %q", c, last)
+			}
+			return nil
+		})
+	})
+	t.Run("the Backup controller", func(t *testing.T) {
+		src := newSource(t, nil, nil)
+		denials := countDenials(t, "etcdopstasks", &druidv1alpha1.EtcdOpsTask{
+			ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: src.ns},
+			Spec:       druidv1alpha1.EtcdOpsTaskSpec{EtcdName: new("probe"), Config: druidv1alpha1.EtcdOpsTaskConfig{OnDemandSnapshot: &druidv1alpha1.OnDemandSnapshotConfig{Type: druidv1alpha1.OnDemandSnapshotTypeFull}}},
+		})
+		runBackupReconciler(t, src)
+		backup := createBackup(t, src.ns, "counted", nil)
+		retriedMoreRarely(t, denials, func(last string) error {
+			return readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, last)(getBackup(t, src.ns, backup.Name))
+		})
+	})
+}
+
+func countDenials(t *testing.T, resource string, probe client.Object) *atomic.Int32 {
+	t.Helper()
+	denials := new(atomic.Int32)
+	hook := testenv.DenyingWith(t, http.StatusForbidden, func() string { return fmt.Sprintf("denial %d", denials.Add(1)) })
+	configuration := testenv.RefusingWebhook(hook, admissionregistrationv1.RuleWithOperations{
+		Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
+		Rule:       admissionregistrationv1.Rule{APIGroups: []string{druidv1alpha1.SchemeGroupVersion.Group}, APIVersions: []string{druidv1alpha1.SchemeGroupVersion.Version}, Resources: []string{resource}},
+	}, &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: probe.GetNamespace()}})
+	create(t, configuration)
+	t.Cleanup(func() { _ = client.IgnoreNotFound(k8s.Delete(context.Background(), configuration)) })
+	testenv.Eventually(t, func() error {
+		if err := k8s.Create(t.Context(), probe.DeepCopyObject().(client.Object), client.DryRunAll); !apierrors.IsForbidden(err) {
+			return fmt.Errorf("the webhook denies no %s yet: %w", resource, err)
+		}
+		return nil
+	})
+	return denials
+}
+
+func retriedMoreRarely(t *testing.T, denials *atomic.Int32, told func(last string) error) {
+	t.Helper()
+	count, since := denials.Load(), time.Now()
+	testenv.Eventually(t, func() error {
+		if now := denials.Load(); now != count {
+			count, since = now, time.Now()
+		}
+		if time.Since(since) < 3*time.Second {
+			return fmt.Errorf("denial %d came less than 3 seconds ago", count)
+		}
+		return told(fmt.Sprintf("denied the request: denial %d", count))
+	})
 }

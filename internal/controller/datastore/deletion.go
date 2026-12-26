@@ -37,7 +37,7 @@ const apiServersEndWithin = 2 * time.Minute
 // Finalize takes the next step of the deletion of cp.
 // Each step that a later one goes by is answered first, and taken once it is on record.
 // So where the snapshots are is known once the Etcd that names the place is gone, and a pass that runs again after a conflict finds nothing left to delete.
-func (r *Part) Finalize(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, apiServersEnded bool, refused []string) *Built {
+func (r *Part) Finalize(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, apiServersEnded bool, refused []apistatus.Refusal) *Built {
 	if !controllerutil.ContainsFinalizer(cp, lodiav1alpha1.DatastoreFinalizer) {
 		// A person removed it. In a foreground deletion the copy would then keep the ControlPlane, its owner.
 		copied, err := r.KeptCopy(ctx, r.Client, client.ObjectKeyFromObject(cp))
@@ -77,19 +77,19 @@ func (b *Built) deletes(message string) {
 	b.found.Awaited = new(notReady(lodiav1alpha1.ReasonDeleting, "the ControlPlane is being deleted: "+message))
 }
 
-// tellRefused ends the message with the objects, and has the pass come back, since no event tells of the end of a refusal.
+// tellRefused ends the message with the refusals, and has the pass come back, since no event tells of the end of one.
 // In Found.Refused its reason would take the place of Deleting, by which Ready quotes the message.
-func (b *Built) tellRefused(objects []string) {
-	if len(objects) == 0 {
+func (b *Built) tellRefused(refused []apistatus.Refusal) {
+	if len(refused) == 0 {
 		return
 	}
 	b.Again = consistency.Soonest(b.Again, time.Minute)
 	if b.found.Awaited != nil {
-		b.found.Awaited.Message += "; the API server refuses " + strings.Join(objects, ", ") + "; the reason is in Lodia's log"
+		b.found.Awaited.Message += "; " + strings.Join(apistatus.Refusals("the API server refuses Lodia's write of ", refused), "; ")
 	}
 }
 
-// unwritten is a write that failed, with its object: a message names that alone, since the answer may differ at each try.
+// unwritten is a write that failed, with its object.
 type unwritten struct {
 	error
 	object string
@@ -104,19 +104,19 @@ func writeOf(object string, err error) error {
 	return unwritten{err, object}
 }
 
-func refusedIn(err error) []string {
+func refusedIn(err error) []apistatus.Refusal {
 	if joined, ok := errors.AsType[interface {
 		error
 		Unwrap() []error
 	}](err); ok {
-		var objects []string
+		var refused []apistatus.Refusal
 		for _, each := range joined.Unwrap() {
-			objects = append(objects, refusedIn(each)...)
+			refused = append(refused, refusedIn(each)...)
 		}
-		return objects
+		return refused
 	}
 	if write, ok := errors.AsType[unwritten](err); ok && apistatus.Refused(write) {
-		return []string{write.object}
+		return []apistatus.Refusal{{Object: write.object, Why: apistatus.Why(write)}}
 	}
 	return nil
 }

@@ -319,7 +319,7 @@ func TestAServiceOfNobodysWhoseAdoptionIsRefusedIsNotThere(t *testing.T) {
 	if next.Status.Endpoint != (lodiav1alpha1.EndpointStatus{}) {
 		t.Errorf("status.endpoint is %+v by the address of a Service that is not this ControlPlane's", next.Status.Endpoint)
 	}
-	const refused = "the API server refuses Service dev-konnectivity, Service dev-kube-apiserver; the reason is in Lodia's log"
+	const refused = "the API server refuses Service dev-konnectivity, Service dev-kube-apiserver: services is forbidden: denied by a policy"
 	if ready := meta.FindStatusCondition(next.Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady); ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != lodiav1alpha1.ReasonRefused || ready.Message != refused {
 		t.Errorf("LoadBalancerReady is %+v, want False Refused %q", ready, refused)
 	}
