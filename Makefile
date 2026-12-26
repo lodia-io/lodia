@@ -319,7 +319,7 @@ verify-release: ## the release's images built with no push, the check that lodia
 	$(MAKE) --no-print-directory release-render-check CHART=$(RELEASE_DIR)/lodia-$(CHART_VERSION).tgz RELEASE_DIR=$(RELEASE_DIR)
 
 .PHONY: site
-site: ## build docs.lodia.io into $(SITE_DIR)/site from docs/ as it is in the tree, with the links that leave it at SITE_COMMIT; a link, an anchor or a picture that leads nowhere fails it, and so does an address of the site, in any file of the tree, that names no page or heading of docs/
+site: ## build docs.lodia.io into $(SITE_DIR)/site from docs/ as it is in the tree, with the links that leave it at SITE_COMMIT; a link, an anchor or a picture that leads nowhere fails it, and so does an address of the site, in any file of the tree, that names no page or heading of docs/, and a search_title of docs/ that no page shows
 	rm -rf $(SITE_DIR) && mkdir -p $(SITE_DIR)/hack
 	go run ./hack/sitelinks $(SITE_COMMIT) $(SITE_DIR)/docs $$(git grep --untracked -lIF 'https://docs.lodia.io/' -- . ':!hack/sitelinks' ':!docs/robots.txt')
 	cp mkdocs.yml $(SITE_DIR) && cp -R hack/site $(SITE_DIR)/hack
@@ -327,6 +327,7 @@ site: ## build docs.lodia.io into $(SITE_DIR)/site from docs/ as it is in the tr
 	echo "$(MERMAID_SHA256)  $(SITE_DIR)/docs/assets/mermaid.min.js" | $(SHA256) --check --strict
 	python3 -m venv $(SITE_DIR)/venv && $(SITE_DIR)/venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r hack/site/requirements.txt
 	$(SITE_DIR)/venv/bin/zensical build --strict -f $(SITE_DIR)/mkdocs.yml
+	grep -rhoE '^search_title: "[^"]+"' docs | cut -d'"' -f2 | while IFS= read -r title; do grep -rqF "<title>$$title - Lodia</title>" $(SITE_DIR)/site || { echo "no page of the site has the title $$title - Lodia"; exit 1; }; done
 
 .PHONY: verify
 verify: ## the check that says a change is done

@@ -1,4 +1,5 @@
 ---
+search_title: "Hosted control plane for nodes behind NAT or a firewall"
 description: "How nodes behind NAT or a firewall reach a hosted control plane: they open every connection, and konnectivity carries the way back."
 ---
 
