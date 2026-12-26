@@ -988,8 +988,12 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "blue",
                 "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
               },
               {
                 "color": "red",
@@ -999,8 +1003,7 @@
           },
           "color": {
             "mode": "thresholds"
-          },
-          "noValue": "none"
+          }
         },
         "overrides": []
       },
@@ -1027,7 +1030,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max by (alarm) (lodia_controlplane_datastore_alarm{namespace=\"$namespace\",controlplane=\"$controlplane\"})",
+          "expr": "max by (alarm) (lodia_controlplane_datastore_alarm{namespace=\"$namespace\",controlplane=\"$controlplane\"}) or on () label_replace(0 * max(lodia_controlplane_datastore_db_size_bytes{namespace=\"$namespace\",controlplane=\"$controlplane\"}), \"alarm\", \"none\", \"\", \"\") or on () label_replace(vector(-1), \"alarm\", \"No data\", \"\", \"\")",
           "legendFormat": "{{alarm}}",
           "refId": "A",
           "instant": true,
