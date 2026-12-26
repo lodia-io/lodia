@@ -294,7 +294,7 @@ func (r *Part) checkRestore(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		revision = marker.Kvs[0].GetCreateRevision()
 	} else {
 		var stop *restoreCheck
-		if value, revision, stop, err = r.cleanUp(ctx, cp, etcd, c); stop != nil || err != nil {
+		if value, revision, stop, err = r.cleanUp(ctx, cp, c); stop != nil || err != nil {
 			return ptr.Deref(stop, restoreCheck{}), err
 		}
 	}
@@ -329,7 +329,7 @@ func unanswered(cp *lodiav1alpha1.ControlPlane, err error) restoreCheck {
 }
 
 // cleanUp returns the marker's value and revision, or the check that stops the restore here.
-func (r *Part) cleanUp(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, c *clientv3.Client) (restoreMarker, int64, *restoreCheck, error) {
+func (r *Part) cleanUp(ctx context.Context, cp *lodiav1alpha1.ControlPlane, c *clientv3.Client) (restoreMarker, int64, *restoreCheck, error) {
 	name := cp.Spec.RestoreFrom.BackupRef.Name
 	backup := &lodiav1alpha1.Backup{}
 	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, backup); err != nil {
