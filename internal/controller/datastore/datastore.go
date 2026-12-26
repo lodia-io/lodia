@@ -257,7 +257,7 @@ func restoredMessage(record lodiav1alpha1.MemberRestoreStatus) string {
 	if record.From == lodiav1alpha1.MemberRestoreFromEmpty {
 		return fmt.Sprintf("member %s was found started empty at %s: every write is lost and the tenant's cluster starts again from nothing; %s", record.Member, at, roll)
 	}
-	return fmt.Sprintf("member %s was found restored from the store's snapshots at %s: the writes etcd acknowledged after the last delta snapshot are lost; %s", record.Member, at, roll)
+	return fmt.Sprintf("member %s was found restored from the store's snapshots at %s: the writes etcd acknowledged after the last snapshot are lost; %s", record.Member, at, roll)
 }
 
 // held says whether cp waits for the grant of the running operator revision (docs/decisions/release-by-grant.md).
@@ -450,12 +450,7 @@ func (r *Part) readInputs(ctx context.Context, p *pass) error {
 		p.generation = named
 	}
 	if p.generation == 0 {
-		var roles []string
-		for _, role := range contract.EtcdCertificateRoles() {
-			roles = append(roles, string(role))
-		}
-		p.waits(lodiav1alpha1.ReasonWaitingForCertificates, fmt.Sprintf("waiting for a complete generation of the etcd certificates that this ControlPlane controls: the Secrets %s-etcd-{%s}-<g> labelled %s=%s",
-			cp.Name, strings.Join(roles, ","), lodiav1alpha1.ControlPlaneLabel, cp.Name), 0)
+		p.waits(lodiav1alpha1.ReasonWaitingForCertificates, "waiting for etcd's certificates; see CertificatesReady", 0)
 		return nil
 	}
 	if current == nil {
@@ -484,7 +479,7 @@ func (r *Part) holdClass(ctx context.Context, p *pass) error {
 			if recorded.UID != class.UID {
 				generation += " of UID " + string(class.UID)
 			}
-			p.note("", fmt.Sprintf("DatastoreClass %s generation %s waits for status.target.datastoreClass", class.Name, generation))
+			p.note("", fmt.Sprintf("DatastoreClass %s generation %s is not applied yet: Progressing says what it waits for", class.Name, generation))
 		}
 	}
 	if class.Spec.Backup == (lodiav1alpha1.EtcdBackup{}) {
@@ -660,7 +655,7 @@ func (r *Part) whyRefused(ctx context.Context, rendered *etcddruid.Store, refuse
 	held, explained, err := r.Druid.HeldEmpty(ctx, r.Reader, rendered, refused)
 	var why string
 	if len(held) > 0 {
-		why = "the apply empties " + strings.Join(held, ", and ") + "; the API server leaves an object emptied while another manager holds it null, or empty without the fields it requires, and the Etcd's schema refuses either"
+		why = "the apply empties " + strings.Join(held, ", and ") + "; the Etcd's schema takes no empty one"
 	}
 	switch {
 	case len(held) == 0:

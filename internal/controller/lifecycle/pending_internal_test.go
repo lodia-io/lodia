@@ -338,7 +338,7 @@ func TestAClassEditInASlotRollsSettlesAndFails(t *testing.T) {
 }
 
 func TestAClassHeldForItsCredentialsTakesNoSlotAndFailsInOne(t *testing.T) {
-	const note = "Etcd dev-etcd has quorum, 1 of 1 members ready; DatastoreClass shared generation 5 waits for status.target.datastoreClass; DatastoreClass shared is held: its credentials Secret lodia/s3-new is missing"
+	const note = "Etcd dev-etcd has quorum, 1 of 1 members ready; DatastoreClass shared generation 5 is not applied yet: Progressing says what it waits for; DatastoreClass shared is held: its credentials Secret lodia/s3-new is missing"
 	heldFor := func(reason string) func(*facts) {
 		return condition(metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionTrue, Reason: reason, Message: note})
 	}

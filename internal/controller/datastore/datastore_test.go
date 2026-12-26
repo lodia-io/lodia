@@ -662,7 +662,7 @@ func TestFinalizerAndEtcdFromClass(t *testing.T) {
 		}
 		return nil
 	})
-	waitCondition(t, ns, "dev", metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "waiting for a complete generation of the etcd certificates")
+	waitCondition(t, ns, "dev", metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "waiting for etcd's certificates")
 	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: "dev-etcd"}, &druidv1alpha1.Etcd{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("want no Etcd before the first certificate generation, got %v", err)
 	}
@@ -2970,7 +2970,7 @@ func TestNetworkPolicy(t *testing.T) {
 		ha.Spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}
 		create(t, ha)
 	}
-	waitCondition(t, ns, "plain", metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "waiting for a complete generation")
+	waitCondition(t, ns, "plain", metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "waiting for etcd's certificates")
 	for _, name := range []string{"plain-etcd", "plain-etcd-compaction", "plain-etcd-copy"} {
 		if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: name}, &networkingv1.NetworkPolicy{}); !apierrors.IsNotFound(err) {
 			t.Fatalf("want no NetworkPolicy %s before the certificates, got %v", name, err)

@@ -460,8 +460,8 @@ func TestAHeldPassNotesTheQuotaCapTheEtcdRuns(t *testing.T) {
 	}{
 		{"held-cap", "6Gi", "; DatastoreClass held-cap's quota 6Gi is capped at 4Gi: it needs 12Gi of volume and Etcd held-cap-etcd's is 8Gi", true},
 		{"held-raise", "12Gi", "", true},
-		{"held-cap-waits", "6Gi", "; DatastoreClass held-cap-waits generation 2 waits for status.target.datastoreClass; DatastoreClass held-cap-waits's quota 6Gi is capped at 4Gi: it needs 12Gi of volume and Etcd held-cap-waits-etcd's is 8Gi", false},
-		{"held-raise-waits", "12Gi", "; DatastoreClass held-raise-waits generation 2 waits for status.target.datastoreClass", false},
+		{"held-cap-waits", "6Gi", "; DatastoreClass held-cap-waits generation 2 is not applied yet: Progressing says what it waits for; DatastoreClass held-cap-waits's quota 6Gi is capped at 4Gi: it needs 12Gi of volume and Etcd held-cap-waits-etcd's is 8Gi", false},
+		{"held-raise-waits", "12Gi", "; DatastoreClass held-raise-waits generation 2 is not applied yet: Progressing says what it waits for", false},
 	} {
 		t.Run(c.cp, func(t *testing.T) {
 			class := newClass(c.cp, "Retain")

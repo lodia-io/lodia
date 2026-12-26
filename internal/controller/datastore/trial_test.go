@@ -61,7 +61,7 @@ func TestAHeldPassTriesARenderTheEmptiedFieldsRefuse(t *testing.T) {
 		t.Fatalf("the pass that drops a store another manager holds returned %v, want the API server's refusal", err)
 	}
 	described := getControlPlane(t, ns, cp).Generation
-	const emptied = ": the apply empties spec.backup.store, which the apply of field manager other-tool holds until other-tool applies without it; the API server leaves an object emptied while another manager holds it null, or empty without the fields it requires, and the Etcd's schema refuses either"
+	const emptied = ": the apply empties spec.backup.store, which the apply of field manager other-tool holds until other-tool applies without it; the Etcd's schema takes no empty one"
 	expectReady(t, ns, cp, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses Etcd held-empty-etcd on certificate generation 1 with the fields of DatastoreClass held-empty generation 2"+emptied, described)
 	holdReleases(t, ns, cp)
 	held := operatorAt(asCached(k8s), previousRevision)

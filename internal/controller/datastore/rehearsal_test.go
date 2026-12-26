@@ -812,7 +812,7 @@ func TestARehearsalWaitsForWhatItsJobIsMadeFrom(t *testing.T) {
 		{name: "no StatefulSet", blind: func(r *datastore.BackupReconciler, _ *source) *datastore.BackupReconciler {
 			r.Reader = withoutStatefulSets{r.Reader}
 			return r
-		}, words: "a rehearsal of the restore waits for the StatefulSet of Etcd src-etcd, whose sidecar it is made from"},
+		}, words: "a rehearsal of the restore waits for the StatefulSet of Etcd src-etcd"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

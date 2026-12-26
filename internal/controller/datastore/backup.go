@@ -693,7 +693,7 @@ func (r *BackupReconciler) createJob(ctx context.Context, backup *lodiav1alpha1.
 	}
 	sidecar, err := r.Druid.Sidecar(ctx, r.Reader, src.cp)
 	if err != nil || sidecar == nil {
-		return nil, fmt.Sprintf("the StatefulSet of Etcd %s, whose sidecar it is made from", contract.EtcdName(src.name)), err
+		return nil, "the StatefulSet of Etcd " + contract.EtcdName(src.name), err
 	}
 	restoring := rehearsal.Restore{
 		Name: key.Name, Namespace: key.Namespace, ControlPlane: src.name,
