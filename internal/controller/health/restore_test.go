@@ -5,7 +5,6 @@ package health_test
 
 import (
 	"fmt"
-	"net/http"
 	"testing"
 	"time"
 
@@ -22,7 +21,6 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/controller/health"
-	"go.lodia.io/lodia/internal/tenantclient"
 )
 
 const actsOn = "spec.restoreFrom.release is Pending; once released, the controller manager acts on: "
@@ -134,7 +132,7 @@ func TestAKindTheTenantDoesNotServeIsSaidInItsPlace(t *testing.T) {
 	writeKubeconfig(t, cp, kubeconfig)
 	reconcile(t, &health.Reconciler{Client: unpaused(t, cp), Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, Period: time.Hour, Timeout: 2 * time.Second, Clock: clock.RealClock{}}, cp)
 	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAwaitingRelease, actsOn+"0 LoadBalancer Services; 0 PersistentVolumes with reclaimPolicy Delete"+
-		"; 0 pending PersistentVolumeClaims; 0 webhooks that call a URL or fail closed; CronJobs could not be listed: "+tenantclient.NoStatusMessage(http.StatusNotFound)); err != nil {
+		"; 0 pending PersistentVolumeClaims; 0 webhooks that call a URL or fail closed; CronJobs could not be listed: 404 page not found"); err != nil {
 		t.Error(err)
 	}
 }
