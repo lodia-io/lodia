@@ -118,7 +118,7 @@ The nodes stay.
 
 ### cakey-cluster
 
-If every cluster says `CAPredatesControlPlane`, make no new CA: restore [the management cluster's etcd](../operate/ca-keys.md#the-management-cluster-itself).
+If the management cluster was lost, make no new CA: restore [its etcd](../operate/ca-keys.md#the-management-cluster-itself).
 
 First set `spec.health.holdControllerManager: false`, or Lodia takes the cut-off nodes for a broken link and none can join.
 Then make a new CA.
@@ -170,7 +170,8 @@ Lodia makes a new one itself, and only a [rotation](../guides/rotate-credentials
 
 The running API servers publish the certificates that they trust.
 These commands keep those of the client CA, and leave out what the cluster's administrators added.
-If you put a new CA of your own in `cakey-client`, not the one from before, skip them: its `tls.crt` is the `ca.crt`, and every node must [join again](#cakey-cluster).
+If you put a new CA in `cakey-client`, not the one from before, skip them: its `tls.crt` is the `ca.crt`.
+Every node must then [join again](../guides/join-nodes.md): set `spec.health.holdControllerManager: false` until all have.
 If `cakey-cluster` is lost, too, run them before you make a new one:
 
 ```sh

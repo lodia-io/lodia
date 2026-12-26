@@ -110,7 +110,7 @@ A `Backup` being deleted with its copy has `CopyDeleted`; where the copy stays, 
 | `Restoring` | The `Backup` is being copied in. |
 | `BackupNotFound` | This namespace has no such `Backup`. Create the cluster again with the right name. |
 | `BackupIncompatible` | The version, the address ranges or the quota differ from the `Backup`'s. Create the cluster again as the message says. |
-| `CAPredatesControlPlane` | The cluster's Secrets came back without its data. If every cluster says this, restore the management cluster's etcd. Otherwise create it again from a [`Backup`](../guides/replace.md), or put in [a new CA](../runbooks/ca-key.md#cakey-cluster) to start empty. |
+| `CAPredatesControlPlane` | The cluster's Secrets came back without its data. If the management cluster was lost, restore its etcd. Otherwise create this cluster again from a [`Backup`](../guides/replace.md), or put in [a new CA](../runbooks/ca-key.md#cakey-cluster) to start empty. |
 
 ## APIServerReady
 
@@ -212,7 +212,7 @@ So does a release, under `BackupFailed` of a single etcd.
 | `Copying` | The snapshot is being copied. |
 | `Rehearsing` | A pod restores the copy to check it. |
 | `Completed` | If the message says `not rehearsed`, [start a cluster from it](../guides/replace.md) to see it restore. |
-| `SealLost` | The object came back without its status or under a new UID, so it restores nothing. Use another `Backup`. If every `Backup` says this, restore [the management cluster's etcd](../operate/ca-keys.md#the-management-cluster-itself). |
+| `SealLost` | The object came back without its status or under a new UID, so it restores nothing. Use another `Backup`. If the management cluster was lost, restore [its etcd](../operate/ca-keys.md#the-management-cluster-itself). |
 | `StoreMoved` | The class names another bucket now. Note the copy's place in the message, annotate the `Backup` with `lodia.io/keep-snapshots=true`, and delete the copy yourself. Naming the old bucket again would move every cluster on the class. |
 | `Kept` | `lodia.io/keep-snapshots` keeps the copy, where the message says. |
 | `Deleted` | The copy is gone. |

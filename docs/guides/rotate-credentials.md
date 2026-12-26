@@ -85,7 +85,7 @@ If nothing leaked, skip steps 2 and 3, and with a grace period join the nodes [d
    While both CAs are trusted, a node with an old certificate would get one of the new signer by itself.
    Check that `kubectl -n team-a get deployment prod-eu-kube-controller-manager -o yaml | grep csrapproving` finds it, then wait for `kubectl -n team-a rollout status deployment/prod-eu-kube-controller-manager`.
 3. Delete the join tokens of the cluster, or a node that still has one gets a new certificate by itself.
-4. Unless a rotation's message sent you here, create one with `credential: ClientCA` and `kubeletCertificates: Revoke`.
+4. Unless a message about a rotation sent you here, create one with `credential: ClientCA` and `kubeletCertificates: Revoke`.
 5. Once it is `Completed`, delete the requests that waited meanwhile, or the approval approves them when it comes back.
    Use a [kubeconfig](access.md) that has `ClusterAdmin`:
 
