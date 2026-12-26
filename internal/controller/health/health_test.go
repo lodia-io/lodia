@@ -219,7 +219,7 @@ func TestACABundleKeptElsewhereOrWithoutACertificateWaitsForCertificates(t *test
 	}
 	probe := &health.Reconciler{Client: unpaused(t, cp), Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: 300 * time.Millisecond}
 	reconcile(t, probe, cp)
-	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "Secret "+name+" is kept by ExternalSecret stranger with UID abc"); err != nil {
+	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "Secret "+name+" is controlled by ExternalSecret stranger (UID abc)"); err != nil {
 		t.Fatal(err)
 	}
 

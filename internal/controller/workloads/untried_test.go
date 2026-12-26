@@ -42,7 +42,7 @@ func TestAHeldPassReportsAWriteNoDryRunCanTryAndIsGrantedInASlot(t *testing.T) {
 	held := operatorAt(unpaused(), next)
 	testenv.Eventually(t, func() error {
 		_ = heldPass(t, held, cp)
-		return expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefusedBeforeHold, allReady+"the grant's write of Deployment dev-kube-scheduler cannot be tried: "+apistatus.Unsupported(testenv.Webhook))
+		return expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefusedBeforeHold, allReady+"the next write of Deployment dev-kube-scheduler cannot be tried: "+apistatus.Unsupported(testenv.Webhook))
 	})
 	if granted := get(t, cp).Status; granted.Target.OperatorRevision != next || granted.Maintenance == nil || granted.Maintenance.SlotAcquireTime == nil {
 		t.Errorf("target %+v and maintenance %+v over a write no dry run can try, want %s granted in a slot", granted.Target, granted.Maintenance, next)

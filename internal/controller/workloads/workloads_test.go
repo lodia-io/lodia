@@ -1309,7 +1309,7 @@ func TestAWaitOverWhatIsNotThereSaysSoAtTheObjectsGeneration(t *testing.T) {
 	}
 	testenv.Eventually(t, func() error {
 		return expectAt(cp, 2, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere,
-			"another owner keeps Deployment dev-kube-apiserver by ControlPlane dev (UID "+string(predecessor)+")"+untilItIsGone)
+			"Deployment dev-kube-apiserver is controlled by ControlPlane dev (UID "+string(predecessor)+")"+untilItIsGone)
 	})
 	if c := get(t, cp).Status.Components; c != nil {
 		t.Errorf("status.components is %+v from the predecessor's Deployment", c)

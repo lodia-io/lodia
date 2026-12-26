@@ -73,7 +73,7 @@ func TestACopyOfAnAccessSecretThatLagsMakesNoPassWaitAndAPassThatWaitsReadsItLiv
 			if err := expect(t, f.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, f.allAnswered()); err != nil {
 				t.Errorf("right after the pass whose copy lags: %v", err)
 			}
-			if c := meta.FindStatusCondition(get(t, f.cp).Status.Conditions, lodiav1alpha1.ConditionControllersLeading); c != nil && strings.Contains(c.Message, "is kept by") {
+			if c := meta.FindStatusCondition(get(t, f.cp).Status.Conditions, lodiav1alpha1.ConditionControllersLeading); c != nil && strings.Contains(c.Message, "is controlled by") {
 				t.Errorf("ControllersLeading says %q after a pass whose copy lags", c.Message)
 			}
 		})

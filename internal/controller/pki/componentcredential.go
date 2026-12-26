@@ -220,7 +220,7 @@ func (r *ComponentCredentialReconciler) Reconcile(ctx context.Context, req ctrl.
 	}
 	if c.stored != nil {
 		if ref := ownership.ControlledElsewhere(c.stored, c.cp); ref != nil {
-			return r.retry(ctx, c, lodiav1alpha1.ReasonObjectsControlledElsewhere, fmt.Sprintf("Secret %s is kept by %s %s with UID %s", c.secret, ref.Kind, ref.Name, ref.UID))
+			return r.retry(ctx, c, lodiav1alpha1.ReasonObjectsControlledElsewhere, ownership.ControlledBy("Secret "+c.secret, ref))
 		}
 		c.ours = metav1.IsControlledBy(c.stored, c.cp)
 	}

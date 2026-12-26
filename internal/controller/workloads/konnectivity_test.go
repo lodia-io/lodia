@@ -124,7 +124,7 @@ func TestKonnectivitysServiceIsRefusedAndHeldAsTheAPIServersIs(t *testing.T) {
 		}
 		passOf(t, operatorAt(unpaused(), revision), cp)
 		if err := expectBalancer(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere,
-			"another owner keeps Service dev-konnectivity by Example held (UID 7a3c5e1f-2b4d-4c6e-8f0a-1b2c3d4e5f60)"+untilItIsGone); err != nil {
+			"Service dev-konnectivity is controlled by Example held (UID 7a3c5e1f-2b4d-4c6e-8f0a-1b2c3d4e5f60)"+untilItIsGone); err != nil {
 			t.Error(err)
 		}
 		if err := expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, awaited); err != nil {

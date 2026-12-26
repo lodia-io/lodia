@@ -1428,7 +1428,7 @@ func TestPredecessorsCopy(t *testing.T) {
 	predecessors := leftover()
 	create(t, predecessors)
 	create(t, controlPlane(ns, cp, "succeeding"))
-	const kept = "another owner keeps Secret successor-etcd-backup by ControlPlane successor (UID 11111111-2222-3333-4444-555555555555); Lodia writes it once it is gone"
+	const kept = "Secret successor-etcd-backup is controlled by ControlPlane successor (UID 11111111-2222-3333-4444-555555555555); Lodia writes its own once that is gone"
 	waitCondition(t, ns, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere, kept)
 	settle(t, ns, cp)
 	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: cp + "-etcd"}, &druidv1alpha1.Etcd{}); !apierrors.IsNotFound(err) {
@@ -3059,11 +3059,11 @@ func TestNetworkPolicyOfAnotherOwner(t *testing.T) {
 		{"a previous ControlPlane", "succeeded", "succeeded-etcd", map[string]string{lodiav1alpha1.ControlPlaneLabel: "succeeded"}, metav1.OwnerReference{
 			APIVersion: "lodia.io/v1alpha1", Kind: "ControlPlane", Name: "succeeded", UID: "11111111-2222-3333-4444-555555555555",
 			Controller: new(true), BlockOwnerDeletion: new(true),
-		}, "another owner keeps NetworkPolicy succeeded-etcd by ControlPlane succeeded (UID 11111111-2222-3333-4444-555555555555)"},
+		}, "NetworkPolicy succeeded-etcd is controlled by ControlPlane succeeded (UID 11111111-2222-3333-4444-555555555555)"},
 		{"another controller, unlabelled", "fenced", "fenced-etcd", nil, fence,
-			"another owner keeps NetworkPolicy fenced-etcd by Fence edge (UID 66666666-7777-8888-9999-000000000000)"},
+			"NetworkPolicy fenced-etcd is controlled by Fence edge (UID 66666666-7777-8888-9999-000000000000)"},
 		{"another controller's, of the compaction Job", "fenced-job", "fenced-job-etcd-compaction", nil, fence,
-			"another owner keeps NetworkPolicy fenced-job-etcd-compaction by Fence edge (UID 66666666-7777-8888-9999-000000000000)"},
+			"NetworkPolicy fenced-job-etcd-compaction is controlled by Fence edge (UID 66666666-7777-8888-9999-000000000000)"},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {

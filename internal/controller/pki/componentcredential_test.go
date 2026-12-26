@@ -990,7 +990,7 @@ func TestAControlPlaneMadeAgainUnderItsNameGetsNoTokenOfTheOldOne(t *testing.T) 
 		t.Errorf("a pass over another's Secret comes back in %s, want 1m", result.RequeueAfter)
 	}
 	expectCredential(t, cc, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere,
-		"dev.successor.kubeconfig holds no working token of kube-system/lodia-successor; Secret dev.successor.kubeconfig is kept by ControlPlane dev with UID "+string(predecessor.UID))
+		"dev.successor.kubeconfig holds no working token of kube-system/lodia-successor; Secret dev.successor.kubeconfig is controlled by ControlPlane dev (UID "+string(predecessor.UID)+")")
 	if f.proxy.requests.Load() != requests || tokenIn(t, cc) != old {
 		t.Fatal("a pass over another's Secret reached the tenant or wrote the Secret")
 	}

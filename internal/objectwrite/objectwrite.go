@@ -485,20 +485,15 @@ func kindAndName(obj client.Object) string {
 
 // Foreign says who keeps the object of result, which has an Owner.
 func Foreign(result Result) string {
-	return foreign([]string{keptBy(result)})
-}
-
-func keptBy(r Result) string {
-	return fmt.Sprintf("%s by %s %s (UID %s)", r.Name, r.Owner.Kind, r.Owner.Name, r.Owner.UID)
+	return foreign([]string{ownership.ControlledBy(result.Name, result.Owner)})
 }
 
 func foreign(kept []string) string {
-	it := "it"
+	gone := "that is gone"
 	if len(kept) > 1 {
-		it = "each"
+		gone = "those are gone"
 	}
-	return "another owner keeps " + strings.Join(kept, ", ") + "; Lodia writes " + it +
-		" once it is gone: the garbage collector deletes a previous ControlPlane's, any other owner's needs a person"
+	return strings.Join(kept, ", ") + "; Lodia writes its own once " + gone + ", and a deleted ControlPlane's goes by itself"
 }
 
 // hasController says whether an apply was refused since another manager has written a controller

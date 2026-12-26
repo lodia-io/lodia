@@ -256,7 +256,7 @@ func (r *RehearsalReconciler) kubeconfig(ctx context.Context, cp *lodiav1alpha1.
 		return nil, fmt.Errorf("read Secret %s: %w", key.Name, err)
 	}
 	if owner := ownership.ControlledElsewhere(secret, cp); owner != nil {
-		return nil, fmt.Errorf("secret %s is kept by %s %s (UID %s)", key.Name, owner.Kind, owner.Name, owner.UID)
+		return nil, errors.New(ownership.ControlledBy("Secret "+key.Name, owner))
 	}
 	return secret.Data[lodiav1alpha1.KubeconfigKey], nil
 }

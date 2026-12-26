@@ -610,7 +610,7 @@ func TestAWaitForTheKubeconfigLeavesStatusNodesAndRestartsTheClock(t *testing.T)
 	create(t, k8s, secret)
 	sample(t, r, cp)
 	if err := expectHeld(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess,
-		"Secret dev-lodia-kubeconfig is kept by ControlPlane predecessor with UID 5e1f7c3a-0000-4000-8000-0000000000aa"); err != nil {
+		"Secret dev-lodia-kubeconfig is controlled by ControlPlane predecessor (UID 5e1f7c3a-0000-4000-8000-0000000000aa)"); err != nil {
 		t.Error(err)
 	}
 	expectNodes(t, cp, nodesOf(2, 2, "v1.38.0"))

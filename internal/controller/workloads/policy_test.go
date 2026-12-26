@@ -148,7 +148,7 @@ func TestAPolicyAnotherOwnerKeepsIsReportedInRoutesReadyAndLeftAlone(t *testing.
 	}
 	passOf(t, operatorAt(unpaused(), revision), cp)
 	owner := foreignController()
-	want := fmt.Sprintf("another owner keeps BackendTrafficPolicy dev-konnectivity by %s %s (UID %s)", owner.Kind, owner.Name, owner.UID) + untilItIsGone
+	want := fmt.Sprintf("BackendTrafficPolicy dev-konnectivity is controlled by %s %s (UID %s)", owner.Kind, owner.Name, owner.UID) + untilItIsGone
 	if c := routesReady(t, cp); c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonObjectsControlledElsewhere || c.Message != want {
 		t.Errorf("RoutesReady is %+v, want False ObjectsControlledElsewhere %q", c, want)
 	}

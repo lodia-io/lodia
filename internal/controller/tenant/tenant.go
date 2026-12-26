@@ -527,7 +527,7 @@ func (r *Reconciler) readSecrets(ctx context.Context, cp *lodiav1alpha1.ControlP
 
 func keptApart(obj *corev1.Secret, cp *lodiav1alpha1.ControlPlane) string {
 	if ref := ownership.ControlledElsewhere(obj, cp); ref != nil {
-		return fmt.Sprintf("Secret %s is kept by %s %s with UID %s", obj.Name, ref.Kind, ref.Name, ref.UID)
+		return ownership.ControlledBy("Secret "+obj.Name, ref)
 	}
 	// It is not the builder's until the builder has adopted it, and a restored ControlPlane adopts none.
 	if !metav1.IsControlledBy(obj, cp) {

@@ -599,7 +599,7 @@ func TestAHeldPassWritesTheNetworkPolicyOnlyWhenItIsMissing(t *testing.T) {
 			create(t, foreign)
 			mustPass(t, held, ns, cp)
 			ready := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
-			if ready.Reason != lodiav1alpha1.ReasonObjectsControlledElsewhere || !strings.Contains(ready.Message, "another owner keeps NetworkPolicy "+name+" by Deployment someone") {
+			if ready.Reason != lodiav1alpha1.ReasonObjectsControlledElsewhere || !strings.Contains(ready.Message, "NetworkPolicy "+name+" is controlled by Deployment someone") {
 				t.Errorf("a held pass over another owner's NetworkPolicy reports %s %q", ready.Reason, ready.Message)
 			}
 			if got := waitPolicyNamed(t, ns, name, nil); got.ResourceVersion != foreign.ResourceVersion {

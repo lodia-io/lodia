@@ -219,7 +219,7 @@ func (r *Reconciler) certificates(ctx context.Context, cp *lodiav1alpha1.Control
 	name := lodiav1alpha1.CABundleSecret.Name(cp.Name)
 	waiting, err := r.accessSecret(ctx, cp, name, "waiting for the CA bundle, Secret "+name, func(secret *corev1.Secret) string {
 		if ref := ownership.ControlledElsewhere(secret, cp); ref != nil {
-			return fmt.Sprintf("Secret %s is kept by %s %s with UID %s", name, ref.Kind, ref.Name, ref.UID)
+			return ownership.ControlledBy("Secret "+name, ref)
 		}
 		if p = r.prober(secret.Data[lodiav1alpha1.CACertKey]); p == nil {
 			return "the CA bundle " + name + " holds no certificate"
@@ -232,7 +232,7 @@ func (r *Reconciler) certificates(ctx context.Context, cp *lodiav1alpha1.Control
 	pairName := lodiav1alpha1.TunnelClientSecret.Name(cp.Name)
 	waiting, err = r.accessSecret(ctx, cp, pairName, "waiting for the tunnel's client certificate, Secret "+pairName, func(secret *corev1.Secret) string {
 		if ref := ownership.ControlledElsewhere(secret, cp); ref != nil {
-			return fmt.Sprintf("Secret %s is kept by %s %s with UID %s", pairName, ref.Kind, ref.Name, ref.UID)
+			return ownership.ControlledBy("Secret "+pairName, ref)
 		}
 		pair, err := tls.X509KeyPair(secret.Data[lodiav1alpha1.TLSCertKey], secret.Data[lodiav1alpha1.TLSPrivateKeyKey])
 		if err != nil {
@@ -437,7 +437,7 @@ func lodiaKubeconfig(ctx context.Context, copies, live client.Reader, cp *lodiav
 		return nil, "", err
 	}
 	if ref := ownership.ControlledElsewhere(secret, cp); ref != nil {
-		return nil, fmt.Sprintf("Secret %s is kept by %s %s with UID %s", name, ref.Kind, ref.Name, ref.UID), nil
+		return nil, ownership.ControlledBy("Secret "+name, ref), nil
 	}
 	return secret.Data[lodiav1alpha1.KubeconfigKey], "", nil
 }

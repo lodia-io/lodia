@@ -284,7 +284,7 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 	unreachable := metav1.Condition{Type: lodiav1alpha1.ConditionReachable, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonExternalProbeFailed, Message: "api: refused"}
 	pastDeadline := metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonProgressDeadlineExceeded, Message: "past the deadline"}
 	refusedRender := metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "every replica is ready; the API server refuses Deployment dev-kube-apiserver"}
-	untriedRender := refusedBeforeHold(lodiav1alpha1.ConditionAPIServerReady, "every replica is ready; the grant's write of Deployment dev-kube-apiserver "+untried)
+	untriedRender := refusedBeforeHold(lodiav1alpha1.ConditionAPIServerReady, "every replica is ready; the next write of Deployment dev-kube-apiserver "+untried)
 	noQuorum := metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonQuorumLost}
 	caExpired := metav1.Condition{Type: lodiav1alpha1.ConditionCertificatesReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonCAExpired}
 	binding := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonBinding}
@@ -868,17 +868,17 @@ func refusedBeforeHold(conditionType, message string) metav1.Condition {
 const untried = `cannot be tried: admission webhook "probe.lodia.io" does not support dry run`
 
 var untriedUnderTheHold = []refusalOn{
-	{"APIServerReady", refusedBeforeHold(lodiav1alpha1.ConditionAPIServerReady, "every replica is ready; the grant's write of ConfigMap dev-egress-selector "+untried), nil},
-	{"LoadBalancerReady", refusedBeforeHold(lodiav1alpha1.ConditionLoadBalancerReady, "the load balancer reports 203.0.113.10; the grant's write of Service dev-apiserver "+untried), loadBalancerMode},
-	{"RoutesReady", refusedBeforeHold(lodiav1alpha1.ConditionRoutesReady, "every route is Accepted; the grant's write of TLSRoute dev-apiserver "+untried), gatewayMode},
-	{"DatastoreReady", refusedBeforeHold(lodiav1alpha1.ConditionDatastoreReady, "Etcd dev-etcd has quorum; the grant's write of NetworkPolicy dev-etcd "+untried), nil},
+	{"APIServerReady", refusedBeforeHold(lodiav1alpha1.ConditionAPIServerReady, "every replica is ready; the next write of ConfigMap dev-egress-selector "+untried), nil},
+	{"LoadBalancerReady", refusedBeforeHold(lodiav1alpha1.ConditionLoadBalancerReady, "the load balancer reports 203.0.113.10; the next write of Service dev-apiserver "+untried), loadBalancerMode},
+	{"RoutesReady", refusedBeforeHold(lodiav1alpha1.ConditionRoutesReady, "every route is Accepted; the next write of TLSRoute dev-apiserver "+untried), gatewayMode},
+	{"DatastoreReady", refusedBeforeHold(lodiav1alpha1.ConditionDatastoreReady, "Etcd dev-etcd has quorum; the next write of NetworkPolicy dev-etcd "+untried), nil},
 }
 
 var retriedUnderTheHold = []refusalOn{
 	{"APIServerReady True Refused", metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "every replica is ready; the API server refuses NetworkPolicy dev-kube-scheduler"}, nil},
-	{"APIServerReady True ObjectsControlledElsewhere", metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonObjectsControlledElsewhere, Message: "every replica is ready; another owner keeps ConfigMap dev-egress"}, nil},
+	{"APIServerReady True ObjectsControlledElsewhere", metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonObjectsControlledElsewhere, Message: "every replica is ready; ConfigMap dev-egress is controlled by Deployment someone"}, nil},
 	{"APIServerReady True AuthenticationInvalid", metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonAuthenticationInvalid, Message: "every replica is ready; the authentication configuration is not written"}, nil},
-	{"APIServerReady, a refusal met beside one no dry run can try", metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "every replica is ready; the API server refuses NetworkPolicy dev-kube-scheduler; the grant's write of ConfigMap dev-egress-selector " + untried}, nil},
+	{"APIServerReady, a refusal met beside one no dry run can try", metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "every replica is ready; the API server refuses NetworkPolicy dev-kube-scheduler; the next write of ConfigMap dev-egress-selector " + untried}, nil},
 	{"APIServerReady, a refusal of the dry run", metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "every replica is ready; a dry run shows that the API server would refuse the next write of ConfigMap dev-egress-selector: injected"}, nil},
 	{"APIServerReady False", metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonRefused, Message: "the API server refuses Deployment dev-kube-scheduler"}, nil},
 	{"LoadBalancerReady True", metav1.Condition{Type: lodiav1alpha1.ConditionLoadBalancerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "the load balancer reports 203.0.113.10; the API server refuses Service dev-apiserver"}, loadBalancerMode},
