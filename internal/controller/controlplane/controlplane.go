@@ -38,7 +38,7 @@ import (
 )
 
 const (
-	Name = "controlplane"
+	Name = contract.Builder
 
 	// partTimeout is for each part, so that one that hangs leaves the others their time, and the status its write.
 	partTimeout = 40 * time.Second
@@ -112,7 +112,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 	b := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, RateLimiter: consistency.BackOff()}).
-		For(&lodiav1alpha1.ControlPlane{}).
+		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(ownWatch)).
 		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(wake.Labelled), builder.WithPredicates(readSecrets)).
 		Watches(&lodiav1alpha1.CredentialRotation{}, handler.EnqueueRequestsFromMapFunc(rotated))
 	r.Decider.Watch(b)
@@ -162,7 +162,7 @@ func (r *Reconciler) pass(ctx context.Context, record *lodiav1alpha1.ControlPlan
 	ends := d == nil
 	if !ends && (paused || d.Moves(record)) {
 		read := record
-		record, d, err = r.Decider.Write(ctx, read, seen.rollouts, seen.lay)
+		record, d, err = r.Decider.Write(ctx, read, seen.rollouts, seen.lay, nil)
 		// What moves by the look may have to wait after all, as for a slot that another tenant has taken since: that holds up no part.
 		ends = d == nil || paused || d.Moves(read)
 	}
@@ -174,7 +174,7 @@ func (r *Reconciler) pass(ctx context.Context, record *lodiav1alpha1.ControlPlan
 	if found.datastore.Released {
 		return ctrl.Result{}, err
 	}
-	_, d, unwritten := r.Decider.Write(ctx, record, found.rollouts(seen.rollouts), found.lay)
+	_, d, unwritten := r.Decider.Write(ctx, record, found.rollouts(seen.rollouts), found.lay, found.uncreated)
 	if err = errors.Join(err, client.IgnoreNotFound(unwritten)); err != nil || d == nil {
 		return ctrl.Result{}, err
 	}
@@ -240,6 +240,8 @@ type found struct {
 	answered  *pki.Answered
 	datastore *datastore.Built
 	deployed  *workloads.Deployed
+	// uncreated is why the Backup that the decision asks for could not be created.
+	uncreated error
 	err       error
 	again     time.Duration
 }
@@ -286,7 +288,7 @@ func (r *Reconciler) act(ctx context.Context, record *lodiav1alpha1.ControlPlane
 		out.datastore = r.Datastore.Build(ctx, record, out.writes, &t.datastore, seen.etcd, seen.secrets, out.answered)
 	})
 	within(ctx, partTimeout, func(ctx context.Context) {
-		out.deployed = r.Parts.Deploy(ctx, record, out.writes, &t.workloads, out.exposed, out.answered.Answer, out.datastore.Serves())
+		out.deployed = r.Parts.Deploy(ctx, record, out.writes, &t.workloads, out.exposed, out.answered, out.datastore.Serves())
 	})
 	out.err = errors.Join(out.exposed.Err, out.answered.Err, out.datastore.Err, out.deployed.Err)
 	// After the last write of every part, so that a webhook that hangs holds up none of them.
@@ -295,8 +297,11 @@ func (r *Reconciler) act(ctx context.Context, record *lodiav1alpha1.ControlPlane
 	})
 	if d.CreateBackup != "" {
 		within(ctx, partTimeout, func(ctx context.Context) {
-			out.err = errors.Join(out.err, r.createBackup(ctx, record, d.CreateBackup))
+			out.uncreated = r.createBackup(ctx, record, d.CreateBackup)
 		})
+		if out.uncreated != nil {
+			out.err = errors.Join(out.err, fmt.Errorf("create Backup %s: %w", d.CreateBackup, out.uncreated))
+		}
 	}
 	out.again = consistency.Soonest(out.exposed.Again, out.answered.Again, out.datastore.Again, out.deployed.Again)
 	// No event tells of the end of a refusal.
@@ -313,14 +318,10 @@ func within(ctx context.Context, timeout time.Duration, run func(context.Context
 }
 
 func (r *Reconciler) createBackup(ctx context.Context, cp *lodiav1alpha1.ControlPlane, name string) error {
-	err := r.Create(ctx, &lodiav1alpha1.Backup{
+	return client.IgnoreAlreadyExists(r.Create(ctx, &lodiav1alpha1.Backup{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cp.Namespace, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name}},
 		Spec:       lodiav1alpha1.BackupSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: cp.Name}},
-	}, client.FieldOwner(contract.BuilderFieldManager))
-	if client.IgnoreAlreadyExists(err) != nil {
-		return fmt.Errorf("create Backup %s: %w", name, err)
-	}
-	return nil
+	}, client.FieldOwner(contract.BuilderFieldManager)))
 }
 
 // tenant forgets all that is remembered of another object of the name.

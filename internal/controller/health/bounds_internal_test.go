@@ -163,8 +163,8 @@ func TestAStatusIsReadAtTheBoundsOfItsFieldsAndNeverPastThem(t *testing.T) {
 						t.Errorf("the error says %q, want %q", got, c.past)
 					}
 				default:
-					if got := err.Error(); got != tenantclient.NoStatusMessage {
-						t.Errorf("the error says %q, want Health's own, %q", got, tenantclient.NoStatusMessage)
+					if got, want := err.Error(), tenantclient.NoStatusMessage(http.StatusInternalServerError); got != want {
+						t.Errorf("the error says %q, want Health's own, %q", got, want)
 					}
 				}
 			})

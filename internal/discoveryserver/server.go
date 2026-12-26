@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
+	"golang.org/x/time/rate"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -325,11 +326,14 @@ func (s *Server) decide(ctx context.Context) {
 	if !cache.WaitForCacheSync(ctx.Done(), s.handlersSynced) {
 		return
 	}
+	unread := rate.Sometimes{Interval: time.Minute}
 	for {
 		upTo := s.seq.Load()
 		policy, binding, err := s.live(ctx)
 		if err != nil {
-			s.Log.ErrorContext(ctx, "read the write policy", "policy", s.policyName, "error", err)
+			unread.Do(func() {
+				s.Log.WarnContext(ctx, "could not read the write policy, trying again", "policy", s.policyName, "error", err)
+			})
 			select {
 			case <-ctx.Done():
 				return

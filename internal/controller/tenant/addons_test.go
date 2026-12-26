@@ -185,7 +185,7 @@ func TestAPassThatDidNotApplyInFullKeepsTheAddonsVersion(t *testing.T) {
 		if err == nil {
 			t.Fatal("a pass whose apply the tenant refuses succeeded")
 		}
-		if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, refusedConfigMaps("is refused by the tenant's API server"), taken); err != nil {
+		if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, refusedConfigMaps(forbiddenPatch), taken); err != nil {
 			t.Error(err)
 		}
 		expectNoVersion(t, made)

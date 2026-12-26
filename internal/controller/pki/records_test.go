@@ -12,6 +12,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -125,17 +126,18 @@ func (c changedBeforePatch) Patch(ctx context.Context, obj client.Object, patch 
 	return c.Client.Patch(ctx, obj, patch, opts...)
 }
 
-func TestARemovalIsMadeOnlyOnTheSecretThePassRead(t *testing.T) {
+func TestARemovalIsMadeOnlyOnTheSecretThePassReadAndOneOvertakenChangesNoCondition(t *testing.T) {
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "records-raced")
 	publishEndpoint(t, cp)
 	reconcile(t, r, cp)
 	putBackServerSide(t, secretOf(t, cp, "dev-kubelet-signer"), map[string][]byte{"stale.crt": expiredSigner(t, cp)})
 	r.Client = changedBeforePatch{Client: controller, secret: "dev-kubelet-signer"}
-	reconcileFails(t, r, cp)
+	reconcileOvertaken(t, r, cp)
 	if got := secretOf(t, cp, "dev-kubelet-signer").Data["stale.crt"]; string(got) != "written after the run read it" {
 		t.Errorf("a key written after the run read the Secret was removed: %q", got)
 	}
+	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 	r.Client = controller
 	reconcileOnce(t, r, cp)
 	expectKeys(t, secretOf(t, cp, "dev-kubelet-signer"), lodiav1alpha1.TLSCertKey, lodiav1alpha1.TLSPrivateKeyKey)

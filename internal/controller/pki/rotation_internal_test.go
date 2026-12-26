@@ -5,12 +5,20 @@ package pki
 
 import (
 	"crypto/x509"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/events"
+	"k8s.io/utils/clock"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
@@ -96,6 +104,27 @@ func TestARotationEndsOnlyByTheReportOfTheBundleWithoutTheOldCA(t *testing.T) {
 
 func trustLostAt(stamp time.Time) *lodiav1alpha1.AddonsStatus {
 	return &lodiav1alpha1.AddonsStatus{ClientTrustReductionTime: &metav1.Time{Time: stamp}}
+}
+
+func TestTheLineOfARotationsConditionNamesTheRotation(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := lodiav1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	o := &lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "rotate", UID: "rotation-uid"}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(o).WithStatusSubresource(o).Build()
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(o), o); err != nil {
+		t.Fatal(err)
+	}
+	r := &Part{Client: c, Clock: clock.RealClock{}, Events: events.NewFakeRecorder(1)}
+	var lines []string
+	ctx := logf.IntoContext(t.Context(), funcr.New(func(_, args string) { lines = append(lines, args) }, funcr.Options{}))
+	if err := r.applyRotation(ctx, o, waiting(lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane dev in this namespace", o)); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{`"level"=0 "msg"="condition changed" "credentialRotation"={"name"="rotate" "namespace"="team-a"} "type"="Ready" "status"="False" "reason"="ControlPlaneNotFound" "message"="no ControlPlane dev in this namespace"`}; !slices.Equal(lines, want) {
+		t.Errorf("the write logged %q, want %q", lines, want)
+	}
 }
 
 func TestAStagedClientCAIsUsedOnlyBeforeItsEndAndWithASignerOfItsOwn(t *testing.T) {

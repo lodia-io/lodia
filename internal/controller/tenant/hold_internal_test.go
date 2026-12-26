@@ -96,7 +96,7 @@ func heldObjects() []*unstructured.Unstructured {
 }
 
 func heldApplied(status metav1.ConditionStatus, reason string) metav1.Condition {
-	return metav1.Condition{Type: lodiav1alpha1.ConditionAddonsApplied, Status: status, Reason: reason, Message: "ConfigMap kube-system/coredns is refused by the tenant's API server; the reason is in Lodia's log", ObservedGeneration: 1}
+	return metav1.Condition{Type: lodiav1alpha1.ConditionAddonsApplied, Status: status, Reason: reason, Message: "ConfigMap kube-system/coredns is refused by the tenant's API server: kept out", ObservedGeneration: 1}
 }
 
 func TestAHeldPassWithoutAnAnswerReturnsTheErrorAndWritesNothing(t *testing.T) {
@@ -216,7 +216,7 @@ func TestAHeldPassReportsARefusedFirstWriteOfTheInventory(t *testing.T) {
 	if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects(), stored.Status.Conditions[0], stored.Status.Conditions[1]); err == nil {
 		t.Error("a held pass whose dry run is refused returned no error")
 	}
-	const want = "the grant's write of ConfigMap kube-system/lodia-inventory would be refused: the dry run is refused by the tenant's API server; the reason is in Lodia's log"
+	const want = "a dry run shows that the tenant would refuse the next write of ConfigMap kube-system/lodia-inventory: kept out"
 	if *written == nil {
 		t.Fatal("a held pass whose dry run is refused wrote nothing")
 	}
@@ -319,8 +319,8 @@ func TestAHeldPassThatCreatesEveryRefusedObjectEndsTheRefusal(t *testing.T) {
 		t.Fatal("a held pass whose creations are refused returned no error")
 	}
 	refused := *meta.FindStatusCondition((*written).Status.Conditions, lodiav1alpha1.ConditionAddonsApplied)
-	if refused.Status != metav1.ConditionFalse || refused.Reason != lodiav1alpha1.ReasonRefused || !strings.HasSuffix(refused.Message, "; 2 more objects are refused; the reason is in Lodia's log") {
-		t.Fatalf("AddonsApplied is %+v, want False Refused naming ten and counting two", refused)
+	if refused.Status != metav1.ConditionFalse || refused.Reason != lodiav1alpha1.ReasonRefused || !strings.HasSuffix(refused.Message, "ConfigMap kube-system/refused-02 is refused by the tenant's API server: kept out; 9 more objects are refused") {
+		t.Fatalf("AddonsApplied is %+v, want False Refused naming three and counting nine", refused)
 	}
 	refusing.Store(false)
 	api.seen = map[entry]*object{}
@@ -354,7 +354,7 @@ func TestAHeldPassWithoutARenderTriesNothing(t *testing.T) {
 }
 
 func TestAHeldPassTriesTheGrantOverAConditionNotTrue(t *testing.T) {
-	const want = "the grant's write of Deployment kube-system/coredns would be refused: the dry run is refused by the tenant's API server; the reason is in Lodia's log"
+	const want = "a dry run shows that the tenant would refuse the next write of Deployment kube-system/coredns: kept out"
 	refuse := func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/deployments/coredns") {
 			_, _ = w.Write([]byte(`{}`))

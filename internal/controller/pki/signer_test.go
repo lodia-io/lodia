@@ -86,7 +86,7 @@ func TestASignerWriteRefusedForFivePassesLeavesTheBundleAsItWas(t *testing.T) {
 		t.Errorf("five runs that could not store a signer left the client CA bundle holding %v", subjects(bundle))
 	}
 	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonIssuing ||
-		c.Message != "not written yet: dev-kubelet-signer-next; the error is in the log; dev-kubelet-signer holds no usable signer; its successor is written once dev-client-ca trusts it" {
+		c.Message != "not written yet: dev-kubelet-signer-next; apply Secret dev-kubelet-signer-next: the API server refused the apply; dev-kubelet-signer holds no usable signer; its successor is written once dev-client-ca trusts it" {
 		t.Errorf("CertificatesReady is %s: %s", c.Reason, c.Message)
 	}
 }
@@ -1457,7 +1457,7 @@ func TestASecretQuotaRefusingTheStagedSignerLetsTheRequestCARenew(t *testing.T) 
 	if !containsCert(bundle, renewed) || !parseTLS(t, secrets["dev-kubelet-signer"]).Cert.Equal(due) || secrets["dev-kubelet-signer-next"] != nil {
 		t.Errorf("under the quota the bundle holds %v, or the signer changed, or a pending signer was written", subjects(bundle))
 	}
-	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonIssuing || c.Message != "not written yet: dev-kubelet-signer-next; the error is in the log" {
+	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonIssuing || !strings.HasPrefix(c.Message, overQuota) {
 		t.Errorf("CertificatesReady is %s: %s", c.Reason, c.Message)
 	}
 }

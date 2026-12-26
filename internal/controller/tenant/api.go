@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/tenantclient"
 )
 
@@ -100,7 +101,7 @@ func (a tenantAPI) patch(ctx context.Context, patchType types.PatchType, e entry
 	if !ok {
 		return nil, errNotInTable
 	}
-	return a.do(ctx, writeTimeout, request.
+	return a.change(ctx, e, request.
 		VersionedParams(&metav1.PatchOptions{FieldManager: FieldManager, Force: force, DryRun: a.dryRuns()}, metav1.ParameterCodec).
 		Body(body))
 }
@@ -120,6 +121,15 @@ func (a tenantAPI) delete(ctx context.Context, e entry, o *object) error {
 	if err != nil {
 		return err
 	}
-	_, err = a.do(ctx, writeTimeout, request.SetHeader("Content-Type", "application/json").Body(body))
+	_, err = a.change(ctx, e, request.SetHeader("Content-Type", "application/json").Body(body))
 	return err
+}
+
+// change leaves out what a webhook said of a Secret, which may repeat it.
+func (a tenantAPI) change(ctx context.Context, e entry, request *rest.Request) ([]byte, error) {
+	body, err := a.do(ctx, writeTimeout, request)
+	if e.Kind == "Secret" {
+		err = apistatus.OfSecret(err)
+	}
+	return body, err
 }

@@ -1,7 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package apistatus tells an API server's answer from no answer.
+// Package apistatus tells an API server's answer from no answer, and quotes either in a message.
 package apistatus
 
 import (
@@ -11,6 +11,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
@@ -35,11 +36,10 @@ func Refused(err error) bool {
 	if !errors.As(err, &status) || DryRunUnsupported(err) != "" {
 		return false
 	}
-	if name, _ := Webhook(err); name != "" {
-		return true
-	}
 	s := status.Status()
 	switch code := s.Code; {
+	case byWebhook(s):
+		return true
 	case code < 400 || code > 499, code == http.StatusNotFound, code == http.StatusRequestTimeout, code == http.StatusConflict, code == http.StatusTooManyRequests:
 		return false
 	case code == http.StatusForbidden && strings.HasSuffix(s.Message, notReady):
@@ -48,28 +48,17 @@ func Refused(err error) bool {
 	return !apierrors.HasStatusCause(err, corev1.NamespaceTerminatingCause)
 }
 
-// Webhook names the admission webhook that denied the request, or that could not be called.
-func Webhook(err error) (name string, denied bool) {
-	var status apierrors.APIStatus
-	if !errors.As(err, &status) {
-		return "", false
+// byWebhook says that an admission webhook denied the request, or could not be called.
+func byWebhook(s metav1.Status) bool {
+	if rest, ok := strings.CutPrefix(s.Message, uncalled); ok {
+		return s.Code == http.StatusInternalServerError && named(rest, `"`)
 	}
-	s := status.Status()
-	switch {
-	case s.Code == http.StatusInternalServerError && strings.HasPrefix(s.Message, uncalled):
-		return named(strings.TrimPrefix(s.Message, uncalled), `"`), false
-	case s.Code >= http.StatusBadRequest && strings.HasPrefix(s.Message, denying):
-		name := named(strings.TrimPrefix(s.Message, denying), refusing)
-		return name, name != ""
-	}
-	return "", false
+	rest, ok := strings.CutPrefix(s.Message, denying)
+	return ok && s.Code >= http.StatusBadRequest && named(rest, refusing)
 }
 
-// named cuts a webhook's name out of rest, before end.
-func named(rest, end string) string {
+// named says that rest begins with a webhook's name and end.
+func named(rest, end string) bool {
 	i := strings.Index(rest[:min(len(rest), validation.DNS1123SubdomainMaxLength+len(end))], end)
-	if i < 0 || len(validation.IsDNS1123Subdomain(rest[:i])) > 0 {
-		return ""
-	}
-	return rest[:i]
+	return i >= 0 && len(validation.IsDNS1123Subdomain(rest[:i])) == 0
 }

@@ -331,7 +331,7 @@ func TestAnOldGenerationChangedSinceItWasReadIsKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.Client = changedBeforeDelete{Client: controller}
-	reconcileFails(t, r, cp)
+	reconcileOvertaken(t, r, cp)
 	if _, kept := namespaceSecrets(t, cp.Namespace)["dev-etcd-ca-1"]; !kept {
 		t.Fatal("a Secret changed after the run read it was deleted")
 	}
@@ -389,7 +389,7 @@ func TestKeptGenerationsAreAdopted(t *testing.T) {
 	}
 	r.Client = failingApply{Client: controller, secret: "dev-etcd-backup-restore-1"}
 	reconcileFails(t, r, cp)
-	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonIssuing || c.Message != "not written yet: dev-etcd-backup-restore-1; the error is in the log" {
+	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonIssuing || c.Message != "not written yet: dev-etcd-backup-restore-1; apply Secret dev-etcd-backup-restore-1: the API server refused the apply" {
 		t.Fatalf("CertificatesReady is %s while generation 1 cannot be adopted: %s", c.Reason, c.Message)
 	}
 	r.Client = controller

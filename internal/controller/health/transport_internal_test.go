@@ -85,10 +85,10 @@ func TestARequestThatFailsBeforeItsAnswerCarriesNoByteOfTheTokenItAsksWith(t *te
 						t.Fatal("the list did not fail")
 					}
 					var logged bytes.Buffer
-					logger := crzap.New(crzap.WriteTo(&logged), crzap.StacktraceLevel(zapcore.PanicLevel))
-					logger.Error(err, "list the tenant's "+l.name)
+					logger := crzap.New(crzap.WriteTo(&logged), crzap.Level(zapcore.DebugLevel))
+					logger.Info("list the tenant's "+l.name, "error", err)
 					if _, err := r.list(logf.IntoContext(t.Context(), logger), tenant, &sampling{}, time.Now()); err != nil {
-						logger.Error(err, "list the node Leases")
+						logger.V(1).Info("list the node Leases", "error", err)
 					}
 					t.Logf("the error is %d bytes: %q; the log %d bytes", len(err.Error()), err.Error(), logged.Len())
 					if !strings.HasPrefix(err.Error(), "Get "+strconv.Quote(l.path)+": ") {

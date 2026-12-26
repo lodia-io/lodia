@@ -22,9 +22,9 @@ import (
 	"go.etcd.io/etcd/api/v3/mvccpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
-	"go.uber.org/zap"
 	"k8s.io/apimachinery/pkg/types"
 
+	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/restore"
 )
 
@@ -136,7 +136,7 @@ func (e *etcdProcess) stop() {
 }
 
 func (p program) judge(ctx context.Context, child *etcdProcess, f checkFlags) (int, string) {
-	copied, err := dial(p.client, "", "", "")
+	copied, err := dial(ctx, p.client, "", "", "")
 	if err != nil {
 		return exitNoAnswer, err.Error()
 	}
@@ -228,7 +228,7 @@ func (p program) awaitMark(ctx context.Context, child *etcdProcess, copied *clie
 }
 
 func compareWithLive(ctx context.Context, copied *clientv3.Client, f checkFlags, mark *clientv3.GetResponse, lost string) (int, string) {
-	live, err := dial(f.live, f.cacert, f.cert, f.key)
+	live, err := dial(ctx, f.live, f.cacert, f.cert, f.key)
 	if err != nil {
 		return exitNoAnswer, "the live etcd: " + err.Error()
 	}
@@ -376,8 +376,8 @@ func request(ctx context.Context, call func(context.Context) error) error {
 }
 
 // dial takes an answer of any size. Its Gets are linearizable, which the comparison needs of the live etcd.
-func dial(endpoint, cacert, cert, key string) (*clientv3.Client, error) {
-	cfg := clientv3.Config{Endpoints: []string{endpoint}, DialTimeout: 10 * time.Second, Logger: zap.NewNop()}
+func dial(ctx context.Context, endpoint, cacert, cert, key string) (*clientv3.Client, error) {
+	var credentials *tls.Config
 	if cert != "" {
 		pair, err := tls.LoadX509KeyPair(cert, key)
 		if err != nil {
@@ -391,9 +391,9 @@ func dial(endpoint, cacert, cert, key string) (*clientv3.Client, error) {
 		if !roots.AppendCertsFromPEM(pem) {
 			return nil, fmt.Errorf("no certificate in %s", cacert)
 		}
-		cfg.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, RootCAs: roots, MinVersion: tls.VersionTLS12}
+		credentials = &tls.Config{Certificates: []tls.Certificate{pair}, RootCAs: roots, MinVersion: tls.VersionTLS12}
 	}
-	c, err := clientv3.New(cfg)
+	c, err := etcddruid.Connect(ctx, endpoint, credentials)
 	if err != nil {
 		return nil, fmt.Errorf("connect to %s: %w", endpoint, err)
 	}

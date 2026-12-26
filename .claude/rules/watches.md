@@ -6,7 +6,9 @@ paths:
 # A controller's watch of its ControlPlane
 
 - A pass starts with `Begin` ([conditions.md](conditions.md)), and reads its `ControlPlane` only through its controller's copy, `…Reads` beside its `SetupWithManager`, made right after the cached read ([decision](../../docs/decisions/a-controller-wakes-for-what-it-reads.md)).
-  componentcredential and etcd's sampler read it whole, and the builder has no copy and wakes for every update.
+  componentcredential and etcd's sampler read it whole.
+  The builder has no copy either, and wakes for every update but one that changes only messages of its own conditions, which `ownWatch` in `internal/controller/controlplane` names; the Backup reconciler has the same over its `Backup`.
+  So a new condition of either is named there, and no pass of theirs leaves its next step to such a message.
   A run of its PKI goes by a copy too, `reads` in `internal/controller/pki/answer.go`, and what is in that copy is what brings the next run.
   A write of `status` goes over the whole object, as it was read or newer (`statuswrite.Write`), so an own field that a pass does not decide by stays out of the copy.
 - A new read of a run of PKI adds its field to `reads`, or its object to `inputs`: no other change of it brings a run.

@@ -140,7 +140,7 @@ func TestAHeldPassNamesARefusedRouteBesideARouteNotAccepted(t *testing.T) {
 	setRouteStatus(t, route, metav1.ConditionTrue, metav1.ConditionFalse, "BackendNotFound", route.Generation)
 	testenv.Eventually(t, func() error {
 		_ = heldPass(t, operatorAt(refusing, next), cp)
-		want := "TLSRoute dev-konnectivity is not ResolvedRefs by Gateway " + cp.Namespace + "/shared: BackendNotFound; the grant's write of TLSRoute dev-tunnel would be refused: the API server refuses the dry run; the reason is in Lodia's log"
+		want := "TLSRoute dev-konnectivity is not ResolvedRefs by Gateway " + cp.Namespace + "/shared: BackendNotFound; " + triedAs("TLSRoute", "dev-tunnel", "tlsroutes.gateway.networking.k8s.io")
 		if c := routesReady(t, cp); c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonRouteNotAccepted || c.Message != want {
 			return fmt.Errorf("RoutesReady is %+v, want False RouteNotAccepted %q", c, want)
 		}
@@ -167,9 +167,9 @@ func TestAHeldWaitTriesTheGrantThroughADipOfItsCount(t *testing.T) {
 		reason  string
 		message string
 	}{
-		{1, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady + triedScheduler},
-		{0, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, "kube-apiserver has 0 of 1 replicas ready; " + triedScheduler},
-		{1, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady + triedScheduler},
+		{1, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady + triedScheduler(cp.Namespace)},
+		{0, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, "kube-apiserver has 0 of 1 replicas ready; " + triedScheduler(cp.Namespace)},
+		{1, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady + triedScheduler(cp.Namespace)},
 	} {
 		setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) { s.ReadyReplicas, s.AvailableReplicas = step.ready, step.ready })
 		before := objectsOf(t, cp)
@@ -185,7 +185,7 @@ func TestAHeldWaitTriesTheGrantThroughADipOfItsCount(t *testing.T) {
 	if err := heldPass(t, held, cp); !apistatus.Refused(err) {
 		t.Fatalf("the held pass past the wait returned %v, want the refusal of its dry run", err)
 	}
-	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+triedScheduler); err != nil {
+	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+triedScheduler(cp.Namespace)); err != nil {
 		t.Error(err)
 	}
 	if got := get(t, cp).Status.Target.OperatorRevision; got != revision {
@@ -209,7 +209,7 @@ func TestAHeldWaitEndsARefusalWhoseCauseIsGone(t *testing.T) {
 	if err := heldPass(t, held, cp); !apistatus.Refused(err) {
 		t.Fatalf("a held wait whose dry run is refused returned %v", err)
 	}
-	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+triedScheduler); err != nil {
+	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+triedScheduler(cp.Namespace)); err != nil {
 		t.Fatal(err)
 	}
 	if err := k8s.Delete(t.Context(), binding); err != nil {
@@ -329,7 +329,7 @@ func TestAHeldWaitWithoutARenderCountsWhatRunsUnderTheRefusalThatStands(t *testi
 		if err := heldPass(t, held, cp); !apistatus.Refused(err) {
 			return fmt.Errorf("a held pass whose dry run is refused returned %w", err)
 		}
-		return expectAt(cp, taken, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, "kube-apiserver has 0 of 1 replicas ready; "+triedScheduler)
+		return expectAt(cp, taken, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, "kube-apiserver has 0 of 1 replicas ready; "+triedScheduler(cp.Namespace))
 	})
 	putBack := takeSecrets(t, cp, clusterCASecrets...)
 	setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) { s.ReadyReplicas, s.AvailableReplicas = 1, 1 })
@@ -337,7 +337,7 @@ func TestAHeldWaitWithoutARenderCountsWhatRunsUnderTheRefusalThatStands(t *testi
 		if err := heldPass(t, held, cp); err != nil {
 			t.Fatal(err)
 		}
-		if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+triedScheduler); err != nil {
+		if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+triedScheduler(cp.Namespace)); err != nil {
 			t.Fatalf("a held wait without a render: %v", err)
 		}
 	}
@@ -345,7 +345,7 @@ func TestAHeldWaitWithoutARenderCountsWhatRunsUnderTheRefusalThatStands(t *testi
 	if err := heldPass(t, held, cp); !apistatus.Refused(err) {
 		t.Fatalf("the held pass past the wait returned %v, want the refusal of its dry run", err)
 	}
-	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+triedScheduler); err != nil {
+	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+triedScheduler(cp.Namespace)); err != nil {
 		t.Error(err)
 	}
 }
@@ -395,7 +395,6 @@ func TestAHeldWaitOnATargetTheTableDoesNotHoldCountsWhatRuns(t *testing.T) {
 }
 
 func TestAHeldGatewayWaitWithoutARenderNamesARefusedService(t *testing.T) {
-	const triedService = "the grant's write of Service dev-kube-apiserver would be refused: the API server refuses the dry run; the reason is in Lodia's log"
 	cp := gatewayRunning(t, atAnyTime)
 	taken := get(t, cp).Generation
 	pause(t, cp)
@@ -413,7 +412,7 @@ func TestAHeldGatewayWaitWithoutARenderNamesARefusedService(t *testing.T) {
 		if err := heldPass(t, held, cp); !apistatus.Refused(err) {
 			t.Fatalf("%s, whose Service's dry run is refused, returned %v", pass.name, err)
 		}
-		if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+triedService); err != nil {
+		if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+triedAs("Service", "dev-kube-apiserver", "services")); err != nil {
 			t.Fatalf("%s: %v", pass.name, err)
 		}
 	}
@@ -464,7 +463,7 @@ func TestAHeldNodePortPassWithoutANodeAtItsEndpointKeepsWhatServes(t *testing.T)
 				if err := heldPass(t, operatorAt(unpaused(), revision), cp); !apistatus.Refused(err) {
 					t.Fatalf("a pass whose Deployment is refused returned %v", err)
 				}
-				reason, message = lodiav1alpha1.ReasonRefused, allReady+triedScheduler
+				reason, message = lodiav1alpha1.ReasonRefused, allReady+triedScheduler(cp.Namespace)
 			}
 			held := operatorAt(unpaused(), next)
 			lost := operatorReading(nodeless{apiReader}, next)

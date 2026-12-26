@@ -30,7 +30,9 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/consistency"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/faillog"
 	"go.lodia.io/lodia/internal/metrics"
 )
 
@@ -62,6 +64,7 @@ type SampleReconciler struct {
 	mu    sync.Mutex
 	kept  map[types.NamespacedName]*kept
 	lives map[types.NamespacedName]*lives
+	logs  faillog.Logs
 }
 
 // lives has each member's last answer, by its name.
@@ -118,22 +121,24 @@ func (r *SampleReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	again := func() (ctrl.Result, error) {
 		return ctrl.Result{RequeueAfter: max(sampleEvery-r.Clock.Since(start), time.Second)}, nil
 	}
+	log := r.logs.Of(req.NamespacedName)
 	ctx, begins, err := r.Record.Begin(ctx, req.NamespacedName)
+	log.Info(ctx, start, "begin the pass", err)
 	if err != nil {
-		logf.FromContext(ctx).Error(err, "begin the pass")
 		return again()
 	}
 	if !begins {
 		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
 	cp := &lodiav1alpha1.ControlPlane{}
-	if err := r.Cache.Get(ctx, req.NamespacedName, cp); err != nil {
+	err = r.Cache.Get(ctx, req.NamespacedName, cp)
+	log.Info(ctx, start, "read the ControlPlane", client.IgnoreNotFound(err))
+	if err != nil {
 		r.forget(req.NamespacedName)
 		if apierrors.IsNotFound(err) {
 			r.end(req.NamespacedName)
 			return ctrl.Result{}, nil
 		}
-		logf.FromContext(ctx).Error(err, "read the ControlPlane")
 		return again()
 	}
 	if !cp.DeletionTimestamp.IsZero() {
@@ -141,7 +146,7 @@ func (r *SampleReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		r.end(req.NamespacedName)
 		return again()
 	}
-	r.pass(ctx, cp, start)
+	r.pass(ctx, cp, start, log)
 	// Each pass sends again, since a send that nobody takes ends with its pass.
 	if _, told := r.Latches.newest(req.NamespacedName, cp.UID); told {
 		r.Latches.send(ctx, cp)
@@ -149,17 +154,15 @@ func (r *SampleReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	return again()
 }
 
-func (r *SampleReconciler) pass(ctx context.Context, cp *lodiav1alpha1.ControlPlane, start time.Time) {
+func (r *SampleReconciler) pass(ctx context.Context, cp *lodiav1alpha1.ControlPlane, start time.Time, log *faillog.Log) {
 	key := client.ObjectKeyFromObject(cp)
 	etcd, err := r.sampled(ctx, cp)
-	if err != nil {
-		logf.FromContext(ctx).Error(err, "read the Etcd")
-	}
+	log.Info(ctx, start, "read the Etcd", err)
 	if etcd == nil {
 		r.forget(key)
 		return
 	}
-	sample, listed, answers, ok := r.sample(ctx, etcd)
+	sample, listed, answers, ok := r.sample(ctx, etcd, start, log)
 	if !ok {
 		r.forget(key)
 		return
@@ -187,17 +190,16 @@ func (r *SampleReconciler) sampled(ctx context.Context, cp *lodiav1alpha1.Contro
 
 // sample is false without a client in time, since a slow read of its certificate says nothing about the etcd.
 // It also returns the names of the members, nil when the list failed, and the answers by name.
-func (r *SampleReconciler) sample(ctx context.Context, etcd *etcddruid.Store) (metrics.EtcdSample, []string, map[string]answer, bool) {
-	log := logf.FromContext(ctx).WithValues("etcd", etcd.Name())
+func (r *SampleReconciler) sample(ctx context.Context, etcd *etcddruid.Store, start time.Time, log *faillog.Log) (metrics.EtcdSample, []string, map[string]answer, bool) {
 	c, err := r.EtcdClient(ctx, etcd)
-	if err != nil {
-		log.Error(err, "connect to the etcd")
-		return metrics.EtcdSample{}, nil, nil, false
+	if err == nil {
+		defer func() { _ = c.Close() }()
+		if deadline, _ := ctx.Deadline(); time.Until(deadline) < etcdCallsTime {
+			err = errors.New("less than " + etcdCallsTime.String() + " was left for its calls")
+		}
 	}
-	defer func() { _ = c.Close() }()
-	deadline, _ := ctx.Deadline()
-	if left := time.Until(deadline); left < etcdCallsTime {
-		log.Error(fmt.Errorf("%s of the pass left, below the %s its calls to the etcd need", left, etcdCallsTime), "connect to the etcd")
+	log.Info(ctx, start, "connect to the etcd", err, "etcd", etcd.Name())
+	if err != nil {
 		return metrics.EtcdSample{}, nil, nil, false
 	}
 	// A member answers this from its own state
@@ -205,8 +207,8 @@ func (r *SampleReconciler) sample(ctx context.Context, etcd *etcddruid.Store) (m
 	// so an etcd without a leader gives its size and alarms, too.
 	// Its members leave the client Service after a while (etcddruid.Store.Endpoint).
 	list, err := c.MemberList(ctx, clientv3.WithSerializable())
+	log.Info(ctx, start, "list the etcd's members", err, "etcd", etcd.Name())
 	if err != nil {
-		log.Error(err, "list the etcd's members")
 		return metrics.EtcdSample{}, nil, nil, true
 	}
 	listed := make([]string, len(list.Members))
@@ -227,9 +229,7 @@ func (r *SampleReconciler) sample(ctx context.Context, etcd *etcddruid.Store) (m
 		})
 	}
 	wg.Wait()
-	if err := errors.Join(errs...); err != nil {
-		log.Error(err, "read the members' Status")
-	}
+	log.Info(ctx, start, "read the members' Status", errors.Join(errs...), "etcd", etcd.Name())
 	answers := map[string]answer{}
 	for i, s := range statuses {
 		if s != nil {
@@ -301,6 +301,7 @@ func (r *SampleReconciler) tell(ctx context.Context, cp *lodiav1alpha1.ControlPl
 	if etcddruid.RestoredFromSnapshots(answers[member].cluster) {
 		from = lodiav1alpha1.MemberRestoreFromSnapshots
 	}
+	logf.FromContext(ctx).Info("a member of etcd lost its data", "etcd", contract.EtcdName(cp.Name), "member", member, "from", from)
 	r.Latches.tell(key, cp.UID, lodiav1alpha1.MemberRestoreStatus{Member: member, DetectionTime: metav1.NewTime(start).Rfc3339Copy(), From: from})
 }
 
@@ -408,6 +409,7 @@ func (r *SampleReconciler) end(key types.NamespacedName) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.lives, key)
+	r.logs.Forget(key)
 	r.Latches.forget(key)
 }
 

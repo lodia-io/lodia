@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	appsv1 "k8s.io/api/apps/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -31,6 +32,7 @@ import (
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/controller/pki"
@@ -586,7 +588,12 @@ func TestWhatStopsDelivery(t *testing.T) {
 }
 
 func TestAFailedDeliveryStopsNothing(t *testing.T) {
-	ctx := t.Context()
+	var logged []string
+	ctx := logf.IntoContext(t.Context(), funcr.New(func(_, args string) {
+		if said, _, _ := strings.Cut(args, ` "error"=`); strings.Contains(said, "the tunnel's client certificate") {
+			logged = append(logged, said)
+		}
+	}, funcr.Options{}))
 	cp, admin := gatewayTenant(t, "tenant-delivery-fails")
 	applied(t, cp)
 	pause(t, cp)
@@ -636,6 +643,11 @@ func TestAFailedDeliveryStopsNothing(t *testing.T) {
 		t.Error(err)
 	}
 	expectNow(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused)
+
+	const failed, waits = `"msg"="could not deliver the tunnel's client certificate"`, `"level"=0 "msg"="the tunnel's client certificate is not delivered yet"`
+	if want := []string{failed, waits, failed}; !slices.Equal(logged, want) {
+		t.Errorf("the passes logged %q, want %q: an error only while APIServerReady is True", logged, want)
+	}
 }
 
 func inTenant(t *testing.T, admin *tenantClient) map[string]map[string]any {
@@ -1142,7 +1154,7 @@ func TestATenantThatAnswersEveryRequestSlowlyHasItsPassEndedByTheMinuteAndItsSta
 					continue
 				}
 				expectNow(t, cp, conditionType, metav1.ConditionFalse, lodiav1alpha1.ReasonApplying)
-				if got := condition(t, cp, conditionType); !strings.Contains(got.Message, "does not answer") {
+				if got := condition(t, cp, conditionType); !strings.HasPrefix(got.Message, "the last request to the tenant's API server failed: ") || !strings.HasSuffix(got.Message, ": timed out") {
 					t.Errorf("%s says %q", conditionType, got.Message)
 				}
 			}

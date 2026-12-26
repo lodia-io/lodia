@@ -10,21 +10,23 @@ import (
 	"testing"
 
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/tenantclient"
 )
 
 func TestTheReadBackOfRefusedObjectsDecidesOnlyOnAnAnswer(t *testing.T) {
 	previous := metav1.Condition{Type: lodiav1alpha1.ConditionAddonsApplied, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonApplied, Message: "39 objects are applied and the inventory is pruned", ObservedGeneration: 1}
 	failures := []*failure{
-		{entry: configMap, reason: lodiav1alpha1.ReasonRefused, verdict: "is refused by the tenant's API server"},
-		{entry: dns, reason: lodiav1alpha1.ReasonRefused, verdict: "is refused by the tenant's API server"},
+		{entry: configMap, reason: lodiav1alpha1.ReasonRefused, verdict: "is refused by the tenant's API server: kept out"},
+		{entry: dns, reason: lodiav1alpha1.ReasonRefused, verdict: "is refused by the tenant's API server: over quota"},
 	}
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Generation: 2}}
 	refused := refusal(cp, previous.Type, failures, nil, nil)
-	if want := "ConfigMap kube-system/coredns is refused by the tenant's API server; Deployment kube-system/coredns is refused by the tenant's API server; the reason is in Lodia's log"; refused.Message != want {
+	if want := "ConfigMap kube-system/coredns is refused by the tenant's API server: kept out; Deployment kube-system/coredns is refused by the tenant's API server: over quota"; refused.Message != want {
 		t.Errorf("the refusal says %q, want %q", refused.Message, want)
 	}
 	held := func(w http.ResponseWriter, _ *http.Request) {
@@ -60,15 +62,15 @@ func TestTheReadBackOfRefusedObjectsDecidesOnlyOnAnAnswer(t *testing.T) {
 	}
 }
 
-func TestTheRefusalNamesTenObjectsAndCountsTheRest(t *testing.T) {
+func TestTheRefusalNamesThreeObjectsAndCountsTheRest(t *testing.T) {
 	long := strings.Repeat("n", 253)
-	verdict := "is refused by the tenant's API server: its admission webhook " + long + " cannot be called"
+	verdict := tenantclient.Refused(&apierrors.StatusError{ErrStatus: metav1.Status{Code: http.StatusForbidden, Reason: metav1.StatusReasonForbidden, Message: strings.Repeat("a long answer ", 5000)}})
 	failures := make([]*failure, 0, maxEntries)
 	for i := range maxEntries {
 		failures = append(failures, &failure{entry: entry{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "ClusterRoleBinding", Name: fmt.Sprintf("%s-%03d", long[:249], i)}, reason: lodiav1alpha1.ReasonRefused, verdict: verdict})
 	}
 	got := refusal(&lodiav1alpha1.ControlPlane{}, lodiav1alpha1.ConditionAddonsApplied, failures, nil, nil).Message
-	if !strings.HasPrefix(got, failures[0].entry.String()+" "+verdict+"; ") || !strings.HasSuffix(got, "; "+failures[9].entry.String()+" "+verdict+"; 246 more objects are refused; the reason is in Lodia's log") {
+	if !strings.HasPrefix(got, failures[0].entry.String()+" "+verdict+"; ") || !strings.HasSuffix(got, "; "+failures[2].entry.String()+" "+verdict+"; 253 more objects are refused") {
 		t.Errorf("the refusal of %d objects says %q", len(failures), got)
 	}
 	if len(got) > 32768 {
@@ -77,11 +79,11 @@ func TestTheRefusalNamesTenObjectsAndCountsTheRest(t *testing.T) {
 }
 
 func TestTheRefusalNamesTheObjectsOfAnotherOwnerBesideTheRefusedOnes(t *testing.T) {
-	const refusedOne = "ConfigMap kube-system/coredns is refused by the tenant's API server; the reason is in Lodia's log"
+	const refusedOne = "ConfigMap kube-system/coredns is refused by the tenant's API server: kept out"
 	other := func(name string) foreignObject {
 		return foreignObject{entry: entry{Version: "v1", Kind: "ServiceAccount", Namespace: "kube-system", Name: name}, managers: managers{names: []string{"kubectl-create"}}}
 	}
-	refused := []*failure{{entry: configMap, reason: lodiav1alpha1.ReasonRefused, verdict: "is refused by the tenant's API server"}}
+	refused := []*failure{{entry: configMap, reason: lodiav1alpha1.ReasonRefused, verdict: "is refused by the tenant's API server: kept out"}}
 	many := make([]foreignObject, 0, 12)
 	for i := range 12 {
 		many = append(many, other(fmt.Sprintf("o-%02d", i)))
@@ -114,13 +116,13 @@ func TestTheRefusalNamesTheObjectsOfAnotherOwnerBesideTheRefusedOnes(t *testing.
 
 func TestTheRefusalNamesWhatTheDryRunOfTheGrantFound(t *testing.T) {
 	const (
-		refusedOne = "ConfigMap kube-system/coredns is refused by the tenant's API server; the reason is in Lodia's log"
+		refusedOne = "ConfigMap kube-system/coredns is refused by the tenant's API server: kept out"
 		otherOne   = "ServiceAccount kube-system/coredns exists and is not Lodia's: it has no field manager; delete it or disable the addon"
-		wouldBe    = "the grant's write of Deployment kube-system/coredns would be refused: the dry run is refused by the tenant's admission webhook deny.example.com"
+		wouldBe    = `a dry run shows that the tenant would refuse the next write of Deployment kube-system/coredns: admission webhook "deny.example.com" denied the request: kept out`
 	)
-	met := []*failure{{entry: configMap, reason: lodiav1alpha1.ReasonRefused, verdict: "is refused by the tenant's API server"}}
+	met := []*failure{{entry: configMap, reason: lodiav1alpha1.ReasonRefused, verdict: "is refused by the tenant's API server: kept out"}}
 	other := []foreignObject{{entry: entry{Version: "v1", Kind: "ServiceAccount", Namespace: "kube-system", Name: "coredns"}}}
-	refused := &failure{entry: dns, reason: lodiav1alpha1.ReasonRefused, verdict: "is refused by the tenant's admission webhook deny.example.com"}
+	refused := failed(dns, &apierrors.StatusError{ErrStatus: metav1.Status{Code: http.StatusForbidden, Reason: metav1.StatusReasonForbidden, Message: `admission webhook "deny.example.com" denied the request: kept out`}})
 	many := make([]*failure, 0, 12)
 	for range 12 {
 		many = append(many, refused)
@@ -133,10 +135,10 @@ func TestTheRefusalNamesWhatTheDryRunOfTheGrantFound(t *testing.T) {
 		reason   string
 		want     string
 	}{
-		{"a write refused", nil, nil, []*failure{refused}, lodiav1alpha1.ReasonRefused, wouldBe + "; the reason is in Lodia's log"},
-		{"a write refused beside another owner's object", nil, other, []*failure{refused}, lodiav1alpha1.ReasonObjectsControlledElsewhere, otherOne + "; " + wouldBe + "; the reason is in Lodia's log"},
-		{"a write refused beside a refused creation", met, nil, []*failure{refused}, lodiav1alpha1.ReasonRefused, refusedOne + "; " + wouldBe + "; the reason is in Lodia's log"},
-		{"twelve writes refused", nil, nil, many, lodiav1alpha1.ReasonRefused, strings.Repeat(wouldBe+"; ", 10) + "2 more writes of the grant would be refused; the reason is in Lodia's log"},
+		{"a write refused", nil, nil, []*failure{refused}, lodiav1alpha1.ReasonRefused, wouldBe},
+		{"a write refused beside another owner's object", nil, other, []*failure{refused}, lodiav1alpha1.ReasonObjectsControlledElsewhere, otherOne + "; " + wouldBe},
+		{"a write refused beside a refused creation", met, nil, []*failure{refused}, lodiav1alpha1.ReasonRefused, refusedOne + "; " + wouldBe},
+		{"twelve writes refused", nil, nil, many, lodiav1alpha1.ReasonRefused, strings.Repeat(wouldBe+"; ", 3) + "9 more writes would be refused"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got := refusal(&lodiav1alpha1.ControlPlane{}, lodiav1alpha1.ConditionAddonsApplied, c.failures, c.others, c.tried)

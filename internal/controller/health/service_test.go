@@ -312,7 +312,7 @@ func TestTheMessageNamesEveryFailedPathAndTheInternalOneFirst(t *testing.T) {
 		reconcile(t, probe, f.cp)
 	}
 	want := "internal: " + internalURL(f.cp) + " answered 500; api: " + f.api.url + " answered 500; tunnel: " + f.api.url + " through " + f.tunnel.address +
-		" answered 502; konnectivity: " + konnectivity + " did not complete a TLS handshake"
+		" answered 502; konnectivity: " + konnectivity + " did not complete a TLS handshake: connection refused"
 	if err := expect(t, f.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonInternalProbeFailed, want); err != nil {
 		t.Fatal(err)
 	}
@@ -345,7 +345,7 @@ func TestTheInternalProbeVerifiesTheBundleAndSendsNoCredentials(t *testing.T) {
 				probe.Client = unpaused(t, p.cp)
 				reconcile(t, probe, p.cp)
 			}
-			if err := expect(t, p.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonInternalProbeFailed, "internal: "+internalURL(p.cp)+" did not answer"); err != nil {
+			if err := expect(t, p.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonInternalProbeFailed, "internal: "+internalURL(p.cp)+" did not answer: "+unknownAuthority); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -364,7 +364,7 @@ func TestARotatedBundleReachesTheInternalProbe(t *testing.T) {
 		probe.Client = unpaused(t, p.cp)
 		reconcile(t, probe, p.cp)
 	}
-	if err := expect(t, p.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonInternalProbeFailed, "internal: "+internalURL(p.cp)+" did not answer"); err != nil {
+	if err := expect(t, p.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonInternalProbeFailed, "internal: "+internalURL(p.cp)+" did not answer: "+unknownAuthority); err != nil {
 		t.Fatal(err)
 	}
 

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	druidapicommon "github.com/gardener/etcd-druid/api/common"
@@ -26,6 +27,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/podstatus"
 )
 
 // The MaxLength of status.datastore.classRef's name and uid, which the API server counts in characters.
@@ -65,6 +67,14 @@ func (s *Store) object() *druidv1alpha1.Etcd {
 		return nil
 	}
 	return s.etcd
+}
+
+// Created is when the StatefulSet was, and zero without one.
+func (r *Rollout) Created() time.Time {
+	if sts := r.statefulSet(); sts != nil {
+		return sts.CreationTimestamp.Time
+	}
+	return time.Time{}
 }
 
 func (r *Rollout) statefulSet() *appsv1.StatefulSet {
@@ -240,11 +250,45 @@ func formed(etcd *druidv1alpha1.Etcd) bool {
 	return ok && mark == string(etcd.UID)
 }
 
-func (s *Store) Readiness(rollout *Rollout, missing []string) metav1.Condition {
-	return readiness(s.etcd, rollout.statefulSet(), missing)
+// members reads live, since the cache does not hold them: reader must not be it.
+func members(ctx context.Context, reader client.Reader, etcd *druidv1alpha1.Etcd) ([]corev1.Pod, error) {
+	pods := &corev1.PodList{}
+	if err := reader.List(ctx, pods, client.InNamespace(etcd.Namespace), client.MatchingLabels(memberLabels(etcd))); err != nil {
+		return nil, fmt.Errorf("list the members of Etcd %s: %w", etcd.Name, err)
+	}
+	return pods.Items, nil
 }
 
-func readiness(etcd *druidv1alpha1.Etcd, sts *appsv1.StatefulSet, missing []string) metav1.Condition {
+// Unstarted names a member that does not start, and why.
+func (e *Engine) Unstarted(ctx context.Context, reader client.Reader, s *Store, rollout *Rollout) (string, error) {
+	pods, err := members(ctx, reader, s.etcd)
+	if err != nil {
+		return "", err
+	}
+	for i := range pods {
+		if why := podstatus.Unstarted(&pods[i]); why != "" && pods[i].DeletionTimestamp.IsZero() {
+			return "pod " + pods[i].Name + " " + why, nil
+		}
+	}
+	// Of the StatefulSet and not of the Etcd, which asks for its members before etcd-druid has scaled the other.
+	// No condition of a StatefulSet quotes why a pod of it is refused.
+	if sts := rollout.statefulSet(); sts != nil {
+		if want := int(ptr.Deref(sts.Spec.Replicas, 1)); len(pods) < want {
+			return fmt.Sprintf("StatefulSet %s has %d of %d pods: see its events", sts.Name, len(pods), want), nil
+		}
+	}
+	return "", nil
+}
+
+// Readiness ends with what Unstarted found, where it counts too few members.
+func (s *Store) Readiness(rollout *Rollout, missing []string, unstarted string) metav1.Condition {
+	if unstarted != "" {
+		unstarted = "; " + unstarted
+	}
+	return readiness(s.etcd, rollout.statefulSet(), missing, unstarted)
+}
+
+func readiness(etcd *druidv1alpha1.Etcd, sts *appsv1.StatefulSet, missing []string, unstarted string) metav1.Condition {
 	not := func(message string) metav1.Condition {
 		return newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, message)
 	}
@@ -260,15 +304,15 @@ func readiness(etcd *druidv1alpha1.Etcd, sts *appsv1.StatefulSet, missing []stri
 	switch {
 	case ready > 0 && !druidv1alpha1.HasScaleOperationCompleted(etcd):
 		return newCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonReady,
-			fmt.Sprintf("Etcd %s has quorum, %d of %d members ready, while etcd-druid scales it", etcd.Name, ready, etcd.Spec.Replicas))
+			fmt.Sprintf("Etcd %s has quorum, %d of %d members ready, while etcd-druid scales it%s", etcd.Name, ready, etcd.Spec.Replicas, unstarted))
 	case ready > 0:
-		return newCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonReady, fmt.Sprintf("Etcd %s has quorum, %d of %d members ready", etcd.Name, ready, etcd.Spec.Replicas))
+		return newCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonReady, fmt.Sprintf("Etcd %s has quorum, %d of %d members ready%s", etcd.Name, ready, etcd.Spec.Replicas, unstarted))
 	case formed(etcd):
-		return newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost, fmt.Sprintf("Etcd %s has %d of %d members ready", etcd.Name, ready, etcd.Spec.Replicas))
+		return newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost, fmt.Sprintf("Etcd %s has %d of %d members ready%s", etcd.Name, ready, etcd.Spec.Replicas, unstarted))
 	case observed != etcd.Generation:
 		return not(fmt.Sprintf("etcd-druid has not observed generation %d of Etcd %s, observedGeneration %d", etcd.Generation, etcd.Name, observed))
 	}
-	return not(fmt.Sprintf("Etcd %s has %d of %d members ready", etcd.Name, ready, etcd.Spec.Replicas))
+	return not(fmt.Sprintf("Etcd %s has %d of %d members ready%s", etcd.Name, ready, etcd.Spec.Replicas, unstarted))
 }
 
 func newCondition(status metav1.ConditionStatus, reason, message string) metav1.Condition {

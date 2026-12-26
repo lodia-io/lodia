@@ -558,13 +558,14 @@ func TestATransientErrorReadingTheBackupWritesNothing(t *testing.T) {
 		name   string
 		client client.Client
 		reader client.Reader
+		want   string
 	}{
-		{"the Backup", noBackupReads{controller}, apiReader},
-		{"its keys", controller, noBackupKeyReads{apiReader}},
+		{"the Backup", noBackupReads{controller}, apiReader, "read Backup " + backupName + ": the API server is down"},
+		{"its keys", controller, noBackupKeyReads{apiReader}, "read Secret " + backupKeys + ": the API server is down"},
 	} {
 		r.Client, r.Reader = down.client, down.reader
-		if _, err := attempt(t, r, cp); err == nil || err.Error() != "the API server is down" {
-			t.Errorf("a run that cannot read %s returned %v, want the read's error", down.name, err)
+		if _, err := attempt(t, r, cp); err == nil || err.Error() != down.want {
+			t.Errorf("a run that cannot read %s returned %v, want %s", down.name, err, down.want)
 		}
 		if after, afterStatus := resourceVersions(t, cp); !maps.Equal(after, secrets) || afterStatus != status {
 			t.Errorf("a run that cannot read %s wrote", down.name)
@@ -580,7 +581,7 @@ func TestATransientErrorReadingTheBackupWritesNothing(t *testing.T) {
 	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForBackup)
 	secrets, status = resourceVersions(t, cp)
 	r.Client = noBackupReads{controller}
-	if _, err := attempt(t, r, cp); err == nil || err.Error() != "the API server is down" {
+	if _, err := attempt(t, r, cp); err == nil || !strings.HasSuffix(err.Error(), "the API server is down") {
 		t.Errorf("a run that cannot read the Backup after its keys were copied returned %v, want the read's error", err)
 	}
 	if after, afterStatus := resourceVersions(t, cp); !maps.Equal(after, secrets) || afterStatus != status {

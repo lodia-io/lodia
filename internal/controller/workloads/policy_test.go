@@ -158,8 +158,8 @@ func TestAPolicyAnotherOwnerKeepsIsReportedInRoutesReadyAndLeftAlone(t *testing.
 }
 
 func TestARefusedPolicyIsReportedInRoutesReady(t *testing.T) {
-	refused := "the API server refuses BackendTrafficPolicy dev-konnectivity; the reason is in Lodia's log"
 	policies := schema.GroupResource{Group: envoygateway.GroupVersion.Group, Resource: "backendtrafficpolicies"}
+	refused := refusedAs("BackendTrafficPolicy", "dev-konnectivity", policies.String())
 	t.Run("its creation", func(t *testing.T) {
 		cp := gatewayRunning(t)
 		pause(t, cp)

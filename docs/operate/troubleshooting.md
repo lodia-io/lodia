@@ -11,20 +11,25 @@ kubectl -n team-a describe controlplane prod-eu
 ```
 
 The message of `Ready` names the part that fails, and [Conditions](../reference/conditions.md) explains every reason.
-If the message is not enough, Lodia's log has more:
+Lodia's log tells what happened before: conditions that changed, certificates that were renewed, and what failed on the way:
 
 ```sh
 kubectl -n lodia-system logs -l app.kubernetes.io/name=lodia --tail=-1 | grep prod-eu
 ```
 
+With [`logLevel: debug`](../reference/configuration.md#the-operator-itself) it also has each failed check.
+
 ## A pod does not start
+
+`APIServerReady` and `DatastoreReady` quote what a pod waits for, such as a node or its image.
 
 ```sh
 kubectl -n team-a get pods -l lodia.io/control-plane=prod-eu
 kubectl -n team-a get events --field-selector type=Warning
 ```
 
-- **There is no pod**, and the events say `FailedCreate`: a quota or a policy of the namespace [refuses it](namespaces.md).
+- **There is no pod**, or one too few: a quota or a policy of the namespace [refuses it](namespaces.md).
+  `APIServerReady` quotes the first refusal, and only the events, as `FailedCreate`, have the newest one and those of etcd.
 - **`Pending`**: it waits for room, for its disk or for another node.
   A highly available cluster needs three.
 - **`CrashLoopBackOff`**: most often a flag or a feature gate is wrong.

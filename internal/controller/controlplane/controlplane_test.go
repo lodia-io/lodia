@@ -584,15 +584,16 @@ func TestTheDryRunsOfAHeldPassHaveADeadlineOfTheirOwnAfterItsLastWrite(t *testin
 	}
 }
 
-func TestAnErrorWhoseWordsChangeFromTryToTryIsWrittenOnce(t *testing.T) {
+func TestAConditionHasTheWordsOfTheLastRefusalAndAnErrorWithoutOneWritesNothing(t *testing.T) {
 	for _, row := range []struct {
-		name string
-		err  func(try int) error
+		name   string
+		err    func(try int) error
+		quoted bool
 	}{
 		{"a refusal", func(try int) error {
 			return apierrors.NewForbidden(appsv1.Resource("deployments"), "dev-kube-scheduler", fmt.Errorf("denied by request %d", try))
-		}},
-		{"no answer", func(try int) error { return apierrors.NewServiceUnavailable(fmt.Sprintf("request %d", try)) }},
+		}, true},
+		{"no answer", func(try int) error { return apierrors.NewServiceUnavailable(fmt.Sprintf("request %d", try)) }, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			cp := ran(t)
@@ -613,8 +614,15 @@ func TestAnErrorWhoseWordsChangeFromTryToTryIsWrittenOnce(t *testing.T) {
 			}
 			written := fails()
 			fails()
-			if after := fails(); tries < 3 || after.ResourceVersion != written.ResourceVersion {
-				t.Errorf("after %d tries the status is\n%+v, want at least 3 and what the first wrote\n%+v", tries, after.Status, written.Status)
+			after := fails()
+			ready, last := condition(t, cp, lodiav1alpha1.ConditionAPIServerReady), row.err(tries).Error()
+			switch {
+			case tries < 3:
+				t.Errorf("3 passes tried %d times", tries)
+			case row.quoted && !strings.HasSuffix(ready.Message, last):
+				t.Errorf("after %d tries APIServerReady says %q, want it to end with %q", tries, ready.Message, last)
+			case !row.quoted && after.ResourceVersion != written.ResourceVersion:
+				t.Errorf("after %d tries the status is\n%+v, want what the first wrote\n%+v", tries, after.Status, written.Status)
 			}
 		})
 	}

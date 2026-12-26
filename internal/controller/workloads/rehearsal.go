@@ -8,12 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -37,6 +36,7 @@ import (
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/objectwrite"
 	"go.lodia.io/lodia/internal/ownership"
+	"go.lodia.io/lodia/internal/podstatus"
 	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/tenantclient"
 	"go.lodia.io/lodia/internal/versions"
@@ -50,7 +50,6 @@ const (
 	readyWithin   = 5 * time.Minute
 	rehearseAgain = 10 * time.Minute
 	placeAgain    = 30 * time.Second
-	maxQuoted     = 1024
 	// oomKilled is the kubelet's reason for a container that hit its memory limit
 	// (https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/kubelet/kuberuntime/helpers.go#L175).
 	oomKilled = "OOMKilled"
@@ -291,16 +290,19 @@ func (r *RehearsalReconciler) start(ctx context.Context, cp, stored *lodiav1alph
 		message := fmt.Sprintf("fleet.maxConcurrentRehearsals, %d, copies run; the step to %s waits for a place", running, version)
 		return ctrl.Result{RequeueAfter: placeAgain}, r.report(ctx, stored, version, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsalLimit, message)
 	}
-	return ctrl.Result{}, r.rehearsingNow(ctx, stored, version, verdict)
+	return ctrl.Result{}, r.rehearsingNow(ctx, stored, version, verdict, pod)
 }
 
-func (r *RehearsalReconciler) rehearsingNow(ctx context.Context, stored *lodiav1alpha1.ControlPlane, version string, verdict *metav1.Condition) error {
+func (r *RehearsalReconciler) rehearsingNow(ctx context.Context, stored *lodiav1alpha1.ControlPlane, version string, verdict *metav1.Condition, pod *corev1.Pod) error {
 	// A failed verdict stands while the rehearsal runs again.
 	if verdict != nil {
 		return nil
 	}
-	return r.report(ctx, stored, version, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing,
-		fmt.Sprintf("a copy of the API server at %s runs on a fresh snapshot of the etcd", version))
+	does := "runs on a fresh snapshot of the etcd"
+	if !apiServerStarted(pod) {
+		does = "does not run yet: " + lastReason(pod)
+	}
+	return r.report(ctx, stored, version, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "a copy of the API server at "+version+" "+does)
 }
 
 var errCopied = errors.New("the ControlPlane has a copy")
@@ -340,8 +342,7 @@ func (r *RehearsalReconciler) place(ctx context.Context, cp *lodiav1alpha1.Contr
 
 func (r *RehearsalReconciler) judge(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, version string, verdict *metav1.Condition, pod *corev1.Pod) (ctrl.Result, error) {
 	age := r.Clock.Since(pod.CreationTimestamp.Time)
-	api := containerStatus(pod.Status.ContainerStatuses, apiServer)
-	started := api != nil && (api.State.Running != nil || api.State.Terminated != nil || api.LastTerminationState.Terminated != nil)
+	api, started := containerStatus(pod.Status.ContainerStatuses, apiServer), apiServerStarted(pod)
 	switch exit, killed := exited(api), outOfMemory(pod); {
 	case !started && (pod.Status.Phase == corev1.PodFailed || age >= copyDeadline):
 		return r.conclude(ctx, cp, stored, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonCopyFailed,
@@ -368,13 +369,18 @@ func (r *RehearsalReconciler) judge(ctx context.Context, cp, stored *lodiav1alph
 		return r.conclude(ctx, cp, stored, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed,
 			fmt.Sprintf("the copy's kube-apiserver at %s runs and is not ready %s after the pod's creation", version, readyWithin))
 	}
-	if err := r.rehearsingNow(ctx, stored, version, verdict); err != nil {
+	if err := r.rehearsingNow(ctx, stored, version, verdict, pod); err != nil {
 		return ctrl.Result{}, err
 	}
 	if started && age < readyWithin {
 		return ctrl.Result{RequeueAfter: readyWithin - age}, nil
 	}
 	return ctrl.Result{RequeueAfter: copyDeadline - age}, nil
+}
+
+func apiServerStarted(pod *corev1.Pod) bool {
+	api := containerStatus(pod.Status.ContainerStatuses, apiServer)
+	return api != nil && (api.State.Running != nil || api.State.Terminated != nil || api.LastTerminationState.Terminated != nil)
 }
 
 func containerStatus(statuses []corev1.ContainerStatus, name string) *corev1.ContainerStatus {
@@ -393,7 +399,7 @@ func exited(c *corev1.ContainerStatus) string {
 	}
 	out := fmt.Sprintf("%d (%s)", t.ExitCode, t.Reason)
 	if line := exitLine(t.Message); line != "" {
-		out += ": " + quoted(line)
+		out += ": " + apistatus.Line(line)
 	}
 	return out
 }
@@ -429,8 +435,8 @@ func lastReason(pod *corev1.Pod) string {
 			out := "init container " + c.Name + " " + c.State.Waiting.Reason
 			if exit := exited(&c); exit != "" {
 				out += ", last exited " + exit
-			} else if m := strings.TrimSpace(c.State.Waiting.Message); m != "" {
-				out += ": " + quoted(m)
+			} else if m := apistatus.Line(c.State.Waiting.Message); m != "" {
+				out += ": " + m
 			}
 			return out
 		case exited(&c) != "":
@@ -440,28 +446,20 @@ func lastReason(pod *corev1.Pod) string {
 	}
 	for _, c := range pod.Status.Conditions {
 		if c.Type == corev1.PodScheduled && c.Status != corev1.ConditionTrue {
-			return "not scheduled: " + c.Reason + ": " + quoted(c.Message)
+			return "not scheduled: " + c.Reason + ": " + apistatus.Line(c.Message)
 		}
+	}
+	if container, why := podstatus.Waiting(pod); why != "" {
+		return "container " + container + " " + why
 	}
 	return podIs(pod)
 }
 
 func podIs(pod *corev1.Pod) string {
 	if pod.Status.Reason != "" {
-		return "the pod is " + pod.Status.Reason + ": " + quoted(pod.Status.Message)
+		return "the pod is " + pod.Status.Reason + ": " + apistatus.Line(pod.Status.Message)
 	}
 	return "the pod is " + string(pod.Status.Phase)
-}
-
-func quoted(s string) string {
-	if len(s) <= maxQuoted {
-		return s
-	}
-	cut := maxQuoted
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut] + "…"
 }
 
 // judged is true for a copy whose deletion failed, or that the cache still shows.
@@ -540,11 +538,14 @@ func (r *RehearsalReconciler) pass(cp *lodiav1alpha1.ControlPlane) *objectwrite.
 	return objectwrite.Writer{Client: r.Client, Live: r.Reader, Manager: RehearsalFieldManager, Memory: &r.memory}.Pass(cp, false)
 }
 
+// madeUp is the name of a copy, whose end the API server makes up, another at each try.
+var madeUp = regexp.MustCompile(`(-upgrade-rehearsal-)[a-z0-9]{5}\b`)
+
 func (r *RehearsalReconciler) refused(ctx context.Context, stored *lodiav1alpha1.ControlPlane, version, named string, err error) error {
 	if !apistatus.Refused(err) {
 		return err
 	}
-	message := fmt.Sprintf("the API server refuses %s; the reason is in Lodia's log", named)
+	message := "the API server refuses " + named + ": " + madeUp.ReplaceAllString(apistatus.Why(err), "${1}…")
 	return errors.Join(err, r.report(ctx, stored, version, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, message))
 }
 

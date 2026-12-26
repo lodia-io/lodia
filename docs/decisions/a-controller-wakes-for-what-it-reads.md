@@ -24,19 +24,21 @@ Decided 2026-12-21.
   componentcredential keeps its handler, and wakes every credential for a new UID as for a new generation.
 - **Of `status`, Health wakes only for its endpoint's API server and for whether `AccessReady` is True, and its nodes for the latter alone.**
   Health counts a failed probe once a pass, so the rest of what it reads waits for its `Period`, and its nodes see `status.kubernetes.version` at theirs.
-- **[The builder](one-controller-builds-a-control-plane.md) has no filter:** it reads nearly everything, and a pass that changes nothing sends nothing.
+- **[The builder](one-controller-builds-a-control-plane.md) wakes for every update but one that changes only messages of its own conditions**, and the Backup reconciler does so over its `Backup`.
+  A pass that changes nothing sends nothing.
+  Such a message quotes an answer, and one that differs at each try would bring the next try at once, past the back-off.
+  No pass leaves its next step to it.
 
 ## Why
 
 - Unfiltered, every write of a `ControlPlane` by any controller wakes all of these, and each pass works through a tenant's objects.
-- Of the fields that the copy holds, the filter misses only what clearing takes out, and a field the copy forgets reads as zero in the pass too.
-  What clearing takes out is chosen by hand, and each controller's test lists what is left.
+- Of the fields that the copy holds, the filter misses only what clearing takes out.
+  That is chosen by hand, and each controller's test lists what is left.
 
 ## Rejected
 
-- **A list of fields in a predicate, apart from the copy that the pass reads:** none of ours compared the UID.
-  A field it misses can stop a tenant until the resync, 10 hours later.
-- **A filter for the builder:** it reads nearly every field, so the filter would let nearly every update through, and could still miss one.
+- **A list of fields in a predicate, apart from the copy that the pass reads:** a field it misses can stop a tenant until the resync.
+- **Such a copy for the builder:** it reads nearly every field, so its filter would let nearly every update through, and could still miss one.
 
 ## Consequences
 
@@ -44,11 +46,11 @@ Decided 2026-12-21.
   Any other work left undone, as after a conflict, ends with an error or a requeue: another write of the `ControlPlane` may wake nothing.
 - **PKI has no period:** a step that waits for a time asks for a pass then (`wakeAt`).
   While `CertificatesReady` is not True PKI asks for one within a minute, since a Secret without Lodia's label brings no event.
-- A test cannot wake a controller by writing a field that the controller does not read, such as an annotation of its own.
+- A test cannot wake a controller by a field that it does not read.
 
 ## Code
 
-- `internal/wake` — the common part of each copy, what clearing takes out of every one, and the predicate.
-- `internal/wake/waketest` — changes one field of a full `ControlPlane` at a time, and says which ones wake a watch.
+- `internal/wake` — the common part of each copy, what clearing takes out of every one, and the predicates.
+- `internal/wake/waketest` — changes one field of a full `ControlPlane` at a time, and says which wake a watch.
 - `…Reads` and `…Wakes` beside each controller's `SetupWithManager`, and its test in `wake_internal_test.go`.
 - `.claude/rules/watches.md` — the rule for whoever adds a read of the `ControlPlane`.

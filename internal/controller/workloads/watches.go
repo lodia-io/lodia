@@ -22,6 +22,7 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/envoygateway"
 )
 
@@ -62,7 +63,7 @@ var replaced = predicate.Funcs{
 func (p *Parts) replacements(ctx context.Context, source client.Object) []reconcile.Request {
 	list := &lodiav1alpha1.ControlPlaneList{}
 	if err := p.List(ctx, list, client.InNamespace(source.GetNamespace()), client.UnsafeDisableDeepCopy); err != nil {
-		logf.FromContext(ctx).Error(err, "list the ControlPlanes that may replace a source", "source", source.GetName())
+		logf.FromContext(ctx).Error(err, "could not list the ControlPlanes restored from a deleted one", "controller", contract.Builder, "controlPlane", client.ObjectKeyFromObject(source))
 		return nil
 	}
 	var out []reconcile.Request

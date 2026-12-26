@@ -18,12 +18,19 @@ import (
 
 var controlPlanes = schema.GroupResource{Group: "lodia.io", Resource: "controlplanes"}
 
+func deniedAsAConflict() error {
+	denied := apierrors.NewConflict(controlPlanes, "dev", nil)
+	denied.ErrStatus.Message = `admission webhook "probe.lodia.io" denied the request: injected`
+	return denied
+}
+
 func TestAPassThatOnlyConflictedComesBackWithoutAnErrorAndAnyOtherErrorStays(t *testing.T) {
 	refused, gone := apierrors.NewConflict(controlPlanes, "dev", errors.New("the object has been modified")), apierrors.NewNotFound(controlPlanes, "dev")
 	conflict := consistency.Locked(refused)
 	if !apierrors.IsConflict(conflict) {
 		t.Errorf("a marked conflict is %v to its caller", conflict)
 	}
+	denied := deniedAsAConflict()
 	found, back := ctrl.Result{RequeueAfter: time.Minute}, ctrl.Result{RequeueAfter: consistency.Stale}
 	for _, c := range []struct {
 		name   string
@@ -38,6 +45,7 @@ func TestAPassThatOnlyConflictedComesBackWithoutAnErrorAndAnyOtherErrorStays(t *
 		{"another error", consistency.Locked(gone), found, gone},
 		{"another error beside a conflict", errors.Join(gone, conflict), found, gone},
 		{"the conflict of a server-side apply over a field", refused, found, refused},
+		{"a webhook's denial with a conflict's code", consistency.Locked(denied), found, denied},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			result, err := found, c.err

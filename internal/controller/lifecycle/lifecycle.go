@@ -90,14 +90,15 @@ const countWithin = 40 * time.Second
 func (r *Decider) Decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rollouts map[string]workloads.Rollout, lay func(next *lodiav1alpha1.ControlPlane)) (*Decision, error) {
 	laid := cp.DeepCopy()
 	lay(laid)
-	return r.decide(ctx, laid, rollouts, nil)
+	return r.decide(ctx, laid, rollouts, nil, nil)
 }
 
 // Write decides so over the newest copy of cp, in the turn of its write, and returns the object as that left it.
+// uncreated is why the Backup that the pass's decision asked for could not be created.
 // There is no decision where its write fails, or where a pause or a deletion has come or gone since cp was read.
 // A conflict is for consistency.ComeBack.
-func (r *Decider) Write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rollouts map[string]workloads.Rollout, lay func(next *lodiav1alpha1.ControlPlane)) (*lodiav1alpha1.ControlPlane, *Decision, error) {
-	written, d, err := r.write(ctx, cp, rollouts, lay, nil)
+func (r *Decider) Write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rollouts map[string]workloads.Rollout, lay func(next *lodiav1alpha1.ControlPlane), uncreated error) (*lodiav1alpha1.ControlPlane, *Decision, error) {
+	written, d, err := r.write(ctx, cp, rollouts, lay, uncreated, nil)
 	if d == nil || !d.takesSlot {
 		return written, d, err
 	}
@@ -115,11 +116,11 @@ func (r *Decider) Write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rol
 		}
 		fleet = readFleet(waiting, from)
 	}
-	return r.write(ctx, cp, rollouts, lay, fleet)
+	return r.write(ctx, cp, rollouts, lay, uncreated, fleet)
 }
 
 // write writes nothing where the decision takes a slot and fleet is nil.
-func (r *Decider) write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rollouts map[string]workloads.Rollout, lay func(next *lodiav1alpha1.ControlPlane), fleet *reading) (*lodiav1alpha1.ControlPlane, *Decision, error) {
+func (r *Decider) write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rollouts map[string]workloads.Rollout, lay func(next *lodiav1alpha1.ControlPlane), uncreated error, fleet *reading) (*lodiav1alpha1.ControlPlane, *Decision, error) {
 	var d *Decision
 	var unread error
 	written, err := statuswrite.Write(ctx, statuswrite.Writer{Client: r.Client, Manager: contract.BuilderFieldManager, Events: r.Events}, cp, func(next *lodiav1alpha1.ControlPlane) {
@@ -129,7 +130,7 @@ func (r *Decider) write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rol
 		}
 		laid := next.DeepCopy()
 		lay(laid)
-		if d, unread = r.decide(ctx, laid, rollouts, fleet); d == nil || d.takesSlot && fleet == nil {
+		if d, unread = r.decide(ctx, laid, rollouts, uncreated, fleet); d == nil || d.takesSlot && fleet == nil {
 			return
 		}
 		d.set(laid)
@@ -159,8 +160,8 @@ func readFleet(ctx context.Context, from client.Reader) *reading {
 }
 
 // decide goes by the cached fleet where fleet is nil.
-func (r *Decider) decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rollouts map[string]workloads.Rollout, fleet *reading) (*Decision, error) {
-	f := facts{cp: cp, rollouts: rollouts, now: r.Clock.Now(), revision: r.Revision, limit: r.MaxConcurrentRollouts, settling: r.Settling, rehearsals: r.MaxConcurrentRehearsals}
+func (r *Decider) decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rollouts map[string]workloads.Rollout, uncreated error, fleet *reading) (*Decision, error) {
+	f := facts{cp: cp, rollouts: rollouts, uncreated: uncreated, now: r.Clock.Now(), revision: r.Revision, limit: r.MaxConcurrentRollouts, settling: r.Settling, rehearsals: r.MaxConcurrentRehearsals}
 	if err := r.gather(ctx, &f); err != nil {
 		return nil, err
 	}

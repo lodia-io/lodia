@@ -9,9 +9,13 @@ import (
 	"crypto/x509"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"go.uber.org/zap"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -69,10 +73,28 @@ func (e *Engine) Dial(ctx context.Context, reader client.Reader, s *Store) (*cli
 	if !roots.AppendCertsFromPEM(bundle.Data[names.CAKey]) {
 		return nil, fmt.Errorf("no CA certificate in Secret %s", bundle.Name)
 	}
+	return Connect(ctx, names.Endpoint, &tls.Config{Certificates: []tls.Certificate{certificate}, RootCAs: roots, MinVersion: tls.VersionTLS12})
+}
+
+// Connect makes a client that writes no log of its own, since its errors hold the cause.
+func Connect(ctx context.Context, endpoint string, credentials *tls.Config) (*clientv3.Client, error) {
 	return clientv3.New(clientv3.Config{
 		Context:     ctx,
-		Endpoints:   []string{names.Endpoint},
+		Endpoints:   []string{endpoint},
 		DialTimeout: 5 * time.Second,
-		TLS:         &tls.Config{Certificates: []tls.Certificate{certificate}, RootCAs: roots, MinVersion: tls.VersionTLS12},
+		TLS:         credentials,
+		Logger:      zap.NewNop(),
+		DialOptions: []grpc.DialOption{grpc.WithChainUnaryInterceptor(withCause)},
 	})
+}
+
+// withCause names what kept a call from a connection until its time was over.
+// The client writes that into its log alone and returns the error of the context
+// (etcd@v3.7.5 client/v3/client.go#L604-L627, grpc@v1.86.0 picker_wrapper.go#L122-L135).
+func withCause(ctx context.Context, method string, req, reply any, conn *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+	err := invoke(ctx, method, req, reply, conn, opts...)
+	if cause, unconnected := strings.CutPrefix(status.Convert(err).Message(), "latest balancer error: "); unconnected {
+		return fmt.Errorf("%s: %w", cause, ctx.Err())
+	}
+	return err
 }

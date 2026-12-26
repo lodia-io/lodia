@@ -457,6 +457,17 @@ func TestAWriteThatConflictedHoldsTheNextPassWhileTheCachedCopyIsNotPastItsLock(
 		}
 		expect(t, r, dev, true, "on a cache without a copy")
 	})
+	t.Run("but for a webhook's denial with a conflict's code", func(t *testing.T) {
+		w := newWorld(t)
+		r := w.cache.Record()
+		ctx := pass(t, r)
+		w.shows(t, deployment("5"))
+		w.server.err = deniedAsAConflict()
+		if err := r.Client(w.server).Apply(ctx, applied(t, "5")); !errors.Is(err, w.server.err) {
+			t.Fatalf("the write returned %v, want the denial", err)
+		}
+		expect(t, r, dev, true, "after a denial, which no later copy mends")
+	})
 }
 
 func applied(t *testing.T, version string) runtime.ApplyConfiguration {

@@ -1186,14 +1186,17 @@ func TestAnObjectAnotherControlPlaneKeepsIsLeftAloneAndEveryOtherIsWritten(t *te
 }
 
 func TestAWebhookOfTheManagementClusterThatFailsOrDeniesRefusesTheService(t *testing.T) {
-	for _, hook := range []func(*testing.T) testenv.Hook{
-		func(*testing.T) testenv.Hook { return testenv.Uncallable() },
-		func(t *testing.T) testenv.Hook { return testenv.Denying(t, http.StatusInternalServerError) },
+	for _, c := range []struct {
+		hook func(*testing.T) testenv.Hook
+		said string
+	}{
+		{func(*testing.T) testenv.Hook { return testenv.Uncallable() }, `Internal error occurred: failed calling webhook "` + testenv.Webhook + `": failed to call webhook: Post "https://127.0.0.1:1/validate": dial tcp 127.0.0.1:1: connect: connection refused`},
+		{func(t *testing.T) testenv.Hook { return testenv.Denying(t, http.StatusInternalServerError) }, `admission webhook "` + testenv.Webhook + `" denied the request: kept out by the tenant's policy`},
 	} {
 		cp := running(t)
 		taken := get(t, cp).Generation
 		pause(t, cp)
-		configuration := testenv.RefusingWebhook(hook(t), admissionregistrationv1.RuleWithOperations{
+		configuration := testenv.RefusingWebhook(c.hook(t), admissionregistrationv1.RuleWithOperations{
 			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
 			Rule:       admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"services"}},
 		}, &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: cp.Namespace}})
@@ -1213,7 +1216,7 @@ func TestAWebhookOfTheManagementClusterThatFailsOrDeniesRefusesTheService(t *tes
 				return fmt.Errorf("a pass whose Service the webhook refuses returned %w", err)
 			}
 			return expectConditionAt(cp, lodiav1alpha1.ConditionLoadBalancerReady, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused,
-				bothReport+"; the API server refuses Service dev-konnectivity, Service dev-kube-apiserver; the reason is in Lodia's log")
+				bothReport+"; the API server refuses Service dev-konnectivity, Service dev-kube-apiserver: "+c.said)
 		})
 	}
 }
@@ -1225,7 +1228,7 @@ func TestAPolicyThatRefusesADeploymentIsSaid(t *testing.T) {
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
 	inputsReady(t, cp)
 	testenv.Eventually(t, func() error { return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused) })
-	if c := condition(t, cp); c.Message != "the API server refuses Deployment dev-kube-scheduler; the reason is in Lodia's log" {
+	if c := condition(t, cp); c.Message != "the API server refuses Deployment dev-kube-scheduler: "+schedulerDenial(ns) {
 		t.Errorf("APIServerReady says %q", c.Message)
 	}
 	if e := get(t, cp).Status.Endpoint; e == (lodiav1alpha1.EndpointStatus{}) || e.APIServer.Host != lbAddress {
@@ -1452,6 +1455,10 @@ func TestAPassWhoseObjectGetsNoAnswerWritesTheOthersReportsThemAndReturnsTheErro
 		t.Error("the PodDisruptionBudget that could not be deleted is gone")
 	}
 	failsAt("702", unsent, lodiav1alpha1.ConditionLoadBalancerReady)
+}
+
+func schedulerDenial(ns string) string {
+	return denialOf("deployments.apps", "dev-kube-scheduler", "refuse-schedulers-in-"+ns, "no scheduler in "+ns)
 }
 
 func refuseScheduler(t *testing.T, ns string) *admissionregistrationv1.ValidatingAdmissionPolicyBinding {

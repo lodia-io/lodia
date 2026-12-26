@@ -210,9 +210,9 @@ func TestAPassThatIsCutNamesTheRefusalItMetAndTheNextSendsWhatDidNotLand(t *test
 		last                                             []string
 	}{
 		{"tenant-cut-binding", lodiav1alpha1.ConditionAccessReady, clusterRoleBindings + "lodia:operator", clusterRoleBindings + "lodia:cluster-admins",
-			allBound + "; ClusterRoleBinding lodia:operator is refused by the tenant's API server; the reason is in Lodia's log", nil},
+			allBound + "; ClusterRoleBinding lodia:operator is refused by the tenant's API server: HTTP status 422", nil},
 		{"tenant-cut-addon", lodiav1alpha1.ConditionAddonsApplied, kubeSystemConfigMaps + "kubelet-config", kubeSystemConfigMaps + "kube-proxy",
-			"ConfigMap kube-system/kubelet-config is refused by the tenant's API server; the reason is in Lodia's log",
+			"ConfigMap kube-system/kubelet-config is refused by the tenant's API server: HTTP status 422",
 			[]string{"PATCH " + kubeSystemConfigMaps + "kubelet-config", "PATCH " + kubeSystemConfigMaps + "kube-proxy", "PATCH " + kubeSystemWorkloads + "daemonsets/kube-proxy"}},
 	} {
 		t.Run(c.namespace, func(t *testing.T) {
@@ -249,9 +249,9 @@ func TestAHeldPassThatIsCutNamesTheRefusalItMet(t *testing.T) {
 		message                  string
 	}{
 		{"tenant-cut-dry-run", kubeSystemConfigMaps + "kubelet-config", kubeSystemConfigMaps + "kube-proxy", false, metav1.ConditionTrue,
-			"the grant's write of ConfigMap kube-system/kubelet-config would be refused: the dry run is refused by the tenant's API server; the reason is in Lodia's log"},
+			"a dry run shows that the tenant would refuse the next write of ConfigMap kube-system/kubelet-config: HTTP status 422"},
 		{"tenant-cut-creation", kubeSystemConfigMaps + "kube-proxy", kubeSystemConfigMaps + "kubelet-config", true, metav1.ConditionFalse,
-			"ConfigMap kube-system/kube-proxy is refused by the tenant's API server; the reason is in Lodia's log"},
+			"ConfigMap kube-system/kube-proxy is refused by the tenant's API server: HTTP status 422"},
 	} {
 		t.Run(c.namespace, func(t *testing.T) {
 			t.Parallel()

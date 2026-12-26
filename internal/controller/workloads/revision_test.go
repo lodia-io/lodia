@@ -426,7 +426,7 @@ func TestAHeldPassWithATargetOutsideTheTableCountsUnderARefusal(t *testing.T) {
 	if err := heldPass(t, operatorAt(unpaused(), revision), cp); !apistatus.Refused(err) {
 		t.Fatalf("a pass whose Deployment is refused returned %v", err)
 	}
-	const refused = allReady + "the API server refuses Deployment dev-kube-scheduler; the reason is in Lodia's log"
+	refused := allReady + "the API server refuses Deployment dev-kube-scheduler: " + schedulerDenial(cp.Namespace)
 	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, refused); err != nil {
 		t.Fatal(err)
 	}
@@ -438,7 +438,9 @@ func TestAHeldPassWithATargetOutsideTheTableCountsUnderARefusal(t *testing.T) {
 	}
 }
 
-const triedScheduler = "the grant's write of Deployment dev-kube-scheduler would be refused: the API server refuses the dry run; the reason is in Lodia's log"
+func triedScheduler(ns string) string {
+	return "a dry run shows that the API server would refuse the next write of Deployment dev-kube-scheduler: " + schedulerDenial(ns)
+}
 
 func TestAHeldPassTriesTheGrantUntilTheRefusalsCauseIsGone(t *testing.T) {
 	for _, gone := range []bool{false, true} {
@@ -456,7 +458,7 @@ func TestAHeldPassTriesTheGrantUntilTheRefusalsCauseIsGone(t *testing.T) {
 				if err := heldPass(t, held, cp); !apistatus.Refused(err) {
 					t.Fatalf("a held pass whose dry run is refused returned %v", err)
 				}
-				if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+triedScheduler); err != nil {
+				if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+triedScheduler(cp.Namespace)); err != nil {
 					t.Fatalf("a held pass: %v", err)
 				}
 			}
@@ -518,6 +520,10 @@ func refusePolicyCreates(t *testing.T, ns string) *admissionregistrationv1.Valid
 	return binding
 }
 
+func refusedPolicy(ns, name string) string {
+	return "the API server refuses NetworkPolicy " + name + ": " + denialOf("networkpolicies.networking.k8s.io", name, "refuse-policies-in-"+ns, "no policy in "+ns)
+}
+
 func admitted(t *testing.T, binding *admissionregistrationv1.ValidatingAdmissionPolicyBinding, ns string) {
 	t.Helper()
 	if err := k8s.Delete(t.Context(), binding); err != nil {
@@ -535,7 +541,6 @@ func heldPass(t *testing.T, b *controlplane.Reconciler, cp *lodiav1alpha1.Contro
 }
 
 func TestAHeldPassMeetsItsRefusedCreationBesideTheRefusalItsDryRunFinds(t *testing.T) {
-	const met = "the API server refuses NetworkPolicy dev-kube-controller-manager; the reason is in Lodia's log"
 	cp := running(t)
 	taken := get(t, cp).Generation
 	pause(t, cp)
@@ -547,7 +552,7 @@ func TestAHeldPassMeetsItsRefusedCreationBesideTheRefusalItsDryRunFinds(t *testi
 	if err := heldPass(t, held, cp); !apistatus.Refused(err) {
 		t.Fatalf("a held pass whose dry run is refused returned %v", err)
 	}
-	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+triedScheduler); err != nil {
+	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+triedScheduler(cp.Namespace)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -559,7 +564,7 @@ func TestAHeldPassMeetsItsRefusedCreationBesideTheRefusalItsDryRunFinds(t *testi
 		if err := heldPass(t, held, cp); !apistatus.Refused(err) {
 			t.Fatalf("a held pass whose creation is refused returned %v", err)
 		}
-		if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+met+"; "+triedScheduler); err != nil {
+		if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+refusedPolicy(cp.Namespace, "dev-kube-controller-manager")+"; "+triedScheduler(cp.Namespace)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -571,13 +576,12 @@ func TestAHeldPassMeetsItsRefusedCreationBesideTheRefusalItsDryRunFinds(t *testi
 	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: "dev-kube-controller-manager"}, &networkingv1.NetworkPolicy{}); err != nil {
 		t.Fatalf("the held pass did not create the NetworkPolicy: %v", err)
 	}
-	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+triedScheduler); err != nil {
+	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+triedScheduler(cp.Namespace)); err != nil {
 		t.Error(err)
 	}
 }
 
 func TestAHeldCreateThatSucceedsEndsItsRefusal(t *testing.T) {
-	const met = "the API server refuses NetworkPolicy dev-kube-scheduler; the reason is in Lodia's log"
 	cp := running(t)
 	taken := get(t, cp).Generation
 	pause(t, cp)
@@ -592,7 +596,7 @@ func TestAHeldCreateThatSucceedsEndsItsRefusal(t *testing.T) {
 	if err := heldPass(t, held, cp); !apistatus.Refused(err) {
 		t.Fatalf("a held pass whose creation is refused returned %v", err)
 	}
-	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+met); err != nil {
+	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+refusedPolicy(cp.Namespace, "dev-kube-scheduler")); err != nil {
 		t.Fatal(err)
 	}
 	admitted(t, creates, cp.Namespace)
@@ -637,7 +641,7 @@ func TestAPassAppliesPastARefusalWhatDoesNotDependOnIt(t *testing.T) {
 	if slices.Contains(sent, "Deployment dev-kube-apiserver") {
 		t.Errorf("the pass sent the API server's Deployment, which mounts the refused ConfigMap: %v", sent)
 	}
-	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+"the API server refuses ConfigMap dev-egress-selector; the reason is in Lodia's log"); err != nil {
+	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+refusedAs("ConfigMap", "dev-egress-selector", "configmaps")); err != nil {
 		t.Error(err)
 	}
 }
@@ -666,7 +670,7 @@ func TestARefusedSchedulerFileLeavesTheSchedulerUnwrittenAndWritesTheOtherDeploy
 	if slices.Contains(sent, "Deployment dev-kube-scheduler") {
 		t.Errorf("the pass sent the scheduler's Deployment, which mounts the refused ConfigMap: %v", sent)
 	}
-	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+"the API server refuses ConfigMap dev-scheduler-config; the reason is in Lodia's log"); err != nil {
+	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+refusedAs("ConfigMap", "dev-scheduler-config", "configmaps")); err != nil {
 		t.Error(err)
 	}
 }
@@ -688,7 +692,7 @@ func TestAHeldPassTriesARefusedRouteUpdate(t *testing.T) {
 	}
 	gw := cp.Spec.Endpoint.Gateway.ParentRef
 	accepted := fmt.Sprintf("every route is Accepted by Gateway %s/%s; ", gw.Namespace, gw.Name)
-	const refused = "the API server refuses TLSRoute dev-tunnel; the reason is in Lodia's log"
+	refused := refusedAs("TLSRoute", "dev-tunnel", "tlsroutes.gateway.networking.k8s.io")
 	expect := func(reason, message string) {
 		t.Helper()
 		if c := routesReady(t, cp); c.Status != metav1.ConditionTrue || c.Reason != reason || c.Message != message || c.ObservedGeneration != taken {
@@ -700,7 +704,7 @@ func TestAHeldPassTriesARefusedRouteUpdate(t *testing.T) {
 		if err := heldPass(t, operatorAt(refusing(), next), cp); !apistatus.Refused(err) {
 			t.Fatalf("a held pass whose dry run is refused returned %v", err)
 		}
-		expect(lodiav1alpha1.ReasonRefused, accepted+"the grant's write of TLSRoute dev-tunnel would be refused: the API server refuses the dry run; the reason is in Lodia's log")
+		expect(lodiav1alpha1.ReasonRefused, accepted+triedAs("TLSRoute", "dev-tunnel", "tlsroutes.gateway.networking.k8s.io"))
 	}
 	if err := heldPass(t, operatorAt(refusing(), revision), cp); !apistatus.Refused(err) {
 		t.Fatalf("the granted revision's pass returned %v, want the refusal again", err)

@@ -476,7 +476,7 @@ func TestCheckSaysNothingOfACopyWhoseEtcdRefusesTheRestoresCleanup(t *testing.T)
 }
 
 func TestACleanupThatFailsSaysNothingOfTheCopy(t *testing.T) {
-	copied, err := dial(freeURL(t), "", "", "")
+	copied, err := dial(t.Context(), freeURL(t), "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -538,7 +538,7 @@ func TestCheckTellsWhyItsEtcdDoesNotAnswer(t *testing.T) {
 		words      string
 	}{
 		{"killed", "killed", filledDir, exitNoAnswer, "the restored etcd ended: signal: killed"},
-		{"silent", "silent", filledDir, exitNoStart, "the restored etcd did not answer within 1s"},
+		{"silent", "silent", filledDir, exitNoStart, "the restored etcd did not answer within 1s: connection error: "},
 		{"nothing restored", "silent", func(t *testing.T) string { return t.TempDir() }, exitNoAnswer, "nothing is restored in "},
 	} {
 		t.Run(c.name, func(t *testing.T) {

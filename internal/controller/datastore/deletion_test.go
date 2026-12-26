@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -556,7 +557,7 @@ func TestTheClassIsReadLive(t *testing.T) {
 	untouched(t, d.ns, "doomed-etcd-doomed-etcd-0")
 }
 
-func TestARefusedStepOfADeletionIsToldByItsObjectAloneAndHoldsTheRest(t *testing.T) {
+func TestARefusedStepOfADeletionIsToldWithItsAnswerAndHoldsTheRest(t *testing.T) {
 	t.Parallel()
 	const member = "PersistentVolumeClaim doomed-etcd-doomed-etcd-0"
 	noChange := func(*testing.T, *doomed) {}
@@ -592,7 +593,7 @@ func TestARefusedStepOfADeletionIsToldByItsObjectAloneAndHoldsTheRest(t *testing
 					return nil
 				}
 				tries++
-				return apierrors.NewForbidden(schema.GroupResource{}, "", fmt.Errorf("denied by request %d", tries))
+				return apierrors.NewForbidden(schema.GroupResource{}, "", errors.New("denied by a policy"))
 			}}
 			r := d.reconciler(requests.Writes(k8s))
 			for range 4 {
@@ -604,7 +605,7 @@ func TestARefusedStepOfADeletionIsToldByItsObjectAloneAndHoldsTheRest(t *testing
 					t.Fatal(err)
 				}
 			}
-			want := "the ControlPlane is being deleted: " + named.Replace(row.step) + "; the API server refuses " + object + "; the reason is in Lodia's log"
+			want := "the ControlPlane is being deleted: " + named.Replace(row.step) + "; the API server refuses Lodia's write of " + object + ": forbidden: denied by a policy"
 			if message := d.deleting(t); message != want {
 				t.Errorf("DatastoreReady says\n%q, want\n%q", message, want)
 			}
@@ -626,7 +627,7 @@ func TestARefusedStepOfADeletionIsToldByItsObjectAloneAndHoldsTheRest(t *testing
 func TestAStoreThatRefusesHoldsTheDeletionUntilItIsSetRight(t *testing.T) {
 	t.Parallel()
 	d := newDoomed(t, true)
-	managerStore.answer(d.location.Prefix, storeAnswer{err: &objectstore.Refused{Code: "AccessDenied", Message: "the fake store answers AccessDenied"}})
+	managerStore.answer(d.location.Prefix, storeAnswer{err: &objectstore.Refused{Code: "AccessDenied", Message: "the fake store\nanswers AccessDenied"}})
 	d.delete(t)
 	d.passes(t, d.reconciler(k8s), 2)
 	if message := d.deleting(t); !strings.Contains(message, "the store refuses to delete its snapshots at "+where(d.location)+": AccessDenied: the fake store answers AccessDenied") {
@@ -638,11 +639,11 @@ func TestAStoreThatRefusesHoldsTheDeletionUntilItIsSetRight(t *testing.T) {
 	if !controllerutil.ContainsFinalizer(d.copied(t), lodiav1alpha1.DatastoreFinalizer) {
 		t.Error("the copy was let go while the snapshots wait")
 	}
-	managerStore.answer(d.location.Prefix, storeAnswer{err: errors.New("injected: the store did not answer")})
+	managerStore.answer(d.location.Prefix, storeAnswer{err: errors.New(`Get "https://s3.example/backups?X-Amz-Signature=0123": the store did not answer`)})
 	if _, err := passOf(t, d.reconciler(k8s), d.ns, doomedCP); err == nil || !strings.Contains(err.Error(), "the store did not answer") {
 		t.Errorf("a failed call returned %v, want its error", err)
 	}
-	if message := d.deleting(t); !strings.Contains(message, "failed and is retried: injected: the store did not answer") {
+	if message := d.deleting(t); !strings.Contains(message, `failed and is retried: Get "https://s3.example/backups": the store did not answer`) {
 		t.Errorf("DatastoreReady says %q, want the failure", message)
 	}
 	managerStore.answer(d.location.Prefix, storeAnswer{progress: objectstore.Progress{Deleted: 1000}}, storeAnswer{progress: objectstore.Progress{Empty: true, Deleted: 3}})
@@ -701,7 +702,7 @@ func TestTheMessageOfTheStoresDeletionChangesOnlyWithItsStepOrCause(t *testing.T
 	}
 }
 
-func TestEachCallsCountIsLoggedAndAFailureKeepsItsRequestsIDs(t *testing.T) {
+func TestEachCallSaysHowManyObjectsWentInALineOrInItsErrorWithTheIDsOfItsRequest(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name   string
@@ -712,7 +713,7 @@ func TestEachCallsCountIsLoggedAndAFailureKeepsItsRequestsIDs(t *testing.T) {
 		{"a call that left objects", storeAnswer{progress: objectstore.Progress{Deleted: 1000}}, []string{`"msg"="deleting the snapshots"`, `"deleted"=1000`}, false},
 		{"a call that emptied the prefix", storeAnswer{progress: objectstore.Progress{Empty: true, Deleted: 3}}, []string{`"msg"="deleted the snapshots"`, `"deleted"=3`}, false},
 		{"a failed call", storeAnswer{progress: objectstore.Progress{Deleted: 4}, err: apiFailure{"InternalError", "we encountered an internal error", "request-41", "host-41"}},
-			[]string{`"msg"="deleting the snapshots failed"`, `"deleted"=4`}, true},
+			nil, true},
 		{"a refused call", storeAnswer{progress: objectstore.Progress{Deleted: 5}, err: &objectstore.Refused{Code: "AccessDenied", Message: "the fake store answers AccessDenied", Err: apiFailure{"AccessDenied", "the fake store answers AccessDenied", "request-51", "host-51"}}},
 			[]string{`"msg"="the store refuses to delete the snapshots"`, `"deleted"=5`, "RequestID: request-51"}, false},
 	} {
@@ -739,8 +740,82 @@ func TestEachCallsCountIsLoggedAndAFailureKeepsItsRequestsIDs(t *testing.T) {
 					t.Errorf("the pass logged %q, want %s", lines.text(), want)
 				}
 			}
-			if c.failed && (err == nil || !strings.Contains(err.Error(), "RequestID: request-41")) {
-				t.Errorf("a failed call returned %v, want an error that keeps the IDs of its request", err)
+			if !c.failed {
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "after 4 objects") || !strings.Contains(err.Error(), "RequestID: request-41") {
+				t.Errorf("a failed call returned %v, want an error with its count and the IDs of its request", err)
+			}
+			if strings.Contains(lines.text(), "request-41") {
+				t.Errorf("the pass that returned the error logged it too: %q", lines.text())
+			}
+		})
+	}
+}
+
+func refusedCalls(n int) []storeAnswer {
+	answers := make([]storeAnswer, n)
+	for i := range answers {
+		answers[i].err = &objectstore.Refused{Code: "AccessDenied", Message: "the fake store answers AccessDenied", Err: apiFailure{"AccessDenied", "the fake store answers AccessDenied", fmt.Sprintf("request-%d", i), "host"}}
+	}
+	return answers
+}
+
+func TestALineOfADeletionComesOnceAndNotAtEachPass(t *testing.T) {
+	t.Parallel()
+	const times = 8
+	for _, row := range []struct {
+		name, refused string
+		before        func(*testing.T, *doomed)
+		lines         map[string]int
+	}{
+		{"a store that refuses, and a class whose Secret names another one", "", func(t *testing.T, d *doomed) {
+			managerStore.answer(d.location.Prefix, refusedCalls(times)...)
+			source := credentials(d.credentials)
+			source.Data["endpoint"] = []byte("https://s3.elsewhere.test")
+			if err := k8s.Update(t.Context(), source); err != nil {
+				t.Fatal(err)
+			}
+		}, map[string]int{"deleting the Etcd": 1, "the store refuses to delete the snapshots": 1, "leaving the credentials copy as it is": 1}},
+		{"a policy that keeps the Etcd", "delete Etcd doomed-etcd", func(*testing.T, *doomed) {}, map[string]int{"deleting the Etcd": 0}},
+		{"a class that is gone, and a policy that keeps the ControlPlane", "patch ControlPlane doomed", func(t *testing.T, d *doomed) {
+			create(t, claim(d.ns, "doomed-etcd-doomed-etcd-0", nil))
+			if err := k8s.Delete(t.Context(), &lodiav1alpha1.DatastoreClass{ObjectMeta: metav1.ObjectMeta{Name: d.ns}}); err != nil {
+				t.Fatal(err)
+			}
+		}, map[string]int{"deleting the Etcd": 1, "keeping the snapshots": 1, "keeping the claim": 1}},
+		{"an Etcd of another's, and a policy that keeps the ControlPlane", "patch ControlPlane doomed", func(t *testing.T, d *doomed) {
+			etcd := etcdOf(t, d)
+			etcd.OwnerReferences[0].UID = "11111111-2222-3333-4444-555555555555"
+			if err := k8s.Update(t.Context(), etcd); err != nil {
+				t.Fatal(err)
+			}
+		}, map[string]int{"leaving the Etcd, its store and the claims its StatefulSet uses alone": 1}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			d := newDoomed(t, true)
+			row.before(t, d)
+			d.delete(t)
+			requests := &testenv.Requests{Answer: func(request string) error {
+				if request != row.refused {
+					return nil
+				}
+				return apierrors.NewForbidden(schema.GroupResource{}, "", errors.New("denied by a policy"))
+			}}
+			now := clocktesting.NewFakePassiveClock(time.Now())
+			r := operatorBy(requests.Writes(k8s), now)
+			var lines logLines
+			for range times {
+				if _, err := r.Reconcile(lines.into(t.Context()), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: d.ns, Name: doomedCP}}); err != nil && !apistatus.Refused(err) {
+					t.Fatal(err)
+				}
+				now.SetTime(now.Now().Add(time.Minute))
+			}
+			for message, want := range row.lines {
+				if n := strings.Count(lines.text(), `"msg"="`+message+`"`); n != want {
+					t.Errorf("%d passes wrote %q %d times, want %d:\n%s", times, message, n, want, lines.text())
+				}
 			}
 		})
 	}

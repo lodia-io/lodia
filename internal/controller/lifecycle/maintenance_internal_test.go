@@ -516,8 +516,8 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 }
 
 func TestARefusalAHeldTrialFindsHoldsTheGrantWhateverItsStatus(t *testing.T) {
-	const triedDNS = "the grant's write of Deployment kube-system/coredns would be refused: the dry run is refused by the tenant's API server; the reason is in Lodia's log"
-	const triedScheduler = "the grant's write of Deployment dev-kube-scheduler would be refused: the API server refuses the dry run; the reason is in Lodia's log"
+	const triedDNS = "a dry run shows that the tenant would refuse the next write of Deployment kube-system/coredns: injected"
+	const triedScheduler = "a dry run shows that the API server would refuse the next write of Deployment dev-kube-scheduler: injected"
 	api := func(status metav1.ConditionStatus, reason, message string) func(*facts) {
 		return condition(metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: status, Reason: reason, Message: message})
 	}
@@ -879,7 +879,7 @@ var retriedUnderTheHold = []refusalOn{
 	{"APIServerReady True ObjectsControlledElsewhere", metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonObjectsControlledElsewhere, Message: "every replica is ready; another owner keeps ConfigMap dev-egress"}, nil},
 	{"APIServerReady True AuthenticationInvalid", metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonAuthenticationInvalid, Message: "every replica is ready; the authentication configuration is not written"}, nil},
 	{"APIServerReady, a refusal met beside one no dry run can try", metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "every replica is ready; the API server refuses NetworkPolicy dev-kube-scheduler; the grant's write of ConfigMap dev-egress-selector " + untried}, nil},
-	{"APIServerReady, a refusal of the dry run", metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "every replica is ready; the grant's write of ConfigMap dev-egress-selector would be refused: the API server refuses the dry run"}, nil},
+	{"APIServerReady, a refusal of the dry run", metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "every replica is ready; a dry run shows that the API server would refuse the next write of ConfigMap dev-egress-selector: injected"}, nil},
 	{"APIServerReady False", metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonRefused, Message: "the API server refuses Deployment dev-kube-scheduler"}, nil},
 	{"LoadBalancerReady True", metav1.Condition{Type: lodiav1alpha1.ConditionLoadBalancerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "the load balancer reports 203.0.113.10; the API server refuses Service dev-apiserver"}, loadBalancerMode},
 	{"LoadBalancerReady False", metav1.Condition{Type: lodiav1alpha1.ConditionLoadBalancerReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonRefused, Message: "the API server refuses Service dev-apiserver"}, loadBalancerMode},
@@ -945,7 +945,7 @@ func TestAfterTheGrantARefusalNoDryRunCouldTryFailsTheChangeOrEnds(t *testing.T)
 	f.now = present.Add(24 * time.Hour)
 	expectGrant(t, f, granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintenanceFailed, message: failed, slot: true})
 
-	met := metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "every replica is ready; the API server refuses ConfigMap dev-egress-selector; the reason is in Lodia's log"}
+	met := metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "every replica is ready; the API server refuses ConfigMap dev-egress-selector: injected"}
 	condition(met)(&f)
 	expectGrant(t, f, granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintenanceFailed, message: "the change Lodia started failed: " + quoted(&met), slot: true})
 

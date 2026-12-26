@@ -43,7 +43,7 @@ func releasing(t *testing.T) (r *Decider, cp *lodiav1alpha1.ControlPlane, pass f
 	r = &Decider{Client: server, Reader: server, Clock: clocktesting.NewFakePassiveClock(present), Revision: revisionB, MaxConcurrentRollouts: 1, Settling: settling}
 	cp = atServer(t, r, f.cp)
 	return r, cp, func() error {
-		_, _, err := r.Write(t.Context(), cp, f.rollouts, func(*lodiav1alpha1.ControlPlane) {})
+		_, _, err := r.Write(t.Context(), cp, f.rollouts, func(*lodiav1alpha1.ControlPlane) {}, nil)
 		return err
 	}
 }

@@ -41,7 +41,7 @@ func TestALongDenialWithA5xxIsStillTheWebhooksVerdict(t *testing.T) {
 	if message := status.Status().Message; len(message) > tenantclient.MaxMessage || len(message) < tenantclient.MaxMessage-utf8.UTFMax || !utf8.ValidString(message) || !strings.HasPrefix(denial, message) {
 		t.Errorf("the Status says %d bytes, want the denial's first %d cut on a rune", len(message), tenantclient.MaxMessage)
 	}
-	if name, denied := apistatus.Webhook(err); !apistatus.Refused(err) || name != "probe.lodia.io" || !denied {
-		t.Errorf("the denial is refused %t by webhook %q, denied %t", apistatus.Refused(err), name, denied)
+	if !apistatus.Refused(err) {
+		t.Errorf("the denial %v is no refusal", err)
 	}
 }

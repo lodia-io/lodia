@@ -58,15 +58,15 @@ type row struct {
 }
 
 func (r *NodesReconciler) holdOrRelease(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, t *tenant, s *sampling, now time.Time) error {
-	lease, readErr := r.readLease(ctx, t, s)
-	listed := false
+	log := logf.FromContext(ctx).V(1)
+	lease, readErr := r.readLease(ctx, t, s, now)
+	var listErr error
 	if readErr == nil {
-		items, err := r.list(ctx, t, s, now)
-		if err != nil {
-			logf.FromContext(ctx).Error(err, "list the node Leases")
+		var items []leaseVersion
+		if items, listErr = r.list(ctx, t, s, now); listErr != nil {
+			log.Info("list the node Leases", "error", listErr)
 		} else {
 			s.observe(items, now)
-			listed = true
 		}
 	}
 	var chosen row
@@ -75,16 +75,16 @@ func (r *NodesReconciler) holdOrRelease(ctx context.Context, cp, stored *lodiav1
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		// A conflict chooses a row again from the Lease as it is now, so that no retry writes over a holder that row 12 does not allow.
 		if !first {
-			lease, readErr = r.readLease(ctx, t, s)
+			lease, readErr = r.readLease(ctx, t, s, now)
 		}
 		first = false
 		var err error
-		if chosen, err = r.selectRow(ctx, cp, s, lease, readErr, listed, now); err != nil {
+		if chosen, err = r.selectRow(ctx, cp, s, lease, readErr, listErr, now); err != nil {
 			return err
 		}
 		// A machine can be cordoned and gone since the last list of the Nodes, so a hold begins on a new one, or on the last where that fails.
 		if chosen.write == takeLease && !s.listedAt.Equal(now) && r.listNodesAgain(ctx, t, s, now) {
-			if chosen, err = r.selectRow(ctx, cp, s, lease, readErr, listed, now); err != nil {
+			if chosen, err = r.selectRow(ctx, cp, s, lease, readErr, listErr, now); err != nil {
 				return err
 			}
 		}
@@ -94,12 +94,12 @@ func (r *NodesReconciler) holdOrRelease(ctx context.Context, cp, stored *lodiav1
 			lease = written
 			return nil
 		case apistatus.Refused(err):
-			logf.FromContext(ctx).Error(err, "the API server refused a write of the controller manager's Lease")
+			log.Info("the API server refused a write of the controller manager's Lease", "error", err)
 			chosen = refusedRow(cp, chosen, err)
 			return nil
 		case chosen.write == takeLease && !apierrors.IsConflict(err) && !apierrors.IsAlreadyExists(err):
 			takeErr = fmt.Errorf("hold the controller manager: %w", err)
-			chosen = failedRow(cp, chosen)
+			chosen = failedRow(cp, chosen, err)
 			return nil
 		}
 		return err
@@ -113,23 +113,20 @@ func (r *NodesReconciler) holdOrRelease(ctx context.Context, cp, stored *lodiav1
 	return errors.Join(takeErr, r.report(ctx, stored, s.status(cp), holdStatus(chosen, lease), chosen.condition))
 }
 
-func (r *NodesReconciler) readLease(ctx context.Context, t *tenant, s *sampling) (*leaderLease, error) {
+func (r *NodesReconciler) readLease(ctx context.Context, t *tenant, s *sampling, now time.Time) (*leaderLease, error) {
 	reading, cancel := r.within(ctx, s)
 	defer cancel()
 	lease, err := t.getLease(reading, contract.ControllerManagerLease)
-	if apierrors.IsNotFound(err) {
-		return nil, nil
-	}
+	s.log.Info(ctx, now, "read the controller manager's Lease", client.IgnoreNotFound(err))
 	if err != nil {
-		logf.FromContext(ctx).Error(err, "read the controller manager's Lease")
-		return nil, err
+		return nil, client.IgnoreNotFound(err)
 	}
 	return lease, nil
 }
 
-func (r *NodesReconciler) selectRow(ctx context.Context, cp *lodiav1alpha1.ControlPlane, s *sampling, lease *leaderLease, readErr error, listed bool, now time.Time) (row, error) {
+func (r *NodesReconciler) selectRow(ctx context.Context, cp *lodiav1alpha1.ControlPlane, s *sampling, lease *leaderLease, readErr, listErr error, now time.Time) (row, error) {
 	stop := s.stopped()
-	if readErr != nil || !listed || stop != "" {
+	if readErr != nil || listErr != nil || stop != "" {
 		s.restart()
 	}
 	if readErr != nil {
@@ -158,18 +155,18 @@ func (r *NodesReconciler) selectRow(ctx context.Context, cp *lodiav1alpha1.Contr
 			return row{write: releaseLease, condition: beyond}, nil // row 5
 		}
 		return row{condition: beyond}, nil // row 6
-	case !listed:
-		const failed = "the Leases of " + corev1.NamespaceNodeLease + " could not be listed"
+	case listErr != nil:
+		failed := "the Leases of " + corev1.NamespaceNodeLease + " could not be listed: " + apistatus.Why(listErr)
 		if ours {
 			return row{write: renewLease, condition: nodesSilent(cp, failed+keepsHolding)}, nil // row 7
 		}
 		return row{condition: held(cp, lodiav1alpha1.ReasonNotHeld, failed)}, nil // row 8
 	case s.listedAt.IsZero():
-		const notListed = "the nodes are not listed yet"
+		failed := "the Nodes could not be listed: " + apistatus.Why(s.unlisted)
 		if ours {
-			return row{write: renewLease, condition: nodesSilent(cp, notListed+keepsHolding)}, nil // row 9
+			return row{write: renewLease, condition: nodesSilent(cp, failed+keepsHolding)}, nil // row 9
 		}
-		return row{condition: held(cp, lodiav1alpha1.ReasonNotHeld, notListed)}, nil // row 10
+		return row{condition: held(cp, lodiav1alpha1.ReasonNotHeld, failed)}, nil // row 10
 	}
 	began := now
 	if ours && lease.Spec.AcquireTime != nil {
@@ -197,7 +194,7 @@ func (r *NodesReconciler) selectRow(ctx context.Context, cp *lodiav1alpha1.Contr
 				return row{}, fmt.Errorf("list the pods of the ControlPlane: %w", err)
 			}
 			if !pod {
-				return row{condition: held(cp, lodiav1alpha1.ReasonHoldBlocked, share+", but "+holder+" holds Lease "+contract.LeaderElectionNamespace+"/"+contract.ControllerManagerLease)}, nil // row 13
+				return row{condition: held(cp, lodiav1alpha1.ReasonHoldBlocked, share+", but "+apistatus.Line(holder)+" holds Lease "+contract.LeaderElectionNamespace+"/"+contract.ControllerManagerLease)}, nil // row 13
 			}
 		}
 		return decide(takeLease, nodesSilent(cp, share+holds)) // row 12
@@ -227,11 +224,7 @@ func nodesSilent(cp *lodiav1alpha1.ControlPlane, message string) *metav1.Conditi
 }
 
 func refusedRow(cp *lodiav1alpha1.ControlPlane, chosen row, err error) row {
-	write := map[leaseWrite]string{takeLease: "take", renewLease: "renewal", releaseLease: "release"}[chosen.write] + " of Lease " + contract.LeaderElectionNamespace + "/" + contract.ControllerManagerLease
-	message := "the API server refused the " + write + ": " + err.Error()
-	if name, _ := apistatus.Webhook(err); name != "" {
-		message = "the " + write + " " + tenantclient.Refused(err) + ": " + err.Error()
-	}
+	message := map[leaseWrite]string{takeLease: "taking", renewLease: "renewing", releaseLease: "releasing"}[chosen.write] + " Lease " + contract.LeaderElectionNamespace + "/" + contract.ControllerManagerLease + " " + tenantclient.Refused(err)
 	if chosen.write == takeLease {
 		return row{condition: held(cp, lodiav1alpha1.ReasonHoldBlocked, message)}
 	}
@@ -241,8 +234,8 @@ func refusedRow(cp *lodiav1alpha1.ControlPlane, chosen row, err error) row {
 }
 
 // failedRow is for a take. It may have landed all the same: then the next pass finds the Lease Lodia's own.
-func failedRow(cp *lodiav1alpha1.ControlPlane, chosen row) row {
-	return row{condition: held(cp, lodiav1alpha1.ReasonHoldBlocked, chosen.share+", but the take of Lease "+contract.LeaderElectionNamespace+"/"+contract.ControllerManagerLease+" failed; the error is in Lodia's log")}
+func failedRow(cp *lodiav1alpha1.ControlPlane, chosen row, err error) row {
+	return row{condition: held(cp, lodiav1alpha1.ReasonHoldBlocked, chosen.share+", but Lodia could not take Lease "+contract.LeaderElectionNamespace+"/"+contract.ControllerManagerLease+": "+apistatus.Why(err))}
 }
 
 func holdStatus(chosen row, lease *leaderLease) *lodiav1alpha1.HealthStatus {

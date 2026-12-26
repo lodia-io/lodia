@@ -39,9 +39,11 @@ import (
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/faillog"
 	"go.lodia.io/lodia/internal/objectstore"
 	"go.lodia.io/lodia/internal/objectwrite"
 	"go.lodia.io/lodia/internal/ownership"
+	"go.lodia.io/lodia/internal/podstatus"
 	"go.lodia.io/lodia/internal/statuswrite"
 )
 
@@ -80,8 +82,10 @@ type Memory struct {
 	credentials  credentials
 	// labelledAt is the version of the StatefulSet that the claim of every member was labelled at.
 	labelledAt string
+	members    membersLook
 	// deletedSince is since when this process has acted on the deletion.
 	deletedSince time.Time
+	log          faillog.Log
 }
 
 // credentials is what a look at a class's credentials found, but never what they hold.
@@ -91,6 +95,14 @@ type credentials struct {
 	found bool
 	// moved says that a copy stayed as it was, since the Etcd is on another store than the class names, and waits that the class had no grant.
 	moved, waits bool
+}
+
+// membersLook is the last look at the pods of an etcd that is short of a ready member.
+type membersLook struct {
+	ready, members int32
+	// since is from when that many of them have been ready, and zero before this process has counted them.
+	since, at time.Time
+	unstarted string
 }
 
 // credentialsPeriod bounds how long an edit of a class's credentials goes unnoticed, since it brings no event.
@@ -323,13 +335,14 @@ func (r *Part) Build(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes
 	if failed == nil {
 		writes.Whole(lodiav1alpha1.ConditionDatastoreReady)
 	}
+	unstarted := r.unstarted(ctx, p)
 	out := &Built{
 		Err: errors.Join(p.refused, failed), Again: p.again, Tries: p.tries, Rollout: rolloutOf(p.etcd, p.rollout),
 		generation: cp.Generation, known: true, snapshots: p.snapshots, datastore: datastoreStatus(cp, p.etcd, p.rollout),
 		found: statuswrite.Found{Awaited: p.awaited, Behind: r.held(cp) || failed != nil, Notes: p.notes},
 	}
 	if p.etcd != nil {
-		out.found.Counted = new(p.check.reported(cp, p.etcd.Readiness(p.rollout, missingSecrets(p.etcd, p.secrets))))
+		out.found.Counted = new(p.check.reported(cp, p.etcd.Readiness(p.rollout, missingSecrets(p.etcd, p.secrets), unstarted)))
 		out.snapshots = new(snapshotsStatus(p.etcd))
 		// A record under one of the first two reasons can name the missing credentials in its message alone.
 		if !p.looked {
@@ -340,6 +353,44 @@ func (r *Part) Build(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes
 		out.restore = &p.check.restored
 	}
 	return out
+}
+
+// unstarted is why a member does not start, as the last look found it, and empty once every member is ready.
+// It has the pass come back for the next look, since no watch brings the members' pods.
+func (r *Part) unstarted(ctx context.Context, p *pass) string {
+	created, look := p.rollout.Created(), &p.memory.members
+	if p.etcd == nil || created.IsZero() {
+		return ""
+	}
+	now, ready, members := r.Clock.Now(), p.etcd.ReadyMembers(p.rollout), p.etcd.Members()
+	switch {
+	case look.since.IsZero():
+		// A new process looks at once at what may have stood still.
+		*look = membersLook{ready: ready, members: members, since: now.Add(-podstatus.First)}
+	// The member that the last look named may be the one that is ready now.
+	case look.ready != ready || look.members != members:
+		*look = membersLook{ready: ready, members: members, since: now}
+	}
+	if created.After(look.since) {
+		*look = membersLook{ready: ready, members: members, since: created}
+	}
+	if ready == members {
+		return ""
+	}
+	due := look.since.Add(podstatus.First)
+	if !look.at.IsZero() {
+		due = look.at.Add(podstatus.Again(look.at.Sub(look.since)))
+	}
+	if !now.Before(due) {
+		found, err := r.Druid.Unstarted(ctx, r.Reader, p.etcd, p.rollout)
+		p.memory.log.Info(ctx, now, "could not list the members of etcd", err)
+		if err == nil {
+			look.unstarted = found
+		}
+		look.at, due = now, now.Add(podstatus.Again(now.Sub(look.since)))
+	}
+	p.again = consistency.Soonest(p.again, due.Sub(now))
+	return look.unstarted
 }
 
 // start reads what the part reports even where it then fails.
@@ -609,13 +660,13 @@ func (r *Part) whyRefused(ctx context.Context, rendered *etcddruid.Store, refuse
 	held, explained, err := r.Druid.HeldEmpty(ctx, r.Reader, rendered, refused)
 	var why string
 	if len(held) > 0 {
-		why = ": the apply empties " + strings.Join(held, ", and ") + "; the API server leaves an object emptied while another manager holds it null, or empty without the fields it requires, and the Etcd's schema refuses either"
+		why = "the apply empties " + strings.Join(held, ", and ") + "; the API server leaves an object emptied while another manager holds it null, or empty without the fields it requires, and the Etcd's schema refuses either"
 	}
 	switch {
 	case len(held) == 0:
-		why += "; the reason is in Lodia's log"
+		why = apistatus.Why(refused)
 	case !explained:
-		why += "; the rest of the refusal is in Lodia's log"
+		why += "; its whole answer: " + apistatus.Why(refused)
 	}
 	return why, err
 }
@@ -935,8 +986,10 @@ func held(copied client.Object) bool {
 	return copied.GetDeletionTimestamp().IsZero() || controllerutil.ContainsFinalizer(copied, lodiav1alpha1.DatastoreFinalizer)
 }
 
-func (r *Part) reclaimClaims(ctx context.Context, cp *lodiav1alpha1.ControlPlane) error {
-	log := logf.FromContext(ctx)
+func (r *Part) reclaimClaims(ctx context.Context, cp *lodiav1alpha1.ControlPlane, memory *Memory) error {
+	keeping := func(claim, why string) {
+		memory.log.Info(ctx, r.Clock.Now(), "keeping the claim", errors.New(why), "claim", claim)
+	}
 	claims, err := r.claims(ctx, cp)
 	if err != nil {
 		return err
@@ -949,24 +1002,24 @@ func (r *Part) reclaimClaims(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 		class := &lodiav1alpha1.DatastoreClass{}
 		name := claim.Annotations[lodiav1alpha1.DatastoreClassAnnotation]
 		if name == "" {
-			log.Info("keeping the claim, it records no class", "claim", claim.Name)
+			keeping(claim.Name, "it records no class")
 			continue
 		}
 		// Live: the last edit of the class may be the one that keeps the claim.
 		err := r.Reader.Get(ctx, client.ObjectKey{Name: name}, class)
 		switch {
 		case apierrors.IsNotFound(err):
-			log.Info("keeping the claim, its class is gone", "claim", claim.Name, "class", name)
+			keeping(claim.Name, "its class "+name+" is gone")
 			continue
 		case err != nil:
 			return err
 		case class.Spec.Storage.ReclaimPolicy != "Delete":
 			continue
 		}
-		log.Info("deleting the claim", "claim", claim.Name, "class", name)
 		if err := client.IgnoreNotFound(r.Delete(ctx, claim, client.Preconditions{UID: &claim.UID})); err != nil {
 			return writeOf("PersistentVolumeClaim "+claim.Name, err)
 		}
+		logf.FromContext(ctx).Info("deleting the claim", "claim", claim.Name, "class", name)
 	}
 	return nil
 }

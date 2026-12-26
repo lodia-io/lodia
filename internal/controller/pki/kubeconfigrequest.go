@@ -47,7 +47,8 @@ import (
 )
 
 const (
-	kubeconfigRequestFieldManager = "lodia/kubeconfigrequest"
+	kubeconfigRequestName         = "kubeconfigrequest"
+	kubeconfigRequestFieldManager = "lodia/" + kubeconfigRequestName
 	controlPlaneRefField          = "spec.controlPlaneRef.name"
 
 	// The prefixes keep a requested name apart from Kubernetes' and Lodia's own.
@@ -68,7 +69,7 @@ type KubeconfigRequestReconciler struct {
 }
 
 func (r *KubeconfigRequestReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
-	r.Events = mgr.GetEventRecorder("lodia.io/kubeconfigrequest")
+	r.Events = mgr.GetEventRecorder("lodia.io/" + kubeconfigRequestName)
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &lodiav1alpha1.KubeconfigRequest{}, controlPlaneRefField, func(obj client.Object) []string {
 		return []string{obj.(*lodiav1alpha1.KubeconfigRequest).Spec.ControlPlaneRef.Name}
 	}); err != nil {
@@ -79,7 +80,7 @@ func (r *KubeconfigRequestReconciler) SetupWithManager(mgr ctrl.Manager, workers
 		return ok && slices.Contains([]string{cp + "-cakey-" + requestCA, lodiav1alpha1.ClientCASecret.Name(cp), lodiav1alpha1.CABundleSecret.Name(cp)}, secret.GetName())
 	})
 	return ctrl.NewControllerManagedBy(mgr).
-		Named("kubeconfigrequest").
+		Named(kubeconfigRequestName).
 		For(&lodiav1alpha1.KubeconfigRequest{}).
 		Watches(&lodiav1alpha1.ControlPlane{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, cp client.Object) []reconcile.Request {
 			return r.requestsOf(ctx, cp.GetNamespace(), cp.GetName())
@@ -108,7 +109,7 @@ func requestWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 func (r *KubeconfigRequestReconciler) requestsOf(ctx context.Context, namespace, controlPlane string) []reconcile.Request {
 	var list lodiav1alpha1.KubeconfigRequestList
 	if err := r.List(ctx, &list, client.InNamespace(namespace), client.MatchingFields{controlPlaneRefField: controlPlane}); err != nil {
-		logf.FromContext(ctx).Error(err, "list the KubeconfigRequests of a ControlPlane", "controlPlane", controlPlane)
+		logf.FromContext(ctx).Error(err, "could not list the KubeconfigRequests of a ControlPlane", "controller", kubeconfigRequestName, "controlPlane", client.ObjectKey{Namespace: namespace, Name: controlPlane})
 		return nil
 	}
 	requests := make([]reconcile.Request, 0, len(list.Items))
@@ -137,7 +138,7 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	deadline := kr.CreationTimestamp.Add(time.Duration(kr.Spec.ExpirationSeconds) * time.Second)
 	if !now.Before(deadline) {
 		err := r.Delete(ctx, kr, client.Preconditions{UID: &kr.UID})
-		if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
+		if apierrors.IsNotFound(err) || consistency.Overtaken(err) {
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
@@ -232,13 +233,13 @@ func unenforced(ctx context.Context, reader client.Reader, name, what string, cr
 	if err := reader.Get(ctx, key, policy); apierrors.IsNotFound(err) {
 		return admissionpolicy.Unenforced(nil, nil), nil
 	} else if err != nil {
-		return "", err
+		return "", fmt.Errorf("read the admission policy %s: %w", name, err)
 	}
 	binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
 	if err := reader.Get(ctx, key, binding); apierrors.IsNotFound(err) {
 		binding = nil
 	} else if err != nil {
-		return "", err
+		return "", fmt.Errorf("read the binding of the admission policy %s: %w", name, err)
 	}
 	if why := admissionpolicy.Unenforced(policy, binding); why != "" {
 		return why, nil

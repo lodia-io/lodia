@@ -211,7 +211,7 @@ func Records(mgr ctrl.Manager, kinds []consistency.Kind) (*consistency.Cache, fu
 	}
 	return seen, func() (*consistency.Record, client.Client, client.Reader) {
 		record := seen.Record()
-		recording, live := record.Client(mgr.GetClient()), record.Reader(mgr.GetAPIReader())
+		recording, live := record.Client(discreet{mgr.GetClient()}), record.Reader(mgr.GetAPIReader())
 		return record, recording, live
 	}, nil
 }
@@ -224,9 +224,9 @@ func transform(obj any) (any, error) {
 		if o.GetAPIVersion() == "v1" && o.GetKind() == "Secret" {
 			unstructured.RemoveNestedField(o.Object, "data")
 		}
-	// Only the Jobs of the rehearsals read the spec of etcd's, live.
+	// Only the Jobs of the rehearsals read more of the spec of etcd's, live.
 	case *appsv1.StatefulSet:
-		o.Spec = appsv1.StatefulSetSpec{}
+		o.Spec = appsv1.StatefulSetSpec{Replicas: o.Spec.Replicas}
 	}
 	if o, err := meta.Accessor(obj); err == nil {
 		objectwrite.KeepDigests(o)
@@ -301,7 +301,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 	store := objectstore.New(storeCalls)
 	c := &controllers{
 		requests:    &pki.KubeconfigRequestReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Clock: clock.RealClock{}, PolicyGrace: 10 * time.Second},
-		credentials: &pki.ComponentCredentialReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: secrets, Clock: clock.RealClock{}, Dial: in.Dial},
+		credentials: &pki.ComponentCredentialReconciler{Client: discreet{mgr.GetClient()}, Reader: mgr.GetAPIReader(), Secrets: secrets, Clock: clock.RealClock{}, Dial: in.Dial},
 		sampler:     &datastore.SampleReconciler{Cache: mgr.GetCache(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches},
 		controlPlane: &controlplane.Reconciler{
 			Decider: newDecider(in.Config, revision),
@@ -332,7 +332,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 	// One for both, since the limit is the fleet's.
 	places := &rehearsal.Places{Max: in.Config.Fleet.MaxConcurrentRestoreRehearsals}
 	c.backup = &datastore.BackupReconciler{
-		Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Store: store,
+		Client: discreet{mgr.GetClient()}, Reader: mgr.GetAPIReader(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Store: store,
 		Places: places, OperatorImage: in.OperatorImage, Sample: c.sampler.Sample,
 	}
 	c.backupRehearsal = &datastore.BackupRehearsalReconciler{

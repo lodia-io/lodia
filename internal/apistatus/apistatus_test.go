@@ -21,6 +21,7 @@ import (
 )
 
 func TestRefused(t *testing.T) {
+	long := strings.Repeat("a", 250) + ".io"
 	etcds := schema.GroupResource{Group: "druid.gardener.cloud", Resource: "etcds"}
 	bindings := schema.GroupResource{Group: "rbac.authorization.k8s.io", Resource: "clusterrolebindings"}
 	invalid := apierrors.NewInvalid(schema.GroupKind{Group: etcds.Group, Kind: "Etcd"}, "dev-etcd",
@@ -49,9 +50,16 @@ func TestRefused(t *testing.T) {
 		{"gateway timeout", apierrors.NewTimeoutError("the server was unable to return a response in the time allotted", 1), false},
 		{"no answer", &url.Error{Op: "Post", URL: "https://dev-kube-apiserver:443", Err: errors.New("connection refused")}, false},
 		{"a webhook that cannot be called", uncallable("probe.lodia.io"), true},
+		{"a webhook that cannot be called, wrapped", fmt.Errorf("apply ConfigMap x: %w", uncallable("probe.lodia.io")), true},
+		{"a webhook with a name of 253 bytes that cannot be called", uncallable(long), true},
+		{"a 500 that names a webhook with a name past 253 bytes", uncallable("b" + long), false},
+		{"the text of a webhook that cannot be called, on another code", &apierrors.StatusError{ErrStatus: metav1.Status{Code: http.StatusBadGateway, Message: `Internal error occurred: failed calling webhook "probe.lodia.io": no`}}, false},
 		{"a webhook that cannot be called, with no further details", apierrors.NewInternalError(errors.New(`failed calling webhook "probe.lodia.io"; no further details available`)), true},
 		{"a webhook's denial with 500", denial(http.StatusInternalServerError, "probe.lodia.io"), true},
 		{"a webhook's denial with 503", denial(http.StatusServiceUnavailable, "probe.lodia.io"), true},
+		{"a webhook's denial with 503 and no explanation", &apierrors.StatusError{ErrStatus: metav1.Status{Status: metav1.StatusFailure, Code: http.StatusServiceUnavailable, Message: `admission webhook "probe.lodia.io" denied the request without explanation`}}, true},
+		{"a denial with 503 by a webhook that is no DNS subdomain", denial(http.StatusServiceUnavailable, "Probe.Lodia.io"), false},
+		{"a webhook's denial with a code below 400", &apierrors.StatusError{ErrStatus: metav1.Status{Code: http.StatusOK, Message: `admission webhook "probe.lodia.io" denied the request: no`}}, false},
 		{"an internal error that names no webhook", apierrors.NewInternalError(errors.New("etcdserver: request timed out")), false},
 		{"the webhook's text past the start of a 500", apierrors.NewInternalError(errors.New(`apply: failed calling webhook "probe.lodia.io": connection refused`)), false},
 		{"the webhook's text past the start of a 503", apierrors.NewServiceUnavailable(`retry: admission webhook "probe.lodia.io" denied the request: no`), false},
@@ -63,35 +71,6 @@ func TestRefused(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			if got := apistatus.Refused(row.err); got != row.want {
 				t.Errorf("Refused(%v) = %t, want %t", row.err, got, row.want)
-			}
-		})
-	}
-}
-
-func TestWebhook(t *testing.T) {
-	long := strings.Repeat("a", 250) + ".io"
-	for _, row := range []struct {
-		name   string
-		err    error
-		want   string
-		denied bool
-	}{
-		{"cannot be called", uncallable("probe.lodia.io"), "probe.lodia.io", false},
-		{"cannot be called, wrapped", fmt.Errorf("apply ConfigMap x: %w", uncallable("probe.lodia.io")), "probe.lodia.io", false},
-		{"denies without a code", denial(http.StatusBadRequest, "probe.lodia.io"), "probe.lodia.io", true},
-		{"denies with 500", denial(http.StatusInternalServerError, "probe.lodia.io"), "probe.lodia.io", true},
-		{"denies without an explanation", &apierrors.StatusError{ErrStatus: metav1.Status{Status: metav1.StatusFailure, Code: http.StatusBadRequest, Message: `admission webhook "probe.lodia.io" denied the request without explanation`}}, "probe.lodia.io", true},
-		{"a name of 253 bytes", uncallable(long), long, false},
-		{"a name past 253 bytes", uncallable("b" + long), "", false},
-		{"a name that is no DNS subdomain", denial(http.StatusBadRequest, "Probe.Lodia.io"), "", false},
-		{"a 500 that is no webhook's", apierrors.NewInternalError(errors.New("etcdserver: request timed out")), "", false},
-		{"a denial's text with a code below 400", &apierrors.StatusError{ErrStatus: metav1.Status{Code: http.StatusOK, Message: `admission webhook "probe.lodia.io" denied the request: no`}}, "", false},
-		{"the uncalled text on another code", &apierrors.StatusError{ErrStatus: metav1.Status{Code: http.StatusBadGateway, Message: `Internal error occurred: failed calling webhook "probe.lodia.io": no`}}, "", false},
-		{"no answer", &url.Error{Op: "Post", URL: "https://dev-kube-apiserver:443", Err: errors.New("connection refused")}, "", false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			if got, denied := apistatus.Webhook(row.err); got != row.want || denied != row.denied {
-				t.Errorf("Webhook(%v) = %q, %t, want %q, %t", row.err, got, denied, row.want, row.denied)
 			}
 		})
 	}

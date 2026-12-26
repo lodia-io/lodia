@@ -36,9 +36,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/faillog"
 	"go.lodia.io/lodia/internal/metrics"
 	"go.lodia.io/lodia/internal/rehearsal"
 	"go.lodia.io/lodia/internal/restore"
@@ -71,6 +73,8 @@ type BackupReconciler struct {
 	OperatorImage string
 	// Sample is the etcd sampler's, by which a rehearsal asks for the node's disk.
 	Sample func(types.NamespacedName, types.UID) (metrics.EtcdSample, bool)
+
+	logs faillog.Logs
 }
 
 func (r *BackupReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
@@ -78,7 +82,7 @@ func (r *BackupReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(BackupName).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
-		For(&lodiav1alpha1.Backup{}).
+		For(&lodiav1alpha1.Backup{}, builder.WithPredicates(ownWatch)).
 		Owns(r.Druid.SnapshotTaskObject()).
 		Owns(r.Druid.CopyTaskObject()).
 		Owns(&batchv1.Job{}).
@@ -90,6 +94,9 @@ func (r *BackupReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error
 		}))).
 		Complete(r)
 }
+
+var ownWatch = wake.ButForMessages(func(backup *lodiav1alpha1.Backup) []metav1.Condition { return backup.Status.Conditions },
+	lodiav1alpha1.ConditionReady, lodiav1alpha1.ConditionCopyDeleted)
 
 var sourceWatch = wake.On(sourceReads, sourceWakes)
 
@@ -121,7 +128,7 @@ func (r *BackupReconciler) backupsOf(ctx context.Context, obj client.Object) []r
 	}
 	backups := &lodiav1alpha1.BackupList{}
 	if err := r.List(ctx, backups, client.InNamespace(cp.Namespace)); err != nil {
-		logf.FromContext(ctx).Error(err, "list the Backups of a ControlPlane", "controlPlane", cp.Name)
+		logf.FromContext(ctx).Error(err, "could not list the Backups of a ControlPlane", "controller", BackupName, "controlPlane", client.ObjectKeyFromObject(cp))
 		return nil
 	}
 	var requests []reconcile.Request
@@ -149,7 +156,7 @@ func (r *BackupReconciler) restoredKeys(ctx context.Context, secret client.Objec
 	cp := &lodiav1alpha1.ControlPlane{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: secret.GetNamespace(), Name: secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]}, cp); err != nil {
 		if !apierrors.IsNotFound(err) {
-			logf.FromContext(ctx).Error(err, "read the ControlPlane of an encryption configuration", "secret", secret.GetName())
+			logf.FromContext(ctx).Error(err, "could not read the ControlPlane of a Secret", "controller", BackupName, "secret", client.ObjectKeyFromObject(secret))
 		}
 		return nil
 	}
@@ -178,10 +185,13 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 	defer consistency.ComeBack(&result, &err)
 	backup := &lodiav1alpha1.Backup{}
 	if err := r.Reader.Get(ctx, req.NamespacedName, backup); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.logs.Forget(req.NamespacedName)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if err := r.dropRestores(ctx, backup); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+		return ctrl.Result{}, r.retry(ctx, backup, client.IgnoreNotFound(err))
 	}
 	if !backup.DeletionTimestamp.IsZero() {
 		return r.release(ctx, backup)
@@ -190,7 +200,7 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 	// (k8s.io/apimachinery@v0.37.1 pkg/api/validation/objectmeta.go#L126-L131).
 	if !controllerutil.ContainsFinalizer(backup, lodiav1alpha1.RestoreSourceFinalizer) {
 		if err := r.setFinalizer(ctx, backup, true); err != nil {
-			return ctrl.Result{}, err
+			return ctrl.Result{}, r.retry(ctx, backup, err)
 		}
 	}
 	status := backup.Status.DeepCopy()
@@ -202,6 +212,9 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{RequeueAfter: requeueAfter}, nil
+	}
+	retry := func(result ctrl.Result, err error) (ctrl.Result, error) {
+		return result, r.retry(ctx, backup, err)
 	}
 	ready := meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionReady)
 	completed := ready != nil && ready.Status == metav1.ConditionTrue && ready.Reason == lodiav1alpha1.ReasonCompleted
@@ -218,16 +231,16 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 	if status.StartTime == nil {
 		src, err := r.source(ctx, backup)
 		if err != nil {
-			return ctrl.Result{}, err
+			return retry(ctrl.Result{}, err)
 		}
-		return r.start(ctx, src, status, report)
+		return retry(r.start(ctx, src, status, report))
 	}
 	held, err := r.keysHeld(ctx, backup)
 	switch {
 	case err != nil:
-		return ctrl.Result{}, err
+		return retry(ctrl.Result{}, err)
 	case held:
-		return r.rehearse(ctx, backup, status, nil, report)
+		return retry(r.rehearse(ctx, backup, status, nil, report))
 	}
 	// A day after its start a Backup without its keys fails, whatever it waits for or meets.
 	day := status.StartTime.Add(backupWithin)
@@ -236,9 +249,9 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 	}
 	fail := func(err error) (ctrl.Result, error) {
 		if r.Clock.Now().Before(day) {
-			return ctrl.Result{}, err
+			return retry(ctrl.Result{}, err)
 		}
-		return failed(err.Error())
+		return failed(apistatus.Failure(err))
 	}
 	src, err := r.source(ctx, backup)
 	if err != nil {
@@ -249,7 +262,7 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 	case err != nil:
 		return fail(err)
 	case reason == "":
-		return r.rehearse(ctx, backup, status, &src, report)
+		return retry(r.rehearse(ctx, backup, status, &src, report))
 	case !restore.Final(backup, &metav1.Condition{Status: conditionStatus, Reason: reason}) && !r.Clock.Now().Before(day):
 		return failed(message)
 	}
@@ -258,6 +271,34 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 		untilDay = min(untilDay, requeueAfter)
 	}
 	return report(conditionStatus, reason, message, untilDay)
+}
+
+// retry has a condition quote why a step failed, under the status and the reason that stand, and returns the error, which has the step tried again.
+// In a deletion that is CopyDeleted once the copy is marked as going.
+func (r *BackupReconciler) retry(ctx context.Context, backup *lodiav1alpha1.Backup, err error) error {
+	if err == nil || consistency.Overtaken(err) {
+		return err
+	}
+	// Before its first condition a pass has only written its finalizer, and read the source and its datastore.
+	standing := metav1.Condition{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForDatastore, ObservedGeneration: backup.Generation}
+	deleting := !backup.DeletionTimestamp.IsZero()
+	if deleting {
+		standing.Reason = lodiav1alpha1.ReasonDeleting
+	}
+	status := backup.Status.DeepCopy()
+	if ready := meta.FindStatusCondition(status.Conditions, lodiav1alpha1.ConditionReady); ready != nil {
+		// Nothing could write again what a finished Backup says of its copy, so an error after that is in the log alone.
+		if !deleting && (ready.Status == metav1.ConditionTrue || restore.Final(backup, ready)) {
+			return err
+		}
+		standing = *ready
+	}
+	if marked := meta.FindStatusCondition(status.Conditions, lodiav1alpha1.ConditionCopyDeleted); marked != nil {
+		standing = *marked
+	}
+	standing.Message = "the next step failed and is tried again: " + apistatus.Failure(err)
+	meta.SetStatusCondition(&status.Conditions, standing)
+	return errors.Join(err, r.applyStatus(ctx, backup, status))
 }
 
 func notRehearsed(status *lodiav1alpha1.BackupStatus, report report, why string) (ctrl.Result, error) {
@@ -270,11 +311,14 @@ func notRehearsed(status *lodiav1alpha1.BackupStatus, report report, why string)
 func (r *BackupReconciler) keysHeld(ctx context.Context, backup *lodiav1alpha1.Backup) (bool, error) {
 	keys := &metav1.PartialObjectMetadata{}
 	keys.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
-	err := r.Reader.Get(ctx, client.ObjectKey{Namespace: backup.Namespace, Name: lodiav1alpha1.BackupEncryptionConfigSecretName(backup.Name)}, keys)
-	if apierrors.IsNotFound(err) {
-		return false, nil
+	name := lodiav1alpha1.BackupEncryptionConfigSecretName(backup.Name)
+	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: backup.Namespace, Name: name}, keys); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read Secret %s: %w", name, err)
 	}
-	return err == nil && metav1.IsControlledBy(keys, backup), err
+	return metav1.IsControlledBy(keys, backup), nil
 }
 
 // backupWithin bounds a Backup: one that waits longer has no copy, or a copy that nobody can tell is good.
@@ -385,7 +429,7 @@ func (r *BackupReconciler) start(ctx context.Context, src sourceState, status *l
 		status.QuotaBackendBytes = new(quota.DeepCopy())
 	}
 	status.StartTime = new(metav1.Now())
-	return report(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "sealing", 0)
+	return report(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "writing its seal into the etcd of "+src.cp.Name, 0)
 }
 
 // apiServersVersion is the version whose API servers write the etcd. A Backup records it, since a restore runs that minor.
@@ -451,7 +495,7 @@ func (r *BackupReconciler) copy(ctx context.Context, backup *lodiav1alpha1.Backu
 	case snapshot == nil:
 		revision, err := r.seal(ctx, src.etcd, backup.UID)
 		if errors.Is(err, rpctypes.ErrNoSpace) {
-			return metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, fmt.Sprintf(`etcd of %s refuses the seal: %v; see https://docs.lodia.io/runbooks/etcd-full/`, name, err), time.Minute, nil
+			return metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, fmt.Sprintf(`etcd of %s refuses the seal: %v; see https://docs.lodia.io/runbooks/etcd-full/`, name, rpctypes.ErrNoSpace), time.Minute, nil
 		}
 		if err != nil {
 			return "", "", "", 0, err
@@ -527,7 +571,7 @@ func (r *BackupReconciler) rehearse(ctx context.Context, backup *lodiav1alpha1.B
 		if now.Before(day) {
 			return ctrl.Result{}, err
 		}
-		return unrehearsed(fmt.Sprintf("no rehearsal answered within %s of its start: %v", backupWithin, err))
+		return unrehearsed(fmt.Sprintf("no rehearsal answered within %s of its start: %s", backupWithin, apistatus.Failure(err)))
 	}
 	answered := func(state rehearsal.State) (ctrl.Result, error) {
 		if state.Answer == rehearsal.Failed {
@@ -546,7 +590,7 @@ func (r *BackupReconciler) rehearse(ctx context.Context, backup *lodiav1alpha1.B
 					return answered(seen)
 				}
 			}
-			return fail(err)
+			return fail(fmt.Errorf("read Job %s: %w", key.Name, err))
 		}
 		job = nil
 	}
@@ -611,7 +655,7 @@ func (r *BackupReconciler) rehearse(ctx context.Context, backup *lodiav1alpha1.B
 		if ptr.Deref(job.Spec.Suspend, false) {
 			running, _, resumed, err := r.Places.Resume(ctx, r.Client, r.Reader, now, BackupFieldManager, job)
 			switch {
-			case apierrors.IsConflict(err):
+			case consistency.Overtaken(err):
 				return ctrl.Result{RequeueAfter: time.Second}, nil
 			case err != nil:
 				return ctrl.Result{}, err
@@ -623,7 +667,7 @@ func (r *BackupReconciler) rehearse(ctx context.Context, backup *lodiav1alpha1.B
 	}
 	state, waiting, wake, err := rehearsal.Judge(ctx, r.Client, r.Reader, now, BackupFieldManager, job)
 	switch {
-	case apierrors.IsConflict(err):
+	case consistency.Overtaken(err):
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	case err != nil:
 		return fail(err)
@@ -760,7 +804,7 @@ func secretFields(provider lodiav1alpha1.StoreProvider, fields *lodiav1alpha1.St
 func storeSecretFields(ctx context.Context, reader client.Reader, namespace string, provider lodiav1alpha1.StoreProvider, name string) (*lodiav1alpha1.StoreSecretFields, error) {
 	secret := &corev1.Secret{}
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, secret); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read Secret %s: %w", name, err)
 	}
 	fields, err := secretStoreFields(provider, secret.Data)
 	if err != nil {
@@ -842,7 +886,7 @@ func (r *BackupReconciler) seal(ctx context.Context, etcd *etcddruid.Store, uid 
 		Commit()
 	switch {
 	case err != nil:
-		return 0, err
+		return 0, fmt.Errorf("seal the Backup in Etcd %s: %w", etcd.Name(), err)
 	case response.Succeeded:
 		return response.Header.GetRevision(), nil
 	}
@@ -885,7 +929,7 @@ func (r *BackupReconciler) writeKeys(ctx context.Context, backup *lodiav1alpha1.
 		}
 		return lodiav1alpha1.ReasonObjectsControlledElsewhere, fmt.Sprintf("Secret %s exists and %s; Lodia writes it only where none exists: delete it", name, owner), nil
 	case !apierrors.IsNotFound(err):
-		return "", "", err
+		return "", "", fmt.Errorf("read Secret %s: %w", name, err)
 	}
 	keys := &corev1.Secret{}
 	from := lodiav1alpha1.EncryptionConfigSecret.Name(source.Name)
@@ -894,7 +938,7 @@ func (r *BackupReconciler) writeKeys(ctx context.Context, backup *lodiav1alpha1.
 		return lodiav1alpha1.ReasonFailed, "the source's encryption keys could not be read after the copy: Secret " + from + " holds no " + lodiav1alpha1.EncryptionConfigKey + "; create another Backup", nil
 	}
 	if err != nil {
-		return "", "", err
+		return "", "", fmt.Errorf("read Secret %s: %w", from, err)
 	}
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
@@ -934,19 +978,33 @@ func (r *BackupReconciler) tidy(ctx context.Context, backup *lodiav1alpha1.Backu
 }
 
 func (r *BackupReconciler) deleteControlled(ctx context.Context, backup *lodiav1alpha1.Backup, obj client.Object) error {
-	if err := r.Get(ctx, client.ObjectKey{Namespace: backup.Namespace, Name: backupTaskPrefix + string(backup.UID)}, obj); err != nil {
-		return client.IgnoreNotFound(err)
+	gvk, err := r.GroupVersionKindFor(obj)
+	if err != nil {
+		return err
+	}
+	name := backupTaskPrefix + string(backup.UID)
+	if err := r.Get(ctx, client.ObjectKey{Namespace: backup.Namespace, Name: name}, obj); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("read %s %s: %w", gvk.Kind, name, err)
 	}
 	if !metav1.IsControlledBy(obj, backup) {
 		return nil
 	}
-	return client.IgnoreNotFound(r.Delete(ctx, obj, client.Preconditions{UID: new(obj.GetUID())}, client.PropagationPolicy(metav1.DeletePropagationBackground)))
+	if err := client.IgnoreNotFound(r.Delete(ctx, obj, client.Preconditions{UID: new(obj.GetUID())}, client.PropagationPolicy(metav1.DeletePropagationBackground))); err != nil {
+		return fmt.Errorf("delete %s %s: %w", gvk.Kind, name, err)
+	}
+	return nil
 }
 
 func (r *BackupReconciler) mark(ctx context.Context, backup *lodiav1alpha1.Backup) error {
 	patch := client.MergeFromWithOptions(backup.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	metav1.SetMetaDataAnnotation(&backup.ObjectMeta, lodiav1alpha1.SealedUIDAnnotation, string(backup.UID))
-	return consistency.Locked(r.Patch(ctx, backup, patch, client.FieldOwner(BackupFieldManager)))
+	if err := r.Patch(ctx, backup, patch, client.FieldOwner(BackupFieldManager)); err != nil {
+		return fmt.Errorf("mark Backup %s as sealed: %w", backup.Name, consistency.Locked(err))
+	}
+	return nil
 }
 
 // release marks the copy as going before anything is deleted, so that every restore from it is either registered and waited for, or refused.
@@ -956,25 +1014,25 @@ func (r *BackupReconciler) release(ctx context.Context, backup *lodiav1alpha1.Ba
 	}
 	// First, since restores may hold the deletion, and the Job its place, for long.
 	if err := r.deleteControlled(ctx, backup, &batchv1.Job{}); err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, r.retry(ctx, backup, err)
 	}
 	ready := meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionReady)
 	completed := ready != nil && ready.Status == metav1.ConditionTrue && ready.Reason == lodiav1alpha1.ReasonCompleted
 	if _, marked := backup.Annotations[lodiav1alpha1.SealedUIDAnnotation]; completed && !marked {
 		if err := r.mark(ctx, backup); err != nil {
-			return ctrl.Result{}, client.IgnoreNotFound(err)
+			return ctrl.Result{}, r.retry(ctx, backup, client.IgnoreNotFound(err))
 		}
 	}
 	decided, err := r.decideCopy(ctx, backup)
 	if err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, r.retry(ctx, backup, err)
 	}
 	at := where(backup.Status.Snapshots.SnapshotLocation)
 	switch {
 	case decided.goes && !copyMarked(backup):
 		return r.markCopy(ctx, backup)
 	case decided.keep != "":
-		logf.FromContext(ctx).Info("keeping the copy", "location", at, "why", decided.keep)
+		r.logs.Of(client.ObjectKeyFromObject(backup)).Info(ctx, r.Clock.Now(), "keeping the copy", errors.New(decided.keep), "location", at)
 		if copyMarked(backup) {
 			if err := r.copyDeleted(ctx, backup, metav1.ConditionFalse, lodiav1alpha1.ReasonKept, fmt.Sprintf("the copy at %s stays, since %s; without it again while the Backup is held, the copy goes", at, decided.keep)); err != nil {
 				return ctrl.Result{}, err
@@ -983,9 +1041,10 @@ func (r *BackupReconciler) release(ctx context.Context, backup *lodiav1alpha1.Ba
 	}
 	keys := &metav1.PartialObjectMetadata{}
 	keys.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
-	err = r.Reader.Get(ctx, client.ObjectKey{Namespace: backup.Namespace, Name: lodiav1alpha1.BackupEncryptionConfigSecretName(backup.Name)}, keys)
+	name := lodiav1alpha1.BackupEncryptionConfigSecretName(backup.Name)
+	err = r.Reader.Get(ctx, client.ObjectKey{Namespace: backup.Namespace, Name: name}, keys)
 	if client.IgnoreNotFound(err) != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, r.retry(ctx, backup, fmt.Errorf("read Secret %s: %w", name, err))
 	}
 	found := err == nil
 	// No restore needs a Backup that is not sealed, and no seal is made once the deletion has started.
@@ -994,7 +1053,7 @@ func (r *BackupReconciler) release(ctx context.Context, backup *lodiav1alpha1.Ba
 		waits := fmt.Sprintf("goes once ControlPlane %s, which restores from the Backup, has an encryption configuration of its own and a completed restore", holder)
 		switch {
 		case err != nil:
-			return ctrl.Result{}, err
+			return ctrl.Result{}, r.retry(ctx, backup, err)
 		case holder != "" && decided.goes:
 			return ctrl.Result{}, r.copyDeleted(ctx, backup, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, fmt.Sprintf("the copy at %s %s", at, waits))
 		case holder != "":
@@ -1013,10 +1072,10 @@ func (r *BackupReconciler) release(ctx context.Context, backup *lodiav1alpha1.Ba
 	}
 	if found && controllerutil.ContainsFinalizer(keys, lodiav1alpha1.RestoreSourceFinalizer) {
 		if err := r.setFinalizer(ctx, keys, false); err != nil {
-			return ctrl.Result{}, err
+			return ctrl.Result{}, r.retry(ctx, backup, err)
 		}
 	}
-	return ctrl.Result{}, r.setFinalizer(ctx, backup, false)
+	return ctrl.Result{}, r.retry(ctx, backup, r.setFinalizer(ctx, backup, false))
 }
 
 // restoring names a ControlPlane that still needs the Backup: its restore is not complete, or it has no encryption configuration of its own yet.
@@ -1024,7 +1083,7 @@ func (r *BackupReconciler) restoring(ctx context.Context, backup *lodiav1alpha1.
 	// Live, since one that the cache does not hold yet would find no Backup to restore.
 	controlPlanes := &lodiav1alpha1.ControlPlaneList{}
 	if err := r.Reader.List(ctx, controlPlanes, client.InNamespace(backup.Namespace)); err != nil {
-		return "", err
+		return "", fmt.Errorf("list the ControlPlanes: %w", err)
 	}
 	marked, registered := copyMarked(backup), restoresOf(backup)
 	for i := range controlPlanes.Items {
@@ -1040,9 +1099,10 @@ func (r *BackupReconciler) restoring(ctx context.Context, backup *lodiav1alpha1.
 		}
 		keys := &metav1.PartialObjectMetadata{}
 		keys.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
-		err := r.Reader.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: lodiav1alpha1.EncryptionConfigSecret.Name(cp.Name)}, keys)
+		name := lodiav1alpha1.EncryptionConfigSecret.Name(cp.Name)
+		err := r.Reader.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, keys)
 		if client.IgnoreNotFound(err) != nil {
-			return "", err
+			return "", fmt.Errorf("read Secret %s: %w", name, err)
 		}
 		ownKeys := err == nil && metav1.IsControlledBy(keys, cp)
 		// Without the Backup's keys it can never get its own.
@@ -1050,7 +1110,6 @@ func (r *BackupReconciler) restoring(ctx context.Context, backup *lodiav1alpha1.
 			continue
 		}
 		if !ownKeys || cp.Status.Restore == (lodiav1alpha1.RestoreStatus{}) {
-			logf.FromContext(ctx).Info("keeping the Backup until the ControlPlane restoring from it has its own encryption configuration and a completed restore", "controlPlane", cp.Name)
 			return cp.Name, nil
 		}
 	}
@@ -1058,13 +1117,20 @@ func (r *BackupReconciler) restoring(ctx context.Context, backup *lodiav1alpha1.
 }
 
 func (r *BackupReconciler) setFinalizer(ctx context.Context, obj client.Object, held bool) error {
+	gvk, err := r.GroupVersionKindFor(obj)
+	if err != nil {
+		return err
+	}
 	patch := client.MergeFromWithOptions(obj.DeepCopyObject().(client.Object), client.MergeFromWithOptimisticLock{})
 	if held {
 		controllerutil.AddFinalizer(obj, lodiav1alpha1.RestoreSourceFinalizer)
 	} else {
 		controllerutil.RemoveFinalizer(obj, lodiav1alpha1.RestoreSourceFinalizer)
 	}
-	return consistency.Locked(client.IgnoreNotFound(r.Patch(ctx, obj, patch, client.FieldOwner(BackupFieldManager))))
+	if err := client.IgnoreNotFound(r.Patch(ctx, obj, patch, client.FieldOwner(BackupFieldManager))); err != nil {
+		return fmt.Errorf("write the finalizers of %s %s: %w", gvk.Kind, obj.GetName(), consistency.Locked(err))
+	}
+	return nil
 }
 
 func (r *BackupReconciler) applyStatus(ctx context.Context, backup *lodiav1alpha1.Backup, status *lodiav1alpha1.BackupStatus) error {

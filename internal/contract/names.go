@@ -30,8 +30,11 @@ const (
 // Tenant signs with it where the tenant forbids lodia:operator (docs/decisions/no-system-masters.md).
 const ClientCAKeySecret lodiav1alpha1.Secret = "cakey-client"
 
-// BuilderFieldManager is the field manager of every write of the controller controlplane.
-const BuilderFieldManager = "lodia/controlplane"
+// Builder is the name of the controller that builds a control plane, and BuilderFieldManager the field manager of all its writes.
+const (
+	Builder             = "controlplane"
+	BuilderFieldManager = "lodia/" + Builder
+)
 
 const etcdSuffix = "-etcd"
 
