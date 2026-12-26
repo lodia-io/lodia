@@ -32,14 +32,25 @@ func TestAnObjectAtAnotherVersionIsNotStale(t *testing.T) {
 
 func TestAnotherOwnersObjectIsNamedWithItsFieldManagers(t *testing.T) {
 	var managers managers
-	for _, name := range []string{"kubectl", "helm", "kubectl"} {
+	for _, name := range []string{"kubectl", "helm", "kubectl", "my\ntool"} {
 		managers.add(name)
 	}
-	if got, want := (foreignObject{managers: managers}).owners(), "its field managers are helm, kubectl"; got != want {
+	if got, want := (foreignObject{managers: managers}).owners(), "its field managers are helm, kubectl, my tool"; got != want {
 		t.Errorf("an object with field managers is named %q, want %q", got, want)
 	}
 	if got, want := (foreignObject{}).owners(), "it has no field manager"; got != want {
 		t.Errorf("an object without a field manager is named %q, want %q", got, want)
+	}
+}
+
+func TestAnEntryThatTheTenantWroteIsNamedOnOneLine(t *testing.T) {
+	for want, e := range map[string]entry{
+		"ConfigMap kube-system/a b": {Version: "v1", Kind: "ConfigMap", Namespace: "kube-system", Name: "a\nb"},
+		"ClusterRole a b":           {Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "ClusterRole", Name: "a\nb"},
+	} {
+		if got := e.String(); got != want {
+			t.Errorf("the entry is named %q, want %q", got, want)
+		}
 	}
 }
 

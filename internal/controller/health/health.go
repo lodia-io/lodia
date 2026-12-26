@@ -657,7 +657,7 @@ func counted(what string, t tally) string {
 	}
 	names := make([]string, len(t.names))
 	for i, name := range t.names {
-		names[i] = string(name)
+		names[i] = apistatus.Line(string(name))
 	}
 	quoted := strings.Join(names, ", ")
 	if t.n > len(t.names) || t.more {

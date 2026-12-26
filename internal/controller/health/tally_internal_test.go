@@ -67,6 +67,7 @@ func TestATallyCountsEveryObjectAndKeepsTheThreeThatSortFirst(t *testing.T) {
 		{"four, descending", []string{"d", "c", "b", "a"}, "4 things (a, b, c…)"},
 		{"many, descending", []string{"j", "i", "h", "g", "f", "e", "d", "c", "b", "a"}, "10 things (a, b, c…)"},
 		{"the same name twice", []string{"a", "a", "a", "a"}, "4 things (a, a, a…)"},
+		{"of two lines", []string{"a\nb"}, "1 things (a b)"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var got tally

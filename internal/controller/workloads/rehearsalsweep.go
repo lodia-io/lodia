@@ -687,7 +687,8 @@ func listedResource(data []byte) (string, error) {
 	if !lists {
 		return "", err
 	}
-	return name, err
+	// A server that the tenant adds names its resources as it likes.
+	return apistatus.Line(name), err
 }
 
 type apiService struct {
