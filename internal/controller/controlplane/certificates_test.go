@@ -67,34 +67,37 @@ func TestTheCertificatesForAnAddressAreWrittenInThePassThatFindsIt(t *testing.T)
 	}
 }
 
-func TestSecretsThatCannotBeListedLeaveTheLastAnswerAndWithoutOneTheDeploymentsWait(t *testing.T) {
+func TestCertificatesThatCannotBeCheckedLeaveTheLastAnswerAndWithoutOneTheDeploymentsWait(t *testing.T) {
 	cp := ran(t)
 	remembers := operatorAt(k8s, revisionA)
 	buildertest.Decide(t, remembers, cp)
 	mustPass(t, remembers, cp)
 	buildertest.DeleteSecret(t, k8s, cp, lodiav1alpha1.FrontProxyClientSecret.Name(cp.Name))
 	etcd, issued := etcdOf(t, cp), condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
+	const secrets, unchecked = "SecretList", "the certificates of this ControlPlane could not be checked: "
 	for _, row := range []struct {
-		name    string
-		b       *controlplane.Reconciler
-		change  func(*testing.T, *lodiav1alpha1.ControlPlane)
-		made    bool
-		message string
+		name     string
+		b        *controlplane.Reconciler
+		unlisted string
+		change   func(*testing.T, *lodiav1alpha1.ControlPlane)
+		made     bool
+		message  string
 	}{
-		{"with the last answer", remembers, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+		{"with the last answer", remembers, secrets, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			remove(t, cp, lodiav1alpha1.SchedulerComponent)
 		}, true, "kube-scheduler has 0 of 1 replicas ready"},
-		{"with the last answer, of the spec before an edit", remembers, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+		{"with the last answer, of the spec before an edit", remembers, secrets, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			remove(t, cp, lodiav1alpha1.SchedulerComponent)
 			edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) {
 				cp.Spec.ControllerManager = &lodiav1alpha1.Component{ExtraArgs: []lodiav1alpha1.Arg{{Name: "terminated-pod-gc-threshold", Value: new(lodiav1alpha1.FlagValue("700"))}}}
 			})
 		}, false, "CertificatesReady is not True for generation 2"},
-		{"after a start", operatorAt(k8s, revisionA), func(*testing.T, *lodiav1alpha1.ControlPlane) {}, false, "the Secrets of this ControlPlane could not be read: injected"},
+		{"after a start", operatorAt(k8s, revisionA), secrets, func(*testing.T, *lodiav1alpha1.ControlPlane) {}, false, unchecked + "list the Secrets of the ControlPlane: injected"},
+		{"after a start, without the CredentialRotations", operatorAt(k8s, revisionA), "CredentialRotationList", func(*testing.T, *lodiav1alpha1.ControlPlane) {}, false, unchecked + "list the CredentialRotations: injected"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			row.change(t, cp)
-			row.b.PKI.Reader = unlisted("SecretList")
+			row.b.PKI.Client, row.b.PKI.Reader = unlisted(row.unlisted), unlisted(row.unlisted)
 			buildertest.Decide(t, row.b, cp)
 			if _, err := pass(t.Context(), row.b, cp); !apierrors.IsServiceUnavailable(err) {
 				t.Errorf("the pass returned %v, want the error of the list", err)

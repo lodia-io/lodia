@@ -232,12 +232,12 @@ func (r *Part) read(ctx context.Context, t *tenant) error {
 	ns := t.cp.Namespace
 	var labelled corev1.SecretList
 	if err := r.Reader.List(ctx, &labelled, client.InNamespace(ns), client.MatchingLabels{lodiav1alpha1.ControlPlaneLabel: t.cp.Name}); err != nil {
-		return err
+		return fmt.Errorf("list the Secrets of the ControlPlane: %w", err)
 	}
 	all := &metav1.PartialObjectMetadataList{}
 	all.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("SecretList"))
 	if err := r.Reader.List(ctx, all, client.InNamespace(ns)); err != nil {
-		return err
+		return fmt.Errorf("list the Secrets of the namespace: %w", err)
 	}
 	whole := make(map[string]*corev1.Secret, len(labelled.Items))
 	for i := range labelled.Items {
@@ -260,7 +260,7 @@ func (r *Part) read(ctx context.Context, t *tenant) error {
 				if apierrors.IsNotFound(err) {
 					continue
 				}
-				return err
+				return fmt.Errorf("read Secret %s: %w", m.Name, err)
 			}
 			if s.Labels[lodiav1alpha1.ControlPlaneLabel] == t.cp.Name {
 				t.labelled[s.Name] = versionOf(s)
@@ -1228,7 +1228,7 @@ func (r *Part) backupKeys(ctx context.Context, t *tenant) error {
 	s := &corev1.Secret{}
 	// Taken also while they are being deleted: the backup reconciler holds them until each restore that needs them has its own (RestoreSourceFinalizer).
 	if err := client.IgnoreNotFound(r.Reader.Get(ctx, client.ObjectKey{Namespace: t.cp.Namespace, Name: keys}, s)); err != nil {
-		return err
+		return fmt.Errorf("read Secret %s: %w", keys, err)
 	}
 	if !metav1.IsControlledBy(s, backup) || !isImmutable(s) {
 		t.waitingForBackup = keys + " does not exist, or is not Backup " + name + "'s"

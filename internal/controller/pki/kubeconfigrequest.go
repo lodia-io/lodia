@@ -233,13 +233,13 @@ func unenforced(ctx context.Context, reader client.Reader, name, what string, cr
 	if err := reader.Get(ctx, key, policy); apierrors.IsNotFound(err) {
 		return admissionpolicy.Unenforced(nil, nil), nil
 	} else if err != nil {
-		return "", err
+		return "", fmt.Errorf("read the admission policy %s: %w", name, err)
 	}
 	binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
 	if err := reader.Get(ctx, key, binding); apierrors.IsNotFound(err) {
 		binding = nil
 	} else if err != nil {
-		return "", err
+		return "", fmt.Errorf("read the binding of the admission policy %s: %w", name, err)
 	}
 	if why := admissionpolicy.Unenforced(policy, binding); why != "" {
 		return why, nil

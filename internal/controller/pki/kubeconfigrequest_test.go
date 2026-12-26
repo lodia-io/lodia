@@ -1159,7 +1159,7 @@ func TestATransientErrorAnswersNothing(t *testing.T) {
 			kr := kubeconfigRequest(t, cp, p256(t))
 			r := requestReconciler(clocktesting.NewFakePassiveClock(kr.CreationTimestamp.Time))
 			r.Client, r.Reader = failingClient{Client: pkiClient, read: read}, failingGet{Reader: pkiReader, read: read}
-			if _, err := r.Reconcile(t.Context(), requestFor(kr)); err == nil || err.Error() != "the API server is down" {
+			if _, err := r.Reconcile(t.Context(), requestFor(kr)); err == nil || !strings.HasSuffix(err.Error(), "the API server is down") {
 				t.Fatalf("a pass whose read failed returned %v, want the read's error", err)
 			}
 			if after := freshRequest(t, kr); after.ResourceVersion != kr.ResourceVersion {

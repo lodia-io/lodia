@@ -145,7 +145,7 @@ func marked(o *lodiav1alpha1.CredentialRotation) bool {
 func rotationsIn(ctx context.Context, reader client.Reader, namespace, name string) ([]lodiav1alpha1.CredentialRotation, error) {
 	var list lodiav1alpha1.CredentialRotationList
 	if err := reader.List(ctx, &list, client.InNamespace(namespace)); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list the CredentialRotations: %w", err)
 	}
 	return slices.DeleteFunc(list.Items, func(o lodiav1alpha1.CredentialRotation) bool {
 		return o.Spec.ControlPlaneRef.Name != name

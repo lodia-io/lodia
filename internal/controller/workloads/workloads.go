@@ -385,7 +385,7 @@ func (in *inputs) awaited(cp *lodiav1alpha1.ControlPlane, exposed *Exposed, serv
 	case in.target != "":
 		return waiting(lodiav1alpha1.ReasonWaitingForTarget, in.target)
 	case in.certificates == nil:
-		return waiting(lodiav1alpha1.ReasonWaitingForCertificates, "the Secrets of this ControlPlane could not be read: "+apistatus.Failure(in.unread))
+		return waiting(lodiav1alpha1.ReasonWaitingForCertificates, "the certificates of this ControlPlane could not be checked: "+apistatus.Failure(in.unread))
 	case in.certificates.Certificates.Status != metav1.ConditionTrue || in.certificates.Generation != cp.Generation:
 		return waiting(lodiav1alpha1.ReasonWaitingForCertificates, fmt.Sprintf("%s is not True for generation %d", lodiav1alpha1.ConditionCertificatesReady, cp.Generation))
 	case !serves:
