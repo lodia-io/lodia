@@ -54,7 +54,11 @@ func (s *Signer) Ready() bool {
 func (s *Signer) Reload() bool {
 	next, err := loadKeySet(s.dir)
 	if err != nil {
-		s.log.Error("key set not loaded, serving the last one", "dir", s.dir, "error", err)
+		failed := "key set not loaded, serving the last one"
+		if !s.Ready() {
+			failed = "key set not loaded, and there is none to serve yet"
+		}
+		s.log.Error(failed, "dir", s.dir, "error", err)
 		return false
 	}
 	prev := s.current.Load()

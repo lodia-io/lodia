@@ -92,7 +92,7 @@ func (a *Address) Run(ctx context.Context) error {
 			events = a.subscribe(ctx)
 		}
 		if err := a.add(); err != nil {
-			a.Log.ErrorContext(ctx, "re-assert failed, retrying", "address", a.IP.String(), "error", err)
+			a.Log.ErrorContext(ctx, "could not put the address back on lo, trying again", "address", a.IP.String(), "error", err)
 		}
 	}
 }
@@ -135,15 +135,19 @@ func (a *Address) start(ctx context.Context) error {
 func refuseOnLink(ip netip.Addr, addresses []HostAddress, routes []HostRoute) error {
 	for _, have := range addresses {
 		if have.Interface != loopback && have.Prefix.Contains(ip) {
-			return fmt.Errorf("%s is on-link on %s, through its address %s", ip, have.Interface, have.Prefix)
+			return owned(ip, "network", have.Prefix, have.Interface)
 		}
 	}
 	for _, r := range routes {
 		if r.Interface != loopback && !r.Gateway && r.Prefix.Bits() > 0 && r.Prefix.Contains(ip) {
-			return fmt.Errorf("%s is on-link on %s, through the route %s", ip, r.Interface, r.Prefix)
+			return owned(ip, "route", r.Prefix, r.Interface)
 		}
 	}
 	return nil
+}
+
+func owned(ip netip.Addr, by string, prefix netip.Prefix, inter string) error {
+	return fmt.Errorf("the advertise address %s is in the %s %s of interface %s, where a neighbour could own it: the cluster needs another apiServer.advertiseAddress, which is set when its ControlPlane is created", ip, by, prefix, inter)
 }
 
 func (a *Address) add() error {

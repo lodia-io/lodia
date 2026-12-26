@@ -627,7 +627,7 @@ func gatesExited(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s cli
 					Msg string `json:"msg"`
 					gateExit
 				}
-				if json.Unmarshal([]byte(line), &entry) == nil && entry.Msg == "exit" {
+				if json.Unmarshal([]byte(line), &entry) == nil && entry.Msg == "done waiting for the agents" {
 					exits[pod.Name] = entry.gateExit
 				}
 			}

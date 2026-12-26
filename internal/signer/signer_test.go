@@ -299,9 +299,13 @@ func TestBadUpdateKeepsTheLastGoodSet(t *testing.T) {
 }
 
 func TestNotReadyBeforeASetLoads(t *testing.T) {
-	s := newSigner(t, t.TempDir())
+	var log bytes.Buffer
+	s := signer.New(t.TempDir(), time.Minute, slog.New(slog.NewTextHandler(&log, nil)))
 	if s.Reload() {
 		t.Error("Reload says that a directory without a key set is in use")
+	}
+	if !strings.Contains(log.String(), "key set not loaded") || strings.Contains(log.String(), "serving") {
+		t.Errorf("the log is %q, want it to say that no key set was loaded, and nothing of one that is served", &log)
 	}
 	if s.Ready() {
 		t.Fatal("ready without a key set")

@@ -232,7 +232,7 @@ func gated(t *testing.T, f *fakes, change func(*fakes, *memNet), within time.Dur
 		if took := time.Since(start); took != out.Held || took > within {
 			t.Errorf("the gate held %s and said %s; want at most %s", took, out.Held, within)
 		}
-		if !strings.Contains(log.String(), `"msg":"exit","reason":"`+string(out.Reason)+`"`) {
+		if !strings.Contains(log.String(), `"msg":"done waiting for the agents","reason":"`+string(out.Reason)+`"`) {
 			t.Errorf("the gate logged %q, want its exit with the reason %q", log.String(), out.Reason)
 		}
 	})

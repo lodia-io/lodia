@@ -98,7 +98,11 @@ func (s *source[T]) reload(ctx context.Context) bool {
 		next, err = s.parse(raw)
 	}
 	if err != nil {
-		s.log.ErrorContext(ctx, "not loaded, keeping the last good content", "dir", s.dir, "error", err)
+		failed := "not loaded, keeping the last good content"
+		if s.current.Load() == nil {
+			failed = "not loaded, and there is no earlier content to keep"
+		}
+		s.log.ErrorContext(ctx, failed, "dir", s.dir, "error", err)
 		return false
 	}
 	first := s.current.Load() == nil
