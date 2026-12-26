@@ -40,7 +40,7 @@ func TryNetwork(ctx context.Context, cfg *rest.Config, namespace string, network
 	case webhook != "":
 		return webhook, nil
 	case apistatus.Refused(err):
-		return "", fmt.Errorf("the management API server refuses a NetworkPolicy of the rules the configuration's network section gives every control plane: %w", err)
+		return "", fmt.Errorf("the management API server refuses the rules of the configuration's network section: %w", err)
 	default:
 		return "", fmt.Errorf("send the rules of the configuration's network section by dry run: %w", err)
 	}

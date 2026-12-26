@@ -20,6 +20,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/duration"
 	"k8s.io/apimachinery/pkg/util/validation"
 	sigsjson "sigs.k8s.io/json"
 	"sigs.k8s.io/yaml"
@@ -226,9 +227,9 @@ func validateResources(defaults map[string]lodiav1alpha1.Resources) error {
 				case quantity.Sign() < 0:
 					return fmt.Errorf("%s is %s: a quantity cannot be negative", field, quantity.String())
 				case list.name == "limits" && name == corev1.ResourceCPU:
-					return fmt.Errorf("%s is set: Lodia sets no CPU limit: a ControlPlane that names a CPU request alone would drop it under the merge by name, and Go lowers GOMAXPROCS to it", field)
+					return fmt.Errorf("%s is set, and Lodia sets no CPU limits: remove it", field)
 				case list.name == "limits" && name == corev1.ResourceEphemeralStorage && quantity.IsZero():
-					return fmt.Errorf("%s is zero: the kubelet evicts a pod whose use passes its limit, so every pod of the container would be evicted", field)
+					return fmt.Errorf("%s is zero, and the kubelet would evict every pod of the container: write a size, or leave it out", field)
 				}
 			}
 		}
@@ -236,7 +237,7 @@ func validateResources(defaults map[string]lodiav1alpha1.Resources) error {
 			request := figures.Requests[name]
 			// A platform may leave a container without a limit.
 			if limit, ok := figures.Limits[name]; ok && request.Cmp(limit) > 0 {
-				return fmt.Errorf("defaults.resources.%s.requests.%s is %s, above its limit %s: a request cannot exceed its limit", container, name, request.String(), limit.String())
+				return fmt.Errorf("defaults.resources.%s.requests.%s is %s, above its limit of %s", container, name, request.String(), limit.String())
 			}
 		}
 	}
@@ -257,7 +258,7 @@ func validateNetwork(n egress.Network) error {
 			return fmt.Errorf("network.blockCIDRs[%d] is empty, want a CIDR", i)
 		}
 		if prefix.Addr().Is4In6() {
-			return fmt.Errorf("network.blockCIDRs[%d] is %s, an IPv4-mapped IPv6 prefix: blocking it would leave IPv4-mapped prefixes in public networks, which name no address a packet carries; block the IPv4 range", i, prefix)
+			return fmt.Errorf("network.blockCIDRs[%d] is %s, an IPv4-mapped IPv6 prefix, which no packet carries: write the IPv4 range", i, prefix)
 		}
 	}
 	for _, list := range []struct {
@@ -266,7 +267,7 @@ func validateNetwork(n egress.Network) error {
 	}{{"apiServerEgress", n.APIServerEgress}, {"storeEgress", n.StoreEgress}} {
 		for i, rule := range list.rules {
 			if len(rule.To) == 0 && (len(rule.Ports) == 0 || slices.ContainsFunc(rule.Ports, func(port networkingv1.NetworkPolicyPort) bool { return port.Port == nil })) {
-				return fmt.Errorf("network.%s[%d] has no peer and no port, or an entry of ports without one, which would admit every address: name the peers the rule must reach, or a port in each entry of its ports", list.name, i)
+				return fmt.Errorf("network.%s[%d] would admit every address: name its peers, or a port in each entry of its ports", list.name, i)
 			}
 			for j, peer := range rule.To {
 				if peer.IPBlock == nil {
@@ -278,9 +279,9 @@ func validateNetwork(n egress.Network) error {
 				case err != nil:
 					return fmt.Errorf("%s.cidr: %w", field, err)
 				case prefix.Bits() == 0:
-					return fmt.Errorf("%s.cidr is %s, which admits every address of its family, and on Cilium 1.17 and 1.18 in single-stack mode of both: name the prefixes the rule must reach, or give it ports and no peer, which admits any address on its ports", field, peer.IPBlock.CIDR)
+					return fmt.Errorf("%s.cidr is %s, which admits every address: name the prefixes that the rule must reach, or leave the peer out and name ports", field, peer.IPBlock.CIDR)
 				case len(peer.IPBlock.Except) > 0:
-					return fmt.Errorf("%s.except is set, which the AWS network policy agent writes as a deny of the excepted range on every port, over the pod's rules by port, DNS's included: name the prefixes the rule must reach without one", field)
+					return fmt.Errorf("%s.except is set, and an older AWS network policy agent closes that range on every port, DNS too: name the prefixes that the rule must reach instead", field)
 				case strictForm(prefix) != "":
 					return fmt.Errorf("%s.cidr is %s, %s", field, peer.IPBlock.CIDR, strictForm(prefix))
 				}
@@ -327,16 +328,15 @@ func (h HealthConfig) validate() error {
 	case h.MaxNodes <= 0:
 		return fmt.Errorf("health.maxNodes is %d, want a positive number: with none Lodia counts no tenant's nodes", h.MaxNodes)
 	case h.NodeLeaseFailureFraction <= 500 || h.NodeLeaseFailureFraction > 1000:
-		return fmt.Errorf("health.nodeLeaseFailureFraction is %d thousandths, want more than 500 and at most 1000: one dead machine of two must not start a hold", h.NodeLeaseFailureFraction)
+		return fmt.Errorf("health.nodeLeaseFailureFraction is %g, want more than 0.5 and at most 1: one dead machine of two must not start a hold", float64(h.NodeLeaseFailureFraction)/1000)
 	case max(period, silentAfter) > contract.NodeMonitorGracePeriod:
-		return fmt.Errorf("health.period %s and health.silentAfter %s must each fit the node monitor grace period %s", period, silentAfter, contract.NodeMonitorGracePeriod)
+		return fmt.Errorf("health.period %s and health.silentAfter %s must each fit the node monitor grace period of %s", period, silentAfter, duration.HumanDuration(contract.NodeMonitorGracePeriod))
 	case silentAfter <= renewalSpread+period:
-		return fmt.Errorf("health.silentAfter is %s, want more than %s, the kubelets' renewals %s apart and one period, or a healthy node reads as silent", silentAfter, renewalSpread+period, renewalSpread)
+		return fmt.Errorf("health.silentAfter is %s, want more than %s, or a healthy node reads as silent: kubelets renew up to %s apart, and one health.period comes on top", silentAfter, renewalSpread+period, renewalSpread)
 	}
-	hold := silentAfter + period + renewalSpread + contract.ControllerManagerRenewDeadline + contract.ControllerManagerRetryPeriod + holdSlack
-	if hold > contract.NodeMonitorGracePeriod {
-		return fmt.Errorf("health.silentAfter %s, health.period %s, the kubelets' renewals %s apart, the controller manager's renew deadline %s and retry period %s and %s of slack add up to %s, past the node monitor grace period %s: the first node could be marked before the controller manager exits",
-			silentAfter, period, renewalSpread, contract.ControllerManagerRenewDeadline, contract.ControllerManagerRetryPeriod, holdSlack, hold, contract.NodeMonitorGracePeriod)
+	most := contract.NodeMonitorGracePeriod - renewalSpread - contract.ControllerManagerRenewDeadline - contract.ControllerManagerRetryPeriod - holdSlack
+	if silentAfter+period > most {
+		return fmt.Errorf("health.silentAfter %s and health.period %s add up to %s, want at most %s, or the first node could be marked before the controller manager has stopped", silentAfter, period, silentAfter+period, most)
 	}
 	return nil
 }
