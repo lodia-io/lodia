@@ -68,16 +68,16 @@ spec:
 
 First set `spec.health.holdControllerManager: false`, and set it back once the nodes have joined.
 Otherwise, if most nodes have not joined by the end, Lodia stops the controller manager, and then none can join.
-Leave the approval of kubelet certificates on, since the nodes that join again need it.
+Leave the approval of kubelet certificates on: a joining node needs it.
 
 Once the rotation is `Prepared`, both CAs are trusted until the week is over, so the nodes can [join again](join-nodes.md) one at a time.
-One that still shows an old certificate by then is cut off until it joins again.
+One that still shows an old certificate by then is cut off.
 You can only lower the period later.
 
 ## When the nodes have to join again
 
 If the kubelet signer or a node's certificate leaked, the certificates of every node must go, too.
-If the client CA has only expired, skip steps 2 and 3:
+If nothing leaked, skip steps 2 and 3, and with a grace period join the nodes [during it](#once-a-year-without-haste):
 
 1. Set `spec.health.holdControllerManager: false`.
    Otherwise Lodia takes the cut-off nodes for [a broken link](../concepts/silent-nodes.md).
@@ -85,7 +85,7 @@ If the client CA has only expired, skip steps 2 and 3:
    While both CAs are trusted, a node with an old certificate would get one of the new signer by itself.
    Check that `kubectl -n team-a get deployment prod-eu-kube-controller-manager -o yaml | grep csrapproving` finds it, then wait for `kubectl -n team-a rollout status deployment/prod-eu-kube-controller-manager`.
 3. Delete the join tokens of the cluster, or a node that still has one gets a new certificate by itself.
-4. Create the rotation with `credential: ClientCA` and `kubeletCertificates: Revoke`.
+4. Unless a rotation's message sent you here, create one with `credential: ClientCA` and `kubeletCertificates: Revoke`.
 5. Once it is `Completed`, delete the requests that waited meanwhile, or the approval approves them when it comes back.
    Use a [kubeconfig](access.md) that has `ClusterAdmin`:
 
@@ -95,13 +95,13 @@ If the client CA has only expired, skip steps 2 and 3:
 
     If a machine was stolen, delete its Node now: until its pods are gone, their tokens work, for up to a year.
 
-    Then turn the approval back on, run `kubeadm reset` on every node and [join it](join-nodes.md) with a new token.
+    Then turn the approval back on, run `kubeadm reset` on each cut-off node and [join it](join-nodes.md) with a new token.
 
 6. Set `holdControllerManager` back.
 
 ## Afterwards
 
-[Copy the CA keys](../operate/ca-keys.md) again: an older copy would bring the old CA back.
+[Copy the CA keys](../operate/ca-keys.md) again.
 
 Meanwhile, leave the Secret `<cluster>-cakey-client-next` alone: without it the nodes are cut off.
 
