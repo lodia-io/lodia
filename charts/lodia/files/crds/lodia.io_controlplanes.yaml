@@ -782,8 +782,8 @@ spec:
                     - name
                     x-kubernetes-list-type: map
                     x-kubernetes-validations:
-                    - message: a name must be a flag's name without its leading dashes,
-                        such as logging-format
+                    - message: a name must be a flag's name in lower case, its words
+                        joined by single dashes and none in front, such as logging-format
                       rule: self.all(a, a.name.matches('^[a-z0-9]+(-[a-z0-9]+)*$'))
                     - message: disable-admission-plugins must be plugin names joined
                         by commas, without spaces
@@ -984,8 +984,8 @@ spec:
                     - name
                     x-kubernetes-list-type: map
                     x-kubernetes-validations:
-                    - message: a name must be a flag's name without its leading dashes,
-                        such as logging-format
+                    - message: a name must be a flag's name in lower case, its words
+                        joined by single dashes and none in front, such as logging-format
                       rule: self.all(a, a.name.matches('^[a-z0-9]+(-[a-z0-9]+)*$'))
                     - message: a node mask size must be a number such as 24, without
                         a sign or a leading zero
@@ -1634,8 +1634,8 @@ spec:
                     - name
                     x-kubernetes-list-type: map
                     x-kubernetes-validations:
-                    - message: a name must be a flag's name without its leading dashes,
-                        such as logging-format
+                    - message: a name must be a flag's name in lower case, its words
+                        joined by single dashes and none in front, such as logging-format
                       rule: self.all(a, a.name.matches('^[a-z0-9]+(-[a-z0-9]+)*$'))
                   featureGates:
                     additionalProperties:

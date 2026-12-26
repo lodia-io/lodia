@@ -1210,7 +1210,7 @@ func TestAnApplyOfAScoringStrategyHoldsTheResourcesItNamesOrTheDefaultsWithoutTh
 func TestExtraArgsRefuseBindAddressInEverySpellingAndMode(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
-	const spelling = "a name must be a flag's name without its leading dashes"
+	const spelling = "a name must be a flag's name in lower case, its words joined by single dashes and none in front, such as logging-format"
 	for mode, endpoint := range map[string]map[string]any{
 		"gateway":      nil,
 		"loadBalancer": {"loadBalancer": map[string]any{}},
@@ -2718,8 +2718,8 @@ var schedules = []struct {
 	{"0 3 * * MON", "should match", true},
 	{"0 3,15 * * *", "should match", true},
 	{"@daily", "should match", true},
-	{"0 3 * * 7", "the day of the week cannot be 7", false},
-	{"0 3 * * 1-7", "the day of the week cannot be 7", false},
+	{"0 3 * * 7", "the day of the week cannot be 7: write */7 for Sunday", false},
+	{"0 3 * * 1-7", "the day of the week cannot be 7: write */7 for Sunday", false},
 	{"0 23-20 * * *", "every range must ascend", false},
 	{"59-0 * * * *", "every range must ascend", false},
 	{"0  3 * * *", "must be five fields separated by single spaces", true},

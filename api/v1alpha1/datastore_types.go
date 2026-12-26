@@ -104,7 +104,7 @@ type EtcdSettings struct {
 // +kubebuilder:validation:Pattern=`^(\*|[1-5]?[0-9]|[1-5]?[0-9]-[1-5]?[0-9]|(?:[1-9]|[1-4][0-9]|5[0-9])\/(?:[1-9]|[1-4][0-9]|5[0-9]|60)|\*\/(?:[1-9]|[1-4][0-9]|5[0-9]|60))\s+(\*|[0-9]|1[0-9]|2[0-3]|[0-9]-(?:[0-9]|1[0-9]|2[0-3])|1[0-9]-(?:1[0-9]|2[0-3])|2[0-3]-2[0-3]|(?:[1-9]|1[0-9]|2[0-3])\/(?:[1-9]|1[0-9]|2[0-4])|\*\/(?:[1-9]|1[0-9]|2[0-4]))\s+(\*|[1-9]|[12][0-9]|3[01]|[1-9]-(?:[1-9]|[12][0-9]|3[01])|[12][0-9]-(?:[12][0-9]|3[01])|3[01]-3[01]|(?:[1-9]|[12][0-9]|30)\/(?:[1-9]|[12][0-9]|3[01])|\*\/(?:[1-9]|[12][0-9]|3[01]))\s+(\*|[1-9]|1[0-2]|[1-9]-(?:[1-9]|1[0-2])|1[0-2]-1[0-2]|(?:[1-9]|1[0-2])\/(?:[1-9]|1[0-2])|\*\/(?:[1-9]|1[0-2]))\s+(\*|[1-7]|[1-6]-[1-7]|[1-6]\/[1-7]|\*\/[1-7])$`
 // +kubebuilder:validation:XValidation:rule="self.matches('^[^ ]+ [^ ]+ [^ ]+ [^ ]+ [^ ]+$')",message="must be five fields separated by single spaces"
 // +kubebuilder:validation:XValidation:rule="self.split(' ').all(f, !f.split('/')[0].matches('^[0-9]+-[0-9]+$') || int(f.split('/')[0].split('-')[0]) <= int(f.split('/')[0].split('-')[1]))",message="every range must ascend"
-// +kubebuilder:validation:XValidation:rule="self.split(' ').size() != 5 || !self.split(' ')[4].matches('^(7|[1-6]-7)$')",message="the day of the week cannot be 7: write 0 for Sunday"
+// +kubebuilder:validation:XValidation:rule="self.split(' ').size() != 5 || !self.split(' ')[4].matches('^(7|[1-6]-7)$')",message="the day of the week cannot be 7: write */7 for Sunday"
 type CronSchedule string
 
 // EtcdStorage is the members' persistent volumes.

@@ -86,7 +86,7 @@ spec:
                     - message: every range must ascend
                       rule: self.split(' ').all(f, !f.split('/')[0].matches('^[0-9]+-[0-9]+$')
                         || int(f.split('/')[0].split('-')[0]) <= int(f.split('/')[0].split('-')[1]))
-                    - message: 'the day of the week cannot be 7: write 0 for Sunday'
+                    - message: 'the day of the week cannot be 7: write */7 for Sunday'
                       rule: self.split(' ').size() != 5 || !self.split(' ')[4].matches('^(7|[1-6]-7)$')
                   retention:
                     description: retention is how many full snapshots are kept; without
@@ -222,7 +222,7 @@ spec:
                     - message: every range must ascend
                       rule: self.split(' ').all(f, !f.split('/')[0].matches('^[0-9]+-[0-9]+$')
                         || int(f.split('/')[0].split('-')[0]) <= int(f.split('/')[0].split('-')[1]))
-                    - message: 'the day of the week cannot be 7: write 0 for Sunday'
+                    - message: 'the day of the week cannot be 7: write */7 for Sunday'
                       rule: self.split(' ').size() != 5 || !self.split(' ')[4].matches('^(7|[1-6]-7)$')
                   quotaBackendBytes:
                     anyOf:
