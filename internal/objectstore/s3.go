@@ -5,6 +5,7 @@ package objectstore
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -196,6 +197,7 @@ func deleteS3(ctx context.Context, location Location, credentials Credentials) (
 func listObjects(ctx context.Context, client *s3.Client, bucket, prefix string, versioned bool) ([]s3types.ObjectIdentifier, error) {
 	// The first page alone: the next round lists from the start again, so that a call deletes what it has time for.
 	var objects []s3types.ObjectIdentifier
+	var truncated *bool
 	if versioned {
 		page, err := client.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: &bucket, Prefix: &prefix}, answersWith("ListVersionsResult", prefix))
 		if err != nil {
@@ -207,6 +209,7 @@ func listObjects(ctx context.Context, client *s3.Client, bucket, prefix string, 
 		for _, marker := range page.DeleteMarkers {
 			objects = append(objects, s3types.ObjectIdentifier{Key: marker.Key, VersionId: marker.VersionId})
 		}
+		truncated = page.IsTruncated
 	} else {
 		page, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: &bucket, Prefix: &prefix}, answersWith("ListBucketResult", prefix))
 		if err != nil {
@@ -215,6 +218,10 @@ func listObjects(ctx context.Context, client *s3.Client, bucket, prefix string, 
 		for _, object := range page.Contents {
 			objects = append(objects, s3types.ObjectIdentifier{Key: object.Key})
 		}
+		truncated = page.IsTruncated
+	}
+	if err := ended(prefix, len(objects), truncated); err != nil {
+		return nil, err
 	}
 	for _, object := range objects {
 		if err := under(prefix, object.Key); err != nil {
@@ -284,6 +291,15 @@ func under(prefix string, key *string) error {
 	return nil
 }
 
+// ended is for a store that answers with an empty page and says that more follow
+// (https://github.com/gaul/s3proxy/issues/329).
+func ended(prefix string, entries int, truncated *bool) error {
+	if entries == 0 && aws.ToBool(truncated) {
+		return &Refused{Code: "ListingIncomplete", Message: fmt.Sprintf("a listing under %q was answered with an empty page that says that more follow", prefix)}
+	}
+	return nil
+}
+
 // deleteObjects reads the errors of an answer, which is 200 whatever became of each key
 // (https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObjects.html).
 func deleteObjects(ctx context.Context, client *s3.Client, bucket string, objects []s3types.ObjectIdentifier) (int, error) {
@@ -314,6 +330,10 @@ func keyErrors(errs []s3types.Error, answer middleware.Metadata) error {
 		}
 		return fmt.Sprintf("%s: %s", key, aws.ToString(e.Message))
 	}
+	// Ceph answers in the order in which it finishes, and a message that changes with each try brings the next try at once.
+	slices.SortFunc(errs, func(a, b s3types.Error) int {
+		return cmp.Or(cmp.Compare(aws.ToString(a.Key), aws.ToString(b.Key)), cmp.Compare(aws.ToString(a.VersionId), aws.ToString(b.VersionId)))
+	})
 	for _, e := range errs {
 		if refusal(aws.ToString(e.Code), 0) {
 			return &Refused{
@@ -339,6 +359,9 @@ func (k *keyFailure) ErrorMessage() string { return k.message }
 func abortUploads(ctx context.Context, client *s3.Client, bucket, prefix string) (int, error) {
 	page, err := client.ListMultipartUploads(ctx, &s3.ListMultipartUploadsInput{Bucket: &bucket, Prefix: &prefix}, answersWith("ListMultipartUploadsResult", prefix))
 	if err != nil {
+		return 0, err
+	}
+	if err := ended(prefix, len(page.Uploads), page.IsTruncated); err != nil {
 		return 0, err
 	}
 	for _, upload := range page.Uploads {
@@ -399,11 +422,13 @@ func done(ctx context.Context, progress Progress, err error) (Progress, error) {
 }
 
 // refusal takes a redirect as well, by which S3 answers for a bucket in another region.
+// InvalidRequest is what MinIO answers for a key under an object lock
+// (https://github.com/minio/minio/blob/RELEASE.2025-10-15T17-29-55Z/cmd/api-errors.go#L1073-L1077).
 func refusal(code string, status int) bool {
 	switch code {
 	case "AccessDenied", "AllAccessDisabled", "AccountProblem", "InvalidAccessKeyId", "SignatureDoesNotMatch", "ExpiredToken", "InvalidToken",
-		"ObjectLocked", "PermanentRedirect", "TemporaryRedirect", "AuthorizationHeaderMalformed", "IllegalLocationConstraintException":
+		"InvalidRequest", "PermanentRedirect", "TemporaryRedirect", "AuthorizationHeaderMalformed", "IllegalLocationConstraintException":
 		return true
 	}
-	return status == http.StatusUnauthorized || status == http.StatusForbidden || status >= 300 && status < 400
+	return status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusNotImplemented || status >= 300 && status < 400
 }

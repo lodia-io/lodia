@@ -40,7 +40,7 @@ That turns it off for every cluster, so set it back once the step is past `Backu
 kubectl -n team-a get backups
 ```
 
-The upgrade waits for the one named `prod-eu-pre-upgrade-v<minor>-…`.
+The upgrade waits for the newest one named `prod-eu-pre-upgrade-v<minor>-…`.
 If it has failed, its message says why.
 Mend that and delete the `Backup`: Lodia takes a new one.
 While it is `Rehearsing`, a pod restores its copy to check it, and the message says what that waits for.
@@ -74,6 +74,10 @@ Under `Failed` it does not: if a release came with your edit or the annotation, 
 
 ## 4. Go back
 
-Lodia does not go back to an older minor version in place.
+At `Rehearsal` and `Backup` nothing has changed in the cluster yet: set `spec.version` to what `status.kubernetes.version` shows, and the upgrade ends.
+
+At any later step Lodia does not go back to an older minor version in place.
 [Replace the cluster](../guides/replace.md) with the `Backup` from before the upgrade, and the old version in `spec.version`.
 Everything written since then is lost.
+
+On the way over several minor versions, an upgrade can end at the one that it moves to: set that in `spec.version`.

@@ -528,7 +528,7 @@ func expectNoCopy(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			return fmt.Errorf("the copy %s is still there", pod.Name)
 		}
 		policy := &networkingv1.NetworkPolicy{}
-		if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: cp.Name + "-rehearsal"}, policy); !apierrors.IsNotFound(err) {
+		if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: cp.Name + "-upgrade-rehearsal"}, policy); !apierrors.IsNotFound(err) {
 			return fmt.Errorf("the copy's NetworkPolicy is still there: %w", err)
 		}
 		return nil
@@ -544,7 +544,7 @@ func TestAReadyCopyPassesWithItsReport(t *testing.T) {
 		t.Errorf("the copy is labelled %v, owned by %+v and runs %s", pod.Labels, pod.OwnerReferences, pod.Spec.Containers[0].Image)
 	}
 	policy := &networkingv1.NetworkPolicy{}
-	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: cp.Name + "-rehearsal"}, policy); err != nil {
+	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: cp.Name + "-upgrade-rehearsal"}, policy); err != nil {
 		t.Fatal(err)
 	}
 	if from := policy.Spec.Ingress[0].From[0]; from.NamespaceSelector.MatchLabels[corev1.LabelMetadataName] != operatorNamespace {
@@ -890,7 +890,7 @@ func TestAPodWithTheCopysLabelsNoControlPlaneControlsIsNeitherCountedNorJudged(t
 	spec := corev1.PodSpec{Containers: []corev1.Container{{Name: "kube-apiserver", Image: "registry.example/kube-apiserver:" + version}}}
 	foreign := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Namespace: cp.Namespace, Name: cp.Name + "-rehearsal-foreign", Labels: labels,
+			Namespace: cp.Namespace, Name: cp.Name + "-upgrade-rehearsal-foreign", Labels: labels,
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: owner.Name, UID: owner.UID, Controller: new(true)}},
 		},
 		Spec: spec,
@@ -1172,7 +1172,7 @@ func created(copies <-chan watch.Event, within time.Duration) *corev1.Pod {
 func TestAPolicyAnotherOwnerKeepsIsTriedAgainSooner(t *testing.T) {
 	cp := controlPlaneForRehearsal(t)
 	foreign := &networkingv1.NetworkPolicy{
-		ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name + "-rehearsal"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name + "-upgrade-rehearsal"},
 		Spec:       networkingv1.NetworkPolicySpec{PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}},
 	}
 	if err := k8s.Create(t.Context(), foreign); err != nil {
@@ -1187,7 +1187,7 @@ func TestAPolicyAnotherOwnerKeepsIsTriedAgainSooner(t *testing.T) {
 		t.Fatal(err)
 	}
 	startRehearsal(t, cp)
-	expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere, "NetworkPolicy "+cp.Name+"-rehearsal")
+	expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere, "NetworkPolicy "+cp.Name+"-upgrade-rehearsal")
 	if result, err := rehearse(t, newRehearsal(), cp); err != nil || result.RequeueAfter != time.Minute {
 		t.Errorf("a pass over a NetworkPolicy of another owner ends with %v and waits %s, want a look again in a minute", err, result.RequeueAfter)
 	}
@@ -1212,7 +1212,7 @@ func TestAPodTheAPIServerRefusesIsRefusedAndTriedAgainSooner(t *testing.T) {
 		t.Fatal(err)
 	}
 	startRehearsal(t, cp)
-	expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, "the API server refuses Pod "+cp.Name+"-rehearsal-…")
+	expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, "the API server refuses Pod "+cp.Name+"-upgrade-rehearsal-…")
 	if err := k8s.Delete(t.Context(), quota); err != nil {
 		t.Fatal(err)
 	}

@@ -593,6 +593,7 @@ func TestLiveAnswersWhileTheAcceptLoopRuns(t *testing.T) {
 }
 
 func TestLiveFailsOnASocketThatDoesNotAnswer(t *testing.T) {
+	t.Parallel()
 	missing := socketPath(t)
 	if err := Live(context.Background(), missing); err == nil {
 		t.Fatal("probe answered with no socket")

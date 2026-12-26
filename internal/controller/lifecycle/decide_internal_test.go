@@ -49,7 +49,6 @@ type world struct {
 	spec, target         string
 	revision             string
 	step                 lodiav1alpha1.UpgradeStep
-	since                *metav1.Time
 	reports              [4]string
 	notReady             string
 	oldestKubeletVersion string
@@ -92,11 +91,7 @@ func (w world) controlPlane() *lodiav1alpha1.ControlPlane {
 		cp.Status.Target = &lodiav1alpha1.Target{Version: w.target, OperatorRevision: w.revision}
 	}
 	if w.step != "" {
-		since := started
-		if w.since != nil {
-			since = *w.since
-		}
-		cp.Status.Kubernetes = &lodiav1alpha1.KubernetesStatus{Upgrade: lodiav1alpha1.UpgradeStatus{Step: w.step, StartTime: since}}
+		cp.Status.Kubernetes = &lodiav1alpha1.KubernetesStatus{Upgrade: lodiav1alpha1.UpgradeStatus{Step: w.step, StartTime: started}}
 	}
 	component := func(version string) lodiav1alpha1.ComponentStatus {
 		updated := int32(1)
@@ -148,7 +143,7 @@ func (w world) facts() facts {
 	f := facts{cp: w.controlPlane(), now: present, rehearsals: w.rehearsals}
 	f.rollouts = rolloutsOf(f.cp)
 	if w.backupReason != "" || w.backupAbsentReady || w.backupDeleting {
-		backup := &lodiav1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Name: lodiav1alpha1.PreUpgradeBackupName("dev", f.backupMinor(), uid), Namespace: "team", CreationTimestamp: started}}
+		backup := &lodiav1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Name: backupName(f.cp, targetOf(f.cp), upgradeOf(f.cp)), Namespace: "team"}}
 		if w.backupDeleting {
 			backup.DeletionTimestamp = &started
 		}
@@ -194,8 +189,13 @@ type want struct {
 	version        string
 }
 
-const name137 = "dev-pre-upgrade-v1.37-" + uid
-const name138 = "dev-pre-upgrade-v1.38-" + uid
+const (
+	name137 = "dev-pre-upgrade-v1.37-" + uid
+	name138 = "dev-pre-upgrade-v1.38-" + uid
+
+	atStarted = "-20261109100000"
+	atPresent = "-20261109123000"
+)
 
 func check(t *testing.T, f facts, w want) {
 	t.Helper()
@@ -311,7 +311,7 @@ func TestDecide(t *testing.T) {
 		{"an edit to a later minor at step Addons waits for the step", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepAddons, reports: at4("v1.37.6", "v1.37.6", "v1.37.6", "v1.37.5")},
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepAddons, since: t0, version: "v1.37.5"}},
 		{"a further minor starts at the preflight with a new startTime when the last part arrives", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepAddons, reports: at("v1.37.6")},
-			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: startedNow, backup: name138, version: "v1.37.6", message: name138}},
+			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: startedNow, backup: name138 + atPresent, version: "v1.37.6", message: name138 + atPresent}},
 		{"a further minor failing the preflight drops upgrade", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepAddons, reports: at("v1.37.6"), held: true},
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonControllerManagerHeld, noUpgrade: true, version: "v1.37.6"}},
 		{"a patch edit at step Backup keeps Backup and its Backup", world{spec: "v1.38.2", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.37.6"), backupReason: lodiav1alpha1.ReasonCopying},
@@ -333,7 +333,7 @@ func TestDecide(t *testing.T) {
 		{"a tenant waiting only for reports reads RollingOut", world{spec: "v1.38.1", target: "v1.37.6", reports: at4("v1.37.6", "v1.37.6", "v1.37.6", ""), oldestKubeletVersion: "v1.37.6"},
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonRollingOut, noUpgrade: true, message: "minor step", version: ""}},
 		{"the preflight passes: upgrade Backup now, the Backup created", world{spec: "v1.38.1", target: "v1.37.6", reports: at("v1.37.6"), oldestKubeletVersion: "v1.37.6"},
-			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: startedNow, backup: name138, version: "v1.37.6"}},
+			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: startedNow, backup: name138 + atPresent, version: "v1.37.6"}},
 		{"the next minor outside the table is the preflight's first", world{spec: "v1.36.1", target: "v1.33.9", reports: at("v1.33.9"), notReady: lodiav1alpha1.ConditionDatastoreReady, held: true},
 			want{target: "v1.33.9", reason: lodiav1alpha1.ReasonUnsupported, noUpgrade: true, message: "the next minor, 1.34", version: "v1.33.9"}},
 		{"DatastoreReady not True is the second", world{spec: "v1.38.1", target: "v1.37.6", reports: at("v1.37.6"), notReady: lodiav1alpha1.ConditionDatastoreReady, oldestKubeletVersion: "v1.30.0", held: true},
@@ -343,23 +343,23 @@ func TestDecide(t *testing.T) {
 		{"a kubelet four minors older is the third", world{spec: "v1.38.1", target: "v1.37.6", reports: at("v1.37.6"), oldestKubeletVersion: "v1.34.2", held: true},
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonWaitingForNodes, noUpgrade: true, version: "v1.37.6"}},
 		{"a kubelet three minors older passes", world{spec: "v1.38.1", target: "v1.37.6", reports: at("v1.37.6"), oldestKubeletVersion: "v1.35.2"},
-			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: startedNow, backup: name138, version: "v1.37.6"}},
+			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: startedNow, backup: name138 + atPresent, version: "v1.37.6"}},
 		{"no report of nodes waits for the first list", world{spec: "v1.38.1", target: "v1.37.6", reports: at("v1.37.6"), nodesAbsent: true},
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonWaitingForNodes, noUpgrade: true, message: "the nodes are not listed yet", version: "v1.37.6"}},
 		{"a truncated list of nodes waits, whatever else holds", world{spec: "v1.38.1", target: "v1.37.6", reports: at("v1.37.6"), nodesTruncated: true, held: true},
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonWaitingForNodes, noUpgrade: true, message: "the nodes could not all be counted", version: "v1.37.6"}},
 		{"the same tenant goes on once its list is not truncated", world{spec: "v1.38.1", target: "v1.37.6", reports: at("v1.37.6"), nodesTruncated: false},
-			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: startedNow, backup: name138, version: "v1.37.6"}},
+			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: startedNow, backup: name138 + atPresent, version: "v1.37.6"}},
 		{"a tenant listed with no nodes passes", world{spec: "v1.38.1", target: "v1.37.6", reports: at("v1.37.6")},
-			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: startedNow, backup: name138, version: "v1.37.6"}},
+			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: startedNow, backup: name138 + atPresent, version: "v1.37.6"}},
 		{"a hold is the fourth", world{spec: "v1.38.1", target: "v1.37.6", reports: at("v1.37.6"), held: true},
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonControllerManagerHeld, noUpgrade: true, version: "v1.37.6"}},
 		{"a Backup absent is created", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.37.6")},
-			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: t0, backup: name138, version: "v1.37.6"}},
+			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: t0, backup: name138 + atStarted, version: "v1.37.6"}},
 		{"a hold, a datastore's fall and a kubelet arriving after the preflight stall nothing", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.37.6"), held: true, notReady: lodiav1alpha1.ConditionDatastoreReady, oldestKubeletVersion: "v1.30.0"},
-			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: t0, backup: name138, version: "v1.37.6"}},
+			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: t0, backup: name138 + atStarted, version: "v1.37.6"}},
 		{"a minor step's Backup named for the next minor", world{spec: "v1.38.1", target: "v1.36.10", reports: at("v1.36.10"), oldestKubeletVersion: "v1.36.10"},
-			want{target: "v1.36.10", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: startedNow, backup: name137, version: "v1.36.10"}},
+			want{target: "v1.36.10", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: startedNow, backup: name137 + atPresent, version: "v1.36.10"}},
 		{"Backup absent reported nothing yet", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.37.6"), backupAbsentReady: true},
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: t0, message: "reported nothing yet", version: "v1.37.6"}},
 		{"Backup being deleted waits for it to go", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.37.6"), backupDeleting: true, backupReason: lodiav1alpha1.ReasonCompleted, backupStatus: metav1.ConditionTrue},
@@ -376,8 +376,12 @@ func TestDecide(t *testing.T) {
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonFailed, step: lodiav1alpha1.UpgradeStepBackup, since: t0, message: "the tenant refuses", version: "v1.37.6"}},
 		{"Backup NoBackupStore moves the target and says so", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.37.6"), backupReason: lodiav1alpha1.ReasonNoBackupStore, backupStatus: metav1.ConditionFalse},
 			want{target: "v1.38.1", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepAPIServer, since: t0, version: "v1.37.6", message: "no pre-upgrade Backup was taken"}},
-		{"a later patch of that minor does not repeat that no Backup was taken", world{spec: "v1.38.2", target: "v1.38.2", step: lodiav1alpha1.UpgradeStepAPIServer, since: startedNow, reports: at("v1.38.1"), backupReason: lodiav1alpha1.ReasonNoBackupStore, backupStatus: metav1.ConditionFalse},
-			want{target: "v1.38.2", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepAPIServer, since: startedNow, version: "v1.38.1", lacks: "no pre-upgrade Backup was taken"}},
+		{"an edit back to the target at step Backup gives the step up, its Backup Completed", world{spec: "v1.37.6", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.37.6"), backupReason: lodiav1alpha1.ReasonCompleted, backupStatus: metav1.ConditionTrue},
+			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonIdle, noUpgrade: true, version: "v1.37.6"}},
+		{"an edit back to another patch at step Backup is a change of its own and says nothing of the step's Backup", world{spec: "v1.37.7", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.37.6"), backupReason: lodiav1alpha1.ReasonNoBackupStore, backupStatus: metav1.ConditionFalse},
+			want{target: "v1.37.7", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepAPIServer, since: startedNow, version: "v1.37.6", lacks: "no pre-upgrade Backup was taken"}},
+		{"an edit back to a minor that Lodia no longer runs gives the step up, too", world{spec: "v1.34.9", target: "v1.34.9", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.34.9")},
+			want{target: "v1.34.9", reason: lodiav1alpha1.ReasonUnsupported, noUpgrade: true, version: "v1.34.9"}},
 		{"Backup Failed is Failed, and deleting it takes another", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.37.6"), backupReason: lodiav1alpha1.ReasonFailed, backupStatus: metav1.ConditionFalse},
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonFailed, step: lodiav1alpha1.UpgradeStepBackup, since: t0, message: "delete it", version: "v1.37.6"}},
 		{"Backup SealLost is Failed", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.37.6"), backupReason: lodiav1alpha1.ReasonSealLost, backupStatus: metav1.ConditionFalse},
@@ -394,8 +398,8 @@ func TestDecide(t *testing.T) {
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: t0, message: lodiav1alpha1.ReasonControlPlaneNotFound + ": ", version: "v1.37.6"}},
 		{"a next minor that left the table while the step stands is Unsupported, and the target stays", world{spec: "v1.36.1", target: "v1.33.9", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.33.9"), backupReason: lodiav1alpha1.ReasonCompleted, backupStatus: metav1.ConditionTrue},
 			want{target: "v1.33.9", reason: lodiav1alpha1.ReasonUnsupported, step: lodiav1alpha1.UpgradeStepBackup, since: t0, message: "the next minor, 1.34", version: "v1.33.9"}},
-		{"an older minor than the target stays", world{spec: "v1.37.1", target: "v1.38.1", reports: at("v1.38.1")},
-			want{target: "v1.38.1", reason: lodiav1alpha1.ReasonUnsupported, noUpgrade: true, version: "v1.38.1"}},
+		{"an older minor than the target never becomes the target", world{spec: "v1.37.1", target: "v1.38.1", reports: at("v1.38.1")},
+			want{target: "v1.38.1", reason: lodiav1alpha1.ReasonIdle, noUpgrade: true, version: "v1.38.1"}},
 		{"Paused carries the target and the step, and creates no Backup", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.37.6"), paused: true},
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonPaused, step: lodiav1alpha1.UpgradeStepBackup, since: t0, version: "v1.37.6"}},
 		{"Deleting carries the target and the step, and creates no Backup", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.37.6"), deleting: true},
@@ -521,7 +525,7 @@ func TestFailedAndItsClearing(t *testing.T) {
 			failed := world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.37.6"), backupReason: reason, backupStatus: metav1.ConditionFalse}
 			check(t, failed.facts(), want{target: "v1.37.6", reason: lodiav1alpha1.ReasonFailed, step: lodiav1alpha1.UpgradeStepBackup, since: &started, version: "v1.37.6"})
 			failed.backupReason = ""
-			check(t, failed.facts(), want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: &started, backup: name138, version: "v1.37.6"})
+			check(t, failed.facts(), want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: &started, backup: name138 + atStarted, version: "v1.37.6"})
 		})
 	}
 	for _, status := range []metav1.ConditionStatus{metav1.ConditionTrue, metav1.ConditionFalse} {
@@ -579,7 +583,7 @@ func TestAChainTakesOneMinorAtATime(t *testing.T) {
 	pass := func(when time.Time) *Decision {
 		t.Helper()
 		f := facts{cp: cp.DeepCopy(), rollouts: rolloutsOf(cp), now: when}
-		f.backup = backups[lodiav1alpha1.PreUpgradeBackupName("dev", f.backupMinor(), uid)]
+		f.backup = backups[backupName(f.cp, targetOf(f.cp), upgradeOf(f.cp))]
 		d := decide(f)
 		cp.Status.Target = d.status.Target
 		cp.Status.Kubernetes = d.status.Kubernetes
@@ -610,11 +614,11 @@ func TestAChainTakesOneMinorAtATime(t *testing.T) {
 	}
 
 	first := present
-	if d := pass(first); d.CreateBackup != name137 {
-		t.Fatalf("the first minor step creates %q, want %s", d.CreateBackup, name137)
+	if d := pass(first); d.CreateBackup != name137+atPresent {
+		t.Fatalf("the first minor step creates %q, want %s", d.CreateBackup, name137+atPresent)
 	}
 	expect(lodiav1alpha1.UpgradeStepBackup, "v1.36.8")
-	complete(name137)
+	complete(name137 + atPresent)
 	pass(first)
 	expect(lodiav1alpha1.UpgradeStepAPIServer, latest137)
 	setReports(latest137, "v1.36.8", "v1.36.8", "v1.36.8")
@@ -625,14 +629,15 @@ func TestAChainTakesOneMinorAtATime(t *testing.T) {
 	expect(lodiav1alpha1.UpgradeStepAddons, latest137)
 	setReports(latest137, latest137, latest137, latest137)
 	second := first.Add(time.Hour)
-	if d := pass(second); d.CreateBackup != name138 {
-		t.Fatalf("the second minor step creates %q, want %s", d.CreateBackup, name138)
+	const ofSecond = name138 + "-20261109133000"
+	if d := pass(second); d.CreateBackup != ofSecond {
+		t.Fatalf("the second minor step creates %q, want %s", d.CreateBackup, ofSecond)
 	}
 	expect(lodiav1alpha1.UpgradeStepBackup, latest137)
 	if got := cp.Status.Kubernetes.Upgrade.StartTime; !got.Time.Equal(second) {
 		t.Errorf("the further minor's startTime is %s, want the new %s", got, second)
 	}
-	complete(name138)
+	complete(ofSecond)
 	pass(second)
 	expect(lodiav1alpha1.UpgradeStepAPIServer, final)
 	setReports(final, final, final, final)
@@ -640,26 +645,6 @@ func TestAChainTakesOneMinorAtATime(t *testing.T) {
 		t.Errorf("the end creates %q", d.CreateBackup)
 	}
 	expect("", final)
-}
-
-func TestBackupMinor(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		w    world
-		want string
-	}{
-		{"no upgrade and the spec at the target", world{spec: "v1.38.1", target: "v1.38.1", reports: at("v1.38.1")}, ""},
-		{"no target", world{spec: "v1.38.1", reports: at("")}, ""},
-		{"a minor step starting", world{spec: "v1.38.1", target: "v1.37.6", reports: at("v1.37.6")}, "1.38"},
-		{"at step Backup", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.37.6")}, "1.38"},
-		{"under way, the target's minor", world{spec: "v1.38.1", target: "v1.38.1", step: lodiav1alpha1.UpgradeStepAPIServer, reports: at("v1.37.6")}, "1.38"},
-		{"the last part arrived and a further minor starts", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepAddons, reports: at("v1.37.6")}, "1.38"},
-		{"the last part of a patch under a later spec", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepAddons, reports: at4("v1.37.6", "v1.37.6", "v1.37.6", "v1.37.5")}, "1.37"},
-	} {
-		if got := c.w.facts().backupMinor(); got != c.want {
-			t.Errorf("%s: %q, want %q", c.name, got, c.want)
-		}
-	}
 }
 
 const revisionA, revisionB = "v1.0.0+aaaa", "v1.1.0+bbbb"
@@ -764,7 +749,7 @@ func TestAMinorStepIsRehearsedBeforeItsBackup(t *testing.T) {
 		{"Rehearsing is quoted", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepRehearsal, reports: at("v1.37.6"), rehearsals: 5, rehearsed: rehearsed(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, 3), rehearsedFor: "v1.38.1"},
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepRehearsal, since: t0, message: "rehearsing the step to v1.38.1 on a copy: Rehearsing says so", version: "v1.37.6"}},
 		{"Passed at the generation for the step's version takes the Backup in the same pass", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepRehearsal, reports: at("v1.37.6"), rehearsals: 5, rehearsed: rehearsed(metav1.ConditionTrue, lodiav1alpha1.ReasonPassed, 3), rehearsedFor: "v1.38.1"},
-			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: t0, backup: name138, message: name138, lacks: noRehearsal, version: "v1.37.6"}},
+			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: t0, backup: name138 + atStarted, message: name138 + atStarted, lacks: noRehearsal, version: "v1.37.6"}},
 		{"Passed for 1.37 does not move a chain's 1.38 step", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepRehearsal, reports: at("v1.37.6"), rehearsals: 5, rehearsed: rehearsed(metav1.ConditionTrue, lodiav1alpha1.ReasonPassed, 3), rehearsedFor: "v1.37.6"},
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepRehearsal, since: t0, message: "rehearsing the step to v1.38.1 on a copy", lacks: "Passed says so", version: "v1.37.6"}},
 		{"Passed at an older generation waits", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepRehearsal, reports: at("v1.37.6"), rehearsals: 5, rehearsed: rehearsed(metav1.ConditionTrue, lodiav1alpha1.ReasonPassed, 2), rehearsedFor: "v1.38.1"},
@@ -777,18 +762,20 @@ func TestAMinorStepIsRehearsedBeforeItsBackup(t *testing.T) {
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonFailed, step: lodiav1alpha1.UpgradeStepRehearsal, since: t0, message: "Rehearsed: ListFailed: ListFailed says so", version: "v1.37.6"}},
 		{"False at an older generation waits for the rehearsal at the new one", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepRehearsal, reports: at("v1.37.6"), rehearsals: 5, rehearsed: rehearsed(metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed, 2), rehearsedFor: "v1.38.1"},
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepRehearsal, since: t0, message: "rehearsing the step to v1.38.1 on a copy: APIServerFailed says so", version: "v1.37.6"}},
-		{"settle keeps Rehearsal", world{spec: "v1.36.10", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepRehearsal, reports: at("v1.37.6"), rehearsals: 5},
+		{"an edit to an unsupported minor at step Rehearsal stops there", world{spec: "v1.99.0", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepRehearsal, reports: at("v1.37.6"), rehearsals: 5},
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUnsupported, step: lodiav1alpha1.UpgradeStepRehearsal, since: t0, version: "v1.37.6"}},
+		{"an edit back to the target gives up a step whose rehearsal failed", world{spec: "v1.37.6", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepRehearsal, reports: at("v1.37.6"), rehearsals: 5, rehearsed: rehearsed(metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed, 3), rehearsedFor: "v1.38.1"},
+			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonIdle, noUpgrade: true, version: "v1.37.6"}},
 		{"a next minor that left the table at step Rehearsal is Unsupported", world{spec: "v1.36.1", target: "v1.33.9", step: lodiav1alpha1.UpgradeStepRehearsal, reports: at("v1.33.9"), rehearsals: 5},
 			want{target: "v1.33.9", reason: lodiav1alpha1.ReasonUnsupported, step: lodiav1alpha1.UpgradeStepRehearsal, since: t0, message: "the next minor, 1.34", version: "v1.33.9"}},
 		{"a limit of 0 takes the preflight to the Backup and says so", world{spec: "v1.38.1", target: "v1.37.6", reports: at("v1.37.6")},
-			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: startedNow, backup: name138, message: name138 + " is being created before the target moves to v1.38.1; " + noRehearsal, version: "v1.37.6"}},
+			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: startedNow, backup: name138 + atPresent, message: name138 + atPresent + " is being created before the target moves to v1.38.1; " + noRehearsal, version: "v1.37.6"}},
 		{"a limit of 0 takes a step at Rehearsal to the Backup", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepRehearsal, reports: at("v1.37.6")},
-			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: t0, backup: name138, message: noRehearsal, version: "v1.37.6"}},
+			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: t0, backup: name138 + atStarted, message: noRehearsal, version: "v1.37.6"}},
 		{"a limit of 0 says so after the target moved", world{spec: "v1.38.1", target: "v1.38.1", step: lodiav1alpha1.UpgradeStepAPIServer, reports: at("v1.37.6"), backupReason: lodiav1alpha1.ReasonCompleted, backupStatus: metav1.ConditionTrue},
 			want{target: "v1.38.1", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepAPIServer, since: t0, message: noRehearsal, version: "v1.37.6"}},
 		{"a passed rehearsal is not denied at the Backup once the limit is 0", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.37.6"), rehearsed: rehearsed(metav1.ConditionTrue, lodiav1alpha1.ReasonPassed, 3), rehearsedFor: "v1.38.1"},
-			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: t0, backup: name138, message: name138 + " is being created before the target moves to v1.38.1", lacks: noRehearsal, version: "v1.37.6"}},
+			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: t0, backup: name138 + atStarted, message: name138 + atStarted + " is being created before the target moves to v1.38.1", lacks: noRehearsal, version: "v1.37.6"}},
 		{"a passed rehearsal is not denied once the limit is 0", world{spec: "v1.38.1", target: "v1.38.1", step: lodiav1alpha1.UpgradeStepAPIServer, reports: at("v1.37.6"), backupReason: lodiav1alpha1.ReasonCompleted, backupStatus: metav1.ConditionTrue, rehearsed: rehearsed(metav1.ConditionTrue, lodiav1alpha1.ReasonPassed, 3), rehearsedFor: "v1.38.1"},
 			want{target: "v1.38.1", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepAPIServer, since: t0, lacks: noRehearsal, version: "v1.37.6"}},
 		{"a completed Backup moves the target on Passed at the generation", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.37.6"), rehearsals: 5, rehearsed: rehearsed(metav1.ConditionTrue, lodiav1alpha1.ReasonPassed, 3), rehearsedFor: "v1.38.1", backupReason: lodiav1alpha1.ReasonCompleted, backupStatus: metav1.ConditionTrue},
@@ -800,7 +787,7 @@ func TestAMinorStepIsRehearsedBeforeItsBackup(t *testing.T) {
 		{"with rehearsals off a spec edited at a completed Backup moves the target and says no rehearsal ran", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.37.6"), generation: 4, rehearsed: rehearsed(metav1.ConditionTrue, lodiav1alpha1.ReasonPassed, 3), rehearsedFor: "v1.38.1", backupReason: lodiav1alpha1.ReasonCompleted, backupStatus: metav1.ConditionTrue},
 			want{target: "v1.38.1", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepAPIServer, since: t0, message: noRehearsal, version: "v1.37.6"}},
 		{"with rehearsals off a spec edited after a pass says at the Backup that no rehearsal ran", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.37.6"), generation: 4, rehearsed: rehearsed(metav1.ConditionTrue, lodiav1alpha1.ReasonPassed, 3), rehearsedFor: "v1.38.1"},
-			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: t0, backup: name138, message: name138 + " is being created before the target moves to v1.38.1; " + noRehearsal, version: "v1.37.6"}},
+			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: t0, backup: name138 + atStarted, message: name138 + atStarted + " is being created before the target moves to v1.38.1; " + noRehearsal, version: "v1.37.6"}},
 		{"a patch step has no rehearsal", world{spec: "v1.37.6", target: "v1.37.4", reports: at("v1.37.4"), rehearsals: 5},
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepAPIServer, since: startedNow, lacks: "rehears", version: "v1.37.4"}},
 	} {

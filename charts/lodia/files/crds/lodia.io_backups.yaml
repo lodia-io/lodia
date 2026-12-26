@@ -164,9 +164,9 @@ spec:
                       rule: self.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$')
                         && !self.matches('^[0-9.]+$')
                   podCIDRs:
-                    description: 'podCIDRs are the ranges node CIDRs are allocated
-                      from: a /24 of IPv4 or a /64 of IPv6 for each node, unless controllerManager.extraArgs
-                      sets another mask, so a /16 ends at 256 nodes.'
+                    description: |-
+                      podCIDRs are the ranges node CIDRs are allocated from: one, or one of each IP family.
+                      A node gets a /24 of IPv4 or a /64 of IPv6, unless controllerManager.extraArgs sets another mask, so a /16 ends at 256 nodes.
                     items:
                       description: CIDR is an IPv4 or IPv6 network in CIDR notation,
                         with no bits set beyond its prefix length.
@@ -180,10 +180,14 @@ spec:
                     minItems: 1
                     type: array
                     x-kubernetes-list-type: atomic
+                    x-kubernetes-validations:
+                    - message: two ranges must be of two IP families
+                      rule: size(self) < 2 || !self.all(c, isCIDR(c)) || cidr(self[0]).ip().family()
+                        != cidr(self[1]).ip().family()
                   serviceCIDRs:
-                    description: serviceCIDRs are the ranges Services get addresses
-                      from; the first address of the first range is the kubernetes
-                      Service, the tenth CoreDNS.
+                    description: |-
+                      serviceCIDRs are the ranges Services get addresses from: one, or one of each IP family.
+                      The first address of the first range is the kubernetes Service, the tenth CoreDNS.
                     items:
                       description: CIDR is an IPv4 or IPv6 network in CIDR notation,
                         with no bits set beyond its prefix length.
@@ -197,6 +201,18 @@ spec:
                     minItems: 1
                     type: array
                     x-kubernetes-list-type: atomic
+                    x-kubernetes-validations:
+                    - message: 'the first service range needs at least 16 addresses:
+                        its tenth is CoreDNS''s'
+                      rule: '!isCIDR(self[0]) || cidr(self[0]).prefixLength() <= (cidr(self[0]).ip().family()
+                        == 4 ? 28 : 124)'
+                    - message: 'an IPv6 service range must be a /64 or smaller: the
+                        API server gives no Service an address of a larger one'
+                      rule: self.all(c, !isCIDR(c) || cidr(c).ip().family() == 4 ||
+                        cidr(c).prefixLength() >= 64)
+                    - message: two ranges must be of two IP families
+                      rule: size(self) < 2 || !self.all(c, isCIDR(c)) || cidr(self[0]).ip().family()
+                        != cidr(self[1]).ip().family()
                 required:
                 - podCIDRs
                 - serviceCIDRs

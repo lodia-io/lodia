@@ -153,11 +153,10 @@ spec:
                             + 1)) <= 65535'
                       mode:
                         default: iptables
-                        description: mode is iptables, nftables or ipvs.
+                        description: mode is iptables or nftables.
                         enum:
                         - iptables
                         - nftables
-                        - ipvs
                         type: string
                     type: object
                 type: object
@@ -772,8 +771,8 @@ spec:
                         the pod holds no file a tenant chooses
                       rule: '!self.exists(a, a.name in [''admission-control-config-file'',
                         ''allow-metric-labels-manifest'', ''kubelet-certificate-authority'',
-                        ''tls-sni-cert-key'', ''token-auth-file'', ''tracing-config-file'']
-                        || a.name.startsWith(''authentication-token-webhook-''))'
+                        ''storage-compression-config'', ''tls-sni-cert-key'', ''token-auth-file'',
+                        ''tracing-config-file''] || a.name.startsWith(''authentication-token-webhook-''))'
                     - message: Lodia renders audit from spec.apiServer.audit, and
                         offers no other audit flag
                       rule: '!self.exists(a, a.name.startsWith(''audit-''))'
@@ -992,7 +991,9 @@ spec:
                         ''cluster-signing-kubelet-serving-key-file'', ''cluster-signing-legacy-unknown-cert-file'',
                         ''cluster-signing-legacy-unknown-key-file'', ''leader-migration-config'',
                         ''pv-recycler-pod-template-filepath-hostpath'', ''pv-recycler-pod-template-filepath-nfs'',
-                        ''tls-cert-file'', ''tls-private-key-file'', ''tls-sni-cert-key''])'
+                        ''service-serving-signer-cert'', ''service-serving-signer-key'',
+                        ''service-serving-trust-bundle'', ''tls-cert-file'', ''tls-private-key-file'',
+                        ''tls-sni-cert-key''])'
                     - message: this flag has the component write to its filesystem,
                         whose root is read-only, and the pod holds no volume for it
                       rule: '!self.exists(a, a.name in [''cert-dir'', ''enable-hostpath-provisioner''])'
@@ -1207,6 +1208,10 @@ spec:
                           as an internal scheme, goes into konnectivity.annotations.
                         maxProperties: 32
                         type: object
+                        x-kubernetes-validations:
+                        - message: a key must be a qualified name in any case, as
+                            the key of an annotation is
+                          rule: self.all(k, !format.qualifiedName().validate(k.lowerAscii()).hasValue())
                       host:
                         description: |-
                           host is the address this tenant is reached at, which the platform owns and points at its load balancer: an IP address the load balancer itself reports, or a DNS name.
@@ -1232,6 +1237,10 @@ spec:
                             description: annotations are added to konnectivity's Service.
                             maxProperties: 32
                             type: object
+                            x-kubernetes-validations:
+                            - message: a key must be a qualified name in any case,
+                                as the key of an annotation is
+                              rule: self.all(k, !format.qualifiedName().validate(k.lowerAscii()).hasValue())
                           host:
                             description: host is the address the agents dial, which
                               the platform owns and points at konnectivity's load
@@ -1255,6 +1264,10 @@ spec:
                         maxLength: 253
                         minLength: 1
                         type: string
+                        x-kubernetes-validations:
+                        - message: must be a qualified name, as the loadBalancerClass
+                            of a Service is
+                          rule: '!format.qualifiedName().validate(self).hasValue()'
                       loadBalancerSourceRanges:
                         description: |-
                           loadBalancerSourceRanges limit who may connect to either load balancer.
@@ -1385,9 +1398,9 @@ spec:
                       rule: self.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$')
                         && !self.matches('^[0-9.]+$')
                   podCIDRs:
-                    description: 'podCIDRs are the ranges node CIDRs are allocated
-                      from: a /24 of IPv4 or a /64 of IPv6 for each node, unless controllerManager.extraArgs
-                      sets another mask, so a /16 ends at 256 nodes.'
+                    description: |-
+                      podCIDRs are the ranges node CIDRs are allocated from: one, or one of each IP family.
+                      A node gets a /24 of IPv4 or a /64 of IPv6, unless controllerManager.extraArgs sets another mask, so a /16 ends at 256 nodes.
                     items:
                       description: CIDR is an IPv4 or IPv6 network in CIDR notation,
                         with no bits set beyond its prefix length.
@@ -1401,10 +1414,14 @@ spec:
                     minItems: 1
                     type: array
                     x-kubernetes-list-type: atomic
+                    x-kubernetes-validations:
+                    - message: two ranges must be of two IP families
+                      rule: size(self) < 2 || !self.all(c, isCIDR(c)) || cidr(self[0]).ip().family()
+                        != cidr(self[1]).ip().family()
                   serviceCIDRs:
-                    description: serviceCIDRs are the ranges Services get addresses
-                      from; the first address of the first range is the kubernetes
-                      Service, the tenth CoreDNS.
+                    description: |-
+                      serviceCIDRs are the ranges Services get addresses from: one, or one of each IP family.
+                      The first address of the first range is the kubernetes Service, the tenth CoreDNS.
                     items:
                       description: CIDR is an IPv4 or IPv6 network in CIDR notation,
                         with no bits set beyond its prefix length.
@@ -1418,6 +1435,18 @@ spec:
                     minItems: 1
                     type: array
                     x-kubernetes-list-type: atomic
+                    x-kubernetes-validations:
+                    - message: 'the first service range needs at least 16 addresses:
+                        its tenth is CoreDNS''s'
+                      rule: '!isCIDR(self[0]) || cidr(self[0]).prefixLength() <= (cidr(self[0]).ip().family()
+                        == 4 ? 28 : 124)'
+                    - message: 'an IPv6 service range must be a /64 or smaller: the
+                        API server gives no Service an address of a larger one'
+                      rule: self.all(c, !isCIDR(c) || cidr(c).ip().family() == 4 ||
+                        cidr(c).prefixLength() >= 64)
+                    - message: two ranges must be of two IP families
+                      rule: size(self) < 2 || !self.all(c, isCIDR(c)) || cidr(self[0]).ip().family()
+                        != cidr(self[1]).ip().family()
                 required:
                 - podCIDRs
                 - serviceCIDRs
@@ -1805,14 +1834,12 @@ spec:
               version:
                 description: |-
                   version is the Kubernetes version, vMAJOR.MINOR.PATCH, any patch of a minor Lodia runs.
-                  The minor never decreases; Lodia upgrades one minor at a time towards it.
+                  Lodia upgrades one minor at a time towards it.
+                  The minor may go back to that of status.target.version, which gives up a step that has not moved the target yet, and never below it.
                 maxLength: 16
                 minLength: 1
                 pattern: ^v1\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$
                 type: string
-                x-kubernetes-validations:
-                - message: the Kubernetes minor version cannot decrease
-                  rule: int(self.split('.')[1]) >= int(oldSelf.split('.')[1])
             required:
             - endpoint
             - networking
@@ -2508,9 +2535,9 @@ spec:
                   upgrade in progress.
                 properties:
                   upgrade:
-                    description: upgrade is present from the moment a version change
-                      starts, a patch moving the target or a minor step passing its
-                      preflight, until every component and the addons run target.version.
+                    description: |-
+                      upgrade is present from the moment a version change starts, a patch moving the target or a minor step passing its preflight, until every component and the addons run target.version.
+                      It ends early when spec.version goes back to the target's minor before the step has moved the target.
                     properties:
                       startTime:
                         description: startTime is when the version change started.
@@ -2823,9 +2850,8 @@ spec:
                   scheduleTime:
                     description: 'scheduleTime is when a change Lodia initiates may
                       roll: while it waits for the window, the window''s next start;
-                      while it waits for a slot of the fleet, when it became eligible,
-                      in its window, Ready and with every member of its etcd, which
-                      orders the queue.'
+                      while it waits for a slot of the fleet, the time from which
+                      it has waited for nothing else, which orders the queue.'
                     format: date-time
                     type: string
                   version:
@@ -2844,6 +2870,11 @@ spec:
         x-kubernetes-validations:
         - message: the name must be a DNS-1035 label of at most 32 characters
           rule: self.metadata.name.size() <= 32 && self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')
+        - fieldPath: .spec.version
+          message: the minor version cannot go below that of status.target.version,
+            which the cluster runs or is being upgraded to
+          rule: '!has(self.status) || !has(self.status.target) || !has(self.status.target.version)
+            || int(self.spec.version.split(''.'')[1]) >= int(self.status.target.version.split(''.'')[1])'
     served: true
     storage: true
     subresources:

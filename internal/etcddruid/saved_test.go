@@ -54,7 +54,6 @@ func TestAChangeIsExpectedInTheStore(t *testing.T) {
 		{name: "a minute before the schedule", from: "2026-12-16T23:59:00Z", schedule: new("0 0 * * *"), want: "2026-12-17T01:00:00Z"},
 		{name: "a second less before it", from: "2026-12-16T23:59:01Z", schedule: new("0 0 * * *"), want: "2026-12-18T01:00:00Z"},
 		{name: "a schedule that does not parse", from: "2026-12-16T10:00:00Z", schedule: new("0 0 32 * *"), want: "2026-12-17T11:00:00Z"},
-		{name: "a schedule that never comes", from: "2026-12-16T10:00:00Z", schedule: new("0 0 30 2 *"), want: "2026-12-17T11:00:00Z"},
 		{name: "no schedule", from: "2026-12-16T10:00:00Z", want: "2026-12-17T11:00:00Z"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

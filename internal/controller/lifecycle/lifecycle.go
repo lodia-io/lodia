@@ -176,9 +176,9 @@ func (r *Decider) decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane, ro
 
 func (r *Decider) gather(ctx context.Context, f *facts) error {
 	cp := f.cp
-	if minor := f.backupMinor(); minor != "" {
+	if name := backupName(cp, targetOf(cp), upgradeOf(cp)); name != "" {
 		backup := &lodiav1alpha1.Backup{}
-		switch err := r.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: lodiav1alpha1.PreUpgradeBackupName(cp.Name, minor, cp.UID)}, backup); {
+		switch err := r.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, backup); {
 		case err == nil:
 			f.backup = backup
 		case !apierrors.IsNotFound(err):

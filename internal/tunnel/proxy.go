@@ -30,7 +30,7 @@ const (
 	lookupTimeout    = 10 * time.Second
 	firstLookupRetry = time.Second
 	// dialTimeout stays under the 10 s of a client's TLS handshake, which runs while the proxy dials.
-	// With attemptTimeout and probeTimeout it also stays under the 10 s of the readiness probe (internal/controller/tenant/manifests/apiserver-proxy.yaml).
+	// With attemptTimeout and probeTimeout it also stays under the 10 s of the proxy's probes (internal/controller/tenant/manifests/apiserver-proxy.yaml).
 	dialTimeout    = 6 * time.Second
 	attemptTimeout = 2 * time.Second
 )

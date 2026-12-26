@@ -707,6 +707,22 @@ func TestEachPolicyHoldsItsPodsWholeEgress(t *testing.T) {
 	}
 }
 
+func TestNoTwoClustersGiveAPolicyOneName(t *testing.T) {
+	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
+	names := etcddruid.PolicyNames(cp.Name)
+	for _, p := range append(networkPolicies(cp, platformNetwork()), copyPolicy(cp, "lodia-system", platformNetwork())) {
+		names = append(names, p.Name)
+	}
+	for _, name := range names {
+		for _, other := range names {
+			suffix := strings.TrimPrefix(other, cp.Name)
+			if cluster, ok := strings.CutSuffix(name, suffix); ok && cluster != cp.Name {
+				t.Errorf("NetworkPolicy %s is both %s's and %s's", name, cp.Name, cluster)
+			}
+		}
+	}
+}
+
 func designsPolicy() lodiav1alpha1.Audit {
 	return lodiav1alpha1.Audit{Policy: lodiav1alpha1.AuditPolicy{
 		OmitStages:        []lodiav1alpha1.AuditStage{"RequestReceived"},

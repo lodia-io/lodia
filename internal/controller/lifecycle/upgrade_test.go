@@ -148,8 +148,22 @@ func createBackup(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string, sta
 	}
 }
 
-func preUpgrade(cp *lodiav1alpha1.ControlPlane) string {
-	return lodiav1alpha1.PreUpgradeBackupName(cp.Name, "1.38", cp.UID)
+func preUpgrade(cp *lodiav1alpha1.ControlPlane, started time.Time) string {
+	return lodiav1alpha1.PreUpgradeBackupName(cp.Name, "1.38", cp.UID, metav1.NewTime(started))
+}
+
+func editQuiet(t *testing.T, cp *lodiav1alpha1.ControlPlane, change func(*lodiav1alpha1.ControlPlaneSpec)) {
+	t.Helper()
+	fresh := getQuiet(t, cp)
+	patch := client.MergeFrom(fresh.DeepCopy())
+	change(&fresh.Spec)
+	if err := quiet.Patch(t.Context(), fresh, patch); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func atVersion(version string) func(*lodiav1alpha1.ControlPlaneSpec) {
+	return func(spec *lodiav1alpha1.ControlPlaneSpec) { spec.Version = version }
 }
 
 func staleClient(behind *lodiav1alpha1.ControlPlane, writes *int) client.WithWatch {
@@ -200,11 +214,11 @@ func earlier(t *testing.T, cp *lodiav1alpha1.ControlPlane) string {
 func TestAWriteThatMovesAMinorRecordsNoTransition(t *testing.T) {
 	cp := quietControlPlane(t)
 	seedQuiet(t, cp, "v1.37.6", lodiav1alpha1.UpgradeStepBackup, all("v1.37.6"), "")
-	createBackup(t, cp, preUpgrade(cp), metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying)
+	createBackup(t, cp, preUpgrade(cp, startedAt), metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying)
 	quietPass(t, cp)
 	written := getQuiet(t, cp)
 	backup := &lodiav1alpha1.Backup{}
-	if err := quiet.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: preUpgrade(cp)}, backup); err != nil {
+	if err := quiet.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: preUpgrade(cp, startedAt)}, backup); err != nil {
 		t.Fatal(err)
 	}
 	backup.Status.Conditions = []metav1.Condition{{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonCompleted, LastTransitionTime: metav1.NewTime(startedAt)}}
@@ -258,7 +272,7 @@ func TestAPassThatChangesNothingMakesNoLiveReadAndNoWrite(t *testing.T) {
 		{"an idle tenant", func(cp *lodiav1alpha1.ControlPlane) { seedQuiet(t, cp, "v1.38.1", "", all("v1.38.1"), "") }},
 		{"an upgrade at step Backup with a Backup copying", func(cp *lodiav1alpha1.ControlPlane) {
 			seedQuiet(t, cp, "v1.37.6", lodiav1alpha1.UpgradeStepBackup, all("v1.37.6"), "")
-			createBackup(t, cp, preUpgrade(cp), metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying)
+			createBackup(t, cp, preUpgrade(cp, startedAt), metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying)
 		}},
 		{"a rollout under way", func(cp *lodiav1alpha1.ControlPlane) {
 			seedQuiet(t, cp, "v1.38.1", lodiav1alpha1.UpgradeStepAPIServer, all("v1.37.6"), "")
@@ -307,7 +321,7 @@ func TestStepAndStartTimeSurviveARestartAndThePreflightIsNotRerun(t *testing.T) 
 		t.Errorf("Progressing is %+v, want Upgrading", c)
 	}
 	backup := &lodiav1alpha1.Backup{}
-	if err := quiet.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: preUpgrade(cp)}, backup); err != nil {
+	if err := quiet.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: preUpgrade(cp, startedAt)}, backup); err != nil {
 		t.Fatalf("the Backup a hold and a datastore's fall did not stop: %v", err)
 	}
 	backup.Status.Conditions = []metav1.Condition{{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonCompleted, LastTransitionTime: metav1.NewTime(startedAt)}}
@@ -321,7 +335,7 @@ func TestStepAndStartTimeSurviveARestartAndThePreflightIsNotRerun(t *testing.T) 
 	}
 }
 
-func TestTheBackupIsCreatedOnceWithTheMinorsNameAndNoOwner(t *testing.T) {
+func TestTheBackupIsCreatedOnceWithTheUpgradesNameAndNoOwner(t *testing.T) {
 	cp := quietControlPlane(t)
 	seedQuiet(t, cp, "v1.37.6", "", all("v1.37.6"), "v1.37.6")
 	quietPass(t, cp)
@@ -330,13 +344,13 @@ func TestTheBackupIsCreatedOnceWithTheMinorsNameAndNoOwner(t *testing.T) {
 		t.Fatalf("upgrade is %+v, want step Backup", u)
 	}
 	mustPass(t, building(quiet, later), cp)
-	want := preUpgrade(cp)
+	want := preUpgrade(cp, later)
 	backup := &lodiav1alpha1.Backup{}
 	if err := quiet.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: want}, backup); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasSuffix(want, "-pre-upgrade-v1.38-"+string(cp.UID)) || len(backup.OwnerReferences) != 0 || backup.Spec.ControlPlaneRef.Name != cp.Name {
-		t.Errorf("Backup %s has owners %+v and refers to %+v", backup.Name, backup.OwnerReferences, backup.Spec.ControlPlaneRef)
+	if !strings.HasSuffix(want, "-pre-upgrade-v1.38-"+string(cp.UID)+"-20261109110000") || len(backup.OwnerReferences) != 0 || backup.Labels[lodiav1alpha1.ControlPlaneLabel] != cp.Name || backup.Spec.ControlPlaneRef.Name != cp.Name {
+		t.Errorf("Backup %s has owners %+v and the labels %v, and refers to %+v", backup.Name, backup.OwnerReferences, backup.Labels, backup.Spec.ControlPlaneRef)
 	}
 
 	gone := interceptor.NewClient(quiet, interceptor.Funcs{
@@ -366,16 +380,23 @@ func TestTheBackupIsCreatedOnceWithTheMinorsNameAndNoOwner(t *testing.T) {
 	}
 }
 
-func TestAnEditThatOvertakesTheWriteMovingTheTargetIsRehearsedFirst(t *testing.T) {
+func TestAnEditThatOvertakesTheWriteMovingTheTargetComesFirst(t *testing.T) {
+	gate := func(spec *lodiav1alpha1.ControlPlaneSpec) {
+		spec.APIServer = &lodiav1alpha1.APIServer{FeatureGates: map[string]bool{"APIServerTracing": true}}
+	}
+	rehearsedAgain := lodiav1alpha1.UpgradeStatus{Step: lodiav1alpha1.UpgradeStepRehearsal, StartTime: metav1.NewTime(startedAt)}
 	for _, tc := range []struct {
 		name      string
 		ready     metav1.ConditionStatus
 		reason    string
 		takesSlot bool
+		edit      func(*lodiav1alpha1.ControlPlaneSpec)
+		upgrade   lodiav1alpha1.UpgradeStatus
 	}{
-		{"a Backup that completed", metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, false},
-		{"a Backup of a class with no store", metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, false},
-		{"a pass that also takes a slot of the fleet", metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, true},
+		{"a Backup that completed", metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, false, gate, rehearsedAgain},
+		{"a Backup of a class with no store", metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, false, gate, rehearsedAgain},
+		{"a pass that also takes a slot of the fleet", metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, true, gate, rehearsedAgain},
+		{"an edit back to the target's minor", metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, false, atVersion("v1.37.6"), lodiav1alpha1.UpgradeStatus{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cp := quietControlPlane(t)
@@ -384,7 +405,7 @@ func TestAnEditThatOvertakesTheWriteMovingTheTargetIsRehearsedFirst(t *testing.T
 				"rehearsal":  map[string]any{"version": "v1.38.1"},
 				"conditions": []any{map[string]any{"type": lodiav1alpha1.ConditionRehearsed, "status": "True", "reason": lodiav1alpha1.ReasonPassed, "message": "listed", "observedGeneration": getQuiet(t, cp).Generation, "lastTransitionTime": startedAt.Format(time.RFC3339)}},
 			})
-			createBackup(t, cp, preUpgrade(cp), tc.ready, tc.reason)
+			createBackup(t, cp, preUpgrade(cp, startedAt), tc.ready, tc.reason)
 			if tc.takesSlot {
 				class := datastoreClass(t, quiet, "overtaken-"+cp.Namespace)
 				applyQuiet(t, cp, "test/datastore", runsClass(class))
@@ -405,12 +426,7 @@ func TestAnEditThatOvertakesTheWriteMovingTheTargetIsRehearsedFirst(t *testing.T
 				SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 					if !edited {
 						edited = true
-						fresh := getQuiet(t, cp)
-						patch := client.MergeFrom(fresh.DeepCopy())
-						fresh.Spec.APIServer = &lodiav1alpha1.APIServer{FeatureGates: map[string]bool{"APIServerTracing": true}}
-						if err := quiet.Patch(ctx, fresh, patch); err != nil {
-							return err
-						}
+						editQuiet(t, cp, tc.edit)
 					}
 					return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 				},
@@ -432,24 +448,47 @@ func TestAnEditThatOvertakesTheWriteMovingTheTargetIsRehearsedFirst(t *testing.T
 			if _, err := pass(quiet); err != nil {
 				t.Fatal(err)
 			}
-			if fresh := getQuiet(t, cp); fresh.Status.Target.Version != "v1.37.6" || fresh.Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepRehearsal || !fresh.Status.Kubernetes.Upgrade.StartTime.Time.Equal(startedAt) {
-				t.Errorf("the next pass leaves the target at %s and the upgrade %+v, want v1.37.6 at step Rehearsal since %s", fresh.Status.Target.Version, fresh.Status.Kubernetes.Upgrade, startedAt)
+			if fresh := getQuiet(t, cp); fresh.Status.Target.Version != "v1.37.6" || !equality.Semantic.DeepEqual(fresh.Status.Kubernetes.Upgrade, tc.upgrade) {
+				t.Errorf("the next pass leaves the target at %s and the upgrade %+v, want v1.37.6 and %+v", fresh.Status.Target.Version, fresh.Status.Kubernetes.Upgrade, tc.upgrade)
 			}
 		})
+	}
+}
+
+func TestAStepTakenAgainAfterAnEditBackTakesABackupOfItsOwn(t *testing.T) {
+	cp := quietControlPlane(t)
+	seedQuiet(t, cp, "v1.37.6", lodiav1alpha1.UpgradeStepBackup, all("v1.37.6"), "")
+	createBackup(t, cp, preUpgrade(cp, startedAt), metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
+	editQuiet(t, cp, atVersion("v1.37.6"))
+	quietPass(t, cp)
+	if fresh := getQuiet(t, cp); fresh.Status.Target.Version != "v1.37.6" || fresh.Status.Kubernetes.Upgrade != (lodiav1alpha1.UpgradeStatus{}) {
+		t.Fatalf("after the edit back the target is %s and the upgrade %+v, want v1.37.6 and none", fresh.Status.Target.Version, fresh.Status.Kubernetes.Upgrade)
+	}
+
+	editQuiet(t, cp, atVersion("v1.38.1"))
+	seedQuiet(t, getQuiet(t, cp), "v1.37.6", "", all("v1.37.6"), "")
+	r := building(quiet, later)
+	mustPass(t, r, cp)
+	mustPass(t, r, cp)
+	if fresh := getQuiet(t, cp); fresh.Status.Target.Version != "v1.37.6" || fresh.Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepBackup {
+		t.Errorf("the step taken again leaves the target at %s and the upgrade %+v, want v1.37.6 at step Backup", fresh.Status.Target.Version, fresh.Status.Kubernetes.Upgrade)
+	}
+	if err := quiet.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: preUpgrade(cp, later)}, &lodiav1alpha1.Backup{}); err != nil {
+		t.Errorf("the step taken again has no Backup of its own: %v", err)
 	}
 }
 
 func TestAPredecessorsBackupOfTheSameNameDoesNotStandIn(t *testing.T) {
 	cp := quietControlPlane(t)
 	seedQuiet(t, cp, "v1.37.6", lodiav1alpha1.UpgradeStepBackup, all("v1.37.6"), "")
-	createBackup(t, cp, lodiav1alpha1.PreUpgradeBackupName(cp.Name, "1.38", types.UID("predecessor")), metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
+	createBackup(t, cp, lodiav1alpha1.PreUpgradeBackupName(cp.Name, "1.38", types.UID("predecessor"), metav1.NewTime(startedAt)), metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 	quietPass(t, cp)
 	mustPass(t, building(quiet, later), cp)
 	fresh := getQuiet(t, cp)
 	if fresh.Status.Target.Version != "v1.37.6" || fresh.Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepBackup {
 		t.Errorf("target %s, upgrade %+v", fresh.Status.Target.Version, fresh.Status.Kubernetes.Upgrade)
 	}
-	if err := quiet.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: preUpgrade(cp)}, &lodiav1alpha1.Backup{}); err != nil {
+	if err := quiet.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: preUpgrade(cp, startedAt)}, &lodiav1alpha1.Backup{}); err != nil {
 		t.Errorf("no Backup of this ControlPlane: %v", err)
 	}
 }
@@ -473,7 +512,7 @@ func TestAFailureMidPassLosesNothing(t *testing.T) {
 		})
 	}
 	backupExists := func(cp *lodiav1alpha1.ControlPlane) bool {
-		err := quiet.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: preUpgrade(cp)}, &lodiav1alpha1.Backup{})
+		err := quiet.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: preUpgrade(cp, later)}, &lodiav1alpha1.Backup{})
 		if err != nil && !apierrors.IsNotFound(err) {
 			t.Fatal(err)
 		}
@@ -524,7 +563,7 @@ func TestAFailureMidPassLosesNothing(t *testing.T) {
 
 	t.Run("a Backup read that fails writes nothing", func(t *testing.T) {
 		cp := quietControlPlane(t)
-		seedQuiet(t, cp, "v1.37.6", "", all("v1.37.6"), "")
+		seedQuiet(t, cp, "v1.37.6", lodiav1alpha1.UpgradeStepBackup, all("v1.37.6"), "")
 		before := getQuiet(t, cp)
 		failing := interceptor.NewClient(quiet, interceptor.Funcs{
 			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -549,8 +588,7 @@ func TestAMinorStepFromEditToEndThroughTheManager(t *testing.T) {
 
 	setVersion(t, cp, "v1.38.1")
 	buildertest.TakeUp(t, k8s, cp)
-	created := get(t, cp)
-	name := lodiav1alpha1.PreUpgradeBackupName(created.Name, "1.38", created.UID)
+	var name string
 	var upgradeStarted metav1.Time
 	testenv.Eventually(t, func() error {
 		fresh := get(t, cp)
@@ -562,8 +600,8 @@ func TestAMinorStepFromEditToEndThroughTheManager(t *testing.T) {
 			return fmt.Errorf("status.kubernetes is %+v", k)
 		}
 		upgradeStarted = k.Upgrade.StartTime
-		backup := &lodiav1alpha1.Backup{}
-		return k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: name}, backup)
+		name = preUpgrade(fresh, upgradeStarted.Time)
+		return k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: name}, &lodiav1alpha1.Backup{})
 	})
 	backup := &lodiav1alpha1.Backup{}
 	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: name}, backup); err != nil {

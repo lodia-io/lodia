@@ -31,6 +31,7 @@ Your cluster stays on its version, untouched, and the `Rehearsed` condition says
 
 A change of `spec` is rehearsed at once.
 Otherwise Lodia tries again by itself every 10 to 20 minutes.
+To give the upgrade up, [go back](../guides/upgrade-kubernetes.md#go-back).
 
 ## What the copy cannot find
 

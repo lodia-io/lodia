@@ -18,6 +18,7 @@ The copy is the render of the tenant's own API server at the next version, and o
 - the API server starts again only after a failure, and the pod is gone after 15 minutes at the latest, unless the `ControlPlane` is paused.
 
 An edit of `spec` is rehearsed again at once, even after the `Backup`, which then still counts.
+One that [gives the step up](upgrade-order.md) ends the rehearsal, and what `Rehearsed` said of it goes.
 A rehearsal that failed runs again by itself every 10 to 20 minutes, or sooner if the copy could not be created.
 At most `fleet.maxConcurrentRehearsals` copies run at a time, five by default, apart from the slots of a [release](release-by-grant.md).
 `0` turns rehearsals off for every tenant.

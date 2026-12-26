@@ -855,7 +855,13 @@ func TestARehearsalLeavesAJobOfItsNameThatItDoesNotControl(t *testing.T) {
 
 func upgradeSource(t *testing.T, ns string) {
 	t.Helper()
-	applyTarget(t, getControlPlane(t, ns, sourceName), "v1.39.0", revision, nil)
+	src := getControlPlane(t, ns, sourceName)
+	patch := client.MergeFrom(src.DeepCopy())
+	src.Spec.Version = "v1.39.0"
+	if err := k8s.Patch(t.Context(), src, patch); err != nil {
+		t.Fatal(err)
+	}
+	applyTarget(t, src, "v1.39.0", revision, nil)
 	testenv.Eventually(t, func() error {
 		cp := &lodiav1alpha1.ControlPlane{}
 		if err := cached.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: sourceName}, cp); err != nil {

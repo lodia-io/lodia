@@ -634,7 +634,7 @@ func TestAHeldPassOutsideTheRunningTableReportsWhatRuns(t *testing.T) {
 			func() { setComponents(t, cp, nil, nil, nil) },
 		},
 		"the target": {
-			func() { setTarget(t, cp, "v1.99.0", previous) },
+			func() { setTarget(t, cp, "v1.34.2", previous) },
 			func() { setTarget(t, cp, version, previous) },
 		},
 	} {

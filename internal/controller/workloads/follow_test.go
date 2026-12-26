@@ -30,6 +30,14 @@ func anOldAPIServer() map[string]any {
 	}}
 }
 
+func upgrade(t *testing.T, cp *lodiav1alpha1.ControlPlane, to string) {
+	t.Helper()
+	pause(t, cp)
+	update(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) { spec.Version = to })
+	setTargetVersion(t, cp, to)
+	update(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) { spec.Paused = nil })
+}
+
 func TestTheControllerManagerAndSchedulerFollowTheAPIServerAMinorApart(t *testing.T) {
 	cp := controlPlane(t, loadBalancer(), func(spec *lodiav1alpha1.ControlPlaneSpec) { spec.Version = "v1.37.4" })
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
@@ -39,7 +47,7 @@ func TestTheControllerManagerAndSchedulerFollowTheAPIServerAMinorApart(t *testin
 	}
 	expectVersions(t, cp, "v1.37.4 v1.37.4 v1.37.4")
 
-	setTargetVersion(t, cp, "v1.38.1")
+	upgrade(t, cp, "v1.38.1")
 	eventuallyImages(t, cp, "v1.38.1", "kube-apiserver")
 	konnectivity := deployment(t, cp, "kube-apiserver").Spec.Template.Spec.InitContainers
 	images, _ := versions.For("v1.38.1")
@@ -68,7 +76,7 @@ func TestAnUpgradeToAKonnectivityThatReloadsRollsTheAPIServerOnce(t *testing.T) 
 	expectVersions(t, cp, from+" "+from+" "+from)
 	before := deployment(t, cp, "kube-apiserver").Generation
 
-	setTargetVersion(t, cp, to)
+	upgrade(t, cp, to)
 	eventuallyImages(t, cp, to, "kube-apiserver")
 	expectImagesAfterAPass(t, cp, to, "kube-apiserver")
 	upgraded := deployment(t, cp, "kube-apiserver")

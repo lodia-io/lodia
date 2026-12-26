@@ -697,7 +697,7 @@ data:
       maxPerCore: 0
     healthzBindAddress: "[::]:10256"
     metricsBindAddress: 127.0.0.1:10249
-    mode: "ipvs"
+    mode: "nftables"
   kubeconfig.conf: |-
     apiVersion: v1
     kind: Config
@@ -740,7 +740,7 @@ spec:
   template:
     metadata:
       annotations:
-        lodia.io/config-hash: 7b53143b8c8121421b82a68439f8a0ae45827f13e6e382750adaf684e0e8cd24
+        lodia.io/config-hash: 5bf998c2ff53bec90b07bf8493e0d74dd06275dbffd86b576b3303055f5c9112
       labels:
         k8s-app: kube-proxy
     spec:

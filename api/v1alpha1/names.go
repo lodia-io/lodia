@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
 
@@ -90,11 +91,11 @@ func APIServerServiceURL(namespace, controlPlane string) string {
 	return "https://" + APIServerServiceName(controlPlane) + "." + namespace + ".svc:" + strconv.Itoa(APIServerServicePort)
 }
 
-// PreUpgradeBackupName is "<ControlPlane>-pre-upgrade-v<minor>-<UID>", the Backup Lodia takes before a minor step to minor (1.37).
-// A ControlPlane steps to a minor once, so the name holds for every patch that step may go to.
+// PreUpgradeBackupName is "<ControlPlane>-pre-upgrade-v<minor>-<UID>-<time>", the Backup Lodia takes before a minor step to minor (1.37).
+// The time is the step's status.kubernetes.upgrade.startTime in UTC, 20261225103000: a step that was given up takes another Backup when it is taken again.
 // A Backup outlives its source, so the UID keeps a predecessor's of the same name from standing in for this ControlPlane's.
-func PreUpgradeBackupName(controlPlane, minor string, uid types.UID) string {
-	return controlPlane + "-pre-upgrade-v" + minor + "-" + string(uid)
+func PreUpgradeBackupName(controlPlane, minor string, uid types.UID, started metav1.Time) string {
+	return controlPlane + "-pre-upgrade-v" + minor + "-" + string(uid) + "-" + started.UTC().Format("20060102150405")
 }
 
 // BackupEncryptionConfigSecretName is "<Backup>.encryption-config": the union of the source's encryption keys once its data was copied, under EncryptionConfigKey, immutable and owned by the Backup, which the backup reconciler writes and the builder copies into each ControlPlane restored from it.

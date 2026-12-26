@@ -95,5 +95,5 @@ spec:
 Lodia then deletes what it installed.
 While they are on, it undoes your edits of them every minute, or with the release of Lodia that the cluster waits for.
 
-`kubeProxy.mode` is `iptables`, `nftables` or `ipvs`.
+`kubeProxy.mode` is `iptables` or `nftables`.
 If your nodes are containers, as in kind, set `kubeProxy.conntrack.maxPerCore: 0`, or kube-proxy does not start.

@@ -84,6 +84,12 @@ func Quote(err error) string {
 	if op, ok := errors.AsType[*net.OpError](err); ok {
 		bare := *op
 		bare.Source, bare.Addr = nil, nil
+		// A lookup without an answer holds the port that asked, as text.
+		if lookup, ok := errors.AsType[*net.DNSError](bare.Err); ok && lookup.Temporary() {
+			unanswered := *lookup
+			unanswered.Err = "temporary failure in name resolution"
+			bare.Err = &unanswered
+		}
 		return bare.Error()
 	}
 	if cause := errors.Unwrap(response); status != 0 && cause != nil {

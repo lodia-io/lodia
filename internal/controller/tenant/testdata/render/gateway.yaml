@@ -1095,6 +1095,7 @@ spec:
             - /ko-app/lodia-exec
             - probe
             - --socket=/run/lodia/proxy.sock
+          timeoutSeconds: 10
         name: proxy
         readinessProbe:
           exec:
@@ -1160,6 +1161,7 @@ spec:
             - --check
           failureThreshold: 30
           periodSeconds: 1
+          timeoutSeconds: 10
       nodeSelector:
         kubernetes.io/os: linux
       priorityClassName: system-node-critical

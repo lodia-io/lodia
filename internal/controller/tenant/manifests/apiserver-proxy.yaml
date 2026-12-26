@@ -77,6 +77,8 @@ spec:
             - --address={{ .InClusterHost }}
             - --check
           periodSeconds: 1
+          # On a node whose CPU is all in use a program alone may take seconds to start.
+          timeoutSeconds: 10
           failureThreshold: 30
       containers:
       - name: proxy
@@ -121,6 +123,7 @@ spec:
             - /ko-app/lodia-exec
             - probe
             - --socket=/run/lodia/proxy.sock
+          timeoutSeconds: 10
         volumeMounts:
 {{- if .Tunnel }}
         - name: client

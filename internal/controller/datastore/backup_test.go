@@ -1433,6 +1433,9 @@ func TestAStoreMovedThroughTheCredentialsFailsTheBackup(t *testing.T) {
 				create(t, credentialsSecret(s, "first", c.data))
 				editClass(t, s.ns, func(class *lodiav1alpha1.DatastoreClass) {
 					class.Spec.Backup.Store.Provider, class.Spec.Backup.Store.Region, class.Spec.Backup.Store.SecretRef.Name = c.provider, "", "first"
+					if c.provider == "Swift" {
+						class.Spec.Backup.Store.Endpoint = ""
+					}
 				})
 			})
 			r := src.reconciler(cached)

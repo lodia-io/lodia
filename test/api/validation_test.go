@@ -20,6 +20,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -292,6 +293,19 @@ func TestControlPlaneValidation(t *testing.T) {
 		{"a source range of 2001:db8::/32", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, []any{"2001:db8::/32"}, "spec", "endpoint", "loadBalancer", "loadBalancerSourceRanges")
 		}, ""},
+		{"a load balancer class that no Service takes", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "-nlb", "spec", "endpoint", "loadBalancer", "loadBalancerClass")
+		}, "must be a qualified name, as the loadBalancerClass of a Service is"},
+		{"annotations with capitals in their keys", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, map[string]any{"Example.com/Address": "a"}, "spec", "endpoint", "loadBalancer", "annotations")
+			set(t, o, map[string]any{"Example.com/Address": "b"}, "spec", "endpoint", "loadBalancer", "konnectivity", "annotations")
+		}, ""},
+		{"an annotation that no Service takes", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, map[string]any{"-address": "a"}, "spec", "endpoint", "loadBalancer", "annotations")
+		}, "a key must be a qualified name in any case, as the key of an annotation is"},
+		{"an annotation of konnectivity's that no Service takes", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, map[string]any{"-address": "a"}, "spec", "endpoint", "loadBalancer", "konnectivity", "annotations")
+		}, "a key must be a qualified name in any case, as the key of an annotation is"},
 		{"high availability with one API server", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, map[string]any{"failureTolerance": "Node"}, "spec", "highAvailability")
 			set(t, o, int64(1), "spec", "apiServer", "replicas")
@@ -430,8 +444,8 @@ func TestControlPlaneValidation(t *testing.T) {
 			set(t, o, int64(11), "spec", "addons", "konnectivity", "agent", "replicas")
 		}, "spec.addons.konnectivity.agent.replicas in body should be less than or equal to 10"},
 		{"a kube-proxy mode of its own", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, "ebpf", "spec", "addons", "kubeProxy", "mode")
-		}, `spec.addons.kubeProxy.mode: Unsupported value: "ebpf"`},
+			set(t, o, "ipvs", "spec", "addons", "kubeProxy", "mode")
+		}, `spec.addons.kubeProxy.mode: Unsupported value: "ipvs"`},
 		{"a konnectivity agent mode of its own", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, "StatefulSet", "spec", "addons", "konnectivity", "agent", "mode")
 		}, `spec.addons.konnectivity.agent.mode: Unsupported value: "StatefulSet"`},
@@ -443,6 +457,39 @@ func TestControlPlaneValidation(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			obj := example(t, "controlplane-single.yaml", "validation")
 			c.mutate(t, obj)
+			expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), c.want)
+		})
+	}
+}
+
+func TestNetworkRanges(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	const (
+		tenth    = "the first service range needs at least 16 addresses: its tenth is CoreDNS's"
+		families = "two ranges must be of two IP families"
+		largest  = "an IPv6 service range must be a /64 or smaller: the API server gives no Service an address of a larger one"
+	)
+	for _, c := range []struct {
+		name, field string
+		ranges      []any
+		want        string
+	}{
+		{"16 IPv4 addresses for Services", "serviceCIDRs", []any{"10.96.0.0/28"}, ""},
+		{"8 IPv4 addresses for Services", "serviceCIDRs", []any{"10.96.0.0/29"}, tenth},
+		{"16 IPv6 addresses for Services", "serviceCIDRs", []any{"fd00:10:96::/124"}, ""},
+		{"8 IPv6 addresses for Services", "serviceCIDRs", []any{"fd00:10:96::/125"}, tenth},
+		{"an IPv6 /64 for Services", "serviceCIDRs", []any{"fd00:10:96::/64"}, ""},
+		{"an IPv6 /63 for Services", "serviceCIDRs", []any{"fd00:10:96::/63"}, largest},
+		{"an IPv6 /63 as the second service range", "serviceCIDRs", []any{"10.96.0.0/16", "fd00:10:96::/63"}, largest},
+		{"8 addresses in the second service range", "serviceCIDRs", []any{"10.96.0.0/16", "fd00:10:96::/125"}, ""},
+		{"two IPv4 service ranges", "serviceCIDRs", []any{"10.96.0.0/16", "10.97.0.0/16"}, families},
+		{"two IPv6 pod ranges", "podCIDRs", []any{"fd00:10:244::/56", "fd00:10:245::/56"}, families},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			obj := example(t, "controlplane-single.yaml", "ranges")
+			set(t, obj, map[string]any{"nodePort": map[string]any{}}, "spec", "endpoint")
+			set(t, obj, c.ranges, "spec", "networking", c.field)
 			expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), c.want)
 		})
 	}
@@ -477,7 +524,7 @@ func TestExtraArgsRefuseTheFlagsLodiaSets(t *testing.T) {
 			"contention-profiling": conflict,
 			"apiserver-count":      conflict, "show-hidden-metrics-for-version": "",
 			"admission-control-config-file": file, "allow-metric-labels-manifest": file, "kubelet-certificate-authority": file,
-			"tls-sni-cert-key": file, "token-auth-file": file, "tracing-config-file": file,
+			"tls-sni-cert-key": file, "token-auth-file": file, "tracing-config-file": file, "storage-compression-config": file,
 			"audit-policy-file": audit, "audit-log-path": audit, "audit-webhook-config-file": audit, "audit-log-maxage": audit,
 			"audit-log-mode": audit, "audit-webhook-batch-max-size": audit,
 			"authentication-token-webhook-config-file": file, "authentication-token-webhook-cache-ttl": file, "authentication-token-webhook-version": file,
@@ -498,6 +545,7 @@ func TestExtraArgsRefuseTheFlagsLodiaSets(t *testing.T) {
 			"cluster-signing-legacy-unknown-cert-file": file, "cluster-signing-legacy-unknown-key-file": file,
 			"leader-migration-config": file, "pv-recycler-pod-template-filepath-hostpath": file, "pv-recycler-pod-template-filepath-nfs": file,
 			"tls-cert-file": file, "tls-private-key-file": file, "tls-sni-cert-key": file,
+			"service-serving-signer-cert": file, "service-serving-signer-key": file, "service-serving-trust-bundle": file,
 			"cert-dir": writes, "enable-hostpath-provisioner": writes,
 			"terminated-pod-gc-threshold": "", "authentication-token-webhook-cache-ttl": "", "profiling": "",
 		},
@@ -1249,7 +1297,6 @@ func TestControlPlaneTransitions(t *testing.T) {
 		mutate func(*testing.T, *unstructured.Unstructured)
 		want   string
 	}{
-		{"minor down", func(t *testing.T, o *unstructured.Unstructured) { set(t, o, "v1.36.4", "spec", "version") }, "the Kubernetes minor version cannot decrease"},
 		{"patch down", func(t *testing.T, o *unstructured.Unstructured) { set(t, o, "v1.37.0", "spec", "version") }, ""},
 		{"minor up", func(t *testing.T, o *unstructured.Unstructured) { set(t, o, "v1.38.0", "spec", "version") }, ""},
 		{"networking changed", func(t *testing.T, o *unstructured.Unstructured) {
@@ -1270,6 +1317,47 @@ func TestControlPlaneTransitions(t *testing.T) {
 			update(t, o, c.mutate, c.want)
 		})
 	}
+}
+
+func TestTheMinorGoesBackToThatOfTheTargetAndNoFurther(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	const refused = "spec.version: Invalid value: the minor version cannot go below that of status.target.version"
+	for i, c := range []struct{ name, spec, target, step, back, want string }{
+		{"before the first target", "v1.38.1", "", "", "v1.36.4", ""},
+		{"from a minor that Lodia does not run", "v1.99.0", "v1.37.6", "", "v1.37.6", ""},
+		{"during the rehearsal", "v1.38.1", "v1.37.6", "Rehearsal", "v1.37.4", ""},
+		{"during the Backup", "v1.38.1", "v1.37.6", "Backup", "v1.37.6", ""},
+		{"below the target", "v1.38.1", "v1.37.6", "Rehearsal", "v1.36.4", refused},
+		{"once the target has moved", "v1.38.1", "v1.38.1", "APIServer", "v1.37.6", refused},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			obj := example(t, "controlplane-single.yaml", fmt.Sprintf("minor-%d", i))
+			set(t, obj, c.spec, "spec", "version")
+			update(t, obj, func(t *testing.T, o *unstructured.Unstructured) {
+				if c.target != "" {
+					set(t, o, map[string]any{"version": c.target}, "status", "target")
+				}
+				if c.step != "" {
+					set(t, o, map[string]any{"upgrade": map[string]any{"step": c.step, "startTime": "2026-10-27T02:00:00Z"}}, "status", "kubernetes")
+				}
+				if err := k8s.Status().Update(context.Background(), o); err != nil {
+					t.Fatal(err)
+				}
+				set(t, o, c.back, "spec", "version")
+			}, c.want)
+		})
+	}
+	t.Run("a target above the minor of the spec", func(t *testing.T) {
+		obj := example(t, "controlplane-single.yaml", "minor-above")
+		set(t, obj, "v1.37.6", "spec", "version")
+		if err := k8s.Create(context.Background(), obj); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = k8s.Delete(context.Background(), obj) })
+		set(t, obj, map[string]any{"version": "v1.38.1"}, "status", "target")
+		expect(t, k8s.Status().Update(context.Background(), obj), refused)
+	})
 }
 
 func eventually(t *testing.T, f func() error) {
@@ -2496,6 +2584,8 @@ func TestRequestsAndBackupsCannotChange(t *testing.T) {
 
 func TestDatastoreClassValidation(t *testing.T) {
 	needsEnvtest(t)
+	const retention = "autoCompactionRetention must be a duration, or hours of at most 6 digits, in periodic mode, and a number of at most 18 digits in revision mode"
+	swift := map[string]any{"provider": "Swift", "bucket": "lodia-backups", "secretRef": map[string]any{"name": "swift-backups", "namespace": "lodia-system"}}
 	cases := []struct {
 		name  string
 		value any
@@ -2509,6 +2599,11 @@ func TestDatastoreClassValidation(t *testing.T) {
 		{"a bucket with a slash", "backups/prod", []string{"spec", "backup", "store", "bucket"}, "should match"},
 		{"a 64-letter bucket", strings.Repeat("b", 64), []string{"spec", "backup", "store", "bucket"}, "spec.backup.store.bucket"},
 		{"an endpoint that is no URL", "https://s3 example.com", []string{"spec", "backup", "store", "endpoint"}, "must be a URL"},
+		{"an endpoint without a scheme", "minio.example.com:9000", []string{"spec", "backup", "store", "endpoint"}, "must be a URL"},
+		{"Swift", swift, []string{"spec", "backup", "store"}, ""},
+		{"a full snapshot on 31 February", "0 0 31 2 *", []string{"spec", "backup", "fullSnapshotSchedule"}, "this day never comes, and the backup sidecar would take one full snapshot after another"},
+		{"a defragmentation on 31 February", "0 0 31 2 *", []string{"spec", "etcd", "defragmentationSchedule"}, ""},
+		{"an endpoint beside Swift", "Swift", []string{"spec", "backup", "store", "provider"}, "Swift's endpoint comes from authURL in the credentials Secret"},
 		{"a prefix v1", "v1", []string{"spec", "backup", "store", "prefix"}, "etcd-backup-restore's snapshot parser"},
 		{"a prefix x/v1", "x/v1", []string{"spec", "backup", "store", "prefix"}, "etcd-backup-restore's snapshot parser"},
 		{"a prefix team-v1", "team-v1", []string{"spec", "backup", "store", "prefix"}, "etcd-backup-restore's snapshot parser"},
@@ -2542,13 +2637,15 @@ func TestDatastoreClassValidation(t *testing.T) {
 		{"a zero quota", int64(0), []string{"spec", "etcd", "quotaBackendBytes"}, "must be greater than zero"},
 		{"a negative quota", "-1Gi", []string{"spec", "etcd", "quotaBackendBytes"}, "must be greater than zero"},
 		{"a quota in bytes", int64(4294967296), []string{"spec", "etcd", "quotaBackendBytes"}, ""},
-		{"periodic retention in hours", map[string]any{"autoCompactionMode": "periodic", "autoCompactionRetention": "5"}, []string{"spec", "etcd"}, ""},
-		{"revision retention as a count", map[string]any{"autoCompactionMode": "revision", "autoCompactionRetention": "1000"}, []string{"spec", "etcd"}, ""},
-		{"revision retention as a duration", map[string]any{"autoCompactionMode": "revision", "autoCompactionRetention": "15m"}, []string{"spec", "etcd"}, "autoCompactionRetention must be a number, or in periodic mode a duration"},
-		{"revision mode beside the default retention", map[string]any{"autoCompactionMode": "revision"}, []string{"spec", "etcd"}, "autoCompactionRetention must be a number, or in periodic mode a duration"},
+		{"periodic retention of 6 digits of hours", map[string]any{"autoCompactionMode": "periodic", "autoCompactionRetention": "999999"}, []string{"spec", "etcd"}, ""},
+		{"periodic retention of 7 digits of hours", map[string]any{"autoCompactionMode": "periodic", "autoCompactionRetention": "1000000"}, []string{"spec", "etcd"}, retention},
+		{"revision retention of 18 digits", map[string]any{"autoCompactionMode": "revision", "autoCompactionRetention": strings.Repeat("9", 18)}, []string{"spec", "etcd"}, ""},
+		{"revision retention of 19 digits", map[string]any{"autoCompactionMode": "revision", "autoCompactionRetention": strings.Repeat("9", 19)}, []string{"spec", "etcd"}, retention},
+		{"revision retention as a duration", map[string]any{"autoCompactionMode": "revision", "autoCompactionRetention": "15m"}, []string{"spec", "etcd"}, retention},
+		{"revision mode beside the default retention", map[string]any{"autoCompactionMode": "revision"}, []string{"spec", "etcd"}, retention},
 		{"a retention as a duration beside the default mode", map[string]any{"autoCompactionRetention": "30m"}, []string{"spec", "etcd"}, ""},
-		{"periodic retention in words", map[string]any{"autoCompactionMode": "periodic", "autoCompactionRetention": "15 minutes"}, []string{"spec", "etcd"}, "autoCompactionRetention must be a number, or in periodic mode a duration"},
-		{"negative periodic retention", map[string]any{"autoCompactionMode": "periodic", "autoCompactionRetention": "-15m"}, []string{"spec", "etcd"}, "autoCompactionRetention must be a number, or in periodic mode a duration"},
+		{"periodic retention in words", map[string]any{"autoCompactionMode": "periodic", "autoCompactionRetention": "15 minutes"}, []string{"spec", "etcd"}, retention},
+		{"negative periodic retention", map[string]any{"autoCompactionMode": "periodic", "autoCompactionRetention": "-15m"}, []string{"spec", "etcd"}, retention},
 		{"a compaction mode of its own", "auto", []string{"spec", "etcd", "autoCompactionMode"}, `spec.etcd.autoCompactionMode: Unsupported value: "auto"`},
 		{"no full snapshot kept", int64(0), []string{"spec", "backup", "retention", "fullSnapshots"}, "spec.backup.retention.fullSnapshots in body should be greater than or equal to 1"},
 		{"3651 full snapshots kept", int64(3651), []string{"spec", "backup", "retention", "fullSnapshots"}, "spec.backup.retention.fullSnapshots in body should be less than or equal to 3650"},
@@ -2632,6 +2729,64 @@ func TestScheduleValidation(t *testing.T) {
 				expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), c.want)
 			})
 		}
+	}
+}
+
+func TestAFullSnapshotIsRefusedOnlyOnADayThatNeverComes(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "api", "crds", "lodia.io_datastoreclasses.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := at(t, crdSchema(t, raw), "spec.backup.fullSnapshotSchedule")
+	var never *regexp.Regexp
+	for _, rule := range rules(schema) {
+		if expression, ok := strings.CutPrefix(rule, "!self.matches('"); ok {
+			never = regexp.MustCompile(strings.TrimSuffix(expression, "')"))
+		}
+	}
+	if never == nil {
+		t.Fatal("no rule of the schema refuses an expression")
+	}
+	form := regexp.MustCompile(schema.Pattern)
+	fields := func(schedule string, first, last int) []string {
+		out := []string{"*"}
+		for n := 1; n <= last; n++ {
+			out = append(out, fmt.Sprintf("*/%d", n))
+			for start := first; start <= last; start++ {
+				out = append(out, fmt.Sprintf("%d/%d", start, n), fmt.Sprintf("%d-%d", start, n))
+			}
+		}
+		for n := first; n <= last; n++ {
+			out = append(out, strconv.Itoa(n))
+		}
+		return slices.DeleteFunc(out, func(field string) bool {
+			expression := fmt.Sprintf(schedule, field)
+			_, err := cron.ParseStandard(expression)
+			return err != nil || !form.MatchString(expression)
+		})
+	}
+	days, months := fields("0 0 %s 1 *", 28, 31), fields("0 0 1 %s *", 1, 12)
+	refused, now := 0, time.Now()
+	for _, day := range days {
+		for _, month := range months {
+			for _, weekday := range []string{"*", "*/1", "*/2", "1"} {
+				expression := "30 3 " + day + " " + month + " " + weekday
+				schedule, err := cron.ParseStandard(expression)
+				if err != nil {
+					t.Fatal(err)
+				}
+				next := schedule.Next(now)
+				if got := never.MatchString(expression); got != next.IsZero() {
+					t.Errorf("the rule refuses %q: %t, and the sidecar's next snapshot is at %s", expression, got, next)
+				}
+				if next.IsZero() {
+					refused++
+				}
+			}
+		}
+	}
+	if refused == 0 {
+		t.Error("every day comes, so nothing was checked")
 	}
 }
 

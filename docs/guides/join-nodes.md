@@ -61,6 +61,8 @@ Through the second one, pods [reach their API](../concepts/networking.md#from-a-
 - If you enforce Pod Security in `kube-system`, use `privileged`: both need the node's network.
 - A webhook or a policy of yours has to let the users `lodia:operator` and `lodia:bootstrap` through.
 - If you limit what pods may reach, allow the address in `status.endpoint.inCluster`, which is `240.0.0.1` with port 6443 by default.
+- With AWS's own network plugin, a policy that limits what may reach a pod also drops the kubelet's probes where `apiserver-proxy` runs.
+  The pod then turns not ready or restarts: create the cluster with [an IP address that you name](../install/addresses.md#an-ip-address), or take another plugin.
 - Pods on Windows and virtual-kubelet nodes cannot reach the API by the name `kubernetes`.
 - A node that reaches the outside only through an HTTP proxy cannot give its pods the API.
 

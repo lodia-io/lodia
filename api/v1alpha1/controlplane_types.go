@@ -14,6 +14,7 @@ import (
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=cp
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 32 && self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')",message="the name must be a DNS-1035 label of at most 32 characters"
+// +kubebuilder:validation:XValidation:rule="!has(self.status) || !has(self.status.target) || !has(self.status.target.version) || int(self.spec.version.split('.')[1]) >= int(self.status.target.version.split('.')[1])",message="the minor version cannot go below that of status.target.version, which the cluster runs or is being upgraded to",fieldPath=".spec.version"
 // +kubebuilder:printcolumn:name="Version",type=string,JSONPath=".spec.version"
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].status"
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].reason"
@@ -71,12 +72,12 @@ type ControlPlaneList struct {
 // +kubebuilder:validation:XValidation:rule="!(has(self.apiServer) && has(self.apiServer.featureGates) && 'CoordinatedLeaderElection' in self.apiServer.featureGates && self.apiServer.featureGates['CoordinatedLeaderElection']) || has(self.apiServer.extraArgs) && self.apiServer.extraArgs.exists(a, a.name == 'runtime-config' && a.value.matches('(^|,)coordination[.]k8s[.]io/v1beta1=true(,|$)') && !a.value.matches('(^|,)coordination[.]k8s[.]io/v1beta1(/leasecandidates)?=false(,|$)'))",message="CoordinatedLeaderElection on kube-apiserver needs apiServer.extraArgs' runtime-config to hold coordination.k8s.io/v1beta1=true and to turn neither it nor its leasecandidates off: kube-apiserver waits for its informer of LeaseCandidates, which that group version serves, and is never ready without it"
 type ControlPlaneSpec struct {
 	// version is the Kubernetes version, vMAJOR.MINOR.PATCH, any patch of a minor Lodia runs.
-	// The minor never decreases; Lodia upgrades one minor at a time towards it.
+	// Lodia upgrades one minor at a time towards it.
+	// The minor may go back to that of status.target.version, which gives up a step that has not moved the target yet, and never below it.
 	// +required
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=16
 	// +kubebuilder:validation:Pattern=`^v1\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`
-	// +kubebuilder:validation:XValidation:rule="int(self.split('.')[1]) >= int(oldSelf.split('.')[1])",message="the Kubernetes minor version cannot decrease"
 	Version string `json:"version,omitempty"`
 
 	// highAvailability runs every component with more than one replica, spread by FailureTolerance, and etcd with three members.
@@ -235,6 +236,7 @@ type LoadBalancerEndpoint struct {
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:XValidation:rule="!format.qualifiedName().validate(self).hasValue()",message="must be a qualified name, as the loadBalancerClass of a Service is"
 	LoadBalancerClass string `json:"loadBalancerClass,omitempty"`
 
 	// loadBalancerSourceRanges limit who may connect to either load balancer.
@@ -247,6 +249,7 @@ type LoadBalancerEndpoint struct {
 	// annotations are added to the API server's Service alone; what konnectivity's load balancer needs too, such as an internal scheme, goes into konnectivity.annotations.
 	// +optional
 	// +kubebuilder:validation:MaxProperties=32
+	// +kubebuilder:validation:XValidation:rule="self.all(k, !format.qualifiedName().validate(k.lowerAscii()).hasValue())",message="a key must be a qualified name in any case, as the key of an annotation is"
 	Annotations map[string]string `json:"annotations,omitempty"`
 
 	// konnectivity configures the load balancer of konnectivity's own Service, <ControlPlane>-konnectivity, which the agents dial; its loadBalancerClass and loadBalancerSourceRanges are the ones above.
@@ -263,6 +266,7 @@ type KonnectivityLoadBalancer struct {
 	// annotations are added to konnectivity's Service.
 	// +optional
 	// +kubebuilder:validation:MaxProperties=32
+	// +kubebuilder:validation:XValidation:rule="self.all(k, !format.qualifiedName().validate(k.lowerAscii()).hasValue())",message="a key must be a qualified name in any case, as the key of an annotation is"
 	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
@@ -277,18 +281,24 @@ type NodePortEndpoint struct{}
 
 // Networking holds the tenant cluster's address ranges.
 type Networking struct {
-	// serviceCIDRs are the ranges Services get addresses from; the first address of the first range is the kubernetes Service, the tenth CoreDNS.
+	// serviceCIDRs are the ranges Services get addresses from: one, or one of each IP family.
+	// The first address of the first range is the kubernetes Service, the tenth CoreDNS.
 	// +required
 	// +listType=atomic
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=2
+	// +kubebuilder:validation:XValidation:rule="!isCIDR(self[0]) || cidr(self[0]).prefixLength() <= (cidr(self[0]).ip().family() == 4 ? 28 : 124)",message="the first service range needs at least 16 addresses: its tenth is CoreDNS's"
+	// +kubebuilder:validation:XValidation:rule="self.all(c, !isCIDR(c) || cidr(c).ip().family() == 4 || cidr(c).prefixLength() >= 64)",message="an IPv6 service range must be a /64 or smaller: the API server gives no Service an address of a larger one"
+	// +kubebuilder:validation:XValidation:rule="size(self) < 2 || !self.all(c, isCIDR(c)) || cidr(self[0]).ip().family() != cidr(self[1]).ip().family()",message="two ranges must be of two IP families"
 	ServiceCIDRs []CIDR `json:"serviceCIDRs,omitempty"`
 
-	// podCIDRs are the ranges node CIDRs are allocated from: a /24 of IPv4 or a /64 of IPv6 for each node, unless controllerManager.extraArgs sets another mask, so a /16 ends at 256 nodes.
+	// podCIDRs are the ranges node CIDRs are allocated from: one, or one of each IP family.
+	// A node gets a /24 of IPv4 or a /64 of IPv6, unless controllerManager.extraArgs sets another mask, so a /16 ends at 256 nodes.
 	// +required
 	// +listType=atomic
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=2
+	// +kubebuilder:validation:XValidation:rule="size(self) < 2 || !self.all(c, isCIDR(c)) || cidr(self[0]).ip().family() != cidr(self[1]).ip().family()",message="two ranges must be of two IP families"
 	PodCIDRs []CIDR `json:"podCIDRs,omitempty"`
 
 	// clusterDomain is the cluster's DNS domain.
@@ -344,7 +354,7 @@ type APIServer struct {
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['bind-address', 'emulated-version', 'emulation-forward-compatible', 'enable-logs-handler', 'etcd-prefix', 'etcd-servers-overrides', 'min-compatibility-version', 'request-timeout', 'runtime-config-emulation-forward-compatible', 'shutdown-send-retry-after'])",message="Lodia relies on this flag's default"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['admission-control', 'anonymous-auth', 'apiserver-count', 'authorization-config', 'authorization-policy-file', 'authorization-webhook-cache-authorized-ttl', 'authorization-webhook-cache-unauthorized-ttl', 'authorization-webhook-config-file', 'authorization-webhook-version', 'cert-dir', 'contention-profiling', 'service-account-key-file', 'service-account-signing-key-file'] || a.name.startsWith('oidc-'))",message="this flag conflicts with one Lodia sets"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name == 'debug-socket-path')",message="this flag has the component write to its filesystem, whose root is read-only, and the pod holds no volume for it"
-	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['admission-control-config-file', 'allow-metric-labels-manifest', 'kubelet-certificate-authority', 'tls-sni-cert-key', 'token-auth-file', 'tracing-config-file'] || a.name.startsWith('authentication-token-webhook-'))",message="this flag names a file, or acts only with one, and the pod holds no file a tenant chooses"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['admission-control-config-file', 'allow-metric-labels-manifest', 'kubelet-certificate-authority', 'storage-compression-config', 'tls-sni-cert-key', 'token-auth-file', 'tracing-config-file'] || a.name.startsWith('authentication-token-webhook-'))",message="this flag names a file, or acts only with one, and the pod holds no file a tenant chooses"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name.startsWith('audit-'))",message="Lodia renders audit from spec.apiServer.audit, and offers no other audit flag"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['peer-advertise-ip', 'peer-advertise-port', 'peer-ca-file'])",message="the mixed-version proxy would reach every replica of the API server at the one address Lodia advertises for all of them"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['help', 'version'])",message="this flag makes the component exit, or report another version than the one it runs"
@@ -419,7 +429,7 @@ type Component struct {
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['allocate-node-cidrs', 'authentication-kubeconfig', 'authorization-kubeconfig', 'bind-address', 'client-ca-file', 'cluster-cidr', 'cluster-name', 'cluster-signing-kubelet-client-cert-file', 'cluster-signing-kubelet-client-key-file', 'feature-gates', 'kubeconfig', 'leader-elect', 'leader-elect-lease-duration', 'leader-elect-renew-deadline', 'leader-elect-resource-lock', 'leader-elect-resource-name', 'leader-elect-resource-namespace', 'leader-elect-retry-period', 'node-monitor-grace-period', 'node-monitor-period', 'requestheader-client-ca-file', 'root-ca-file', 'service-cluster-ip-range', 'use-service-account-credentials'])",message="Lodia sets this flag"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['authorization-always-allow-paths', 'cidr-allocator-type', 'emulated-version', 'min-compatibility-version', 'secure-port'])",message="Lodia relies on this flag's default"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['cluster-signing-cert-file', 'cluster-signing-key-file', 'master', 'service-account-private-key-file'])",message="this flag conflicts with one Lodia sets"
-	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['allow-metric-labels-manifest', 'cloud-config', 'cluster-signing-kube-apiserver-client-cert-file', 'cluster-signing-kube-apiserver-client-key-file', 'cluster-signing-kubelet-serving-cert-file', 'cluster-signing-kubelet-serving-key-file', 'cluster-signing-legacy-unknown-cert-file', 'cluster-signing-legacy-unknown-key-file', 'leader-migration-config', 'pv-recycler-pod-template-filepath-hostpath', 'pv-recycler-pod-template-filepath-nfs', 'tls-cert-file', 'tls-private-key-file', 'tls-sni-cert-key'])",message="this flag names a file, and the pod holds no file a tenant chooses"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['allow-metric-labels-manifest', 'cloud-config', 'cluster-signing-kube-apiserver-client-cert-file', 'cluster-signing-kube-apiserver-client-key-file', 'cluster-signing-kubelet-serving-cert-file', 'cluster-signing-kubelet-serving-key-file', 'cluster-signing-legacy-unknown-cert-file', 'cluster-signing-legacy-unknown-key-file', 'leader-migration-config', 'pv-recycler-pod-template-filepath-hostpath', 'pv-recycler-pod-template-filepath-nfs', 'service-serving-signer-cert', 'service-serving-signer-key', 'service-serving-trust-bundle', 'tls-cert-file', 'tls-private-key-file', 'tls-sni-cert-key'])",message="this flag names a file, and the pod holds no file a tenant chooses"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['cert-dir', 'enable-hostpath-provisioner'])",message="this flag has the component write to its filesystem, whose root is read-only, and the pod holds no volume for it"
 	// +kubebuilder:validation:XValidation:rule="self.all(a, !(a.name in ['node-cidr-mask-size', 'node-cidr-mask-size-ipv4', 'node-cidr-mask-size-ipv6']) || a.value.matches('^[1-9][0-9]*$'))",message="a node mask size is a positive decimal number without a sign or a leading zero, since kube-controller-manager reads 024 as octal and 0 as unset"
 	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'node-cidr-mask-size-ipv4' || int(a.value) <= 32)",message="node-cidr-mask-size-ipv4 is at most 32, the length of an IPv4 address: kube-controller-manager allocates no node range from a longer mask, and says nothing"
@@ -535,7 +545,7 @@ type KubeProxy struct {
 	// +kubebuilder:default=true
 	Enabled *bool `json:"enabled,omitempty"`
 
-	// mode is iptables, nftables or ipvs.
+	// mode is iptables or nftables.
 	// +optional
 	// +kubebuilder:default=iptables
 	Mode ProxyMode `json:"mode,omitempty"`
@@ -562,7 +572,7 @@ type KubeProxyConntrack struct {
 }
 
 // ProxyMode is kube-proxy's mode.
-// +kubebuilder:validation:Enum=iptables;nftables;ipvs
+// +kubebuilder:validation:Enum=iptables;nftables
 type ProxyMode string
 
 // CoreDNS configures cluster DNS.
@@ -832,7 +842,7 @@ type Target struct {
 	// +optional
 	DatastoreClass DatastoreClassGeneration `json:"datastoreClass,omitzero"`
 
-	// scheduleTime is when a change Lodia initiates may roll: while it waits for the window, the window's next start; while it waits for a slot of the fleet, when it became eligible, in its window, Ready and with every member of its etcd, which orders the queue.
+	// scheduleTime is when a change Lodia initiates may roll: while it waits for the window, the window's next start; while it waits for a slot of the fleet, the time from which it has waited for nothing else, which orders the queue.
 	// +optional
 	ScheduleTime *metav1.Time `json:"scheduleTime,omitempty"`
 }
@@ -846,6 +856,7 @@ type KubernetesStatus struct {
 	Version string `json:"version,omitempty"`
 
 	// upgrade is present from the moment a version change starts, a patch moving the target or a minor step passing its preflight, until every component and the addons run target.version.
+	// It ends early when spec.version goes back to the target's minor before the step has moved the target.
 	// +optional
 	Upgrade UpgradeStatus `json:"upgrade,omitzero"`
 }

@@ -307,6 +307,7 @@ func TestTheStoresRefusalsHold(t *testing.T) {
 		{"an expired token", http.StatusBadRequest, "ExpiredToken"},
 		{"a token that is no token", http.StatusBadRequest, "InvalidToken"},
 		{"a bucket the region's constraint refuses", http.StatusBadRequest, "IllegalLocationConstraintException"},
+		{"a gateway without GetBucketVersioning", http.StatusNotImplemented, "NotImplemented"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			clean(t)
@@ -340,7 +341,6 @@ func TestAListingAnsweredWith400IsRefused(t *testing.T) {
 		refused               bool
 	}{
 		{"ListObjectsV2", "", failure{http.StatusBadRequest, "InvalidArgument"}, true},
-		{"ListObjectsV2", "", failure{http.StatusBadRequest, "InvalidRequest"}, true},
 		{"ListObjectVersions", "Enabled", failure{http.StatusBadRequest, "InvalidArgument"}, true},
 		{"ListMultipartUploads", "", failure{http.StatusBadRequest, "InvalidArgument"}, true},
 		{"ListObjectsV2", "", failure{http.StatusInternalServerError, "InternalError"}, false},
@@ -567,6 +567,17 @@ func TestAnAnswerThatIsNotTheListingAskedIsRefused(t *testing.T) {
 				l.refusedAndUntouched(t, f, progress, err, found)
 			})
 		}
+	}
+}
+
+func TestAnEmptyPageThatSaysThatMoreFollowIsRefused(t *testing.T) {
+	for _, l := range listings {
+		t.Run(l.name, func(t *testing.T) {
+			f := l.store(t)
+			f.page = 0
+			_, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
+			refused(t, err, "ListingIncomplete")
+		})
 	}
 }
 
@@ -1015,6 +1026,12 @@ func sendFailure(cause error) error {
 }
 
 func TestASendFailureIsQuotedWithoutItsAddresses(t *testing.T) {
+	lookup := func(port int) error {
+		return &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{
+			Err:  fmt.Sprintf("read udp 10.0.0.7:%d->10.96.0.10:53: read: connection refused", port),
+			Name: "store.example.com", Server: "10.96.0.10:53", IsTemporary: true,
+		}}
+	}
 	for _, c := range []struct {
 		name  string
 		cause [2]error
@@ -1028,6 +1045,7 @@ func TestASendFailureIsQuotedWithoutItsAddresses(t *testing.T) {
 			&net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.IPv4(52, 216, 1, 9), Port: 443}, Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)},
 			&net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.IPv4(52, 216, 4, 33), Port: 443}, Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)},
 		}, "dial tcp: connect: connection refused"},
+		{"a refused lookup", [2]error{lookup(40312), lookup(40978)}, "dial tcp: lookup store.example.com on 10.96.0.10:53: temporary failure in name resolution"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			first, second := sendFailure(c.cause[0]), sendFailure(c.cause[1])
@@ -1057,6 +1075,13 @@ func TestARefusedConnectionIsQuotedWithoutTheStoresAddress(t *testing.T) {
 		if got := objectstore.Quote(err); got != "dial tcp: connect: connection refused" {
 			t.Errorf("Quote is %q, want the network error without its address", got)
 		}
+	}
+}
+
+func TestAHostThatDoesNotExistIsQuotedAsSuch(t *testing.T) {
+	err := sendFailure(&net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "store.example.com", Server: "10.96.0.10:53", IsNotFound: true}})
+	if got, want := objectstore.Quote(err), "dial tcp: lookup store.example.com on 10.96.0.10:53: no such host"; got != want {
+		t.Errorf("Quote is %q, want %q", got, want)
 	}
 }
 
@@ -1112,12 +1137,12 @@ func TestAKeysFailureIsQuotedByItsCodeAndMessageAlone(t *testing.T) {
 	}
 }
 
-func TestAKeysRefusalNamesItsFirstKeyAndNoCount(t *testing.T) {
+func TestAKeysRefusalNamesTheFirstKeyByNameAndNoCount(t *testing.T) {
 	clean(t)
 	f := newFakeS3(t)
 	first, second := ownPrefix+"/v2/Full-00000000-00000010-1", ownPrefix+"/v2/Incr-00000011-00000020-2"
 	f.put(first, second, ownPrefix+"/v2/Incr-00000021-00000030-3")
-	f.keyErrors[first], f.keyErrors[second] = "AccessDenied", "AccessDenied"
+	f.keyErrors[first], f.keyErrors[second], f.backwards = "AccessDenied", "AccessDenied", true
 	want := "AccessDenied: keys were not deleted, the first refused " + first + ": the fake store answers AccessDenied"
 	for i, count := range []string{"2", "1"} {
 		_, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
@@ -1130,6 +1155,23 @@ func TestAKeysRefusalNamesItsFirstKeyAndNoCount(t *testing.T) {
 		}
 		if i == 0 {
 			delete(f.keyErrors, second)
+		}
+	}
+}
+
+func TestAKeysRefusalNamesTheSameVersionInWhateverOrderTheStoreAnswers(t *testing.T) {
+	clean(t)
+	f := newFakeS3(t)
+	f.versioning = "Enabled"
+	key := ownPrefix + "/v2/Full-00000000-00000010-1"
+	f.put(key, key)
+	f.keyErrors[key] = "AccessDenied"
+	for _, backwards := range []bool{false, true} {
+		f.backwards = backwards
+		_, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
+		refused(t, err, "AccessDenied")
+		if want := "the first refused " + key + " version v1: "; !strings.Contains(err.Error(), want) {
+			t.Errorf("answered backwards: %t, the refusal says %q, want %q in it", backwards, err, want)
 		}
 	}
 }
@@ -1288,6 +1330,7 @@ func TestAKeysAnswerKeepsItsRequestsIDsForTheLogAndOutOfTheQuote(t *testing.T) {
 	}{
 		{"InternalError", false},
 		{"AccessDenied", true},
+		{"InvalidRequest", true},
 	} {
 		t.Run(c.code, func(t *testing.T) {
 			clean(t)

@@ -26,7 +26,7 @@ ControlPlaneSpec is what the owner of the cluster wants.
 
 | Field | Type | |
 | --- | --- | --- |
-| `version` **required** | string | The Kubernetes version, vMAJOR.MINOR.PATCH, any patch of a minor Lodia runs. The minor never decreases; Lodia upgrades one minor at a time towards it. |
+| `version` **required** | string | The Kubernetes version, vMAJOR.MINOR.PATCH, any patch of a minor Lodia runs. Lodia upgrades one minor at a time towards it. The minor may go back to that of status.target.version, which gives up a step that has not moved the target yet, and never below it. |
 | `highAvailability` | [HighAvailability](#highavailability) | Runs every component with more than one replica, spread by FailureTolerance, and etcd with three members. |
 | `datastoreClassName` | string | Names the DatastoreClass the tenant's own etcd is built from; absent, the default class. |
 | `endpoint` **required** | [Endpoint](#endpoint) | How nodes, people and pods reach the API server. |
@@ -137,8 +137,8 @@ Networking holds the tenant cluster's address ranges.
 
 | Field | Type | |
 | --- | --- | --- |
-| `serviceCIDRs` **required** | list of [CIDR](#cidr) | The ranges Services get addresses from; the first address of the first range is the kubernetes Service, the tenth CoreDNS. |
-| `podCIDRs` **required** | list of [CIDR](#cidr) | The ranges node CIDRs are allocated from: a /24 of IPv4 or a /64 of IPv6 for each node, unless controllerManager.extraArgs sets another mask, so a /16 ends at 256 nodes. |
+| `serviceCIDRs` **required** | list of [CIDR](#cidr) | The ranges Services get addresses from: one, or one of each IP family. The first address of the first range is the kubernetes Service, the tenth CoreDNS. |
+| `podCIDRs` **required** | list of [CIDR](#cidr) | The ranges node CIDRs are allocated from: one, or one of each IP family. A node gets a /24 of IPv4 or a /64 of IPv6, unless controllerManager.extraArgs sets another mask, so a /16 ends at 256 nodes. |
 | `clusterDomain` | [Hostname](#hostname) | The cluster's DNS domain. Default: `cluster.local`. |
 
 ### APIServer
@@ -426,7 +426,7 @@ KubeProxy configures kube-proxy.
 | Field | Type | |
 | --- | --- | --- |
 | `enabled` | boolean | False for CNIs that replace kube-proxy. Default: `true`. |
-| `mode` | [ProxyMode](#proxymode) | iptables, nftables or ipvs. Default: `iptables`. One of iptables, nftables, ipvs. |
+| `mode` | [ProxyMode](#proxymode) | iptables or nftables. Default: `iptables`. One of iptables, nftables. |
 | `healthzBindAddress` | string | The IP address and the port kube-proxy serves its health check on, as kube-proxy takes them, an IPv6 address in brackets: beyond loopback for cloud load balancers; 127.0.0.1:10256 by default. |
 | `conntrack` | [KubeProxyConntrack](#kubeproxyconntrack) | Configures kube-proxy's connection tracking. |
 
@@ -590,7 +590,7 @@ Target is the state Lodia rolls towards now.
 | `version` | string | The Kubernetes version the API server rolls to now: one minor at a time towards spec.version, and with maintenance.autoUpdate.kubernetesVersion the newest patch of that minor, moved in the window. |
 | `operatorRevision` | string | The operator revision this tenant may be rendered with: the operator's build version and a digest of its rendering configuration, compared for equality only. |
 | `datastoreClass` | [DatastoreClassGeneration](#datastoreclassgeneration) | The UID and generation of the DatastoreClass that status.datastore.classRef names which the Etcd may run: an edit of the class, or a class created again under its name, reaches the Etcd once it is granted, in the window. |
-| `scheduleTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When a change Lodia initiates may roll: while it waits for the window, the window's next start; while it waits for a slot of the fleet, when it became eligible, in its window, Ready and with every member of its etcd, which orders the queue. |
+| `scheduleTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When a change Lodia initiates may roll: while it waits for the window, the window's next start; while it waits for a slot of the fleet, the time from which it has waited for nothing else, which orders the queue. |
 
 ### DatastoreClassGeneration
 
@@ -608,7 +608,7 @@ KubernetesStatus is the running version and the upgrade in progress.
 | Field | Type | |
 | --- | --- | --- |
 | `version` | string | The oldest of the versions the components and the addons report, and absent until all of them do. |
-| `upgrade` | [UpgradeStatus](#upgradestatus) | Present from the moment a version change starts, a patch moving the target or a minor step passing its preflight, until every component and the addons run target.version. |
+| `upgrade` | [UpgradeStatus](#upgradestatus) | Present from the moment a version change starts, a patch moving the target or a minor step passing its preflight, until every component and the addons run target.version. It ends early when spec.version goes back to the target's minor before the step has moved the target. |
 
 ### UpgradeStatus
 
@@ -896,7 +896,7 @@ EtcdBackup is continuous snapshots to object storage.
 | Field | Type | |
 | --- | --- | --- |
 | `store` **required** | [BackupStore](#backupstore) | The bucket. |
-| `fullSnapshotSchedule` | [CronSchedule](#cronschedule) | A cron expression as etcd.defragmentationSchedule takes it. Default: `0 0 * * *`. |
+| `fullSnapshotSchedule` | [CronSchedule](#cronschedule) | A cron expression as etcd.defragmentationSchedule takes it, of a day that comes. Default: `0 0 * * *`. |
 | `deltaSnapshotPeriodSeconds` | integer | How often a delta snapshot is taken: a member restored from the store loses the writes after the last one. 0 takes none, so it loses all since the last full snapshot. Default: `300`. At least 0. |
 | `retention` | [BackupRetention](#backupretention) | How many full snapshots are kept; without it the newest 7, etcd-druid's default. |
 

@@ -17,6 +17,7 @@ import (
 
 const (
 	probeTimeout = time.Second
+	askTimeout   = dialTimeout + attemptTimeout + probeTimeout
 	maxAnswer    = 1024
 
 	askLive  byte = 'l'
@@ -99,15 +100,15 @@ func (s checkSide) Close() error {
 }
 
 func Live(ctx context.Context, socket string) error {
-	return ask(ctx, socket, askLive, probeTimeout)
+	return ask(ctx, socket, askLive)
 }
 
 func Ready(ctx context.Context, socket string) error {
-	return ask(ctx, socket, askReady, dialTimeout+attemptTimeout+probeTimeout)
+	return ask(ctx, socket, askReady)
 }
 
-func ask(ctx context.Context, socket string, question byte, timeout time.Duration) error {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+func ask(ctx context.Context, socket string, question byte) error {
+	ctx, cancel := context.WithTimeout(ctx, askTimeout)
 	defer cancel()
 	c, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	if err != nil {

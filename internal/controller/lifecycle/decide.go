@@ -27,7 +27,7 @@ type facts struct {
 	cp *lodiav1alpha1.ControlPlane
 	// rollouts are the Deployments of the components, by component, and the etcd by Etcd.
 	rollouts map[string]workloads.Rollout
-	// backup is the one of the minor that backupMinor names, nil while it does not exist.
+	// backup is the pre-upgrade Backup of the upgrade on record, nil while it does not exist.
 	backup *lodiav1alpha1.Backup
 	// class is the present generation of the class that the Etcd runs, noClass where that is gone.
 	class    lodiav1alpha1.DatastoreClassGeneration
@@ -267,6 +267,11 @@ func (f facts) versionChange() change {
 	cp := f.cp
 	want := cp.Spec.Version
 	c := change{target: targetOf(cp), upgrade: upgradeOf(cp), class: f.classTarget()}
+	ahead, _ := versions.MinorsAhead(c.target, want)
+	// An edit back to the target's minor gives up the step, also where that minor is one Lodia no longer runs.
+	if ahead == 0 && c.upgrade != nil && recorded(c.upgrade.Step) {
+		c.upgrade = nil
+	}
 	if _, ok := versions.For(want); !ok {
 		c.unsupported = fmt.Sprintf("spec.version %s is not of a minor Lodia runs: %s", want, strings.Join(versions.Minors(), ", "))
 		c.settle(f)
@@ -276,16 +281,12 @@ func (f facts) versionChange() change {
 		c.target = want
 		return c
 	}
-	ahead, ok := versions.MinorsAhead(c.target, want)
 	switch {
-	// CEL keeps spec's minor from decreasing, so this is a hand-edited status, and a minor is never rolled back.
-	case !ok || ahead < 0:
-		c.unsupported = fmt.Sprintf("spec.version %s is an older minor than the target %s, which stays", want, c.target)
-		c.settle(f)
 	case ahead > 0:
 		f.minorStep(&c)
+	// The schema keeps spec.version from an older minor than the target's, and no minor is ever rolled back.
 	// With patch updates the target only moves up: one may have taken it past spec.version.
-	case want != c.target && (!patchUpdates(cp) || versions.Newer(want, c.target)):
+	case ahead == 0 && want != c.target && (!patchUpdates(cp) || versions.Newer(want, c.target)):
 		c.upgrade = moved(c.upgrade, f.now)
 		c.target = want
 		c.settle(f)
@@ -383,10 +384,10 @@ func (f facts) minorStep(c *change) {
 		}
 		if c.upgrade.Step == lodiav1alpha1.UpgradeStepRehearsal || !passedAt(cp, next) {
 			c.upgrade = &lodiav1alpha1.UpgradeStatus{Step: lodiav1alpha1.UpgradeStepRehearsal, StartTime: c.upgrade.StartTime}
-			f.rehearse(c, next, nextMinor)
+			f.rehearse(c, next)
 			return
 		}
-		f.takeBackup(c, next, nextMinor)
+		f.takeBackup(c, next)
 		return
 	case c.upgrade != nil:
 		c.settle(f)
@@ -428,16 +429,16 @@ func (f facts) minorStep(c *change) {
 		return
 	}
 	c.upgrade = &lodiav1alpha1.UpgradeStatus{Step: lodiav1alpha1.UpgradeStepRehearsal, StartTime: metav1.NewTime(f.now).Rfc3339Copy()}
-	f.rehearse(c, next, nextMinor)
+	f.rehearse(c, next)
 }
 
 const noRehearsal = "no rehearsal ran: fleet.maxConcurrentRehearsals is 0"
 
-func (f facts) rehearse(c *change, next, minor string) {
+func (f facts) rehearse(c *change, next string) {
 	cp := f.cp
 	if f.rehearsals == 0 || passedAt(cp, next) {
 		c.upgrade = &lodiav1alpha1.UpgradeStatus{Step: lodiav1alpha1.UpgradeStepBackup, StartTime: c.upgrade.StartTime}
-		f.takeBackup(c, next, minor)
+		f.takeBackup(c, next)
 		return
 	}
 	rehearsed := rehearsedAbout(cp, next)
@@ -472,18 +473,18 @@ func notInTable(minor string) string {
 	return fmt.Sprintf("the next minor, %s, is not one Lodia runs: %s", minor, strings.Join(versions.Minors(), ", "))
 }
 
-func (f facts) takeBackup(c *change, next, minor string) {
-	name := lodiav1alpha1.PreUpgradeBackupName(f.cp.Name, minor, f.cp.UID)
-	if f.backup == nil {
+func (f facts) takeBackup(c *change, next string) {
+	name, taken := backupName(f.cp, c.target, c.upgrade), f.backupOf(*c)
+	if taken == nil {
 		c.createBackup = name
 		c.backup = fmt.Sprintf("the Backup %s is being created before the target moves to %s", name, next)
 		return
 	}
-	if !f.backup.DeletionTimestamp.IsZero() {
+	if !taken.DeletionTimestamp.IsZero() {
 		c.backup = fmt.Sprintf("the Backup %s is being deleted, and another is taken once it is gone", name)
 		return
 	}
-	ready := meta.FindStatusCondition(f.backup.Status.Conditions, lodiav1alpha1.ConditionReady)
+	ready := backupReady(taken)
 	switch {
 	case completed(ready), noBackupStore(ready):
 		if c.failure(f.cp) == "" {
@@ -508,24 +509,24 @@ func noBackupStore(ready *metav1.Condition) bool {
 	return ready != nil && ready.Status == metav1.ConditionFalse && ready.Reason == lodiav1alpha1.ReasonNoBackupStore
 }
 
-// backupMinor names the minor whose Backup the pass reads: that of the upgrade under way, or of the next step, also where this pass starts it.
-func (f facts) backupMinor() string {
-	cp := f.cp
-	target, upgrade := targetOf(cp), upgradeOf(cp)
-	if target == "" {
+// backupName names the pre-upgrade Backup of upgrade: while its step is recorded, target is still at the minor before.
+func backupName(cp *lodiav1alpha1.ControlPlane, target string, upgrade *lodiav1alpha1.UpgradeStatus) string {
+	if upgrade == nil {
 		return ""
 	}
-	targetMinor, _ := versions.Minor(target)
-	ahead, ok := versions.MinorsAhead(target, cp.Spec.Version)
-	later := ok && ahead > 0
-	if upgrade != nil && !recorded(upgrade.Step) && (!later || !f.allAt(target)) {
-		return targetMinor
+	minor, _ := versions.Minor(target)
+	if recorded(upgrade.Step) {
+		minor, _ = versions.Next(minor)
 	}
-	if !later {
-		return ""
+	return lodiav1alpha1.PreUpgradeBackupName(cp.Name, minor, cp.UID, upgrade.StartTime)
+}
+
+// backupOf is the Backup of c's upgrade, and nil for one that this pass begins: f.backup is then of the upgrade before.
+func (f facts) backupOf(c change) *lodiav1alpha1.Backup {
+	if f.backup == nil || f.backup.Name != backupName(f.cp, c.target, c.upgrade) {
+		return nil
 	}
-	next, _ := versions.Next(targetMinor)
-	return next
+	return f.backup
 }
 
 // oldest is the oldest version that a part reports, and empty until every one of them reports its own.
@@ -667,18 +668,19 @@ func (c change) upgradingMessage(f facts, rolling []string) string {
 	if len(rolling) > 0 {
 		message += ": " + strings.Join(rolling, "; ")
 	}
-	if ready := backupReady(f.backup); noBackupStore(ready) && !f.backup.CreationTimestamp.Time.Before(c.upgrade.StartTime.Add(-contract.ClockSkew)) {
+	taken := f.backupOf(c)
+	if taken == nil {
+		return message
+	}
+	if ready := backupReady(taken); noBackupStore(ready) {
 		message += "; no pre-upgrade Backup was taken: " + ready.Message
 	}
-	if f.rehearsals == 0 && f.backup != nil && !f.backup.CreationTimestamp.Time.Before(c.upgrade.StartTime.Add(-contract.ClockSkew)) && !passedAt(f.cp, c.target) {
+	if f.rehearsals == 0 && !passedAt(f.cp, c.target) {
 		message += "; " + noRehearsal
 	}
 	return message
 }
 
 func backupReady(backup *lodiav1alpha1.Backup) *metav1.Condition {
-	if backup == nil {
-		return nil
-	}
 	return meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionReady)
 }
