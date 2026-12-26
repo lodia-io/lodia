@@ -107,13 +107,13 @@ type timed struct {
 func (r *SampleReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(SampleName).
-		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: sampleTimeout}).
+		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: sampleTimeout, RateLimiter: consistency.BackOff()}).
 		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(predicate.Funcs{UpdateFunc: func(event.UpdateEvent) bool { return false }})).
 		Complete(r)
 }
 
-// Reconcile returns no error on any path: beside one, controller-runtime drops RequeueAfter and comes back by a backoff of 5 ms to 1000 s
-// (https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.2/pkg/internal/controller/controller.go#L486-L497, https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.2/pkg/controller/controller.go#L270-L273).
+// Reconcile returns no error on any path: beside one, controller-runtime drops RequeueAfter, and the pass comes back by the back-off
+// (https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.2/pkg/internal/controller/controller.go#L486-L497).
 func (r *SampleReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	start := r.Clock.Now()
 	// Begin can outlast sampleEvery, and for a RequeueAfter that is not positive controller-runtime would not come back

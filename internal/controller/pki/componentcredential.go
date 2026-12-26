@@ -98,7 +98,7 @@ func (r *ComponentCredentialReconciler) SetupWithManager(mgr ctrl.Manager, worke
 		Named(componentCredentialName).
 		For(&lodiav1alpha1.ComponentCredential{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&lodiav1alpha1.ControlPlane{}, r.controlPlaneEvents()).
-		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
+		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute, RateLimiter: consistency.BackOff()}).
 		Complete(r)
 }
 

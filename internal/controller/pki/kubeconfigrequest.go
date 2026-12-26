@@ -90,7 +90,7 @@ func (r *KubeconfigRequestReconciler) SetupWithManager(mgr ctrl.Manager, workers
 		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, secret client.Object) []reconcile.Request {
 			return r.requestsOf(ctx, secret.GetNamespace(), secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel])
 		}), builder.WithPredicates(inputs)).
-		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
+		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute, RateLimiter: consistency.BackOff()}).
 		Complete(r)
 }
 

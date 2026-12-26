@@ -334,6 +334,11 @@ func (u *unstarted) GetControllerOptions() config.Controller {
 func (u *unstarted) GetLogger() logr.Logger                         { return logr.Discard() }
 func (u *unstarted) GetRESTMapper() meta.RESTMapper                 { return nil }
 func (u *unstarted) GetEventRecorder(string) recorder.EventRecorder { return nil }
+func (u *unstarted) GetFieldIndexer() client.FieldIndexer           { return u }
+
+func (u *unstarted) IndexField(context.Context, client.Object, string, client.IndexerFunc) error {
+	return nil
+}
 
 func (u *unstarted) Add(r manager.Runnable) error {
 	u.added = append(u.added, r)
@@ -342,13 +347,11 @@ func (u *unstarted) Add(r manager.Runnable) error {
 
 func TestAPassThatFailedComesBackAfterASecondDoublingToAMinute(t *testing.T) {
 	mgr := &unstarted{managerOf: managerOf{cache: cacheOf{}, reader: &liveSecrets{}}}
-	c := controllersOf(t, mgr, Inputs{Config: DefaultConfig()})
-	for _, r := range []interface {
-		SetupWithManager(ctrl.Manager, int) error
-	}{c.controlPlane, c.tenant, c.health, c.rehearsal, c.backupRehearsal} {
-		if err := r.SetupWithManager(mgr, 1); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := Setup(mgr, Inputs{Config: DefaultConfig(), Version: "v1.0.0"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(mgr.added) == 0 {
+		t.Fatal("the operator set up no controller")
 	}
 	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, time.Minute, time.Minute}
 	for _, runnable := range mgr.added {
