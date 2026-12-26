@@ -139,7 +139,7 @@ func (r *RehearsalReconciler) sweep(ctx context.Context, cp, stored *lodiav1alph
 	case err != nil:
 		return ctrl.Result{}, err
 	}
-	took := r.Clock.Since(pod.CreationTimestamp.Time).Round(time.Second)
+	took := duration.HumanDuration(r.Clock.Since(pod.CreationTimestamp.Time))
 	if len(s.stopping) > 0 {
 		return r.conclude(ctx, cp, stored, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonListFailed,
 			fmt.Sprintf("through the copy at %s: %s", version, findings(s.stopping))+s.reports())
