@@ -24,14 +24,18 @@ func TestAMemberThatDoesNotStartIsNamedAndLookedAtEverMoreRarely(t *testing.T) {
 	const (
 		cp    = "unstarted"
 		list  = "list PodList"
-		short = "Etcd unstarted-etcd has 0 of 1 members ready"
+		one   = "Etcd unstarted-etcd has quorum, 1 of 3 members ready"
+		two   = "Etcd unstarted-etcd has quorum, 2 of 3 members ready"
+		whole = "Etcd unstarted-etcd has quorum, 3 of 3 members ready"
 		full  = "0/3 nodes are available: 3 Insufficient memory."
 		image = `Back-off pulling image "registry.example/etcd-wrapper:v0.7.0"`
 	)
 	createClass(t, newClass(cp, "Retain"))
-	r := classTenant(t, ns, cp, cp)
+	r := classTenant(t, ns, cp, cp, func(cp *lodiav1alpha1.ControlPlane) {
+		cp.Spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}
+	})
 	var live testenv.Requests
-	pass := func(when string, r *controlplane.Reconciler, later time.Duration, lists int, message string) ctrl.Result {
+	pass := func(when string, r *controlplane.Reconciler, later time.Duration, lists int, message string) (again time.Duration) {
 		t.Helper()
 		live.Take()
 		r.Datastore.Reader = live.Server(k8s)
@@ -47,38 +51,44 @@ func TestAMemberThatDoesNotStartIsNamedAndLookedAtEverMoreRarely(t *testing.T) {
 		if listed != lists || ready.Message != message {
 			t.Errorf("%s a pass listed the members %d times and says %q, want %d and %q", when, listed, ready.Message, lists, message)
 		}
-		return result
+		return result.RequeueAfter
 	}
-	pod, err := druidtest.MemberPod(t.Context(), k8s, ns, cp, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	says := func(change func(*corev1.PodStatus)) {
+	within := func(most, again time.Duration) {
 		t.Helper()
-		pod.Status.Conditions, pod.Status.ContainerStatuses = nil, nil
-		change(&pod.Status)
-		if err := k8s.Status().Update(t.Context(), pod); err != nil {
-			t.Fatal(err)
+		if again <= 0 || again > most {
+			t.Errorf("the pass comes back in %s, want within %s", again, most)
 		}
 	}
-	says(func(s *corev1.PodStatus) {
-		s.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable, Message: full}}
-	})
-	pass("while every member is ready", r, 0, 0, "Etcd unstarted-etcd has quorum, 1 of 1 members ready")
+	var pods []*corev1.Pod
+	for ordinal := range 3 {
+		pod, err := druidtest.MemberPod(t.Context(), k8s, ns, cp, ordinal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pods = append(pods, pod)
+	}
+	members := func(ready int32, statuses ...corev1.PodStatus) {
+		t.Helper()
+		setEtcdStatus(t, ns, cp, druidtest.Members(3, ready))
+		for i, status := range statuses {
+			pod, status := pods[int(ready)+i], status.DeepCopy()
+			pod.Status.Conditions, pod.Status.ContainerStatuses = status.Conditions, status.ContainerStatuses
+			if err := k8s.Status().Update(t.Context(), pod); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	unscheduled := corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable, Message: full}}}
+	pulls := corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "main", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: image}}}}}
+	members(3)
+	pass("while every member is ready", r, 0, 0, whole)
 
-	setEtcdStatus(t, ns, cp, druidtest.Members(1, 0))
-	if result := pass("as soon as it is not", r, 0, 0, short); result.RequeueAfter <= 0 || result.RequeueAfter > 15*time.Second {
-		t.Errorf("the pass that met it comes back in %s, want within 15s", result.RequeueAfter)
-	}
-	unscheduled := short + "; pod unstarted-etcd-0 is not scheduled: " + full
-	if result := pass("16s later", r, 16*time.Second, 1, unscheduled); result.RequeueAfter <= 0 || result.RequeueAfter > 5*time.Minute {
-		t.Errorf("a pass that looked comes back in %s, want within 5m", result.RequeueAfter)
-	}
-	says(func(s *corev1.PodStatus) {
-		s.ContainerStatuses = []corev1.ContainerStatus{{Name: "main", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: image}}}}
-	})
-	pass("a second after that", r, 17*time.Second, 0, unscheduled)
-	waits := short + "; pod unstarted-etcd-0 waits: ImagePullBackOff: " + image
+	members(1, unscheduled, unscheduled)
+	within(15*time.Second, pass("as soon as two are not", r, 0, 0, one))
+	within(5*time.Minute, pass("16s later", r, 16*time.Second, 1, one+"; pod unstarted-etcd-1 is not scheduled: "+full))
+	members(1, pulls)
+	pass("a second after that", r, 17*time.Second, 0, one+"; pod unstarted-etcd-1 is not scheduled: "+full)
+	waits := one + "; pod unstarted-etcd-1 waits: ImagePullBackOff: " + image
 	pass("90s later", r, 90*time.Second, 1, waits)
 	live.Answer = func(request string) error {
 		if request == list {
@@ -88,9 +98,15 @@ func TestAMemberThatDoesNotStartIsNamedAndLookedAtEverMoreRarely(t *testing.T) {
 	}
 	pass("once the list fails", r, 5*time.Minute, 1, waits)
 	live.Answer = nil
-	setEtcdStatus(t, ns, cp)
-	pass("once every member is ready again", r, 6*time.Minute, 0, "Etcd unstarted-etcd has quorum, 1 of 1 members ready")
 
-	setEtcdStatus(t, ns, cp, druidtest.Members(1, 0))
-	pass("of a new process", operatorAt(k8s, revision), 20*time.Second, 1, waits)
+	members(1, corev1.PodStatus{})
+	members(2)
+	within(15*time.Second, pass("as soon as the named one is ready", r, 301*time.Second, 0, two))
+	pass("16s after that", r, 317*time.Second, 1, two+"; pod unstarted-etcd-2 is not scheduled: "+full)
+	members(2, corev1.PodStatus{})
+	members(3)
+	pass("once every member is ready again", r, 6*time.Minute, 0, whole)
+
+	members(2, pulls)
+	pass("of a new process", operatorAt(k8s, revision), 20*time.Second, 1, two+"; pod unstarted-etcd-2 waits: ImagePullBackOff: "+image)
 }

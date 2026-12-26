@@ -260,18 +260,21 @@ func members(ctx context.Context, reader client.Reader, etcd *druidv1alpha1.Etcd
 }
 
 // Unstarted names a member that does not start, and why.
-func (e *Engine) Unstarted(ctx context.Context, reader client.Reader, s *Store) (string, error) {
+func (e *Engine) Unstarted(ctx context.Context, reader client.Reader, s *Store, rollout *Rollout) (string, error) {
 	pods, err := members(ctx, reader, s.etcd)
 	if err != nil {
 		return "", err
 	}
-	// A StatefulSet has no condition that quotes why.
-	if len(pods) == 0 {
-		return fmt.Sprintf("StatefulSet %s has no pod: see its events", s.etcd.Name), nil
-	}
 	for i := range pods {
 		if why := podstatus.Unstarted(&pods[i]); why != "" && pods[i].DeletionTimestamp.IsZero() {
 			return "pod " + pods[i].Name + " " + why, nil
+		}
+	}
+	// Of the StatefulSet and not of the Etcd, which asks for its members before etcd-druid has scaled the other.
+	// No condition of a StatefulSet quotes why a pod of it is refused.
+	if sts := rollout.statefulSet(); sts != nil {
+		if want := int(ptr.Deref(sts.Spec.Replicas, 1)); len(pods) < want {
+			return fmt.Sprintf("StatefulSet %s has %d of %d pods: see its events", sts.Name, len(pods), want), nil
 		}
 	}
 	return "", nil

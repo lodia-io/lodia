@@ -82,24 +82,28 @@ func TestAMemberThatDoesNotStartEndsTheCountOfThoseThatAreReady(t *testing.T) {
 	unscheduled := func(p *corev1.Pod) {
 		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable, Message: full}}
 	}
+	leaving := func(p *corev1.Pod) {
+		unscheduled(p)
+		p.DeletionTimestamp, p.Finalizers = new(metav1.Now()), []string{"test/held"}
+	}
 	for _, c := range []struct {
-		name   string
-		pods   []client.Object
-		ready  int32
-		formed bool
-		scale  bool
-		reason string
-		want   string
+		name     string
+		pods     []client.Object
+		replicas int32
+		ready    int32
+		formed   bool
+		scale    bool
+		reason   string
+		want     string
 	}{
-		{name: "a new etcd without a node", pods: []client.Object{pod(0, unscheduled)}, reason: lodiav1alpha1.ReasonProvisioning, want: "Etcd dev-etcd has 0 of 3 members ready; pod dev-etcd-0 is not scheduled: " + full},
-		{name: "one that had a quorum", pods: []client.Object{pod(0, nil), pod(1, unscheduled)}, formed: true, reason: lodiav1alpha1.ReasonQuorumLost, want: "Etcd dev-etcd has 0 of 3 members ready; pod dev-etcd-1 is not scheduled: " + full},
-		{name: "one that has it", pods: []client.Object{pod(0, nil), pod(1, nil), pod(2, unscheduled)}, ready: 2, reason: lodiav1alpha1.ReasonReady, want: "Etcd dev-etcd has quorum, 2 of 3 members ready; pod dev-etcd-2 is not scheduled: " + full},
-		{name: "one that is scaled", pods: []client.Object{pod(0, nil), pod(1, unscheduled)}, ready: 1, scale: true, reason: lodiav1alpha1.ReasonReady, want: "Etcd dev-etcd has quorum, 1 of 3 members ready, while etcd-druid scales it; pod dev-etcd-1 is not scheduled: " + full},
-		{name: "a pod that is being deleted", pods: []client.Object{pod(0, func(p *corev1.Pod) {
-			unscheduled(p)
-			p.DeletionTimestamp, p.Finalizers = new(metav1.Now()), []string{"test/held"}
-		})}, reason: lodiav1alpha1.ReasonProvisioning, want: "Etcd dev-etcd has 0 of 3 members ready"},
-		{name: "no pod", reason: lodiav1alpha1.ReasonProvisioning, want: "Etcd dev-etcd has 0 of 3 members ready; StatefulSet dev-etcd has no pod: see its events"},
+		{name: "a new etcd without a node", pods: []client.Object{pod(0, unscheduled), pod(1, unscheduled), pod(2, unscheduled)}, replicas: 3, reason: lodiav1alpha1.ReasonProvisioning, want: "Etcd dev-etcd has 0 of 3 members ready; pod dev-etcd-0 is not scheduled: " + full},
+		{name: "one that had a quorum", pods: []client.Object{pod(0, nil), pod(1, unscheduled), pod(2, nil)}, replicas: 3, formed: true, reason: lodiav1alpha1.ReasonQuorumLost, want: "Etcd dev-etcd has 0 of 3 members ready; pod dev-etcd-1 is not scheduled: " + full},
+		{name: "one that has it", pods: []client.Object{pod(0, nil), pod(1, nil), pod(2, unscheduled)}, replicas: 3, ready: 2, reason: lodiav1alpha1.ReasonReady, want: "Etcd dev-etcd has quorum, 2 of 3 members ready; pod dev-etcd-2 is not scheduled: " + full},
+		{name: "one whose StatefulSet is not scaled yet", pods: []client.Object{pod(0, nil)}, replicas: 1, ready: 1, scale: true, reason: lodiav1alpha1.ReasonReady, want: "Etcd dev-etcd has quorum, 1 of 3 members ready, while etcd-druid scales it"},
+		{name: "one whose StatefulSet is scaled", pods: []client.Object{pod(0, nil), pod(1, unscheduled), pod(2, nil)}, replicas: 3, ready: 1, scale: true, reason: lodiav1alpha1.ReasonReady, want: "Etcd dev-etcd has quorum, 1 of 3 members ready, while etcd-druid scales it; pod dev-etcd-1 is not scheduled: " + full},
+		{name: "a pod that is being deleted", pods: []client.Object{pod(0, leaving), pod(1, nil), pod(2, nil)}, replicas: 3, reason: lodiav1alpha1.ReasonProvisioning, want: "Etcd dev-etcd has 0 of 3 members ready"},
+		{name: "a pod that the API server refuses", pods: []client.Object{pod(0, nil), pod(1, nil)}, replicas: 3, ready: 2, reason: lodiav1alpha1.ReasonReady, want: "Etcd dev-etcd has quorum, 2 of 3 members ready; StatefulSet dev-etcd has 2 of 3 pods: see its events"},
+		{name: "a refused pod beside one without a node", pods: []client.Object{pod(1, unscheduled)}, replicas: 3, reason: lodiav1alpha1.ReasonProvisioning, want: "Etcd dev-etcd has 0 of 3 members ready; pod dev-etcd-1 is not scheduled: " + full},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			etcd := &druidv1alpha1.Etcd{
@@ -115,7 +119,8 @@ func TestAMemberThatDoesNotStartEndsTheCountOfThoseThatAreReady(t *testing.T) {
 			}
 			sts := &appsv1.StatefulSet{
 				ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a", OwnerReferences: []metav1.OwnerReference{druidv1alpha1.GetAsOwnerReference(etcd.ObjectMeta)}},
-				Status:     appsv1.StatefulSetStatus{Replicas: 3, ReadyReplicas: c.ready},
+				Spec:       appsv1.StatefulSetSpec{Replicas: new(c.replicas)},
+				Status:     appsv1.StatefulSetStatus{Replicas: c.replicas, ReadyReplicas: c.ready},
 			}
 			reader := holding(t, append(c.pods, etcd, sts)...)
 			e := &etcddruid.Engine{}
@@ -124,7 +129,7 @@ func TestAMemberThatDoesNotStartEndsTheCountOfThoseThatAreReady(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			unstarted, err := e.Unstarted(t.Context(), reader, store)
+			unstarted, err := e.Unstarted(t.Context(), reader, store, rollout)
 			if err != nil {
 				t.Fatal(err)
 			}

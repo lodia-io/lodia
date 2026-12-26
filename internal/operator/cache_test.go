@@ -12,6 +12,7 @@ import (
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -99,11 +100,11 @@ func TestTheCacheHoldsNoDataOfASecretWhicheverInformerReadsIt(t *testing.T) {
 	}
 }
 
-func TestTheCacheHoldsAStatefulSetWithItsStatusAndWithoutItsSpec(t *testing.T) {
+func TestTheCacheHoldsAStatefulSetWithItsStatusAndOfItsSpecOnlyTheReplicas(t *testing.T) {
 	informers, admin := startCache(t)
 	written := &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "dev-etcd", Labels: druidv1alpha1.GetDefaultLabels(metav1.ObjectMeta{Name: "dev-etcd"})},
-		Spec: appsv1.StatefulSetSpec{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "etcd"}}, Template: corev1.PodTemplateSpec{
+		Spec: appsv1.StatefulSetSpec{Replicas: new(int32(3)), Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "etcd"}}, Template: corev1.PodTemplateSpec{
 			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "etcd"}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "etcd", Image: "example.com/etcd"}}},
 		}},
 	}
@@ -123,7 +124,7 @@ func TestTheCacheHoldsAStatefulSetWithItsStatusAndWithoutItsSpec(t *testing.T) {
 	if held.Generation != 1 || held.Status.ReadyReplicas != 1 {
 		t.Errorf("the cache holds the StatefulSet at generation %d with status %+v, want 1 and one ready member", held.Generation, held.Status)
 	}
-	if len(held.Spec.Template.Spec.Containers) != 0 || held.Spec.Selector != nil {
-		t.Errorf("the cache holds the spec of the StatefulSet: %+v", held.Spec)
+	if want := (appsv1.StatefulSetSpec{Replicas: new(int32(3))}); !equality.Semantic.DeepEqual(held.Spec, want) {
+		t.Errorf("the cache holds the StatefulSet with the spec %+v, want its replicas alone", held.Spec)
 	}
 }

@@ -99,8 +99,8 @@ type credentials struct {
 
 // membersLook is the last look at the pods of an etcd that is short of a ready member.
 type membersLook struct {
-	// whole says that this process has seen every member ready, and since is from when one was not.
-	whole     bool
+	ready, members int32
+	// since is from when that many of them have been ready, and zero before this process has counted them.
 	since, at time.Time
 	unstarted string
 }
@@ -362,27 +362,27 @@ func (r *Part) unstarted(ctx context.Context, p *pass) string {
 	if p.etcd == nil || created.IsZero() {
 		return ""
 	}
-	if p.etcd.ReadyMembers(p.rollout) == p.etcd.Members() {
-		*look = membersLook{whole: true}
-		return ""
-	}
-	now := r.Clock.Now()
-	if look.since.IsZero() {
-		look.since = now
+	now, ready, members := r.Clock.Now(), p.etcd.ReadyMembers(p.rollout), p.etcd.Members()
+	switch {
+	case look.since.IsZero():
 		// A new process looks at once at what may have stood still.
-		if !look.whole {
-			look.since = now.Add(-podstatus.First)
-		}
+		*look = membersLook{ready: ready, members: members, since: now.Add(-podstatus.First)}
+	// The member that the last look named may be the one that is ready now.
+	case look.ready != ready || look.members != members:
+		*look = membersLook{ready: ready, members: members, since: now}
 	}
 	if created.After(look.since) {
-		*look = membersLook{since: created}
+		*look = membersLook{ready: ready, members: members, since: created}
+	}
+	if ready == members {
+		return ""
 	}
 	due := look.since.Add(podstatus.First)
 	if !look.at.IsZero() {
 		due = look.at.Add(podstatus.Again(look.at.Sub(look.since)))
 	}
 	if !now.Before(due) {
-		found, err := r.Druid.Unstarted(ctx, r.Reader, p.etcd)
+		found, err := r.Druid.Unstarted(ctx, r.Reader, p.etcd, p.rollout)
 		p.memory.log.Info(ctx, now, "could not list the members of etcd", err)
 		if err == nil {
 			look.unstarted = found

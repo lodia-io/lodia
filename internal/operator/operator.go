@@ -224,9 +224,9 @@ func transform(obj any) (any, error) {
 		if o.GetAPIVersion() == "v1" && o.GetKind() == "Secret" {
 			unstructured.RemoveNestedField(o.Object, "data")
 		}
-	// Only the Jobs of the rehearsals read the spec of etcd's, live.
+	// Only the Jobs of the rehearsals read more of the spec of etcd's, live.
 	case *appsv1.StatefulSet:
-		o.Spec = appsv1.StatefulSetSpec{}
+		o.Spec = appsv1.StatefulSetSpec{Replicas: o.Spec.Replicas}
 	}
 	if o, err := meta.Accessor(obj); err == nil {
 		objectwrite.KeepDigests(o)
