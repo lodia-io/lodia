@@ -125,7 +125,7 @@ func TestAKubeconfigRequestIsAnsweredWithACertificateForItsKey(t *testing.T) {
 	}
 	fingerprint := sha256.Sum256(cert.Raw)
 	logs.expect(t, "issued a certificate", "uid", string(kr.UID), "user", "lodia:user:"+requesterName(t), "access", "",
-		"credential-id", "X509SHA256="+hex.EncodeToString(fingerprint[:]), "notAfter", deadline.UTC().Format(time.RFC3339))
+		"credentialID", "X509SHA256="+hex.EncodeToString(fingerprint[:]), "notAfter", deadline.UTC().Format(time.RFC3339))
 
 	before := kr.ResourceVersion
 	now.SetTime(now.Now().Add(time.Minute))

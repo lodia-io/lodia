@@ -232,7 +232,7 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		return ctrl.Result{}, fmt.Errorf("%w; the write may have stored credential-id %s", err, credential)
 	}
 	logf.FromContext(ctx).Info("issued a certificate", "uid", kr.UID, "user", user, "access", kr.Spec.Access,
-		"credential-id", credential, "notAfter", cert.NotAfter.UTC().Format(time.RFC3339))
+		"credentialID", credential, "notAfter", cert.NotAfter.UTC().Format(time.RFC3339))
 	return wait, nil
 }
 

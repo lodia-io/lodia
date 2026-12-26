@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/duration"
 	"k8s.io/apimachinery/pkg/util/resourceversion"
 	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -362,7 +363,7 @@ func (l *lag) tooLong(behind string) error {
 	if lasted < behindAtMost {
 		return nil
 	}
-	return fmt.Errorf("the cache has been behind for %s: %s", lasted.Round(time.Second), behind)
+	return fmt.Errorf("the cache has been behind for %s: %s", duration.HumanDuration(lasted), behind)
 }
 
 // Client tells the record what its writes left.

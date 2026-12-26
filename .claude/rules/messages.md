@@ -20,5 +20,5 @@ paths:
   It is logged or returned, never both.
 - A line of the log is constant and in lower case, its values under lowerCamelCase keys.
   The line `condition changed` stands beside each event, by the logger of ctx, which has to name the object.
-- A wait or a failing probe is no Error: `internal/faillog` writes its cause once a minute at most, V(1) where a condition has it.
+- A wait or a failing probe is no Error: a probe's line is V(1), and `internal/faillog` writes a wait's cause once a minute at most.
 - A page or a test that quotes a message changes with it.
