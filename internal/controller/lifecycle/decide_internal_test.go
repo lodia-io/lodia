@@ -468,7 +468,7 @@ func TestDecideNamesWhatHoldsADeletion(t *testing.T) {
 
 func TestProgressingDuringADeletion(t *testing.T) {
 	const (
-		paused = "spec.paused is true: Lodia reconciles nothing"
+		paused = "spec.paused is true: only KubeconfigRequests and ComponentCredentials are served"
 		rolls  = "the ControlPlane is being deleted: no change rolls"
 	)
 	before := func(status metav1.ConditionStatus, reason string) *metav1.Condition {

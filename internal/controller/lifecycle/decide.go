@@ -142,7 +142,7 @@ func decide(f facts) *Decision {
 }
 
 func pausedProgressing(cp *lodiav1alpha1.ControlPlane) *metav1.Condition {
-	return newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, lodiav1alpha1.ReasonPaused, "spec.paused is true: Lodia reconciles nothing")
+	return newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, lodiav1alpha1.ReasonPaused, "spec.paused is true: only KubeconfigRequests and ComponentCredentials are served")
 }
 
 func deletingProgressing(cp *lodiav1alpha1.ControlPlane) *metav1.Condition {

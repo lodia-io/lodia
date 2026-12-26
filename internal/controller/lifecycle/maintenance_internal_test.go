@@ -305,11 +305,11 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 		{"1: a token of 256 characters of two bytes each is handled", held(closedWindow, requested(wide)),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut, lastHandled: wide}},
 		{"1: TimeZoneUnsupported whenever a window is set, nothing pending", held(running(revisionA), inWindow("13:00", "14:00", "Mars/Olympus_Mons")),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonTimeZoneUnsupported, message: "spec.maintenance.timeWindow.timeZone Mars/Olympus_Mons is not in the operator's zone database"}},
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonTimeZoneUnsupported, message: "spec.maintenance.timeWindow.timeZone Mars/Olympus_Mons is no time zone that Lodia knows"}},
 		{"2: nothing pending: nothing, whatever the window", held(running(revisionA), closedWindow),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonIdle}},
 		{"2: a revision that cannot render a report is granted on no path, a token's neither", held(requested("t1"), func(f *facts) { f.cp.Status.Addons.Version = "v1.34.9" }),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUnsupported, message: "does not run status.addons.version v1.34.9", lastHandled: "t1"}},
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUnsupported, message: "and status.addons.version v1.34.9 is none of them", lastHandled: "t1"}},
 		{"2: nor an owner's edit", held(progressingAs(lodiav1alpha1.ReasonIdle, 2), func(f *facts) { f.cp.Status.Components.Scheduler.Version = "v1.33.1" }),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUnsupported, message: "status.components.scheduler.version v1.33.1"}},
 		{"2: nor a tenant in a slot, which keeps it", held(slotted(lodiav1alpha1.ReasonMaintaining, 3), func(f *facts) { f.cp.Status.Components.APIServer.Version = "v1.34.9" }),
@@ -327,7 +327,7 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 		{"3: a token, whose grant is the owner's: no slot", held(closedWindow, requested("t1"), handled("t0")),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut, lastHandled: "t1"}},
 		{"3: a tenant in its slot takes a new release at once and keeps the slot, the settling cleared", held(closedWindow, running(revisionC), reportsAll(revisionB), func(f *facts) { f.cp.Status.Target.OperatorRevision = revisionB }, slotted(lodiav1alpha1.ReasonMaintaining, 3), settlingAt(present.Add(-10*time.Second))),
-			granted{revision: revisionC, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "kube-apiserver: reports operator revision " + revisionB + ", not " + revisionC}},
+			granted{revision: revisionC, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "not of operator revision " + revisionC + " yet: kube-apiserver, "}},
 		{"3: a tenant whose change failed in its slot takes the running revision at once", held(closedWindow, slotted(lodiav1alpha1.ReasonMaintenanceFailed, 3)),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true}},
 		{"3: addons never applied in full", held(closedWindow, condition(waitingForAccess), func(f *facts) { f.cp.Status.Addons = nil }),
@@ -406,7 +406,7 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 		{"5: after rule 4's Unsupported", held(closedWindow, endpoints("203.0.113.10", "203.0.113.20"), func(f *facts) { f.cp.Spec.Version = "v1.99.0" }),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUnsupported, message: "spec.version v1.99.0"}},
 		{"5: after rule 2", held(closedWindow, endpoints("203.0.113.10", "203.0.113.20"), func(f *facts) { f.cp.Status.Addons.Version = "v1.34.9" }),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUnsupported, message: "does not run status.addons.version v1.34.9"}},
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUnsupported, message: "and status.addons.version v1.34.9 is none of them"}},
 		{"5: not an endpoint the API server is rendered for", held(closedWindow, endpoints("203.0.113.10", "203.0.113.10")),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"5: not an endpoint the API server and the tenant are rendered for", held(closedWindow, endpoints("203.0.113.10", "203.0.113.10"), addonsAt("203.0.113.10")),
@@ -497,7 +497,7 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 		{"7: the bucket of a single etcd answers, and no restore from it succeeds", held(backupReadyFalse(lodiav1alpha1.ReasonRehearsalFailed)),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, takesSlot: true}},
 		{"8: a free slot: Maintaining in the same apply as the grant", held(inWindow("12:00", "13:00", "")),
-			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "the change Lodia started rolls: kube-apiserver: reports operator revision " + revisionA + ", not " + revisionB, takesSlot: true}},
+			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "the change Lodia started rolls: not of operator revision " + revisionB + " yet: kube-apiserver, ", takesSlot: true}},
 		{"8: no slot: FleetLimit, scheduleTime when it became eligible", held(fleet(holding("a", "a"), holding("b", "b")), func(f *facts) { f.limit = 2 }),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFleetLimit, message: "one of the fleet's 2 slots", scheduleTime: &nowSecond, requeue: 30 * time.Second}},
 		{"8: a fleet that could not be read has no free slot", held(func(f *facts) { f.unread = true }),
@@ -719,7 +719,7 @@ func TestAChangeInASlotSettles(t *testing.T) {
 		want granted
 	}{
 		{"Maintaining while it rolls, with no settlingStartTime", held(inSlot, grantedB),
-			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "the addons: reports operator revision " + revisionA}},
+			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "not of operator revision " + revisionB + " yet: kube-apiserver, kube-controller-manager, kube-scheduler, the addons, etcd"}},
 		{"rolled out: settlingStartTime written now, and a pass at S", held(inSlot, grantedB, reportsAll(revisionB)),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "keeps its slot of the fleet until 2026-11-09T12:30:45Z", settlingStartTime: &nowSecond, requeue: settling}},
 		{"settlingStartTime kept, and the pass at what is left of S", held(inSlot, grantedB, reportsAll(revisionB), settlingAt(tenSecondsAgo)),
@@ -743,7 +743,7 @@ func TestAChangeInASlotSettles(t *testing.T) {
 		{"a change of issuer keeps it rolling between its two steps", held(inSlot, grantedB, reportsAll(revisionB), issuers(true)),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "the change Lodia started rolls: " + stepping}},
 		{"etcd not at the granted revision keeps it rolling", held(inSlot, grantedB, reportsAll(revisionB), carrying(Etcd, revisionA)),
-			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "etcd: reports operator revision " + revisionA + ", not " + revisionB}},
+			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "not of operator revision " + revisionB + " yet: etcd"}},
 		{"rolling again removes settlingStartTime", held(inSlot, grantedB, reportsAll(revisionB), settlingAt(tenSecondsAgo), etcdRolls),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "etcd: its updated members are not reported yet"}},
 		{"an owner's edit keeps the slot and settlingStartTime", held(slotted(lodiav1alpha1.ReasonMaintaining, 2), grantedB, reportsAll(revisionB), settlingAt(tenSecondsAgo)),
@@ -950,7 +950,7 @@ func TestAfterTheGrantARefusalNoDryRunCouldTryFailsTheChangeOrEnds(t *testing.T)
 	expectGrant(t, f, granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintenanceFailed, message: "the change Lodia started failed: " + quoted(&met), slot: true})
 
 	condition(metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, Message: "every replica is ready"})(&f)
-	expectGrant(t, f, granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, message: "the change Lodia started rolls: kube-apiserver: reports operator revision " + revisionA + ", not " + revisionB, slot: true})
+	expectGrant(t, f, granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, message: "the change Lodia started rolls: not of operator revision " + revisionB + " yet: kube-apiserver, ", slot: true})
 }
 
 func TestARefusalItsWriterRetriesKeepsEverySlot(t *testing.T) {
@@ -992,7 +992,7 @@ func TestAddonsNeverAppliedInFullSayNothingOfAnOperatorRevision(t *testing.T) {
 		return c.Reason + ": " + c.Message
 	}
 	none, stamped := progressing(nil), progressing(&lodiav1alpha1.AddonsStatus{ClientTrustReductionTime: &metav1.Time{Time: present}})
-	if stamped != none || !strings.Contains(none, "the addons: reports no version") {
+	if stamped != none || !strings.Contains(none, "the addons (no version)") {
 		t.Errorf("Progressing says %q once status.addons has a loss of client trust alone, want what it says without one, %q", stamped, none)
 	}
 }
@@ -1024,7 +1024,7 @@ func TestAnUnrenderableReleaseBetweenKeepsTheSlotOfAFailedTenant(t *testing.T) {
 		condition(metav1.Condition{Type: lodiav1alpha1.ConditionReachable, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonExternalProbeFailed, Message: "api: refused"}),
 		condition(metav1.Condition{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonExternalProbeFailed, ObservedGeneration: 3, LastTransitionTime: metav1.NewTime(present.Add(-time.Hour))}),
 		func(f *facts) { f.cp.Status.Components.Scheduler.Version = "v1.34.9" })
-	adopt(f.cp, expectGrant(t, f, granted{revision: revisionB, reason: lodiav1alpha1.ReasonUnsupported, message: "does not run status.components.scheduler.version v1.34.9", slot: true}))
+	adopt(f.cp, expectGrant(t, f, granted{revision: revisionB, reason: lodiav1alpha1.ReasonUnsupported, message: "and status.components.scheduler.version v1.34.9 is none of them", slot: true}))
 	f.cp.Status.Components.Scheduler.Version = "v1.37.1"
 	f.revision = revisionD
 	expectGrant(t, f, granted{revision: revisionD, reason: lodiav1alpha1.ReasonMaintaining, message: "the change Lodia started rolls", slot: true})
@@ -1202,7 +1202,7 @@ func TestATenantWaitingAfterTheGrantKeepsTheSlotMaintaining(t *testing.T) {
 	f.cp.Status.Addons.OperatorRevision = revisionA
 	for _, after := range []time.Duration{time.Hour, 24 * time.Hour} {
 		f.now = present.Add(after)
-		adopt(f.cp, expectGrant(t, f, granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, message: "the addons: reports operator revision " + revisionA + ", not " + revisionB, slot: true}))
+		adopt(f.cp, expectGrant(t, f, granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, message: "not of operator revision " + revisionB + " yet: the addons", slot: true}))
 	}
 
 	ends := f
@@ -1214,7 +1214,7 @@ func TestATenantWaitingAfterTheGrantKeepsTheSlotMaintaining(t *testing.T) {
 	edited := f
 	edited.cp = f.cp.DeepCopy()
 	edited.cp.Generation = 4
-	expectGrant(t, edited, granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, message: "the addons: reports operator revision " + revisionA + ", not " + revisionB, slot: true})
+	expectGrant(t, edited, granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, message: "not of operator revision " + revisionB + " yet: the addons", slot: true})
 }
 
 func TestATokenRemovedAndSetAgainIsNotHandledTwice(t *testing.T) {
@@ -1255,7 +1255,7 @@ func TestAnOwnersEditOrAPauseOfAFailedTenantKeepsTheNextReleaseReachingIt(t *tes
 	}
 	stillFailed := granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintenanceFailed, message: "Ready is not True 45s after the change Lodia started rolled out", settlingStartTime: &hourAgo, slot: true}
 	paused := granted{revision: revisionB, reason: lodiav1alpha1.ReasonPaused, settlingStartTime: &hourAgo, slot: true}
-	fixed := granted{revision: revisionC, reason: lodiav1alpha1.ReasonMaintaining, message: "the change Lodia started rolls: kube-apiserver: reports operator revision " + revisionB + ", not " + revisionC, slot: true}
+	fixed := granted{revision: revisionC, reason: lodiav1alpha1.ReasonMaintaining, message: "the change Lodia started rolls: not of operator revision " + revisionC + " yet: kube-apiserver, ", slot: true}
 	t.Run("an owner's edit while release B runs", func(t *testing.T) {
 		f := failedByB(t)
 		f.cp.Generation = 4
@@ -1291,7 +1291,7 @@ func TestAnOwnersEditOrAPauseOfAFailedTenantKeepsTheNextReleaseReachingIt(t *tes
 func TestAnOwnersEditOfATenantInASlotRollsInItAndSettlesIt(t *testing.T) {
 	f := held(slotted(lodiav1alpha1.ReasonMaintaining, 3), func(f *facts) { f.cp.Status.Target.OperatorRevision = revisionB })
 	f.cp.Generation = 4
-	adopt(f.cp, expectGrant(t, f, granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, message: "the addons: reports operator revision " + revisionA, slot: true}))
+	adopt(f.cp, expectGrant(t, f, granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, message: "not of operator revision " + revisionB + " yet: kube-apiserver, kube-controller-manager, kube-scheduler, the addons, etcd", slot: true}))
 	for i := range f.cp.Status.Conditions {
 		f.cp.Status.Conditions[i].ObservedGeneration = 4
 	}

@@ -12,6 +12,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/duration"
 	"k8s.io/utils/ptr"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -178,7 +179,7 @@ func (f facts) grant(m *maintenance, c *change, p pendingChanges, w *window, req
 	cp := f.cp
 	// Rule 2.
 	if what := f.unrenderable(c.target); what != "" {
-		m.unsupported = fmt.Sprintf("operator revision %s does not run %s, of a minor outside %s; the ControlPlane stays at revision %s", f.revision, what, strings.Join(versions.Minors(), ", "), m.revision)
+		m.unsupported = fmt.Sprintf("operator revision %s runs only %s, and %s is none of them; the ControlPlane stays at revision %s", f.revision, strings.Join(versions.Minors(), ", "), what, m.revision)
 		return
 	}
 	inSlot := m.slotAcquireTime != nil
@@ -421,7 +422,7 @@ func (f facts) settle(m *maintenance, c change, ready *metav1.Condition, granted
 	case ready.Status == metav1.ConditionTrue:
 		m.slotAcquireTime, m.settlingStartTime = nil, nil
 	default:
-		m.failed = fmt.Sprintf("Ready is not True %s after the change Lodia started rolled out: %s: %s", f.settling, ready.Reason, ready.Message)
+		m.failed = fmt.Sprintf("Ready is not True %s after the change Lodia started rolled out: %s: %s", duration.HumanDuration(f.settling), ready.Reason, ready.Message)
 	}
 }
 
