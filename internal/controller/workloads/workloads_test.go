@@ -596,10 +596,10 @@ func TestEveryFlagLodiaRendersIsRefusedMergedOrOverridden(t *testing.T) {
 	merged := map[string]bool{"enable-admission-plugins": true, "controllers": true, "api-audiences": true}
 	overridden := map[string]bool{"cluster-signing-duration": true}
 	const (
-		sets     = "Lodia sets this flag"
-		defaults = "Lodia relies on this flag's default"
-		conflict = "this flag conflicts with one Lodia sets"
-		ignored  = "kube-scheduler ignores this flag beside the configuration file Lodia passes"
+		sets     = "Lodia sets --%s itself"
+		defaults = "Lodia relies on the default of --%s"
+		conflict = "--%s conflicts with a flag that Lodia sets"
+		ignored  = "kube-scheduler ignores --%s beside the configuration file that Lodia passes"
 	)
 	components := map[string]struct {
 		alsoRefused map[string]string
@@ -630,6 +630,7 @@ func TestEveryFlagLodiaRendersIsRefusedMergedOrOverridden(t *testing.T) {
 			}
 		}
 		for flag, want := range flags {
+			want = fmt.Sprintf(want, flag)
 			spec := cp.Spec.DeepCopy()
 			c.set(spec, []lodiav1alpha1.Arg{{Name: flag, Value: new(lodiav1alpha1.FlagValue("set by the tenant"))}})
 			tenant := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "flags", Namespace: cp.Namespace}, Spec: *spec}

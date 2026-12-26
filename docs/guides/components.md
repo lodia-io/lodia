@@ -16,7 +16,7 @@ spec:
 ```
 
 `controllerManager` and `scheduler` take the same two fields.
-Lodia refuses the flags that it sets itself, but the message does not say which one it was.
+Lodia refuses the flags that it sets itself, and names each one.
 
 A gate that the controller manager needs has to be set for `apiServer`, too.
 If the gate belongs to an alpha or beta API, turn that API on as well, with the flag `runtime-config` of `apiServer`.

@@ -319,7 +319,7 @@ func TestControlPlaneValidation(t *testing.T) {
 		}, ""},
 		{"a flag Lodia sets", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, flagList(map[string]any{"etcd-servers": "https://elsewhere:2379"}), "spec", "apiServer", "extraArgs")
-		}, "Lodia sets this flag"},
+		}, "spec.apiServer.extraArgs[0]: Invalid value: Lodia sets --etcd-servers itself"},
 		{"a flag Lodia leaves alone", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, flagList(map[string]any{"max-requests-inflight": "800"}), "spec", "apiServer", "extraArgs")
 		}, ""},
@@ -499,15 +499,16 @@ func TestExtraArgsRefuseTheFlagsLodiaSets(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
 	const (
-		sets     = "Lodia sets this flag"
-		defaults = "Lodia relies on this flag's default"
-		conflict = "this flag conflicts with one Lodia sets"
-		exits    = "this flag makes the component exit, or report another version than the one it runs"
-		file     = "this flag names a file"
-		peer     = "the mixed-version proxy would reach every replica of the API server at the one address Lodia advertises for all of them"
-		writes   = "this flag has the component write to its filesystem, whose root is read-only, and the pod holds no volume for it"
-		audit    = "Lodia renders audit from spec.apiServer.audit, and offers no other audit flag"
-		ignored  = "kube-scheduler ignores this flag beside the configuration file Lodia passes"
+		sets     = "Lodia sets --%s itself"
+		defaults = "Lodia relies on the default of --%s"
+		conflict = "--%s conflicts with a flag that Lodia sets"
+		oidc     = "set spec.apiServer.authentication instead of --%s"
+		exits    = "--%s makes the component exit, or report another version than the one it runs"
+		file     = "--%s needs a file, and the pod holds none of yours"
+		peer     = "--%s is for the mixed-version proxy, which Lodia turns off"
+		writes   = "--%s writes to the filesystem of its container, which is read-only"
+		audit    = "set spec.apiServer.audit instead of --%s: Lodia takes no audit flag"
+		ignored  = "kube-scheduler ignores --%s beside the configuration file that Lodia passes"
 	)
 	for component, flags := range map[string]map[string]string{
 		"apiServer": {
@@ -515,9 +516,9 @@ func TestExtraArgsRefuseTheFlagsLodiaSets(t *testing.T) {
 			"etcd-prefix": defaults, "etcd-servers-overrides": defaults, "shutdown-send-retry-after": defaults, "bind-address": defaults,
 			"request-timeout": defaults, "emulated-version": defaults, "emulation-forward-compatible": defaults,
 			"min-compatibility-version": defaults, "runtime-config-emulation-forward-compatible": defaults, "enable-logs-handler": defaults,
-			"oidc-issuer-url": conflict, "oidc-client-id": conflict, "oidc-ca-file": conflict, "oidc-username-claim": conflict,
-			"oidc-username-prefix": conflict, "oidc-groups-claim": conflict, "oidc-groups-prefix": conflict, "oidc-signing-algs": conflict,
-			"oidc-required-claim": conflict, "anonymous-auth": conflict, "authorization-config": conflict, "authorization-policy-file": conflict,
+			"oidc-issuer-url": oidc, "oidc-client-id": oidc, "oidc-ca-file": oidc, "oidc-username-claim": oidc,
+			"oidc-username-prefix": oidc, "oidc-groups-claim": oidc, "oidc-groups-prefix": oidc, "oidc-signing-algs": oidc,
+			"oidc-required-claim": oidc, "anonymous-auth": conflict, "authorization-config": conflict, "authorization-policy-file": conflict,
 			"authorization-webhook-config-file": conflict, "authorization-webhook-version": conflict,
 			"authorization-webhook-cache-authorized-ttl": conflict, "authorization-webhook-cache-unauthorized-ttl": conflict,
 			"admission-control": conflict, "cert-dir": conflict, "service-account-key-file": conflict, "service-account-signing-key-file": conflict,
@@ -562,6 +563,9 @@ func TestExtraArgsRefuseTheFlagsLodiaSets(t *testing.T) {
 		},
 	} {
 		for flag, want := range flags {
+			if want != "" {
+				want = fmt.Sprintf("spec.%s.extraArgs[1]: Invalid value: "+want, component, flag)
+			}
 			t.Run(component+"/"+flag, func(t *testing.T) {
 				obj := example(t, "controlplane-single.yaml", "flags")
 				set(t, obj, []any{map[string]any{"name": "v", "value": "2"}, map[string]any{"name": flag, "value": "1"}}, "spec", component, "extraArgs")
@@ -597,6 +601,8 @@ func TestExtraArgsAreAListOfFlagsByName(t *testing.T) {
 		{"a name of 257 characters", "apiServer", []any{arg(strings.Repeat("a", 257), "1")}, "Too long"},
 		{"an empty name", "apiServer", []any{arg("", "1")}, "name: Too short: must be at least 1 character"},
 		{"NodeRestriction disabled after another flag", "apiServer", []any{arg("max-requests-inflight", "800"), arg("disable-admission-plugins", "NodeRestriction")}, "disable-admission-plugins cannot name NodeRestriction"},
+		{"two refused flags among others", "apiServer", []any{arg("max-requests-inflight", "800"), arg("etcd-servers", "https://elsewhere:2379"), arg("v", "4"), arg("audit-log-path", "-")},
+			"spec.apiServer.extraArgs[1]: Invalid value: Lodia sets --etcd-servers itself, spec.apiServer.extraArgs[3]: Invalid value: set spec.apiServer.audit instead of --audit-log-path"},
 		{"an event-ttl under 1h after another flag", "apiServer", []any{arg("max-requests-inflight", "800"), arg("event-ttl", "30m")}, "event-ttl is at least 1h"},
 		{"merged flags beside others", "apiServer", []any{arg("max-requests-inflight", "800"), arg("enable-admission-plugins", "PodSecurity"), arg("api-audiences", "sts.amazonaws.com")}, ""},
 		{"controllers beside another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("controllers", "-ttl-controller")}, ""},
@@ -1211,9 +1217,9 @@ func TestExtraArgsRefuseBindAddressInEverySpellingAndMode(t *testing.T) {
 		"nodePort":     {"nodePort": map[string]any{}},
 	} {
 		for component, flags := range map[string]struct{ admitted, bind string }{
-			"apiServer":         {"max-requests-inflight", "Lodia relies on this flag's default"},
-			"controllerManager": {"terminated-pod-gc-threshold", "Lodia sets this flag"},
-			"scheduler":         {"leader-elect-lease-duration", "Lodia sets this flag"},
+			"apiServer":         {"max-requests-inflight", "Lodia relies on the default of --bind-address"},
+			"controllerManager": {"terminated-pod-gc-threshold", "Lodia sets --bind-address itself"},
+			"scheduler":         {"leader-elect-lease-duration", "Lodia sets --bind-address itself"},
 		} {
 			for key, want := range map[string]string{
 				"bind-address": flags.bind, "bind_address": spelling, "secure_port": spelling, "advertise_address": spelling,
