@@ -1,3 +1,6 @@
+{{- if not (has .Values.logLevel (list "error" "info" "debug")) }}
+{{- fail "logLevel must be error, info or debug" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
