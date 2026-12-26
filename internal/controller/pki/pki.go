@@ -20,6 +20,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 )
 
@@ -72,6 +73,10 @@ func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.Crede
 	}
 	if err := r.issue(ctx, t); err != nil {
 		return nil, err
+	}
+	// What the run went by has changed since.
+	if consistency.Overtaken(t.writeErr) {
+		return nil, t.writeErr
 	}
 	answer := t.answer(t.certificatesReady())
 	answer.validity, answer.notAfter = t.caValidity(r.CAExpiryNotice), t.notAfter()
