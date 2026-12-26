@@ -37,7 +37,7 @@ import (
 
 const (
 	keepsHolding = "; Lodia keeps holding the controller manager's leader Lease"
-	holdsUntil   = "; Lodia holds the controller manager's leader Lease until they have been back for 2m0s"
+	holdsUntil   = "; Lodia holds the controller manager's leader Lease until they have been back for 2m"
 	notTrue      = "AccessReady is not True"
 	notListed    = nodesUnlisted + "injected: InternalError"
 	disabled     = "spec.health.holdControllerManager is false"

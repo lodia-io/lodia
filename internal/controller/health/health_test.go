@@ -626,7 +626,7 @@ func TestControllersLeadingFollowsTheLeaderLeases(t *testing.T) {
 	now.SetTime(start.Add(39 * time.Second))
 	reconcile(t, r, cp)
 	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonSchedulerNotLeading,
-		"Lease kube-system/kube-scheduler has no holder; it was last renewed "+start.Add(27*time.Second).UTC().Format(time.RFC3339)); err != nil {
+		"Lease kube-system/kube-scheduler has no holder and was last renewed "+start.Add(27*time.Second).UTC().Format(time.RFC3339)); err != nil {
 		t.Fatal(err)
 	}
 }

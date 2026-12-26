@@ -11,13 +11,16 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/tenantclient"
 )
 
@@ -96,6 +99,33 @@ func TestEveryWordAWordFieldIsComparedWithIsReadAsItselfWithEveryCharacterEscape
 		t.Run(c.name+", one byte past the bound", func(t *testing.T) {
 			if got, err := c.read(quotedOf(tenantclient.MaxWordRaw + 1)); err != nil || (got != "" && got != "<nil>") {
 				t.Errorf("read %d bytes as %q, error %v, want none of the words", tenantclient.MaxWordRaw+1, got, err)
+			}
+		})
+	}
+}
+
+func TestALeaseThatNobodyRenewsSaysWhoHoldsItAndSinceWhen(t *testing.T) {
+	seen := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name    string
+		holder  *string
+		renewed *metav1.MicroTime
+		want    string
+	}{
+		{"held", new("scheduler-0"), new(metav1.NewMicroTime(seen)), " of scheduler-0 was last renewed 2026-12-26T12:00:00Z"},
+		{"held and never renewed", new("scheduler-0"), nil, " of scheduler-0 was never renewed"},
+		{"released", new(""), new(metav1.NewMicroTime(seen)), " has no holder and was last renewed 2026-12-26T12:00:00Z"},
+		{"neither held nor renewed", nil, nil, " has no holder and was never renewed"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, lease := &Reconciler{}, &leaderLease{}
+			lease.Metadata.ResourceVersion, lease.Spec.HolderIdentity, lease.Spec.RenewTime = "1", c.holder, c.renewed
+			key := types.NamespacedName{Namespace: "team-a", Name: "dev"}
+			if got := r.stale(key, contract.SchedulerLease, lease, seen); got != "" {
+				t.Fatalf("a Lease first seen now is told as %q", got)
+			}
+			if got, want := r.stale(key, contract.SchedulerLease, lease, seen.Add(time.Hour)), "Lease kube-system/kube-scheduler"+c.want; got != want {
+				t.Errorf("an hour later the Lease is told as %q, want %q", got, want)
 			}
 		})
 	}

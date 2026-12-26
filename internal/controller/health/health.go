@@ -671,14 +671,14 @@ func (r *Reconciler) stale(key types.NamespacedName, name string, lease *leaderL
 	if now.Sub(r.changed(key, name, lease, now)) <= duration+leaderSlack {
 		return ""
 	}
-	renewed := "never"
+	renewed := "was never renewed"
 	if t := lease.Spec.RenewTime; t != nil {
-		renewed = t.UTC().Format(time.RFC3339)
+		renewed = "was last renewed " + t.UTC().Format(time.RFC3339)
 	}
 	if holder := ptr.Deref(lease.Spec.HolderIdentity, ""); holder != "" {
-		return fmt.Sprintf("Lease %s/%s of %s was last renewed %s", contract.LeaderElectionNamespace, name, apistatus.Line(holder), renewed)
+		return fmt.Sprintf("Lease %s/%s of %s %s", contract.LeaderElectionNamespace, name, apistatus.Line(holder), renewed)
 	}
-	return fmt.Sprintf("Lease %s/%s has no holder; it was last renewed %s", contract.LeaderElectionNamespace, name, renewed)
+	return fmt.Sprintf("Lease %s/%s has no holder and %s", contract.LeaderElectionNamespace, name, renewed)
 }
 
 func (r *Reconciler) changed(key types.NamespacedName, name string, lease *leaderLease, now time.Time) time.Time {
