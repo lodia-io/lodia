@@ -4,6 +4,7 @@
 package workloads
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
@@ -273,11 +275,11 @@ func TestTheRehearsalQuotesTheLineAnExitEndedOn(t *testing.T) {
 func TestTheExitOfAStuckRollIsLookedForAfter15sThenAtTwiceTheTimeUpToFiveMinutes(t *testing.T) {
 	at := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	stuck := func(conditions ...appsv1.DeploymentCondition) *appsv1.Deployment {
-		return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Generation: 3}, Status: appsv1.DeploymentStatus{Conditions: conditions}}
+		return &appsv1.Deployment{Status: appsv1.DeploymentStatus{Conditions: conditions}}
 	}
 	progressed := stuck(appsv1.DeploymentCondition{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue, Reason: "ReplicaSetUpdated", LastUpdateTime: metav1.NewTime(at)})
 	timedOut := stuck(appsv1.DeploymentCondition{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: timedOutReason, LastUpdateTime: metav1.NewTime(at)})
-	looked := func(after time.Duration) exitLook { return exitLook{at: at.Add(after), generation: 3} }
+	looked := func(after time.Duration) exitLook { return exitLook{at: at.Add(after)} }
 	for _, c := range []struct {
 		name       string
 		deployment *appsv1.Deployment
@@ -292,7 +294,7 @@ func TestTheExitOfAStuckRollIsLookedForAfter15sThenAtTwiceTheTimeUpToFiveMinutes
 		{"after the fifth", progressed, looked(465 * time.Second), 765 * time.Second},
 		{"an hour on", progressed, looked(time.Hour), 65 * time.Minute},
 		{"the rollout progressed after the last look", progressed, looked(-time.Minute), -45 * time.Second},
-		{"the last look was at another template", progressed, exitLook{at: at.Add(time.Hour), generation: 2}, 15 * time.Second},
+		{"the rollout progressed after the component was first seen short", progressed, exitLook{since: at.Add(-time.Minute)}, 15 * time.Second},
 		{"past its progress deadline", timedOut, looked(time.Second), 5*time.Minute + time.Second},
 		{"without a Progressing condition", stuck(), looked(time.Second), 16 * time.Second},
 	} {
@@ -305,6 +307,64 @@ func TestTheExitOfAStuckRollIsLookedForAfter15sThenAtTwiceTheTimeUpToFiveMinutes
 	for name, d := range map[string]*appsv1.Deployment{"past its progress deadline": timedOut, "without a Progressing condition": stuck()} {
 		if got := exitDue(d, exitLook{}); got.After(at) {
 			t.Errorf("a new process looks at a Deployment %s at %s, want at once", name, got)
+		}
+	}
+}
+
+type unscheduledPod struct {
+	client.Reader
+	d     *appsv1.Deployment
+	looks int
+}
+
+func (r *unscheduledPod) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+	switch list := list.(type) {
+	case *appsv1.ReplicaSetList:
+		r.looks++
+		owner := *metav1.NewControllerRef(r.d, appsv1.SchemeGroupVersion.WithKind("Deployment"))
+		list.Items = []appsv1.ReplicaSet{{ObjectMeta: metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{owner}}}}
+	case *corev1.PodList:
+		list.Items = []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Status: corev1.PodStatus{
+			Conditions: []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Message: "0/3 nodes are available: 3 Insufficient cpu."}},
+		}}}
+	}
+	return nil
+}
+
+func TestTheLooksAtAComponentStartAnew15sAfterItIsShortOfAnotherNumberOfReplicas(t *testing.T) {
+	const unscheduled = "pod a is not scheduled: 0/3 nodes are available: 3 Insufficient cpu."
+	start := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	d := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "dev-kube-scheduler", UID: "scheduler"},
+		Spec:       appsv1.DeploymentSpec{Replicas: new(int32(3))},
+		Status: appsv1.DeploymentStatus{Replicas: 3, UpdatedReplicas: 3, Conditions: []appsv1.DeploymentCondition{
+			{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue, Reason: "NewReplicaSetAvailable", LastUpdateTime: metav1.NewTime(start.Add(-time.Hour))},
+		}},
+	}
+	pods, memory := &unscheduledPod{d: d}, &Memory{}
+	for _, step := range []struct {
+		name       string
+		after      time.Duration
+		generation int64
+		available  int32
+		looks      int
+		line       string
+		again      time.Duration
+	}{
+		{"a new process, long after the rollout", 0, 1, 2, 1, unscheduled, 5 * time.Minute},
+		{"every replica available", time.Minute, 1, 3, 1, "", 0},
+		{"a replica lost", 2 * time.Minute, 1, 2, 1, "", 15 * time.Second},
+		{"15s after that", 135 * time.Second, 1, 2, 2, unscheduled, 30 * time.Second},
+		{"between two looks", 140 * time.Second, 1, 2, 2, unscheduled, 25 * time.Second},
+		{"another replica lost", 150 * time.Second, 1, 1, 2, "", 15 * time.Second},
+		{"another template", 160 * time.Second, 2, 1, 2, "", 15 * time.Second},
+		{"15s after the template", 175 * time.Second, 2, 1, 3, unscheduled, 30 * time.Second},
+	} {
+		d.Generation, d.Status.ObservedGeneration = step.generation, step.generation
+		d.Status.ReadyReplicas, d.Status.AvailableReplicas = step.available, step.available
+		lines, again := (&Parts{Reader: pods}).exits(t.Context(), &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"}}, map[string]*appsv1.Deployment{scheduler: d}, memory, start.Add(step.after))
+		if pods.looks != step.looks || lines[scheduler] != step.line || again != step.again {
+			t.Errorf("%s: %d looks, %q and the next in %s; want %d, %q and %s", step.name, pods.looks, lines[scheduler], again, step.looks, step.line, step.again)
 		}
 	}
 }

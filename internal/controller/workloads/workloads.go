@@ -759,39 +759,42 @@ func newReplicaUnavailable(d *appsv1.Deployment) bool {
 	return count.UpdatedReplicas != nil && *count.UpdatedReplicas < d.Status.UpdatedReplicas
 }
 
-// exitLook is the last look at the pods of a component.
+// exitLook is the last look at the pods of a component that is short of a new replica.
 type exitLook struct {
-	at time.Time
-	// generation is the Deployment's.
+	// generation is the Deployment's, and available how many of its new replicas are.
 	generation int64
-	line       string
+	available  int32
+	// since is from when that many of them have been, and zero where a new process has found it so.
+	since, at time.Time
+	line      string
 }
 
 // exitDue is when to look at a new replica that is not available.
 func exitDue(d *appsv1.Deployment, last exitLook) time.Time {
-	var progressed time.Time
-	next := podstatus.First
+	since, next := last.since, podstatus.First
 	if i := slices.IndexFunc(d.Status.Conditions, func(c appsv1.DeploymentCondition) bool { return c.Type == appsv1.DeploymentProgressing }); i >= 0 {
 		// Past its deadline, by default ten minutes
 		// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/apps/v1/defaults.go#L69-L72),
 		// a rollout has waited long enough for this.
 		next = podstatus.Most
-		// lastUpdateTime is when the rollout last progressed
+		// lastUpdateTime is when the rollout last progressed, and a pod replaced after its end leaves it as it is
 		// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/deployment/progress.go#L63-L84).
 		if c := d.Status.Conditions[i]; c.Reason != timedOutReason {
-			progressed = c.LastUpdateTime.Time
-			next = podstatus.Again(last.at.Sub(progressed))
+			if c.LastUpdateTime.After(since) {
+				since = c.LastUpdateTime.Time
+			}
+			next = podstatus.Again(last.at.Sub(since))
 		}
 	}
 	// A new process looks at once at what has stood still.
-	if last.at.IsZero() || last.generation != d.Generation {
-		return progressed.Add(podstatus.First)
+	if last.at.IsZero() {
+		return since.Add(podstatus.First)
 	}
 	return last.at.Add(next)
 }
 
 // exits say by component why its new replicas are not available, and the time is until the next look.
-// Between two looks the line of the last one stands, and it goes once the component is whole.
+// Between two looks the line of the last one stands, and it goes once another number of them is available: the pod that it names may be among them.
 func (p *Parts) exits(ctx context.Context, cp *lodiav1alpha1.ControlPlane, deployments map[string]*appsv1.Deployment, memory *Memory, now time.Time) (map[string]string, time.Duration) {
 	looks, out := map[string]exitLook{}, map[string]string{}
 	var again time.Duration
@@ -799,9 +802,14 @@ func (p *Parts) exits(ctx context.Context, cp *lodiav1alpha1.ControlPlane, deplo
 		if !newReplicaUnavailable(d) {
 			continue
 		}
-		last := memory.exits[component]
+		last, seen := memory.exits[component]
+		available := *rolloutCount(d).UpdatedReplicas
+		if memory.exits != nil && (!seen || last.generation != d.Generation || last.available != available) {
+			last = exitLook{since: now}
+		}
+		last.generation, last.available = d.Generation, available
 		if !now.Before(exitDue(d, last)) {
-			last.at, last.generation = now, d.Generation
+			last.at = now
 			pods, err := p.currentPods(ctx, cp, d, component)
 			memory.log.Info(ctx, now, "could not read the pods of a component that is not ready", err, "component", component)
 			if err == nil {
