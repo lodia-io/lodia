@@ -18,7 +18,6 @@ paths:
   The other writers do it with `statuswrite.Refusing`.
   `CertificatesReady` is False as soon as one Secret cannot be written, and an object that another owner keeps is not there: a Secret, the `Etcd`, a Deployment, a route or its policy, a Service.
 - Tenant, whose `AccessReady` and `AddonsApplied` each say that every object is applied, applies past an object refused, and is True under a refusal only while every object refused exists and every other is applied, but for a workload that waits for its ConfigMap.
-- Nothing reads a condition's message.
 - A writer held by `status.target.operatorRevision` reports what runs, at the generation its condition describes; the builder does so by the same function, as for any other wait ([decision](../../docs/decisions/held-writes-by-dry-run.md)).
   While a condition of its is not True or names a refusal (`contract.Refusals`), it sends, after the pass's last write, the grant's writes under that condition by dry run (`Pass.Try`), but for the request to etcd-druid, and runs Lodia's own checks on that render.
   A dry run refused is `Refused`, which holds every grant, and one that a webhook of the management cluster does not support (`apistatus.DryRunUnsupported`) is `RefusedBeforeHold`, which is granted in the window.
@@ -40,4 +39,4 @@ paths:
   A condition that a pass could not look at yet is `statuswrite.FirstPass`, and only while that copy holds none of its type; the builder has none: what no pass of its has looked at is not there.
   The builder's finalizer takes the same turns (`statuswrite.Finalizers`): it goes on no copy that is paused or being deleted, and the pass goes on with the copy that this leaves.
 - A conflict of such a write is no failure: each `Reconcile` that sends one calls `consistency.ComeBack`.
-- A writer records no event itself: its `statuswrite.Writer`, built at the call from its `Client`, field manager and `Events`, records one per transition of a condition it writes, and a line `condition changed` by the logger of its ctx, which has to name the object; `SetupWithManager` sets `Events` from `GetEventRecorder("lodia.io/<controller>")`, a reconciler built as a literal records nothing, and its ClusterRole needs `create` and `patch` on `events.k8s.io` `events`.
+- A writer records no event itself: its `statuswrite.Writer`, built at the call from its `Client`, field manager and `Events`, records one per transition of a condition it writes, with [its line of the log](messages.md); `SetupWithManager` sets `Events` from `GetEventRecorder("lodia.io/<controller>")`, a reconciler built as a literal records nothing, and its ClusterRole needs `create` and `patch` on `events.k8s.io` `events`.
