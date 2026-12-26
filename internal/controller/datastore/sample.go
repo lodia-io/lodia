@@ -30,6 +30,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/consistency"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/faillog"
 	"go.lodia.io/lodia/internal/metrics"
@@ -300,6 +301,7 @@ func (r *SampleReconciler) tell(ctx context.Context, cp *lodiav1alpha1.ControlPl
 	if etcddruid.RestoredFromSnapshots(answers[member].cluster) {
 		from = lodiav1alpha1.MemberRestoreFromSnapshots
 	}
+	logf.FromContext(ctx).Info("a member of etcd lost its data", "etcd", contract.EtcdName(cp.Name), "member", member, "from", from)
 	r.Latches.tell(key, cp.UID, lodiav1alpha1.MemberRestoreStatus{Member: member, DetectionTime: metav1.NewTime(start).Rfc3339Copy(), From: from})
 }
 

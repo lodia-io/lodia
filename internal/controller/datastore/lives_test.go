@@ -223,9 +223,20 @@ func TestAnEmptyStartThatHasAppliedMoreThanTheLifeBeforeIsToldByItsRevision(t *t
 		after.Header.GetRevision()-int64(after.RaftIndex) > before.Header.GetRevision()-int64(before.RaftAppliedIndex) {
 		t.Fatalf("the empty start answers %+v after %+v, want one that only the revision tells from the life before", after, before)
 	}
-	samplePass(t, r, key)
-	if got := datastore.Latched(r.Latches, key); got == nil || got.From != lodiav1alpha1.MemberRestoreFromEmpty {
-		t.Errorf("one pass after an empty start at revision %d, with %d before, told %+v, want it told as Empty", after.Header.GetRevision(), before.Header.GetRevision(), got)
+	var lines logLines
+	for range 2 {
+		ctx, cancel := context.WithTimeout(lines.into(t.Context()), 5*time.Second)
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := datastore.Latched(r.Latches, key); got == nil || got.From != lodiav1alpha1.MemberRestoreFromEmpty {
+			t.Errorf("a pass after an empty start at revision %d, with %d before, told %+v, want it told as Empty", after.Header.GetRevision(), before.Header.GetRevision(), got)
+		}
+	}
+	if want := `"level"=0 "msg"="a member of etcd lost its data" "etcd"="overtaken-etcd" "member"="dev-etcd-0" "from"="Empty"`; lines.text() != want {
+		t.Errorf("two passes after an empty start logged %q, want %s once", lines.text(), want)
 	}
 }
 

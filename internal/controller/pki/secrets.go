@@ -39,6 +39,7 @@ import (
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -322,21 +323,26 @@ func (t *tenant) notAfter() *metav1.Time {
 		if _, g, ok := contract.ParseEtcdCertificateSecretName(t.cp.Name, name); ok && g != newest || name == t.name(kubeletSignerNext) || name == t.name(clientCANext) {
 			continue
 		}
-		pem := data(s, lodiav1alpha1.TLSCertKey)
-		if kubeconfig := data(s, lodiav1alpha1.KubeconfigKey); pem == nil && kubeconfig != nil {
-			pem, _, _ = certs.Embedded(kubeconfig)
-		}
-		parsed, err := certs.ParseCerts(pem)
-		if err != nil {
-			continue
-		}
-		for _, c := range parsed {
+		for _, c := range ownCertificates(s.Data) {
 			if earliest == nil || c.NotAfter.Before(earliest.Time) {
 				earliest = &metav1.Time{Time: c.NotAfter}
 			}
 		}
 	}
 	return earliest
+}
+
+// ownCertificates are those that a Secret holds for itself, and none where one of them cannot be read.
+func ownCertificates(data map[string][]byte) []*x509.Certificate {
+	pem := data[lodiav1alpha1.TLSCertKey]
+	if kubeconfig := data[lodiav1alpha1.KubeconfigKey]; pem == nil && kubeconfig != nil {
+		pem, _, _ = certs.Embedded(kubeconfig)
+	}
+	parsed, err := certs.ParseCerts(pem)
+	if err != nil {
+		return nil
+	}
+	return parsed
 }
 
 func data(s *corev1.Secret, key string) []byte {
@@ -859,6 +865,7 @@ func (r *Part) applyExactly(ctx context.Context, t *tenant, name string, content
 				t.writeErr = fmt.Errorf("remove %s from Secret %s: %w", strings.Join(slices.Sorted(maps.Keys(dropped)), ", "), name, err)
 			} else {
 				t.existing[name] = patched
+				logReplaced(ctx, s, content)
 			}
 		}
 	}
@@ -1368,6 +1375,7 @@ func (r *Part) issueEtcd(ctx context.Context, t *tenant, g int, ca *certs.Certif
 		return err
 	}
 	r.applySecret(ctx, t, t.etcdName(contract.EtcdCARole, g), corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.CACertKey: caPEM}, nil, nil, true)
+	var expires time.Time
 	for _, p := range profiles {
 		c, err := ca.Issue(p.profile, t.now, r.LeafLifetime)
 		if err != nil {
@@ -1377,6 +1385,10 @@ func (r *Part) issueEtcd(ctx context.Context, t *tenant, g int, ca *certs.Certif
 		if err := r.applyTLS(ctx, t, t.etcdName(p.role, g), c, true); err != nil {
 			return err
 		}
+		expires = c.Cert.NotAfter
+	}
+	if t.writeErr == nil {
+		logf.FromContext(ctx).Info("wrote a new generation of etcd's certificates", "generation", g, "expires", expires.UTC().Format(time.RFC3339))
 	}
 	return nil
 }
@@ -1475,12 +1487,26 @@ func (r *Part) applySecret(ctx context.Context, t *tenant, name string, typ core
 		return
 	}
 	if t.writeErr == nil {
-		t.writeErr = r.write(ctx, t, name, typ, content, labels, annotations, immutable)
+		if t.writeErr = r.write(ctx, t, name, typ, content, labels, annotations, immutable); t.writeErr == nil && changes && s != nil {
+			logReplaced(ctx, s, content)
+		}
 	}
 	// An etcd generation, which alone is immutable, counts only under its label and its owner.
 	if t.writeErr != nil && (changes || immutable) {
 		t.pending = append(t.pending, name)
 	}
+}
+
+// logReplaced leaves a line where another certificate or key takes the place of what s held, and none for what a rotation records beside them.
+func logReplaced(ctx context.Context, s *corev1.Secret, content map[string][]byte) {
+	if s.Type == corev1.SecretTypeTLS && bytes.Equal(s.Data[lodiav1alpha1.TLSCertKey], content[lodiav1alpha1.TLSCertKey]) {
+		return
+	}
+	log := logf.FromContext(ctx).WithValues("secret", client.ObjectKeyFromObject(s))
+	if own := ownCertificates(content); len(own) > 0 {
+		log = log.WithValues("expires", own[0].NotAfter.UTC().Format(time.RFC3339))
+	}
+	log.Info("wrote a certificate or a key")
 }
 
 func (r *Part) write(ctx context.Context, t *tenant, name string, typ corev1.SecretType, content map[string][]byte, labels, annotations map[string]string, immutable bool) error {

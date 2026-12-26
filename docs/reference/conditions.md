@@ -11,7 +11,7 @@ kubectl -n team-a get controlplane prod-eu -o jsonpath=\
 '{range .status.conditions[*]}{.type}{"\t"}{.status}{"\t"}{.reason}{"\t"}{.message}{"\n"}{end}'
 ```
 
-Every change is also an event, which `kubectl describe` shows for an hour.
+Every change is also an event, which `kubectl describe` shows for an hour, and a line of [Lodia's log](../operate/troubleshooting.md).
 
 After an edit, `Ready` speaks of your change once its `observedGeneration` equals `metadata.generation`.
 `kubectl wait` checks that by itself.
