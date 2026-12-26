@@ -498,7 +498,7 @@ func (r *BackupRehearsalReconciler) create(ctx context.Context, c *cycle) (bool,
 func (r *BackupRehearsalReconciler) mark(ctx context.Context, c *cycle, job *rehearsed) (bool, error) {
 	revision, err := r.putMark(ctx, c.etcd, job.UID)
 	if errors.Is(err, rpctypes.ErrNoSpace) {
-		c.step, c.stuck = fmt.Sprintf("the etcd refuses the mark of Job %s: %v; see https://docs.lodia.io/runbooks/etcd-full/", job.Name, err), true
+		c.step, c.stuck = fmt.Sprintf("the etcd refuses the mark of Job %s: %v; see https://docs.lodia.io/runbooks/etcd-full/", job.Name, rpctypes.ErrNoSpace), true
 		c.wakeIn(lookAgain)
 		return true, nil
 	}

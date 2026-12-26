@@ -473,7 +473,7 @@ func (r *BackupReconciler) copy(ctx context.Context, backup *lodiav1alpha1.Backu
 	case snapshot == nil:
 		revision, err := r.seal(ctx, src.etcd, backup.UID)
 		if errors.Is(err, rpctypes.ErrNoSpace) {
-			return metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, fmt.Sprintf(`etcd of %s refuses the seal: %v; see https://docs.lodia.io/runbooks/etcd-full/`, name, err), time.Minute, nil
+			return metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, fmt.Sprintf(`etcd of %s refuses the seal: %v; see https://docs.lodia.io/runbooks/etcd-full/`, name, rpctypes.ErrNoSpace), time.Minute, nil
 		}
 		if err != nil {
 			return "", "", "", 0, err

@@ -940,7 +940,7 @@ func TestAnEtcdWithoutSpaceRefusesTheMark(t *testing.T) {
 		t.Errorf("a pass whose mark was refused asks for the next in %s, want a minute", result.RequeueAfter)
 	}
 	d.says(t, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, "Job "+proven.Name+" restored",
-		"the words of proven; the etcd refuses the mark of Job "+d.jobs(t)[0].Name, "etcdserver: mvcc: database space exceeded; see https://docs.lodia.io/runbooks/etcd-full/")
+		"the words of proven; the etcd refuses the mark of Job "+d.jobs(t)[0].Name+": etcdserver: mvcc: database space exceeded; see https://docs.lodia.io/runbooks/etcd-full/")
 }
 
 func TestARefusedJobIsSaidBesideTheLastAnswer(t *testing.T) {
