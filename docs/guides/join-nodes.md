@@ -86,4 +86,4 @@ There, set `addons.kubeProxy.healthzBindAddress: 0.0.0.0:10256`, or the load bal
 
 ## Cluster API
 
-With [Lodia's provider](https://github.com/lodia-io/cluster-api-provider-lodia), Cluster API creates the machines and joins them for you.
+With [Lodia's provider](https://github.com/lodia-io/cluster-api-provider-lodia), Cluster API creates the machines and joins them for you: [try it on kind](https://github.com/lodia-io/cluster-api-provider-lodia/blob/main/docs/try-on-kind.md).

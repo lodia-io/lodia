@@ -32,7 +32,7 @@ Kamaji, HyperShift, k0smotron, Gardener and vCluster host control planes too: [L
 ## Source
 
 - [lodia](https://github.com/lodia-io/lodia): the operator, its Helm chart, its tests and its decisions
-- [cluster-api-provider-lodia](https://github.com/lodia-io/cluster-api-provider-lodia): the Cluster API control plane provider
+- [cluster-api-provider-lodia](https://github.com/lodia-io/cluster-api-provider-lodia): the Cluster API control plane provider, and [a cluster with a worker on kind](https://github.com/lodia-io/cluster-api-provider-lodia/blob/main/docs/try-on-kind.md) by it
 
 ## Optional
 
