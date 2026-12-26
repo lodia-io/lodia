@@ -115,3 +115,4 @@ kind delete cluster --name lodia --kubeconfig lodia.kubeconfig
 - [Install Lodia](install/README.md) on a real management cluster.
 - [Create a cluster](guides/create.md), [join nodes](guides/join-nodes.md) and [get a kubeconfig](guides/access.md).
 - Start from one of the [examples](examples/README.md).
+- With Cluster API, [try Lodia's provider on kind](https://github.com/lodia-io/cluster-api-provider-lodia/blob/main/docs/try-on-kind.md): a cluster with a worker.
