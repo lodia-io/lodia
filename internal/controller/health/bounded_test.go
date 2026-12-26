@@ -453,7 +453,8 @@ func TestAListOfAHeldRestoreBeyondItsBoundsIsAKindThatCouldNotBeListed(t *testin
 		webhooks      = "0 webhooks that call a URL or fail closed"
 		rest          = "; 0 PersistentVolumes with reclaimPolicy Delete; 0 pending PersistentVolumeClaims; "
 		afterWebhooks = "; 0 CronJobs not suspended"
-		unlisted      = " could not be listed: the response has more elements in an array than Lodia reads"
+		unlisted      = " could not be listed: "
+		over          = "the response has more elements in an array than Lodia reads"
 	)
 	configuration := func(webhooks int) string {
 		return itemsOf(1, func(int) string {
@@ -476,10 +477,10 @@ func TestAListOfAHeldRestoreBeyondItsBoundsIsAKindThatCouldNotBeListed(t *testin
 		want   string
 	}{
 		{"500 Services", map[string]string{"/api/v1/services": loadBalancers(500)}, "500 LoadBalancer Services (ns/s0, ns/s1, ns/s10…)" + rest + webhooks + afterWebhooks},
-		{"501 Services", map[string]string{"/api/v1/services": loadBalancers(501)}, "Services" + unlisted + rest + webhooks + afterWebhooks},
+		{"501 Services", map[string]string{"/api/v1/services": loadBalancers(501)}, "Services" + unlisted + over + rest + webhooks + afterWebhooks},
 		{"256 webhooks", map[string]string{validating: configuration(256)}, services + rest + "256 webhooks that call a URL or fail closed (guard/w0, guard/w1, guard/w10…)" + afterWebhooks},
-		{"257 webhooks", map[string]string{validating: configuration(257)}, services + rest + "ValidatingWebhookConfigurations" + unlisted + afterWebhooks},
-		{"257 webhooks of both kinds", map[string]string{validating: configuration(257), mutating: configuration(257)}, services + rest + "ValidatingWebhookConfigurations and MutatingWebhookConfigurations" + unlisted + afterWebhooks},
+		{"257 webhooks", map[string]string{validating: configuration(257)}, services + rest + "ValidatingWebhookConfigurations" + unlisted + "read the response: " + over + afterWebhooks},
+		{"257 webhooks of both kinds", map[string]string{validating: configuration(257), mutating: configuration(257)}, services + rest + "ValidatingWebhookConfigurations and MutatingWebhookConfigurations" + unlisted + "read the response: " + over + afterWebhooks},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp := restoredControlPlane(t, lodiav1alpha1.RestorePending)
