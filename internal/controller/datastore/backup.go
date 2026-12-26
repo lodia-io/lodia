@@ -831,8 +831,9 @@ func secretStoreFields(provider lodiav1alpha1.StoreProvider, data map[string][]b
 	}
 	if file != "" {
 		parsed := &lodiav1alpha1.StoreSecretFields{}
-		if err := json.Unmarshal(data[file], parsed); err != nil {
-			return nil, fmt.Errorf("read the key %s: %w", file, err)
+		if json.Unmarshal(data[file], parsed) != nil {
+			// The decoder's own error quotes what stands where it stopped.
+			return nil, fmt.Errorf("the key %s cannot be read as JSON", file)
 		}
 		for i, field := range secretFields(provider, parsed) {
 			*wanted[i].value = *field.value

@@ -219,7 +219,7 @@ func (r *Part) decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (deci
 	// A person can edit the Etcd's store, so the prefix has to end in the UIDs as read live.
 	own := string(namespaceUID) + "/controlplanes/" + string(cp.UID)
 	if !objectstore.CleanPrefix(location.Prefix) {
-		return decision{keep: fmt.Sprintf("the prefix begins with / or a .. segment, or holds a control character, U+FFFE or U+FFFF, or is not spelled as path.Clean spells it, the spelling the sidecar writes under, and only a prefix so spelled, without a leading / or .. segment and with no control character, U+FFFE or U+FFFF, that ends in %s is this ControlPlane's own", own)}, nil
+		return decision{keep: fmt.Sprintf("the prefix is no clean path that ends in %s, this ControlPlane's own", own)}, nil
 	}
 	if location.Prefix != own && !strings.HasSuffix(location.Prefix, "/"+own) {
 		return decision{keep: fmt.Sprintf("the prefix does not end in %s, this ControlPlane's own", own)}, nil
@@ -260,17 +260,18 @@ func (r *Part) deleteSnapshots(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		return "", false, 0, err
 	}
 	if waiting = append(waiting, writers...); len(waiting) > 0 {
-		message := fmt.Sprintf("its snapshots at %s go once nothing writes there, and %s still may: a pod stuck terminating on a lost node goes with its forced deletion%s", at, strings.Join(waiting, ", "), keep)
+		message := fmt.Sprintf("its snapshots at %s go once nothing writes there, and %s still may; delete a pod by force only once its node is gone for good%s", at, strings.Join(waiting, ", "), keep)
 		return message, false, 10 * time.Second, nil
 	}
-	if err := r.refreshCopy(ctx, cp, memory, decided); err != nil {
+	byClass, err := r.refreshCopy(ctx, cp, memory, decided)
+	if err != nil {
 		return "", false, 0, err
 	}
 	name := lodiav1alpha1.EtcdBackupSecret.Name(cp.Name)
 	credentials := &corev1.Secret{}
 	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, credentials); err != nil {
 		if apierrors.IsNotFound(err) {
-			return fmt.Sprintf("its snapshots at %s cannot be deleted: Secret %s, whose keys delete them, is gone; it holds no finalizer of Lodia's only if a person removed it%s", at, name, keep), false, time.Minute, nil
+			return fmt.Sprintf("its snapshots at %s cannot be deleted: Secret %s, whose keys delete them, is gone; create it again with the store's keys%s", at, name, keep), false, time.Minute, nil
 		}
 		return "", false, 0, fmt.Errorf("read Secret %s: %w", name, err)
 	}
@@ -281,7 +282,11 @@ func (r *Part) deleteSnapshots(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		return fmt.Sprintf("its snapshots at %s go once a call to a store is free", at), false, 10 * time.Second, nil
 	case errors.As(err, &refused):
 		memory.log.Info(refusedCall(ctx, progress, refused), r.Clock.Now(), "the store refuses to delete the snapshots", refused, "location", at)
-		return fmt.Sprintf("the store refuses to delete its snapshots at %s: %s; set the store, its credentials in %s or its policy right%s", at, apistatus.Line(refused.Error()), name, keep), false, time.Minute, nil
+		mend := "in Secret " + name
+		if byClass {
+			mend = "of DatastoreClass " + decided.class.Name
+		}
+		return fmt.Sprintf("the store refuses to delete its snapshots at %s: %s; mend the store's policy or the credentials %s%s", at, apistatus.Line(refused.Error()), mend, keep), false, time.Minute, nil
 	case err != nil:
 		return fmt.Sprintf("deleting its snapshots at %s failed and is retried: %s", at, apistatus.Line(objectstore.Quote(err))), false, 0, fmt.Errorf("delete the snapshots at %s, after %d objects: %w", at, progress.Deleted, err)
 	case !progress.Empty:
@@ -301,42 +306,43 @@ func refusedCall(ctx context.Context, progress objectstore.Progress, refused *ob
 // A person revokes the old ones once every sidecar has the new
 // (docs/install/backups.md),
 // and a deletion has no sidecar left.
-func (r *Part) refreshCopy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, memory *Memory, decided decision) error {
+// It says whether the copy goes by the class, so that a pass would write over what a person mends in the copy.
+func (r *Part) refreshCopy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, memory *Memory, decided decision) (bool, error) {
 	class := decided.class
 	if class.Spec.Backup == (lodiav1alpha1.EtcdBackup{}) {
-		return nil
+		return false, nil
 	}
 	location := cp.Status.Snapshots
 	named := r.Druid.Location(cp, class.Spec.Backup, decided.namespaceUID)
 	if named.DatastoreClassName = location.DatastoreClassName; named != location {
-		return nil
+		return false, nil
 	}
 	store := class.Spec.Backup.Store
 	source := &corev1.Secret{}
 	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: store.SecretRef.Namespace, Name: store.SecretRef.Name}, source); err != nil {
-		return client.IgnoreNotFound(err)
+		return false, client.IgnoreNotFound(err)
 	}
 	// None is created, which a namespace that is being deleted would refuse.
 	existing := &corev1.Secret{}
 	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: lodiav1alpha1.EtcdBackupSecret.Name(cp.Name)}, existing); err != nil {
-		return client.IgnoreNotFound(err)
+		return false, client.IgnoreNotFound(err)
 	}
 	data := credentialsData(source, store.Region)
-	if !metav1.IsControlledBy(existing, cp) || maps.EqualFunc(data, existing.Data, bytes.Equal) {
-		return nil
+	if ours := metav1.IsControlledBy(existing, cp); !ours || maps.EqualFunc(data, existing.Data, bytes.Equal) {
+		return ours, nil
 	}
 	// With the keys of another account the prefix would look empty, and the snapshots would stay.
 	// Two accounts of a store whose bucket names are per account look the same here (docs/install/backups.md).
 	if !sameStore(location.Provider, existing.Data, data) {
 		memory.log.Info(ctx, r.Clock.Now(), "leaving the credentials copy as it is", errors.New("the class's Secret names another store"), "secret", existing.Name)
-		return nil
+		return false, nil
 	}
 	secret, err := copyContent(cp, data, held(existing))
 	if err != nil {
-		return err
+		return false, err
 	}
 	secret.SetUID(existing.UID)
-	return writeOf("Secret "+existing.Name, consistency.Locked(r.Apply(ctx, client.ApplyConfigurationFromUnstructured(secret), client.FieldOwner(contract.BuilderFieldManager), client.ForceOwnership)))
+	return true, writeOf("Secret "+existing.Name, consistency.Locked(r.Apply(ctx, client.ApplyConfigurationFromUnstructured(secret), client.FieldOwner(contract.BuilderFieldManager), client.ForceOwnership)))
 }
 
 func sameStore(provider lodiav1alpha1.StoreProvider, a, b map[string][]byte) bool {

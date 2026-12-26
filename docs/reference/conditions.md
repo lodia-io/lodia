@@ -58,7 +58,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | `LatestGenerationNotObserved` | Lodia is still taking up your last edit. If this stays, see the condition that the message names. |
 | `Paused` | `spec.paused` is true, so nothing changes. |
 | `Deleting` | It is being deleted, and the message says [what that waits for](../guides/delete.md#when-the-deletion-hangs). |
-| `Refused` | A quota, a policy or a webhook refuses an object; the message has the answer, and Lodia tries again. On `CopyDeleted` the bucket refuses: mend its credentials or its policy. On a `ComponentCredential` Lodia may refuse the cluster's answer instead. |
+| `Refused` | A quota, a policy or a webhook refuses an object; the message has the answer, and Lodia tries again. On `CopyDeleted` it is about the bucket: mend its credentials or its policy. On a `ComponentCredential` Lodia may refuse the cluster's answer instead. |
 | `RefusedBeforeHold` | A webhook allows no dry run, so Lodia cannot try a new release of its own. Give the webhook `sideEffects: None` or `NoneOnDryRun`. |
 | `ObjectsControlledElsewhere` | Something else owns an object whose name Lodia needs. Delete it, unless a deleted cluster is just taking it along. |
 | `WaitingForEndpoint` | The cluster has no address yet: see `LoadBalancerReady` or `RoutesReady`. |

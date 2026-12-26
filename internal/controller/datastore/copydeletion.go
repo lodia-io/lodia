@@ -116,7 +116,7 @@ func (r *BackupReconciler) decideCopy(ctx context.Context, backup *lodiav1alpha1
 	// The prefix comes from a status, so it has to end in the UIDs as read live.
 	own := string(namespace.UID) + "/backups/" + string(backup.UID)
 	if !objectstore.CleanPrefix(location.Prefix) {
-		return copyDecision{keep: fmt.Sprintf("the prefix begins with / or a .. segment, or holds a control character, U+FFFE or U+FFFF, or is not spelled as path.Clean spells it, the spelling the sidecar writes under, and only a prefix so spelled, without a leading / or .. segment and with no control character, U+FFFE or U+FFFF, that ends in %s is this Backup's own", own)}, nil
+		return copyDecision{keep: fmt.Sprintf("the prefix is no clean path that ends in %s, this Backup's own", own)}, nil
 	}
 	if location.Prefix != own && !strings.HasSuffix(location.Prefix, "/"+own) {
 		return copyDecision{keep: fmt.Sprintf("the prefix does not end in %s, this Backup's own", own)}, nil
@@ -147,7 +147,7 @@ func (r *BackupReconciler) markCopy(ctx context.Context, backup *lodiav1alpha1.B
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 	if err := r.copyDeleted(ctx, backup, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting,
-		fmt.Sprintf("the copy at %s is marked as going, and no restore may start from it any more; it goes once the restores registered before the mark no longer need it", where(backup.Status.Snapshots.SnapshotLocation))); err != nil {
+		fmt.Sprintf("the copy at %s is going: no restore may start from it any more, and it is deleted once those that have started no longer need it", where(backup.Status.Snapshots.SnapshotLocation))); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: time.Second}, nil
@@ -210,18 +210,17 @@ func (r *BackupReconciler) deleteCopy(ctx context.Context, backup *lodiav1alpha1
 	credentials := credentialsData(source, store.Region)
 	named := lodiav1alpha1.SnapshotLocation{Provider: store.Provider, Endpoint: store.Endpoint, Bucket: store.Bucket, Prefix: path.Join(store.Prefix, string(decided.namespaceUID), "backups", string(backup.UID))}
 	fromSecret, err := secretStoreFields(store.Provider, credentials)
-	if err != nil {
-		fromSecret = nil
-	}
-	if field, was, is := storeMoved(recorded, lodiav1alpha1.BackupSnapshotLocation{SnapshotLocation: named, FromSecret: fromSecret}); was != "" || err != nil {
+	field, was, is := storeMoved(recorded, lodiav1alpha1.BackupSnapshotLocation{SnapshotLocation: named, FromSecret: fromSecret})
+	switch {
+	case err != nil && (was == "" || field != ""):
+		return holds(lodiav1alpha1.ReasonRefused, fmt.Sprintf("Secret %s/%s, the credentials of DatastoreClass %s that delete the copy at %s, cannot be used: %s; mend it%s", store.SecretRef.Namespace, store.SecretRef.Name, class.Name, at, err, keep), time.Minute)
+	case was != "":
 		names := "names " + is
 		if field != "" {
 			names = fmt.Sprintf("has its Secret's %s %s, the copy %s", field, is, was)
 		}
-		if err != nil {
-			names = "has a Secret whose keys cannot be read: " + err.Error()
-		}
-		return holds(lodiav1alpha1.ReasonStoreMoved, fmt.Sprintf("DatastoreClass %s %s, and the copy is at %s: point the class back at that store%s", class.Name, names, at, keep), time.Minute)
+		// Naming the old store again would move every cluster on the class.
+		return holds(lodiav1alpha1.ReasonStoreMoved, fmt.Sprintf(`DatastoreClass %s %s, and the copy is at %s: keep the copy with %s: "true" and delete it yourself`, class.Name, names, at, lodiav1alpha1.KeepSnapshotsAnnotation), time.Minute)
 	}
 	progress, err := r.Store.Delete(ctx, recorded.SnapshotLocation, credentials)
 	var refused *objectstore.Refused
@@ -230,7 +229,7 @@ func (r *BackupReconciler) deleteCopy(ctx context.Context, backup *lodiav1alpha1
 		return holds(lodiav1alpha1.ReasonDeleting, fmt.Sprintf("the copy at %s goes once a call to a store is free", at), 10*time.Second)
 	case errors.As(err, &refused):
 		r.logs.Of(client.ObjectKeyFromObject(backup)).Info(refusedCall(ctx, progress, refused), r.Clock.Now(), "the store refuses to delete the copy", refused, "location", at)
-		return holds(lodiav1alpha1.ReasonRefused, fmt.Sprintf("the store refuses to delete the copy at %s: %s; set the store, the credentials of DatastoreClass %s or the store's policy right%s", at, apistatus.Line(refused.Error()), class.Name, keep), time.Minute)
+		return holds(lodiav1alpha1.ReasonRefused, fmt.Sprintf("the store refuses to delete the copy at %s: %s; mend the store's policy or the credentials of DatastoreClass %s%s", at, apistatus.Line(refused.Error()), class.Name, keep), time.Minute)
 	case err != nil:
 		message := fmt.Sprintf("deleting the copy at %s failed and is retried: %s", at, apistatus.Line(objectstore.Quote(err)))
 		err = fmt.Errorf("delete the copy at %s, after %d objects: %w", at, progress.Deleted, err)

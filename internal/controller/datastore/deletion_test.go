@@ -217,7 +217,7 @@ func TestADeletedTenantsSnapshotsGoOnceNothingWritesThere(t *testing.T) {
 			d := newDoomed(t, false)
 			writer := c.write(t, d)
 			d.delete(t)
-			waitCondition(t, d.ns, doomedCP, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, writer+" still may")
+			waitCondition(t, d.ns, doomedCP, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, writer+" still may; delete a pod by force only once its node is gone for good")
 			consistently(t, func() error {
 				if calls := managerStore.callsTo(d.location.Prefix); len(calls) > 0 {
 					return fmt.Errorf("the store was called while %s may still write: %+v", writer, calls)
@@ -653,6 +653,39 @@ func TestAStoreThatRefusesHoldsTheDeletionUntilItIsSetRight(t *testing.T) {
 	d.passUntilGone(t, d.reconciler(k8s))
 }
 
+func TestARefusedDeletionNamesTheCredentialsThatTheNextPassGoesBy(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		before func(*testing.T, *doomed)
+		mend   func(*doomed) string
+	}{
+		{"the class's", func(*testing.T, *doomed) {}, func(d *doomed) string { return "of DatastoreClass " + d.ns }},
+		{"the copy's, beside a class whose Secret names another store", func(t *testing.T, d *doomed) {
+			source := credentials(d.credentials)
+			source.Data["endpoint"] = []byte("https://s3.elsewhere.test")
+			if err := k8s.Update(t.Context(), source); err != nil {
+				t.Fatal(err)
+			}
+		}, func(*doomed) string { return "in Secret doomed-etcd-backup" }},
+		{"the copy's, beside a class that names another bucket", func(t *testing.T, d *doomed) {
+			editClass(t, d.ns, func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Backup.Store.Bucket = "lodia-backups-moved" })
+		}, func(*doomed) string { return "in Secret doomed-etcd-backup" }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			d := newDoomed(t, true)
+			managerStore.answer(d.location.Prefix, storeAnswer{err: &objectstore.Refused{Code: "AccessDenied", Message: "denied"}})
+			c.before(t, d)
+			d.delete(t)
+			d.passes(t, d.reconciler(k8s), 2)
+			if message, want := d.deleting(t), ": AccessDenied: denied; mend the store's policy or the credentials "+c.mend(d)+`, or keep the snapshots with lodia.io/keep-snapshots: "true"`; !strings.HasSuffix(message, want) {
+				t.Errorf("DatastoreReady says %q, want its end %q", message, want)
+			}
+		})
+	}
+}
+
 func TestTheMessageOfTheStoresDeletionChangesOnlyWithItsStepOrCause(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -996,7 +1029,7 @@ func TestAKeyRotationDuringAHeldDeletionReachesTheCopy(t *testing.T) {
 		if err := gone(k8s.Get(t.Context(), client.ObjectKeyFromObject(copied), &corev1.Secret{})); err != nil {
 			t.Errorf("the copy: %v; a deletion never creates it", err)
 		}
-		if message := d.deleting(t); !strings.Contains(message, "Secret doomed-etcd-backup, whose keys delete them, is gone") {
+		if message := d.deleting(t); !strings.Contains(message, "Secret doomed-etcd-backup, whose keys delete them, is gone; create it again with the store's keys") {
 			t.Errorf("DatastoreReady says %q, want the copy gone", message)
 		}
 	})
