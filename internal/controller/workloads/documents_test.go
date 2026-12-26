@@ -906,7 +906,7 @@ func TestDocumentsTheAPIServerTimesBeforeTheGraceAreNotTakenForServed(t *testing
 	}
 	result := pass()
 	note := unpublishedNote(issuer) + " until ConfigMap " + discoveryNamespace + "/" + string(cp.UID) + " is written again after " + from.UTC().Format(time.RFC3339) +
-		", 10s after the ValidatingAdmissionPolicy " + discovery.PolicyName(discoveryNamespace) + ", which guards their writes, and its binding were created"
+		": the one there may be older than its guard, the ValidatingAdmissionPolicy " + discovery.PolicyName(discoveryNamespace)
 	if err := expectAt(cp, g, metav1.ConditionTrue, lodiav1alpha1.ReasonDiscoveryUnsupported, allReady+note); err != nil {
 		t.Error(err)
 	}

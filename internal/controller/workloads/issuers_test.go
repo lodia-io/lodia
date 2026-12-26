@@ -80,7 +80,7 @@ func TestAnIssuerChangeTakesTwoRolloutsAndKeepsTheIssuerItReplaces(t *testing.T)
 	})
 	testenv.Eventually(t, func() error {
 		return expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonReady,
-			allReady+"the ServiceAccount issuer "+issuer+" signs once kube-apiserver has rolled out on every replica, and 1 replicas of an older template terminate")
+			allReady+"the ServiceAccount issuer "+issuer+" signs once kube-apiserver has rolled out on every replica, and pods of an older template still terminate (1)")
 	})
 	markAvailable(t, deployment(t, cp, "kube-apiserver"))
 	expectIssuers(t, cp, []string{issuer, defaultIssuer}, issuer+", "+defaultIssuer+" stopped")
