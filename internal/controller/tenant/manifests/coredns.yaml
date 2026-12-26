@@ -44,6 +44,11 @@ data:
            ttl 30
         }
         prometheus :9153
+{{- range .ForwardZones }}
+        forward {{ .Zone }}{{ range .Upstreams }} {{ . }}{{ end }} {
+           max_concurrent 1000
+        }
+{{- end }}
         forward . /etc/resolv.conf {
            max_concurrent 1000
         }

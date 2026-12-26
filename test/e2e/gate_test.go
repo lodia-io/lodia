@@ -273,6 +273,10 @@ func TestPhase1Gate(t *testing.T) {
 			stopLoops(ctx, t, loops)
 			return ctx
 		}).
+		Assess("CoreDNS forwards zones that hold the cluster's own names and addresses, which the cluster still answers, and follows an edit of their upstreams without a restart", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			coreDNSForwardsZones(ctx, t, k8s, key, access, node)
+			return ctx
+		}).
 		Assess("disabling and re-enabling CoreDNS removes and restores its objects through the inventory", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			until(ctx, t, time.Minute, "CoreDNS's objects are in the tenant and its inventory", func(ctx context.Context) error {
 				return coreDNSApplied(ctx, access.client, true)

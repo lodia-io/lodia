@@ -52,6 +52,8 @@ type ControlPlaneList struct {
 // kube-apiserver is then not ready before its informer of LeaseCandidates, which coordination.k8s.io/v1beta1 serves, has synced
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/controlplane/apiserver/server.go#L156-L162, https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/server/config.go#L924-L939).
 
+// CEL adds nothing to an address: the tenth of a range is the one among its first sixteen whose last four bits are ten.
+
 // ControlPlaneSpec is what the owner of the cluster wants.
 // +kubebuilder:validation:XValidation:rule="!has(self.highAvailability) || !has(self.apiServer) || !has(self.apiServer.replicas) || self.apiServer.replicas >= 2",message="apiServer.replicas must be at least 2 with highAvailability"
 // +kubebuilder:validation:XValidation:rule="!has(self.apiServer) || !has(self.apiServer.advertiseAddress) || (has(self.endpoint.gateway) || has(self.endpoint.loadBalancer) && (!has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host)))",message="apiServer.advertiseAddress is set only where apiserver-proxy runs: with endpoint.gateway, or with endpoint.loadBalancer unless its host is an IP address"
@@ -78,6 +80,8 @@ type ControlPlaneList struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.controllerManager) || !has(self.controllerManager.featureGates) || self.controllerManager.featureGates.all(g, has(self.apiServer) && has(self.apiServer.featureGates) && g in self.apiServer.featureGates && self.apiServer.featureGates[g] == self.controllerManager.featureGates[g])",message="controllerManager.featureGates sets a gate that apiServer.featureGates does not set to the same value",messageExpression="'controllerManager.featureGates sets ' + self.controllerManager.featureGates.filter(g, (!has(self.apiServer) || !has(self.apiServer.featureGates) || !(g in self.apiServer.featureGates) || self.apiServer.featureGates[g] != self.controllerManager.featureGates[g]) && !self.controllerManager.featureGates.exists(h, h < g && (!has(self.apiServer) || !has(self.apiServer.featureGates) || !(h in self.apiServer.featureGates) || self.apiServer.featureGates[h] != self.controllerManager.featureGates[h])))[0] + ': set it to the same value in apiServer.featureGates'"
 // +kubebuilder:validation:XValidation:rule="!(has(self.scheduler) && has(self.scheduler.featureGates) && 'CoordinatedLeaderElection' in self.scheduler.featureGates && self.scheduler.featureGates['CoordinatedLeaderElection']) || has(self.apiServer) && has(self.apiServer.featureGates) && 'CoordinatedLeaderElection' in self.apiServer.featureGates && self.apiServer.featureGates['CoordinatedLeaderElection']",message="CoordinatedLeaderElection on the scheduler needs it in apiServer.featureGates too, or the scheduler never leads"
 // +kubebuilder:validation:XValidation:rule="!(has(self.apiServer) && has(self.apiServer.featureGates) && 'CoordinatedLeaderElection' in self.apiServer.featureGates && self.apiServer.featureGates['CoordinatedLeaderElection']) || has(self.apiServer.extraArgs) && self.apiServer.extraArgs.exists(a, a.name == 'runtime-config' && a.value.matches('(^|,)coordination[.]k8s[.]io/v1beta1=true(,|$)') && !a.value.matches('(^|,)coordination[.]k8s[.]io/v1beta1(/leasecandidates)?=false(,|$)'))",message="CoordinatedLeaderElection on kube-apiserver needs coordination.k8s.io/v1beta1=true in the runtime-config of apiServer.extraArgs, and nothing there that turns it or its leasecandidates off"
+// +kubebuilder:validation:XValidation:rule="!has(self.addons) || !has(self.addons.coreDNS) || !has(self.addons.coreDNS.forwardZones) || self.addons.coreDNS.forwardZones.all(z, z.zone != self.networking.clusterDomain && !z.zone.endsWith('.' + self.networking.clusterDomain))",message="a zone in addons.coreDNS.forwardZones must be neither networking.clusterDomain nor a name under it, which the cluster's own DNS answers"
+// +kubebuilder:validation:XValidation:rule="!has(self.addons) || !has(self.addons.coreDNS) || !has(self.addons.coreDNS.forwardZones) || !isCIDR(self.networking.serviceCIDRs[0]) || self.addons.coreDNS.forwardZones.all(z, z.upstreams.all(u, [u.find('[0-9]+[.][0-9.]+|[0-9a-f:]+')].all(a, !isIP(a) || !(ip(a).family() == 4 ? cidr(a + '/28').masked().ip() == cidr(self.networking.serviceCIDRs[0]).ip() && int(a.substring(a.lastIndexOf('.') + 1)) % 16 == 10 : cidr(a + '/124').masked().ip() == cidr(self.networking.serviceCIDRs[0]).ip() && a.endsWith('a')))))",message="an upstream in addons.coreDNS.forwardZones must not be the tenth address of the first service range, which is the cluster's own DNS: name the DNS server that knows the zone"
 type ControlPlaneSpec struct {
 	// version is the Kubernetes version, vMAJOR.MINOR.PATCH, any patch of a minor Lodia runs.
 	// Lodia upgrades one minor at a time towards it.
@@ -601,6 +605,7 @@ type KubeProxyConntrack struct {
 type ProxyMode string
 
 // CoreDNS configures cluster DNS.
+// +kubebuilder:validation:XValidation:rule="!has(self.forwardZones) || size(self.forwardZones) == 0 || !has(self.enabled) || self.enabled",message="forwardZones must be empty while enabled is false: Lodia then runs no CoreDNS that would forward them"
 type CoreDNS struct {
 	// enabled is false when the tenant brings its own DNS, which must answer at the tenth address of the first service range, where every kubelet sends its pods.
 	// +optional
@@ -613,7 +618,39 @@ type CoreDNS struct {
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=10
 	Replicas int32 `json:"replicas,omitempty"`
+
+	// forwardZones are the DNS zones that CoreDNS asks other DNS servers for, such as those of a company's own network.
+	// The queries leave from the tenant's nodes, so each server has to be reachable from them.
+	// The cluster still answers for its own names and for the addresses of its Services and the pods behind them, also under a zone such as 10.in-addr.arpa.
+	// +optional
+	// +listType=map
+	// +listMapKey=zone
+	// +kubebuilder:validation:MaxItems=32
+	ForwardZones []ForwardZone `json:"forwardZones,omitempty"`
 }
+
+// ForwardZone is a DNS zone and the servers that know it.
+type ForwardZone struct {
+	// zone is forwarded with every name under it: corp.example, or 10.in-addr.arpa for the names of the addresses in 10.0.0.0/8.
+	// Of two zones that hold a name, the longer one gets it.
+	// +required
+	Zone Hostname `json:"zone,omitempty"`
+
+	// upstreams are the zone's DNS servers, by address, alone or with a port, an IPv6 address then in brackets: 10.0.0.53, fd00::53, 10.0.0.53:5353 or [fd00::53]:5353.
+	// Each query goes to one of them at random, and to the next one if that does not answer.
+	// +required
+	// +listType=set
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=15
+	Upstreams []DNSUpstream `json:"upstreams,omitempty"`
+}
+
+// DNSUpstream is the address of a DNS server, on port 53 unless it names another.
+// +kubebuilder:validation:MinLength=1
+// +kubebuilder:validation:MaxLength=47
+// +kubebuilder:validation:XValidation:rule="self.matches('^([0-9.]+(:[1-9][0-9]{0,4})?|[0-9a-f:]+|[[][0-9a-f:]+[]]:[1-9][0-9]{0,4})$') && [self.find('[0-9]+[.][0-9.]+|[0-9a-f:]+')].all(a, isIP(a) && ip.isCanonical(a)) && (!self.matches(':[0-9]{5}$') || int(self.substring(self.lastIndexOf(':') + 1)) <= 65535)",message="must be an IP address in canonical form, alone or with a port, an IPv6 address then in brackets: 10.0.0.53, fd00::53, 10.0.0.53:5353 or [fd00::53]:5353"
+// +kubebuilder:validation:XValidation:rule="[self.find('[0-9]+[.][0-9.]+|[0-9a-f:]+')].all(a, !isIP(a) || ip(a).isGlobalUnicast() || ip(a).family() == 4 && ip(a).isLinkLocalUnicast())",message="must be an address that the nodes can send a query to: not loopback, unspecified, multicast, broadcast or IPv6 link-local"
+type DNSUpstream string
 
 // Placement says where pods run, as pod validation takes it.
 type Placement struct {

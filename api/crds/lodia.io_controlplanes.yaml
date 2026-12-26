@@ -72,6 +72,65 @@ spec:
                           DNS, which must answer at the tenth address of the first
                           service range, where every kubelet sends its pods.
                         type: boolean
+                      forwardZones:
+                        description: |-
+                          forwardZones are the DNS zones that CoreDNS asks other DNS servers for, such as those of a company's own network.
+                          The queries leave from the tenant's nodes, so each server has to be reachable from them.
+                          The cluster still answers for its own names and for the addresses of its Services and the pods behind them, also under a zone such as 10.in-addr.arpa.
+                        items:
+                          description: ForwardZone is a DNS zone and the servers that
+                            know it.
+                          properties:
+                            upstreams:
+                              description: |-
+                                upstreams are the zone's DNS servers, by address, alone or with a port, an IPv6 address then in brackets: 10.0.0.53, fd00::53, 10.0.0.53:5353 or [fd00::53]:5353.
+                                Each query goes to one of them at random, and to the next one if that does not answer.
+                              items:
+                                description: DNSUpstream is the address of a DNS server,
+                                  on port 53 unless it names another.
+                                maxLength: 47
+                                minLength: 1
+                                type: string
+                                x-kubernetes-validations:
+                                - message: 'must be an IP address in canonical form,
+                                    alone or with a port, an IPv6 address then in
+                                    brackets: 10.0.0.53, fd00::53, 10.0.0.53:5353
+                                    or [fd00::53]:5353'
+                                  rule: self.matches('^([0-9.]+(:[1-9][0-9]{0,4})?|[0-9a-f:]+|[[][0-9a-f:]+[]]:[1-9][0-9]{0,4})$')
+                                    && [self.find('[0-9]+[.][0-9.]+|[0-9a-f:]+')].all(a,
+                                    isIP(a) && ip.isCanonical(a)) && (!self.matches(':[0-9]{5}$')
+                                    || int(self.substring(self.lastIndexOf(':') +
+                                    1)) <= 65535)
+                                - message: 'must be an address that the nodes can
+                                    send a query to: not loopback, unspecified, multicast,
+                                    broadcast or IPv6 link-local'
+                                  rule: '[self.find(''[0-9]+[.][0-9.]+|[0-9a-f:]+'')].all(a,
+                                    !isIP(a) || ip(a).isGlobalUnicast() || ip(a).family()
+                                    == 4 && ip(a).isLinkLocalUnicast())'
+                              maxItems: 15
+                              minItems: 1
+                              type: array
+                              x-kubernetes-list-type: set
+                            zone:
+                              description: |-
+                                zone is forwarded with every name under it: corp.example, or 10.in-addr.arpa for the names of the addresses in 10.0.0.0/8.
+                                Of two zones that hold a name, the longer one gets it.
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                              x-kubernetes-validations:
+                              - message: must be a lowercase DNS name
+                                rule: self.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$')
+                                  && !self.matches('^[0-9.]+$')
+                          required:
+                          - upstreams
+                          - zone
+                          type: object
+                        maxItems: 32
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - zone
+                        x-kubernetes-list-type: map
                       replicas:
                         default: 2
                         description: replicas of CoreDNS.
@@ -80,6 +139,11 @@ spec:
                         minimum: 1
                         type: integer
                     type: object
+                    x-kubernetes-validations:
+                    - message: 'forwardZones must be empty while enabled is false:
+                        Lodia then runs no CoreDNS that would forward them'
+                      rule: '!has(self.forwardZones) || size(self.forwardZones) ==
+                        0 || !has(self.enabled) || self.enabled'
                   konnectivity:
                     description: konnectivity configures the tunnel between the control
                       plane and the nodes.
@@ -1983,6 +2047,21 @@ spec:
                 || has(self.apiServer.extraArgs) && self.apiServer.extraArgs.exists(a,
                 a.name == ''runtime-config'' && a.value.matches(''(^|,)coordination[.]k8s[.]io/v1beta1=true(,|$)'')
                 && !a.value.matches(''(^|,)coordination[.]k8s[.]io/v1beta1(/leasecandidates)?=false(,|$)''))'
+            - message: a zone in addons.coreDNS.forwardZones must be neither networking.clusterDomain
+                nor a name under it, which the cluster's own DNS answers
+              rule: '!has(self.addons) || !has(self.addons.coreDNS) || !has(self.addons.coreDNS.forwardZones)
+                || self.addons.coreDNS.forwardZones.all(z, z.zone != self.networking.clusterDomain
+                && !z.zone.endsWith(''.'' + self.networking.clusterDomain))'
+            - message: 'an upstream in addons.coreDNS.forwardZones must not be the
+                tenth address of the first service range, which is the cluster''s
+                own DNS: name the DNS server that knows the zone'
+              rule: '!has(self.addons) || !has(self.addons.coreDNS) || !has(self.addons.coreDNS.forwardZones)
+                || !isCIDR(self.networking.serviceCIDRs[0]) || self.addons.coreDNS.forwardZones.all(z,
+                z.upstreams.all(u, [u.find(''[0-9]+[.][0-9.]+|[0-9a-f:]+'')].all(a,
+                !isIP(a) || !(ip(a).family() == 4 ? cidr(a + ''/28'').masked().ip()
+                == cidr(self.networking.serviceCIDRs[0]).ip() && int(a.substring(a.lastIndexOf(''.'')
+                + 1)) % 16 == 10 : cidr(a + ''/124'').masked().ip() == cidr(self.networking.serviceCIDRs[0]).ip()
+                && a.endsWith(''a'')))))'
           status:
             description: status is what Lodia observed and did.
             minProperties: 1
