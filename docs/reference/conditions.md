@@ -58,7 +58,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | `LatestGenerationNotObserved` | Lodia is still taking up your last edit. If this stays, see the condition that the message names. |
 | `Paused` | `spec.paused` is true, so nothing changes. |
 | `Deleting` | It is being deleted, and the message says [what that waits for](../guides/delete.md#when-the-deletion-hangs). |
-| `Refused` | A quota, a policy or a webhook refuses an object; the message has the answer, and Lodia tries again. On `CopyDeleted` it is about the bucket: mend its credentials or its policy. On a `ComponentCredential` Lodia may refuse the cluster's answer instead. |
+| `Refused` | A quota, a policy or a webhook refuses an object; the message has the answer, and Lodia tries again. On `CopyDeleted` the message says what to mend. On a `ComponentCredential` Lodia may refuse the cluster's answer instead. |
 | `RefusedBeforeHold` | A webhook allows no dry run, so Lodia cannot try a new release of its own. Give the webhook `sideEffects: None` or `NoneOnDryRun`. |
 | `ObjectsControlledElsewhere` | Something else owns an object whose name Lodia needs. Delete it, unless a deleted cluster is just taking it along. |
 | `WaitingForEndpoint` | The cluster has no address yet: see `LoadBalancerReady` or `RoutesReady`. |
@@ -225,6 +225,6 @@ So does a release, under `BackupFailed` of a single etcd.
 | `Preparing` | The new CA is added beside the old. |
 | `Prepared` | Both work until `status.distrustTime`. By then, ask for new kubeconfigs (`KubeconfigRequestCA`), or with `Revoke` and a grace join the nodes again. |
 | `Completing` | The old one is leaving. |
-| `RotationInProgress` | Another was running, so this rotation does nothing. Create it again later. |
-| `RecordLost` | Lodia no longer knows this rotation. Create another. |
+| `RotationInProgress` | Another is running, so this one does nothing. Create it again once that is over. |
+| `RecordLost` | Lodia has acted on it before, or on its original. Create another only if the credential still has to go. |
 | `AwaitingRelease` | No token comes until [you release](../guides/replace.md#before-you-release-it) the restored cluster and its source is gone. |

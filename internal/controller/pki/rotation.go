@@ -673,7 +673,7 @@ func (r *Part) reportRotation(ctx context.Context, t *tenant, rot *rotation) err
 			if marked(o) && ready != nil && ready.Reason == lodiav1alpha1.ReasonControlPlaneNotFound {
 				continue
 			}
-			status = waiting(lodiav1alpha1.ReasonControlPlaneNotFound, "ControlPlane "+t.cp.Name+" was created at "+t.cp.CreationTimestamp.UTC().Format(time.RFC3339)+", after this object: it is another than the one the object asked about, and nothing is rotated for it", o)
+			status = waiting(lodiav1alpha1.ReasonControlPlaneNotFound, "ControlPlane "+t.cp.Name+" was created at "+t.cp.CreationTimestamp.UTC().Format(time.RFC3339)+", after this object, so this object rotates nothing: create another if a credential of this ControlPlane has to be rotated", o)
 		case i == driver && requests:
 			status = t.requestStageOf(o, left)
 		case i == driver:
@@ -685,18 +685,16 @@ func (r *Part) reportRotation(ctx context.Context, t *tenant, rot *rotation) err
 			continue
 		case marked(o) && rot.underWay():
 			mark = false
-			status = waiting(lodiav1alpha1.ReasonRecordLost, "Lodia decided this object and no Secret of "+what+" names it: a rotation of "+what+" is under way, which runs to its end from "+strings.Join(carriers, " and ")+", and nothing is rotated for this object", o)
+			status = waiting(lodiav1alpha1.ReasonRecordLost, "Lodia's record of this object is lost; a rotation of "+what+" is under way and runs to its end, whatever becomes of this object", o)
 		case marked(o) && string(o.UID) != o.Annotations[lodiav1alpha1.DecidedUIDAnnotation]:
 			mark = false
-			status = waiting(lodiav1alpha1.ReasonRecordLost, t.copyLost(o, what, carriers), o)
-		case marked(o) && requests:
-			mark = false
-			status = waiting(lodiav1alpha1.ReasonRecordLost, "Lodia decided this object and no Secret of the request CA names it: its rotation's Secret, or its own status, is lost; a copy of "+carriers[0]+" naming its UID, put back, carries its rotation on and drops from "+t.secret(lodiav1alpha1.ClientCASecret)+" every request CA issued after the one it holds, with every KubeconfigRequest certificate they signed; without one nothing more is rotated for this object, and a new object is a new rotation", o)
+			// Mostly the copy of a finished rotation, as a restore of the management cluster makes it.
+			status = waiting(lodiav1alpha1.ReasonRecordLost, "this object is a copy of one that Lodia has acted on already (UID "+o.Annotations[lodiav1alpha1.DecidedUIDAnnotation]+"), so it rotates nothing: create another only if the credential still has to be rotated", o)
 		case marked(o):
 			mark = false
-			status = waiting(lodiav1alpha1.ReasonRecordLost, "Lodia decided this object and no Secret of "+what+" names it: its rotation's Secret, or its own status, is lost; it stands unless "+strings.Join(carriers, " or ")+" naming UID "+string(o.UID)+" comes back, and a new object is a new rotation", o)
+			status = waiting(lodiav1alpha1.ReasonRecordLost, "Lodia has already acted on this object, and no Secret records its rotation any more, so it rotates nothing more: create another if the credential still has to be rotated", o)
 		case driver >= 0:
-			status = waiting(lodiav1alpha1.ReasonRotationInProgress, "a rotation of "+what+" is under way, which CredentialRotation "+rot.objects[driver].Name+" drives; nothing is rotated for this object", o)
+			status = waiting(lodiav1alpha1.ReasonRotationInProgress, "CredentialRotation "+rot.objects[driver].Name+" is rotating "+what+" already, so this object rotates nothing: create another once that one is Ready", o)
 		case o == rot.starter && !rot.stage:
 			mark = false
 			status = waiting(lodiav1alpha1.ReasonWaitingForCertificates, t.rotationWait(), o)
@@ -715,7 +713,7 @@ func (r *Part) reportRotation(ctx context.Context, t *tenant, rot *rotation) err
 			key := t.secret(contract.ClientCAKeySecret)
 			status = waiting(lodiav1alpha1.ReasonWaitingForCertificates, "this object takes over the rotation of the client CA under way, which no object drives, once Lodia can write it to "+key+", whose client CA's key cannot be read: put back the copy of "+key+" taken once it held replaced.crt, when the rotation read Prepared; CertificatesReady says what is missing", o)
 		case left.underWay && (o.Spec.KubeletCertificates == lodiav1alpha1.KubeletCertificatesRevoke) != left.request.revoke:
-			status = waiting(lodiav1alpha1.ReasonRotationInProgress, "a rotation of "+what+" is under way that asks for other kubelet certificates than this object; nothing is rotated for this object", o)
+			status = waiting(lodiav1alpha1.ReasonRotationInProgress, "a rotation of "+what+" with other kubeletCertificates is under way, so this object rotates nothing: create another once CertificatesReady of ControlPlane "+t.cp.Name+" is True and no longer names it", o)
 		default:
 			continue
 		}
@@ -871,17 +869,6 @@ func (t *tenant) requestStageOf(o *lodiav1alpha1.CredentialRotation, left rotate
 		status.ready.Message = "the old request CAs have left " + bundle.Name + ": every KubeconfigRequest certificate signed before the start is refused once the API servers have loaded it, about a minute after its write, and a stream such a certificate opened ends with the API server's roll; " + signs + "; " + t.rotationEnd(bundle)
 	}
 	return status
-}
-
-func (t *tenant) copyLost(o *lodiav1alpha1.CredentialRotation, what string, carriers []string) string {
-	uid := o.Annotations[lodiav1alpha1.DecidedUIDAnnotation]
-	message := "Lodia decided the object this one copies under UID " + uid + ", and this object, made under another UID, drives nothing: "
-	if slices.ContainsFunc(carriers, func(name string) bool { return string(readRequest(t.existing[name]).uid) == uid }) {
-		message += "that rotation is recorded on " + strings.Join(carriers, " or ") + " and not under way"
-	} else {
-		message += "no Secret of " + what + " names that UID"
-	}
-	return message + "; a new object is a new rotation"
 }
 
 // keepsAnOldRoot finds a client CA that is off the record, and that a failed write has left in the bundle.
