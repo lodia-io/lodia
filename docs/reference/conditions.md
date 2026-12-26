@@ -4,14 +4,15 @@ description: "Every condition and reason that Lodia reports for a hosted control
 
 # Conditions
 
-Every part of a cluster reports in `status.conditions`, with a reason and a message:
+Every part of a cluster reports in `status.conditions`, with a reason and a message that says why:
 
 ```sh
 kubectl -n team-a get controlplane prod-eu -o jsonpath=\
 '{range .status.conditions[*]}{.type}{"\t"}{.status}{"\t"}{.reason}{"\t"}{.message}{"\n"}{end}'
 ```
 
-Every change is also an event, which `kubectl describe` shows for an hour, and a line of [Lodia's log](../operate/troubleshooting.md).
+Each change of status or reason is also an event, which `kubectl describe` shows for an hour.
+For older ones read [Lodia's log](../operate/troubleshooting.md).
 
 After an edit, `Ready` speaks of your change once its `observedGeneration` equals `metadata.generation`.
 `kubectl wait` checks that by itself.
@@ -82,7 +83,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 
 | Reason | What it means, and what to do |
 |---|---|
-| `Issuing` | A certificate could not be written yet. Lodia tries again, and the message says why. |
+| `Issuing` | A certificate could not be written yet. Lodia tries again. |
 | `CAExpired` | A CA has ended. [Rotate](../guides/rotate-credentials.md#when-the-nodes-have-to-join-again) the client CA and join the nodes again; for another see [its section](../runbooks/ca-key.md#without-a-copy). |
 | `SecretsControlledElsewhere` | As `ObjectsControlledElsewhere`, for Secrets: nothing is renewed meanwhile. |
 | `SecretUnreadable` | The encryption key or the ServiceAccount key [is lost or damaged](../runbooks/ca-key.md). |
@@ -95,7 +96,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | Reason | What it means, and what to do |
 |---|---|
 | `Bound` | The rights are there. |
-| `Binding` | The cluster has not confirmed them yet; the message says why. |
+| `Binding` | The cluster has not confirmed them yet. |
 
 ## DatastoreReady
 
@@ -118,7 +119,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | `Unavailable` | A component has no working pod. [See why](../operate/troubleshooting.md#a-pod-does-not-start). |
 | `ProgressDeadlineExceeded` | New pods are not ready after ten minutes; old ones may still work. [See why](../operate/troubleshooting.md#a-pod-does-not-start). |
 | `AuthenticationInvalid` | `apiServer.authentication` has an error, quoted in the message. The API server goes on with what it had, or without any provider if that no longer loads either. |
-| `DiscoveryUnsupported` | The cluster works, but its [public issuer](../guides/workload-identity.md) is not in use. The message says why. |
+| `DiscoveryUnsupported` | The cluster works, but its [public issuer](../guides/workload-identity.md) is not in use. |
 | `TooManyIssuers` | The cluster accepts ten issuers already, so the next change of issuer waits until the day in the message. |
 
 ## RoutesReady and LoadBalancerReady
@@ -160,7 +161,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | `SourceExists` | You released it, but its source still exists. [Make it safe](../guides/replace.md#before-you-release-it) first, then delete the old one. If you only wanted to look, delete the new one. |
 | `Held`, `NodesSilent` | [Most nodes are silent](../runbooks/nodes-cut-off.md), and Lodia keeps their pods. |
 | `NotHeld` | The usual state. |
-| `HoldBlocked` | Most nodes are silent, but Lodia could not take the controller manager's Lease. The message says why. |
+| `HoldBlocked` | Most nodes are silent, but Lodia could not take the controller manager's Lease. |
 | `Disabled` | `health.holdControllerManager` is false. |
 | `TooManyNodes` | The nodes are past [`health.maxNodes`](configuration.md#clusters) or another bound the message names: Lodia counts none. |
 

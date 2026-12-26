@@ -11,7 +11,7 @@ kubectl -n team-a describe controlplane prod-eu
 ```
 
 The message of `Ready` names the part that fails, and [Conditions](../reference/conditions.md) explains every reason.
-Lodia's log tells what happened before: each change of a condition, each renewed certificate, and what failed on the way:
+Lodia's log tells what happened before: conditions that changed, certificates that were renewed, and what failed on the way:
 
 ```sh
 kubectl -n lodia-system logs -l app.kubernetes.io/name=lodia --tail=-1 | grep prod-eu

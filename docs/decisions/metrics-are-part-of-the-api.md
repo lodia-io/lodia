@@ -15,6 +15,7 @@ Decided 2026-10-26.
 - **One collector builds them from the operator's cache at every scrape, in the leader alone.**
 - **etcd is sampled, not scraped:** once a minute Lodia asks each member for its size, its leader and its alarms.
 - **Every change of a condition's status or reason is one event, and one line of Lodia's log.**
+  Past a hundred of them in one second, the logger writes only every hundredth ([zap.go](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/log/zap/zap.go#L203-L208)).
   A failure is always a `Warning`.
   A refusal or a loss is one only where something had worked until then, since a tenant that comes up passes from one to the next.
 
