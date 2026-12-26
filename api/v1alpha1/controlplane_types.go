@@ -417,7 +417,7 @@ type EncryptionProvider string
 
 // Arg is a flag of a component and its value.
 type Arg struct {
-	// name is the flag's name as the component spells it, without its dashes.
+	// name is the flag's name as the component spells it, without the dashes in front.
 	// +required
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=256

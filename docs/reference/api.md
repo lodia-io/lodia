@@ -318,7 +318,7 @@ Arg is a flag of a component and its value.
 
 | Field | Type | |
 | --- | --- | --- |
-| `name` **required** | string | The flag's name as the component spells it, without its dashes. |
+| `name` **required** | string | The flag's name as the component spells it, without the dashes in front. |
 | `value` **required** | [FlagValue](#flagvalue) | The flag's value, passed as written. |
 
 ### FlagValue

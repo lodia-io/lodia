@@ -711,7 +711,7 @@ spec:
                       properties:
                         name:
                           description: name is the flag's name as the component spells
-                            it, without its dashes.
+                            it, without the dashes in front.
                           maxLength: 256
                           minLength: 1
                           type: string
@@ -929,7 +929,7 @@ spec:
                       properties:
                         name:
                           description: name is the flag's name as the component spells
-                            it, without its dashes.
+                            it, without the dashes in front.
                           maxLength: 256
                           minLength: 1
                           type: string
@@ -1587,7 +1587,7 @@ spec:
                       properties:
                         name:
                           description: name is the flag's name as the component spells
-                            it, without its dashes.
+                            it, without the dashes in front.
                           maxLength: 256
                           minLength: 1
                           type: string
