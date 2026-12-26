@@ -1687,8 +1687,9 @@ func TestAPassFromAStaleCacheChangesNoEtcd(t *testing.T) {
 	testenv.Eventually(t, func() error {
 		return gone(k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: cp + "-etcd"}, &druidv1alpha1.Etcd{}))
 	})
-	result, err := passOf(t, builder(stale, stale, revision), ns, cp)
-	wantConflict(t, result, err)
+	if _, err := decide(t, builder(stale, stale, revision), ns, cp); !apierrors.IsConflict(err) {
+		t.Fatalf("a pass from a cache that still holds the deleted Etcd returned %v, want a conflict", err)
+	}
 
 	refusal.lift(t)
 	touch(t, ns, cp)

@@ -331,7 +331,7 @@ func TestAnOldGenerationChangedSinceItWasReadIsKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.Client = changedBeforeDelete{Client: controller}
-	reconcileFails(t, r, cp)
+	reconcileOvertaken(t, r, cp)
 	if _, kept := namespaceSecrets(t, cp.Namespace)["dev-etcd-ca-1"]; !kept {
 		t.Fatal("a Secret changed after the run read it was deleted")
 	}

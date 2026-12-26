@@ -694,6 +694,13 @@ func reconcileFails(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) {
 	}
 }
 
+func reconcileOvertaken(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) {
+	t.Helper()
+	if result, err := attempt(t, r, cp); err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
+		t.Fatalf("a run whose write another one overtook returned %+v, %v, want a requeue after %s and no error", result, err, consistency.Stale)
+	}
+}
+
 func expectGenerations(t *testing.T, cp *lodiav1alpha1.ControlPlane, want ...int) {
 	t.Helper()
 	got := map[int][]string{}

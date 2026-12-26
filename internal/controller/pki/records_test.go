@@ -132,7 +132,7 @@ func TestARemovalIsMadeOnlyOnTheSecretThePassRead(t *testing.T) {
 	reconcile(t, r, cp)
 	putBackServerSide(t, secretOf(t, cp, "dev-kubelet-signer"), map[string][]byte{"stale.crt": expiredSigner(t, cp)})
 	r.Client = changedBeforePatch{Client: controller, secret: "dev-kubelet-signer"}
-	reconcileFails(t, r, cp)
+	reconcileOvertaken(t, r, cp)
 	if got := secretOf(t, cp, "dev-kubelet-signer").Data["stale.crt"]; string(got) != "written after the run read it" {
 		t.Errorf("a key written after the run read the Secret was removed: %q", got)
 	}
