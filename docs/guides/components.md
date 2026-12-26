@@ -97,3 +97,27 @@ While they are on, it undoes your edits of them every minute, or with the releas
 
 `kubeProxy.mode` is `iptables` or `nftables`.
 If your nodes are containers, as in kind, set `kubeProxy.conntrack.maxPerCore: 0`, or kube-proxy does not start.
+
+### Names of your own network
+
+CoreDNS can ask [other DNS servers for a zone](../reference/api.md#forwardzone), here for a company's names and for the names of the addresses in `10.0.0.0/8`:
+
+```yaml
+spec:
+  addons:
+    coreDNS:
+      forwardZones:
+      - zone: corp.example
+        upstreams: [10.0.0.53, 10.0.1.53]
+      - zone: 10.in-addr.arpa
+        upstreams: ["10.0.0.53:5353", "[fd00::53]:5353"]
+```
+
+The cluster still answers for its own names, and for the addresses of its Services and the pods behind them, also where a zone holds them.
+The queries leave from the nodes, so the DNS servers have to be reachable from there, and Lodia cannot see whether they are.
+An edit takes effect within about two minutes, without a restart.
+
+To check a zone, run `nslookup printer.corp.example.` in a pod, with a name of yours and the dot at its end, which keeps other domains from being tried:
+
+- `SERVFAIL`: CoreDNS [has no answer from any of the servers](https://github.com/coredns/coredns/blob/v1.15.0/plugin/forward/forward.go#L293-L297), which mostly means that it does not reach them.
+- `NXDOMAIN`: the server that answered does not know the name.

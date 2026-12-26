@@ -46,9 +46,10 @@ A change of mind changes the file, and git keeps the old text.
 
 ## Networking
 
-- [api-exposure](api-exposure.md) — many tenants share a Gateway, which tells them apart by their hostnames.
+- [api-exposure](api-exposure.md) — tenants share a Gateway, told apart by hostname.
 - [apiserver-proxy](apiserver-proxy.md) — pods reach their API through a proxy on each node, at a fixed address.
-- [konnectivity](konnectivity.md) — the API server reaches the nodes through their agents, and its rollout waits for them.
+- [dns-forward-zones](dns-forward-zones.md) — zones forwarded inside the cluster's block.
+- [konnectivity](konnectivity.md) — the API server reaches nodes through agents, for which its rollout waits.
 - [nodes-join-with-kubeadm](nodes-join-with-kubeadm.md) — nodes join with plain `kubeadm`.
 
 ## Credentials

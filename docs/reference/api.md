@@ -450,6 +450,20 @@ CoreDNS configures cluster DNS.
 | --- | --- | --- |
 | `enabled` | boolean | False when the tenant brings its own DNS, which must answer at the tenth address of the first service range, where every kubelet sends its pods. Default: `true`. |
 | `replicas` | integer | replicas of CoreDNS. Default: `2`. At least 1. At most 10. |
+| `forwardZones` | list of [ForwardZone](#forwardzone) | The DNS zones that CoreDNS asks other DNS servers for, such as those of a company's own network. The queries leave from the tenant's nodes, so each server has to be reachable from them. The cluster still answers for its own names and for the addresses of its Services and the pods behind them, also under a zone such as 10.in-addr.arpa. |
+
+### ForwardZone
+
+ForwardZone is a DNS zone and the servers that know it.
+
+| Field | Type | |
+| --- | --- | --- |
+| `zone` **required** | [Hostname](#hostname) | Forwarded with every name under it: corp.example, or 10.in-addr.arpa for the names of the addresses in 10.0.0.0/8. Of two zones that hold a name, the longer one gets it. |
+| `upstreams` **required** | list of [DNSUpstream](#dnsupstream) | The zone's DNS servers, by address, alone or with a port, an IPv6 address then in brackets: 10.0.0.53, fd00::53, 10.0.0.53:5353 or [fd00::53]:5353. Each query goes to one of them at random, and to the next one if that does not answer. |
+
+### DNSUpstream
+
+DNSUpstream is the address of a DNS server, on port 53 unless it names another.
 
 ### Placement
 

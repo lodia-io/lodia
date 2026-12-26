@@ -58,8 +58,13 @@ func TestTheRenderIsPinned(t *testing.T) {
 		},
 		"agents-as-a-deployment.yaml": {
 			addons: &lodiav1alpha1.Addons{
-				KubeProxy:    &lodiav1alpha1.KubeProxy{Mode: "nftables", HealthzBindAddress: "[::]:10256", Conntrack: &lodiav1alpha1.KubeProxyConntrack{MaxPerCore: new(int32(0))}},
-				CoreDNS:      &lodiav1alpha1.CoreDNS{Replicas: 3},
+				KubeProxy: &lodiav1alpha1.KubeProxy{Mode: "nftables", HealthzBindAddress: "[::]:10256", Conntrack: &lodiav1alpha1.KubeProxyConntrack{MaxPerCore: new(int32(0))}},
+				CoreDNS: &lodiav1alpha1.CoreDNS{Replicas: 3, ForwardZones: []lodiav1alpha1.ForwardZone{
+					{Zone: "example", Upstreams: []lodiav1alpha1.DNSUpstream{"10.0.0.53", "10.0.1.53"}},
+					{Zone: "dev.corp.example", Upstreams: []lodiav1alpha1.DNSUpstream{"10.0.0.53:5353"}},
+					{Zone: "corp.example", Upstreams: []lodiav1alpha1.DNSUpstream{"fd00::53"}},
+					{Zone: "10.in-addr.arpa", Upstreams: []lodiav1alpha1.DNSUpstream{"[fd00::53]:5353"}},
+				}},
 				Konnectivity: &lodiav1alpha1.Konnectivity{Version: "v0.34.0", Agent: &lodiav1alpha1.KonnectivityAgent{Mode: "Deployment", Replicas: 2}},
 			},
 			status:    lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "api.dev.example.test", Port: 31443}, Konnectivity: lodiav1alpha1.HostPort{Host: "api.dev.example.test", Port: 31132}, InCluster: lodiav1alpha1.HostPort{Host: "2001:db8::10", Port: 31443}},
