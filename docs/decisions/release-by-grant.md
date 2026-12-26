@@ -11,7 +11,7 @@ It has no order, since a rollback must reach the tenants.
 **The hold.**
 [The builder](one-controller-builds-a-control-plane.md) and Tenant render a tenant with the running revision only once `status.target.operatorRevision` names it.
 Until then they create what is missing and leave the rest.
-What cannot wait goes through: [repairs](upgrades-and-maintenance-windows.md), certificates of etcd and the tunnel, new keys for a class's bucket, etcd's NetworkPolicies while snapshots fail, and the public discovery documents.
+What cannot wait goes through: [repairs](upgrades-and-maintenance-windows.md), etcd's and the tunnel's certificates, new keys for a class's bucket, a single etcd's NetworkPolicies while snapshots fail, and public discovery documents.
 
 **The grant.**
 An edit of the `DatastoreClass` and an automatic patch wait, too.

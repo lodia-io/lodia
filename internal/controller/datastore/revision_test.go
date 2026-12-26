@@ -523,33 +523,38 @@ func TestAHeldPassCreatesAMissingEtcdFromTheFullRender(t *testing.T) {
 	}
 }
 
-func TestAHeldPassWritesTheNetworkPoliciesOfAnEtcdWhoseSnapshotsFail(t *testing.T) {
+func TestAHeldPassWritesTheNetworkPoliciesOfASingleEtcdWhoseSnapshotsFail(t *testing.T) {
 	t.Parallel()
-	ns := namespace(t)
 	const cp = "cut-off"
 	createClass(t, newClass(cp, "Retain"))
-	heldTenant(t, ns, cp, cp, nil)
-	held := operatorAt(k8s, revision)
-	held.Datastore.Network.DNSPorts = []int32{5353}
-	for _, step := range []struct {
-		reason string
-		writes bool
+	for _, c := range []struct {
+		name, tolerance, reason string
+		writes                  bool
 	}{
-		{lodiav1alpha1.ReasonRehearsalFailed, false},
-		{lodiav1alpha1.ReasonBackupFailed, true},
+		{"a single etcd whose snapshots fail", "", lodiav1alpha1.ReasonBackupFailed, true},
+		{"a single etcd whose restores fail", "", lodiav1alpha1.ReasonRehearsalFailed, false},
+		{"an etcd of three whose snapshots fail", "Node", lodiav1alpha1.ReasonBackupFailed, false},
 	} {
-		buildertest.SetCondition(t, k8s, getControlPlane(t, ns, cp), lodiav1alpha1.ConditionBackupReady, metav1.ConditionFalse, step.reason, "said by the test")
-		mustPass(t, held, ns, cp)
-		wasHeld(t, ns, cp, revision)
-		for _, policy := range []string{"etcd", "etcd-compaction", "etcd-copy"} {
-			rules, err := json.Marshal(waitPolicyNamed(t, ns, cp+"-"+policy, nil).Spec.Egress)
-			if err != nil {
-				t.Fatal(err)
+		t.Run(c.name, func(t *testing.T) {
+			ns := namespace(t)
+			heldTenant(t, ns, cp, cp, func(cp *lodiav1alpha1.ControlPlane) {
+				cp.Spec.HighAvailability.FailureTolerance = lodiav1alpha1.FailureTolerance(c.tolerance)
+			})
+			held := operatorAt(k8s, revision)
+			held.Datastore.Network.DNSPorts = []int32{5353}
+			buildertest.SetCondition(t, k8s, getControlPlane(t, ns, cp), lodiav1alpha1.ConditionBackupReady, metav1.ConditionFalse, c.reason, "said by the test")
+			mustPass(t, held, ns, cp)
+			wasHeld(t, ns, cp, revision)
+			for _, policy := range []string{"etcd", "etcd-compaction", "etcd-copy", "etcd-rehearsal"} {
+				rules, err := json.Marshal(waitPolicyNamed(t, ns, cp+"-"+policy, nil).Spec.Egress)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := strings.Contains(string(rules), `"port":5353`); got != c.writes {
+					t.Errorf("a held pass left %s-%s with the new DNS port: %t, want %t", cp, policy, got, c.writes)
+				}
 			}
-			if got := strings.Contains(string(rules), `"port":5353`); got != step.writes {
-				t.Errorf("under %s a held pass left %s-%s with the new DNS port: %t, want %t", step.reason, cp, policy, got, step.writes)
-			}
-		}
+		})
 	}
 }
 

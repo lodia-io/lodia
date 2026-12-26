@@ -356,9 +356,9 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 		{"3: an upgrade that has not moved the version", held(closedWindow, upgradingAt(lodiav1alpha1.UpgradeStepBackup)),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonUpgrading}},
 		{"3: not such an upgrade at its rehearsal while the bucket of a single etcd fails", held(upgradingAt(lodiav1alpha1.UpgradeStepRehearsal), func(f *facts) { f.rehearsals = 1 }, backupReadyFalse(lodiav1alpha1.ReasonBackupFailed)),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUpgrading}},
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUpgrading, message: "; operator revision " + revisionB + " waits until snapshots arrive in the bucket again"}},
 		{"3: nor at its Backup", held(upgradingAt(lodiav1alpha1.UpgradeStepBackup), backupReadyFalse(lodiav1alpha1.ReasonBackupFailed)),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUpgrading}},
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUpgrading, message: "; operator revision " + revisionB + " waits until snapshots arrive in the bucket again"}},
 		{"3: such an upgrade while the bucket of an etcd of three fails", held(closedWindow, upgradingAt(lodiav1alpha1.UpgradeStepBackup), ofThreeMembers(3, new(int32(3))), backupReadyFalse(lodiav1alpha1.ReasonBackupFailed)),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonUpgrading}},
 		{"3: an upgrade that has moved the version while the bucket of a single etcd fails", held(closedWindow, backupReadyFalse(lodiav1alpha1.ReasonBackupFailed), func(f *facts) {

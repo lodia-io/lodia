@@ -30,7 +30,7 @@ Each cluster moves to it in its own [maintenance window](../guides/upgrade-kuber
 A cluster without a window moves when its turn comes.
 One that lacks a member of its etcd waits until that is back.
 One with a single etcd waits while its bucket fails, since that etcd starts only while the bucket answers: [mend the bucket](../operate/alerts.md#lodiabackupnotready).
-New network rules for etcd do not wait for that.
+New network rules for that etcd do not wait.
 Where another part of the release is the mend, such as more memory for `etcd-backup-restore`, annotate the cluster as below.
 
 Each cluster holds its place until its pods have rolled, and 30 seconds more.

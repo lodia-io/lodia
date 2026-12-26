@@ -94,7 +94,7 @@ For something that runs in the management cluster, name its pods by label instea
   On Azure outside AKS, add `168.63.129.16/32`: the platform serves each machine's own settings there.
 
 A change reaches each cluster in its maintenance window.
-A cluster whose [snapshots fail](alerts.md#lodiabackupnotready) takes the rules for etcd at once.
+A single etcd whose [snapshots fail](alerts.md#lodiabackupnotready) takes its rules at once.
 
 The network policies of EKS itself always let a pod reach its own node, and they filter only the IP family of the cluster.
 If that matters to you, run Calico or Cilium.

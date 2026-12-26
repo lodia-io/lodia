@@ -166,6 +166,13 @@ func (f facts) maintain(c *change, ready *metav1.Condition) maintenance {
 	return m
 }
 
+func (m *maintenance) say(note string) {
+	if m.note != "" {
+		note = m.note + "; " + note
+	}
+	m.note = note
+}
+
 // grant goes by the rules of docs/decisions/release-by-grant.md, in their order.
 func (f facts) grant(m *maintenance, c *change, p pendingChanges, w *window, requested bool) {
 	cp := f.cp
@@ -241,18 +248,19 @@ func (f facts) grant(m *maintenance, c *change, p pendingChanges, w *window, req
 	etcd := f.rollouts[Etcd].Count
 	members := ptr.Deref(etcd.DesiredReplicas, 0)
 	if members > 1 && ptr.Deref(etcd.UpdatedReplicas, 0) < members {
-		waits := p.describe(f) + " until every member of etcd is ready and updated"
-		if m.note != "" {
-			waits = m.note + "; " + waits
-		}
-		m.note = waits
+		m.say(p.describe(f) + " until every member of etcd is ready and updated")
 		return
 	}
 	// A release may restart etcd, a patch never does, and an edit of the class may be what mends the bucket.
 	if p.revision && p.class == noClass && f.aloneWithoutBucket() {
-		m.waiting = newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, lodiav1alpha1.ReasonBackupFailed,
-			fmt.Sprintf("%s until snapshots arrive in the bucket again, since an etcd of one member starts only while the bucket answers: mend the bucket, or give the annotation %s a new value to go on all the same",
-				p.describe(f), lodiav1alpha1.MaintainRequestedAtAnnotation))
+		waits := fmt.Sprintf("%s until snapshots arrive in the bucket again, since an etcd of one member starts only while the bucket answers: mend the bucket, or give the annotation %s a new value to go on all the same",
+			p.describe(f), lodiav1alpha1.MaintainRequestedAtAnnotation)
+		// Upgrading hides m.waiting, too.
+		if c.upgrade != nil {
+			m.say(waits)
+			return
+		}
+		m.waiting = newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, lodiav1alpha1.ReasonBackupFailed, waits)
 		return
 	}
 	// Rule 8.
