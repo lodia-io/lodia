@@ -84,7 +84,8 @@ var (
 
 // Parts are those of a pass that write a ControlPlane's workloads: Expose, and then Deploy with what that found, or End for one that is being deleted.
 // A part that waits or fails stops nothing but itself.
-// A message quotes an error through apistatus, which leaves out what differs from try to try, so a pass that changes nothing writes nothing.
+// A message quotes an error through apistatus.
+// One that differs at each try is written at each, and wakes no pass (internal/wake), so the queue's back-off bounds the writes.
 type Parts struct {
 	client.Client
 	// Reader reads past the cache, which holds of most kinds only what carries Lodia's label.
