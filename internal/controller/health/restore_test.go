@@ -6,12 +6,14 @@ package health_test
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -155,7 +157,6 @@ func TestARestoreLeadsOnceReleasedWithItsSourceGone(t *testing.T) {
 	writeKubeconfig(t, cp, tenantKubeconfig)
 	removeLeases(t)
 	r := &health.Reconciler{Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, Period: 10 * time.Second, Timeout: 2 * time.Second, Clock: clock.RealClock{}}
-	sourceExists := "ControlPlane prod (UID " + string(prod.UID) + "), the Backup's source, still exists in the namespace; delete it to release this one"
 	r.Client = unpaused(t, cp)
 	reconcile(t, r, cp)
 	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAwaitingRelease, actsOn+"0 LoadBalancer Services; 0 PersistentVolumes with reclaimPolicy Delete"+
@@ -166,18 +167,14 @@ func TestARestoreLeadsOnceReleasedWithItsSourceGone(t *testing.T) {
 	releaseRestore(t, cp)
 	r.Client = unpaused(t, cp)
 	reconcile(t, r, cp)
-	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonSourceExists, sourceExists); err != nil {
-		t.Fatal(err)
-	}
+	expectSource(t, cp, prod, "https://docs.lodia.io/guides/replace/#before-you-release-it")
 
 	if err := k8s.Delete(t.Context(), prod); err != nil {
 		t.Fatal(err)
 	}
 	r.Client = unpaused(t, cp)
 	reconcile(t, r, cp)
-	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonSourceExists, sourceExists); err != nil {
-		t.Fatal(err)
-	}
+	expectSource(t, cp, prod, "is being deleted")
 
 	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(prod), prod); err != nil {
 		t.Fatal(err)
@@ -221,9 +218,16 @@ func TestARestoreWhoseServiceHangsListsNothingAndStillNamesItsSource(t *testing.
 			t.Errorf("a pass over a %s restore whose Service hangs took %s, want its one Timeout of %s and at most 300ms more", release, took.Round(time.Millisecond), timeout)
 		}
 	}
-	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonSourceExists,
-		"ControlPlane prod (UID "+string(prod.UID)+"), the Backup's source, still exists in the namespace; delete it to release this one"); err != nil {
-		t.Error(err)
+	expectSource(t, cp, prod, "still exists")
+}
+
+func expectSource(t *testing.T, cp, source *lodiav1alpha1.ControlPlane, says string) {
+	t.Helper()
+	fresh := get(t, cp)
+	c := meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionControllersLeading)
+	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonSourceExists || c.ObservedGeneration != fresh.Generation ||
+		!strings.Contains(c.Message, "ControlPlane "+source.Name+" (UID "+string(source.UID)+")") || !strings.Contains(c.Message, says) {
+		t.Fatalf("ControllersLeading is %+v, want False SourceExists at generation %d, with the source's name and UID and %q", c, fresh.Generation, says)
 	}
 }
 

@@ -365,8 +365,13 @@ func (r *Reconciler) leading(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 			return nil, err
 		}
 		if source != nil {
-			return newCondition(cp, lodiav1alpha1.ConditionControllersLeading, metav1.ConditionFalse, lodiav1alpha1.ReasonSourceExists,
-				fmt.Sprintf("ControlPlane %s (UID %s), the Backup's source, still exists in the namespace; delete it to release this one", source.Name, source.UID)), nil
+			message := fmt.Sprintf("ControlPlane %s (UID %s), the Backup's source, ", source.Name, source.UID)
+			if source.DeletionTimestamp.IsZero() {
+				message += "still exists in the namespace: delete it only after the steps at https://docs.lodia.io/guides/replace/#before-you-release-it, or, to keep it, delete this one"
+			} else {
+				message += "is being deleted: this one starts its controllers once it is gone"
+			}
+			return newCondition(cp, lodiav1alpha1.ConditionControllersLeading, metav1.ConditionFalse, lodiav1alpha1.ReasonSourceExists, message), nil
 		}
 	}
 	// The Service that has just failed its probe is the address of every read below, and a tenant that hangs is to hold a worker for one Timeout alone.
