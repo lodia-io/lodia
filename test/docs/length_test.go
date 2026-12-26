@@ -19,6 +19,7 @@ const (
 
 	assumptions = "decisions/etcd-druid-assumptions.md"
 	gates       = "../test/e2e/README.md"
+	release     = "../RELEASE.md"
 	generated   = "reference/api.md"
 )
 
@@ -34,6 +35,7 @@ var (
 func TestAPageIsShortEnoughToRead(t *testing.T) {
 	held := pages(t)
 	held[gates] = read(t, "docs", gates)
+	held[release] = read(t, "docs", release)
 	for name, page := range held {
 		limit := maxPage
 		if strings.HasPrefix(name, "reference/") || name == assumptions || name == gates {

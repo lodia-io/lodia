@@ -12,6 +12,7 @@ Decided 2026-10-25.
   A ruleset keeps both from being moved or deleted.
 - **The tag is checked before it is pushed**, with `make release-check`, and again by the workflow.
   Its commit has to be on `main`, with CI and every nightly green at it.
+- **The steps are a list with boxes**, [`RELEASE.md`](../../RELEASE.md), copied into the description of the release's pull request and ticked there.
 - **The GitHub release comes last.**
   The workflow pushes all four, pulls them with no credentials, signs them, attests where they came from, and [verifies all that](../install/verify.md) as a user does.
 - **The signature needs no key:** it names the workflow and the tag, through GitHub's OIDC.
@@ -36,6 +37,7 @@ Decided 2026-10-25.
 
 ## Rejected
 
+- **An issue for each release**, as [Kueue](https://github.com/kubernetes-sigs/kueue/blob/48134195f871750f3274c47794605e682c3b5000/.github/ISSUE_TEMPLATE/NEW_RELEASE.md) has: a release here is one pull request and two tags.
 - **One version for the newest build**, as Envoy Gateway's `0.0.0-latest`: it does not say what a cluster runs, and a slow run can move it back.
   The versions sort by time, so Helm's `--devel` finds the newest.
 - **The releases' address for those charts:** Artifact Hub would list every merge as a version.
@@ -49,7 +51,6 @@ Decided 2026-10-25.
 
 - A breaking change is a pull request whose title has a `!`.
   Without one the next release takes over the tenants of the last, which [a nightly test](../../test/e2e/README.md#what-each-run-proves) holds.
-  The release notes are GitHub's list of pull request titles, so the maintainer writes above it what is new and what to do before the upgrade.
 - etcd-druid's chart, image and Go module move in one pull request.
   [People apply its CRDs](../install/upgrade.md) before the upgrade, and the release notes say when.
 - Not built: OpenSSF's Scorecard, published from CI.
@@ -60,4 +61,3 @@ Decided 2026-10-25.
 - The job `publish` of `.github/workflows/ci.yml` — the builds of `main`, held by `hack/releasecheck/mainbuild_test.go`.
 - `hack/releasecheck` — the check of a tag.
 - `.ko.yaml`, the `release-*` targets of the `Makefile`, `.github/renovate.json5`.
-- [CONTRIBUTING](../../CONTRIBUTING.md#releasing) — how to cut one, and what to do when a run fails.

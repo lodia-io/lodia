@@ -75,28 +75,16 @@ When that job fails for a cause outside the commit, re-run it: a release needs t
 
 ## Releasing
 
+[`RELEASE.md`](RELEASE.md) has the steps of each release, to be ticked in its pull request.
+
 A release is two signed annotated tags at one commit, `v<version>` and `api/v<version>`, which the maintainer cuts; `release.yml` runs on `v<version>` and publishes the images and the chart ([releases-and-support](docs/decisions/releases-and-support.md)).
 `make release-check` reads GitHub with `GITHUB_TOKEN`, else with the signed-in GitHub CLI's.
-
-1. Merge the pull request that names `--version <version>` in the install commands of `README.md`, `docs/getting-started.md` and `docs/install/README.md` and in the upgrade command of `docs/install/upgrade.md`.
-   It is the last merge before the tag: every nightly must have passed at the commit that gets the tag, and a later merge moves `main` past it.
-   Until the release is out, `main`'s docs name a version that does not exist yet, and `nightly-getting-started` passes without running the page.
-2. Run `make release-check TAG=v<version> COMMIT=<commit>`, `<commit>` being that merge.
-   It names every rule that is not met, each missing nightly among them with the command that dispatches it, `gh workflow run <file> --ref main`.
-   Dispatch them and wait for them, about two hours.
-   Once `main` has moved past the commit, a dispatch runs at the new head: re-run a red nightly of the commit with `gh run rerun <id>` instead.
-3. Tag the commit: `git tag -s -m v<version> v<version> <commit>` and `git tag -s -m api/v<version> api/v<version> <commit>`.
-4. Run `make release-check TAG=v<version> COMMIT=<commit>` until it passes, then `git push --atomic origin v<version> api/v<version>`.
-   `site.yml` publishes docs.lodia.io once `release.yml` has succeeded.
-5. Write the notes above those that `release.yml` made: `## What is new`, what a user gains, each with its pull request, then `## Before you upgrade`, what a user has to do or will see.
-   `gh release edit v<version> --notes-file <file>` replaces the whole text, so start from what `gh release view v<version> --json body --jq .body` prints: the chart's reference and the digests.
-6. Move the version on the front page, in [`lodia-io/lodia.io`](https://github.com/lodia-io/lodia.io).
 
 The four packages `lodia`, `lodia-signer`, `lodia-exec` and `charts/lodia` take the repository's visibility, public, when a run's push creates them ([GitHub's docs](https://github.com/github/docs/blob/d7487f5debb5a5a2a6e65e6f9fa539266f5f8db6/content/packages/managing-github-packages-using-github-actions-workflows/publishing-and-installing-a-package-with-github-actions.md?plain=1#L60-L62)).
 A run that finds any of them private stops at the anonymous pull: make it public in its package settings (Danger Zone, Change visibility), then re-run the job on the same tag.
 The chart is reproducible, so the re-run pushes the chart digest the first run pushed.
 
-A run that fails:
+### When a run fails
 
 - The tag check refused it on what GitHub says, a `ci.yml` run or a nightly that is not green: re-run the job once that is green, since the run pushed nothing.
   A refusal on the commit's content never reaches the workflow, because `make release-check` refuses it before the push.
