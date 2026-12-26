@@ -24,7 +24,7 @@ The fields are Kubernetes' own, of [`EventRateLimit`](https://kubernetes.io/docs
 Set one or both.
 Without them nothing limits Events, and a namespace's labels alone decide about its pods.
 
-A change replaces the API servers one after another, at once and not in the maintenance window.
+A change replaces the API server's pods, at once and not in the maintenance window.
 
 ## Events
 
