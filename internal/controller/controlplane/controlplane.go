@@ -38,7 +38,7 @@ import (
 )
 
 const (
-	Name = "controlplane"
+	Name = contract.Builder
 
 	// partTimeout is for each part, so that one that hangs leaves the others their time, and the status its write.
 	partTimeout = 40 * time.Second

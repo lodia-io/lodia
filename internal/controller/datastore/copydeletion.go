@@ -225,8 +225,7 @@ func (r *BackupReconciler) deleteCopy(ctx context.Context, backup *lodiav1alpha1
 		return holds(lodiav1alpha1.ReasonRefused, fmt.Sprintf("the store refuses to delete the copy at %s: %s; set the store, the credentials of DatastoreClass %s or the store's policy right%s", at, refused.Error(), class.Name, keep), time.Minute)
 	case err != nil:
 		message := fmt.Sprintf("deleting the copy at %s failed and is retried: %s", at, objectstore.Quote(err))
-		logf.FromContext(ctx).Info("deleting the copy failed", "location", at, "deleted", progress.Deleted)
-		err = fmt.Errorf("delete the copy at %s: %w", at, err)
+		err = fmt.Errorf("delete the copy at %s, after %d objects: %w", at, progress.Deleted, err)
 		return ctrl.Result{}, false, errors.Join(err, r.copyDeleted(ctx, backup, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, message))
 	case !progress.Empty:
 		logf.FromContext(ctx).Info("deleting the copy", "location", at, "deleted", progress.Deleted)

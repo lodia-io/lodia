@@ -27,6 +27,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/health"
+	"go.lodia.io/lodia/internal/tenantclient"
 )
 
 const beyond = ": Lodia does not count this tenant's nodes"
@@ -452,6 +453,7 @@ func TestAListOfAHeldRestoreBeyondItsBoundsIsAKindThatCouldNotBeListed(t *testin
 		webhooks      = "0 webhooks that call a URL or fail closed"
 		rest          = "; 0 PersistentVolumes with reclaimPolicy Delete; 0 pending PersistentVolumeClaims; "
 		afterWebhooks = "; 0 CronJobs not suspended"
+		unlisted      = " could not be listed: the response has more elements in an array than Lodia reads"
 	)
 	configuration := func(webhooks int) string {
 		return itemsOf(1, func(int) string {
@@ -474,10 +476,10 @@ func TestAListOfAHeldRestoreBeyondItsBoundsIsAKindThatCouldNotBeListed(t *testin
 		want   string
 	}{
 		{"500 Services", map[string]string{"/api/v1/services": loadBalancers(500)}, "500 LoadBalancer Services (ns/s0, ns/s1, ns/s10…)" + rest + webhooks + afterWebhooks},
-		{"501 Services", map[string]string{"/api/v1/services": loadBalancers(501)}, "Services could not be listed" + rest + webhooks + afterWebhooks},
+		{"501 Services", map[string]string{"/api/v1/services": loadBalancers(501)}, "Services" + unlisted + rest + webhooks + afterWebhooks},
 		{"256 webhooks", map[string]string{validating: configuration(256)}, services + rest + "256 webhooks that call a URL or fail closed (guard/w0, guard/w1, guard/w10…)" + afterWebhooks},
-		{"257 webhooks", map[string]string{validating: configuration(257)}, services + rest + "ValidatingWebhookConfigurations could not be listed" + afterWebhooks},
-		{"257 webhooks of both kinds", map[string]string{validating: configuration(257), mutating: configuration(257)}, services + rest + "ValidatingWebhookConfigurations and MutatingWebhookConfigurations could not be listed" + afterWebhooks},
+		{"257 webhooks", map[string]string{validating: configuration(257)}, services + rest + "ValidatingWebhookConfigurations" + unlisted + afterWebhooks},
+		{"257 webhooks of both kinds", map[string]string{validating: configuration(257), mutating: configuration(257)}, services + rest + "ValidatingWebhookConfigurations and MutatingWebhookConfigurations" + unlisted + afterWebhooks},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp := restoredControlPlane(t, lodiav1alpha1.RestorePending)
@@ -523,22 +525,22 @@ func endConnection(t *testing.T, w http.ResponseWriter, reset bool) {
 
 func TestRow7ALeaseListCutShortIsAFailedReadAndNeverAStop(t *testing.T) {
 	for _, c := range []struct {
-		name string
-		cut  func(*testing.T, http.ResponseWriter, *http.Request)
+		name, why string
+		cut       func(*testing.T, http.ResponseWriter, *http.Request)
 	}{
-		{"a body shorter than its length", func(t *testing.T, w http.ResponseWriter, _ *http.Request) {
+		{"a body shorter than its length", "the connection was closed", func(t *testing.T, w http.ResponseWriter, _ *http.Request) {
 			sendPartially(w, http.StatusOK)
 			endConnection(t, w, false)
 		}},
-		{"a connection reset", func(t *testing.T, w http.ResponseWriter, _ *http.Request) {
+		{"a connection reset", "the connection was closed", func(t *testing.T, w http.ResponseWriter, _ *http.Request) {
 			sendPartially(w, http.StatusOK)
 			endConnection(t, w, true)
 		}},
-		{"a body cut by the deadline", func(_ *testing.T, w http.ResponseWriter, req *http.Request) {
+		{"a body cut by the deadline", "timed out", func(_ *testing.T, w http.ResponseWriter, req *http.Request) {
 			sendPartially(w, http.StatusOK)
 			<-req.Context().Done()
 		}},
-		{"a 500 cut by the deadline", func(_ *testing.T, w http.ResponseWriter, req *http.Request) {
+		{"a 500 cut by the deadline", tenantclient.NoStatusMessage(http.StatusInternalServerError), func(_ *testing.T, w http.ResponseWriter, req *http.Request) {
 			sendPartially(w, http.StatusInternalServerError)
 			<-req.Context().Done()
 		}},
@@ -554,7 +556,7 @@ func TestRow7ALeaseListCutShortIsAFailedReadAndNeverAStop(t *testing.T) {
 				return true
 			})
 			h.at(25)
-			h.expectSilent(failedLeaseMsg + keepsHolding)
+			h.expectSilent(unlisted(c.why) + keepsHolding)
 			h.renewedAt(25)
 			if holder := h.holder(); holder != contract.HoldHolderIdentity {
 				t.Fatalf("a Lease list that failed to the end of its body left holder %q", holder)

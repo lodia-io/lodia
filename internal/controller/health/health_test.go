@@ -406,6 +406,26 @@ func TestAFailedProbeOfAReachableThatIsNotTrueIsAFailure(t *testing.T) {
 	}
 }
 
+func TestAFailedProbeWritesNoLineAtTheDefaultLevel(t *testing.T) {
+	cp := controlPlane(t)
+	e := serve(t)
+	e.code.Store(http.StatusServiceUnavailable)
+	writeBundle(t, cp, e)
+	publish(t, cp, e)
+	pause(t, cp)
+	probe := &health.Reconciler{Client: unpaused(t, cp), Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: time.Second, Clock: clock.RealClock{}}
+	var logged []string
+	if _, err := decide(logging(t, &logged), t, probe, cp); err != nil {
+		t.Fatal(err)
+	}
+	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, "api: "+e.url+" answered 503"); err != nil {
+		t.Error(err)
+	}
+	if len(logged) != 0 {
+		t.Errorf("a failed probe, whose cause Reachable has, wrote %q", logged)
+	}
+}
+
 func TestASuccessfulProbeClearsTheCountInAPassThatFails(t *testing.T) {
 	cp := controlPlane(t)
 	e := serve(t)

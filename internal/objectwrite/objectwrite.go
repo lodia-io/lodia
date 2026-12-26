@@ -25,6 +25,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/ownership"
 )
 
@@ -364,6 +365,9 @@ func (w Writer) send(ctx context.Context, sent *unstructured.Unstructured) (clie
 	}
 	if err = ctx.Err(); err == nil {
 		err = w.Client.Apply(ctx, client.ApplyConfigurationFromUnstructured(sent), client.FieldOwner(w.Manager), client.ForceOwnership)
+	}
+	if sent.GetResourceVersion() != "" {
+		err = consistency.Locked(err)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("apply %s: %w", kindAndName(sent), err)

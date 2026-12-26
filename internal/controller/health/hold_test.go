@@ -353,7 +353,7 @@ func TestRow7AFailedLeaseListRenewsAHold(t *testing.T) {
 	h := holding(t, "a", "b", "c")
 	h.fail(leaseListPath, http.MethodGet, http.StatusInternalServerError, metav1.StatusReasonInternalError)
 	h.at(25)
-	h.expectSilent(failedLeaseMsg + keepsHolding)
+	h.expectSilent(unlisted("injected: InternalError") + keepsHolding)
 	h.expectUncountedHealth()
 	h.renewedAt(25)
 }
@@ -364,7 +364,7 @@ func TestRow8AFailedLeaseListWithoutAHoldReportsNotHeld(t *testing.T) {
 	h.fail(leaseListPath, http.MethodGet, http.StatusInternalServerError, metav1.StatusReasonInternalError)
 	before := h.lease()
 	h.at(0)
-	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonNotHeld, failedLeaseMsg)
+	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonNotHeld, unlisted("injected: InternalError"))
 	h.expectNoHealth()
 	h.expectUntouched(before)
 }
@@ -988,7 +988,7 @@ func TestAFailingReadEvery15SecondsKeepsTheHold(t *testing.T) {
 		h.expectSilent(silent(0, 3) + ", below 60%" + holdsUntil)
 		failing.Store(true)
 		h.back(at + 15)
-		h.expectSilent(failedLeaseMsg + keepsHolding)
+		h.expectSilent(unlisted("injected: InternalError") + keepsHolding)
 		at += 15
 		if holder := h.holder(); holder != contract.HoldHolderIdentity {
 			t.Fatalf("%d s after the hold the failing read let it end, holder %q", at-20, holder)
@@ -1076,7 +1076,7 @@ func TestALeaseListFailingLongerThan60SecondsKeepsRenewing(t *testing.T) {
 	h.fail(leaseListPath, http.MethodGet, http.StatusInternalServerError, metav1.StatusReasonInternalError)
 	for at := 25; at <= 115; at += 30 {
 		h.at(at)
-		h.expectSilent(failedLeaseMsg + keepsHolding)
+		h.expectSilent(unlisted("injected: InternalError") + keepsHolding)
 		h.renewedAt(at)
 		h.expectUncountedHealth()
 	}
@@ -1308,7 +1308,7 @@ func TestALongRefusalIsCutInTheMessageAndTheStatusIsWritten(t *testing.T) {
 			_, _ = w.Write([]byte(strings.Repeat("d", 40000)))
 		}))
 		h.at(25)
-		h.expectSilent("renewing Lease kube-system/kube-controller-manager is refused by the tenant's API server: the answer is no Status Lodia can read")
+		h.expectSilent("renewing Lease kube-system/kube-controller-manager is refused by the tenant's API server: HTTP status 403 without a Status that Lodia can read")
 		h.expectHealth(3, 3)
 	})
 }

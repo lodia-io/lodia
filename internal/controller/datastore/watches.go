@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
 )
 
 // Watch has b watch what the part reads, but for the ControlPlane itself, its Secrets and etcd's NetworkPolicies, which it watches with all others.
@@ -31,7 +32,7 @@ func (r *Part) Watch(b *builder.Builder) {
 func (r *Part) controlPlanesOf(ctx context.Context, class client.Object) []reconcile.Request {
 	list := &lodiav1alpha1.ControlPlaneList{}
 	if err := r.List(ctx, list, client.UnsafeDisableDeepCopy); err != nil {
-		logf.FromContext(ctx).Error(err, "list the ControlPlanes of a DatastoreClass", "class", class.GetName())
+		logf.FromContext(ctx).Error(err, "could not list the ControlPlanes of a DatastoreClass", "controller", contract.Builder, "datastoreClass", class.GetName())
 		return nil
 	}
 	var requests []reconcile.Request
@@ -48,7 +49,7 @@ func (r *Part) controlPlanesOf(ctx context.Context, class client.Object) []recon
 func (r *Part) restoresOf(ctx context.Context, backup client.Object) []reconcile.Request {
 	list := &lodiav1alpha1.ControlPlaneList{}
 	if err := r.List(ctx, list, client.InNamespace(backup.GetNamespace()), client.UnsafeDisableDeepCopy); err != nil {
-		logf.FromContext(ctx).Error(err, "list the ControlPlanes restored from a Backup", "backup", backup.GetName())
+		logf.FromContext(ctx).Error(err, "could not list the ControlPlanes restored from a Backup", "controller", contract.Builder, "backup", client.ObjectKeyFromObject(backup))
 		return nil
 	}
 	var requests []reconcile.Request

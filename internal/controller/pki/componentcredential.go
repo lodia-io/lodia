@@ -52,7 +52,8 @@ import (
 )
 
 const (
-	componentCredentialFieldManager = "lodia/componentcredential"
+	componentCredentialName         = "componentcredential"
+	componentCredentialFieldManager = "lodia/" + componentCredentialName
 	credentialControlPlaneField     = "metadata.name.controlPlane"
 
 	tokenSeconds = 7 * 24 * 60 * 60
@@ -88,13 +89,13 @@ type ComponentCredentialReconciler struct {
 }
 
 func (r *ComponentCredentialReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
-	r.Events = mgr.GetEventRecorder("lodia.io/componentcredential")
+	r.Events = mgr.GetEventRecorder("lodia.io/" + componentCredentialName)
 	r.workers = workers
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &lodiav1alpha1.ComponentCredential{}, credentialControlPlaneField, credentialControlPlane); err != nil {
 		return err
 	}
 	return ctrl.NewControllerManagedBy(mgr).
-		Named("componentcredential").
+		Named(componentCredentialName).
 		For(&lodiav1alpha1.ComponentCredential{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&lodiav1alpha1.ControlPlane{}, r.controlPlaneEvents()).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
@@ -135,7 +136,7 @@ func (r *ComponentCredentialReconciler) controlPlaneEvents() handler.Funcs {
 func (r *ComponentCredentialReconciler) wake(ctx context.Context, cp client.Object, queue workqueue.TypedRateLimitingInterface[reconcile.Request], unreached bool) {
 	var list lodiav1alpha1.ComponentCredentialList
 	if err := r.List(ctx, &list, client.InNamespace(cp.GetNamespace()), client.MatchingFields{credentialControlPlaneField: cp.GetName()}); err != nil {
-		logf.FromContext(ctx).Error(err, "list the ComponentCredentials of a ControlPlane", "controlPlane", cp.GetName())
+		logf.FromContext(ctx).Error(err, "could not list the ComponentCredentials of a ControlPlane", "controller", componentCredentialName, "controlPlane", client.ObjectKeyFromObject(cp))
 		return
 	}
 	for i := range list.Items {
@@ -337,7 +338,7 @@ func (c *credential) do(ctx context.Context, what string, request *rest.Request,
 	case gone && apierrors.IsNotFound(err):
 		return nil, true
 	}
-	logf.FromContext(ctx).Error(err, "the tenant did not take a request", "object", what)
+	logf.FromContext(ctx).V(1).Info("the tenant did not take a request", "object", what, "error", err)
 	switch {
 	case errors.Is(err, tenantclient.ErrResponseTooLong):
 		c.problems = append(c.problems, fmt.Sprintf("the tenant's answer to %s is longer than %d bytes", what, tenantclient.MaxResponseBytes))
@@ -350,8 +351,8 @@ func (c *credential) do(ctx context.Context, what string, request *rest.Request,
 	return nil, false
 }
 
-func (c *credential) refuse(ctx context.Context, problem string, err error) {
-	logf.FromContext(ctx).Error(err, "Lodia refuses the tenant's answer", "problem", problem)
+func (c *credential) refuse(ctx context.Context, problem string) {
+	logf.FromContext(ctx).V(1).Info("Lodia refuses the tenant's answer", "problem", problem)
 	c.problems = append(c.problems, problem)
 }
 
@@ -413,7 +414,7 @@ func (c *credential) review(ctx context.Context) ([]byte, error) {
 	}
 	works, err := tenantclient.Decode(answer, nil, authenticated)
 	if err != nil {
-		c.refuse(ctx, "Lodia cannot read the tenant's answer to "+tokenReview+": "+apistatus.Why(err), err)
+		c.refuse(ctx, "Lodia cannot read the tenant's answer to "+tokenReview+": "+apistatus.Why(err))
 		return nil, nil
 	}
 	c.works = works
@@ -460,16 +461,16 @@ func (c *credential) request(ctx context.Context) ([]byte, error) {
 	issued, err := tenantclient.Decode(answer, nil, tokenOf)
 	switch {
 	case err != nil:
-		c.refuse(ctx, "Lodia cannot read the tenant's answer to "+what+": "+apistatus.Why(err), err)
+		c.refuse(ctx, "Lodia cannot read the tenant's answer to "+what+": "+apistatus.Why(err))
 		return nil, nil
 	case issued.token == "":
-		c.refuse(ctx, "the tenant's answer to "+what+" holds an empty token", nil)
+		c.refuse(ctx, "the tenant's answer to "+what+" holds an empty token")
 		return nil, nil
 	case len(issued.token) > maxToken:
-		c.refuse(ctx, fmt.Sprintf("the tenant's answer to %s holds a token of more than %d bytes", what, maxToken), nil)
+		c.refuse(ctx, fmt.Sprintf("the tenant's answer to %s holds a token of more than %d bytes", what, maxToken))
 		return nil, nil
 	case !bearerToken.MatchString(issued.token):
-		c.refuse(ctx, "the tenant's answer to "+what+" holds a token with a character that a bearer token cannot carry", nil)
+		c.refuse(ctx, "the tenant's answer to "+what+" holds a token with a character that a bearer token cannot carry")
 		return nil, nil
 	}
 	c.renewal = c.now.Add(min(max(issued.expiration.Sub(c.now)/2, minRenewal), maxRenewal))
@@ -542,7 +543,7 @@ func (r *ComponentCredentialReconciler) store(ctx context.Context, c *credential
 		owner := metav1ac.OwnerReference().WithAPIVersion(lodiav1alpha1.GroupVersion.String()).WithKind(kind).WithName(c.cp.Name).WithUID(c.cp.UID).WithController(true).WithBlockOwnerDeletion(true)
 		secret := corev1ac.Secret(c.secret, c.cp.Namespace).WithResourceVersion(c.stored.ResourceVersion).
 			WithLabels(labels).WithAnnotations(annotations).WithOwnerReferences(owner).WithData(data)
-		if err := r.Apply(ctx, secret, client.FieldOwner(componentCredentialFieldManager), client.ForceOwnership); err != nil {
+		if err := consistency.Locked(r.Apply(ctx, secret, client.FieldOwner(componentCredentialFieldManager), client.ForceOwnership)); err != nil {
 			return fmt.Errorf("apply Secret %s: %w", c.secret, err)
 		}
 	}

@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/uuid"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
@@ -977,6 +978,20 @@ type answers struct {
 
 func (a answers) Apply(_ context.Context, obj runtime.ApplyConfiguration, _ ...client.ApplyOption) error {
 	return a.to[name(obj.(client.Object))]
+}
+
+func TestOnlyTheConflictOfAnApplyUnderAVersionIsLeftToTheNextPass(t *testing.T) {
+	cp := named("team-a", "dev")
+	conflict := apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, "a", errors.New("the object has been modified"))
+	w := objectwrite.Writer{Client: answers{to: map[string]error{"ConfigMap a": conflict}}, Manager: manager}
+	for version, want := range map[string]error{"5": nil, "": conflict} {
+		sent := file(cp, "a", "")
+		sent.ResourceVersion = version
+		_, err := w.Send(t.Context(), sent)
+		if consistency.ComeBack(&ctrl.Result{}, &err); !errors.Is(err, want) {
+			t.Errorf("an apply at version %q that conflicts leaves its pass the error %v, want %v", version, err, want)
+		}
+	}
 }
 
 func TestATrialLeavesOneRefusalForEachReason(t *testing.T) {

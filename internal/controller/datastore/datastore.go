@@ -39,6 +39,7 @@ import (
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/faillog"
 	"go.lodia.io/lodia/internal/objectstore"
 	"go.lodia.io/lodia/internal/objectwrite"
 	"go.lodia.io/lodia/internal/ownership"
@@ -84,6 +85,7 @@ type Memory struct {
 	members    membersLook
 	// deletedSince is since when this process has acted on the deletion.
 	deletedSince time.Time
+	log          faillog.Log
 }
 
 // credentials is what a look at a class's credentials found, but never what they hold.
@@ -381,9 +383,8 @@ func (r *Part) unstarted(ctx context.Context, p *pass) string {
 	}
 	if !now.Before(due) {
 		found, err := r.Druid.Unstarted(ctx, r.Reader, p.etcd)
-		if err != nil {
-			logf.FromContext(ctx).Info("could not list the members of etcd", "error", err)
-		} else {
+		p.memory.log.Info(ctx, now, "could not list the members of etcd", err)
+		if err == nil {
 			look.unstarted = found
 		}
 		look.at, due = now, now.Add(podstatus.Again(now.Sub(look.since)))

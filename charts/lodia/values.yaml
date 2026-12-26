@@ -31,6 +31,8 @@ etcdDruidNamespace: ""
 etcdDruidVersion: ""
 etcdDruidDeployment: ""
 
+logLevel: info
+
 health:
   period: 5s
   failureThreshold: 3

@@ -13,6 +13,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
+
+	"go.lodia.io/lodia/internal/apistatus"
 )
 
 // Stale is Cluster API's requeue of a pass whose cache is behind its own last write
@@ -36,10 +38,15 @@ func (c conflict) Unwrap() error {
 // Locked marks the conflict of a write under a lock: another write came before.
 // That is no failure, as ComeBack says, while the conflict of a server-side apply over a field is one.
 func Locked(err error) error {
-	if apierrors.IsConflict(err) {
+	if overtaken(err) {
 		return conflict{err}
 	}
 	return err
+}
+
+// overtaken is of the error of a write under a lock. A webhook may deny one with the code of a conflict, and no newer copy mends that.
+func overtaken(err error) bool {
+	return apierrors.IsConflict(err) && !apistatus.Refused(err)
 }
 
 // ComeBack is called by every Reconcile that writes under a lock.

@@ -610,6 +610,25 @@ func TestADialThatFailsForgetsTheSample(t *testing.T) {
 	}
 }
 
+func TestAnEtcdThatNoPassCanSampleIsOneLineAndNotOneAtEachPass(t *testing.T) {
+	t.Parallel()
+	cp, etcd := sampledControlPlane("undialled-for-long", "uid-undialled-for-long")
+	r, clk := sampler(cp, etcd)
+	r.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
+		return nil, errors.New("injected: the client certificate cannot be read")
+	}
+	var lines logLines
+	for range 5 {
+		if _, err := r.Reconcile(lines.into(t.Context()), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+			t.Fatal(err)
+		}
+		clk.Step(time.Minute)
+	}
+	if got := lines.text(); strings.Count(got, `"msg"=`) != 1 || !strings.Contains(got, `"etcd"="undialled-for-long-etcd"`) || !strings.Contains(got, "the client certificate cannot be read") {
+		t.Errorf("five passes that could not dial wrote %q, want one line with the etcd and the cause", got)
+	}
+}
+
 func TestThePassBeginsOnceTheCacheHoldsWhatTheOperatorFoundAtItsStart(t *testing.T) {
 	t.Parallel()
 	cp, etcd := sampledControlPlane("lagged", "uid-lagged")

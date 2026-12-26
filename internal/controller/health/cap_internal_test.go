@@ -136,7 +136,7 @@ func nodesPasses(t *testing.T, kubeconfig []byte, timeout time.Duration) (*tenan
 	t.Cleanup(func() { r.forget(key) })
 	return tenant, func(ctx context.Context) error {
 		s := &sampling{}
-		read, first := r.readLease(ctx, tenant, s)
+		read, first := r.readLease(ctx, tenant, s, renewedAt)
 		_, err := r.list(ctx, tenant, s, renewedAt)
 		if first == nil {
 			first = err

@@ -17,6 +17,8 @@ If the message is not enough, Lodia's log has more:
 kubectl -n lodia-system logs -l app.kubernetes.io/name=lodia --tail=-1 | grep prod-eu
 ```
 
+With [`logLevel: debug`](../reference/configuration.md#the-operator-itself) it also has each failed check.
+
 ## A pod does not start
 
 `APIServerReady` and `DatastoreReady` quote what keeps a pod from starting: the scheduler, its image, a quota or a policy.

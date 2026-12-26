@@ -701,7 +701,7 @@ func TestTheMessageOfTheStoresDeletionChangesOnlyWithItsStepOrCause(t *testing.T
 	}
 }
 
-func TestEachCallsCountIsLoggedAndAFailureKeepsItsRequestsIDs(t *testing.T) {
+func TestEachCallSaysHowManyObjectsWentInALineOrInItsErrorWithTheIDsOfItsRequest(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name   string
@@ -712,7 +712,7 @@ func TestEachCallsCountIsLoggedAndAFailureKeepsItsRequestsIDs(t *testing.T) {
 		{"a call that left objects", storeAnswer{progress: objectstore.Progress{Deleted: 1000}}, []string{`"msg"="deleting the snapshots"`, `"deleted"=1000`}, false},
 		{"a call that emptied the prefix", storeAnswer{progress: objectstore.Progress{Empty: true, Deleted: 3}}, []string{`"msg"="deleted the snapshots"`, `"deleted"=3`}, false},
 		{"a failed call", storeAnswer{progress: objectstore.Progress{Deleted: 4}, err: apiFailure{"InternalError", "we encountered an internal error", "request-41", "host-41"}},
-			[]string{`"msg"="deleting the snapshots failed"`, `"deleted"=4`}, true},
+			nil, true},
 		{"a refused call", storeAnswer{progress: objectstore.Progress{Deleted: 5}, err: &objectstore.Refused{Code: "AccessDenied", Message: "the fake store answers AccessDenied", Err: apiFailure{"AccessDenied", "the fake store answers AccessDenied", "request-51", "host-51"}}},
 			[]string{`"msg"="the store refuses to delete the snapshots"`, `"deleted"=5`, "RequestID: request-51"}, false},
 	} {
@@ -739,8 +739,14 @@ func TestEachCallsCountIsLoggedAndAFailureKeepsItsRequestsIDs(t *testing.T) {
 					t.Errorf("the pass logged %q, want %s", lines.text(), want)
 				}
 			}
-			if c.failed && (err == nil || !strings.Contains(err.Error(), "RequestID: request-41")) {
-				t.Errorf("a failed call returned %v, want an error that keeps the IDs of its request", err)
+			if !c.failed {
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "after 4 objects") || !strings.Contains(err.Error(), "RequestID: request-41") {
+				t.Errorf("a failed call returned %v, want an error with its count and the IDs of its request", err)
+			}
+			if strings.Contains(lines.text(), "request-41") {
+				t.Errorf("the pass that returned the error logged it too: %q", lines.text())
 			}
 		})
 	}

@@ -77,6 +77,7 @@ A CPU limit is refused, since it would slow the component down for nothing.
 |---|---|---|
 | `resources`, `goMemLimit` | for 100 clusters | change both together [for more clusters](../operate/sizing.md#lodia-itself) |
 | `nodeSelector`, `affinity`, `tolerations` | | where Lodia's pods run; etcd-druid's are under `etcdDruid` |
+| `logLevel` | `info` | how much Lodia writes into its log; `debug` adds each failed check of a cluster |
 
 There is no setting for a registry mirror or a pull secret.
 Kubernetes' images come from `registry.k8s.io`, Lodia's from `ghcr.io`, and etcd's from `europe-docker.pkg.dev` and, for a rehearsal, `gcr.io`.

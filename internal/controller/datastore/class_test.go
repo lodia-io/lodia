@@ -858,9 +858,8 @@ func TestAPassThatKeepsTheClassFromAStaleCacheWritesNoOlderClassBack(t *testing.
 			return c.Get(ctx, key, obj, opts...)
 		},
 	})
-	if _, err := passOf(t, operatorAt(stale, revision), ns, cp); !apierrors.IsConflict(err) {
-		t.Errorf("a pass on a cache that holds the Etcd before the grant returned %v, want a conflict", err)
-	}
+	result, err := passOf(t, operatorAt(stale, revision), ns, cp)
+	wantConflict(t, result, err)
 	if got := getEtcd(t, ns, cp).ResourceVersion; got != current {
 		t.Errorf("a pass on a cache that holds the Etcd before the grant moved it from resourceVersion %s to %s", current, got)
 	}

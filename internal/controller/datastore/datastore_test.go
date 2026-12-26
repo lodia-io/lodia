@@ -1679,10 +1679,6 @@ func TestAPassFromAStaleCacheChangesNoEtcd(t *testing.T) {
 			return c.Get(ctx, key, obj, opts...)
 		},
 	})
-	pass := func(c client.WithWatch) error {
-		_, err := decide(t, builder(c, c, revision), ns, cp)
-		return err
-	}
 
 	refusal := refuseEtcds(t, ns)
 	if err := k8s.Delete(t.Context(), predecessor); err != nil {
@@ -1691,15 +1687,14 @@ func TestAPassFromAStaleCacheChangesNoEtcd(t *testing.T) {
 	testenv.Eventually(t, func() error {
 		return gone(k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: cp + "-etcd"}, &druidv1alpha1.Etcd{}))
 	})
-	if err := pass(stale); !apierrors.IsConflict(err) {
-		t.Fatalf("a pass from a cache that still holds the deleted Etcd returned %v, want a conflict", err)
-	}
+	result, err := passOf(t, builder(stale, stale, revision), ns, cp)
+	wantConflict(t, result, err)
 
 	refusal.lift(t)
 	touch(t, ns, cp)
 	recreated := waitEtcd(t, ns, cp, requestedAs("1/"+revision, true))
 	waitCondition(t, ns, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "etcd-druid has not observed generation 1 of Etcd stale-etcd")
-	if err := pass(stale); !apierrors.IsInvalid(err) {
+	if _, err := decide(t, builder(stale, stale, revision), ns, cp); !apierrors.IsInvalid(err) {
 		t.Fatalf("a pass from a cache that holds the replaced Etcd returned %v, want the UID refused", err)
 	}
 	if etcd := getEtcd(t, ns, cp); etcd.ResourceVersion != recreated.ResourceVersion {

@@ -28,12 +28,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/faillog"
 	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/tenantclient"
@@ -74,6 +74,7 @@ type Reconciler struct {
 	clients *tenantclient.Clients
 	// One pass at a time uses the record of a tenant, so mu is for the map alone.
 	records map[types.NamespacedName]*record
+	logs    faillog.Logs
 }
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
@@ -531,11 +532,15 @@ func (r *Reconciler) deliverTunnelClient(ctx context.Context, cp *lodiav1alpha1.
 	if unusable != "" {
 		return
 	}
+	key := client.ObjectKeyFromObject(cp)
 	if err == nil {
-		err = r.applyTunnelClient(ctx, client.ObjectKeyFromObject(cp), kubeconfig.Data[lodiav1alpha1.KubeconfigKey], pair)
+		err = r.applyTunnelClient(ctx, key, kubeconfig.Data[lodiav1alpha1.KubeconfigKey], pair)
 	}
-	if err != nil {
-		logf.FromContext(ctx).Error(err, "deliver the tunnel's client certificate")
+	log, now := r.logs.Of(key), r.Clock.Now()
+	if meta.IsStatusConditionTrue(cp.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady) {
+		log.Error(ctx, now, "could not deliver the tunnel's client certificate", err)
+	} else {
+		log.Info(ctx, now, "the tunnel's client certificate is not delivered yet", err)
 	}
 }
 
@@ -574,6 +579,7 @@ func (r *Reconciler) options() tenantclient.Options {
 func (r *Reconciler) forget(key types.NamespacedName) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.logs.Forget(key)
 	if r.clients != nil {
 		r.clients.Forget(key)
 		delete(r.records, key)

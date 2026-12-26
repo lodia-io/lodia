@@ -61,6 +61,7 @@ spec:
             - --config=/etc/lodia/config.yaml
             - --metrics-bind-address=:8443
             - --health-probe-bind-address=:8081
+            - --zap-log-level={{ .Values.logLevel }}
           ports:
             - name: metrics
               containerPort: 8443

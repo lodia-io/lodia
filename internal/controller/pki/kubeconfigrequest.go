@@ -47,7 +47,8 @@ import (
 )
 
 const (
-	kubeconfigRequestFieldManager = "lodia/kubeconfigrequest"
+	kubeconfigRequestName         = "kubeconfigrequest"
+	kubeconfigRequestFieldManager = "lodia/" + kubeconfigRequestName
 	controlPlaneRefField          = "spec.controlPlaneRef.name"
 
 	// The prefixes keep a requested name apart from Kubernetes' and Lodia's own.
@@ -68,7 +69,7 @@ type KubeconfigRequestReconciler struct {
 }
 
 func (r *KubeconfigRequestReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
-	r.Events = mgr.GetEventRecorder("lodia.io/kubeconfigrequest")
+	r.Events = mgr.GetEventRecorder("lodia.io/" + kubeconfigRequestName)
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &lodiav1alpha1.KubeconfigRequest{}, controlPlaneRefField, func(obj client.Object) []string {
 		return []string{obj.(*lodiav1alpha1.KubeconfigRequest).Spec.ControlPlaneRef.Name}
 	}); err != nil {
@@ -79,7 +80,7 @@ func (r *KubeconfigRequestReconciler) SetupWithManager(mgr ctrl.Manager, workers
 		return ok && slices.Contains([]string{cp + "-cakey-" + requestCA, lodiav1alpha1.ClientCASecret.Name(cp), lodiav1alpha1.CABundleSecret.Name(cp)}, secret.GetName())
 	})
 	return ctrl.NewControllerManagedBy(mgr).
-		Named("kubeconfigrequest").
+		Named(kubeconfigRequestName).
 		For(&lodiav1alpha1.KubeconfigRequest{}).
 		Watches(&lodiav1alpha1.ControlPlane{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, cp client.Object) []reconcile.Request {
 			return r.requestsOf(ctx, cp.GetNamespace(), cp.GetName())
@@ -108,7 +109,7 @@ func requestWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 func (r *KubeconfigRequestReconciler) requestsOf(ctx context.Context, namespace, controlPlane string) []reconcile.Request {
 	var list lodiav1alpha1.KubeconfigRequestList
 	if err := r.List(ctx, &list, client.InNamespace(namespace), client.MatchingFields{controlPlaneRefField: controlPlane}); err != nil {
-		logf.FromContext(ctx).Error(err, "list the KubeconfigRequests of a ControlPlane", "controlPlane", controlPlane)
+		logf.FromContext(ctx).Error(err, "could not list the KubeconfigRequests of a ControlPlane", "controller", kubeconfigRequestName, "controlPlane", client.ObjectKey{Namespace: namespace, Name: controlPlane})
 		return nil
 	}
 	requests := make([]reconcile.Request, 0, len(list.Items))

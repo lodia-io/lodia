@@ -300,7 +300,7 @@ func (p *Parts) documentsOf(_ context.Context, doc client.Object) []reconcile.Re
 func (p *Parts) publishing(ctx context.Context, _ client.Object) []reconcile.Request {
 	list := &lodiav1alpha1.ControlPlaneList{}
 	if err := p.List(ctx, list, client.UnsafeDisableDeepCopy); err != nil {
-		logf.FromContext(ctx).Error(err, "list the ControlPlanes whose discovery documents the write policy guards")
+		logf.FromContext(ctx).Error(err, "list the ControlPlanes whose discovery documents the write policy guards", "controller", contract.Builder)
 		return nil
 	}
 	var out []reconcile.Request

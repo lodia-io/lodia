@@ -125,7 +125,7 @@ func (r *BackupReconciler) backupsOf(ctx context.Context, obj client.Object) []r
 	}
 	backups := &lodiav1alpha1.BackupList{}
 	if err := r.List(ctx, backups, client.InNamespace(cp.Namespace)); err != nil {
-		logf.FromContext(ctx).Error(err, "list the Backups of a ControlPlane", "controlPlane", cp.Name)
+		logf.FromContext(ctx).Error(err, "could not list the Backups of a ControlPlane", "controller", BackupName, "controlPlane", client.ObjectKeyFromObject(cp))
 		return nil
 	}
 	var requests []reconcile.Request
@@ -153,7 +153,7 @@ func (r *BackupReconciler) restoredKeys(ctx context.Context, secret client.Objec
 	cp := &lodiav1alpha1.ControlPlane{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: secret.GetNamespace(), Name: secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]}, cp); err != nil {
 		if !apierrors.IsNotFound(err) {
-			logf.FromContext(ctx).Error(err, "read the ControlPlane of an encryption configuration", "secret", secret.GetName())
+			logf.FromContext(ctx).Error(err, "could not read the ControlPlane of a Secret", "controller", BackupName, "secret", client.ObjectKeyFromObject(secret))
 		}
 		return nil
 	}

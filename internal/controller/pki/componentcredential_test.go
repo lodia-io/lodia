@@ -1040,7 +1040,7 @@ func TestARenewalThatFailsIsAskedAgainInAMinute(t *testing.T) {
 	f.proxy.use(f.proxy.rewriting(tokenReviews, func(status map[string]any) { status["authenticated"] = false }), failing(tokenRequests, http.StatusServiceUnavailable))
 	f.pass(t, cc)
 	expectCredential(t, cc, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess,
-		"dev.renewal-failed.kubeconfig holds no working token of kube-system/lodia-renewal-failed; the request to the tenant's API server for a token of kube-system/lodia-renewal-failed failed: the answer is no Status Lodia can read")
+		"dev.renewal-failed.kubeconfig holds no working token of kube-system/lodia-renewal-failed; the request to the tenant's API server for a token of kube-system/lodia-renewal-failed failed: HTTP status 503 without a Status that Lodia can read")
 }
 
 func TestASecretNobodyControlsIsAdoptedOnceItsTokenIsReviewed(t *testing.T) {
@@ -1153,8 +1153,8 @@ func TestAStaleReadPutsNoOlderTokenBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.r.Reader = staleSecret{Reader: pkiReader, secret: stale}
-	if _, err := f.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cc)}); !apierrors.IsConflict(err) {
-		t.Errorf("a pass from a stale read of the Secret ends with %v, want a conflict", err)
+	if result := f.pass(t, cc); result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
+		t.Errorf("a pass from a stale read of the Secret returned %+v, want a requeue after %s", result, consistency.Stale)
 	}
 	if tokenIn(t, cc) != newer {
 		t.Error("a stale read put an older token back")

@@ -41,19 +41,23 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/health"
 	"go.lodia.io/lodia/internal/operator"
+	"go.lodia.io/lodia/internal/tenantclient"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
 const (
-	leaseListPath  = "/apis/coordination.k8s.io/v1/namespaces/kube-node-lease/leases"
-	nodeListPath   = "/api/v1/nodes"
-	managerLeases  = "/apis/coordination.k8s.io/v1/namespaces/kube-system/leases"
-	managerLease   = managerLeases + "/kube-controller-manager"
-	fewerThanTwo   = "; fewer than 2 are counted"
-	atOrAbove      = ", at or above "
-	lodiaHoldsIt   = "; Lodia holds the controller manager's leader Lease"
-	failedLeaseMsg = "the Leases of kube-node-lease could not be listed"
+	leaseListPath = "/apis/coordination.k8s.io/v1/namespaces/kube-node-lease/leases"
+	nodeListPath  = "/api/v1/nodes"
+	managerLeases = "/apis/coordination.k8s.io/v1/namespaces/kube-system/leases"
+	managerLease  = managerLeases + "/kube-controller-manager"
+	fewerThanTwo  = "; fewer than 2 are counted"
+	atOrAbove     = ", at or above "
+	lodiaHoldsIt  = "; Lodia holds the controller manager's leader Lease"
 )
+
+func unlisted(why string) string {
+	return "the Leases of kube-node-lease could not be listed: " + why
+}
 
 func silent(n, of int) string {
 	return fmt.Sprintf("%d of %d counted nodes are silent", n, of)
@@ -306,7 +310,7 @@ func TestAFailedLeaseListRestartsTheClockOfEveryLease(t *testing.T) {
 	failing.Store(true)
 	now.SetTime(start.Add(15 * time.Second))
 	sample(t, r, cp)
-	expectNotHeld(t, cp, failedLeaseMsg)
+	expectNotHeld(t, cp, unlisted(tenantclient.NoStatusMessage(http.StatusInternalServerError)))
 
 	failing.Store(false)
 	now.SetTime(start.Add(25 * time.Second))
@@ -528,17 +532,49 @@ func TestAPassOnACacheBehindTheNodesLastWriteSendsNoRequest(t *testing.T) {
 	}
 }
 
+func logging(t *testing.T, lines *[]string) context.Context {
+	t.Helper()
+	return logf.IntoContext(t.Context(), funcr.New(func(_, args string) { *lines = append(*lines, args) }, funcr.Options{}))
+}
+
+func TestWhatFailsAtEachPassOverTheNodesIsOneLineForItsTenant(t *testing.T) {
+	h := sampling(t, "a", "b", "c")
+	h.fail(managerLease, http.MethodGet, http.StatusInternalServerError, metav1.StatusReasonInternalError)
+	var logged []string
+	ctx := logging(t, &logged)
+	for at := 0; at < 60; at += 15 {
+		h.now.SetTime(h.start.Add(time.Duration(at) * time.Second))
+		if _, err := decide(ctx, t, h.r, h.cp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(logged) != 1 || !strings.Contains(logged[0], "read the controller manager's Lease") || !strings.Contains(logged[0], "injected: InternalError") {
+		t.Errorf("four passes in a minute that could not read the Lease wrote %q, want one line with the cause", logged)
+	}
+}
+
+func TestACacheThatNoPassOverTheNodesCanBeginOnIsOneLineForAllTenants(t *testing.T) {
+	r := nodesReconciler(clocktesting.NewFakePassiveClock(time.Now()))
+	r.Record = testenv.Unlisted(t, func() error { return errors.New("injected") })
+	var logged []string
+	ctx := logging(t, &logged)
+	for _, name := range []string{"dev", "prod"} {
+		if result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "team-a", Name: name}}); err != nil || result.RequeueAfter <= 0 {
+			t.Fatalf("a pass that could not begin returned %+v, %v, want a requeue", result, err)
+		}
+	}
+	if len(logged) != 1 || !strings.Contains(logged[0], "injected") {
+		t.Errorf("the passes over two tenants wrote %q, want one line with the cause", logged)
+	}
+}
+
 func TestAPassOfTheNodesWhoseStatusWritesConflictComesBackAndLogsNoError(t *testing.T) {
 	cp := tenantControlPlane(t)
 	pause(t, cp)
 	start := time.Now().Truncate(time.Second)
 	joined(t, "a", corev1.ConditionTrue, start)
 	var logged []string
-	ctx := logf.IntoContext(t.Context(), funcr.New(func(_, args string) {
-		if strings.Contains(args, `"error"=`) {
-			logged = append(logged, args)
-		}
-	}, funcr.Options{}))
+	ctx := logging(t, &logged)
 	r := nodesReconciler(clocktesting.NewFakePassiveClock(start))
 	r.Client = testenv.Overtaken(unpaused(t, cp))
 	if result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) || len(logged) != 0 {

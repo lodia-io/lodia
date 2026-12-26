@@ -320,9 +320,8 @@ func TestAHeldPassChangesNothingButTheCertificateReferences(t *testing.T) {
 			return c.Get(ctx, key, obj, opts...)
 		},
 	})
-	if _, err := passOf(t, operatorAt(staleCache, revision), ns, cp); !apierrors.IsConflict(err) {
-		t.Errorf("a held pass on a stale Etcd returned %v, want a conflict", err)
-	}
+	result, err := passOf(t, operatorAt(staleCache, revision), ns, cp)
+	wantConflict(t, result, err)
 	if got := getEtcd(t, ns, cp).ResourceVersion; got != current {
 		t.Errorf("a held pass on a stale Etcd moved it from resourceVersion %s to %s", current, got)
 	}

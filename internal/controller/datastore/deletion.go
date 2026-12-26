@@ -280,8 +280,7 @@ func (r *Part) deleteSnapshots(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		logf.FromContext(ctx).Info("the store refuses to delete the snapshots", "location", at, "deleted", progress.Deleted, "code", refused.Code, "message", refused.Message, "cause", refused.Err)
 		return fmt.Sprintf("the store refuses to delete its snapshots at %s: %s; set the store, its credentials in %s or its policy right%s", at, refused.Error(), name, keep), false, time.Minute, nil
 	case err != nil:
-		logf.FromContext(ctx).Info("deleting the snapshots failed", "location", at, "deleted", progress.Deleted)
-		return fmt.Sprintf("deleting its snapshots at %s failed and is retried: %s", at, objectstore.Quote(err)), false, 0, fmt.Errorf("delete the snapshots at %s: %w", at, err)
+		return fmt.Sprintf("deleting its snapshots at %s failed and is retried: %s", at, objectstore.Quote(err)), false, 0, fmt.Errorf("delete the snapshots at %s, after %d objects: %w", at, progress.Deleted, err)
 	case !progress.Empty:
 		logf.FromContext(ctx).Info("deleting the snapshots", "location", at, "deleted", progress.Deleted)
 		return "deleting its snapshots at " + at, false, time.Second, nil

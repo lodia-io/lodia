@@ -853,7 +853,7 @@ func (r *Part) applyExactly(ctx context.Context, t *tenant, name string, content
 			patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"resourceVersion": s.ResourceVersion}, "data": data})
 			patched := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: s.Namespace}}
 			if err == nil {
-				err = r.Patch(ctx, patched, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(contract.BuilderFieldManager))
+				err = consistency.Locked(r.Patch(ctx, patched, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(contract.BuilderFieldManager)))
 			}
 			if err != nil {
 				t.writeErr = fmt.Errorf("remove %s from Secret %s: %w", strings.Join(slices.Sorted(maps.Keys(dropped)), ", "), name, err)
@@ -1342,8 +1342,8 @@ func (r *Part) remove(ctx context.Context, t *tenant, s *corev1.Secret) bool {
 	if s == nil || s.DeletionTimestamp != nil || t.writeErr != nil {
 		return false
 	}
-	err := r.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: s.Name, Namespace: s.Namespace}},
-		client.Preconditions{UID: &s.UID, ResourceVersion: &s.ResourceVersion})
+	err := consistency.Locked(r.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: s.Name, Namespace: s.Namespace}},
+		client.Preconditions{UID: &s.UID, ResourceVersion: &s.ResourceVersion}))
 	if client.IgnoreNotFound(err) != nil {
 		t.writeErr = fmt.Errorf("delete Secret %s: %w", s.Name, err)
 		return false

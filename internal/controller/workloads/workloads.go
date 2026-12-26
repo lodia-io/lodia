@@ -32,7 +32,6 @@ import (
 	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
@@ -41,6 +40,7 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/egress"
+	"go.lodia.io/lodia/internal/faillog"
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/objectwrite"
 	"go.lodia.io/lodia/internal/ownership"
@@ -113,6 +113,7 @@ type Memory struct {
 	exits       map[string]exitLook
 	// replaceAfter is until when a document that came too early stays, so that an API server's slow clock does not have it replaced on every pass.
 	replaceAfter time.Time
+	log          faillog.Log
 }
 
 type validation struct {
@@ -801,10 +802,8 @@ func (p *Parts) exits(ctx context.Context, cp *lodiav1alpha1.ControlPlane, deplo
 		if !now.Before(exitDue(d, last)) {
 			last.at, last.generation = now, d.Generation
 			pods, err := p.currentPods(ctx, cp, d, component)
-			if err != nil {
-				// The next look reads them again.
-				logf.FromContext(ctx).Error(err, "read the pods of a new replica not available", "component", component)
-			} else {
+			memory.log.Info(ctx, now, "could not read the pods of a component that is not ready", err, "component", component)
+			if err == nil {
 				said := []string{newestExit(pods, component), newestUnstarted(pods, component)}
 				last.line = strings.Join(slices.DeleteFunc(said, func(line string) bool { return line == "" }), "; ")
 			}

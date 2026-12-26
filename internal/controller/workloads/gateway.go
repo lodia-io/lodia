@@ -27,6 +27,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/objectwrite"
 	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/statuswrite"
@@ -470,7 +471,7 @@ func (p *Parts) holders(ctx context.Context, obj client.Object) []reconcile.Requ
 	}
 	list := &lodiav1alpha1.ControlPlaneList{}
 	if err := p.List(ctx, list, client.UnsafeDisableDeepCopy); err != nil {
-		logf.FromContext(ctx).Error(err, "list the ControlPlanes whose hostname a TLSRoute may hold", "route", client.ObjectKeyFromObject(route))
+		logf.FromContext(ctx).Error(err, "list the ControlPlanes whose hostname a TLSRoute may hold", "controller", contract.Builder, "route", client.ObjectKeyFromObject(route))
 		return nil
 	}
 	gateways := map[types.NamespacedName]*gatewayv1.Gateway{}
@@ -486,7 +487,7 @@ func (p *Parts) holders(ctx context.Context, obj client.Object) []reconcile.Requ
 			gw = &gatewayv1.Gateway{}
 			if err := p.Get(ctx, key, gw); err != nil {
 				if !apierrors.IsNotFound(err) {
-					logf.FromContext(ctx).Error(err, "get the Gateway of a ControlPlane", "gateway", key)
+					logf.FromContext(ctx).Error(err, "get the Gateway of a ControlPlane", "controller", contract.Builder, "controlPlane", client.ObjectKeyFromObject(cp), "gateway", key)
 				}
 				gw = nil
 			}
@@ -510,7 +511,7 @@ func (p *Parts) holders(ctx context.Context, obj client.Object) []reconcile.Requ
 func (p *Parts) parented(ctx context.Context, gateway client.Object) []reconcile.Request {
 	list := &lodiav1alpha1.ControlPlaneList{}
 	if err := p.List(ctx, list, client.UnsafeDisableDeepCopy); err != nil {
-		logf.FromContext(ctx).Error(err, "list the ControlPlanes on a Gateway", "gateway", client.ObjectKeyFromObject(gateway))
+		logf.FromContext(ctx).Error(err, "list the ControlPlanes on a Gateway", "controller", contract.Builder, "gateway", client.ObjectKeyFromObject(gateway))
 		return nil
 	}
 	var out []reconcile.Request
@@ -530,7 +531,7 @@ func (p *Parts) sharers(ctx context.Context, obj client.Object) []reconcile.Requ
 	}
 	list := &lodiav1alpha1.ControlPlaneList{}
 	if err := p.List(ctx, list, client.UnsafeDisableDeepCopy); err != nil {
-		logf.FromContext(ctx).Error(err, "list the ControlPlanes that may share a hostname", "controlPlane", client.ObjectKeyFromObject(cp))
+		logf.FromContext(ctx).Error(err, "list the ControlPlanes that may share a hostname", "controller", contract.Builder, "controlPlane", client.ObjectKeyFromObject(cp))
 		return nil
 	}
 	mine := hostnames(cp)

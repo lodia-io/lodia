@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -44,7 +45,9 @@ func (c *Client) Do(ctx context.Context, request *rest.Request) ([]byte, error) 
 	return body, err
 }
 
-const NoStatusMessage = "the answer is no Status Lodia can read"
+func NoStatusMessage(code int32) string {
+	return "HTTP status " + strconv.Itoa(int(code)) + " without a Status that Lodia can read"
+}
 
 // Refused follows the name of an object in a message.
 func Refused(err error) string {
@@ -60,7 +63,7 @@ func noStatus(err error) error {
 		Status:  metav1.StatusFailure,
 		Code:    status.Code,
 		Reason:  status.Reason,
-		Message: NoStatusMessage,
+		Message: NoStatusMessage(status.Code),
 		Details: &metav1.StatusDetails{
 			Causes:            []metav1.StatusCause{{Type: metav1.CauseTypeUnexpectedServerResponse}},
 			RetryAfterSeconds: status.Details.RetryAfterSeconds,

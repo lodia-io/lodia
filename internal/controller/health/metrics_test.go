@@ -293,7 +293,7 @@ func TestAPassWithoutAListOfTheLeasesLeavesNoCount(t *testing.T) {
 	h.expectCountsOfTheHold()
 	h.fail(leaseListPath, http.MethodGet, http.StatusInternalServerError, metav1.StatusReasonInternalError)
 	h.at(25)
-	h.expectSilent(failedLeaseMsg + keepsHolding)
+	h.expectSilent(unlisted("injected: InternalError") + keepsHolding)
 	expectNoCounts(t, h.r, h.cp)
 	h.inject(nil)
 	h.at(30)

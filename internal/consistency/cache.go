@@ -316,7 +316,7 @@ func (r *Record) wrote(ctx context.Context, obj client.Object, locked string, er
 	switch {
 	case err == nil:
 		r.saw(ctx, k, obj)
-	case apierrors.IsConflict(err) && locked != "":
+	case overtaken(err) && locked != "":
 		r.of(ctx, func(s *seen) { s.conflicts[o] = later(s.conflicts[o], locked) })
 	// Refused, so nothing was written.
 	case errors.As(err, &status) && status.Status().Code >= 400 && status.Status().Code < 500:
