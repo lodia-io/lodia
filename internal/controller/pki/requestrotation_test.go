@@ -993,10 +993,10 @@ func TestAnObjectOfOneCredentialBesideADriverOfTheOtherStartsItsOwnRotation(t *t
 	moreRequests := newRotation(t, cp, "more-requests", 0, ofRequestCA)
 	moreClient := newRotation(t, cp, "more-client", 0)
 	pass(t, r, clock, cp)
-	if message := readyMessage(t, moreRequests, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != "CredentialRotation requests is rotating the request CA already, so this object rotates nothing: create another once that one is Ready" {
+	if message := readyMessage(t, moreRequests, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != "CredentialRotation requests is rotating the request CA already, so this object rotates nothing: create another once that one is Ready, if the credential still has to be rotated then" {
 		t.Errorf("the second object of the request CA says %q", message)
 	}
-	if message := readyMessage(t, moreClient, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != "CredentialRotation client is rotating the client CA already, so this object rotates nothing: create another once that one is Ready" {
+	if message := readyMessage(t, moreClient, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != "CredentialRotation client is rotating the client CA already, so this object rotates nothing: create another once that one is Ready, if the credential still has to be rotated then" {
 		t.Errorf("the second object of the client CA says %q", message)
 	}
 	if uidOn(t, readRequestCAs(t, cp).secret) != requests.UID || uidOn(t, readClientCAs(t, cp).next) != client.UID {

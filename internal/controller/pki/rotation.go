@@ -693,7 +693,7 @@ func (r *Part) reportRotation(ctx context.Context, t *tenant, rot *rotation) err
 			mark = false
 			status = waiting(lodiav1alpha1.ReasonRecordLost, "Lodia has already acted on this object, and no Secret records its rotation any more, so it rotates nothing more: create another if the credential still has to be rotated", o)
 		case driver >= 0:
-			status = waiting(lodiav1alpha1.ReasonRotationInProgress, "CredentialRotation "+rot.objects[driver].Name+" is rotating "+what+" already, so this object rotates nothing: create another once that one is Ready", o)
+			status = waiting(lodiav1alpha1.ReasonRotationInProgress, "CredentialRotation "+rot.objects[driver].Name+" is rotating "+what+" already, so this object rotates nothing: create another once that one is Ready, if the credential still has to be rotated then", o)
 		case o == rot.starter && !rot.stage:
 			mark = false
 			status = waiting(lodiav1alpha1.ReasonWaitingForCertificates, t.rotationWait(), o)
@@ -711,7 +711,7 @@ func (r *Part) reportRotation(ctx context.Context, t *tenant, rot *rotation) err
 			mark = false
 			status = waiting(lodiav1alpha1.ReasonWaitingForCertificates, "this object takes over the rotation of the client CA that is under way, once the key in Secret "+t.secret(contract.ClientCAKeySecret)+" can be read again: put back the copy of it from when the rotation read Prepared; CertificatesReady says what is missing", o)
 		case left.underWay && (o.Spec.KubeletCertificates == lodiav1alpha1.KubeletCertificatesRevoke) != left.request.revoke:
-			status = waiting(lodiav1alpha1.ReasonRotationInProgress, "a rotation of "+what+" with other kubeletCertificates is under way, so this object rotates nothing: create another once CertificatesReady of ControlPlane "+t.cp.Name+" is True and no longer names it", o)
+			status = waiting(lodiav1alpha1.ReasonRotationInProgress, "a rotation of "+what+" with other kubeletCertificates is under way, so this object rotates nothing: create another once CertificatesReady of ControlPlane "+t.cp.Name+" is True and no longer names it, if the credential still has to be rotated then", o)
 		default:
 			continue
 		}
@@ -899,7 +899,7 @@ func (t *tenant) tenantFollows(bundle *corev1.Secret) bool {
 
 // rotationEnd cannot say which of its two steps is left: PKI reads Tenant's report alone, which comes after both.
 func (t *tenant) rotationEnd() string {
-	return "the rotation ends once every API server has restarted and nothing in the tenant trusts an old CA any more; if that takes long, APIServerReady, AccessReady and Reachable of ControlPlane " + t.cp.Name + " say why"
+	return "the rotation ends once every API server has restarted and nothing in the tenant trusts an old CA any more; if that takes long, the conditions of ControlPlane " + t.cp.Name + " say why"
 }
 
 func (r *Part) applyRotation(ctx context.Context, o *lodiav1alpha1.CredentialRotation, status rotationStatus) error {

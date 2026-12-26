@@ -225,6 +225,6 @@ So does a release, under `BackupFailed` of a single etcd.
 | `Preparing` | The new CA is added beside the old. |
 | `Prepared` | Both work until `status.distrustTime`. By then, ask for new kubeconfigs (`KubeconfigRequestCA`), or with `Revoke` and a grace join the nodes again. |
 | `Completing` | The old one is leaving. |
-| `RotationInProgress` | Another is running, so this one does nothing. Create it again once that is over. |
+| `RotationInProgress` | Another is running, so this one does nothing. Create it again afterwards if still needed. |
 | `RecordLost` | Lodia has acted on it before, or on its original. Create another only if the credential still has to go. |
 | `AwaitingRelease` | No token comes until [you release](../guides/replace.md#before-you-release-it) the restored cluster and its source is gone. |
