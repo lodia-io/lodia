@@ -325,7 +325,7 @@ func TestASecretWithoutTheLabelUnderAFreeNameIsFoundByTheNextRunThatIsDue(t *tes
 	rests("a second before the next run is due")
 	k.clock.SetTime(due)
 	answered := k.pass(t)
-	if c := answered.Answer.Certificates; answered.Err != nil || !answered.Fresh || c.Reason != lodiav1alpha1.ReasonSecretsControlledElsewhere || !strings.Contains(c.Message, held.Name+" by ConfigMap other") {
+	if c := answered.Answer.Certificates; answered.Err != nil || !answered.Fresh || c.Reason != lodiav1alpha1.ReasonSecretsControlledElsewhere || !strings.Contains(c.Message, held.Name+" is controlled by ConfigMap other") {
 		t.Errorf("the pass at the time that is due ran: %t (%v), with the answer %+v, want a run that reports %s", answered.Fresh, answered.Err, c, held.Name)
 	}
 }

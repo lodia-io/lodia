@@ -173,8 +173,8 @@ type tenant struct {
 	promotion  time.Time
 	// What the run records under replacedKey.
 	replacedSigners, replacedRequestCAs []*x509.Certificate
-	// signerWithoutBundle is the etcd generation of a tenant that has lost both its kubelet signer and its client CA bundle.
-	signerWithoutBundle int
+	// signerWithoutBundle says that a tenant that has run has lost both its kubelet signer and its client CA bundle.
+	signerWithoutBundle bool
 	// bundleFound says that the run has found the client CA bundle, and not that it wrote it again.
 	clientRotation, requestRotation rotation
 	bundleFound                     bool
@@ -611,7 +611,7 @@ func (r *Part) clientCAs(ctx context.Context, t *tenant) error {
 	if trusted, _ := certs.ParseCerts(data(bundle, lodiav1alpha1.CACertKey)); len(trusted) == 0 && signer == nil {
 		// The pods still use a signer that no Secret names, so none of the three is written
 		// (docs/decisions/lost-keys-are-put-back.md).
-		if t.signerWithoutBundle = t.controlledEtcdGeneration(); t.signerWithoutBundle > 0 {
+		if t.signerWithoutBundle = t.controlledEtcdGeneration() > 0; t.signerWithoutBundle {
 			return nil
 		}
 	}

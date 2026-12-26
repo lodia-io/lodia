@@ -288,7 +288,7 @@ func TestCAExpiringOffersARotationOfTheClientCAAloneAndNamesTheOneUnderWay(t *te
 	}
 	publishEndpoint(t, cp)
 	reconcile(t, r, cp)
-	listed := "expiring within 8760h0m0s: cluster CA at " + ends["cluster"] + ", client CA at " + ends["client"]
+	listed := "expiring within 365d: cluster CA at " + ends["cluster"] + ", client CA at " + ends["client"]
 	if c := condition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable); c.Reason != lodiav1alpha1.ReasonCAExpiring || c.Message != listed+"; a CredentialRotation of the client CA replaces it" {
 		t.Errorf("CAValidityAcceptable is %s: %q, want CAExpiring offering a rotation of the client CA alone", c.Reason, c.Message)
 	}
@@ -299,7 +299,7 @@ func TestCAExpiringOffersARotationOfTheClientCAAloneAndNamesTheOneUnderWay(t *te
 		t.Errorf("CAValidityAcceptable says %q while a rotation is staged, want the rotation under way named", c.Message)
 	}
 	p := promoted(t, r, clock, cp, s)
-	later := "expiring within 8760h0m0s: cluster CA at " + ends["cluster"] + ", client CA at " + p.ca.NotAfter.UTC().Format(time.RFC3339) + "; a CredentialRotation of the client CA replaces it once the rotation under way has ended"
+	later := "expiring within 365d: cluster CA at " + ends["cluster"] + ", client CA at " + p.ca.NotAfter.UTC().Format(time.RFC3339) + "; a CredentialRotation of the client CA replaces it once the rotation under way has ended"
 	if c := condition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable); c.Message != later {
 		t.Errorf("CAValidityAcceptable says %q past the promotion, want another rotation offered once the one under way has ended", c.Message)
 	}
@@ -313,7 +313,7 @@ func TestCAExpiringOffersARotationOfTheClientCAAloneAndNamesTheOneUnderWay(t *te
 	reconcileOnce(t, r, cp)
 	expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 	reconcileOnce(t, r, cp)
-	again := "expiring within 8760h0m0s: cluster CA at " + ends["cluster"] + ", client CA at " + p.ca.NotAfter.UTC().Format(time.RFC3339) + "; a CredentialRotation of the client CA replaces it"
+	again := "expiring within 365d: cluster CA at " + ends["cluster"] + ", client CA at " + p.ca.NotAfter.UTC().Format(time.RFC3339) + "; a CredentialRotation of the client CA replaces it"
 	if c := condition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable); c.Reason != lodiav1alpha1.ReasonCAExpiring || c.Message != again {
 		t.Errorf("CAValidityAcceptable is %s: %q once the rotation is Completed, want CAExpiring offering a new rotation of the client CA", c.Reason, c.Message)
 	}

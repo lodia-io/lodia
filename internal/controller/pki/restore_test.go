@@ -355,7 +355,7 @@ func TestARestoreIssuesNothingBeforeItsKeys(t *testing.T) {
 			deleteSecrets(t, cp, "dev-encryption-config")
 			now.SetTime(start.Add(41 * time.Minute))
 			reconcileOnce(t, r, cp)
-			want := "missing or unreadable: dev-encryption-config; restore it, Lodia never replaces a key it cannot read nor makes one beside an etcd generation" + wayBack(cp)
+			want := "missing or unreadable: dev-encryption-config; restore it: Lodia makes no other key in its place" + wayBack(cp)
 			if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonSecretUnreadable || c.Message != want {
 				t.Errorf("CertificatesReady is %s: %q, want SecretUnreadable %q", c.Reason, c.Message, want)
 			}

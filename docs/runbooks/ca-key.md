@@ -7,7 +7,7 @@ description: "Runbook: the CA key of a hosted Kubernetes cluster is missing or u
 `CertificatesReady` says `CAMissing` or `SecretUnreadable`, and its message names the Secret.
 
 The cluster goes on working, but nothing that the lost CA signs is renewed, and no change of `spec` reaches its API server, controller manager or scheduler.
-Lodia does not make a new key by itself, because that would cut off everything that trusts the old one.
+Lodia makes no new key by itself, since that would cut off everything that trusts the old one.
 
 **Until the Secrets are back, restart no API server pod and drain no node under one.**
 A running pod may hold the last copy of a key.
@@ -54,8 +54,7 @@ Put back only what is missing: first `encryption-config`, then `sa-keys`, then t
 
 ## Without a copy
 
-Each of these makes files with the cluster's keys in the current folder.
-Delete them afterwards: whoever has them has the cluster.
+The steps below leave the cluster's keys in the current folder: delete them afterwards.
 
 ### encryption-config
 
@@ -97,7 +96,7 @@ kubectl -n team-a create secret generic prod-eu-sa-keys \
 Look into both files, then `put` them back.
 An empty one would reach the running pods, too, and replace the last copy.
 
-To start the container again, give it another name than `read`, in every line: under the old one the command does nothing.
+To start the container again, give it another name than `read` in every line, or the command does nothing.
 
 If no pod runs, only a new `sa-keys` helps.
 Every ServiceAccount token stops working.
@@ -169,7 +168,8 @@ Existing kubeconfigs work until they expire, and only a [rotation](../guides/rot
 ### client-ca, together with the kubelet signer or cakey-client
 
 The running API servers publish the certificates that they trust.
-These commands keep the ones of the client CA, and leave out any that the cluster's administrators added.
+These commands keep those of the client CA, and leave out what the cluster's administrators added.
+With a CA of your own in `cakey-client`, skip them: its `tls.crt` is the `ca.crt`.
 If `cakey-cluster` is lost, too, run them before you make a new one:
 
 ```sh
