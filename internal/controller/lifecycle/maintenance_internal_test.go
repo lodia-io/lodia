@@ -492,6 +492,9 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "etcd: 0 of 1 members updated", takesSlot: true}},
 		{"7: the bucket of a single etcd fails", held(backupReadyFalse(lodiav1alpha1.ReasonBackupFailed)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonBackupFailed, message: "operator revision " + revisionB + " waits until snapshots arrive in the bucket again, since an etcd of one member starts only while the bucket answers: mend the bucket, or give the annotation lodia.io/maintain-requested-at a new value"}},
+		{"7: the bucket of a single etcd fails beside a minor step that waits", held(backupReadyFalse(lodiav1alpha1.ReasonBackupFailed), func(f *facts) {
+			f.cp.Spec.Version, f.cp.Status.Nodes = "v1.38.1", lodiav1alpha1.NodesStatus{}
+		}), granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForNodes, message: "the nodes are not listed yet; operator revision " + revisionB + " waits until snapshots arrive in the bucket again"}},
 		{"7: the bucket of an etcd of three fails", held(ofThreeMembers(3, new(int32(3))), backupReadyFalse(lodiav1alpha1.ReasonBackupFailed)),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, takesSlot: true}},
 		{"7: the bucket of a single etcd answers, and no restore from it succeeds", held(backupReadyFalse(lodiav1alpha1.ReasonRehearsalFailed)),

@@ -256,8 +256,8 @@ func (f facts) grant(m *maintenance, c *change, p pendingChanges, w *window, req
 	if p.revision && p.class == noClass && f.aloneWithoutBucket() {
 		waits := fmt.Sprintf("%s until snapshots arrive in the bucket again, since an etcd of one member starts only while the bucket answers: mend the bucket, or give the annotation %s a new value to go on all the same",
 			p.describe(f), lodiav1alpha1.MaintainRequestedAtAnnotation)
-		// Upgrading hides m.waiting, too.
-		if c.upgrade != nil {
+		// Upgrading hides m.waiting, too, and so does a check of a minor step that fails.
+		if c.upgrade != nil || c.preflight != nil {
 			m.say(waits)
 			return
 		}
