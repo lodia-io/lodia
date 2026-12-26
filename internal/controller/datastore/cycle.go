@@ -236,7 +236,7 @@ func unstored(etcd *etcddruid.Store) *metav1.Condition {
 	case why != "":
 		return new(backupCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonStoreUnsupported, why))
 	case location == nil:
-		return new(backupCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, fmt.Sprintf("Etcd %s has no backup store: its class has none", etcd.Name())))
+		return new(backupCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, fmt.Sprintf("Etcd %s has no backup store", etcd.Name())))
 	}
 	return nil
 }
@@ -359,7 +359,7 @@ func (r *BackupRehearsalReconciler) takeStep(ctx context.Context, c *cycle) erro
 		}
 	}
 	expected := c.etcd.Expected(newest.marked())
-	c.step, c.stuck = fmt.Sprintf("Job %s put its mark at %s, and restores them once a snapshot has to hold it, at %s", newest.Name, formatted(newest.marked()), formatted(expected)), false
+	c.step, c.stuck = fmt.Sprintf("Job %s starts at %s at the earliest: by then a snapshot has to hold its mark of %s", newest.Name, formatted(expected), formatted(newest.marked())), false
 	switch {
 	case c.now.Before(expected):
 		c.wakeAt(expected)
@@ -370,7 +370,7 @@ func (r *BackupRehearsalReconciler) takeStep(ctx context.Context, c *cycle) erro
 	// The delta Lease is renewed right after a full snapshot too, however long that took (etcd-backup-restore@v0.46.0 pkg/snapshot/snapshotter/snapshotter.go#L307-L400, #L689-L699).
 	// What was written meanwhile comes with the next delta.
 	case c.saved.Revision < newest.revision() && c.now.Before(expected.Add(unsavedFor)):
-		c.step = fmt.Sprintf("Job %s put its mark at %s, and restores them once a snapshot of revision %d or a later one is saved, at %s at the latest", newest.Name, formatted(newest.marked()), newest.revision(), formatted(expected.Add(unsavedFor)))
+		c.step = fmt.Sprintf("Job %s starts once a snapshot of revision %d or later is saved, at %s at the latest", newest.Name, newest.revision(), formatted(expected.Add(unsavedFor)))
 		c.wakeIn(lookAgain)
 		return nil
 	}
@@ -477,7 +477,7 @@ func (r *BackupRehearsalReconciler) create(ctx context.Context, c *cycle) (bool,
 		return false, err
 	}
 	if job == nil {
-		return waits(fmt.Sprintf("the next rehearsal waits for the StatefulSet of Etcd %s, whose sidecar it is made from", c.etcd.Name()), false)
+		return waits("the next rehearsal waits for the StatefulSet of Etcd "+c.etcd.Name(), false)
 	}
 	err = r.Create(ctx, job, client.FieldOwner(BackupRehearsalFieldManager))
 	switch {
@@ -524,7 +524,7 @@ func (r *BackupRehearsalReconciler) mark(ctx context.Context, c *cycle, job *reh
 func (r *BackupRehearsalReconciler) putMark(ctx context.Context, etcd *etcddruid.Store, job types.UID) (int64, error) {
 	c, err := r.EtcdClient(ctx, etcd)
 	if err != nil {
-		return 0, fmt.Errorf("connect to the etcd of Etcd %s: %w", etcd.Name(), err)
+		return 0, fmt.Errorf("connect to Etcd %s: %w", etcd.Name(), err)
 	}
 	defer func() { _ = c.Close() }()
 	ctx, cancel := context.WithTimeout(ctx, etcdRequestTimeout)
@@ -535,7 +535,7 @@ func (r *BackupRehearsalReconciler) putMark(ctx context.Context, etcd *etcddruid
 		Else(clientv3.OpPut(contract.RehearsalMarkKey, string(job))).
 		Commit()
 	if err != nil {
-		return 0, fmt.Errorf("put the mark into the etcd of Etcd %s: %w", etcd.Name(), err)
+		return 0, fmt.Errorf("put the mark into Etcd %s: %w", etcd.Name(), err)
 	}
 	if response.Succeeded {
 		return response.Responses[0].GetResponseRange().GetKvs()[0].GetModRevision(), nil
@@ -589,7 +589,7 @@ func (c *cycle) condition() metav1.Condition {
 	}
 	switch {
 	case c.saved.At.IsZero():
-		return backupCondition(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotsPending, fmt.Sprintf("Etcd %s has no snapshot Lease yet, which says when something is saved at %s", c.etcd.Name(), c.place))
+		return backupCondition(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotsPending, fmt.Sprintf("nothing says yet whether a snapshot is saved at %s: Etcd %s has no snapshot Lease", c.place, c.etcd.Name()))
 	case c.saved.None:
 		return backupCondition(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotsPending, fmt.Sprintf("nothing is saved at %s yet, and the first snapshot is due by %s", c.place, formatted(c.etcd.Expected(c.saved.At))))
 	case c.off:

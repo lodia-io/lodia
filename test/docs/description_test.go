@@ -34,6 +34,9 @@ func TestEveryPageOfTheSiteHasATitleAndADescriptionOfItsOwn(t *testing.T) {
 		if n := utf8.RuneCountInString(title); n > maxSearchTitle {
 			t.Errorf("docs/%s: a search_title of %d characters, at most %d before the site's name: a search result cuts the rest", name, n, maxSearchTitle)
 		}
+		if i := strings.IndexAny(title, `'&/<>\`); i >= 0 {
+			t.Errorf("docs/%s: a search_title with %q: the site writes that in another form, and make site would not find the title on the page", name, title[i:i+1])
+		}
 		if n := utf8.RuneCountInString(description); n > maxDescription {
 			t.Errorf("docs/%s: a description of %d characters, at most %d: a search result cuts the rest", name, n, maxDescription)
 		}

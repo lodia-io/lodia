@@ -74,7 +74,7 @@ type Toleration struct {
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=317
-	// +kubebuilder:validation:XValidation:rule="self.matches('^([a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$') && (self.contains('/') ? size(self.split('/')[0]) <= 253 && size(self.split('/')[1]) <= 63 : size(self) <= 63)",message="must be a label's name: at most 63 alphanumerics, dashes, underscores and dots that begin and end with an alphanumeric, after a lowercase DNS subdomain of at most 253 characters and a slash"
+	// +kubebuilder:validation:XValidation:rule="self.matches('^([a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$') && (self.contains('/') ? size(self.split('/')[0]) <= 253 && size(self.split('/')[1]) <= 63 : size(self) <= 63)",message="must be a label name, such as app or example.com/app: at most 63 letters, digits, dashes, underscores and dots, a letter or digit at both ends, after an optional lowercase DNS name and a slash"
 	Key string `json:"key,omitempty"`
 
 	// operator is Equal, the taint's value equal to value, or Exists, any value; Equal by default.
@@ -100,7 +100,7 @@ type Toleration struct {
 // Resources are a container's requests and limits of cpu, memory and ephemeral-storage, as pod validation takes them.
 // They merge over the operator's defaults.resources by name: a name set here, in requests or limits, takes this request and limit of that name together in place of the default's, and a name left out keeps the default's.
 // +kubebuilder:validation:XValidation:rule="!has(self.requests) || !has(self.limits) || self.requests.all(k, !(k in self.limits) || quantity(string(self.requests[k])).compareTo(quantity(string(self.limits[k]))) <= 0)",message="a request cannot exceed its limit"
-// +kubebuilder:validation:XValidation:rule="!has(self.requests) || self.requests.all(k, k == 'cpu' || (has(self.limits) && k in self.limits))",message="a memory or ephemeral-storage request needs a limit of the same name: it replaces the default's request and limit together, and without a limit the container would have none"
+// +kubebuilder:validation:XValidation:rule="!has(self.requests) || self.requests.all(k, k == 'cpu' || (has(self.limits) && k in self.limits))",message="a memory or ephemeral-storage request needs a limit beside it, or the container would have none"
 // +kubebuilder:validation:XValidation:rule="!has(self.limits) || !('ephemeral-storage' in self.limits) || quantity(string(self.limits['ephemeral-storage'])).isGreaterThan(quantity('0'))",message="an ephemeral-storage limit must be above zero: the kubelet evicts a pod whose use passes it"
 type Resources struct {
 	// requests are what the container is scheduled by.

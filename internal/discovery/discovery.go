@@ -173,7 +173,7 @@ func Check(data map[string]string, issuer string) error {
 		Keys []publicMembers `json:"keys"`
 	}
 	if err := strict.Decode(&members); err != nil {
-		return fmt.Errorf("%s holds more than public keys: %w", JWKSKey, err)
+		return fmt.Errorf("%s is not a set of public keys: %w", JWKSKey, err)
 	}
 	var set jose.JSONWebKeySet
 	if err := json.Unmarshal([]byte(data[JWKSKey]), &set); err != nil {

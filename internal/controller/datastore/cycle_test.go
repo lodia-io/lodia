@@ -291,7 +291,7 @@ func TestTheSnapshotsAreRestoredEveryDay(t *testing.T) {
 	if result := mustPass(t, d.r, d.ns, sourceName); result.RequeueAfter != time.Minute {
 		t.Errorf("a pass without a snapshot Lease asks for the next in %s, want a minute", result.RequeueAfter)
 	}
-	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotsPending, "Etcd src-etcd has no snapshot Lease yet")
+	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotsPending, "Etcd src-etcd has no snapshot Lease")
 	if dialled != nil {
 		t.Fatal("the pass that made the Job dialled the etcd, want the next pass to put the mark")
 	}
@@ -327,7 +327,7 @@ func TestTheSnapshotsAreRestoredEveryDay(t *testing.T) {
 		t.Errorf("a pass after the mark asks for the next in %s, want %s", result.RequeueAfter, expected)
 	}
 	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "no restore of the snapshots at "+d.place(),
-		fmt.Sprintf("Job %s put its mark at %s, and restores them once a snapshot has to hold it, at %s", job.Name, marked.UTC().Format(time.RFC3339), marked.Add(expected).UTC().Format(time.RFC3339)))
+		fmt.Sprintf("Job %s starts at %s at the earliest: by then a snapshot has to hold its mark of %s", job.Name, marked.Add(expected).UTC().Format(time.RFC3339), marked.UTC().Format(time.RFC3339)))
 	if result := d.after(t, expected-time.Second); result.RequeueAfter != time.Second || !ptr.Deref(d.only(t).Spec.Suspend, false) {
 		t.Errorf("a second before a snapshot has to hold the mark a pass asks for the next in %s and leaves the Job suspended %v, want 1s and true", result.RequeueAfter, d.only(t).Spec.Suspend)
 	}
@@ -378,7 +378,7 @@ func TestWhatIsKnownOfTheSnapshots(t *testing.T) {
 		backup = "; a new Backup takes a full snapshot"
 	)
 	in := func(by time.Duration) string { return d.now.Now().Add(by).UTC().Format(time.RFC3339) }
-	waits := "restores them once a snapshot has to hold it, at " + in(expected)
+	waits := "starts at " + in(expected) + " at the earliest: by then a snapshot has to hold its mark of " + in(0)
 	deleting := fmt.Sprintf("%s, and deleting Job src-rehearsal-%d then starts the next rehearsal at once", backup, d.now.Now().Unix()/60)
 	for _, row := range []struct {
 		name   string
@@ -530,7 +530,7 @@ func TestWhichJobsStay(t *testing.T) {
 	d.r.Places = &rehearsal.Places{Max: 4}
 	d.pass(t)
 	stay("with rehearsals on again", fmt.Sprintf("src-rehearsal-%d", d.now.Now().Unix()/60), theirs.Name)
-	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "put its mark at")
+	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "by then a snapshot has to hold its mark of")
 }
 
 func TestAJobWaitsWhileNothingIsSaved(t *testing.T) {
@@ -594,7 +594,7 @@ func TestARehearsalWaitsForASnapshotOfItsMarksRevision(t *testing.T) {
 				t.Errorf("the pass asks for the next in %s, want a minute", result.RequeueAfter)
 			}
 			d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing,
-				"Job "+job.Name+" put its mark at ", "restores them once a snapshot of revision 100 or a later one is saved, at "+d.now.Now().Add(expected+time.Hour-row.since).UTC().Format(time.RFC3339)+" at the latest")
+				"Job "+job.Name+" starts once a snapshot of revision 100 or later is saved, at "+d.now.Now().Add(expected+time.Hour-row.since).UTC().Format(time.RFC3339)+" at the latest")
 		})
 	}
 }
@@ -828,7 +828,7 @@ func TestAnEtcdThatDoesNotAnswerEndsThePassWithinItsDeadline(t *testing.T) {
 	if err == nil || ctx.Err() != nil {
 		t.Errorf("a pass whose mark no etcd answers returned %v, and its 25 s are over: %v; want an error of the mark's own 10 s", err, ctx.Err())
 	}
-	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "the next step failed and is tried again: put the mark into the etcd of Etcd "+sourceName+"-etcd: timed out")
+	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "the next step failed and is tried again: put the mark into Etcd "+sourceName+"-etcd: timed out")
 }
 
 func TestBackupReadyIsJudgedAlthoughAStepFails(t *testing.T) {
@@ -846,7 +846,7 @@ func TestBackupReadyIsJudgedAlthoughAStepFails(t *testing.T) {
 			t.Fatalf("the pass returned %v, want %v", err, errUnanswered)
 		}
 	}
-	failed := "the next step failed and is tried again: connect to the etcd of Etcd " + sourceName + "-etcd: " + errUnanswered.Error()
+	failed := "the next step failed and is tried again: connect to Etcd " + sourceName + "-etcd: " + errUnanswered.Error()
 
 	d.save(t)
 	mustPass(t, d.r, d.ns, sourceName)
@@ -1030,7 +1030,7 @@ func TestANewRehearsalWaitsForWhatItIsMadeFrom(t *testing.T) {
 	runMembers(t, d.ns, sourceName, true)
 	bare := like(d.r)
 	bare.Reader = withoutSidecars{d.r.Reader}
-	waits(bare, "the next rehearsal waits for the StatefulSet of Etcd src-etcd, whose sidecar it is made from")
+	waits(bare, "the next rehearsal waits for the StatefulSet of Etcd src-etcd")
 }
 
 func TestAnEtcdThatWasReadyAtAnEarlierGenerationIsRehearsed(t *testing.T) {
@@ -1044,7 +1044,7 @@ func TestAnEtcdThatWasReadyAtAnEarlierGenerationIsRehearsed(t *testing.T) {
 	if value, _ := d.marks(t); value != string(d.only(t).UID) {
 		t.Errorf("the mark is %q, want the UID of Job %s", value, d.only(t).Name)
 	}
-	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "put its mark at")
+	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "by then a snapshot has to hold its mark of")
 	if c := d.backupReady(t); c.ObservedGeneration != cp.Generation {
 		t.Errorf("BackupReady is at generation %d, want the ControlPlane's, %d", c.ObservedGeneration, cp.Generation)
 	}
@@ -1272,5 +1272,5 @@ func TestAJobIsMarkedByThePassAfterTheOneThatMadeItWithoutAConflict(t *testing.T
 	if value, _ := d.marks(t); value != string(job.UID) {
 		t.Errorf("the mark is %q, want the UID of Job %s, %s", value, job.Name, job.UID)
 	}
-	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "Job "+job.Name+" put its mark at")
+	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "Job "+job.Name+" starts at ", "by then a snapshot has to hold its mark of")
 }

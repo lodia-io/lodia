@@ -84,7 +84,7 @@ func (c *Copier) resume() (gapRecord, error) {
 		if len(kept) == 0 {
 			return gapRecord{}, nil
 		}
-		return gapRecord{Reason: reasonNoPosition, Message: "no saved position to resume from; events may be missing before the oldest file kept"}, nil
+		return gapRecord{Reason: reasonNoPosition, Message: "no saved position: events from before the oldest file kept may be missing"}, nil
 	}
 	c.due = saved.Gap
 	c.seen = merge(saved.Files, kept)
@@ -328,7 +328,7 @@ func (c *Copier) finish() error {
 	c.offset = 0
 	var due gapRecord
 	if cut > 0 {
-		due = gapRecord{Reason: reasonCutLine, Message: fmt.Sprintf("a file no later write will end, a backup or the log file at its pod's end, ends inside a line, as after kube-apiserver stopped while it wrote one; its last %d bytes, an event's start, are missing", cut)}
+		due = gapRecord{Reason: reasonCutLine, Message: fmt.Sprintf("a finished audit file ends inside a line, as when kube-apiserver stops while it writes: the event begun in its last %d bytes is not copied", cut)}
 	}
 	return c.begin(due)
 }

@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/duration"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
@@ -298,9 +299,15 @@ func (r *RehearsalReconciler) rehearsingNow(ctx context.Context, stored *lodiav1
 	if verdict != nil {
 		return nil
 	}
+	r.mu.Lock()
+	s := r.sweeps[pod.UID]
+	r.mu.Unlock()
 	does := "runs on a fresh snapshot of the etcd"
-	if !apiServerStarted(pod) {
+	switch {
+	case !apiServerStarted(pod):
 		does = "does not run yet: " + lastReason(pod)
+	case s != nil && s.failing != nil:
+		does += "; " + s.failing.what + " fails and is read again: " + s.failing.err
 	}
 	return r.report(ctx, stored, version, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "a copy of the API server at "+version+" "+does)
 }
@@ -346,7 +353,7 @@ func (r *RehearsalReconciler) judge(ctx context.Context, cp, stored *lodiav1alph
 	switch exit, killed := exited(api), outOfMemory(pod); {
 	case !started && (pod.Status.Phase == corev1.PodFailed || age >= copyDeadline):
 		return r.conclude(ctx, cp, stored, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonCopyFailed,
-			fmt.Sprintf("the copy did not run its API server at %s within %s of its creation: %s", version, copyDeadline, lastReason(pod)))
+			fmt.Sprintf("the copy did not run its API server at %s within %s of its creation: %s", version, duration.HumanDuration(copyDeadline), lastReason(pod)))
 	case pod.Status.Phase == corev1.PodFailed:
 		message := fmt.Sprintf("its node ended the copy at %s before a verdict: %s", version, podIs(pod))
 		if exit != "" {
@@ -367,7 +374,7 @@ func (r *RehearsalReconciler) judge(ctx context.Context, cp, stored *lodiav1alph
 		return r.sweep(ctx, cp, stored, version, verdict, pod)
 	case started && age >= readyWithin:
 		return r.conclude(ctx, cp, stored, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed,
-			fmt.Sprintf("the copy's kube-apiserver at %s runs and is not ready %s after the pod's creation", version, readyWithin))
+			fmt.Sprintf("the copy's kube-apiserver at %s runs and is not ready %s after the pod's creation", version, duration.HumanDuration(readyWithin)))
 	}
 	if err := r.rehearsingNow(ctx, stored, version, verdict, pod); err != nil {
 		return ctrl.Result{}, err

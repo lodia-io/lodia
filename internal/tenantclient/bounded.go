@@ -24,7 +24,7 @@ const (
 	IdleConnections = 1
 )
 
-var ErrResponseTooLong = fmt.Errorf("the response is longer than maxResponseBytes, %d bytes", MaxResponseBytes)
+var ErrResponseTooLong = fmt.Errorf("the response is longer than %d bytes", MaxResponseBytes)
 
 func capResponses(next http.RoundTripper, connections int, timeout time.Duration) http.RoundTripper {
 	// The transport is this client's alone: client-go shares none of a config that sets a proxy

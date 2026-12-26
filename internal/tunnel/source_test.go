@@ -44,7 +44,7 @@ func TestAVolumeThatDidNotParseLeavesTheLastGoodContentAndIsParsedAgain(t *testi
 
 	writeVolume(t, dir, caFiles(t, newCA(t, "second")))
 	s.parse = func([][]byte) (*x509.CertPool, error) { return nil, syscall.EMFILE }
-	if s.reload(t.Context()) || logs.count("not loaded") != 1 {
+	if s.reload(t.Context()) || logs.count("not loaded, keeping the last good content") != 1 {
 		t.Error("a load that failed passes for a good one")
 	}
 	if s.current.Load() != first {
@@ -85,7 +85,7 @@ func TestADataLinkThatDoesNotResolveFailsTheLoadWhateverTheFilesBesideIt(t *test
 	if s.reload(context.Background()) || s.current.Load() != nil {
 		t.Error("a ..data that loops did not fail the load: the files beside it were read, whichever version of the volume each belongs to")
 	}
-	if logs.count("not loaded") != 1 {
-		t.Errorf("the log says %d times that the volume was not loaded, want 1", logs.count("not loaded"))
+	if logs.count("not loaded") != 1 || logs.count("keeping") != 0 {
+		t.Errorf("the log is %q, want it to say once that the volume was not loaded, and nothing of content that it keeps", logs)
 	}
 }

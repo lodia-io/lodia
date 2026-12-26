@@ -344,7 +344,7 @@ func terminating(d *appsv1.Deployment) string {
 	if d == nil || ptr.Deref(d.Status.TerminatingReplicas, 0) <= 0 {
 		return ""
 	}
-	return fmt.Sprintf(", and %d replicas of an older template terminate", *d.Status.TerminatingReplicas)
+	return fmt.Sprintf(", and pods of an older template still terminate (%d)", *d.Status.TerminatingReplicas)
 }
 
 func (p *issuers) unserved(cp *lodiav1alpha1.ControlPlane) string {

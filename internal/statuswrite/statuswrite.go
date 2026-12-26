@@ -243,11 +243,17 @@ func conditions(obj client.Object) *[]metav1.Condition {
 // maxMessage is the API's bound, in characters (k8s.io/apimachinery@v0.37.3 pkg/apis/meta/v1/types.go#L1693).
 const maxMessage = 32768
 
+// ellipsis marks what is cut.
+const ellipsis = "…"
+
 func cut(message string) string {
-	n := 0
+	n, last := 0, 0
 	for i := range message {
-		if n == maxMessage {
-			return message[:i]
+		switch n {
+		case maxMessage - 1:
+			last = i
+		case maxMessage:
+			return message[:last] + ellipsis
 		}
 		n++
 	}
@@ -318,9 +324,9 @@ func note(message string) string {
 	if len(message) <= noteLimit {
 		return message
 	}
-	cut := noteLimit
+	cut := noteLimit - len(ellipsis)
 	for cut > 0 && !utf8.RuneStart(message[cut]) {
 		cut--
 	}
-	return message[:cut]
+	return message[:cut] + ellipsis
 }

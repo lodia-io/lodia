@@ -18,6 +18,7 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
@@ -26,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/duration"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -88,7 +90,7 @@ func (r *KubeconfigRequestReconciler) SetupWithManager(mgr ctrl.Manager, workers
 		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, secret client.Object) []reconcile.Request {
 			return r.requestsOf(ctx, secret.GetNamespace(), secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel])
 		}), builder.WithPredicates(inputs)).
-		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
+		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute, RateLimiter: consistency.BackOff()}).
 		Complete(r)
 }
 
@@ -188,8 +190,17 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if signer == nil || !now.Before(signer.Cert.NotAfter) || !trusts(trusted, signer.Cert) || len(data(bundle, lodiav1alpha1.CACertKey)) == 0 {
-		return notReady(lodiav1alpha1.ReasonWaitingForCertificates, "waiting for the request CA, Secret "+cp.Name+"-cakey-"+requestCA+", the client CA bundle that trusts it, Secret "+lodiav1alpha1.ClientCASecret.Name(cp.Name)+", and the cluster CA bundle, Secret "+lodiav1alpha1.CABundleSecret.Name(cp.Name))
+	var missing []string
+	if signer == nil || !now.Before(signer.Cert.NotAfter) {
+		missing = append(missing, "a valid request CA in Secret "+cp.Name+"-cakey-"+requestCA)
+	} else if !trusts(trusted, signer.Cert) {
+		missing = append(missing, "Secret "+lodiav1alpha1.ClientCASecret.Name(cp.Name)+" to trust the request CA")
+	}
+	if len(data(bundle, lodiav1alpha1.CACertKey)) == 0 {
+		missing = append(missing, "the CA bundle in Secret "+lodiav1alpha1.CABundleSecret.Name(cp.Name))
+	}
+	if len(missing) > 0 {
+		return notReady(lodiav1alpha1.ReasonWaitingForCertificates, "waiting for "+strings.Join(missing, " and "))
 	}
 
 	user := userPrefix + kr.Spec.Username
@@ -221,7 +232,7 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		return ctrl.Result{}, fmt.Errorf("%w; the write may have stored credential-id %s", err, credential)
 	}
 	logf.FromContext(ctx).Info("issued a certificate", "uid", kr.UID, "user", user, "access", kr.Spec.Access,
-		"credential-id", credential, "notAfter", cert.NotAfter.UTC().Format(time.RFC3339))
+		"credentialID", credential, "notAfter", cert.NotAfter.UTC().Format(time.RFC3339))
 	return wait, nil
 }
 
@@ -246,9 +257,9 @@ func unenforced(ctx context.Context, reader client.Reader, name, what string, cr
 	}
 	switch {
 	case created.Before(policy.CreationTimestamp.Add(grace)):
-		return what + " was created less than " + grace.String() + " after the policy as it stands, or before it", nil
+		return what + " was created less than " + duration.HumanDuration(grace) + " after the policy as it stands, or before it", nil
 	case created.Before(binding.CreationTimestamp.Add(grace)):
-		return what + " was created less than " + grace.String() + " after its binding as it stands, or before it", nil
+		return what + " was created less than " + duration.HumanDuration(grace) + " after its binding as it stands, or before it", nil
 	}
 	return "", nil
 }

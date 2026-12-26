@@ -23,6 +23,7 @@ import (
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/duration"
 
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/restore"
@@ -61,8 +62,11 @@ func (p program) check(ctx context.Context, args []string) (int, string) {
 		return exitNoAnswer, usage
 	}
 	// etcd would start empty on a directory that holds nothing.
-	if restored, err := filled(f.data); err != nil || !restored {
-		return exitNoAnswer, fmt.Sprintf("nothing is restored in %s: %v", f.data, err)
+	switch restored, err := filled(f.data); {
+	case err != nil:
+		return exitNoAnswer, err.Error()
+	case !restored:
+		return exitNoAnswer, "nothing is restored in " + f.data
 	}
 	child, err := p.startEtcd(ctx, f.data, f.quota)
 	if err != nil {
@@ -215,7 +219,7 @@ func (p program) awaitMark(ctx context.Context, child *etcdProcess, copied *clie
 			return mark, nil
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("the restored etcd did not answer within %s: %w", p.startWithin, err)
+			return nil, fmt.Errorf("the restored etcd did not answer within %s: %w", duration.HumanDuration(p.startWithin), err)
 		}
 		select {
 		case <-ctx.Done():

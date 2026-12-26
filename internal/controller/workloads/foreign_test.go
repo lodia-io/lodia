@@ -72,7 +72,7 @@ func foreignObject(kind, ns string, owner *metav1.OwnerReference) client.Object 
 	panic(kind)
 }
 
-const untilItIsGone = "; Lodia writes it once it is gone: the garbage collector deletes a previous ControlPlane's, any other owner's needs a person"
+const untilItIsGone = "; Lodia writes its own once that is gone, and a deleted ControlPlane's goes by itself"
 
 func deleteObjects(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
@@ -130,7 +130,7 @@ func TestAnObjectAnotherOwnerKeepsOutsideTheCacheIsLeftAloneAndEveryOtherIsWritt
 		}
 		expect := func(t *testing.T, cp *lodiav1alpha1.ControlPlane, foreign client.Object) {
 			t.Helper()
-			kept := fmt.Sprintf("another owner keeps %s %s by %s %s (UID %s)%s", kind, foreign.GetName(), owner.Kind, owner.Name, owner.UID, untilItIsGone)
+			kept := fmt.Sprintf("%s %s is controlled by %s %s (UID %s)%s", kind, foreign.GetName(), owner.Kind, owner.Name, owner.UID, untilItIsGone)
 			if got := meta.FindStatusCondition(get(t, cp).Status.Conditions, c.conditionType); got == nil || got.Status != metav1.ConditionFalse || got.Reason != c.reason || !strings.HasSuffix(got.Message, kept) {
 				t.Errorf("%s is %+v, want False %s with %q", c.conditionType, got, c.reason, kept)
 			}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/duration"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -22,6 +23,7 @@ import (
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/ownership"
 )
 
 const kind = "ControlPlane"
@@ -96,17 +98,17 @@ func (r *Part) Wait(ctx context.Context, cp *lodiav1alpha1.ControlPlane) error {
 }
 
 var trustedBy = map[string]string{
-	clusterCA:    "which every node and every kubeconfig handed out trusts",
-	clientCA:     "whose certificates every kubelet presents",
-	frontProxyCA: "which the tenant's aggregated API servers trust",
-	etcdCA:       "whose members trust only that CA",
-	tunnelCA:     "whose certificate apiserver-proxy presents on every node",
+	clusterCA:    "every node and every kubeconfig handed out trusts the old one",
+	clientCA:     "every kubelet presents a certificate of the old one",
+	frontProxyCA: "the tenant's aggregated API servers trust the old one",
+	etcdCA:       "the members of etcd trust only the old one",
+	tunnelCA:     "apiserver-proxy on every node presents a certificate of the old one",
 }
 
 // missingCAMessage leaves the kubelet signer out for CAValidityAcceptable, where signer is false.
 func (t *tenant) missingCAMessage(signer bool) string {
 	missing := t.missingCAs
-	signer = signer && t.signerWithoutBundle > 0
+	signer = signer && t.signerWithoutBundle
 	if signer {
 		missing = append(slices.Clone(missing), "kubelet-signer")
 	}
@@ -117,15 +119,14 @@ func (t *tenant) missingCAMessage(signer bool) string {
 	}
 	for _, ca := range t.bareCAs {
 		key := t.name("cakey-" + ca.ca)
-		fmt.Fprintf(&message, "; %s and %s are gone while etcd generation %d exists, %s: restore %s from a copy", key, t.secret(ca.bundle), t.bareGeneration, trustedBy[ca.ca], key)
+		fmt.Fprintf(&message, "; %s and %s are gone, and Lodia makes no new CA beside etcd's certificates of generation %d, since %s: restore %s from a copy", key, t.secret(ca.bundle), t.bareGeneration, trustedBy[ca.ca], key)
 		if ca.ca == clientCA {
 			message.WriteString(", and Lodia then writes " + t.secret(lodiav1alpha1.ClientCASecret) + " again from its records or names what it needs")
 		}
 	}
 	if signer {
 		bundle := t.secret(lodiav1alpha1.ClientCASecret)
-		fmt.Fprintf(&message, "; %s holds no usable signer and %s is gone or holds no certificate while etcd generation %d exists, whose certificates every kubelet presents: restore %s from the tenant's client-ca-file, or, for a client CA of one's own, write that CA's certificate into it",
-			t.secret(lodiav1alpha1.KubeletSignerSecret), bundle, t.signerWithoutBundle, bundle)
+		fmt.Fprintf(&message, "; %s holds no usable signer, and %s is gone or holds no certificate: restore %s, see https://docs.lodia.io/runbooks/ca-key/", t.secret(lodiav1alpha1.KubeletSignerSecret), bundle, bundle)
 	}
 	return message.String()
 }
@@ -155,7 +156,7 @@ func (t *tenant) clientCAWay(lost bool) string {
 }
 
 func (t *tenant) unreadableMessage() string {
-	return "missing or unreadable: " + strings.Join(t.unreadable, ", ") + "; restore it, Lodia never replaces a key it cannot read nor makes one beside an etcd generation"
+	return "missing or unreadable: " + strings.Join(t.unreadable, ", ") + "; restore it: Lodia makes no other key in its place"
 }
 
 // putBack asks for the owner, since a restored ControlPlane adopts no Secret that it does not control.
@@ -167,7 +168,7 @@ func (t *tenant) putBack() string {
 func (t *tenant) certificatesReady() metav1.Condition {
 	c := metav1.Condition{Type: lodiav1alpha1.ConditionCertificatesReady, Status: metav1.ConditionFalse}
 	switch {
-	case len(t.missingCAs) > 0 || t.signerWithoutBundle > 0:
+	case len(t.missingCAs) > 0 || t.signerWithoutBundle:
 		c.Reason, c.Message = lodiav1alpha1.ReasonCAMissing, t.missingCAMessage(true)
 		if len(t.unreadable) > 0 {
 			c.Message += "; " + t.unreadableMessage()
@@ -203,7 +204,7 @@ func (t *tenant) certificatesReady() metav1.Condition {
 
 // caValidity is nil where the run did not get to every CA.
 func (t *tenant) caValidity(notice time.Duration) *metav1.Condition {
-	c := &metav1.Condition{Type: lodiav1alpha1.ConditionCAValidityAcceptable, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonValid, Message: "no CA expires within " + notice.String(), ObservedGeneration: t.cp.Generation}
+	c := &metav1.Condition{Type: lodiav1alpha1.ConditionCAValidityAcceptable, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonValid, Message: "no CA expires within " + duration.HumanDuration(notice), ObservedGeneration: t.cp.Generation}
 	if t.gated {
 		c.Status, c.Reason, c.Message = metav1.ConditionUnknown, lodiav1alpha1.ReasonWaitingForBackup, "the restore issues no CA until it has the keys of Backup "+t.cp.Spec.RestoreFrom.BackupRef.Name+"; CertificatesReady says why it has none"
 		return c
@@ -224,7 +225,7 @@ func (t *tenant) caValidity(notice time.Duration) *metav1.Condition {
 	}
 	switch {
 	case len(expiring) > 0:
-		c.Status, c.Reason, c.Message = metav1.ConditionFalse, lodiav1alpha1.ReasonCAExpiring, "expiring within "+notice.String()+": "+strings.Join(expiring, ", ")+way
+		c.Status, c.Reason, c.Message = metav1.ConditionFalse, lodiav1alpha1.ReasonCAExpiring, "expiring within "+duration.HumanDuration(notice)+": "+strings.Join(expiring, ", ")+way
 	case len(t.missingCAs) > 0:
 		c.Status, c.Reason, c.Message = metav1.ConditionUnknown, lodiav1alpha1.ReasonCAMissing, t.missingCAMessage(false)
 	}
@@ -241,13 +242,17 @@ func (t *tenant) stagedSigner() string {
 func (t *tenant) controlledElsewhere() metav1.Condition {
 	held := make([]string, 0, len(t.foreign))
 	for _, f := range t.foreign {
-		held = append(held, fmt.Sprintf("%s by %s %s (UID %s)", f.name, f.owner.Kind, f.owner.Name, f.owner.UID))
+		held = append(held, ownership.ControlledBy("Secret "+f.name, &f.owner))
+	}
+	gone := "that is gone"
+	if len(held) > 1 {
+		gone = "those are gone"
 	}
 	return metav1.Condition{
 		Type:    lodiav1alpha1.ConditionCertificatesReady,
 		Status:  metav1.ConditionFalse,
 		Reason:  lodiav1alpha1.ReasonSecretsControlledElsewhere,
-		Message: "another owner keeps " + listed(held) + "; nothing is written until they are gone: the garbage collector deletes a previous ControlPlane's, any other owner's need a person",
+		Message: listed(held) + "; Lodia writes no certificate until " + gone + ", and a deleted ControlPlane's goes by itself",
 	}
 }
 

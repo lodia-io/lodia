@@ -114,7 +114,7 @@ func TestTheTargetFollowsTheVersionWithinAMinorThroughAnUpgrade(t *testing.T) {
 	setVersion(t, cp, "v1.38.1")
 	buildertest.TakeUp(t, k8s, cp)
 	testenv.Eventually(t, func() error {
-		return expectProgressing(t, cp, lodiav1alpha1.ReasonUpgrading, "upgrading to v1.38.1, step APIServer: kube-apiserver: its updated replicas are not reported yet; kube-apiserver: reports v1.38.0, not v1.38.1; kube-controller-manager: reports v1.38.0, not v1.38.1; kube-scheduler: reports v1.38.0, not v1.38.1; the addons: reports v1.38.0, not v1.38.1")
+		return expectProgressing(t, cp, lodiav1alpha1.ReasonUpgrading, "upgrading to v1.38.1, step APIServer: kube-apiserver: its updated replicas are not reported yet; not at v1.38.1 yet: kube-apiserver (v1.38.0), kube-controller-manager (v1.38.0), kube-scheduler (v1.38.0), the addons (v1.38.0)")
 	})
 	if u := get(t, cp).Status.Kubernetes.Upgrade; u == (lodiav1alpha1.UpgradeStatus{}) || u.Step != lodiav1alpha1.UpgradeStepAPIServer {
 		t.Errorf("upgrade is %+v, want step APIServer", u)
@@ -221,7 +221,7 @@ func TestProgressingNamesTheLagAfterUnsupportedAndBeforeTheRollout(t *testing.T)
 	apiServerCounts(t, cp, half)
 	testenv.Eventually(t, func() error {
 		return expectProgressing(t, cp, lodiav1alpha1.ReasonUpgrading,
-			"upgrading to v1.38.1, step APIServer: kube-apiserver: 1 of 2 replicas updated; kube-apiserver: reports v1.38.0, not v1.38.1; kube-controller-manager: reports v1.38.0, not v1.38.1; kube-scheduler: reports v1.38.0, not v1.38.1; the addons: reports v1.38.0, not v1.38.1")
+			"upgrading to v1.38.1, step APIServer: kube-apiserver: 1 of 2 replicas updated; not at v1.38.1 yet: kube-apiserver (v1.38.0), kube-controller-manager (v1.38.0), kube-scheduler (v1.38.0), the addons (v1.38.0)")
 	})
 
 	setVersion(t, cp, "v1.99.0")

@@ -1023,7 +1023,7 @@ func TestARoutingProblemLeavesTheAPIServerReady(t *testing.T) {
 		}
 		return expectCondition(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady)
 	})
-	if c := routesReady(t, cp); c.Message != "another owner keeps TLSRoute dev-konnectivity by Example held (UID 7a3c5e1f-2b4d-4c6e-8f0a-1b2c3d4e5f60)"+untilItIsGone {
+	if c := routesReady(t, cp); c.Message != "TLSRoute dev-konnectivity is controlled by Example held (UID 7a3c5e1f-2b4d-4c6e-8f0a-1b2c3d4e5f60)"+untilItIsGone {
 		t.Errorf("RoutesReady says %q", c.Message)
 	}
 	if fresh := tlsRoute(t, ns, "dev-konnectivity"); fresh.ResourceVersion != held.ResourceVersion {
@@ -1149,7 +1149,7 @@ func TestAPredecessorsRoutesWaitForTheGarbageCollector(t *testing.T) {
 	cp := createNamed(t, ns, "dev", onGateway(ns, "dev"))
 	testenv.Eventually(t, func() error { return expectRoutes(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonHostnameConflict) })
 	want := "hostname konnectivity.dev." + zone + " is held by TLSRoute " + ns + "/old-konnectivity on Gateway " + ns + "/shared, and gets a route here once that one is gone; " +
-		"another owner keeps TLSRoute dev-kube-apiserver by ControlPlane dev (UID 5d1e8a52-5f0e-4bd3-a1a8-0f3c0e6a8b11)" + untilItIsGone + "; " +
+		"TLSRoute dev-kube-apiserver is controlled by ControlPlane dev (UID 5d1e8a52-5f0e-4bd3-a1a8-0f3c0e6a8b11)" + untilItIsGone + "; " +
 		"TLSRoute dev-tunnel has no status from Gateway " + ns + "/shared yet"
 	if c := routesReady(t, cp); c.Message != want {
 		t.Errorf("RoutesReady says %q, want %q", c.Message, want)

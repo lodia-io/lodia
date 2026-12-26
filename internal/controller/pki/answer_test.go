@@ -325,7 +325,7 @@ func TestASecretWithoutTheLabelUnderAFreeNameIsFoundByTheNextRunThatIsDue(t *tes
 	rests("a second before the next run is due")
 	k.clock.SetTime(due)
 	answered := k.pass(t)
-	if c := answered.Answer.Certificates; answered.Err != nil || !answered.Fresh || c.Reason != lodiav1alpha1.ReasonSecretsControlledElsewhere || !strings.Contains(c.Message, held.Name+" by ConfigMap other") {
+	if c := answered.Answer.Certificates; answered.Err != nil || !answered.Fresh || c.Reason != lodiav1alpha1.ReasonSecretsControlledElsewhere || !strings.Contains(c.Message, held.Name+" is controlled by ConfigMap other") {
 		t.Errorf("the pass at the time that is due ran: %t (%v), with the answer %+v, want a run that reports %s", answered.Fresh, answered.Err, c, held.Name)
 	}
 }
@@ -574,8 +574,8 @@ func TestTheAnswerIsOfTheSecretsThatTheRunLeaves(t *testing.T) {
 		}
 	}
 	ca := parseTLS(t, secrets["dev-cakey-cluster"]).Cert
-	if third.ClusterCA == nil || third.ClusterCA.Subject != ca.Subject.String() || !third.ClusterCA.Issued.Equal(ca.NotBefore.Add(certs.Backdate)) {
-		t.Errorf("the answer's cluster CA is %+v, want %s of %s", third.ClusterCA, ca.Subject, ca.NotBefore.Add(certs.Backdate))
+	if want := ca.NotBefore.Add(certs.Backdate); !third.ClusterCAIssued.Equal(want) {
+		t.Errorf("the answer's cluster CA is of %s, want %s", third.ClusterCAIssued, want)
 	}
 	if got := third.ClientTrustReductionTime; got == nil || got.UTC().Format(time.RFC3339) != reductionOf(t, cp) {
 		t.Errorf("the answer's time of the client CA bundle is %v, want %s", got, reductionOf(t, cp))

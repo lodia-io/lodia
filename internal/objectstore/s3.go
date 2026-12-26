@@ -49,12 +49,27 @@ type S3Credentials struct {
 // hostLabel is what a region has to be, since the SDK puts it into a host name.
 var hostLabel = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 
+// ReadJSON reads the file under key into fields.
+// The decoder's own error quotes the file, so this one names only a field whose type is wrong.
+// No value can stand there, since the decoder passes over every name that fields lacks.
+func ReadJSON(credentials Credentials, key string, fields any) error {
+	err := json.Unmarshal(credentials[key], fields)
+	if err == nil {
+		return nil
+	}
+	if wrong, ok := errors.AsType[*json.UnmarshalTypeError](err); ok && wrong.Field != "" {
+		return fmt.Errorf("in the key %s, %s has to be a %s", key, wrong.Field, wrong.Type)
+	}
+	return fmt.Errorf("the key %s cannot be read as a JSON object", key)
+}
+
+// ParseS3 says in its error which key it cannot read, and nothing of what the key holds.
 func ParseS3(credentials Credentials) (S3Credentials, error) {
 	var parsed S3Credentials
 	for _, key := range slices.Sorted(maps.Keys(credentials)) {
 		if path.Ext(key) == ".json" {
-			if err := json.Unmarshal(credentials[key], &parsed); err != nil {
-				return S3Credentials{}, fmt.Errorf("read the key %s: %w", key, err)
+			if err := ReadJSON(credentials, key, &parsed); err != nil {
+				return S3Credentials{}, err
 			}
 			return parsed, nil
 		}
@@ -72,7 +87,7 @@ func ParseS3(credentials Credentials) (S3Credentials, error) {
 		}
 		b, err := strconv.ParseBool(*value)
 		if err != nil {
-			return nil, fmt.Errorf("read the key %s: %w", key, err)
+			return nil, fmt.Errorf("the key %s is neither true nor false", key)
 		}
 		return &b, nil
 	}
@@ -116,11 +131,11 @@ func s3Client(location Location, credentials Credentials) (*s3.Client, error) {
 		// Over the Secret's, as in the sidecar (s3_snapstore.go#L86-L97).
 		options.BaseEndpoint = new(location.Endpoint)
 	}
-	if options.RequestChecksumCalculation, err = checksum(parsed.RequestChecksumCalculation, aws.RequestChecksumCalculationWhenSupported, aws.RequestChecksumCalculationWhenRequired); err != nil {
-		return nil, &Refused{Code: "CredentialsUnusable", Message: "requestChecksumCalculation: " + err.Error()}
+	if options.RequestChecksumCalculation, err = checksum("requestChecksumCalculation", parsed.RequestChecksumCalculation, aws.RequestChecksumCalculationWhenSupported, aws.RequestChecksumCalculationWhenRequired); err != nil {
+		return nil, &Refused{Code: "CredentialsUnusable", Message: err.Error()}
 	}
-	if options.ResponseChecksumValidation, err = checksum(parsed.ResponseChecksumValidation, aws.ResponseChecksumValidationWhenSupported, aws.ResponseChecksumValidationWhenRequired); err != nil {
-		return nil, &Refused{Code: "CredentialsUnusable", Message: "responseChecksumValidation: " + err.Error()}
+	if options.ResponseChecksumValidation, err = checksum("responseChecksumValidation", parsed.ResponseChecksumValidation, aws.ResponseChecksumValidationWhenSupported, aws.ResponseChecksumValidationWhenRequired); err != nil {
+		return nil, &Refused{Code: "CredentialsUnusable", Message: err.Error()}
 	}
 	// A trusted CA counts before insecureSkipVerify, as in the sidecar (s3_snapstore.go#L173-L189).
 	transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -140,7 +155,7 @@ func s3Client(location Location, credentials Credentials) (*s3.Client, error) {
 	return s3.New(options), nil
 }
 
-func checksum[T ~int](value *string, whenSupported, whenRequired T) (T, error) {
+func checksum[T ~int](key string, value *string, whenSupported, whenRequired T) (T, error) {
 	if value == nil {
 		return 0, nil
 	}
@@ -150,7 +165,7 @@ func checksum[T ~int](value *string, whenSupported, whenRequired T) (T, error) {
 	case "when_required":
 		return whenRequired, nil
 	}
-	return 0, fmt.Errorf("%q is neither when_supported nor when_required", *value)
+	return 0, fmt.Errorf("the key %s is neither when_supported nor when_required", key)
 }
 
 func deleteS3(ctx context.Context, location Location, credentials Credentials) (Progress, error) {

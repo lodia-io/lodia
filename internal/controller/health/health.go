@@ -219,7 +219,7 @@ func (r *Reconciler) certificates(ctx context.Context, cp *lodiav1alpha1.Control
 	name := lodiav1alpha1.CABundleSecret.Name(cp.Name)
 	waiting, err := r.accessSecret(ctx, cp, name, "waiting for the CA bundle, Secret "+name, func(secret *corev1.Secret) string {
 		if ref := ownership.ControlledElsewhere(secret, cp); ref != nil {
-			return fmt.Sprintf("Secret %s is kept by %s %s with UID %s", name, ref.Kind, ref.Name, ref.UID)
+			return ownership.ControlledBy("Secret "+name, ref)
 		}
 		if p = r.prober(secret.Data[lodiav1alpha1.CACertKey]); p == nil {
 			return "the CA bundle " + name + " holds no certificate"
@@ -232,7 +232,7 @@ func (r *Reconciler) certificates(ctx context.Context, cp *lodiav1alpha1.Control
 	pairName := lodiav1alpha1.TunnelClientSecret.Name(cp.Name)
 	waiting, err = r.accessSecret(ctx, cp, pairName, "waiting for the tunnel's client certificate, Secret "+pairName, func(secret *corev1.Secret) string {
 		if ref := ownership.ControlledElsewhere(secret, cp); ref != nil {
-			return fmt.Sprintf("Secret %s is kept by %s %s with UID %s", pairName, ref.Kind, ref.Name, ref.UID)
+			return ownership.ControlledBy("Secret "+pairName, ref)
 		}
 		pair, err := tls.X509KeyPair(secret.Data[lodiav1alpha1.TLSCertKey], secret.Data[lodiav1alpha1.TLSPrivateKeyKey])
 		if err != nil {
@@ -365,8 +365,13 @@ func (r *Reconciler) leading(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 			return nil, err
 		}
 		if source != nil {
-			return newCondition(cp, lodiav1alpha1.ConditionControllersLeading, metav1.ConditionFalse, lodiav1alpha1.ReasonSourceExists,
-				fmt.Sprintf("ControlPlane %s (UID %s), the Backup's source, still exists in the namespace; delete it to release this one", source.Name, source.UID)), nil
+			message := fmt.Sprintf("ControlPlane %s (UID %s), the Backup's source, ", source.Name, source.UID)
+			if source.DeletionTimestamp.IsZero() {
+				message += "still exists in the namespace: delete it only after the steps at https://docs.lodia.io/guides/replace/#before-you-release-it, or, to keep it, delete this one"
+			} else {
+				message += "is being deleted: this one starts its controllers once it is gone"
+			}
+			return newCondition(cp, lodiav1alpha1.ConditionControllersLeading, metav1.ConditionFalse, lodiav1alpha1.ReasonSourceExists, message), nil
 		}
 	}
 	// The Service that has just failed its probe is the address of every read below, and a tenant that hangs is to hold a worker for one Timeout alone.
@@ -437,7 +442,7 @@ func lodiaKubeconfig(ctx context.Context, copies, live client.Reader, cp *lodiav
 		return nil, "", err
 	}
 	if ref := ownership.ControlledElsewhere(secret, cp); ref != nil {
-		return nil, fmt.Sprintf("Secret %s is kept by %s %s with UID %s", name, ref.Kind, ref.Name, ref.UID), nil
+		return nil, ownership.ControlledBy("Secret "+name, ref), nil
 	}
 	return secret.Data[lodiav1alpha1.KubeconfigKey], "", nil
 }
@@ -657,7 +662,7 @@ func counted(what string, t tally) string {
 	}
 	names := make([]string, len(t.names))
 	for i, name := range t.names {
-		names[i] = string(name)
+		names[i] = apistatus.Line(string(name))
 	}
 	quoted := strings.Join(names, ", ")
 	if t.n > len(t.names) || t.more {
@@ -671,14 +676,14 @@ func (r *Reconciler) stale(key types.NamespacedName, name string, lease *leaderL
 	if now.Sub(r.changed(key, name, lease, now)) <= duration+leaderSlack {
 		return ""
 	}
-	renewed := "never"
+	renewed := "was never renewed"
 	if t := lease.Spec.RenewTime; t != nil {
-		renewed = t.UTC().Format(time.RFC3339)
+		renewed = "was last renewed " + t.UTC().Format(time.RFC3339)
 	}
 	if holder := ptr.Deref(lease.Spec.HolderIdentity, ""); holder != "" {
-		return fmt.Sprintf("Lease %s/%s of %s was last renewed %s", contract.LeaderElectionNamespace, name, apistatus.Line(holder), renewed)
+		return fmt.Sprintf("Lease %s/%s of %s %s", contract.LeaderElectionNamespace, name, apistatus.Line(holder), renewed)
 	}
-	return fmt.Sprintf("Lease %s/%s has no holder; it was last renewed %s", contract.LeaderElectionNamespace, name, renewed)
+	return fmt.Sprintf("Lease %s/%s has no holder and %s", contract.LeaderElectionNamespace, name, renewed)
 }
 
 func (r *Reconciler) changed(key types.NamespacedName, name string, lease *leaderLease, now time.Time) time.Time {

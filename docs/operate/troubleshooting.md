@@ -126,7 +126,7 @@ But nothing keeps the pods of [silent nodes](../concepts/silent-nodes.md) meanwh
 
 ## An edit does nothing
 
-The reason of `Progressing` says what it waits for.
+The message of `Progressing` says what it waits for.
 An edit of `spec` starts at once, but one of a `DatastoreClass`, apart from its credentials and region, or of the chart's values waits for each cluster's [maintenance window](../guides/upgrade-kubernetes.md#maintenance-windows).
 
 ## A look inside a pod

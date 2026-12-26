@@ -516,6 +516,8 @@ func TestACustomResourceTheTenantServesStopsTheStepOnlyWhenTheCopysOwnCRDServesI
 			nil, []string{"only the tenant serves bs of example.com/v1"}},
 		{"a version added after the snapshot to a CRD the copy holds", []string{"as/v1"}, map[string][]string{"v1": {"as"}}, map[string][]string{"v1": {"as"}, "v2": {"as"}},
 			nil, []string{"only the tenant serves example.com/v2"}},
+		{"a resource whose server names it on two lines", nil, map[string][]string{"v1": {"as"}}, map[string][]string{"v1": {"as", `b\ns`}},
+			nil, []string{"only the tenant serves b s of example.com/v1"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			copyClient, _ := stub(t, map[string][]answer{

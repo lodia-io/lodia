@@ -99,7 +99,7 @@ func (g *Gate) Run(ctx context.Context) Outcome {
 	defer deadline.Stop()
 	outcome := func(reason Reason) Outcome {
 		o := Outcome{Reason: reason, Counts: c, Held: time.Since(start)}
-		g.Log.InfoContext(ctx, "exit", "reason", string(o.Reason), "destHost", c.DestHost, "default", c.Default,
+		g.Log.InfoContext(ctx, "done waiting for the agents", "reason", string(o.Reason), "destHost", c.DestHost, "default", c.Default,
 			"daemonSetReady", c.DaemonSet, "deploymentReady", c.Deployment, "seconds", math.Round(o.Held.Seconds()*1000)/1000)
 		return o
 	}

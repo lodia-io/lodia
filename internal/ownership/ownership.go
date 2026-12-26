@@ -5,6 +5,8 @@
 package ownership
 
 import (
+	"fmt"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
@@ -21,6 +23,11 @@ func ControlledElsewhere(obj metav1.Object, cp *lodiav1alpha1.ControlPlane) *met
 		}
 	}
 	return nil
+}
+
+// ControlledBy is how a message names an object of another owner's, as kubectl describe does.
+func ControlledBy(object string, owner *metav1.OwnerReference) string {
+	return fmt.Sprintf("%s is controlled by %s %s (UID %s)", object, owner.Kind, owner.Name, owner.UID)
 }
 
 func IsControlPlane(ref metav1.OwnerReference) bool {

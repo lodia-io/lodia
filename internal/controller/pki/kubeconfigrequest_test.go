@@ -125,7 +125,7 @@ func TestAKubeconfigRequestIsAnsweredWithACertificateForItsKey(t *testing.T) {
 	}
 	fingerprint := sha256.Sum256(cert.Raw)
 	logs.expect(t, "issued a certificate", "uid", string(kr.UID), "user", "lodia:user:"+requesterName(t), "access", "",
-		"credential-id", "X509SHA256="+hex.EncodeToString(fingerprint[:]), "notAfter", deadline.UTC().Format(time.RFC3339))
+		"credentialID", "X509SHA256="+hex.EncodeToString(fingerprint[:]), "notAfter", deadline.UTC().Format(time.RFC3339))
 
 	before := kr.ResourceVersion
 	now.SetTime(now.Now().Add(time.Minute))
@@ -329,7 +329,7 @@ func TestARequestWaitsForItsControlPlaneItsEndpointAndItsCertificates(t *testing
 	r := requestReconciler(now)
 	deadline := kr.CreationTimestamp.Add(time.Hour)
 	since := metav1.NewTime(now.Now().Add(time.Second))
-	pass := func(reason string) {
+	pass := func(reason string, missing ...string) {
 		t.Helper()
 		now.SetTime(now.Now().Add(time.Second))
 		result := reconcileRequest(t, r, kr)
@@ -338,8 +338,14 @@ func TestARequestWaitsForItsControlPlaneItsEndpointAndItsCertificates(t *testing
 		}
 		fresh := freshRequest(t, kr)
 		expectReady(t, fresh, metav1.ConditionFalse, reason)
-		if c := meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionReady); !c.LastTransitionTime.Equal(&since) {
+		c := meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionReady)
+		if !c.LastTransitionTime.Equal(&since) {
 			t.Errorf("Ready, False since %s, moved its lastTransitionTime to %s at %s", since, c.LastTransitionTime, reason)
+		}
+		for _, name := range []string{"dev-cakey-kubeconfig-requests", "dev-client-ca", "dev-ca-bundle"} {
+			if strings.Contains(c.Message, name) != slices.Contains(missing, name) {
+				t.Errorf("Ready says %q, want it to name %v and no other Secret", c.Message, missing)
+			}
 		}
 	}
 
@@ -347,12 +353,12 @@ func TestARequestWaitsForItsControlPlaneItsEndpointAndItsCertificates(t *testing
 	cp := controlPlane(t, "kcr-waits")
 	pass(lodiav1alpha1.ReasonWaitingForEndpoint)
 	publishEndpoint(t, cp)
-	pass(lodiav1alpha1.ReasonWaitingForCertificates)
+	pass(lodiav1alpha1.ReasonWaitingForCertificates, "dev-cakey-kubeconfig-requests", "dev-ca-bundle")
 	reconcile(t, newReconciler(time.Hour), cp)
 	if err := k8s.Delete(t.Context(), secretsOf(t, cp)["dev-ca-bundle"]); err != nil {
 		t.Fatal(err)
 	}
-	pass(lodiav1alpha1.ReasonWaitingForCertificates)
+	pass(lodiav1alpha1.ReasonWaitingForCertificates, "dev-ca-bundle")
 	reconcile(t, newReconciler(time.Hour), cp)
 	secrets := secretsOf(t, cp)
 	untrusted := secrets["dev-client-ca"]
@@ -360,7 +366,7 @@ func TestARequestWaitsForItsControlPlaneItsEndpointAndItsCertificates(t *testing
 	if err := k8s.Update(t.Context(), untrusted); err != nil {
 		t.Fatal(err)
 	}
-	pass(lodiav1alpha1.ReasonWaitingForCertificates)
+	pass(lodiav1alpha1.ReasonWaitingForCertificates, "dev-client-ca")
 	reconcile(t, newReconciler(time.Hour), cp)
 	now.SetTime(now.Now().Add(time.Minute))
 	reconcileRequest(t, r, kr)

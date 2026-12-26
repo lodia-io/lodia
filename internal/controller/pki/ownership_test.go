@@ -121,7 +121,7 @@ func TestASecretAnotherOwnerKeepsBlocksEveryWrite(t *testing.T) {
 			before := namespaceSecrets(t, cp.Namespace)
 			result := reconcile(t, r, cp)
 			got := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
-			if got.Reason != lodiav1alpha1.ReasonSecretsControlledElsewhere || !strings.Contains(got.Message, c.secret+" by "+c.owner.Kind+" "+c.owner.Name) {
+			if got.Reason != lodiav1alpha1.ReasonSecretsControlledElsewhere || !strings.Contains(got.Message, c.secret+" is controlled by "+c.owner.Kind+" "+c.owner.Name) {
 				t.Fatalf("CertificatesReady is %s: %s", got.Reason, got.Message)
 			}
 			if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {
@@ -313,7 +313,7 @@ func TestASecretThatChangesBetweenTheListAndItsReadIsTakenAsItIsRead(t *testing.
 			taken = namespaceSecrets(t, cp.Namespace)
 		}}
 		_, err := attempt(t, r, cp)
-		if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonSecretsControlledElsewhere || !strings.Contains(c.Message, name+" by ConfigMap restore") {
+		if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonSecretsControlledElsewhere || !strings.Contains(c.Message, name+" is controlled by ConfigMap restore") {
 			t.Errorf("%s got another owner after it was listed, and CertificatesReady is %s: %s (the run returned %v)", name, c.Reason, c.Message, err)
 		}
 		if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(after, taken) {

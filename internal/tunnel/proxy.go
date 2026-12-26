@@ -143,7 +143,13 @@ func (p *Proxy) refresh(ctx context.Context) {
 		addrs, err := p.Resolver.LookupNetIP(lookup, "ip", p.host)
 		cancel()
 		if err != nil {
-			p.lookupLog.Do(func() { p.Log.WarnContext(ctx, "lookup failed, keeping the last good", "host", p.host, "error", err) })
+			p.lookupLog.Do(func() {
+				failed := "lookup failed, keeping the last good"
+				if p.addrs.Load() == nil {
+					failed = "lookup failed, no address yet"
+				}
+				p.Log.WarnContext(ctx, failed, "host", p.host, "error", err)
+			})
 		} else {
 			p.addrs.Store(&addrs)
 		}

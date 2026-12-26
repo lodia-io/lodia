@@ -227,7 +227,7 @@ func TestACABundleKeptElsewhereOrWithoutACertificateWaitsForCertificates(t *test
 	}
 	probe := &health.Reconciler{Client: unpaused(t, cp), Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: 300 * time.Millisecond}
 	reconcile(t, probe, cp)
-	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "Secret "+name+" is kept by ExternalSecret stranger with UID abc"); err != nil {
+	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "Secret "+name+" is controlled by ExternalSecret stranger (UID abc)"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -634,7 +634,7 @@ func TestControllersLeadingFollowsTheLeaderLeases(t *testing.T) {
 	now.SetTime(start.Add(39 * time.Second))
 	reconcile(t, r, cp)
 	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonSchedulerNotLeading,
-		"Lease kube-system/kube-scheduler has no holder; it was last renewed "+start.Add(27*time.Second).UTC().Format(time.RFC3339)); err != nil {
+		"Lease kube-system/kube-scheduler has no holder and was last renewed "+start.Add(27*time.Second).UTC().Format(time.RFC3339)); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -86,16 +86,16 @@ func TestAPatchUpdateIsGrantedByItsOwnRules(t *testing.T) {
 	}{
 		{"pending alone, it waits for a closed window", held(running(revisionA), closedWindow, patches), waitsForTheWindow, stays},
 		{"at once with no target yet, set at latest with no upgrade", held(running(revisionA), closedWindow, patches, func(f *facts) { f.cp.Status.Target = nil }),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: "kube-apiserver: reports v1.37.1, not " + latest137}, versioned{version: latest137}},
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: "not at " + latest137 + " yet: kube-apiserver (v1.37.1), "}, versioned{version: latest137}},
 		{"at once on a token, the owner's: no slot", held(running(revisionA), closedWindow, patches, requested("t1")),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUpgrading, message: "upgrading to " + latest137 + ", step APIServer", lastHandled: "t1"}, moves},
 		{"at once in a slot, which it keeps", held(running(revisionA), closedWindow, patches, slotted(lodiav1alpha1.ReasonMaintaining, 3)),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonMaintaining, message: "the change Lodia started rolls: kube-apiserver: reports v1.37.1, not " + latest137, slot: true}, moves},
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonMaintaining, message: "the change Lodia started rolls: not at " + latest137 + " yet: kube-apiserver (v1.37.1), ", slot: true}, moves},
 		{"in a slot an upgrade under way keeps its startTime", held(running(revisionA), closedWindow, patches, slotted(lodiav1alpha1.ReasonMaintaining, 3), upgrading(lodiav1alpha1.UpgradeStepAddons), func(f *facts) { f.cp.Status.Addons.Version = "v1.37.0" }),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonMaintaining, slot: true}, versioned{version: latest137, step: lodiav1alpha1.UpgradeStepAPIServer, since: started.Time}},
 		{"not at once on an owner's edit not taken up", held(running(revisionA), closedWindow, patches, progressingAs(lodiav1alpha1.ReasonIdle, 2)), waitsForTheWindow, stays},
 		{"not at once during an owner's upgrade", held(running(revisionA), closedWindow, patches, upgrading(lodiav1alpha1.UpgradeStepAddons), func(f *facts) { f.cp.Status.Addons.Version = "v1.37.0" }),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUpgrading, scheduleTime: &nextStart, requeue: 30 * time.Minute}, versioned{version: "v1.37.1", step: lodiav1alpha1.UpgradeStepAddons, since: started.Time}},
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUpgrading, message: "; Kubernetes " + latest137 + " waits for the maintenance window", scheduleTime: &nextStart, requeue: 30 * time.Minute}, versioned{version: "v1.37.1", step: lodiav1alpha1.UpgradeStepAddons, since: started.Time}},
 		{"not at once on addons never applied", held(running(revisionA), closedWindow, patches, func(f *facts) { f.cp.Status.Addons = nil },
 			condition(metav1.Condition{Type: lodiav1alpha1.ConditionAddonsApplied, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForAccess})),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, scheduleTime: &nextStart, requeue: 30 * time.Minute}, stays},
@@ -114,7 +114,7 @@ func TestAPatchUpdateIsGrantedByItsOwnRules(t *testing.T) {
 		{"not with no slot free", held(running(revisionA), patches, fleet(holding("a", "a")), func(f *facts) { f.limit = 1 }),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFleetLimit, message: "Kubernetes " + latest137 + " waits for one of the fleet's 1 slots", scheduleTime: &nowSecond, requeue: fleetRequeue}, stays},
 		{"in a free slot with the revision, in one apply", held(inWindow("12:00", "13:00", ""), patches),
-			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, message: "the change Lodia started rolls: kube-apiserver: reports v1.37.1, not " + latest137, slot: true, takesSlot: true}, moves},
+			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, message: "the change Lodia started rolls: not at " + latest137 + " yet: kube-apiserver (v1.37.1), ", slot: true, takesSlot: true}, moves},
 		{"in a free slot while the bucket of a single etcd fails, since it never reaches etcd", held(running(revisionA), patches, backupReadyFalse(lodiav1alpha1.ReasonBackupFailed)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonMaintaining, slot: true, takesSlot: true}, moves},
 		{"not beside a revision that waits for that bucket", held(patches, backupReadyFalse(lodiav1alpha1.ReasonBackupFailed)),
@@ -163,7 +163,7 @@ func TestANewPatchInTheTableRollsWithTheReleaseThatAddsItInOneSlot(t *testing.T)
 	expectVersion(t, d, versioned{version: latest137, step: lodiav1alpha1.UpgradeStepAPIServer, since: now.Rfc3339Copy().Time})
 	adopt(f.cp, d)
 	f.now = present.Add(time.Minute)
-	expectVersion(t, expectGrant(t, f, granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "kube-apiserver: reports v1.37.1, not " + latest137}),
+	expectVersion(t, expectGrant(t, f, granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "not at " + latest137 + " yet: kube-apiserver (v1.37.1), "}),
 		versioned{version: latest137, step: lodiav1alpha1.UpgradeStepAPIServer, since: now.Rfc3339Copy().Time})
 	reportsAll(revisionB)(&f)
 	runsAt(latest137)(&f)
@@ -233,7 +233,7 @@ func TestAClassEditIsGrantedByItsOwnRules(t *testing.T) {
 		{"not at once with no target yet, which takes what the Etcd runs", held(running(revisionA), closedWindow, onClass(4, 0, 5)), waitsForTheWindow, 4},
 		{"not at once on an owner's edit not taken up", held(running(revisionA), closedWindow, onClass(4, 4, 5), progressingAs(lodiav1alpha1.ReasonIdle, 2)), waitsForTheWindow, 4},
 		{"not at once during an owner's upgrade", held(running(revisionA), closedWindow, onClass(4, 4, 5), upgrading(lodiav1alpha1.UpgradeStepAddons), func(f *facts) { f.cp.Status.Addons.Version = "v1.37.0" }),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUpgrading, scheduleTime: &nextStart, requeue: 30 * time.Minute}, 4},
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUpgrading, message: "; DatastoreClass shared generation 5 waits for the maintenance window", scheduleTime: &nextStart, requeue: 30 * time.Minute}, 4},
 		{"not at once on addons never applied", held(running(revisionA), closedWindow, onClass(4, 4, 5), func(f *facts) { f.cp.Status.Addons = nil },
 			condition(metav1.Condition{Type: lodiav1alpha1.ConditionAddonsApplied, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForAccess})),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, scheduleTime: &nextStart, requeue: 30 * time.Minute}, 4},
@@ -277,7 +277,7 @@ func TestEveryKindPendingIsGrantedInOneSlot(t *testing.T) {
 	expectClass(t, d, shared(4))
 
 	d = expectGrant(t, held(inWindow("12:00", "13:00", ""), patches, onClass(4, 4, 5)), granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, takesSlot: true,
-		message: "the change Lodia started rolls: kube-apiserver: reports v1.37.1, not " + latest137})
+		message: "the change Lodia started rolls: not at " + latest137 + " yet: kube-apiserver (v1.37.1), "})
 	expectVersion(t, d, versioned{version: latest137, step: lodiav1alpha1.UpgradeStepAPIServer, since: now.Rfc3339Copy().Time})
 	expectClass(t, d, shared(5))
 }
@@ -338,7 +338,7 @@ func TestAClassEditInASlotRollsSettlesAndFails(t *testing.T) {
 }
 
 func TestAClassHeldForItsCredentialsTakesNoSlotAndFailsInOne(t *testing.T) {
-	const note = "Etcd dev-etcd has quorum, 1 of 1 members ready; DatastoreClass shared generation 5 waits for status.target.datastoreClass; DatastoreClass shared is held: its credentials Secret lodia/s3-new is missing"
+	const note = "Etcd dev-etcd has quorum, 1 of 1 members ready; DatastoreClass shared generation 5 is not applied yet: Progressing says what it waits for; DatastoreClass shared is held: its credentials Secret lodia/s3-new is missing"
 	heldFor := func(reason string) func(*facts) {
 		return condition(metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionTrue, Reason: reason, Message: note})
 	}

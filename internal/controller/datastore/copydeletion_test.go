@@ -208,7 +208,7 @@ func TestADeletedBackupRegistersItsRestoresBeforeItsMark(t *testing.T) {
 		t.Fatalf("the pass that registered also wrote the mark %+v", c)
 	}
 	s.pass(t, r)
-	s.holds(t, lodiav1alpha1.ReasonDeleting, "is marked as going")
+	s.holds(t, lodiav1alpha1.ReasonDeleting, "is going: no restore may start from it any more")
 	s.noStoreCall(t)
 	s.pass(t, r)
 	s.holds(t, lodiav1alpha1.ReasonDeleting, "has an encryption configuration of its own and a completed restore")
@@ -244,7 +244,7 @@ func TestAControlPlaneTheMarkRefusedHoldsNothing(t *testing.T) {
 			completeRestore(t, completed, s.backup)
 			s.delete(t)
 			s.pass(t, r)
-			s.holds(t, lodiav1alpha1.ReasonDeleting, "is marked as going")
+			s.holds(t, lodiav1alpha1.ReasonDeleting, "is going: no restore may start from it any more")
 			late := s.restoring(t, "late", nil)
 			if kept {
 				s.annotate(t, lodiav1alpha1.KeepSnapshotsAnnotation, "true")
@@ -351,12 +351,36 @@ func TestEachHoldOfACopySaysWhyAndIsRetriedEveryMinute(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, func(t *testing.T, s *sealedCopy) { create(t, credentials(s.credentials)) }},
-		{"a class moved to another bucket", lodiav1alpha1.ReasonStoreMoved, "lodia-backups-moved", func(t *testing.T, s *sealedCopy) {
+		{"a class moved to another bucket", lodiav1alpha1.ReasonStoreMoved, `: keep the copy with lodia.io/keep-snapshots: "true" and delete it yourself`, func(t *testing.T, s *sealedCopy) {
 			editClass(t, s.ns, func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Backup.Store.Bucket = "lodia-backups-moved" })
 		}, func(t *testing.T, s *sealedCopy) {
 			editClass(t, s.ns, func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Backup.Store.Bucket = "lodia-backups" })
 		}},
-		{"a Secret that names another region", lodiav1alpha1.ReasonStoreMoved, "region", func(t *testing.T, s *sealedCopy) {
+		{"a Secret that cannot be read", lodiav1alpha1.ReasonRefused, `, cannot be used: the key credentials.json cannot be read as a JSON object; mend it, or keep the copy with lodia.io/keep-snapshots: "true"`, func(t *testing.T, s *sealedCopy) {
+			broken := credentials(s.credentials)
+			broken.Data["credentials.json"] = []byte(`{"secretAccessKey":"spike\`)
+			if err := k8s.Update(t.Context(), broken); err != nil {
+				t.Fatal(err)
+			}
+		}, func(t *testing.T, s *sealedCopy) {
+			if err := k8s.Update(t.Context(), credentials(s.credentials)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a class moved to another bucket whose Secret cannot be read", lodiav1alpha1.ReasonStoreMoved, " and delete it yourself", func(t *testing.T, s *sealedCopy) {
+			editClass(t, s.ns, func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Backup.Store.Bucket = "lodia-backups-moved" })
+			broken := credentials(s.credentials)
+			broken.Data["credentials.json"] = []byte("{")
+			if err := k8s.Update(t.Context(), broken); err != nil {
+				t.Fatal(err)
+			}
+		}, func(t *testing.T, s *sealedCopy) {
+			editClass(t, s.ns, func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Backup.Store.Bucket = "lodia-backups" })
+			if err := k8s.Update(t.Context(), credentials(s.credentials)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a Secret that names another region", lodiav1alpha1.ReasonStoreMoved, `has its Secret's region "us-west-2", the copy "eu-central-1", and the copy is at `, func(t *testing.T, s *sealedCopy) {
 			editClass(t, s.ns, func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Backup.Store.Region = "us-west-2" })
 		}, func(t *testing.T, s *sealedCopy) {
 			editClass(t, s.ns, func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Backup.Store.Region = "eu-central-1" })
@@ -940,7 +964,7 @@ func TestNoRestoreRegistersOnACopyMarkedAsGoing(t *testing.T) {
 		t.Run(c.reason, func(t *testing.T) {
 			t.Parallel()
 			r := newRestore(t, restoreSetup{backup: markedAs(c.status, c.reason)})
-			waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoreFailed, "is being deleted, and this ControlPlane was not registered on it")
+			waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoreFailed, "is being deleted, and no restore may start from it any more; create the ControlPlane again from another Backup")
 			if got := getBackup(t, r.ns, backupName).Annotations[lodiav1alpha1.RestoresAnnotation]; got != "" {
 				t.Errorf("a ControlPlane registered on a copy marked as going: %q", got)
 			}

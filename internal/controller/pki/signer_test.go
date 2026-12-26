@@ -783,7 +783,7 @@ func TestABundleLostWhileASignerIsStagedTrustsTheStagedOne(t *testing.T) {
 }
 
 func TestALostKubeletSignerAndBundleAreCAMissing(t *testing.T) {
-	const clause = "dev-kubelet-signer holds no usable signer and dev-client-ca is gone or holds no certificate while etcd generation 2 exists, whose certificates every kubelet presents: restore dev-client-ca from the tenant's client-ca-file, or, for a client CA of one's own, write that CA's certificate into it"
+	const clause = "dev-kubelet-signer holds no usable signer, and dev-client-ca is gone or holds no certificate: restore dev-client-ca, see https://docs.lodia.io/runbooks/ca-key/"
 	const signerAlone = "missing or unreadable CA key: kubelet-signer; restore it, nothing it signs is written; " + clause
 	beside := func(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane, *pki.Part) {
 		t.Helper()
@@ -924,7 +924,7 @@ func TestALostKubeletSignerAndBundleAreCAMissing(t *testing.T) {
 		cp, r := beside(t, "signer-lost-front-proxy")
 		deleteSecrets(t, cp, "dev-kubelet-signer", "dev-client-ca", "dev-cakey-front-proxy", "dev-front-proxy-ca")
 		reconcileOnce(t, r, cp)
-		frontProxy := "; dev-cakey-front-proxy and dev-front-proxy-ca are gone while etcd generation 2 exists, which the tenant's aggregated API servers trust: restore dev-cakey-front-proxy from a copy"
+		frontProxy := "; dev-cakey-front-proxy and dev-front-proxy-ca are gone, and Lodia makes no new CA beside etcd's certificates of generation 2, since the tenant's aggregated API servers trust the old one: restore dev-cakey-front-proxy from a copy"
 		expectLost(t, cp, "missing or unreadable CA key: front-proxy, kubelet-signer; restore it, nothing it signs is written"+frontProxy+"; "+clause)
 		want := "missing or unreadable CA key: front-proxy; restore it, nothing it signs is written" + frontProxy
 		if v := condition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable); v.Status != metav1.ConditionUnknown || v.Reason != lodiav1alpha1.ReasonCAMissing || v.Message != want {
@@ -1416,7 +1416,7 @@ func TestAPendingSignerAnotherOwnerKeepsIsLeftAlone(t *testing.T) {
 	}
 	before := namespaceSecrets(t, cp.Namespace)
 	reconcile(t, r, cp)
-	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonSecretsControlledElsewhere || !strings.Contains(c.Message, "dev-kubelet-signer-next by ControlPlane dev") {
+	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonSecretsControlledElsewhere || !strings.Contains(c.Message, "dev-kubelet-signer-next is controlled by ControlPlane dev") {
 		t.Errorf("CertificatesReady is %s: %s", c.Reason, c.Message)
 	}
 	if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {

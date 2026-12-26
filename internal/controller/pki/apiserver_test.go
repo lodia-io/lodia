@@ -116,7 +116,7 @@ func TestATenantAPIServerStartedFromTheCertificates(t *testing.T) {
 		if len(credential) != 1 {
 			t.Fatalf("the tenant names the credential %v", credential)
 		}
-		logs.expect(t, "issued a certificate", "credential-id", credential[0])
+		logs.expect(t, "issued a certificate", "credentialID", credential[0])
 		_, err = person.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 		if access == "ClusterAdmin" && err != nil || access != "ClusterAdmin" && !apierrors.IsForbidden(err) {
 			t.Errorf("a %q request's kubeconfig lists nodes: %v", access, err)

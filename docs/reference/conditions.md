@@ -42,12 +42,12 @@ It covers neither the nodes nor these, so watch them too:
 | `BackupReady` | snapshots arrive in the bucket, and [restore](../concepts/rehearsed-restores.md) |
 | `CAValidityAcceptable` | no CA ends within a year |
 | `ControllerManagerHeld` | Lodia has stopped the controller manager, because [most nodes are silent](../concepts/silent-nodes.md) |
-| `Progressing` | something is being replaced; while it is false, its reason says what waits or what failed |
+| `Progressing` | something is being replaced; while it is false, its message says what waits or failed |
 | `Rehearsed` | the last [rehearsal](../concepts/rehearsed-upgrades.md) of an upgrade went well |
 
-A `Backup`, a `KubeconfigRequest` and a `CredentialRotation` have a `Ready` of their own, which is true once the work is done.
+A `Backup`, a `KubeconfigRequest` and a `CredentialRotation` have a `Ready` of their own, true once the work is done.
 A `ComponentCredential`'s is true while its token works, as last seen.
-A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy stays, `Ready`'s message names a cluster that still needs it.
+A `Backup` being deleted with its copy has `CopyDeleted`; where the copy stays, `Ready`'s message names a cluster that still needs it.
 
 ## Reasons that several conditions share
 
@@ -55,39 +55,39 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 |---|---|
 | `Ready` | It works. The message still counts a copy that is down. |
 | `Reconciling` | Lodia has not finished its first look. If this stays, read Lodia's log. |
-| `LatestGenerationNotObserved` | Lodia is still taking up your last edit. If this stays, see the condition that the message names. |
+| `LatestGenerationNotObserved` | Lodia is still taking up your last edit. If this stays, see the condition the message names. |
 | `Paused` | `spec.paused` is true, so nothing changes. |
 | `Deleting` | It is being deleted, and the message says [what that waits for](../guides/delete.md#when-the-deletion-hangs). |
-| `Refused` | A quota, a policy or a webhook refuses an object; the message has the answer, and Lodia tries again. On `CopyDeleted` the bucket refuses: mend its credentials or its policy. On a `ComponentCredential` Lodia may refuse the cluster's answer instead. |
+| `Refused` | A quota, a policy or a webhook refuses an object; the message has the answer, and Lodia tries again. On `CopyDeleted` the message says what to mend. On a `ComponentCredential` Lodia may refuse the cluster's answer. |
 | `RefusedBeforeHold` | A webhook allows no dry run, so Lodia cannot try a new release of its own. Give the webhook `sideEffects: None` or `NoneOnDryRun`. |
-| `ObjectsControlledElsewhere` | Something else owns an object whose name Lodia needs. Delete it, unless a deleted cluster is just taking it along. |
+| `ObjectsControlledElsewhere` | Something else owns an object whose name Lodia needs. Delete it if nobody needs it; a deleted cluster's goes by itself. |
 | `WaitingForEndpoint` | The cluster has no address yet: see `LoadBalancerReady` or `RoutesReady`. |
 | `WaitingForCertificates` | See `CertificatesReady`. |
 | `WaitingForDatastore` | See `DatastoreReady`. |
 | `WaitingForAPIServer` | See `APIServerReady`. |
-| `WaitingForAccess` | See `AccessReady`, or the cluster's API does not answer Lodia. |
+| `WaitingForAccess` | See `AccessReady`, or the message: the cluster's API does not answer Lodia, or a write to the management cluster fails. |
 | `WaitingForTarget` | Lodia has not allowed the first start yet. If this stays, `Progressing` names a version this release does not run. |
-| `WaitingForBackup` | The restore waits for its `Backup`. If the message says there is none, or to restore another, create the cluster again with the right one. |
+| `WaitingForBackup` | The restore waits for its `Backup`. If there is none, or the message says so, create the cluster again from another. |
 | `DatastoreClassNotFound` | The class does not exist, or none is marked as default. A running etcd goes on. |
 | `SecretNotFound` | The Secret with the bucket's credentials is gone. Put it back. |
-| `NoBackupStore` | The class has [no bucket](../install/backups.md), so nothing is saved. |
-| `RestoreFailed` | This `Backup` cannot be restored. If the message names another bucket, create the cluster again with a class of its own for that bucket; otherwise from another `Backup`. |
-| `CAMissing` | [A CA key is lost](../runbooks/ca-key.md), and nothing that it signs is renewed. |
+| `NoBackupStore` | etcd has [no bucket](../install/backups.md), so nothing is saved. |
+| `RestoreFailed` | This `Backup` cannot be restored as it is. Do as the message says. |
+| `CAMissing` | [A CA key is lost](../runbooks/ca-key.md), and nothing it signs is renewed. |
 | `Failed` | A change stopped. Mend what the message quotes, and it goes on. A failed `Backup` stays failed: create another. |
 | `Completed` | It is done. |
 | `Issued` | It is valid. |
-| `ControlPlaneNotFound` | The cluster that this object names does not exist, or is not the one that it was made for. |
+| `ControlPlaneNotFound` | The cluster this object names does not exist, or is not the one it was made for. |
 | `PolicyNotEnforced` | Lodia's admission policies were missing or only seconds old. Create the object again. |
 
 ## CertificatesReady and CAValidityAcceptable
 
 | Reason | What it means, and what to do |
 |---|---|
-| `Issuing` | A certificate could not be written yet. Lodia tries again. |
+| `Issuing` | A certificate could not be written yet. The message says why; Lodia tries again. |
 | `CAExpired` | A CA has ended. [Rotate](../guides/rotate-credentials.md#when-the-nodes-have-to-join-again) the client CA and join the nodes again; for another see [its section](../runbooks/ca-key.md#without-a-copy). |
 | `SecretsControlledElsewhere` | As `ObjectsControlledElsewhere`, for Secrets: nothing is renewed meanwhile. |
 | `SecretUnreadable` | The encryption key or the ServiceAccount key [is lost or damaged](../runbooks/ca-key.md). |
-| `SecretsExist` | A cluster from a `Backup` takes over no Secret that it does not own. Before its first start, delete those that the message names. Later, [put them back](../runbooks/ca-key.md#put-a-secret-back) instead: without them its nodes are cut off. |
+| `SecretsExist` | A cluster from a `Backup` takes over no Secret it does not own. Before its first start, delete those the message names. Later, [put them back](../runbooks/ca-key.md#put-a-secret-back): without them its nodes are cut off. |
 | `Valid` | No CA ends within a year. |
 | `CAExpiring` | A CA ends within a year. [Rotate](../guides/rotate-credentials.md) the client CA; for another see [its section](../runbooks/ca-key.md#without-a-copy). |
 
@@ -96,7 +96,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | Reason | What it means, and what to do |
 |---|---|
 | `Bound` | The rights are there. |
-| `Binding` | The cluster has not confirmed them yet. |
+| `Binding` | The cluster has not confirmed them yet; the message says why. |
 
 ## DatastoreReady
 
@@ -105,12 +105,12 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | `Provisioning` | etcd is being made, or the message names what it lacks, such as [a certificate](../operate/troubleshooting.md#a-certificate-of-etcd-is-gone). If this stays, read the events and logs of its pods and of etcd-druid. |
 | `QuorumLost` | [Too few members work](../runbooks/etcd-quorum.md), so the API is down. A single member comes back by itself once its bucket answers. |
 | `MemberRestored` | A member lost its data, and the newest writes are gone, or all if the message says it started empty. [See that the rest restarted](../runbooks/etcd-quorum.md#4-after-a-restore-see-that-the-rest-restarted), or [replace the cluster](../guides/replace.md). |
-| `VolumesExist` | Disks that belong to another UID are in the way. If the management cluster was restored, they hold this cluster's data: keep them, and restore [its etcd](../operate/ca-keys.md#the-management-cluster-itself) instead. If they are of an earlier cluster with this name and unneeded, [delete them](../guides/delete.md#what-happens-to-the-data). |
+| `VolumesExist` | Disks of another UID are in the way. If the management cluster was restored, they hold this cluster's data: keep them, and restore [its etcd](../operate/ca-keys.md#the-management-cluster-itself). If they are an earlier cluster's and unneeded, [delete them](../guides/delete.md#what-happens-to-the-data). |
 | `DatastoreClassAmbiguous` | Several classes are marked as the default. Leave the mark on one. |
 | `Restoring` | The `Backup` is being copied in. |
 | `BackupNotFound` | This namespace has no such `Backup`. Create the cluster again with the right name. |
 | `BackupIncompatible` | The version, the address ranges or the quota differ from the `Backup`'s. Create the cluster again as the message says. |
-| `CAPredatesControlPlane` | The cluster's Secrets came back without its data. If every cluster says this, restore the management cluster's etcd. Create it again from a [`Backup`](../guides/replace.md), or put in [a new CA](../runbooks/ca-key.md#cakey-cluster) to start empty. |
+| `CAPredatesControlPlane` | The cluster's Secrets came back without its data. If the management cluster was lost, restore its etcd. Otherwise create this cluster again from a [`Backup`](../guides/replace.md), or put in [a new CA](../runbooks/ca-key.md#cakey-cluster) to start empty. |
 
 ## APIServerReady
 
@@ -118,16 +118,16 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 |---|---|
 | `Unavailable` | A component has no working pod. [See why](../operate/troubleshooting.md#a-pod-does-not-start). |
 | `ProgressDeadlineExceeded` | New pods are not ready after ten minutes; old ones may still work. [See why](../operate/troubleshooting.md#a-pod-does-not-start). |
-| `AuthenticationInvalid` | `apiServer.authentication` has an error, quoted in the message. The API server goes on with what it had, or without any provider if that no longer loads either. |
+| `AuthenticationInvalid` | `apiServer.authentication` has an error, quoted in the message. The API server goes on with what it had, or with no provider if that no longer loads. |
 | `DiscoveryUnsupported` | The cluster works, but its [public issuer](../guides/workload-identity.md) is not in use. |
-| `TooManyIssuers` | The cluster accepts ten issuers already, so the next change of issuer waits until the day in the message. |
+| `TooManyIssuers` | The cluster accepts ten issuers already, so the next change waits until the day in the message. |
 
 ## RoutesReady and LoadBalancerReady
 
 | Reason | What it means, and what to do |
 |---|---|
 | `Accepted` | The Gateway has taken every route. |
-| `GatewayNotFound` | The Gateway does not exist. Create it under the name that the cluster gives. |
+| `GatewayNotFound` | The Gateway does not exist. Create it under the name the cluster gives. |
 | `GatewayUnsupported` | The listener is missing, has another port or does not pass TLS through. If the Gateway API came after Lodia, restart Lodia. |
 | `RouteNotAccepted` | The Gateway has not taken a route. Often its listener does not allow this namespace. |
 | `HostnameConflict` | Another cluster or route, which the message names, was first. |
@@ -161,7 +161,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | `SourceExists` | You released it, but its source still exists. [Make it safe](../guides/replace.md#before-you-release-it) first, then delete the old one. If you only wanted to look, delete the new one. |
 | `Held`, `NodesSilent` | [Most nodes are silent](../runbooks/nodes-cut-off.md), and Lodia keeps their pods. |
 | `NotHeld` | The usual state. |
-| `HoldBlocked` | Most nodes are silent, but Lodia could not take the controller manager's Lease. |
+| `HoldBlocked` | Most nodes are silent, but Lodia could not take the controller manager's Lease: the message says why. |
 | `Disabled` | `health.holdControllerManager` is false. |
 | `TooManyNodes` | The nodes are past [`health.maxNodes`](configuration.md#clusters) or another bound the message names: Lodia counts none. |
 
@@ -179,9 +179,9 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | Reason | What it means, and what to do |
 |---|---|
 | `Idle` | Nothing changes or waits. |
-| `RollingOut` | Pods are being replaced or are missing: the message says whose, and what waits for etcd's. If this stays, read their events. |
-| `Upgrading` | The Kubernetes version is changing: the message says how far. |
-| `Maintaining` | A change that Lodia started is under way or being watched. |
+| `RollingOut` | Pods are being replaced or are missing: the message says whose, and what waits. If this stays, read their events. |
+| `Upgrading` | The Kubernetes version is changing: the message says how far, and what waits. |
+| `Maintaining` | A change Lodia started is under way or being watched. |
 | `WaitingForWindow` | A change waits for [the window](../guides/upgrade-kubernetes.md#maintenance-windows). |
 | `WaitingForReady` | A change waits until Lodia knows whether the cluster is `Ready`. |
 | `FleetLimit` | A change waits its turn behind [other clusters](../install/upgrade.md#how-it-reaches-your-clusters). |
@@ -212,8 +212,8 @@ So does a release, under `BackupFailed` of a single etcd.
 | `Copying` | The snapshot is being copied. |
 | `Rehearsing` | A pod restores the copy to check it. |
 | `Completed` | If the message says `not rehearsed`, [start a cluster from it](../guides/replace.md) to see it restore. |
-| `SealLost` | The object came back without its status, so its copy cannot be found. Use another `Backup`. |
-| `StoreMoved` | The class names another bucket now. Note where the message says the copy is, annotate the `Backup` with `lodia.io/keep-snapshots=true`, and delete the copy yourself. Naming the old bucket again would move every cluster on the class. |
+| `SealLost` | The object came back without its status or under a new UID, so it restores nothing. Use another `Backup`. If the management cluster was lost, restore [its etcd](../operate/ca-keys.md#the-management-cluster-itself). |
+| `StoreMoved` | The class names another bucket now. Note the copy's place in the message, annotate the `Backup` with `lodia.io/keep-snapshots=true`, and delete the copy yourself. Naming the old bucket again would move every cluster on the class. |
 | `Kept` | `lodia.io/keep-snapshots` keeps the copy, where the message says. |
 | `Deleted` | The copy is gone. |
 
@@ -225,6 +225,6 @@ So does a release, under `BackupFailed` of a single etcd.
 | `Preparing` | The new CA is added beside the old. |
 | `Prepared` | Both work until `status.distrustTime`. By then, ask for new kubeconfigs (`KubeconfigRequestCA`), or with `Revoke` and a grace join the nodes again. |
 | `Completing` | The old one is leaving. |
-| `RotationInProgress` | Another was running, so this rotation does nothing. Create it again later. |
-| `RecordLost` | Lodia no longer knows this rotation. Create another. |
+| `RotationInProgress` | Another is running, so this one does nothing. Create it again afterwards if still needed. |
+| `RecordLost` | Lodia has acted on it before, or on its original. Create another only if the credential still has to go. |
 | `AwaitingRelease` | No token comes until [you release](../guides/replace.md#before-you-release-it) the restored cluster and its source is gone. |

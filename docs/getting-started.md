@@ -17,6 +17,8 @@ kind create cluster --name lodia --kubeconfig lodia.kubeconfig
 export KUBECONFIG=$PWD/lodia.kubeconfig
 ```
 
+The commands below go by `KUBECONFIG`: set it again in a new shell, or they act on the cluster that your own kubeconfig points at.
+
 ## 2. Lodia
 
 ```sh

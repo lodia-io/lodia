@@ -7,7 +7,7 @@ description: "Runbook: the CA key of a hosted Kubernetes cluster is missing or u
 `CertificatesReady` says `CAMissing` or `SecretUnreadable`, and its message names the Secret.
 
 The cluster goes on working, but nothing that the lost CA signs is renewed, and no change of `spec` reaches its API server, controller manager or scheduler.
-Lodia does not make a new key by itself, because that would cut off everything that trusts the old one.
+Lodia makes no new key by itself.
 
 **Until the Secrets are back, restart no API server pod and drain no node under one.**
 A running pod may hold the last copy of a key.
@@ -54,8 +54,7 @@ Put back only what is missing: first `encryption-config`, then `sa-keys`, then t
 
 ## Without a copy
 
-Each of these makes files with the cluster's keys in the current folder.
-Delete them afterwards: whoever has them has the cluster.
+The steps below leave the cluster's keys in the current folder: delete them afterwards.
 
 ### encryption-config
 
@@ -97,7 +96,7 @@ kubectl -n team-a create secret generic prod-eu-sa-keys \
 Look into both files, then `put` them back.
 An empty one would reach the running pods, too, and replace the last copy.
 
-To start the container again, give it another name than `read`, in every line: under the old one the command does nothing.
+To start the container again, give it another name than `read` in every line, or the command does nothing.
 
 If no pod runs, only a new `sa-keys` helps.
 Every ServiceAccount token stops working.
@@ -118,6 +117,8 @@ put prod-eu-sa-keys.yaml
 The nodes stay.
 
 ### cakey-cluster
+
+If the management cluster was lost, make no new CA: restore [its etcd](../operate/ca-keys.md#the-management-cluster-itself).
 
 First set `spec.health.holdControllerManager: false`, or Lodia takes the cut-off nodes for a broken link and none can join.
 Then make a new CA.
@@ -163,13 +164,14 @@ kubectl -n team-a delete pod prod-eu-etcd-0 prod-eu-etcd-1
 
 ### cakey-kubeconfig-requests
 
-Lodia makes a new one by itself.
-Existing kubeconfigs work until they expire, and only a [rotation](../guides/rotate-credentials.md) ends them sooner.
+Lodia makes a new one itself, and only a [rotation](../guides/rotate-credentials.md) ends existing kubeconfigs before they expire.
 
 ### client-ca, together with the kubelet signer or cakey-client
 
 The running API servers publish the certificates that they trust.
-These commands keep the ones of the client CA, and leave out any that the cluster's administrators added.
+These commands keep those of the client CA, and leave out what the cluster's administrators added.
+If you put a new CA in `cakey-client`, not the one from before, skip them: its `tls.crt` is the `ca.crt`.
+Every node must then [join again](../guides/join-nodes.md): set `spec.health.holdControllerManager: false` until all have.
 If `cakey-cluster` is lost, too, run them before you make a new one:
 
 ```sh
@@ -195,8 +197,7 @@ for key in tls replaced; do
 grep -c 'BEGIN CERTIFICATE' root.crt ca.crt
 ```
 
-If either count is 0, stop: something was not read, and the errors say what.
-Mend that, such as a busy port 6443, and begin again in a new folder.
+If either count is 0, stop: mend what the errors say, such as a busy port 6443, and begin again in a new folder.
 Only if the cluster's API no longer answers, or Lodia's kubeconfig is gone or refused, [replace the cluster](../guides/replace.md) from a `Backup`.
 
 With both above 0, put the bundle back:
@@ -206,14 +207,12 @@ kubectl -n team-a create secret generic prod-eu-client-ca --from-file=ca.crt --d
 put prod-eu-client-ca.yaml
 ```
 
-Lodia then makes a missing kubelet signer by itself.
+Lodia then makes a missing kubelet signer itself.
 A missing `cakey-client` you rotate now, as above.
-The nodes stay.
 
 ## When the operator is down
 
-The cluster goes on.
-The tokens of its components last for six more days, or with a `service-account-max-token-expiration` below seven days for at least half of it.
+The tokens of the cluster's components last for six more days, or with a `service-account-max-token-expiration` below seven days for at least half of it.
 
 Nobody answers a `KubeconfigRequest`, so sign yourself what one would give you for a day:
 

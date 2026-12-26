@@ -596,10 +596,10 @@ func TestEveryFlagLodiaRendersIsRefusedMergedOrOverridden(t *testing.T) {
 	merged := map[string]bool{"enable-admission-plugins": true, "controllers": true, "api-audiences": true}
 	overridden := map[string]bool{"cluster-signing-duration": true}
 	const (
-		sets     = "Lodia sets this flag"
-		defaults = "Lodia relies on this flag's default"
-		conflict = "this flag conflicts with one Lodia sets"
-		ignored  = "kube-scheduler ignores this flag beside the configuration file Lodia passes"
+		sets     = "Lodia sets --%s itself"
+		defaults = "Lodia relies on the default of --%s"
+		conflict = "--%s conflicts with a flag that Lodia sets"
+		ignored  = "kube-scheduler ignores --%s beside the configuration file that Lodia passes"
 	)
 	components := map[string]struct {
 		alsoRefused map[string]string
@@ -630,6 +630,7 @@ func TestEveryFlagLodiaRendersIsRefusedMergedOrOverridden(t *testing.T) {
 			}
 		}
 		for flag, want := range flags {
+			want = fmt.Sprintf(want, flag)
 			spec := cp.Spec.DeepCopy()
 			c.set(spec, []lodiav1alpha1.Arg{{Name: flag, Value: new(lodiav1alpha1.FlagValue("set by the tenant"))}})
 			tenant := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "flags", Namespace: cp.Namespace}, Spec: *spec}
@@ -1001,7 +1002,7 @@ func TestAPredecessorsServiceIsNotWrittenOver(t *testing.T) {
 	testenv.Eventually(t, func() error {
 		c := meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady)
 		if c == nil || c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonObjectsControlledElsewhere ||
-			!strings.Contains(c.Message, "Service dev-kube-apiserver by ControlPlane dev (UID "+string(predecessor)+")") {
+			!strings.Contains(c.Message, "Service dev-kube-apiserver is controlled by ControlPlane dev (UID "+string(predecessor)+")") {
 			return fmt.Errorf("LoadBalancerReady is %+v, want the predecessor named", c)
 		}
 		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint)
@@ -1149,7 +1150,7 @@ func TestAnObjectAnotherControlPlaneKeepsIsLeftAloneAndEveryOtherIsWritten(t *te
 	testenv.Eventually(t, func() error {
 		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere)
 	})
-	if c := condition(t, cp); !strings.Contains(c.Message, "Deployment dev-kube-scheduler by ControlPlane prod (UID "+string(other)+")") {
+	if c := condition(t, cp); !strings.Contains(c.Message, "Deployment dev-kube-scheduler is controlled by ControlPlane prod (UID "+string(other)+")") {
 		t.Errorf("APIServerReady says %q", c.Message)
 	}
 	testenv.Eventually(t, func() error {
@@ -1309,7 +1310,7 @@ func TestAWaitOverWhatIsNotThereSaysSoAtTheObjectsGeneration(t *testing.T) {
 	}
 	testenv.Eventually(t, func() error {
 		return expectAt(cp, 2, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere,
-			"another owner keeps Deployment dev-kube-apiserver by ControlPlane dev (UID "+string(predecessor)+")"+untilItIsGone)
+			"Deployment dev-kube-apiserver is controlled by ControlPlane dev (UID "+string(predecessor)+")"+untilItIsGone)
 	})
 	if c := get(t, cp).Status.Components; c != nil {
 		t.Errorf("status.components is %+v from the predecessor's Deployment", c)

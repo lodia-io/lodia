@@ -12,6 +12,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/duration"
 	"k8s.io/utils/ptr"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -38,7 +39,7 @@ type maintenance struct {
 	takesSlot         bool
 	// Each is Progressing's message for a reason of its own.
 	unsupported, zone, failed, maintaining string
-	// waiting is Progressing itself, while a change waits its turn.
+	// waiting is Progressing itself while a change waits its turn, or ends its message where another reason comes first.
 	waiting *metav1.Condition
 	// note ends Progressing's message, whatever its reason.
 	note    string
@@ -166,19 +167,12 @@ func (f facts) maintain(c *change, ready *metav1.Condition) maintenance {
 	return m
 }
 
-func (m *maintenance) say(note string) {
-	if m.note != "" {
-		note = m.note + "; " + note
-	}
-	m.note = note
-}
-
 // grant goes by the rules of docs/decisions/release-by-grant.md, in their order.
 func (f facts) grant(m *maintenance, c *change, p pendingChanges, w *window, requested bool) {
 	cp := f.cp
 	// Rule 2.
 	if what := f.unrenderable(c.target); what != "" {
-		m.unsupported = fmt.Sprintf("operator revision %s does not run %s, of a minor outside %s; the ControlPlane stays at revision %s", f.revision, what, strings.Join(versions.Minors(), ", "), m.revision)
+		m.unsupported = fmt.Sprintf("operator revision %s runs only %s, and %s is none of them; the ControlPlane stays at revision %s", f.revision, strings.Join(versions.Minors(), ", "), what, m.revision)
 		return
 	}
 	inSlot := m.slotAcquireTime != nil
@@ -224,43 +218,33 @@ func (f facts) grant(m *maintenance, c *change, p pendingChanges, w *window, req
 	}
 	// Rule 7.
 	if notReady := readyForMaintenance(cp); notReady != nil {
-		reason, message := notReady.Reason, notReady.Message
+		reason, why := notReady.Reason, notReady.Message
 		if notReady.Status == metav1.ConditionUnknown {
 			// Ready's Unknown reasons, Reconciling and LatestGenerationNotObserved, say something else under False.
-			reason, message = lodiav1alpha1.ReasonWaitingForReady, fmt.Sprintf("Ready is Unknown: %s: %s", notReady.Reason, notReady.Message)
+			reason, why = lodiav1alpha1.ReasonWaitingForReady, fmt.Sprintf("Ready is Unknown: %s: %s", notReady.Reason, notReady.Message)
 		}
-		m.waiting = newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, reason, message)
+		m.waiting = newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, reason, p.describe(f)+" until the ControlPlane is Ready: "+why)
 		return
 	}
 	if stops := stopping(cp, []string{lodiav1alpha1.ReasonProgressDeadlineExceeded}, nil); stops != nil {
-		message := stops.Type
-		if stops.Message != "" {
-			message += ": " + stops.Message
-		}
-		m.waiting = newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, stops.Reason, message)
+		m.waiting = newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, stops.Reason, p.describe(f)+" until no rollout is past its deadline: "+named(stops))
 		return
 	}
 	// A roll that begins while a member is away, or between two members of another roll, can take a second one, and the quorum with it
 	// (docs/decisions/etcd-druid-assumptions.md).
 	// Only a ready member counts as updated, and while the count is unknown a roll may be about to begin.
 	// One member alone has no quorum to lose, and the pod of a removed one that cannot end would keep it from counting as updated.
-	// The note says so, since RollingOut hides m.waiting.
 	etcd := f.rollouts[Etcd].Count
 	members := ptr.Deref(etcd.DesiredReplicas, 0)
 	if members > 1 && ptr.Deref(etcd.UpdatedReplicas, 0) < members {
-		m.say(p.describe(f) + " until every member of etcd is ready and updated")
+		m.waiting = newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionTrue, lodiav1alpha1.ReasonRollingOut, p.describe(f)+" until every member of etcd is ready and updated")
 		return
 	}
 	// A release may restart etcd, a patch never does, and an edit of the class may be what mends the bucket.
 	if p.revision && p.class == noClass && f.aloneWithoutBucket() {
-		waits := fmt.Sprintf("%s until snapshots arrive in the bucket again, since an etcd of one member starts only while the bucket answers: mend the bucket, or give the annotation %s a new value to go on all the same",
-			p.describe(f), lodiav1alpha1.MaintainRequestedAtAnnotation)
-		// Upgrading hides m.waiting, too.
-		if c.upgrade != nil {
-			m.say(waits)
-			return
-		}
-		m.waiting = newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, lodiav1alpha1.ReasonBackupFailed, waits)
+		m.waiting = newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, lodiav1alpha1.ReasonBackupFailed,
+			fmt.Sprintf("%s until snapshots arrive in the bucket again, since an etcd of one member starts only while the bucket answers: mend the bucket, or give the annotation %s a new value to go on all the same",
+				p.describe(f), lodiav1alpha1.MaintainRequestedAtAnnotation))
 		return
 	}
 	// Rule 8.
@@ -421,7 +405,7 @@ func (f facts) settle(m *maintenance, c change, ready *metav1.Condition, granted
 	case ready.Status == metav1.ConditionTrue:
 		m.slotAcquireTime, m.settlingStartTime = nil, nil
 	default:
-		m.failed = fmt.Sprintf("Ready is not True %s after the change Lodia started rolled out: %s: %s", f.settling, ready.Reason, ready.Message)
+		m.failed = fmt.Sprintf("Ready is not True %s after the change Lodia started rolled out: %s: %s", duration.HumanDuration(f.settling), ready.Reason, ready.Message)
 	}
 }
 

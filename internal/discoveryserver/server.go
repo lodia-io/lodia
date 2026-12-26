@@ -281,7 +281,7 @@ func (s *Server) arrived(obj any) {
 	doc.resourceVersion = cm.ResourceVersion
 	if why != "" {
 		doc.pending, doc.served = nil, nil
-		s.Log.Warn("document refused", "configmap", cm.Name, "resourceVersion", cm.ResourceVersion, "reason", why)
+		s.Log.Warn("document refused", "configMap", cm.Name, "resourceVersion", cm.ResourceVersion, "reason", why)
 		return
 	}
 	doc.pending = &version{
@@ -351,7 +351,7 @@ func (s *Server) decide(ctx context.Context) {
 			doc.pending = nil
 			if why := discovery.Unchecked(policy, binding, v.created); why != "" {
 				doc.served = nil
-				s.Log.WarnContext(ctx, "document refused", "configmap", name, "resourceVersion", v.resourceVersion, "reason", "the write policy "+s.policyName+": "+why)
+				s.Log.WarnContext(ctx, "document refused", "configMap", name, "resourceVersion", v.resourceVersion, "reason", "the write policy "+s.policyName+": "+why)
 				continue
 			}
 			doc.served = v

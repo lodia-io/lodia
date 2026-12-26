@@ -28,10 +28,10 @@ func windowOf(cp *lodiav1alpha1.ControlPlane) (*window, error) {
 	case "":
 	// time.LoadLocation would take it for the operator's own zone.
 	case "Local":
-		err = fmt.Errorf("spec.maintenance.timeWindow.timeZone %s is not in the operator's zone database", spec.TimeZone)
+		err = fmt.Errorf("spec.maintenance.timeWindow.timeZone %s is no time zone that Lodia knows: write it like Europe/Kyiv", spec.TimeZone)
 	default:
 		if zone, err = time.LoadLocation(spec.TimeZone); err != nil {
-			err = fmt.Errorf("spec.maintenance.timeWindow.timeZone %s is not in the operator's zone database", spec.TimeZone)
+			err = fmt.Errorf("spec.maintenance.timeWindow.timeZone %s is no time zone that Lodia knows: write it like Europe/Kyiv", spec.TimeZone)
 		}
 	}
 	if err != nil {

@@ -1104,7 +1104,7 @@ func TestASecretAnotherOwnerKeepsIsNotUsed(t *testing.T) {
 			return err
 		}
 		for _, conditionType := range []string{lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ConditionAddonsApplied} {
-			if c := condition(t, cp, conditionType); c.Message != "Secret dev-ca-bundle is kept by ControlPlane dev with UID predecessor" {
+			if c := condition(t, cp, conditionType); c.Message != "Secret dev-ca-bundle is controlled by ControlPlane dev (UID predecessor)" {
 				return fmt.Errorf("%s says %q", conditionType, c.Message)
 			}
 		}

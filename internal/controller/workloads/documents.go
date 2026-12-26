@@ -145,8 +145,8 @@ func (p *Parts) publish(ctx context.Context, cp *lodiav1alpha1.ControlPlane, pas
 		}
 		pub.unserved = p.beingDeleted(unpublished, doc.Name)
 	case created(written).Before(&from):
-		pub.unserved = fmt.Sprintf("%s until ConfigMap %s/%s is written again after %s, %s after the ValidatingAdmissionPolicy %s, which guards their writes, and its binding were created",
-			unpublished, doc.Namespace, doc.Name, from.UTC().Format(time.RFC3339), publicdiscovery.PolicyGrace, name)
+		pub.unserved = fmt.Sprintf("%s until ConfigMap %s/%s is written again after %s: the one there may be older than its guard, the ValidatingAdmissionPolicy %s",
+			unpublished, doc.Namespace, doc.Name, from.UTC().Format(time.RFC3339), name)
 		pub.requeue = paced
 	default:
 		pub.waits = false

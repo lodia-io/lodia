@@ -545,7 +545,7 @@ func TestAHeldPassKeepsAddonsAppliedUnlessAWaitCoversWhatRuns(t *testing.T) {
 		c.repairs()
 	}
 
-	want := fmt.Sprintf("the %d objects the inventory lists are applied; the running operator revision %s is not granted yet", len(inventory), revision)
+	want := fmt.Sprintf("the %d objects the inventory lists are applied; this release of Lodia (operator revision %s) has not reached this cluster yet: Progressing says what it waits for", len(inventory), revision)
 	for _, reason := range []string{lodiav1alpha1.ReasonWaitingForAccess, lodiav1alpha1.ReasonWaitingForTarget, lodiav1alpha1.ReasonWaitingForEndpoint} {
 		setAddonsApplied(t, cp, metav1.ConditionFalse, reason, generation)
 		heldPass(t, cp)
@@ -569,7 +569,7 @@ func TestAHeldPassReadsTheRolloutOfWhatTheInventoryListsAndChangesNothingItCanno
 
 	heldPass(t, cp)
 	expectAt(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionTrue, lodiav1alpha1.ReasonAvailable, generation)
-	if c := condition(t, cp, lodiav1alpha1.ConditionAddonsAvailable); c.Message != "konnectivity-agent, kube-proxy are rolled out" {
+	if c := condition(t, cp, lodiav1alpha1.ConditionAddonsAvailable); c.Message != "rolled out: konnectivity-agent, kube-proxy" {
 		t.Errorf("AddonsAvailable says %q", c.Message)
 	}
 
@@ -908,7 +908,7 @@ func TestAHeldPassTriesARefusedUpdateUntilItsCauseIsGone(t *testing.T) {
 	}
 	admitConfigMap(t, admin, "kube-proxy")
 	heldPass(t, cp)
-	want := fmt.Sprintf("the %d objects the inventory lists are applied; the running operator revision %s is not granted yet", len(inventoryOf(t, admin)), revision)
+	want := fmt.Sprintf("the %d objects the inventory lists are applied; this release of Lodia (operator revision %s) has not reached this cluster yet: Progressing says what it waits for", len(inventoryOf(t, admin)), revision)
 	if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, want, generation); err != nil {
 		t.Error(err)
 	}
@@ -929,7 +929,7 @@ func TestAHeldPassReportsAnotherOwnersObjectThatTheInventoryLacksUntilItIsGone(t
 	}
 	deleteObject(t, admin, "ServiceAccount kube-system/coredns")
 	heldPass(t, cp)
-	want := fmt.Sprintf("the %d objects the inventory lists are applied; the running operator revision %s is not granted yet", len(inventory)-1, revision)
+	want := fmt.Sprintf("the %d objects the inventory lists are applied; this release of Lodia (operator revision %s) has not reached this cluster yet: Progressing says what it waits for", len(inventory)-1, revision)
 	if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, want, generation); err != nil {
 		t.Error(err)
 	}
@@ -999,7 +999,7 @@ func TestAHeldPassTriesARefusedNarrowingOfTheInventory(t *testing.T) {
 	}
 	admitConfigMap(t, admin, "lodia-inventory")
 	heldPass(t, cp)
-	want := "the tenant accepts by dry run every write of the running operator revision " + revision + ", which is not granted yet"
+	want := "the tenant accepts by dry run every write of this release of Lodia (operator revision " + revision + "), which has not reached this cluster yet: Progressing says what it waits for"
 	if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, want, taken); err != nil {
 		t.Error(err)
 	}

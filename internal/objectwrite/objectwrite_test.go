@@ -998,7 +998,7 @@ func TestATrialLeavesOneRefusalForEachReason(t *testing.T) {
 	const condition = lodiav1alpha1.ConditionAPIServerReady
 	const refused = "Refused: a dry run shows that the API server would refuse the next write of ConfigMap a, Deployment b: forbidden: denied by a policy"
 	const explained = "; a dry run shows that the API server would refuse the next write of the render of c: a field is empty"
-	const untried = "RefusedBeforeHold: the grant's write of ConfigMap d, ConfigMap e, ConfigMap f cannot be tried: admission webhook \"probe.lodia.io\" does not support dry run, admission webhook \"other.lodia.io\" does not support dry run"
+	const untried = "RefusedBeforeHold: the next write of ConfigMap d, ConfigMap e, ConfigMap f cannot be tried: admission webhook \"probe.lodia.io\" does not support dry run, admission webhook \"other.lodia.io\" does not support dry run"
 	unsupported := func(webhook string) error {
 		return apierrors.NewBadRequest("admission webhook \"" + webhook + "\" does not support dry run")
 	}

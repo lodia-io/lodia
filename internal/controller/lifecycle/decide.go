@@ -19,6 +19,7 @@ import (
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/workloads"
+	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/versions"
 )
@@ -141,7 +142,7 @@ func decide(f facts) *Decision {
 }
 
 func pausedProgressing(cp *lodiav1alpha1.ControlPlane) *metav1.Condition {
-	return newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, lodiav1alpha1.ReasonPaused, "spec.paused is true: Lodia reconciles nothing")
+	return newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, lodiav1alpha1.ReasonPaused, "spec.paused is true: only KubeconfigRequests and ComponentCredentials are served")
 }
 
 func deletingProgressing(cp *lodiav1alpha1.ControlPlane) *metav1.Condition {
@@ -499,7 +500,7 @@ func (f facts) takeBackup(c *change, next string) {
 	case ready == nil:
 		c.backup = fmt.Sprintf("the Backup %s has reported nothing yet", name)
 	case ready.Status == metav1.ConditionFalse && slices.Contains(backupFailures, ready.Reason):
-		c.backupFailed = fmt.Sprintf("the Backup %s: %s: %s; delete it and Lodia takes another", name, ready.Reason, ready.Message)
+		c.backupFailed = fmt.Sprintf("Backup %s is %s: %s; delete it, and Lodia takes another", name, ready.Reason, restore.Why(ready))
 	default:
 		c.backup = fmt.Sprintf("the Backup %s: %s: %s", name, ready.Reason, ready.Message)
 	}
@@ -613,6 +614,12 @@ func (c change) progressing(f facts, m maintenance) *metav1.Condition {
 	condition := c.reason(f, m)
 	if m.note != "" {
 		condition.Message += "; " + m.note
+	}
+	if m.zone != "" && condition.Reason != lodiav1alpha1.ReasonTimeZoneUnsupported {
+		condition.Message += "; " + m.zone
+	}
+	if m.waiting != nil && condition != m.waiting {
+		condition.Message += "; " + m.waiting.Message
 	}
 	return condition
 }

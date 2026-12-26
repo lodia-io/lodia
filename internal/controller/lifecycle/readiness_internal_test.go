@@ -108,7 +108,7 @@ func TestReadyNamesEveryOtherInputInTrouble(t *testing.T) {
 	for _, conditionType := range readiness(cp) {
 		cp.Status.Conditions = append(cp.Status.Conditions, metav1.Condition{Type: conditionType, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, ObservedGeneration: 3})
 	}
-	const wait = "dev-encryption-config holds the keys of Backup a-1 with UID 1, and the Backup of that name now has UID 2; Lodia checks the Backup's UID and not its keys, and waits while the Backup of that name exists, until status.restore names UID 1; DatastoreReady says how the restore goes"
+	const wait = "Secret dev-encryption-config holds the keys of Backup a-1 (UID 1), and a Backup created since has the name (UID 2): Lodia waits until the restore of the first is done, or the second is gone; DatastoreReady says how the restore goes"
 	meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionCertificatesReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForBackup, Message: wait, ObservedGeneration: 3})
 	meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonRestoreFailed, Message: "the restored etcd lacks the seal of Backup a-1", ObservedGeneration: 3})
 	meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "ClusterRoleBinding lodia:operator is refused", ObservedGeneration: 3})

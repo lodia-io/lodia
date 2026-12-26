@@ -36,11 +36,12 @@ type entry struct {
 	Name      string `json:"name"`
 }
 
+// String is on one line, whatever the tenant's administrator writes into the inventory.
 func (e entry) String() string {
 	if e.Namespace == "" {
-		return e.Kind + " " + e.Name
+		return apistatus.Line(e.Kind + " " + e.Name)
 	}
-	return e.Kind + " " + e.Namespace + "/" + e.Name
+	return apistatus.Line(e.Kind + " " + e.Namespace + "/" + e.Name)
 }
 
 // id is e without its version, for a key.
@@ -164,7 +165,11 @@ func (o foreignObject) owners() string {
 	if len(o.managers.names) == 0 {
 		return "it has no field manager"
 	}
-	named := "its field managers are " + strings.Join(o.managers.names, ", ")
+	names := make([]string, 0, len(o.managers.names))
+	for _, name := range o.managers.names {
+		names = append(names, apistatus.Line(name))
+	}
+	named := "its field managers are " + strings.Join(names, ", ")
 	if more := o.managers.more(); more > 0 {
 		named += fmt.Sprintf(" and %d more entries", more)
 	}

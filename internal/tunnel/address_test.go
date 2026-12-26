@@ -182,8 +182,10 @@ func TestAddressRefusesAnOnLinkAddressNamingTheInterface(t *testing.T) {
 			k := &fakeKernel{addresses: tc.addresses, routes: tc.routes}
 			a := NewAddress(netip.MustParseAddr(tc.ip), k, discardLog())
 			err := a.Run(context.Background())
-			if err == nil || !strings.Contains(err.Error(), tc.iface) {
-				t.Fatalf("Run returned %v, want it to name %s", err, tc.iface)
+			for _, name := range []string{tc.ip, tc.iface, "apiServer.advertiseAddress"} {
+				if err == nil || !strings.Contains(err.Error(), name) {
+					t.Fatalf("Run returned %v, want it to name %s", err, name)
+				}
 			}
 			if len(k.added) != 0 || len(k.deleted) != 0 {
 				t.Fatalf("wrote on a refusal: added %v, deleted %v", k.added, k.deleted)
@@ -371,7 +373,7 @@ func TestAFailedReassertIsLoggedAndRetried(t *testing.T) {
 	k.mu.Lock()
 	k.remove(heldV4)
 	k.mu.Unlock()
-	eventually(t, "the failure in the log", func() bool { return logs.count("re-assert failed") == 1 })
+	eventually(t, "the failure in the log", func() bool { return logs.count("could not put the address back on lo") == 1 })
 	eventually(t, "the retry", func() bool { return k.holds(heldV4) })
 }
 

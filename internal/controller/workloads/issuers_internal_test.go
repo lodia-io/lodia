@@ -702,7 +702,7 @@ func TestAnIssuerStepSaysWhatItWaitsFor(t *testing.T) {
 	stored := apiServerAt([]string{wURL, sURL}, running)
 	stored.Status.TerminatingReplicas = new(int32(2))
 	second := planIssuers(issuerInputs{status: []lodiav1alpha1.ServiceAccountIssuer{{URL: wURL}, {URL: sURL}}, stored: stored, wanted: wURL, unset: defaultURL, revision: running, now: start})
-	want := []metav1.Condition{{Message: issuerNote + " " + wURL + " signs once kube-apiserver has rolled out on every replica, and 2 replicas of an older template terminate"}}
+	want := []metav1.Condition{{Message: issuerNote + " " + wURL + " signs once kube-apiserver has rolled out on every replica, and pods of an older template still terminate (2)"}}
 	if got := second.notes(cp, second.left(stored), stored, nil); !slices.Equal(got, want) {
 		t.Errorf("on the second step the notes are %+v, want %+v", got, want)
 	}
@@ -726,7 +726,7 @@ func TestTheNoteOfJWTAuthenticatorsKeptOutNamesTheIssuerThatKeepsThemOut(t *test
 	stored.Status.TerminatingReplicas = new(int32(1))
 	status := []lodiav1alpha1.ServiceAccountIssuer{{URL: sURL}, {URL: wURL, StoppedSigningTime: new(metav1.NewTime(start.Add(-time.Hour)))}}
 	p := planIssuers(issuerInputs{status: status, stored: stored, wanted: sURL, unset: defaultURL, jwt: []string{wURL}, revision: running, now: start})
-	want := []metav1.Condition{{Message: issuerNote + " " + wURL + " keeps out the JWT authenticators of spec.apiServer.authentication with that issuer until no replica of the API server accepts it, and 1 replicas of an older template terminate"}}
+	want := []metav1.Condition{{Message: issuerNote + " " + wURL + " keeps out the JWT authenticators of spec.apiServer.authentication with that issuer until no replica of the API server accepts it, and pods of an older template still terminate (1)"}}
 	if got := p.notes(cp, p.left(stored), stored, []string{wURL}); !slices.Equal(got, want) {
 		t.Errorf("the notes are %+v, want %+v", got, want)
 	}

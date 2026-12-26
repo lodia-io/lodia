@@ -6,6 +6,7 @@ package tenant
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -85,8 +86,12 @@ func TestTheRefusalNamesTheObjectsOfAnotherOwnerBesideTheRefusedOnes(t *testing.
 	}
 	refused := []*failure{{entry: configMap, reason: lodiav1alpha1.ReasonRefused, verdict: "is refused by the tenant's API server: kept out"}}
 	many := make([]foreignObject, 0, 12)
+	firstTen := make([]string, 0, 10)
 	for i := range 12 {
 		many = append(many, other(fmt.Sprintf("o-%02d", i)))
+		if i < 10 {
+			firstTen = append(firstTen, fmt.Sprintf("ServiceAccount kube-system/o-%02d exists and is not Lodia's: its field managers are kubectl-create", i))
+		}
 	}
 	for _, c := range []struct {
 		name     string
@@ -99,18 +104,31 @@ func TestTheRefusalNamesTheObjectsOfAnotherOwnerBesideTheRefusedOnes(t *testing.
 			"ServiceAccount kube-system/coredns exists and is not Lodia's: its field managers are kubectl-create; delete it or disable the addon"},
 		{"a refused one and two of another owner", refused, []foreignObject{other("coredns"), other("kube-proxy")}, lodiav1alpha1.ReasonRefused,
 			refusedOne + "; ServiceAccount kube-system/coredns exists and is not Lodia's: its field managers are kubectl-create; ServiceAccount kube-system/kube-proxy exists and is not Lodia's: its field managers are kubectl-create; delete them or disable their addons"},
+		{"one that no addon takes along", nil, []foreignObject{other("konnectivity-agent")}, lodiav1alpha1.ReasonObjectsControlledElsewhere,
+			"ServiceAccount kube-system/konnectivity-agent exists and is not Lodia's: its field managers are kubectl-create; delete it"},
+		{"one beside an addon's", nil, []foreignObject{other("apiserver-proxy"), other("coredns")}, lodiav1alpha1.ReasonObjectsControlledElsewhere,
+			"ServiceAccount kube-system/coredns exists and is not Lodia's: its field managers are kubectl-create; delete it or disable the addon; ServiceAccount kube-system/apiserver-proxy exists and is not Lodia's: its field managers are kubectl-create; delete it"},
 		{"twelve of another owner", nil, many, lodiav1alpha1.ReasonObjectsControlledElsewhere,
-			"ServiceAccount kube-system/o-00 exists and is not Lodia's: its field managers are kubectl-create; ServiceAccount kube-system/o-01"},
+			strings.Join(firstTen, "; ") + "; delete them; 2 more objects are another owner's"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got := refusal(&lodiav1alpha1.ControlPlane{}, lodiav1alpha1.ConditionAddonsApplied, c.failures, c.others, nil)
-			if got.Status != metav1.ConditionFalse || got.Reason != c.reason || !strings.HasPrefix(got.Message, c.want) {
+			if got.Status != metav1.ConditionFalse || got.Reason != c.reason || got.Message != c.want {
 				t.Errorf("the refusal is %s %s %q, want False %s %q", got.Status, got.Reason, got.Message, c.reason, c.want)
 			}
 		})
 	}
-	if got := refusal(&lodiav1alpha1.ControlPlane{}, lodiav1alpha1.ConditionAddonsApplied, nil, many, nil).Message; !strings.HasSuffix(got, "ServiceAccount kube-system/o-09 exists and is not Lodia's: its field managers are kubectl-create; 2 more objects are another owner's; delete them or disable their addons") {
-		t.Errorf("the refusal of twelve objects of another owner says %q", got)
+}
+
+func TestTheObjectsThatGoWithADisabledAddonAreKnownByName(t *testing.T) {
+	cp := gatewayControlPlane("240.0.0.1")
+	enabled := entriesOf(rendered(t, cp))
+	cp.Spec.Addons = &lodiav1alpha1.Addons{KubeProxy: &lodiav1alpha1.KubeProxy{Enabled: new(false)}, CoreDNS: &lodiav1alpha1.CoreDNS{Enabled: new(false)}}
+	disabled := entriesOf(rendered(t, cp))
+	for _, e := range enabled {
+		if got, want := slices.Contains(goingWithAddons, e.Name), !contains(disabled, e); got != want {
+			t.Errorf("%s goes with a disabled addon: %t, want %t", e, got, want)
+		}
 	}
 }
 

@@ -293,6 +293,11 @@ func TestTheHealthSettingsAreCheckedBeforeTheManagerStarts(t *testing.T) {
 		{name: "a zero period", content: "health:\n  period: 0s\n", refused: "health.period"},
 		{name: "a negative period", content: "health:\n  period: -5s\n", refused: "health.period"},
 		{name: "the shortest period that fits", content: "health:\n  period: 1ms\n"},
+		{name: "a period that leaves no silentAfter, beside the default one", content: "health:\n  period: 10s\n", refused: "health.period is 10s, want less than 8.6s"},
+		{name: "the same beside a silentAfter past one period and the renewals", content: "health:\n  period: 10s\n  silentAfter: 21s\n", refused: "health.period is 10s, want less than 8.6s"},
+		{name: "the same beside a silentAfter within the grace period's margin", content: "health:\n  period: 10s\n  silentAfter: 17.6s\n", refused: "health.period is 10s, want less than 8.6s"},
+		{name: "the shortest period that leaves none", content: "health:\n  period: 8.6s\n  silentAfter: 19s\n", refused: "health.period is 8.6s, want less than 8.6s"},
+		{name: "a period just below it, beside the silentAfter that it leaves", content: "health:\n  period: 8.599s\n  silentAfter: 19s\n"},
 
 		{name: "a zero releaseAfter", content: "health:\n  releaseAfter: 0s\n", refused: "health.releaseAfter"},
 		{name: "a negative releaseAfter", content: "health:\n  releaseAfter: -1m\n", refused: "health.releaseAfter"},
@@ -311,20 +316,18 @@ func TestTheHealthSettingsAreCheckedBeforeTheManagerStarts(t *testing.T) {
 		{name: "a nodeLeaseFailureFraction that rounds up above one half", content: "health:\n  nodeLeaseFailureFraction: 0.5006\n", holds: 501},
 		{name: "a nodeLeaseFailureFraction of 1", content: "health:\n  nodeLeaseFailureFraction: 1\n", holds: 1000},
 		{name: "a nodeLeaseFailureFraction that rounds down to 1", content: "health:\n  nodeLeaseFailureFraction: 1.0004\n", holds: 1000},
-		{name: "a nodeLeaseFailureFraction above 1", content: "health:\n  nodeLeaseFailureFraction: 1.001\n", refused: "health.nodeLeaseFailureFraction"},
+		{name: "a nodeLeaseFailureFraction above 1", content: "health:\n  nodeLeaseFailureFraction: 1.001\n", refused: "health.nodeLeaseFailureFraction is 1.001, want more than 0.5 and at most 1"},
 
 		{name: "a silentAfter of one period and the renewals", content: "health:\n  silentAfter: 15.4s\n", refused: "health.silentAfter"},
 		{name: "a silentAfter just above them", content: "health:\n  silentAfter: 15.401s\n"},
 		{name: "the same at a period of 6s", content: "health:\n  period: 6s\n  silentAfter: 16.4s\n", refused: "health.silentAfter"},
 		{name: "just above it at a period of 6s", content: "health:\n  period: 6s\n  silentAfter: 16.401s\n"},
 		{name: "a zero silentAfter", content: "health:\n  silentAfter: 0s\n", refused: "health.silentAfter"},
-		{name: "values whose sum wraps past the longest duration", content: "health:\n  silentAfter: 2562047h47m\n  period: 2562047h47m10s\n", refused: "grace period"},
-		{name: "a period past the grace period", content: "health:\n  period: 61s\n", refused: "grace period"},
-		{name: "a silentAfter past the grace period", content: "health:\n  silentAfter: 61s\n", refused: "grace period"},
+		{name: "a silentAfter that with the period wraps past the longest duration", content: "health:\n  silentAfter: 2562047h47m16s\n", refused: "want at most 22.6s"},
 
 		{name: "a margin of exactly the grace period", content: "health:\n  silentAfter: " + edge.String() + "\n"},
-		{name: "a millisecond over the grace period", content: "health:\n  silentAfter: " + (edge + time.Millisecond).String() + "\n", refused: "node monitor grace period"},
-		{name: "a period that tips it over", content: "health:\n  period: 5.001s\n  silentAfter: " + edge.String() + "\n", refused: "node monitor grace period"},
+		{name: "a millisecond over the grace period", content: "health:\n  silentAfter: " + (edge + time.Millisecond).String() + "\n", refused: "want at most 22.6s"},
+		{name: "a period that tips it over", content: "health:\n  period: 5.001s\n  silentAfter: " + edge.String() + "\n", refused: "want at most 22.599s"},
 		{name: "a period that leaves it under", content: "health:\n  period: 4.999s\n  silentAfter: " + edge.String() + "\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -385,9 +388,9 @@ func TestANetworkSectionThatWouldCutOrOpenThePodsRefusesToStart(t *testing.T) {
 		{"a key of a rule", "network:\n  storeEgress:\n  - too: []\n", `"network.storeEgress[0].too"`},
 		{"no DNS ports", "network:\n  dnsPorts: []\n", "network.dnsPorts"},
 		{"no management API ports", "network:\n  managementAPIPorts: []\n", "network.managementAPIPorts"},
-		{"an empty rule", "network:\n  apiServerEgress: [{}]\n", "network.apiServerEgress[0] has no peer and no port"},
-		{"a rule of no peers and no ports", "network:\n  storeEgress:\n  - ports: [{port: 7070}]\n  - to: []\n    ports: []\n", "network.storeEgress[1] has no peer and no port"},
-		{"a rule of no peer and a port without a number", "network:\n  apiServerEgress:\n  - ports: [{protocol: TCP}]\n", "network.apiServerEgress[0] has no peer and no port"},
+		{"an empty rule", "network:\n  apiServerEgress: [{}]\n", "network.apiServerEgress[0] would admit every address"},
+		{"a rule of no peers and no ports", "network:\n  storeEgress:\n  - ports: [{port: 7070}]\n  - to: []\n    ports: []\n", "network.storeEgress[1] would admit every address"},
+		{"a rule of no peer and a port without a number", "network:\n  apiServerEgress:\n  - ports: [{protocol: TCP}]\n", "network.apiServerEgress[0] would admit every address"},
 		{"an empty blocked CIDR", "network:\n  blockCIDRs: [\"\"]\n", "network.blockCIDRs[0]"},
 		{"a blocked CIDR that is none", "network:\n  blockCIDRs: [10.0.0.0]\n", "10.0.0.0"},
 		{"an IPv4 /0 in apiServerEgress", "network:\n  apiServerEgress:\n  - to:\n    - ipBlock:\n        cidr: 0.0.0.0/0\n", "network.apiServerEgress[0].to[0].ipBlock.cidr is 0.0.0.0/0"},
@@ -397,7 +400,7 @@ func TestANetworkSectionThatWouldCutOrOpenThePodsRefusesToStart(t *testing.T) {
 		{"an except in storeEgress", "network:\n  storeEgress:\n  - to:\n    - ipBlock:\n        cidr: 10.0.0.0/8\n        except: [10.1.0.0/16]\n", "network.storeEgress[0].to[0].ipBlock.except"},
 		{"a CIDR that is none in a rule", "network:\n  storeEgress:\n  - to:\n    - ipBlock:\n        cidr: store\n", "network.storeEgress[0].to[0].ipBlock.cidr"},
 		{"a blocked CIDR with a leading zero", "network:\n  blockCIDRs: [010.0.0.0/8]\n", "010.0.0.0/8"},
-		{"an IPv4-mapped blocked CIDR", "network:\n  blockCIDRs: [\"::ffff:10.0.0.0/104\"]\n", "network.blockCIDRs[0] is ::ffff:10.0.0.0/104, an IPv4-mapped IPv6 prefix: blocking it would leave IPv4-mapped prefixes in public networks"},
+		{"an IPv4-mapped blocked CIDR", "network:\n  blockCIDRs: [\"::ffff:10.0.0.0/104\"]\n", "network.blockCIDRs[0] is ::ffff:10.0.0.0/104, an IPv4-mapped IPv6 prefix"},
 		{"bits beyond the prefix in apiServerEgress", "network:\n  apiServerEgress:\n  - to:\n    - ipBlock:\n        cidr: 10.0.0.1/8\n", "network.apiServerEgress[0].to[0].ipBlock.cidr is 10.0.0.1/8, with bits set beyond its prefix length, which a management API server of 1.36 or later refuses in a NetworkPolicy: write 10.0.0.0/8"},
 		{"a leading zero in apiServerEgress", "network:\n  apiServerEgress:\n  - to:\n    - ipBlock:\n        cidr: 10.0.0.0/08\n", "network.apiServerEgress[0].to[0].ipBlock.cidr"},
 		{"an IPv4-mapped address in apiServerEgress", "network:\n  apiServerEgress:\n  - to:\n    - ipBlock:\n        cidr: \"::ffff:10.0.0.0/104\"\n", "network.apiServerEgress[0].to[0].ipBlock.cidr is ::ffff:10.0.0.0/104, an IPv4-mapped IPv6 address"},
@@ -415,7 +418,7 @@ func TestANetworkSectionThatWouldCutOrOpenThePodsRefusesToStart(t *testing.T) {
 
 func TestARuleWithPortsAndNoPeerIsTheAdviceForEveryAddress(t *testing.T) {
 	_, err := load(t, "network:\n  storeEgress:\n  - to:\n    - ipBlock:\n        cidr: 0.0.0.0/0\n")
-	if err == nil || !strings.Contains(err.Error(), "ports and no peer, which admits any address on its ports") {
+	if err == nil || !strings.Contains(err.Error(), "leave the peer out and name ports") {
 		t.Errorf("a /0 gives %v, want the advice of a rule with ports and no peer", err)
 	}
 }
@@ -457,8 +460,8 @@ func TestDefaultResourcesThatPodsOrTheMergeWouldRefuseRefuseToStart(t *testing.T
 		{"a resource name", "requests: {nvidia.com/gpu: 1}", "defaults.resources.etcd.requests.nvidia.com/gpu: a control plane container takes cpu, memory and ephemeral-storage alone"},
 		{"a negative request", "requests: {memory: -1Mi}", "defaults.resources.etcd.requests.memory is -1Mi: a quantity cannot be negative"},
 		{"a negative limit", "limits: {memory: -1Mi}", "defaults.resources.etcd.limits.memory is -1Mi: a quantity cannot be negative"},
-		{"a request above its limit", "requests: {memory: 2Gi}\n      limits: {memory: 1Gi}", "defaults.resources.etcd.requests.memory is 2Gi, above its limit 1Gi"},
-		{"a CPU limit", "limits: {cpu: \"2\"}", "defaults.resources.etcd.limits.cpu is set: Lodia sets no CPU limit"},
+		{"a request above its limit", "requests: {memory: 2Gi}\n      limits: {memory: 1Gi}", "defaults.resources.etcd.requests.memory is 2Gi, above its limit of 1Gi"},
+		{"a CPU limit", "limits: {cpu: \"2\"}", "defaults.resources.etcd.limits.cpu is set, and Lodia sets no CPU limits"},
 		{"a zero ephemeral-storage limit", "limits: {ephemeral-storage: \"0\"}", "defaults.resources.etcd.limits.ephemeral-storage is zero"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

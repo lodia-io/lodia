@@ -173,8 +173,8 @@ type tenant struct {
 	promotion  time.Time
 	// What the run records under replacedKey.
 	replacedSigners, replacedRequestCAs []*x509.Certificate
-	// signerWithoutBundle is the etcd generation of a tenant that has lost both its kubelet signer and its client CA bundle.
-	signerWithoutBundle int
+	// signerWithoutBundle says that a tenant that has run has lost both its kubelet signer and its client CA bundle.
+	signerWithoutBundle bool
 	// bundleFound says that the run has found the client CA bundle, and not that it wrote it again.
 	clientRotation, requestRotation rotation
 	bundleFound                     bool
@@ -611,7 +611,7 @@ func (r *Part) clientCAs(ctx context.Context, t *tenant) error {
 	if trusted, _ := certs.ParseCerts(data(bundle, lodiav1alpha1.CACertKey)); len(trusted) == 0 && signer == nil {
 		// The pods still use a signer that no Secret names, so none of the three is written
 		// (docs/decisions/lost-keys-are-put-back.md).
-		if t.signerWithoutBundle = t.controlledEtcdGeneration(); t.signerWithoutBundle > 0 {
+		if t.signerWithoutBundle = t.controlledEtcdGeneration() > 0; t.signerWithoutBundle {
 			return nil
 		}
 	}
@@ -1192,30 +1192,30 @@ func (r *Part) backupKeys(ctx context.Context, t *tenant) error {
 		}
 		if restored != (lodiav1alpha1.RestoreStatus{}) {
 			if uid != string(restored.BackupRef.UID) {
-				t.waitingForBackup = fmt.Sprintf("%s holds the keys of Backup %s with UID %s, and the restore was of UID %s, whose keys the restored data needs; restore another Backup",
+				t.waitingForBackup = fmt.Sprintf("Secret %s holds the keys of Backup %s (UID %s), and the restored data needs those of UID %s; create the ControlPlane again from another Backup",
 					s.Name, name, uid, restored.BackupRef.UID)
 			}
 			return nil
 		}
 		if backup.UID != "" && string(backup.UID) != uid {
-			t.waitingForBackup = fmt.Sprintf("%s holds the keys of Backup %s with UID %s, and the Backup of that name now has UID %s; Lodia checks the Backup's UID and not its keys, and waits while the Backup of that name exists, until status.restore names UID %s; DatastoreReady says how the restore goes",
-				s.Name, name, uid, backup.UID, uid)
+			t.waitingForBackup = fmt.Sprintf("Secret %s holds the keys of Backup %s (UID %s), and a Backup created since has the name (UID %s): Lodia waits until the restore of the first is done, or the second is gone; DatastoreReady says how the restore goes",
+				s.Name, name, uid, backup.UID)
 		}
 		return nil
 	}
 	ready := meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionReady)
 	switch {
 	case restored != (lodiav1alpha1.RestoreStatus{}) && backup.UID == "":
-		t.waitingForBackup = fmt.Sprintf("Backup %s with UID %s, which the restore was of, is gone, and its keys with it; restore another Backup", name, restored.BackupRef.UID)
+		t.waitingForBackup = fmt.Sprintf("Backup %s (UID %s), which was restored, is gone, and the keys of the restored data with it; create the ControlPlane again from another Backup", name, restored.BackupRef.UID)
 		return nil
 	case restored != (lodiav1alpha1.RestoreStatus{}) && backup.UID != restored.BackupRef.UID:
-		t.waitingForBackup = fmt.Sprintf("Backup %s has UID %s, and the restore was of UID %s, whose keys the restored data needs; restore another Backup", name, backup.UID, restored.BackupRef.UID)
+		t.waitingForBackup = fmt.Sprintf("Backup %s is a new one (UID %s), and the restored data needs the keys of UID %s; create the ControlPlane again from another Backup", name, backup.UID, restored.BackupRef.UID)
 		return nil
 	case backup.UID == "":
 		t.waitingForBackup = "no Backup " + name
 		return nil
 	case restore.Failed(backup, ready):
-		t.restoreFailed = fmt.Sprintf("Backup %s is %s: %s; restore another Backup", name, ready.Reason, ready.Message)
+		t.restoreFailed = restore.Unusable(backup, ready)
 		return nil
 	case ready == nil:
 		t.waitingForBackup = "Backup " + name + " has no Ready yet"
@@ -1231,12 +1231,12 @@ func (r *Part) backupKeys(ctx context.Context, t *tenant) error {
 		return fmt.Errorf("read Secret %s: %w", keys, err)
 	}
 	if !metav1.IsControlledBy(s, backup) || !isImmutable(s) {
-		t.waitingForBackup = keys + " does not exist, or is not Backup " + name + "'s"
+		t.waitingForBackup = fmt.Sprintf("Secret %s, the keys of Backup %s, does not exist or is not that Backup's; create the ControlPlane again from another Backup", keys, name)
 		return nil
 	}
 	cfg, ok := readEncryptionConfig(s.Data[lodiav1alpha1.EncryptionConfigKey])
 	if !ok {
-		t.restoreFailed = fmt.Sprintf("%s, the keys of Backup %s, cannot be read, and nothing writes them again; restore another Backup", keys, name)
+		t.restoreFailed = fmt.Sprintf("Secret %s, the keys of Backup %s, cannot be read, and nothing writes them again; create the ControlPlane again from another Backup", keys, name)
 		return nil
 	}
 	t.backupProviders, t.backupUID = cfg.Resources[0].Providers, backup.UID

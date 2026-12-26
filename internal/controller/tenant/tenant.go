@@ -328,9 +328,9 @@ func (r *Reconciler) hold(ctx context.Context, cp, stored *lodiav1alpha1.Control
 	// Else a wait over a healthy render, as a restart of the API server leaves, would last until the grant, and so would a refusal that no dry run finds.
 	case whole && (refusing || applied.Status == metav1.ConditionFalse && strings.HasPrefix(applied.Reason, "WaitingFor")):
 		found = new(at(newCondition(cp, applied.Type, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied,
-			fmt.Sprintf("the %d objects the inventory lists are applied; the running operator revision %s is not granted yet", len(listed), r.Revision)), applied.ObservedGeneration))
+			fmt.Sprintf("the %d objects the inventory lists are applied; this release of Lodia (operator revision %s) has not reached this cluster yet: Progressing says what it waits for", len(listed), r.Revision)), applied.ObservedGeneration))
 	case trying && refusing:
-		accepted := "the tenant accepts by dry run every write of the running operator revision " + r.Revision + ", which is not granted yet"
+		accepted := "the tenant accepts by dry run every write of this release of Lodia (operator revision " + r.Revision + "), which has not reached this cluster yet: Progressing says what it waits for"
 		if applied.Status == metav1.ConditionTrue {
 			found = new(at(newCondition(cp, applied.Type, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, accepted), applied.ObservedGeneration))
 		} else {
@@ -402,18 +402,20 @@ func refusal(cp *lodiav1alpha1.ControlPlane, conditionType string, failures []*f
 		parts = append(parts, named...)
 	}
 	if len(others) > 0 {
-		named := make([]string, 0, maxForeign+1)
+		var ofAddons, ofNone []string
 		for _, o := range others[:min(len(others), maxForeign)] {
-			named = append(named, o.String()+" exists and is not Lodia's: "+o.owners())
+			named := o.String() + " exists and is not Lodia's: " + o.owners()
+			if slices.Contains(goingWithAddons, o.Name) {
+				ofAddons = append(ofAddons, named)
+			} else {
+				ofNone = append(ofNone, named)
+			}
 		}
-		ending := "; delete it or disable the addon"
-		if len(others) > 1 {
-			ending = "; delete them or disable their addons"
-		}
+		parts = append(parts, ordering(ofAddons, "delete it or disable the addon", "delete them or disable their addons")...)
+		parts = append(parts, ordering(ofNone, "delete it", "delete them")...)
 		if more := len(others) - maxForeign; more > 0 {
-			named = append(named, fmt.Sprintf("%d more objects are another owner's", more))
+			parts = append(parts, fmt.Sprintf("%d more objects are another owner's", more))
 		}
-		parts = append(parts, strings.Join(named, "; ")+ending)
 	}
 	if len(tried) > 0 {
 		named := make([]string, 0, maxRefused+1)
@@ -431,6 +433,16 @@ func refusal(cp *lodiav1alpha1.ControlPlane, conditionType string, failures []*f
 		reason = lodiav1alpha1.ReasonObjectsControlledElsewhere
 	}
 	return newCondition(cp, conditionType, metav1.ConditionFalse, reason, strings.Join(parts, "; "))
+}
+
+func ordering(named []string, one, many string) []string {
+	switch len(named) {
+	case 0:
+		return nil
+	case 1:
+		return append(named, one)
+	}
+	return append(named, many)
 }
 
 func joined(failures []*failure) error {
@@ -515,7 +527,7 @@ func (r *Reconciler) readSecrets(ctx context.Context, cp *lodiav1alpha1.ControlP
 
 func keptApart(obj *corev1.Secret, cp *lodiav1alpha1.ControlPlane) string {
 	if ref := ownership.ControlledElsewhere(obj, cp); ref != nil {
-		return fmt.Sprintf("Secret %s is kept by %s %s with UID %s", obj.Name, ref.Kind, ref.Name, ref.UID)
+		return ownership.ControlledBy("Secret "+obj.Name, ref)
 	}
 	// It is not the builder's until the builder has adopted it, and a restored ControlPlane adopts none.
 	if !metav1.IsControlledBy(obj, cp) {
@@ -613,7 +625,7 @@ func rollout(ctx context.Context, a tenantAPI, cp *lodiav1alpha1.ControlPlane, e
 		return newCondition(cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonRolloutPending, strings.Join(pending, ", ")), nil
 	}
 	slices.Sort(names)
-	return newCondition(cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionTrue, lodiav1alpha1.ReasonAvailable, strings.Join(names, ", ")+" are rolled out"), nil
+	return newCondition(cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionTrue, lodiav1alpha1.ReasonAvailable, "rolled out: "+strings.Join(names, ", ")), nil
 }
 
 func rolledOut(kind string, w *object) (int32, int32, bool) {

@@ -80,7 +80,7 @@ func heldTrial(t *testing.T, applied metav1.Condition, entries []entry, manager 
 			_, _ = w.Write([]byte(`{"metadata":{"uid":"7a3c","resourceVersion":"` + strconv.Itoa(int(n)) + `","generation":1,"managedFields":[{"manager":"` + manager + `","operation":"Apply"}]},"spec":{"replicas":1},"status":{"observedGeneration":1,"updatedReplicas":1,"availableReplicas":1}}`))
 		}
 	}))
-	available := metav1.Condition{Type: lodiav1alpha1.ConditionAddonsAvailable, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonAvailable, Message: "coredns are rolled out", ObservedGeneration: 1}
+	available := metav1.Condition{Type: lodiav1alpha1.ConditionAddonsAvailable, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonAvailable, Message: "rolled out: coredns", ObservedGeneration: 1}
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", Generation: 2}}
 	cp.Status.Conditions = []metav1.Condition{applied, available}
 	cp.Status.Addons = &lodiav1alpha1.AddonsStatus{Rendered: lodiav1alpha1.Rendered{Version: "v1.38.1", OperatorRevision: "previous"}}
@@ -239,7 +239,7 @@ func TestAHeldPassWhoseDryRunPassesEndsTheRefusalAndKeepsTheStatusItFound(t *tes
 			if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects(), stored.Status.Conditions[0], stored.Status.Conditions[1]); err != nil {
 				t.Fatal(err)
 			}
-			const want = "the tenant accepts by dry run every write of the running operator revision next, which is not granted yet"
+			const want = "the tenant accepts by dry run every write of this release of Lodia (operator revision next), which has not reached this cluster yet: Progressing says what it waits for"
 			if got := meta.FindStatusCondition((*written).Status.Conditions, lodiav1alpha1.ConditionAddonsApplied); got.Status != c.status || got.Reason != c.reason || got.Message != want || got.ObservedGeneration != 1 {
 				t.Errorf("AddonsApplied is %+v, want %s %s %q at generation 1, though the listed objects are not Lodia's apply", got, c.status, c.reason, want)
 			}
@@ -310,7 +310,7 @@ func TestAHeldPassThatCreatesEveryRefusedObjectEndsTheRefusal(t *testing.T) {
 		}
 	}))
 	applied := metav1.Condition{Type: lodiav1alpha1.ConditionAddonsApplied, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonApplied, Message: "12 objects are applied and the inventory is pruned", ObservedGeneration: 1}
-	available := metav1.Condition{Type: lodiav1alpha1.ConditionAddonsAvailable, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonAvailable, Message: "are rolled out", ObservedGeneration: 1}
+	available := metav1.Condition{Type: lodiav1alpha1.ConditionAddonsAvailable, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonAvailable, Message: "rolled out: coredns", ObservedGeneration: 1}
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", Generation: 2}}
 	cp.Status.Conditions = []metav1.Condition{applied, available}
 	cp.Status.Addons = &lodiav1alpha1.AddonsStatus{Rendered: lodiav1alpha1.Rendered{Version: "v1.38.1", OperatorRevision: "previous"}}
@@ -327,7 +327,7 @@ func TestAHeldPassThatCreatesEveryRefusedObjectEndsTheRefusal(t *testing.T) {
 	if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, objects, refused, available); err != nil {
 		t.Fatal(err)
 	}
-	const want = "the 12 objects the inventory lists are applied; the running operator revision next is not granted yet"
+	const want = "the 12 objects the inventory lists are applied; this release of Lodia (operator revision next) has not reached this cluster yet: Progressing says what it waits for"
 	if got := meta.FindStatusCondition((*written).Status.Conditions, lodiav1alpha1.ConditionAddonsApplied); got.Status != metav1.ConditionTrue || got.Reason != lodiav1alpha1.ReasonApplied || got.Message != want {
 		t.Errorf("AddonsApplied is %+v, want True Applied %q", got, want)
 	}
@@ -396,7 +396,7 @@ func TestAHeldPassTriesTheGrantOverAConditionNotTrue(t *testing.T) {
 
 func TestAHeldPassWhoseTrialFindsNothingReportsAsAtRest(t *testing.T) {
 	accept := func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) }
-	const applied = "the 2 objects the inventory lists are applied; the running operator revision next is not granted yet"
+	const applied = "the 2 objects the inventory lists are applied; this release of Lodia (operator revision next) has not reached this cluster yet: Progressing says what it waits for"
 	for _, c := range []struct {
 		reason string
 		want   *metav1.Condition

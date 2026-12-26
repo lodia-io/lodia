@@ -530,6 +530,15 @@ func filledDir(t *testing.T) string {
 	return data
 }
 
+func filledFile(t *testing.T) string {
+	t.Helper()
+	data := filepath.Join(t.TempDir(), "data")
+	if err := os.WriteFile(data, []byte("no directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
 func TestCheckTellsWhyItsEtcdDoesNotAnswer(t *testing.T) {
 	for _, c := range []struct {
 		name, etcd string
@@ -540,6 +549,7 @@ func TestCheckTellsWhyItsEtcdDoesNotAnswer(t *testing.T) {
 		{"killed", "killed", filledDir, exitNoAnswer, "the restored etcd ended: signal: killed"},
 		{"silent", "silent", filledDir, exitNoStart, "the restored etcd did not answer within 1s: connection error: "},
 		{"nothing restored", "silent", func(t *testing.T) string { return t.TempDir() }, exitNoAnswer, "nothing is restored in "},
+		{"no directory", "silent", filledFile, exitNoAnswer, "read "},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := testProgram(t)

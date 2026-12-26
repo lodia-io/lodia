@@ -14,6 +14,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/ownership"
 )
 
 // verdict is how the last write or dry run of an object ended.
@@ -34,7 +35,7 @@ func (p *Pass) judge(o Object, result Result) {
 	last, judged := p.remembered(o.id())
 	switch {
 	case result.Owner != nil:
-		v.reason, v.why = lodiav1alpha1.ReasonObjectsControlledElsewhere, keptBy(result)
+		v.reason, v.why = lodiav1alpha1.ReasonObjectsControlledElsewhere, ownership.ControlledBy(result.Name, result.Owner)
 	case result.Refused != nil:
 		v.reason, v.why = lodiav1alpha1.ReasonRefused, cmp.Or(result.Why, apistatus.Why(result.Refused))
 	case result.Failed != nil:
@@ -149,7 +150,7 @@ func refusals(verdicts []verdict) []metav1.Condition {
 		out = append(out, metav1.Condition{Reason: lodiav1alpha1.ReasonObjectsControlledElsewhere, Message: foreign(kept)})
 	}
 	if len(untried) > 0 {
-		out = append(out, metav1.Condition{Reason: lodiav1alpha1.ReasonRefusedBeforeHold, Message: "the grant's write of " + strings.Join(untried, ", ") + " cannot be tried: " + strings.Join(webhooks, ", ")})
+		out = append(out, metav1.Condition{Reason: lodiav1alpha1.ReasonRefusedBeforeHold, Message: "the next write of " + strings.Join(untried, ", ") + " cannot be tried: " + strings.Join(webhooks, ", ")})
 	}
 	return out
 }

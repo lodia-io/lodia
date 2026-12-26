@@ -53,7 +53,7 @@ func (f *ByName) Of(name string) *Fence {
 func Ordered(gates features.Gates) error {
 	for _, gate := range []features.Feature{features.InOrderInformers, features.AtomicFIFO} {
 		if !gates.Enabled(gate) {
-			return fmt.Errorf("client-go's feature gate %s is off, so the cache may apply a kind's changes out of order and a route's write or a slot's grant could miss an earlier one: unset KUBE_FEATURE_%s", gate, gate)
+			return fmt.Errorf("client-go's feature gate %s is off, and Lodia cannot do without it: unset KUBE_FEATURE_%s", gate, gate)
 		}
 	}
 	return nil

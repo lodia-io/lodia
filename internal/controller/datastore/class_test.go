@@ -142,9 +142,9 @@ func TestAClassEditWaitsUntilItsGenerationIsGranted(t *testing.T) {
 			r := classTenant(t, ns, cp, cp)
 			runsClass(t, ns, cp, c.quota, "1")
 			waits := func(generation string) string {
-				return "DatastoreClass " + cp + " generation " + generation + " waits for status.target.datastoreClass"
+				return "DatastoreClass " + cp + " generation " + generation + " is not applied yet: Progressing says what it waits for"
 			}
-			if message := readyMessage(t, ns, cp); strings.Contains(message, "waits for") {
+			if message := readyMessage(t, ns, cp); strings.Contains(message, "is not applied yet") {
 				t.Errorf("a new Etcd notes %q", message)
 			}
 
@@ -175,7 +175,7 @@ func TestAClassEditWaitsUntilItsGenerationIsGranted(t *testing.T) {
 			mustPass(t, r, ns, cp)
 			rollOut(t, r, ns, cp)
 			runsClass(t, ns, cp, "1Gi", "3")
-			if message := readyMessage(t, ns, cp); strings.Contains(message, "waits for") {
+			if message := readyMessage(t, ns, cp); strings.Contains(message, "is not applied yet") {
 				t.Errorf("a granted class still notes %q", message)
 			}
 		})
@@ -425,7 +425,7 @@ func TestAClassCreatedAgainUnderItsNameWaitsForItsGrant(t *testing.T) {
 		mustPass(t, r, ns, cp)
 		runsClass(t, ns, cp, "2Gi", "1")
 		recordsUID(t, ns, cp, replaced)
-		if want := "; DatastoreClass " + cp + " generation 1 of UID " + string(again.UID) + " waits for status.target.datastoreClass"; !strings.HasSuffix(readyMessage(t, ns, cp), want) {
+		if want := "; DatastoreClass " + cp + " generation 1 of UID " + string(again.UID) + " is not applied yet: Progressing says what it waits for"; !strings.HasSuffix(readyMessage(t, ns, cp), want) {
 			t.Errorf("DatastoreReady says %q, want it to end with %q", readyMessage(t, ns, cp), want)
 		}
 
@@ -665,7 +665,7 @@ func TestAClassHeldForItsCredentialsAlsoNotesItsWait(t *testing.T) {
 		class.Spec.Etcd.QuotaBackendBytes = new(resource.MustParse("3Gi"))
 	})
 	mustPass(t, r, ns, cp)
-	want := "; DatastoreClass " + cp + " generation 2 waits for status.target.datastoreClass; DatastoreClass " + cp + " is held: its credentials Secret " + credentialsNamespace + "/s3 is missing"
+	want := "; DatastoreClass " + cp + " generation 2 is not applied yet: Progressing says what it waits for; DatastoreClass " + cp + " is held: its credentials Secret " + credentialsNamespace + "/s3 is missing"
 	if message := trueWith(t, ns, cp, lodiav1alpha1.ReasonSecretNotFound); !strings.HasSuffix(message, want) {
 		t.Errorf("DatastoreReady says %q, want it to end with %q", message, want)
 	}
@@ -715,7 +715,7 @@ func TestAnEtcdThatNeverRolledOutReportsTheClassItWasCreatedWith(t *testing.T) {
 	editClass(t, cp, quota("3Gi"))
 	mustPass(t, r, ns, cp)
 	runsClass(t, ns, cp, "4Gi", "1")
-	if want := "; DatastoreClass " + cp + " generation 2 waits for status.target.datastoreClass"; !strings.HasSuffix(readyMessage(t, ns, cp), want) {
+	if want := "; DatastoreClass " + cp + " generation 2 is not applied yet: Progressing says what it waits for"; !strings.HasSuffix(readyMessage(t, ns, cp), want) {
 		t.Errorf("DatastoreReady says %q, want it to end with %q", readyMessage(t, ns, cp), want)
 	}
 
@@ -821,7 +821,7 @@ func TestAnEtcdCreatedAgainFromAnotherClassReportsItsOwnClass(t *testing.T) {
 	editClass(t, second.Name, quota("3Gi"))
 	mustPass(t, r, ns, cp)
 	runsClass(t, ns, cp, "4Gi", "1")
-	if c, want := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady), "; DatastoreClass "+second.Name+" generation 2 waits for status.target.datastoreClass"; c == nil || !strings.HasSuffix(c.Message, want) {
+	if c, want := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady), "; DatastoreClass "+second.Name+" generation 2 is not applied yet: Progressing says what it waits for"; c == nil || !strings.HasSuffix(c.Message, want) {
 		t.Errorf("DatastoreReady is %+v, want its message to end with %q", c, want)
 	}
 
@@ -893,7 +893,7 @@ func TestTheCapNoteStaysWhileAClassEditWaits(t *testing.T) {
 		class.Spec.Etcd.DefragmentationSchedule = "0 4 * * *"
 	})
 	mustPass(t, r, ns, cp)
-	want := "; DatastoreClass " + cp + " generation 3 waits for status.target.datastoreClass; " + capped
+	want := "; DatastoreClass " + cp + " generation 3 is not applied yet: Progressing says what it waits for; " + capped
 	if message := readyMessage(t, ns, cp); !strings.HasSuffix(message, want) {
 		t.Errorf("while an edit waits DatastoreReady says %q, want it to end with %q", message, want)
 	}

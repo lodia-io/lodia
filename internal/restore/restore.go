@@ -8,6 +8,7 @@ package restore
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -68,7 +69,7 @@ func Final(backup *lodiav1alpha1.Backup, ready *metav1.Condition) bool {
 	return false
 }
 
-// Failed says whether the builder stops waiting for a Backup and asks a person to restore another.
+// Failed says whether the builder stops waiting for a Backup, since a person has to act first.
 // An object of another owner's is enough for that, although the Backup goes on once that object is gone.
 func Failed(backup *lodiav1alpha1.Backup, ready *metav1.Condition) bool {
 	if Final(backup, ready) {
@@ -76,4 +77,24 @@ func Failed(backup *lodiav1alpha1.Backup, ready *metav1.Condition) bool {
 	}
 	return ready != nil && ready.Status == metav1.ConditionFalse &&
 		(ready.Reason == lodiav1alpha1.ReasonSealLost || ready.Reason == lodiav1alpha1.ReasonObjectsControlledElsewhere)
+}
+
+// Another begins the order at the end of a Backup's message, which is for who looks at that Backup.
+const Another = "; create another Backup"
+
+// Why is the message of a Backup without that order, for one that gives its own.
+func Why(ready *metav1.Condition) string {
+	why, _, _ := strings.Cut(ready.Message, Another)
+	return why
+}
+
+// Unusable says why a Backup that Failed restores nothing, and what a person does about that.
+func Unusable(backup *lodiav1alpha1.Backup, ready *metav1.Condition) string {
+	unusable := fmt.Sprintf("Backup %s is %s: %s", backup.Name, ready.Reason, Why(ready))
+	// The Backup's message names the object that has to go, and the restore then goes on with the Backup.
+	if ready.Reason == lodiav1alpha1.ReasonObjectsControlledElsewhere {
+		return unusable
+	}
+	// spec.restoreFrom never changes.
+	return unusable + "; create the ControlPlane again from another Backup"
 }

@@ -94,8 +94,8 @@ func TestARotationEndsOnlyByTheReportOfTheBundleWithoutTheOldCA(t *testing.T) {
 				if done := c.reason == lodiav1alpha1.ReasonCompleted; (status.completion != nil) != done || done && !status.completion.Time.Equal(now) {
 					t.Errorf("completionTime is %v at %s", status.completion, now)
 				}
-				if waits := c.reason == lodiav1alpha1.ReasonCompleting && !c.keepsOld; strings.Contains(status.ready.Message, "restarted for the bundle's time "+stamp.Format(time.RFC3339)+" and Lodia has found") != waits {
-					t.Errorf("the rotation says %q, want the time it waits for: %t", status.ready.Message, waits)
+				if waits := c.reason == lodiav1alpha1.ReasonCompleting && !c.keepsOld; strings.HasSuffix(status.ready.Message, "; the rotation ends once every API server has restarted and nothing in the tenant trusts an old CA any more; if that takes long, the conditions of ControlPlane dev say why") != waits {
+					t.Errorf("the rotation says %q, want what it waits for: %t", status.ready.Message, waits)
 				}
 			})
 		}

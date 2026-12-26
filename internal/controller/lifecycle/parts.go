@@ -4,6 +4,7 @@
 package lifecycle
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -72,13 +73,10 @@ func (p part) updating() string {
 }
 
 func (p part) notAt(target string) string {
-	switch {
-	case p.step == "" || p.version == target:
+	if p.step == "" || p.version == target {
 		return ""
-	case p.version == "":
-		return p.name + ": reports no version"
 	}
-	return fmt.Sprintf("%s: reports %s, not %s", p.name, p.version, target)
+	return fmt.Sprintf("%s (%s)", p.name, cmp.Or(p.version, "no version"))
 }
 
 // carries says that the part is of the granted revision, or of the running one, by which it was made during a hold.
@@ -87,13 +85,10 @@ func (p part) carries(granted, running string) bool {
 }
 
 func (p part) notOf(granted, running string) string {
-	switch {
-	case !p.made || p.carries(granted, running):
+	if !p.made || p.carries(granted, running) {
 		return ""
-	case p.revision == "":
-		return p.name + ": reports no operator revision"
 	}
-	return fmt.Sprintf("%s: reports operator revision %s, not %s", p.name, p.revision, granted)
+	return p.name
 }
 
 func (p part) notOn(target lodiav1alpha1.DatastoreClassGeneration) string {
@@ -120,10 +115,16 @@ func (f facts) allAt(target string) bool {
 
 // rolling is all that keeps the change c from being done.
 func (f facts) rolling(c change, granted string) []string {
+	together := func(what string, parts []string) []string {
+		if len(parts) == 0 {
+			return nil
+		}
+		return []string{what + " yet: " + strings.Join(parts, ", ")}
+	}
 	return slices.Concat(
 		f.each(part.updating), issuerStep(f.cp),
-		f.each(func(p part) string { return p.notAt(c.target) }),
-		f.each(func(p part) string { return p.notOf(granted, f.revision) }),
+		together("not at "+c.target, f.each(func(p part) string { return p.notAt(c.target) })),
+		together("not of operator revision "+granted, f.each(func(p part) string { return p.notOf(granted, f.revision) })),
 		f.each(func(p part) string { return p.notOn(c.class) }),
 	)
 }

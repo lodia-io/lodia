@@ -609,7 +609,7 @@ func TestATunnelClientThatIsMissingOrKeptElsewhereWaitsForCertificates(t *testin
 	}
 	probe := &health.Reconciler{Client: unpaused(t, cp), Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: 300 * time.Millisecond}
 	reconcile(t, probe, cp)
-	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "Secret "+name+" is kept by ExternalSecret stranger with UID abc"); err != nil {
+	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "Secret "+name+" is controlled by ExternalSecret stranger (UID abc)"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -643,7 +643,7 @@ func TestAGatewayCABundleKeptElsewhereWaitsForCertificatesBesideAUsablePair(t *t
 	probe := f.probe(2 * time.Second)
 	probe.Client = unpaused(t, f.cp)
 	reconcile(t, probe, f.cp)
-	if err := expect(t, f.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "Secret "+name+" is kept by ExternalSecret stranger with UID abc"); err != nil {
+	if err := expect(t, f.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "Secret "+name+" is controlled by ExternalSecret stranger (UID abc)"); err != nil {
 		t.Error(err)
 	}
 }

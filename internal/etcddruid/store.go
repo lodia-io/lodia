@@ -310,7 +310,7 @@ func readiness(etcd *druidv1alpha1.Etcd, sts *appsv1.StatefulSet, missing []stri
 	case formed(etcd):
 		return newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost, fmt.Sprintf("Etcd %s has %d of %d members ready%s", etcd.Name, ready, etcd.Spec.Replicas, unstarted))
 	case observed != etcd.Generation:
-		return not(fmt.Sprintf("etcd-druid has not observed generation %d of Etcd %s, observedGeneration %d", etcd.Generation, etcd.Name, observed))
+		return not(fmt.Sprintf("etcd-druid has not taken up generation %d of Etcd %s yet", etcd.Generation, etcd.Name))
 	}
 	return not(fmt.Sprintf("Etcd %s has %d of %d members ready%s", etcd.Name, ready, etcd.Spec.Replicas, unstarted))
 }

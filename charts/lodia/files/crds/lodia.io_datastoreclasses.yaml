@@ -86,7 +86,7 @@ spec:
                     - message: every range must ascend
                       rule: self.split(' ').all(f, !f.split('/')[0].matches('^[0-9]+-[0-9]+$')
                         || int(f.split('/')[0].split('-')[0]) <= int(f.split('/')[0].split('-')[1]))
-                    - message: the day of the week cannot be 7
+                    - message: 'the day of the week cannot be 7: write */7 for Sunday'
                       rule: self.split(' ').size() != 5 || !self.split(' ')[4].matches('^(7|[1-6]-7)$')
                   retention:
                     description: retention is how many full snapshots are kept; without
@@ -118,7 +118,7 @@ spec:
                         minLength: 1
                         type: string
                         x-kubernetes-validations:
-                        - message: must be a URL
+                        - message: must begin with http:// or https://
                           rule: self.startsWith('https://') || self.startsWith('http://')
                         - message: must be a URL
                           rule: isURL(self)
@@ -130,24 +130,17 @@ spec:
                         minLength: 1
                         type: string
                         x-kubernetes-validations:
-                        - message: 'must neither contain v1/ nor end in v1: etcd-backup-restore''s
-                            snapshot parser takes the last v1/ in a key for its layout
-                            and would ignore every snapshot under this prefix'
+                        - message: must neither contain v1/ nor end in v1, or the
+                            backup sidecar would ignore every snapshot under it
                           rule: '!(self + ''/'').contains(''v1/'')'
-                        - message: 'must not begin with /: a store may keep a key
-                            without its leading slash while it lists a prefix as given,
-                            so neither a restore nor a deletion would find the snapshots
-                            under this prefix'
+                        - message: must not begin with /, or a restore might not find
+                            the snapshots under it
                           rule: '!self.startsWith(''/'')'
-                        - message: 'must not hold a .. segment: a store may refuse
-                            a key with one, so no snapshot would be written under
-                            this prefix and its deletion could not list it'
+                        - message: must not hold a .. segment, since a store may refuse
+                            a key with one
                           rule: '!(''/'' + self + ''/'').contains(''/../'')'
-                        - message: 'must not hold a control character, U+FFFE or U+FFFF:
-                            a store may refuse a key with one, or fail a listing under
-                            it, and the API server refuses an apply of an Etcd that
-                            names most of them, so no snapshot would be written under
-                            this prefix and its deletion could not list it'
+                        - message: must not hold a control character, U+FFFE or U+FFFF,
+                            since a store may refuse a key with one
                           rule: '!self.matches(r''[\p{Cc}\x{FFFE}\x{FFFF}]'')'
                       provider:
                         description: provider is the object store's kind.
@@ -229,7 +222,7 @@ spec:
                     - message: every range must ascend
                       rule: self.split(' ').all(f, !f.split('/')[0].matches('^[0-9]+-[0-9]+$')
                         || int(f.split('/')[0].split('-')[0]) <= int(f.split('/')[0].split('-')[1]))
-                    - message: the day of the week cannot be 7
+                    - message: 'the day of the week cannot be 7: write */7 for Sunday'
                       rule: self.split(' ').size() != 5 || !self.split(' ')[4].matches('^(7|[1-6]-7)$')
                   quotaBackendBytes:
                     anyOf:
@@ -289,9 +282,8 @@ spec:
                       rule: '!has(self.requests) || !has(self.limits) || self.requests.all(k,
                         !(k in self.limits) || quantity(string(self.requests[k])).compareTo(quantity(string(self.limits[k])))
                         <= 0)'
-                    - message: 'a memory or ephemeral-storage request needs a limit
-                        of the same name: it replaces the default''s request and limit
-                        together, and without a limit the container would have none'
+                    - message: a memory or ephemeral-storage request needs a limit
+                        beside it, or the container would have none
                       rule: '!has(self.requests) || self.requests.all(k, k == ''cpu''
                         || (has(self.limits) && k in self.limits))'
                     - message: 'an ephemeral-storage limit must be above zero: the
@@ -344,9 +336,8 @@ spec:
                       rule: '!has(self.requests) || !has(self.limits) || self.requests.all(k,
                         !(k in self.limits) || quantity(string(self.requests[k])).compareTo(quantity(string(self.limits[k])))
                         <= 0)'
-                    - message: 'a memory or ephemeral-storage request needs a limit
-                        of the same name: it replaces the default''s request and limit
-                        together, and without a limit the container would have none'
+                    - message: a memory or ephemeral-storage request needs a limit
+                        beside it, or the container would have none
                       rule: '!has(self.requests) || self.requests.all(k, k == ''cpu''
                         || (has(self.limits) && k in self.limits))'
                     - message: 'an ephemeral-storage limit must be above zero: the
@@ -380,10 +371,10 @@ spec:
                     maxProperties: 16
                     type: object
                     x-kubernetes-validations:
-                    - message: 'a key must be a label''s name: at most 63 alphanumerics,
-                        dashes, underscores and dots that begin and end with an alphanumeric,
-                        after a lowercase DNS subdomain of at most 253 characters
-                        and a slash'
+                    - message: 'a key must be a label name, such as app or example.com/app:
+                        at most 63 letters, digits, dashes, underscores and dots,
+                        a letter or digit at both ends, after an optional lowercase
+                        DNS name and a slash'
                       rule: 'self.all(k, size(k) <= 317 && k.matches(''^([a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$'')
                         && (k.contains(''/'') ? size(k.split(''/'')[0]) <= 253 &&
                         size(k.split(''/'')[1]) <= 63 : size(k) <= 63))'
@@ -420,10 +411,10 @@ spec:
                           minLength: 1
                           type: string
                           x-kubernetes-validations:
-                          - message: 'must be a label''s name: at most 63 alphanumerics,
-                              dashes, underscores and dots that begin and end with
-                              an alphanumeric, after a lowercase DNS subdomain of
-                              at most 253 characters and a slash'
+                          - message: 'must be a label name, such as app or example.com/app:
+                              at most 63 letters, digits, dashes, underscores and
+                              dots, a letter or digit at both ends, after an optional
+                              lowercase DNS name and a slash'
                             rule: 'self.matches(''^([a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$'')
                               && (self.contains(''/'') ? size(self.split(''/'')[0])
                               <= 253 && size(self.split(''/'')[1]) <= 63 : size(self)

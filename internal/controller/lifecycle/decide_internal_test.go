@@ -5,6 +5,7 @@ package lifecycle
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/controller/workloads"
+	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/versions"
 )
 
@@ -152,7 +154,11 @@ func (w world) facts() facts {
 			if status == "" {
 				status = metav1.ConditionUnknown
 			}
-			backup.Status.Conditions = []metav1.Condition{{Type: lodiav1alpha1.ConditionReady, Status: status, Reason: w.backupReason, Message: w.backupReason + " says so"}}
+			message := w.backupReason + " says so"
+			if slices.Contains(backupFailures, w.backupReason) {
+				message += restore.Another
+			}
+			backup.Status.Conditions = []metav1.Condition{{Type: lodiav1alpha1.ConditionReady, Status: status, Reason: w.backupReason, Message: message}}
 		}
 		f.backup = backup
 	}
@@ -383,7 +389,7 @@ func TestDecide(t *testing.T) {
 		{"an edit back to a minor that Lodia no longer runs gives the step up, too", world{spec: "v1.34.9", target: "v1.34.9", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.34.9")},
 			want{target: "v1.34.9", reason: lodiav1alpha1.ReasonUnsupported, noUpgrade: true, version: "v1.34.9"}},
 		{"Backup Failed is Failed, and deleting it takes another", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.37.6"), backupReason: lodiav1alpha1.ReasonFailed, backupStatus: metav1.ConditionFalse},
-			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonFailed, step: lodiav1alpha1.UpgradeStepBackup, since: t0, message: "delete it", version: "v1.37.6"}},
+			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonFailed, step: lodiav1alpha1.UpgradeStepBackup, since: t0, message: "Backup " + name138 + atStarted + " is Failed: Failed says so; delete it, and Lodia takes another", version: "v1.37.6"}},
 		{"Backup SealLost is Failed", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.37.6"), backupReason: lodiav1alpha1.ReasonSealLost, backupStatus: metav1.ConditionFalse},
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonFailed, step: lodiav1alpha1.UpgradeStepBackup, since: t0, version: "v1.37.6"}},
 		{"Backup WaitingForDatastore is quoted", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.37.6"), backupReason: lodiav1alpha1.ReasonWaitingForDatastore, backupStatus: metav1.ConditionFalse},
@@ -462,7 +468,7 @@ func TestDecideNamesWhatHoldsADeletion(t *testing.T) {
 
 func TestProgressingDuringADeletion(t *testing.T) {
 	const (
-		paused = "spec.paused is true: Lodia reconciles nothing"
+		paused = "spec.paused is true: only KubeconfigRequests and ComponentCredentials are served"
 		rolls  = "the ControlPlane is being deleted: no change rolls"
 	)
 	before := func(status metav1.ConditionStatus, reason string) *metav1.Condition {

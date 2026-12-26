@@ -427,13 +427,13 @@ func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
 		gateway                      bool
 		kept                         []string
 	}{
-		{"cluster", "dev-cakey-cluster", "dev-ca-bundle", "which every node and every kubeconfig handed out trusts", false,
+		{"cluster", "dev-cakey-cluster", "dev-ca-bundle", "every node and every kubeconfig handed out trusts the old one", false,
 			append([]string{"dev-apiserver-serving", "dev-apiserver-kubelet-client", "dev-konnectivity-server"}, kubeconfigs...)},
-		{"client", "dev-cakey-client", "dev-client-ca", "whose certificates every kubelet presents", false,
+		{"client", "dev-cakey-client", "dev-client-ca", "every kubelet presents a certificate of the old one", false,
 			append([]string{"dev-kubelet-signer", "dev-cakey-kubeconfig-requests"}, kubeconfigs...)},
-		{"front-proxy", "dev-cakey-front-proxy", "dev-front-proxy-ca", "which the tenant's aggregated API servers trust", false, []string{"dev-front-proxy-client"}},
-		{"etcd", "dev-cakey-etcd", "dev-etcd-ca", "whose members trust only that CA", false, append([]string{"dev-apiserver-etcd-client"}, generations...)},
-		{"tunnel", "dev-cakey-tunnel", "dev-tunnel-ca", "whose certificate apiserver-proxy presents on every node", true, []string{"dev-tunnel-client"}},
+		{"front-proxy", "dev-cakey-front-proxy", "dev-front-proxy-ca", "the tenant's aggregated API servers trust the old one", false, []string{"dev-front-proxy-client"}},
+		{"etcd", "dev-cakey-etcd", "dev-etcd-ca", "the members of etcd trust only the old one", false, append([]string{"dev-apiserver-etcd-client"}, generations...)},
+		{"tunnel", "dev-cakey-tunnel", "dev-tunnel-ca", "apiserver-proxy on every node presents a certificate of the old one", true, []string{"dev-tunnel-client"}},
 		{"dev-sa-keys", "dev-sa-keys", "", "", false, nil},
 		{"dev-encryption-config", "dev-encryption-config", "", "", false, nil},
 	}
@@ -458,7 +458,7 @@ func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
 				key := issued[row.key]
 				lost := []string{row.key}
 				reason := lodiav1alpha1.ReasonSecretUnreadable
-				message := "missing or unreadable: " + row.key + "; restore it, Lodia never replaces a key it cannot read nor makes one beside an etcd generation"
+				message := "missing or unreadable: " + row.key + "; restore it: Lodia makes no other key in its place"
 				if row.bundle != "" {
 					lost = append(lost, row.bundle)
 					reason = lodiav1alpha1.ReasonCAMissing
@@ -466,7 +466,7 @@ func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
 					if row.name == "client" {
 						message += "; a CredentialRotation of the client CA replaces it once dev-client-ca is back, and a copy of dev-cakey-client taken before its last rotation is not the way back"
 					}
-					message += fmt.Sprintf("; %s and %s are gone while etcd generation 2 exists, %s: restore %s from a copy", row.key, row.bundle, row.trustedBy, row.key)
+					message += fmt.Sprintf("; %s and %s are gone, and Lodia makes no new CA beside etcd's certificates of generation 2, since %s: restore %s from a copy", row.key, row.bundle, row.trustedBy, row.key)
 					if row.name == "client" {
 						message += ", and Lodia then writes dev-client-ca again from its records or names what it needs"
 					}
@@ -640,16 +640,16 @@ func TestNoCAIsCreatedBesideAnEtcdGenerationBeingDeleted(t *testing.T) {
 	}
 	reconcileOnce(t, r, cp)
 	clause := func(key, bundle, trustedBy string) string {
-		return fmt.Sprintf("; %s and %s are gone while etcd generation 2 exists, %s: restore %s from a copy", key, bundle, trustedBy, key)
+		return fmt.Sprintf("; %s and %s are gone, and Lodia makes no new CA beside etcd's certificates of generation 2, since %s: restore %s from a copy", key, bundle, trustedBy, key)
 	}
-	etcd := clause("dev-cakey-etcd", "dev-etcd-ca", "whose members trust only that CA")
+	etcd := clause("dev-cakey-etcd", "dev-etcd-ca", "the members of etcd trust only the old one")
 	all := "missing or unreadable CA key: cluster, client, front-proxy, etcd, tunnel; restore it, nothing it signs is written" +
 		"; a CredentialRotation of the client CA replaces it once dev-client-ca is back, and a copy of dev-cakey-client taken before its last rotation is not the way back" +
-		clause("dev-cakey-cluster", "dev-ca-bundle", "which every node and every kubeconfig handed out trusts") +
-		clause("dev-cakey-client", "dev-client-ca", "whose certificates every kubelet presents") + ", and Lodia then writes dev-client-ca again from its records or names what it needs" +
-		clause("dev-cakey-front-proxy", "dev-front-proxy-ca", "which the tenant's aggregated API servers trust") + etcd +
-		clause("dev-cakey-tunnel", "dev-tunnel-ca", "whose certificate apiserver-proxy presents on every node")
-	keys := "; missing or unreadable: dev-sa-keys, dev-encryption-config; restore it, Lodia never replaces a key it cannot read nor makes one beside an etcd generation"
+		clause("dev-cakey-cluster", "dev-ca-bundle", "every node and every kubeconfig handed out trusts the old one") +
+		clause("dev-cakey-client", "dev-client-ca", "every kubelet presents a certificate of the old one") + ", and Lodia then writes dev-client-ca again from its records or names what it needs" +
+		clause("dev-cakey-front-proxy", "dev-front-proxy-ca", "the tenant's aggregated API servers trust the old one") + etcd +
+		clause("dev-cakey-tunnel", "dev-tunnel-ca", "apiserver-proxy on every node presents a certificate of the old one")
+	keys := "; missing or unreadable: dev-sa-keys, dev-encryption-config; restore it: Lodia makes no other key in its place"
 	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != all+keys+wayBack(cp) {
 		t.Errorf("CertificatesReady is %s: %q, want %q", c.Reason, c.Message, all+keys+wayBack(cp))
 	}
@@ -668,7 +668,7 @@ func TestNoCAIsCreatedBesideAnEtcdGenerationBeingDeleted(t *testing.T) {
 	before, _ := resourceVersions(t, cp)
 	reconcileOnce(t, r, cp)
 	held := "missing or unreadable CA key: etcd, kubelet-signer; restore it, nothing it signs is written" + etcd +
-		"; dev-kubelet-signer holds no usable signer and dev-client-ca is gone or holds no certificate while etcd generation 2 exists, whose certificates every kubelet presents: restore dev-client-ca from the tenant's client-ca-file, or, for a client CA of one's own, write that CA's certificate into it"
+		"; dev-kubelet-signer holds no usable signer, and dev-client-ca is gone or holds no certificate: restore dev-client-ca, see https://docs.lodia.io/runbooks/ca-key/"
 	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != held+wayBack(cp) {
 		t.Errorf("with every key but the etcd CA's back, CertificatesReady is %s: %q, want %q", c.Reason, c.Message, held+wayBack(cp))
 	}

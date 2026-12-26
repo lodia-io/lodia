@@ -16,6 +16,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/duration"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -211,7 +212,7 @@ func (r *NodesReconciler) selectRow(ctx context.Context, cp *lodiav1alpha1.Contr
 	if !s.below.IsZero() && now.Sub(s.below) >= r.ReleaseAfter {
 		return decide(releaseLease, held(cp, lodiav1alpha1.ReasonNotHeld, share)) // row 15
 	}
-	return decide(renewLease, nodesSilent(cp, share+", below "+percent+holds+" until they have been back for "+r.ReleaseAfter.String())) // row 14
+	return decide(renewLease, nodesSilent(cp, share+", below "+percent+holds+" until they have been back for "+duration.HumanDuration(r.ReleaseAfter))) // row 14
 }
 
 const (

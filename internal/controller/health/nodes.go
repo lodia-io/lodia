@@ -158,7 +158,7 @@ func (r *NodesReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error 
 	r.Events = mgr.GetEventRecorder("lodia.io/" + NodesName)
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(NodesName).
-		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
+		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute, RateLimiter: consistency.BackOff()}).
 		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(nodesWatch)).
 		Complete(r)
 }
@@ -235,7 +235,7 @@ func (r *NodesReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 }
 
 // again also returns when the next pass is due.
-// For an error controller-runtime would back off up to 1,000 s, and for a RequeueAfter that is not positive it would not come back
+// For an error the pass would come back by the back-off, and for a RequeueAfter that is not positive not at all
 // (https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.2/pkg/internal/controller/controller.go#L498-L516).
 func (r *NodesReconciler) again(now time.Time, ranOut bool) (ctrl.Result, time.Time) {
 	end := r.Clock.Now()

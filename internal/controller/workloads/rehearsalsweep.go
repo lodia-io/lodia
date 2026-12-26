@@ -21,6 +21,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/duration"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -138,7 +139,7 @@ func (r *RehearsalReconciler) sweep(ctx context.Context, cp, stored *lodiav1alph
 	case err != nil:
 		return ctrl.Result{}, err
 	}
-	took := r.Clock.Since(pod.CreationTimestamp.Time).Round(time.Second)
+	took := duration.HumanDuration(r.Clock.Since(pod.CreationTimestamp.Time))
 	if len(s.stopping) > 0 {
 		return r.conclude(ctx, cp, stored, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonListFailed,
 			fmt.Sprintf("through the copy at %s: %s", version, findings(s.stopping))+s.reports())
@@ -152,11 +153,11 @@ func (r *RehearsalReconciler) expired(ctx context.Context, cp, stored *lodiav1al
 	s := r.sweeps[pod.UID]
 	r.mu.Unlock()
 	if s != nil && s.failing != nil && s.failing.stops {
-		s.stopping = append(s.stopping, fmt.Sprintf("%s still fails after %s: %s", s.failing.what, copyDeadline, s.failing.err))
+		s.stopping = append(s.stopping, fmt.Sprintf("%s still fails after %s: %s", s.failing.what, duration.HumanDuration(copyDeadline), s.failing.err))
 		return r.conclude(ctx, cp, stored, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonListFailed,
 			fmt.Sprintf("through the copy at %s: %s", version, findings(s.stopping))+s.reports())
 	}
-	message := fmt.Sprintf("the copy at %s gave no verdict within %s of its creation", version, copyDeadline)
+	message := fmt.Sprintf("the copy at %s gave no verdict within %s of its creation", version, duration.HumanDuration(copyDeadline))
 	if s != nil && s.failing != nil {
 		message += ": " + s.failing.what + ": " + s.failing.err
 	}
@@ -256,7 +257,7 @@ func (r *RehearsalReconciler) kubeconfig(ctx context.Context, cp *lodiav1alpha1.
 		return nil, fmt.Errorf("read Secret %s: %w", key.Name, err)
 	}
 	if owner := ownership.ControlledElsewhere(secret, cp); owner != nil {
-		return nil, fmt.Errorf("secret %s is kept by %s %s (UID %s)", key.Name, owner.Kind, owner.Name, owner.UID)
+		return nil, errors.New(ownership.ControlledBy("Secret "+key.Name, owner))
 	}
 	return secret.Data[lodiav1alpha1.KubeconfigKey], nil
 }
@@ -686,7 +687,8 @@ func listedResource(data []byte) (string, error) {
 	if !lists {
 		return "", err
 	}
-	return name, err
+	// A server that the tenant adds names its resources as it likes.
+	return apistatus.Line(name), err
 }
 
 type apiService struct {

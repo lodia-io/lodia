@@ -98,7 +98,7 @@ func (r *ComponentCredentialReconciler) SetupWithManager(mgr ctrl.Manager, worke
 		Named(componentCredentialName).
 		For(&lodiav1alpha1.ComponentCredential{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&lodiav1alpha1.ControlPlane{}, r.controlPlaneEvents()).
-		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
+		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute, RateLimiter: consistency.BackOff()}).
 		Complete(r)
 }
 
@@ -220,7 +220,7 @@ func (r *ComponentCredentialReconciler) Reconcile(ctx context.Context, req ctrl.
 	}
 	if c.stored != nil {
 		if ref := ownership.ControlledElsewhere(c.stored, c.cp); ref != nil {
-			return r.retry(ctx, c, lodiav1alpha1.ReasonObjectsControlledElsewhere, fmt.Sprintf("Secret %s is kept by %s %s with UID %s", c.secret, ref.Kind, ref.Name, ref.UID))
+			return r.retry(ctx, c, lodiav1alpha1.ReasonObjectsControlledElsewhere, ownership.ControlledBy("Secret "+c.secret, ref))
 		}
 		c.ours = metav1.IsControlledBy(c.stored, c.cp)
 	}
@@ -615,9 +615,9 @@ func (r *ComponentCredentialReconciler) report(ctx context.Context, c *credentia
 	default:
 		reason = lodiav1alpha1.ReasonWaitingForAccess
 	}
-	message := c.secret + " holds no working token of " + c.identity()
+	message := "Secret " + c.secret + " holds no working token of " + c.identity()
 	if status == metav1.ConditionTrue {
-		message = c.secret + " holds a token of " + c.identity()
+		message = "Secret " + c.secret + " holds a token of " + c.identity()
 	}
 	if detail != "" {
 		message += "; " + detail
