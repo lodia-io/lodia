@@ -236,7 +236,7 @@ func unstored(etcd *etcddruid.Store) *metav1.Condition {
 	case why != "":
 		return new(backupCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonStoreUnsupported, why))
 	case location == nil:
-		return new(backupCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, fmt.Sprintf("Etcd %s has no backup store: its class has none", etcd.Name())))
+		return new(backupCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, fmt.Sprintf("Etcd %s has no backup store", etcd.Name())))
 	}
 	return nil
 }

@@ -697,8 +697,8 @@ func TestARestoreStartsOnlyFromASealedCompatibleBackupInTheClasssStore(t *testin
 			lodiav1alpha1.ReasonRestoreFailed, "Backup a-1 is NoBackupStore: no store; create the ControlPlane again from another Backup"},
 		{"seal lost", restoreSetup{backup: readyAs(metav1.ConditionFalse, lodiav1alpha1.ReasonSealLost, "sealed as x")},
 			lodiav1alpha1.ReasonRestoreFailed, "Backup a-1 is SealLost: sealed as x; create the ControlPlane again from another Backup"},
-		{"keys controlled elsewhere", restoreSetup{backup: readyAs(metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere, "Secret a-1.encryption-config is another's: delete it")},
-			lodiav1alpha1.ReasonRestoreFailed, "Backup a-1 is ObjectsControlledElsewhere: Secret a-1.encryption-config is another's: delete it"},
+		{"keys controlled elsewhere", restoreSetup{backup: readyAs(metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere, "Secret a-1.encryption-config is another's: delete it if nobody needs it")},
+			lodiav1alpha1.ReasonRestoreFailed, "Backup a-1 is ObjectsControlledElsewhere: Secret a-1.encryption-config is another's: delete it if nobody needs it"},
 		{"completed, not marked", restoreSetup{backup: func(b *lodiav1alpha1.Backup) { b.Annotations = nil }},
 			lodiav1alpha1.ReasonWaitingForBackup, "Backup a-1 is Completed, and its lodia.io/sealed-uid does not name its UID yet"},
 		{"completed, marked with another UID", restoreSetup{backup: func(b *lodiav1alpha1.Backup) {

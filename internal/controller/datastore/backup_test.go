@@ -822,7 +822,7 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 		create(t, controlPlane(ns, sourceName, ns))
 		waitEtcd(t, ns, sourceName, namesGeneration(1))
 		readyOn(t, ns, sourceName, 1)
-		finalBackup(t, ns, (&source{ns: ns}).reconciler(cached), readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, "DatastoreClass "+ns+" of ControlPlane src has no backup store"))
+		finalBackup(t, ns, (&source{ns: ns}).reconciler(cached), readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, "Etcd src-etcd of ControlPlane src has no backup store"))
 	})
 	t.Run("ControlPlaneNotFound, absent", func(t *testing.T) {
 		ns := namespace(t)
@@ -873,21 +873,22 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 			t.Fatal("a Backup of a ControlPlane without a ready etcd started")
 		}
 	})
-	t.Run("WaitingForDatastore, after the start", func(t *testing.T) {
+	t.Run("WaitingForDatastore, paused after the start", func(t *testing.T) {
 		src := newSource(t, nil, nil)
 		r := src.reconciler(cached)
 		created := createBackup(t, src.ns, "b", nil)
 		passes(t, r, src.ns, "b", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "writing its seal into the etcd of src"))
 		pause(t, src.ns, sourceName)
-		passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "DatastoreReady of src does not cover its last edit yet"))
+		passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "ControlPlane src is paused"))
 		if src.sealKey(t, created.UID) != nil || getFlush(t, src.ns, created.UID) != nil {
-			t.Fatal("a Backup was sealed while DatastoreReady describes an older generation")
+			t.Fatal("a Backup of a paused ControlPlane was sealed")
 		}
 	})
 	t.Run("WaitingForDatastore, an older generation", func(t *testing.T) {
 		src := newSource(t, nil, nil)
-		r := src.reconciler(cached)
-		pause(t, src.ns, sourceName)
+		r := src.reconciler(k8s)
+		takeAway(t, src.ns, sourceName)
+		setPaused(t, src.ns, sourceName, false)
 		cp := getControlPlane(t, src.ns, sourceName)
 		ready := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
 		if ready.Status != metav1.ConditionTrue || ready.ObservedGeneration == cp.Generation {
@@ -976,7 +977,7 @@ func TestASealThatDidNotComeBack(t *testing.T) {
 	}
 	for _, backup := range []*lodiav1alpha1.Backup{other, own} {
 		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonSealLost,
-			"the Backup was sealed as "+backup.Annotations[lodiav1alpha1.SealedUIDAnnotation]+", and its status, which said where the copy is, is gone; create another Backup, or use one that still has its status"))
+			"the Backup was sealed as "+backup.Annotations[lodiav1alpha1.SealedUIDAnnotation]+" and came back without its status or as another object, so it restores nothing; create another Backup, or use one that is still Completed"))
 		unmoved(t, r, src.ns, backup.Name)
 		if got := getBackup(t, src.ns, backup.Name).Status; got.StartTime != nil || got.QuotaBackendBytes != nil {
 			t.Errorf("%s started: %+v", backup.Name, got)
@@ -1034,7 +1035,7 @@ func TestAnOwnerlessKeySecretIsNotAdopted(t *testing.T) {
 	backup := src.toCopy(t, r)
 	finishCopy(t, src.ns, task(backup.UID), druidv1alpha1.EtcdCopyBackupsTaskSucceeded, "")
 	passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere,
-		"Secret b.encryption-config is not this Backup's (it has no controller): delete it"))
+		"Secret b.encryption-config is not this Backup's (it has no controller): delete it if nobody needs it"))
 	if result, err := reconcileBackup(r, src.ns, "b"); err != nil || result.RequeueAfter != time.Minute {
 		t.Fatalf("a pass held by the Secret returned %+v, %v; want a requeue after a minute", result, err)
 	}
@@ -1060,7 +1061,7 @@ func TestKeysHeldForAPredecessorBackupAreLetGo(t *testing.T) {
 	backup := src.toCopy(t, r)
 	finishCopy(t, src.ns, task(backup.UID), druidv1alpha1.EtcdCopyBackupsTaskSucceeded, "")
 	passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere,
-		"Secret b.encryption-config is not this Backup's (its controller is Backup b, UID "+predecessor+"): delete it"))
+		"Secret b.encryption-config is not this Backup's (its controller is Backup b, UID "+predecessor+"): delete it if nobody needs it"))
 	testenv.Eventually(t, func() error { return gone(k8s.Get(t.Context(), client.ObjectKeyFromObject(left), &corev1.Secret{})) })
 	passes(t, r, src.ns, "b", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, ""))
 }
@@ -1148,7 +1149,7 @@ func TestBackupReadyWithoutAStoreToAnswerFor(t *testing.T) {
 	create(t, controlPlane(ns, "plain", ns))
 	waitBackupReady(t, ns, "plain", metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "this ControlPlane has no Etcd yet")
 	unblock()
-	waitBackupReady(t, ns, "plain", metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, "Etcd plain-etcd has no backup store: its class has none")
+	waitBackupReady(t, ns, "plain", metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, "Etcd plain-etcd has no backup store")
 
 	var managers []string
 	for _, entry := range getControlPlane(t, ns, "plain").ManagedFields {
@@ -1287,7 +1288,7 @@ func TestTheWatchesBringTheNextPass(t *testing.T) {
 		return nil
 	})
 	createBackup(t, src.ns, "held", nil)
-	awaitBackup(t, src.ns, "held", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "DatastoreReady of src does not cover its last edit yet"))
+	awaitBackup(t, src.ns, "held", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "ControlPlane src is paused"))
 	if getBackup(t, src.ns, "held").Status.StartTime != nil {
 		t.Fatal("the held Backup started while the ControlPlane is paused")
 	}

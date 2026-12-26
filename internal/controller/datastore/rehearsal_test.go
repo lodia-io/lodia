@@ -268,6 +268,19 @@ func TestADayAfterItsStartABackupEnds(t *testing.T) {
 		later(r, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
 		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf("not copied within a day: read Secret src-etcd-backup: %v; create another Backup", errUnreadable)))
 	})
+	t.Run("whose source is being deleted", func(t *testing.T) {
+		src := newSource(t, nil, nil)
+		r := src.reconciler(cached)
+		createBackup(t, src.ns, "b", nil)
+		backup := passes(t, r, src.ns, "b", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "writing its seal into the etcd of src"))
+		deleteSource(t, src.ns)
+		later(r, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
+		const want = "not copied within a day: ControlPlane src is being deleted"
+		ended := passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, want))
+		if ready := meta.FindStatusCondition(ended.Status.Conditions, lodiav1alpha1.ConditionReady); ready.Message != want {
+			t.Errorf("Ready says %q, want %q", ready.Message, want)
+		}
+	})
 	t.Run("beside keys that it does not control", func(t *testing.T) {
 		src := newSource(t, nil, nil)
 		r := src.reconciler(cached)
@@ -877,7 +890,7 @@ func TestARehearsalLeavesAJobOfItsNameThatItDoesNotControl(t *testing.T) {
 		foreignJob(t, backup, true, nil)
 
 		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere,
-			fmt.Sprintf("Job %s is not this Backup's (it has no controller): delete it", task(backup.UID))))
+			fmt.Sprintf("Job %s is not this Backup's (it has no controller): delete it if nobody needs it", task(backup.UID))))
 		if result, err := reconcileBackup(r, src.ns, backup.Name); err != nil || result.RequeueAfter != time.Minute {
 			t.Errorf("a pass beside a Job it does not control returned %+v, %v; want a requeue in a minute", result, err)
 		}
@@ -891,7 +904,7 @@ func TestARehearsalLeavesAJobOfItsNameThatItDoesNotControl(t *testing.T) {
 		foreignJob(t, backup, false, provenElsewhere)
 
 		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere,
-			fmt.Sprintf("Job %s is not this Backup's (it has no controller): delete it", task(backup.UID))))
+			fmt.Sprintf("Job %s is not this Backup's (it has no controller): delete it if nobody needs it", task(backup.UID))))
 	})
 	t.Run("left by the tidy of a Backup with rehearsals off", func(t *testing.T) {
 		r := src.reconciler(cached)

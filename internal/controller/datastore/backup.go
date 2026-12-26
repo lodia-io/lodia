@@ -224,7 +224,7 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 	case completed && (!marked || mark == string(backup.UID)):
 		return r.tidy(ctx, backup, marked)
 	case marked:
-		return report(metav1.ConditionFalse, lodiav1alpha1.ReasonSealLost, fmt.Sprintf("the Backup was sealed as %s, and its status, which said where the copy is, is gone"+restore.Another+", or use one that still has its status", mark), 0)
+		return report(metav1.ConditionFalse, lodiav1alpha1.ReasonSealLost, fmt.Sprintf("the Backup was sealed as %s and came back without its status or as another object, so it restores nothing"+restore.Another+", or use one that is still Completed", mark), 0)
 	case restore.Final(backup, ready):
 		return ctrl.Result{}, nil
 	}
@@ -245,8 +245,13 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 	}
 	// A day after its start a Backup without its keys fails, whatever it waits for or meets.
 	day := status.StartTime.Add(backupWithin)
+	var src sourceState
 	failed := func(why string) (ctrl.Result, error) {
-		return report(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, "not copied within a day: "+why+restore.Another, 0)
+		message := "not copied within a day: " + why
+		if src.cp == nil || src.cp.DeletionTimestamp.IsZero() {
+			message += restore.Another
+		}
+		return report(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, message, 0)
 	}
 	fail := func(err error) (ctrl.Result, error) {
 		if r.Clock.Now().Before(day) {
@@ -254,8 +259,7 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 		}
 		return failed(apistatus.Failure(err))
 	}
-	src, err := r.source(ctx, backup)
-	if err != nil {
+	if src, err = r.source(ctx, backup); err != nil {
 		return fail(err)
 	}
 	conditionStatus, reason, message, requeueAfter, err := r.copy(ctx, backup, status, src)
@@ -395,8 +399,7 @@ func (r *BackupReconciler) start(ctx context.Context, src sourceState, status *l
 		return report(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane "+src.name, 0)
 	}
 	if src.etcd != nil && src.etcd.Snapshots() == nil {
-		class, _ := src.etcd.Class()
-		return report(metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, fmt.Sprintf("DatastoreClass %s of ControlPlane %s has no backup store", class, src.name), 0)
+		return report(metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, fmt.Sprintf("Etcd %s of ControlPlane %s has no backup store", src.etcd.Name(), src.name), 0)
 	}
 	if waiting := sealable(src.cp, src.etcd); waiting != "" {
 		return report(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, waiting, 0)
@@ -457,8 +460,7 @@ func (r *BackupReconciler) copy(ctx context.Context, backup *lodiav1alpha1.Backu
 		return metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, gone, 0, nil
 	}
 	if src.etcd != nil && src.etcd.Snapshots() == nil {
-		class, _ := src.etcd.Class()
-		return metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, fmt.Sprintf("DatastoreClass %s of ControlPlane %s has no backup store", class, src.name), 0, nil
+		return metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, fmt.Sprintf("Etcd %s of ControlPlane %s has no backup store", src.etcd.Name(), src.name), 0, nil
 	}
 	// Before the wait for the datastore, since a move restarts a single member.
 	if from, to := src.moved(status); from != "" {
@@ -729,7 +731,7 @@ func elsewhere(kind string, obj client.Object) string {
 }
 
 // deleteIt ends a wait: it helps no Backup that has failed.
-const deleteIt = ": delete it"
+const deleteIt = ": delete it if nobody needs it"
 
 func (r *BackupReconciler) sourceEtcd(ctx context.Context, source *lodiav1alpha1.ControlPlane) (*etcddruid.Store, error) {
 	etcd, err := r.Druid.Get(ctx, r.Client, source)
@@ -747,6 +749,8 @@ func sealable(source *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store) string 
 	switch {
 	case !source.DeletionTimestamp.IsZero():
 		return "ControlPlane " + source.Name + " is being deleted"
+	case ptr.Deref(source.Spec.Paused, false):
+		return "ControlPlane " + source.Name + " is paused"
 	case ready == nil:
 		return "DatastoreReady of " + source.Name + " is not written yet"
 	case ready.Status != metav1.ConditionTrue:

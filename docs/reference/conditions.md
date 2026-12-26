@@ -42,7 +42,7 @@ It covers neither the nodes nor these, so watch them too:
 | `BackupReady` | snapshots arrive in the bucket, and [restore](../concepts/rehearsed-restores.md) |
 | `CAValidityAcceptable` | no CA ends within a year |
 | `ControllerManagerHeld` | Lodia has stopped the controller manager, because [most nodes are silent](../concepts/silent-nodes.md) |
-| `Progressing` | something is being replaced; while it is false, its reason says what waits or what failed |
+| `Progressing` | something is being replaced; while it is false, its message says what waits or failed |
 | `Rehearsed` | the last [rehearsal](../concepts/rehearsed-upgrades.md) of an upgrade went well |
 
 A `Backup`, a `KubeconfigRequest` and a `CredentialRotation` have a `Ready` of their own, true once the work is done.
@@ -70,8 +70,8 @@ A `Backup` being deleted with its copy has `CopyDeleted`; where the copy stays, 
 | `WaitingForBackup` | The restore waits for its `Backup`. If there is none, or the message says so, create the cluster again from another. |
 | `DatastoreClassNotFound` | The class does not exist, or none is marked as default. A running etcd goes on. |
 | `SecretNotFound` | The Secret with the bucket's credentials is gone. Put it back. |
-| `NoBackupStore` | The class has [no bucket](../install/backups.md), so nothing is saved. |
-| `RestoreFailed` | This `Backup` cannot be restored as it is. Do as the message says, mostly create the cluster again from another. |
+| `NoBackupStore` | etcd has [no bucket](../install/backups.md), so nothing is saved. |
+| `RestoreFailed` | This `Backup` cannot be restored as it is. Do as the message says. |
 | `CAMissing` | [A CA key is lost](../runbooks/ca-key.md), and nothing it signs is renewed. |
 | `Failed` | A change stopped. Mend what the message quotes, and it goes on. A failed `Backup` stays failed: create another. |
 | `Completed` | It is done. |
@@ -212,7 +212,7 @@ So does a release, under `BackupFailed` of a single etcd.
 | `Copying` | The snapshot is being copied. |
 | `Rehearsing` | A pod restores the copy to check it. |
 | `Completed` | If the message says `not rehearsed`, [start a cluster from it](../guides/replace.md) to see it restore. |
-| `SealLost` | The object came back without its status, so its copy cannot be found. Use another `Backup`. |
+| `SealLost` | The object came back without its status or under a new UID, so it restores nothing. Use another `Backup`. If every `Backup` says this, restore [the management cluster's etcd](../operate/ca-keys.md#the-management-cluster-itself). |
 | `StoreMoved` | The class names another bucket now. Note the copy's place in the message, annotate the `Backup` with `lodia.io/keep-snapshots=true`, and delete the copy yourself. Naming the old bucket again would move every cluster on the class. |
 | `Kept` | `lodia.io/keep-snapshots` keeps the copy, where the message says. |
 | `Deleted` | The copy is gone. |
