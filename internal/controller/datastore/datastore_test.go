@@ -747,7 +747,7 @@ func TestConditionsFromState(t *testing.T) {
 	createClass(t, newClass("state", "Retain"))
 	create(t, controlPlane(ns, "dev", "state"))
 
-	waitCondition(t, ns, "dev", metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "etcd-druid has not observed generation 1 of Etcd dev-etcd")
+	waitCondition(t, ns, "dev", metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "etcd-druid has not taken up generation 1 of Etcd dev-etcd")
 	injected := errors.New("injected: the API server did not answer")
 	failing := noControlPlaneWrite(t, interceptor.NewClient(k8s, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -778,7 +778,7 @@ func TestEtcdRefused(t *testing.T) {
 	refusal.lift(t)
 	touch(t, ns, "dev")
 	waitEtcd(t, ns, "dev", namesGeneration(1))
-	waitCondition(t, ns, "dev", metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "etcd-druid has not observed generation 1 of Etcd dev-etcd")
+	waitCondition(t, ns, "dev", metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "etcd-druid has not taken up generation 1 of Etcd dev-etcd")
 }
 
 func TestARefusedApplyKeepsTheDatastoreThatRuns(t *testing.T) {
@@ -956,7 +956,7 @@ func TestPaused(t *testing.T) {
 
 	setPaused(t, ns, "dev", false)
 	waitEtcd(t, ns, "dev", namesGeneration(1))
-	waitCondition(t, ns, "dev", metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "etcd-druid has not observed generation 1 of Etcd dev-etcd")
+	waitCondition(t, ns, "dev", metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "etcd-druid has not taken up generation 1 of Etcd dev-etcd")
 	if !controllerutil.ContainsFinalizer(getControlPlane(t, ns, "dev"), lodiav1alpha1.DatastoreFinalizer) {
 		t.Fatal("the finalizer is not on the unpaused ControlPlane")
 	}
@@ -1567,7 +1567,7 @@ func TestDatastoreReadyIsQuorum(t *testing.T) {
 	createClass(t, class)
 	create(t, controlPlane(ns, cp, "reported"))
 	waitEtcd(t, ns, cp, nil)
-	waitCondition(t, ns, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "etcd-druid has not observed generation 1 of Etcd reported-etcd, observedGeneration 0")
+	waitCondition(t, ns, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "etcd-druid has not taken up generation 1 of Etcd reported-etcd yet")
 	setEtcdStatus(t, ns, cp, druidtest.Members(1, 0))
 	waitCondition(t, ns, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "Etcd reported-etcd has 0 of 1 members ready")
 	if etcd := getEtcd(t, ns, cp); metav1.HasAnnotation(etcd.ObjectMeta, lodiav1alpha1.EtcdFormedAnnotation) {
@@ -1652,7 +1652,7 @@ func TestDatastoreReadyIsQuorum(t *testing.T) {
 	if metav1.HasAnnotation(recreated.ObjectMeta, lodiav1alpha1.EtcdFormedAnnotation) {
 		t.Errorf("the recreated Etcd starts annotated %v", recreated.Annotations)
 	}
-	waitCondition(t, ns, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "etcd-druid has not observed generation 1 of Etcd reported-etcd")
+	waitCondition(t, ns, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "etcd-druid has not taken up generation 1 of Etcd reported-etcd")
 
 	copied := client.MergeFrom(recreated.DeepCopy())
 	metav1.SetMetaDataAnnotation(&recreated.ObjectMeta, lodiav1alpha1.EtcdFormedAnnotation, string(etcd.UID))
@@ -1694,7 +1694,7 @@ func TestAPassFromAStaleCacheChangesNoEtcd(t *testing.T) {
 	refusal.lift(t)
 	touch(t, ns, cp)
 	recreated := waitEtcd(t, ns, cp, requestedAs("1/"+revision, true))
-	waitCondition(t, ns, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "etcd-druid has not observed generation 1 of Etcd stale-etcd")
+	waitCondition(t, ns, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "etcd-druid has not taken up generation 1 of Etcd stale-etcd")
 	if _, err := decide(t, builder(stale, stale, revision), ns, cp); !apierrors.IsInvalid(err) {
 		t.Fatalf("a pass from a cache that holds the replaced Etcd returned %v, want the UID refused", err)
 	}
@@ -3074,7 +3074,7 @@ func TestNetworkPolicyOfAnotherOwner(t *testing.T) {
 			create(t, foreign)
 			create(t, controlPlane(ns, row.cp, "policed"))
 			waitEtcd(t, ns, row.cp, namesGeneration(1))
-			waitCondition(t, ns, row.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "etcd-druid has not observed generation 1")
+			waitCondition(t, ns, row.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "etcd-druid has not taken up generation 1")
 			runStatefulSet(t, ns, row.cp, 1)
 			setEtcdStatus(t, ns, row.cp)
 			reconciled(t, ns, row.cp)

@@ -869,7 +869,7 @@ func TestARestoreCheckThatCannotRunHoldsTheRestore(t *testing.T) {
 	r := newRestore(t, restoreSetup{})
 	finishCopy(t, r.ns, r.waitCopyTask(t).Name, druidv1alpha1.EtcdCopyBackupsTaskSucceeded, "")
 	waitEtcd(t, r.ns, restoredCP, nil)
-	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "etcd-druid has not observed generation 1 of Etcd b-etcd")
+	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "etcd-druid has not taken up generation 1 of Etcd b-etcd")
 
 	r.etcd.unreachable.Store(true)
 	runStatefulSet(t, r.ns, restoredCP, 1)
