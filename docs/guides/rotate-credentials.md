@@ -47,7 +47,7 @@ kubectl -n team-a wait credentialrotation/prod-eu-leak-2026-12 --for=condition=R
 The request CA takes a few minutes, the client CA about half an hour.
 Only then does the leaked kubeconfig stop working.
 
-You cannot stop a rotation that has started, not even by deleting the object.
+Nothing stops a rotation that has started, not even deleting the object.
 
 Nothing else ends such a kubeconfig before it expires.
 If you delete its ClusterRoleBinding in the cluster or its Secret, Lodia puts it back.
@@ -72,11 +72,12 @@ Leave the approval of kubelet certificates on, since the nodes that join again n
 
 Once the rotation is `Prepared`, both CAs are trusted until the week is over, so the nodes can [join again](join-nodes.md) one at a time.
 One that still shows an old certificate by then is cut off until it joins again.
-You can lower the period later, but not raise it.
+You can only lower the period later.
 
 ## When the nodes have to join again
 
-If the kubelet signer or a node's certificate leaked, the certificates of every node must go, too:
+If the kubelet signer or a node's certificate leaked, the certificates of every node must go, too.
+If the client CA has only expired, skip steps 2 and 3:
 
 1. Set `spec.health.holdControllerManager: false`.
    Otherwise Lodia takes the cut-off nodes for [a broken link](../concepts/silent-nodes.md).

@@ -244,7 +244,7 @@ func TestADropOfTheOldRequestCAsWhoseBundleWriteFailsIsCompletedOnlyOnceTenantRe
 	if s := readRequestCAs(t, cp); !containsCert(s.bundle, old) || !containsCert(s.record, old) {
 		t.Fatalf("the refused write of the bundle left the bundle %v and the record %v", subjects(s.bundle), subjects(s.record))
 	}
-	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); !strings.Contains(message, "the old request CAs leave dev-client-ca and the record of dev-cakey-kubeconfig-requests next") {
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); !strings.HasPrefix(message, "the old request CAs leave dev-client-ca next: kubeconfigs issued before the rotation started are refused about a minute after that") {
 		t.Errorf("Completing says %q, want the write still owed", message)
 	}
 	reconcileOnce(t, r, cp)
@@ -274,8 +274,8 @@ func TestAPassThatEmptiesARecordTheBundleOutlivedDatesTheOldRequestCAsDeparture(
 	if s := readRequestCAs(t, cp); containsCert(s.bundle, old) || !containsCert(s.record, old) || !distrustOn(t, s.secret).Equal(asked) {
 		t.Fatalf("after the refused write of the request CA's Secret the bundle holds %v, the record %v and the time is %s, want the old request CA on the record alone and the time asked, %s", subjects(s.bundle), subjects(s.record), distrustOn(t, s.secret), asked)
 	}
-	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); !strings.Contains(message, "the old request CAs have left dev-client-ca: every KubeconfigRequest certificate signed before the start is refused once the API servers have loaded it, about a minute after its write") || !strings.Contains(message, "they leave the record of dev-cakey-kubeconfig-requests next") {
-		t.Errorf("Completing says %q, want the old request CAs gone from the bundle and leaving the record next", message)
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); !strings.HasPrefix(message, "the old request CAs have left dev-client-ca: kubeconfigs issued before the rotation started are refused about a minute after that") || strings.Contains(message, "the rotation ends once") {
+		t.Errorf("Completing says %q, want the old request CAs gone from the bundle and no end while the record holds one", message)
 	}
 	clock.SetTime(clock.Now().Add(time.Minute))
 	reconcileOnce(t, r, cp)
@@ -373,7 +373,7 @@ func TestATakeOverOfTheRequestCAsRotationOnlyLowersTheTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	pass(t, r, clock, cp)
-	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "; a rotation of the request CA is under way that no CredentialRotation drives: it runs to its end from dev-cakey-kubeconfig-requests") {
+	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "; a rotation of the request CA that no CredentialRotation drives runs to its end") {
 		t.Errorf("CertificatesReady is %s: %s, want the rotation that nothing drives named", c.Status, c.Message)
 	}
 	hurry := newRotation(t, cp, "hurry", 600, ofRequestCA)
@@ -848,7 +848,7 @@ func TestDeletingARequestCARotationsObjectAtAnyStageChangesNothing(t *testing.T)
 					return
 				}
 				reconcileOnce(t, r, cp)
-				if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "a rotation of the request CA is under way that no CredentialRotation drives") {
+				if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "a rotation of the request CA that no CredentialRotation drives") {
 					t.Errorf("CertificatesReady is %s: %s, want a rotation under way that nothing drives named", c.Status, c.Message)
 				}
 			}

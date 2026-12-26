@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	certificatesv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -710,8 +709,7 @@ func (r *Part) reportRotation(ctx context.Context, t *tenant, rot *rotation) err
 				continue
 			}
 			mark = false
-			key := t.secret(contract.ClientCAKeySecret)
-			status = waiting(lodiav1alpha1.ReasonWaitingForCertificates, "this object takes over the rotation of the client CA under way, which no object drives, once Lodia can write it to "+key+", whose client CA's key cannot be read: put back the copy of "+key+" taken once it held replaced.crt, when the rotation read Prepared; CertificatesReady says what is missing", o)
+			status = waiting(lodiav1alpha1.ReasonWaitingForCertificates, "this object takes over the rotation of the client CA that is under way, once the key in Secret "+t.secret(contract.ClientCAKeySecret)+" can be read again: put back the copy of it from when the rotation read Prepared; CertificatesReady says what is missing", o)
 		case left.underWay && (o.Spec.KubeletCertificates == lodiav1alpha1.KubeletCertificatesRevoke) != left.request.revoke:
 			status = waiting(lodiav1alpha1.ReasonRotationInProgress, "a rotation of "+what+" with other kubeletCertificates is under way, so this object rotates nothing: create another once CertificatesReady of ControlPlane "+t.cp.Name+" is True and no longer names it", o)
 		default:
@@ -749,7 +747,7 @@ func (r *Part) mark(ctx context.Context, o *lodiav1alpha1.CredentialRotation) er
 func (t *tenant) rotationWait() string {
 	bundle := t.secret(lodiav1alpha1.ClientCASecret)
 	if !t.bundleFound {
-		return bundle + " was gone or held no certificate when Lodia read it: it is the one record of what the API servers trust, and a rotation adds to it and never writes one of its own; Lodia writes it again from its records, or CertificatesReady says what to restore"
+		return "Secret " + bundle + " was gone or held no certificate: the rotation waits until Lodia has written it again; if it cannot, CertificatesReady says what to restore"
 	}
 	return "the client CA cannot sign; CertificatesReady says why"
 }
@@ -774,11 +772,11 @@ func (t *tenant) stageOf(o *lodiav1alpha1.CredentialRotation, left rotated) rota
 		} else {
 			status.ready.Message = fmt.Sprintf("the new client CA %s and its kubelet signer are staged in %s; %s trusts them next", left.staged.Cert.Subject.CommonName, t.name(clientCANext), t.secret(lodiav1alpha1.ClientCASecret))
 		}
-		if len(t.replacedBy(t.existing[t.secret(contract.ClientCAKeySecret)], left.staged.Cert)) == 0 {
-			status.ready.Message += "; nothing of the old client CA is kept, since it expired or no valid certificate of it is known: " + rejoining("it anchored", "before the promotion")
-		}
-		if left.request.revoke {
-			status.ready.Message += "; " + approvalOff("before the promotion")
+		switch {
+		case len(t.replacedBy(t.existing[t.secret(contract.ClientCAKeySecret)], left.staged.Cert)) == 0:
+			status.ready.Message += "; the old client CA has expired or is lost, so at the latest when the new one takes its place every node is cut off until it joins again" + holdFirst
+		case left.request.revoke:
+			status.ready.Message += "; at the rotation's end " + cutOff + holdFirst
 		}
 	case len(left.replaced) > 0:
 		ca := t.cas[clientCA].Cert
@@ -788,7 +786,7 @@ func (t *tenant) stageOf(o *lodiav1alpha1.CredentialRotation, left rotated) rota
 			status.ready.Reason = lodiav1alpha1.ReasonPreparing
 			status.ready.Message = fmt.Sprintf("the new client CA %s is the client CA; Lodia's kubeconfigs move to it", ca.Subject.CommonName)
 			if left.request.revoke {
-				status.ready.Message += "; " + approvalOff("if it is not")
+				status.ready.Message += "; at the rotation's end " + cutOff + holdFirst
 			}
 			break
 		}
@@ -797,7 +795,7 @@ func (t *tenant) stageOf(o *lodiav1alpha1.CredentialRotation, left rotated) rota
 		status.ready.Reason = lodiav1alpha1.ReasonPrepared
 		status.ready.Message = fmt.Sprintf("everything Lodia issues is of the new client CA %s; both CAs are trusted until %s", ca.Subject.CommonName, distrust.UTC().Format(time.RFC3339))
 		if left.request.revoke {
-			status.ready.Message += ", when the old kubelet signers leave with the old CA: " + rejoining("one of them signed", "before then") + "; " + approvalOff("if it is not")
+			status.ready.Message += ", and then " + cutOff + holdFirst
 		}
 	default:
 		status.start = at(t.cas[clientCA].Cert.NotBefore.Add(certs.Backdate))
@@ -809,18 +807,20 @@ func (t *tenant) stageOf(o *lodiav1alpha1.CredentialRotation, left rotated) rota
 			status.completion = at(t.now)
 			status.ready = metav1.Condition{Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonCompleted, Message: "nothing trusts the old client CA; kubelet certificates issued before work until their kubelets renew them, thirty days at most"}
 			if left.request.revoke {
-				status.ready.Message = "nothing trusts the old client CA or the kubelet signers it signed; if you turned the approval of kubelet certificates off, delete the requests to " + certificatesv1.KubeAPIServerClientKubeletSignerName + " filed while the old CA was trusted before you turn it on again; every node whose certificate one of them signed joins again by " + rejoin + ", and spec.health.holdControllerManager goes back to true once they have"
+				status.ready.Message = "nothing trusts the old client CA or its kubelet signers: " + cutOff + ", see " + joinAgain
 			}
 			break
 		}
-		gone, with, end := "has left "+t.secret(lodiav1alpha1.ClientCASecret), " with", t.rotationEnd(bundle)
-		if pending {
-			gone, with, end = "is off the record and leaves "+t.secret(lodiav1alpha1.ClientCASecret)+" next", ", with", "the rotation goes on from there"
-		}
 		status.ready.Reason = lodiav1alpha1.ReasonCompleting
-		status.ready.Message = "the old client CA " + gone + "; " + end
+		status.ready.Message = "the old client CA has left " + bundle.Name
+		if pending {
+			status.ready.Message = "the old client CA leaves " + bundle.Name + " next"
+		}
 		if left.request.revoke {
-			status.ready.Message = "the old client CA " + gone + with + " the old kubelet signers: " + rejoining("one of them signed", "if it is not") + "; " + approvalOff("if it is not") + "; " + end
+			status.ready.Message += ", and its kubelet signers with it: " + cutOff + ", see " + joinAgain
+		}
+		if !pending {
+			status.ready.Message += "; " + t.rotationEnd()
 		}
 	}
 	return status
@@ -845,28 +845,28 @@ func (t *tenant) requestStageOf(o *lodiav1alpha1.CredentialRotation, left rotate
 		}
 	}
 	trusted, _ := certs.ParseCerts(data(bundle, lodiav1alpha1.CACertKey))
-	signs := "a new KubeconfigRequest is signed by the new request CA " + ca.Subject.CommonName
+	const refused = ": kubeconfigs issued before the rotation started are refused about a minute after that, and the streams that they hold open end when the API servers restart"
 	switch {
 	case timed && !slices.ContainsFunc(trusted, ca.Equal):
 		status.ready.Reason = lodiav1alpha1.ReasonPreparing
-		status.ready.Message = "the new request CA " + ca.Subject.CommonName + " is written to " + name + "; " + bundle.Name + " trusts it next, and from then on " + signs
+		status.ready.Message = "the new request CA " + ca.Subject.CommonName + " is written to " + name + "; " + bundle.Name + " trusts it next, and then it signs every new KubeconfigRequest"
 	case timed && !left.request.come(t.now):
 		status.ready.Reason = lodiav1alpha1.ReasonPrepared
-		status.ready.Message = signs + "; the old request CAs leave " + bundle.Name + " at " + left.request.distrust.UTC().Format(time.RFC3339) + ", and every KubeconfigRequest certificate signed before the start is refused once the API servers have loaded the bundle without them, about a minute later; a stream such a certificate opened ends with the API server's roll that follows"
+		status.ready.Message = "the new request CA " + ca.Subject.CommonName + " signs every new KubeconfigRequest; the old ones are trusted until " + left.request.distrust.UTC().Format(time.RFC3339) + refused
 	case left.underWay && !predecessorIn(data(bundle, lodiav1alpha1.CACertKey), ca):
 		status.ready.Reason = lodiav1alpha1.ReasonCompleting
-		status.ready.Message = "the old request CAs have left " + bundle.Name + ": every KubeconfigRequest certificate signed before the start is refused once the API servers have loaded it, about a minute after its write, and a stream such a certificate opened ends with the API server's roll; they leave the record of " + name + " next; " + signs
+		status.ready.Message = "the old request CAs have left " + bundle.Name + refused
 	case left.underWay:
 		status.ready.Reason = lodiav1alpha1.ReasonCompleting
-		status.ready.Message = "the time on " + name + " has come: the old request CAs leave " + bundle.Name + " and the record of " + name + " next, and every KubeconfigRequest certificate signed before the start is refused once the API servers have loaded the bundle without them, about a minute after its write; a stream such a certificate opened ends with the API server's roll that follows; " + signs
+		status.ready.Message = "the old request CAs leave " + bundle.Name + " next" + refused
 	default:
 		if t.tenantFollows(bundle) {
 			status.completion = &metav1.Time{Time: t.now.UTC()}
-			status.ready = metav1.Condition{Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonCompleted, Message: "nothing trusts the old request CAs: every KubeconfigRequest certificate signed before the start is refused, and " + signs}
+			status.ready = metav1.Condition{Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonCompleted, Message: "nothing trusts the old request CAs: every KubeconfigRequest certificate signed before the start is refused, and a new KubeconfigRequest is signed by the new request CA " + ca.Subject.CommonName}
 			break
 		}
 		status.ready.Reason = lodiav1alpha1.ReasonCompleting
-		status.ready.Message = "the old request CAs have left " + bundle.Name + ": every KubeconfigRequest certificate signed before the start is refused once the API servers have loaded it, about a minute after its write, and a stream such a certificate opened ends with the API server's roll; " + signs + "; " + t.rotationEnd(bundle)
+		status.ready.Message = "the old request CAs have left " + bundle.Name + refused + "; " + t.rotationEnd()
 	}
 	return status
 }
@@ -880,18 +880,14 @@ func (t *tenant) keepsAnOldRoot(bundle *corev1.Secret) bool {
 	})
 }
 
-// rejoin is how a refused node comes back.
-// Its kubelet shows the old certificate until that expires, and then needs the bootstrap kubeconfig, which kubeadm join has deleted.
-// Only one that has not restarted since its join, and whose token is still valid, may get a new one by itself.
-const rejoin = "a token from kubeadm token create, then kubeadm reset and kubeadm join on the node"
-
-func rejoining(which, when string) string {
-	return "every node whose certificate " + which + " is refused until it joins again, by " + rejoin + "; while those are most of the nodes Lodia holds the controller manager, which signs the certificates of the nodes that join, so set spec.health.holdControllerManager to false " + when + ", and back to true once they have joined"
-}
-
-func approvalOff(when string) string {
-	return "if a kubelet signer or a node's certificate leaked, turn the approval of kubelet certificates off " + when + ", the controller manager's or the platform's own, until nothing trusts the old client CA and the requests to " + certificatesv1.KubeAPIServerClientKubeletSignerName + " filed meanwhile are deleted: while the old client CA is trusted beside the new kubelet signer, a node with an old certificate gets one of the new signer; otherwise leave it on, since the nodes that join again need it"
-}
+const (
+	joinAgain = "https://docs.lodia.io/guides/rotate-credentials/#when-the-nodes-have-to-join-again"
+	// A refused kubelet shows the old certificate until that expires, and then needs the bootstrap kubeconfig, which kubeadm join has deleted.
+	// Only one that has not restarted since its join, and whose token is still valid, may get a new one by itself.
+	cutOff = "every node that still has an old certificate is cut off until it joins again"
+	// While most nodes are cut off, Lodia holds the controller manager, which signs the certificates of those that join.
+	holdFirst = ": first set spec.health.holdControllerManager to false, then see " + joinAgain
+)
 
 // tenantFollows says whether the tenant has lost the trust that the bundle has lost, which Tenant reports
 // (docs/decisions/trust-ends-with-a-restart.md).
@@ -902,8 +898,8 @@ func (t *tenant) tenantFollows(bundle *corev1.Secret) bool {
 }
 
 // rotationEnd cannot say which of its two steps is left: PKI reads Tenant's report alone, which comes after both.
-func (t *tenant) rotationEnd(bundle *corev1.Secret) string {
-	return "the rotation ends once every API server has restarted for the bundle's time " + bundle.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation] + " and Lodia has found the tenant's " + metav1.NamespaceSystem + "/extension-apiserver-authentication holding the bundle alone; until then status.addons.clientTrustReductionTime of ControlPlane " + t.cp.Name + " is another time, and its AccessReady and Reachable say what the tenant refuses or does not answer"
+func (t *tenant) rotationEnd() string {
+	return "the rotation ends once every API server has restarted and nothing in the tenant trusts an old CA any more; if that takes long, APIServerReady, AccessReady and Reachable of ControlPlane " + t.cp.Name + " say why"
 }
 
 func (r *Part) applyRotation(ctx context.Context, o *lodiav1alpha1.CredentialRotation, status rotationStatus) error {
@@ -951,10 +947,10 @@ func (t *tenant) rotationNote() string {
 		if !t.unattended(rot) {
 			continue
 		}
-		what, carriers := t.carriers(rot)
-		note.WriteString("; a rotation of " + what + " is under way that no CredentialRotation drives: it runs to its end from " + strings.Join(carriers, " and "))
+		what, _ := t.carriers(rot)
+		note.WriteString("; a rotation of " + what + " that no CredentialRotation drives runs to its end")
 		if t.rotated(rot).request.revoke {
-			note.WriteString(", and the old kubelet signers leave with the old CA: " + rejoining("one of them signed", "before then") + "; " + approvalOff("if it is not"))
+			note.WriteString(", and then " + cutOff + holdFirst)
 		}
 	}
 	return note.String()
