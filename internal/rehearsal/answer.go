@@ -181,10 +181,12 @@ func overdue(job *batchv1.Job, pods []corev1.Pod, now time.Time) (string, string
 	switch {
 	// A pod that a node drops is replaced only after the Job controller's backoff, so a Job without pods waits for its deadline
 	// (https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/controller/job/job_controller.go#L1822-L1834).
+	// No condition of a Job says that a pod is refused
+	// (https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/controller/controller_utils.go#L596-L603).
 	case active == nil && len(pods) == 0:
-		return "", "a pod", wake
+		return "", "a pod: see the Job's events", wake
 	case active == nil:
-		return "", "the answer", wake
+		return "", "its next pod or its end: see the Job's events", wake
 	case active.Spec.NodeName == "":
 		if waited := now.Sub(active.CreationTimestamp.Time); waited >= NoNodeWithin {
 			return fmt.Sprintf("pod %s found no node within %s: %s", active.Name, NoNodeWithin, unscheduled(active)), "", 0

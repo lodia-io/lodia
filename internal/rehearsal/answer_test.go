@@ -160,7 +160,10 @@ func TestTheAnswerOfAJob(t *testing.T) {
 		{name: "a Job past its deadline without pods", job: job("deadline", started, ended(batchv1.JobFailed, "DeadlineExceeded", "Job was active longer than specified deadline")), pods: func(*batchv1.Job) []*corev1.Pod { return nil },
 			answer: rehearsal.None, words: "the Job failed: DeadlineExceeded: Job was active longer than specified deadline; the last pod: no pod ended"},
 		{name: "a Job whose dropped pod waits for its replacement", job: job("dropped-pod", started), pods: func(*batchv1.Job) []*corev1.Pod { return nil },
-			waiting: "a pod", wake: 50 * time.Minute},
+			waiting: "a pod: see the Job's events", wake: 50 * time.Minute},
+		{name: "a Job whose pod failed, without another yet", job: job("again", started), pods: func(j *batchv1.Job) []*corev1.Pod {
+			return []*corev1.Pod{pod(j, 0, started, corev1.PodFailed, "node-1", installed, exit{"fetch", 1, "Error", ""})}
+		}, waiting: "its next pod or its end: see the Job's events", wake: 50 * time.Minute},
 		{name: "a Job resumed after it waited for a place, not started yet", job: notStarted(job("waited", now.Add(-rehearsal.Deadline-time.Minute)), now.Add(-rehearsal.NoStartWithin+time.Second)), pods: func(*batchv1.Job) []*corev1.Pod { return nil },
 			waiting: "the Job controller to start it", wake: 5 * time.Second},
 		{name: "a Job that the Job controller does not start", job: notStarted(job("ignored", started), now.Add(-rehearsal.NoStartWithin)), pods: func(*batchv1.Job) []*corev1.Pod { return nil },
