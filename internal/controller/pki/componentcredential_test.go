@@ -1176,12 +1176,16 @@ func TestReadyQuotesWhatStopsAWriteOfACredential(t *testing.T) {
 	finalizers := "write the finalizers of ComponentCredential dev.stopped: "
 	stops(t, cc, ofCredentials(down), down, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, none+failed+finalizers)
 	stops(t, cc, ofCredentials(denied), denied, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, none+failed+finalizers)
+	stops(t, cc, ofCredentials(down), down, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, none+failed+finalizers)
 	stops(t, cc, ofSecrets(refused), refused, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, none+failed+"create Secret dev.stopped.kubeconfig: ")
 	f.pass(t, cc)
 	expectCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued, holds)
 
 	f.step(day + time.Second)
 	stops(t, cc, ofSecrets(down), down, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued, holds+failed+"apply Secret dev.stopped.kubeconfig: ")
+	f.proxy.use(f.proxy.rewriting(tokenReviews, func(status map[string]any) { status["authenticated"] = false }))
+	stops(t, cc, ofSecrets(down), down, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, none+failed+"apply Secret dev.stopped.kubeconfig: ")
+	f.proxy.plain()
 	stops(t, cc, ofSecrets(refused), refused, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, holds+failed+"apply Secret dev.stopped.kubeconfig: ")
 	if err := k8s.Delete(t.Context(), cc); err != nil {
 		t.Fatal(err)
