@@ -30,6 +30,8 @@ const (
 	minRSAKeySizeBits = 2048
 )
 
+var errOtherKind = errors.New("must be an RSA or an ECDSA key")
+
 type Key struct {
 	ID        string
 	Algorithm jose.SignatureAlgorithm
@@ -126,7 +128,7 @@ func Algorithm(public crypto.PublicKey) (jose.SignatureAlgorithm, error) {
 			return "", fmt.Errorf("unsupported ECDSA curve %s", k.Params().Name)
 		}
 	default:
-		return "", fmt.Errorf("unsupported key type %T", public)
+		return "", errOtherKind
 	}
 }
 
@@ -151,7 +153,7 @@ func parsePrivateKey(raw []byte) (crypto.Signer, error) {
 	}
 	signer, ok := key.(crypto.Signer)
 	if !ok {
-		return nil, fmt.Errorf("unsupported key type %T", key)
+		return nil, errOtherKind
 	}
 	return signer, nil
 }
