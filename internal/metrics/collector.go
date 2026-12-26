@@ -178,12 +178,12 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	defer cancel()
 	var list lodiav1alpha1.ControlPlaneList
 	if err := c.Reader.List(ctx, &list); err != nil {
-		logf.Log.WithName("metrics").Error(err, "could not list the ControlPlanes: this scrape gets only lodia_cache_behind_seconds")
+		logf.Log.WithName("metrics").Error(err, "could not list the ControlPlanes: of Lodia's own metrics this scrape has only lodia_cache_behind_seconds")
 		return
 	}
 	byName, err := c.Druid.List(ctx, c.Reader)
 	if err != nil {
-		logf.Log.WithName("metrics").Error(err, "could not list the Etcds: this scrape gets only lodia_cache_behind_seconds")
+		logf.Log.WithName("metrics").Error(err, "could not list the Etcds: of Lodia's own metrics this scrape has only lodia_cache_behind_seconds")
 		return
 	}
 	ch <- prometheus.MustNewConstMetric(maxConcurrentRollouts, prometheus.GaugeValue, float64(c.MaxConcurrentRollouts))
