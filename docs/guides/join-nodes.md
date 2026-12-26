@@ -1,4 +1,5 @@
 ---
+search_title: "Join worker nodes to a hosted control plane with kubeadm"
 description: "Join worker nodes to a hosted control plane with kubeadm join, from any cloud, data centre or edge, behind a firewall too."
 ---
 

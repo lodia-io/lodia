@@ -1,4 +1,32 @@
 {% extends "base.html" %}
+{% block htmltitle %}
+  {% if page.canonical_url == config.site_url %}
+    <title>Lodia documentation: hosted Kubernetes control planes</title>
+  {% elif page.meta and page.meta.search_title %}
+    <title>{{ page.meta.search_title | e }} - {{ config.site_name }}</title>
+  {% else %}
+    {{ super() }}
+  {% endif %}
+{% endblock %}
+{% block extrahead %}
+  {% if page.canonical_url %}
+    {% if page.canonical_url == config.site_url %}
+      {% set title = "Lodia documentation" %}
+    {% else %}
+      {% set title = (page.meta and page.meta.search_title) or page.title | striptags %}
+    {% endif %}
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="{{ config.site_name }}">
+    <meta property="og:title" content="{{ title | e }}">
+    <meta property="og:description" content="{{ ((page.meta and page.meta.description) or config.site_description) | e }}">
+    <meta property="og:url" content="{{ page.canonical_url }}">
+    <meta property="og:image" content="https://lodia.io/lodia-social-preview.png">
+    <meta property="og:image:width" content="1280">
+    <meta property="og:image:height" content="640">
+    <meta property="og:image:alt" content="The Lodia logo, a blue sail, beside the word Lodia.">
+    <meta name="twitter:card" content="summary_large_image">
+  {% endif %}
+{% endblock %}
 {% block announce %}
   Lodia is alpha: its API changes without migrations until its freeze is announced.
   <a href="https://github.com/lodia-io/lodia/releases">Releases</a>

@@ -1,4 +1,5 @@
 ---
+search_title: "Test etcd backups with a restore every day"
 description: "How Lodia proves etcd backups: it restores every cluster's snapshots once a day and compares the copy with the original."
 ---
 
