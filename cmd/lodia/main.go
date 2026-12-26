@@ -47,6 +47,7 @@ func main() {
 	flag.Parse()
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 	log := ctrl.Log.WithName("setup")
+	log.Info("starting Lodia", "version", version)
 	if operatorImage == "" {
 		log.Error(nil, "--operator-image is required")
 		os.Exit(1)
@@ -152,9 +153,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	log.Info("starting the manager")
 	if err := mgr.Start(ctx); err != nil {
-		log.Error(err, "run the manager")
+		log.Error(err, "the manager stopped")
 		os.Exit(1)
 	}
 }
