@@ -402,18 +402,20 @@ func refusal(cp *lodiav1alpha1.ControlPlane, conditionType string, failures []*f
 		parts = append(parts, named...)
 	}
 	if len(others) > 0 {
-		named := make([]string, 0, maxForeign+1)
+		var ofAddons, ofNone []string
 		for _, o := range others[:min(len(others), maxForeign)] {
-			named = append(named, o.String()+" exists and is not Lodia's: "+o.owners())
+			named := o.String() + " exists and is not Lodia's: " + o.owners()
+			if slices.Contains(goingWithAddons, o.Name) {
+				ofAddons = append(ofAddons, named)
+			} else {
+				ofNone = append(ofNone, named)
+			}
 		}
-		ending := "; delete it or disable the addon"
-		if len(others) > 1 {
-			ending = "; delete them or disable their addons"
-		}
+		parts = append(parts, ordering(ofAddons, "delete it or disable the addon", "delete them or disable their addons")...)
+		parts = append(parts, ordering(ofNone, "delete it", "delete them")...)
 		if more := len(others) - maxForeign; more > 0 {
-			named = append(named, fmt.Sprintf("%d more objects are another owner's", more))
+			parts = append(parts, fmt.Sprintf("%d more objects are another owner's", more))
 		}
-		parts = append(parts, strings.Join(named, "; ")+ending)
 	}
 	if len(tried) > 0 {
 		named := make([]string, 0, maxRefused+1)
@@ -431,6 +433,16 @@ func refusal(cp *lodiav1alpha1.ControlPlane, conditionType string, failures []*f
 		reason = lodiav1alpha1.ReasonObjectsControlledElsewhere
 	}
 	return newCondition(cp, conditionType, metav1.ConditionFalse, reason, strings.Join(parts, "; "))
+}
+
+func ordering(named []string, one, many string) []string {
+	switch len(named) {
+	case 0:
+		return nil
+	case 1:
+		return append(named, one)
+	}
+	return append(named, many)
 }
 
 func joined(failures []*failure) error {

@@ -70,6 +70,9 @@ var namingEndpoint = append([]entry{
 	{Group: "apps", Version: "v1", Kind: "DaemonSet", Namespace: metav1.NamespaceSystem, Name: "apiserver-proxy"},
 }, namingInCluster...)
 
+// goingWithAddons names the objects that a person can keep in place of Lodia's by disabling an addon.
+var goingWithAddons = []string{"coredns", "kube-dns", "kube-proxy", "kubeadm:node-proxier", "system:coredns"}
+
 // rendersEndpoint says whether every object that names endpoint holds it.
 // Those that name inCluster alone hold it already where the previous report has the same, since a report moves only once all of them are applied.
 func rendersEndpoint(objects []*unstructured.Unstructured, applied []entry, previous, endpoint lodiav1alpha1.EndpointStatus) bool {
