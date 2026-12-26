@@ -42,6 +42,7 @@ import (
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -79,6 +80,7 @@ var (
 type pausedReads struct {
 	client.Client
 	mu     sync.Mutex
+	begun  map[client.ObjectKey]types.UID
 	paused map[client.ObjectKey]int64
 }
 
@@ -86,10 +88,15 @@ func (r *pausedReads) Get(ctx context.Context, key client.ObjectKey, obj client.
 	if err := r.Client.Get(ctx, key, obj, opts...); err != nil {
 		return err
 	}
-	if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok && ptr.Deref(cp.Spec.Paused, false) {
+	if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
 		r.mu.Lock()
-		r.paused[key] = max(r.paused[key], cp.Generation)
-		r.mu.Unlock()
+		defer r.mu.Unlock()
+		pass := controller.ReconcileIDFromContext(ctx)
+		begins := pass != r.begun[key]
+		r.begun[key] = pass
+		if begins && ptr.Deref(cp.Spec.Paused, false) {
+			r.paused[key] = max(r.paused[key], cp.Generation)
+		}
 	}
 	return nil
 }
@@ -113,7 +120,7 @@ func TestMain(m *testing.M) {
 		env.Fatal("records", err)
 	}
 	record, recording, reader := recorded()
-	managerReads = &pausedReads{Client: recording, paused: map[client.ObjectKey]int64{}}
+	managerReads = &pausedReads{Client: recording, begun: map[client.ObjectKey]types.UID{}, paused: map[client.ObjectKey]int64{}}
 	r := &tenant.Reconciler{
 		Client:      managerReads,
 		Reader:      reader,
@@ -1597,7 +1604,7 @@ func pause(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	update(t, cp, paused)
 	testenv.Eventually(t, func() error {
 		if read := managerReads.pausedAt(client.ObjectKeyFromObject(cp)); read < cp.Generation {
-			return fmt.Errorf("the suite's manager has read the ControlPlane paused at generation %d, want %d", read, cp.Generation)
+			return fmt.Errorf("the suite's manager has begun a pass over the ControlPlane paused at generation %d, want %d", read, cp.Generation)
 		}
 		return nil
 	})

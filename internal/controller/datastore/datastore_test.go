@@ -41,6 +41,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/yaml"
 
@@ -75,6 +76,7 @@ type reads struct {
 	client.Client
 	mu        sync.Mutex
 	etcdReady map[client.ObjectKey]druidv1alpha1.Condition
+	begun     map[client.ObjectKey]types.UID
 	paused    map[client.ObjectKey]int64
 	passes    map[client.ObjectKey]int
 	left      map[string]bool
@@ -82,7 +84,7 @@ type reads struct {
 }
 
 func newReads(c client.Client) *reads {
-	return &reads{Client: c, etcdReady: map[client.ObjectKey]druidv1alpha1.Condition{}, paused: map[client.ObjectKey]int64{}, passes: map[client.ObjectKey]int{}, left: map[string]bool{}, missed: map[client.ObjectKey]bool{}}
+	return &reads{Client: c, etcdReady: map[client.ObjectKey]druidv1alpha1.Condition{}, begun: map[client.ObjectKey]types.UID{}, paused: map[client.ObjectKey]int64{}, passes: map[client.ObjectKey]int{}, left: map[string]bool{}, missed: map[client.ObjectKey]bool{}}
 }
 
 func (r *reads) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -101,7 +103,10 @@ func (r *reads) Get(ctx context.Context, key client.ObjectKey, obj client.Object
 		}
 	case *lodiav1alpha1.ControlPlane:
 		r.passes[key]++
-		if ptr.Deref(read.Spec.Paused, false) {
+		pass := controller.ReconcileIDFromContext(ctx)
+		begins := pass != r.begun[key]
+		r.begun[key] = pass
+		if begins && ptr.Deref(read.Spec.Paused, false) {
 			r.paused[key] = max(r.paused[key], read.Generation)
 		}
 	}
@@ -493,12 +498,13 @@ func setPaused(t *testing.T, ns, name string, paused bool) {
 func pause(t *testing.T, ns, name string) {
 	t.Helper()
 	setPaused(t, ns, name, true)
-	generation := getControlPlane(t, ns, name).Generation
 	testenv.Eventually(t, func() error {
-		for _, r := range []*reads{managerReads, rehearsalReads} {
-			if read := r.pausedAt(client.ObjectKey{Namespace: ns, Name: name}); read < generation {
-				return fmt.Errorf("a controller of the suite's manager has read the ControlPlane paused at generation %d, want %d", read, generation)
-			}
+		cp := getControlPlane(t, ns, name)
+		if said := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionProgressing); said == nil || said.ObservedGeneration != cp.Generation {
+			return fmt.Errorf("the suite's builder has yet to say that the ControlPlane is paused at generation %d", cp.Generation)
+		}
+		if read := rehearsalReads.pausedAt(client.ObjectKeyFromObject(cp)); read < cp.Generation {
+			return fmt.Errorf("the suite's rehearsal has begun a pass over the ControlPlane paused at generation %d, want %d", read, cp.Generation)
 		}
 		return nil
 	})
