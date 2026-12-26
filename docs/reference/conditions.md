@@ -198,7 +198,7 @@ So does a release, under `BackupFailed` of a single etcd.
 
 | Reason | What it means, and what to do |
 |---|---|
-| `Rehearsing` | The copy runs. |
+| `Rehearsing` | The copy runs, or the message says what its pod waits for. |
 | `RehearsalLimit` | Enough other copies are running. |
 | `Passed` | It went well, and the upgrade goes on. |
 | `APIServerFailed`, `ListFailed`, `CopyFailed` | [The copy failed](../concepts/rehearsed-upgrades.md#when-the-copy-fails). |

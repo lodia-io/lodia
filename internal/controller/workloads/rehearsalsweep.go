@@ -132,9 +132,9 @@ func (r *RehearsalReconciler) sweep(ctx context.Context, cp, stored *lodiav1alph
 	defer cancel()
 	switch err := s.run(pass); {
 	case errors.Is(err, errBudget):
-		return ctrl.Result{RequeueAfter: min(sweepAgain, left)}, r.rehearsingNow(ctx, stored, version, verdict)
+		return ctrl.Result{RequeueAfter: min(sweepAgain, left)}, r.rehearsingNow(ctx, stored, version, verdict, pod)
 	case errors.Is(err, errAgain):
-		return ctrl.Result{RequeueAfter: min(readAgain, left)}, r.rehearsingNow(ctx, stored, version, verdict)
+		return ctrl.Result{RequeueAfter: min(readAgain, left)}, r.rehearsingNow(ctx, stored, version, verdict, pod)
 	case err != nil:
 		return ctrl.Result{}, err
 	}

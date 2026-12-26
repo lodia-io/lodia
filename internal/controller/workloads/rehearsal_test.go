@@ -1314,7 +1314,7 @@ func TestAChainsSecondMinorIsRehearsedAtTheGenerationTheFirstPassedAt(t *testing
 	}
 }
 
-func TestACopyThatDoesNotRunItsAPIServerFailsTheStep(t *testing.T) {
+func TestACopyThatDoesNotRunItsAPIServerSaysWhatItWaitsForAndThenFailsTheStep(t *testing.T) {
 	cp := rehearsing(t)
 	setCopy(t, eventuallyCopy(t, cp, get(t, cp).Generation), corev1.PodStatus{
 		Phase: corev1.PodFailed, Reason: "DeadlineExceeded", Message: "Pod was active on the node longer than the specified deadline",
@@ -1331,6 +1331,7 @@ func TestACopyThatDoesNotRunItsAPIServerFailsTheStep(t *testing.T) {
 		Name: "kube-apiserver", Started: new(true), Image: "registry.k8s.io/kube-apiserver:" + version,
 		State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.Now()}},
 	}}})
+	expectRehearsed(t, stuck, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "a copy of the API server at "+version+" runs on a fresh snapshot of the etcd")
 	expectLookAgainWithin(t, stuck, 5*time.Minute)
 	rehearsalClock.offset.Store(int64(6 * time.Minute))
 	t.Cleanup(func() { rehearsalClock.offset.Store(0) })
@@ -1339,13 +1340,19 @@ func TestACopyThatDoesNotRunItsAPIServerFailsTheStep(t *testing.T) {
 	expectNoCopy(t, stuck)
 	rehearsalClock.offset.Store(0)
 
+	const noNode = "not scheduled: Unschedulable: 0/3 nodes are available: 3 Insufficient cpu."
 	unscheduled := rehearsing(t)
-	eventuallyCopy(t, unscheduled, get(t, unscheduled).Generation)
+	pod := eventuallyCopy(t, unscheduled, get(t, unscheduled).Generation)
+	expectRehearsed(t, unscheduled, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "a copy of the API server at "+version+" does not run yet: the pod is Pending")
+	setCopy(t, pod, corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{
+		{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable", Message: "0/3 nodes are available: 3 Insufficient cpu."},
+	}})
+	expectRehearsed(t, unscheduled, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "does not run yet: "+noNode)
 	expectLookAgainWithin(t, unscheduled, 15*time.Minute)
 	rehearsalClock.offset.Store(int64(16 * time.Minute))
 	t.Cleanup(func() { rehearsalClock.offset.Store(0) })
 	wakeRehearsal(t, unscheduled)
-	expectRehearsed(t, unscheduled, metav1.ConditionFalse, lodiav1alpha1.ReasonCopyFailed, "within 15m0s of its creation: the pod is Pending")
+	expectRehearsed(t, unscheduled, metav1.ConditionFalse, lodiav1alpha1.ReasonCopyFailed, "within 15m0s of its creation: "+noNode)
 	expectNoCopy(t, unscheduled)
 }
 

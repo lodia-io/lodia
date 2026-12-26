@@ -290,16 +290,19 @@ func (r *RehearsalReconciler) start(ctx context.Context, cp, stored *lodiav1alph
 		message := fmt.Sprintf("fleet.maxConcurrentRehearsals, %d, copies run; the step to %s waits for a place", running, version)
 		return ctrl.Result{RequeueAfter: placeAgain}, r.report(ctx, stored, version, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsalLimit, message)
 	}
-	return ctrl.Result{}, r.rehearsingNow(ctx, stored, version, verdict)
+	return ctrl.Result{}, r.rehearsingNow(ctx, stored, version, verdict, pod)
 }
 
-func (r *RehearsalReconciler) rehearsingNow(ctx context.Context, stored *lodiav1alpha1.ControlPlane, version string, verdict *metav1.Condition) error {
+func (r *RehearsalReconciler) rehearsingNow(ctx context.Context, stored *lodiav1alpha1.ControlPlane, version string, verdict *metav1.Condition, pod *corev1.Pod) error {
 	// A failed verdict stands while the rehearsal runs again.
 	if verdict != nil {
 		return nil
 	}
-	return r.report(ctx, stored, version, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing,
-		fmt.Sprintf("a copy of the API server at %s runs on a fresh snapshot of the etcd", version))
+	does := "runs on a fresh snapshot of the etcd"
+	if !apiServerStarted(pod) {
+		does = "does not run yet: " + lastReason(pod)
+	}
+	return r.report(ctx, stored, version, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "a copy of the API server at "+version+" "+does)
 }
 
 var errCopied = errors.New("the ControlPlane has a copy")
@@ -339,8 +342,7 @@ func (r *RehearsalReconciler) place(ctx context.Context, cp *lodiav1alpha1.Contr
 
 func (r *RehearsalReconciler) judge(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, version string, verdict *metav1.Condition, pod *corev1.Pod) (ctrl.Result, error) {
 	age := r.Clock.Since(pod.CreationTimestamp.Time)
-	api := containerStatus(pod.Status.ContainerStatuses, apiServer)
-	started := api != nil && (api.State.Running != nil || api.State.Terminated != nil || api.LastTerminationState.Terminated != nil)
+	api, started := containerStatus(pod.Status.ContainerStatuses, apiServer), apiServerStarted(pod)
 	switch exit, killed := exited(api), outOfMemory(pod); {
 	case !started && (pod.Status.Phase == corev1.PodFailed || age >= copyDeadline):
 		return r.conclude(ctx, cp, stored, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonCopyFailed,
@@ -367,13 +369,18 @@ func (r *RehearsalReconciler) judge(ctx context.Context, cp, stored *lodiav1alph
 		return r.conclude(ctx, cp, stored, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed,
 			fmt.Sprintf("the copy's kube-apiserver at %s runs and is not ready %s after the pod's creation", version, readyWithin))
 	}
-	if err := r.rehearsingNow(ctx, stored, version, verdict); err != nil {
+	if err := r.rehearsingNow(ctx, stored, version, verdict, pod); err != nil {
 		return ctrl.Result{}, err
 	}
 	if started && age < readyWithin {
 		return ctrl.Result{RequeueAfter: readyWithin - age}, nil
 	}
 	return ctrl.Result{RequeueAfter: copyDeadline - age}, nil
+}
+
+func apiServerStarted(pod *corev1.Pod) bool {
+	api := containerStatus(pod.Status.ContainerStatuses, apiServer)
+	return api != nil && (api.State.Running != nil || api.State.Terminated != nil || api.LastTerminationState.Terminated != nil)
 }
 
 func containerStatus(statuses []corev1.ContainerStatus, name string) *corev1.ContainerStatus {
