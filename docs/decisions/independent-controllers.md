@@ -40,7 +40,7 @@ Decided 2026-10-25.
 - A tenant can be half ready for a while, and `status` says which half.
 - **A cache can be behind a controller's own last write, and behind that of the leader before it.**
   So [a pass starts from the cache](a-pass-starts-from-the-cache.md) once that holds both.
-  A write that conflicts is no failure: the pass comes back.
+  A conflict over a `resourceVersion` is no failure: the pass comes back.
 - **A write of `status` wakes controllers, each [only for what it reads](a-controller-wakes-for-what-it-reads.md).**
   So a message differs from pass to pass only in an answer that it quotes.
 - **The cache holds Lodia's own kinds, Gateways and their routes, and of the rest only what carries Lodia's label**, without the data of Secrets.
