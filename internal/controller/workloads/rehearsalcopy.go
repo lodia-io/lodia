@@ -4,14 +4,12 @@
 package workloads
 
 import (
-	"encoding/csv"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/spf13/pflag"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -99,18 +97,18 @@ func copyCommand(command []string) []string {
 	flags["etcd-servers"] = []string{copyEtcd}
 	// A sweep's continue tokens have to hold across its passes.
 	flags["etcd-compaction-interval"] = []string{"0"}
-	// A list that does not parse stays, and fails the copy as it would the tenant.
-	if enabled, err := plugins(strings.Join(flags["enable-admission-plugins"], ",")); err == nil {
-		flags["enable-admission-plugins"] = []string{pluginList(slices.DeleteFunc(enabled, func(p string) bool { return slices.Contains(webhookPlugins, p) }))}
+	enabled := strings.Split(flags["enable-admission-plugins"][0], ",")
+	flags["enable-admission-plugins"] = []string{strings.Join(slices.DeleteFunc(enabled, func(p string) bool { return slices.Contains(webhookPlugins, p) }), ",")}
+	var disabled []string
+	if own := flags["disable-admission-plugins"]; len(own) > 0 {
+		disabled = strings.Split(own[0], ",")
 	}
-	if disabled, err := plugins(strings.Join(flags["disable-admission-plugins"], ",")); err == nil {
-		for _, p := range webhookPlugins {
-			if !slices.Contains(disabled, p) {
-				disabled = append(disabled, p)
-			}
+	for _, p := range webhookPlugins {
+		if !slices.Contains(disabled, p) {
+			disabled = append(disabled, p)
 		}
-		flags["disable-admission-plugins"] = []string{pluginList(disabled)}
 	}
+	flags["disable-admission-plugins"] = []string{strings.Join(disabled, ",")}
 	out := []string{command[0]}
 	for _, name := range slices.Sorted(maps.Keys(flags)) {
 		for _, value := range flags[name] {
@@ -118,24 +116,6 @@ func copyCommand(command []string) []string {
 		}
 	}
 	return out
-}
-
-// plugins reads the flag as kube-apiserver does, as a CSV record, whose quotes are no part of a name
-// (https://github.com/kubernetes/apiserver/blob/v0.37.1/pkg/server/options/admission.go#L108-L116).
-func plugins(value string) ([]string, error) {
-	var list []string
-	flags := pflag.NewFlagSet("admission", pflag.ContinueOnError)
-	flags.StringSliceVar(&list, "plugins", nil, "")
-	err := flags.Set("plugins", value)
-	return list, err
-}
-
-func pluginList(plugins []string) string {
-	var b strings.Builder
-	w := csv.NewWriter(&b)
-	_ = w.Write(plugins)
-	w.Flush()
-	return strings.TrimSuffix(b.String(), "\n")
 }
 
 func copySnapshot(cp string, resources corev1.ResourceRequirements) corev1.Container {

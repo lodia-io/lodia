@@ -27,11 +27,6 @@ import (
 	"go.lodia.io/lodia/internal/versions"
 )
 
-var (
-	modules  = filepath.Join("..", "auditpolicy")
-	ofAMinor = regexp.MustCompile(`^v0\.[1-9][0-9]*\.`)
-)
-
 type loaded struct {
 	Error  string         `json:"error"`
 	Policy map[string]any `json:"policy"`
@@ -39,32 +34,43 @@ type loaded struct {
 
 var programsDir string
 
-var programs = sync.OnceValues(func() (map[string]string, error) {
-	out := map[string]string{}
-	for _, minor := range versions.Minors() {
-		program := filepath.Join(programsDir, minor)
-		build := exec.Command("go", "build", "-o", program, ".")
-		build.Dir = filepath.Join(modules, minor)
-		if output, err := build.CombinedOutput(); err != nil {
-			return nil, &buildError{minor: minor, output: string(output), err: err}
+var loaders = map[string]struct {
+	requires []string
+	paths    int
+	programs func() (map[string]string, error)
+}{
+	"auditpolicy":     {[]string{"k8s.io/apiserver"}, 13, programs("auditpolicy")},
+	"admissionconfig": {[]string{"k8s.io/apimachinery", "k8s.io/apiserver", "k8s.io/kubernetes", "k8s.io/pod-security-admission"}, 13, programs("admissionconfig")},
+}
+
+func programs(loader string) func() (map[string]string, error) {
+	return sync.OnceValues(func() (map[string]string, error) {
+		out := map[string]string{}
+		for _, minor := range versions.Minors() {
+			program := filepath.Join(programsDir, loader+"-"+minor)
+			build := exec.Command("go", "build", "-o", program, ".")
+			build.Dir = filepath.Join("..", loader, minor)
+			if output, err := build.CombinedOutput(); err != nil {
+				return nil, &buildError{loader: loader, minor: minor, output: string(output), err: err}
+			}
+			out[minor] = program
 		}
-		out[minor] = program
-	}
-	return out, nil
-})
+		return out, nil
+	})
+}
 
 type buildError struct {
-	minor, output string
-	err           error
+	loader, minor, output string
+	err                   error
 }
 
 func (e *buildError) Error() string {
-	return "build the program of " + e.minor + ": " + e.err.Error() + "\n" + e.output
+	return "build the program of test/" + e.loader + "/" + e.minor + ": " + e.err.Error() + "\n" + e.output
 }
 
-func built(t *testing.T) map[string]string {
+func built(t *testing.T, loader string) map[string]string {
 	t.Helper()
-	out, err := programs()
+	out, err := loaders[loader].programs()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,68 +90,66 @@ func run(t *testing.T, program string, stdin []byte, args ...string) []byte {
 	return out
 }
 
-func TestTheAuditPolicyModulesAreTheMinorsLodiaRunsEachOnItsOwnAPIServer(t *testing.T) {
-	entries, err := os.ReadDir(modules)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var found []string
-	for _, e := range entries {
-		if e.IsDir() {
-			found = append(found, e.Name())
-		}
-	}
-	if !slices.Equal(found, versions.Minors()) {
-		t.Fatalf("test/auditpolicy holds the modules %v, want one for each minor Lodia runs, %v", found, versions.Minors())
-	}
-	var first []byte
-	for _, minor := range found {
-		dir := filepath.Join(modules, minor)
-		raw, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+func TestTheLoadersModulesAreTheMinorsLodiaRunsEachOnItsOwnKubernetes(t *testing.T) {
+	ofUpstream := regexp.MustCompile(`^k8s\.io/\S+ v[01]\.([1-9][0-9]*)\.`)
+	for loader, l := range loaders {
+		entries, err := os.ReadDir(filepath.Join("..", loader))
 		if err != nil {
 			t.Fatal(err)
 		}
-		file, err := modfile.Parse("go.mod", raw, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := "go.lodia.io/lodia/test/auditpolicy/" + minor; file.Module.Mod.Path != want {
-			t.Errorf("%s is the module %s, want %s", dir, file.Module.Mod.Path, want)
-		}
-		_, number, _ := strings.Cut(minor, ".")
-		prefix := "v0." + number + "."
-		apiserver := ""
-		for _, r := range file.Require {
-			if strings.HasPrefix(r.Mod.Path, "go.lodia.io/") {
-				t.Errorf("%s requires %s", dir, r.Mod.Path)
-			}
-			if r.Mod.Path == "k8s.io/apiserver" && !r.Indirect {
-				apiserver = r.Mod.Version
+		var found []string
+		for _, e := range entries {
+			if e.IsDir() {
+				found = append(found, e.Name())
 			}
 		}
-		if !strings.HasPrefix(apiserver, prefix) || len(file.Replace) > 0 {
-			t.Errorf("%s requires k8s.io/apiserver %q and replaces %d modules, want %s* and none", dir, apiserver, len(file.Replace), prefix)
+		if !slices.Equal(found, versions.Minors()) {
+			t.Fatalf("test/%s holds the modules %v, want one for each minor Lodia runs, %v", loader, found, versions.Minors())
 		}
-		list := exec.Command("go", "list", "-m", "-f", "{{.Path}} {{.Version}}", "all")
-		list.Dir = dir
-		selected, err := list.Output()
-		if err != nil {
-			t.Fatalf("go list in %s: %v", dir, err)
-		}
-		for line := range strings.Lines(string(selected)) {
-			path, version, _ := strings.Cut(strings.TrimSpace(line), " ")
-			if strings.HasPrefix(path, "k8s.io/") && ofAMinor.MatchString(version) && !strings.HasPrefix(version, prefix) {
-				t.Errorf("%s builds with %s %s, want %s*", dir, path, version, prefix)
+		var first []byte
+		for _, minor := range found {
+			dir := filepath.Join("..", loader, minor)
+			raw, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		program, err := os.ReadFile(filepath.Join(dir, "main.go"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if first == nil {
-			first = program
-		} else if !bytes.Equal(program, first) {
-			t.Errorf("%s/main.go differs from %s/main.go", dir, found[0])
+			file, err := modfile.Parse("go.mod", raw, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := "go.lodia.io/lodia/test/" + loader + "/" + minor; file.Module.Mod.Path != want {
+				t.Errorf("%s is the module %s, want %s", dir, file.Module.Mod.Path, want)
+			}
+			var direct []string
+			for _, r := range file.Require {
+				if !r.Indirect {
+					direct = append(direct, r.Mod.Path)
+				}
+			}
+			if !slices.Equal(direct, l.requires) || len(file.Replace) > 0 {
+				t.Errorf("%s requires %v and replaces %d modules, want %v and none", dir, direct, len(file.Replace), l.requires)
+			}
+			list := exec.Command("go", "list", "-deps", "-f", "{{with .Module}}{{.Path}} {{.Version}}{{end}}", ".")
+			list.Dir = dir
+			listed, err := list.Output()
+			if err != nil {
+				t.Fatalf("go list in %s: %v", dir, err)
+			}
+			_, number, _ := strings.Cut(minor, ".")
+			for _, line := range slices.Compact(slices.Sorted(strings.Lines(string(listed)))) {
+				if version := ofUpstream.FindStringSubmatch(line); version != nil && version[1] != number {
+					t.Errorf("%s builds with %s, want %s's", dir, strings.TrimSpace(line), minor)
+				}
+			}
+			program, err := os.ReadFile(filepath.Join(dir, "main.go"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if first == nil {
+				first = program
+			} else if !bytes.Equal(program, first) {
+				t.Errorf("%s/main.go differs from that of %s", dir, found[0])
+			}
 		}
 	}
 }
@@ -195,9 +199,10 @@ func TestThePathsEveryMinorHasAreThoseTheirKindsAgreeOnLessMetadata(t *testing.T
 	}
 }
 
-func TestLodiasAuditPolicyHasThePathsEveryMinorHas(t *testing.T) {
+func expectThePathsEveryMinorHas(t *testing.T, loader string, ours map[string]string) {
+	t.Helper()
 	byMinor := map[string]map[string]string{}
-	for minor, program := range built(t) {
+	for minor, program := range built(t, loader) {
 		var printed map[string]string
 		if err := json.Unmarshal(run(t, program, nil, "paths"), &printed); err != nil {
 			t.Fatal(err)
@@ -208,8 +213,9 @@ func TestLodiasAuditPolicyHasThePathsEveryMinorHas(t *testing.T) {
 		t.Fatalf("the paths come from %v, want %v", got, versions.Minors())
 	}
 	theirs := common(byMinor)
-	ours := map[string]string{}
-	paths(reflect.TypeFor[lodiav1alpha1.AuditPolicy](), "", ours)
+	if count := loaders[loader].paths; len(theirs) != count {
+		t.Errorf("the minors share %d paths, the copy was written for %d: %v", len(theirs), count, theirs)
+	}
 	if !maps.Equal(ours, theirs) {
 		for p, kind := range theirs {
 			if ours[p] != kind {
@@ -222,9 +228,12 @@ func TestLodiasAuditPolicyHasThePathsEveryMinorHas(t *testing.T) {
 			}
 		}
 	}
-	if len(theirs) != 13 {
-		t.Errorf("the minors share %d paths, the copy was written for 13: %v", len(theirs), theirs)
-	}
+}
+
+func TestLodiasAuditPolicyHasThePathsEveryMinorHas(t *testing.T) {
+	ours := map[string]string{}
+	paths(reflect.TypeFor[lodiav1alpha1.AuditPolicy](), "", ours)
+	expectThePathsEveryMinorHas(t, "auditpolicy", ours)
 }
 
 type auditCase struct {
@@ -307,24 +316,7 @@ func TestEveryMinorLoadsWhatTheSchemaAdmitsAsTheSameRulesAndRefusesTheRest(t *te
 		}
 		rendered[i], files[i] = file, string(file)
 	}
-	stdin, err := json.Marshal(files)
-	if err != nil {
-		t.Fatal(err)
-	}
-	verdicts := map[string][]loaded{}
-	for minor, program := range built(t) {
-		var out []loaded
-		if err := json.Unmarshal(run(t, program, stdin), &out); err != nil {
-			t.Fatal(err)
-		}
-		if len(out) != len(cases) {
-			t.Fatalf("kube-apiserver %s gave %d verdicts for %d policies", minor, len(out), len(cases))
-		}
-		verdicts[minor] = out
-	}
-	if got := slices.Sorted(maps.Keys(verdicts)); !slices.Equal(got, versions.Minors()) {
-		t.Fatalf("verdicts come from %v, want every minor Lodia runs, %v", got, versions.Minors())
-	}
+	verdicts := verdictsOf[loaded](t, "auditpolicy", files)
 	refusedOnPurpose := 0
 	for i, c := range cases {
 		for _, minor := range versions.Minors() {
@@ -347,6 +339,29 @@ func TestEveryMinorLoadsWhatTheSchemaAdmitsAsTheSameRulesAndRefusesTheRest(t *te
 		t.Errorf("the schema refuses the group * where %d minors load it, want %d", refusedOnPurpose, want)
 	}
 	t.Logf("%d policies through the schema and kube-apiserver %v", len(cases), versions.Minors())
+}
+
+func verdictsOf[V any](t *testing.T, loader string, files []string) map[string][]V {
+	t.Helper()
+	stdin, err := json.Marshal(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verdicts := map[string][]V{}
+	for minor, program := range built(t, loader) {
+		var out []V
+		if err := json.Unmarshal(run(t, program, stdin), &out); err != nil {
+			t.Fatal(err)
+		}
+		if len(out) != len(files) {
+			t.Fatalf("kube-apiserver %s gave %d verdicts for %d files", minor, len(out), len(files))
+		}
+		verdicts[minor] = out
+	}
+	if got := slices.Sorted(maps.Keys(verdicts)); !slices.Equal(got, versions.Minors()) {
+		t.Fatalf("verdicts come from %v, want every minor Lodia runs, %v", got, versions.Minors())
+	}
+	return verdicts
 }
 
 func namesEveryGroup(policy map[string]any) bool {

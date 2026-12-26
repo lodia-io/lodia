@@ -31,7 +31,7 @@ envtest = assets="$$(go tool setup-envtest use $(1) -p path)" && KUBEBUILDER_ASS
 KUBE_SCHEDULER_DIR ?= $(CURDIR)/work/kube-scheduler
 KUBE_SCHEDULER_BINARIES = LODIA_KUBE_SCHEDULER_DIR="$$(go run ./test/schedulerbinary $(KUBE_SCHEDULER_DIR))"
 CHART = charts/lodia
-AUDIT_POLICY_MODULES = $(wildcard test/auditpolicy/*)
+LOADER_MODULES = $(wildcard test/admissionconfig/* test/auditpolicy/*)
 CONTROLLER_PACKAGES = $(notdir $(patsubst %/.,%,$(wildcard internal/controller/*/.)))
 RACE_PACKAGES = ./internal/auditcopy ./internal/controller/health ./internal/discoveryserver ./internal/konnectivitygate ./internal/metrics ./internal/secretcache ./internal/signer ./internal/tenantclient ./internal/tunnel ./internal/volumewatch
 DASHBOARDS = $(wildcard $(CHART)/files/dashboards/*.json)
@@ -101,7 +101,7 @@ lint:
 	golangci-lint run --build-tags e2e,rotation ./test/e2e/...
 	cd api && golangci-lint run ./...
 	cd test/monitoring && golangci-lint run ./...
-	for module in $(AUDIT_POLICY_MODULES); do (cd $$module && golangci-lint run ./...) || exit 1; done
+	for module in $(LOADER_MODULES); do (cd $$module && golangci-lint run ./...) || exit 1; done
 
 .PHONY: kube-api-linter
 kube-api-linter: ## kube-api-linter on api/, with the rules .kube-api-linter.yml leaves on
@@ -124,13 +124,13 @@ test-suites: etcd kube-scheduler ## unit and envtest tests, without those of RAC
 
 # The tests of health hold a pass to its Timeout and at most 150 ms more, so no other suite runs beside them.
 .PHONY: test-rest
-test-rest: kube-scheduler ## the tests of RACE_PACKAGES with the race detector, the tests of health that count a tenant of 5,000 Nodes at the operator's Timeout and that bound the heap of a worker over every answer of a tenant without it, those of the API on the oldest Kubernetes of a management cluster, and those of api/ and of each audit policy's module
+test-rest: kube-scheduler ## the tests of RACE_PACKAGES with the race detector, the tests of health that count a tenant of 5,000 Nodes at the operator's Timeout and that bound the heap of a worker over every answer of a tenant without it, those of the API on the oldest Kubernetes of a management cluster, and those of api/ and of each module that loads admission configurations or audit policies
 	$(call envtest,$(ENVTEST_K8S_VERSION)) go test -race $(filter-out ./internal/controller/health,$(RACE_PACKAGES))
 	$(call envtest,$(ENVTEST_K8S_VERSION)) go test -race ./internal/controller/health
 	$(call envtest,$(ENVTEST_K8S_VERSION)) go test -count=1 -run '^(TestATenantOfMaxNodesNodesIsCountedWholeAtTheOperatorsTimeout|TestNoAnswerOfATenantHoldsMoreThan30MiBOfHeapForAWorker)$$' ./internal/controller/health
 	$(call envtest,$(ENVTEST_OLDEST_K8S_VERSION)) $(KUBE_SCHEDULER_BINARIES) go test -count=1 ./test/api
 	cd api && go test ./...
-	for module in $(AUDIT_POLICY_MODULES); do (cd $$module && go test ./...) || exit 1; done
+	for module in $(LOADER_MODULES); do (cd $$module && go test ./...) || exit 1; done
 
 .PHONY: fleet
 fleet: etcd ## the operator against a synthetic fleet of FLEET_TENANTS ControlPlanes on envtest, FLEET_HANGING of whose tenants hang in one phase; with FLEET_DELAY each request of the operator to the API server but a watch waits about that long, and the fleet is only created; the report and the logs go to FLEET_DIR
@@ -337,7 +337,7 @@ verify: ## the check that says a change is done
 	go mod tidy -diff
 	cd api && go mod tidy -diff
 	cd test/monitoring && go mod tidy -diff
-	for module in $(AUDIT_POLICY_MODULES); do (cd $$module && go mod tidy -diff) || exit 1; done
+	for module in $(LOADER_MODULES); do (cd $$module && go mod tidy -diff) || exit 1; done
 	$(MAKE) --no-print-directory kube-api-linter
 	$(MAKE) --no-print-directory $(filter-out $(VERIFY_SKIP),chart verify-release lint monitoring test-suites test-rest restore-keys)
 

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net"
 	"path"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,6 +28,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/admissionconfig"
 	"go.lodia.io/lodia/internal/auditpolicy"
 	"go.lodia.io/lodia/internal/authnconfig"
 	"go.lodia.io/lodia/internal/certs"
@@ -69,6 +71,7 @@ const (
 	egressFile            = "egress-selector.yaml"
 	authenticationFile    = "authentication-config.yaml"
 	auditPolicyFile       = "audit-policy.json"
+	admissionConfigFile   = "admission-config.json"
 	schedulerConfigFile   = "scheduler-config.json"
 	auditLogDir           = "/var/log/kube-apiserver"
 	auditLogMaxSize       = "100"
@@ -335,6 +338,14 @@ func configMaps(cp *lodiav1alpha1.ControlPlane) (written, hashed []*corev1.Confi
 		c := configMap(cp, "audit-policy", auditPolicyFile, policy)
 		written, hashed = append(written, c), append(hashed, c)
 	}
+	if name := admissionConfig(cp); name != "" {
+		file, err := admissionconfig.File(cp.Spec.APIServer.Admission)
+		if err != nil {
+			return nil, nil, err
+		}
+		c := configMap(cp, name, admissionConfigFile, file)
+		written, hashed = append(written, c), append(hashed, c)
+	}
 	file, err := schedulerconfig.File("/etc/lodia/kubeconfig/"+lodiav1alpha1.KubeconfigKey, ptr.Deref(cp.Spec.Scheduler, lodiav1alpha1.Scheduler{}).NodeResourcesFit)
 	if err != nil {
 		return nil, nil, err
@@ -353,6 +364,27 @@ func mountedBy(cp string, c *corev1.ConfigMap) string {
 func audited(cp *lodiav1alpha1.ControlPlane) bool {
 	return cp.Spec.APIServer != nil && len(cp.Spec.APIServer.Audit.Policy.Rules) > 0
 }
+
+// admissionConfig names the ConfigMap of the admission configuration.
+// kube-apiserver does not start with EventRateLimit enabled and no limits
+// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/plugin/pkg/admission/eventratelimit/apis/eventratelimit/validation/validation.go#L36-L38).
+// So a file with limits has a name of its own: an edit that takes away the limits alone leaves it to the replicas of the older template.
+func admissionConfig(cp *lodiav1alpha1.ControlPlane) string {
+	switch {
+	case limitsEvents(cp):
+		return "admission-config"
+	case cp.Spec.APIServer != nil && !reflect.ValueOf(cp.Spec.APIServer.Admission).IsZero():
+		return "pod-security-config"
+	}
+	return ""
+}
+
+func limitsEvents(cp *lodiav1alpha1.ControlPlane) bool {
+	return cp.Spec.APIServer != nil && len(cp.Spec.APIServer.Admission.EventRateLimit.Limits) > 0
+}
+
+// optionalFiles are the ConfigMaps of the API server that only some specs have.
+var optionalFiles = []string{"audit-policy", "admission-config", "pod-security-config"}
 
 func named(config []*corev1.ConfigMap, cp *lodiav1alpha1.ControlPlane, suffix string) *corev1.ConfigMap {
 	if i := slices.IndexFunc(config, func(c *corev1.ConfigMap) bool { return c.Name == cp.Name+"-"+suffix }); i >= 0 {
@@ -451,6 +483,12 @@ func (r rendering) apiServer() *appsv1.Deployment {
 			"audit-log-truncate-enabled": "true",
 		})
 	}
+	if admissionConfig(cp) != "" {
+		flags["admission-control-config-file"] = "/etc/lodia/admission-config/" + admissionConfigFile
+	}
+	if limitsEvents(cp) {
+		flags["enable-admission-plugins"] += "," + admissionconfig.EventRateLimit
+	}
 	gates := map[string]bool{}
 	maps.Copy(gates, settings.FeatureGates)
 	maps.Copy(gates, versions.APIServerGates)
@@ -481,6 +519,9 @@ func (r rendering) apiServer() *appsv1.Deployment {
 	)
 	if audited(cp) {
 		container.VolumeMounts = append(container.VolumeMounts, append(mounts("audit-policy"), corev1.VolumeMount{Name: "audit-log", MountPath: auditLogDir})...)
+	}
+	if admissionConfig(cp) != "" {
+		container.VolumeMounts = append(container.VolumeMounts, mounts("admission-config")...)
 	}
 	konnectivityFlags := map[string]string{
 		"uds-name":                  konnectivitySocket,
@@ -580,6 +621,9 @@ func (r rendering) apiServer() *appsv1.Deployment {
 			// No sizeLimit: kube-apiserver bounds its files, and a limit that they pass would evict the pod.
 			corev1.Volume{Name: "audit-log", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		)
+	}
+	if name := admissionConfig(cp); name != "" {
+		volumes = append(volumes, configMapVolume("admission-config", cp.Name+"-"+name))
 	}
 	return r.deployment(apiServer, replicas, corev1.PodSpec{
 		InitContainers:                sidecars,
@@ -972,7 +1016,7 @@ func command(binary string, flags map[string]string, repeated map[string][]strin
 		if own, set := flags[name]; set && slices.Contains(merged, name) {
 			entries := strings.Split(own, ",")
 			for entry := range strings.SplitSeq(value, ",") {
-				if entry != "" && !slices.Contains(entries, entry) {
+				if !slices.Contains(entries, entry) {
 					entries = append(entries, entry)
 				}
 			}

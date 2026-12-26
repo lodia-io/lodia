@@ -152,6 +152,7 @@ APIServer configures kube-apiserver.
 | `advertiseAddress` | string | The address apiserver-proxy owns on every node, which it does in gateway mode and in loadBalancer mode unless endpoint.loadBalancer.host is an IP address, and is set nowhere else: 240.0.0.1 by default when the first service range is IPv4, and required when it is IPv6. It cannot change. |
 | `authentication` | [Authentication](#authentication) | Configures structured authentication; the anonymous section is Lodia's. |
 | `audit` | [Audit](#audit) | Records the API server's requests by its policy to the log of the container audit of each of its pods; absent, nothing is recorded. |
+| `admission` | [Admission](#admission) | Configures the admission plugins EventRateLimit and PodSecurity; absent, kube-apiserver runs with their defaults, the first off. |
 | `encryption` | [Encryption](#encryption) | Configures encryption of Secrets at rest; its provider cannot change, an absent one counting as secretbox. |
 | `extraArgs` | list of [Arg](#arg) | Flags passed to kube-apiserver as written. The schema refuses those Lodia sets or relies on and those that name a file; one kube-apiserver refuses makes its new pods exit, which APIServerReady names. enable-admission-plugins and api-audiences add to Lodia's own values. featureGates sets feature-gates. |
 | `featureGates` | map of string to boolean | Passed to kube-apiserver, each under its gate's bare name. A gate that needs an alpha or beta API needs that API in extraArgs' runtime-config too, or kube-apiserver may never become ready. |
@@ -299,6 +300,79 @@ AuditGroupResources are resources of one API group.
 ### AuditStage
 
 AuditStage is a stage of a request an event is recorded at.
+
+### Admission
+
+Admission configures the admission plugins of kube-apiserver that read a configuration, one field for each.
+
+| Field | Type | |
+| --- | --- | --- |
+| `eventRateLimit` | [EventRateLimit](#eventratelimit) | Turns on the plugin EventRateLimit, which refuses the Events above its limits; absent, the plugin is off. It counts the Events of the core API group, and none that a client writes through events.k8s.io. |
+| `podSecurity` | [PodSecurity](#podsecurity) | Configures the plugin PodSecurity, which is on by default; absent, only the labels of a namespace hold its pods to a level. |
+
+### EventRateLimit
+
+EventRateLimit is the configuration of kube-apiserver's plugin of the same name, field for field.
+
+| Field | Type | |
+| --- | --- | --- |
+| `limits` **required** | list of [EventLimit](#eventlimit) | The limits, each on another count of Events; an Event has to pass all of them. Each API server counts by itself, so more replicas let more Events through. |
+
+### EventLimit
+
+EventLimit is a limit on the Events that share a bucket.
+
+| Field | Type | |
+| --- | --- | --- |
+| `type` **required** | [EventLimitType](#eventlimittype) | What has a bucket of its own: Server, the whole API server; Namespace, each namespace; User, each user; SourceAndObject, each pair of an Event's source and the object it is about. One of Server, Namespace, User, SourceAndObject. |
+| `qps` **required** | integer | How many Events a second a bucket gains, up to its burst. At least 1. At most 2147483647. |
+| `burst` **required** | integer | How many Events a full bucket lets through at once. At least 1. At most 2147483647. |
+| `cacheSize` | integer | How many buckets the API server keeps, 4096 by default. One that it drops is full again when its next Event comes. At least 1. At most 65536. |
+
+### EventLimitType
+
+EventLimitType is what has a bucket of its own.
+
+### PodSecurity
+
+PodSecurity is the configuration of kube-apiserver's plugin of the same name, field for field.
+
+| Field | Type | |
+| --- | --- | --- |
+| `defaults` | [PodSecurityDefaults](#podsecuritydefaults) | defaults hold the pods of a namespace without a pod-security.kubernetes.io label for that mode. |
+| `exemptions` | [PodSecurityExemptions](#podsecurityexemptions) | exemptions name the pods that are checked in no mode, whatever the labels of their namespace. The namespace kube-system is always among them, since the cluster's own pods run there. |
+
+### PodSecurityDefaults
+
+PodSecurityDefaults are the level of the Pod Security Standards for each mode, and the minor whose standards they are.
+The API server writes kube-apiserver's own defaults, privileged and latest, into the fields that are left out.
+
+| Field | Type | |
+| --- | --- | --- |
+| `enforce` | [PodSecurityLevel](#podsecuritylevel) | The level below which a pod is refused. Default: `privileged`. One of privileged, baseline, restricted. |
+| `enforceVersion` | [PodSecurityVersion](#podsecurityversion) | The minor whose standards enforce holds pods to. Default: `latest`. |
+| `audit` | [PodSecurityLevel](#podsecuritylevel) | The level below which the audit log's event of a pod or a workload says so. Default: `privileged`. One of privileged, baseline, restricted. |
+| `auditVersion` | [PodSecurityVersion](#podsecurityversion) | The minor whose standards audit holds pods to. Default: `latest`. |
+| `warn` | [PodSecurityLevel](#podsecuritylevel) | The level below which whoever writes a pod or a workload gets a warning. Default: `privileged`. One of privileged, baseline, restricted. |
+| `warnVersion` | [PodSecurityVersion](#podsecurityversion) | The minor whose standards warn holds pods to. Default: `latest`. |
+
+### PodSecurityLevel
+
+PodSecurityLevel is a level of the Pod Security Standards: privileged takes every pod, baseline none with a known way to more privileges, and restricted only pods that follow today's hardening.
+
+### PodSecurityVersion
+
+PodSecurityVersion is a Kubernetes minor such as v1.38, or latest, the API server's own.
+
+### PodSecurityExemptions
+
+PodSecurityExemptions name pods by who creates them, by their namespace and by their RuntimeClass.
+
+| Field | Type | |
+| --- | --- | --- |
+| `usernames` | list of string | The users whose own requests are not checked. A pod that a controller creates is that controller's request, not the user's who wrote the workload. |
+| `namespaces` | list of string | The namespaces whose pods are not checked, kube-system beside those named. |
+| `runtimeClasses` | list of string | The RuntimeClasses whose pods are not checked. |
 
 ### Encryption
 

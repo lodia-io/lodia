@@ -226,6 +226,188 @@ spec:
               apiServer:
                 description: apiServer configures kube-apiserver.
                 properties:
+                  admission:
+                    description: admission configures the admission plugins EventRateLimit
+                      and PodSecurity; absent, kube-apiserver runs with their defaults,
+                      the first off.
+                    minProperties: 1
+                    properties:
+                      eventRateLimit:
+                        description: |-
+                          eventRateLimit turns on the plugin EventRateLimit, which refuses the Events above its limits; absent, the plugin is off.
+                          It counts the Events of the core API group, and none that a client writes through events.k8s.io.
+                        properties:
+                          limits:
+                            description: |-
+                              limits are the limits, each on another count of Events; an Event has to pass all of them.
+                              Each API server counts by itself, so more replicas let more Events through.
+                            items:
+                              description: EventLimit is a limit on the Events that
+                                share a bucket.
+                              properties:
+                                burst:
+                                  description: burst is how many Events a full bucket
+                                    lets through at once.
+                                  format: int32
+                                  maximum: 2147483647
+                                  minimum: 1
+                                  type: integer
+                                cacheSize:
+                                  description: |-
+                                    cacheSize is how many buckets the API server keeps, 4096 by default.
+                                    One that it drops is full again when its next Event comes.
+                                  format: int32
+                                  maximum: 65536
+                                  minimum: 1
+                                  type: integer
+                                qps:
+                                  description: qps is how many Events a second a bucket
+                                    gains, up to its burst.
+                                  format: int32
+                                  maximum: 2147483647
+                                  minimum: 1
+                                  type: integer
+                                type:
+                                  description: 'type is what has a bucket of its own:
+                                    Server, the whole API server; Namespace, each
+                                    namespace; User, each user; SourceAndObject, each
+                                    pair of an Event''s source and the object it is
+                                    about.'
+                                  enum:
+                                  - Server
+                                  - Namespace
+                                  - User
+                                  - SourceAndObject
+                                  type: string
+                              required:
+                              - burst
+                              - qps
+                              - type
+                              type: object
+                              x-kubernetes-validations:
+                              - message: Server has one bucket, so it takes no cacheSize
+                                rule: self.type != 'Server' || !has(self.cacheSize)
+                            maxItems: 4
+                            minItems: 1
+                            type: array
+                            x-kubernetes-list-map-keys:
+                            - type
+                            x-kubernetes-list-type: map
+                        required:
+                        - limits
+                        type: object
+                      podSecurity:
+                        description: podSecurity configures the plugin PodSecurity,
+                          which is on by default; absent, only the labels of a namespace
+                          hold its pods to a level.
+                        minProperties: 1
+                        properties:
+                          defaults:
+                            description: defaults hold the pods of a namespace without
+                              a pod-security.kubernetes.io label for that mode.
+                            properties:
+                              audit:
+                                default: privileged
+                                description: audit is the level below which the audit
+                                  log's event of a pod or a workload says so.
+                                enum:
+                                - privileged
+                                - baseline
+                                - restricted
+                                type: string
+                              auditVersion:
+                                default: latest
+                                description: auditVersion is the minor whose standards
+                                  audit holds pods to.
+                                maxLength: 6
+                                minLength: 1
+                                type: string
+                                x-kubernetes-validations:
+                                - message: must be latest or a minor such as v1.38
+                                  rule: self.matches('^(latest|v1[.](0|[1-9][0-9]*))$')
+                              enforce:
+                                default: privileged
+                                description: enforce is the level below which a pod
+                                  is refused.
+                                enum:
+                                - privileged
+                                - baseline
+                                - restricted
+                                type: string
+                              enforceVersion:
+                                default: latest
+                                description: enforceVersion is the minor whose standards
+                                  enforce holds pods to.
+                                maxLength: 6
+                                minLength: 1
+                                type: string
+                                x-kubernetes-validations:
+                                - message: must be latest or a minor such as v1.38
+                                  rule: self.matches('^(latest|v1[.](0|[1-9][0-9]*))$')
+                              warn:
+                                default: privileged
+                                description: warn is the level below which whoever
+                                  writes a pod or a workload gets a warning.
+                                enum:
+                                - privileged
+                                - baseline
+                                - restricted
+                                type: string
+                              warnVersion:
+                                default: latest
+                                description: warnVersion is the minor whose standards
+                                  warn holds pods to.
+                                maxLength: 6
+                                minLength: 1
+                                type: string
+                                x-kubernetes-validations:
+                                - message: must be latest or a minor such as v1.38
+                                  rule: self.matches('^(latest|v1[.](0|[1-9][0-9]*))$')
+                            type: object
+                          exemptions:
+                            description: |-
+                              exemptions name the pods that are checked in no mode, whatever the labels of their namespace.
+                              The namespace kube-system is always among them, since the cluster's own pods run there.
+                            minProperties: 1
+                            properties:
+                              namespaces:
+                                description: namespaces are the namespaces whose pods
+                                  are not checked, kube-system beside those named.
+                                items:
+                                  maxLength: 63
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: must be the name of a namespace
+                                    rule: '!format.dns1123Label().validate(self).hasValue()'
+                                maxItems: 32
+                                type: array
+                                x-kubernetes-list-type: set
+                              runtimeClasses:
+                                description: runtimeClasses are the RuntimeClasses
+                                  whose pods are not checked.
+                                items:
+                                  maxLength: 253
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: must be the name of a RuntimeClass
+                                    rule: '!format.dns1123Subdomain().validate(self).hasValue()'
+                                maxItems: 32
+                                type: array
+                                x-kubernetes-list-type: set
+                              usernames:
+                                description: |-
+                                  usernames are the users whose own requests are not checked.
+                                  A pod that a controller creates is that controller's request, not the user's who wrote the workload.
+                                items:
+                                  maxLength: 1024
+                                  minLength: 1
+                                  type: string
+                                maxItems: 32
+                                type: array
+                                x-kubernetes-list-type: set
+                            type: object
+                        type: object
+                    type: object
                   advertiseAddress:
                     description: |-
                       advertiseAddress is the address apiserver-proxy owns on every node, which it does in gateway mode and in loadBalancer mode unless endpoint.loadBalancer.host is an IP address, and is set nowhere else: 240.0.0.1 by default when the first service range is IPv4, and required when it is IPv6.
@@ -826,10 +1008,11 @@ spec:
                         rule: self.name != 'debug-socket-path'
                       - messageExpression: '''--'' + self.name + '' needs a file,
                           and the pod holds none of yours'''
-                        rule: '!(self.name in [''admission-control-config-file'',
-                          ''allow-metric-labels-manifest'', ''kubelet-certificate-authority'',
+                        rule: '!(self.name in [''allow-metric-labels-manifest'', ''kubelet-certificate-authority'',
                           ''storage-compression-config'', ''tls-sni-cert-key'', ''token-auth-file'',
                           ''tracing-config-file''] || self.name.startsWith(''authentication-token-webhook-''))'
+                      - message: set spec.apiServer.admission instead of --admission-control-config-file
+                        rule: self.name != 'admission-control-config-file'
                       - messageExpression: '''set spec.apiServer.audit instead of
                           --'' + self.name + '': Lodia takes no audit flag'''
                         rule: '!self.name.startsWith(''audit-'')'
@@ -840,6 +1023,10 @@ spec:
                       - messageExpression: '''--'' + self.name + '' makes the component
                           exit, or report another version than the one it runs'''
                         rule: '!(self.name in [''help'', ''version''])'
+                      - messageExpression: self.name + ' must be plugin names joined
+                          by commas, without spaces'
+                        rule: '!(self.name in [''disable-admission-plugins'', ''enable-admission-plugins''])
+                          || self.value.matches(''^[A-Za-z0-9]+(,[A-Za-z0-9]+)*$'')'
                     maxItems: 64
                     type: array
                     x-kubernetes-list-map-keys:
@@ -849,9 +1036,6 @@ spec:
                     - message: a name must be a flag's name in lower case, its words
                         joined by single dashes and none in front, such as logging-format
                       rule: self.all(a, a.name.matches('^[a-z0-9]+(-[a-z0-9]+)*$'))
-                    - message: disable-admission-plugins must be plugin names joined
-                        by commas, without spaces
-                      rule: self.all(a, a.name != 'disable-admission-plugins' || a.value.matches('^[A-Za-z0-9]+(,[A-Za-z0-9]+)*$'))
                     - message: disable-admission-plugins cannot name NodeRestriction,
                         which Lodia enables
                       rule: self.all(a, a.name != 'disable-admission-plugins' || !a.value.matches('(^|,)NodeRestriction(,|$)'))
@@ -979,6 +1163,22 @@ spec:
                       rule: '!has(self.limits) || !(''ephemeral-storage'' in self.limits)
                         || quantity(string(self.limits[''ephemeral-storage''])).isGreaterThan(quantity(''0''))'
                 type: object
+                x-kubernetes-validations:
+                - message: disable-admission-plugins cannot name EventRateLimit while
+                    admission.eventRateLimit is set
+                  rule: '!has(self.extraArgs) || !has(self.admission) || !has(self.admission.eventRateLimit)
+                    || self.extraArgs.all(a, a.name != ''disable-admission-plugins''
+                    || !a.value.matches(''(^|,)EventRateLimit(,|$)''))'
+                - message: disable-admission-plugins cannot name PodSecurity while
+                    admission.podSecurity is set
+                  rule: '!has(self.extraArgs) || !has(self.admission) || !has(self.admission.podSecurity)
+                    || self.extraArgs.all(a, a.name != ''disable-admission-plugins''
+                    || !a.value.matches(''(^|,)PodSecurity(,|$)''))'
+                - message: 'EventRateLimit does not start without limits: set admission.eventRateLimit,
+                    which enables it, instead of naming it in enable-admission-plugins'
+                  rule: '!has(self.extraArgs) || has(self.admission) && has(self.admission.eventRateLimit)
+                    || self.extraArgs.all(a, a.name != ''enable-admission-plugins''
+                    || !a.value.matches(''(^|,)EventRateLimit(,|$)''))'
               controllerManager:
                 description: controllerManager configures kube-controller-manager.
                 properties:

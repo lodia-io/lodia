@@ -58,7 +58,8 @@ Leave the kubelet's `serverTLSBootstrap` off: no Lodia cluster signs those certi
 Lodia runs kube-proxy on every node, and `apiserver-proxy` too, unless the endpoint is a node port or an IP address that you named.
 Through the second one, pods [reach their API](../concepts/networking.md#from-a-pod-to-the-api).
 
-- If you enforce Pod Security in `kube-system`, use `privileged`: both need the node's network.
+- If you label `kube-system` for Pod Security, use `privileged`: both need the node's network.
+  With [defaults of your own](admission.md#pod-security) that namespace is exempt.
 - A webhook or a policy of yours has to let the users `lodia:operator` and `lodia:bootstrap` through.
 - If you limit what pods may reach, allow the address in `status.endpoint.inCluster`, which is `240.0.0.1` with port 6443 by default.
 - With AWS's own network plugin, a policy that limits what may reach a pod also drops the kubelet's probes where `apiserver-proxy` runs.

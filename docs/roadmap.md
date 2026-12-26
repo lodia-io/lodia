@@ -15,7 +15,7 @@ Lodia is alpha: it works and is tested on every change, but its API may still ch
 - [Pods that keep running](concepts/silent-nodes.md) while a cluster of two or more nodes is cut off.
 - Snapshots to a bucket that are [restored every day](concepts/rehearsed-restores.md) to prove them, sealed `Backup`s, and a new cluster from one.
 - Kubeconfigs that expire, a credential of its own for each component hosted beside a cluster, sign-in through OIDC, and the rotation of the client CA.
-- Audit logs, workload identity for clouds, metrics, alerts and dashboards.
+- Audit logs, [limits on Events and Pod Security defaults](guides/admission.md), workload identity for clouds, metrics, alerts and dashboards.
 - A [Cluster API provider](https://github.com/lodia-io/cluster-api-provider-lodia), in a repository of its own.
 
 ## Next

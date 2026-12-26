@@ -96,7 +96,7 @@
     },
     {
       matchManagers: ["gomod"],
-      matchFileNames: ["test/auditpolicy/**/go.mod"],
+      matchFileNames: ["test/admissionconfig/**/go.mod", "test/auditpolicy/**/go.mod"],
       matchPackageNames: ["k8s.io/*"],
       allowedVersions: "<{{major}}.{{add minor 1}}",
     },

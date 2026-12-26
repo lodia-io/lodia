@@ -8,7 +8,7 @@ A change of mind changes the file, and git keeps the old text.
 
 ## The API
 
-- [one-controlplane-per-cluster](one-controlplane-per-cluster.md) — one `ControlPlane` is a whole tenant, and an operation on it is an object of its own.
+- [one-controlplane-per-cluster](one-controlplane-per-cluster.md) — one `ControlPlane` is a whole tenant, and each operation on it an object.
 - [no-admission-webhooks](no-admission-webhooks.md) — the schema and admission policies check objects, so that an outage of Lodia blocks nothing.
 - [metrics-are-part-of-the-api](metrics-are-part-of-the-api.md) — a metric changes by the API's rules.
 
@@ -19,7 +19,7 @@ A change of mind changes the file, and git keeps the old text.
 - [api-servers-end-before-etcd](api-servers-end-before-etcd.md) — the order of a deletion.
 - [a-pass-starts-from-the-cache](a-pass-starts-from-the-cache.md) — a pass waits for its cache, and sends only what changes.
 - [a-controller-wakes-for-what-it-reads](a-controller-wakes-for-what-it-reads.md) — and not for every write of its `ControlPlane`.
-- [conditions-report-availability](conditions-report-availability.md) — a condition says whether a tenant works, and a refused change does not take that away.
+- [conditions-report-availability](conditions-report-availability.md) — a condition says whether a tenant works, also under a refused change.
 - [tenant-resources-by-inventory](tenant-resources-by-inventory.md) — objects inside a tenant are compared on a timer and pruned by an inventory.
 - [one-client-for-a-tenant](one-client-for-a-tenant.md) — every request to a tenant goes through one package, with bounds on the answer.
 - [tenant-clients-speak-http1](tenant-clients-speak-http1.md) — why those clients speak HTTP/1.1.
@@ -30,7 +30,8 @@ A change of mind changes the file, and git keeps the old text.
 - [control-plane-pods-locked-down](control-plane-pods-locked-down.md) — Pod Security `restricted`, and egress to named destinations only.
 - [control-plane-memory-limits](control-plane-memory-limits.md) — by default every container has a memory limit, and Go knows it.
 - [scheduler-configuration](scheduler-configuration.md) — a configuration file of Lodia's.
-- [audit](audit.md) — a tenant's audit policy is in its `ControlPlane`, and its events go to a container's log.
+- [admission-configuration](admission-configuration.md) — fields for two admission plugins, and `kube-system` is exempt.
+- [audit](audit.md) — the policy is in the `ControlPlane`, and the events go to a container's log.
 - [control-plane-logs](control-plane-logs.md) — the platform's collector ships the logs, by names that Lodia promises.
 
 ## etcd and backups

@@ -29,7 +29,7 @@ Decided 2026-10-25.
 
 ## Consequences
 
-- A new minor is a release of Lodia: a row in the table, modules under `test/auditpolicy` and `test/schedulerconfig`, and a job in `nightly.yml`, which the tests ask for.
+- A new minor is a release of Lodia: a row in the table, modules under `test/admissionconfig`, `test/auditpolicy` and `test/schedulerconfig`, and a job in `nightly.yml`, which the tests ask for.
   The tests ask too that the examples of the docs move to it; the one on the front page of lodia.io moves by hand.
   Before that the gates have to pass on it, which nothing asks for: they run on the minor of the node image that the `Makefile` names (`E2E_NODE_IMAGE`).
   The upgrade gates and `workloads_test.go` name their versions themselves, so those move by hand (`grep -rn '"v1\.' test/e2e`).

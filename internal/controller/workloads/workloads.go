@@ -460,8 +460,8 @@ func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 	if !blocked && cp.Spec.HighAvailability == (lodiav1alpha1.HighAvailability{}) {
 		failed = errors.Join(failed, deletePodDisruptionBudgets(ctx, cp, writes))
 	}
-	if !blocked && !audited(cp) && applied {
-		failed = errors.Join(failed, deleteAuditPolicy(ctx, cp, writes, in.deployments[apiServer]))
+	if !blocked && applied {
+		failed = errors.Join(failed, deleteOptionalFiles(ctx, cp, writes, files.hashed, in.deployments[apiServer]))
 	}
 
 	stored := in.deployments[apiServer]
@@ -728,12 +728,18 @@ func imagesOf(cp *lodiav1alpha1.ControlPlane) (versions.Images, string, string) 
 	return images, "", ""
 }
 
-// deleteAuditPolicy waits until every replica runs a template that does not mount the policy: one of an older template would not start without it.
-func deleteAuditPolicy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, pass *objectwrite.Pass, d *appsv1.Deployment) error {
+// deleteOptionalFiles waits until every replica runs a template that mounts none of them: one of an older template would not start without its file.
+func deleteOptionalFiles(ctx context.Context, cp *lodiav1alpha1.ControlPlane, pass *objectwrite.Pass, rendered []*corev1.ConfigMap, d *appsv1.Deployment) error {
 	if !updated(d) {
 		return nil
 	}
-	return pass.Delete(ctx, &corev1.ConfigMap{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"}, ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name + "-audit-policy"}})
+	var failed error
+	for _, name := range optionalFiles {
+		if named(rendered, cp, name) == nil {
+			failed = errors.Join(failed, pass.Delete(ctx, configMap(cp, name, "", nil)))
+		}
+	}
+	return failed
 }
 
 // release returns what the release of a restored ControlPlane still waits for, and what availability says of its controller manager at 0 replicas.

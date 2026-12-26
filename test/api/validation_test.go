@@ -49,15 +49,15 @@ var (
 var manifestOfAPage = regexp.MustCompile("(?ms)^```yaml\n(.*?\n)```$")
 
 func TestMain(m *testing.M) {
-	dir, err := os.MkdirTemp("", "auditpolicy-")
+	dir, err := os.MkdirTemp("", "loaders-")
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "a directory for the audit policy programs:", err)
+		fmt.Fprintln(os.Stderr, "a directory for the loaders' programs:", err)
 		os.Exit(1)
 	}
 	programsDir = dir
 	code := suite(m)
 	if err := os.RemoveAll(dir); err != nil {
-		fmt.Fprintln(os.Stderr, "remove the audit policy programs:", err)
+		fmt.Fprintln(os.Stderr, "remove the loaders' programs:", err)
 	}
 	os.Exit(code)
 }
@@ -590,6 +590,7 @@ func TestExtraArgsRefuseTheFlagsLodiaSets(t *testing.T) {
 		peer     = "--%s is for the mixed-version proxy, which Lodia turns off"
 		writes   = "--%s writes to the filesystem of its container, which is read-only"
 		audit    = "set spec.apiServer.audit instead of --%s: Lodia takes no audit flag"
+		admits   = "set spec.apiServer.admission instead of --%s"
 		ignored  = "kube-scheduler ignores --%s beside the configuration file that Lodia passes"
 	)
 	for component, flags := range map[string]map[string]string{
@@ -606,7 +607,7 @@ func TestExtraArgsRefuseTheFlagsLodiaSets(t *testing.T) {
 			"admission-control": conflict, "cert-dir": conflict, "service-account-key-file": conflict, "service-account-signing-key-file": conflict,
 			"contention-profiling": conflict,
 			"apiserver-count":      conflict, "show-hidden-metrics-for-version": "",
-			"admission-control-config-file": file, "allow-metric-labels-manifest": file, "kubelet-certificate-authority": file,
+			"admission-control-config-file": admits, "allow-metric-labels-manifest": file, "kubelet-certificate-authority": file,
 			"tls-sni-cert-key": file, "token-auth-file": file, "tracing-config-file": file, "storage-compression-config": file,
 			"audit-policy-file": audit, "audit-log-path": audit, "audit-webhook-config-file": audit, "audit-log-maxage": audit,
 			"audit-log-mode": audit, "audit-webhook-batch-max-size": audit,
@@ -736,6 +737,7 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 		tokens   = "service-account-max-token-expiration must be from 1h to 8760h"
 		narrow   = "a pod range must be at least as wide as one node's"
 		plugins  = "disable-admission-plugins must be plugin names joined by commas"
+		enabling = "enable-admission-plugins must be plugin names joined by commas, without spaces"
 		lifetime = "service-account-max-token-expiration must be written as 720h or 1h30m"
 		masks    = "a node mask size must be a number such as 24"
 		grammar  = "event-ttl must be a duration such as 2h or 90m"
@@ -803,6 +805,16 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 		{"no plugin disabled", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"disable-admission-plugins": ""})}, plugins},
 		{"another plugin disabled", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"disable-admission-plugins": "PodSecurity,DefaultStorageClass"})}, ""},
 		{"one other plugin disabled", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"disable-admission-plugins": "PodSecurity"})}, ""},
+		{"a plugin enabled quoted", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"enable-admission-plugins": `"AlwaysPullImages"`})}, enabling},
+		{"plugins enabled with a space", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"enable-admission-plugins": "PodSecurity, AlwaysPullImages"})}, enabling},
+		{"plugins enabled over a line break", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"enable-admission-plugins": "PodSecurity\nAlwaysPullImages"})}, enabling},
+		{"a plugin enabled before a line break", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"enable-admission-plugins": "PodSecurity\n"})}, enabling},
+		{"plugins enabled with an empty entry", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"enable-admission-plugins": "PodSecurity,,AlwaysPullImages"})}, enabling},
+		{"plugins enabled with a trailing comma", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"enable-admission-plugins": "PodSecurity,"})}, enabling},
+		{"no plugin enabled", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"enable-admission-plugins": ""})}, enabling},
+		{"plugins enabled", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"enable-admission-plugins": "PodSecurity,AlwaysPullImages"})}, ""},
+		{"a plugin enabled twice", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"enable-admission-plugins": "AlwaysPullImages,AlwaysPullImages"})}, ""},
+		{"NodeRestriction enabled", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"enable-admission-plugins": "NodeRestriction"})}, ""},
 		{"a node mask size with one IPv4 range", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"node-cidr-mask-size": "26"})}, ""},
 		{"a node mask size with a leading zero", []func(*testing.T, *unstructured.Unstructured){pods("10.244.0.0/22"), args("controllerManager", map[string]any{"node-cidr-mask-size": "024"})}, masks},
 		{"an IPv4 node mask size with a leading zero", []func(*testing.T, *unstructured.Unstructured){pods("10.244.0.0/22"), args("controllerManager", map[string]any{"node-cidr-mask-size-ipv4": "024"})}, masks},
