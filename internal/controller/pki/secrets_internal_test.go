@@ -61,8 +61,8 @@ func TestASecretThatGetsAnotherCertificateOrKeyIsALineAndTheRecordOfARotationInI
 	first, second := issue(12*time.Hour), issue(24*time.Hour)
 	recorded := maps.Clone(first)
 	recorded[replacedKey] = []byte("the signer before")
-	kubeconfig := func(content map[string][]byte) map[string][]byte {
-		rendered, err := certs.Kubeconfig("dev", "https://dev.example", "someone", content[lodiav1alpha1.TLSCertKey], content[lodiav1alpha1.TLSCertKey], content[lodiav1alpha1.TLSPrivateKeyKey], true)
+	kubeconfig := func(server string, content map[string][]byte) map[string][]byte {
+		rendered, err := certs.Kubeconfig("dev", server, "someone", content[lodiav1alpha1.TLSCertKey], content[lodiav1alpha1.TLSCertKey], content[lodiav1alpha1.TLSPrivateKeyKey], true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -70,6 +70,12 @@ func TestASecretThatGetsAnotherCertificateOrKeyIsALineAndTheRecordOfARotationInI
 	}
 	bundle := func(content map[string][]byte) map[string][]byte {
 		return map[string][]byte{lodiav1alpha1.CACertKey: content[lodiav1alpha1.TLSCertKey]}
+	}
+	beside := func(ca, content map[string][]byte) map[string][]byte {
+		return map[string][]byte{lodiav1alpha1.CACertKey: ca[lodiav1alpha1.TLSCertKey], lodiav1alpha1.TLSCertKey: content[lodiav1alpha1.TLSCertKey], lodiav1alpha1.TLSPrivateKeyKey: content[lodiav1alpha1.TLSPrivateKeyKey]}
+	}
+	key := func(content map[string][]byte) map[string][]byte {
+		return map[string][]byte{lodiav1alpha1.SigningKeyKey: content[lodiav1alpha1.TLSPrivateKeyKey]}
 	}
 	const line = `"level"=0 "msg"="wrote a certificate or a key" "secret"={"name"="dev-a" "namespace"="team-a"}`
 	expires := fmt.Sprintf(" \"expires\"=%q", issuedAt.Add(24*time.Hour).Format(time.RFC3339))
@@ -83,9 +89,13 @@ func TestASecretThatGetsAnotherCertificateOrKeyIsALineAndTheRecordOfARotationInI
 		{"another certificate and the record gone", corev1.SecretTypeTLS, recorded, second, []string{line + expires}},
 		{"the record gone", corev1.SecretTypeTLS, recorded, first, nil},
 		{"a record", corev1.SecretTypeTLS, first, recorded, nil},
-		{"another certificate in a kubeconfig", corev1.SecretTypeOpaque, kubeconfig(first), kubeconfig(second), []string{line + expires}},
-		{"another bundle", corev1.SecretTypeOpaque, bundle(first), bundle(second), []string{line}},
-		{"the same again", corev1.SecretTypeOpaque, bundle(first), bundle(first), nil},
+		{"another certificate in a kubeconfig", corev1.SecretTypeOpaque, kubeconfig("https://dev.example", first), kubeconfig("https://dev.example", second), []string{line + expires}},
+		{"another address in a kubeconfig", corev1.SecretTypeOpaque, kubeconfig("https://dev.example", first), kubeconfig("https://elsewhere.example", first), nil},
+		{"another certificate beside a CA", corev1.SecretTypeOpaque, beside(first, first), beside(first, second), []string{line + expires}},
+		{"another CA beside a certificate", corev1.SecretTypeOpaque, beside(first, first), beside(second, first), nil},
+		{"another key alone", corev1.SecretTypeOpaque, key(first), key(second), []string{line}},
+		{"another bundle", corev1.SecretTypeOpaque, bundle(first), bundle(second), nil},
+		{"the same again", corev1.SecretTypeOpaque, key(first), key(first), nil},
 		{"no Secret before", corev1.SecretTypeTLS, nil, first, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {

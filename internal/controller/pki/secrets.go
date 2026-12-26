@@ -1497,13 +1497,15 @@ func (r *Part) applySecret(ctx context.Context, t *tenant, name string, typ core
 	}
 }
 
-// logReplaced leaves a line where another certificate or key takes the place of what s held, and none for what a rotation records beside them.
+// logReplaced leaves a line where another certificate or key takes the place of the one that s held for itself.
+// A bundle of CAs, the address in a kubeconfig and what a rotation records are none.
 func logReplaced(ctx context.Context, s *corev1.Secret, content map[string][]byte) {
-	if s.Type == corev1.SecretTypeTLS && bytes.Equal(s.Data[lodiav1alpha1.TLSCertKey], content[lodiav1alpha1.TLSCertKey]) {
+	own := ownCertificates(content)
+	if _, bundle := content[lodiav1alpha1.CACertKey]; bundle && len(own) == 0 || len(own) > 0 && slices.EqualFunc(own, ownCertificates(s.Data), (*x509.Certificate).Equal) {
 		return
 	}
 	log := logf.FromContext(ctx).WithValues("secret", client.ObjectKeyFromObject(s))
-	if own := ownCertificates(content); len(own) > 0 {
+	if len(own) > 0 {
 		log = log.WithValues("expires", own[0].NotAfter.UTC().Format(time.RFC3339))
 	}
 	log.Info("wrote a certificate or a key")
