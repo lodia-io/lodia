@@ -133,6 +133,9 @@ func TestTheAnswerOfAJob(t *testing.T) {
 				pod(j, 2, started.Add(2*time.Minute), corev1.PodFailed, "node-1", installed, fetched, exit{"check", 137, "OOMKilled", ""}),
 			}
 		}, answer: rehearsal.None, words: "the Job failed (BackoffLimitExceeded); its last pod: memory-2: check exited with code 137 (OOMKilled)"},
+		{name: "a kill for memory of the copy's etcd alone", job: job("etcd-alone", started, ended(batchv1.JobFailed, "BackoffLimitExceeded", "Job has reached the specified backoff limit")), pods: func(j *batchv1.Job) []*corev1.Pod {
+			return []*corev1.Pod{pod(j, 0, started, corev1.PodFailed, "node-1", installed, fetched, exit{"check", 1, "OOMKilled", "the restored etcd ended: signal: killed"})}
+		}, answer: rehearsal.None, words: "the Job failed (BackoffLimitExceeded); its last pod: etcd-alone-0: check (OOMKilled): the restored etcd ended: signal: killed"},
 		{name: "an attempt that a node dropped", job: job("dropped", started, ended(batchv1.JobFailed, "BackoffLimitExceeded", "Job has reached the specified backoff limit")), pods: func(j *batchv1.Job) []*corev1.Pod {
 			return []*corev1.Pod{
 				pod(j, 0, started, corev1.PodFailed, "node-1", installed, fetched, noStart),

@@ -247,8 +247,12 @@ func exited(pod corev1.Pod, matches func(*corev1.ContainerStateTerminated) bool)
 
 func ended(c *corev1.ContainerStatus) string {
 	t := c.State.Terminated
-	// The containers leave their words themselves, so one that was killed has none.
 	if message := apistatus.Line(t.Message); message != "" {
+		// A container is OOMKilled also where only its etcd or etcdbrctl was, and its words then name just the signal
+		// (https://github.com/containerd/containerd/blob/v2.4.4/internal/cri/server/events.go#L199-L200).
+		if t.Reason == "OOMKilled" {
+			return c.Name + " (" + t.Reason + "): " + message
+		}
 		return c.Name + ": " + message
 	}
 	out := fmt.Sprintf("%s exited with code %d", c.Name, t.ExitCode)
