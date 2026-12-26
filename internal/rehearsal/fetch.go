@@ -17,6 +17,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"k8s.io/apimachinery/pkg/util/duration"
 )
 
 // restoringLine shows that the store answered and listed a full snapshot: etcdbrctl writes it once it has the set, before it fetches it
@@ -52,7 +54,7 @@ func (p program) fetch(ctx context.Context, args []string) (int, string) {
 		runs++
 		switch {
 		case err == nil && restored:
-			return 0, fmt.Sprintf("restored on try %d, %s after the first", runs, time.Since(start).Round(time.Second))
+			return 0, fmt.Sprintf("restored on try %d, %s after the first", runs, duration.HumanDuration(time.Since(start)))
 		case err == nil:
 			empty++
 			last = "it ended with 0 and restored nothing"
@@ -79,7 +81,7 @@ func (p program) fetch(ctx context.Context, args []string) (int, string) {
 		case <-time.After(p.every):
 		}
 	}
-	took := time.Since(start).Round(time.Second)
+	took := duration.HumanDuration(time.Since(start))
 	switch {
 	case empty == runs:
 		return exitFailed, fmt.Sprintf("nothing is saved there: each of %d tries in %s ended with 0 and restored nothing", runs, took)

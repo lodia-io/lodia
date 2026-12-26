@@ -86,7 +86,7 @@ func TestEachAnswerOfTheRehearsal(t *testing.T) {
 		backup, job := src.rehearsing(t, r, "failed")
 		endJob(t, job, batchv1.JobFailed, podEnd{"check", 3, "the mark /lodia.io/backups/x did not come back: the copy ends at revision 412"})
 		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf(
-			"Job %s failed on the copy at %s: check ended with 3 (Completed): the mark /lodia.io/backups/x did not come back: the copy ends at revision 412; create another Backup", job.Name, destination(backup))))
+			"Job %s failed on the copy at %s: check: the mark /lodia.io/backups/x did not come back: the copy ends at revision 412; create another Backup", job.Name, destination(backup))))
 		unmoved(t, r, src.ns, backup.Name)
 	})
 	t.Run("failed, and a crash after its answer", func(t *testing.T) {
@@ -95,7 +95,7 @@ func TestEachAnswerOfTheRehearsal(t *testing.T) {
 		if state, _, _, err := rehearsal.Judge(t.Context(), k8s, k8s, time.Now(), datastore.BackupFieldManager, getJob(t, src.ns, backup.UID)); err != nil || state.Answer != rehearsal.Failed {
 			t.Fatalf("the answer is %+v, %v; want failed", state, err)
 		}
-		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, ": fetch ended with 3 (Completed): nothing is saved there; create another Backup"))
+		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, ": fetch: nothing is saved there; create another Backup"))
 	})
 	t.Run("none, and another later", func(t *testing.T) {
 		r := src.reconciler(cached)
@@ -112,7 +112,7 @@ func TestEachAnswerOfTheRehearsal(t *testing.T) {
 			t.Errorf("the pass that answered %q returned %+v, want a requeue in %s, at the next rehearsal", answered.Answer, judged, want)
 		}
 		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing,
-			"ended without an answer: the Job failed: BackoffLimitExceeded: Job has reached the specified backoff limit; the last pod: "+job.Name+"-0: fetch ended with 1 (Completed): 20 tries in 9m30s restored nothing; the last: dial tcp: connection refused; the next rehearsal starts at "+next.UTC().Format(time.RFC3339)))
+			"ended without an answer: the Job failed (BackoffLimitExceeded); its last pod: "+job.Name+"-0: fetch: 20 tries in 9m30s restored nothing; the last: dial tcp: connection refused; the next rehearsal starts at "+next.UTC().Format(time.RFC3339)))
 		now.SetTime(next.Add(-time.Second))
 		if waiting, err := reconcileBackup(r, src.ns, backup.Name); err != nil || waiting.RequeueAfter != time.Second {
 			t.Fatalf("a pass a second before the next rehearsal returned %+v, %v; want a requeue in 1s", waiting, err)
@@ -151,12 +151,18 @@ func TestEachAnswerOfTheRehearsal(t *testing.T) {
 		if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: src.ns, Name: job.Name + "-0"}, pod); err != nil {
 			t.Fatal(err)
 		}
+		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable", Message: "0/3 nodes are available: 3 Insufficient cpu."}}
+		if err := k8s.Status().Update(t.Context(), pod); err != nil {
+			t.Fatal(err)
+		}
+		const full = ": Unschedulable: 0/3 nodes are available: 3 Insufficient cpu."
+		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for a node for pod "+job.Name+"-0"+full))
 		if result, err := reconcileBackup(r, src.ns, backup.Name); err != nil || result.RequeueAfter != pod.CreationTimestamp.Add(rehearsal.NoNodeWithin).Sub(now.Now()) {
 			t.Errorf("a pass beside a pod without a node returned %+v, %v; want a requeue when it has waited %s", result, err, rehearsal.NoNodeWithin)
 		}
 		now.SetTime(time.Now().Add(rehearsal.NoNodeWithin))
 		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing,
-			fmt.Sprintf("Job %s ended without an answer: pod %s-0 found no node within 5m0s", job.Name, job.Name)))
+			fmt.Sprintf("Job %s ended without an answer: pod %s-0 found no node within 5m", job.Name, job.Name)+full))
 		if again := getJob(t, src.ns, backup.UID); !ptr.Deref(again.Spec.Suspend, false) || rehearsal.Of(again).Answer != rehearsal.None {
 			t.Errorf("the Job is suspended %v with the answer %q, want suspended with none", again.Spec.Suspend, rehearsal.Of(again).Answer)
 		}
@@ -322,7 +328,7 @@ func TestADayAfterItsStartABackupEnds(t *testing.T) {
 		answered(t, src.ns, backup.UID, rehearsal.None)
 		later(r, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
 		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted,
-			"and not rehearsed: no rehearsal answered within a day; the last: the Job failed: BackoffLimitExceeded"))
+			"and not rehearsed: no rehearsal answered within a day; the last: the Job failed (BackoffLimitExceeded)"))
 	})
 	t.Run("with its copy, and a running Job that cannot be read", func(t *testing.T) {
 		r := src.reconciler(cached)

@@ -21,6 +21,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/duration"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -152,11 +153,11 @@ func (r *RehearsalReconciler) expired(ctx context.Context, cp, stored *lodiav1al
 	s := r.sweeps[pod.UID]
 	r.mu.Unlock()
 	if s != nil && s.failing != nil && s.failing.stops {
-		s.stopping = append(s.stopping, fmt.Sprintf("%s still fails after %s: %s", s.failing.what, copyDeadline, s.failing.err))
+		s.stopping = append(s.stopping, fmt.Sprintf("%s still fails after %s: %s", s.failing.what, duration.HumanDuration(copyDeadline), s.failing.err))
 		return r.conclude(ctx, cp, stored, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonListFailed,
 			fmt.Sprintf("through the copy at %s: %s", version, findings(s.stopping))+s.reports())
 	}
-	message := fmt.Sprintf("the copy at %s gave no verdict within %s of its creation", version, copyDeadline)
+	message := fmt.Sprintf("the copy at %s gave no verdict within %s of its creation", version, duration.HumanDuration(copyDeadline))
 	if s != nil && s.failing != nil {
 		message += ": " + s.failing.what + ": " + s.failing.err
 	}

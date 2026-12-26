@@ -113,52 +113,55 @@ func TestTheAnswerOfAJob(t *testing.T) {
 		}, answer: rehearsal.Proven, words: "the mark came back at revision 412; the restore's cleanup deletes 7 keys"},
 		{name: "fetch ended with 3", job: job("nothing", started, ended(batchv1.JobFailed, "PodFailurePolicy", "Container fetch for pod team-a/nothing-0 failed with exit code 3 matching FailJob rule at index 0")), pods: func(j *batchv1.Job) []*corev1.Pod {
 			return []*corev1.Pod{pod(j, 0, started, corev1.PodFailed, "node-1", installed, exit{"fetch", 3, "Error", "nothing is saved there: each of 20 tries in 9m30s ended with 0 and restored nothing"})}
-		}, answer: rehearsal.Failed, words: "fetch ended with 3 (Error): nothing is saved there: each of 20 tries in 9m30s ended with 0 and restored nothing"},
+		}, answer: rehearsal.Failed, words: "fetch: nothing is saved there: each of 20 tries in 9m30s ended with 0 and restored nothing"},
 		{name: "a Job failed by its pod failure policy whose pod is gone", job: job("gone", started, ended(batchv1.JobFailed, "PodFailurePolicy", "Container check for pod team-a/gone-0 failed\nwith exit code 3 matching FailJob rule at index 0")), pods: func(*batchv1.Job) []*corev1.Pod { return nil },
 			answer: rehearsal.Failed, words: "Container check for pod team-a/gone-0 failed with exit code 3 matching FailJob rule at index 0"},
 		{name: "check ended with 3 before the Job controller saw it", job: job("lost", started), pods: func(j *batchv1.Job) []*corev1.Pod {
 			return []*corev1.Pod{pod(j, 0, started, corev1.PodFailed, "node-1", installed, fetched, exit{"check", 3, "Error", "the mark did not come back"})}
-		}, answer: rehearsal.Failed, words: "check ended with 3 (Error): the mark did not come back", suspended: true},
+		}, answer: rehearsal.Failed, words: "check: the mark did not come back", suspended: true},
 		{name: "every attempt's etcd does not start", job: job("cut", started, ended(batchv1.JobFailed, "BackoffLimitExceeded", "Job has reached the specified backoff limit")), pods: func(j *batchv1.Job) []*corev1.Pod {
 			return []*corev1.Pod{
 				pod(j, 0, started, corev1.PodFailed, "node-1", installed, fetched, noStart),
 				pod(j, 1, started.Add(time.Minute), corev1.PodFailed, "node-1", installed, fetched, noStart),
 				pod(j, 2, started.Add(2*time.Minute), corev1.PodFailed, "node-1", installed, fetched, noStart),
 			}
-		}, answer: rehearsal.Failed, words: "the restored etcd does not start, in each of 3 attempts; the last: cut-2: check ended with 4 (Error): the restored etcd ended"},
+		}, answer: rehearsal.Failed, words: "the restored etcd does not start, in each of 3 attempts; the last: cut-2: check: the restored etcd ended"},
 		{name: "a kill for memory among the attempts", job: job("memory", started, ended(batchv1.JobFailed, "BackoffLimitExceeded", "Job has reached the specified backoff limit")), pods: func(j *batchv1.Job) []*corev1.Pod {
 			return []*corev1.Pod{
 				pod(j, 0, started, corev1.PodFailed, "node-1", installed, fetched, noStart),
 				pod(j, 1, started.Add(time.Minute), corev1.PodFailed, "node-1", installed, fetched, noStart),
 				pod(j, 2, started.Add(2*time.Minute), corev1.PodFailed, "node-1", installed, fetched, exit{"check", 137, "OOMKilled", ""}),
 			}
-		}, answer: rehearsal.None, words: "the Job failed: BackoffLimitExceeded: Job has reached the specified backoff limit; the last pod: memory-2: check ended with 137 (OOMKilled)"},
+		}, answer: rehearsal.None, words: "the Job failed (BackoffLimitExceeded); its last pod: memory-2: check exited with code 137 (OOMKilled)"},
 		{name: "an attempt that a node dropped", job: job("dropped", started, ended(batchv1.JobFailed, "BackoffLimitExceeded", "Job has reached the specified backoff limit")), pods: func(j *batchv1.Job) []*corev1.Pod {
 			return []*corev1.Pod{
 				pod(j, 0, started, corev1.PodFailed, "node-1", installed, fetched, noStart),
 				disrupted(pod(j, 1, started.Add(time.Minute), corev1.PodFailed, "node-2", installed, fetched, noStart)),
 				pod(j, 2, started.Add(2*time.Minute), corev1.PodFailed, "node-1", installed, fetched, noStart),
 			}
-		}, answer: rehearsal.None, words: "the Job failed: BackoffLimitExceeded"},
+		}, answer: rehearsal.None, words: "the Job failed (BackoffLimitExceeded)"},
 		{name: "a store that is away", job: job("away", started, ended(batchv1.JobFailed, "BackoffLimitExceeded", "Job has reached\nthe specified backoff limit")), pods: func(j *batchv1.Job) []*corev1.Pod {
 			return []*corev1.Pod{pod(j, 0, started, corev1.PodFailed, "node-1", installed, exit{"fetch", 1, "Error", "20 tries in 9m30s restored nothing; the last: Get \"https://s3.example/set?X-Amz-Signature=0123\":\nconnection refused"})}
-		}, answer: rehearsal.None, words: `the Job failed: BackoffLimitExceeded: Job has reached the specified backoff limit; the last pod: away-0: fetch ended with 1 (Error): 20 tries in 9m30s restored nothing; the last: Get "https://s3.example/set": connection refused`},
+		}, answer: rehearsal.None, words: `the Job failed (BackoffLimitExceeded); its last pod: away-0: fetch: 20 tries in 9m30s restored nothing; the last: Get "https://s3.example/set": connection refused`},
 		{name: "a pod that its node evicted", job: job("evicted", started, ended(batchv1.JobFailed, "BackoffLimitExceeded", "Job has reached the specified backoff limit")), pods: func(j *batchv1.Job) []*corev1.Pod {
 			p := pod(j, 0, started, corev1.PodFailed, "node-1", installed)
 			p.Status.Reason, p.Status.Message = "Evicted", "The node was low on resource: ephemeral-storage.\nContainer fetch was using 9Gi."
 			return []*corev1.Pod{p}
-		}, answer: rehearsal.None, words: "the last pod: evicted-0: Evicted: The node was low on resource: ephemeral-storage. Container fetch was using 9Gi."},
+		}, answer: rehearsal.None, words: "its last pod: evicted-0: Evicted: The node was low on resource: ephemeral-storage. Container fetch was using 9Gi."},
 		{name: "a Job past its deadline that Kubernetes did not end", job: job("late", now.Add(-rehearsal.Deadline-time.Minute)), pods: func(j *batchv1.Job) []*corev1.Pod {
 			return []*corev1.Pod{pod(j, 0, now.Add(-rehearsal.Deadline), corev1.PodRunning, "node-1")}
-		}, answer: rehearsal.None, words: "the Job ran for 1h1m0s, past its deadline of 1h0m0s", suspended: true},
+		}, answer: rehearsal.None, words: "the Job ran for 61m, past its deadline of 60m", suspended: true},
 		{name: "a pod that found no node", job: job("nowhere", started), pods: func(j *batchv1.Job) []*corev1.Pod {
 			return []*corev1.Pod{unscheduled(pod(j, 0, now.Add(-rehearsal.NoNodeWithin), corev1.PodPending, ""))}
-		}, answer: rehearsal.None, words: "pod nowhere-0 found no node within 5m0s: Unschedulable: 0/3 nodes are available: 3 Insufficient ephemeral-storage.", suspended: true},
+		}, answer: rehearsal.None, words: "pod nowhere-0 found no node within 5m: Unschedulable: 0/3 nodes are available: 3 Insufficient ephemeral-storage.", suspended: true},
 		{name: "a pod that waits for a node", job: job("waits", started), pods: func(j *batchv1.Job) []*corev1.Pod {
 			return []*corev1.Pod{unscheduled(pod(j, 0, now.Add(-time.Minute), corev1.PodPending, ""))}
-		}, waiting: "a node for pod waits-0", wake: 4 * time.Minute},
+		}, waiting: "a node for pod waits-0: Unschedulable: 0/3 nodes are available: 3 Insufficient ephemeral-storage.", wake: 4 * time.Minute},
+		{name: "a pod that the scheduler has not looked at", job: job("new", started), pods: func(j *batchv1.Job) []*corev1.Pod {
+			return []*corev1.Pod{pod(j, 0, now, corev1.PodPending, "")}
+		}, waiting: "a node for pod new-0", wake: 5 * time.Second},
 		{name: "a Job past its deadline without pods", job: job("deadline", started, ended(batchv1.JobFailed, "DeadlineExceeded", "Job was active longer than specified deadline")), pods: func(*batchv1.Job) []*corev1.Pod { return nil },
-			answer: rehearsal.None, words: "the Job failed: DeadlineExceeded: Job was active longer than specified deadline; the last pod: no pod ended"},
+			answer: rehearsal.None, words: "the Job failed (DeadlineExceeded), and none of its pods says why"},
 		{name: "a Job whose dropped pod waits for its replacement", job: job("dropped-pod", started), pods: func(*batchv1.Job) []*corev1.Pod { return nil },
 			waiting: "a pod: see the Job's events", wake: 50 * time.Minute},
 		{name: "a Job whose pod failed, without another yet", job: job("again", started), pods: func(j *batchv1.Job) []*corev1.Pod {
@@ -167,7 +170,7 @@ func TestTheAnswerOfAJob(t *testing.T) {
 		{name: "a Job resumed after it waited for a place, not started yet", job: notStarted(job("waited", now.Add(-rehearsal.Deadline-time.Minute)), now.Add(-rehearsal.NoStartWithin+time.Second)), pods: func(*batchv1.Job) []*corev1.Pod { return nil },
 			waiting: "the Job controller to start it", wake: 5 * time.Second},
 		{name: "a Job that the Job controller does not start", job: notStarted(job("ignored", started), now.Add(-rehearsal.NoStartWithin)), pods: func(*batchv1.Job) []*corev1.Pod { return nil },
-			answer: rehearsal.None, words: "the Job controller did not start the Job within 5m0s", suspended: true},
+			answer: rehearsal.None, words: "the Job controller did not start the Job within 5m", suspended: true},
 		{name: "a pod that runs", job: job("runs", started), pods: func(j *batchv1.Job) []*corev1.Pod {
 			return []*corev1.Pod{pod(j, 0, started, corev1.PodRunning, "node-1", installed)}
 		}, waiting: "the answer of pod runs-0", wake: 50 * time.Minute},

@@ -760,7 +760,7 @@ func TestAReadyCopyWhoseNodeIsGoneEndsAtItsDeadline(t *testing.T) {
 			rehearsalClock.offset.Store(int64(after))
 			t.Cleanup(func() { rehearsalClock.offset.Store(0) })
 			wakeRehearsal(t, cp)
-			expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonCopyFailed, "gave no verdict within 15m0s of its creation: ", "connection refused")
+			expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonCopyFailed, "gave no verdict within 15m of its creation: ", "connection refused")
 			testenv.Eventually(t, func() error {
 				if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(gone), gone); err != nil {
 					return err
@@ -1336,7 +1336,7 @@ func TestACopyThatDoesNotRunItsAPIServerSaysWhatItWaitsForAndThenFailsTheStep(t 
 	rehearsalClock.offset.Store(int64(6 * time.Minute))
 	t.Cleanup(func() { rehearsalClock.offset.Store(0) })
 	wakeRehearsal(t, stuck)
-	expectRehearsed(t, stuck, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed, "runs and is not ready 5m0s after the pod's creation")
+	expectRehearsed(t, stuck, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed, "runs and is not ready 5m after the pod's creation")
 	expectNoCopy(t, stuck)
 	rehearsalClock.offset.Store(0)
 
@@ -1352,7 +1352,7 @@ func TestACopyThatDoesNotRunItsAPIServerSaysWhatItWaitsForAndThenFailsTheStep(t 
 	rehearsalClock.offset.Store(int64(16 * time.Minute))
 	t.Cleanup(func() { rehearsalClock.offset.Store(0) })
 	wakeRehearsal(t, unscheduled)
-	expectRehearsed(t, unscheduled, metav1.ConditionFalse, lodiav1alpha1.ReasonCopyFailed, "within 15m0s of its creation: "+noNode)
+	expectRehearsed(t, unscheduled, metav1.ConditionFalse, lodiav1alpha1.ReasonCopyFailed, "within 15m of its creation: "+noNode)
 	expectNoCopy(t, unscheduled)
 }
 
@@ -1486,11 +1486,11 @@ func TestAListThatStillFailsThroughTheCopyAtItsDeadlineStopsTheStep(t *testing.T
 		}
 		return nil
 	})
-	expectRehearsed(t, cp, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing)
+	expectRehearsed(t, cp, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "runs on a fresh snapshot of the etcd; the list of configmaps of v1 fails and is read again: injected")
 	rehearsalClock.offset.Store(int64(16 * time.Minute))
 	t.Cleanup(func() { rehearsalClock.offset.Store(0) })
 	wakeRehearsal(t, cp)
-	expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonListFailed, "the list of configmaps of v1 still fails after 15m0s: injected")
+	expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonListFailed, "the list of configmaps of v1 still fails after 15m: injected")
 	expectNoCopy(t, cp)
 }
 

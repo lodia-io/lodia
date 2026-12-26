@@ -13,6 +13,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/duration"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"go.lodia.io/lodia/internal/apistatus"
@@ -144,15 +145,14 @@ func judged(job *batchv1.Job, pods []corev1.Pod) (Answer, string, bool) {
 	noStart := len(counted) >= attempts && !slices.ContainsFunc(counted, func(pod corev1.Pod) bool {
 		return exited(pod, func(t *corev1.ContainerStateTerminated) bool { return t.ExitCode == exitNoStart }) == nil
 	})
-	last := "no pod ended"
-	if len(counted) > 0 {
-		last = lastEnd(counted[len(counted)-1])
-	}
 	if noStart {
-		return Failed, fmt.Sprintf("the restored etcd does not start, in each of %d attempts; the last: %s", len(counted), last), false
+		return Failed, fmt.Sprintf("the restored etcd does not start, in each of %d attempts; the last: %s", len(counted), lastEnd(counted[len(counted)-1])), false
 	}
-	failed := conditionOf(job, batchv1.JobFailed)
-	return None, fmt.Sprintf("the Job failed: %s: %s; the last pod: %s", failed.Reason, apistatus.Line(failed.Message), last), false
+	words := "the Job failed (" + conditionOf(job, batchv1.JobFailed).Reason + ")"
+	if len(counted) == 0 {
+		return None, words + ", and none of its pods says why", false
+	}
+	return None, words + "; its last pod: " + lastEnd(counted[len(counted)-1]), false
 }
 
 // overdue says why a Job that Kubernetes has not ended is over, or else what it waits for and when it would be over.
@@ -162,13 +162,13 @@ func overdue(job *batchv1.Job, pods []corev1.Pod, now time.Time) (string, string
 	// A Job created long ago may have waited for a place.
 	if job.Status.StartTime == nil {
 		if resumed, err := time.Parse(time.RFC3339, job.Annotations[ResumedAnnotation]); err == nil && now.Sub(resumed) >= NoStartWithin {
-			return fmt.Sprintf("the Job controller did not start the Job within %s", NoStartWithin), "", 0
+			return "the Job controller did not start the Job within " + duration.HumanDuration(NoStartWithin), "", 0
 		}
 		return "", "the Job controller to start it", lookAgain
 	}
 	started := job.Status.StartTime.Time
 	if age := now.Sub(started); age >= Deadline {
-		return fmt.Sprintf("the Job ran for %s, past its deadline of %s", age.Round(time.Second), Deadline), "", 0
+		return fmt.Sprintf("the Job ran for %s, past its deadline of %s", duration.HumanDuration(age), duration.HumanDuration(Deadline)), "", 0
 	}
 	wake := started.Add(Deadline).Sub(now)
 	var active *corev1.Pod
@@ -188,10 +188,16 @@ func overdue(job *batchv1.Job, pods []corev1.Pod, now time.Time) (string, string
 	case active == nil:
 		return "", "its next pod or its end: see the Job's events", wake
 	case active.Spec.NodeName == "":
+		why := unscheduled(active)
 		if waited := now.Sub(active.CreationTimestamp.Time); waited >= NoNodeWithin {
-			return fmt.Sprintf("pod %s found no node within %s: %s", active.Name, NoNodeWithin, unscheduled(active)), "", 0
+			return "pod " + active.Name + " found no node within " + duration.HumanDuration(NoNodeWithin) + why, "", 0
 		}
-		return "", "a node for pod " + active.Name, min(wake, active.CreationTimestamp.Add(NoNodeWithin).Sub(now))
+		wake = min(wake, active.CreationTimestamp.Add(NoNodeWithin).Sub(now))
+		if why == "" {
+			// No event of the Job says when the scheduler has looked at its pod.
+			wake = min(wake, lookAgain)
+		}
+		return "", "a node for pod " + active.Name + why, wake
 	}
 	if slices.ContainsFunc(slices.Concat(active.Status.InitContainerStatuses, active.Status.ContainerStatuses), func(c corev1.ContainerStatus) bool { return c.State.Waiting != nil }) {
 		wake = min(wake, startAgain)
@@ -203,11 +209,12 @@ func overdue(job *batchv1.Job, pods []corev1.Pod, now time.Time) (string, string
 	return "", waiting, wake
 }
 
+// unscheduled is what the scheduler says of a pod without a node, after a colon, and empty until it says something.
 func unscheduled(pod *corev1.Pod) string {
 	if c := slices.IndexFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool { return c.Type == corev1.PodScheduled }); c >= 0 {
-		return pod.Status.Conditions[c].Reason + ": " + apistatus.Line(pod.Status.Conditions[c].Message)
+		return ": " + pod.Status.Conditions[c].Reason + ": " + apistatus.Line(pod.Status.Conditions[c].Message)
 	}
-	return "not scheduled"
+	return ""
 }
 
 func finished(job *batchv1.Job) bool {
@@ -240,12 +247,13 @@ func exited(pod corev1.Pod, matches func(*corev1.ContainerStateTerminated) bool)
 
 func ended(c *corev1.ContainerStatus) string {
 	t := c.State.Terminated
-	out := fmt.Sprintf("%s ended with %d", c.Name, t.ExitCode)
+	// The containers leave their words themselves, so one that was killed has none.
+	if message := apistatus.Line(t.Message); message != "" {
+		return c.Name + ": " + message
+	}
+	out := fmt.Sprintf("%s exited with code %d", c.Name, t.ExitCode)
 	if t.Reason != "" {
 		out += " (" + t.Reason + ")"
-	}
-	if message := apistatus.Line(t.Message); message != "" {
-		out += ": " + message
 	}
 	return out
 }
