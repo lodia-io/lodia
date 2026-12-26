@@ -5,7 +5,6 @@ package datastore
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -43,6 +42,7 @@ import (
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/faillog"
 	"go.lodia.io/lodia/internal/metrics"
+	"go.lodia.io/lodia/internal/objectstore"
 	"go.lodia.io/lodia/internal/rehearsal"
 	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/statuswrite"
@@ -831,9 +831,8 @@ func secretStoreFields(provider lodiav1alpha1.StoreProvider, data map[string][]b
 	}
 	if file != "" {
 		parsed := &lodiav1alpha1.StoreSecretFields{}
-		if json.Unmarshal(data[file], parsed) != nil {
-			// The decoder's own error quotes what stands where it stopped.
-			return nil, fmt.Errorf("the key %s cannot be read as JSON", file)
+		if err := objectstore.ReadJSON(data, file, parsed); err != nil {
+			return nil, err
 		}
 		for i, field := range secretFields(provider, parsed) {
 			*wanted[i].value = *field.value

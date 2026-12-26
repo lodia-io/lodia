@@ -356,7 +356,7 @@ func TestEachHoldOfACopySaysWhyAndIsRetriedEveryMinute(t *testing.T) {
 		}, func(t *testing.T, s *sealedCopy) {
 			editClass(t, s.ns, func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Backup.Store.Bucket = "lodia-backups" })
 		}},
-		{"a Secret that cannot be read", lodiav1alpha1.ReasonRefused, `, cannot be used: the key credentials.json cannot be read as JSON; mend it, or keep the copy with lodia.io/keep-snapshots: "true"`, func(t *testing.T, s *sealedCopy) {
+		{"a Secret that cannot be read", lodiav1alpha1.ReasonRefused, `, cannot be used: the key credentials.json cannot be read as a JSON object; mend it, or keep the copy with lodia.io/keep-snapshots: "true"`, func(t *testing.T, s *sealedCopy) {
 			broken := credentials(s.credentials)
 			broken.Data["credentials.json"] = []byte(`{"secretAccessKey":"spike\`)
 			if err := k8s.Update(t.Context(), broken); err != nil {

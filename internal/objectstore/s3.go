@@ -49,13 +49,27 @@ type S3Credentials struct {
 // hostLabel is what a region has to be, since the SDK puts it into a host name.
 var hostLabel = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 
+// ReadJSON reads the file under key into fields.
+// The decoder's own error quotes the file, so this one names only a field whose type is wrong.
+// No value can stand there, since the decoder passes over every name that fields lacks.
+func ReadJSON(credentials Credentials, key string, fields any) error {
+	err := json.Unmarshal(credentials[key], fields)
+	if err == nil {
+		return nil
+	}
+	if wrong, ok := errors.AsType[*json.UnmarshalTypeError](err); ok && wrong.Field != "" {
+		return fmt.Errorf("in the key %s, %s has to be a %s", key, wrong.Field, wrong.Type)
+	}
+	return fmt.Errorf("the key %s cannot be read as a JSON object", key)
+}
+
 // ParseS3 says in its error which key it cannot read, and nothing of what the key holds.
 func ParseS3(credentials Credentials) (S3Credentials, error) {
 	var parsed S3Credentials
 	for _, key := range slices.Sorted(maps.Keys(credentials)) {
 		if path.Ext(key) == ".json" {
-			if json.Unmarshal(credentials[key], &parsed) != nil {
-				return S3Credentials{}, fmt.Errorf("the key %s cannot be read as JSON", key)
+			if err := ReadJSON(credentials, key, &parsed); err != nil {
+				return S3Credentials{}, err
 			}
 			return parsed, nil
 		}

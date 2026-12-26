@@ -862,6 +862,20 @@ func TestCredentialsTheClientCannotUseAreRefused(t *testing.T) {
 	}
 }
 
+func TestAJSONFileThatCannotBeReadIsToldWithoutWhatItHolds(t *testing.T) {
+	for file, want := range map[string]string{
+		`{"accessKeyID":"spike","s3ForcePathStyle":"spike"}`: "in the key credentials.json, s3ForcePathStyle has to be a bool",
+		`{"accessKeyID":"spike","SecretAccessKey":123456}`:   "in the key credentials.json, SecretAccessKey has to be a string",
+		`{"region":{"spike":{"spike":"spike"}}}`:             "in the key credentials.json, region has to be a string",
+		`{"secretAccessKey":"spike\`:                         "the key credentials.json cannot be read as a JSON object",
+		`["spike"]`:                                          "the key credentials.json cannot be read as a JSON object",
+	} {
+		if _, err := objectstore.ParseS3(objectstore.Credentials{"credentials.json": []byte(file)}); err == nil || err.Error() != want {
+			t.Errorf("the file %s is refused with %v, want %q", file, err, want)
+		}
+	}
+}
+
 func TestNothingButTheSecretSignsAndPointsTheCalls(t *testing.T) {
 	clean(t)
 	f := newFakeS3(t)
