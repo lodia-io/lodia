@@ -122,6 +122,9 @@ func New(cfg *rest.Config, opts Options) (*Client, error) {
 	cfg.DisableCompression = true
 	cfg.Dial = opts.dialContext
 	cfg.AcceptContentTypes, cfg.ContentType = "application/json", "application/json"
+	// client-go writes each warning into the log by default.
+	// It is the tenant's text, any answer may carry any number, and one may repeat the Secret or the token that Lodia sent.
+	cfg.WarningHandlerWithContext = rest.NoWarnings{}
 	// client-go asks for one, and DoRaw never uses it.
 	cfg.NegotiatedSerializer = serializer.NewCodecFactory(runtime.NewScheme()).WithoutConversion()
 	transport, err := rest.HTTPClientFor(cfg)
