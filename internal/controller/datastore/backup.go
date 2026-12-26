@@ -992,7 +992,7 @@ func (r *BackupReconciler) deleteControlled(ctx context.Context, backup *lodiav1
 	if !metav1.IsControlledBy(obj, backup) {
 		return nil
 	}
-	if err := r.Delete(ctx, obj, client.Preconditions{UID: new(obj.GetUID())}, client.PropagationPolicy(metav1.DeletePropagationBackground)); client.IgnoreNotFound(err) != nil {
+	if err := client.IgnoreNotFound(r.Delete(ctx, obj, client.Preconditions{UID: new(obj.GetUID())}, client.PropagationPolicy(metav1.DeletePropagationBackground))); err != nil {
 		return fmt.Errorf("delete %s %s: %w", gvk.Kind, name, err)
 	}
 	return nil
@@ -1127,7 +1127,7 @@ func (r *BackupReconciler) setFinalizer(ctx context.Context, obj client.Object, 
 	} else {
 		controllerutil.RemoveFinalizer(obj, lodiav1alpha1.RestoreSourceFinalizer)
 	}
-	if err := r.Patch(ctx, obj, patch, client.FieldOwner(BackupFieldManager)); client.IgnoreNotFound(err) != nil {
+	if err := client.IgnoreNotFound(r.Patch(ctx, obj, patch, client.FieldOwner(BackupFieldManager))); err != nil {
 		return fmt.Errorf("write the finalizers of %s %s: %w", gvk.Kind, obj.GetName(), consistency.Locked(err))
 	}
 	return nil
