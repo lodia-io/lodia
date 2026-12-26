@@ -109,7 +109,7 @@ A `Backup` being deleted with its copy has `CopyDeleted`; where the copy stays, 
 | `DatastoreClassAmbiguous` | Several classes are marked as the default. Leave the mark on one. |
 | `Restoring` | The `Backup` is being copied in. |
 | `BackupNotFound` | This namespace has no such `Backup`. Create the cluster again with the right name. |
-| `BackupIncompatible` | The version, the address ranges or the quota differ from the `Backup`'s. Create the cluster again as the message says. |
+| `BackupIncompatible` | The version, the networking or the quota differ from the `Backup`'s. Create the cluster again as the message says. |
 | `CAPredatesControlPlane` | The cluster's Secrets came back without its data. If the management cluster was lost, restore its etcd. Otherwise create this cluster again from a [`Backup`](../guides/replace.md), or put in [a new CA](../runbooks/ca-key.md#cakey-cluster) to start empty. |
 
 ## APIServerReady

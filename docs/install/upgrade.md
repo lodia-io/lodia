@@ -4,7 +4,7 @@ description: "Upgrade the Lodia operator: how a release reaches the clusters in 
 
 # Upgrade Lodia
 
-Read the [release notes](https://github.com/lodia-io/lodia/releases) first: a change marked with `!` breaks something.
+Read the [release notes](https://github.com/lodia-io/lodia/releases) first: `Before you upgrade` says what you have to change.
 
 If the release brings a newer etcd-druid, apply its CRDs, since Helm installs those of a dependency only once:
 
@@ -18,10 +18,13 @@ kubectl apply --server-side --force-conflicts -f "$dir/etcd-druid/crds"
 Then upgrade the chart, which updates Lodia's CRDs and the operator:
 
 ```sh
-helm upgrade lodia oci://ghcr.io/lodia-io/charts/lodia --version 0.1.0-alpha.9 -n lodia-system
+helm upgrade lodia oci://ghcr.io/lodia-io/charts/lodia --version 0.1.0-alpha.9 \
+  -n lodia-system --wait
 ```
 
 Name the version: every release is a pre-release for now, and Helm skips those otherwise.
+If the command times out, the old pods go on.
+The log of the new one says why, such as a value that the release no longer knows.
 
 ## How it reaches your clusters
 
@@ -52,6 +55,7 @@ While the bucket of a single etcd fails, either can stop the API until the bucke
 
 A release restarts only the pods that it changes.
 A new `lodia-signer` image restarts the API server.
+A newer etcd-druid usually restarts each cluster's etcd, and a cluster with a single etcd has no API for about 20 seconds.
 A new `lodia-exec` image restarts the API server, the scheduler and, where there is one, [the proxy on every node](../concepts/networking.md#from-a-pod-to-the-api).
 That ends the connections of the cluster's pods to their API, and they connect again.
 

@@ -1003,7 +1003,7 @@ lodia_health_nodes_sample_lag_seconds_bucket{le="30"} 4
 lodia_health_nodes_sample_lag_seconds_bucket{le="+Inf"} 4
 lodia_health_nodes_sample_lag_seconds_sum 12.3
 lodia_health_nodes_sample_lag_seconds_count 4
-# HELP lodia_health_probe_failures_total Lodia's health probes that failed, by path, whether or not three failed passes in a row turned Reachable False.
+# HELP lodia_health_probe_failures_total Lodia's health probes that failed, by path, whether or not health.failureThreshold failed passes in a row turned Reachable False.
 # TYPE lodia_health_probe_failures_total counter
 lodia_health_probe_failures_total{path="api"} 3
 lodia_health_probe_failures_total{path="internal"} 0

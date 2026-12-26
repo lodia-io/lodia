@@ -123,7 +123,7 @@ func NewSampleLag() prometheus.Histogram {
 func NewProbeFailures() *prometheus.CounterVec {
 	failures := prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "lodia_health_probe_failures_total",
-		Help: "Lodia's health probes that failed, by path, whether or not three failed passes in a row turned Reachable False.",
+		Help: "Lodia's health probes that failed, by path, whether or not health.failureThreshold failed passes in a row turned Reachable False.",
 	}, []string{"path"})
 	// Each path has a series before its first failure.
 	for _, path := range []string{lodiav1alpha1.MetricProbeAPI, lodiav1alpha1.MetricProbeInternal, lodiav1alpha1.MetricProbeTunnel, lodiav1alpha1.MetricProbeKonnectivity} {

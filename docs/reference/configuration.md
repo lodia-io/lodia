@@ -32,6 +32,7 @@ The chart brings etcd-druid with it.
 
 Your own etcd-druid has to run with leader election and without `enableEtcdSpecAutoReconcile`, or its upgrade restarts every etcd at once.
 Its pods need the label `gardener.cloud/role: etcd-druid`.
+Run the version that the chart brings: Lodia is tested with that one.
 
 ## Clusters
 

@@ -11,7 +11,8 @@ import (
 // DatastoreClass is how a dedicated etcd is built.
 // The class annotated lodia.io/is-default-class: "true" serves ControlPlanes that name none.
 // An edit of etcd, backup or placement restarts the etcd of every ControlPlane on the class, each in its maintenance window.
-// New credentials and a new region reach them at once and restart nothing.
+// A new secretRef and a new region reach them at once and restart nothing.
+// An edit of the Secret itself can go unnoticed for an hour.
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Cluster,shortName=dsc
 // +kubebuilder:printcolumn:name="Storage",type=string,JSONPath=".spec.storage.storageClassName"
