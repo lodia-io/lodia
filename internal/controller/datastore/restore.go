@@ -402,7 +402,7 @@ func caPredates(cp *lodiav1alpha1.ControlPlane, issued time.Time) *metav1.Condit
 			"the first Etcd waits for Secret "+key+", the key of the cluster CA, which is missing or cannot be read; CertificatesReady says what to restore"))
 	case issued.Add(clockSkew).Before(cp.CreationTimestamp.Time):
 		return new(notReady(lodiav1alpha1.ReasonCAPredatesControlPlane, fmt.Sprintf(
-			"the cluster CA in Secret %s is of %s, older than this ControlPlane (%s): its Secrets came back without its data, and its nodes would join an empty cluster; create it again from a Backup, or, to start empty, put in a new CA: https://docs.lodia.io/runbooks/ca-key/#cakey-cluster",
+			"the cluster CA in Secret %s is of %s, older than this ControlPlane (%s): its Secrets came back without its data, and its nodes would join an empty cluster; if the management cluster was lost, restore its etcd; else create the ControlPlane again from a Backup, or, to start empty, put in a new CA: https://docs.lodia.io/runbooks/ca-key/#cakey-cluster",
 			key, issued.UTC().Format(time.RFC3339), cp.CreationTimestamp.UTC().Format(time.RFC3339))))
 	}
 	return nil

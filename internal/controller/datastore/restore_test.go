@@ -1703,7 +1703,7 @@ func TestACAOlderThanItsControlPlaneStartsNoEmptyEtcd(t *testing.T) {
 	predates := func(t *testing.T, ns string, issued time.Time) {
 		t.Helper()
 		waitCondition(t, ns, old, metav1.ConditionFalse, lodiav1alpha1.ReasonCAPredatesControlPlane, fmt.Sprintf(
-			"the cluster CA in Secret old-cakey-cluster is of %s, older than this ControlPlane (%s): its Secrets came back without its data, and its nodes would join an empty cluster; create it again from a Backup, or, to start empty, put in a new CA: https://docs.lodia.io/runbooks/ca-key/#cakey-cluster",
+			"the cluster CA in Secret old-cakey-cluster is of %s, older than this ControlPlane (%s): its Secrets came back without its data, and its nodes would join an empty cluster; if the management cluster was lost, restore its etcd; else create the ControlPlane again from a Backup, or, to start empty, put in a new CA: https://docs.lodia.io/runbooks/ca-key/#cakey-cluster",
 			issued.UTC().Format(time.RFC3339), getControlPlane(t, ns, old).CreationTimestamp.UTC().Format(time.RFC3339)))
 	}
 	noEtcd := func(t *testing.T, ns string) {

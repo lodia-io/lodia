@@ -7,7 +7,7 @@ description: "Runbook: the CA key of a hosted Kubernetes cluster is missing or u
 `CertificatesReady` says `CAMissing` or `SecretUnreadable`, and its message names the Secret.
 
 The cluster goes on working, but nothing that the lost CA signs is renewed, and no change of `spec` reaches its API server, controller manager or scheduler.
-Lodia makes no new key by itself, since that would cut off everything that trusts the old one.
+Lodia makes no new key by itself.
 
 **Until the Secrets are back, restart no API server pod and drain no node under one.**
 A running pod may hold the last copy of a key.
@@ -117,6 +117,8 @@ put prod-eu-sa-keys.yaml
 The nodes stay.
 
 ### cakey-cluster
+
+If every cluster says `CAPredatesControlPlane`, make no new CA: restore [the management cluster's etcd](../operate/ca-keys.md#the-management-cluster-itself).
 
 First set `spec.health.holdControllerManager: false`, or Lodia takes the cut-off nodes for a broken link and none can join.
 Then make a new CA.
