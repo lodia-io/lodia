@@ -80,7 +80,7 @@ func heldTrial(t *testing.T, applied metav1.Condition, entries []entry, manager 
 			_, _ = w.Write([]byte(`{"metadata":{"uid":"7a3c","resourceVersion":"` + strconv.Itoa(int(n)) + `","generation":1,"managedFields":[{"manager":"` + manager + `","operation":"Apply"}]},"spec":{"replicas":1},"status":{"observedGeneration":1,"updatedReplicas":1,"availableReplicas":1}}`))
 		}
 	}))
-	available := metav1.Condition{Type: lodiav1alpha1.ConditionAddonsAvailable, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonAvailable, Message: "coredns are rolled out", ObservedGeneration: 1}
+	available := metav1.Condition{Type: lodiav1alpha1.ConditionAddonsAvailable, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonAvailable, Message: "rolled out: coredns", ObservedGeneration: 1}
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", Generation: 2}}
 	cp.Status.Conditions = []metav1.Condition{applied, available}
 	cp.Status.Addons = &lodiav1alpha1.AddonsStatus{Rendered: lodiav1alpha1.Rendered{Version: "v1.38.1", OperatorRevision: "previous"}}
@@ -310,7 +310,7 @@ func TestAHeldPassThatCreatesEveryRefusedObjectEndsTheRefusal(t *testing.T) {
 		}
 	}))
 	applied := metav1.Condition{Type: lodiav1alpha1.ConditionAddonsApplied, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonApplied, Message: "12 objects are applied and the inventory is pruned", ObservedGeneration: 1}
-	available := metav1.Condition{Type: lodiav1alpha1.ConditionAddonsAvailable, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonAvailable, Message: "are rolled out", ObservedGeneration: 1}
+	available := metav1.Condition{Type: lodiav1alpha1.ConditionAddonsAvailable, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonAvailable, Message: "rolled out: coredns", ObservedGeneration: 1}
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", Generation: 2}}
 	cp.Status.Conditions = []metav1.Condition{applied, available}
 	cp.Status.Addons = &lodiav1alpha1.AddonsStatus{Rendered: lodiav1alpha1.Rendered{Version: "v1.38.1", OperatorRevision: "previous"}}

@@ -625,7 +625,7 @@ func rollout(ctx context.Context, a tenantAPI, cp *lodiav1alpha1.ControlPlane, e
 		return newCondition(cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonRolloutPending, strings.Join(pending, ", ")), nil
 	}
 	slices.Sort(names)
-	return newCondition(cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionTrue, lodiav1alpha1.ReasonAvailable, strings.Join(names, ", ")+" are rolled out"), nil
+	return newCondition(cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionTrue, lodiav1alpha1.ReasonAvailable, "rolled out: "+strings.Join(names, ", ")), nil
 }
 
 func rolledOut(kind string, w *object) (int32, int32, bool) {

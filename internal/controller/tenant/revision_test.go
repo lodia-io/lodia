@@ -569,7 +569,7 @@ func TestAHeldPassReadsTheRolloutOfWhatTheInventoryListsAndChangesNothingItCanno
 
 	heldPass(t, cp)
 	expectAt(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionTrue, lodiav1alpha1.ReasonAvailable, generation)
-	if c := condition(t, cp, lodiav1alpha1.ConditionAddonsAvailable); c.Message != "konnectivity-agent, kube-proxy are rolled out" {
+	if c := condition(t, cp, lodiav1alpha1.ConditionAddonsAvailable); c.Message != "rolled out: konnectivity-agent, kube-proxy" {
 		t.Errorf("AddonsAvailable says %q", c.Message)
 	}
 
