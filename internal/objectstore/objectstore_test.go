@@ -838,7 +838,7 @@ func TestCredentialsTheClientCannotUseAreRefused(t *testing.T) {
 		{"a JSON file without a key", func(c objectstore.Credentials) {
 			c["credentials.json"] = []byte(`{"region":"eu-central-1","roleARN":"arn:aws:iam::123456789012:role/lodia","tokenPath":"/var/run/token"}`)
 		}, "CredentialsUnusable"},
-		{"a JSON file that does not parse", func(c objectstore.Credentials) { c["credentials.json"] = []byte(`{`) }, "CredentialsUnreadable"},
+		{"a JSON file that does not parse", func(c objectstore.Credentials) { c["credentials.json"] = []byte("%") }, "CredentialsUnreadable"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			clean(t)
@@ -850,6 +850,11 @@ func TestCredentialsTheClientCannotUseAreRefused(t *testing.T) {
 			c.edit(credentials)
 			_, err := objectstore.Delete(t.Context(), location(f, ownPrefix), credentials)
 			refused(t, err, c.code)
+			for key, value := range credentials {
+				if len(value) > 0 && strings.Contains(err.Error(), string(value)) {
+					t.Errorf("the refusal %q holds the value of the key %s", err, key)
+				}
+			}
 			if calls := f.calls(); len(calls) > 0 {
 				t.Errorf("the store was called with credentials the client cannot use: %v", calls)
 			}
@@ -1105,7 +1110,7 @@ func TestACallThatDeletedNothingWithinItsBudgetIsAFailure(t *testing.T) {
 	if err == nil || errors.As(err, &r) || progress.Empty || progress.Deleted != 0 {
 		t.Fatalf("got %+v, %v; want a failure, since the store deleted nothing", progress, err)
 	}
-	if got, want := objectstore.Quote(err), "the store deleted nothing within a call's 200ms"; got != want {
+	if got, want := objectstore.Quote(err), "the store deleted nothing within 200ms"; got != want {
 		t.Errorf("Quote is %q, want %q", got, want)
 	}
 	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "GetBucketVersioning") {

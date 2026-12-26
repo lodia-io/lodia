@@ -112,7 +112,7 @@ func (s *stalled) Unwrap() error {
 }
 
 func (s *stalled) quote() string {
-	return "the store deleted nothing within a call's " + s.budget.String()
+	return "the store deleted nothing within " + s.budget.String()
 }
 
 var ErrBusy = errors.New("every store call slot is taken")
@@ -170,7 +170,7 @@ func OwnPrefix(prefix string) (namespace, object string, ok bool) {
 // Delete deletes what lies under location.Prefix, as far as one call's budget goes.
 func Delete(ctx context.Context, location Location, credentials Credentials) (Progress, error) {
 	if _, _, ok := OwnPrefix(location.Prefix); !ok {
-		return Progress{}, &Refused{Code: "NotAnObjectsPrefix", Message: fmt.Sprintf("prefix %q begins with / or a .. segment, or holds a control character, U+FFFE or U+FFFF, or is not spelled as path.Clean spells it, or does not end in <namespace UID>/controlplanes/<UID> or <namespace UID>/backups/<UID>", location.Prefix)}
+		return Progress{}, &Refused{Code: "NotAnObjectsPrefix", Message: fmt.Sprintf("prefix %q is not <path>/<namespace UID>/controlplanes/<UID> or <path>/<namespace UID>/backups/<UID>", location.Prefix)}
 	}
 	if location.Provider != "S3" {
 		return Progress{}, &Refused{Code: "ProviderUnsupported", Message: fmt.Sprintf("Lodia deletes on S3 and S3-compatible stores, not on %s", location.Provider)}
