@@ -328,9 +328,9 @@ func (r *Reconciler) hold(ctx context.Context, cp, stored *lodiav1alpha1.Control
 	// Else a wait over a healthy render, as a restart of the API server leaves, would last until the grant, and so would a refusal that no dry run finds.
 	case whole && (refusing || applied.Status == metav1.ConditionFalse && strings.HasPrefix(applied.Reason, "WaitingFor")):
 		found = new(at(newCondition(cp, applied.Type, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied,
-			fmt.Sprintf("the %d objects the inventory lists are applied; the running operator revision %s is not granted yet", len(listed), r.Revision)), applied.ObservedGeneration))
+			fmt.Sprintf("the %d objects the inventory lists are applied; this release of Lodia (operator revision %s) has not reached this cluster yet: Progressing says what it waits for", len(listed), r.Revision)), applied.ObservedGeneration))
 	case trying && refusing:
-		accepted := "the tenant accepts by dry run every write of the running operator revision " + r.Revision + ", which is not granted yet"
+		accepted := "the tenant accepts by dry run every write of this release of Lodia (operator revision " + r.Revision + "), which has not reached this cluster yet: Progressing says what it waits for"
 		if applied.Status == metav1.ConditionTrue {
 			found = new(at(newCondition(cp, applied.Type, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, accepted), applied.ObservedGeneration))
 		} else {
