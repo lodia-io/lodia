@@ -83,6 +83,7 @@ func main() {
 	}
 
 	cfg := ctrl.GetConfigOrDie()
+	cfg.WarningHandlerWithContext = &operator.Warnings{}
 	served, err := operator.Discover(cfg)
 	if err != nil {
 		log.Error(err, "discover the Gateway API and Envoy Gateway's BackendTrafficPolicy")
