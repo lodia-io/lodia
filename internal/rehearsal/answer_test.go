@@ -75,6 +75,11 @@ func pod(j *batchv1.Job, n int, created time.Time, phase corev1.PodPhase, node s
 	return p
 }
 
+func held(p *corev1.Pod, container, reason, message string) *corev1.Pod {
+	p.Status.ContainerStatuses = append(p.Status.ContainerStatuses, corev1.ContainerStatus{Name: container, State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason, Message: message}}})
+	return p
+}
+
 func disrupted(p *corev1.Pod) *corev1.Pod {
 	p.Status.Conditions = append(p.Status.Conditions, corev1.PodCondition{Type: corev1.DisruptionTarget, Status: corev1.ConditionTrue})
 	return p
@@ -158,6 +163,12 @@ func TestTheAnswerOfAJob(t *testing.T) {
 		{name: "a pod that runs", job: job("runs", started), pods: func(j *batchv1.Job) []*corev1.Pod {
 			return []*corev1.Pod{pod(j, 0, started, corev1.PodRunning, "node-1", installed)}
 		}, waiting: "the answer of pod runs-0", wake: 50 * time.Minute},
+		{name: "a pod with a container whose turn comes", job: job("turn", started), pods: func(j *batchv1.Job) []*corev1.Pod {
+			return []*corev1.Pod{held(pod(j, 0, started, corev1.PodPending, "node-1", installed), "check", "PodInitializing", "")}
+		}, waiting: "the answer of pod turn-0", wake: 5 * time.Minute},
+		{name: "a pod with an image that is not there", job: job("image", started), pods: func(j *batchv1.Job) []*corev1.Pod {
+			return []*corev1.Pod{held(pod(j, 0, started, corev1.PodPending, "node-1", installed, fetched), "check", "ImagePullBackOff", `Back-off pulling image "etcd"`)}
+		}, waiting: `the answer of pod image-0, whose container check waits: ImagePullBackOff: Back-off pulling image "etcd"`, wake: 5 * time.Minute},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			objects := []client.Object{c.job}

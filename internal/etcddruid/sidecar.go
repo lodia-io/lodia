@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/podstatus"
 )
 
 // The names that etcd-druid gives the containers, the store's Secret volume and the store's variable
@@ -118,22 +119,21 @@ func (s *Sidecar) Restore(place lodiav1alpha1.SnapshotLocation, data, temp, name
 
 // Elsewhere says which ready member's sidecar saves to another place than s names.
 // A member that has not restarted since its store moved saves to the old one, and the leader's full snapshot goes there.
-// The cache does not hold the members, so reader must not be it.
 func (e *Engine) Elsewhere(ctx context.Context, reader client.Reader, s *Store) (string, error) {
 	etcd := s.etcd
 	store := etcd.Spec.Backup.Store
 	if store == nil {
 		return "Etcd " + etcd.Name + " names no store", nil
 	}
-	pods := &corev1.PodList{}
-	if err := reader.List(ctx, pods, client.InNamespace(etcd.Namespace), client.MatchingLabels(memberLabels(etcd))); err != nil {
-		return "", fmt.Errorf("list the members of Etcd %s: %w", etcd.Name, err)
+	pods, err := members(ctx, reader, etcd)
+	if err != nil {
+		return "", err
 	}
 	want := place(string(ptr.Deref(store.Provider, "")), ptr.Deref(store.Container, ""), store.Prefix, ptr.Deref(store.EndpointOverride, ""))
 	ready := 0
-	for i := range pods.Items {
-		pod := &pods.Items[i]
-		if !pod.DeletionTimestamp.IsZero() || !podReady(pod) {
+	for i := range pods {
+		pod := &pods[i]
+		if !pod.DeletionTimestamp.IsZero() || !podstatus.Ready(pod) {
 			continue
 		}
 		ready++
@@ -161,12 +161,6 @@ func place(provider, bucket, prefix, endpoint string) string {
 		out += " " + endpoint
 	}
 	return out + " " + bucket + "/" + prefix
-}
-
-func podReady(pod *corev1.Pod) bool {
-	return slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
-		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
-	})
 }
 
 func container(containers []corev1.Container, name string) *corev1.Container {

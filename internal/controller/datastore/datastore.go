@@ -42,6 +42,7 @@ import (
 	"go.lodia.io/lodia/internal/objectstore"
 	"go.lodia.io/lodia/internal/objectwrite"
 	"go.lodia.io/lodia/internal/ownership"
+	"go.lodia.io/lodia/internal/podstatus"
 	"go.lodia.io/lodia/internal/statuswrite"
 )
 
@@ -80,6 +81,7 @@ type Memory struct {
 	credentials  credentials
 	// labelledAt is the version of the StatefulSet that the claim of every member was labelled at.
 	labelledAt string
+	members    membersLook
 	// deletedSince is since when this process has acted on the deletion.
 	deletedSince time.Time
 }
@@ -91,6 +93,14 @@ type credentials struct {
 	found bool
 	// moved says that a copy stayed as it was, since the Etcd is on another store than the class names, and waits that the class had no grant.
 	moved, waits bool
+}
+
+// membersLook is the last look at the pods of an etcd that is short of a ready member.
+type membersLook struct {
+	// whole says that this process has seen every member ready, and since is from when one was not.
+	whole     bool
+	since, at time.Time
+	unstarted string
 }
 
 // credentialsPeriod bounds how long an edit of a class's credentials goes unnoticed, since it brings no event.
@@ -323,13 +333,14 @@ func (r *Part) Build(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes
 	if failed == nil {
 		writes.Whole(lodiav1alpha1.ConditionDatastoreReady)
 	}
+	unstarted := r.unstarted(ctx, p)
 	out := &Built{
 		Err: errors.Join(p.refused, failed), Again: p.again, Tries: p.tries, Rollout: rolloutOf(p.etcd, p.rollout),
 		generation: cp.Generation, known: true, snapshots: p.snapshots, datastore: datastoreStatus(cp, p.etcd, p.rollout),
 		found: statuswrite.Found{Awaited: p.awaited, Behind: r.held(cp) || failed != nil, Notes: p.notes},
 	}
 	if p.etcd != nil {
-		out.found.Counted = new(p.check.reported(cp, p.etcd.Readiness(p.rollout, missingSecrets(p.etcd, p.secrets))))
+		out.found.Counted = new(p.check.reported(cp, p.etcd.Readiness(p.rollout, missingSecrets(p.etcd, p.secrets), unstarted)))
 		out.snapshots = new(snapshotsStatus(p.etcd))
 		// A record under one of the first two reasons can name the missing credentials in its message alone.
 		if !p.looked {
@@ -340,6 +351,45 @@ func (r *Part) Build(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes
 		out.restore = &p.check.restored
 	}
 	return out
+}
+
+// unstarted is why a member does not start, as the last look found it, and empty once every member is ready.
+// It has the pass come back for the next look, since no watch brings the members' pods.
+func (r *Part) unstarted(ctx context.Context, p *pass) string {
+	created, look := p.rollout.Created(), &p.memory.members
+	if p.etcd == nil || created.IsZero() {
+		return ""
+	}
+	if p.etcd.ReadyMembers(p.rollout) == p.etcd.Members() {
+		*look = membersLook{whole: true}
+		return ""
+	}
+	now := r.Clock.Now()
+	if look.since.IsZero() {
+		look.since = now
+		// A new process looks at once at what may have stood still.
+		if !look.whole {
+			look.since = now.Add(-podstatus.First)
+		}
+	}
+	if created.After(look.since) {
+		*look = membersLook{since: created}
+	}
+	due := look.since.Add(podstatus.First)
+	if !look.at.IsZero() {
+		due = look.at.Add(podstatus.Again(look.at.Sub(look.since)))
+	}
+	if !now.Before(due) {
+		found, err := r.Druid.Unstarted(ctx, r.Reader, p.etcd)
+		if err != nil {
+			logf.FromContext(ctx).Info("could not list the members of etcd", "error", err)
+		} else {
+			look.unstarted = found
+		}
+		look.at, due = now, now.Add(podstatus.Again(now.Sub(look.since)))
+	}
+	p.again = consistency.Soonest(p.again, due.Sub(now))
+	return look.unstarted
 }
 
 // start reads what the part reports even where it then fails.

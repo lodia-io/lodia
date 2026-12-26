@@ -19,12 +19,15 @@ kubectl -n lodia-system logs -l app.kubernetes.io/name=lodia --tail=-1 | grep pr
 
 ## A pod does not start
 
+`APIServerReady` and `DatastoreReady` quote what keeps a pod from starting: the scheduler, its image, a quota or a policy.
+
 ```sh
 kubectl -n team-a get pods -l lodia.io/control-plane=prod-eu
 kubectl -n team-a get events --field-selector type=Warning
 ```
 
-- **There is no pod**, and the events say `FailedCreate`: a quota or a policy of the namespace [refuses it](namespaces.md).
+- **There is no pod**: a quota or a policy of the namespace [refuses it](namespaces.md).
+  For etcd only the events say which, as `FailedCreate`.
 - **`Pending`**: it waits for room, for its disk or for another node.
   A highly available cluster needs three.
 - **`CrashLoopBackOff`**: most often a flag or a feature gate is wrong.

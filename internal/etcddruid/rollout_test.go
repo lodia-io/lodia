@@ -12,6 +12,7 @@ import (
 	druidapicommon "github.com/gardener/etcd-druid/api/common"
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -64,6 +65,73 @@ func TestTheMembersOfADeletedEtcdOfTheSameNameAreNotReady(t *testing.T) {
 		if got := store.ReadyMembers(rollout); got != c.want {
 			t.Errorf("a StatefulSet of the Etcd with UID %s gives the one with UID %s %d ready members, want %d", c.owner.UID, etcd.UID, got, c.want)
 		}
+	}
+}
+
+func TestAMemberThatDoesNotStartEndsTheCountOfThoseThatAreReady(t *testing.T) {
+	const full = "0/3 nodes are available: 3 Insufficient memory."
+	pod := func(ordinal int, change func(*corev1.Pod)) *corev1.Pod {
+		etcd := metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a"}
+		p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: druidv1alpha1.GetOrdinalPodName(etcd, ordinal), Namespace: "team-a", Labels: druidv1alpha1.GetDefaultLabels(etcd)}}
+		p.Labels[druidv1alpha1.LabelAppNameKey] = "dev-etcd"
+		if change != nil {
+			change(p)
+		}
+		return p
+	}
+	unscheduled := func(p *corev1.Pod) {
+		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable, Message: full}}
+	}
+	for _, c := range []struct {
+		name   string
+		pods   []client.Object
+		ready  int32
+		formed bool
+		scale  bool
+		reason string
+		want   string
+	}{
+		{name: "a new etcd without a node", pods: []client.Object{pod(0, unscheduled)}, reason: lodiav1alpha1.ReasonProvisioning, want: "Etcd dev-etcd has 0 of 3 members ready; pod dev-etcd-0 is not scheduled: " + full},
+		{name: "one that had a quorum", pods: []client.Object{pod(0, nil), pod(1, unscheduled)}, formed: true, reason: lodiav1alpha1.ReasonQuorumLost, want: "Etcd dev-etcd has 0 of 3 members ready; pod dev-etcd-1 is not scheduled: " + full},
+		{name: "one that has it", pods: []client.Object{pod(0, nil), pod(1, nil), pod(2, unscheduled)}, ready: 2, reason: lodiav1alpha1.ReasonReady, want: "Etcd dev-etcd has quorum, 2 of 3 members ready; pod dev-etcd-2 is not scheduled: " + full},
+		{name: "one that is scaled", pods: []client.Object{pod(0, nil), pod(1, unscheduled)}, ready: 1, scale: true, reason: lodiav1alpha1.ReasonReady, want: "Etcd dev-etcd has quorum, 1 of 3 members ready, while etcd-druid scales it; pod dev-etcd-1 is not scheduled: " + full},
+		{name: "a pod that is being deleted", pods: []client.Object{pod(0, func(p *corev1.Pod) {
+			unscheduled(p)
+			p.DeletionTimestamp, p.Finalizers = new(metav1.Now()), []string{"test/held"}
+		})}, reason: lodiav1alpha1.ReasonProvisioning, want: "Etcd dev-etcd has 0 of 3 members ready"},
+		{name: "no pod", reason: lodiav1alpha1.ReasonProvisioning, want: "Etcd dev-etcd has 0 of 3 members ready; StatefulSet dev-etcd has no pod: see its events"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			etcd := &druidv1alpha1.Etcd{
+				ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a", UID: "own", Generation: 1},
+				Spec:       druidv1alpha1.EtcdSpec{Replicas: 3},
+				Status:     druidv1alpha1.EtcdStatus{ObservedGeneration: new(int64(1))},
+			}
+			if c.formed {
+				etcd.Annotations = map[string]string{lodiav1alpha1.EtcdFormedAnnotation: "own"}
+			}
+			if c.scale {
+				etcd.Status.Conditions = []druidv1alpha1.Condition{{Type: druidv1alpha1.ConditionTypeScaleOperationComplete, Status: druidv1alpha1.ConditionFalse, Reason: druidv1alpha1.ScaleOperationReasonScalingOut}}
+			}
+			sts := &appsv1.StatefulSet{
+				ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a", OwnerReferences: []metav1.OwnerReference{druidv1alpha1.GetAsOwnerReference(etcd.ObjectMeta)}},
+				Status:     appsv1.StatefulSetStatus{Replicas: 3, ReadyReplicas: c.ready},
+			}
+			reader := holding(t, append(c.pods, etcd, sts)...)
+			e := &etcddruid.Engine{}
+			store := storeOf(t, e, reader)
+			rollout, err := e.Rollout(t.Context(), reader, reader, &etcddruid.Memory{}, store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unstarted, err := e.Unstarted(t.Context(), reader, store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := store.Readiness(rollout, nil, unstarted); got.Reason != c.reason || got.Message != c.want {
+				t.Errorf("DatastoreReady is %s %q, want %s %q", got.Reason, got.Message, c.reason, c.want)
+			}
+		})
 	}
 }
 

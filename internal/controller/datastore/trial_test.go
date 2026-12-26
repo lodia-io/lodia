@@ -234,6 +234,9 @@ func TestAHeldPassTriesTheEtcdStampedWithTheRunningRevision(t *testing.T) {
 	refused := refuseUnless(t, ns, "refuse-the-running-stamp-in-"+ns, rule, "object.metadata.namespace != '"+ns+"' || !has(object.metadata.annotations) || !('"+lodiav1alpha1.OperatorRevisionAnnotation+"' in object.metadata.annotations) || object.metadata.annotations['"+lodiav1alpha1.OperatorRevisionAnnotation+"'] != '"+revision+"'", func() client.Object {
 		return &druidv1alpha1.Etcd{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns, Annotations: map[string]string{lodiav1alpha1.OperatorRevisionAnnotation: revision}}, Spec: druidv1alpha1.EtcdSpec{Replicas: 1, Labels: map[string]string{"app": "etcd"}}}
 	})
+	if _, err := druidtest.MemberPod(t.Context(), k8s, ns, name, 0); err != nil {
+		t.Fatal(err)
+	}
 	setEtcdStatus(t, ns, name, druidtest.Members(1, 0))
 	held := operatorAt(k8s, revision)
 	mustPass(t, held, ns, name)

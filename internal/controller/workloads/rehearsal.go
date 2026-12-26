@@ -37,6 +37,7 @@ import (
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/objectwrite"
 	"go.lodia.io/lodia/internal/ownership"
+	"go.lodia.io/lodia/internal/podstatus"
 	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/tenantclient"
 	"go.lodia.io/lodia/internal/versions"
@@ -441,6 +442,9 @@ func lastReason(pod *corev1.Pod) string {
 		if c.Type == corev1.PodScheduled && c.Status != corev1.ConditionTrue {
 			return "not scheduled: " + c.Reason + ": " + apistatus.Line(c.Message)
 		}
+	}
+	if container, why := podstatus.Waiting(pod); why != "" {
+		return "container " + container + " " + why
 	}
 	return podIs(pod)
 }

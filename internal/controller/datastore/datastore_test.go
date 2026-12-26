@@ -1891,6 +1891,9 @@ func TestHighAvailabilityOnAFormedEtcd(t *testing.T) {
 	createClass(t, newClass("growing", "Retain"))
 	create(t, controlPlane(ns, cp, "growing"))
 	waitEtcd(t, ns, cp, nil)
+	if _, err := druidtest.MemberPod(t.Context(), k8s, ns, cp, 0); err != nil {
+		t.Fatal(err)
+	}
 	runStatefulSet(t, ns, cp, 1)
 	druid := func(members, ready, pods int32, scaling string) {
 		t.Helper()
@@ -2054,6 +2057,9 @@ func TestRemovingHighAvailabilityBacksOutOfAMemberThatNeverComesUp(t *testing.T)
 	ha.Spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Zone"}
 	create(t, ha)
 	waitEtcd(t, ns, cp, nil)
+	if _, err := druidtest.MemberPod(t.Context(), k8s, ns, cp, 0); err != nil {
+		t.Fatal(err)
+	}
 	runStatefulSet(t, ns, cp, 1)
 	setStatefulSetStatus(t, ns, cp, func(s *appsv1.StatefulSetStatus) {
 		s.Replicas, s.ReadyReplicas, s.AvailableReplicas, s.CurrentReplicas, s.UpdatedReplicas = 3, 2, 2, 3, 3
@@ -2088,6 +2094,9 @@ func TestRemovingHighAvailabilityWaitsForTheMemberEtcdDruidKeeps(t *testing.T) {
 	ha.Spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Zone"}
 	create(t, ha)
 	waitEtcd(t, ns, cp, nil)
+	if _, err := druidtest.MemberPod(t.Context(), k8s, ns, cp, 0); err != nil {
+		t.Fatal(err)
+	}
 	runStatefulSet(t, ns, cp, 1)
 	druid := func(ready int32, first druidv1alpha1.EtcdMemberConditionStatus, reason string) {
 		t.Helper()

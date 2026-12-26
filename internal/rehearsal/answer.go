@@ -15,6 +15,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"go.lodia.io/lodia/internal/podstatus"
 )
 
 // A rehearsal's answer, written once on its Job: proven, failed or none, when, and its words.
@@ -44,7 +46,11 @@ const (
 	NoStartWithin = 5 * time.Minute
 )
 
-const lookAgain = 5 * time.Second
+const (
+	lookAgain = 5 * time.Second
+	// No event says that the kubelet cannot start a container, so a pod with one that waits is looked at again.
+	startAgain = 5 * time.Minute
+)
 
 // State is what a Job says, once it has an answer.
 type State struct {
@@ -185,7 +191,14 @@ func overdue(job *batchv1.Job, pods []corev1.Pod, now time.Time) (string, string
 		}
 		return "", "a node for pod " + active.Name, min(wake, active.CreationTimestamp.Add(NoNodeWithin).Sub(now))
 	}
-	return "", "the answer of pod " + active.Name, wake
+	if slices.ContainsFunc(slices.Concat(active.Status.InitContainerStatuses, active.Status.ContainerStatuses), func(c corev1.ContainerStatus) bool { return c.State.Waiting != nil }) {
+		wake = min(wake, startAgain)
+	}
+	waiting := "the answer of pod " + active.Name
+	if container, why := podstatus.Waiting(active); why != "" {
+		waiting += ", whose container " + container + " waits: " + why
+	}
+	return "", waiting, wake
 }
 
 func unscheduled(pod *corev1.Pod) string {

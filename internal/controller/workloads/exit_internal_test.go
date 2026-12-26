@@ -144,16 +144,105 @@ func TestTheExitNamedIsTheLastOfAPodsContainersAndAGateThatEndedWith0IsNone(t *t
 	}
 }
 
-func TestAHeldControllerManagerWithNoReadyReplicaStillNamesItsNewReplicasExit(t *testing.T) {
+func TestThePodNamedAsNeverStartedIsTheNewestWithoutAnExit(t *testing.T) {
+	at := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	const image = `Back-off pulling image "registry.example/kube-scheduler:v1.38.1"`
+	pod := func(name string, after time.Duration, reason string, last *corev1.ContainerStateTerminated) corev1.Pod {
+		p := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: metav1.NewTime(at.Add(after))}}
+		p.Status.ContainerStatuses = []corev1.ContainerStatus{{
+			Name: scheduler, State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason, Message: image}}, LastTerminationState: corev1.ContainerState{Terminated: last},
+		}}
+		return p
+	}
+	unscheduled := pod("c", 2*time.Second, "", nil)
+	unscheduled.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Message: "0/3 nodes are available: 3 Insufficient cpu."}}
+	deleted := pod("d", 3*time.Second, "ImagePullBackOff", nil)
+	deleted.DeletionTimestamp = new(metav1.NewTime(at))
+	exited := pod("e", 4*time.Second, "CrashLoopBackOff", &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"})
+	waits, made := pod("a", 0, "ImagePullBackOff", nil), pod("f", 5*time.Second, "ContainerCreating", nil)
+	for _, c := range []struct {
+		name string
+		pods []corev1.Pod
+		want string
+	}{
+		{"one that waits for its image", []corev1.Pod{waits}, "pod a waits: ImagePullBackOff: " + image},
+		{"the newest of two, without a node", []corev1.Pod{unscheduled, waits}, "pod c is not scheduled: 0/3 nodes are available: 3 Insufficient cpu."},
+		{"newer ones left out: deleted, exited and being made", []corev1.Pod{waits, deleted, exited, made}, "pod a waits: ImagePullBackOff: " + image},
+		{"none", []corev1.Pod{deleted, exited, made}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := newestUnstarted(c.pods, scheduler); got != c.want {
+				t.Errorf("newestUnstarted is %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func deploymentsServing() map[string]*appsv1.Deployment {
 	deployments := map[string]*appsv1.Deployment{}
 	for _, component := range components {
-		d := &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Replicas: new(int32(1))}}
-		d.Status = appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
-		if component == controllerManager {
-			d.Status = appsv1.DeploymentStatus{Replicas: 2, UpdatedReplicas: 1}
+		deployments[component] = &appsv1.Deployment{
+			Spec:   appsv1.DeploymentSpec{Replicas: new(int32(1))},
+			Status: appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1},
 		}
-		deployments[component] = d
 	}
+	return deployments
+}
+
+func TestAPodThatTheAPIServerRefusesIsQuotedFromItsDeployment(t *testing.T) {
+	const quota = `pods "dev-1" is forbidden: exceeded quota: small, requested: pods=1, used: pods=4, limited: pods=4`
+	for _, c := range []struct {
+		name, component string
+		ready           int32
+		held            bool
+		status          corev1.ConditionStatus
+		reason          string
+		want            metav1.ConditionStatus
+		message         string
+	}{
+		{"no pod of it is there", apiServer, 0, false, corev1.ConditionTrue, "FailedCreate", metav1.ConditionFalse, "kube-apiserver has 0 of 1 replicas ready: " + quota},
+		{"the old one serves", apiServer, 1, false, corev1.ConditionTrue, "FailedCreate", metav1.ConditionTrue, "kube-apiserver's next pod is refused: " + quota},
+		{"the held controller manager's", controllerManager, 0, true, corev1.ConditionTrue, "FailedCreate", metav1.ConditionTrue, "kube-controller-manager has 0 of 1 replicas ready while Lodia holds its leader Lease: " + quota},
+		{"a pod that is not deleted", apiServer, 0, false, corev1.ConditionTrue, "FailedDelete", metav1.ConditionFalse, "kube-apiserver has 0 of 1 replicas ready"},
+		{"once it is over", apiServer, 0, false, corev1.ConditionFalse, "FailedCreate", metav1.ConditionFalse, "kube-apiserver has 0 of 1 replicas ready"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			deployments := deploymentsServing()
+			deployments[c.component].Status.ReadyReplicas = c.ready
+			deployments[c.component].Status.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentReplicaFailure, Status: c.status, Reason: c.reason, Message: quota}}
+			if got := availability(deployments, "", c.held, nil); got.Status != c.want || got.Message != c.message {
+				t.Errorf("APIServerReady is %s %q, want %s %q", got.Status, got.Message, c.want, c.message)
+			}
+		})
+	}
+}
+
+func TestTheReasonOfACopyThatDidNotStartIsItsContainersWhereItHasOne(t *testing.T) {
+	waits := func(name, reason, message string) []corev1.ContainerStatus {
+		return []corev1.ContainerStatus{{Name: name, State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason, Message: message}}}}
+	}
+	for _, c := range []struct {
+		name   string
+		status corev1.PodStatus
+		want   string
+	}{
+		{"its API server's image", corev1.PodStatus{Phase: corev1.PodPending, ContainerStatuses: waits(apiServer, "ImagePullBackOff", `Back-off pulling image "mirror.example/kube-apiserver:v1.38.1"`)},
+			`container kube-apiserver ImagePullBackOff: Back-off pulling image "mirror.example/kube-apiserver:v1.38.1"`},
+		{"an init container's before it", corev1.PodStatus{Phase: corev1.PodPending, InitContainerStatuses: waits("snapshot", "ImagePullBackOff", "no such image"), ContainerStatuses: waits(apiServer, "PodInitializing", "")},
+			"init container snapshot ImagePullBackOff: no such image"},
+		{"none", corev1.PodStatus{Phase: corev1.PodPending, ContainerStatuses: waits(apiServer, "ContainerCreating", "")}, "the pod is Pending"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := lastReason(&corev1.Pod{Status: c.status}); got != c.want {
+				t.Errorf("lastReason is %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestAHeldControllerManagerWithNoReadyReplicaStillNamesItsNewReplicasExit(t *testing.T) {
+	deployments := deploymentsServing()
+	deployments[controllerManager].Status = appsv1.DeploymentStatus{Replicas: 2, UpdatedReplicas: 1}
 	exit := "pod b last exited 1 (Error); the reason is in the previous log of its kube-controller-manager container"
 	c := availability(deployments, "", true, map[string]string{controllerManager: exit})
 	if c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "while Lodia holds its leader Lease; "+controllerManager+"'s "+exit) {
