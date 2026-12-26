@@ -112,7 +112,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 	b := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, RateLimiter: consistency.BackOff()}).
-		For(&lodiav1alpha1.ControlPlane{}).
+		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(ownWatch)).
 		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(wake.Labelled), builder.WithPredicates(readSecrets)).
 		Watches(&lodiav1alpha1.CredentialRotation{}, handler.EnqueueRequestsFromMapFunc(rotated))
 	r.Decider.Watch(b)

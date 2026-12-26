@@ -104,6 +104,55 @@ func TestAnEndpointWakesByWhetherItIsThereAndByItsAPIServer(t *testing.T) {
 	}
 }
 
+func TestAnObjectReadWholeWakesForAllButTheMessagesOfTheConditionsNamed(t *testing.T) {
+	own := wake.ButForMessages(func(backup *lodiav1alpha1.Backup) []metav1.Condition { return backup.Status.Conditions }, lodiav1alpha1.ConditionReady)
+	stored := func() *lodiav1alpha1.Backup {
+		return &lodiav1alpha1.Backup{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "nightly", UID: "a", Generation: 1, ResourceVersion: "1", ManagedFields: []metav1.ManagedFieldsEntry{{Manager: "a"}}},
+			Status: lodiav1alpha1.BackupStatus{Conditions: []metav1.Condition{
+				{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: "Example", Message: "a", ObservedGeneration: 1},
+				{Type: "Another", Status: metav1.ConditionFalse, Reason: "Example", Message: "a", ObservedGeneration: 1},
+			}},
+		}
+	}
+	for _, c := range []struct {
+		name   string
+		change func(*lodiav1alpha1.Backup)
+		wakes  bool
+	}{
+		{"a resync, which keeps the resourceVersion", func(b *lodiav1alpha1.Backup) { b.ResourceVersion = "1" }, true},
+		{"nothing but the resourceVersion", func(*lodiav1alpha1.Backup) {}, false},
+		{"the managed fields", func(b *lodiav1alpha1.Backup) { b.ManagedFields[0].Manager = "b" }, false},
+		{"the message of a condition named", func(b *lodiav1alpha1.Backup) { b.Status.Conditions[0].Message = "b" }, false},
+		{"the message of another condition", func(b *lodiav1alpha1.Backup) { b.Status.Conditions[1].Message = "b" }, true},
+		{"the message and the reason of a condition named", func(b *lodiav1alpha1.Backup) {
+			b.Status.Conditions[0].Message, b.Status.Conditions[0].Reason = "b", "Other"
+		}, true},
+		{"the status of a condition named", func(b *lodiav1alpha1.Backup) { b.Status.Conditions[0].Status = metav1.ConditionTrue }, true},
+		{"the generation that a condition named describes", func(b *lodiav1alpha1.Backup) { b.Status.Conditions[0].ObservedGeneration = 2 }, true},
+		{"the transition time of a condition named", func(b *lodiav1alpha1.Backup) {
+			b.Status.Conditions[0].LastTransitionTime = metav1.NewTime(time.Now())
+		}, true},
+		{"a condition that has come", func(b *lodiav1alpha1.Backup) {
+			b.Status.Conditions = append(b.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionCopyDeleted})
+		}, true},
+		{"the start", func(b *lodiav1alpha1.Backup) { b.Status.StartTime = new(metav1.Now()) }, true},
+		{"an annotation", func(b *lodiav1alpha1.Backup) { b.Annotations = map[string]string{"example.com/note": "a"} }, true},
+		{"a finalizer", func(b *lodiav1alpha1.Backup) { b.Finalizers = []string{lodiav1alpha1.RestoreSourceFinalizer} }, true},
+		{"the deletion", func(b *lodiav1alpha1.Backup) { b.DeletionTimestamp = new(metav1.Now()) }, true},
+	} {
+		before, after := stored(), stored()
+		after.ResourceVersion = "2"
+		c.change(after)
+		if got := own.Update(event.UpdateEvent{ObjectOld: before, ObjectNew: after}); got != c.wakes {
+			t.Errorf("an update of %s wakes: %t, want %t", c.name, got, c.wakes)
+		}
+		if before.Status.Conditions[0].Message != "a" || before.ResourceVersion != "1" || before.ManagedFields[0].Manager != "a" {
+			t.Errorf("the watch changed the cached object of an update of %s: %+v", c.name, before)
+		}
+	}
+}
+
 func TestALabelledObjectWakesForItsControlPlane(t *testing.T) {
 	labelled := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev-ca-bundle", Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: "dev"}}}
 	if got, want := wake.Labelled(t.Context(), labelled), (types.NamespacedName{Namespace: "team-a", Name: "dev"}); len(got) != 1 || got[0].NamespacedName != want {

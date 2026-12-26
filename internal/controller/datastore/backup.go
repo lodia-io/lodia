@@ -78,7 +78,7 @@ func (r *BackupReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(BackupName).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
-		For(&lodiav1alpha1.Backup{}).
+		For(&lodiav1alpha1.Backup{}, builder.WithPredicates(ownWatch)).
 		Owns(r.Druid.SnapshotTaskObject()).
 		Owns(r.Druid.CopyTaskObject()).
 		Owns(&batchv1.Job{}).
@@ -90,6 +90,9 @@ func (r *BackupReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error
 		}))).
 		Complete(r)
 }
+
+var ownWatch = wake.ButForMessages(func(backup *lodiav1alpha1.Backup) []metav1.Condition { return backup.Status.Conditions },
+	lodiav1alpha1.ConditionReady, lodiav1alpha1.ConditionCopyDeleted)
 
 var sourceWatch = wake.On(sourceReads, sourceWakes)
 
