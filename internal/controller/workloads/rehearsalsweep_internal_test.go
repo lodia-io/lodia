@@ -735,6 +735,7 @@ func TestAStepGivenUpTakesItsCopyAndItsVerdictAlong(t *testing.T) {
 		{"an edit back to another patch, which rolls", "v1.37.7", "v1.37.7", lodiav1alpha1.UpgradeStepAPIServer, false},
 		{"a step at its Backup", "v1.38.1", "v1.37.6", lodiav1alpha1.UpgradeStepBackup, true},
 		{"a step that moved the target", "v1.38.1", "v1.38.1", lodiav1alpha1.UpgradeStepAPIServer, true},
+		{"no target", "v1.38.1", "", "", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			cp := &lodiav1alpha1.ControlPlane{
@@ -746,6 +747,9 @@ func TestAStepGivenUpTakesItsCopyAndItsVerdictAlong(t *testing.T) {
 					Rehearsal:  lodiav1alpha1.RehearsalStatus{Version: "v1.38.1"},
 					Conditions: []metav1.Condition{{Type: lodiav1alpha1.ConditionRehearsed, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonPassed, ObservedGeneration: 2, LastTransitionTime: metav1.Now()}},
 				},
+			}
+			if row.target == "" {
+				cp.Status.Target = nil
 			}
 			pod := &corev1.Pod{ObjectMeta: objectMeta(cp, copyName(cp.Name)+"-left")}
 			pod.Labels = podLabels(cp.Name, lodiav1alpha1.RehearsalComponent)

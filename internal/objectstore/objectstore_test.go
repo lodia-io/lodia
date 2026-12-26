@@ -1159,6 +1159,23 @@ func TestAKeysRefusalNamesTheFirstKeyByNameAndNoCount(t *testing.T) {
 	}
 }
 
+func TestAKeysRefusalNamesTheSameVersionInWhateverOrderTheStoreAnswers(t *testing.T) {
+	clean(t)
+	f := newFakeS3(t)
+	f.versioning = "Enabled"
+	key := ownPrefix + "/v2/Full-00000000-00000010-1"
+	f.put(key, key)
+	f.keyErrors[key] = "AccessDenied"
+	for _, backwards := range []bool{false, true} {
+		f.backwards = backwards
+		_, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
+		refused(t, err, "AccessDenied")
+		if want := "the first refused " + key + " version v1: "; !strings.Contains(err.Error(), want) {
+			t.Errorf("answered backwards: %t, the refusal says %q, want %q in it", backwards, err, want)
+		}
+	}
+}
+
 func TestARefusalKeepsTheStoresError(t *testing.T) {
 	clean(t)
 	f := newFakeS3(t)
