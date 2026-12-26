@@ -42,5 +42,5 @@ Decided 2026-12-26.
 ## Code
 
 - `api/v1alpha1/controlplane_types.go` — `ForwardZone`, `DNSUpstream` and their rules.
-- `internal/controller/tenant/manifests/coredns.yaml` — the block.
+- `internal/controller/tenant/manifests/coredns.yaml` — the block, and `internal/controller/tenant/render.go`, the order of its zones.
 - `test/e2e/forwardzones_test.go` — the CoreDNS of each minor on a real node.

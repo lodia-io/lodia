@@ -52,7 +52,8 @@ type ControlPlaneList struct {
 // kube-apiserver is then not ready before its informer of LeaseCandidates, which coordination.k8s.io/v1beta1 serves, has synced
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/controlplane/apiserver/server.go#L156-L162, https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/server/config.go#L924-L939).
 
-// CEL adds nothing to an address: the tenth of a range is the one among its first sixteen whose last four bits are ten.
+// CEL adds nothing to an address (https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/cel/library/ip.go#L146-L187):
+// the tenth of a range is the one among its first sixteen whose last four bits are ten.
 
 // ControlPlaneSpec is what the owner of the cluster wants.
 // +kubebuilder:validation:XValidation:rule="!has(self.highAvailability) || !has(self.apiServer) || !has(self.apiServer.replicas) || self.apiServer.replicas >= 2",message="apiServer.replicas must be at least 2 with highAvailability"
@@ -648,7 +649,7 @@ type ForwardZone struct {
 // DNSUpstream is the address of a DNS server, on port 53 unless it names another.
 // +kubebuilder:validation:MinLength=1
 // +kubebuilder:validation:MaxLength=47
-// +kubebuilder:validation:XValidation:rule="self.matches('^([0-9.]+(:[1-9][0-9]{0,4})?|[0-9a-f:]+|[[][0-9a-f:]+[]]:[1-9][0-9]{0,4})$') && [self.find('[0-9]+[.][0-9.]+|[0-9a-f:]+')].all(a, isIP(a) && ip.isCanonical(a)) && (!self.matches(':[0-9]{5}$') || int(self.substring(self.lastIndexOf(':') + 1)) <= 65535)",message="must be an IP address in canonical form, alone or with a port, an IPv6 address then in brackets: 10.0.0.53, fd00::53, 10.0.0.53:5353 or [fd00::53]:5353"
+// +kubebuilder:validation:XValidation:rule="self.matches('^([0-9][0-9.]*(:[1-9][0-9]{0,4})?|[0-9a-f:]+|[[][0-9a-f:]+[]]:[1-9][0-9]{0,4})$') && [self.find('[0-9]+[.][0-9.]+|[0-9a-f:]+')].all(a, isIP(a) && ip.isCanonical(a)) && (!self.matches(':[0-9]{5}$') || int(self.substring(self.lastIndexOf(':') + 1)) <= 65535)",message="must be an IP address in canonical form, alone or with a port, an IPv6 address then in brackets: 10.0.0.53, fd00::53, 10.0.0.53:5353 or [fd00::53]:5353"
 // +kubebuilder:validation:XValidation:rule="[self.find('[0-9]+[.][0-9.]+|[0-9a-f:]+')].all(a, !isIP(a) || ip(a).isGlobalUnicast() || ip(a).family() == 4 && ip(a).isLinkLocalUnicast())",message="must be an address that the nodes can send a query to: not loopback, unspecified, multicast, broadcast or IPv6 link-local"
 type DNSUpstream string
 

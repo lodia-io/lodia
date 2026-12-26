@@ -494,6 +494,7 @@ func TestControlPlaneValidation(t *testing.T) {
 			forward("k8s.corp.example", "10.0.0.53")(t, o)
 		}, ownName},
 		{"an upstream by name", forward("corp.example", "dns.corp.example"), address},
+		{"an upstream with a dot before its address", forward("corp.example", ".10.0.0.53"), address},
 		{"an upstream with more behind it", forward("corp.example", "10.0.0.53\n}"), address},
 		{"an IPv6 upstream in brackets without a port", forward("corp.example", "[fd00::53]"), address},
 		{"an IPv6 upstream with a port and no brackets", forward("corp.example", "fd00:1:2:3:4:5:6:53:5353"), address},
