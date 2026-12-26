@@ -16,6 +16,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/statuswrite"
@@ -29,6 +30,8 @@ type facts struct {
 	rollouts map[string]workloads.Rollout
 	// backup is the pre-upgrade Backup of the upgrade on record, nil while it does not exist.
 	backup *lodiav1alpha1.Backup
+	// uncreated is why this pass could not create it.
+	uncreated error
 	// class is the present generation of the class that the Etcd runs, noClass where that is gone.
 	class    lodiav1alpha1.DatastoreClassGeneration
 	now      time.Time
@@ -478,6 +481,9 @@ func (f facts) takeBackup(c *change, next string) {
 	if taken == nil {
 		c.createBackup = name
 		c.backup = fmt.Sprintf("the Backup %s is being created before the target moves to %s", name, next)
+		if f.uncreated != nil {
+			c.backup = fmt.Sprintf("the Backup %s, after which the target moves to %s, could not be created: %s", name, next, apistatus.Why(f.uncreated))
+		}
 		return
 	}
 	if !taken.DeletionTimestamp.IsZero() {
