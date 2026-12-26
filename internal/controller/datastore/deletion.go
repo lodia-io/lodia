@@ -204,6 +204,8 @@ type decision struct {
 	namespaceUID types.UID
 }
 
+const unclean = `the prefix begins with /, or holds an empty segment, a "." or a "..", or a character that a store may refuse`
+
 func (r *Part) decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (decision, error) {
 	location := cp.Status.Snapshots
 	if cp.Annotations[lodiav1alpha1.KeepSnapshotsAnnotation] == "true" {
@@ -219,7 +221,7 @@ func (r *Part) decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (deci
 	// A person can edit the Etcd's store, so the prefix has to end in the UIDs as read live.
 	own := string(namespaceUID) + "/controlplanes/" + string(cp.UID)
 	if !objectstore.CleanPrefix(location.Prefix) {
-		return decision{keep: fmt.Sprintf("the prefix is no clean path that ends in %s, this ControlPlane's own", own)}, nil
+		return decision{keep: unclean}, nil
 	}
 	if location.Prefix != own && !strings.HasSuffix(location.Prefix, "/"+own) {
 		return decision{keep: fmt.Sprintf("the prefix does not end in %s, this ControlPlane's own", own)}, nil
@@ -286,7 +288,7 @@ func (r *Part) deleteSnapshots(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		if byClass {
 			mend = "of DatastoreClass " + decided.class.Name
 		}
-		return fmt.Sprintf("the store refuses to delete its snapshots at %s: %s; mend the store's policy or the credentials %s%s", at, apistatus.Line(refused.Error()), mend, keep), false, time.Minute, nil
+		return fmt.Sprintf("the store refuses to delete its snapshots at %s: %s; mend the store, its policy or the credentials %s%s", at, apistatus.Line(refused.Error()), mend, keep), false, time.Minute, nil
 	case err != nil:
 		return fmt.Sprintf("deleting its snapshots at %s failed and is retried: %s", at, apistatus.Line(objectstore.Quote(err))), false, 0, fmt.Errorf("delete the snapshots at %s, after %d objects: %w", at, progress.Deleted, err)
 	case !progress.Empty:

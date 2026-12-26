@@ -367,6 +367,19 @@ func TestEachHoldOfACopySaysWhyAndIsRetriedEveryMinute(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
+		{"a class moved to another bucket whose Secret cannot be read", lodiav1alpha1.ReasonStoreMoved, " and delete it yourself", func(t *testing.T, s *sealedCopy) {
+			editClass(t, s.ns, func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Backup.Store.Bucket = "lodia-backups-moved" })
+			broken := credentials(s.credentials)
+			broken.Data["credentials.json"] = []byte("{")
+			if err := k8s.Update(t.Context(), broken); err != nil {
+				t.Fatal(err)
+			}
+		}, func(t *testing.T, s *sealedCopy) {
+			editClass(t, s.ns, func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Backup.Store.Bucket = "lodia-backups" })
+			if err := k8s.Update(t.Context(), credentials(s.credentials)); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{"a Secret that names another region", lodiav1alpha1.ReasonStoreMoved, `has its Secret's region "us-west-2", the copy "eu-central-1", and the copy is at `, func(t *testing.T, s *sealedCopy) {
 			editClass(t, s.ns, func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Backup.Store.Region = "us-west-2" })
 		}, func(t *testing.T, s *sealedCopy) {

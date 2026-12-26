@@ -116,7 +116,7 @@ func (r *BackupReconciler) decideCopy(ctx context.Context, backup *lodiav1alpha1
 	// The prefix comes from a status, so it has to end in the UIDs as read live.
 	own := string(namespace.UID) + "/backups/" + string(backup.UID)
 	if !objectstore.CleanPrefix(location.Prefix) {
-		return copyDecision{keep: fmt.Sprintf("the prefix is no clean path that ends in %s, this Backup's own", own)}, nil
+		return copyDecision{keep: unclean}, nil
 	}
 	if location.Prefix != own && !strings.HasSuffix(location.Prefix, "/"+own) {
 		return copyDecision{keep: fmt.Sprintf("the prefix does not end in %s, this Backup's own", own)}, nil
@@ -229,7 +229,7 @@ func (r *BackupReconciler) deleteCopy(ctx context.Context, backup *lodiav1alpha1
 		return holds(lodiav1alpha1.ReasonDeleting, fmt.Sprintf("the copy at %s goes once a call to a store is free", at), 10*time.Second)
 	case errors.As(err, &refused):
 		r.logs.Of(client.ObjectKeyFromObject(backup)).Info(refusedCall(ctx, progress, refused), r.Clock.Now(), "the store refuses to delete the copy", refused, "location", at)
-		return holds(lodiav1alpha1.ReasonRefused, fmt.Sprintf("the store refuses to delete the copy at %s: %s; mend the store's policy or the credentials of DatastoreClass %s%s", at, apistatus.Line(refused.Error()), class.Name, keep), time.Minute)
+		return holds(lodiav1alpha1.ReasonRefused, fmt.Sprintf("the store refuses to delete the copy at %s: %s; mend the store, its policy or the credentials of DatastoreClass %s%s", at, apistatus.Line(refused.Error()), class.Name, keep), time.Minute)
 	case err != nil:
 		message := fmt.Sprintf("deleting the copy at %s failed and is retried: %s", at, apistatus.Line(objectstore.Quote(err)))
 		err = fmt.Errorf("delete the copy at %s, after %d objects: %w", at, progress.Deleted, err)

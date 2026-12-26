@@ -679,7 +679,7 @@ func TestARefusedDeletionNamesTheCredentialsThatTheNextPassGoesBy(t *testing.T) 
 			c.before(t, d)
 			d.delete(t)
 			d.passes(t, d.reconciler(k8s), 2)
-			if message, want := d.deleting(t), ": AccessDenied: denied; mend the store's policy or the credentials "+c.mend(d)+`, or keep the snapshots with lodia.io/keep-snapshots: "true"`; !strings.HasSuffix(message, want) {
+			if message, want := d.deleting(t), ": AccessDenied: denied; mend the store, its policy or the credentials "+c.mend(d)+`, or keep the snapshots with lodia.io/keep-snapshots: "true"`; !strings.HasSuffix(message, want) {
 				t.Errorf("DatastoreReady says %q, want its end %q", message, want)
 			}
 		})
