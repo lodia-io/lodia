@@ -162,11 +162,11 @@ func (r *NodesReconciler) selectRow(ctx context.Context, cp *lodiav1alpha1.Contr
 		}
 		return row{condition: held(cp, lodiav1alpha1.ReasonNotHeld, failed)}, nil // row 8
 	case s.listedAt.IsZero():
-		const notListed = "the nodes are not listed yet"
+		failed := "the Nodes could not be listed: " + apistatus.Why(s.unlisted)
 		if ours {
-			return row{write: renewLease, condition: nodesSilent(cp, notListed+keepsHolding)}, nil // row 9
+			return row{write: renewLease, condition: nodesSilent(cp, failed+keepsHolding)}, nil // row 9
 		}
-		return row{condition: held(cp, lodiav1alpha1.ReasonNotHeld, notListed)}, nil // row 10
+		return row{condition: held(cp, lodiav1alpha1.ReasonNotHeld, failed)}, nil // row 10
 	}
 	began := now
 	if ours && lease.Spec.AcquireTime != nil {

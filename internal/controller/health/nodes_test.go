@@ -52,6 +52,7 @@ const (
 	managerLease  = managerLeases + "/kube-controller-manager"
 	fewerThanTwo  = "; fewer than 2 are counted"
 	atOrAbove     = ", at or above "
+	nodesUnlisted = "the Nodes could not be listed: "
 	lodiaHoldsIt  = "; Lodia holds the controller manager's leader Lease"
 )
 
@@ -642,7 +643,7 @@ func TestARestartWhoseListOfNodesFailsKeepsStatusNodes(t *testing.T) {
 		return false
 	}))
 	sample(t, nodesReconciler(now), cp)
-	expectNotHeld(t, cp, "the nodes are not listed yet")
+	expectNotHeld(t, cp, nodesUnlisted+tenantclient.NoStatusMessage(http.StatusInternalServerError))
 	expectNodes(t, cp, nodesOf(3, 2, "v1.38.0"))
 }
 
@@ -694,7 +695,7 @@ func TestWithNoListOfNodesAtAllThereIsNoStatusNodes(t *testing.T) {
 	if took := time.Since(started); took > 4*r.Timeout {
 		t.Errorf("a pass whose list of Nodes hangs took %s with a Timeout of %s", took, r.Timeout)
 	}
-	expectNotHeld(t, cp, "the nodes are not listed yet")
+	expectNotHeld(t, cp, nodesUnlisted+"timed out")
 	expectNodes(t, cp, lodiav1alpha1.NodesStatus{})
 }
 

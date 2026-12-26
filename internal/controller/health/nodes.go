@@ -107,6 +107,8 @@ type sampling struct {
 	// nodesStop and leasesStop say why the last list that did not fail ended early, if it did.
 	nodesStop, leasesStop string
 	listedAt              time.Time
+	// unlisted is why the last list of the Nodes failed, if it did.
+	unlisted error
 	// restarted is when the clock of the node Leases last started.
 	restarted time.Time
 	// below is when a held pass first found too few nodes silent for the hold, once the clock had run SilentAfter: before that no node can be silent.
@@ -302,6 +304,7 @@ func (r *NodesReconciler) listNodesAgain(ctx context.Context, tenant *tenant, s 
 
 func (r *NodesReconciler) refreshNodes(ctx context.Context, tenant *tenant, s *sampling, now time.Time) bool {
 	nodes, stop, err := r.listNodes(ctx, tenant)
+	s.unlisted = err
 	s.log.Info(ctx, now, "list the tenant's Nodes", err)
 	if err != nil {
 		return false

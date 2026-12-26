@@ -39,7 +39,7 @@ const (
 	keepsHolding = "; Lodia keeps holding the controller manager's leader Lease"
 	holdsUntil   = "; Lodia holds the controller manager's leader Lease until they have been back for 2m0s"
 	notTrue      = "AccessReady is not True"
-	notListed    = "the nodes are not listed yet"
+	notListed    = nodesUnlisted + "injected: InternalError"
 	disabled     = "spec.health.holdControllerManager is false"
 	takeFailed   = atOrAbove + "60%, but Lodia could not take Lease kube-system/kube-controller-manager: "
 )
