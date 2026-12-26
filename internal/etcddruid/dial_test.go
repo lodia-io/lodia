@@ -4,9 +4,15 @@
 package etcddruid_test
 
 import (
+	"context"
+	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
+	clientv3 "go.etcd.io/etcd/client/v3"
+	"go.uber.org/zap/zapcore"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -35,5 +41,33 @@ func TestOnlyTheOperatorsAddressOfAnEtcdNamesItsNamespace(t *testing.T) {
 	}
 	if want := "https://dev-etcd-client.team-a.svc:2379"; dialed.Endpoint != want {
 		t.Errorf("the operator dials %s, want %s", dialed.Endpoint, want)
+	}
+}
+
+func TestACallThatFindsNoConnectionSaysWhyAndNoLogOfTheClientDoes(t *testing.T) {
+	t.Parallel()
+	c, err := etcddruid.Connect(t.Context(), "http://127.0.0.1:1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	if c.GetLogger().Core().Enabled(zapcore.ErrorLevel) {
+		t.Error("etcd's client writes lines of its own, want none")
+	}
+	for name, call := range map[string]func(context.Context) error{
+		"a read": func(ctx context.Context) error { _, err := c.Get(ctx, "/key"); return err },
+		"a transaction": func(ctx context.Context) error {
+			_, err := c.Txn(ctx).Then(clientv3.OpPut("/key", "")).Commit()
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			if err := call(ctx); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "dial tcp 127.0.0.1:1: connect: connection refused") {
+				t.Errorf("a call to an address where nothing listens returned %v, want its deadline and the refused connection", err)
+			}
+		})
 	}
 }
