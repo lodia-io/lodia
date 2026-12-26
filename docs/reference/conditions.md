@@ -67,11 +67,11 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | `WaitingForAPIServer` | See `APIServerReady`. |
 | `WaitingForAccess` | See `AccessReady`, or the cluster's API does not answer Lodia. |
 | `WaitingForTarget` | Lodia has not allowed the first start yet. If this stays, `Progressing` names a version this release does not run. |
-| `WaitingForBackup` | The restore waits for its `Backup`. If the message says there is none, or to restore another, create the cluster again with the right one. |
+| `WaitingForBackup` | The restore waits for its `Backup`. If there is none, or the message says so, create the cluster again from another. |
 | `DatastoreClassNotFound` | The class does not exist, or none is marked as default. A running etcd goes on. |
 | `SecretNotFound` | The Secret with the bucket's credentials is gone. Put it back. |
 | `NoBackupStore` | The class has [no bucket](../install/backups.md), so nothing is saved. |
-| `RestoreFailed` | This `Backup` cannot be restored. If the message names another bucket, create the cluster again with a class of its own for that bucket; otherwise from another `Backup`. |
+| `RestoreFailed` | This `Backup` cannot be restored as it is. Do as the message says, which mostly is to create the cluster again from another. |
 | `CAMissing` | [A CA key is lost](../runbooks/ca-key.md), and nothing that it signs is renewed. |
 | `Failed` | A change stopped. Mend what the message quotes, and it goes on. A failed `Backup` stays failed: create another. |
 | `Completed` | It is done. |

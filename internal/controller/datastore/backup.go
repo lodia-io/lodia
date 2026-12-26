@@ -12,6 +12,7 @@ import (
 	"path"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
@@ -223,7 +224,7 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 	case completed && (!marked || mark == string(backup.UID)):
 		return r.tidy(ctx, backup, marked)
 	case marked:
-		return report(metav1.ConditionFalse, lodiav1alpha1.ReasonSealLost, fmt.Sprintf("the Backup was sealed as %s; its status, which says where the copy is, did not come back with it, so it is never sealed again: restore the management cluster from a backup that keeps UIDs and status", mark), 0)
+		return report(metav1.ConditionFalse, lodiav1alpha1.ReasonSealLost, fmt.Sprintf("the Backup was sealed as %s, and its status, which said where the copy is, is gone"+restore.Another+", or use one that still has its status", mark), 0)
 	case restore.Final(backup, ready):
 		return ctrl.Result{}, nil
 	}
@@ -245,7 +246,7 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 	// A day after its start a Backup without its keys fails, whatever it waits for or meets.
 	day := status.StartTime.Add(backupWithin)
 	failed := func(why string) (ctrl.Result, error) {
-		return report(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf("not copied within %s of its start: %s; create another Backup", backupWithin, why), 0)
+		return report(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, "not copied within a day: "+why+restore.Another, 0)
 	}
 	fail := func(err error) (ctrl.Result, error) {
 		if r.Clock.Now().Before(day) {
@@ -264,7 +265,7 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 	case reason == "":
 		return retry(r.rehearse(ctx, backup, status, &src, report))
 	case !restore.Final(backup, &metav1.Condition{Status: conditionStatus, Reason: reason}) && !r.Clock.Now().Before(day):
-		return failed(message)
+		return failed(strings.TrimSuffix(message, deleteIt))
 	}
 	untilDay := max(0, day.Sub(r.Clock.Now())) + time.Second
 	if requeueAfter > 0 {
@@ -369,7 +370,7 @@ func (src sourceState) gone(status *lodiav1alpha1.BackupStatus) string {
 	case src.cp == nil:
 		return "no ControlPlane " + src.name
 	case status.SourceRef != (lodiav1alpha1.UIDReference{}) && status.SourceRef.UID != src.cp.UID:
-		return fmt.Sprintf("ControlPlane %s has UID %s, not %s, which this Backup started from", src.name, src.cp.UID, status.SourceRef.UID)
+		return fmt.Sprintf("ControlPlane %s is a new one (UID %s); this Backup was started on UID %s", src.name, src.cp.UID, status.SourceRef.UID)
 	}
 	return ""
 }
@@ -395,7 +396,7 @@ func (r *BackupReconciler) start(ctx context.Context, src sourceState, status *l
 	}
 	if src.etcd != nil && src.etcd.Snapshots() == nil {
 		class, _ := src.etcd.Class()
-		return report(metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, fmt.Sprintf("the ControlPlane's class %s has no backup store", class), 0)
+		return report(metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, fmt.Sprintf("DatastoreClass %s of ControlPlane %s has no backup store", class, src.name), 0)
 	}
 	if waiting := sealable(src.cp, src.etcd); waiting != "" {
 		return report(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, waiting, 0)
@@ -444,7 +445,7 @@ func apiServersVersion(cp *lodiav1alpha1.ControlPlane) (string, string) {
 	}
 	running, _ := versions.Minor(components.APIServer.Version)
 	if wanted, _ := versions.Minor(target); running != wanted {
-		return "", fmt.Sprintf("the API servers of %s run %s and its target is %s: a Backup records the minor that writes the etcd", cp.Name, components.APIServer.Version, target)
+		return "", fmt.Sprintf("the API servers of %s run %s, not %s yet; the Backup starts once they do", cp.Name, components.APIServer.Version, target)
 	}
 	return components.APIServer.Version, ""
 }
@@ -457,11 +458,11 @@ func (r *BackupReconciler) copy(ctx context.Context, backup *lodiav1alpha1.Backu
 	}
 	if src.etcd != nil && src.etcd.Snapshots() == nil {
 		class, _ := src.etcd.Class()
-		return metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, fmt.Sprintf("the ControlPlane's class %s has no backup store", class), 0, nil
+		return metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, fmt.Sprintf("DatastoreClass %s of ControlPlane %s has no backup store", class, src.name), 0, nil
 	}
 	// Before the wait for the datastore, since a move restarts a single member.
 	if from, to := src.moved(status); from != "" {
-		return metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf("the source's backup store moved from %s to %s while the Backup was taken, and the snapshots that hold the seal are in the first; create another Backup", from, to), 0, nil
+		return metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf("the backup store of %s moved from %s to %s while the Backup was taken", src.name, from, to) + restore.Another, 0, nil
 	}
 	name := src.name
 	task := backupTaskPrefix + string(backup.UID)
@@ -471,7 +472,7 @@ func (r *BackupReconciler) copy(ctx context.Context, backup *lodiav1alpha1.Backu
 	switch {
 	case err == nil:
 		if why, _, failed := copyTask.Failed(); failed {
-			return metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, "the copy failed: " + why + "; create another Backup", 0, nil
+			return metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, "the copy failed: " + why + restore.Another, 0, nil
 		}
 		if !copyTask.Succeeded() {
 			return metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying, fmt.Sprintf("EtcdCopyBackupsTask %s copies the newest snapshots of %s to %s", task, name, destination), 0, nil
@@ -529,14 +530,14 @@ func (r *BackupReconciler) lastLook(ctx context.Context, backup *lodiav1alpha1.B
 	recorded, _ := versions.Minor(status.KubernetesVersion)
 	switch {
 	case !src.cp.DeletionTimestamp.IsZero():
-		return metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf("ControlPlane %s is being deleted, and the copy may hold none of its data; create another Backup of a ControlPlane that is not", src.name), 0, nil
+		return metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf("ControlPlane %s is being deleted, and the copy may hold none of its data", src.name), 0, nil
 	case src.etcd == nil:
 		return metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, fmt.Sprintf("ControlPlane %s controls no Etcd %s, whose store the copy has to be in", src.name, contract.EtcdName(src.name)), 0, nil
 	case src.noCredentials:
 		return metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, fmt.Sprintf("no Secret %s, whose keys name part of the store", src.credentials), 10 * time.Second, nil
 	case src.cp.Status.Target != nil:
 		if minor, _ := versions.Minor(src.cp.Status.Target.Version); minor != recorded {
-			return metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf("the target of ControlPlane %s moved to %s after the Backup started at %s, and the copy may hold that minor's data; create another Backup", src.name, src.cp.Status.Target.Version, status.KubernetesVersion), 0, nil
+			return metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf("ControlPlane %s began to move from %s to %s while the Backup was taken, and the copy may hold either minor's data", src.name, status.KubernetesVersion, src.cp.Status.Target.Version) + restore.Another, 0, nil
 		}
 	}
 	reason, message, err := r.writeKeys(ctx, backup, src.cp)
@@ -563,19 +564,19 @@ func (r *BackupReconciler) rehearse(ctx context.Context, backup *lodiav1alpha1.B
 	}
 	unanswered := func(last rehearsal.State) (ctrl.Result, error) {
 		if last.Answer == rehearsal.None {
-			return unrehearsed(fmt.Sprintf("no rehearsal answered within %s of its start; the last: %s", backupWithin, last.Words))
+			return unrehearsed("no rehearsal answered within a day; the last: " + last.Words)
 		}
-		return unrehearsed(fmt.Sprintf("no rehearsal answered within %s of its start", backupWithin))
+		return unrehearsed("no rehearsal answered within a day")
 	}
 	fail := func(err error) (ctrl.Result, error) {
 		if now.Before(day) {
 			return ctrl.Result{}, err
 		}
-		return unrehearsed(fmt.Sprintf("no rehearsal answered within %s of its start: %s", backupWithin, apistatus.Failure(err)))
+		return unrehearsed("no rehearsal answered within a day: " + apistatus.Failure(err))
 	}
 	answered := func(state rehearsal.State) (ctrl.Result, error) {
 		if state.Answer == rehearsal.Failed {
-			return report(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf("Job %s failed on the copy at %s: %s; create another Backup", key.Name, destination, state.Words), 0)
+			return report(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf("Job %s failed on the copy at %s: %s", key.Name, destination, state.Words)+restore.Another, 0)
 		}
 		status.CompletionTime = new(metav1.Now())
 		return report(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, fmt.Sprintf("copied to %s, and restored by Job %s: %s", destination, key.Name, state.Words), 0)
@@ -722,10 +723,13 @@ func (r *BackupReconciler) createJob(ctx context.Context, backup *lodiav1alpha1.
 func elsewhere(kind string, obj client.Object) string {
 	owner := "it has no controller"
 	if ref := metav1.GetControllerOfNoCopy(obj); ref != nil {
-		owner = fmt.Sprintf("its controller is %s %s with UID %s", ref.Kind, ref.Name, ref.UID)
+		owner = fmt.Sprintf("its controller is %s %s, UID %s", ref.Kind, ref.Name, ref.UID)
 	}
-	return fmt.Sprintf("%s %s exists and %s; Lodia writes it only where none exists: delete it", kind, obj.GetName(), owner)
+	return fmt.Sprintf("%s %s is not this Backup's (%s)", kind, obj.GetName(), owner) + deleteIt
 }
+
+// deleteIt ends a wait: it helps no Backup that has failed.
+const deleteIt = ": delete it"
 
 func (r *BackupReconciler) sourceEtcd(ctx context.Context, source *lodiav1alpha1.ControlPlane) (*etcddruid.Store, error) {
 	etcd, err := r.Druid.Get(ctx, r.Client, source)
@@ -745,8 +749,10 @@ func sealable(source *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store) string 
 		return "ControlPlane " + source.Name + " is being deleted"
 	case ready == nil:
 		return "DatastoreReady of " + source.Name + " is not written yet"
-	case ready.Status != metav1.ConditionTrue || ready.ObservedGeneration != source.Generation:
-		return fmt.Sprintf("DatastoreReady of %s is %s (%s) for generation %d", source.Name, ready.Status, ready.Reason, ready.ObservedGeneration)
+	case ready.Status != metav1.ConditionTrue:
+		return fmt.Sprintf("DatastoreReady of %s is %s (%s)", source.Name, ready.Status, ready.Reason)
+	case ready.ObservedGeneration != source.Generation:
+		return fmt.Sprintf("DatastoreReady of %s does not cover its last edit yet", source.Name)
 	case etcd == nil:
 		return fmt.Sprintf("ControlPlane %s controls no Etcd %s", source.Name, contract.EtcdName(source.Name))
 	}
@@ -873,7 +879,7 @@ func backupPrefix(source string, backup types.UID) string {
 func (r *BackupReconciler) seal(ctx context.Context, etcd *etcddruid.Store, uid types.UID) (int64, error) {
 	c, err := r.EtcdClient(ctx, etcd)
 	if err != nil {
-		return 0, fmt.Errorf("connect to the etcd of Etcd %s: %w", etcd.Name(), err)
+		return 0, fmt.Errorf("connect to Etcd %s: %w", etcd.Name(), err)
 	}
 	defer func() { _ = c.Close() }()
 	ctx, cancel := context.WithTimeout(ctx, etcdRequestTimeout)
@@ -892,7 +898,7 @@ func (r *BackupReconciler) seal(ctx context.Context, etcd *etcddruid.Store, uid 
 	}
 	kvs := response.Responses[0].GetResponseRange().GetKvs()
 	if len(kvs) == 0 {
-		return 0, fmt.Errorf("the seal %s is neither absent nor present in the etcd of Etcd %s", key, etcd.Name())
+		return 0, fmt.Errorf("the seal %s is neither absent nor present in Etcd %s", key, etcd.Name())
 	}
 	return kvs[0].GetCreateRevision(), nil
 }
@@ -923,11 +929,7 @@ func (r *BackupReconciler) writeKeys(ctx context.Context, backup *lodiav1alpha1.
 				return "", "", err
 			}
 		}
-		owner := "it has no controller"
-		if ref := metav1.GetControllerOfNoCopy(existing); ref != nil {
-			owner = fmt.Sprintf("its controller is %s %s with UID %s", ref.Kind, ref.Name, ref.UID)
-		}
-		return lodiav1alpha1.ReasonObjectsControlledElsewhere, fmt.Sprintf("Secret %s exists and %s; Lodia writes it only where none exists: delete it", name, owner), nil
+		return lodiav1alpha1.ReasonObjectsControlledElsewhere, elsewhere("Secret", existing), nil
 	case !apierrors.IsNotFound(err):
 		return "", "", fmt.Errorf("read Secret %s: %w", name, err)
 	}
@@ -935,7 +937,7 @@ func (r *BackupReconciler) writeKeys(ctx context.Context, backup *lodiav1alpha1.
 	from := lodiav1alpha1.EncryptionConfigSecret.Name(source.Name)
 	err = r.Reader.Get(ctx, client.ObjectKey{Namespace: source.Namespace, Name: from}, keys)
 	if apierrors.IsNotFound(err) || err == nil && len(keys.Data[lodiav1alpha1.EncryptionConfigKey]) == 0 {
-		return lodiav1alpha1.ReasonFailed, "the source's encryption keys could not be read after the copy: Secret " + from + " holds no " + lodiav1alpha1.EncryptionConfigKey + "; create another Backup", nil
+		return lodiav1alpha1.ReasonFailed, fmt.Sprintf("there is no %s in Secret %s, and without it the copy cannot be read", lodiav1alpha1.EncryptionConfigKey, from) + restore.Another + " once it is back", nil
 	}
 	if err != nil {
 		return "", "", fmt.Errorf("read Secret %s: %w", from, err)
@@ -1034,7 +1036,7 @@ func (r *BackupReconciler) release(ctx context.Context, backup *lodiav1alpha1.Ba
 	case decided.keep != "":
 		r.logs.Of(client.ObjectKeyFromObject(backup)).Info(ctx, r.Clock.Now(), "keeping the copy", errors.New(decided.keep), "location", at)
 		if copyMarked(backup) {
-			if err := r.copyDeleted(ctx, backup, metav1.ConditionFalse, lodiav1alpha1.ReasonKept, fmt.Sprintf("the copy at %s stays, since %s; without it again while the Backup is held, the copy goes", at, decided.keep)); err != nil {
+			if err := r.copyDeleted(ctx, backup, metav1.ConditionFalse, lodiav1alpha1.ReasonKept, fmt.Sprintf("the copy at %s stays, since %s; if that changes before the Backup is gone, the copy goes", at, decided.keep)); err != nil {
 				return ctrl.Result{}, err
 			}
 		}

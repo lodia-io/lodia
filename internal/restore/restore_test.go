@@ -138,3 +138,19 @@ func TestUnreleasedNamesEachWaitOfARestore(t *testing.T) {
 		t.Errorf("Unreleased says %q and %v of a restore whose source cannot be looked for, want the list's error", got, err)
 	}
 }
+
+func TestABackupThatRestoresNothingIsToldWithOneOrder(t *testing.T) {
+	for _, c := range []struct{ reason, message, want string }{
+		{lodiav1alpha1.ReasonFailed, "the copy failed: denied" + restore.Another, "Backup a-1 is Failed: the copy failed: denied; create the ControlPlane again from another Backup"},
+		{lodiav1alpha1.ReasonFailed, "there is no key in Secret a-keys" + restore.Another + " once it is back", "Backup a-1 is Failed: there is no key in Secret a-keys; create the ControlPlane again from another Backup"},
+		{lodiav1alpha1.ReasonNoBackupStore, "DatastoreClass b has no backup store", "Backup a-1 is NoBackupStore: DatastoreClass b has no backup store; create the ControlPlane again from another Backup"},
+		{lodiav1alpha1.ReasonObjectsControlledElsewhere, "Secret a-1.encryption-config is not this Backup's (it has no controller): delete it", "Backup a-1 is ObjectsControlledElsewhere: Secret a-1.encryption-config is not this Backup's (it has no controller): delete it"},
+	} {
+		t.Run(c.message, func(t *testing.T) {
+			backup := &lodiav1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Name: "a-1"}}
+			if got := restore.Unusable(backup, &metav1.Condition{Reason: c.reason, Message: c.message}); got != c.want {
+				t.Errorf("the Backup is told as %q, want %q", got, c.want)
+			}
+		})
+	}
+}

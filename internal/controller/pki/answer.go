@@ -43,8 +43,8 @@ type Answer struct {
 	Certificates metav1.Condition
 	// EtcdGeneration is the newest complete one of the etcd certificates, and 0 while there is none.
 	EtcdGeneration int
-	// ClusterCA is nil while its key is not there or cannot be read.
-	ClusterCA *ClusterCA
+	// ClusterCAIssued is zero while the CA's key is not there or cannot be read.
+	ClusterCAIssued time.Time
 	// Hashes are of the data of each Secret but the etcd generations', by its name.
 	Hashes map[string]string
 	// ClientTrustReductionTime is the client CA bundle's, and nil without one.
@@ -59,11 +59,6 @@ type Answer struct {
 	notAfter *metav1.Time
 	// blocked says that another owner has a Secret of the part's: the run has written none, and certificatesNotAfter stays as on record.
 	blocked bool
-}
-
-type ClusterCA struct {
-	Subject string
-	Issued  time.Time
 }
 
 // Lay puts the answer over next, a copy of the ControlPlane, and nothing where the part could not look.
@@ -187,7 +182,7 @@ func (t *tenant) answer(certificates metav1.Condition) *Answer {
 	}
 	out := &Answer{Generation: t.cp.Generation, Certificates: certificates, EtcdGeneration: t.completeEtcdGeneration(), Hashes: map[string]string{}}
 	if ca := readCA(t.existing[t.name("cakey-"+clusterCA)]); ca != nil {
-		out.ClusterCA = &ClusterCA{Subject: ca.Cert.Subject.String(), Issued: ca.Cert.NotBefore.Add(certs.Backdate)}
+		out.ClusterCAIssued = ca.Cert.NotBefore.Add(certs.Backdate)
 	}
 	for name, s := range t.existing {
 		if _, _, ok := contract.ParseEtcdCertificateSecretName(t.cp.Name, name); !ok {

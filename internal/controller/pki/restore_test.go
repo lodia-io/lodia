@@ -143,9 +143,10 @@ func ownerless(names ...string) func(*lodiav1alpha1.ControlPlane) map[string][]m
 }
 
 func TestARestoreWaitsForItsBackup(t *testing.T) {
-	notItsKeys := backupKeys + " does not exist, or is not Backup " + backupName + "'s"
+	const again = "; create the ControlPlane again from another Backup"
+	notItsKeys := "Secret " + backupKeys + ", the keys of Backup " + backupName + ", does not exist or is not that Backup's" + again
 	quoted := func(reason string) string { return "Backup " + backupName + " is " + reason + ": " + reason }
-	failed := func(reason string) string { return quoted(reason) + "; restore another Backup" }
+	failed := func(reason string) string { return quoted(reason) + again }
 	for i, c := range []struct {
 		name    string
 		prepare func(t *testing.T, namespace string)
@@ -180,7 +181,7 @@ func TestARestoreWaitsForItsBackup(t *testing.T) {
 		}, lodiav1alpha1.ReasonRestoreFailed, failed(lodiav1alpha1.ReasonSealLost)},
 		{"a Backup whose keys another controls", func(t *testing.T, namespace string) {
 			setReady(t, newBackup(t, namespace), metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere)
-		}, lodiav1alpha1.ReasonRestoreFailed, failed(lodiav1alpha1.ReasonObjectsControlledElsewhere)},
+		}, lodiav1alpha1.ReasonRestoreFailed, quoted(lodiav1alpha1.ReasonObjectsControlledElsewhere)},
 		{"no keys", func(t *testing.T, namespace string) {
 			setReady(t, newBackup(t, namespace), metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 		}, lodiav1alpha1.ReasonWaitingForBackup, notItsKeys},
@@ -271,7 +272,7 @@ func TestARestoreIssuesNothingBeforeItsKeys(t *testing.T) {
 		r.Events = recorded
 		before := namespaceSecrets(t, cp.Namespace)
 		reconcile(t, r, cp)
-		want := "Backup " + backupName + " is Failed: Failed; restore another Backup"
+		want := "Backup " + backupName + " is Failed: Failed; create the ControlPlane again from another Backup"
 		if got := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); got.Status != metav1.ConditionFalse || got.Reason != lodiav1alpha1.ReasonRestoreFailed || got.Message != want {
 			t.Fatalf("CertificatesReady is %s %s: %q, want RestoreFailed %q", got.Status, got.Reason, got.Message, want)
 		}
@@ -295,7 +296,7 @@ func TestARestoreIssuesNothingBeforeItsKeys(t *testing.T) {
 		seal(t, cp.Namespace, []byte("not an encryption configuration"))
 		before := namespaceSecrets(t, cp.Namespace)
 		reconcile(t, newReconciler(time.Hour), cp)
-		want := backupKeys + ", the keys of Backup " + backupName + ", cannot be read, and nothing writes them again; restore another Backup"
+		want := "Secret " + backupKeys + ", the keys of Backup " + backupName + ", cannot be read, and nothing writes them again; create the ControlPlane again from another Backup"
 		if got := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); got.Reason != lodiav1alpha1.ReasonRestoreFailed || got.Message != want {
 			t.Fatalf("CertificatesReady is %s: %q, want RestoreFailed %q", got.Reason, got.Message, want)
 		}
@@ -508,7 +509,7 @@ func TestUnreadableBackupKeysAreNeverReplaced(t *testing.T) {
 	seal(t, cp.Namespace, unreadable)
 	before := namespaceSecrets(t, cp.Namespace)
 	reconcile(t, newReconciler(time.Hour), cp)
-	want := backupKeys + ", the keys of Backup " + backupName + ", cannot be read, and nothing writes them again; restore another Backup"
+	want := "Secret " + backupKeys + ", the keys of Backup " + backupName + ", cannot be read, and nothing writes them again; create the ControlPlane again from another Backup"
 	if got := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); got.Reason != lodiav1alpha1.ReasonRestoreFailed || got.Message != want {
 		t.Fatalf("CertificatesReady is %s: %q, want %s: %q", got.Reason, got.Message, lodiav1alpha1.ReasonRestoreFailed, want)
 	}
@@ -606,7 +607,7 @@ func TestARestoreTakesKeysOnlyFromTheBackupItsStatusNames(t *testing.T) {
 			if !c.copied {
 				restored(t, cp, first)
 				reconcile(t, r, cp)
-				if got, want := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady).Message, "Backup "+backupName+" with UID "+string(first.UID)+", which the restore was of, is gone, and its keys with it; restore another Backup"; got != want {
+				if got, want := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady).Message, "Backup "+backupName+" (UID "+string(first.UID)+"), which was restored, is gone, and the keys of the restored data with it; create the ControlPlane again from another Backup"; got != want {
 					t.Errorf("without a Backup of its name the message is %q, want %q", got, want)
 				}
 			}
@@ -618,9 +619,9 @@ func TestARestoreTakesKeysOnlyFromTheBackupItsStatusNames(t *testing.T) {
 			}
 
 			reconcile(t, r, cp)
-			says := "Backup " + backupName + " has UID " + string(second.UID) + ", and the restore was of UID " + string(first.UID) + ", whose keys the restored data needs; restore another Backup"
+			says := "Backup " + backupName + " is a new one (UID " + string(second.UID) + "), and the restored data needs the keys of UID " + string(first.UID) + "; create the ControlPlane again from another Backup"
 			if c.copied {
-				says = "dev-encryption-config holds the keys of Backup " + backupName + " with UID " + string(second.UID) + ", and the restore was of UID " + string(first.UID) + ", whose keys the restored data needs; restore another Backup"
+				says = "Secret dev-encryption-config holds the keys of Backup " + backupName + " (UID " + string(second.UID) + "), and the restored data needs those of UID " + string(first.UID) + "; create the ControlPlane again from another Backup"
 			}
 			mismatch := func() {
 				t.Helper()
@@ -697,15 +698,15 @@ func TestABackupReplacedAfterItsKeysWereCopiedHoldsTheRestoreUntilItsStatusNames
 				}
 			}
 			reconcile(t, r, cp)
-			wait := "dev-encryption-config holds the keys of Backup " + backupName + " with UID " + string(first.UID) + ", and the Backup of that name now has UID " + string(second.UID) +
-				"; Lodia checks the Backup's UID and not its keys, and waits while the Backup of that name exists, until status.restore names UID " + string(first.UID) + "; DatastoreReady says how the restore goes"
+			wait := "Secret dev-encryption-config holds the keys of Backup " + backupName + " (UID " + string(first.UID) + "), and a Backup created since has the name (UID " + string(second.UID) +
+				"): Lodia waits until the restore of the first is done, or the second is gone; DatastoreReady says how the restore goes"
 			mismatch("before status.restore", wait)
 
 			switch c.restores {
 			case "successor":
 				restored(t, cp, second)
 				reconcile(t, r, cp)
-				held := "dev-encryption-config holds the keys of Backup " + backupName + " with UID " + string(first.UID) + ", and the restore was of UID " + string(second.UID) + ", whose keys the restored data needs; restore another Backup"
+				held := "Secret dev-encryption-config holds the keys of Backup " + backupName + " (UID " + string(first.UID) + "), and the restored data needs those of UID " + string(second.UID) + "; create the ControlPlane again from another Backup"
 				mismatch("once status.restore names the successor", held)
 				for _, gone := range []client.Object{second, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: backupKeys, Namespace: cp.Namespace}}} {
 					if err := k8s.Delete(t.Context(), gone); err != nil {

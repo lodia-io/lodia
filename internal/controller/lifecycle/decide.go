@@ -19,6 +19,7 @@ import (
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/workloads"
+	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/versions"
 )
@@ -499,7 +500,7 @@ func (f facts) takeBackup(c *change, next string) {
 	case ready == nil:
 		c.backup = fmt.Sprintf("the Backup %s has reported nothing yet", name)
 	case ready.Status == metav1.ConditionFalse && slices.Contains(backupFailures, ready.Reason):
-		c.backupFailed = fmt.Sprintf("the Backup %s: %s: %s; delete it and Lodia takes another", name, ready.Reason, ready.Message)
+		c.backupFailed = fmt.Sprintf("Backup %s is %s: %s; delete it, and Lodia takes another", name, ready.Reason, restore.Why(ready))
 	default:
 		c.backup = fmt.Sprintf("the Backup %s: %s: %s", name, ready.Reason, ready.Message)
 	}

@@ -574,8 +574,8 @@ func TestTheAnswerIsOfTheSecretsThatTheRunLeaves(t *testing.T) {
 		}
 	}
 	ca := parseTLS(t, secrets["dev-cakey-cluster"]).Cert
-	if third.ClusterCA == nil || third.ClusterCA.Subject != ca.Subject.String() || !third.ClusterCA.Issued.Equal(ca.NotBefore.Add(certs.Backdate)) {
-		t.Errorf("the answer's cluster CA is %+v, want %s of %s", third.ClusterCA, ca.Subject, ca.NotBefore.Add(certs.Backdate))
+	if want := ca.NotBefore.Add(certs.Backdate); !third.ClusterCAIssued.Equal(want) {
+		t.Errorf("the answer's cluster CA is of %s, want %s", third.ClusterCAIssued, want)
 	}
 	if got := third.ClientTrustReductionTime; got == nil || got.UTC().Format(time.RFC3339) != reductionOf(t, cp) {
 		t.Errorf("the answer's time of the client CA bundle is %v, want %s", got, reductionOf(t, cp))

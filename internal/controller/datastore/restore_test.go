@@ -405,7 +405,7 @@ func (r *restore) marker(t *testing.T) int64 {
 
 func (r *restore) cleanedUp(t *testing.T) int64 {
 	t.Helper()
-	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "cleaned up; waiting for a full snapshot of revision")
+	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "the restored etcd waits for its first full snapshot, of revision")
 	return r.marker(t)
 }
 
@@ -554,7 +554,7 @@ func TestARestoreCopiesChecksCleansUpAndSnapshots(t *testing.T) {
 	createLease(t, r.ns, "b-etcd-full-snap", strconv.FormatInt(marker-1, 10))
 	createLease(t, r.ns, "b-etcd-delta-snap", strconv.FormatInt(marker, 10))
 	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring,
-		fmt.Sprintf("cleaned up; waiting for a full snapshot of revision %d: the store holds %d; EtcdOpsTask %s is ", marker, marker-1, name))
+		fmt.Sprintf("the restored etcd waits for its first full snapshot, of revision %d or later (the store holds %d); EtcdOpsTask %s is ", marker, marker-1, name))
 	finishFlush(t, r.ns, name, druidv1alpha1.TaskStateSucceeded, etcd.CreationTimestamp.Time)
 	testenv.Eventually(t, func() error {
 		if again := r.opsTask(t); again == nil || again.UID == ops.UID {
@@ -690,34 +690,34 @@ func TestARestoreStartsOnlyFromASealedCompatibleBackupInTheClasssStore(t *testin
 			b.Status.StartTime = nil
 		}}, lodiav1alpha1.ReasonWaitingForBackup, "Backup a-1 is ControlPlaneNotFound: no ControlPlane src"},
 		{"its source gone", restoreSetup{backup: readyAs(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane src")},
-			lodiav1alpha1.ReasonRestoreFailed, "Backup a-1 is ControlPlaneNotFound: no ControlPlane src; restore another Backup"},
+			lodiav1alpha1.ReasonRestoreFailed, "Backup a-1 is ControlPlaneNotFound: no ControlPlane src; create the ControlPlane again from another Backup"},
 		{"failed", restoreSetup{backup: readyAs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, "the copy failed: denied; create another Backup")},
-			lodiav1alpha1.ReasonRestoreFailed, "Backup a-1 is Failed: the copy failed: denied; create another Backup; restore another Backup"},
+			lodiav1alpha1.ReasonRestoreFailed, "Backup a-1 is Failed: the copy failed: denied; create the ControlPlane again from another Backup"},
 		{"no store", restoreSetup{backup: readyAs(metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, "no store")},
-			lodiav1alpha1.ReasonRestoreFailed, "Backup a-1 is NoBackupStore: no store; restore another Backup"},
+			lodiav1alpha1.ReasonRestoreFailed, "Backup a-1 is NoBackupStore: no store; create the ControlPlane again from another Backup"},
 		{"seal lost", restoreSetup{backup: readyAs(metav1.ConditionFalse, lodiav1alpha1.ReasonSealLost, "sealed as x")},
-			lodiav1alpha1.ReasonRestoreFailed, "Backup a-1 is SealLost: sealed as x; restore another Backup"},
-		{"keys controlled elsewhere", restoreSetup{backup: readyAs(metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere, "Secret a-1.encryption-config exists")},
-			lodiav1alpha1.ReasonRestoreFailed, "Backup a-1 is ObjectsControlledElsewhere: Secret a-1.encryption-config exists; restore another Backup"},
+			lodiav1alpha1.ReasonRestoreFailed, "Backup a-1 is SealLost: sealed as x; create the ControlPlane again from another Backup"},
+		{"keys controlled elsewhere", restoreSetup{backup: readyAs(metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere, "Secret a-1.encryption-config is another's: delete it")},
+			lodiav1alpha1.ReasonRestoreFailed, "Backup a-1 is ObjectsControlledElsewhere: Secret a-1.encryption-config is another's: delete it"},
 		{"completed, not marked", restoreSetup{backup: func(b *lodiav1alpha1.Backup) { b.Annotations = nil }},
 			lodiav1alpha1.ReasonWaitingForBackup, "Backup a-1 is Completed, and its lodia.io/sealed-uid does not name its UID yet"},
 		{"completed, marked with another UID", restoreSetup{backup: func(b *lodiav1alpha1.Backup) {
 			b.Annotations[lodiav1alpha1.SealedUIDAnnotation] = "5e1f7c3a-0000-4000-8000-0000000000ff"
 		}}, lodiav1alpha1.ReasonWaitingForBackup, "Backup a-1 is Completed, and its lodia.io/sealed-uid does not name its UID yet"},
 		{"another minor", restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Version = "v1.37.4" }},
-			lodiav1alpha1.ReasonBackupIncompatible, `Backup a-1 was taken at Kubernetes "v1.38.1", and spec.version v1.37.4 is of another minor: use the Backup's`},
+			lodiav1alpha1.ReasonBackupIncompatible, `Backup a-1 was taken at Kubernetes "v1.38.1", and spec.version v1.37.4 is of another minor: create the ControlPlane again at the Backup's`},
 		{"service ranges", restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) {
 			cp.Spec.Networking.ServiceCIDRs = []lodiav1alpha1.CIDR{"10.97.0.0/16"}
 		}},
-			lodiav1alpha1.ReasonBackupIncompatible, "spec.networking.serviceCIDRs is [10.97.0.0/16], and Backup a-1 was taken of a network with [10.96.0.0/16]: use that"},
+			lodiav1alpha1.ReasonBackupIncompatible, "spec.networking.serviceCIDRs is [10.97.0.0/16], and Backup a-1 was taken of a network with [10.96.0.0/16]: create the ControlPlane again with that"},
 		{"pod ranges", restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) {
 			cp.Spec.Networking.PodCIDRs = []lodiav1alpha1.CIDR{"10.245.0.0/16"}
 		}},
-			lodiav1alpha1.ReasonBackupIncompatible, "spec.networking.podCIDRs is [10.245.0.0/16], and Backup a-1 was taken of a network with [10.244.0.0/16]: use that"},
+			lodiav1alpha1.ReasonBackupIncompatible, "spec.networking.podCIDRs is [10.245.0.0/16], and Backup a-1 was taken of a network with [10.244.0.0/16]: create the ControlPlane again with that"},
 		{"cluster domain", restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Networking.ClusterDomain = "tenant.local" }},
-			lodiav1alpha1.ReasonBackupIncompatible, "spec.networking.clusterDomain is tenant.local, and Backup a-1 was taken of a network with cluster.local: use that"},
+			lodiav1alpha1.ReasonBackupIncompatible, "spec.networking.clusterDomain is tenant.local, and Backup a-1 was taken of a network with cluster.local: create the ControlPlane again with that"},
 		{"a smaller quota", restoreSetup{backup: func(b *lodiav1alpha1.Backup) { b.Status.QuotaBackendBytes = new(resource.MustParse("4Gi")) }},
-			lodiav1alpha1.ReasonBackupIncompatible, "Backup a-1 comes from an etcd with quota 4Gi; this ControlPlane's class gives 2Gi: use a class with at least 4Gi"},
+			lodiav1alpha1.ReasonBackupIncompatible, "Backup a-1 comes from an etcd with quota 4Gi; this ControlPlane's class gives 2Gi: create the ControlPlane again with a DatastoreClass of at least 4Gi"},
 		{"another provider", restoreSetup{class: func(c *lodiav1alpha1.DatastoreClass) { c.Spec.Backup.Store.Provider = "GCS" }},
 			lodiav1alpha1.ReasonRestoreFailed, "names GCS https://s3.example.test lodia-backups/prod/"},
 		{"another endpoint", restoreSetup{class: func(c *lodiav1alpha1.DatastoreClass) { c.Spec.Backup.Store.Endpoint = "https://s3.other.test" }},
@@ -727,7 +727,7 @@ func TestARestoreStartsOnlyFromASealedCompatibleBackupInTheClasssStore(t *testin
 		{"another prefix", restoreSetup{class: func(c *lodiav1alpha1.DatastoreClass) { c.Spec.Backup.Store.Prefix = "staging" }},
 			lodiav1alpha1.ReasonRestoreFailed, "names S3 https://s3.example.test lodia-backups/staging/"},
 		{"another region in the credentials", restoreSetup{class: func(c *lodiav1alpha1.DatastoreClass) { c.Spec.Backup.Store.Region = "us-east-1" }},
-			lodiav1alpha1.ReasonRestoreFailed, `Secret b-etcd-backup's region is "us-east-1", while Backup a-1 was sealed with "eu-central-1": point DatastoreClass `},
+			lodiav1alpha1.ReasonRestoreFailed, `gives Secret b-etcd-backup the region "us-east-1", while Backup a-1 was sealed with "eu-central-1": create the ControlPlane again with a DatastoreClass of its own`},
 		{"no store in the class", restoreSetup{class: func(c *lodiav1alpha1.DatastoreClass) { c.Spec.Backup = lodiav1alpha1.EtcdBackup{} }},
 			lodiav1alpha1.ReasonRestoreFailed, "has no backup store, while Backup a-1 was sealed in S3 https://s3.example.test lodia-backups/prod/"},
 	} {
@@ -748,7 +748,7 @@ func TestARestoreStartsOnlyFromASealedCompatibleBackupInTheClasssStore(t *testin
 	})
 	t.Run("the store moved back", func(t *testing.T) {
 		r := newRestore(t, restoreSetup{class: func(c *lodiav1alpha1.DatastoreClass) { c.Spec.Backup.Store.Bucket = "other-bucket" }})
-		waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoreFailed, "point the class back at that store")
+		waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoreFailed, "create the ControlPlane again with a DatastoreClass of its own for that store, or from another Backup")
 		editClass(t, r.ns, func(c *lodiav1alpha1.DatastoreClass) { c.Spec.Backup.Store.Bucket = "lodia-backups" })
 		r.waitCopyTask(t)
 	})
@@ -849,7 +849,7 @@ func TestARestoreFromACopyWithoutItsSealCleansUpNothing(t *testing.T) {
 			r := newRestore(t, restoreSetup{before: func(r *restore) { c.seal(t, r) }})
 			r.copied(t)
 			waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoreFailed, fmt.Sprintf(
-				"the restored etcd lacks /lodia.io/backups/%s, the seal of Backup a-1: the copy is not that Backup's; nothing was cleaned up and no API server starts; delete this ControlPlane and restore another Backup",
+				"the restored etcd lacks /lodia.io/backups/%s, the seal of Backup a-1, so the copy is not that Backup's: delete this ControlPlane and create it again from another Backup",
 				r.backup.UID))
 			r.reconcileNow(t)
 			consistently(t, func() error {
@@ -942,7 +942,7 @@ func TestAFullSnapshotThatEndsShortOfTheMarkerIsSentAgain(t *testing.T) {
 		finished := round.start.Add(round.finished)
 		next := finished.Add(round.interval)
 		now.SetTime(next.Add(-time.Second))
-		want := fmt.Sprintf("cleaned up; waiting for a full snapshot of revision %d: the store holds 0; EtcdOpsTask %s is %s at %s; the next goes at %s",
+		want := fmt.Sprintf("the restored etcd waits for its first full snapshot, of revision %d or later (the store holds 0); EtcdOpsTask %s is %s at %s; the next goes at %s",
 			marker, ops.Name, round.state, finished.UTC().Format(time.RFC3339), next.UTC().Format(time.RFC3339))
 		settled := func() {
 			t.Helper()
@@ -1703,8 +1703,8 @@ func TestACAOlderThanItsControlPlaneStartsNoEmptyEtcd(t *testing.T) {
 	predates := func(t *testing.T, ns string, issued time.Time) {
 		t.Helper()
 		waitCondition(t, ns, old, metav1.ConditionFalse, lodiav1alpha1.ReasonCAPredatesControlPlane, fmt.Sprintf(
-			"the cluster CA CN=cluster-ca@%s in old-cakey-cluster was issued at %s, before this ControlPlane was created at %s: its Secrets came back and its data did not, and nodes that trust it would join an empty cluster. Restore the management cluster from a backup that keeps UIDs, or, for a new identity, write a new CA into old-cakey-cluster, which Lodia then writes into old-ca-bundle",
-			ns, issued.UTC().Format(time.RFC3339), getControlPlane(t, ns, old).CreationTimestamp.UTC().Format(time.RFC3339)))
+			"the cluster CA in Secret old-cakey-cluster is of %s, older than this ControlPlane (%s): its Secrets came back without its data, and its nodes would join an empty cluster; create it again from a Backup, or, to start empty, put in a new CA: https://docs.lodia.io/runbooks/ca-key/#cakey-cluster",
+			issued.UTC().Format(time.RFC3339), getControlPlane(t, ns, old).CreationTimestamp.UTC().Format(time.RFC3339)))
 	}
 	noEtcd := func(t *testing.T, ns string) {
 		t.Helper()
@@ -1738,7 +1738,7 @@ func TestACAOlderThanItsControlPlaneStartsNoEmptyEtcd(t *testing.T) {
 	t.Run("its key lost since", func(t *testing.T) {
 		ns, issued := adopted(t, 2*time.Minute)
 		predates(t, ns, issued)
-		const lost = "the key of the cluster CA in old-cakey-cluster is missing or cannot be read, and the first Etcd waits for it"
+		const lost = "the first Etcd waits for Secret old-cakey-cluster, the key of the cluster CA, which is missing or cannot be read"
 		rewrite(t, ns, map[string][]byte{lodiav1alpha1.TLSCertKey: []byte("unreadable"), lodiav1alpha1.TLSPrivateKeyKey: []byte("unreadable")})
 		waitCondition(t, ns, old, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, lost)
 		noEtcd(t, ns)

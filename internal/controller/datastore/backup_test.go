@@ -822,7 +822,7 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 		create(t, controlPlane(ns, sourceName, ns))
 		waitEtcd(t, ns, sourceName, namesGeneration(1))
 		readyOn(t, ns, sourceName, 1)
-		finalBackup(t, ns, (&source{ns: ns}).reconciler(cached), readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, "the ControlPlane's class "+ns+" has no backup store"))
+		finalBackup(t, ns, (&source{ns: ns}).reconciler(cached), readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, "DatastoreClass "+ns+" of ControlPlane src has no backup store"))
 	})
 	t.Run("ControlPlaneNotFound, absent", func(t *testing.T) {
 		ns := namespace(t)
@@ -858,7 +858,7 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 		})
 		later(r, 0).SetTime(started.Status.StartTime.Add(24 * time.Hour))
 		passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound,
-			fmt.Sprintf("ControlPlane src has UID %s, not %s, which this Backup started from", replacement.UID, started.Status.SourceRef.UID)))
+			fmt.Sprintf("ControlPlane src is a new one (UID %s); this Backup was started on UID %s", replacement.UID, started.Status.SourceRef.UID)))
 		unmoved(t, r, src.ns, "b")
 	})
 	t.Run("WaitingForDatastore", func(t *testing.T) {
@@ -879,7 +879,7 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 		created := createBackup(t, src.ns, "b", nil)
 		passes(t, r, src.ns, "b", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "writing its seal into the etcd of src"))
 		pause(t, src.ns, sourceName)
-		passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "DatastoreReady of src is True (Ready) for generation "))
+		passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "DatastoreReady of src does not cover its last edit yet"))
 		if src.sealKey(t, created.UID) != nil || getFlush(t, src.ns, created.UID) != nil {
 			t.Fatal("a Backup was sealed while DatastoreReady describes an older generation")
 		}
@@ -894,7 +894,7 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 			t.Fatalf("DatastoreReady is %s for generation %d of %d", ready.Status, ready.ObservedGeneration, cp.Generation)
 		}
 		created := createBackup(t, src.ns, "b", nil)
-		passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, fmt.Sprintf("DatastoreReady of src is True (Ready) for generation %d", ready.ObservedGeneration)))
+		passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "DatastoreReady of src does not cover its last edit yet"))
 		if getBackup(t, src.ns, "b").Status.StartTime != nil || src.sealKey(t, created.UID) != nil {
 			t.Fatal("a Backup of a ControlPlane whose DatastoreReady describes an older generation started")
 		}
@@ -936,7 +936,7 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 			t.Fatal(err)
 		}
 		finishCopy(t, src.ns, task(backup.UID), druidv1alpha1.EtcdCopyBackupsTaskSucceeded, "")
-		passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, "the source's encryption keys could not be read after the copy"))
+		passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, "there is no encryption-config.yaml in Secret src-encryption-config, and without it the copy cannot be read; create another Backup once it is back"))
 		unmoved(t, r, src.ns, "b")
 	})
 }
@@ -976,7 +976,7 @@ func TestASealThatDidNotComeBack(t *testing.T) {
 	}
 	for _, backup := range []*lodiav1alpha1.Backup{other, own} {
 		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonSealLost,
-			"the Backup was sealed as "+backup.Annotations[lodiav1alpha1.SealedUIDAnnotation]+"; its status, which says where the copy is, did not come back with it, so it is never sealed again"))
+			"the Backup was sealed as "+backup.Annotations[lodiav1alpha1.SealedUIDAnnotation]+", and its status, which said where the copy is, is gone; create another Backup, or use one that still has its status"))
 		unmoved(t, r, src.ns, backup.Name)
 		if got := getBackup(t, src.ns, backup.Name).Status; got.StartTime != nil || got.QuotaBackendBytes != nil {
 			t.Errorf("%s started: %+v", backup.Name, got)
@@ -1034,7 +1034,7 @@ func TestAnOwnerlessKeySecretIsNotAdopted(t *testing.T) {
 	backup := src.toCopy(t, r)
 	finishCopy(t, src.ns, task(backup.UID), druidv1alpha1.EtcdCopyBackupsTaskSucceeded, "")
 	passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere,
-		"Secret b.encryption-config exists and it has no controller; Lodia writes it only where none exists: delete it"))
+		"Secret b.encryption-config is not this Backup's (it has no controller): delete it"))
 	if result, err := reconcileBackup(r, src.ns, "b"); err != nil || result.RequeueAfter != time.Minute {
 		t.Fatalf("a pass held by the Secret returned %+v, %v; want a requeue after a minute", result, err)
 	}
@@ -1060,7 +1060,7 @@ func TestKeysHeldForAPredecessorBackupAreLetGo(t *testing.T) {
 	backup := src.toCopy(t, r)
 	finishCopy(t, src.ns, task(backup.UID), druidv1alpha1.EtcdCopyBackupsTaskSucceeded, "")
 	passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere,
-		"Secret b.encryption-config exists and its controller is Backup b with UID "+predecessor))
+		"Secret b.encryption-config is not this Backup's (its controller is Backup b, UID "+predecessor+"): delete it"))
 	testenv.Eventually(t, func() error { return gone(k8s.Get(t.Context(), client.ObjectKeyFromObject(left), &corev1.Secret{})) })
 	passes(t, r, src.ns, "b", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, ""))
 }
@@ -1274,7 +1274,6 @@ func TestTheWatchesBringTheNextPass(t *testing.T) {
 	awaitBackup(t, src.ns, late.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying, ""))
 	setEtcdStatus(t, src.ns, sourceName)
 
-	ready := meta.FindStatusCondition(getControlPlane(t, src.ns, sourceName).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
 	setPaused(t, src.ns, sourceName, true)
 	generation := getControlPlane(t, src.ns, sourceName).Generation
 	testenv.Eventually(t, func() error {
@@ -1288,7 +1287,7 @@ func TestTheWatchesBringTheNextPass(t *testing.T) {
 		return nil
 	})
 	createBackup(t, src.ns, "held", nil)
-	awaitBackup(t, src.ns, "held", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, fmt.Sprintf("DatastoreReady of src is True (Ready) for generation %d", ready.ObservedGeneration)))
+	awaitBackup(t, src.ns, "held", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "DatastoreReady of src does not cover its last edit yet"))
 	if getBackup(t, src.ns, "held").Status.StartTime != nil {
 		t.Fatal("the held Backup started while the ControlPlane is paused")
 	}
@@ -1324,7 +1323,7 @@ func TestAStoreMovedBeforeTheCopyFailsTheBackup(t *testing.T) {
 	moveStore(t, src.ns, "other-bucket", "moved")
 	ns := string(namespaceUID(t, src.ns))
 	passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf(
-		"the source's backup store moved from S3 https://s3.example.test lodia-backups/prod/%s to S3 https://s3.example.test other-bucket/moved/%s while the Backup was taken, and the snapshots that hold the seal are in the first; create another Backup", ns, ns)))
+		"the backup store of src moved from S3 https://s3.example.test lodia-backups/prod/%s to S3 https://s3.example.test other-bucket/moved/%s while the Backup was taken; create another Backup", ns, ns)))
 	unmoved(t, r, src.ns, created.Name)
 	if getCopyTask(t, src.ns, created.UID) != nil {
 		t.Fatal("a copy task from the moved store")
@@ -1349,7 +1348,7 @@ func TestAStoreMovedAwayAndBackWhileTheMemberRestartsFailsTheBackup(t *testing.T
 	waitCondition(t, src.ns, sourceName, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "has quorum, 1 of 1 members ready")
 	ns := string(namespaceUID(t, src.ns))
 	passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf(
-		"the source's backup store moved from S3 https://s3.example.test lodia-backups/prod/%s to S3 https://s3.example.test other-bucket/moved/%s while the Backup was taken", ns, ns)))
+		"the backup store of src moved from S3 https://s3.example.test lodia-backups/prod/%s to S3 https://s3.example.test other-bucket/moved/%s while the Backup was taken", ns, ns)))
 	unmoved(t, r, src.ns, created.Name)
 	if getCopyTask(t, src.ns, created.UID) != nil {
 		t.Fatal("a copy task from a store moved away and back while the member restarted")
@@ -1469,7 +1468,7 @@ func TestAStoreMovedThroughTheCredentialsFailsTheBackup(t *testing.T) {
 					created := start(strings.ToLower(move.key))
 					useCredentials(t, src, move.key, move.data)
 					passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf(
-						"the source's backup store moved from Secret src-etcd-backup's %s %s to %s while the Backup was taken, and the snapshots that hold the seal are in the first; create another Backup", move.key, move.was, move.is)))
+						"the backup store of src moved from Secret src-etcd-backup's %s %s to %s while the Backup was taken; create another Backup", move.key, move.was, move.is)))
 					unmoved(t, r, src.ns, created.Name)
 					useCredentials(t, src, "first", c.data)
 				})

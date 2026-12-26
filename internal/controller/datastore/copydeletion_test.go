@@ -939,7 +939,7 @@ func TestNoRestoreRegistersOnACopyMarkedAsGoing(t *testing.T) {
 		t.Run(c.reason, func(t *testing.T) {
 			t.Parallel()
 			r := newRestore(t, restoreSetup{backup: markedAs(c.status, c.reason)})
-			waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoreFailed, "is being deleted, and this ControlPlane was not registered on it")
+			waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoreFailed, "is being deleted, and no restore may start from it any more; create the ControlPlane again from another Backup")
 			if got := getBackup(t, r.ns, backupName).Annotations[lodiav1alpha1.RestoresAnnotation]; got != "" {
 				t.Errorf("a ControlPlane registered on a copy marked as going: %q", got)
 			}
