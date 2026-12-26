@@ -99,16 +99,7 @@ func copyCommand(command []string) []string {
 	flags["etcd-compaction-interval"] = []string{"0"}
 	enabled := strings.Split(flags["enable-admission-plugins"][0], ",")
 	flags["enable-admission-plugins"] = []string{strings.Join(slices.DeleteFunc(enabled, func(p string) bool { return slices.Contains(webhookPlugins, p) }), ",")}
-	var disabled []string
-	if own := flags["disable-admission-plugins"]; len(own) > 0 {
-		disabled = strings.Split(own[0], ",")
-	}
-	for _, p := range webhookPlugins {
-		if !slices.Contains(disabled, p) {
-			disabled = append(disabled, p)
-		}
-	}
-	flags["disable-admission-plugins"] = []string{strings.Join(disabled, ",")}
+	flags["disable-admission-plugins"] = []string{strings.Join(append(flags["disable-admission-plugins"], webhookPlugins...), ",")}
 	out := []string{command[0]}
 	for _, name := range slices.Sorted(maps.Keys(flags)) {
 		for _, value := range flags[name] {

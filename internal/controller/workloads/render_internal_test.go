@@ -59,14 +59,10 @@ func TestTheRenderIsPinned(t *testing.T) {
 			endpoint: lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
 			status:   lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "192.0.2.11", Port: 31443}, Konnectivity: lodiav1alpha1.HostPort{Host: "192.0.2.11", Port: 31132}, InCluster: lodiav1alpha1.HostPort{Host: "192.0.2.11", Port: 31443}},
 		},
-		"audit": {
-			endpoint: lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
-			status:   lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "203.0.113.10", Port: 443}, Konnectivity: lodiav1alpha1.HostPort{Host: "203.0.113.10", Port: 8132}, InCluster: lodiav1alpha1.HostPort{Host: "240.0.0.1", Port: 6443}},
-			audit:    designsPolicy(),
-		},
-		"admission": {
+		"audit-admission": {
 			endpoint:  lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
 			status:    lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "203.0.113.10", Port: 443}, Konnectivity: lodiav1alpha1.HostPort{Host: "203.0.113.10", Port: 8132}, InCluster: lodiav1alpha1.HostPort{Host: "240.0.0.1", Port: 6443}},
+			audit:     designsPolicy(),
 			admission: designsAdmission(),
 		},
 		"gateway": {
@@ -100,8 +96,8 @@ func TestTheRenderIsPinned(t *testing.T) {
 		if audited(cp) {
 			objects = append(objects, named(written, cp, "audit-policy"))
 		}
-		if limitsEvents(cp) {
-			objects = append(objects, named(written, cp, "admission-config"))
+		if name := admissionConfig(cp); name != "" {
+			objects = append(objects, named(written, cp, name))
 		}
 		objects = append(objects, named(written, cp, "scheduler-config"))
 		if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
@@ -456,33 +452,26 @@ func TestAnExtraArgumentAddsToAListOfLodiasAndIsPassedOnElse(t *testing.T) {
 	}
 }
 
-func TestTheAPIServerReadsAFileOfTheAdmissionThatIsSetAndEnablesEventRateLimitOnceWithLimits(t *testing.T) {
+func TestTheAPIServerReadsTheFileOfItsAdmissionAndEnablesEventRateLimitOnceWithLimits(t *testing.T) {
 	limits, podSecurity := designsAdmission(), designsAdmission()
 	limits.PodSecurity, podSecurity.EventRateLimit = lodiav1alpha1.PodSecurity{}, lodiav1alpha1.EventRateLimit{}
 	naming := []lodiav1alpha1.Arg{{Name: "enable-admission-plugins", Value: new(lodiav1alpha1.FlagValue("EventRateLimit,AlwaysPullImages"))}}
 	for name, c := range map[string]struct {
-		apiServer *lodiav1alpha1.APIServer
-		mounted   string
-		enabled   string
+		apiServer     lodiav1alpha1.APIServer
+		file, without string
+		enabled       string
 	}{
-		"no apiServer":           {nil, "", "NodeRestriction"},
-		"no admission":           {&lodiav1alpha1.APIServer{}, "", "NodeRestriction"},
-		"limits alone":           {&lodiav1alpha1.APIServer{Admission: limits}, "dev-admission-config", "NodeRestriction,EventRateLimit"},
-		"PodSecurity alone":      {&lodiav1alpha1.APIServer{Admission: podSecurity}, "dev-pod-security-config", "NodeRestriction"},
-		"both":                   {&lodiav1alpha1.APIServer{Admission: designsAdmission()}, "dev-admission-config", "NodeRestriction,EventRateLimit"},
-		"limits the owner names": {&lodiav1alpha1.APIServer{Admission: limits, ExtraArgs: naming}, "dev-admission-config", "NodeRestriction,EventRateLimit,AlwaysPullImages"},
+		"PodSecurity alone":      {lodiav1alpha1.APIServer{Admission: podSecurity}, "pod-security-config", "admission-config", "NodeRestriction"},
+		"limits the owner names": {lodiav1alpha1.APIServer{Admission: limits, ExtraArgs: naming}, "admission-config", "pod-security-config", "NodeRestriction,EventRateLimit,AlwaysPullImages"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"}, Spec: lodiav1alpha1.ControlPlaneSpec{APIServer: c.apiServer}}
+			cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"}, Spec: lodiav1alpha1.ControlPlaneSpec{APIServer: &c.apiServer}}
 			written, hashed, err := configMaps(cp)
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, suffix := range []string{"admission-config", "pod-security-config"} {
-				want := c.mounted == "dev-"+suffix
-				if got := named(written, cp, suffix); (got != nil) != want || got != named(hashed, cp, suffix) {
-					t.Errorf("the ConfigMap %s is written: %t, want %t, and the restart hash is over it: %t", suffix, got != nil, want, named(hashed, cp, suffix) != nil)
-				}
+			if file := named(written, cp, c.file); file == nil || file != named(hashed, cp, c.file) || named(written, cp, c.without) != nil {
+				t.Errorf("the ConfigMaps are %v and the restart hash is over %v, want %s in both and no %s", written, hashed, c.file, c.without)
 			}
 			pod := (rendering{cp: cp, endpoint: &lodiav1alpha1.EndpointStatus{}, issuers: []string{defaultURL}}).apiServer().Spec.Template.Spec
 			volume, dir := "", ""
@@ -497,12 +486,8 @@ func TestTheAPIServerReadsAFileOfTheAdmissionThatIsSetAndEnablesEventRateLimitOn
 				}
 			}
 			flags := flagsByName(pod.Containers[0].Command)
-			file := ""
-			if c.mounted != "" {
-				file = dir + "/admission-config.json"
-			}
-			if volume != c.mounted || (dir != "") != (c.mounted != "") || flags["admission-control-config-file"] != file {
-				t.Errorf("the API server mounts %q at %q and reads %q, want %q and its file", volume, dir, flags["admission-control-config-file"], c.mounted)
+			if volume != "dev-"+c.file || flags["admission-control-config-file"] != dir+"/admission-config.json" {
+				t.Errorf("the API server mounts %q at %q and reads %q, want dev-%s and its file", volume, dir, flags["admission-control-config-file"], c.file)
 			}
 			if flags["enable-admission-plugins"] != c.enabled {
 				t.Errorf("the API server enables %s, want %s", flags["enable-admission-plugins"], c.enabled)

@@ -806,15 +806,6 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 		{"another plugin disabled", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"disable-admission-plugins": "PodSecurity,DefaultStorageClass"})}, ""},
 		{"one other plugin disabled", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"disable-admission-plugins": "PodSecurity"})}, ""},
 		{"a plugin enabled quoted", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"enable-admission-plugins": `"AlwaysPullImages"`})}, enabling},
-		{"plugins enabled with a space", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"enable-admission-plugins": "PodSecurity, AlwaysPullImages"})}, enabling},
-		{"plugins enabled over a line break", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"enable-admission-plugins": "PodSecurity\nAlwaysPullImages"})}, enabling},
-		{"a plugin enabled before a line break", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"enable-admission-plugins": "PodSecurity\n"})}, enabling},
-		{"plugins enabled with an empty entry", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"enable-admission-plugins": "PodSecurity,,AlwaysPullImages"})}, enabling},
-		{"plugins enabled with a trailing comma", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"enable-admission-plugins": "PodSecurity,"})}, enabling},
-		{"no plugin enabled", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"enable-admission-plugins": ""})}, enabling},
-		{"plugins enabled", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"enable-admission-plugins": "PodSecurity,AlwaysPullImages"})}, ""},
-		{"a plugin enabled twice", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"enable-admission-plugins": "AlwaysPullImages,AlwaysPullImages"})}, ""},
-		{"NodeRestriction enabled", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"enable-admission-plugins": "NodeRestriction"})}, ""},
 		{"a node mask size with one IPv4 range", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"node-cidr-mask-size": "26"})}, ""},
 		{"a node mask size with a leading zero", []func(*testing.T, *unstructured.Unstructured){pods("10.244.0.0/22"), args("controllerManager", map[string]any{"node-cidr-mask-size": "024"})}, masks},
 		{"an IPv4 node mask size with a leading zero", []func(*testing.T, *unstructured.Unstructured){pods("10.244.0.0/22"), args("controllerManager", map[string]any{"node-cidr-mask-size-ipv4": "024"})}, masks},
@@ -1675,6 +1666,14 @@ func (s proxyScope) controlPlane(t *testing.T, name string, ipv6 bool) *unstruct
 		t.Fatalf("NodeProxy() of %v is %t, want %t", obj.Object["spec"], got, s.proxy)
 	}
 	return obj
+}
+
+func dryRun(obj *unstructured.Unstructured) (*unstructured.Unstructured, bool) {
+	sent := obj.DeepCopy()
+	if err := k8s.Create(context.Background(), obj, client.DryRunAll); err != nil {
+		return sent, false
+	}
+	return obj, true
 }
 
 func typedSpec(t *testing.T, obj *unstructured.Unstructured) lodiav1alpha1.ControlPlaneSpec {

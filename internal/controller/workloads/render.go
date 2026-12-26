@@ -370,17 +370,14 @@ func audited(cp *lodiav1alpha1.ControlPlane) bool {
 // (https://github.com/kubernetes/kubernetes/blob/v1.38.0/plugin/pkg/admission/eventratelimit/apis/eventratelimit/validation/validation.go#L36-L38).
 // So a file with limits has a name of its own: an edit that takes away the limits alone leaves it to the replicas of the older template.
 func admissionConfig(cp *lodiav1alpha1.ControlPlane) string {
+	admission := ptr.Deref(cp.Spec.APIServer, lodiav1alpha1.APIServer{}).Admission
 	switch {
-	case limitsEvents(cp):
+	case len(admission.EventRateLimit.Limits) > 0:
 		return "admission-config"
-	case cp.Spec.APIServer != nil && !reflect.ValueOf(cp.Spec.APIServer.Admission).IsZero():
+	case !reflect.ValueOf(admission).IsZero():
 		return "pod-security-config"
 	}
 	return ""
-}
-
-func limitsEvents(cp *lodiav1alpha1.ControlPlane) bool {
-	return cp.Spec.APIServer != nil && len(cp.Spec.APIServer.Admission.EventRateLimit.Limits) > 0
 }
 
 // optionalFiles are the ConfigMaps of the API server that only some specs have.
@@ -486,7 +483,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 	if admissionConfig(cp) != "" {
 		flags["admission-control-config-file"] = "/etc/lodia/admission-config/" + admissionConfigFile
 	}
-	if limitsEvents(cp) {
+	if len(settings.Admission.EventRateLimit.Limits) > 0 {
 		flags["enable-admission-plugins"] += "," + admissionconfig.EventRateLimit
 	}
 	gates := map[string]bool{}

@@ -114,8 +114,7 @@ func TestAuditOnKind(t *testing.T) {
 		}).
 		Assess("its admission configuration limits core Events alone and holds the pods of every namespace without a label but kube-system", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			onlyCoreEventsOfAFloodAreRefused(ctx, t, access)
-			onlyALabelLetsAPrivilegedPodIn(ctx, t, access)
-			thePodsOfKubeSystemComeBack(ctx, t, access)
+			onlyALabelOrKubeSystemLetsAPrivilegedPodIn(ctx, t, access)
 			return ctx
 		}).
 		Assess("an edit of the policy that takes admission away rolls the API server, and the next request is recorded by the new policy", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {

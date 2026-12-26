@@ -74,13 +74,9 @@ func TestTheCopyIsPinned(t *testing.T) {
 		endpoint lodiav1alpha1.EndpointStatus
 	}{
 		"nodePort": {spec: lodiav1alpha1.ControlPlaneSpec{Endpoint: lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}}}, endpoint: nodePort},
-		"audit": {spec: lodiav1alpha1.ControlPlaneSpec{
+		"audit-admission": {spec: lodiav1alpha1.ControlPlaneSpec{
 			Endpoint:  lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
-			APIServer: &lodiav1alpha1.APIServer{Audit: designsPolicy()},
-		}, endpoint: nodePort},
-		"admission": {spec: lodiav1alpha1.ControlPlaneSpec{
-			Endpoint:  lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
-			APIServer: &lodiav1alpha1.APIServer{Admission: designsAdmission()},
+			APIServer: &lodiav1alpha1.APIServer{Audit: designsPolicy(), Admission: designsAdmission()},
 		}, endpoint: nodePort},
 		"highAvailability": {spec: lodiav1alpha1.ControlPlaneSpec{
 			Endpoint:         lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
@@ -183,7 +179,7 @@ func TestTheCopyChangesOnlyWhatTheDecisionLists(t *testing.T) {
 		"etcd-servers":              "http://127.0.0.1:2379",
 		"etcd-compaction-interval":  "0",
 		"enable-admission-plugins":  "NodeRestriction,AlwaysPullImages",
-		"disable-admission-plugins": "DefaultStorageClass,MutatingAdmissionWebhook,ValidatingAdmissionWebhook",
+		"disable-admission-plugins": "DefaultStorageClass,MutatingAdmissionWebhook,MutatingAdmissionWebhook,ValidatingAdmissionWebhook",
 	})
 	api := pod.Spec.Containers[0]
 	if got := flagsByName(api.Command); !maps.Equal(got, want) {

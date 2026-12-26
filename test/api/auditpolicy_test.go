@@ -5,8 +5,8 @@ package api
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -19,8 +19,6 @@ import (
 	"testing"
 
 	"golang.org/x/mod/modfile"
-	"k8s.io/apimachinery/pkg/runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/auditpolicy"
@@ -36,11 +34,10 @@ var programsDir string
 
 var loaders = map[string]struct {
 	requires []string
-	paths    int
 	programs func() (map[string]string, error)
 }{
-	"auditpolicy":     {[]string{"k8s.io/apiserver"}, 13, programs("auditpolicy")},
-	"admissionconfig": {[]string{"k8s.io/apimachinery", "k8s.io/apiserver", "k8s.io/kubernetes", "k8s.io/pod-security-admission"}, 13, programs("admissionconfig")},
+	"auditpolicy":     {[]string{"k8s.io/apiserver"}, programs("auditpolicy")},
+	"admissionconfig": {[]string{"k8s.io/apimachinery", "k8s.io/apiserver", "k8s.io/kubernetes", "k8s.io/pod-security-admission"}, programs("admissionconfig")},
 }
 
 func programs(loader string) func() (map[string]string, error) {
@@ -51,21 +48,12 @@ func programs(loader string) func() (map[string]string, error) {
 			build := exec.Command("go", "build", "-o", program, ".")
 			build.Dir = filepath.Join("..", loader, minor)
 			if output, err := build.CombinedOutput(); err != nil {
-				return nil, &buildError{loader: loader, minor: minor, output: string(output), err: err}
+				return nil, fmt.Errorf("build the program of test/%s/%s: %w\n%s", loader, minor, err, output)
 			}
 			out[minor] = program
 		}
 		return out, nil
 	})
-}
-
-type buildError struct {
-	loader, minor, output string
-	err                   error
-}
-
-func (e *buildError) Error() string {
-	return "build the program of test/" + e.loader + "/" + e.minor + ": " + e.err.Error() + "\n" + e.output
 }
 
 func built(t *testing.T, loader string) map[string]string {
@@ -199,7 +187,7 @@ func TestThePathsEveryMinorHasAreThoseTheirKindsAgreeOnLessMetadata(t *testing.T
 	}
 }
 
-func expectThePathsEveryMinorHas(t *testing.T, loader string, ours map[string]string) {
+func expectThePathsEveryMinorHas(t *testing.T, loader string, count int, ours map[string]string) {
 	t.Helper()
 	byMinor := map[string]map[string]string{}
 	for minor, program := range built(t, loader) {
@@ -213,7 +201,7 @@ func expectThePathsEveryMinorHas(t *testing.T, loader string, ours map[string]st
 		t.Fatalf("the paths come from %v, want %v", got, versions.Minors())
 	}
 	theirs := common(byMinor)
-	if count := loaders[loader].paths; len(theirs) != count {
+	if len(theirs) != count {
 		t.Errorf("the minors share %d paths, the copy was written for %d: %v", len(theirs), count, theirs)
 	}
 	if !maps.Equal(ours, theirs) {
@@ -233,7 +221,7 @@ func expectThePathsEveryMinorHas(t *testing.T, loader string, ours map[string]st
 func TestLodiasAuditPolicyHasThePathsEveryMinorHas(t *testing.T) {
 	ours := map[string]string{}
 	paths(reflect.TypeFor[lodiav1alpha1.AuditPolicy](), "", ours)
-	expectThePathsEveryMinorHas(t, "auditpolicy", ours)
+	expectThePathsEveryMinorHas(t, "auditpolicy", 13, ours)
 }
 
 type auditCase struct {
@@ -301,16 +289,8 @@ func TestEveryMinorLoadsWhatTheSchemaAdmitsAsTheSameRulesAndRefusesTheRest(t *te
 	for i, c := range cases {
 		obj := example(t, "controlplane-single.yaml", "differential")
 		set(t, obj, map[string]any{"policy": c.policy}, "spec", "apiServer", "audit")
-		sent := obj.DeepCopy()
-		admitted[i] = k8s.Create(context.Background(), obj, client.DryRunAll) == nil
-		if !admitted[i] {
-			obj = sent
-		}
-		var cp lodiav1alpha1.ControlPlane
-		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, &cp); err != nil {
-			t.Fatalf("%s: %v", c.name, err)
-		}
-		file, err := auditpolicy.File(cp.Spec.APIServer.Audit.Policy)
+		obj, admitted[i] = dryRun(obj)
+		file, err := auditpolicy.File(typedSpec(t, obj).APIServer.Audit.Policy)
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}

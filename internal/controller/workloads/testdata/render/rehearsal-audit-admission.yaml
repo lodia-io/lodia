@@ -27,6 +27,7 @@ spec:
     - --advertise-address=192.0.2.11
     - --allow-privileged=true
     - --api-audiences=https://kubernetes.default.svc.cluster.local
+    - --audit-policy-file=/etc/lodia/audit-policy/audit-policy.json
     - --authentication-config=/etc/lodia/authentication/authentication-config.yaml
     - --authorization-mode=Node,RBAC
     - --client-ca-file=/etc/lodia/client-ca/ca.crt
@@ -121,6 +122,9 @@ spec:
       name: konnectivity-socket
     - mountPath: /run/signer
       name: signer-socket
+    - mountPath: /etc/lodia/audit-policy
+      name: audit-policy
+      readOnly: true
     - mountPath: /etc/lodia/admission-config
       name: admission-config
       readOnly: true
@@ -335,6 +339,9 @@ spec:
     name: konnectivity-socket
   - emptyDir: {}
     name: signer-socket
+  - configMap:
+      name: dev-audit-policy
+    name: audit-policy
   - configMap:
       name: dev-admission-config
     name: admission-config

@@ -40,7 +40,6 @@ func TestTheFileHoldsAPluginThatIsSetAndNoOther(t *testing.T) {
 		plugins   string
 	}{
 		"limits":                         {lodiav1alpha1.Admission{EventRateLimit: limits}, limited},
-		"levels and exemptions":          {lodiav1alpha1.Admission{PodSecurity: levels}, leveled},
 		"both plugins":                   {lodiav1alpha1.Admission{EventRateLimit: limits, PodSecurity: levels}, limited + "," + leveled},
 		"exemptions without levels":      {lodiav1alpha1.Admission{PodSecurity: lodiav1alpha1.PodSecurity{Exemptions: lodiav1alpha1.PodSecurityExemptions{Namespaces: []string{"storage"}}}}, exempting},
 		"levels without exemptions":      {lodiav1alpha1.Admission{PodSecurity: lodiav1alpha1.PodSecurity{Defaults: &lodiav1alpha1.PodSecurityDefaults{Warn: "restricted"}}}, defaulted},

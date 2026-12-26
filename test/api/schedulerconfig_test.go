@@ -25,7 +25,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/version"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/discovery"
@@ -373,16 +372,8 @@ func TestEveryMinorLoadsWhatTheSchemaAdmitsAsTheStrategyItHoldsAndRefusesTheRest
 		t.Run(c.name, func(t *testing.T) {
 			obj := example(t, "controlplane-single.yaml", "differential")
 			set(t, obj, c.fit, "spec", "scheduler", "nodeResourcesFit")
-			sent := obj.DeepCopy()
-			admitted := k8s.Create(context.Background(), obj, client.DryRunAll) == nil
-			if !admitted {
-				obj = sent
-			}
-			var cp lodiav1alpha1.ControlPlane
-			if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, &cp); err != nil {
-				t.Fatal(err)
-			}
-			data, err := schedulerconfig.File(kubeconfig, cp.Spec.Scheduler.NodeResourcesFit)
+			obj, admitted := dryRun(obj)
+			data, err := schedulerconfig.File(kubeconfig, typedSpec(t, obj).Scheduler.NodeResourcesFit)
 			if err != nil {
 				t.Fatal(err)
 			}

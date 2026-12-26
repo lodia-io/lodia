@@ -4,17 +4,12 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"reflect"
 	"strings"
 	"testing"
-
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/admissionconfig"
@@ -32,7 +27,7 @@ func TestLodiasAdmissionHasThePathsEveryMinorHas(t *testing.T) {
 		}
 		ours[path] = kind
 	}
-	expectThePathsEveryMinorHas(t, "admissionconfig", ours)
+	expectThePathsEveryMinorHas(t, "admissionconfig", 13, ours)
 }
 
 type admissionCase struct {
@@ -57,13 +52,7 @@ func admissionCases() []admissionCase {
 	exempt := func(field string, names ...any) map[string]any {
 		return podSecurity(map[string]any{"exemptions": map[string]any{field: append([]any{}, names...)}})
 	}
-	numbered := func(n int) []any {
-		var out []any
-		for i := range n {
-			out = append(out, fmt.Sprintf("n%d", i))
-		}
-		return out
-	}
+	numbered := func(n int) []any { return repeated(n, func(i int) any { return fmt.Sprintf("n%d", i) }) }
 	out := []admissionCase{
 		{"nothing", map[string]any{}, true},
 		{"no limits", limits(), false},
@@ -141,19 +130,9 @@ func TestEveryMinorLoadsTheAdmissionTheSchemaAdmitsAsItStandsAndRefusesTheRestBe
 	admitted, files := make([]bool, len(cases)), make([]string, len(cases))
 	for i, c := range cases {
 		obj := example(t, "controlplane-single.yaml", "admission")
-		if err := unstructured.SetNestedField(obj.Object, c.admission, "spec", "apiServer", "admission"); err != nil {
-			t.Fatal(err)
-		}
-		sent := obj.DeepCopy()
-		admitted[i] = k8s.Create(context.Background(), obj, client.DryRunAll) == nil
-		if !admitted[i] {
-			obj = sent
-		}
-		var cp lodiav1alpha1.ControlPlane
-		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, &cp); err != nil {
-			t.Fatalf("%s: %v", c.name, err)
-		}
-		file, err := admissionconfig.File(cp.Spec.APIServer.Admission)
+		set(t, obj, c.admission, "spec", "apiServer", "admission")
+		obj, admitted[i] = dryRun(obj)
+		file, err := admissionconfig.File(typedSpec(t, obj).APIServer.Admission)
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}

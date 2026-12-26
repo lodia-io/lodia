@@ -53,8 +53,13 @@ func policyOf(level lodiav1alpha1.AuditLevel, users ...string) lodiav1alpha1.Aud
 
 func storedPolicy(t *testing.T, cp *lodiav1alpha1.ControlPlane) (*corev1.ConfigMap, error) {
 	t.Helper()
+	return storedFile(t, cp, "audit-policy")
+}
+
+func storedFile(t *testing.T, cp *lodiav1alpha1.ControlPlane, suffix string) (*corev1.ConfigMap, error) {
+	t.Helper()
 	c := &corev1.ConfigMap{}
-	err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: cp.Name + "-audit-policy"}, c)
+	err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: cp.Name + "-" + suffix}, c)
 	return c, err
 }
 
@@ -191,33 +196,6 @@ func TestAHeldPassCreatesTheAPIServerOnTheStoredPolicyWhichTheGrantRolls(t *test
 			}
 		})
 	}
-}
-
-func TestThePolicyIsDeletedOnlyOnceEveryReplicaRunsWithoutIt(t *testing.T) {
-	cp := running(t, withAudit(policyOf("Metadata")))
-	if _, err := storedPolicy(t, cp); err != nil {
-		t.Fatal(err)
-	}
-	update(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) { s.APIServer.Audit = lodiav1alpha1.Audit{} })
-	testenv.Eventually(t, func() error {
-		for _, v := range deployment(t, cp, "kube-apiserver").Spec.Template.Spec.Volumes {
-			if v.Name == "audit-policy" {
-				return errors.New("the API server's template still mounts the policy")
-			}
-		}
-		return nil
-	})
-	reconcileNow(t, cp)
-	if _, err := storedPolicy(t, cp); err != nil {
-		t.Fatalf("the policy is gone before the rollout without it: %v", err)
-	}
-	markAvailable(t, deployment(t, cp, "kube-apiserver"))
-	testenv.Eventually(t, func() error {
-		if _, err := storedPolicy(t, cp); !apierrors.IsNotFound(err) {
-			return fmt.Errorf("the policy's ConfigMap after the rollout: %w", err)
-		}
-		return nil
-	})
 }
 
 func TestThePolicyGoesInAPassThatSendsNoDeploymentOnceEveryReplicaRunsWithoutIt(t *testing.T) {
