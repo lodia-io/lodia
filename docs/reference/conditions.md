@@ -45,9 +45,9 @@ It covers neither the nodes nor these, so watch them too:
 | `Progressing` | something is being replaced; while it is false, its reason says what waits or what failed |
 | `Rehearsed` | the last [rehearsal](../concepts/rehearsed-upgrades.md) of an upgrade went well |
 
-A `Backup`, a `KubeconfigRequest` and a `CredentialRotation` have a `Ready` of their own, which is true once the work is done.
+A `Backup`, a `KubeconfigRequest` and a `CredentialRotation` have a `Ready` of their own, true once the work is done.
 A `ComponentCredential`'s is true while its token works, as last seen.
-A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy stays, `Ready`'s message names a cluster that still needs it.
+A `Backup` being deleted with its copy has `CopyDeleted`; where the copy stays, `Ready`'s message names a cluster that still needs it.
 
 ## Reasons that several conditions share
 
@@ -65,18 +65,18 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | `WaitingForCertificates` | See `CertificatesReady`. |
 | `WaitingForDatastore` | See `DatastoreReady`. |
 | `WaitingForAPIServer` | See `APIServerReady`. |
-| `WaitingForAccess` | See `AccessReady`, or the cluster's API does not answer Lodia. |
+| `WaitingForAccess` | See `AccessReady`, or the message: the cluster's API does not answer Lodia, or a write to the management cluster fails. |
 | `WaitingForTarget` | Lodia has not allowed the first start yet. If this stays, `Progressing` names a version this release does not run. |
 | `WaitingForBackup` | The restore waits for its `Backup`. If there is none, or the message says so, create the cluster again from another. |
 | `DatastoreClassNotFound` | The class does not exist, or none is marked as default. A running etcd goes on. |
 | `SecretNotFound` | The Secret with the bucket's credentials is gone. Put it back. |
 | `NoBackupStore` | The class has [no bucket](../install/backups.md), so nothing is saved. |
 | `RestoreFailed` | This `Backup` cannot be restored as it is. Do as the message says, mostly create the cluster again from another. |
-| `CAMissing` | [A CA key is lost](../runbooks/ca-key.md), and nothing that it signs is renewed. |
+| `CAMissing` | [A CA key is lost](../runbooks/ca-key.md), and nothing it signs is renewed. |
 | `Failed` | A change stopped. Mend what the message quotes, and it goes on. A failed `Backup` stays failed: create another. |
 | `Completed` | It is done. |
 | `Issued` | It is valid. |
-| `ControlPlaneNotFound` | The cluster that this object names does not exist, or is not the one it was made for. |
+| `ControlPlaneNotFound` | The cluster this object names does not exist, or is not the one it was made for. |
 | `PolicyNotEnforced` | Lodia's admission policies were missing or only seconds old. Create the object again. |
 
 ## CertificatesReady and CAValidityAcceptable
@@ -87,7 +87,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | `CAExpired` | A CA has ended. [Rotate](../guides/rotate-credentials.md#when-the-nodes-have-to-join-again) the client CA and join the nodes again; for another see [its section](../runbooks/ca-key.md#without-a-copy). |
 | `SecretsControlledElsewhere` | As `ObjectsControlledElsewhere`, for Secrets: nothing is renewed meanwhile. |
 | `SecretUnreadable` | The encryption key or the ServiceAccount key [is lost or damaged](../runbooks/ca-key.md). |
-| `SecretsExist` | A cluster from a `Backup` takes over no Secret that it does not own. Before its first start, delete those the message names. Later, [put them back](../runbooks/ca-key.md#put-a-secret-back): without them its nodes are cut off. |
+| `SecretsExist` | A cluster from a `Backup` takes over no Secret it does not own. Before its first start, delete those the message names. Later, [put them back](../runbooks/ca-key.md#put-a-secret-back): without them its nodes are cut off. |
 | `Valid` | No CA ends within a year. |
 | `CAExpiring` | A CA ends within a year. [Rotate](../guides/rotate-credentials.md) the client CA; for another see [its section](../runbooks/ca-key.md#without-a-copy). |
 
@@ -105,7 +105,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | `Provisioning` | etcd is being made, or the message names what it lacks, such as [a certificate](../operate/troubleshooting.md#a-certificate-of-etcd-is-gone). If this stays, read the events and logs of its pods and of etcd-druid. |
 | `QuorumLost` | [Too few members work](../runbooks/etcd-quorum.md), so the API is down. A single member comes back by itself once its bucket answers. |
 | `MemberRestored` | A member lost its data, and the newest writes are gone, or all if the message says it started empty. [See that the rest restarted](../runbooks/etcd-quorum.md#4-after-a-restore-see-that-the-rest-restarted), or [replace the cluster](../guides/replace.md). |
-| `VolumesExist` | Disks that belong to another UID are in the way. If the management cluster was restored, they hold this cluster's data: keep them, and restore [its etcd](../operate/ca-keys.md#the-management-cluster-itself). If they are an earlier cluster's and unneeded, [delete them](../guides/delete.md#what-happens-to-the-data). |
+| `VolumesExist` | Disks of another UID are in the way. If the management cluster was restored, they hold this cluster's data: keep them, and restore [its etcd](../operate/ca-keys.md#the-management-cluster-itself). If they are an earlier cluster's and unneeded, [delete them](../guides/delete.md#what-happens-to-the-data). |
 | `DatastoreClassAmbiguous` | Several classes are marked as the default. Leave the mark on one. |
 | `Restoring` | The `Backup` is being copied in. |
 | `BackupNotFound` | This namespace has no such `Backup`. Create the cluster again with the right name. |
@@ -181,7 +181,7 @@ A `Backup` that is being deleted with its copy has `CopyDeleted`; where the copy
 | `Idle` | Nothing changes or waits. |
 | `RollingOut` | Pods are being replaced or are missing: the message says whose, and what waits for etcd's. If this stays, read their events. |
 | `Upgrading` | The Kubernetes version is changing: the message says how far, and what a release waits for. |
-| `Maintaining` | A change that Lodia started is under way or being watched. |
+| `Maintaining` | A change Lodia started is under way or being watched. |
 | `WaitingForWindow` | A change waits for [the window](../guides/upgrade-kubernetes.md#maintenance-windows). |
 | `WaitingForReady` | A change waits until Lodia knows whether the cluster is `Ready`. |
 | `FleetLimit` | A change waits its turn behind [other clusters](../install/upgrade.md#how-it-reaches-your-clusters). |
