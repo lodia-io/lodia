@@ -8,6 +8,7 @@ paths:
   - "hack/sitelinks/**"
   - "test/docs/**"
   - "test/e2e/README.md"
+  - "RELEASE.md"
 ---
 
 # The documentation
@@ -26,6 +27,7 @@ paths:
 - A block or a list inside a list item is indented by four spaces: with fewer the site ends the list there, which GitHub does not show.
   A list item with no blank line above it continues a list that an item at its indent or a lower one began since the last blank line or heading, or follows a heading that it reaches: else the site runs it into the paragraph or block above.
 - Links inside the repository are relative, as GitHub reads them; run `make site` after a change to a page, a heading or a link.
+  Those of `RELEASE.md` are absolute: it goes into the description of a pull request, where a relative one leads nowhere.
 - `context7.json` says which pages [Context7](https://context7.com/docs/library-owners) gives to coding agents, and the rules that they get with them.
   A rule there repeats what a page says, so change both.
 - `docs/getting-started.md` is run every night as it is written, at the newest release: its commands are `sh` blocks and its manifests `yaml` blocks that start a line, which `test/gettingstarted` holds.

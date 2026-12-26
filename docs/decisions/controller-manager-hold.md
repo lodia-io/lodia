@@ -52,7 +52,7 @@ A node is silent once its lease has not changed for 20 seconds by the operator's
 - A hold stops new ReplicaSets, garbage collection and the certificates of nodes that join.
   The hold itself takes nothing from `Ready`.
 - The timings change only together.
-  They are constants in `internal/contract`, the schema refuses the flags, and the operator refuses settings that break the margin.
+  The controller manager's are constants in `internal/contract`, Health's are [settings](../reference/configuration.md#clusters) (`health.*`), and the operator refuses any that break the margin.
 - The clock is in memory, and a failed list of the leases starts it again, keeps a hold and begins none.
   So a hold can come too late when the operator fails over during a cut, or a read hangs in its first half minute.
 - Health has a hundred workers each for probes and for nodes.

@@ -103,7 +103,7 @@ If nothing leaked, skip steps 2 and 3, and with a grace period join the nodes [d
 
 [Copy the CA keys](../operate/ca-keys.md) again.
 
-Meanwhile, leave the Secret `<cluster>-cakey-client-next` alone: without it the nodes are cut off.
+Meanwhile, leave the Secret `<cluster>-cakey-client-next` alone: its loss can cut the nodes off.
 
 ## What cannot be rotated yet
 

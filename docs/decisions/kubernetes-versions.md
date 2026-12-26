@@ -32,7 +32,7 @@ Decided 2026-10-25.
 - A new minor is a release of Lodia: a row in the table, modules under `test/auditpolicy` and `test/schedulerconfig`, and a job in `nightly.yml`, which the tests ask for.
   The tests ask too that the examples of the docs move to it; the one on the front page of lodia.io moves by hand.
   Before that the gates have to pass on it, which nothing asks for: they run on the minor of the node image that the `Makefile` names (`E2E_NODE_IMAGE`).
-  The upgrade gates and two more tests name their versions themselves, so those move by hand (`grep -rn '"v1\.' test/e2e`).
+  The upgrade gates and `workloads_test.go` name their versions themselves, so those move by hand (`grep -rn '"v1\.' test/e2e`).
 - The lists of refused flags in `api/v1alpha1/controlplane_types.go` are held against a new minor's flags by hand, too.
 - The envtest suites run on the newest minor (`ENVTEST_K8S_VERSION` in the `Makefile`).
   On the oldest one of a management cluster run the tests of the API (`ENVTEST_OLDEST_K8S_VERSION`) and, every night, the conformance suite.
