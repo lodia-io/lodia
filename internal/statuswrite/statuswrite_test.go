@@ -546,7 +546,7 @@ func TestAMessagePastTheAPIsBoundIsCutBetweenRunesAndTheSamePassAgainSendsNothin
 		name, message, want string
 	}{
 		{"at the bound", strings.Repeat("é", bound), strings.Repeat("é", bound)},
-		{"past the bound", strings.Repeat("é", bound+1), strings.Repeat("é", bound)},
+		{"past the bound", strings.Repeat("é", bound+1), strings.Repeat("é", bound-1) + "…"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp := controlPlane(t, namespace(t))

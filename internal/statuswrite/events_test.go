@@ -182,8 +182,8 @@ func TestTheNoteIsTheMessageCutBeforeTheRuneAcrossItsLimit(t *testing.T) {
 	ns := namespace(t)
 	cp := controlPlane(t, ns)
 	prefix := "100% of %s replicas: "
-	message := prefix + strings.Repeat("a", 1023-len(prefix)) + "€" + strings.Repeat("b", 32768-1026)
-	if len(message) != 32768 || strings.Index(message, "€") != 1023 {
+	message := prefix + strings.Repeat("a", 1020-len(prefix)) + "€" + strings.Repeat("b", 32768-1023)
+	if len(message) != 32768 || strings.Index(message, "€") != 1020 {
 		t.Fatalf("the message is %d bytes with € at %d", len(message), strings.Index(message, "€"))
 	}
 	unavailable := reported(lodiav1alpha1.ConditionReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable)
@@ -198,7 +198,7 @@ func TestTheNoteIsTheMessageCutBeforeTheRuneAcrossItsLimit(t *testing.T) {
 		}
 		return nil
 	})
-	if want := message[:1023]; got[0].Note != want {
+	if want := message[:1020] + "…"; got[0].Note != want {
 		t.Errorf("the note is %d bytes ending %q, want %d ending %q", len(got[0].Note), got[0].Note[max(0, len(got[0].Note)-8):], len(want), want[len(want)-8:])
 	}
 }
@@ -216,8 +216,8 @@ func TestAnASCIINoteIsCutAtItsLimit(t *testing.T) {
 		}
 		return nil
 	})
-	if got[0].Note != message[:1024] {
-		t.Errorf("the note is %d bytes, want 1024", len(got[0].Note))
+	if want := message[:1021] + "…"; got[0].Note != want {
+		t.Errorf("the note is %d bytes ending %q, want %d ending %q", len(got[0].Note), got[0].Note[max(0, len(got[0].Note)-8):], len(want), want[len(want)-8:])
 	}
 }
 
