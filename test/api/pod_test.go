@@ -23,17 +23,17 @@ import (
 )
 
 const (
-	labelName      = "a key must be a label's name"
+	labelName      = "a key must be a label name"
 	labelValue     = "must be a label's value"
 	withoutKey     = "a toleration without a key has operator Exists"
 	noExecute      = "tolerationSeconds is set only with effect NoExecute"
 	existsNoValue  = "a toleration with operator Exists has no value"
-	tolerationKey  = "must be a label's name"
+	tolerationKey  = "must be a label name"
 	subdomain      = "must be a lowercase DNS subdomain"
 	resourceNames  = "a control plane container takes cpu, memory and ephemeral-storage alone"
 	negative       = "a quantity cannot be negative"
 	aboveLimit     = "a request cannot exceed its limit"
-	needsLimit     = "a memory or ephemeral-storage request needs a limit of the same name"
+	needsLimit     = "a memory or ephemeral-storage request needs a limit beside it"
 	storageAbove0  = "an ephemeral-storage limit must be above zero"
 	unsupportedOp  = `supported values: "Equal", "Exists"`
 	unsupportedEff = `supported values: "NoSchedule", "PreferNoSchedule", "NoExecute"`

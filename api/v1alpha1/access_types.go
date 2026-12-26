@@ -119,7 +119,7 @@ type KubeconfigRequestStatus struct {
 // A ControlPlane with spec.restoreFrom gets no token until its restore is complete, it is released and no ControlPlane with the Backup's source UID exists in the namespace.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:validation:XValidation:rule="self.metadata.name.matches('^[a-z]([-a-z0-9]{0,30}[a-z0-9])?[.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')",message="the name is the ControlPlane's name, a dot and the component's name, a DNS label"
+// +kubebuilder:validation:XValidation:rule="self.metadata.name.matches('^[a-z]([-a-z0-9]{0,30}[a-z0-9])?[.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')",message="the name must be <ControlPlane>.<component>, such as prod-eu.cluster-autoscaler, with no other dot"
 // +kubebuilder:printcolumn:name="Access",type=string,JSONPath=".spec.access"
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].status"
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].reason"
@@ -318,7 +318,7 @@ type StoreSecretFields struct {
 // Lodia keeps what was asked in its own Secrets, so a replacement that has started runs to its end whatever becomes of the object.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:validation:XValidation:rule="self.spec == oldSelf.spec || !(has(oldSelf.status) && has(oldSelf.status.conditions) && oldSelf.status.conditions.exists(c, c.type == 'Ready' && (c.status == 'True' || c.reason in ['Completing', 'ControlPlaneNotFound', 'PolicyNotEnforced', 'RecordLost', 'RotationInProgress'])))",message="spec cannot change once Ready is True or its reason is Completing, ControlPlaneNotFound, PolicyNotEnforced, RecordLost or RotationInProgress",fieldPath=".spec"
+// +kubebuilder:validation:XValidation:rule="self.spec == oldSelf.spec || !(has(oldSelf.status) && has(oldSelf.status.conditions) && oldSelf.status.conditions.exists(c, c.type == 'Ready' && (c.status == 'True' || c.reason in ['Completing', 'ControlPlaneNotFound', 'PolicyNotEnforced', 'RecordLost', 'RotationInProgress'])))",message="spec can no longer change, and Ready says why; another rotation needs a new CredentialRotation",fieldPath=".spec"
 // +kubebuilder:printcolumn:name="ControlPlane",type=string,JSONPath=".spec.controlPlaneRef.name"
 // +kubebuilder:printcolumn:name="Credential",type=string,JSONPath=".spec.credential"
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].status"

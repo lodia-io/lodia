@@ -15,7 +15,7 @@ import (
 func TestAComponentCredentialIsNamedAfterItsControlPlaneAndComponent(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
-	const refused = "the name is the ControlPlane's name, a dot and the component's name, a DNS label"
+	const refused = "the name must be <ControlPlane>.<component>"
 	for _, c := range []struct{ name, want string }{
 		{"prod.ccm", ""},
 		{"prod-2.ccm", ""},

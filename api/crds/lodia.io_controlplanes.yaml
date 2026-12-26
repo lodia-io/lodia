@@ -110,9 +110,8 @@ spec:
                         pattern: ^v0\.[0-9]+\.[0-9]+$
                         type: string
                         x-kubernetes-validations:
-                        - message: 'konnectivity is at least v0.34.0: an earlier release
-                            either exits on --lease-namespace or serves no ready backends
-                            for the API server''s gate to count'
+                        - message: 'must be at least v0.34.0: Lodia cannot run an
+                            earlier konnectivity-server'
                           rule: '!self.matches(''^v0[.][0-9]+[.][0-9]+$'') || int(self.split(''.'')[1])
                             >= 34'
                     type: object
@@ -363,10 +362,9 @@ spec:
                         - rules
                         type: object
                         x-kubernetes-validations:
-                        - message: the rules hold at most 160 entries in all, each
-                            user, user group, verb, namespace, non-resource URL, group
-                            of resources, resource and resource name counting one,
-                            so that the policy's file fits a ConfigMap
+                        - message: the rules may hold at most 160 entries in all,
+                            counting each user, user group, verb, namespace, URL,
+                            API group, resource and resource name
                           rule: 'self.rules.map(r, (has(r.users) ? size(r.users) :
                             0) + (has(r.userGroups) ? size(r.userGroups) : 0) + (has(r.verbs)
                             ? size(r.verbs) : 0) + (has(r.namespaces) ? size(r.namespaces)
@@ -784,46 +782,37 @@ spec:
                     - name
                     x-kubernetes-list-type: map
                     x-kubernetes-validations:
-                    - message: 'a name must be a flag''s name as the component spells
-                        it: lowercase letters and digits in words joined by single
-                        dashes'
+                    - message: a name must be a flag's name without its leading dashes,
+                        such as logging-format
                       rule: self.all(a, a.name.matches('^[a-z0-9]+(-[a-z0-9]+)*$'))
-                    - message: disable-admission-plugins is plugin names of letters
-                        and digits joined by commas, and nothing else, since kube-apiserver
-                        reads it as CSV
+                    - message: disable-admission-plugins must be plugin names joined
+                        by commas, without spaces
                       rule: self.all(a, a.name != 'disable-admission-plugins' || a.value.matches('^[A-Za-z0-9]+(,[A-Za-z0-9]+)*$'))
                     - message: disable-admission-plugins cannot name NodeRestriction,
                         which Lodia enables
                       rule: self.all(a, a.name != 'disable-admission-plugins' || !a.value.matches('(^|,)NodeRestriction(,|$)'))
-                    - message: api-audiences is audiences joined by commas, none empty
-                        and none holding a quote or a blank, since kube-apiserver
-                        reads it as CSV
+                    - message: api-audiences must be audiences joined by commas, without
+                        spaces, quotes or an empty one
                       rule: self.all(a, a.name != 'api-audiences' || a.value.matches(r'^[^,\x22\s]+(,[^,\x22\s]+)*$'))
-                    - message: 'service-account-max-token-expiration is a duration
-                        as Go prints it, without its zero units: hours, then minutes
-                        and seconds under 60, as 720h or 1h30m'
+                    - message: 'service-account-max-token-expiration must be written
+                        as 720h or 1h30m: hours, then minutes and seconds below 60,
+                        without a part that is zero'
                       rule: self.all(a, a.name != 'service-account-max-token-expiration'
                         || size(a.value) > 0 && a.value.matches('^([1-9][0-9]*h)?([1-9]m|[1-5][0-9]m)?([1-9]s|[1-5][0-9]s)?$'))
-                    - message: kube-apiserver refuses a service-account-max-token-expiration
-                        other than 0 under 1h, and one above 8760h, the longest token
-                        lodia-signer signs; 0 means 8760h, so leave the flag out instead
+                    - message: service-account-max-token-expiration must be from 1h
+                        to 8760h; without the flag it is 8760h
                       rule: self.all(a, a.name != 'service-account-max-token-expiration'
                         || duration(a.value) >= duration('1h') && duration(a.value)
                         <= duration('8760h'))
-                    - message: event-ttl is a duration as Go's time.ParseDuration
-                        reads it, such as 1h30m0s or 3600s
+                    - message: event-ttl must be a duration such as 2h or 90m
                       rule: self.all(a, a.name != 'event-ttl' || a.value.matches('^[-+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$'))
-                    - message: 'event-ttl is at least 1h, kube-apiserver''s default:
-                        with 0 Events never expire and fill the tenant''s etcd to
-                        its quota, and an Event''s lease that expires during a restore
-                        through deltas aborts it or drops a write (etcd-backup-restore#1045,
-                        #1046)'
+                    - message: 'event-ttl must be at least 1h: Events that expire
+                        sooner can break a restore, and with 0 they never expire and
+                        fill etcd'
                       rule: self.all(a, a.name != 'event-ttl' || duration(a.value)
                         >= duration('1h'))
-                    - message: runtime-config is pairs of an API or api/all, api/ga,
-                        api/beta or api/alpha and true or false, joined by commas,
-                        and nothing else, since kube-apiserver trims spaces and reads
-                        an empty value, 1 and t as true
+                    - message: runtime-config must be pairs of an API and true or
+                        false, joined by commas without spaces, such as coordination.k8s.io/v1beta1=true,api/alpha=false
                       rule: self.all(a, a.name != 'runtime-config' || a.value.matches('^[a-z0-9]([-a-z0-9.]*[a-z0-9])?(/[a-z0-9]([-a-z0-9.]*[a-z0-9])?){0,2}=(true|false)(,[a-z0-9]([-a-z0-9.]*[a-z0-9])?(/[a-z0-9]([-a-z0-9.]*[a-z0-9])?){0,2}=(true|false))*$'))
                     - message: 'runtime-config cannot turn off api/all, api/ga, or
                         a group version Lodia''s controllers use or a resource of
@@ -845,30 +834,24 @@ spec:
                     maxProperties: 64
                     type: object
                     x-kubernetes-validations:
-                    - message: kube-apiserver refuses service-account-signing-endpoint,
-                        which Lodia sets, without ExternalServiceAccountTokenSigner
+                    - message: 'ExternalServiceAccountTokenSigner must stay on: Lodia''s
+                        service-account-signing-endpoint needs it'
                       rule: '!(''ExternalServiceAccountTokenSigner'' in self) || self[''ExternalServiceAccountTokenSigner'']'
-                    - message: kube-apiserver refuses the egressSelectorType Lodia
-                        renders for an authenticator on cluster without StructuredAuthenticationConfigurationEgressSelector
+                    - message: 'StructuredAuthenticationConfigurationEgressSelector
+                        must stay on: the egressSelectorType that Lodia sets needs
+                        it'
                       rule: '!(''StructuredAuthenticationConfigurationEgressSelector''
                         in self) || self[''StructuredAuthenticationConfigurationEgressSelector'']'
-                    - message: 'Lodia turns UnknownVersionInteroperabilityProxy off:
-                        its proxy reaches no other replica here, and the etcd lease
-                        of 15 s that it keeps can expire during a restore through
-                        deltas, which aborts it or drops a write (etcd-backup-restore#1045,
-                        #1046)'
+                    - message: 'UnknownVersionInteroperabilityProxy must stay off:
+                        it reaches no other replica here, and its etcd lease can break
+                        a restore'
                       rule: '!(''UnknownVersionInteroperabilityProxy'' in self) ||
                         !self[''UnknownVersionInteroperabilityProxy'']'
-                    - message: 'a key must be a gate''s bare name, a capital letter
-                        then letters and digits, with no component prefix and no spaces:
-                        the component reads kube:<gate> and a name with spaces around
-                        it as the gate, which the rules that name a gate would miss'
+                    - message: 'a key must be a gate''s bare name, such as CoordinatedLeaderElection,
+                        without spaces or a prefix such as kube:'
                       rule: self.all(k, k.matches('^[A-Z][A-Za-z0-9]*$'))
-                    - message: 'AllAlpha and AllBeta are refused, true or false: each
-                        sets every alpha or beta gate the map does not name, a set
-                        that changes with every minor, true turning on gates that
-                        need an API kube-apiserver does not serve by default and AllBeta:
-                        false turning off those on by default; name each gate instead'
+                    - message: 'AllAlpha and AllBeta are refused, since the gates
+                        they set change with each minor version: name each gate instead'
                       rule: '!(''AllAlpha'' in self) && !(''AllBeta'' in self)'
                   replicas:
                     description: |-
@@ -923,9 +906,8 @@ spec:
                       rule: '!has(self.requests) || !has(self.limits) || self.requests.all(k,
                         !(k in self.limits) || quantity(string(self.requests[k])).compareTo(quantity(string(self.limits[k])))
                         <= 0)'
-                    - message: 'a memory or ephemeral-storage request needs a limit
-                        of the same name: it replaces the default''s request and limit
-                        together, and without a limit the container would have none'
+                    - message: a memory or ephemeral-storage request needs a limit
+                        beside it, or the container would have none
                       rule: '!has(self.requests) || self.requests.all(k, k == ''cpu''
                         || (has(self.limits) && k in self.limits))'
                     - message: 'an ephemeral-storage limit must be above zero: the
@@ -1002,37 +984,28 @@ spec:
                     - name
                     x-kubernetes-list-type: map
                     x-kubernetes-validations:
-                    - message: 'a name must be a flag''s name as the component spells
-                        it: lowercase letters and digits in words joined by single
-                        dashes'
+                    - message: a name must be a flag's name without its leading dashes,
+                        such as logging-format
                       rule: self.all(a, a.name.matches('^[a-z0-9]+(-[a-z0-9]+)*$'))
-                    - message: a node mask size is a positive decimal number without
-                        a sign or a leading zero, since kube-controller-manager reads
-                        024 as octal and 0 as unset
+                    - message: a node mask size must be a number such as 24, without
+                        a sign or a leading zero
                       rule: self.all(a, !(a.name in ['node-cidr-mask-size', 'node-cidr-mask-size-ipv4',
                         'node-cidr-mask-size-ipv6']) || a.value.matches('^[1-9][0-9]*$'))
-                    - message: 'node-cidr-mask-size-ipv4 is at most 32, the length
-                        of an IPv4 address: kube-controller-manager allocates no node
-                        range from a longer mask, and says nothing'
+                    - message: node-cidr-mask-size-ipv4 must be at most 32
                       rule: self.all(a, a.name != 'node-cidr-mask-size-ipv4' || int(a.value)
                         <= 32)
-                    - message: 'a node mask size is at most 128, the length of an
-                        IPv6 address: kube-controller-manager allocates no node range
-                        from a longer mask, and says nothing'
+                    - message: a node mask size must be at most 128
                       rule: self.all(a, !(a.name in ['node-cidr-mask-size', 'node-cidr-mask-size-ipv6'])
                         || int(a.value) <= 128)
-                    - message: controllers is names of controllers, each perhaps after
-                        a dash, or *, joined by commas, and nothing else, since kube-controller-manager
-                        reads it as CSV
+                    - message: controllers must be names joined by commas without
+                        spaces, each with or without a leading dash, such as *,-ttl-controller
                       rule: self.all(a, a.name != 'controllers' || a.value.matches('^([*]|-?[a-z0-9]+(-[a-z0-9]+)*)(,([*]|-?[a-z0-9]+(-[a-z0-9]+)*))*$'))
                     - message: 'controllers cannot turn off a controller nodes join
                         by: the CSR signer, the bootstrap signer, the token cleaner
                         and the root CA publisher'
                       rule: self.all(a, a.name != 'controllers' || !a.value.matches('(^|,)-(certificatesigningrequest-signing-controller|csrsigning|bootstrap-signer-controller|bootstrapsigner|token-cleaner-controller|tokencleaner|root-ca-certificate-publisher-controller|root-ca-cert-publisher)(,|$)'))
-                    - message: cluster-signing-duration is a duration as Go's time.ParseDuration
-                        reads it, at least 10m, the least certificates.k8s.io/v1 takes
-                        for a CSR's expirationSeconds, and at most 720h, the 30 days
-                        Lodia signs kubelet client certificates for without it
+                    - message: cluster-signing-duration must be from 10m to 720h,
+                        such as 168h
                       rule: self.all(a, a.name != 'cluster-signing-duration' || a.value.matches('^[-+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$')
                         && duration(a.value) >= duration('10m') && duration(a.value)
                         <= duration('720h'))
@@ -1045,16 +1018,11 @@ spec:
                     maxProperties: 64
                     type: object
                     x-kubernetes-validations:
-                    - message: 'a key must be a gate''s bare name, a capital letter
-                        then letters and digits, with no component prefix and no spaces:
-                        the component reads kube:<gate> and a name with spaces around
-                        it as the gate, which the rules that name a gate would miss'
+                    - message: 'a key must be a gate''s bare name, such as CoordinatedLeaderElection,
+                        without spaces or a prefix such as kube:'
                       rule: self.all(k, k.matches('^[A-Z][A-Za-z0-9]*$'))
-                    - message: 'AllAlpha and AllBeta are refused, true or false: each
-                        sets every alpha or beta gate the map does not name, a set
-                        that changes with every minor, true turning on gates that
-                        need an API kube-apiserver does not serve by default and AllBeta:
-                        false turning off those on by default; name each gate instead'
+                    - message: 'AllAlpha and AllBeta are refused, since the gates
+                        they set change with each minor version: name each gate instead'
                       rule: '!(''AllAlpha'' in self) && !(''AllBeta'' in self)'
                   resources:
                     description: resources merge by name over the operator's defaults.resources
@@ -1101,9 +1069,8 @@ spec:
                       rule: '!has(self.requests) || !has(self.limits) || self.requests.all(k,
                         !(k in self.limits) || quantity(string(self.requests[k])).compareTo(quantity(string(self.limits[k])))
                         <= 0)'
-                    - message: 'a memory or ephemeral-storage request needs a limit
-                        of the same name: it replaces the default''s request and limit
-                        together, and without a limit the container would have none'
+                    - message: a memory or ephemeral-storage request needs a limit
+                        beside it, or the container would have none
                       rule: '!has(self.requests) || self.requests.all(k, k == ''cpu''
                         || (has(self.limits) && k in self.limits))'
                     - message: 'an ephemeral-storage limit must be above zero: the
@@ -1485,10 +1452,10 @@ spec:
                     maxProperties: 16
                     type: object
                     x-kubernetes-validations:
-                    - message: 'a key must be a label''s name: at most 63 alphanumerics,
-                        dashes, underscores and dots that begin and end with an alphanumeric,
-                        after a lowercase DNS subdomain of at most 253 characters
-                        and a slash'
+                    - message: 'a key must be a label name, such as app or example.com/app:
+                        at most 63 letters, digits, dashes, underscores and dots,
+                        a letter or digit at both ends, after an optional lowercase
+                        DNS name and a slash'
                       rule: 'self.all(k, size(k) <= 317 && k.matches(''^([a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$'')
                         && (k.contains(''/'') ? size(k.split(''/'')[0]) <= 253 &&
                         size(k.split(''/'')[1]) <= 63 : size(k) <= 63))'
@@ -1525,10 +1492,10 @@ spec:
                           minLength: 1
                           type: string
                           x-kubernetes-validations:
-                          - message: 'must be a label''s name: at most 63 alphanumerics,
-                              dashes, underscores and dots that begin and end with
-                              an alphanumeric, after a lowercase DNS subdomain of
-                              at most 253 characters and a slash'
+                          - message: 'must be a label name, such as app or example.com/app:
+                              at most 63 letters, digits, dashes, underscores and
+                              dots, a letter or digit at both ends, after an optional
+                              lowercase DNS name and a slash'
                             rule: 'self.matches(''^([a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$'')
                               && (self.contains(''/'') ? size(self.split(''/'')[0])
                               <= 253 && size(self.split(''/'')[1]) <= 63 : size(self)
@@ -1667,9 +1634,8 @@ spec:
                     - name
                     x-kubernetes-list-type: map
                     x-kubernetes-validations:
-                    - message: 'a name must be a flag''s name as the component spells
-                        it: lowercase letters and digits in words joined by single
-                        dashes'
+                    - message: a name must be a flag's name without its leading dashes,
+                        such as logging-format
                       rule: self.all(a, a.name.matches('^[a-z0-9]+(-[a-z0-9]+)*$'))
                   featureGates:
                     additionalProperties:
@@ -1680,16 +1646,11 @@ spec:
                     maxProperties: 64
                     type: object
                     x-kubernetes-validations:
-                    - message: 'a key must be a gate''s bare name, a capital letter
-                        then letters and digits, with no component prefix and no spaces:
-                        the component reads kube:<gate> and a name with spaces around
-                        it as the gate, which the rules that name a gate would miss'
+                    - message: 'a key must be a gate''s bare name, such as CoordinatedLeaderElection,
+                        without spaces or a prefix such as kube:'
                       rule: self.all(k, k.matches('^[A-Z][A-Za-z0-9]*$'))
-                    - message: 'AllAlpha and AllBeta are refused, true or false: each
-                        sets every alpha or beta gate the map does not name, a set
-                        that changes with every minor, true turning on gates that
-                        need an API kube-apiserver does not serve by default and AllBeta:
-                        false turning off those on by default; name each gate instead'
+                    - message: 'AllAlpha and AllBeta are refused, since the gates
+                        they set change with each minor version: name each gate instead'
                       rule: '!(''AllAlpha'' in self) && !(''AllBeta'' in self)'
                   nodeResourcesFit:
                     description: |-
@@ -1803,9 +1764,8 @@ spec:
                       rule: '!has(self.requests) || !has(self.limits) || self.requests.all(k,
                         !(k in self.limits) || quantity(string(self.requests[k])).compareTo(quantity(string(self.limits[k])))
                         <= 0)'
-                    - message: 'a memory or ephemeral-storage request needs a limit
-                        of the same name: it replaces the default''s request and limit
-                        together, and without a limit the container would have none'
+                    - message: a memory or ephemeral-storage request needs a limit
+                        beside it, or the container would have none
                       rule: '!has(self.requests) || self.requests.all(k, k == ''cpu''
                         || (has(self.limits) && k in self.limits))'
                     - message: 'an ephemeral-storage limit must be above zero: the
@@ -1836,9 +1796,8 @@ spec:
                         && isURL(self)
                 type: object
                 x-kubernetes-validations:
-                - message: 'set at most one of issuer and discovery: discovery: Public
-                    makes the issuer the operator''s discovery URL with this ControlPlane''s
-                    UID'
+                - message: 'set at most one of issuer and discovery: with discovery
+                    Public, Lodia makes the issuer'
                   rule: '!has(self.issuer) || !has(self.discovery)'
               version:
                 description: |-
@@ -1855,7 +1814,7 @@ spec:
             - version
             type: object
             x-kubernetes-validations:
-            - message: highAvailability runs at least two API servers
+            - message: apiServer.replicas must be at least 2 with highAvailability
               rule: '!has(self.highAvailability) || !has(self.apiServer) || !has(self.apiServer.replicas)
                 || self.apiServer.replicas >= 2'
             - message: 'apiServer.advertiseAddress is set only where apiserver-proxy
@@ -1869,15 +1828,15 @@ spec:
               rule: '!has(self.apiServer) || !has(self.apiServer.advertiseAddress)
                 || !isIP(self.apiServer.advertiseAddress) || !isCIDR(self.networking.serviceCIDRs[0])
                 || ip(self.apiServer.advertiseAddress).family() == cidr(self.networking.serviceCIDRs[0]).ip().family()'
-            - message: an IPv6 first service range needs apiServer.advertiseAddress
-                where apiserver-proxy runs, since the address has no IPv6 default
+            - message: an IPv6 first service range needs apiServer.advertiseAddress,
+                which has no IPv6 default
               rule: '!(has(self.endpoint.gateway) || has(self.endpoint.loadBalancer)
                 && (!has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host)))
                 || has(self.apiServer) && has(self.apiServer.advertiseAddress) ||
                 !isCIDR(self.networking.serviceCIDRs[0]) || cidr(self.networking.serviceCIDRs[0]).ip().family()
                 == 4'
-            - message: the advertise address, apiServer.advertiseAddress or 240.0.0.1
-                where apiserver-proxy runs, must lie outside the service and pod ranges
+            - message: the advertise address (apiServer.advertiseAddress, by default
+                240.0.0.1) must lie outside the service and pod ranges
               rule: '(has(self.apiServer) && has(self.apiServer.advertiseAddress)
                 ? [self.apiServer.advertiseAddress] : (has(self.endpoint.gateway)
                 || has(self.endpoint.loadBalancer) && (!has(self.endpoint.loadBalancer.host)
@@ -1917,9 +1876,9 @@ spec:
                 && has(self.endpoint.loadBalancer.konnectivity.host) && isIP(self.endpoint.loadBalancer.konnectivity.host))
                 || !(self.networking.serviceCIDRs + self.networking.podCIDRs).exists(c,
                 isCIDR(c) && cidr(c).containsIP(self.endpoint.loadBalancer.konnectivity.host))'
-            - message: endpoint.loadBalancer.konnectivity.host cannot be the advertise
-                address, apiServer.advertiseAddress or 240.0.0.1 where apiserver-proxy
-                runs, where the agents' own node answers on 6443 alone
+            - message: endpoint.loadBalancer.konnectivity.host must differ from the
+                advertise address (apiServer.advertiseAddress, by default 240.0.0.1),
+                which each node answers itself
               rule: '!(has(self.endpoint.loadBalancer) && has(self.endpoint.loadBalancer.konnectivity)
                 && has(self.endpoint.loadBalancer.konnectivity.host) && isIP(self.endpoint.loadBalancer.konnectivity.host))
                 || !(has(self.apiServer) && has(self.apiServer.advertiseAddress) ?
@@ -1949,17 +1908,15 @@ spec:
                 || !self.controllerManager.extraArgs.exists(a, a.name == ''node-cidr-mask-size-ipv6'')
                 || size(self.networking.podCIDRs) != 1 || !isCIDR(self.networking.podCIDRs[0])
                 || cidr(self.networking.podCIDRs[0]).ip().family() == 6'
-            - message: 'node-cidr-mask-size beside an IPv4 pod range is at most 32,
-                the length of an IPv4 address: kube-controller-manager allocates no
-                node range from a longer mask, and says nothing'
+            - message: node-cidr-mask-size must be at most 32 with an IPv4 pod range
               rule: '!has(self.controllerManager) || !has(self.controllerManager.extraArgs)
                 || !self.controllerManager.extraArgs.exists(a, a.name == ''node-cidr-mask-size'')
                 || !isCIDR(self.networking.podCIDRs[0]) || cidr(self.networking.podCIDRs[0]).ip().family()
                 == 6 || self.controllerManager.extraArgs.filter(a, a.name == ''node-cidr-mask-size'').map(a,
                 int(a.value))[0] <= 32'
-            - message: kube-controller-manager refuses a pod range narrower than the
-                node mask of its family, 24 for IPv4 and 64 for IPv6 unless controllerManager.extraArgs
-                sets it, and an IPv6 range more than 16 bits wider than it
+            - message: a pod range must be at least as wide as one node's, /24 for
+                IPv4 and /64 for IPv6 unless controllerManager.extraArgs sets another,
+                and an IPv6 one at most 16 bits wider
               rule: 'self.networking.podCIDRs.all(c, !isCIDR(c) || (cidr(c).ip().family()
                 == 4 ? cidr(c).prefixLength() <= (has(self.controllerManager) && has(self.controllerManager.extraArgs)
                 && self.controllerManager.extraArgs.exists(a, a.name == ''node-cidr-mask-size-ipv4'')
@@ -1981,56 +1938,46 @@ spec:
                 && self.controllerManager.extraArgs.exists(a, a.name == ''node-cidr-mask-size'')
                 ? self.controllerManager.extraArgs.filter(a, a.name == ''node-cidr-mask-size'').map(a,
                 int(a.value))[0] : 64) - cidr(c).prefixLength() <= 16))'
-            - message: 'apiServer.encryption.provider is immutable, an absent one
-                counting as secretbox: with another provider first, an API server
-                that has not reloaded the configuration cannot read what one that
-                has writes'
+            - message: apiServer.encryption.provider is immutable; without one it
+                is secretbox
               rule: '(has(self.apiServer) && has(self.apiServer.encryption) ? self.apiServer.encryption.provider
                 : ''secretbox'') == (has(oldSelf.apiServer) && has(oldSelf.apiServer.encryption)
                 ? oldSelf.apiServer.encryption.provider : ''secretbox'')'
-            - message: kube-apiserver refuses a JWT issuer.url equal to serviceAccount.issuer
+            - message: a JWT issuer.url must differ from serviceAccount.issuer
               rule: '!has(self.serviceAccount) || !has(self.serviceAccount.issuer)
                 || !has(self.apiServer) || !has(self.apiServer.authentication) ||
                 !has(self.apiServer.authentication.jwt) || !self.apiServer.authentication.jwt.exists(a,
                 a.issuer.url == self.serviceAccount.issuer)'
-            - message: kube-apiserver refuses a JWT issuer.url equal to the default
-                ServiceAccount issuer, https://kubernetes.default.svc.<networking.clusterDomain>,
-                which signs while serviceAccount sets neither issuer nor discovery
+            - message: a JWT issuer.url must differ from the ServiceAccount issuer,
+                https://kubernetes.default.svc.<networking.clusterDomain> unless serviceAccount
+                sets another
               rule: has(self.serviceAccount) && (has(self.serviceAccount.issuer) ||
                 has(self.serviceAccount.discovery)) || !has(self.apiServer) || !has(self.apiServer.authentication)
                 || !has(self.apiServer.authentication.jwt) || !self.apiServer.authentication.jwt.exists(a,
                 a.issuer.url == 'https://kubernetes.default.svc.' + self.networking.clusterDomain)
-            - message: 'controllerManager.featureGates sets a gate that apiServer.featureGates
-                does not set to the same value: a feature needs its gate on every
-                component it spans, and kube-apiserver serves the APIs the controller
-                manager reads'
+            - message: controllerManager.featureGates sets a gate that apiServer.featureGates
+                does not set to the same value
               messageExpression: '''controllerManager.featureGates sets '' + self.controllerManager.featureGates.filter(g,
                 (!has(self.apiServer) || !has(self.apiServer.featureGates) || !(g
                 in self.apiServer.featureGates) || self.apiServer.featureGates[g]
                 != self.controllerManager.featureGates[g]) && !self.controllerManager.featureGates.exists(h,
                 h < g && (!has(self.apiServer) || !has(self.apiServer.featureGates)
                 || !(h in self.apiServer.featureGates) || self.apiServer.featureGates[h]
-                != self.controllerManager.featureGates[h])))[0] + '', which apiServer.featureGates
-                must set to the same value: a feature needs its gate on every component
-                it spans, and kube-apiserver serves the APIs the controller manager
-                reads'''
+                != self.controllerManager.featureGates[h])))[0] + '': set it to the
+                same value in apiServer.featureGates'''
               rule: '!has(self.controllerManager) || !has(self.controllerManager.featureGates)
                 || self.controllerManager.featureGates.all(g, has(self.apiServer)
                 && has(self.apiServer.featureGates) && g in self.apiServer.featureGates
                 && self.apiServer.featureGates[g] == self.controllerManager.featureGates[g])'
-            - message: 'CoordinatedLeaderElection on the scheduler needs it on kube-apiserver
-                too: a component with the gate only renews a Lease that kube-apiserver''s
-                election gives it, which kube-apiserver without the gate never does,
-                so the component never leads'
+            - message: CoordinatedLeaderElection on the scheduler needs it in apiServer.featureGates
+                too, or the scheduler never leads
               rule: '!(has(self.scheduler) && has(self.scheduler.featureGates) &&
                 ''CoordinatedLeaderElection'' in self.scheduler.featureGates && self.scheduler.featureGates[''CoordinatedLeaderElection''])
                 || has(self.apiServer) && has(self.apiServer.featureGates) && ''CoordinatedLeaderElection''
                 in self.apiServer.featureGates && self.apiServer.featureGates[''CoordinatedLeaderElection'']'
-            - message: 'CoordinatedLeaderElection on kube-apiserver needs apiServer.extraArgs''
-                runtime-config to hold coordination.k8s.io/v1beta1=true and to turn
-                neither it nor its leasecandidates off: kube-apiserver waits for its
-                informer of LeaseCandidates, which that group version serves, and
-                is never ready without it'
+            - message: CoordinatedLeaderElection on kube-apiserver needs coordination.k8s.io/v1beta1=true
+                in the runtime-config of apiServer.extraArgs, and nothing there that
+                turns it or its leasecandidates off
               rule: '!(has(self.apiServer) && has(self.apiServer.featureGates) &&
                 ''CoordinatedLeaderElection'' in self.apiServer.featureGates && self.apiServer.featureGates[''CoordinatedLeaderElection''])
                 || has(self.apiServer.extraArgs) && self.apiServer.extraArgs.exists(a,
@@ -2877,7 +2824,8 @@ spec:
         - spec
         type: object
         x-kubernetes-validations:
-        - message: the name must be a DNS-1035 label of at most 32 characters
+        - message: the name must be at most 32 lowercase letters, digits and dashes,
+            begin with a letter and not end in a dash
           rule: self.metadata.name.size() <= 32 && self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')
         - fieldPath: .spec.version
           message: the minor version cannot go below that of status.target.version,

@@ -11,7 +11,7 @@ type Audit struct {
 }
 
 // AuditPolicy is kube-apiserver's audit.k8s.io/v1 Policy.
-// +kubebuilder:validation:XValidation:rule="self.rules.map(r, (has(r.users) ? size(r.users) : 0) + (has(r.userGroups) ? size(r.userGroups) : 0) + (has(r.verbs) ? size(r.verbs) : 0) + (has(r.namespaces) ? size(r.namespaces) : 0) + (has(r.nonResourceURLs) ? size(r.nonResourceURLs) : 0) + (has(r.resources) ? r.resources.map(g, 1 + (has(g.resources) ? size(g.resources) : 0) + (has(g.resourceNames) ? size(g.resourceNames) : 0)).sum() : 0)).sum() <= 160",message="the rules hold at most 160 entries in all, each user, user group, verb, namespace, non-resource URL, group of resources, resource and resource name counting one, so that the policy's file fits a ConfigMap"
+// +kubebuilder:validation:XValidation:rule="self.rules.map(r, (has(r.users) ? size(r.users) : 0) + (has(r.userGroups) ? size(r.userGroups) : 0) + (has(r.verbs) ? size(r.verbs) : 0) + (has(r.namespaces) ? size(r.namespaces) : 0) + (has(r.nonResourceURLs) ? size(r.nonResourceURLs) : 0) + (has(r.resources) ? r.resources.map(g, 1 + (has(g.resources) ? size(g.resources) : 0) + (has(g.resourceNames) ? size(g.resourceNames) : 0)).sum() : 0)).sum() <= 160",message="the rules may hold at most 160 entries in all, counting each user, user group, verb, namespace, URL, API group, resource and resource name"
 type AuditPolicy struct {
 	// rules give a request the level of the first that matches it, None when none does.
 	// +required

@@ -19,7 +19,7 @@ import (
 	"go.lodia.io/lodia/internal/auditpolicy"
 )
 
-const tooMany = "the rules hold at most 160 entries in all"
+const tooMany = "the rules may hold at most 160 entries in all"
 
 func withAudit(t *testing.T, audit map[string]any) *unstructured.Unstructured {
 	t.Helper()

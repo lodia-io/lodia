@@ -6,7 +6,7 @@ Decided 2026-12-08.
 
 - `controllerManager.extraArgs` may turn off `csrapproving`, the controller that approves the certificate of every kubelet.
   Then an approver of the platform's decides ([the guide](../operate/kubelet-certificates.md)).
-- `cluster-signing-duration` may be from 10 minutes to 720 hours, which is what Lodia sets without it.
+- `cluster-signing-duration` may be from 10 minutes, the least that a request may ask for ([validation.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/apis/certificates/validation/validation.go#L214-L216)), to 720 hours, which is what Lodia sets without it.
 - There is no field of Lodia's for either, and no approver.
 
 ## Why

@@ -51,12 +51,12 @@ func TestJWTAuthenticators(t *testing.T) {
 		noPrefix    = "prefix is set only with claim"
 		domainPath  = "must be a lowercase domain-prefixed path, such as example.org/foo"
 		reserved    = "k8s.io, kubernetes.io and their subdomains are reserved"
-		gate        = "kube-apiserver refuses the egressSelectorType Lodia renders for an authenticator on cluster without StructuredAuthenticationConfigurationEgressSelector"
+		gate        = "StructuredAuthenticationConfigurationEgressSelector must stay on"
 		matchAny    = "audienceMatchPolicy must be MatchAny for multiple audiences"
 		differ      = "discoveryURL must differ from url"
 		issuerOnce  = "each issuer.url appears once"
 		discoveryOn = "each issuer.discoveryURL appears once"
-		standard    = "kube-apiserver refuses a JWT issuer.url equal to the default ServiceAccount issuer"
+		standard    = "a JWT issuer.url must differ from the ServiceAccount issuer"
 	)
 	issuer := func(o map[string]any) map[string]any { return under(o, "issuer") }
 	mappings := func(o map[string]any) map[string]any { return under(o, "claimMappings") }
@@ -233,10 +233,10 @@ func TestJWTAuthenticators(t *testing.T) {
 		}, "Duplicate value"},
 		{"the ServiceAccount issuer as an issuer", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, issuer(first(t, o))["url"], "spec", "serviceAccount", "issuer")
-		}, "kube-apiserver refuses a JWT issuer.url equal to serviceAccount.issuer"},
+		}, "a JWT issuer.url must differ from serviceAccount.issuer"},
 		{"the ServiceAccount issuer as the second issuer", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, second(t, o, "https://login.example.com/realms/team-b")["issuer"].(map[string]any)["url"], "spec", "serviceAccount", "issuer")
-		}, "kube-apiserver refuses a JWT issuer.url equal to serviceAccount.issuer"},
+		}, "a JWT issuer.url must differ from serviceAccount.issuer"},
 		{"the default ServiceAccount issuer as an issuer", func(t *testing.T, o *unstructured.Unstructured) {
 			issuer(first(t, o))["url"] = "https://kubernetes.default.svc.cluster.local"
 		}, standard},

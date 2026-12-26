@@ -274,7 +274,7 @@ func TestCredentialRotationTransitions(t *testing.T) {
 func TestCredentialRotationSpecIsFrozenOnceReadyOrEnded(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
-	const frozen = "spec cannot change once Ready is True or its reason is Completing, ControlPlaneNotFound, PolicyNotEnforced, RecordLost or RotationInProgress"
+	const frozen = "spec can no longer change, and Ready says why"
 	other := map[string]any{"type": "Other", "status": "True", "reason": lodiav1alpha1.ReasonCompleting, "message": "", "lastTransitionTime": "2026-12-09T10:05:00Z"}
 	cases := []struct {
 		name       string
@@ -333,7 +333,7 @@ func TestAFrozenCredentialRotationTakesWhatChangesNoSpec(t *testing.T) {
 		expect(t, apply(604800), "")
 	})
 	t.Run("an apply that lowers the grace", func(t *testing.T) {
-		if err := apply(3600); err == nil || !strings.Contains(err.Error(), "spec cannot change once Ready is True") {
+		if err := apply(3600); err == nil || !strings.Contains(err.Error(), "spec can no longer change") {
 			t.Fatalf("want the apply refused as a change of a frozen spec, got %v", err)
 		}
 	})

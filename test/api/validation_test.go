@@ -309,7 +309,7 @@ func TestControlPlaneValidation(t *testing.T) {
 		{"high availability with one API server", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, map[string]any{"failureTolerance": "Node"}, "spec", "highAvailability")
 			set(t, o, int64(1), "spec", "apiServer", "replicas")
-		}, "highAvailability runs at least two API servers"},
+		}, "apiServer.replicas must be at least 2 with highAvailability"},
 		{"high availability with two API servers", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, map[string]any{"failureTolerance": "Zone"}, "spec", "highAvailability")
 			set(t, o, int64(2), "spec", "apiServer", "replicas")
@@ -412,13 +412,13 @@ func TestControlPlaneValidation(t *testing.T) {
 		}, ""},
 		{"konnectivity v0.33.0", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, "v0.33.0", "spec", "addons", "konnectivity", "version")
-		}, "konnectivity is at least v0.34.0"},
+		}, "must be at least v0.34.0"},
 		{"konnectivity v0.34.0", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, "v0.34.0", "spec", "addons", "konnectivity", "version")
 		}, ""},
 		{"konnectivity v0.4.0", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, "v0.4.0", "spec", "addons", "konnectivity", "version")
-		}, "konnectivity is at least v0.34.0"},
+		}, "must be at least v0.34.0"},
 		{"a konnectivity version that is a word", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, "latest", "spec", "addons", "konnectivity", "version")
 		}, "spec.addons.konnectivity.version"},
@@ -603,15 +603,15 @@ func TestExtraArgsAreAListOfFlagsByName(t *testing.T) {
 		{"NodeRestriction disabled after another flag", "apiServer", []any{arg("max-requests-inflight", "800"), arg("disable-admission-plugins", "NodeRestriction")}, "disable-admission-plugins cannot name NodeRestriction"},
 		{"two refused flags among others", "apiServer", []any{arg("max-requests-inflight", "800"), arg("etcd-servers", "https://elsewhere:2379"), arg("v", "4"), arg("audit-log-path", "-")},
 			"spec.apiServer.extraArgs[1]: Invalid value: Lodia sets --etcd-servers itself, spec.apiServer.extraArgs[3]: Invalid value: set spec.apiServer.audit instead of --audit-log-path"},
-		{"an event-ttl under 1h after another flag", "apiServer", []any{arg("max-requests-inflight", "800"), arg("event-ttl", "30m")}, "event-ttl is at least 1h"},
+		{"an event-ttl under 1h after another flag", "apiServer", []any{arg("max-requests-inflight", "800"), arg("event-ttl", "30m")}, "event-ttl must be at least 1h"},
 		{"merged flags beside others", "apiServer", []any{arg("max-requests-inflight", "800"), arg("enable-admission-plugins", "PodSecurity"), arg("api-audiences", "sts.amazonaws.com")}, ""},
 		{"controllers beside another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("controllers", "-ttl-controller")}, ""},
 		{"controllers turning off the signer beside another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("controllers", "-csrsigning")}, "controllers cannot turn off a controller nodes join by"},
 		{"controllers turning off csrapproving beside another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("controllers", "-csrapproving")}, ""},
 		{"a signing duration within its bounds beside another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("cluster-signing-duration", "24h")}, ""},
-		{"a signing duration out of its bounds beside another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("cluster-signing-duration", "721h")}, "cluster-signing-duration is a duration as Go's time.ParseDuration reads it"},
-		{"a node mask size after another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("node-cidr-mask-size", "33")}, "node-cidr-mask-size beside an IPv4 pod range is at most 32"},
-		{"a node mask size wider than the pod range after another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("node-cidr-mask-size", "8")}, "kube-controller-manager refuses a pod range narrower than the node mask of its family"},
+		{"a signing duration out of its bounds beside another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("cluster-signing-duration", "721h")}, "cluster-signing-duration must be from 10m to 720h"},
+		{"a node mask size after another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("node-cidr-mask-size", "33")}, "node-cidr-mask-size must be at most 32 with an IPv4 pod range"},
+		{"a node mask size wider than the pod range after another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("node-cidr-mask-size", "8")}, "a pod range must be at least as wide as one node's"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			obj := example(t, "controlplane-single.yaml", "list")
@@ -624,7 +624,7 @@ func TestExtraArgsAreAListOfFlagsByName(t *testing.T) {
 func TestCoordinatedLeaderElectionFindsRuntimeConfigAmongOtherFlags(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
-	const served = "CoordinatedLeaderElection on kube-apiserver needs apiServer.extraArgs' runtime-config to hold coordination.k8s.io/v1beta1=true"
+	const served = "CoordinatedLeaderElection on kube-apiserver needs coordination.k8s.io/v1beta1=true in the runtime-config of apiServer.extraArgs"
 	for _, c := range []struct {
 		name string
 		args []any
@@ -650,28 +650,28 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 		dual     = "kube-controller-manager refuses node-cidr-mask-size with two pod ranges"
 		ipv4     = "kube-controller-manager refuses node-cidr-mask-size-ipv4 with an IPv6 pod range alone"
 		ipv6     = "kube-controller-manager refuses node-cidr-mask-size-ipv6 with an IPv4 pod range alone"
-		signer   = "kube-apiserver refuses service-account-signing-endpoint, which Lodia sets, without ExternalServiceAccountTokenSigner"
-		tokens   = "kube-apiserver refuses a service-account-max-token-expiration other than 0 under 1h, and one above 8760h"
-		narrow   = "kube-controller-manager refuses a pod range narrower than the node mask of its family"
-		plugins  = "disable-admission-plugins is plugin names of letters and digits joined by commas, and nothing else"
-		lifetime = "service-account-max-token-expiration is a duration as Go prints it, without its zero units"
-		masks    = "a node mask size is a positive decimal number without a sign or a leading zero"
-		grammar  = "event-ttl is a duration as Go's time.ParseDuration reads it"
-		floor    = "event-ttl is at least 1h, kube-apiserver's default"
-		bound4   = "node-cidr-mask-size-ipv4 is at most 32"
-		bound6   = "a node mask size is at most 128"
-		single4  = "node-cidr-mask-size beside an IPv4 pod range is at most 32"
-		pairs    = "runtime-config is pairs of an API or api/all, api/ga, api/beta or api/alpha and true or false"
+		signer   = "ExternalServiceAccountTokenSigner must stay on"
+		tokens   = "service-account-max-token-expiration must be from 1h to 8760h"
+		narrow   = "a pod range must be at least as wide as one node's"
+		plugins  = "disable-admission-plugins must be plugin names joined by commas"
+		lifetime = "service-account-max-token-expiration must be written as 720h or 1h30m"
+		masks    = "a node mask size must be a number such as 24"
+		grammar  = "event-ttl must be a duration such as 2h or 90m"
+		floor    = "event-ttl must be at least 1h"
+		bound4   = "node-cidr-mask-size-ipv4 must be at most 32"
+		bound6   = "a node mask size must be at most 128"
+		single4  = "node-cidr-mask-size must be at most 32 with an IPv4 pod range"
+		pairs    = "runtime-config must be pairs of an API and true or false"
 		relied   = "runtime-config cannot turn off api/all, api/ga, or a group version Lodia's controllers use or a resource of one"
-		named    = "controllers is names of controllers"
-		heard    = "api-audiences is audiences joined by commas, none empty and none holding a quote or a blank"
+		named    = "controllers must be names joined by commas"
+		heard    = "api-audiences must be audiences joined by commas"
 		joining  = "controllers cannot turn off a controller nodes join by"
-		signing  = "cluster-signing-duration is a duration as Go's time.ParseDuration reads it, at least 10m, the least certificates.k8s.io/v1 takes for a CSR's expirationSeconds, and at most 720h"
+		signing  = "cluster-signing-duration must be from 10m to 720h"
 		reaches  = "evaluating rule: " + signing
 		ready    = "runtime-config cannot turn off a group version kube-apiserver needs to become ready, or a resource of one"
-		leader   = "CoordinatedLeaderElection on the scheduler needs it on kube-apiserver too"
-		elects   = "controllerManager.featureGates sets CoordinatedLeaderElection, which apiServer.featureGates must set to the same value"
-		served   = "CoordinatedLeaderElection on kube-apiserver needs apiServer.extraArgs' runtime-config to hold coordination.k8s.io/v1beta1=true"
+		leader   = "CoordinatedLeaderElection on the scheduler needs it in apiServer.featureGates too"
+		elects   = "controllerManager.featureGates sets CoordinatedLeaderElection: set it to the same value in apiServer.featureGates"
+		served   = "CoordinatedLeaderElection on kube-apiserver needs coordination.k8s.io/v1beta1=true in the runtime-config of apiServer.extraArgs"
 	)
 	args := func(component string, flags map[string]any) func(*testing.T, *unstructured.Unstructured) {
 		return func(t *testing.T, o *unstructured.Unstructured) {
@@ -820,7 +820,7 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 		}}, ""},
 		{"the mixed-version proxy's gate on", []func(*testing.T, *unstructured.Unstructured){func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, map[string]any{"UnknownVersionInteroperabilityProxy": true}, "spec", "apiServer", "featureGates")
-		}}, "Lodia turns UnknownVersionInteroperabilityProxy off"},
+		}}, "UnknownVersionInteroperabilityProxy must stay off"},
 		{"the mixed-version proxy's gate off", []func(*testing.T, *unstructured.Unstructured){func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, map[string]any{"UnknownVersionInteroperabilityProxy": false}, "spec", "apiServer", "featureGates")
 		}}, ""},
@@ -1004,7 +1004,7 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 func TestFeatureGatesRefuseAllAlphaAndAllBetaAndAdmitAGateByName(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
-	const stages = "AllAlpha and AllBeta are refused, true or false"
+	const stages = "AllAlpha and AllBeta are refused"
 	for component, named := range map[string][]string{
 		"apiServer":         {"PodCertificateRequest", "MutatingAdmissionPolicy"},
 		"controllerManager": {"StorageVersionMigrator"},
@@ -1032,7 +1032,7 @@ func TestAControllerManagerGateHasTheSameValueOnKubeAPIServer(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
 	sets := func(gate string) string {
-		return "controllerManager.featureGates sets " + gate + ", which apiServer.featureGates must set to the same value"
+		return "controllerManager.featureGates sets " + gate + ": set it to the same value in apiServer.featureGates"
 	}
 	on := func(component string, gates map[string]any) func(*testing.T, *unstructured.Unstructured) {
 		return func(t *testing.T, o *unstructured.Unstructured) { set(t, o, gates, "spec", component, "featureGates") }
@@ -1210,7 +1210,7 @@ func TestAnApplyOfAScoringStrategyHoldsTheResourcesItNamesOrTheDefaultsWithoutTh
 func TestExtraArgsRefuseBindAddressInEverySpellingAndMode(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
-	const spelling = "a name must be a flag's name as the component spells it"
+	const spelling = "a name must be a flag's name without its leading dashes"
 	for mode, endpoint := range map[string]map[string]any{
 		"gateway":      nil,
 		"loadBalancer": {"loadBalancer": map[string]any{}},
@@ -1241,7 +1241,7 @@ func TestExtraArgsRefuseBindAddressInEverySpellingAndMode(t *testing.T) {
 func TestTheEncryptionProviderCannotChange(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
-	const immutable = "apiServer.encryption.provider is immutable, an absent one counting as secretbox"
+	const immutable = "apiServer.encryption.provider is immutable; without one it is secretbox"
 	encryption := func(provider string) map[string]any {
 		if provider == "" {
 			return map[string]any{"encryption": map[string]any{}}
@@ -1285,9 +1285,9 @@ func TestControlPlaneNames(t *testing.T) {
 	ensureNamespaces(t, "team-a")
 	for _, c := range []struct{ name, want string }{
 		{strings.Repeat("a", 32), ""},
-		{strings.Repeat("a", 33), "at most 32 characters"},
-		{"1a", "at most 32 characters"},
-		{"a.b", "at most 32 characters"},
+		{strings.Repeat("a", 33), "at most 32 lowercase letters, digits and dashes"},
+		{"1a", "at most 32 lowercase letters, digits and dashes"},
+		{"a.b", "at most 32 lowercase letters, digits and dashes"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			expect(t, k8s.Create(context.Background(), example(t, "controlplane-single.yaml", c.name), client.DryRunAll), c.want)
@@ -1498,7 +1498,7 @@ func TestGatewaySectionName(t *testing.T) {
 
 const (
 	proxyOnly          = "apiServer.advertiseAddress is set only where apiserver-proxy runs: with endpoint.gateway, or with endpoint.loadBalancer unless its host is an IP address"
-	ipv6NeedsAnAddress = "an IPv6 first service range needs apiServer.advertiseAddress where apiserver-proxy runs, since the address has no IPv6 default"
+	ipv6NeedsAnAddress = "an IPv6 first service range needs apiServer.advertiseAddress"
 	advertiseOutside   = "must lie outside the service and pod ranges"
 	advertiseImmutable = "apiServer.advertiseAddress is immutable"
 )
@@ -1767,7 +1767,7 @@ func TestKonnectivityHost(t *testing.T) {
 		form      = "must be a unicast IP address in canonical form, neither loopback nor link-local, or a lowercase DNS name"
 		family    = "endpoint.loadBalancer.konnectivity.host, an IP address, must be of the family of a pod range, which the agents dial it from"
 		outside   = "endpoint.loadBalancer.konnectivity.host, an IP address, must lie outside the service and pod ranges"
-		advertise = "endpoint.loadBalancer.konnectivity.host cannot be the advertise address"
+		advertise = "endpoint.loadBalancer.konnectivity.host must differ from the advertise address"
 	)
 	for _, c := range []struct {
 		name, host, konnectivity string
@@ -2259,12 +2259,12 @@ func TestTheRuleOnTheIssuerReadsNoNetworking(t *testing.T) {
 	var custom, standard int
 	for _, rule := range at(t, crdSchema(t, raw), "spec").XValidations {
 		switch {
-		case strings.HasPrefix(rule.Message, "kube-apiserver refuses a JWT issuer.url equal to serviceAccount.issuer"):
+		case strings.HasPrefix(rule.Message, "a JWT issuer.url must differ from serviceAccount.issuer"):
 			custom++
 			if strings.Contains(rule.Rule, "self.networking") {
 				t.Errorf("the rule on serviceAccount.issuer reads self.networking, so the Cluster API provider's template, which keeps every rule of spec but those, would lose it: %s", rule.Rule)
 			}
-		case strings.HasPrefix(rule.Message, "kube-apiserver refuses a JWT issuer.url equal to the default ServiceAccount issuer"):
+		case strings.HasPrefix(rule.Message, "a JWT issuer.url must differ from the ServiceAccount issuer"):
 			standard++
 		}
 	}
@@ -2605,17 +2605,17 @@ func TestDatastoreClassValidation(t *testing.T) {
 		{"a bucket with a slash", "backups/prod", []string{"spec", "backup", "store", "bucket"}, "should match"},
 		{"a 64-letter bucket", strings.Repeat("b", 64), []string{"spec", "backup", "store", "bucket"}, "spec.backup.store.bucket"},
 		{"an endpoint that is no URL", "https://s3 example.com", []string{"spec", "backup", "store", "endpoint"}, "must be a URL"},
-		{"an endpoint without a scheme", "minio.example.com:9000", []string{"spec", "backup", "store", "endpoint"}, "must be a URL"},
+		{"an endpoint without a scheme", "minio.example.com:9000", []string{"spec", "backup", "store", "endpoint"}, "must begin with http:// or https://"},
 		{"Swift", swift, []string{"spec", "backup", "store"}, ""},
 		{"a full snapshot on 31 February", "0 0 31 2 *", []string{"spec", "backup", "fullSnapshotSchedule"}, "this day never comes, and the backup sidecar would take one full snapshot after another"},
 		{"a defragmentation on 31 February", "0 0 31 2 *", []string{"spec", "etcd", "defragmentationSchedule"}, ""},
 		{"an endpoint beside Swift", "Swift", []string{"spec", "backup", "store", "provider"}, "Swift's endpoint comes from authURL in the credentials Secret"},
-		{"a prefix v1", "v1", []string{"spec", "backup", "store", "prefix"}, "etcd-backup-restore's snapshot parser"},
-		{"a prefix x/v1", "x/v1", []string{"spec", "backup", "store", "prefix"}, "etcd-backup-restore's snapshot parser"},
-		{"a prefix team-v1", "team-v1", []string{"spec", "backup", "store", "prefix"}, "etcd-backup-restore's snapshot parser"},
-		{"a prefix a/team-v1/b", "a/team-v1/b", []string{"spec", "backup", "store", "prefix"}, "etcd-backup-restore's snapshot parser"},
-		{"a prefix /v1", "/v1", []string{"spec", "backup", "store", "prefix"}, "etcd-backup-restore's snapshot parser"},
-		{"a prefix v1/", "v1/", []string{"spec", "backup", "store", "prefix"}, "etcd-backup-restore's snapshot parser"},
+		{"a prefix v1", "v1", []string{"spec", "backup", "store", "prefix"}, "must neither contain v1/ nor end in v1"},
+		{"a prefix x/v1", "x/v1", []string{"spec", "backup", "store", "prefix"}, "must neither contain v1/ nor end in v1"},
+		{"a prefix team-v1", "team-v1", []string{"spec", "backup", "store", "prefix"}, "must neither contain v1/ nor end in v1"},
+		{"a prefix a/team-v1/b", "a/team-v1/b", []string{"spec", "backup", "store", "prefix"}, "must neither contain v1/ nor end in v1"},
+		{"a prefix /v1", "/v1", []string{"spec", "backup", "store", "prefix"}, "must neither contain v1/ nor end in v1"},
+		{"a prefix v1/", "v1/", []string{"spec", "backup", "store", "prefix"}, "must neither contain v1/ nor end in v1"},
 		{"a prefix v10", "v10", []string{"spec", "backup", "store", "prefix"}, ""},
 		{"a prefix team-v2", "team-v2", []string{"spec", "backup", "store", "prefix"}, ""},
 		{"an empty prefix", "", []string{"spec", "backup", "store", "prefix"}, "spec.backup.store.prefix: Too short: must be at least 1 character"},
@@ -2639,7 +2639,7 @@ func TestDatastoreClassValidation(t *testing.T) {
 		{"a prefix with a space", "prod x", []string{"spec", "backup", "store", "prefix"}, ""},
 		{"a prefix with +", "prod+x", []string{"spec", "backup", "store", "prefix"}, ""},
 		{"a prefix in Unicode", "pröd", []string{"spec", "backup", "store", "prefix"}, ""},
-		{"a prefix of 253 characters", strings.Repeat("a/v", 84) + "1", []string{"spec", "backup", "store", "prefix"}, "etcd-backup-restore's snapshot parser"},
+		{"a prefix of 253 characters", strings.Repeat("a/v", 84) + "1", []string{"spec", "backup", "store", "prefix"}, "must neither contain v1/ nor end in v1"},
 		{"a zero quota", int64(0), []string{"spec", "etcd", "quotaBackendBytes"}, "must be greater than zero"},
 		{"a negative quota", "-1Gi", []string{"spec", "etcd", "quotaBackendBytes"}, "must be greater than zero"},
 		{"a quota in bytes", int64(4294967296), []string{"spec", "etcd", "quotaBackendBytes"}, ""},
