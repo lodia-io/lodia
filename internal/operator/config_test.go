@@ -293,6 +293,11 @@ func TestTheHealthSettingsAreCheckedBeforeTheManagerStarts(t *testing.T) {
 		{name: "a zero period", content: "health:\n  period: 0s\n", refused: "health.period"},
 		{name: "a negative period", content: "health:\n  period: -5s\n", refused: "health.period"},
 		{name: "the shortest period that fits", content: "health:\n  period: 1ms\n"},
+		{name: "a period that leaves no silentAfter, beside the default one", content: "health:\n  period: 10s\n", refused: "health.period is 10s, want less than 8.6s"},
+		{name: "the same beside a silentAfter past one period and the renewals", content: "health:\n  period: 10s\n  silentAfter: 21s\n", refused: "health.period is 10s, want less than 8.6s"},
+		{name: "the same beside a silentAfter within the grace period's margin", content: "health:\n  period: 10s\n  silentAfter: 17.6s\n", refused: "health.period is 10s, want less than 8.6s"},
+		{name: "the shortest period that leaves none", content: "health:\n  period: 8.6s\n  silentAfter: 19s\n", refused: "health.period is 8.6s, want less than 8.6s"},
+		{name: "a period just below it, beside the silentAfter that it leaves", content: "health:\n  period: 8.599s\n  silentAfter: 19s\n"},
 
 		{name: "a zero releaseAfter", content: "health:\n  releaseAfter: 0s\n", refused: "health.releaseAfter"},
 		{name: "a negative releaseAfter", content: "health:\n  releaseAfter: -1m\n", refused: "health.releaseAfter"},
@@ -318,13 +323,11 @@ func TestTheHealthSettingsAreCheckedBeforeTheManagerStarts(t *testing.T) {
 		{name: "the same at a period of 6s", content: "health:\n  period: 6s\n  silentAfter: 16.4s\n", refused: "health.silentAfter"},
 		{name: "just above it at a period of 6s", content: "health:\n  period: 6s\n  silentAfter: 16.401s\n"},
 		{name: "a zero silentAfter", content: "health:\n  silentAfter: 0s\n", refused: "health.silentAfter"},
-		{name: "values whose sum wraps past the longest duration", content: "health:\n  silentAfter: 2562047h47m\n  period: 2562047h47m10s\n", refused: "grace period"},
-		{name: "a period past the grace period", content: "health:\n  period: 61s\n", refused: "grace period"},
-		{name: "a silentAfter past the grace period", content: "health:\n  silentAfter: 61s\n", refused: "grace period"},
+		{name: "a silentAfter that with the period wraps past the longest duration", content: "health:\n  silentAfter: 2562047h47m16s\n", refused: "want at most 22.6s"},
 
 		{name: "a margin of exactly the grace period", content: "health:\n  silentAfter: " + edge.String() + "\n"},
-		{name: "a millisecond over the grace period", content: "health:\n  silentAfter: " + (edge + time.Millisecond).String() + "\n", refused: "want at most 27.6s"},
-		{name: "a period that tips it over", content: "health:\n  period: 5.001s\n  silentAfter: " + edge.String() + "\n", refused: "want at most 27.6s"},
+		{name: "a millisecond over the grace period", content: "health:\n  silentAfter: " + (edge + time.Millisecond).String() + "\n", refused: "want at most 22.6s"},
+		{name: "a period that tips it over", content: "health:\n  period: 5.001s\n  silentAfter: " + edge.String() + "\n", refused: "want at most 22.599s"},
 		{name: "a period that leaves it under", content: "health:\n  period: 4.999s\n  silentAfter: " + edge.String() + "\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

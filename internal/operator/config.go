@@ -20,7 +20,6 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/duration"
 	"k8s.io/apimachinery/pkg/util/validation"
 	sigsjson "sigs.k8s.io/json"
 	"sigs.k8s.io/yaml"
@@ -318,9 +317,12 @@ func (c ControllersConfig) validate() error {
 
 func (h HealthConfig) validate() error {
 	period, silentAfter := h.Period.Duration, h.SilentAfter.Duration
+	most := contract.NodeMonitorGracePeriod - renewalSpread - contract.ControllerManagerRenewDeadline - contract.ControllerManagerRetryPeriod - holdSlack
 	switch {
 	case period <= 0:
 		return fmt.Errorf("health.period is %s, want a positive duration", period)
+	case period >= (most-renewalSpread)/2:
+		return fmt.Errorf("health.period is %s, want less than %s, or no health.silentAfter fits beside it", period, (most-renewalSpread)/2)
 	case h.ReleaseAfter.Duration <= 0:
 		return fmt.Errorf("health.releaseAfter is %s, want a positive duration", h.ReleaseAfter.Duration)
 	case h.FailureThreshold <= 0:
@@ -329,14 +331,10 @@ func (h HealthConfig) validate() error {
 		return fmt.Errorf("health.maxNodes is %d, want a positive number: with none Lodia counts no tenant's nodes", h.MaxNodes)
 	case h.NodeLeaseFailureFraction <= 500 || h.NodeLeaseFailureFraction > 1000:
 		return fmt.Errorf("health.nodeLeaseFailureFraction is %g, want more than 0.5 and at most 1: one dead machine of two must not start a hold", float64(h.NodeLeaseFailureFraction)/1000)
-	case max(period, silentAfter) > contract.NodeMonitorGracePeriod:
-		return fmt.Errorf("health.period %s and health.silentAfter %s must each fit the node monitor grace period of %s", period, silentAfter, duration.HumanDuration(contract.NodeMonitorGracePeriod))
 	case silentAfter <= renewalSpread+period:
 		return fmt.Errorf("health.silentAfter is %s, want more than %s, or a healthy node reads as silent: kubelets renew up to %s apart, and one health.period comes on top", silentAfter, renewalSpread+period, renewalSpread)
-	}
-	most := contract.NodeMonitorGracePeriod - renewalSpread - contract.ControllerManagerRenewDeadline - contract.ControllerManagerRetryPeriod - holdSlack
-	if silentAfter+period > most {
-		return fmt.Errorf("health.silentAfter %s and health.period %s add up to %s, want at most %s, or the first node could be marked before the controller manager has stopped", silentAfter, period, silentAfter+period, most)
+	case silentAfter > most-period:
+		return fmt.Errorf("health.silentAfter is %s, want at most %s beside a health.period of %s, or the first node could be marked before the controller manager has stopped", silentAfter, most-period, period)
 	}
 	return nil
 }
