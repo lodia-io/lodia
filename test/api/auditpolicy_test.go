@@ -137,7 +137,7 @@ func TestTheLoadersModulesAreTheMinorsLodiaRunsEachOnItsOwnKubernetes(t *testing
 			}
 			_, number, _ := strings.Cut(minor, ".")
 			for _, line := range slices.Compact(slices.Sorted(strings.Lines(string(listed)))) {
-				if version := ofUpstream.FindStringSubmatch(line); version != nil && version[1] != number {
+				if version := ofUpstream.FindStringSubmatch(line); len(version) == 2 && version[1] != number {
 					t.Errorf("%s builds with %s, want %s's", dir, strings.TrimSpace(line), minor)
 				}
 			}

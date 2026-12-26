@@ -95,15 +95,18 @@ func admissionCases() []admissionCase {
 		out = append(out, admissionCase{fmt.Sprintf("cacheSize %d on Server", n), limits(limit("Server", map[string]any{"cacheSize": n})), true})
 	}
 	for _, field := range []string{"enforce", "audit", "warn"} {
-		for value, lodias := range map[string]bool{"privileged": false, "baseline": false, "restricted": false, "": true, "Baseline": false, "none": false, "baseline ": false} {
+		for value, lodias := range map[string]bool{"privileged": false, "baseline": false, "restricted": false, "": true, "Baseline": false, "none": false} {
 			out = append(out, admissionCase{fmt.Sprintf("%s %q", field, value), defaults(field, value), lodias})
 		}
 		for value, lodias := range map[string]bool{
 			"latest": false, "v1.0": false, "v1.25": false, "v1.38": false, "v1.999": false, "v1.1000": true, "": true,
-			"1.38": false, "v1": false, "v1.": false, "v1.38.0": false, "v2.0": false, "v1.01": false, "Latest": false, "v1.38\n": false, " v1.38": false, "v1x38": false, "latestv1.38": false,
+			"1.38": false, "v1": false, "v1.": false, "v1.38.0": false, "v2.0": false, "v1.01": false, "Latest": false, "v1.38\n": false, "v1x38": false, "latestv1.38": false,
 		} {
 			out = append(out, admissionCase{fmt.Sprintf("%sVersion %q", field, value), defaults(field+"Version", value), lodias})
 		}
+		out = append(out,
+			admissionCase{field + " with a space after it", defaults(field, "baseline "), false},
+			admissionCase{field + "Version with a space before it", defaults(field+"Version", " v1.38"), false})
 	}
 	runes := []string{"\u007f", "\u0085", "\u009f", "\ufffe", "\uffff", "\u2028", "\ufeff", "😀", "a\nb", "a b", "<&>", "*", `"a"`, "a,b"}
 	for _, name := range append([]string{"system:serviceaccount:kube-system:job-controller", "Alice@example.com", " ", strings.Repeat("ü", 1024)}, runes...) {
