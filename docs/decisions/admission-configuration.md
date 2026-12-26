@@ -43,7 +43,7 @@ So it stops a controller that repeats itself, not somebody who means harm.
 
 ## Consequences
 
-- A label on `kube-system` no longer counts while `podSecurity` is set, and the API server [warns](https://github.com/kubernetes/pod-security-admission/blob/v0.38.0/admission/admission.go#L775-L811) whoever sets one that differs from the defaults.
+- A label on `kube-system` no longer counts while `podSecurity` is set, and the API server [warns](https://github.com/kubernetes/pod-security-admission/blob/v0.38.0/admission/admission.go#L775-L811) whoever sets a stricter `enforce` there.
 - An edit replaces the API servers, which load the file once.
 - The file has one of two names, `<name>-admission-config` with limits and `<name>-pod-security-config` without.
   kube-apiserver does not start with `EventRateLimit` on and [no limits](https://github.com/kubernetes/kubernetes/blob/v1.38.0/plugin/pkg/admission/eventratelimit/apis/eventratelimit/validation/validation.go#L36-L38).

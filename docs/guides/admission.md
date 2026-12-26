@@ -56,6 +56,7 @@ kubectl --kubeconfig prod-eu.kubeconfig label namespace --all --overwrite --dry-
 ```
 
 It changes nothing, and warns of each such pod.
+Run it before you set `enforce`: for a level that already holds, it says nothing.
 Those of `kube-system` do not count.
 
 **Name a version.**
