@@ -192,14 +192,14 @@ func (r *SampleReconciler) sampled(ctx context.Context, cp *lodiav1alpha1.Contro
 // It also returns the names of the members, nil when the list failed, and the answers by name.
 func (r *SampleReconciler) sample(ctx context.Context, etcd *etcddruid.Store, start time.Time, log *faillog.Log) (metrics.EtcdSample, []string, map[string]answer, bool) {
 	c, err := r.EtcdClient(ctx, etcd)
+	if err == nil {
+		defer func() { _ = c.Close() }()
+		if deadline, _ := ctx.Deadline(); time.Until(deadline) < etcdCallsTime {
+			err = errors.New("less than " + etcdCallsTime.String() + " was left for its calls")
+		}
+	}
 	log.Info(ctx, start, "connect to the etcd", err, "etcd", etcd.Name())
 	if err != nil {
-		return metrics.EtcdSample{}, nil, nil, false
-	}
-	defer func() { _ = c.Close() }()
-	deadline, _ := ctx.Deadline()
-	if left := time.Until(deadline); left < etcdCallsTime {
-		logf.FromContext(ctx).Info("no time was left for the etcd's calls", "etcd", etcd.Name(), "left", left.String(), "need", etcdCallsTime.String())
 		return metrics.EtcdSample{}, nil, nil, false
 	}
 	// A member answers this from its own state

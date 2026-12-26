@@ -986,8 +986,10 @@ func held(copied client.Object) bool {
 	return copied.GetDeletionTimestamp().IsZero() || controllerutil.ContainsFinalizer(copied, lodiav1alpha1.DatastoreFinalizer)
 }
 
-func (r *Part) reclaimClaims(ctx context.Context, cp *lodiav1alpha1.ControlPlane) error {
-	log := logf.FromContext(ctx)
+func (r *Part) reclaimClaims(ctx context.Context, cp *lodiav1alpha1.ControlPlane, memory *Memory) error {
+	keeping := func(claim, why string) {
+		memory.log.Info(ctx, r.Clock.Now(), "keeping the claim", errors.New(why), "claim", claim)
+	}
 	claims, err := r.claims(ctx, cp)
 	if err != nil {
 		return err
@@ -1000,24 +1002,24 @@ func (r *Part) reclaimClaims(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 		class := &lodiav1alpha1.DatastoreClass{}
 		name := claim.Annotations[lodiav1alpha1.DatastoreClassAnnotation]
 		if name == "" {
-			log.Info("keeping the claim, it records no class", "claim", claim.Name)
+			keeping(claim.Name, "it records no class")
 			continue
 		}
 		// Live: the last edit of the class may be the one that keeps the claim.
 		err := r.Reader.Get(ctx, client.ObjectKey{Name: name}, class)
 		switch {
 		case apierrors.IsNotFound(err):
-			log.Info("keeping the claim, its class is gone", "claim", claim.Name, "class", name)
+			keeping(claim.Name, "its class "+name+" is gone")
 			continue
 		case err != nil:
 			return err
 		case class.Spec.Storage.ReclaimPolicy != "Delete":
 			continue
 		}
-		log.Info("deleting the claim", "claim", claim.Name, "class", name)
 		if err := client.IgnoreNotFound(r.Delete(ctx, claim, client.Preconditions{UID: &claim.UID})); err != nil {
 			return writeOf("PersistentVolumeClaim "+claim.Name, err)
 		}
+		logf.FromContext(ctx).Info("deleting the claim", "claim", claim.Name, "class", name)
 	}
 	return nil
 }

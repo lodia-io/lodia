@@ -13,7 +13,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
@@ -38,17 +37,16 @@ func (p *Parts) End(ctx context.Context, cp *lodiav1alpha1.ControlPlane) *Ending
 	// First, since a webhook may hang at each of the Services.
 	ended, err := p.endAPIServers(ctx, cp)
 	out.Ended = ended
-	out.take(ctx, "Deployment "+deploymentName(cp.Name, apiServer), err)
+	out.take("Deployment "+deploymentName(cp.Name, apiServer), err)
 	for _, name := range []string{lodiav1alpha1.APIServerServiceName(cp.Name), lodiav1alpha1.KonnectivityServiceName(cp.Name)} {
-		out.take(ctx, "Service "+name, p.deleteBalancer(ctx, cp, name))
+		out.take("Service "+name, p.deleteBalancer(ctx, cp, name))
 	}
 	return out
 }
 
-func (e *Ending) take(ctx context.Context, object string, err error) {
+func (e *Ending) take(object string, err error) {
 	switch {
 	case apistatus.Refused(err):
-		logf.FromContext(ctx).Error(err, "the API server refuses a step of the deletion", "object", object)
 		e.Refused = append(e.Refused, apistatus.Refusal{Object: object, Why: apistatus.Why(err)})
 	case err != nil:
 		e.Err = errors.Join(e.Err, fmt.Errorf("%s: %w", object, err))

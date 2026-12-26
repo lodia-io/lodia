@@ -229,7 +229,7 @@ func (r *BackupReconciler) deleteCopy(ctx context.Context, backup *lodiav1alpha1
 	case errors.Is(err, objectstore.ErrBusy):
 		return holds(lodiav1alpha1.ReasonDeleting, fmt.Sprintf("the copy at %s goes once a call to a store is free", at), 10*time.Second)
 	case errors.As(err, &refused):
-		logf.FromContext(ctx).Info("the store refuses to delete the copy", "location", at, "deleted", progress.Deleted, "code", refused.Code, "message", refused.Message, "cause", refused.Err)
+		r.logs.Of(client.ObjectKeyFromObject(backup)).Info(refusedCall(ctx, progress, refused), r.Clock.Now(), "the store refuses to delete the copy", refused, "location", at)
 		return holds(lodiav1alpha1.ReasonRefused, fmt.Sprintf("the store refuses to delete the copy at %s: %s; set the store, the credentials of DatastoreClass %s or the store's policy right%s", at, apistatus.Line(refused.Error()), class.Name, keep), time.Minute)
 	case err != nil:
 		message := fmt.Sprintf("deleting the copy at %s failed and is retried: %s", at, apistatus.Line(objectstore.Quote(err)))

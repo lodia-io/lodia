@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/clock"
+	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -644,6 +645,46 @@ func TestEachCallOverACopySaysHowManyObjectsWentInALineOrInItsErrorWithTheIDsOfI
 			}
 			if strings.Contains(lines.text(), "request-41") {
 				t.Errorf("the pass that returned the error logged it too: %q", lines.text())
+			}
+		})
+	}
+}
+
+func TestALineOverACopyComesOnceAndNotAtEachPass(t *testing.T) {
+	t.Parallel()
+	const times = 5
+	for _, row := range []struct {
+		name, line string
+		before     func(*testing.T, *sealedCopy)
+	}{
+		{"a store that refuses", "the store refuses to delete the copy", func(_ *testing.T, s *sealedCopy) {
+			managerStore.answer(s.backup.Status.Snapshots.Prefix, refusedCalls(times)...)
+		}},
+		{"a copy that stays while a restore holds its Backup", "keeping the copy", func(t *testing.T, s *sealedCopy) {
+			s.annotate(t, lodiav1alpha1.KeepSnapshotsAnnotation, "true")
+			s.restoring(t, "holder", nil)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSealedCopy(t, nil)
+			row.before(t, s)
+			s.delete(t)
+			r := backupReconciler(cached)
+			now := clocktesting.NewFakePassiveClock(time.Now())
+			r.Clock = now
+			var lines logLines
+			for range times {
+				if _, err := r.Reconcile(lines.into(t.Context()), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: s.ns, Name: s.name}}); err != nil {
+					t.Fatal(err)
+				}
+				now.SetTime(now.Now().Add(time.Minute))
+			}
+			if s.gone(t) {
+				t.Fatal("the Backup went, want it held")
+			}
+			if n := strings.Count(lines.text(), `"msg"="`+row.line+`"`); n != 1 {
+				t.Errorf("%d passes wrote %q %d times, want once:\n%s", times, row.line, n, lines.text())
 			}
 		})
 	}

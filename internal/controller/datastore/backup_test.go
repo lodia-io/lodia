@@ -598,9 +598,8 @@ func TestAFinishedFlushReplacedBeforeItsDeleteStays(t *testing.T) {
 	finishFlush(t, src.ns, task(created.UID), druidv1alpha1.TaskStateFailed, finished)
 	now.SetTime(finished.Add(10 * time.Minute))
 	racing := &replacing{WithWatch: k8s, t: t, kind: &druidv1alpha1.EtcdOpsTask{}}
-	racer := *r
-	racer.Client = racing
-	if _, err := reconcileBackup(&racer, src.ns, created.Name); !apierrors.IsConflict(err) {
+	r.Client = racing
+	if _, err := reconcileBackup(r, src.ns, created.Name); !apierrors.IsConflict(err) {
 		t.Fatalf("a pass whose finished EtcdOpsTask was replaced before its delete returned %v, want a conflict", err)
 	}
 	if racing.replaced == "" {

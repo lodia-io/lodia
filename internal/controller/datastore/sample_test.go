@@ -612,20 +612,34 @@ func TestADialThatFailsForgetsTheSample(t *testing.T) {
 
 func TestAnEtcdThatNoPassCanSampleIsOneLineAndNotOneAtEachPass(t *testing.T) {
 	t.Parallel()
-	cp, etcd := sampledControlPlane("undialled-for-long", "uid-undialled-for-long")
-	r, clk := sampler(cp, etcd)
-	r.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
-		return nil, errors.New("injected: the client certificate cannot be read")
-	}
-	var lines logLines
-	for range 5 {
-		if _, err := r.Reconcile(lines.into(t.Context()), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
-			t.Fatal(err)
-		}
-		clk.Step(time.Minute)
-	}
-	if got := lines.text(); strings.Count(got, `"msg"=`) != 1 || !strings.Contains(got, `"etcd"="undialled-for-long-etcd"`) || !strings.Contains(got, "the client certificate cannot be read") {
-		t.Errorf("five passes that could not dial wrote %q, want one line with the etcd and the cause", got)
+	for _, c := range []struct {
+		name, cause string
+		dial        func(context.Context, *etcddruid.Store) (*clientv3.Client, error)
+	}{
+		{"undialled-for-long", "the client certificate cannot be read", func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
+			return nil, errors.New("injected: the client certificate cannot be read")
+		}},
+		{"dialled-too-late", "less than 1s was left for its calls", dialURL("http://127.0.0.1:1")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			cp, etcd := sampledControlPlane(c.name, types.UID("uid-"+c.name))
+			r, clk := sampler(cp, etcd)
+			r.EtcdClient = c.dial
+			var lines logLines
+			for range 5 {
+				ctx, cancel := context.WithTimeout(lines.into(t.Context()), 900*time.Millisecond)
+				_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+				cancel()
+				if err != nil {
+					t.Fatal(err)
+				}
+				clk.Step(time.Minute)
+			}
+			if got := lines.text(); strings.Count(got, `"msg"=`) != 1 || !strings.Contains(got, `"etcd"="`+c.name+`-etcd"`) || !strings.Contains(got, c.cause) {
+				t.Errorf("five passes wrote %q, want one line with the etcd and %q", got, c.cause)
+			}
+		})
 	}
 }
 

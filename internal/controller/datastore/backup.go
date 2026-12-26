@@ -40,6 +40,7 @@ import (
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/faillog"
 	"go.lodia.io/lodia/internal/metrics"
 	"go.lodia.io/lodia/internal/rehearsal"
 	"go.lodia.io/lodia/internal/restore"
@@ -72,6 +73,8 @@ type BackupReconciler struct {
 	OperatorImage string
 	// Sample is the etcd sampler's, by which a rehearsal asks for the node's disk.
 	Sample func(types.NamespacedName, types.UID) (metrics.EtcdSample, bool)
+
+	logs faillog.Logs
 }
 
 func (r *BackupReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
@@ -182,6 +185,9 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 	defer consistency.ComeBack(&result, &err)
 	backup := &lodiav1alpha1.Backup{}
 	if err := r.Reader.Get(ctx, req.NamespacedName, backup); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.logs.Forget(req.NamespacedName)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if err := r.dropRestores(ctx, backup); err != nil {
@@ -1026,7 +1032,7 @@ func (r *BackupReconciler) release(ctx context.Context, backup *lodiav1alpha1.Ba
 	case decided.goes && !copyMarked(backup):
 		return r.markCopy(ctx, backup)
 	case decided.keep != "":
-		logf.FromContext(ctx).Info("keeping the copy", "location", at, "why", decided.keep)
+		r.logs.Of(client.ObjectKeyFromObject(backup)).Info(ctx, r.Clock.Now(), "keeping the copy", errors.New(decided.keep), "location", at)
 		if copyMarked(backup) {
 			if err := r.copyDeleted(ctx, backup, metav1.ConditionFalse, lodiav1alpha1.ReasonKept, fmt.Sprintf("the copy at %s stays, since %s; without it again while the Backup is held, the copy goes", at, decided.keep)); err != nil {
 				return ctrl.Result{}, err
@@ -1104,7 +1110,6 @@ func (r *BackupReconciler) restoring(ctx context.Context, backup *lodiav1alpha1.
 			continue
 		}
 		if !ownKeys || cp.Status.Restore == (lodiav1alpha1.RestoreStatus{}) {
-			logf.FromContext(ctx).Info("keeping the Backup until the ControlPlane restoring from it has its own encryption configuration and a completed restore", "controlPlane", cp.Name)
 			return cp.Name, nil
 		}
 	}

@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -747,6 +748,74 @@ func TestEachCallSaysHowManyObjectsWentInALineOrInItsErrorWithTheIDsOfItsRequest
 			}
 			if strings.Contains(lines.text(), "request-41") {
 				t.Errorf("the pass that returned the error logged it too: %q", lines.text())
+			}
+		})
+	}
+}
+
+func refusedCalls(n int) []storeAnswer {
+	answers := make([]storeAnswer, n)
+	for i := range answers {
+		answers[i].err = &objectstore.Refused{Code: "AccessDenied", Message: "the fake store answers AccessDenied", Err: apiFailure{"AccessDenied", "the fake store answers AccessDenied", fmt.Sprintf("request-%d", i), "host"}}
+	}
+	return answers
+}
+
+func TestALineOfADeletionComesOnceAndNotAtEachPass(t *testing.T) {
+	t.Parallel()
+	const times = 8
+	for _, row := range []struct {
+		name, refused string
+		before        func(*testing.T, *doomed)
+		lines         map[string]int
+	}{
+		{"a store that refuses, and a class whose Secret names another one", "", func(t *testing.T, d *doomed) {
+			managerStore.answer(d.location.Prefix, refusedCalls(times)...)
+			source := credentials(d.credentials)
+			source.Data["endpoint"] = []byte("https://s3.elsewhere.test")
+			if err := k8s.Update(t.Context(), source); err != nil {
+				t.Fatal(err)
+			}
+		}, map[string]int{"deleting the Etcd": 1, "the store refuses to delete the snapshots": 1, "leaving the credentials copy as it is": 1}},
+		{"a policy that keeps the Etcd", "delete Etcd doomed-etcd", func(*testing.T, *doomed) {}, map[string]int{"deleting the Etcd": 0}},
+		{"a class that is gone, and a policy that keeps the ControlPlane", "patch ControlPlane doomed", func(t *testing.T, d *doomed) {
+			create(t, claim(d.ns, "doomed-etcd-doomed-etcd-0", nil))
+			if err := k8s.Delete(t.Context(), &lodiav1alpha1.DatastoreClass{ObjectMeta: metav1.ObjectMeta{Name: d.ns}}); err != nil {
+				t.Fatal(err)
+			}
+		}, map[string]int{"deleting the Etcd": 1, "keeping the snapshots": 1, "keeping the claim": 1}},
+		{"an Etcd of another's, and a policy that keeps the ControlPlane", "patch ControlPlane doomed", func(t *testing.T, d *doomed) {
+			etcd := etcdOf(t, d)
+			etcd.OwnerReferences[0].UID = "11111111-2222-3333-4444-555555555555"
+			if err := k8s.Update(t.Context(), etcd); err != nil {
+				t.Fatal(err)
+			}
+		}, map[string]int{"leaving the Etcd, its store and the claims its StatefulSet uses alone": 1}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			d := newDoomed(t, true)
+			row.before(t, d)
+			d.delete(t)
+			requests := &testenv.Requests{Answer: func(request string) error {
+				if request != row.refused {
+					return nil
+				}
+				return apierrors.NewForbidden(schema.GroupResource{}, "", errors.New("denied by a policy"))
+			}}
+			now := clocktesting.NewFakePassiveClock(time.Now())
+			r := operatorBy(requests.Writes(k8s), now)
+			var lines logLines
+			for range times {
+				if _, err := r.Reconcile(lines.into(t.Context()), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: d.ns, Name: doomedCP}}); err != nil && !apistatus.Refused(err) {
+					t.Fatal(err)
+				}
+				now.SetTime(now.Now().Add(time.Minute))
+			}
+			for message, want := range row.lines {
+				if n := strings.Count(lines.text(), `"msg"="`+message+`"`); n != want {
+					t.Errorf("%d passes wrote %q %d times, want %d:\n%s", times, message, n, want, lines.text())
+				}
 			}
 		})
 	}
