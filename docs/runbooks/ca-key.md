@@ -164,14 +164,13 @@ kubectl -n team-a delete pod prod-eu-etcd-0 prod-eu-etcd-1
 
 ### cakey-kubeconfig-requests
 
-Lodia makes a new one by itself.
-Existing kubeconfigs work until they expire, and only a [rotation](../guides/rotate-credentials.md) ends them sooner.
+Lodia makes a new one itself, and only a [rotation](../guides/rotate-credentials.md) ends existing kubeconfigs before they expire.
 
 ### client-ca, together with the kubelet signer or cakey-client
 
 The running API servers publish the certificates that they trust.
 These commands keep those of the client CA, and leave out what the cluster's administrators added.
-With a CA of your own in `cakey-client`, skip them: its `tls.crt` is the `ca.crt`.
+If you put a new CA of your own in `cakey-client`, not the one from before, skip them: its `tls.crt` is the `ca.crt`, and every node must [join again](#cakey-cluster).
 If `cakey-cluster` is lost, too, run them before you make a new one:
 
 ```sh
@@ -197,8 +196,7 @@ for key in tls replaced; do
 grep -c 'BEGIN CERTIFICATE' root.crt ca.crt
 ```
 
-If either count is 0, stop: something was not read, and the errors say what.
-Mend that, such as a busy port 6443, and begin again in a new folder.
+If either count is 0, stop: mend what the errors say, such as a busy port 6443, and begin again in a new folder.
 Only if the cluster's API no longer answers, or Lodia's kubeconfig is gone or refused, [replace the cluster](../guides/replace.md) from a `Backup`.
 
 With both above 0, put the bundle back:
@@ -208,14 +206,12 @@ kubectl -n team-a create secret generic prod-eu-client-ca --from-file=ca.crt --d
 put prod-eu-client-ca.yaml
 ```
 
-Lodia then makes a missing kubelet signer by itself.
+Lodia then makes a missing kubelet signer itself.
 A missing `cakey-client` you rotate now, as above.
-The nodes stay.
 
 ## When the operator is down
 
-The cluster goes on.
-The tokens of its components last for six more days, or with a `service-account-max-token-expiration` below seven days for at least half of it.
+The tokens of the cluster's components last for six more days, or with a `service-account-max-token-expiration` below seven days for at least half of it.
 
 Nobody answers a `KubeconfigRequest`, so sign yourself what one would give you for a day:
 
