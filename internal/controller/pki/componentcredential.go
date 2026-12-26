@@ -587,7 +587,7 @@ func (r *ComponentCredentialReconciler) failed(ctx context.Context, c *credentia
 }
 
 // report writes Ready, which only a verdict on the token moves while the Secret is this ControlPlane's.
-// Without a reason it keeps the one that stands.
+// Without a reason it keeps the one that stands, but Issued only under True.
 // It decides on the credential read live, since the watch drops its status updates: a pass on a cache that lags the last write would see nothing to change.
 func (r *ComponentCredentialReconciler) report(ctx context.Context, c *credential, reason, detail string) error {
 	cc := &lodiav1alpha1.ComponentCredential{}
@@ -600,13 +600,6 @@ func (r *ComponentCredentialReconciler) report(ctx context.Context, c *credentia
 		return nil
 	}
 	kept := meta.FindStatusCondition(cc.Status.Conditions, lodiav1alpha1.ConditionReady)
-	switch {
-	case reason != "":
-	case kept != nil:
-		reason = kept.Reason
-	default:
-		reason = lodiav1alpha1.ReasonWaitingForAccess
-	}
 	status := metav1.ConditionFalse
 	switch {
 	case !c.ours:
@@ -614,6 +607,13 @@ func (r *ComponentCredentialReconciler) report(ctx context.Context, c *credentia
 		status = metav1.ConditionTrue
 	case c.works == nil && kept != nil:
 		status = kept.Status
+	}
+	switch {
+	case reason != "":
+	case kept != nil && (kept.Reason != lodiav1alpha1.ReasonIssued || status == metav1.ConditionTrue):
+		reason = kept.Reason
+	default:
+		reason = lodiav1alpha1.ReasonWaitingForAccess
 	}
 	message := c.secret + " holds no working token of " + c.identity()
 	if status == metav1.ConditionTrue {
