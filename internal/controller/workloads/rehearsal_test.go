@@ -62,6 +62,8 @@ const (
 	unknownGate       = `E1119 21:04:24.723547       1 run.go:72] "command failed" err="unrecognized feature gate: APIServerTracing"`
 )
 
+var quotedGate = strings.Join(strings.Fields(unknownGate), " ")
+
 type offsetClock struct{ offset atomic.Int64 }
 
 func (c *offsetClock) Now() time.Time { return time.Now().Add(time.Duration(c.offset.Load())) }
@@ -1016,7 +1018,7 @@ func TestAnAPIServerThatExitsFailsTheRehearsalWhichRunsAgainKeepingItsVerdict(t 
 	cp := rehearsing(t)
 	generation := get(t, cp).Generation
 	setCopy(t, eventuallyCopy(t, cp, generation), exitedCopy(unknownGate))
-	failed := expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed, "exited 1 (Error): "+unknownGate)
+	failed := expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed, "exited 1 (Error): "+quotedGate)
 	expectNoCopy(t, cp)
 
 	updates, err := k8s.Watch(t.Context(), &lodiav1alpha1.ControlPlaneList{}, client.InNamespace(cp.Namespace))
@@ -1100,7 +1102,7 @@ func TestARunAgainThatFailsWaitsForTheNextMarkFromItsEnd(t *testing.T) {
 	at(11 * time.Minute)
 	wakeRehearsal(t, cp)
 	setCopy(t, eventuallyCopy(t, cp, generation), exitedCopy(unknownGate+" again"))
-	again := expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed, unknownGate+" again")
+	again := expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed, quotedGate+" again")
 	expectNoCopy(t, cp)
 	if !again.LastTransitionTime.Equal(&failed.LastTransitionTime) {
 		t.Errorf("the failed verdict's lastTransitionTime moved from %s to %s", failed.LastTransitionTime, again.LastTransitionTime)
@@ -1268,7 +1270,7 @@ func TestANewGenerationReplacesARunningCopy(t *testing.T) {
 func TestANewGenerationAfterAFailedVerdictIsRehearsedAtOnce(t *testing.T) {
 	cp := rehearsing(t)
 	setCopy(t, eventuallyCopy(t, cp, get(t, cp).Generation), exitedCopy(unknownGate))
-	expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed, unknownGate)
+	expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed, quotedGate)
 	expectNoCopy(t, cp)
 	fresh := get(t, cp)
 	patch := client.MergeFrom(fresh.DeepCopy())

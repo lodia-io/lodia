@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -50,7 +49,6 @@ const (
 	readyWithin   = 5 * time.Minute
 	rehearseAgain = 10 * time.Minute
 	placeAgain    = 30 * time.Second
-	maxQuoted     = 1024
 	// oomKilled is the kubelet's reason for a container that hit its memory limit
 	// (https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/kubelet/kuberuntime/helpers.go#L175).
 	oomKilled = "OOMKilled"
@@ -393,7 +391,7 @@ func exited(c *corev1.ContainerStatus) string {
 	}
 	out := fmt.Sprintf("%d (%s)", t.ExitCode, t.Reason)
 	if line := exitLine(t.Message); line != "" {
-		out += ": " + quoted(line)
+		out += ": " + apistatus.Line(line)
 	}
 	return out
 }
@@ -430,7 +428,7 @@ func lastReason(pod *corev1.Pod) string {
 			if exit := exited(&c); exit != "" {
 				out += ", last exited " + exit
 			} else if m := strings.TrimSpace(c.State.Waiting.Message); m != "" {
-				out += ": " + quoted(m)
+				out += ": " + apistatus.Line(m)
 			}
 			return out
 		case exited(&c) != "":
@@ -440,7 +438,7 @@ func lastReason(pod *corev1.Pod) string {
 	}
 	for _, c := range pod.Status.Conditions {
 		if c.Type == corev1.PodScheduled && c.Status != corev1.ConditionTrue {
-			return "not scheduled: " + c.Reason + ": " + quoted(c.Message)
+			return "not scheduled: " + c.Reason + ": " + apistatus.Line(c.Message)
 		}
 	}
 	return podIs(pod)
@@ -448,20 +446,9 @@ func lastReason(pod *corev1.Pod) string {
 
 func podIs(pod *corev1.Pod) string {
 	if pod.Status.Reason != "" {
-		return "the pod is " + pod.Status.Reason + ": " + quoted(pod.Status.Message)
+		return "the pod is " + pod.Status.Reason + ": " + apistatus.Line(pod.Status.Message)
 	}
 	return "the pod is " + string(pod.Status.Phase)
-}
-
-func quoted(s string) string {
-	if len(s) <= maxQuoted {
-		return s
-	}
-	cut := maxQuoted
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut] + "…"
 }
 
 // judged is true for a copy whose deletion failed, or that the cache still shows.

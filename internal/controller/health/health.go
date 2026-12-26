@@ -36,6 +36,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/ownership"
@@ -674,7 +675,7 @@ func (r *Reconciler) stale(key types.NamespacedName, name string, lease *leaderL
 		renewed = t.UTC().Format(time.RFC3339)
 	}
 	if holder := ptr.Deref(lease.Spec.HolderIdentity, ""); holder != "" {
-		return fmt.Sprintf("Lease %s/%s of %s was last renewed %s", contract.LeaderElectionNamespace, name, holder, renewed)
+		return fmt.Sprintf("Lease %s/%s of %s was last renewed %s", contract.LeaderElectionNamespace, name, apistatus.Line(holder), renewed)
 	}
 	return fmt.Sprintf("Lease %s/%s has no holder; it was last renewed %s", contract.LeaderElectionNamespace, name, renewed)
 }

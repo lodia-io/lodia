@@ -35,6 +35,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/authnconfig"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
@@ -879,7 +880,7 @@ func newestExit(pods []corev1.Pod, component string) string {
 		return exit
 	}
 	if line := exitLine(ended.Message); line != "" {
-		exit += ": " + quoted(line)
+		exit += ": " + apistatus.Line(line)
 	}
 	return exit
 }

@@ -23,6 +23,8 @@ const (
 	goPanic    = "panic: runtime error: index out of range [3] with length 3\n\ngoroutine 1 [running]:\nmain.serve(0x14000134000)\n\t/src/cmd/lodia-signer/main.go:81 +0x1c\nmain.main()\n\t/src/cmd/lodia-signer/main.go:42 +0x30\n"
 )
 
+func oneSpaced(line string) string { return strings.Join(strings.Fields(line), " ") }
+
 func TestTheExitNamedIsTheNewestOfAPodNotReadyWithTheLineItExitedOnBounded(t *testing.T) {
 	at := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
 	pod := func(name string, created time.Time, ready, deleting bool, message string) corev1.Pod {
@@ -52,16 +54,15 @@ func TestTheExitNamedIsTheNewestOfAPodNotReadyWithTheLineItExitedOnBounded(t *te
 		{"one being deleted left out", []corev1.Pod{pod("b", at.Add(time.Second), false, true, "Error: b"), pod("a", at, false, false, "Error: a")}, "pod a last exited 1 (Error): Error: a"},
 		{"one that never exited left out", []corev1.Pod{pod("b", at.Add(time.Second), false, false, "-"), pod("a", at, false, false, "Error: a")}, "pod a last exited 1 (Error): Error: a"},
 		{"the last line after the usage", []corev1.Pod{pod("a", at, false, false, "Usage:\n  kube-scheduler [flags]\n\nError: invalid argument \"yes\" for \"--profiling\" flag: strconv.ParseBool: parsing \"yes\": invalid syntax\n\n")}, `pod a last exited 1 (Error): Error: invalid argument "yes" for "--profiling" flag: strconv.ParseBool: parsing "yes": invalid syntax`},
-		{"the fatal line before another goroutine's error", []corev1.Pod{pod("a", at, false, false, fatal+"\n"+afterFatal+"\n")}, "pod a last exited 1 (Error): " + fatal},
-		{"the first of two fatal lines", []corev1.Pod{pod("a", at, false, false, fatal+"\n"+fatalToo+"\n")}, "pod a last exited 1 (Error): " + fatal},
+		{"the fatal line before another goroutine's error", []corev1.Pod{pod("a", at, false, false, fatal+"\n"+afterFatal+"\n")}, "pod a last exited 1 (Error): " + oneSpaced(fatal)},
+		{"the first of two fatal lines", []corev1.Pod{pod("a", at, false, false, fatal+"\n"+fatalToo+"\n")}, "pod a last exited 1 (Error): " + oneSpaced(fatal)},
 		{"the last line after one that only starts as a fatal line does", []corev1.Pod{pod("a", at, false, false, "F1128 12:06:53 is no klog header\nError: a\n")}, "pod a last exited 1 (Error): Error: a"},
 		{"Go's panic before its stack", []corev1.Pod{pod("a", at, false, false, goPanic)}, "pod a last exited 1 (Error): panic: runtime error: index out of range [3] with length 3"},
 		{"Go's fatal error before the goroutines", []corev1.Pod{pod("a", at, false, false, "fatal error: concurrent map writes\n\ngoroutine 7 [running]:\ninternal/runtime/maps.fatal({0x1a2b3c, 0x15})\n\t/usr/local/go/src/runtime/panic.go:1062 +0x18\n")}, "pod a last exited 1 (Error): fatal error: concurrent map writes"},
-		{"the fatal line before a panic", []corev1.Pod{pod("a", at, false, false, fatal+"\n"+goPanic)}, "pod a last exited 1 (Error): " + fatal},
+		{"the fatal line before a panic", []corev1.Pod{pod("a", at, false, false, fatal+"\n"+goPanic)}, "pod a last exited 1 (Error): " + oneSpaced(fatal)},
 		{"the last line after one that only holds a panic", []corev1.Pod{pod("a", at, false, false, `E1128 12:06:53.965438   32563 run.go:72] "command failed" err="panic: in a value"`+"\nError: a\n")}, "pod a last exited 1 (Error): Error: a"},
 		{"no message", []corev1.Pod{pod("a", at, false, false, "")}, "pod a last exited 1 (Error)"},
-		{"a long line cut", []corev1.Pod{pod("a", at, false, false, long)}, "pod a last exited 1 (Error): " + long[:maxQuoted] + "…"},
-		{"a long line cut before the rune that crosses the bound", []corev1.Pod{pod("a", at, false, false, long[:maxQuoted-1]+"é"+long)}, "pod a last exited 1 (Error): " + long[:maxQuoted-1] + "…"},
+		{"a long line cut", []corev1.Pod{pod("a", at, false, false, long)}, "pod a last exited 1 (Error): " + long[:511] + "…"},
 		{"none", nil, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -93,7 +94,7 @@ func TestAnExitOfAContainerWhoseLogCarriesATenantsTextPointsToItsLogWithoutAQuot
 		{"kube-apiserver", apiServer, pod(apiServer), "pod a last exited 1 (Error); the reason is in the previous log of its kube-apiserver container"},
 		{"kube-controller-manager", controllerManager, pod(controllerManager), "pod a last exited 1 (Error); the reason is in the previous log of its kube-controller-manager container"},
 		{"konnectivity-server", apiServer, pod("other", sidecar), "pod a's konnectivity-server last exited 2 (Error); the reason is in the previous log of its konnectivity-server container"},
-		{"kube-scheduler, quoted", scheduler, pod(scheduler), "pod a last exited 1 (Error): " + fatal},
+		{"kube-scheduler, quoted", scheduler, pod(scheduler), "pod a last exited 1 (Error): " + oneSpaced(fatal)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := newestExit([]corev1.Pod{c.pod}, c.component); got != c.want {
@@ -164,10 +165,10 @@ func TestTheRehearsalQuotesTheLineAnExitEndedOn(t *testing.T) {
 	gate := `E1128 07:25:08.365324       1 run.go:72] "command failed" err="unrecognized feature gate: APIServerTracing"`
 	startUp := strings.Repeat("W1128 07:25:08.100000       1 options.go:249] a warning the start-up prints\n", 15)
 	for _, c := range []struct{ name, message, want string }{
-		{"a line alone", gate, "1 (Error): " + gate},
-		{"the error after the start-up", startUp + gate + "\n", "1 (Error): " + gate},
-		{"the fatal line before another goroutine's error", startUp + fatal + "\n" + afterFatal + "\n", "1 (Error): " + fatal},
-		{"the first of two fatal lines", startUp + fatal + "\n" + fatalToo + "\n", "1 (Error): " + fatal},
+		{"a line alone", gate, "1 (Error): " + oneSpaced(gate)},
+		{"the error after the start-up", startUp + gate + "\n", "1 (Error): " + oneSpaced(gate)},
+		{"the fatal line before another goroutine's error", startUp + fatal + "\n" + afterFatal + "\n", "1 (Error): " + oneSpaced(fatal)},
+		{"the first of two fatal lines", startUp + fatal + "\n" + fatalToo + "\n", "1 (Error): " + oneSpaced(fatal)},
 		{"Go's panic after the start-up", startUp + goPanic, "1 (Error): panic: runtime error: index out of range [3] with length 3"},
 		{"no message", "", "1 (Error)"},
 	} {

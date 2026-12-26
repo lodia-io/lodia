@@ -197,7 +197,7 @@ func (r *NodesReconciler) selectRow(ctx context.Context, cp *lodiav1alpha1.Contr
 				return row{}, fmt.Errorf("list the pods of the ControlPlane: %w", err)
 			}
 			if !pod {
-				return row{condition: held(cp, lodiav1alpha1.ReasonHoldBlocked, share+", but "+holder+" holds Lease "+contract.LeaderElectionNamespace+"/"+contract.ControllerManagerLease)}, nil // row 13
+				return row{condition: held(cp, lodiav1alpha1.ReasonHoldBlocked, share+", but "+apistatus.Line(holder)+" holds Lease "+contract.LeaderElectionNamespace+"/"+contract.ControllerManagerLease)}, nil // row 13
 			}
 		}
 		return decide(takeLease, nodesSilent(cp, share+holds)) // row 12
@@ -228,9 +228,9 @@ func nodesSilent(cp *lodiav1alpha1.ControlPlane, message string) *metav1.Conditi
 
 func refusedRow(cp *lodiav1alpha1.ControlPlane, chosen row, err error) row {
 	write := map[leaseWrite]string{takeLease: "take", renewLease: "renewal", releaseLease: "release"}[chosen.write] + " of Lease " + contract.LeaderElectionNamespace + "/" + contract.ControllerManagerLease
-	message := "the API server refused the " + write + ": " + err.Error()
+	message := "the API server refused the " + write + ": " + apistatus.Why(err)
 	if name, _ := apistatus.Webhook(err); name != "" {
-		message = "the " + write + " " + tenantclient.Refused(err) + ": " + err.Error()
+		message = "the " + write + " " + tenantclient.Refused(err) + ": " + apistatus.Why(err)
 	}
 	if chosen.write == takeLease {
 		return row{condition: held(cp, lodiav1alpha1.ReasonHoldBlocked, message)}

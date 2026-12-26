@@ -1,0 +1,142 @@
+// Copyright 2026 The Lodia Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+package apistatus
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"syscall"
+	"unicode"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+)
+
+// maxQuote is in characters.
+const maxQuote = 512
+
+var (
+	// x509 names the time of its check, and net the port that asked, which differ at each try.
+	// The query of a URL may hold a signature.
+	passing = regexp.MustCompile(`(current time )\d\S* |((?:tcp|udp)[46]? )\S+->|(https?://[^\s"'?#]+)[?#][^\s"'\\]*`)
+
+	// What a policy or a webhook said follows.
+	denied = regexp.MustCompile(`denied (?:the )?request|failed calling webhook "[^"]*"`)
+)
+
+// Why is the cause of err for a message that names the object: an answer in the server's words alone.
+// Without an answer it is the steps that err names, then in a few words what stopped them.
+func Why(err error) string {
+	step, cause := split(err)
+	if _, answered := cause.(apierrors.APIStatus); answered {
+		step = ""
+	}
+	return Line(step + short(cause))
+}
+
+// Failure is Why with the steps before an answer, too, for a message that names no object.
+func Failure(err error) string {
+	step, cause := split(err)
+	return Line(step + short(cause))
+}
+
+// Line is the text of others on one line of at most maxQuote, without what differs from try to try or may be a secret.
+func Line(text string) string {
+	text = strings.Map(func(r rune) rune {
+		if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return ' '
+		}
+		return r
+	}, passing.ReplaceAllString(text, "$1$2$3"))
+	line := []rune(strings.Join(strings.Fields(text), " "))
+	if len(line) > maxQuote {
+		line = append(line[:maxQuote-1], '…')
+	}
+	return string(line)
+}
+
+// OfSecret is the error of a write of a Secret without the words of a policy or a webhook, which may repeat what it was sent.
+func OfSecret(err error) error {
+	var status apierrors.APIStatus
+	if !errors.As(err, &status) {
+		return err
+	}
+	s := status.Status()
+	said := denied.FindStringIndex(s.Message)
+	if said == nil {
+		return err
+	}
+	s.Message = s.Message[:said[1]]
+	return &apierrors.StatusError{ErrStatus: s}
+}
+
+// split parts the steps that Lodia's errors name from the answer, or from the error of the library that got none.
+func split(err error) (string, error) {
+	cause := err
+	for {
+		switch cause.(type) {
+		case apierrors.APIStatus, net.Error, *tls.CertificateVerificationError:
+		default:
+			if next := errors.Unwrap(cause); next != nil {
+				cause = next
+				continue
+			}
+		}
+		if step, last := strings.CutSuffix(err.Error(), cause.Error()); last {
+			return step, cause
+		}
+		return "", errors.New(err.Error())
+	}
+}
+
+func short(cause error) string {
+	switch cause := cause.(type) {
+	case apierrors.APIStatus:
+		s := cause.Status()
+		if strings.TrimSpace(s.Message) == "" {
+			return "HTTP status " + strconv.Itoa(int(s.Code))
+		}
+		return s.Message
+	case interface{ Unwrap() []error }:
+		var all []string
+		for _, err := range cause.Unwrap() {
+			all = append(all, Failure(err))
+		}
+		return strings.Join(all, "; ")
+	}
+	var (
+		lookup     *net.DNSError
+		unverified *tls.CertificateVerificationError
+		noTLS      tls.RecordHeaderError
+		timeout    net.Error
+		errno      syscall.Errno
+		request    *url.Error
+	)
+	switch {
+	case errors.As(cause, &lookup) && lookup.IsNotFound:
+		return "no such host"
+	case errors.As(cause, &lookup) && lookup.IsTimeout:
+		return "the lookup of its name timed out"
+	case errors.As(cause, &unverified):
+		return "its certificate does not verify: " + strings.TrimPrefix(unverified.Err.Error(), "x509: ")
+	case errors.As(cause, &noTLS), errors.Is(cause, http.ErrSchemeMismatch):
+		return "it does not speak TLS"
+	case errors.Is(cause, context.DeadlineExceeded), errors.As(cause, &timeout) && timeout.Timeout():
+		return "timed out"
+	case errors.Is(cause, io.EOF), errors.Is(cause, io.ErrUnexpectedEOF), errors.Is(cause, syscall.ECONNRESET), errors.Is(cause, syscall.EPIPE):
+		return "the connection was closed"
+	case errors.As(cause, &errno):
+		return errno.Error()
+	case errors.As(cause, &request):
+		return request.Err.Error()
+	}
+	return cause.Error()
+}

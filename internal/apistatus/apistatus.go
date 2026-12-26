@@ -1,7 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package apistatus tells an API server's answer from no answer.
+// Package apistatus tells an API server's answer from no answer, and quotes either in a message.
 package apistatus
 
 import (
