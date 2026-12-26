@@ -26,6 +26,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/admissionpolicy"
 	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/pki"
 	publicdiscovery "go.lodia.io/lodia/internal/discovery"
@@ -245,7 +246,7 @@ func (p *Parts) discard(ctx context.Context, obj client.Object) error {
 		return err
 	}
 	err := p.Delete(ctx, documentMetadata(obj), client.Preconditions{UID: new(obj.GetUID())})
-	if client.IgnoreNotFound(err) != nil && !apierrors.IsConflict(err) {
+	if client.IgnoreNotFound(err) != nil && !consistency.Overtaken(err) {
 		return fmt.Errorf("delete ConfigMap %s/%s: %w", obj.GetNamespace(), obj.GetName(), err)
 	}
 	return nil
@@ -259,7 +260,7 @@ func (p *Parts) dropFinalizers(ctx context.Context, obj client.Object) error {
 	}
 	patch := fmt.Appendf(nil, `{"metadata":{"finalizers":null,"resourceVersion":%q}}`, obj.GetResourceVersion())
 	err := p.Patch(ctx, documentMetadata(obj), client.RawPatch(types.MergePatchType, patch), client.FieldOwner(contract.BuilderFieldManager))
-	if client.IgnoreNotFound(err) != nil && !apierrors.IsConflict(err) {
+	if client.IgnoreNotFound(err) != nil && !consistency.Overtaken(err) {
 		return fmt.Errorf("remove the finalizers of ConfigMap %s/%s: %w", obj.GetNamespace(), obj.GetName(), err)
 	}
 	return nil

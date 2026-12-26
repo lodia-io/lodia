@@ -151,7 +151,7 @@ type again struct{ after time.Duration }
 func (again) Error() string { return "the Jobs have changed" }
 
 func onJob(err error) error {
-	if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+	if consistency.Overtaken(err) || apierrors.IsNotFound(err) {
 		return again{time.Second}
 	}
 	return err

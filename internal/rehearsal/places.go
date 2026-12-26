@@ -5,6 +5,7 @@ package rehearsal
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -37,7 +38,7 @@ func (p *Places) Resume(ctx context.Context, c client.Client, live client.Reader
 	}
 	jobs := &batchv1.JobList{}
 	if err := reader.List(ctx, jobs, client.MatchingLabels{contract.RehearsalLabel: contract.RestoreRehearsal}); err != nil {
-		return 0, 0, false, err
+		return 0, 0, false, fmt.Errorf("list the Jobs that rehearse restores: %w", err)
 	}
 	backups := 0
 	for i := range jobs.Items {
@@ -69,8 +70,10 @@ func (p *Places) Resume(ctx context.Context, c client.Client, live client.Reader
 	patch := client.MergeFromWithOptions(job.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	job.Spec.Suspend = new(false)
 	metav1.SetMetaDataAnnotation(&job.ObjectMeta, ResumedAnnotation, now.UTC().Format(time.RFC3339))
-	err = p.fence.Wrote(ctx, c, job, c.Patch(ctx, job, patch, client.FieldOwner(manager)))
-	return running, waiting, err == nil, err
+	if err := p.fence.Wrote(ctx, c, job, c.Patch(ctx, job, patch, client.FieldOwner(manager))); err != nil {
+		return running, waiting, false, fmt.Errorf("resume Job %s: %w", job.Name, err)
+	}
+	return running, waiting, true, nil
 }
 
 func controlledBy(job *batchv1.Job, kind string) bool {

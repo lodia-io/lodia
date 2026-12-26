@@ -210,7 +210,7 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 	// The error has the step tried again, and Ready says so under the status and the reason that stand.
 	// Before the first of them the pass has read nothing but the source and its datastore.
 	retry := func(result ctrl.Result, err error) (ctrl.Result, error) {
-		if err == nil || apierrors.IsConflict(err) {
+		if err == nil || consistency.Overtaken(err) {
 			return result, err
 		}
 		status := backup.Status.DeepCopy()
@@ -633,7 +633,7 @@ func (r *BackupReconciler) rehearse(ctx context.Context, backup *lodiav1alpha1.B
 		if ptr.Deref(job.Spec.Suspend, false) {
 			running, _, resumed, err := r.Places.Resume(ctx, r.Client, r.Reader, now, BackupFieldManager, job)
 			switch {
-			case apierrors.IsConflict(err):
+			case consistency.Overtaken(err):
 				return ctrl.Result{RequeueAfter: time.Second}, nil
 			case err != nil:
 				return ctrl.Result{}, err
@@ -645,7 +645,7 @@ func (r *BackupReconciler) rehearse(ctx context.Context, backup *lodiav1alpha1.B
 	}
 	state, waiting, wake, err := rehearsal.Judge(ctx, r.Client, r.Reader, now, BackupFieldManager, job)
 	switch {
-	case apierrors.IsConflict(err):
+	case consistency.Overtaken(err):
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	case err != nil:
 		return fail(err)

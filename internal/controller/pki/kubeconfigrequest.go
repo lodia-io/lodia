@@ -138,7 +138,7 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	deadline := kr.CreationTimestamp.Add(time.Duration(kr.Spec.ExpirationSeconds) * time.Second)
 	if !now.Before(deadline) {
 		err := r.Delete(ctx, kr, client.Preconditions{UID: &kr.UID})
-		if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
+		if apierrors.IsNotFound(err) || consistency.Overtaken(err) {
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err

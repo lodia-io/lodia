@@ -386,7 +386,7 @@ func TestPastTheDayAnAnswerThatIsThereWins(t *testing.T) {
 		r := src.reconciler(cached)
 		backup, job := src.rehearsing(t, r, "failed-conflict")
 		endJob(t, job, batchv1.JobFailed, podEnd{"check", 3, "the mark did not come back"})
-		conflicting := src.reconciler(conflictingJobs{cached})
+		conflicting := src.reconciler(unpatchedJobs{cached, errJobChanged})
 		later(conflicting, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
 
 		result, err := reconcileBackup(conflicting, src.ns, backup.Name)
@@ -470,7 +470,7 @@ func TestTheJobIsReadLiveAndBeforeTheSource(t *testing.T) {
 func TestAResumeThatConflictsIsTriedAgainInASecond(t *testing.T) {
 	t.Parallel()
 	src := newSource(t, nil, nil)
-	r := src.reconciler(conflictingJobs{cached})
+	r := src.reconciler(unpatchedJobs{cached, errJobChanged})
 	backup := src.copied(t, r, "b")
 	testenv.Eventually(t, func() error {
 		result, err := reconcileBackup(r, src.ns, backup.Name)
@@ -487,15 +487,62 @@ func TestAResumeThatConflictsIsTriedAgainInASecond(t *testing.T) {
 	}
 }
 
-type conflictingJobs struct {
+type unpatchedJobs struct {
 	client.Client
+	err error
 }
 
-func (c conflictingJobs) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+var errJobChanged = apierrors.NewConflict(batchv1.Resource("jobs"), "changed", errors.New("injected: the Job changed"))
+
+func (c unpatchedJobs) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 	if _, ok := obj.(*batchv1.Job); ok {
-		return apierrors.NewConflict(batchv1.Resource("jobs"), obj.GetName(), errors.New("injected: the Job changed"))
+		return c.err
 	}
 	return c.Client.Patch(ctx, obj, patch, opts...)
+}
+
+func TestAWriteOfAJobThatAWebhookDeniesWithTheCodeOfAConflictIsQuoted(t *testing.T) {
+	t.Parallel()
+	denied := apierrors.NewConflict(batchv1.Resource("jobs"), "denied", nil)
+	denied.ErrStatus.Message = `admission webhook "probe.lodia.io" denied the request: injected`
+	failed := func(step string) string {
+		return "the next step failed and is tried again: " + step + ": " + denied.Error()
+	}
+	src := newSource(t, nil, nil)
+	r, denying := src.reconciler(cached), src.reconciler(unpatchedJobs{cached, denied})
+	t.Run("the resume of a Backup's", func(t *testing.T) {
+		backup := src.copied(t, r, "resumed")
+		testenv.Eventually(t, func() error {
+			if _, err := reconcileBackup(denying, src.ns, backup.Name); !errors.Is(err, denied) {
+				return fmt.Errorf("the pass returned %s, want the denial", fmt.Sprint(err))
+			}
+			return nil
+		})
+		if err := readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying, failed("resume Job "+task(backup.UID)))(getBackup(t, src.ns, backup.Name)); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Run("the answer of a Backup's", func(t *testing.T) {
+		backup, job := src.rehearsing(t, r, "answered")
+		endJob(t, job, batchv1.JobComplete, podEnd{"check", 0, "the mark came back"})
+		if _, err := reconcileBackup(denying, src.ns, backup.Name); !errors.Is(err, denied) {
+			t.Errorf("the pass returned %v, want the denial", err)
+		}
+		if err := readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, failed("write the answer on Job "+job.Name))(getBackup(t, src.ns, backup.Name)); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Run("the mark of a ControlPlane's", func(t *testing.T) {
+		d := newDaily(t, nil)
+		d.save(t)
+		mustPass(t, d.r, d.ns, sourceName)
+		denying := like(d.r)
+		denying.Client = unpatchedJobs{d.r.Client, denied}
+		if _, err := passOf(t, denying, d.ns, sourceName); !errors.Is(err, denied) {
+			t.Errorf("the pass returned %v, want the denial", err)
+		}
+		d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, failed("write the mark's time on Job "+d.only(t).Name))
+	})
 }
 
 func setAPIServers(t *testing.T, ns, cp, version string) {

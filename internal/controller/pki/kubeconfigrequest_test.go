@@ -587,6 +587,13 @@ func TestARequestIsDeletedAtItsDeadline(t *testing.T) {
 	}
 	issued(t, freshRequest(t, kr))
 	now.SetTime(deadline)
+	denied := apierrors.NewConflict(lodiav1alpha1.GroupVersion.WithResource("kubeconfigrequests").GroupResource(), kr.Name, nil)
+	denied.ErrStatus.Message = `admission webhook "probe.lodia.io" denied the request: injected`
+	r := requestReconciler(now)
+	r.Client = undeletable{Client: pkiClient, err: denied}
+	if _, err := r.Reconcile(ctx, requestFor(kr)); !errors.Is(err, denied) {
+		t.Errorf("a pass whose delete a webhook denies with a conflict's code returned %v, want the denial", err)
+	}
 	reconcileRequest(t, requestReconciler(now), kr)
 	if err := k8s.Get(ctx, client.ObjectKeyFromObject(kr), &lodiav1alpha1.KubeconfigRequest{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("the request at its deadline: %v, want it deleted", err)
@@ -832,6 +839,15 @@ func (c staleRequest) Get(ctx context.Context, key client.ObjectKey, obj client.
 		return nil
 	}
 	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+type undeletable struct {
+	client.Client
+	err error
+}
+
+func (c undeletable) Delete(context.Context, client.Object, ...client.DeleteOption) error {
+	return c.err
 }
 
 type logLines struct {

@@ -38,14 +38,15 @@ func (c conflict) Unwrap() error {
 // Locked marks the conflict of a write under a lock: another write came before.
 // That is no failure, as ComeBack says, while the conflict of a server-side apply over a field is one.
 func Locked(err error) error {
-	if overtaken(err) {
+	if Overtaken(err) {
 		return conflict{err}
 	}
 	return err
 }
 
-// overtaken is of the error of a write under a lock. A webhook may deny one with the code of a conflict, and no newer copy mends that.
-func overtaken(err error) bool {
+// Overtaken says whether err ended a write under a lock because another write came before.
+// A webhook may deny one with the code of a conflict, and no newer copy mends that.
+func Overtaken(err error) bool {
 	return apierrors.IsConflict(err) && !apistatus.Refused(err)
 }
 
