@@ -257,6 +257,36 @@ func TestControlPlaneDefaults(t *testing.T) {
 func TestControlPlaneValidation(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
+	const (
+		ownName = "must be neither networking.clusterDomain nor a name under it"
+		ownDNS  = "must not be the tenth address of the first service range"
+		address = "must be an IP address in canonical form, alone or with a port, an IPv6 address then in brackets"
+		reached = "must be an address that the nodes can send a query to"
+	)
+	forward := func(zone string, upstreams ...any) func(*testing.T, *unstructured.Unstructured) {
+		return func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, []any{map[string]any{"zone": zone, "upstreams": upstreams}}, "spec", "addons", "coreDNS", "forwardZones")
+		}
+	}
+	forwardBeside := func(services, upstream string) func(*testing.T, *unstructured.Unstructured) {
+		return func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, map[string]any{"nodePort": map[string]any{}}, "spec", "endpoint")
+			set(t, o, []any{services}, "spec", "networking", "serviceCIDRs")
+			forward("corp.example", upstream)(t, o)
+		}
+	}
+	forwardMany := func(zones, upstreams int) func(*testing.T, *unstructured.Unstructured) {
+		return func(t *testing.T, o *unstructured.Unstructured) {
+			var servers, list []any
+			for i := range upstreams {
+				servers = append(servers, fmt.Sprintf("[fd00:1111:2222:3333:4444:5555:6666:%d]:65535", 7000+i))
+			}
+			for i := range zones {
+				list = append(list, map[string]any{"zone": fmt.Sprintf("zone-%d.corp.example", i), "upstreams": servers})
+			}
+			set(t, o, list, "spec", "addons", "coreDNS", "forwardZones")
+		}
+	}
 	cases := []struct {
 		name   string
 		mutate func(*testing.T, *unstructured.Unstructured)
@@ -437,6 +467,57 @@ func TestControlPlaneValidation(t *testing.T) {
 		{"eleven CoreDNS replicas", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, int64(11), "spec", "addons", "coreDNS", "replicas")
 		}, "spec.addons.coreDNS.replicas in body should be less than or equal to 10"},
+		{"a zone and an upstream in each form", forward("corp.example", "10.0.0.53", "fd00::53", "10.0.0.53:5353", "[fd00::53]:5353"), ""},
+		{"32 zones of 15 upstreams", forwardMany(32, 15), ""},
+		{"33 zones", forwardMany(33, 1), "must have at most 32 items"},
+		{"16 upstreams", forwardMany(1, 16), "must have at most 15 items"},
+		{"a zone without an upstream", forward("corp.example", []any{}...), "must have at least 1 item"},
+		{"an upstream twice", forward("corp.example", "10.0.0.53", "10.0.0.53"), "Duplicate value"},
+		{"a zone twice", func(t *testing.T, o *unstructured.Unstructured) {
+			zone := map[string]any{"zone": "corp.example", "upstreams": []any{"10.0.0.53"}}
+			set(t, o, []any{zone, zone}, "spec", "addons", "coreDNS", "forwardZones")
+		}, "Duplicate value"},
+		{"a zone with CoreDNS off", func(t *testing.T, o *unstructured.Unstructured) {
+			forward("corp.example", "10.0.0.53")(t, o)
+			set(t, o, false, "spec", "addons", "coreDNS", "enabled")
+		}, "forwardZones must be empty while enabled is false"},
+		{"an empty list of zones with CoreDNS off", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, map[string]any{"enabled": false, "forwardZones": []any{}}, "spec", "addons", "coreDNS")
+		}, ""},
+		{"the root as a zone", forward(".", "10.0.0.53"), "must be a lowercase DNS name"},
+		{"a parent of the cluster domain as a zone", forward("local", "10.0.0.53"), ""},
+		{"a reverse zone that holds the service range", forward("10.in-addr.arpa", "10.0.0.53"), ""},
+		{"a zone that only ends as the cluster domain does", forward("mycluster.local", "10.0.0.53"), ""},
+		{"a name under the cluster domain as a zone", forward("svc.cluster.local", "10.0.0.53"), ownName},
+		{"a cluster domain of its own as a zone", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "k8s.corp.example", "spec", "networking", "clusterDomain")
+			forward("k8s.corp.example", "10.0.0.53")(t, o)
+		}, ownName},
+		{"an upstream by name", forward("corp.example", "dns.corp.example"), address},
+		{"an upstream with more behind it", forward("corp.example", "10.0.0.53\n}"), address},
+		{"an IPv6 upstream in brackets without a port", forward("corp.example", "[fd00::53]"), address},
+		{"an IPv6 upstream with a port and no brackets", forward("corp.example", "fd00:1:2:3:4:5:6:53:5353"), address},
+		{"an IPv4 upstream in brackets", forward("corp.example", "[10.0.0.53]:5353"), address},
+		{"an IPv6 upstream that can be shorter", forward("corp.example", "fd00:0::53"), address},
+		{"an upstream on port 0", forward("corp.example", "10.0.0.53:0"), address},
+		{"an upstream on port 053", forward("corp.example", "10.0.0.53:053"), address},
+		{"an upstream on port 65536", forward("corp.example", "10.0.0.53:65536"), address},
+		{"a loopback upstream", forward("corp.example", "127.0.0.53"), reached},
+		{"an IPv6 loopback upstream with a port", forward("corp.example", "[::1]:5353"), reached},
+		{"an unspecified upstream with a port", forward("corp.example", "0.0.0.0:5353"), reached},
+		{"a multicast upstream", forward("corp.example", "224.0.0.251"), reached},
+		{"an IPv6 link-local upstream", forward("corp.example", "fe80::53"), reached},
+		{"an IPv4 link-local upstream", forward("corp.example", "169.254.169.253"), ""},
+		{"the cluster's own DNS as an upstream", forwardBeside("10.96.0.0/16", "10.96.0.10"), ownDNS},
+		{"the cluster's own DNS with a port", forwardBeside("10.96.0.0/16", "10.96.0.10:53"), ownDNS},
+		{"the cluster's own DNS in 10.96.0.16/28", forwardBeside("10.96.0.16/28", "10.96.0.26"), ownDNS},
+		{"the Service beside the cluster's own DNS", forwardBeside("10.96.0.0/16", "10.96.0.11"), ""},
+		{"a Service that ends as the cluster's own DNS does", forwardBeside("10.96.0.0/16", "10.96.1.10"), ""},
+		{"the cluster's own IPv6 DNS as an upstream", forwardBeside("fd00:10:96::/112", "fd00:10:96::a"), ownDNS},
+		{"the cluster's own IPv6 DNS with a port", forwardBeside("fd00:10:96::/112", "[fd00:10:96::a]:53"), ownDNS},
+		{"the cluster's own IPv6 DNS in a range that does not end in ::", forwardBeside("fd00:10:96::1:0/112", "fd00:10:96::1:a"), ownDNS},
+		{"the IPv6 Service beside the cluster's own DNS", forwardBeside("fd00:10:96::/112", "fd00:10:96::b"), ""},
+		{"an IPv6 Service that ends as the cluster's own DNS does", forwardBeside("fd00:10:96::/112", "fd00:10:96::1a"), ""},
 		{"no konnectivity agent replica", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, int64(0), "spec", "addons", "konnectivity", "agent", "replicas")
 		}, "spec.addons.konnectivity.agent.replicas in body should be greater than or equal to 1"},

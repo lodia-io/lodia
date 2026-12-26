@@ -6,6 +6,7 @@ package tenant
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"embed"
 	"encoding/base64"
@@ -16,6 +17,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"text/template"
@@ -109,6 +111,7 @@ type values struct {
 	ConntrackMaxPerCore      *int32
 	CoreDNSImage             string
 	CoreDNSReplicas          int32
+	ForwardZones             []lodiav1alpha1.ForwardZone
 	AgentImage               string
 	KonnectivityHost         string
 	KonnectivityPort         int32
@@ -225,6 +228,11 @@ func newValues(cp *lodiav1alpha1.ControlPlane, clusterCA []byte) (*values, strin
 			if d.Replicas != 0 {
 				v.CoreDNSReplicas = d.Replicas
 			}
+			// CoreDNS asks the first forward that holds a name, so a zone stands before its parent
+			// (https://github.com/coredns/coredns/blob/v1.15.0/plugin/forward/README.md#examples).
+			v.ForwardZones = slices.SortedFunc(slices.Values(d.ForwardZones), func(a, b lodiav1alpha1.ForwardZone) int {
+				return cmp.Or(strings.Count(string(b.Zone), ".")-strings.Count(string(a.Zone), "."), strings.Compare(string(a.Zone), string(b.Zone)))
+			})
 		}
 		if k := addons.Konnectivity; k != nil {
 			v.AgentImage = versions.PinKonnectivity(images, k.Version).KonnectivityAgent

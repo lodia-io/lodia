@@ -852,6 +852,18 @@ data:
            ttl 30
         }
         prometheus :9153
+        forward 10.in-addr.arpa [fd00::53]:5353 {
+           max_concurrent 1000
+        }
+        forward dev.corp.example 10.0.0.53:5353 {
+           max_concurrent 1000
+        }
+        forward corp.example fd00::53 {
+           max_concurrent 1000
+        }
+        forward example 10.0.0.53 10.0.1.53 {
+           max_concurrent 1000
+        }
         forward . /etc/resolv.conf {
            max_concurrent 1000
         }
