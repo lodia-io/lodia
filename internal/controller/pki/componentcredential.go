@@ -615,9 +615,9 @@ func (r *ComponentCredentialReconciler) report(ctx context.Context, c *credentia
 	case c.works == nil && kept != nil:
 		status = kept.Status
 	}
-	message := c.secret + " holds no working token of " + c.identity()
+	message := "Secret " + c.secret + " holds no working token of " + c.identity()
 	if status == metav1.ConditionTrue {
-		message = c.secret + " holds a token of " + c.identity()
+		message = "Secret " + c.secret + " holds a token of " + c.identity()
 	}
 	if detail != "" {
 		message += "; " + detail

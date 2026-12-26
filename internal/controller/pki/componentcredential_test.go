@@ -406,7 +406,7 @@ func TestAComponentCredentialBindsClusterAdminOrNothing(t *testing.T) {
 	if result := f.pass(t, cc); result.RequeueAfter != 10*time.Minute {
 		t.Errorf("an issued credential comes back in %s, want 10m", result.RequeueAfter)
 	}
-	expectCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued, "dev.levels.kubeconfig holds a token of kube-system/lodia-levels")
+	expectCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued, "Secret dev.levels.kubeconfig holds a token of kube-system/lodia-levels")
 	sa, err := tenantAdmin.CoreV1().ServiceAccounts(metav1.NamespaceSystem).Get(t.Context(), "lodia-levels", metav1.GetOptions{})
 	if err != nil || sa.Labels[lodiav1alpha1.ManagedByLabel] != lodiav1alpha1.ManagedBy {
 		t.Fatalf("the ServiceAccount is %+v, %v", sa, err)
@@ -436,7 +436,7 @@ func TestAComponentCredentialBindsClusterAdminOrNothing(t *testing.T) {
 	f.step(day + time.Second)
 	f.pass(t, cc)
 	refused := expectCredentialTold(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused,
-		"dev.levels.kubeconfig holds a token of kube-system/lodia-levels; ClusterRoleBinding lodia:component:levels is refused by the tenant's API server: ", "refuse-create-lodia-component-levels")
+		"Secret dev.levels.kubeconfig holds a token of kube-system/lodia-levels; ClusterRoleBinding lodia:component:levels is refused by the tenant's API server: ", "refuse-create-lodia-component-levels")
 	if refused.ObservedGeneration != taken {
 		t.Errorf("Ready describes generation %d under a refused change, want %d", refused.ObservedGeneration, taken)
 	}
@@ -810,7 +810,7 @@ func TestATokenOrAnAnswerThatLodiaCannotCarryIsRefused(t *testing.T) {
 				return
 			}
 			expectCredential(t, cc, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused,
-				"dev."+c.name+".kubeconfig holds no working token of kube-system/lodia-"+c.name+"; "+c.refused)
+				"Secret dev."+c.name+".kubeconfig holds no working token of kube-system/lodia-"+c.name+"; "+c.refused)
 			if credentialSecret(t, cc) != nil || result.RequeueAfter != time.Minute {
 				t.Errorf("a refused token is stored, or the pass comes back in %s", result.RequeueAfter)
 			}
@@ -829,7 +829,7 @@ func TestATokenReviewLodiaCannotReadKeepsNoToken(t *testing.T) {
 		t.Error("a token whose review Lodia cannot read is kept")
 	}
 	expectCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused,
-		"dev.review-unreadable.kubeconfig holds a token of kube-system/lodia-review-unreadable; Lodia cannot read the tenant's answer to the TokenReview: read the response: status.authenticated is not a boolean")
+		"Secret dev.review-unreadable.kubeconfig holds a token of kube-system/lodia-review-unreadable; Lodia cannot read the tenant's answer to the TokenReview: read the response: status.authenticated is not a boolean")
 }
 
 func TestWhatAWebhookSaysOfATokenReviewStaysOutOfTheMessage(t *testing.T) {
@@ -851,7 +851,7 @@ func TestWhatAWebhookSaysOfATokenReviewStaysOutOfTheMessage(t *testing.T) {
 	})
 	f.pass(t, cc)
 	expectCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused,
-		`dev.review-echoed.kubeconfig holds a token of kube-system/lodia-review-echoed; the TokenReview is refused by the tenant's API server: admission webhook "echo.example.com" denied the request`)
+		`Secret dev.review-echoed.kubeconfig holds a token of kube-system/lodia-review-echoed; the TokenReview is refused by the tenant's API server: admission webhook "echo.example.com" denied the request`)
 }
 
 func TestATokenThatNoLongerWorksIsReplacedAtOnce(t *testing.T) {
@@ -990,7 +990,7 @@ func TestAControlPlaneMadeAgainUnderItsNameGetsNoTokenOfTheOldOne(t *testing.T) 
 		t.Errorf("a pass over another's Secret comes back in %s, want 1m", result.RequeueAfter)
 	}
 	expectCredential(t, cc, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere,
-		"dev.successor.kubeconfig holds no working token of kube-system/lodia-successor; Secret dev.successor.kubeconfig is controlled by ControlPlane dev (UID "+string(predecessor.UID)+")")
+		"Secret dev.successor.kubeconfig holds no working token of kube-system/lodia-successor; Secret dev.successor.kubeconfig is controlled by ControlPlane dev (UID "+string(predecessor.UID)+")")
 	if f.proxy.requests.Load() != requests || tokenIn(t, cc) != old {
 		t.Fatal("a pass over another's Secret reached the tenant or wrote the Secret")
 	}
@@ -1016,7 +1016,7 @@ func TestASecretLostWhileTheTenantIsSilentLeavesReadyFalse(t *testing.T) {
 		t.Errorf("a pass the tenant did not answer comes back in %s, want 1m", result.RequeueAfter)
 	}
 	expectCredential(t, cc, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess,
-		"dev.lost-silent.kubeconfig holds no working token of kube-system/lodia-lost-silent; the request to the tenant's API server for ServiceAccount kube-system/lodia-lost-silent failed: the connection was closed")
+		"Secret dev.lost-silent.kubeconfig holds no working token of kube-system/lodia-lost-silent; the request to the tenant's API server for ServiceAccount kube-system/lodia-lost-silent failed: the connection was closed")
 }
 
 func TestARenewalThatFailsIsAskedAgainInAMinute(t *testing.T) {
@@ -1041,7 +1041,7 @@ func TestARenewalThatFailsIsAskedAgainInAMinute(t *testing.T) {
 	f.proxy.use(f.proxy.rewriting(tokenReviews, func(status map[string]any) { status["authenticated"] = false }), failing(tokenRequests, http.StatusServiceUnavailable))
 	f.pass(t, cc)
 	expectCredential(t, cc, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess,
-		"dev.renewal-failed.kubeconfig holds no working token of kube-system/lodia-renewal-failed; the request to the tenant's API server for a token of kube-system/lodia-renewal-failed failed: HTTP status 503 without a Status that Lodia can read")
+		"Secret dev.renewal-failed.kubeconfig holds no working token of kube-system/lodia-renewal-failed; the request to the tenant's API server for a token of kube-system/lodia-renewal-failed failed: HTTP status 503 without a Status that Lodia can read")
 }
 
 func TestASecretNobodyControlsIsAdoptedOnceItsTokenIsReviewed(t *testing.T) {
@@ -1159,8 +1159,8 @@ func TestReadyQuotesWhatStopsAWriteOfACredential(t *testing.T) {
 	denied := apierrors.NewConflict(schema.GroupResource{}, cc.Name, nil)
 	denied.ErrStatus.Message = `admission webhook "probe.lodia.io" denied the request: injected`
 	const (
-		none   = "dev.stopped.kubeconfig holds no working token of kube-system/lodia-stopped"
-		holds  = "dev.stopped.kubeconfig holds a token of kube-system/lodia-stopped"
+		none   = "Secret dev.stopped.kubeconfig holds no working token of kube-system/lodia-stopped"
+		holds  = "Secret dev.stopped.kubeconfig holds a token of kube-system/lodia-stopped"
 		failed = "; the next step failed and is tried again: "
 	)
 	stops := func(t *testing.T, cc *lodiav1alpha1.ComponentCredential, c client.Client, err error, status metav1.ConditionStatus, reason, message string) {
@@ -1196,7 +1196,7 @@ func TestReadyQuotesWhatStopsAWriteOfACredential(t *testing.T) {
 	})
 	stops(t, cc, ofCredentials(denied), denied, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, none+failed+finalizers)
 	stops(t, orphan, ofCredentials(denied), denied, metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound,
-		"dev.orphan.kubeconfig holds no working token of kube-system/lodia-orphan; no ControlPlane dev in this namespace"+failed+"write the finalizers of ComponentCredential dev.orphan: ")
+		"Secret dev.orphan.kubeconfig holds no working token of kube-system/lodia-orphan; no ControlPlane dev in this namespace"+failed+"write the finalizers of ComponentCredential dev.orphan: ")
 }
 
 func TestAStaleReadPutsNoOlderTokenBack(t *testing.T) {
@@ -1339,7 +1339,7 @@ func TestReadyStaysTrueWhileTheTenantRefusesOrIsSilent(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			c.set(t)
 			f.pass(t, cc)
-			expectCredentialTold(t, cc, metav1.ConditionTrue, c.reason, "dev.held.kubeconfig holds a token of kube-system/lodia-held; "+c.message, c.then...)
+			expectCredentialTold(t, cc, metav1.ConditionTrue, c.reason, "Secret dev.held.kubeconfig holds a token of kube-system/lodia-held; "+c.message, c.then...)
 			if tokenIn(t, cc) != token {
 				t.Error("the token changed")
 			}
@@ -1436,7 +1436,7 @@ func TestARefusedDeletionOfTheBindingStillEndsTheToken(t *testing.T) {
 		t.Errorf("a deletion the tenant refused comes back in %s, want 1m", result.RequeueAfter)
 	}
 	expectCredentialTold(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonDeleting,
-		"dev.delete-refused.kubeconfig holds a token of kube-system/lodia-delete-refused; ClusterRoleBinding lodia:component:delete-refused is refused by the tenant's API server: ", "refuse-delete-lodia-component-delete-refused")
+		"Secret dev.delete-refused.kubeconfig holds a token of kube-system/lodia-delete-refused; ClusterRoleBinding lodia:component:delete-refused is refused by the tenant's API server: ", "refuse-delete-lodia-component-delete-refused")
 	if gone(t, cc) || credentialSecret(t, cc) == nil {
 		t.Fatal("a deletion the tenant refused let the object or its Secret go")
 	}
@@ -1513,7 +1513,7 @@ func TestADeletionWaitsForAWayToTheTenant(t *testing.T) {
 		t.Errorf("a deletion that waits comes back in %s, want 1m", result.RequeueAfter)
 	}
 	expectCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonDeleting,
-		"dev.delete-no-way.kubeconfig holds a token of kube-system/lodia-delete-no-way; waiting for Lodia's kubeconfig, Secret dev-lodia-kubeconfig, to reach the tenant")
+		"Secret dev.delete-no-way.kubeconfig holds a token of kube-system/lodia-delete-no-way; waiting for Lodia's kubeconfig, Secret dev-lodia-kubeconfig, to reach the tenant")
 	if sa, _ := inTenant(t, "delete-no-way"); !sa || gone(t, cc) {
 		t.Fatal("a deletion without a way to the tenant let the object go")
 	}
@@ -1542,11 +1542,11 @@ func TestInputsAnotherControlPlaneControlsAreNotUsed(t *testing.T) {
 			requests := f.proxy.requests.Load()
 			f.pass(t, cc)
 			expectCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonWaitingForAccess,
-				"dev.elsewhere.kubeconfig holds a token of kube-system/lodia-elsewhere; waiting for Lodia's kubeconfig, Secret "+kubeconfig+", and the CA bundle, Secret "+bundle)
+				"Secret dev.elsewhere.kubeconfig holds a token of kube-system/lodia-elsewhere; waiting for Lodia's kubeconfig, Secret "+kubeconfig+", and the CA bundle, Secret "+bundle)
 			if input == kubeconfig {
 				deleteAndPass(t, f, cc)
 				expectCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonDeleting,
-					"dev.elsewhere.kubeconfig holds a token of kube-system/lodia-elsewhere; waiting for Lodia's kubeconfig, Secret "+kubeconfig+", to reach the tenant")
+					"Secret dev.elsewhere.kubeconfig holds a token of kube-system/lodia-elsewhere; waiting for Lodia's kubeconfig, Secret "+kubeconfig+", to reach the tenant")
 			}
 			if f.proxy.requests.Load() != requests {
 				t.Error("a pass or a deletion reached the tenant through another ControlPlane's Secret")
@@ -1590,7 +1590,7 @@ func TestACredentialThatNeverReachedATenantGoesAtOnce(t *testing.T) {
 			if result := f.pass(t, cc); result.RequeueAfter != c.requeue {
 				t.Errorf("the pass comes back in %s, want %s", result.RequeueAfter, c.requeue)
 			}
-			expectCredential(t, cc, metav1.ConditionFalse, c.reason, c.controlPlane+".never.kubeconfig holds no working token of kube-system/lodia-never; "+c.detail)
+			expectCredential(t, cc, metav1.ConditionFalse, c.reason, "Secret "+c.controlPlane+".never.kubeconfig holds no working token of kube-system/lodia-never; "+c.detail)
 			if err := k8s.Delete(t.Context(), cc); err != nil {
 				t.Fatal(err)
 			}
@@ -1610,7 +1610,7 @@ func TestARefusalWithholdsOnlyAFirstToken(t *testing.T) {
 	cc := newCredential(t, f.cp, "first-refused", "")
 	f.pass(t, cc)
 	expectCredentialTold(t, cc, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused,
-		"dev.first-refused.kubeconfig holds no working token of kube-system/lodia-first-refused; ServiceAccount kube-system/lodia-first-refused is refused by the tenant's API server: ", "refuse-create-lodia-first-refused")
+		"Secret dev.first-refused.kubeconfig holds no working token of kube-system/lodia-first-refused; ServiceAccount kube-system/lodia-first-refused is refused by the tenant's API server: ", "refuse-create-lodia-first-refused")
 	if credentialSecret(t, cc) != nil {
 		t.Error("a credential whose ServiceAccount the tenant refused got a first token")
 	}
@@ -1666,7 +1666,7 @@ func TestTheGateHoldsARestoredCopysCredential(t *testing.T) {
 		t.Errorf("a gated credential comes back in %s, want 1m", result.RequeueAfter)
 	}
 	expectCredential(t, cc, metav1.ConditionFalse, lodiav1alpha1.ReasonAwaitingRelease,
-		"dev.gate.kubeconfig holds no working token of kube-system/lodia-gate; nothing is issued while spec.restoreFrom.release is Pending; the restore is not complete")
+		"Secret dev.gate.kubeconfig holds no working token of kube-system/lodia-gate; nothing is issued while spec.restoreFrom.release is Pending; the restore is not complete")
 	if credentialSecret(t, cc) != nil || f.proxy.requests.Load() != 0 || slices.Contains(freshCredential(t, cc).Finalizers, lodiav1alpha1.ComponentCredentialFinalizer) {
 		t.Fatal("a gated credential has a Secret, a finalizer, or reached the tenant")
 	}
@@ -1681,7 +1681,7 @@ func TestTheGateHoldsARestoredCopysCredential(t *testing.T) {
 	f.step(day + time.Second)
 	f.pass(t, cc)
 	expectCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonAwaitingRelease,
-		"dev.gate.kubeconfig holds a token of kube-system/lodia-gate; nothing is issued while the restore is not complete")
+		"Secret dev.gate.kubeconfig holds a token of kube-system/lodia-gate; nothing is issued while the restore is not complete")
 	if credentialSecret(t, cc).ResourceVersion != written || f.proxy.requests.Load() != requests {
 		t.Error("a released copy whose status.restore is cleared wrote its Secret or reached the tenant")
 	}
