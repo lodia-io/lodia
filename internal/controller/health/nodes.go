@@ -89,8 +89,8 @@ type NodesReconciler struct {
 	clients *tenantclient.Clients
 	// counts is for Counts: a pass writes its sampling without mu.
 	counts map[types.NamespacedName]nodeCount
-	// log is of what fails for every tenant at once.
-	log faillog.Log
+	// logs is of the passes that end before their sampling.
+	logs faillog.Logs
 }
 
 type nodeCount struct {
@@ -196,8 +196,9 @@ func (r *NodesReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		result, _ := r.again(now, false)
 		return result, nil
 	}
+	log := r.logs.Of(req.NamespacedName)
 	ctx, begins, err := r.Record.Begin(ctx, req.NamespacedName)
-	r.log.Error(ctx, now, "begin the pass", err)
+	log.Error(ctx, now, "begin the pass", err)
 	if err != nil {
 		return unread()
 	}
@@ -206,7 +207,7 @@ func (r *NodesReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 	stored := &lodiav1alpha1.ControlPlane{}
 	err = r.Get(ctx, req.NamespacedName, stored)
-	r.log.Error(ctx, now, "read the ControlPlane", client.IgnoreNotFound(err))
+	log.Error(ctx, now, "read the ControlPlane", client.IgnoreNotFound(err))
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			r.forget(req.NamespacedName)
@@ -637,6 +638,7 @@ func (r *NodesReconciler) forget(key types.NamespacedName) {
 	defer r.mu.Unlock()
 	delete(r.samples, key)
 	delete(r.counts, key)
+	r.logs.Forget(key)
 	if r.clients != nil {
 		r.clients.Forget(key)
 	}

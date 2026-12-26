@@ -554,18 +554,19 @@ func TestWhatFailsAtEachPassOverTheNodesIsOneLineForItsTenant(t *testing.T) {
 	}
 }
 
-func TestACacheThatNoPassOverTheNodesCanBeginOnIsOneLineForAllTenants(t *testing.T) {
+func TestAPassOverTheNodesThatCannotBeginIsOneLineForItsTenant(t *testing.T) {
 	r := nodesReconciler(clocktesting.NewFakePassiveClock(time.Now()))
 	r.Record = testenv.Unlisted(t, func() error { return errors.New("injected") })
 	var logged []string
 	ctx := logging(t, &logged)
-	for _, name := range []string{"dev", "prod"} {
-		if result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "team-a", Name: name}}); err != nil || result.RequeueAfter <= 0 {
+	for _, name := range []string{"dev", "prod", "dev", "prod"} {
+		named := logf.IntoContext(ctx, logf.FromContext(ctx).WithValues("tenant", name))
+		if result, err := r.Reconcile(named, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "team-a", Name: name}}); err != nil || result.RequeueAfter <= 0 {
 			t.Fatalf("a pass that could not begin returned %+v, %v, want a requeue", result, err)
 		}
 	}
-	if len(logged) != 1 || !strings.Contains(logged[0], "injected") {
-		t.Errorf("the passes over two tenants wrote %q, want one line with the cause", logged)
+	if len(logged) != 2 || !strings.Contains(logged[0], "injected") || !strings.Contains(logged[0], `"tenant"="dev"`) || !strings.Contains(logged[1], `"tenant"="prod"`) {
+		t.Errorf("two passes over each of two tenants wrote %q, want one line for each tenant with the cause", logged)
 	}
 }
 
