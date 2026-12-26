@@ -1030,7 +1030,7 @@ func TestALeaseThatReachesTheMarkerWhileTheNextFullSnapshotWaitsCompletesTheRest
 	createLease(t, r.ns, lease, strconv.FormatInt(marker-1, 10))
 	finished := created.Add(30 * time.Minute)
 	finishFlush(t, r.ns, r.taskName(t), druidv1alpha1.TaskStateSucceeded, finished)
-	settled := fmt.Sprintf("the store holds %d; EtcdOpsTask %s is Succeeded at %s; the next goes at %s",
+	settled := fmt.Sprintf("(the store holds %d); EtcdOpsTask %s is Succeeded at %s; the next goes at %s",
 		marker-1, r.taskName(t), finished.UTC().Format(time.RFC3339), finished.Add(30*time.Minute).UTC().Format(time.RFC3339))
 	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, settled)
 	consistently(t, func() error {
@@ -1348,7 +1348,7 @@ func TestALeftoverFullSnapshotLeaseCompletesNoRestore(t *testing.T) {
 	}})
 	r.copied(t)
 	r.cleanedUp(t)
-	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "the store holds 0; EtcdOpsTask")
+	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "(the store holds 0); EtcdOpsTask")
 	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "ignored Lease b-etcd-full-snap, created before Etcd b-etcd")
 }
 

@@ -149,7 +149,7 @@ func TestAPassWithAReportOutsideTheTableLeavesAStoredSchedulerFileAndCreatesAMis
 		t.Fatal(err)
 	}
 	passOf(t, r, cp)
-	if c := condition(t, cp); c.Reason != lodiav1alpha1.ReasonObjectsControlledElsewhere || !strings.Contains(c.Message, fmt.Sprintf("ConfigMap dev-scheduler-config by ControlPlane dev (UID %s)", predecessor.UID)) {
+	if c := condition(t, cp); c.Reason != lodiav1alpha1.ReasonObjectsControlledElsewhere || !strings.Contains(c.Message, fmt.Sprintf("ConfigMap dev-scheduler-config is controlled by ControlPlane dev (UID %s)", predecessor.UID)) {
 		t.Errorf("APIServerReady over a predecessor's scheduler file is %s %q", c.Reason, c.Message)
 	}
 	unchanged(t, file, "a pass over a predecessor's file")

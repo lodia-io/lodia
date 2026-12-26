@@ -1002,7 +1002,7 @@ func TestAPredecessorsServiceIsNotWrittenOver(t *testing.T) {
 	testenv.Eventually(t, func() error {
 		c := meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady)
 		if c == nil || c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonObjectsControlledElsewhere ||
-			!strings.Contains(c.Message, "Service dev-kube-apiserver by ControlPlane dev (UID "+string(predecessor)+")") {
+			!strings.Contains(c.Message, "Service dev-kube-apiserver is controlled by ControlPlane dev (UID "+string(predecessor)+")") {
 			return fmt.Errorf("LoadBalancerReady is %+v, want the predecessor named", c)
 		}
 		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint)
@@ -1150,7 +1150,7 @@ func TestAnObjectAnotherControlPlaneKeepsIsLeftAloneAndEveryOtherIsWritten(t *te
 	testenv.Eventually(t, func() error {
 		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere)
 	})
-	if c := condition(t, cp); !strings.Contains(c.Message, "Deployment dev-kube-scheduler by ControlPlane prod (UID "+string(other)+")") {
+	if c := condition(t, cp); !strings.Contains(c.Message, "Deployment dev-kube-scheduler is controlled by ControlPlane prod (UID "+string(other)+")") {
 		t.Errorf("APIServerReady says %q", c.Message)
 	}
 	testenv.Eventually(t, func() error {

@@ -378,7 +378,7 @@ func TestWhatIsKnownOfTheSnapshots(t *testing.T) {
 		backup = "; a new Backup takes a full snapshot"
 	)
 	in := func(by time.Duration) string { return d.now.Now().Add(by).UTC().Format(time.RFC3339) }
-	waits := "restores them once a snapshot has to hold it, at " + in(expected)
+	waits := "starts at " + in(expected) + " at the earliest: by then a snapshot has to hold its mark of " + in(0)
 	deleting := fmt.Sprintf("%s, and deleting Job src-rehearsal-%d then starts the next rehearsal at once", backup, d.now.Now().Unix()/60)
 	for _, row := range []struct {
 		name   string
