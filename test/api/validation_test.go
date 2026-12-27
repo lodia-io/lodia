@@ -1788,6 +1788,45 @@ func TestAdvertiseAddressTransitions(t *testing.T) {
 	}
 }
 
+func TestAnApplyThatTakesTheLastSettingOfTheLoadBalancerLeavesItsMode(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	annotations := map[string]any{"example.com/scheme": "internal"}
+	for _, c := range []struct {
+		name        string
+		from, apply map[string]any
+	}{
+		{"annotations", map[string]any{"annotations": annotations}, map[string]any{}},
+		{"source ranges", map[string]any{"loadBalancerSourceRanges": []any{"192.0.2.0/24"}}, map[string]any{}},
+		{"konnectivity's annotations", map[string]any{"konnectivity": map[string]any{"annotations": annotations}}, map[string]any{"konnectivity": map[string]any{}}},
+		{"konnectivity", map[string]any{"konnectivity": map[string]any{"annotations": annotations}}, map[string]any{}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			obj := example(t, "controlplane-single.yaml", "emptied-load-balancer")
+			t.Cleanup(func() {
+				if err := client.IgnoreNotFound(k8s.Delete(context.Background(), obj.DeepCopy())); err != nil {
+					t.Errorf("remove the ControlPlane: %v", err)
+				}
+			})
+			for _, loadBalancer := range []map[string]any{c.from, c.apply} {
+				set(t, obj, map[string]any{"loadBalancer": loadBalancer}, "spec", "endpoint")
+				if err := k8s.Apply(context.Background(), client.ApplyConfigurationFromUnstructured(obj.DeepCopy()), client.FieldOwner("lodia.io/test"), client.ForceOwnership); err != nil {
+					t.Fatalf("apply the load balancer %v: %v", loadBalancer, err)
+				}
+			}
+			stored := &unstructured.Unstructured{}
+			stored.SetGroupVersionKind(obj.GroupVersionKind())
+			if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(obj), stored); err != nil {
+				t.Fatal(err)
+			}
+			got, _, _ := unstructured.NestedMap(stored.Object, "spec", "endpoint", "loadBalancer")
+			if !reflect.DeepEqual(got, c.apply) {
+				t.Errorf("the object holds the load balancer %v, want %v", got, c.apply)
+			}
+		})
+	}
+}
+
 func TestLoadBalancerHost(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
@@ -1946,12 +1985,13 @@ func TestAnEndpointHostTakesTheAdvertiseAddressAndHostnameRules(t *testing.T) {
 func TestEndpointTransitions(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
-	const immutable = "endpoint is immutable in v1alpha1 but for loadBalancer.annotations, loadBalancer.loadBalancerSourceRanges and loadBalancer.konnectivity.annotations"
+	const immutable = "endpoint is immutable in v1alpha1 but for loadBalancer.annotations, loadBalancer.loadBalancerSourceRanges, loadBalancer.externalTrafficPolicy and loadBalancer.konnectivity.annotations"
 	loadBalancer := func(fields map[string]any) map[string]any {
 		lb := map[string]any{
 			"host":                     "api.dev.example.com",
 			"loadBalancerClass":        "example.com/l4",
 			"loadBalancerSourceRanges": []any{"203.0.113.0/24", "198.51.100.0/24"},
+			"externalTrafficPolicy":    "Local",
 			"annotations":              map[string]any{"example.com/address": "a"},
 		}
 		for k, v := range fields {
@@ -1991,6 +2031,10 @@ func TestEndpointTransitions(t *testing.T) {
 		{"loadBalancer.loadBalancerSourceRanges", "narrowed", loadBalancer(nil), loadBalancer(map[string]any{"loadBalancerSourceRanges": []any{"203.0.113.0/24"}}), ""},
 		{"loadBalancer.loadBalancerSourceRanges", "reordered", loadBalancer(nil), loadBalancer(map[string]any{"loadBalancerSourceRanges": []any{"198.51.100.0/24", "203.0.113.0/24"}}), ""},
 		{"loadBalancer.loadBalancerSourceRanges", "removed", loadBalancer(nil), loadBalancer(map[string]any{"loadBalancerSourceRanges": nil}), ""},
+		{"loadBalancer.externalTrafficPolicy", "added", loadBalancer(map[string]any{"externalTrafficPolicy": nil}), loadBalancer(nil), ""},
+		{"loadBalancer.externalTrafficPolicy", "changed", loadBalancer(nil), loadBalancer(map[string]any{"externalTrafficPolicy": "Cluster"}), ""},
+		{"loadBalancer.externalTrafficPolicy", "changed to one that no Service takes", loadBalancer(nil), loadBalancer(map[string]any{"externalTrafficPolicy": "Remote"}), `supported values: "Cluster", "Local"`},
+		{"loadBalancer.externalTrafficPolicy", "removed", loadBalancer(nil), loadBalancer(map[string]any{"externalTrafficPolicy": nil}), ""},
 		{"loadBalancer.host", "an IP address added", loadBalancer(map[string]any{"host": nil}), loadBalancer(map[string]any{"host": "203.0.113.10"}), immutable},
 		{"loadBalancer.host", "a name added", loadBalancer(map[string]any{"host": nil}), loadBalancer(nil), immutable},
 		{"loadBalancer.host", "an IP address changed", loadBalancer(map[string]any{"host": "203.0.113.10"}), loadBalancer(map[string]any{"host": "203.0.113.11"}), immutable},

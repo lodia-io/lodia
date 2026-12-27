@@ -294,6 +294,15 @@ spec:
     seccompProfile:
       type: RuntimeDefault
   terminationGracePeriodSeconds: 5
+  tolerations:
+  - effect: NoExecute
+    key: node.kubernetes.io/not-ready
+    operator: Exists
+    tolerationSeconds: 10
+  - effect: NoExecute
+    key: node.kubernetes.io/unreachable
+    operator: Exists
+    tolerationSeconds: 10
   volumes:
   - name: client-ca
     secret:
