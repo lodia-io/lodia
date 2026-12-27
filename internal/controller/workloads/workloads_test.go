@@ -528,7 +528,7 @@ func TestTheSpecIsRendered(t *testing.T) {
 	}
 	for _, component := range []string{"kube-apiserver", "kube-controller-manager", "kube-scheduler"} {
 		pod := eventuallyDeployment(t, cp, component).Spec.Template.Spec
-		if pod.PriorityClassName != "system-cluster-critical" || len(pod.Tolerations) != 1 || pod.NodeSelector["node-role.example.com/control-plane"] != "" || len(pod.NodeSelector) != 1 {
+		if pod.PriorityClassName != "system-cluster-critical" || len(pod.Tolerations) != 3 || pod.NodeSelector["node-role.example.com/control-plane"] != "" || len(pod.NodeSelector) != 1 {
 			t.Errorf("%s is placed with %v, %v and %q", component, pod.NodeSelector, pod.Tolerations, pod.PriorityClassName)
 		}
 	}
