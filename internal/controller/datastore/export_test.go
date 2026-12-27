@@ -30,4 +30,6 @@ func Latched(l *Latches, key types.NamespacedName) *lodiav1alpha1.MemberRestoreS
 	return nil
 }
 
+func TellFull(l *Latches, cp *lodiav1alpha1.ControlPlane, full bool) { l.tellFull(cp, full) }
+
 func Send(ctx context.Context, l *Latches, cp client.Object) { l.send(ctx, cp) }

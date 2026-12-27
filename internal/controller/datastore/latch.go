@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -16,17 +17,24 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-// Latches hold, for each ControlPlane, the newest restore of a member that the sampler told and that no pass has found on record yet.
+// Latches hold what the sampler tells of each ControlPlane's etcd.
+// That is whether it last found it full, and the newest restore of a member that no pass has found on record yet.
 // They live in the operator's memory.
-// The next leader's sampler tells a lost one again only if it came from snapshots and the newest on record did not (SampleReconciler.tell).
+// The next leader's sampler tells a lost restore again only if it came from snapshots and the newest on record did not (SampleReconciler.tell).
 type Latches struct {
 	told chan event.GenericEvent
 	mu   sync.Mutex
 	held map[types.NamespacedName]*latch
+	full map[types.NamespacedName]fullness
 }
 
 func NewLatches() *Latches {
-	return &Latches{told: make(chan event.GenericEvent), held: map[types.NamespacedName]*latch{}}
+	return &Latches{told: make(chan event.GenericEvent), held: map[types.NamespacedName]*latch{}, full: map[types.NamespacedName]fullness{}}
+}
+
+type fullness struct {
+	uid  types.UID
+	full bool
 }
 
 type latch struct {
@@ -77,10 +85,32 @@ func (s *Latches) newest(key types.NamespacedName, uid types.UID) (lodiav1alpha1
 	return l.told.From, true
 }
 
+// Full says that the etcd refuses writes at its quota. What cp has on record stands until the sampler has looked.
+func (s *Latches) Full(cp *lodiav1alpha1.ControlPlane) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if told := s.full[client.ObjectKeyFromObject(cp)]; told.uid == cp.UID {
+		return told.full
+	}
+	return recordedFull(cp)
+}
+
+func recordedFull(cp *lodiav1alpha1.ControlPlane) bool {
+	c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
+	return c != nil && c.Reason == lodiav1alpha1.ReasonSpaceExceeded
+}
+
+func (s *Latches) tellFull(cp *lodiav1alpha1.ControlPlane, full bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.full[client.ObjectKeyFromObject(cp)] = fullness{uid: cp.UID, full: full}
+}
+
 func (s *Latches) forget(key types.NamespacedName) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.held, key)
+	delete(s.full, key)
 }
 
 // send does not hold the lock, and ends with its pass where nobody takes it: the channel is read only while the controller that takes it runs

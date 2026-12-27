@@ -286,6 +286,7 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 	refusedRender := metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "every replica is ready; the API server refuses Deployment dev-kube-apiserver"}
 	untriedRender := refusedBeforeHold(lodiav1alpha1.ConditionAPIServerReady, "every replica is ready; the next write of Deployment dev-kube-apiserver "+untried)
 	noQuorum := metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonQuorumLost}
+	full := metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonSpaceExceeded}
 	caExpired := metav1.Condition{Type: lodiav1alpha1.ConditionCertificatesReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonCAExpired}
 	binding := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonBinding}
 	earlier := func(conditionType string) metav1.Condition {
@@ -414,6 +415,8 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"5: not the API server's while its Deployment waits for DatastoreReady", held(closedWindow, condition(noQuorum), endpoints("203.0.113.10", "203.0.113.20")),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
+		{"5: the API server's while the etcd is full, on which its Deployment is written", held(closedWindow, condition(full), endpoints("203.0.113.10", "203.0.113.20")),
+			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut}},
 		{"5: the API server's while DatastoreReady describes an earlier generation", held(closedWindow, condition(earlier(lodiav1alpha1.ConditionDatastoreReady)), endpoints("203.0.113.10", "203.0.113.20")),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonLatestGenerationNotObserved}},
 		{"5: nor while it waits for CertificatesReady", held(closedWindow, condition(caExpired), endpoints("203.0.113.10", "203.0.113.20")),
@@ -423,6 +426,8 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 		{"5: the tenant's while the API server's Deployment waits for CertificatesReady", held(closedWindow, condition(caExpired), endpoints("203.0.113.10", "203.0.113.20"), addonsAt("203.0.113.10")),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut}},
 		{"5: not the tenant's while the etcd has no quorum", held(closedWindow, condition(noQuorum), endpoints("203.0.113.20", "203.0.113.20"), addonsAt("203.0.113.10")),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
+		{"5: nor while the etcd is full, which takes no write of Tenant's", held(closedWindow, condition(full), endpoints("203.0.113.20", "203.0.113.20"), addonsAt("203.0.113.10")),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"5: the tenant's while DatastoreReady describes an earlier generation", held(closedWindow, condition(earlier(lodiav1alpha1.ConditionDatastoreReady)), endpoints("203.0.113.20", "203.0.113.20"), addonsAt("203.0.113.10")),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonLatestGenerationNotObserved}},

@@ -21,7 +21,6 @@ import (
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
-	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/grpc/connectivity"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -118,19 +117,26 @@ func sampler(objs ...client.Object) (*datastore.SampleReconciler, *clocktesting.
 	return &datastore.SampleReconciler{Druid: newDruid(), Cache: c, Clock: clk, Latches: datastore.NewLatches()}, clk
 }
 
-func TestOneMemberGivesItsLeaderAndItsSize(t *testing.T) {
+func TestOneMemberGivesItsLeaderAndItsSizes(t *testing.T) {
 	t.Parallel()
 	member := testetcd.Start(t, testetcd.Config{})
 	cp, etcd := sampledControlPlane("one", "uid-one")
 	r, clk := sampler(cp, etcd)
 	r.EtcdClient = dialURL(member.ClientURL)
-	samplePass(t, r, client.ObjectKeyFromObject(cp))
-	clk.Step(5 * time.Second)
-	got := servedSample(t, r, cp)
-	want := dbSize(t, etcdClient(t, member.ClientURL), member.ClientURL)
-	if !got.HasLeader || got.DBSize == nil || *got.DBSize != want || len(got.Alarms) > 0 {
-		t.Errorf("the sample of one member is %+v with size %v, want its leader, its size %d and no alarm", got, got.DBSize, want)
-	}
+	c := etcdClient(t, member.ClientURL)
+	testenv.Eventually(t, func() error {
+		samplePass(t, r, client.ObjectKeyFromObject(cp))
+		clk.Step(time.Minute)
+		got := servedSample(t, r, cp)
+		status, err := c.Status(t.Context(), member.ClientURL)
+		if err != nil {
+			return err
+		}
+		if !got.HasLeader || got.DBSize == nil || *got.DBSize != status.DbSize || got.DBSizeInUse != status.DbSizeInUse {
+			return fmt.Errorf("the sample of one member is %+v with size %v, want its leader, its size %d and %d in use", got, got.DBSize, status.DbSize, status.DbSizeInUse)
+		}
+		return nil
+	})
 }
 
 func TestAControlPlaneWhoseSpecSaysPausedFalseIsSampled(t *testing.T) {
@@ -310,8 +316,8 @@ func TestAMemberListThatFailsGivesNoLeaderAndNoSize(t *testing.T) {
 	r.EtcdClient = dialURL(unreachable.String())
 	samplePass(t, r, client.ObjectKeyFromObject(cp))
 	clk.Step(5 * time.Second)
-	if got := servedSample(t, r, cp); got.HasLeader || got.DBSize != nil || len(got.Alarms) > 0 {
-		t.Errorf("an etcd whose member list fails gives %+v with size %v, want no leader, no size and no alarm", got, got.DBSize)
+	if got := servedSample(t, r, cp); got.HasLeader || got.DBSize != nil {
+		t.Errorf("an etcd whose member list fails gives %+v with size %v, want no leader and no size", got, got.DBSize)
 	}
 }
 
@@ -378,51 +384,6 @@ func TestEveryPassClosesItsClient(t *testing.T) {
 				t.Errorf("after the pass its client's connection is %s, want %s", state, connectivity.Shutdown)
 			}
 		})
-	}
-}
-
-func TestAMemberWrittenPastItsQuotaReportsNoSpace(t *testing.T) {
-	t.Parallel()
-	member := testetcd.Start(t, testetcd.Config{QuotaBackendBytes: 1 << 20})
-	c := etcdClient(t, member.ClientURL)
-	value := strings.Repeat("v", 64<<10)
-	for i := 0; ; i++ {
-		_, err := c.Put(t.Context(), fmt.Sprintf("/full/%d", i), value)
-		if errors.Is(err, rpctypes.ErrNoSpace) {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		if i > 1000 {
-			t.Fatal("a quota of 1 MiB took 1000 writes of 64 KiB")
-		}
-	}
-	cp, etcd := sampledControlPlane("full", "uid-full")
-	r, clk := sampler(cp, etcd)
-	r.EtcdClient = dialURL(member.ClientURL)
-	testenv.Eventually(t, func() error {
-		samplePass(t, r, client.ObjectKeyFromObject(cp))
-		clk.Step(time.Minute)
-		got := servedSample(t, r, cp)
-		if !reflect.DeepEqual(got.Alarms, []string{lodiav1alpha1.MetricAlarmNoSpace}) || !got.HasLeader {
-			return fmt.Errorf("a member past its quota gives %+v, want its leader and %s", got, lodiav1alpha1.MetricAlarmNoSpace)
-		}
-		return nil
-	})
-
-	status, err := c.Status(t.Context(), member.ClientURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	corrupt := &etcdserverpb.AlarmRequest{Action: etcdserverpb.AlarmRequest_ACTIVATE, MemberID: status.Header.GetMemberId(), Alarm: etcdserverpb.AlarmType_CORRUPT}
-	if _, err := etcdserverpb.NewMaintenanceClient(c.ActiveConnection()).Alarm(t.Context(), corrupt); err != nil {
-		t.Fatal(err)
-	}
-	samplePass(t, r, client.ObjectKeyFromObject(cp))
-	clk.Step(time.Minute)
-	if got := servedSample(t, r, cp); !reflect.DeepEqual(got.Alarms, []string{lodiav1alpha1.MetricAlarmCorrupt, lodiav1alpha1.MetricAlarmNoSpace}) {
-		t.Errorf("a member with both alarms armed gives %+v, want both", got)
 	}
 }
 
@@ -535,10 +496,14 @@ func TestTheRulesAnswersAndTheLatchGoWithTheControlPlaneAloneNotWithAPassThatRea
 				t.Fatalf("the first answer of a restored member under a record from snapshots told %+v, want nothing", got)
 			}
 			datastore.Tell(r.Latches, key, cp.UID, earlier)
+			datastore.TellFull(r.Latches, cp, true)
 			if c.recreated {
 				cp, etcd = sampledControlPlane("restored", "uid-created-again")
 				cp.Status.MemberRestore = recorded
 				r.Cache = fakeCache(cp, etcd)
+				if r.Latches.Full(cp) {
+					t.Error("a ControlPlane created again has the full etcd of the one before it")
+				}
 			} else {
 				r.Cache = fakeCache(c.between(cp.DeepCopy(), etcd.DeepCopy())...)
 				if c.listFails {
@@ -547,6 +512,9 @@ func TestTheRulesAnswersAndTheLatchGoWithTheControlPlaneAloneNotWithAPassThatRea
 				samplePass(t, r, key)
 				if got := datastore.Latched(r.Latches, key); (got != nil) != c.kept {
 					t.Errorf("a pass on a ControlPlane %s left the latch %+v, want it kept: %t", c.name, got, c.kept)
+				}
+				if got := r.Latches.Full(cp); got != c.kept {
+					t.Errorf("a pass on a ControlPlane %s left its etcd full: %t, want %t", c.name, got, c.kept)
 				}
 				r.Cache, r.EtcdClient = fakeCache(cp, etcd), dial
 			}

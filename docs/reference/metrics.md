@@ -43,9 +43,9 @@ Lodia asks every etcd once a minute.
 | Metric | Meaning |
 |---|---|
 | `lodia_controlplane_datastore_has_leader` | 1 while a quorum of members names one leader, else 0 |
-| `lodia_controlplane_datastore_alarm` | 1 for an armed alarm; label `alarm`, `NOSPACE` or `CORRUPT` |
-| `lodia_controlplane_datastore_db_size_bytes` | the size of the largest member |
-| `lodia_controlplane_datastore_quota_bytes` | its quota |
+| `lodia_controlplane_datastore_db_size_bytes` | the size of the largest member's file, which etcd holds against its quota |
+| `lodia_controlplane_datastore_db_size_in_use_bytes` | how much of it is in use; etcd fills the rest again |
+| `lodia_controlplane_datastore_quota_bytes` | the quota |
 | `lodia_controlplane_datastore_replicas` | how many members it should have |
 | `lodia_controlplane_datastore_replicas_ready` | how many are ready |
 | `lodia_controlplane_datastore_replicas_updated` | how many run the newest settings |
