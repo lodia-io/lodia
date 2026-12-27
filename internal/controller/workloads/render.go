@@ -858,11 +858,15 @@ func (r rendering) deployment(component string, replicas int32, pod corev1.PodSp
 	return d
 }
 
+// leavingALostNode leaves out a taint that the placement tolerates, also with the effect NoSchedule alone.
+// The scheduler may put such a pod back on the lost node, where one more would stay Terminating every 10 seconds.
 func leavingALostNode(tolerations []corev1.Toleration) []corev1.Toleration {
 	for _, key := range []string{corev1.TaintNodeNotReady, corev1.TaintNodeUnreachable} {
-		lost := &corev1.Taint{Key: key, Effect: corev1.TaintEffectNoExecute}
-		if !slices.ContainsFunc(tolerations, func(t corev1.Toleration) bool { return t.ToleratesTaint(logr.Discard(), lost, false) }) {
-			tolerations = append(tolerations, corev1.Toleration{Key: key, Operator: corev1.TolerationOpExists, Effect: lost.Effect, TolerationSeconds: new(int64(lostNodeWait / time.Second))})
+		if !slices.ContainsFunc(tolerations, func(t corev1.Toleration) bool {
+			return t.ToleratesTaint(logr.Discard(), &corev1.Taint{Key: key, Effect: corev1.TaintEffectNoExecute}, false) ||
+				t.ToleratesTaint(logr.Discard(), &corev1.Taint{Key: key, Effect: corev1.TaintEffectNoSchedule}, false)
+		}) {
+			tolerations = append(tolerations, corev1.Toleration{Key: key, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: new(int64(lostNodeWait / time.Second))})
 		}
 	}
 	return tolerations

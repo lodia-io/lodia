@@ -129,7 +129,7 @@ type ControlPlaneSpec struct {
 	Addons *Addons `json:"addons,omitempty"`
 
 	// placement says where this control plane's pods run, but for etcd's, which follow the DatastoreClass's placement.
-	// They leave a lost node after 10 seconds, unless a toleration here tolerates its taint, node.kubernetes.io/not-ready or node.kubernetes.io/unreachable.
+	// They leave a lost node 10 seconds after Kubernetes has tainted it, unless a toleration here tolerates that taint, node.kubernetes.io/not-ready or node.kubernetes.io/unreachable.
 	// +optional
 	Placement *Placement `json:"placement,omitempty"`
 

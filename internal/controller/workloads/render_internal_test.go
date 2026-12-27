@@ -282,9 +282,12 @@ func TestEveryComponentLeavesALostNodeAfterTenSecondsUnlessThePlacementTolerates
 		placement []lodiav1alpha1.Toleration
 		added     []corev1.Toleration
 	}{
-		"a placement that tolerates another taint and another effect": {
-			[]lodiav1alpha1.Toleration{{Key: "dedicated", Operator: corev1.TolerationOpExists}, {Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}},
+		"a placement that tolerates another taint": {
+			[]lodiav1alpha1.Toleration{{Key: "dedicated", Operator: corev1.TolerationOpExists}},
 			[]corev1.Toleration{soon(corev1.TaintNodeNotReady), soon(corev1.TaintNodeUnreachable)},
+		},
+		"a placement with which the scheduler may choose the lost node again": {
+			[]lodiav1alpha1.Toleration{{Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}}, nil,
 		},
 		"a placement that tolerates one of the two for longer": {
 			[]lodiav1alpha1.Toleration{{Key: corev1.TaintNodeUnreachable, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: new(int64(600))}},
