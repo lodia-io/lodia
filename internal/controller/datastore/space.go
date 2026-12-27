@@ -13,6 +13,7 @@ import (
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"google.golang.org/grpc"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
@@ -34,6 +35,13 @@ const (
 	SpaceFieldManager = "lodia/" + SpaceName
 
 	spaceAgain = 10 * time.Second
+
+	// workTimeout is for a compaction or a defragmentation, and ends only the wait for a member whose disk hangs:
+	// etcd-backup-restore gives a defragmentation eight minutes
+	// (etcd-backup-restore@v0.46.0 pkg/types/defragmentation.go#L20-L21).
+	workTimeout = 10 * time.Minute
+
+	saveTimeout = time.Minute
 
 	// freedTaskPrefix stands before a UID and the second of the recovery.
 	freedTaskPrefix = "freed-"
@@ -61,10 +69,11 @@ type recovery struct {
 	saved bool
 }
 
+// SetupWithManager gives a pass no time limit: each of its steps has its own, and those on an etcd of gigabytes take minutes.
 func (r *SpaceReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(SpaceName).
-		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute, RateLimiter: consistency.BackOff()}).
+		WithOptions(controller.Options{MaxConcurrentReconciles: workers, RateLimiter: consistency.BackOff()}).
 		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(wake.On(spaceReads, spaceWakes))).
 		Complete(r)
 }
@@ -118,8 +127,8 @@ func (r *SpaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if etcd == nil || !etcd.ControlledBy(cp) {
 		return again, nil
 	}
-	now := r.Clock.Now()
 	found, err := r.free(ctx, etcd)
+	now := r.Clock.Now()
 	r.logs.Of(key).Info(ctx, now, "free the full etcd", err, "etcd", etcd.Name())
 	// The record says full: another operator may have freed it, and lost what it knew before it asked for the snapshot.
 	if found || !known {
@@ -131,6 +140,8 @@ func (r *SpaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if open := err == nil && !found; !open || last.saved {
 		return again, nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, saveTimeout)
+	defer cancel()
 	if last.saved, err = r.save(ctx, cp, etcd, last.at); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -147,7 +158,7 @@ type voter struct {
 
 // free says whether it found the etcd full.
 // It goes by what the members answer, so a pass may end at any step and a later one goes on.
-// A quorum takes writes again without a member that is down, cut off from the others, or still busy.
+// A quorum takes writes again without a member that is down or cut off from the others.
 // If that one's file is at the quota, its first write arms the alarm again.
 func (r *SpaceReconciler) free(ctx context.Context, etcd *etcddruid.Store) (found bool, err error) {
 	c, err := r.EtcdClient(ctx, etcd)
@@ -200,7 +211,7 @@ func (r *SpaceReconciler) free(ctx context.Context, etcd *etcddruid.Store) (foun
 			freed = false
 		// The member may still run with a smaller quota than this one, so what is free in its file counts, too.
 		case size >= quota/10*9, size-used >= quota/10:
-			if _, err := c.Defragment(ctx, v.url); err != nil {
+			if err := defragment(ctx, c, v.url); err != nil {
 				return true, fmt.Errorf("defragment member %s: %w", v.url, err)
 			}
 		}
@@ -210,25 +221,23 @@ func (r *SpaceReconciler) free(ctx context.Context, etcd *etcddruid.Store) (foun
 	}
 	// The client Service can still lead to a member that is cut off (etcddruid.Endpoint).
 	c.SetEndpoints(compacted[0].url)
-	if _, err := c.AlarmDisarm(ctx, &clientv3.AlarmMember{}); err != nil {
+	if err := request(ctx, func(ctx context.Context) error {
+		_, err := c.AlarmDisarm(ctx, &clientv3.AlarmMember{})
+		return err
+	}); err != nil {
 		return true, fmt.Errorf("disarm the alarm: %w", err)
 	}
 	return true, nil
 }
 
 // ask has the voters do the next step, and returns those that did it and all before, or an error where they are no quorum.
-// They do it side by side, so that one that hangs takes no time from the others.
 func ask(voters []*voter, step func(*voter) error) ([]*voter, error) {
-	var wg sync.WaitGroup
-	for _, v := range voters {
-		if v.err == nil {
-			wg.Go(func() { v.err = step(v) })
-		}
-	}
-	wg.Wait()
 	var did []*voter
 	var errs []error
 	for _, v := range voters {
+		if v.err == nil {
+			v.err = step(v)
+		}
 		if v.err == nil {
 			did = append(did, v)
 		} else {
@@ -258,21 +267,40 @@ func memberStatus(ctx context.Context, c *clientv3.Client, url string) (status *
 // compact returns once the member itself has removed what lies under revision.
 // Another has only agreed to: a member answers ErrCompacted after its own earlier compactions
 // (etcd@v3.5.27 server/mvcc/kvstore.go#L204-L235).
-// A long compaction goes on in the member after the request is cut, and the next pass asks again.
+// A compaction that is cut off goes on in the member, and the next pass, at a newer revision, would queue another scan of all keys behind it
+// (server/mvcc/kvstore.go#L247-L273, kvstore_compaction.go#L45-L99).
 func compact(ctx context.Context, c *clientv3.Client, url string, revision int64) error {
-	conn, err := c.Dial(url)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = conn.Close() }()
-	err = request(ctx, func(ctx context.Context) error {
+	err := work(ctx, c, url, func(ctx context.Context, conn *grpc.ClientConn) error {
 		_, err := etcdserverpb.NewKVClient(conn).Compact(ctx, &etcdserverpb.CompactionRequest{Revision: revision, Physical: true})
-		return rpctypes.Error(err)
+		return err
 	})
 	if errors.Is(err, rpctypes.ErrCompacted) {
 		return nil
 	}
 	return err
+}
+
+func defragment(ctx context.Context, c *clientv3.Client, url string) error {
+	return work(ctx, c, url, func(ctx context.Context, conn *grpc.ClientConn) error {
+		_, err := etcdserverpb.NewMaintenanceClient(conn).Defragment(ctx, &etcdserverpb.DefragmentRequest{})
+		return err
+	})
+}
+
+// work waits for the member for as long as it works, but not for one that is gone, as the client's own calls would
+// (etcd@v3.7.5 client/v3/options.go#L25-L29).
+// A member without a leader refuses it at once.
+// Else it would give up a compaction after seven seconds, and the client would ask it up to a hundred times
+// (etcd@v3.5.27 server/config/config.go#L311-L315, etcd@v3.7.5 client/v3/retry_interceptor.go#L54-L83).
+func work(ctx context.Context, c *clientv3.Client, url string, call func(context.Context, *grpc.ClientConn) error) error {
+	conn, err := c.Dial(url)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	ctx, cancel := context.WithTimeout(clientv3.WithRequireLeader(ctx), workTimeout)
+	defer cancel()
+	return rpctypes.Error(call(ctx, conn))
 }
 
 // save asks for a full snapshot until one is taken: a restore of one from before the recovery comes back full.

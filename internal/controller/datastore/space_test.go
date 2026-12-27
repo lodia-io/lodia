@@ -10,6 +10,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/buildertest"
@@ -218,9 +220,21 @@ func fullAt(t *testing.T, endpoint, name string) *fullEtcd {
 	etcd.Status.Conditions = []druidv1alpha1.Condition{druidtest.Ready(true, sampledAt, sampledAt)}
 	cache := fake.NewClientBuilder().WithScheme(k8s.Scheme()).WithObjects(cp, etcd).WithStatusSubresource(&druidv1alpha1.EtcdOpsTask{}).Build()
 	f := &fullEtcd{client: etcdClient(t, endpoint), cache: cache, clock: clocktesting.NewFakeClock(sampledAt), key: client.ObjectKeyFromObject(cp)}
-	f.r = &datastore.SpaceReconciler{Client: f.cache, Druid: newDruid(), EtcdClient: dialURL(endpoint), Clock: f.clock}
+	f.starts(dialURL(endpoint))
 	f.reports(t, lodiav1alpha1.ReasonSpaceExceeded)
 	return f
+}
+
+func (f *fullEtcd) starts(dial func(context.Context, *etcddruid.Store) (*clientv3.Client, error)) {
+	management := interceptor.NewClient(f.cache, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			return errors.Join(within(ctx, 0, time.Minute), c.Create(ctx, obj, opts...))
+		},
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			return errors.Join(within(ctx, 0, time.Minute), c.Delete(ctx, obj, opts...))
+		},
+	})
+	f.r = &datastore.SpaceReconciler{Client: management, Druid: newDruid(), EtcdClient: dial, Clock: f.clock}
 }
 
 func (f *fullEtcd) edit(t *testing.T, change func(*lodiav1alpha1.ControlPlane)) {
@@ -342,18 +356,18 @@ type listed struct {
 }
 
 func (l listed) MemberList(ctx context.Context, _ ...clientv3.OpOption) (*clientv3.MemberListResponse, error) {
-	if err := bounded(ctx); err != nil {
-		return nil, err
-	}
-	return &clientv3.MemberListResponse{Members: l.members}, nil
+	return &clientv3.MemberListResponse{Members: l.members}, within(ctx, 0, 10*time.Second)
 }
 
-func bounded(ctx context.Context) error {
-	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 10*time.Second {
-		return errors.New("a call that may last longer than ten seconds")
+func within(ctx context.Context, least, most time.Duration) error {
+	deadline, limited := ctx.Deadline()
+	if left := time.Until(deadline); !limited || left < least || left > most {
+		return fmt.Errorf("the caller waits until %s, want a limit between %s and %s", deadline, least, most)
 	}
 	return nil
 }
+
+func lasting(ctx context.Context) error { return within(ctx, 9*time.Minute, 10*time.Minute) }
 
 func dialListed(endpoint string, members ...*etcdserverpb.Member) func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
 	return func(ctx context.Context, store *etcddruid.Store) (*clientv3.Client, error) {
@@ -368,33 +382,39 @@ func dialListed(endpoint string, members ...*etcdserverpb.Member) func(context.C
 type fakeMember struct {
 	etcdserverpb.UnimplementedMaintenanceServer
 	etcdserverpb.UnimplementedKVServer
-	leader     uint64
-	revision   int64
-	size, used int64
-	status     error
-	compact    func(context.Context) error
+	leader              uint64
+	revision, writes    int64
+	size, used          int64
+	status              error
+	compact, defragment func(context.Context) error
+	server              *grpc.Server
 
 	mu                    sync.Mutex
+	compactions           int
 	alarmed, defragmented bool
 }
 
 func (m *fakeMember) serve(t *testing.T) string {
 	t.Helper()
-	server := grpc.NewServer()
-	etcdserverpb.RegisterMaintenanceServer(server, m)
-	etcdserverpb.RegisterKVServer(server, m)
+	m.server = grpc.NewServer()
+	etcdserverpb.RegisterMaintenanceServer(m.server, m)
+	etcdserverpb.RegisterKVServer(m.server, m)
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() { _ = server.Serve(listener) }()
-	t.Cleanup(server.Stop)
+	go func() { _ = m.server.Serve(listener) }()
+	t.Cleanup(m.server.Stop)
 	return "http://" + listener.Addr().String()
 }
 
-func (m *fakeMember) Status(context.Context, *etcdserverpb.StatusRequest) (*etcdserverpb.StatusResponse, error) {
+func (m *fakeMember) Status(ctx context.Context, _ *etcdserverpb.StatusRequest) (*etcdserverpb.StatusResponse, error) {
+	if err := within(ctx, 0, 10*time.Second); err != nil {
+		return nil, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.revision += m.writes
 	status := &etcdserverpb.StatusResponse{Header: &etcdserverpb.ResponseHeader{Revision: m.revision}, Leader: m.leader, DbSize: m.size, DbSizeInUse: m.used}
 	if m.alarmed {
 		status.Errors = []string{(&etcdserverpb.AlarmMember{MemberID: 1, Alarm: etcdserverpb.AlarmType_NOSPACE}).String()}
@@ -403,23 +423,36 @@ func (m *fakeMember) Status(context.Context, *etcdserverpb.StatusRequest) (*etcd
 }
 
 func (m *fakeMember) Compact(ctx context.Context, _ *etcdserverpb.CompactionRequest) (*etcdserverpb.CompactionResponse, error) {
-	if err := bounded(ctx); err != nil {
+	if err := m.works(ctx, m.compact); err != nil {
 		return nil, err
 	}
-	if m.compact != nil {
-		return &etcdserverpb.CompactionResponse{}, m.compact(ctx)
-	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.compactions++
 	return &etcdserverpb.CompactionResponse{}, nil
 }
 
-func (m *fakeMember) Defragment(context.Context, *etcdserverpb.DefragmentRequest) (*etcdserverpb.DefragmentResponse, error) {
+func (m *fakeMember) Defragment(ctx context.Context, _ *etcdserverpb.DefragmentRequest) (*etcdserverpb.DefragmentResponse, error) {
+	if err := m.works(ctx, m.defragment); err != nil {
+		return nil, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.defragmented = true
 	return &etcdserverpb.DefragmentResponse{}, nil
 }
 
-func (m *fakeMember) Alarm(_ context.Context, request *etcdserverpb.AlarmRequest) (*etcdserverpb.AlarmResponse, error) {
+func (m *fakeMember) works(ctx context.Context, step func(context.Context) error) error {
+	if err := lasting(ctx); err != nil || step == nil {
+		return err
+	}
+	return step(ctx)
+}
+
+func (m *fakeMember) Alarm(ctx context.Context, request *etcdserverpb.AlarmRequest) (*etcdserverpb.AlarmResponse, error) {
+	if err := within(ctx, 0, 10*time.Second); err != nil {
+		return nil, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if request.GetAction() == etcdserverpb.AlarmRequest_DEACTIVATE {
@@ -429,6 +462,12 @@ func (m *fakeMember) Alarm(_ context.Context, request *etcdserverpb.AlarmRequest
 		return &etcdserverpb.AlarmResponse{}, nil
 	}
 	return &etcdserverpb.AlarmResponse{Alarms: []*etcdserverpb.AlarmMember{{MemberID: 1, Alarm: etcdserverpb.AlarmType_NOSPACE}}}, nil
+}
+
+func (m *fakeMember) compacted() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.compactions
 }
 
 func (m *fakeMember) did() (defragmented, disarmed bool) {
@@ -495,6 +534,40 @@ func TestAQuorumIsFreedWithoutAMemberThatIsCutOffAndSavedAfterIt(t *testing.T) {
 	}
 }
 
+func TestAMemberThatIsCutOffWhenItIsToCompactIsNotWaitedFor(t *testing.T) {
+	t.Parallel()
+	cluster, f := filledCluster(t, "cut-off")
+	first := cluster.Members[0].ClientURL
+	alone := sync.OnceFunc(func() {
+		for _, m := range cluster.Members[1:] {
+			m.Stop()
+		}
+		testenv.Eventually(t, func() error {
+			status, err := f.client.Status(t.Context(), first)
+			if err == nil && status.Leader != 0 {
+				err = fmt.Errorf("the member that is left still follows %x", status.Leader)
+			}
+			return err
+		})
+	})
+	dial := func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
+		return clientv3.New(clientv3.Config{Endpoints: []string{first}, DialTimeout: 5 * time.Second, DialOptions: []grpc.DialOption{grpc.WithChainUnaryInterceptor(
+			func(ctx context.Context, method string, request, reply any, conn *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+				if strings.HasSuffix(method, "/Compact") {
+					alone()
+				}
+				return invoke(ctx, method, request, reply, conn, opts...)
+			},
+		)}})
+	}
+	f.starts(dial)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if result, err := f.r.Reconcile(ctx, ctrl.Request{NamespacedName: f.key}); err != nil || result.RequeueAfter == 0 || ctx.Err() != nil {
+		t.Errorf("a pass that has a member without a leader compact returned %+v, %v, and was cut off: %v, want it to end by itself and come back", result, err, ctx.Err())
+	}
+}
+
 func TestAPassWithoutAQuorumThatGoesOnEndsThere(t *testing.T) {
 	t.Parallel()
 	refuses := func(context.Context) error { return rpctypes.ErrGRPCTimeout }
@@ -521,29 +594,106 @@ func TestAPassWithoutAQuorumThatGoesOnEndsThere(t *testing.T) {
 	}
 }
 
-func TestTheMembersCompactAtTheSameTime(t *testing.T) {
-	t.Parallel()
-	var others sync.WaitGroup
-	others.Add(3)
-	compact := func(ctx context.Context) error {
-		others.Done()
-		all := make(chan struct{})
-		go func() { others.Wait(); close(all) }()
-		select {
-		case <-all:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
+func atQuota(change func(*fakeMember)) []*fakeMember {
 	members := make([]*fakeMember, 3)
 	for i := range members {
-		members[i] = &fakeMember{leader: 1, alarmed: true, compact: compact}
+		members[i] = &fakeMember{leader: 1, revision: 100, size: spaceQuota, alarmed: true}
+		change(members[i])
 	}
-	f := fakes(t, "side-by-side", members...)
+	return members
+}
+
+func TestACompactionOfMinutesIsAskedForOnceWhileTheRevisionMoves(t *testing.T) {
+	t.Parallel()
+	members := atQuota(func(m *fakeMember) { m.writes = 7 })
+	f := fakes(t, "long-compaction", members...)
 	f.pass(t)
-	if _, disarmed := members[0].did(); !disarmed {
-		t.Error("the pass did not lift the alarm, want each member asked while the others compact")
+	for i, m := range members {
+		if defragmented, disarmed := m.did(); m.compacted() != 1 || !defragmented || disarmed != (i == 0) {
+			t.Errorf("a pass asked member %d for %d compactions, defragmented it: %t, and lifted its alarm: %t, want one, and true, and that at the first alone",
+				i, m.compacted(), defragmented, disarmed)
+		}
+	}
+}
+
+func TestAMemberIsDefragmentedOnceTheOneBeforeItIsDone(t *testing.T) {
+	t.Parallel()
+	var busy atomic.Int32
+	members := atQuota(func(m *fakeMember) {
+		m.defragment = func(context.Context) error {
+			defer busy.Add(-1)
+			if busy.Add(1) > 1 {
+				return errors.New("another member is being defragmented")
+			}
+			time.Sleep(200 * time.Millisecond)
+			return nil
+		}
+	})
+	fakes(t, "one-by-one", members...).pass(t)
+	for i, m := range members {
+		if defragmented, _ := m.did(); !defragmented {
+			t.Errorf("member %d was not defragmented while no other was", i)
+		}
+	}
+}
+
+func TestAMemberThatCannotBeDefragmentedKeepsTheAlarmAndIsNotWaitedFor(t *testing.T) {
+	t.Parallel()
+	for name, breaks := range map[string]func(first, last *fakeMember){
+		"fails": func(_, last *fakeMember) {
+			last.defragment = func(context.Context) error { return errors.New("no space left on device") }
+		},
+		"is-gone": func(first, last *fakeMember) {
+			first.defragment = func(context.Context) error { last.server.Stop(); return nil }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			members := atQuota(func(*fakeMember) {})
+			breaks(members[0], members[2])
+			f := fakes(t, "last-"+name, members...)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			defer time.AfterFunc(10*time.Second, cancel).Stop()
+			if result, err := f.r.Reconcile(ctx, ctrl.Request{NamespacedName: f.key}); err != nil || result.RequeueAfter == 0 || ctx.Err() != nil {
+				t.Errorf("a pass whose last member %s returned %+v, %v, and was cut off: %v, want it to end by itself and come back", name, result, err, ctx.Err())
+			}
+			if defragmented, disarmed := members[0].did(); !defragmented || disarmed {
+				t.Errorf("the first member was defragmented: %t, and the alarm lifted: %t, want the first alone while the last member %s", defragmented, disarmed, name)
+			}
+		})
+	}
+}
+
+func TestAStopOfTheOperatorEndsAPassInTheMiddleOfAStep(t *testing.T) {
+	t.Parallel()
+	for _, step := range []string{"compact", "defragment"} {
+		t.Run(step, func(t *testing.T) {
+			t.Parallel()
+			ctx, stop := context.WithCancel(t.Context())
+			working := func(ctx context.Context) error {
+				stop()
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			m := &fakeMember{leader: 1, size: spaceQuota, alarmed: true}
+			if step == "compact" {
+				m.compact = working
+			} else {
+				m.defragment = working
+			}
+			f := fakes(t, "stopped-to-"+step, m)
+			ended := make(chan struct{})
+			go func() {
+				defer close(ended)
+				_, _ = f.r.Reconcile(ctx, ctrl.Request{NamespacedName: f.key})
+			}()
+			select {
+			case <-ended:
+			case <-time.After(10 * time.Second):
+				t.Errorf("ten seconds after the operator was told to stop its pass still waits for a member to %s", step)
+			}
+		})
 	}
 }
 
@@ -586,24 +736,23 @@ func dialCutAfter(endpoint, step string, cut func()) func(context.Context, *etcd
 	}
 }
 
-func TestAPassCutAtItsTimeLimitIsFinishedByLaterOnes(t *testing.T) {
+func TestWhatAnOperatorThatStoppedLeftIsFinishedByTheNext(t *testing.T) {
 	t.Parallel()
 	for _, step := range []string{"Compact", "Defragment"} {
 		t.Run(step, func(t *testing.T) {
 			t.Parallel()
-			cluster, f := filledCluster(t, "cut-"+strings.ToLower(step))
+			cluster, f := filledCluster(t, "stopped-after-"+strings.ToLower(step))
 			f.deleteAll(t)
-			dial := f.r.EtcdClient
 			ctx, cancel := context.WithCancel(t.Context())
 			f.r.EtcdClient = dialCutAfter(cluster.Members[0].ClientURL, step, cancel)
 			if result, err := f.r.Reconcile(ctx, ctrl.Request{NamespacedName: f.key}); err != nil || result.RequeueAfter == 0 || ctx.Err() == nil {
-				t.Fatalf("a pass cut at its %s (%v) returned %+v, %v, want the next", step, ctx.Err(), result, err)
+				t.Fatalf("a pass stopped at its %s (%v) returned %+v, %v, want the next", step, ctx.Err(), result, err)
 			}
 			if !f.alarmed(t) {
-				t.Fatalf("a pass cut at its %s lifted the alarm", step)
+				t.Fatalf("a pass stopped at its %s lifted the alarm", step)
 			}
-			f.r.EtcdClient = dial
-			f.freed(t, "after a pass cut at its "+step, cluster.Members...)
+			f.starts(dialURL(cluster.Members[0].ClientURL))
+			f.freed(t, "after an operator that stopped at its "+step, cluster.Members...)
 		})
 	}
 }
@@ -710,7 +859,13 @@ func TestEachRecoveryIsFollowedByOneFullSnapshot(t *testing.T) {
 	}
 	asked(0, "with the alarm just lifted")
 	alarm(t, f.client)
-	asked(0, "found full once more")
+	dial := f.r.EtcdClient
+	f.r.EtcdClient = func(ctx context.Context, etcd *etcddruid.Store) (*clientv3.Client, error) {
+		f.clock.Step(9 * time.Minute)
+		return dial(ctx, etcd)
+	}
+	asked(0, "found full once more, and freed for nine minutes")
+	f.r.EtcdClient = dial
 	f.reportsReady(t, false)
 	asked(0, "while etcd-druid takes no task")
 	if f.alarmed(t) {

@@ -41,6 +41,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/consistency"
+	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/objectstore"
@@ -364,6 +365,22 @@ func TestAPassThatFailedComesBackAfterASecondDoublingToAMinute(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Errorf("a pass of %s that fails again and again comes back after %v, want %v", controller.FieldByName("Name"), got, want)
 		}
+	}
+}
+
+func TestAPassThatFreesAnEtcdHasNoTimeLimitBesideThoseOfItsSteps(t *testing.T) {
+	mgr := &unstarted{managerOf: managerOf{cache: cacheOf{}, reader: &liveSecrets{}}}
+	if _, err := Setup(mgr, Inputs{Config: DefaultConfig(), Version: "v1.0.0"}); err != nil {
+		t.Fatal(err)
+	}
+	var limits []time.Duration
+	for _, runnable := range mgr.added {
+		if controller := reflect.ValueOf(runnable).Elem(); controller.FieldByName("Name").String() == datastore.SpaceName {
+			limits = append(limits, controller.FieldByName("ReconciliationTimeout").Interface().(time.Duration))
+		}
+	}
+	if !slices.Equal(limits, []time.Duration{0}) {
+		t.Errorf("the controllers named %s cut a pass after %v, want one that never does", datastore.SpaceName, limits)
 	}
 }
 
