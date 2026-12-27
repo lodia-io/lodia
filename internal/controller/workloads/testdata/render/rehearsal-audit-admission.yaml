@@ -23,6 +23,7 @@ spec:
   containers:
   - command:
     - kube-apiserver
+    - --admission-control-config-file=/etc/lodia/admission-config/admission-config.json
     - --advertise-address=192.0.2.11
     - --allow-privileged=true
     - --api-audiences=https://kubernetes.default.svc.cluster.local
@@ -32,7 +33,7 @@ spec:
     - --client-ca-file=/etc/lodia/client-ca/ca.crt
     - --disable-admission-plugins=MutatingAdmissionWebhook,ValidatingAdmissionWebhook
     - --egress-selector-config-file=/etc/lodia/egress/egress-selector.yaml
-    - --enable-admission-plugins=NodeRestriction
+    - --enable-admission-plugins=NodeRestriction,EventRateLimit
     - --enable-bootstrap-token-auth=true
     - --encryption-provider-config=/etc/lodia/encryption/encryption-config.yaml
     - --encryption-provider-config-automatic-reload=true
@@ -123,6 +124,9 @@ spec:
       name: signer-socket
     - mountPath: /etc/lodia/audit-policy
       name: audit-policy
+      readOnly: true
+    - mountPath: /etc/lodia/admission-config
+      name: admission-config
       readOnly: true
   dnsConfig:
     options:
@@ -338,6 +342,9 @@ spec:
   - configMap:
       name: dev-audit-policy
     name: audit-policy
+  - configMap:
+      name: dev-admission-config
+    name: admission-config
   - emptyDir:
       sizeLimit: 8Gi
     name: rehearsal

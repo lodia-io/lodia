@@ -42,9 +42,10 @@ func TestTheRenderIsPinned(t *testing.T) {
 	tableTag := ":" + images.KonnectivityServer[strings.LastIndex(images.KonnectivityServer, ":")+1:]
 	const tableTagInGolden = ":$konnectivity"
 	for mode, c := range map[string]struct {
-		endpoint lodiav1alpha1.Endpoint
-		status   lodiav1alpha1.EndpointStatus
-		audit    lodiav1alpha1.Audit
+		endpoint  lodiav1alpha1.Endpoint
+		status    lodiav1alpha1.EndpointStatus
+		audit     lodiav1alpha1.Audit
+		admission lodiav1alpha1.Admission
 	}{
 		"loadBalancer": {
 			endpoint: lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
@@ -58,10 +59,11 @@ func TestTheRenderIsPinned(t *testing.T) {
 			endpoint: lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
 			status:   lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "192.0.2.11", Port: 31443}, Konnectivity: lodiav1alpha1.HostPort{Host: "192.0.2.11", Port: 31132}, InCluster: lodiav1alpha1.HostPort{Host: "192.0.2.11", Port: 31443}},
 		},
-		"audit": {
-			endpoint: lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
-			status:   lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "203.0.113.10", Port: 443}, Konnectivity: lodiav1alpha1.HostPort{Host: "203.0.113.10", Port: 8132}, InCluster: lodiav1alpha1.HostPort{Host: "240.0.0.1", Port: 6443}},
-			audit:    designsPolicy(),
+		"audit-admission": {
+			endpoint:  lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
+			status:    lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "203.0.113.10", Port: 443}, Konnectivity: lodiav1alpha1.HostPort{Host: "203.0.113.10", Port: 8132}, InCluster: lodiav1alpha1.HostPort{Host: "240.0.0.1", Port: 6443}},
+			audit:     designsPolicy(),
+			admission: designsAdmission(),
 		},
 		"gateway": {
 			endpoint: lodiav1alpha1.Endpoint{Gateway: lodiav1alpha1.GatewayEndpoint{
@@ -82,7 +84,7 @@ func TestTheRenderIsPinned(t *testing.T) {
 				Version:    "v1.38.1",
 				Endpoint:   c.endpoint,
 				Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}, ClusterDomain: "cluster.local"},
-				APIServer:  &lodiav1alpha1.APIServer{Audit: c.audit},
+				APIServer:  &lodiav1alpha1.APIServer{Audit: c.audit, Admission: c.admission},
 			},
 		}
 		var objects []any
@@ -93,6 +95,9 @@ func TestTheRenderIsPinned(t *testing.T) {
 		}
 		if audited(cp) {
 			objects = append(objects, named(written, cp, "audit-policy"))
+		}
+		if name := admissionConfig(cp); name != "" {
+			objects = append(objects, named(written, cp, name))
 		}
 		objects = append(objects, named(written, cp, "scheduler-config"))
 		if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
@@ -270,12 +275,12 @@ func TestKonnectivityHasAServiceOfItsOwnInEveryModeThatPublishesEveryPod(t *test
 }
 
 func TestEachConfigMapRollsTheComponentThatMountsItAndNoOther(t *testing.T) {
-	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"}, Spec: lodiav1alpha1.ControlPlaneSpec{APIServer: &lodiav1alpha1.APIServer{Audit: designsPolicy()}}}
+	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"}, Spec: lodiav1alpha1.ControlPlaneSpec{APIServer: &lodiav1alpha1.APIServer{Audit: designsPolicy(), Admission: designsAdmission()}}}
 	_, config, err := configMaps(cp)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"dev-egress-selector", "dev-authentication-config", "dev-audit-policy", "dev-scheduler-config"} {
+	for _, name := range []string{"dev-egress-selector", "dev-authentication-config", "dev-audit-policy", "dev-admission-config", "dev-scheduler-config"} {
 		if !slices.ContainsFunc(config, func(c *corev1.ConfigMap) bool { return c.Name == name }) {
 			t.Fatalf("the ConfigMaps are %v, without %s", config, name)
 		}
@@ -444,6 +449,50 @@ func TestAnExtraArgumentAddsToAListOfLodiasAndIsPassedOnElse(t *testing.T) {
 				t.Errorf("%s runs %v, without %s", component, command, flag)
 			}
 		}
+	}
+}
+
+func TestTheAPIServerReadsTheFileOfItsAdmissionAndEnablesEventRateLimitOnceWithLimits(t *testing.T) {
+	limits, podSecurity := designsAdmission(), designsAdmission()
+	limits.PodSecurity, podSecurity.EventRateLimit = lodiav1alpha1.PodSecurity{}, lodiav1alpha1.EventRateLimit{}
+	naming := []lodiav1alpha1.Arg{{Name: "enable-admission-plugins", Value: new(lodiav1alpha1.FlagValue("EventRateLimit,AlwaysPullImages"))}}
+	for name, c := range map[string]struct {
+		apiServer     lodiav1alpha1.APIServer
+		file, without string
+		enabled       string
+	}{
+		"PodSecurity alone":      {lodiav1alpha1.APIServer{Admission: podSecurity}, "pod-security-config", "admission-config", "NodeRestriction"},
+		"limits the owner names": {lodiav1alpha1.APIServer{Admission: limits, ExtraArgs: naming}, "admission-config", "pod-security-config", "NodeRestriction,EventRateLimit,AlwaysPullImages"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"}, Spec: lodiav1alpha1.ControlPlaneSpec{APIServer: &c.apiServer}}
+			written, hashed, err := configMaps(cp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if file := named(written, cp, c.file); file == nil || file != named(hashed, cp, c.file) || named(written, cp, c.without) != nil {
+				t.Errorf("the ConfigMaps are %v and the restart hash is over %v, want %s in both and no %s", written, hashed, c.file, c.without)
+			}
+			pod := (rendering{cp: cp, endpoint: &lodiav1alpha1.EndpointStatus{}, issuers: []string{defaultURL}}).apiServer().Spec.Template.Spec
+			volume, dir := "", ""
+			for _, v := range pod.Volumes {
+				if v.Name == "admission-config" {
+					volume = v.ConfigMap.Name
+				}
+			}
+			for _, m := range pod.Containers[0].VolumeMounts {
+				if m.Name == "admission-config" {
+					dir = m.MountPath
+				}
+			}
+			flags := flagsByName(pod.Containers[0].Command)
+			if volume != "dev-"+c.file || flags["admission-control-config-file"] != dir+"/admission-config.json" {
+				t.Errorf("the API server mounts %q at %q and reads %q, want dev-%s and its file", volume, dir, flags["admission-control-config-file"], c.file)
+			}
+			if flags["enable-admission-plugins"] != c.enabled {
+				t.Errorf("the API server enables %s, want %s", flags["enable-admission-plugins"], c.enabled)
+			}
+		})
 	}
 }
 
@@ -733,4 +782,17 @@ func designsPolicy() lodiav1alpha1.Audit {
 			{Level: "Metadata"},
 		},
 	}}
+}
+
+func designsAdmission() lodiav1alpha1.Admission {
+	return lodiav1alpha1.Admission{
+		EventRateLimit: lodiav1alpha1.EventRateLimit{Limits: []lodiav1alpha1.EventLimit{
+			{Type: "Namespace", QPS: 500, Burst: 1000, CacheSize: 2000},
+			{Type: "User", QPS: 500, Burst: 1000},
+		}},
+		PodSecurity: lodiav1alpha1.PodSecurity{
+			Defaults:   &lodiav1alpha1.PodSecurityDefaults{Enforce: "baseline", EnforceVersion: "v1.38", Audit: "privileged", AuditVersion: "latest", Warn: "restricted", WarnVersion: "latest"},
+			Exemptions: lodiav1alpha1.PodSecurityExemptions{Namespaces: []string{"kube-flannel"}},
+		},
+	}
 }

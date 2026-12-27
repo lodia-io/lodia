@@ -321,6 +321,9 @@ type Networking struct {
 }
 
 // APIServer configures kube-apiserver.
+// +kubebuilder:validation:XValidation:rule="!has(self.extraArgs) || !has(self.admission) || !has(self.admission.eventRateLimit) || self.extraArgs.all(a, a.name != 'disable-admission-plugins' || !a.value.matches('(^|,)EventRateLimit(,|$)'))",message="disable-admission-plugins cannot name EventRateLimit while admission.eventRateLimit is set"
+// +kubebuilder:validation:XValidation:rule="!has(self.extraArgs) || !has(self.admission) || !has(self.admission.podSecurity) || self.extraArgs.all(a, a.name != 'disable-admission-plugins' || !a.value.matches('(^|,)PodSecurity(,|$)'))",message="disable-admission-plugins cannot name PodSecurity while admission.podSecurity is set"
+// +kubebuilder:validation:XValidation:rule="!has(self.extraArgs) || has(self.admission) && has(self.admission.eventRateLimit) || self.extraArgs.all(a, a.name != 'enable-admission-plugins' || !a.value.matches('(^|,)EventRateLimit(,|$)'))",message="EventRateLimit does not start without limits: set admission.eventRateLimit, which enables it, instead of naming it in enable-admission-plugins"
 type APIServer struct {
 	// replicas of the API server; 1 by default, 2 with high availability.
 	// Only with it does each need a node of its own; without it several may share one.
@@ -351,6 +354,10 @@ type APIServer struct {
 	// +optional
 	Audit Audit `json:"audit,omitzero"`
 
+	// admission configures the admission plugins EventRateLimit and PodSecurity; absent, kube-apiserver runs with their defaults, the first off.
+	// +optional
+	Admission Admission `json:"admission,omitzero"`
+
 	// encryption configures encryption of Secrets at rest; its provider cannot change, an absent one counting as secretbox.
 	// +optional
 	Encryption *Encryption `json:"encryption,omitempty"`
@@ -373,11 +380,12 @@ type APIServer struct {
 	// +kubebuilder:validation:items:XValidation:rule="!(self.name in ['bind-address', 'emulated-version', 'emulation-forward-compatible', 'enable-logs-handler', 'etcd-prefix', 'etcd-servers-overrides', 'min-compatibility-version', 'request-timeout', 'runtime-config-emulation-forward-compatible', 'shutdown-send-retry-after'])",messageExpression="'Lodia relies on the default of --' + self.name"
 	// +kubebuilder:validation:items:XValidation:rule="!(self.name in ['admission-control', 'anonymous-auth', 'apiserver-count', 'authorization-config', 'authorization-policy-file', 'authorization-webhook-cache-authorized-ttl', 'authorization-webhook-cache-unauthorized-ttl', 'authorization-webhook-config-file', 'authorization-webhook-version', 'cert-dir', 'contention-profiling', 'service-account-key-file', 'service-account-signing-key-file'] || self.name.startsWith('oidc-'))",messageExpression="self.name.startsWith('oidc-') ? 'set spec.apiServer.authentication instead of --' + self.name : '--' + self.name + ' conflicts with a flag that Lodia sets'"
 	// +kubebuilder:validation:items:XValidation:rule="self.name != 'debug-socket-path'",messageExpression="'--' + self.name + ' writes to the filesystem of its container, which is read-only'"
-	// +kubebuilder:validation:items:XValidation:rule="!(self.name in ['admission-control-config-file', 'allow-metric-labels-manifest', 'kubelet-certificate-authority', 'storage-compression-config', 'tls-sni-cert-key', 'token-auth-file', 'tracing-config-file'] || self.name.startsWith('authentication-token-webhook-'))",messageExpression="'--' + self.name + ' needs a file, and the pod holds none of yours'"
+	// +kubebuilder:validation:items:XValidation:rule="!(self.name in ['allow-metric-labels-manifest', 'kubelet-certificate-authority', 'storage-compression-config', 'tls-sni-cert-key', 'token-auth-file', 'tracing-config-file'] || self.name.startsWith('authentication-token-webhook-'))",messageExpression="'--' + self.name + ' needs a file, and the pod holds none of yours'"
+	// +kubebuilder:validation:items:XValidation:rule="self.name != 'admission-control-config-file'",message="set spec.apiServer.admission instead of --admission-control-config-file"
 	// +kubebuilder:validation:items:XValidation:rule="!self.name.startsWith('audit-')",messageExpression="'set spec.apiServer.audit instead of --' + self.name + ': Lodia takes no audit flag'"
 	// +kubebuilder:validation:items:XValidation:rule="!(self.name in ['peer-advertise-ip', 'peer-advertise-port', 'peer-ca-file'])",messageExpression="'--' + self.name + ' is for the mixed-version proxy, which Lodia turns off: the replicas share one address'"
 	// +kubebuilder:validation:items:XValidation:rule="!(self.name in ['help', 'version'])",messageExpression="'--' + self.name + ' makes the component exit, or report another version than the one it runs'"
-	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'disable-admission-plugins' || a.value.matches('^[A-Za-z0-9]+(,[A-Za-z0-9]+)*$'))",message="disable-admission-plugins must be plugin names joined by commas, without spaces"
+	// +kubebuilder:validation:items:XValidation:rule="!(self.name in ['disable-admission-plugins', 'enable-admission-plugins']) || self.value.matches('^[A-Za-z0-9]+(,[A-Za-z0-9]+)*$')",messageExpression="self.name + ' must be plugin names joined by commas, without spaces'"
 	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'disable-admission-plugins' || !a.value.matches('(^|,)NodeRestriction(,|$)'))",message="disable-admission-plugins cannot name NodeRestriction, which Lodia enables"
 	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'api-audiences' || a.value.matches(r'^[^,\\x22\\s]+(,[^,\\x22\\s]+)*$'))",message="api-audiences must be audiences joined by commas, without spaces, quotes or an empty one"
 	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'service-account-max-token-expiration' || size(a.value) > 0 && a.value.matches('^([1-9][0-9]*h)?([1-9]m|[1-5][0-9]m)?([1-9]s|[1-5][0-9]s)?$'))",message="service-account-max-token-expiration must be written as 720h or 1h30m: hours, then minutes and seconds below 60, without a part that is zero"

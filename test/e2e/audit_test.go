@@ -100,7 +100,7 @@ func TestAuditOnKind(t *testing.T) {
 			k8s = newClient(t, cfg)
 			logs = kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig())
 			createTenant(ctx, t, k8s, key, auditClass, func(s *lodiav1alpha1.ControlPlaneSpec) {
-				s.APIServer = &lodiav1alpha1.APIServer{Audit: auditPolicy("Metadata")}
+				s.APIServer = &lodiav1alpha1.APIServer{Audit: auditPolicy("Metadata"), Admission: limitedAndRestricted()}
 			})
 			return ctx
 		}).
@@ -112,13 +112,18 @@ func TestAuditOnKind(t *testing.T) {
 			audited(ctx, t, "first", "Metadata")
 			return ctx
 		}).
-		Assess("a policy edit rolls the API server, and the next request is recorded by the new policy", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("its admission configuration limits core Events alone and holds the pods of every namespace without a label but kube-system", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			onlyCoreEventsOfAFloodAreRefused(ctx, t, access)
+			onlyALabelOrKubeSystemLetsAPrivilegedPodIn(ctx, t, access)
+			return ctx
+		}).
+		Assess("an edit of the policy that takes admission away rolls the API server, and the next request is recorded by the new policy", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			before := apiServers(ctx, t, k8s, key)
 			cp := &lodiav1alpha1.ControlPlane{}
 			if err := k8s.Get(ctx, key, cp); err != nil {
 				t.Fatal(err)
 			}
-			cp.Spec.APIServer.Audit = auditPolicy("RequestResponse")
+			cp.Spec.APIServer.Audit, cp.Spec.APIServer.Admission = auditPolicy("RequestResponse"), lodiav1alpha1.Admission{}
 			if err := k8s.Update(ctx, cp); err != nil {
 				t.Fatal(err)
 			}
@@ -143,6 +148,7 @@ func TestAuditOnKind(t *testing.T) {
 			if strings.Contains(string(raw), `{"kind":"AuditGap"`) {
 				t.Errorf("pod %s's copier wrote a gap record on its first start:\n%s", pod, raw)
 			}
+			admissionIsUpstreamsAgain(ctx, t, k8s, key, access)
 			return ctx
 		}).
 		Teardown(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {

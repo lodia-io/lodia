@@ -20,6 +20,7 @@ nav:
       - Rotate credentials: guides/rotate-credentials.md
       - Record an audit log: guides/audit.md
       - Collect the logs: guides/logs.md
+      - Events and Pod Security: guides/admission.md
       - Tune the components: guides/components.md
       - Workload identity: guides/workload-identity.md
       - Delete a cluster: guides/delete.md
