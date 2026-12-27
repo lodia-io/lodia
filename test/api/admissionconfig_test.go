@@ -114,7 +114,7 @@ func admissionCases() []admissionCase {
 	out = append(out, admissionCase{"an empty user", exempt("usernames", ""), false}, admissionCase{"a user of 1025 characters", exempt("usernames", strings.Repeat("a", 1025)), true})
 	for _, field := range []string{"usernames", "namespaces", "runtimeClasses"} {
 		out = append(out,
-			admissionCase{"no " + field, exempt(field), false},
+			admissionCase{"no " + field, exempt(field), true},
 			admissionCase{"two " + field, exempt(field, "b", "a"), false},
 			admissionCase{"one of the " + field + " twice", exempt(field, "a", "b", "a"), false},
 			admissionCase{"32 " + field, exempt(field, numbered(32)...), false},
