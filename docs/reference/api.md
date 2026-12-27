@@ -1017,7 +1017,7 @@ BackupRetention is how many snapshots are kept.
 
 | Field | Type | |
 | --- | --- | --- |
-| `fullSnapshots` | integer | How many full snapshots a running ControlPlane keeps, the newest. Each Backup takes one too, and so does a roll that changes an image or the number of members, so they span fewer days than the schedule. Only the newest keeps the delta snapshots after it: an older one restores to its own revision. Default: `30`. At least 1. At most 3650. |
+| `fullSnapshots` | integer | How many full snapshots a running ControlPlane keeps, the newest. Each Backup takes one too, and so do the recovery of a full etcd and a roll that changes an image or the number of members. So they span fewer days than the schedule. Only the newest keeps the delta snapshots after it: an older one restores to its own revision. Default: `30`. At least 1. At most 3650. |
 
 ## KubeconfigRequest
 

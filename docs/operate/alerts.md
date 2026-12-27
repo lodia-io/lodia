@@ -82,9 +82,9 @@ See [etcd lost its quorum](../runbooks/etcd-quorum.md).
 ### LodiaEtcdSpaceNearQuota
 
 Warning, after 15 minutes.
-More than 80% of etcd's quota is in use, or it fills up again and again.
-[Find what fills it](../runbooks/etcd-full.md): at the quota the API takes no changes.
-The alert goes on for up to 14 minutes after that.
+More than 80% of etcd's quota is in use, or was within the last ten minutes.
+That includes an etcd that fills up every few minutes, not every quarter-hour.
+[Find what fills it](../runbooks/etcd-full.md) before the API refuses changes.
 
 ### LodiaEtcdMemberRestored
 

@@ -207,7 +207,8 @@ type StoreProvider string
 // BackupRetention is how many snapshots are kept.
 type BackupRetention struct {
 	// fullSnapshots is how many full snapshots a running ControlPlane keeps, the newest.
-	// Each Backup takes one too, and so does a roll that changes an image or the number of members, so they span fewer days than the schedule.
+	// Each Backup takes one too, and so do the recovery of a full etcd and a roll that changes an image or the number of members.
+	// So they span fewer days than the schedule.
 	// Only the newest keeps the delta snapshots after it: an older one restores to its own revision.
 	// +optional
 	// +kubebuilder:default=30

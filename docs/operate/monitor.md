@@ -59,7 +59,7 @@ Route Lodia's alerts in Alertmanager's own configuration.
 
 ## etcd's own metrics
 
-Lodia reports the size, the leader and the alarms of every etcd.
+Lodia reports the size of every etcd, how much of it is in use, and whether it has a leader.
 For more, scrape the members yourself, and open their ports to Prometheus first:
 
 ```yaml

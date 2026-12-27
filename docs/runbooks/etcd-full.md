@@ -4,7 +4,7 @@ description: "Runbook: etcd answers database space exceeded. Lodia frees its spa
 
 # etcd is full
 
-Alert: [`LodiaEtcdSpaceNearQuota`](../operate/alerts.md#lodiaetcdspacenearquota), while more than 80% of the quota is in use.
+Alert: [`LodiaEtcdSpaceNearQuota`](../operate/alerts.md#lodiaetcdspacenearquota), while more than 80% of the quota is in use, or was within the last ten minutes.
 At the quota `DatastoreReady` and `Ready` say `SpaceExceeded`.
 
 A full etcd takes only reads and deletes.
@@ -55,7 +55,7 @@ kubectl -n team-a get etcd prod-eu-etcd -o jsonpath='{.spec.etcd.quota} of {.spe
 ```
 
 The change reaches every cluster on the class, each in its window.
-One that is not `Ready`, as a full one, has to be told to take it:
+One that is not `Ready`, as a full one, or lacks a member of its etcd, has to be told to take it:
 
 ```sh
 kubectl -n team-a annotate controlplane prod-eu --overwrite \

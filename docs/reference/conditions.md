@@ -38,7 +38,7 @@ It covers neither the nodes nor these, so watch them too:
 
 | Condition | True while |
 |---|---|
-| `AddonsAvailable` | the pods of kube-proxy, CoreDNS and Lodia's agents run |
+| `AddonsAvailable` | the pods of kube-proxy, CoreDNS and Lodia's agents run; they need a node |
 | `BackupReady` | snapshots arrive in the bucket, and [restore](../concepts/rehearsed-restores.md) |
 | `CAValidityAcceptable` | no CA ends within a year |
 | `ControllerManagerHeld` | Lodia has stopped the controller manager, because [most nodes are silent](../concepts/silent-nodes.md) |
@@ -102,9 +102,9 @@ A `Backup` being deleted with its copy has `CopyDeleted`; where the copy stays, 
 
 | Reason | What it means, and what to do |
 |---|---|
-| `Provisioning` | etcd is being made, or the message names what it lacks, such as [a certificate](../operate/troubleshooting.md#a-certificate-of-etcd-is-gone). If this stays, read the events and logs of its pods and of etcd-druid. |
+| `Provisioning` | etcd is being made, or the message names what it lacks, such as [a certificate](../operate/troubleshooting.md#a-certificate-of-etcd-is-gone). If this stays, read the events and logs of its pods and etcd-druid. |
 | `QuorumLost` | [Too few members work](../runbooks/etcd-quorum.md), so the API is down. A single member comes back by itself once its bucket answers. |
-| `SpaceExceeded` | [etcd is full](../runbooks/etcd-full.md) and takes only reads and deletes. Within minutes Lodia frees what it can. |
+| `SpaceExceeded` | [etcd is full](../runbooks/etcd-full.md). Within minutes Lodia frees what it can. |
 | `MemberRestored` | A member lost its data, and the newest writes are gone, or all if the message says it started empty. [See that the rest restarted](../runbooks/etcd-quorum.md#4-after-a-restore-see-that-the-rest-restarted), or [replace the cluster](../guides/replace.md). |
 | `VolumesExist` | Disks of another UID are in the way. If the management cluster was restored, they hold this cluster's data: keep them, and restore [its etcd](../operate/ca-keys.md#the-management-cluster-itself). If they are an earlier cluster's and unneeded, [delete them](../guides/delete.md#what-happens-to-the-data). |
 | `DatastoreClassAmbiguous` | Several classes are marked as the default. Leave the mark on one. |
@@ -142,7 +142,7 @@ A `Backup` being deleted with its copy has `CopyDeleted`; where the copy stays, 
 |---|---|
 | `Applied`, `Available` | They are written; they run. |
 | `Applying` | The cluster's API stopped answering halfway, or the message names a ConfigMap to delete. |
-| `RolloutPending` | Pods are not ready. That is normal without a node and a network plugin. |
+| `RolloutPending` | Pods are not ready: normal without a node and a network plugin. |
 
 ## Reachable
 
@@ -162,7 +162,7 @@ A `Backup` being deleted with its copy has `CopyDeleted`; where the copy stays, 
 | `SourceExists` | You released it, but its source still exists. [Make it safe](../guides/replace.md#before-you-release-it) first, then delete the old one. If you only wanted to look, delete the new one. |
 | `Held`, `NodesSilent` | [Most nodes are silent](../runbooks/nodes-cut-off.md), and Lodia keeps their pods. |
 | `NotHeld` | The usual state. |
-| `HoldBlocked` | Lodia could not take the controller manager's Lease: the message says why. |
+| `HoldBlocked` | Most nodes are silent, but Lodia could not take the controller manager's Lease: the message says why. |
 | `Disabled` | `health.holdControllerManager` is false. |
 | `TooManyNodes` | The nodes are past [`health.maxNodes`](configuration.md#clusters) or another bound the message names: Lodia counts none. |
 
