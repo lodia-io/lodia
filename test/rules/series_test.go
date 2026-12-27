@@ -195,9 +195,8 @@ var healthy = []healthyType{
 var (
 	trueReasons = map[string][]string{
 		"Ready": {"Ready"}, "ControllersLeading": {"Leading", "Held"},
-		"Progressing":    {"Maintaining", "Upgrading", "RollingOut", "LatestGenerationNotObserved"},
-		"APIServerReady": {"Ready", "ProgressDeadlineExceeded"}, "ControllerManagerHeld": {"NodesSilent"},
-		"CAValidityAcceptable": {"Valid"},
+		"Progressing":           {"Maintaining", "Upgrading", "RollingOut", "LatestGenerationNotObserved"},
+		"ControllerManagerHeld": {"NodesSilent"}, "CAValidityAcceptable": {"Valid"},
 	}
 	unknownReasons = []string{"Reconciling", "LatestGenerationNotObserved", "SnapshotsPending", "Rehearsing"}
 	reasonOf       = map[[2]string]string{
