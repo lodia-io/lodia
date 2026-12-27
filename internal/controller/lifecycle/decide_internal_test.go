@@ -541,10 +541,6 @@ func TestFailedAndItsClearing(t *testing.T) {
 			w.cond = nil
 			check(t, w.facts(), want{target: version, reason: lodiav1alpha1.ReasonIdle, noUpgrade: true, version: version})
 		})
-		t.Run("the same refusal on a rollout that is no upgrade is Failed, "+string(status), func(t *testing.T) {
-			w := world{spec: version, target: version, reports: at(version), rolling: true, cond: &metav1.Condition{Type: lodiav1alpha1.ConditionAddonsApplied, Status: status, Reason: lodiav1alpha1.ReasonRefused, ObservedGeneration: 3}}
-			check(t, w.facts(), want{target: version, reason: lodiav1alpha1.ReasonFailed, noUpgrade: true, version: version})
-		})
 	}
 }
 

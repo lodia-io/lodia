@@ -48,7 +48,7 @@ Decided 2026-12-21.
 
 - A deletion in the foreground, and that of the namespace, keep no order: everything goes at once, and the API servers take their 90 seconds.
 - A new process counts the two minutes anew.
-- Where the management cluster has `DeploymentReplicaSetTerminatingReplicas` turned off, the wait ends when the pods begin to end.
+- Where the management cluster has `DeploymentReplicaSetTerminatingReplicas` turned off, the wait ends when the pods begin to end, and so does [that of an upgrade](upgrade-order.md).
 - The controller manager and the scheduler go with the garbage collector.
 
 ## Code

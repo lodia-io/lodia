@@ -308,9 +308,6 @@ func TestControlPlaneValidation(t *testing.T) {
 		{"two endpoints", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, map[string]any{"loadBalancer": map[string]any{}, "nodePort": map[string]any{}}, "spec", "endpoint")
 		}, "set exactly one of gateway, loadBalancer and nodePort"},
-		{"bad CIDR", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, []any{"10.0.0.0/33"}, "spec", "networking", "serviceCIDRs")
-		}, "must be a network in CIDR notation"},
 		{"a source range of 10.0.0.1/8", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, []any{"10.0.0.1/8"}, "spec", "endpoint", "loadBalancer", "loadBalancerSourceRanges")
 		}, "must be a network in CIDR notation with no bits set beyond its prefix length"},
@@ -548,30 +545,42 @@ func TestNetworkRanges(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
 	const (
-		tenth    = "the first service range needs at least 16 addresses: its tenth is CoreDNS's"
-		families = "two ranges must be of two IP families"
-		largest  = "an IPv6 service range must be a /64 or smaller: the API server gives no Service an address of a larger one"
+		tenth     = "the first service range needs at least 16 addresses: its tenth is CoreDNS's"
+		families  = "two ranges must be of two IP families"
+		largest   = "an IPv6 service range must be a /64 or smaller: the API server gives no Service an address of a larger one"
+		overlap   = "spec.networking: Invalid value: the service and pod ranges must not overlap"
+		malformed = `"ranges" is invalid: spec.networking.%s[0]: Invalid value: "10.96.0.0": must be a network in CIDR notation`
 	)
+	services, pods := []any{"10.96.0.0/16"}, []any{"10.244.0.0/16"}
 	for _, c := range []struct {
-		name, field string
-		ranges      []any
-		want        string
+		name           string
+		services, pods []any
+		want           string
 	}{
-		{"16 IPv4 addresses for Services", "serviceCIDRs", []any{"10.96.0.0/28"}, ""},
-		{"8 IPv4 addresses for Services", "serviceCIDRs", []any{"10.96.0.0/29"}, tenth},
-		{"16 IPv6 addresses for Services", "serviceCIDRs", []any{"fd00:10:96::/124"}, ""},
-		{"8 IPv6 addresses for Services", "serviceCIDRs", []any{"fd00:10:96::/125"}, tenth},
-		{"an IPv6 /64 for Services", "serviceCIDRs", []any{"fd00:10:96::/64"}, ""},
-		{"an IPv6 /63 for Services", "serviceCIDRs", []any{"fd00:10:96::/63"}, largest},
-		{"an IPv6 /63 as the second service range", "serviceCIDRs", []any{"10.96.0.0/16", "fd00:10:96::/63"}, largest},
-		{"8 addresses in the second service range", "serviceCIDRs", []any{"10.96.0.0/16", "fd00:10:96::/125"}, ""},
-		{"two IPv4 service ranges", "serviceCIDRs", []any{"10.96.0.0/16", "10.97.0.0/16"}, families},
-		{"two IPv6 pod ranges", "podCIDRs", []any{"fd00:10:244::/56", "fd00:10:245::/56"}, families},
+		{"16 IPv4 addresses for Services", []any{"10.96.0.0/28"}, pods, ""},
+		{"8 IPv4 addresses for Services", []any{"10.96.0.0/29"}, pods, tenth},
+		{"16 IPv6 addresses for Services", []any{"fd00:10:96::/124"}, pods, ""},
+		{"8 IPv6 addresses for Services", []any{"fd00:10:96::/125"}, pods, tenth},
+		{"an IPv6 /64 for Services", []any{"fd00:10:96::/64"}, pods, ""},
+		{"an IPv6 /63 for Services", []any{"fd00:10:96::/63"}, pods, largest},
+		{"an IPv6 /63 as the second service range", []any{"10.96.0.0/16", "fd00:10:96::/63"}, pods, largest},
+		{"8 addresses in the second service range", []any{"10.96.0.0/16", "fd00:10:96::/125"}, pods, ""},
+		{"two IPv4 service ranges", []any{"10.96.0.0/16", "10.97.0.0/16"}, pods, families},
+		{"two IPv6 pod ranges", services, []any{"fd00:10:244::/56", "fd00:10:245::/56"}, families},
+		{"one range for Services and pods", services, services, overlap},
+		{"pods inside the service range", []any{"10.0.0.0/8"}, pods, overlap},
+		{"Services inside the pod range", []any{"10.244.0.0/20"}, pods, overlap},
+		{"an overlap of the second ranges alone", []any{"10.96.0.0/16", "fd00:10:244::/112"}, []any{"10.244.0.0/16", "fd00:10:244::/56"}, overlap},
+		{"the second service range inside the first pod range", []any{"10.96.0.0/16", "fd00:10:244::/112"}, []any{"fd00:10:244::/56", "10.244.0.0/16"}, overlap},
+		{"a pod range that begins where the service range ends", []any{"10.244.0.0/17"}, []any{"10.244.128.0/17"}, ""},
+		{"a service range without a prefix length", []any{"10.96.0.0"}, pods, fmt.Sprintf(malformed, "serviceCIDRs")},
+		{"a pod range without a prefix length", services, []any{"10.96.0.0"}, fmt.Sprintf(malformed, "podCIDRs")},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			obj := example(t, "controlplane-single.yaml", "ranges")
 			set(t, obj, map[string]any{"nodePort": map[string]any{}}, "spec", "endpoint")
-			set(t, obj, c.ranges, "spec", "networking", c.field)
+			set(t, obj, c.services, "spec", "networking", "serviceCIDRs")
+			set(t, obj, c.pods, "spec", "networking", "podCIDRs")
 			expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), c.want)
 		})
 	}
@@ -1937,12 +1946,13 @@ func TestAnEndpointHostTakesTheAdvertiseAddressAndHostnameRules(t *testing.T) {
 func TestEndpointTransitions(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
-	const immutable = "endpoint is immutable in v1alpha1 but for loadBalancer.annotations, loadBalancer.loadBalancerSourceRanges and loadBalancer.konnectivity.annotations"
+	const immutable = "endpoint is immutable in v1alpha1 but for loadBalancer.annotations, loadBalancer.loadBalancerSourceRanges, loadBalancer.externalTrafficPolicy and loadBalancer.konnectivity.annotations"
 	loadBalancer := func(fields map[string]any) map[string]any {
 		lb := map[string]any{
 			"host":                     "api.dev.example.com",
 			"loadBalancerClass":        "example.com/l4",
 			"loadBalancerSourceRanges": []any{"203.0.113.0/24", "198.51.100.0/24"},
+			"externalTrafficPolicy":    "Local",
 			"annotations":              map[string]any{"example.com/address": "a"},
 		}
 		for k, v := range fields {
@@ -1982,6 +1992,10 @@ func TestEndpointTransitions(t *testing.T) {
 		{"loadBalancer.loadBalancerSourceRanges", "narrowed", loadBalancer(nil), loadBalancer(map[string]any{"loadBalancerSourceRanges": []any{"203.0.113.0/24"}}), ""},
 		{"loadBalancer.loadBalancerSourceRanges", "reordered", loadBalancer(nil), loadBalancer(map[string]any{"loadBalancerSourceRanges": []any{"198.51.100.0/24", "203.0.113.0/24"}}), ""},
 		{"loadBalancer.loadBalancerSourceRanges", "removed", loadBalancer(nil), loadBalancer(map[string]any{"loadBalancerSourceRanges": nil}), ""},
+		{"loadBalancer.externalTrafficPolicy", "added", loadBalancer(map[string]any{"externalTrafficPolicy": nil}), loadBalancer(nil), ""},
+		{"loadBalancer.externalTrafficPolicy", "changed", loadBalancer(nil), loadBalancer(map[string]any{"externalTrafficPolicy": "Cluster"}), ""},
+		{"loadBalancer.externalTrafficPolicy", "changed to one that no Service takes", loadBalancer(nil), loadBalancer(map[string]any{"externalTrafficPolicy": "Remote"}), `supported values: "Cluster", "Local"`},
+		{"loadBalancer.externalTrafficPolicy", "removed", loadBalancer(nil), loadBalancer(map[string]any{"externalTrafficPolicy": nil}), ""},
 		{"loadBalancer.host", "an IP address added", loadBalancer(map[string]any{"host": nil}), loadBalancer(map[string]any{"host": "203.0.113.10"}), immutable},
 		{"loadBalancer.host", "a name added", loadBalancer(map[string]any{"host": nil}), loadBalancer(nil), immutable},
 		{"loadBalancer.host", "an IP address changed", loadBalancer(map[string]any{"host": "203.0.113.10"}), loadBalancer(map[string]any{"host": "203.0.113.11"}), immutable},

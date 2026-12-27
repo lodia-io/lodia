@@ -57,7 +57,7 @@ FailureTolerance is the failure domain replicas are spread across.
 ### Endpoint
 
 Endpoint is exactly one of Gateway, LoadBalancer and NodePort.
-It cannot change but for the load balancer's annotations and source ranges and konnectivity's annotations.
+It cannot change but for the load balancer's annotations, source ranges and traffic policy and konnectivity's annotations.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -107,6 +107,7 @@ LoadBalancerEndpoint configures the control plane's two LoadBalancer Services, t
 | `host` | [EndpointHost](#endpointhost) | The address this tenant is reached at, which the platform owns and points at its load balancer: an IP address the load balancer itself reports, or a DNS name. Absent, it is the load balancer's own, and one made again with another address cuts off every joined node. |
 | `loadBalancerClass` | string | The loadBalancerClass of both Services. |
 | `loadBalancerSourceRanges` | list of [CIDR](#cidr) | loadBalancerSourceRanges limit who may connect to either load balancer. They must hold the nodes, and the management cluster, whose probes decide Reachable. |
+| `externalTrafficPolicy` | string | That of the API server's Service alone, Cluster by default. Local keeps the caller's address, which the audit log then names, where the load balancer passes it on. Under it only nodes with an API server take connections, so set highAvailability, and a load balancer that checks the nodes. One of Cluster, Local. |
 | `annotations` | map of string to string | Added to the API server's Service alone; what konnectivity's load balancer needs too, such as an internal scheme, goes into konnectivity.annotations. |
 | `konnectivity` | [KonnectivityLoadBalancer](#konnectivityloadbalancer) | Configures the load balancer of konnectivity's own Service, &lt;ControlPlane&gt;-konnectivity, which the agents dial; its loadBalancerClass and loadBalancerSourceRanges are the ones above. |
 
@@ -134,6 +135,7 @@ NodePortEndpoint has no settings yet.
 ### Networking
 
 Networking holds the tenant cluster's address ranges.
+The service and pod ranges must not overlap.
 
 | Field | Type | |
 | --- | --- | --- |

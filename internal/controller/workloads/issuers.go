@@ -15,6 +15,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
 	publicdiscovery "go.lodia.io/lodia/internal/discovery"
 )
 
@@ -64,9 +65,26 @@ func templateIssuers(d *appsv1.Deployment) []string {
 // rolledOutWhole also waits for the last pod of an older template to be gone, one that terminates included.
 // A missing count is none: the gate that gives it, DeploymentReplicaSetTerminatingReplicas, is on by default from 1.35, the oldest minor that the chart installs on.
 func rolledOutWhole(d *appsv1.Deployment) bool {
+	return complete(d) && ptr.Deref(d.Status.TerminatingReplicas, 0) == 0
+}
+
+// complete says that every replica of the template is available, and that no older pod is left but one that terminates.
+func complete(d *appsv1.Deployment) bool {
 	s := d.Status
 	return s.ObservedGeneration >= d.Generation && s.UpdatedReplicas >= ptr.Deref(d.Spec.Replicas, 1) && s.Replicas <= s.UpdatedReplicas &&
-		s.AvailableReplicas >= s.UpdatedReplicas && ptr.Deref(s.TerminatingReplicas, 0) == 0
+		s.AvailableReplicas >= s.UpdatedReplicas
+}
+
+// endsIn is how long at most the last pod of an older template may still take a new connection.
+// The rollout progresses for the last time as that pod begins to terminate, and a later eviction leaves lastUpdateTime as it is
+// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/deployment/progress.go#L57-L74).
+func endsIn(d *appsv1.Deployment, now time.Time) time.Duration {
+	for _, c := range d.Status.Conditions {
+		if c.Type == appsv1.DeploymentProgressing && ptr.Deref(d.Status.TerminatingReplicas, 0) > 0 {
+			return max(0, c.LastUpdateTime.Add(contract.PodsEndWithin).Sub(now))
+		}
+	}
+	return 0
 }
 
 type issuerInputs struct {

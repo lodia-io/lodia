@@ -22,12 +22,12 @@ The builder grants all three by these rules, in order:
 3. At once, without a slot, everything: to a new tenant, on a request, and to one in a slot.
    The revision alone: with an owner's edit or upgrade, and to a tenant whose addons or restore only it can finish.
    Where rule 7 waits for a bucket, an upgrade counts once the version has moved.
-4. Nothing while the owner has something to mend: a refusal, a failed upgrade, a version that Lodia does not run.
+4. Nothing while the owner has something to mend: a refusal, a failed upgrade, a rollout past its deadline, an unsupported version.
    [A refusal that only the grant can try](held-writes-by-dry-run.md) does not count.
 5. At once, without a slot, the revision: for an endpoint that moved, and between the two rollouts of a new ServiceAccount issuer.
    Here every refusal counts.
 6. Nothing outside the window.
-7. Nothing while the tenant is not `Ready`, its etcd of three lacks a member or rolls, or a rollout is past its deadline.
+7. Nothing while the tenant is not `Ready`, or its etcd of three lacks a member or rolls.
    No revision, nor a patch beside it, while a single etcd's bucket fails (`BackupFailed`), unless the class was edited.
 8. Everything, in one slot, who has waited longest first.
 
@@ -44,7 +44,7 @@ So a release that breaks tenants stops after the fifth.
 - **A slot has a settling time**, since a revision that changes no pod is done before a probe can fail.
 - **Rule 2 comes before every grant:** a controller that does not know a minor reports a working cluster as down.
 - **Rule 3 comes before 4 and 7:** a tenant that a release broke in its slot becomes `Ready` only with the next one.
-- **Rule 5 comes after 4:** the grant's first write would be refused, and the rest would roll outside the window.
+- **Rule 5 comes after 4, so a moved endpoint waits:** the grant would mostly be refused or stand still, the rest rolling outside the window.
 - **Rule 7 counts etcd's members:** with one away the tenant is `Ready`, and a roll [can take a second](etcd-druid-assumptions.md#pods-jobs-and-secrets) and the quorum.
   [Cluster API](https://github.com/kubernetes-sigs/cluster-api/blob/v1.15.0/controlplane/kubeadm/reconcilers/kubeadmcontrolplane/preflight.go#L153-L207) waits for every member.
 - **A single member starts only [while its bucket answers](etcd-druid-assumptions.md#snapshots-and-restores)**, which an edit of the class or new NetworkPolicies may mend.
