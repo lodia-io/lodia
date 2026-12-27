@@ -26,10 +26,10 @@ A change of mind changes the file, and git keeps the old text.
 
 ## The control plane's pods
 
-- [component-per-deployment](component-per-deployment.md) — each component runs in a Deployment of its own.
+- [component-per-deployment](component-per-deployment.md) — each component has its own Deployment.
 - [leave-a-lost-node-soon](leave-a-lost-node-soon.md) — after 10 seconds.
 - [control-plane-pods-locked-down](control-plane-pods-locked-down.md) — Pod Security `restricted`, and egress to named destinations only.
-- [control-plane-memory-limits](control-plane-memory-limits.md) — every container has a memory limit, and Go knows it.
+- [control-plane-memory-limits](control-plane-memory-limits.md) — by default every container has a memory limit, and Go knows it.
 - [scheduler-configuration](scheduler-configuration.md) — a configuration file of Lodia's.
 - [admission-configuration](admission-configuration.md) — fields for two admission plugins, `kube-system` exempt.
 - [audit](audit.md) — the policy is in the `ControlPlane`, and the events go to a container's log.

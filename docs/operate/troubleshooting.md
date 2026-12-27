@@ -96,7 +96,7 @@ On every node, put the one from `status.endpoint.apiServer` into `server` in `/e
 ## A node of the management cluster is lost
 
 API servers, controller managers and schedulers start on another node after about a minute.
-etcd's pods stay `Terminating` and hold their disks.
+All pods of the lost one stay `Terminating`, and etcd's hold their disks.
 Once you are sure that the machine is off, let them go:
 
 ```sh
