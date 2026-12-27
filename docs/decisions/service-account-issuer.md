@@ -37,7 +37,7 @@ Decided 2026-12-06.
 - **Three limits belong together.**
   `lodia-signer` lets a token live for 8,760 hours at most, the schema allows no more in `service-account-max-token-expiration`, and an issuer stays for 8,784.
 - The second restart waits for the last older pod, also one that is still terminating.
-  A pod on a lost node can hold it up, and with it the tenant's slot in the fleet, which [`LodiaRolloutStuck`](../operate/alerts.md#lodiarolloutstuck) reports.
+  A pod on a lost node can hold it up, which [`LodiaRolloutStuck`](../operate/alerts.md#lodiarolloutstuck) reports, or [`LodiaMaintenanceSlotHeldLong`](../operate/alerts.md#lodiamaintenanceslotheldlong) for a tenant that holds a slot of the fleet meanwhile.
 - A release of Lodia that lands between the two restarts is [granted at once](release-by-grant.md), or the second would wait for the window.
 - kube-apiserver takes no token of another cluster whose issuer it accepts as its own ([structured-authentication](structured-authentication.md)).
   So clusters on the default issuer and the same `clusterDomain` cannot trust each other, and an old issuer cannot become a JWT issuer for a year.

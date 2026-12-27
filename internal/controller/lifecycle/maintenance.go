@@ -191,12 +191,12 @@ func (f facts) grant(m *maintenance, c *change, p pendingChanges, w *window, req
 		return
 	}
 	// Rule 4.
-	if c.unsupported != "" || c.failed(f, m.revision, f.retried(m.revision)) != "" {
+	if c.unsupported != "" || c.cause(cp, f.retried(m.revision)) != "" {
 		return
 	}
 	// Rule 5.
 	// RefusedBeforeHold holds this grant, too: its first write may be refused, and the rest of the release would roll outside the window.
-	if p.revision && (f.endpointMoved() || f.issuerStepDue()) && c.failed(f, m.revision, nil) == "" {
+	if p.revision && (f.endpointMoved() || f.issuerStepDue()) && c.cause(cp, nil) == "" {
 		m.revision, p.revision = f.revision, false
 		if !p.any() {
 			return
@@ -224,10 +224,6 @@ func (f facts) grant(m *maintenance, c *change, p pendingChanges, w *window, req
 			reason, why = lodiav1alpha1.ReasonWaitingForReady, fmt.Sprintf("Ready is Unknown: %s: %s", notReady.Reason, notReady.Message)
 		}
 		m.waiting = newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, reason, p.describe(f)+" until the ControlPlane is Ready: "+why)
-		return
-	}
-	if stops := stopping(cp, []string{lodiav1alpha1.ReasonProgressDeadlineExceeded}, nil); stops != nil {
-		m.waiting = newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, stops.Reason, p.describe(f)+" until no rollout is past its deadline: "+named(stops))
 		return
 	}
 	// A roll that begins while a member is away, or between two members of another roll, can take a second one, and the quorum with it

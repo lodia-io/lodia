@@ -31,10 +31,10 @@ The log of the new one says why, such as a value that the release no longer know
 A new release does not restart every cluster at once.
 Each cluster moves to it in its own [maintenance window](../guides/upgrade-kubernetes.md#maintenance-windows), five at a time.
 A cluster without a window moves when its turn comes.
-One that lacks a member of its etcd waits until that is back.
+One that lacks a member of its etcd waits until that is back, and one whose new pods do not start waits until they do.
 One with a single etcd waits while its bucket fails, since that etcd starts only while the bucket answers: [mend the bucket](../operate/alerts.md#lodiabackupnotready).
 New network rules for that etcd do not wait.
-Where another part of the release is the mend, such as more memory for `etcd-backup-restore`, annotate the cluster as below.
+Where another part of the release is the mend, such as an image or more memory, annotate the cluster as below.
 
 Each cluster holds its place until its pods have rolled, and 30 seconds more.
 So 1,000 clusters take two hours or more.
