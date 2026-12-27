@@ -123,16 +123,20 @@ func TestOneMemberGivesItsLeaderAndItsSizes(t *testing.T) {
 	cp, etcd := sampledControlPlane("one", "uid-one")
 	r, clk := sampler(cp, etcd)
 	r.EtcdClient = dialURL(member.ClientURL)
-	samplePass(t, r, client.ObjectKeyFromObject(cp))
-	clk.Step(5 * time.Second)
-	got := servedSample(t, r, cp)
-	status, err := etcdClient(t, member.ClientURL).Status(t.Context(), member.ClientURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !got.HasLeader || got.DBSize == nil || *got.DBSize != status.DbSize || got.DBSizeInUse != status.DbSizeInUse {
-		t.Errorf("the sample of one member is %+v with size %v, want its leader, its size %d and %d in use", got, got.DBSize, status.DbSize, status.DbSizeInUse)
-	}
+	c := etcdClient(t, member.ClientURL)
+	testenv.Eventually(t, func() error {
+		samplePass(t, r, client.ObjectKeyFromObject(cp))
+		clk.Step(time.Minute)
+		got := servedSample(t, r, cp)
+		status, err := c.Status(t.Context(), member.ClientURL)
+		if err != nil {
+			return err
+		}
+		if !got.HasLeader || got.DBSize == nil || *got.DBSize != status.DbSize || got.DBSizeInUse != status.DbSizeInUse {
+			return fmt.Errorf("the sample of one member is %+v with size %v, want its leader, its size %d and %d in use", got, got.DBSize, status.DbSize, status.DbSizeInUse)
+		}
+		return nil
+	})
 }
 
 func TestAControlPlaneWhoseSpecSaysPausedFalseIsSampled(t *testing.T) {

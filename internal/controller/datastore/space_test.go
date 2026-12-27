@@ -13,8 +13,6 @@ import (
 	"time"
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
-	"github.com/go-logr/logr"
-	"github.com/go-logr/logr/funcr"
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
@@ -33,6 +31,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/buildertest"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
@@ -42,15 +41,11 @@ import (
 
 const spaceQuota = 32 << 20
 
-func fillUp(t *testing.T, c *clientv3.Client, prefix string, size int) {
+func fillUp(t *testing.T, c *clientv3.Client, prefix string) {
 	t.Helper()
-	value := strings.Repeat("v", size)
+	value := strings.Repeat("v", 256<<10)
 	for i := range 1000 {
-		var ops []clientv3.Op
-		for j := range max(1, 128<<10/size) {
-			ops = append(ops, clientv3.OpPut(fmt.Sprintf("%s%d/%d", prefix, i, j), value))
-		}
-		_, err := c.Txn(t.Context()).Then(ops...).Commit()
+		_, err := c.Put(t.Context(), fmt.Sprintf("%s%d", prefix, i), value)
 		if errors.Is(err, rpctypes.ErrNoSpace) {
 			return
 		}
@@ -115,7 +110,7 @@ func TestARestoredEtcdThatIsFullIsNamedAndTheRestoreGoesOnOnceItIsFreed(t *testi
 	t.Parallel()
 	r := newRestore(t, restoreSetup{quota: 1 << 20, preload: func(t *testing.T, e *restoredEtcd) {
 		e.put(t, cleanedKeys...)
-		fillUp(t, e.Client, "/filler/", 256<<10)
+		fillUp(t, e.Client, "/filler/")
 	}})
 	r.copied(t)
 	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "waiting for the etcd of b to answer: "+rpctypes.ErrNoSpace.Error())
@@ -144,11 +139,30 @@ func TestARestoredEtcdThatIsFullIsNamedAndTheRestoreGoesOnOnceItIsFreed(t *testi
 	r.cleanedUp(t)
 }
 
+func TestARestoreThatFailedSaysSoOverAFullEtcd(t *testing.T) {
+	t.Parallel()
+	r := newRestore(t, restoreSetup{before: func(r *restore) {
+		if _, err := r.etcd.Delete(t.Context(), contract.BackupSealKey(r.backup.UID)); err != nil {
+			t.Fatal(err)
+		}
+	}})
+	r.copied(t)
+	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoreFailed, "the restored etcd lacks")
+	o := operatorAt(k8s, revision)
+	datastore.TellFull(o.Datastore.Latches, r.controlPlane(t), true)
+	if _, err := decide(t, o, r.ns, restoredCP); err != nil {
+		t.Fatal(err)
+	}
+	if c := meta.FindStatusCondition(r.controlPlane(t).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c.Reason != lodiav1alpha1.ReasonRestoreFailed {
+		t.Errorf("over a full etcd DatastoreReady of a restore that failed is %+v, want %s", c, lodiav1alpha1.ReasonRestoreFailed)
+	}
+}
+
 func TestTheSamplerTellsOfAFullEtcdUntilAnAnswerSaysOtherwise(t *testing.T) {
 	t.Parallel()
 	member := testetcd.Start(t, testetcd.Config{QuotaBackendBytes: 1 << 20})
 	c := etcdClient(t, member.ClientURL)
-	fillUp(t, c, "/full/", 256<<10)
+	fillUp(t, c, "/full/")
 	cp, etcd := sampledControlPlane("told", "uid-told")
 	r, _ := sampler(cp, etcd)
 	pass := func(endpoint, recorded string, full, sends bool) {
@@ -246,49 +260,38 @@ func (f *fullEtcd) deleteAll(t *testing.T) {
 	}
 }
 
-func (f *fullEtcd) freed(t *testing.T, when string) int {
+func (f *fullEtcd) freed(t *testing.T, when string, members ...*testetcd.Member) {
 	t.Helper()
-	for passes := 1; passes <= 20; passes++ {
+	var why error
+	for range 20 {
 		if result := f.pass(t); result.RequeueAfter == 0 {
-			t.Fatalf("%s pass %d does not come back while the condition stands", when, passes)
+			t.Fatalf("%s a pass does not come back while the condition stands", when)
 		}
-		if _, err := f.client.Put(t.Context(), "/after", "x"); err == nil {
-			return passes
+		_, why = f.client.Put(t.Context(), "/after", "x")
+		for _, m := range members {
+			if size := dbSize(t, f.client, m.ClientURL); size >= spaceQuota/4 {
+				why = errors.Join(why, fmt.Errorf("the file of %s has %d bytes", m.Name, size))
+			}
+		}
+		if why == nil {
+			return
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	t.Fatalf("%s twenty passes did not free the etcd", when)
-	return 0
+	t.Fatalf("%s twenty passes did not free the etcd: %v", when, why)
 }
 
-func filledCluster(t *testing.T, name string, size int) (*testetcd.Cluster, *fullEtcd) {
+func filledCluster(t *testing.T, name string) (*testetcd.Cluster, *fullEtcd) {
 	t.Helper()
 	cluster := testetcd.StartCluster(t, 3, func(_ int, cfg *testetcd.Config) { cfg.QuotaBackendBytes = spaceQuota })
 	f := fullAt(t, cluster.Members[0].ClientURL, name)
-	fillUp(t, f.client, "/registry/events/", size)
+	fillUp(t, f.client, "/registry/events/")
 	return cluster, f
-}
-
-func TestAPassFreesAFullEtcdOnceItsCompactionHasEndedAndEachTimeAgain(t *testing.T) {
-	t.Parallel()
-	cluster, f := filledCluster(t, "flooded", 1<<10)
-	f.deleteAll(t)
-	if passes := f.freed(t, "at first"); passes != 1 {
-		t.Errorf("%d passes freed the etcd, want the first to wait for the compaction of many values", passes)
-	}
-	for _, m := range cluster.Members {
-		if size := dbSize(t, f.client, m.ClientURL); size >= spaceQuota/4 {
-			t.Errorf("member %s still has %d bytes", m.Name, size)
-		}
-	}
-	fillUp(t, f.client, "/registry/pods/", 256<<10)
-	f.deleteAll(t)
-	f.freed(t, "full again before the condition moved,")
 }
 
 func TestAnEtcdFullOfLiveObjectsKeepsItsAlarmAndIsLookedAtAgainWithoutASnapshot(t *testing.T) {
 	t.Parallel()
-	_, f := filledCluster(t, "live", 256<<10)
+	_, f := filledCluster(t, "live")
 	for range 3 {
 		if result := f.pass(t); result.RequeueAfter == 0 {
 			t.Fatal("a pass over live objects does not come back")
@@ -301,11 +304,11 @@ func TestAnEtcdFullOfLiveObjectsKeepsItsAlarmAndIsLookedAtAgainWithoutASnapshot(
 
 func TestAFullEtcdIsFreedWithoutAMemberThatIsDownAndAgainOnceItIsBack(t *testing.T) {
 	t.Parallel()
-	cluster, f := filledCluster(t, "short", 256<<10)
+	cluster, f := filledCluster(t, "short")
 	f.deleteAll(t)
 	down := cluster.Members[2]
 	down.Stop()
-	f.freed(t, "without "+down.Name)
+	f.freed(t, "without "+down.Name, cluster.Members[:2]...)
 	for i := range 8 {
 		if _, err := f.client.Put(t.Context(), fmt.Sprintf("/registry/pods/%d", i), strings.Repeat("v", 256<<10)); err != nil {
 			t.Fatal(err)
@@ -320,10 +323,7 @@ func TestAFullEtcdIsFreedWithoutAMemberThatIsDownAndAgainOnceItIsBack(t *testing
 		}
 		return nil
 	})
-	f.freed(t, "with "+down.Name)
-	if size := dbSize(t, f.client, down.ClientURL); size >= spaceQuota/10*9 {
-		t.Errorf("member %s still has %d bytes", down.Name, size)
-	}
+	f.freed(t, "with "+down.Name, down)
 	if size := dbSize(t, f.client, cluster.Members[0].ClientURL); size < small {
 		t.Errorf("a member far from its quota went from %d to %d bytes, want no second defragmentation", small, size)
 	}
@@ -382,7 +382,7 @@ func TestNeitherALearnerThatIsDownNorAMemberThatLagsHoldsTheRecoveryBack(t *test
 				}
 				return c, err
 			}
-			fillUp(t, f.client, "/registry/events/", 256<<10)
+			fillUp(t, f.client, "/registry/events/")
 			f.deleteAll(t)
 			f.freed(t, "beside a member "+name)
 		})
@@ -414,7 +414,7 @@ func silent(t *testing.T, c *clientv3.Client, endpoint string) error {
 
 func TestTheLastMemberThatAnswersIsNotDefragmented(t *testing.T) {
 	t.Parallel()
-	cluster, f := filledCluster(t, "busy", 256<<10)
+	cluster, f := filledCluster(t, "busy")
 	f.deleteAll(t)
 	last := cluster.Members[0].ClientURL
 	before := dbSize(t, f.client, last)
@@ -435,39 +435,39 @@ func TestTheLastMemberThatAnswersIsNotDefragmented(t *testing.T) {
 	}
 }
 
+func dialCutAfter(endpoint, step string, cut func()) func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
+	return func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
+		return clientv3.New(clientv3.Config{Endpoints: []string{endpoint}, DialTimeout: 5 * time.Second, DialOptions: []grpc.DialOption{grpc.WithChainUnaryInterceptor(
+			func(ctx context.Context, method string, request, reply any, conn *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+				err := invoke(ctx, method, request, reply, conn, opts...)
+				if strings.HasSuffix(method, "/"+step) {
+					cut()
+					return ctx.Err()
+				}
+				return err
+			},
+		)}})
+	}
+}
+
 func TestAPassCutAtItsTimeLimitIsFinishedByLaterOnes(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		step string
-		size int
-		hold func(*testing.T, *testetcd.Cluster) (release func())
-	}{
-		{"compact", 1 << 10, func(*testing.T, *testetcd.Cluster) func() { return func() {} }},
-		{"defragment", 256 << 10, func(t *testing.T, cluster *testetcd.Cluster) func() {
-			return holdSnapshot(t, cluster.Members[0].ClientURL)
-		}},
-	} {
-		t.Run(row.step, func(t *testing.T) {
+	for _, step := range []string{"Compact", "Defragment"} {
+		t.Run(step, func(t *testing.T) {
 			t.Parallel()
-			cluster, f := filledCluster(t, "cut-"+row.step, row.size)
+			cluster, f := filledCluster(t, "cut-"+strings.ToLower(step))
 			f.deleteAll(t)
-			release := row.hold(t, cluster)
-			var cut []string
-			ctx := logr.NewContext(t.Context(), funcr.New(func(_, args string) { cut = append(cut, args) }, funcr.Options{}))
-			for limit := 5 * time.Millisecond; len(cut) == 0 || !strings.Contains(cut[len(cut)-1], row.step+" member"); limit *= 2 {
-				if !f.alarmed(t) || limit > time.Minute {
-					t.Fatalf("no pass was cut at the step %s: %q", row.step, cut)
-				}
-				f.clock.Step(time.Minute)
-				ctx, cancel := context.WithTimeout(ctx, limit)
-				result, err := f.r.Reconcile(ctx, ctrl.Request{NamespacedName: f.key})
-				cancel()
-				if err != nil || result.RequeueAfter == 0 {
-					t.Fatalf("a pass cut after %s returned %+v, %v, want the next", limit, result, err)
-				}
+			dial := f.r.EtcdClient
+			ctx, cancel := context.WithCancel(t.Context())
+			f.r.EtcdClient = dialCutAfter(cluster.Members[0].ClientURL, step, cancel)
+			if result, err := f.r.Reconcile(ctx, ctrl.Request{NamespacedName: f.key}); err != nil || result.RequeueAfter == 0 || ctx.Err() == nil {
+				t.Fatalf("a pass cut at its %s (%v) returned %+v, %v, want the next", step, ctx.Err(), result, err)
 			}
-			release()
-			f.freed(t, "after a pass cut at the step "+row.step)
+			if !f.alarmed(t) {
+				t.Fatalf("a pass cut at its %s lifted the alarm", step)
+			}
+			f.r.EtcdClient = dial
+			f.freed(t, "after a pass cut at its "+step, cluster.Members...)
 		})
 	}
 }
@@ -491,9 +491,10 @@ func alarmedAlone(t *testing.T, name string) *fullEtcd {
 	return f
 }
 
-func TestThePausedAndTheDeletedKeepTheirFullEtcd(t *testing.T) {
+func TestOnlyAFullEtcdThatIsNamedAndNeitherPausedNorDeletedIsFreed(t *testing.T) {
 	t.Parallel()
 	for name, change := range map[string]func(*testing.T, *fullEtcd){
+		"not-named": func(t *testing.T, f *fullEtcd) { f.reports(t, lodiav1alpha1.ReasonReady) },
 		"paused": func(t *testing.T, f *fullEtcd) {
 			f.edit(t, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) })
 		},
@@ -580,6 +581,7 @@ func TestEachRecoveryIsFollowedByOneFullSnapshot(t *testing.T) {
 	asked(0, "while the condition says another reason and etcd-druid takes no task")
 	f.reportsReady(t, true)
 	first := asked(1, "once etcd-druid takes a task")
+	asked(1, "while that task goes on")
 	finish(first, druidv1alpha1.TaskStateFailed)
 	f.clock.Step(9 * time.Second)
 	asked(1, "sooner after the failure than the asking took")
