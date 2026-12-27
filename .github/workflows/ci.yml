@@ -87,7 +87,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          # The first job that ends fills a key, and docs, the first of all, compiles nothing that a test can use.
+          # Here and in the e2e jobs, not the default key: docs fills that one first, with builds that go test cannot use.
           cache-dependency-path: go.sum
       - run: go clean -testcache
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
