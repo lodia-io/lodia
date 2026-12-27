@@ -100,6 +100,27 @@ func TestAnAddressMismatchBuildsTheTenantMovesNothingAndIsRepairedInPlace(t *tes
 	}
 }
 
+func TestALivingTenantTakesTheTrafficPolicyLocalAndLetsGoOfItsHealthCheckPortAfterwards(t *testing.T) {
+	cp := running(t)
+	for _, step := range []struct {
+		set, want corev1.ServiceExternalTrafficPolicy
+		checked   bool
+	}{
+		{corev1.ServiceExternalTrafficPolicyLocal, corev1.ServiceExternalTrafficPolicyLocal, true},
+		{"", corev1.ServiceExternalTrafficPolicyCluster, false},
+	} {
+		update(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
+			spec.Endpoint.LoadBalancer.ExternalTrafficPolicy = step.set
+		})
+		testenv.Eventually(t, func() error {
+			if svc := getService(t, cp); svc.Spec.ExternalTrafficPolicy != step.want || (svc.Spec.HealthCheckNodePort != 0) != step.checked {
+				return fmt.Errorf("under externalTrafficPolicy %q the Service has %s and the healthCheckNodePort %d", step.set, svc.Spec.ExternalTrafficPolicy, svc.Spec.HealthCheckNodePort)
+			}
+			return nil
+		})
+	}
+}
+
 func TestADiscoveredAddressStaysThroughWhatTheLoadBalancerReportsUntilAnotherReplacesIt(t *testing.T) {
 	cp := running(t)
 	discovered := func(host string) lodiav1alpha1.EndpointStatus {

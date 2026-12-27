@@ -24,7 +24,7 @@ The minutes are the whole job's.
 | `e2e-maintenance` | PR, 10 | `TestOperatorUpgradeInWindows` | **G5.** A release of Lodia changes a tenant only in its maintenance window, or at once with an edit by its owner. |
 | `e2e-gateway` | PR, 14 | `TestGatewayGate` | **The gateway gate.** Behind a shared Gateway each hostname has one owner, nodes and pods reach the API, and its rollout loses no request. |
 | | | `TestPublicDiscoveryOnKind` | A running tenant's ServiceAccount issuer becomes public without a refused token, and outsiders can verify its tokens. |
-| `e2e-loadbalancer` | PR, 16 | `TestLoadBalancerGate` | **The loadBalancer gate.** Nodes and pods reach the API behind a load balancer, by address or by name, and a balancer with another address than the spec's is reported. At a deletion the balancers go first. |
+| `e2e-loadbalancer` | PR, 16 | `TestLoadBalancerGate` | **The loadBalancer gate.** Nodes and pods reach the API behind a load balancer, by address or name. A wrong address is reported. Under `Local` the audit log names the caller. A deletion takes the balancers first. |
 | `e2e-hold` | `nightly-hold`, 30 | `TestControllerManagerHold` | **G4.** When both nodes lose the API for ten minutes, no pod is evicted. When one of the two does, its pods move. |
 | `e2e-gateway-g6` | `nightly-gateway`, 10 | `TestGatewayOverhead` | **G6.** The Gateway adds less than 5 ms to the p99 of a request, and the tunnel on new connections at most 2.2 times what a direct one takes. |
 | `conformance` | `nightly`, 60 | `TestConformance` | On each minor, a tenant with two nodes passes Kubernetes' whole conformance list, none skipped. Its control plane's idle CPU, idle memory and peak memory are recorded. |

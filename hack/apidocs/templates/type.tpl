@@ -26,8 +26,8 @@
 {{- else if eq .Name "ResourceList" }}map of string to {{ markdownRenderTypeLink .UnderlyingType.ValueType | replace "#quantity-resource-api" "#quantity-resource-core" -}}
 {{- else if and (eq (int .Kind) 5) (eq .UnderlyingType.Name "byte") }}string, in base64
 {{- else if eq (int .Kind) 5 }}list of {{ markdownRenderTypeLink .UnderlyingType -}}
-{{- /* The page of Kubernetes has no place for these three, and one for Quantity under another group. */ -}}
-{{- else if has .Name (list "UID" "TolerationOperator" "TaintEffect") }}string
+{{- /* The page of Kubernetes has no place for these four, and one for Quantity under another group. */ -}}
+{{- else if has .Name (list "UID" "TolerationOperator" "TaintEffect" "ServiceExternalTrafficPolicy") }}string
 {{- else }}{{ markdownRenderType . | replace "#quantity-resource-api" "#quantity-resource-core" }}{{ end -}}
 {{- end -}}
 

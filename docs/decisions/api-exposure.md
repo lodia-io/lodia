@@ -11,7 +11,8 @@ Decided 2026-10-25.
   Lodia only attaches routes to the listener that the spec names.
 - **On a Gateway a hostname belongs to the `ControlPlane` that named it first.**
   Another one that names it gets none of its three routes, and `RoutesReady` says who holds it.
-- **`spec.endpoint` stays as it was created**, but for a load balancer's annotations and source ranges.
+- **`spec.endpoint` stays as it was created**, but for a load balancer's annotations, source ranges and traffic policy.
+- **An `externalTrafficPolicy` is for the API server's Service alone**, and Kubernetes' default stays.
 
 ## Why
 
@@ -27,6 +28,11 @@ Decided 2026-10-25.
 
 - **A load balancer for each tenant as the rule:** good for a few, too dear for hundreds.
 - **A port for each tenant on one address:** it is not 443, and each network of nodes would need a firewall rule for each tenant.
+- **`Local` as the default:** an API server that is told to stop [serves for 15 seconds more](konnectivity.md), and an NLB of AWS sends connections to its node for [20 seconds](https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/service/model_builder.go#L162-L168).
+  When a single API server moves, the balancer also has to find its new node first.
+- **`Local` for konnectivity too:** no audit log names an agent, and a new API server waits for its agents, so also for the balancer to find its node.
+  Where one node has the address, as in [MetalLB's layer 2 mode](https://github.com/metallb/metallb/blob/v0.16.2/speaker/layer2_controller.go), every agent would reach the same API server.
+  The other one would have none, for `logs`, `exec` and webhooks.
 
 ## Consequences
 
