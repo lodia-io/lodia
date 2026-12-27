@@ -35,7 +35,7 @@ ControlPlaneSpec is what the owner of the cluster wants.
 | `controllerManager` | [Component](#component) | Configures kube-controller-manager. |
 | `scheduler` | [Scheduler](#scheduler) | Configures kube-scheduler. |
 | `addons` | [Addons](#addons) | Configures what Lodia runs inside the tenant cluster. |
-| `placement` | [Placement](#placement) | Says where this control plane's pods run, but for etcd's, which follow the DatastoreClass's placement. |
+| `placement` | [Placement](#placement) | Says where this control plane's pods run, but for etcd's, which follow the DatastoreClass's placement. They leave a lost node after 10 seconds, unless a toleration here tolerates its taint, node.kubernetes.io/not-ready or node.kubernetes.io/unreachable. |
 | `maintenance` | [Maintenance](#maintenance) | When Lodia may roll what it starts itself: a release of its own, a patch update or an edit of the DatastoreClass. An edit of spec rolls at once, and a waiting release with it. |
 | `health` | [Health](#health) | Configures how Lodia protects the tenant's workloads. |
 | `serviceAccount` | [ServiceAccount](#serviceaccount) | Configures the tokens the API server issues. |

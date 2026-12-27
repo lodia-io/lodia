@@ -274,6 +274,36 @@ func TestKonnectivityHasAServiceOfItsOwnInEveryModeThatPublishesEveryPod(t *test
 	}
 }
 
+func TestEveryComponentLeavesALostNodeAfterTenSecondsUnlessThePlacementToleratesItsTaint(t *testing.T) {
+	soon := func(taint string) corev1.Toleration {
+		return corev1.Toleration{Key: taint, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: new(int64(10))}
+	}
+	for name, c := range map[string]struct {
+		placement []lodiav1alpha1.Toleration
+		added     []corev1.Toleration
+	}{
+		"a placement that tolerates another taint and another effect": {
+			[]lodiav1alpha1.Toleration{{Key: "dedicated", Operator: corev1.TolerationOpExists}, {Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}},
+			[]corev1.Toleration{soon(corev1.TaintNodeNotReady), soon(corev1.TaintNodeUnreachable)},
+		},
+		"a placement that tolerates one of the two for longer": {
+			[]lodiav1alpha1.Toleration{{Key: corev1.TaintNodeUnreachable, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: new(int64(600))}},
+			[]corev1.Toleration{soon(corev1.TaintNodeNotReady)},
+		},
+		"a placement that tolerates every taint": {[]lodiav1alpha1.Toleration{{Operator: corev1.TolerationOpExists}}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			placement := &lodiav1alpha1.Placement{Tolerations: c.placement}
+			cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"}, Spec: lodiav1alpha1.ControlPlaneSpec{Placement: placement}}
+			for _, d := range (rendering{cp: cp, endpoint: &lodiav1alpha1.EndpointStatus{}, issuers: []string{defaultURL}}).deployments() {
+				if got, want := d.Spec.Template.Spec.Tolerations, append(placement.PodTolerations(), c.added...); !equality.Semantic.DeepEqual(got, want) {
+					t.Errorf("%s tolerates %+v, want %+v", d.Name, got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestEachConfigMapRollsTheComponentThatMountsItAndNoOther(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"}, Spec: lodiav1alpha1.ControlPlaneSpec{APIServer: &lodiav1alpha1.APIServer{Audit: designsPolicy(), Admission: designsAdmission()}}}
 	_, config, err := configMaps(cp)
