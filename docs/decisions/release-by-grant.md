@@ -44,7 +44,7 @@ So a release that breaks tenants stops after the fifth.
 - **A slot has a settling time**, since a revision that changes no pod is done before a probe can fail.
 - **Rule 2 comes before every grant:** a controller that does not know a minor reports a working cluster as down.
 - **Rule 3 comes before 4 and 7:** a tenant that a release broke in its slot becomes `Ready` only with the next one.
-- **Rule 5 comes after 4, so a moved endpoint waits:** the grant would be refused or stand still, and the rest roll outside the window.
+- **Rule 5 comes after 4, so a moved endpoint waits:** the grant would mostly be refused or stand still, the rest rolling outside the window.
 - **Rule 7 counts etcd's members:** with one away the tenant is `Ready`, and a roll [can take a second](etcd-druid-assumptions.md#pods-jobs-and-secrets) and the quorum.
   [Cluster API](https://github.com/kubernetes-sigs/cluster-api/blob/v1.15.0/controlplane/kubeadm/reconcilers/kubeadmcontrolplane/preflight.go#L153-L207) waits for every member.
 - **A single member starts only [while its bucket answers](etcd-druid-assumptions.md#snapshots-and-restores)**, which an edit of the class or new NetworkPolicies may mend.

@@ -6,7 +6,7 @@ Decided 2026-10-25.
 
 A change that Lodia starts waits for `spec.maintenance.timeWindow` and for a slot of the fleet ([release-by-grant](release-by-grant.md)).
 Without a window it waits for the slot alone, and either way until the tenant is `Ready` with every member of its etcd and nothing to mend.
-Some cases wait for none of these ([rules 3 and 5](release-by-grant.md)): a tenant broken in its slot gets the next release at once.
+Some cases wait for less ([rules 3 and 5](release-by-grant.md)): a tenant broken in its slot gets the next release at once.
 
 | Change | When it rolls |
 |---|---|
@@ -20,7 +20,7 @@ Some cases wait for none of these ([rules 3 and 5](release-by-grant.md)): a tena
 | a renewed certificate that a component reads only at its start | at once; while a release waits, only etcd's does, and brings the images of that release's etcd-druid, and the control plane's comes with the release |
 | an etcd member that came back from snapshots or empty | at once |
 | a [loss of client trust](trust-ends-with-a-restart.md), such as the end of an old client CA | at once, the API server alone |
-| an endpoint that moved | at once, and with it a release that waits |
+| an endpoint that moved | at once; a waiting release goes with it once [nothing is to mend](release-by-grant.md) |
 
 A new value of `lodia.io/maintain-requested-at` grants everything that waits.
 Lodia never removes the annotation, so a GitOps tool can keep it.
