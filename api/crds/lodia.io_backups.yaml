@@ -217,6 +217,10 @@ spec:
                 - podCIDRs
                 - serviceCIDRs
                 type: object
+                x-kubernetes-validations:
+                - message: the service and pod ranges must not overlap
+                  rule: self.serviceCIDRs.all(s, !isCIDR(s) || self.podCIDRs.all(p,
+                    !isCIDR(p) || !cidr(s).containsCIDR(p) && !cidr(p).containsCIDR(s)))
               quotaBackendBytes:
                 anyOf:
                 - type: integer

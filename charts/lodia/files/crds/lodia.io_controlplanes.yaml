@@ -380,6 +380,7 @@ spec:
                                   - message: must be the name of a namespace
                                     rule: '!format.dns1123Label().validate(self).hasValue()'
                                 maxItems: 32
+                                minItems: 1
                                 type: array
                                 x-kubernetes-list-type: set
                               runtimeClasses:
@@ -392,6 +393,7 @@ spec:
                                   - message: must be the name of a RuntimeClass
                                     rule: '!format.dns1123Subdomain().validate(self).hasValue()'
                                 maxItems: 32
+                                minItems: 1
                                 type: array
                                 x-kubernetes-list-type: set
                               usernames:
@@ -403,6 +405,7 @@ spec:
                                   minLength: 1
                                   type: string
                                 maxItems: 32
+                                minItems: 1
                                 type: array
                                 x-kubernetes-list-type: set
                             type: object
@@ -1691,6 +1694,9 @@ spec:
                 x-kubernetes-validations:
                 - message: networking is immutable
                   rule: self == oldSelf
+                - message: the service and pod ranges must not overlap
+                  rule: self.serviceCIDRs.all(s, !isCIDR(s) || self.podCIDRs.all(p,
+                    !isCIDR(p) || !cidr(s).containsCIDR(p) && !cidr(p).containsCIDR(s)))
               paused:
                 description: |-
                   paused stops Lodia's work here, a deletion included; everything keeps running, and KubeconfigRequests and ComponentCredentials are still served.
