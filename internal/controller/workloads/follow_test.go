@@ -5,6 +5,7 @@ package workloads_test
 
 import (
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -15,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/testenv"
 	"go.lodia.io/lodia/internal/versions"
 )
@@ -62,6 +64,29 @@ func TestTheControllerManagerAndSchedulerFollowTheAPIServerAMinorApart(t *testin
 	markAvailable(t, deployment(t, cp, "kube-controller-manager"))
 	markAvailable(t, deployment(t, cp, "kube-scheduler"))
 	expectVersions(t, cp, "v1.38.1 v1.38.1 v1.38.1")
+}
+
+func TestAnOldAPIServerThatNeverEndsHoldsTheOthersForTwoMinutesAndNoLonger(t *testing.T) {
+	cp := controlPlane(t, loadBalancer(), func(spec *lodiav1alpha1.ControlPlaneSpec) { spec.Version = "v1.37.4" })
+	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
+	inputsReady(t, cp)
+	for _, component := range componentNames {
+		markAvailable(t, eventuallyDeployment(t, cp, component))
+	}
+	expectVersions(t, cp, "v1.37.4 v1.37.4 v1.37.4")
+	upgrade(t, cp, "v1.38.1")
+	eventuallyImages(t, cp, "v1.38.1", "kube-apiserver")
+
+	over := metav1.Now().Rfc3339Copy().Add(6 * time.Second)
+	buildertest.Available(t, k8s, client.ObjectKeyFromObject(deployment(t, cp, "kube-apiserver")), func(s *appsv1.DeploymentStatus) {
+		s.TerminatingReplicas = new(int32(1))
+		began := metav1.NewTime(over.Add(-2 * time.Minute))
+		s.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue, LastUpdateTime: began, LastTransitionTime: began}}
+	})
+	eventuallyImages(t, cp, "v1.38.1", "kube-controller-manager", "kube-scheduler")
+	if left := time.Until(over); left > 0 {
+		t.Errorf("the controller manager and the scheduler moved %s before the two minutes were over", left)
+	}
 }
 
 func TestAnUpgradeToAKonnectivityThatReloadsRollsTheAPIServerOnce(t *testing.T) {
