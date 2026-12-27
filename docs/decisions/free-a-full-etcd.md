@@ -60,3 +60,4 @@ Decided 2026-12-27.
 
 - `internal/controller/datastore/space.go` — the passes and the snapshot, held by `space_test.go` on real members.
 - `internal/controller/datastore/sample.go`, `latch.go` — who sees that an etcd is full, and `Build` in `datastore.go`, who writes it.
+- `TestAFullEtcdTakesWritesAgain` in `test/e2e/fulletcd_nightly_test.go` — all of it on kind.

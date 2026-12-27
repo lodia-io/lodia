@@ -5,7 +5,7 @@ There it makes tenants, the clusters that Lodia hosts, and joins nodes with `kub
 
 ## What each run proves
 
-Decisions, `todo.md` and comments call some runs gates, by a number or a name.
+Decisions, `todo.md` and comments call some runs gates.
 The minutes are the whole job's.
 
 | `make` | CI, minutes | Test | It proves |
@@ -35,13 +35,13 @@ The minutes are the whole job's.
 | `e2e-maintenance` | `nightly-upgrade`, 11 | `TestFleetLimitInQueueOrder` | With a fleet limit of one, a release reaches four tenants one by one, in their order. |
 | `e2e-maintenance` | `nightly-etcd-druid`, 11 | `TestEtcdDruidUpgradeUnderAHeldTenant` | Unless a certificate is renewed, a new etcd-druid changes a tenant's etcd only in its window, once, after the old one is gone. |
 | `e2e-restore` | `nightly-restore`, 22 | `TestOneMemberRestoredThroughDeltas` | A lone etcd member that loses its volume comes back from its snapshots, and the tenant shows nothing that was lost. When a delta is missing from the bucket, `BackupReady` turns `False`, and `True` again after a `Backup`. |
+| `e2e-restore` | `nightly-full-etcd`, 15 | `TestAFullEtcdTakesWritesAgain` | `Ready` names a full etcd. After a deletion it is `True` again by itself, and a new full snapshot is saved. |
 | `e2e-last-release` | `nightly-last-release`, 15 | `TestUpgradeFromTheLastRelease` | A highly available tenant of the last release moves to the one that is tested, stays `Ready` and loses no request. |
 | `e2e-rotation` | `nightly-rotation`, 38 | `TestClientCARotation` | The client CA is replaced while two nodes stay `Ready` and a pod loses no request, and then the CA of `KubeconfigRequest`s. Old kubeconfigs end with each, [the runbook's](../../docs/runbooks/ca-key.md#when-the-operator-is-down) too. |
 
-A step is named by what it proves: `grep 'Assess(' test/e2e/gate_test.go` lists the first test's.
+`grep 'Assess(' test/e2e/gate_test.go` lists what its steps prove.
 
 No run proves the network policies on another engine than kind's kindnet.
-`make chart` checks the ServiceMonitor, and `TestTheQueueForASlot` that a fleet's longest wait ends first.
 
 ## Run one yourself
 
