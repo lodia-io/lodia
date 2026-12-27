@@ -571,6 +571,7 @@ func TestNetworkRanges(t *testing.T) {
 		{"pods inside the service range", []any{"10.0.0.0/8"}, pods, overlap},
 		{"Services inside the pod range", []any{"10.244.0.0/20"}, pods, overlap},
 		{"an overlap of the second ranges alone", []any{"10.96.0.0/16", "fd00:10:244::/112"}, []any{"10.244.0.0/16", "fd00:10:244::/56"}, overlap},
+		{"the second service range inside the first pod range", []any{"10.96.0.0/16", "fd00:10:244::/112"}, []any{"fd00:10:244::/56", "10.244.0.0/16"}, overlap},
 		{"a pod range that begins where the service range ends", []any{"10.244.0.0/17"}, []any{"10.244.128.0/17"}, ""},
 		{"a service range without a prefix length", []any{"10.96.0.0"}, pods, fmt.Sprintf(malformed, "serviceCIDRs")},
 		{"a pod range without a prefix length", services, []any{"10.96.0.0"}, fmt.Sprintf(malformed, "podCIDRs")},
