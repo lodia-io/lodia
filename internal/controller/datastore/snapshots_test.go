@@ -80,7 +80,7 @@ func TestABackupWaitsWhileItsSourceNamesAStoreItsStatusCannotHold(t *testing.T) 
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			s := newSource(t, nil, nil)
+			s := newSource(t, nil)
 			takeAway(t, s.ns, sourceName)
 			editStore(t, s.ns, sourceName, c.patch)
 			createBackup(t, s.ns, "b", nil)

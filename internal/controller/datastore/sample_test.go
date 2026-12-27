@@ -535,6 +535,7 @@ func TestTheRulesAnswersAndTheLatchGoWithTheControlPlaneAloneNotWithAPassThatRea
 				t.Fatalf("the first answer of a restored member under a record from snapshots told %+v, want nothing", got)
 			}
 			datastore.Tell(r.Latches, key, cp.UID, earlier)
+			datastore.TellFull(r.Latches, cp, true)
 			if c.recreated {
 				cp, etcd = sampledControlPlane("restored", "uid-created-again")
 				cp.Status.MemberRestore = recorded
@@ -547,6 +548,9 @@ func TestTheRulesAnswersAndTheLatchGoWithTheControlPlaneAloneNotWithAPassThatRea
 				samplePass(t, r, key)
 				if got := datastore.Latched(r.Latches, key); (got != nil) != c.kept {
 					t.Errorf("a pass on a ControlPlane %s left the latch %+v, want it kept: %t", c.name, got, c.kept)
+				}
+				if got := r.Latches.Full(cp); got != c.kept {
+					t.Errorf("a pass on a ControlPlane %s left its etcd full: %t, want %t", c.name, got, c.kept)
 				}
 				r.Cache, r.EtcdClient = fakeCache(cp, etcd), dial
 			}

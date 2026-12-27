@@ -11,7 +11,6 @@ import (
 	"slices"
 	"time"
 
-	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -359,10 +358,7 @@ func (r *Part) cleanUp(ctx context.Context, cp *lodiav1alpha1.ControlPlane, c *c
 		return restoreMarker{}, 0, nil, err
 	}
 	_, revision, err := restore.Cleanup(ctx, c, etcdRequestTimeout, cp.UID, content)
-	switch {
-	case errors.Is(err, rpctypes.ErrNoSpace):
-		return restoreMarker{}, 0, &restoreCheck{condition: restoring(fmt.Sprintf(`etcd refuses the cleanup: %v; see https://docs.lodia.io/runbooks/etcd-full/`, err)), requeueAfter: time.Minute}, nil
-	case err != nil:
+	if err != nil {
 		return restoreMarker{}, 0, new(unanswered(cp, err)), nil
 	}
 	return value, revision, nil, nil

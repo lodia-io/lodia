@@ -25,7 +25,7 @@ It takes its reason from one of these that is wrong, and its message lists the o
 | Condition | True while |
 |---|---|
 | `CertificatesReady` | every certificate, key and kubeconfig is there and valid |
-| `DatastoreReady` | etcd has its quorum |
+| `DatastoreReady` | etcd has its quorum and takes writes |
 | `APIServerReady` | the API server, the controller manager and the scheduler each have a working pod |
 | `AccessReady` | Lodia and the administrators have their rights inside the cluster |
 | `RoutesReady` | the Gateway has taken the cluster's routes; only with `endpoint.gateway` |
@@ -38,7 +38,7 @@ It covers neither the nodes nor these, so watch them too:
 
 | Condition | True while |
 |---|---|
-| `AddonsAvailable` | the pods of kube-proxy, CoreDNS and Lodia's agents run; they need a node |
+| `AddonsAvailable` | the pods of kube-proxy, CoreDNS and Lodia's agents run |
 | `BackupReady` | snapshots arrive in the bucket, and [restore](../concepts/rehearsed-restores.md) |
 | `CAValidityAcceptable` | no CA ends within a year |
 | `ControllerManagerHeld` | Lodia has stopped the controller manager, because [most nodes are silent](../concepts/silent-nodes.md) |
@@ -53,13 +53,13 @@ A `Backup` being deleted with its copy has `CopyDeleted`; where the copy stays, 
 
 | Reason | What it means, and what to do |
 |---|---|
-| `Ready` | It works. The message still counts a copy that is down. |
+| `Ready` | It works. The message counts a copy that is down. |
 | `Reconciling` | Lodia has not finished its first look. If this stays, read Lodia's log. |
 | `LatestGenerationNotObserved` | Lodia is still taking up your last edit. If this stays, see the condition the message names. |
 | `Paused` | `spec.paused` is true, so nothing changes. |
 | `Deleting` | It is being deleted, and the message says [what that waits for](../guides/delete.md#when-the-deletion-hangs). |
 | `Refused` | A quota, a policy or a webhook refuses an object; the message has the answer, and Lodia tries again. On `CopyDeleted` the message says what to mend. On a `ComponentCredential` Lodia may refuse the cluster's answer. |
-| `RefusedBeforeHold` | A webhook allows no dry run, so Lodia cannot try a new release of its own. Give the webhook `sideEffects: None` or `NoneOnDryRun`. |
+| `RefusedBeforeHold` | A webhook allows no dry run, so Lodia cannot try a release. Give the webhook `sideEffects: None` or `NoneOnDryRun`. |
 | `ObjectsControlledElsewhere` | Something else owns an object whose name Lodia needs. Delete it if nobody needs it; a deleted cluster's goes by itself. |
 | `WaitingForEndpoint` | The cluster has no address yet: see `LoadBalancerReady` or `RoutesReady`. |
 | `WaitingForCertificates` | See `CertificatesReady`. |
@@ -104,6 +104,7 @@ A `Backup` being deleted with its copy has `CopyDeleted`; where the copy stays, 
 |---|---|
 | `Provisioning` | etcd is being made, or the message names what it lacks, such as [a certificate](../operate/troubleshooting.md#a-certificate-of-etcd-is-gone). If this stays, read the events and logs of its pods and of etcd-druid. |
 | `QuorumLost` | [Too few members work](../runbooks/etcd-quorum.md), so the API is down. A single member comes back by itself once its bucket answers. |
+| `SpaceExceeded` | [etcd is full](../runbooks/etcd-full.md) and takes only reads and deletes. Within minutes Lodia frees what it can. |
 | `MemberRestored` | A member lost its data, and the newest writes are gone, or all if the message says it started empty. [See that the rest restarted](../runbooks/etcd-quorum.md#4-after-a-restore-see-that-the-rest-restarted), or [replace the cluster](../guides/replace.md). |
 | `VolumesExist` | Disks of another UID are in the way. If the management cluster was restored, they hold this cluster's data: keep them, and restore [its etcd](../operate/ca-keys.md#the-management-cluster-itself). If they are an earlier cluster's and unneeded, [delete them](../guides/delete.md#what-happens-to-the-data). |
 | `DatastoreClassAmbiguous` | Several classes are marked as the default. Leave the mark on one. |
@@ -161,7 +162,7 @@ A `Backup` being deleted with its copy has `CopyDeleted`; where the copy stays, 
 | `SourceExists` | You released it, but its source still exists. [Make it safe](../guides/replace.md#before-you-release-it) first, then delete the old one. If you only wanted to look, delete the new one. |
 | `Held`, `NodesSilent` | [Most nodes are silent](../runbooks/nodes-cut-off.md), and Lodia keeps their pods. |
 | `NotHeld` | The usual state. |
-| `HoldBlocked` | Most nodes are silent, but Lodia could not take the controller manager's Lease: the message says why. |
+| `HoldBlocked` | Lodia could not take the controller manager's Lease: the message says why. |
 | `Disabled` | `health.holdControllerManager` is false. |
 | `TooManyNodes` | The nodes are past [`health.maxNodes`](configuration.md#clusters) or another bound the message names: Lodia counts none. |
 
@@ -208,7 +209,7 @@ So does a release, under `BackupFailed` of a single etcd.
 | Reason | What it means, and what to do |
 |---|---|
 | `WaitingForAPIServer` | The API servers do not all run one version yet, as in an upgrade. |
-| `Snapshotting` | It waits for a fresh snapshot. If this stays, [etcd is full](../runbooks/etcd-full.md) or the bucket does not answer. |
+| `Snapshotting` | It waits for a fresh snapshot. If this stays, the bucket does not answer. |
 | `Copying` | The snapshot is being copied. |
 | `Rehearsing` | A pod restores the copy to check it. |
 | `Completed` | If the message says `not rehearsed`, [start a cluster from it](../guides/replace.md) to see it restore. |

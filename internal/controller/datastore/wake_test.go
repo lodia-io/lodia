@@ -100,7 +100,7 @@ func TestADenialInOtherWordsAtEachTryIsRetriedByTheBackOffAlone(t *testing.T) {
 		})
 	})
 	t.Run("the Backup controller", func(t *testing.T) {
-		src := newSource(t, nil, nil)
+		src := newSource(t, nil)
 		denials := countDenials(t, "etcdopstasks", &druidv1alpha1.EtcdOpsTask{
 			ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: src.ns},
 			Spec:       druidv1alpha1.EtcdOpsTaskSpec{EtcdName: new("probe"), Config: druidv1alpha1.EtcdOpsTaskConfig{OnDemandSnapshot: &druidv1alpha1.OnDemandSnapshotConfig{Type: druidv1alpha1.OnDemandSnapshotTypeFull}}},
