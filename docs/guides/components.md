@@ -58,6 +58,7 @@ The [chart's values](../reference/configuration.md#memory-and-cpu) hold the defa
 
 `spec.placement` takes `nodeSelector`, `tolerations` and `priorityClassName` for the API server, the controller manager and the scheduler.
 etcd's are in the `DatastoreClass`.
+If `tolerations` tolerates every taint, the pods stay on a node that is lost, which they otherwise leave after 10 seconds.
 
 ## Pack pods onto fewer nodes
 
