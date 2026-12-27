@@ -13,7 +13,7 @@ Decided 2026-10-26.
   Once `v1alpha1` is frozen, metrics are only added.
   Of controller-runtime's metrics Lodia promises the values of the label `controller` alone, so a new name for a controller is such a change, too.
 - **One collector builds them from the operator's cache at every scrape, in the leader alone.**
-- **etcd is sampled, not scraped:** once a minute Lodia asks each member for its size, its leader and its alarms.
+- **etcd is sampled, not scraped:** once a minute Lodia asks each member for its sizes and its leader, and whether it is full, which [`DatastoreReady` says](free-a-full-etcd.md).
 - **Every change of a condition's status or reason is one event, and one line of Lodia's log.**
   Past a hundred of them in one second, the logger writes only every hundredth ([zap.go](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/log/zap/zap.go#L203-L208)).
   A failure is always a `Warning`.

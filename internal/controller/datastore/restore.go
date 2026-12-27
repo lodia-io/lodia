@@ -11,7 +11,6 @@ import (
 	"slices"
 	"time"
 
-	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -43,8 +42,12 @@ func restoring(message string) *metav1.Condition {
 }
 
 func restoreTaskMeta(cp *lodiav1alpha1.ControlPlane) metav1.ObjectMeta {
+	return ownTaskMeta(cp, restoreTaskPrefix+string(cp.UID))
+}
+
+func ownTaskMeta(cp *lodiav1alpha1.ControlPlane, name string) metav1.ObjectMeta {
 	return metav1.ObjectMeta{
-		Name:            restoreTaskPrefix + string(cp.UID),
+		Name:            name,
 		Namespace:       cp.Namespace,
 		Labels:          map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name},
 		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))},
@@ -359,10 +362,7 @@ func (r *Part) cleanUp(ctx context.Context, cp *lodiav1alpha1.ControlPlane, c *c
 		return restoreMarker{}, 0, nil, err
 	}
 	_, revision, err := restore.Cleanup(ctx, c, etcdRequestTimeout, cp.UID, content)
-	switch {
-	case errors.Is(err, rpctypes.ErrNoSpace):
-		return restoreMarker{}, 0, &restoreCheck{condition: restoring(fmt.Sprintf(`etcd refuses the cleanup: %v; see https://docs.lodia.io/runbooks/etcd-full/`, err)), requeueAfter: time.Minute}, nil
-	case err != nil:
+	if err != nil {
 		return restoreMarker{}, 0, new(unanswered(cp, err)), nil
 	}
 	return value, revision, nil, nil

@@ -318,8 +318,11 @@ func (f facts) issuerStepDue() bool {
 }
 
 // apiServerRenders says whether nothing is missing that the API server's Deployment waits for.
+// It waits for an etcd that serves, and a full one does (datastore.Built.Serves).
 func apiServerRenders(cp *lodiav1alpha1.ControlPlane) bool {
-	return statuswrite.TrueAt(cp, lodiav1alpha1.ConditionCertificatesReady) && meta.IsStatusConditionTrue(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
+	datastore := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
+	return statuswrite.TrueAt(cp, lodiav1alpha1.ConditionCertificatesReady) &&
+		datastore != nil && (datastore.Status == metav1.ConditionTrue || datastore.Reason == lodiav1alpha1.ReasonSpaceExceeded)
 }
 
 // tenantRenders says the same of Tenant. WaitingForAccess is its wait for the Secrets that it reads.

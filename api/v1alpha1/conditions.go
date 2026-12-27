@@ -83,6 +83,7 @@ const (
 	ReasonDatastoreClassAmbiguous = "DatastoreClassAmbiguous"
 	ReasonVolumesExist            = "VolumesExist"
 	ReasonQuorumLost              = "QuorumLost"
+	ReasonSpaceExceeded           = "SpaceExceeded"
 	ReasonRestoring               = "Restoring"
 	ReasonBackupNotFound          = "BackupNotFound"
 	ReasonBackupIncompatible      = "BackupIncompatible"
@@ -282,6 +283,7 @@ var WarningReasons = map[string]WarningGroup{
 	ReasonMemberRestored:           WarningFailure,
 
 	ReasonQuorumLost:                  WarningLoss,
+	ReasonSpaceExceeded:               WarningLoss,
 	ReasonUnavailable:                 WarningLoss,
 	ReasonControllerManagerNotLeading: WarningLoss,
 	ReasonSchedulerNotLeading:         WarningLoss,

@@ -470,7 +470,7 @@ func TestCheckSaysNothingOfACopyWhoseEtcdRefusesTheRestoresCleanup(t *testing.T)
 
 	code, words := p.checked(t, data, "--quota", "1", "--restore-cleanup")
 
-	if want := "the copy's etcd refuses the restore's cleanup: "; code != exitNoAnswer || !strings.HasPrefix(words, want) {
+	if want := "the restore's cleanup: etcdserver: mvcc: database space exceeded"; code != exitNoAnswer || !strings.HasPrefix(words, want) {
 		t.Errorf("check ended with %d and %q, want %d and %q", code, words, exitNoAnswer, want)
 	}
 }

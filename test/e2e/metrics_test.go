@@ -153,6 +153,7 @@ func scrapeOperator(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s 
 		{"lodia_controlplane_condition", tenant.Merge(model.LabelSet{"type": "Ready", "status": "True"}), func(v float64) bool { return v == 1 }, "1"},
 		{"lodia_controlplane_datastore_has_leader", tenant, func(v float64) bool { return v == 1 }, "1"},
 		{"lodia_controlplane_datastore_db_size_bytes", tenant, func(v float64) bool { return v > 0 }, "above 0"},
+		{"lodia_controlplane_datastore_db_size_in_use_bytes", tenant, func(v float64) bool { return v > 0 }, "above 0"},
 	} {
 		if v, ok := value(samples, want.name, want.labels); !ok || !want.ok(v) {
 			return "", 0, fmt.Errorf("the leader %s serves %s%s %v (present %t), want %s", leader, want.name, want.labels, v, ok, want.what)

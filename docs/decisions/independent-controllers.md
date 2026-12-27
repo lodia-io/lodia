@@ -5,7 +5,7 @@ Decided 2026-10-25.
 ## Decision
 
 - **One operator runs three controllers over a `ControlPlane`:** [the builder](one-controller-builds-a-control-plane.md), Tenant and Health ([what each looks after](../concepts/controllers.md)).
-  Rehearsals, backups, credentials and samples have reconcilers of their own.
+  Rehearsals, backups, credentials, samples and [a full etcd](free-a-full-etcd.md) have reconcilers of their own.
 - **A controller never calls another and never writes another's objects.**
   It reads `spec`, what the others report in `status`, and objects whose names they share.
   It writes its own with server-side apply, under its own field manager.
@@ -56,7 +56,7 @@ Decided 2026-10-25.
 
 ## Code
 
-- `internal/operator` — the manager, its cache and the controllers.
+- `internal/operator` — manager and cache.
 - `api/v1alpha1/names.go`, `internal/contract` — the names they share.
 - `internal/statuswrite`, `internal/ownership` — the writes of `status`, and whose an object is.
 - `internal/controller/writers_test.go` — one writer for each condition, and for each field that its run writes.

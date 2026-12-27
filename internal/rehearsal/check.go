@@ -8,7 +8,6 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -20,7 +19,6 @@ import (
 	"time"
 
 	"go.etcd.io/etcd/api/v3/mvccpb"
-	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/duration"
@@ -290,10 +288,7 @@ func (f checkFlags) held(ctx context.Context, live clientv3.KV) (int64, error) {
 // cleanUp runs the restore's cleanup on the copy, as a new ControlPlane does before its first API server starts.
 func cleanUp(ctx context.Context, copied *clientv3.Client, mark string) (int, string) {
 	keys, _, err := restore.Cleanup(ctx, copied, requestTimeout, types.UID(mark), []byte(mark))
-	switch {
-	case errors.Is(err, rpctypes.ErrNoSpace):
-		return exitNoAnswer, fmt.Sprintf("the copy's etcd refuses the restore's cleanup: %v", err)
-	case err != nil:
+	if err != nil {
 		return exitNoAnswer, fmt.Sprintf("the restore's cleanup: %v", err)
 	}
 	return 0, fmt.Sprintf("the restore's cleanup deletes %d keys", keys)

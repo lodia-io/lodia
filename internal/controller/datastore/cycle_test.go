@@ -47,7 +47,6 @@ import (
 	"go.lodia.io/lodia/internal/metrics"
 	"go.lodia.io/lodia/internal/rehearsal"
 	"go.lodia.io/lodia/internal/testenv"
-	"go.lodia.io/lodia/internal/testetcd"
 )
 
 const (
@@ -62,9 +61,9 @@ type daily struct {
 	rendered *batchv1.Job
 }
 
-func newDaily(t *testing.T, etcd *testetcd.Config) *daily {
+func newDaily(t *testing.T) *daily {
 	t.Helper()
-	d := &daily{source: newSource(t, etcd, nil), now: clocktesting.NewFakePassiveClock(time.Now().Truncate(time.Second))}
+	d := &daily{source: newSource(t, nil), now: clocktesting.NewFakePassiveClock(time.Now().Truncate(time.Second))}
 	pause(t, d.ns, sourceName)
 	d.r = &datastore.BackupRehearsalReconciler{
 		Client: d.client(interceptor.Funcs{}), Reader: readsJobsIn{Reader: k8s, ns: d.ns}, Druid: newDruid(), EtcdClient: d.dial, Clock: d.now,
@@ -274,7 +273,7 @@ func (d *daily) setCondition(t *testing.T, conditionType string, status metav1.C
 
 func TestTheSnapshotsAreRestoredEveryDay(t *testing.T) {
 	t.Parallel()
-	d := newDaily(t, nil)
+	d := newDaily(t)
 	paused, before := like(d.r), d.backupReady(t)
 	paused.Client = k8s
 	mustPass(t, paused, d.ns, sourceName)
@@ -372,7 +371,7 @@ func TestTheSnapshotsAreRestoredEveryDay(t *testing.T) {
 
 func TestWhatIsKnownOfTheSnapshots(t *testing.T) {
 	t.Parallel()
-	d := newDaily(t, nil)
+	d := newDaily(t)
 	const (
 		late   = 2*expected + 48*time.Hour
 		backup = "; a new Backup takes a full snapshot"
@@ -441,7 +440,7 @@ func TestWhatIsKnownOfTheSnapshots(t *testing.T) {
 
 func TestWhenTheNextRehearsalStarts(t *testing.T) {
 	t.Parallel()
-	d := newDaily(t, nil)
+	d := newDaily(t)
 	for _, row := range []struct {
 		name string
 		last past
@@ -492,7 +491,7 @@ func TestWhenTheNextRehearsalStarts(t *testing.T) {
 
 func TestWhichJobsStay(t *testing.T) {
 	t.Parallel()
-	d := newDaily(t, nil)
+	d := newDaily(t)
 	d.fresh(t)
 	d.had(t, past{minutes: 400, answer: rehearsal.Failed, marked: 40 * time.Hour})
 	proven := d.had(t, past{minutes: 300, answer: rehearsal.Proven, marked: 30 * time.Hour})
@@ -535,7 +534,7 @@ func TestWhichJobsStay(t *testing.T) {
 
 func TestAJobWaitsWhileNothingIsSaved(t *testing.T) {
 	t.Parallel()
-	d := newDaily(t, nil)
+	d := newDaily(t)
 	d.fresh(t)
 	job := d.had(t, past{minutes: 120, marked: 2 * time.Hour})
 	suspended := func(why string) {
@@ -565,7 +564,7 @@ func TestAJobWaitsWhileNothingIsSaved(t *testing.T) {
 
 func TestARehearsalWaitsForASnapshotOfItsMarksRevision(t *testing.T) {
 	t.Parallel()
-	d := newDaily(t, nil)
+	d := newDaily(t)
 	for _, row := range []struct {
 		name    string
 		since   time.Duration
@@ -601,7 +600,7 @@ func TestARehearsalWaitsForASnapshotOfItsMarksRevision(t *testing.T) {
 
 func TestASuspendedJobIsReplacedOnceANewOneWouldBeAnother(t *testing.T) {
 	t.Parallel()
-	d := newDaily(t, nil)
+	d := newDaily(t)
 	reader, dial, size := d.r.Reader, d.r.EtcdClient, int64(50<<20)
 	d.r.Sample = func(types.NamespacedName, types.UID) (metrics.EtcdSample, bool) {
 		return metrics.EtcdSample{DBSize: &size}, true
@@ -673,7 +672,7 @@ func TestASuspendedJobIsReplacedOnceANewOneWouldBeAnother(t *testing.T) {
 
 func TestARehearsalWaitsForItsPlace(t *testing.T) {
 	t.Parallel()
-	d := newDaily(t, nil)
+	d := newDaily(t)
 	d.fresh(t)
 	d.r.Places = &rehearsal.Places{Max: 1}
 	elsewhere := func(name string, suspended bool) {
@@ -737,7 +736,7 @@ func (d *daily) unread(what string) *datastore.BackupRehearsalReconciler {
 
 func TestACrashBetweenAnyTwoStepsLosesNone(t *testing.T) {
 	t.Parallel()
-	d := newDaily(t, nil)
+	d := newDaily(t)
 	d.save(t)
 	crash := func(what string, r *datastore.BackupRehearsalReconciler, want error) {
 		t.Helper()
@@ -814,7 +813,7 @@ func TestACrashBetweenAnyTwoStepsLosesNone(t *testing.T) {
 
 func TestAnEtcdThatDoesNotAnswerEndsThePassWithinItsDeadline(t *testing.T) {
 	t.Parallel()
-	d := newDaily(t, nil)
+	d := newDaily(t)
 	d.save(t)
 	mustPass(t, d.r, d.ns, sourceName)
 	d.r.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
@@ -833,7 +832,7 @@ func TestAnEtcdThatDoesNotAnswerEndsThePassWithinItsDeadline(t *testing.T) {
 
 func TestBackupReadyIsJudgedAlthoughAStepFails(t *testing.T) {
 	t.Parallel()
-	d := newDaily(t, nil)
+	d := newDaily(t)
 	d.fresh(t)
 	proven := d.had(t, past{minutes: 100, answer: rehearsal.Proven, marked: day, at: day})
 	d.setBackupReady(t, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, 0)
@@ -867,7 +866,7 @@ func TestBackupReadyIsJudgedAlthoughAStepFails(t *testing.T) {
 
 func TestBackupReadyStaysAsItIsWhileTheLeasesCannotBeRead(t *testing.T) {
 	t.Parallel()
-	d := newDaily(t, nil)
+	d := newDaily(t)
 	d.save(t)
 	d.pass(t)
 	was := d.backupReady(t)
@@ -881,7 +880,7 @@ func TestBackupReadyStaysAsItIsWhileTheLeasesCannotBeRead(t *testing.T) {
 
 func TestAPassOnAStaleCacheEndsInALaterOne(t *testing.T) {
 	t.Parallel()
-	d := newDaily(t, nil)
+	d := newDaily(t)
 	d.save(t)
 	d.pass(t)
 	was, job, marked := d.backupReady(t), d.only(t), d.now.Now()
@@ -926,26 +925,9 @@ func TestAPassOnAStaleCacheEndsInALaterOne(t *testing.T) {
 	ends("a cache with a Job that is gone", stale(func(j *batchv1.Job) { j.Name += "0" }), time.Second)
 }
 
-func TestAnEtcdWithoutSpaceRefusesTheMark(t *testing.T) {
-	t.Parallel()
-	d := newDaily(t, &testetcd.Config{QuotaBackendBytes: 1 << 20})
-	for i := 0; ; i++ {
-		if _, err := d.etcd.Put(t.Context(), fmt.Sprintf("/filler/%d", i), strings.Repeat("x", 256<<10)); err != nil {
-			break
-		}
-	}
-	d.fresh(t)
-	proven := d.had(t, past{minutes: 100, answer: rehearsal.Proven, marked: day, at: day})
-	if result := d.after(t, 0); result.RequeueAfter != time.Minute {
-		t.Errorf("a pass whose mark was refused asks for the next in %s, want a minute", result.RequeueAfter)
-	}
-	d.says(t, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, "Job "+proven.Name+" restored",
-		"the words of proven; the etcd refuses the mark of Job "+d.jobs(t)[0].Name+": etcdserver: mvcc: database space exceeded; see https://docs.lodia.io/runbooks/etcd-full/")
-}
-
 func TestARefusedJobIsSaidBesideTheLastAnswer(t *testing.T) {
 	t.Parallel()
-	d := newDaily(t, nil)
+	d := newDaily(t)
 	d.fresh(t)
 	proven := d.had(t, past{minutes: 1, answer: rehearsal.Proven, marked: day})
 	quota := &corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Name: "jobs", Namespace: d.ns}, Spec: corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{"count/jobs.batch": resource.MustParse("1")}}}
@@ -970,7 +952,7 @@ func TestARefusedJobIsSaidBesideTheLastAnswer(t *testing.T) {
 
 func TestAnEtcdThatIsNotReadyStartsNothingAndItsJobIsJudged(t *testing.T) {
 	t.Parallel()
-	d := newDaily(t, nil)
+	d := newDaily(t)
 	d.fresh(t)
 	for _, ready := range []struct {
 		status metav1.ConditionStatus
@@ -1007,7 +989,7 @@ func (w withoutSidecars) Get(ctx context.Context, key client.ObjectKey, obj clie
 
 func TestANewRehearsalWaitsForWhatItIsMadeFrom(t *testing.T) {
 	t.Parallel()
-	d := newDaily(t, nil)
+	d := newDaily(t)
 	d.fresh(t)
 	replaced := d.had(t, past{marked: time.Hour, place: "S3 elsewhere"})
 	waits := func(r *datastore.BackupRehearsalReconciler, message string) {
@@ -1035,7 +1017,7 @@ func TestANewRehearsalWaitsForWhatItIsMadeFrom(t *testing.T) {
 
 func TestAnEtcdThatWasReadyAtAnEarlierGenerationIsRehearsed(t *testing.T) {
 	t.Parallel()
-	d := newDaily(t, nil)
+	d := newDaily(t)
 	cp := getControlPlane(t, d.ns, sourceName)
 	if c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c.Status != metav1.ConditionTrue || c.ObservedGeneration >= cp.Generation {
 		t.Fatalf("DatastoreReady is %+v, want it True at a generation before %d", c, cp.Generation)
@@ -1052,7 +1034,7 @@ func TestAnEtcdThatWasReadyAtAnEarlierGenerationIsRehearsed(t *testing.T) {
 
 func TestADeletedControlPlaneLeavesItsRehearsalAlone(t *testing.T) {
 	t.Parallel()
-	d := newDaily(t, nil)
+	d := newDaily(t)
 	d.fresh(t)
 	job := d.had(t, past{marked: time.Hour, running: true})
 	d.after(t, 0)
@@ -1073,7 +1055,7 @@ func TestADeletedControlPlaneLeavesItsRehearsalAlone(t *testing.T) {
 
 func TestAChangeOfARehearsalsStatusBringsAPass(t *testing.T) {
 	t.Parallel()
-	src := newSource(t, nil, nil)
+	src := newSource(t, nil)
 	if err := druidtest.SnapshotLeases(t.Context(), k8s, src.ns, sourceName, nil, &druidtest.Saved{At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
@@ -1230,7 +1212,7 @@ func TestAPassOnACacheBehindTheBackupRehearsalsLastWriteSendsNoRequest(t *testin
 
 func TestAJobIsMarkedByThePassAfterTheOneThatMadeItWithoutAConflict(t *testing.T) {
 	t.Parallel()
-	d := newDaily(t, nil)
+	d := newDaily(t)
 	d.save(t)
 	dials, patches := 0, 0
 	d.r.EtcdClient = func(ctx context.Context, etcd *etcddruid.Store) (*clientv3.Client, error) {

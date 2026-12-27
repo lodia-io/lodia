@@ -10,6 +10,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/wake"
 	"go.lodia.io/lodia/internal/wake/waketest"
 )
 
@@ -18,6 +19,13 @@ func TestTheRehearsalOfBackupsWakesForWhatItReads(t *testing.T) {
 		"metadata.uid", "metadata.generation", "metadata.deletionTimestamp", "spec",
 		"status.conditions[DatastoreReady].status",
 		"status.conditions[BackupReady].status", "status.conditions[BackupReady].reason",
+	)
+}
+
+func TestTheRecoveryOfAFullEtcdWakesForWhatItReads(t *testing.T) {
+	waketest.Wakes(t, wake.On(spaceReads, spaceWakes),
+		"metadata.uid", "metadata.generation", "metadata.deletionTimestamp", "spec",
+		"status.conditions[DatastoreReady].reason", "status.restore",
 	)
 }
 

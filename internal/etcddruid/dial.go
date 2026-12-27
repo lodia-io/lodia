@@ -50,9 +50,12 @@ func (e *Engine) Dial(ctx context.Context, reader client.Reader, s *Store) (*cli
 	if err != nil {
 		return nil, err
 	}
+	// The pass that dials can be one without a time limit.
+	reading, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
 	read := func(name string) (*corev1.Secret, error) {
 		secret := &corev1.Secret{}
-		if err := reader.Get(ctx, client.ObjectKey{Namespace: s.etcd.Namespace, Name: name}, secret); err != nil {
+		if err := reader.Get(reading, client.ObjectKey{Namespace: s.etcd.Namespace, Name: name}, secret); err != nil {
 			return nil, fmt.Errorf("read Secret %s: %w", name, err)
 		}
 		return secret, nil
@@ -77,14 +80,20 @@ func (e *Engine) Dial(ctx context.Context, reader client.Reader, s *Store) (*cli
 }
 
 // Connect makes a client that writes no log of its own, since its errors hold the cause.
+// It pings a member that keeps a call waiting, as kube-apiserver's client does: without that only the kernel finds that a node is gone, after hours
+// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L61-L65,
+// grpc@v1.86.0 internal/tcp_keepalive_unix.go#L30-L54).
+// etcd answers a ping while it compacts or defragments, too, and refuses only one within five seconds of the last (etcd@v3.5.27 server/embed/config.go#L61).
 func Connect(ctx context.Context, endpoint string, credentials *tls.Config) (*clientv3.Client, error) {
 	return clientv3.New(clientv3.Config{
-		Context:     ctx,
-		Endpoints:   []string{endpoint},
-		DialTimeout: 5 * time.Second,
-		TLS:         credentials,
-		Logger:      zap.NewNop(),
-		DialOptions: []grpc.DialOption{grpc.WithChainUnaryInterceptor(withCause)},
+		Context:              ctx,
+		Endpoints:            []string{endpoint},
+		DialTimeout:          5 * time.Second,
+		DialKeepAliveTime:    30 * time.Second,
+		DialKeepAliveTimeout: 10 * time.Second,
+		TLS:                  credentials,
+		Logger:               zap.NewNop(),
+		DialOptions:          []grpc.DialOption{grpc.WithChainUnaryInterceptor(withCause)},
 	})
 }
 
