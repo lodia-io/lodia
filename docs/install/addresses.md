@@ -110,7 +110,7 @@ A resolver that was told once that a name does not exist goes on saying so for a
 - `AddressMismatch`: the load balancer took another address.
   Look for a misspelt annotation, or a name that no reserved address has.
 
-Edit the annotations in place: of an endpoint, only they and `loadBalancerSourceRanges` can change.
+Edit the annotations in place: of an endpoint, only they, `loadBalancerSourceRanges` and `externalTrafficPolicy` can change.
 On Google Cloud that cuts the cluster's address off for a moment.
 
 If your network translates public addresses into private ones, the two never match: use a name.

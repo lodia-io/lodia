@@ -160,6 +160,7 @@ func service(cp *lodiav1alpha1.ControlPlane) *corev1.Service {
 		corev1.ServicePort{Name: "https", Protocol: corev1.ProtocolTCP, Port: lodiav1alpha1.APIServerServicePort, TargetPort: intstr.FromString("https")})
 	if lb := cp.Spec.Endpoint.LoadBalancer; lb != nil {
 		svc.Annotations = lb.Annotations
+		svc.Spec.ExternalTrafficPolicy = lb.ExternalTrafficPolicy
 	}
 	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
 		svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{Name: "tunnel", Protocol: corev1.ProtocolTCP, Port: tunnelPort, TargetPort: intstr.FromString("tunnel")})

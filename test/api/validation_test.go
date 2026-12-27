@@ -1937,12 +1937,13 @@ func TestAnEndpointHostTakesTheAdvertiseAddressAndHostnameRules(t *testing.T) {
 func TestEndpointTransitions(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
-	const immutable = "endpoint is immutable in v1alpha1 but for loadBalancer.annotations, loadBalancer.loadBalancerSourceRanges and loadBalancer.konnectivity.annotations"
+	const immutable = "endpoint is immutable in v1alpha1 but for loadBalancer.annotations, loadBalancer.loadBalancerSourceRanges, loadBalancer.externalTrafficPolicy and loadBalancer.konnectivity.annotations"
 	loadBalancer := func(fields map[string]any) map[string]any {
 		lb := map[string]any{
 			"host":                     "api.dev.example.com",
 			"loadBalancerClass":        "example.com/l4",
 			"loadBalancerSourceRanges": []any{"203.0.113.0/24", "198.51.100.0/24"},
+			"externalTrafficPolicy":    "Local",
 			"annotations":              map[string]any{"example.com/address": "a"},
 		}
 		for k, v := range fields {
@@ -1982,6 +1983,10 @@ func TestEndpointTransitions(t *testing.T) {
 		{"loadBalancer.loadBalancerSourceRanges", "narrowed", loadBalancer(nil), loadBalancer(map[string]any{"loadBalancerSourceRanges": []any{"203.0.113.0/24"}}), ""},
 		{"loadBalancer.loadBalancerSourceRanges", "reordered", loadBalancer(nil), loadBalancer(map[string]any{"loadBalancerSourceRanges": []any{"198.51.100.0/24", "203.0.113.0/24"}}), ""},
 		{"loadBalancer.loadBalancerSourceRanges", "removed", loadBalancer(nil), loadBalancer(map[string]any{"loadBalancerSourceRanges": nil}), ""},
+		{"loadBalancer.externalTrafficPolicy", "added", loadBalancer(map[string]any{"externalTrafficPolicy": nil}), loadBalancer(nil), ""},
+		{"loadBalancer.externalTrafficPolicy", "changed", loadBalancer(nil), loadBalancer(map[string]any{"externalTrafficPolicy": "Cluster"}), ""},
+		{"loadBalancer.externalTrafficPolicy", "changed to one that no Service takes", loadBalancer(nil), loadBalancer(map[string]any{"externalTrafficPolicy": "Remote"}), `supported values: "Cluster", "Local"`},
+		{"loadBalancer.externalTrafficPolicy", "removed", loadBalancer(nil), loadBalancer(map[string]any{"externalTrafficPolicy": nil}), ""},
 		{"loadBalancer.host", "an IP address added", loadBalancer(map[string]any{"host": nil}), loadBalancer(map[string]any{"host": "203.0.113.10"}), immutable},
 		{"loadBalancer.host", "a name added", loadBalancer(map[string]any{"host": nil}), loadBalancer(nil), immutable},
 		{"loadBalancer.host", "an IP address changed", loadBalancer(map[string]any{"host": "203.0.113.10"}), loadBalancer(map[string]any{"host": "203.0.113.11"}), immutable},

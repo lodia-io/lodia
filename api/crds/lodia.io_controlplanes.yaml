@@ -1449,6 +1449,15 @@ spec:
                         - message: a key must be a qualified name in any case, as
                             the key of an annotation is
                           rule: self.all(k, !format.qualifiedName().validate(k.lowerAscii()).hasValue())
+                      externalTrafficPolicy:
+                        description: |-
+                          externalTrafficPolicy is that of the API server's Service alone, Cluster by default.
+                          Local keeps the caller's address, which the audit log then names, where the load balancer passes it on.
+                          Under it only nodes with an API server take connections, so set highAvailability, and a load balancer that checks the nodes.
+                        enum:
+                        - Cluster
+                        - Local
+                        type: string
                       host:
                         description: |-
                           host is the address this tenant is reached at, which the platform owns and points at its load balancer: an IP address the load balancer itself reports, or a DNS name.
@@ -1533,7 +1542,8 @@ spec:
                   rule: '[has(self.gateway), has(self.loadBalancer), has(self.nodePort)].filter(x,
                     x).size() == 1'
                 - message: endpoint is immutable in v1alpha1 but for loadBalancer.annotations,
-                    loadBalancer.loadBalancerSourceRanges and loadBalancer.konnectivity.annotations
+                    loadBalancer.loadBalancerSourceRanges, loadBalancer.externalTrafficPolicy
+                    and loadBalancer.konnectivity.annotations
                   rule: '[has(self.gateway), has(self.loadBalancer), has(self.nodePort)]
                     == [has(oldSelf.gateway), has(oldSelf.loadBalancer), has(oldSelf.nodePort)]
                     && (!has(self.gateway) || self.gateway == oldSelf.gateway) &&
