@@ -16,7 +16,7 @@ Decided 2026-10-25.
 ## Why
 
 - A minor without security fixes is one that nobody should run, and each costs a column of tests.
-- Lodia has to see when the last old pod is gone, for example between the two rollouts of a change of ServiceAccount issuer.
+- Lodia has to see when the last old pod is gone, for example before the controller manager [follows the API server](upgrade-order.md).
   A Deployment counts the pods that terminate by default only [from 1.35](https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/features/kube_features.go#L1554-L1557).
 - Whoever imports the API types brings a `client-go` of their own, and Go builds with [the highest version](https://go.dev/ref/mod#minimal-version-selection) that any module asks for.
   A newer `k8s.io/api` can break an older `client-go`: 0.37 dropped a package that the `client-go` of 0.36 [imports](https://github.com/kubernetes/client-go/blob/v0.36.3/kubernetes/scheme/register.go#L69).

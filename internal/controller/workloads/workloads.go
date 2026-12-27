@@ -468,10 +468,13 @@ func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 	out.known, out.issuers = true, plan.left(stored)
 	stepping := len(SteppingIssuers(out.issuers)) > 0
 	out.rollouts = rolloutsOf(in.deployments)
-	out.components = componentReports(cp, in.deployments, in.reduction)
+	out.components = componentReports(cp, in.deployments, in.reduction, in.issuers.now)
 	out.restarted = restarted(cp.Status.MemberRestore, in.deployments, in.issuers.now)
 	exits, look := p.exits(ctx, cp, in.deployments, memory, time.Now())
 	out.Again = consistency.Soonest(plan.requeue, pub.requeue, look)
+	for _, d := range in.deployments {
+		out.Again = consistency.Soonest(out.Again, endsIn(d, in.issuers.now))
+	}
 
 	if len(in.deployments) == len(components) && !exposed.missing {
 		found.Counted = new(availability(in.deployments, in.note, controllerManagerHeld(cp), exits))
@@ -511,7 +514,7 @@ func (p *Parts) deployments(cp *lodiav1alpha1.ControlPlane, in *inputs, plan *is
 		revision:    p.Revision,
 		endpoint:    endpoint,
 		hashes:      restartHashes(cp.Name, in.images, in.hashes, files.hashed),
-		restarts:    restarts(cp, in.deployments),
+		restarts:    restarts(cp, in.deployments, in.issuers.now),
 		defaults:    p.Resources,
 		issuers:     plan.render,
 		held:        !released,
@@ -730,7 +733,7 @@ func imagesOf(cp *lodiav1alpha1.ControlPlane) (versions.Images, string, string) 
 
 // deleteOptionalFiles waits until every replica runs a template that mounts none of them: one of an older template would not start without its file.
 func deleteOptionalFiles(ctx context.Context, cp *lodiav1alpha1.ControlPlane, pass *objectwrite.Pass, rendered []*corev1.ConfigMap, d *appsv1.Deployment) error {
-	if !updated(d) {
+	if !complete(d) {
 		return nil
 	}
 	var failed error
@@ -1297,7 +1300,7 @@ func (p *Parts) deployment(ctx context.Context, cp *lodiav1alpha1.ControlPlane, 
 }
 
 // componentReports starts from the previous reports, also for a Deployment that is gone.
-func componentReports(cp *lodiav1alpha1.ControlPlane, controlled map[string]*appsv1.Deployment, reduction *metav1.Time) *lodiav1alpha1.ComponentsStatus {
+func componentReports(cp *lodiav1alpha1.ControlPlane, controlled map[string]*appsv1.Deployment, reduction *metav1.Time, now time.Time) *lodiav1alpha1.ComponentsStatus {
 	var previous lodiav1alpha1.ComponentsStatus
 	if cp.Status.Components != nil {
 		previous = *cp.Status.Components
@@ -1305,7 +1308,7 @@ func componentReports(cp *lodiav1alpha1.ControlPlane, controlled map[string]*app
 	out := &lodiav1alpha1.ComponentsStatus{}
 	for _, component := range components {
 		d := controlled[component]
-		*slot(out, component) = rolledOut(d, component, *slot(&previous, component))
+		*slot(out, component) = rolledOut(d, component, *slot(&previous, component), now)
 		if component == apiServer {
 			out.APIServer.ClientTrustReductionTime = rolledOutFor(d, previous.APIServer.ClientTrustReductionTime, reduction)
 		}
@@ -1326,9 +1329,8 @@ func slot(c *lodiav1alpha1.ComponentsStatus, component string) *lodiav1alpha1.Co
 	return &c.Scheduler
 }
 
-// rolledOut reports the version once every replica runs the template.
-// Like `kubectl rollout status` it does not wait for old pods that still terminate.
-func rolledOut(d *appsv1.Deployment, component string, previous lodiav1alpha1.ComponentStatus) lodiav1alpha1.ComponentStatus {
+// rolledOut reports the version once no pod of an older template takes a new connection, since other parts follow the API server's (docs/decisions/upgrade-order.md).
+func rolledOut(d *appsv1.Deployment, component string, previous lodiav1alpha1.ComponentStatus, now time.Time) lodiav1alpha1.ComponentStatus {
 	if d == nil {
 		if previous.Version == "" {
 			return lodiav1alpha1.ComponentStatus{}
@@ -1337,15 +1339,10 @@ func rolledOut(d *appsv1.Deployment, component string, previous lodiav1alpha1.Co
 		return lodiav1alpha1.ComponentStatus{RolloutCount: none, Version: previous.Version}
 	}
 	status := lodiav1alpha1.ComponentStatus{RolloutCount: rolloutCount(d), Version: previous.Version}
-	if updated(d) {
+	if complete(d) && endsIn(d, now) == 0 {
 		status.Version = cmp.Or(imageVersion(d, component), previous.Version)
 	}
 	return status
-}
-
-func updated(d *appsv1.Deployment) bool {
-	count := rolloutCount(d)
-	return count.UpdatedReplicas != nil && *count.UpdatedReplicas == *count.DesiredReplicas
 }
 
 // rolledOutFor waits for the last older pod to be gone, since one that terminates still holds its connections.

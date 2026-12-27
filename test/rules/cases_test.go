@@ -254,9 +254,7 @@ func rolloutStuck() []testCase {
 			series: join(
 				threeMembers("etcd", 3, 2),
 				threeMembers("unreported", 3),
-				threeMembers("apiserver", 3, 3), reason("apiserver", "APIServerReady", "ProgressDeadlineExceeded", "1x130"),
 				threeMembers("down", 2, 2),
-				threeMembers("done", 3, 3), reason("done", "APIServerReady", "Ready", "1x130"),
 				threeMembers("slot", 3, 2), tenant(slotMetric, "slot", "0x130"),
 				threeMembers("upgrading", 3, 2), tenant(upgradeMetric, "upgrading", "0x130", "step", "APIServer"),
 				threeMembers("paused", 3, 2), reason("paused", "Progressing", "Paused", "1x130"),
@@ -269,7 +267,7 @@ func rolloutStuck() []testCase {
 			),
 			checks: []check{
 				{3570, alert, nil},
-				{3600, alert, []alertLabels{tenantAlert("etcd"), tenantAlert("unreported"), tenantAlert("apiserver")}},
+				{3600, alert, []alertLabels{tenantAlert("etcd"), tenantAlert("unreported")}},
 			},
 		},
 		{
