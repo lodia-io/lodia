@@ -6892,28 +6892,12 @@ tests:
         values: '3x130'
       - series: 'lodia_controlplane_datastore_replicas_ready{job="lodia",namespace="tenants",controlplane="unreported",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443"}'
         values: '3x130'
-      - series: 'lodia_controlplane_datastore_replicas{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443"}'
-        values: '3x130'
-      - series: 'lodia_controlplane_datastore_replicas_ready{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443"}'
-        values: '3x130'
-      - series: 'lodia_controlplane_datastore_replicas_updated{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443"}'
-        values: '3x130'
-      - series: 'lodia_controlplane_condition_reason{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="APIServerReady",reason="ProgressDeadlineExceeded"}'
-        values: '1x130'
       - series: 'lodia_controlplane_datastore_replicas{job="lodia",namespace="tenants",controlplane="down",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443"}'
         values: '3x130'
       - series: 'lodia_controlplane_datastore_replicas_ready{job="lodia",namespace="tenants",controlplane="down",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443"}'
         values: '2x130'
       - series: 'lodia_controlplane_datastore_replicas_updated{job="lodia",namespace="tenants",controlplane="down",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443"}'
         values: '2x130'
-      - series: 'lodia_controlplane_datastore_replicas{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443"}'
-        values: '3x130'
-      - series: 'lodia_controlplane_datastore_replicas_ready{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443"}'
-        values: '3x130'
-      - series: 'lodia_controlplane_datastore_replicas_updated{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443"}'
-        values: '3x130'
-      - series: 'lodia_controlplane_condition_reason{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="APIServerReady",reason="Ready"}'
-        values: '1x130'
       - series: 'lodia_controlplane_datastore_replicas{job="lodia",namespace="tenants",controlplane="slot",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443"}'
         values: '3x130'
       - series: 'lodia_controlplane_datastore_replicas_ready{job="lodia",namespace="tenants",controlplane="slot",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443"}'
@@ -7220,134 +7204,6 @@ tests:
         values: '1x520'
       - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="unreported",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Ready"}'
         values: '-86400x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="CertificatesReady",status="True"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="CertificatesReady",status="False"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="CertificatesReady",status="Unknown"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition_reason{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="CertificatesReady",reason="Issued"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="CertificatesReady"}'
-        values: '-86400x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AccessReady",status="True"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AccessReady",status="False"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AccessReady",status="Unknown"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition_reason{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AccessReady",reason="Bound"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AccessReady"}'
-        values: '-86400x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="CAValidityAcceptable",status="True"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="CAValidityAcceptable",status="False"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="CAValidityAcceptable",status="Unknown"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition_reason{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="CAValidityAcceptable",reason="Valid"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="CAValidityAcceptable"}'
-        values: '-86400x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="DatastoreReady",status="True"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="DatastoreReady",status="False"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="DatastoreReady",status="Unknown"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition_reason{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="DatastoreReady",reason="Ready"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="DatastoreReady"}'
-        values: '-86400x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="APIServerReady",status="True"}'
-        values: '1x130'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="APIServerReady",status="False"}'
-        values: '0x130'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="APIServerReady",status="Unknown"}'
-        values: '0x130'
-      - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="APIServerReady"}'
-        values: '-86400x130'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AddonsApplied",status="True"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AddonsApplied",status="False"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AddonsApplied",status="Unknown"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition_reason{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AddonsApplied",reason="Applied"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AddonsApplied"}'
-        values: '-86400x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AddonsAvailable",status="True"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AddonsAvailable",status="False"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AddonsAvailable",status="Unknown"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition_reason{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AddonsAvailable",reason="Available"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AddonsAvailable"}'
-        values: '-86400x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Reachable",status="True"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Reachable",status="False"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Reachable",status="Unknown"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition_reason{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Reachable",reason="Reachable"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Reachable"}'
-        values: '-86400x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="ControllersLeading",status="True"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="ControllersLeading",status="False"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="ControllersLeading",status="Unknown"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition_reason{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="ControllersLeading",reason="Leading"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="ControllersLeading"}'
-        values: '-86400x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="ControllerManagerHeld",status="True"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="ControllerManagerHeld",status="False"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="ControllerManagerHeld",status="Unknown"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition_reason{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="ControllerManagerHeld",reason="NotHeld"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="ControllerManagerHeld"}'
-        values: '-86400x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="BackupReady",status="True"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="BackupReady",status="False"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="BackupReady",status="Unknown"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition_reason{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="BackupReady",reason="BackupSucceeded"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="BackupReady"}'
-        values: '-86400x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Progressing",status="True"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Progressing",status="False"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Progressing",status="Unknown"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition_reason{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Progressing",reason="Idle"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Progressing"}'
-        values: '0x20 600x499'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Ready",status="True"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Ready",status="False"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Ready",status="Unknown"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition_reason{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Ready",reason="Ready"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="apiserver",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Ready"}'
-        values: '-86400x520'
       - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="down",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="CertificatesReady",status="True"}'
         values: '1x520'
       - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="down",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="CertificatesReady",status="False"}'
@@ -7477,134 +7333,6 @@ tests:
       - series: 'lodia_controlplane_condition_reason{job="lodia",namespace="tenants",controlplane="down",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Ready",reason="Ready"}'
         values: '1x520'
       - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="down",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Ready"}'
-        values: '-86400x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="CertificatesReady",status="True"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="CertificatesReady",status="False"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="CertificatesReady",status="Unknown"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition_reason{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="CertificatesReady",reason="Issued"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="CertificatesReady"}'
-        values: '-86400x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AccessReady",status="True"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AccessReady",status="False"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AccessReady",status="Unknown"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition_reason{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AccessReady",reason="Bound"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AccessReady"}'
-        values: '-86400x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="CAValidityAcceptable",status="True"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="CAValidityAcceptable",status="False"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="CAValidityAcceptable",status="Unknown"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition_reason{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="CAValidityAcceptable",reason="Valid"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="CAValidityAcceptable"}'
-        values: '-86400x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="DatastoreReady",status="True"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="DatastoreReady",status="False"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="DatastoreReady",status="Unknown"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition_reason{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="DatastoreReady",reason="Ready"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="DatastoreReady"}'
-        values: '-86400x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="APIServerReady",status="True"}'
-        values: '1x130'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="APIServerReady",status="False"}'
-        values: '0x130'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="APIServerReady",status="Unknown"}'
-        values: '0x130'
-      - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="APIServerReady"}'
-        values: '-86400x130'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AddonsApplied",status="True"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AddonsApplied",status="False"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AddonsApplied",status="Unknown"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition_reason{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AddonsApplied",reason="Applied"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AddonsApplied"}'
-        values: '-86400x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AddonsAvailable",status="True"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AddonsAvailable",status="False"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AddonsAvailable",status="Unknown"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition_reason{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AddonsAvailable",reason="Available"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="AddonsAvailable"}'
-        values: '-86400x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Reachable",status="True"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Reachable",status="False"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Reachable",status="Unknown"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition_reason{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Reachable",reason="Reachable"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Reachable"}'
-        values: '-86400x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="ControllersLeading",status="True"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="ControllersLeading",status="False"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="ControllersLeading",status="Unknown"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition_reason{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="ControllersLeading",reason="Leading"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="ControllersLeading"}'
-        values: '-86400x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="ControllerManagerHeld",status="True"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="ControllerManagerHeld",status="False"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="ControllerManagerHeld",status="Unknown"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition_reason{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="ControllerManagerHeld",reason="NotHeld"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="ControllerManagerHeld"}'
-        values: '-86400x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="BackupReady",status="True"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="BackupReady",status="False"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="BackupReady",status="Unknown"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition_reason{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="BackupReady",reason="BackupSucceeded"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="BackupReady"}'
-        values: '-86400x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Progressing",status="True"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Progressing",status="False"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Progressing",status="Unknown"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition_reason{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Progressing",reason="Idle"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Progressing"}'
-        values: '0x20 600x499'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Ready",status="True"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Ready",status="False"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Ready",status="Unknown"}'
-        values: '0x520'
-      - series: 'lodia_controlplane_condition_reason{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Ready",reason="Ready"}'
-        values: '1x520'
-      - series: 'lodia_controlplane_condition_last_transition_timestamp_seconds{job="lodia",namespace="tenants",controlplane="done",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="Ready"}'
         values: '-86400x520'
       - series: 'lodia_controlplane_condition{job="lodia",namespace="tenants",controlplane="slot",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443",type="CertificatesReady",status="True"}'
         values: '1x520'
@@ -8256,7 +7984,7 @@ tests:
         exp_alerts:
           - exp_labels:
               container: lodia
-              controlplane: apiserver
+              controlplane: etcd
               endpoint: metrics
               job: lodia
               namespace: tenants
@@ -8264,18 +7992,7 @@ tests:
               severity: warning
             exp_annotations: &a21
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiarolloutstuck'
-              summary: 'A roll of ControlPlane tenants/apiserver''s etcd or of a component''s Deployment, or a change it rolls outside a slot, has not finished for an hour.'
-          - exp_labels:
-              container: lodia
-              controlplane: etcd
-              endpoint: metrics
-              job: lodia
-              namespace: tenants
-              service: lodia-metrics
-              severity: warning
-            exp_annotations: &a22
-              runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiarolloutstuck'
-              summary: 'A roll of ControlPlane tenants/etcd''s etcd or of a component''s Deployment, or a change it rolls outside a slot, has not finished for an hour.'
+              summary: 'A roll of ControlPlane tenants/etcd''s etcd, or a change it rolls outside a slot, has not finished for an hour.'
           - exp_labels:
               container: lodia
               controlplane: unreported
@@ -8284,9 +8001,9 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a23
+            exp_annotations: &a22
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiarolloutstuck'
-              summary: 'A roll of ControlPlane tenants/unreported''s etcd or of a component''s Deployment, or a change it rolls outside a slot, has not finished for an hour.'
+              summary: 'A roll of ControlPlane tenants/unreported''s etcd, or a change it rolls outside a slot, has not finished for an hour.'
 
   - name: 'LodiaRolloutStuck on Progressing rolling an hour outside a slot'
     interval: 30s
@@ -9091,9 +8808,9 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a24
+            exp_annotations: &a23
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiarolloutstuck'
-              summary: 'A roll of ControlPlane tenants/lagging''s etcd or of a component''s Deployment, or a change it rolls outside a slot, has not finished for an hour.'
+              summary: 'A roll of ControlPlane tenants/lagging''s etcd, or a change it rolls outside a slot, has not finished for an hour.'
           - exp_labels:
               container: lodia
               controlplane: rolling
@@ -9102,9 +8819,9 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a25
+            exp_annotations: &a24
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiarolloutstuck'
-              summary: 'A roll of ControlPlane tenants/rolling''s etcd or of a component''s Deployment, or a change it rolls outside a slot, has not finished for an hour.'
+              summary: 'A roll of ControlPlane tenants/rolling''s etcd, or a change it rolls outside a slot, has not finished for an hour.'
 
   - name: 'LodiaRolloutStuck through a switch of Progressing between its two rolling reasons'
     interval: 30s
@@ -9127,9 +8844,9 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a26
+            exp_annotations: &a25
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiarolloutstuck'
-              summary: 'A roll of ControlPlane tenants/switching''s etcd or of a component''s Deployment, or a change it rolls outside a slot, has not finished for an hour.'
+              summary: 'A roll of ControlPlane tenants/switching''s etcd, or a change it rolls outside a slot, has not finished for an hour.'
 
   - name: 'LodiaRolloutStuck fires throughout a failover'
     interval: 30s
@@ -9154,9 +8871,9 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a27
+            exp_annotations: &a26
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiarolloutstuck'
-              summary: 'A roll of ControlPlane tenants/a''s etcd or of a component''s Deployment, or a change it rolls outside a slot, has not finished for an hour.'
+              summary: 'A roll of ControlPlane tenants/a''s etcd, or a change it rolls outside a slot, has not finished for an hour.'
       - eval_time: 1h30s
         alertname: LodiaRolloutStuck
         exp_alerts:
@@ -9168,7 +8885,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a27
+            exp_annotations: *a26
       - eval_time: 1h3m30s
         alertname: LodiaRolloutStuck
         exp_alerts:
@@ -9180,7 +8897,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a27
+            exp_annotations: *a26
       - eval_time: 1h4m
         alertname: LodiaRolloutStuck
         exp_alerts:
@@ -9192,7 +8909,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a27
+            exp_annotations: *a26
 
   - name: 'LodiaCertificateExpiring on each side of 14 days, also while paused or not Ready'
     interval: 30s
@@ -10003,7 +9720,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a28
+            exp_annotations: &a27
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiacertificateexpiring'
               summary: 'A certificate of ControlPlane tenants/expiring expires within 14 days.'
           - exp_labels:
@@ -10014,7 +9731,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a29
+            exp_annotations: &a28
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiacertificateexpiring'
               summary: 'A certificate of ControlPlane tenants/paused expires within 14 days.'
           - exp_labels:
@@ -10025,7 +9742,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a30
+            exp_annotations: &a29
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiacertificateexpiring'
               summary: 'A certificate of ControlPlane tenants/unready expires within 14 days.'
 
@@ -10048,7 +9765,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a31
+            exp_annotations: &a30
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiacertificateexpiring'
               summary: 'A certificate of ControlPlane tenants/a expires within 14 days.'
       - eval_time: 1h30s
@@ -10062,7 +9779,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a31
+            exp_annotations: *a30
       - eval_time: 1h3m30s
         alertname: LodiaCertificateExpiring
         exp_alerts:
@@ -10074,7 +9791,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a31
+            exp_annotations: *a30
       - eval_time: 1h4m
         alertname: LodiaCertificateExpiring
         exp_alerts:
@@ -10086,7 +9803,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a31
+            exp_annotations: *a30
 
   - name: 'LodiaCAExpiring at its for, and never while paused'
     interval: 30s
@@ -10755,7 +10472,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a32
+            exp_annotations: &a31
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiacaexpiring'
               summary: 'A CA of ControlPlane tenants/expiring is in its last year.'
 
@@ -10778,7 +10495,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a33
+            exp_annotations: &a32
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiacaexpiring'
               summary: 'A CA of ControlPlane tenants/a is in its last year.'
       - eval_time: 1h30s
@@ -10792,7 +10509,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a33
+            exp_annotations: *a32
       - eval_time: 1h3m30s
         alertname: LodiaCAExpiring
         exp_alerts:
@@ -10804,7 +10521,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a33
+            exp_annotations: *a32
       - eval_time: 1h4m
         alertname: LodiaCAExpiring
         exp_alerts:
@@ -10816,7 +10533,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a33
+            exp_annotations: *a32
 
   - name: 'LodiaBackupNotReady for a late snapshot and for a failed restore, and its exclusions'
     interval: 30s
@@ -12135,7 +11852,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a34
+            exp_annotations: &a33
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiabackupnotready'
               summary: 'The snapshots of ControlPlane tenants/broken stopped arriving, or do not restore.'
           - exp_labels:
@@ -12146,7 +11863,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a35
+            exp_annotations: &a34
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiabackupnotready'
               summary: 'The snapshots of ControlPlane tenants/late stopped arriving, or do not restore.'
 
@@ -12171,7 +11888,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a36
+            exp_annotations: &a35
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiabackupnotready'
               summary: 'The snapshots of ControlPlane tenants/a stopped arriving, or do not restore.'
 
@@ -12194,7 +11911,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a36
+            exp_annotations: *a35
       - eval_time: 30m30s
         alertname: LodiaBackupNotReady
         exp_alerts:
@@ -12206,7 +11923,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a36
+            exp_annotations: *a35
       - eval_time: 33m30s
         alertname: LodiaBackupNotReady
         exp_alerts:
@@ -12218,7 +11935,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a36
+            exp_annotations: *a35
       - eval_time: 34m
         alertname: LodiaBackupNotReady
         exp_alerts:
@@ -12230,7 +11947,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a36
+            exp_annotations: *a35
 
   - name: 'LodiaEtcdSpaceNearQuota on each side of 80%'
     interval: 30s
@@ -12517,7 +12234,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a37
+            exp_annotations: &a36
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdspacenearquota'
               summary: 'The etcd of ControlPlane tenants/near is above 80% of its quota.'
 
@@ -12544,7 +12261,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a38
+            exp_annotations: &a37
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdspacenearquota'
               summary: 'The etcd of ControlPlane tenants/a is above 80% of its quota.'
       - eval_time: 15m30s
@@ -12558,7 +12275,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a38
+            exp_annotations: *a37
       - eval_time: 18m30s
         alertname: LodiaEtcdSpaceNearQuota
         exp_alerts:
@@ -12570,7 +12287,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a38
+            exp_annotations: *a37
       - eval_time: 19m
         alertname: LodiaEtcdSpaceNearQuota
         exp_alerts:
@@ -12582,7 +12299,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a38
+            exp_annotations: *a37
 
   - name: 'LodiaEtcdNoLeader on two samples and never on one'
     interval: 30s
@@ -13129,7 +12846,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: &a39
+            exp_annotations: &a38
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdnoleader'
               summary: 'The etcd of ControlPlane tenants/two has had no leader in two samples.'
       - eval_time: 1m30s
@@ -13143,7 +12860,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: *a39
+            exp_annotations: *a38
 
   - name: 'LodiaEtcdNoLeader fires throughout a failover'
     interval: 30s
@@ -13164,7 +12881,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: &a40
+            exp_annotations: &a39
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdnoleader'
               summary: 'The etcd of ControlPlane tenants/a has had no leader in two samples.'
       - eval_time: 5m30s
@@ -13178,7 +12895,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: *a40
+            exp_annotations: *a39
       - eval_time: 8m30s
         alertname: LodiaEtcdNoLeader
         exp_alerts:
@@ -13190,7 +12907,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: *a40
+            exp_annotations: *a39
       - eval_time: 9m
         alertname: LodiaEtcdNoLeader
         exp_alerts:
@@ -13202,7 +12919,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: *a40
+            exp_annotations: *a39
 
   - name: 'LodiaEtcdAlarm on two samples and never on one'
     interval: 30s
@@ -13486,7 +13203,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: &a41
+            exp_annotations: &a40
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdalarm'
               summary: 'The etcd of ControlPlane tenants/two has armed NOSPACE.'
 
@@ -13510,7 +13227,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: &a42
+            exp_annotations: &a41
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdalarm'
               summary: 'The etcd of ControlPlane tenants/a has armed NOSPACE.'
       - eval_time: 5m30s
@@ -13525,7 +13242,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: *a42
+            exp_annotations: *a41
       - eval_time: 8m30s
         alertname: LodiaEtcdAlarm
         exp_alerts:
@@ -13538,7 +13255,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: *a42
+            exp_annotations: *a41
       - eval_time: 9m
         alertname: LodiaEtcdAlarm
         exp_alerts:
@@ -13551,7 +13268,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: *a42
+            exp_annotations: *a41
 
   - name: 'LodiaEtcdMemberRestored for 24 hours and 4 minutes after its record, also while paused, never while deleting or without a record'
     interval: 30s
@@ -14227,7 +13944,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a43
+            exp_annotations: &a42
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdmemberrestored'
               summary: 'A member of the etcd of ControlPlane tenants/paused was restored from the store''s snapshots: the writes after the last snapshot are lost.'
           - exp_labels:
@@ -14239,7 +13956,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a44
+            exp_annotations: &a43
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdmemberrestored'
               summary: 'A member of the etcd of ControlPlane tenants/restored was restored from the store''s snapshots: the writes after the last snapshot are lost.'
       - eval_time: 23h59m30s
@@ -14254,7 +13971,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a43
+            exp_annotations: *a42
           - exp_labels:
               container: lodia
               controlplane: restored
@@ -14264,7 +13981,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a44
+            exp_annotations: *a43
       - eval_time: 24h3m30s
         alertname: LodiaEtcdMemberRestored
         exp_alerts:
@@ -14277,7 +13994,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a43
+            exp_annotations: *a42
           - exp_labels:
               container: lodia
               controlplane: restored
@@ -14287,7 +14004,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a44
+            exp_annotations: *a43
       - eval_time: 24h4m
         alertname: LodiaEtcdMemberRestored
 
@@ -14439,7 +14156,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a45
+            exp_annotations: &a44
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdmemberrestored'
               summary: 'A member of the etcd of ControlPlane tenants/again was restored from the store''s snapshots: the writes after the last snapshot are lost.'
       - eval_time: 36h3m30s
@@ -14454,7 +14171,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a45
+            exp_annotations: *a44
       - eval_time: 36h4m
         alertname: LodiaEtcdMemberRestored
 
@@ -14608,7 +14325,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a46
+            exp_annotations: &a45
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdmemberrestored'
               summary: 'A member of the etcd of ControlPlane tenants/changed was restored from the store''s snapshots: the writes after the last snapshot are lost.'
       - eval_time: 1h
@@ -14625,7 +14342,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a46
+            exp_annotations: *a45
       - eval_time: 1h30s
         alertname: LodiaEtcdMemberStartedEmpty
         exp_alerts:
@@ -14638,7 +14355,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: &a47
+            exp_annotations: &a46
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdmemberstartedempty'
               summary: 'A member of the etcd of ControlPlane tenants/changed started empty: every write of the tenant''s cluster is lost.'
       - eval_time: 1h4m
@@ -14653,7 +14370,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a46
+            exp_annotations: *a45
       - eval_time: 1h4m30s
         alertname: LodiaEtcdMemberRestored
       - eval_time: 1h4m30s
@@ -14668,7 +14385,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: *a47
+            exp_annotations: *a46
 
   - name: 'LodiaEtcdMemberRestored fires throughout a failover'
     interval: 30s
@@ -14690,7 +14407,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a48
+            exp_annotations: &a47
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdmemberrestored'
               summary: 'A member of the etcd of ControlPlane tenants/a was restored from the store''s snapshots: the writes after the last snapshot are lost.'
       - eval_time: 15m30s
@@ -14705,7 +14422,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a48
+            exp_annotations: *a47
       - eval_time: 18m30s
         alertname: LodiaEtcdMemberRestored
         exp_alerts:
@@ -14718,7 +14435,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a48
+            exp_annotations: *a47
       - eval_time: 19m
         alertname: LodiaEtcdMemberRestored
         exp_alerts:
@@ -14731,7 +14448,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a48
+            exp_annotations: *a47
 
   - name: 'LodiaEtcdMemberStartedEmpty for 24 hours and 4 minutes after its record, also while paused, never while deleting or without a record'
     interval: 30s
@@ -15407,7 +15124,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: &a49
+            exp_annotations: &a48
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdmemberstartedempty'
               summary: 'A member of the etcd of ControlPlane tenants/paused started empty: every write of the tenant''s cluster is lost.'
           - exp_labels:
@@ -15419,7 +15136,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: &a50
+            exp_annotations: &a49
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdmemberstartedempty'
               summary: 'A member of the etcd of ControlPlane tenants/restored started empty: every write of the tenant''s cluster is lost.'
       - eval_time: 23h59m30s
@@ -15434,7 +15151,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: *a49
+            exp_annotations: *a48
           - exp_labels:
               container: lodia
               controlplane: restored
@@ -15444,7 +15161,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: *a50
+            exp_annotations: *a49
       - eval_time: 24h3m30s
         alertname: LodiaEtcdMemberStartedEmpty
         exp_alerts:
@@ -15457,7 +15174,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: *a49
+            exp_annotations: *a48
           - exp_labels:
               container: lodia
               controlplane: restored
@@ -15467,7 +15184,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: *a50
+            exp_annotations: *a49
       - eval_time: 24h4m
         alertname: LodiaEtcdMemberStartedEmpty
 
@@ -15619,7 +15336,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: &a51
+            exp_annotations: &a50
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdmemberstartedempty'
               summary: 'A member of the etcd of ControlPlane tenants/again started empty: every write of the tenant''s cluster is lost.'
       - eval_time: 36h3m30s
@@ -15634,7 +15351,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: *a51
+            exp_annotations: *a50
       - eval_time: 36h4m
         alertname: LodiaEtcdMemberStartedEmpty
 
@@ -15788,7 +15505,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: *a47
+            exp_annotations: *a46
       - eval_time: 1h
         alertname: LodiaEtcdMemberRestored
       - eval_time: 1h30s
@@ -15803,7 +15520,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: *a47
+            exp_annotations: *a46
       - eval_time: 1h30s
         alertname: LodiaEtcdMemberRestored
         exp_alerts:
@@ -15816,7 +15533,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a46
+            exp_annotations: *a45
       - eval_time: 1h4m
         alertname: LodiaEtcdMemberStartedEmpty
         exp_alerts:
@@ -15829,7 +15546,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: *a47
+            exp_annotations: *a46
       - eval_time: 1h4m30s
         alertname: LodiaEtcdMemberStartedEmpty
       - eval_time: 1h4m30s
@@ -15844,7 +15561,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a46
+            exp_annotations: *a45
 
   - name: 'LodiaEtcdMemberStartedEmpty fires throughout a failover'
     interval: 30s
@@ -15866,7 +15583,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: &a52
+            exp_annotations: &a51
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdmemberstartedempty'
               summary: 'A member of the etcd of ControlPlane tenants/a started empty: every write of the tenant''s cluster is lost.'
       - eval_time: 15m30s
@@ -15881,7 +15598,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: *a52
+            exp_annotations: *a51
       - eval_time: 18m30s
         alertname: LodiaEtcdMemberStartedEmpty
         exp_alerts:
@@ -15894,7 +15611,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: *a52
+            exp_annotations: *a51
       - eval_time: 19m
         alertname: LodiaEtcdMemberStartedEmpty
         exp_alerts:
@@ -15907,7 +15624,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: *a52
+            exp_annotations: *a51
 
   - name: 'LodiaControllerManagerHeld at its for, and never while paused'
     interval: 30s
@@ -16576,7 +16293,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: &a53
+            exp_annotations: &a52
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiacontrollermanagerheld'
               summary: 'Lodia has held the controller manager of ControlPlane tenants/held for 15 minutes, since most of its nodes are silent.'
 
@@ -16599,7 +16316,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: &a54
+            exp_annotations: &a53
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiacontrollermanagerheld'
               summary: 'Lodia has held the controller manager of ControlPlane tenants/a for 15 minutes, since most of its nodes are silent.'
       - eval_time: 15m30s
@@ -16613,7 +16330,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: *a54
+            exp_annotations: *a53
       - eval_time: 18m30s
         alertname: LodiaControllerManagerHeld
         exp_alerts:
@@ -16625,7 +16342,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: *a54
+            exp_annotations: *a53
       - eval_time: 19m
         alertname: LodiaControllerManagerHeld
         exp_alerts:
@@ -16637,7 +16354,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: *a54
+            exp_annotations: *a53
 
   - name: 'LodiaControllerManagerHoldBlocked at its for, and never while paused'
     interval: 30s
@@ -17306,7 +17023,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: &a55
+            exp_annotations: &a54
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiacontrollermanagerholdblocked'
               summary: 'Most nodes of ControlPlane tenants/blocked are silent, and Lodia cannot hold its controller manager.'
 
@@ -17329,7 +17046,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: &a56
+            exp_annotations: &a55
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiacontrollermanagerholdblocked'
               summary: 'Most nodes of ControlPlane tenants/a are silent, and Lodia cannot hold its controller manager.'
       - eval_time: 5m30s
@@ -17343,7 +17060,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: *a56
+            exp_annotations: *a55
       - eval_time: 8m30s
         alertname: LodiaControllerManagerHoldBlocked
         exp_alerts:
@@ -17355,7 +17072,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: *a56
+            exp_annotations: *a55
       - eval_time: 9m
         alertname: LodiaControllerManagerHoldBlocked
         exp_alerts:
@@ -17367,7 +17084,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: critical
-            exp_annotations: *a56
+            exp_annotations: *a55
 
   - name: 'LodiaUpgradeFailed at once, on either failure'
     interval: 30s
@@ -18034,7 +17751,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a57
+            exp_annotations: &a56
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaupgradefailed'
               summary: 'A change of ControlPlane tenants/failed failed, or a refusal stands on it.'
           - exp_labels:
@@ -18045,7 +17762,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a58
+            exp_annotations: &a57
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaupgradefailed'
               summary: 'A change of ControlPlane tenants/maintenance failed, or a refusal stands on it.'
 
@@ -18584,7 +18301,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a59
+            exp_annotations: &a58
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaupgradefailed'
               summary: 'A change of ControlPlane tenants/before-hold failed, or a refusal stands on it.'
           - exp_labels:
@@ -18595,7 +18312,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a60
+            exp_annotations: &a59
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaupgradefailed'
               summary: 'A change of ControlPlane tenants/held-class failed, or a refusal stands on it.'
           - exp_labels:
@@ -18606,7 +18323,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a61
+            exp_annotations: &a60
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaupgradefailed'
               summary: 'A change of ControlPlane tenants/refused failed, or a refusal stands on it.'
 
@@ -18629,7 +18346,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a62
+            exp_annotations: &a61
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaupgradefailed'
               summary: 'A change of ControlPlane tenants/a failed, or a refusal stands on it.'
       - eval_time: 5m30s
@@ -18643,7 +18360,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a62
+            exp_annotations: *a61
       - eval_time: 8m30s
         alertname: LodiaUpgradeFailed
         exp_alerts:
@@ -18655,7 +18372,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a62
+            exp_annotations: *a61
       - eval_time: 9m
         alertname: LodiaUpgradeFailed
         exp_alerts:
@@ -18667,7 +18384,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a62
+            exp_annotations: *a61
 
   - name: 'LodiaUpgradeStalled past 2 hours, across a step, and its exclusions'
     interval: 30s
@@ -19480,7 +19197,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a63
+            exp_annotations: &a62
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaupgradestalled'
               summary: 'The upgrade of ControlPlane tenants/stalled started more than 2 hours ago and has neither ended nor failed.'
       - eval_time: 2h5m
@@ -19494,7 +19211,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a63
+            exp_annotations: *a62
 
   - name: 'LodiaUpgradeStalled fires throughout a failover'
     interval: 30s
@@ -19515,7 +19232,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a64
+            exp_annotations: &a63
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaupgradestalled'
               summary: 'The upgrade of ControlPlane tenants/a started more than 2 hours ago and has neither ended nor failed.'
       - eval_time: 2h5m30s
@@ -19529,7 +19246,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a64
+            exp_annotations: *a63
       - eval_time: 2h8m30s
         alertname: LodiaUpgradeStalled
         exp_alerts:
@@ -19541,7 +19258,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a64
+            exp_annotations: *a63
       - eval_time: 2h9m
         alertname: LodiaUpgradeStalled
         exp_alerts:
@@ -19553,7 +19270,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a64
+            exp_annotations: *a63
 
   - name: 'LodiaMaintenanceHalted at N = 2 fires on MaintenanceFailed and Unsupported'
     interval: 30s
@@ -19966,7 +19683,7 @@ tests:
               job: lodia
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a65
+            exp_annotations: &a64
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiamaintenancehalted'
               summary: 'Tenants that wait for a person hold every slot of the fleet, so no change Lodia starts rolls.'
 
@@ -20251,7 +19968,7 @@ tests:
               job: lodia
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a65
+            exp_annotations: *a64
 
   - name: 'LodiaMaintenanceHalted at N = 2 stays silent on MaintenanceFailed and Maintaining'
     interval: 30s
@@ -21109,7 +20826,7 @@ tests:
               job: lodia
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a65
+            exp_annotations: *a64
       - eval_time: 15m30s
         alertname: LodiaMaintenanceHalted
         exp_alerts:
@@ -21119,7 +20836,7 @@ tests:
               job: lodia
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a65
+            exp_annotations: *a64
       - eval_time: 18m30s
         alertname: LodiaMaintenanceHalted
         exp_alerts:
@@ -21129,7 +20846,7 @@ tests:
               job: lodia
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a65
+            exp_annotations: *a64
       - eval_time: 19m
         alertname: LodiaMaintenanceHalted
         exp_alerts:
@@ -21139,7 +20856,7 @@ tests:
               job: lodia
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a65
+            exp_annotations: *a64
 
   - name: 'LodiaMaintenanceSlotHeldLong past an hour, but for MaintenanceFailed'
     interval: 30s
@@ -21818,7 +21535,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a66
+            exp_annotations: &a65
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiamaintenanceslotheldlong'
               summary: 'ControlPlane tenants/maintaining has held a slot of the fleet for more than an hour.'
           - exp_labels:
@@ -21829,7 +21546,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a67
+            exp_annotations: &a66
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiamaintenanceslotheldlong'
               summary: 'ControlPlane tenants/paused has held a slot of the fleet for more than an hour.'
           - exp_labels:
@@ -21840,7 +21557,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a68
+            exp_annotations: &a67
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiamaintenanceslotheldlong'
               summary: 'ControlPlane tenants/unsupported has held a slot of the fleet for more than an hour.'
 
@@ -21863,7 +21580,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a69
+            exp_annotations: &a68
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiamaintenanceslotheldlong'
               summary: 'ControlPlane tenants/a has held a slot of the fleet for more than an hour.'
       - eval_time: 1h5m30s
@@ -21877,7 +21594,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a69
+            exp_annotations: *a68
       - eval_time: 1h8m30s
         alertname: LodiaMaintenanceSlotHeldLong
         exp_alerts:
@@ -21889,7 +21606,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a69
+            exp_annotations: *a68
       - eval_time: 1h9m
         alertname: LodiaMaintenanceSlotHeldLong
         exp_alerts:
@@ -21901,7 +21618,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a69
+            exp_annotations: *a68
 
   - name: 'LodiaReconcileErrors on each side of 5%, and without reconciles'
     interval: 30s
@@ -21938,7 +21655,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a70
+            exp_annotations: &a69
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiareconcileerrors'
               summary: 'More than 5% of the reconciles of Lodia''s controller controlplane failed over 15 minutes.'
       - eval_time: 25m
@@ -21952,7 +21669,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a70
+            exp_annotations: *a69
 
   - name: 'LodiaReconcileErrors reads 15 minutes of reconciles'
     interval: 30s
@@ -21977,7 +21694,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a70
+            exp_annotations: *a69
 
   - name: 'LodiaReconcileErrors fires throughout a failover'
     interval: 30s
@@ -22006,7 +21723,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a70
+            exp_annotations: *a69
       - eval_time: 20m
         alertname: LodiaReconcileErrors
         exp_alerts:
@@ -22018,7 +21735,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a70
+            exp_annotations: *a69
       - eval_time: 20m30s
         alertname: LodiaReconcileErrors
         exp_alerts:
@@ -22030,7 +21747,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a70
+            exp_annotations: *a69
       - eval_time: 23m30s
         alertname: LodiaReconcileErrors
         exp_alerts:
@@ -22042,7 +21759,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a70
+            exp_annotations: *a69
       - eval_time: 24m
         alertname: LodiaReconcileErrors
         exp_alerts:
@@ -22054,7 +21771,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a70
+            exp_annotations: *a69
       - eval_time: 30m
         alertname: LodiaReconcileErrors
         exp_alerts:
@@ -22066,7 +21783,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a70
+            exp_annotations: *a69
 
   - name: 'LodiaCacheBehind above 300 seconds in one of two pods, and for 4 minutes after that pod is gone'
     interval: 30s
@@ -22088,7 +21805,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: critical
-            exp_annotations: &a71
+            exp_annotations: &a70
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiacachebehind'
               summary: 'For more than 5 minutes Lodia''s cache has been behind its own writes, or Lodia could not list a kind at its start, so clusters wait.'
       - eval_time: 10m
@@ -22101,7 +21818,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: critical
-            exp_annotations: *a71
+            exp_annotations: *a70
       - eval_time: 10m30s
         alertname: LodiaCacheBehind
 
@@ -22129,7 +21846,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a72
+            exp_annotations: &a71
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiahealthsamplinglate'
               summary: 'A pass of health-nodes started more than 10 seconds after its due time in the last 10 minutes.'
       - eval_time: 14m
@@ -22142,7 +21859,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a72
+            exp_annotations: *a71
       - eval_time: 18m
         alertname: LodiaHealthSamplingLate
         exp_alerts:
@@ -22153,7 +21870,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a72
+            exp_annotations: *a71
       - eval_time: 30m
         alertname: LodiaHealthSamplingLate
 
@@ -22235,7 +21952,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a72
+            exp_annotations: *a71
       - eval_time: 6m30s
         alertname: LodiaHealthSamplingLate
         exp_alerts:
@@ -22246,7 +21963,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a72
+            exp_annotations: *a71
       - eval_time: 7m
         alertname: LodiaHealthSamplingLate
         exp_alerts:
@@ -22257,7 +21974,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a72
+            exp_annotations: *a71
       - eval_time: 9m30s
         alertname: LodiaHealthSamplingLate
         exp_alerts:
@@ -22268,7 +21985,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a72
+            exp_annotations: *a71
       - eval_time: 10m
         alertname: LodiaHealthSamplingLate
         exp_alerts:
@@ -22279,7 +21996,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a72
+            exp_annotations: *a71
       - eval_time: 11m
         alertname: LodiaHealthSamplingLate
         exp_alerts:
@@ -22290,7 +22007,7 @@ tests:
               namespace: lodia-system
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a72
+            exp_annotations: *a71
 
   - name: 'LodiaKubernetesEndOfSupport on each side of 30 days, past the date, also while paused or not Ready'
     interval: 30s
@@ -23365,7 +23082,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a73
+            exp_annotations: &a72
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiakubernetesendofsupport'
               summary: 'The Kubernetes minor of ControlPlane tenants/near reaches its end of support within 30 days, or has reached it.'
           - exp_labels:
@@ -23376,7 +23093,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a74
+            exp_annotations: &a73
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiakubernetesendofsupport'
               summary: 'The Kubernetes minor of ControlPlane tenants/past reaches its end of support within 30 days, or has reached it.'
           - exp_labels:
@@ -23387,7 +23104,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a75
+            exp_annotations: &a74
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiakubernetesendofsupport'
               summary: 'The Kubernetes minor of ControlPlane tenants/paused reaches its end of support within 30 days, or has reached it.'
           - exp_labels:
@@ -23398,7 +23115,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a76
+            exp_annotations: &a75
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiakubernetesendofsupport'
               summary: 'The Kubernetes minor of ControlPlane tenants/unready reaches its end of support within 30 days, or has reached it.'
       - eval_time: 2h
@@ -23412,7 +23129,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a73
+            exp_annotations: *a72
           - exp_labels:
               container: lodia
               controlplane: past
@@ -23421,7 +23138,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a74
+            exp_annotations: *a73
           - exp_labels:
               container: lodia
               controlplane: paused
@@ -23430,7 +23147,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a75
+            exp_annotations: *a74
           - exp_labels:
               container: lodia
               controlplane: unready
@@ -23439,7 +23156,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a76
+            exp_annotations: *a75
       - eval_time: 2h30s
         alertname: LodiaKubernetesEndOfSupport
         exp_alerts:
@@ -23451,7 +23168,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a77
+            exp_annotations: &a76
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiakubernetesendofsupport'
               summary: 'The Kubernetes minor of ControlPlane tenants/crossing reaches its end of support within 30 days, or has reached it.'
           - exp_labels:
@@ -23462,7 +23179,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a73
+            exp_annotations: *a72
           - exp_labels:
               container: lodia
               controlplane: past
@@ -23471,7 +23188,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a74
+            exp_annotations: *a73
           - exp_labels:
               container: lodia
               controlplane: paused
@@ -23480,7 +23197,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a75
+            exp_annotations: *a74
           - exp_labels:
               container: lodia
               controlplane: unready
@@ -23489,7 +23206,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a76
+            exp_annotations: *a75
 
   - name: 'LodiaKubernetesEndOfSupport fires throughout a failover'
     interval: 30s
@@ -23510,7 +23227,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: &a78
+            exp_annotations: &a77
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiakubernetesendofsupport'
               summary: 'The Kubernetes minor of ControlPlane tenants/a reaches its end of support within 30 days, or has reached it.'
       - eval_time: 1h30s
@@ -23524,7 +23241,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a78
+            exp_annotations: *a77
       - eval_time: 1h3m30s
         alertname: LodiaKubernetesEndOfSupport
         exp_alerts:
@@ -23536,7 +23253,7 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a78
+            exp_annotations: *a77
       - eval_time: 1h4m
         alertname: LodiaKubernetesEndOfSupport
         exp_alerts:
@@ -23548,4 +23265,4 @@ tests:
               namespace: tenants
               service: lodia-metrics
               severity: warning
-            exp_annotations: *a78
+            exp_annotations: *a77

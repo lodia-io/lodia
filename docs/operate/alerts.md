@@ -123,9 +123,8 @@ After a pause of over two days it can fire until then.
 ### LodiaUpgradeFailed
 
 Warning, at once.
-A change has stopped, or something is refused.
-The message of `Progressing` says why.
-See [An upgrade is stuck](../runbooks/stuck-upgrade.md).
+`Progressing` says what stopped or is refused.
+See [the runbook](../runbooks/stuck-upgrade.md) or, after an edit, [A pod does not start](troubleshooting.md#a-pod-does-not-start).
 
 ### LodiaUpgradeStalled
 
