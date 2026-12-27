@@ -474,35 +474,41 @@ func (u *watchedUpgrade) observe(cp *lodiav1alpha1.ControlPlane) {
 
 func (u *watchedUpgrade) observeImage(ctx context.Context, k8s client.Client, key client.ObjectKey, d *appsv1.Deployment) {
 	component := d.Labels[lodiav1alpha1.ComponentLabel]
-	i := slices.IndexFunc(d.Spec.Template.Spec.Containers, func(c corev1.Container) bool { return c.Name == component })
-	if i < 0 {
+	tag := tagOf(d.Spec.Template.Spec, component)
+	if tag == "" {
 		return
 	}
-	named, err := reference.ParseNormalizedNamed(d.Spec.Template.Spec.Containers[i].Image)
-	if err != nil {
-		return
-	}
-	tagged, ok := named.(reference.Tagged)
-	if !ok {
-		return
-	}
-	api := ""
+	var apiServers []corev1.Pod
 	if component != lodiav1alpha1.APIServerComponent {
-		cp := &lodiav1alpha1.ControlPlane{}
-		if err := k8s.Get(ctx, key, cp); err != nil {
+		var err error
+		if apiServers, err = listAPIServerPods(ctx, k8s, key); err != nil {
 			u.broke(err)
 			return
-		}
-		if c := cp.Status.Components; c != nil && c.APIServer.ComponentStatus != (lodiav1alpha1.ComponentStatus{}) {
-			api = c.APIServer.Version
 		}
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.images[component] = tagged.Tag()
-	if newer(tagged.Tag(), api) {
-		u.violations = append(u.violations, fmt.Sprintf("Deployment %s at resourceVersion %s runs %s, newer than the API server's report %s", d.Name, d.ResourceVersion, tagged.Tag(), api))
+	u.images[component] = tag
+	for _, pod := range apiServers {
+		if runs := tagOf(pod.Spec, lodiav1alpha1.APIServerComponent); pod.Status.Phase == corev1.PodRunning && newer(tag, runs) {
+			u.violations = append(u.violations, fmt.Sprintf("Deployment %s at resourceVersion %s runs %s while the API server %s still runs %s", d.Name, d.ResourceVersion, tag, pod.Name, runs))
+		}
 	}
+}
+
+func tagOf(pod corev1.PodSpec, component string) string {
+	i := slices.IndexFunc(pod.Containers, func(c corev1.Container) bool { return c.Name == component })
+	if i < 0 {
+		return ""
+	}
+	named, err := reference.ParseNormalizedNamed(pod.Containers[i].Image)
+	if err != nil {
+		return ""
+	}
+	if tagged, ok := named.(reference.Tagged); ok {
+		return tagged.Tag()
+	}
+	return ""
 }
 
 func (u *watchedUpgrade) targetMoved(to string) (targetMove, error) {
