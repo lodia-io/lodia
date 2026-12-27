@@ -596,7 +596,7 @@ func TestExtraArgumentsRenderInTheOrderOfTheirNamesWhateverTheirOrderInTheList(t
 		t.Errorf("the list reversed renders %v, the list as given %v", got, given)
 	}
 	var names []string
-	for _, flag := range given[1:] {
+	for _, flag := range given[slices.Index(given, apiServer)+1:] {
 		name, _, _ := strings.Cut(strings.TrimPrefix(flag, "--"), "=")
 		names = append(names, name)
 	}

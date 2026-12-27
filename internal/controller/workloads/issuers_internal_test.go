@@ -742,6 +742,7 @@ func TestTheIssuerFlagRepeatsInOrderAndTheAudienceIsFixed(t *testing.T) {
 	}}
 	r := rendering{cp: cp, endpoint: &lodiav1alpha1.EndpointStatus{}, issuers: []string{"https://z.example.com/", "https://a.example.com"}}
 	command := r.apiServer().Spec.Template.Spec.Containers[0].Command
+	command = command[slices.Index(command, apiServer):]
 	flagged := func(command []string) []string {
 		var urls []string
 		for _, arg := range command {

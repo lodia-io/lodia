@@ -100,9 +100,10 @@ So is `TestOneMemberRestoredThroughDeltas`, in `nightly-restore.yml`.
 
 | What they do | Relied on by | Checked by |
 |---|---|---|
-| etcd-druid rolls the members only for a Secret of a new name, and the sidecar keeps the certificate that it started with. | PKI's generations of certificates | `TestDatastoreOnKind`, the roll alone |
+| etcd-druid rolls the members only for a Secret of a new name, and the sidecar keeps its first certificate. | PKI's generations of certificates | `TestDatastoreOnKind`, the roll alone |
 | The members are reached at etcd-druid's client and peer Services ([helper.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/api/core/v1alpha1/helper.go#L22-L30)). | the names in PKI's certificates | `internal/controller/pki/names_test.go` |
-| A sidecar that does not lead hands a request for a snapshot to the leader's, at that member's peer name ([httpAPI.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/server/httpAPI.go#L662-L683)). | the peer names in the sidecar's certificate | `internal/controller/pki/names_test.go`, `nightly-upgrade` |
+| A sidecar passes a snapshot request to the leader's peer name ([httpAPI.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/server/httpAPI.go#L662-L683)). | the peer names in the sidecar's certificate | `internal/controller/pki/names_test.go`, `nightly-upgrade` |
+| The client port answers `/readyz`: etcd-druid renders no `listen-client-http-urls` ([etcdconfig.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/component/configmap/etcdconfig.go#L42-L64)). | `lodia-exec wait-etcd` | every gate |
 | etcd and the sidecar reach each other at `<etcd>-local` ([builder.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/component/statefulset/builder.go#L643-L644)). | the names in PKI's certificates | every gate |
 | Unless a key is named, etcd-druid reads the CA under `ca.crt` for the members ([builder.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/component/statefulset/builder.go#L476)) and under `bundle.crt` for its own calls ([snapshot.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/compaction/snapshot.go#L87)). | `dataKey` in `render` | every gate |
 

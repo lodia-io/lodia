@@ -44,7 +44,7 @@ kubectl -n team-a get events --field-selector type=Warning
 - **`OOMKilled`**: [raise the memory limit](../guides/components.md#memory-and-cpu), or it will come back.
 - **An API server in `Init`** for up to a minute: that is normal.
   It waits for the agents on the nodes to connect.
-- **A scheduler that is not ready** and logs `waiting`: look at the API server's pod first.
+- **An API server or a scheduler that logs `waiting`**: look first at what it waits `for`.
 - **An etcd pod**: look into its containers `etcd` and `backup-restore`.
   If nothing there explains it, etcd-druid may have said more in `status.lastErrors`:
 

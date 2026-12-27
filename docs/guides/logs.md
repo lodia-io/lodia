@@ -37,7 +37,8 @@ spec:
 `controllerManager` and `scheduler` take the same flag.
 A few lines stay plain text, such as errors of the HTTP server.
 
-Each start of `kube-scheduler` first logs how Lodia waits for the API server, and those few lines are always JSON.
+Each start of `kube-apiserver` first logs how Lodia waits for etcd, and each start of `kube-scheduler` how it waits for the API server.
+Those few lines are always JSON.
 
 ## Before you hand logs to a cluster's owner
 

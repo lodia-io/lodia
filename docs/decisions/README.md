@@ -26,7 +26,8 @@ A change of mind changes the file, and git keeps the old text.
 
 ## The control plane's pods
 
-- [component-per-deployment](component-per-deployment.md) — each component has its own Deployment.
+- [component-per-deployment](component-per-deployment.md) — a Deployment for each component.
+- [an-api-server-waits-for-etcd](an-api-server-waits-for-etcd.md) — at each start.
 - [leave-a-lost-node-soon](leave-a-lost-node-soon.md) — after 10 seconds.
 - [control-plane-pods-locked-down](control-plane-pods-locked-down.md) — Pod Security `restricted`, and egress to named destinations only.
 - [control-plane-memory-limits](control-plane-memory-limits.md) — by default every container has a memory limit, and Go knows it.

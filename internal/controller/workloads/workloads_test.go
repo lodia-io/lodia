@@ -389,12 +389,12 @@ func TestAControlPlaneRollsOutOnceItsInputsAreReady(t *testing.T) {
 	}
 	gate := initContainer(t, pod, "konnectivity-gate")
 	if gate.Image != execImage || gate.RestartPolicy != nil ||
-		!slices.Equal(gate.Args, []string{"gate", "--kubeconfig=/etc/lodia/konnectivity-kubeconfig/kubeconfig", "--metrics=http://127.0.0.1:8133/metrics"}) {
+		!slices.Equal(gate.Args, []string{"gate", "--install=/run/lodia/lodia-exec", "--kubeconfig=/etc/lodia/konnectivity-kubeconfig/kubeconfig", "--metrics=http://127.0.0.1:8133/metrics"}) {
 		t.Errorf("the gate is %+v, want lodia-exec gate of %s, a regular init container, on konnectivity-server's kubeconfig and admin port", gate, execImage)
 	}
 	if gate.Resources.Requests.Cpu().String() != "10m" || gate.Resources.Requests.Memory().String() != "16Mi" ||
-		!equality.Semantic.DeepEqual(gate.VolumeMounts, []corev1.VolumeMount{{Name: "konnectivity-kubeconfig", MountPath: "/etc/lodia/konnectivity-kubeconfig", ReadOnly: true}}) {
-		t.Errorf("the gate requests %v and mounts %+v, want 10m and 16Mi and konnectivity-server's kubeconfig alone", gate.Resources.Requests, gate.VolumeMounts)
+		!equality.Semantic.DeepEqual(gate.VolumeMounts, []corev1.VolumeMount{{Name: "konnectivity-kubeconfig", MountPath: "/etc/lodia/konnectivity-kubeconfig", ReadOnly: true}, {Name: "lodia-exec", MountPath: "/run/lodia"}}) {
+		t.Errorf("the gate requests %v and mounts %+v, want 10m and 16Mi, konnectivity-server's kubeconfig and where it puts its program", gate.Resources.Requests, gate.VolumeMounts)
 	}
 
 	kcm := deployment(t, cp, "kube-controller-manager").Spec.Template.Spec.Containers[0]
@@ -662,7 +662,7 @@ func TestHighAvailabilitySpreadsEveryComponentAndBudgetsItsDisruptions(t *testin
 	}
 	api := deployment(t, cp, "kube-apiserver").Spec.Template.Spec.Containers[0]
 	expectFlags(t, api.Command, "--goaway-chance=0.001")
-	if got := describeProbe(api.ReadinessProbe) + ", " + describeProbe(api.LivenessProbe); got != "HTTPS /readyz https 0/15/5/2, HTTPS /livez?exclude=etcd https 10/15/8/10" {
+	if got := describeProbe(api.ReadinessProbe) + ", " + describeProbe(api.LivenessProbe); got != "HTTPS /readyz https 0/15/5/2, HTTPS /livez https 10/15/8/10" {
 		t.Errorf("the API server's readiness and liveness probes are %s", got)
 	}
 	testenv.Eventually(t, func() error { return expectCondition(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady) })

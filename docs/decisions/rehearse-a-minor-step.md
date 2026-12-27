@@ -11,6 +11,7 @@ Then comes the `Backup`, then the [roll](upgrade-order.md).
 The copy is the render of the tenant's own API server at the next version, and only this differs:
 
 - its etcd is in the pod, restored from the snapshot, and never compacts;
+- its API server [does not wait for etcd](an-api-server-waits-for-etcd.md), which has started before it;
 - it calls no admission webhook, and has no konnectivity-server, no gate that waits for one and no end of the tunnel;
 - it loads the audit policy and records nothing;
 - of the API server's probes only a readiness probe is left, it has no `preStop` sleep, and its termination message quotes its log;

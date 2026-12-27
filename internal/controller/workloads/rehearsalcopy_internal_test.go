@@ -123,7 +123,7 @@ func TestTheCopyIsPinned(t *testing.T) {
 
 func flagsByName(command []string) map[string]string {
 	flags := map[string]string{}
-	for _, arg := range command[1:] {
+	for _, arg := range command[slices.Index(command, apiServer)+1:] {
 		name, value, _ := strings.Cut(strings.TrimPrefix(arg, "--"), "=")
 		flags[name] = value
 	}

@@ -657,7 +657,7 @@ spec:
   template:
     metadata:
       annotations:
-        cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: konnectivity-socket,signer-socket,audit-log
+        cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: konnectivity-socket,signer-socket,lodia-exec,audit-log
         lodia.io/restart-hash: api-hash
       labels:
         app.kubernetes.io/name: kube-apiserver
@@ -666,6 +666,8 @@ spec:
       automountServiceAccountToken: false
       containers:
       - command:
+        - /run/lodia/lodia-exec
+        - wait-etcd
         - kube-apiserver
         - --admission-control-config-file=/etc/lodia/admission-config/admission-config.json
         - --advertise-address=240.0.0.1
@@ -756,7 +758,7 @@ spec:
             - ALL
           readOnlyRootFilesystem: true
         startupProbe:
-          failureThreshold: 240
+          failureThreshold: 3600
           httpGet:
             path: /livez
             port: https
@@ -799,6 +801,9 @@ spec:
           name: konnectivity-socket
         - mountPath: /run/signer
           name: signer-socket
+        - mountPath: /run/lodia
+          name: lodia-exec
+          readOnly: true
         - mountPath: /etc/lodia/audit-policy
           name: audit-policy
           readOnly: true
@@ -921,6 +926,7 @@ spec:
           readOnly: true
       - args:
         - gate
+        - --install=/run/lodia/lodia-exec
         - --kubeconfig=/etc/lodia/konnectivity-kubeconfig/kubeconfig
         - --metrics=http://127.0.0.1:8133/metrics
         env:
@@ -945,6 +951,8 @@ spec:
         - mountPath: /etc/lodia/konnectivity-kubeconfig
           name: konnectivity-kubeconfig
           readOnly: true
+        - mountPath: /run/lodia
+          name: lodia-exec
       - args:
         - audit
         - --file=/var/log/kube-apiserver/audit.log
@@ -1032,6 +1040,8 @@ spec:
         name: konnectivity-socket
       - emptyDir: {}
         name: signer-socket
+      - emptyDir: {}
+        name: lodia-exec
       - configMap:
           name: dev-audit-policy
         name: audit-policy
