@@ -1003,8 +1003,18 @@ func TestTwoTenantsUnderALimitOfOneNeverGetTwoCopies(t *testing.T) {
 		return nil
 	})
 	expectRehearsed(t, second, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsalLimit, "fleet.maxConcurrentRehearsals, 1, copies run")
+	if result, err := rehearse(t, newRehearsal(), second); err != nil || result.RequeueAfter != 30*time.Second {
+		t.Errorf("a tenant that waits for a place ends its pass with %v and waits %s, want a look for one in 30 s", err, result.RequeueAfter)
+	}
 	setCopy(t, eventuallyCopy(t, first, get(t, first).Generation), readyCopy())
 	expectRehearsed(t, first, metav1.ConditionTrue, lodiav1alpha1.ReasonPassed)
+	testenv.Eventually(t, func() error {
+		if copyOf(t, second) == nil {
+			wakeRehearsal(t, second)
+			return errors.New("the place is free, and the tenant that waits for it has no copy")
+		}
+		return nil
+	})
 	setCopy(t, eventuallyCopy(t, second, get(t, second).Generation), readyCopy())
 	expectRehearsed(t, second, metav1.ConditionTrue, lodiav1alpha1.ReasonPassed)
 	watcher.Stop()
