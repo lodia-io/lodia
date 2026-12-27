@@ -29,6 +29,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -36,6 +37,7 @@ import (
 	"go.lodia.io/lodia/internal/auditcopy"
 	"go.lodia.io/lodia/internal/discovery"
 	"go.lodia.io/lodia/internal/discoveryserver"
+	"go.lodia.io/lodia/internal/faillog"
 	"go.lodia.io/lodia/internal/konnectivitygate"
 	"go.lodia.io/lodia/internal/selfcopy"
 	"go.lodia.io/lodia/internal/tenantclient"
@@ -50,8 +52,7 @@ const (
 )
 
 const (
-	waitEvery            = 500 * time.Millisecond
-	waitHandshakeTimeout = 5 * time.Second
+	waitEvery = 500 * time.Millisecond
 	// As long as the API server's own readiness probe gives it.
 	waitTimeout = 15 * time.Second
 )
@@ -222,7 +223,6 @@ func gate(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger
 	return 0
 }
 
-// wait runs the command after -- once the API server answers, and without an answer once --for has passed.
 func wait(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger) int {
 	var command []string
 	if i := slices.Index(args, "--"); i >= 0 {
@@ -230,7 +230,6 @@ func wait(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger
 	}
 	flags := newFlags("wait", stderr)
 	kubeconfig := flags.String("kubeconfig", "", "The kubeconfig of the component that waits, which names its certificate files relative to itself. Required.")
-	most := flags.Duration("for", 0, "How long to wait at most. Required.")
 	if code, done := parse(flags, args); done {
 		return code
 	}
@@ -238,63 +237,55 @@ func wait(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger
 	case *kubeconfig == "":
 		log.ErrorContext(ctx, "--kubeconfig is required")
 		return exitUsage
-	case *most <= 0:
-		log.ErrorContext(ctx, "--for is required")
-		return exitUsage
 	case len(command) == 0:
 		log.ErrorContext(ctx, "a command after -- is required")
 		return exitUsage
 	}
+	cfg, err := clientcmd.BuildConfigFromFlags("", *kubeconfig)
+	if err != nil {
+		return finish(log, err)
+	}
+	return becomeWhenReady(ctx, command, "kube-apiserver", log, func(ctx context.Context) error {
+		err := ask(ctx, cfg)
+		// Any status is an answer: the API server's Service leads to no replica that is still starting.
+		if answered := apierrors.APIStatus(nil); errors.As(err, &answered) {
+			return nil
+		}
+		return err
+	})
+}
+
+func becomeWhenReady(ctx context.Context, command []string, awaited string, log *slog.Logger, ask func(context.Context) error) int {
 	path, err := exec.LookPath(command[0])
 	if err != nil {
 		return finish(log, err)
 	}
-	untilAnswered(ctx, *kubeconfig, *most, log)
-	if ctx.Err() != nil {
-		return 0
-	}
-	return finish(log, execute(path, command, os.Environ()))
-}
-
-// untilAnswered takes any status for an answer: the API server's Service leads to no replica that is still starting.
-func untilAnswered(ctx context.Context, kubeconfig string, most time.Duration, log *slog.Logger) {
-	ctx, cancel := context.WithTimeout(ctx, most)
-	defer cancel()
-	var last string
+	ctx = logr.NewContext(ctx, logr.FromSlogHandler(log.Handler()))
+	var causes faillog.Log
 	for {
-		err := ask(ctx, kubeconfig)
-		var answered apierrors.APIStatus
-		if err == nil || errors.As(err, &answered) {
-			log.InfoContext(ctx, "the API server answers")
-			return
+		try, cancel := context.WithTimeout(ctx, waitTimeout)
+		err := ask(try)
+		cancel()
+		if ctx.Err() != nil {
+			return 0
 		}
-		if err.Error() != last {
-			last = err.Error()
-			log.InfoContext(ctx, "the API server does not answer yet", "error", err)
+		if err == nil {
+			log.InfoContext(ctx, "the wait is over", "for", awaited)
+			return finish(log, execute(path, command, os.Environ()))
 		}
-		select {
-		case <-ctx.Done():
-			log.InfoContext(ctx, "the wait ends without an answer")
-			return
-		case <-time.After(waitEvery):
-		}
+		causes.Info(ctx, time.Now(), "waiting", err, "for", awaited)
+		time.Sleep(waitEvery)
 	}
 }
 
-// ask has a client of its own, since a client reads its files once and Lodia may replace the CA between two tries.
-func ask(ctx context.Context, kubeconfig string) error {
-	cfg, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
+// ask has a client of its own, since a client reads its files once and Lodia may replace them between two tries.
+func ask(ctx context.Context, cfg *rest.Config) error {
+	client, err := tenantclient.New(cfg, tenantclient.Options{Connections: 1, Timeout: waitTimeout, Dial: waitDialer.DialContext})
 	if err != nil {
 		return err
 	}
-	tenant, err := tenantclient.New(cfg, tenantclient.Options{Connections: 1, Timeout: waitHandshakeTimeout, Dial: waitDialer.DialContext})
-	if err != nil {
-		return err
-	}
-	defer tenant.Close()
-	ctx, cancel := context.WithTimeout(ctx, waitTimeout)
-	defer cancel()
-	_, err = tenant.Do(ctx, tenant.Get().AbsPath("/readyz"))
+	defer client.Close()
+	_, err = client.Do(ctx, client.Get().AbsPath("/readyz"))
 	return err
 }
 

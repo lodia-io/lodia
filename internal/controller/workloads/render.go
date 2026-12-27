@@ -62,9 +62,7 @@ const (
 	// requestTimeout is kube-apiserver's default --request-timeout
 	// (https://github.com/kubernetes/kubernetes/blob/v1.37.1/staging/src/k8s.io/apiserver/pkg/server/config.go#L453).
 	requestTimeout = time.Minute
-	// schedulerWait is short, since a wait that is wrong about the API server must not hold the scheduler back for long.
-	schedulerWait = 2 * time.Minute
-	lostNodeWait  = 10 * time.Second
+	lostNodeWait   = 10 * time.Second
 
 	restartHashAnnotation = "lodia.io/restart-hash"
 	signerSocket          = "/run/signer/signer.sock"
@@ -779,7 +777,7 @@ func (r rendering) scheduler() *appsv1.Deployment {
 	// (https://github.com/kubernetes/client-go/blob/v0.38.0/tools/cache/reflector.go#L57-L68),
 	// so one that starts before the API server is ready long after it.
 	// An init container would hold the first start alone, and the scheduler exits whenever it loses its Lease.
-	container.Command = slices.Concat([]string{waitBinary, "wait", "--kubeconfig=" + kubeconfig, "--for=" + schedulerWait.String(), "--"}, container.Command)
+	container.Command = slices.Concat([]string{waitBinary, "wait", "--kubeconfig=" + kubeconfig, "--"}, container.Command)
 	program := corev1.VolumeMount{Name: "lodia-exec", MountPath: path.Dir(waitBinary)}
 	install := corev1.Container{
 		Name:                     "install",

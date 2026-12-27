@@ -439,7 +439,7 @@ func TestTheSchedulerReadsItsFileAndItsKubeconfigWhereItsPodsMountThemAndTakesNo
 		}
 	}
 	wait, command, _ := strings.Cut(strings.Join(pod.Containers[0].Command, " "), " -- ")
-	if !strings.Contains(wait, " wait --kubeconfig="+kubeconfigDir+"/"+lodiav1alpha1.KubeconfigKey+" ") {
+	if !strings.HasSuffix(wait, " wait --kubeconfig="+kubeconfigDir+"/"+lodiav1alpha1.KubeconfigKey) {
 		t.Errorf("the scheduler waits by %q, while the pods mount its kubeconfig at %q", wait, kubeconfigDir)
 	}
 	if strings.Contains(command, " --kubeconfig=") {

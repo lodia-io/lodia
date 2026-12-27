@@ -85,9 +85,8 @@ func TestUsageExitsTwo(t *testing.T) {
 		{"probe without --socket", []string{"probe"}, "--socket"},
 		{"probe --ready without --socket", []string{"probe", "--ready"}, "--socket"},
 		{"install without a path", []string{"install"}, "install <path>"},
-		{"wait without --kubeconfig", []string{"wait", "--for=1m", "--", "sh"}, "--kubeconfig"},
-		{"wait without --for", []string{"wait", "--kubeconfig=k", "--", "sh"}, "--for"},
-		{"wait without a command", []string{"wait", "--kubeconfig=k", "--for=1m"}, "command"},
+		{"wait without --kubeconfig", []string{"wait", "--", "sh"}, "--kubeconfig"},
+		{"wait without a command", []string{"wait", "--kubeconfig=k"}, "command"},
 		{"audit without --file", []string{"audit", "--position=p"}, "--file"},
 		{"audit without --position", []string{"audit", "--file=f"}, "--position"},
 		{"discovery without --url", []string{"discovery", "--namespace=n", "--listen=l:1", "--probe-listen=p:1"}, "--url"},
@@ -545,7 +544,7 @@ func TestTheGateTakesAnAnswerAfterATLSHandshakeLongerThanASecond(t *testing.T) {
 	}
 }
 
-func waiting(t *testing.T, kubeconfig string, most time.Duration) (*syncBuffer, <-chan []string) {
+func waiting(t *testing.T, kubeconfig string) (*syncBuffer, <-chan []string) {
 	t.Helper()
 	ran := make(chan []string, 1)
 	execute = func(path string, command, environ []string) error {
@@ -560,7 +559,7 @@ func waiting(t *testing.T, kubeconfig string, most time.Duration) (*syncBuffer, 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if code := run([]string{"wait", "--kubeconfig=" + kubeconfig, "--for=" + most.String(), "--", "sh", "-c", "--kubeconfig=its own"}, log); code != 0 {
+		if code := run([]string{"wait", "--kubeconfig=" + kubeconfig, "--", "sh", "-c", "--kubeconfig=its own"}, log); code != 0 {
 			t.Errorf("wait exited %d: %s", code, log.String())
 		}
 	}()
@@ -594,7 +593,7 @@ func TestWaitRunsItsCommandOnTheFirstAnswerWhateverItsStatusAndNotBefore(t *test
 		t.Fatal(err)
 	}
 	dir := writeDir(t, map[string][]byte{"kubeconfig": kubeconfig, "ca.crt": nil, "tls.crt": nil, "tls.key": nil})
-	log, ran := waiting(t, filepath.Join(dir, "kubeconfig"), time.Minute)
+	log, ran := waiting(t, filepath.Join(dir, "kubeconfig"))
 	select {
 	case got := <-ran:
 		t.Fatalf("wait ran %q while nothing listened: %s", got, log.String())
@@ -604,21 +603,14 @@ func TestWaitRunsItsCommandOnTheFirstAnswerWhateverItsStatusAndNotBefore(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	var hung atomic.Bool
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if hung.CompareAndSwap(false, true) {
-			<-r.Context().Done()
-			return
-		}
-		w.WriteHeader(http.StatusForbidden)
-	}))
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }))
 	server.Listener = listener
 	server.Start()
 	defer server.Close()
-	expectRun(t, log, ran, 40*time.Second)
+	expectRun(t, log, ran, 20*time.Second)
 }
 
-func TestWaitReadsAReplacedCAAndTakesASlowHandshakeAndAnswer(t *testing.T) {
+func TestWaitReadsAReplacedCAAndTakesASlowHandshake(t *testing.T) {
 	now := time.Now()
 	old, err := certs.NewCA("cluster", now, time.Hour)
 	if err != nil {
@@ -636,8 +628,8 @@ func TestWaitReadsAReplacedCAAndTakesASlowHandshakeAndAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { time.Sleep(3500 * time.Millisecond) }))
-	server.Listener = slowListener{server.Listener, 3500 * time.Millisecond}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	server.Listener = slowListener{server.Listener, 5500 * time.Millisecond}
 	server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{serving.Cert.Raw}, PrivateKey: serving.Key}}, MinVersion: tls.VersionTLS12}
 	server.StartTLS()
 	defer server.Close()
@@ -653,7 +645,7 @@ func TestWaitReadsAReplacedCAAndTakesASlowHandshakeAndAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := writeDir(t, map[string][]byte{"kubeconfig": kubeconfig, "ca.crt": oldPEM, "new.crt": caPEM, "tls.crt": certPEM, "tls.key": keyPEM})
-	log, ran := waiting(t, filepath.Join(dir, "kubeconfig"), time.Minute)
+	log, ran := waiting(t, filepath.Join(dir, "kubeconfig"))
 	for deadline := time.Now().Add(30 * time.Second); !strings.Contains(log.String(), "unknown authority"); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("wait logged %q, want the CA it does not know", log.String())
@@ -665,48 +657,62 @@ func TestWaitReadsAReplacedCAAndTakesASlowHandshakeAndAnswer(t *testing.T) {
 	expectRun(t, log, ran, 30*time.Second)
 }
 
-func TestWaitEndsADialThatNeverConnectsAfterTwoSeconds(t *testing.T) {
+func TestWaitDialsForHoursAndRunsNothingOnceItIsTold(t *testing.T) {
 	previous := waitDialer.ControlContext
+	var dials atomic.Int32
 	waitDialer.ControlContext = func(ctx context.Context, _, _ string, _ syscall.RawConn) error {
+		dials.Add(1)
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	t.Cleanup(func() { waitDialer.ControlContext = previous })
+	execute = func(path string, _, _ []string) error {
+		t.Errorf("wait ran %s without an answer", path)
+		return nil
+	}
+	t.Cleanup(func() { waitDialer.ControlContext, execute = previous, syscall.Exec })
 	kubeconfig, err := certs.Kubeconfig("default", "http://127.0.0.1:1", "kube-scheduler", nil, nil, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := writeDir(t, map[string][]byte{"kubeconfig": kubeconfig, "ca.crt": nil, "tls.crt": nil, "tls.key": nil})
 	synctest.Test(t, func(t *testing.T) {
+		told := 3*time.Hour + time.Second
+		ctx, cancel := context.WithTimeout(t.Context(), told)
+		defer cancel()
 		start := time.Now()
-		err := ask(t.Context(), filepath.Join(dir, "kubeconfig"))
-		if took := time.Since(start); err == nil || took != 2*time.Second {
-			t.Errorf("ask ended with %v after %s, want an error after 2s", err, took)
+		var stderr strings.Builder
+		code := wait(ctx, []string{"--kubeconfig=" + filepath.Join(dir, "kubeconfig"), "--", "sh"}, &stderr, slog.New(slog.NewJSONHandler(&stderr, nil)))
+		if took := time.Since(start); code != 0 || took != told {
+			t.Errorf("wait exited %d after %s, want 0 at once when it is told after %s", code, took, told)
+		}
+		if got, want := dials.Load(), int32(told/(2500*time.Millisecond))+1; got != want {
+			t.Errorf("wait dialed %d times, want %d: a dial that never connects ends after 2s, and the next follows half a second later", got, want)
+		}
+		if got := strings.Count(stderr.String(), `"msg":"waiting"`); got == 0 || got > 20 {
+			t.Errorf("wait logged one and the same error %d times in three hours, want 20 at most", got)
 		}
 	})
 }
 
-func TestWaitRunsItsCommandWithoutAnAnswerOnceItsTimeIsUp(t *testing.T) {
-	log, ran := waiting(t, filepath.Join(t.TempDir(), "missing"), 2*time.Second)
-	select {
-	case got := <-ran:
-		t.Fatalf("wait ran %q at once: %s", got, log.String())
-	case <-time.After(time.Second):
-	}
-	expectRun(t, log, ran, 10*time.Second)
+func TestATryThatNobodyAnswersEndsAfterFifteenSeconds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		start := time.Now()
+		becomeWhenReady(ctx, []string{"sh"}, "kube-apiserver", slog.New(slog.DiscardHandler), func(try context.Context) error {
+			<-try.Done()
+			cancel()
+			return try.Err()
+		})
+		if took := time.Since(start); took != 15*time.Second {
+			t.Errorf("the try ended after %s, want 15s", took)
+		}
+	})
 }
 
-func TestWaitRunsNothingOnceItIsTold(t *testing.T) {
-	execute = func(path string, _, _ []string) error {
-		t.Errorf("wait ran %s while its pod ends", path)
-		return nil
-	}
-	t.Cleanup(func() { execute = syscall.Exec })
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	var log strings.Builder
-	if code := wait(ctx, []string{"--kubeconfig=" + filepath.Join(t.TempDir(), "missing"), "--for=1m", "--", "sh"}, &log, slog.New(slog.NewJSONHandler(&log, nil))); code != 0 {
-		t.Errorf("wait exited %d, want 0: %s", code, log.String())
+func TestWaitWithAKubeconfigThatDoesNotLoadExitsOne(t *testing.T) {
+	var stderr strings.Builder
+	if code := run([]string{"wait", "--kubeconfig=" + filepath.Join(t.TempDir(), "missing"), "--", "sh"}, &stderr); code != exitFailed {
+		t.Errorf("exit %d, want %d; %s", code, exitFailed, stderr.String())
 	}
 }
 
