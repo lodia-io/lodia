@@ -114,4 +114,6 @@ A resolver that was told once that a name does not exist goes on saying so for a
 Edit the annotations in place: of an endpoint, only they, `loadBalancerSourceRanges` and `externalTrafficPolicy` can change.
 On Google Cloud that cuts the cluster's address off for a moment.
 
+Edit all of these where the cluster's manifest is kept: a forced server-side apply, such as Flux's, replaces `loadBalancer` whole, and removes source ranges that somebody added by hand.
+
 If your network translates public addresses into private ones, the two never match: use a name.
