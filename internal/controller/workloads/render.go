@@ -859,7 +859,8 @@ func (r rendering) deployment(component string, replicas int32, pod corev1.PodSp
 }
 
 // leavingALostNode leaves out a taint that the placement tolerates, also with the effect NoSchedule alone.
-// The scheduler may put such a pod back on the lost node, where one more would stay Terminating every 10 seconds.
+// The scheduler may put such a pod back on the lost node, where one more would stay Terminating every 10 seconds
+// (kubernetes/kubernetes@v1.38.0 pkg/scheduler/framework/plugins/tainttoleration/taint_toleration.go#L102-L115).
 func leavingALostNode(tolerations []corev1.Toleration) []corev1.Toleration {
 	for _, key := range []string{corev1.TaintNodeNotReady, corev1.TaintNodeUnreachable} {
 		if !slices.ContainsFunc(tolerations, func(t corev1.Toleration) bool {

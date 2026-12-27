@@ -16,8 +16,9 @@ Decided 2026-12-27.
   On kind that took 349 seconds, 44 of them until Kubernetes saw the loss, and 65 with 10 seconds.
 - These pods hold no data, so where they fit on another node, one that comes back after a minute has only cost a start elsewhere, as a drain does.
 - A network that fails does not move everything at once: Kubernetes empties [one node of a zone in 10 seconds](https://kubernetes.io/docs/concepts/architecture/nodes/#rate-limits-on-eviction) at most.
-  It slows down or stops while 55% of a zone's nodes are unhealthy, but not where all of them are, nor [for one or two](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/nodelifecycle/node_lifecycle_controller.go#L1342-L1361).
-- A pod that tolerates `NoSchedule` may be put back on the lost node, where it never starts.
+  It slows down or stops while 55% of a zone's nodes are unhealthy, but not [for one or two](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/nodelifecycle/node_lifecycle_controller.go#L1342-L1361).
+  Of several zones, one that is lost whole is emptied all the same.
+- A pod that tolerates `NoSchedule` [may be put back](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/scheduler/framework/plugins/tainttoleration/taint_toleration.go#L102-L115) on the lost node, where it never starts.
   With 10 seconds each component would leave six such pods a minute there.
 - [HyperShift](https://github.com/openshift/hypershift/blob/83195fd9adc0/support/controlplane-component/defaults.go#L50-L57) gives its API servers 10 seconds too, unless the user tolerates the taint.
 
@@ -33,7 +34,9 @@ Decided 2026-12-27.
 - **Where the pods fit on no other node, a kubelet that is silent for a minute costs their restart.**
   On kind the API was away for 43 seconds instead of 28, and for 45 instead of none where the kubelet said `NotReady` and the containers went on.
   [A placement](../guides/components.md#where-the-pods-run) brings the 300 seconds back.
-- Where etcd is on the lost node, too, the new API server cannot start until etcd is back, and then for up to a minute more.
+- Where etcd is on the lost node, too, the new API server cannot start until etcd is back.
+  Then it waits for the kubelet to start it again, for [up to five minutes](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#restart-policy) after a long loss.
+  On kind a node that was gone for six minutes took the API away for 533 seconds, and for 391 with the 300 seconds.
 - An API server that holds the last copy of a lost key would leave, too, so [the runbook](../runbooks/ca-key.md) first has it stay.
 - The copy that [rehearses a minor step](rehearse-a-minor-step.md) leaves as soon, and Lodia starts another.
 

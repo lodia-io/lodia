@@ -293,6 +293,13 @@ func TestEveryComponentLeavesALostNodeAfterTenSecondsUnlessThePlacementTolerates
 			[]lodiav1alpha1.Toleration{{Key: corev1.TaintNodeUnreachable, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: new(int64(600))}},
 			[]corev1.Toleration{soon(corev1.TaintNodeNotReady)},
 		},
+		"a placement that names one of the two without tolerating it, and tolerates the other": {
+			[]lodiav1alpha1.Toleration{
+				{Key: corev1.TaintNodeUnreachable, Operator: corev1.TolerationOpEqual, Value: "x", Effect: corev1.TaintEffectNoExecute},
+				{Key: corev1.TaintNodeNotReady, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule},
+			},
+			[]corev1.Toleration{soon(corev1.TaintNodeUnreachable)},
+		},
 		"a placement that tolerates every taint": {[]lodiav1alpha1.Toleration{{Operator: corev1.TolerationOpExists}}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
