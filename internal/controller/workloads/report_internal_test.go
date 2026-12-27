@@ -208,6 +208,9 @@ func TestTheOthersRestartForAMemberOnceTheAPIServerHasAtTheVersionTheyFollow(t *
 		{"an old pod that began to terminate a minute ago", at, version, progressed(whole, 1, time.Minute), waits},
 		{"an old pod that began to terminate two minutes ago", at, version, progressed(whole, 1, 2*time.Minute), follow},
 		{"one replica not updated", at, version, with(func(s *appsv1.DeploymentStatus) { s.UpdatedReplicas = 1 }), waits},
+		{"an old replica beside the new ones, which are all available", at, version, with(func(s *appsv1.DeploymentStatus) {
+			s.Replicas, s.ReadyReplicas, s.AvailableReplicas = 3, 3, 3
+		}), waits},
 		{"the generation not observed", at, version, with(func(s *appsv1.DeploymentStatus) { s.ObservedGeneration = 2 }), waits},
 		{"restarted for an earlier one", earlier, version, whole, waits},
 		{"never restarted", "", version, whole, waits},

@@ -66,7 +66,7 @@ func TestTheControllerManagerAndSchedulerFollowTheAPIServerAMinorApart(t *testin
 	expectVersions(t, cp, "v1.38.1 v1.38.1 v1.38.1")
 }
 
-func TestAnOldAPIServerThatNeverEndsHoldsTheOthersForTwoMinutesAndNoLonger(t *testing.T) {
+func TestAnOldPodThatNeverEndsHoldsAnUpgradeForTwoMinutesAndNoLonger(t *testing.T) {
 	cp := controlPlane(t, loadBalancer(), func(spec *lodiav1alpha1.ControlPlaneSpec) { spec.Version = "v1.37.4" })
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
 	inputsReady(t, cp)
@@ -77,16 +77,29 @@ func TestAnOldAPIServerThatNeverEndsHoldsTheOthersForTwoMinutesAndNoLonger(t *te
 	upgrade(t, cp, "v1.38.1")
 	eventuallyImages(t, cp, "v1.38.1", "kube-apiserver")
 
-	over := metav1.Now().Rfc3339Copy().Add(6 * time.Second)
-	buildertest.Available(t, k8s, client.ObjectKeyFromObject(deployment(t, cp, "kube-apiserver")), func(s *appsv1.DeploymentStatus) {
-		s.TerminatingReplicas = new(int32(1))
-		began := metav1.NewTime(over.Add(-2 * time.Minute))
-		s.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue, LastUpdateTime: began, LastTransitionTime: began}}
-	})
+	over := availableBesideAnOldPod(t, cp, "kube-apiserver")
 	eventuallyImages(t, cp, "v1.38.1", "kube-controller-manager", "kube-scheduler")
 	if left := time.Until(over); left > 0 {
 		t.Errorf("the controller manager and the scheduler moved %s before the two minutes were over", left)
 	}
+
+	markAvailable(t, deployment(t, cp, "kube-scheduler"))
+	over = availableBesideAnOldPod(t, cp, "kube-controller-manager")
+	expectVersions(t, cp, "v1.38.1 v1.38.1 v1.38.1")
+	if left := time.Until(over); left > 0 {
+		t.Errorf("the controller manager's version counted %s before the two minutes were over", left)
+	}
+}
+
+func availableBesideAnOldPod(t *testing.T, cp *lodiav1alpha1.ControlPlane, component string) (over time.Time) {
+	t.Helper()
+	over = metav1.Now().Rfc3339Copy().Add(6 * time.Second)
+	buildertest.Available(t, k8s, client.ObjectKeyFromObject(deployment(t, cp, component)), func(s *appsv1.DeploymentStatus) {
+		s.TerminatingReplicas = new(int32(1))
+		began := metav1.NewTime(over.Add(-2 * time.Minute))
+		s.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue, LastUpdateTime: began, LastTransitionTime: began}}
+	})
+	return over
 }
 
 func TestAnUpgradeToAKonnectivityThatReloadsRollsTheAPIServerOnce(t *testing.T) {
