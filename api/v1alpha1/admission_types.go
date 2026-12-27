@@ -123,6 +123,7 @@ type PodSecurityExemptions struct {
 	// A pod that a controller creates is that controller's request, not the user's who wrote the workload.
 	// +optional
 	// +listType=set
+	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=32
 	// +kubebuilder:validation:items:MinLength=1
 	// +kubebuilder:validation:items:MaxLength=1024
@@ -131,6 +132,7 @@ type PodSecurityExemptions struct {
 	// namespaces are the namespaces whose pods are not checked, kube-system beside those named.
 	// +optional
 	// +listType=set
+	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=32
 	// +kubebuilder:validation:items:MaxLength=63
 	// +kubebuilder:validation:items:XValidation:rule="!format.dns1123Label().validate(self).hasValue()",message="must be the name of a namespace"
@@ -139,6 +141,7 @@ type PodSecurityExemptions struct {
 	// runtimeClasses are the RuntimeClasses whose pods are not checked.
 	// +optional
 	// +listType=set
+	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=32
 	// +kubebuilder:validation:items:MaxLength=253
 	// +kubebuilder:validation:items:XValidation:rule="!format.dns1123Subdomain().validate(self).hasValue()",message="must be the name of a RuntimeClass"
