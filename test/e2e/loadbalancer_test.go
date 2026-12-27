@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/client-go/kubernetes"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/e2e-framework/pkg/envconf"
@@ -123,11 +124,14 @@ func TestLoadBalancerGate(t *testing.T) {
 		serving  map[string][]byte
 	}
 	named, given, own := poolAddress(20), poolAddress(21), poolAddress(22)
-	repaired := features.New("an IP host whose annotation asks for another address: AddressMismatch, the tenant built, then the annotation repaired in place").
+	repaired := features.New("an IP host whose annotation asks for another address, under externalTrafficPolicy Local: AddressMismatch, the tenant built, then the annotation repaired in place").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			setup(ctx, t, cfg)
 			createPool(ctx, t, k8s)
-			createTenant(ctx, t, k8s, mismatched.key, mismatched.class, balancer(named, "", map[string]string{metallbAnnotation: given}), konnectivityAt(own, map[string]string{metallbAnnotation: own}))
+			createTenant(ctx, t, k8s, mismatched.key, mismatched.class, balancer(named, "", map[string]string{metallbAnnotation: given}), konnectivityAt(own, map[string]string{metallbAnnotation: own}), func(spec *lodiav1alpha1.ControlPlaneSpec) {
+				spec.Endpoint.LoadBalancer.ExternalTrafficPolicy = corev1.ServiceExternalTrafficPolicyLocal
+				spec.APIServer = &lodiav1alpha1.APIServer{Audit: auditPolicy("Metadata")}
+			})
 			return ctx
 		}).
 		Assess("MetalLB gives "+given+" and the Service reports it: AddressMismatch names both addresses, the tenant is built at "+named+", and a Normal event says so", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -187,6 +191,30 @@ func TestLoadBalancerGate(t *testing.T) {
 		Assess("a node joins, default/kubernetes is host:443 with no apiserver-proxy, and a pod reaches its API through https://kubernetes.default", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			mismatched.access = openTenant(ctx, t, k8s, mismatched.key)
 			mismatched.reach(ctx, t, cfg, k8s, loop, hostPort(named, lodiav1alpha1.APIServerServicePort), false)
+			return ctx
+		}).
+		Assess("the last of an audit event's sourceIPs is the address that the client called from", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			conn, err := net.Dial("tcp", net.JoinHostPort(named, strconv.Itoa(int(lodiav1alpha1.APIServerServicePort))))
+			if err != nil {
+				t.Fatal(err)
+			}
+			caller := conn.LocalAddr().(*net.TCPAddr).IP.String()
+			_ = conn.Close()
+			const name = "called-from"
+			if err := mismatched.access.client.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: metav1.NamespaceDefault, Name: name}}); err != nil {
+				t.Fatal(err)
+			}
+			logs := kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig())
+			until(ctx, t, time.Minute, "the creation of ConfigMap "+name+" in the audit container's log", func(ctx context.Context) error {
+				event, _, err := auditEvent(ctx, logs, k8s, mismatched.key, name)
+				if err != nil {
+					return err
+				}
+				if sources, _ := event["sourceIPs"].([]any); len(sources) == 0 || sources[len(sources)-1] != caller {
+					t.Errorf("the event has the sourceIPs %v, want %s last", sources, caller)
+				}
+				return nil
+			})
 			return ctx
 		}).
 		Assess("an API server rollout loses no request of the loops", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {

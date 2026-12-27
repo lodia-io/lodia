@@ -160,6 +160,7 @@ func service(cp *lodiav1alpha1.ControlPlane) *corev1.Service {
 		corev1.ServicePort{Name: "https", Protocol: corev1.ProtocolTCP, Port: lodiav1alpha1.APIServerServicePort, TargetPort: intstr.FromString("https")})
 	if lb := cp.Spec.Endpoint.LoadBalancer; lb != nil {
 		svc.Annotations = lb.Annotations
+		svc.Spec.ExternalTrafficPolicy = lb.ExternalTrafficPolicy
 	}
 	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
 		svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{Name: "tunnel", Protocol: corev1.ProtocolTCP, Port: tunnelPort, TargetPort: intstr.FromString("tunnel")})
@@ -877,15 +878,16 @@ func goRuntime(pod *corev1.PodSpec) {
 
 // restarts are by component.
 // The controller manager and the scheduler wait until every replica of the API server has restarted for the record at the version that they follow, so that they restart once.
+// An older one that still ends counts: from its cache they would take objects that etcd has lost.
 // Until then they keep what they have.
-func restarts(cp *lodiav1alpha1.ControlPlane, deployments map[string]*appsv1.Deployment) map[string]string {
+func restarts(cp *lodiav1alpha1.ControlPlane, deployments map[string]*appsv1.Deployment, now time.Time) map[string]string {
 	record := cp.Status.MemberRestore
 	if record == (lodiav1alpha1.MemberRestoreStatus{}) {
 		return nil
 	}
 	at := annotated(record.DetectionTime)
 	d := deployments[apiServer]
-	follow := d != nil && restartedFor(d) == at && updated(d) && cp.Status.Components != nil && imageVersion(d, apiServer) == cp.Status.Components.APIServer.Version
+	follow := d != nil && restartedFor(d) == at && complete(d) && endsIn(d, now) == 0 && cp.Status.Components != nil && imageVersion(d, apiServer) == cp.Status.Components.APIServer.Version
 	out := map[string]string{}
 	for _, component := range components {
 		switch stored := deployments[component]; {

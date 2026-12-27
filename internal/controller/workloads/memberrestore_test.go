@@ -128,6 +128,18 @@ func TestARestoredMemberRollsTheAPIServerThenTheControllerManagerAndTheScheduler
 	}
 }
 
+func TestAfterARestoreAnOldAPIServerThatNeverEndsHoldsTheOthersForTwoMinutesAndNoLonger(t *testing.T) {
+	cp := running(t)
+	at := firstRestore.UTC().Format(time.RFC3339)
+	recordRestore(t, cp, firstRestore)
+	eventuallyRolls(t, cp, at+" none none")
+	over := availableBesideAnOldPod(t, cp, "kube-apiserver")
+	eventuallyRolls(t, cp, at+" "+at+" "+at)
+	if left := time.Until(over); left > 0 {
+		t.Errorf("the controller manager and the scheduler restarted %s before the two minutes were over", left)
+	}
+}
+
 func TestARestoredMemberRollsAnAPIServerWhoseFileIsRefused(t *testing.T) {
 	cp := withARefusedFile(t)
 	at := firstRestore.UTC().Format(time.RFC3339)

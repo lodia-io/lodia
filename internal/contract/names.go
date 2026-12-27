@@ -122,6 +122,10 @@ const (
 // A rehearsal builds its clients once, so the rehearsal ends its copy after this time.
 const KubeconfigDrain = 15 * time.Minute
 
+// PodsEndWithin bounds a wait for pods of a control plane that were told to end, since on a lost node one never goes.
+// An API server has a grace of 90 seconds, and the rest is for a slow kubelet and for clocks that differ.
+const PodsEndWithin = 2 * time.Minute
+
 // The controller manager's timings change only together, and Health's thresholds have to fit them
 // (docs/decisions/controller-manager-hold.md).
 const (

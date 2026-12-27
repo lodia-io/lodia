@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -58,6 +59,13 @@ func TestAFileThatOnlySomeSpecsHaveStaysAsItIsForTheReplicasOfTheOlderTemplateAn
 		}
 		if during.UID != before.UID || !maps.Equal(during.Data, before.Data) {
 			t.Errorf("once %s the replicas of the older template restart on\n%v\nwant\n%v", step.edit, during.Data, before.Data)
+		}
+		setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) {
+			s.ObservedGeneration, s.Replicas, s.UpdatedReplicas, s.ReadyReplicas, s.AvailableReplicas = deployment(t, cp, "kube-apiserver").Generation, 2, 1, 2, 2
+		})
+		reconcileNow(t, cp)
+		if beside, err := storedFile(t, cp, step.older); err != nil || beside.UID != before.UID {
+			t.Errorf("once %s, beside a replica of the older template that still runs: the ConfigMap %s is %v, %v, want it as it was", step.edit, step.older, beside, err)
 		}
 		markAvailable(t, deployment(t, cp, "kube-apiserver"))
 		testenv.Eventually(t, func() error {

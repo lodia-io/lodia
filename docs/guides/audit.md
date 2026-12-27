@@ -68,3 +68,4 @@ Events of a node's last moments go with the node, also when cluster-autoscaler r
 Go by `user`.
 The first entries of `sourceIPs` come from headers that any client can set.
 Only the last is where the request came from, and that is mostly a node or the Gateway, not the person.
+Behind a load balancer of its own a cluster can [record the caller's address](../install/endpoints.md#the-callers-address).
