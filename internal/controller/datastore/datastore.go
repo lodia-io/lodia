@@ -1,7 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package datastore runs a ControlPlane's etcd: it is a part of the builder's pass, and the backup reconciler, the daily rehearsal of backups and the sampler of etcd.
+// Package datastore runs a ControlPlane's etcd.
+// It is a part of the builder's pass, and the backup reconciler, the daily rehearsal of backups, the recovery of a full etcd and the sampler of etcd.
 package datastore
 
 import (

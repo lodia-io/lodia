@@ -264,6 +264,7 @@ type controllers struct {
 	backup          *datastore.BackupReconciler
 	backupRehearsal *datastore.BackupRehearsalReconciler
 	sampler         *datastore.SampleReconciler
+	space           *datastore.SpaceReconciler
 	controlPlane    *controlplane.Reconciler
 	tenant          *tenant.Reconciler
 	health          *health.Reconciler
@@ -303,6 +304,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 		requests:    &pki.KubeconfigRequestReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Clock: clock.RealClock{}, PolicyGrace: 10 * time.Second},
 		credentials: &pki.ComponentCredentialReconciler{Client: discreet{mgr.GetClient()}, Reader: mgr.GetAPIReader(), Secrets: secrets, Clock: clock.RealClock{}, Dial: in.Dial},
 		sampler:     &datastore.SampleReconciler{Cache: mgr.GetCache(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches},
+		space:       &datastore.SpaceReconciler{Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}},
 		controlPlane: &controlplane.Reconciler{
 			Decider: newDecider(in.Config, revision),
 			PKI: &pki.Part{
@@ -355,6 +357,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 		*each.record, *each.client, *each.reader = recorded()
 	}
 	c.sampler.Record, _, _ = recorded()
+	c.space.Record, c.space.Client, _ = recorded()
 	c.sources = &Sources{Cache: seen, Health: c.health, Nodes: c.nodes, Etcd: c.sampler, Druid: druid}
 	return c, nil
 }
@@ -390,6 +393,9 @@ func Setup(mgr ctrl.Manager, in Inputs) (*Sources, error) {
 	}
 	if err := c.sampler.SetupWithManager(mgr, workers.DatastoreSample.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the etcd sampler: %w", err)
+	}
+	if err := c.space.SetupWithManager(mgr, workers.DatastoreSpace.ConcurrentSyncs); err != nil {
+		return nil, fmt.Errorf("set up the datastore space reconciler: %w", err)
 	}
 	if err := c.controlPlane.SetupWithManager(mgr, workers.ControlPlane.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the controlplane controller: %w", err)

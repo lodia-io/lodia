@@ -1,77 +1,53 @@
 ---
-description: "Runbook: etcd answers database space exceeded, the NOSPACE alarm. Make room, defragment and clear the alarm."
+description: "Runbook: etcd answers database space exceeded. Lodia frees its space by itself; find what fills it, delete that or raise the quota."
 ---
 
 # etcd is full
 
-Alerts: [`LodiaEtcdSpaceNearQuota`](../operate/alerts.md#lodiaetcdspacenearquota) at 80%, and [`LodiaEtcdAlarm`](../operate/alerts.md#lodiaetcdalarm) with `NOSPACE` at the quota.
+Alert: [`LodiaEtcdSpaceNearQuota`](../operate/alerts.md#lodiaetcdspacenearquota), while more than 80% of the quota is in use.
+At the quota `DatastoreReady` and `Ready` say `SpaceExceeded`.
 
-At the quota etcd takes only reads and deletes.
-Every other change in the cluster fails with `database space exceeded`, its controllers stop, and no `Backup` or upgrade goes on.
+A full etcd takes only reads and deletes.
+Every other change in the cluster fails with `database space exceeded`: its controllers stop, and no `Backup` or upgrade goes on.
+
+Lodia frees by itself what is no longer in use: old versions of objects, and what you delete.
+That takes a few minutes, and then `Ready` is true again.
+So act if `SpaceExceeded` stays, or comes back.
 
 ## 1. Find what fills it
 
 ```sh
-kubectl --kubeconfig prod-eu.kubeconfig get --raw /metrics |
-  grep '^apiserver_resource_size_estimate_bytes' | sort -g -k2 | tail -5
+kubectl --kubeconfig prod-eu.kubeconfig get --raw /metrics > metrics.txt
+
+# the kinds of objects that take the most bytes
+grep '^apiserver_resource_size_estimate_bytes' metrics.txt | sort -g -k2 | tail -5
+
+# how many Events there are: the list above leaves them out, and a usual one takes under a kilobyte
+grep '^apiserver_resource_objects.*"events"' metrics.txt
+
+# what is written most often: etcd keeps the older versions of an object for some minutes, too
+grep -E '^apiserver_request_total.*verb="(POST|PUT|PATCH|APPLY)"' metrics.txt | sort -g -k2 | tail -5
 ```
 
-Usually it is Events, or a controller that writes large objects again and again.
-Stop that controller first.
-If etcd is full already, it refuses that, too: do it right after step 4.
+## 2. Stop it, and make room
 
-## 2. Delete what is not needed
+- **Events:** limit them with [`eventRateLimit`](../guides/admission.md) in the `ControlPlane`, which works while etcd is full, too.
+- **A controller that writes too much:** scale it down.
+  A full etcd refuses that: do it as soon as `Ready` is true again.
 
-Deletes still work, but not of a pod, a namespace or an object with a finalizer: those begin with a write.
+Then delete what is not needed, for example all Events:
 
 ```sh
 kubectl --kubeconfig prod-eu.kubeconfig delete events -A --all
 ```
 
-If nothing can go, go on all the same: old versions of objects fill etcd, too, and step 3 removes them.
+A full etcd refuses to delete a pod, a namespace or an object with a finalizer, since that begins with a write.
 
-## 3. Free the space
+## 3. If all of it is needed, raise the quota
 
-A delete leaves the old versions in etcd, and the alarm stays.
-The pods of etcd have no `etcdctl`, so start one beside them, with this in `etcdctl.json`:
+This is also the way for a new cluster whose restore says `SpaceExceeded`: its `Backup` fills its etcd, and nothing can be deleted there yet.
 
-```json
-{"env": [
-  {"name": "ETCDCTL_ENDPOINTS", "value": "https://localhost:2379"},
-  {"name": "ETCDCTL_CACERT", "value": "/var/etcd/ssl/ca/ca.crt"},
-  {"name": "ETCDCTL_CERT", "value": "/var/etcd/ssl/client/tls.crt"},
-  {"name": "ETCDCTL_KEY", "value": "/var/etcd/ssl/client/tls.key"}],
- "volumeMounts": [
-  {"name": "etcd-ca", "mountPath": "/var/etcd/ssl/ca"},
-  {"name": "etcd-client-tls", "mountPath": "/var/etcd/ssl/client"}]}
-```
-
-```sh
-kubectl -n team-a debug prod-eu-etcd-0 -c etcdctl --profile=restricted \
-  --image=gcr.io/etcd-development/etcd:v3.5.27 --custom=etcdctl.json -- etcdctl watch none
-etcdctl() { kubectl -n team-a exec prod-eu-etcd-0 -c etcdctl -- etcdctl "$@"; }
-
-etcdctl endpoint status --write-out=fields | grep Revision
-etcdctl compact --physical --command-timeout=10m <revision>
-etcdctl defrag --cluster --command-timeout=10m
-```
-
-Each member stops answering for a moment while it is defragmented.
-To start the container once more, give it another name than `etcdctl`: under the old one the command does nothing.
-
-## 4. Clear the alarm
-
-```sh
-etcdctl alarm disarm
-etcdctl endpoint status --cluster --write-out=table
-```
-
-`Ready` is true again within two minutes.
-If `NOSPACE` comes back, there is not enough room yet: delete more, or [raise the quota](#raise-the-quota).
-
-## Raise the quota
-
-It is `etcd.quotaBackendBytes` in the `DatastoreClass`, and the class wants a disk of at least twice as much.
+The quota is `etcd.quotaBackendBytes` in the `DatastoreClass`, and the class wants a disk of at least twice as much.
 Lodia does not grow the disks of running etcds: a cluster gets at most half of the disk that it has.
 
 ```sh
@@ -79,17 +55,11 @@ kubectl -n team-a get etcd prod-eu-etcd -o jsonpath='{.spec.etcd.quota} of {.spe
 ```
 
 The change reaches every cluster on the class, each in its window.
-One that is not `Ready`, or lacks a member of its etcd, has to be told to take it:
+One that is not `Ready`, as a full one, has to be told to take it:
 
 ```sh
 kubectl -n team-a annotate controlplane prod-eu --overwrite \
   lodia.io/maintain-requested-at="$(date -u +%FT%TZ)"
 ```
 
-The alarm stays here, too.
-Once etcd has restarted, start `etcdctl` as in [step 3](#3-free-the-space), and clear it.
-
-## A restore that stops
-
-If a new cluster stays at `Restoring` with `etcd refuses the cleanup`, the `Backup` fills its etcd.
-Raise the quota and clear the alarm as above, and Lodia goes on within a minute.
+Its etcd restarts, and Lodia lets it take writes again.

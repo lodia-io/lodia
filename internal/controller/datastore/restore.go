@@ -42,8 +42,12 @@ func restoring(message string) *metav1.Condition {
 }
 
 func restoreTaskMeta(cp *lodiav1alpha1.ControlPlane) metav1.ObjectMeta {
+	return ownTaskMeta(cp, restoreTaskPrefix+string(cp.UID))
+}
+
+func ownTaskMeta(cp *lodiav1alpha1.ControlPlane, name string) metav1.ObjectMeta {
 	return metav1.ObjectMeta{
-		Name:            restoreTaskPrefix + string(cp.UID),
+		Name:            name,
 		Namespace:       cp.Namespace,
 		Labels:          map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name},
 		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))},

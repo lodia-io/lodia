@@ -2,16 +2,16 @@
 
 Read at etcd-druid v0.40.1 and etcd-backup-restore v0.46.0.
 
-A new release may change any line below without saying so ([etcd-druid-behind-a-seam](etcd-druid-behind-a-seam.md)).
+Any release may change this ([etcd-druid-behind-a-seam](etcd-druid-behind-a-seam.md)).
 
 ## Raise etcd-druid's version
 
-1. Take Renovate's pull request, which moves the module, the chart and the image together.
+1. Take Renovate's pull request, which moves the module, the chart and the image.
    `internal/etcddruid/versions_test.go` fails while they differ.
 2. Write the new archive's sum and name into `charts/etcd-druid.sha256`.
 3. Move `druidBefore` and `druidAfter` in `test/e2e/etcddruid_nightly_test.go`, which runs the nightly on the pull request.
-   `nightly-restore.yml` does not run there by itself: start it on the branch.
-   Merge last, once both are green: a red nightly at the head of `main` stops every release.
+   `nightly-restore.yml` does not run there: start it on the branch.
+   Merge last, once both are green: a red nightly on `main` stops releases.
 4. Read the [rows that nothing checks](#nothing-checks-these) at the new version, and what [`todo.md`](../../todo.md#etcd-druid-and-etcd-backup-restore) has waiting for it.
    The code cites the same lines: `grep -rn 'etcd-druid[@ ]v\|etcd-backup-restore[@ ]v' internal`.
    `internal/etcddruid/druidtest` and `druid` in `test/fleet/platform_test.go` write what etcd-druid writes, so change both with them.
@@ -59,7 +59,7 @@ A new release may change any line below without saying so ([etcd-druid-behind-a-
 | A member that is new to a running `Etcd` of more than one joins as a learner and restores nothing ([initializer.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/initializer/initializer.go#L56-L105)). | a restore, which asks for one member until it is complete |
 | A single member starts only once it has listed its bucket ([datavalidator.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/initializer/validator/datavalidator.go#L152-L158), [#L320-L328](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/initializer/validator/datavalidator.go#L320-L328)). | rule 7 of [the grant](release-by-grant.md) |
 | A revision of a delta is replayed in one transaction of 10,240 operations at most ([restorer.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/types/restorer.go#L27)). | `restore.Cleanup` |
-| A scheduled defragmentation is skipped while the database is under 3 GiB and has little free space ([etcdutil.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/etcdutil/etcdutil.go#L443-L465)). | a class's `defragmentationSchedule` |
+| A task fails beside another of its `Etcd` ([reconcile_task.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcdopstask/reconcile_task.go#L101-L117)), or before the sidecar's own first snapshot ([snapshotter.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/snapshot/snapshotter/snapshotter.go#L206-L210)). | `SpaceReconciler` |
 | The sidecar reads the S3 credentials from the first key that ends in `.json`, else from one key each ([utils.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/snapstore/utils.go#L221-L235), [s3_snapstore.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/snapstore/s3_snapstore.go#L273-L366)). | `ParseS3` and `s3Client`, which delete the snapshots |
 | For GCS, ABS and Swift, too, keys of the credentials Secret name a part of the store ([s3_snapstore.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/snapstore/s3_snapstore.go#L273-L366) for S3). | `status.snapshots.fromSecret` of a `Backup` |
 
@@ -68,11 +68,12 @@ A new release may change any line below without saying so ([etcd-druid-behind-a-
 | What they do | Relied on by |
 |---|---|
 | `UpgradeEtcdVersion` is on by default ([feature-gates.md](https://github.com/gardener/etcd-druid/blob/v0.40.1/docs/deployment/feature-gates.md#L26)) and selects the image `etcd-wrapper-next` ([image.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/utils/image.go#L40-L41)), v0.8.5 ([images.yaml](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/images/images.yaml#L8-L13)), which runs etcd 3.5.27 ([go.mod](https://github.com/gardener/etcd-wrapper/blob/v0.8.5/go.mod#L10)). | `versions.EtcdVersion`, the etcd of the tests and of a rehearsal |
+| Nothing turns on etcd's checks for corruption ([etcdconfig.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/component/configmap/etcdconfig.go#L42-L64), [bootstrap.go](https://github.com/gardener/etcd-wrapper/blob/v0.8.5/internal/bootstrap/bootstrap.go#L144-L151)), which are off by default ([config.go](https://github.com/etcd-io/etcd/blob/v3.5.27/server/embed/config.go#L526-L528)). | the disarm of [a full etcd](free-a-full-etcd.md) |
 
 ## A test or a gate checks these
 
 G2 and G3 are [gates](../../test/e2e/README.md), and the nightly is `TestEtcdDruidUpgradeUnderAHeldTenant`.
-`TestOneMemberRestoredThroughDeltas` is one too, in `nightly-restore.yml`.
+So is `TestOneMemberRestoredThroughDeltas`, in `nightly-restore.yml`.
 
 ### Names and schema
 
@@ -124,10 +125,10 @@ G2 and G3 are [gates](../../test/e2e/README.md), and the nightly is `TestEtcdDru
 | The full snapshot Lease's holder is the last revision of the newest full snapshot, and never falls ([heartbeat.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/health/heartbeat/heartbeat.go#L200-L222)). | `FullSnapshotRevision`, and the same wait of a rehearsal | G3 |
 | The sidecar and the compaction Job renew the Leases through the management API ([compactor.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/compactor/compactor.go#L170-L175)). | its ports in two policies | G3, `TestSnapshotCompaction` |
 | etcd-druid takes a snapshot on demand only while the `Etcd` is `Ready` ([ondemandsnapshot.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcdopstask/handler/ondemandsnapshot/ondemandsnapshot.go#L181-L188)), and the finished task names no revision ([etcdopstask.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/api/core/v1alpha1/etcdopstask.go#L137-L161)). | `NoSnapshotYet` and `Resend` | G3, `TestARestoreAsksForItsFullSnapshotOnceEtcdDruidReportsTheEtcdReady` |
-| A task that succeeded took a full snapshot after it was created, and saved it ([ondemandsnapshot.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcdopstask/handler/ondemandsnapshot/ondemandsnapshot.go#L102-L160), [httpAPI.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/server/httpAPI.go#L303-L315)). | a `Backup`'s copy | G3 |
+| A task that succeeded took a full snapshot after it was created, and saved it ([ondemandsnapshot.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcdopstask/handler/ondemandsnapshot/ondemandsnapshot.go#L102-L160), [httpAPI.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/server/httpAPI.go#L303-L315)). | a `Backup`'s copy, `SpaceReconciler` | G3 |
 | A copy with `maxBackups: 1` takes one full snapshot with the deltas after it, and one without takes every set ([miscellaneous.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/miscellaneous/miscellaneous.go#L196-L214), [options.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/cmd/options.go#L296)); each copies only what the target lacks ([copier.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/snapshot/copier/copier.go#L127-L151)). | the copy of a `Backup`, and a restore's copy of all of it | G3 |
 | `etcdbrctl restore` ends with 0 and restores nothing from a store without a full snapshot ([restore.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/cmd/restore.go#L33-L36), [miscellaneous.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/cmd/miscellaneous.go#L56-L59)). | `fetch` | G3 |
-| `etcdbrctl restore` writes `Restoring from base snapshot` once the store has listed a set, before it fetches it ([restorer.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/snapshot/restorer/restorer.go#L190), [miscellaneous.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/cmd/miscellaneous.go#L45-L59)). | `fetch`, which tells a broken set from a store that is away | `TestOneMemberRestoredThroughDeltas`, for a broken set |
+| `etcdbrctl restore` writes `Restoring from base snapshot` once the store has listed a set, before it fetches it ([restorer.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/snapshot/restorer/restorer.go#L190), [miscellaneous.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/cmd/miscellaneous.go#L45-L59)). | `fetch`, which tells a broken set from a store that is away | `TestOneMemberRestoredThroughDeltas` |
 | A single member without valid data restores the newest full snapshot and the deltas after it ([initializer.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/initializer/initializer.go#L134-L145)). | a restore, and a tenant that lost its volume | G3, `TestOneMemberRestoredThroughDeltas` |
 | The sidecar restores under its own default names ([restorer.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/types/restorer.go#L20-L23)), so every restored member has the same cluster ID ([cluster.go](https://github.com/etcd-io/etcd/blob/v3.5.27/server/etcdserver/api/membership/cluster.go#L86-L100)). | `RestoredFromSnapshots` | `TestOnlyTheSidecarsNamesGiveTheClusterIDOfARestore` for etcd's part, `TestOneMemberRestoredThroughDeltas` for the sidecar's |
 | The full snapshot Lease's time is when the newest full snapshot was taken, and stays while its holder is a higher revision ([heartbeat.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/health/heartbeat/heartbeat.go#L203-L216)). | `BackupReady`, which tells by the two Leases whether snapshots arrive. Without deltas, an etcd that started again empty reads `BackupFailed` until its revision passes the old holder. | nothing: every gate's class takes deltas |

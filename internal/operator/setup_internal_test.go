@@ -376,6 +376,7 @@ func TestAPassThatCannotBeginFailsWithTheErrorOfItsRecord(t *testing.T) {
 		"Health":                     c.health,
 		"the rehearsal of a minor":   c.rehearsal,
 		"the rehearsal of a restore": c.backupRehearsal,
+		"the recovery of an etcd":    c.space,
 	} {
 		if result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "team-a", Name: "dev"}}); !errors.Is(err, unlisted) {
 			t.Errorf("a pass of %s whose first list fails returns %+v and the error %v, want the list's", name, result, err)
@@ -410,6 +411,9 @@ func TestEachControllerPutsWhatItWritesAndReadsLiveOnARecordOfItsOwn(t *testing.
 				"Tenant":                     {c.tenant.Record, c.tenant.Client, c.tenant.Reader},
 				"Health":                     {c.health.Record, c.health.Client, c.health.Reader},
 				"Health's nodes":             {c.nodes.Record, c.nodes.Client, c.nodes.Reader},
+			}
+			if through == "client" {
+				controllers["the recovery of an etcd"] = controller{record: c.space.Record, client: c.space.Client}
 			}
 			waits := map[string]bool{}
 			passes := map[string]context.Context{}
@@ -507,6 +511,7 @@ func TestEveryReconcilerThatReadsTheAccessSecretsReadsThemThroughTheOneReader(t 
 	}
 	for name, dial := range map[string]func(context.Context, *etcddruid.Store) (*clientv3.Client, error){
 		"the builder": c.controlPlane.Datastore.EtcdClient, "the backup reconciler": c.backup.EtcdClient, "the backup rehearsal reconciler": c.backupRehearsal.EtcdClient, "the etcd sampler": c.sampler.EtcdClient,
+		"the recovery of an etcd": c.space.EtcdClient,
 	} {
 		dialled, err := dial(t.Context(), store)
 		if err != nil {
@@ -515,7 +520,7 @@ func TestEveryReconcilerThatReadsTheAccessSecretsReadsThemThroughTheOneReader(t 
 		_ = dialled.Close()
 	}
 	if got := live.reads.Load(); got != 2 {
-		t.Errorf("4 dials of the etcd sent %d reads of a Secret, want the 2 of the first, which the others did not repeat", got)
+		t.Errorf("5 dials of the etcd sent %d reads of a Secret, want the 2 of the first, which the others did not repeat", got)
 	}
 	for key := range secrets {
 		if err := c.health.Secrets.Get(t.Context(), key, &corev1.Secret{}); err != nil {
