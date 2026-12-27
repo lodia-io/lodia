@@ -26,17 +26,19 @@ A change of mind changes the file, and git keeps the old text.
 
 ## The control plane's pods
 
-- [component-per-deployment](component-per-deployment.md) — each component runs in a Deployment of its own.
+- [component-per-deployment](component-per-deployment.md) — each component has its own Deployment.
+- [leave-a-lost-node-soon](leave-a-lost-node-soon.md) — after 10 seconds.
 - [control-plane-pods-locked-down](control-plane-pods-locked-down.md) — Pod Security `restricted`, and egress to named destinations only.
 - [control-plane-memory-limits](control-plane-memory-limits.md) — by default every container has a memory limit, and Go knows it.
 - [scheduler-configuration](scheduler-configuration.md) — a configuration file of Lodia's.
-- [admission-configuration](admission-configuration.md) — fields for two admission plugins, and `kube-system` is exempt.
+- [admission-configuration](admission-configuration.md) — fields for two admission plugins, `kube-system` exempt.
 - [audit](audit.md) — the policy is in the `ControlPlane`, and the events go to a container's log.
-- [control-plane-logs](control-plane-logs.md) — the platform's collector ships the logs, by names that Lodia promises.
+- [control-plane-logs](control-plane-logs.md) — logs under names that Lodia promises.
 
 ## etcd and backups
 
 - [dedicated-etcd-by-default](dedicated-etcd-by-default.md) — an etcd for each tenant, run by etcd-druid.
+- [free-a-full-etcd](free-a-full-etcd.md) — Lodia mends an etcd at its quota.
 - [etcd-data-belongs-to-a-uid](etcd-data-belongs-to-a-uid.md) — a name that is used again never brings old data back.
 - [etcd-druid-behind-a-seam](etcd-druid-behind-a-seam.md) — only `internal/etcddruid` knows etcd-druid.
 - [etcd-druid-assumptions](etcd-druid-assumptions.md) — what to read again before raising etcd-druid's version.
@@ -85,7 +87,7 @@ A change of mind changes the file, and git keeps the old text.
 - [releases-and-support](releases-and-support.md) — how a release is cut, signed and verified.
 - [kubernetes-versions](kubernetes-versions.md) — which Kubernetes minors Lodia runs, and when one leaves.
 - [e2e-on-a-named-cluster](e2e-on-a-named-cluster.md) — end-to-end tests never run on the current kube context.
-- [documentation-site](documentation-site.md) — docs.lodia.io is built from `docs/`, one short page a question.
+- [documentation-site](documentation-site.md) — docs.lodia.io is built from `docs/`.
 - [comments-say-what-code-cannot](comments-say-what-code-cannot.md) — what a comment is for, and its length.
 - [messages-say-what-to-do](messages-say-what-to-do.md) — what a message says.
 - [a-test-is-for-a-fault](a-test-is-for-a-fault.md) — which tests Lodia has, and which it does without.

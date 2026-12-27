@@ -1597,27 +1597,6 @@ func TestAFailedCopyReplacedBeforeItsDeleteStays(t *testing.T) {
 	}
 }
 
-func TestACleanupTheEtcdRefusesAtItsQuota(t *testing.T) {
-	t.Parallel()
-	r := newRestore(t, restoreSetup{quota: 1 << 20, preload: func(t *testing.T, e *restoredEtcd) {
-		e.put(t, append(slices.Clone(cleanedKeys), keptKeys...)...)
-		for i := 0; ; i++ {
-			if _, err := e.Put(t.Context(), fmt.Sprintf("/filler/%d", i), strings.Repeat("x", 256<<10)); err != nil {
-				break
-			}
-		}
-	}})
-	r.copied(t)
-	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring,
-		`etcd refuses the cleanup: etcdserver: mvcc: database space exceeded; see https://docs.lodia.io/runbooks/etcd-full/`)
-	if r.marker(t) != 0 {
-		t.Fatal("a cleanup the etcd refused left the marker")
-	}
-	inPages, withTheMarker := cleanedKeys[:len(cleanedKeys)-1], cleanedKeys[len(cleanedKeys)-1]
-	r.etcd.absent(t, inPages...)
-	r.etcd.present(t, append(slices.Clone(keptKeys), withTheMarker)...)
-}
-
 func TestARestoreCompletesOnItsFullSnapshotWithoutAnEvent(t *testing.T) {
 	t.Parallel()
 	r := newRestore(t, restoreSetup{})

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -63,6 +64,7 @@ const (
 	requestTimeout = time.Minute
 	// schedulerWait is short, since a wait that is wrong about the API server must not hold the scheduler back for long.
 	schedulerWait = 2 * time.Minute
+	lostNodeWait  = 10 * time.Second
 
 	restartHashAnnotation = "lodia.io/restart-hash"
 	signerSocket          = "/run/signer/signer.sock"
@@ -160,6 +162,7 @@ func service(cp *lodiav1alpha1.ControlPlane) *corev1.Service {
 		corev1.ServicePort{Name: "https", Protocol: corev1.ProtocolTCP, Port: lodiav1alpha1.APIServerServicePort, TargetPort: intstr.FromString("https")})
 	if lb := cp.Spec.Endpoint.LoadBalancer; lb != nil {
 		svc.Annotations = lb.Annotations
+		svc.Spec.ExternalTrafficPolicy = lb.ExternalTrafficPolicy
 	}
 	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
 		svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{Name: "tunnel", Protocol: corev1.ProtocolTCP, Port: tunnelPort, TargetPort: intstr.FromString("tunnel")})
@@ -812,6 +815,7 @@ func (r rendering) deployment(component string, replicas int32, pod corev1.PodSp
 	if p := cp.Spec.Placement; p != nil {
 		pod.NodeSelector, pod.Tolerations, pod.PriorityClassName = p.PodNodeSelector(), p.PodTolerations(), p.PriorityClassName
 	}
+	pod.Tolerations = leavingALostNode(pod.Tolerations)
 	if ha := cp.Spec.HighAvailability; ha != (lodiav1alpha1.HighAvailability{}) {
 		pod.TopologySpreadConstraints = spread(ha.FailureTolerance, labels, replicas)
 	}
@@ -855,6 +859,21 @@ func (r rendering) deployment(component string, replicas int32, pod corev1.PodSp
 	return d
 }
 
+// leavingALostNode leaves out a taint that the placement tolerates, also with the effect NoSchedule alone.
+// The scheduler may put such a pod back on the lost node, where one more would stay Terminating every 10 seconds
+// (kubernetes/kubernetes@v1.38.0 pkg/scheduler/framework/plugins/tainttoleration/taint_toleration.go#L102-L115).
+func leavingALostNode(tolerations []corev1.Toleration) []corev1.Toleration {
+	for _, key := range []string{corev1.TaintNodeNotReady, corev1.TaintNodeUnreachable} {
+		if !slices.ContainsFunc(tolerations, func(t corev1.Toleration) bool {
+			return t.ToleratesTaint(logr.Discard(), &corev1.Taint{Key: key, Effect: corev1.TaintEffectNoExecute}, false) ||
+				t.ToleratesTaint(logr.Discard(), &corev1.Taint{Key: key, Effect: corev1.TaintEffectNoSchedule}, false)
+		}) {
+			tolerations = append(tolerations, corev1.Toleration{Key: key, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: new(int64(lostNodeWait / time.Second))})
+		}
+	}
+	return tolerations
+}
+
 func restricted(pod *corev1.PodSpec) {
 	podsecurity.Restricted(pod)
 	for i := range pod.Containers {
@@ -877,15 +896,16 @@ func goRuntime(pod *corev1.PodSpec) {
 
 // restarts are by component.
 // The controller manager and the scheduler wait until every replica of the API server has restarted for the record at the version that they follow, so that they restart once.
+// An older one that still ends counts: from its cache they would take objects that etcd has lost.
 // Until then they keep what they have.
-func restarts(cp *lodiav1alpha1.ControlPlane, deployments map[string]*appsv1.Deployment) map[string]string {
+func restarts(cp *lodiav1alpha1.ControlPlane, deployments map[string]*appsv1.Deployment, now time.Time) map[string]string {
 	record := cp.Status.MemberRestore
 	if record == (lodiav1alpha1.MemberRestoreStatus{}) {
 		return nil
 	}
 	at := annotated(record.DetectionTime)
 	d := deployments[apiServer]
-	follow := d != nil && restartedFor(d) == at && updated(d) && cp.Status.Components != nil && imageVersion(d, apiServer) == cp.Status.Components.APIServer.Version
+	follow := d != nil && restartedFor(d) == at && complete(d) && endsIn(d, now) == 0 && cp.Status.Components != nil && imageVersion(d, apiServer) == cp.Status.Components.APIServer.Version
 	out := map[string]string{}
 	for _, component := range components {
 		switch stored := deployments[component]; {

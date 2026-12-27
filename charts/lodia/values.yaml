@@ -141,6 +141,8 @@ controllers:
     concurrentSyncs: 10
   datastoreSample:
     concurrentSyncs: 10
+  datastoreSpace:
+    concurrentSyncs: 10
   controlPlane:
     concurrentSyncs: 20
   tenant:

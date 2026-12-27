@@ -59,6 +59,17 @@ The [chart's values](../reference/configuration.md#memory-and-cpu) hold the defa
 `spec.placement` takes `nodeSelector`, `tolerations` and `priorityClassName` for the API server, the controller manager and the scheduler.
 etcd's are in the `DatastoreClass`.
 
+The pods leave a lost node 10 seconds after Kubernetes has tainted it, about a minute after the loss.
+If `tolerations` tolerates every taint, they stay there.
+If they fit on one node alone, leaving it gains nothing, and Kubernetes' own five minutes are better:
+
+```yaml
+placement:
+  tolerations:
+    - {key: node.kubernetes.io/not-ready, operator: Exists, effect: NoExecute, tolerationSeconds: 300}
+    - {key: node.kubernetes.io/unreachable, operator: Exists, effect: NoExecute, tolerationSeconds: 300}
+```
+
 ## Pack pods onto fewer nodes
 
 By default the scheduler spreads pods out.

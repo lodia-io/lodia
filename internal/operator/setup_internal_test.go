@@ -41,6 +41,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/consistency"
+	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/objectstore"
@@ -367,6 +368,22 @@ func TestAPassThatFailedComesBackAfterASecondDoublingToAMinute(t *testing.T) {
 	}
 }
 
+func TestAPassThatFreesAnEtcdHasNoTimeLimitBesideThoseOfItsSteps(t *testing.T) {
+	mgr := &unstarted{managerOf: managerOf{cache: cacheOf{}, reader: &liveSecrets{}}}
+	if _, err := Setup(mgr, Inputs{Config: DefaultConfig(), Version: "v1.0.0"}); err != nil {
+		t.Fatal(err)
+	}
+	var limits []time.Duration
+	for _, runnable := range mgr.added {
+		if controller := reflect.ValueOf(runnable).Elem(); controller.FieldByName("Name").String() == datastore.SpaceName {
+			limits = append(limits, controller.FieldByName("ReconciliationTimeout").Interface().(time.Duration))
+		}
+	}
+	if !slices.Equal(limits, []time.Duration{0}) {
+		t.Errorf("the controllers named %s cut a pass after %v, want one that never does", datastore.SpaceName, limits)
+	}
+}
+
 func TestAPassThatCannotBeginFailsWithTheErrorOfItsRecord(t *testing.T) {
 	unlisted := errors.New("injected: the API server does not answer")
 	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{unlisted: unlisted}}, Inputs{Config: DefaultConfig()})
@@ -376,6 +393,7 @@ func TestAPassThatCannotBeginFailsWithTheErrorOfItsRecord(t *testing.T) {
 		"Health":                     c.health,
 		"the rehearsal of a minor":   c.rehearsal,
 		"the rehearsal of a restore": c.backupRehearsal,
+		"the recovery of an etcd":    c.space,
 	} {
 		if result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "team-a", Name: "dev"}}); !errors.Is(err, unlisted) {
 			t.Errorf("a pass of %s whose first list fails returns %+v and the error %v, want the list's", name, result, err)
@@ -410,6 +428,9 @@ func TestEachControllerPutsWhatItWritesAndReadsLiveOnARecordOfItsOwn(t *testing.
 				"Tenant":                     {c.tenant.Record, c.tenant.Client, c.tenant.Reader},
 				"Health":                     {c.health.Record, c.health.Client, c.health.Reader},
 				"Health's nodes":             {c.nodes.Record, c.nodes.Client, c.nodes.Reader},
+			}
+			if through == "client" {
+				controllers["the recovery of an etcd"] = controller{record: c.space.Record, client: c.space.Client}
 			}
 			waits := map[string]bool{}
 			passes := map[string]context.Context{}
@@ -507,6 +528,7 @@ func TestEveryReconcilerThatReadsTheAccessSecretsReadsThemThroughTheOneReader(t 
 	}
 	for name, dial := range map[string]func(context.Context, *etcddruid.Store) (*clientv3.Client, error){
 		"the builder": c.controlPlane.Datastore.EtcdClient, "the backup reconciler": c.backup.EtcdClient, "the backup rehearsal reconciler": c.backupRehearsal.EtcdClient, "the etcd sampler": c.sampler.EtcdClient,
+		"the recovery of an etcd": c.space.EtcdClient,
 	} {
 		dialled, err := dial(t.Context(), store)
 		if err != nil {
@@ -515,7 +537,7 @@ func TestEveryReconcilerThatReadsTheAccessSecretsReadsThemThroughTheOneReader(t 
 		_ = dialled.Close()
 	}
 	if got := live.reads.Load(); got != 2 {
-		t.Errorf("4 dials of the etcd sent %d reads of a Secret, want the 2 of the first, which the others did not repeat", got)
+		t.Errorf("5 dials of the etcd sent %d reads of a Secret, want the 2 of the first, which the others did not repeat", got)
 	}
 	for key := range secrets {
 		if err := c.health.Secrets.Get(t.Context(), key, &corev1.Secret{}); err != nil {

@@ -35,7 +35,7 @@ ControlPlaneSpec is what the owner of the cluster wants.
 | `controllerManager` | [Component](#component) | Configures kube-controller-manager. |
 | `scheduler` | [Scheduler](#scheduler) | Configures kube-scheduler. |
 | `addons` | [Addons](#addons) | Configures what Lodia runs inside the tenant cluster. |
-| `placement` | [Placement](#placement) | Says where this control plane's pods run, but for etcd's, which follow the DatastoreClass's placement. |
+| `placement` | [Placement](#placement) | Says where this control plane's pods run, but for etcd's, which follow the DatastoreClass's placement. They leave a lost node 10 seconds after Kubernetes has tainted it, unless a toleration here tolerates that taint, node.kubernetes.io/not-ready or node.kubernetes.io/unreachable. |
 | `maintenance` | [Maintenance](#maintenance) | When Lodia may roll what it starts itself: a release of its own, a patch update or an edit of the DatastoreClass. An edit of spec rolls at once, and a waiting release with it. |
 | `health` | [Health](#health) | Configures how Lodia protects the tenant's workloads. |
 | `serviceAccount` | [ServiceAccount](#serviceaccount) | Configures the tokens the API server issues. |
@@ -57,7 +57,7 @@ FailureTolerance is the failure domain replicas are spread across.
 ### Endpoint
 
 Endpoint is exactly one of Gateway, LoadBalancer and NodePort.
-It cannot change but for the load balancer's annotations and source ranges and konnectivity's annotations.
+It cannot change but for the load balancer's annotations, source ranges and traffic policy and konnectivity's annotations.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -107,6 +107,7 @@ LoadBalancerEndpoint configures the control plane's two LoadBalancer Services, t
 | `host` | [EndpointHost](#endpointhost) | The address this tenant is reached at, which the platform owns and points at its load balancer: an IP address the load balancer itself reports, or a DNS name. Absent, it is the load balancer's own, and one made again with another address cuts off every joined node. |
 | `loadBalancerClass` | string | The loadBalancerClass of both Services. |
 | `loadBalancerSourceRanges` | list of [CIDR](#cidr) | loadBalancerSourceRanges limit who may connect to either load balancer. They must hold the nodes, and the management cluster, whose probes decide Reachable. |
+| `externalTrafficPolicy` | string | That of the API server's Service alone, Cluster by default. Local keeps the caller's address, which the audit log then names, where the load balancer passes it on. Under it only nodes with an API server take connections, so set highAvailability, and a load balancer that checks the nodes. One of Cluster, Local. |
 | `annotations` | map of string to string | Added to the API server's Service alone; what konnectivity's load balancer needs too, such as an internal scheme, goes into konnectivity.annotations. |
 | `konnectivity` | [KonnectivityLoadBalancer](#konnectivityloadbalancer) | Configures the load balancer of konnectivity's own Service, &lt;ControlPlane&gt;-konnectivity, which the agents dial; its loadBalancerClass and loadBalancerSourceRanges are the ones above. |
 
@@ -134,6 +135,7 @@ NodePortEndpoint has no settings yet.
 ### Networking
 
 Networking holds the tenant cluster's address ranges.
+The service and pod ranges must not overlap.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -1017,7 +1019,7 @@ BackupRetention is how many snapshots are kept.
 
 | Field | Type | |
 | --- | --- | --- |
-| `fullSnapshots` | integer | How many full snapshots a running ControlPlane keeps, the newest. Each Backup takes one too, and so does a roll that changes an image or the number of members, so they span fewer days than the schedule. Only the newest keeps the delta snapshots after it: an older one restores to its own revision. Default: `30`. At least 1. At most 3650. |
+| `fullSnapshots` | integer | How many full snapshots a running ControlPlane keeps, the newest. Each Backup takes one too, and so do the recovery of a full etcd and a roll that changes an image or the number of members. So they span fewer days than the schedule. Only the newest keeps the delta snapshots after it: an older one restores to its own revision. Default: `30`. At least 1. At most 3650. |
 
 ## KubeconfigRequest
 

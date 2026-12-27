@@ -38,7 +38,7 @@ Decided 2026-10-24.
 
 - etcd has the version that etcd-druid ships, 3.5.27 today, and moves to 3.6 when etcd-druid does ([etcd-druid-assumptions](etcd-druid-assumptions.md)).
 - A single member that lost its disk comes back as of its last snapshot, with the revisions of that time, or empty if its class has no store.
-  The API server's cache would go on listing objects that are gone, so Lodia finds such a member and restarts the control plane.
+  The API server's cache would go on listing objects that are gone, so Lodia finds such a member and restarts the API server, [and then the others](upgrade-order.md).
   It can miss one that came back while no operator ran, so the [runbook](../runbooks/etcd-quorum.md) checks.
   Kubelets and the tenant's own controllers keep what they knew until they list again.
 - A lost quorum is brought back by hand ([runbook](../runbooks/etcd-quorum.md)).

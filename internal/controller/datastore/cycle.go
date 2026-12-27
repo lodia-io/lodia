@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -354,7 +353,7 @@ func (r *BackupRehearsalReconciler) takeStep(ctx context.Context, c *cycle) erro
 		return nil
 	}
 	if newest.marked().IsZero() {
-		if refused, err := r.mark(ctx, c, newest); refused || err != nil {
+		if err := r.mark(ctx, c, newest); err != nil {
 			return err
 		}
 	}
@@ -495,29 +494,24 @@ func (r *BackupRehearsalReconciler) create(ctx context.Context, c *cycle) (bool,
 
 // mark puts the Job's UID into the live etcd, and then writes on the Job when it was there.
 // A crash between the two makes that time later, and never earlier.
-func (r *BackupRehearsalReconciler) mark(ctx context.Context, c *cycle, job *rehearsed) (bool, error) {
+func (r *BackupRehearsalReconciler) mark(ctx context.Context, c *cycle, job *rehearsed) error {
 	revision, err := r.putMark(ctx, c.etcd, job.UID)
-	if errors.Is(err, rpctypes.ErrNoSpace) {
-		c.step, c.stuck = fmt.Sprintf("the etcd refuses the mark of Job %s: %v; see https://docs.lodia.io/runbooks/etcd-full/", job.Name, rpctypes.ErrNoSpace), true
-		c.wakeIn(lookAgain)
-		return true, nil
-	}
 	if err != nil {
-		return false, err
+		return err
 	}
 	at := r.Clock.Now()
 	credentials, err := credentialsVersion(ctx, r.Reader, c.cp)
 	if err != nil {
-		return false, err
+		return err
 	}
 	patch := client.MergeFromWithOptions(job.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	metav1.SetMetaDataAnnotation(&job.ObjectMeta, markedAnnotation, at.UTC().Format(time.RFC3339Nano))
 	metav1.SetMetaDataAnnotation(&job.ObjectMeta, revisionAnnotation, strconv.FormatInt(revision, 10))
 	metav1.SetMetaDataAnnotation(&job.ObjectMeta, credentialsAnnotation, credentials)
 	if err := r.Patch(ctx, job.Job, patch, client.FieldOwner(BackupRehearsalFieldManager)); err != nil {
-		return false, onJob(fmt.Errorf("write the mark's time on Job %s: %w", job.Name, err))
+		return onJob(fmt.Errorf("write the mark's time on Job %s: %w", job.Name, err))
 	}
-	return false, nil
+	return nil
 }
 
 // putMark returns the revision of the mark, which an earlier pass may have put.

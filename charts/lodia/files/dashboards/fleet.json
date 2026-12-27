@@ -924,7 +924,7 @@
     {
       "type": "timeseries",
       "title": "Datastores at risk",
-      "description": "ControlPlanes whose etcd has no leader, has an alarm armed, or is above 80% of its quota.",
+      "description": "ControlPlanes whose etcd has no leader, or uses more than 80% of its quota.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -996,20 +996,9 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_datastore_alarm) == 1) or 0 * max(lodia_fleet_max_concurrent_rollouts)",
-          "legendFormat": "alarm armed",
-          "refId": "B",
-          "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "editorMode": "code",
-          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_datastore_db_size_bytes) / max by (namespace, controlplane) (lodia_controlplane_datastore_quota_bytes) > 0.8) or 0 * max(lodia_fleet_max_concurrent_rollouts)",
+          "expr": "count(max by (namespace, controlplane) (max_over_time(lodia_controlplane_datastore_db_size_in_use_bytes[10m])) / max by (namespace, controlplane) (lodia_controlplane_datastore_quota_bytes) > 0.8) or 0 * max(lodia_fleet_max_concurrent_rollouts)",
           "legendFormat": "above 80% of the quota",
-          "refId": "C",
+          "refId": "B",
           "range": true
         }
       ],

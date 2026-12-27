@@ -108,22 +108,29 @@ The other way is to [replace the cluster](../guides/replace.md) with its newest 
 ## 4. After a restore, see that the rest restarted
 
 The API server does not know that etcd went back in time, so it goes on showing objects that are gone.
-Lodia notices that and restarts the control plane.
+Lodia notices that and restarts it, and then the controller manager and the scheduler.
 Look two minutes after `DatastoreReady` is true again:
 
 ```sh
 kubectl -n team-a get controlplane prod-eu -o jsonpath='{.status.memberRestore}'
 ```
 
-Once `completionTime` is there, all of it has restarted.
-If it does not come within ten minutes, `Progressing`, `CertificatesReady` or `APIServerReady` says what holds the restart up: mend that.
-If `detectionTime` is missing or older than this loss, restart them yourself, the API server first:
+Once `completionTime` is there, all three have restarted.
+If it does not come within ten minutes, the message of `Progressing`, `CertificatesReady` or `APIServerReady` says what holds the restart up: mend that.
+If none does, an old pod sits on a lost node: [let it go](../operate/troubleshooting.md#a-node-of-the-management-cluster-is-lost).
+
+If `detectionTime` is missing or older than this loss, Lodia has not noticed.
+Restart the three yourself, in the same order:
 
 ```sh
 kubectl -n team-a rollout restart deployment/prod-eu-kube-apiserver
 kubectl -n team-a rollout status deployment/prod-eu-kube-apiserver
+kubectl -n team-a wait deployment/prod-eu-kube-apiserver --for=jsonpath='{.status.terminatingReplicas}'=0 --timeout=2m
 kubectl -n team-a rollout restart deployment/prod-eu-kube-controller-manager deployment/prod-eu-kube-scheduler
 ```
+
+The `wait` lets the old API servers end, since for a while they still answer with objects that are gone.
+If it runs out, one of them sits on a lost node: go on with the last command.
 
 Tell the cluster's owner what was lost.
 The controllers in the cluster and the kubelets go on with what they knew until they restart.

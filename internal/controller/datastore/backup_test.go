@@ -51,7 +51,6 @@ import (
 	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/rehearsal"
 	"go.lodia.io/lodia/internal/testenv"
-	"go.lodia.io/lodia/internal/testetcd"
 )
 
 const sourceName = "src"
@@ -63,9 +62,9 @@ type source struct {
 	keys            []byte
 }
 
-func newSource(t *testing.T, etcd *testetcd.Config, before func(*source)) *source {
+func newSource(t *testing.T, before func(*source)) *source {
 	t.Helper()
-	s := &source{ns: namespace(t), credentials: namespace(t), etcd: runEtcd(t, etcd)}
+	s := &source{ns: namespace(t), credentials: namespace(t), etcd: runEtcd(t, nil)}
 	create(t, credentials(s.credentials))
 	createClass(t, fullClass(s.ns, s.credentials))
 	if before != nil {
@@ -399,7 +398,7 @@ func getJob(t *testing.T, ns string, uid types.UID) *batchv1.Job {
 
 func TestABackupIsSealedCopiedAndRestoredByAJob(t *testing.T) {
 	t.Parallel()
-	src := newSource(t, nil, nil)
+	src := newSource(t, nil)
 	r := src.reconciler(cached)
 	created := createBackup(t, src.ns, "before-upgrade", nil)
 	cp := getControlPlane(t, src.ns, sourceName)
@@ -533,7 +532,7 @@ func TestABackupIsSealedCopiedAndRestoredByAJob(t *testing.T) {
 
 func TestASnapshotTaskThatFailsIsSentAgainLaterEachTime(t *testing.T) {
 	t.Parallel()
-	src := newSource(t, nil, nil)
+	src := newSource(t, nil)
 	now := clocktesting.NewFakePassiveClock(time.Now())
 	r := src.reconciler(cached)
 	r.Clock = now
@@ -583,7 +582,7 @@ func TestASnapshotTaskThatFailsIsSentAgainLaterEachTime(t *testing.T) {
 
 func TestAFinishedFlushReplacedBeforeItsDeleteStays(t *testing.T) {
 	t.Parallel()
-	src := newSource(t, nil, nil)
+	src := newSource(t, nil)
 	now := clocktesting.NewFakePassiveClock(time.Now())
 	r := src.reconciler(cached)
 	r.Clock = now
@@ -662,7 +661,7 @@ func (s refusingStatus) Patch(ctx context.Context, obj client.Object, patch clie
 
 func TestAWriteRefusedAtAnyStep(t *testing.T) {
 	t.Parallel()
-	src := newSource(t, nil, nil)
+	src := newSource(t, nil)
 	writes := seal(t, src, "refused-none", 0)
 	if writes < 10 {
 		t.Fatalf("a Backup took %d writes", writes)
@@ -728,7 +727,7 @@ func seal(t *testing.T, src *source, name string, nth int) int {
 
 func TestTheMarkIsWrittenAfterTheSourceIsGone(t *testing.T) {
 	t.Parallel()
-	src := newSource(t, nil, nil)
+	src := newSource(t, nil)
 	r := src.reconciler(cached)
 	created := createBackup(t, src.ns, "marked-late", nil)
 	passes(t, r, src.ns, created.Name, func(b *lodiav1alpha1.Backup) error {
@@ -797,7 +796,7 @@ func (s staleBackup) Get(ctx context.Context, key client.ObjectKey, obj client.O
 
 func TestAPassFromAStaleBackupDropsNoRecordedField(t *testing.T) {
 	t.Parallel()
-	src := newSource(t, nil, nil)
+	src := newSource(t, nil)
 	r := src.reconciler(cached)
 	created := createBackup(t, src.ns, "stale", nil)
 	before := getBackup(t, src.ns, created.Name)
@@ -834,7 +833,7 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 		}
 	})
 	t.Run("ControlPlaneNotFound, replaced", func(t *testing.T) {
-		src := newSource(t, nil, nil)
+		src := newSource(t, nil)
 		r := src.reconciler(cached)
 		createBackup(t, src.ns, "b", nil)
 		started := passes(t, r, src.ns, "b", sealed)
@@ -874,7 +873,7 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 		}
 	})
 	t.Run("WaitingForDatastore, paused after the start", func(t *testing.T) {
-		src := newSource(t, nil, nil)
+		src := newSource(t, nil)
 		r := src.reconciler(cached)
 		created := createBackup(t, src.ns, "b", nil)
 		passes(t, r, src.ns, "b", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "writing its seal into the etcd of src"))
@@ -885,7 +884,7 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 		}
 	})
 	t.Run("WaitingForDatastore, an older generation", func(t *testing.T) {
-		src := newSource(t, nil, nil)
+		src := newSource(t, nil)
 		r := src.reconciler(k8s)
 		takeAway(t, src.ns, sourceName)
 		setPaused(t, src.ns, sourceName, false)
@@ -919,7 +918,7 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 		}
 	})
 	t.Run("Failed, the copy", func(t *testing.T) {
-		src := newSource(t, nil, nil)
+		src := newSource(t, nil)
 		r := src.reconciler(cached)
 		backup := src.toCopy(t, r)
 		finishCopy(t, src.ns, task(backup.UID), druidv1alpha1.EtcdCopyBackupsTaskFailed, "BackoffLimitExceeded: the Job has reached the specified backoff limit")
@@ -930,7 +929,7 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 		}
 	})
 	t.Run("Failed, the source's keys", func(t *testing.T) {
-		src := newSource(t, nil, nil)
+		src := newSource(t, nil)
 		r := src.reconciler(cached)
 		backup := src.toCopy(t, r)
 		if err := k8s.Delete(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: src.ns, Name: "src-encryption-config"}}); err != nil {
@@ -966,7 +965,7 @@ func unmoved(t *testing.T, r *datastore.BackupReconciler, ns, name string) {
 
 func TestASealThatDidNotComeBack(t *testing.T) {
 	t.Parallel()
-	src := newSource(t, nil, nil)
+	src := newSource(t, nil)
 	r := src.reconciler(cached)
 	other := createBackup(t, src.ns, "another-uid", map[string]string{lodiav1alpha1.SealedUIDAnnotation: "0b6c3a51-7c8e-4f3c-9d55-2e2f1f3c4a10"})
 	own := createBackup(t, src.ns, "own-uid", nil)
@@ -993,7 +992,7 @@ func TestASealThatDidNotComeBack(t *testing.T) {
 
 func TestACompletedBackupMarkedWithAnotherUIDIsSealLost(t *testing.T) {
 	t.Parallel()
-	src := newSource(t, nil, nil)
+	src := newSource(t, nil)
 	r := src.reconciler(cached)
 	created := createBackup(t, src.ns, "restored", nil)
 	backup := passes(t, r, src.ns, created.Name, func(b *lodiav1alpha1.Backup) error {
@@ -1025,7 +1024,7 @@ func TestACompletedBackupMarkedWithAnotherUIDIsSealLost(t *testing.T) {
 
 func TestAnOwnerlessKeySecretIsNotAdopted(t *testing.T) {
 	t.Parallel()
-	src := newSource(t, nil, nil)
+	src := newSource(t, nil)
 	r := src.reconciler(cached)
 	ownerless := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: "b.encryption-config", Namespace: src.ns},
@@ -1051,7 +1050,7 @@ func TestAnOwnerlessKeySecretIsNotAdopted(t *testing.T) {
 
 func TestKeysHeldForAPredecessorBackupAreLetGo(t *testing.T) {
 	t.Parallel()
-	src := newSource(t, nil, nil)
+	src := newSource(t, nil)
 	r := src.reconciler(cached)
 	const predecessor = "7d1f0a52-3c2b-4f0e-8a6d-5b9c4e2f1a30"
 	left := heldKeys(t, &lodiav1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Name: "b", Namespace: src.ns, UID: predecessor}})
@@ -1068,7 +1067,7 @@ func TestKeysHeldForAPredecessorBackupAreLetGo(t *testing.T) {
 
 func TestABackupDeletedBeforeItIsSealedGoesWithItsPartialCopy(t *testing.T) {
 	t.Parallel()
-	src := newSource(t, nil, nil)
+	src := newSource(t, nil)
 	r := src.reconciler(cached)
 	backup := src.toCopy(t, r)
 	cp := controlPlane(src.ns, "restored", src.ns)
@@ -1101,27 +1100,6 @@ func TestABackupDeletedBeforeItIsSealedGoesWithItsPartialCopy(t *testing.T) {
 		t.Fatalf("a Backup deleted while it copied wrote its keys: %v", err)
 	}
 	waitCondition(t, src.ns, cp.Name, metav1.ConditionFalse, lodiav1alpha1.ReasonBackupNotFound, "no Backup b")
-}
-
-func TestASealTheEtcdRefuses(t *testing.T) {
-	t.Parallel()
-	src := newSource(t, &testetcd.Config{QuotaBackendBytes: 1 << 20}, nil)
-	for i := 0; ; i++ {
-		_, err := src.etcd.Put(t.Context(), fmt.Sprintf("/filler/%d", i), strings.Repeat("x", 256<<10))
-		if err != nil {
-			break
-		}
-	}
-	r := src.reconciler(cached)
-	created := createBackup(t, src.ns, "refused", nil)
-	passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting,
-		`etcd of src refuses the seal: etcdserver: mvcc: database space exceeded; see https://docs.lodia.io/runbooks/etcd-full/`))
-	if result, err := reconcileBackup(r, src.ns, created.Name); err != nil || result.RequeueAfter != time.Minute {
-		t.Fatalf("a refused seal returned %+v, %v; want a requeue after a minute", result, err)
-	}
-	if getFlush(t, src.ns, created.UID) != nil {
-		t.Fatal("a refused seal asked for a snapshot")
-	}
 }
 
 func waitBackupReady(t *testing.T, ns, name string, status metav1.ConditionStatus, reason, message string) {
@@ -1164,7 +1142,7 @@ func TestBackupReadyWithoutAStoreToAnswerFor(t *testing.T) {
 
 func TestTheCopyFollowsTheSourcesEtcdNotItsClass(t *testing.T) {
 	t.Parallel()
-	src := newSource(t, nil, nil)
+	src := newSource(t, nil)
 	r := src.reconciler(cached)
 	etcd := getEtcd(t, src.ns, sourceName)
 	if err := k8s.Delete(t.Context(), credentials(src.credentials)); err != nil {
@@ -1240,7 +1218,7 @@ func awaitBackup(t *testing.T, ns, name string, check func(*lodiav1alpha1.Backup
 func TestTheWatchesBringTheNextPass(t *testing.T) {
 	t.Parallel()
 	var backups client.Reader
-	src := newSource(t, nil, func(s *source) {
+	src := newSource(t, func(s *source) {
 		backups = runBackupReconciler(t, s)
 		createBackup(t, s.ns, "early", nil)
 		awaitBackup(t, s.ns, "early", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane src"))
@@ -1316,7 +1294,7 @@ func editClass(t *testing.T, name string, edit func(*lodiav1alpha1.DatastoreClas
 
 func TestAStoreMovedBeforeTheCopyFailsTheBackup(t *testing.T) {
 	t.Parallel()
-	src := newSource(t, nil, nil)
+	src := newSource(t, nil)
 	r := src.reconciler(cached)
 	created := createBackup(t, src.ns, "moved", nil)
 	backup := passes(t, r, src.ns, created.Name, sealed)
@@ -1333,7 +1311,7 @@ func TestAStoreMovedBeforeTheCopyFailsTheBackup(t *testing.T) {
 
 func TestAStoreMovedAwayAndBackWhileTheMemberRestartsFailsTheBackup(t *testing.T) {
 	t.Parallel()
-	src := newSource(t, nil, nil)
+	src := newSource(t, nil)
 	r := src.reconciler(k8s)
 	created := createBackup(t, src.ns, "restart", nil)
 	passes(t, r, src.ns, created.Name, sealed)
@@ -1446,7 +1424,7 @@ func TestAStoreMovedThroughTheCredentialsFailsTheBackup(t *testing.T) {
 		rotated: map[string]string{"authURL": "https://keystone.a.test/v3", "tenantName": "tenant-a", "domainName": "domain-a", "username": "lodia", "password": "password-2", "region": "RegionTwo"},
 	}} {
 		t.Run(c.name, func(t *testing.T) {
-			src := newSource(t, nil, func(s *source) {
+			src := newSource(t, func(s *source) {
 				create(t, credentialsSecret(s, "first", c.data))
 				editClass(t, s.ns, func(class *lodiav1alpha1.DatastoreClass) {
 					class.Spec.Backup.Store.Provider, class.Spec.Backup.Store.Region, class.Spec.Backup.Store.SecretRef.Name = c.provider, "", "first"
@@ -1531,7 +1509,7 @@ func (h hiding) Get(ctx context.Context, key client.ObjectKey, obj client.Object
 
 func TestABackupWaitsForTheCredentialsCopy(t *testing.T) {
 	t.Parallel()
-	src := newSource(t, nil, nil)
+	src := newSource(t, nil)
 	r := src.reconciler(cached)
 	hidden := src.reconciler(cached)
 	hidden.Reader = hiding{hidden.Reader, "src-etcd-backup"}

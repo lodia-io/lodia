@@ -226,6 +226,7 @@ func TestKonnectivityHasAServiceOfItsOwnInEveryModeThatPublishesEveryPod(t *test
 	lb := &lodiav1alpha1.LoadBalancerEndpoint{
 		LoadBalancerClass:        "example.com/l4",
 		LoadBalancerSourceRanges: []lodiav1alpha1.CIDR{"203.0.113.0/24", "198.51.100.0/24"},
+		ExternalTrafficPolicy:    corev1.ServiceExternalTrafficPolicyLocal,
 		Annotations:              map[string]string{"example.com/api": "a"},
 		Konnectivity:             &lodiav1alpha1.KonnectivityLoadBalancer{Annotations: map[string]string{"example.com/konnectivity": "k"}},
 	}
@@ -235,15 +236,16 @@ func TestKonnectivityHasAServiceOfItsOwnInEveryModeThatPublishesEveryPod(t *test
 		apiPorts          string
 		class             string
 		ranges            []string
+		policy            corev1.ServiceExternalTrafficPolicy
 		api, konnectivity map[string]string
 	}{
-		"loadBalancer": {lodiav1alpha1.Endpoint{LoadBalancer: lb}, corev1.ServiceTypeLoadBalancer, "https 443 https", "example.com/l4", []string{"203.0.113.0/24", "198.51.100.0/24"},
+		"loadBalancer": {lodiav1alpha1.Endpoint{LoadBalancer: lb}, corev1.ServiceTypeLoadBalancer, "https 443 https", "example.com/l4", []string{"203.0.113.0/24", "198.51.100.0/24"}, corev1.ServiceExternalTrafficPolicyLocal,
 			map[string]string{"example.com/api": "a"}, map[string]string{"example.com/konnectivity": "k"}},
-		"loadBalancer without konnectivity's annotations": {lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Annotations: map[string]string{"example.com/api": "a"}}}, corev1.ServiceTypeLoadBalancer, "https 443 https", "", nil,
+		"loadBalancer without konnectivity's annotations": {lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Annotations: map[string]string{"example.com/api": "a"}}}, corev1.ServiceTypeLoadBalancer, "https 443 https", "", nil, "",
 			map[string]string{"example.com/api": "a"}, nil},
-		"nodePort": {lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}}, corev1.ServiceTypeNodePort, "https 443 https", "", nil, nil, nil},
+		"nodePort": {lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}}, corev1.ServiceTypeNodePort, "https 443 https", "", nil, "", nil, nil},
 		"gateway": {lodiav1alpha1.Endpoint{Gateway: lodiav1alpha1.GatewayEndpoint{Hostnames: lodiav1alpha1.GatewayHostnames{APIServer: "api.dev.example.test", Konnectivity: "konnectivity.dev.example.test", Tunnel: "tunnel.dev.example.test"}}},
-			corev1.ServiceTypeClusterIP, "https 443 https, tunnel 6444 tunnel", "", nil, nil, nil},
+			corev1.ServiceTypeClusterIP, "https 443 https, tunnel 6444 tunnel", "", nil, "", nil, nil},
 	} {
 		t.Run(mode, func(t *testing.T) {
 			cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}, Spec: lodiav1alpha1.ControlPlaneSpec{Endpoint: c.endpoint}}
@@ -267,8 +269,51 @@ func TestKonnectivityHasAServiceOfItsOwnInEveryModeThatPublishesEveryPod(t *test
 			if got := ptr.Deref(konnectivity.Spec.LoadBalancerClass, ""); got != c.class || !slices.Equal(konnectivity.Spec.LoadBalancerSourceRanges, c.ranges) {
 				t.Errorf("konnectivity's Service has the class %q and the source ranges %v, want %q and %v", got, konnectivity.Spec.LoadBalancerSourceRanges, c.class, c.ranges)
 			}
+			if api.Spec.ExternalTrafficPolicy != c.policy || konnectivity.Spec.ExternalTrafficPolicy != "" {
+				t.Errorf("the API server's Service has the traffic policy %q and konnectivity's %q, want %q and none", api.Spec.ExternalTrafficPolicy, konnectivity.Spec.ExternalTrafficPolicy, c.policy)
+			}
 			if !maps.Equal(api.Annotations, c.api) || !maps.Equal(konnectivity.Annotations, c.konnectivity) {
 				t.Errorf("the API server's Service has the annotations %v and konnectivity's %v, want %v and %v", api.Annotations, konnectivity.Annotations, c.api, c.konnectivity)
+			}
+		})
+	}
+}
+
+func TestEveryComponentLeavesALostNodeAfterTenSecondsUnlessThePlacementToleratesItsTaint(t *testing.T) {
+	soon := func(taint string) corev1.Toleration {
+		return corev1.Toleration{Key: taint, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: new(int64(10))}
+	}
+	for name, c := range map[string]struct {
+		placement []lodiav1alpha1.Toleration
+		added     []corev1.Toleration
+	}{
+		"a placement that tolerates another taint": {
+			[]lodiav1alpha1.Toleration{{Key: "dedicated", Operator: corev1.TolerationOpExists}},
+			[]corev1.Toleration{soon(corev1.TaintNodeNotReady), soon(corev1.TaintNodeUnreachable)},
+		},
+		"a placement with which the scheduler may choose the lost node again": {
+			[]lodiav1alpha1.Toleration{{Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}}, nil,
+		},
+		"a placement that tolerates one of the two for longer": {
+			[]lodiav1alpha1.Toleration{{Key: corev1.TaintNodeUnreachable, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: new(int64(600))}},
+			[]corev1.Toleration{soon(corev1.TaintNodeNotReady)},
+		},
+		"a placement that names one of the two without tolerating it, and tolerates the other": {
+			[]lodiav1alpha1.Toleration{
+				{Key: corev1.TaintNodeUnreachable, Operator: corev1.TolerationOpEqual, Value: "x", Effect: corev1.TaintEffectNoExecute},
+				{Key: corev1.TaintNodeNotReady, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule},
+			},
+			[]corev1.Toleration{soon(corev1.TaintNodeUnreachable)},
+		},
+		"a placement that tolerates every taint": {[]lodiav1alpha1.Toleration{{Operator: corev1.TolerationOpExists}}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			placement := &lodiav1alpha1.Placement{Tolerations: c.placement}
+			cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"}, Spec: lodiav1alpha1.ControlPlaneSpec{Placement: placement}}
+			for _, d := range (rendering{cp: cp, endpoint: &lodiav1alpha1.EndpointStatus{}, issuers: []string{defaultURL}}).deployments() {
+				if got, want := d.Spec.Template.Spec.Tolerations, append(placement.PodTolerations(), c.added...); !equality.Semantic.DeepEqual(got, want) {
+					t.Errorf("%s tolerates %+v, want %+v", d.Name, got, want)
+				}
 			}
 		})
 	}

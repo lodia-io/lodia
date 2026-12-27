@@ -72,6 +72,18 @@ func TestTheVersionIsOfTheContainerNamedForTheComponent(t *testing.T) {
 	}
 }
 
+var reported = time.Date(2026, 11, 26, 11, 5, 0, 0, time.UTC)
+
+func progressed(s appsv1.DeploymentStatus, terminating int32, ago time.Duration) appsv1.DeploymentStatus {
+	created := metav1.NewTime(reported.Add(-24 * time.Hour))
+	s.TerminatingReplicas = &terminating
+	s.Conditions = []appsv1.DeploymentCondition{
+		{Type: appsv1.DeploymentAvailable, Status: corev1.ConditionTrue, LastUpdateTime: created, LastTransitionTime: created},
+		{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue, LastUpdateTime: metav1.NewTime(reported.Add(-ago)), LastTransitionTime: created},
+	}
+	return s
+}
+
 func TestAComponentReportsTheVersionOnlyOnceEveryReplicaRunsIt(t *testing.T) {
 	const template = "registry.k8s.io/kube-controller-manager:v1.38.2"
 	previous := lodiav1alpha1.ComponentStatus{
@@ -88,7 +100,7 @@ func TestAComponentReportsTheVersionOnlyOnceEveryReplicaRunsIt(t *testing.T) {
 	}{
 		{
 			"every replica updated and available", template, 2,
-			appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 2, UpdatedReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2}, previous,
+			progressed(appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 2, UpdatedReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2}, 0, time.Second), previous,
 			lodiav1alpha1.ComponentStatus{RolloutCount: counts(2, 2, new(int32(2))), Version: "v1.38.2"},
 		},
 		{
@@ -105,6 +117,16 @@ func TestAComponentReportsTheVersionOnlyOnceEveryReplicaRunsIt(t *testing.T) {
 			"a surge that keeps the old replicas available", template, 2,
 			appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 4, UpdatedReplicas: 2, ReadyReplicas: 4, AvailableReplicas: 2}, previous,
 			lodiav1alpha1.ComponentStatus{RolloutCount: counts(2, 2, new(int32(0))), Version: previous.Version},
+		},
+		{
+			"an old replica beside the new ones, which are all available", template, 1,
+			appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 2, UpdatedReplicas: 1, ReadyReplicas: 2, AvailableReplicas: 2}, previous,
+			lodiav1alpha1.ComponentStatus{RolloutCount: counts(1, 1, new(int32(1))), Version: previous.Version},
+		},
+		{
+			"an old pod that began to terminate a minute ago", template, 1,
+			progressed(appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}, 1, time.Minute), previous,
+			lodiav1alpha1.ComponentStatus{RolloutCount: counts(1, 1, new(int32(1))), Version: previous.Version},
 		},
 		{
 			"a generation the Deployment controller has not observed", template, 2,
@@ -138,7 +160,7 @@ func TestAComponentReportsTheVersionOnlyOnceEveryReplicaRunsIt(t *testing.T) {
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := rolledOut(deploymentOf(controllerManager, c.image, c.replicas, c.status), controllerManager, c.previous)
+			got := rolledOut(deploymentOf(controllerManager, c.image, c.replicas, c.status), controllerManager, c.previous, reported)
 			if !equality.Semantic.DeepEqual(got, c.want) {
 				t.Errorf("the report is %+v, want %+v", got, c.want)
 			}
@@ -158,7 +180,7 @@ func TestAComponentWhoseDeploymentIsGoneKeepsItsReportWithNoReplicas(t *testing.
 		{"none", lodiav1alpha1.ComponentStatus{}, lodiav1alpha1.ComponentStatus{}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := rolledOut(nil, apiServer, c.previous)
+			got := rolledOut(nil, apiServer, c.previous, reported)
 			if !equality.Semantic.DeepEqual(got, c.want) {
 				t.Errorf("the report is %+v, want %+v", got, c.want)
 			}
@@ -183,8 +205,12 @@ func TestTheOthersRestartForAMemberOnceTheAPIServerHasAtTheVersionTheyFollow(t *
 		want                map[string]string
 	}{
 		{"every replica restarted", at, version, whole, follow},
-		{"an old pod still terminates", at, version, with(func(s *appsv1.DeploymentStatus) { s.TerminatingReplicas = new(int32(1)) }), follow},
+		{"an old pod that began to terminate a minute ago", at, version, progressed(whole, 1, time.Minute), waits},
+		{"an old pod that began to terminate two minutes ago", at, version, progressed(whole, 1, 2*time.Minute), follow},
 		{"one replica not updated", at, version, with(func(s *appsv1.DeploymentStatus) { s.UpdatedReplicas = 1 }), waits},
+		{"an old replica beside the new ones, which are all available", at, version, with(func(s *appsv1.DeploymentStatus) {
+			s.Replicas, s.ReadyReplicas, s.AvailableReplicas = 3, 3, 3
+		}), waits},
 		{"the generation not observed", at, version, with(func(s *appsv1.DeploymentStatus) { s.ObservedGeneration = 2 }), waits},
 		{"restarted for an earlier one", earlier, version, whole, waits},
 		{"never restarted", "", version, whole, waits},
@@ -197,7 +223,7 @@ func TestTheOthersRestartForAMemberOnceTheAPIServerHasAtTheVersionTheyFollow(t *
 			manager.Spec.Template.Annotations = map[string]string{lodiav1alpha1.MemberRestoreDetectionTimeAnnotation: earlier}
 			cp := &lodiav1alpha1.ControlPlane{Status: lodiav1alpha1.ControlPlaneStatus{MemberRestore: record,
 				Components: &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: lodiav1alpha1.ComponentStatus{Version: version}}}}}
-			if got := restarts(cp, map[string]*appsv1.Deployment{apiServer: d, controllerManager: manager}); !maps.Equal(got, c.want) {
+			if got := restarts(cp, map[string]*appsv1.Deployment{apiServer: d, controllerManager: manager}, reported); !maps.Equal(got, c.want) {
 				t.Errorf("the components restart for %v, want %v", got, c.want)
 			}
 		})

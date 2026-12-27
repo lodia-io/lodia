@@ -6,12 +6,13 @@ package rules
 import (
 	"fmt"
 	"slices"
+	"strings"
 )
 
 func cases() []testCase {
 	return slices.Concat(
 		operatorDown(), controlPlaneNotReady(), controlPlaneDeletionStuck(), redundancyLost(), rolloutStuck(),
-		certificateExpiring(), caExpiring(), backupNotReady(), etcdSpaceNearQuota(), etcdNoLeader(), etcdAlarm(),
+		certificateExpiring(), caExpiring(), backupNotReady(), etcdSpaceNearQuota(), etcdNoLeader(),
 		memberRestore("LodiaEtcdMemberRestored", "Snapshots", "LodiaEtcdMemberStartedEmpty", "Empty"),
 		memberRestore("LodiaEtcdMemberStartedEmpty", "Empty", "LodiaEtcdMemberRestored", "Snapshots"),
 		controllerManagerHeld(), controllerManagerHoldBlocked(), upgradeFailed(), upgradeStalled(),
@@ -253,9 +254,7 @@ func rolloutStuck() []testCase {
 			series: join(
 				threeMembers("etcd", 3, 2),
 				threeMembers("unreported", 3),
-				threeMembers("apiserver", 3, 3), reason("apiserver", "APIServerReady", "ProgressDeadlineExceeded", "1x130"),
 				threeMembers("down", 2, 2),
-				threeMembers("done", 3, 3), reason("done", "APIServerReady", "Ready", "1x130"),
 				threeMembers("slot", 3, 2), tenant(slotMetric, "slot", "0x130"),
 				threeMembers("upgrading", 3, 2), tenant(upgradeMetric, "upgrading", "0x130", "step", "APIServer"),
 				threeMembers("paused", 3, 2), reason("paused", "Progressing", "Paused", "1x130"),
@@ -268,7 +267,7 @@ func rolloutStuck() []testCase {
 			),
 			checks: []check{
 				{3570, alert, nil},
-				{3600, alert, []alertLabels{tenantAlert("etcd"), tenantAlert("unreported"), tenantAlert("apiserver")}},
+				{3600, alert, []alertLabels{tenantAlert("etcd"), tenantAlert("unreported")}},
 			},
 		},
 		{
@@ -374,17 +373,29 @@ func backupNotReady() []testCase {
 
 func etcdSpaceNearQuota() []testCase {
 	const alert = "LodiaEtcdSpaceNearQuota"
-	const size, quota = "lodia_controlplane_datastore_db_size_bytes", "lodia_controlplane_datastore_quota_bytes"
+	const used, quota = "lodia_controlplane_datastore_db_size_in_use_bytes", "lodia_controlplane_datastore_quota_bytes"
+	refilled := strings.TrimSpace(strings.Repeat("100+60x15 ", 10))
 	return []testCase{
 		{
 			name: alert + " on each side of 80%",
 			series: join(
-				tenant(size, "near", "801x40"), tenant(quota, "near", "1000x40"),
-				tenant(size, "at", "800x40"), tenant(quota, "at", "1000x40"),
+				tenant(used, "near", "801x40"), tenant(quota, "near", "1000x40"),
+				tenant(used, "at", "800x40"), tenant(quota, "at", "1000x40"),
 			),
 			checks: []check{{870, alert, nil}, {900, alert, []alertLabels{tenantAlert("near")}}},
 		},
-		failover(alert, tenantAlert("a"), 900, tenant(size, "a", "900"), tenant(quota, "a", "1000")),
+		{
+			name: alert + " while an etcd fills again after each recovery, and never for one that filled once",
+			series: join(
+				tenant(used, "again", refilled), tenant(quota, "again", "1000x160"),
+				tenant(used, "once", "300x19 950x5 100x133"), tenant(quota, "once", "1000x160"),
+			),
+			checks: []check{
+				{1230, alert, nil}, {1260, alert, []alertLabels{tenantAlert("again")}},
+				{1500, alert, []alertLabels{tenantAlert("again")}}, {4500, alert, []alertLabels{tenantAlert("again")}},
+			},
+		},
+		failover(alert, tenantAlert("a"), 900, tenant(used, "a", "900"), tenant(quota, "a", "1000")),
 	}
 }
 
@@ -401,21 +412,6 @@ func etcdNoLeader() []testCase {
 			checks: []check{{30, alert, nil}, {60, alert, []alertLabels{tenantAlert("two")}}, {90, alert, []alertLabels{tenantAlert("two")}}},
 		},
 		failover(alert, tenantAlert("a"), 300, tenant(hasLeader, "a", "0")),
-	}
-}
-
-func etcdAlarm() []testCase {
-	const alert = "LodiaEtcdAlarm"
-	const armed = "lodia_controlplane_datastore_alarm"
-	return []testCase{
-		{
-			name: alert + " on two samples and never on one",
-			series: join(
-				tenant(armed, "two", "1x14", "alarm", "NOSPACE"), tenant(armed, "one", "1 1 stale", "alarm", "NOSPACE"),
-			),
-			checks: []check{{30, alert, nil}, {60, alert, []alertLabels{tenantAlert("two", "alarm", "NOSPACE")}}},
-		},
-		failover(alert, tenantAlert("a", "alarm", "NOSPACE"), 300, tenant(armed, "a", "1", "alarm", "NOSPACE")),
 	}
 }
 

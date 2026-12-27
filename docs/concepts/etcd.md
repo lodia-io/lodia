@@ -32,7 +32,7 @@ How an etcd looks is written once, in a `DatastoreClass` that many clusters shar
 | | One member | Three members |
 |---|---|---|
 | It restarts | the API pauses for about 20 seconds | a few requests may fail |
-| Its node is lost | the API is down until the node is back, or you [let its pods go](../operate/troubleshooting.md#a-node-of-the-management-cluster-is-lost) | some requests fail for up to a minute, or three minutes if an API server ran there, too |
+| Its node is lost | the API is down until the node is back, or you [let its pods go](../operate/troubleshooting.md#a-node-of-the-management-cluster-is-lost), and after a long loss up to five minutes longer | some requests fail for up to a minute, or three minutes if an API server ran there, too |
 | It loses its disk | it comes back from the last snapshot, and the writes of the last few minutes are lost | the other two fill it again, and nothing is lost |
 | It loses its disk, and there is no bucket | the cluster starts again empty | the other two fill it again, and nothing is lost |
 | Two members are gone | | nothing can be written until [you bring the quorum back](../runbooks/etcd-quorum.md) |
@@ -43,5 +43,7 @@ A member whose disk is gone for good comes back once you [delete its claim](../r
 ## Space
 
 An etcd holds 4 GiB unless its class says otherwise.
-At the quota it takes only reads and deletes until [someone makes room](../runbooks/etcd-full.md), and an alert warns at 80%.
+At the quota it takes only reads and deletes.
+Lodia then frees what is no longer in use, and the cluster goes on after a few minutes.
+Only when all of it is in use, [somebody has to make room](../runbooks/etcd-full.md), and an alert warns at 80%.
 The disk has to be at least twice the quota.

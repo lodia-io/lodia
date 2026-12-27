@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -497,9 +496,6 @@ func (r *BackupReconciler) copy(ctx context.Context, backup *lodiav1alpha1.Backu
 		return metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, src.etcd.NoSnapshotYet(), 0, nil
 	case snapshot == nil:
 		revision, err := r.seal(ctx, src.etcd, backup.UID)
-		if errors.Is(err, rpctypes.ErrNoSpace) {
-			return metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, fmt.Sprintf(`etcd of %s refuses the seal: %v; see https://docs.lodia.io/runbooks/etcd-full/`, name, rpctypes.ErrNoSpace), time.Minute, nil
-		}
 		if err != nil {
 			return "", "", "", 0, err
 		}

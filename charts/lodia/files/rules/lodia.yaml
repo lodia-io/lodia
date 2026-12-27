@@ -81,8 +81,6 @@ groups:
             max without (pod, instance) (lodia_controlplane_datastore_replicas_ready)
               > max without (pod, instance) (lodia_controlplane_datastore_replicas_updated)
             or
-            max without (pod, instance, type, reason) (lodia_controlplane_condition_reason{type="APIServerReady",reason="ProgressDeadlineExceeded"})
-            or
             max without (pod, instance, type, reason) (lodia_controlplane_condition_reason{type="Progressing",reason=~"RollingOut|LatestGenerationNotObserved"})
           )
           unless on (namespace, controlplane) lodia_controlplane_maintenance_slot_acquire_timestamp_seconds
@@ -94,7 +92,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "A roll of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }}'s etcd or of a component's Deployment, or a change it rolls outside a slot, has not finished for an hour."
+          summary: "A roll of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }}'s etcd, or a change it rolls outside a slot, has not finished for an hour."
           runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiarolloutstuck
 
       - alert: LodiaCertificateExpiring
@@ -137,14 +135,14 @@ groups:
 
       - alert: LodiaEtcdSpaceNearQuota
         expr: |
-          max without (pod, instance) (lodia_controlplane_datastore_db_size_bytes)
+          max without (pod, instance) (max_over_time(lodia_controlplane_datastore_db_size_in_use_bytes[10m]))
             / max without (pod, instance) (lodia_controlplane_datastore_quota_bytes) > 0.8
         for: 15m
         keep_firing_for: 4m
         labels:
           severity: warning
         annotations:
-          summary: "The etcd of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} is above 80% of its quota."
+          summary: "The etcd of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} uses more than 80% of its quota."
           runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdspacenearquota
 
       - alert: LodiaEtcdNoLeader
@@ -156,16 +154,6 @@ groups:
         annotations:
           summary: "The etcd of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} has had no leader in two samples."
           runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdnoleader
-
-      - alert: LodiaEtcdAlarm
-        expr: max without (pod, instance) (lodia_controlplane_datastore_alarm) == 1
-        for: 1m
-        keep_firing_for: 4m
-        labels:
-          severity: critical
-        annotations:
-          summary: "The etcd of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} has armed {{ $labels.alarm }}."
-          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdalarm
 
       - alert: LodiaEtcdMemberRestored
         expr: |

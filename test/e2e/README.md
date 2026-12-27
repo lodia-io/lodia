@@ -5,7 +5,7 @@ There it makes tenants, the clusters that Lodia hosts, and joins nodes with `kub
 
 ## What each run proves
 
-Decisions, `todo.md` and comments call some runs gates, by a number or a name.
+Decisions, `todo.md` and comments call some runs gates.
 The minutes are the whole job's.
 
 | `make` | CI, minutes | Test | It proves |
@@ -24,10 +24,10 @@ The minutes are the whole job's.
 | `e2e-maintenance` | PR, 10 | `TestOperatorUpgradeInWindows` | **G5.** A release of Lodia changes a tenant only in its maintenance window, or at once with an edit by its owner. |
 | `e2e-gateway` | PR, 14 | `TestGatewayGate` | **The gateway gate.** Behind a shared Gateway each hostname has one owner, nodes and pods reach the API, and its rollout loses no request. |
 | | | `TestPublicDiscoveryOnKind` | A running tenant's ServiceAccount issuer becomes public without a refused token, and outsiders can verify its tokens. |
-| `e2e-loadbalancer` | PR, 16 | `TestLoadBalancerGate` | **The loadBalancer gate.** Nodes and pods reach the API behind a load balancer, by address or by name, and a balancer with another address than the spec's is reported. At a deletion the balancers go first. |
+| `e2e-loadbalancer` | PR, 16 | `TestLoadBalancerGate` | **The loadBalancer gate.** Nodes and pods reach the API behind a load balancer, by address or name. A wrong address is reported. Under `Local` the audit log names the caller. A deletion takes the balancers first. |
 | `e2e-hold` | `nightly-hold`, 30 | `TestControllerManagerHold` | **G4.** When both nodes lose the API for ten minutes, no pod is evicted. When one of the two does, its pods move. |
 | `e2e-gateway-g6` | `nightly-gateway`, 10 | `TestGatewayOverhead` | **G6.** The Gateway adds less than 5 ms to the p99 of a request, and the tunnel on new connections at most 2.2 times what a direct one takes. |
-| `conformance` | `nightly`, 60 | `TestConformance` | On each minor, a tenant with two nodes passes Kubernetes' whole conformance list, none skipped. Its control plane's idle CPU, idle memory and peak memory are recorded. |
+| `conformance` | `nightly`, 60 | `TestConformance` | On each minor, a tenant with two nodes passes Kubernetes' whole conformance list. Its control plane's idle CPU, idle memory and peak memory are recorded. |
 | `conformance-gateway` | `nightly-gateway`, 52 | `TestGatewayConformance` | A tenant behind the Gateway passes the suite, too. |
 | `e2e-ha` | `nightly-ha`, 13 | `TestHighAvailabilityRemovedAndRestored` | A tenant goes from three etcd members to one and back, and stays `Ready` on the way back. |
 | `e2e-upgrade` | `nightly-upgrade`, 13 | `TestMinorUpgradeChain` | An upgrade over two minors takes them in turn, each after a `Backup`, and the older nodes stay. |
@@ -35,10 +35,11 @@ The minutes are the whole job's.
 | `e2e-maintenance` | `nightly-upgrade`, 11 | `TestFleetLimitInQueueOrder` | With a fleet limit of one, a release reaches four tenants one by one, in their order. |
 | `e2e-maintenance` | `nightly-etcd-druid`, 11 | `TestEtcdDruidUpgradeUnderAHeldTenant` | Unless a certificate is renewed, a new etcd-druid changes a tenant's etcd only in its window, once, after the old one is gone. |
 | `e2e-restore` | `nightly-restore`, 22 | `TestOneMemberRestoredThroughDeltas` | A lone etcd member that loses its volume comes back from its snapshots, and the tenant shows nothing that was lost. When a delta is missing from the bucket, `BackupReady` turns `False`, and `True` again after a `Backup`. |
+| `e2e-restore` | `nightly-full-etcd`, 15 | `TestAFullEtcdTakesWritesAgain` | `Ready` names a full etcd, and Lodia frees and saves it after a deletion. |
 | `e2e-last-release` | `nightly-last-release`, 15 | `TestUpgradeFromTheLastRelease` | A highly available tenant of the last release moves to the one that is tested, stays `Ready` and loses no request. |
 | `e2e-rotation` | `nightly-rotation`, 38 | `TestClientCARotation` | The client CA is replaced while two nodes stay `Ready` and a pod loses no request, and then the CA of `KubeconfigRequest`s. Old kubeconfigs end with each, [the runbook's](../../docs/runbooks/ca-key.md#when-the-operator-is-down) too. |
 
-A step is named by what it proves: `grep 'Assess(' test/e2e/gate_test.go` lists the first test's.
+A step's name says what it proves: `grep 'Assess(' test/e2e/gate_test.go` lists the first test's.
 
 No run proves the network policies on another engine than kind's kindnet.
 `make chart` checks the ServiceMonitor, and `TestTheQueueForASlot` that a fleet's longest wait ends first.
@@ -92,7 +93,7 @@ Each job uploads its artifacts, and `gh run download <run id>` fetches them.
 
 | Path | Holds |
 |---|---|
-| `dumps/failure/` | the management cluster at the first failure, of the setup or of a step, before anything was cleaned up |
+| `dumps/failure/` | the management cluster at the first failure, before anything was cleaned up |
 | `dumps/timeout/` | the same, four minutes before the time is over |
 | `objects/` in a dump | every object but Secrets and CRDs, events too |
 | `logs/<namespace>/<pod>/` in a dump | the log of each container, and `<container>.previous.log` if it restarted |
@@ -133,7 +134,7 @@ For now:
 
 For good:
 
-- **Every loop: an answer may come on the second try**, after a `Retry-After`: Lodia promises no more [than that](../../docs/decisions/konnectivity.md#consequences).
+- **Every loop: an answer may come on the second try**, after a `Retry-After`: Lodia promises [no more](../../docs/decisions/konnectivity.md#consequences).
 - **G2 and `nightly-last-release`: `Ready` may be away for five seconds**, the time between two of Lodia's probes.
 - **G2: the loop that writes into etcd may lose requests for ten seconds when the leader goes**, until the members have another.
   Every other loop reads, or sends a patch that changes nothing.

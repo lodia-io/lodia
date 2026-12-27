@@ -5,8 +5,8 @@ Decided 2026-10-25.
 ## Decision
 
 A change that Lodia starts waits for `spec.maintenance.timeWindow` and for a slot of the fleet ([release-by-grant](release-by-grant.md)).
-Without a window it waits for the slot alone, and either way until the tenant is `Ready` with every member of its etcd and nothing to mend.
-Some cases wait for none of these ([rules 3 and 5](release-by-grant.md)): a tenant broken in its slot gets the next release at once.
+Without a window it waits for the slot alone, and always until the tenant is `Ready` with every member of its etcd and nothing to mend.
+Some cases wait for less ([rules 3 and 5](release-by-grant.md)): a tenant broken in its slot gets the next release at once.
 
 | Change | When it rolls |
 |---|---|
@@ -20,7 +20,7 @@ Some cases wait for none of these ([rules 3 and 5](release-by-grant.md)): a tena
 | a renewed certificate that a component reads only at its start | at once; while a release waits, only etcd's does, and brings the images of that release's etcd-druid, and the control plane's comes with the release |
 | an etcd member that came back from snapshots or empty | at once |
 | a [loss of client trust](trust-ends-with-a-restart.md), such as the end of an old client CA | at once, the API server alone |
-| an endpoint that moved | at once, and with it a release that waits |
+| an endpoint that moved | at once; a waiting release goes with it once [nothing is to mend](release-by-grant.md) |
 
 A new value of `lodia.io/maintain-requested-at` grants everything that waits.
 Lodia never removes the annotation, so a GitOps tool can keep it.
@@ -54,7 +54,8 @@ Lodia never writes `spec`: an automatic patch moves `status.target.version`.
 
 - A repair also reaches a tenant that waits for a release, if that release knows its version.
   A refused write of a file or of the Deployment does not stop it: only its annotation goes into the stored one, on which the pods restart.
-- Both repairs wait for `CertificatesReady` and `DatastoreReady`, and while a file of that Deployment is missing or another owner's, or the Deployment's write gets no answer.
+- Both repairs wait for `CertificatesReady` and an etcd that serves, as [a full one](free-a-full-etcd.md) does.
+  They also wait while a file of that Deployment is missing or another owner's, or its write gets no answer.
 - A renewal restarts etcd outside the window, and the API server where konnectivity is older than v0.37.3, [about every eight months](../guides/rotate-credentials.md).
 
 ## Code
@@ -62,4 +63,4 @@ Lodia never writes `spec`: an automatic patch moves `status.target.version`.
 - `internal/controller/lifecycle/maintenance.go` — `pendingChanges`, what waits; `window.go`, the window.
 - `internal/controller/workloads/workloads.go` — `repairs`, what rolls although the rest waits.
 - `internal/controller/datastore/datastore.go` — `holdClass`, the class that waits.
-- `TestOperatorUpgradeInWindows` in `test/e2e/maintenance_test.go` fails if a release reaches a tenant outside its window.
+- `TestOperatorUpgradeInWindows` in `test/e2e/maintenance_test.go`.

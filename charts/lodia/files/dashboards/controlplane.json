@@ -691,7 +691,7 @@
     {
       "type": "timeseries",
       "title": "etcd size against its quota",
-      "description": "The largest database size among the members that answered the last sample, and the quota at which etcd arms NOSPACE; LodiaEtcdSpaceNearQuota fires above 80%.",
+      "description": "The largest database size among the members that answered the last sample, how much of it is in use, and the quota at which etcd takes no more writes; LodiaEtcdSpaceNearQuota fires while more than 80% of it is in use.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -763,9 +763,20 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
+          "expr": "max(lodia_controlplane_datastore_db_size_in_use_bytes{namespace=\"$namespace\",controlplane=\"$controlplane\"})",
+          "legendFormat": "in use",
+          "refId": "B",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
           "expr": "max(lodia_controlplane_datastore_quota_bytes{namespace=\"$namespace\",controlplane=\"$controlplane\"})",
           "legendFormat": "quota",
-          "refId": "B",
+          "refId": "C",
           "range": true
         }
       ],
@@ -968,80 +979,8 @@
       "id": 10,
       "gridPos": {
         "h": 6,
-        "w": 4,
+        "w": 8,
         "x": 0,
-        "y": 24
-      }
-    },
-    {
-      "type": "stat",
-      "title": "etcd alarms",
-      "description": "The alarms armed in the last sample, NOSPACE or CORRUPT.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "none",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "blue",
-                "value": null
-              },
-              {
-                "color": "green",
-                "value": 0
-              },
-              {
-                "color": "red",
-                "value": 1
-              }
-            ]
-          },
-          "color": {
-            "mode": "thresholds"
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "background",
-        "graphMode": "none",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "textMode": "name",
-        "wideLayout": true,
-        "showPercentChange": false
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "editorMode": "code",
-          "expr": "max by (alarm) (lodia_controlplane_datastore_alarm{namespace=\"$namespace\",controlplane=\"$controlplane\"}) or on () label_replace(0 * max(lodia_controlplane_datastore_db_size_bytes{namespace=\"$namespace\",controlplane=\"$controlplane\"}), \"alarm\", \"none\", \"\", \"\") or on () label_replace(vector(-1), \"alarm\", \"No data\", \"\", \"\")",
-          "legendFormat": "{{alarm}}",
-          "refId": "A",
-          "instant": true,
-          "range": false
-        }
-      ],
-      "id": 11,
-      "gridPos": {
-        "h": 6,
-        "w": 4,
-        "x": 4,
         "y": 24
       }
     },

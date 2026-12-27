@@ -30,10 +30,6 @@ import (
 	"go.lodia.io/lodia/internal/objectwrite"
 )
 
-// apiServersEndWithin bounds the Etcd's wait for them.
-// A pod on a lost node never goes, and one that can end has a grace of 90 seconds.
-const apiServersEndWithin = 2 * time.Minute
-
 // Finalize takes the next step of the deletion of cp.
 // Each step that a later one goes by is answered first, and taken once it is on record.
 // So where the snapshots are is known once the Etcd that names the place is gone, and a pass that runs again after a conflict finds nothing left to delete.
@@ -133,7 +129,7 @@ func (r *Part) endEtcd(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd
 		out.datastore = datastoreStatus(cp, etcd, rollout)
 	}
 	out.Err = errors.Join(unlabelled, unread)
-	left := memory.deletedSince.Add(apiServersEndWithin).Sub(r.Clock.Now())
+	left := memory.deletedSince.Add(contract.PodsEndWithin).Sub(r.Clock.Now())
 	waits := !etcd.Deleting() && !apiServersEnded && left > 0 && (unread != nil || etcd.ReadyMembers(rollout) > 0)
 	if waits {
 		out.deletes("the API servers end first, within two minutes, and the Etcd goes after them")

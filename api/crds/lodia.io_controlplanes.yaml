@@ -380,6 +380,7 @@ spec:
                                   - message: must be the name of a namespace
                                     rule: '!format.dns1123Label().validate(self).hasValue()'
                                 maxItems: 32
+                                minItems: 1
                                 type: array
                                 x-kubernetes-list-type: set
                               runtimeClasses:
@@ -392,6 +393,7 @@ spec:
                                   - message: must be the name of a RuntimeClass
                                     rule: '!format.dns1123Subdomain().validate(self).hasValue()'
                                 maxItems: 32
+                                minItems: 1
                                 type: array
                                 x-kubernetes-list-type: set
                               usernames:
@@ -403,6 +405,7 @@ spec:
                                   minLength: 1
                                   type: string
                                 maxItems: 32
+                                minItems: 1
                                 type: array
                                 x-kubernetes-list-type: set
                             type: object
@@ -1449,6 +1452,15 @@ spec:
                         - message: a key must be a qualified name in any case, as
                             the key of an annotation is
                           rule: self.all(k, !format.qualifiedName().validate(k.lowerAscii()).hasValue())
+                      externalTrafficPolicy:
+                        description: |-
+                          externalTrafficPolicy is that of the API server's Service alone, Cluster by default.
+                          Local keeps the caller's address, which the audit log then names, where the load balancer passes it on.
+                          Under it only nodes with an API server take connections, so set highAvailability, and a load balancer that checks the nodes.
+                        enum:
+                        - Cluster
+                        - Local
+                        type: string
                       host:
                         description: |-
                           host is the address this tenant is reached at, which the platform owns and points at its load balancer: an IP address the load balancer itself reports, or a DNS name.
@@ -1522,6 +1534,7 @@ spec:
                         type: array
                         x-kubernetes-list-type: set
                     type: object
+                    x-kubernetes-map-type: atomic
                   nodePort:
                     description: nodePort creates two Services of type NodePort, reached
                       at the address of one node of the management cluster; for development,
@@ -1533,7 +1546,8 @@ spec:
                   rule: '[has(self.gateway), has(self.loadBalancer), has(self.nodePort)].filter(x,
                     x).size() == 1'
                 - message: endpoint is immutable in v1alpha1 but for loadBalancer.annotations,
-                    loadBalancer.loadBalancerSourceRanges and loadBalancer.konnectivity.annotations
+                    loadBalancer.loadBalancerSourceRanges, loadBalancer.externalTrafficPolicy
+                    and loadBalancer.konnectivity.annotations
                   rule: '[has(self.gateway), has(self.loadBalancer), has(self.nodePort)]
                     == [has(oldSelf.gateway), has(oldSelf.loadBalancer), has(oldSelf.nodePort)]
                     && (!has(self.gateway) || self.gateway == oldSelf.gateway) &&
@@ -1691,14 +1705,18 @@ spec:
                 x-kubernetes-validations:
                 - message: networking is immutable
                   rule: self == oldSelf
+                - message: the service and pod ranges must not overlap
+                  rule: self.serviceCIDRs.all(s, !isCIDR(s) || self.podCIDRs.all(p,
+                    !isCIDR(p) || !cidr(s).containsCIDR(p) && !cidr(p).containsCIDR(s)))
               paused:
                 description: |-
                   paused stops Lodia's work here, a deletion included; everything keeps running, and KubeconfigRequests and ComponentCredentials are still served.
                   Nothing renews certificates or holds the controller manager meanwhile: in gateway mode every pod of the tenant loses its API 30 days after the renewal time of the tunnel's client certificate.
                 type: boolean
               placement:
-                description: placement says where this control plane's pods run, but
-                  for etcd's, which follow the DatastoreClass's placement.
+                description: |-
+                  placement says where this control plane's pods run, but for etcd's, which follow the DatastoreClass's placement.
+                  They leave a lost node 10 seconds after Kubernetes has tainted it, unless a toleration here tolerates that taint, node.kubernetes.io/not-ready or node.kubernetes.io/unreachable.
                 properties:
                   nodeSelector:
                     additionalProperties:

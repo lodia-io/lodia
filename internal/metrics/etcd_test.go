@@ -67,12 +67,12 @@ func goldenEtcds(tenants []client.Object) []client.Object {
 }
 
 var goldenSamples = map[string]metrics.EtcdSample{
-	"edge":      {HasLeader: true, DBSize: new(int64(52428800))},
-	"restored":  {HasLeader: true, DBSize: new(int64(1073741824))},
-	"failed":    {HasLeader: true, DBSize: new(int64(2147487744)), Alarms: []string{lodiav1alpha1.MetricAlarmNoSpace}},
-	"queued":    {HasLeader: true, DBSize: new(int64(31457280))},
-	"upgrading": {HasLeader: true, DBSize: new(int64(41943040)), Alarms: []string{lodiav1alpha1.MetricAlarmCorrupt}},
-	"rolling":   {DBSize: new(int64(62914560))},
+	"edge":      {HasLeader: true, DBSize: new(int64(52428800)), DBSizeInUse: 20971520},
+	"restored":  {HasLeader: true, DBSize: new(int64(1073741824)), DBSizeInUse: 805306368},
+	"failed":    {HasLeader: true, DBSize: new(int64(2147487744)), DBSizeInUse: 2147479552},
+	"queued":    {HasLeader: true, DBSize: new(int64(31457280)), DBSizeInUse: 10485760},
+	"upgrading": {HasLeader: true, DBSize: new(int64(41943040)), DBSizeInUse: 18874368},
+	"rolling":   {DBSize: new(int64(62914560)), DBSizeInUse: 41943040},
 	"waiting":   {},
 }
 

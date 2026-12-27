@@ -79,6 +79,7 @@ type answer struct {
 	revision      int64
 	// lower and upper are bounds of the revision less the raft index.
 	lower, upper int64
+	led, full    bool
 }
 
 // newLife finds a restore from snapshots or an empty start by what holds within one life of the data.
@@ -148,7 +149,7 @@ func (r *SampleReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 	r.pass(ctx, cp, start, log)
 	// Each pass sends again, since a send that nobody takes ends with its pass.
-	if _, told := r.Latches.newest(req.NamespacedName, cp.UID); told {
+	if _, told := r.Latches.newest(req.NamespacedName, cp.UID); told || r.Latches.Full(cp) != recordedFull(cp) {
 		r.Latches.send(ctx, cp)
 	}
 	return again()
@@ -170,6 +171,12 @@ func (r *SampleReconciler) pass(ctx context.Context, cp *lodiav1alpha1.ControlPl
 	r.keep(key, cp.UID, start, sample)
 	if listed != nil {
 		r.tell(ctx, cp, start, listed, answers)
+	}
+	// A member that is cut off goes on listing an alarm that the others have lifted.
+	maps.DeleteFunc(answers, func(_ string, a answer) bool { return !a.led })
+	// After tell, which forgets what was told of another object of the name.
+	if len(answers) > 0 {
+		r.Latches.tellFull(cp, slices.ContainsFunc(slices.Collect(maps.Values(answers)), func(a answer) bool { return a.full }))
 	}
 }
 
@@ -264,8 +271,16 @@ func status(ctx context.Context, c *clientv3.Client, url string) (*clientv3.Stat
 	revision := b.Header.GetRevision()
 	return b, answer{
 		cluster: b.Header.GetClusterId(), term: b.RaftTerm, revision: revision,
-		lower: revision - int64(b.RaftIndex), upper: revision - int64(a.RaftAppliedIndex),
+		lower: revision - int64(b.RaftIndex), upper: revision - int64(a.RaftAppliedIndex), led: b.Leader != 0, full: full(b),
 	}, nil
+}
+
+// full says that a member has armed the alarm of its quota, with which every member refuses writes.
+// Each lists the alarms of all among its errors, as memberID:<ID> alarm:<type>
+// (etcd@v3.5.27 server/etcdserver/api/v3rpc/maintenance.go#L239-L244).
+// AlarmList would go through raft (etcd@v3.5.27 server/etcdserver/v3_server.go#L491-L497).
+func full(status *clientv3.StatusResponse) bool {
+	return slices.ContainsFunc(status.Errors, func(e string) bool { return strings.Contains(e, "alarm:"+etcdserverpb.AlarmType_NOSPACE.String()) })
 }
 
 // tell latches the first member, by name, whose data began a new life.
@@ -334,7 +349,6 @@ func tally(members []*etcdserverpb.Member, answers []*clientv3.StatusResponse) m
 		}
 	}
 	named := map[uint64]int{}
-	var fields []string
 	for _, answer := range answers {
 		if answer == nil {
 			continue
@@ -342,23 +356,13 @@ func tally(members []*etcdserverpb.Member, answers []*clientv3.StatusResponse) m
 		if sample.DBSize == nil || answer.DbSize > *sample.DBSize {
 			sample.DBSize = &answer.DbSize
 		}
+		sample.DBSizeInUse = max(sample.DBSizeInUse, answer.DbSizeInUse)
 		if answer.Leader != 0 && !answer.IsLearner {
 			named[answer.Leader]++
-		}
-		// Each member lists every alarm of the etcd among its errors, as memberID:<ID> alarm:<type>
-		// (etcd@v3.5.27 server/etcdserver/api/v3rpc/maintenance.go#L239-L244).
-		// AlarmList would go through raft (etcd@v3.5.27 server/etcdserver/v3_server.go#L491-L497).
-		for _, e := range answer.Errors {
-			fields = append(fields, strings.Fields(e)...)
 		}
 	}
 	for _, n := range named {
 		sample.HasLeader = sample.HasLeader || n > voting/2
-	}
-	for _, alarm := range []string{lodiav1alpha1.MetricAlarmCorrupt, lodiav1alpha1.MetricAlarmNoSpace} {
-		if slices.Contains(fields, "alarm:"+alarm) {
-			sample.Alarms = append(sample.Alarms, alarm)
-		}
 	}
 	return sample
 }

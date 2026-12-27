@@ -4,7 +4,7 @@ description: "Back up the etcd of every hosted cluster to a bucket all the time:
 
 # Store backups
 
-With a bucket, Lodia saves the etcd of every cluster all the time: everything once a day, and the changes every five minutes.
+With a bucket, Lodia saves the etcd of every cluster all the time: everything once a day, the changes every five minutes.
 An etcd that loses its only disk comes back from there once you [delete its claim](../runbooks/etcd-quorum.md#2-bring-them-back), and only the last few minutes are lost.
 
 ## Give a class a bucket
@@ -35,15 +35,15 @@ spec:
 ```
 
 `provider` is `S3`, also for compatible stores, or `GCS`, `ABS` for Azure, or `Swift`.
-The keys of the Secret differ for each: etcd-backup-restore has [an example of every one](https://github.com/gardener/etcd-backup-restore/tree/v0.46.0/example/storage-provider-secrets).
+The Secret's keys differ for each: etcd-backup-restore has [an example of every one](https://github.com/gardener/etcd-backup-restore/tree/v0.46.0/example/storage-provider-secrets).
 
 | Setting of `spec.backup` | Default | Meaning |
 |---|---|---|
 | `fullSnapshotSchedule` | `0 0 * * *` | when everything is saved |
 | `deltaSnapshotPeriodSeconds` | `300` | how often the changes are, and so how much a restore can lose |
-| `retention.fullSnapshots` | `7` without `retention` | how many full ones stay, the newest; a `Backup` and a change of etcd's image or members take one, too |
+| `retention.fullSnapshots` | `7` without `retention` | how many full ones stay, the newest; a `Backup`, a change of etcd's image or members and [the recovery of a full etcd](../concepts/etcd.md#space) take one, too |
 
-Once a day Lodia [restores the snapshots of every cluster](../concepts/rehearsed-restores.md), and `BackupReady` of the cluster says whether that worked.
+Once a day Lodia [restores the snapshots of every cluster](../concepts/rehearsed-restores.md), and `BackupReady` says whether that worked.
 The alert [`LodiaBackupNotReady`](../operate/alerts.md#lodiabackupnotready) fires when it did not, or when snapshots stop arriving.
 With `deltaSnapshotPeriodSeconds: 0` a restore loses up to a day, and `BackupReady` notices a missing snapshot only an hour after the schedule.
 

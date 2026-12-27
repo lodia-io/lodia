@@ -129,6 +129,7 @@ type ControlPlaneSpec struct {
 	Addons *Addons `json:"addons,omitempty"`
 
 	// placement says where this control plane's pods run, but for etcd's, which follow the DatastoreClass's placement.
+	// They leave a lost node 10 seconds after Kubernetes has tainted it, unless a toleration here tolerates that taint, node.kubernetes.io/not-ready or node.kubernetes.io/unreachable.
 	// +optional
 	Placement *Placement `json:"placement,omitempty"`
 
@@ -171,17 +172,21 @@ type HighAvailability struct {
 type FailureTolerance string
 
 // Endpoint is exactly one of Gateway, LoadBalancer and NodePort.
-// It cannot change but for the load balancer's annotations and source ranges and konnectivity's annotations.
+// It cannot change but for the load balancer's annotations, source ranges and traffic policy and konnectivity's annotations.
 // +kubebuilder:validation:MinProperties=1
 // +kubebuilder:validation:XValidation:rule="[has(self.gateway), has(self.loadBalancer), has(self.nodePort)].filter(x, x).size() == 1",message="set exactly one of gateway, loadBalancer and nodePort"
-// +kubebuilder:validation:XValidation:rule="[has(self.gateway), has(self.loadBalancer), has(self.nodePort)] == [has(oldSelf.gateway), has(oldSelf.loadBalancer), has(oldSelf.nodePort)] && (!has(self.gateway) || self.gateway == oldSelf.gateway) && (!has(self.loadBalancer) || [has(self.loadBalancer.host), has(self.loadBalancer.loadBalancerClass), has(self.loadBalancer.konnectivity) && has(self.loadBalancer.konnectivity.host)] == [has(oldSelf.loadBalancer.host), has(oldSelf.loadBalancer.loadBalancerClass), has(oldSelf.loadBalancer.konnectivity) && has(oldSelf.loadBalancer.konnectivity.host)] && (!has(self.loadBalancer.host) || self.loadBalancer.host == oldSelf.loadBalancer.host) && (!has(self.loadBalancer.loadBalancerClass) || self.loadBalancer.loadBalancerClass == oldSelf.loadBalancer.loadBalancerClass) && (!has(self.loadBalancer.konnectivity) || !has(self.loadBalancer.konnectivity.host) || self.loadBalancer.konnectivity.host == oldSelf.loadBalancer.konnectivity.host))",message="endpoint is immutable in v1alpha1 but for loadBalancer.annotations, loadBalancer.loadBalancerSourceRanges and loadBalancer.konnectivity.annotations"
+// +kubebuilder:validation:XValidation:rule="[has(self.gateway), has(self.loadBalancer), has(self.nodePort)] == [has(oldSelf.gateway), has(oldSelf.loadBalancer), has(oldSelf.nodePort)] && (!has(self.gateway) || self.gateway == oldSelf.gateway) && (!has(self.loadBalancer) || [has(self.loadBalancer.host), has(self.loadBalancer.loadBalancerClass), has(self.loadBalancer.konnectivity) && has(self.loadBalancer.konnectivity.host)] == [has(oldSelf.loadBalancer.host), has(oldSelf.loadBalancer.loadBalancerClass), has(oldSelf.loadBalancer.konnectivity) && has(oldSelf.loadBalancer.konnectivity.host)] && (!has(self.loadBalancer.host) || self.loadBalancer.host == oldSelf.loadBalancer.host) && (!has(self.loadBalancer.loadBalancerClass) || self.loadBalancer.loadBalancerClass == oldSelf.loadBalancer.loadBalancerClass) && (!has(self.loadBalancer.konnectivity) || !has(self.loadBalancer.konnectivity.host) || self.loadBalancer.konnectivity.host == oldSelf.loadBalancer.konnectivity.host))",message="endpoint is immutable in v1alpha1 but for loadBalancer.annotations, loadBalancer.loadBalancerSourceRanges, loadBalancer.externalTrafficPolicy and loadBalancer.konnectivity.annotations"
 type Endpoint struct {
 	// gateway attaches routes to a shared Gateway that routes by SNI.
 	// +optional
 	Gateway GatewayEndpoint `json:"gateway,omitzero"`
 
+	// A server-side apply that empties an object leaves null there, which the schema refuses, unless the object is atomic
+	// (https://github.com/kubernetes-sigs/structured-merge-diff/issues/305).
+
 	// loadBalancer creates two Services of type LoadBalancer for this control plane, the API server's on 443 and konnectivity's on 8132.
 	// +optional
+	// +structType=atomic
 	LoadBalancer *LoadBalancerEndpoint `json:"loadBalancer,omitempty"`
 
 	// nodePort creates two Services of type NodePort, reached at the address of one node of the management cluster; for development, since the joined nodes are cut off once that node is gone.
@@ -259,6 +264,13 @@ type LoadBalancerEndpoint struct {
 	// +kubebuilder:validation:MaxItems=32
 	LoadBalancerSourceRanges []CIDR `json:"loadBalancerSourceRanges,omitempty"`
 
+	// externalTrafficPolicy is that of the API server's Service alone, Cluster by default.
+	// Local keeps the caller's address, which the audit log then names, where the load balancer passes it on.
+	// Under it only nodes with an API server take connections, so set highAvailability, and a load balancer that checks the nodes.
+	// +optional
+	// +kubebuilder:validation:Enum=Cluster;Local
+	ExternalTrafficPolicy corev1.ServiceExternalTrafficPolicy `json:"externalTrafficPolicy,omitempty"`
+
 	// annotations are added to the API server's Service alone; what konnectivity's load balancer needs too, such as an internal scheme, goes into konnectivity.annotations.
 	// +optional
 	// +kubebuilder:validation:MaxProperties=32
@@ -293,6 +305,8 @@ type EndpointHost string
 type NodePortEndpoint struct{}
 
 // Networking holds the tenant cluster's address ranges.
+// The service and pod ranges must not overlap.
+// +kubebuilder:validation:XValidation:rule="self.serviceCIDRs.all(s, !isCIDR(s) || self.podCIDRs.all(p, !isCIDR(p) || !cidr(s).containsCIDR(p) && !cidr(p).containsCIDR(s)))",message="the service and pod ranges must not overlap"
 type Networking struct {
 	// serviceCIDRs are the ranges Services get addresses from: one, or one of each IP family.
 	// The first address of the first range is the kubernetes Service, the tenth CoreDNS.

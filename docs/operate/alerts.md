@@ -4,7 +4,7 @@ description: "Every alert of Lodia: what it means for the cluster, how urgent it
 
 # Alerts
 
-`metrics.rules.enabled` turns on the chart's 23 alerts for prometheus-operator.
+`metrics.rules.enabled` turns on the chart's 22 alerts for prometheus-operator.
 
 **Critical** means that a cluster's API, etcd, the link to its nodes or Lodia itself is down.
 **Warning** can wait until morning.
@@ -79,18 +79,12 @@ Critical, after a minute.
 etcd has no leader, so the cluster's API cannot write.
 See [etcd lost its quorum](../runbooks/etcd-quorum.md).
 
-### LodiaEtcdAlarm
-
-Critical, after a minute.
-etcd has refused writes to protect itself.
-`NOSPACE`: it is [full](../runbooks/etcd-full.md).
-`CORRUPT`: its data is damaged; [replace the cluster](../guides/replace.md) with a `Backup`.
-
 ### LodiaEtcdSpaceNearQuota
 
 Warning, after 15 minutes.
-etcd has used 80% of its space.
-Act before it is [full](../runbooks/etcd-full.md).
+More than 80% of etcd's quota is in use, or was within the last ten minutes.
+That includes an etcd that fills up every few minutes, not every quarter-hour.
+[Find what fills it](../runbooks/etcd-full.md) before the API refuses changes.
 
 ### LodiaEtcdMemberRestored
 
@@ -123,9 +117,8 @@ After a pause of over two days it can fire until then.
 ### LodiaUpgradeFailed
 
 Warning, at once.
-A change has stopped, or something is refused.
-The message of `Progressing` says why.
-See [An upgrade is stuck](../runbooks/stuck-upgrade.md).
+`Progressing` says what stopped or is refused.
+See [the runbook](../runbooks/stuck-upgrade.md) or, after an edit, [A pod does not start](troubleshooting.md#a-pod-does-not-start).
 
 ### LodiaUpgradeStalled
 

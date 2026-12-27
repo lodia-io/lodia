@@ -33,6 +33,7 @@ Decided 2026-10-25.
 
 - A rollout of the API server loses no request, neither from outside the tenant, nor from its pods, nor to its webhooks.
   That holds for a client that follows `Retry-After`, as client-go does: a replica that drains can answer 503 with it.
+  Under `externalTrafficPolicy: Local` it also takes [a load balancer that is quick enough](../install/endpoints.md#the-callers-address).
 - **What carries the agents' connections has to route on an endpoint's `ready`**, which that Service sets on every pod.
   Envoy Gateway drains a pod that is not serving, whatever `ready` says ([route.go](https://github.com/envoyproxy/gateway/blob/v1.9.3/internal/gatewayapi/route.go#L3374-L3383)).
   So Lodia writes a `BackendTrafficPolicy` that sends them to the Service's own address, until Envoy Gateway goes by `ready` (`todo.md`).
