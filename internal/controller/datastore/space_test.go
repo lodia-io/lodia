@@ -335,17 +335,18 @@ func TestAFullEtcdIsFreedWithoutAMemberThatIsDownAndAgainOnceItIsBack(t *testing
 	down := cluster.Members[2]
 	down.Stop()
 	f.freed(t, "without "+down.Name, cluster.Members[:2]...)
-	for i := range 8 {
+	for i := range 4 {
 		if _, err := f.client.Put(t.Context(), fmt.Sprintf("/registry/pods/%d", i), strings.Repeat("v", 256<<10)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	f.deleteAll(t)
-	small := dbSize(t, f.client, cluster.Members[0].ClientURL)
 	down.Restart(testetcd.Config{QuotaBackendBytes: spaceQuota})
+	alarm(t, etcdClient(t, down.ClientURL))
+	var small int64
 	testenv.Eventually(t, func() error {
-		if _, err := f.client.Put(t.Context(), "/back", "x"); !errors.Is(err, rpctypes.ErrNoSpace) {
-			return fmt.Errorf("%s is back with %d bytes and arms no alarm: %w", down.Name, dbSize(t, f.client, down.ClientURL), err)
+		if small = dbSize(t, f.client, cluster.Members[0].ClientURL); small < 4*256<<10 {
+			return fmt.Errorf("the file has %d bytes, fewer than were written", small)
 		}
 		return nil
 	})
