@@ -79,7 +79,7 @@ type answer struct {
 	revision      int64
 	// lower and upper are bounds of the revision less the raft index.
 	lower, upper int64
-	full         bool
+	led, full    bool
 }
 
 // newLife finds a restore from snapshots or an empty start by what holds within one life of the data.
@@ -172,6 +172,8 @@ func (r *SampleReconciler) pass(ctx context.Context, cp *lodiav1alpha1.ControlPl
 	if listed != nil {
 		r.tell(ctx, cp, start, listed, answers)
 	}
+	// A member that is cut off goes on listing an alarm that the others have lifted.
+	maps.DeleteFunc(answers, func(_ string, a answer) bool { return !a.led })
 	// After tell, which forgets what was told of another object of the name.
 	if len(answers) > 0 {
 		r.Latches.tellFull(cp, slices.ContainsFunc(slices.Collect(maps.Values(answers)), func(a answer) bool { return a.full }))
@@ -269,7 +271,7 @@ func status(ctx context.Context, c *clientv3.Client, url string) (*clientv3.Stat
 	revision := b.Header.GetRevision()
 	return b, answer{
 		cluster: b.Header.GetClusterId(), term: b.RaftTerm, revision: revision,
-		lower: revision - int64(b.RaftIndex), upper: revision - int64(a.RaftAppliedIndex), full: full(b),
+		lower: revision - int64(b.RaftIndex), upper: revision - int64(a.RaftAppliedIndex), led: b.Leader != 0, full: full(b),
 	}, nil
 }
 

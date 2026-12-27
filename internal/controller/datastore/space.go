@@ -119,15 +119,16 @@ func (r *SpaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return again, nil
 	}
 	now := r.Clock.Now()
-	found, freed, err := r.free(ctx, etcd)
+	found, err := r.free(ctx, etcd)
 	r.logs.Of(key).Info(ctx, now, "free the full etcd", err, "etcd", etcd.Name())
 	// The record says full: another operator may have freed it, and lost what it knew before it asked for the snapshot.
 	if found || !known {
 		// The restore of a tenant ends with a full snapshot of its own.
-		last = recovery{uid: cp.UID, at: now, saved: etcd.Snapshots() == nil || restores(cp)}
+		last = recovery{uid: cp.UID, at: now, saved: restores(cp)}
 		r.keep(key, last)
 	}
-	if !freed || last.saved {
+	// A pass that lifted the alarm leaves the snapshot to the next one: the first write may arm it again.
+	if open := err == nil && !found; !open || last.saved {
 		return again, nil
 	}
 	if last.saved, err = r.save(ctx, cp, etcd, last.at); err != nil {
@@ -137,78 +138,119 @@ func (r *SpaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	return again, nil
 }
 
-// free returns whether it found the etcd full, and whether that takes writes now.
+// voter is a member as a pass finds it, which goes on without it once err is set.
+type voter struct {
+	url    string
+	status *clientv3.StatusResponse
+	err    error
+}
+
+// free says whether it found the etcd full.
 // It goes by what the members answer, so a pass may end at any step and a later one goes on.
-// It leaves out a member that does not answer, as one that is defragmented does not: the others take writes again without it.
-// If that one's file is at the quota once it is back, its first write arms the alarm again.
-func (r *SpaceReconciler) free(ctx context.Context, etcd *etcddruid.Store) (found, freed bool, err error) {
+// A quorum takes writes again without a member that is down, cut off from the others, or still busy.
+// If that one's file is at the quota, its first write arms the alarm again.
+func (r *SpaceReconciler) free(ctx context.Context, etcd *etcddruid.Store) (found bool, err error) {
 	c, err := r.EtcdClient(ctx, etcd)
 	if err != nil {
-		return false, false, err
+		return false, err
 	}
 	defer func() { _ = c.Close() }()
-	list, err := c.MemberList(ctx, clientv3.WithSerializable())
-	if err != nil {
-		return false, false, fmt.Errorf("list the members: %w", err)
+	var list *clientv3.MemberListResponse
+	if err := request(ctx, func(ctx context.Context) (err error) {
+		list, err = c.MemberList(ctx, clientv3.WithSerializable())
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("list the members: %w", err)
 	}
-	var (
-		urls     []string
-		silent   []error
-		revision int64
-	)
+	var voters []*voter
 	for _, member := range list.Members {
-		if member.GetIsLearner() || len(member.GetClientURLs()) == 0 {
-			continue
+		if !member.GetIsLearner() && len(member.GetClientURLs()) > 0 {
+			voters = append(voters, &voter{url: member.GetClientURLs()[0]})
 		}
-		url := member.GetClientURLs()[0]
-		status, err := memberStatus(ctx, c, url)
-		if err != nil {
-			silent = append(silent, err)
-			continue
-		}
-		urls, revision, found = append(urls, url), max(revision, status.Header.GetRevision()), found || full(status)
 	}
-	if len(urls) <= len(silent) {
-		return found, false, fmt.Errorf("fewer members answer than make a quorum: %w", errors.Join(silent...))
+	answered, err := ask(voters, func(v *voter) (err error) {
+		v.status, err = memberStatus(ctx, c, v.url)
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+	var revision int64
+	for _, v := range answered {
+		revision, found = max(revision, v.status.Header.GetRevision()), found || full(v.status)
 	}
 	if !found {
-		return false, true, nil
+		return false, nil
 	}
-	freed, enough := true, etcd.Quota().Value()/10*9
-	for _, url := range urls {
-		if err := compact(ctx, c, url, revision); err != nil {
-			return true, false, fmt.Errorf("compact member %s to revision %d: %w", url, revision, err)
+	compacted, err := ask(voters, func(v *voter) (err error) {
+		if err := compact(ctx, c, v.url, revision); err != nil {
+			return fmt.Errorf("compact member %s to revision %d: %w", v.url, revision, err)
 		}
-		status, err := memberStatus(ctx, c, url)
-		if err != nil {
-			return true, false, err
-		}
-		switch {
-		case status.DbSize < enough:
+		v.status, err = memberStatus(ctx, c, v.url)
+		return err
+	})
+	if err != nil {
+		return true, err
+	}
+	quota, freed := etcd.Quota().Value(), true
+	for _, v := range compacted {
+		switch size, used := v.status.DbSize, v.status.DbSizeInUse; {
 		// This figure can be two commits old, and each compaction brings one, so the next passes see it fall.
-		case status.DbSizeInUse >= enough:
+		case used >= quota/10*9:
 			freed = false
-		default:
-			if _, err := c.Defragment(ctx, url); err != nil {
-				return true, false, fmt.Errorf("defragment member %s: %w", url, err)
+		// The member may still run with a smaller quota than this one, so what is free in its file counts, too.
+		case size >= quota/10*9, size-used >= quota/10:
+			if _, err := c.Defragment(ctx, v.url); err != nil {
+				return true, fmt.Errorf("defragment member %s: %w", v.url, err)
 			}
 		}
 	}
 	if !freed {
-		return true, false, nil
+		return true, nil
 	}
+	// The client Service can still lead to a member that is cut off (etcddruid.Endpoint).
+	c.SetEndpoints(compacted[0].url)
 	if _, err := c.AlarmDisarm(ctx, &clientv3.AlarmMember{}); err != nil {
-		return true, false, fmt.Errorf("disarm the alarm: %w", err)
+		return true, fmt.Errorf("disarm the alarm: %w", err)
 	}
-	return true, true, nil
+	return true, nil
 }
 
-func memberStatus(ctx context.Context, c *clientv3.Client, url string) (*clientv3.StatusResponse, error) {
-	ctx, cancel := context.WithTimeout(ctx, etcdRequestTimeout)
-	defer cancel()
-	status, err := c.Status(ctx, url)
-	if err != nil {
+// ask has the voters do the next step, and returns those that did it and all before, or an error where they are no quorum.
+// They do it side by side, so that one that hangs takes no time from the others.
+func ask(voters []*voter, step func(*voter) error) ([]*voter, error) {
+	var wg sync.WaitGroup
+	for _, v := range voters {
+		if v.err == nil {
+			wg.Go(func() { v.err = step(v) })
+		}
+	}
+	wg.Wait()
+	var did []*voter
+	var errs []error
+	for _, v := range voters {
+		if v.err == nil {
+			did = append(did, v)
+		} else {
+			errs = append(errs, v.err)
+		}
+	}
+	if len(did) <= len(errs) {
+		return nil, fmt.Errorf("fewer members than make a quorum: %w", errors.Join(errs...))
+	}
+	return did, nil
+}
+
+// memberStatus fails for a member that names no leader: that one is cut off from the others.
+func memberStatus(ctx context.Context, c *clientv3.Client, url string) (status *clientv3.StatusResponse, err error) {
+	if err := request(ctx, func(ctx context.Context) (err error) {
+		status, err = c.Status(ctx, url)
+		return err
+	}); err != nil {
 		return nil, fmt.Errorf("read the status of member %s: %w", url, err)
+	}
+	if status.Leader == 0 {
+		return nil, fmt.Errorf("member %s names no leader", url)
 	}
 	return status, nil
 }
@@ -216,14 +258,18 @@ func memberStatus(ctx context.Context, c *clientv3.Client, url string) (*clientv
 // compact returns once the member itself has removed what lies under revision.
 // Another has only agreed to: a member answers ErrCompacted after its own earlier compactions
 // (etcd@v3.5.27 server/mvcc/kvstore.go#L204-L235).
+// A long compaction goes on in the member after the request is cut, and the next pass asks again.
 func compact(ctx context.Context, c *clientv3.Client, url string, revision int64) error {
 	conn, err := c.Dial(url)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = conn.Close() }()
-	_, err = etcdserverpb.NewKVClient(conn).Compact(ctx, &etcdserverpb.CompactionRequest{Revision: revision, Physical: true})
-	if err = rpctypes.Error(err); errors.Is(err, rpctypes.ErrCompacted) {
+	err = request(ctx, func(ctx context.Context) error {
+		_, err := etcdserverpb.NewKVClient(conn).Compact(ctx, &etcdserverpb.CompactionRequest{Revision: revision, Physical: true})
+		return rpctypes.Error(err)
+	})
+	if errors.Is(err, rpctypes.ErrCompacted) {
 		return nil
 	}
 	return err
@@ -235,6 +281,9 @@ func compact(ctx context.Context, c *clientv3.Client, url string, revision int64
 // and a sidecar that has just started fails one until it has taken its own first snapshot
 // (etcd-backup-restore@v0.46.0 pkg/snapshot/snapshotter/snapshotter.go#L206-L210).
 func (r *SpaceReconciler) save(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, at time.Time) (bool, error) {
+	if etcd.Snapshots() == nil {
+		return true, nil
+	}
 	meta := ownTaskMeta(cp, fmt.Sprintf("%s%s-%d", freedTaskPrefix, cp.UID, at.Unix()))
 	task, err := r.Druid.SnapshotOf(ctx, r.Client, client.ObjectKey{Namespace: meta.Namespace, Name: meta.Name})
 	switch {
