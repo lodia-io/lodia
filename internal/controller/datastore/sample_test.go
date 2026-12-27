@@ -501,6 +501,9 @@ func TestTheRulesAnswersAndTheLatchGoWithTheControlPlaneAloneNotWithAPassThatRea
 				cp, etcd = sampledControlPlane("restored", "uid-created-again")
 				cp.Status.MemberRestore = recorded
 				r.Cache = fakeCache(cp, etcd)
+				if r.Latches.Full(cp) {
+					t.Error("a ControlPlane created again has the full etcd of the one before it")
+				}
 			} else {
 				r.Cache = fakeCache(c.between(cp.DeepCopy(), etcd.DeepCopy())...)
 				if c.listFails {

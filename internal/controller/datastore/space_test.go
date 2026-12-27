@@ -125,7 +125,12 @@ func TestARestoredEtcdThatIsFullIsNamedAndTheRestoreGoesOnOnceItIsFreed(t *testi
 		datastore.Send(t.Context(), managerLatches, cp)
 	}
 	tellManager(true)
-	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonSpaceExceeded, "Etcd b-etcd is at its quota of 2Gi")
+	const named = "Etcd b-etcd is at its quota of 2Gi"
+	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonSpaceExceeded, named)
+	buildertest.SetQuorum(t, k8s, r.controlPlane(t), false)
+	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "0 of 1 members ready")
+	buildertest.SetQuorum(t, k8s, r.controlPlane(t), true)
+	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonSpaceExceeded, named)
 	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: r.ns, Name: restoredCP + "-" + lodiav1alpha1.APIServerComponent}, &appsv1.Deployment{}); !apierrors.IsNotFound(err) {
 		t.Errorf("before the cleanup of the restored etcd its API server gives %v, want none", err)
 	}
@@ -587,6 +592,11 @@ func TestAPassWithoutAQuorumThatGoesOnEndsThere(t *testing.T) {
 			if result := f.pass(t); result.RequeueAfter == 0 {
 				t.Error("a pass that waits for a quorum does not come back")
 			}
+			for _, m := range others {
+				if m.status != nil && m.compacted() != 0 {
+					t.Error("a member that gave no status was asked to compact")
+				}
+			}
 			if defragmented, disarmed := last.did(); defragmented || disarmed || len(f.tasks(t)) != 0 {
 				t.Errorf("the only member that %s was defragmented: %t, the alarm lifted: %t, and the EtcdOpsTasks are %v, want none of them", name, defragmented, disarmed, f.tasks(t))
 			}
@@ -778,24 +788,35 @@ func alarmedAlone(t *testing.T, name string) *fullEtcd {
 
 func TestOnlyAFullEtcdThatIsNamedAndNeitherPausedNorDeletedIsFreed(t *testing.T) {
 	t.Parallel()
-	for name, change := range map[string]func(*testing.T, *fullEtcd){
-		"not-named": func(t *testing.T, f *fullEtcd) { f.reports(t, lodiav1alpha1.ReasonReady) },
-		"paused": func(t *testing.T, f *fullEtcd) {
+	for name, row := range map[string]struct {
+		change func(*testing.T, *fullEtcd)
+		again  bool
+	}{
+		"not-named": {change: func(t *testing.T, f *fullEtcd) { f.reports(t, lodiav1alpha1.ReasonReady) }},
+		"paused": {change: func(t *testing.T, f *fullEtcd) {
 			f.edit(t, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) })
-		},
-		"deleted": func(t *testing.T, f *fullEtcd) {
+		}},
+		"deleted": {change: func(t *testing.T, f *fullEtcd) {
 			f.edit(t, func(cp *lodiav1alpha1.ControlPlane) { cp.Finalizers = []string{lodiav1alpha1.DatastoreFinalizer} })
 			if err := f.cache.Delete(t.Context(), &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: f.key.Name, Namespace: f.key.Namespace}}); err != nil {
 				t.Fatal(err)
 			}
-		},
+		}},
+		"without-an-etcd": {again: true, change: func(t *testing.T, f *fullEtcd) {
+			if err := f.cache.DeleteAllOf(t.Context(), &druidv1alpha1.Etcd{}, client.InNamespace(f.key.Namespace)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"beside-the-etcd-of-a-predecessor": {again: true, change: func(t *testing.T, f *fullEtcd) {
+			f.druid(t, func(etcd *druidv1alpha1.Etcd) { etcd.OwnerReferences[0].UID = "a-predecessor" })
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := alarmedAlone(t, name)
-			change(t, f)
-			if result := f.pass(t); result.RequeueAfter != 0 || !f.alarmed(t) {
-				t.Errorf("a pass over a ControlPlane that is %s returned %+v and left the alarm: %t, want it to end there", name, result, f.alarmed(t))
+			row.change(t, f)
+			if result := f.pass(t); result.RequeueAfter != 0 != row.again || !f.alarmed(t) {
+				t.Errorf("a pass over a ControlPlane that is %s returned %+v and left the alarm: %t, want the alarm, and another pass: %t", name, result, f.alarmed(t), row.again)
 			}
 		})
 	}
