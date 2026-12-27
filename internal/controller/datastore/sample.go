@@ -347,7 +347,6 @@ func tally(members []*etcdserverpb.Member, answers []*clientv3.StatusResponse) m
 		}
 	}
 	named := map[uint64]int{}
-	var fields []string
 	for _, answer := range answers {
 		if answer == nil {
 			continue
@@ -355,23 +354,13 @@ func tally(members []*etcdserverpb.Member, answers []*clientv3.StatusResponse) m
 		if sample.DBSize == nil || answer.DbSize > *sample.DBSize {
 			sample.DBSize = &answer.DbSize
 		}
+		sample.DBSizeInUse = max(sample.DBSizeInUse, answer.DbSizeInUse)
 		if answer.Leader != 0 && !answer.IsLearner {
 			named[answer.Leader]++
-		}
-		// Each member lists every alarm of the etcd among its errors, as memberID:<ID> alarm:<type>
-		// (etcd@v3.5.27 server/etcdserver/api/v3rpc/maintenance.go#L239-L244).
-		// AlarmList would go through raft (etcd@v3.5.27 server/etcdserver/v3_server.go#L491-L497).
-		for _, e := range answer.Errors {
-			fields = append(fields, strings.Fields(e)...)
 		}
 	}
 	for _, n := range named {
 		sample.HasLeader = sample.HasLeader || n > voting/2
-	}
-	for _, alarm := range []string{lodiav1alpha1.MetricAlarmCorrupt, lodiav1alpha1.MetricAlarmNoSpace} {
-		if slices.Contains(fields, "alarm:"+alarm) {
-			sample.Alarms = append(sample.Alarms, alarm)
-		}
 	}
 	return sample
 }

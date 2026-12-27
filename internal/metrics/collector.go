@@ -64,14 +64,13 @@ var (
 		"The Etcd's spec.etcd.quota: the database size at which etcd arms NOSPACE.")
 	datastoreDBSize = perControlPlane("lodia_controlplane_datastore_db_size_bytes",
 		"The largest dbSize among the etcd's members that answered the last sample; absent when none did and wherever lodia_controlplane_datastore_has_leader is.")
+	datastoreDBSizeInUse = perControlPlane("lodia_controlplane_datastore_db_size_in_use_bytes",
+		"The largest dbSizeInUse among the etcd's members that answered the last sample: the database size without the pages that etcd will use again; absent wherever lodia_controlplane_datastore_db_size_bytes is.")
 	datastoreHasLeader = perControlPlane("lodia_controlplane_datastore_has_leader",
 		"The last sample of the etcd: 1 when a quorum of the voting members answered naming one leader, else 0; absent while the ControlPlane is paused or being deleted, until its Etcd is formed, and after a pass that could not read the cache, or the client certificate in time, until one does.")
 	datastoreMemberRestore = perControlPlane("lodia_controlplane_datastore_member_restore_timestamp_seconds",
 		"status.memberRestore.detectionTime, labelled with its from: when Lodia found a member of the etcd restored from the store's snapshots (Snapshots) or started empty (Empty), up to about two minutes after it happened; absent without a record.",
 		"from")
-	datastoreAlarm = perControlPlane("lodia_controlplane_datastore_alarm",
-		"1 for each alarm armed in the etcd in the last sample; none wherever lodia_controlplane_datastore_has_leader is absent.",
-		"alarm")
 	operatorRevisionGranted = perControlPlane("lodia_controlplane_operator_revision_granted",
 		"1 when status.target.operatorRevision is the running operator's revision, else 0.")
 	slotAcquireTime = perControlPlane("lodia_controlplane_maintenance_slot_acquire_timestamp_seconds",
@@ -100,7 +99,7 @@ var (
 		info, condition, conditionReason, conditionLastTransition, generation, observedGeneration,
 		nodes, nodesReady, nodesOutdatedKubelets, componentReplicas, componentReplicasReady,
 		datastoreReplicas, datastoreReplicasReady, datastoreReplicasUpdated,
-		datastoreQuota, datastoreDBSize, datastoreHasLeader, datastoreAlarm, datastoreMemberRestore, operatorRevisionGranted,
+		datastoreQuota, datastoreDBSize, datastoreDBSizeInUse, datastoreHasLeader, datastoreMemberRestore, operatorRevisionGranted,
 		slotAcquireTime, scheduleTime, upgradeStart, cacheBehind, maxConcurrentRollouts, holdThresholdRatio,
 		certificatesExpiration, endOfSupport, nodesSilent, nodesCounted,
 	}
@@ -137,7 +136,8 @@ type EtcdSample struct {
 	HasLeader bool
 	// DBSize is the largest among the members, the size that etcd holds against its quota.
 	DBSize *int64
-	Alarms []string
+	// DBSizeInUse is the largest among them, too: what a defragmentation would leave.
+	DBSizeInUse int64
 }
 
 // Collector keeps no state, since scrapes may run at once.
@@ -275,11 +275,9 @@ func (c *Collector) collect(ch chan<- prometheus.Metric, cp *lodiav1alpha1.Contr
 	if sample, ok := c.EtcdSample(client.ObjectKeyFromObject(cp), cp.UID); ok {
 		if sample.DBSize != nil {
 			emit(datastoreDBSize, float64(*sample.DBSize))
+			emit(datastoreDBSizeInUse, float64(sample.DBSizeInUse))
 		}
 		emit(datastoreHasLeader, oneIf(sample.HasLeader))
-		for _, alarm := range sample.Alarms {
-			emit(datastoreAlarm, 1, alarm)
-		}
 	}
 
 	if r := status.MemberRestore; r != (lodiav1alpha1.MemberRestoreStatus{}) {
