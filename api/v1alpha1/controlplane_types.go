@@ -293,6 +293,8 @@ type EndpointHost string
 type NodePortEndpoint struct{}
 
 // Networking holds the tenant cluster's address ranges.
+// The service and pod ranges must not overlap.
+// +kubebuilder:validation:XValidation:rule="self.serviceCIDRs.all(s, !isCIDR(s) || self.podCIDRs.all(p, !isCIDR(p) || !cidr(s).containsCIDR(p) && !cidr(p).containsCIDR(s)))",message="the service and pod ranges must not overlap"
 type Networking struct {
 	// serviceCIDRs are the ranges Services get addresses from: one, or one of each IP family.
 	// The first address of the first range is the kubernetes Service, the tenth CoreDNS.
