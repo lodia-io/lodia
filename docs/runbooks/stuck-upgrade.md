@@ -17,7 +17,7 @@ kubectl -n team-a get controlplane prod-eu \
 ```
 
 The first prints the step, the second says what went wrong.
-If the first prints nothing, no upgrade is under way: mend what the second names.
+If the first prints nothing, no upgrade is under way: mend what the second names, such as [a pod that does not start](../operate/troubleshooting.md#a-pod-does-not-start).
 
 ## 2. Mend it
 

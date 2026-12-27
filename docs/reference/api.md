@@ -134,6 +134,7 @@ NodePortEndpoint has no settings yet.
 ### Networking
 
 Networking holds the tenant cluster's address ranges.
+The service and pod ranges must not overlap.
 
 | Field | Type | |
 | --- | --- | --- |

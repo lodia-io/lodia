@@ -494,7 +494,7 @@ func (f facts) takeBackup(c *change, next string) {
 	ready := backupReady(taken)
 	switch {
 	case completed(ready), noBackupStore(ready):
-		if c.failure(f.cp) == "" {
+		if c.cause(f.cp, nil) == "" {
 			c.target, c.upgrade = next, moved(c.upgrade, f.now)
 		}
 	case ready == nil:
@@ -550,8 +550,8 @@ func (f facts) oldest() string {
 
 var refusals = contract.Refusals()
 
-// upgradeFailures are the reasons that stop a change (docs/decisions/upgrade-order.md).
-var upgradeFailures = append(slices.Clone(refusals), lodiav1alpha1.ReasonProgressDeadlineExceeded)
+// failures are the reasons that stop a change (docs/decisions/release-by-grant.md).
+var failures = append(slices.Clone(refusals), lodiav1alpha1.ReasonProgressDeadlineExceeded)
 
 // retried leaves out a refusal that only the grant can try, until that has come
 // (docs/decisions/held-writes-by-dry-run.md).
@@ -561,23 +561,7 @@ func (f facts) retried(granted string) func(*metav1.Condition) bool {
 	}
 }
 
-// failure is why an upgrade under way has stopped.
-func (c change) failure(cp *lodiav1alpha1.ControlPlane) string {
-	if c.upgrade == nil {
-		return ""
-	}
-	return c.cause(cp, nil)
-}
-
-// failed is why a change has stopped, by the conditions that counts takes, or by all where it is nil.
-// With no change on its way only a refusal counts, since that needs a person: a rollout that stands still is of the owner's edit.
-func (c change) failed(f facts, granted string, counts func(*metav1.Condition) bool) string {
-	if c.upgrade == nil && f.ran(granted) == granted && len(f.each(func(p part) string { return p.notOn(c.class) })) == 0 {
-		return quoted(stopping(f.cp, refusals, counts))
-	}
-	return c.cause(f.cp, counts)
-}
-
+// cause is why a change has stopped, by the conditions that counts takes, or by all where it is nil.
 func (c change) cause(cp *lodiav1alpha1.ControlPlane, counts func(*metav1.Condition) bool) string {
 	if c.rehearsalFailed != "" {
 		return c.rehearsalFailed
@@ -585,7 +569,7 @@ func (c change) cause(cp *lodiav1alpha1.ControlPlane, counts func(*metav1.Condit
 	if c.backupFailed != "" {
 		return c.backupFailed
 	}
-	return quoted(stopping(cp, upgradeFailures, counts))
+	return quoted(stopping(cp, counts))
 }
 
 func quoted(condition *metav1.Condition) string {
@@ -595,12 +579,12 @@ func quoted(condition *metav1.Condition) string {
 	return fmt.Sprintf("%s: %s: %s", condition.Type, condition.Reason, condition.Message)
 }
 
-// stopping is the first input of Ready with one of reasons, RefusedBeforeHold after any other, since it keeps no release from its grant.
-func stopping(cp *lodiav1alpha1.ControlPlane, reasons []string, counts func(*metav1.Condition) bool) *metav1.Condition {
+// stopping is the first input of Ready with one of failures, RefusedBeforeHold after any other, since it keeps no release from its grant.
+func stopping(cp *lodiav1alpha1.ControlPlane, counts func(*metav1.Condition) bool) *metav1.Condition {
 	var untried *metav1.Condition
 	for _, conditionType := range readiness(cp) {
 		switch condition := meta.FindStatusCondition(cp.Status.Conditions, conditionType); {
-		case condition == nil || !slices.Contains(reasons, condition.Reason) || counts != nil && !counts(condition):
+		case condition == nil || !slices.Contains(failures, condition.Reason) || counts != nil && !counts(condition):
 		case condition.Reason != lodiav1alpha1.ReasonRefusedBeforeHold:
 			return condition
 		case untried == nil:
@@ -635,7 +619,7 @@ func (c change) reason(f facts, m maintenance) *metav1.Condition {
 	case m.unsupported != "":
 		return progressing(metav1.ConditionFalse, lodiav1alpha1.ReasonUnsupported, m.unsupported)
 	}
-	if why := c.failed(f, m.revision, nil); why != "" && m.slotAcquireTime == nil {
+	if why := c.cause(cp, nil); why != "" && m.slotAcquireTime == nil {
 		return progressing(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, why)
 	}
 	switch {
