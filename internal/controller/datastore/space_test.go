@@ -72,7 +72,8 @@ func TestAFullEtcdIsNamedAndTheSpecStillRollsOut(t *testing.T) {
 			t.Fatalf("Ready is %+v, want it False with %q", ready, message)
 		}
 	}
-	const named = "Etcd dev-etcd is at its quota of 4Gi and takes only reads and deletes"
+	const named = "Etcd dev-etcd is at its quota of 4Gi and takes only reads and deletes: Lodia frees what is no longer in use; " +
+		"if this stays, make room or raise the quota: https://docs.lodia.io/runbooks/etcd-full/"
 	datastore.TellFull(r.Datastore.Latches, cp, true)
 	reported(metav1.ConditionFalse, lodiav1alpha1.ReasonSpaceExceeded, named)
 

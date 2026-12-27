@@ -318,7 +318,7 @@ func readiness(etcd *druidv1alpha1.Etcd, sts *appsv1.StatefulSet, missing []stri
 // SpaceExceeded is DatastoreReady while the etcd refuses writes at its quota.
 func (s *Store) SpaceExceeded() metav1.Condition {
 	return newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonSpaceExceeded, fmt.Sprintf(
-		"Etcd %s is at its quota of %s and takes only reads and deletes: Lodia frees what is no longer in use; if this stays, delete objects: https://docs.lodia.io/runbooks/etcd-full/",
+		"Etcd %s is at its quota of %s and takes only reads and deletes: Lodia frees what is no longer in use; if this stays, make room or raise the quota: https://docs.lodia.io/runbooks/etcd-full/",
 		s.etcd.Name, s.Quota()))
 }
 
