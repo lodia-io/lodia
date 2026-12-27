@@ -107,6 +107,7 @@ A resolver that was told once that a name does not exist goes on saying so for a
 
 - `WaitingForLoadBalancer`: there is no address yet.
   It may be taken, or not reserved where the provider looks.
+  Where both Services share it, `externalTrafficPolicy: Local` [takes it away](endpoints.md#the-callers-address): remove that.
 - `AddressMismatch`: the load balancer took another address.
   Look for a misspelt annotation, or a name that no reserved address has.
 

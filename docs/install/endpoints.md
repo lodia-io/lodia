@@ -86,17 +86,19 @@ If you named an IP address, add the cluster's pods.
 ### The caller's address
 
 A node of the management cluster usually passes a request on under its own address, which the [audit log](../guides/audit.md#who-made-a-request) then names.
-`externalTrafficPolicy: Local` keeps the caller's.
-The loss of a node then cuts connections only of clusters with an API server on it.
+`externalTrafficPolicy: Local` keeps the caller's, and the loss of a node then cuts connections to the API only of clusters with an API server on it.
 
-Set it only with [high availability](../guides/create.md#make-it-highly-available), and with a load balancer that passes the caller's address on and leaves a node within 15 seconds of its first failed check:
+Set it only with [high availability](../guides/create.md#make-it-highly-available), and with a load balancer that leaves a node within 15 seconds after its API server is told to stop:
 
 - **Google Cloud:** [6 seconds](https://github.com/kubernetes/ingress-gce/blob/c54c06e38302/pkg/l4/healthchecks/healthchecksl4.go#L46-L57) with the class `networking.gke.io/l4-regional-external`.
+  Reserve the address before you change the policy, or [you may get another](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/service-load-balancer-parameters).
 - **Azure:** [10 seconds](https://github.com/kubernetes-sigs/cloud-provider-azure/blob/v1.37.7/pkg/consts/consts.go#L526-L531).
-- **AWS, Network Load Balancer:** [20 seconds](https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/service/model_builder.go#L162-L168), or 10 with the annotations `service.beta.kubernetes.io/aws-load-balancer-healthcheck-interval: "5"` and `service.beta.kubernetes.io/aws-load-balancer-healthcheck-timeout: "4"`.
 
-It can change later; on Google Cloud reserve the address first, or [you may get another](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/service-load-balancer-parameters).
-[MetalLB](https://github.com/metallb/metallb/blob/v0.16.2/internal/allocator/k8salloc/k8salloc.go#L23-L30) and [Cilium](https://github.com/cilium/cilium/blob/v1.20.6/operator/pkg/lbipam/service_store.go#L117-L122) refuse it where both Services share an address: give konnectivity its own when you create the cluster.
+Elsewhere keep `Cluster`, the default:
+
+- **AWS:** a Network Load Balancer takes [20 seconds](https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/service/model_builder.go#L162-L168), and finds only the API servers [in its own zones](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/network-load-balancers.html).
+- **MetalLB and Cilium:** where both Services share an address, [MetalLB](https://github.com/metallb/metallb/blob/v0.16.2/internal/allocator/k8salloc/k8salloc.go#L23-L30) and [Cilium](https://github.com/cilium/cilium/blob/v1.20.6/operator/pkg/lbipam/service_store.go#L117-L122) take it away from the API at once.
+  In layer 2 MetalLB loses connections at a rollout, and Cilium [can lose all](https://github.com/cilium/cilium/blob/v1.20.6/Documentation/network/l2-announcements.rst?plain=1#L84-L85).
 
 ## Node port
 
