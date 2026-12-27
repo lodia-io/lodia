@@ -41,7 +41,7 @@ A step taken again is rehearsed again and takes a `Backup` of its own: the first
   Gardener waits for [the last older pod](https://github.com/gardener/gardener/blob/v1.155.4/pkg/utils/kubernetes/health/deployment.go#L129-L136), unless [its node is lost](https://github.com/gardener/gardener/blob/v1.155.4/pkg/utils/kubernetes/health/deployment.go#L169).
 - **Two minutes** are the API server's grace of 90 seconds, and slack.
   Only a pod on a lost node outlasts them, and a Service [leads nobody there](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/proxy/topology.go#L39-L41) while another is ready.
-- Once the target has moved, the only way back is a new `ControlPlane` from the `Backup`, which [replaces the cluster](restore-replaces-the-source.md).
+- Once a minor has moved, the only way back is a new `ControlPlane` from the `Backup`, which [replaces the cluster](restore-replaces-the-source.md).
 - An edit back and a move of the target cannot cross.
   An edit of `spec` is checked with [the status that it stores](https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiextensions-apiserver/pkg/registry/customresource/strategy.go#L159-L176), so none goes below a target that has moved.
   Lodia's write is [locked on the version](independent-controllers.md) of the object that it was decided on, so it fails where an edit came first.
