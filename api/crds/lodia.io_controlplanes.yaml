@@ -1525,6 +1525,7 @@ spec:
                         type: array
                         x-kubernetes-list-type: set
                     type: object
+                    x-kubernetes-map-type: atomic
                   nodePort:
                     description: nodePort creates two Services of type NodePort, reached
                       at the address of one node of the management cluster; for development,

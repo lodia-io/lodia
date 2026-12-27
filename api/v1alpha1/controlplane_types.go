@@ -180,8 +180,12 @@ type Endpoint struct {
 	// +optional
 	Gateway GatewayEndpoint `json:"gateway,omitzero"`
 
+	// A server-side apply that empties an object leaves null there, which the schema refuses, unless the object is atomic
+	// (https://github.com/kubernetes-sigs/structured-merge-diff/issues/305).
+
 	// loadBalancer creates two Services of type LoadBalancer for this control plane, the API server's on 443 and konnectivity's on 8132.
 	// +optional
+	// +structType=atomic
 	LoadBalancer *LoadBalancerEndpoint `json:"loadBalancer,omitempty"`
 
 	// nodePort creates two Services of type NodePort, reached at the address of one node of the management cluster; for development, since the joined nodes are cut off once that node is gone.
