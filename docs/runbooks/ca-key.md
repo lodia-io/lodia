@@ -11,17 +11,22 @@ Lodia makes no new key by itself.
 
 **Until the Secrets are back, restart no API server pod and drain no node under one.**
 A running pod may hold the last copy of a key.
-Keep cluster-autoscaler off their nodes, too:
+This keeps them there, also when their node falls silent:
 
 ```sh
-kubectl -n team-a annotate pod --overwrite \
-  -l lodia.io/control-plane=prod-eu,app.kubernetes.io/name=kube-apiserver \
-  cluster-autoscaler.kubernetes.io/safe-to-evict=false
+for pod in $(kubectl -n team-a get pods -o name \
+  -l lodia.io/control-plane=prod-eu,app.kubernetes.io/name=kube-apiserver); do
+  kubectl -n team-a annotate "$pod" --overwrite cluster-autoscaler.kubernetes.io/safe-to-evict=false
+  kubectl -n team-a patch "$pod" --type json \
+    -p '[{"op":"add","path":"/spec/tolerations/0","value":{"operator":"Exists","effect":"NoExecute"}}]'
+done
 ```
+
+Afterwards `kubectl -n team-a rollout restart deployment/prod-eu-kube-apiserver` undoes this.
 
 ## Put a Secret back
 
-These commands take a Secret from a file of its name and make it belong to this cluster again:
+These take a Secret from a file of its name and make it this cluster's again:
 
 ```sh
 umask 077
@@ -235,4 +240,4 @@ config set-context prod-eu --cluster prod-eu --user me
 config use-context prod-eu
 ```
 
-Only a [rotation](../guides/rotate-credentials.md) of `KubeconfigRequestCA` ends the certificate sooner, and it touches no node.
+Only a [rotation](../guides/rotate-credentials.md) of `KubeconfigRequestCA` ends the certificate sooner.

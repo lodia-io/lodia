@@ -72,7 +72,9 @@ Each release of Lodia then waits until you [ask for it](../install/upgrade.md#ho
 
 Draining a node then takes one copy at a time.
 When a node is lost without a drain, some requests to the API fail for up to three minutes.
-Without high availability, a drain takes the whole control plane down until its pods run elsewhere.
+Without high availability, a drain of etcd's node stops the API until etcd runs elsewhere.
+One of the API server's node stops it only if the new pod is not ready within 15 seconds, for example while its image is pulled.
+The loss of the API server's node stops it for about a minute, and the loss of etcd's until [you act](../operate/troubleshooting.md#a-node-of-the-management-cluster-is-lost).
 cluster-autoscaler drains the nodes that it removes, too.
 `apiServer.replicas` alone adds pods, but does not spread them.
 

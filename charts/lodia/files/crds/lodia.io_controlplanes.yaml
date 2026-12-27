@@ -1713,8 +1713,9 @@ spec:
                   Nothing renews certificates or holds the controller manager meanwhile: in gateway mode every pod of the tenant loses its API 30 days after the renewal time of the tunnel's client certificate.
                 type: boolean
               placement:
-                description: placement says where this control plane's pods run, but
-                  for etcd's, which follow the DatastoreClass's placement.
+                description: |-
+                  placement says where this control plane's pods run, but for etcd's, which follow the DatastoreClass's placement.
+                  They leave a lost node 10 seconds after Kubernetes has tainted it, unless a toleration here tolerates that taint, node.kubernetes.io/not-ready or node.kubernetes.io/unreachable.
                 properties:
                   nodeSelector:
                     additionalProperties:
