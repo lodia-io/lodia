@@ -63,9 +63,10 @@ const (
 	waitTimeout = 20 * time.Second
 )
 
-// waitDialer bounds a dial with its name lookup, which takes a second beside a dead first nameserver.
+// waitDialer bounds a dial with its name lookup, which takes a second beside each dead nameserver, and a pod has three at most
+// (https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/#pod-dns-config).
 // One that hangs on a packet lost while the node's rules are written starts over sooner.
-var waitDialer = &net.Dialer{Timeout: 2 * time.Second}
+var waitDialer = &net.Dialer{Timeout: 4 * time.Second}
 
 // terminationLog is the kubelet's default terminationMessagePath.
 var terminationLog = "/dev/termination-log"

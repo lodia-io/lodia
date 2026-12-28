@@ -753,8 +753,8 @@ func TestEachWaitDialsForHoursAndRunsNothingOnceItIsTold(t *testing.T) {
 			if took := time.Since(start); code != 0 || took != told {
 				t.Errorf("%s exited %d after %s, want 0 at once when it is told after %s", name, code, took, told)
 			}
-			if got, want := dials.Load(), int32(told/(2500*time.Millisecond))+1; got != want {
-				t.Errorf("%s dialed %d times, want %d: a dial that never connects ends after 2s, and the next follows half a second later", name, got, want)
+			if got, want := dials.Load(), int32(told/(4500*time.Millisecond))+1; got != want {
+				t.Errorf("%s dialed %d times, want %d: a dial that never connects ends after 4s, and the next follows half a second later", name, got, want)
 			}
 			if got := strings.Count(stderr.String(), `"msg":"waiting"`); got == 0 || got > 20 {
 				t.Errorf("%s logged one and the same error %d times in three hours, want 20 at most", name, got)
