@@ -395,8 +395,8 @@ func TestAStartIsNamedAtTheSecondLookAtTheEarliest(t *testing.T) {
 		after time.Duration
 		line  string
 	}{
-		{15 * time.Second, ""},
-		{45 * time.Second, "pod a runs and has not started up; the reason is in the log of its kube-apiserver container"},
+		{29 * time.Second, ""},
+		{73 * time.Second, "pod a runs and has not started up; the reason is in the log of its kube-apiserver container"},
 	} {
 		lines, _ := (&Parts{Reader: pods}).exits(t.Context(), &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"}}, map[string]*appsv1.Deployment{apiServer: d}, memory, start.Add(look.after))
 		if pods.looks != i+1 || lines[apiServer] != look.line {

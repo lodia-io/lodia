@@ -581,12 +581,15 @@ func waiting(t *testing.T, args ...string) (*syncBuffer, <-chan []string) {
 	return log, ran
 }
 
-func expectRun(t *testing.T, log *syncBuffer, ran <-chan []string, within time.Duration, command ...string) {
+func expectRun(t *testing.T, log *syncBuffer, ran <-chan []string, awaited string, within time.Duration, command ...string) {
 	t.Helper()
 	select {
 	case got := <-ran:
 		if sh, err := exec.LookPath("sh"); err != nil || !slices.Equal(got, append([]string{sh}, command...)) {
 			t.Errorf("the wait ran %q, want %q, %v", got, command, err)
+		}
+		if over := `"msg":"the wait is over","for":"` + awaited + `"`; !strings.Contains(log.String(), over) {
+			t.Errorf("the wait logged %s, want %s in it", log.String(), over)
 		}
 	case <-time.After(within):
 		t.Errorf("the wait ran nothing within %s: %s", within, log.String())
@@ -622,7 +625,7 @@ func TestWaitRunsItsCommandOnTheFirstAnswerWhateverItsStatusAndNotBefore(t *test
 	server.Listener = listener
 	server.Start()
 	defer server.Close()
-	expectRun(t, log, ran, 20*time.Second, command...)
+	expectRun(t, log, ran, "kube-apiserver", 20*time.Second, command...)
 }
 
 func TestWaitReadsAReplacedCAAndTakesASlowHandshake(t *testing.T) {
@@ -670,7 +673,7 @@ func TestWaitReadsAReplacedCAAndTakesASlowHandshake(t *testing.T) {
 	if err := os.Rename(filepath.Join(dir, "new.crt"), filepath.Join(dir, "ca.crt")); err != nil {
 		t.Fatal(err)
 	}
-	expectRun(t, log, ran, 30*time.Second, command...)
+	expectRun(t, log, ran, "kube-apiserver", 30*time.Second, command...)
 }
 
 func TestWaitEtcdRunsItsCommandOnceTheQuorumAnswersItsCertificateAlsoInAFullEtcd(t *testing.T) {
@@ -717,7 +720,7 @@ func TestWaitEtcdRunsItsCommandOnceTheQuorumAnswersItsCertificateAlsoInAFullEtcd
 	case <-time.After(10 * time.Second):
 	}
 	cluster.Members[1].Restart(cfg)
-	expectRun(t, log, ran, 30*time.Second, command...)
+	expectRun(t, log, ran, "etcd", 30*time.Second, command...)
 }
 
 func runsNothing(t *testing.T) {
