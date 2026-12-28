@@ -16,7 +16,8 @@ All three work on the same `ControlPlane`: each does one part and reports it in 
 Of these, rehearsals, backups, the recovery of [a full etcd](etcd.md#space) and the credentials that you ask for have workers of their own, so a long one holds up nothing else.
 
 The controllers never call each other.
-A controller waits until the conditions it needs are true, does its part, and sets its own:
+A controller waits until the conditions it needs are true, does its part, and sets its own.
+A new cluster comes up in this order:
 
 ```mermaid
 flowchart LR
@@ -24,7 +25,7 @@ flowchart LR
 ```
 
 So a failure stays where it happened.
-When etcd is down, for example, certificates are still renewed.
+When etcd is down, for example, certificates are still renewed, and an edit still goes out: the new API server starts once etcd is back.
 
 ## Where to look first
 

@@ -73,7 +73,7 @@ func TestNoDeploymentIsMadeBeforeTheRestoreIsDone(t *testing.T) {
 	inputsReady(t, cp)
 	setTrue(t, cp, lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ReasonApplied)
 	waits := func() error {
-		return expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "DatastoreReady is not True")
+		return expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "etcd has not served yet, or its restore is not complete; see DatastoreReady")
 	}
 	testenv.Eventually(t, waits)
 	reconcileNow(t, cp)

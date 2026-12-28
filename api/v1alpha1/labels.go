@@ -31,7 +31,7 @@ const (
 	// DatastoreClassUIDAnnotation, written by the builder on an Etcd, records the UID of the class it was rendered from.
 	DatastoreClassUIDAnnotation = "lodia.io/datastore-class-uid"
 
-	// EtcdFormedAnnotation, written by the builder on an Etcd once DatastoreReady has seen a ready member of it, and kept from then on, tells an etcd that lost its quorum from one that never had it.
+	// EtcdFormedAnnotation, written by the builder on an Etcd once DatastoreReady has seen a ready member of it, and kept from then on, tells an etcd that lost its quorum from one that never had it, for which the first Deployments wait.
 	// Its value is the Etcd's UID, so a mark copied onto another Etcd counts for nothing.
 	EtcdFormedAnnotation = "lodia.io/etcd-formed"
 

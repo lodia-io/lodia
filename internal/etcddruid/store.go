@@ -250,6 +250,13 @@ func formed(etcd *druidv1alpha1.Etcd) bool {
 	return ok && mark == string(etcd.UID)
 }
 
+// EverReady goes by the mark, or by a member that is ready in this look, for which the next apply sets it.
+func (s *Store) EverReady(rollout *Rollout) bool { return everReady(s.etcd, rollout.statefulSet()) }
+
+func everReady(etcd *druidv1alpha1.Etcd, sts *appsv1.StatefulSet) bool {
+	return formed(etcd) || readyMembers(etcd, sts) > 0
+}
+
 // members reads live, since the cache does not hold them: reader must not be it.
 func members(ctx context.Context, reader client.Reader, etcd *druidv1alpha1.Etcd) ([]corev1.Pod, error) {
 	pods := &corev1.PodList{}

@@ -211,21 +211,18 @@ type Built struct {
 	Rollout *Rollout
 	// Released says that the deletion has let the ControlPlane go, whose status nobody writes any more.
 	Released bool
+	// Open says that the Etcd has had a ready member and has no restore ahead of it, so the Deployments may be written.
+	Open bool
 
 	generation int64
 	// known says that the part could look, and found is what DatastoreReady is made of then.
 	known     bool
 	found     statuswrite.Found
-	serves    bool
 	datastore lodiav1alpha1.DatastoreStatus
 	// snapshots and restore are nil where the record stands.
 	snapshots *lodiav1alpha1.SnapshotLocation
 	restore   *lodiav1alpha1.RestoreStatus
 }
-
-// Serves says whether etcd serves.
-// A full one does: an API server starts on it, and the change that ends the flood may be one of the spec.
-func (b *Built) Serves() bool { return b.serves }
 
 // Lay puts what was found over next, a copy of the ControlPlane, and nothing where the part could not look.
 // It comes after what completes status.memberRestore.
@@ -343,10 +340,10 @@ func (r *Part) Build(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes
 		found: statuswrite.Found{Awaited: p.awaited, Behind: r.held(cp) || failed != nil, Notes: p.notes},
 	}
 	if p.etcd != nil {
+		out.Open = p.etcd.EverReady(p.rollout) && !p.check.ahead(cp)
 		readiness := p.etcd.Readiness(p.rollout, missingSecrets(p.etcd, p.secrets), unstarted)
 		counted := p.check.reported(cp, readiness)
-		out.serves = counted.Status == metav1.ConditionTrue
-		if r.Latches.Full(cp) && readiness.Status == metav1.ConditionTrue && (out.serves || counted.Reason == lodiav1alpha1.ReasonRestoring) {
+		if r.Latches.Full(cp) && readiness.Status == metav1.ConditionTrue && (counted.Status == metav1.ConditionTrue || counted.Reason == lodiav1alpha1.ReasonRestoring) {
 			counted = p.etcd.SpaceExceeded()
 		}
 		out.found.Counted = &counted

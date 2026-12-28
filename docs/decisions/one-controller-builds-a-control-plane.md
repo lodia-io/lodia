@@ -11,7 +11,7 @@ A pass takes these steps:
 
 1. It decides by what is on record: the target, the slot in the fleet, the step of an upgrade, the last member of etcd that lost writes.
 2. If that moves one of the four, it writes the status and ends, unless the move has to wait after all.
-3. Otherwise its parts act, and each says what it found: the Services and routes first, then PKI for their hosts, then etcd, and once it serves the Deployments.
+3. Otherwise its parts act, and each says what it found: the Services and routes first, then PKI for their hosts, etcd, and the Deployments once it [has served](an-api-server-waits-for-etcd.md).
 4. It writes the status, and in [its turn](independent-controllers.md) decides again, by the newest copy and what was found.
 
 Its rules:

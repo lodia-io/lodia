@@ -86,7 +86,7 @@ func render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass,
 		metav1.SetMetaDataAnnotation(&etcd.ObjectMeta, allowUnhealthyPodEviction, "")
 		etcd.Spec.SchedulingConstraints.TopologySpreadConstraints = spread(ha.FailureTolerance, memberLabels(etcd))
 	}
-	if current != nil && (formed(current) || readyMembers(current, rollout.statefulSet()) > 0) {
+	if current != nil && everReady(current, rollout.statefulSet()) {
 		metav1.SetMetaDataAnnotation(&etcd.ObjectMeta, lodiav1alpha1.EtcdFormedAnnotation, string(current.UID))
 	}
 	// The class waits, is held or is gone, and what it and the defaults gave the Etcd stays.
@@ -226,7 +226,7 @@ func copied(cp *lodiav1alpha1.ControlPlane, current *druidv1alpha1.Etcd, sts *ap
 			metav1.SetMetaDataAnnotation(&etcd.ObjectMeta, key, value)
 		}
 	}
-	if formed(current) || readyMembers(current, sts) > 0 {
+	if everReady(current, sts) {
 		metav1.SetMetaDataAnnotation(&etcd.ObjectMeta, lodiav1alpha1.EtcdFormedAnnotation, string(current.UID))
 	}
 	name := func(certificate contract.EtcdCertificateRole) string {

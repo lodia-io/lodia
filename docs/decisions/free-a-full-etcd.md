@@ -5,7 +5,7 @@ Decided 2026-12-27.
 ## Decision
 
 - **An etcd that refuses writes at its quota is `DatastoreReady` False, `SpaceExceeded`.**
-  It serves all the same, and the Deployments are rolled as before.
+  It serves reads all the same.
 - **A reconciler of its own frees it, in passes ten seconds apart while that reason stands**:
     1. It reads the status of each voting member; one that names no leader is cut off, and counts as silent.
     2. It has them compact to the newest revision, and waits until each has ended.
@@ -23,7 +23,6 @@ Decided 2026-12-27.
 
 - At the quota etcd refuses [every put and every new lease](https://github.com/etcd-io/etcd/blob/v3.5.27/server/etcdserver/api/v3rpc/quota.go#L36-L90).
   A delete frees pages inside the file, only a defragmentation makes it smaller, and nothing in etcd lifts the alarm.
-- The edit that ends a flood of Events is one of `spec`, and has to reach the API server.
 - **A defragmentation during a compaction copies what is about to go**, and the member answers nobody meanwhile.
   A member asked at its own address answers only [after its own compactions](https://github.com/etcd-io/etcd/blob/v3.5.27/server/mvcc/kvstore.go#L204-L211).
 - **A step that is cut off goes on in the member.**

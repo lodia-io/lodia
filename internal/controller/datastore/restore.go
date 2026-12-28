@@ -203,11 +203,16 @@ type restoreCheck struct {
 	unanswered error
 }
 
+// ahead says that cp has a restore that this check has not found complete either.
+func (c restoreCheck) ahead(cp *lodiav1alpha1.ControlPlane) bool {
+	return restores(cp) && c.restored == (lodiav1alpha1.RestoreStatus{})
+}
+
 func (c restoreCheck) reported(cp *lodiav1alpha1.ControlPlane, readiness metav1.Condition) metav1.Condition {
 	switch {
 	case c.condition != nil:
 		return *c.condition
-	case !restores(cp) || c.restored != (lodiav1alpha1.RestoreStatus{}):
+	case !c.ahead(cp):
 		return readiness
 	}
 	return *restoring(readiness.Message)
@@ -236,8 +241,8 @@ func (r *Part) restoreMembers(ctx context.Context, p *pass) error {
 			return err
 		}
 	}
-	restored := !restores(cp) || p.check.restored != (lodiav1alpha1.RestoreStatus{})
-	if restored {
+	ahead := p.check.ahead(cp)
+	if !ahead {
 		p.failed = errors.Join(p.failed, r.tidyRestore(ctx, cp))
 	}
 	switch {
@@ -245,7 +250,7 @@ func (r *Part) restoreMembers(ctx context.Context, p *pass) error {
 		// Over claims that are left, each member restarts with the members that its data names.
 		p.members = r.claimedMembers(cp.Name, p.claims, p.members)
 	// An Etcd that was raised stays so, also when the check could not run.
-	case !restored && p.current.Members() <= 1:
+	case ahead && p.current.Members() <= 1:
 		p.members = 1
 	}
 	return nil

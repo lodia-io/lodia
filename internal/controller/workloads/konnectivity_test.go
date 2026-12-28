@@ -90,7 +90,7 @@ func TestTheEndpointWaitsForKonnectivitysLoadBalancerUnlessTheSpecNamesItsHost(t
 }
 
 func TestKonnectivitysServiceIsRefusedAndHeldAsTheAPIServersIs(t *testing.T) {
-	const awaited = "DatastoreReady is not True"
+	const awaited = "etcd has not served yet, or its restore is not complete; see DatastoreReady"
 	for _, c := range []struct {
 		name     string
 		services []string

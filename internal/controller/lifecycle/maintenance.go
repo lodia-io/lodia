@@ -306,7 +306,7 @@ func (f facts) endpointMoved() bool {
 	endpoint, addons := f.cp.Status.Endpoint, f.cp.Status.Addons
 	// Of the endpoint the Deployment holds only this address.
 	advertised := f.rollouts[lodiav1alpha1.APIServerComponent].AdvertiseAddress
-	return advertised != "" && endpoint.InCluster.Host != "" && advertised != endpoint.InCluster.Host && apiServerRenders(f.cp) ||
+	return advertised != "" && endpoint.InCluster.Host != "" && advertised != endpoint.InCluster.Host && statuswrite.TrueAt(f.cp, lodiav1alpha1.ConditionCertificatesReady) ||
 		addons != nil && addons.Endpoint != (lodiav1alpha1.EndpointStatus{}) && addons.Endpoint != endpoint && tenantRenders(f.cp)
 }
 
@@ -314,18 +314,10 @@ func (f facts) endpointMoved() bool {
 // A release that lands between the two would hold it until the window (docs/decisions/service-account-issuer.md).
 func (f facts) issuerStepDue() bool {
 	return len(workloads.SteppingIssuers(f.cp.Status.ServiceAccount.Issuers)) > 0 && len(f.each(part.updating)) == 0 &&
-		f.rollouts[lodiav1alpha1.APIServerComponent].Whole && apiServerRenders(f.cp)
+		f.rollouts[lodiav1alpha1.APIServerComponent].Whole && statuswrite.TrueAt(f.cp, lodiav1alpha1.ConditionCertificatesReady)
 }
 
-// apiServerRenders says whether nothing is missing that the API server's Deployment waits for.
-// It waits for an etcd that serves, and a full one does (datastore.Built.Serves).
-func apiServerRenders(cp *lodiav1alpha1.ControlPlane) bool {
-	datastore := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
-	return statuswrite.TrueAt(cp, lodiav1alpha1.ConditionCertificatesReady) &&
-		datastore != nil && (datastore.Status == metav1.ConditionTrue || datastore.Reason == lodiav1alpha1.ReasonSpaceExceeded)
-}
-
-// tenantRenders says the same of Tenant. WaitingForAccess is its wait for the Secrets that it reads.
+// tenantRenders says whether nothing is missing that Tenant waits for. WaitingForAccess is its wait for the Secrets that it reads.
 // It writes through the tenant's API server, which serves only while etcd has its quorum, so DatastoreReady counts at any generation.
 func tenantRenders(cp *lodiav1alpha1.ControlPlane) bool {
 	applied := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionAddonsApplied)

@@ -362,7 +362,7 @@ func TestAControlPlaneRollsOutOnceItsInputsAreReady(t *testing.T) {
 		t.Errorf("status.target is %+v while the control plane waits, want %s and %s", target, version, revision)
 	}
 	if deployments(t, cp) != 0 {
-		t.Fatal("a Deployment was created before its etcd serves")
+		t.Fatal("a Deployment was created before its etcd has served")
 	}
 
 	inputsReady(t, cp)
