@@ -892,9 +892,8 @@ const (
 // tenantFollows says whether the tenant has lost the trust that the bundle has lost, which Tenant reports
 // (docs/decisions/trust-ends-with-a-restart.md).
 func (t *tenant) tenantFollows(bundle *corev1.Secret) bool {
-	stamp, err := time.Parse(time.RFC3339, bundle.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation])
 	addons := t.cp.Status.Addons
-	return err == nil && addons != nil && addons.ClientTrustReductionTime != nil && addons.ClientTrustReductionTime.Time.Equal(stamp)
+	return addons != nil && addons.TrustTime != nil && addons.TrustTime.Time.Equal(contract.RestartTime(bundle.Annotations))
 }
 
 // rotationEnd cannot say which of its two steps is left: PKI reads Tenant's report alone, which comes after both.

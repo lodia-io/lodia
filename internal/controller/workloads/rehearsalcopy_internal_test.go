@@ -39,7 +39,7 @@ func copyRendering(t *testing.T, cp *lodiav1alpha1.ControlPlane, endpoint lodiav
 		execImage:   "registry.example/lodia-exec:test",
 		revision:    "v0.0.0-test+golden",
 		endpoint:    &endpoint,
-		hashes:      map[string]string{apiServer: "api-hash", controllerManager: "cm-hash"},
+		hashes:      map[string]string{apiServer: "api-hash"},
 		defaults:    chartDefaults(t),
 		issuers:     []string{defaultURL},
 	}

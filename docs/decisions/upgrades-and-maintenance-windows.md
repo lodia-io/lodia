@@ -17,7 +17,7 @@ Some cases wait for less ([rules 3 and 5](release-by-grant.md)): a tenant broken
 | new keys for the class's bucket, in a Secret that `secretRef` newly names | at once, and nothing restarts |
 | a newer patch, with `autoUpdate.kubernetesVersion` | in the window |
 | a ServiceAccount issuer that may leave [after its year](service-account-issuer.md) | with the next release, the next change of issuer, or a JWT authenticator that names it |
-| a renewed certificate that a component reads only at its start | at once; while a release waits, only etcd's does, and brings the images of that release's etcd-druid, and the control plane's comes with the release |
+| a renewed certificate that [a component reads only at its start](trust-ends-with-a-restart.md) | at once; while a release waits, etcd's brings the images of that release's etcd-druid |
 | an etcd member that came back from snapshots or empty | at once |
 | a [loss of client trust](trust-ends-with-a-restart.md), such as the end of an old client CA | at once, the API server alone |
 | an endpoint that moved | at once; a waiting release goes with it once [nothing is to mend](release-by-grant.md) |
@@ -40,7 +40,7 @@ Lodia never writes `spec`: an automatic patch moves `status.target.version`.
 - **Neither takes a slot.**
   No release renders them, and a limit would make repairs wait for each other.
 - **A moved endpoint** has already brought the disruption that a window puts off: until the roll, pods call the API at the old address.
-- **A renewed certificate** can wait for a release, since the old one has another third of its life.
+- **A renewed certificate** waits for no release, since the time that restarts a component is the same for one that left.
 - **`spec` has one writer, its owner.**
   A GitOps tool would take back what Lodia wrote there.
 

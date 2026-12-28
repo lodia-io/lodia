@@ -104,7 +104,7 @@ func (w world) controlPlane() *lodiav1alpha1.ControlPlane {
 		c.Version = version
 		return c
 	}
-	cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: component(w.reports[0])}, ControllerManager: component(w.reports[1]), Scheduler: component(w.reports[2])}
+	cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: component(w.reports[0]), ControllerManager: component(w.reports[1]), Scheduler: component(w.reports[2])}
 	if w.reports[3] != "" {
 		cp.Status.Addons = &lodiav1alpha1.AddonsStatus{Rendered: lodiav1alpha1.Rendered{Version: w.reports[3]}}
 	}

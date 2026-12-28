@@ -91,6 +91,12 @@ const (
 	KubeletAPIAdminsGroup = "lodia:kubelet-api-admins"
 )
 
+// RestartTime is the time that a Secret or a pod template carries as RestartTimeAnnotation, and zero where none parses.
+func RestartTime(annotations map[string]string) time.Time {
+	at, _ := time.Parse(time.RFC3339, annotations[lodiav1alpha1.RestartTimeAnnotation])
+	return at
+}
+
 // Refusals are the reasons by which a condition, whatever its status, says that something is refused.
 // On one of them the builder stops a change
 // (docs/decisions/conditions-report-availability.md),

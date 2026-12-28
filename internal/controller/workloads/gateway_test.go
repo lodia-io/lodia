@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -59,7 +60,7 @@ func TestAGatewayControlPlaneRunsBehindItsListener(t *testing.T) {
 		t.Errorf("RoutesReady says %q", c.Message)
 	}
 
-	before := hashes(t, cp)
+	before := generationsOf(t, cp)
 	buildertest.DeleteSecret(t, k8s, cp, lodiav1alpha1.TunnelServingSecret.Name(cp.Name))
 	trusted := replaceCA(t, cp, "tunnel")
 	reconcileNow(t, cp)
@@ -67,8 +68,8 @@ func TestAGatewayControlPlaneRunsBehindItsListener(t *testing.T) {
 	if got := secretOf(t, cp, lodiav1alpha1.TunnelCASecret).Data[lodiav1alpha1.CACertKey]; !bytes.Equal(got, trusted) {
 		t.Errorf("the tunnel's CA bundle is\n%s\nafter its CA was replaced, want\n%s", got, trusted)
 	}
-	if after := hashes(t, cp); fmt.Sprint(after) != fmt.Sprint(before) {
-		t.Errorf("a renewal of the tunnel's Secrets, which the sidecar reloads, changed the restart hashes %v to %v", before, after)
+	if after := generationsOf(t, cp); !maps.Equal(after, before) {
+		t.Errorf("a renewal of the tunnel's Secrets, which the sidecar reloads, rolled %v to %v", before, after)
 	}
 
 	gw := &gatewayv1.Gateway{}

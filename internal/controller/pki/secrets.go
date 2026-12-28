@@ -9,11 +9,8 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
-	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -94,6 +91,11 @@ var written = []lodiav1alpha1.Secret{
 	lodiav1alpha1.ServiceAccountKeysSecret, lodiav1alpha1.EncryptionConfigSecret,
 }
 
+// timed are the Secrets that carry a time for which a component restarts
+// (docs/decisions/trust-ends-with-a-restart.md).
+// The client CA bundle gets a new one as reduces says, and each other with every change.
+var timed = []lodiav1alpha1.Secret{lodiav1alpha1.ClientCASecret, lodiav1alpha1.EtcdCASecret, lodiav1alpha1.CABundleSecret, lodiav1alpha1.KonnectivityServerSecret}
+
 func names(gateway bool) []string {
 	names := []string{"cakey-cluster", string(contract.ClientCAKeySecret), clientCANext, "cakey-front-proxy", "cakey-etcd", "cakey-kubeconfig-requests", kubeletSignerNext}
 	for _, s := range written {
@@ -144,6 +146,8 @@ type tenant struct {
 	generations map[int]bool
 	now         time.Time
 	wake        time.Time
+	// templateTime is the newest time in the pod templates, and newTime what the run gives to each of timed that needs a new one.
+	templateTime, newTime time.Time
 	// Of caBundles, cas are those that can sign, and caCerts those that a Secret holds with their key, an expired one, too.
 	// The request CA is in neither.
 	cas        map[string]*certs.Certificate
@@ -274,6 +278,12 @@ func (r *Part) read(ctx context.Context, t *tenant) error {
 			t.generations[g] = true
 		}
 	}
+	// Later than every time that a component may have restarted for: one from a clock that is ahead would pass for the restart that is asked for now.
+	newest := t.templateTime
+	for _, s := range t.existing {
+		newest = later(newest, contract.RestartTime(s.Annotations))
+	}
+	t.newTime = later(t.now, newest.Add(time.Second))
 	return nil
 }
 
@@ -671,37 +681,44 @@ func (r *Part) writeClientBundle(ctx context.Context, t *tenant, stored *corev1.
 	if err != nil {
 		return err
 	}
-	// In the write that drops a certificate: with two, an operator that stops in between would lose the restart.
-	annotations := map[string]string{lodiav1alpha1.ClientTrustReductionTimeAnnotation: t.reduction(stored, kept, past)}
-	r.applySecret(ctx, t, t.secret(lodiav1alpha1.ClientCASecret), corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.CACertKey: pem}, nil, annotations, false)
+	r.applySecret(ctx, t, t.secret(lodiav1alpha1.ClientCASecret), corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.CACertKey: pem}, nil, t.restartTime(stored, t.reduces(stored, kept, past)), false)
 	return nil
 }
 
-// reduction is the time that the client CA bundle carries once the run writes kept.
-// It is a new one where kept drops a certificate that still counts, or where the stored bundle has no time, and else the stored one
+// restartTime is the annotation of one of timed: the stored time, or a new one where that is none or a component has to restart for the write.
+// It goes with the content: with two writes, an operator that stops in between would lose the restart.
+func (t *tenant) restartTime(stored *corev1.Secret, restarts bool) map[string]string {
+	value := t.newTime.UTC().Format(time.RFC3339)
+	if stored != nil && !restarts && !contract.RestartTime(stored.Annotations).IsZero() {
+		value = stored.Annotations[lodiav1alpha1.RestartTimeAnnotation]
+	}
+	return map[string]string{lodiav1alpha1.RestartTimeAnnotation: value}
+}
+
+// restartOnChange is restartTime for a Secret whose every change restarts a component, and nil for one that is not among timed.
+// A key that is not Lodia's is no change: where it stays, each run would restart the component again.
+func (t *tenant) restartOnChange(name string, content map[string][]byte) map[string]string {
+	if !slices.ContainsFunc(timed, func(s lodiav1alpha1.Secret) bool { return t.secret(s) == name }) {
+		return nil
+	}
+	stored, changes := t.existing[name], false
+	for key, value := range content {
+		changes = changes || !bytes.Equal(data(stored, key), value)
+	}
+	return t.restartTime(stored, changes)
+}
+
+// reduces says whether the client CA bundle loses a certificate that still counts once the run writes kept
 // (docs/decisions/trust-ends-with-a-restart.md).
 // A root counts, expired or not.
 // Any other certificate counts until it expires, since the controller manager ends all that a signer signs at the signer's own end
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/controller/certificates/authority/policies.go#L99-L101).
 // A request CA past its day does not.
-func (t *tenant) reduction(stored *corev1.Secret, kept, past []*x509.Certificate) string {
-	now := t.now.UTC()
-	if stored == nil {
-		return now.Format(time.RFC3339)
-	}
-	value := stored.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation]
-	at, err := time.Parse(time.RFC3339, value)
+func (t *tenant) reduces(stored *corev1.Secret, kept, past []*x509.Certificate) bool {
 	previous, _ := certs.ParseCerts(data(stored, lodiav1alpha1.CACertKey))
-	if err == nil && !slices.ContainsFunc(previous, func(c *x509.Certificate) bool {
+	return slices.ContainsFunc(previous, func(c *x509.Certificate) bool {
 		return (bytes.Equal(c.RawIssuer, c.RawSubject) || !t.now.After(c.NotAfter)) && !slices.ContainsFunc(kept, c.Equal) && !slices.ContainsFunc(past, c.Equal)
-	}) {
-		return value
-	}
-	// The API server's template never takes an earlier time, and a rotation ends by the very time.
-	if next := at.Add(time.Second).UTC(); next.After(now) {
-		now = next
-	}
-	return now.Format(time.RFC3339)
+	})
 }
 
 // record notes what the bundle keeps and no Secret of its own holds after the run, for the case that the bundle is lost (replacedKey).
@@ -818,7 +835,7 @@ func (r *Part) applyTLS(ctx context.Context, t *tenant, name string, c *certs.Ce
 	if err != nil {
 		return err
 	}
-	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, nil, nil, immutable)
+	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, nil, t.restartOnChange(name, content), immutable)
 	return nil
 }
 
@@ -889,7 +906,8 @@ func (r *Part) bundle(ctx context.Context, t *tenant, name string, bundle ...*x5
 	if err != nil {
 		return err
 	}
-	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.CACertKey: pem}, nil, nil, false)
+	content := map[string][]byte{lodiav1alpha1.CACertKey: pem}
+	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, content, nil, t.restartOnChange(name, content), false)
 	return nil
 }
 
@@ -957,7 +975,7 @@ func (t *tenant) clientBundle(old *corev1.Secret, signer, pending, stored *certs
 	if stored == nil {
 		limit++
 	}
-	// None of them counts as past then, so that the write which drops them is stamped, and the restart ends the streams that their certificates opened.
+	// None of them counts as past then, so that the write which drops them has a new time, and the restart ends the streams that their certificates opened.
 	if t.requestRotation.ends {
 		return bundle, nil
 	}
@@ -1541,19 +1559,6 @@ func (r *Part) write(ctx context.Context, t *tenant, name string, typ corev1.Sec
 		Immutable: secret.Immutable,
 	}
 	return nil
-}
-
-// dataHash is over the keys in order, each key and its value prefixed by its length.
-func dataHash(data map[string][]byte) string {
-	var b []byte
-	for _, key := range slices.Sorted(maps.Keys(data)) {
-		b = binary.BigEndian.AppendUint64(b, uint64(len(key)))
-		b = append(b, key...)
-		b = binary.BigEndian.AppendUint64(b, uint64(len(data[key])))
-		b = append(b, data[key]...)
-	}
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
 }
 
 func (t *tenant) owns(s *corev1.Secret) bool {

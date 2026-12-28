@@ -255,7 +255,7 @@ func newValues(cp *lodiav1alpha1.ControlPlane, clusterCA []byte) (*values, strin
 func reported(cp *lodiav1alpha1.ControlPlane) [3]string {
 	var out [3]string
 	if c := cp.Status.Components; c != nil {
-		for i, s := range []lodiav1alpha1.ComponentStatus{c.APIServer.ComponentStatus, c.ControllerManager, c.Scheduler} {
+		for i, s := range []lodiav1alpha1.ComponentStatus{c.APIServer, c.ControllerManager, c.Scheduler} {
 			out[i] = s.Version
 		}
 	}

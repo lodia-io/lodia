@@ -143,7 +143,7 @@ func Standing(_ context.Context, cp *lodiav1alpha1.ControlPlane) (map[string]wor
 	components, addons := ptr.Deref(cp.Status.Components, lodiav1alpha1.ComponentsStatus{}), ptr.Deref(cp.Status.Addons, lodiav1alpha1.AddonsStatus{})
 	out := map[string]workloads.Rollout{}
 	for component, status := range map[string]lodiav1alpha1.ComponentStatus{
-		lodiav1alpha1.APIServerComponent:         components.APIServer.ComponentStatus,
+		lodiav1alpha1.APIServerComponent:         components.APIServer,
 		lodiav1alpha1.ControllerManagerComponent: components.ControllerManager,
 		lodiav1alpha1.SchedulerComponent:         components.Scheduler,
 	} {

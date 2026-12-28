@@ -104,11 +104,12 @@ func messagePolicy(container string) corev1.TerminationMessagePolicy {
 	return corev1.TerminationMessageFallbackToLogsOnError
 }
 
-// restartOnly are PKI's Secrets that a component reads only when it starts, so that a renewal has to restart it.
-// It reloads the others.
-func restartOnly(images versions.Images) map[string][]lodiav1alpha1.Secret {
+// restartsFor are PKI's Secrets for whose lodia.io/restart-time a component restarts
+// (docs/decisions/trust-ends-with-a-restart.md).
+// It reads them only when it starts, but for the client CA bundle, and reloads the others.
+func restartsFor(images versions.Images) map[string][]lodiav1alpha1.Secret {
 	out := map[string][]lodiav1alpha1.Secret{
-		apiServer:         {lodiav1alpha1.EtcdCASecret},
+		apiServer:         {lodiav1alpha1.ClientCASecret, lodiav1alpha1.EtcdCASecret},
 		controllerManager: {lodiav1alpha1.CABundleSecret},
 	}
 	// @todo: goes once every konnectivity-server that a tenant can run reloads its certificate (todo.md).
@@ -414,15 +415,14 @@ type rendering struct {
 	revision    string
 	endpoint    *lodiav1alpha1.EndpointStatus
 	hashes      map[string]string
-	// restarts are the times of the etcd member's restore that the components restart for, by component.
-	restarts map[string]string
-	defaults map[string]lodiav1alpha1.Resources
+	// restarts are by component the time of the etcd member's restore that it restarts for, and restartTimes that of its Secrets.
+	restarts     map[string]string
+	restartTimes map[string]time.Time
+	defaults     map[string]lodiav1alpha1.Resources
 	// issuers begin with the one that signs.
 	issuers []string
 	// held keeps the controller manager at 0 replicas until a restore is released.
 	held bool
-	// reduction is the time of the last loss of client trust, for which the API server restarts.
-	reduction *metav1.Time
 }
 
 func (r rendering) deployments() []*appsv1.Deployment {
@@ -851,8 +851,8 @@ func (r rendering) deployment(component string, replicas int32, pod corev1.PodSp
 	if at := r.restarts[component]; at != "" {
 		template.Annotations[lodiav1alpha1.MemberRestoreDetectionTimeAnnotation] = at
 	}
-	if component == apiServer && r.reduction != nil {
-		template.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation] = annotated(*r.reduction)
+	if at := r.restartTimes[component]; !at.IsZero() {
+		template.Annotations[lodiav1alpha1.RestartTimeAnnotation] = annotated(metav1.NewTime(at))
 	}
 	d := &appsv1.Deployment{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},

@@ -28,7 +28,7 @@ Its rules:
 - **A slot is taken under a fence**, held from a second count of the fleet to the write.
   A write waits for it 40 seconds at most, before its turn.
   A fleet that cannot be read stops nothing else.
-- **What etcd and the Deployments need of PKI stays in memory, without a private key:** the newest whole generation of etcd's certificates, the other Secrets' hashes, the public keys.
+- **What etcd and the Deployments need of PKI stays in memory, without a private key:** the newest whole generation of etcd's certificates, the [restart times](trust-ends-with-a-restart.md), the public keys.
 - **PKI runs only once something that its last run read has changed, or a time has come**, such as a renewal's.
   After a run that failed, or left `CertificatesReady` not True, it runs in the next pass too.
   One that could not look leaves the last answer, and without one the Deployments wait.

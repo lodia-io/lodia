@@ -151,7 +151,7 @@ func ownBundle(cp *lodiav1alpha1.ControlPlane, stamp time.Time, data string) *co
 	return &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: cp.Namespace, Name: lodiav1alpha1.ClientCASecret.Name(cp.Name),
-			Annotations:     map[string]string{lodiav1alpha1.ClientTrustReductionTimeAnnotation: stamp.Format(time.RFC3339)},
+			Annotations:     map[string]string{lodiav1alpha1.RestartTimeAnnotation: stamp.Format(time.RFC3339)},
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: "ControlPlane", Name: cp.Name, UID: cp.UID, Controller: new(true)}},
 		},
 		Data: map[string][]byte{lodiav1alpha1.CACertKey: []byte(data)},
@@ -161,7 +161,7 @@ func ownBundle(cp *lodiav1alpha1.ControlPlane, stamp time.Time, data string) *co
 func rolledFor(stamp time.Time, kept ...metav1.Condition) *lodiav1alpha1.ControlPlane {
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", UID: "a7", Generation: 2}}
 	cp.Status.Conditions = kept
-	cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ClientTrustReductionTime: &metav1.Time{Time: stamp}}}
+	cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.ComponentStatus{RestartTime: &metav1.Time{Time: stamp}}}
 	return cp
 }
 

@@ -107,9 +107,7 @@ func sourceReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 		c.Status.Target = &lodiav1alpha1.Target{Version: target.Version}
 	}
 	if components := cp.Status.Components; components != nil {
-		c.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: lodiav1alpha1.ComponentStatus{
-			Version: components.APIServer.Version,
-		}}}
+		c.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.ComponentStatus{Version: components.APIServer.Version}}
 	}
 	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{lodiav1alpha1.ConditionDatastoreReady: wake.Status | wake.Reason | wake.ObservedGeneration})
 	c.Status.Restore = cp.Status.Restore

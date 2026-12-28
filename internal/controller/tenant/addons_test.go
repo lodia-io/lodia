@@ -288,7 +288,7 @@ func TestAPassWhoseWriteOfAccessReadyFailsSendsNoAddon(t *testing.T) {
 	if !errors.Is(err, injected) {
 		t.Fatalf("a pass whose status write fails returned %v, want the write's error", err)
 	}
-	if len(made) != 1 || !meta.IsStatusConditionTrue(made[0].Conditions, lodiav1alpha1.ConditionAccessReady) || made[0].Addons == nil || made[0].Addons.ClientTrustReductionTime == nil {
+	if len(made) != 1 || !meta.IsStatusConditionTrue(made[0].Conditions, lodiav1alpha1.ConditionAccessReady) || made[0].Addons == nil || made[0].Addons.TrustTime == nil {
 		t.Fatalf("the pass wrote %+v, want AccessReady True with the stamp alone", made)
 	}
 	for _, conditionType := range []string{lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ConditionAddonsAvailable} {

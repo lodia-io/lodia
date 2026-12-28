@@ -19,6 +19,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/jsonscan"
 	"go.lodia.io/lodia/internal/tenantclient"
 )
@@ -63,8 +64,8 @@ func (r *Reconciler) clientTrust(ctx context.Context, cp *lodiav1alpha1.ControlP
 
 // clientTrustOf is nil also where one certificate does not parse, so that nothing is written which kube-apiserver would refuse.
 func clientTrustOf(bundle *corev1.Secret, now time.Time) *clientTrust {
-	stamp, err := time.Parse(time.RFC3339, bundle.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation])
-	if err != nil {
+	stamp := contract.RestartTime(bundle.Annotations)
+	if stamp.IsZero() {
 		return nil
 	}
 	all, err := certs.ParseCerts(bundle.Data[lodiav1alpha1.CACertKey])
@@ -95,7 +96,7 @@ func (r *Reconciler) look(ctx context.Context, cp *lodiav1alpha1.ControlPlane, t
 	}
 	// An older pod would put back what the bundle has dropped.
 	c := cp.Status.Components
-	rolled := c != nil && c.APIServer.ClientTrustReductionTime != nil && !c.APIServer.ClientTrustReductionTime.Time.Before(trust.stamp)
+	rolled := c != nil && c.APIServer.RestartTime != nil && !c.APIServer.RestartTime.Time.Before(trust.stamp)
 	// A pod of that roll may have started on the old bundle, before the kubelet updated it.
 	left := max(trust.stamp.Add(r.SignerPropagation).Sub(r.Clock.Now()), 0)
 	if !rolled || left > 0 {

@@ -50,14 +50,15 @@ In the component's own container that program waits, and then becomes the compon
 
 ## Consequences
 
-- A Secret or ConfigMap that a component reads only at its start is hashed into that component's pod template, so a change rolls it alone.
-  What a component reloads by itself is not hashed, or every renewal would be a rollout.
+- A ConfigMap that a component reads only at its start is hashed into that component's pod template, so a change rolls it alone.
+  A Secret does it by [a time](trust-ends-with-a-restart.md) in the same place.
+  What a component reloads by itself has neither, or every renewal would be a rollout.
 - A reload does not end requests that were authenticated before it.
-  So a certificate that leaves the client CA bundle rolls the API server by a stamp, not by a hash ([trust-ends-with-a-restart](trust-ends-with-a-restart.md)).
-- A Secret's hash is part of [what PKI answers](one-controller-builds-a-control-plane.md), so nothing else opens the Secret for it.
+  So the API server also rolls when a certificate leaves the client CA bundle, though it reloads that.
+- The times are part of [what PKI answers](one-controller-builds-a-control-plane.md), so nothing else opens a Secret for them.
 
 ## Code
 
-- `internal/controller/workloads/render.go` — the Deployments, their spread and their budgets, and what each one hashes.
-  `TestEachConfigMapRollsTheComponentThatMountsItAndNoOther` and `TestOnlyARestartOnlyInputRollsItsComponent` in the same package hold what they hash.
+- `internal/controller/workloads/render.go` — the Deployments, their spread and their budgets, and what rolls each one.
+  `TestEachConfigMapRollsTheComponentThatMountsItAndNoOther` and `TestOnlyASecretThatIsReadAtAStartRollsItsComponent` in the same package hold that.
 - `cmd/lodia-exec` — `install` and `wait`, which hold the scheduler.

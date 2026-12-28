@@ -2288,16 +2288,8 @@ spec:
               addons:
                 description: addons is what Lodia last applied in full inside the
                   tenant, the endpoint the tenant is rendered for, and the client
-                  trust it has lost.
+                  CAs that its own copy follows.
                 properties:
-                  clientTrustReductionTime:
-                    description: clientTrustReductionTime is the last loss of client
-                      trust that the tenant's own copy of the client CAs, client-ca-file
-                      of kube-system/extension-apiserver-authentication, has taken
-                      over; a CredentialRotation of the client CA or of the request
-                      CA ends with it.
-                    format: date-time
-                    type: string
                   endpoint:
                     description: endpoint is the status.endpoint that the objects
                       inside the tenant name, cluster-info and kube-proxy's kubeconfig
@@ -2418,6 +2410,14 @@ spec:
                     maxLength: 128
                     minLength: 1
                     type: string
+                  trustTime:
+                    description: trustTime is the lodia.io/restart-time of the client
+                      CA bundle that the tenant's own copy of the client CAs, client-ca-file
+                      of kube-system/extension-apiserver-authentication, follows;
+                      a CredentialRotation of the client CA or of the request CA ends
+                      with it.
+                    format: date-time
+                    type: string
                   version:
                     description: version is the Kubernetes version of that render.
                     maxLength: 16
@@ -2437,13 +2437,6 @@ spec:
                   apiServer:
                     description: apiServer is the rollout of the API server.
                     properties:
-                      clientTrustReductionTime:
-                        description: clientTrustReductionTime is the last loss of
-                          client trust that every replica of the API server has rolled
-                          for, such as the old client CA's leaving at the end of a
-                          CredentialRotation.
-                        format: date-time
-                        type: string
                       desiredReplicas:
                         description: desiredReplicas is how many the Deployment or
                           the Etcd asks for.
@@ -2455,6 +2448,13 @@ spec:
                         format: int32
                         minimum: 0
                         type: integer
+                      restartTime:
+                        description: |-
+                          restartTime is the time of the last change of a Secret that every pod of the component has restarted for, which is the Secret's lodia.io/restart-time.
+                          No older pod is left then, not even one that terminates.
+                          It stays while no pod runs, and never goes back.
+                        format: date-time
+                        type: string
                       updatedReplicas:
                         description: updatedReplicas run the current spec and are
                           available, where a Deployment's counts every replica of
@@ -2488,6 +2488,13 @@ spec:
                         format: int32
                         minimum: 0
                         type: integer
+                      restartTime:
+                        description: |-
+                          restartTime is the time of the last change of a Secret that every pod of the component has restarted for, which is the Secret's lodia.io/restart-time.
+                          No older pod is left then, not even one that terminates.
+                          It stays while no pod runs, and never goes back.
+                        format: date-time
+                        type: string
                       updatedReplicas:
                         description: updatedReplicas run the current spec and are
                           available, where a Deployment's counts every replica of
@@ -2520,6 +2527,13 @@ spec:
                         format: int32
                         minimum: 0
                         type: integer
+                      restartTime:
+                        description: |-
+                          restartTime is the time of the last change of a Secret that every pod of the component has restarted for, which is the Secret's lodia.io/restart-time.
+                          No older pod is left then, not even one that terminates.
+                          It stays while no pod runs, and never goes back.
+                        format: date-time
+                        type: string
                       updatedReplicas:
                         description: updatedReplicas run the current spec and are
                           available, where a Deployment's counts every replica of

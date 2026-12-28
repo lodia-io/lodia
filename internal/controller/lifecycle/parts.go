@@ -51,7 +51,7 @@ func (f facts) parts() []part {
 		etcd.made, etcd.revision, etcd.count = true, rollout.Revision, &rollout.Count
 	}
 	return []part{
-		component(lodiav1alpha1.APIServerComponent, "apiServer", lodiav1alpha1.UpgradeStepAPIServer, components.APIServer.ComponentStatus),
+		component(lodiav1alpha1.APIServerComponent, "apiServer", lodiav1alpha1.UpgradeStepAPIServer, components.APIServer),
 		component(lodiav1alpha1.ControllerManagerComponent, "controllerManager", lodiav1alpha1.UpgradeStepControllerManager, components.ControllerManager),
 		component(lodiav1alpha1.SchedulerComponent, "scheduler", lodiav1alpha1.UpgradeStepScheduler, components.Scheduler),
 		{name: "the addons", step: lodiav1alpha1.UpgradeStepAddons, field: "status.addons.version", version: addons.Version, made: addons.Version != "", revision: addons.OperatorRevision},

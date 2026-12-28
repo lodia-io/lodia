@@ -5,6 +5,7 @@ package pki_test
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -23,10 +24,11 @@ import (
 )
 
 type remembered struct {
-	r      *pki.Part
-	clock  *clocktesting.FakePassiveClock
-	cp     *lodiav1alpha1.ControlPlane
-	memory pki.Memory
+	r            *pki.Part
+	clock        *clocktesting.FakePassiveClock
+	cp           *lodiav1alpha1.ControlPlane
+	memory       pki.Memory
+	templateTime time.Time
 }
 
 func remembering(cp *lodiav1alpha1.ControlPlane) *remembered {
@@ -37,7 +39,7 @@ func remembering(cp *lodiav1alpha1.ControlPlane) *remembered {
 
 func (k *remembered) pass(t *testing.T) *pki.Answered {
 	t.Helper()
-	return answer(t, k.r, freshControlPlane(t, k.cp), labelledSecrets(t, k.cp), &k.memory)
+	return answer(t, k.r, freshControlPlane(t, k.cp), labelledSecrets(t, k.cp), k.templateTime, &k.memory)
 }
 
 func (k *remembered) settle(t *testing.T) int {
@@ -110,6 +112,11 @@ func TestATenantRestsAfterThreeRunsAndSendsNothingThen(t *testing.T) {
 			}
 			if sent := requests.Take(); len(sent) != 0 {
 				t.Errorf("a pass over a tenant at rest sent %v", sent)
+			}
+			k.r.Client, k.r.Reader = requests.Writes(server), server
+			k.templateTime = k.clock.Now().Add(time.Hour)
+			if first, second, sent := k.pass(t), k.pass(t), requests.Take(); !first.Fresh || second.Fresh || len(sent) != 0 {
+				t.Errorf("a new time in the pod templates brought a run: %t, another after it: %t, and the writes %v, want one that writes nothing", first.Fresh, second.Fresh, sent)
 			}
 		})
 	}
@@ -390,7 +397,7 @@ func TestARunThatReadsAChangeBeforeTheCacheShowsItIsFollowedByNone(t *testing.T)
 	k.memory = pki.Memory{}
 	cached := labelledSecrets(t, cp)
 	updateSecret(t, cp, "dev-front-proxy-client", func(s *corev1.Secret) { s.Labels["example.com/team"] = "a" })
-	if answered := answer(t, k.r, freshControlPlane(t, cp), cached, &k.memory); answered.Err != nil || !answered.Fresh {
+	if answered := answer(t, k.r, freshControlPlane(t, cp), cached, k.templateTime, &k.memory); answered.Err != nil || !answered.Fresh {
 		t.Fatalf("the pass on a cache behind the change ran: %t (%v), want a run", answered.Fresh, answered.Err)
 	}
 	if k.pass(t).Fresh {
@@ -558,37 +565,26 @@ func TestTheAnswerIsOfTheSecretsThatTheRunLeaves(t *testing.T) {
 		}
 		return answered.Answer
 	}
-	first, second, third := answers(), answers(), answers()
+	first, _, third := answers(), answers(), answers()
 	if third.Generation != cp.Generation || third.EtcdGeneration != first.EtcdGeneration {
 		t.Errorf("the answer is of generation %d and names etcd's %d, want %d and %d", third.Generation, third.EtcdGeneration, cp.Generation, first.EtcdGeneration)
 	}
-	secrets := secretsOf(t, cp)
-	for name := range secrets {
-		if _, hashed := third.Hashes[name]; hashed == (etcdGeneration(name) > 0) {
-			t.Errorf("the answer has a hash of %s: %t", name, hashed)
+	stamps := func(a *pki.Answer) map[string]string {
+		out := map[string]string{}
+		for s, at := range a.RestartTimes {
+			out[s.Name(cp.Name)] = stampOf(at)
 		}
+		return out
 	}
-	for name, hash := range second.Hashes {
-		if name != "dev-client-ca" && name != "dev-cakey-kubeconfig-requests" && first.Hashes[name] != hash {
-			t.Errorf("the run that wrote %s has another hash of it than the one that read it back", name)
-		}
+	if stored := restartTimesOf(t, cp); len(stored) == 0 || !maps.Equal(stamps(first), stored) || !maps.Equal(stamps(third), stored) {
+		t.Errorf("the run that wrote the Secrets answers with the stamps %v and one that read them back with %v, want %v", stamps(first), stamps(third), stored)
 	}
-	ca := parseTLS(t, secrets["dev-cakey-cluster"]).Cert
+	ca := parseTLS(t, secretOf(t, cp, "dev-cakey-cluster")).Cert
 	if want := ca.NotBefore.Add(certs.Backdate); !third.ClusterCAIssued.Equal(want) {
 		t.Errorf("the answer's cluster CA is of %s, want %s", third.ClusterCAIssued, want)
 	}
-	if got := third.ClientTrustReductionTime; got == nil || got.UTC().Format(time.RFC3339) != reductionOf(t, cp) {
-		t.Errorf("the answer's time of the client CA bundle is %v, want %s", got, reductionOf(t, cp))
-	}
 	if len(third.ServiceAccountKeys) != 1 || third.KeysUnloaded != "" {
 		t.Errorf("the answer has %d ServiceAccount keys (%s), want the one that signs", len(third.ServiceAccountKeys), third.KeysUnloaded)
-	}
-
-	deleteSecrets(t, cp, "dev-front-proxy-client")
-	for name, hash := range answers().Hashes {
-		if (hash != third.Hashes[name]) != (name == "dev-front-proxy-client") {
-			t.Errorf("once dev-front-proxy-client was issued again %s has the hash %q, after %q", name, hash, third.Hashes[name])
-		}
 	}
 
 	updateSecret(t, cp, "dev-sa-keys", func(s *corev1.Secret) { s.Data = map[string][]byte{lodiav1alpha1.SigningKeyKey: []byte("not a key")} })

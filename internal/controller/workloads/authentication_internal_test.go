@@ -5,6 +5,7 @@ package workloads
 
 import (
 	"bytes"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,14 +23,12 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/authnconfig"
-	"go.lodia.io/lodia/internal/versions"
 )
 
 const (
-	anonymousAPIServerHash         = "8b4dd991b765da06671bbcaec31345c4da4e270ca625f4db9ae13c2d3b850dc9"
-	anonymousControllerManagerHash = "bdb8f6f104f4b5818271c0ee79534da435cfcaef02014aa315c84852e998b182"
-	anonymousSchedulerHash         = "a465f6c4557327227c755b9b2a86ada2ee83b33905a1b5b156f3491ce22e119c"
-	anonymousAuthentication        = `{"kind":"AuthenticationConfiguration","apiVersion":"apiserver.config.k8s.io/v1","jwt":[],"anonymous":{"enabled":true,"conditions":[{"path":"/healthz"},{"path":"/livez"},{"path":"/readyz"},{"path":"/api/v1/namespaces/kube-public/configmaps/cluster-info"}]}}`
+	anonymousAPIServerHash  = "1e6ff1a15a3a08064c0d2280980c7c8acb871acfc0836640e5b6928428032940"
+	anonymousSchedulerHash  = "a465f6c4557327227c755b9b2a86ada2ee83b33905a1b5b156f3491ce22e119c"
+	anonymousAuthentication = `{"kind":"AuthenticationConfiguration","apiVersion":"apiserver.config.k8s.io/v1","jwt":[],"anonymous":{"enabled":true,"conditions":[{"path":"/healthz"},{"path":"/livez"},{"path":"/readyz"},{"path":"/api/v1/namespaces/kube-public/configmaps/cluster-info"}]}}`
 )
 
 func acceptance() []lodiav1alpha1.JWTAuthenticator {
@@ -60,16 +59,6 @@ func acceptance() []lodiav1alpha1.JWTAuthenticator {
 	}
 }
 
-func restartInputs(cp string) map[string]string {
-	data := map[string]string{}
-	for _, secrets := range restartOnly(versions.Images{}) {
-		for _, s := range secrets {
-			data[s.Name(cp)] = "sha256:" + s.Name(cp)
-		}
-	}
-	return data
-}
-
 func decodeAuthentication(t *testing.T, c *corev1.ConfigMap) apiserverv1.AuthenticationConfiguration {
 	t.Helper()
 	var out apiserverv1.AuthenticationConfiguration
@@ -90,9 +79,8 @@ func TestTheRestartHashIsTheSameWhateverTheJWTAuthenticators(t *testing.T) {
 		if bare, err := withoutAuthenticators(written[1].Data[authenticationFile]); err != nil || string(bare) != hashed[1].Data[authenticationFile] {
 			t.Errorf("with %d JWT authenticators the hash takes the stored file as\n%s\n%v, want\n%s", len(jwt), bare, err, hashed[1].Data[authenticationFile])
 		}
-		got := restartHashes(cp.Name, versions.Images{}, restartInputs(cp.Name), hashed)
-		if got[apiServer] != anonymousAPIServerHash || got[controllerManager] != anonymousControllerManagerHash || got[scheduler] != anonymousSchedulerHash {
-			t.Errorf("with %d JWT authenticators the restart hashes are %v, want %s, %s and %s", len(jwt), got, anonymousAPIServerHash, anonymousControllerManagerHash, anonymousSchedulerHash)
+		if got, want := restartHashes(cp.Name, hashed), map[string]string{apiServer: anonymousAPIServerHash, scheduler: anonymousSchedulerHash}; !maps.Equal(got, want) {
+			t.Errorf("with %d JWT authenticators the restart hashes are %v, want %v", len(jwt), got, want)
 		}
 		if authn := written[1].Data[authenticationFile]; (len(jwt) == 0) != (authn == anonymousAuthentication) {
 			t.Errorf("with %d JWT authenticators Lodia writes\n%s", len(jwt), authn)

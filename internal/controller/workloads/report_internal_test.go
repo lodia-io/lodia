@@ -176,6 +176,8 @@ func TestAComponentWhoseDeploymentIsGoneKeepsItsReportWithNoReplicas(t *testing.
 	}{
 		{"a version", lodiav1alpha1.ComponentStatus{RolloutCount: counts(2, 2, new(int32(2))), Version: "v1.38.1"},
 			lodiav1alpha1.ComponentStatus{RolloutCount: counts(0, 0, nil), Version: "v1.38.1"}},
+		{"a restart", lodiav1alpha1.ComponentStatus{RolloutCount: counts(2, 2, new(int32(2))), RestartTime: &metav1.Time{Time: reported}},
+			lodiav1alpha1.ComponentStatus{RolloutCount: counts(0, 0, nil), RestartTime: &metav1.Time{Time: reported}}},
 		{"counts alone", lodiav1alpha1.ComponentStatus{RolloutCount: counts(2, 2, new(int32(2)))}, lodiav1alpha1.ComponentStatus{}},
 		{"none", lodiav1alpha1.ComponentStatus{}, lodiav1alpha1.ComponentStatus{}},
 	} {
@@ -183,6 +185,36 @@ func TestAComponentWhoseDeploymentIsGoneKeepsItsReportWithNoReplicas(t *testing.
 			got := rolledOut(nil, apiServer, c.previous, reported)
 			if !equality.Semantic.DeepEqual(got, c.want) {
 				t.Errorf("the report is %+v, want %+v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestAReportedRestartStaysWithoutAPodAndIsNeverTakenBack(t *testing.T) {
+	first, second := reported.Add(-2*time.Hour), reported.Add(-time.Hour)
+	for _, c := range []struct {
+		name                  string
+		previous, stamp, want time.Time
+		pods                  int32
+	}{
+		{"every pod restarted", first, second, second, 1},
+		{"no pod", first, second, first, 0},
+		{"a template of an earlier time", second, first, second, 1},
+		{"a template without a time", first, time.Time{}, first, 1},
+		{"neither a time nor a report", time.Time{}, time.Time{}, time.Time{}, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			previous := lodiav1alpha1.ComponentStatus{}
+			if !c.previous.IsZero() {
+				previous.RestartTime = &metav1.Time{Time: c.previous}
+			}
+			d := deploymentOf(controllerManager, "registry.k8s.io/kube-controller-manager:v1.38.1", c.pods,
+				appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: c.pods, UpdatedReplicas: c.pods, ReadyReplicas: c.pods, AvailableReplicas: c.pods})
+			if !c.stamp.IsZero() {
+				d.Spec.Template.Annotations = map[string]string{lodiav1alpha1.RestartTimeAnnotation: c.stamp.Format(time.RFC3339)}
+			}
+			if got := rolledOut(d, controllerManager, previous, reported).RestartTime; (got == nil) != c.want.IsZero() || got != nil && !got.Time.Equal(c.want) {
+				t.Errorf("restartTime is %v, want %s", got, c.want)
 			}
 		})
 	}
@@ -222,7 +254,7 @@ func TestTheOthersRestartForAMemberOnceTheAPIServerHasAtTheVersionTheyFollow(t *
 			manager := deploymentOf(controllerManager, "registry.k8s.io/kube-controller-manager:"+version, 1, whole)
 			manager.Spec.Template.Annotations = map[string]string{lodiav1alpha1.MemberRestoreDetectionTimeAnnotation: earlier}
 			cp := &lodiav1alpha1.ControlPlane{Status: lodiav1alpha1.ControlPlaneStatus{MemberRestore: record,
-				Components: &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: lodiav1alpha1.ComponentStatus{Version: version}}}}}
+				Components: &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.ComponentStatus{Version: version}}}}
 			if got := restarts(cp, map[string]*appsv1.Deployment{apiServer: d, controllerManager: manager}, reported); !maps.Equal(got, c.want) {
 				t.Errorf("the components restart for %v, want %v", got, c.want)
 			}
