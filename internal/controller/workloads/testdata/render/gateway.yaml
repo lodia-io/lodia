@@ -876,6 +876,30 @@ spec:
           value: "3"
       enableServiceLinks: false
       initContainers:
+      - args:
+        - install
+        - /run/lodia/lodia-exec
+        env:
+        - name: GOMEMLIMIT
+          value: "7730941131"
+        image: registry.example/lodia-exec:test
+        name: install
+        resources:
+          limits:
+            memory: 8Gi
+          requests:
+            cpu: 100m
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        terminationMessagePolicy: FallbackToLogsOnError
+        volumeMounts:
+        - mountPath: /run/lodia
+          name: lodia-exec
       - command:
         - /proxy-server
         - --admin-port=8133
@@ -1031,7 +1055,6 @@ spec:
           readOnly: true
       - args:
         - gate
-        - --install=/run/lodia/lodia-exec
         - --kubeconfig=/etc/lodia/konnectivity-kubeconfig/kubeconfig
         - --metrics=http://127.0.0.1:8133/metrics
         env:
@@ -1056,8 +1079,6 @@ spec:
         - mountPath: /etc/lodia/konnectivity-kubeconfig
           name: konnectivity-kubeconfig
           readOnly: true
-        - mountPath: /run/lodia
-          name: lodia-exec
       securityContext:
         runAsGroup: 65532
         runAsNonRoot: true

@@ -381,7 +381,7 @@ func TestAControlPlaneRollsOutOnceItsInputsAreReady(t *testing.T) {
 	images, _ := versions.For(version)
 	api := deployment(t, cp, "kube-apiserver")
 	pod := api.Spec.Template.Spec
-	if len(pod.Containers) != 1 || pod.Containers[0].Image != images.APIServer || len(pod.InitContainers) != 3 || initContainer(t, pod, "konnectivity-server").Image != images.KonnectivityServer {
+	if len(pod.Containers) != 1 || pod.Containers[0].Image != images.APIServer || len(pod.InitContainers) != 4 || initContainer(t, pod, "konnectivity-server").Image != images.KonnectivityServer {
 		t.Fatalf("the API server pod runs %+v and %+v", pod.InitContainers, pod.Containers)
 	}
 	if signer := initContainer(t, pod, "lodia-signer"); signer.Image != signerImage || signer.RestartPolicy == nil || *signer.RestartPolicy != corev1.ContainerRestartPolicyAlways {
@@ -389,12 +389,12 @@ func TestAControlPlaneRollsOutOnceItsInputsAreReady(t *testing.T) {
 	}
 	gate := initContainer(t, pod, "konnectivity-gate")
 	if gate.Image != execImage || gate.RestartPolicy != nil ||
-		!slices.Equal(gate.Args, []string{"gate", "--install=/run/lodia/lodia-exec", "--kubeconfig=/etc/lodia/konnectivity-kubeconfig/kubeconfig", "--metrics=http://127.0.0.1:8133/metrics"}) {
+		!slices.Equal(gate.Args, []string{"gate", "--kubeconfig=/etc/lodia/konnectivity-kubeconfig/kubeconfig", "--metrics=http://127.0.0.1:8133/metrics"}) {
 		t.Errorf("the gate is %+v, want lodia-exec gate of %s, a regular init container, on konnectivity-server's kubeconfig and admin port", gate, execImage)
 	}
 	if gate.Resources.Requests.Cpu().String() != "10m" || gate.Resources.Requests.Memory().String() != "16Mi" ||
-		!equality.Semantic.DeepEqual(gate.VolumeMounts, []corev1.VolumeMount{{Name: "konnectivity-kubeconfig", MountPath: "/etc/lodia/konnectivity-kubeconfig", ReadOnly: true}, {Name: "lodia-exec", MountPath: "/run/lodia"}}) {
-		t.Errorf("the gate requests %v and mounts %+v, want 10m and 16Mi, konnectivity-server's kubeconfig and where it puts its program", gate.Resources.Requests, gate.VolumeMounts)
+		!equality.Semantic.DeepEqual(gate.VolumeMounts, []corev1.VolumeMount{{Name: "konnectivity-kubeconfig", MountPath: "/etc/lodia/konnectivity-kubeconfig", ReadOnly: true}}) {
+		t.Errorf("the gate requests %v and mounts %+v, want 10m and 16Mi and konnectivity-server's kubeconfig alone", gate.Resources.Requests, gate.VolumeMounts)
 	}
 
 	kcm := deployment(t, cp, "kube-controller-manager").Spec.Template.Spec.Containers[0]

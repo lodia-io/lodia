@@ -9,9 +9,9 @@
 // (docs/decisions/audit.md),
 // and discovery serves the public discovery
 // (docs/decisions/public-discovery.md).
-// Through wait-etcd each start of kube-apiserver waits for its etcd
+// Through install and wait-etcd each start of kube-apiserver waits for its etcd
 // (docs/decisions/an-api-server-waits-for-etcd.md),
-// and through wait each start of kube-scheduler for its API server
+// and through install and wait each start of kube-scheduler for its API server
 // (docs/decisions/component-per-deployment.md).
 package main
 
@@ -197,22 +197,25 @@ func probe(ctx context.Context, args []string, stderr io.Writer, log *slog.Logge
 	return 0
 }
 
+// gate exits 0 on every path: one that fails keeps kube-apiserver from starting.
 func gate(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger) int {
 	flags := newFlags("gate", stderr)
-	program := flags.String("install", "", "Where to put this program for kube-apiserver's container. Required.")
 	kubeconfig := flags.String("kubeconfig", "", "konnectivity-server's kubeconfig, which names its certificate files relative to itself; the agents are read through it. Required.")
 	metrics := flags.String("metrics", "", "The URL of konnectivity-server's admin metrics. Required.")
 	if code, done := parse(flags, args); done {
-		return code
+		if code != 0 {
+			log.ErrorContext(ctx, "the flags do not parse; the gate holds nothing")
+		}
+		return 0
 	}
-	if *program == "" || *kubeconfig == "" || *metrics == "" {
-		log.ErrorContext(ctx, "--install, --kubeconfig and --metrics are required")
-		return exitUsage
+	if *kubeconfig == "" {
+		log.ErrorContext(ctx, "--kubeconfig is required; the gate holds nothing")
+		return 0
 	}
-	if err := selfcopy.To(*program); err != nil {
-		return finish(log, err)
+	if *metrics == "" {
+		log.ErrorContext(ctx, "--metrics is required; the gate holds nothing")
+		return 0
 	}
-	// It exits 0 whatever happens from here on: a gate that fails keeps kube-apiserver from starting.
 	cfg, err := clientcmd.BuildConfigFromFlags("", *kubeconfig)
 	if err != nil {
 		log.ErrorContext(ctx, "the kubeconfig does not load; the gate holds nothing", "error", err)

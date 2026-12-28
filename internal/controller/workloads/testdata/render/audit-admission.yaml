@@ -657,7 +657,7 @@ spec:
   template:
     metadata:
       annotations:
-        cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: konnectivity-socket,signer-socket,lodia-exec,audit-log
+        cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: konnectivity-socket,signer-socket,audit-log,lodia-exec
         lodia.io/restart-hash: api-hash
       labels:
         app.kubernetes.io/name: kube-apiserver
@@ -801,9 +801,6 @@ spec:
           name: konnectivity-socket
         - mountPath: /run/signer
           name: signer-socket
-        - mountPath: /run/lodia
-          name: lodia-exec
-          readOnly: true
         - mountPath: /etc/lodia/audit-policy
           name: audit-policy
           readOnly: true
@@ -811,6 +808,9 @@ spec:
           name: audit-log
         - mountPath: /etc/lodia/admission-config
           name: admission-config
+          readOnly: true
+        - mountPath: /run/lodia
+          name: lodia-exec
           readOnly: true
       dnsConfig:
         options:
@@ -820,6 +820,30 @@ spec:
           value: "3"
       enableServiceLinks: false
       initContainers:
+      - args:
+        - install
+        - /run/lodia/lodia-exec
+        env:
+        - name: GOMEMLIMIT
+          value: "7730941131"
+        image: registry.example/lodia-exec:test
+        name: install
+        resources:
+          limits:
+            memory: 8Gi
+          requests:
+            cpu: 100m
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        terminationMessagePolicy: FallbackToLogsOnError
+        volumeMounts:
+        - mountPath: /run/lodia
+          name: lodia-exec
       - command:
         - /proxy-server
         - --admin-port=8133
@@ -926,7 +950,6 @@ spec:
           readOnly: true
       - args:
         - gate
-        - --install=/run/lodia/lodia-exec
         - --kubeconfig=/etc/lodia/konnectivity-kubeconfig/kubeconfig
         - --metrics=http://127.0.0.1:8133/metrics
         env:
@@ -951,8 +974,6 @@ spec:
         - mountPath: /etc/lodia/konnectivity-kubeconfig
           name: konnectivity-kubeconfig
           readOnly: true
-        - mountPath: /run/lodia
-          name: lodia-exec
       - args:
         - audit
         - --file=/var/log/kube-apiserver/audit.log
@@ -1040,8 +1061,6 @@ spec:
         name: konnectivity-socket
       - emptyDir: {}
         name: signer-socket
-      - emptyDir: {}
-        name: lodia-exec
       - configMap:
           name: dev-audit-policy
         name: audit-policy
@@ -1050,6 +1069,8 @@ spec:
       - configMap:
           name: dev-admission-config
         name: admission-config
+      - emptyDir: {}
+        name: lodia-exec
 status: {}
 ---
 apiVersion: apps/v1

@@ -68,7 +68,7 @@ What you leave out keeps its default, and `null` takes a container's limits away
 A `ControlPlane` and a `DatastoreClass` can [set their own](../guides/components.md#memory-and-cpu).
 
 The containers are `kube-apiserver`, `kube-controller-manager`, `kube-scheduler`, `konnectivity-server`, `konnectivity-gate`, `lodia-signer`, `tunnel`, `audit`, `etcd` and `etcd-backup-restore`.
-The init container `install` of the scheduler takes the figures of `kube-scheduler`.
+The init container `install` of the API server and of the scheduler takes the figures of the component that it precedes, so the pod requests no more for it.
 
 A CPU limit is refused, since it would slow the component down for nothing.
 

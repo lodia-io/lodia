@@ -494,7 +494,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 	container := corev1.Container{
 		Name:                     apiServer,
 		Image:                    r.images.APIServer,
-		Command:                  append([]string{waitBinary, "wait-etcd"}, command(apiServer, flags, map[string][]string{issuerFlag: r.issuers}, settings.ExtraArgs, gates)...),
+		Command:                  command(apiServer, flags, map[string][]string{issuerFlag: r.issuers}, settings.ExtraArgs, gates),
 		Ports:                    []corev1.ContainerPort{{Name: "https", ContainerPort: kubernetesPort, Protocol: corev1.ProtocolTCP}},
 		ReadinessProbe:           readinessProbe(contract.APIServerReadyzPath, intstr.FromString("https")),
 		LivenessProbe:            livenessProbe("/livez", intstr.FromString("https")),
@@ -514,7 +514,6 @@ func (r rendering) apiServer() *appsv1.Deployment {
 	container.VolumeMounts = append(container.VolumeMounts,
 		corev1.VolumeMount{Name: "konnectivity-socket", MountPath: "/run/konnectivity"},
 		corev1.VolumeMount{Name: "signer-socket", MountPath: "/run/signer"},
-		corev1.VolumeMount{Name: waitVolume, MountPath: path.Dir(waitBinary), ReadOnly: true},
 	)
 	if audited(cp) {
 		container.VolumeMounts = append(container.VolumeMounts, append(mounts("audit-policy"), corev1.VolumeMount{Name: "audit-log", MountPath: auditLogDir})...)
@@ -610,7 +609,6 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		configMapVolume("egress", cp.Name+"-egress-selector"),
 		corev1.Volume{Name: "konnectivity-socket", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		corev1.Volume{Name: "signer-socket", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
-		corev1.Volume{Name: waitVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 	)
 	if audited(cp) {
 		// The sidecar that is declared last stops first, once kube-apiserver has exited, so that it has what is left of the pod's grace to copy the rest
@@ -625,12 +623,12 @@ func (r rendering) apiServer() *appsv1.Deployment {
 	if name := admissionConfig(cp); name != "" {
 		volumes = append(volumes, configMapVolume("admission-config", cp.Name+"-"+name))
 	}
-	return r.deployment(apiServer, replicas, corev1.PodSpec{
+	return r.deployment(apiServer, replicas, r.waitingFirst(corev1.PodSpec{
 		InitContainers:                sidecars,
 		Containers:                    []corev1.Container{container},
 		Volumes:                       volumes,
 		TerminationGracePeriodSeconds: new(int64((shutdownDelay + requestTimeout + konnectivityGrace + 5*time.Second) / time.Second)),
-	})
+	}, "wait-etcd"))
 }
 
 func (r rendering) gate() corev1.Container {
@@ -639,13 +637,12 @@ func (r rendering) gate() corev1.Container {
 		Image: r.execImage,
 		Args: []string{
 			"gate",
-			"--install=" + waitBinary,
 			"--kubeconfig=/etc/lodia/konnectivity-kubeconfig/" + lodiav1alpha1.KubeconfigKey,
 			"--metrics=http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(konnectivityAdminPort)) + "/metrics",
 		},
 		TerminationMessagePolicy: messagePolicy("konnectivity-gate"),
 		Resources:                r.resources("konnectivity-gate", nil),
-		VolumeMounts:             append(mounts("konnectivity-kubeconfig"), corev1.VolumeMount{Name: waitVolume, MountPath: path.Dir(waitBinary)}),
+		VolumeMounts:             mounts("konnectivity-kubeconfig"),
 	}
 }
 
@@ -778,25 +775,30 @@ func (r rendering) scheduler() *appsv1.Deployment {
 	// (https://github.com/kubernetes/client-go/blob/v0.38.0/tools/cache/reflector.go#L57-L68),
 	// so one that starts before the API server is ready long after it.
 	// An init container would hold the first start alone, and the scheduler exits whenever it loses its Lease.
-	container.Command = slices.Concat([]string{waitBinary, "wait", "--kubeconfig=" + kubeconfig, "--"}, container.Command)
+	return r.deployment(scheduler, defaultReplicas(cp), r.waitingFirst(corev1.PodSpec{
+		Containers: []corev1.Container{container},
+		Volumes: append(secretVolumes(cp.Name, map[string]lodiav1alpha1.Secret{"kubeconfig": lodiav1alpha1.SchedulerKubeconfigSecret}),
+			configMapVolume("config", cp.Name+"-scheduler-config")),
+	}, "wait", "--kubeconfig="+kubeconfig, "--"))
+}
+
+// waitingFirst has each start of the pod's component wait: lodia-exec does, and then becomes the component.
+func (r rendering) waitingFirst(pod corev1.PodSpec, wait ...string) corev1.PodSpec {
+	component := &pod.Containers[0]
 	program := corev1.VolumeMount{Name: waitVolume, MountPath: path.Dir(waitBinary)}
-	install := corev1.Container{
+	pod.InitContainers = append([]corev1.Container{{
 		Name:                     "install",
 		Image:                    r.execImage,
 		Args:                     []string{"install", waitBinary},
 		TerminationMessagePolicy: messagePolicy("install"),
-		Resources:                container.Resources,
+		Resources:                component.Resources,
 		VolumeMounts:             []corev1.VolumeMount{program},
-	}
+	}}, pod.InitContainers...)
 	program.ReadOnly = true
-	container.VolumeMounts = append(container.VolumeMounts, program)
-	return r.deployment(scheduler, defaultReplicas(cp), corev1.PodSpec{
-		InitContainers: []corev1.Container{install},
-		Containers:     []corev1.Container{container},
-		Volumes: append(secretVolumes(cp.Name, map[string]lodiav1alpha1.Secret{"kubeconfig": lodiav1alpha1.SchedulerKubeconfigSecret}),
-			configMapVolume("config", cp.Name+"-scheduler-config"),
-			corev1.Volume{Name: program.Name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}),
-	})
+	component.Command = slices.Concat([]string{waitBinary}, wait, component.Command)
+	component.VolumeMounts = append(component.VolumeMounts, program)
+	pod.Volumes = append(pod.Volumes, corev1.Volume{Name: waitVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+	return pod
 }
 
 func (r rendering) deployment(component string, replicas int32, pod corev1.PodSpec) *appsv1.Deployment {

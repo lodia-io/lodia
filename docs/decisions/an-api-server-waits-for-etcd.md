@@ -10,7 +10,8 @@ Decided 2026-12-27.
   It reads the files again at each try, and gives a try the 20 seconds that kube-apiserver gives a connection.
 - **The liveness probe is `/livez` with one replica and with more,** so an API server that has been without etcd for 80 seconds ends, and its next start waits.
 - **The startup probe gives a start an hour,** as it does the scheduler's.
-- `konnectivity-gate`, an init container that is there anyway, puts the program into the pod.
+- The init container `install` copies the program into the pod, as it does [for the scheduler](component-per-deployment.md).
+  On kind it costs a new pod up to about a second, and a container that starts again nothing.
 - Lodia still writes a tenant's first Deployments only once etcd serves, since [no API server may read a restored etcd](restore-replaces-the-source.md) that still holds what binds it to its source.
 
 ## Why
@@ -31,6 +32,7 @@ Decided 2026-12-27.
 - **Deleting the pods that wait in vain,** as [Gardener](https://github.com/gardener/dependency-watchdog/blob/v1.9.0/internal/weeder/weeder.go#L67-L93) does for a while after etcd is back.
   Lodia would have to run at that moment, and tell the pods that wait in vain from those that end for another reason.
 - **The wait in an init container:** it runs once for a pod, and not when the container starts again.
+- **The copy by `konnectivity-gate`,** an init container of the same image: it would give [the gate](konnectivity.md), which lets every API server start, a second task and a way to fail.
 - **Restart rules of the container:** its restarts [follow the back-off, too](https://github.com/kubernetes/enhancements/tree/master/keps/sig-node/5307-container-restart-policy).
 - **A shorter back-off in the kubelet:** it is a setting of [each node](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#configurable-container-restart-delay), which is not Lodia's.
 - **`/livez?exclude=etcd`,** as [HyperShift](https://github.com/openshift/hypershift/blob/83195fd9adc0/control-plane-operator/controllers/hostedcontrolplane/v2/assets/kube-apiserver/deployment.yaml#L36-L48) has it: an API server that goes on without etcd comes back later.
@@ -46,5 +48,5 @@ Decided 2026-12-27.
 
 ## Code
 
-- `cmd/lodia-exec` — `wait-etcd`, and `gate --install`.
-- `apiServer` in `internal/controller/workloads/render.go` — the command and the probes, held by `TestTheRenderIsPinned`.
+- `cmd/lodia-exec` — `install` and `wait-etcd`.
+- `waitingFirst` and `apiServer` in `internal/controller/workloads/render.go` — the wait and the probes, held by `TestTheRenderIsPinned`.

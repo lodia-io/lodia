@@ -89,10 +89,6 @@ func TestUsageExitsTwo(t *testing.T) {
 		{"probe without --socket", []string{"probe"}, "--socket"},
 		{"probe --ready without --socket", []string{"probe", "--ready"}, "--socket"},
 		{"install without a path", []string{"install"}, "install <path>"},
-		{"gate with a stray argument", []string{"gate", "--install=missing/p", "--kubeconfig=k", "--metrics=m", "stray"}, "stray"},
-		{"gate without --install", []string{"gate", "--kubeconfig=k", "--metrics=m"}, "--install"},
-		{"gate without --kubeconfig", []string{"gate", "--install=missing/p", "--metrics=m"}, "--kubeconfig"},
-		{"gate without --metrics", []string{"gate", "--install=missing/p", "--kubeconfig=k"}, "--metrics"},
 		{"wait-etcd without a command", []string{"wait-etcd"}, "--etcd-servers"},
 		{"wait without --kubeconfig", []string{"wait", "--", "sh"}, "--kubeconfig"},
 		{"wait without a command", []string{"wait", "--kubeconfig=k"}, "command"},
@@ -431,24 +427,35 @@ func TestProbeReadyAnswersByTheProxysUpstreamAndPrintsTheCause(t *testing.T) {
 	}
 }
 
-func TestTheGateInstallsItsProgramAndPassesAtOnceWithoutAKubeconfigThatLoads(t *testing.T) {
-	program := filepath.Join(t.TempDir(), "lodia-exec")
-	gate := []string{"gate", "--install=" + program, "--kubeconfig=" + filepath.Join(t.TempDir(), "missing"), "--metrics=http://127.0.0.1:1/metrics"}
-	var stderr strings.Builder
-	start := time.Now()
-	if code := run(gate, &stderr); code != 0 || time.Since(start) > 5*time.Second || !strings.Contains(stderr.String(), "the kubeconfig does not load") {
-		t.Errorf("exit %d after %s, want 0 at once; %s", code, time.Since(start), stderr.String())
+func TestTheGateExitsZeroAtOnceOnWhatItCannotOutwait(t *testing.T) {
+	const metrics = "http://127.0.0.1:1/metrics"
+	missing := filepath.Join(t.TempDir(), "kubeconfig")
+	broken := filepath.Join(t.TempDir(), "kubeconfig")
+	if err := os.WriteFile(broken, []byte("clusters: [nope"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := exec.LookPath(program); err != nil {
-		t.Errorf("the gate let kube-apiserver start without its program: %v", err)
-	}
-}
-
-func TestTheGateFailsWithoutAPlaceForItsProgram(t *testing.T) {
-	var stderr strings.Builder
-	gate := []string{"gate", "--install=" + filepath.Join(t.TempDir(), "missing", "lodia-exec"), "--kubeconfig=k", "--metrics=http://127.0.0.1:1/metrics"}
-	if code := run(gate, &stderr); code != exitFailed {
-		t.Errorf("exit %d, want %d; %s", code, exitFailed, stderr.String())
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"an unknown flag", []string{"gate", "--nope"}, "the flags do not parse"},
+		{"a stray argument", []string{"gate", "--kubeconfig=" + broken, "stray"}, "the flags do not parse"},
+		{"no kubeconfig", []string{"gate"}, "--kubeconfig is required"},
+		{"no metrics", []string{"gate", "--kubeconfig=" + broken}, "--metrics is required"},
+		{"a kubeconfig that is not there", []string{"gate", "--kubeconfig=" + missing, "--metrics=" + metrics}, "the kubeconfig does not load"},
+		{"a kubeconfig that does not parse", []string{"gate", "--kubeconfig=" + broken, "--metrics=" + metrics}, "the kubeconfig does not load"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stderr strings.Builder
+			start := time.Now()
+			if code := run(tc.args, &stderr); code != 0 || time.Since(start) > time.Second {
+				t.Fatalf("exit %d after %s, want 0 at once; %s", code, time.Since(start), stderr.String())
+			}
+			if !strings.Contains(stderr.String(), tc.want) {
+				t.Fatalf("stderr %q does not say %q", stderr.String(), tc.want)
+			}
+		})
 	}
 }
 
@@ -507,7 +514,7 @@ func gateAgainstATenant(t *testing.T, handshakeAfter time.Duration) (stderr stri
 	t.Chdir(t.TempDir())
 	var log strings.Builder
 	start := time.Now()
-	if code := run([]string{"gate", "--install=lodia-exec", "--kubeconfig=" + filepath.Join(dir, "kubeconfig"), "--metrics=http://127.0.0.1:1/metrics"}, &log); code != 0 {
+	if code := run([]string{"gate", "--kubeconfig=" + filepath.Join(dir, "kubeconfig"), "--metrics=http://127.0.0.1:1/metrics"}, &log); code != 0 {
 		t.Fatalf("exit %d, want 0; %s", code, log.String())
 	}
 	took = time.Since(start)
