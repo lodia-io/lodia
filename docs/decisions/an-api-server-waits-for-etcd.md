@@ -35,7 +35,7 @@ Decided 2026-12-27.
 
 - **Deleting the pods that wait in vain,** as [Gardener](https://github.com/gardener/dependency-watchdog/blob/v1.9.0/internal/weeder/weeder.go#L67-L93) does for a while after etcd is back: Lodia would have to run at that moment.
 - **The wait in an init container:** it runs once for a pod, and not when the container starts again.
-- **A shorter back-off:** it is a setting of [each node](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#configurable-container-restart-delay), which is not Lodia's.
+- **A shorter back-off:** it is [each node's](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#configurable-container-restart-delay) setting, and not Lodia's.
 - **`/livez?exclude=etcd`,** as [HyperShift](https://github.com/openshift/hypershift/blob/83195fd9adc0/control-plane-operator/controllers/hostedcontrolplane/v2/assets/kube-apiserver/deployment.yaml#L36-L48) has it: an API server that goes on without etcd asks again at intervals [of up to two minutes](https://github.com/grpc/grpc-go/blob/v1.85.0/backoff/backoff.go#L47-L52), for each kind of object.
   In eight outages on kind, with high availability, every kind could be written 5 to 134 seconds after etcd was back, instead of 2 to 4.
 - **A start beside etcd:** a new tenant on kind was ready ten seconds sooner, but hardly where kube-proxy writes its rules every ten seconds.
@@ -49,7 +49,8 @@ Decided 2026-12-27.
   A Deployment [removes first the pods that are not ready](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/deployment/rolling.go#L128-L133), and then none is.
 - An API server without etcd [takes all its grace](api-servers-end-before-etcd.md#why), so the liveness probe gives it 30 seconds, and a deletion 90.
   The next start waits for them, also once etcd is back.
-- After an outage of less than 80 seconds kube-apiserver goes on, and asks again at growing intervals: after 75 seconds the API was back 37 seconds after etcd.
+- After an outage of less than 80 seconds kube-apiserver asks again at growing intervals, and may still end.
+  After 75 seconds the API was back 40 seconds after etcd.
 
 ## Code
 
