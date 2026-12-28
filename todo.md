@@ -9,6 +9,7 @@ The rule is [todo-holds-what-waits](docs/decisions/todo-holds-what-waits.md); no
 ## etcd-druid and etcd-backup-restore
 
 - When etcd-druid renders `listen-client-http-urls`, which gives etcd's gRPC a listener of its own ([serve.go](https://github.com/etcd-io/etcd/blob/v3.5.27/server/embed/serve.go#L128-L131)) and which v0.40.1 does not ([etcdconfig.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/component/configmap/etcdconfig.go#L55)), G2's step that deletes the etcd leader's pod wants zero failed requests again.
+  etcd then answers `/readyz` at that other listener alone, so `lodia-exec wait-etcd` has to ask there from the same release on, or no API server starts.
   Until then each loop may lose one on each kind of connection, answered 500 with `Internal` or `Unknown` for a call etcd ended without a gRPC status ([gate G2](test/e2e/README.md#what-it-allows-and-why)).
   Three runs failed on it while the step wanted zero: 40764385375 on #43, 42450529023 on #56 and [43430828031](https://github.com/lodia-io/lodia/actions/runs/43430828031) on #89; locally it was 1 of 193,299 reads over 30 deletions at 50 a second.
   The ask of etcd-druid to render it is held back with the one under [Asks of other projects](#asks-of-other-projects) and the ask of etcd-backup-restore below to restore with a bumped revision, and waits for the maintainer's word.

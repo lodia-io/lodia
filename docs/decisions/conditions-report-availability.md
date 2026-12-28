@@ -5,7 +5,7 @@ Decided 2026-10-30.
 ## Decision
 
 - **A readiness condition is True while what it names serves.**
-  `APIServerReady` needs a ready pod of each component, and `DatastoreReady` etcd's quorum, and that it takes writes.
+  `APIServerReady` needs a ready pod of each component, and `DatastoreReady` etcd's quorum, and that [it takes writes](free-a-full-etcd.md).
   `ControllersLeading` needs a controller manager and a scheduler that lead, and is True as well while Health [holds the controller manager](controller-manager-hold.md).
 - **A rollout shows elsewhere:** in the counts in `status`, in the condition's message, and in `Progressing`.
 - **What exists gives the status, and what stops the writer gives the reason.**
@@ -45,7 +45,6 @@ Decided 2026-10-30.
 ## Consequences
 
 - `Ready` can be True under the reason of a refusal.
-- `DatastoreReady` is False over [a full etcd](free-a-full-etcd.md), on which an API server starts and serves reads, so the Deployments do not wait for it.
 - In `APIServerReady` what Lodia stops on purpose counts as available: the controller manager of a tenant that is [restored and not yet released](restore-replaces-the-source.md), or [held](controller-manager-hold.md).
   `ControllersLeading`, and with it `Ready`, stays False until the restored tenant is released.
 - No controller reads another's message to decide something: the reason and the status say it all.

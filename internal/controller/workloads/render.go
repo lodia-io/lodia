@@ -19,6 +19,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
@@ -62,13 +63,17 @@ const (
 	// requestTimeout is kube-apiserver's default --request-timeout
 	// (https://github.com/kubernetes/kubernetes/blob/v1.37.1/staging/src/k8s.io/apiserver/pkg/server/config.go#L453).
 	requestTimeout = time.Minute
-	// schedulerWait is short, since a wait that is wrong about the API server must not hold the scheduler back for long.
-	schedulerWait = 2 * time.Minute
-	lostNodeWait  = 10 * time.Second
+	lostNodeWait   = 10 * time.Second
+	// etcdGone is how late etcd answers when /livez counts it as gone.
+	// A kubelet waits as long for its Lease
+	// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/cmd/kubelet/app/server.go#L776-L783),
+	// and the probe itself has fifteen seconds.
+	etcdGone = 10 * time.Second
 
 	restartHashAnnotation = "lodia.io/restart-hash"
 	signerSocket          = "/run/signer/signer.sock"
 	konnectivitySocket    = "/run/konnectivity/konnectivity-server.socket"
+	waitVolume            = "lodia-exec"
 	waitBinary            = "/run/lodia/lodia-exec"
 	egressFile            = "egress-selector.yaml"
 	authenticationFile    = "authentication-config.yaml"
@@ -448,6 +453,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		"endpoint-reconciler-type":                    "none",
 		"etcd-cafile":                                 "/etc/lodia/etcd-ca/" + lodiav1alpha1.CACertKey,
 		"etcd-certfile":                               "/etc/lodia/etcd-client/" + lodiav1alpha1.TLSCertKey,
+		"etcd-healthcheck-timeout":                    etcdGone.String(),
 		"etcd-keyfile":                                "/etc/lodia/etcd-client/" + lodiav1alpha1.TLSPrivateKeyKey,
 		"etcd-servers":                                etcdURL(cp.Name),
 		"kubelet-client-certificate":                  "/etc/lodia/kubelet-client/" + lodiav1alpha1.TLSCertKey,
@@ -497,7 +503,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		Image:                    r.images.APIServer,
 		Command:                  command(apiServer, flags, map[string][]string{issuerFlag: r.issuers}, settings.ExtraArgs, gates),
 		Ports:                    []corev1.ContainerPort{{Name: "https", ContainerPort: kubernetesPort, Protocol: corev1.ProtocolTCP}},
-		ReadinessProbe:           readinessProbe(contract.APIServerReadyzPath, intstr.FromString("https")),
+		ReadinessProbe:           readinessProbe(contract.APIServerReadyPath, intstr.FromString("https")),
 		LivenessProbe:            livenessProbe("/livez", intstr.FromString("https")),
 		StartupProbe:             startupProbe("/livez", intstr.FromString("https")),
 		TerminationMessagePolicy: messagePolicy(apiServer),
@@ -509,9 +515,10 @@ func (r rendering) apiServer() *appsv1.Deployment {
 			"etcd-ca", "etcd-client", "encryption", "authentication", "egress",
 		),
 	}
+	// Without etcd kube-apiserver does not end by itself (docs/decisions/api-servers-end-before-etcd.md), and its next start waits for the end.
+	container.LivenessProbe.TerminationGracePeriodSeconds = new(int64((shutdownDelay + watchGrace + 5*time.Second) / time.Second))
 	if cp.Spec.HighAvailability != (lodiav1alpha1.HighAvailability{}) {
 		container.ReadinessProbe.PeriodSeconds, container.ReadinessProbe.FailureThreshold = 2, 5
-		container.LivenessProbe.HTTPGet.Path = "/livez?exclude=etcd"
 	}
 	container.VolumeMounts = append(container.VolumeMounts,
 		corev1.VolumeMount{Name: "konnectivity-socket", MountPath: "/run/konnectivity"},
@@ -625,12 +632,12 @@ func (r rendering) apiServer() *appsv1.Deployment {
 	if name := admissionConfig(cp); name != "" {
 		volumes = append(volumes, configMapVolume("admission-config", cp.Name+"-"+name))
 	}
-	return r.deployment(apiServer, replicas, corev1.PodSpec{
+	return r.deployment(apiServer, replicas, r.waitingFirst(corev1.PodSpec{
 		InitContainers:                sidecars,
 		Containers:                    []corev1.Container{container},
 		Volumes:                       volumes,
 		TerminationGracePeriodSeconds: new(int64((shutdownDelay + requestTimeout + konnectivityGrace + 5*time.Second) / time.Second)),
-	})
+	}, "wait-etcd"))
 }
 
 func (r rendering) gate() corev1.Container {
@@ -723,7 +730,7 @@ func (r rendering) controllerManager() *appsv1.Deployment {
 		Image:                    r.images.ControllerManager,
 		Command:                  command(controllerManager, flags, nil, settings.ExtraArgs, settings.FeatureGates),
 		LivenessProbe:            livenessProbe("/healthz", intstr.FromInt32(10257)),
-		StartupProbe:             startupProbe("/healthz", intstr.FromInt32(10257)),
+		StartupProbe:             httpsProbe("/healthz", intstr.FromInt32(10257), 0, 240, 1),
 		TerminationMessagePolicy: messagePolicy(controllerManager),
 		Resources:                r.resources(controllerManager, settings.Resources),
 		VolumeMounts:             mounts("kubeconfig", "client-ca", "front-proxy-ca", "kubelet-signer", "ca-bundle"),
@@ -771,33 +778,40 @@ func (r rendering) scheduler() *appsv1.Deployment {
 	// The kubelet first asks as soon as the startup probe has passed
 	// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/prober/prober_manager.go#L373-L383),
 	// so that one asks /readyz too, or a start could take ten seconds longer.
-	// It gives up after an hour at the earliest: a scheduler killed within ten minutes of its start, while its API server is away, would start again ever later
-	// (https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#restart-policy).
 	container.ReadinessProbe = httpsProbe("/readyz", intstr.FromInt32(10259), 0, 3, 10)
-	container.StartupProbe = httpsProbe("/readyz", intstr.FromInt32(10259), 0, 3600, 1)
+	container.StartupProbe = startupProbe("/readyz", intstr.FromInt32(10259))
 	// Its informers retry at growing intervals, of up to a minute
 	// (https://github.com/kubernetes/client-go/blob/v0.38.0/tools/cache/reflector.go#L57-L68),
 	// so one that starts before the API server is ready long after it.
 	// An init container would hold the first start alone, and the scheduler exits whenever it loses its Lease.
-	container.Command = slices.Concat([]string{waitBinary, "wait", "--kubeconfig=" + kubeconfig, "--for=" + schedulerWait.String(), "--"}, container.Command)
-	program := corev1.VolumeMount{Name: "lodia-exec", MountPath: path.Dir(waitBinary)}
-	install := corev1.Container{
+	return r.deployment(scheduler, defaultReplicas(cp), r.waitingFirst(corev1.PodSpec{
+		Containers: []corev1.Container{container},
+		Volumes: append(secretVolumes(cp.Name, map[string]lodiav1alpha1.Secret{"kubeconfig": lodiav1alpha1.SchedulerKubeconfigSecret}),
+			configMapVolume("config", cp.Name+"-scheduler-config")),
+	}, "wait", "--kubeconfig="+kubeconfig, "--"))
+}
+
+// waitingFirst has each start of the pod's component wait: lodia-exec does, and then becomes the component.
+func (r rendering) waitingFirst(pod corev1.PodSpec, wait ...string) corev1.PodSpec {
+	component := &pod.Containers[0]
+	program := corev1.VolumeMount{Name: waitVolume, MountPath: path.Dir(waitBinary)}
+	pod.InitContainers = append([]corev1.Container{{
 		Name:                     "install",
 		Image:                    r.execImage,
 		Args:                     []string{"install", waitBinary},
 		TerminationMessagePolicy: messagePolicy("install"),
-		Resources:                container.Resources,
-		VolumeMounts:             []corev1.VolumeMount{program},
-	}
+		// What it writes stays in its memory until the disk has it, beside the program that it reads: 25 MiB each.
+		Resources: corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("16Mi")},
+			Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")},
+		},
+		VolumeMounts: []corev1.VolumeMount{program},
+	}}, pod.InitContainers...)
 	program.ReadOnly = true
-	container.VolumeMounts = append(container.VolumeMounts, program)
-	return r.deployment(scheduler, defaultReplicas(cp), corev1.PodSpec{
-		InitContainers: []corev1.Container{install},
-		Containers:     []corev1.Container{container},
-		Volumes: append(secretVolumes(cp.Name, map[string]lodiav1alpha1.Secret{"kubeconfig": lodiav1alpha1.SchedulerKubeconfigSecret}),
-			configMapVolume("config", cp.Name+"-scheduler-config"),
-			corev1.Volume{Name: program.Name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}),
-	})
+	component.Command = slices.Concat([]string{waitBinary}, wait, component.Command)
+	component.VolumeMounts = append(component.VolumeMounts, program)
+	pod.Volumes = append(pod.Volumes, corev1.Volume{Name: waitVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+	return pod
 }
 
 func (r rendering) deployment(component string, replicas int32, pod corev1.PodSpec) *appsv1.Deployment {
@@ -810,7 +824,7 @@ func (r rendering) deployment(component string, replicas int32, pod corev1.PodSp
 	pod.EnableServiceLinks = new(false)
 	// Go's resolver waits 5 s for a lost DNS query
 	// (https://github.com/golang/go/blob/go1.27.4/src/net/dnsconfig_unix.go#L22),
-	// longer than the gate's konnectivitygate.Silence and than a dial of the scheduler's wait.
+	// longer than the gate's konnectivitygate.Silence and than a dial of a wait.
 	pod.DNSConfig = &corev1.PodDNSConfig{Options: []corev1.PodDNSConfigOption{{Name: "timeout", Value: new("1")}, {Name: "attempts", Value: new("3")}}}
 	if p := cp.Spec.Placement; p != nil {
 		pod.NodeSelector, pod.Tolerations, pod.PriorityClassName = p.PodNodeSelector(), p.PodTolerations(), p.PriorityClassName
@@ -1065,8 +1079,7 @@ func command(binary string, flags map[string]string, repeated map[string][]strin
 // The probes are kubeadm's
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.1/cmd/kubeadm/app/util/staticpod/utils.go#L255-L296, https://github.com/kubernetes/kubernetes/blob/v1.37.1/cmd/kubeadm/app/phases/controlplane/manifests.go#L67-L107),
 // but the startup probe asks every second, where kubeadm's waits ten and asks every ten.
-// Its 240 failures are kubeadm's four minutes for a component that refuses the probe, and an hour for one that lets each run into its timeout.
-// The scheduler has a readiness and a startup probe of its own.
+// The controller manager's gives up after kubeadm's four minutes, and the scheduler has a readiness probe of its own.
 func livenessProbe(path string, port intstr.IntOrString) *corev1.Probe {
 	return httpsProbe(path, port, 10, 8, 10)
 }
@@ -1075,8 +1088,11 @@ func readinessProbe(path string, port intstr.IntOrString) *corev1.Probe {
 	return httpsProbe(path, port, 0, 3, 1)
 }
 
+// startupProbe is for a start that waits for another component, and gives up after an hour at the earliest.
+// One killed within ten minutes would start again ever later
+// (https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#restart-policy).
 func startupProbe(path string, port intstr.IntOrString) *corev1.Probe {
-	return httpsProbe(path, port, 0, 240, 1)
+	return httpsProbe(path, port, 0, 3600, 1)
 }
 
 func httpsProbe(path string, port intstr.IntOrString, initialDelay, failures, period int32) *corev1.Probe {

@@ -146,13 +146,13 @@ func TestTheExitNamedIsTheLastOfAPodsContainersAndAGateThatEndedWith0IsNone(t *t
 	}
 }
 
-func TestThePodNamedAsNeverStartedIsTheNewestWithoutAnExit(t *testing.T) {
+func TestThePodNamedAsNotStartedIsTheNewestSuch(t *testing.T) {
 	at := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
 	const image = `Back-off pulling image "registry.example/kube-scheduler:v1.38.1"`
 	pod := func(name string, after time.Duration, reason string, last *corev1.ContainerStateTerminated) corev1.Pod {
 		p := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: metav1.NewTime(at.Add(after))}}
 		p.Status.ContainerStatuses = []corev1.ContainerStatus{{
-			Name: scheduler, State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason, Message: image}}, LastTerminationState: corev1.ContainerState{Terminated: last},
+			Name: scheduler, Started: new(false), State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason, Message: image}}, LastTerminationState: corev1.ContainerState{Terminated: last},
 		}}
 		return p
 	}
@@ -162,6 +162,13 @@ func TestThePodNamedAsNeverStartedIsTheNewestWithoutAnExit(t *testing.T) {
 	deleted.DeletionTimestamp = new(metav1.NewTime(at))
 	exited := pod("e", 4*time.Second, "CrashLoopBackOff", &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"})
 	waits, made := pod("a", 0, "ImagePullBackOff", nil), pod("f", 5*time.Second, "ContainerCreating", nil)
+	runs := func(name string, after time.Duration, started bool, last *corev1.ContainerStateTerminated) corev1.Pod {
+		p := pod(name, after, "", last)
+		p.Status.ContainerStatuses[0].State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(at)}}
+		p.Status.ContainerStatuses[0].Started = &started
+		return p
+	}
+	ended := &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "Error"}
 	for _, c := range []struct {
 		name string
 		pods []corev1.Pod
@@ -171,9 +178,11 @@ func TestThePodNamedAsNeverStartedIsTheNewestWithoutAnExit(t *testing.T) {
 		{"the newest of two, without a node", []corev1.Pod{unscheduled, waits}, "pod c is not scheduled: 0/3 nodes are available: 3 Insufficient cpu."},
 		{"newer ones left out: deleted, exited and being made", []corev1.Pod{waits, deleted, exited, made}, "pod a waits: ImagePullBackOff: " + image},
 		{"none", []corev1.Pod{deleted, exited, made}, ""},
+		{"one that runs and has not started since its last exit", []corev1.Pod{waits, runs("g", 6*time.Second, false, ended)}, "pod g runs and has not started up; the reason is in the log of its kube-scheduler container"},
+		{"one that has started", []corev1.Pod{waits, runs("g", 6*time.Second, true, nil)}, "pod a waits: ImagePullBackOff: " + image},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := newestUnstarted(c.pods, scheduler); got != c.want {
+			if got := newestUnstarted(c.pods, scheduler, at.Add(time.Hour)); got != c.want {
 				t.Errorf("newestUnstarted is %q, want %q", got, c.want)
 			}
 		})
@@ -311,22 +320,21 @@ func TestTheExitOfAStuckRollIsLookedForAfter15sThenAtTwiceTheTimeUpToFiveMinutes
 	}
 }
 
-type unscheduledPod struct {
+type onePod struct {
 	client.Reader
-	d     *appsv1.Deployment
-	looks int
+	d      *appsv1.Deployment
+	status corev1.PodStatus
+	looks  int
 }
 
-func (r *unscheduledPod) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+func (r *onePod) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
 	switch list := list.(type) {
 	case *appsv1.ReplicaSetList:
 		r.looks++
 		owner := *metav1.NewControllerRef(r.d, appsv1.SchemeGroupVersion.WithKind("Deployment"))
 		list.Items = []appsv1.ReplicaSet{{ObjectMeta: metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{owner}}}}
 	case *corev1.PodList:
-		list.Items = []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Status: corev1.PodStatus{
-			Conditions: []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Message: "0/3 nodes are available: 3 Insufficient cpu."}},
-		}}}
+		list.Items = []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Status: r.status}}
 	}
 	return nil
 }
@@ -341,7 +349,9 @@ func TestTheLooksAtAComponentStartAnew15sAfterItIsShortOfAnotherNumberOfReplicas
 			{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue, Reason: "NewReplicaSetAvailable", LastUpdateTime: metav1.NewTime(start.Add(-time.Hour))},
 		}},
 	}
-	pods, memory := &unscheduledPod{d: d}, &Memory{}
+	pods, memory := &onePod{d: d, status: corev1.PodStatus{
+		Conditions: []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Message: "0/3 nodes are available: 3 Insufficient cpu."}},
+	}}, &Memory{}
 	for _, step := range []struct {
 		name       string
 		after      time.Duration
@@ -369,6 +379,32 @@ func TestTheLooksAtAComponentStartAnew15sAfterItIsShortOfAnotherNumberOfReplicas
 	}
 }
 
+func TestAStartIsNamedAtTheSecondLookAtTheEarliest(t *testing.T) {
+	start := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	d := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "dev-kube-apiserver", UID: "api-server"},
+		Spec:       appsv1.DeploymentSpec{Replicas: new(int32(1))},
+		Status: appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, Conditions: []appsv1.DeploymentCondition{
+			{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue, Reason: "ReplicaSetUpdated", LastUpdateTime: metav1.NewTime(start)},
+		}},
+	}
+	pods, memory := &onePod{d: d, status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+		Name: apiServer, Started: new(false), State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(start)}},
+	}}}}, &Memory{}
+	for i, look := range []struct {
+		after time.Duration
+		line  string
+	}{
+		{29 * time.Second, ""},
+		{73 * time.Second, "pod a runs and has not started up; the reason is in the log of its kube-apiserver container"},
+	} {
+		lines, _ := (&Parts{Reader: pods}).exits(t.Context(), &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"}}, map[string]*appsv1.Deployment{apiServer: d}, memory, start.Add(look.after))
+		if pods.looks != i+1 || lines[apiServer] != look.line {
+			t.Errorf("%s after the pod was made: %d looks and %q, want %d and %q", look.after, pods.looks, lines[apiServer], i+1, look.line)
+		}
+	}
+}
+
 func TestOnlyAContainerWhoseLogCarriesNoTenantsTextLeavesItAsItsTerminationMessage(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"},
@@ -391,7 +427,7 @@ func TestOnlyAContainerWhoseLogCarriesNoTenantsTextLeavesItAsItsTerminationMessa
 			}
 		}
 	}
-	if containers != 8 {
-		t.Errorf("the Deployments hold %d containers, want 8", containers)
+	if containers != 9 {
+		t.Errorf("the Deployments hold %d containers, want 9", containers)
 	}
 }

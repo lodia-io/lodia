@@ -107,6 +107,10 @@ const (
 	FrontProxyClientCommonName = "front-proxy-client"
 
 	APIServerReadyzPath = "/readyz"
+	// APIServerReadyPath leaves out the check etcd, whose ten seconds are for /livez and which repeats its last error for five
+	// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L197-L217).
+	// etcd-readiness stays, which gives etcd two seconds.
+	APIServerReadyPath = APIServerReadyzPath + "?exclude=etcd"
 
 	// The components' leader Leases in the tenant: the builder names them in the flags, and Health reads them.
 	ControllerManagerLease  = "kube-controller-manager"

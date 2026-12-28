@@ -27,9 +27,13 @@ import (
 	"testing/synctest"
 	"time"
 
+	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
+	clientv3 "go.etcd.io/etcd/client/v3"
 	"gopkg.in/natefinch/lumberjack.v2"
+	"k8s.io/client-go/rest"
 
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/testetcd"
 )
 
 const (
@@ -85,9 +89,9 @@ func TestUsageExitsTwo(t *testing.T) {
 		{"probe without --socket", []string{"probe"}, "--socket"},
 		{"probe --ready without --socket", []string{"probe", "--ready"}, "--socket"},
 		{"install without a path", []string{"install"}, "install <path>"},
-		{"wait without --kubeconfig", []string{"wait", "--for=1m", "--", "sh"}, "--kubeconfig"},
-		{"wait without --for", []string{"wait", "--kubeconfig=k", "--", "sh"}, "--for"},
-		{"wait without a command", []string{"wait", "--kubeconfig=k", "--for=1m"}, "command"},
+		{"wait-etcd without a command", []string{"wait-etcd"}, "--etcd-servers"},
+		{"wait without --kubeconfig", []string{"wait", "--", "sh"}, "--kubeconfig"},
+		{"wait without a command", []string{"wait", "--kubeconfig=k"}, "command"},
 		{"audit without --file", []string{"audit", "--position=p"}, "--file"},
 		{"audit without --position", []string{"audit", "--file=f"}, "--position"},
 		{"discovery without --url", []string{"discovery", "--namespace=n", "--listen=l:1", "--probe-listen=p:1"}, "--url"},
@@ -545,12 +549,21 @@ func TestTheGateTakesAnAnswerAfterATLSHandshakeLongerThanASecond(t *testing.T) {
 	}
 }
 
-func waiting(t *testing.T, kubeconfig string, most time.Duration) (*syncBuffer, <-chan []string) {
+var waits = map[string]func(context.Context, []string, io.Writer) int{
+	"wait": func(ctx context.Context, args []string, stderr io.Writer) int {
+		return wait(ctx, args, stderr, slog.New(slog.NewJSONHandler(stderr, nil)))
+	},
+	"wait-etcd": func(ctx context.Context, args []string, stderr io.Writer) int {
+		return waitEtcd(ctx, args, slog.New(slog.NewJSONHandler(stderr, nil)))
+	},
+}
+
+func waiting(t *testing.T, args ...string) (*syncBuffer, <-chan []string) {
 	t.Helper()
 	ran := make(chan []string, 1)
 	execute = func(path string, command, environ []string) error {
 		if !slices.Equal(environ, os.Environ()) {
-			t.Errorf("wait ran its command in %q, want its own environment", environ)
+			t.Errorf("%s ran its command in %q, want its own environment", args[0], environ)
 		}
 		ran <- append([]string{path}, command...)
 		return nil
@@ -560,23 +573,26 @@ func waiting(t *testing.T, kubeconfig string, most time.Duration) (*syncBuffer, 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if code := run([]string{"wait", "--kubeconfig=" + kubeconfig, "--for=" + most.String(), "--", "sh", "-c", "--kubeconfig=its own"}, log); code != 0 {
-			t.Errorf("wait exited %d: %s", code, log.String())
+		if code := waits[args[0]](t.Context(), args[1:], log); code != 0 {
+			t.Errorf("%s exited %d: %s", args[0], code, log.String())
 		}
 	}()
 	t.Cleanup(func() { <-done })
 	return log, ran
 }
 
-func expectRun(t *testing.T, log *syncBuffer, ran <-chan []string, within time.Duration) {
+func expectRun(t *testing.T, log *syncBuffer, ran <-chan []string, awaited string, within time.Duration, command ...string) {
 	t.Helper()
 	select {
 	case got := <-ran:
-		if sh, err := exec.LookPath("sh"); err != nil || !slices.Equal(got, []string{sh, "sh", "-c", "--kubeconfig=its own"}) {
-			t.Errorf("wait ran %q, want the command after --, %v", got, err)
+		if sh, err := exec.LookPath("sh"); err != nil || !slices.Equal(got, append([]string{sh}, command...)) {
+			t.Errorf("the wait ran %q, want %q, %v", got, command, err)
+		}
+		if over := `"msg":"the wait is over","for":"` + awaited + `"`; !strings.Contains(log.String(), over) {
+			t.Errorf("the wait logged %s, want %s in it", log.String(), over)
 		}
 	case <-time.After(within):
-		t.Errorf("wait ran nothing within %s: %s", within, log.String())
+		t.Errorf("the wait ran nothing within %s: %s", within, log.String())
 	}
 }
 
@@ -594,7 +610,8 @@ func TestWaitRunsItsCommandOnTheFirstAnswerWhateverItsStatusAndNotBefore(t *test
 		t.Fatal(err)
 	}
 	dir := writeDir(t, map[string][]byte{"kubeconfig": kubeconfig, "ca.crt": nil, "tls.crt": nil, "tls.key": nil})
-	log, ran := waiting(t, filepath.Join(dir, "kubeconfig"), time.Minute)
+	command := []string{"sh", "-c", "--kubeconfig=its own"}
+	log, ran := waiting(t, append([]string{"wait", "--kubeconfig=" + filepath.Join(dir, "kubeconfig"), "--"}, command...)...)
 	select {
 	case got := <-ran:
 		t.Fatalf("wait ran %q while nothing listened: %s", got, log.String())
@@ -604,21 +621,14 @@ func TestWaitRunsItsCommandOnTheFirstAnswerWhateverItsStatusAndNotBefore(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	var hung atomic.Bool
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if hung.CompareAndSwap(false, true) {
-			<-r.Context().Done()
-			return
-		}
-		w.WriteHeader(http.StatusForbidden)
-	}))
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }))
 	server.Listener = listener
 	server.Start()
 	defer server.Close()
-	expectRun(t, log, ran, 40*time.Second)
+	expectRun(t, log, ran, "kube-apiserver", 20*time.Second, command...)
 }
 
-func TestWaitReadsAReplacedCAAndTakesASlowHandshakeAndAnswer(t *testing.T) {
+func TestWaitReadsAReplacedCAAndTakesASlowHandshake(t *testing.T) {
 	now := time.Now()
 	old, err := certs.NewCA("cluster", now, time.Hour)
 	if err != nil {
@@ -636,8 +646,8 @@ func TestWaitReadsAReplacedCAAndTakesASlowHandshakeAndAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { time.Sleep(3500 * time.Millisecond) }))
-	server.Listener = slowListener{server.Listener, 3500 * time.Millisecond}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	server.Listener = slowListener{server.Listener, 5500 * time.Millisecond}
 	server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{serving.Cert.Raw}, PrivateKey: serving.Key}}, MinVersion: tls.VersionTLS12}
 	server.StartTLS()
 	defer server.Close()
@@ -653,7 +663,8 @@ func TestWaitReadsAReplacedCAAndTakesASlowHandshakeAndAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := writeDir(t, map[string][]byte{"kubeconfig": kubeconfig, "ca.crt": oldPEM, "new.crt": caPEM, "tls.crt": certPEM, "tls.key": keyPEM})
-	log, ran := waiting(t, filepath.Join(dir, "kubeconfig"), time.Minute)
+	command := []string{"sh", "-c", "--kubeconfig=its own"}
+	log, ran := waiting(t, append([]string{"wait", "--kubeconfig=" + filepath.Join(dir, "kubeconfig"), "--"}, command...)...)
 	for deadline := time.Now().Add(30 * time.Second); !strings.Contains(log.String(), "unknown authority"); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("wait logged %q, want the CA it does not know", log.String())
@@ -662,51 +673,153 @@ func TestWaitReadsAReplacedCAAndTakesASlowHandshakeAndAnswer(t *testing.T) {
 	if err := os.Rename(filepath.Join(dir, "new.crt"), filepath.Join(dir, "ca.crt")); err != nil {
 		t.Fatal(err)
 	}
-	expectRun(t, log, ran, 30*time.Second)
+	expectRun(t, log, ran, "kube-apiserver", 30*time.Second, command...)
 }
 
-func TestWaitEndsADialThatNeverConnectsAfterTwoSeconds(t *testing.T) {
+func TestWaitEtcdRunsItsCommandOnceTheQuorumAnswersItsCertificateAlsoInAFullEtcd(t *testing.T) {
+	served, foreign := testetcd.NewTLS(t), testetcd.NewTLS(t)
+	cfg := testetcd.Config{TLS: served, QuotaBackendBytes: 2 << 20}
+	cluster := testetcd.StartCluster(t, 2, func(_ int, c *testetcd.Config) { *c = cfg })
+	signed, err := served.Client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	etcd, err := clientv3.New(clientv3.Config{Endpoints: []string{cluster.Members[0].ClientURL}, TLS: signed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = etcd.Close() }()
+	for err == nil {
+		_, err = etcd.Put(t.Context(), "/filler", strings.Repeat("x", 256<<10))
+	}
+	if !errors.Is(err, rpctypes.ErrNoSpace) {
+		t.Fatalf("the etcd does not come to its quota: %v", err)
+	}
+	cluster.Members[1].Stop()
+	dir := t.TempDir()
+	mounted := testetcd.TLS{CACert: filepath.Join(dir, "ca.crt"), Cert: filepath.Join(dir, "tls.crt"), Key: filepath.Join(dir, "tls.key")}
+	mount := func(files *testetcd.TLS) {
+		for from, to := range map[string]string{files.CACert: mounted.CACert, files.Cert: mounted.Cert, files.Key: mounted.Key} {
+			data, err := os.ReadFile(from)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(to, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	mount(foreign)
+	command := []string{"sh", "--etcd-cafile=" + mounted.CACert, "--etcd-certfile=" + mounted.Cert, "--etcd-keyfile=" + mounted.Key, "--etcd-servers=" + cluster.Members[0].ClientURL, "--v=2"}
+	log, ran := waiting(t, append([]string{"wait-etcd"}, command...)...)
+	eventually(t, "the CA that the wait does not know", func() bool { return strings.Contains(log.String(), "unknown authority") })
+	mount(served)
+	select {
+	case got := <-ran:
+		t.Fatalf("wait-etcd ran %q without a quorum: %s", got, log.String())
+	case <-time.After(10 * time.Second):
+	}
+	cluster.Members[1].Restart(cfg)
+	expectRun(t, log, ran, "etcd", 30*time.Second, command...)
+}
+
+func runsNothing(t *testing.T) {
+	t.Helper()
+	execute = func(path string, _, _ []string) error {
+		t.Errorf("a wait ran %s without an answer", path)
+		return nil
+	}
+	t.Cleanup(func() { execute = syscall.Exec })
+}
+
+func TestEachWaitDialsForHoursAndRunsNothingOnceItIsTold(t *testing.T) {
 	previous := waitDialer.ControlContext
+	var dials atomic.Int32
 	waitDialer.ControlContext = func(ctx context.Context, _, _ string, _ syscall.RawConn) error {
+		dials.Add(1)
 		<-ctx.Done()
 		return ctx.Err()
 	}
 	t.Cleanup(func() { waitDialer.ControlContext = previous })
+	runsNothing(t)
 	kubeconfig, err := certs.Kubeconfig("default", "http://127.0.0.1:1", "kube-scheduler", nil, nil, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := writeDir(t, map[string][]byte{"kubeconfig": kubeconfig, "ca.crt": nil, "tls.crt": nil, "tls.key": nil})
+	for name, c := range map[string]struct {
+		awaited string
+		args    []string
+	}{
+		"wait":      {"kube-apiserver", []string{"--kubeconfig=" + filepath.Join(dir, "kubeconfig"), "--", "sh"}},
+		"wait-etcd": {"etcd", []string{"sh", "--etcd-servers=http://127.0.0.1:1"}},
+	} {
+		dials.Store(0)
+		synctest.Test(t, func(t *testing.T) {
+			told := 3*time.Hour + time.Second
+			ctx, cancel := context.WithTimeout(t.Context(), told)
+			defer cancel()
+			start := time.Now()
+			var stderr strings.Builder
+			code := waits[name](ctx, c.args, &stderr)
+			if took := time.Since(start); code != 0 || took != told {
+				t.Errorf("%s exited %d after %s, want 0 at once when it is told after %s", name, code, took, told)
+			}
+			if got, want := dials.Load(), int32(told/(4500*time.Millisecond))+1; got != want {
+				t.Errorf("%s dialed %d times, want %d: a dial that never connects ends after 4s, and the next follows half a second later", name, got, want)
+			}
+			if got := strings.Count(stderr.String(), `"msg":"waiting","for":"`+c.awaited+`"`); got == 0 || got > 20 {
+				t.Errorf("%s logged %d times in three hours that it waits for %s, want once at least and 20 times at most: %.300s", name, got, c.awaited, stderr.String())
+			}
+		})
+	}
+}
+
+func TestATryThatNobodyAnswersEndsAfterTwentySeconds(t *testing.T) {
+	runsNothing(t)
 	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
 		start := time.Now()
-		err := ask(t.Context(), filepath.Join(dir, "kubeconfig"))
-		if took := time.Since(start); err == nil || took != 2*time.Second {
-			t.Errorf("ask ended with %v after %s, want an error after 2s", err, took)
+		becomeWhenReady(ctx, []string{"sh"}, "kube-apiserver", slog.New(slog.DiscardHandler), func(try context.Context) error {
+			<-try.Done()
+			cancel()
+			return try.Err()
+		})
+		if took := time.Since(start); took != 20*time.Second {
+			t.Errorf("the try ended after %s, want 20s", took)
 		}
 	})
 }
 
-func TestWaitRunsItsCommandWithoutAnAnswerOnceItsTimeIsUp(t *testing.T) {
-	log, ran := waiting(t, filepath.Join(t.TempDir(), "missing"), 2*time.Second)
-	select {
-	case got := <-ran:
-		t.Fatalf("wait ran %q at once: %s", got, log.String())
-	case <-time.After(time.Second):
+func TestATryLeavesNoConnectionOpen(t *testing.T) {
+	closed := make(chan struct{}, 1)
+	server := httptest.NewUnstartedServer(http.NotFoundHandler())
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateClosed {
+			closed <- struct{}{}
+		}
 	}
-	expectRun(t, log, ran, 10*time.Second)
+	server.Start()
+	defer server.Close()
+	if err := ask(t.Context(), &rest.Config{Host: server.URL}); err == nil {
+		t.Error("a 404 is no error")
+	}
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Error("a try has ended for five seconds, and its connection is open still: hours of tries would use up the descriptors")
+	}
 }
 
-func TestWaitRunsNothingOnceItIsTold(t *testing.T) {
-	execute = func(path string, _, _ []string) error {
-		t.Errorf("wait ran %s while its pod ends", path)
-		return nil
-	}
-	t.Cleanup(func() { execute = syscall.Exec })
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	var log strings.Builder
-	if code := wait(ctx, []string{"--kubeconfig=" + filepath.Join(t.TempDir(), "missing"), "--for=1m", "--", "sh"}, &log, slog.New(slog.NewJSONHandler(&log, nil))); code != 0 {
-		t.Errorf("wait exited %d, want 0: %s", code, log.String())
+func TestAWaitWithoutAKubeconfigThatLoadsOrAProgramToBecomeExitsOneAtOnce(t *testing.T) {
+	for _, args := range [][]string{
+		{"wait", "--kubeconfig=" + filepath.Join(t.TempDir(), "missing"), "--", "sh"},
+		{"wait-etcd", "no-such-program", "--etcd-servers=http://127.0.0.1:1"},
+	} {
+		var stderr strings.Builder
+		if code := run(args, &stderr); code != exitFailed {
+			t.Errorf("%s exited %d, want %d; %s", args[0], code, exitFailed, stderr.String())
+		}
 	}
 }
 

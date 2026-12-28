@@ -184,7 +184,7 @@ func TestEveryContainerOfEveryPodRunsRestrictedOnAReadOnlyRoot(t *testing.T) {
 			}
 		}
 	}
-	if want := 6 + 1 + 2 + 5; containers != want {
+	if want := 7 + 1 + 2 + 5; containers != want {
 		t.Errorf("the pods hold %d containers, want %d", containers, want)
 	}
 }
@@ -439,7 +439,7 @@ func TestTheSchedulerReadsItsFileAndItsKubeconfigWhereItsPodsMountThemAndTakesNo
 		}
 	}
 	wait, command, _ := strings.Cut(strings.Join(pod.Containers[0].Command, " "), " -- ")
-	if !strings.Contains(wait, " wait --kubeconfig="+kubeconfigDir+"/"+lodiav1alpha1.KubeconfigKey+" ") {
+	if !strings.HasSuffix(wait, " wait --kubeconfig="+kubeconfigDir+"/"+lodiav1alpha1.KubeconfigKey) {
 		t.Errorf("the scheduler waits by %q, while the pods mount its kubeconfig at %q", wait, kubeconfigDir)
 	}
 	if strings.Contains(command, " --kubeconfig=") {
@@ -596,7 +596,7 @@ func TestExtraArgumentsRenderInTheOrderOfTheirNamesWhateverTheirOrderInTheList(t
 		t.Errorf("the list reversed renders %v, the list as given %v", got, given)
 	}
 	var names []string
-	for _, flag := range given[1:] {
+	for _, flag := range given[slices.Index(given, apiServer)+1:] {
 		name, _, _ := strings.Cut(strings.TrimPrefix(flag, "--"), "=")
 		names = append(names, name)
 	}

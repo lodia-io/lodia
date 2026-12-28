@@ -26,7 +26,7 @@ Decided 2026-12-27.
 
 - **The same for etcd:** a StatefulSet [replaces no pod of a lost node](https://kubernetes.io/docs/tasks/run-application/force-delete-stateful-set-pod/) until the node is back, its Node object is gone or a person acts.
 - **Affinity that keeps a tenant's pods on one node:** it would save the minute that the loss of the API server's node costs.
-  But every drain of etcd's node would then stop the API some 7 seconds longer, since the API server would start while etcd is away and have to start again.
+  But on a full node it would part them or keep one from starting, and Kubernetes [advises against it](https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/#inter-pod-affinity-and-anti-affinity) in clusters of more than several hundred nodes.
 
 ## Consequences
 
@@ -34,9 +34,8 @@ Decided 2026-12-27.
 - **Where the pods fit on no other node, a kubelet that is silent for a minute costs their restart.**
   On kind the API was away for 43 seconds instead of 28, and for 45 instead of none where the kubelet said `NotReady` and the containers went on.
   [A placement](../guides/components.md#where-the-pods-run) brings the 300 seconds back.
-- Where etcd is on the lost node, too, the new API server cannot start until etcd is back.
-  Then it waits for the kubelet to start it again, for [up to five minutes](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#restart-policy) after a long loss.
-  On kind a node that was gone for six minutes took the API away for 533 seconds, and for 391 with the 300 seconds.
+- Where etcd is on the lost node, too, the new API server [waits for it](an-api-server-waits-for-etcd.md).
+  On kind a node that was gone for six minutes took the API away for 383 seconds, and the API was back 2 seconds after etcd.
 - An API server that holds the last copy of a lost key would leave, too, so [the runbook](../runbooks/ca-key.md) first has it stay.
 - The copy that [rehearses a minor step](rehearse-a-minor-step.md) leaves as soon, and Lodia starts another.
 

@@ -362,7 +362,7 @@ func TestAControlPlaneRollsOutOnceItsInputsAreReady(t *testing.T) {
 		t.Errorf("status.target is %+v while the control plane waits, want %s and %s", target, version, revision)
 	}
 	if deployments(t, cp) != 0 {
-		t.Fatal("a Deployment was created before its etcd serves")
+		t.Fatal("a Deployment was created before its etcd has served")
 	}
 
 	inputsReady(t, cp)
@@ -381,7 +381,7 @@ func TestAControlPlaneRollsOutOnceItsInputsAreReady(t *testing.T) {
 	images, _ := versions.For(version)
 	api := deployment(t, cp, "kube-apiserver")
 	pod := api.Spec.Template.Spec
-	if len(pod.Containers) != 1 || pod.Containers[0].Image != images.APIServer || len(pod.InitContainers) != 3 || initContainer(t, pod, "konnectivity-server").Image != images.KonnectivityServer {
+	if len(pod.Containers) != 1 || pod.Containers[0].Image != images.APIServer || len(pod.InitContainers) != 4 || initContainer(t, pod, "konnectivity-server").Image != images.KonnectivityServer {
 		t.Fatalf("the API server pod runs %+v and %+v", pod.InitContainers, pod.Containers)
 	}
 	if signer := initContainer(t, pod, "lodia-signer"); signer.Image != signerImage || signer.RestartPolicy == nil || *signer.RestartPolicy != corev1.ContainerRestartPolicyAlways {
@@ -662,7 +662,7 @@ func TestHighAvailabilitySpreadsEveryComponentAndBudgetsItsDisruptions(t *testin
 	}
 	api := deployment(t, cp, "kube-apiserver").Spec.Template.Spec.Containers[0]
 	expectFlags(t, api.Command, "--goaway-chance=0.001")
-	if got := describeProbe(api.ReadinessProbe) + ", " + describeProbe(api.LivenessProbe); got != "HTTPS /readyz https 0/15/5/2, HTTPS /livez?exclude=etcd https 10/15/8/10" {
+	if got := describeProbe(api.ReadinessProbe) + ", " + describeProbe(api.LivenessProbe); got != "HTTPS /readyz?exclude=etcd https 0/15/5/2, HTTPS /livez https 10/15/8/10" {
 		t.Errorf("the API server's readiness and liveness probes are %s", got)
 	}
 	testenv.Eventually(t, func() error { return expectCondition(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady) })
@@ -714,7 +714,7 @@ func TestHighAvailabilitySpreadsEveryComponentAndBudgetsItsDisruptions(t *testin
 			t.Errorf("one API server runs with %s", flag)
 		}
 	}
-	if got := describeProbe(api.ReadinessProbe) + ", " + describeProbe(api.LivenessProbe); got != "HTTPS /readyz https 0/15/3/1, HTTPS /livez https 10/15/8/10" {
+	if got := describeProbe(api.ReadinessProbe) + ", " + describeProbe(api.LivenessProbe); got != "HTTPS /readyz?exclude=etcd https 0/15/3/1, HTTPS /livez https 10/15/8/10" {
 		t.Errorf("the single API server's readiness and liveness probes are %s", got)
 	}
 }

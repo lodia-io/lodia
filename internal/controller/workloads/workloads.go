@@ -68,6 +68,10 @@ const (
 	// componentPods is more than a template can have: five replicas, and five that a scale-down still deletes.
 	componentPods = 16
 
+	// slowStart is how long a start may take before it is named.
+	// The scheduler of a new control plane may take longer than podstatus.First, since it waits for the API server.
+	slowStart = 2 * podstatus.First
+
 	// exitedOnError is the reason that a container runtime gives an exit with an error, but not one at the memory limit
 	// (https://github.com/containerd/containerd/blob/v2.4.2/internal/cri/server/helpers.go#L52-L59).
 	exitedOnError = "Error"
@@ -281,10 +285,10 @@ func (d *Deployed) Lay(next *lodiav1alpha1.ControlPlane, writes *objectwrite.Pas
 }
 
 // Deploy writes the rest: the public documents, the files, the NetworkPolicies, the Deployments and their budgets.
-// The Deployments wait for the certificates, and until etcd serves.
-func (p *Parts) Deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, exposed *Exposed, certificates *pki.Answered, serves bool) *Deployed {
+// The Deployments wait for the certificates, and until the datastore is open.
+func (p *Parts) Deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, exposed *Exposed, certificates *pki.Answered, open bool) *Deployed {
 	out := &Deployed{generation: cp.Generation, apiServer: finding{conditionType: lodiav1alpha1.ConditionAPIServerReady}}
-	out.Err = p.deploy(ctx, cp, writes, memory, exposed, certificates, serves, out)
+	out.Err = p.deploy(ctx, cp, writes, memory, exposed, certificates, open, out)
 	return out
 }
 
@@ -376,7 +380,7 @@ func (p *Parts) read(ctx context.Context, cp *lodiav1alpha1.ControlPlane, certif
 }
 
 // awaited is what keeps the Deployments from being written, and nil where nothing does.
-func (in *inputs) awaited(cp *lodiav1alpha1.ControlPlane, exposed *Exposed, serves bool) *metav1.Condition {
+func (in *inputs) awaited(cp *lodiav1alpha1.ControlPlane, exposed *Exposed, open bool) *metav1.Condition {
 	waiting := func(reason, message string) *metav1.Condition {
 		return new(newCondition(metav1.ConditionFalse, reason, message))
 	}
@@ -389,8 +393,8 @@ func (in *inputs) awaited(cp *lodiav1alpha1.ControlPlane, exposed *Exposed, serv
 		return waiting(lodiav1alpha1.ReasonWaitingForCertificates, "the certificates of this ControlPlane could not be checked: "+apistatus.Failure(in.unread))
 	case in.certificates.Certificates.Status != metav1.ConditionTrue || in.certificates.Generation != cp.Generation:
 		return waiting(lodiav1alpha1.ReasonWaitingForCertificates, fmt.Sprintf("%s is not True for generation %d", lodiav1alpha1.ConditionCertificatesReady, cp.Generation))
-	case !serves:
-		return waiting(lodiav1alpha1.ReasonWaitingForDatastore, lodiav1alpha1.ConditionDatastoreReady+" is not True")
+	case !open:
+		return waiting(lodiav1alpha1.ReasonWaitingForDatastore, "etcd has not served yet, or its restore is not complete; see "+lodiav1alpha1.ConditionDatastoreReady)
 	}
 	return nil
 }
@@ -405,7 +409,7 @@ func (in *inputs) hashed(cp string) bool {
 	return true
 }
 
-func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, exposed *Exposed, certificates *pki.Answered, serves bool, out *Deployed) error {
+func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, exposed *Exposed, certificates *pki.Answered, open bool, out *Deployed) error {
 	found, held := &out.apiServer.found, p.Held(cp)
 	in, err := p.read(ctx, cp, certificates, time.Now())
 	if err != nil {
@@ -415,7 +419,7 @@ func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 	pub, pubErr := p.publish(ctx, cp, writes, memory, in.certificates, in.issuers.wanted, in.issuers.list(), in.issuers.now)
 	in.issuers.unpublished, in.issuers.documents = pub.waits, pub.unserved
 	plan := planIssuers(in.issuers)
-	awaited := in.awaited(cp, exposed, serves)
+	awaited := in.awaited(cp, exposed, open)
 	files, filesErr := p.files(ctx, cp, plan, memory, awaited == nil && !held)
 
 	rendered := filesErr == nil && exposed.endpoint != nil && in.target == "" && in.hashed(cp.Name)
@@ -822,7 +826,7 @@ func (p *Parts) exits(ctx context.Context, cp *lodiav1alpha1.ControlPlane, deplo
 			pods, err := p.currentPods(ctx, cp, d, component)
 			memory.log.Info(ctx, now, "could not read the pods of a component that is not ready", err, "component", component)
 			if err == nil {
-				said := []string{newestExit(pods, component), newestUnstarted(pods, component)}
+				said := []string{newestExit(pods, component), newestUnstarted(pods, component, now)}
 				last.line = strings.Join(slices.DeleteFunc(said, func(line string) bool { return line == "" }), "; ")
 			}
 		}
@@ -905,20 +909,30 @@ func newestExit(pods []corev1.Pod, component string) string {
 	return exit
 }
 
-// newestUnstarted leaves a pod that has an exit to newestExit.
-func newestUnstarted(pods []corev1.Pod, component string) string {
+// newestUnstarted leaves the exits to newestExit.
+func newestUnstarted(pods []corev1.Pod, component string, now time.Time) string {
 	var newest *corev1.Pod
 	var said string
 	for i := range pods {
 		pod := &pods[i]
-		if _, t := lastExit(pod, component); t != nil || !pod.DeletionTimestamp.IsZero() || newest != nil && !newer(pod, newest) {
+		if !pod.DeletionTimestamp.IsZero() || newest != nil && !newer(pod, newest) {
 			continue
 		}
-		if why := podstatus.Unstarted(pod); why != "" {
+		why := ""
+		if startsSlowly(containerStatus(pod.Status.ContainerStatuses, component), now) {
+			why = "runs and has not started up; the reason is in the log of its " + component + " container"
+		} else if _, t := lastExit(pod, component); t == nil {
+			why = podstatus.Unstarted(pod)
+		}
+		if why != "" {
 			newest, said = pod, "pod "+pod.Name+" "+why
 		}
 	}
 	return said
+}
+
+func startsSlowly(c *corev1.ContainerStatus, now time.Time) bool {
+	return c != nil && c.State.Running != nil && !ptr.Deref(c.Started, true) && now.Sub(c.State.Running.StartedAt.Time) > slowStart
 }
 
 func lastExit(pod *corev1.Pod, component string) (string, *corev1.ContainerStateTerminated) {
@@ -932,7 +946,7 @@ func lastExit(pod *corev1.Pod, component string) (string, *corev1.ContainerState
 		t := terminated(status)
 		j := slices.IndexFunc(pod.Spec.InitContainers, func(c corev1.Container) bool { return c.Name == status.Name })
 		sidecar := j >= 0 && ptr.Deref(pod.Spec.InitContainers[j].RestartPolicy, "") == corev1.ContainerRestartPolicyAlways
-		// The gate and the scheduler's install end with 0 in every pod that got past them, but a sidecar does so on the SIGTERM after a failed probe.
+		// The gate and install end with 0 in every pod that got past them, but a sidecar does so on the SIGTERM after a failed probe.
 		if t == nil || !sidecar && t.ExitCode == 0 || last != nil && !t.FinishedAt.After(last.FinishedAt.Time) {
 			continue
 		}

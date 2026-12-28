@@ -9,11 +9,14 @@ That is four pods for a single control plane and nine for a highly available one
 
 What serves the API server over a Unix socket, loopback or a shared file runs in its pod: konnectivity-server, lodia-signer, the end of the tunnel and the audit copier.
 
-Two starts wait for another component, and only for a time:
+Three starts wait for another component:
 
 - An API server waits until the agents on the nodes have found its konnectivity-server, for a minute at most.
-- Each start of the scheduler's process waits until the API server answers, for two minutes at most.
-  An init container copies `lodia-exec` into the pod, and `lodia-exec wait` then becomes kube-scheduler.
+- Each start of kube-apiserver waits [until etcd is ready](an-api-server-waits-for-etcd.md).
+- Each start of kube-scheduler waits until the API server answers, however long that takes.
+
+For the last two the init container `install` copies `lodia-exec` into the pod.
+In the component's own container that program waits, and then becomes the component.
 
 ## Why
 
@@ -36,6 +39,7 @@ Two starts wait for another component, and only for a time:
 - **One pod for everything:** the fewest pods, but every change restarts the API.
 - **konnectivity-server in a Deployment of its own:** the API server would need TLS to it and one more hop, where a socket does.
 - **The scheduler's wait in an init container,** as [HyperShift](https://github.com/openshift/hypershift/blob/0a5e8e3d597e98413099a62238ec8e5948fe9fef/control-plane-operator/controllers/hostedcontrolplane/v2/kube_scheduler/component.go) has it: it runs once for a pod, and not when the container starts again.
+- **A bound on that wait:** kube-scheduler can do nothing without its API server.
 - **The container restart rule `RestartAllContainers`,** which would run an init container again: it is off in [Kubernetes 1.35](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/features/kube_features.go#L2088-L2091), which a management cluster may run.
 - **`lodia-exec` from an [image volume](https://kubernetes.io/docs/tasks/configure-pod-container/image-volumes/),** with no init container: the container runtime has to support it too, and Lodia does not ask for one that does.
 - **The same wait for the controller manager:** it asks for its Lease every two to four and a half seconds, and starts its informers only once it leads.
@@ -50,7 +54,6 @@ Two starts wait for another component, and only for a time:
   What a component reloads by itself is not hashed, or every renewal would be a rollout.
 - A reload does not end requests that were authenticated before it.
   So a certificate that leaves the client CA bundle rolls the API server by a stamp, not by a hash ([trust-ends-with-a-restart](trust-ends-with-a-restart.md)).
-- With the API server away for more than two minutes the scheduler starts without it, and may be ready up to a minute after it.
 - A Secret's hash is part of [what PKI answers](one-controller-builds-a-control-plane.md), so nothing else opens the Secret for it.
 
 ## Code

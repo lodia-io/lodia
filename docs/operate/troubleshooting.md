@@ -42,11 +42,10 @@ kubectl -n team-a get events --field-selector type=Warning
 - **`ContainerCreating`**, for a component of yours beside the cluster: its [credential](../guides/access.md#for-a-component) has no token yet.
   `kubectl -n team-a get componentcredentials` says why.
 - **`OOMKilled`**: [raise the memory limit](../guides/components.md#memory-and-cpu), or it will come back.
-- **An API server in `Init`** for up to a minute: that is normal.
-  It waits for the agents on the nodes to connect.
-- **A scheduler that is not ready** and logs `the API server does not answer yet`: look at the API server's pod first.
-- **An etcd pod**: look into its containers `etcd` and `backup-restore`.
-  If nothing there explains it, etcd-druid may have said more in `status.lastErrors`:
+- **An API server in `Init`**, normal for up to a minute: it waits for the agents on the nodes.
+- **An API server or a scheduler that logs `waiting`**: look first at what it waits `for`.
+  If that is ready, the `error` beside it says what is wrong.
+- **An etcd pod**: look into its containers `etcd` and `backup-restore`, and then at etcd-druid's `status.lastErrors`:
 
     ```sh
     kubectl -n team-a get etcds.druid.gardener.cloud prod-eu-etcd -o jsonpath='{.status.lastErrors}'

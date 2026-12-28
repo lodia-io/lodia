@@ -623,7 +623,7 @@ spec:
   template:
     metadata:
       annotations:
-        cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: konnectivity-socket,signer-socket
+        cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: konnectivity-socket,signer-socket,lodia-exec
         lodia.io/restart-hash: api-hash
       labels:
         app.kubernetes.io/name: kube-apiserver
@@ -632,6 +632,8 @@ spec:
       automountServiceAccountToken: false
       containers:
       - command:
+        - /run/lodia/lodia-exec
+        - wait-etcd
         - kube-apiserver
         - --advertise-address=203.0.113.10
         - --allow-privileged=true
@@ -647,6 +649,7 @@ spec:
         - --endpoint-reconciler-type=none
         - --etcd-cafile=/etc/lodia/etcd-ca/ca.crt
         - --etcd-certfile=/etc/lodia/etcd-client/tls.crt
+        - --etcd-healthcheck-timeout=10s
         - --etcd-keyfile=/etc/lodia/etcd-client/tls.key
         - --etcd-servers=https://dev-etcd-client:2379
         - --feature-gates=UnknownVersionInteroperabilityProxy=false
@@ -686,6 +689,7 @@ spec:
             scheme: HTTPS
           initialDelaySeconds: 10
           periodSeconds: 10
+          terminationGracePeriodSeconds: 30
           timeoutSeconds: 15
         name: kube-apiserver
         ports:
@@ -695,7 +699,7 @@ spec:
         readinessProbe:
           failureThreshold: 3
           httpGet:
-            path: /readyz
+            path: /readyz?exclude=etcd
             port: https
             scheme: HTTPS
           periodSeconds: 1
@@ -715,7 +719,7 @@ spec:
             - ALL
           readOnlyRootFilesystem: true
         startupProbe:
-          failureThreshold: 240
+          failureThreshold: 3600
           httpGet:
             path: /livez
             port: https
@@ -758,6 +762,9 @@ spec:
           name: konnectivity-socket
         - mountPath: /run/signer
           name: signer-socket
+        - mountPath: /run/lodia
+          name: lodia-exec
+          readOnly: true
       dnsConfig:
         options:
         - name: timeout
@@ -766,6 +773,30 @@ spec:
           value: "3"
       enableServiceLinks: false
       initContainers:
+      - args:
+        - install
+        - /run/lodia/lodia-exec
+        env:
+        - name: GOMEMLIMIT
+          value: "120795948"
+        image: registry.example/lodia-exec:test
+        name: install
+        resources:
+          limits:
+            memory: 128Mi
+          requests:
+            cpu: 10m
+            memory: 16Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        terminationMessagePolicy: FallbackToLogsOnError
+        volumeMounts:
+        - mountPath: /run/lodia
+          name: lodia-exec
       - command:
         - /proxy-server
         - --admin-port=8133
@@ -956,6 +987,8 @@ spec:
         name: konnectivity-socket
       - emptyDir: {}
         name: signer-socket
+      - emptyDir: {}
+        name: lodia-exec
 status: {}
 ---
 apiVersion: apps/v1
@@ -1157,7 +1190,6 @@ spec:
         - /run/lodia/lodia-exec
         - wait
         - --kubeconfig=/etc/lodia/kubeconfig/kubeconfig
-        - --for=2m0s
         - --
         - kube-scheduler
         - --authentication-kubeconfig=/etc/lodia/kubeconfig/kubeconfig
@@ -1234,15 +1266,15 @@ spec:
         - /run/lodia/lodia-exec
         env:
         - name: GOMEMLIMIT
-          value: "483183819"
+          value: "120795948"
         image: registry.example/lodia-exec:test
         name: install
         resources:
           limits:
-            memory: 512Mi
+            memory: 128Mi
           requests:
-            cpu: 20m
-            memory: 32Mi
+            cpu: 10m
+            memory: 16Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:

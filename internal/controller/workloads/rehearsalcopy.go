@@ -45,18 +45,18 @@ func (r rendering) rehearsalCopy(version string, generation int64, quota resourc
 	cp := r.cp
 	pod := r.apiServer().Spec.Template.Spec
 	api := pod.Containers[0]
-	api.Command = copyCommand(api.Command)
+	api.Command = copyCommand(api.Command[slices.Index(api.Command, apiServer):])
 	api.VolumeMounts = slices.DeleteFunc(api.VolumeMounts, func(m corev1.VolumeMount) bool {
-		return m.Name == "etcd-ca" || m.Name == "etcd-client" || m.Name == "audit-log"
+		return slices.Contains([]string{"etcd-ca", "etcd-client", "audit-log", waitVolume}, m.Name)
 	})
-	api.ReadinessProbe = readinessProbe(contract.APIServerReadyzPath, intstr.FromString("https"))
+	api.ReadinessProbe = readinessProbe(contract.APIServerReadyPath, intstr.FromString("https"))
 	api.LivenessProbe, api.StartupProbe, api.Lifecycle = nil, nil, nil
 	api.TerminationMessagePolicy = corev1.TerminationMessageFallbackToLogsOnError
 	pod.Containers = []corev1.Container{api}
 
 	signer := pod.InitContainers[slices.IndexFunc(pod.InitContainers, func(c corev1.Container) bool { return c.Name == "lodia-signer" })]
 	pod.InitContainers = []corev1.Container{copySnapshot(cp.Name, etcd), copyRestore(etcd), copyEtcdServer(quota, etcd), signer}
-	dropped := []string{"konnectivity-server", "konnectivity-kubeconfig", "tunnel-serving", "tunnel-ca", "audit-log"}
+	dropped := []string{"konnectivity-server", "konnectivity-kubeconfig", "tunnel-serving", "tunnel-ca", "audit-log", waitVolume}
 	pod.Volumes = slices.DeleteFunc(pod.Volumes, func(v corev1.Volume) bool { return slices.Contains(dropped, v.Name) })
 	size := quota.DeepCopy()
 	size.Add(quota)

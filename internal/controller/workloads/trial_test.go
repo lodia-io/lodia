@@ -160,7 +160,7 @@ func TestAHeldWaitTriesTheGrantThroughADipOfItsCount(t *testing.T) {
 	if err := heldPass(t, held, cp); !apistatus.Refused(err) {
 		t.Fatalf("a held pass whose dry run is refused returned %v", err)
 	}
-	buildertest.SetQuorum(t, k8s, cp, false)
+	putBack := takeSecrets(t, cp, frontProxyKey)
 	for _, step := range []struct {
 		ready   int32
 		status  metav1.ConditionStatus
@@ -181,7 +181,7 @@ func TestAHeldWaitTriesTheGrantThroughADipOfItsCount(t *testing.T) {
 		})
 		expectNoWrites(t, cp, before, "a held wait")
 	}
-	buildertest.SetQuorum(t, k8s, cp, true)
+	putBack()
 	if err := heldPass(t, held, cp); !apistatus.Refused(err) {
 		t.Fatalf("the held pass past the wait returned %v, want the refusal of its dry run", err)
 	}
@@ -205,7 +205,7 @@ func TestAHeldWaitEndsARefusalWhoseCauseIsGone(t *testing.T) {
 	if err := heldPass(t, held, cp); !apistatus.Refused(err) {
 		t.Fatalf("a held pass whose dry run is refused returned %v", err)
 	}
-	buildertest.SetQuorum(t, k8s, cp, false)
+	putBack := takeSecrets(t, cp, frontProxyKey)
 	if err := heldPass(t, held, cp); !apistatus.Refused(err) {
 		t.Fatalf("a held wait whose dry run is refused returned %v", err)
 	}
@@ -222,9 +222,9 @@ func TestAHeldWaitEndsARefusalWhoseCauseIsGone(t *testing.T) {
 		return expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, strings.TrimSuffix(allReady, "; "))
 	})
 	if got := get(t, cp).Status.Target.OperatorRevision; got != revision {
-		t.Fatalf("%s was granted while DatastoreReady is not True", got)
+		t.Fatalf("%s was granted while CertificatesReady is not True", got)
 	}
-	buildertest.SetQuorum(t, k8s, cp, true)
+	putBack()
 	passOf(t, held, cp)
 	if got := buildertest.Decide(t, held, cp).Status.Target.OperatorRevision; got != next {
 		t.Errorf("status.target.operatorRevision is %s once the wait found the refusal gone, want %s", got, next)
@@ -263,14 +263,14 @@ func TestAHeldWaitTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 			return c.Delete(ctx, obj, opts...)
 		},
 	})
-	buildertest.SetQuorum(t, k8s, cp, false)
+	putBack := takeSecrets(t, cp, frontProxyKey)
 	if err := heldPass(t, operatorAt(counting, next), cp); err != nil {
 		t.Fatal(err)
 	}
 	if d, w := dryRuns.Load(), writes.Load(); d != 0 || w != 0 {
 		t.Errorf("a held wait without a refusal sent %d dry runs and %d writes", d, w)
 	}
-	buildertest.SetQuorum(t, k8s, cp, true)
+	putBack()
 	refuseScheduler(t, cp.Namespace)
 	if err := heldPass(t, operatorAt(unpaused(), revision), cp); !apistatus.Refused(err) {
 		t.Fatalf("a pass whose Deployment is refused returned %v", err)
@@ -297,7 +297,7 @@ func TestAHeldWaitTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	if err := k8s.Create(t.Context(), budget); err != nil {
 		t.Fatal(err)
 	}
-	buildertest.SetQuorum(t, k8s, cp, false)
+	takeSecrets(t, cp, frontProxyKey)
 	if err := heldPass(t, operatorAt(counting, next), cp); !apistatus.Refused(err) {
 		t.Fatalf("a held wait under the refusal returned %v", err)
 	}

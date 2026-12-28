@@ -207,34 +207,19 @@ func TestAReleaseOverAMoveWhoseRenderIsRefusedIsGrantedAtOnceOnceTheRefusalEnds(
 const later = "v0.0.2-test+later"
 
 func TestEveryReleaseDuringAWaitAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t *testing.T) {
-	for _, input := range []struct {
-		name string
-		wait func(*testing.T, *lodiav1alpha1.ControlPlane) (end func())
-	}{
-		{lodiav1alpha1.ConditionDatastoreReady, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) func() {
-			buildertest.SetQuorum(t, k8s, cp, false)
-			return func() { buildertest.SetQuorum(t, k8s, cp, true) }
-		}},
-		{lodiav1alpha1.ConditionCertificatesReady, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) func() {
-			return takeSecrets(t, cp, frontProxyKey)
-		}},
-	} {
-		t.Run(input.name, func(t *testing.T) {
-			cp := runningOnNodePort(t)
-			before := get(t, cp).Status.Endpoint
-			pause(t, cp)
-			end := input.wait(t, cp)
-			moves := movedFrom(before, apiReader)
-			passOf(t, operatorReading(moves, revision), cp)
-			moved := expectUnrenderedMove(t, cp, before)
-			for _, release := range []string{next, later} {
-				buildertest.Decide(t, operatorReading(moves, release), cp)
-				expectWaitsForWindow(t, cp)
-			}
-			held := operatorReading(moves, later)
-			end()
-			passOf(t, held, cp)
-			expectGrantedAndRendered(t, cp, held, moved)
-		})
+	cp := runningOnNodePort(t)
+	before := get(t, cp).Status.Endpoint
+	pause(t, cp)
+	putBack := takeSecrets(t, cp, frontProxyKey)
+	moves := movedFrom(before, apiReader)
+	passOf(t, operatorReading(moves, revision), cp)
+	moved := expectUnrenderedMove(t, cp, before)
+	for _, release := range []string{next, later} {
+		buildertest.Decide(t, operatorReading(moves, release), cp)
+		expectWaitsForWindow(t, cp)
 	}
+	held := operatorReading(moves, later)
+	putBack()
+	passOf(t, held, cp)
+	expectGrantedAndRendered(t, cp, held, moved)
 }
