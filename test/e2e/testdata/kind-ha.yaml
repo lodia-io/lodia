@@ -1,5 +1,12 @@
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
+kubeadmConfigPatches:
+  # What ko builds from code that has not changed since the last release is that release's image.
+  # The kubelet pulled it by its name on ghcr.io, and by default it pulls it again for the name on kind.local, which no registry serves
+  # (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/images/pullmanager/image_pull_manager.go#L184-L265).
+  - |
+    kind: KubeletConfiguration
+    imagePullCredentialsVerificationPolicy: NeverVerify
 nodes:
   - role: control-plane
   - role: worker
