@@ -68,6 +68,10 @@ const (
 	// componentPods is more than a template can have: five replicas, and five that a scale-down still deletes.
 	componentPods = 16
 
+	// slowStart is how long a start may take before it is named.
+	// The scheduler of a new control plane may take longer than podstatus.First, since it waits for the API server.
+	slowStart = 2 * podstatus.First
+
 	// exitedOnError is the reason that a container runtime gives an exit with an error, but not one at the memory limit
 	// (https://github.com/containerd/containerd/blob/v2.4.2/internal/cri/server/helpers.go#L52-L59).
 	exitedOnError = "Error"
@@ -822,7 +826,7 @@ func (p *Parts) exits(ctx context.Context, cp *lodiav1alpha1.ControlPlane, deplo
 			pods, err := p.currentPods(ctx, cp, d, component)
 			memory.log.Info(ctx, now, "could not read the pods of a component that is not ready", err, "component", component)
 			if err == nil {
-				said := []string{newestExit(pods, component), newestUnstarted(pods, component)}
+				said := []string{newestExit(pods, component), newestUnstarted(pods, component, now)}
 				last.line = strings.Join(slices.DeleteFunc(said, func(line string) bool { return line == "" }), "; ")
 			}
 		}
@@ -905,20 +909,30 @@ func newestExit(pods []corev1.Pod, component string) string {
 	return exit
 }
 
-// newestUnstarted leaves a pod that has an exit to newestExit.
-func newestUnstarted(pods []corev1.Pod, component string) string {
+// newestUnstarted leaves the exits to newestExit.
+func newestUnstarted(pods []corev1.Pod, component string, now time.Time) string {
 	var newest *corev1.Pod
 	var said string
 	for i := range pods {
 		pod := &pods[i]
-		if _, t := lastExit(pod, component); t != nil || !pod.DeletionTimestamp.IsZero() || newest != nil && !newer(pod, newest) {
+		if !pod.DeletionTimestamp.IsZero() || newest != nil && !newer(pod, newest) {
 			continue
 		}
-		if why := podstatus.Unstarted(pod); why != "" {
+		why := ""
+		if startsSlowly(containerStatus(pod.Status.ContainerStatuses, component), now) {
+			why = "runs and has not started up; the reason is in the log of its " + component + " container"
+		} else if _, t := lastExit(pod, component); t == nil {
+			why = podstatus.Unstarted(pod)
+		}
+		if why != "" {
 			newest, said = pod, "pod "+pod.Name+" "+why
 		}
 	}
 	return said
+}
+
+func startsSlowly(c *corev1.ContainerStatus, now time.Time) bool {
+	return c != nil && c.State.Running != nil && !ptr.Deref(c.Started, true) && now.Sub(c.State.Running.StartedAt.Time) > slowStart
 }
 
 func lastExit(pod *corev1.Pod, component string) (string, *corev1.ContainerStateTerminated) {
