@@ -744,9 +744,12 @@ func TestEachWaitDialsForHoursAndRunsNothingOnceItIsTold(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := writeDir(t, map[string][]byte{"kubeconfig": kubeconfig, "ca.crt": nil, "tls.crt": nil, "tls.key": nil})
-	for name, args := range map[string][]string{
-		"wait":      {"--kubeconfig=" + filepath.Join(dir, "kubeconfig"), "--", "sh"},
-		"wait-etcd": {"sh", "--etcd-servers=http://127.0.0.1:1"},
+	for name, c := range map[string]struct {
+		awaited string
+		args    []string
+	}{
+		"wait":      {"kube-apiserver", []string{"--kubeconfig=" + filepath.Join(dir, "kubeconfig"), "--", "sh"}},
+		"wait-etcd": {"etcd", []string{"sh", "--etcd-servers=http://127.0.0.1:1"}},
 	} {
 		dials.Store(0)
 		synctest.Test(t, func(t *testing.T) {
@@ -755,15 +758,15 @@ func TestEachWaitDialsForHoursAndRunsNothingOnceItIsTold(t *testing.T) {
 			defer cancel()
 			start := time.Now()
 			var stderr strings.Builder
-			code := waits[name](ctx, args, &stderr)
+			code := waits[name](ctx, c.args, &stderr)
 			if took := time.Since(start); code != 0 || took != told {
 				t.Errorf("%s exited %d after %s, want 0 at once when it is told after %s", name, code, took, told)
 			}
 			if got, want := dials.Load(), int32(told/(4500*time.Millisecond))+1; got != want {
 				t.Errorf("%s dialed %d times, want %d: a dial that never connects ends after 4s, and the next follows half a second later", name, got, want)
 			}
-			if got := strings.Count(stderr.String(), `"msg":"waiting"`); got == 0 || got > 20 {
-				t.Errorf("%s logged one and the same error %d times in three hours, want 20 at most", name, got)
+			if got := strings.Count(stderr.String(), `"msg":"waiting","for":"`+c.awaited+`"`); got == 0 || got > 20 {
+				t.Errorf("%s logged %d times in three hours that it waits for %s, want once at least and 20 times at most: %.300s", name, got, c.awaited, stderr.String())
 			}
 		})
 	}
