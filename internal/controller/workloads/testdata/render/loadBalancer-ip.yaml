@@ -689,6 +689,7 @@ spec:
             scheme: HTTPS
           initialDelaySeconds: 10
           periodSeconds: 10
+          terminationGracePeriodSeconds: 30
           timeoutSeconds: 15
         name: kube-apiserver
         ports:

@@ -515,6 +515,8 @@ func (r rendering) apiServer() *appsv1.Deployment {
 			"etcd-ca", "etcd-client", "encryption", "authentication", "egress",
 		),
 	}
+	// Without etcd kube-apiserver does not end by itself (docs/decisions/api-servers-end-before-etcd.md), and its next start waits for the end.
+	container.LivenessProbe.TerminationGracePeriodSeconds = new(int64((shutdownDelay + watchGrace + 5*time.Second) / time.Second))
 	if cp.Spec.HighAvailability != (lodiav1alpha1.HighAvailability{}) {
 		container.ReadinessProbe.PeriodSeconds, container.ReadinessProbe.FailureThreshold = 2, 5
 	}
