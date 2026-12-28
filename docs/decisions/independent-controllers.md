@@ -8,7 +8,7 @@ Decided 2026-10-25.
   Rehearsals, backups, credentials, samples and [a full etcd](free-a-full-etcd.md) have reconcilers of their own.
 - **A controller never calls another and never writes another's objects.**
   It reads `spec`, what the others report in `status`, and objects whose names they share.
-  It writes its own with server-side apply, under its own field manager.
+  It writes its own under its own field manager, all but [PKI's Secrets](rotations-run-from-secrets.md) with server-side apply.
 - **Every condition and every field of `status` has one writer.**
   It patches what differs, locked on the version of the copy that it goes over.
   An apply would [remove what it leaves out](https://kubernetes.io/docs/reference/using-api/server-side-apply/#field-management).
@@ -22,7 +22,7 @@ Decided 2026-10-25.
 
 ## Why
 
-- Each controller has its own queue, so a failure stays where it happened: a tenant whose API does not answer delays no renewal of a certificate.
+- Each controller has its own queue, so a failure stays where it happened: a tenant whose API does not answer delays no certificate's renewal.
 - Conditions are how Kubernetes says that a part is done, and a platform watches them anyway.
 
 ## Rejected
@@ -33,7 +33,7 @@ Decided 2026-10-25.
   [Maintenance windows](upgrades-and-maintenance-windows.md) give most of it.
 - **A status written without the lock:** the API server [compares no UID in a patch of a status](https://github.com/kubernetes/apiextensions-apiserver/blob/v0.37.4/pkg/registry/customresource/status_strategy.go#L67-L91).
   So a late one, of the leader before or over a cache that is behind, could land on a new tenant of the name, or undo what is newer.
-  A live read before each patch costs a request, and something can still come between the two.
+  A live read before each patch costs a request, and something can still come between.
 
 ## Consequences
 

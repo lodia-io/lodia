@@ -15,7 +15,6 @@ import (
 	"github.com/go-logr/logr/funcr"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -39,7 +38,10 @@ func testCA(t *testing.T) *certs.Certificate {
 
 func applying(objs []client.Object, apply func() error) client.WithWatch {
 	return interceptor.NewClient(fake.NewClientBuilder().WithObjects(objs...).Build(), interceptor.Funcs{
-		Apply: func(context.Context, client.WithWatch, runtime.ApplyConfiguration, ...client.ApplyOption) error {
+		Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
+			return apply()
+		},
+		Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
 			return apply()
 		},
 	})
@@ -110,11 +112,7 @@ func TestASecretThatGetsAnotherCertificateOrKeyIsALineAndTheRecordOfARotationInI
 			}
 			var lines []string
 			ctx := logf.IntoContext(t.Context(), funcr.New(func(_, args string) { lines = append(lines, args) }, funcr.Options{}))
-			if c.typ == corev1.SecretTypeTLS {
-				r.applyExactly(ctx, tn, s.Name, c.content)
-			} else {
-				r.applySecret(ctx, tn, s.Name, c.typ, c.content, nil, nil, false)
-			}
+			r.applySecret(ctx, tn, s.Name, c.typ, c.content, nil, nil, false)
 			if tn.writeErr != nil {
 				t.Fatal(tn.writeErr)
 			}
@@ -122,6 +120,21 @@ func TestASecretThatGetsAnotherCertificateOrKeyIsALineAndTheRecordOfARotationInI
 				t.Errorf("the write logged %q, want %q", lines, c.want)
 			}
 		})
+	}
+}
+
+func TestAWriteNamesTheVersionThatTheRunsOwnLastWriteLeft(t *testing.T) {
+	r := &Part{Client: fake.NewClientBuilder().Build()}
+	tn := newTenant(&lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "cp-uid"}}, issuedAt)
+	for _, value := range []string{"created", "patched", "patched again"} {
+		r.applySecret(t.Context(), tn, "dev-a", corev1.SecretTypeOpaque, map[string][]byte{"key": []byte(value)}, nil, nil, false)
+		if tn.writeErr != nil {
+			t.Fatal(tn.writeErr)
+		}
+		s := &corev1.Secret{}
+		if err := r.Get(t.Context(), client.ObjectKey{Namespace: "team-a", Name: "dev-a"}, s); err != nil || string(s.Data["key"]) != value {
+			t.Fatalf("the Secret holds %q, %v, want %q", s.Data["key"], err, value)
+		}
 	}
 }
 
