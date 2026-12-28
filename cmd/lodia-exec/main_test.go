@@ -720,6 +720,15 @@ func TestWaitEtcdRunsItsCommandOnceTheQuorumAnswersItsCertificateAlsoInAFullEtcd
 	expectRun(t, log, ran, 30*time.Second, command...)
 }
 
+func runsNothing(t *testing.T) {
+	t.Helper()
+	execute = func(path string, _, _ []string) error {
+		t.Errorf("a wait ran %s without an answer", path)
+		return nil
+	}
+	t.Cleanup(func() { execute = syscall.Exec })
+}
+
 func TestEachWaitDialsForHoursAndRunsNothingOnceItIsTold(t *testing.T) {
 	previous := waitDialer.ControlContext
 	var dials atomic.Int32
@@ -728,11 +737,8 @@ func TestEachWaitDialsForHoursAndRunsNothingOnceItIsTold(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	execute = func(path string, _, _ []string) error {
-		t.Errorf("a wait ran %s without an answer", path)
-		return nil
-	}
-	t.Cleanup(func() { waitDialer.ControlContext, execute = previous, syscall.Exec })
+	t.Cleanup(func() { waitDialer.ControlContext = previous })
+	runsNothing(t)
 	kubeconfig, err := certs.Kubeconfig("default", "http://127.0.0.1:1", "kube-scheduler", nil, nil, nil, false)
 	if err != nil {
 		t.Fatal(err)
@@ -764,6 +770,7 @@ func TestEachWaitDialsForHoursAndRunsNothingOnceItIsTold(t *testing.T) {
 }
 
 func TestATryThatNobodyAnswersEndsAfterTwentySeconds(t *testing.T) {
+	runsNothing(t)
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		start := time.Now()
