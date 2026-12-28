@@ -99,7 +99,7 @@ type service struct {
 
 func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
-	s.seen = append(s.seen, request{r.Method, r.Host, r.URL.Path, r.Header.Get("Authorization"), r.TLS.ServerName, len(r.TLS.PeerCertificates)})
+	s.seen = append(s.seen, request{r.Method, r.Host, r.URL.RequestURI(), r.Header.Get("Authorization"), r.TLS.ServerName, len(r.TLS.PeerCertificates)})
 	s.mu.Unlock()
 	s.readyz.ServeHTTP(w, r)
 }
@@ -117,7 +117,7 @@ func internalHost(cp *lodiav1alpha1.ControlPlane) string {
 }
 
 func internalURL(cp *lodiav1alpha1.ControlPlane) string {
-	return "https://" + internalHost(cp) + "/readyz"
+	return "https://" + internalHost(cp) + "/readyz?exclude=etcd"
 }
 
 func serveService(t *testing.T, cp *lodiav1alpha1.ControlPlane, ca *certs.Certificate) *service {
@@ -331,7 +331,7 @@ func TestTheInternalProbeVerifiesTheBundleAndSendsNoCredentials(t *testing.T) {
 			}
 			host, _, _ := net.SplitHostPort(internalHost(p.cp))
 			for _, r := range seen {
-				if want := (request{method: http.MethodGet, host: internalHost(p.cp), path: "/readyz", serverName: host}); r != want {
+				if want := (request{method: http.MethodGet, host: internalHost(p.cp), path: "/readyz?exclude=etcd", serverName: host}); r != want {
 					t.Errorf("the Service saw %+v, want %+v: no credentials, the name it is reached by", r, want)
 				}
 			}

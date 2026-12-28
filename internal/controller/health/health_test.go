@@ -800,7 +800,7 @@ func serve(t *testing.T) *endpoint {
 	e.Server = unstartedReadyz(t, ca, &e.readyz, certs.Profile{IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}})
 	e.StartTLS()
 	t.Cleanup(e.Close)
-	e.url = "https://" + e.Listener.Addr().String() + "/readyz"
+	e.url = "https://" + e.Listener.Addr().String() + "/readyz?exclude=etcd"
 	if e.bundle, err = certs.CertPEM(ca.Cert); err != nil {
 		t.Fatal(err)
 	}

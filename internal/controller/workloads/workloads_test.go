@@ -662,7 +662,7 @@ func TestHighAvailabilitySpreadsEveryComponentAndBudgetsItsDisruptions(t *testin
 	}
 	api := deployment(t, cp, "kube-apiserver").Spec.Template.Spec.Containers[0]
 	expectFlags(t, api.Command, "--goaway-chance=0.001")
-	if got := describeProbe(api.ReadinessProbe) + ", " + describeProbe(api.LivenessProbe); got != "HTTPS /readyz https 0/15/5/2, HTTPS /livez https 10/15/8/10" {
+	if got := describeProbe(api.ReadinessProbe) + ", " + describeProbe(api.LivenessProbe); got != "HTTPS /readyz?exclude=etcd https 0/15/5/2, HTTPS /livez https 10/15/8/10" {
 		t.Errorf("the API server's readiness and liveness probes are %s", got)
 	}
 	testenv.Eventually(t, func() error { return expectCondition(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady) })
@@ -714,7 +714,7 @@ func TestHighAvailabilitySpreadsEveryComponentAndBudgetsItsDisruptions(t *testin
 			t.Errorf("one API server runs with %s", flag)
 		}
 	}
-	if got := describeProbe(api.ReadinessProbe) + ", " + describeProbe(api.LivenessProbe); got != "HTTPS /readyz https 0/15/3/1, HTTPS /livez https 10/15/8/10" {
+	if got := describeProbe(api.ReadinessProbe) + ", " + describeProbe(api.LivenessProbe); got != "HTTPS /readyz?exclude=etcd https 0/15/3/1, HTTPS /livez https 10/15/8/10" {
 		t.Errorf("the single API server's readiness and liveness probes are %s", got)
 	}
 }

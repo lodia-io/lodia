@@ -754,6 +754,7 @@ spec:
         - --endpoint-reconciler-type=none
         - --etcd-cafile=/etc/lodia/etcd-ca/ca.crt
         - --etcd-certfile=/etc/lodia/etcd-client/tls.crt
+        - --etcd-healthcheck-timeout=10s
         - --etcd-keyfile=/etc/lodia/etcd-client/tls.key
         - --etcd-servers=https://dev-etcd-client:2379
         - --feature-gates=UnknownVersionInteroperabilityProxy=false
@@ -802,7 +803,7 @@ spec:
         readinessProbe:
           failureThreshold: 3
           httpGet:
-            path: /readyz
+            path: /readyz?exclude=etcd
             port: https
             scheme: HTTPS
           periodSeconds: 1

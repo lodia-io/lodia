@@ -17,8 +17,10 @@ import (
 	"fmt"
 	"maps"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,6 +30,7 @@ import (
 	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilversion "k8s.io/apimachinery/pkg/util/version"
 	apiserverv1beta1 "k8s.io/apiserver/pkg/apis/apiserver/v1beta1"
@@ -258,6 +261,119 @@ func envtestMinor(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return fmt.Sprintf("%d.%d", v.Major(), v.Minor())
+}
+
+type etcdProxy struct {
+	*net.TCPListener
+	to   string
+	held sync.RWMutex
+}
+
+func newEtcdProxy(t *testing.T, to string) *etcdProxy {
+	t.Helper()
+	listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &etcdProxy{TCPListener: listener, to: to}
+	t.Cleanup(func() { _ = p.Close() })
+	go func() {
+		for {
+			from, err := p.Accept()
+			if err != nil {
+				return
+			}
+			etcd, err := net.Dial("tcp", p.to)
+			if err != nil {
+				_ = from.Close()
+				continue
+			}
+			go p.pass(etcd, from)
+			go p.pass(from, etcd)
+		}
+	}()
+	return p
+}
+
+func (p *etcdProxy) pass(to, from net.Conn) {
+	defer func() { _, _ = to.Close(), from.Close() }()
+	buf := make([]byte, 64<<10)
+	for {
+		n, err := from.Read(buf)
+		p.held.RLock()
+		_, failed := to.Write(buf[:n])
+		p.held.RUnlock()
+		if err != nil || failed != nil {
+			return
+		}
+	}
+}
+
+func TestAnAPIServerOutlivesASlowEtcdAndNotOneThatIsGone(t *testing.T) {
+	container := deployment(t, running(t), "kube-apiserver").Spec.Template.Spec.Containers[0]
+	env := &envtest.Environment{UseExistingCluster: new(false)}
+	port, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	etcd := port.Addr().String()
+	_ = port.Close()
+	env.ControlPlane.Etcd = &envtest.Etcd{URL: &url.URL{Scheme: "http", Host: etcd}}
+	proxy := newEtcdProxy(t, etcd)
+	flags := env.ControlPlane.GetAPIServer().Configure().Set("etcd-servers", "http://"+proxy.Addr().String())
+	for _, arg := range container.Command {
+		if value, ok := strings.CutPrefix(arg, "--etcd-healthcheck-timeout="); ok {
+			flags.Set("etcd-healthcheck-timeout", value)
+		}
+	}
+	config, err := env.Start()
+	t.Cleanup(func() {
+		if err := env.Stop(); err != nil {
+			t.Error(err)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := rest.HTTPClientFor(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := func(probe *corev1.Probe) (int, time.Duration) {
+		start := time.Now()
+		answer, err := client.Get(strings.TrimSuffix(config.Host, "/") + probe.HTTPGet.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = answer.Body.Close()
+		return answer.StatusCode, time.Since(start)
+	}
+
+	const late = 3 * time.Second
+	for took := time.Duration(0); took < late; {
+		proxy.held.Lock()
+		release := time.AfterFunc(late, proxy.held.Unlock)
+		var code int
+		if code, took = ask(container.LivenessProbe); code != http.StatusOK {
+			t.Fatalf("the liveness probe answers %d after %s while etcd is %s late", code, took, late)
+		}
+		if release.Stop() {
+			proxy.held.Unlock()
+		}
+		time.Sleep(2 * time.Second)
+	}
+
+	proxy.held.Lock()
+	defer proxy.held.Unlock()
+	if code, took := ask(container.ReadinessProbe); code == http.StatusOK || took > late {
+		t.Errorf("the readiness probe answers %d after %s while etcd is gone, want a failure within %s", code, took, late)
+	}
+	testenv.Eventually(t, func() error {
+		if code, took := ask(container.LivenessProbe); code == http.StatusOK || took > time.Duration(container.LivenessProbe.TimeoutSeconds)*time.Second {
+			return fmt.Errorf("the liveness probe answers %d after %s while etcd is gone", code, took)
+		}
+		return nil
+	})
 }
 
 func TestARealAPIServerLoadsAndReloadsTheRenderedConfiguration(t *testing.T) {

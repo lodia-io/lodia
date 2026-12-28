@@ -191,7 +191,7 @@ func TestTheCopyChangesOnlyWhatTheDecisionLists(t *testing.T) {
 	if want := []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "5798205846"}}; !slices.Equal(api.Env, want) {
 		t.Errorf("the copy's API server runs with %v, want %v", api.Env, want)
 	}
-	if api.LivenessProbe != nil || api.StartupProbe != nil || api.Lifecycle != nil || api.ReadinessProbe.PeriodSeconds != 1 || api.ReadinessProbe.HTTPGet.Path != "/readyz" {
+	if api.LivenessProbe != nil || api.StartupProbe != nil || api.Lifecycle != nil || api.ReadinessProbe.PeriodSeconds != 1 || api.ReadinessProbe.HTTPGet.Path != "/readyz?exclude=etcd" {
 		t.Errorf("the copy's API server has the probes %+v, %+v, %+v and the lifecycle %+v", api.ReadinessProbe, api.LivenessProbe, api.StartupProbe, api.Lifecycle)
 	}
 	if api.TerminationMessagePolicy != corev1.TerminationMessageFallbackToLogsOnError {

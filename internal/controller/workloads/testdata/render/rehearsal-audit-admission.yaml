@@ -39,6 +39,7 @@ spec:
     - --encryption-provider-config-automatic-reload=true
     - --endpoint-reconciler-type=none
     - --etcd-compaction-interval=0
+    - --etcd-healthcheck-timeout=10s
     - --etcd-servers=http://127.0.0.1:2379
     - --feature-gates=UnknownVersionInteroperabilityProxy=false
     - --kubelet-client-certificate=/etc/lodia/kubelet-client/tls.crt
@@ -73,7 +74,7 @@ spec:
     readinessProbe:
       failureThreshold: 3
       httpGet:
-        path: /readyz
+        path: /readyz?exclude=etcd
         port: https
         scheme: HTTPS
       periodSeconds: 1

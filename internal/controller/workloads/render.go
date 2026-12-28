@@ -63,6 +63,11 @@ const (
 	// (https://github.com/kubernetes/kubernetes/blob/v1.37.1/staging/src/k8s.io/apiserver/pkg/server/config.go#L453).
 	requestTimeout = time.Minute
 	lostNodeWait   = 10 * time.Second
+	// etcdGone is how late etcd answers when /livez counts it as gone.
+	// A kubelet waits as long for its Lease
+	// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/cmd/kubelet/app/server.go#L776-L783),
+	// and the probe itself has fifteen seconds.
+	etcdGone = 10 * time.Second
 
 	restartHashAnnotation = "lodia.io/restart-hash"
 	signerSocket          = "/run/signer/signer.sock"
@@ -447,6 +452,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		"endpoint-reconciler-type":                    "none",
 		"etcd-cafile":                                 "/etc/lodia/etcd-ca/" + lodiav1alpha1.CACertKey,
 		"etcd-certfile":                               "/etc/lodia/etcd-client/" + lodiav1alpha1.TLSCertKey,
+		"etcd-healthcheck-timeout":                    etcdGone.String(),
 		"etcd-keyfile":                                "/etc/lodia/etcd-client/" + lodiav1alpha1.TLSPrivateKeyKey,
 		"etcd-servers":                                etcdURL(cp.Name),
 		"kubelet-client-certificate":                  "/etc/lodia/kubelet-client/" + lodiav1alpha1.TLSCertKey,
@@ -496,7 +502,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		Image:                    r.images.APIServer,
 		Command:                  command(apiServer, flags, map[string][]string{issuerFlag: r.issuers}, settings.ExtraArgs, gates),
 		Ports:                    []corev1.ContainerPort{{Name: "https", ContainerPort: kubernetesPort, Protocol: corev1.ProtocolTCP}},
-		ReadinessProbe:           readinessProbe(contract.APIServerReadyzPath, intstr.FromString("https")),
+		ReadinessProbe:           readinessProbe(contract.APIServerReadyPath, intstr.FromString("https")),
 		LivenessProbe:            livenessProbe("/livez", intstr.FromString("https")),
 		StartupProbe:             startupProbe("/livez", intstr.FromString("https")),
 		TerminationMessagePolicy: messagePolicy(apiServer),

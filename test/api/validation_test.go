@@ -604,7 +604,7 @@ func TestExtraArgsRefuseTheFlagsLodiaSets(t *testing.T) {
 	)
 	for component, flags := range map[string]map[string]string{
 		"apiServer": {
-			"goaway-chance": sets, "service-account-jwks-uri": sets, "authentication-config": sets, "authorization-mode": sets, "profiling": sets,
+			"etcd-healthcheck-timeout": sets, "goaway-chance": sets, "service-account-jwks-uri": sets, "authentication-config": sets, "authorization-mode": sets, "profiling": sets,
 			"etcd-prefix": defaults, "etcd-servers-overrides": defaults, "shutdown-send-retry-after": defaults, "bind-address": defaults,
 			"request-timeout": defaults, "emulated-version": defaults, "emulation-forward-compatible": defaults,
 			"min-compatibility-version": defaults, "runtime-config-emulation-forward-compatible": defaults, "enable-logs-handler": defaults,

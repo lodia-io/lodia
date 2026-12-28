@@ -272,7 +272,7 @@ func (r *Reconciler) accessSecret(ctx context.Context, cp *lodiav1alpha1.Control
 // All run at once, so that dead paths hold a worker for one Timeout.
 func (r *Reconciler) probes(ctx context.Context, cp *lodiav1alpha1.ControlPlane, p *prober, url string) (string, string) {
 	gateway := cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{})
-	internal := lodiav1alpha1.APIServerServiceURL(cp.Namespace, cp.Name) + contract.APIServerReadyzPath
+	internal := lodiav1alpha1.APIServerServiceURL(cp.Namespace, cp.Name) + contract.APIServerReadyPath
 	var (
 		apiCode, internalCode, tunnelCode       int
 		apiErr, internalErr, tunnelErr          error
@@ -900,7 +900,7 @@ func endpoint(cp *lodiav1alpha1.ControlPlane) string {
 	if cp.Status.Endpoint == (lodiav1alpha1.EndpointStatus{}) {
 		return ""
 	}
-	return "https://" + hostPort(cp.Status.Endpoint.APIServer) + contract.APIServerReadyzPath
+	return "https://" + hostPort(cp.Status.Endpoint.APIServer) + contract.APIServerReadyPath
 }
 
 func hostPort(address lodiav1alpha1.HostPort) string {
