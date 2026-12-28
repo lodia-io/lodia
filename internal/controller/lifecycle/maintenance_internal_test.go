@@ -437,7 +437,7 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut}},
 		{"5: a change of issuer whose second step may be due, at once outside the window", held(closedWindow, issuers(true)),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut, message: stepping}},
-		{"5: a change of issuer while the etcd has no quorum", held(closedWindow, issuers(true), condition(noQuorum)),
+		{"5: a change of issuer while the etcd is full", held(closedWindow, issuers(true), condition(full)),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut, message: stepping}},
 		{"5: not a change of issuer once its entries are stamped", held(closedWindow, issuers(false)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
