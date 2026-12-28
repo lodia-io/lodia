@@ -882,15 +882,15 @@ spec:
         - /run/lodia/lodia-exec
         env:
         - name: GOMEMLIMIT
-          value: "7730941131"
+          value: "120795948"
         image: registry.example/lodia-exec:test
         name: install
         resources:
           limits:
-            memory: 8Gi
+            memory: 128Mi
           requests:
-            cpu: 100m
-            memory: 256Mi
+            cpu: 10m
+            memory: 16Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -1425,15 +1425,15 @@ spec:
         - /run/lodia/lodia-exec
         env:
         - name: GOMEMLIMIT
-          value: "483183819"
+          value: "120795948"
         image: registry.example/lodia-exec:test
         name: install
         resources:
           limits:
-            memory: 512Mi
+            memory: 128Mi
           requests:
-            cpu: 20m
-            memory: 32Mi
+            cpu: 10m
+            memory: 16Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:

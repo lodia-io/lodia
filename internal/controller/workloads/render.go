@@ -19,6 +19,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
@@ -797,8 +798,12 @@ func (r rendering) waitingFirst(pod corev1.PodSpec, wait ...string) corev1.PodSp
 		Image:                    r.execImage,
 		Args:                     []string{"install", waitBinary},
 		TerminationMessagePolicy: messagePolicy("install"),
-		Resources:                component.Resources,
-		VolumeMounts:             []corev1.VolumeMount{program},
+		// What it writes stays in its memory until the disk has it, beside the program that it reads: 25 MiB each.
+		Resources: corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("16Mi")},
+			Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")},
+		},
+		VolumeMounts: []corev1.VolumeMount{program},
 	}}, pod.InitContainers...)
 	program.ReadOnly = true
 	component.Command = slices.Concat([]string{waitBinary}, wait, component.Command)
