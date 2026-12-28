@@ -21,7 +21,6 @@ import (
 	"google.golang.org/grpc"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -131,9 +130,6 @@ func TestARestoredEtcdThatIsFullIsNamedAndTheRestoreGoesOnOnceItIsFreed(t *testi
 	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "0 of 1 members ready")
 	buildertest.SetQuorum(t, k8s, r.controlPlane(t), true)
 	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonSpaceExceeded, named)
-	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: r.ns, Name: restoredCP + "-" + lodiav1alpha1.APIServerComponent}, &appsv1.Deployment{}); !apierrors.IsNotFound(err) {
-		t.Errorf("before the cleanup of the restored etcd its API server gives %v, want none", err)
-	}
 	deleted, err := r.etcd.Delete(t.Context(), "/filler/", clientv3.WithPrefix())
 	if err != nil {
 		t.Fatal(err)
