@@ -8,7 +8,7 @@ When [the builder](one-controller-builds-a-control-plane.md) takes a certificate
 
 1. The write that takes it out also puts its time on that Secret, as the annotation `lodia.io/client-trust-reduction-time`.
 2. The builder copies that time into the API server's pod template, which restarts every replica: at once, [outside the window](upgrades-and-maintenance-windows.md), and also on a tenant that waits for a release.
-   It comes later while `CertificatesReady` is not True, the tenant is paused, or the waiting release does not run its version.
+   It comes later while `CertificatesReady` is not True, an `Etcd` that was deleted has not served again, the tenant is paused, or the waiting release does not run its version.
    Beside that, another owner delays it only by keeping the API server's Deployment or a file that its pods mount.
    A refused write of the Deployment does not delay it: the time then goes into the stored one by itself, unless that is refused, too.
    A write of the Deployment that gets no answer does delay it.

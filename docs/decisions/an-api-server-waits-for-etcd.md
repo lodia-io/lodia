@@ -6,7 +6,7 @@ Decided 2026-12-27.
 
 - **kube-apiserver starts only once its etcd is ready, however long that takes.**
   `lodia-exec wait-etcd` stands in front of it in its own container, asks etcd's `/readyz` twice a second, and then becomes kube-apiserver.
-- **It asks as kube-apiserver would:** at the address and with the CA and the client certificate that kube-apiserver's own flags name, read again at each try.
+- **It asks as kube-apiserver would:** at the address and with the CA and the client certificate that its flags name, read again at each try.
   A try has 20 seconds, as kube-apiserver gives a connection.
 - **An API server ends when etcd is gone, and not when it is slow.**
   The liveness probe is `/livez`, and `--etcd-healthcheck-timeout=10s` gives etcd as long to answer as [a kubelet gives its Lease](https://github.com/kubernetes/kubernetes/blob/v1.38.0/cmd/kubelet/app/server.go#L776-L783).
@@ -15,10 +15,11 @@ Decided 2026-12-27.
   That check would take its ten seconds there, and repeats its last error [for five](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L197-L217).
   `etcd-readiness` stays, which gives etcd two.
 - **The startup probe gives a start an hour at least.**
-- The init container `install` copies the program into the pod, as [for the scheduler](component-per-deployment.md), which costs a new pod on kind up to about a second.
-- **The Deployments wait until the `ControlPlane`'s own etcd has served once and no restore is ahead of it,** and then for nothing about etcd.
-  So etcd's pod has its place before an API server that only waits can take it.
+- The init container `install` copies the program into the pod, as [for the scheduler](component-per-deployment.md).
+- **The Deployments wait until the `ControlPlane`'s own `Etcd` has served once and no restore is ahead of it,** and then for nothing about etcd.
+  So at a first start etcd's pod has its place before an API server that only waits can take it.
   And none reads [a restored etcd](restore-replaces-the-source.md) that still holds what binds it to its source.
+  An `Etcd` that was deleted and made again has to serve once more.
 
 ## Why
 
@@ -34,21 +35,20 @@ Decided 2026-12-27.
 
 ## Rejected
 
-- **Deleting the pods that wait in vain,** as [Gardener](https://github.com/gardener/dependency-watchdog/blob/v1.9.0/internal/weeder/weeder.go#L67-L93) does for a while after etcd is back: Lodia would have to run at that moment, and tell them from pods that end for another reason.
+- **Deleting the pods that wait in vain,** as [Gardener](https://github.com/gardener/dependency-watchdog/blob/v1.9.0/internal/weeder/weeder.go#L67-L93) does for a while after etcd is back: Lodia would have to run at that moment.
 - **The wait in an init container:** it runs once for a pod, and not when the container starts again.
-- **Restart rules of the container:** its restarts [follow the back-off, too](https://github.com/kubernetes/enhancements/tree/master/keps/sig-node/5307-container-restart-policy).
-- **A shorter back-off in the kubelet:** it is a setting of [each node](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#configurable-container-restart-delay), which is not Lodia's.
+- **A shorter back-off:** it is a setting of [each node](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#configurable-container-restart-delay), which is not Lodia's.
 - **`/livez?exclude=etcd`,** as [HyperShift](https://github.com/openshift/hypershift/blob/83195fd9adc0/control-plane-operator/controllers/hostedcontrolplane/v2/assets/kube-apiserver/deployment.yaml#L36-L48) has it: an API server that goes on without etcd asks again at intervals [of up to two minutes](https://github.com/grpc/grpc-go/blob/v1.85.0/backoff/backoff.go#L47-L52), for each kind of object.
   In eight outages on kind, with high availability, every kind could be written 5 to 134 seconds after etcd was back, instead of 2 to 4.
-- **A bound on the wait:** without etcd kube-apiserver could only end.
 - **A start beside etcd:** a new tenant on kind was ready after 26 seconds instead of 36, but where kube-proxy writes its rules every ten seconds, 35.2 instead of 35.8.
   Where room was short, an API server that waited kept the place that its own etcd lacked.
 
 ## Consequences
 
-- A pod that waits is `Running` and not ready, and its log says how etcd answers.
-- An edit made during an outage is `Failed` after ten minutes, until etcd is back.
-- Two wrong edits in one outage leave no API server until the spec is right: a Deployment [removes first the pods that are not ready](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/deployment/rolling.go#L128-L133), and then none is.
+- An edit during an outage adds as many pods that wait as there are replicas, and is `Failed` after ten minutes, until etcd is back.
+  Where room is short, they can take the place of an etcd pod that has to move, unless `placement.priorityClassName` in the `DatastoreClass` [puts that first](https://kubernetes.io/docs/concepts/scheduling-eviction/pod-priority-preemption/#preemption).
+- A wrong edit and any later change of the API server's pods in one outage, even a right edit or a moved endpoint, leave none until the spec is right.
+  A Deployment [removes first the pods that are not ready](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/deployment/rolling.go#L128-L133), and then none is.
 - An API server that ends for want of etcd takes [the 90 seconds of its grace](api-servers-end-before-etcd.md#why) before it waits.
 
 ## Code
