@@ -168,7 +168,8 @@ kubectl -n team-a delete pod prod-eu-etcd-0 prod-eu-etcd-1
 
 ### cakey-kubeconfig-requests
 
-Lodia makes a new one itself, and only a [rotation](../guides/rotate-credentials.md#a-leaked-kubeconfig) ends existing kubeconfigs before they expire.
+Lodia makes a new one itself.
+Only a [rotation](../guides/rotate-credentials.md#a-leaked-kubeconfig) ends existing kubeconfigs before they expire, unless `prod-eu-client-ca` is lost, too: then they end at once.
 
 ### client-ca, together with the kubelet signer
 
