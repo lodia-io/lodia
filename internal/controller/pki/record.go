@@ -5,6 +5,7 @@ package pki
 
 import (
 	"crypto/x509"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -101,6 +102,15 @@ type wish struct {
 	anew, anewAtOnce bool
 }
 
+// blind says that nobody knows which nodes the grace would be for, so that the objects with Revoke go on waiting.
+func (w *wish) blind(told set) bool {
+	return w != nil && w.revoke && *w.grace > 0 && len(told) == 0
+}
+
+func (rec record) names(o lodiav1alpha1.CredentialRotation) bool {
+	return slices.Contains(rec.uids, o.UID)
+}
+
 func (rec record) graceEnd() time.Time {
 	return rec.since.Add(time.Duration(*rec.grace) * time.Second)
 }
@@ -140,6 +150,8 @@ func (rec record) begin(w wish, told set, issue func(there set) (*certs.Certific
 
 // clientFacts are what the pass has found beside the record of the client CA.
 type clientFacts struct {
+	// open is the queue's.
+	open bool
 	// bare says that both the kubelet signer and the bundle are lost.
 	bare bool
 	// signed says that the controller manager signs with a signer of the CA, and shown that Lodia and the components show certificates of it.
@@ -165,13 +177,22 @@ func (rec record) clientStep(told set, w *wish, f clientFacts, now time.Time, is
 	return rec, nil
 }
 
-// requestStep begins a rotation by itself, too, once the CA is due or lost, and then it is for the objects named that are not Completed yet.
-func (rec record) requestStep(told set, w *wish, named []types.UID, now time.Time, issue func(there set) (*certs.Certificate, error)) (record, error) {
+// requestFacts are what the pass has found beside the record of the request CA.
+type requestFacts struct {
+	// open is the queue's.
+	open bool
+	// taken says that every API server has the bundle.
+	taken bool
+}
+
+// requestStep begins a rotation by itself, too, once the CA is due, and does not wait for an open object where the CA is lost or has ended.
+func (rec record) requestStep(told set, w *wish, f requestFacts, now time.Time, issue func(there set) (*certs.Certificate, error)) (record, error) {
 	rec = rec.beside(told)
-	if w == nil && (rec.own == nil || !now.Before(certs.RenewalTime(rec.own.Cert))) {
-		w = &wish{uids: named}
+	gone := rec.own == nil || !now.Before(rec.own.Cert.NotAfter)
+	if w == nil && (gone || !now.Before(certs.RenewalTime(rec.own.Cert))) {
+		w = &wish{}
 	}
-	if w != nil && rec.starts(told) {
+	if w != nil && (gone || !f.open) && rec.starts(told) {
 		begun, err := rec.begin(*w, told, issue)
 		if err != nil {
 			return record{}, err
@@ -183,7 +204,7 @@ func (rec record) requestStep(told set, w *wish, named []types.UID, now time.Tim
 	if rec.since.IsZero() {
 		rec.grace, rec.since = new(absentGrace), now.UTC().Truncate(time.Second)
 	}
-	if told.has(rec.own.Cert) {
+	if told.has(rec.own.Cert) && rec.signs(told, f.taken, now) {
 		rec.replaced = rec.replaced.only(func(c *x509.Certificate) bool { return now.Before(rec.leaves(c)) })
 	}
 	return rec, nil
@@ -212,15 +233,12 @@ func made(c *x509.Certificate) time.Time {
 
 func (rec record) clientStarts(told set, w wish, f clientFacts) bool {
 	switch {
-	case w.revoke && *w.grace > 0 && len(told) == 0:
-		// Nobody knows which nodes the grace would be for.
-		return false
-	case rec.own == nil && !w.anew:
-		return false
-	case rec.own != nil && f.bare:
+	case rec.own == nil:
+		return w.anew
+	case f.bare:
 		return w.anewAtOnce
 	}
-	return rec.starts(told)
+	return !f.open && rec.starts(told)
 }
 
 // needsSigners says whether the pass stops where both the kubelet signer and the bundle are lost, since then nobody knows what the nodes show.

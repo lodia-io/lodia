@@ -6,9 +6,11 @@ package pki
 import (
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -133,48 +135,126 @@ func TestAGraceOnlyFallsAndOnlyWhileTheRotationIsUnderWay(t *testing.T) {
 	}
 }
 
+func tenantTold(t *testing.T, trusted set) *tenant {
+	t.Helper()
+	tn := newTenant(&lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev"}}, time.Now())
+	if len(trusted) > 0 {
+		pem, err := certs.Bundle(trusted...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tn.existing["dev-client-ca"] = &corev1.Secret{Data: map[string][]byte{lodiav1alpha1.CACertKey: pem}}
+	}
+	return tn
+}
+
+func TestTheGraceThatObjectsAskForTogether(t *testing.T) {
+	const day int64 = 24 * 60 * 60
+	cas, records := rotatedCAs(t, 0)
+	object := func(uid types.UID, way lodiav1alpha1.KubeletCertificates, grace *int64) lodiav1alpha1.CredentialRotation {
+		return lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{UID: uid}, Spec: lodiav1alpha1.CredentialRotationSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: "dev"}, Credential: lodiav1alpha1.RotationCredentialClientCA, KubeletCertificates: way, GracePeriodSeconds: grace}}
+	}
+	keep := object("keep", lodiav1alpha1.KubeletCertificatesKeep, nil)
+	revoke, twoDays := object("revoke", lodiav1alpha1.KubeletCertificatesRevoke, nil), object("two-days", lodiav1alpha1.KubeletCertificatesRevoke, new(2*day))
+	for _, c := range []struct {
+		name    string
+		objects walkedObjects
+		next    int64
+		lowest  *int64
+	}{
+		{"a Revoke of two days beside a Keep", walkedObjects{keep, twoDays}, 2 * day, new(2 * day)},
+		{"a Revoke that names no grace", walkedObjects{revoke}, 25 * 60 * 60, nil},
+		{"a Revoke of two days beside one that names no grace", walkedObjects{revoke, twoDays}, 25 * 60 * 60, new(2 * day)},
+	} {
+		q, err := (&Part{Reader: c.objects}).readQueue(t.Context(), tenantTold(t, set{cas[0].Cert}), record{authority: records[0]}, lodiav1alpha1.RotationCredentialClientCA, c.objects)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !q.wish.revoke || *q.wish.grace != c.next {
+			t.Errorf("%s: Revoke is %t, and the grace %ds, want %ds", c.name, q.wish.revoke, *q.wish.grace, c.next)
+		}
+		if (q.lowest == nil) != (c.lowest == nil) || c.lowest != nil && *q.lowest != *c.lowest {
+			t.Errorf("%s: the rotation under way is not shortened by just the number that an object names", c.name)
+		}
+	}
+}
+
+func TestAnObjectOfTheRecordIsOpenUntilItIsCompletedOrRefused(t *testing.T) {
+	now := time.Now()
+	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", CreationTimestamp: metav1.NewTime(now.Add(-time.Hour))}}
+	for _, c := range []struct {
+		name string
+		says metav1.Condition
+		age  time.Duration
+		open bool
+	}{
+		{"nothing yet", metav1.Condition{}, time.Minute, true},
+		{"Completing", waiting(lodiav1alpha1.ReasonCompleting, ""), time.Minute, true},
+		{"Paused", waiting(lodiav1alpha1.ReasonPaused, ""), time.Minute, true},
+		{"RecordLost, and its record is back", waiting(lodiav1alpha1.ReasonRecordLost, ""), time.Minute, true},
+		{"Completed", metav1.Condition{Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonCompleted}, time.Minute, false},
+		{"PolicyNotEnforced", waiting(lodiav1alpha1.ReasonPolicyNotEnforced, ""), time.Minute, false},
+		{"that it is older than its ControlPlane", waiting(lodiav1alpha1.ReasonControlPlaneNotFound, ""), 2 * time.Hour, false},
+	} {
+		o := lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{UID: "asked", CreationTimestamp: metav1.NewTime(now.Add(-c.age))}, Spec: lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialClientCA}}
+		c.says.Type = lodiav1alpha1.ConditionReady
+		o.Status.Conditions = []metav1.Condition{c.says}
+		q, err := (&Part{}).readQueue(t.Context(), newTenant(cp, now), record{uids: []types.UID{"asked"}}, lodiav1alpha1.RotationCredentialClientCA, []lodiav1alpha1.CredentialRotation{o})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if q.open != c.open {
+			t.Errorf("an object that says %s is open: %t, want %t", c.name, q.open, c.open)
+		}
+	}
+}
+
 func TestWhatIsLostStartsARotationOnlyForAnObjectMadeAfterIt(t *testing.T) {
 	cas, records := rotatedCAs(t, 1)
 	there := record{authority: records[0]}
 	bundle := set{cas[0].Cert}
-	revoke := func(grace int64) *lodiav1alpha1.CredentialRotation {
-		return &lodiav1alpha1.CredentialRotation{Spec: lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialClientCA, KubeletCertificates: lodiav1alpha1.KubeletCertificatesRevoke, GracePeriodSeconds: &grace}}
+	keep := lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{UID: "keep"}, Spec: lodiav1alpha1.CredentialRotationSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: "dev"}, Credential: lodiav1alpha1.RotationCredentialClientCA}}
+	revoke := func(grace int64) lodiav1alpha1.CredentialRotation {
+		o := keep
+		o.UID, o.Spec.KubeletCertificates, o.Spec.GracePeriodSeconds = types.UID(strconv.FormatInt(grace, 10)), lodiav1alpha1.KubeletCertificatesRevoke, &grace
+		return o
 	}
-	keep := &lodiav1alpha1.CredentialRotation{Spec: lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialClientCA}}
-	waited := func(o *lodiav1alpha1.CredentialRotation) *lodiav1alpha1.CredentialRotation {
-		o = o.DeepCopy()
+	waited := func(o lodiav1alpha1.CredentialRotation) lodiav1alpha1.CredentialRotation {
 		o.Status.Conditions = []metav1.Condition{{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonRotationInProgress}}
 		return o
 	}
-	ask := func(objects ...*lodiav1alpha1.CredentialRotation) *wish {
-		q := queue{}
-		q.ask(nil, objects)
-		return q.wish
-	}
 	for _, c := range []struct {
-		name   string
-		rec    record
-		told   set
-		bare   bool
-		wish   *wish
-		starts bool
+		name    string
+		rec     record
+		told    set
+		facts   clientFacts
+		objects walkedObjects
+		serves  []types.UID
 	}{
-		{"nothing is lost", there, bundle, false, ask(waited(keep)), true},
-		{"the CA is lost, an object that waited", record{}, bundle, false, ask(waited(keep)), false},
-		{"the CA is lost, a new object", record{}, bundle, false, ask(keep), true},
-		{"signer and bundle are lost, a Revoke of 0 that waited", there, nil, true, ask(waited(revoke(0))), false},
-		{"signer and bundle are lost, a new Revoke of 0", there, nil, true, ask(revoke(0)), true},
-		{"signer and bundle are lost, a new Keep", there, nil, true, ask(keep), false},
-		{"signer and bundle are lost, a new Revoke with a grace beside a Revoke of 0 that waited", there, nil, true, ask(revoke(3600), waited(revoke(0))), false},
-		{"the bundle is lost, a new Revoke with a grace", there, nil, false, ask(revoke(3600)), false},
-		{"all are lost, a new Revoke with a grace", record{}, nil, true, ask(revoke(3600)), false},
+		{"nothing is lost", there, bundle, clientFacts{}, walkedObjects{waited(keep)}, []types.UID{"keep"}},
+		{"nothing is lost, and an object of the rotation before is open", there, bundle, clientFacts{open: true}, walkedObjects{waited(keep), revoke(0)}, nil},
+		{"the CA is lost, an object that waited", record{}, bundle, clientFacts{}, walkedObjects{waited(keep)}, nil},
+		{"the CA is lost, a new object", record{}, bundle, clientFacts{}, walkedObjects{keep}, []types.UID{"keep"}},
+		{"signer and bundle are lost, a Revoke of 0 that waited", there, nil, clientFacts{bare: true}, walkedObjects{waited(revoke(0))}, nil},
+		{"signer and bundle are lost in the middle of a rotation, a new Revoke of 0", there, nil, clientFacts{open: true, bare: true}, walkedObjects{revoke(0)}, []types.UID{"0"}},
+		{"signer and bundle are lost, a new Keep", there, nil, clientFacts{bare: true}, walkedObjects{keep}, nil},
+		{"signer and bundle are lost, a new Revoke with a grace beside a Revoke of 0 that waited", there, nil, clientFacts{bare: true}, walkedObjects{revoke(3600), waited(revoke(0))}, nil},
+		{"signer and bundle are lost, a new Revoke of 0 beside one with a grace", there, nil, clientFacts{bare: true}, walkedObjects{revoke(3600), revoke(0)}, []types.UID{"3600", "0"}},
+		{"the bundle is lost, a new Revoke with a grace", there, nil, clientFacts{}, walkedObjects{revoke(3600)}, nil},
+		{"all are lost, a new Revoke with a grace", record{}, nil, clientFacts{bare: true}, walkedObjects{revoke(3600)}, nil},
+		{"all are lost, a new Keep beside a Revoke with a grace", record{}, nil, clientFacts{bare: true}, walkedObjects{revoke(3600), keep}, []types.UID{"keep"}},
+		{"all are lost, a new Keep beside a Revoke with a grace that waited", record{}, nil, clientFacts{bare: true}, walkedObjects{waited(revoke(3600)), keep}, []types.UID{"keep"}},
 	} {
-		got, err := c.rec.clientStep(c.told, c.wish, clientFacts{bare: c.bare}, time.Now(), func(set) (*certs.Certificate, error) { return cas[1], nil })
+		q, err := (&Part{Reader: c.objects}).readQueue(t.Context(), tenantTold(t, c.told), c.rec, lodiav1alpha1.RotationCredentialClientCA, c.objects)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if starts := got.own != nil && got.own.Cert.Equal(cas[1].Cert); starts != c.starts {
-			t.Errorf("%s: the rotation starts: %t, want %t", c.name, starts, c.starts)
+		got, err := c.rec.clientStep(c.told, q.wish, c.facts, time.Now(), func(set) (*certs.Certificate, error) { return cas[1], nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if starts := got.own != nil && got.own.Cert.Equal(cas[1].Cert); starts != (c.serves != nil) || !slices.Equal(got.uids, c.serves) {
+			t.Errorf("%s: a rotation starts: %t, for %v, want one for %v", c.name, starts, got.uids, c.serves)
 		}
 	}
 }
@@ -198,7 +278,7 @@ func TestTheKubeletSignerWithTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	next, last := issue(ca, "next", now, 9*day), issue(ca, "last", now.Add(-62*day), 100*day)
+	next := issue(ca, "next", now, 9*day)
 	for _, c := range []struct {
 		name          string
 		held          signers
@@ -208,7 +288,6 @@ func TestTheKubeletSignerWithTime(t *testing.T) {
 	}{
 		{"it is fresh", signers{current: fresh}, set{fresh.Cert}, fresh, nil, nil},
 		{"it is due", signers{current: renewable}, set{renewable.Cert}, renewable, next, nil},
-		{"it is due and ends with its CA", signers{current: last}, set{last.Cert}, last, nil, nil},
 		{"it has ended", signers{current: ended}, set{ended.Cert}, nil, next, nil},
 		{"one before it has ended", signers{current: fresh, replaced: set{ended.Cert}}, set{fresh.Cert, ended.Cert}, fresh, nil, nil},
 		{"one of the old CA waits", signers{current: renewable, next: oldNext}, set{renewable.Cert, oldNext.Cert}, renewable, next, nil},
@@ -226,6 +305,31 @@ func TestTheKubeletSignerWithTime(t *testing.T) {
 	}
 }
 
+func TestACompletedKeepNamesTheLastEndOfTheOldKubeletSigners(t *testing.T) {
+	_, records := rotatedCAs(t, 0)
+	now := time.Now()
+	issue := func(name string, lifetime time.Duration) *certs.Certificate {
+		t.Helper()
+		c, err := records[0].own.Issue(certs.Profile{CommonName: name, CA: true}, now, lifetime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	first, last := issue("first", time.Hour), issue("last", 2*time.Hour)
+	for _, replaced := range []set{{first.Cert, last.Cert}, {last.Cert, first.Cert}} {
+		content, err := signers{current: issue("current", 3*time.Hour), replaced: replaced}.content()
+		if err != nil {
+			t.Fatal(err)
+		}
+		tn := tenantTold(t, nil)
+		tn.existing["dev-kubelet-signer"] = &corev1.Secret{Data: content}
+		if message := tn.oldSigners(record{}); !strings.HasPrefix(message, ", and its kubelet signers are trusted until "+rfc3339(last.Cert.NotAfter)+":") {
+			t.Errorf("of two old signers it says %q, want the end of the last, %s", message, rfc3339(last.Cert.NotAfter))
+		}
+	}
+}
+
 func TestTheRequestCAWithTime(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	madeAt := func(at time.Time) *certs.Certificate {
@@ -237,7 +341,7 @@ func TestTheRequestCAWithTime(t *testing.T) {
 		return ca
 	}
 	const longest, hour = time.Duration(absentGrace) * time.Second, time.Hour
-	due, oldest, old, current, next := madeAt(now.Add(-70*24*hour)), madeAt(now.Add(-30*hour)), madeAt(now.Add(-longest)), madeAt(now.Add(-hour)), madeAt(now)
+	past, due, oldest, old, current, next := madeAt(now.Add(-90*24*hour)), madeAt(now.Add(-70*24*hour)), madeAt(now.Add(-30*hour)), madeAt(now.Add(-longest)), madeAt(now.Add(-hour)), madeAt(now)
 	roots := func(cas ...*certs.Certificate) (out set) {
 		for _, c := range cas {
 			out = append(out, c.Cert)
@@ -250,31 +354,36 @@ func TestTheRequestCAWithTime(t *testing.T) {
 	asked := func(grace time.Duration) *wish {
 		return &wish{uids: []types.UID{"next"}, grace: new(int64(grace.Seconds()))}
 	}
-	named := []types.UID{"open"}
+	none, open, taken := requestFacts{}, requestFacts{open: true, taken: true}, requestFacts{taken: true}
 	for _, c := range []struct {
 		name  string
 		rec   record
 		told  set
 		wish  *wish
+		facts requestFacts
 		want  record
 		links int
 	}{
-		{"it is at rest", rec(old, nil, 0, now, "asked"), roots(old), nil, rec(old, nil, 0, now, "asked"), 0},
-		{"it is due", rec(due, nil, 0, now, "asked"), roots(due), nil, rec(next, roots(due), longest, now, "open"), 1},
-		{"it is due while a rotation is under way", rec(due, roots(current), longest, now), roots(due, current), nil, rec(due, roots(current), longest, now), 0},
-		{"it is lost", record{}, roots(old, current), nil, rec(next, roots(old, current), longest, now, "open"), 0},
-		{"it is lost while an object waits", record{}, roots(current), asked(hour), rec(next, roots(current), hour, now, "next"), 0},
-		{"a grace of thirty days", rec(current, nil, 0, now), roots(current), asked(30 * 24 * hour), rec(next, roots(current), longest, now, "next"), 1},
-		{"the bundle still has one that the last rotation ended", rec(current, nil, 0, now, "asked"), roots(old, current), asked(hour), rec(current, nil, 0, now, "asked"), 0},
-		{"a rotation under way", rec(current, roots(old), 2*hour, now.Add(-hour), "asked"), roots(old, current), asked(hour), rec(current, roots(old), 2*hour, now.Add(-hour), "asked"), 0},
-		{"a grace that is over", rec(current, roots(old), hour, now.Add(-hour), "asked"), roots(old, current), nil, rec(current, nil, hour, now.Add(-hour), "asked"), 0},
-		{"a grace of 0 before the bundle has the new one", rec(current, roots(old), 0, now.Add(-hour), "asked"), roots(old), nil, rec(current, roots(old), 0, now.Add(-hour), "asked"), 0},
-		{"two of them were lost", rec(current, roots(oldest, old), longest, now.Add(-hour)), roots(oldest, old, current), nil, rec(current, roots(old), longest, now.Add(-hour)), 0},
-		{"a copy from before the rotation under way", rec(old, nil, 0, now.Add(-hour), "asked"), roots(old, current), nil, rec(old, roots(current), longest, now), 0},
-		{"a copy from before the last rotation", rec(old, nil, 0, now.Add(-hour), "asked"), roots(current), nil, rec(next, roots(current), longest, now, "open"), 0},
+		{"it is at rest", rec(old, nil, 0, now, "asked"), roots(old), nil, none, rec(old, nil, 0, now, "asked"), 0},
+		{"it is due", rec(due, nil, 0, now, "asked"), roots(due), nil, none, rec(next, roots(due), longest, now), 1},
+		{"it is due, and an object of the rotation before is open", rec(due, nil, 0, now, "asked"), roots(due), nil, open, rec(due, nil, 0, now, "asked"), 0},
+		{"it has ended, and an object of the rotation before is open", rec(past, nil, 0, now, "asked"), roots(past), nil, open, rec(next, roots(past), longest, now), 1},
+		{"it is due while a rotation is under way", rec(due, roots(current), longest, now), roots(due, current), nil, none, rec(due, roots(current), longest, now), 0},
+		{"it is lost", record{}, roots(old, current), nil, none, rec(next, roots(old, current), longest, now), 0},
+		{"it is lost while an object waits", record{}, roots(current), asked(hour), none, rec(next, roots(current), hour, now, "next"), 0},
+		{"a grace of thirty days", rec(current, nil, 0, now), roots(current), asked(30 * 24 * hour), none, rec(next, roots(current), longest, now, "next"), 1},
+		{"an object waits, and one of the rotation before is open", rec(current, nil, 0, now, "asked"), roots(current), asked(hour), open, rec(current, nil, 0, now, "asked"), 0},
+		{"the bundle still has one that the last rotation ended", rec(current, nil, 0, now, "asked"), roots(old, current), asked(hour), none, rec(current, nil, 0, now, "asked"), 0},
+		{"a rotation under way", rec(current, roots(old), 2*hour, now.Add(-hour), "asked"), roots(old, current), asked(hour), none, rec(current, roots(old), 2*hour, now.Add(-hour), "asked"), 0},
+		{"a grace that is over", rec(current, roots(old), hour, now.Add(-hour), "asked"), roots(old, current), nil, open, rec(current, nil, hour, now.Add(-hour), "asked"), 0},
+		{"a grace that is over before every API server has the new one, to which no link leads", rec(current, roots(old), 0, now.Add(-hour), "asked"), roots(old, current), nil, requestFacts{open: true}, rec(current, roots(old), 0, now.Add(-hour), "asked"), 0},
+		{"a grace of 0 before the bundle has the new one", rec(current, roots(old), 0, now.Add(-hour), "asked"), roots(old), nil, open, rec(current, roots(old), 0, now.Add(-hour), "asked"), 0},
+		{"two of them were lost", rec(current, roots(oldest, old), longest, now.Add(-hour)), roots(oldest, old, current), nil, taken, rec(current, roots(old), longest, now.Add(-hour)), 0},
+		{"a copy from before the rotation under way", rec(old, nil, 0, now.Add(-hour), "asked"), roots(old, current), nil, none, rec(old, roots(current), longest, now), 0},
+		{"a copy from before the last rotation", rec(old, nil, 0, now.Add(-hour), "asked"), roots(current), nil, none, rec(next, roots(current), longest, now), 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := c.rec.requestStep(c.told, c.wish, named, now, func(set) (*certs.Certificate, error) { return next, nil })
+			got, err := c.rec.requestStep(c.told, c.wish, c.facts, now, func(set) (*certs.Certificate, error) { return next, nil })
 			if err != nil {
 				t.Fatal(err)
 			}

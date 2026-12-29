@@ -45,7 +45,7 @@ The next client CA signs once `<cp>-client-ca` has held it for five minutes, the
 
 ## Rejected
 
-- **Trusting the new CA before it signs**, as [Gardener](https://github.com/gardener/gardener/blob/v1.155.4/docs/usage/shoot-operations/shoot_credentials_rotation.md?plain=1#L152-L160) does in stages.
+- **Trusting the new CA before it signs**, as [Gardener](https://github.com/gardener/gardener/blob/v1.155.4/docs/usage/shoot-operations/shoot_credentials_rotation.md?plain=1#L152-L160) does in stages with its server certificates.
   It needs a second place for the new CA, and a crash between two stages leaves a half of one.
 - **A link to every CA there has been:** each certificate would grow with each rotation.
   Four let a party sleep through four rotations.
@@ -67,4 +67,4 @@ The next client CA signs once `<cp>-client-ca` has held it for five minutes, the
 
 - `internal/controller/pki/rule.go` — the rule, and `clientwalk_test.go`, which has it meet every order of two or three events.
 - `clusterca.go`, `clientca.go`, `signer.go` and `requestca.go` beside it — what each adds.
-- `test/e2e/rotation_nightly_test.go` — a rotation of each under two nodes, every night.
+- `test/e2e/rotation_nightly_test.go` — each under two nodes.

@@ -729,6 +729,12 @@ func TestBeforeTheFirstEtcdANewClusterCAStandsAlone(t *testing.T) {
 			if issued := answered.Answer.ClusterCAIssued; clock.Now().Sub(issued).Abs() > time.Second {
 				t.Errorf("the run answers that the cluster CA is of %s, want %s", issued, clock.Now())
 			}
+			next := newRotation(t, cp, "next", 0, ofClusterCA, withoutGrace)
+			begins()
+			if uids := uidsOn(readClusterCAs(t, cp).key); !slices.Equal(uids, []types.UID{o.UID}) {
+				t.Errorf("before the first object is Completed dev-cakey-cluster names %v, want that one alone", uids)
+			}
+			expectRotation(t, next, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
 			reportClusterCATaken(t, cp)
 			reconcileOnce(t, r, cp)
 			expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
@@ -752,6 +758,7 @@ func TestARotationOfTheClusterCASaysWhatKeepsTheTenantFromTheBundle(t *testing.T
 		}
 		return answered
 	}
+	next := newRotation(t, cp, "next", 0, ofClusterCA)
 	restarted := clock.Now()
 	says("before the controller manager has restarted for the bundle", pki.Seen{RolledOut: restarted.Add(-time.Hour)}, tenantBehind)
 	reportComponents(t, cp, map[string]any{"apiServer": map[string]any{"version": "v1.38.1"}, "controllerManager": map[string]any{"restartTime": bundleStamp(t, cp)}})
@@ -764,6 +771,7 @@ func TestARotationOfTheClusterCASaysWhatKeepsTheTenantFromTheBundle(t *testing.T
 		"type": lodiav1alpha1.ConditionControllerManagerHeld, "status": "True", "reason": lodiav1alpha1.ReasonHeld, "message": "", "lastTransitionTime": stampOf(clock.Now()),
 	}}})
 	says("while the controller manager is held", pki.Seen{RolledOut: restarted}, "; its kube-root-ca.crt waits for the controller manager, which is held: ControllerManagerHeld of ControlPlane dev says why")
+	expectRotation(t, next, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
 }
 
 func TestCertificatesReadyNamesEachRotationThatNoObjectDrives(t *testing.T) {

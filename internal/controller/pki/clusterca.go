@@ -29,6 +29,8 @@ const (
 )
 
 type clusterFacts struct {
+	// open is the queue's.
+	open bool
 	// first says that the ControlPlane has had no Etcd yet, so that no node and no kubeconfig trusts a CA of it.
 	first bool
 	// written says that the kubeconfigs of the components hold what the bundle holds, and taken that the tenant does.
@@ -39,7 +41,7 @@ type clusterFacts struct {
 
 func (rec record) clusterStep(told set, w *wish, f clusterFacts, now time.Time, issue func(there set) (*certs.Certificate, error)) (record, error) {
 	if f.first {
-		if w == nil || rec.own == nil && !w.anew {
+		if !rec.clusterStarts(told, w, f) {
 			return rec, nil
 		}
 		next, err := issue(rec.trusted().with(told...))
@@ -47,7 +49,7 @@ func (rec record) clusterStep(told set, w *wish, f clusterFacts, now time.Time, 
 	}
 	behind := len(rec.replaced) > 0 && len(told) > 0 && !told.has(rec.own.Cert)
 	rec = rec.beside(told)
-	if w != nil && (rec.own != nil || w.anew) && rec.starts(told) {
+	if rec.clusterStarts(told, w, f) {
 		begun, err := rec.begin(*w, told, issue)
 		if err == nil && begun.clusterSigns(told, now) {
 			begun.grace = nil
@@ -69,6 +71,16 @@ func (rec record) clusterStep(told set, w *wish, f clusterFacts, now time.Time, 
 		rec.grace, rec.since = shorter(rec.grace, new(clusterGrace)), now.Add(joinWithin).UTC().Truncate(time.Second)
 	}
 	return rec, nil
+}
+
+func (rec record) clusterStarts(told set, w *wish, f clusterFacts) bool {
+	switch {
+	case w == nil:
+		return false
+	case rec.own == nil:
+		return w.anew
+	}
+	return !f.open && (f.first || rec.starts(told))
 }
 
 // clusterSigns says whether the CA signs what the servers show.
@@ -178,7 +190,7 @@ func restartedFor(component lodiav1alpha1.ComponentStatus, s *corev1.Secret) boo
 // clusterCA takes the record of the cluster CA a step on, before anything that is derived from it is written.
 func (r *Part) clusterCA(ctx context.Context, t *tenant) error {
 	rec, asked := t.asks(clusterCA, lodiav1alpha1.CABundleSecret, &t.clusterQueue)
-	facts := clusterFacts{first: !t.seen.HadEtcd, written: t.clusterWritten(), taken: t.clusterTaken()}
+	facts := clusterFacts{open: t.clusterQueue.open, first: !t.seen.HadEtcd, written: t.clusterWritten(), taken: t.clusterTaken()}
 	if rec.own != nil {
 		shown := t.clusterShown(rec.own.Cert)
 		facts.shown = come(shown, t.now)
@@ -246,15 +258,15 @@ func (r *Part) applyClusterLeaf(ctx context.Context, t *tenant, l clusterLeaf) e
 func (r *Part) clusterStands(t *tenant) standing {
 	left := t.clusterRecord()
 	return standing{
-		what: "the cluster CA", left: left,
+		left:  left,
 		waits: func() rotationStatus { return t.clusterWaits(left) },
 		stalled: func(o *lodiav1alpha1.CredentialRotation) (string, string) {
 			waited := says(o, lodiav1alpha1.ReasonRotationInProgress)
 			switch told := t.clusterTold(); {
 			case left.own == nil && waited:
 				return lodiav1alpha1.ReasonRotationInProgress, t.lostRecord(clusterCA, "the cluster CA")
-			case t.seen.HadEtcd && len(told) > 0 && !left.starts(told):
-				return lodiav1alpha1.ReasonRotationInProgress, t.clusterQueue.turn(t.cp, left, "the cluster CA")
+			case t.clusterQueue.open || t.seen.HadEtcd && len(told) > 0 && !left.starts(told):
+				return lodiav1alpha1.ReasonRotationInProgress, t.clusterQueue.turn(left, "the cluster CA")
 			case waited || t.writeErr == nil:
 				return "", ""
 			}
@@ -352,7 +364,7 @@ func (t *tenant) clusterNote() string {
 		return "; the key of the old cluster CA is lost, and every node and every kubeconfig has to be replaced within a grace that has not begun, see " + lostClusterCA
 	case waits:
 		return "; the key of the old cluster CA is lost: replace every node that joined before " + rfc3339(left.since) + ", and every kubeconfig fetched before it, " + t.clusterCut(left) + ", see " + lostClusterCA
-	case t.clusterQueue.unattended(t.cp, left):
+	case t.clusterQueue.unattended(left):
 		return "; a rotation of the cluster CA that no CredentialRotation drives runs to its end"
 	}
 	return ""

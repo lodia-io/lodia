@@ -128,7 +128,7 @@ func (r *Part) applyRecord(ctx context.Context, t *tenant, ca string, rec record
 // (docs/decisions/a-new-ca-signs-at-once.md).
 func (r *Part) clientCA(ctx context.Context, t *tenant) error {
 	rec, asked := t.asks(clientCA, lodiav1alpha1.ClientCASecret, &t.clientQueue)
-	facts := clientFacts{bare: t.bare()}
+	facts := clientFacts{open: t.clientQueue.open, bare: t.bare()}
 	if rec.own != nil {
 		signed, shown := t.signed(rec.own.Cert), t.clientShown(rec.own.Cert)
 		facts.signed, facts.shown = come(signed, t.now), come(shown, t.now)
@@ -251,7 +251,7 @@ func (r *Part) clientStands(t *tenant) standing {
 	bundle := t.secret(lodiav1alpha1.ClientCASecret)
 	left := t.clientRecord()
 	return standing{
-		what: "the client CA", left: left,
+		left:  left,
 		waits: func() rotationStatus { return r.clientWaits(t, left) },
 		stalled: func(o *lodiav1alpha1.CredentialRotation) (string, string) {
 			// One that has waited for its turn was not made for what was lost since, and goes on waiting.
@@ -261,10 +261,10 @@ func (r *Part) clientStands(t *tenant) standing {
 				return lodiav1alpha1.ReasonRotationInProgress, "Secret " + bundle + " is gone: put it back, see " + lostKeys + ", or create another CredentialRotation with kubeletCertificates Revoke and gracePeriodSeconds 0, which cuts every node off at once"
 			case left.own == nil && waited:
 				return lodiav1alpha1.ReasonRotationInProgress, t.lostRecord(clientCA, "the client CA")
-			case (left.own == nil || t.signerWithoutBundle) && !t.bundleStored() && revokes(o) && *graceOf(o) > 0:
+			case (left.own == nil || t.signerWithoutBundle) && !t.bundleStored() && t.controlledEtcdGeneration() > 0 && revokes(o) && *graceOf(o) > 0:
 				return lodiav1alpha1.ReasonWaitingForCertificates, "Secret " + bundle + " is gone, and no node keeps its access for a grace without it: put it back, see " + lostKeys + ", or lower gracePeriodSeconds to 0, which cuts every node off at once"
-			case t.bundleStored() && !left.starts(t.told().client):
-				return lodiav1alpha1.ReasonRotationInProgress, t.clientQueue.turn(t.cp, left, "the client CA")
+			case t.bundleStored() && (t.clientQueue.open || !left.starts(t.told().client)):
+				return lodiav1alpha1.ReasonRotationInProgress, t.clientQueue.turn(left, "the client CA")
 			case waited || t.bundleStored() && t.writeErr == nil:
 				return "", ""
 			}
@@ -282,7 +282,7 @@ func (r *Part) clientWaits(t *tenant, left record) rotationStatus {
 	}
 	if !t.bundleStored() {
 		message := "Secret " + bundle + " is gone, and the rotation goes on once it is back: " + t.certificatesSay()
-		if graced && left.since.IsZero() {
+		if graced && left.since.IsZero() && t.bare() {
 			message += "; with gracePeriodSeconds 0 it goes on without, and every node is cut off at once"
 		}
 		status.ready = waiting(lodiav1alpha1.ReasonWaitingForCertificates, message)
@@ -296,12 +296,16 @@ func (r *Part) clientWaits(t *tenant, left record) rotationStatus {
 		return ", at " + rfc3339(slices.MaxFunc(times, time.Time.Compare))
 	}
 	switch {
-	case len(left.replaced) > 0 && graced && (left.since.IsZero() || !come(signs, t.now)):
+	case len(left.replaced) > 0 && graced && left.since.IsZero():
 		status.ready.Reason = lodiav1alpha1.ReasonPreparing
 		status.ready.Message = "the grace begins once the controller manager signs with the new kubelet signer" + at(signs) + ": a node that joins again before that gets a certificate which ends with the old client CA"
+	case len(left.replaced) > 0 && graced && t.now.Before(left.graceEnd()) && !come(signs, t.now):
+		// The signer's Secret has been written since, or is lost.
+		status.ready.Reason = lodiav1alpha1.ReasonPreparing
+		status.ready.Message = "the grace runs until " + rfc3339(left.graceEnd()) + ", and a node that joins again keeps its access once the controller manager is sure to sign with the new kubelet signer" + at(signs)
 	case len(left.replaced) > 0 && graced && t.now.Before(left.graceEnd()):
 		status.ready.Reason = lodiav1alpha1.ReasonPrepared
-		status.ready.Message = "the old client CA is trusted until " + rfc3339(left.graceEnd()) + ", and then " + cutOff + holdFirst + "; a lower gracePeriodSeconds ends it sooner"
+		status.ready.Message = "the old client CA is trusted until " + rfc3339(left.graceEnd()) + ", and then " + cutOff + holdFirst + "; a lower gracePeriodSeconds of an object with kubeletCertificates Revoke ends it sooner"
 	case len(left.replaced) > 0:
 		status.ready.Message = "the old client CA leaves " + bundle + " once the controller manager and Lodia's own clients use the new one" + at(signs, t.clientShown(left.own.Cert))
 		if left.revoke {

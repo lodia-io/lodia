@@ -16,7 +16,7 @@ import (
 
 type clusterWalk struct {
 	CA                    numberedCA
-	Asked, Wait           bool
+	Asked, Wait, Deleted  bool
 	Old                   caNumbers
 	Since, Quarter, Grace bool
 	Bundle, Conf, Info    caNumbers
@@ -118,7 +118,7 @@ func (s clusterWalk) full() bool {
 }
 
 func (s clusterWalk) next() clusterWalk {
-	s.Asked, s.Wait, s.Old = s.Wait, false, 0
+	s.Asked, s.Wait, s.Deleted, s.Old = s.Wait, false, false, 0
 	return s
 }
 
@@ -133,7 +133,7 @@ func (w *clusterWalker) run(s clusterWalk) *clusterStep {
 
 func (w *clusterWalker) write(s clusterWalk) *clusterStep {
 	told, now := w.told(s), w.now(s)
-	facts := clusterFacts{written: s.Bundle != 0 && s.Conf == s.Bundle, taken: s.Bundle != 0 && s.Info == s.Bundle, shown: s.shown()}
+	facts := clusterFacts{open: s.Asked && s.Old != 0 && !s.Deleted, written: s.Bundle != 0 && s.Conf == s.Bundle, taken: s.Bundle != 0 && s.Info == s.Bundle, shown: s.shown()}
 	var q *wish
 	switch {
 	case s.Asked && s.Old == 0:
@@ -280,9 +280,12 @@ func (w *clusterWalker) events(s clusterWalk, kinds string) []clusterStep {
 	case !s.Asked:
 		add("l", "A ROTATION", func(t *clusterWalk) { t.Asked = true })
 	case s.Old != 0 && w.lost(s):
-		add("n", "ANOTHER OBJECT, made after the loss", func(t *clusterWalk) { t.Wait, t.Old = false, 0 })
+		add("n", "ANOTHER OBJECT, made after the loss", func(t *clusterWalk) { t.Wait, t.Deleted, t.Old = false, false, 0 })
 	case s.Old != 0 && !s.Wait:
 		add("n", "ANOTHER OBJECT", func(t *clusterWalk) { t.Wait = true })
+	}
+	if s.Asked && s.Old != 0 && !s.Deleted && !w.lost(s) {
+		add("d", "ANOTHER OBJECT, AND THE ONE BEFORE IT IS DELETED", func(t *clusterWalk) { t.Wait, t.Deleted = true, true })
 	}
 	if !s.Joining && s.Info != 0 {
 		add("J", fmt.Sprintf("NODE 0 BEGINS TO JOIN with cluster-info %b", s.Info), func(t *clusterWalk) {
@@ -388,9 +391,9 @@ func TestNoOrderOfEventsHasANodeRefuseTheClusterCAUnlessItsOwnerWasTold(t *testi
 		events      int8
 	}{
 		{"one rotation", "l", 1},
-		{"rotations, joins and what is lost", "lnjcbfie", 4},
-		{"old copies", "lnjcomie", 4},
-		{"a join that is under way", "lncJ", 5},
+		{"rotations, joins and what is lost", "lndjcbfie", 4},
+		{"old copies", "lndjcomie", 4},
+		{"a join that is under way", "lndcJ", 5},
 		{"a copy from the middle that nobody is told any more", "lcomj", 6},
 	} {
 		t.Run(c.name, func(t *testing.T) {

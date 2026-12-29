@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -33,6 +34,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/tools/remotecommand"
 	certutil "k8s.io/client-go/util/cert"
@@ -49,6 +51,7 @@ const (
 	rotationClass  = "e2e-rotation"
 	tokenLoop      = apiLoop + "-token"
 	webStarted     = "Started HTTP server on port 8080"
+	rejoinGrace    = 2 * time.Hour
 )
 
 var outageCommands = regexp.MustCompile("(?s)\n## When the operator is down\n.*?\n```sh\n(.*?\n)```\n")
@@ -95,13 +98,16 @@ func TestCARotations(t *testing.T) {
 		requestsLeft      time.Time
 		requestsCompleted time.Time
 
-		held             *tenantAccess
 		serving          []*x509.Certificate
 		cluster          *lodiav1alpha1.CredentialRotation
 		clusterCompleted time.Time
+
+		revocation *lodiav1alpha1.CredentialRotation
+		kubelets   []*rest.Config
+		rejoined   time.Time
 	)
 	key := client.ObjectKey{Namespace: rotationTenant, Name: controlPlane}
-	f := features.New("a rotation of the client CA, of the request CA and of the cluster CA, one after another and each with no grace, on kind, under two nodes, a workload and an exec").
+	f := features.New("a rotation of the client CA, of the request CA and of the cluster CA, one after another, and one of the client CA with Revoke and a grace, on kind, under two nodes, a workload and an exec").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
 			createTenant(ctx, t, k8s, key, rotationClass)
@@ -131,7 +137,7 @@ func TestCARotations(t *testing.T) {
 			rotationPolicyInForce(ctx, t, k8s)
 			history = record(ctx, t, k8s, key)
 			recorded, trusted = time.Now(), trustStamp(ctx, t, k8s, key)
-			rotation = createRotation(ctx, t, k8s, key, "client-ca", lodiav1alpha1.RotationCredentialClientCA, nil)
+			rotation = createRotation(ctx, t, k8s, key, "client-ca", lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialClientCA})
 			started = rotation.CreationTimestamp.Time
 			rotationReads(ctx, t, k8s, rotation, lodiav1alpha1.ReasonCompleting, time.Minute)
 			renewed := asLodia(ctx, t, k8s, key)
@@ -194,9 +200,27 @@ func TestCARotations(t *testing.T) {
 			revision = apiServerRevision(ctx, t, k8s, key)
 			return ctx
 		}).
+		Assess("a CredentialRotation of the client CA with Revoke and a grace is Preparing, and goes on beside the next two", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			cp := &lodiav1alpha1.ControlPlane{}
+			if err := k8s.Get(ctx, key, cp); err != nil {
+				t.Fatal(err)
+			}
+			patch := client.MergeFrom(cp.DeepCopy())
+			cp.Spec.Health = &lodiav1alpha1.Health{HoldControllerManager: new(false)}
+			if err := k8s.Patch(ctx, cp, patch); err != nil {
+				t.Fatal(err)
+			}
+			revocation = createRotation(ctx, t, k8s, key, "kubelet-certificates", lodiav1alpha1.CredentialRotationSpec{
+				Credential:          lodiav1alpha1.RotationCredentialClientCA,
+				KubeletCertificates: lodiav1alpha1.KubeletCertificatesRevoke,
+				GracePeriodSeconds:  new(int64(rejoinGrace.Seconds())),
+			})
+			rotationReads(ctx, t, k8s, revocation, lodiav1alpha1.ReasonPreparing, time.Minute)
+			return ctx
+		}).
 		Assess("a CredentialRotation of the request CA with no grace has the old request CA leave the bundle, and the exec opened with the KubeconfigRequest's kubeconfig ends with the API server's roll, not before", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			trusted = trustStamp(ctx, t, k8s, key)
-			requests = createRotation(ctx, t, k8s, key, "request-ca", lodiav1alpha1.RotationCredentialKubeconfigRequestCA, new(int64))
+			requests = createRotation(ctx, t, k8s, key, "request-ca", lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialKubeconfigRequestCA, GracePeriodSeconds: new(int64)})
 			requestsStarted = requests.CreationTimestamp.Time
 			requestsLeft = oldCALeaves(ctx, t, k8s, key, trusted, 5*time.Minute)
 			t.Logf("the old request CA left the bundle at %s, %s after the object's creation", requestsLeft.UTC().Format(time.RFC3339), requestsLeft.Sub(requestsStarted))
@@ -222,35 +246,88 @@ func TestCARotations(t *testing.T) {
 			if got := apiServerRevision(ctx, t, k8s, key); got != revision+1 {
 				t.Errorf("the API server's Deployment went from revision %d to %d through the rotation of the request CA, want one roll", revision, got)
 			}
-			held = openTenant(ctx, t, k8s, key)
-			holdsTheBundleAlone(ctx, t, k8s, key, held)
+			person = openTenant(ctx, t, k8s, key)
+			holdsTheBundleAlone(ctx, t, k8s, key, person)
 			return ctx
 		}).
 		Assess("a CredentialRotation of the cluster CA is Completed: both nodes stayed Ready, the pod lost no request, the tunnel carries logs, and a kubeconfig from before still works", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			for i := range loops {
-				loops[i].api = kubernetes.NewForConfigOrDie(held.cfg)
+				loops[i].api = kubernetes.NewForConfigOrDie(person.cfg)
 			}
 			before = readLoops(ctx, t, "the loop's counts are read before the rotation of the cluster CA", loops)
 			serving = servingChain(ctx, t, k8s, key)
-			cluster = createRotation(ctx, t, k8s, key, "cluster-ca", lodiav1alpha1.RotationCredentialClusterCA, new(int64))
+			cluster = createRotation(ctx, t, k8s, key, "cluster-ca", lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialClusterCA})
 			rotationReads(ctx, t, k8s, cluster, lodiav1alpha1.ReasonCompleted, 40*time.Minute)
 			clusterCompleted = time.Now()
-			stayedReady(ctx, t, held, nodes, cluster.CreationTimestamp.Time)
+			stayedReady(ctx, t, person, nodes, cluster.CreationTimestamp.Time)
 			after, logs := readLoopsPast(ctx, t, clusterCompleted, loops)
 			checkLoops(t, loops, before, after, logs)
-			logsComeThroughTheTunnel(ctx, t, held, web)
+			logsComeThroughTheTunnel(ctx, t, person, web)
 			return ctx
 		}).
 		Assess("whoever trusts what Lodia hands out now refuses the API server's certificate from before, and whoever trusts the old cluster CA accepts the new one", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			now, chain := openTenant(ctx, t, k8s, key), servingChain(ctx, t, k8s, key)
-			if err := verifies(t, now.cfg.CAData, serving); err == nil {
+			held, chain := person, servingChain(ctx, t, k8s, key)
+			person = openTenant(ctx, t, k8s, key)
+			if err := verifies(t, person.cfg.CAData, serving); err == nil {
 				t.Error("a kubeconfig from after the rotation accepts a certificate of the old cluster CA")
 			}
-			for name, trusted := range map[string][]byte{"before": held.cfg.CAData, "after": now.cfg.CAData} {
+			for name, trusted := range map[string][]byte{"before": held.cfg.CAData, "after": person.cfg.CAData} {
 				if err := verifies(t, trusted, chain); err != nil {
 					t.Errorf("a kubeconfig from %s the rotation refuses the API server's certificate: %v", name, err)
 				}
 			}
+			return ctx
+		}).
+		Assess("Prepared: a node joins again within the grace of the Revoke, as the guide says it, and the API server answers the certificates of both nodes", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			rotationReads(ctx, t, k8s, revocation, lodiav1alpha1.ReasonPrepared, 20*time.Minute)
+			staying := nodes[1]
+			out, err := docker(ctx, "exec", staying, "kubeadm", "reset", "--force")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("kubeadm reset on %s:\n%s", staying, out)
+			if err := person.client.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: staying}}); err != nil {
+				t.Fatal(err)
+			}
+			kubeadmJoin(ctx, t, k8s, key, person, bootstrapToken(ctx, t, person.client), staying)
+			waitForNode(ctx, t, person, staying)
+			for _, node := range nodes {
+				kubelet := asKubelet(ctx, t, person, node)
+				if err := readsItsNode(ctx, kubelet, node); err != nil {
+					t.Errorf("in the grace the certificate of %s is answered %v", node, err)
+				}
+				kubelets = append(kubelets, kubelet)
+			}
+			rejoined = time.Now()
+			return ctx
+		}).
+		Assess("Completed once gracePeriodSeconds is 0: the API server refuses the node that did not join again, which is not Ready any more, and answers the other, which stayed Ready", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			patch := client.MergeFrom(revocation.DeepCopy())
+			revocation.Spec.GracePeriodSeconds = new(int64)
+			if err := k8s.Patch(ctx, revocation, patch); err != nil {
+				t.Fatal(err)
+			}
+			rotationReads(ctx, t, k8s, revocation, lodiav1alpha1.ReasonCompleted, 15*time.Minute)
+			cutOff, staying := nodes[0], nodes[1]
+			if err := readsItsNode(ctx, kubelets[0], cutOff); !apierrors.IsUnauthorized(err) {
+				t.Errorf("after the grace the certificate of %s is answered %v, want 401 Unauthorized", cutOff, err)
+			}
+			if err := readsItsNode(ctx, kubelets[1], staying); err != nil {
+				t.Errorf("after the grace the certificate of %s, which joined again in it, is answered %v", staying, err)
+			}
+			until(ctx, t, 3*time.Minute, "node "+cutOff+" is not Ready any more", func(ctx context.Context) error {
+				node := &corev1.Node{}
+				if err := person.client.Get(ctx, client.ObjectKey{Name: cutOff}, node); err != nil {
+					return err
+				}
+				if slices.ContainsFunc(node.Status.Conditions, func(c corev1.NodeCondition) bool {
+					return c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue
+				}) {
+					return errors.New("it is still Ready")
+				}
+				return nil
+			})
+			stayedReady(ctx, t, person, nodes[1:], rejoined)
 			return ctx
 		}).
 		Teardown(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -415,20 +492,33 @@ func signedByTheRunbook(ctx context.Context, t *testing.T, cfg *envconf.Config, 
 	return connect(t, kubeconfig)
 }
 
-func createRotation(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey, name string, credential lodiav1alpha1.RotationCredential, grace *int64) *lodiav1alpha1.CredentialRotation {
+func createRotation(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey, name string, spec lodiav1alpha1.CredentialRotationSpec) *lodiav1alpha1.CredentialRotation {
 	t.Helper()
-	rotation := &lodiav1alpha1.CredentialRotation{
-		ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: name},
-		Spec: lodiav1alpha1.CredentialRotationSpec{
-			ControlPlaneRef:    lodiav1alpha1.LocalReference{Name: key.Name},
-			Credential:         credential,
-			RequestedBy:        whoAmI(ctx, t, k8s),
-			GracePeriodSeconds: grace,
-		},
-	}
+	spec.ControlPlaneRef, spec.RequestedBy = lodiav1alpha1.LocalReference{Name: key.Name}, whoAmI(ctx, t, k8s)
+	rotation := &lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: name}, Spec: spec}
 	create(ctx, t, k8s, rotation)
-	t.Logf("CredentialRotation %s/%s asks, as %s, for the %s of ControlPlane %s to be replaced", rotation.Namespace, rotation.Name, rotation.Spec.RequestedBy, credential, key.Name)
+	t.Logf("CredentialRotation %s/%s asks, as %s, for the %s of ControlPlane %s to be replaced", rotation.Namespace, rotation.Name, rotation.Spec.RequestedBy, spec.Credential, key.Name)
 	return rotation
+}
+
+func asKubelet(ctx context.Context, t *testing.T, access *tenantAccess, node string) *rest.Config {
+	t.Helper()
+	both, err := dockerStdout(ctx, "exec", node, "cat", "/var/lib/kubelet/pki/kubelet-client-current.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := rest.AnonymousClientConfig(access.cfg)
+	cfg.CertData, cfg.KeyData = []byte(both), []byte(both)
+	return cfg
+}
+
+func readsItsNode(ctx context.Context, kubelet *rest.Config, node string) error {
+	c, err := kubernetes.NewForConfig(kubelet)
+	if err != nil {
+		return err
+	}
+	_, err = c.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
+	return err
 }
 
 func trustStamp(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey) time.Time {

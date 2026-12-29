@@ -79,7 +79,6 @@ func TestARotationEndsOnlyByTheReportOfTheBundleWithoutTheOldCA(t *testing.T) {
 				cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev"}}
 				cp.Status.Addons = c.addons
 				tn := newTenant(cp, now)
-				tn.cas[clientCA] = client
 				tn.existing["dev-client-ca"] = &corev1.Secret{
 					ObjectMeta: metav1.ObjectMeta{Name: "dev-client-ca", Annotations: map[string]string{lodiav1alpha1.RestartTimeAnnotation: stamp.Format(time.RFC3339)}},
 					Data:       map[string][]byte{lodiav1alpha1.CACertKey: pem},
@@ -106,17 +105,58 @@ func trustLostAt(stamp time.Time) *lodiav1alpha1.AddonsStatus {
 	return &lodiav1alpha1.AddonsStatus{TrustTime: &metav1.Time{Time: stamp}}
 }
 
-func TestTheLineOfARotationsConditionNamesTheRotation(t *testing.T) {
+func partOver(t *testing.T, objects ...client.Object) *Part {
+	t.Helper()
 	scheme := runtime.NewScheme()
 	if err := lodiav1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	o := &lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "rotate", UID: "rotation-uid"}}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(o).WithStatusSubresource(o).Build()
-	if err := c.Get(t.Context(), client.ObjectKeyFromObject(o), o); err != nil {
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(&lodiav1alpha1.CredentialRotation{}).Build()
+	return &Part{Client: c, Clock: clock.RealClock{}, Events: events.NewFakeRecorder(len(objects))}
+}
+
+func TestEachObjectOfAControlPlaneThatIsGoneIsToldOnceUnlessItIsCompleted(t *testing.T) {
+	key := client.ObjectKey{Namespace: "team-b", Name: "dev"}
+	var objects []client.Object
+	for _, reason := range []string{"", lodiav1alpha1.ReasonRotationInProgress, lodiav1alpha1.ReasonPrepared, lodiav1alpha1.ReasonControlPlaneNotFound, lodiav1alpha1.ReasonCompleted} {
+		o := &lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: "says-" + strings.ToLower(reason), UID: types.UID("gone-" + reason)}}
+		o.Spec.ControlPlaneRef.Name = key.Name
+		if reason != "" {
+			c := waiting(reason, "")
+			if c.Type = lodiav1alpha1.ConditionReady; reason == lodiav1alpha1.ReasonCompleted {
+				c.Status = metav1.ConditionTrue
+			}
+			o.Status.Conditions = []metav1.Condition{c}
+		}
+		objects = append(objects, o)
+	}
+	r := partOver(t, objects...)
+	untold := func() []lodiav1alpha1.CredentialRotation {
+		t.Helper()
+		left, err := r.Untold(t.Context(), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return left
+	}
+	left := untold()
+	if len(left) != 3 {
+		t.Errorf("%d objects have not been told, want 3: %+v", len(left), left)
+	}
+	if err := r.Tell(t.Context(), key, left); err != nil {
 		t.Fatal(err)
 	}
-	r := &Part{Client: c, Clock: clock.RealClock{}, Events: events.NewFakeRecorder(1)}
+	if left := untold(); len(left) != 0 {
+		t.Errorf("%d objects have still not been told: %+v", len(left), left)
+	}
+}
+
+func TestTheLineOfARotationsConditionNamesTheRotation(t *testing.T) {
+	o := &lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "rotate", UID: "rotation-uid"}}
+	r := partOver(t, o)
+	if err := r.Get(t.Context(), client.ObjectKeyFromObject(o), o); err != nil {
+		t.Fatal(err)
+	}
 	var lines []string
 	ctx := logf.IntoContext(t.Context(), funcr.New(func(_, args string) { lines = append(lines, args) }, funcr.Options{}))
 	if err := r.applyRotation(ctx, o, rotationStatus{ready: waiting(lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane dev in this namespace")}); err != nil {

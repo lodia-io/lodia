@@ -60,8 +60,7 @@ func of(objects []lodiav1alpha1.CredentialRotation, credential lodiav1alpha1.Rot
 	})
 }
 
-// bundleStored is asked before a rotation starts and before the old client CA leaves: the bundle is the one record of what the API servers trust
-// (docs/decisions/lost-keys-are-put-back.md).
+// The bundle is the one record of what the API servers trust (docs/decisions/lost-keys-are-put-back.md).
 func (t *tenant) bundleStored() bool {
 	return isStored(t.existing[t.secret(lodiav1alpha1.ClientCASecret)])
 }
@@ -122,16 +121,16 @@ type queue struct {
 	unenforced map[types.UID]string
 	// wish is what those that wait ask for, and nil while none does.
 	wish *wish
-	// lowest is the shortest grace that one of them, or of those under way, names.
+	// lowest is the shortest grace that one of them, or of the open ones, names.
 	lowest *int64
-	// named are those of the record that are not Completed yet.
-	named []types.UID
+	// open says that one of those that the record names is neither Completed nor refused, so that no other rotation begins.
+	open bool
 }
 
 func (r *Part) readQueue(ctx context.Context, t *tenant, rec record, credential lodiav1alpha1.RotationCredential, objects []lodiav1alpha1.CredentialRotation) (queue, error) {
 	q := queue{objects: of(objects, credential), unenforced: map[types.UID]string{}}
 	waits := func(o lodiav1alpha1.CredentialRotation) bool {
-		return !final(&o, t.cp) && !marked(&o) && !slices.Contains(rec.uids, o.UID)
+		return !final(&o, t.cp) && !marked(&o) && !rec.names(o)
 	}
 	if slices.ContainsFunc(q.objects, waits) {
 		// Listed live, since a rotation that has started cannot be undone.
@@ -141,7 +140,7 @@ func (r *Part) readQueue(ctx context.Context, t *tenant, rec record, credential 
 		}
 		q.objects = of(live, credential)
 	}
-	var named, waiting []*lodiav1alpha1.CredentialRotation
+	var waiting []*lodiav1alpha1.CredentialRotation
 	for i := range q.objects {
 		o := &q.objects[i]
 		switch {
@@ -155,41 +154,41 @@ func (r *Part) readQueue(ctx context.Context, t *tenant, rec record, credential 
 				continue
 			}
 			waiting = append(waiting, o)
-		case !final(o, t.cp) && slices.Contains(rec.uids, o.UID):
-			named = append(named, o)
+			if credential == lodiav1alpha1.RotationCredentialClusterCA {
+				continue
+			}
+		case !final(o, t.cp) && rec.names(*o):
+			q.open = true
+		default:
+			continue
 		}
+		q.lowest = shorter(q.lowest, o.Spec.GracePeriodSeconds)
 	}
-	q.ask(named, waiting)
+	if q.wish = ask(waiting); q.wish.blind(t.told().client) {
+		q.wish = ask(slices.DeleteFunc(waiting, revokes))
+	}
+	// The grace of a lost cluster CA is for nodes that are not replaced yet, so the object under way names it as long as it is there.
+	if credential == lodiav1alpha1.RotationCredentialClusterCA && !q.open && q.wish != nil && *q.wish.grace == 0 {
+		q.lowest = q.wish.grace
+	}
 	return q, nil
 }
 
 // ask has one first write serve every object that waits, with the strictest kubeletCertificates and the shortest grace among them.
-// It also names the objects before them that are not Completed yet.
-func (q *queue) ask(named, waiting []*lodiav1alpha1.CredentialRotation) {
-	for _, o := range named {
-		q.named = append(q.named, o.UID)
-		// One that is Completing has had its grace: the rotation under way is of others.
-		if !says(o, lodiav1alpha1.ReasonCompleting) {
-			q.lowest = shorter(q.lowest, graceOf(o))
-		}
-	}
+func ask(waiting []*lodiav1alpha1.CredentialRotation) *wish {
 	if len(waiting) == 0 {
-		return
+		return nil
 	}
-	q.wish = &wish{}
+	w := &wish{}
 	for _, o := range waiting {
 		grace, revoke, anew := graceOf(o), revokes(o), !says(o, lodiav1alpha1.ReasonRotationInProgress)
-		q.wish.uids = append(q.wish.uids, o.UID)
-		q.wish.revoke = q.wish.revoke || revoke
-		q.wish.grace = shorter(q.wish.grace, grace)
-		q.wish.anew = q.wish.anew || anew
-		q.wish.anewAtOnce = q.wish.anewAtOnce || anew && revoke && *grace == 0
+		w.uids = append(w.uids, o.UID)
+		w.revoke = w.revoke || revoke
+		w.grace = shorter(w.grace, grace)
+		w.anew = w.anew || anew
+		w.anewAtOnce = w.anewAtOnce || anew && revoke && *grace == 0
 	}
-	// The grace of a lost cluster CA is for nodes that are not replaced yet, so the object under way names it as long as it is there.
-	if waiting[0].Spec.Credential != lodiav1alpha1.RotationCredentialClusterCA || len(named) == 0 && *q.wish.grace == 0 {
-		q.lowest = shorter(q.lowest, q.wish.grace)
-	}
-	q.wish.uids = append(q.wish.uids, q.named...)
+	return w
 }
 
 func says(o *lodiav1alpha1.CredentialRotation, reason string) bool {
@@ -223,8 +222,6 @@ func shorter(a, b *int64) *int64 {
 
 // standing is how a credential stands after a run, by the Secrets as the run leaves them: what a failed write would have changed does not count.
 type standing struct {
-	// what names the credential in a message.
-	what string
 	left record
 	// waits is what an object that the record names waits for, and stalled why one that it does not name has not started, empty where the next run starts it.
 	waits   func() rotationStatus
@@ -257,15 +254,12 @@ func (r *Part) reportQueue(ctx context.Context, t *tenant, q *queue, s standing)
 func (q *queue) verdict(cp *lodiav1alpha1.ControlPlane, s standing, o *lodiav1alpha1.CredentialRotation) (status *rotationStatus, mark bool) {
 	answer := func(reason, message string) *rotationStatus { return &rotationStatus{ready: waiting(reason, message)} }
 	switch copied := o.Annotations[lodiav1alpha1.DecidedUIDAnnotation]; {
-	case final(o, nil), predates(o, cp) && marked(o) && says(o, lodiav1alpha1.ReasonControlPlaneNotFound):
+	case final(o, nil):
 		return nil, false
 	case predates(o, cp):
 		return answer(lodiav1alpha1.ReasonControlPlaneNotFound, "ControlPlane "+cp.Name+" was created at "+rfc3339(cp.CreationTimestamp.Time)+", after this object, so this object rotates nothing: create another if a credential of this ControlPlane has to be rotated"), true
-	case slices.Contains(s.left.uids, o.UID):
+	case s.left.names(*o):
 		waits := s.waits()
-		if reason := waits.ready.Reason; says(o, lodiav1alpha1.ReasonCompleting) && (reason == lodiav1alpha1.ReasonPreparing || reason == lodiav1alpha1.ReasonPrepared) {
-			waits.ready = waiting(lodiav1alpha1.ReasonCompleting, "another rotation of "+s.what+" has started before every API server had restarted for this one, and this object is Completed together with that")
-		}
 		return &waits, true
 	case q.unenforced[o.UID] != "":
 		return answer(lodiav1alpha1.ReasonPolicyNotEnforced, "Lodia cannot tell whether the admission policy "+lodiav1alpha1.CredentialRotationPolicy+" checked this object: "+q.unenforced[o.UID]+"; nothing is rotated for it, create another object once the policy is in place"), true
@@ -273,7 +267,7 @@ func (q *queue) verdict(cp *lodiav1alpha1.ControlPlane, s standing, o *lodiav1al
 		// Mostly the copy of a finished rotation, as a restore of the management cluster makes it.
 		return answer(lodiav1alpha1.ReasonRecordLost, "this object is a copy of one that Lodia has acted on already (UID "+copied+"), so it rotates nothing: create another only if the credential still has to be rotated"), false
 	case marked(o):
-		return answer(lodiav1alpha1.ReasonRecordLost, "Lodia has already acted on this object, and no Secret records its rotation any more, so it rotates nothing more: create another if the credential still has to be rotated"), false
+		return answer(lodiav1alpha1.ReasonRecordLost, "Lodia has already acted on this object or refused it, and no Secret records a rotation for it, so it rotates nothing more: create another if the credential still has to be rotated"), false
 	}
 	reason, message := s.stalled(o)
 	if reason == "" {
@@ -283,24 +277,20 @@ func (q *queue) verdict(cp *lodiav1alpha1.ControlPlane, s standing, o *lodiav1al
 }
 
 // turn is what an object says that waits for the end of the rotation under way.
-func (q *queue) turn(cp *lodiav1alpha1.ControlPlane, rec record, what string) string {
+func (q *queue) turn(rec record, what string) string {
 	message := "a rotation of " + what + " is under way, which no CredentialRotation asks for"
-	if i := slices.IndexFunc(q.objects, func(o lodiav1alpha1.CredentialRotation) bool {
-		return slices.Contains(rec.uids, o.UID) && !final(&o, cp)
-	}); i >= 0 {
+	if i := slices.IndexFunc(q.objects, rec.names); i >= 0 {
 		message = "CredentialRotation " + q.objects[i].Name + " is rotating " + what
 	}
-	if len(rec.replaced) > 0 && rec.grace != nil && !rec.since.IsZero() {
+	if !rec.since.IsZero() {
 		message += ", with a grace until " + rfc3339(rec.graceEnd())
 	}
 	return message + "; the rotation for this object starts by itself after that"
 }
 
 // unattended says whether the rotation under way has no object that is left.
-func (q *queue) unattended(cp *lodiav1alpha1.ControlPlane, rec record) bool {
-	return len(rec.replaced) > 0 && len(rec.uids) > 0 && !slices.ContainsFunc(q.objects, func(o lodiav1alpha1.CredentialRotation) bool {
-		return slices.Contains(rec.uids, o.UID) && !final(&o, cp)
-	})
+func (q *queue) unattended(rec record) bool {
+	return len(rec.replaced) > 0 && len(rec.uids) > 0 && !slices.ContainsFunc(q.objects, rec.names)
 }
 
 func (t *tenant) lostRecord(ca, what string) string {
@@ -362,7 +352,8 @@ func (r *Part) waitRotations(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 	var errs []error
 	for i := range objects {
 		// One that waits for its turn goes on saying so, for that tells that it was not made for what is lost since.
-		if o := &objects[i]; !final(o, cp) && (reason == lodiav1alpha1.ReasonControlPlaneNotFound || !says(o, lodiav1alpha1.ReasonRotationInProgress)) {
+		// One that says RecordLost rotates nothing after the pause either.
+		if o := &objects[i]; !final(o, cp) && (reason == lodiav1alpha1.ReasonControlPlaneNotFound || !says(o, lodiav1alpha1.ReasonRotationInProgress) && !says(o, lodiav1alpha1.ReasonRecordLost)) {
 			errs = append(errs, r.applyRotation(ctx, o, rotationStatus{ready: waiting(reason, message), graceEnd: o.Status.GraceEndTime}))
 		}
 	}
@@ -373,8 +364,7 @@ func (r *Part) waitRotations(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 func (r *Part) Untold(ctx context.Context, key client.ObjectKey) ([]lodiav1alpha1.CredentialRotation, error) {
 	objects, err := rotationsIn(ctx, r.Client, key.Namespace, key.Name)
 	return slices.DeleteFunc(objects, func(o lodiav1alpha1.CredentialRotation) bool {
-		ready := meta.FindStatusCondition(o.Status.Conditions, lodiav1alpha1.ConditionReady)
-		return final(&o, nil) || ready != nil && ready.Reason == lodiav1alpha1.ReasonControlPlaneNotFound
+		return final(&o, nil) || says(&o, lodiav1alpha1.ReasonControlPlaneNotFound)
 	}), err
 }
 
@@ -385,13 +375,16 @@ func (r *Part) Tell(ctx context.Context, key client.ObjectKey, untold []lodiav1a
 
 func (t *tenant) rotationNote() string {
 	note := t.clusterNote()
-	if left := t.clientRecord(); t.clientQueue.unattended(t.cp, left) {
+	if left := t.clientRecord(); t.clientQueue.unattended(left) {
 		note += "; a rotation of the client CA that no CredentialRotation drives runs to its end"
 		if left.revoke {
+			if t.now.Before(left.graceEnd()) {
+				note += ", at " + rfc3339(left.graceEnd())
+			}
 			note += ", and then " + cutOff + holdFirst
 		}
 	}
-	if t.requestQueue.unattended(t.cp, t.requestRecord()) {
+	if t.requestQueue.unattended(t.requestRecord()) {
 		note += "; a rotation of the request CA that no CredentialRotation drives runs to its end"
 	}
 	return note

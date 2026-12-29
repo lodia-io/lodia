@@ -118,10 +118,17 @@ func TestAnObjectWaitsForTheRotationUnderWayAndStartsByItself(t *testing.T) {
 	if got := expectRotation(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared).Status.GraceEndTime; !got.Time.Equal(since.Add(30 * time.Minute)) {
 		t.Errorf("beside an object that waits with a grace of half an hour the grace under way ends at %s, want %s", got, since.Add(30*time.Minute))
 	}
+	const undriven = "a rotation of the client CA that no CredentialRotation drives"
+	if message := certificatesReady(t, cp).Message; strings.Contains(message, undriven) {
+		t.Errorf("while its object is there CertificatesReady says %q", message)
+	}
 	if err := k8s.Delete(t.Context(), first); err != nil {
 		t.Fatal(err)
 	}
 	reconcileOnce(t, r, cp)
+	if message := certificatesReady(t, cp).Message; !strings.Contains(message, undriven) {
+		t.Errorf("beside objects that wait alone CertificatesReady says %q, want %q in it", message, undriven)
+	}
 	expectWaits(third, "a rotation of the client CA is under way, which no CredentialRotation asks for, with a grace until "+stampOf(since.Add(30*time.Minute)))
 	clock.SetTime(since.Add(30 * time.Minute))
 	reconcileOnce(t, r, cp)
@@ -141,39 +148,98 @@ func TestAnObjectWaitsForTheRotationUnderWayAndStartsByItself(t *testing.T) {
 	expectMarked(t, second)
 }
 
-func TestAnObjectWhoseRestartIsOwedIsCompletedWithTheNextRotation(t *testing.T) {
-	cp, r, clock := rotatingTenant(t, "queue-carried")
-	first := newRotation(t, cp, "first", 0, revoking)
-	begun(t, r, clock, cp, first)
-	handedOver(t, r, clock, cp)
-	drained(t, r, clock, cp)
-	expectRotation(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
-	next := newRotation(t, cp, "next", 3600, revoking)
-	clock.SetTime(time.Now())
-	reconcileOnce(t, r, cp)
-	key := secretOf(t, cp, "dev-cakey-client")
-	if uids := uidsOn(key); !slices.Contains(uids, first.UID) || !slices.Contains(uids, next.UID) || string(key.Data["rotation-grace-seconds"]) != "3600" {
-		t.Fatalf("dev-cakey-client names %v with a grace of %s, want both objects and that of the next one", uids, key.Data["rotation-grace-seconds"])
+func TestARotationWhoseObjectIsDeletedIsToldWithTheCertificates(t *testing.T) {
+	for _, c := range []struct {
+		name, what string
+		change     func(*lodiav1alpha1.CredentialRotationSpec)
+	}{
+		{"client-ca", "the client CA", func(*lodiav1alpha1.CredentialRotationSpec) {}},
+		{"request-ca", "the request CA", ofRequestCA},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			cp, r, clock := rotatingTenant(t, "queue-deleted-"+c.name)
+			o := newRotation(t, cp, "rotate", 3600, c.change)
+			pass(t, r, clock, cp)
+			if err := k8s.Delete(t.Context(), o); err != nil {
+				t.Fatal(err)
+			}
+			pass(t, r, clock, cp)
+			want := "every certificate verifies and is valid beyond its renewal time; a rotation of " + c.what + " that no CredentialRotation drives runs to its end"
+			if message := certificatesReady(t, cp).Message; message != want {
+				t.Errorf("CertificatesReady says %q, want %q", message, want)
+			}
+		})
 	}
-	for range 2 {
-		pass(t, r, clock, cp)
-		if got := string(secretOf(t, cp, "dev-cakey-client").Data["rotation-grace-seconds"]); got != "3600" {
-			t.Errorf("the grace of an ended rotation left the next one %s", got)
-		}
-		want := "another rotation of the client CA has started before every API server had restarted for this one, and this object is Completed together with that"
-		if message := readyMessage(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != want {
-			t.Errorf("Completing says %q, want %q", message, want)
-		}
-		expectRotation(t, next, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
+}
+
+func TestTheNextRotationBeginsInThePassAfterTheOneBeforeItIsOver(t *testing.T) {
+	type tenant struct {
+		*remembered
+		first *lodiav1alpha1.CredentialRotation
 	}
-	handedOver(t, r, clock, cp)
-	since := sinceOn(t, drained(t, r, clock, cp).key)
-	clock.SetTime(since.Add(time.Hour))
-	reconcileOnce(t, r, cp)
-	reportTrustLost(t, cp)
-	reconcileOnce(t, r, cp)
-	for _, o := range []*lodiav1alpha1.CredentialRotation{first, next} {
-		expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
+	const completed = "nothing trusts the old client CA or its kubelet signers: " + cutOff + ", see " + joinAgain
+	completes := func(t *testing.T, k tenant) {
+		t.Helper()
+		reportTrustLost(t, k.cp)
+		if answered := k.pass(t); answered.Err != nil || !answered.Fresh {
+			t.Fatalf("the pass after Tenant's report ran: %t (%v), want a run", answered.Fresh, answered.Err)
+		}
+		if message := readyMessage(t, k.first, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted); message != completed {
+			t.Errorf("Completed says %q, want %q", message, completed)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		ends func(*testing.T, tenant)
+		over func(*testing.T, tenant)
+	}{
+		{"completed", func(*testing.T, tenant) {}, completes},
+		{"completed-after-a-pause", func(t *testing.T, k tenant) {
+			paused := freshControlPlane(t, k.cp)
+			paused.Spec.Paused = new(true)
+			if err := k.r.Wait(t.Context(), paused); err != nil {
+				t.Fatal(err)
+			}
+			expectRotation(t, k.first, metav1.ConditionFalse, lodiav1alpha1.ReasonPaused)
+		}, completes},
+		{"deleted", func(*testing.T, tenant) {}, func(t *testing.T, k tenant) {
+			if err := k8s.Delete(t.Context(), k.first); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			cp, r, clock := rotatingTenant(t, "queue-next-"+c.name)
+			k := tenant{&remembered{r: r, clock: clock, cp: cp}, newRotation(t, cp, "first", 600, revoking)}
+			begun(t, r, clock, cp, k.first)
+			handedOver(t, r, clock, cp)
+			since := sinceOn(t, drained(t, r, clock, cp).key)
+			next := newRotation(t, cp, "next", 604800, revoking)
+			clock.SetTime(since.Add(10 * time.Minute))
+			reconcileOnce(t, r, cp)
+			c.ends(t, k)
+			k.settle(t)
+			s := readClientCAs(t, cp)
+			if len(s.replaced) != 0 || !slices.Equal(uidsOn(s.key), []types.UID{k.first.UID}) {
+				t.Fatalf("before the API servers have restarted dev-cakey-client names %v beside %v, want the first object and no old client CA", uidsOn(s.key), subjects(s.replaced))
+			}
+			want := "CredentialRotation first is rotating the client CA, with a grace until " + stampOf(since.Add(10*time.Minute)) + "; the rotation for this object starts by itself after that"
+			if message := readyMessage(t, next, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != want {
+				t.Errorf("the next object says %q, want %q", message, want)
+			}
+
+			c.over(t, k)
+			if answered := k.pass(t); answered.Err != nil || !answered.Fresh {
+				t.Fatalf("the pass after the first object was %s ran: %t (%v), want a run", c.name, answered.Fresh, answered.Err)
+			}
+			b := readClientCAs(t, cp)
+			if b.ca.Equal(s.ca) || !slices.Equal(uidsOn(b.key), []types.UID{next.UID}) || string(b.key.Data["rotation-grace-seconds"]) != "604800" {
+				t.Errorf("dev-cakey-client holds %s for %v with a grace of %s, want a new client CA for the next object alone, with its own", b.ca.Subject.CommonName, uidsOn(b.key), b.key.Data["rotation-grace-seconds"])
+			}
+			expectRotation(t, next, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
+		})
 	}
 }
 
@@ -199,6 +265,10 @@ func TestOnlyAnObjectMadeAfterTheLossReplacesALostClientCA(t *testing.T) {
 	if secretsOf(t, cp)["dev-cakey-client"] != nil {
 		t.Fatal("an object from before the loss replaced the client CA")
 	}
+	if err := r.Wait(t.Context(), paused); err != nil {
+		t.Fatal(err)
+	}
+	expectRotation(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost)
 	after := newRotation(t, cp, "after", 0)
 	pass(t, r, clock, cp)
 	s := readClientCAs(t, cp)
@@ -326,6 +396,11 @@ func TestACompletedObjectIsLeftAsItIsAndNotNamedByTheNextRotation(t *testing.T) 
 	first := newRotation(t, cp, "first", 0)
 	ended(t, r, clock, cp, first)
 	done := freshRotation(t, first).ResourceVersion
+	paused := freshControlPlane(t, cp)
+	paused.Spec.Paused = new(true)
+	if err := r.Wait(t.Context(), paused); err != nil {
+		t.Fatal(err)
+	}
 	begun(t, r, clock, cp, newRotation(t, cp, "second", 0))
 	if got := freshRotation(t, first).ResourceVersion; got != done {
 		t.Errorf("the Completed object was written again, from version %s to %s", done, got)
@@ -351,7 +426,7 @@ func TestAnObjectRestoredWithAnotherUIDOrAWipedStatusStartsNothing(t *testing.T)
 	}
 }
 
-const recordLost = "Lodia has already acted on this object, and no Secret records its rotation any more, so it rotates nothing more: create another if the credential still has to be rotated"
+const recordLost = "Lodia has already acted on this object or refused it, and no Secret records a rotation for it, so it rotates nothing more: create another if the credential still has to be rotated"
 
 func expectRecordLostOfACopy(t *testing.T, copied, decided *lodiav1alpha1.CredentialRotation) {
 	t.Helper()
@@ -465,6 +540,25 @@ func TestAStartIsDecidedOnTheObjectsAsTheAPIServerHoldsThem(t *testing.T) {
 	if !readClientCAs(t, cp).ca.Equal(ca) {
 		t.Fatal("an object the cache shows unmarked and without its final condition started a rotation")
 	}
+}
+
+func TestAnObjectFromBeforeTheFirstRunOfItsTenantWaitsForTheFirstClientCA(t *testing.T) {
+	cp := controlPlane(t, "driver-first-run")
+	publishEndpoint(t, cp)
+	r, clock := longLived(), clocktesting.NewFakePassiveClock(time.Now())
+	r.Clock, r.SignerPropagation = clock, propagation
+	o := newRotation(t, cp, "rotate", 3600, revoking)
+	r.Client = failingApply{Client: controller, secret: "dev-cakey-client"}
+	reconcileFails(t, r, cp)
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != "CertificatesReady of ControlPlane dev says what is missing" {
+		t.Errorf("while the first client CA cannot be written the object says %q", message)
+	}
+	r.Client = controller
+	pass(t, r, clock, cp)
+	if s := readClientCAs(t, cp); len(uidsOn(s.key)) != 0 || s.signer == nil {
+		t.Fatalf("the first client CA is for %v, want it for nobody, and a kubelet signer that signs", uidsOn(s.key))
+	}
+	begun(t, r, clock, cp, o)
 }
 
 func TestAnObjectOlderThanItsControlPlaneIsControlPlaneNotFoundForGood(t *testing.T) {

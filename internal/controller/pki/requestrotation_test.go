@@ -272,7 +272,7 @@ func TestARotationOfTheRequestCAWithoutAGraceIsNeverPrepared(t *testing.T) {
 	o := newRotation(t, cp, "rotate", 0, ofRequestCA)
 	clock.SetTime(startOf(old).Add(-time.Hour))
 	reconcileOnce(t, r, cp)
-	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); !strings.HasPrefix(message, "the old request CAs leave dev-client-ca next") {
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); !strings.HasPrefix(message, "the old request CAs leave dev-client-ca once every API server trusts the new one, at ") {
 		t.Errorf("Completing says %q", message)
 	}
 }
@@ -292,16 +292,19 @@ func TestAnObjectOfTheRequestCAThatWaitsLowersTheGraceAndIsNext(t *testing.T) {
 	if s := readRequestCAs(t, cp); !s.ca.Equal(b.ca) || len(s.replaced) != 0 || !slices.Equal(uidsOn(s.key), []types.UID{first.UID}) {
 		t.Fatalf("the Secret holds %s beside %v for %v, want the end of the rotation of the first object", s.ca.Subject.CommonName, subjects(s.replaced), uidsOn(s.key))
 	}
-	expectRotation(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
-	expectRotation(t, second, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
-	b = requestsBegun(t, r, clock, cp, second.UID, first.UID)
-	clock.SetTime(startOf(b.ca).Add(10 * time.Minute))
+	third := newRotation(t, cp, "third", 3600, ofRequestCA)
 	reconcileOnce(t, r, cp)
+	if uids := uidsOn(readRequestCAs(t, cp).key); !slices.Equal(uids, []types.UID{first.UID}) {
+		t.Fatalf("before every API server has restarted for the first object the Secret names %v", uids)
+	}
+	expectRotation(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
+	for _, o := range []*lodiav1alpha1.CredentialRotation{second, third} {
+		expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
+	}
 	reportTrustLost(t, cp)
 	reconcileOnce(t, r, cp)
-	for _, o := range []*lodiav1alpha1.CredentialRotation{first, second} {
-		expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
-	}
+	expectRotation(t, first, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
+	requestsBegun(t, r, clock, cp, second.UID, third.UID)
 }
 
 func TestARenewalOfTheRequestCAThatAnObjectEndsSoonerRestartsTheAPIServers(t *testing.T) {
@@ -317,19 +320,20 @@ func TestARenewalOfTheRequestCAThatAnObjectEndsSoonerRestartsTheAPIServers(t *te
 	}
 }
 
-func TestAnObjectWhoseRestartIsOwedIsCompletedWithTheRenewalOfTheRequestCA(t *testing.T) {
+func TestTheRequestCAIsRenewedOnceTheRotationBeforeItIsCompleted(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "request-rotation-renewed")
 	o := newRotation(t, cp, "rotate", 0, ofRequestCA)
 	first := requestsBegun(t, r, clock, cp, o.UID)
-	reconcileOnce(t, r, cp)
-	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
 	clock.SetTime(certs.RenewalTime(first.ca))
-	renewed := requestsBegun(t, r, clock, cp, o.UID)
-	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
-	clock.SetTime(startOf(renewed.ca).Add(certs.KubeconfigRequestLifetime + time.Hour))
 	reconcileOnce(t, r, cp)
+	reconcileOnce(t, r, cp)
+	if s := readRequestCAs(t, cp); !s.ca.Equal(first.ca) || len(s.replaced) != 0 {
+		t.Fatalf("while an object is Completing the Secret holds %s beside %v, want %s alone", s.ca.Subject.CommonName, subjects(s.replaced), first.ca.Subject.CommonName)
+	}
 	reportTrustLost(t, cp)
 	reconcileOnce(t, r, cp)
+	expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
+	requestsBegun(t, r, clock, cp)
 	expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 }
 
@@ -337,16 +341,17 @@ func TestALostRequestCAIsReplacedAtOnceAndSignsOnceEveryAPIServerTrustsIt(t *tes
 	for _, c := range []struct {
 		name  string
 		lose  func(*testing.T, *lodiav1alpha1.ControlPlane, *corev1.Secret)
-		waits bool
+		waits *int64
 	}{
-		{"deleted", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, s *corev1.Secret) { deleteSecrets(t, cp, s.Name) }, false},
+		{"deleted", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, s *corev1.Secret) { deleteSecrets(t, cp, s.Name) }, nil},
 		{"unreadable", func(t *testing.T, _ *lodiav1alpha1.ControlPlane, s *corev1.Secret) {
 			s.Data[lodiav1alpha1.TLSPrivateKeyKey] = []byte("garbage")
 			if err := k8s.Update(t.Context(), s); err != nil {
 				t.Fatal(err)
 			}
-		}, false},
-		{"deleted-beside-an-object-that-waits", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, s *corev1.Secret) { deleteSecrets(t, cp, s.Name) }, true},
+		}, nil},
+		{"deleted-beside-an-object-that-waits", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, s *corev1.Secret) { deleteSecrets(t, cp, s.Name) }, new(int64(600))},
+		{"deleted-beside-an-object-without-a-grace", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, s *corev1.Secret) { deleteSecrets(t, cp, s.Name) }, new(int64(0))},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -358,11 +363,19 @@ func TestALostRequestCAIsReplacedAtOnceAndSignsOnceEveryAPIServerTrustsIt(t *tes
 			accepted := askedFor(t, cp, clock)
 			var next *lodiav1alpha1.CredentialRotation
 			var uids []types.UID
-			if c.waits {
-				next = newRotation(t, cp, "next", 600, ofRequestCA)
+			if c.waits != nil {
+				next = newRotation(t, cp, "next", *c.waits, ofRequestCA)
 				uids = []types.UID{next.UID}
 			}
 			c.lose(t, cp, b.key)
+			if c.waits != nil && *c.waits > 0 {
+				r.Client = failingApply{Client: controller, secret: "dev-client-ca"}
+				reconcileFails(t, r, cp)
+				if message := readyMessage(t, next, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing); message != "the new request CA signs KubeconfigRequests once every API server trusts it" {
+					t.Errorf("while the bundle cannot be written Preparing says %q", message)
+				}
+				r.Client = controller
+			}
 			pass(t, r, clock, cp)
 			s := readRequestCAs(t, cp)
 			if s.ca.Equal(b.ca) || !slices.Equal(uidsOn(s.key), uids) || len(s.replaced) != 2 || !containsCert(s.replaced, old) || !containsCert(s.replaced, b.ca) || !accepted(s.bundle) {
@@ -385,18 +398,28 @@ func TestALostRequestCAIsReplacedAtOnceAndSignsOnceEveryAPIServerTrustsIt(t *tes
 			if message := meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionReady).Message; message != "waiting for every API server to trust the request CA, at "+trusted {
 				t.Errorf("the request says %q", message)
 			}
-			if c.waits {
-				if message := readyMessage(t, next, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing); message != "the new request CA signs KubeconfigRequests once every API server trusts it, at "+trusted {
-					t.Errorf("Preparing says %q", message)
+			if c.waits != nil {
+				clock.SetTime(later(time.Now(), startOf(s.ca)))
+				reconcileOnce(t, r, cp)
+				reason, want := lodiav1alpha1.ReasonPreparing, "the new request CA signs KubeconfigRequests once every API server trusts it, at "+trusted
+				if *c.waits == 0 {
+					reason, want = lodiav1alpha1.ReasonCompleting, "the old request CAs leave dev-client-ca once every API server trusts the new one, at "+trusted+", and each kubeconfig issued before "+stampOf(startOf(s.ca))+" is refused about a minute after that"
+				}
+				if message := readyMessage(t, next, metav1.ConditionFalse, reason); message != want {
+					t.Errorf("%s says %q, want %q", reason, message, want)
 				}
 			}
 			at.SetTime(taken)
 			reconcileRequest(t, signer, kr)
 			issuedChain(t, freshRequest(t, kr))
-			if c.waits {
+			if c.waits != nil {
 				clock.SetTime(taken)
 				reconcileOnce(t, r, cp)
-				expectRotation(t, next, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+				if *c.waits > 0 {
+					expectRotation(t, next, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+				} else if s := readRequestCAs(t, cp); len(s.replaced) != 0 {
+					t.Errorf("once every API server trusts the new request CA the Secret still holds %v", subjects(s.replaced))
+				}
 			}
 		})
 	}

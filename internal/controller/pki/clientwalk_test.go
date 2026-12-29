@@ -97,6 +97,7 @@ type clientWalk struct {
 	Nodes                       [2]int8
 	Asked, AskRevoke, AskAtOnce bool
 	Wait, WaitRevoke, WaitZero  bool
+	Deleted                     bool
 	Old                         caNumbers
 	OldKeys, EndKeys            uint8
 	Past                        caNumbers
@@ -317,7 +318,7 @@ func (s clientWalk) meant() uint8 {
 
 func (s clientWalk) next() clientWalk {
 	s.Asked, s.AskRevoke, s.AskAtOnce = s.Wait, s.WaitRevoke, s.WaitZero
-	s.Wait, s.WaitRevoke, s.WaitZero = false, false, false
+	s.Wait, s.WaitRevoke, s.WaitZero, s.Deleted = false, false, false, false
 	s.Old, s.OldKeys, s.EndKeys, s.Told = 0, 0, 0, [2]int8{}
 	return s
 }
@@ -337,7 +338,7 @@ func (w *walkCertificates) run(s clientWalk) *clientStep {
 
 func (w *walkCertificates) write(s clientWalk) *clientStep {
 	told := w.roots(s.Bundle.CAs)
-	facts := clientFacts{bare: s.bare(), signed: s.signed() && !s.ClockBehind, shown: s.shown() && !s.ClockBehind}
+	facts := clientFacts{open: s.Asked && s.Old != 0 && !s.Deleted, bare: s.bare(), signed: s.signed() && !s.ClockBehind, shown: s.shown() && !s.ClockBehind}
 	rec := w.record(s)
 	var q *wish
 	switch {
@@ -348,6 +349,9 @@ func (w *walkCertificates) write(s clientWalk) *clientStep {
 	}
 	if q != nil {
 		rec.lower(q.grace)
+	}
+	if q.blind(told) {
+		q = nil
 	}
 	lowered := s.Revoke && !s.AtOnce && *rec.grace == 0
 	next, err := rec.clientStep(told, q, facts, w.now(s), func(there set) (*certs.Certificate, error) {
@@ -362,10 +366,10 @@ func (w *walkCertificates) write(s clientWalk) *clientStep {
 	ca := numberedCAOf(next.authority)
 	if ca.Own == s.CAs+1 {
 		t := s
-		var carried caNumbers
+		var before caNumbers
 		var keys uint8
 		if s.Old != 0 {
-			carried, keys = s.Old, s.EndKeys
+			before, keys = s.Old, s.EndKeys
 			t = t.next()
 		}
 		t.Astray = s.Astray || numberedCAOf(rec.beside(told).authority).Own == 0 && s.Bundle.CAs == 0
@@ -376,7 +380,7 @@ func (w *walkCertificates) write(s clientWalk) *clientStep {
 			t.Ended = s.every()
 		}
 		t.Middle, t.MiddleRevoke, t.MiddleAtOnce, t.MiddleSince = t.CA, t.Revoke, t.AtOnce, false
-		t.Old = carried | ca.Replaced | 1
+		t.Old = before | ca.Replaced | 1
 		for _, c := range (s.Bundle.Signers | oneSigner(s.Signer.Current) | oneSigner(s.Signer.Next) | s.Signer.Replaced).list() {
 			t.OldKeys |= 1 << c.Key
 		}
@@ -547,6 +551,13 @@ func (w *walkCertificates) events(s clientWalk, kinds string) []clientStep {
 		if !s.WaitZero {
 			add("V", "ANOTHER OBJECT, Revoke with 0", func(t *clientWalk) { t.Wait, t.WaitRevoke, t.WaitZero = true, true, true })
 		}
+		if !s.Deleted {
+			for _, revoke := range []bool{false, true} {
+				add("e", fmt.Sprintf("ANOTHER OBJECT, Revoke with 0: %t, AND THE ONE BEFORE IT IS DELETED", revoke), func(t *clientWalk) {
+					t.Wait, t.WaitRevoke, t.WaitZero, t.Deleted = true, s.WaitRevoke || revoke, s.WaitZero || revoke, true
+				})
+			}
+		}
 	}
 	if s.prepared() {
 		for i := range s.Nodes[:w.parties()] {
@@ -684,10 +695,10 @@ func TestNoOrderOfEventsHasTheClientCAOrItsSignerRefuseWhoIsToBeLetIn(t *testing
 	}{
 		{"one rotation", "", "krR", 1, false},
 		{"the signer's renewal", "", "dt", 2, false},
-		{"rotations, and what is lost", "", "krRnvVjcsbxfd", 2, false},
-		{"old copies, with the bundle there", "", "krRnvVjcomsgfd", 2, false},
-		{"an old copy of the bundle", "", "krRnvVjcfpd", 2, false},
-		{"an operator whose clock is behind", "", "krRnvVt", 2, false},
+		{"rotations, and what is lost", "", "krRnvVejcsbxfd", 2, false},
+		{"old copies, with the bundle there", "", "krRnvVejcomsgfd", 2, false},
+		{"an old copy of the bundle", "", "krRnvVejcfpd", 2, false},
+		{"an operator whose clock is behind", "", "krRnvVet", 2, false},
 		{"copies of the client CA", "", "kco", 3, true},
 		{"a copy of a signer that a Revoke took away", "R", "ksg", 3, true},
 		{"the signer and the bundle lost together", "k", "Vsbx", 3, true},
