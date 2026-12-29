@@ -79,7 +79,6 @@ func TestARotationEndsOnlyByTheReportOfTheBundleWithoutTheOldCA(t *testing.T) {
 				cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev"}}
 				cp.Status.Addons = c.addons
 				tn := newTenant(cp, now)
-				tn.cas[clientCA] = client
 				tn.existing["dev-client-ca"] = &corev1.Secret{
 					ObjectMeta: metav1.ObjectMeta{Name: "dev-client-ca", Annotations: map[string]string{lodiav1alpha1.RestartTimeAnnotation: stamp.Format(time.RFC3339)}},
 					Data:       map[string][]byte{lodiav1alpha1.CACertKey: pem},

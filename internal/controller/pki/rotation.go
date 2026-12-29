@@ -60,8 +60,7 @@ func of(objects []lodiav1alpha1.CredentialRotation, credential lodiav1alpha1.Rot
 	})
 }
 
-// bundleStored is asked before a rotation starts and before the old client CA leaves: the bundle is the one record of what the API servers trust
-// (docs/decisions/lost-keys-are-put-back.md).
+// The bundle is the one record of what the API servers trust (docs/decisions/lost-keys-are-put-back.md).
 func (t *tenant) bundleStored() bool {
 	return isStored(t.existing[t.secret(lodiav1alpha1.ClientCASecret)])
 }

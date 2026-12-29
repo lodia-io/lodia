@@ -46,7 +46,7 @@ That one signs once `<cp>-client-ca` has held it for five minutes.
 
 ## Rejected
 
-- **Trusting the new CA before it signs**, as [Gardener](https://github.com/gardener/gardener/blob/v1.155.4/docs/usage/shoot-operations/shoot_credentials_rotation.md?plain=1#L152-L160) does in stages.
+- **Trusting the new CA before it signs**, as [Gardener](https://github.com/gardener/gardener/blob/v1.155.4/docs/usage/shoot-operations/shoot_credentials_rotation.md?plain=1#L152-L160) does in stages with its server certificates.
   It needs a second place for the new CA, and a crash between two stages leaves a half of one.
 - **A link to every CA there has been:** each certificate would grow with each rotation.
   Four let a party sleep through four rotations.
