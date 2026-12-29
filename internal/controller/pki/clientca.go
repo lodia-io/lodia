@@ -222,7 +222,7 @@ func (r *Part) clientLeaf(t *tenant, stored *certs.Certificate, p certs.Profile)
 		// No API server is told of ca before somebody puts the bundle back, and the runbook does that with the stored one.
 		return stored, nil
 	case !t.client.signs(t.told().client, come(taken, t.now), t.now) && slices.ContainsFunc(t.client.replaced, func(root *x509.Certificate) bool {
-		return certs.Verify(stored.Cert, root, t.now) == nil
+		return certs.Verify(stored.Cert, root, t.now, stored.Links...) == nil
 	}):
 		t.wakeAt(taken)
 		return stored, nil

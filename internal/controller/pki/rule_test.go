@@ -259,6 +259,20 @@ func TestWhatIsLostStartsARotationOnlyForAnObjectMadeAfterIt(t *testing.T) {
 	}
 }
 
+func TestAKubeconfigKeepsACertificateWhoseLinkTheAPIServersAccept(t *testing.T) {
+	cas, records := rotatedCAs(t, 2)
+	lodia := certs.Profile{CommonName: "lodia:operator", Usages: clientAuth}
+	stored, err := records[1].own.Issue(lodia, time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn := tenantTold(t, set{cas[0].Cert})
+	tn.client = record{authority: authority{own: cas[2], replaced: set{cas[0].Cert}}}
+	if got, err := (&Part{LeafLifetime: time.Hour}).clientLeaf(tn, stored, lodia); err != nil || got != stored {
+		t.Errorf("beside a client CA that no API server is told of yet the kubeconfig gets a certificate of %s (%v)", got.Cert.Issuer.CommonName, err)
+	}
+}
+
 func TestTheKubeletSignerWithTime(t *testing.T) {
 	_, records := rotatedCAs(t, 1)
 	now := time.Now()
