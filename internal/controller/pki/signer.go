@@ -94,8 +94,7 @@ func (s signers) step(ca record, told set, taken bool, now time.Time, issue func
 		replaced, s.current = replaced.with(c.Cert), nil
 	}
 	if c := s.next; c != nil && !signedBy(c.Cert, ca.own.Cert) {
-		// It has signed nothing.
-		replaced, s.next = replaced.without(c.Cert), nil
+		s.next = nil
 	}
 	switch c := s.current; {
 	case c != nil && signedBy(c.Cert, ca.own.Cert) && now.Before(certs.RenewalTime(c.Cert)):

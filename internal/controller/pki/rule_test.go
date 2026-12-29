@@ -279,6 +279,12 @@ func TestTheKubeletSignerWithTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := issue(ca, "next", now, 9*day)
+	ends := func(s set) (out []string) {
+		for _, c := range s {
+			out = append(out, c.Subject.CommonName+" until "+rfc3339(c.NotAfter))
+		}
+		return out
+	}
 	for _, c := range []struct {
 		name          string
 		held          signers
@@ -290,7 +296,7 @@ func TestTheKubeletSignerWithTime(t *testing.T) {
 		{"it is due", signers{current: renewable}, set{renewable.Cert}, renewable, next, nil},
 		{"it has ended", signers{current: ended}, set{ended.Cert}, nil, next, nil},
 		{"one before it has ended", signers{current: fresh, replaced: set{ended.Cert}}, set{fresh.Cert, ended.Cert}, fresh, nil, nil},
-		{"one of the old CA waits", signers{current: renewable, next: oldNext}, set{renewable.Cert, oldNext.Cert}, renewable, next, nil},
+		{"one of the old CA waits, and has less than thirty days left", signers{current: renewable, next: oldNext}, set{renewable.Cert, oldNext.Cert}, renewable, next, set{oldNext.Cert}},
 		{"one before it is certified already", signers{current: fresh, replaced: set{certified}}, set{old.Cert, certified, fresh.Cert}, fresh, nil, set{certified}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -298,8 +304,8 @@ func TestTheKubeletSignerWithTime(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.current != c.current || got.next != c.next || !got.replaced.same(c.replaced) {
-				t.Errorf("the signer is %v, the next one %v, and %d are replaced", got.current, got.next, len(got.replaced))
+			if got.current != c.current || got.next != c.next || !slices.Equal(ends(got.replaced), ends(c.replaced)) {
+				t.Errorf("the signer is %v, the next one %v, and %v are replaced, want %v", got.current, got.next, ends(got.replaced), ends(c.replaced))
 			}
 		})
 	}
