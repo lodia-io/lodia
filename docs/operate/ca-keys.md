@@ -43,7 +43,7 @@ Encrypt it, and keep it outside the management cluster.
 |---|---|
 | `encryption-config` | the Secrets in the cluster's etcd and in its snapshots cannot be read |
 | `sa-keys` | every ServiceAccount token stops working until a new one is issued |
-| `cakey-cluster` | every node joins again |
+| `cakey-cluster` | [a rotation](../runbooks/ca-key.md#cakey-cluster) replaces it, and within 30 days you replace every node |
 | `cakey-client` | [a rotation](../guides/rotate-credentials.md) replaces it |
 | `cakey-etcd` | a new one takes its place, and the API is down for a minute or two |
 | `cakey-front-proxy`, `cakey-tunnel` | a new one takes its place |

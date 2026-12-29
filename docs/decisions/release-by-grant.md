@@ -41,7 +41,7 @@ So a release that breaks tenants stops after the fifth.
 
 - Without a grant, one changed default would restart every tenant at once.
   Gardener has [a window](https://github.com/gardener/gardener/blob/v1.154.0/docs/usage/shoot/shoot_maintenance.md#L11-L20) and [a limit](https://github.com/gardener/gardener/blob/v1.154.0/pkg/apis/config/gardenlet/v1alpha1/types.go#L315-L319).
-- **A slot has a settling time**, since a revision that changes no pod is done before a probe can fail.
+- **A slot settles**, since a revision that changes no pod is done before a probe can fail.
 - **Rule 2 comes before every grant:** a controller that does not know a minor reports a working cluster as down.
 - **Rule 3 comes before 4 and 7:** a tenant that a release broke in its slot becomes `Ready` only with the next one.
 - **Rule 5 comes after 4, so a moved endpoint waits:** the grant would mostly be refused or stand still, the rest rolling outside the window.
@@ -58,7 +58,7 @@ So a release that breaks tenants stops after the fifth.
 
 - **A setting that a render reads goes into the digest:** one left out changes every tenant at once.
 - **An object that a release adds reaches every tenant at once** if the builder writes it, and waits if Tenant does.
-- **Certificates and [Lodia's bindings](no-system-masters.md) know no grant:** a changed one reaches every tenant at once, and [may restart it](trust-ends-with-a-restart.md).
+- **Certificates, `cluster-info`'s CA and [Lodia's bindings](no-system-masters.md) know no grant:** a changed one reaches every tenant at once, and [may restart it](trust-ends-with-a-restart.md).
 - **Rule 7 does not cover** what rules 3 and 5 grant, a new certificate of etcd, or a member lost during the roll.
   A failing bucket shows once snapshots are late.
 

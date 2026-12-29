@@ -107,7 +107,7 @@ A `Backup` being deleted with its copy has `CopyDeleted`; where the copy stays, 
 | `Restoring` | The `Backup` is being copied in. |
 | `BackupNotFound` | This namespace has no such `Backup`. Create the cluster again with the right name. |
 | `BackupIncompatible` | The version, the networking or the quota differ from the `Backup`'s. Create the cluster again as the message says. |
-| `CAPredatesControlPlane` | The cluster's Secrets came back without its data. If the management cluster was lost, restore its etcd. Otherwise create this cluster again from a [`Backup`](../guides/replace.md), or put in [a new CA](../runbooks/ca-key.md#cakey-cluster) to start empty. |
+| `CAPredatesControlPlane` | The cluster's Secrets came back without its data. If the management cluster was lost, restore its etcd. Otherwise create this cluster again from a [`Backup`](../guides/replace.md), or [rotate its cluster CA](../guides/rotate-cluster-ca.md) to start empty. |
 
 ## APIServerReady
 
@@ -220,7 +220,7 @@ So does a release, under `BackupFailed` of a single etcd.
 |---|---|
 | `RequestInvalid` | `spec.request` is damaged, or Lodia does not take its kind of key. Create another. |
 | `Preparing` | The new CA is there, and the message says when you can act on it. Only a rotation with a grace says so. |
-| `Prepared` | Both work until `status.graceEndTime`. By then, ask for new kubeconfigs (`KubeconfigRequestCA`), or with `Revoke` join the nodes again. A lower `gracePeriodSeconds` ends it sooner. |
+| `Prepared` | Both work until `status.graceEndTime`. By then, ask for new kubeconfigs (`KubeconfigRequestCA`), with `Revoke` join the nodes again, or with `ClusterCA` replace what the message names. A lower `gracePeriodSeconds` ends it sooner. |
 | `Completing` | The old one is leaving, and the message says what that waits for. |
 | `RotationInProgress` | Another is running, and this one starts by itself after it. |
 | `RecordLost` | Lodia has acted on it before, or on its original. Create another only if the credential still has to go. |

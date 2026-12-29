@@ -14,7 +14,8 @@ Decided 2026-12-28.
   An object that comes in the middle waits as `RotationInProgress`, and starts by itself.
   One rotation then serves all that wait, with the strictest `kubeletCertificates` and the shortest grace among them.
 - A shorter grace of an object that waits counts for the rotation under way, too.
-- **A lost client CA is replaced only for an object that did not wait for its turn before the loss.**
+  A rotation of the cluster CA takes one only from its own object, and where that is gone, a 0 from another.
+- **A lost CA is replaced only for an object that did not wait for its turn before the loss.**
   To make one is the owner's word that no copy will come.
 - PKI marks each object that a Secret names or that it refuses with `lodia.io/decided-uid`, and a marked one starts nothing.
 
@@ -25,6 +26,8 @@ Decided 2026-12-28.
   Without the mark, every finished rotation would start again, and one with `Revoke` would cut off every node.
 - After a second leak in the middle of a rotation nothing has to be deleted: another object says how long the old CAs may live.
 - A grace left out is 25 hours, an hour more than the longest `KubeconfigRequest`.
+  For the cluster CA it is 30 days, since it can be lowered later, and never raised.
+- The grace of a lost cluster CA is for nodes that are still to be replaced, and another object knows nothing of them.
 
 ## Rejected
 
