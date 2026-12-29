@@ -580,15 +580,15 @@ func TestACertificateThatCannotWaitForTheGraceIsSignedByTheNewClusterCAAlone(t *
 	}{
 		{"it ends", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, old *corev1.Secret, since time.Time) time.Time {
 			t.Helper()
-			reissue(t, cp, old, konnectivity, since, 2*time.Hour, func(*certs.Profile) {})
+			reissue(t, cp, old, "dev-tunnel-serving", since, 2*time.Hour, func(*certs.Profile) {})
 			return since.Add(105 * time.Minute)
-		}, []string{konnectivity}, func(since time.Time) string { return cutOn(since.Add(105 * time.Minute)) }, func(since time.Time) string { return cutOn(since.Add(month)) }},
+		}, []string{"dev-tunnel-serving"}, func(since time.Time) string { return cutOn(since.Add(105 * time.Minute)) }, func(since time.Time) string { return cutOn(since.Add(month)) }},
 		{"it is lost", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, _ *corev1.Secret, since time.Time) time.Time {
 			t.Helper()
 			deleteSecrets(t, cp, serving)
 			return since
 		}, []string{serving}, nil, func(time.Time) string {
-			return "they are cut off already, since dev-apiserver-serving was lost or ended, too"
+			return "they are cut off already, since dev-apiserver-serving is of the new CA alone"
 		}},
 		{"the endpoint moves", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, _ *corev1.Secret, since time.Time) time.Time {
 			t.Helper()
@@ -596,7 +596,9 @@ func TestACertificateThatCannotWaitForTheGraceIsSignedByTheNewClusterCAAlone(t *
 				"apiServer": hostPort(apiHost, 443), "konnectivity": hostPort("moved.example.com", 443), "inCluster": hostPort(lodiav1alpha1.DefaultAdvertiseAddress, 6443), "tunnel": hostPort(tunnelHost, 443),
 			}})
 			return since
-		}, []string{konnectivity}, nil, func(since time.Time) string { return cutOn(since.Add(month)) }},
+		}, []string{konnectivity}, nil, func(since time.Time) string {
+			return cutOn(since.Add(month)) + ", and logs, exec and webhooks may fail on them already"
+		}},
 		{"another release gives it more names", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, old *corev1.Secret, since time.Time) time.Time {
 			t.Helper()
 			reissue(t, cp, old, serving, since, 365*day, func(p *certs.Profile) {

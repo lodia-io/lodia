@@ -323,7 +323,7 @@ func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
 					message = "missing or unreadable CA key: " + row.name + "; restore it, nothing it signs is written"
 					switch row.name {
 					case "cluster":
-						message += replaceClusterCA + "that is not replaced within 30 days" + seeClusterCA
+						message += replaceClusterCA + "that is not replaced before " + stampOf(parseTLS(t, issued["dev-apiserver-serving"]).Cert.NotAfter.Add(-15*time.Minute)) + seeClusterCA
 					case "client":
 						message += "; put the newest copy of dev-cakey-client back, or create a CredentialRotation of the client CA, which replaces it"
 					default:

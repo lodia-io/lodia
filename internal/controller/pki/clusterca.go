@@ -309,16 +309,19 @@ func (t *tenant) clusterWaits(left record) rotationStatus {
 // clusterCut says when whoever trusts only an older CA is refused.
 // That is at the end of the grace, or before it, where a certificate that nobody can renew ends.
 func (t *tenant) clusterCut(left record) string {
-	at := left.graceEnd()
+	at, already := left.graceEnd(), ""
 	for _, l := range t.clusterLeaves() {
 		switch leaf := t.ownCertificate(l.secret); {
 		case leaf != nil && !signedBy(leaf, left.own.Cert):
 			at = earlier(at, leavesBefore(leaf))
 		case l.secret == lodiav1alpha1.APIServerServingSecret:
-			return "they are cut off already, since " + t.secret(l.secret) + " was lost or ended, too"
+			return "they are cut off already, since " + t.secret(l.secret) + " is of the new CA alone"
+		case l.secret != lodiav1alpha1.TunnelServingSecret:
+			// apiserver-proxy reads kube-root-ca.crt again, so it has known the new CA since before the grace began.
+			already = ", and logs, exec and webhooks may fail on them already"
 		}
 	}
-	return "on " + rfc3339(at) + " they are cut off"
+	return "on " + rfc3339(at) + " they are cut off" + already
 }
 
 // clusterBehind says what may keep the tenant from the bundle: cluster-info, which Tenant writes, or kube-root-ca.crt, which the controller manager does.
@@ -346,6 +349,8 @@ func (t *tenant) clusterCost() string {
 		return " and cuts " + whom + " off at once, since " + name + " is lost or has ended, too"
 	case len(t.clusterTold()) == 0:
 		return " and cuts " + whom + " off at once, since " + t.secret(lodiav1alpha1.CABundleSecret) + " and the components' kubeconfigs are lost, too"
+	case leavesBefore(leaf).Before(t.now.Add(time.Duration(clusterGrace) * time.Second)):
+		return " and cuts " + whom + " off that is not replaced before " + rfc3339(leavesBefore(leaf))
 	}
 	return " and cuts " + whom + " off that is not replaced within 30 days"
 }
