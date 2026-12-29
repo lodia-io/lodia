@@ -19,7 +19,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -167,21 +166,16 @@ func expectKubeconfigsUnder(t *testing.T, cp *lodiav1alpha1.ControlPlane, ca *x5
 func backdateSecret(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string, by time.Duration) {
 	t.Helper()
 	s := secretOf(t, cp, name)
-	want := appliedAt(t, s).Add(-by)
-	for i := range s.ManagedFields {
-		if f := &s.ManagedFields[i]; f.Manager == "lodia/controlplane" && f.Operation == metav1.ManagedFieldsOperationApply {
-			f.Time = &metav1.Time{Time: want}
-		}
-	}
-	if s.Annotations == nil {
-		s.Annotations = map[string]string{}
-	}
-	s.Annotations["example.com/backdated"] = strconv.FormatInt(time.Now().UnixNano(), 10)
+	want := metav1.NewTime(appliedAt(t, s).Add(-by))
+	s.ManagedFields = []metav1.ManagedFieldsEntry{{
+		Manager: "test/" + want.UTC().Format("20060102T150405"), Operation: metav1.ManagedFieldsOperationUpdate, APIVersion: "v1",
+		Time: &want, FieldsType: "FieldsV1", FieldsV1: metav1.NewFieldsV1(`{"f:type":{}}`),
+	}}
 	if err := k8s.Update(t.Context(), s); err != nil {
 		t.Fatal(err)
 	}
-	if got := appliedAt(t, secretOf(t, cp, name)); !got.Equal(want) {
-		t.Fatalf("the entry of lodia/controlplane on %s is at %s, want %s", name, got, want)
+	if got := appliedAt(t, secretOf(t, cp, name)); !got.Equal(want.Time) {
+		t.Fatalf("%s last changed at %s, want %s", name, got, want)
 	}
 }
 
@@ -333,14 +327,20 @@ type writeLog struct {
 	refuse string
 }
 
-func (c writeLog) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-	if s, ok := obj.(client.Object); ok {
-		if s.GetName() == c.refuse {
-			return errors.New("the API server refused the apply")
-		}
-		*c.writes = append(*c.writes, "apply "+s.GetName())
+func (c writeLog) apply(s *corev1.Secret) error {
+	if s.Name == c.refuse {
+		return errors.New("the API server refused the apply")
 	}
-	return c.Client.Apply(ctx, obj, opts...)
+	*c.writes = append(*c.writes, "apply "+s.Name)
+	return nil
+}
+
+func (c writeLog) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	return beforeApply{c.Client, c.apply}.Create(ctx, obj, opts...)
+}
+
+func (c writeLog) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	return beforeApply{c.Client, c.apply}.Patch(ctx, obj, patch, opts...)
 }
 
 func (c writeLog) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
@@ -1200,9 +1200,11 @@ func TestTheTimeOfADepartureLandsInTheWriteThatEndsItsRecord(t *testing.T) {
 	promoted(t, r, clock, cp, staged(t, r, clock, cp, newRotation(t, cp, "rotate", 0)))
 	clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
 	left := clock.Now().UTC().Truncate(time.Second)
-	r.Client = failingApply{Client: controller, secret: "dev-cakey-client"}
-	if _, err := attempt(t, r, cp); err != nil {
-		t.Fatalf("the departure left something of dev-cakey-client to a second write: %v", err)
+	var writes []string
+	r.Client = writeLog{Client: controller, writes: &writes}
+	reconcileOnce(t, r, cp)
+	if own := slices.DeleteFunc(writes, func(write string) bool { return write != "apply dev-cakey-client" }); len(own) != 1 {
+		t.Errorf("the departure wrote dev-cakey-client %d times, want once", len(own))
 	}
 	if d := readClientCAs(t, cp); len(d.replaced) != 0 || !distrustOn(t, d.key).Equal(left) {
 		t.Errorf("dev-cakey-client records %v until %s, want nothing on the record and the time the old CA left, %s", subjects(d.replaced), distrustOn(t, d.key), left)
@@ -1215,7 +1217,7 @@ func rotateRefusing(t *testing.T, namespace string, nth int) int {
 	first := readClientCAs(t, cp)
 	newRotation(t, cp, "rotate", 0)
 	writes := 0
-	r.Client = refusingNthWrite{refusingNth{Client: controller, writes: &writes, nth: nth}}
+	r.Client = refusingNth{Client: controller, writes: &writes, nth: nth}
 	anchored := func(bundle []*x509.Certificate, c *x509.Certificate, at time.Time) bool {
 		return slices.ContainsFunc(bundle, func(b *x509.Certificate) bool {
 			return b.PublicKey.(interface{ Equal(crypto.PublicKey) bool }).Equal(c.PublicKey) && slices.Equal(b.RawSubject, c.RawSubject) && at.Before(b.NotAfter)

@@ -21,7 +21,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/util/keyutil"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -394,13 +393,10 @@ func (s signerState) unchanged(before signerState) bool {
 
 func appliedAt(t *testing.T, s *corev1.Secret) time.Time {
 	t.Helper()
-	for _, f := range s.ManagedFields {
-		if f.Manager == "lodia/controlplane" && f.Operation == metav1.ManagedFieldsOperationApply {
-			return f.Time.Time
-		}
+	if len(s.ManagedFields) == 0 {
+		t.Fatalf("%s has no managed fields", s.Name)
 	}
-	t.Fatalf("%s has no entry of lodia/controlplane", s.Name)
-	return time.Time{}
+	return slices.MaxFunc(s.ManagedFields, func(a, b metav1.ManagedFieldsEntry) int { return a.Time.Compare(b.Time.Time) }).Time.Time
 }
 
 func dueSigner(t *testing.T, cp *lodiav1alpha1.ControlPlane) *x509.Certificate {
@@ -439,26 +435,31 @@ type refusingNth struct {
 	nth    int
 }
 
-func (c refusingNth) refused() bool {
-	*c.writes++
-	return *c.writes == c.nth
+func (c refusingNth) count(*corev1.Secret) error {
+	if *c.writes++; *c.writes == c.nth {
+		return errors.New("the API server refused the write")
+	}
+	return nil
 }
 
-func (c refusingNth) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-	if _, ok := obj.(client.Object); ok && c.refused() {
-		return errors.New("the API server refused the apply")
-	}
-	return c.Client.Apply(ctx, obj, opts...)
+func (c refusingNth) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	return beforeApply{c.Client, c.count}.Create(ctx, obj, opts...)
+}
+
+func (c refusingNth) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	return beforeApply{c.Client, c.count}.Patch(ctx, obj, patch, opts...)
 }
 
 func (c refusingNth) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
-	if _, ok := obj.(*corev1.Secret); ok && c.refused() {
-		return errors.New("the API server refused the delete")
+	if s, ok := obj.(*corev1.Secret); ok {
+		if err := c.count(s); err != nil {
+			return err
+		}
 	}
 	return c.Client.Delete(ctx, obj, opts...)
 }
 
-func TestASignerIsPromotedOnceTheBundleHasHeldItUnchangedSincePKIsLastWrite(t *testing.T) {
+func TestASignerIsPromotedOnceTheBundleHasStoodUnchangedByAnybody(t *testing.T) {
 	r := newReconciler(time.Hour)
 	r.SignerPropagation = 5 * time.Minute
 	cp := controlPlane(t, "signer-propagation")
@@ -497,13 +498,10 @@ func TestASignerIsPromotedOnceTheBundleHasHeldItUnchangedSincePKIsLastWrite(t *t
 
 	backdate(t, cp, 4*time.Minute+30*time.Second)
 	waits(30 * time.Second)
-	labelled := secretOf(t, cp, "dev-client-ca")
-	labelled.Labels["example.com/team"] = "a"
-	if err := k8s.Update(t.Context(), labelled); err != nil {
-		t.Fatal(err)
-	}
-	waits(30 * time.Second)
+	putBack(t, cp, secretOf(t, cp, "dev-client-ca"))
+	waits(5 * time.Minute)
 
+	backdate(t, cp, 4*time.Minute+30*time.Second)
 	if err := k8s.Delete(t.Context(), secretOf(t, cp, "dev-cakey-kubeconfig-requests")); err != nil {
 		t.Fatal(err)
 	}
@@ -531,7 +529,13 @@ func TestAStagedSignerIsPromotedNoEarlierThanThePropagationAfterItsBundleWrite(t
 	reconcileOnce(t, r, cp)
 	next := parseTLS(t, secretsOf(t, cp)["dev-kubelet-signer-next"]).Cert
 	var written time.Time
-	r.Client = lateInASecond{Client: controller, secret: "dev-client-ca", written: &written}
+	r.Client = beforeApply{controller, func(s *corev1.Secret) error {
+		if s.Name == "dev-client-ca" {
+			time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(1600 * time.Millisecond)))
+			written = time.Now()
+		}
+		return nil
+	}}
 	reconcileOnce(t, r, cp)
 	r.Client = controller
 	if written.IsZero() {
@@ -546,46 +550,6 @@ func TestAStagedSignerIsPromotedNoEarlierThanThePropagationAfterItsBundleWrite(t
 		}
 		return promoted
 	})
-}
-
-type lateInASecond struct {
-	client.Client
-	secret  string
-	written *time.Time
-}
-
-func (c lateInASecond) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-	if s, ok := obj.(client.Object); ok && s.GetName() == c.secret {
-		time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(1600 * time.Millisecond)))
-		*c.written = time.Now()
-	}
-	return c.Client.Apply(ctx, obj, opts...)
-}
-
-func TestABundleWithoutPKIsEntryPromotesTheStagedSignerAtOnce(t *testing.T) {
-	r := newReconciler(time.Hour)
-	r.SignerPropagation = time.Hour
-	cp := controlPlane(t, "signer-entry-cleared")
-	publishEndpoint(t, cp)
-	reconcile(t, r, cp)
-	if err := k8s.Delete(t.Context(), secretOf(t, cp, "dev-kubelet-signer")); err != nil {
-		t.Fatal(err)
-	}
-	reconcileOnce(t, r, cp)
-	next := parseTLS(t, secretsOf(t, cp)["dev-kubelet-signer-next"]).Cert
-	reconcileOnce(t, r, cp)
-	bundle := secretOf(t, cp, "dev-client-ca")
-	bundle.ManagedFields = []metav1.ManagedFieldsEntry{{}}
-	if err := k8s.Update(t.Context(), bundle); err != nil {
-		t.Fatal(err)
-	}
-	if fields := secretOf(t, cp, "dev-client-ca").ManagedFields; len(fields) > 0 {
-		t.Fatalf("the bundle's managed fields were not cleared: %v", fields)
-	}
-	reconcileOnce(t, r, cp)
-	if s := secretsOf(t, cp)["dev-kubelet-signer"]; s == nil || !parseTLS(t, s).Cert.Equal(next) {
-		t.Error("a bundle without an entry of lodia/controlplane did not promote the staged signer at once")
-	}
 }
 
 func TestAStagedSignerOutlivesAPassWithoutTheClientCA(t *testing.T) {
@@ -637,20 +601,7 @@ func TestASignerWakesThePassAtItsRenewal(t *testing.T) {
 
 func backdate(t *testing.T, cp *lodiav1alpha1.ControlPlane, by time.Duration) {
 	t.Helper()
-	s := secretOf(t, cp, "dev-client-ca")
-	want := appliedAt(t, s).Add(-by)
-	for i := range s.ManagedFields {
-		if f := &s.ManagedFields[i]; f.Manager == "lodia/controlplane" && f.Operation == metav1.ManagedFieldsOperationApply {
-			f.Time = &metav1.Time{Time: want}
-		}
-	}
-	s.Annotations["example.com/backdated"] = by.String()
-	if err := k8s.Update(t.Context(), s); err != nil {
-		t.Fatal(err)
-	}
-	if got := appliedAt(t, secretOf(t, cp, "dev-client-ca")); !got.Equal(want) {
-		t.Fatalf("the entry of lodia/controlplane is at %s, want %s", got, want)
-	}
+	backdateSecret(t, cp, "dev-client-ca", by)
 }
 
 func TestTheBundleKeepsTheTenNewestReplacedSigners(t *testing.T) {

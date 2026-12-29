@@ -13,7 +13,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -139,11 +138,11 @@ type refusingNewPeers struct {
 	client.Client
 }
 
-func (c refusingNewPeers) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-	if s, ok := obj.(client.Object); ok && strings.HasPrefix(s.GetName(), "dev-etcd-peer-") && s.GetName() != "dev-etcd-peer-1" {
-		return errors.New("the API server refused the apply")
+func (c refusingNewPeers) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if strings.HasPrefix(obj.GetName(), "dev-etcd-peer-") {
+		return errors.New("the API server refused the create")
 	}
-	return c.Client.Apply(ctx, obj, opts...)
+	return c.Client.Create(ctx, obj, opts...)
 }
 
 func TestAStagedSignerIsLeftOutOfNotAfter(t *testing.T) {

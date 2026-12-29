@@ -433,7 +433,7 @@ func (r *Part) clientCA(ctx context.Context, t *tenant, name string, key *corev1
 		content[replacedKey] = pem
 	}
 	held.into(content)
-	r.applyExactly(ctx, t, name, content)
+	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, nil, nil, false)
 	return c, nil
 }
 
@@ -585,7 +585,7 @@ func (r *Part) stagedCA(ctx context.Context, t *tenant) error {
 		return nil
 	}
 	rot.next.into(content)
-	r.applyExactly(ctx, t, name, content)
+	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, nil, nil, false)
 	return nil
 }
 

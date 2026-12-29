@@ -568,16 +568,47 @@ func TestALostCAIsNeverReplaced(t *testing.T) {
 	}
 }
 
+type beforeApply struct {
+	client.Client
+	do func(*corev1.Secret) error
+}
+
+func (c beforeApply) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if s, ok := obj.(*corev1.Secret); ok {
+		if err := c.do(s); err != nil {
+			return err
+		}
+	}
+	return c.Client.Create(ctx, obj, opts...)
+}
+
+func (c beforeApply) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	if s, ok := obj.(*corev1.Secret); ok {
+		if err := c.do(s); err != nil {
+			return err
+		}
+	}
+	return c.Client.Patch(ctx, obj, patch, opts...)
+}
+
 type failingApply struct {
 	client.Client
 	secret string
 }
 
-func (c failingApply) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-	if s, ok := obj.(client.Object); ok && s.GetName() == c.secret {
+func (c failingApply) refuse(s *corev1.Secret) error {
+	if s.Name == c.secret {
 		return errors.New("the API server refused the apply")
 	}
-	return c.Client.Apply(ctx, obj, opts...)
+	return nil
+}
+
+func (c failingApply) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	return beforeApply{c.Client, c.refuse}.Create(ctx, obj, opts...)
+}
+
+func (c failingApply) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	return beforeApply{c.Client, c.refuse}.Patch(ctx, obj, patch, opts...)
 }
 
 func replaceSecret(t *testing.T, s *corev1.Secret, content map[string][]byte) {

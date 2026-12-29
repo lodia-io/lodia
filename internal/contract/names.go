@@ -127,7 +127,7 @@ const (
 )
 
 // KubeconfigDrain is how long a client of Lodia's own may go on with a kubeconfig that the builder has replaced.
-// The builder keeps a replaced client CA that long after it last wrote one.
+// The builder keeps a replaced client CA that long after the last change of one.
 // A mounted kubeconfig is taken up within its SignerPropagation, and five minutes more until client-go reloads it.
 // A rehearsal builds its clients once, so the rehearsal ends its copy after this time.
 const KubeconfigDrain = 15 * time.Minute

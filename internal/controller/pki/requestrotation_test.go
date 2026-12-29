@@ -4,9 +4,7 @@
 package pki_test
 
 import (
-	"context"
 	"crypto/x509"
-	"errors"
 	"maps"
 	"strconv"
 	"strings"
@@ -265,10 +263,7 @@ func TestAPassThatEmptiesARecordTheBundleOutlivedDatesTheOldRequestCAsDeparture(
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 	asked := startOf(fresh).Add(10 * time.Minute)
 	clock.SetTime(asked.Add(2 * time.Second))
-	refused := false
-	r.Client = refusedOnce{Client: failingApply{Client: controller, secret: "dev-cakey-kubeconfig-requests"}, refused: &refused, match: func(obj client.Object) bool {
-		return obj.GetName() == "dev-cakey-kubeconfig-requests"
-	}}
+	r.Client = failingApply{Client: controller, secret: "dev-cakey-kubeconfig-requests"}
 	reconcileFails(t, r, cp)
 	r.Client = controller
 	if s := readRequestCAs(t, cp); containsCert(s.bundle, old) || !containsCert(s.record, old) || !distrustOn(t, s.secret).Equal(asked) {
@@ -1243,17 +1238,6 @@ func TestTheRequestCAsSecretNeverCarriesKubeletCertificates(t *testing.T) {
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 }
 
-type refusingNthWrite struct {
-	refusingNth
-}
-
-func (c refusingNthWrite) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-	if _, ok := obj.(*corev1.Secret); ok && c.refused() {
-		return errors.New("the API server refused the patch")
-	}
-	return c.Client.Patch(ctx, obj, patch, opts...)
-}
-
 func TestARotationOfTheRequestCASurvivesEachRefusedWrite(t *testing.T) {
 	writes := rotateRequestCARefusing(t, "request-rotation-refused", 0)
 	for nth := 1; nth <= writes; nth++ {
@@ -1270,7 +1254,7 @@ func rotateRequestCARefusing(t *testing.T, namespace string, nth int) int {
 	old := readRequestCAs(t, cp).ca
 	o := newRotation(t, cp, "rotate", 600, ofRequestCA)
 	writes := 0
-	r.Client = refusingNthWrite{refusingNth{Client: controller, writes: &writes, nth: nth}}
+	r.Client = refusingNth{Client: controller, writes: &writes, nth: nth}
 	var rotated *x509.Certificate
 	for p := 1; ; p++ {
 		if p > 20 {
