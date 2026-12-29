@@ -80,7 +80,7 @@ func (s signers) all() set {
 
 // signedBy asks for no validity, so that an operator whose clock is behind knows what another has just signed.
 func signedBy(c, ca *x509.Certificate) bool {
-	return bytes.Equal(c.RawIssuer, ca.RawSubject) && c.CheckSignatureFrom(ca) == nil
+	return c.CheckSignatureFrom(ca) == nil
 }
 
 // due leaves out a certificate that ends with its CA: a new one would end then, too.

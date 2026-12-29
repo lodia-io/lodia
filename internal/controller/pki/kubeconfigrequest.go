@@ -191,7 +191,7 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		return ctrl.Result{}, err
 	}
 	told := readTold(trusted).requests
-	signer, taken := readRecord(ca).beside(told, false), takenAt(trusted, r.SignerPropagation)
+	signer, taken := readRecord(ca).beside(told), takenAt(trusted, r.SignerPropagation)
 	var missing []string
 	if signer.own == nil || !now.Before(signer.own.Cert.NotAfter) {
 		missing = append(missing, "a valid request CA in Secret "+cp.Name+"-cakey-"+requestCA)

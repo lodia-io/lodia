@@ -239,32 +239,36 @@ func ended(t *testing.T, r *pki.Part, clock *clocktesting.FakePassiveClock, cp *
 	return s
 }
 
+func refusingMarks(server client.WithWatch) client.Client {
+	return interceptor.NewClient(server, interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if _, ok := obj.(*lodiav1alpha1.CredentialRotation); ok {
+				return apierrors.NewConflict(schema.GroupResource{}, obj.GetName(), errors.New("injected: the object changed"))
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	})
+}
+
 func TestAPassWhoseWriteOfARotationConflictsComesBackWithoutAnError(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-overtaken")
 	o := newRotation(t, cp, "overtaken", 0)
 	server := k8s.(client.WithWatch)
 	for _, c := range []struct {
 		overtaken string
-		funcs     interceptor.Funcs
+		client    client.Client
 	}{
-		{"mark", interceptor.Funcs{
-			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-				if _, ok := obj.(*lodiav1alpha1.CredentialRotation); ok {
-					return apierrors.NewConflict(schema.GroupResource{}, obj.GetName(), errors.New("injected: the object changed"))
-				}
-				return c.Patch(ctx, obj, patch, opts...)
-			},
-		}},
-		{"status", interceptor.Funcs{
+		{"mark", refusingMarks(server)},
+		{"status", interceptor.NewClient(server, interceptor.Funcs{
 			SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 				if _, ok := obj.(*lodiav1alpha1.CredentialRotation); ok {
 					c = testenv.Overtaken(server)
 				}
 				return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 			},
-		}},
+		})},
 	} {
-		r.Client = interceptor.NewClient(server, c.funcs)
+		r.Client = c.client
 		clock.SetTime(time.Now())
 		if result, err := attempt(t, r, cp); err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
 			t.Errorf("a pass whose write of a rotation's %s conflicts returned %+v, %v, want a requeue after %s and no error", c.overtaken, result, err, consistency.Stale)
@@ -273,6 +277,10 @@ func TestAPassWhoseWriteOfARotationConflictsComesBackWithoutAnError(t *testing.T
 	r.Client = server
 	pass(t, r, clock, cp)
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
+	r.Client = refusingMarks(server)
+	if result, err := attempt(t, r, cp); err != nil || result.RequeueAfter == consistency.Stale {
+		t.Errorf("a pass over a marked object returned %+v, %v, want no second mark", result, err)
+	}
 }
 
 type writeLog struct {
@@ -396,7 +404,9 @@ func TestAClientCARotationRunsToCompleted(t *testing.T) {
 
 			handedOver(t, r, clock, cp)
 			signs := appliedAt(t, secretOf(t, cp, "dev-kubelet-signer")).Add(15*time.Minute + time.Second)
-			says(reason, c.begun, signs)
+			if end := says(reason, c.begun, signs).Status.GraceEndTime; end != nil {
+				t.Errorf("before the grace has begun it ends at %s in status", end)
+			}
 
 			clock.SetTime(signs)
 			reconcileOnce(t, r, cp)
@@ -417,6 +427,11 @@ func TestAClientCARotationRunsToCompleted(t *testing.T) {
 				}
 				trusts(readClientCAs(t, cp), true, true, 0)
 				clock.SetTime(since.Add(c.grace))
+				logged := r.Client
+				r.Client = failingApply{Client: controller, secret: "dev-cakey-client"}
+				reconcileFails(t, r, cp)
+				expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
+				r.Client = logged
 				reconcileOnce(t, r, cp)
 			}
 			d := readClientCAs(t, cp)
@@ -448,6 +463,20 @@ func TestAClientCARotationRunsToCompleted(t *testing.T) {
 				t.Errorf("the rotation wrote dev-cakey-client %d times, want %d", n, c.records)
 			}
 		})
+	}
+}
+
+func TestARotationCompletedAfterTheOldKubeletSignerHasEndedNamesNone(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "rotation-completed-late")
+	first := readClientCAs(t, cp)
+	o := newRotation(t, cp, "rotate", 0)
+	begun(t, r, clock, cp, o)
+	handedOver(t, r, clock, cp)
+	clock.SetTime(ofKey(drained(t, r, clock, cp).record, first.signer)[0].NotAfter.Add(time.Second))
+	reportTrustLost(t, cp)
+	reconcileOnce(t, r, cp)
+	if message := readyMessage(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted); message != "nothing trusts the old client CA" {
+		t.Errorf("Completed says %q", message)
 	}
 }
 
@@ -491,6 +520,35 @@ func TestTheOldClientCAStaysWhileAKubeconfigIsNotOfTheNewOne(t *testing.T) {
 	reconcileFails(t, r, cp)
 	if s := readClientCAs(t, cp); len(s.replaced) != 1 || len(s.bundle) < 4 {
 		t.Errorf("dev-cakey-client records %v, want the old client CA while Lodia still shows a certificate of it", subjects(s.replaced))
+	}
+}
+
+func TestTheOldClientCAStaysUntilTheNewSignerSignsHoweverLateTheOperatorComes(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "rotation-floor-late")
+	first := readClientCAs(t, cp)
+	begun(t, r, clock, cp, newRotation(t, cp, "rotate", 0, revoking))
+	clock.SetTime(clock.Now().Add(time.Hour))
+	reconcileOnce(t, r, cp)
+	if s := readClientCAs(t, cp); s.signer.Equal(first.signer) || len(s.replaced) != 1 || s.key.Data["rotation-since"] != nil || !containsCert(s.bundle, first.signer) {
+		t.Errorf("the run that put the new signer in place of the old one recorded %v and the bundle %v, want the old ones trusted while the controller manager signs with the old one", subjects(s.replaced), subjects(s.bundle))
+	}
+}
+
+func TestARotationWhoseSignerOrBundleIsRefusedNamesNoTimeForTheNewSigner(t *testing.T) {
+	for _, refused := range []string{"dev-kubelet-signer", "dev-client-ca"} {
+		t.Run(refused, func(t *testing.T) {
+			t.Parallel()
+			cp, r, clock := rotatingTenant(t, "rotation-no-time-"+strings.TrimPrefix(refused, "dev-"))
+			deleteSecrets(t, cp, "dev-kubelet-signer")
+			pass(t, r, clock, cp)
+			o := newRotation(t, cp, "rotate", 3600, revoking)
+			r.Client = failingApply{Client: controller, secret: refused}
+			reconcileFails(t, r, cp)
+			want := "the grace begins once the controller manager signs with the new kubelet signer: a node that joins again before that gets a certificate which ends with the old client CA"
+			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing); message != want {
+				t.Errorf("the object says %q, want %q", message, want)
+			}
+		})
 	}
 }
 
@@ -564,7 +622,13 @@ func TestNoRotationOfTheClientCAStartsBesideALostBundle(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-no-bundle")
 	first := readClientCAs(t, cp)
 	deleteSecrets(t, cp, "dev-client-ca")
-	o := newRotation(t, cp, "rotate", 0)
+	o := newRotation(t, cp, "rotate", 3600, revoking)
+	r.Client = failingApply{Client: controller, secret: "dev-client-ca"}
+	reconcileFails(t, r, cp)
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != "CertificatesReady of ControlPlane dev says what is missing" {
+		t.Errorf("beside a bundle that could not be written again the object says %q", message)
+	}
+	r.Client = controller
 	pass(t, r, clock, cp)
 	if !readClientCAs(t, cp).ca.Equal(first.ca) {
 		t.Fatal("a rotation started while the bundle was gone")

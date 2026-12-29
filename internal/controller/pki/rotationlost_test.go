@@ -60,6 +60,9 @@ func TestARotationReplacesALostClientCAAndKeepsItsNodes(t *testing.T) {
 				t.Error("a kubeconfig has a certificate of the new client CA before the API servers have its bundle")
 			}
 			expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != "the old client CA leaves dev-client-ca once the controller manager and Lodia's own clients use the new one" {
+				t.Errorf("while no kubeconfig has a certificate of the new client CA the object says %q", message)
+			}
 			handedOver(t, r, clock, cp)
 			expectKubeconfigsUnder(t, cp, b.ca, clock.Now())
 			d := drained(t, r, clock, cp)
@@ -129,6 +132,12 @@ func TestAClientCALostWithItsBundleIsReplacedAtOnceButForAGrace(t *testing.T) {
 		t.Error("an object that waits for the bundle is marked")
 	}
 	lowerGrace(t, o, 0)
+	r.Client = failingApply{Client: controller, secret: "dev-cakey-client"}
+	reconcileFails(t, r, cp)
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != "CertificatesReady of ControlPlane dev says what is missing" {
+		t.Errorf("a Revoke of 0 whose client CA could not be written says %q", message)
+	}
+	r.Client = controller
 	pass(t, r, clock, cp)
 	s := readClientCAs(t, cp)
 	if s.ca.Equal(first.ca) || len(s.replaced) != 0 || !slices.Equal(uidsOn(s.key), []types.UID{o.UID}) {
@@ -136,6 +145,50 @@ func TestAClientCALostWithItsBundleIsReplacedAtOnceButForAGrace(t *testing.T) {
 	}
 	expectKubeconfigsUnder(t, cp, s.ca, clock.Now())
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
+}
+
+func TestASignerLostInTheGraceTakesPreparedBackUntilAnotherSigns(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "rotation-lost-signer-grace")
+	o := newRotation(t, cp, "rotate", 7200, revoking)
+	begun(t, r, clock, cp, o)
+	handedOver(t, r, clock, cp)
+	since := sinceOn(t, drained(t, r, clock, cp).key)
+	end := expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared).Status.GraceEndTime
+	deleteSecrets(t, cp, "dev-kubelet-signer")
+	pass(t, r, clock, cp)
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
+	handedOver(t, r, clock, cp)
+	if got := sinceOn(t, drained(t, r, clock, cp).key); !got.Equal(since) {
+		t.Errorf("the grace counts from %s, want %s as before", got, since)
+	}
+	if got := expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared).Status.GraceEndTime; !got.Equal(end) {
+		t.Errorf("the grace ends at %s, want %s as before", got, end)
+	}
+}
+
+func TestALowerGraceIsOfferedForALostSignerAndBundleOnlyWhereItHelps(t *testing.T) {
+	for _, way := range []string{"keep", "revoke-in-its-grace"} {
+		t.Run(way, func(t *testing.T) {
+			t.Parallel()
+			cp, r, clock := rotatingTenant(t, "rotation-lost-signer-"+way)
+			var o *lodiav1alpha1.CredentialRotation
+			if way == "keep" {
+				o = newRotation(t, cp, "rotate", 0)
+				begun(t, r, clock, cp, o)
+			} else {
+				o = newRotation(t, cp, "rotate", 3600, revoking)
+				begun(t, r, clock, cp, o)
+				handedOver(t, r, clock, cp)
+				drained(t, r, clock, cp)
+				expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+			}
+			deleteSecrets(t, cp, "dev-kubelet-signer", "dev-client-ca")
+			pass(t, r, clock, cp)
+			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != "Secret dev-client-ca is gone, and the rotation goes on once it is back: CertificatesReady of ControlPlane dev says what is missing" {
+				t.Errorf("the object says %q", message)
+			}
+		})
+	}
 }
 
 func TestWithoutTheSignerAndTheBundleOnlyANewRevokeOfZeroGoesOn(t *testing.T) {

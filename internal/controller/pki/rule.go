@@ -64,30 +64,27 @@ func (a authority) trusted() set {
 	return a.replaced.with(a.own.Cert)
 }
 
-// against reads the CA beside what is told, and the other four functions work on its answer.
-// gone says that nobody shows a certificate of an older CA any more.
+// against reads a CA that is not lost beside what is told, and the other four functions work on its answer.
+// gone says that one which is told and not in replaced has been dropped, and only the bundle is behind.
 func (a authority) against(told set, gone bool) authority {
 	switch {
-	case a.own == nil || len(told) == 0:
-		return a
 	case told.has(a.own.Cert) && gone:
 		a.replaced = a.replaced.only(told.has)
-		return a
 	case told.has(a.own.Cert):
 		a.replaced = told.without(a.own.Cert)
-		return a
 	case !told.youngerThan(a.own.Cert):
 		// The others are behind.
 		a.replaced = a.replaced.with(told...)
-		return a
+	default:
+		// An old copy counts as lost.
+		return authority{}
 	}
-	// An old copy counts as lost.
-	return authority{}
+	return a
 }
 
 // starts says whether the first write of a rotation may come.
 func (a authority) starts(told set) bool {
-	return a.own == nil || len(a.replaced) == 0 && told.same(set{a.own.Cert})
+	return a.own == nil || told.same(set{a.own.Cert})
 }
 
 // rotate is the first write: next takes the place of the CA, which certifies it unless it is lost.

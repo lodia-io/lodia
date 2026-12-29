@@ -323,7 +323,7 @@ func (s clientWalk) next() clientWalk {
 }
 
 func (w *walkCertificates) counted(s clientWalk) record {
-	return w.record(s).beside(w.roots(s.Bundle.CAs), false)
+	return w.record(s).beside(w.roots(s.Bundle.CAs))
 }
 
 func (w *walkCertificates) run(s clientWalk) *clientStep {
@@ -337,7 +337,7 @@ func (w *walkCertificates) run(s clientWalk) *clientStep {
 
 func (w *walkCertificates) write(s clientWalk) *clientStep {
 	told := w.roots(s.Bundle.CAs)
-	facts := clientFacts{bundle: s.Bundle != (numberedBundle{}), signer: !s.bare(), signed: s.signed() && !s.ClockBehind, shown: s.shown() && !s.ClockBehind}
+	facts := clientFacts{bare: s.bare(), signed: s.signed() && !s.ClockBehind, shown: s.shown() && !s.ClockBehind}
 	rec := w.record(s)
 	var q *wish
 	switch {
@@ -368,7 +368,7 @@ func (w *walkCertificates) write(s clientWalk) *clientStep {
 			carried, keys = s.Old, s.EndKeys
 			t = t.next()
 		}
-		t.Astray = s.Astray || numberedCAOf(rec.beside(told, false).authority).Own == 0 && s.Bundle.CAs == 0
+		t.Astray = s.Astray || numberedCAOf(rec.beside(told).authority).Own == 0 && s.Bundle.CAs == 0
 		t.Unsigned = s.Unsigned || t.Astray
 		t.CAs++
 		t.CA, t.Revoke, t.AtOnce, t.Since, t.Grace = ca, next.revoke, next.revoke && *next.grace == 0, false, next.revoke && *next.grace > 0

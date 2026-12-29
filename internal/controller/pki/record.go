@@ -50,7 +50,7 @@ func readRecord(s *corev1.Secret) record {
 	for uid := range strings.FieldsSeq(string(data(s, rotationUIDKey))) {
 		rec.uids = append(rec.uids, types.UID(uid))
 	}
-	if seconds := data(s, rotationGraceKey); seconds != nil || rec.revoke {
+	if seconds := data(s, rotationGraceKey); seconds != nil {
 		grace, _ := strconv.ParseInt(string(seconds), 10, 64)
 		rec.grace = &grace
 	}
@@ -114,12 +114,12 @@ func (rec *record) lower(grace *int64) {
 
 // beside is the record as it counts beside what is told.
 // The first write names every CA that is told, so an older one that is told and not named has been dropped, whatever the clock of this operator says.
-func (rec record) beside(told set, gone bool) record {
+func (rec record) beside(told set) record {
 	if rec.own == nil {
 		return record{}
 	}
 	unnamed := told.only(func(c *x509.Certificate) bool { return !rec.replaced.has(c) }).youngerThan(rec.own.Cert)
-	counted := rec.against(told, gone || len(rec.replaced) == 0 && !unnamed)
+	counted := rec.against(told, !unnamed)
 	if counted.own == nil || unnamed {
 		// A copy from before the rotation under way says nothing of it.
 		return record{authority: counted}
@@ -140,20 +140,17 @@ func (rec record) begin(w wish, told set, issue func(there set) (*certs.Certific
 
 // clientFacts are what the pass has found beside the record of the client CA.
 type clientFacts struct {
-	// bundle says that the client CA bundle is there, and signer that a kubelet signer or the bundle is.
-	bundle, signer bool
+	// bare says that both the kubelet signer and the bundle are lost.
+	bare bool
 	// signed says that the controller manager signs with a signer of the CA, and shown that Lodia and the components show certificates of it.
 	signed, shown bool
 }
 
 func (rec record) clientStep(told set, w *wish, f clientFacts, now time.Time, issue func(there set) (*certs.Certificate, error)) (record, error) {
 	behind := len(rec.replaced) > 0 && len(told) > 0 && !told.has(rec.own.Cert)
-	rec = rec.beside(told, rec.clientGone(f, now))
+	rec = rec.beside(told)
 	if w != nil && rec.clientStarts(told, *w, f) {
 		return rec.begin(*w, told, issue)
-	}
-	if rec.own == nil {
-		return rec, nil
 	}
 	if behind {
 		// Whoever joined since then does not know the CA.
@@ -162,7 +159,7 @@ func (rec record) clientStep(told set, w *wish, f clientFacts, now time.Time, is
 	if rec.revoke && rec.since.IsZero() && f.signed {
 		rec.since = now.UTC().Truncate(time.Second)
 	}
-	if len(rec.replaced) > 0 && rec.clientGone(f, now) {
+	if f.signed && f.shown && (!rec.revoke || !now.Before(rec.graceEnd())) {
 		rec.authority = rec.drop()
 	}
 	return rec, nil
@@ -170,7 +167,7 @@ func (rec record) clientStep(told set, w *wish, f clientFacts, now time.Time, is
 
 // requestStep begins a rotation by itself, too, once the CA is due or lost, and then it is for the objects named that are not Completed yet.
 func (rec record) requestStep(told set, w *wish, named []types.UID, now time.Time, issue func(there set) (*certs.Certificate, error)) (record, error) {
-	rec = rec.beside(told, false)
+	rec = rec.beside(told)
 	if w == nil && (rec.own == nil || !now.Before(certs.RenewalTime(rec.own.Cert))) {
 		w = &wish{uids: named}
 	}
@@ -183,7 +180,7 @@ func (rec record) requestStep(told set, w *wish, named []types.UID, now time.Tim
 		begun.grace, begun.since = shorter(begun.grace, new(absentGrace)), made(begun.own.Cert)
 		return begun, nil
 	}
-	if len(rec.replaced) > 0 && rec.since.IsZero() {
+	if rec.since.IsZero() {
 		rec.grace, rec.since = new(absentGrace), now.UTC().Truncate(time.Second)
 	}
 	if told.has(rec.own.Cert) {
@@ -213,18 +210,14 @@ func made(c *x509.Certificate) time.Time {
 	return c.NotBefore.Add(certs.Backdate)
 }
 
-func (rec record) clientGone(f clientFacts, now time.Time) bool {
-	return f.signed && f.shown && (!rec.revoke || !rec.since.IsZero() && !now.Before(rec.graceEnd()))
-}
-
 func (rec record) clientStarts(told set, w wish, f clientFacts) bool {
 	switch {
-	case w.revoke && *w.grace > 0 && !f.bundle:
+	case w.revoke && *w.grace > 0 && len(told) == 0:
 		// Nobody knows which nodes the grace would be for.
 		return false
 	case rec.own == nil && !w.anew:
 		return false
-	case rec.own != nil && !f.signer:
+	case rec.own != nil && f.bare:
 		return w.anewAtOnce
 	}
 	return rec.starts(told)

@@ -6,7 +6,6 @@ package pki_test
 import (
 	"context"
 	"maps"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -250,6 +249,12 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 		{"the renewal of a leaf", func(t *testing.T, k *remembered) time.Time {
 			return certs.RenewalTime(parseTLS(t, secretOf(t, k.cp, "dev-apiserver-serving")).Cert)
 		}},
+		{"the renewal of a kubeconfig", func(t *testing.T, k *remembered) time.Time {
+			k.r.LeafLifetime = time.Hour
+			deleteSecrets(t, k.cp, "dev-lodia-kubeconfig")
+			k.settle(t)
+			return certs.RenewalTime(leafOf(t, secretOf(t, k.cp, "dev-lodia-kubeconfig")).Cert)
+		}},
 		{"the renewal of the request CA", func(t *testing.T, k *remembered) time.Time {
 			ca, err := certs.NewCA("kubeconfig-requests-ca@2", k.clock.Now().Add(time.Minute), 9*time.Hour)
 			if err != nil {
@@ -306,24 +311,22 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 			k.settle(t)
 			return expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared).Status.GraceEndTime.Time
 		}},
+		{"the end of an old kubelet signer", func(t *testing.T, k *remembered) time.Time {
+			newRotation(t, k.cp, "rotate", 0)
+			k.clock.SetTime(bundleHeldFor(t, k))
+			k.clock.SetTime(after(t, k, contract.KubeconfigDrain, append(kubeconfigs, "dev-kubelet-signer")...))
+			k.settle(t)
+			old, err := certs.ParseCerts(secretOf(t, k.cp, "dev-kubelet-signer").Data["replaced.crt"])
+			if err != nil || len(old) != 1 {
+				t.Fatalf("dev-kubelet-signer holds the old signers %v (%v), want one", subjects(old), err)
+			}
+			return old[0].NotAfter
+		}},
 		{"the day of a replaced request CA", func(t *testing.T, k *remembered) time.Time {
 			deleteSecrets(t, k.cp, "dev-cakey-kubeconfig-requests")
 			k.settle(t)
 			successor := parseTLS(t, secretOf(t, k.cp, "dev-cakey-kubeconfig-requests")).Cert
 			return startOf(successor).Add(certs.KubeconfigRequestLifetime + time.Hour)
-		}},
-		{"the renewal of the request CA", func(t *testing.T, k *remembered) time.Time {
-			older, err := certs.NewCA("kubeconfig-requests-ca@"+strconv.FormatInt(k.clock.Now().UnixNano(), 10), k.clock.Now().Add(-30*day), 365*day)
-			if err != nil {
-				t.Fatal(err)
-			}
-			updateSecret(t, k.cp, "dev-cakey-kubeconfig-requests", func(s *corev1.Secret) {
-				s.Data[lodiav1alpha1.TLSCertKey], s.Data[lodiav1alpha1.TLSPrivateKeyKey] = mustPEM(t, older.Cert), mustKeyPEM(t, older.Key)
-			})
-			k.settle(t)
-			k.clock.SetTime(k.clock.Now().Add(2 * day))
-			k.settle(t)
-			return certs.RenewalTime(older.Cert)
 		}},
 		{"the renewal of an etcd generation", func(t *testing.T, k *remembered) time.Time {
 			k.clock.SetTime(k.clock.Now().Add(2 * day))

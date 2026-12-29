@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
@@ -127,6 +128,10 @@ func TestAnObjectWaitsForTheRotationUnderWayAndStartsByItself(t *testing.T) {
 	if s := readClientCAs(t, cp); len(s.replaced) != 0 || !s.ca.Equal(b.ca) {
 		t.Fatal("the rotation under way did not end first")
 	}
+	r.Client = failingApply{Client: controller, secret: "dev-cakey-client"}
+	reconcileFails(t, r, cp)
+	expectRotation(t, second, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
+	r.Client = controller
 	reconcileOnce(t, r, cp)
 	s := readClientCAs(t, cp)
 	if s.ca.Equal(b.ca) || !slices.Contains(uidsOn(s.key), second.UID) || !slices.Contains(uidsOn(s.key), third.UID) {
@@ -316,6 +321,17 @@ func TestWhatEndsAnObjectForGoodIsWrittenOnlyOnceItsMarkIs(t *testing.T) {
 	}
 }
 
+func TestACompletedObjectIsLeftAsItIsAndNotNamedByTheNextRotation(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "driver-completed")
+	first := newRotation(t, cp, "first", 0)
+	ended(t, r, clock, cp, first)
+	done := freshRotation(t, first).ResourceVersion
+	begun(t, r, clock, cp, newRotation(t, cp, "second", 0))
+	if got := freshRotation(t, first).ResourceVersion; got != done {
+		t.Errorf("the Completed object was written again, from version %s to %s", done, got)
+	}
+}
+
 func TestAnObjectRestoredWithAnotherUIDOrAWipedStatusStartsNothing(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "driver-restored")
 	o := newRotation(t, cp, "rotate", 0)
@@ -418,6 +434,8 @@ func TestACandidateThatWaitedAcrossAPolicyCreatedAgainIsOnePKICannotTellWasCheck
 		t.Errorf("PolicyNotEnforced says %q, want %q", message, want)
 	}
 	expectMarked(t, o)
+	pass(t, r, clock, cp)
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPolicyNotEnforced)
 }
 
 type staleList struct {
@@ -455,7 +473,18 @@ func TestAnObjectOlderThanItsControlPlaneIsControlPlaneNotFoundForGood(t *testin
 	}
 	o := newRotation(t, &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "driver-older"}}, "rotate", 0)
 	time.Sleep(time.Until(o.CreationTimestamp.Add(1100 * time.Millisecond)))
-	cp, r, clock := rotatingTenant(t, "driver-older")
+	cp := controlPlane(t, "driver-older")
+	publishEndpoint(t, cp)
+	r, clock := longLived(), clocktesting.NewFakePassiveClock(time.Now())
+	r.Clock, r.SignerPropagation = clock, propagation
+	r.Client = refusingMarks(k8s.(client.WithWatch))
+	if _, err := attempt(t, r, cp); err != nil {
+		t.Fatal(err)
+	}
+	if marked(t, o) {
+		t.Fatal("the first run marked the object")
+	}
+	r.Client = controller
 	pass(t, r, clock, cp)
 	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound); !strings.HasSuffix(message, ", after this object, so this object rotates nothing: create another if a credential of this ControlPlane has to be rotated") {
 		t.Errorf("the object older than its ControlPlane says %q, want when to create another", message)

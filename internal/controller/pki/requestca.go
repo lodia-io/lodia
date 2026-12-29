@@ -56,7 +56,7 @@ func (r *Part) requestCA(ctx context.Context, t *tenant) (kept, past set, err er
 
 // requestRecord is the request CA's record as it counts, and lost where an old copy lies in its place.
 func (t *tenant) requestRecord() record {
-	return readRecord(t.existing[t.name("cakey-"+requestCA)]).beside(t.told().requests, false)
+	return readRecord(t.existing[t.name("cakey-"+requestCA)]).beside(t.told().requests)
 }
 
 func (r *Part) requestStands(t *tenant) standing {
@@ -66,7 +66,7 @@ func (r *Part) requestStands(t *tenant) standing {
 		waits: func() rotationStatus { return r.requestWaits(t, left) },
 		stalled: func(*lodiav1alpha1.CredentialRotation) (string, string) {
 			switch {
-			case t.bundleStored() && left.own != nil && !left.starts(t.told().requests):
+			case t.bundleStored() && !left.starts(t.told().requests):
 				return lodiav1alpha1.ReasonRotationInProgress, t.requestQueue.turn(t.cp, left, "the request CA")
 			case t.bundleStored() && t.writeErr == nil:
 				return "", ""

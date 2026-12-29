@@ -170,7 +170,7 @@ func (w *queueWalker) pass(s queueWalk, ends, follows bool, written int) queueWa
 		w.t.Fatal(err)
 	}
 	begins := false
-	rec, err := readRecord(tn.existing["dev-cakey-client"]).clientStep(tn.told().client, q.wish, clientFacts{bundle: true, signer: true, signed: ends, shown: ends}, w.now, func(set) (*certs.Certificate, error) {
+	rec, err := readRecord(tn.existing["dev-cakey-client"]).clientStep(tn.told().client, q.wish, clientFacts{signed: ends, shown: ends}, w.now, func(set) (*certs.Certificate, error) {
 		begins = true
 		return w.cas[3], nil
 	})

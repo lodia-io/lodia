@@ -89,6 +89,11 @@ func TestARequestCARotationRunsToCompleted(t *testing.T) {
 			first, old := readClientCAs(t, cp), readRequestCAs(t, cp).ca
 			leaves, stamp := kubeconfigLeaves(t, cp), reductionOf(t, cp)
 			o := newRotation(t, cp, "rotate", int64(grace.Seconds()), ofRequestCA)
+			r.Client = failingApply{Client: controller, secret: "dev-cakey-kubeconfig-requests"}
+			reconcileFails(t, r, cp)
+			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != "CertificatesReady of ControlPlane dev says what is missing" {
+				t.Errorf("while the new request CA cannot be written the object says %q", message)
+			}
 			var writes []string
 			r.Client = writeLog{Client: controller, writes: &writes}
 
@@ -261,6 +266,17 @@ func TestAnOperatorWhoseClockIsBehindEndsARotationOfTheRequestCAThatAnotherHasBe
 	expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 }
 
+func TestARotationOfTheRequestCAWithoutAGraceIsNeverPrepared(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "request-rotation-no-grace")
+	old := readRequestCAs(t, cp).ca
+	o := newRotation(t, cp, "rotate", 0, ofRequestCA)
+	clock.SetTime(startOf(old).Add(-time.Hour))
+	reconcileOnce(t, r, cp)
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); !strings.HasPrefix(message, "the old request CAs leave dev-client-ca next") {
+		t.Errorf("Completing says %q", message)
+	}
+}
+
 func TestAnObjectOfTheRequestCAThatWaitsLowersTheGraceAndIsNext(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "request-rotation-queue")
 	first := newRotation(t, cp, "first", 3600, ofRequestCA)
@@ -277,6 +293,7 @@ func TestAnObjectOfTheRequestCAThatWaitsLowersTheGraceAndIsNext(t *testing.T) {
 		t.Fatalf("the Secret holds %s beside %v for %v, want the end of the rotation of the first object", s.ca.Subject.CommonName, subjects(s.replaced), uidsOn(s.key))
 	}
 	expectRotation(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
+	expectRotation(t, second, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
 	b = requestsBegun(t, r, clock, cp, second.UID, first.UID)
 	clock.SetTime(startOf(b.ca).Add(10 * time.Minute))
 	reconcileOnce(t, r, cp)
@@ -284,6 +301,19 @@ func TestAnObjectOfTheRequestCAThatWaitsLowersTheGraceAndIsNext(t *testing.T) {
 	reconcileOnce(t, r, cp)
 	for _, o := range []*lodiav1alpha1.CredentialRotation{first, second} {
 		expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
+	}
+}
+
+func TestARenewalOfTheRequestCAThatAnObjectEndsSoonerRestartsTheAPIServers(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "request-rotation-ended-sooner")
+	clock.SetTime(certs.RenewalTime(readRequestCAs(t, cp).ca))
+	old := readRequestCAs(t, cp).ca
+	b := requestsBegun(t, r, clock, cp)
+	stamp := reductionOf(t, cp)
+	newRotation(t, cp, "rotate", 0, ofRequestCA)
+	pass(t, r, clock, cp)
+	if s := readRequestCAs(t, cp); containsCert(s.bundle, old) || !containsCert(s.bundle, b.ca) || reductionOf(t, cp) <= stamp {
+		t.Errorf("the bundle holds %v with the stamp %s, want it without the old request CA and a stamp after %s", subjects(s.bundle), reductionOf(t, cp), stamp)
 	}
 }
 
@@ -383,6 +413,12 @@ func TestAnOldCopyOfTheRequestCA(t *testing.T) {
 		accepted := askedFor(t, cp, clock)
 		deleteSecrets(t, cp, copied.key.Name)
 		putBack(t, cp, copied.key)
+		r.Client = failingApply{Client: controller, secret: copied.key.Name}
+		reconcileFails(t, r, cp)
+		if s := readRequestCAs(t, cp); !accepted(s.bundle) {
+			t.Fatalf("a run that could not take the copy back left the bundle %v", subjects(s.bundle))
+		}
+		r.Client = controller
 		pass(t, r, clock, cp)
 		stamp := reductionOf(t, cp)
 		s := readRequestCAs(t, cp)
