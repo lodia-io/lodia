@@ -142,71 +142,49 @@ func TestAChangeOfWhatIsReadOnlyAtAStartMovesItsStampAlone(t *testing.T) {
 
 func TestOnlyACertificateLeavingTheBundleUnexpiredOrSelfIssuedMovesItsStamp(t *testing.T) {
 	for _, c := range []struct {
-		name    string
-		extra   func(*testing.T, *certs.Certificate, *x509.Certificate, time.Time) []*x509.Certificate
-		dropped int
-		stamps  bool
+		name   string
+		extra  func(*testing.T, *certs.Certificate, time.Time) *x509.Certificate
+		stamps bool
 	}{
-		{"a root of another client CA", func(t *testing.T, _ *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
-			return []*x509.Certificate{newCA(t, "client-ca@1", at, time.Hour)}
-		}, 1, true},
-		{"an expired root", func(t *testing.T, _ *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
-			return []*x509.Certificate{newCA(t, "client-ca@1", at.Add(-2*time.Hour), time.Hour)}
-		}, 1, true},
-		{"a request CA inside its day past the newest ten", func(t *testing.T, _ *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
-			var list []*x509.Certificate
-			for i := 2; i <= 12; i++ {
-				list = append(list, newCA(t, "kubeconfig-requests-ca@"+strconv.Itoa(i), at, time.Hour))
-			}
-			return list
-		}, 1, true},
-		{"a request CA newer than the stored one", func(t *testing.T, _ *certs.Certificate, current *x509.Certificate, at time.Time) []*x509.Certificate {
-			stamp, err := strconv.ParseInt(strings.TrimPrefix(current.Subject.CommonName, "kubeconfig-requests-ca@"), 10, 64)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return []*x509.Certificate{newCA(t, "kubeconfig-requests-ca@"+strconv.FormatInt(stamp+1, 10), at, time.Hour)}
-		}, 1, true},
-		{"a request CA past its day", func(t *testing.T, _ *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
-			return []*x509.Certificate{newCA(t, "kubeconfig-requests-ca@1", at.Add(-31*time.Hour), 100*time.Hour), newCA(t, "kubeconfig-requests-ca@2", at.Add(-30*time.Hour), 100*time.Hour)}
-		}, 1, false},
-		{"an expired kubelet signer", func(t *testing.T, clientCA *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
-			return []*x509.Certificate{issue(t, clientCA, certs.Profile{CommonName: "kubelet-signer@1", CA: true}, at.Add(-2*time.Hour))}
-		}, 1, false},
-		{"a signer of another CA", func(t *testing.T, _ *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
+		{"a root of another client CA", func(t *testing.T, _ *certs.Certificate, at time.Time) *x509.Certificate {
+			return newCA(t, "client-ca@1", at, time.Hour)
+		}, true},
+		{"an expired root", func(t *testing.T, _ *certs.Certificate, at time.Time) *x509.Certificate {
+			return newCA(t, "client-ca@1", at.Add(-2*time.Hour), time.Hour)
+		}, true},
+		{"a request CA that a renewal replaced", func(t *testing.T, _ *certs.Certificate, at time.Time) *x509.Certificate {
+			return newCA(t, "kubeconfig-requests-ca@1", at.Add(-time.Hour), 100*time.Hour)
+		}, false},
+		{"an expired kubelet signer", func(t *testing.T, clientCA *certs.Certificate, at time.Time) *x509.Certificate {
+			return issue(t, clientCA, certs.Profile{CommonName: "kubelet-signer@1", CA: true}, at.Add(-2*time.Hour))
+		}, false},
+		{"a signer of another CA", func(t *testing.T, _ *certs.Certificate, at time.Time) *x509.Certificate {
 			root, err := certs.NewCA("someone-ca@1", at, time.Hour)
 			if err != nil {
 				t.Fatal(err)
 			}
-			return []*x509.Certificate{issue(t, root, certs.Profile{CommonName: "kubelet-signer@3", CA: true}, at)}
-		}, 1, true},
-		{"an expired signer of another CA", func(t *testing.T, _ *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
+			return issue(t, root, certs.Profile{CommonName: "kubelet-signer@3", CA: true}, at)
+		}, true},
+		{"an expired signer of another CA", func(t *testing.T, _ *certs.Certificate, at time.Time) *x509.Certificate {
 			root, err := certs.NewCA("someone-ca@1", at.Add(-2*time.Hour), 3*time.Hour)
 			if err != nil {
 				t.Fatal(err)
 			}
-			return []*x509.Certificate{issue(t, root, certs.Profile{CommonName: "kubelet-signer@3", CA: true}, at.Add(-2*time.Hour))}
-		}, 1, false},
+			return issue(t, root, certs.Profile{CommonName: "kubelet-signer@3", CA: true}, at.Add(-2*time.Hour))
+		}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp, r, now, start := stampedTenant(t, "trust-"+strings.ReplaceAll(strings.ToLower(c.name), " ", "-"))
 			stored := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)
 			clientCA := parseTLS(t, secretOf(t, cp, "dev-cakey-client"))
-			current := parseTLS(t, secretOf(t, cp, "dev-cakey-kubeconfig-requests")).Cert
-			extra := c.extra(t, clientCA, current, start)
-			storeBundle(t, cp, append(stored, extra...)...)
+			extra := c.extra(t, clientCA, start)
+			storeBundle(t, cp, append(stored, extra)...)
 			later := start.Add(time.Minute)
 			now.SetTime(later)
 			reconcileOnce(t, r, cp)
 			bundle := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)
-			dropped := 0
-			for _, e := range extra {
-				if !containsCert(bundle, e) {
-					dropped++
-				}
-			}
-			if dropped != c.dropped {
-				t.Fatalf("the run dropped %d of %v, want %d", dropped, subjects(extra), c.dropped)
+			if containsCert(bundle, extra) {
+				t.Fatalf("the run kept %s", extra.Subject.CommonName)
 			}
 			want := stampOf(start)
 			if c.stamps {

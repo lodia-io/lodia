@@ -59,15 +59,12 @@ func TestAKeyThatPKIDoesNotWriteIsRemovedFromItsSecrets(t *testing.T) {
 	before := map[string]*corev1.Secret{}
 	for _, name := range []string{"dev-cakey-client", "dev-kubelet-signer", "dev-cakey-kubeconfig-requests"} {
 		before[name] = secretOf(t, cp, name)
-		putBackServerSide(t, before[name], map[string][]byte{"replaced.crt": stale})
-		expectKeys(t, secretOf(t, cp, name), lodiav1alpha1.TLSCertKey, lodiav1alpha1.TLSPrivateKeyKey, "replaced.crt")
+		putBackServerSide(t, before[name], map[string][]byte{"stale.crt": stale})
 	}
 	reconcileOnce(t, r, cp)
 	for name, was := range before {
-		s := secretOf(t, cp, name)
-		expectKeys(t, s, lodiav1alpha1.TLSCertKey, lodiav1alpha1.TLSPrivateKeyKey)
-		if !maps.EqualFunc(s.Data, was.Data, bytes.Equal) {
-			t.Errorf("%s changed beyond the key that a run does not write", name)
+		if s := secretOf(t, cp, name); !maps.EqualFunc(s.Data, was.Data, bytes.Equal) {
+			t.Errorf("%s holds %v after a run, want what it held before another key was added", name, slices.Sorted(maps.Keys(s.Data)))
 		}
 	}
 	versions, _ := resourceVersions(t, cp)

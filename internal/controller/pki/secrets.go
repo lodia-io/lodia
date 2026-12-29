@@ -5,7 +5,6 @@ package pki
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -109,10 +108,6 @@ const (
 
 	// backupUIDLabel says on a restore's encryption configuration whose keys it holds.
 	backupUIDLabel = "lodia.io/backup-uid"
-
-	// The most that the client CA bundle keeps of the request CAs that were replaced, beside one that can be used
-	// (docs/decisions/lost-keys-are-put-back.md).
-	requestCAPredecessors = 10
 )
 
 var (
@@ -152,22 +147,15 @@ type tenant struct {
 	apiServerHost    string
 	konnectivityHost string
 	tunnelHost       string
-	// requests is the request CA the run writes at its end.
-	requests *certs.Certificate
-	// clientQueue are the objects of the client CA, client is its record after the run, and signers is the kubelet signer's Secret.
-	clientQueue queue
-	client      record
-	signers     signers
+	// clientQueue and requestQueue are the objects of the two CAs, client is the client CA's record after the run, and signers is the kubelet signer's Secret.
+	clientQueue, requestQueue queue
+	client                    record
+	signers                   signers
 	// With signerLost no signer can sign, and promotion is when the next one does, if the run knows it.
 	signerLost bool
 	promotion  time.Time
-	// What the run records under replacedKey.
-	replacedRequestCAs []*x509.Certificate
 	// signerWithoutBundle says that a tenant that has run has lost both its kubelet signer and its client CA bundle.
 	signerWithoutBundle bool
-	// bundleFound says that the run has found the client CA bundle, and not that it wrote it again.
-	requestRotation rotation
-	bundleFound     bool
 	// After writeErr the run writes no more Secrets, and in apart are the failures that stopped no other write (applyApart).
 	// What it had to change and did not write is pending.
 	writeErr error
@@ -405,9 +393,9 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 		if err := r.kubeletSigner(ctx, t); err != nil {
 			return err
 		}
-		if err := r.clientBundle(ctx, t); err != nil {
-			return err
-		}
+	}
+	if err := r.clientBundle(ctx, t); err != nil {
+		return err
 	}
 	if cl != nil && cluster != nil {
 		for _, k := range kubeconfigs {
@@ -449,11 +437,6 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 	}
 	if err := r.encryptionConfig(ctx, t); err != nil {
 		return err
-	}
-	if t.requests != nil {
-		if err := r.applyRecording(ctx, t, t.name("cakey-"+requestCA), t.requests, t.replacedRequestCAs, t.requestRotation.held); err != nil {
-			return err
-		}
 	}
 	if etcd != nil {
 		// Last of all. A quota's last place goes to a single create before, and not to one of these five.
@@ -533,51 +516,6 @@ func readCA(s *corev1.Secret) *certs.Certificate {
 	return c
 }
 
-func readRequestCA(s *corev1.Secret) *certs.Certificate {
-	c := readCA(s)
-	if c == nil {
-		return nil
-	}
-	if _, ok := requestCAStamp(c.Cert); !ok {
-		return nil
-	}
-	return c
-}
-
-// requestCAStamp tells a request CA by its subject, and when it was issued.
-func requestCAStamp(c *x509.Certificate) (int64, bool) {
-	stamp, ok := strings.CutPrefix(c.Subject.CommonName, requestCA+"-ca@")
-	if !ok {
-		return 0, false
-	}
-	n, err := strconv.ParseInt(stamp, 10, 64)
-	return n, err == nil
-}
-
-// clientBundle writes what every API server is told to trust, and decides which request CA is written at the end of the run.
-func (r *Part) clientBundle(ctx context.Context, t *tenant) error {
-	if t.signerWithoutBundle {
-		return nil
-	}
-	requests := t.existing[t.name("cakey-"+requestCA)]
-	stored := readRequestCA(requests)
-	if err := r.requestCA(t, requests, stored); err != nil {
-		return err
-	}
-	t.wakeAt(certs.RenewalTime(t.requests.Cert))
-	kept, past := t.requestCAs(stored)
-	for _, c := range kept {
-		if !c.Equal(t.requests.Cert) && len(t.replacedRequestCAs) < requestCAPredecessors {
-			t.replacedRequestCAs = append(t.replacedRequestCAs, c)
-		}
-	}
-	if slices.Contains(t.pending, t.secret(lodiav1alpha1.KubeletSignerSecret)) {
-		// The bundle takes a signer only once its key is stored, and loses none before the Secret does.
-		return nil
-	}
-	return r.writeClientBundle(ctx, t, t.existing[t.secret(lodiav1alpha1.ClientCASecret)], slices.Concat(t.client.trusted(), t.signers.all(), kept), past)
-}
-
 func (r *Part) writeClientBundle(ctx context.Context, t *tenant, stored *corev1.Secret, kept, past []*x509.Certificate) error {
 	pem, err := certs.Bundle(kept...)
 	if err != nil {
@@ -620,7 +558,7 @@ func (t *tenant) reduces(stored *corev1.Secret, kept, past []*x509.Certificate) 
 }
 
 // appliedAt is when s last changed, to the second, also where a person has put a copy back: the pods get that content as late as PKI's.
-func (t *tenant) appliedAt(s *corev1.Secret) time.Time {
+func appliedAt(s *corev1.Secret) time.Time {
 	var at time.Time
 	for _, f := range s.ManagedFields {
 		if f.Time != nil {
@@ -648,21 +586,6 @@ func (r *Part) applyTLS(ctx context.Context, t *tenant, name string, c *certs.Ce
 	return nil
 }
 
-func (r *Part) applyRecording(ctx context.Context, t *tenant, name string, c *certs.Certificate, replaced []*x509.Certificate, q request) error {
-	content, err := tlsContent(c)
-	if err != nil {
-		return err
-	}
-	if len(replaced) > 0 {
-		if content[replacedKey], err = certs.Bundle(replaced...); err != nil {
-			return err
-		}
-	}
-	q.into(content)
-	r.applyApart(ctx, t, name, content)
-	return nil
-}
-
 func tlsContent(c *certs.Certificate) (map[string][]byte, error) {
 	cert, err := certs.CertPEM(c.Cert)
 	if err != nil {
@@ -683,51 +606,6 @@ func (r *Part) bundle(ctx context.Context, t *tenant, name string, bundle ...*x5
 	content := map[string][]byte{lodiav1alpha1.CACertKey: pem}
 	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, content, nil, t.restartOnChange(name, content), false)
 	return nil
-}
-
-// requestCAs are those that the bundle holds after the run, and the replaced ones that signed nothing which is still valid.
-func (t *tenant) requestCAs(stored *certs.Certificate) ([]*x509.Certificate, []*x509.Certificate) {
-	var bundle []*x509.Certificate
-	successor := t.requests.Cert
-	if stored != nil {
-		successor = stored.Cert
-		bundle = append(bundle, stored.Cert)
-	}
-	recorded, _ := certs.ParseCerts(data(t.existing[t.name("cakey-"+requestCA)], replacedKey))
-	current, _ := requestCAStamp(successor)
-	predecessors := t.told().requests.with(recorded...).only(func(c *x509.Certificate) bool {
-		stamp, _ := requestCAStamp(c)
-		return stamp < current && c.CheckSignatureFrom(c) == nil
-	})
-	slices.SortFunc(predecessors, func(a, b *x509.Certificate) int {
-		stampA, _ := requestCAStamp(a)
-		stampB, _ := requestCAStamp(b)
-		return cmp.Compare(stampB, stampA)
-	})
-	limit := requestCAPredecessors
-	// A lost request CA drops no kept one before its successor is stored.
-	if stored == nil {
-		limit++
-	}
-	// None of them counts as past then, so that the write which drops them has a new time, and the restart ends the streams that their certificates opened.
-	if t.requestRotation.ends {
-		return bundle, nil
-	}
-	var past []*x509.Certificate
-	for i, c := range predecessors {
-		// The longest request made before the successor has expired then, also by a clock that lags.
-		end := successor.NotBefore.Add(certs.Backdate + certs.KubeconfigRequestLifetime + certs.Backdate)
-		if !t.now.Before(end) {
-			past = predecessors[i:]
-			break
-		}
-		if i < limit {
-			t.wakeAt(end)
-			bundle = append(bundle, c)
-		}
-		successor = c
-	}
-	return bundle, past
 }
 
 func (t *tenant) servingProfile() certs.Profile {

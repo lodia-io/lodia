@@ -35,7 +35,7 @@ func TestAFreshTenantIssuesItsFirstSignerInOnePass(t *testing.T) {
 	if secrets["dev-kubelet-signer"].Data["next.crt"] != nil {
 		t.Error("the first signer waits")
 	}
-	expectBundle(t, cp, parseTLS(t, secrets["dev-cakey-client"]).Cert, parseTLS(t, secrets["dev-kubelet-signer"]).Cert)
+	expectBundle(t, cp, parseTLS(t, secrets["dev-cakey-client"]).Cert, parseTLS(t, secrets["dev-cakey-kubeconfig-requests"]).Cert, parseTLS(t, secrets["dev-kubelet-signer"]).Cert)
 	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 }
 
@@ -60,7 +60,7 @@ func TestAFirstSignerIsStoredBeforeTheBundleTrustsIt(t *testing.T) {
 	if !parseTLS(t, secrets["dev-kubelet-signer"]).Cert.Equal(first) || secrets["dev-kubelet-signer"].Data["next.crt"] != nil {
 		t.Fatal("a stored first signer was issued again or waits")
 	}
-	expectBundle(t, cp, parseTLS(t, secrets["dev-cakey-client"]).Cert, first)
+	expectBundle(t, cp, parseTLS(t, secrets["dev-cakey-client"]).Cert, parseTLS(t, secrets["dev-cakey-kubeconfig-requests"]).Cert, first)
 }
 
 func TestASignerWriteRefusedForFivePassesLeavesTheBundleAsItWas(t *testing.T) {
@@ -393,7 +393,6 @@ func TestASignerSignsOnceTheBundleHasStoodUnchangedByAnybody(t *testing.T) {
 
 	backdate(t, cp, 4*time.Minute+30*time.Second)
 	deleteSecrets(t, cp, "dev-cakey-kubeconfig-requests")
-	waits(30 * time.Second)
 	waits(30 * time.Second)
 	waits(5 * time.Minute)
 

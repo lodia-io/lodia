@@ -144,10 +144,10 @@ func TestWithoutTheSignerAndTheBundleOnlyANewRevokeOfZeroGoesOn(t *testing.T) {
 		o               *lodiav1alpha1.CredentialRotation
 		reason, message string
 	}{
-		{under, lodiav1alpha1.ReasonWaitingForCertificates, gone + ", and the rotation goes on once it is back: CertificatesReady of ControlPlane dev says what to do; with gracePeriodSeconds 0 it goes on without, and every node is cut off at once"},
+		{under, lodiav1alpha1.ReasonWaitingForCertificates, gone + ", and the rotation goes on once it is back: CertificatesReady of ControlPlane dev says what is missing; with gracePeriodSeconds 0 it goes on without, and every node is cut off at once"},
 		{waits, lodiav1alpha1.ReasonRotationInProgress, gone + putBack + "create another CredentialRotation with kubeletCertificates Revoke and gracePeriodSeconds 0, which cuts every node off at once"},
 		{graced, lodiav1alpha1.ReasonWaitingForCertificates, gone + ", and no node keeps its access for a grace without it" + putBack + "lower gracePeriodSeconds to 0, which cuts every node off at once"},
-		{keeps, lodiav1alpha1.ReasonWaitingForCertificates, "CertificatesReady of ControlPlane dev says what the rotation waits for"},
+		{keeps, lodiav1alpha1.ReasonWaitingForCertificates, "CertificatesReady of ControlPlane dev says what is missing"},
 	} {
 		if message := readyMessage(t, c.o, metav1.ConditionFalse, c.reason); message != c.message {
 			t.Errorf("%s says %q, want %q", c.o.Name, message, c.message)

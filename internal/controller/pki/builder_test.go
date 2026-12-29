@@ -139,7 +139,7 @@ func TestTheEndpointsCertificatesWaitForTheLoadBalancers(t *testing.T) {
 		}
 		want := row.keys
 		if row.name == "dev-cakey-kubeconfig-requests" {
-			want = []string{"replaced.crt", lodiav1alpha1.TLSCertKey, lodiav1alpha1.TLSPrivateKeyKey}
+			want = []string{"replaced.crt", "rotation-grace-seconds", "rotation-since", lodiav1alpha1.TLSCertKey, lodiav1alpha1.TLSPrivateKeyKey}
 		}
 		if keys := slices.Sorted(maps.Keys(s.Data)); !slices.Equal(keys, want) {
 			t.Errorf("%s has keys %v, want %v", row.name, keys, want)

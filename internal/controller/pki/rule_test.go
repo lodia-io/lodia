@@ -167,6 +167,68 @@ func TestTheKubeletSignerWithTime(t *testing.T) {
 	}
 }
 
+func TestTheRequestCAWithTime(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	madeAt := func(at time.Time) *certs.Certificate {
+		t.Helper()
+		ca, err := certs.NewCA("kubeconfig-requests-ca@"+at.Format(time.RFC3339), at, 90*24*time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ca
+	}
+	const longest, hour = time.Duration(absentGrace) * time.Second, time.Hour
+	due, oldest, old, current, next := madeAt(now.Add(-70*24*hour)), madeAt(now.Add(-30*hour)), madeAt(now.Add(-longest)), madeAt(now.Add(-hour)), madeAt(now)
+	roots := func(cas ...*certs.Certificate) (out set) {
+		for _, c := range cas {
+			out = append(out, c.Cert)
+		}
+		return out
+	}
+	rec := func(own *certs.Certificate, replaced set, grace time.Duration, since time.Time, uids ...types.UID) record {
+		return record{authority: authority{own: own, replaced: replaced}, uids: uids, grace: new(int64(grace.Seconds())), since: since}
+	}
+	asked := func(grace time.Duration) *wish {
+		return &wish{uids: []types.UID{"next"}, grace: new(int64(grace.Seconds()))}
+	}
+	named := []types.UID{"open"}
+	for _, c := range []struct {
+		name  string
+		rec   record
+		told  set
+		wish  *wish
+		want  record
+		links int
+	}{
+		{"it is at rest", rec(old, nil, 0, now, "asked"), roots(old), nil, rec(old, nil, 0, now, "asked"), 0},
+		{"it is due", rec(due, nil, 0, now, "asked"), roots(due), nil, rec(next, roots(due), longest, now, "open"), 1},
+		{"it is due while a rotation is under way", rec(due, roots(current), longest, now), roots(due, current), nil, rec(due, roots(current), longest, now), 0},
+		{"it is lost", record{}, roots(old, current), nil, rec(next, roots(old, current), longest, now, "open"), 0},
+		{"it is lost while an object waits", record{}, roots(current), asked(hour), rec(next, roots(current), hour, now, "next"), 0},
+		{"a grace of thirty days", rec(current, nil, 0, now), roots(current), asked(30 * 24 * hour), rec(next, roots(current), longest, now, "next"), 1},
+		{"the bundle still has one that the last rotation ended", rec(current, nil, 0, now, "asked"), roots(old, current), asked(hour), rec(current, nil, 0, now, "asked"), 0},
+		{"a rotation under way", rec(current, roots(old), 2*hour, now.Add(-hour), "asked"), roots(old, current), asked(hour), rec(current, roots(old), 2*hour, now.Add(-hour), "asked"), 0},
+		{"a grace that is over", rec(current, roots(old), hour, now.Add(-hour), "asked"), roots(old, current), nil, rec(current, nil, hour, now.Add(-hour), "asked"), 0},
+		{"a grace of 0 before the bundle has the new one", rec(current, roots(old), 0, now.Add(-hour), "asked"), roots(old), nil, rec(current, roots(old), 0, now.Add(-hour), "asked"), 0},
+		{"two of them were lost", rec(current, roots(oldest, old), longest, now.Add(-hour)), roots(oldest, old, current), nil, rec(current, roots(old), longest, now.Add(-hour)), 0},
+		{"a copy from before the rotation under way", rec(old, nil, 0, now.Add(-hour), "asked"), roots(old, current), nil, rec(old, roots(current), longest, now), 0},
+		{"a copy from before the last rotation", rec(old, nil, 0, now.Add(-hour), "asked"), roots(current), nil, rec(next, roots(current), longest, now, "open"), 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := c.rec.requestStep(c.told, c.wish, named, now, func(set) (*certs.Certificate, error) { return next, nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !got.own.Cert.Equal(c.want.own.Cert) || len(got.own.Links) != c.links || !got.replaced.same(c.want.replaced) {
+				t.Errorf("the record holds %s with %d links beside %d others, want %s with %d beside %d", got.own.Cert.Subject.CommonName, len(got.own.Links), len(got.replaced), c.want.own.Cert.Subject.CommonName, c.links, len(c.want.replaced))
+			}
+			if !slices.Equal(got.uids, c.want.uids) || *got.grace != *c.want.grace || !got.since.Equal(c.want.since) {
+				t.Errorf("it names %v with a grace of %ds since %s, want %v with %ds since %s", got.uids, *got.grace, got.since, c.want.uids, *c.want.grace, c.want.since)
+			}
+		})
+	}
+}
+
 func TestARecordBesideWhatTheBundleTells(t *testing.T) {
 	_, records := rotatedCAs(t, 2)
 	root := func(i int) set { return set{records[i].own.Cert} }
@@ -187,6 +249,7 @@ func TestARecordBesideWhatTheBundleTells(t *testing.T) {
 		{"the bundle is behind", asked(records[1].drop()), root(0), 1, root(0), true},
 		{"the bundle is lost", asked(records[1]), nil, 1, root(0), true},
 		{"a copy from before the rotation under way", asked(records[1].drop()), root(1).with(root(2)...), 1, root(2), false},
+		{"that copy once a pass has named the younger CA in it", asked(authority{own: records[1].own, replaced: root(2)}), root(1).with(root(2)...), 1, root(2), true},
 		{"a copy from before the last rotation", asked(records[1]), root(2), -1, nil, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {

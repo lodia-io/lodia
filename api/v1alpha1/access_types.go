@@ -103,7 +103,7 @@ type KubeconfigRequestStatus struct {
 	// kubeconfig names the public endpoint and the cluster CA bundle and embeds the certificate, in base64 in a manifest.
 	// It has no key: whoever holds the key of the request adds it.
 	// +optional
-	// +kubebuilder:validation:MaxLength=40960
+	// +kubebuilder:validation:MaxLength=49152
 	Kubeconfig []byte `json:"kubeconfig,omitempty"`
 
 	// expirationTime is the certificate's NotAfter.

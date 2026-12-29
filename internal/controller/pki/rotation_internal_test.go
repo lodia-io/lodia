@@ -38,26 +38,21 @@ func TestARotationEndsOnlyByTheReportOfTheBundleWithoutTheOldCA(t *testing.T) {
 	}
 	client, requests := newCA("client-ca@2"), newCA("kubeconfig-requests-ca@2")
 	o := &lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{Name: "rotate", UID: "rotate-uid"}}
-	recorded, err := record{authority: authority{own: client}, uids: []types.UID{o.UID}}.content()
-	if err != nil {
-		t.Fatal(err)
+	content := map[string]map[string][]byte{}
+	for name, ca := range map[string]*certs.Certificate{"dev-cakey-client": client, "dev-cakey-kubeconfig-requests": requests} {
+		recorded, err := record{authority: authority{own: ca}, uids: []types.UID{o.UID}, grace: new(int64), since: stamp}.content()
+		if err != nil {
+			t.Fatal(err)
+		}
+		content[name] = recorded
 	}
-	requested, err := tlsContent(requests)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request{uid: o.UID, distrust: stamp}.into(requested)
-	content := map[string]map[string][]byte{"dev-cakey-client": recorded, "dev-cakey-kubeconfig-requests": requested}
 	for _, rot := range []struct {
 		credential lodiav1alpha1.RotationCredential
 		old        *certs.Certificate
 		waits      func(*tenant) rotationStatus
 	}{
 		{lodiav1alpha1.RotationCredentialClientCA, newCA("client-ca@1"), func(tn *tenant) rotationStatus { return (&Part{}).clientStands(tn).waits(o) }},
-		{lodiav1alpha1.RotationCredentialKubeconfigRequestCA, newCA("kubeconfig-requests-ca@1"), func(tn *tenant) rotationStatus {
-			left, underWay := tn.requestRotationOf(tn.existing["dev-cakey-kubeconfig-requests"])
-			return tn.requestStageOf(o, left, underWay)
-		}},
+		{lodiav1alpha1.RotationCredentialKubeconfigRequestCA, newCA("kubeconfig-requests-ca@1"), func(tn *tenant) rotationStatus { return (&Part{}).requestStands(tn).waits(o) }},
 	} {
 		for _, c := range []struct {
 			name     string

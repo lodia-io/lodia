@@ -121,7 +121,7 @@ func TestAnObjectWaitsForTheRotationUnderWayAndStartsByItself(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcileOnce(t, r, cp)
-	expectWaits(third, "a rotation of the client CA is under way, which no CredentialRotation asks for any more, with a grace until "+stampOf(since.Add(30*time.Minute)))
+	expectWaits(third, "a rotation of the client CA is under way, which no CredentialRotation asks for, with a grace until "+stampOf(since.Add(30*time.Minute)))
 	clock.SetTime(since.Add(30 * time.Minute))
 	reconcileOnce(t, r, cp)
 	if s := readClientCAs(t, cp); len(s.replaced) != 0 || !s.ca.Equal(b.ca) {

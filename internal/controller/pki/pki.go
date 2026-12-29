@@ -65,8 +65,7 @@ func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.Crede
 	if t.clientQueue, err = r.readQueue(ctx, t, t.clientRecord(), lodiav1alpha1.RotationCredentialClientCA, objects); err != nil {
 		return nil, err
 	}
-	t.readRotation()
-	if err := r.decide(ctx, t, &t.requestRotation, objects); err != nil {
+	if t.requestQueue, err = r.readQueue(ctx, t, t.requestRecord(), lodiav1alpha1.RotationCredentialKubeconfigRequestCA, objects); err != nil {
 		return nil, err
 	}
 	if err := r.backupKeys(ctx, t); err != nil {
@@ -81,7 +80,7 @@ func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.Crede
 	}
 	answer := t.answer(t.certificatesReady())
 	answer.notAfter = t.notAfter()
-	return answer, errors.Join(t.writeErr, r.reportQueue(ctx, t, &t.clientQueue, r.clientStands(t)), r.reportRotation(ctx, t, &t.requestRotation))
+	return answer, errors.Join(t.writeErr, r.reportQueue(ctx, t, &t.clientQueue, r.clientStands(t)), r.reportQueue(ctx, t, &t.requestQueue, r.requestStands(t)))
 }
 
 // Wait tells the rotations of a ControlPlane that is paused or being deleted, for which there is no answer.

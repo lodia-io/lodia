@@ -25,8 +25,8 @@ func readTold(s *corev1.Secret) told {
 	var out told
 	bundle, _ := certs.ParseCerts(data(s, lodiav1alpha1.CACertKey))
 	for _, c := range bundle {
-		switch _, isRequestCA := requestCAStamp(c); {
-		case isRequestCA:
+		switch {
+		case isRequestCA(c):
 			out.requests = append(out.requests, c)
 		case bytes.Equal(c.RawIssuer, c.RawSubject):
 			out.client = append(out.client, c)
@@ -43,20 +43,24 @@ func (t *tenant) told() told {
 
 // settled is when everybody who reads s within that time has it as it is now.
 // It is one second later, since the API server keeps the time of a write to the second.
-func (t *tenant) settled(s *corev1.Secret, within time.Duration) time.Time {
-	return t.appliedAt(s).Add(time.Second + within)
+func settled(s *corev1.Secret, within time.Duration) time.Time {
+	return appliedAt(s).Add(time.Second + within)
 }
 
-func (t *tenant) come(at time.Time) bool {
-	return !at.IsZero() && !t.now.Before(at)
+func come(at, now time.Time) bool {
+	return !at.IsZero() && !now.Before(at)
 }
 
 // taken is when every API server has the bundle, and zero while there is none.
 func (r *Part) taken(t *tenant) time.Time {
-	if !t.bundleStored() {
+	return takenAt(t.existing[t.secret(lodiav1alpha1.ClientCASecret)], r.SignerPropagation)
+}
+
+func takenAt(bundle *corev1.Secret, within time.Duration) time.Time {
+	if !isStored(bundle) {
 		return time.Time{}
 	}
-	return t.settled(t.existing[t.secret(lodiav1alpha1.ClientCASecret)], r.SignerPropagation)
+	return settled(bundle, within)
 }
 
 // signed is when the controller manager signs with a signer of ca, and zero while none of ca's has taken the place of the one before.
@@ -65,7 +69,7 @@ func (t *tenant) signed(ca *x509.Certificate) time.Time {
 	if held := readSigners(s); held.current == nil || !signedBy(held.current.Cert, ca) {
 		return time.Time{}
 	}
-	return t.settled(s, contract.KubeconfigDrain)
+	return settled(s, contract.KubeconfigDrain)
 }
 
 // shown is when Lodia and the components show certificates of ca alone, and zero while a kubeconfig has one of another CA.
@@ -76,7 +80,7 @@ func (t *tenant) shown(ca *x509.Certificate) time.Time {
 		if leaf := k.read(s); leaf == nil || !signedBy(leaf.Cert, ca) {
 			return time.Time{}
 		}
-		at = later(at, t.settled(s, contract.KubeconfigDrain))
+		at = later(at, settled(s, contract.KubeconfigDrain))
 	}
 	return at
 }
@@ -95,7 +99,7 @@ func (r *Part) clientCA(ctx context.Context, t *tenant) error {
 	facts := clientFacts{bundle: t.bundleStored(), signer: t.bundleStored() || len(readSigners(t.existing[t.secret(lodiav1alpha1.KubeletSignerSecret)]).all()) > 0}
 	if rec.own != nil {
 		signed, shown := t.signed(rec.own.Cert), t.shown(rec.own.Cert)
-		facts.signed, facts.shown = t.come(signed), t.come(shown)
+		facts.signed, facts.shown = come(signed, t.now), come(shown, t.now)
 		if len(rec.replaced) > 0 {
 			t.wakeAt(signed)
 			t.wakeAt(shown)
@@ -149,7 +153,7 @@ func (r *Part) kubeletSigner(ctx context.Context, t *tenant) error {
 		return nil
 	}
 	trusted, taken := t.told().signers, r.taken(t)
-	next, err := held.step(t.client, trusted, t.come(taken), t.now, func(there set) (*certs.Certificate, error) {
+	next, err := held.step(t.client, trusted, come(taken, t.now), t.now, func(there set) (*certs.Certificate, error) {
 		at := t.after(there)
 		return t.client.own.Issue(certs.Profile{CommonName: stamp("kubelet-signer", at), CA: true}, at, r.LeafLifetime)
 	})
@@ -179,6 +183,27 @@ func (r *Part) kubeletSigner(ctx context.Context, t *tenant) error {
 	return nil
 }
 
+// clientBundle writes what every API server is told to trust, from the three records.
+// Of a client CA that is lost it keeps what it has.
+func (r *Part) clientBundle(ctx context.Context, t *tenant) error {
+	kept := t.told().client.with(t.told().signers...)
+	if t.client.own != nil {
+		kept = t.client.trusted().with(t.signers.all()...)
+	}
+	if t.signerWithoutBundle || len(kept) == 0 {
+		return nil
+	}
+	requests, past, err := r.requestCA(ctx, t)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(t.pending, t.secret(lodiav1alpha1.KubeletSignerSecret)) {
+		// The bundle takes a signer only once its key is stored, and loses none before the Secret does.
+		return nil
+	}
+	return r.writeClientBundle(ctx, t, t.existing[t.secret(lodiav1alpha1.ClientCASecret)], kept.with(requests...), past)
+}
+
 // clientLeaf is what a kubeconfig shows: a certificate of the client CA once that signs, and until then the stored one.
 // Where that has ended or no longer fits, the client CA signs at once, since no other can be had.
 func (r *Part) clientLeaf(t *tenant, stored *certs.Certificate, p certs.Profile) (*certs.Certificate, error) {
@@ -188,7 +213,7 @@ func (r *Part) clientLeaf(t *tenant, stored *certs.Certificate, p certs.Profile)
 	case t.current(stored, ca, p):
 		t.wakeAt(certs.RenewalTime(stored.Cert))
 		return stored, nil
-	case !t.client.signs(t.told().client, t.come(taken), t.now) && slices.ContainsFunc(t.client.replaced, func(root *x509.Certificate) bool {
+	case !t.client.signs(t.told().client, come(taken, t.now), t.now) && slices.ContainsFunc(t.client.replaced, func(root *x509.Certificate) bool {
 		return certs.Verify(stored.Cert, root, t.now) == nil
 	}):
 		t.wakeAt(taken)
@@ -225,7 +250,7 @@ func (r *Part) clientStands(t *tenant) standing {
 			case waited || left.own != nil && t.bundleStored() && t.writeErr == nil:
 				return "", ""
 			}
-			return lodiav1alpha1.ReasonWaitingForCertificates, "CertificatesReady of ControlPlane " + t.cp.Name + " says what the rotation waits for"
+			return lodiav1alpha1.ReasonWaitingForCertificates, t.certificatesSay()
 		},
 	}
 }
@@ -234,7 +259,7 @@ func (r *Part) clientWaits(t *tenant, left record, o *lodiav1alpha1.CredentialRo
 	bundle := t.secret(lodiav1alpha1.ClientCASecret)
 	graced := left.revoke && *left.grace > 0
 	if !t.bundleStored() {
-		message := "Secret " + bundle + " is gone, and the rotation goes on once it is back: CertificatesReady of ControlPlane " + t.cp.Name + " says what to do"
+		message := "Secret " + bundle + " is gone, and the rotation goes on once it is back: " + t.certificatesSay()
 		if graced && left.since.IsZero() {
 			message += "; with gracePeriodSeconds 0 it goes on without, and every node is cut off at once"
 		}
@@ -252,7 +277,7 @@ func (r *Part) clientWaits(t *tenant, left record, o *lodiav1alpha1.CredentialRo
 		return ", at " + rfc3339(slices.MaxFunc(times, time.Time.Compare))
 	}
 	switch {
-	case len(left.replaced) > 0 && graced && (left.since.IsZero() || !t.come(signs)):
+	case len(left.replaced) > 0 && graced && (left.since.IsZero() || !come(signs, t.now)):
 		status.ready.Reason = lodiav1alpha1.ReasonPreparing
 		status.ready.Message = "the grace begins once the controller manager signs with the new kubelet signer" + at(signs) + ": a node that joins again before that gets a certificate which ends with the old client CA"
 	case len(left.replaced) > 0 && graced && t.now.Before(left.graceEnd()):

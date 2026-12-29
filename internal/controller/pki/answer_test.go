@@ -106,12 +106,13 @@ func TestATenantRestsAfterThreeRunsAndSendsNothingThen(t *testing.T) {
 			var requests testenv.Requests
 			server := k8s.(client.WithWatch)
 			k.r.Client, k.r.Reader = requests.Writes(server), requests.Server(server)
-			answered := k.pass(t)
+			templates := k.clock.Now().Add(time.Hour)
+			answered := answer(t, k.r, freshControlPlane(t, cp), labelledSecrets(t, cp), templates, &k.memory)
 			if answered.Answer == nil || answered.Answer.Certificates.Status != metav1.ConditionTrue {
 				t.Fatalf("a tenant at rest has the answer %+v, want CertificatesReady True", answered.Answer)
 			}
-			if sent := requests.Take(); len(sent) != 0 {
-				t.Errorf("a pass over a tenant at rest sent %v", sent)
+			if sent := requests.Take(); answered.Fresh || len(sent) != 0 {
+				t.Errorf("a pass over a tenant at rest, whose pod templates have a later time, ran: %t, and sent %v", answered.Fresh, sent)
 			}
 		})
 	}
@@ -281,7 +282,7 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 			deleteSecrets(t, k.cp, "dev-cakey-kubeconfig-requests")
 			k.settle(t)
 			successor := parseTLS(t, secretOf(t, k.cp, "dev-cakey-kubeconfig-requests")).Cert
-			return successor.NotBefore.Add(certs.Backdate + certs.KubeconfigRequestLifetime + certs.Backdate)
+			return startOf(successor).Add(certs.KubeconfigRequestLifetime + time.Hour)
 		}},
 		{"the renewal of the request CA", func(t *testing.T, k *remembered) time.Time {
 			older, err := certs.NewCA("kubeconfig-requests-ca@"+strconv.FormatInt(k.clock.Now().UnixNano(), 10), k.clock.Now().Add(-30*day), 365*day)

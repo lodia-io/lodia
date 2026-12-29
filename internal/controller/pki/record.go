@@ -4,6 +4,7 @@
 package pki
 
 import (
+	"crypto/x509"
 	"strconv"
 	"strings"
 	"time"
@@ -117,9 +118,9 @@ func (rec record) beside(told set, gone bool) record {
 	if rec.own == nil {
 		return record{}
 	}
-	younger := told.youngerThan(rec.own.Cert)
-	counted := rec.against(told, gone || len(rec.replaced) == 0 && !younger)
-	if counted.own == nil || younger {
+	unnamed := told.only(func(c *x509.Certificate) bool { return !rec.replaced.has(c) }).youngerThan(rec.own.Cert)
+	counted := rec.against(told, gone || len(rec.replaced) == 0 && !unnamed)
+	if counted.own == nil || unnamed {
 		// A copy from before the rotation under way says nothing of it.
 		return record{authority: counted}
 	}
@@ -166,6 +167,52 @@ func (rec record) clientStep(told set, w *wish, f clientFacts, now time.Time, is
 		rec.authority = rec.drop()
 	}
 	return rec, nil
+}
+
+// requestStep is the request CA's record after a pass.
+// Lodia also begins a rotation by itself, once the CA is due or lost, and then it is for the objects named that are not Completed yet.
+func (rec record) requestStep(told set, w *wish, named []types.UID, now time.Time, issue func(there set) (*certs.Certificate, error)) (record, error) {
+	rec = rec.beside(told, false)
+	if w == nil && (rec.own == nil || !now.Before(certs.RenewalTime(rec.own.Cert))) {
+		w = &wish{uids: named}
+	}
+	if w != nil && rec.starts(told) {
+		begun, err := rec.begin(*w, told, issue)
+		if err != nil {
+			return record{}, err
+		}
+		// Nothing that an old one signed is valid after that.
+		begun.grace, begun.since = shorter(begun.grace, new(absentGrace)), made(begun.own.Cert)
+		return begun, nil
+	}
+	if len(rec.replaced) > 0 && rec.since.IsZero() {
+		rec.grace, rec.since = new(absentGrace), now.UTC().Truncate(time.Second)
+	}
+	if told.has(rec.own.Cert) {
+		rec.replaced = rec.replaced.only(func(c *x509.Certificate) bool { return now.Before(rec.leaves(c)) })
+	}
+	return rec, nil
+}
+
+// leaves is when a replaced request CA is trusted no longer.
+// That is an hour after the last certificate that it can have signed has ended, or before, by the grace.
+func (rec record) leaves(c *x509.Certificate) time.Time {
+	at := rec.graceEnd()
+	for _, o := range rec.trusted() {
+		if o.NotBefore.After(c.NotBefore) {
+			at = earlier(at, made(o).Add(time.Duration(absentGrace)*time.Second))
+		}
+	}
+	return at
+}
+
+// renewed says that no object asked for the rotation, and that whatever the old CAs signed has ended once they leave.
+func (rec record) renewed() bool {
+	return len(rec.uids) == 0 && rec.grace != nil && *rec.grace == absentGrace
+}
+
+func made(c *x509.Certificate) time.Time {
+	return c.NotBefore.Add(certs.Backdate)
 }
 
 func (rec record) clientGone(f clientFacts, now time.Time) bool {
