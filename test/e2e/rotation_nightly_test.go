@@ -68,7 +68,7 @@ func (o *opened) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func TestClientCARotation(t *testing.T) {
+func TestCARotations(t *testing.T) {
 	var (
 		k8s       client.WithWatch
 		person    *tenantAccess
@@ -94,9 +94,14 @@ func TestClientCARotation(t *testing.T) {
 		requestsStarted   time.Time
 		requestsLeft      time.Time
 		requestsCompleted time.Time
+
+		held             *tenantAccess
+		serving          []*x509.Certificate
+		cluster          *lodiav1alpha1.CredentialRotation
+		clusterCompleted time.Time
 	)
 	key := client.ObjectKey{Namespace: rotationTenant, Name: controlPlane}
-	f := features.New("a client CA rotation and then a request CA rotation, each with no grace, on kind, under two nodes, a workload and an exec").
+	f := features.New("a rotation of the client CA, of the request CA and of the cluster CA, one after another and each with no grace, on kind, under two nodes, a workload and an exec").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
 			createTenant(ctx, t, k8s, key, rotationClass)
@@ -173,16 +178,7 @@ func TestClientCARotation(t *testing.T) {
 			if gap := history.longestNotTrue(lodiav1alpha1.ConditionCertificatesReady, recorded, completed); gap > 0 {
 				t.Errorf("CertificatesReady was not True for %s during the rotation", gap)
 			}
-			until(ctx, t, 2*time.Minute, "the logs of pod web come through the konnectivity tunnel", func(ctx context.Context) error {
-				logs, err := kubernetes.NewForConfigOrDie(person.cfg).CoreV1().Pods(web.Namespace).GetLogs(web.Name, &corev1.PodLogOptions{}).DoRaw(ctx)
-				if err != nil {
-					return err
-				}
-				if !strings.Contains(string(logs), webStarted) {
-					return fmt.Errorf("the logs lack agnhost's start line: %s", logs)
-				}
-				return nil
-			})
+			logsComeThroughTheTunnel(ctx, t, person, web)
 			return ctx
 		}).
 		Assess("before a rotation of the request CA, the kubeconfig that the outage runbook's commands make is answered, and an exec opened with a KubeconfigRequest's kubeconfig runs", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -226,7 +222,35 @@ func TestClientCARotation(t *testing.T) {
 			if got := apiServerRevision(ctx, t, k8s, key); got != revision+1 {
 				t.Errorf("the API server's Deployment went from revision %d to %d through the rotation of the request CA, want one roll", revision, got)
 			}
-			holdsTheBundleAlone(ctx, t, k8s, key, openTenant(ctx, t, k8s, key))
+			held = openTenant(ctx, t, k8s, key)
+			holdsTheBundleAlone(ctx, t, k8s, key, held)
+			return ctx
+		}).
+		Assess("a CredentialRotation of the cluster CA is Completed: both nodes stayed Ready, the pod lost no request, the tunnel carries logs, and a kubeconfig from before still works", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			for i := range loops {
+				loops[i].api = kubernetes.NewForConfigOrDie(held.cfg)
+			}
+			before = readLoops(ctx, t, "the loop's counts are read before the rotation of the cluster CA", loops)
+			serving = servingChain(ctx, t, k8s, key)
+			cluster = createRotation(ctx, t, k8s, key, "cluster-ca", lodiav1alpha1.RotationCredentialClusterCA, new(int64))
+			rotationReads(ctx, t, k8s, cluster, lodiav1alpha1.ReasonCompleted, 40*time.Minute)
+			clusterCompleted = time.Now()
+			stayedReady(ctx, t, held, nodes, cluster.CreationTimestamp.Time)
+			after, logs := readLoopsPast(ctx, t, clusterCompleted, loops)
+			checkLoops(t, loops, before, after, logs)
+			logsComeThroughTheTunnel(ctx, t, held, web)
+			return ctx
+		}).
+		Assess("whoever trusts what Lodia hands out now refuses the API server's certificate from before, and whoever trusts the old cluster CA accepts the new one", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			now, chain := openTenant(ctx, t, k8s, key), servingChain(ctx, t, k8s, key)
+			if err := verifies(t, now.cfg.CAData, serving); err == nil {
+				t.Error("a kubeconfig from after the rotation accepts a certificate of the old cluster CA")
+			}
+			for name, trusted := range map[string][]byte{"before": held.cfg.CAData, "after": now.cfg.CAData} {
+				if err := verifies(t, trusted, chain); err != nil {
+					t.Errorf("a kubeconfig from %s the rotation refuses the API server's certificate: %v", name, err)
+				}
+			}
 			return ctx
 		}).
 		Teardown(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -239,11 +263,55 @@ func TestClientCARotation(t *testing.T) {
 			if requests != nil && !requestsCompleted.IsZero() {
 				t.Logf("the rotation of the request CA took %s from the object's creation to Completed; the old request CA left after %s", requestsCompleted.Sub(requestsStarted).Round(time.Second), requestsLeft.Sub(requestsStarted))
 			}
+			if cluster != nil && !clusterCompleted.IsZero() {
+				t.Logf("the rotation of the cluster CA took %s from the object's creation to Completed", clusterCompleted.Sub(cluster.CreationTimestamp.Time).Round(time.Second))
+			}
 			closeTenant(ctx, t, k8s, key, rotationClass)
 			return ctx
 		}).
 		Feature()
 	testenv.Test(t, f)
+}
+
+func logsComeThroughTheTunnel(ctx context.Context, t *testing.T, access *tenantAccess, web *corev1.Pod) {
+	t.Helper()
+	until(ctx, t, 2*time.Minute, "the logs of pod web come through the konnectivity tunnel", func(ctx context.Context) error {
+		logs, err := kubernetes.NewForConfigOrDie(access.cfg).CoreV1().Pods(web.Namespace).GetLogs(web.Name, &corev1.PodLogOptions{}).DoRaw(ctx)
+		if err != nil {
+			return err
+		}
+		if !strings.Contains(string(logs), webStarted) {
+			return fmt.Errorf("the logs lack agnhost's start line: %s", logs)
+		}
+		return nil
+	})
+}
+
+func servingChain(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey) []*x509.Certificate {
+	t.Helper()
+	secret := &corev1.Secret{}
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: lodiav1alpha1.APIServerServingSecret.Name(key.Name)}, secret); err != nil {
+		t.Fatal(err)
+	}
+	chain, err := certutil.ParseCertsPEM(secret.Data[lodiav1alpha1.TLSCertKey])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return chain
+}
+
+func verifies(t *testing.T, trusted []byte, chain []*x509.Certificate) error {
+	t.Helper()
+	roots, err := certutil.NewPoolFromBytes(trusted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	behind := x509.NewCertPool()
+	for _, link := range chain[1:] {
+		behind.AddCert(link)
+	}
+	_, err = chain[0].Verify(x509.VerifyOptions{Roots: roots, Intermediates: behind})
+	return err
 }
 
 func startTokenLoop(ctx context.Context, t *testing.T, cfg *envconf.Config, access *tenantAccess, node string, image reference.NamedTagged) apiLoopRun {

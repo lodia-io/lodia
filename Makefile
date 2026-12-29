@@ -445,8 +445,8 @@ e2e-last-release: ## an upgrade of Lodia from the newest chart on ghcr.io to the
 .PHONY: e2e-rotation
 e2e-rotation: E2E_TAGS = e2e,rotation
 e2e-rotation: E2E_TIMEOUT = 75m
-e2e-rotation: E2E_RUN = TestClientCARotation
-e2e-rotation: ## a client CA rotation with no grace under a tenant with two nodes, a pod calling with its ServiceAccount token and an exec of Lodia's own kubeconfig, then a request CA rotation with no grace under an exec of a KubeconfigRequest's kubeconfig and with the one that the commands of docs/runbooks/ca-key.md make, on a kind cluster of its own that it deletes afterwards
+e2e-rotation: E2E_RUN = TestCARotations
+e2e-rotation: ## a client CA rotation with no grace under a tenant with two nodes, a pod calling with its ServiceAccount token and an exec of Lodia's own kubeconfig, then a request CA rotation with no grace under an exec of a KubeconfigRequest's kubeconfig and with the one that the commands of docs/runbooks/ca-key.md make, then a cluster CA rotation, on a kind cluster of its own that it deletes afterwards
 	$(e2e-on-kind)
 
 .PHONY: conformance-gateway
