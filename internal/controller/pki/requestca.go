@@ -59,7 +59,6 @@ func (t *tenant) requestRecord() record {
 	return readRecord(t.existing[t.name("cakey-"+requestCA)]).beside(t.told().requests, false)
 }
 
-// requestStands says how the request CA stands, and what its rotation waits for.
 func (r *Part) requestStands(t *tenant) standing {
 	left := t.requestRecord()
 	return standing{

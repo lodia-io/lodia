@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
 )
 
@@ -89,29 +91,39 @@ func TestWhatIsLostStartsARotationOnlyForAnObjectMadeAfterIt(t *testing.T) {
 	there := record{authority: records[0]}
 	bundle := set{cas[0].Cert}
 	all, noSigner := clientFacts{bundle: true, signer: true}, clientFacts{}
-	keep, graced, atOnce := wish{}, wish{revoke: true, grace: new(int64(3600))}, wish{revoke: true, grace: new(int64(0))}
-	anew := func(w wish) wish {
-		w.anew, w.anewAtOnce = true, w.revoke && *w.grace == 0
-		return w
+	revoke := func(grace int64) *lodiav1alpha1.CredentialRotation {
+		return &lodiav1alpha1.CredentialRotation{Spec: lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialClientCA, KubeletCertificates: lodiav1alpha1.KubeletCertificatesRevoke, GracePeriodSeconds: &grace}}
+	}
+	keep := &lodiav1alpha1.CredentialRotation{Spec: lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialClientCA}}
+	waited := func(o *lodiav1alpha1.CredentialRotation) *lodiav1alpha1.CredentialRotation {
+		o = o.DeepCopy()
+		o.Status.Conditions = []metav1.Condition{{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonRotationInProgress}}
+		return o
+	}
+	ask := func(objects ...*lodiav1alpha1.CredentialRotation) *wish {
+		q := queue{}
+		q.ask(nil, objects)
+		return q.wish
 	}
 	for _, c := range []struct {
 		name   string
 		rec    record
 		told   set
 		facts  clientFacts
-		wish   wish
+		wish   *wish
 		starts bool
 	}{
-		{"nothing is lost", there, bundle, all, keep, true},
-		{"the CA is lost, an object that waited", record{}, bundle, all, keep, false},
-		{"the CA is lost, a new object", record{}, bundle, all, anew(keep), true},
-		{"signer and bundle are lost, a Revoke of 0 that waited", there, nil, noSigner, atOnce, false},
-		{"signer and bundle are lost, a new Revoke of 0", there, nil, noSigner, anew(atOnce), true},
-		{"signer and bundle are lost, a new Keep", there, nil, noSigner, anew(keep), false},
-		{"the bundle is lost, a new Revoke with a grace", there, nil, clientFacts{signer: true}, anew(graced), false},
-		{"all are lost, a new Revoke with a grace", record{}, nil, noSigner, anew(graced), false},
+		{"nothing is lost", there, bundle, all, ask(waited(keep)), true},
+		{"the CA is lost, an object that waited", record{}, bundle, all, ask(waited(keep)), false},
+		{"the CA is lost, a new object", record{}, bundle, all, ask(keep), true},
+		{"signer and bundle are lost, a Revoke of 0 that waited", there, nil, noSigner, ask(waited(revoke(0))), false},
+		{"signer and bundle are lost, a new Revoke of 0", there, nil, noSigner, ask(revoke(0)), true},
+		{"signer and bundle are lost, a new Keep", there, nil, noSigner, ask(keep), false},
+		{"signer and bundle are lost, a new Revoke with a grace beside a Revoke of 0 that waited", there, nil, noSigner, ask(revoke(3600), waited(revoke(0))), false},
+		{"the bundle is lost, a new Revoke with a grace", there, nil, clientFacts{signer: true}, ask(revoke(3600)), false},
+		{"all are lost, a new Revoke with a grace", record{}, nil, noSigner, ask(revoke(3600)), false},
 	} {
-		got, err := c.rec.clientStep(c.told, &c.wish, c.facts, time.Now(), func(set) (*certs.Certificate, error) { return cas[1], nil })
+		got, err := c.rec.clientStep(c.told, c.wish, c.facts, time.Now(), func(set) (*certs.Certificate, error) { return cas[1], nil })
 		if err != nil {
 			t.Fatal(err)
 		}

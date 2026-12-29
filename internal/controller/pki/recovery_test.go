@@ -163,7 +163,8 @@ func TestARenewalNotWrittenIsIssuing(t *testing.T) {
 	cp := controlPlane(t, "pki-renewal-unwritten")
 	publishEndpoint(t, cp)
 	reconcile(t, r, cp)
-	serving := parseTLS(t, secretsOf(t, cp)["dev-apiserver-serving"])
+	first := secretsOf(t, cp)
+	serving := parseTLS(t, first["dev-apiserver-serving"])
 	time.Sleep(time.Until(certs.RenewalTime(serving.Cert)) + 300*time.Millisecond)
 
 	r.Client = failingApply{Client: controller, secret: "dev-apiserver-serving"}
@@ -174,6 +175,9 @@ func TestARenewalNotWrittenIsIssuing(t *testing.T) {
 	}
 	if !serving.Cert.Equal(parseTLS(t, secretsOf(t, cp)["dev-apiserver-serving"]).Cert) {
 		t.Fatal("the serving certificate changed although its apply failed")
+	}
+	if !leafOf(t, first["dev-front-proxy-client"]).Cert.Equal(leafOf(t, secretsOf(t, cp)["dev-front-proxy-client"]).Cert) {
+		t.Error("a run went on past a Secret that it could not write")
 	}
 
 	r.Client = controller

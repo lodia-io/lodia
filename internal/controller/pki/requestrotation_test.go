@@ -82,7 +82,7 @@ func TestARequestCARotationRunsToCompleted(t *testing.T) {
 		left      = "the old request CAs have left dev-client-ca, and each kubeconfig issued before START is refused about a minute after that; the rotation ends once every API server has restarted and nothing in the tenant trusts an old CA any more; if that takes long, the conditions of ControlPlane dev say why"
 		completed = "nothing trusts the old request CAs: each kubeconfig issued before START is refused"
 	)
-	for _, grace := range []time.Duration{0, time.Hour} {
+	for _, grace := range []time.Duration{0, time.Hour, 25 * time.Hour} {
 		t.Run(grace.String(), func(t *testing.T) {
 			t.Parallel()
 			cp, r, clock := rotatingTenant(t, "request-rotation-whole-"+grace.String())
@@ -119,6 +119,12 @@ func TestARequestCARotationRunsToCompleted(t *testing.T) {
 			}
 			if grace > 0 {
 				says(lodiav1alpha1.ReasonPrepared, prepared)
+				paused := freshControlPlane(t, cp)
+				paused.Spec.Paused = new(true)
+				if err := r.Wait(t.Context(), paused); err != nil {
+					t.Fatal(err)
+				}
+				says(lodiav1alpha1.ReasonPaused, "ControlPlane dev is paused: none of its certificates and keys is written, and the rotation goes on once spec.paused is false")
 				clock.SetTime(end.Add(-time.Second))
 				if result := reconcileOnce(t, r, cp); result.RequeueAfter > time.Second {
 					t.Errorf("a run a second before the grace is over asks for the next in %s", result.RequeueAfter)
@@ -198,6 +204,9 @@ func rotateRequestCARefusing(t *testing.T, namespace string, nth int, rest bool)
 		if !over && !accepted(after.bundle) {
 			t.Errorf("after run %d an API server with the bundle %v refuses a kubeconfig from before the rotation within its grace", p, subjects(after.bundle))
 		}
+		if over && containsCert(after.bundle, old) {
+			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
+		}
 		if again := askedFor(t, cp, clock); !again(before.bundle) || !again(after.bundle) {
 			t.Errorf("after run %d an API server with the bundle %v or %v refuses a new kubeconfig", p, subjects(before.bundle), subjects(after.bundle))
 		}
@@ -276,6 +285,22 @@ func TestAnObjectOfTheRequestCAThatWaitsLowersTheGraceAndIsNext(t *testing.T) {
 	for _, o := range []*lodiav1alpha1.CredentialRotation{first, second} {
 		expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 	}
+}
+
+func TestAnObjectWhoseRestartIsOwedIsCompletedWithTheRenewalOfTheRequestCA(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "request-rotation-renewed")
+	o := newRotation(t, cp, "rotate", 0, ofRequestCA)
+	first := requestsBegun(t, r, clock, cp, o.UID)
+	reconcileOnce(t, r, cp)
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
+	clock.SetTime(certs.RenewalTime(first.ca))
+	renewed := requestsBegun(t, r, clock, cp, o.UID)
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
+	clock.SetTime(startOf(renewed.ca).Add(certs.KubeconfigRequestLifetime + time.Hour))
+	reconcileOnce(t, r, cp)
+	reportTrustLost(t, cp)
+	reconcileOnce(t, r, cp)
+	expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 }
 
 func TestALostRequestCAIsReplacedAtOnceAndSignsOnceEveryAPIServerTrustsIt(t *testing.T) {
@@ -440,6 +465,8 @@ func TestALostBundleLeavesTheRotationOfTheRequestCAToItsRecord(t *testing.T) {
 	t.Run("and the client CA with it", func(t *testing.T) {
 		t.Parallel()
 		cp, r, clock := rotatingTenant(t, "request-rotation-bundle-and-client-ca-lost")
+		under := newRotation(t, cp, "under-way", 600, ofRequestCA)
+		b := requestsBegun(t, r, clock, cp, under.UID)
 		before := readRequestCAs(t, cp).key
 		loseKey(t, cp)
 		deleteSecrets(t, cp, "dev-client-ca")
@@ -451,6 +478,12 @@ func TestALostBundleLeavesTheRotationOfTheRequestCAToItsRecord(t *testing.T) {
 		}
 		if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != "CertificatesReady of ControlPlane dev says what is missing" {
 			t.Errorf("the object says %q", message)
+		}
+		if message := readyMessage(t, under, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != "Secret dev-client-ca is gone, and the rotation goes on once it is back: CertificatesReady of ControlPlane dev says what is missing" {
+			t.Errorf("the object under way says %q", message)
+		}
+		if end := freshRotation(t, under).Status.GraceEndTime; end == nil || !end.Time.Equal(startOf(b.ca).Add(10*time.Minute)) {
+			t.Errorf("the grace of the object under way ends at %v in status, want ten minutes after %s", end, startOf(b.ca))
 		}
 	})
 }

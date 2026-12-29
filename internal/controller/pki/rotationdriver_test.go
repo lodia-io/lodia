@@ -69,7 +69,7 @@ func expectMarked(t *testing.T, o *lodiav1alpha1.CredentialRotation) {
 
 func TestOneFirstWriteServesEveryObjectThatWaits(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "queue-one-write")
-	all := []*lodiav1alpha1.CredentialRotation{newRotation(t, cp, "keeps", 0), newRotation(t, cp, "slow", 7200, revoking), newRotation(t, cp, "soon", 600, revoking)}
+	all := []*lodiav1alpha1.CredentialRotation{newRotation(t, cp, "keeps", 0), newRotation(t, cp, "slow", 7200, revoking), newRotation(t, cp, "soon", 600, revoking), newRotation(t, cp, "stays", 0)}
 	r.Client = cacheWithout{Client: controller, rotations: []string{"slow"}}
 	pass(t, r, clock, cp)
 	key := secretOf(t, cp, "dev-cakey-client")
@@ -179,6 +179,11 @@ func TestOnlyAnObjectMadeAfterTheLossReplacesALostClientCA(t *testing.T) {
 	waited := newRotation(t, cp, "waited", 0)
 	pass(t, r, clock, cp)
 	expectRotation(t, waited, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
+	paused := freshControlPlane(t, cp)
+	paused.Spec.Paused = new(true)
+	if err := r.Wait(t.Context(), paused); err != nil {
+		t.Fatal(err)
+	}
 	deleteSecrets(t, cp, "dev-cakey-client")
 	pass(t, r, clock, cp)
 	expectRotation(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost)

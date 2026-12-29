@@ -228,7 +228,6 @@ func (r *Part) clientLeaf(t *tenant, stored *certs.Certificate, p certs.Profile)
 	return c, nil
 }
 
-// clientStands says how the client CA stands, and what its rotation waits for.
 func (r *Part) clientStands(t *tenant) standing {
 	name, bundle := t.secret(contract.ClientCAKeySecret), t.secret(lodiav1alpha1.ClientCASecret)
 	left := t.clientRecord()

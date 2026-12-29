@@ -250,6 +250,16 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 		{"the renewal of a leaf", func(t *testing.T, k *remembered) time.Time {
 			return certs.RenewalTime(parseTLS(t, secretOf(t, k.cp, "dev-apiserver-serving")).Cert)
 		}},
+		{"the renewal of the request CA", func(t *testing.T, k *remembered) time.Time {
+			ca, err := certs.NewCA("kubeconfig-requests-ca@2", k.clock.Now().Add(time.Minute), 9*time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			updateSecret(t, k.cp, "dev-cakey-kubeconfig-requests", func(s *corev1.Secret) {
+				s.Data = map[string][]byte{lodiav1alpha1.TLSCertKey: mustPEM(t, ca.Cert), lodiav1alpha1.TLSPrivateKeyKey: mustKeyPEM(t, ca.Key)}
+			})
+			return certs.RenewalTime(ca.Cert)
+		}},
 		{"the turn of a kubelet signer that waits", func(t *testing.T, k *remembered) time.Time {
 			dueSigner(t, k.cp)
 			return bundleHeldFor(t, k)
@@ -261,7 +271,11 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 		{"the last use of an old client CA's signer", func(t *testing.T, k *remembered) time.Time {
 			newRotation(t, k.cp, "rotate", 0)
 			k.clock.SetTime(bundleHeldFor(t, k))
-			return after(t, k, contract.KubeconfigDrain, "dev-kubelet-signer")
+			due := after(t, k, contract.KubeconfigDrain, "dev-kubelet-signer")
+			for _, name := range kubeconfigs {
+				backdateSecret(t, k.cp, name, time.Minute)
+			}
+			return due
 		}},
 		{"the last use of an old client CA's kubeconfig", func(t *testing.T, k *remembered) time.Time {
 			loseKey(t, k.cp)
@@ -270,6 +284,20 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 			due := after(t, k, contract.KubeconfigDrain, kubeconfigs...)
 			backdateSecret(t, k.cp, "dev-kubelet-signer", time.Minute)
 			return due
+		}},
+		{"the first use of a client CA that no link leads to", func(t *testing.T, k *remembered) time.Time {
+			loseKey(t, k.cp)
+			newRotation(t, k.cp, "rotate", 0)
+			held, writes := bundleHeldFor(t, k), k.r.Client
+			k.clock.SetTime(held)
+			k.r.Client = failingApply{Client: writes, secret: "dev-scheduler-kubeconfig"}
+			if k.pass(t).Err == nil {
+				t.Fatal("the run was not stopped before the scheduler's kubeconfig")
+			}
+			k.r.Client = writes
+			updateSecret(t, k.cp, "dev-client-ca", func(s *corev1.Secret) { s.Labels["example.com/team"] = "a" })
+			k.clock.SetTime(held.Add(-time.Minute))
+			return bundleHeldFor(t, k)
 		}},
 		{"the end of a grace", func(t *testing.T, k *remembered) time.Time {
 			o := newRotation(t, k.cp, "rotate", 3600, revoking)

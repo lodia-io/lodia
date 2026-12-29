@@ -42,6 +42,9 @@ func TestPKIAtRestComesBackOnlyForARenewalAndForTheDayOfAReplacedRequestCA(t *te
 	pass(t, r, clock, cp)
 	day := startOf(readRequestCAs(t, cp).ca).Add(certs.KubeconfigRequestLifetime + time.Hour)
 	comesBack(day)
+	if c := certificatesReady(t, cp); c.Message != "every certificate verifies and is valid beyond its renewal time" {
+		t.Errorf("beside a request CA that Lodia replaced by itself CertificatesReady says %q", c.Message)
+	}
 	clock.SetTime(day.Add(-time.Second))
 	comesBack(day)
 	if !containsCert(readRequestCAs(t, cp).bundle, original.ca) {

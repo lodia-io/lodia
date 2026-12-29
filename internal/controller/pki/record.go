@@ -146,7 +146,6 @@ type clientFacts struct {
 	signed, shown bool
 }
 
-// clientStep is the client CA's record after a pass.
 func (rec record) clientStep(told set, w *wish, f clientFacts, now time.Time, issue func(there set) (*certs.Certificate, error)) (record, error) {
 	behind := len(rec.replaced) > 0 && len(told) > 0 && !told.has(rec.own.Cert)
 	rec = rec.beside(told, rec.clientGone(f, now))
@@ -169,8 +168,7 @@ func (rec record) clientStep(told set, w *wish, f clientFacts, now time.Time, is
 	return rec, nil
 }
 
-// requestStep is the request CA's record after a pass.
-// Lodia also begins a rotation by itself, once the CA is due or lost, and then it is for the objects named that are not Completed yet.
+// requestStep begins a rotation by itself, too, once the CA is due or lost, and then it is for the objects named that are not Completed yet.
 func (rec record) requestStep(told set, w *wish, named []types.UID, now time.Time, issue func(there set) (*certs.Certificate, error)) (record, error) {
 	rec = rec.beside(told, false)
 	if w == nil && (rec.own == nil || !now.Before(certs.RenewalTime(rec.own.Cert))) {

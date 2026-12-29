@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -67,6 +68,16 @@ func TestARotationReplacesALostClientCAAndKeepsItsNodes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAKubeconfigWhoseCertificateHasEndedDoesNotWaitForTheTrustInTheNewClientCA(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "rotation-lost-ended")
+	r.SignerPropagation = 10 * 365 * 24 * time.Hour
+	loseKey(t, cp)
+	clock.SetTime(leafOf(t, secretOf(t, cp, "dev-lodia-kubeconfig")).Cert.NotAfter.Add(time.Minute))
+	newRotation(t, cp, "rotate", 0)
+	reconcileOnce(t, r, cp)
+	expectKubeconfigsUnder(t, cp, readClientCAs(t, cp).ca, clock.Now())
 }
 
 func TestAClientCALostDuringItsRotationGoesOnFromItsNewestCopy(t *testing.T) {
