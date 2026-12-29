@@ -6,6 +6,7 @@ package pki_test
 import (
 	"context"
 	"maps"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -270,6 +271,19 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 			k.settle(t)
 			successor := parseTLS(t, secretOf(t, k.cp, "dev-cakey-kubeconfig-requests")).Cert
 			return successor.NotBefore.Add(certs.Backdate + certs.KubeconfigRequestLifetime + certs.Backdate)
+		}},
+		{"the renewal of the request CA", func(t *testing.T, k *remembered) time.Time {
+			older, err := certs.NewCA("kubeconfig-requests-ca@"+strconv.FormatInt(k.clock.Now().UnixNano(), 10), k.clock.Now().Add(-30*day), 365*day)
+			if err != nil {
+				t.Fatal(err)
+			}
+			updateSecret(t, k.cp, "dev-cakey-kubeconfig-requests", func(s *corev1.Secret) {
+				s.Data[lodiav1alpha1.TLSCertKey], s.Data[lodiav1alpha1.TLSPrivateKeyKey] = mustPEM(t, older.Cert), mustKeyPEM(t, older.Key)
+			})
+			k.settle(t)
+			k.clock.SetTime(k.clock.Now().Add(2 * day))
+			k.settle(t)
+			return certs.RenewalTime(older.Cert)
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

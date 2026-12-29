@@ -71,7 +71,6 @@ A `Backup` being deleted with its copy has `CopyDeleted`; where the copy stays, 
 | `SecretNotFound` | The Secret with the bucket's credentials is gone. Put it back. |
 | `NoBackupStore` | etcd has [no bucket](../install/backups.md), so nothing is saved. |
 | `RestoreFailed` | This `Backup` cannot be restored as it is. Do as the message says. |
-| `CAMissing` | [A CA key is lost](../runbooks/ca-key.md), and nothing it signs is renewed. |
 | `Failed` | A change stopped. Mend what the message quotes, and it goes on. A failed `Backup` stays failed: create another. |
 | `Completed` | It is done. |
 | `Issued` | It is valid. |
@@ -84,6 +83,7 @@ A `Backup` being deleted with its copy has `CopyDeleted`; where the copy stays, 
 |---|---|
 | `Issuing` | A certificate could not be written yet. The message says why; Lodia tries again. |
 | `SecretsControlledElsewhere` | As `ObjectsControlledElsewhere`, for Secrets: nothing is renewed meanwhile. |
+| `CAMissing` | [A CA key is lost](../runbooks/ca-key.md), and nothing it signs is renewed. |
 | `SecretUnreadable` | The encryption key or the ServiceAccount key [is lost or damaged](../runbooks/ca-key.md). |
 | `SecretsExist` | A cluster from a `Backup` takes over no Secret it does not own. Before its first start, delete those the message names. Later, [put them back](../runbooks/ca-key.md#put-a-secret-back): without them its nodes are cut off. |
 

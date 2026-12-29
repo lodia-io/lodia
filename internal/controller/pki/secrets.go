@@ -305,13 +305,6 @@ func (t *tenant) wakeAt(at time.Time) {
 	}
 }
 
-// renew leaves out one that ends with its CA: a new one would end then, too.
-func (t *tenant) renew(c, ca *x509.Certificate) {
-	if c.NotAfter.Before(ca.NotAfter) {
-		t.wakeAt(certs.RenewalTime(c))
-	}
-}
-
 // notAfter is the earliest end of a certificate that a Secret holds for itself.
 // The CA bundles do not count, since they keep what was replaced.
 func (t *tenant) notAfter() *metav1.Time {
@@ -362,8 +355,7 @@ func isImmutable(s *corev1.Secret) bool {
 }
 
 func (t *tenant) current(c, ca *certs.Certificate, p certs.Profile) bool {
-	return certs.Verify(c.Cert, ca.Cert, t.now) == nil && certs.Matches(c.Cert, p) &&
-		(t.now.Before(certs.RenewalTime(c.Cert)) || !c.Cert.NotAfter.Before(ca.Cert.NotAfter))
+	return certs.Verify(c.Cert, ca.Cert, t.now) == nil && certs.Matches(c.Cert, p) && t.now.Before(certs.RenewalTime(c.Cert))
 }
 
 func (t *tenant) leaf(certPEM, keyPEM []byte, ca *certs.Certificate, p certs.Profile, lifetime time.Duration) (*certs.Certificate, error) {
@@ -373,7 +365,7 @@ func (t *tenant) leaf(certPEM, keyPEM []byte, ca *certs.Certificate, p certs.Pro
 			return nil, err
 		}
 	}
-	t.renew(c.Cert, ca.Cert)
+	t.wakeAt(certs.RenewalTime(c.Cert))
 	return c, nil
 }
 
@@ -643,7 +635,7 @@ func (r *Part) clientCAs(ctx context.Context, t *tenant) error {
 		if err := r.applyRecording(ctx, t, signerName, signer, t.replacedSigners, request{}); err != nil {
 			return err
 		}
-		t.renew(signer.Cert, t.cas[clientCA].Cert)
+		t.wakeAt(certs.RenewalTime(signer.Cert))
 	}
 	if rot.promoting {
 		r.promote(ctx, t)
@@ -1269,7 +1261,7 @@ func (r *Part) etcd(ctx context.Context, t *tenant) error {
 	}
 	if kept := t.etcdGeneration(current, ca, profiles); kept != nil {
 		for _, c := range kept {
-			t.renew(c.Cert, ca.Cert)
+			t.wakeAt(certs.RenewalTime(c.Cert))
 		}
 	} else {
 		// Above every one present, so that it takes no name of a leftover.
@@ -1335,7 +1327,7 @@ func (r *Part) issueEtcd(ctx context.Context, t *tenant, g int, ca *certs.Certif
 		if err != nil {
 			return err
 		}
-		t.renew(c.Cert, ca.Cert)
+		t.wakeAt(certs.RenewalTime(c.Cert))
 		if err := r.applyTLS(ctx, t, t.etcdName(p.role, g), c, true); err != nil {
 			return err
 		}

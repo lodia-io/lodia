@@ -4,7 +4,7 @@ description: "Every alert of Lodia: what it means for the cluster, how urgent it
 
 # Alerts
 
-`metrics.rules.enabled` turns on the chart's 22 alerts for prometheus-operator.
+`metrics.rules.enabled` turns on the chart's 21 alerts for prometheus-operator.
 
 **Critical** means that a cluster's API, etcd, the link to its nodes or Lodia itself is down.
 **Warning** can wait until morning.

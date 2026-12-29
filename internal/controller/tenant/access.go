@@ -124,7 +124,7 @@ func (r *Reconciler) bind(ctx context.Context, cp *lodiav1alpha1.ControlPlane, t
 	return again, settle(ctx, tenant)
 }
 
-// bootstrap leaves it to CertificatesReady to report a client CA that has expired or is none: the tenant refuses what it signs.
+// bootstrap leaves it to CertificatesReady to report a client CA that is none: the tenant refuses what it signs.
 func (r *Reconciler) bootstrap(ctx context.Context, cp *lodiav1alpha1.ControlPlane, kubeconfig []byte) (*tenantclient.Client, error) {
 	pair := &corev1.Secret{}
 	name := contract.ClientCAKeySecret.Name(cp.Name)

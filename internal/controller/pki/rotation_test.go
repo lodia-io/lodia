@@ -1514,3 +1514,22 @@ func ofKey(list []*x509.Certificate, of *x509.Certificate) []*x509.Certificate {
 	}
 	return out
 }
+
+func TestWhatARotationMakesLivesAsLongAsWhatItReplaces(t *testing.T) {
+	life := func(c *x509.Certificate) time.Duration { return c.NotAfter.Sub(c.NotBefore) }
+	cp, r, clock := rotatingTenant(t, "rotation-lifetimes")
+	s := staged(t, r, clock, cp, newRotation(t, cp, "client", 0))
+	old, fresh := startedRequestRotation(t, r, clock, cp, newRotation(t, cp, "requests", 3600, ofRequestCA))
+	for _, c := range []struct {
+		name     string
+		old, new *x509.Certificate
+	}{
+		{"client CA", s.ca, s.staged},
+		{"kubelet signer", s.signer, s.stagedSigner},
+		{"request CA", old, fresh},
+	} {
+		if life(c.new) != life(c.old) {
+			t.Errorf("the rotation makes a %s that lives %s, want %s", c.name, life(c.new), life(c.old))
+		}
+	}
+}

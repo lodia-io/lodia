@@ -26,8 +26,8 @@ The signer is also the only CA whose key is in a pod, the controller manager's.
   So that CA signs nobody who signs in to the API server, and all their certificates can be replaced without it.
   HyperShift splits them, too ([HyperShift](https://github.com/openshift/hypershift/blob/main/docs/content/how-to/pki/control-plane-certificates.md)).
 - A CA that another one has signed is accepted wherever that one is trusted, so each is a root.
-- A CA is replaced after a leak, or when its key is lost, and never for its age.
-  So the five that Lodia does not renew live for thirty years, and only a person starts a rotation.
+- A CA that Lodia does not renew is replaced after a leak, or when its key is lost, and never for its age.
+  So these five live for thirty years, and only a person starts a rotation.
   [GKE](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/credential-rotation) and [AKS](https://learn.microsoft.com/en-us/azure/aks/certificate-rotation) give the CA of a cluster thirty years, too.
 
 ## Rejected

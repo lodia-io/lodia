@@ -144,6 +144,7 @@ func TestEachClientBundleRuleKeepsOnlyItsOwnPredecessors(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			ctx := t.Context()
 			r := newReconciler(100 * 24 * time.Hour)
+			r.CALifetime = 30 * 365 * 24 * time.Hour
 			cp := controlPlane(t, "kcr-bundle-"+strings.ReplaceAll(strings.ToLower(strings.TrimSuffix(c.name, " ago")), " ", "-"))
 			reconcile(t, r, cp)
 			secrets := secretsOf(t, cp)

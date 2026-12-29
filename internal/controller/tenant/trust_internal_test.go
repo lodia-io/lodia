@@ -320,10 +320,6 @@ func TestABundleThatCannotBeUsedStopsTheLookAlone(t *testing.T) {
 			s.Data[lodiav1alpha1.CACertKey] = append(s.Data[lodiav1alpha1.CACertKey], "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"...)
 			return s
 		}},
-		{"with expired certificates alone", func(s *corev1.Secret) *corev1.Secret {
-			s.Data[lodiav1alpha1.CACertKey] = []byte(pemOf(t, newTestCA(t, "client-ca@1", stamp.Add(-48*time.Hour), time.Hour).Cert))
-			return s
-		}},
 		{"of another owner", func(s *corev1.Secret) *corev1.Secret {
 			s.OwnerReferences[0].UID = "b8"
 			return s
