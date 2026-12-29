@@ -285,6 +285,12 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 			k.settle(t)
 			return certs.RenewalTime(older.Cert)
 		}},
+		{"the renewal of an etcd generation", func(t *testing.T, k *remembered) time.Time {
+			k.clock.SetTime(k.clock.Now().Add(2 * day))
+			deleteSecrets(t, k.cp, "dev-etcd-server-1")
+			k.settle(t)
+			return certs.RenewalTime(parseTLS(t, secretOf(t, k.cp, "dev-etcd-server-2")).Cert)
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp := controlPlane(t, "answer-due-"+string(rune('a'+i)))
