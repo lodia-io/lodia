@@ -771,7 +771,7 @@ ServiceAccountIssuer is a ServiceAccount issuer the API server accepts.
 
 ### AddonsStatus
 
-AddonsStatus is what Lodia last applied in full inside the tenant, the endpoint the granted operator revision has rendered the tenant for, and the client CAs that the tenant's own copy follows.
+AddonsStatus is what Lodia last applied in full inside the tenant, the endpoint the granted operator revision has rendered the tenant for, and the CAs that the tenant's own copies follow.
 It can exist before the addons were ever applied in full, and has no version then.
 
 | Field | Type | |
@@ -780,6 +780,7 @@ It can exist before the addons were ever applied in full, and has no version the
 | `operatorRevision` | string | The operator revision of that render. |
 | `endpoint` | [EndpointStatus](#endpointstatus) | The status.endpoint that the objects inside the tenant name, cluster-info and kube-proxy's kubeconfig among them; after a move it follows status.endpoint once they are written. |
 | `trustTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The lodia.io/restart-time of the client CA bundle that the tenant's own copy of the client CAs, client-ca-file of kube-system/extension-apiserver-authentication, follows; a CredentialRotation of the client CA or of the request CA ends with it. |
+| `clusterCATime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The lodia.io/restart-time of the cluster CA bundle that the tenant has everywhere, in cluster-info of kube-public, which kubeadm join reads, and in kube-root-ca.crt, which every pod gets; a CredentialRotation of the cluster CA ends with it. The controller manager writes the second and reads the bundle only when it starts, so after a change the field follows once it has restarted. |
 
 ### EndpointStatus
 

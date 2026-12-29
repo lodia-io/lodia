@@ -1019,7 +1019,7 @@ type ServiceAccountIssuer struct {
 	StoppedSigningTime *metav1.Time `json:"stoppedSigningTime,omitempty"`
 }
 
-// AddonsStatus is what Lodia last applied in full inside the tenant, the endpoint the granted operator revision has rendered the tenant for, and the client CAs that the tenant's own copy follows.
+// AddonsStatus is what Lodia last applied in full inside the tenant, the endpoint the granted operator revision has rendered the tenant for, and the CAs that the tenant's own copies follow.
 // It can exist before the addons were ever applied in full, and has no version then.
 type AddonsStatus struct {
 	Rendered `json:",inline"`
@@ -1031,6 +1031,11 @@ type AddonsStatus struct {
 	// trustTime is the lodia.io/restart-time of the client CA bundle that the tenant's own copy of the client CAs, client-ca-file of kube-system/extension-apiserver-authentication, follows; a CredentialRotation of the client CA or of the request CA ends with it.
 	// +optional
 	TrustTime *metav1.Time `json:"trustTime,omitempty"`
+
+	// clusterCATime is the lodia.io/restart-time of the cluster CA bundle that the tenant has everywhere, in cluster-info of kube-public, which kubeadm join reads, and in kube-root-ca.crt, which every pod gets; a CredentialRotation of the cluster CA ends with it.
+	// The controller manager writes the second and reads the bundle only when it starts, so after a change the field follows once it has restarted.
+	// +optional
+	ClusterCATime *metav1.Time `json:"clusterCATime,omitempty"`
 }
 
 // ComponentStatus counts one component's replicas, those its Deployment asks for, and says what all of them run.
