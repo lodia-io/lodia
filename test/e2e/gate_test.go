@@ -880,6 +880,13 @@ func joinNodes(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s clien
 
 func joinNode(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client.Client, key client.ObjectKey, access *tenantAccess, token string, i int) string {
 	t.Helper()
+	node := startNode(ctx, t, cfg.KubeconfigFile(), i)
+	kubeadmJoin(ctx, t, k8s, key, access, token, node)
+	return node
+}
+
+func kubeadmJoin(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey, access *tenantAccess, token, node string) {
+	t.Helper()
 	cp := &lodiav1alpha1.ControlPlane{}
 	if err := k8s.Get(ctx, key, cp); err != nil {
 		t.Fatal(err)
@@ -889,7 +896,6 @@ func joinNode(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client
 	if err != nil {
 		t.Fatal(err)
 	}
-	node := startNode(ctx, t, cfg.KubeconfigFile(), i)
 	join := []string{"exec", node, "kubeadm", "join", endpoint, "--token", token, "--patches", nodePatches, "--ignore-preflight-errors=SystemVerification"}
 	for _, ca := range cas {
 		hash := sha256.Sum256(ca.RawSubjectPublicKeyInfo)
@@ -903,7 +909,6 @@ func joinNode(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client
 	until(ctx, t, time.Minute, "node "+node+" is registered", func(ctx context.Context) error {
 		return access.client.Get(ctx, client.ObjectKey{Name: node}, &corev1.Node{})
 	})
-	return node
 }
 
 func waitForNode(ctx context.Context, t *testing.T, access *tenantAccess, node string) {

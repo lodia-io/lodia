@@ -68,4 +68,4 @@ That one signs once `<cp>-client-ca` has held it for five minutes.
 
 - `internal/controller/pki/rule.go` — the rule, and `clientwalk_test.go`, which has it meet every order of two or three events.
 - `clientca.go`, `signer.go` and `requestca.go` beside it — what each adds.
-- `test/e2e/rotation_nightly_test.go` — both rotations under two nodes, every night.
+- `test/e2e/rotation_nightly_test.go` — both rotations and a `Revoke` with a grace, under two nodes, every night.
