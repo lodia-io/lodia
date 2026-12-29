@@ -258,7 +258,7 @@ func (q *queue) verdict(cp *lodiav1alpha1.ControlPlane, s standing, o *lodiav1al
 		// Mostly the copy of a finished rotation, as a restore of the management cluster makes it.
 		return answer(lodiav1alpha1.ReasonRecordLost, "this object is a copy of one that Lodia has acted on already (UID "+copied+"), so it rotates nothing: create another only if the credential still has to be rotated"), false
 	case marked(o):
-		return answer(lodiav1alpha1.ReasonRecordLost, "Lodia has already acted on this object, and no Secret records its rotation any more, so it rotates nothing more: create another if the credential still has to be rotated"), false
+		return answer(lodiav1alpha1.ReasonRecordLost, "Lodia has already acted on this object or refused it, and no Secret records a rotation for it, so it rotates nothing more: create another if the credential still has to be rotated"), false
 	}
 	reason, message := s.stalled(o)
 	if reason == "" {
@@ -333,7 +333,8 @@ func (r *Part) waitRotations(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 	var errs []error
 	for i := range objects {
 		// One that waits for its turn goes on saying so, for that tells that it was not made for what is lost since.
-		if o := &objects[i]; !final(o, cp) && (reason == lodiav1alpha1.ReasonControlPlaneNotFound || !says(o, lodiav1alpha1.ReasonRotationInProgress)) {
+		// One that says RecordLost rotates nothing after the pause either.
+		if o := &objects[i]; !final(o, cp) && (reason == lodiav1alpha1.ReasonControlPlaneNotFound || !says(o, lodiav1alpha1.ReasonRotationInProgress) && !says(o, lodiav1alpha1.ReasonRecordLost)) {
 			errs = append(errs, r.applyRotation(ctx, o, rotationStatus{ready: waiting(reason, message), graceEnd: o.Status.GraceEndTime}))
 		}
 	}
@@ -358,6 +359,9 @@ func (t *tenant) rotationNote() string {
 	if left := t.clientRecord(); t.clientQueue.unattended(left) {
 		note = "; a rotation of the client CA that no CredentialRotation drives runs to its end"
 		if left.revoke {
+			if t.now.Before(left.graceEnd()) {
+				note += ", at " + rfc3339(left.graceEnd())
+			}
 			note += ", and then " + cutOff + holdFirst
 		}
 	}

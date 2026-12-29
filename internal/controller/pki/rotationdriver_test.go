@@ -265,6 +265,10 @@ func TestOnlyAnObjectMadeAfterTheLossReplacesALostClientCA(t *testing.T) {
 	if secretsOf(t, cp)["dev-cakey-client"] != nil {
 		t.Fatal("an object from before the loss replaced the client CA")
 	}
+	if err := r.Wait(t.Context(), paused); err != nil {
+		t.Fatal(err)
+	}
+	expectRotation(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost)
 	after := newRotation(t, cp, "after", 0)
 	pass(t, r, clock, cp)
 	s := readClientCAs(t, cp)
@@ -422,7 +426,7 @@ func TestAnObjectRestoredWithAnotherUIDOrAWipedStatusStartsNothing(t *testing.T)
 	}
 }
 
-const recordLost = "Lodia has already acted on this object, and no Secret records its rotation any more, so it rotates nothing more: create another if the credential still has to be rotated"
+const recordLost = "Lodia has already acted on this object or refused it, and no Secret records a rotation for it, so it rotates nothing more: create another if the credential still has to be rotated"
 
 func expectRecordLostOfACopy(t *testing.T, copied, decided *lodiav1alpha1.CredentialRotation) {
 	t.Helper()
@@ -536,6 +540,25 @@ func TestAStartIsDecidedOnTheObjectsAsTheAPIServerHoldsThem(t *testing.T) {
 	if !readClientCAs(t, cp).ca.Equal(ca) {
 		t.Fatal("an object the cache shows unmarked and without its final condition started a rotation")
 	}
+}
+
+func TestAnObjectFromBeforeTheFirstRunOfItsTenantWaitsForTheFirstClientCA(t *testing.T) {
+	cp := controlPlane(t, "driver-first-run")
+	publishEndpoint(t, cp)
+	r, clock := longLived(), clocktesting.NewFakePassiveClock(time.Now())
+	r.Clock, r.SignerPropagation = clock, propagation
+	o := newRotation(t, cp, "rotate", 3600, revoking)
+	r.Client = failingApply{Client: controller, secret: "dev-cakey-client"}
+	reconcileFails(t, r, cp)
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != "CertificatesReady of ControlPlane dev says what is missing" {
+		t.Errorf("while the first client CA cannot be written the object says %q", message)
+	}
+	r.Client = controller
+	pass(t, r, clock, cp)
+	if s := readClientCAs(t, cp); len(uidsOn(s.key)) != 0 || s.signer == nil {
+		t.Fatalf("the first client CA is for %v, want it for nobody, and a kubelet signer that signs", uidsOn(s.key))
+	}
+	begun(t, r, clock, cp, o)
 }
 
 func TestAnObjectOlderThanItsControlPlaneIsControlPlaneNotFoundForGood(t *testing.T) {

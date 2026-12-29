@@ -333,7 +333,7 @@ func readyMessage(t *testing.T, o *lodiav1alpha1.CredentialRotation, status meta
 func TestAClientCARotationRunsToCompleted(t *testing.T) {
 	const (
 		preparing = "the grace begins once the controller manager signs with the new kubelet signer, at %s: a node that joins again before that gets a certificate which ends with the old client CA"
-		prepared  = "the old client CA is trusted until %s, and then " + cutOff + holdFirst + "; a lower gracePeriodSeconds ends it sooner"
+		prepared  = "the old client CA is trusted until %s, and then " + cutOff + holdFirst + "; a lower gracePeriodSeconds of an object with kubeletCertificates Revoke ends it sooner"
 		leaving   = "the old client CA leaves dev-client-ca once the controller manager and Lodia's own clients use the new one, at %s"
 		end       = "; the rotation ends once every API server has restarted and nothing in the tenant trusts an old CA any more; if that takes long, the conditions of ControlPlane dev say why"
 	)
@@ -571,6 +571,13 @@ func TestALowerGraceEndsTheRotationSoonerAndIsKeptWithoutItsObject(t *testing.T)
 		reconcileOnce(t, r, cp)
 		if s := readClientCAs(t, cp); len(s.replaced) != c.replaced {
 			t.Fatalf("%d seconds into the grace dev-cakey-client records %v, want %d", c.into, subjects(s.replaced), c.replaced)
+		}
+		want := "every certificate verifies and is valid beyond its renewal time"
+		if c.replaced > 0 {
+			want += "; a rotation of the client CA that no CredentialRotation drives runs to its end, at " + stampOf(since.Add(time.Hour)) + ", and then " + cutOff + holdFirst
+		}
+		if message := certificatesReady(t, cp).Message; message != want {
+			t.Errorf("%d seconds into the grace CertificatesReady says %q, want %q", c.into, message, want)
 		}
 	}
 }

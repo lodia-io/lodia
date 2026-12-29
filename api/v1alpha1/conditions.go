@@ -170,7 +170,7 @@ const (
 	ReasonPolicyNotEnforced = "PolicyNotEnforced"
 )
 
-// A CredentialRotation's Ready: Preparing, Prepared and Completing are the stages, False, and Completed, True, is the end; Paused, WaitingForCertificates, ControlPlaneNotFound and PolicyNotEnforced as above; RotationInProgress is an object that waits for the end of another rotation of its credential, and RecordLost one that Lodia has acted on and that no Secret names any more.
+// A CredentialRotation's Ready: Preparing, Prepared and Completing are the stages, False, and Completed, True, is the end; Paused, WaitingForCertificates, ControlPlaneNotFound and PolicyNotEnforced as above; RotationInProgress is an object that waits for the end of another rotation of its credential, or after a loss for the Secret that its message names, and RecordLost one that Lodia has acted on or refused and that no Secret names.
 const (
 	ReasonPreparing          = "Preparing"
 	ReasonPrepared           = "Prepared"
