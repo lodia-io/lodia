@@ -39,7 +39,7 @@ const (
 	EtcdReconcileRequestedAnnotation = "lodia.io/etcd-reconcile-requested"
 
 	// RestartTimeAnnotation, written by the builder, is a time, RFC 3339 in UTC.
-	// On a Secret it is that of the last write for which a component has to restart, as one that reads the Secret only at its start.
+	// On a Secret it is that of the last write for which a component that does not follow it while it runs has to restart.
 	// In a component's pod template it is the newest of its Secrets' times, and status.components.<component>.restartTime has it once every pod does.
 	RestartTimeAnnotation = "lodia.io/restart-time"
 

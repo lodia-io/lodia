@@ -88,7 +88,6 @@ type Memory struct {
 // inputs are what a run goes by.
 type inputs struct {
 	controlPlane *lodiav1alpha1.ControlPlane
-	templateTime time.Time
 	backup       version
 	rotations    map[string]version
 	secrets      map[string]version
@@ -104,7 +103,7 @@ func versionOf(obj metav1.Object) version {
 }
 
 func (i inputs) equal(other inputs) bool {
-	return equality.Semantic.DeepEqual(i.controlPlane, other.controlPlane) && i.templateTime.Equal(other.templateTime) && i.backup == other.backup &&
+	return equality.Semantic.DeepEqual(i.controlPlane, other.controlPlane) && i.backup == other.backup &&
 		maps.Equal(i.rotations, other.rotations) && maps.Equal(i.secrets, other.secrets)
 }
 
@@ -144,7 +143,7 @@ func (r *Part) Answer(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpo
 			return &Answered{Err: fmt.Errorf("read Backup %s: %w", from.BackupRef.Name, err), Answer: memory.answer}
 		}
 	}
-	found := inputs{controlPlane: t.cp, templateTime: templateTime, backup: versionOf(t.backup), rotations: map[string]version{}, secrets: map[string]version{}}
+	found := inputs{controlPlane: t.cp, backup: versionOf(t.backup), rotations: map[string]version{}, secrets: map[string]version{}}
 	for i := range objects {
 		found.rotations[objects[i].Name] = versionOf(&objects[i])
 	}

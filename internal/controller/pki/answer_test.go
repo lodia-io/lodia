@@ -24,11 +24,10 @@ import (
 )
 
 type remembered struct {
-	r            *pki.Part
-	clock        *clocktesting.FakePassiveClock
-	cp           *lodiav1alpha1.ControlPlane
-	memory       pki.Memory
-	templateTime time.Time
+	r      *pki.Part
+	clock  *clocktesting.FakePassiveClock
+	cp     *lodiav1alpha1.ControlPlane
+	memory pki.Memory
 }
 
 func remembering(cp *lodiav1alpha1.ControlPlane) *remembered {
@@ -39,7 +38,7 @@ func remembering(cp *lodiav1alpha1.ControlPlane) *remembered {
 
 func (k *remembered) pass(t *testing.T) *pki.Answered {
 	t.Helper()
-	return answer(t, k.r, freshControlPlane(t, k.cp), labelledSecrets(t, k.cp), k.templateTime, &k.memory)
+	return answer(t, k.r, freshControlPlane(t, k.cp), labelledSecrets(t, k.cp), time.Time{}, &k.memory)
 }
 
 func (k *remembered) settle(t *testing.T) int {
@@ -112,11 +111,6 @@ func TestATenantRestsAfterThreeRunsAndSendsNothingThen(t *testing.T) {
 			}
 			if sent := requests.Take(); len(sent) != 0 {
 				t.Errorf("a pass over a tenant at rest sent %v", sent)
-			}
-			k.r.Client, k.r.Reader = requests.Writes(server), server
-			k.templateTime = k.clock.Now().Add(time.Hour)
-			if first, second, sent := k.pass(t), k.pass(t), requests.Take(); !first.Fresh || second.Fresh || len(sent) != 0 {
-				t.Errorf("a new time in the pod templates brought a run: %t, another after it: %t, and the writes %v, want one that writes nothing", first.Fresh, second.Fresh, sent)
 			}
 		})
 	}
@@ -397,7 +391,7 @@ func TestARunThatReadsAChangeBeforeTheCacheShowsItIsFollowedByNone(t *testing.T)
 	k.memory = pki.Memory{}
 	cached := labelledSecrets(t, cp)
 	updateSecret(t, cp, "dev-front-proxy-client", func(s *corev1.Secret) { s.Labels["example.com/team"] = "a" })
-	if answered := answer(t, k.r, freshControlPlane(t, cp), cached, k.templateTime, &k.memory); answered.Err != nil || !answered.Fresh {
+	if answered := answer(t, k.r, freshControlPlane(t, cp), cached, time.Time{}, &k.memory); answered.Err != nil || !answered.Fresh {
 		t.Fatalf("the pass on a cache behind the change ran: %t (%v), want a run", answered.Fresh, answered.Err)
 	}
 	if k.pass(t).Fresh {

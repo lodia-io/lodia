@@ -44,8 +44,8 @@ Tenant then reports the bundle's time in `status.addons.trustTime`, and a rotati
 
 ## Consequences
 
-- A pod template never takes an earlier time, so a Secret that somebody puts back from an older copy restarts nothing by its time.
-  It does by its content, which the builder then writes again.
+- A pod template never takes an earlier time.
+  So a copy of the client CA bundle that is put back restarts the API server only where a certificate that still counts then leaves it.
 - **What counts is a root, expired or not, and any other certificate that has not expired.**
   A request CA that was replaced more than a day ago does not count, since nothing that it signed is valid any more.
   So the routine renewal of a kubelet signer or of the request CA restarts nothing.

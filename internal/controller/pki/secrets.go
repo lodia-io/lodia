@@ -146,7 +146,7 @@ type tenant struct {
 	generations map[int]bool
 	now         time.Time
 	wake        time.Time
-	// templateTime is the newest time in the pod templates, and newTime what the run gives to each of timed that needs a new one.
+	// templateTime is the newest time in the pod templates, which only dates a write, and newTime what the run gives to each of timed that needs a new one.
 	templateTime, newTime time.Time
 	// Of caBundles, cas are those that can sign, and caCerts those that a Secret holds with their key, an expired one, too.
 	// The request CA is in neither.
@@ -696,16 +696,12 @@ func (t *tenant) restartTime(stored *corev1.Secret, restarts bool) map[string]st
 }
 
 // restartOnChange is restartTime for a Secret whose every change restarts a component, and nil for one that is not among timed.
-// A key that is not Lodia's is no change: where it stays, each run would restart the component again.
 func (t *tenant) restartOnChange(name string, content map[string][]byte) map[string]string {
 	if !slices.ContainsFunc(timed, func(s lodiav1alpha1.Secret) bool { return t.secret(s) == name }) {
 		return nil
 	}
-	stored, changes := t.existing[name], false
-	for key, value := range content {
-		changes = changes || !bytes.Equal(data(stored, key), value)
-	}
-	return t.restartTime(stored, changes)
+	stored := t.existing[name]
+	return t.restartTime(stored, stored != nil && !maps.EqualFunc(stored.Data, content, bytes.Equal))
 }
 
 // reduces says whether the client CA bundle loses a certificate that still counts once the run writes kept

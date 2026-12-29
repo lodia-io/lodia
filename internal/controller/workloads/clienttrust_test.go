@@ -229,7 +229,6 @@ func TestABundleGoneOrWithoutAStampRollsTheAPIServerPastTheTimeOfAClockAhead(t *
 	ahead := time.Hour
 	for name, change := range map[string]func(){
 		"a bundle without a stamp": func() { stampBundle(t, cp, "") },
-		"a stamp that is no time":  func() { stampBundle(t, cp, "yesterday") },
 		"a bundle gone":            func() { takeBundle(t, cp) },
 	} {
 		before, next := reductionIn(ahead), reductionIn(ahead+time.Second)

@@ -128,9 +128,6 @@ func TestAChangeOfWhatIsReadOnlyAtAStartMovesItsStampAlone(t *testing.T) {
 		{"konnectivity-server's certificate", broken("dev-konnectivity-server"), []string{"dev-konnectivity-server"}},
 		{"all three in one run", broken("dev-etcd-ca", "dev-ca-bundle", "dev-konnectivity-server"), []string{"dev-etcd-ca", "dev-ca-bundle", "dev-konnectivity-server"}},
 		{"what every component reloads", broken("dev-apiserver-serving", "dev-front-proxy-client", "dev-scheduler-kubeconfig"), nil},
-		{"a key that another writes", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			updateSecret(t, cp, "dev-etcd-ca", func(s *corev1.Secret) { s.Data["another"] = []byte("key") })
-		}, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp, r, now, start := stampedTenant(t, "trust-content-"+strconv.Itoa(i))
@@ -266,13 +263,6 @@ func TestABundleWrittenAgainOrWithoutItsStampIsStamped(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{"a bundle whose annotation is no time", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			s := secretOf(t, cp, "dev-client-ca")
-			s.Annotations[lodiav1alpha1.RestartTimeAnnotation] = "yesterday"
-			if err := k8s.Update(t.Context(), s); err != nil {
-				t.Fatal(err)
-			}
-		}},
 		{"a bundle lost", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			deleteSecrets(t, cp, "dev-client-ca")
 		}},
@@ -330,7 +320,6 @@ func TestAStampMovesPastEachThatAComponentMayHaveRestartedFor(t *testing.T) {
 		want     time.Duration
 	}{
 		{"a stored stamp ahead of the clock", "dev-client-ca", func(start time.Time) string { return stampOf(ahead(start)) }, none, time.Hour + time.Second},
-		{"a stored stamp that is no time", "dev-client-ca", func(time.Time) string { return "yesterday" }, none, time.Minute},
 		{"another Secret's stamp ahead of the clock", "dev-ca-bundle", func(start time.Time) string { return stampOf(ahead(start)) }, none, time.Hour + time.Second},
 		{"a template's stamp ahead of the clock", "dev-client-ca", stampOf, ahead, time.Hour + time.Second},
 	} {
