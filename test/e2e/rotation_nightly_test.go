@@ -219,6 +219,7 @@ func TestCARotations(t *testing.T) {
 			return ctx
 		}).
 		Assess("a CredentialRotation of the request CA with no grace has the old request CA leave the bundle, and the exec opened with the KubeconfigRequest's kubeconfig ends with the API server's roll, not before", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			before = readLoops(ctx, t, "the loop's counts are read before the rotation of the request CA", loops)
 			trusted = trustStamp(ctx, t, k8s, key)
 			requests = createRotation(ctx, t, k8s, key, "request-ca", lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialKubeconfigRequestCA, GracePeriodSeconds: new(int64)})
 			requestsStarted = requests.CreationTimestamp.Time
@@ -250,16 +251,15 @@ func TestCARotations(t *testing.T) {
 			holdsTheBundleAlone(ctx, t, k8s, key, person)
 			return ctx
 		}).
-		Assess("a CredentialRotation of the cluster CA is Completed: both nodes stayed Ready, the pod lost no request, the tunnel carries logs, and a kubeconfig from before still works", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("a CredentialRotation of the cluster CA is Completed: through it and that of the request CA both nodes stayed Ready and the pod lost no request, the tunnel carries logs, and a kubeconfig from before still works", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			for i := range loops {
 				loops[i].api = kubernetes.NewForConfigOrDie(person.cfg)
 			}
-			before = readLoops(ctx, t, "the loop's counts are read before the rotation of the cluster CA", loops)
 			serving = servingChain(ctx, t, k8s, key)
 			cluster = createRotation(ctx, t, k8s, key, "cluster-ca", lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialClusterCA})
 			rotationReads(ctx, t, k8s, cluster, lodiav1alpha1.ReasonCompleted, 40*time.Minute)
 			clusterCompleted = time.Now()
-			stayedReady(ctx, t, person, nodes, cluster.CreationTimestamp.Time)
+			stayedReady(ctx, t, person, nodes, requestsStarted)
 			after, logs := readLoopsPast(ctx, t, clusterCompleted, loops)
 			checkLoops(t, loops, before, after, logs)
 			logsComeThroughTheTunnel(ctx, t, person, web)

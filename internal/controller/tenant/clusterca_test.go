@@ -6,6 +6,7 @@ package tenant_test
 import (
 	"bytes"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -155,4 +156,16 @@ func TestAHeldTenantIsToldANewClusterCAAndNothingElse(t *testing.T) {
 	reportControllerManagerRolledFor(t, cp, next)
 	heldPass(t, cp)
 	expectClusterCATime(t, cp, "once a held tenant has the bundle everywhere", next)
+}
+
+func TestAHeldTenantThatRefusesTheNewClusterCASaysSo(t *testing.T) {
+	cp, admin := heldTenant(t, "tenant-held-cluster-ca-refused")
+	refuseConfigMapIn(t, admin, metav1.NamespacePublic, "cluster-info")
+	addAClusterCA(t, cp, "cluster-ca@1")
+	if err := passWith(t, runningOperator(), cp); err == nil {
+		t.Error("a held pass whose write of cluster-info is refused succeeded")
+	}
+	if c := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied); c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonRefused || !strings.Contains(c.Message, clusterInfoEntry+" is refused") {
+		t.Errorf("AddonsApplied is %s %s: %q, want True Refused, naming cluster-info", c.Status, c.Reason, c.Message)
+	}
 }
