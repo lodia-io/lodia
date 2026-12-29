@@ -33,8 +33,8 @@ type clusterFacts struct {
 	open bool
 	// first is Seen.NoEtcdYet.
 	first bool
-	// written says that the kubeconfigs of the components hold what the bundle holds, and taken that the tenant does.
-	written, taken bool
+	// taken says that the tenant holds what the bundle holds.
+	taken bool
 	// shown says that every server of the control plane shows a certificate of the CA.
 	shown bool
 }
@@ -63,7 +63,7 @@ func (rec record) clusterStep(told set, w *wish, f clusterFacts, now time.Time, 
 		// Whoever joined since then does not know the CA.
 		rec.since = time.Time{}
 	}
-	written := f.written && told.same(rec.trusted())
+	written := told.same(rec.trusted())
 	switch signs := rec.clusterSigns(told, now); {
 	case written && signs && f.shown:
 		rec.authority = rec.drop()
@@ -92,11 +92,11 @@ func (rec record) clusterSigns(told set, now time.Time) bool {
 	return rec.signs(told, !older || !rec.since.IsZero() && !now.Before(rec.graceEnd()), now)
 }
 
-// keeps says whether a server goes on with the certificate that it has, and that is not of the CA.
-// Of its names only those in hosts count, the addresses of the endpoint: without one of them everybody is refused in any case.
-func (rec record) keeps(leaf *x509.Certificate, told set, hosts []string, now time.Time) bool {
+// keeps says whether a server goes on with the certificate that it has.
+// Of its names only host counts, the address of the endpoint: without it everybody is refused in any case.
+func (rec record) keeps(leaf *x509.Certificate, told set, host string, now time.Time) bool {
 	return !rec.clusterSigns(told, now) && now.Before(leavesBefore(leaf)) &&
-		!slices.ContainsFunc(hosts, func(host string) bool { return host != "" && leaf.VerifyHostname(host) != nil })
+		(host == "" || leaf.VerifyHostname(host) == nil)
 }
 
 // leavesBefore is when a certificate that cannot be renewed gives way, early enough for the next one to arrive.
@@ -107,18 +107,18 @@ func leavesBefore(leaf *x509.Certificate) time.Time {
 type clusterLeaf struct {
 	secret  lodiav1alpha1.Secret
 	profile certs.Profile
-	hosts   []string
+	host    string
 }
 
 func (t *tenant) clusterLeaves() []clusterLeaf {
-	leaves := []clusterLeaf{{lodiav1alpha1.APIServerKubeletClientSecret, certs.Profile{CommonName: "kube-apiserver-kubelet-client", Organizations: []string{contract.KubeletAPIAdminsGroup}, Usages: clientAuth}, nil}}
+	leaves := []clusterLeaf{{lodiav1alpha1.APIServerKubeletClientSecret, certs.Profile{CommonName: "kube-apiserver-kubelet-client", Organizations: []string{contract.KubeletAPIAdminsGroup}, Usages: clientAuth}, ""}}
 	if t.apiServerHost != "" {
 		leaves = append(leaves,
-			clusterLeaf{lodiav1alpha1.APIServerServingSecret, t.servingProfile(), []string{t.apiServerHost, t.cp.Status.Endpoint.InCluster.Host}},
-			clusterLeaf{lodiav1alpha1.KonnectivityServerSecret, t.konnectivityProfile(), []string{t.konnectivityHost}})
+			clusterLeaf{lodiav1alpha1.APIServerServingSecret, t.servingProfile(), t.apiServerHost},
+			clusterLeaf{lodiav1alpha1.KonnectivityServerSecret, t.konnectivityProfile(), t.konnectivityHost})
 	}
 	if t.tunnelHost != "" {
-		leaves = append(leaves, clusterLeaf{lodiav1alpha1.TunnelServingSecret, t.tunnelServingProfile(), []string{t.tunnelHost}})
+		leaves = append(leaves, clusterLeaf{lodiav1alpha1.TunnelServingSecret, t.tunnelServingProfile(), t.tunnelHost})
 	}
 	return leaves
 }
@@ -138,13 +138,6 @@ func (t *tenant) clusterTold() set {
 		out = out.with(roots(t.existing[t.secret(k.secret)])...)
 	}
 	return out
-}
-
-func (t *tenant) clusterWritten() bool {
-	bundle := roots(t.existing[t.secret(lodiav1alpha1.CABundleSecret)])
-	return len(bundle) > 0 && !slices.ContainsFunc(kubeconfigs, func(k kubeconfig) bool {
-		return !k.embed && !roots(t.existing[t.secret(k.secret)]).same(bundle)
-	})
 }
 
 // clusterTaken says whether cluster-info and kube-root-ca.crt in the tenant hold the bundle, which Tenant reports.
@@ -190,7 +183,7 @@ func restartedFor(component lodiav1alpha1.ComponentStatus, s *corev1.Secret) boo
 // clusterCA takes the record of the cluster CA a step on, before anything that is derived from it is written.
 func (r *Part) clusterCA(ctx context.Context, t *tenant) error {
 	rec, asked := t.asks(clusterCA, lodiav1alpha1.CABundleSecret, &t.clusterQueue)
-	facts := clusterFacts{open: t.clusterQueue.open, first: t.seen.NoEtcdYet, written: t.clusterWritten(), taken: t.clusterTaken()}
+	facts := clusterFacts{open: t.clusterQueue.open, first: t.seen.NoEtcdYet, taken: t.clusterTaken()}
 	if rec.own != nil {
 		shown := t.clusterShown(rec.own.Cert)
 		facts.shown = come(shown, t.now)
@@ -231,7 +224,7 @@ func (r *Part) applyClusterLeaf(ctx context.Context, t *tenant, l clusterLeaf) e
 	switch {
 	case err == nil && t.current(leaf, ca, l.profile):
 		t.wakeAt(certs.RenewalTime(leaf.Cert))
-	case err == nil && t.cluster.keeps(leaf.Cert, t.clusterTold(), l.hosts, t.now):
+	case err == nil && t.cluster.keeps(leaf.Cert, t.clusterTold(), l.host, t.now):
 		t.wakeAt(leavesBefore(leaf.Cert))
 	default:
 		if leaf, err = ca.Issue(l.profile, t.now, r.LeafLifetime); err != nil {
@@ -300,7 +293,7 @@ func (t *tenant) clusterWaits(left record) rotationStatus {
 		if shown := t.clusterShown(left.own.Cert); !shown.IsZero() {
 			status.ready.Message += ", at " + rfc3339(shown)
 		}
-	case !told.same(left.trusted()) || !t.clusterWritten():
+	case !told.same(left.trusted()):
 		status.ready.Message = "the old cluster CA leaves " + name + " next"
 	case !t.clusterTaken():
 		status.ready.Message = "the old cluster CA has left " + name + ", and the rotation ends once the tenant has that" + t.clusterBehind()

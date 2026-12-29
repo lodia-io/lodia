@@ -746,6 +746,7 @@ func TestARotationOfTheClusterCASaysWhatKeepsTheTenantFromTheBundle(t *testing.T
 	cp, r, clock := clusterTenant(t, "cluster-behind")
 	o := newRotation(t, cp, "rotate", 0, ofClusterCA)
 	clusterBegun(t, r, clock, cp, o)
+	deleteSecrets(t, cp, "dev-cakey-client")
 	clock.SetTime(time.Now().Add(clusterDrain))
 	reconcileOnce(t, r, cp)
 	says := func(when string, seen pki.Seen, want string) *pki.Answered {

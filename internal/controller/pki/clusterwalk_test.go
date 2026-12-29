@@ -133,7 +133,7 @@ func (w *clusterWalker) run(s clusterWalk) *clusterStep {
 
 func (w *clusterWalker) write(s clusterWalk) *clusterStep {
 	told, now := w.told(s), w.now(s)
-	facts := clusterFacts{open: s.Asked && s.Old != 0 && !s.Deleted, written: s.Bundle != 0 && s.Conf == s.Bundle, taken: s.Bundle != 0 && s.Info == s.Bundle, shown: s.shown()}
+	facts := clusterFacts{open: s.Asked && s.Old != 0 && !s.Deleted, taken: s.Bundle != 0 && s.Info == s.Bundle, shown: s.shown()}
 	var q *wish
 	switch {
 	case s.Asked && s.Old == 0:
@@ -189,7 +189,7 @@ func (w *clusterWalker) write(s clusterWalk) *clusterStep {
 		if s.Leaves[i][0] == ca.Own && !s.Ended[i] {
 			continue
 		}
-		if stored := w.stored(s, i); stored != nil && next.keeps(stored, told, nil, now) {
+		if stored := w.stored(s, i); stored != nil && next.keeps(stored, told, "", now) {
 			continue
 		}
 		t.Leaves[i], t.Ended[i] = ca.leaf(), false
@@ -392,6 +392,7 @@ func TestNoOrderOfEventsHasANodeRefuseTheClusterCAUnlessItsOwnerWasTold(t *testi
 	}{
 		{"one rotation", "l", 1},
 		{"rotations, joins and what is lost", "lndjcbfie", 4},
+		{"a lost bundle", "lnjcbie", 4},
 		{"old copies", "lndjcomie", 4},
 		{"a join that is under way", "lndcJ", 5},
 		{"a copy from the middle that nobody is told any more", "lcomj", 6},
