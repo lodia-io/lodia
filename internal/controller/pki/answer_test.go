@@ -264,6 +264,16 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 		t.Helper()
 		return after(t, k, propagation, "dev-client-ca")
 	}
+	clusterKeyLost := func(t *testing.T, k *remembered) time.Time {
+		t.Helper()
+		deleteSecrets(t, k.cp, "dev-cakey-cluster")
+		k.pass(t)
+		newRotation(t, k.cp, "rotate", 0, ofClusterCA, withoutGrace)
+		k.settle(t)
+		reportClusterCATaken(t, k.cp)
+		k.settle(t)
+		return sinceOn(t, secretOf(t, k.cp, "dev-cakey-cluster"))
+	}
 	kubeconfigs := []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig"}
 	for i, c := range []struct {
 		name string
@@ -373,6 +383,18 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 			deleteSecrets(t, k.cp, "dev-etcd-server-1")
 			k.settle(t)
 			return certs.RenewalTime(parseTLS(t, secretOf(t, k.cp, "dev-etcd-server-2")).Cert)
+		}},
+		{"the last use of an old cluster CA", func(t *testing.T, k *remembered) time.Time {
+			reportComponents(t, k.cp, map[string]any{"apiServer": map[string]any{"version": "v1.38.1"}})
+			newRotation(t, k.cp, "rotate", 0, ofClusterCA)
+			return after(t, k, contract.KubeconfigDrain, "dev-apiserver-kubelet-client", "dev-apiserver-serving", "dev-konnectivity-server")
+		}},
+		{"the beginning of a lost cluster CA's grace", clusterKeyLost},
+		{"the end of a certificate of a lost cluster CA", func(t *testing.T, k *remembered) time.Time {
+			lost := secretOf(t, k.cp, "dev-cakey-cluster")
+			clusterKeyLost(t, k)
+			reissue(t, k.cp, lost, "dev-konnectivity-server", k.clock.Now(), 2*time.Hour, func(*certs.Profile) {})
+			return parseTLS(t, secretOf(t, k.cp, "dev-konnectivity-server")).Cert.NotAfter.Add(-contract.KubeconfigDrain)
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

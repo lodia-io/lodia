@@ -695,10 +695,10 @@ func TestAnOldCopyOfTheClusterCAAfterTheEndIsRefused(t *testing.T) {
 }
 
 func TestBeforeTheFirstEtcdANewClusterCAStandsAlone(t *testing.T) {
-	for _, lost := range []bool{false, true} {
-		t.Run(fmt.Sprintf("its key is lost: %t", lost), func(t *testing.T) {
+	for _, old := range []string{"whole", "without-its-key", "in-the-middle-of-a-rotation"} {
+		t.Run(old, func(t *testing.T) {
 			t.Parallel()
-			cp, r, clock := clusterTenant(t, fmt.Sprintf("cluster-first-%t", lost))
+			cp, r, clock := clusterTenant(t, "cluster-first-"+old)
 			first := readClusterCAs(t, cp)
 			begins := func() *pki.Answered {
 				t.Helper()
@@ -707,12 +707,23 @@ func TestBeforeTheFirstEtcdANewClusterCAStandsAlone(t *testing.T) {
 				}
 				return attemptSeeing(t, r, cp, pki.Seen{Secrets: labelledSecrets(t, cp), NoEtcdYet: true})
 			}
-			if lost {
+			switch old {
+			case "without-its-key":
 				deleteSecrets(t, cp, "dev-cakey-cluster")
 				begins()
 				if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonCAMissing || strings.Contains(c.Message, "every node") {
 					t.Errorf("CertificatesReady is %s: %q, want CAMissing without a word of the nodes, since there are none", c.Reason, c.Message)
 				}
+			case "in-the-middle-of-a-rotation":
+				before := newRotation(t, cp, "before", 0, ofClusterCA)
+				reconcileOnce(t, r, cp)
+				if first = readClusterCAs(t, cp); len(first.replaced) != 1 {
+					t.Fatalf("dev-cakey-cluster records %v, want one CA beside its own", subjects(first.replaced))
+				}
+				if err := k8s.Delete(t.Context(), before); err != nil {
+					t.Fatal(err)
+				}
+				clock.SetTime(clock.Now().Add(time.Minute))
 			}
 			o := newRotation(t, cp, "rotate", 0, ofClusterCA, withoutGrace)
 			answered := begins()
@@ -739,6 +750,17 @@ func TestBeforeTheFirstEtcdANewClusterCAStandsAlone(t *testing.T) {
 			reconcileOnce(t, r, cp)
 			expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 		})
+	}
+}
+
+func TestTheRunThatCannotWriteTheBundleOfANewClusterCANamesNoTimeForTheFirstEtcd(t *testing.T) {
+	cp, r, _ := clusterTenant(t, "cluster-first-refused")
+	first := readClusterCAs(t, cp).ca
+	newRotation(t, cp, "rotate", 0, ofClusterCA)
+	r.Client = failingApply{Client: controller, secret: "dev-ca-bundle"}
+	answered := answer(t, r, freshControlPlane(t, cp), pki.Seen{Secrets: labelledSecrets(t, cp), NoEtcdYet: true}, &pki.Memory{})
+	if issued := answered.Answer.ClusterCAIssued; readClusterCAs(t, cp).ca.Equal(first) || !issued.IsZero() {
+		t.Errorf("dev-cakey-cluster holds %s beside a bundle that trusts %s, and the run answers that the cluster CA is of %s, want a new CA and no time", readClusterCAs(t, cp).ca.Subject.CommonName, first.Subject.CommonName, issued)
 	}
 }
 
