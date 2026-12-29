@@ -6,6 +6,7 @@ package pki
 import (
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -301,6 +302,31 @@ func TestTheKubeletSignerWithTime(t *testing.T) {
 				t.Errorf("the signer is %v, the next one %v, and %d are replaced", got.current, got.next, len(got.replaced))
 			}
 		})
+	}
+}
+
+func TestACompletedKeepNamesTheLastEndOfTheOldKubeletSigners(t *testing.T) {
+	_, records := rotatedCAs(t, 0)
+	now := time.Now()
+	issue := func(name string, lifetime time.Duration) *certs.Certificate {
+		t.Helper()
+		c, err := records[0].own.Issue(certs.Profile{CommonName: name, CA: true}, now, lifetime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	first, last := issue("first", time.Hour), issue("last", 2*time.Hour)
+	for _, replaced := range []set{{first.Cert, last.Cert}, {last.Cert, first.Cert}} {
+		content, err := signers{current: issue("current", 3*time.Hour), replaced: replaced}.content()
+		if err != nil {
+			t.Fatal(err)
+		}
+		tn := tenantTold(t, nil)
+		tn.existing["dev-kubelet-signer"] = &corev1.Secret{Data: content}
+		if message := tn.oldSigners(record{}); !strings.HasPrefix(message, ", and its kubelet signers are trusted until "+rfc3339(last.Cert.NotAfter)+":") {
+			t.Errorf("of two old signers it says %q, want the end of the last, %s", message, rfc3339(last.Cert.NotAfter))
+		}
 	}
 }
 
