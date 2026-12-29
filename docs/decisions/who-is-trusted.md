@@ -6,6 +6,9 @@ Decided 2026-11-12.
 
 - **The management cluster is the platform's.**
   No tenant has credentials for it, and nobody gives tenants Lodia's objects: a platform that offers self-service puts an API of its own in front.
+- **Whoever changes Lodia's own objects against its docs answers for what follows.**
+  Lodia applies what it renders again, and has no code for anything else that other software or a person makes of them.
+  It asks for a confirmation only where a deletion cannot be undone.
 - **A tenant's administrator is untrusted inside the tenant.**
   Lodia reads what a tenant serves as if an adversary had written it: bounded in bytes, items and time.
 - **Deleting a `ControlPlane`, a `Backup` that a restore could use, or the CRD of either needs a confirmation:** the annotation `lodia.io/deletion-confirmed: "true"`.
@@ -20,6 +23,7 @@ Decided 2026-11-12.
   Whoever writes a `ControlPlane` reaches all of it.
 - `cluster-admin` inside a tenant is enough for an attack.
   It writes the Nodes and Leases that Health counts, and an `APIService` can put a server of its own [in the place of a built-in group](https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/controlplane/apiserver/aggregator.go#L355-L381).
+- There is no end to what somebody can do to an object, and code for it is never exercised.
 - A wrong selector or a GitOps prune deletes a tenant without anybody meaning it.
 - Deleting a CRD removes its objects straight from storage, with no admission ([crd_finalizer.go](https://github.com/kubernetes/kubernetes/blob/v1.37.1/staging/src/k8s.io/apiextensions-apiserver/pkg/controller/finalizer/crd_finalizer.go#L182-L184)), so the CRDs need policies of their own.
 - The namespace controller deletes everything else in a namespace anyway: refusing the `ControlPlane` there would only leave it without its objects.
