@@ -278,6 +278,31 @@ func TestAKubeconfigKeepsACertificateWhoseLinkTheAPIServersAccept(t *testing.T) 
 	}
 }
 
+func TestAClockThatDiffersReplacesOnlyACertificateThatIsNotValidYet(t *testing.T) {
+	now := time.Now()
+	serving := certs.Profile{CommonName: "kube-apiserver", Usages: clientAuth}
+	for _, c := range []struct {
+		name     string
+		ca, leaf time.Duration
+		good     bool
+	}{
+		{"by a clock that was ahead", -time.Hour, time.Hour, false},
+		{"under a CA by a clock that was ahead", time.Hour, 0, true},
+	} {
+		ca, err := certs.NewCA("cluster-ca", now.Add(c.ca), 30*24*time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaf, err := ca.Issue(serving, now.Add(c.leaf), 24*time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if good := newTenant(&lodiav1alpha1.ControlPlane{}, now).current(leaf, ca, serving); good != c.good {
+			t.Errorf("a certificate made %s is good: %t, want %t", c.name, good, c.good)
+		}
+	}
+}
+
 func TestTheKubeletSignerWithTime(t *testing.T) {
 	_, records := rotatedCAs(t, 1)
 	now := time.Now()

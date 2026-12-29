@@ -332,7 +332,7 @@ func isImmutable(s *corev1.Secret) bool {
 }
 
 func (t *tenant) current(c, ca *certs.Certificate, p certs.Profile) bool {
-	return certs.Verify(c.Cert, ca.Cert, t.now) == nil && certs.Matches(c.Cert, p) && t.now.Before(certs.RenewalTime(c.Cert))
+	return signedBy(c.Cert, ca.Cert) && !t.now.Before(c.Cert.NotBefore) && certs.Matches(c.Cert, p) && t.now.Before(certs.RenewalTime(c.Cert))
 }
 
 func (t *tenant) leaf(certPEM, keyPEM []byte, ca *certs.Certificate, p certs.Profile, lifetime time.Duration) (*certs.Certificate, error) {
