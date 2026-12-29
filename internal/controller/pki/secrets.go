@@ -764,17 +764,13 @@ func (t *tenant) signs(ca, c *x509.Certificate) bool {
 	return c.IsCA && c.MaxPathLenZero && certs.Verify(c, ca, t.now) == nil
 }
 
-// appliedAt is when s last changed, to the second, also where somebody else changed it: the pods get that content as late as PKI's.
-// Once somebody has cleared the managed fields it is the creation, the one time that is left.
+// appliedAt is when s last changed, to the second, also where a person has put a copy back: the pods get that content as late as PKI's.
 func (t *tenant) appliedAt(s *corev1.Secret) time.Time {
 	var at time.Time
 	for _, f := range s.ManagedFields {
 		if f.Time != nil {
 			at = later(at, f.Time.Time)
 		}
-	}
-	if at.IsZero() {
-		return s.CreationTimestamp.Time
 	}
 	return at
 }
@@ -1498,8 +1494,7 @@ func (r *Part) write(ctx context.Context, t *tenant, name string, typ corev1.Sec
 		metav1.SetMetaDataAnnotation(&wanted.ObjectMeta, k, v)
 	}
 	if !t.owns(wanted) {
-		wanted.OwnerReferences = append(slices.DeleteFunc(wanted.OwnerReferences, func(o metav1.OwnerReference) bool { return o.UID == cp.UID }),
-			metav1.OwnerReference{APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: kind, Name: cp.Name, UID: cp.UID, Controller: new(true), BlockOwnerDeletion: new(true)})
+		wanted.OwnerReferences = append(wanted.OwnerReferences, metav1.OwnerReference{APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: kind, Name: cp.Name, UID: cp.UID, Controller: new(true), BlockOwnerDeletion: new(true)})
 	}
 	if immutable {
 		wanted.Immutable = new(true)

@@ -498,11 +498,7 @@ func TestASignerIsPromotedOnceTheBundleHasStoodUnchangedByAnybody(t *testing.T) 
 
 	backdate(t, cp, 4*time.Minute+30*time.Second)
 	waits(30 * time.Second)
-	labelled := secretOf(t, cp, "dev-client-ca")
-	labelled.Labels["example.com/team"] = "a"
-	if err := k8s.Update(t.Context(), labelled); err != nil {
-		t.Fatal(err)
-	}
+	putBack(t, cp, secretOf(t, cp, "dev-client-ca"))
 	waits(5 * time.Minute)
 
 	backdate(t, cp, 4*time.Minute+30*time.Second)
@@ -554,42 +550,6 @@ func TestAStagedSignerIsPromotedNoEarlierThanThePropagationAfterItsBundleWrite(t
 		}
 		return promoted
 	})
-}
-
-func TestABundleWithoutManagedFieldsPromotesTheStagedSignerByItsCreation(t *testing.T) {
-	r := newReconciler(time.Hour)
-	r.SignerPropagation = 5 * time.Minute
-	clock := clocktesting.NewFakePassiveClock(time.Now())
-	r.Clock = clock
-	cp := controlPlane(t, "signer-entry-cleared")
-	publishEndpoint(t, cp)
-	reconcile(t, r, cp)
-	if err := k8s.Delete(t.Context(), secretOf(t, cp, "dev-kubelet-signer")); err != nil {
-		t.Fatal(err)
-	}
-	reconcileOnce(t, r, cp)
-	next := parseTLS(t, secretsOf(t, cp)["dev-kubelet-signer-next"]).Cert
-	reconcileOnce(t, r, cp)
-	bundle := secretOf(t, cp, "dev-client-ca")
-	bundle.ManagedFields = []metav1.ManagedFieldsEntry{{}}
-	if err := k8s.Update(t.Context(), bundle); err != nil {
-		t.Fatal(err)
-	}
-	bundle = secretOf(t, cp, "dev-client-ca")
-	if len(bundle.ManagedFields) > 0 {
-		t.Fatalf("the bundle's managed fields were not cleared: %v", bundle.ManagedFields)
-	}
-	promotion := bundle.CreationTimestamp.Add(5*time.Minute + time.Second)
-	clock.SetTime(promotion.Add(-time.Second))
-	reconcileOnce(t, r, cp)
-	if secretsOf(t, cp)["dev-kubelet-signer"] != nil {
-		t.Fatal("a bundle without managed fields promoted the staged signer before the propagation from its creation")
-	}
-	clock.SetTime(promotion)
-	reconcileOnce(t, r, cp)
-	if s := secretsOf(t, cp)["dev-kubelet-signer"]; s == nil || !parseTLS(t, s).Cert.Equal(next) {
-		t.Error("a bundle without managed fields did not promote the staged signer after the propagation from its creation")
-	}
 }
 
 func TestAStagedSignerOutlivesAPassWithoutTheClientCA(t *testing.T) {

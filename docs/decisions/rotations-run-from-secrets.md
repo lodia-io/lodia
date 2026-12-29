@@ -35,7 +35,7 @@ Decided 2026-12-09.
   So an operator that was stopped while another took over puts no old key over a new one.
 - The patch removes each key that PKI does not write, whoever has put it there.
   A copy that the runbook puts back would otherwise keep an old time or record for ever.
-  Only `<cp>-sa-keys` keeps them all, since a `verify-*.pub` there is [the key of tokens](tokens-signed-by-a-sidecar.md) that still count.
+  `<cp>-sa-keys` keeps them, since a `verify-*.pub` there is [the key of tokens](tokens-signed-by-a-sidecar.md) that still count, and so does a generation of etcd's certificates, which is immutable.
 - A lost request CA is made again as soon as PKI can write one, by no rotation.
   So the one that was under way is over, and its object says `RecordLost`.
 
