@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"io"
 	"net"
@@ -25,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/controller/tenant"
 	"go.lodia.io/lodia/internal/testenv"
 )
@@ -78,6 +80,7 @@ type tenantStandIn struct {
 	open     atomic.Int32
 	mu       sync.Mutex
 	requests []sent
+	shown    map[string][]*x509.Certificate
 	held     []net.Conn
 	dial     func(ctx context.Context, network, address string) (net.Conn, error)
 }
@@ -111,7 +114,7 @@ func standingInForTheTenant(t *testing.T, cp *lodiav1alpha1.ControlPlane, holdFi
 	if err != nil {
 		t.Fatal(err)
 	}
-	stand := &tenantStandIn{}
+	stand := &tenantStandIn{shown: map[string][]*x509.Certificate{}}
 	var count atomic.Int32
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		identity := ""
@@ -119,6 +122,9 @@ func standingInForTheTenant(t *testing.T, cp *lodiav1alpha1.ControlPlane, holdFi
 			identity = r.TLS.PeerCertificates[0].Subject.CommonName
 		}
 		stand.mu.Lock()
+		if identity != "" {
+			stand.shown[identity] = r.TLS.PeerCertificates
+		}
 		stand.requests = append(stand.requests, sent{r.Method, r.URL.Path, r.URL.Query().Get("fieldManager"), r.URL.Query().Get("force"), identity})
 		stand.mu.Unlock()
 		body, _ := io.ReadAll(r.Body)
@@ -222,6 +228,25 @@ func TestTheBindThroughTheBootstrapEndsWithinTwentySeconds(t *testing.T) {
 
 func TestTheBindThroughTheBootstrapAppliesAsLodiaTenantForcingAndClosesItsConnection(t *testing.T) {
 	r, cp, request := bindingOf(t, "tenant-bind-bootstrap")
+	before, err := certs.NewCA("client-ca@1", time.Now().Add(-time.Hour), 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair := get(t, k8s, &corev1.Secret{}, cp.Namespace, "dev-cakey-client")
+	ca, err := certs.Parse(pair.Data[lodiav1alpha1.TLSCertKey], pair.Data[lodiav1alpha1.TLSPrivateKeyKey])
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, err := before.Certify(ca.Cert, ca.Cert.NotAfter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pair.Data["links.crt"], err = certs.CertPEM(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8s.Update(t.Context(), pair); err != nil {
+		t.Fatal(err)
+	}
 	answering := &answeringTenant{failing: map[string]int{}}
 	stand := standingInForTheTenant(t, cp, false, func(n int, w http.ResponseWriter, req *http.Request) {
 		if n == 1 {
@@ -238,8 +263,11 @@ func TestTheBindThroughTheBootstrapAppliesAsLodiaTenantForcingAndClosesItsConnec
 	}
 	expectNow(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound)
 	stand.mu.Lock()
-	requests := slices.Clone(stand.requests)
+	requests, shown := slices.Clone(stand.requests), stand.shown["lodia:bootstrap"]
 	stand.mu.Unlock()
+	if len(shown) == 0 || certs.Verify(shown[0], before.Cert, time.Now(), shown[1:]...) != nil {
+		t.Errorf("a tenant that trusts only the client CA before a rotation refuses the bootstrap certificate, which came with %d links", len(shown)-1)
+	}
 	const bindings = "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/"
 	look := func(binding, identity string) sent {
 		return sent{http.MethodGet, bindings + binding, "", "", identity}

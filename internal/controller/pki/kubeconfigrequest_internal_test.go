@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -65,10 +66,11 @@ func TestTheLargestRequestKubeconfigFitsItsStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	signer, err := certs.NewCA(stamp(requestCA+"-ca"), now, 365*24*time.Hour)
+	signer, err := certs.NewCA(stamp(requestCASubject), now, 365*24*time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
+	link := longest(func() (*x509.Certificate, error) { return signer.Certify(signer.Cert, signer.Cert.NotAfter) })
 	modulus, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 11022))
 	if err != nil {
 		t.Fatal(err)
@@ -85,7 +87,7 @@ func TestTheLargestRequestKubeconfigFitsItsStatus(t *testing.T) {
 		cert := longest(func() (*x509.Certificate, error) {
 			return signer.Sign(certs.Profile{CommonName: user, Organizations: []string{level.group}, Usages: clientAuth}, key, now, certs.KubeconfigRequestLifetime)
 		})
-		kubeconfig, err := requestKubeconfig(strings.Repeat("a", 32), lodiav1alpha1.HostPort{Host: strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 61), Port: 65535}, bundle, user, cert)
+		kubeconfig, err := requestKubeconfig(strings.Repeat("a", 32), lodiav1alpha1.HostPort{Host: strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 61), Port: 65535}, bundle, user, cert, slices.Repeat([]*x509.Certificate{link}, maxLinks))
 		if err != nil {
 			t.Fatal(err)
 		}

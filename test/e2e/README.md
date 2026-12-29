@@ -36,8 +36,8 @@ The minutes are the whole job's.
 | `e2e-maintenance` | `nightly-etcd-druid`, 11 | `TestEtcdDruidUpgradeUnderAHeldTenant` | Unless a certificate is renewed, a new etcd-druid changes a tenant's etcd only in its window, once, after the old one is gone. |
 | `e2e-restore` | `nightly-restore`, 22 | `TestOneMemberRestoredThroughDeltas` | A lone etcd member that loses its volume comes back from its snapshots, and the tenant shows nothing that was lost. When a delta is missing from the bucket, `BackupReady` turns `False`, and `True` again after a `Backup`. |
 | `e2e-restore` | `nightly-full-etcd`, 15 | `TestAFullEtcdTakesWritesAgain` | `Ready` names a full etcd, and Lodia frees and saves it after a deletion. |
-| `e2e-last-release` | `nightly-last-release`, 15 | `TestUpgradeFromTheLastRelease` | A highly available tenant of the last release moves to the one that is tested, stays `Ready` and loses no request. |
-| `e2e-rotation` | `nightly-rotation`, 38 | `TestClientCARotation` | The client CA is replaced while two nodes stay `Ready` and a pod loses no request, and then the CA of `KubeconfigRequest`s. Old kubeconfigs end with each, [the runbook's](../../docs/runbooks/ca-key.md#when-the-operator-is-down) too. |
+| `e2e-last-release` | `nightly-last-release`, 15 | `TestUpgradeFromTheLastRelease` | A highly available tenant of the last release moves to the tested one, stays `Ready` and loses no request. |
+| `e2e-rotation` | `nightly-rotation`, 63 | `TestClientCARotation` | A new client CA leaves two nodes `Ready`, loses no request and ends Lodia's old kubeconfigs. A new CA of `KubeconfigRequest`s ends theirs and [the runbook's](../../docs/runbooks/ca-key.md#when-the-operator-is-down). Only rejoined nodes outlive a `Revoke`. |
 
 A step's name says what it proves: `grep 'Assess(' test/e2e/gate_test.go` lists the first test's.
 

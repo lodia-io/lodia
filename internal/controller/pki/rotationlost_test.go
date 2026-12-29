@@ -4,8 +4,8 @@
 package pki_test
 
 import (
-	"bytes"
 	"crypto/x509"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -13,9 +13,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/certs"
 )
 
 func expectCAMissing(t *testing.T, cp *lodiav1alpha1.ControlPlane, part string) {
@@ -25,230 +25,245 @@ func expectCAMissing(t *testing.T, cp *lodiav1alpha1.ControlPlane, part string) 
 	}
 }
 
-func stagedPair(t *testing.T, cp *lodiav1alpha1.ControlPlane) (*x509.Certificate, *x509.Certificate) {
+func loseKey(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
-	next := secretOf(t, cp, "dev-cakey-client-next")
-	signer, err := certs.Parse(next.Data["signer.crt"], next.Data["signer.key"])
-	if err != nil {
-		t.Fatal(err)
-	}
-	return parseTLS(t, next).Cert, signer.Cert
+	updateSecret(t, cp, "dev-cakey-client", func(s *corev1.Secret) { s.Data[lodiav1alpha1.TLSPrivateKeyKey] = []byte("lost") })
 }
 
-func TestARotationReplacesALostClientCAKeyAndKeepsItsNodes(t *testing.T) {
+const clientCALost = "missing or unreadable CA key: client; restore it, nothing it signs is written; put the newest copy of dev-cakey-client back, or create a CredentialRotation of the client CA, which replaces it"
+
+func TestARotationReplacesALostClientCAAndKeepsItsNodes(t *testing.T) {
 	for _, loss := range []string{"key", "Secret"} {
 		t.Run(loss, func(t *testing.T) {
 			t.Parallel()
 			cp, r, clock := rotatingTenant(t, "rotation-lost-"+strings.ToLower(loss))
 			first := readClientCAs(t, cp)
-			switch loss {
-			case "key":
-				s := first.key.DeepCopy()
-				s.Data[lodiav1alpha1.TLSPrivateKeyKey] = []byte("lost")
-				if err := k8s.Update(t.Context(), s); err != nil {
-					t.Fatal(err)
-				}
-			default:
+			leaves := kubeconfigLeaves(t, cp)
+			if loss == "key" {
+				loseKey(t, cp)
+			} else {
 				deleteSecrets(t, cp, "dev-cakey-client")
 			}
 			pass(t, r, clock, cp)
-			expectCAMissing(t, cp, "; a CredentialRotation of the client CA replaces it, and a copy of dev-cakey-client taken before its last rotation is not the way back")
-			before := reductionOf(t, cp)
+			expectCAMissing(t, cp, clientCALost)
 
 			o := newRotation(t, cp, "rotate", 0)
 			pass(t, r, clock, cp)
-			staged, signer := stagedPair(t, cp)
-			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
-			expectCAMissing(t, cp, "; the rotation of the client CA under way replaces it, and a copy of dev-cakey-client taken before its last rotation is not the way back")
-			pass(t, r, clock, cp)
-			trusted := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)
-			if !bytes.Equal(mustBundle(t, trusted...), mustBundle(t, append(slices.Clone(first.bundle), staged, signer)...)) {
-				t.Fatalf("the bundle holds %v, want %v as stored and the staged CA and signer", subjects(trusted), subjects(first.bundle))
+			b := readClientCAs(t, cp)
+			if b.ca.Equal(first.ca) || len(b.replaced) != 1 || !b.replaced[0].Equal(first.ca) || !slices.Equal(uidsOn(b.key), []types.UID{o.UID}) {
+				t.Fatalf("dev-cakey-client holds %s beside %v for %v, want a new client CA beside the lost one", b.ca.Subject.CommonName, subjects(b.replaced), uidsOn(b.key))
 			}
-			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
-
-			backdateSecret(t, cp, "dev-client-ca", propagation+2*time.Second)
-			pass(t, r, clock, cp)
-			p := readClientCAs(t, cp)
-			if !p.ca.Equal(staged) || p.next != nil || !p.signer.Equal(signer) {
-				t.Fatal("the staged CA was not promoted in place of the lost one")
+			if b.key.Data["links.crt"] != nil || !containsCert(b.bundle, first.ca) || !containsCert(b.bundle, first.signer) {
+				t.Errorf("beside a lost client CA the new one has the links %q and the bundle holds %v, want no link and the old ones", b.key.Data["links.crt"], subjects(b.bundle))
 			}
-			if len(p.replaced) != 1 || !p.replaced[0].Equal(first.ca) {
-				t.Errorf("dev-cakey-client records %v as replaced, want %s", subjects(p.replaced), first.ca.Subject.CommonName)
+			if got := kubeconfigLeaves(t, cp); !maps.EqualFunc(got, leaves, (*x509.Certificate).Equal) {
+				t.Error("a kubeconfig has a certificate of the new client CA before the API servers have its bundle")
 			}
-			certified := ofKey(signedBy(p.record, p.ca, clock.Now()), first.signer)
-			for name, list := range map[string][]*x509.Certificate{"bundle": p.bundle, "record": p.record} {
-				if !containsCert(list, first.signer) || len(certified) != 1 || !containsCert(list, certified[0]) {
-					t.Errorf("the %s holds %v, want the first signer under both client CAs", name, subjects(list))
-				}
-			}
-			if !containsCert(p.bundle, first.ca) {
-				t.Error("the bundle dropped the old client CA at the promotion")
-			}
-			if got := reductionOf(t, cp); got != before {
-				t.Errorf("the rotation moved the bundle's stamp from %s to %s before the old CA left", before, got)
-			}
-			expectKubeconfigsUnder(t, cp, p.ca, clock.Now())
 			expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
-			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
-
-			clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
-			reconcileOnce(t, r, cp)
-			d := readClientCAs(t, cp)
-			if containsCert(d.bundle, first.ca) || containsCert(d.bundle, first.signer) {
-				t.Errorf("the bundle holds %v, want neither the old client CA nor its first signer after it left", subjects(d.bundle))
+			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != "the old client CA leaves dev-client-ca once the controller manager and Lodia's own clients use the new one" {
+				t.Errorf("while no kubeconfig has a certificate of the new client CA the object says %q", message)
 			}
-			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
+			handedOver(t, r, clock, cp)
+			expectKubeconfigsUnder(t, cp, b.ca, clock.Now())
+			d := drained(t, r, clock, cp)
+			if certified := ofKey(signedBy(d.bundle, d.ca, clock.Now()), first.signer); len(d.replaced) != 0 || containsCert(d.bundle, first.ca) || len(certified) != 1 {
+				t.Errorf("at the end the bundle holds %v, want the first signer certified by the new client CA alone", subjects(d.bundle))
+			}
 		})
 	}
 }
 
-func TestALostKeyBesideAnObjectThatReadsPreparedNamesTheCopyTakenThen(t *testing.T) {
-	cp, r, clock := rotatingTenant(t, "rotation-prepared-lost-key")
-	o := newRotation(t, cp, "rotate", 0)
-	promoted(t, r, clock, cp, staged(t, r, clock, cp, o))
-	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
-	lost := readClientCAs(t, cp).key.DeepCopy()
-	lost.Data[lodiav1alpha1.TLSPrivateKeyKey] = []byte("lost")
-	if err := k8s.Update(t.Context(), lost); err != nil {
-		t.Fatal(err)
-	}
-	pass(t, r, clock, cp)
-	expectCAMissing(t, cp, "missing or unreadable CA key: client; restore it, nothing it signs is written; the rotation of the client CA under way waits for the copy of dev-cakey-client taken once it held replaced.crt, when the rotation read Prepared: put that copy back, and a copy of dev-cakey-client taken before its last rotation is not the way back")
-	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
+func TestAKubeconfigWhoseCertificateHasEndedDoesNotWaitForTheTrustInTheNewClientCA(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "rotation-lost-ended")
+	r.SignerPropagation = 10 * 365 * 24 * time.Hour
+	loseKey(t, cp)
+	clock.SetTime(leafOf(t, secretOf(t, cp, "dev-lodia-kubeconfig")).Cert.NotAfter.Add(time.Minute))
+	newRotation(t, cp, "rotate", 0)
+	reconcileOnce(t, r, cp)
+	expectKubeconfigsUnder(t, cp, readClientCAs(t, cp).ca, clock.Now())
 }
 
-func TestALostKeyAfterACompletedRotationIsOfferedANewOne(t *testing.T) {
-	cp, r, clock := rotatingTenant(t, "rotation-completed-lost-key")
-	o := newRotation(t, cp, "rotate", 0)
-	promoted(t, r, clock, cp, staged(t, r, clock, cp, o))
-	clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
-	reconcileOnce(t, r, cp)
-	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
-	reportTrustLost(t, cp)
-	reconcileOnce(t, r, cp)
-	expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
-	lost := readClientCAs(t, cp).key.DeepCopy()
-	lost.Data[lodiav1alpha1.TLSPrivateKeyKey] = []byte("lost")
-	if err := k8s.Update(t.Context(), lost); err != nil {
-		t.Fatal(err)
-	}
-	reconcileOnce(t, r, cp)
-	expectCAMissing(t, cp, "missing or unreadable CA key: client; restore it, nothing it signs is written; a CredentialRotation of the client CA replaces it, and a copy of dev-cakey-client taken before its last rotation is not the way back")
-	again := newRotation(t, cp, "again", 0)
-	reconcileOnce(t, r, cp)
-	expectRotation(t, again, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
-	if secretsOf(t, cp)["dev-cakey-client-next"] == nil {
-		t.Error("the new object staged nothing")
+func TestAClientCALostDuringItsRotationGoesOnFromItsNewestCopy(t *testing.T) {
+	for _, step := range []string{"begun", "left"} {
+		t.Run(step, func(t *testing.T) {
+			t.Parallel()
+			cp, r, clock := rotatingTenant(t, "rotation-lost-"+step)
+			o := newRotation(t, cp, "rotate", 0)
+			s := begun(t, r, clock, cp, o)
+			if step == "left" {
+				handedOver(t, r, clock, cp)
+				s = drained(t, r, clock, cp)
+			}
+			copied := s.key.DeepCopy()
+			loseKey(t, cp)
+			for range 2 {
+				reconcileOnce(t, r, cp)
+				expectCAMissing(t, cp, clientCALost)
+				if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); message != recordLost {
+					t.Errorf("RecordLost says %q, want %q", message, recordLost)
+				}
+			}
+			deleteSecrets(t, cp, "dev-cakey-client")
+			putBack(t, cp, copied)
+			reconcileOnce(t, r, cp)
+			expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
+			if again := readClientCAs(t, cp); !again.ca.Equal(s.ca) {
+				t.Error("the client CA of the copy is not the one that signs")
+			}
+		})
 	}
 }
 
-func TestALostKeyBesideAnObjectThatReadsCompletingNamesTheCopyTakenThen(t *testing.T) {
-	cp, r, clock := rotatingTenant(t, "rotation-completing-lost-key")
-	o := newRotation(t, cp, "rotate", 0)
-	promoted(t, r, clock, cp, staged(t, r, clock, cp, o))
-	clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
-	reconcileOnce(t, r, cp)
-	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
-	copied := readClientCAs(t, cp).key
-	if _, ok := copied.Data["replaced.crt"]; ok {
-		t.Fatal("dev-cakey-client still records the old client CA once the rotation reads Completing")
-	}
-	lost := copied.DeepCopy()
-	lost.Data[lodiav1alpha1.TLSPrivateKeyKey] = []byte("lost")
-	if err := k8s.Update(t.Context(), lost); err != nil {
-		t.Fatal(err)
-	}
-	reconcileOnce(t, r, cp)
-	expectCAMissing(t, cp, "missing or unreadable CA key: client; restore it, nothing it signs is written; the rotation of the client CA, which CredentialRotation rotate drives, waits for the copy of dev-cakey-client taken once it held the new client CA and no replaced.crt, when the rotation read Completing: put that copy back, and a copy of dev-cakey-client taken before its last rotation is not the way back")
-	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
-	putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: copied.Name, Labels: copied.Labels}, Type: copied.Type, Data: copied.Data})
-	reconcileOnce(t, r, cp)
-	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
-	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
-}
-
-func TestNoRotationIsStagedForALostClientCAWhileTheBundleIsGone(t *testing.T) {
+func TestAClientCALostWithItsBundleIsReplacedAtOnceButForAGrace(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-lost-bundle")
 	first := readClientCAs(t, cp)
 	deleteSecrets(t, cp, "dev-cakey-client", "dev-client-ca")
-	o := newRotation(t, cp, "rotate", 0)
+	o := newRotation(t, cp, "rotate", 3600, revoking)
 	pass(t, r, clock, cp)
+	if secretsOf(t, cp)["dev-cakey-client"] != nil {
+		t.Fatal("a Revoke with a grace started while the bundle was gone")
+	}
+	want := "Secret dev-client-ca is gone, and no node keeps its access for a grace without it: put it back, see https://docs.lodia.io/runbooks/ca-key/, or lower gracePeriodSeconds to 0, which cuts every node off at once"
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != want {
+		t.Errorf("the object says %q, want %q", message, want)
+	}
+	if marked(t, o) {
+		t.Error("an object that waits for the bundle is marked")
+	}
+	lowerGrace(t, o, 0)
+	r.Client = failingApply{Client: controller, secret: "dev-cakey-client"}
+	reconcileFails(t, r, cp)
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != "CertificatesReady of ControlPlane dev says what is missing" {
+		t.Errorf("a Revoke of 0 whose client CA could not be written says %q", message)
+	}
+	r.Client = controller
 	pass(t, r, clock, cp)
-	if secretsOf(t, cp)["dev-cakey-client-next"] != nil {
-		t.Fatal("a rotation was staged while the bundle was gone")
+	s := readClientCAs(t, cp)
+	if s.ca.Equal(first.ca) || len(s.replaced) != 0 || !slices.Equal(uidsOn(s.key), []types.UID{o.UID}) {
+		t.Fatalf("dev-cakey-client holds %s beside %v for %v, want a new client CA alone", s.ca.Subject.CommonName, subjects(s.replaced), uidsOn(s.key))
 	}
-	expectCAMissing(t, cp, "; a CredentialRotation of the client CA replaces it once dev-client-ca is back")
-	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); !strings.Contains(message, "dev-client-ca was gone") {
-		t.Errorf("the object says %q, want the bundle named", message)
-	}
-	putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-client-ca"}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{lodiav1alpha1.CACertKey: mustBundle(t, first.bundle...)}})
-	pass(t, r, clock, cp)
-	if secretsOf(t, cp)["dev-cakey-client-next"] == nil {
-		t.Fatal("no rotation was staged once the bundle was back")
-	}
-	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
+	expectKubeconfigsUnder(t, cp, s.ca, clock.Now())
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
 }
 
-func TestAClientCAKeyAnApplyCannotOverwriteIsDeletedBeforeTheNewCAIsWritten(t *testing.T) {
-	for _, how := range []string{"immutable", "Opaque"} {
-		t.Run(how, func(t *testing.T) {
+func TestLodiaKeepsItsKubeconfigsWhileNoBundleCanTellOfTheNewClientCA(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "rotation-lost-all")
+	first, leaves := readClientCAs(t, cp), kubeconfigLeaves(t, cp)
+	deleteSecrets(t, cp, "dev-cakey-client", "dev-kubelet-signer", "dev-client-ca")
+	newRotation(t, cp, "rotate", 0)
+	pass(t, r, clock, cp)
+	if parseTLS(t, secretOf(t, cp, "dev-cakey-client")).Cert.Equal(first.ca) {
+		t.Fatal("dev-cakey-client holds no new client CA")
+	}
+	if !maps.EqualFunc(kubeconfigLeaves(t, cp), leaves, (*x509.Certificate).Equal) {
+		t.Error("a kubeconfig has a certificate of a client CA that no API server is told of")
+	}
+}
+
+func TestASignerLostInTheGraceTakesPreparedBackUntilAnotherSigns(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "rotation-lost-signer-grace")
+	o := newRotation(t, cp, "rotate", 7200, revoking)
+	begun(t, r, clock, cp, o)
+	handedOver(t, r, clock, cp)
+	since := sinceOn(t, drained(t, r, clock, cp).key)
+	end := expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared).Status.GraceEndTime
+	deleteSecrets(t, cp, "dev-kubelet-signer")
+	pass(t, r, clock, cp)
+	signs := func() string {
+		t.Helper()
+		return stampOf(appliedAt(t, secretOf(t, cp, "dev-client-ca")).Add(propagation + 15*time.Minute + 2*time.Second))
+	}
+	want := "the grace runs until " + stampOf(end.Time) + ", and a node that joins again keeps its access once the controller manager is sure to sign with the new kubelet signer, at " + signs()
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing); message != want {
+		t.Errorf("Preparing says %q, want %q", message, want)
+	}
+	handedOver(t, r, clock, cp)
+	if got := sinceOn(t, drained(t, r, clock, cp).key); !got.Equal(since) {
+		t.Errorf("the grace counts from %s, want %s as before", got, since)
+	}
+	if got := expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared).Status.GraceEndTime; !got.Equal(end) {
+		t.Errorf("the grace ends at %s, want %s as before", got, end)
+	}
+	deleteSecrets(t, cp, "dev-kubelet-signer")
+	lowerGrace(t, o, 0)
+	reconcileOnce(t, r, cp)
+	want = "the old client CA leaves dev-client-ca once the controller manager and Lodia's own clients use the new one, at " + signs() + ", and then " + cutOff + holdFirst
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != want {
+		t.Errorf("once the grace is over Completing says %q, want %q", message, want)
+	}
+}
+
+func TestALowerGraceIsOfferedForALostSignerAndBundleOnlyWhereItHelps(t *testing.T) {
+	for _, way := range []string{"keep", "revoke-in-its-grace", "revoke-with-its-signer"} {
+		t.Run(way, func(t *testing.T) {
 			t.Parallel()
-			cp, r, clock := rotatingTenant(t, "rotation-key-"+strings.ToLower(how))
-			first := readClientCAs(t, cp)
-			lost := first.key.DeepCopy()
-			lost.Data[lodiav1alpha1.TLSPrivateKeyKey] = []byte("lost")
-			switch how {
-			case "immutable":
-				lost.Immutable = new(true)
-				if err := k8s.Update(t.Context(), lost); err != nil {
-					t.Fatal(err)
-				}
-			default:
-				deleteSecrets(t, cp, "dev-cakey-client")
-				putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-cakey-client"}, Type: corev1.SecretTypeOpaque, Data: lost.Data})
+			cp, r, clock := rotatingTenant(t, "rotation-lost-signer-"+way)
+			change := revoking
+			if way == "keep" {
+				change = func(*lodiav1alpha1.CredentialRotationSpec) {}
 			}
-			held := secretOf(t, cp, "dev-cakey-client")
-			o := newRotation(t, cp, "rotate", 0)
-			pass(t, r, clock, cp)
-			staged, _ := stagedPair(t, cp)
-			pass(t, r, clock, cp)
-			backdateSecret(t, cp, "dev-client-ca", propagation+2*time.Second)
-			pass(t, r, clock, cp)
-			key := secretOf(t, cp, "dev-cakey-client")
-			if key.UID == held.UID || key.Type != corev1.SecretTypeTLS || immutable(key) || !parseTLS(t, key).Cert.Equal(staged) {
-				t.Errorf("dev-cakey-client is %s, type %s, immutable %t, want a new Secret holding the staged CA", key.UID, key.Type, immutable(key))
+			o := newRotation(t, cp, "rotate", 3600, change)
+			begun(t, r, clock, cp, o)
+			if way == "revoke-in-its-grace" {
+				handedOver(t, r, clock, cp)
+				drained(t, r, clock, cp)
+				expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 			}
-			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+			if way == "revoke-with-its-signer" {
+				deleteSecrets(t, cp, "dev-client-ca")
+				r.Client = failingApply{Client: controller, secret: "dev-client-ca"}
+				reconcileFails(t, r, cp)
+			} else {
+				deleteSecrets(t, cp, "dev-kubelet-signer", "dev-client-ca")
+				pass(t, r, clock, cp)
+			}
+			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != "Secret dev-client-ca is gone, and the rotation goes on once it is back: CertificatesReady of ControlPlane dev says what is missing" {
+				t.Errorf("the object says %q", message)
+			}
 		})
 	}
 }
 
-func TestAPromotionOverAnUnoverwritableKeyWhoseWriteFailsRecordsTheOldCAFromTheBundle(t *testing.T) {
-	cp, r, clock := rotatingTenant(t, "rotation-key-refused")
+func TestWithoutTheSignerAndTheBundleOnlyANewRevokeOfZeroGoesOn(t *testing.T) {
+	const gone = "Secret dev-client-ca is gone"
+	const putBack = ": put it back, see https://docs.lodia.io/runbooks/ca-key/, or "
+	cp, r, clock := rotatingTenant(t, "rotation-lost-signer")
 	first := readClientCAs(t, cp)
-	lost := first.key.DeepCopy()
-	lost.Data[lodiav1alpha1.TLSPrivateKeyKey] = []byte("lost")
-	lost.Immutable = new(true)
-	if err := k8s.Update(t.Context(), lost); err != nil {
-		t.Fatal(err)
-	}
-	o := newRotation(t, cp, "rotate", 0)
+	under := newRotation(t, cp, "under-way", 7200, revoking)
+	b := begun(t, r, clock, cp, under)
+	waits := newRotation(t, cp, "waits", 3600, revoking)
 	pass(t, r, clock, cp)
-	staged, _ := stagedPair(t, cp)
+	expectRotation(t, waits, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
+	deleteSecrets(t, cp, "dev-kubelet-signer", "dev-client-ca")
+	graced, keeps := newRotation(t, cp, "graced", 3600, revoking), newRotation(t, cp, "keeps", 0)
 	pass(t, r, clock, cp)
-	backdateSecret(t, cp, "dev-client-ca", propagation+2*time.Second)
-	var writes []string
-	r.Client = writeLog{Client: controller, writes: &writes, refuse: "dev-cakey-client"}
-	reconcileFails(t, r, cp)
-	r.Client = controller
-	if secretsOf(t, cp)["dev-cakey-client"] != nil || secretsOf(t, cp)["dev-cakey-client-next"] == nil {
-		t.Fatal("a refused write after the delete did not leave dev-cakey-client gone and the staged Secret in place")
+	for _, c := range []struct {
+		o               *lodiav1alpha1.CredentialRotation
+		reason, message string
+	}{
+		{under, lodiav1alpha1.ReasonWaitingForCertificates, gone + ", and the rotation goes on once it is back: CertificatesReady of ControlPlane dev says what is missing; with gracePeriodSeconds 0 it goes on without, and every node is cut off at once"},
+		{waits, lodiav1alpha1.ReasonRotationInProgress, gone + putBack + "create another CredentialRotation with kubeletCertificates Revoke and gracePeriodSeconds 0, which cuts every node off at once"},
+		{graced, lodiav1alpha1.ReasonWaitingForCertificates, gone + ", and no node keeps its access for a grace without it" + putBack + "lower gracePeriodSeconds to 0, which cuts every node off at once"},
+		{keeps, lodiav1alpha1.ReasonWaitingForCertificates, "CertificatesReady of ControlPlane dev says what is missing"},
+	} {
+		if message := readyMessage(t, c.o, metav1.ConditionFalse, c.reason); message != c.message {
+			t.Errorf("%s says %q, want %q", c.o.Name, message, c.message)
+		}
 	}
+	if secrets := secretsOf(t, cp); secrets["dev-kubelet-signer"] != nil || secrets["dev-client-ca"] != nil || !parseTLS(t, secrets["dev-cakey-client"]).Cert.Equal(b.ca) {
+		t.Fatal("a rotation went on without the signer and the bundle")
+	}
+
+	atOnce := newRotation(t, cp, "at-once", 0, revoking)
 	pass(t, r, clock, cp)
-	p := readClientCAs(t, cp)
-	if !p.ca.Equal(staged) || len(p.replaced) != 1 || !p.replaced[0].Equal(first.ca) {
-		t.Fatalf("dev-cakey-client holds %s recording %v, want the staged CA recording %s", p.ca.Subject.CommonName, subjects(p.replaced), first.ca.Subject.CommonName)
+	s := readClientCAs(t, cp)
+	if s.ca.Equal(b.ca) || !slices.Equal(uidsOn(s.key), []types.UID{atOnce.UID, graced.UID, keeps.UID, waits.UID}) || s.signer != nil || s.next == nil || !containsCert(s.bundle, s.next) || containsCert(s.bundle, first.signer) {
+		t.Fatalf("dev-cakey-client holds %s for %v and the bundle %v, want a new client CA for the four that wait, whose signer waits", s.ca.Subject.CommonName, uidsOn(s.key), subjects(s.bundle))
 	}
-	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+	expectRotation(t, atOnce, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
+	handedOver(t, r, clock, cp)
+	if d := drained(t, r, clock, cp); len(d.replaced) != 0 {
+		t.Errorf("dev-cakey-client still records %v", subjects(d.replaced))
+	}
 }

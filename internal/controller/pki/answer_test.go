@@ -6,7 +6,6 @@ package pki_test
 import (
 	"context"
 	"maps"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -106,12 +105,13 @@ func TestATenantRestsAfterThreeRunsAndSendsNothingThen(t *testing.T) {
 			var requests testenv.Requests
 			server := k8s.(client.WithWatch)
 			k.r.Client, k.r.Reader = requests.Writes(server), requests.Server(server)
-			answered := k.pass(t)
+			templates := k.clock.Now().Add(time.Hour)
+			answered := answer(t, k.r, freshControlPlane(t, cp), labelledSecrets(t, cp), templates, &k.memory)
 			if answered.Answer == nil || answered.Answer.Certificates.Status != metav1.ConditionTrue {
 				t.Fatalf("a tenant at rest has the answer %+v, want CertificatesReady True", answered.Answer)
 			}
-			if sent := requests.Take(); len(sent) != 0 {
-				t.Errorf("a pass over a tenant at rest sent %v", sent)
+			if sent := requests.Take(); answered.Fresh || len(sent) != 0 {
+				t.Errorf("a pass over a tenant at rest, whose pod templates have a later time, ran: %t, and sent %v", answered.Fresh, sent)
 			}
 		})
 	}
@@ -226,18 +226,22 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 }
 
 func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
+	after := func(t *testing.T, k *remembered, wait time.Duration, names ...string) time.Time {
+		t.Helper()
+		k.settle(t)
+		var last time.Time
+		for _, name := range names {
+			if at := appliedAt(t, secretOf(t, k.cp, name)); at.After(last) {
+				last = at
+			}
+		}
+		return last.Add(time.Second + wait)
+	}
 	bundleHeldFor := func(t *testing.T, k *remembered) time.Time {
 		t.Helper()
-		k.settle(t)
-		return appliedAt(t, secretOf(t, k.cp, "dev-client-ca")).Add(time.Second + propagation)
+		return after(t, k, propagation, "dev-client-ca")
 	}
-	rotated := func(t *testing.T, k *remembered, grace int64) *lodiav1alpha1.CredentialRotation {
-		t.Helper()
-		o := newRotation(t, k.cp, "rotate", grace, revoking)
-		k.clock.SetTime(bundleHeldFor(t, k))
-		k.settle(t)
-		return expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
-	}
+	kubeconfigs := []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig"}
 	for i, c := range []struct {
 		name string
 		due  func(*testing.T, *remembered) time.Time
@@ -245,45 +249,101 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 		{"the renewal of a leaf", func(t *testing.T, k *remembered) time.Time {
 			return certs.RenewalTime(parseTLS(t, secretOf(t, k.cp, "dev-apiserver-serving")).Cert)
 		}},
-		{"the promotion of a kubelet signer", func(t *testing.T, k *remembered) time.Time {
+		{"the renewal of a kubeconfig", func(t *testing.T, k *remembered) time.Time {
+			k.r.LeafLifetime = time.Hour
+			deleteSecrets(t, k.cp, "dev-lodia-kubeconfig")
+			k.settle(t)
+			return certs.RenewalTime(leafOf(t, secretOf(t, k.cp, "dev-lodia-kubeconfig")).Cert)
+		}},
+		{"the renewal of the request CA", func(t *testing.T, k *remembered) time.Time {
+			ca, err := certs.NewCA("kubeconfig-requests-ca@2", k.clock.Now().Add(time.Minute), 9*time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			updateSecret(t, k.cp, "dev-cakey-kubeconfig-requests", func(s *corev1.Secret) {
+				s.Data = map[string][]byte{lodiav1alpha1.TLSCertKey: mustPEM(t, ca.Cert), lodiav1alpha1.TLSPrivateKeyKey: mustKeyPEM(t, ca.Key)}
+			})
+			return certs.RenewalTime(ca.Cert)
+		}},
+		{"the end of a request CA whose renewal waits for an object", func(t *testing.T, k *remembered) time.Time {
+			newRotation(t, k.cp, "rotate", 0, ofRequestCA)
+			k.settle(t)
+			ca := parseTLS(t, secretOf(t, k.cp, "dev-cakey-kubeconfig-requests")).Cert
+			k.clock.SetTime(certs.RenewalTime(ca))
+			return ca.NotAfter
+		}},
+		{"the first use of a request CA that no link leads to", func(t *testing.T, k *remembered) time.Time {
+			deleteSecrets(t, k.cp, "dev-cakey-kubeconfig-requests")
+			return bundleHeldFor(t, k)
+		}},
+		{"the end of a request CA that no link leads from", func(t *testing.T, k *remembered) time.Time {
+			deleteSecrets(t, k.cp, "dev-cakey-kubeconfig-requests")
+			k.settle(t)
+			newRotation(t, k.cp, "rotate", 0, ofRequestCA)
+			return bundleHeldFor(t, k)
+		}},
+		{"the turn of a kubelet signer that waits", func(t *testing.T, k *remembered) time.Time {
 			dueSigner(t, k.cp)
 			return bundleHeldFor(t, k)
 		}},
-		{"the promotion of a client CA", func(t *testing.T, k *remembered) time.Time {
+		{"the first use of a new client CA's signer", func(t *testing.T, k *remembered) time.Time {
 			newRotation(t, k.cp, "rotate", 0)
 			return bundleHeldFor(t, k)
 		}},
-		{"the time on a rotation's Secret", func(t *testing.T, k *remembered) time.Time {
-			return rotated(t, k, 3600).Status.DistrustTime.Time
-		}},
-		{"the last kubeconfig of an old client CA", func(t *testing.T, k *remembered) time.Time {
-			rotated(t, k, 0)
-			var last time.Time
-			for _, name := range []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig"} {
-				if at := appliedAt(t, secretOf(t, k.cp, name)); at.After(last) {
-					last = at
-				}
+		{"the last use of an old client CA's signer", func(t *testing.T, k *remembered) time.Time {
+			newRotation(t, k.cp, "rotate", 0)
+			k.clock.SetTime(bundleHeldFor(t, k))
+			due := after(t, k, contract.KubeconfigDrain, "dev-kubelet-signer")
+			for _, name := range kubeconfigs {
+				backdateSecret(t, k.cp, name, time.Minute)
 			}
-			return last.Add(time.Second + contract.KubeconfigDrain)
+			return due
+		}},
+		{"the last use of an old client CA's kubeconfig", func(t *testing.T, k *remembered) time.Time {
+			loseKey(t, k.cp)
+			newRotation(t, k.cp, "rotate", 0)
+			k.clock.SetTime(bundleHeldFor(t, k))
+			due := after(t, k, contract.KubeconfigDrain, kubeconfigs...)
+			backdateSecret(t, k.cp, "dev-kubelet-signer", time.Minute)
+			return due
+		}},
+		{"the first use of a client CA that no link leads to", func(t *testing.T, k *remembered) time.Time {
+			loseKey(t, k.cp)
+			newRotation(t, k.cp, "rotate", 0)
+			held, writes := bundleHeldFor(t, k), k.r.Client
+			k.clock.SetTime(held)
+			k.r.Client = failingApply{Client: writes, secret: "dev-scheduler-kubeconfig"}
+			if k.pass(t).Err == nil {
+				t.Fatal("the run was not stopped before the scheduler's kubeconfig")
+			}
+			k.r.Client = writes
+			updateSecret(t, k.cp, "dev-client-ca", func(s *corev1.Secret) { s.Labels["example.com/team"] = "a" })
+			k.clock.SetTime(held.Add(-time.Minute))
+			return bundleHeldFor(t, k)
+		}},
+		{"the end of a grace", func(t *testing.T, k *remembered) time.Time {
+			o := newRotation(t, k.cp, "rotate", 3600, revoking)
+			k.clock.SetTime(bundleHeldFor(t, k))
+			k.clock.SetTime(after(t, k, contract.KubeconfigDrain, "dev-kubelet-signer"))
+			k.settle(t)
+			return expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared).Status.GraceEndTime.Time
+		}},
+		{"the end of an old kubelet signer", func(t *testing.T, k *remembered) time.Time {
+			newRotation(t, k.cp, "rotate", 0)
+			k.clock.SetTime(bundleHeldFor(t, k))
+			k.clock.SetTime(after(t, k, contract.KubeconfigDrain, append(kubeconfigs, "dev-kubelet-signer")...))
+			k.settle(t)
+			old, err := certs.ParseCerts(secretOf(t, k.cp, "dev-kubelet-signer").Data["replaced.crt"])
+			if err != nil || len(old) != 1 {
+				t.Fatalf("dev-kubelet-signer holds the old signers %v (%v), want one", subjects(old), err)
+			}
+			return old[0].NotAfter
 		}},
 		{"the day of a replaced request CA", func(t *testing.T, k *remembered) time.Time {
 			deleteSecrets(t, k.cp, "dev-cakey-kubeconfig-requests")
 			k.settle(t)
 			successor := parseTLS(t, secretOf(t, k.cp, "dev-cakey-kubeconfig-requests")).Cert
-			return successor.NotBefore.Add(certs.Backdate + certs.KubeconfigRequestLifetime + certs.Backdate)
-		}},
-		{"the renewal of the request CA", func(t *testing.T, k *remembered) time.Time {
-			older, err := certs.NewCA("kubeconfig-requests-ca@"+strconv.FormatInt(k.clock.Now().UnixNano(), 10), k.clock.Now().Add(-30*day), 365*day)
-			if err != nil {
-				t.Fatal(err)
-			}
-			updateSecret(t, k.cp, "dev-cakey-kubeconfig-requests", func(s *corev1.Secret) {
-				s.Data[lodiav1alpha1.TLSCertKey], s.Data[lodiav1alpha1.TLSPrivateKeyKey] = mustPEM(t, older.Cert), mustKeyPEM(t, older.Key)
-			})
-			k.settle(t)
-			k.clock.SetTime(k.clock.Now().Add(2 * day))
-			k.settle(t)
-			return certs.RenewalTime(older.Cert)
+			return startOf(successor).Add(certs.KubeconfigRequestLifetime + time.Hour)
 		}},
 		{"the renewal of an etcd generation", func(t *testing.T, k *remembered) time.Time {
 			k.clock.SetTime(k.clock.Now().Add(2 * day))
@@ -316,7 +376,7 @@ func TestASecretWithoutTheLabelUnderAFreeNameIsFoundByTheNextRunThatIsDue(t *tes
 	publishEndpoint(t, cp)
 	k := remembering(cp)
 	k.settle(t)
-	held := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-kubelet-signer-next", Namespace: cp.Namespace, OwnerReferences: []metav1.OwnerReference{
+	held := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd-client-2", Namespace: cp.Namespace, OwnerReferences: []metav1.OwnerReference{
 		{APIVersion: "v1", Kind: "ConfigMap", Name: "other", UID: "other-uid", Controller: new(true)},
 	}}}
 	if err := k8s.Create(t.Context(), held); err != nil {
@@ -484,7 +544,7 @@ func TestARunThatCouldNotLookLeavesTheLastAnswer(t *testing.T) {
 	}
 }
 
-func TestAStagedSignerGoesOnWithWhatTheRunBeforeWrote(t *testing.T) {
+func TestASignerThatWaitsGoesOnWithWhatTheRunBeforeWrote(t *testing.T) {
 	cp := controlPlane(t, "answer-signer-steps")
 	publishEndpoint(t, cp)
 	k := remembering(cp)
@@ -497,18 +557,14 @@ func TestAStagedSignerGoesOnWithWhatTheRunBeforeWrote(t *testing.T) {
 		}
 		return readSigner(t, cp)
 	}
-	staged := runs("stages the signer")
-	if len(staged.next) != 1 || containsCert(staged.bundle, staged.next[0]) {
-		t.Fatalf("a run past the signer's renewal staged %v, with the bundle %v", subjects(staged.next), subjects(staged.bundle))
-	}
-	trusted := runs("trusts it")
-	if !containsCert(trusted.bundle, staged.next[0]) || !trusted.signer[0].Equal(old) {
-		t.Fatalf("the run after the one that staged the signer left the bundle %v and the signer %v", subjects(trusted.bundle), subjects(trusted.signer))
+	waits := runs("makes the next signer")
+	if len(waits.next) != 1 || !containsCert(waits.bundle, waits.next[0]) || !waits.signer[0].Equal(old) {
+		t.Fatalf("a run past the signer's renewal left %v to wait, with the bundle %v and the signer %v", subjects(waits.next), subjects(waits.bundle), subjects(waits.signer))
 	}
 	k.settle(t)
 	k.clock.SetTime(appliedAt(t, secretOf(t, cp, "dev-client-ca")).Add(time.Second + propagation))
-	if promoted := runs("promotes it"); !promoted.signer[0].Equal(staged.next[0]) || promoted.staged {
-		t.Errorf("the run at the promotion left the signer %v, and a staged one: %t", subjects(promoted.signer), promoted.staged)
+	if signs := runs("lets it sign"); !signs.signer[0].Equal(waits.next[0]) || len(signs.next) != 0 {
+		t.Errorf("the run at the signer's turn left the signer %v, and %v to wait", subjects(signs.signer), subjects(signs.next))
 	}
 }
 

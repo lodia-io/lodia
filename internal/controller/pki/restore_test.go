@@ -52,7 +52,6 @@ func TestARestoreAdoptsNoSecret(t *testing.T) {
 		{"an ownerless CA bundle", true, ownerless("dev-ca-bundle"), lodiav1alpha1.ReasonSecretsExist},
 		{"an ownerless encryption configuration", false, ownerless("dev-encryption-config"), lodiav1alpha1.ReasonSecretsExist},
 		{"an ownerless CA key", false, ownerless("dev-cakey-cluster"), lodiav1alpha1.ReasonSecretsExist},
-		{"an ownerless staged kubelet signer", true, ownerless("dev-kubelet-signer-next"), lodiav1alpha1.ReasonSecretsExist},
 		{"an ownerless request CA", false, ownerless("dev-cakey-kubeconfig-requests"), lodiav1alpha1.ReasonSecretsExist},
 		{"an ownerless etcd generation", true, ownerless("dev-etcd-ca-1", "dev-etcd-server-1"), lodiav1alpha1.ReasonSecretsExist},
 		{"owners but no controller", true, func(*lodiav1alpha1.ControlPlane) map[string][]metav1.OwnerReference {
@@ -124,7 +123,7 @@ func TestARestoreAdoptsNoSecret(t *testing.T) {
 			reconcile(t, r, cp)
 			expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 			for name := range planted {
-				if s := secretsOf(t, cp)[name]; name != "dev-kubelet-signer-next" && (s == nil || !metav1.IsControlledBy(s, cp)) {
+				if s := secretsOf(t, cp)[name]; s == nil || !metav1.IsControlledBy(s, cp) {
 					t.Errorf("%s was not written as its own once its Backup completed", name)
 				}
 			}

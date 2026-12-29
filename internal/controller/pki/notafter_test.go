@@ -100,8 +100,9 @@ func TestAPreviousEtcdGenerationIsLeftOutOfNotAfter(t *testing.T) {
 	expectNotAfter(t, cp, previous.NotAfter)
 
 	now.SetTime(certs.RenewalTime(previous))
-	reconcile(t, r, cp)
-	reconcile(t, r, cp)
+	for range 3 {
+		reconcileOnce(t, r, cp)
+	}
 	expectGenerations(t, cp, 1, 2)
 	current := parseTLS(t, secretOf(t, cp, "dev-etcd-server-2")).Cert
 	if signer := parseTLS(t, secretOf(t, cp, "dev-kubelet-signer")).Cert; !signer.NotAfter.Equal(current.NotAfter) {
@@ -145,25 +146,6 @@ func (c refusingNewPeers) Create(ctx context.Context, obj client.Object, opts ..
 	return c.Client.Create(ctx, obj, opts...)
 }
 
-func TestAStagedSignerIsLeftOutOfNotAfter(t *testing.T) {
-	r := newReconciler(time.Hour)
-	cp := controlPlane(t, "pki-not-after-staged-signer")
-	reconcile(t, r, cp)
-	leaf := parseTLS(t, secretOf(t, cp, "dev-apiserver-kubelet-client")).Cert
-	expectNotAfter(t, cp, leaf.NotAfter)
-	staged := clientSigner(t, cp, time.Now().Add(-50*time.Minute))
-	if !staged.Cert.NotAfter.Before(leaf.NotAfter) {
-		t.Fatalf("the staged signer ends at %s, want before %s", staged.Cert.NotAfter, leaf.NotAfter)
-	}
-	createNext(t, cp, mustPEM(t, staged.Cert), mustKeyPEM(t, staged.Key), false)
-
-	reconcile(t, r, cp)
-	if _, kept := namespaceSecrets(t, cp.Namespace)["dev-kubelet-signer-next"]; kept {
-		t.Fatal("a staged signer no replacement needs was kept")
-	}
-	expectNotAfter(t, cp, leaf.NotAfter)
-}
-
 func TestARequestCANotWrittenLeavesItsNotAfter(t *testing.T) {
 	now := clocktesting.NewFakePassiveClock(time.Now())
 	r := longLived()
@@ -191,7 +173,7 @@ func TestARequestCANotWrittenLeavesItsNotAfter(t *testing.T) {
 	expectNotAfter(t, cp, old.NotAfter)
 }
 
-func TestAStagedSignerNotWrittenLeavesTheSignersNotAfter(t *testing.T) {
+func TestASignerNotWrittenLeavesItsNotAfter(t *testing.T) {
 	now := clocktesting.NewFakePassiveClock(time.Now())
 	r := longLived()
 	r.Clock = now
@@ -202,7 +184,7 @@ func TestAStagedSignerNotWrittenLeavesTheSignersNotAfter(t *testing.T) {
 	expectNotAfter(t, cp, old.NotAfter)
 
 	now.SetTime(certs.RenewalTime(old))
-	r.Client = failingApply{Client: controller, secret: "dev-kubelet-signer-next"}
+	r.Client = failingApply{Client: controller, secret: "dev-kubelet-signer"}
 	for range 3 {
 		reconcileFails(t, r, cp)
 	}

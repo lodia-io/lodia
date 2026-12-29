@@ -46,7 +46,7 @@ Set `access` to the level you need:
 | left out, the default | only what the cluster's own RBAC gives the user `lodia:user:<username>` |
 
 `expirationSeconds` is the lifetime, from 10 minutes to 24 hours.
-Deleting the request does not end the access sooner: only a [rotation](rotate-credentials.md#a-leaked-kubeconfig) does, for every such kubeconfig of the cluster.
+Deleting the request does not end the access sooner: only a [rotation](rotate-credentials.md#a-leaked-kubeconfig) with `gracePeriodSeconds: 0` does, for every such kubeconfig of the cluster.
 
 ## Who may ask
 

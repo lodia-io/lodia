@@ -22,7 +22,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -360,14 +359,6 @@ func TestARequestWaitsForItsControlPlaneItsEndpointAndItsCertificates(t *testing
 	}
 	pass(lodiav1alpha1.ReasonWaitingForCertificates, "dev-ca-bundle")
 	reconcile(t, newReconciler(time.Hour), cp)
-	secrets := secretsOf(t, cp)
-	untrusted := secrets["dev-client-ca"]
-	untrusted.Data = map[string][]byte{lodiav1alpha1.CACertKey: mustBundle(t, parseTLS(t, secrets["dev-cakey-client"]).Cert, parseTLS(t, secrets["dev-kubelet-signer"]).Cert)}
-	if err := k8s.Update(t.Context(), untrusted); err != nil {
-		t.Fatal(err)
-	}
-	pass(lodiav1alpha1.ReasonWaitingForCertificates, "dev-client-ca")
-	reconcile(t, newReconciler(time.Hour), cp)
 	now.SetTime(now.Now().Add(time.Minute))
 	reconcileRequest(t, r, kr)
 	fresh := freshRequest(t, kr)
@@ -397,63 +388,17 @@ func TestAPredecessorsCertificatesAreNotUsed(t *testing.T) {
 	expectReady(t, freshRequest(t, kr), metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
 }
 
-func TestARequestCAPKIWouldReplaceSignsNothing(t *testing.T) {
+func TestAnOldCopyOfTheRequestCASignsNothing(t *testing.T) {
 	enforce(t)
-	ctx := t.Context()
-	cp := issuable(t, "kcr-unstamped")
-	foreign, err := certs.NewCA("someone-ca@1", time.Now(), time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	secrets := secretsOf(t, cp)
-	held, err := certs.ParseCerts(secrets["dev-client-ca"].Data[lodiav1alpha1.CACertKey])
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, content := range map[string]map[string][]byte{
-		"dev-cakey-kubeconfig-requests": {lodiav1alpha1.TLSCertKey: mustPEM(t, foreign.Cert), lodiav1alpha1.TLSPrivateKeyKey: mustKeyPEM(t, foreign.Key)},
-		"dev-client-ca":                 {lodiav1alpha1.CACertKey: mustBundle(t, append(held, foreign.Cert)...)},
-	} {
-		s := secrets[name]
-		s.Data = content
-		if err := k8s.Update(ctx, s); err != nil {
-			t.Fatal(err)
-		}
-	}
+	cp, r, clock := rotatingTenant(t, "kcr-old-copy")
+	copied := readRequestCAs(t, cp).key
+	requestsBegun(t, r, clock, cp, newRotation(t, cp, "rotate", 0, ofRequestCA).UID)
+	pass(t, r, clock, cp)
+	deleteSecrets(t, cp, copied.Name)
+	putBack(t, cp, copied)
 	kr := kubeconfigRequest(t, cp, p256(t))
 	reconcileRequest(t, requestReconciler(clocktesting.NewFakePassiveClock(kr.CreationTimestamp.Time)), kr)
 	expectReady(t, freshRequest(t, kr), metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
-}
-
-func TestOnlyABundleThatParsesAndHoldsTheRequestCAItselfTrustsIt(t *testing.T) {
-	enforce(t)
-	for _, c := range []struct {
-		name, namespace, secret string
-		content                 func(t *testing.T, s *corev1.Secret) map[string][]byte
-	}{
-		{"a twin of the request CA in its Secret", "kcr-twin", "dev-cakey-kubeconfig-requests", func(t *testing.T, s *corev1.Secret) map[string][]byte {
-			twin, err := certs.NewCA(parseTLS(t, s).Cert.Subject.CommonName, time.Now(), time.Hour)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return map[string][]byte{lodiav1alpha1.TLSCertKey: mustPEM(t, twin.Cert), lodiav1alpha1.TLSPrivateKeyKey: mustKeyPEM(t, twin.Key)}
-		}},
-		{"a block that does not parse in the client CA bundle", "kcr-unparsed", "dev-client-ca", func(t *testing.T, s *corev1.Secret) map[string][]byte {
-			return map[string][]byte{lodiav1alpha1.CACertKey: append(slices.Clone(s.Data[lodiav1alpha1.CACertKey]), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not DER")})...)}
-		}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			cp := issuable(t, c.namespace)
-			s := secretsOf(t, cp)[c.secret]
-			s.Data = c.content(t, s)
-			if err := k8s.Update(t.Context(), s); err != nil {
-				t.Fatal(err)
-			}
-			kr := kubeconfigRequest(t, cp, p256(t))
-			reconcileRequest(t, requestReconciler(clocktesting.NewFakePassiveClock(kr.CreationTimestamp.Time)), kr)
-			expectReady(t, freshRequest(t, kr), metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
-		})
-	}
 }
 
 func TestAPausedOrDeletingControlPlaneIsAnsweredAndNotWritten(t *testing.T) {
@@ -690,41 +635,15 @@ func TestAWaitForCertificatesEndsOnEachOfItsSecrets(t *testing.T) {
 	}
 
 	remove("dev-cakey-kubeconfig-requests")
+	pkiPart := newReconciler(time.Hour)
+	pkiPart.Client = failingApply{Client: controller, secret: "dev-client-ca"}
+	reconcileFails(t, pkiPart, cp)
 	replaced := kubeconfigRequest(t, cp, p256(t))
 	waitForReady(t, replaced, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
-	reads.after(t, replaced, "dev-cakey-kubeconfig-requests")
-	before := freshControlPlane(t, cp).ResourceVersion
-	reconcile(t, newReconciler(time.Hour), cp)
-	if after := freshControlPlane(t, cp).ResourceVersion; after != before {
-		t.Fatalf("the pass wrote the ControlPlane: resourceVersion %s, then %s", before, after)
-	}
+	reads.after(t, replaced, "dev-client-ca")
+	pkiPart.Client = controller
+	reconcileOnce(t, pkiPart, cp)
 	waitForReady(t, replaced, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
-
-	untrusted, err := certs.NewCA("kubeconfig-requests-ca@"+strconv.FormatInt(time.Now().UnixNano(), 10), time.Now(), time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := secretsOf(t, cp)["dev-cakey-kubeconfig-requests"]
-	s.Data = map[string][]byte{lodiav1alpha1.TLSCertKey: mustPEM(t, untrusted.Cert), lodiav1alpha1.TLSPrivateKeyKey: mustKeyPEM(t, untrusted.Key)}
-	if err := k8s.Update(ctx, s); err != nil {
-		t.Fatal(err)
-	}
-	trusted := kubeconfigRequest(t, cp, p256(t))
-	waitForReady(t, trusted, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
-	reads.after(t, trusted, "dev-client-ca")
-	bundle := secretsOf(t, cp)["dev-client-ca"]
-	held, err := certs.ParseCerts(bundle.Data[lodiav1alpha1.CACertKey])
-	if err != nil {
-		t.Fatal(err)
-	}
-	bundle.Data = map[string][]byte{lodiav1alpha1.CACertKey: mustBundle(t, append(held, untrusted.Cert)...)}
-	if err := k8s.Update(ctx, bundle); err != nil {
-		t.Fatal(err)
-	}
-	waitForReady(t, trusted, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
-	if cert, _ := issued(t, freshRequest(t, trusted)); certs.Verify(cert, untrusted.Cert, time.Now()) != nil {
-		t.Error("the request was not signed by the request CA the bundle came to hold")
-	}
 }
 
 func startRequests(t *testing.T, namespaces ...string) *waitedReads {
@@ -749,7 +668,7 @@ func startRequests(t *testing.T, namespaces ...string) *waitedReads {
 		t.Fatal(err)
 	}
 	reads := &waitedReads{reads: map[string]int{}}
-	requests := &pki.KubeconfigRequestReconciler{Client: waitedClient{mgr.GetClient(), reads}, Reader: waitedReader{mgr.GetAPIReader(), reads}, Clock: clocktesting.NewFakePassiveClock(time.Now())}
+	requests := &pki.KubeconfigRequestReconciler{Client: waitedClient{mgr.GetClient(), reads}, Reader: waitedReader{mgr.GetAPIReader(), reads}, Clock: clocktesting.NewFakePassiveClock(time.Now().Add(time.Minute))}
 	if err := requests.SetupWithManager(mgr, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -888,7 +807,7 @@ func (l *logLines) expect(t *testing.T, message string, keysAndValues ...string)
 }
 
 func requestReconciler(clock *clocktesting.FakePassiveClock) *pki.KubeconfigRequestReconciler {
-	return &pki.KubeconfigRequestReconciler{Client: pkiClient, Reader: pkiReader, Clock: clock}
+	return &pki.KubeconfigRequestReconciler{Client: pkiClient, Reader: pkiReader, Clock: clock, SignerPropagation: propagation}
 }
 
 func requestFor(kr *lodiav1alpha1.KubeconfigRequest) ctrl.Request {
@@ -964,17 +883,23 @@ func expectReady(t *testing.T, kr *lodiav1alpha1.KubeconfigRequest, status metav
 
 func issued(t *testing.T, kr *lodiav1alpha1.KubeconfigRequest) (*x509.Certificate, *clientcmdapi.Config) {
 	t.Helper()
+	chain, kubeconfig := issuedChain(t, kr)
+	return chain[0], kubeconfig
+}
+
+func issuedChain(t *testing.T, kr *lodiav1alpha1.KubeconfigRequest) ([]*x509.Certificate, *clientcmdapi.Config) {
+	t.Helper()
 	expectReady(t, kr, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 	kubeconfig, err := clientcmd.Load(kr.Status.Kubeconfig)
 	if err != nil {
 		t.Fatal(err)
 	}
 	user := kubeconfig.AuthInfos[kubeconfig.Contexts[kubeconfig.CurrentContext].AuthInfo]
-	parsed, err := certs.ParseCerts(user.ClientCertificateData)
-	if err != nil || len(parsed) != 1 {
-		t.Fatalf("the kubeconfig holds %d certificates: %v", len(parsed), err)
+	chain, err := certs.ParseCerts(user.ClientCertificateData)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return parsed[0], kubeconfig
+	return chain, kubeconfig
 }
 
 func requesterName(t *testing.T) string {

@@ -2699,8 +2699,8 @@ func TestKubeconfigRequestStatus(t *testing.T) {
 		bytes int
 		want  string
 	}{
-		{"a kubeconfig of 40960 characters", 30720, ""},
-		{"a kubeconfig of more than 40960 characters", 30723, "status.kubeconfig"},
+		{"a kubeconfig of 49152 characters", 36864, ""},
+		{"a kubeconfig of more than 49152 characters", 36867, "status.kubeconfig"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			written := obj.DeepCopy()

@@ -266,23 +266,21 @@ func TestAClientCARotationUnderATenantAPIServer(t *testing.T) {
 			expectUser(t, old, "lodia:operator")
 
 			o := newRotation(t, cp, "rotate", 0, func(s *lodiav1alpha1.CredentialRotationSpec) { s.KubeletCertificates = way })
-			s := staged(t, r, clock, cp, o)
+			begun(t, r, clock, cp, o)
+			renewed := fromKubeconfig(t, cfg, secretOf(t, cp, "dev-lodia-kubeconfig"))
+			expectUser(t, renewed, "lodia:operator")
 			follow()
-			staging := parseTLS(t, s.next)
-			probe, err := staging.Issue(certs.Profile{CommonName: "probe", Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, time.Now(), time.Hour)
+			probe, err := parseTLS(t, secretOf(t, cp, "dev-cakey-client")).Issue(certs.Profile{CommonName: "probe", Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, time.Now(), time.Hour)
 			if err != nil {
 				t.Fatal(err)
 			}
 			waitFor(t, 30*time.Second, func() bool { return userOf(t, presenting(t, cfg, probe)) == "probe" })
-			promoted(t, r, clock, cp, s)
-			follow()
-			renewed := fromKubeconfig(t, cfg, secretOf(t, cp, "dev-lodia-kubeconfig"))
 			expectUser(t, renewed, "lodia:operator")
 			expectUser(t, old, "lodia:operator")
 			expectUser(t, node, "system:node:n1")
 
-			clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
-			reconcileOnce(t, r, cp)
+			handedOver(t, r, clock, cp)
+			drained(t, r, clock, cp)
 			follow()
 			waitFor(t, 30*time.Second, func() bool { return userOf(t, old) == "" })
 			switch way {

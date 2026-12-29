@@ -30,6 +30,10 @@ const (
 // Tenant signs with it where the tenant forbids lodia:operator (docs/decisions/no-system-masters.md).
 const ClientCAKeySecret lodiav1alpha1.Secret = "cakey-client"
 
+// LinksKey holds, beside a CA in its Secret, the certificates that lead from it to the CAs before it, newest first.
+// They stand behind each certificate that it signs, so that whoever trusts only one of those accepts it.
+const LinksKey = "links.crt"
+
 // Builder is the name of the controller that builds a control plane, and BuilderFieldManager the field manager of all its writes.
 const (
 	Builder             = "controlplane"

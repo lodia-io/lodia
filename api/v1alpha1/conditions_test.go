@@ -52,6 +52,7 @@ var normalReasons = []string{
 	lodiav1alpha1.ReasonPreparing,
 	lodiav1alpha1.ReasonPrepared,
 	lodiav1alpha1.ReasonCompleting,
+	lodiav1alpha1.ReasonRotationInProgress,
 	lodiav1alpha1.ReasonKept,
 	lodiav1alpha1.ReasonDeleted,
 	lodiav1alpha1.ReasonNotHeld,

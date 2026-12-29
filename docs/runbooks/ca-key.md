@@ -53,7 +53,6 @@ put "$uid/prod-eu-cakey-cluster.yaml"
 ```
 
 Put back only what is missing: first `encryption-config`, then `sa-keys`, then the CA keys, then `kubelet-signer`.
-`client-ca` comes last, and only if the message still asks for it.
 
 `CertificatesReady` is true again within a minute, or six without a copy of `kubelet-signer`.
 
@@ -169,14 +168,13 @@ kubectl -n team-a delete pod prod-eu-etcd-0 prod-eu-etcd-1
 
 ### cakey-kubeconfig-requests
 
-Lodia makes a new one itself, and only a [rotation](../guides/rotate-credentials.md) ends existing kubeconfigs before they expire.
+Lodia makes a new one itself.
+Only a [rotation](../guides/rotate-credentials.md#a-leaked-kubeconfig) ends existing kubeconfigs before they expire, unless `prod-eu-client-ca` is lost, too: then they end at once.
 
-### client-ca, together with the kubelet signer or cakey-client
+### client-ca, together with the kubelet signer
 
 The running API servers publish the certificates that they trust.
 These commands keep those of the client CA, and leave out what the cluster's administrators added.
-If you put a new CA in `cakey-client`, not the one from before, skip them: its `tls.crt` is the `ca.crt`.
-Every node must then [join again](../guides/join-nodes.md): set `spec.health.holdControllerManager: false` until all have.
 If `cakey-cluster` is lost, too, run them before you make a new one:
 
 ```sh
@@ -191,7 +189,7 @@ kubectl --kubeconfig=lodia.kubeconfig --server=https://127.0.0.1:6443 -n kube-sy
 kill $!
 awk '/BEGIN CERTIFICATE/{n++} /BEGIN CERTIFICATE/,/END CERTIFICATE/{print > ("cert-" n ".pem")}' trusted.pem
 for f in $(find . -name 'cert-*.pem'); do
-  openssl verify -CAfile "$f" lodia.crt > /dev/null 2>&1 && cat "$f"; done > root.crt
+  openssl verify -untrusted lodia.crt -CAfile "$f" lodia.crt > /dev/null 2>&1 && cat "$f"; done > root.crt
 cat root.crt > roots.crt
 kubectl -n team-a get secret prod-eu-cakey-client --ignore-not-found \
   -o jsonpath='{.data.replaced\.crt}' | base64 -d >> roots.crt
@@ -203,7 +201,7 @@ grep -c 'BEGIN CERTIFICATE' root.crt ca.crt
 ```
 
 If either count is 0, stop: mend what the errors say, such as a busy port 6443, and begin again in a new folder.
-Only if the cluster's API no longer answers, or Lodia's kubeconfig is gone or refused, [replace the cluster](../guides/replace.md) from a `Backup`.
+Only if the cluster's API no longer answers, or Lodia's kubeconfig is gone or refused, [cut every node off](../guides/rotate-credentials.md#when-the-nodes-have-to-join-again) with a new client CA.
 
 With both above 0, put the bundle back:
 
@@ -228,6 +226,7 @@ openssl req -new -key me.key -subj "/O=lodia:cluster-admins/CN=lodia:user:$USER"
 openssl x509 -req -sha256 -in me.csr -days 1 -set_serial 0x$(openssl rand -hex 16) -out me.crt \
   -CA <(kubectl -n team-a get secret prod-eu-cakey-kubeconfig-requests -o jsonpath='{.data.tls\.crt}' | base64 -d) \
   -CAkey <(kubectl -n team-a get secret prod-eu-cakey-kubeconfig-requests -o jsonpath='{.data.tls\.key}' | base64 -d)
+kubectl -n team-a get secret prod-eu-cakey-kubeconfig-requests -o jsonpath='{.data.links\.crt}' | base64 -d >> me.crt
 
 # an IPv6 address needs brackets in the URL
 server=https://$(kubectl -n team-a get controlplane prod-eu \
@@ -240,4 +239,4 @@ config set-context prod-eu --cluster prod-eu --user me
 config use-context prod-eu
 ```
 
-Only a [rotation](../guides/rotate-credentials.md) of `KubeconfigRequestCA` ends the certificate sooner.
+Only a [rotation](../guides/rotate-credentials.md#a-leaked-kubeconfig) of `KubeconfigRequestCA` ends the certificate sooner.

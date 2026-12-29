@@ -66,8 +66,9 @@ type KubeconfigRequestReconciler struct {
 	Reader client.Reader
 	Events events.EventRecorder
 	Clock  clock.PassiveClock
-	// PolicyGrace is as in Part.
-	PolicyGrace time.Duration
+	// PolicyGrace and SignerPropagation are as in Part.
+	PolicyGrace       time.Duration
+	SignerPropagation time.Duration
 }
 
 func (r *KubeconfigRequestReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
@@ -181,7 +182,6 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	signer := readRequestCA(ca)
 	trusted, err := r.input(ctx, cp, lodiav1alpha1.ClientCASecret.Name(cp.Name))
 	if err != nil {
 		return ctrl.Result{}, err
@@ -190,11 +190,18 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	told := readTold(trusted).requests
+	signer, taken := readRecord(ca).beside(told), takenAt(trusted, r.SignerPropagation)
 	var missing []string
-	if signer == nil || !now.Before(signer.Cert.NotAfter) {
+	if signer.own == nil || !now.Before(signer.own.Cert.NotAfter) {
 		missing = append(missing, "a valid request CA in Secret "+cp.Name+"-cakey-"+requestCA)
-	} else if !trusts(trusted, signer.Cert) {
-		missing = append(missing, "Secret "+lodiav1alpha1.ClientCASecret.Name(cp.Name)+" to trust the request CA")
+	} else if !signer.signs(told, come(taken, now), now) {
+		trust := "every API server to trust the request CA"
+		if taken.After(now) && told.has(signer.own.Cert) {
+			trust += ", at " + rfc3339(taken)
+			wait.RequeueAfter = min(wait.RequeueAfter, taken.Sub(now))
+		}
+		missing = append(missing, trust)
 	}
 	if len(data(bundle, lodiav1alpha1.CACertKey)) == 0 {
 		missing = append(missing, "the CA bundle in Secret "+lodiav1alpha1.CABundleSecret.Name(cp.Name))
@@ -212,11 +219,11 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		user = viewerPrefix + kr.Spec.Username
 		groups = []string{lodiav1alpha1.KubeconfigViewersGroup}
 	}
-	cert, err := signer.Sign(certs.Profile{CommonName: user, Organizations: groups, Usages: clientAuth}, csr.PublicKey, now, deadline.Sub(now))
+	cert, err := signer.own.Sign(certs.Profile{CommonName: user, Organizations: groups, Usages: clientAuth}, csr.PublicKey, now, deadline.Sub(now))
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	kubeconfig, err := requestKubeconfig(cp.Name, cp.Status.Endpoint.APIServer, bundle.Data[lodiav1alpha1.CACertKey], user, cert)
+	kubeconfig, err := requestKubeconfig(cp.Name, cp.Status.Endpoint.APIServer, bundle.Data[lodiav1alpha1.CACertKey], user, cert, signer.own.Links)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -307,15 +314,9 @@ func (r *KubeconfigRequestReconciler) input(ctx context.Context, cp *lodiav1alph
 	return s, nil
 }
 
-// trusts is asked before the request CA signs: the API server refuses what a CA outside the bundle has signed.
-func trusts(bundle *corev1.Secret, ca *x509.Certificate) bool {
-	list, err := certs.ParseCerts(data(bundle, lodiav1alpha1.CACertKey))
-	return err == nil && slices.ContainsFunc(list, ca.Equal)
-}
-
 // requestKubeconfig has no key: its holder adds theirs.
-func requestKubeconfig(controlPlane string, api lodiav1alpha1.HostPort, caBundle []byte, user string, cert *x509.Certificate) ([]byte, error) {
-	certPEM, err := certs.CertPEM(cert)
+func requestKubeconfig(controlPlane string, api lodiav1alpha1.HostPort, caBundle []byte, user string, cert *x509.Certificate, links []*x509.Certificate) ([]byte, error) {
+	certPEM, err := certs.CertPEM(cert, links...)
 	if err != nil {
 		return nil, err
 	}

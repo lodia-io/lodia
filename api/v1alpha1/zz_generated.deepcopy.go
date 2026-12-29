@@ -1072,12 +1072,8 @@ func (in *CredentialRotationStatus) DeepCopyInto(out *CredentialRotationStatus) 
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
-	if in.StartTime != nil {
-		in, out := &in.StartTime, &out.StartTime
-		*out = (*in).DeepCopy()
-	}
-	if in.DistrustTime != nil {
-		in, out := &in.DistrustTime, &out.DistrustTime
+	if in.GraceEndTime != nil {
+		in, out := &in.GraceEndTime, &out.GraceEndTime
 		*out = (*in).DeepCopy()
 	}
 	if in.CompletionTime != nil {
