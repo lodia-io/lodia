@@ -83,11 +83,6 @@ func signedBy(c, ca *x509.Certificate) bool {
 	return c.CheckSignatureFrom(ca) == nil
 }
 
-// due leaves out a certificate that ends with its CA: a new one would end then, too.
-func due(c, ca *x509.Certificate, now time.Time) bool {
-	return !now.Before(certs.RenewalTime(c)) && c.NotAfter.Before(ca.NotAfter)
-}
-
 // step is what the Secret holds after a pass, by the client CA that ca records and by the signers told, which the bundle holds.
 // taken says that every API server has that bundle.
 func (s signers) step(ca record, told set, taken bool, now time.Time, issue func(there set) (*certs.Certificate, error)) (signers, error) {
@@ -103,7 +98,7 @@ func (s signers) step(ca record, told set, taken bool, now time.Time, issue func
 		replaced, s.next = replaced.without(c.Cert), nil
 	}
 	switch c := s.current; {
-	case c != nil && signedBy(c.Cert, ca.own.Cert) && !due(c.Cert, ca.own.Cert, now):
+	case c != nil && signedBy(c.Cert, ca.own.Cert) && now.Before(certs.RenewalTime(c.Cert)):
 		s.next = nil
 	case s.next == nil:
 		next, err := issue(s.all().with(replaced...))

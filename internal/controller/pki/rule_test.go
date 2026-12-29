@@ -198,7 +198,7 @@ func TestTheKubeletSignerWithTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	next, last := issue(ca, "next", now, 9*day), issue(ca, "last", now.Add(-62*day), 100*day)
+	next := issue(ca, "next", now, 9*day)
 	for _, c := range []struct {
 		name          string
 		held          signers
@@ -208,7 +208,6 @@ func TestTheKubeletSignerWithTime(t *testing.T) {
 	}{
 		{"it is fresh", signers{current: fresh}, set{fresh.Cert}, fresh, nil, nil},
 		{"it is due", signers{current: renewable}, set{renewable.Cert}, renewable, next, nil},
-		{"it is due and ends with its CA", signers{current: last}, set{last.Cert}, last, nil, nil},
 		{"it has ended", signers{current: ended}, set{ended.Cert}, nil, next, nil},
 		{"one before it has ended", signers{current: fresh, replaced: set{ended.Cert}}, set{fresh.Cert, ended.Cert}, fresh, nil, nil},
 		{"one of the old CA waits", signers{current: renewable, next: oldNext}, set{renewable.Cert, oldNext.Cert}, renewable, next, nil},
