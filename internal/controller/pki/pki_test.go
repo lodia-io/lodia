@@ -851,10 +851,6 @@ func controlPlaneAt(t *testing.T, namespace string, endpoint lodiav1alpha1.Endpo
 
 func reconcile(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) ctrl.Result {
 	t.Helper()
-	initial := &corev1.Secret{}
-	if err := client.IgnoreNotFound(k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: cp.Name + "-kubelet-signer-next"}, initial)); err != nil {
-		t.Fatal(err)
-	}
 	initialRequests := &corev1.Secret{}
 	if err := client.IgnoreNotFound(k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: cp.Name + "-cakey-kubeconfig-requests"}, initialRequests)); err != nil {
 		t.Fatal(err)
@@ -880,10 +876,6 @@ func reconcile(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) ctrl.R
 		var stored []*x509.Certificate
 		if requests := after[cp.Name+"-cakey-kubeconfig-requests"]; requests == nil || !bytes.Equal(initialRequests.Data[lodiav1alpha1.TLSCertKey], requests.Data[lodiav1alpha1.TLSCertKey]) {
 			stored = append(stored, parseTLS(t, requests).Cert)
-		}
-		if next := after[cp.Name+"-kubelet-signer-next"]; next != nil && !bytes.Equal(initial.Data[lodiav1alpha1.TLSCertKey], next.Data[lodiav1alpha1.TLSCertKey]) {
-			pending, _ := certs.ParseCerts(next.Data[lodiav1alpha1.TLSCertKey])
-			stored = append(stored, pending...)
 		}
 		for _, c := range is {
 			if !containsCert(was, c) && !containsCert(stored, c) {

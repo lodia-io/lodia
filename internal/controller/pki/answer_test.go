@@ -226,18 +226,22 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 }
 
 func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
+	after := func(t *testing.T, k *remembered, wait time.Duration, names ...string) time.Time {
+		t.Helper()
+		k.settle(t)
+		var last time.Time
+		for _, name := range names {
+			if at := appliedAt(t, secretOf(t, k.cp, name)); at.After(last) {
+				last = at
+			}
+		}
+		return last.Add(time.Second + wait)
+	}
 	bundleHeldFor := func(t *testing.T, k *remembered) time.Time {
 		t.Helper()
-		k.settle(t)
-		return appliedAt(t, secretOf(t, k.cp, "dev-client-ca")).Add(time.Second + propagation)
+		return after(t, k, propagation, "dev-client-ca")
 	}
-	rotated := func(t *testing.T, k *remembered, grace int64) *lodiav1alpha1.CredentialRotation {
-		t.Helper()
-		o := newRotation(t, k.cp, "rotate", grace, revoking)
-		k.clock.SetTime(bundleHeldFor(t, k))
-		k.settle(t)
-		return expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
-	}
+	kubeconfigs := []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig"}
 	for i, c := range []struct {
 		name string
 		due  func(*testing.T, *remembered) time.Time
@@ -245,26 +249,33 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 		{"the renewal of a leaf", func(t *testing.T, k *remembered) time.Time {
 			return certs.RenewalTime(parseTLS(t, secretOf(t, k.cp, "dev-apiserver-serving")).Cert)
 		}},
-		{"the promotion of a kubelet signer", func(t *testing.T, k *remembered) time.Time {
+		{"the turn of a kubelet signer that waits", func(t *testing.T, k *remembered) time.Time {
 			dueSigner(t, k.cp)
 			return bundleHeldFor(t, k)
 		}},
-		{"the promotion of a client CA", func(t *testing.T, k *remembered) time.Time {
+		{"the first use of a new client CA's signer", func(t *testing.T, k *remembered) time.Time {
 			newRotation(t, k.cp, "rotate", 0)
 			return bundleHeldFor(t, k)
 		}},
-		{"the time on a rotation's Secret", func(t *testing.T, k *remembered) time.Time {
-			return rotated(t, k, 3600).Status.DistrustTime.Time
+		{"the last use of an old client CA's signer", func(t *testing.T, k *remembered) time.Time {
+			newRotation(t, k.cp, "rotate", 0)
+			k.clock.SetTime(bundleHeldFor(t, k))
+			return after(t, k, contract.KubeconfigDrain, "dev-kubelet-signer")
 		}},
-		{"the last kubeconfig of an old client CA", func(t *testing.T, k *remembered) time.Time {
-			rotated(t, k, 0)
-			var last time.Time
-			for _, name := range []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig"} {
-				if at := appliedAt(t, secretOf(t, k.cp, name)); at.After(last) {
-					last = at
-				}
-			}
-			return last.Add(time.Second + contract.KubeconfigDrain)
+		{"the last use of an old client CA's kubeconfig", func(t *testing.T, k *remembered) time.Time {
+			loseKey(t, k.cp)
+			newRotation(t, k.cp, "rotate", 0)
+			k.clock.SetTime(bundleHeldFor(t, k))
+			due := after(t, k, contract.KubeconfigDrain, kubeconfigs...)
+			backdateSecret(t, k.cp, "dev-kubelet-signer", time.Minute)
+			return due
+		}},
+		{"the end of a grace", func(t *testing.T, k *remembered) time.Time {
+			o := newRotation(t, k.cp, "rotate", 3600, revoking)
+			k.clock.SetTime(bundleHeldFor(t, k))
+			k.clock.SetTime(after(t, k, contract.KubeconfigDrain, "dev-kubelet-signer"))
+			k.settle(t)
+			return expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared).Status.DistrustTime.Time
 		}},
 		{"the day of a replaced request CA", func(t *testing.T, k *remembered) time.Time {
 			deleteSecrets(t, k.cp, "dev-cakey-kubeconfig-requests")
@@ -316,7 +327,7 @@ func TestASecretWithoutTheLabelUnderAFreeNameIsFoundByTheNextRunThatIsDue(t *tes
 	publishEndpoint(t, cp)
 	k := remembering(cp)
 	k.settle(t)
-	held := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-kubelet-signer-next", Namespace: cp.Namespace, OwnerReferences: []metav1.OwnerReference{
+	held := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd-client-2", Namespace: cp.Namespace, OwnerReferences: []metav1.OwnerReference{
 		{APIVersion: "v1", Kind: "ConfigMap", Name: "other", UID: "other-uid", Controller: new(true)},
 	}}}
 	if err := k8s.Create(t.Context(), held); err != nil {
@@ -484,7 +495,7 @@ func TestARunThatCouldNotLookLeavesTheLastAnswer(t *testing.T) {
 	}
 }
 
-func TestAStagedSignerGoesOnWithWhatTheRunBeforeWrote(t *testing.T) {
+func TestASignerThatWaitsGoesOnWithWhatTheRunBeforeWrote(t *testing.T) {
 	cp := controlPlane(t, "answer-signer-steps")
 	publishEndpoint(t, cp)
 	k := remembering(cp)
@@ -497,18 +508,14 @@ func TestAStagedSignerGoesOnWithWhatTheRunBeforeWrote(t *testing.T) {
 		}
 		return readSigner(t, cp)
 	}
-	staged := runs("stages the signer")
-	if len(staged.next) != 1 || containsCert(staged.bundle, staged.next[0]) {
-		t.Fatalf("a run past the signer's renewal staged %v, with the bundle %v", subjects(staged.next), subjects(staged.bundle))
-	}
-	trusted := runs("trusts it")
-	if !containsCert(trusted.bundle, staged.next[0]) || !trusted.signer[0].Equal(old) {
-		t.Fatalf("the run after the one that staged the signer left the bundle %v and the signer %v", subjects(trusted.bundle), subjects(trusted.signer))
+	waits := runs("makes the next signer")
+	if len(waits.next) != 1 || !containsCert(waits.bundle, waits.next[0]) || !waits.signer[0].Equal(old) {
+		t.Fatalf("a run past the signer's renewal left %v to wait, with the bundle %v and the signer %v", subjects(waits.next), subjects(waits.bundle), subjects(waits.signer))
 	}
 	k.settle(t)
 	k.clock.SetTime(appliedAt(t, secretOf(t, cp, "dev-client-ca")).Add(time.Second + propagation))
-	if promoted := runs("promotes it"); !promoted.signer[0].Equal(staged.next[0]) || promoted.staged {
-		t.Errorf("the run at the promotion left the signer %v, and a staged one: %t", subjects(promoted.signer), promoted.staged)
+	if signs := runs("lets it sign"); !signs.signer[0].Equal(waits.next[0]) || len(signs.next) != 0 {
+		t.Errorf("the run at the signer's turn left the signer %v, and %v to wait", subjects(signs.signer), subjects(signs.next))
 	}
 }
 

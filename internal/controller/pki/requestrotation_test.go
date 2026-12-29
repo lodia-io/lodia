@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -935,15 +936,15 @@ func TestAnObjectOfOneCredentialBesideADriverOfTheOtherStartsItsOwnRotation(t *t
 	requests := newRotation(t, cp, "requests", 3600, ofRequestCA)
 	pass(t, r, clock, cp)
 	expectRotation(t, requests, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
-	if readClientCAs(t, cp).next != nil {
-		t.Fatal("an object of the request CA staged a client CA")
+	if ca := readClientCAs(t, cp); len(uidsOn(ca.key)) != 0 {
+		t.Fatal("an object of the request CA started a rotation of the client CA")
 	}
 	client := newRotation(t, cp, "client", 0)
 	pass(t, r, clock, cp)
-	expectRotation(t, client, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
+	expectRotation(t, client, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
 	expectRotation(t, requests, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
-	if got := uidOn(t, readClientCAs(t, cp).next); got != client.UID {
-		t.Fatalf("the staged client CA names %s, want %s", got, client.UID)
+	if got := uidOn(t, readClientCAs(t, cp).key); got != client.UID {
+		t.Fatalf("dev-cakey-client names %s, want %s", got, client.UID)
 	}
 	moreRequests := newRotation(t, cp, "more-requests", 0, ofRequestCA)
 	moreClient := newRotation(t, cp, "more-client", 0)
@@ -951,10 +952,10 @@ func TestAnObjectOfOneCredentialBesideADriverOfTheOtherStartsItsOwnRotation(t *t
 	if message := readyMessage(t, moreRequests, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != "CredentialRotation requests is rotating the request CA already, so this object rotates nothing: create another once that one is Ready, if the credential still has to be rotated then" {
 		t.Errorf("the second object of the request CA says %q", message)
 	}
-	if message := readyMessage(t, moreClient, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != "CredentialRotation client is rotating the client CA already, so this object rotates nothing: create another once that one is Ready, if the credential still has to be rotated then" {
+	if message := readyMessage(t, moreClient, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != "CredentialRotation client is rotating the client CA; the rotation for this object starts by itself after that" {
 		t.Errorf("the second object of the client CA says %q", message)
 	}
-	if uidOn(t, readRequestCAs(t, cp).secret) != requests.UID || uidOn(t, readClientCAs(t, cp).next) != client.UID {
+	if uidOn(t, readRequestCAs(t, cp).secret) != requests.UID || uidOn(t, readClientCAs(t, cp).key) != client.UID {
 		t.Error("a refused object changed a rotation")
 	}
 }
@@ -965,14 +966,14 @@ func TestBothCredentialsRotateAtOnceAndTheirOldOnesLeaveInOneStampedWrite(t *tes
 	oldRequests := readRequestCAs(t, cp).ca
 	client := newRotation(t, cp, "client", 0)
 	requests := newRotation(t, cp, "requests", 1800, ofRequestCA)
-	s := staged(t, r, clock, cp, client)
+	begun(t, r, clock, cp, client)
+	pass(t, r, clock, cp)
 	fresh := readRequestCAs(t, cp)
 	if uidOn(t, fresh.secret) != requests.UID || !containsCert(fresh.bundle, fresh.ca) {
 		t.Fatal("the rotation of the request CA did not start beside the client CA's")
 	}
-	expectRotation(t, requests, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
-	promoted(t, r, clock, cp, s)
-	expectRotation(t, client, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+	handedOver(t, r, clock, cp)
+	expectRotation(t, client, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
 	expectRotation(t, requests, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 	before := reductionOf(t, cp)
 	clock.SetTime(later(startOf(fresh.ca).Add(30*time.Minute+2*time.Second), time.Now().Add(15*time.Minute+2*time.Second)))
@@ -997,17 +998,13 @@ func TestBothCredentialsRotateAtOnceAndTheirOldOnesLeaveInOneStampedWrite(t *tes
 	expectRotation(t, requests, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 }
 
-func TestTheEndOfARequestCARotationKeepsTheSignersOfAPreparedClientCARotation(t *testing.T) {
+func TestTheEndOfARequestCARotationKeepsWhatAClientCARotationStillTrusts(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "request-rotation-end-keeps-signers")
 	first := readClientCAs(t, cp)
 	client := newRotation(t, cp, "client", 0)
-	p := promoted(t, r, clock, cp, staged(t, r, clock, cp, client))
-	pass(t, r, clock, cp)
-	expectRotation(t, client, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
-	held := readClientCAs(t, cp).bundle
-	if len(ofKey(held, first.signer)) < 2 {
-		t.Fatalf("under Keep the bundle holds %v, want the old signer and its certificate under the new CA", subjects(held))
-	}
+	begun(t, r, clock, cp, client)
+	p := handedOver(t, r, clock, cp)
+	held := p.bundle
 	requests := newRotation(t, cp, "requests", 0, ofRequestCA)
 	old, _ := startedRequestRotation(t, r, clock, cp, requests)
 	pass(t, r, clock, cp)
@@ -1024,7 +1021,6 @@ func TestTheEndOfARequestCARotationKeepsTheSignersOfAPreparedClientCARotation(t 
 	if !containsCert(after, first.ca) || !containsCert(after, first.signer) || !containsCert(after, p.signer) {
 		t.Error("the request CA's end dropped the old client CA, its signer or the new CA's signer")
 	}
-	expectRotation(t, client, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 }
 
 func TestARenewalOfTheKubeletSignerAfterARequestCARotationKeepsTheSignerItReplaced(t *testing.T) {
@@ -1058,40 +1054,6 @@ func later(a, b time.Time) time.Time {
 		return b
 	}
 	return a
-}
-
-func TestARotationOfTheRequestCAWaitsForTheClientCAsPromotionWhereItsOldKeyIsLost(t *testing.T) {
-	cp, r, clock := rotatingTenant(t, "request-rotation-lost-client-key")
-	lost := secretOf(t, cp, "dev-cakey-client")
-	lost.Data[lodiav1alpha1.TLSPrivateKeyKey] = []byte("lost")
-	if err := k8s.Update(t.Context(), lost); err != nil {
-		t.Fatal(err)
-	}
-	before := readRequestCAs(t, cp)
-	client := newRotation(t, cp, "client", 0)
-	requests := newRotation(t, cp, "requests", 0, ofRequestCA)
-	pass(t, r, clock, cp)
-	pass(t, r, clock, cp)
-	expectRotation(t, client, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
-	if s := readRequestCAs(t, cp); s.secret.ResourceVersion != before.secret.ResourceVersion {
-		t.Fatal("the run wrote the request CA before the client CA's promotion")
-	}
-	if message := readyMessage(t, requests, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); !strings.Contains(message, "the client CA cannot sign") {
-		t.Errorf("the object of the request CA says %q", message)
-	}
-	if marked(t, requests) {
-		t.Error("an object that started nothing was marked")
-	}
-	backdateSecret(t, cp, "dev-client-ca", propagation+2*time.Second)
-	pass(t, r, clock, cp)
-	if c := readClientCAs(t, cp); c.next != nil {
-		t.Fatal("the client CA was not promoted")
-	}
-	if s := readRequestCAs(t, cp); uidOn(t, s.secret) != requests.UID || s.ca.Equal(before.ca) {
-		t.Fatal("the rotation of the request CA did not start with the client CA's promotion")
-	}
-	expectRotation(t, requests, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
-	expectMarked(t, requests)
 }
 
 func TestRequestCARotationObjectsAreDecidedAsTheClientCAsAre(t *testing.T) {
@@ -1260,5 +1222,56 @@ func rotateRequestCARefusing(t *testing.T, namespace string, nth int) int {
 		if rotated != nil && containsCert(after.bundle, rotated) {
 			clock.SetTime(later(now, startOf(rotated).Add(10*time.Minute+2*time.Second)))
 		}
+	}
+}
+
+func expectRecordLostUnderWay(t *testing.T, o *lodiav1alpha1.CredentialRotation, what string) {
+	t.Helper()
+	want := "Lodia's record of this object is lost; a rotation of " + what + " is under way and runs to its end, whatever becomes of this object"
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); message != want {
+		t.Errorf("RecordLost says %q, want %q", message, want)
+	}
+}
+
+func sameTimes(a, b *metav1.Time) bool {
+	return a != nil && b != nil && a.Time.Equal(b.Time)
+}
+
+func applyRotationStatus(t *testing.T, o *lodiav1alpha1.CredentialRotation, status map[string]any) {
+	t.Helper()
+	fresh := freshRotation(t, o)
+	fresh.Status = lodiav1alpha1.CredentialRotationStatus{}
+	if s, ok := status["startTime"].(string); ok {
+		at, err := time.Parse(time.RFC3339, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fresh.Status.StartTime = &metav1.Time{Time: at}
+	}
+	if err := k8s.Status().Update(t.Context(), fresh); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func uidOn(t *testing.T, s *corev1.Secret) types.UID {
+	t.Helper()
+	return types.UID(s.Data["rotation-uid"])
+}
+
+func distrustOn(t *testing.T, s *corev1.Secret) time.Time {
+	t.Helper()
+	at, err := time.Parse(time.RFC3339, string(s.Data["rotation-distrust-time"]))
+	if err != nil {
+		t.Fatalf("%s holds no time: %v", s.Name, err)
+	}
+	return at
+}
+
+func setDistrust(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string, at time.Time) {
+	t.Helper()
+	s := secretOf(t, cp, name)
+	s.Data["rotation-distrust-time"] = []byte(at.UTC().Format(time.RFC3339))
+	if err := k8s.Update(t.Context(), s); err != nil {
+		t.Fatal(err)
 	}
 }

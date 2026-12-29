@@ -210,7 +210,7 @@ func TestOnlyAnOlderRootUnderTheRequestCAsNameIsAPredecessor(t *testing.T) {
 		}
 		roots = append(roots, c)
 	}
-	old := []*x509.Certificate{client.Cert, signer, requests, leafOf(t, secrets["dev-lodia-kubeconfig"]).Cert}
+	old := []*x509.Certificate{client.Cert, signer, requests}
 	for _, c := range roots {
 		old = append(old, c.Cert)
 	}

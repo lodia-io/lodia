@@ -4,13 +4,8 @@
 package pki_test
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"maps"
-	"math/big"
 	"slices"
 	"strconv"
 	"strings"
@@ -178,9 +173,6 @@ func TestOnlyACertificateLeavingTheBundleUnexpiredOrSelfIssuedMovesItsStamp(t *t
 		{"an expired kubelet signer", func(t *testing.T, clientCA *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
 			return []*x509.Certificate{issue(t, clientCA, certs.Profile{CommonName: "kubelet-signer@1", CA: true}, at.Add(-2*time.Hour))}
 		}, 1, false},
-		{"a leaf of the client CA", func(t *testing.T, clientCA *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
-			return []*x509.Certificate{issue(t, clientCA, certs.Profile{CommonName: "leaf", Usages: clientAuth}, at)}
-		}, 1, true},
 		{"a signer of another CA", func(t *testing.T, _ *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
 			root, err := certs.NewCA("someone-ca@1", at, time.Hour)
 			if err != nil {
@@ -195,12 +187,6 @@ func TestOnlyACertificateLeavingTheBundleUnexpiredOrSelfIssuedMovesItsStamp(t *t
 			}
 			return []*x509.Certificate{issue(t, root, certs.Profile{CommonName: "kubelet-signer@3", CA: true}, at.Add(-2*time.Hour))}
 		}, 1, false},
-		{"a root self-signed with SHA-1", func(t *testing.T, _ *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
-			return []*x509.Certificate{signedByItsOwnKey(t, "owners-client-ca", "owners-client-ca", x509.ECDSAWithSHA1, at)}
-		}, 1, true},
-		{"a CA signed by its own key under another name", func(t *testing.T, _ *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
-			return []*x509.Certificate{signedByItsOwnKey(t, "client-ca@2", "someone-ca@1", x509.ECDSAWithSHA256, at)}
-		}, 1, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp, r, now, start := stampedTenant(t, "trust-"+strings.ReplaceAll(strings.ToLower(c.name), " ", "-"))
@@ -363,33 +349,6 @@ func newCA(t *testing.T, name string, at time.Time, lifetime time.Duration) *x50
 		t.Fatal(err)
 	}
 	return c.Cert
-}
-
-func signedByItsOwnKey(t *testing.T, subject, issuer string, algorithm x509.SignatureAlgorithm, at time.Time) *x509.Certificate {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: subject},
-		NotBefore:             at.Add(-time.Minute),
-		NotAfter:              at.Add(time.Hour),
-		KeyUsage:              x509.KeyUsageCertSign,
-		BasicConstraintsValid: true,
-		IsCA:                  true,
-		SignatureAlgorithm:    algorithm,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, &x509.Certificate{Subject: pkix.Name{CommonName: issuer}}, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return c
 }
 
 func issue(t *testing.T, ca *certs.Certificate, p certs.Profile, at time.Time) *x509.Certificate {

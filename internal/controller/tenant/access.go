@@ -138,6 +138,7 @@ func (r *Reconciler) bootstrap(ctx context.Context, cp *lodiav1alpha1.ControlPla
 	if err != nil {
 		return nil, fmt.Errorf("read Secret %s: %w", name, err)
 	}
+	ca.Links, _ = certs.ParseCerts(pair.Data[contract.LinksKey])
 	issued, err := ca.Issue(certs.Profile{CommonName: "lodia:bootstrap", Organizations: []string{"system:masters"}, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, r.Clock.Now(), bootstrapLifetime)
 	if err != nil {
 		return nil, err
@@ -147,7 +148,7 @@ func (r *Reconciler) bootstrap(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		return nil, err
 	}
 	cfg = rest.AnonymousClientConfig(cfg)
-	if cfg.CertData, err = certs.CertPEM(issued.Cert); err != nil {
+	if cfg.CertData, err = certs.CertPEM(issued.Cert, issued.Links...); err != nil {
 		return nil, err
 	}
 	if cfg.KeyData, err = certs.KeyPEM(issued.Key); err != nil {

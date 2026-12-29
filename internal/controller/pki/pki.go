@@ -61,11 +61,13 @@ func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.Crede
 		answer.blocked = true
 		return answer, r.waitRotations(ctx, t.cp, objects, lodiav1alpha1.ReasonWaitingForCertificates, "none of ControlPlane "+t.cp.Name+"'s certificates and keys is written: CertificatesReady is "+blocked.Reason)
 	}
+	var err error
+	if t.clientQueue, err = r.readQueue(ctx, t, t.clientRecord(), lodiav1alpha1.RotationCredentialClientCA, objects); err != nil {
+		return nil, err
+	}
 	t.readRotation()
-	for _, rot := range t.rotations() {
-		if err := r.decide(ctx, t, rot, objects); err != nil {
-			return nil, err
-		}
+	if err := r.decide(ctx, t, &t.requestRotation, objects); err != nil {
+		return nil, err
 	}
 	if err := r.backupKeys(ctx, t); err != nil {
 		return nil, err
@@ -79,7 +81,7 @@ func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.Crede
 	}
 	answer := t.answer(t.certificatesReady())
 	answer.notAfter = t.notAfter()
-	return answer, errors.Join(t.writeErr, r.reportRotations(ctx, t))
+	return answer, errors.Join(t.writeErr, r.reportQueue(ctx, t, &t.clientQueue, r.clientStands(t)), r.reportRotation(ctx, t, &t.requestRotation))
 }
 
 // Wait tells the rotations of a ControlPlane that is paused or being deleted, for which there is no answer.
@@ -96,7 +98,6 @@ func (r *Part) Wait(ctx context.Context, cp *lodiav1alpha1.ControlPlane) error {
 
 var trustedBy = map[string]string{
 	clusterCA:    "every node and every kubeconfig handed out trusts the old one",
-	clientCA:     "every kubelet presents a certificate of the old one",
 	frontProxyCA: "the tenant's aggregated API servers trust the old one",
 	etcdCA:       "the members of etcd trust only the old one",
 	tunnelCA:     "apiserver-proxy on every node presents a certificate of the old one",
@@ -110,42 +111,17 @@ func (t *tenant) missingCAMessage() string {
 	var message strings.Builder
 	message.WriteString("missing or unreadable CA key: " + strings.Join(missing, ", ") + "; restore it, nothing it signs is written")
 	if slices.Contains(t.missingCAs, clientCA) {
-		message.WriteString(t.clientCAWay() + ", and a copy of " + t.secret(contract.ClientCAKeySecret) + " taken before its last rotation is not the way back")
+		message.WriteString("; put the newest copy of " + t.secret(contract.ClientCAKeySecret) + " back, or create a CredentialRotation of the client CA, which replaces it")
 	}
 	for _, ca := range t.bareCAs {
 		key := t.name("cakey-" + ca.ca)
 		fmt.Fprintf(&message, "; %s and %s are gone, and Lodia makes no new CA beside etcd's certificates of generation %d, since %s: restore %s from a copy", key, t.secret(ca.bundle), t.bareGeneration, trustedBy[ca.ca], key)
-		if ca.ca == clientCA {
-			message.WriteString(", and Lodia then writes " + t.secret(lodiav1alpha1.ClientCASecret) + " again from its records or names what it needs")
-		}
 	}
 	if t.signerWithoutBundle {
 		bundle := t.secret(lodiav1alpha1.ClientCASecret)
-		fmt.Fprintf(&message, "; %s holds no usable signer, and %s is gone or holds no certificate: restore %s, see https://docs.lodia.io/runbooks/ca-key/", t.secret(lodiav1alpha1.KubeletSignerSecret), bundle, bundle)
+		fmt.Fprintf(&message, "; %s holds no usable signer, and %s is gone or holds no certificate: restore %s, see "+lostKeys, t.secret(lodiav1alpha1.KubeletSignerSecret), bundle, bundle)
 	}
 	return message.String()
-}
-
-// clientCAWay is what mends a client CA whose key is lost, by where its rotation stands.
-func (t *tenant) clientCAWay() string {
-	left := t.rotated(&t.clientRotation)
-	back := ""
-	if !t.bundleStored() {
-		back = " once " + t.secret(lodiav1alpha1.ClientCASecret) + " is back"
-	}
-	driver := slices.IndexFunc(t.clientRotation.objects, func(o lodiav1alpha1.CredentialRotation) bool {
-		return o.UID == left.request.uid && !final(&o, t.cp)
-	})
-	switch {
-	case left.staged != nil:
-		return "; the rotation of the client CA under way replaces it" + back
-	case len(left.replaced) > 0:
-		return "; the rotation of the client CA under way waits for the copy of " + t.secret(contract.ClientCAKeySecret) + " taken once it held replaced.crt, when the rotation read Prepared: put that copy back"
-	// A new object would be refused beside this one.
-	case driver >= 0:
-		return "; the rotation of the client CA, which CredentialRotation " + t.clientRotation.objects[driver].Name + " drives, waits for the copy of " + t.secret(contract.ClientCAKeySecret) + " taken once it held the new client CA and no replaced.crt, when the rotation read Completing: put that copy back"
-	}
-	return "; a CredentialRotation of the client CA replaces it" + back
 }
 
 func (t *tenant) unreadableMessage() string {
@@ -175,7 +151,7 @@ func (t *tenant) certificatesReady() metav1.Condition {
 			issuing = append(issuing, "not written yet: "+listed(t.pending)+"; "+apistatus.Failure(t.writeErr))
 		}
 		if t.signerLost {
-			issuing = append(issuing, t.stagedSigner())
+			issuing = append(issuing, t.nextSigner())
 		}
 		c.Reason, c.Message = lodiav1alpha1.ReasonIssuing, strings.Join(issuing, "; ")
 	case t.restoreFailed != "":
@@ -190,11 +166,11 @@ func (t *tenant) certificatesReady() metav1.Condition {
 	return c
 }
 
-func (t *tenant) stagedSigner() string {
+func (t *tenant) nextSigner() string {
 	if t.promotion.IsZero() {
-		return t.secret(lodiav1alpha1.KubeletSignerSecret) + " holds no usable signer; its successor is written once " + t.secret(lodiav1alpha1.ClientCASecret) + " trusts it"
+		return t.secret(lodiav1alpha1.KubeletSignerSecret) + " holds no usable signer; its successor signs once " + t.secret(lodiav1alpha1.ClientCASecret) + " trusts it"
 	}
-	return t.secret(lodiav1alpha1.KubeletSignerSecret) + " holds no usable signer; its successor is written at " + t.promotion.UTC().Format(time.RFC3339)
+	return t.secret(lodiav1alpha1.KubeletSignerSecret) + " holds no usable signer; its successor signs from " + rfc3339(t.promotion) + " on"
 }
 
 func (t *tenant) controlledElsewhere() metav1.Condition {

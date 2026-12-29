@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -37,22 +38,26 @@ func TestARotationEndsOnlyByTheReportOfTheBundleWithoutTheOldCA(t *testing.T) {
 	}
 	client, requests := newCA("client-ca@2"), newCA("kubeconfig-requests-ca@2")
 	o := &lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{Name: "rotate", UID: "rotate-uid"}}
-	content := map[string]map[string][]byte{}
-	for name, ca := range map[string]*certs.Certificate{"dev-cakey-client": client, "dev-cakey-kubeconfig-requests": requests} {
-		c, err := tlsContent(ca)
-		if err != nil {
-			t.Fatal(err)
-		}
-		request{uid: o.UID, distrust: stamp}.into(c)
-		content[name] = c
+	recorded, err := record{authority: authority{own: client}, uids: []types.UID{o.UID}}.content()
+	if err != nil {
+		t.Fatal(err)
 	}
+	requested, err := tlsContent(requests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request{uid: o.UID, distrust: stamp}.into(requested)
+	content := map[string]map[string][]byte{"dev-cakey-client": recorded, "dev-cakey-kubeconfig-requests": requested}
 	for _, rot := range []struct {
 		credential lodiav1alpha1.RotationCredential
 		old        *certs.Certificate
-		stage      func(*tenant, *lodiav1alpha1.CredentialRotation, rotated) rotationStatus
+		waits      func(*tenant) rotationStatus
 	}{
-		{lodiav1alpha1.RotationCredentialClientCA, newCA("client-ca@1"), (*tenant).stageOf},
-		{lodiav1alpha1.RotationCredentialKubeconfigRequestCA, newCA("kubeconfig-requests-ca@1"), (*tenant).requestStageOf},
+		{lodiav1alpha1.RotationCredentialClientCA, newCA("client-ca@1"), func(tn *tenant) rotationStatus { return (&Part{}).clientStands(tn).waits(o) }},
+		{lodiav1alpha1.RotationCredentialKubeconfigRequestCA, newCA("kubeconfig-requests-ca@1"), func(tn *tenant) rotationStatus {
+			left, underWay := tn.requestRotationOf(tn.existing["dev-cakey-kubeconfig-requests"])
+			return tn.requestStageOf(o, left, underWay)
+		}},
 	} {
 		for _, c := range []struct {
 			name     string
@@ -87,7 +92,7 @@ func TestARotationEndsOnlyByTheReportOfTheBundleWithoutTheOldCA(t *testing.T) {
 				for name, data := range content {
 					tn.existing[name] = &corev1.Secret{Data: data}
 				}
-				status := rot.stage(tn, o, tn.rotated(&rotation{credential: rot.credential}))
+				status := rot.waits(tn)
 				if status.ready.Reason != c.reason {
 					t.Errorf("the rotation reads %s: %s, want %s", status.ready.Reason, status.ready.Message, c.reason)
 				}
@@ -124,60 +129,5 @@ func TestTheLineOfARotationsConditionNamesTheRotation(t *testing.T) {
 	}
 	if want := []string{`"level"=0 "msg"="condition changed" "credentialRotation"={"name"="rotate" "namespace"="team-a"} "type"="Ready" "status"="False" "reason"="ControlPlaneNotFound" "message"="no ControlPlane dev in this namespace"`}; !slices.Equal(lines, want) {
 		t.Errorf("the write logged %q, want %q", lines, want)
-	}
-}
-
-func TestAStagedClientCAIsUsedOnlyBeforeItsEndAndWithASignerOfItsOwn(t *testing.T) {
-	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
-	newCA := func(name string) *certs.Certificate {
-		ca, err := certs.NewCA(name, now, 24*time.Hour)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return ca
-	}
-	issue := func(ca *certs.Certificate, isCA bool) *certs.Certificate {
-		c, err := ca.Issue(certs.Profile{CommonName: "kubelet-signer@2", CA: isCA}, now, 48*time.Hour)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return c
-	}
-	ca, other := newCA("client-ca@2"), newCA("client-ca@3")
-	signer := issue(ca, true)
-	unlimited, err := ca.Certify(other.Cert, ca.Cert.NotAfter)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range []struct {
-		name   string
-		signer *certs.Certificate
-		at     time.Time
-		usable bool
-	}{
-		{"its own signer", signer, now, true},
-		{"its own signer, a second before the CA's end", signer, ca.Cert.NotAfter.Add(-time.Second), true},
-		{"its own signer, at the CA's end", signer, ca.Cert.NotAfter, false},
-		{"its own signer, a day past the CA's end", signer, ca.Cert.NotAfter.Add(24 * time.Hour), false},
-		{"a certificate that is no CA", issue(ca, false), now, false},
-		{"a CA that may sign further CAs", &certs.Certificate{Cert: unlimited, Key: other.Key}, now, false},
-		{"a signer of another CA", issue(other, true), now, false},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			content, err := tlsContent(ca)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if content[signerCertKey], err = certs.CertPEM(c.signer.Cert); err != nil {
-				t.Fatal(err)
-			}
-			if content[signerKeyKey], err = certs.KeyPEM(c.signer.Key); err != nil {
-				t.Fatal(err)
-			}
-			staged, stagedSigner := newTenant(&lodiav1alpha1.ControlPlane{}, c.at).readStaged(&corev1.Secret{Data: content})
-			if (staged != nil) != c.usable || (stagedSigner != nil) != c.usable {
-				t.Errorf("the staged client CA is taken for usable: %t, its signer: %t, want %t", staged != nil, stagedSigner != nil, c.usable)
-			}
-		})
 	}
 }

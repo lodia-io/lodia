@@ -283,7 +283,7 @@ func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
 	}{
 		{"cluster", "dev-cakey-cluster", "dev-ca-bundle", "every node and every kubeconfig handed out trusts the old one", false,
 			append([]string{"dev-apiserver-serving", "dev-apiserver-kubelet-client", "dev-konnectivity-server"}, kubeconfigs...)},
-		{"client", "dev-cakey-client", "dev-client-ca", "every kubelet presents a certificate of the old one", false,
+		{"client", "dev-cakey-client", "dev-client-ca", "", false,
 			append([]string{"dev-kubelet-signer", "dev-cakey-kubeconfig-requests"}, kubeconfigs...)},
 		{"front-proxy", "dev-cakey-front-proxy", "dev-front-proxy-ca", "the tenant's aggregated API servers trust the old one", false, []string{"dev-front-proxy-client"}},
 		{"etcd", "dev-cakey-etcd", "dev-etcd-ca", "the members of etcd trust only the old one", false, append([]string{"dev-apiserver-etcd-client"}, generations...)},
@@ -305,8 +305,9 @@ func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
 				r.Clock = now
 				cp := lostCATenant(t, fmt.Sprintf("pki-lost-%t-%d", restore, i), row.gateway, restore, r)
 				now.SetTime(start.Add(41 * time.Minute))
-				reconcile(t, r, cp)
-				reconcile(t, r, cp)
+				for range 3 {
+					reconcileOnce(t, r, cp)
+				}
 				expectGenerations(t, cp, 1, 2)
 				issued := secretsOf(t, cp)
 				key := issued[row.key]
@@ -318,11 +319,9 @@ func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
 					reason = lodiav1alpha1.ReasonCAMissing
 					message = "missing or unreadable CA key: " + row.name + "; restore it, nothing it signs is written"
 					if row.name == "client" {
-						message += "; a CredentialRotation of the client CA replaces it once dev-client-ca is back, and a copy of dev-cakey-client taken before its last rotation is not the way back"
-					}
-					message += fmt.Sprintf("; %s and %s are gone, and Lodia makes no new CA beside etcd's certificates of generation 2, since %s: restore %s from a copy", row.key, row.bundle, row.trustedBy, row.key)
-					if row.name == "client" {
-						message += ", and Lodia then writes dev-client-ca again from its records or names what it needs"
+						message += "; put the newest copy of dev-cakey-client back, or create a CredentialRotation of the client CA, which replaces it"
+					} else {
+						message += fmt.Sprintf("; %s and %s are gone, and Lodia makes no new CA beside etcd's certificates of generation 2, since %s: restore %s from a copy", row.key, row.bundle, row.trustedBy, row.key)
 					}
 				}
 				way := wayBack(cp)
@@ -401,9 +400,6 @@ func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
 					if !slices.Contains(row.kept, name) && leafOf(t, later[name]).Cert.Equal(leafOf(t, prior[name]).Cert) {
 						t.Errorf("%s was not renewed while %s is lost", name, row.key)
 					}
-				}
-				if row.name == "client" && later["dev-kubelet-signer-next"] != nil {
-					t.Error("a signer was staged while the client CA is lost")
 				}
 				if row.name == "etcd" {
 					expectGenerations(t, cp, 1, 2)
@@ -495,9 +491,8 @@ func TestNoCAIsCreatedBesideAnEtcdGenerationBeingDeleted(t *testing.T) {
 	}
 	etcd := clause("dev-cakey-etcd", "dev-etcd-ca", "the members of etcd trust only the old one")
 	all := "missing or unreadable CA key: cluster, client, front-proxy, etcd, tunnel; restore it, nothing it signs is written" +
-		"; a CredentialRotation of the client CA replaces it once dev-client-ca is back, and a copy of dev-cakey-client taken before its last rotation is not the way back" +
+		"; put the newest copy of dev-cakey-client back, or create a CredentialRotation of the client CA, which replaces it" +
 		clause("dev-cakey-cluster", "dev-ca-bundle", "every node and every kubeconfig handed out trusts the old one") +
-		clause("dev-cakey-client", "dev-client-ca", "every kubelet presents a certificate of the old one") + ", and Lodia then writes dev-client-ca again from its records or names what it needs" +
 		clause("dev-cakey-front-proxy", "dev-front-proxy-ca", "the tenant's aggregated API servers trust the old one") + etcd +
 		clause("dev-cakey-tunnel", "dev-tunnel-ca", "apiserver-proxy on every node presents a certificate of the old one")
 	keys := "; missing or unreadable: dev-sa-keys, dev-encryption-config; restore it: Lodia makes no other key in its place"
@@ -521,7 +516,7 @@ func TestNoCAIsCreatedBesideAnEtcdGenerationBeingDeleted(t *testing.T) {
 		t.Errorf("with every key but the etcd CA's back, CertificatesReady is %s: %q, want %q", c.Reason, c.Message, held+wayBack(cp))
 	}
 	after, _ := resourceVersions(t, cp)
-	for _, name := range []string{"dev-client-ca", "dev-kubelet-signer", "dev-kubelet-signer-next"} {
+	for _, name := range []string{"dev-client-ca", "dev-kubelet-signer"} {
 		if _, written := after[name]; written {
 			t.Errorf("%s was written while the signer and the bundle are lost", name)
 		}
@@ -597,11 +592,11 @@ func TestACAIsCreatedOnceTheEtcdGenerationsAreGoneToo(t *testing.T) {
 func TestAHandWrittenCAIsTakenInPlaceOfALostOne(t *testing.T) {
 	kubeconfigs := []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig"}
 	for _, build := range []string{"libressl", "openssl3"} {
-		handWritten := func(t *testing.T, ca string) (*corev1.Secret, *clocktesting.FakePassiveClock) {
+		handWritten := func(t *testing.T) (*corev1.Secret, *clocktesting.FakePassiveClock) {
 			t.Helper()
 			data := map[string][]byte{}
 			for key, file := range map[string]string{lodiav1alpha1.TLSCertKey: ".crt", lodiav1alpha1.TLSPrivateKeyKey: ".key"} {
-				content, err := os.ReadFile(filepath.Join("testdata", build+"-"+ca+"-ca"+file))
+				content, err := os.ReadFile(filepath.Join("testdata", build+"-cluster-ca"+file))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -611,7 +606,7 @@ func TestAHandWrittenCAIsTakenInPlaceOfALostOne(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-cakey-" + ca}, Type: corev1.SecretTypeTLS, Data: data}, clocktesting.NewFakePassiveClock(c.Cert.NotBefore.Add(time.Hour))
+			return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-cakey-cluster"}, Type: corev1.SecretTypeTLS, Data: data}, clocktesting.NewFakePassiveClock(c.Cert.NotBefore.Add(time.Hour))
 		}
 		under := func(t *testing.T, cp *lodiav1alpha1.ControlPlane, ca *x509.Certificate, now time.Time, names ...string) {
 			t.Helper()
@@ -622,51 +617,9 @@ func TestAHandWrittenCAIsTakenInPlaceOfALostOne(t *testing.T) {
 			}
 		}
 
-		for _, kept := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s client CA, the signer kept %t", build, kept), func(t *testing.T) {
-				key, now := handWritten(t, "client")
-				own := parseTLS(t, key).Cert
-				r := newReconciler(time.Hour)
-				r.Clock = now
-				cp := controlPlane(t, fmt.Sprintf("pki-hand-client-%s-%t", build, kept))
-				publishEndpoint(t, cp)
-				reconcile(t, r, cp)
-				requests := parseTLS(t, secretOf(t, cp, "dev-cakey-kubeconfig-requests")).Cert
-				lost := []string{"dev-cakey-client", "dev-client-ca"}
-				if !kept {
-					lost = append(lost, "dev-kubelet-signer")
-				}
-				deleteSecrets(t, cp, lost...)
-				written := mustPEM(t, own)
-				putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-client-ca"}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{lodiav1alpha1.CACertKey: written}})
-				reconcileOnce(t, r, cp)
-				want := "missing or unreadable CA key: client; restore it, nothing it signs is written; a CredentialRotation of the client CA replaces it, and a copy of dev-cakey-client taken before its last rotation is not the way back" + wayBack(cp)
-				if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != want {
-					t.Errorf("CertificatesReady is %s: %q, want CAMissing %q", c.Reason, c.Message, want)
-				}
-				if got := secretOf(t, cp, "dev-client-ca").Data[lodiav1alpha1.CACertKey]; !bytes.Equal(got, written) {
-					t.Error("the bundle written by hand was changed")
-				}
-
-				putBack(t, cp, key)
-				reconcileOnce(t, r, cp)
-				expectCertificatesReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonIssuing)
-				if got := secretOf(t, cp, "dev-cakey-client").Data; !maps.EqualFunc(got, key.Data, bytes.Equal) {
-					t.Error("the hand-written client CA was not taken as it is")
-				}
-				expectBundle(t, cp, own, requests)
-				under(t, cp, own, now.Now(), append([]string{"dev-kubelet-signer-next"}, kubeconfigs...)...)
-				reconcileOnce(t, r, cp)
-				backdate(t, cp, appliedAt(t, secretOf(t, cp, "dev-client-ca")).Sub(now.Now().Truncate(time.Second))+time.Second)
-				reconcileOnce(t, r, cp)
-				expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
-				under(t, cp, own, now.Now(), "dev-kubelet-signer")
-			})
-		}
-
 		for _, restore := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s cluster CA, restored %t", build, restore), func(t *testing.T) {
-				key, now := handWritten(t, "cluster")
+				key, now := handWritten(t)
 				own := parseTLS(t, key).Cert
 				r := newReconciler(time.Hour)
 				r.Clock = now

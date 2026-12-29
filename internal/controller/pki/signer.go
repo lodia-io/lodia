@@ -9,14 +9,63 @@ import (
 	"slices"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
+	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
 )
+
+// The keys of the signer that waits.
+const (
+	nextCertKey = "next.crt"
+	nextKeyKey  = "next.key"
+)
+
+// certifiedFor is how long a new client CA certifies an old kubelet signer: the longest that a kubelet's certificate lives, and an hour of slack.
+const certifiedFor = certs.KubeletClientLifetime + time.Hour
 
 // signers is <cp>-kubelet-signer: current signs, next waits until every API server trusts it, and replaced are those before.
 // A kubelet sends its own certificate alone, so no link helps here (docs/decisions/rotations-run-from-secrets.md).
 type signers struct {
 	current, next *certs.Certificate
 	replaced      set
+}
+
+func readSigners(s *corev1.Secret) signers {
+	var out signers
+	if c, err := certs.Parse(data(s, lodiav1alpha1.TLSCertKey), data(s, lodiav1alpha1.TLSPrivateKeyKey)); err == nil {
+		out.current = c
+	}
+	if c, err := certs.Parse(data(s, nextCertKey), data(s, nextKeyKey)); err == nil {
+		out.next = c
+	}
+	out.replaced, _ = certs.ParseCerts(data(s, replacedKey))
+	return out
+}
+
+// content has tls.crt and tls.key also where no signer can sign, since the type kubernetes.io/tls wants both keys
+// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/apis/core/validation/validation.go#L8696-L8702).
+func (s signers) content() (map[string][]byte, error) {
+	content := map[string][]byte{lodiav1alpha1.TLSCertKey: {}, lodiav1alpha1.TLSPrivateKeyKey: {}}
+	var err error
+	if s.current != nil {
+		if content, err = tlsContent(s.current); err != nil {
+			return nil, err
+		}
+	}
+	if s.next != nil {
+		next, err := tlsContent(s.next)
+		if err != nil {
+			return nil, err
+		}
+		content[nextCertKey], content[nextKeyKey] = next[lodiav1alpha1.TLSCertKey], next[lodiav1alpha1.TLSPrivateKeyKey]
+	}
+	if len(s.replaced) > 0 {
+		if content[replacedKey], err = certs.Bundle(s.replaced...); err != nil {
+			return nil, err
+		}
+	}
+	return content, nil
 }
 
 func (s signers) all() set {

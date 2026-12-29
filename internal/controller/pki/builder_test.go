@@ -4,22 +4,18 @@
 package pki_test
 
 import (
-	"bytes"
 	"context"
 	"crypto/x509"
 	"fmt"
 	"maps"
-	"net"
 	"reflect"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
@@ -224,57 +220,5 @@ func TestAnObjectCreatedBesideATenantAtRestStartsItsRotation(t *testing.T) {
 	waitForCertificates(t, cp, lodiav1alpha1.ReasonIssued)
 	settled(t, cp)
 	o := newRotation(t, cp, "rotate", 0)
-	waitFor(t, 10*time.Second, func() bool { return secretsOf(t, cp)["dev-cakey-client-next"] != nil })
-	if got := uidOn(t, secretOf(t, cp, "dev-cakey-client-next")); got != o.UID {
-		t.Errorf("the staged CA names %s, want the object %s", got, o.UID)
-	}
-}
-
-const overQuota = `not written yet: dev-kubelet-signer-next; apply Secret dev-kubelet-signer-next: secrets "dev-kubelet-signer-next" is forbidden: exceeded quota: secrets, requested: count/secrets=1, `
-
-func TestASecretQuotaHoldsTheStagedSignerUntilItGoes(t *testing.T) {
-	cp := discoveredControlPlane(t, "signer-quota")
-	publishDiscovered(t, cp, endpointHost)
-	r := newReconciler(time.Hour)
-	reconcile(t, r, cp)
-	due := dueSigner(t, cp)
-	before := secretOf(t, cp, "dev-client-ca").Data[lodiav1alpha1.CACertKey]
-	quota := fillSecretQuota(t, cp)
-	r.SignerPropagation = 2 * time.Second
-	startBuilder(t, cp, r)
-
-	const moved = "203.0.113.11"
-	publishDiscovered(t, cp, moved)
-	waitFor(t, 30*time.Second, func() bool {
-		c := certificatesReady(t, cp)
-		ips := parseTLS(t, secretsOf(t, cp)["dev-apiserver-serving"]).Cert.IPAddresses
-		return c != nil && c.Reason == lodiav1alpha1.ReasonIssuing && strings.HasPrefix(c.Message, overQuota) &&
-			slices.ContainsFunc(ips, func(ip net.IP) bool { return ip.String() == moved })
-	})
-	time.Sleep(2 * time.Second)
-	secrets := secretsOf(t, cp)
-	if !bytes.Equal(secretOf(t, cp, "dev-client-ca").Data[lodiav1alpha1.CACertKey], before) || !parseTLS(t, secrets["dev-kubelet-signer"]).Cert.Equal(due) {
-		bundle, _ := certs.ParseCerts(secretOf(t, cp, "dev-client-ca").Data[lodiav1alpha1.CACertKey])
-		t.Fatalf("under the quota the client CA bundle changed to %v or the signer was replaced", subjects(bundle))
-	}
-
-	if err := k8s.Delete(t.Context(), quota); err != nil {
-		t.Fatal(err)
-	}
-	waitForASlot(t, cp)
-	if err := k8s.Patch(t.Context(), freshControlPlane(t, cp), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"example.com/quota":"gone"}}}`))); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, 30*time.Second, func() bool {
-		secrets := secretsOf(t, cp)
-		signer := parseTLS(t, secrets["dev-kubelet-signer"]).Cert
-		bundle, _ := certs.ParseCerts(secretOf(t, cp, "dev-client-ca").Data[lodiav1alpha1.CACertKey])
-		c := certificatesReady(t, cp)
-		return !signer.Equal(due) && containsCert(bundle, signer) && secrets["dev-kubelet-signer-next"] == nil && c.Reason == lodiav1alpha1.ReasonIssued
-	})
-	was, err := certs.ParseCerts(before)
-	if err != nil {
-		t.Fatal(err)
-	}
-	expectBundle(t, cp, append(was, parseTLS(t, secretsOf(t, cp)["dev-kubelet-signer"]).Cert)...)
+	waitFor(t, 10*time.Second, func() bool { return slices.Contains(uidsOn(secretOf(t, cp, "dev-cakey-client")), o.UID) })
 }

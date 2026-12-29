@@ -4,11 +4,25 @@
 package pki
 
 import (
+	"strconv"
+	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/contract"
+)
+
+// The keys of a CA's Secret beside tls.crt, tls.key and contract.LinksKey.
+const (
+	replacedKey                    = "replaced.crt"
+	rotationUIDKey                 = "rotation-uid"
+	rotationGraceKey               = "rotation-grace-seconds"
+	rotationSinceKey               = "rotation-since"
+	rotationKubeletCertificatesKey = "rotation-kubelet-certificates"
 )
 
 // record is all that a CA's Secret says: the CA, and what was asked of its rotation.
@@ -22,6 +36,59 @@ type record struct {
 	since time.Time
 	// revoke is of the client CA alone: the old kubelet signers leave with their CA.
 	revoke bool
+}
+
+func readRecord(s *corev1.Secret) record {
+	own := readCA(s)
+	if own == nil {
+		return record{}
+	}
+	own.Links, _ = certs.ParseCerts(data(s, contract.LinksKey))
+	rec := record{authority: authority{own: own}, revoke: string(data(s, rotationKubeletCertificatesKey)) == string(lodiav1alpha1.KubeletCertificatesRevoke)}
+	rec.replaced, _ = certs.ParseCerts(data(s, replacedKey))
+	for uid := range strings.FieldsSeq(string(data(s, rotationUIDKey))) {
+		rec.uids = append(rec.uids, types.UID(uid))
+	}
+	if seconds := data(s, rotationGraceKey); seconds != nil || rec.revoke {
+		grace, _ := strconv.ParseInt(string(seconds), 10, 64)
+		rec.grace = &grace
+	}
+	rec.since, _ = time.Parse(time.RFC3339, string(data(s, rotationSinceKey)))
+	return rec
+}
+
+func (rec record) content() (map[string][]byte, error) {
+	content, err := tlsContent(rec.own)
+	if err != nil {
+		return nil, err
+	}
+	if links := rec.own.Links; len(links) > 0 {
+		if content[contract.LinksKey], err = certs.CertPEM(links[0], links[1:]...); err != nil {
+			return nil, err
+		}
+	}
+	if len(rec.replaced) > 0 {
+		if content[replacedKey], err = certs.Bundle(rec.replaced...); err != nil {
+			return nil, err
+		}
+	}
+	if len(rec.uids) > 0 {
+		var uids []string
+		for _, uid := range rec.uids {
+			uids = append(uids, string(uid))
+		}
+		content[rotationUIDKey] = []byte(strings.Join(uids, " "))
+	}
+	if rec.grace != nil {
+		content[rotationGraceKey] = strconv.AppendInt(nil, *rec.grace, 10)
+	}
+	if !rec.since.IsZero() {
+		content[rotationSinceKey] = []byte(rec.since.UTC().Format(time.RFC3339))
+	}
+	if rec.revoke {
+		content[rotationKubeletCertificatesKey] = []byte(lodiav1alpha1.KubeletCertificatesRevoke)
+	}
+	return content, nil
 }
 
 // wish is what the objects that wait ask of the next rotation, all of them in one.
