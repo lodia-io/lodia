@@ -110,7 +110,7 @@ func (r *Part) mark(ctx context.Context, o *lodiav1alpha1.CredentialRotation) er
 }
 
 // absentGrace is what gracePeriodSeconds counts as where an object that may have one names none.
-const absentGrace int64 = 25 * 60 * 60
+const absentGrace = int64((certs.KubeconfigRequestLifetime + time.Hour) / time.Second)
 
 // queue are the objects of one credential, of which those that its record does not name yet wait for their turn
 // (docs/decisions/rotations-run-from-secrets.md).
