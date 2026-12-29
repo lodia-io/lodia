@@ -705,7 +705,7 @@ func TestBeforeTheFirstEtcdANewClusterCAStandsAlone(t *testing.T) {
 				if now := time.Now(); now.After(clock.Now()) {
 					clock.SetTime(now)
 				}
-				return attemptSeeing(t, r, cp, pki.Seen{Secrets: labelledSecrets(t, cp)})
+				return attemptSeeing(t, r, cp, pki.Seen{Secrets: labelledSecrets(t, cp), NoEtcdYet: true})
 			}
 			if lost {
 				deleteSecrets(t, cp, "dev-cakey-cluster")
@@ -750,7 +750,7 @@ func TestARotationOfTheClusterCASaysWhatKeepsTheTenantFromTheBundle(t *testing.T
 	reconcileOnce(t, r, cp)
 	says := func(when string, seen pki.Seen, want string) *pki.Answered {
 		t.Helper()
-		seen.Secrets, seen.HadEtcd = labelledSecrets(t, cp), true
+		seen.Secrets = labelledSecrets(t, cp)
 		answered := attemptSeeing(t, r, cp, seen)
 		want = "the old cluster CA has left dev-ca-bundle, and the rotation ends once the tenant has that" + want
 		if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != want {

@@ -578,7 +578,7 @@ func TestACAIsCreatedOnceTheEtcdGenerationsAreGoneToo(t *testing.T) {
 			}
 			deleteSecrets(t, cp, lost...)
 			for range 2 {
-				attemptSeeing(t, r, cp, pki.Seen{Secrets: labelledSecrets(t, cp)})
+				attemptSeeing(t, r, cp, pki.Seen{Secrets: labelledSecrets(t, cp), NoEtcdYet: true})
 			}
 			expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 			secrets := secretsOf(t, cp)

@@ -31,7 +31,7 @@ const (
 type clusterFacts struct {
 	// open is the queue's.
 	open bool
-	// first says that the ControlPlane has had no Etcd yet, so that no node and no kubeconfig trusts a CA of it.
+	// first is Seen.NoEtcdYet.
 	first bool
 	// written says that the kubeconfigs of the components hold what the bundle holds, and taken that the tenant does.
 	written, taken bool
@@ -190,7 +190,7 @@ func restartedFor(component lodiav1alpha1.ComponentStatus, s *corev1.Secret) boo
 // clusterCA takes the record of the cluster CA a step on, before anything that is derived from it is written.
 func (r *Part) clusterCA(ctx context.Context, t *tenant) error {
 	rec, asked := t.asks(clusterCA, lodiav1alpha1.CABundleSecret, &t.clusterQueue)
-	facts := clusterFacts{open: t.clusterQueue.open, first: !t.seen.HadEtcd, written: t.clusterWritten(), taken: t.clusterTaken()}
+	facts := clusterFacts{open: t.clusterQueue.open, first: t.seen.NoEtcdYet, written: t.clusterWritten(), taken: t.clusterTaken()}
 	if rec.own != nil {
 		shown := t.clusterShown(rec.own.Cert)
 		facts.shown = come(shown, t.now)
@@ -213,7 +213,7 @@ func (r *Part) clusterCA(ctx context.Context, t *tenant) error {
 // clusterRecord is the cluster CA's record as it counts, and lost where an old copy lies in its place.
 func (t *tenant) clusterRecord() record {
 	rec := readRecord(t.existing[t.name("cakey-"+clusterCA)])
-	if !t.seen.HadEtcd {
+	if t.seen.NoEtcdYet {
 		return rec
 	}
 	return rec.beside(t.clusterTold())
@@ -265,7 +265,7 @@ func (r *Part) clusterStands(t *tenant) standing {
 			switch told := t.clusterTold(); {
 			case left.own == nil && waited:
 				return lodiav1alpha1.ReasonRotationInProgress, t.lostRecord(clusterCA, "the cluster CA")
-			case t.clusterQueue.open || t.seen.HadEtcd && len(told) > 0 && !left.starts(told):
+			case t.clusterQueue.open || !t.seen.NoEtcdYet && len(told) > 0 && !left.starts(told):
 				return lodiav1alpha1.ReasonRotationInProgress, t.clusterQueue.turn(left, "the cluster CA")
 			case waited || t.writeErr == nil:
 				return "", ""
@@ -347,7 +347,7 @@ func (t *tenant) clusterCost() string {
 	const whom = "every node and every kubeconfig"
 	name := t.secret(lodiav1alpha1.APIServerServingSecret)
 	switch leaf := t.ownCertificate(lodiav1alpha1.APIServerServingSecret); {
-	case !t.seen.HadEtcd:
+	case t.seen.NoEtcdYet:
 		return ""
 	case leaf == nil || !t.now.Before(leavesBefore(leaf)):
 		return " and cuts " + whom + " off at once, since " + name + " is lost or has ended, too"

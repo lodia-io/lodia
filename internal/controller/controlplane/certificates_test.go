@@ -4,7 +4,10 @@
 package controlplane_test
 
 import (
+	"crypto/x509"
 	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -14,7 +17,9 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/buildertest"
@@ -208,11 +213,59 @@ func TestTheRotationsOfAPausedOrDeletedTenantSayWhyAndNoSecretIsWritten(t *testi
 	}
 }
 
+func TestAPassLinksANewClusterCAToTheOldOneOnceNodesMayTrustThat(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "charts", "lodia", "files", "policies", "credentialrotations.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for document := range strings.SplitSeq(string(raw), "\n---\n") {
+		policy := &unstructured.Unstructured{}
+		if err := yaml.Unmarshal([]byte(document), policy); err != nil {
+			t.Fatal(err)
+		}
+		if err := k8s.Create(t.Context(), policy); err != nil && !apierrors.IsAlreadyExists(err) {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name        string
+		etcd        bool
+		links, told int
+	}{
+		{"before the first Etcd", false, 0, 1},
+		{"beside an Etcd", true, 1, 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cp, b := controlPlane(t), operatorAt(k8s, revisionA)
+			b.PKI.PolicyGrace = 0
+			buildertest.Certify(t, b, cp)
+			if c.etcd {
+				buildertest.SetDatastore(t, k8s, cp, revisionA)
+			}
+			held := func(secret, key string) []*x509.Certificate {
+				s := &corev1.Secret{}
+				if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: cp.Name + secret}, s); err != nil {
+					t.Fatal(err)
+				}
+				list, _ := certs.ParseCerts(s.Data[key])
+				return list
+			}
+			old := held("-cakey-cluster", lodiav1alpha1.TLSCertKey)[0]
+			rotate(t, cp, "cluster", lodiav1alpha1.RotationCredentialClusterCA)
+			mustPass(t, b, cp)
+			links, told := held("-cakey-cluster", "links.crt"), held("-ca-bundle", lodiav1alpha1.CACertKey)
+			if held("-cakey-cluster", lodiav1alpha1.TLSCertKey)[0].Equal(old) || len(links) != c.links || len(told) != c.told {
+				t.Errorf("the pass left a cluster CA with %d links and a bundle of %d, want a new one with %d and %d", len(links), len(told), c.links, c.told)
+			}
+		})
+	}
+}
+
 func rotate(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string, credential lodiav1alpha1.RotationCredential) *lodiav1alpha1.CredentialRotation {
 	t.Helper()
 	rotation := &lodiav1alpha1.CredentialRotation{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cp.Namespace},
-		Spec:       lodiav1alpha1.CredentialRotationSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: cp.Name}, Credential: credential, RequestedBy: "alice"},
+		Spec:       lodiav1alpha1.CredentialRotationSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: cp.Name}, Credential: credential, RequestedBy: "admin"},
 	}
 	if err := k8s.Create(t.Context(), rotation); err != nil {
 		t.Fatal(err)

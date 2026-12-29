@@ -39,7 +39,7 @@ func remembering(cp *lodiav1alpha1.ControlPlane) *remembered {
 
 func (k *remembered) pass(t *testing.T) *pki.Answered {
 	t.Helper()
-	return answer(t, k.r, freshControlPlane(t, k.cp), pki.Seen{Secrets: labelledSecrets(t, k.cp), HadEtcd: !k.noEtcd}, &k.memory)
+	return answer(t, k.r, freshControlPlane(t, k.cp), pki.Seen{Secrets: labelledSecrets(t, k.cp), NoEtcdYet: k.noEtcd}, &k.memory)
 }
 
 func (k *remembered) settle(t *testing.T) int {
@@ -107,7 +107,7 @@ func TestATenantRestsAfterThreeRunsAndSendsNothingThen(t *testing.T) {
 			server := k8s.(client.WithWatch)
 			k.r.Client, k.r.Reader = requests.Writes(server), requests.Server(server)
 			templates := k.clock.Now().Add(time.Hour)
-			answered := answer(t, k.r, freshControlPlane(t, cp), pki.Seen{Secrets: labelledSecrets(t, cp), HadEtcd: true, TemplateTime: templates, RolledOut: templates}, &k.memory)
+			answered := answer(t, k.r, freshControlPlane(t, cp), pki.Seen{Secrets: labelledSecrets(t, cp), TemplateTime: templates, RolledOut: templates}, &k.memory)
 			if answered.Answer == nil || answered.Answer.Certificates.Status != metav1.ConditionTrue {
 				t.Fatalf("a tenant at rest has the answer %+v, want CertificatesReady True", answered.Answer)
 			}
@@ -483,7 +483,7 @@ func TestARunThatReadsAChangeBeforeTheCacheShowsItIsFollowedByNone(t *testing.T)
 	k.memory = pki.Memory{}
 	cached := labelledSecrets(t, cp)
 	updateSecret(t, cp, "dev-front-proxy-client", func(s *corev1.Secret) { s.Labels["example.com/team"] = "a" })
-	if answered := answer(t, k.r, freshControlPlane(t, cp), pki.Seen{Secrets: cached, HadEtcd: true}, &k.memory); answered.Err != nil || !answered.Fresh {
+	if answered := answer(t, k.r, freshControlPlane(t, cp), pki.Seen{Secrets: cached}, &k.memory); answered.Err != nil || !answered.Fresh {
 		t.Fatalf("the pass on a cache behind the change ran: %t (%v), want a run", answered.Fresh, answered.Err)
 	}
 	if k.pass(t).Fresh {

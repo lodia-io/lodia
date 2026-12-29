@@ -72,8 +72,8 @@ func (a *Answered) Lay(next *lodiav1alpha1.ControlPlane) {
 type Seen struct {
 	// Secrets are those with the ControlPlane's label, as the cache has them.
 	Secrets []metav1.PartialObjectMetadata
-	// HadEtcd says that the ControlPlane has had an Etcd: nodes and kubeconfigs may trust its cluster CA.
-	HadEtcd bool
+	// NoEtcdYet says that the ControlPlane has neither an Etcd nor a claim of one, so that its cluster can have no node.
+	NoEtcdYet bool
 	// TemplateTime is the newest contract.RestartTime of its Deployments, and RolledOut when its controller manager's last rolled out.
 	// They date a write and a message, so a change of one brings no run.
 	TemplateTime, RolledOut time.Time
@@ -93,7 +93,7 @@ type Memory struct {
 // inputs are what a run goes by.
 type inputs struct {
 	controlPlane *lodiav1alpha1.ControlPlane
-	hadEtcd      bool
+	noEtcdYet    bool
 	backup       version
 	rotations    map[string]version
 	secrets      map[string]version
@@ -109,7 +109,7 @@ func versionOf(obj metav1.Object) version {
 }
 
 func (i inputs) equal(other inputs) bool {
-	return equality.Semantic.DeepEqual(i.controlPlane, other.controlPlane) && i.hadEtcd == other.hadEtcd && i.backup == other.backup &&
+	return equality.Semantic.DeepEqual(i.controlPlane, other.controlPlane) && i.noEtcdYet == other.noEtcdYet && i.backup == other.backup &&
 		maps.Equal(i.rotations, other.rotations) && maps.Equal(i.secrets, other.secrets)
 }
 
@@ -157,7 +157,7 @@ func (r *Part) Answer(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpo
 			return &Answered{Err: fmt.Errorf("read Backup %s: %w", from.BackupRef.Name, err), Answer: memory.answer}
 		}
 	}
-	found := inputs{controlPlane: t.cp, hadEtcd: seen.HadEtcd, backup: versionOf(t.backup), rotations: map[string]version{}, secrets: map[string]version{}}
+	found := inputs{controlPlane: t.cp, noEtcdYet: seen.NoEtcdYet, backup: versionOf(t.backup), rotations: map[string]version{}, secrets: map[string]version{}}
 	for i := range objects {
 		found.rotations[objects[i].Name] = versionOf(&objects[i])
 	}

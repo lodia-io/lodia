@@ -689,7 +689,7 @@ func answer(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane, seen pki.
 
 func run(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) *pki.Answered {
 	t.Helper()
-	return answer(t, r, cp, pki.Seen{Secrets: labelledSecrets(t, cp), HadEtcd: true}, &pki.Memory{})
+	return answer(t, r, cp, pki.Seen{Secrets: labelledSecrets(t, cp)}, &pki.Memory{})
 }
 
 func labelledSecrets(t *testing.T, cp *lodiav1alpha1.ControlPlane) []metav1.PartialObjectMetadata {
