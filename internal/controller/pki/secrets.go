@@ -14,7 +14,6 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -36,13 +35,12 @@ import (
 	"k8s.io/apiserver/pkg/apis/apiserver"
 	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
 	"k8s.io/apiserver/pkg/apis/apiserver/validation"
-	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
-	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
@@ -178,7 +176,8 @@ type tenant struct {
 	// bundleFound says that the run has found the client CA bundle, and not that it wrote it again.
 	clientRotation, requestRotation rotation
 	bundleFound                     bool
-	// After writeErr the run writes no more Secrets. Only a late write that failed stops no other late one (issue).
+	// After writeErr the run writes no more Secrets.
+	// Only a late write that failed stops no other late one, unless another write came before it (issue).
 	// What it had to change and did not write is pending.
 	writeErr error
 	pending  []string
@@ -477,6 +476,9 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 		if err := write(ctx, t); err != nil {
 			return err
 		}
+		if consistency.Overtaken(t.writeErr) {
+			return nil
+		}
 		failed = append(failed, t.writeErr)
 	}
 	if early == nil {
@@ -762,15 +764,15 @@ func (t *tenant) signs(ca, c *x509.Certificate) bool {
 	return c.IsCA && c.MaxPathLenZero && certs.Verify(c, ca, t.now) == nil
 }
 
-// appliedAt is when PKI last changed s, to the second, and zero once somebody has cleared the managed fields.
-// What waits for that time then goes on at once: PKI does not write again what is right already, so the entry would never come back.
+// appliedAt is when s last changed, to the second, also where a person has put a copy back: the pods get that content as late as PKI's.
 func (t *tenant) appliedAt(s *corev1.Secret) time.Time {
+	var at time.Time
 	for _, f := range s.ManagedFields {
-		if f.Manager == contract.BuilderFieldManager && f.Operation == metav1.ManagedFieldsOperationApply && f.Time != nil {
-			return f.Time.Time
+		if f.Time != nil {
+			at = later(at, f.Time.Time)
 		}
 	}
-	return time.Time{}
+	return at
 }
 
 // kubeletSigner makes the writes that stage has left for the end of the run.
@@ -789,7 +791,7 @@ func (r *Part) kubeletSigner(ctx context.Context, t *tenant) error {
 		return nil
 	}
 	if kept := t.signer(s); kept != nil && kept.Cert.Equal(t.next.Cert) {
-		// The bytes that it stores, so that the apply changes metadata alone, which an immutable Secret admits.
+		// The bytes that it stores, so that the write changes metadata alone, which an immutable Secret admits.
 		r.applySecret(ctx, t, name, corev1.SecretTypeTLS, map[string][]byte{lodiav1alpha1.TLSCertKey: s.Data[lodiav1alpha1.TLSCertKey], lodiav1alpha1.TLSPrivateKeyKey: s.Data[lodiav1alpha1.TLSPrivateKeyKey]}, nil, nil, false)
 		return nil
 	}
@@ -833,43 +835,8 @@ func (r *Part) applyRecording(ctx context.Context, t *tenant, name string, c *ce
 		}
 	}
 	q.into(content)
-	r.applyExactly(ctx, t, name, content)
-	return nil
-}
-
-// applyExactly takes every key out of a Secret that PKI does not write.
-// An apply would keep one that another field manager holds, as after somebody has put a copy back
-// (docs/decisions/rotations-run-from-secrets.md).
-func (r *Part) applyExactly(ctx context.Context, t *tenant, name string, content map[string][]byte) {
-	if s := t.existing[name]; s != nil && s.ResourceVersion != "" && t.writeErr == nil {
-		dropped := map[string]any{}
-		for key := range s.Data {
-			if _, ok := content[key]; !ok {
-				dropped[key] = nil
-			}
-		}
-		if len(dropped) > 0 {
-			// With the values that change, so that a departure's time lands in one write with the record that it ends.
-			data := maps.Clone(dropped)
-			for key, value := range content {
-				if !bytes.Equal(s.Data[key], value) {
-					data[key] = value
-				}
-			}
-			patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"resourceVersion": s.ResourceVersion}, "data": data})
-			patched := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: s.Namespace}}
-			if err == nil {
-				err = consistency.Locked(r.Patch(ctx, patched, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(contract.BuilderFieldManager)))
-			}
-			if err != nil {
-				t.writeErr = fmt.Errorf("remove %s from Secret %s: %w", strings.Join(slices.Sorted(maps.Keys(dropped)), ", "), name, err)
-			} else {
-				t.existing[name] = patched
-				logReplaced(ctx, s, content)
-			}
-		}
-	}
 	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, nil, nil, false)
+	return nil
 }
 
 func tlsContent(c *certs.Certificate) (map[string][]byte, error) {
@@ -1511,35 +1478,44 @@ func logReplaced(ctx context.Context, s *corev1.Secret, content map[string][]byt
 	log.Info("wrote a certificate or a key")
 }
 
+// write names the version that the run has read or last written, and so puts no old key over one that came since.
+// Of the labels, the annotations and the owners it touches Lodia's alone.
 func (r *Part) write(ctx context.Context, t *tenant, name string, typ corev1.SecretType, content map[string][]byte, labels, annotations map[string]string, immutable bool) error {
-	cp := t.cp
-	owner := metav1ac.OwnerReference().
-		WithAPIVersion(lodiav1alpha1.GroupVersion.String()).
-		WithKind(kind).
-		WithName(cp.Name).
-		WithUID(cp.UID).
-		WithController(true).
-		WithBlockOwnerDeletion(true)
-	secret := corev1ac.Secret(name, cp.Namespace).WithLabels(labels).WithAnnotations(annotations).WithOwnerReferences(owner).WithType(typ).WithData(content)
+	cp, stored := t.cp, t.existing[name]
+	wanted := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cp.Namespace}}
+	if stored != nil {
+		wanted = stored.DeepCopy()
+	}
+	wanted.Type, wanted.Data = typ, content
+	for k, v := range labels {
+		metav1.SetMetaDataLabel(&wanted.ObjectMeta, k, v)
+	}
+	for k, v := range annotations {
+		metav1.SetMetaDataAnnotation(&wanted.ObjectMeta, k, v)
+	}
+	if !t.owns(wanted) {
+		wanted.OwnerReferences = append(wanted.OwnerReferences, metav1.OwnerReference{APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: kind, Name: cp.Name, UID: cp.UID, Controller: new(true), BlockOwnerDeletion: new(true)})
+	}
 	if immutable {
-		secret.WithImmutable(true)
+		wanted.Immutable = new(true)
 	}
-	applied, err := consistency.Content(secret)
+	var err error
+	// A Secret that is there after all, or gone, is another write that came before, as a conflict is.
+	var overtaken bool
+	if stored == nil {
+		err = r.Create(ctx, wanted, client.FieldOwner(contract.BuilderFieldManager))
+		overtaken = apierrors.IsAlreadyExists(err)
+	} else {
+		err = r.Patch(ctx, wanted, client.MergeFromWithOptions(stored, client.MergeFromWithOptimisticLock{}), client.FieldOwner(contract.BuilderFieldManager))
+		overtaken = apierrors.IsNotFound(err)
+	}
+	if overtaken && !apistatus.Refused(err) {
+		err = apierrors.NewConflict(corev1.Resource("secrets"), name, err)
+	}
 	if err != nil {
-		return err
+		return fmt.Errorf("apply Secret %s: %w", name, consistency.Locked(err))
 	}
-	if err := r.Apply(ctx, client.ApplyConfigurationFromUnstructured(applied), client.FieldOwner(contract.BuilderFieldManager), client.ForceOwnership); err != nil {
-		return fmt.Errorf("apply Secret %s: %w", name, err)
-	}
-	t.existing[name] = &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cp.Namespace, Labels: labels, Annotations: annotations,
-			OwnerReferences: []metav1.OwnerReference{{APIVersion: *owner.APIVersion, Kind: kind, Name: cp.Name, UID: cp.UID, Controller: owner.Controller}},
-			// As the API server keeps it, for appliedAt.
-			ManagedFields: []metav1.ManagedFieldsEntry{{Manager: contract.BuilderFieldManager, Operation: metav1.ManagedFieldsOperationApply, Time: &metav1.Time{Time: t.now.Truncate(time.Second)}}}},
-		Type:      typ,
-		Data:      content,
-		Immutable: secret.Immutable,
-	}
+	t.existing[name] = wanted
 	return nil
 }
 

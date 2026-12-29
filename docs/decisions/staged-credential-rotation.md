@@ -8,12 +8,12 @@ PKI replaces a kubelet signer in three steps, each in [a run](one-controller-bui
 
 1. The new signer goes into a Secret that no pod mounts.
 2. The next run adds it to the API server's bundle, `<cp>-client-ca`.
-3. Once PKI has left the bundle unchanged for five minutes, the new signer takes the old one's place and signs.
+3. Once nobody has changed the bundle for five minutes, the new signer takes the old one's place and signs.
 
 It does so by itself, at two thirds of a signer's life or when one is lost.
 
 A `CredentialRotation` replaces [the client CA](a-ca-for-each-purpose.md) in the same three steps, with a kubelet signer of the new CA's own beside it.
-Then both CAs are trusted until the last kubeconfig that PKI wrote is fifteen minutes old.
+Then both CAs are trusted until nobody has changed a kubeconfig of PKI's for fifteen minutes.
 
 The nodes keep working, since the new CA certifies the old kubelet signers for another 30 days.
 With `kubeletCertificates: Revoke` it does not, and every node that still shows a certificate of an old signer has to join again.
@@ -36,7 +36,7 @@ No other rotation is built.
 ## Rejected
 
 - **Five minutes from the signer's issue:** a write of the bundle that fails for a while would leave less.
-- **Asking each API server whether it trusts the new CA:** PKI knows when it last wrote the bundle.
+- **Asking each API server whether it trusts the new CA:** the bundle says when it last changed.
 - **Waiting until every kubelet has renewed:** 30 days, even for a leaked kubeconfig.
 - **Certifying an old signer until its own end:** for up to a year, nothing could stop whoever holds its key.
 - **Dropping the old signers when the new CA takes over:** the API server would restart twice.

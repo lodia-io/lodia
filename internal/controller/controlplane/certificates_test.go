@@ -198,7 +198,7 @@ func TestTheRotationsOfAPausedOrDeletedTenantSayWhyAndNoSecretIsWritten(t *testi
 			}
 			requests.Answer = nil
 			mustPass(t, b, cp)
-			if sent := requests.Take(); slices.ContainsFunc(sent, func(request string) bool { return strings.HasPrefix(request, "apply Secret") }) {
+			if sent := requests.Take(); slices.ContainsFunc(sent, func(request string) bool { return strings.Contains(request, " Secret ") }) {
 				t.Errorf("the passes sent %q, want no Secret written", sent)
 			}
 			for _, rotation := range rotations {
