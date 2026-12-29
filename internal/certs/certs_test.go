@@ -184,7 +184,7 @@ func TestACertifiedSignerVerifiesWhatItSignedUnderTheNewCAUntilItsEnd(t *testing
 	}
 }
 
-func TestParseTakesOneCertificateWithItsOwnP256Key(t *testing.T) {
+func TestParseTakesTheFirstCertificateWithItsP256KeyAndTheRestAsLinks(t *testing.T) {
 	now := time.Now()
 	var cas []*certs.Certificate
 	for _, name := range []string{"client-ca@1", "client-ca@2"} {
@@ -209,7 +209,8 @@ func TestParseTakesOneCertificateWithItsOwnP256Key(t *testing.T) {
 		taken bool
 	}{
 		{"a certificate and its key", []*x509.Certificate{cas[0].Cert}, cas[0].Key, true},
-		{"two certificates and the first one's key", []*x509.Certificate{cas[0].Cert, cas[1].Cert}, cas[0].Key, false},
+		{"two certificates and the first one's key", []*x509.Certificate{cas[0].Cert, cas[1].Cert}, cas[0].Key, true},
+		{"two certificates and the second one's key", []*x509.Certificate{cas[0].Cert, cas[1].Cert}, cas[1].Key, false},
 		{"another certificate's key", []*x509.Certificate{cas[0].Cert}, cas[1].Key, false},
 		{"a P-384 key", []*x509.Certificate{p384}, p384Key, false},
 	} {
@@ -226,8 +227,12 @@ func TestParseTakesOneCertificateWithItsOwnP256Key(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := certs.Parse(certPEM, keyPEM); (err == nil) != c.taken {
-				t.Errorf("Parse took %s: %t (%v), want %t", c.name, err == nil, err, c.taken)
+			parsed, err := certs.Parse(certPEM, keyPEM)
+			if (err == nil) != c.taken {
+				t.Fatalf("Parse took %s: %t (%v), want %t", c.name, err == nil, err, c.taken)
+			}
+			if err == nil && (!parsed.Cert.Equal(c.certs[0]) || !slices.EqualFunc(parsed.Links, c.certs[1:], (*x509.Certificate).Equal)) {
+				t.Errorf("Parse of %s gave %s with %d links", c.name, parsed.Cert.Subject.CommonName, len(parsed.Links))
 			}
 		})
 	}

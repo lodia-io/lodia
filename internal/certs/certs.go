@@ -40,6 +40,8 @@ const KubeconfigRequestLifetime = 24 * time.Hour
 type Certificate struct {
 	Cert *x509.Certificate
 	Key  *ecdsa.PrivateKey
+	// Links lead from Cert to a CA before its own: each certifies the CA that signed the one before it.
+	Links []*x509.Certificate
 }
 
 type Profile struct {
@@ -74,7 +76,7 @@ func (c *Certificate) Issue(p Profile, now time.Time, lifetime time.Duration) (*
 	if err != nil {
 		return nil, err
 	}
-	return &Certificate{Cert: cert, Key: key}, nil
+	return &Certificate{Cert: cert, Key: key, Links: c.Links}, nil
 }
 
 func (c *Certificate) Sign(p Profile, public crypto.PublicKey, now time.Time, lifetime time.Duration) (*x509.Certificate, error) {
@@ -89,7 +91,7 @@ func (c *Certificate) Sign(p Profile, public crypto.PublicKey, now time.Time, li
 	return create(tmpl, c.Cert, public, c.Key)
 }
 
-// Certify gives the intermediate of another CA a certificate of this one, for the same key.
+// Certify gives another CA, or an intermediate of one, a certificate of this one, for the same key.
 // What it has signed names its issuer by subject and key identifier, so it verifies against the new certificate, too.
 func (c *Certificate) Certify(old *x509.Certificate, notAfter time.Time) (*x509.Certificate, error) {
 	if c.Cert.NotAfter.Before(notAfter) {
@@ -162,15 +164,19 @@ func RenewalTime(c *x509.Certificate) time.Time {
 	return issued.Add(c.NotAfter.Sub(issued) * 2 / 3)
 }
 
-func Verify(c, ca *x509.Certificate, now time.Time) error {
-	roots := x509.NewCertPool()
+// Verify takes the links as an API server takes what stands behind a client's certificate.
+func Verify(c, ca *x509.Certificate, now time.Time, links ...*x509.Certificate) error {
+	roots, between := x509.NewCertPool(), x509.NewCertPool()
 	roots.AddCert(ca)
-	_, err := c.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}})
+	for _, link := range links {
+		between.AddCert(link)
+	}
+	_, err := c.Verify(x509.VerifyOptions{Roots: roots, Intermediates: between, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}})
 	return err
 }
 
-func CertPEM(c *x509.Certificate) ([]byte, error) {
-	return cert.EncodeCertificates(c)
+func CertPEM(c *x509.Certificate, links ...*x509.Certificate) ([]byte, error) {
+	return cert.EncodeCertificates(append([]*x509.Certificate{c}, links...)...)
 }
 
 // Bundle's bytes do not depend on the order given.
@@ -201,9 +207,6 @@ func Parse(certPEM, keyPEM []byte) (*Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(parsed) != 1 {
-		return nil, fmt.Errorf("%d certificates, want one", len(parsed))
-	}
 	key, err := ParseKey(keyPEM)
 	if err != nil {
 		return nil, err
@@ -212,7 +215,7 @@ func Parse(certPEM, keyPEM []byte) (*Certificate, error) {
 	if !ok || ec.Curve != elliptic.P256() || !ec.PublicKey.Equal(parsed[0].PublicKey) {
 		return nil, errors.New("the key is not the certificate's P-256 key")
 	}
-	return &Certificate{Cert: parsed[0], Key: ec}, nil
+	return &Certificate{Cert: parsed[0], Key: ec, Links: parsed[1:]}, nil
 }
 
 func (p *Profile) SAN(host string) {

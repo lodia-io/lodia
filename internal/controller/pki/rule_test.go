@@ -1,0 +1,205 @@
+// Copyright 2026 The Lodia Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+package pki
+
+import (
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/types"
+
+	"go.lodia.io/lodia/internal/certs"
+)
+
+func rotatedCAs(t *testing.T, rotations int) ([]*certs.Certificate, []authority) {
+	t.Helper()
+	now := time.Now().Add(-time.Hour)
+	var issued []*certs.Certificate
+	var records []authority
+	var rec authority
+	for i := range rotations + 1 {
+		ca, err := certs.NewCA("client-ca@"+strconv.Itoa(i), now.Add(time.Duration(i)*time.Second), 30*24*time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec, err = rec.drop().rotate(ca, nil); err != nil {
+			t.Fatal(err)
+		}
+		issued, records = append(issued, ca), append(records, rec)
+	}
+	return issued, records
+}
+
+func TestALeafLeadsToTheFourCAsBeforeItsOwn(t *testing.T) {
+	cas, records := rotatedCAs(t, 5)
+	leaf, err := records[5].own.Issue(certs.Profile{CommonName: "lodia:operator", Usages: clientAuth}, time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pem, err := certs.CertPEM(leaf.Cert, leaf.Links...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := certs.KeyPEM(leaf.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if leaf, err = certs.Parse(pem, key); err != nil {
+		t.Fatal(err)
+	}
+	for i, ca := range cas {
+		if err := certs.Verify(leaf.Cert, ca.Cert, time.Now(), leaf.Links...); (err == nil) != (i > 0) {
+			t.Errorf("who trusts the CA of %d rotations ago takes the leaf: %t (%v), want %t", 5-i, err == nil, err, i > 0)
+		}
+	}
+}
+
+func TestTheGraceOfARevokeBeginsWithTheNewSigner(t *testing.T) {
+	_, records := rotatedCAs(t, 1)
+	now := time.Now().UTC().Truncate(time.Second)
+	began := now.Add(-time.Minute)
+	rec := record{authority: records[1], grace: new(int64(3600)), revoke: true}
+	for _, c := range []struct {
+		name        string
+		told        set
+		since, want time.Time
+		signed      bool
+	}{
+		{"the old signer signs", rec.trusted(), time.Time{}, time.Time{}, false},
+		{"the new signer signs", rec.trusted(), time.Time{}, now, true},
+		{"it has signed for a minute", rec.trusted(), began, began, true},
+		{"a bundle from before the rotation is put back", rec.replaced, began, time.Time{}, false},
+	} {
+		rec.since = c.since
+		got, err := rec.clientStep(c.told, nil, clientFacts{bundle: true, signer: true, signed: c.signed}, now, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !got.since.Equal(c.want) {
+			t.Errorf("where %s the grace counts from %s, want %s", c.name, got.since, c.want)
+		}
+	}
+}
+
+func TestWhatIsLostStartsARotationOnlyForAnObjectMadeAfterIt(t *testing.T) {
+	cas, records := rotatedCAs(t, 1)
+	there := record{authority: records[0]}
+	bundle := set{cas[0].Cert}
+	all, noSigner := clientFacts{bundle: true, signer: true}, clientFacts{}
+	keep, graced, atOnce := wish{}, wish{revoke: true, grace: new(int64(3600))}, wish{revoke: true, grace: new(int64(0))}
+	anew := func(w wish) wish {
+		w.anew, w.anewAtOnce = true, w.revoke && *w.grace == 0
+		return w
+	}
+	for _, c := range []struct {
+		name   string
+		rec    record
+		told   set
+		facts  clientFacts
+		wish   wish
+		starts bool
+	}{
+		{"nothing is lost", there, bundle, all, keep, true},
+		{"the CA is lost, an object that waited", record{}, bundle, all, keep, false},
+		{"the CA is lost, a new object", record{}, bundle, all, anew(keep), true},
+		{"signer and bundle are lost, a Revoke of 0 that waited", there, nil, noSigner, atOnce, false},
+		{"signer and bundle are lost, a new Revoke of 0", there, nil, noSigner, anew(atOnce), true},
+		{"signer and bundle are lost, a new Keep", there, nil, noSigner, anew(keep), false},
+		{"the bundle is lost, a new Revoke with a grace", there, nil, clientFacts{signer: true}, anew(graced), false},
+		{"all are lost, a new Revoke with a grace", record{}, nil, noSigner, anew(graced), false},
+	} {
+		got, err := c.rec.clientStep(c.told, &c.wish, c.facts, time.Now(), func(set) (*certs.Certificate, error) { return cas[1], nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if starts := got.own != nil && got.own.Cert.Equal(cas[1].Cert); starts != c.starts {
+			t.Errorf("%s: the rotation starts: %t, want %t", c.name, starts, c.starts)
+		}
+	}
+}
+
+func TestTheKubeletSignerWithTime(t *testing.T) {
+	_, records := rotatedCAs(t, 1)
+	now := time.Now()
+	issue := func(ca authority, name string, from time.Time, lifetime time.Duration) *certs.Certificate {
+		t.Helper()
+		c, err := ca.own.Issue(certs.Profile{CommonName: name, CA: true}, from, lifetime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	const day = 24 * time.Hour
+	before, ca := records[0], records[1].drop()
+	fresh, renewable, ended := issue(ca, "fresh", now.Add(-day), 9*day), issue(ca, "due", now.Add(-7*day), 9*day), issue(ca, "ended", now.Add(-9*day), 8*day)
+	old, oldNext := issue(before, "old", now.Add(-2*day), 9*day), issue(before, "next of the old CA", now.Add(-time.Hour), 9*day)
+	certified, err := ca.own.Certify(old.Cert, now.Add(day))
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := issue(ca, "next", now, 9*day)
+	for _, c := range []struct {
+		name          string
+		held          signers
+		told          set
+		current, next *certs.Certificate
+		replaced      set
+	}{
+		{"it is fresh", signers{current: fresh}, set{fresh.Cert}, fresh, nil, nil},
+		{"it is due", signers{current: renewable}, set{renewable.Cert}, renewable, next, nil},
+		{"it has ended", signers{current: ended}, set{ended.Cert}, nil, next, nil},
+		{"one before it has ended", signers{current: fresh, replaced: set{ended.Cert}}, set{fresh.Cert, ended.Cert}, fresh, nil, nil},
+		{"one of the old CA waits", signers{current: renewable, next: oldNext}, set{renewable.Cert, oldNext.Cert}, renewable, next, nil},
+		{"one before it is certified already", signers{current: fresh, replaced: set{certified}}, set{old.Cert, certified, fresh.Cert}, fresh, nil, set{certified}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := c.held.step(record{authority: ca}, c.told, false, now, func(set) (*certs.Certificate, error) { return next, nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.current != c.current || got.next != c.next || !got.replaced.same(c.replaced) {
+				t.Errorf("the signer is %v, the next one %v, and %d are replaced", got.current, got.next, len(got.replaced))
+			}
+		})
+	}
+}
+
+func TestARecordBesideWhatTheBundleTells(t *testing.T) {
+	_, records := rotatedCAs(t, 2)
+	root := func(i int) set { return set{records[i].own.Cert} }
+	asked := func(a authority) record {
+		return record{authority: a, uids: []types.UID{"asked"}, grace: new(int64(3600)), since: time.Now(), revoke: true}
+	}
+	for _, c := range []struct {
+		name          string
+		rec           record
+		told          set
+		own           int
+		replaced      set
+		keepsRequests bool
+	}{
+		{"at rest", asked(records[1].drop()), root(1), 1, nil, true},
+		{"a CA that the last write dropped is still told", asked(records[1].drop()), root(0).with(root(1)...), 1, nil, true},
+		{"the bundle has lost it before the record", asked(records[1]), root(1), 1, nil, true},
+		{"the bundle is behind", asked(records[1].drop()), root(0), 1, root(0), true},
+		{"the bundle is lost", asked(records[1]), nil, 1, root(0), true},
+		{"a copy from before the rotation under way", asked(records[1].drop()), root(1).with(root(2)...), 1, root(2), false},
+		{"a copy from before the last rotation", asked(records[1]), root(2), -1, nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := c.rec.beside(c.told, false)
+			if (got.own != nil) != (c.own >= 0) || got.own != nil && !got.own.Cert.Equal(records[c.own].own.Cert) {
+				t.Errorf("the CA is %v, want that of %d rotations", got.own, c.own)
+			}
+			if !got.replaced.same(c.replaced) {
+				t.Errorf("%d CAs count as replaced, want %d", len(got.replaced), len(c.replaced))
+			}
+			if keeps := got.revoke && got.grace != nil && !got.since.IsZero() && slices.Equal(got.uids, []types.UID{"asked"}); keeps != c.keepsRequests {
+				t.Errorf("what was asked of its rotation still counts: %t, want %t", keeps, c.keepsRequests)
+			}
+		})
+	}
+}
