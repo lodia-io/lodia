@@ -50,7 +50,7 @@ func (s set) youngerThan(c *x509.Certificate) bool {
 }
 
 // authority is a CA of a tenant with its links, nil where it is lost, and those before it that are still trusted.
-// Its five functions are the rule by which every CA is rotated (docs/decisions/rotations-run-from-secrets.md).
+// Its five functions are the rule by which every CA is rotated (docs/decisions/a-new-ca-signs-at-once.md).
 // told are the CAs that the others are told to trust now.
 type authority struct {
 	own      *certs.Certificate

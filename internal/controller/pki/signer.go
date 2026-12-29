@@ -25,7 +25,7 @@ const (
 const certifiedFor = certs.KubeletClientLifetime + time.Hour
 
 // signers is <cp>-kubelet-signer: current signs, next waits until every API server trusts it, and replaced are those before.
-// A kubelet sends its own certificate alone, so no link helps here (docs/decisions/rotations-run-from-secrets.md).
+// A kubelet sends its own certificate alone, so no link helps here (docs/decisions/a-new-ca-signs-at-once.md).
 type signers struct {
 	current, next *certs.Certificate
 	replaced      set

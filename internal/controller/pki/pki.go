@@ -37,7 +37,7 @@ type Part struct {
 	LeafLifetime time.Duration
 	CALifetime   time.Duration
 	// SignerPropagation is how long a change of the client CA bundle may take to reach every API server: the kubelet's update of the mounted file, and the reload.
-	// A new signer waits that long before it signs (docs/decisions/staged-credential-rotation.md).
+	// A new signer waits that long before it signs (docs/decisions/a-new-ca-signs-at-once.md).
 	SignerPropagation time.Duration
 	// PolicyGrace is how much younger than the admission policy and its binding an object has to be: each API server enforces them only once it has loaded them.
 	PolicyGrace time.Duration

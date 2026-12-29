@@ -33,11 +33,14 @@ spec:
   controlPlaneRef: {name: prod-eu}
   credential: KubeconfigRequestCA
   requestedBy: alice
+  gracePeriodSeconds: 0
 ```
 
-This is for a kubeconfig from a `KubeconfigRequest`; for that of Lodia or of a control plane component, set `credential: ClientCA`.
-`requestedBy` is your own name in the management cluster, the one that `kubectl auth whoami` prints.
-You need the right to `create` on `controlplanes/credentialrotation`, and to `update` it if you want to shorten the grace period.
+Without the 0, the kubeconfig works on for up to a day.
+For one of Lodia or of a control plane component, set `credential: ClientCA` and leave `gracePeriodSeconds` out.
+
+`requestedBy` is your name in the management cluster, as `kubectl auth whoami` prints it.
+You need the right to `create` on `controlplanes/credentialrotation`, and to `update` to shorten a grace period.
 
 Wait for the end:
 
@@ -48,7 +51,8 @@ kubectl -n team-a wait credentialrotation/prod-eu-leak-2026-12 --for=condition=R
 The request CA takes a few minutes, the client CA about half an hour.
 Only then does the leaked kubeconfig stop working.
 
-Nothing stops a rotation that has started, not even deleting the object.
+Deleting the object does not stop a rotation that has started.
+If something leaks in the middle, create another: it starts by itself after the first, whose grace it can shorten.
 
 Nothing else ends such a kubeconfig before it expires.
 If you delete its ClusterRoleBinding in the cluster or its Secret, Lodia puts it back.
@@ -58,7 +62,7 @@ If you delete its ClusterRoleBinding in the cluster or its Secret, Lodia puts it
 A rotation with `credential: ClientCA` replaces the client CA, and no node notices.
 Each gets a certificate of the new CA by itself within 30 days.
 
-To end the old certificates at a set date instead, revoke them, here after a week:
+To end the old certificates at a set date, here after a week, revoke them:
 
 ```yaml
 spec:
@@ -71,8 +75,8 @@ First set `spec.health.holdControllerManager: false`, and set it back once the n
 Otherwise, if most nodes have not joined by the end, Lodia stops the controller manager, and then none can join.
 Leave the approval of kubelet certificates on: a joining node needs it.
 
-Once the rotation is `Prepared`, both CAs are trusted until the week is over, so the nodes can [join again](join-nodes.md) one at a time.
-One that still shows an old certificate by then is cut off.
+The week begins once the rotation is `Prepared`, after some 20 minutes.
+Then the nodes can [join again](join-nodes.md) one at a time, and at `status.graceEndTime` every other is cut off.
 You can only lower the period later.
 
 ## When the nodes have to join again
@@ -86,7 +90,7 @@ If nothing leaked, skip steps 2 and 3, and with a grace period join the nodes [d
    While both CAs are trusted, a node with an old certificate would get one of the new signer by itself.
    Check that `kubectl -n team-a get deployment prod-eu-kube-controller-manager -o yaml | grep csrapproving` finds it, then wait for `kubectl -n team-a rollout status deployment/prod-eu-kube-controller-manager`.
 3. Delete the join tokens of the cluster, or a node that still has one gets a new certificate by itself.
-4. Unless a message about a rotation sent you here, create one with `credential: ClientCA` and `kubeletCertificates: Revoke`.
+4. Unless a message about a rotation sent you here, create one with `credential: ClientCA`, `kubeletCertificates: Revoke` and `gracePeriodSeconds: 0`.
 5. Once it is `Completed`, delete the requests that waited meanwhile, or the approval approves them when it comes back.
    Use a [kubeconfig](access.md) that has `ClusterAdmin`:
 
@@ -103,8 +107,6 @@ If nothing leaked, skip steps 2 and 3, and with a grace period join the nodes [d
 ## Afterwards
 
 [Copy the CA keys](../operate/ca-keys.md) again.
-
-Meanwhile, leave the Secret `<cluster>-cakey-client-next` alone: its loss can cut the nodes off.
 
 ## What cannot be rotated yet
 

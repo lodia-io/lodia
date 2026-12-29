@@ -1,46 +1,54 @@
 # A rotation runs from PKI's Secrets, and its object only asks for it
 
-Decided 2026-12-09.
+Decided 2026-12-28.
 
 ## Decision
 
-- A `CredentialRotation` asks for one rotation of one credential.
-  PKI writes what it asks into the Secret of the new CA: the object's UID, the time when the old CA leaves, and `Revoke`.
-  From then on it reads that Secret, and of the object only a lowered `gracePeriodSeconds`.
-- So deleting the object stops nothing.
-  There is no way back once the new CA signs.
-- That time can only be brought forward.
-  The old CA can leave later: for [a fresh kubeconfig](staged-credential-rotation.md), and while PKI cannot write, as with another CA's key lost or a paused `ControlPlane`.
-- While an object drives a rotation, every other one for the same credential is refused for good.
-  If the driver is gone, the oldest object that asks for the same takes over.
-- PKI marks each object that it has decided with `lodia.io/decided-uid`, and a marked one starts nothing.
+- A `CredentialRotation` asks for [a new CA](a-new-ca-signs-at-once.md) in place of one that is there or lost.
+  The write that makes it records what was asked in the same Secret: the UIDs of the objects, the grace and `Revoke`.
+  From then on PKI reads that Secret, and of an object only a lowered `gracePeriodSeconds`.
+- So deleting the object stops nothing, and there is no way back.
+- **Every object gets a CA that is younger than itself.**
+  It never takes over a rotation under way, so `Completed` means that nothing older than the object is trusted but what its message names.
+- **One rotation at a time for a CA.**
+  An object that comes in the middle waits as `RotationInProgress`, and starts by itself.
+  One rotation then serves all that wait, with the strictest `kubeletCertificates` and the shortest grace among them.
+- A shorter grace of an object that waits counts for the rotation under way, too.
+- **A lost client CA is replaced only for an object that did not wait for its turn before the loss.**
+  To make one is the owner's word that no copy will come.
+- PKI marks each object that a Secret names or that it refuses with `lodia.io/decided-uid`, and a marked one starts nothing.
 
 ## Why
 
 - A GitOps prune or a lost object must not leave a retired CA trusted.
 - A restore of the management cluster through its API gives every object a new UID and no status.
   Without the mark, every finished rotation would start again, and one with `Revoke` would cut off every node.
+- After a second leak in the middle of a rotation nothing has to be deleted: another object says how long the old CAs may live.
+- A grace left out is 25 hours, an hour more than the longest `KubeconfigRequest`.
 
 ## Rejected
 
 - **A finalizer on the object:** nothing waits for it.
 - **Deleting finished objects after a while**, as etcd-druid does ([etcdopstask.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/api/core/v1alpha1/etcdopstask.go#L110-L115)): GitOps would bring the object back, and it would rotate again.
-- **A queue**, as KubeBlocks has ([type.go](https://github.com/apecloud/kubeblocks/blob/v1.0.2/apis/operations/v1alpha1/type.go#L128-L131)): a rotation that starts by itself a month later is a surprise.
+- **Refusing an object while another rotates:** it would stay in Git and never do anything.
+  A queue, as KubeBlocks has ([type.go](https://github.com/apecloud/kubeblocks/blob/v1.0.2/apis/operations/v1alpha1/type.go#L128-L131)), starts a rotation up to a month later, and the object says when.
+- **Taking over the rotation under way:** its CA can be older than the leak that the object was made for.
 
 ## Consequences
 
-- A copy of the Secret that is put back brings its rotation back, too.
-  A copy from before the last rotation brings back the old CA.
+- Objects that come back all at once, as from Git, bring two rotations at most.
+- A Secret that is lost in the middle and put back brings its rotation back, too.
+  Without a copy its objects say `RecordLost`.
 - PKI creates a Secret that it has not found, and patches any other, locked on the version that it has read.
   So an operator that was stopped while another took over puts no old key over a new one.
 - The patch removes each key that PKI does not write, whoever has put it there.
   A copy that the runbook puts back would otherwise keep an old time or record for ever.
   `<cp>-sa-keys` keeps them, since a `verify-*.pub` there is [the key of tokens](tokens-signed-by-a-sidecar.md) that still count, and so does a generation of etcd's certificates, which is immutable.
-- A lost request CA is made again as soon as PKI can write one, by no rotation.
-  So the one that was under way is over, and its object says `RecordLost`.
+- Lodia renews the request CA and replaces a lost one without an object.
+  If an object waits, that rotation is for the object.
 
 ## Code
 
-- `internal/controller/pki/rotation.go` — `request` is what a Secret holds, and `decide` chooses the object that drives.
-- `rotationdriver_test.go` holds who drives and what is marked, and `TestDeletingTheObjectAtAnyStageChangesNothing` the rest.
+- `internal/controller/pki/record.go` — what a Secret records, and `rotation.go`, which objects wait and what each says.
+- `queuewalk_test.go` has objects come, go and lose their record in every order, `rotationdriver_test.go` holds who starts and what is marked, and `TestDeletingTheObjectAtAnyStepChangesNothing` the rest.
 - `api/policies/credentialrotations.yaml` — who may ask, and that the mark stays.

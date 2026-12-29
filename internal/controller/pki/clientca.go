@@ -86,7 +86,7 @@ func (t *tenant) shown(ca *x509.Certificate) time.Time {
 }
 
 // clientCA takes the record of the client CA a step on, before anything that is derived from it is written
-// (docs/decisions/rotations-run-from-secrets.md).
+// (docs/decisions/a-new-ca-signs-at-once.md).
 func (r *Part) clientCA(ctx context.Context, t *tenant) error {
 	name := t.secret(contract.ClientCAKeySecret)
 	rec := readRecord(t.existing[name])

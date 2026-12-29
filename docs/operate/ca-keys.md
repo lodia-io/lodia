@@ -19,7 +19,7 @@ uid=$(kubectl -n team-a get controlplane "$cluster" -o jsonpath='{.metadata.uid}
 kubectl -n team-a wait controlplane/"$cluster" --for=condition=CertificatesReady --timeout=1m &&
 mkdir -p "$uid" &&
 for s in cakey-cluster cakey-client cakey-front-proxy cakey-etcd cakey-tunnel \
-  cakey-kubeconfig-requests kubelet-signer client-ca sa-keys encryption-config; do
+  cakey-kubeconfig-requests kubelet-signer sa-keys encryption-config; do
   yaml=$(kubectl -n team-a get secret "$cluster-$s" -o yaml --ignore-not-found)
   if [ -n "$yaml" ]; then printf '%s\n' "$yaml" > "$uid/$cluster-$s.yaml"; else echo "not copied: $cluster-$s"; fi
 done
@@ -31,7 +31,7 @@ A Secret that you may not read keeps its last copy, too, and the loop names it.
 
 The folder is the cluster's UID: another cluster of the same name, in another namespace or made later, gets one of its own.
 
-Do it every day, and once more when a [rotation](../guides/rotate-credentials.md) becomes `Prepared` and when it is `Completed`.
+Do it every day, and once more when a [rotation](../guides/rotate-credentials.md) becomes `Prepared`, or `Completed` if it has no grace period.
 Keep only the newest copy: an older one brings back a CA that you have replaced.
 
 Whoever has this copy has the cluster.
@@ -49,7 +49,8 @@ Encrypt it, and keep it outside the management cluster.
 | `cakey-front-proxy`, `cakey-tunnel` | a new one takes its place |
 | `cakey-kubeconfig-requests` | Lodia makes a new one, and the kubeconfigs already handed out work until they expire |
 | `kubelet-signer` | a new one takes its place after five minutes, as long as `client-ca` is there |
-| `client-ca` | Lodia writes it again, as long as the others are there |
+
+`client-ca` needs no copy: Lodia writes it again from the others.
 
 To put them back, see [A CA key is lost](../runbooks/ca-key.md).
 

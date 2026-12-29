@@ -9,8 +9,8 @@ If one is lost or damaged later, `CertificatesReady` says `CAMissing` or `Secret
 
 Three are not like that:
 
-- **The request CA** is made again at once, unless the client CA cannot sign, or the kubelet signer and the bundle are lost together.
-- **The kubelet signer** is replaced [in stages](staged-credential-rotation.md), as long as the client bundle is there.
+- **The request CA** is made again at once, as long as the client bundle can be written.
+- **The kubelet signer** is replaced [in five minutes](a-new-ca-signs-at-once.md), as long as the client bundle is there.
 - **The client CA** is replaced by a `CredentialRotation`, and by nothing else.
 
 ## Why
@@ -28,14 +28,13 @@ Three are not like that:
 - **The etcd certificates have to stay the last thing that a first run writes.**
   A key that came after them would be taken for lost if that run failed in between.
 - **`<cp>-client-ca` is the one record of what the running API servers trust.**
-  So a rotation never writes one of its own, and does not start without it.
-  If it is lost, PKI writes it again as it was, from `replaced.crt` in the Secrets of the kubelet signer and the request CA.
+  If it is lost, PKI writes it again as it was, from the Secrets of the client CA, the kubelet signer and the request CA.
   If the signer is gone as well, PKI writes neither: the pods still use a signer that no Secret names.
-- The bundle keeps ten replaced kubelet signers and ten replaced request CAs at most, so that a Secret which is deleted again and again does not grow it for ever.
-  One more cuts off what the oldest signed.
-- A rotation over a client CA whose key alone is lost keeps the nodes.
+  Only a rotation with `Revoke` and a grace of 0 goes on without the two, since it cuts every node off anyway.
+- A `Revoke` with a grace does not start without the bundle: nobody could tell which nodes the grace is for.
+- A rotation in place of a lost client CA keeps the nodes, unless it is a `Revoke`.
 
 ## Code
 
-- `internal/controller/pki/secrets.go` — `ca` and `controlledEtcdGeneration` tell a lost CA from a new tenant, and `clientBundle` writes the bundle again.
+- `internal/controller/pki/secrets.go` — `ca` and `controlledEtcdGeneration` tell a lost CA from a new tenant, and `clientBundle` in `clientca.go` writes the bundle again.
 - `TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration` and `TestALostClientCABundleIsWrittenAsItWas` hold it, and `rotationlost_test.go` the rotations over a lost CA.
