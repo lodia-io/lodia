@@ -59,10 +59,9 @@ type caBundle struct {
 	bundle lodiav1alpha1.Secret
 }
 
+// caBundles are those of the CAs without a record.
 func caBundles(cp *lodiav1alpha1.ControlPlane) []caBundle {
 	bundles := []caBundle{
-		{clusterCA, lodiav1alpha1.CABundleSecret},
-		{clientCA, lodiav1alpha1.ClientCASecret},
 		{frontProxyCA, lodiav1alpha1.FrontProxyCASecret},
 		{etcdCA, lodiav1alpha1.EtcdCASecret},
 	}
@@ -83,8 +82,8 @@ var written = []lodiav1alpha1.Secret{
 
 // timed are the Secrets that carry a time for which a component restarts
 // (docs/decisions/trust-ends-with-a-restart.md).
-// The client CA bundle gets a new one as reduces says, and each other with every change.
-var timed = []lodiav1alpha1.Secret{lodiav1alpha1.ClientCASecret, lodiav1alpha1.EtcdCASecret, lodiav1alpha1.CABundleSecret, lodiav1alpha1.KonnectivityServerSecret}
+// The client CA bundle gets a new one as reduces says, the API server's certificate where a CA without a link signs it, and each other with every change.
+var timed = []lodiav1alpha1.Secret{lodiav1alpha1.ClientCASecret, lodiav1alpha1.EtcdCASecret, lodiav1alpha1.CABundleSecret, lodiav1alpha1.APIServerServingSecret, lodiav1alpha1.KonnectivityServerSecret}
 
 func names(gateway bool) []string {
 	names := []string{"cakey-cluster", string(contract.ClientCAKeySecret), "cakey-front-proxy", "cakey-etcd", "cakey-kubeconfig-requests"}
@@ -130,10 +129,10 @@ type tenant struct {
 	generations map[int]bool
 	now         time.Time
 	wake        time.Time
-	// templateTime is the newest time in the pod templates, which only dates a write, and newTime what the run gives to each of timed that needs a new one.
-	templateTime, newTime time.Time
-	// Of caBundles, cas are those that can sign.
-	// The request CA is not among them.
+	// newTime is what the run gives to each of timed that needs a new one.
+	newTime time.Time
+	seen    Seen
+	// cas are the CAs without a record that can sign.
 	cas        map[string]*certs.Certificate
 	missingCAs []string
 	unreadable []string
@@ -147,10 +146,10 @@ type tenant struct {
 	apiServerHost    string
 	konnectivityHost string
 	tunnelHost       string
-	// clientQueue and requestQueue are the objects of the two CAs, client is the client CA's record after the run, and signers is the kubelet signer's Secret.
-	clientQueue, requestQueue queue
-	client                    record
-	signers                   signers
+	// The queues are the objects of the three CAs, cluster and client are the records after the run, and signers is the kubelet signer's Secret.
+	clusterQueue, clientQueue, requestQueue queue
+	cluster, client                         record
+	signers                                 signers
 	// With signerLost no signer can sign, and promotion is when the next one does, if the run knows it.
 	signerLost bool
 	promotion  time.Time
@@ -254,7 +253,7 @@ func (r *Part) read(ctx context.Context, t *tenant) error {
 		}
 	}
 	// Later than every time that a component may have restarted for: one from a clock that is ahead would pass for the restart that is asked for now.
-	newest := t.templateTime
+	newest := t.seen.TemplateTime
 	for _, s := range t.existing {
 		newest = later(newest, contract.RestartTime(s.Annotations))
 	}
@@ -320,6 +319,14 @@ func ownCertificate(data map[string][]byte) *x509.Certificate {
 	return parsed[0]
 }
 
+func (t *tenant) ownCertificate(secret lodiav1alpha1.Secret) *x509.Certificate {
+	s := t.existing[t.secret(secret)]
+	if s == nil {
+		return nil
+	}
+	return ownCertificate(s.Data)
+}
+
 func data(s *corev1.Secret, key string) []byte {
 	if s == nil {
 		return nil
@@ -354,42 +361,31 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 		t.existing[t.secret(lodiav1alpha1.EncryptionConfigSecret)] == nil && t.controlledEtcdGeneration() == 0 {
 		return nil
 	}
+	if err := r.clusterCA(ctx, t); err != nil {
+		return err
+	}
+	if err := r.clientCA(ctx, t); err != nil {
+		return err
+	}
 	for _, ca := range caBundles(t.cp) {
-		if ca.ca == clientCA {
-			if err := r.clientCA(ctx, t); err != nil {
-				return err
-			}
-			continue
-		}
 		if err := r.ca(ctx, t, ca.ca, ca.bundle); err != nil {
 			return err
 		}
 	}
-	cluster, cl, frontProxy, etcd, tunnel := t.cas[clusterCA], t.cas[clientCA], t.cas[frontProxyCA], t.cas[etcdCA], t.cas[tunnelCA]
+	frontProxy, etcd, tunnel := t.cas[frontProxyCA], t.cas[etcdCA], t.cas[tunnelCA]
 
-	if cluster != nil {
-		if err := r.bundle(ctx, t, t.secret(lodiav1alpha1.CABundleSecret), cluster.Cert); err != nil {
+	if t.cluster.own != nil {
+		if err := r.bundle(ctx, t, t.secret(lodiav1alpha1.CABundleSecret), t.cluster.trusted()...); err != nil {
 			return err
 		}
-		if err := r.tls(ctx, t, t.secret(lodiav1alpha1.APIServerKubeletClientSecret), cluster, certs.Profile{CommonName: "kube-apiserver-kubelet-client", Organizations: []string{contract.KubeletAPIAdminsGroup}, Usages: clientAuth}, r.LeafLifetime); err != nil {
-			return err
-		}
-		if t.apiServerHost != "" {
-			if err := r.tls(ctx, t, t.secret(lodiav1alpha1.APIServerServingSecret), cluster, t.servingProfile(), r.LeafLifetime); err != nil {
-				return err
-			}
-			if err := r.tls(ctx, t, t.secret(lodiav1alpha1.KonnectivityServerSecret), cluster, t.konnectivityProfile(), r.LeafLifetime); err != nil {
-				return err
-			}
-		}
-		if t.tunnelHost != "" {
-			if err := r.tls(ctx, t, t.secret(lodiav1alpha1.TunnelServingSecret), cluster, t.tunnelServingProfile(), r.LeafLifetime); err != nil {
+		for _, l := range t.clusterLeaves() {
+			if err := r.applyClusterLeaf(ctx, t, l); err != nil {
 				return err
 			}
 		}
 	}
 
-	if cl != nil {
+	if t.client.own != nil {
 		if err := r.kubeletSigner(ctx, t); err != nil {
 			return err
 		}
@@ -397,7 +393,7 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 	if err := r.clientBundle(ctx, t); err != nil {
 		return err
 	}
-	if cl != nil && cluster != nil {
+	if t.client.own != nil && t.cluster.own != nil {
 		for _, k := range kubeconfigs {
 			if err := r.kubeconfig(ctx, t, k); err != nil {
 				return err
@@ -586,8 +582,8 @@ func (r *Part) applyTLS(ctx context.Context, t *tenant, name string, c *certs.Ce
 	return nil
 }
 
-func tlsContent(c *certs.Certificate) (map[string][]byte, error) {
-	cert, err := certs.CertPEM(c.Cert)
+func tlsContent(c *certs.Certificate, links ...*x509.Certificate) (map[string][]byte, error) {
+	cert, err := certs.CertPEM(c.Cert, links...)
 	if err != nil {
 		return nil, err
 	}
@@ -690,7 +686,7 @@ func (r *Part) kubeconfig(ctx context.Context, t *tenant, k kubeconfig) error {
 	if err != nil {
 		return err
 	}
-	ca, err := certs.CertPEM(t.cas[clusterCA].Cert)
+	ca, err := certs.Bundle(t.cluster.trusted()...)
 	if err != nil {
 		return err
 	}

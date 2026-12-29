@@ -293,7 +293,7 @@ func TestAStampMovesPastEachThatAComponentMayHaveRestartedFor(t *testing.T) {
 			storeBundle(t, cp, append(stored, newCA(t, "client-ca@1", start, time.Hour))...)
 			updateSecret(t, cp, c.secret, func(s *corev1.Secret) { s.Annotations[lodiav1alpha1.RestartTimeAnnotation] = c.stored(start) })
 			now.SetTime(start.Add(time.Minute))
-			if answered := answer(t, r, freshControlPlane(t, cp), labelledSecrets(t, cp), c.template(start), &pki.Memory{}); answered.Err != nil {
+			if answered := answer(t, r, freshControlPlane(t, cp), pki.Seen{Secrets: labelledSecrets(t, cp), HadEtcd: true, TemplateTime: c.template(start)}, &pki.Memory{}); answered.Err != nil {
 				t.Fatal(answered.Err)
 			}
 			expectBundle(t, cp, stored...)

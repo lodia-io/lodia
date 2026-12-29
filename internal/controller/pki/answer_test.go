@@ -28,6 +28,7 @@ type remembered struct {
 	clock  *clocktesting.FakePassiveClock
 	cp     *lodiav1alpha1.ControlPlane
 	memory pki.Memory
+	noEtcd bool
 }
 
 func remembering(cp *lodiav1alpha1.ControlPlane) *remembered {
@@ -38,7 +39,7 @@ func remembering(cp *lodiav1alpha1.ControlPlane) *remembered {
 
 func (k *remembered) pass(t *testing.T) *pki.Answered {
 	t.Helper()
-	return answer(t, k.r, freshControlPlane(t, k.cp), labelledSecrets(t, k.cp), time.Time{}, &k.memory)
+	return answer(t, k.r, freshControlPlane(t, k.cp), pki.Seen{Secrets: labelledSecrets(t, k.cp), HadEtcd: !k.noEtcd}, &k.memory)
 }
 
 func (k *remembered) settle(t *testing.T) int {
@@ -106,7 +107,7 @@ func TestATenantRestsAfterThreeRunsAndSendsNothingThen(t *testing.T) {
 			server := k8s.(client.WithWatch)
 			k.r.Client, k.r.Reader = requests.Writes(server), requests.Server(server)
 			templates := k.clock.Now().Add(time.Hour)
-			answered := answer(t, k.r, freshControlPlane(t, cp), labelledSecrets(t, cp), templates, &k.memory)
+			answered := answer(t, k.r, freshControlPlane(t, cp), pki.Seen{Secrets: labelledSecrets(t, cp), HadEtcd: true, TemplateTime: templates, RolledOut: templates}, &k.memory)
 			if answered.Answer == nil || answered.Answer.Certificates.Status != metav1.ConditionTrue {
 				t.Fatalf("a tenant at rest has the answer %+v, want CertificatesReady True", answered.Answer)
 			}
@@ -137,6 +138,20 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 		return func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			t.Helper()
 			applyStatusAs(t, cp, "test/another", status)
+		}
+	}
+	component := func(name string, fields map[string]any) func(*testing.T, *lodiav1alpha1.ControlPlane) {
+		return func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			t.Helper()
+			reportComponents(t, cp, map[string]any{name: fields})
+		}
+	}
+	held := func(message string) func(*testing.T, *lodiav1alpha1.ControlPlane) {
+		return func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			t.Helper()
+			applyStatusAs(t, cp, "test/health", map[string]any{"conditions": []any{map[string]any{
+				"type": lodiav1alpha1.ConditionControllerManagerHeld, "status": "True", "reason": lodiav1alpha1.ReasonHeld, "message": message, "lastTransitionTime": "2026-01-01T00:00:00Z",
+			}}})
 		}
 	}
 	labelled := func(name string) func(*testing.T, *lodiav1alpha1.ControlPlane) {
@@ -175,6 +190,14 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 			updateSecret(t, cp, "dev-front-proxy-client", func(s *corev1.Secret) { s.Labels = nil })
 		}, true},
 		{"the time that the tenant trusts the client CAs from", ofPlain, reportTrustLost, true},
+		{"the time that the tenant has the cluster CAs from", ofPlain, reportClusterCATaken, true},
+		{"whether there has been an Etcd", ofPlain, func(*testing.T, *lodiav1alpha1.ControlPlane) { ofPlain.noEtcd = true }, true},
+		{"the version that the API server runs", ofPlain, component("apiServer", map[string]any{"version": "v1.38.1"}), true},
+		{"the time that the API server restarted for", ofPlain, component("apiServer", map[string]any{"version": "v1.38.1", "restartTime": "2026-01-01T00:00:00Z"}), true},
+		{"the time that the controller manager restarted for", ofPlain, component("controllerManager", map[string]any{"restartTime": "2026-01-01T00:00:00Z"}), true},
+		{"the scheduler", ofPlain, status(map[string]any{"components": map[string]any{"scheduler": map[string]any{"desiredReplicas": 1, "readyReplicas": 1, "restartTime": "2026-01-01T00:00:00Z"}}}), false},
+		{"the hold of the controller manager", ofPlain, held("three nodes are silent"), true},
+		{"what that hold says", ofPlain, held("four nodes are silent"), false},
 		{"a label of the ControlPlane", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			fresh := freshControlPlane(t, cp)
 			fresh.Labels = map[string]string{"example.com/team": "a"}
@@ -443,7 +466,7 @@ func TestARunThatReadsAChangeBeforeTheCacheShowsItIsFollowedByNone(t *testing.T)
 	k.memory = pki.Memory{}
 	cached := labelledSecrets(t, cp)
 	updateSecret(t, cp, "dev-front-proxy-client", func(s *corev1.Secret) { s.Labels["example.com/team"] = "a" })
-	if answered := answer(t, k.r, freshControlPlane(t, cp), cached, time.Time{}, &k.memory); answered.Err != nil || !answered.Fresh {
+	if answered := answer(t, k.r, freshControlPlane(t, cp), pki.Seen{Secrets: cached, HadEtcd: true}, &k.memory); answered.Err != nil || !answered.Fresh {
 		t.Fatalf("the pass on a cache behind the change ran: %t (%v), want a run", answered.Fresh, answered.Err)
 	}
 	if k.pass(t).Fresh {
@@ -614,7 +637,9 @@ func TestTheAnswerIsOfTheSecretsThatTheRunLeaves(t *testing.T) {
 	stamps := func(a *pki.Answer) map[string]string {
 		out := map[string]string{}
 		for s, at := range a.RestartTimes {
-			out[s.Name(cp.Name)] = stampOf(at)
+			if !at.IsZero() {
+				out[s.Name(cp.Name)] = stampOf(at)
+			}
 		}
 		return out
 	}

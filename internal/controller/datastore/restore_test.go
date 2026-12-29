@@ -1682,7 +1682,7 @@ func TestACAOlderThanItsControlPlaneStartsNoEmptyEtcd(t *testing.T) {
 	predates := func(t *testing.T, ns string, issued time.Time) {
 		t.Helper()
 		waitCondition(t, ns, old, metav1.ConditionFalse, lodiav1alpha1.ReasonCAPredatesControlPlane, fmt.Sprintf(
-			"the cluster CA in Secret old-cakey-cluster is of %s, older than this ControlPlane (%s): its Secrets came back without its data, and its nodes would join an empty cluster; if the management cluster was lost, restore its etcd; else create the ControlPlane again from a Backup, or, to start empty, put in a new CA: https://docs.lodia.io/runbooks/ca-key/#cakey-cluster",
+			"the cluster CA in Secret old-cakey-cluster is of %s, older than this ControlPlane (%s): its Secrets came back without its data, and its nodes would join an empty cluster; if the management cluster was lost, restore its etcd; else create the ControlPlane again from a Backup, or, to start empty, create a CredentialRotation with credential ClusterCA",
 			issued.UTC().Format(time.RFC3339), getControlPlane(t, ns, old).CreationTimestamp.UTC().Format(time.RFC3339)))
 	}
 	noEtcd := func(t *testing.T, ns string) {
@@ -1717,7 +1717,7 @@ func TestACAOlderThanItsControlPlaneStartsNoEmptyEtcd(t *testing.T) {
 	t.Run("its key lost since", func(t *testing.T) {
 		ns, issued := adopted(t, 2*time.Minute)
 		predates(t, ns, issued)
-		const lost = "the first Etcd waits for Secret old-cakey-cluster, the key of the cluster CA, which is missing or cannot be read"
+		const lost = "the first Etcd waits for the cluster CA: CertificatesReady says what is missing"
 		rewrite(t, ns, map[string][]byte{lodiav1alpha1.TLSCertKey: []byte("unreadable"), lodiav1alpha1.TLSPrivateKeyKey: []byte("unreadable")})
 		waitCondition(t, ns, old, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, lost)
 		noEtcd(t, ns)
