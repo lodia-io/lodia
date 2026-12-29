@@ -249,7 +249,12 @@ func TestWhatIsLostStartsARotationOnlyForAnObjectMadeAfterIt(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := c.rec.clientStep(c.told, q.wish, c.facts, time.Now(), func(set) (*certs.Certificate, error) { return cas[1], nil })
+		got, err := c.rec.clientStep(c.told, q.wish, c.facts, time.Now(), func(there set) (*certs.Certificate, error) {
+			if !there.same(c.rec.trusted().with(c.told...)) {
+				t.Errorf("%s: the new CA is made younger than %d others, want all that are there", c.name, len(there))
+			}
+			return cas[1], nil
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -314,7 +319,12 @@ func TestTheKubeletSignerWithTime(t *testing.T) {
 		{"one before it is certified already", signers{current: fresh, replaced: set{certified}}, set{old.Cert, certified, fresh.Cert}, fresh, nil, set{certified}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := c.held.step(record{authority: ca}, c.told, false, now, func(set) (*certs.Certificate, error) { return next, nil })
+			got, err := c.held.step(record{authority: ca}, c.told, false, now, func(there set) (*certs.Certificate, error) {
+				if !there.same(c.held.all().with(c.told...)) {
+					t.Errorf("the next signer is made younger than %v, want all that are there", ends(there))
+				}
+				return next, nil
+			})
 			if err != nil {
 				t.Fatal(err)
 			}

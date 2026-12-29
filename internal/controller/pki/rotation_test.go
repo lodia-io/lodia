@@ -766,6 +766,21 @@ func rotateRefusing(t *testing.T, namespace string, way lodiav1alpha1.KubeletCer
 	}
 }
 
+func TestWhatARotationMakesIsYoungerThanWhatIsThereWhateverTheClockSays(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "rotation-younger")
+	before, requests := readClientCAs(t, cp), readRequestCAs(t, cp).ca
+	newRotation(t, cp, "client", 0)
+	newRotation(t, cp, "requests", 0, ofRequestCA)
+	clock.SetTime(clock.Now().Add(-time.Hour))
+	reconcileOnce(t, r, cp)
+	after := readClientCAs(t, cp)
+	for name, c := range map[string]struct{ old, made *x509.Certificate }{"client CA": {before.ca, after.ca}, "kubelet signer": {before.signer, after.next}, "request CA": {requests, readRequestCAs(t, cp).ca}} {
+		if c.made == nil || !c.made.NotBefore.After(c.old.NotBefore) {
+			t.Errorf("an operator whose clock is an hour behind made no %s younger than the one from %s", name, c.old.NotBefore)
+		}
+	}
+}
+
 func TestAnOperatorWhoseClockIsBehindEndsARotationThatAnotherHasBegunToEnd(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-behind")
 	first := readClientCAs(t, cp)
