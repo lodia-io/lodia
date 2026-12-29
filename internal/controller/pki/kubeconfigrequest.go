@@ -197,7 +197,7 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		missing = append(missing, "a valid request CA in Secret "+cp.Name+"-cakey-"+requestCA)
 	} else if !signer.signs(told, come(taken, now), now) {
 		trust := "every API server to trust the request CA"
-		if taken.After(now) {
+		if taken.After(now) && told.has(signer.own.Cert) {
 			trust += ", at " + rfc3339(taken)
 			wait.RequeueAfter = min(wait.RequeueAfter, taken.Sub(now))
 		}

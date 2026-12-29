@@ -159,14 +159,16 @@ func TestTheGraceThatObjectsAskForTogether(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		objects walkedObjects
+		open    []types.UID
 		next    int64
 		lowest  *int64
 	}{
-		{"a Revoke of two days beside a Keep", walkedObjects{keep, twoDays}, 2 * day, new(2 * day)},
-		{"a Revoke that names no grace", walkedObjects{revoke}, 25 * 60 * 60, nil},
-		{"a Revoke of two days beside one that names no grace", walkedObjects{revoke, twoDays}, 25 * 60 * 60, new(2 * day)},
+		{"a Revoke of two days beside a Keep", walkedObjects{keep, twoDays}, nil, 2 * day, new(2 * day)},
+		{"a Revoke that names no grace", walkedObjects{revoke}, nil, 25 * 60 * 60, nil},
+		{"a Revoke of two days beside one that names no grace", walkedObjects{revoke, twoDays}, nil, 25 * 60 * 60, new(2 * day)},
+		{"a Revoke of two days behind one under way that names no grace", walkedObjects{revoke, twoDays}, []types.UID{"revoke"}, 2 * day, new(int64(25 * 60 * 60))},
 	} {
-		q, err := (&Part{Reader: c.objects}).readQueue(t.Context(), tenantTold(t, set{cas[0].Cert}), record{authority: records[0]}, lodiav1alpha1.RotationCredentialClientCA, c.objects)
+		q, err := (&Part{Reader: c.objects}).readQueue(t.Context(), tenantTold(t, set{cas[0].Cert}), record{authority: records[0], uids: c.open}, lodiav1alpha1.RotationCredentialClientCA, c.objects)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -174,7 +176,7 @@ func TestTheGraceThatObjectsAskForTogether(t *testing.T) {
 			t.Errorf("%s: Revoke is %t, and the grace %ds, want %ds", c.name, q.wish.revoke, *q.wish.grace, c.next)
 		}
 		if (q.lowest == nil) != (c.lowest == nil) || c.lowest != nil && *q.lowest != *c.lowest {
-			t.Errorf("%s: the rotation under way is not shortened by just the number that an object names", c.name)
+			t.Errorf("%s: the rotation under way is shortened by another grace than the named and the open ones", c.name)
 		}
 	}
 }

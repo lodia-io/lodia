@@ -121,7 +121,7 @@ type queue struct {
 	unenforced map[types.UID]string
 	// wish is what those that wait ask for, and nil while none does.
 	wish *wish
-	// lowest is the shortest grace that one of them, or of the open ones, names.
+	// lowest is the shortest grace that one of them names, or that one of the open ones has.
 	lowest *int64
 	// open says that one of those that the record names is neither Completed nor refused, so that no other rotation begins.
 	open bool
@@ -143,6 +143,7 @@ func (r *Part) readQueue(ctx context.Context, t *tenant, rec record, credential 
 	var waiting []*lodiav1alpha1.CredentialRotation
 	for i := range q.objects {
 		o := &q.objects[i]
+		grace := o.Spec.GracePeriodSeconds
 		switch {
 		case waits(*o):
 			why, err := unenforced(ctx, r.Reader, lodiav1alpha1.CredentialRotationPolicy, "the object", o.CreationTimestamp.Time, r.PolicyGrace)
@@ -158,11 +159,11 @@ func (r *Part) readQueue(ctx context.Context, t *tenant, rec record, credential 
 				continue
 			}
 		case !final(o, t.cp) && rec.names(*o):
-			q.open = true
+			q.open, grace = true, graceOf(o)
 		default:
 			continue
 		}
-		q.lowest = shorter(q.lowest, o.Spec.GracePeriodSeconds)
+		q.lowest = shorter(q.lowest, grace)
 	}
 	if q.wish = ask(waiting); q.wish.blind(t.told().client) {
 		q.wish = ask(slices.DeleteFunc(waiting, revokes))
