@@ -1,0 +1,57 @@
+# A rotation of the cluster CA waits for no node
+
+Decided 2026-12-28.
+
+## Decision
+
+The cluster CA is replaced [by the rule of every CA](a-new-ca-signs-at-once.md).
+A node keeps the CA that `kubeadm join` wrote, and only its owner can change that.
+So Lodia never asks a node which CA it trusts.
+
+- **With the old key** nobody is cut off, and nothing ends.
+  A link behind each certificate has the nodes accept the new CA.
+  The old one leaves `<cp>-ca-bundle` once every server of the control plane shows a certificate of the new one.
+  `Completed` then says who still trusts the old one: after a leak the owner replaces them.
+- **Without it** there is no link, so the owner gets a grace to replace every node and every kubeconfig, 30 days unless the object says less.
+    1. The tenant is told both CAs, and the servers go on with their certificates of the old one.
+    2. A quarter of an hour after the tenant has the new CA the grace begins, and `Prepared` says since when a node trusts it.
+    3. When the grace is over the new CA signs, the API servers and a scheduler before 1.36 restart, and the old CA leaves.
+- **A certificate that cannot wait** is signed by the new CA alone.
+  It is lost, ends in a quarter of an hour, or lacks an address of the endpoint.
+- **The old key put back meanwhile** heals it: the old CA signs again at once.
+- **Before the first `Etcd`** nobody trusts a CA yet, so a new one stands alone.
+
+The tenant has a CA once it is in `cluster-info`, which `kubeadm join` reads, and in `kube-root-ca.crt`, which pods read.
+Tenant then puts the bundle's time into `status.addons.clusterCATime`.
+It writes `cluster-info` also while a release waits, with the endpoint as it was.
+
+## Why
+
+- A kubelet reads the CA of its kubeconfig once, when it starts ([transport.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/certificate/transport.go#L82-L83)).
+- `kubeadm join` reads `cluster-info` first, and then gives the kubelet four minutes to start and five to get its certificate ([constants.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/cmd/kubeadm/app/constants/constants.go#L228-L242)).
+  So a node that joins in the quarter of an hour may know the old CA alone.
+- The controller manager reads the bundle as it starts, and publishes it as `kube-root-ca.crt` ([certificates.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/cmd/kube-controller-manager/app/certificates.go#L266-L283)).
+  So it restarts for each change of the bundle.
+- A client checks a certificate only as it connects.
+  Without the restart at the end of the grace, a node that was missed would be cut off on some later day.
+- client-go reads a changed CA file again only from 1.36 ([known_features.go](https://github.com/kubernetes/client-go/blob/v0.36.0/features/known_features.go#L115)), and so does the scheduler.
+
+## Rejected
+
+- **Waiting until every node trusts the new CA**: nothing in the cluster says so for certain, and one node that is switched off would hold the rotation for ever.
+- **An agent that changes the CA on the nodes**: Lodia [has none there](nodes-join-with-kubeadm.md).
+- **An end to the links by order**: it would cut off the nodes that were missed, and protect them no better than their replacement.
+- **Cutting every node off at once when the key is lost**: the old certificates are valid for months, and that time is the owner's.
+
+## Consequences
+
+- After a leak nobody is safe before the owner has replaced the nodes, and [the guide](../guides/rotate-cluster-ca.md) says how to find the rest.
+- A certificate carries four links, so the fifth rotation cuts off a node that followed none of the four before it.
+- While the controller manager is held, the rotation is not over: its messages say so.
+- During the grace of a lost key the end of a certificate can come first, and `Prepared` names the earlier date.
+
+## Code
+
+- `internal/controller/pki/clusterca.go` — when the CA signs and the old one leaves.
+  `clusterwalk_test.go` has nodes join, keys get lost and copies come back in every order, and `clusterrotation_test.go` asks every certificate over TLS.
+- `internal/controller/tenant/clusterca.go` — `cluster-info` and `clusterCATime`.
