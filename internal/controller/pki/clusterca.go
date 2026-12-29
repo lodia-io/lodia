@@ -74,13 +74,7 @@ func (rec record) clusterStep(told set, w *wish, f clusterFacts, now time.Time, 
 }
 
 func (rec record) clusterStarts(told set, w *wish, f clusterFacts) bool {
-	switch {
-	case w == nil:
-		return false
-	case rec.own == nil:
-		return w.anew
-	}
-	return !f.open && (f.first || rec.starts(told))
+	return w != nil && !f.open && (f.first || rec.starts(told))
 }
 
 // clusterSigns says whether the CA signs what the servers show.

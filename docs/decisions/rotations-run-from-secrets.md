@@ -7,16 +7,15 @@ Decided 2026-12-28.
 - A `CredentialRotation` asks for [a new CA](a-new-ca-signs-at-once.md) in place of one that is there or lost.
   The write that makes it records what was asked in the same Secret: the UIDs of the objects, the grace and `Revoke`.
   From then on the rotation goes by that Secret, and of its objects only by a lowered `gracePeriodSeconds`.
-- Deleting the object stops nothing: there is no way back.
+- Deleting the object stops nothing.
 - **Every object gets a CA that is younger than itself.**
   It never takes over a rotation under way, so `Completed` means that nothing older than the object is trusted but what its message names.
 - **One rotation at a time for a CA.**
   An object that comes in the middle waits as `RotationInProgress`, and starts by itself once each object that the Secret names is `Completed`, refused or deleted.
   One rotation then serves all that wait, with the strictest `kubeletCertificates` and the shortest grace among them.
 - A shorter grace that a waiting object names counts for the rotation under way, too.
-  One of the cluster CA takes it only from its own object, since no other knows which nodes are left.
-  Once that is gone, it takes a 0 from another.
-- **A lost CA is replaced only for an object that did not wait for its turn before the loss.**
+  One of the cluster CA takes it only from its own object, since no other knows which nodes are left, or a 0 once that is gone.
+- **A lost CA is replaced only for an object that did not wait for its turn before the loss,** and the cluster CA for it alone.
   To make one is the owner's word that no copy will come.
 - PKI marks each object that a Secret names or that it refuses with `lodia.io/decided-uid`, and a marked one starts nothing.
 

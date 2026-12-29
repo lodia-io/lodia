@@ -153,10 +153,14 @@ func (r *Part) readQueue(ctx context.Context, t *tenant, rec record, credential 
 				q.unenforced[o.UID] = why
 				continue
 			}
-			waiting = append(waiting, o)
 			if credential == lodiav1alpha1.RotationCredentialClusterCA {
+				// Before the loss its number counted for nothing, so an object that waited then takes no part in replacing the lost CA.
+				if rec.own != nil || !says(o, lodiav1alpha1.ReasonRotationInProgress) {
+					waiting = append(waiting, o)
+				}
 				continue
 			}
+			waiting = append(waiting, o)
 		case !final(o, t.cp) && rec.names(*o):
 			q.open = true
 		default:

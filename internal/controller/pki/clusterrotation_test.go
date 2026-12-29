@@ -552,6 +552,32 @@ func TestOnlyTheObjectUnderWayLowersTheGraceOfALostClusterCAUntilItIsGone(t *tes
 	expectClusterLeaves(t, cp, "at the grace of 0", s.ca, allClusterLeaves...)
 }
 
+func TestAnObjectThatWaitedBeforeTheClusterCAWasLostGetsARotationOfItsOwnAfterTheOneThatReplacesIt(t *testing.T) {
+	cp, r, clock := clusterTenant(t, "cluster-waited")
+	newRotation(t, cp, "under-way", 0, ofClusterCA)
+	pass(t, r, clock, cp)
+	waited := newRotation(t, cp, "waited", 0, ofClusterCA)
+	pass(t, r, clock, cp)
+	loseClusterKey(t, r, clock, cp, "that is not replaced within 30 days")
+	want := "Secret dev-cakey-cluster is lost: put its newest copy back, or create another CredentialRotation, which replaces the cluster CA without it"
+	if message := readyMessage(t, waited, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != want {
+		t.Errorf("the object that waited says %q, want %q", message, want)
+	}
+	after := newRotation(t, cp, "after", 0, ofClusterCA, withoutGrace)
+	clock.SetTime(prepared(t, r, clock, cp, after).Add(month))
+	for range 2 {
+		reconcileOnce(t, r, cp)
+	}
+	reportClusterCATaken(t, cp)
+	reconcileOnce(t, r, cp)
+	expectRotation(t, after, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
+	expectRotation(t, waited, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
+	reconcileOnce(t, r, cp)
+	if s := readClusterCAs(t, cp); !slices.Equal(uidsOn(s.key), []types.UID{waited.UID}) || len(s.links) != 1 {
+		t.Errorf("after that dev-cakey-cluster names %v and holds %d links, want the object that waited, and one link", uidsOn(s.key), len(s.links))
+	}
+}
+
 func reissue(t *testing.T, cp *lodiav1alpha1.ControlPlane, ca *corev1.Secret, name string, at time.Time, lifetime time.Duration, change func(*certs.Profile)) {
 	t.Helper()
 	leaf := parseTLS(t, secretOf(t, cp, name)).Cert

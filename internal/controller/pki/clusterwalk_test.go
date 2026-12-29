@@ -135,10 +135,7 @@ func (w *clusterWalker) write(s clusterWalk) *clusterStep {
 	told, now := w.told(s), w.now(s)
 	facts := clusterFacts{open: s.Asked && s.Old != 0 && !s.Deleted, taken: s.Bundle != 0 && s.Info == s.Bundle, shown: s.shown()}
 	var q *wish
-	switch {
-	case s.Asked && s.Old == 0:
-		q = &wish{anew: true}
-	case s.Wait:
+	if s.Asked && s.Old == 0 || s.Wait && !w.lost(s) {
 		q = &wish{}
 	}
 	next, err := w.record(s).clusterStep(told, q, facts, now, func(there set) (*certs.Certificate, error) {
@@ -165,7 +162,7 @@ func (w *clusterWalker) write(s clusterWalk) *clusterStep {
 		if len(told) == 0 {
 			t.Out = [2]bool{true, true}
 		}
-		if q.anew && !w.linked(t) {
+		if !w.linked(t) {
 			t.Safe = [2]bool{}
 		}
 		return &clusterStep{fmt.Sprintf("write CA %+v", ca), t}
@@ -280,7 +277,7 @@ func (w *clusterWalker) events(s clusterWalk, kinds string) []clusterStep {
 	case !s.Asked:
 		add("l", "A ROTATION", func(t *clusterWalk) { t.Asked = true })
 	case s.Old != 0 && w.lost(s):
-		add("n", "ANOTHER OBJECT, made after the loss", func(t *clusterWalk) { t.Wait, t.Deleted, t.Old = false, false, 0 })
+		add("n", "ANOTHER OBJECT, made after the loss", func(t *clusterWalk) { t.Deleted, t.Old = false, 0 })
 	case s.Old != 0 && !s.Wait:
 		add("n", "ANOTHER OBJECT", func(t *clusterWalk) { t.Wait = true })
 	}
