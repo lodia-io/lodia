@@ -354,7 +354,7 @@ func TestATakeOverOfTheRequestCAsRotationOnlyLowersTheTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	pass(t, r, clock, cp)
-	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "; a rotation of the request CA that no CredentialRotation drives runs to its end") {
+	if c := certificatesReady(t, cp); c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "; a rotation of the request CA that no CredentialRotation drives runs to its end") {
 		t.Errorf("CertificatesReady is %s: %s, want the rotation that nothing drives named", c.Status, c.Message)
 	}
 	hurry := newRotation(t, cp, "hurry", 600, ofRequestCA)
@@ -813,7 +813,7 @@ func TestDeletingARequestCARotationsObjectAtAnyStageChangesNothing(t *testing.T)
 					return
 				}
 				reconcileOnce(t, r, cp)
-				if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "a rotation of the request CA that no CredentialRotation drives") {
+				if c := certificatesReady(t, cp); c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "a rotation of the request CA that no CredentialRotation drives") {
 					t.Errorf("CertificatesReady is %s: %s, want a rotation under way that nothing drives named", c.Status, c.Message)
 				}
 			}
@@ -828,7 +828,7 @@ func TestDeletingARequestCARotationsObjectAtAnyStageChangesNothing(t *testing.T)
 			if containsCert(d.bundle, old) || len(d.record) != 0 || !containsCert(d.bundle, fresh) || uidOn(t, d.secret) != o.UID {
 				t.Fatal("the rotation did not run to its end")
 			}
-			if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); strings.Contains(c.Message, "a rotation of the request CA") {
+			if c := certificatesReady(t, cp); strings.Contains(c.Message, "a rotation of the request CA") {
 				t.Errorf("CertificatesReady names a rotation after its end: %s", c.Message)
 			}
 			clock.SetTime(clock.Now().Add(time.Hour))

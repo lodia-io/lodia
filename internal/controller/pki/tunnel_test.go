@@ -92,7 +92,7 @@ func TestAGatewayControlPlaneGetsTheTunnelsSecrets(t *testing.T) {
 	cp := controlPlaneAt(t, "pki-tunnel-secrets", gatewayEndpoint())
 	publishGatewayEndpoint(t, cp)
 	reconcile(t, r, cp)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 
 	secrets := secretsOf(t, cp)
 	if want := len(secretTable(cp.Name)) + len(tunnelSecrets); len(secrets) != want {
@@ -202,14 +202,14 @@ func TestAGatewayEndpointWithoutItsTunnelStillWaits(t *testing.T) {
 		"inCluster":    hostPort(lodiav1alpha1.DefaultAdvertiseAddress, 6443),
 	}})
 	reconcile(t, r, cp)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint)
+	expectCertificatesReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint)
 	if secretsOf(t, cp)["dev-tunnel-serving"] != nil {
 		t.Error("dev-tunnel-serving issued without status.endpoint.tunnel")
 	}
 
 	publishGatewayEndpoint(t, cp)
 	reconcile(t, r, cp)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 	secrets = secretsOf(t, cp)
 	if secrets["dev-tunnel-serving"] == nil {
 		t.Error("dev-tunnel-serving not issued once status.endpoint.tunnel exists")
@@ -265,7 +265,7 @@ func TestTheTunnelsClientCertificateRenewsAtDaySixty(t *testing.T) {
 
 	now.SetTime(due)
 	reconcile(t, r, cp)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 	after, _ := resourceVersions(t, cp)
 	var changed []string
 	for _, name := range slices.Sorted(maps.Keys(after)) {
@@ -333,7 +333,7 @@ func TestATunnelCertificateOfAnotherProfileIsIssuedAgain(t *testing.T) {
 			}
 
 			reconcile(t, r, cp)
-			expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+			expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 			after := parseTLS(t, secretOf(t, cp, c.secret)).Cert
 			if after.SerialNumber.Cmp(stored.Cert.SerialNumber) == 0 {
 				t.Fatal("the certificate of another profile stayed")
@@ -362,7 +362,7 @@ func TestALostTunnelCAIsNeverReplaced(t *testing.T) {
 		}
 	}
 	reconcile(t, r, cp)
-	c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
+	c := certificatesReady(t, cp)
 	if c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonCAMissing || !strings.Contains(c.Message, "tunnel") {
 		t.Fatalf("CertificatesReady is %s %s: %s", c.Status, c.Reason, c.Message)
 	}
@@ -388,7 +388,7 @@ func TestALostTunnelCAIsNeverReplaced(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcile(t, r, cp)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonCAMissing)
+	expectCertificatesReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonCAMissing)
 	if !bytes.Equal(secretOf(t, cp, "dev-cakey-tunnel").Data[lodiav1alpha1.TLSPrivateKeyKey], []byte("not a key")) {
 		t.Error("the unreadable tunnel CA key was overwritten")
 	}
@@ -400,7 +400,7 @@ func TestALostTunnelCAIsNeverReplaced(t *testing.T) {
 	}
 	publishEndpoint(t, other)
 	reconcile(t, r, other)
-	expectCondition(t, other, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	expectCertificatesReady(t, other, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 }
 
 func TestALostClusterCALeavesTheTunnelsClientToItsOwnCA(t *testing.T) {
@@ -415,7 +415,7 @@ func TestALostClusterCALeavesTheTunnelsClientToItsOwnCA(t *testing.T) {
 		}
 	}
 	reconcile(t, r, cp)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonCAMissing)
+	expectCertificatesReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonCAMissing)
 	secrets := secretsOf(t, cp)
 	if secrets["dev-tunnel-client"] == nil {
 		t.Error("dev-tunnel-client, which the tunnel CA signs, was not written while the cluster CA is lost")

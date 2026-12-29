@@ -56,7 +56,7 @@ func TestAPredecessorsSecretsAreNeitherReadNorWritten(t *testing.T) {
 	}
 	r.Reader = apiReader
 	result := reconcile(t, r, successor)
-	c := condition(t, successor, lodiav1alpha1.ConditionCertificatesReady)
+	c := certificatesReady(t, successor)
 	if c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonSecretsControlledElsewhere || !strings.Contains(c.Message, "by ControlPlane dev (UID "+string(cp.UID)+")") {
 		t.Fatalf("CertificatesReady is %s %s: %s", c.Status, c.Reason, c.Message)
 	}
@@ -73,7 +73,7 @@ func TestAPredecessorsSecretsAreNeitherReadNorWritten(t *testing.T) {
 		}
 	}
 	reconcile(t, r, successor)
-	expectCondition(t, successor, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	expectCertificatesReady(t, successor, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 	fresh := secretsOf(t, successor)
 	for _, ca := range []string{"cluster", "client", "front-proxy", "etcd", "kubeconfig-requests"} {
 		name := "dev-cakey-" + ca
@@ -120,7 +120,7 @@ func TestASecretAnotherOwnerKeepsBlocksEveryWrite(t *testing.T) {
 
 			before := namespaceSecrets(t, cp.Namespace)
 			result := reconcile(t, r, cp)
-			got := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
+			got := certificatesReady(t, cp)
 			if got.Reason != lodiav1alpha1.ReasonSecretsControlledElsewhere || !strings.Contains(got.Message, c.secret+" is controlled by "+c.owner.Kind+" "+c.owner.Name) {
 				t.Fatalf("CertificatesReady is %s: %s", got.Reason, got.Message)
 			}
@@ -135,7 +135,7 @@ func TestASecretAnotherOwnerKeepsBlocksEveryWrite(t *testing.T) {
 				t.Fatal(err)
 			}
 			reconcile(t, r, cp)
-			expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+			expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 			if s := secretsOf(t, cp)[c.secret]; s == nil || !metav1.IsControlledBy(s, cp) {
 				t.Errorf("%s was not written again once the other owner's was gone", c.secret)
 			}
@@ -242,7 +242,7 @@ func TestANewTenantBesideAnOrphanedEtcdGenerationGetsItsCAs(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcile(t, r, cp)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 	secrets := secretsOf(t, cp)
 	for _, name := range []string{"dev-cakey-cluster", "dev-cakey-client", "dev-cakey-front-proxy", "dev-cakey-etcd", "dev-cakey-tunnel", "dev-sa-keys", "dev-encryption-config"} {
 		if secrets[name] == nil {
@@ -313,7 +313,7 @@ func TestASecretThatChangesBetweenTheListAndItsReadIsTakenAsItIsRead(t *testing.
 			taken = namespaceSecrets(t, cp.Namespace)
 		}}
 		_, err := attempt(t, r, cp)
-		if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonSecretsControlledElsewhere || !strings.Contains(c.Message, name+" is controlled by ConfigMap restore") {
+		if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonSecretsControlledElsewhere || !strings.Contains(c.Message, name+" is controlled by ConfigMap restore") {
 			t.Errorf("%s got another owner after it was listed, and CertificatesReady is %s: %s (the run returned %v)", name, c.Reason, c.Message, err)
 		}
 		if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(after, taken) {
@@ -389,7 +389,7 @@ func TestKeptGenerationsAreAdopted(t *testing.T) {
 	}
 	r.Client = failingApply{Client: controller, secret: "dev-etcd-backup-restore-1"}
 	reconcileFails(t, r, cp)
-	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonIssuing || c.Message != "not written yet: dev-etcd-backup-restore-1; apply Secret dev-etcd-backup-restore-1: the API server refused the apply" {
+	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonIssuing || c.Message != "not written yet: dev-etcd-backup-restore-1; apply Secret dev-etcd-backup-restore-1: the API server refused the apply" {
 		t.Fatalf("CertificatesReady is %s while generation 1 cannot be adopted: %s", c.Reason, c.Message)
 	}
 	r.Client = controller
@@ -442,7 +442,7 @@ func TestKeyMaterialPKICannotReadIsNeverReplaced(t *testing.T) {
 				t.Fatal(err)
 			}
 			reconcile(t, r, cp)
-			got := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
+			got := certificatesReady(t, cp)
 			if got.Reason != lodiav1alpha1.ReasonSecretUnreadable || !strings.Contains(got.Message, c.secret) {
 				t.Fatalf("CertificatesReady is %s: %s", got.Reason, got.Message)
 			}
@@ -486,7 +486,7 @@ func TestAFailedReadLeavesTheStatus(t *testing.T) {
 	}
 	r.Reader = apiReader
 	reconcile(t, r, cp)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonCAMissing)
+	expectCertificatesReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonCAMissing)
 }
 
 type failingRead struct {
@@ -547,7 +547,7 @@ func TestABlockedPassLeavesCertificatesNotAfterAsTheServerHoldsIt(t *testing.T) 
 	}
 
 	reconcileOnce(t, r, cp)
-	if got := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); got.Reason != lodiav1alpha1.ReasonSecretsControlledElsewhere {
+	if got := certificatesReady(t, cp); got.Reason != lodiav1alpha1.ReasonSecretsControlledElsewhere {
 		t.Fatalf("CertificatesReady is %s: %s", got.Reason, got.Message)
 	}
 	if fresh := freshControlPlane(t, cp).Status.CertificatesNotAfter; !fresh.Equal(notAfter) {

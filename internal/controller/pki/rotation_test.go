@@ -285,7 +285,7 @@ func TestAClientCARotationRunsFromStagingToCompleted(t *testing.T) {
 		t.Fatal("Prepared without distrustTime")
 	}
 	keepsApproval(lodiav1alpha1.ReasonPrepared)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 
 	clock.SetTime(time.Now().Add(14 * time.Minute))
 	reconcileOnce(t, r, cp)
@@ -554,7 +554,7 @@ func TestAHalfDonePromotionWhoseNewKeyIsLostIsFinishedFromTheStagedSecret(t *tes
 	if got := reductionOf(t, cp); got != stamp {
 		t.Errorf("the run that finished the promotion moved the bundle's stamp from %s to %s", stamp, got)
 	}
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 }
 
 func TestAPassThatFinishesAPromotionDeletesAKeySecretAnApplyCannotOverwriteFirst(t *testing.T) {
@@ -613,7 +613,7 @@ func TestAPassThatFinishesAPromotionDeletesAKeySecretAnApplyCannotOverwriteFirst
 					t.Errorf("the bundle holds %v without %s", subjects(after.bundle), name)
 				}
 			}
-			expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+			expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 		})
 	}
 }
@@ -957,7 +957,7 @@ func TestDeletingTheObjectAtAnyStageChangesNothing(t *testing.T) {
 					return
 				}
 				reconcileOnce(t, r, cp)
-				if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "no CredentialRotation drives") || strings.Contains(c.Message, "cut off") {
+				if c := certificatesReady(t, cp); c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "no CredentialRotation drives") || strings.Contains(c.Message, "cut off") {
 					t.Errorf("CertificatesReady is %s: %s, want a rotation under way that nothing drives named, and no node cut off", c.Status, c.Message)
 				}
 			}
@@ -1421,7 +1421,7 @@ func TestARevokingRotationNoObjectDrivesNamesTheHoldsStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	pass(t, r, clock, cp)
-	c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
+	c := certificatesReady(t, cp)
 	if c.Status != metav1.ConditionTrue || !strings.HasSuffix(c.Message, "; a rotation of the client CA that no CredentialRotation drives runs to its end, and then "+cutOff+holdFirst) {
 		t.Errorf("CertificatesReady is %s: %s, want the rotation that nothing drives, the nodes that are cut off, the hold's step and the page", c.Status, c.Message)
 	}
@@ -1478,7 +1478,7 @@ func TestAStagedSecretDeletedByHandMidPromotionLeavesTheOldSignersToTheOldCA(t *
 		t.Fatal(err)
 	}
 	pass(t, r, clock, cp)
-	c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
+	c := certificatesReady(t, cp)
 	if c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonIssuing || !strings.Contains(c.Message, "dev-kubelet-signer holds no usable signer") {
 		t.Errorf("CertificatesReady is %s %s: %s, want the signer of the old client CA unusable", c.Status, c.Reason, c.Message)
 	}
@@ -1496,7 +1496,7 @@ func TestAStagedSecretDeletedByHandMidPromotionLeavesTheOldSignersToTheOldCA(t *
 	if signer := readClientCAs(t, cp).signer; certs.Verify(signer, s.staged, clock.Now()) != nil {
 		t.Fatalf("dev-kubelet-signer holds %s, want a signer of the new client CA", signer.Subject.CommonName)
 	}
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 	clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
 	reconcileOnce(t, r, cp)
 	d := readClientCAs(t, cp)

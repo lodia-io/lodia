@@ -412,7 +412,7 @@ func TestATakeOverByAnObjectThatAsksOtherwiseIsRefused(t *testing.T) {
 	if message := readyMessage(t, revoke, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); !strings.HasSuffix(message, ": create another once CertificatesReady of ControlPlane dev is True and no longer names it, if the credential still has to be rotated then") {
 		t.Errorf("the object that asks otherwise says %q, want when another may be created", message)
 	}
-	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "a rotation of the client CA") {
+	if c := certificatesReady(t, cp); c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "a rotation of the client CA") {
 		t.Errorf("CertificatesReady is %s %q, want True with the rotation in it", c.Status, c.Message)
 	}
 	expectMarked(t, revoke)

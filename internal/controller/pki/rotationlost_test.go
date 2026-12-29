@@ -20,7 +20,7 @@ import (
 
 func expectCAMissing(t *testing.T, cp *lodiav1alpha1.ControlPlane, part string) {
 	t.Helper()
-	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonCAMissing || !strings.Contains(c.Message, part) {
+	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonCAMissing || !strings.Contains(c.Message, part) {
 		t.Errorf("CertificatesReady is %s: %q, want CAMissing naming %q", c.Reason, c.Message, part)
 	}
 }
@@ -89,7 +89,7 @@ func TestARotationReplacesALostClientCAKeyAndKeepsItsNodes(t *testing.T) {
 				t.Errorf("the rotation moved the bundle's stamp from %s to %s before the old CA left", before, got)
 			}
 			expectKubeconfigsUnder(t, cp, p.ca, clock.Now())
-			expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+			expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 
 			clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
@@ -164,7 +164,7 @@ func TestALostKeyBesideAnObjectThatReadsCompletingNamesTheCopyTakenThen(t *testi
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
 	putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: copied.Name, Labels: copied.Labels}, Type: copied.Type, Data: copied.Data})
 	reconcileOnce(t, r, cp)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
 }
 

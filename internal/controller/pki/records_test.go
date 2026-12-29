@@ -154,7 +154,7 @@ func TestAWriteThatAnothersCameBeforeChangesNothingOfItAndEndsTheRun(t *testing.
 			cp := controlPlane(t, fmt.Sprintf("records-overtaken-%d", i))
 			publishEndpoint(t, cp)
 			reconcile(t, r, cp)
-			whole, ready := secretOf(t, cp, c.secret), condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
+			whole, ready := secretOf(t, cp, c.secret), certificatesReady(t, cp)
 			c.before(t, cp)
 			var others *corev1.Secret
 			r.Client = beforeApply{failingApply{Client: controller, secret: c.refused}, func(s *corev1.Secret) error {
@@ -172,7 +172,7 @@ func TestAWriteThatAnothersCameBeforeChangesNothingOfItAndEndsTheRun(t *testing.
 			if secrets[c.unwritten] != nil {
 				t.Errorf("the run wrote %s after another's write had overtaken it", c.unwritten)
 			}
-			if now := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); *now != *ready {
+			if now := certificatesReady(t, cp); *now != *ready {
 				t.Errorf("CertificatesReady is %+v after a run that was overtaken, want %+v", now, ready)
 			}
 			r.Client = controller
@@ -216,7 +216,7 @@ func TestADenialWithTheCodeOfAnothersWriteIsAFailureThatCertificatesReadyShows(t
 				return nil
 			}}
 			reconcileFails(t, r, cp)
-			got := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
+			got := certificatesReady(t, cp)
 			if got.Status != metav1.ConditionFalse || got.Reason != lodiav1alpha1.ReasonIssuing || !strings.Contains(got.Message, denial) {
 				t.Errorf("CertificatesReady is %s %s: %s, want the denial", got.Status, got.Reason, got.Message)
 			}
