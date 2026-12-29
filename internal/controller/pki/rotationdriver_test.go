@@ -118,10 +118,17 @@ func TestAnObjectWaitsForTheRotationUnderWayAndStartsByItself(t *testing.T) {
 	if got := expectRotation(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared).Status.GraceEndTime; !got.Time.Equal(since.Add(30 * time.Minute)) {
 		t.Errorf("beside an object that waits with a grace of half an hour the grace under way ends at %s, want %s", got, since.Add(30*time.Minute))
 	}
+	const undriven = "a rotation of the client CA that no CredentialRotation drives"
+	if message := certificatesReady(t, cp).Message; strings.Contains(message, undriven) {
+		t.Errorf("while its object is there CertificatesReady says %q", message)
+	}
 	if err := k8s.Delete(t.Context(), first); err != nil {
 		t.Fatal(err)
 	}
 	reconcileOnce(t, r, cp)
+	if message := certificatesReady(t, cp).Message; !strings.Contains(message, undriven) {
+		t.Errorf("beside objects that wait alone CertificatesReady says %q, want %q in it", message, undriven)
+	}
 	expectWaits(third, "a rotation of the client CA is under way, which no CredentialRotation asks for, with a grace until "+stampOf(since.Add(30*time.Minute)))
 	clock.SetTime(since.Add(30 * time.Minute))
 	reconcileOnce(t, r, cp)
@@ -139,6 +146,31 @@ func TestAnObjectWaitsForTheRotationUnderWayAndStartsByItself(t *testing.T) {
 	}
 	expectRotation(t, second, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
 	expectMarked(t, second)
+}
+
+func TestARotationWhoseObjectIsDeletedIsToldWithTheCertificates(t *testing.T) {
+	for _, c := range []struct {
+		name, what string
+		change     func(*lodiav1alpha1.CredentialRotationSpec)
+	}{
+		{"client-ca", "the client CA", func(*lodiav1alpha1.CredentialRotationSpec) {}},
+		{"request-ca", "the request CA", ofRequestCA},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			cp, r, clock := rotatingTenant(t, "queue-deleted-"+c.name)
+			o := newRotation(t, cp, "rotate", 3600, c.change)
+			pass(t, r, clock, cp)
+			if err := k8s.Delete(t.Context(), o); err != nil {
+				t.Fatal(err)
+			}
+			pass(t, r, clock, cp)
+			want := "every certificate verifies and is valid beyond its renewal time; a rotation of " + c.what + " that no CredentialRotation drives runs to its end"
+			if message := certificatesReady(t, cp).Message; message != want {
+				t.Errorf("CertificatesReady says %q, want %q", message, want)
+			}
+		})
+	}
 }
 
 func TestAnObjectWhoseRestartIsOwedIsCompletedWithTheNextRotation(t *testing.T) {
@@ -326,6 +358,11 @@ func TestACompletedObjectIsLeftAsItIsAndNotNamedByTheNextRotation(t *testing.T) 
 	first := newRotation(t, cp, "first", 0)
 	ended(t, r, clock, cp, first)
 	done := freshRotation(t, first).ResourceVersion
+	paused := freshControlPlane(t, cp)
+	paused.Spec.Paused = new(true)
+	if err := r.Wait(t.Context(), paused); err != nil {
+		t.Fatal(err)
+	}
 	begun(t, r, clock, cp, newRotation(t, cp, "second", 0))
 	if got := freshRotation(t, first).ResourceVersion; got != done {
 		t.Errorf("the Completed object was written again, from version %s to %s", done, got)

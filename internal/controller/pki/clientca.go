@@ -244,7 +244,7 @@ func (r *Part) clientStands(t *tenant) standing {
 			case (left.own == nil || t.signerWithoutBundle) && !t.bundleStored() && revokes(o) && *graceOf(o) > 0:
 				return lodiav1alpha1.ReasonWaitingForCertificates, "Secret " + bundle + " is gone, and no node keeps its access for a grace without it: put it back, see " + lostKeys + ", or lower gracePeriodSeconds to 0, which cuts every node off at once"
 			case t.bundleStored() && !left.starts(t.told().client):
-				return lodiav1alpha1.ReasonRotationInProgress, t.clientQueue.turn(t.cp, left, "the client CA")
+				return lodiav1alpha1.ReasonRotationInProgress, t.clientQueue.turn(left, "the client CA")
 			case waited || t.bundleStored() && t.writeErr == nil:
 				return "", ""
 			}

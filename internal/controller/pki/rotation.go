@@ -130,7 +130,7 @@ type queue struct {
 func (r *Part) readQueue(ctx context.Context, t *tenant, rec record, credential lodiav1alpha1.RotationCredential, objects []lodiav1alpha1.CredentialRotation) (queue, error) {
 	q := queue{objects: of(objects, credential), unenforced: map[types.UID]string{}}
 	waits := func(o lodiav1alpha1.CredentialRotation) bool {
-		return !final(&o, t.cp) && !marked(&o) && !slices.Contains(rec.uids, o.UID)
+		return !final(&o, t.cp) && !marked(&o) && !rec.names(o)
 	}
 	if slices.ContainsFunc(q.objects, waits) {
 		// Listed live, since a rotation that has started cannot be undone.
@@ -154,7 +154,7 @@ func (r *Part) readQueue(ctx context.Context, t *tenant, rec record, credential 
 				continue
 			}
 			waiting = append(waiting, o)
-		case !final(o, t.cp) && slices.Contains(rec.uids, o.UID):
+		case !final(o, t.cp) && rec.names(*o):
 			named = append(named, o)
 		}
 	}
@@ -251,11 +251,11 @@ func (r *Part) reportQueue(ctx context.Context, t *tenant, q *queue, s standing)
 func (q *queue) verdict(cp *lodiav1alpha1.ControlPlane, s standing, o *lodiav1alpha1.CredentialRotation) (status *rotationStatus, mark bool) {
 	answer := func(reason, message string) *rotationStatus { return &rotationStatus{ready: waiting(reason, message)} }
 	switch copied := o.Annotations[lodiav1alpha1.DecidedUIDAnnotation]; {
-	case final(o, nil), predates(o, cp) && marked(o) && says(o, lodiav1alpha1.ReasonControlPlaneNotFound):
+	case final(o, nil):
 		return nil, false
 	case predates(o, cp):
 		return answer(lodiav1alpha1.ReasonControlPlaneNotFound, "ControlPlane "+cp.Name+" was created at "+rfc3339(cp.CreationTimestamp.Time)+", after this object, so this object rotates nothing: create another if a credential of this ControlPlane has to be rotated"), true
-	case slices.Contains(s.left.uids, o.UID):
+	case s.left.names(*o):
 		waits := s.waits()
 		if reason := waits.ready.Reason; says(o, lodiav1alpha1.ReasonCompleting) && (reason == lodiav1alpha1.ReasonPreparing || reason == lodiav1alpha1.ReasonPrepared) {
 			waits.ready = waiting(lodiav1alpha1.ReasonCompleting, "another rotation of "+s.what+" has started before every API server had restarted for this one, and this object is Completed together with that")
@@ -277,24 +277,20 @@ func (q *queue) verdict(cp *lodiav1alpha1.ControlPlane, s standing, o *lodiav1al
 }
 
 // turn is what an object says that waits for the end of the rotation under way.
-func (q *queue) turn(cp *lodiav1alpha1.ControlPlane, rec record, what string) string {
+func (q *queue) turn(rec record, what string) string {
 	message := "a rotation of " + what + " is under way, which no CredentialRotation asks for"
-	if i := slices.IndexFunc(q.objects, func(o lodiav1alpha1.CredentialRotation) bool {
-		return slices.Contains(rec.uids, o.UID) && !final(&o, cp)
-	}); i >= 0 {
+	if i := slices.IndexFunc(q.objects, rec.names); i >= 0 {
 		message = "CredentialRotation " + q.objects[i].Name + " is rotating " + what
 	}
-	if len(rec.replaced) > 0 && rec.grace != nil && !rec.since.IsZero() {
+	if !rec.since.IsZero() {
 		message += ", with a grace until " + rfc3339(rec.graceEnd())
 	}
 	return message + "; the rotation for this object starts by itself after that"
 }
 
 // unattended says whether the rotation under way has no object that is left.
-func (q *queue) unattended(cp *lodiav1alpha1.ControlPlane, rec record) bool {
-	return len(rec.replaced) > 0 && len(rec.uids) > 0 && !slices.ContainsFunc(q.objects, func(o lodiav1alpha1.CredentialRotation) bool {
-		return slices.Contains(rec.uids, o.UID) && !final(&o, cp)
-	})
+func (q *queue) unattended(rec record) bool {
+	return len(rec.replaced) > 0 && len(rec.uids) > 0 && !slices.ContainsFunc(q.objects, rec.names)
 }
 
 func (t *tenant) certificatesSay() string {
@@ -357,8 +353,7 @@ func (r *Part) waitRotations(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 func (r *Part) Untold(ctx context.Context, key client.ObjectKey) ([]lodiav1alpha1.CredentialRotation, error) {
 	objects, err := rotationsIn(ctx, r.Client, key.Namespace, key.Name)
 	return slices.DeleteFunc(objects, func(o lodiav1alpha1.CredentialRotation) bool {
-		ready := meta.FindStatusCondition(o.Status.Conditions, lodiav1alpha1.ConditionReady)
-		return final(&o, nil) || ready != nil && ready.Reason == lodiav1alpha1.ReasonControlPlaneNotFound
+		return final(&o, nil) || says(&o, lodiav1alpha1.ReasonControlPlaneNotFound)
 	}), err
 }
 
@@ -369,13 +364,13 @@ func (r *Part) Tell(ctx context.Context, key client.ObjectKey, untold []lodiav1a
 
 func (t *tenant) rotationNote() string {
 	note := ""
-	if left := t.clientRecord(); t.clientQueue.unattended(t.cp, left) {
+	if left := t.clientRecord(); t.clientQueue.unattended(left) {
 		note = "; a rotation of the client CA that no CredentialRotation drives runs to its end"
 		if left.revoke {
 			note += ", and then " + cutOff + holdFirst
 		}
 	}
-	if t.requestQueue.unattended(t.cp, t.requestRecord()) {
+	if t.requestQueue.unattended(t.requestRecord()) {
 		note += "; a rotation of the request CA that no CredentialRotation drives runs to its end"
 	}
 	return note

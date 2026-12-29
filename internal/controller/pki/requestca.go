@@ -67,7 +67,7 @@ func (r *Part) requestStands(t *tenant) standing {
 		stalled: func(*lodiav1alpha1.CredentialRotation) (string, string) {
 			switch {
 			case t.bundleStored() && !left.starts(t.told().requests):
-				return lodiav1alpha1.ReasonRotationInProgress, t.requestQueue.turn(t.cp, left, "the request CA")
+				return lodiav1alpha1.ReasonRotationInProgress, t.requestQueue.turn(left, "the request CA")
 			case t.bundleStored() && t.writeErr == nil:
 				return "", ""
 			}

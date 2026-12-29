@@ -133,6 +133,27 @@ func TestAGraceOnlyFallsAndOnlyWhileTheRotationIsUnderWay(t *testing.T) {
 	}
 }
 
+func TestTheGraceThatObjectsAskForTogether(t *testing.T) {
+	const day int64 = 24 * 60 * 60
+	keep := &lodiav1alpha1.CredentialRotation{Spec: lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialClientCA}}
+	revoke := &lodiav1alpha1.CredentialRotation{Spec: lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialClientCA, KubeletCertificates: lodiav1alpha1.KubeletCertificatesRevoke}}
+	twoDays := revoke.DeepCopy()
+	twoDays.Spec.GracePeriodSeconds = new(2 * day)
+	for _, c := range []struct {
+		name    string
+		objects []*lodiav1alpha1.CredentialRotation
+		want    int64
+	}{
+		{"a Revoke of two days beside a Keep", []*lodiav1alpha1.CredentialRotation{keep, twoDays}, 2 * day},
+		{"a Revoke of two days beside one that names no grace", []*lodiav1alpha1.CredentialRotation{revoke, twoDays}, 25 * 60 * 60},
+	} {
+		q := queue{}
+		if q.ask(nil, c.objects); !q.wish.revoke || *q.wish.grace != c.want || *q.lowest != c.want {
+			t.Errorf("%s: Revoke is %t, the grace %ds and %ds of the rotation under way, want %ds", c.name, q.wish.revoke, *q.wish.grace, *q.lowest, c.want)
+		}
+	}
+}
+
 func TestWhatIsLostStartsARotationOnlyForAnObjectMadeAfterIt(t *testing.T) {
 	cas, records := rotatedCAs(t, 1)
 	there := record{authority: records[0]}

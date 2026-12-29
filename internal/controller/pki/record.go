@@ -5,6 +5,7 @@ package pki
 
 import (
 	"crypto/x509"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -99,6 +100,10 @@ type wish struct {
 	revoke bool
 	// anew says that one of them was made after the CA was lost, as far as Lodia can tell, and anewAtOnce that one of those is a Revoke of 0.
 	anew, anewAtOnce bool
+}
+
+func (rec record) names(o lodiav1alpha1.CredentialRotation) bool {
+	return slices.Contains(rec.uids, o.UID)
 }
 
 func (rec record) graceEnd() time.Time {
