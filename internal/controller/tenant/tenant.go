@@ -98,7 +98,7 @@ func tenantReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 			return lodiav1alpha1.ComponentStatus{Version: component.Version}
 		}
 		c.Status.Components = &lodiav1alpha1.ComponentsStatus{
-			APIServer:         lodiav1alpha1.APIServerStatus{ComponentStatus: version(components.APIServer.ComponentStatus), ClientTrustReductionTime: components.APIServer.ClientTrustReductionTime.DeepCopy()},
+			APIServer:         lodiav1alpha1.ComponentStatus{Version: components.APIServer.Version, RestartTime: components.APIServer.RestartTime.DeepCopy()},
 			ControllerManager: version(components.ControllerManager),
 			Scheduler:         version(components.Scheduler),
 		}
@@ -189,7 +189,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	}
 	access, look, refused, unanswered := r.access(ctx, cp, tenant, kubeconfig, trust)
 	// Before the addons, since Health and the components' credentials wait for AccessReady, and a rotation for the stamp.
-	err = r.applyStatus(ctx, cp, stored, lodiav1alpha1.AddonsStatus{ClientTrustReductionTime: look.stamp}, access)
+	err = r.applyStatus(ctx, cp, stored, lodiav1alpha1.AddonsStatus{TrustTime: look.stamp}, access)
 	// The addons are not Applying where the access got no answer, since that says that an apply of theirs has stopped half-way.
 	// The builder ends it with a release at once, outside the window and without a slot.
 	switch {
@@ -675,8 +675,8 @@ func (r *Reconciler) applyStatus(ctx context.Context, cp, stored *lodiav1alpha1.
 		if addons.Endpoint != (lodiav1alpha1.EndpointStatus{}) {
 			next.Status.Addons.Endpoint = addons.Endpoint
 		}
-		if addons.ClientTrustReductionTime != nil {
-			next.Status.Addons.ClientTrustReductionTime = addons.ClientTrustReductionTime
+		if addons.TrustTime != nil {
+			next.Status.Addons.TrustTime = addons.TrustTime
 		}
 	})
 	if err != nil {

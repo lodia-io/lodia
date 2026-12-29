@@ -61,7 +61,7 @@ A change of mind changes the file, and git keeps the old text.
 - [who-is-trusted](who-is-trusted.md) — the platform is trusted, and a tenant's administrator is not.
 - [a-ca-for-each-purpose](a-ca-for-each-purpose.md) — so that a routine rotation touches no node.
 - [staged-credential-rotation](staged-credential-rotation.md) — a new CA is trusted before it signs, and the old one leaves last.
-- [trust-ends-with-a-restart](trust-ends-with-a-restart.md) — why the API server restarts when a certificate leaves its client bundle.
+- [trust-ends-with-a-restart](trust-ends-with-a-restart.md) — how a changed Secret restarts a component, and old trust ends.
 - [rotations-run-from-secrets](rotations-run-from-secrets.md) — what a `CredentialRotation` asks stands in PKI's Secrets, so deleting it stops nothing.
 - [lost-keys-are-put-back](lost-keys-are-put-back.md) — a lost key is reported and put back, not made again.
 - [tokens-signed-by-a-sidecar](tokens-signed-by-a-sidecar.md) — `lodia-signer` signs ServiceAccount tokens, so a new key needs no restart.

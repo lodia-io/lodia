@@ -1,38 +1,51 @@
-# A certificate that leaves the client bundle loses its trust only with a restart
+# One time restarts a component for a Secret, and trust in what left the client bundle ends with it
 
 Decided 2026-12-10.
 
 ## Decision
 
-When [the builder](one-controller-builds-a-control-plane.md) takes a certificate that still counts out of `<cp>-client-ca`, three things happen, in this order:
+[The builder](one-controller-builds-a-control-plane.md) puts a time on each Secret that a component has to restart for, as the annotation `lodia.io/restart-time`, in the same write as the content:
 
-1. The write that takes it out also puts its time on that Secret, as the annotation `lodia.io/client-trust-reduction-time`.
-2. The builder copies that time into the API server's pod template, which restarts every replica: at once, [outside the window](upgrades-and-maintenance-windows.md), and also on a tenant that waits for a release.
-   It comes later while `CertificatesReady` is not True, an `Etcd` that was deleted has not served again, the tenant is paused, or the waiting release does not run its version.
-   Beside that, another owner delays it only by keeping the API server's Deployment or a file that its pods mount.
-   A refused write of the Deployment does not delay it: the time then goes into the stored one by itself, unless that is refused, too.
-   A write of the Deployment that gets no answer does delay it.
-   A refused write of a file does not, unless the pods mount that file and it is missing.
-3. Once no older pod is left and five minutes have passed since that time, Tenant writes the bundle into the tenant's copy of it.
-   That is `client-ca-file` in the ConfigMap `kube-system/extension-apiserver-authentication`.
-   Tenant waits while an edit of `spec` is not taken up, such as one whose file is refused, and the rotation with it.
+| Secret | It gets a new time | What restarts |
+|---|---|---|
+| `<cp>-client-ca` | when a certificate that still counts leaves it | the API server |
+| `<cp>-etcd-ca` | with every change | the API server |
+| `<cp>-konnectivity-server` | with every change | the API server, where konnectivity is older than v0.37.3 |
+| `<cp>-ca-bundle` | with every change | the controller manager |
 
-Tenant then reports that time in `status.addons.clientTrustReductionTime`, and a rotation is `Completed` once it is the one on the Secret.
+A new time is later than each that the ControlPlane's Secrets and pod templates carry.
+
+The builder copies the newest time of a component's Secrets into its pod template.
+That restarts every replica at once, also outside the window and while a release waits.
+What can still delay it stands in [upgrades-and-maintenance-windows](upgrades-and-maintenance-windows.md#consequences).
+
+`status.components.<component>.restartTime` has the time once no older pod is left.
+
+For the client CA bundle one more step follows, five minutes after its time at the earliest: Tenant writes the bundle into the tenant's copy of it.
+That is `client-ca-file` in the ConfigMap `kube-system/extension-apiserver-authentication`.
+Tenant waits while an edit of `spec` is not taken up, such as one whose file is refused, and the rotation with it.
+Tenant then reports the bundle's time in `status.addons.trustTime`, and a rotation is `Completed` once it is the one on the Secret.
 
 ## Why
 
-- The API server loads a changed bundle by itself, and refuses the next request.
+- A component reads the other three only when it starts.
+- The API server loads a changed client CA bundle by itself, and refuses the next request.
   But it checks a certificate only when a request begins ([x509.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/authentication/request/x509/x509.go#L147-L203)), and a `watch` or an `exec` runs on until the replica that serves it stops.
 - The tenant's extension API servers learn from that ConfigMap whom to trust.
   kube-apiserver only adds to it, and drops nothing but what has expired ([cluster_authentication_trust_controller.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/controlplane/controller/clusterauthenticationtrust/cluster_authentication_trust_controller.go#L382-L446)).
   So an old CA would stay trusted there for years, and a replica with the old bundle would put it back.
+- Two replicas of Lodia can have clocks that differ.
+  A time behind the last one would restart nothing, and the restart before it would pass for the one that is asked for.
 
 ## Rejected
 
-- **A hash of the bundle in the pod template**, as for other files: the API server would restart for every routine renewal, too.
+- **A hash of the Secret in the pod template**, as for a ConfigMap: of two nobody can tell the newer, so no status could say that a restart is over.
+  The client CA bundle's would also restart the API server for every routine renewal.
 
 ## Consequences
 
+- A pod template never takes an earlier time.
+  So a copy of the client CA bundle that is put back restarts the API server only where a certificate that still counts then leaves it.
 - **What counts is a root, expired or not, and any other certificate that has not expired.**
   A request CA that was replaced more than a day ago does not count, since nothing that it signed is valid any more.
   So the routine renewal of a kubelet signer or of the request CA restarts nothing.
@@ -47,7 +60,7 @@ Tenant then reports that time in `status.addons.clientTrustReductionTime`, and a
 
 ## Code
 
-- `internal/controller/pki/secrets.go` — `reduction`, what counts, held by `trustreduction_test.go`.
-- `internal/controller/workloads/workloads.go` — `trustReduction`, the restart, held by `clienttrust_test.go`.
+- `internal/controller/pki/secrets.go` — `timed`, the Secrets, and `restartTime` and `reduces`, when each gets a new one, held by `trustreduction_test.go`.
+- `internal/controller/workloads/render.go` — `restartsFor`, who restarts for which, and `restartTimes` in `workloads.go`, the restart, held by `clienttrust_test.go`.
 - `internal/controller/tenant/trust.go` — the tenant's ConfigMap, held by `trust_test.go`.
 - `internal/controller/pki/rotation.go` — `tenantFollows`, the end of a rotation, held by `rotation_internal_test.go`.

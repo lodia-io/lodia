@@ -816,7 +816,7 @@ func TestProgressingOrderWithMaintenance(t *testing.T) {
 		{"TimeZoneUnsupported before Maintaining", held(inSlot, grantedB, inWindow("12:00", "13:00", "Mars/Olympus_Mons")), lodiav1alpha1.ReasonTimeZoneUnsupported},
 		{"Maintaining before a preflight", held(inSlot, grantedB, func(f *facts) {
 			f.cp.Status.Target.Version = "v1.36.6"
-			for _, c := range []*lodiav1alpha1.ComponentStatus{&f.cp.Status.Components.APIServer.ComponentStatus, &f.cp.Status.Components.ControllerManager, &f.cp.Status.Components.Scheduler} {
+			for _, c := range []*lodiav1alpha1.ComponentStatus{&f.cp.Status.Components.APIServer, &f.cp.Status.Components.ControllerManager, &f.cp.Status.Components.Scheduler} {
 				c.Version = "v1.36.6"
 			}
 			f.cp.Status.Addons.Version = "v1.36.6"
@@ -824,7 +824,7 @@ func TestProgressingOrderWithMaintenance(t *testing.T) {
 		}), lodiav1alpha1.ReasonMaintaining},
 		{"the same preflight out of a slot", held(running(revisionA), func(f *facts) {
 			f.cp.Status.Target.Version = "v1.36.6"
-			for _, c := range []*lodiav1alpha1.ComponentStatus{&f.cp.Status.Components.APIServer.ComponentStatus, &f.cp.Status.Components.ControllerManager, &f.cp.Status.Components.Scheduler} {
+			for _, c := range []*lodiav1alpha1.ComponentStatus{&f.cp.Status.Components.APIServer, &f.cp.Status.Components.ControllerManager, &f.cp.Status.Components.Scheduler} {
 				c.Version = "v1.36.6"
 			}
 			f.cp.Status.Addons.Version = "v1.36.6"
@@ -995,7 +995,7 @@ func TestAddonsNeverAppliedInFullSayNothingOfAnOperatorRevision(t *testing.T) {
 		}
 		return c.Reason + ": " + c.Message
 	}
-	none, stamped := progressing(nil), progressing(&lodiav1alpha1.AddonsStatus{ClientTrustReductionTime: &metav1.Time{Time: present}})
+	none, stamped := progressing(nil), progressing(&lodiav1alpha1.AddonsStatus{TrustTime: &metav1.Time{Time: present}})
 	if stamped != none || !strings.Contains(none, "the addons (no version)") {
 		t.Errorf("Progressing says %q once status.addons has a loss of client trust alone, want what it says without one, %q", stamped, none)
 	}
@@ -1219,7 +1219,7 @@ func TestRuleTwoKeepsTheSlotSettling(t *testing.T) {
 	tenSecondsAgo := present.Add(-10 * time.Second)
 	outside := func(f *facts) {
 		f.cp.Spec.Version, f.cp.Status.Target.Version, f.cp.Status.Target.OperatorRevision = "v1.34.9", "v1.34.9", revisionB
-		for _, c := range []*lodiav1alpha1.ComponentStatus{&f.cp.Status.Components.APIServer.ComponentStatus, &f.cp.Status.Components.ControllerManager, &f.cp.Status.Components.Scheduler} {
+		for _, c := range []*lodiav1alpha1.ComponentStatus{&f.cp.Status.Components.APIServer, &f.cp.Status.Components.ControllerManager, &f.cp.Status.Components.Scheduler} {
 			c.Version = "v1.34.9"
 		}
 		f.cp.Status.Addons.Version = "v1.34.9"

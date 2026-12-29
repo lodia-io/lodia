@@ -45,10 +45,8 @@ type Answer struct {
 	EtcdGeneration int
 	// ClusterCAIssued is zero while the CA's key is not there or cannot be read.
 	ClusterCAIssued time.Time
-	// Hashes are of the data of each Secret but the etcd generations', by its name.
-	Hashes map[string]string
-	// ClientTrustReductionTime is the client CA bundle's, and nil without one.
-	ClientTrustReductionTime *metav1.Time
+	// RestartTimes are of the Secrets for which a component restarts, as far as they are there, and zero for one without a time.
+	RestartTimes map[lodiav1alpha1.Secret]time.Time
 	// ServiceAccountKeys are the public ones, and KeysUnloaded says why there are none.
 	// It is empty, too, while no Secret holds any.
 	ServiceAccountKeys []sakeys.Key
@@ -119,8 +117,8 @@ func reads(cp *lodiav1alpha1.ControlPlane, endpoint lodiav1alpha1.EndpointStatus
 		APIServer: lodiav1alpha1.HostPort{Host: endpoint.APIServer.Host}, Konnectivity: lodiav1alpha1.HostPort{Host: endpoint.Konnectivity.Host},
 		InCluster: lodiav1alpha1.HostPort{Host: endpoint.InCluster.Host}, Tunnel: lodiav1alpha1.HostPort{Host: endpoint.Tunnel.Host},
 	}
-	if addons := cp.Status.Addons; addons != nil && addons.ClientTrustReductionTime != nil {
-		c.Status.Addons = &lodiav1alpha1.AddonsStatus{ClientTrustReductionTime: addons.ClientTrustReductionTime.DeepCopy()}
+	if addons := cp.Status.Addons; addons != nil && addons.TrustTime != nil {
+		c.Status.Addons = &lodiav1alpha1.AddonsStatus{TrustTime: addons.TrustTime.DeepCopy()}
 	}
 	c.Status.Restore = cp.Status.Restore
 	return c
@@ -129,12 +127,13 @@ func reads(cp *lodiav1alpha1.ControlPlane, endpoint lodiav1alpha1.EndpointStatus
 // Answer has a run write what is missing or due, for the hosts of endpoint, which may have none yet.
 // While nothing that the last run went by has changed, and no time has come, it gives the last answer instead
 // (docs/decisions/one-controller-builds-a-control-plane.md).
-// The secrets are those with cp's label, as the cache has them.
-func (r *Part) Answer(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpoint lodiav1alpha1.EndpointStatus, secrets []metav1.PartialObjectMetadata, memory *Memory) *Answered {
+// The secrets are those with cp's label, as the cache has them, and templateTime is the newest contract.RestartTime of its Deployments.
+func (r *Part) Answer(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpoint lodiav1alpha1.EndpointStatus, secrets []metav1.PartialObjectMetadata, templateTime time.Time, memory *Memory) *Answered {
 	// Everything in the run is issued and verified at this one time.
 	// It is the wall clock's, since that can be set back.
 	now := r.Clock.Now().Round(0)
 	t := newTenant(reads(cp, endpoint), now)
+	t.templateTime = templateTime
 	objects, err := rotationsIn(ctx, r.Client, cp.Namespace, cp.Name)
 	if err != nil {
 		return &Answered{Err: err, Answer: memory.answer}
@@ -180,18 +179,13 @@ func (t *tenant) answer(certificates metav1.Condition) *Answer {
 		// A Secret that somebody puts back without Lodia's label brings no event.
 		t.wakeAt(t.now.Add(time.Minute))
 	}
-	out := &Answer{Generation: t.cp.Generation, Certificates: certificates, EtcdGeneration: t.completeEtcdGeneration(), Hashes: map[string]string{}}
+	out := &Answer{Generation: t.cp.Generation, Certificates: certificates, EtcdGeneration: t.completeEtcdGeneration(), RestartTimes: map[lodiav1alpha1.Secret]time.Time{}}
 	if ca := readCA(t.existing[t.name("cakey-"+clusterCA)]); ca != nil {
 		out.ClusterCAIssued = ca.Cert.NotBefore.Add(certs.Backdate)
 	}
-	for name, s := range t.existing {
-		if _, _, ok := contract.ParseEtcdCertificateSecretName(t.cp.Name, name); !ok {
-			out.Hashes[name] = dataHash(s.Data)
-		}
-	}
-	if bundle := t.existing[t.secret(lodiav1alpha1.ClientCASecret)]; bundle != nil {
-		if at, err := time.Parse(time.RFC3339, bundle.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation]); err == nil {
-			out.ClientTrustReductionTime = &metav1.Time{Time: at}
+	for _, s := range timed {
+		if stored := t.existing[t.secret(s)]; stored != nil {
+			out.RestartTimes[s] = contract.RestartTime(stored.Annotations)
 		}
 	}
 	out.ServiceAccountKeys, out.KeysUnloaded = t.serviceAccountKeys()

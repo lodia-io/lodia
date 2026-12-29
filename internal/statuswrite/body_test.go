@@ -124,10 +124,10 @@ func TestTheRequestOfAWriteIsTheOneInTestdata(t *testing.T) {
 	bodyIs(t, sent(t, cp, func(next *lodiav1alpha1.ControlPlane) {
 		meta.SetStatusCondition(&next.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonUnavailable, ObservedGeneration: 3, LastTransitionTime: later})
 		next.Status.Endpoint = lodiav1alpha1.EndpointStatus{}
-		next.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: lodiav1alpha1.ComponentStatus{
+		next.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.ComponentStatus{
 			RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(0)), ReadyReplicas: new(int32(0))},
 			Version:      "v1.38.0",
-		}}}
+		}}
 	}), "testdata/controlplane.json")
 
 	backup := &lodiav1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Name: "dev-1", Namespace: "team-a", UID: uuid.NewUUID(), ResourceVersion: "41"}}

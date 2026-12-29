@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"maps"
 	"math/big"
 	"slices"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -27,7 +29,22 @@ import (
 
 func reductionOf(t *testing.T, cp *lodiav1alpha1.ControlPlane) string {
 	t.Helper()
-	return secretOf(t, cp, "dev-client-ca").Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation]
+	return secretOf(t, cp, "dev-client-ca").Annotations[lodiav1alpha1.RestartTimeAnnotation]
+}
+
+func restartTimesOf(t *testing.T, cp *lodiav1alpha1.ControlPlane) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for name, s := range secretsOf(t, cp) {
+		if at, ok := s.Annotations[lodiav1alpha1.RestartTimeAnnotation]; ok {
+			out[name] = at
+		}
+	}
+	return out
+}
+
+func allRestartingAt(at time.Time) map[string]string {
+	return map[string]string{"dev-client-ca": stampOf(at), "dev-etcd-ca": stampOf(at), "dev-ca-bundle": stampOf(at), "dev-konnectivity-server": stampOf(at)}
 }
 
 func stampOf(at time.Time) string {
@@ -36,7 +53,7 @@ func stampOf(at time.Time) string {
 
 func reportTrustLost(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
-	applyStatusAs(t, cp, "test/tenant", map[string]any{"addons": map[string]any{"clientTrustReductionTime": reductionOf(t, cp)}})
+	applyStatusAs(t, cp, "test/tenant", map[string]any{"addons": map[string]any{"trustTime": reductionOf(t, cp)}})
 }
 
 func applyStatusAs(t *testing.T, cp *lodiav1alpha1.ControlPlane, manager string, status map[string]any) {
@@ -62,7 +79,7 @@ func stampedTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane,
 	publishEndpoint(t, cp)
 	reconcile(t, r, cp)
 	if got := reductionOf(t, cp); got != stampOf(start) {
-		t.Fatalf("the tenant's first bundle carries %s %q, want the time of its run, %s", lodiav1alpha1.ClientTrustReductionTimeAnnotation, got, stampOf(start))
+		t.Fatalf("the tenant's first bundle carries %s %q, want the time of its run, %s", lodiav1alpha1.RestartTimeAnnotation, got, stampOf(start))
 	}
 	return cp, r, now, start
 }
@@ -76,13 +93,55 @@ func storeBundle(t *testing.T, cp *lodiav1alpha1.ControlPlane, list ...*x509.Cer
 	}
 }
 
-func TestATenantsFirstBundleIsStampedAndAPassThatChangesNothingKeepsItsStamp(t *testing.T) {
+func TestATenantsFirstSecretsAreStampedAndAPassThatChangesNothingKeepsTheirStamps(t *testing.T) {
 	cp, r, now, start := stampedTenant(t, "trust-first")
-	version := secretOf(t, cp, "dev-client-ca").ResourceVersion
+	if got, want := restartTimesOf(t, cp), allRestartingAt(start); !maps.Equal(got, want) {
+		t.Errorf("a new tenant has the stamps %v, want %v", got, want)
+	}
+	versions, _ := resourceVersions(t, cp)
 	now.SetTime(start.Add(time.Minute))
 	reconcileOnce(t, r, cp)
-	if s := secretOf(t, cp, "dev-client-ca"); s.ResourceVersion != version || reductionOf(t, cp) != stampOf(start) {
-		t.Errorf("a run that changes nothing left the bundle at resourceVersion %s with %q, want %s with %q", s.ResourceVersion, reductionOf(t, cp), version, stampOf(start))
+	if after, _ := resourceVersions(t, cp); !maps.Equal(after, versions) {
+		t.Errorf("a run that changes nothing took the Secrets from %v to %v", versions, after)
+	}
+}
+
+func TestAChangeOfWhatIsReadOnlyAtAStartMovesItsStampAlone(t *testing.T) {
+	broken := func(names ...string) func(*testing.T, *lodiav1alpha1.ControlPlane) {
+		return func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			for _, name := range names {
+				updateSecret(t, cp, name, func(s *corev1.Secret) {
+					for key := range s.Data {
+						s.Data[key] = []byte("nothing that parses")
+					}
+				})
+			}
+		}
+	}
+	for i, c := range []struct {
+		name   string
+		change func(*testing.T, *lodiav1alpha1.ControlPlane)
+		moved  []string
+	}{
+		{"the etcd CA bundle's content", broken("dev-etcd-ca"), []string{"dev-etcd-ca"}},
+		{"the cluster CA bundle's content", broken("dev-ca-bundle"), []string{"dev-ca-bundle"}},
+		{"konnectivity-server's certificate", broken("dev-konnectivity-server"), []string{"dev-konnectivity-server"}},
+		{"all three in one run", broken("dev-etcd-ca", "dev-ca-bundle", "dev-konnectivity-server"), []string{"dev-etcd-ca", "dev-ca-bundle", "dev-konnectivity-server"}},
+		{"what every component reloads", broken("dev-apiserver-serving", "dev-front-proxy-client", "dev-scheduler-kubeconfig"), nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cp, r, now, start := stampedTenant(t, "trust-content-"+strconv.Itoa(i))
+			c.change(t, cp)
+			now.SetTime(start.Add(time.Minute))
+			reconcileOnce(t, r, cp)
+			want := allRestartingAt(start)
+			for _, name := range c.moved {
+				want[name] = stampOf(start.Add(time.Minute))
+			}
+			if got := restartTimesOf(t, cp); !maps.Equal(got, want) {
+				t.Errorf("after a change of %s the stamps are %v, want %v", c.name, got, want)
+			}
+		})
 	}
 }
 
@@ -174,7 +233,7 @@ func TestOnlyACertificateLeavingTheBundleUnexpiredOrSelfIssuedMovesItsStamp(t *t
 	}
 }
 
-func TestNoCertificateJoiningTheBundleMovesItsStamp(t *testing.T) {
+func TestARenewalMovesTheStampOfKonnectivityServersCertificateAlone(t *testing.T) {
 	cp, r, now, start := stampedTenant(t, "trust-joining")
 	before := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)
 	now.SetTime(start.Add(41 * time.Minute))
@@ -185,8 +244,10 @@ func TestNoCertificateJoiningTheBundleMovesItsStamp(t *testing.T) {
 	if len(after) != len(before)+2 {
 		t.Fatalf("the bundle holds %v after a renewal, want %v with the new signer and request CA", subjects(after), subjects(before))
 	}
-	if got := reductionOf(t, cp); got != stampOf(start) {
-		t.Errorf("a bundle that a renewal grew carries %q, want %q", got, stampOf(start))
+	want := allRestartingAt(start)
+	want["dev-konnectivity-server"] = stampOf(start.Add(41 * time.Minute))
+	if got := restartTimesOf(t, cp); !maps.Equal(got, want) {
+		t.Errorf("after a renewal the stamps are %v, want %v", got, want)
 	}
 }
 
@@ -197,14 +258,7 @@ func TestABundleWrittenAgainOrWithoutItsStampIsStamped(t *testing.T) {
 	}{
 		{"a bundle put back without the annotation", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			s := secretOf(t, cp, "dev-client-ca")
-			delete(s.Annotations, lodiav1alpha1.ClientTrustReductionTimeAnnotation)
-			if err := k8s.Update(t.Context(), s); err != nil {
-				t.Fatal(err)
-			}
-		}},
-		{"a bundle whose annotation is no time", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			s := secretOf(t, cp, "dev-client-ca")
-			s.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation] = "yesterday"
+			delete(s.Annotations, lodiav1alpha1.RestartTimeAnnotation)
 			if err := k8s.Update(t.Context(), s); err != nil {
 				t.Fatal(err)
 			}
@@ -255,26 +309,29 @@ func TestAStampSurvivesARestartAndAFailedWriteOfTheBundle(t *testing.T) {
 	}
 }
 
-func TestAStampMovesPastTheStoredOne(t *testing.T) {
+func TestAStampMovesPastEachThatAComponentMayHaveRestartedFor(t *testing.T) {
+	none := func(time.Time) time.Time { return time.Time{} }
+	ahead := func(start time.Time) time.Time { return start.Add(time.Hour) }
 	for _, c := range []struct {
-		name   string
-		stored func(time.Time) string
-		want   time.Duration
+		name     string
+		secret   string
+		stored   func(time.Time) string
+		template func(time.Time) time.Time
+		want     time.Duration
 	}{
-		{"a stored stamp ahead of the clock", func(start time.Time) string { return stampOf(start.Add(time.Hour)) }, time.Hour + time.Second},
-		{"a stored stamp that is no time", func(time.Time) string { return "yesterday" }, time.Minute},
+		{"a stored stamp ahead of the clock", "dev-client-ca", func(start time.Time) string { return stampOf(ahead(start)) }, none, time.Hour + time.Second},
+		{"another Secret's stamp ahead of the clock", "dev-ca-bundle", func(start time.Time) string { return stampOf(ahead(start)) }, none, time.Hour + time.Second},
+		{"a template's stamp ahead of the clock", "dev-client-ca", stampOf, ahead, time.Hour + time.Second},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			cp, r, now, start := stampedTenant(t, "trust-"+strings.ReplaceAll(c.name, " ", "-"))
+			cp, r, now, start := stampedTenant(t, "trust-"+strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(c.name, "'", ""), " ", "-")))
 			stored := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)
-			s := secretOf(t, cp, "dev-client-ca")
-			s.Data = map[string][]byte{lodiav1alpha1.CACertKey: mustBundle(t, append(stored, newCA(t, "client-ca@1", start, time.Hour))...)}
-			s.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation] = c.stored(start)
-			if err := k8s.Update(t.Context(), s); err != nil {
-				t.Fatal(err)
-			}
+			storeBundle(t, cp, append(stored, newCA(t, "client-ca@1", start, time.Hour))...)
+			updateSecret(t, cp, c.secret, func(s *corev1.Secret) { s.Annotations[lodiav1alpha1.RestartTimeAnnotation] = c.stored(start) })
 			now.SetTime(start.Add(time.Minute))
-			reconcileOnce(t, r, cp)
+			if answered := answer(t, r, freshControlPlane(t, cp), labelledSecrets(t, cp), c.template(start), &pki.Memory{}); answered.Err != nil {
+				t.Fatal(answered.Err)
+			}
 			expectBundle(t, cp, stored...)
 			if got, want := reductionOf(t, cp), stampOf(start.Add(c.want)); got != want {
 				t.Errorf("a root dropped over %s leaves %q, want %q", c.name, got, want)

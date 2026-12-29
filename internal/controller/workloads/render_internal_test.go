@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -27,6 +28,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/versions"
@@ -115,9 +117,13 @@ func TestTheRenderIsPinned(t *testing.T) {
 			execImage:   "registry.example/lodia-exec:test",
 			revision:    "v0.0.0-test+golden",
 			endpoint:    &c.status,
-			hashes:      map[string]string{apiServer: "api-hash", controllerManager: "cm-hash", scheduler: "scheduler-hash"},
-			defaults:    chartDefaults(t),
-			issuers:     []string{defaultURL},
+			hashes:      map[string]string{apiServer: "api-hash", scheduler: "scheduler-hash"},
+			restartTimes: map[string]time.Time{
+				apiServer:         time.Date(2026, 11, 26, 11, 0, 0, 0, time.UTC),
+				controllerManager: time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC),
+			},
+			defaults: chartDefaults(t),
+			issuers:  []string{defaultURL},
 		}).deployments() {
 			objects = append(objects, d)
 		}
@@ -338,7 +344,7 @@ func TestEachConfigMapRollsTheComponentThatMountsItAndNoOther(t *testing.T) {
 			}
 		}
 	}
-	before := restartHashes(cp.Name, versions.Images{}, nil, config)
+	before := restartHashes(cp.Name, config)
 	for i, c := range config {
 		if len(mounted[c.Name]) == 0 {
 			t.Errorf("no Deployment mounts %s", c.Name)
@@ -348,7 +354,7 @@ func TestEachConfigMapRollsTheComponentThatMountsItAndNoOther(t *testing.T) {
 		for key := range changed[i].Data {
 			changed[i].Data[key] += "\n"
 		}
-		after := restartHashes(cp.Name, versions.Images{}, nil, changed)
+		after := restartHashes(cp.Name, changed)
 		for _, component := range components {
 			if rolls, mounts := after[component] != before[component], slices.Contains(mounted[c.Name], component); rolls != mounts {
 				t.Errorf("a change to %s rolls %s: %t, while its pods mount it: %t", c.Name, component, rolls, mounts)
@@ -379,16 +385,15 @@ func TestKonnectivityServerEitherReloadsItsCertificateOrRestartsForIt(t *testing
 			if told := slices.Contains(server.Command, flag); server.Image != images.KonnectivityServer || told != want {
 				t.Errorf("%s pinned to %q runs %s with %s: %t, want %t", minor, pin, server.Image, flag, told, want)
 			}
-			secret := lodiav1alpha1.KonnectivityServerSecret.Name(cp.Name)
-			stored := map[string]string{secret: "stored", lodiav1alpha1.EtcdCASecret.Name(cp.Name): "etcd", lodiav1alpha1.CABundleSecret.Name(cp.Name): "cluster"}
-			renewed, missing := maps.Clone(stored), maps.Clone(stored)
-			renewed[secret] = "renewed"
-			delete(missing, secret)
-			if rolls := restartHashes(cp.Name, images, renewed, nil)[apiServer] != restartHashes(cp.Name, images, stored, nil)[apiServer]; rolls == want {
-				t.Errorf("a renewal of %s rolls the API server of %s pinned to %q: %t", secret, minor, pin, rolls)
+			issued := time.Date(2026, 11, 26, 11, 0, 0, 0, time.UTC)
+			renewed := map[lodiav1alpha1.Secret]time.Time{lodiav1alpha1.ClientCASecret: issued, lodiav1alpha1.EtcdCASecret: issued, lodiav1alpha1.CABundleSecret: issued, lodiav1alpha1.KonnectivityServerSecret: issued.Add(time.Hour)}
+			in := &inputs{images: images, certificates: &pki.Answer{RestartTimes: renewed}}
+			if rolls := in.restartTimes()[apiServer].After(issued); rolls == want {
+				t.Errorf("a renewal of its certificate rolls the API server of %s pinned to %q: %t", minor, pin, rolls)
 			}
-			if rendered := (&inputs{images: images, hashes: missing}).hashed(cp.Name); rendered != want {
-				t.Errorf("without %s the API server of %s pinned to %q is rendered: %t, want %t", secret, minor, pin, rendered, want)
+			delete(renewed, lodiav1alpha1.KonnectivityServerSecret)
+			if rendered := in.issued(); rendered != want {
+				t.Errorf("without its certificate the API server of %s pinned to %q is rendered: %t, want %t", minor, pin, rendered, want)
 			}
 		}
 	}

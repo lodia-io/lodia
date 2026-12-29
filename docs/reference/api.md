@@ -660,7 +660,7 @@ ControlPlaneStatus is what Lodia observed and did.
 | `rehearsal` | [RehearsalStatus](#rehearsalstatus) | The minor step the condition Rehearsed is about. |
 | `components` | [ComponentsStatus](#componentsstatus) | The rollouts of the API server, the controller manager and the scheduler. |
 | `serviceAccount` | [ServiceAccountStatus](#serviceaccountstatus) | The ServiceAccount issuers the API server accepts. |
-| `addons` | [AddonsStatus](#addonsstatus) | What Lodia last applied in full inside the tenant, the endpoint the tenant is rendered for, and the client trust it has lost. |
+| `addons` | [AddonsStatus](#addonsstatus) | What Lodia last applied in full inside the tenant, the endpoint the tenant is rendered for, and the client CAs that its own copy follows. |
 | `endpoint` | [EndpointStatus](#endpointstatus) | Where the control plane is reachable. |
 | `certificatesNotAfter` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The earliest expiry among the certificates that Lodia keeps in Secrets for this ControlPlane, its CAs among them. It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged client CA and kubelet signer, and a previous etcd generation. |
 | `datastore` | [DatastoreStatus](#datastorestatus) | The store in use. |
@@ -736,21 +736,9 @@ ComponentsStatus is the rollout of each control plane component.
 
 | Field | Type | |
 | --- | --- | --- |
-| `apiServer` | [APIServerStatus](#apiserverstatus) | The rollout of the API server. |
+| `apiServer` | [ComponentStatus](#componentstatus) | The rollout of the API server. |
 | `controllerManager` | [ComponentStatus](#componentstatus) | The rollout of the controller manager. |
 | `scheduler` | [ComponentStatus](#componentstatus) | The rollout of the scheduler. |
-
-### APIServerStatus
-
-APIServerStatus is the API server's rollout and the client trust it has lost.
-
-| Field | Type | |
-| --- | --- | --- |
-| `desiredReplicas` **required** | integer | How many the Deployment or the Etcd asks for. At least 0. |
-| `readyReplicas` **required** | integer | readyReplicas never exceeds desiredReplicas. At least 0. |
-| `updatedReplicas` | integer | updatedReplicas run the current spec and are available, where a Deployment's counts every replica of the current spec; absent until the controllers that roll them out have taken up the last change. At least 0. |
-| `version` | string | The Kubernetes version that every replica of the component last ran. |
-| `clientTrustReductionTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The last loss of client trust that every replica of the API server has rolled for, such as the old client CA's leaving at the end of a CredentialRotation. |
 
 ### ComponentStatus
 
@@ -762,6 +750,7 @@ ComponentStatus counts one component's replicas, those its Deployment asks for, 
 | `readyReplicas` **required** | integer | readyReplicas never exceeds desiredReplicas. At least 0. |
 | `updatedReplicas` | integer | updatedReplicas run the current spec and are available, where a Deployment's counts every replica of the current spec; absent until the controllers that roll them out have taken up the last change. At least 0. |
 | `version` | string | The Kubernetes version that every replica of the component last ran. |
+| `restartTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The time of the last change of a Secret that every pod of the component has restarted for, which is the Secret's lodia.io/restart-time. No older pod is left then, not even one that terminates. It stays while no pod runs, and never goes back. |
 
 ### ServiceAccountStatus
 
@@ -782,7 +771,7 @@ ServiceAccountIssuer is a ServiceAccount issuer the API server accepts.
 
 ### AddonsStatus
 
-AddonsStatus is what Lodia last applied in full inside the tenant, the endpoint the granted operator revision has rendered the tenant for, and the client trust the tenant has lost.
+AddonsStatus is what Lodia last applied in full inside the tenant, the endpoint the granted operator revision has rendered the tenant for, and the client CAs that the tenant's own copy follows.
 It can exist before the addons were ever applied in full, and has no version then.
 
 | Field | Type | |
@@ -790,7 +779,7 @@ It can exist before the addons were ever applied in full, and has no version the
 | `version` | string | The Kubernetes version of that render. |
 | `operatorRevision` | string | The operator revision of that render. |
 | `endpoint` | [EndpointStatus](#endpointstatus) | The status.endpoint that the objects inside the tenant name, cluster-info and kube-proxy's kubeconfig among them; after a move it follows status.endpoint once they are written. |
-| `clientTrustReductionTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The last loss of client trust that the tenant's own copy of the client CAs, client-ca-file of kube-system/extension-apiserver-authentication, has taken over; a CredentialRotation of the client CA or of the request CA ends with it. |
+| `trustTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The lodia.io/restart-time of the client CA bundle that the tenant's own copy of the client CAs, client-ca-file of kube-system/extension-apiserver-authentication, follows; a CredentialRotation of the client CA or of the request CA ends with it. |
 
 ### EndpointStatus
 

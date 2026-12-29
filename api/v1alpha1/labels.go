@@ -38,8 +38,10 @@ const (
 	// EtcdReconcileRequestedAnnotation, written by the builder on an Etcd together with etcd-druid's druid.gardener.cloud/operation: reconcile, records the request as "<generation>/<operator revision>/<run ID>", the run ID being that of etcd-druid's status.lastOperation when the request landed, empty when it had written none; the request is served once etcd-druid's annotation is gone and a reconcile succeeded under another run ID.
 	EtcdReconcileRequestedAnnotation = "lodia.io/etcd-reconcile-requested"
 
-	// ClientTrustReductionTimeAnnotation, written by the builder on <cp>-client-ca, is the time, RFC 3339 in UTC, of the last pass whose write dropped from the stored bundle a self-issued certificate, the client CA's or another, expired or not, or any other certificate not yet expired, but for a request CA 24 h 5 min or more after its successor's issuance, unless the time on <cp>-cakey-kubeconfig-requests has come, the end of a rotation of the request CA, when every request CA the write drops counts, or that found no stored bundle or one without the annotation, or a second past the stored time when that is later; every other write carries it on.
-	ClientTrustReductionTimeAnnotation = "lodia.io/client-trust-reduction-time"
+	// RestartTimeAnnotation, written by the builder, is a time, RFC 3339 in UTC.
+	// On a Secret it is that of the last write for which a component that does not follow it while it runs has to restart.
+	// In a component's pod template it is the newest of its Secrets' times, and status.components.<component>.restartTime has it once every pod does.
+	RestartTimeAnnotation = "lodia.io/restart-time"
 
 	// MaintainRequestedAtAnnotation, set by the platform on a ControlPlane, asks Lodia for the maintenance pending now, outside the window: each new value once, recorded in status.maintenance.lastHandled.
 	MaintainRequestedAtAnnotation = "lodia.io/maintain-requested-at"

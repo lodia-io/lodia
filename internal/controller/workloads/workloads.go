@@ -299,6 +299,8 @@ type Rollout struct {
 	Count    lodiav1alpha1.RolloutCount
 	// Whole says that no pod of an older template is left, one that terminates included, which Count does not tell.
 	Whole bool
+	// RestartTime is the template's contract.RestartTime.
+	RestartTime time.Time
 	// AdvertiseAddress is the API server's alone.
 	AdvertiseAddress string
 }
@@ -315,7 +317,7 @@ func (p *Parts) Rollouts(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (m
 func rolloutsOf(deployments map[string]*appsv1.Deployment) map[string]Rollout {
 	out := map[string]Rollout{}
 	for component, d := range deployments {
-		rollout := Rollout{Revision: d.Annotations[lodiav1alpha1.OperatorRevisionAnnotation], Count: rolloutCount(d), Whole: rolledOutWhole(d)}
+		rollout := Rollout{Revision: d.Annotations[lodiav1alpha1.OperatorRevisionAnnotation], Count: rolloutCount(d), Whole: rolledOutWhole(d), RestartTime: contract.RestartTime(d.Spec.Template.Annotations)}
 		if component == apiServer {
 			if addresses := flagsOf(d, advertiseFlag); len(addresses) > 0 {
 				rollout.AdvertiseAddress = addresses[0]
@@ -349,12 +351,9 @@ type inputs struct {
 	images      versions.Images
 	// target says why there is no version to render, and report that the API server runs none that Lodia knows (imagesOf).
 	target, report string
-	// certificates is nil where this process has no answer yet, for which unread is the reason, and hashes are of its Secrets.
+	// certificates is nil where this process has no answer yet, for which unread is the reason.
 	certificates *pki.Answer
 	unread       error
-	hashes       map[string]string
-	// reduction is the time of the last loss of client trust.
-	reduction *metav1.Time
 	// unreleased says what the release of a restored ControlPlane waits for, and note what the count says of its controller manager.
 	unreleased []string
 	note       string
@@ -371,10 +370,6 @@ func (p *Parts) read(ctx context.Context, cp *lodiav1alpha1.ControlPlane, certif
 	if a := cp.Spec.Addons; in.target == "" && a != nil && a.Konnectivity != nil {
 		in.images = versions.PinKonnectivity(in.images, a.Konnectivity.Version)
 	}
-	if in.certificates != nil {
-		in.hashes = in.certificates.Hashes
-	}
-	in.reduction = trustReduction(in.certificates, in.deployments[apiServer])
 	in.unreleased, in.note, err = p.release(ctx, cp)
 	return in, err
 }
@@ -399,14 +394,35 @@ func (in *inputs) awaited(cp *lodiav1alpha1.ControlPlane, exposed *Exposed, open
 	return nil
 }
 
-// hashed says whether each Secret that a component reads only when it starts has a hash.
-func (in *inputs) hashed(cp string) bool {
-	for _, secrets := range restartOnly(in.images) {
-		if slices.ContainsFunc(secrets, func(s lodiav1alpha1.Secret) bool { return in.hashes[s.Name(cp)] == "" }) {
-			return false
+// issued says whether each Secret for which a component restarts is there.
+func (in *inputs) issued() bool {
+	if in.certificates == nil {
+		return false
+	}
+	for _, secrets := range restartsFor(in.images) {
+		for _, s := range secrets {
+			if _, ok := in.certificates.RestartTimes[s]; !ok {
+				return false
+			}
 		}
 	}
 	return true
+}
+
+// restartTimes are by component the newest of its Secrets' times and of its template's, so that no answer moves the template back.
+func (in *inputs) restartTimes() map[string]time.Time {
+	out := map[string]time.Time{}
+	for component, secrets := range restartsFor(in.images) {
+		if d := in.deployments[component]; d != nil {
+			out[component] = contract.RestartTime(d.Spec.Template.Annotations)
+		}
+		for _, s := range secrets {
+			if at := in.certificates.RestartTimes[s]; at.After(out[component]) {
+				out[component] = at
+			}
+		}
+	}
+	return out
 }
 
 func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, exposed *Exposed, certificates *pki.Answered, open bool, out *Deployed) error {
@@ -422,7 +438,7 @@ func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 	awaited := in.awaited(cp, exposed, open)
 	files, filesErr := p.files(ctx, cp, plan, memory, awaited == nil && !held)
 
-	rendered := filesErr == nil && exposed.endpoint != nil && in.target == "" && in.hashed(cp.Name)
+	rendered := filesErr == nil && exposed.endpoint != nil && in.target == "" && in.issued()
 	policies := objects(networkPolicies(cp, p.Network))
 	config := files.written
 	if in.report != "" && filesErr == nil {
@@ -472,7 +488,7 @@ func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 	out.known, out.issuers = true, plan.left(stored)
 	stepping := len(SteppingIssuers(out.issuers)) > 0
 	out.rollouts = rolloutsOf(in.deployments)
-	out.components = componentReports(cp, in.deployments, in.reduction, in.issuers.now)
+	out.components = componentReports(cp, in.deployments, in.issuers.now)
 	out.restarted = restarted(cp.Status.MemberRestore, in.deployments, in.issuers.now)
 	exits, look := p.exits(ctx, cp, in.deployments, memory, time.Now())
 	out.Again = consistency.Soonest(plan.requeue, pub.requeue, look)
@@ -511,18 +527,18 @@ func (p *Parts) deployments(cp *lodiav1alpha1.ControlPlane, in *inputs, plan *is
 	// A Deployment that asks for replicas records the release for good, whoever scaled it.
 	released := len(in.unreleased) == 0 || manager != nil && ptr.Deref(manager.Spec.Replicas, 1) > 0
 	r := rendering{
-		cp:          cp,
-		images:      in.images,
-		signerImage: p.SignerImage,
-		execImage:   p.ExecImage,
-		revision:    p.Revision,
-		endpoint:    endpoint,
-		hashes:      restartHashes(cp.Name, in.images, in.hashes, files.hashed),
-		restarts:    restarts(cp, in.deployments, in.issuers.now),
-		defaults:    p.Resources,
-		issuers:     plan.render,
-		held:        !released,
-		reduction:   in.reduction,
+		cp:           cp,
+		images:       in.images,
+		signerImage:  p.SignerImage,
+		execImage:    p.ExecImage,
+		revision:     p.Revision,
+		endpoint:     endpoint,
+		hashes:       restartHashes(cp.Name, files.hashed),
+		restarts:     restarts(cp, in.deployments, in.issuers.now),
+		restartTimes: in.restartTimes(),
+		defaults:     p.Resources,
+		issuers:      plan.render,
+		held:         !released,
 	}
 	rendered := r.deployments()
 	if in.report != "" {
@@ -537,7 +553,7 @@ func (p *Parts) deployments(cp *lodiav1alpha1.ControlPlane, in *inputs, plan *is
 				return nil, err
 			}
 			created := r
-			created.hashes = restartHashes(cp.Name, in.images, in.hashes, stored)
+			created.hashes = restartHashes(cp.Name, stored)
 			return created.deployments()[i], nil
 		}
 		if i == 0 && !slices.Equal(plan.checked, plan.render) {
@@ -1182,39 +1198,18 @@ func nodePort(svc *corev1.Service, port int32) int32 {
 	return 0
 }
 
-// trustReduction is the later of the client CA bundle's time and the template's, so that no answer moves the template back.
-func trustReduction(certificates *pki.Answer, stored *appsv1.Deployment) *metav1.Time {
-	var latest *metav1.Time
-	if certificates != nil {
-		latest = certificates.ClientTrustReductionTime
-	}
-	if stored == nil {
-		return latest
-	}
-	if at, err := time.Parse(time.RFC3339, stored.Spec.Template.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation]); err == nil && (latest == nil || at.After(latest.Time)) {
-		return &metav1.Time{Time: at}
-	}
-	return latest
-}
-
 // restartHashes are by component, so that a change rolls only the one that mounts it.
-func restartHashes(cp string, images versions.Images, data map[string]string, config []*corev1.ConfigMap) map[string]string {
-	out, secrets := map[string]string{}, restartOnly(images)
-	for _, component := range components {
-		h := sha256.New()
-		for _, c := range config {
-			if mountedBy(cp, c) != component {
-				continue
-			}
-			for _, key := range slices.Sorted(maps.Keys(c.Data)) {
-				sum := sha256.Sum256([]byte(c.Data[key]))
-				h.Write([]byte(c.Name + "/" + key + "=" + hex.EncodeToString(sum[:]) + "\n"))
-			}
+func restartHashes(cp string, config []*corev1.ConfigMap) map[string]string {
+	out := map[string]string{}
+	for _, c := range config {
+		for _, key := range slices.Sorted(maps.Keys(c.Data)) {
+			sum := sha256.Sum256([]byte(c.Data[key]))
+			out[mountedBy(cp, c)] += c.Name + "/" + key + "=" + hex.EncodeToString(sum[:]) + "\n"
 		}
-		for _, s := range secrets[component] {
-			h.Write([]byte(s.Name(cp) + "=" + data[s.Name(cp)] + "\n"))
-		}
-		out[component] = hex.EncodeToString(h.Sum(nil))
+	}
+	for component, lines := range out {
+		sum := sha256.Sum256([]byte(lines))
+		out[component] = hex.EncodeToString(sum[:])
 	}
 	return out
 }
@@ -1314,18 +1309,14 @@ func (p *Parts) deployment(ctx context.Context, cp *lodiav1alpha1.ControlPlane, 
 }
 
 // componentReports starts from the previous reports, also for a Deployment that is gone.
-func componentReports(cp *lodiav1alpha1.ControlPlane, controlled map[string]*appsv1.Deployment, reduction *metav1.Time, now time.Time) *lodiav1alpha1.ComponentsStatus {
+func componentReports(cp *lodiav1alpha1.ControlPlane, controlled map[string]*appsv1.Deployment, now time.Time) *lodiav1alpha1.ComponentsStatus {
 	var previous lodiav1alpha1.ComponentsStatus
 	if cp.Status.Components != nil {
 		previous = *cp.Status.Components
 	}
 	out := &lodiav1alpha1.ComponentsStatus{}
 	for _, component := range components {
-		d := controlled[component]
-		*slot(out, component) = rolledOut(d, component, *slot(&previous, component), now)
-		if component == apiServer {
-			out.APIServer.ClientTrustReductionTime = rolledOutFor(d, previous.APIServer.ClientTrustReductionTime, reduction)
-		}
+		*slot(out, component) = rolledOut(controlled[component], component, *slot(&previous, component), now)
 	}
 	if *out == (lodiav1alpha1.ComponentsStatus{}) {
 		return nil
@@ -1336,7 +1327,7 @@ func componentReports(cp *lodiav1alpha1.ControlPlane, controlled map[string]*app
 func slot(c *lodiav1alpha1.ComponentsStatus, component string) *lodiav1alpha1.ComponentStatus {
 	switch component {
 	case apiServer:
-		return &c.APIServer.ComponentStatus
+		return &c.APIServer
 	case controllerManager:
 		return &c.ControllerManager
 	}
@@ -1344,27 +1335,24 @@ func slot(c *lodiav1alpha1.ComponentsStatus, component string) *lodiav1alpha1.Co
 }
 
 // rolledOut reports the version once no pod of an older template takes a new connection, since other parts follow the API server's (docs/decisions/upgrade-order.md).
+// restartTime waits for the last of them to be gone, since one that terminates still holds its connections.
 func rolledOut(d *appsv1.Deployment, component string, previous lodiav1alpha1.ComponentStatus, now time.Time) lodiav1alpha1.ComponentStatus {
+	status := lodiav1alpha1.ComponentStatus{Version: previous.Version, RestartTime: previous.RestartTime}
 	if d == nil {
-		if previous.Version == "" {
-			return lodiav1alpha1.ComponentStatus{}
+		if status != (lodiav1alpha1.ComponentStatus{}) {
+			status.RolloutCount = lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(0)), ReadyReplicas: new(int32(0))}
 		}
-		none := lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(0)), ReadyReplicas: new(int32(0))}
-		return lodiav1alpha1.ComponentStatus{RolloutCount: none, Version: previous.Version}
+		return status
 	}
-	status := lodiav1alpha1.ComponentStatus{RolloutCount: rolloutCount(d), Version: previous.Version}
+	status.RolloutCount = rolloutCount(d)
 	if complete(d) && endsIn(d, now) == 0 {
 		status.Version = cmp.Or(imageVersion(d, component), previous.Version)
 	}
-	return status
-}
-
-// rolledOutFor waits for the last older pod to be gone, since one that terminates still holds its connections.
-func rolledOutFor(d *appsv1.Deployment, previous, rendered *metav1.Time) *metav1.Time {
-	if d != nil && rendered != nil && rolledOutWhole(d) && d.Spec.Template.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation] == annotated(*rendered) {
-		return rendered
+	at := contract.RestartTime(d.Spec.Template.Annotations)
+	if rolledOutWhole(d) && d.Status.Replicas > 0 && at.After(ptr.Deref(previous.RestartTime, metav1.Time{}).Time) {
+		status.RestartTime = new(metav1.NewTime(at))
 	}
-	return previous
+	return status
 }
 
 // restarted is record with its completionTime, once no pod of an older template is left in any component.
@@ -1422,7 +1410,7 @@ func deletePodDisruptionBudgets(ctx context.Context, cp *lodiav1alpha1.ControlPl
 
 // repairs are the annotations of a pod template that restart a component on a held tenant and past a refused write, too
 // (docs/decisions/upgrades-and-maintenance-windows.md).
-var repairs = []string{lodiav1alpha1.MemberRestoreDetectionTimeAnnotation, lodiav1alpha1.ClientTrustReductionTimeAnnotation}
+var repairs = []string{lodiav1alpha1.MemberRestoreDetectionTimeAnnotation, lodiav1alpha1.RestartTimeAnnotation}
 
 // repairing patches those annotations alone: an apply of a part of the object would remove its other fields.
 func repairing(render *appsv1.Deployment) func(client.Object) ([]byte, error) {

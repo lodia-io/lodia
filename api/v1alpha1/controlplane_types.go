@@ -864,7 +864,7 @@ type ControlPlaneStatus struct {
 	// +optional
 	ServiceAccount ServiceAccountStatus `json:"serviceAccount,omitzero"`
 
-	// addons is what Lodia last applied in full inside the tenant, the endpoint the tenant is rendered for, and the client trust it has lost.
+	// addons is what Lodia last applied in full inside the tenant, the endpoint the tenant is rendered for, and the client CAs that its own copy follows.
 	// +optional
 	Addons *AddonsStatus `json:"addons,omitempty"`
 
@@ -983,22 +983,13 @@ const (
 type ComponentsStatus struct {
 	// apiServer is the rollout of the API server.
 	// +optional
-	APIServer APIServerStatus `json:"apiServer,omitzero"`
+	APIServer ComponentStatus `json:"apiServer,omitzero"`
 	// controllerManager is the rollout of the controller manager.
 	// +optional
 	ControllerManager ComponentStatus `json:"controllerManager,omitzero"`
 	// scheduler is the rollout of the scheduler.
 	// +optional
 	Scheduler ComponentStatus `json:"scheduler,omitzero"`
-}
-
-// APIServerStatus is the API server's rollout and the client trust it has lost.
-type APIServerStatus struct {
-	ComponentStatus `json:",inline"`
-
-	// clientTrustReductionTime is the last loss of client trust that every replica of the API server has rolled for, such as the old client CA's leaving at the end of a CredentialRotation.
-	// +optional
-	ClientTrustReductionTime *metav1.Time `json:"clientTrustReductionTime,omitempty"`
 }
 
 // ServiceAccountStatus is the ServiceAccount issuers the API server accepts.
@@ -1028,7 +1019,7 @@ type ServiceAccountIssuer struct {
 	StoppedSigningTime *metav1.Time `json:"stoppedSigningTime,omitempty"`
 }
 
-// AddonsStatus is what Lodia last applied in full inside the tenant, the endpoint the granted operator revision has rendered the tenant for, and the client trust the tenant has lost.
+// AddonsStatus is what Lodia last applied in full inside the tenant, the endpoint the granted operator revision has rendered the tenant for, and the client CAs that the tenant's own copy follows.
 // It can exist before the addons were ever applied in full, and has no version then.
 type AddonsStatus struct {
 	Rendered `json:",inline"`
@@ -1037,9 +1028,9 @@ type AddonsStatus struct {
 	// +optional
 	Endpoint EndpointStatus `json:"endpoint,omitzero"`
 
-	// clientTrustReductionTime is the last loss of client trust that the tenant's own copy of the client CAs, client-ca-file of kube-system/extension-apiserver-authentication, has taken over; a CredentialRotation of the client CA or of the request CA ends with it.
+	// trustTime is the lodia.io/restart-time of the client CA bundle that the tenant's own copy of the client CAs, client-ca-file of kube-system/extension-apiserver-authentication, follows; a CredentialRotation of the client CA or of the request CA ends with it.
 	// +optional
-	ClientTrustReductionTime *metav1.Time `json:"clientTrustReductionTime,omitempty"`
+	TrustTime *metav1.Time `json:"trustTime,omitempty"`
 }
 
 // ComponentStatus counts one component's replicas, those its Deployment asks for, and says what all of them run.
@@ -1051,6 +1042,12 @@ type ComponentStatus struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=16
 	Version string `json:"version,omitempty"`
+
+	// restartTime is the time of the last change of a Secret that every pod of the component has restarted for, which is the Secret's lodia.io/restart-time.
+	// No older pod is left then, not even one that terminates.
+	// It stays while no pod runs, and never goes back.
+	// +optional
+	RestartTime *metav1.Time `json:"restartTime,omitempty"`
 }
 
 // Rendered is the render of the addons that was last applied whole.

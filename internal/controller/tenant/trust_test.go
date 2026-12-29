@@ -37,7 +37,7 @@ const (
 func bundleOf(t *testing.T, cp *lodiav1alpha1.ControlPlane) (*corev1.Secret, time.Time, []*x509.Certificate) {
 	t.Helper()
 	s := get(t, k8s, &corev1.Secret{}, cp.Namespace, "dev-client-ca")
-	stamp, err := time.Parse(time.RFC3339, s.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation])
+	stamp, err := time.Parse(time.RFC3339, s.Annotations[lodiav1alpha1.RestartTimeAnnotation])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func bundleOf(t *testing.T, cp *lodiav1alpha1.ControlPlane) (*corev1.Secret, tim
 func reportRolledFor(t *testing.T, cp *lodiav1alpha1.ControlPlane, reduction time.Time) {
 	t.Helper()
 	applyStatus(t, cp, "test/components", map[string]any{"components": map[string]any{"apiServer": map[string]any{
-		"desiredReplicas": int64(1), "readyReplicas": int64(1), "clientTrustReductionTime": reduction.UTC().Format(time.RFC3339),
+		"desiredReplicas": int64(1), "readyReplicas": int64(1), "restartTime": reduction.UTC().Format(time.RFC3339),
 	}}})
 }
 
@@ -59,11 +59,11 @@ func expectReported(t *testing.T, cp *lodiav1alpha1.ControlPlane, when string, w
 	t.Helper()
 	refresh(t, cp)
 	got := time.Time{}
-	if a := cp.Status.Addons; a != nil && a.ClientTrustReductionTime != nil {
-		got = a.ClientTrustReductionTime.Time
+	if a := cp.Status.Addons; a != nil && a.TrustTime != nil {
+		got = a.TrustTime.Time
 	}
 	if !got.Equal(want) {
-		t.Errorf("%s status.addons.clientTrustReductionTime is %s, want %s", when, got, want)
+		t.Errorf("%s status.addons.trustTime is %s, want %s", when, got, want)
 	}
 }
 
@@ -186,7 +186,7 @@ func TestTheTenantsClientCAFileEndsHoldingTheBundleAlone(t *testing.T) {
 
 	reduced := at.Add(time.Minute)
 	s, _, _ := bundleOf(t, cp)
-	s.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation] = reduced.UTC().Format(time.RFC3339)
+	s.Annotations[lodiav1alpha1.RestartTimeAnnotation] = reduced.UTC().Format(time.RFC3339)
 	if err := k8s.Update(t.Context(), s); err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +308,7 @@ func expectWritten(t *testing.T, cp *lodiav1alpha1.ControlPlane, stamp time.Time
 		return err
 	}
 	a := stored.Status.Addons
-	if a == nil || a.ClientTrustReductionTime == nil || !a.ClientTrustReductionTime.Time.Equal(stamp) || a.Version != "" {
+	if a == nil || a.TrustTime == nil || !a.TrustTime.Time.Equal(stamp) || a.Version != "" {
 		return fmt.Errorf("at the first request for the addons status.addons is %+v, want the stamp %s alone", a, stamp)
 	}
 	if !slices.ContainsFunc(stored.Status.Conditions, func(c metav1.Condition) bool {

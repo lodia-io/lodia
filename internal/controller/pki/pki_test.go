@@ -665,12 +665,12 @@ func (n notedClient) List(ctx context.Context, list client.ObjectList, opts ...c
 	return n.noted.List(ctx, list, opts...)
 }
 
-func answer(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane, secrets []metav1.PartialObjectMetadata, memory *pki.Memory) *pki.Answered {
+func answer(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane, secrets []metav1.PartialObjectMetadata, templateTime time.Time, memory *pki.Memory) *pki.Answered {
 	t.Helper()
 	read, noting := &reads{}, *r
 	noting.Client = notedClient{Client: r.Client, noted: notedReader{Reader: r.Client, reads: read}}
 	noting.Reader = notedReader{Reader: r.Reader, reads: read}
-	answered := noting.Answer(t.Context(), cp, cp.Status.Endpoint, secrets, memory)
+	answered := noting.Answer(t.Context(), cp, cp.Status.Endpoint, secrets, templateTime, memory)
 	if answered.Err != nil {
 		return answered
 	}
@@ -689,7 +689,7 @@ func answer(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane, secrets [
 
 func run(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) *pki.Answered {
 	t.Helper()
-	return answer(t, r, cp, labelledSecrets(t, cp), &pki.Memory{})
+	return answer(t, r, cp, labelledSecrets(t, cp), time.Time{}, &pki.Memory{})
 }
 
 func labelledSecrets(t *testing.T, cp *lodiav1alpha1.ControlPlane) []metav1.PartialObjectMetadata {

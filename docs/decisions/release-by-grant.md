@@ -58,7 +58,7 @@ So a release that breaks tenants stops after the fifth.
 
 - **A setting that a render reads goes into the digest:** one left out changes every tenant at once.
 - **An object that a release adds reaches every tenant at once** if the builder writes it, and waits if Tenant does.
-- **Certificates and [Lodia's bindings](no-system-masters.md) know no grant:** a changed one reaches every tenant at once, and etcd's restarts it.
+- **Certificates and [Lodia's bindings](no-system-masters.md) know no grant:** a changed one reaches every tenant at once, and [may restart it](trust-ends-with-a-restart.md).
 - **Rule 7 does not cover** what rules 3 and 5 grant, a new certificate of etcd, or a member lost during the roll.
   A failing bucket shows once snapshots are late.
 

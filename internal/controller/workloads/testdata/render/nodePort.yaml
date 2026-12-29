@@ -625,6 +625,7 @@ spec:
       annotations:
         cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: konnectivity-socket,signer-socket,lodia-exec
         lodia.io/restart-hash: api-hash
+        lodia.io/restart-time: "2026-11-26T11:00:00Z"
       labels:
         app.kubernetes.io/name: kube-apiserver
         lodia.io/control-plane: dev
@@ -1022,7 +1023,7 @@ spec:
   template:
     metadata:
       annotations:
-        lodia.io/restart-hash: cm-hash
+        lodia.io/restart-time: "2026-11-26T10:00:00Z"
       labels:
         app.kubernetes.io/name: kube-controller-manager
         lodia.io/control-plane: dev

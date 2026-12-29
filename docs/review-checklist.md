@@ -12,7 +12,7 @@ Each names a failure that hosted control planes run into; a change that fails on
    Hidden coupling breaks when either side changes.
 3. **No code for a case that cannot happen.**
    No branch for an unreachable state, such as a migration from a release nobody runs.
-   Nor for one that only [somebody else's change of Lodia's objects in the management cluster](decisions/who-is-trusted.md) makes.
+   Nor for one that only [somebody else's change of Lodia's objects in the management cluster](decisions/who-is-trusted.md) against its docs makes.
    Code that nothing exercises rots.
 4. **Derived state follows its inputs.**
    Every certificate, kubeconfig, Secret and rendered template knows its inputs; a change to any of them reissues it, and restarts the consumers that do not reload it.
@@ -37,7 +37,7 @@ Each names a failure that hosted control planes run into; a change that fails on
     One tenant's failure never blocks another's reconcile.
 11. **Upgrading Lodia is safe.**
     A change to what Lodia renders reaches tenants through their maintenance rules, never all at once ([release-by-grant](decisions/release-by-grant.md)).
-    PKI's certificates and kubeconfigs, and Tenant's bindings, know no grant: a changed one reaches every tenant at once, and a certificate of etcd restarts every etcd.
+    PKI's certificates and kubeconfigs, and Tenant's bindings, know no grant: a changed one reaches every tenant at once, and restarts [what reads it only at a start](decisions/trust-ends-with-a-restart.md), etcd among it.
     Until the first real user's tenant is created, a change to `v1alpha1` may be incompatible and keeps no alias, conversion or migration, since no user has stored anything (check 3).
     From that tenant's creation until the maintainers freeze `v1alpha1` ([one-controlplane-per-cluster](decisions/one-controlplane-per-cluster.md#consequences)), a change may still be incompatible, and it comes with what carries that tenant's stored objects to the new shape.
     From the freeze on, objects stored by the previous release reconcile without a manual step, and `v1alpha1` changes only by addition.

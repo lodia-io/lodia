@@ -81,7 +81,7 @@ func TestARotationEndsOnlyByTheReportOfTheBundleWithoutTheOldCA(t *testing.T) {
 				tn := newTenant(cp, now)
 				tn.cas[clientCA] = client
 				tn.existing["dev-client-ca"] = &corev1.Secret{
-					ObjectMeta: metav1.ObjectMeta{Name: "dev-client-ca", Annotations: map[string]string{lodiav1alpha1.ClientTrustReductionTimeAnnotation: stamp.Format(time.RFC3339)}},
+					ObjectMeta: metav1.ObjectMeta{Name: "dev-client-ca", Annotations: map[string]string{lodiav1alpha1.RestartTimeAnnotation: stamp.Format(time.RFC3339)}},
 					Data:       map[string][]byte{lodiav1alpha1.CACertKey: pem},
 				}
 				for name, data := range content {
@@ -103,7 +103,7 @@ func TestARotationEndsOnlyByTheReportOfTheBundleWithoutTheOldCA(t *testing.T) {
 }
 
 func trustLostAt(stamp time.Time) *lodiav1alpha1.AddonsStatus {
-	return &lodiav1alpha1.AddonsStatus{ClientTrustReductionTime: &metav1.Time{Time: stamp}}
+	return &lodiav1alpha1.AddonsStatus{TrustTime: &metav1.Time{Time: stamp}}
 }
 
 func TestTheLineOfARotationsConditionNamesTheRotation(t *testing.T) {
