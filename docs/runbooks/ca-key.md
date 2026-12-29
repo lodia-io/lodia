@@ -44,7 +44,7 @@ put() {
 }
 ```
 
-With [the copies that you keep](../operate/ca-keys.md), this is all:
+With [your copies](../operate/ca-keys.md), this is all:
 
 ```sh
 put "$uid/prod-eu-encryption-config.yaml"
@@ -58,7 +58,7 @@ Put back only what is missing: first `encryption-config`, then `sa-keys`, then t
 
 ## Without a copy
 
-The steps below leave the cluster's keys in the current folder: delete them afterwards.
+These steps leave the cluster's keys in the current folder: delete them afterwards.
 
 ### encryption-config
 
@@ -124,17 +124,31 @@ The nodes stay.
 
 If the management cluster was lost, make no new CA: restore [its etcd](../operate/ca-keys.md#the-management-cluster-itself).
 
-A rotation replaces the CA, and gives you 30 days to replace every node and every kubeconfig.
-If `CertificatesReady` says that it cuts them off at once, first put back what the message names, [from a running pod](#encryption-config-and-sa-keys):
+A rotation replaces the CA, and gives you up to 30 days to replace every node and kubeconfig.
+If `CertificatesReady` says that it cuts them off at once, first read what the message names [from a running pod](#encryption-config-and-sa-keys):
 
 | Secret | Pods of | Volume | Files |
 |---|---|---|---|
 | `prod-eu-apiserver-serving` | `kube-apiserver` | `serving` | `tls.crt`, `tls.key` |
 | `prod-eu-ca-bundle` | `kube-controller-manager` | `ca-bundle` | `ca.crt` |
 
+Then put it back:
+
+```sh
+# prod-eu-apiserver-serving, of the type kubernetes.io/tls
+kubectl -n team-a create secret tls prod-eu-apiserver-serving \
+  --cert tls.crt --key tls.key --dry-run=client -o yaml > prod-eu-apiserver-serving.yaml
+put prod-eu-apiserver-serving.yaml
+
+# prod-eu-ca-bundle
+kubectl -n team-a create secret generic prod-eu-ca-bundle \
+  --from-file=ca.crt --dry-run=client -o yaml > prod-eu-ca-bundle.yaml
+put prod-eu-ca-bundle.yaml
+```
+
 1. [Rotate it](../guides/rotate-cluster-ca.md).
 2. After some 20 minutes the object is `Prepared`.
-   Set `spec.health.holdControllerManager: false` and replace all that its message names.
+   Set `spec.health.holdControllerManager: false` and replace what its message names.
 3. See [which nodes are left](../guides/rotate-cluster-ca.md#which-nodes-still-trust-the-old-ca).
 4. If none is, lower `gracePeriodSeconds` to 0.
 5. Once it is `Completed`, set `holdControllerManager` back.
