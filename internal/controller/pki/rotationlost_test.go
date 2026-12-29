@@ -147,6 +147,20 @@ func TestAClientCALostWithItsBundleIsReplacedAtOnceButForAGrace(t *testing.T) {
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
 }
 
+func TestLodiaKeepsItsKubeconfigsWhileNoBundleCanTellOfTheNewClientCA(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "rotation-lost-all")
+	first, leaves := readClientCAs(t, cp), kubeconfigLeaves(t, cp)
+	deleteSecrets(t, cp, "dev-cakey-client", "dev-kubelet-signer", "dev-client-ca")
+	newRotation(t, cp, "rotate", 0)
+	pass(t, r, clock, cp)
+	if parseTLS(t, secretOf(t, cp, "dev-cakey-client")).Cert.Equal(first.ca) {
+		t.Fatal("dev-cakey-client holds no new client CA")
+	}
+	if !maps.EqualFunc(kubeconfigLeaves(t, cp), leaves, (*x509.Certificate).Equal) {
+		t.Error("a kubeconfig has a certificate of a client CA that no API server is told of")
+	}
+}
+
 func TestASignerLostInTheGraceTakesPreparedBackUntilAnotherSigns(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-lost-signer-grace")
 	o := newRotation(t, cp, "rotate", 7200, revoking)

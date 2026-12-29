@@ -445,7 +445,7 @@ func (w *walkCertificates) write(s clientWalk) *clientStep {
 			t.Streams = [2]bool{true, true}
 		}
 		return &clientStep{fmt.Sprintf("write the bundle: CAs %b, signers %v", bundle.CAs, bundle.Signers.list()), t}
-	case (s.Kubeconfig == (numberedLeaf{}) || next.signs(told, s.taken() && !s.ClockBehind, now)) && s.Kubeconfig != s.CA.leaf():
+	case (s.Kubeconfig == (numberedLeaf{}) || !waits && next.signs(told, s.taken() && !s.ClockBehind, now)) && s.Kubeconfig != s.CA.leaf():
 		t := s
 		t.Kubeconfig = s.CA.leaf()
 		t.Astray = s.Astray || !next.signs(told, s.taken(), now)
@@ -674,6 +674,8 @@ func (w *walkCertificates) rest(s clientWalk, blind bool) string {
 	switch {
 	case s.word() && !lost:
 		return "at rest, though a Revoke of 0 is there for the lost signer and bundle"
+	case !lost && s.Kubeconfig != (numberedLeaf{}) && (!w.accepts(s.API[0].CAs, s.Client) || !w.accepts(s.API[1].CAs, s.Client)):
+		return "at rest, a running API server refuses Lodia"
 	case s.bare(), s.CA.Own == 0 && s.Bundle.CAs == 0:
 	case s.Astray && !lost:
 		return "at rest, Lodia is refused"
@@ -703,6 +705,8 @@ func TestNoOrderOfEventsHasTheClientCAOrItsSignerRefuseWhoIsToBeLetIn(t *testing
 		{"a copy of a signer that a Revoke took away", "R", "ksg", 3, true},
 		{"the signer and the bundle lost together", "k", "Vsbx", 3, true},
 		{"the client CA and the bundle lost together", "", "krRcb", 3, true},
+		{"all three lost together, and a Keep", "k", "csb", 3, true},
+		{"all three lost together, and a Revoke of 0", "R", "csb", 3, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			first := numberedSigner{1, 1}
