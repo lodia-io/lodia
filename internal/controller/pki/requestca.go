@@ -28,7 +28,7 @@ func (r *Part) requestCA(ctx context.Context, t *tenant) (kept, past set, err er
 	name, told := t.name("cakey-"+requestCA), t.told().requests
 	rec := readRecord(t.existing[name])
 	rec.lower(t.requestQueue.lowest)
-	rec, err = rec.requestStep(told, t.requestQueue.wish, t.requestQueue.named, t.now, func(there set) (*certs.Certificate, error) {
+	rec, err = rec.requestStep(told, t.requestQueue.wish, t.requestQueue.open, t.now, func(there set) (*certs.Certificate, error) {
 		at := t.after(there)
 		return certs.NewCA(stamp(requestCASubject, at), at, r.LeafLifetime)
 	})
@@ -36,6 +36,7 @@ func (r *Part) requestCA(ctx context.Context, t *tenant) (kept, past set, err er
 		return nil, nil, err
 	}
 	t.wakeAt(certs.RenewalTime(rec.own.Cert))
+	t.wakeAt(rec.own.Cert.NotAfter)
 	for _, c := range rec.replaced {
 		t.wakeAt(rec.leaves(c))
 	}
@@ -62,11 +63,11 @@ func (t *tenant) requestRecord() record {
 func (r *Part) requestStands(t *tenant) standing {
 	left := t.requestRecord()
 	return standing{
-		what: "the request CA", left: left,
+		left:  left,
 		waits: func() rotationStatus { return r.requestWaits(t, left) },
 		stalled: func(*lodiav1alpha1.CredentialRotation) (string, string) {
 			switch {
-			case t.bundleStored() && !left.starts(t.told().requests):
+			case t.bundleStored() && (t.requestQueue.open || !left.starts(t.told().requests)):
 				return lodiav1alpha1.ReasonRotationInProgress, t.requestQueue.turn(left, "the request CA")
 			case t.bundleStored() && t.writeErr == nil:
 				return "", ""

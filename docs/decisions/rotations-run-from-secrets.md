@@ -6,12 +6,12 @@ Decided 2026-12-28.
 
 - A `CredentialRotation` asks for [a new CA](a-new-ca-signs-at-once.md) in place of one that is there or lost.
   The write that makes it records what was asked in the same Secret: the UIDs of the objects, the grace and `Revoke`.
-  From then on PKI reads that Secret, and of an object only a lowered `gracePeriodSeconds`.
+  From then on the rotation goes by that Secret, and of its objects only by a lowered `gracePeriodSeconds`.
 - So deleting the object stops nothing, and there is no way back.
 - **Every object gets a CA that is younger than itself.**
   It never takes over a rotation under way, so `Completed` means that nothing older than the object is trusted but what its message names.
 - **One rotation at a time for a CA.**
-  An object that comes in the middle waits as `RotationInProgress`, and starts by itself.
+  An object that comes in the middle waits as `RotationInProgress`, and starts by itself once each object that the Secret names is `Completed`, refused or deleted.
   One rotation then serves all that wait, with the strictest `kubeletCertificates` and the shortest grace among them.
 - A shorter grace of an object that waits counts for the rotation under way, too.
 - **A lost client CA is replaced only for an object that did not wait for its turn before the loss.**
@@ -33,6 +33,7 @@ Decided 2026-12-28.
 - **Refusing an object while another rotates:** it would stay in Git and never do anything.
   A queue, as KubeBlocks has ([type.go](https://github.com/apecloud/kubeblocks/blob/v1.0.2/apis/operations/v1alpha1/type.go#L128-L131)), starts a rotation up to a month later, and the object says when.
 - **Taking over the rotation under way:** its CA can be older than the leak that the object was made for.
+- **Beginning the next rotation while the API servers restart:** its Secret would name the objects of both, and one of the first could end the grace of the second.
 
 ## Consequences
 
@@ -44,7 +45,7 @@ Decided 2026-12-28.
 - The patch removes each key that PKI does not write, whoever has put it there.
   A copy that the runbook puts back would otherwise keep an old time or record for ever.
   `<cp>-sa-keys` keeps them, since a `verify-*.pub` there is [the key of tokens](tokens-signed-by-a-sidecar.md) that still count, and so does a generation of etcd's certificates, which is immutable.
-- Lodia renews the request CA and replaces a lost one without an object.
+- Lodia renews the request CA by itself once the rotation before it is over, and replaces one that is lost or has ended at once.
   If an object waits, that rotation is for the object.
 
 ## Code

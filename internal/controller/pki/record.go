@@ -145,6 +145,8 @@ func (rec record) begin(w wish, told set, issue func(there set) (*certs.Certific
 
 // clientFacts are what the pass has found beside the record of the client CA.
 type clientFacts struct {
+	// open is the queue's.
+	open bool
 	// bare says that both the kubelet signer and the bundle are lost.
 	bare bool
 	// signed says that the controller manager signs with a signer of the CA, and shown that Lodia and the components show certificates of it.
@@ -170,13 +172,14 @@ func (rec record) clientStep(told set, w *wish, f clientFacts, now time.Time, is
 	return rec, nil
 }
 
-// requestStep begins a rotation by itself, too, once the CA is due or lost, and then it is for the objects named that are not Completed yet.
-func (rec record) requestStep(told set, w *wish, named []types.UID, now time.Time, issue func(there set) (*certs.Certificate, error)) (record, error) {
+// requestStep begins a rotation by itself, too, once the CA is due, and does not wait for an open object where the CA is lost or has ended.
+func (rec record) requestStep(told set, w *wish, open bool, now time.Time, issue func(there set) (*certs.Certificate, error)) (record, error) {
 	rec = rec.beside(told)
-	if w == nil && (rec.own == nil || !now.Before(certs.RenewalTime(rec.own.Cert))) {
-		w = &wish{uids: named}
+	gone := rec.own == nil || !now.Before(rec.own.Cert.NotAfter)
+	if w == nil && (gone || !now.Before(certs.RenewalTime(rec.own.Cert))) {
+		w = &wish{}
 	}
-	if w != nil && rec.starts(told) {
+	if w != nil && (gone || !open) && rec.starts(told) {
 		begun, err := rec.begin(*w, told, issue)
 		if err != nil {
 			return record{}, err
@@ -220,12 +223,12 @@ func (rec record) clientStarts(told set, w wish, f clientFacts) bool {
 	case w.revoke && *w.grace > 0 && len(told) == 0:
 		// Nobody knows which nodes the grace would be for.
 		return false
-	case rec.own == nil && !w.anew:
-		return false
-	case rec.own != nil && f.bare:
+	case rec.own == nil:
+		return w.anew
+	case f.bare:
 		return w.anewAtOnce
 	}
-	return rec.starts(told)
+	return !f.open && rec.starts(told)
 }
 
 // needsSigners says whether the pass stops where both the kubelet signer and the bundle are lost, since then nobody knows what the nodes show.

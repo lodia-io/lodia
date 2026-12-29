@@ -121,10 +121,10 @@ type queue struct {
 	unenforced map[types.UID]string
 	// wish is what those that wait ask for, and nil while none does.
 	wish *wish
-	// lowest is the shortest grace that one of them, or of those under way, names.
+	// lowest is the shortest grace that one of them, or of the open ones, names.
 	lowest *int64
-	// named are those of the record that are not Completed yet.
-	named []types.UID
+	// open says that one of those that the record names is neither Completed nor refused, so that no other rotation begins.
+	open bool
 }
 
 func (r *Part) readQueue(ctx context.Context, t *tenant, rec record, credential lodiav1alpha1.RotationCredential, objects []lodiav1alpha1.CredentialRotation) (queue, error) {
@@ -140,7 +140,7 @@ func (r *Part) readQueue(ctx context.Context, t *tenant, rec record, credential 
 		}
 		q.objects = of(live, credential)
 	}
-	var named, waiting []*lodiav1alpha1.CredentialRotation
+	var waiting []*lodiav1alpha1.CredentialRotation
 	for i := range q.objects {
 		o := &q.objects[i]
 		switch {
@@ -155,37 +155,31 @@ func (r *Part) readQueue(ctx context.Context, t *tenant, rec record, credential 
 			}
 			waiting = append(waiting, o)
 		case !final(o, t.cp) && rec.names(*o):
-			named = append(named, o)
+			q.open = true
+		default:
+			continue
 		}
+		q.lowest = shorter(q.lowest, graceOf(o))
 	}
-	q.ask(named, waiting)
+	q.wish = ask(waiting)
 	return q, nil
 }
 
 // ask has one first write serve every object that waits, with the strictest kubeletCertificates and the shortest grace among them.
-// It also names the objects before them that are not Completed yet.
-func (q *queue) ask(named, waiting []*lodiav1alpha1.CredentialRotation) {
-	for _, o := range named {
-		q.named = append(q.named, o.UID)
-		// One that is Completing has had its grace: the rotation under way is of others.
-		if !says(o, lodiav1alpha1.ReasonCompleting) {
-			q.lowest = shorter(q.lowest, graceOf(o))
-		}
-	}
+func ask(waiting []*lodiav1alpha1.CredentialRotation) *wish {
 	if len(waiting) == 0 {
-		return
+		return nil
 	}
-	q.wish = &wish{}
+	w := &wish{}
 	for _, o := range waiting {
 		grace, revoke, anew := graceOf(o), revokes(o), !says(o, lodiav1alpha1.ReasonRotationInProgress)
-		q.wish.uids = append(q.wish.uids, o.UID)
-		q.wish.revoke = q.wish.revoke || revoke
-		q.wish.grace = shorter(q.wish.grace, grace)
-		q.wish.anew = q.wish.anew || anew
-		q.wish.anewAtOnce = q.wish.anewAtOnce || anew && revoke && *grace == 0
+		w.uids = append(w.uids, o.UID)
+		w.revoke = w.revoke || revoke
+		w.grace = shorter(w.grace, grace)
+		w.anew = w.anew || anew
+		w.anewAtOnce = w.anewAtOnce || anew && revoke && *grace == 0
 	}
-	q.lowest = shorter(q.lowest, q.wish.grace)
-	q.wish.uids = append(q.wish.uids, q.named...)
+	return w
 }
 
 func says(o *lodiav1alpha1.CredentialRotation, reason string) bool {
@@ -217,8 +211,6 @@ func shorter(a, b *int64) *int64 {
 
 // standing is how a credential stands after a run, by the Secrets as the run leaves them: what a failed write would have changed does not count.
 type standing struct {
-	// what names the credential in a message.
-	what string
 	left record
 	// waits is what an object that the record names waits for, and stalled why one that it does not name has not started, empty where the next run starts it.
 	waits   func() rotationStatus
@@ -257,9 +249,6 @@ func (q *queue) verdict(cp *lodiav1alpha1.ControlPlane, s standing, o *lodiav1al
 		return answer(lodiav1alpha1.ReasonControlPlaneNotFound, "ControlPlane "+cp.Name+" was created at "+rfc3339(cp.CreationTimestamp.Time)+", after this object, so this object rotates nothing: create another if a credential of this ControlPlane has to be rotated"), true
 	case s.left.names(*o):
 		waits := s.waits()
-		if reason := waits.ready.Reason; says(o, lodiav1alpha1.ReasonCompleting) && (reason == lodiav1alpha1.ReasonPreparing || reason == lodiav1alpha1.ReasonPrepared) {
-			waits.ready = waiting(lodiav1alpha1.ReasonCompleting, "another rotation of "+s.what+" has started before every API server had restarted for this one, and this object is Completed together with that")
-		}
 		return &waits, true
 	case q.unenforced[o.UID] != "":
 		return answer(lodiav1alpha1.ReasonPolicyNotEnforced, "Lodia cannot tell whether the admission policy "+lodiav1alpha1.CredentialRotationPolicy+" checked this object: "+q.unenforced[o.UID]+"; nothing is rotated for it, create another object once the policy is in place"), true

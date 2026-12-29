@@ -147,9 +147,38 @@ func TestTheGraceThatObjectsAskForTogether(t *testing.T) {
 		{"a Revoke of two days beside a Keep", []*lodiav1alpha1.CredentialRotation{keep, twoDays}, 2 * day},
 		{"a Revoke of two days beside one that names no grace", []*lodiav1alpha1.CredentialRotation{revoke, twoDays}, 25 * 60 * 60},
 	} {
-		q := queue{}
-		if q.ask(nil, c.objects); !q.wish.revoke || *q.wish.grace != c.want || *q.lowest != c.want {
-			t.Errorf("%s: Revoke is %t, the grace %ds and %ds of the rotation under way, want %ds", c.name, q.wish.revoke, *q.wish.grace, *q.lowest, c.want)
+		if w := ask(c.objects); !w.revoke || *w.grace != c.want {
+			t.Errorf("%s: Revoke is %t, and the grace %ds, want %ds", c.name, w.revoke, *w.grace, c.want)
+		}
+	}
+}
+
+func TestAnObjectOfTheRecordIsOpenUntilItIsCompletedOrRefused(t *testing.T) {
+	now := time.Now()
+	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", CreationTimestamp: metav1.NewTime(now.Add(-time.Hour))}}
+	for _, c := range []struct {
+		name string
+		says metav1.Condition
+		age  time.Duration
+		open bool
+	}{
+		{"nothing yet", metav1.Condition{}, time.Minute, true},
+		{"Completing", waiting(lodiav1alpha1.ReasonCompleting, ""), time.Minute, true},
+		{"Paused", waiting(lodiav1alpha1.ReasonPaused, ""), time.Minute, true},
+		{"RecordLost, and its record is back", waiting(lodiav1alpha1.ReasonRecordLost, ""), time.Minute, true},
+		{"Completed", metav1.Condition{Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonCompleted}, time.Minute, false},
+		{"PolicyNotEnforced", waiting(lodiav1alpha1.ReasonPolicyNotEnforced, ""), time.Minute, false},
+		{"that it is older than its ControlPlane", waiting(lodiav1alpha1.ReasonControlPlaneNotFound, ""), 2 * time.Hour, false},
+	} {
+		o := lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{UID: "asked", CreationTimestamp: metav1.NewTime(now.Add(-c.age))}, Spec: lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialClientCA}}
+		c.says.Type = lodiav1alpha1.ConditionReady
+		o.Status.Conditions = []metav1.Condition{c.says}
+		q, err := (&Part{}).readQueue(t.Context(), newTenant(cp, now), record{uids: []types.UID{"asked"}}, lodiav1alpha1.RotationCredentialClientCA, []lodiav1alpha1.CredentialRotation{o})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if q.open != c.open {
+			t.Errorf("an object that says %s is open: %t, want %t", c.name, q.open, c.open)
 		}
 	}
 }
@@ -167,30 +196,27 @@ func TestWhatIsLostStartsARotationOnlyForAnObjectMadeAfterIt(t *testing.T) {
 		o.Status.Conditions = []metav1.Condition{{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonRotationInProgress}}
 		return o
 	}
-	ask := func(objects ...*lodiav1alpha1.CredentialRotation) *wish {
-		q := queue{}
-		q.ask(nil, objects)
-		return q.wish
-	}
+	type objects = []*lodiav1alpha1.CredentialRotation
 	for _, c := range []struct {
-		name   string
-		rec    record
-		told   set
-		bare   bool
-		wish   *wish
-		starts bool
+		name    string
+		rec     record
+		told    set
+		facts   clientFacts
+		waiting objects
+		starts  bool
 	}{
-		{"nothing is lost", there, bundle, false, ask(waited(keep)), true},
-		{"the CA is lost, an object that waited", record{}, bundle, false, ask(waited(keep)), false},
-		{"the CA is lost, a new object", record{}, bundle, false, ask(keep), true},
-		{"signer and bundle are lost, a Revoke of 0 that waited", there, nil, true, ask(waited(revoke(0))), false},
-		{"signer and bundle are lost, a new Revoke of 0", there, nil, true, ask(revoke(0)), true},
-		{"signer and bundle are lost, a new Keep", there, nil, true, ask(keep), false},
-		{"signer and bundle are lost, a new Revoke with a grace beside a Revoke of 0 that waited", there, nil, true, ask(revoke(3600), waited(revoke(0))), false},
-		{"the bundle is lost, a new Revoke with a grace", there, nil, false, ask(revoke(3600)), false},
-		{"all are lost, a new Revoke with a grace", record{}, nil, true, ask(revoke(3600)), false},
+		{"nothing is lost", there, bundle, clientFacts{}, objects{waited(keep)}, true},
+		{"nothing is lost, and an object of the rotation before is open", there, bundle, clientFacts{open: true}, objects{waited(keep), revoke(0)}, false},
+		{"the CA is lost, an object that waited", record{}, bundle, clientFacts{}, objects{waited(keep)}, false},
+		{"the CA is lost, a new object", record{}, bundle, clientFacts{}, objects{keep}, true},
+		{"signer and bundle are lost, a Revoke of 0 that waited", there, nil, clientFacts{bare: true}, objects{waited(revoke(0))}, false},
+		{"signer and bundle are lost in the middle of a rotation, a new Revoke of 0", there, nil, clientFacts{open: true, bare: true}, objects{revoke(0)}, true},
+		{"signer and bundle are lost, a new Keep", there, nil, clientFacts{bare: true}, objects{keep}, false},
+		{"signer and bundle are lost, a new Revoke with a grace beside a Revoke of 0 that waited", there, nil, clientFacts{bare: true}, objects{revoke(3600), waited(revoke(0))}, false},
+		{"the bundle is lost, a new Revoke with a grace", there, nil, clientFacts{}, objects{revoke(3600)}, false},
+		{"all are lost, a new Revoke with a grace", record{}, nil, clientFacts{bare: true}, objects{revoke(3600)}, false},
 	} {
-		got, err := c.rec.clientStep(c.told, c.wish, clientFacts{bare: c.bare}, time.Now(), func(set) (*certs.Certificate, error) { return cas[1], nil })
+		got, err := c.rec.clientStep(c.told, ask(c.waiting), c.facts, time.Now(), func(set) (*certs.Certificate, error) { return cas[1], nil })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -257,7 +283,7 @@ func TestTheRequestCAWithTime(t *testing.T) {
 		return ca
 	}
 	const longest, hour = time.Duration(absentGrace) * time.Second, time.Hour
-	due, oldest, old, current, next := madeAt(now.Add(-70*24*hour)), madeAt(now.Add(-30*hour)), madeAt(now.Add(-longest)), madeAt(now.Add(-hour)), madeAt(now)
+	past, due, oldest, old, current, next := madeAt(now.Add(-90*24*hour)), madeAt(now.Add(-70*24*hour)), madeAt(now.Add(-30*hour)), madeAt(now.Add(-longest)), madeAt(now.Add(-hour)), madeAt(now)
 	roots := func(cas ...*certs.Certificate) (out set) {
 		for _, c := range cas {
 			out = append(out, c.Cert)
@@ -270,31 +296,35 @@ func TestTheRequestCAWithTime(t *testing.T) {
 	asked := func(grace time.Duration) *wish {
 		return &wish{uids: []types.UID{"next"}, grace: new(int64(grace.Seconds()))}
 	}
-	named := []types.UID{"open"}
+	const over, open = false, true
 	for _, c := range []struct {
 		name  string
 		rec   record
 		told  set
 		wish  *wish
+		open  bool
 		want  record
 		links int
 	}{
-		{"it is at rest", rec(old, nil, 0, now, "asked"), roots(old), nil, rec(old, nil, 0, now, "asked"), 0},
-		{"it is due", rec(due, nil, 0, now, "asked"), roots(due), nil, rec(next, roots(due), longest, now, "open"), 1},
-		{"it is due while a rotation is under way", rec(due, roots(current), longest, now), roots(due, current), nil, rec(due, roots(current), longest, now), 0},
-		{"it is lost", record{}, roots(old, current), nil, rec(next, roots(old, current), longest, now, "open"), 0},
-		{"it is lost while an object waits", record{}, roots(current), asked(hour), rec(next, roots(current), hour, now, "next"), 0},
-		{"a grace of thirty days", rec(current, nil, 0, now), roots(current), asked(30 * 24 * hour), rec(next, roots(current), longest, now, "next"), 1},
-		{"the bundle still has one that the last rotation ended", rec(current, nil, 0, now, "asked"), roots(old, current), asked(hour), rec(current, nil, 0, now, "asked"), 0},
-		{"a rotation under way", rec(current, roots(old), 2*hour, now.Add(-hour), "asked"), roots(old, current), asked(hour), rec(current, roots(old), 2*hour, now.Add(-hour), "asked"), 0},
-		{"a grace that is over", rec(current, roots(old), hour, now.Add(-hour), "asked"), roots(old, current), nil, rec(current, nil, hour, now.Add(-hour), "asked"), 0},
-		{"a grace of 0 before the bundle has the new one", rec(current, roots(old), 0, now.Add(-hour), "asked"), roots(old), nil, rec(current, roots(old), 0, now.Add(-hour), "asked"), 0},
-		{"two of them were lost", rec(current, roots(oldest, old), longest, now.Add(-hour)), roots(oldest, old, current), nil, rec(current, roots(old), longest, now.Add(-hour)), 0},
-		{"a copy from before the rotation under way", rec(old, nil, 0, now.Add(-hour), "asked"), roots(old, current), nil, rec(old, roots(current), longest, now), 0},
-		{"a copy from before the last rotation", rec(old, nil, 0, now.Add(-hour), "asked"), roots(current), nil, rec(next, roots(current), longest, now, "open"), 0},
+		{"it is at rest", rec(old, nil, 0, now, "asked"), roots(old), nil, over, rec(old, nil, 0, now, "asked"), 0},
+		{"it is due", rec(due, nil, 0, now, "asked"), roots(due), nil, over, rec(next, roots(due), longest, now), 1},
+		{"it is due, and an object of the rotation before is open", rec(due, nil, 0, now, "asked"), roots(due), nil, open, rec(due, nil, 0, now, "asked"), 0},
+		{"it has ended, and an object of the rotation before is open", rec(past, nil, 0, now, "asked"), roots(past), nil, open, rec(next, roots(past), longest, now), 1},
+		{"it is due while a rotation is under way", rec(due, roots(current), longest, now), roots(due, current), nil, over, rec(due, roots(current), longest, now), 0},
+		{"it is lost", record{}, roots(old, current), nil, over, rec(next, roots(old, current), longest, now), 0},
+		{"it is lost while an object waits", record{}, roots(current), asked(hour), over, rec(next, roots(current), hour, now, "next"), 0},
+		{"a grace of thirty days", rec(current, nil, 0, now), roots(current), asked(30 * 24 * hour), over, rec(next, roots(current), longest, now, "next"), 1},
+		{"an object waits, and one of the rotation before is open", rec(current, nil, 0, now, "asked"), roots(current), asked(hour), open, rec(current, nil, 0, now, "asked"), 0},
+		{"the bundle still has one that the last rotation ended", rec(current, nil, 0, now, "asked"), roots(old, current), asked(hour), over, rec(current, nil, 0, now, "asked"), 0},
+		{"a rotation under way", rec(current, roots(old), 2*hour, now.Add(-hour), "asked"), roots(old, current), asked(hour), over, rec(current, roots(old), 2*hour, now.Add(-hour), "asked"), 0},
+		{"a grace that is over", rec(current, roots(old), hour, now.Add(-hour), "asked"), roots(old, current), nil, open, rec(current, nil, hour, now.Add(-hour), "asked"), 0},
+		{"a grace of 0 before the bundle has the new one", rec(current, roots(old), 0, now.Add(-hour), "asked"), roots(old), nil, open, rec(current, roots(old), 0, now.Add(-hour), "asked"), 0},
+		{"two of them were lost", rec(current, roots(oldest, old), longest, now.Add(-hour)), roots(oldest, old, current), nil, over, rec(current, roots(old), longest, now.Add(-hour)), 0},
+		{"a copy from before the rotation under way", rec(old, nil, 0, now.Add(-hour), "asked"), roots(old, current), nil, over, rec(old, roots(current), longest, now), 0},
+		{"a copy from before the last rotation", rec(old, nil, 0, now.Add(-hour), "asked"), roots(current), nil, over, rec(next, roots(current), longest, now), 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := c.rec.requestStep(c.told, c.wish, named, now, func(set) (*certs.Certificate, error) { return next, nil })
+			got, err := c.rec.requestStep(c.told, c.wish, c.open, now, func(set) (*certs.Certificate, error) { return next, nil })
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -292,16 +292,19 @@ func TestAnObjectOfTheRequestCAThatWaitsLowersTheGraceAndIsNext(t *testing.T) {
 	if s := readRequestCAs(t, cp); !s.ca.Equal(b.ca) || len(s.replaced) != 0 || !slices.Equal(uidsOn(s.key), []types.UID{first.UID}) {
 		t.Fatalf("the Secret holds %s beside %v for %v, want the end of the rotation of the first object", s.ca.Subject.CommonName, subjects(s.replaced), uidsOn(s.key))
 	}
-	expectRotation(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
-	expectRotation(t, second, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
-	b = requestsBegun(t, r, clock, cp, second.UID, first.UID)
-	clock.SetTime(startOf(b.ca).Add(10 * time.Minute))
+	third := newRotation(t, cp, "third", 3600, ofRequestCA)
 	reconcileOnce(t, r, cp)
+	if uids := uidsOn(readRequestCAs(t, cp).key); !slices.Equal(uids, []types.UID{first.UID}) {
+		t.Fatalf("before every API server has restarted for the first object the Secret names %v", uids)
+	}
+	expectRotation(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
+	for _, o := range []*lodiav1alpha1.CredentialRotation{second, third} {
+		expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
+	}
 	reportTrustLost(t, cp)
 	reconcileOnce(t, r, cp)
-	for _, o := range []*lodiav1alpha1.CredentialRotation{first, second} {
-		expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
-	}
+	expectRotation(t, first, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
+	requestsBegun(t, r, clock, cp, second.UID, third.UID)
 }
 
 func TestARenewalOfTheRequestCAThatAnObjectEndsSoonerRestartsTheAPIServers(t *testing.T) {
@@ -317,19 +320,20 @@ func TestARenewalOfTheRequestCAThatAnObjectEndsSoonerRestartsTheAPIServers(t *te
 	}
 }
 
-func TestAnObjectWhoseRestartIsOwedIsCompletedWithTheRenewalOfTheRequestCA(t *testing.T) {
+func TestTheRequestCAIsRenewedOnceTheRotationBeforeItIsCompleted(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "request-rotation-renewed")
 	o := newRotation(t, cp, "rotate", 0, ofRequestCA)
 	first := requestsBegun(t, r, clock, cp, o.UID)
-	reconcileOnce(t, r, cp)
-	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
 	clock.SetTime(certs.RenewalTime(first.ca))
-	renewed := requestsBegun(t, r, clock, cp, o.UID)
-	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
-	clock.SetTime(startOf(renewed.ca).Add(certs.KubeconfigRequestLifetime + time.Hour))
 	reconcileOnce(t, r, cp)
+	reconcileOnce(t, r, cp)
+	if s := readRequestCAs(t, cp); !s.ca.Equal(first.ca) || len(s.replaced) != 0 {
+		t.Fatalf("while an object is Completing the Secret holds %s beside %v, want %s alone", s.ca.Subject.CommonName, subjects(s.replaced), first.ca.Subject.CommonName)
+	}
 	reportTrustLost(t, cp)
 	reconcileOnce(t, r, cp)
+	expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
+	requestsBegun(t, r, clock, cp)
 	expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 }
 

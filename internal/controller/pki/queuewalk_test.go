@@ -170,7 +170,7 @@ func (w *queueWalker) pass(s queueWalk, ends, follows bool, written int) queueWa
 		w.t.Fatal(err)
 	}
 	begins := false
-	rec, err := readRecord(tn.existing["dev-cakey-client"]).clientStep(tn.told().client, q.wish, clientFacts{signed: ends, shown: ends}, w.now, func(set) (*certs.Certificate, error) {
+	rec, err := readRecord(tn.existing["dev-cakey-client"]).clientStep(tn.told().client, q.wish, clientFacts{open: q.open, signed: ends, shown: ends}, w.now, func(set) (*certs.Certificate, error) {
 		begins = true
 		return w.cas[3], nil
 	})
@@ -184,20 +184,24 @@ func (w *queueWalker) pass(s queueWalk, ends, follows bool, written int) queueWa
 			names |= 1 << o
 		}
 		if begins {
-			lost, waited, served := tn.clientRecord().own == nil, true, true
+			lost, waited, served, open := tn.clientRecord().own == nil, true, false, false
 			for i := range s.Objects {
-				if o := &s.Objects[i]; names&(1<<i) != 0 {
-					waited, served = waited && o.Reason != "", served && o.Served
+				o := &s.Objects[i]
+				open = open || o.There && s.Record.Names&(1<<i) != 0
+				if names&(1<<i) != 0 {
+					waited, served = waited && o.Reason != "", served || o.Served
 					o.Served = true
 				}
 			}
 			switch {
 			case !lost && s.Record.Phase == queueUnderWay:
 				s.Wrong = "a rotation starts in the middle of another"
+			case !lost && open:
+				s.Wrong = "a rotation starts before each object of the one before it is Completed"
 			case lost && waited:
 				s.Wrong = "a client CA that was lost is replaced for objects made before that"
 			case !lost && served:
-				s.Wrong = "a second rotation starts for the same objects"
+				s.Wrong = "a second rotation starts for the same object"
 			}
 		}
 		s.Record, s.ToldBoth = queuedRecord{queueOver, names}, len(rec.replaced) > 0

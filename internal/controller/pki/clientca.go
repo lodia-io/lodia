@@ -96,7 +96,7 @@ func (r *Part) clientCA(ctx context.Context, t *tenant) error {
 		// An object that waits already gets another one after it.
 		asked = &wish{anew: true}
 	}
-	facts := clientFacts{bare: t.bare()}
+	facts := clientFacts{open: t.clientQueue.open, bare: t.bare()}
 	if rec.own != nil {
 		signed, shown := t.signed(rec.own.Cert), t.shown(rec.own.Cert)
 		facts.signed, facts.shown = come(signed, t.now), come(shown, t.now)
@@ -231,7 +231,7 @@ func (r *Part) clientStands(t *tenant) standing {
 	name, bundle := t.secret(contract.ClientCAKeySecret), t.secret(lodiav1alpha1.ClientCASecret)
 	left := t.clientRecord()
 	return standing{
-		what: "the client CA", left: left,
+		left:  left,
 		waits: func() rotationStatus { return r.clientWaits(t, left) },
 		stalled: func(o *lodiav1alpha1.CredentialRotation) (string, string) {
 			// One that has waited for its turn was not made for what was lost since, and goes on waiting.
@@ -243,7 +243,7 @@ func (r *Part) clientStands(t *tenant) standing {
 				return lodiav1alpha1.ReasonRotationInProgress, "Secret " + name + " is lost: put its newest copy back, or create another CredentialRotation, which replaces the client CA without it"
 			case (left.own == nil || t.signerWithoutBundle) && !t.bundleStored() && revokes(o) && *graceOf(o) > 0:
 				return lodiav1alpha1.ReasonWaitingForCertificates, "Secret " + bundle + " is gone, and no node keeps its access for a grace without it: put it back, see " + lostKeys + ", or lower gracePeriodSeconds to 0, which cuts every node off at once"
-			case t.bundleStored() && !left.starts(t.told().client):
+			case t.bundleStored() && (t.clientQueue.open || !left.starts(t.told().client)):
 				return lodiav1alpha1.ReasonRotationInProgress, t.clientQueue.turn(left, "the client CA")
 			case waited || t.bundleStored() && t.writeErr == nil:
 				return "", ""
