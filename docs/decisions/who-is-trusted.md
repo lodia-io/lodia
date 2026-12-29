@@ -6,8 +6,8 @@ Decided 2026-11-12.
 
 - **The management cluster is the platform's.**
   No tenant has credentials for it, and nobody gives tenants Lodia's objects: a platform that offers self-service puts an API of its own in front.
-- **Whoever changes Lodia's own objects against its docs answers for what follows.**
-  Lodia applies what it renders again, and has no code for anything else that other software or a person makes of them.
+- **Whoever changes Lodia's own objects in the management cluster against its docs answers for what follows.**
+  Lodia applies what it renders again, and what else other software or a person makes of them is no reason for code.
   It asks for a confirmation only where a deletion cannot be undone.
 - **A tenant's administrator is untrusted inside the tenant.**
   Lodia reads what a tenant serves as if an adversary had written it: bounded in bytes, items and time.

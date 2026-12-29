@@ -8,7 +8,7 @@ Decided 2026-10-25.
   Rehearsals, backups, credentials, samples and [a full etcd](free-a-full-etcd.md) have reconcilers of their own.
 - **A controller never calls another and never writes another's objects.**
   It reads `spec`, what the others report in `status`, and objects whose names they share.
-  Under its own field manager it changes its own with server-side apply, all but [PKI's Secrets](rotations-run-from-secrets.md).
+  It applies what it keeps as rendered server-side under its own field manager, but for [PKI's Secrets](rotations-run-from-secrets.md).
 - **Every condition and every field of `status` has one writer.**
   It patches what differs, locked on the version of the copy that it goes over.
   An apply would [remove what it leaves out](https://kubernetes.io/docs/reference/using-api/server-side-apply/#field-management).

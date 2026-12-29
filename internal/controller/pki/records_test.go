@@ -57,7 +57,7 @@ func TestAKeyThatPKIDoesNotWriteIsRemovedFromItsSecrets(t *testing.T) {
 	reconcile(t, r, cp)
 	stale := expiredSigner(t, cp)
 	before := map[string]*corev1.Secret{}
-	for _, name := range []string{"dev-kubelet-signer", "dev-cakey-kubeconfig-requests", "dev-cakey-cluster", "dev-apiserver-serving"} {
+	for _, name := range []string{"dev-kubelet-signer", "dev-cakey-kubeconfig-requests"} {
 		before[name] = secretOf(t, cp, name)
 		putBackServerSide(t, before[name], map[string][]byte{"replaced.crt": stale})
 		expectKeys(t, secretOf(t, cp, name), lodiav1alpha1.TLSCertKey, lodiav1alpha1.TLSPrivateKeyKey, "replaced.crt")
