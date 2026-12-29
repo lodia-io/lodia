@@ -106,8 +106,8 @@ func TestARequestCARotationRunsToCompleted(t *testing.T) {
 					t.Errorf("%s says %q, want %q", reason, got, want)
 				}
 				fresh := freshRotation(t, o)
-				if fresh.Status.DistrustTime == nil || !fresh.Status.DistrustTime.Time.Equal(end) {
-					t.Errorf("the grace ends at %v in status, want %s", fresh.Status.DistrustTime, end)
+				if fresh.Status.GraceEndTime == nil || !fresh.Status.GraceEndTime.Time.Equal(end) {
+					t.Errorf("the grace ends at %v in status, want %s", fresh.Status.GraceEndTime, end)
 				}
 				return fresh
 			}

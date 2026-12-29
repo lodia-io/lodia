@@ -67,7 +67,7 @@ type KubeconfigRequestSpec struct {
 	Request []byte `json:"request,omitempty"`
 
 	// expirationSeconds counts from the request's creation.
-	// Nothing ends one certificate sooner, deleting the request included: a CredentialRotation of KubeconfigRequestCA ends them all.
+	// Nothing ends one certificate sooner, deleting the request included: a CredentialRotation of KubeconfigRequestCA with gracePeriodSeconds 0 ends them all.
 	// +optional
 	// +kubebuilder:default=3600
 	// +kubebuilder:validation:Minimum=600
@@ -318,7 +318,7 @@ type StoreSecretFields struct {
 // Lodia keeps what was asked in its own Secrets, so a replacement that has started runs to its end whatever becomes of the object.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:validation:XValidation:rule="self.spec == oldSelf.spec || !(has(oldSelf.status) && has(oldSelf.status.conditions) && oldSelf.status.conditions.exists(c, c.type == 'Ready' && (c.status == 'True' || c.reason in ['Completing', 'ControlPlaneNotFound', 'PolicyNotEnforced', 'RecordLost', 'RotationInProgress'])))",message="spec can no longer change, and Ready says why; another rotation needs a new CredentialRotation",fieldPath=".spec"
+// +kubebuilder:validation:XValidation:rule="self.spec == oldSelf.spec || !(has(oldSelf.status) && has(oldSelf.status.conditions) && oldSelf.status.conditions.exists(c, c.type == 'Ready' && (c.status == 'True' || c.reason in ['Completing', 'ControlPlaneNotFound', 'PolicyNotEnforced', 'RecordLost'])))",message="spec can no longer change, and Ready says why; another rotation needs a new CredentialRotation",fieldPath=".spec"
 // +kubebuilder:printcolumn:name="ControlPlane",type=string,JSONPath=".spec.controlPlaneRef.name"
 // +kubebuilder:printcolumn:name="Credential",type=string,JSONPath=".spec.credential"
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].status"
@@ -349,11 +349,11 @@ type CredentialRotationList struct {
 }
 
 // CredentialRotationSpec is which credential of which ControlPlane is replaced, who asked, and how long the old credential stays trusted.
-// Only the grace changes after creation, and only downwards; the whole spec stays as it is once Ready is True or its reason is Completing, ControlPlaneNotFound, PolicyNotEnforced, RecordLost or RotationInProgress.
+// Only the grace changes after creation, and only downwards; the whole spec stays as it is once Ready is True or its reason is Completing, ControlPlaneNotFound, PolicyNotEnforced or RecordLost.
 // +kubebuilder:validation:XValidation:rule="has(self.kubeletCertificates) == has(oldSelf.kubeletCertificates) && (!has(self.kubeletCertificates) || self.kubeletCertificates == oldSelf.kubeletCertificates)",message="kubeletCertificates cannot be set, unset or changed after creation"
-// +kubebuilder:validation:XValidation:rule="self.credential != 'KubeconfigRequestCA' || self.gracePeriodSeconds <= 86400",message="gracePeriodSeconds is at most 86400 for KubeconfigRequestCA, since no certificate the request CA signs lives longer"
 // +kubebuilder:validation:XValidation:rule="!has(self.kubeletCertificates) || self.credential == 'ClientCA'",message="kubeletCertificates is set only with ClientCA"
-// +kubebuilder:validation:XValidation:rule="self.gracePeriodSeconds == 0 || self.credential == 'KubeconfigRequestCA' || has(self.kubeletCertificates) && self.kubeletCertificates == 'Revoke'",message="gracePeriodSeconds is above 0 only with KubeconfigRequestCA, or with ClientCA and kubeletCertificates Revoke"
+// +kubebuilder:validation:XValidation:rule="!has(self.gracePeriodSeconds) || self.credential == 'KubeconfigRequestCA' || has(self.kubeletCertificates) && self.kubeletCertificates == 'Revoke'",message="gracePeriodSeconds is set only with KubeconfigRequestCA, or with ClientCA and kubeletCertificates Revoke"
+// +kubebuilder:validation:XValidation:rule="(has(self.gracePeriodSeconds) ? self.gracePeriodSeconds : 90000) <= (has(oldSelf.gracePeriodSeconds) ? oldSelf.gracePeriodSeconds : 90000)",message="gracePeriodSeconds can only be lowered, and left out it is 90000"
 type CredentialRotationSpec struct {
 	// controlPlaneRef names a ControlPlane in this namespace.
 	// +required
@@ -372,21 +372,19 @@ type CredentialRotationSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="requestedBy cannot change"
 	RequestedBy string `json:"requestedBy,omitempty"`
 
-	// gracePeriodSeconds is how long after the rotation's start the old credential stays trusted.
-	// With ClientCA and kubeletCertificates Revoke it is at most 30 days, within which the nodes join again one at a time.
-	// With KubeconfigRequestCA it is at most a day, since no certificate the request CA signs lives longer.
-	// With ClientCA and kubeletCertificates Keep it is 0, since there is nothing that it would wait for.
-	// It may only be lowered, which hurries the rotation; the old client CA leaves no sooner than Lodia's own clients run on the new one.
+	// gracePeriodSeconds is how long the old credential stays trusted: with KubeconfigRequestCA from the rotation's start, and with ClientCA from when the controller manager signs with the new kubelet signer.
+	// Left out it is 25 hours, within which the last kubeconfig of the old request CA has expired, so that a longer one changes nothing there.
+	// It is set only with KubeconfigRequestCA, or with ClientCA and kubeletCertificates Revoke, since with Keep nothing waits for it.
+	// After a leak set 0, or whoever has the old credential goes on using it until the grace is over.
+	// It may only be lowered, which hurries the rotation, and while this object waits for another rotation, that one too.
 	// +optional
-	// +kubebuilder:default=0
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=2592000
-	// +kubebuilder:validation:XValidation:rule="self <= oldSelf",message="gracePeriodSeconds can only be lowered"
 	GracePeriodSeconds *int64 `json:"gracePeriodSeconds,omitempty"`
 
 	// kubeletCertificates is what becomes of the nodes: Keep, also when absent, and they go on working; or Revoke, and every node that still shows a certificate of an old signer is refused until it joins again.
 	// With Revoke set the ControlPlane's spec.health.holdControllerManager to false first, since the controller manager signs their new certificates.
-	// If a kubelet signer or a node's certificate leaked, turn the approval of kubelet certificates off too, the controller manager's or the platform's own: while both CAs are trusted, a node with an old certificate would get one of the new signer.
+	// If a kubelet signer or a node's certificate leaked, set gracePeriodSeconds to 0 and turn the approval of kubelet certificates off too, the controller manager's or the platform's own: while both CAs are trusted, a node with an old certificate would get one of the new signer.
 	// Turn it back on only once the rotation is Completed and the requests to kubernetes.io/kube-apiserver-client-kubelet filed meanwhile are deleted.
 	// Otherwise leave the approval on, since the nodes that join again need it.
 	// It is set only with ClientCA, at creation or never.
@@ -426,14 +424,10 @@ type CredentialRotationStatus struct {
 	// +kubebuilder:validation:MaxItems=8
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
-	// startTime is when the new credential was issued: its NotBefore plus the backdate of Lodia's certificates.
-	// The grace counts from it.
+	// graceEndTime is when the grace of the old credential ends, once that has begun.
+	// The old credential leaves after it, but no sooner than Lodia's own clients run on the new one.
 	// +optional
-	StartTime *metav1.Time `json:"startTime,omitempty"`
-
-	// distrustTime is when the old credential leaves the bundle: while the rotation is Prepared, the time its Secret records, or, for the client CA, the end of the floor before which Lodia's own clients may not be left on the old one where that is later; from then on, the time it left.
-	// +optional
-	DistrustTime *metav1.Time `json:"distrustTime,omitempty"`
+	GraceEndTime *metav1.Time `json:"graceEndTime,omitempty"`
 
 	// completionTime is when Lodia found that nothing trusts the old credential any more.
 	// +optional

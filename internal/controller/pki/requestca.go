@@ -64,7 +64,7 @@ func (r *Part) requestStands(t *tenant) standing {
 	left := t.requestRecord()
 	return standing{
 		what: "the request CA", left: left,
-		waits: func(o *lodiav1alpha1.CredentialRotation) rotationStatus { return r.requestWaits(t, left, o) },
+		waits: func() rotationStatus { return r.requestWaits(t, left) },
 		stalled: func(*lodiav1alpha1.CredentialRotation) (string, string) {
 			switch {
 			case t.bundleStored() && left.own != nil && !left.starts(t.told().requests):
@@ -77,13 +77,14 @@ func (r *Part) requestStands(t *tenant) standing {
 	}
 }
 
-func (r *Part) requestWaits(t *tenant, left record, o *lodiav1alpha1.CredentialRotation) rotationStatus {
+func (r *Part) requestWaits(t *tenant, left record) rotationStatus {
 	bundle := t.secret(lodiav1alpha1.ClientCASecret)
+	status := rotationStatus{ready: metav1.Condition{Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonCompleting}, graceEnd: &metav1.Time{Time: left.graceEnd()}}
 	if !t.bundleStored() {
-		return waiting(lodiav1alpha1.ReasonWaitingForCertificates, "Secret "+bundle+" is gone, and the rotation goes on once it is back: "+t.certificatesSay(), o)
+		status.ready = waiting(lodiav1alpha1.ReasonWaitingForCertificates, "Secret "+bundle+" is gone, and the rotation goes on once it is back: "+t.certificatesSay())
+		return status
 	}
 	trusted, taken := t.told().requests, r.taken(t)
-	status := rotationStatus{ready: metav1.Condition{Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonCompleting}, distrust: &metav1.Time{Time: left.graceEnd()}}
 	old := "each kubeconfig issued before " + rfc3339(left.since)
 	graced := len(left.replaced) > 0 && *left.grace > 0 && t.now.Before(left.graceEnd())
 	switch {

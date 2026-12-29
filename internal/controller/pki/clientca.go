@@ -234,7 +234,7 @@ func (r *Part) clientStands(t *tenant) standing {
 	left := t.clientRecord()
 	return standing{
 		what: "the client CA", left: left,
-		waits: func(o *lodiav1alpha1.CredentialRotation) rotationStatus { return r.clientWaits(t, left, o) },
+		waits: func() rotationStatus { return r.clientWaits(t, left) },
 		stalled: func(o *lodiav1alpha1.CredentialRotation) (string, string) {
 			// One that has waited for its turn was not made for what was lost since, and goes on waiting.
 			waited := says(o, lodiav1alpha1.ReasonRotationInProgress)
@@ -255,19 +255,20 @@ func (r *Part) clientStands(t *tenant) standing {
 	}
 }
 
-func (r *Part) clientWaits(t *tenant, left record, o *lodiav1alpha1.CredentialRotation) rotationStatus {
+func (r *Part) clientWaits(t *tenant, left record) rotationStatus {
 	bundle := t.secret(lodiav1alpha1.ClientCASecret)
 	graced := left.revoke && *left.grace > 0
+	status := rotationStatus{ready: metav1.Condition{Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonCompleting}}
+	if left.revoke && !left.since.IsZero() {
+		status.graceEnd = &metav1.Time{Time: left.graceEnd()}
+	}
 	if !t.bundleStored() {
 		message := "Secret " + bundle + " is gone, and the rotation goes on once it is back: " + t.certificatesSay()
 		if graced && left.since.IsZero() {
 			message += "; with gracePeriodSeconds 0 it goes on without, and every node is cut off at once"
 		}
-		return waiting(lodiav1alpha1.ReasonWaitingForCertificates, message, o)
-	}
-	status := rotationStatus{ready: metav1.Condition{Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonCompleting}}
-	if left.revoke && !left.since.IsZero() {
-		status.distrust = &metav1.Time{Time: left.graceEnd()}
+		status.ready = waiting(lodiav1alpha1.ReasonWaitingForCertificates, message)
+		return status
 	}
 	signs := r.handover(t, left.own.Cert)
 	at := func(times ...time.Time) string {

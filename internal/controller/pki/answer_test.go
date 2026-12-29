@@ -276,7 +276,7 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 			k.clock.SetTime(bundleHeldFor(t, k))
 			k.clock.SetTime(after(t, k, contract.KubeconfigDrain, "dev-kubelet-signer"))
 			k.settle(t)
-			return expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared).Status.DistrustTime.Time
+			return expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared).Status.GraceEndTime.Time
 		}},
 		{"the day of a replaced request CA", func(t *testing.T, k *remembered) time.Time {
 			deleteSecrets(t, k.cp, "dev-cakey-kubeconfig-requests")

@@ -114,7 +114,7 @@ func TestAnObjectWaitsForTheRotationUnderWayAndStartsByItself(t *testing.T) {
 
 	third := newRotation(t, cp, "third", 1800, revoking)
 	reconcileOnce(t, r, cp)
-	if got := expectRotation(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared).Status.DistrustTime; !got.Time.Equal(since.Add(30 * time.Minute)) {
+	if got := expectRotation(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared).Status.GraceEndTime; !got.Time.Equal(since.Add(30 * time.Minute)) {
 		t.Errorf("beside an object that waits with a grace of half an hour the grace under way ends at %s, want %s", got, since.Add(30*time.Minute))
 	}
 	if err := k8s.Delete(t.Context(), first); err != nil {

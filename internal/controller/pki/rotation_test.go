@@ -408,8 +408,8 @@ func TestAClientCARotationRunsToCompleted(t *testing.T) {
 					t.Errorf("the grace counts from %s, want the run in which the controller manager signs, %s", got, since)
 				}
 				o := says(lodiav1alpha1.ReasonPrepared, c.waits, since.Add(c.grace))
-				if o.Status.DistrustTime == nil || !o.Status.DistrustTime.Time.Equal(since.Add(c.grace)) {
-					t.Errorf("the grace ends at %v in status, want %s", o.Status.DistrustTime, since.Add(c.grace))
+				if o.Status.GraceEndTime == nil || !o.Status.GraceEndTime.Time.Equal(since.Add(c.grace)) {
+					t.Errorf("the grace ends at %v in status, want %s", o.Status.GraceEndTime, since.Add(c.grace))
 				}
 				clock.SetTime(since.Add(c.grace - time.Second))
 				if result := reconcileOnce(t, r, cp); result.RequeueAfter > time.Second {
@@ -502,8 +502,8 @@ func TestALowerGraceEndsTheRotationSoonerAndIsKeptWithoutItsObject(t *testing.T)
 	since := sinceOn(t, drained(t, r, clock, cp).key)
 	lowerGrace(t, o, 3600)
 	reconcileOnce(t, r, cp)
-	if s := expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared); !s.Status.DistrustTime.Time.Equal(since.Add(time.Hour)) {
-		t.Errorf("with the grace lowered to an hour it ends at %s, want %s", s.Status.DistrustTime, since.Add(time.Hour))
+	if s := expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared); !s.Status.GraceEndTime.Time.Equal(since.Add(time.Hour)) {
+		t.Errorf("with the grace lowered to an hour it ends at %s, want %s", s.Status.GraceEndTime, since.Add(time.Hour))
 	}
 	if err := k8s.Delete(t.Context(), o); err != nil {
 		t.Fatal(err)

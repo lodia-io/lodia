@@ -51,8 +51,8 @@ func TestARotationEndsOnlyByTheReportOfTheBundleWithoutTheOldCA(t *testing.T) {
 		old        *certs.Certificate
 		waits      func(*tenant) rotationStatus
 	}{
-		{lodiav1alpha1.RotationCredentialClientCA, newCA("client-ca@1"), func(tn *tenant) rotationStatus { return (&Part{}).clientStands(tn).waits(o) }},
-		{lodiav1alpha1.RotationCredentialKubeconfigRequestCA, newCA("kubeconfig-requests-ca@1"), func(tn *tenant) rotationStatus { return (&Part{}).requestStands(tn).waits(o) }},
+		{lodiav1alpha1.RotationCredentialClientCA, newCA("client-ca@1"), func(tn *tenant) rotationStatus { return (&Part{}).clientStands(tn).waits() }},
+		{lodiav1alpha1.RotationCredentialKubeconfigRequestCA, newCA("kubeconfig-requests-ca@1"), func(tn *tenant) rotationStatus { return (&Part{}).requestStands(tn).waits() }},
 	} {
 		for _, c := range []struct {
 			name     string
@@ -119,7 +119,7 @@ func TestTheLineOfARotationsConditionNamesTheRotation(t *testing.T) {
 	r := &Part{Client: c, Clock: clock.RealClock{}, Events: events.NewFakeRecorder(1)}
 	var lines []string
 	ctx := logf.IntoContext(t.Context(), funcr.New(func(_, args string) { lines = append(lines, args) }, funcr.Options{}))
-	if err := r.applyRotation(ctx, o, waiting(lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane dev in this namespace", o)); err != nil {
+	if err := r.applyRotation(ctx, o, rotationStatus{ready: waiting(lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane dev in this namespace")}); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{`"level"=0 "msg"="condition changed" "credentialRotation"={"name"="rotate" "namespace"="team-a"} "type"="Ready" "status"="False" "reason"="ControlPlaneNotFound" "message"="no ControlPlane dev in this namespace"`}; !slices.Equal(lines, want) {

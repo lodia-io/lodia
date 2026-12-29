@@ -41,6 +41,7 @@ import (
 	"sigs.k8s.io/e2e-framework/pkg/features"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
 )
 
 const (
@@ -82,6 +83,7 @@ func TestClientCARotation(t *testing.T) {
 		rotation  *lodiav1alpha1.CredentialRotation
 		recorded  time.Time
 		started   time.Time
+		trusted   time.Time
 		left      time.Time
 		completed time.Time
 
@@ -120,21 +122,20 @@ func TestClientCARotation(t *testing.T) {
 			ended = execUntilItEnds(ctx, t, old, "Lodia's own kubeconfig", web)
 			return ctx
 		}).
-		Assess("a CredentialRotation of the client CA with no grace is Preparing, then Prepared once the bundle has trusted the new CA for five minutes, with the old and the new kubeconfig of Lodia's own both answered", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("a CredentialRotation of the client CA is Completing, with the old and the new kubeconfig of Lodia's own both answered at once", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			rotationPolicyInForce(ctx, t, k8s)
 			history = record(ctx, t, k8s, key)
-			recorded = time.Now()
-			rotation = createRotation(ctx, t, k8s, key, "client-ca", lodiav1alpha1.RotationCredentialClientCA)
+			recorded, trusted = time.Now(), trustStamp(ctx, t, k8s, key)
+			rotation = createRotation(ctx, t, k8s, key, "client-ca", lodiav1alpha1.RotationCredentialClientCA, nil)
 			started = rotation.CreationTimestamp.Time
-			rotationReads(ctx, t, k8s, rotation, lodiav1alpha1.ReasonPreparing, time.Minute)
-			rotationReads(ctx, t, k8s, rotation, lodiav1alpha1.ReasonPrepared, 10*time.Minute)
-			if rotation.Status.DistrustTime == nil {
-				t.Fatal("Prepared without status.distrustTime")
+			rotationReads(ctx, t, k8s, rotation, lodiav1alpha1.ReasonCompleting, time.Minute)
+			renewed := asLodia(ctx, t, k8s, key)
+			if bytes.Equal(renewed.cfg.CertData, old.cfg.CertData) {
+				t.Error("Lodia's own kubeconfig still shows the old certificate")
 			}
-			t.Logf("the old client CA is trusted until %s", rotation.Status.DistrustTime.UTC().Format(time.RFC3339))
-			for name, access := range map[string]*tenantAccess{"Lodia's old kubeconfig": old, "Lodia's new kubeconfig": asLodia(ctx, t, k8s, key)} {
+			for name, access := range map[string]*tenantAccess{"Lodia's old kubeconfig": old, "Lodia's new kubeconfig": renewed} {
 				if _, err := kubernetes.NewForConfigOrDie(access.cfg).CoreV1().Namespaces().Get(ctx, metav1.NamespaceDefault, metav1.GetOptions{}); err != nil {
-					t.Errorf("%s is not answered while both client CAs are trusted: %v", name, err)
+					t.Errorf("%s is not answered while the old client CA is trusted: %v", name, err)
 				}
 			}
 			select {
@@ -145,11 +146,7 @@ func TestClientCARotation(t *testing.T) {
 			return ctx
 		}).
 		Assess("the old client CA leaves the bundle, and the exec opened with Lodia's old kubeconfig ends with the API server's roll", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			rotationReads(ctx, t, k8s, rotation, lodiav1alpha1.ReasonCompleting, 25*time.Minute)
-			if rotation.Status.DistrustTime == nil {
-				t.Fatal("Completing without status.distrustTime")
-			}
-			left = rotation.Status.DistrustTime.Time
+			left = oldCALeaves(ctx, t, k8s, key, trusted, 25*time.Minute)
 			t.Logf("the old client CA left the bundle at %s, %s after the object's creation", left.UTC().Format(time.RFC3339), left.Sub(started))
 			select {
 			case e := <-ended:
@@ -201,14 +198,11 @@ func TestClientCARotation(t *testing.T) {
 			revision = apiServerRevision(ctx, t, k8s, key)
 			return ctx
 		}).
-		Assess("a CredentialRotation of the request CA with no grace is Completing once the old request CA leaves the bundle, and the exec opened with the KubeconfigRequest's kubeconfig ends with the API server's roll, not before", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			requests = createRotation(ctx, t, k8s, key, "request-ca", lodiav1alpha1.RotationCredentialKubeconfigRequestCA)
+		Assess("a CredentialRotation of the request CA with no grace has the old request CA leave the bundle, and the exec opened with the KubeconfigRequest's kubeconfig ends with the API server's roll, not before", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			trusted = trustStamp(ctx, t, k8s, key)
+			requests = createRotation(ctx, t, k8s, key, "request-ca", lodiav1alpha1.RotationCredentialKubeconfigRequestCA, new(int64))
 			requestsStarted = requests.CreationTimestamp.Time
-			rotationReads(ctx, t, k8s, requests, lodiav1alpha1.ReasonCompleting, 5*time.Minute)
-			if requests.Status.DistrustTime == nil {
-				t.Fatal("Completing without status.distrustTime")
-			}
-			requestsLeft = requests.Status.DistrustTime.Time
+			requestsLeft = oldCALeaves(ctx, t, k8s, key, trusted, 5*time.Minute)
 			t.Logf("the old request CA left the bundle at %s, %s after the object's creation", requestsLeft.UTC().Format(time.RFC3339), requestsLeft.Sub(requestsStarted))
 			select {
 			case e := <-requestEnded:
@@ -353,19 +347,41 @@ func signedByTheRunbook(ctx context.Context, t *testing.T, cfg *envconf.Config, 
 	return connect(t, kubeconfig)
 }
 
-func createRotation(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey, name string, credential lodiav1alpha1.RotationCredential) *lodiav1alpha1.CredentialRotation {
+func createRotation(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey, name string, credential lodiav1alpha1.RotationCredential, grace *int64) *lodiav1alpha1.CredentialRotation {
 	t.Helper()
 	rotation := &lodiav1alpha1.CredentialRotation{
 		ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: name},
 		Spec: lodiav1alpha1.CredentialRotationSpec{
-			ControlPlaneRef: lodiav1alpha1.LocalReference{Name: key.Name},
-			Credential:      credential,
-			RequestedBy:     whoAmI(ctx, t, k8s),
+			ControlPlaneRef:    lodiav1alpha1.LocalReference{Name: key.Name},
+			Credential:         credential,
+			RequestedBy:        whoAmI(ctx, t, k8s),
+			GracePeriodSeconds: grace,
 		},
 	}
 	create(ctx, t, k8s, rotation)
-	t.Logf("CredentialRotation %s/%s asks, as %s, for the %s of ControlPlane %s to be replaced with no grace", rotation.Namespace, rotation.Name, rotation.Spec.RequestedBy, credential, key.Name)
+	t.Logf("CredentialRotation %s/%s asks, as %s, for the %s of ControlPlane %s to be replaced", rotation.Namespace, rotation.Name, rotation.Spec.RequestedBy, credential, key.Name)
 	return rotation
+}
+
+func trustStamp(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey) time.Time {
+	t.Helper()
+	bundle := &corev1.Secret{}
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: lodiav1alpha1.ClientCASecret.Name(key.Name)}, bundle); err != nil {
+		t.Fatal(err)
+	}
+	return contract.RestartTime(bundle.Annotations)
+}
+
+func oldCALeaves(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey, trusted time.Time, timeout time.Duration) time.Time {
+	t.Helper()
+	var left time.Time
+	until(ctx, t, timeout, "an old CA leaves the client CA bundle", func(ctx context.Context) error {
+		if left = trustStamp(ctx, t, k8s, key); !left.After(trusted) {
+			return fmt.Errorf("the bundle's %s is still %s", lodiav1alpha1.RestartTimeAnnotation, trusted.UTC().Format(time.RFC3339))
+		}
+		return nil
+	})
+	return left
 }
 
 func apiServerRevision(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey) int {
