@@ -52,8 +52,6 @@ type Answer struct {
 	ServiceAccountKeys []sakeys.Key
 	KeysUnloaded       string
 
-	// validity is nil where the condition on record stays.
-	validity *metav1.Condition
 	notAfter *metav1.Time
 	// blocked says that another owner has a Secret of the part's: the run has written none, and certificatesNotAfter stays as on record.
 	blocked bool
@@ -64,11 +62,7 @@ func (a *Answered) Lay(next *lodiav1alpha1.ControlPlane) {
 	if !a.stands {
 		return
 	}
-	for _, c := range []*metav1.Condition{&a.Answer.Certificates, a.Answer.validity} {
-		if c != nil {
-			meta.SetStatusCondition(&next.Status.Conditions, *c)
-		}
-	}
+	meta.SetStatusCondition(&next.Status.Conditions, a.Answer.Certificates)
 	if !a.Answer.blocked {
 		next.Status.CertificatesNotAfter = a.Answer.notAfter
 	}

@@ -21,7 +21,7 @@ import (
 // ownWatch names every condition that a pass writes.
 // The messages of the others wake it, since Ready quotes them.
 var ownWatch = wake.ButForMessages(func(cp *lodiav1alpha1.ControlPlane) []metav1.Condition { return cp.Status.Conditions },
-	lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable, lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ConditionAPIServerReady,
+	lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ConditionAPIServerReady,
 	lodiav1alpha1.ConditionRoutesReady, lodiav1alpha1.ConditionLoadBalancerReady, lodiav1alpha1.ConditionProgressing, lodiav1alpha1.ConditionReady)
 
 // readSecrets lets through the Secrets that the parts read, their own writes among them: what one pass stages, the next takes up.

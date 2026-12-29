@@ -1,5 +1,5 @@
 ---
-description: "End a leaked kubeconfig of a hosted Kubernetes cluster, or replace its client CA before it expires, and what its nodes notice."
+description: "End a leaked kubeconfig of a hosted Kubernetes cluster, or replace a client CA whose key is lost, and what the nodes notice."
 ---
 
 # Rotate credentials
@@ -9,7 +9,8 @@ About every eight months that restarts etcd, whatever the maintenance window say
 Where konnectivity is older than v0.37.3, as on Kubernetes 1.35 and 1.36, the API server restarts, too.
 With a single etcd the API is then gone for about 20 seconds.
 
-Rotate when something has leaked, or before a CA expires.
+Rotate when something has leaked, or when the key of the client CA [is lost](../runbooks/ca-key.md).
+Age is no reason: a CA that Lodia does not renew lives for thirty years.
 
 | What leaked | `credential` | What happens |
 |---|---|---|
@@ -52,7 +53,7 @@ Nothing stops a rotation that has started, not even deleting the object.
 Nothing else ends such a kubeconfig before it expires.
 If you delete its ClusterRoleBinding in the cluster or its Secret, Lodia puts it back.
 
-## Once a year, without haste
+## Replace the client CA
 
 A rotation with `credential: ClientCA` replaces the client CA, and no node notices.
 Each gets a certificate of the new CA by itself within 30 days.
@@ -77,7 +78,7 @@ You can only lower the period later.
 ## When the nodes have to join again
 
 If the kubelet signer or a node's certificate leaked, the certificates of every node must go, too.
-If nothing leaked, skip steps 2 and 3, and with a grace period join the nodes [during it](#once-a-year-without-haste):
+If nothing leaked, skip steps 2 and 3, and with a grace period join the nodes [during it](#replace-the-client-ca):
 
 1. Set `spec.health.holdControllerManager: false`.
    Otherwise Lodia takes the cut-off nodes for [a broken link](../concepts/silent-nodes.md).
@@ -110,4 +111,3 @@ Meanwhile, leave the Secret `<cluster>-cakey-client-next` alone: its loss can cu
 The cluster CA, the CAs of etcd, the front proxy and the tunnel, the ServiceAccount key and the encryption key.
 Nor can the certificates that these CAs signed, such as `<cluster>-apiserver-etcd-client`.
 A leaked one works until it expires, at most a year, or until you [put in a new CA by hand](../runbooks/ca-key.md#without-a-copy).
-The cluster CA lives for ten years and the others for five, and the alert [`LodiaCAExpiring`](../operate/alerts.md#lodiacaexpiring) warns a year ahead.

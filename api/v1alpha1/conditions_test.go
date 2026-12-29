@@ -30,7 +30,6 @@ var normalReasons = []string{
 	lodiav1alpha1.ReasonNoBackupStore,
 	lodiav1alpha1.ReasonIssued,
 	lodiav1alpha1.ReasonIssuing,
-	lodiav1alpha1.ReasonValid,
 	lodiav1alpha1.ReasonBound,
 	lodiav1alpha1.ReasonBinding,
 	lodiav1alpha1.ReasonProvisioning,

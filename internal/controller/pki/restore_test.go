@@ -256,11 +256,6 @@ func TestARestoreIssuesNothingBeforeItsKeys(t *testing.T) {
 			if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {
 				t.Errorf("a restore wrote Secrets before it had its Backup's keys: %v, then %v", before, after)
 			}
-			expectCondition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable, metav1.ConditionUnknown, lodiav1alpha1.ReasonWaitingForBackup)
-			want := "the restore issues no CA until it has the keys of Backup " + backupName + "; CertificatesReady says why it has none"
-			if got := condition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable).Message; got != want {
-				t.Errorf("CAValidityAcceptable says %q, want %q", got, want)
-			}
 		})
 	}
 
@@ -317,7 +312,6 @@ func TestARestoreIssuesNothingBeforeItsKeys(t *testing.T) {
 		}
 		expectGenerations(t, cp, 1)
 		expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
-		expectCondition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable, metav1.ConditionTrue, lodiav1alpha1.ReasonValid)
 	})
 
 	t.Run("a generation refused in that run", func(t *testing.T) {

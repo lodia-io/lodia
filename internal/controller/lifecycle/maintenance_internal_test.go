@@ -287,7 +287,7 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 	untriedRender := refusedBeforeHold(lodiav1alpha1.ConditionAPIServerReady, "every replica is ready; the next write of Deployment dev-kube-apiserver "+untried)
 	noQuorum := metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonQuorumLost}
 	full := metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonSpaceExceeded}
-	caExpired := metav1.Condition{Type: lodiav1alpha1.ConditionCertificatesReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonCAExpired}
+	caMissing := metav1.Condition{Type: lodiav1alpha1.ConditionCertificatesReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonCAMissing}
 	binding := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonBinding}
 	earlier := func(conditionType string) metav1.Condition {
 		return metav1.Condition{Type: conditionType, Status: metav1.ConditionTrue, Reason: "Fine", ObservedGeneration: 2}
@@ -415,11 +415,11 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"5: the API server's while the etcd has no quorum, for which its Deployment does not wait", held(closedWindow, condition(noQuorum), endpoints("203.0.113.10", "203.0.113.20")),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut}},
-		{"5: not the API server's while its Deployment waits for CertificatesReady", held(closedWindow, condition(caExpired), endpoints("203.0.113.10", "203.0.113.20")),
+		{"5: not the API server's while its Deployment waits for CertificatesReady", held(closedWindow, condition(caMissing), endpoints("203.0.113.10", "203.0.113.20")),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"5: nor while CertificatesReady describes an earlier generation", held(closedWindow, condition(earlier(lodiav1alpha1.ConditionCertificatesReady)), endpoints("203.0.113.10", "203.0.113.20")),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonLatestGenerationNotObserved, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
-		{"5: the tenant's while the API server's Deployment waits for CertificatesReady", held(closedWindow, condition(caExpired), endpoints("203.0.113.10", "203.0.113.20"), addonsAt("203.0.113.10")),
+		{"5: the tenant's while the API server's Deployment waits for CertificatesReady", held(closedWindow, condition(caMissing), endpoints("203.0.113.10", "203.0.113.20"), addonsAt("203.0.113.10")),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut}},
 		{"5: not the tenant's while the etcd has no quorum", held(closedWindow, condition(noQuorum), endpoints("203.0.113.20", "203.0.113.20"), addonsAt("203.0.113.10")),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
@@ -445,7 +445,7 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: "kube-scheduler: 0 of", scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"5: not a change of issuer while a pod of the API server's older template terminates", held(closedWindow, issuers(true), terminating),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: stepping, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
-		{"5: not a change of issuer while the Deployments wait for CertificatesReady", held(closedWindow, issuers(true), condition(caExpired)),
+		{"5: not a change of issuer while the Deployments wait for CertificatesReady", held(closedWindow, issuers(true), condition(caMissing)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: stepping, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"5: nor a change of issuer over a refusal", held(closedWindow, issuers(true), condition(refused)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: "the tenant refuses"}},

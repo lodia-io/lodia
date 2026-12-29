@@ -1062,29 +1062,6 @@ func TestStagedClientCAIsLeftOutOfNotAfter(t *testing.T) {
 	expectNotAfter(t, cp, want)
 }
 
-func TestCAValidityAcceptableTurnsTrueWithThePromotion(t *testing.T) {
-	clock := clocktesting.NewFakePassiveClock(time.Now())
-	r := longLived()
-	r.Clock, r.SignerPropagation = clock, propagation
-	cp := controlPlane(t, "rotation-expiring")
-	expiring, err := certs.NewCA("client-ca@1", time.Now(), 300*day)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := k8s.Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-cakey-client", Namespace: cp.Namespace}, Type: corev1.SecretTypeTLS,
-		Data: map[string][]byte{lodiav1alpha1.TLSCertKey: mustPEM(t, expiring.Cert), lodiav1alpha1.TLSPrivateKeyKey: mustKeyPEM(t, expiring.Key)}}); err != nil {
-		t.Fatal(err)
-	}
-	publishEndpoint(t, cp)
-	reconcile(t, r, cp)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable, metav1.ConditionFalse, lodiav1alpha1.ReasonCAExpiring)
-	o := newRotation(t, cp, "rotate", 0)
-	s := staged(t, r, clock, cp, o)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable, metav1.ConditionFalse, lodiav1alpha1.ReasonCAExpiring)
-	promoted(t, r, clock, cp, s)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable, metav1.ConditionTrue, lodiav1alpha1.ReasonValid)
-}
-
 func TestASecondRotationCertifiesTheFirstsSignersNoLongerThanTheirEnd(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-second")
 	first := readClientCAs(t, cp)

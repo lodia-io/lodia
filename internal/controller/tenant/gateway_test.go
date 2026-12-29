@@ -66,7 +66,7 @@ func publishGateway(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 func gatewayIssuer() *pki.Part {
 	const year = 365 * 24 * time.Hour
 	r := issuer()
-	r.LeafLifetime, r.CALifetime, r.TrustAnchorLifetime, r.CAExpiryNotice = year, 5*year, 10*year, year
+	r.LeafLifetime, r.CALifetime = year, 30*year
 	return r
 }
 

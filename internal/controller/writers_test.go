@@ -41,7 +41,6 @@ var managers atomic.Int32
 
 var conditionWriters = map[string]string{
 	lodiav1alpha1.ConditionCertificatesReady:     "lodia/controlplane",
-	lodiav1alpha1.ConditionCAValidityAcceptable:  "lodia/controlplane",
 	lodiav1alpha1.ConditionAccessReady:           "lodia/tenant",
 	lodiav1alpha1.ConditionDatastoreReady:        "lodia/controlplane",
 	lodiav1alpha1.ConditionBackupReady:           "lodia/backup-rehearsal",

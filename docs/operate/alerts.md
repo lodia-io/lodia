@@ -161,10 +161,4 @@ The cluster's Kubernetes goes out of support.
 
 Warning, 14 days before the date.
 Lodia has not renewed a certificate.
-The cluster is paused, the message of `CertificatesReady` says why, or a CA ends, which `CAValidityAcceptable` names.
-
-### LodiaCAExpiring
-
-Warning, in the last year of a CA.
-Replace the client CA as in [Rotate credentials](../guides/rotate-credentials.md).
-The others have no rotation yet: [put a new one in by hand](../runbooks/ca-key.md#without-a-copy).
+The cluster is paused, or the message of `CertificatesReady` says why.

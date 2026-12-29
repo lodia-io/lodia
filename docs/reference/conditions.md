@@ -40,7 +40,6 @@ It covers neither the nodes nor these, so watch them too:
 |---|---|
 | `AddonsAvailable` | the pods of kube-proxy, CoreDNS and Lodia's agents run; they need a node |
 | `BackupReady` | snapshots arrive in the bucket, and [restore](../concepts/rehearsed-restores.md) |
-| `CAValidityAcceptable` | no CA ends within a year |
 | `ControllerManagerHeld` | Lodia has stopped the controller manager, because [most nodes are silent](../concepts/silent-nodes.md) |
 | `Progressing` | something is being replaced; while it is false, its message says what waits or failed |
 | `Rehearsed` | the last [rehearsal](../concepts/rehearsed-upgrades.md) of an upgrade went well |
@@ -79,17 +78,14 @@ A `Backup` being deleted with its copy has `CopyDeleted`; where the copy stays, 
 | `ControlPlaneNotFound` | The cluster this object names does not exist, or is not the one it was made for. |
 | `PolicyNotEnforced` | Lodia's admission policies were missing or only seconds old. Create the object again. |
 
-## CertificatesReady and CAValidityAcceptable
+## CertificatesReady
 
 | Reason | What it means, and what to do |
 |---|---|
 | `Issuing` | A certificate could not be written yet. The message says why; Lodia tries again. |
-| `CAExpired` | A CA has ended. [Rotate](../guides/rotate-credentials.md#when-the-nodes-have-to-join-again) the client CA and join the nodes again; for another see [its section](../runbooks/ca-key.md#without-a-copy). |
 | `SecretsControlledElsewhere` | As `ObjectsControlledElsewhere`, for Secrets: nothing is renewed meanwhile. |
 | `SecretUnreadable` | The encryption key or the ServiceAccount key [is lost or damaged](../runbooks/ca-key.md). |
 | `SecretsExist` | A cluster from a `Backup` takes over no Secret it does not own. Before its first start, delete those the message names. Later, [put them back](../runbooks/ca-key.md#put-a-secret-back): without them its nodes are cut off. |
-| `Valid` | No CA ends within a year. |
-| `CAExpiring` | A CA ends within a year. [Rotate](../guides/rotate-credentials.md) the client CA; for another see [its section](../runbooks/ca-key.md#without-a-copy). |
 
 ## AccessReady
 

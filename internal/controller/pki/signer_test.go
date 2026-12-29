@@ -18,7 +18,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/keyutil"
@@ -779,16 +778,12 @@ func TestALostKubeletSignerAndBundleAreCAMissing(t *testing.T) {
 			}
 			copies := secretsOf(t, cp)
 			lost := parseTLS(t, copies["dev-kubelet-signer"]).Cert
-			validity := condition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable)
 			deleteSecrets(t, cp, "dev-kubelet-signer", "dev-client-ca")
 			before := namespaceSecrets(t, cp.Namespace)
 			reconcileOnce(t, r, cp)
 			expectLost(t, cp, signerAlone)
 			if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {
 				t.Errorf("a run beside the lost signer and bundle wrote: %v, then %v", before, after)
-			}
-			if v := condition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable); !equality.Semantic.DeepEqual(v, validity) {
-				t.Errorf("CAValidityAcceptable is %+v, want it left as %+v", v, validity)
 			}
 
 			putBack(t, cp, copies["dev-client-ca"])
@@ -877,10 +872,6 @@ func TestALostKubeletSignerAndBundleAreCAMissing(t *testing.T) {
 		reconcileOnce(t, r, cp)
 		frontProxy := "; dev-cakey-front-proxy and dev-front-proxy-ca are gone, and Lodia makes no new CA beside etcd's certificates of generation 2, since the tenant's aggregated API servers trust the old one: restore dev-cakey-front-proxy from a copy"
 		expectLost(t, cp, "missing or unreadable CA key: front-proxy, kubelet-signer; restore it, nothing it signs is written"+frontProxy+"; "+clause)
-		want := "missing or unreadable CA key: front-proxy; restore it, nothing it signs is written" + frontProxy
-		if v := condition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable); v.Status != metav1.ConditionUnknown || v.Reason != lodiav1alpha1.ReasonCAMissing || v.Message != want {
-			t.Errorf("CAValidityAcceptable is %s %s: %q, want Unknown CAMissing %q", v.Status, v.Reason, v.Message, want)
-		}
 	})
 
 	for _, kept := range []bool{true, false} {

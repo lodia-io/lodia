@@ -112,7 +112,6 @@ func TestTheEndpointsCertificatesWaitForTheLoadBalancers(t *testing.T) {
 	if ready.Status != metav1.ConditionTrue || ready.ObservedGeneration != fresh.Generation {
 		t.Errorf("CertificatesReady is %s at generation %d, want True at %d", ready.Status, ready.ObservedGeneration, fresh.Generation)
 	}
-	expectCondition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable, metav1.ConditionTrue, lodiav1alpha1.ReasonValid)
 	trusted := func(previous *x509.Certificate) func() bool {
 		return func() bool {
 			secrets := secretsOf(t, cp)

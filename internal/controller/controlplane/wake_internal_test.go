@@ -11,7 +11,7 @@ import (
 
 func TestTheBuilderWakesForAllButTheMessagesOfItsOwnConditions(t *testing.T) {
 	waketest.WakesButFor(t, ownWatch,
-		"status.conditions[CertificatesReady].message", "status.conditions[CAValidityAcceptable].message",
+		"status.conditions[CertificatesReady].message",
 		"status.conditions[DatastoreReady].message", "status.conditions[APIServerReady].message",
 		"status.conditions[RoutesReady].message", "status.conditions[LoadBalancerReady].message",
 		"status.conditions[Progressing].message", "status.conditions[Ready].message",

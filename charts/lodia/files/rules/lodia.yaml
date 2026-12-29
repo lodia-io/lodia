@@ -107,19 +107,6 @@ groups:
           summary: "A certificate of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} expires within 14 days."
           runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiacertificateexpiring
 
-      - alert: LodiaCAExpiring
-        expr: |
-          max without (pod, instance, type, status) (lodia_controlplane_condition{type="CAValidityAcceptable",status="False"}) == 1
-          unless on (namespace, controlplane) lodia_controlplane_condition_reason{type="Progressing",reason="Paused"}
-          unless on (namespace, controlplane) lodia_controlplane_condition_reason{type="Ready",reason="Deleting"}
-        for: 1h
-        keep_firing_for: 4m
-        labels:
-          severity: warning
-        annotations:
-          summary: "A CA of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} is in its last year."
-          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiacaexpiring
-
       - alert: LodiaBackupNotReady
         expr: |
           max without (pod, instance, type, reason) (lodia_controlplane_condition_reason{type="BackupReady",reason=~"BackupFailed|RehearsalFailed"})

@@ -79,7 +79,7 @@ func Builder(c client.Client, reader client.Reader, revision string) *controlpla
 		Client: c, Reader: reader,
 		Decider: &lifecycle.Decider{Clock: clock.RealClock{}, Revision: revision, MaxConcurrentRollouts: 1000, Settling: time.Minute},
 		PKI: &pki.Part{
-			LeafLifetime: year, CALifetime: 5 * year, TrustAnchorLifetime: 10 * year, CAExpiryNotice: year, SignerPropagation: 5 * time.Minute, PolicyGrace: 10 * time.Second,
+			LeafLifetime: year, CALifetime: 30 * year, SignerPropagation: 5 * time.Minute, PolicyGrace: 10 * time.Second,
 			Clock: clock.RealClock{},
 		},
 		Datastore: &datastore.Part{

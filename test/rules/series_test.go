@@ -185,8 +185,7 @@ type healthyType struct{ typ, status, cause string }
 
 var healthy = []healthyType{
 	{"CertificatesReady", "True", "Issued"}, {"AccessReady", "True", "Bound"},
-	{"CAValidityAcceptable", "True", "Valid"}, {"DatastoreReady", "True", "Ready"},
-	{"APIServerReady", "True", "Ready"}, {"AddonsApplied", "True", "Applied"},
+	{"DatastoreReady", "True", "Ready"}, {"APIServerReady", "True", "Ready"}, {"AddonsApplied", "True", "Applied"},
 	{"AddonsAvailable", "True", "Available"}, {"Reachable", "True", "Reachable"},
 	{"ControllersLeading", "True", "Leading"}, {"ControllerManagerHeld", "False", "NotHeld"},
 	{"BackupReady", "True", "BackupSucceeded"}, {"Progressing", "False", "Idle"}, {"Ready", "True", "Ready"},
@@ -196,16 +195,15 @@ var (
 	trueReasons = map[string][]string{
 		"Ready": {"Ready"}, "ControllersLeading": {"Leading", "Held"},
 		"Progressing":           {"Maintaining", "Upgrading", "RollingOut", "LatestGenerationNotObserved"},
-		"ControllerManagerHeld": {"NodesSilent"}, "CAValidityAcceptable": {"Valid"},
+		"ControllerManagerHeld": {"NodesSilent"},
 	}
 	unknownReasons = []string{"Reconciling", "LatestGenerationNotObserved", "SnapshotsPending", "Rehearsing"}
 	reasonOf       = map[[2]string]string{
 		{"ControllerManagerHeld", "True"}: "NodesSilent", {"ControllerManagerHeld", "False"}: "NotHeld",
-		{"CAValidityAcceptable", "False"}: "CAExpiring", {"CAValidityAcceptable", "True"}: "Valid",
 		{"Ready", "True"}: "Ready",
 	}
 	readyFrom = map[string]string{
-		"CAExpired": "CertificatesReady", "WaitingForBackup": "CertificatesReady",
+		"CAMissing": "CertificatesReady", "WaitingForBackup": "CertificatesReady",
 		"Restoring": "DatastoreReady", "Unavailable": "APIServerReady", "HostnameConflict": "RoutesReady",
 		"WaitingForLoadBalancer": "LoadBalancerReady", "AddressMismatch": "LoadBalancerReady", "ExternalProbeFailed": "Reachable",
 	}

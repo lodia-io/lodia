@@ -33,9 +33,6 @@ func TestTheRequestCAIsKeptLikeTheKubeletSigner(t *testing.T) {
 	if !original.IsCA || original.CheckSignatureFrom(original) != nil || !strings.HasPrefix(original.Subject.CommonName, "kubeconfig-requests-ca@") || !stamped.MatchString(original.Subject.CommonName) {
 		t.Fatalf("the request CA is %q, want a root kubeconfig-requests-ca@<unix nanoseconds>", original.Subject.CommonName)
 	}
-	if lifetime := original.NotAfter.Sub(original.NotBefore.Add(certs.Backdate)); lifetime != time.Hour {
-		t.Errorf("the request CA lives %s, want the leaves' hour", lifetime)
-	}
 	expectBundle(t, cp, clientCA, signer, original)
 
 	before := secretsOf(t, cp)
@@ -68,7 +65,6 @@ func TestTheRequestCAIsKeptLikeTheKubeletSigner(t *testing.T) {
 	}
 	expectBundle(t, cp, clientCA, signer, replaced, created)
 	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable, metav1.ConditionTrue, lodiav1alpha1.ReasonValid)
 
 	unlabelled := secretsOf(t, cp)["dev-cakey-kubeconfig-requests"]
 	unlabelled.Labels, unlabelled.OwnerReferences = nil, nil
