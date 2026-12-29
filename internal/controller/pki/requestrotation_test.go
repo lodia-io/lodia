@@ -288,47 +288,33 @@ func TestAPassThatEmptiesARecordTheBundleOutlivedDatesTheOldRequestCAsDeparture(
 }
 
 func TestNoRotationOfTheRequestCAStartsWhileTheClientCACannotSignOrTheBundleIsGone(t *testing.T) {
-	expired, err := certs.NewCA("client-ca@1", time.Now().Add(-2*time.Hour), time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range []struct {
-		name string
-		lose func(*corev1.Secret)
-	}{
-		{"its key unreadable", func(s *corev1.Secret) { s.Data[lodiav1alpha1.TLSPrivateKeyKey] = []byte("lost") }},
-		{"expired", func(s *corev1.Secret) {
-			s.Data = map[string][]byte{lodiav1alpha1.TLSCertKey: mustPEM(t, expired.Cert), lodiav1alpha1.TLSPrivateKeyKey: mustKeyPEM(t, expired.Key)}
-		}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			cp, r, clock := rotatingTenant(t, "request-rotation-no-client-ca-"+strings.ReplaceAll(c.name, " ", "-"))
-			before := readRequestCAs(t, cp)
-			key := secretOf(t, cp, "dev-cakey-client")
-			saved := maps.Clone(key.Data)
-			c.lose(key)
-			if err := k8s.Update(t.Context(), key); err != nil {
-				t.Fatal(err)
-			}
-			o := newRotation(t, cp, "rotate", 0, ofRequestCA)
-			pass(t, r, clock, cp)
-			if s := readRequestCAs(t, cp); s.secret.ResourceVersion != before.secret.ResourceVersion {
-				t.Fatal("the run wrote the request CA while the client CA could not sign")
-			}
-			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); !strings.Contains(message, "the client CA cannot sign") {
-				t.Errorf("the object says %q, want the client CA named", message)
-			}
-			if marked(t, o) {
-				t.Error("an object that started nothing was marked")
-			}
-			key = secretOf(t, cp, "dev-cakey-client")
-			key.Data = saved
-			if err := k8s.Update(t.Context(), key); err != nil {
-				t.Fatal(err)
-			}
-			startedRequestRotation(t, r, clock, cp, o)
-		})
-	}
+	t.Run("the key unreadable", func(t *testing.T) {
+		cp, r, clock := rotatingTenant(t, "request-rotation-no-client-ca")
+		before := readRequestCAs(t, cp)
+		key := secretOf(t, cp, "dev-cakey-client")
+		saved := maps.Clone(key.Data)
+		key.Data[lodiav1alpha1.TLSPrivateKeyKey] = []byte("lost")
+		if err := k8s.Update(t.Context(), key); err != nil {
+			t.Fatal(err)
+		}
+		o := newRotation(t, cp, "rotate", 0, ofRequestCA)
+		pass(t, r, clock, cp)
+		if s := readRequestCAs(t, cp); s.secret.ResourceVersion != before.secret.ResourceVersion {
+			t.Fatal("the run wrote the request CA while the client CA could not sign")
+		}
+		if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); !strings.Contains(message, "the client CA cannot sign") {
+			t.Errorf("the object says %q, want the client CA named", message)
+		}
+		if marked(t, o) {
+			t.Error("an object that started nothing was marked")
+		}
+		key = secretOf(t, cp, "dev-cakey-client")
+		key.Data = saved
+		if err := k8s.Update(t.Context(), key); err != nil {
+			t.Fatal(err)
+		}
+		startedRequestRotation(t, r, clock, cp, o)
+	})
 	t.Run("the bundle gone", func(t *testing.T) {
 		cp, r, clock := rotatingTenant(t, "request-rotation-no-bundle")
 		before := readRequestCAs(t, cp)
@@ -368,7 +354,7 @@ func TestATakeOverOfTheRequestCAsRotationOnlyLowersTheTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	pass(t, r, clock, cp)
-	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "; a rotation of the request CA that no CredentialRotation drives runs to its end") {
+	if c := certificatesReady(t, cp); c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "; a rotation of the request CA that no CredentialRotation drives runs to its end") {
 		t.Errorf("CertificatesReady is %s: %s, want the rotation that nothing drives named", c.Status, c.Message)
 	}
 	hurry := newRotation(t, cp, "hurry", 600, ofRequestCA)
@@ -650,30 +636,20 @@ func TestALostRequestCAEndsItsRotationAndItsDriverReadsRecordLost(t *testing.T) 
 }
 
 func TestARequestCALostWhilePKICanWriteNoneIsRecordLostUntilItsCopyComesBack(t *testing.T) {
-	for i, how := range []string{"client CA key deleted", "client CA expired", "kubelet signer and bundle deleted"} {
+	for i, how := range []string{"client CA key deleted", "kubelet signer and bundle deleted"} {
 		t.Run(how, func(t *testing.T) {
 			t.Parallel()
-			expired, err := certs.NewCA("client-ca@1", time.Now().Add(-2*time.Hour), time.Hour)
-			if err != nil {
-				t.Fatal(err)
-			}
 			cp, r, clock := rotatingTenant(t, "request-rotation-lost-unwritten-"+strconv.Itoa(i))
 			o := newRotation(t, cp, "rotate", 3600, ofRequestCA)
 			old, fresh := startedRequestRotation(t, r, clock, cp, o)
 			pass(t, r, clock, cp)
 			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 			key := secretOf(t, cp, "dev-cakey-client")
-			keyData := maps.Clone(key.Data)
 			bundle := secretOf(t, cp, "dev-client-ca").DeepCopy()
 			saved := readRequestCAs(t, cp).secret.DeepCopy()
 			switch how {
 			case "client CA key deleted":
 				deleteSecrets(t, cp, key.Name)
-			case "client CA expired":
-				key.Data = map[string][]byte{lodiav1alpha1.TLSCertKey: mustPEM(t, expired.Cert), lodiav1alpha1.TLSPrivateKeyKey: mustKeyPEM(t, expired.Key)}
-				if err := k8s.Update(t.Context(), key); err != nil {
-					t.Fatal(err)
-				}
 			default:
 				deleteSecrets(t, cp, bundle.Name, "dev-kubelet-signer")
 			}
@@ -693,13 +669,7 @@ func TestARequestCALostWhilePKICanWriteNoneIsRecordLostUntilItsCopyComesBack(t *
 			}
 			switch how {
 			case "client CA key deleted":
-				putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Labels: key.Labels}, Type: key.Type, Data: keyData})
-			case "client CA expired":
-				key = secretOf(t, cp, "dev-cakey-client")
-				key.Data = keyData
-				if err := k8s.Update(t.Context(), key); err != nil {
-					t.Fatal(err)
-				}
+				putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Labels: key.Labels}, Type: key.Type, Data: key.Data})
 			default:
 				putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: bundle.Name, Labels: bundle.Labels, Annotations: bundle.Annotations}, Type: bundle.Type, Data: bundle.Data})
 			}
@@ -843,7 +813,7 @@ func TestDeletingARequestCARotationsObjectAtAnyStageChangesNothing(t *testing.T)
 					return
 				}
 				reconcileOnce(t, r, cp)
-				if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "a rotation of the request CA that no CredentialRotation drives") {
+				if c := certificatesReady(t, cp); c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "a rotation of the request CA that no CredentialRotation drives") {
 					t.Errorf("CertificatesReady is %s: %s, want a rotation under way that nothing drives named", c.Status, c.Message)
 				}
 			}
@@ -858,7 +828,7 @@ func TestDeletingARequestCARotationsObjectAtAnyStageChangesNothing(t *testing.T)
 			if containsCert(d.bundle, old) || len(d.record) != 0 || !containsCert(d.bundle, fresh) || uidOn(t, d.secret) != o.UID {
 				t.Fatal("the rotation did not run to its end")
 			}
-			if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); strings.Contains(c.Message, "a rotation of the request CA") {
+			if c := certificatesReady(t, cp); strings.Contains(c.Message, "a rotation of the request CA") {
 				t.Errorf("CertificatesReady names a rotation after its end: %s", c.Message)
 			}
 			clock.SetTime(clock.Now().Add(time.Hour))
@@ -871,68 +841,58 @@ func TestDeletingARequestCARotationsObjectAtAnyStageChangesNothing(t *testing.T)
 }
 
 func TestARotationOfTheRequestCAWaitsAtEachStageWhileTheClientCACannotSign(t *testing.T) {
-	expired, err := certs.NewCA("client-ca@1", time.Now().Add(-2*time.Hour), time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, stage := range []string{"started", "prepared", "ended"} {
-		for _, loss := range []string{"unreadable", "expired"} {
-			t.Run(stage+"/"+loss, func(t *testing.T) {
-				t.Parallel()
-				cp, r, clock := rotatingTenant(t, "request-rotation-wait-"+stage+"-"+loss)
-				o := newRotation(t, cp, "rotate", 600, ofRequestCA)
-				old, fresh := startedRequestRotation(t, r, clock, cp, o)
-				end := startOf(fresh).Add(10*time.Minute + 2*time.Second)
-				want := lodiav1alpha1.ReasonPreparing
-				if stage != "started" {
-					pass(t, r, clock, cp)
-					want = lodiav1alpha1.ReasonPrepared
-				}
-				if stage == "ended" {
-					clock.SetTime(end)
-					reconcileOnce(t, r, cp)
-					want = lodiav1alpha1.ReasonCompleting
-				}
-				before := readRequestCAs(t, cp)
-				bundle := secretOf(t, cp, "dev-client-ca").ResourceVersion
-				key := secretOf(t, cp, "dev-cakey-client")
-				saved := maps.Clone(key.Data)
-				if loss == "unreadable" {
-					key.Data[lodiav1alpha1.TLSPrivateKeyKey] = []byte("lost")
-				} else {
-					key.Data = map[string][]byte{lodiav1alpha1.TLSCertKey: mustPEM(t, expired.Cert), lodiav1alpha1.TLSPrivateKeyKey: mustKeyPEM(t, expired.Key)}
-				}
-				if err := k8s.Update(t.Context(), key); err != nil {
-					t.Fatal(err)
-				}
-				if stage == "prepared" {
-					clock.SetTime(end)
-				}
+		t.Run(stage, func(t *testing.T) {
+			t.Parallel()
+			cp, r, clock := rotatingTenant(t, "request-rotation-wait-"+stage)
+			o := newRotation(t, cp, "rotate", 600, ofRequestCA)
+			old, fresh := startedRequestRotation(t, r, clock, cp, o)
+			end := startOf(fresh).Add(10*time.Minute + 2*time.Second)
+			want := lodiav1alpha1.ReasonPreparing
+			if stage != "started" {
+				pass(t, r, clock, cp)
+				want = lodiav1alpha1.ReasonPrepared
+			}
+			if stage == "ended" {
+				clock.SetTime(end)
 				reconcileOnce(t, r, cp)
-				if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); !strings.Contains(message, "the client CA cannot sign") {
-					t.Errorf("the driver says %q, want the client CA named", message)
-				}
-				if secretOf(t, cp, "dev-cakey-kubeconfig-requests").ResourceVersion != before.secret.ResourceVersion || secretOf(t, cp, "dev-client-ca").ResourceVersion != bundle {
-					t.Fatal("the run wrote the request CA or the bundle while the client CA could not sign")
-				}
-				key = secretOf(t, cp, "dev-cakey-client")
-				key.Data = saved
-				if err := k8s.Update(t.Context(), key); err != nil {
-					t.Fatal(err)
-				}
-				reconcileOnce(t, r, cp)
-				switch stage {
-				case "started":
-					want = lodiav1alpha1.ReasonPrepared
-				case "prepared":
-					want = lodiav1alpha1.ReasonCompleting
-				}
-				expectRotation(t, o, metav1.ConditionFalse, want)
-				if s := readRequestCAs(t, cp); containsCert(s.bundle, old) != (want != lodiav1alpha1.ReasonCompleting) {
-					t.Errorf("once the client CA signs again the bundle holds %v, at %s", subjects(s.bundle), want)
-				}
-			})
-		}
+				want = lodiav1alpha1.ReasonCompleting
+			}
+			before := readRequestCAs(t, cp)
+			bundle := secretOf(t, cp, "dev-client-ca").ResourceVersion
+			key := secretOf(t, cp, "dev-cakey-client")
+			saved := maps.Clone(key.Data)
+			key.Data[lodiav1alpha1.TLSPrivateKeyKey] = []byte("lost")
+			if err := k8s.Update(t.Context(), key); err != nil {
+				t.Fatal(err)
+			}
+			if stage == "prepared" {
+				clock.SetTime(end)
+			}
+			reconcileOnce(t, r, cp)
+			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); !strings.Contains(message, "the client CA cannot sign") {
+				t.Errorf("the driver says %q, want the client CA named", message)
+			}
+			if secretOf(t, cp, "dev-cakey-kubeconfig-requests").ResourceVersion != before.secret.ResourceVersion || secretOf(t, cp, "dev-client-ca").ResourceVersion != bundle {
+				t.Fatal("the run wrote the request CA or the bundle while the client CA could not sign")
+			}
+			key = secretOf(t, cp, "dev-cakey-client")
+			key.Data = saved
+			if err := k8s.Update(t.Context(), key); err != nil {
+				t.Fatal(err)
+			}
+			reconcileOnce(t, r, cp)
+			switch stage {
+			case "started":
+				want = lodiav1alpha1.ReasonPrepared
+			case "prepared":
+				want = lodiav1alpha1.ReasonCompleting
+			}
+			expectRotation(t, o, metav1.ConditionFalse, want)
+			if s := readRequestCAs(t, cp); containsCert(s.bundle, old) != (want != lodiav1alpha1.ReasonCompleting) {
+				t.Errorf("once the client CA signs again the bundle holds %v, at %s", subjects(s.bundle), want)
+			}
+		})
 	}
 }
 

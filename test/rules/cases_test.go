@@ -12,7 +12,7 @@ import (
 func cases() []testCase {
 	return slices.Concat(
 		operatorDown(), controlPlaneNotReady(), controlPlaneDeletionStuck(), redundancyLost(), rolloutStuck(),
-		certificateExpiring(), caExpiring(), backupNotReady(), etcdSpaceNearQuota(), etcdNoLeader(),
+		certificateExpiring(), backupNotReady(), etcdSpaceNearQuota(), etcdNoLeader(),
 		memberRestore("LodiaEtcdMemberRestored", "Snapshots", "LodiaEtcdMemberStartedEmpty", "Empty"),
 		memberRestore("LodiaEtcdMemberStartedEmpty", "Empty", "LodiaEtcdMemberRestored", "Snapshots"),
 		controllerManagerHeld(), controllerManagerHoldBlocked(), upgradeFailed(), upgradeStalled(),
@@ -75,7 +75,7 @@ func controlPlaneNotReady() []testCase {
 				ready0("unknown"), reason("unknown", "Ready", "Reconciling", "1x40"),
 				ready0("conflict"), reason("conflict", "Ready", "HostnameConflict", "1x40"),
 				reason("conflict", "ControllersLeading", "Leading", "1x40"),
-				ready0("held-ca"), reason("held-ca", "Ready", "CAExpired", "1x40"),
+				ready0("held-ca"), reason("held-ca", "Ready", "CAMissing", "1x40"),
 				reason("held-ca", "ControllersLeading", "AwaitingRelease", "1x40"),
 				ready0("held"), reason("held", "Ready", "AwaitingRelease", "1x40"),
 				reason("held", "ControllersLeading", "AwaitingRelease", "1x40"),
@@ -319,27 +319,6 @@ func certificateExpiring() []testCase {
 			checks: []check{{7200, alert, nil}, {7230, alert, []alertLabels{tenantAlert("expiring"), tenantAlert("paused"), tenantAlert("unready")}}},
 		},
 		failover(alert, tenantAlert("a"), 3600, tenant(expiration, "a", "0")),
-	}
-}
-
-func caExpiring() []testCase {
-	const alert = "LodiaCAExpiring"
-	return []testCase{
-		{
-			name: alert + " at its for, and never while paused",
-			series: join(
-				cond("expiring", "CAValidityAcceptable", "False", "1x130"),
-				cond("valid", "CAValidityAcceptable", "False", "0x130"),
-				cond("paused", "CAValidityAcceptable", "False", "1x130"), reason("paused", "Progressing", "Paused", "1x130"),
-				cond("deleting", "CAValidityAcceptable", "False", "1x130"), reason("deleting", "Ready", "Deleting", "1x130"),
-				join(
-					cond("expiring", "CAValidityAcceptable", "False", "1x130"),
-					reason("expiring", "Progressing", "Paused", "1x130"), reason("expiring", "Ready", "Deleting", "1x130"),
-				).in("tenants-b"),
-			),
-			checks: []check{{3570, alert, nil}, {3600, alert, []alertLabels{tenantAlert("expiring")}}},
-		},
-		failover(alert, tenantAlert("a"), 3600, cond("a", "CAValidityAcceptable", "False", "1")),
 	}
 }
 

@@ -73,9 +73,6 @@ func clientTrustOf(bundle *corev1.Secret, now time.Time) *clientTrust {
 		return nil
 	}
 	valid := slices.DeleteFunc(slices.Clone(all), func(c *x509.Certificate) bool { return now.After(c.NotAfter) })
-	if len(valid) == 0 {
-		return nil
-	}
 	return &clientTrust{stamp: stamp, bundle: all, valid: valid}
 }
 

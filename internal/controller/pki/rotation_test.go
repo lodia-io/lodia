@@ -285,7 +285,7 @@ func TestAClientCARotationRunsFromStagingToCompleted(t *testing.T) {
 		t.Fatal("Prepared without distrustTime")
 	}
 	keepsApproval(lodiav1alpha1.ReasonPrepared)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 
 	clock.SetTime(time.Now().Add(14 * time.Minute))
 	reconcileOnce(t, r, cp)
@@ -554,7 +554,7 @@ func TestAHalfDonePromotionWhoseNewKeyIsLostIsFinishedFromTheStagedSecret(t *tes
 	if got := reductionOf(t, cp); got != stamp {
 		t.Errorf("the run that finished the promotion moved the bundle's stamp from %s to %s", stamp, got)
 	}
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 }
 
 func TestAPassThatFinishesAPromotionDeletesAKeySecretAnApplyCannotOverwriteFirst(t *testing.T) {
@@ -613,7 +613,7 @@ func TestAPassThatFinishesAPromotionDeletesAKeySecretAnApplyCannotOverwriteFirst
 					t.Errorf("the bundle holds %v without %s", subjects(after.bundle), name)
 				}
 			}
-			expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+			expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 		})
 	}
 }
@@ -957,7 +957,7 @@ func TestDeletingTheObjectAtAnyStageChangesNothing(t *testing.T) {
 					return
 				}
 				reconcileOnce(t, r, cp)
-				if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "no CredentialRotation drives") || strings.Contains(c.Message, "cut off") {
+				if c := certificatesReady(t, cp); c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "no CredentialRotation drives") || strings.Contains(c.Message, "cut off") {
 					t.Errorf("CertificatesReady is %s: %s, want a rotation under way that nothing drives named, and no node cut off", c.Status, c.Message)
 				}
 			}
@@ -1060,29 +1060,6 @@ func TestStagedClientCAIsLeftOutOfNotAfter(t *testing.T) {
 		t.Fatal("no staged CA that ends first")
 	}
 	expectNotAfter(t, cp, want)
-}
-
-func TestCAValidityAcceptableTurnsTrueWithThePromotion(t *testing.T) {
-	clock := clocktesting.NewFakePassiveClock(time.Now())
-	r := longLived()
-	r.Clock, r.SignerPropagation = clock, propagation
-	cp := controlPlane(t, "rotation-expiring")
-	expiring, err := certs.NewCA("client-ca@1", time.Now(), 300*day)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := k8s.Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-cakey-client", Namespace: cp.Namespace}, Type: corev1.SecretTypeTLS,
-		Data: map[string][]byte{lodiav1alpha1.TLSCertKey: mustPEM(t, expiring.Cert), lodiav1alpha1.TLSPrivateKeyKey: mustKeyPEM(t, expiring.Key)}}); err != nil {
-		t.Fatal(err)
-	}
-	publishEndpoint(t, cp)
-	reconcile(t, r, cp)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable, metav1.ConditionFalse, lodiav1alpha1.ReasonCAExpiring)
-	o := newRotation(t, cp, "rotate", 0)
-	s := staged(t, r, clock, cp, o)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable, metav1.ConditionFalse, lodiav1alpha1.ReasonCAExpiring)
-	promoted(t, r, clock, cp, s)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable, metav1.ConditionTrue, lodiav1alpha1.ReasonValid)
 }
 
 func TestASecondRotationCertifiesTheFirstsSignersNoLongerThanTheirEnd(t *testing.T) {
@@ -1444,7 +1421,7 @@ func TestARevokingRotationNoObjectDrivesNamesTheHoldsStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	pass(t, r, clock, cp)
-	c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
+	c := certificatesReady(t, cp)
 	if c.Status != metav1.ConditionTrue || !strings.HasSuffix(c.Message, "; a rotation of the client CA that no CredentialRotation drives runs to its end, and then "+cutOff+holdFirst) {
 		t.Errorf("CertificatesReady is %s: %s, want the rotation that nothing drives, the nodes that are cut off, the hold's step and the page", c.Status, c.Message)
 	}
@@ -1501,7 +1478,7 @@ func TestAStagedSecretDeletedByHandMidPromotionLeavesTheOldSignersToTheOldCA(t *
 		t.Fatal(err)
 	}
 	pass(t, r, clock, cp)
-	c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
+	c := certificatesReady(t, cp)
 	if c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonIssuing || !strings.Contains(c.Message, "dev-kubelet-signer holds no usable signer") {
 		t.Errorf("CertificatesReady is %s %s: %s, want the signer of the old client CA unusable", c.Status, c.Reason, c.Message)
 	}
@@ -1519,7 +1496,7 @@ func TestAStagedSecretDeletedByHandMidPromotionLeavesTheOldSignersToTheOldCA(t *
 	if signer := readClientCAs(t, cp).signer; certs.Verify(signer, s.staged, clock.Now()) != nil {
 		t.Fatalf("dev-kubelet-signer holds %s, want a signer of the new client CA", signer.Subject.CommonName)
 	}
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 	clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
 	reconcileOnce(t, r, cp)
 	d := readClientCAs(t, cp)
@@ -1536,4 +1513,23 @@ func ofKey(list []*x509.Certificate, of *x509.Certificate) []*x509.Certificate {
 		}
 	}
 	return out
+}
+
+func TestWhatARotationMakesLivesAsLongAsWhatItReplaces(t *testing.T) {
+	life := func(c *x509.Certificate) time.Duration { return c.NotAfter.Sub(c.NotBefore) }
+	cp, r, clock := rotatingTenant(t, "rotation-lifetimes")
+	s := staged(t, r, clock, cp, newRotation(t, cp, "client", 0))
+	old, fresh := startedRequestRotation(t, r, clock, cp, newRotation(t, cp, "requests", 3600, ofRequestCA))
+	for _, c := range []struct {
+		name     string
+		old, new *x509.Certificate
+	}{
+		{"client CA", s.ca, s.staged},
+		{"kubelet signer", s.signer, s.stagedSigner},
+		{"request CA", old, fresh},
+	} {
+		if life(c.new) != life(c.old) {
+			t.Errorf("the rotation makes a %s that lives %s, want %s", c.name, life(c.new), life(c.old))
+		}
+	}
 }

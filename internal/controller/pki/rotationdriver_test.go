@@ -412,7 +412,7 @@ func TestATakeOverByAnObjectThatAsksOtherwiseIsRefused(t *testing.T) {
 	if message := readyMessage(t, revoke, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); !strings.HasSuffix(message, ": create another once CertificatesReady of ControlPlane dev is True and no longer names it, if the credential still has to be rotated then") {
 		t.Errorf("the object that asks otherwise says %q, want when another may be created", message)
 	}
-	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "a rotation of the client CA") {
+	if c := certificatesReady(t, cp); c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "a rotation of the client CA") {
 		t.Errorf("CertificatesReady is %s %q, want True with the rotation in it", c.Status, c.Message)
 	}
 	expectMarked(t, revoke)
@@ -438,9 +438,7 @@ func TestATakeOverWaitsUnmarkedWhileTheClientCAsKeyCannotBeReadAndTakesOverOnceI
 	hurry := newRotation(t, cp, "hurry", 0)
 	otherwise := newRotation(t, cp, "otherwise", 0, revoking)
 	pass(t, r, clock, cp)
-	for _, conditionType := range []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable} {
-		expectMessage(t, cp, conditionType, lodiav1alpha1.ReasonCAMissing, "missing or unreadable CA key: client; restore it, nothing it signs is written; the rotation of the client CA under way waits for the copy of dev-cakey-client taken once it held replaced.crt, when the rotation read Prepared: put that copy back, and a copy of dev-cakey-client taken before its last rotation is not the way back")
-	}
+	expectCAMissing(t, cp, "missing or unreadable CA key: client; restore it, nothing it signs is written; the rotation of the client CA under way waits for the copy of dev-cakey-client taken once it held replaced.crt, when the rotation read Prepared: put that copy back, and a copy of dev-cakey-client taken before its last rotation is not the way back")
 	if message := readyMessage(t, hurry, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); !strings.Contains(message, "dev-cakey-client") || !strings.Contains(message, "Prepared") {
 		t.Errorf("the object that would take the rotation over says %q, want the unreadable key and the copy taken at Prepared named", message)
 	}

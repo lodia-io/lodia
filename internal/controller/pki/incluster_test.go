@@ -55,7 +55,7 @@ func TestEachWayPodsGoIsNamedInTheCertificates(t *testing.T) {
 				"inCluster":    hostPort(c.inCluster, c.inClusterPort),
 			}})
 			reconcile(t, newReconciler(time.Hour), cp)
-			expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+			expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 
 			secrets := secretsOf(t, cp)
 			if want := len(secretTable(cp.Name)); len(secrets) != want {

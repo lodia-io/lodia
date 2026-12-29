@@ -106,6 +106,16 @@ func TestTheDecisionRunsOnTheFilesValues(t *testing.T) {
 	}
 }
 
+func TestACALivesThirtyYearsAndALeafOne(t *testing.T) {
+	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, Inputs{Config: DefaultConfig()})
+	if got := c.controlPlane.PKI.CALifetime; got != 30*365*24*time.Hour {
+		t.Errorf("a CA lives %s, want 30 years of 365 days", got)
+	}
+	if got := c.controlPlane.PKI.LeafLifetime; got != 365*24*time.Hour {
+		t.Errorf("a leaf lives %s, want 365 days", got)
+	}
+}
+
 func TestTheBuilderPollsARequestOfEtcdDruids(t *testing.T) {
 	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, Inputs{Config: DefaultConfig()})
 	if got := c.controlPlane.Datastore.Druid.Poll; got != 15*time.Second {

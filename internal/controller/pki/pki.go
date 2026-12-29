@@ -14,7 +14,6 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/duration"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -34,11 +33,9 @@ type Part struct {
 	// Reader must not be a cache: the manager's has no data of a Secret.
 	Reader client.Reader
 	Events events.EventRecorder
-	// LeafLifetime is the kubelet signer's and the request CA's as well, and TrustAnchorLifetime the cluster CA's.
-	LeafLifetime        time.Duration
-	CALifetime          time.Duration
-	TrustAnchorLifetime time.Duration
-	CAExpiryNotice      time.Duration
+	// LeafLifetime is the kubelet signer's and the request CA's as well.
+	LeafLifetime time.Duration
+	CALifetime   time.Duration
 	// SignerPropagation is how long a change of the client CA bundle may take to reach every API server: the kubelet's update of the mounted file, and the reload.
 	// A new signer waits that long before it signs (docs/decisions/staged-credential-rotation.md).
 	SignerPropagation time.Duration
@@ -81,7 +78,7 @@ func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.Crede
 		return nil, t.writeErr
 	}
 	answer := t.answer(t.certificatesReady())
-	answer.validity, answer.notAfter = t.caValidity(r.CAExpiryNotice), t.notAfter()
+	answer.notAfter = t.notAfter()
 	return answer, errors.Join(t.writeErr, r.reportRotations(ctx, t))
 }
 
@@ -105,17 +102,15 @@ var trustedBy = map[string]string{
 	tunnelCA:     "apiserver-proxy on every node presents a certificate of the old one",
 }
 
-// missingCAMessage leaves the kubelet signer out for CAValidityAcceptable, where signer is false.
-func (t *tenant) missingCAMessage(signer bool) string {
+func (t *tenant) missingCAMessage() string {
 	missing := t.missingCAs
-	signer = signer && t.signerWithoutBundle
-	if signer {
+	if t.signerWithoutBundle {
 		missing = append(slices.Clone(missing), "kubelet-signer")
 	}
 	var message strings.Builder
 	message.WriteString("missing or unreadable CA key: " + strings.Join(missing, ", ") + "; restore it, nothing it signs is written")
 	if slices.Contains(t.missingCAs, clientCA) {
-		message.WriteString(t.clientCAWay(true) + ", and a copy of " + t.secret(contract.ClientCAKeySecret) + " taken before its last rotation is not the way back")
+		message.WriteString(t.clientCAWay() + ", and a copy of " + t.secret(contract.ClientCAKeySecret) + " taken before its last rotation is not the way back")
 	}
 	for _, ca := range t.bareCAs {
 		key := t.name("cakey-" + ca.ca)
@@ -124,15 +119,15 @@ func (t *tenant) missingCAMessage(signer bool) string {
 			message.WriteString(", and Lodia then writes " + t.secret(lodiav1alpha1.ClientCASecret) + " again from its records or names what it needs")
 		}
 	}
-	if signer {
+	if t.signerWithoutBundle {
 		bundle := t.secret(lodiav1alpha1.ClientCASecret)
 		fmt.Fprintf(&message, "; %s holds no usable signer, and %s is gone or holds no certificate: restore %s, see https://docs.lodia.io/runbooks/ca-key/", t.secret(lodiav1alpha1.KubeletSignerSecret), bundle, bundle)
 	}
 	return message.String()
 }
 
-// clientCAWay is what mends a client CA whose key is lost, or that has expired or is about to, by where its rotation stands.
-func (t *tenant) clientCAWay(lost bool) string {
+// clientCAWay is what mends a client CA whose key is lost, by where its rotation stands.
+func (t *tenant) clientCAWay() string {
 	left := t.rotated(&t.clientRotation)
 	back := ""
 	if !t.bundleStored() {
@@ -144,13 +139,11 @@ func (t *tenant) clientCAWay(lost bool) string {
 	switch {
 	case left.staged != nil:
 		return "; the rotation of the client CA under way replaces it" + back
-	case len(left.replaced) > 0 && lost:
+	case len(left.replaced) > 0:
 		return "; the rotation of the client CA under way waits for the copy of " + t.secret(contract.ClientCAKeySecret) + " taken once it held replaced.crt, when the rotation read Prepared: put that copy back"
 	// A new object would be refused beside this one.
-	case driver >= 0 && lost:
+	case driver >= 0:
 		return "; the rotation of the client CA, which CredentialRotation " + t.clientRotation.objects[driver].Name + " drives, waits for the copy of " + t.secret(contract.ClientCAKeySecret) + " taken once it held the new client CA and no replaced.crt, when the rotation read Completing: put that copy back"
-	case len(left.replaced) > 0 || driver >= 0:
-		return "; a CredentialRotation of the client CA replaces it once the rotation under way has ended"
 	}
 	return "; a CredentialRotation of the client CA replaces it" + back
 }
@@ -169,16 +162,11 @@ func (t *tenant) certificatesReady() metav1.Condition {
 	c := metav1.Condition{Type: lodiav1alpha1.ConditionCertificatesReady, Status: metav1.ConditionFalse}
 	switch {
 	case len(t.missingCAs) > 0 || t.signerWithoutBundle:
-		c.Reason, c.Message = lodiav1alpha1.ReasonCAMissing, t.missingCAMessage(true)
+		c.Reason, c.Message = lodiav1alpha1.ReasonCAMissing, t.missingCAMessage()
 		if len(t.unreadable) > 0 {
 			c.Message += "; " + t.unreadableMessage()
 		}
 		c.Message += t.putBack()
-	case len(t.expiredCAs) > 0:
-		c.Reason, c.Message = lodiav1alpha1.ReasonCAExpired, "expired CA: "+strings.Join(t.expiredCAs, ", ")+"; nothing it signs is written"
-		if slices.Contains(t.expiredCAs, clientCA) {
-			c.Message += t.clientCAWay(false) + ", and every node joins again"
-		}
 	case len(t.unreadable) > 0:
 		c.Reason, c.Message = lodiav1alpha1.ReasonSecretUnreadable, t.unreadableMessage()+t.putBack()
 	case len(t.pending) > 0 || t.signerLost:
@@ -198,36 +186,6 @@ func (t *tenant) certificatesReady() metav1.Condition {
 		c.Reason, c.Message = lodiav1alpha1.ReasonWaitingForBackup, t.waitingForBackup
 	default:
 		c.Status, c.Reason, c.Message = metav1.ConditionTrue, lodiav1alpha1.ReasonIssued, "every certificate verifies and is valid beyond its renewal time"+t.rotationNote()
-	}
-	return c
-}
-
-// caValidity is nil where the run did not get to every CA.
-func (t *tenant) caValidity(notice time.Duration) *metav1.Condition {
-	c := &metav1.Condition{Type: lodiav1alpha1.ConditionCAValidityAcceptable, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonValid, Message: "no CA expires within " + duration.HumanDuration(notice), ObservedGeneration: t.cp.Generation}
-	if t.gated {
-		c.Status, c.Reason, c.Message = metav1.ConditionUnknown, lodiav1alpha1.ReasonWaitingForBackup, "the restore issues no CA until it has the keys of Backup "+t.cp.Spec.RestoreFrom.BackupRef.Name+"; CertificatesReady says why it has none"
-		return c
-	}
-	var expiring []string
-	way := ""
-	bundles := caBundles(t.cp)
-	if len(t.caCerts)+len(t.missingCAs) < len(bundles) {
-		return nil
-	}
-	for _, ca := range bundles {
-		if cert := t.caCerts[ca.ca]; cert != nil && cert.NotAfter.Sub(t.now) <= notice {
-			expiring = append(expiring, ca.ca+" CA at "+cert.NotAfter.UTC().Format(time.RFC3339))
-			if ca.ca == clientCA {
-				way = t.clientCAWay(false)
-			}
-		}
-	}
-	switch {
-	case len(expiring) > 0:
-		c.Status, c.Reason, c.Message = metav1.ConditionFalse, lodiav1alpha1.ReasonCAExpiring, "expiring within "+duration.HumanDuration(notice)+": "+strings.Join(expiring, ", ")+way
-	case len(t.missingCAs) > 0:
-		c.Status, c.Reason, c.Message = metav1.ConditionUnknown, lodiav1alpha1.ReasonCAMissing, t.missingCAMessage(false)
 	}
 	return c
 }

@@ -6,6 +6,7 @@ package pki_test
 import (
 	"context"
 	"maps"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -237,33 +238,25 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 		k.settle(t)
 		return expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 	}
-	endsWithItsCAs := func(k *remembered) { k.r.LeafLifetime = k.r.TrustAnchorLifetime }
 	for i, c := range []struct {
-		name   string
-		change func(*remembered)
-		due    func(*testing.T, *remembered) time.Time
+		name string
+		due  func(*testing.T, *remembered) time.Time
 	}{
-		{"the renewal of a leaf", nil, func(t *testing.T, k *remembered) time.Time {
+		{"the renewal of a leaf", func(t *testing.T, k *remembered) time.Time {
 			return certs.RenewalTime(parseTLS(t, secretOf(t, k.cp, "dev-apiserver-serving")).Cert)
 		}},
-		{"the notice of a CA", endsWithItsCAs, func(t *testing.T, k *remembered) time.Time {
-			return parseTLS(t, secretOf(t, k.cp, "dev-cakey-client")).Cert.NotAfter.Add(-k.r.CAExpiryNotice)
-		}},
-		{"the end of a CA", endsWithItsCAs, func(t *testing.T, k *remembered) time.Time {
-			return parseTLS(t, secretOf(t, k.cp, "dev-cakey-client")).Cert.NotAfter
-		}},
-		{"the promotion of a kubelet signer", nil, func(t *testing.T, k *remembered) time.Time {
+		{"the promotion of a kubelet signer", func(t *testing.T, k *remembered) time.Time {
 			dueSigner(t, k.cp)
 			return bundleHeldFor(t, k)
 		}},
-		{"the promotion of a client CA", nil, func(t *testing.T, k *remembered) time.Time {
+		{"the promotion of a client CA", func(t *testing.T, k *remembered) time.Time {
 			newRotation(t, k.cp, "rotate", 0)
 			return bundleHeldFor(t, k)
 		}},
-		{"the time on a rotation's Secret", nil, func(t *testing.T, k *remembered) time.Time {
+		{"the time on a rotation's Secret", func(t *testing.T, k *remembered) time.Time {
 			return rotated(t, k, 3600).Status.DistrustTime.Time
 		}},
-		{"the last kubeconfig of an old client CA", nil, func(t *testing.T, k *remembered) time.Time {
+		{"the last kubeconfig of an old client CA", func(t *testing.T, k *remembered) time.Time {
 			rotated(t, k, 0)
 			var last time.Time
 			for _, name := range []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig"} {
@@ -273,20 +266,36 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 			}
 			return last.Add(time.Second + contract.KubeconfigDrain)
 		}},
-		{"the day of a replaced request CA", nil, func(t *testing.T, k *remembered) time.Time {
+		{"the day of a replaced request CA", func(t *testing.T, k *remembered) time.Time {
 			deleteSecrets(t, k.cp, "dev-cakey-kubeconfig-requests")
 			k.settle(t)
 			successor := parseTLS(t, secretOf(t, k.cp, "dev-cakey-kubeconfig-requests")).Cert
 			return successor.NotBefore.Add(certs.Backdate + certs.KubeconfigRequestLifetime + certs.Backdate)
+		}},
+		{"the renewal of the request CA", func(t *testing.T, k *remembered) time.Time {
+			older, err := certs.NewCA("kubeconfig-requests-ca@"+strconv.FormatInt(k.clock.Now().UnixNano(), 10), k.clock.Now().Add(-30*day), 365*day)
+			if err != nil {
+				t.Fatal(err)
+			}
+			updateSecret(t, k.cp, "dev-cakey-kubeconfig-requests", func(s *corev1.Secret) {
+				s.Data[lodiav1alpha1.TLSCertKey], s.Data[lodiav1alpha1.TLSPrivateKeyKey] = mustPEM(t, older.Cert), mustKeyPEM(t, older.Key)
+			})
+			k.settle(t)
+			k.clock.SetTime(k.clock.Now().Add(2 * day))
+			k.settle(t)
+			return certs.RenewalTime(older.Cert)
+		}},
+		{"the renewal of an etcd generation", func(t *testing.T, k *remembered) time.Time {
+			k.clock.SetTime(k.clock.Now().Add(2 * day))
+			deleteSecrets(t, k.cp, "dev-etcd-server-1")
+			k.settle(t)
+			return certs.RenewalTime(parseTLS(t, secretOf(t, k.cp, "dev-etcd-server-2")).Cert)
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp := controlPlane(t, "answer-due-"+string(rune('a'+i)))
 			publishEndpoint(t, cp)
 			k := remembering(cp)
-			if c.change != nil {
-				c.change(k)
-			}
 			k.settle(t)
 			due := c.due(t, k)
 			k.clock.SetTime(due.Add(-time.Second))

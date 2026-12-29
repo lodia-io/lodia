@@ -33,9 +33,6 @@ func TestTheRequestCAIsKeptLikeTheKubeletSigner(t *testing.T) {
 	if !original.IsCA || original.CheckSignatureFrom(original) != nil || !strings.HasPrefix(original.Subject.CommonName, "kubeconfig-requests-ca@") || !stamped.MatchString(original.Subject.CommonName) {
 		t.Fatalf("the request CA is %q, want a root kubeconfig-requests-ca@<unix nanoseconds>", original.Subject.CommonName)
 	}
-	if lifetime := original.NotAfter.Sub(original.NotBefore.Add(certs.Backdate)); lifetime != time.Hour {
-		t.Errorf("the request CA lives %s, want the leaves' hour", lifetime)
-	}
 	expectBundle(t, cp, clientCA, signer, original)
 
 	before := secretsOf(t, cp)
@@ -56,7 +53,7 @@ func TestTheRequestCAIsKeptLikeTheKubeletSigner(t *testing.T) {
 	if !bytes.Equal(secretsOf(t, cp)["dev-kubelet-signer"].Data[lodiav1alpha1.TLSCertKey], before["dev-kubelet-signer"].Data[lodiav1alpha1.TLSCertKey]) {
 		t.Error("the kubelet signer changed with the request CA")
 	}
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 
 	if err := k8s.Delete(ctx, secretsOf(t, cp)["dev-cakey-kubeconfig-requests"]); err != nil {
 		t.Fatal(err)
@@ -67,8 +64,7 @@ func TestTheRequestCAIsKeptLikeTheKubeletSigner(t *testing.T) {
 		t.Fatal("a deleted request CA was not replaced")
 	}
 	expectBundle(t, cp, clientCA, signer, replaced, created)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable, metav1.ConditionTrue, lodiav1alpha1.ReasonValid)
+	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 
 	unlabelled := secretsOf(t, cp)["dev-cakey-kubeconfig-requests"]
 	unlabelled.Labels, unlabelled.OwnerReferences = nil, nil
@@ -128,7 +124,7 @@ func TestTheRequestCAIsKeptLikeTheKubeletSigner(t *testing.T) {
 			t.Fatalf("a request CA Secret holding %s was replaced by %s, want a new request CA", c.name, renewed.Subject.CommonName)
 		}
 		expectBundle(t, cp, append(kept, renewed)...)
-		expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+		expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 	}
 }
 
@@ -148,6 +144,7 @@ func TestEachClientBundleRuleKeepsOnlyItsOwnPredecessors(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			ctx := t.Context()
 			r := newReconciler(100 * 24 * time.Hour)
+			r.CALifetime = 30 * 365 * 24 * time.Hour
 			cp := controlPlane(t, "kcr-bundle-"+strings.ReplaceAll(strings.ToLower(strings.TrimSuffix(c.name, " ago")), " ", "-"))
 			reconcile(t, r, cp)
 			secrets := secretsOf(t, cp)
@@ -505,7 +502,7 @@ func TestARequestCAIsWrittenLateAndJoinsTheBundleOnTheNextPass(t *testing.T) {
 	expectGenerations(t, cp, 1, 2)
 	renewed := parseTLS(t, refused["dev-kubelet-signer"]).Cert
 	expectBundle(t, cp, clientCA, renewed, signer, original)
-	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonIssuing || c.Message != "not written yet: dev-cakey-kubeconfig-requests; apply Secret dev-cakey-kubeconfig-requests: the API server refused the apply" {
+	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonIssuing || c.Message != "not written yet: dev-cakey-kubeconfig-requests; apply Secret dev-cakey-kubeconfig-requests: the API server refused the apply" {
 		t.Fatalf("CertificatesReady is %s: %s", c.Reason, c.Message)
 	}
 
@@ -516,7 +513,7 @@ func TestARequestCAIsWrittenLateAndJoinsTheBundleOnTheNextPass(t *testing.T) {
 		t.Fatal("no request CA was stored")
 	}
 	expectBundle(t, cp, clientCA, renewed, signer, original)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 	reconcileFails(t, r, cp)
 	if !parseTLS(t, secretsOf(t, cp)["dev-cakey-kubeconfig-requests"]).Cert.Equal(stored) {
 		t.Fatal("a run whose bundle write failed replaced the stored request CA")
@@ -531,7 +528,7 @@ func TestARequestCAIsWrittenLateAndJoinsTheBundleOnTheNextPass(t *testing.T) {
 	if after, _ := resourceVersions(t, cp); !maps.Equal(before, after) {
 		t.Error("a run after the request CA joined the bundle wrote a Secret")
 	}
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 }
 
 func expectBundle(t *testing.T, cp *lodiav1alpha1.ControlPlane, want ...*x509.Certificate) {

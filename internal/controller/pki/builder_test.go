@@ -75,7 +75,7 @@ func startBuilder(t *testing.T, cp *lodiav1alpha1.ControlPlane, r *pki.Part) {
 func waitForCertificates(t *testing.T, cp *lodiav1alpha1.ControlPlane, reason string) {
 	t.Helper()
 	waitFor(t, 30*time.Second, func() bool {
-		c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
+		c := certificatesReady(t, cp)
 		return c != nil && c.Reason == reason
 	})
 }
@@ -108,11 +108,10 @@ func TestTheEndpointsCertificatesWaitForTheLoadBalancers(t *testing.T) {
 	}
 	waitForCertificates(t, cp, lodiav1alpha1.ReasonIssued)
 	fresh := freshControlPlane(t, cp)
-	ready := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
+	ready := certificatesReady(t, cp)
 	if ready.Status != metav1.ConditionTrue || ready.ObservedGeneration != fresh.Generation {
 		t.Errorf("CertificatesReady is %s at generation %d, want True at %d", ready.Status, ready.ObservedGeneration, fresh.Generation)
 	}
-	expectCondition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable, metav1.ConditionTrue, lodiav1alpha1.ReasonValid)
 	trusted := func(previous *x509.Certificate) func() bool {
 		return func() bool {
 			secrets := secretsOf(t, cp)
@@ -188,7 +187,7 @@ func TestASecretPutBackWithItsControllerIsTakenUp(t *testing.T) {
 			settled(t, cp)
 			putBack(t, cp, key)
 			waitFor(t, 10*time.Second, func() bool {
-				return condition(t, cp, lodiav1alpha1.ConditionCertificatesReady).Reason == lodiav1alpha1.ReasonIssued
+				return certificatesReady(t, cp).Reason == lodiav1alpha1.ReasonIssued
 			})
 		})
 	}
@@ -247,7 +246,7 @@ func TestASecretQuotaHoldsTheStagedSignerUntilItGoes(t *testing.T) {
 	const moved = "203.0.113.11"
 	publishDiscovered(t, cp, moved)
 	waitFor(t, 30*time.Second, func() bool {
-		c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
+		c := certificatesReady(t, cp)
 		ips := parseTLS(t, secretsOf(t, cp)["dev-apiserver-serving"]).Cert.IPAddresses
 		return c != nil && c.Reason == lodiav1alpha1.ReasonIssuing && strings.HasPrefix(c.Message, overQuota) &&
 			slices.ContainsFunc(ips, func(ip net.IP) bool { return ip.String() == moved })
@@ -270,7 +269,7 @@ func TestASecretQuotaHoldsTheStagedSignerUntilItGoes(t *testing.T) {
 		secrets := secretsOf(t, cp)
 		signer := parseTLS(t, secrets["dev-kubelet-signer"]).Cert
 		bundle, _ := certs.ParseCerts(secretOf(t, cp, "dev-client-ca").Data[lodiav1alpha1.CACertKey])
-		c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
+		c := certificatesReady(t, cp)
 		return !signer.Equal(due) && containsCert(bundle, signer) && secrets["dev-kubelet-signer-next"] == nil && c.Reason == lodiav1alpha1.ReasonIssued
 	})
 	was, err := certs.ParseCerts(before)

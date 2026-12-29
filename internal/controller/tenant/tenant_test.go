@@ -1333,7 +1333,7 @@ func expectOperator(t *testing.T, admin *tenantClient, request authorizationv1.R
 func issuer() *pki.Part {
 	return &pki.Part{
 		Client: k8s, Reader: k8s, Events: &events.FakeRecorder{},
-		LeafLifetime: time.Hour, CALifetime: 24 * time.Hour, TrustAnchorLifetime: 48 * time.Hour, CAExpiryNotice: time.Hour, Clock: clock.RealClock{},
+		LeafLifetime: time.Hour, CALifetime: 24 * time.Hour, Clock: clock.RealClock{},
 	}
 }
 

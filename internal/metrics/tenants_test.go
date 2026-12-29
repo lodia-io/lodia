@@ -27,7 +27,7 @@ var (
 func ago(d time.Duration) *metav1.Time { return &metav1.Time{Time: now.Add(-d)} }
 
 var conditionTypes = []string{
-	lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable, lodiav1alpha1.ConditionAccessReady,
+	lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionAccessReady,
 	lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ConditionRoutesReady,
 	lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ConditionAddonsAvailable, lodiav1alpha1.ConditionReachable,
 	lodiav1alpha1.ConditionControllersLeading, lodiav1alpha1.ConditionControllerManagerHeld, lodiav1alpha1.ConditionBackupReady,
@@ -41,7 +41,6 @@ type state struct {
 
 var healthy = map[string]state{
 	lodiav1alpha1.ConditionCertificatesReady:     {metav1.ConditionTrue, lodiav1alpha1.ReasonIssued},
-	lodiav1alpha1.ConditionCAValidityAcceptable:  {metav1.ConditionTrue, lodiav1alpha1.ReasonValid},
 	lodiav1alpha1.ConditionAccessReady:           {metav1.ConditionTrue, lodiav1alpha1.ReasonBound},
 	lodiav1alpha1.ConditionDatastoreReady:        {metav1.ConditionTrue, lodiav1alpha1.ReasonReady},
 	lodiav1alpha1.ConditionAPIServerReady:        {metav1.ConditionTrue, lodiav1alpha1.ReasonReady},

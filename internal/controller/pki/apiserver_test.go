@@ -38,7 +38,7 @@ func TestATenantAPIServerStartedFromTheCertificates(t *testing.T) {
 	cp := controlPlane(t, "pki-apiserver")
 	publishEndpoint(t, cp)
 	reconcile(t, r, cp)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 	secrets := secretsOf(t, cp)
 	tenantCfg, admin, _ := tenantReading(t, secrets)
 

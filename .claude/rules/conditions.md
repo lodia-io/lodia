@@ -11,7 +11,7 @@ paths:
 - What exists gives a readiness condition its status, and what stops its writer gives the reason ([decision](../../docs/decisions/conditions-report-availability.md)).
   The builder makes each of its own by one function, `statuswrite.Report`, of what a pass found: what exists, counted, what is awaited, what was refused, and the notes.
   A part of the builder returns that as `statuswrite.Found` and writes no status, and no code of it makes such a condition by hand.
-  PKI is the one exception: `CertificatesReady`, `CAValidityAcceptable` and `certificatesNotAfter` are its answer, which `Answered.Lay` puts over the status, and nothing where a run could not look.
+  PKI is the one exception: `CertificatesReady` and `certificatesNotAfter` are its answer, which `Answered.Lay` puts over the status, and nothing where a run could not look.
 - A writer that waits for another condition at a new generation leaves its own at the generation it last described; only a wait at the generation it already describes is False, `WaitingFor<X>` ([decision](../../docs/decisions/independent-controllers.md)).
   The builder does so while what it reports exists; over what is not there its wait is False at the object's own generation.
 - A refusal leaves availability as it is: a readiness condition keeps the status of what exists and serves, True under the refusal's reason (`Refused`, `ObjectsControlledElsewhere`, `AuthenticationInvalid`, `SecretNotFound`) or False under its own while that does not serve, with the refusal at the end of its message and the generation it describes, and is the refusal itself while what it reports is missing.

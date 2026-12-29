@@ -308,13 +308,11 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 		controlPlane: &controlplane.Reconciler{
 			Decider: newDecider(in.Config, revision),
 			PKI: &pki.Part{
-				LeafLifetime:        365 * 24 * time.Hour,
-				CALifetime:          5 * 365 * 24 * time.Hour,
-				TrustAnchorLifetime: 10 * 365 * 24 * time.Hour,
-				CAExpiryNotice:      365 * 24 * time.Hour,
-				SignerPropagation:   signerPropagation,
-				PolicyGrace:         10 * time.Second,
-				Clock:               clock.RealClock{},
+				LeafLifetime:      365 * 24 * time.Hour,
+				CALifetime:        30 * 365 * 24 * time.Hour,
+				SignerPropagation: signerPropagation,
+				PolicyGrace:       10 * time.Second,
+				Clock:             clock.RealClock{},
 			},
 			Datastore: &datastore.Part{
 				Druid: druid, Revision: revision, OperatorNamespace: in.OperatorNamespace, Network: in.Config.Network, Resources: in.Config.Defaults.Resources,

@@ -30,99 +30,6 @@ import (
 	"go.lodia.io/lodia/internal/controller/pki"
 )
 
-func TestALeafEndingWithItsCAIsIssuedOnceAndAnExpiredCAWritesNothing(t *testing.T) {
-	t.Parallel()
-	r := newReconciler(6 * time.Second)
-	r.CALifetime, r.TrustAnchorLifetime = 9*time.Second, 9*time.Second
-	cp := controlPlane(t, "pki-ca-expiry")
-	publishEndpoint(t, cp)
-	reconcile(t, r, cp)
-	first := secretsOf(t, cp)
-	ca := parseTLS(t, first["dev-cakey-cluster"]).Cert
-	serving := parseTLS(t, first["dev-apiserver-serving"]).Cert
-	if !serving.NotAfter.Before(ca.NotAfter) {
-		t.Fatal("the first serving certificate already ends with its CA")
-	}
-
-	time.Sleep(time.Until(certs.RenewalTime(serving)) + 300*time.Millisecond)
-	reconcile(t, r, cp)
-	backdate(t, cp, time.Second)
-	reconcile(t, r, cp)
-	clamped := secretsOf(t, cp)
-	for name, s := range clamped {
-		if s.Data[lodiav1alpha1.TLSCertKey] == nil || strings.Contains(name, "-cakey-") || etcdGeneration(name) == 1 {
-			continue
-		}
-		c := parseTLS(t, s).Cert
-		issuer := parseTLS(t, first["dev-cakey-"+caOf(name)]).Cert
-		if !c.NotAfter.Equal(issuer.NotAfter) {
-			t.Errorf("%s ends at %s, want its CA's %s", name, c.NotAfter, issuer.NotAfter)
-		}
-	}
-	expectGenerations(t, cp, 1, 2)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
-
-	before, _ := resourceVersions(t, cp)
-	time.Sleep(time.Until(certs.RenewalTime(parseTLS(t, clamped["dev-apiserver-serving"]).Cert)) + 300*time.Millisecond)
-	start := time.Now()
-	result := reconcile(t, r, cp)
-	after, _ := resourceVersions(t, cp)
-	for name, version := range after {
-		if name != "dev-client-ca" && name != "dev-cakey-kubeconfig-requests" && name != "dev-kubelet-signer" && before[name] != version {
-			t.Errorf("%s, which ends with its CA, was issued again", name)
-		}
-	}
-	signer := parseTLS(t, clamped["dev-kubelet-signer"]).Cert
-	if !parseTLS(t, secretsOf(t, cp)["dev-kubelet-signer"]).Cert.Equal(signer) {
-		t.Error("dev-kubelet-signer, which ends with its CA, was issued again")
-	}
-	clientCA := parseTLS(t, first["dev-cakey-client"]).Cert
-	requests := parseTLS(t, secretsOf(t, cp)["dev-cakey-kubeconfig-requests"]).Cert
-	expectBundle(t, cp, clientCA, signer, parseTLS(t, first["dev-cakey-kubeconfig-requests"]).Cert, parseTLS(t, clamped["dev-cakey-kubeconfig-requests"]).Cert, requests)
-	due := ca.NotAfter
-	if renewal := certs.RenewalTime(requests); renewal.Before(due) {
-		due = renewal
-	}
-	if result.RequeueAfter < time.Until(due) || result.RequeueAfter > due.Sub(start)+time.Second {
-		t.Errorf("requeue after %s, want the CA's expiry or the request CA's renewal in %s", result.RequeueAfter, time.Until(due))
-	}
-	expectGenerations(t, cp, 1, 2)
-
-	time.Sleep(time.Until(ca.NotAfter) + 300*time.Millisecond)
-	before, _ = resourceVersions(t, cp)
-	result = reconcile(t, r, cp)
-	c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
-	if c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonCAExpired || !strings.Contains(c.Message, "cluster, client, front-proxy, etcd") {
-		t.Fatalf("CertificatesReady is %s %s: %s", c.Status, c.Reason, c.Message)
-	}
-	after, cpBefore := resourceVersions(t, cp)
-	if !maps.Equal(before, after) {
-		t.Error("a Secret was written under an expired CA")
-	}
-	if result.RequeueAfter != time.Minute {
-		t.Errorf("requeue after %s, want a minute while CertificatesReady is not True", result.RequeueAfter)
-	}
-	reconcile(t, r, cp)
-	again, cpAfter := resourceVersions(t, cp)
-	if !maps.Equal(after, again) || cpBefore != cpAfter {
-		t.Error("a run after the CA expired wrote something")
-	}
-	expectGenerations(t, cp, 1, 2)
-}
-
-func caOf(secret string) string {
-	switch {
-	case strings.Contains(secret, "-etcd-"):
-		return "etcd"
-	case strings.Contains(secret, "front-proxy"):
-		return "front-proxy"
-	case strings.Contains(secret, "kubeconfig"), strings.HasSuffix(secret, "-kubelet-signer"):
-		return "client"
-	default:
-		return "cluster"
-	}
-}
-
 func TestEtcdGenerationsAreKeptByCompleteness(t *testing.T) {
 	t.Parallel()
 	r := newReconciler(6 * time.Second)
@@ -162,7 +69,7 @@ func TestAnUnlabelledCAKeyIsKeptNotReplaced(t *testing.T) {
 	}
 
 	reconcile(t, r, cp)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 	after := secretsOf(t, cp)
 	kept := after["dev-cakey-cluster"]
 	if kept == nil {
@@ -194,51 +101,12 @@ func TestAnUnlabelledCAKeyIsKeptNotReplaced(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcile(t, r, cp)
-	c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
+	c := certificatesReady(t, cp)
 	if c.Reason != lodiav1alpha1.ReasonCAMissing || !strings.Contains(c.Message, "front-proxy") {
 		t.Fatalf("CertificatesReady is %s: %s", c.Reason, c.Message)
 	}
 	if secretsOf(t, cp)["dev-cakey-front-proxy"] != nil {
 		t.Fatal("a new front-proxy CA was created beside its unlabelled bundle")
-	}
-}
-
-func TestCAValidityIsAnnouncedOutsideReady(t *testing.T) {
-	t.Parallel()
-	r := newReconciler(time.Hour)
-	r.CALifetime, r.TrustAnchorLifetime = time.Hour, 2*time.Hour
-	r.CAExpiryNotice = time.Hour - 3*time.Second
-	cp := controlPlane(t, "pki-ca-notice")
-	publishEndpoint(t, cp)
-	start := time.Now()
-	result := reconcile(t, r, cp)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable, metav1.ConditionTrue, lodiav1alpha1.ReasonValid)
-	secrets := secretsOf(t, cp)
-	crossing := parseTLS(t, secrets["dev-cakey-client"]).Cert.NotAfter.Add(-r.CAExpiryNotice)
-	if result.RequeueAfter < time.Until(crossing) || result.RequeueAfter > crossing.Sub(start)+time.Second {
-		t.Errorf("requeue after %s, want when the client CA enters its notice in %s", result.RequeueAfter, time.Until(crossing))
-	}
-
-	time.Sleep(time.Until(crossing) + 300*time.Millisecond)
-	reconcile(t, r, cp)
-	c := condition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable)
-	if c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonCAExpiring {
-		t.Fatalf("CAValidityAcceptable is %s %s", c.Status, c.Reason)
-	}
-	for _, name := range []string{"client", "front-proxy", "etcd"} {
-		at := parseTLS(t, secrets["dev-cakey-"+name]).Cert.NotAfter.UTC().Format(time.RFC3339)
-		if !strings.Contains(c.Message, name+" CA at "+at) {
-			t.Errorf("the message %q does not name the %s CA and its expiry %s", c.Message, name, at)
-		}
-	}
-	if strings.Contains(c.Message, "cluster CA") {
-		t.Errorf("the message %q names the cluster CA, valid beyond the notice", c.Message)
-	}
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
-	_, before := resourceVersions(t, cp)
-	reconcile(t, r, cp)
-	if _, after := resourceVersions(t, cp); after != before {
-		t.Error("an unchanged expiring CA rewrote the status")
 	}
 }
 
@@ -300,7 +168,7 @@ func TestARenewalNotWrittenIsIssuing(t *testing.T) {
 
 	r.Client = failingApply{Client: controller, secret: "dev-apiserver-serving"}
 	reconcileFails(t, r, cp)
-	c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
+	c := certificatesReady(t, cp)
 	if c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonIssuing || !strings.Contains(c.Message, "dev-apiserver-serving") {
 		t.Fatalf("CertificatesReady is %s %s: %s", c.Status, c.Reason, c.Message)
 	}
@@ -310,7 +178,7 @@ func TestARenewalNotWrittenIsIssuing(t *testing.T) {
 
 	r.Client = controller
 	reconcile(t, r, cp)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 }
 
 func TestAnAdoptionNotWrittenLeavesCertificatesReady(t *testing.T) {
@@ -325,21 +193,7 @@ func TestAnAdoptionNotWrittenLeavesCertificatesReady(t *testing.T) {
 	}
 	r.Client = failingApply{Client: controller, secret: "dev-front-proxy-client"}
 	reconcileFails(t, r, cp)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
-}
-
-func TestACANotWrittenIsNotCounted(t *testing.T) {
-	r := newReconciler(time.Hour)
-	r.Client = failingApply{Client: controller, secret: "dev-cakey-client"}
-	cp := controlPlane(t, "pki-ca-unwritten")
-	reconcileFails(t, r, cp)
-	if v := condition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable); v != nil {
-		t.Errorf("CAValidityAcceptable is %+v beside a CA that is not written, want none", v)
-	}
-	c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
-	if c.Reason != lodiav1alpha1.ReasonIssuing || !strings.Contains(c.Message, "dev-cakey-client") {
-		t.Fatalf("CertificatesReady is %s: %s", c.Reason, c.Message)
-	}
+	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 }
 
 func TestASecretQuotaRefusingAnEtcdGenerationLetsTheRequestCARenew(t *testing.T) {
@@ -381,7 +235,7 @@ func TestASecretQuotaRefusingAnEtcdGenerationLetsTheRequestCARenew(t *testing.T)
 		t.Error("under the quota generation 2 was written or generation 1 deleted")
 	}
 	const pending = "not written yet: dev-etcd-backup-restore-2, dev-etcd-ca-2, dev-etcd-client-2, dev-etcd-peer-2, dev-etcd-server-2; apply Secret dev-etcd-"
-	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonIssuing || !strings.HasPrefix(c.Message, pending) || !strings.Contains(c.Message, " is forbidden: exceeded quota: secrets, ") {
+	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonIssuing || !strings.HasPrefix(c.Message, pending) || !strings.Contains(c.Message, " is forbidden: exceeded quota: secrets, ") {
 		t.Errorf("CertificatesReady is %s: %s", c.Reason, c.Message)
 	}
 
@@ -393,7 +247,7 @@ func TestASecretQuotaRefusingAnEtcdGenerationLetsTheRequestCARenew(t *testing.T)
 		return err == nil
 	})
 	expectGenerations(t, cp, 2)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 }
 
 func TestAnEtcdGenerationRenewsWithoutAClientCA(t *testing.T) {
@@ -476,11 +330,8 @@ func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
 				deleteSecrets(t, cp, lost...)
 				before := namespaceSecrets(t, cp.Namespace)
 				reconcileOnce(t, r, cp)
-				if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Status != metav1.ConditionFalse || c.Reason != reason || c.Message != message+way {
+				if c := certificatesReady(t, cp); c.Status != metav1.ConditionFalse || c.Reason != reason || c.Message != message+way {
 					t.Errorf("CertificatesReady is %s %s: %q, want %s %q", c.Status, c.Reason, c.Message, reason, message+way)
-				}
-				if v := condition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable); row.bundle != "" && (v.Status != metav1.ConditionUnknown || v.Reason != lodiav1alpha1.ReasonCAMissing || v.Message != message) {
-					t.Errorf("CAValidityAcceptable is %s %s: %q, want Unknown CAMissing %q", v.Status, v.Reason, v.Message, message)
 				}
 				if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {
 					t.Errorf("a run beside etcd generation 2 wrote: %v, then %v", before, after)
@@ -494,7 +345,7 @@ func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
 				reconcileOnce(t, r, cp)
 				if restore {
 					exists := "a restored ControlPlane adopts no Secret it does not control: " + row.key + "; nothing is written until they are deleted, or, for a Secret of this ControlPlane's own put back beside its etcd generation 2, until its metadata.ownerReferences name this ControlPlane, UID " + string(cp.UID) + ", as its controller"
-					if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonSecretsExist || c.Message != exists {
+					if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonSecretsExist || c.Message != exists {
 						t.Errorf("CertificatesReady is %s: %q, want SecretsExist %q", c.Reason, c.Message, exists)
 					}
 					if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {
@@ -502,7 +353,7 @@ func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
 					}
 					deleteSecrets(t, cp, row.key)
 				} else {
-					expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+					expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 					if adopted := secretOf(t, cp, row.key); !metav1.IsControlledBy(adopted, cp) || !maps.EqualFunc(adopted.Data, key.Data, bytes.Equal) {
 						t.Errorf("%s put back without an owner was not adopted with its data", row.key)
 					}
@@ -512,7 +363,7 @@ func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
 				before = namespaceSecrets(t, cp.Namespace)
 				putBack(t, cp, key)
 				reconcileOnce(t, r, cp)
-				expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+				expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 				back := secretsOf(t, cp)
 				if !metav1.IsControlledBy(back[row.key], cp) || !maps.EqualFunc(back[row.key].Data, key.Data, bytes.Equal) {
 					t.Errorf("%s put back with its controller was not taken with its data", row.key)
@@ -530,7 +381,7 @@ func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
 				now.SetTime(start.Add(90 * time.Minute))
 				prior := secretsOf(t, cp)
 				reconcileOnce(t, r, cp)
-				expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, reason)
+				expectCertificatesReady(t, cp, metav1.ConditionFalse, reason)
 				later := secretsOf(t, cp)
 				for _, name := range lost {
 					if later[name] != nil {
@@ -650,11 +501,8 @@ func TestNoCAIsCreatedBesideAnEtcdGenerationBeingDeleted(t *testing.T) {
 		clause("dev-cakey-front-proxy", "dev-front-proxy-ca", "the tenant's aggregated API servers trust the old one") + etcd +
 		clause("dev-cakey-tunnel", "dev-tunnel-ca", "apiserver-proxy on every node presents a certificate of the old one")
 	keys := "; missing or unreadable: dev-sa-keys, dev-encryption-config; restore it: Lodia makes no other key in its place"
-	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != all+keys+wayBack(cp) {
+	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != all+keys+wayBack(cp) {
 		t.Errorf("CertificatesReady is %s: %q, want %q", c.Reason, c.Message, all+keys+wayBack(cp))
-	}
-	if v := condition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable); v.Reason != lodiav1alpha1.ReasonCAMissing || v.Message != all {
-		t.Errorf("CAValidityAcceptable is %s: %q, want %q", v.Reason, v.Message, all)
 	}
 	for name := range secretsOf(t, cp) {
 		if strings.Contains(name, "-cakey-") || name == "dev-sa-keys" || name == "dev-encryption-config" {
@@ -669,12 +517,8 @@ func TestNoCAIsCreatedBesideAnEtcdGenerationBeingDeleted(t *testing.T) {
 	reconcileOnce(t, r, cp)
 	held := "missing or unreadable CA key: etcd, kubelet-signer; restore it, nothing it signs is written" + etcd +
 		"; dev-kubelet-signer holds no usable signer, and dev-client-ca is gone or holds no certificate: restore dev-client-ca, see https://docs.lodia.io/runbooks/ca-key/"
-	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != held+wayBack(cp) {
+	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != held+wayBack(cp) {
 		t.Errorf("with every key but the etcd CA's back, CertificatesReady is %s: %q, want %q", c.Reason, c.Message, held+wayBack(cp))
-	}
-	alone := "missing or unreadable CA key: etcd; restore it, nothing it signs is written" + etcd
-	if v := condition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable); v.Reason != lodiav1alpha1.ReasonCAMissing || v.Message != alone {
-		t.Errorf("with every key but the etcd CA's back, CAValidityAcceptable is %s: %q, want %q", v.Reason, v.Message, alone)
 	}
 	after, _ := resourceVersions(t, cp)
 	for _, name := range []string{"dev-client-ca", "dev-kubelet-signer", "dev-kubelet-signer-next"} {
@@ -698,7 +542,8 @@ func TestNoCAIsCreatedBesideAnEtcdGenerationBeingDeleted(t *testing.T) {
 	}
 	putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-client-ca"}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{lodiav1alpha1.CACertKey: mustBundle(t, signedBy(file, clientCA, now.Now())...)}})
 	reconcileOnce(t, r, cp)
-	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != alone+wayBack(cp) {
+	alone := "missing or unreadable CA key: etcd; restore it, nothing it signs is written" + etcd
+	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != alone+wayBack(cp) {
 		t.Errorf("with the bundle back, CertificatesReady is %s: %q, want %q", c.Reason, c.Message, alone+wayBack(cp))
 	}
 	bundle := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)
@@ -732,7 +577,7 @@ func TestACAIsCreatedOnceTheEtcdGenerationsAreGoneToo(t *testing.T) {
 			}
 			deleteSecrets(t, cp, lost...)
 			reconcile(t, r, cp)
-			expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+			expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 			secrets := secretsOf(t, cp)
 			cluster := parseTLS(t, secrets["dev-cakey-cluster"]).Cert
 			if kept := cluster.Equal(parseTLS(t, issued["dev-cakey-cluster"]).Cert); kept != (len(c.lost) == 1) {
@@ -796,7 +641,7 @@ func TestAHandWrittenCAIsTakenInPlaceOfALostOne(t *testing.T) {
 				putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-client-ca"}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{lodiav1alpha1.CACertKey: written}})
 				reconcileOnce(t, r, cp)
 				want := "missing or unreadable CA key: client; restore it, nothing it signs is written; a CredentialRotation of the client CA replaces it, and a copy of dev-cakey-client taken before its last rotation is not the way back" + wayBack(cp)
-				if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != want {
+				if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != want {
 					t.Errorf("CertificatesReady is %s: %q, want CAMissing %q", c.Reason, c.Message, want)
 				}
 				if got := secretOf(t, cp, "dev-client-ca").Data[lodiav1alpha1.CACertKey]; !bytes.Equal(got, written) {
@@ -805,7 +650,7 @@ func TestAHandWrittenCAIsTakenInPlaceOfALostOne(t *testing.T) {
 
 				putBack(t, cp, key)
 				reconcileOnce(t, r, cp)
-				expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonIssuing)
+				expectCertificatesReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonIssuing)
 				if got := secretOf(t, cp, "dev-cakey-client").Data; !maps.EqualFunc(got, key.Data, bytes.Equal) {
 					t.Error("the hand-written client CA was not taken as it is")
 				}
@@ -814,7 +659,7 @@ func TestAHandWrittenCAIsTakenInPlaceOfALostOne(t *testing.T) {
 				reconcileOnce(t, r, cp)
 				backdate(t, cp, appliedAt(t, secretOf(t, cp, "dev-client-ca")).Sub(now.Now().Truncate(time.Second))+time.Second)
 				reconcileOnce(t, r, cp)
-				expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+				expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 				under(t, cp, own, now.Now(), "dev-kubelet-signer")
 			})
 		}
@@ -837,7 +682,7 @@ func TestAHandWrittenCAIsTakenInPlaceOfALostOne(t *testing.T) {
 				}
 				putBack(t, cp, key)
 				reconcileOnce(t, r, cp)
-				expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+				expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 				secrets := secretsOf(t, cp)
 				if !bytes.Equal(secrets["dev-ca-bundle"].Data[lodiav1alpha1.CACertKey], mustBundle(t, own)) {
 					t.Error("dev-ca-bundle does not hold the hand-written CA alone")

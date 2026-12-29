@@ -532,7 +532,7 @@ func TestALostCAIsNeverReplaced(t *testing.T) {
 		}
 	}
 	reconcile(t, r, cp)
-	c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
+	c := certificatesReady(t, cp)
 	if c.Reason != lodiav1alpha1.ReasonCAMissing || !strings.Contains(c.Message, "cluster, etcd") || strings.Contains(c.Message, "are gone") {
 		t.Fatalf("CertificatesReady is %s: %s", c.Reason, c.Message)
 	}
@@ -554,7 +554,7 @@ func TestALostCAIsNeverReplaced(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcile(t, r, cp)
-	c = condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
+	c = certificatesReady(t, cp)
 	if c.Reason != lodiav1alpha1.ReasonCAMissing || !strings.Contains(c.Message, "cluster, client, etcd") {
 		t.Fatalf("CertificatesReady is %s: %s", c.Reason, c.Message)
 	}
@@ -807,7 +807,7 @@ func immutable(s *corev1.Secret) bool {
 }
 
 func newReconciler(leafLifetime time.Duration) *pki.Part {
-	return &pki.Part{Client: controller, Reader: apiReader, LeafLifetime: leafLifetime, CALifetime: 24 * time.Hour, TrustAnchorLifetime: 48 * time.Hour, CAExpiryNotice: time.Hour, Clock: clock.RealClock{}}
+	return &pki.Part{Client: controller, Reader: apiReader, LeafLifetime: leafLifetime, CALifetime: 24 * time.Hour, Clock: clock.RealClock{}}
 }
 
 func controlPlane(t *testing.T, namespace string, change ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane {
@@ -927,7 +927,7 @@ func applyStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane, status map[string
 func TestAGatewayControlPlaneWaitsForItsEndpoint(t *testing.T) {
 	cp := controlPlaneAt(t, "pki-gateway", gatewayEndpoint())
 	reconcile(t, newReconciler(time.Hour), cp)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint)
+	expectCertificatesReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint)
 	secrets := secretsOf(t, cp)
 	for _, name := range []string{"dev-apiserver-serving", "dev-konnectivity-server", "dev-tunnel-serving"} {
 		if secrets[name] != nil {
@@ -959,26 +959,26 @@ func publishDiscovered(t *testing.T, cp *lodiav1alpha1.ControlPlane, host string
 	}})
 }
 
-func condition(t *testing.T, cp *lodiav1alpha1.ControlPlane, conditionType string) *metav1.Condition {
+func certificatesReady(t *testing.T, cp *lodiav1alpha1.ControlPlane) *metav1.Condition {
 	t.Helper()
 	fresh := &lodiav1alpha1.ControlPlane{}
 	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(cp), fresh); err != nil {
 		t.Fatal(err)
 	}
-	return meta.FindStatusCondition(fresh.Status.Conditions, conditionType)
+	return meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionCertificatesReady)
 }
 
-func expectCondition(t *testing.T, cp *lodiav1alpha1.ControlPlane, conditionType string, status metav1.ConditionStatus, reason string) {
+func expectCertificatesReady(t *testing.T, cp *lodiav1alpha1.ControlPlane, status metav1.ConditionStatus, reason string) {
 	t.Helper()
-	c := condition(t, cp, conditionType)
+	c := certificatesReady(t, cp)
 	if c == nil {
-		t.Fatalf("no %s condition", conditionType)
+		t.Fatal("no CertificatesReady condition")
 	}
 	if c.Status != status || c.Reason != reason {
-		t.Fatalf("%s is %s %s (%s), want %s %s", conditionType, c.Status, c.Reason, c.Message, status, reason)
+		t.Fatalf("CertificatesReady is %s %s (%s), want %s %s", c.Status, c.Reason, c.Message, status, reason)
 	}
 	if c.ObservedGeneration != cp.Generation {
-		t.Errorf("%s observed generation %d, want %d", conditionType, c.ObservedGeneration, cp.Generation)
+		t.Errorf("CertificatesReady observed generation %d, want %d", c.ObservedGeneration, cp.Generation)
 	}
 }
 

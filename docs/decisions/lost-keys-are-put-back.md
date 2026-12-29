@@ -34,7 +34,6 @@ Three are not like that:
 - The bundle keeps ten replaced kubelet signers and ten replaced request CAs at most, so that a Secret which is deleted again and again does not grow it for ever.
   One more cuts off what the oldest signed.
 - A rotation over a client CA whose key alone is lost keeps the nodes.
-  If the CA has expired, every node has to join again.
 
 ## Code
 

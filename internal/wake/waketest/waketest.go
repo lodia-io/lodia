@@ -34,7 +34,7 @@ var (
 var unchanged = []string{"metadata.name", "metadata.namespace", "metadata.resourceVersion", "metadata.managedFields"}
 
 var conditionTypes = []string{
-	lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ConditionCAValidityAcceptable,
+	lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionAccessReady,
 	lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ConditionRoutesReady,
 	lodiav1alpha1.ConditionLoadBalancerReady, lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ConditionAddonsAvailable,
 	lodiav1alpha1.ConditionReachable, lodiav1alpha1.ConditionControllersLeading, lodiav1alpha1.ConditionControllerManagerHeld,

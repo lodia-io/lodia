@@ -146,12 +146,10 @@ type tenant struct {
 	wake        time.Time
 	// templateTime is the newest time in the pod templates, which only dates a write, and newTime what the run gives to each of timed that needs a new one.
 	templateTime, newTime time.Time
-	// Of caBundles, cas are those that can sign, and caCerts those that a Secret holds with their key, an expired one, too.
-	// The request CA is in neither.
+	// Of caBundles, cas are those that can sign.
+	// The request CA is not among them.
 	cas        map[string]*certs.Certificate
-	caCerts    map[string]*x509.Certificate
 	missingCAs []string
-	expiredCAs []string
 	unreadable []string
 	// bareCAs have lost both key and bundle, while etcd generation bareGeneration shows that the tenant had them.
 	bareCAs          []caBundle
@@ -160,8 +158,6 @@ type tenant struct {
 	backupUID        types.UID
 	waitingForBackup string
 	restoreFailed    string
-	// gated is a restore that waits for its Backup's keys.
-	gated            bool
 	apiServerHost    string
 	konnectivityHost string
 	tunnelHost       string
@@ -193,7 +189,7 @@ type foreign struct {
 }
 
 func newTenant(cp *lodiav1alpha1.ControlPlane, now time.Time) *tenant {
-	t := &tenant{cp: cp, backup: &lodiav1alpha1.Backup{}, labelled: map[string]version{}, existing: map[string]*corev1.Secret{}, generations: map[int]bool{}, now: now, cas: map[string]*certs.Certificate{}, caCerts: map[string]*x509.Certificate{}}
+	t := &tenant{cp: cp, backup: &lodiav1alpha1.Backup{}, labelled: map[string]version{}, existing: map[string]*corev1.Secret{}, generations: map[int]bool{}, now: now, cas: map[string]*certs.Certificate{}}
 	e := cp.Status.Endpoint
 	t.apiServerHost, t.konnectivityHost = e.APIServer.Host, e.Konnectivity.Host
 	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
@@ -309,13 +305,6 @@ func (t *tenant) wakeAt(at time.Time) {
 	}
 }
 
-// renew leaves out one that ends with its CA: a new one would end then, too.
-func (t *tenant) renew(c, ca *x509.Certificate) {
-	if c.NotAfter.Before(ca.NotAfter) {
-		t.wakeAt(certs.RenewalTime(c))
-	}
-}
-
 // notAfter is the earliest end of a certificate that a Secret holds for itself.
 // The CA bundles do not count, since they keep what was replaced.
 func (t *tenant) notAfter() *metav1.Time {
@@ -366,8 +355,7 @@ func isImmutable(s *corev1.Secret) bool {
 }
 
 func (t *tenant) current(c, ca *certs.Certificate, p certs.Profile) bool {
-	return certs.Verify(c.Cert, ca.Cert, t.now) == nil && certs.Matches(c.Cert, p) &&
-		(t.now.Before(certs.RenewalTime(c.Cert)) || !c.Cert.NotAfter.Before(ca.Cert.NotAfter))
+	return certs.Verify(c.Cert, ca.Cert, t.now) == nil && certs.Matches(c.Cert, p) && t.now.Before(certs.RenewalTime(c.Cert))
 }
 
 func (t *tenant) leaf(certPEM, keyPEM []byte, ca *certs.Certificate, p certs.Profile, lifetime time.Duration) (*certs.Certificate, error) {
@@ -377,7 +365,7 @@ func (t *tenant) leaf(certPEM, keyPEM []byte, ca *certs.Certificate, p certs.Pro
 			return nil, err
 		}
 	}
-	t.renew(c.Cert, ca.Cert)
+	t.wakeAt(certs.RenewalTime(c.Cert))
 	return c, nil
 }
 
@@ -387,7 +375,6 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 	// so a restore writes nothing before it has its Backup's keys.
 	if t.cp.Spec.RestoreFrom != (lodiav1alpha1.RestoreFrom{}) && t.backupProviders == nil &&
 		t.existing[t.secret(lodiav1alpha1.EncryptionConfigSecret)] == nil && t.controlledEtcdGeneration() == 0 {
-		t.gated = true
 		return nil
 	}
 	for _, ca := range caBundles(t.cp) {
@@ -507,23 +494,12 @@ func (r *Part) ca(ctx context.Context, t *tenant, name string, bundle lodiav1alp
 		fresh = false
 	}
 	if fresh {
-		lifetime := r.CALifetime
-		if name == clusterCA {
-			lifetime = r.TrustAnchorLifetime
-		}
-		c, err := certs.NewCA(t.stamp(name+"-ca"), t.now, lifetime)
+		c, err := certs.NewCA(t.stamp(name+"-ca"), t.now, r.CALifetime)
 		if err != nil {
 			return err
 		}
 		t.cas[name] = c
-		r.notice(t, c.Cert)
-		if err := r.applyTLS(ctx, t, secret, c, false); err != nil {
-			return err
-		}
-		if t.existing[secret] != nil {
-			t.caCerts[name] = c.Cert
-		}
-		return nil
+		return r.applyTLS(ctx, t, secret, c, false)
 	}
 	c := readCA(key)
 	if name == clientCA {
@@ -536,16 +512,10 @@ func (r *Part) ca(ctx context.Context, t *tenant, name string, bundle lodiav1alp
 		t.missingCAs = append(t.missingCAs, name)
 		return nil
 	}
-	t.caCerts[name] = c.Cert
-	if !t.now.Before(c.Cert.NotAfter) {
-		t.expiredCAs = append(t.expiredCAs, name)
-		return nil
-	}
 	if name != clientCA {
 		r.applySecret(ctx, t, secret, corev1.SecretTypeTLS, map[string][]byte{lodiav1alpha1.TLSCertKey: key.Data[lodiav1alpha1.TLSCertKey], lodiav1alpha1.TLSPrivateKeyKey: key.Data[lodiav1alpha1.TLSPrivateKeyKey]}, nil, nil, false)
 	}
 	t.cas[name] = c
-	r.notice(t, c.Cert)
 	return nil
 }
 
@@ -603,11 +573,6 @@ func requestCAStamp(c *x509.Certificate) (int64, bool) {
 	}
 	n, err := strconv.ParseInt(stamp, 10, 64)
 	return n, err == nil
-}
-
-func (r *Part) notice(t *tenant, ca *x509.Certificate) {
-	t.wakeAt(ca.NotAfter.Add(-r.CAExpiryNotice))
-	t.wakeAt(ca.NotAfter)
 }
 
 // clientCAs writes the kubelet signer and the client CA bundle, and decides which request CA is written at the end of the run.
@@ -670,7 +635,7 @@ func (r *Part) clientCAs(ctx context.Context, t *tenant) error {
 		if err := r.applyRecording(ctx, t, signerName, signer, t.replacedSigners, request{}); err != nil {
 			return err
 		}
-		t.renew(signer.Cert, t.cas[clientCA].Cert)
+		t.wakeAt(certs.RenewalTime(signer.Cert))
 	}
 	if rot.promoting {
 		r.promote(ctx, t)
@@ -1296,7 +1261,7 @@ func (r *Part) etcd(ctx context.Context, t *tenant) error {
 	}
 	if kept := t.etcdGeneration(current, ca, profiles); kept != nil {
 		for _, c := range kept {
-			t.renew(c.Cert, ca.Cert)
+			t.wakeAt(certs.RenewalTime(c.Cert))
 		}
 	} else {
 		// Above every one present, so that it takes no name of a leftover.
@@ -1362,7 +1327,7 @@ func (r *Part) issueEtcd(ctx context.Context, t *tenant, g int, ca *certs.Certif
 		if err != nil {
 			return err
 		}
-		t.renew(c.Cert, ca.Cert)
+		t.wakeAt(certs.RenewalTime(c.Cert))
 		if err := r.applyTLS(ctx, t, t.etcdName(p.role, g), c, true); err != nil {
 			return err
 		}

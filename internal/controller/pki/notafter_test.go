@@ -41,7 +41,7 @@ func TestNotAfterIsTheEarliestExpiryOfTheMode(t *testing.T) {
 			now.SetTime(start.Add(day))
 			c.publish(t, cp)
 			reconcile(t, r, cp)
-			expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+			expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 
 			secrets := secretsOf(t, cp)
 			want := start.Add(c.lifetime).Truncate(time.Second)
@@ -77,7 +77,7 @@ func TestNotAfterMovesWithTheRenewalItNames(t *testing.T) {
 	now.SetTime(due)
 	r.Client = failingApply{Client: controller, secret: "dev-tunnel-client"}
 	reconcileFails(t, r, cp)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonIssuing)
+	expectCertificatesReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonIssuing)
 	expectNotAfter(t, cp, old.NotAfter)
 
 	r.Client = controller
@@ -130,7 +130,7 @@ func TestAnEtcdGenerationNotWrittenLeavesThePreviousOneInNotAfter(t *testing.T) 
 	if secretsOf(t, cp)["dev-etcd-server-2"] == nil {
 		t.Fatal("no part of a new etcd generation was written")
 	}
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonIssuing)
+	expectCertificatesReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonIssuing)
 	expectNotAfter(t, cp, previous.NotAfter)
 }
 
@@ -187,7 +187,7 @@ func TestARequestCANotWrittenLeavesItsNotAfter(t *testing.T) {
 	if c := parseTLS(t, secretOf(t, cp, "dev-cakey-kubeconfig-requests")).Cert; !c.NotAfter.Equal(old.NotAfter) {
 		t.Fatalf("the request CA was renewed: it ends at %s, want %s", c.NotAfter, old.NotAfter)
 	}
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonIssuing)
+	expectCertificatesReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonIssuing)
 	expectNotAfter(t, cp, old.NotAfter)
 }
 
@@ -214,7 +214,7 @@ func TestAStagedSignerNotWrittenLeavesTheSignersNotAfter(t *testing.T) {
 	if c := parseTLS(t, secretOf(t, cp, "dev-kubelet-signer")).Cert; !c.NotAfter.Equal(old.NotAfter) {
 		t.Fatalf("the kubelet signer was replaced: it ends at %s, want %s", c.NotAfter, old.NotAfter)
 	}
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonIssuing)
+	expectCertificatesReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonIssuing)
 	expectNotAfter(t, cp, old.NotAfter)
 }
 
@@ -250,7 +250,7 @@ func TestARestoreThatFindsSecretsWritesNoNotAfter(t *testing.T) {
 	}
 
 	reconcile(t, r, cp)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonSecretsExist)
+	expectCertificatesReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonSecretsExist)
 	if notAfter := freshControlPlane(t, cp).Status.CertificatesNotAfter; notAfter != nil {
 		t.Errorf("a restore that adopts nothing wrote status.certificatesNotAfter %s", notAfter)
 	}
@@ -259,7 +259,7 @@ func TestARestoreThatFindsSecretsWritesNoNotAfter(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcile(t, r, cp)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 	expectNotAfter(t, cp, parseTLS(t, secretOf(t, cp, "dev-apiserver-kubelet-client")).Cert.NotAfter)
 }
 
