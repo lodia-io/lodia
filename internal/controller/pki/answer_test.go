@@ -274,7 +274,6 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 		}},
 		{"the first use of a request CA that no link leads to", func(t *testing.T, k *remembered) time.Time {
 			deleteSecrets(t, k.cp, "dev-cakey-kubeconfig-requests")
-			newRotation(t, k.cp, "rotate", 3600, ofRequestCA)
 			return bundleHeldFor(t, k)
 		}},
 		{"the end of a request CA that no link leads from", func(t *testing.T, k *remembered) time.Time {
