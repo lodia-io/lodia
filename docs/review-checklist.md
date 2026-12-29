@@ -12,7 +12,7 @@ Each names a failure that hosted control planes run into; a change that fails on
    Hidden coupling breaks when either side changes.
 3. **No code for a case that cannot happen.**
    No branch for an unreachable state, such as a migration from a release nobody runs.
-   Nor for one that only [somebody else's change of Lodia's objects in the management cluster](decisions/who-is-trusted.md) makes.
+   Nor for one that only [somebody else's change of Lodia's objects in the management cluster](decisions/who-is-trusted.md) against its docs makes.
    Code that nothing exercises rots.
 4. **Derived state follows its inputs.**
    Every certificate, kubeconfig, Secret and rendered template knows its inputs; a change to any of them reissues it, and restarts the consumers that do not reload it.

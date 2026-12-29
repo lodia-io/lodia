@@ -8,7 +8,7 @@ Decided 2026-11-12.
   No tenant has credentials for it, and nobody gives tenants Lodia's objects: a platform that offers self-service puts an API of its own in front.
 - **Whoever changes Lodia's own objects in the management cluster against its docs answers for what follows.**
   Lodia applies what it renders again, and what else other software or a person makes of them is no reason for code.
-  It asks for a confirmation only where a deletion cannot be undone.
+  The exception is what cannot be undone: a deletion asks for a confirmation, and one in the bucket [checks its prefix](one-client-for-a-store.md) first.
 - **A tenant's administrator is untrusted inside the tenant.**
   Lodia reads what a tenant serves as if an adversary had written it: bounded in bytes, items and time.
 - **Deleting a `ControlPlane`, a `Backup` that a restore could use, or the CRD of either needs a confirmation:** the annotation `lodia.io/deletion-confirmed: "true"`.
