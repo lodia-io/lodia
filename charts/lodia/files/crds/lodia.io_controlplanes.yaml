@@ -2287,8 +2287,8 @@ spec:
             properties:
               addons:
                 description: addons is what Lodia last applied in full inside the
-                  tenant, the endpoint the tenant is rendered for, and the client
-                  CAs that its own copy follows.
+                  tenant, the endpoint the tenant is rendered for, and the CAs that
+                  the tenant's own copies follow.
                 properties:
                   clusterCATime:
                     description: |-

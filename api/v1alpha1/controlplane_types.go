@@ -864,7 +864,7 @@ type ControlPlaneStatus struct {
 	// +optional
 	ServiceAccount ServiceAccountStatus `json:"serviceAccount,omitzero"`
 
-	// addons is what Lodia last applied in full inside the tenant, the endpoint the tenant is rendered for, and the client CAs that its own copy follows.
+	// addons is what Lodia last applied in full inside the tenant, the endpoint the tenant is rendered for, and the CAs that the tenant's own copies follow.
 	// +optional
 	Addons *AddonsStatus `json:"addons,omitempty"`
 
