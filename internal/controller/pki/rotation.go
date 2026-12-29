@@ -161,7 +161,9 @@ func (r *Part) readQueue(ctx context.Context, t *tenant, rec record, credential 
 		}
 		q.lowest = shorter(q.lowest, o.Spec.GracePeriodSeconds)
 	}
-	q.wish = ask(waiting)
+	if q.wish = ask(waiting); q.wish.blind(t.told().client) {
+		q.wish = ask(slices.DeleteFunc(waiting, revokes))
+	}
 	return q, nil
 }
 

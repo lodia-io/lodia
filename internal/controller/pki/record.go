@@ -102,6 +102,11 @@ type wish struct {
 	anew, anewAtOnce bool
 }
 
+// blind says that nobody knows which nodes the grace would be for, so that the objects with Revoke go on waiting.
+func (w *wish) blind(told set) bool {
+	return w != nil && w.revoke && *w.grace > 0 && len(told) == 0
+}
+
 func (rec record) names(o lodiav1alpha1.CredentialRotation) bool {
 	return slices.Contains(rec.uids, o.UID)
 }
@@ -220,9 +225,6 @@ func made(c *x509.Certificate) time.Time {
 
 func (rec record) clientStarts(told set, w wish, f clientFacts) bool {
 	switch {
-	case w.revoke && *w.grace > 0 && len(told) == 0:
-		// Nobody knows which nodes the grace would be for.
-		return false
 	case rec.own == nil:
 		return w.anew
 	case f.bare:

@@ -349,6 +349,9 @@ func (w *walkCertificates) write(s clientWalk) *clientStep {
 	if q != nil {
 		rec.lower(q.grace)
 	}
+	if q.blind(told) {
+		q = nil
+	}
 	lowered := s.Revoke && !s.AtOnce && *rec.grace == 0
 	next, err := rec.clientStep(told, q, facts, w.now(s), func(there set) (*certs.Certificate, error) {
 		if there.youngerThan(w.cas[s.CAs+1].Cert) || there.has(w.cas[s.CAs+1].Cert) {

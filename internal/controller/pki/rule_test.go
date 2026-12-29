@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -133,10 +134,24 @@ func TestAGraceOnlyFallsAndOnlyWhileTheRotationIsUnderWay(t *testing.T) {
 	}
 }
 
+func tenantTold(t *testing.T, trusted set) *tenant {
+	t.Helper()
+	tn := newTenant(&lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev"}}, time.Now())
+	if len(trusted) > 0 {
+		pem, err := certs.Bundle(trusted...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tn.existing["dev-client-ca"] = &corev1.Secret{Data: map[string][]byte{lodiav1alpha1.CACertKey: pem}}
+	}
+	return tn
+}
+
 func TestTheGraceThatObjectsAskForTogether(t *testing.T) {
 	const day int64 = 24 * 60 * 60
+	cas, records := rotatedCAs(t, 0)
 	object := func(uid types.UID, way lodiav1alpha1.KubeletCertificates, grace *int64) lodiav1alpha1.CredentialRotation {
-		return lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{UID: uid}, Spec: lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialClientCA, KubeletCertificates: way, GracePeriodSeconds: grace}}
+		return lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{UID: uid}, Spec: lodiav1alpha1.CredentialRotationSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: "dev"}, Credential: lodiav1alpha1.RotationCredentialClientCA, KubeletCertificates: way, GracePeriodSeconds: grace}}
 	}
 	keep := object("keep", lodiav1alpha1.KubeletCertificatesKeep, nil)
 	revoke, twoDays := object("revoke", lodiav1alpha1.KubeletCertificatesRevoke, nil), object("two-days", lodiav1alpha1.KubeletCertificatesRevoke, new(2*day))
@@ -150,7 +165,7 @@ func TestTheGraceThatObjectsAskForTogether(t *testing.T) {
 		{"a Revoke that names no grace", walkedObjects{revoke}, 25 * 60 * 60, nil},
 		{"a Revoke of two days beside one that names no grace", walkedObjects{revoke, twoDays}, 25 * 60 * 60, new(2 * day)},
 	} {
-		q, err := (&Part{Reader: c.objects}).readQueue(t.Context(), newTenant(&lodiav1alpha1.ControlPlane{}, time.Now()), record{}, lodiav1alpha1.RotationCredentialClientCA, c.objects)
+		q, err := (&Part{Reader: c.objects}).readQueue(t.Context(), tenantTold(t, set{cas[0].Cert}), record{authority: records[0]}, lodiav1alpha1.RotationCredentialClientCA, c.objects)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -197,41 +212,48 @@ func TestWhatIsLostStartsARotationOnlyForAnObjectMadeAfterIt(t *testing.T) {
 	cas, records := rotatedCAs(t, 1)
 	there := record{authority: records[0]}
 	bundle := set{cas[0].Cert}
-	revoke := func(grace int64) *lodiav1alpha1.CredentialRotation {
-		return &lodiav1alpha1.CredentialRotation{Spec: lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialClientCA, KubeletCertificates: lodiav1alpha1.KubeletCertificatesRevoke, GracePeriodSeconds: &grace}}
+	keep := lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{UID: "keep"}, Spec: lodiav1alpha1.CredentialRotationSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: "dev"}, Credential: lodiav1alpha1.RotationCredentialClientCA}}
+	revoke := func(grace int64) lodiav1alpha1.CredentialRotation {
+		o := keep
+		o.UID, o.Spec.KubeletCertificates, o.Spec.GracePeriodSeconds = types.UID(strconv.FormatInt(grace, 10)), lodiav1alpha1.KubeletCertificatesRevoke, &grace
+		return o
 	}
-	keep := &lodiav1alpha1.CredentialRotation{Spec: lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialClientCA}}
-	waited := func(o *lodiav1alpha1.CredentialRotation) *lodiav1alpha1.CredentialRotation {
-		o = o.DeepCopy()
+	waited := func(o lodiav1alpha1.CredentialRotation) lodiav1alpha1.CredentialRotation {
 		o.Status.Conditions = []metav1.Condition{{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonRotationInProgress}}
 		return o
 	}
-	type objects = []*lodiav1alpha1.CredentialRotation
 	for _, c := range []struct {
 		name    string
 		rec     record
 		told    set
 		facts   clientFacts
-		waiting objects
-		starts  bool
+		objects walkedObjects
+		serves  []types.UID
 	}{
-		{"nothing is lost", there, bundle, clientFacts{}, objects{waited(keep)}, true},
-		{"nothing is lost, and an object of the rotation before is open", there, bundle, clientFacts{open: true}, objects{waited(keep), revoke(0)}, false},
-		{"the CA is lost, an object that waited", record{}, bundle, clientFacts{}, objects{waited(keep)}, false},
-		{"the CA is lost, a new object", record{}, bundle, clientFacts{}, objects{keep}, true},
-		{"signer and bundle are lost, a Revoke of 0 that waited", there, nil, clientFacts{bare: true}, objects{waited(revoke(0))}, false},
-		{"signer and bundle are lost in the middle of a rotation, a new Revoke of 0", there, nil, clientFacts{open: true, bare: true}, objects{revoke(0)}, true},
-		{"signer and bundle are lost, a new Keep", there, nil, clientFacts{bare: true}, objects{keep}, false},
-		{"signer and bundle are lost, a new Revoke with a grace beside a Revoke of 0 that waited", there, nil, clientFacts{bare: true}, objects{revoke(3600), waited(revoke(0))}, false},
-		{"the bundle is lost, a new Revoke with a grace", there, nil, clientFacts{}, objects{revoke(3600)}, false},
-		{"all are lost, a new Revoke with a grace", record{}, nil, clientFacts{bare: true}, objects{revoke(3600)}, false},
+		{"nothing is lost", there, bundle, clientFacts{}, walkedObjects{waited(keep)}, []types.UID{"keep"}},
+		{"nothing is lost, and an object of the rotation before is open", there, bundle, clientFacts{open: true}, walkedObjects{waited(keep), revoke(0)}, nil},
+		{"the CA is lost, an object that waited", record{}, bundle, clientFacts{}, walkedObjects{waited(keep)}, nil},
+		{"the CA is lost, a new object", record{}, bundle, clientFacts{}, walkedObjects{keep}, []types.UID{"keep"}},
+		{"signer and bundle are lost, a Revoke of 0 that waited", there, nil, clientFacts{bare: true}, walkedObjects{waited(revoke(0))}, nil},
+		{"signer and bundle are lost in the middle of a rotation, a new Revoke of 0", there, nil, clientFacts{open: true, bare: true}, walkedObjects{revoke(0)}, []types.UID{"0"}},
+		{"signer and bundle are lost, a new Keep", there, nil, clientFacts{bare: true}, walkedObjects{keep}, nil},
+		{"signer and bundle are lost, a new Revoke with a grace beside a Revoke of 0 that waited", there, nil, clientFacts{bare: true}, walkedObjects{revoke(3600), waited(revoke(0))}, nil},
+		{"signer and bundle are lost, a new Revoke of 0 beside one with a grace", there, nil, clientFacts{bare: true}, walkedObjects{revoke(3600), revoke(0)}, []types.UID{"3600", "0"}},
+		{"the bundle is lost, a new Revoke with a grace", there, nil, clientFacts{}, walkedObjects{revoke(3600)}, nil},
+		{"all are lost, a new Revoke with a grace", record{}, nil, clientFacts{bare: true}, walkedObjects{revoke(3600)}, nil},
+		{"all are lost, a new Keep beside a Revoke with a grace", record{}, nil, clientFacts{bare: true}, walkedObjects{revoke(3600), keep}, []types.UID{"keep"}},
+		{"all are lost, a new Keep beside a Revoke with a grace that waited", record{}, nil, clientFacts{bare: true}, walkedObjects{waited(revoke(3600)), keep}, []types.UID{"keep"}},
 	} {
-		got, err := c.rec.clientStep(c.told, ask(c.waiting), c.facts, time.Now(), func(set) (*certs.Certificate, error) { return cas[1], nil })
+		q, err := (&Part{Reader: c.objects}).readQueue(t.Context(), tenantTold(t, c.told), c.rec, lodiav1alpha1.RotationCredentialClientCA, c.objects)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if starts := got.own != nil && got.own.Cert.Equal(cas[1].Cert); starts != c.starts {
-			t.Errorf("%s: the rotation starts: %t, want %t", c.name, starts, c.starts)
+		got, err := c.rec.clientStep(c.told, q.wish, c.facts, time.Now(), func(set) (*certs.Certificate, error) { return cas[1], nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if starts := got.own != nil && got.own.Cert.Equal(cas[1].Cert); starts != (c.serves != nil) || !slices.Equal(got.uids, c.serves) {
+			t.Errorf("%s: a rotation starts: %t, for %v, want one for %v", c.name, starts, got.uids, c.serves)
 		}
 	}
 }

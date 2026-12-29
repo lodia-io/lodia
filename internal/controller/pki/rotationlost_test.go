@@ -224,8 +224,8 @@ func TestWithoutTheSignerAndTheBundleOnlyANewRevokeOfZeroGoesOn(t *testing.T) {
 	atOnce := newRotation(t, cp, "at-once", 0, revoking)
 	pass(t, r, clock, cp)
 	s := readClientCAs(t, cp)
-	if s.ca.Equal(b.ca) || !slices.Contains(uidsOn(s.key), atOnce.UID) || s.signer != nil || s.next == nil || !containsCert(s.bundle, s.next) || containsCert(s.bundle, first.signer) {
-		t.Fatalf("dev-cakey-client holds %s for %v and the bundle %v, want a new client CA for %s, whose signer waits", s.ca.Subject.CommonName, uidsOn(s.key), subjects(s.bundle), atOnce.UID)
+	if s.ca.Equal(b.ca) || !slices.Equal(uidsOn(s.key), []types.UID{atOnce.UID, graced.UID, keeps.UID, waits.UID}) || s.signer != nil || s.next == nil || !containsCert(s.bundle, s.next) || containsCert(s.bundle, first.signer) {
+		t.Fatalf("dev-cakey-client holds %s for %v and the bundle %v, want a new client CA for the four that wait, whose signer waits", s.ca.Subject.CommonName, uidsOn(s.key), subjects(s.bundle))
 	}
 	expectRotation(t, atOnce, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
 	handedOver(t, r, clock, cp)
