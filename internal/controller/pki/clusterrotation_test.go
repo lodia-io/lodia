@@ -258,8 +258,8 @@ func TestARotationOfTheClusterCARunsToCompleted(t *testing.T) {
 	reportClusterCATaken(t, cp)
 	clock.SetTime(clock.Now().Add(time.Minute))
 	reconcileOnce(t, r, cp)
-	want = "Lodia hands out the new cluster CA alone; the old one is still trusted by every node that joined before " + stampOf(clock.Now().Add(15*time.Minute)) +
-		", every kubeconfig fetched before, and every join command and MachinePool that pins it: if its key leaked, replace them, see https://docs.lodia.io/guides/rotate-cluster-ca/#after-the-rotation"
+	want = "every node that joined before " + stampOf(clock.Now().Add(15*time.Minute)) +
+		" and every kubeconfig from before it still trust the old cluster CA: if its key leaked, replace them; join commands and MachinePools that pin it no longer work, see https://docs.lodia.io/guides/rotate-cluster-ca/#after-the-rotation"
 	if message := readyMessage(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted); message != want {
 		t.Errorf("Completed says %q, want %q", message, want)
 	}
@@ -383,18 +383,20 @@ func TestAKonnectivityServerThatReadsItsCertificateOnceKeepsTheOldClusterCAUntil
 }
 
 const (
-	replaceClusterCA = "; put the newest copy of dev-cakey-cluster back, or create a CredentialRotation of the cluster CA, which replaces it and cuts every node and every kubeconfig off "
-	clusterCALost    = "missing or unreadable CA key: cluster; restore it, nothing it signs is written" + replaceClusterCA
-	keyLost          = "the key of the old cluster CA is lost, so nodes and kubeconfigs learn of the new one only as they are replaced; "
-	noteLost         = "every certificate verifies and is valid beyond its renewal time; the key of the old cluster CA is lost"
-	seeClusterCA     = ", see https://docs.lodia.io/runbooks/ca-key/#cakey-cluster"
+	replaceClusterCA = "; put the newest copy of dev-cakey-cluster back, or create a CredentialRotation of the cluster CA, which cuts off every node and kubeconfig "
+	clusterCALost    = "missing or unreadable CA key: cluster" + replaceClusterCA
+	seeRunbook       = ", see https://docs.lodia.io/runbooks/ca-key/"
+	noneYet          = "the key of the old cluster CA is lost; replace no node and no kubeconfig "
+	noteLost         = "every certificate verifies and is valid beyond its renewal time; the key of the old cluster CA is lost: "
+	noteNoneYet      = "every node and every kubeconfig has to be replaced, but none yet"
+	seeClusterCA     = ", see https://docs.lodia.io/guides/rotate-cluster-ca/#when-the-key-is-lost"
 )
 
 func loseClusterKey(t *testing.T, r *pki.Part, clock *clocktesting.FakePassiveClock, cp *lodiav1alpha1.ControlPlane, cost string, more ...string) {
 	t.Helper()
 	deleteSecrets(t, cp, append([]string{"dev-cakey-cluster"}, more...)...)
 	pass(t, r, clock, cp)
-	expectCAMissing(t, cp, clusterCALost+cost)
+	expectCAMissing(t, cp, clusterCALost+cost+seeRunbook)
 }
 
 func prepared(t *testing.T, r *pki.Part, clock *clocktesting.FakePassiveClock, cp *lodiav1alpha1.ControlPlane, o *lodiav1alpha1.CredentialRotation) time.Time {
@@ -411,10 +413,17 @@ func prepared(t *testing.T, r *pki.Part, clock *clocktesting.FakePassiveClock, c
 
 func expectPrepared(t *testing.T, o *lodiav1alpha1.CredentialRotation, since time.Time, cut string) {
 	t.Helper()
-	want := "set spec.health.holdControllerManager to false, then replace every node that joined before " + stampOf(since) + ", and every kubeconfig fetched before it: " + cut +
-		"; restart what runs beside the cluster with a ComponentCredential and reads its CA once; lower gracePeriodSeconds once all is replaced" + seeClusterCA
+	want := "set spec.health.holdControllerManager to false, then replace every node that joined before " + stampOf(since) + ", and every kubeconfig from before it: " + cut + seeClusterCA
 	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared); message != want {
 		t.Errorf("Prepared says %q, want %q", message, want)
+	}
+}
+
+func expectCutOff(t *testing.T, o *lodiav1alpha1.CredentialRotation, before time.Time) {
+	t.Helper()
+	want := "every node that joined before " + stampOf(before) + " and was not replaced is cut off, and so are kubeconfigs, join commands and MachinePools from before it" + seeClusterCA
+	if message := readyMessage(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted); message != want {
+		t.Errorf("Completed says %q, want %q", message, want)
 	}
 }
 
@@ -431,7 +440,7 @@ func TestWithoutItsKeyTheOldClusterCAServesUntilTheGraceIsOver(t *testing.T) {
 			t.Parallel()
 			cp, r, clock := clusterTenant(t, "cluster-lost-"+loss.name)
 			first, stamp := readClusterCAs(t, cp), servingStamp(t, cp)
-			loseClusterKey(t, r, clock, cp, "that is not replaced within 30 days", loss.names...)
+			loseClusterKey(t, r, clock, cp, "not replaced within 30 days", loss.names...)
 			o := newRotation(t, cp, "rotate", 0, ofClusterCA, withoutGrace)
 			says := func(when, message string, end time.Time) {
 				t.Helper()
@@ -440,6 +449,12 @@ func TestWithoutItsKeyTheOldClusterCAServesUntilTheGraceIsOver(t *testing.T) {
 				}
 				if got := freshRotation(t, o).Status.GraceEndTime; (got == nil) != end.IsZero() || got != nil && !got.Time.Equal(end) {
 					t.Errorf("%s graceEndTime is %v, want %s", when, got, end)
+				}
+			}
+			notes := func(when, note string) {
+				t.Helper()
+				if c := certificatesReady(t, cp); c.Status != metav1.ConditionTrue || c.Message != noteLost+note+seeClusterCA {
+					t.Errorf("%s CertificatesReady is %s: %q, want %q", when, c.Status, c.Message, noteLost+note+seeClusterCA)
 				}
 			}
 			serves := func(when string) {
@@ -453,10 +468,8 @@ func TestWithoutItsKeyTheOldClusterCAServesUntilTheGraceIsOver(t *testing.T) {
 				t.Fatalf("dev-cakey-cluster holds %d links and records %v beside the bundle %v, want no link and the lost CA", len(b.links), subjects(b.replaced), subjects(b.bundle))
 			}
 			serves("after the first write")
-			says("before the tenant has the bundle", keyLost+"replace none yet: a date follows once the tenant has dev-ca-bundle"+tenantBehind, time.Time{})
-			if c := certificatesReady(t, cp); c.Status != metav1.ConditionTrue || c.Message != noteLost+", and every node and every kubeconfig has to be replaced within a grace that has not begun"+seeClusterCA {
-				t.Errorf("CertificatesReady is %s: %q", c.Status, c.Message)
-			}
+			says("before the tenant has the bundle", noneYet+"yet: a date follows once the tenant has dev-ca-bundle"+tenantBehind, time.Time{})
+			notes("before the tenant has the bundle", noteNoneYet)
 
 			reportClusterCATaken(t, cp)
 			pass(t, r, clock, cp)
@@ -465,14 +478,13 @@ func TestWithoutItsKeyTheOldClusterCAServesUntilTheGraceIsOver(t *testing.T) {
 				t.Errorf("the owner can begin at %s, want a quarter of an hour after the tenant has the bundle, %s", since, want)
 			}
 			end := since.Add(month)
-			says("in the quarter of an hour", keyLost+"replace none before "+stampOf(since)+": one that joins earlier may trust the old one alone", end)
+			says("in the quarter of an hour", noneYet+"before "+stampOf(since)+": a node that joins earlier may trust the old one alone", end)
+			notes("in the quarter of an hour", noteNoneYet)
 
 			clock.SetTime(since)
 			reconcileOnce(t, r, cp)
 			expectPrepared(t, o, since, cutOn(end))
-			if c := certificatesReady(t, cp); c.Status != metav1.ConditionTrue || c.Message != noteLost+": replace every node that joined before "+stampOf(since)+", and every kubeconfig fetched before it, "+cutOn(end)+seeClusterCA {
-				t.Errorf("CertificatesReady is %s: %q", c.Status, c.Message)
-			}
+			notes("at the beginning of the grace", "replace every node that joined before "+stampOf(since)+", and every kubeconfig from before it, "+cutOn(end))
 			clock.SetTime(end.Add(-time.Second))
 			if result := reconcileOnce(t, r, cp); result.RequeueAfter > time.Second {
 				t.Errorf("a run a second before the grace is over asks for the next in %s", result.RequeueAfter)
@@ -499,7 +511,7 @@ func TestWithoutItsKeyTheOldClusterCAServesUntilTheGraceIsOver(t *testing.T) {
 			}
 			reportClusterCATaken(t, cp)
 			reconcileOnce(t, r, cp)
-			expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
+			expectCutOff(t, o, since)
 		})
 	}
 }
@@ -514,13 +526,14 @@ func TestAClusterCALostWithAllThatTellsItSignsAtOnce(t *testing.T) {
 		t.Errorf("dev-cakey-cluster records %v beside the bundle %v, want the new cluster CA alone and no grace", subjects(b.replaced), subjects(b.bundle))
 	}
 	reportClusterCATaken(t, cp)
+	clock.SetTime(clock.Now().Add(time.Hour))
 	reconcileOnce(t, r, cp)
-	expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
+	expectCutOff(t, o, b.ca.NotBefore.Add(certs.Backdate))
 }
 
 func TestOnlyTheObjectUnderWayLowersTheGraceOfALostClusterCAUntilItIsGone(t *testing.T) {
 	cp, r, clock := clusterTenant(t, "cluster-grace")
-	loseClusterKey(t, r, clock, cp, "that is not replaced within 30 days")
+	loseClusterKey(t, r, clock, cp, "not replaced within 30 days")
 	first := newRotation(t, cp, "first", 0, ofClusterCA, withoutGrace)
 	since := prepared(t, r, clock, cp, first)
 	graceIs := func(when string, want time.Duration) {
@@ -558,7 +571,7 @@ func TestAnObjectThatWaitedBeforeTheClusterCAWasLostGetsARotationOfItsOwnAfterTh
 	pass(t, r, clock, cp)
 	waited := newRotation(t, cp, "waited", 0, ofClusterCA)
 	pass(t, r, clock, cp)
-	loseClusterKey(t, r, clock, cp, "that is not replaced within 30 days")
+	loseClusterKey(t, r, clock, cp, "not replaced within 30 days")
 	want := "Secret dev-cakey-cluster is lost: put its newest copy back, or create another CredentialRotation, which replaces the cluster CA without it"
 	if message := readyMessage(t, waited, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != want {
 		t.Errorf("the object that waited says %q, want %q", message, want)
@@ -597,6 +610,7 @@ func TestACertificateThatCannotWaitForTheGraceIsSignedByTheNewClusterCAAlone(t *
 	kept := func(names ...string) []string {
 		return slices.DeleteFunc(slices.Clone(allClusterLeaves), func(name string) bool { return slices.Contains(names, name) })
 	}
+	theClientsEnd := func(since time.Time) string { return cutOn(since.Add(165 * time.Minute)) }
 	for _, c := range []struct {
 		name   string
 		happen func(t *testing.T, cp *lodiav1alpha1.ControlPlane, old *corev1.Secret, since time.Time) (at time.Time)
@@ -607,8 +621,9 @@ func TestACertificateThatCannotWaitForTheGraceIsSignedByTheNewClusterCAAlone(t *
 		{"it ends", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, old *corev1.Secret, since time.Time) time.Time {
 			t.Helper()
 			reissue(t, cp, old, "dev-tunnel-serving", since, 2*time.Hour, func(*certs.Profile) {})
+			reissue(t, cp, old, "dev-apiserver-kubelet-client", since, 3*time.Hour, func(*certs.Profile) {})
 			return since.Add(105 * time.Minute)
-		}, []string{"dev-tunnel-serving"}, func(since time.Time) string { return cutOn(since.Add(105 * time.Minute)) }, func(since time.Time) string { return cutOn(since.Add(month)) }},
+		}, []string{"dev-tunnel-serving"}, theClientsEnd, theClientsEnd},
 		{"it is lost", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, _ *corev1.Secret, since time.Time) time.Time {
 			t.Helper()
 			deleteSecrets(t, cp, serving)
@@ -637,7 +652,7 @@ func TestACertificateThatCannotWaitForTheGraceIsSignedByTheNewClusterCAAlone(t *
 			t.Parallel()
 			cp, r, clock := clusterTenant(t, "cluster-wait-"+strings.ReplaceAll(c.name, " ", "-"))
 			old, first := secretOf(t, cp, "dev-cakey-cluster"), readClusterCAs(t, cp)
-			loseClusterKey(t, r, clock, cp, "that is not replaced within 30 days")
+			loseClusterKey(t, r, clock, cp, "not replaced within 30 days")
 			o := newRotation(t, cp, "rotate", 0, ofClusterCA, withoutGrace)
 			since := prepared(t, r, clock, cp, o)
 			stamp, at := servingStamp(t, cp), c.happen(t, cp, old, since)
@@ -669,7 +684,7 @@ func TestTheKeyOfTheOldClusterCAPutBackInTheMiddleHealsIt(t *testing.T) {
 			t.Parallel()
 			cp, r, clock := clusterTenant(t, fmt.Sprintf("cluster-healed-%t", signed))
 			copied, first := secretOf(t, cp, "dev-cakey-cluster"), readClusterCAs(t, cp)
-			loseClusterKey(t, r, clock, cp, "that is not replaced within 30 days")
+			loseClusterKey(t, r, clock, cp, "not replaced within 30 days")
 			o := newRotation(t, cp, "rotate", 0, ofClusterCA, withoutGrace)
 			prepared(t, r, clock, cp, o)
 			between := readClusterCAs(t, cp).ca
@@ -712,7 +727,7 @@ func TestAnOldCopyOfTheClusterCAAfterTheEndIsRefused(t *testing.T) {
 	putBack(t, cp, copied)
 	before := namespaceSecrets(t, cp.Namespace)
 	reconcileOnce(t, r, cp)
-	expectCAMissing(t, cp, clusterCALost+"that is not replaced within 30 days")
+	expectCAMissing(t, cp, clusterCALost+"not replaced within 30 days"+seeRunbook)
 	if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {
 		t.Errorf("a run beside an old copy of the cluster CA wrote: %v, then %v", before, after)
 	}
@@ -817,7 +832,7 @@ func TestARotationOfTheClusterCASaysWhatKeepsTheTenantFromTheBundle(t *testing.T
 		t.Errorf("a run right after the restart asks for the next in %s, want two minutes at most", again)
 	}
 	clock.SetTime(restarted.Add(2 * time.Minute))
-	says("two minutes after its restart", pki.Seen{RolledOut: restarted}, "; if kube-root-ca.crt in the tenant's kube-system holds another bundle, delete the pods of Deployment dev-kube-controller-manager, which have read an older copy of the Secret")
+	says("two minutes after its restart", pki.Seen{RolledOut: restarted}, "; if kube-root-ca.crt in the tenant's kube-system holds another bundle, Deployment dev-kube-controller-manager has read an older one: delete its pods")
 	applyStatusAs(t, cp, "test/health", map[string]any{"conditions": []any{map[string]any{
 		"type": lodiav1alpha1.ConditionControllerManagerHeld, "status": "True", "reason": lodiav1alpha1.ReasonHeld, "message": "", "lastTransitionTime": stampOf(clock.Now()),
 	}}})

@@ -314,7 +314,7 @@ func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
 				expectGenerations(t, cp, 1, 2)
 				issued := secretsOf(t, cp)
 				key := issued[row.key]
-				lost := []string{row.key}
+				lost, way := []string{row.key}, wayBack(cp)
 				reason := lodiav1alpha1.ReasonSecretUnreadable
 				message := "missing or unreadable: " + row.key + "; restore it: Lodia makes no other key in its place"
 				if row.bundle != "" {
@@ -323,14 +323,13 @@ func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
 					message = "missing or unreadable CA key: " + row.name + "; restore it, nothing it signs is written"
 					switch row.name {
 					case "cluster":
-						message += replaceClusterCA + "that is not replaced before " + stampOf(parseTLS(t, issued["dev-apiserver-serving"]).Cert.NotAfter.Add(-15*time.Minute)) + seeClusterCA
+						message, way = clusterCALost+"not replaced before "+stampOf(parseTLS(t, issued["dev-apiserver-serving"]).Cert.NotAfter.Add(-15*time.Minute))+seeRunbook, ""
 					case "client":
 						message += "; put the newest copy of dev-cakey-client back, or create a CredentialRotation of the client CA, which replaces it"
 					default:
 						message += fmt.Sprintf("; %s and %s are gone, and Lodia makes no new CA beside etcd's certificates of generation 2, since %s: restore %s from a copy", row.key, row.bundle, row.trustedBy, row.key)
 					}
 				}
-				way := wayBack(cp)
 
 				deleteSecrets(t, cp, lost...)
 				before := namespaceSecrets(t, cp.Namespace)
@@ -497,13 +496,13 @@ func TestNoCAIsCreatedBesideAnEtcdGenerationBeingDeleted(t *testing.T) {
 	}
 	etcd := clause("dev-cakey-etcd", "dev-etcd-ca", "the members of etcd trust only the old one")
 	all := "missing or unreadable CA key: cluster, client, front-proxy, etcd, tunnel; restore it, nothing it signs is written" +
-		replaceClusterCA + "at once, since dev-apiserver-serving is lost or has ended, too" + seeClusterCA +
+		replaceClusterCA + "at once, since dev-apiserver-serving is lost or has ended, too" + seeRunbook +
 		"; put the newest copy of dev-cakey-client back, or create a CredentialRotation of the client CA, which replaces it" +
 		clause("dev-cakey-front-proxy", "dev-front-proxy-ca", "the tenant's aggregated API servers trust the old one") + etcd +
 		clause("dev-cakey-tunnel", "dev-tunnel-ca", "apiserver-proxy on every node presents a certificate of the old one")
 	keys := "; missing or unreadable: dev-sa-keys, dev-encryption-config; restore it: Lodia makes no other key in its place"
-	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != all+keys+wayBack(cp) {
-		t.Errorf("CertificatesReady is %s: %q, want %q", c.Reason, c.Message, all+keys+wayBack(cp))
+	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != all+keys {
+		t.Errorf("CertificatesReady is %s: %q, want %q", c.Reason, c.Message, all+keys)
 	}
 	for name := range secretsOf(t, cp) {
 		if strings.Contains(name, "-cakey-") || name == "dev-sa-keys" || name == "dev-encryption-config" {

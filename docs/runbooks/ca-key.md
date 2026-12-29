@@ -132,7 +132,7 @@ If `CertificatesReady` says that it cuts them off at once, first read what the m
 | `prod-eu-apiserver-serving` | `kube-apiserver` | `serving` | `tls.crt`, `tls.key` |
 | `prod-eu-ca-bundle` | `kube-controller-manager` | `ca-bundle` | `ca.crt` |
 
-Then put it back:
+Put it back:
 
 ```sh
 # prod-eu-apiserver-serving, of the type kubernetes.io/tls
@@ -146,14 +146,7 @@ kubectl -n team-a create secret generic prod-eu-ca-bundle \
 put prod-eu-ca-bundle.yaml
 ```
 
-1. [Rotate it](../guides/rotate-cluster-ca.md).
-2. After some 20 minutes the object is `Prepared`.
-   Set `spec.health.holdControllerManager: false` and replace what its message names.
-3. See [which nodes are left](../guides/rotate-cluster-ca.md#which-nodes-still-trust-the-old-ca).
-4. If none is, lower `gracePeriodSeconds` to 0.
-5. Once it is `Completed`, set `holdControllerManager` back.
-
-If the key turns up meanwhile, put it back: that is all.
+Then [rotate the CA](../guides/rotate-cluster-ca.md#when-the-key-is-lost).
 
 ### cakey-front-proxy and cakey-tunnel
 

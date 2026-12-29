@@ -33,22 +33,42 @@ Then [copy the CA keys](../operate/ca-keys.md) again.
 
 ## After the rotation
 
-If nothing leaked, you are done.
+If nothing leaked, only 3 is left.
 If the key leaked, whoever still trusts the old CA can still be deceived, so replace:
 
-1. **Every node that joined before the end of the rotation**, or in the quarter of an hour after it:
+1. **Every kubeconfig from before it**, also those that CI or a dashboard holds.
+   Begin with these: with an old one, `kubeadm` prints a join command that joins nothing.
+2. **Every node that joined before the end of the rotation**, or in the quarter of an hour after it:
 
     ```sh
     kubectl -n team-a get credentialrotation prod-eu-cluster-ca-2026-12 -o jsonpath='{.status.completionTime}{"\n"}'
-    kubectl --kubeconfig prod-eu.kubeconfig get nodes --sort-by=.metadata.creationTimestamp
+    kubectl --kubeconfig prod-eu.kubeconfig get nodes --sort-by=.metadata.creationTimestamp \
+      -o custom-columns=NAME:.metadata.name,JOINED:.metadata.creationTimestamp
     ```
 
     [Join](join-nodes.md) a new machine, or run `kubeadm reset` on the old one, delete its Node, and join it again.
 
-2. **Every kubeconfig from before it**, also those that CI or a dashboard holds.
-3. **Every join command and bootstrap configuration that you keep.**
+3. **Every join command and bootstrap configuration that you keep**, also that of a MachinePool.
    One that names the hash of the old CA joins nothing any more.
 4. **What runs beside the cluster** with a [`ComponentCredential`](access.md#for-a-component) and reads its CA only once: restart it.
+
+## When the key is lost
+
+[The runbook](../runbooks/ca-key.md#cakey-cluster) says what comes first.
+Nodes and kubeconfigs then learn of the new CA only as you replace them, and you have up to 30 days for that:
+
+1. Create the object above, and do not wait for `Ready`: it is `Prepared` after some 20 minutes.
+2. Set `spec.health.holdControllerManager: false`, and replace what its message names, kubeconfigs first.
+   For a node, [the script below](#a-machine-that-cannot-be-replaced) does as well.
+   Restart what runs beside the cluster with a [`ComponentCredential`](access.md#for-a-component) and reads its CA only once.
+3. See [which nodes](#which-nodes-still-trust-the-old-ca) do not name the new CA yet.
+4. Once all is replaced, lower `gracePeriodSeconds` to 0, or wait for the end of the grace.
+5. Once the object is `Completed`, set `holdControllerManager` back.
+
+At the end of the grace a node that you missed is cut off, and has to [join](join-nodes.md) again.
+Join commands and bootstrap configurations from before the rotation join nothing any more, also those of a MachinePool.
+
+If the key turns up meanwhile, put it and `holdControllerManager` back.
 
 ## Which nodes still trust the old CA
 
@@ -62,13 +82,17 @@ for ip in $(kubectl --kubeconfig prod-eu.kubeconfig get nodes \
 done
 ```
 
+An address with nothing behind it did not answer.
+`kubectl port-forward` to port 10250 of a pod in that node's own network, such as its `kube-proxy`, leads there all the same.
+
 This is the new one:
 
 ```sh
-kubectl -n team-a get secret prod-eu-ca-bundle -o jsonpath='{.data.ca\.crt}' | base64 -d | openssl x509 -noout -subject
+kubectl -n team-a get secret prod-eu-cakey-cluster -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -subject
 ```
 
-On Kubernetes 1.35 a kubelet names those that it read when it last started.
+After a leak, replace each node that names another.
+After a loss, replace each that does not name this one.
 
 ## A machine that cannot be replaced
 
@@ -85,7 +109,13 @@ ca=$(curl -sf --cacert /etc/kubernetes/pki/ca.crt $server/api/v1/namespaces/kube
   systemctl restart kubelet
 ```
 
-After a leak, compare `openssl x509 -noout -fingerprint -in /etc/kubernetes/pki/ca.crt` with that of `prod-eu-ca-bundle`: a thief could have answered this request, too.
+After a leak, compare the file with Lodia's own, since a thief could have answered this request, too:
+
+```sh
+openssl sha256 < /etc/kubernetes/pki/ca.crt  # on the machine
+kubectl -n team-a get secret prod-eu-ca-bundle -o jsonpath='{.data.ca\.crt}' | base64 -d | openssl sha256
+```
+
 Then delete the pods of the node, since some read the CA only when they start.
 
 ## After several rotations

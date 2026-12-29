@@ -311,7 +311,7 @@ func rfc3339(at time.Time) string {
 
 const (
 	lostKeys       = "https://docs.lodia.io/runbooks/ca-key/"
-	lostClusterCA  = lostKeys + "#cakey-cluster"
+	lostClusterCA  = "https://docs.lodia.io/guides/rotate-cluster-ca/#when-the-key-is-lost"
 	afterClusterCA = "https://docs.lodia.io/guides/rotate-cluster-ca/#after-the-rotation"
 	joinAgain      = "https://docs.lodia.io/guides/rotate-credentials/#when-the-nodes-have-to-join-again"
 	// A refused kubelet shows the old certificate until that expires, and then needs the bootstrap kubeconfig, which kubeadm join has deleted.
