@@ -40,7 +40,7 @@ func (r *Part) requestCA(ctx context.Context, t *tenant) (kept, past set, err er
 	for _, c := range rec.replaced {
 		t.wakeAt(rec.leaves(c))
 	}
-	if !rec.renewed() && !rec.signs(told, come(taken, t.now), t.now) {
+	if !rec.signs(told, come(taken, t.now), t.now) {
 		t.wakeAt(taken)
 	}
 	content, err := rec.content()

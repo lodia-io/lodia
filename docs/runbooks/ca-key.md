@@ -125,7 +125,7 @@ The nodes stay.
 If the management cluster was lost, make no new CA: restore [its etcd](../operate/ca-keys.md#the-management-cluster-itself).
 
 A rotation replaces the CA, and gives you 30 days to replace every node and every kubeconfig.
-If `CertificatesReady` says that it cuts them off at once, first put back what the message names, from a running pod [as above](#encryption-config-and-sa-keys):
+If `CertificatesReady` says that it cuts them off at once, first put back what the message names, [from a running pod](#encryption-config-and-sa-keys):
 
 | Secret | Pods of | Volume | Files |
 |---|---|---|---|
@@ -136,7 +136,6 @@ If `CertificatesReady` says that it cuts them off at once, first put back what t
 2. After some 20 minutes the object is `Prepared`.
    Set `spec.health.holdControllerManager: false` and replace all that its message names.
 3. See [which nodes are left](../guides/rotate-cluster-ca.md#which-nodes-still-trust-the-old-ca).
-   At `status.graceEndTime` they are cut off.
 4. If none is, lower `gracePeriodSeconds` to 0.
 5. Once it is `Completed`, set `holdControllerManager` back.
 
@@ -173,7 +172,8 @@ kubectl -n team-a delete pod prod-eu-etcd-0 prod-eu-etcd-1
 
 ### cakey-kubeconfig-requests
 
-Lodia makes a new one itself, and only a [rotation](../guides/rotate-credentials.md#a-leaked-kubeconfig) ends existing kubeconfigs before they expire.
+Lodia makes a new one itself.
+Only a [rotation](../guides/rotate-credentials.md#a-leaked-kubeconfig) ends existing kubeconfigs before they expire, unless `prod-eu-client-ca` is lost, too: then they end at once.
 
 ### client-ca, together with the kubelet signer
 

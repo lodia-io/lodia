@@ -249,12 +249,56 @@ func TestWhatIsLostStartsARotationOnlyForAnObjectMadeAfterIt(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := c.rec.clientStep(c.told, q.wish, c.facts, time.Now(), func(set) (*certs.Certificate, error) { return cas[1], nil })
+		got, err := c.rec.clientStep(c.told, q.wish, c.facts, time.Now(), func(there set) (*certs.Certificate, error) {
+			if !there.same(c.rec.trusted().with(c.told...)) {
+				t.Errorf("%s: the new CA is made younger than %d others, want all that are there", c.name, len(there))
+			}
+			return cas[1], nil
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if starts := got.own != nil && got.own.Cert.Equal(cas[1].Cert); starts != (c.serves != nil) || !slices.Equal(got.uids, c.serves) {
 			t.Errorf("%s: a rotation starts: %t, for %v, want one for %v", c.name, starts, got.uids, c.serves)
+		}
+	}
+}
+
+func TestAKubeconfigKeepsACertificateWhoseLinkTheAPIServersAccept(t *testing.T) {
+	cas, records := rotatedCAs(t, 2)
+	lodia := certs.Profile{CommonName: "lodia:operator", Usages: clientAuth}
+	stored, err := records[1].own.Issue(lodia, time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn := tenantTold(t, set{cas[0].Cert})
+	tn.client = record{authority: authority{own: cas[2], replaced: set{cas[0].Cert}}}
+	if got, err := (&Part{LeafLifetime: time.Hour}).clientLeaf(tn, stored, lodia); err != nil || got != stored {
+		t.Errorf("beside a client CA that no API server is told of yet the kubeconfig gets a certificate of %s (%v)", got.Cert.Issuer.CommonName, err)
+	}
+}
+
+func TestAClockThatDiffersReplacesOnlyACertificateThatIsNotValidYet(t *testing.T) {
+	now := time.Now()
+	serving := certs.Profile{CommonName: "kube-apiserver", Usages: clientAuth}
+	for _, c := range []struct {
+		name     string
+		ca, leaf time.Duration
+		good     bool
+	}{
+		{"by a clock that was ahead", -time.Hour, time.Hour, false},
+		{"under a CA by a clock that was ahead", time.Hour, 0, true},
+	} {
+		ca, err := certs.NewCA("cluster-ca", now.Add(c.ca), 30*24*time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaf, err := ca.Issue(serving, now.Add(c.leaf), 24*time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if good := newTenant(&lodiav1alpha1.ControlPlane{}, now).current(leaf, ca, serving); good != c.good {
+			t.Errorf("a certificate made %s is good: %t, want %t", c.name, good, c.good)
 		}
 	}
 }
@@ -279,6 +323,12 @@ func TestTheKubeletSignerWithTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := issue(ca, "next", now, 9*day)
+	ends := func(s set) (out []string) {
+		for _, c := range s {
+			out = append(out, c.Subject.CommonName+" until "+rfc3339(c.NotAfter))
+		}
+		return out
+	}
 	for _, c := range []struct {
 		name          string
 		held          signers
@@ -290,16 +340,21 @@ func TestTheKubeletSignerWithTime(t *testing.T) {
 		{"it is due", signers{current: renewable}, set{renewable.Cert}, renewable, next, nil},
 		{"it has ended", signers{current: ended}, set{ended.Cert}, nil, next, nil},
 		{"one before it has ended", signers{current: fresh, replaced: set{ended.Cert}}, set{fresh.Cert, ended.Cert}, fresh, nil, nil},
-		{"one of the old CA waits", signers{current: renewable, next: oldNext}, set{renewable.Cert, oldNext.Cert}, renewable, next, nil},
+		{"one of the old CA waits, and has less than thirty days left", signers{current: renewable, next: oldNext}, set{renewable.Cert, oldNext.Cert}, renewable, next, set{oldNext.Cert}},
 		{"one before it is certified already", signers{current: fresh, replaced: set{certified}}, set{old.Cert, certified, fresh.Cert}, fresh, nil, set{certified}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := c.held.step(record{authority: ca}, c.told, false, now, func(set) (*certs.Certificate, error) { return next, nil })
+			got, err := c.held.step(record{authority: ca}, c.told, false, now, func(there set) (*certs.Certificate, error) {
+				if !there.same(c.held.all().with(c.told...)) {
+					t.Errorf("the next signer is made younger than %v, want all that are there", ends(there))
+				}
+				return next, nil
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.current != c.current || got.next != c.next || !got.replaced.same(c.replaced) {
-				t.Errorf("the signer is %v, the next one %v, and %d are replaced", got.current, got.next, len(got.replaced))
+			if got.current != c.current || got.next != c.next || !slices.Equal(ends(got.replaced), ends(c.replaced)) {
+				t.Errorf("the signer is %v, the next one %v, and %v are replaced, want %v", got.current, got.next, ends(got.replaced), ends(c.replaced))
 			}
 		})
 	}

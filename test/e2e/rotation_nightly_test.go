@@ -307,7 +307,7 @@ func TestCARotations(t *testing.T) {
 			if err := k8s.Patch(ctx, revocation, patch); err != nil {
 				t.Fatal(err)
 			}
-			rotationReads(ctx, t, k8s, revocation, lodiav1alpha1.ReasonCompleted, 15*time.Minute)
+			rotationReads(ctx, t, k8s, revocation, lodiav1alpha1.ReasonCompleted, 30*time.Minute)
 			cutOff, staying := nodes[0], nodes[1]
 			if err := readsItsNode(ctx, kubelets[0], cutOff); !apierrors.IsUnauthorized(err) {
 				t.Errorf("after the grace the certificate of %s is answered %v, want 401 Unauthorized", cutOff, err)

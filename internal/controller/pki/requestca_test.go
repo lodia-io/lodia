@@ -40,6 +40,7 @@ func TestPKIAtRestComesBackOnlyForARenewalAndForTheDayOfAReplacedRequestCA(t *te
 		t.Fatal(err)
 	}
 	pass(t, r, clock, cp)
+	clock.SetTime(clock.Now().Add(propagation + 2*time.Second))
 	day := startOf(readRequestCAs(t, cp).ca).Add(certs.KubeconfigRequestLifetime + time.Hour)
 	comesBack(day)
 	if c := certificatesReady(t, cp); c.Message != "every certificate verifies and is valid beyond its renewal time" {
