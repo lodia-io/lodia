@@ -25,10 +25,10 @@ func isRequestCA(c *x509.Certificate) bool {
 // requestCA takes the record of the request CA a step on, and says which request CAs the client CA bundle holds then.
 // Those in past may leave it without a restart.
 func (r *Part) requestCA(ctx context.Context, t *tenant) (kept, past set, err error) {
-	name, told := t.name("cakey-"+requestCA), t.told().requests
+	name, told, taken := t.name("cakey-"+requestCA), t.told().requests, r.taken(t)
 	rec := readRecord(t.existing[name])
 	rec.lower(t.requestQueue.lowest)
-	rec, err = rec.requestStep(told, t.requestQueue.wish, t.requestQueue.open, t.now, func(there set) (*certs.Certificate, error) {
+	rec, err = rec.requestStep(told, t.requestQueue.wish, requestFacts{open: t.requestQueue.open, taken: come(taken, t.now)}, t.now, func(there set) (*certs.Certificate, error) {
 		at := t.after(there)
 		return certs.NewCA(stamp(requestCASubject, at), at, r.LeafLifetime)
 	})
@@ -39,6 +39,9 @@ func (r *Part) requestCA(ctx context.Context, t *tenant) (kept, past set, err er
 	t.wakeAt(rec.own.Cert.NotAfter)
 	for _, c := range rec.replaced {
 		t.wakeAt(rec.leaves(c))
+	}
+	if !rec.renewed() && !rec.signs(told, come(taken, t.now), t.now) {
+		t.wakeAt(taken)
 	}
 	content, err := rec.content()
 	if err != nil {
@@ -87,13 +90,19 @@ func (r *Part) requestWaits(t *tenant, left record) rotationStatus {
 	trusted, taken := t.told().requests, r.taken(t)
 	old := "each kubeconfig issued before " + rfc3339(left.since)
 	graced := len(left.replaced) > 0 && *left.grace > 0 && t.now.Before(left.graceEnd())
+	signs, at := left.signs(trusted, come(taken, t.now), t.now), ""
+	if trusted.has(left.own.Cert) {
+		at = ", at " + rfc3339(taken)
+	}
 	switch {
-	case graced && !left.signs(trusted, come(taken, t.now), t.now):
+	case graced && !signs:
 		status.ready.Reason = lodiav1alpha1.ReasonPreparing
-		status.ready.Message = "the new request CA signs KubeconfigRequests once every API server trusts it, at " + rfc3339(taken)
+		status.ready.Message = "the new request CA signs KubeconfigRequests once every API server trusts it" + at
 	case graced:
 		status.ready.Reason = lodiav1alpha1.ReasonPrepared
 		status.ready.Message = "the new request CA signs every KubeconfigRequest: replace " + old + ", which is refused about a minute after " + rfc3339(left.graceEnd()) + "; a lower gracePeriodSeconds ends it sooner"
+	case !signs:
+		status.ready.Message = "the old request CAs leave " + bundle + " once every API server trusts the new one" + at + ", and " + old + " is refused about a minute after that"
 	case len(left.replaced) > 0 || !trusted.same(left.trusted()):
 		status.ready.Message = "the old request CAs leave " + bundle + " next, and " + old + " is refused about a minute after that"
 	case !t.tenantFollows(t.existing[bundle]):

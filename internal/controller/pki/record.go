@@ -177,14 +177,22 @@ func (rec record) clientStep(told set, w *wish, f clientFacts, now time.Time, is
 	return rec, nil
 }
 
+// requestFacts are what the pass has found beside the record of the request CA.
+type requestFacts struct {
+	// open is the queue's.
+	open bool
+	// taken says that every API server has the bundle.
+	taken bool
+}
+
 // requestStep begins a rotation by itself, too, once the CA is due, and does not wait for an open object where the CA is lost or has ended.
-func (rec record) requestStep(told set, w *wish, open bool, now time.Time, issue func(there set) (*certs.Certificate, error)) (record, error) {
+func (rec record) requestStep(told set, w *wish, f requestFacts, now time.Time, issue func(there set) (*certs.Certificate, error)) (record, error) {
 	rec = rec.beside(told)
 	gone := rec.own == nil || !now.Before(rec.own.Cert.NotAfter)
 	if w == nil && (gone || !now.Before(certs.RenewalTime(rec.own.Cert))) {
 		w = &wish{}
 	}
-	if w != nil && (gone || !open) && rec.starts(told) {
+	if w != nil && (gone || !f.open) && rec.starts(told) {
 		begun, err := rec.begin(*w, told, issue)
 		if err != nil {
 			return record{}, err
@@ -196,7 +204,7 @@ func (rec record) requestStep(told set, w *wish, open bool, now time.Time, issue
 	if rec.since.IsZero() {
 		rec.grace, rec.since = new(absentGrace), now.UTC().Truncate(time.Second)
 	}
-	if told.has(rec.own.Cert) {
+	if told.has(rec.own.Cert) && rec.signs(told, f.taken, now) {
 		rec.replaced = rec.replaced.only(func(c *x509.Certificate) bool { return now.Before(rec.leaves(c)) })
 	}
 	return rec, nil

@@ -272,6 +272,17 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 			k.clock.SetTime(certs.RenewalTime(ca))
 			return ca.NotAfter
 		}},
+		{"the first use of a request CA that no link leads to", func(t *testing.T, k *remembered) time.Time {
+			deleteSecrets(t, k.cp, "dev-cakey-kubeconfig-requests")
+			newRotation(t, k.cp, "rotate", 3600, ofRequestCA)
+			return bundleHeldFor(t, k)
+		}},
+		{"the end of a request CA that no link leads from", func(t *testing.T, k *remembered) time.Time {
+			deleteSecrets(t, k.cp, "dev-cakey-kubeconfig-requests")
+			k.settle(t)
+			newRotation(t, k.cp, "rotate", 0, ofRequestCA)
+			return bundleHeldFor(t, k)
+		}},
 		{"the turn of a kubelet signer that waits", func(t *testing.T, k *remembered) time.Time {
 			dueSigner(t, k.cp)
 			return bundleHeldFor(t, k)

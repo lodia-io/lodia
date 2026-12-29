@@ -328,35 +328,36 @@ func TestTheRequestCAWithTime(t *testing.T) {
 	asked := func(grace time.Duration) *wish {
 		return &wish{uids: []types.UID{"next"}, grace: new(int64(grace.Seconds()))}
 	}
-	const over, open = false, true
+	none, open, taken := requestFacts{}, requestFacts{open: true, taken: true}, requestFacts{taken: true}
 	for _, c := range []struct {
 		name  string
 		rec   record
 		told  set
 		wish  *wish
-		open  bool
+		facts requestFacts
 		want  record
 		links int
 	}{
-		{"it is at rest", rec(old, nil, 0, now, "asked"), roots(old), nil, over, rec(old, nil, 0, now, "asked"), 0},
-		{"it is due", rec(due, nil, 0, now, "asked"), roots(due), nil, over, rec(next, roots(due), longest, now), 1},
+		{"it is at rest", rec(old, nil, 0, now, "asked"), roots(old), nil, none, rec(old, nil, 0, now, "asked"), 0},
+		{"it is due", rec(due, nil, 0, now, "asked"), roots(due), nil, none, rec(next, roots(due), longest, now), 1},
 		{"it is due, and an object of the rotation before is open", rec(due, nil, 0, now, "asked"), roots(due), nil, open, rec(due, nil, 0, now, "asked"), 0},
 		{"it has ended, and an object of the rotation before is open", rec(past, nil, 0, now, "asked"), roots(past), nil, open, rec(next, roots(past), longest, now), 1},
-		{"it is due while a rotation is under way", rec(due, roots(current), longest, now), roots(due, current), nil, over, rec(due, roots(current), longest, now), 0},
-		{"it is lost", record{}, roots(old, current), nil, over, rec(next, roots(old, current), longest, now), 0},
-		{"it is lost while an object waits", record{}, roots(current), asked(hour), over, rec(next, roots(current), hour, now, "next"), 0},
-		{"a grace of thirty days", rec(current, nil, 0, now), roots(current), asked(30 * 24 * hour), over, rec(next, roots(current), longest, now, "next"), 1},
+		{"it is due while a rotation is under way", rec(due, roots(current), longest, now), roots(due, current), nil, none, rec(due, roots(current), longest, now), 0},
+		{"it is lost", record{}, roots(old, current), nil, none, rec(next, roots(old, current), longest, now), 0},
+		{"it is lost while an object waits", record{}, roots(current), asked(hour), none, rec(next, roots(current), hour, now, "next"), 0},
+		{"a grace of thirty days", rec(current, nil, 0, now), roots(current), asked(30 * 24 * hour), none, rec(next, roots(current), longest, now, "next"), 1},
 		{"an object waits, and one of the rotation before is open", rec(current, nil, 0, now, "asked"), roots(current), asked(hour), open, rec(current, nil, 0, now, "asked"), 0},
-		{"the bundle still has one that the last rotation ended", rec(current, nil, 0, now, "asked"), roots(old, current), asked(hour), over, rec(current, nil, 0, now, "asked"), 0},
-		{"a rotation under way", rec(current, roots(old), 2*hour, now.Add(-hour), "asked"), roots(old, current), asked(hour), over, rec(current, roots(old), 2*hour, now.Add(-hour), "asked"), 0},
+		{"the bundle still has one that the last rotation ended", rec(current, nil, 0, now, "asked"), roots(old, current), asked(hour), none, rec(current, nil, 0, now, "asked"), 0},
+		{"a rotation under way", rec(current, roots(old), 2*hour, now.Add(-hour), "asked"), roots(old, current), asked(hour), none, rec(current, roots(old), 2*hour, now.Add(-hour), "asked"), 0},
 		{"a grace that is over", rec(current, roots(old), hour, now.Add(-hour), "asked"), roots(old, current), nil, open, rec(current, nil, hour, now.Add(-hour), "asked"), 0},
+		{"a grace that is over before every API server has the new one, to which no link leads", rec(current, roots(old), 0, now.Add(-hour), "asked"), roots(old, current), nil, requestFacts{open: true}, rec(current, roots(old), 0, now.Add(-hour), "asked"), 0},
 		{"a grace of 0 before the bundle has the new one", rec(current, roots(old), 0, now.Add(-hour), "asked"), roots(old), nil, open, rec(current, roots(old), 0, now.Add(-hour), "asked"), 0},
-		{"two of them were lost", rec(current, roots(oldest, old), longest, now.Add(-hour)), roots(oldest, old, current), nil, over, rec(current, roots(old), longest, now.Add(-hour)), 0},
-		{"a copy from before the rotation under way", rec(old, nil, 0, now.Add(-hour), "asked"), roots(old, current), nil, over, rec(old, roots(current), longest, now), 0},
-		{"a copy from before the last rotation", rec(old, nil, 0, now.Add(-hour), "asked"), roots(current), nil, over, rec(next, roots(current), longest, now), 0},
+		{"two of them were lost", rec(current, roots(oldest, old), longest, now.Add(-hour)), roots(oldest, old, current), nil, taken, rec(current, roots(old), longest, now.Add(-hour)), 0},
+		{"a copy from before the rotation under way", rec(old, nil, 0, now.Add(-hour), "asked"), roots(old, current), nil, none, rec(old, roots(current), longest, now), 0},
+		{"a copy from before the last rotation", rec(old, nil, 0, now.Add(-hour), "asked"), roots(current), nil, none, rec(next, roots(current), longest, now), 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := c.rec.requestStep(c.told, c.wish, c.open, now, func(set) (*certs.Certificate, error) { return next, nil })
+			got, err := c.rec.requestStep(c.told, c.wish, c.facts, now, func(set) (*certs.Certificate, error) { return next, nil })
 			if err != nil {
 				t.Fatal(err)
 			}
