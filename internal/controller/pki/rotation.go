@@ -159,7 +159,7 @@ func (r *Part) readQueue(ctx context.Context, t *tenant, rec record, credential 
 		default:
 			continue
 		}
-		q.lowest = shorter(q.lowest, graceOf(o))
+		q.lowest = shorter(q.lowest, o.Spec.GracePeriodSeconds)
 	}
 	q.wish = ask(waiting)
 	return q, nil

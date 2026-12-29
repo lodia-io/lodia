@@ -13,7 +13,7 @@ Decided 2026-12-28.
 - **One rotation at a time for a CA.**
   An object that comes in the middle waits as `RotationInProgress`, and starts by itself once each object that the Secret names is `Completed`, refused or deleted.
   One rotation then serves all that wait, with the strictest `kubeletCertificates` and the shortest grace among them.
-- A shorter grace of an object that waits counts for the rotation under way, too.
+- A shorter grace that a waiting object names counts for the rotation under way, too.
 - **A lost client CA is replaced only for an object that did not wait for its turn before the loss.**
   To make one is the owner's word that no copy will come.
 - PKI marks each object that a Secret names or that it refuses with `lodia.io/decided-uid`, and a marked one starts nothing.

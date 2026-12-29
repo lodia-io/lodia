@@ -135,20 +135,30 @@ func TestAGraceOnlyFallsAndOnlyWhileTheRotationIsUnderWay(t *testing.T) {
 
 func TestTheGraceThatObjectsAskForTogether(t *testing.T) {
 	const day int64 = 24 * 60 * 60
-	keep := &lodiav1alpha1.CredentialRotation{Spec: lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialClientCA}}
-	revoke := &lodiav1alpha1.CredentialRotation{Spec: lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialClientCA, KubeletCertificates: lodiav1alpha1.KubeletCertificatesRevoke}}
-	twoDays := revoke.DeepCopy()
-	twoDays.Spec.GracePeriodSeconds = new(2 * day)
+	object := func(uid types.UID, way lodiav1alpha1.KubeletCertificates, grace *int64) lodiav1alpha1.CredentialRotation {
+		return lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{UID: uid}, Spec: lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialClientCA, KubeletCertificates: way, GracePeriodSeconds: grace}}
+	}
+	keep := object("keep", lodiav1alpha1.KubeletCertificatesKeep, nil)
+	revoke, twoDays := object("revoke", lodiav1alpha1.KubeletCertificatesRevoke, nil), object("two-days", lodiav1alpha1.KubeletCertificatesRevoke, new(2*day))
 	for _, c := range []struct {
 		name    string
-		objects []*lodiav1alpha1.CredentialRotation
-		want    int64
+		objects walkedObjects
+		next    int64
+		lowest  *int64
 	}{
-		{"a Revoke of two days beside a Keep", []*lodiav1alpha1.CredentialRotation{keep, twoDays}, 2 * day},
-		{"a Revoke of two days beside one that names no grace", []*lodiav1alpha1.CredentialRotation{revoke, twoDays}, 25 * 60 * 60},
+		{"a Revoke of two days beside a Keep", walkedObjects{keep, twoDays}, 2 * day, new(2 * day)},
+		{"a Revoke that names no grace", walkedObjects{revoke}, 25 * 60 * 60, nil},
+		{"a Revoke of two days beside one that names no grace", walkedObjects{revoke, twoDays}, 25 * 60 * 60, new(2 * day)},
 	} {
-		if w := ask(c.objects); !w.revoke || *w.grace != c.want {
-			t.Errorf("%s: Revoke is %t, and the grace %ds, want %ds", c.name, w.revoke, *w.grace, c.want)
+		q, err := (&Part{Reader: c.objects}).readQueue(t.Context(), newTenant(&lodiav1alpha1.ControlPlane{}, time.Now()), record{}, lodiav1alpha1.RotationCredentialClientCA, c.objects)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !q.wish.revoke || *q.wish.grace != c.next {
+			t.Errorf("%s: Revoke is %t, and the grace %ds, want %ds", c.name, q.wish.revoke, *q.wish.grace, c.next)
+		}
+		if (q.lowest == nil) != (c.lowest == nil) || c.lowest != nil && *q.lowest != *c.lowest {
+			t.Errorf("%s: the rotation under way is not shortened by just the number that an object names", c.name)
 		}
 	}
 }
