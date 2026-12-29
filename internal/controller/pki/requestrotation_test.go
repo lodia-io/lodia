@@ -368,11 +368,16 @@ func TestALostRequestCAIsReplacedAtOnceAndSignsOnceEveryAPIServerTrustsIt(t *tes
 				uids = []types.UID{next.UID}
 			}
 			c.lose(t, cp, b.key)
+			kr := kubeconfigRequest(t, cp, p256(t))
 			if c.waits != nil && *c.waits > 0 {
 				r.Client = failingApply{Client: controller, secret: "dev-client-ca"}
 				reconcileFails(t, r, cp)
 				if message := readyMessage(t, next, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing); message != "the new request CA signs KubeconfigRequests once every API server trusts it" {
 					t.Errorf("while the bundle cannot be written Preparing says %q", message)
+				}
+				reconcileRequest(t, requestReconciler(clocktesting.NewFakePassiveClock(time.Now())), kr)
+				if message := meta.FindStatusCondition(freshRequest(t, kr).Status.Conditions, lodiav1alpha1.ConditionReady).Message; message != "waiting for every API server to trust the request CA" {
+					t.Errorf("while the bundle cannot be written the request says %q", message)
 				}
 				r.Client = controller
 			}
@@ -385,7 +390,6 @@ func TestALostRequestCAIsReplacedAtOnceAndSignsOnceEveryAPIServerTrustsIt(t *tes
 				t.Errorf("RecordLost says %q, want %q", message, recordLost)
 			}
 
-			kr := kubeconfigRequest(t, cp, p256(t))
 			taken := appliedAt(t, secretOf(t, cp, "dev-client-ca")).Add(propagation + time.Second)
 			at := clocktesting.NewFakePassiveClock(taken.Add(-time.Second))
 			signer := requestReconciler(at)
