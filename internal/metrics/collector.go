@@ -268,10 +268,7 @@ func (c *Collector) collect(ch chan<- prometheus.Metric, cp *lodiav1alpha1.Contr
 		}
 	}
 	if etcd != nil && etcd.ControlledBy(cp) {
-		// A panic in a scrape stops the operator for every tenant, where one in a pass is that tenant's alone.
-		if quota := etcd.Quota(); quota != nil {
-			emit(datastoreQuota, float64(quota.Value()))
-		}
+		emit(datastoreQuota, float64(etcd.Quota().Value()))
 	}
 	if sample, ok := c.EtcdSample(client.ObjectKeyFromObject(cp), cp.UID); ok {
 		if sample.DBSize != nil {
