@@ -194,8 +194,7 @@ func (r *BackupRehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	if c := unstored(etcd); c != nil {
 		return ctrl.Result{}, r.report(ctx, stored, *c)
 	}
-	location, _ := snapshots(etcd)
-	c := &cycle{cp: cp, etcd: etcd, place: where(*location), now: r.Clock.Now(), off: r.Places.Max == 0}
+	c := &cycle{cp: cp, etcd: etcd, place: where(*etcd.Snapshots()), now: r.Clock.Now(), off: r.Places.Max == 0}
 	if err := r.read(ctx, c); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -230,11 +229,7 @@ func unstored(etcd *etcddruid.Store) *metav1.Condition {
 	if etcd == nil {
 		return new(backupCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "this ControlPlane has no Etcd yet"))
 	}
-	location, why := snapshots(etcd)
-	switch {
-	case why != "":
-		return new(backupCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonStoreUnsupported, why))
-	case location == nil:
+	if etcd.Snapshots() == nil {
 		return new(backupCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, fmt.Sprintf("Etcd %s has no backup store", etcd.Name())))
 	}
 	return nil
@@ -433,14 +428,13 @@ func (r *BackupRehearsalReconciler) render(ctx context.Context, c *cycle) (*batc
 	if err != nil || sidecar == nil {
 		return nil, err
 	}
-	location, _ := snapshots(c.etcd)
 	restoring := rehearsal.Restore{
 		// Two passes over a cache that lacks the first one's Job give it one name, as a CronJob does.
 		Name: fmt.Sprintf("%s-rehearsal-%d", c.cp.Name, c.minute()), Namespace: c.cp.Namespace, ControlPlane: c.cp.Name,
 		Owner:         *metav1.NewControllerRef(c.cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane")),
 		OperatorImage: r.OperatorImage,
 		Sidecar:       sidecar,
-		Place:         *location,
+		Place:         *c.etcd.Snapshots(),
 		MarkKey:       contract.RehearsalMarkKey,
 		Live:          signsIn,
 	}

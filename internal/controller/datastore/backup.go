@@ -405,12 +405,6 @@ func (r *BackupReconciler) start(ctx context.Context, src sourceState, status *l
 		return report(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, fmt.Sprintf("no Secret %s, whose keys name part of the store", src.credentials), 10*time.Second)
 	}
 	etcd := src.etcd
-	if why := unrecordable(*etcd.Snapshots()); why != "" {
-		return report(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, fmt.Sprintf("Etcd %s names a backup store that status.snapshots cannot hold: %s", etcd.Name(), why), 10*time.Second)
-	}
-	if why := unrecordable(src.location.SnapshotLocation); why != "" {
-		return report(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, fmt.Sprintf("the location of the Backup's copy in the store of Etcd %s is one status.snapshots cannot hold: %s", etcd.Name(), why), 10*time.Second)
-	}
 	elsewhere, err := r.Druid.Elsewhere(ctx, r.Reader, etcd)
 	if err != nil {
 		return ctrl.Result{}, err

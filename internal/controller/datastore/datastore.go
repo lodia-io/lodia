@@ -10,13 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	clientv3 "go.etcd.io/etcd/client/v3"
 	corev1 "k8s.io/api/core/v1"
@@ -1038,46 +1036,7 @@ func datastoreStatus(cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, roll
 }
 
 func snapshotsStatus(etcd *etcddruid.Store) lodiav1alpha1.SnapshotLocation {
-	if location, _ := snapshots(etcd); location != nil {
-		return *location
-	}
-	return lodiav1alpha1.SnapshotLocation{}
-}
-
-func snapshots(etcd *etcddruid.Store) (*lodiav1alpha1.SnapshotLocation, string) {
-	location := etcd.Snapshots()
-	if location == nil {
-		return nil, ""
-	}
-	if why := unrecordable(*location); why != "" {
-		return nil, fmt.Sprintf("Etcd %s names a backup store that status.snapshots cannot hold, and it is left out: %s", etcd.Name(), why)
-	}
-	return location, ""
-}
-
-// undeletable is what the class's rule refuses in a prefix, too.
-// Lodia deletes nothing under one with such a character (objectstore.CleanPrefix), so the snapshots there would outlive their ControlPlane.
-var undeletable = regexp.MustCompile(`[\p{Cc}\x{FFFE}\x{FFFF}]`)
-
-// unrecordable says why a status cannot hold location, as an edit of the Etcd by hand can bring it.
-func unrecordable(location lodiav1alpha1.SnapshotLocation) string {
-	var why []string
-	if !slices.Contains([]lodiav1alpha1.StoreProvider{"S3", "GCS", "ABS", "Swift"}, location.Provider) {
-		why = append(why, "its provider is none of S3, GCS, ABS and Swift")
-	}
-	if n := utf8.RuneCountInString(location.Bucket); n < 1 || n > 63 {
-		why = append(why, "its bucket is not 1 to 63 characters long")
-	}
-	if n := utf8.RuneCountInString(location.Prefix); n < 1 || n > 512 {
-		why = append(why, "its prefix is not 1 to 512 characters long")
-	}
-	if undeletable.MatchString(location.Prefix) {
-		why = append(why, "its prefix holds a control character, U+FFFE or U+FFFF")
-	}
-	if utf8.RuneCountInString(location.Endpoint) > 512 {
-		why = append(why, "its endpoint is longer than 512 characters")
-	}
-	return strings.Join(why, ", ")
+	return ptr.Deref(etcd.Snapshots(), lodiav1alpha1.SnapshotLocation{})
 }
 
 func notReady(reason, message string) metav1.Condition {

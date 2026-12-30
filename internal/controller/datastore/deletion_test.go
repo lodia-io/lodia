@@ -490,38 +490,6 @@ func TestTheSnapshotsPlaceIsOnRecordBeforeTheEtcdGoes(t *testing.T) {
 	d.storeCalled(t)
 }
 
-func TestADeletionEndsOnAnEtcdPrefixTheStatusCannotCarry(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct{ name, character string }{
-		{"with \\x01", "\x01"},
-		{"with DEL", "\x7f"},
-		{"with U+0080", "\u0080"},
-		{"with U+FFFE", "\U0000fffe"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			d := newDoomed(t, true)
-			edited := "prod" + c.character + "x/" + string(namespaceUID(t, d.ns)) + "/controlplanes/" + string(getControlPlane(t, d.ns, doomedCP).UID)
-			quoted, err := json.Marshal(edited)
-			if err != nil {
-				t.Fatal(err)
-			}
-			editStore(t, d.ns, doomedCP, `{"spec":{"backup":{"store":{"prefix":`+string(quoted)+`}}}}`)
-			d.delete(t)
-			r := d.reconciler(k8s)
-			d.passes(t, r, 1)
-			if snapshots := getControlPlane(t, d.ns, doomedCP).Status.Snapshots; snapshots != (lodiav1alpha1.SnapshotLocation{}) {
-				t.Errorf("status.snapshots is %+q, want none for a prefix the status cannot carry", snapshots)
-			}
-			d.passUntilGone(t, r)
-			d.noStoreCall(t)
-			if calls := managerStore.callsTo(edited); len(calls) > 0 {
-				t.Errorf("the store was called for the edited prefix: %+v", calls)
-			}
-		})
-	}
-}
-
 func TestTheRecordedProviderDecides(t *testing.T) {
 	t.Parallel()
 	d := newDoomed(t, true)

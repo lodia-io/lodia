@@ -141,7 +141,6 @@ const (
 	ReasonBackupSucceeded  = "BackupSucceeded"
 	ReasonBackupFailed     = "BackupFailed"
 	ReasonSnapshotsPending = "SnapshotsPending"
-	ReasonStoreUnsupported = "StoreUnsupported"
 	ReasonRehearsalFailed  = "RehearsalFailed"
 )
 
@@ -254,7 +253,6 @@ var WarningReasons = map[string]WarningGroup{
 	ReasonTooManyNodes:               WarningRefusal,
 	ReasonAuthenticationInvalid:      WarningRefusal,
 	ReasonAddressMismatch:            WarningRefusal,
-	ReasonStoreUnsupported:           WarningRefusal,
 	ReasonDiscoveryUnsupported:       WarningRefusal,
 	ReasonTooManyIssuers:             WarningRefusal,
 
