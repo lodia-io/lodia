@@ -6,7 +6,6 @@ package datastore_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -744,118 +743,6 @@ func TestTheCapNoteStaysWhileAClassEditWaits(t *testing.T) {
 	wasHeld(t, ns, cp, nextRevision)
 	if message := readyMessage(t, ns, cp); !strings.HasSuffix(message, want) {
 		t.Errorf("while an edit waits under the operator hold DatastoreReady says %q, want it to end with %q", message, want)
-	}
-}
-
-func TestAnEtcdWhoseClassAnnotationsAPersonEditedReportsNoClass(t *testing.T) {
-	t.Parallel()
-	for i, edit := range []string{
-		`{"metadata":{"annotations":{"` + lodiav1alpha1.DatastoreClassAnnotation + `":null}}}`,
-		`{"metadata":{"annotations":{"` + lodiav1alpha1.DatastoreClassUIDAnnotation + `":null}}}`,
-		`{"metadata":{"annotations":{"` + lodiav1alpha1.DatastoreClassGenerationAnnotation + `":"x"}}}`,
-		`{"metadata":{"annotations":{"` + lodiav1alpha1.DatastoreClassGenerationAnnotation + `":"0"}}}`,
-		`{"metadata":{"annotations":{"` + lodiav1alpha1.DatastoreClassGenerationAnnotation + `":"-1"}}}`,
-		`{"metadata":{"annotations":{"` + lodiav1alpha1.DatastoreClassGenerationAnnotation + `":"9223372036854775808"}}}`,
-		`{"metadata":{"annotations":{"` + lodiav1alpha1.DatastoreClassUIDAnnotation + `":"` + strings.Repeat("u", 37) + `"}}}`,
-		`{"metadata":{"annotations":{"` + lodiav1alpha1.DatastoreClassAnnotation + `":"` + strings.Repeat("n", 254) + `"}}}`,
-	} {
-		t.Run(edit, func(t *testing.T) {
-			ns := namespace(t)
-			cp := fmt.Sprintf("annotated-%d", i)
-			createClass(t, newClass(cp, "Retain"))
-			r := classTenant(t, ns, cp, cp)
-			runsClass(t, ns, cp, "4Gi", "1")
-			editClass(t, cp, quota("3Gi"))
-			if err := k8s.Patch(t.Context(), getEtcd(t, ns, cp), client.RawPatch(types.MergePatchType, []byte(edit)), client.FieldOwner("kubectl-annotate")); err != nil {
-				t.Fatal(err)
-			}
-			mustPass(t, r, ns, cp)
-			if status := getControlPlane(t, ns, cp).Status.Datastore; status.DesiredReplicas == nil || status.ClassRef != (lodiav1alpha1.DatastoreClassStatus{}) {
-				t.Errorf("an Etcd annotated %s reports status.datastore %+v, want no class", edit, status)
-			}
-		})
-	}
-}
-
-func TestAnEtcdAPersonAnnotatedWhileItRollsKeepsTheClassReportedUntilItRolledOut(t *testing.T) {
-	t.Parallel()
-	ns := namespace(t)
-	const cp = "annotated-rolling"
-	createClass(t, newClass(cp, "Retain"))
-	r := classTenant(t, ns, cp, cp)
-	editClass(t, cp, quota("3Gi"))
-	setStatefulSetStatus(t, ns, cp, func(s *appsv1.StatefulSetStatus) { s.UpdatedReplicas = 0 })
-	if err := k8s.Patch(t.Context(), getEtcd(t, ns, cp), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"`+lodiav1alpha1.DatastoreClassGenerationAnnotation+`":"x"}}}`)), client.FieldOwner("kubectl-annotate")); err != nil {
-		t.Fatal(err)
-	}
-	mustPass(t, r, ns, cp)
-	if got := reportedClass(t, ns, cp); got != 1 {
-		t.Errorf("while a member is not updated an Etcd annotated by hand reports class generation %d, want 1 kept", got)
-	}
-	setStatefulSetStatus(t, ns, cp, nil)
-	mustPass(t, r, ns, cp)
-	if status := getControlPlane(t, ns, cp).Status.Datastore; status.DesiredReplicas == nil || status.ClassRef != (lodiav1alpha1.DatastoreClassStatus{}) {
-		t.Errorf("once it rolled out an Etcd annotated by hand reports status.datastore %+v, want no class", status)
-	}
-}
-
-func TestAClassNameAPersonEditsIsReportedAtOnce(t *testing.T) {
-	t.Parallel()
-	ns := namespace(t)
-	const cp = "renamed"
-	first, second := newClass(cp+"-a", "Retain"), classOf(cp+"-b", "3Gi")
-	createClass(t, first)
-	createClass(t, second)
-	r := classTenant(t, ns, cp, first.Name)
-	grantClass(t, ns, cp, first.Name)
-	mustPass(t, r, ns, cp)
-	runsClass(t, ns, cp, "4Gi", "1")
-
-	setStatefulSetStatus(t, ns, cp, func(s *appsv1.StatefulSetStatus) { s.UpdatedReplicas = 0 })
-	if err := k8s.Patch(t.Context(), getEtcd(t, ns, cp), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"`+lodiav1alpha1.DatastoreClassAnnotation+`":"`+second.Name+`"}}}`)), client.FieldOwner("kubectl-annotate")); err != nil {
-		t.Fatal(err)
-	}
-	mustPass(t, r, ns, cp)
-	want := lodiav1alpha1.DatastoreClassStatus{Name: second.Name, DatastoreClassGeneration: lodiav1alpha1.DatastoreClassGeneration{UID: first.UID, Generation: 1}}
-	if got := getControlPlane(t, ns, cp).Status.Datastore.ClassRef; got == (lodiav1alpha1.DatastoreClassStatus{}) || got != want {
-		t.Errorf("while a member is not updated an Etcd whose class name a person edited reports class %+v, want %+v", got, want)
-	}
-
-	grantClass(t, ns, cp, second.Name)
-	mustPass(t, r, ns, cp)
-	setStatefulSetStatus(t, ns, cp, nil)
-	rollOut(t, r, ns, cp)
-	runsClass(t, ns, cp, "3Gi", "1")
-	recordsUID(t, ns, cp, second)
-}
-
-func TestAClassAnnotationTheSchemaTakesIsReportedAsItIs(t *testing.T) {
-	t.Parallel()
-	for i, row := range []struct{ annotation, value string }{
-		{lodiav1alpha1.DatastoreClassAnnotation, strings.Repeat("ü", 253)},
-		{lodiav1alpha1.DatastoreClassUIDAnnotation, strings.Repeat("ü", 36)},
-	} {
-		t.Run(row.annotation, func(t *testing.T) {
-			ns := namespace(t)
-			cp := fmt.Sprintf("annotated-wide-%d", i)
-			createClass(t, newClass(cp, "Retain"))
-			r := classTenant(t, ns, cp, cp)
-			editClass(t, cp, quota("3Gi"))
-			etcd := getEtcd(t, ns, cp)
-			edit := client.MergeFrom(etcd.DeepCopy())
-			metav1.SetMetaDataAnnotation(&etcd.ObjectMeta, row.annotation, row.value)
-			if err := k8s.Patch(t.Context(), etcd, edit, client.FieldOwner("kubectl-annotate")); err != nil {
-				t.Fatal(err)
-			}
-			mustPass(t, r, ns, cp)
-			want := lodiav1alpha1.DatastoreClassStatus{
-				Name:                     etcd.Annotations[lodiav1alpha1.DatastoreClassAnnotation],
-				DatastoreClassGeneration: lodiav1alpha1.DatastoreClassGeneration{UID: types.UID(etcd.Annotations[lodiav1alpha1.DatastoreClassUIDAnnotation]), Generation: 1},
-			}
-			if got := getControlPlane(t, ns, cp).Status.Datastore.ClassRef; got != want {
-				t.Errorf("an Etcd whose %s holds %d characters of two bytes reports class %+v, want %+v", row.annotation, len([]rune(row.value)), got, want)
-			}
-		})
 	}
 }
 

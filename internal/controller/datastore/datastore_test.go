@@ -2200,6 +2200,11 @@ func claim(ns, name string, labels map[string]string) *corev1.PersistentVolumeCl
 	}
 }
 
+func classed(pvc *corev1.PersistentVolumeClaim, class string) *corev1.PersistentVolumeClaim {
+	pvc.Annotations = map[string]string{lodiav1alpha1.DatastoreClassAnnotation: class}
+	return pvc
+}
+
 func getClaim(t *testing.T, ns, name string) *corev1.PersistentVolumeClaim {
 	t.Helper()
 	pvc := &corev1.PersistentVolumeClaim{}
@@ -2491,15 +2496,15 @@ func TestQuotaFitsRetainedClaims(t *testing.T) {
 	}
 	labels = maps.Clone(labels)
 	labels[lodiav1alpha1.ControlPlaneUIDLabel] = string(getControlPlane(t, ns, cp).UID)
-	second := claim(ns, "regrow-etcd-regrow-etcd-1", labels)
+	second := classed(claim(ns, "regrow-etcd-regrow-etcd-1", labels), "regrow")
 	second.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("9Gi")
 	create(t, second)
-	third := claim(ns, "regrow-etcd-regrow-etcd-2", labels)
+	third := classed(claim(ns, "regrow-etcd-regrow-etcd-2", labels), "regrow")
 	third.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("11Gi")
 	create(t, third)
 	recreated("4608Mi", "9Gi", "DatastoreClass regrow's quota 12Gi is capped at 4608Mi: it needs 24Gi of volume and Etcd regrow-etcd's is 9Gi")
 
-	odd := claim(ns, "regrow-etcd-regrow-etcd-3", labels)
+	odd := classed(claim(ns, "regrow-etcd-regrow-etcd-3", labels), "regrow")
 	odd.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("8589934593")
 	create(t, odd)
 	recreated("4294967296", "8589934593", "DatastoreClass regrow's quota 12Gi is capped at 4294967296: it needs 24Gi of volume and Etcd regrow-etcd's is 8589934593")
@@ -2514,7 +2519,7 @@ func TestTerminatingClaimBesideALiveOne(t *testing.T) {
 	previous := waitEtcd(t, ns, cp, nil)
 	labels := druidv1alpha1.GetDefaultLabels(previous.ObjectMeta)
 	labels[lodiav1alpha1.ControlPlaneUIDLabel] = string(getControlPlane(t, ns, cp).UID)
-	terminating := claim(ns, "beside-etcd-beside-etcd-0", labels)
+	terminating := classed(claim(ns, "beside-etcd-beside-etcd-0", labels), "beside")
 	terminating.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("2Gi")
 	terminating.Finalizers = []string{"lodia.io/test"}
 	create(t, terminating)
@@ -2525,7 +2530,7 @@ func TestTerminatingClaimBesideALiveOne(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	live := claim(ns, "beside-etcd-beside-etcd-1", labels)
+	live := classed(claim(ns, "beside-etcd-beside-etcd-1", labels), "beside")
 	live.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("6Gi")
 	create(t, live)
 	if err := k8s.Delete(t.Context(), terminating); err != nil {

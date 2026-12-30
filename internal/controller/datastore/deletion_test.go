@@ -381,10 +381,12 @@ func TestKeptSnapshotsWaitForNoWriter(t *testing.T) {
 			editStore(t, d.ns, doomedCP, `{"spec":{"backup":{"store":{"provider":"GCS"}}}}`)
 			d.location.Provider = "GCS"
 		}},
-		{"of an Etcd whose class record is not one the status takes", "recorded no class", func(t *testing.T, d *doomed) {
+		{"of an Etcd that records no class", "recorded no class", func(t *testing.T, d *doomed) {
 			etcd := getEtcd(t, d.ns, doomedCP)
 			patch := client.MergeFrom(etcd.DeepCopy())
-			metav1.SetMetaDataAnnotation(&etcd.ObjectMeta, lodiav1alpha1.DatastoreClassGenerationAnnotation, "first")
+			for _, annotation := range []string{lodiav1alpha1.DatastoreClassAnnotation, lodiav1alpha1.DatastoreClassUIDAnnotation, lodiav1alpha1.DatastoreClassGenerationAnnotation} {
+				delete(etcd.Annotations, annotation)
+			}
 			if err := k8s.Patch(t.Context(), etcd, patch); err != nil {
 				t.Fatal(err)
 			}

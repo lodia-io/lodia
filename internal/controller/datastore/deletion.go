@@ -122,8 +122,7 @@ func refusedIn(err error) []apistatus.Refusal {
 func (r *Part) endEtcd(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, memory *Memory, apiServersEnded bool, out *Built) {
 	out.snapshots = new(snapshotsStatus(etcd))
 	// A claim that has no label yet can only be this Etcd's: VolumesExist kept that from being created while anything else stood there.
-	class, _ := etcd.Class()
-	_, unlabelled := r.labelClaims(ctx, cp, class)
+	_, unlabelled := r.labelClaims(ctx, cp, etcd.Class())
 	rollout, unread := r.Druid.Rollout(ctx, r.Client, r.Reader, &memory.engine, etcd)
 	if out.datastore = cp.Status.Datastore; unread == nil {
 		out.datastore = datastoreStatus(cp, etcd, rollout)

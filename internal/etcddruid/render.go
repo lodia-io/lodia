@@ -292,9 +292,7 @@ func memberLabels(etcd *druidv1alpha1.Etcd) map[string]string {
 // keep must copy every field that render takes from the class.
 func keep(etcd, current *druidv1alpha1.Etcd) {
 	for _, key := range []string{lodiav1alpha1.DatastoreClassAnnotation, lodiav1alpha1.DatastoreClassUIDAnnotation, lodiav1alpha1.DatastoreClassGenerationAnnotation} {
-		if value, ok := current.Annotations[key]; ok {
-			metav1.SetMetaDataAnnotation(&etcd.ObjectMeta, key, value)
-		}
+		metav1.SetMetaDataAnnotation(&etcd.ObjectMeta, key, current.Annotations[key])
 	}
 	etcd.Spec.StorageClass = current.Spec.StorageClass
 	etcd.Spec.StorageCapacity = current.Spec.StorageCapacity

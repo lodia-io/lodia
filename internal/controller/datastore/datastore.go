@@ -476,7 +476,7 @@ func (r *Part) holdClass(ctx context.Context, p *pass) error {
 	waits := p.current != nil && generationOf(class) != grantedClass(p.cp)
 	if waits {
 		p.keep = true
-		if recorded, _ := p.current.RecordedClass(); recorded.DatastoreClassGeneration != generationOf(class) {
+		if recorded := p.current.RecordedClass(); recorded.DatastoreClassGeneration != generationOf(class) {
 			generation := strconv.FormatInt(class.Generation, 10)
 			if recorded.UID != class.UID {
 				generation += " of UID " + string(class.UID)
@@ -646,18 +646,16 @@ func sent(p *pass, rendered *etcddruid.Store) string {
 	if p.copied && rendered == p.rendered {
 		return fmt.Sprintf("Etcd %s on certificate generation %d, the rest of its spec as stored", rendered.Name(), p.generation)
 	}
-	class, _ := rendered.Class()
-	return fmt.Sprintf("Etcd %s on certificate generation %d with the fields of DatastoreClass %s generation %s", rendered.Name(), p.generation, class, rendered.ClassGeneration())
+	return fmt.Sprintf("Etcd %s on certificate generation %d with the fields of DatastoreClass %s generation %s", rendered.Name(), p.generation, rendered.Class(), rendered.ClassGeneration())
 }
 
 // className is the class that the Etcd records, or else this ControlPlane's claims, so that an Etcd created again over them keeps it.
 func className(cp *lodiav1alpha1.ControlPlane, current *etcddruid.Store, claims []corev1.PersistentVolumeClaim) (string, bool) {
 	if current != nil {
-		if recorded, ok := current.Class(); ok {
-			return recorded, false
-		}
-	} else if i := slices.IndexFunc(claims, func(claim corev1.PersistentVolumeClaim) bool {
-		return claim.Labels[lodiav1alpha1.ControlPlaneUIDLabel] == string(cp.UID) && claim.Annotations[lodiav1alpha1.DatastoreClassAnnotation] != ""
+		return current.Class(), false
+	}
+	if i := slices.IndexFunc(claims, func(claim corev1.PersistentVolumeClaim) bool {
+		return claim.Labels[lodiav1alpha1.ControlPlaneUIDLabel] == string(cp.UID)
 	}); i >= 0 {
 		return claims[i].Annotations[lodiav1alpha1.DatastoreClassAnnotation], true
 	}
@@ -773,8 +771,7 @@ func (r *Part) labelMembersClaims(ctx context.Context, p *pass) error {
 	if version != "" && version == p.memory.labelledAt {
 		return nil
 	}
-	class, _ := p.etcd.Class()
-	labelled, err := r.labelClaims(ctx, p.cp, class)
+	labelled, err := r.labelClaims(ctx, p.cp, p.etcd.Class())
 	if err != nil {
 		return err
 	}
@@ -1010,8 +1007,8 @@ func datastoreStatus(cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, roll
 	status := lodiav1alpha1.DatastoreStatus{ClassRef: cp.Status.Datastore.ClassRef, RolloutCount: rolloutOf(etcd, rollout).Count}
 	// A first class, or one of another name, is on record before the etcd has rolled out.
 	// The edits of a class are found by this record, and none would be granted otherwise, not even one that lets the etcd roll.
-	class := ptr.Deref(etcd.ClassStatus(), lodiav1alpha1.DatastoreClassStatus{})
-	if etcd.RolledOut(rollout) || class != (lodiav1alpha1.DatastoreClassStatus{}) && status.ClassRef.Name != class.Name {
+	class := etcd.RecordedClass()
+	if etcd.RolledOut(rollout) || status.ClassRef.Name != class.Name {
 		status.ClassRef = class
 	}
 	return status

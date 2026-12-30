@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	druidapicommon "github.com/gardener/etcd-druid/api/common"
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
@@ -29,9 +28,6 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/podstatus"
 )
-
-// The MaxLength of status.datastore.classRef's name and uid, which the API server counts in characters.
-const maxClassName, maxClassUID = 253, 36
 
 // Store is an Etcd, as it was read or rendered.
 type Store struct {
@@ -163,36 +159,20 @@ func (s *Store) Foreign() string {
 
 func (s *Store) Deleting() bool { return !s.etcd.DeletionTimestamp.IsZero() }
 
-func (s *Store) Class() (string, bool) {
-	name, ok := s.etcd.Annotations[lodiav1alpha1.DatastoreClassAnnotation]
-	return name, ok
+func (s *Store) Class() string {
+	return s.etcd.Annotations[lodiav1alpha1.DatastoreClassAnnotation]
 }
 
 func (s *Store) ClassGeneration() string {
 	return s.etcd.Annotations[lodiav1alpha1.DatastoreClassGenerationAnnotation]
 }
 
-func (s *Store) RecordedClass() (lodiav1alpha1.DatastoreClassStatus, bool) {
-	return recordedClass(s.etcd)
-}
-
-// recordedClass is false for a record that status.datastore.classRef cannot hold, since a person can edit the annotations to any value.
-func recordedClass(etcd *druidv1alpha1.Etcd) (lodiav1alpha1.DatastoreClassStatus, bool) {
-	generation, err := strconv.ParseInt(etcd.Annotations[lodiav1alpha1.DatastoreClassGenerationAnnotation], 10, 64)
-	class := lodiav1alpha1.DatastoreClassStatus{
-		Name:                     etcd.Annotations[lodiav1alpha1.DatastoreClassAnnotation],
-		DatastoreClassGeneration: lodiav1alpha1.DatastoreClassGeneration{UID: types.UID(etcd.Annotations[lodiav1alpha1.DatastoreClassUIDAnnotation]), Generation: generation},
+func (s *Store) RecordedClass() lodiav1alpha1.DatastoreClassStatus {
+	generation, _ := strconv.ParseInt(s.ClassGeneration(), 10, 64)
+	return lodiav1alpha1.DatastoreClassStatus{
+		Name:                     s.Class(),
+		DatastoreClassGeneration: lodiav1alpha1.DatastoreClassGeneration{UID: types.UID(s.etcd.Annotations[lodiav1alpha1.DatastoreClassUIDAnnotation]), Generation: generation},
 	}
-	return class, class.Name != "" && utf8.RuneCountInString(class.Name) <= maxClassName &&
-		class.UID != "" && utf8.RuneCountInString(string(class.UID)) <= maxClassUID &&
-		err == nil && generation >= 1
-}
-
-func (s *Store) ClassStatus() *lodiav1alpha1.DatastoreClassStatus {
-	if recorded, ok := recordedClass(s.etcd); ok {
-		return &recorded
-	}
-	return nil
 }
 
 func (s *Store) Revision() string {
@@ -423,16 +403,13 @@ func (s *Store) Snapshots() *lodiav1alpha1.SnapshotLocation {
 	if store == nil {
 		return nil
 	}
-	location := &lodiav1alpha1.SnapshotLocation{
-		Provider: lodiav1alpha1.StoreProvider(ptr.Deref(store.Provider, "")),
-		Endpoint: ptr.Deref(store.EndpointOverride, ""),
-		Bucket:   ptr.Deref(store.Container, ""),
-		Prefix:   store.Prefix,
+	return &lodiav1alpha1.SnapshotLocation{
+		Provider:           lodiav1alpha1.StoreProvider(ptr.Deref(store.Provider, "")),
+		Endpoint:           ptr.Deref(store.EndpointOverride, ""),
+		Bucket:             ptr.Deref(store.Container, ""),
+		Prefix:             store.Prefix,
+		DatastoreClassName: s.Class(),
 	}
-	if class, ok := recordedClass(s.etcd); ok {
-		location.DatastoreClassName = class.Name
-	}
-	return location
 }
 
 func (s *Store) Quota() *resource.Quantity { return s.etcd.Spec.Etcd.Quota }
