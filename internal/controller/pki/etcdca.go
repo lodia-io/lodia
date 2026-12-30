@@ -90,16 +90,11 @@ func (rec record) etcdPairWaits(f etcdFacts, now time.Time) bool {
 	return f.newest.stays(rec, f.newest.roots, f.run(), now)
 }
 
-// etcdRolls says whether another generation comes now, and where it has to wait, when it comes at the latest.
+// etcdRolls says whether another generation comes now.
 // keeps says that the certificates of the newest one go on, and startable that a member can start with the one that the etcd names.
-func (rec record) etcdRolls(f etcdFacts, keeps, startable bool, now time.Time) (bool, time.Time) {
-	switch ends := f.newest.ends(); {
-	case keeps && f.newest.whole && f.newest.number >= f.members.Generation && f.newest.roots.same(rec.trusted()):
-		return false, time.Time{}
-	case startable && !f.members.MayRoll(f.newest.number, ends, now):
-		return false, f.members.Due(ends)
-	}
-	return true, time.Time{}
+func (rec record) etcdRolls(f etcdFacts, keeps, startable bool, now time.Time) bool {
+	fits := keeps && f.newest.whole && f.newest.number >= f.members.Generation && f.newest.roots.same(rec.trusted())
+	return !fits && (!startable || f.members.MayRoll(f.newest.number, f.newest.ends(), now))
 }
 
 // etcdApart says whether a member that has restarted for the newest generation and one that has yet to refuse each other, so that the roll cannot end by itself.
@@ -177,10 +172,12 @@ func (r *Part) etcd(ctx context.Context, t *tenant) error {
 		fits = fits && certs.Matches(leaf.Cert, profiles[i].profile)
 	}
 	keeps := current || fits && rec.etcdStays(f, t.now)
-	writes, due := rec.etcdRolls(f, keeps, t.etcdComplete(f.members.Generation), t.now)
-	t.wakeAt(due)
 	next := etcdGeneration{number: f.newest.number, leaves: f.newest.leaves}
-	if writes {
+	// A Secret that is being deleted still counts, since the etcd's engine holds it while the etcd names it (docs/decisions/etcd-druid-assumptions.md).
+	startable := !slices.ContainsFunc(contract.EtcdCertificateRoles(), func(role contract.EtcdCertificateRole) bool {
+		return t.existing[t.etcdName(role, f.members.Generation)] == nil
+	})
+	if rec.etcdRolls(f, keeps, startable, t.now) {
 		if !keeps {
 			next.leaves = nil
 			for _, p := range profiles {
@@ -201,13 +198,13 @@ func (r *Part) etcd(ctx context.Context, t *tenant) error {
 	for _, leaf := range next.leaves {
 		if signedBy(leaf.Cert, rec.own.Cert) {
 			t.wakeAt(certs.RenewalTime(leaf.Cert))
-		} else {
-			t.wakeAt(leaf.Cert.NotAfter)
 		}
 	}
 	for _, g := range slices.Backward(slices.Sorted(maps.Keys(t.generations))) {
 		if g == next.number || g == f.members.Generation || !f.run() {
 			r.adopt(ctx, t, g)
+			// From then on the next one waits for no member, and whoever still shows these is refused.
+			t.wakeAt(t.readEtcd(g).ends().Add(time.Second))
 			continue
 		}
 		for _, role := range contract.EtcdCertificateRoles() {

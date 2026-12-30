@@ -4,6 +4,7 @@
 package pki_test
 
 import (
+	"crypto/x509"
 	"fmt"
 	"testing"
 	"time"
@@ -29,40 +30,72 @@ func etcdTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane, *p
 	return cp, r, clock
 }
 
+func youngerGeneration(t *testing.T, cp *lodiav1alpha1.ControlPlane, r *pki.Part, clock *clocktesting.FakePassiveClock) *x509.Certificate {
+	t.Helper()
+	clock.SetTime(clock.Now().Add(time.Hour))
+	deleteSecrets(t, cp, "dev-etcd-client-1")
+	reconcileOnce(t, r, cp)
+	etcdRuns(t, cp, contract.EtcdMembers{Generation: 2, Ready: true})
+	reconcileOnce(t, r, cp)
+	expectGenerations(t, cp, 2)
+	return parseTLS(t, secretOf(t, cp, "dev-etcd-server-2")).Cert
+}
+
 func TestANewGenerationOfEtcdsCertificatesWaitsForTheMembersButNotForever(t *testing.T) {
-	const twoWeeks = 14 * day
 	for i, c := range []struct {
 		name    string
 		members contract.EtcdMembers
 		waits   bool
-		ahead   time.Duration
 	}{
-		{"every member runs the last one", contract.EtcdMembers{Generation: 1, Ready: true, Ahead: twoWeeks}, false, 0},
-		{"one of three is away", contract.EtcdMembers{Generation: 1, Ahead: twoWeeks}, true, twoWeeks},
-		{"one alone would not start again", contract.EtcdMembers{Generation: 1, Ready: true, Stranded: true}, true, 0},
-		{"there is no etcd", contract.EtcdMembers{}, false, 0},
+		{"every member runs the last one", contract.EtcdMembers{Generation: 2, Ready: true}, false},
+		{"one of three is away", contract.EtcdMembers{Generation: 2}, true},
+		{"one alone would not start again", contract.EtcdMembers{Generation: 2, Ready: true, Stranded: true}, true},
+		{"there is no etcd", contract.EtcdMembers{}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp, r, clock := etcdTenant(t, fmt.Sprintf("etcd-generation-waits-%d", i))
+			last := youngerGeneration(t, cp, r, clock)
 			etcdRuns(t, cp, c.members)
-			server := parseTLS(t, secretOf(t, cp, "dev-etcd-server-1")).Cert
-			clock.SetTime(certs.RenewalTime(server))
+			clock.SetTime(certs.RenewalTime(last))
 			reconcileOnce(t, r, cp)
 			if c.waits {
-				expectGenerations(t, cp, 1)
-				latest := server.NotAfter.Add(-c.ahead)
-				clock.SetTime(latest.Add(-time.Second))
-				if result := reconcileOnce(t, r, cp); result.RequeueAfter != time.Second {
-					t.Errorf("a second before the latest time for a new generation the run comes back in %s", result.RequeueAfter)
+				expectGenerations(t, cp, 2)
+				clock.SetTime(last.NotAfter.Add(-time.Second))
+				if result := reconcileOnce(t, r, cp); result.RequeueAfter != 2*time.Second {
+					t.Errorf("a second before the end of the certificates the run comes back in %s, want 2s", result.RequeueAfter)
 				}
-				expectGenerations(t, cp, 1)
-				clock.SetTime(latest)
+				expectGenerations(t, cp, 2)
+				clock.SetTime(last.NotAfter.Add(time.Second))
 				reconcileOnce(t, r, cp)
 			}
-			if secretsOf(t, cp)["dev-etcd-server-2"] == nil {
+			if secretsOf(t, cp)["dev-etcd-server-3"] == nil {
 				t.Error("no new generation came when it had to")
 			}
 		})
+	}
+}
+
+func TestTheEndOfTheCertificatesThatAMemberStillShowsBringsARun(t *testing.T) {
+	cp, r, clock := etcdTenant(t, "etcd-older-ends")
+	second := youngerGeneration(t, cp, r, clock)
+	clock.SetTime(certs.RenewalTime(second))
+	reconcileOnce(t, r, cp)
+	etcdRuns(t, cp, contract.EtcdMembers{Generation: 3})
+	look := func(at time.Time) *pki.Answered {
+		t.Helper()
+		clock.SetTime(at)
+		answered := run(t, r, freshControlPlane(t, cp))
+		if answered.Err != nil {
+			t.Fatal(answered.Err)
+		}
+		expectGenerations(t, cp, 2, 3)
+		return answered
+	}
+	if before := look(second.NotAfter); before.Answer.EtcdApart || before.Again != time.Second {
+		t.Errorf("in the last second of the second generation's certificates the members are apart: %t, and the run comes back in %s", before.Answer.EtcdApart, before.Again)
+	}
+	if !look(second.NotAfter.Add(time.Second)).Answer.EtcdApart {
+		t.Error("nobody is told of a member that shows a certificate which has ended")
 	}
 }
 
@@ -86,38 +119,46 @@ func TestAGenerationOfEtcdsCertificatesStaysAsLongAsAMemberMayRunIt(t *testing.T
 	}
 }
 
-func TestAGenerationThatNoMemberCanStartWithIsReplacedAtOnce(t *testing.T) {
-	cp, r, _ := etcdTenant(t, "etcd-generation-lost")
-	etcdRuns(t, cp, contract.EtcdMembers{Generation: 1})
+func TestAGenerationWithASecretThatIsBeingDeletedGoesOnUntilTheNextOneMayCome(t *testing.T) {
+	cp, r, _ := etcdTenant(t, "etcd-generation-deleted")
 	server := secretOf(t, cp, "dev-etcd-server-1")
 	updateSecret(t, cp, "dev-etcd-server-1", func(s *corev1.Secret) { s.Finalizers = []string{"druid.gardener.cloud/etcd-druid"} })
 	deleteSecrets(t, cp, "dev-etcd-server-1")
 	held := secretOf(t, cp, "dev-etcd-server-1")
-	reconcileOnce(t, r, cp)
-	secrets := secretsOf(t, cp)
-	for _, role := range []string{"ca", "server", "client", "peer", "backup-restore"} {
-		if secrets["dev-etcd-"+role+"-1"] == nil || secrets["dev-etcd-"+role+"-2"] == nil {
-			t.Errorf("%s of generation 1 has left before a member runs the second, or that lacks it", role)
-		}
+	for _, members := range []contract.EtcdMembers{{Generation: 1}, {Generation: 1, Ready: true, Stranded: true}} {
+		etcdRuns(t, cp, members)
+		reconcileOnce(t, r, cp)
+		expectGenerations(t, cp, 1)
 	}
+	etcdRuns(t, cp, contract.EtcdMembers{Generation: 1, Ready: true})
+	reconcileOnce(t, r, cp)
+	expectGenerations(t, cp, 1, 2)
+	secrets := secretsOf(t, cp)
 	if secrets["dev-etcd-server-1"].ResourceVersion != held.ResourceVersion {
 		t.Error("the Secret that is being deleted was written")
 	}
 	if !parseTLS(t, secrets["dev-etcd-server-2"]).Cert.Equal(parseTLS(t, server).Cert) {
 		t.Error("the certificate of a Secret that is being deleted did not go on into the next generation")
 	}
-
 	etcdRuns(t, cp, contract.EtcdMembers{Generation: 2, Ready: true})
 	updateSecret(t, cp, "dev-etcd-server-1", func(s *corev1.Secret) { s.Finalizers = nil })
 	reconcileOnce(t, r, cp)
 	expectGenerations(t, cp, 2)
+}
 
-	etcdRuns(t, cp, contract.EtcdMembers{Generation: 2})
-	deleteSecrets(t, cp, "dev-etcd-client-2")
+func TestAGenerationThatNoMemberCanStartWithIsReplacedAtOnce(t *testing.T) {
+	cp, r, _ := etcdTenant(t, "etcd-generation-lost")
+	etcdRuns(t, cp, contract.EtcdMembers{Generation: 1})
+	deleteSecrets(t, cp, "dev-etcd-client-1")
 	reconcileOnce(t, r, cp)
-	secrets = secretsOf(t, cp)
-	if secrets["dev-etcd-client-2"] != nil || secrets["dev-etcd-client-3"] == nil {
-		t.Error("a Secret of generation 2 that is gone was written again in its place, and not a third generation")
+	secrets := secretsOf(t, cp)
+	if secrets["dev-etcd-client-1"] != nil || secrets["dev-etcd-client-2"] == nil {
+		t.Error("a Secret of generation 1 that is gone was written again in its place, and not a second generation")
+	}
+	for _, role := range []string{"ca", "server", "peer", "backup-restore"} {
+		if secrets["dev-etcd-"+role+"-1"] == nil {
+			t.Errorf("%s of generation 1 has left before every member runs the second", role)
+		}
 	}
 }
 

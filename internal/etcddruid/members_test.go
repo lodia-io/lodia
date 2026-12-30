@@ -5,7 +5,6 @@ package etcddruid_test
 
 import (
 	"testing"
-	"time"
 
 	druidapicommon "github.com/gardener/etcd-druid/api/common"
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
@@ -19,7 +18,6 @@ import (
 )
 
 func TestTheEngineSaysOfItsMembersWhatTheirCertificatesGoBy(t *testing.T) {
-	const twoWeeks = 14 * 24 * time.Hour
 	const refuse = "the members of Etcd dev-etcd refuse each other's certificates until all have restarted: delete its pods, all at once, since one that is deleted alone starts with its old certificates again"
 	for _, c := range []struct {
 		name           string
@@ -31,15 +29,15 @@ func TestTheEngineSaysOfItsMembersWhatTheirCertificatesGoBy(t *testing.T) {
 		note           string
 	}{
 		{"three that run the generation", 3, true, appsv1.StatefulSetStatus{ObservedGeneration: 1, Replicas: 3, UpdatedReplicas: 3, AvailableReplicas: 3}, "", "",
-			contract.EtcdMembers{Generation: 7, Ready: true, Ahead: twoWeeks}, ""},
+			contract.EtcdMembers{Generation: 7, Ready: true}, ""},
 		{"three of which one is away", 3, true, appsv1.StatefulSetStatus{ObservedGeneration: 1, Replicas: 3, UpdatedReplicas: 3, AvailableReplicas: 2}, "", "",
-			contract.EtcdMembers{Generation: 7, Ahead: twoWeeks}, ""},
+			contract.EtcdMembers{Generation: 7}, ""},
 		{"three that roll", 3, true, appsv1.StatefulSetStatus{ObservedGeneration: 1, Replicas: 3, UpdatedReplicas: 1, AvailableReplicas: 2}, "", "",
-			contract.EtcdMembers{Generation: 7, Ahead: twoWeeks}, refuse},
+			contract.EtcdMembers{Generation: 7}, refuse},
 		{"three whose request nobody has served yet", 3, false, appsv1.StatefulSetStatus{ObservedGeneration: 1, Replicas: 3, AvailableReplicas: 3}, "", "",
-			contract.EtcdMembers{Generation: 7, Ahead: twoWeeks}, ""},
+			contract.EtcdMembers{Generation: 7}, ""},
 		{"three whose snapshots fail", 3, true, appsv1.StatefulSetStatus{ObservedGeneration: 1, Replicas: 3, UpdatedReplicas: 3, AvailableReplicas: 3}, "False", lodiav1alpha1.ReasonBackupFailed,
-			contract.EtcdMembers{Generation: 7, Ready: true, Ahead: twoWeeks}, ""},
+			contract.EtcdMembers{Generation: 7, Ready: true}, ""},
 		{"one that rolls", 1, true, appsv1.StatefulSetStatus{ObservedGeneration: 1, Replicas: 1, AvailableReplicas: 1}, "", "",
 			contract.EtcdMembers{Generation: 7}, ""},
 		{"one whose snapshots fail", 1, true, appsv1.StatefulSetStatus{ObservedGeneration: 1, Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}, "False", lodiav1alpha1.ReasonBackupFailed,

@@ -641,24 +641,27 @@ func TestTheAnswerNamesTheNewestWholeGenerationOfItsOwn(t *testing.T) {
 	}
 	r.Client = controller
 	expect("a third one, whole", 3, false)
+
+	third := func(change func(*corev1.Secret)) {
+		t.Helper()
+		for _, role := range []string{"ca", "server", "client", "peer", "backup-restore"} {
+			updateSecret(t, cp, "dev-etcd-"+role+"-3", change)
+		}
+	}
+	third(func(s *corev1.Secret) { s.OwnerReferences[0].UID = "11111111-2222-3333-4444-555555555555" })
+	expect("the third one a predecessor's", 1, false)
+	third(func(s *corev1.Secret) { s.OwnerReferences[0].UID = cp.UID })
 	etcdRuns(t, cp, contract.EtcdMembers{Generation: 3})
+	expect("the third one its own again", 3, false)
 
 	updateSecret(t, cp, "dev-etcd-client-3", func(s *corev1.Secret) { s.Finalizers = []string{"example.com/held"} })
 	deleteSecrets(t, cp, "dev-etcd-client-3")
+	expect("the third one with a Secret that is being deleted", 1, false)
+	etcdRuns(t, cp, contract.EtcdMembers{Generation: 3, Ready: true})
 	r.Client = refusingNewPeers{controller}
-	expect("the third one with a Secret that is being deleted", 1, true)
+	expect("a fourth one without its peers' certificate", 1, true)
 	r.Client = controller
 	expect("a fifth one, whole", 5, false)
-
-	for name, s := range secretsOf(t, cp) {
-		if etcdGeneration(name) == 5 {
-			s.OwnerReferences = []metav1.OwnerReference{{APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: "ControlPlane", Name: cp.Name, UID: "11111111-2222-3333-4444-555555555555", Controller: new(true)}}
-			if err := k8s.Update(t.Context(), s); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	expect("the fifth one a predecessor's", 1, false)
 }
 
 func TestTheAnswerIsOfTheSecretsThatTheRunLeaves(t *testing.T) {

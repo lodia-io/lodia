@@ -1061,6 +1061,8 @@ func TestGenerationsMoveForward(t *testing.T) {
 	}
 
 	putBack()
+	readyOn(t, ns, "dev", newest)
+	reconciled(t, ns, "dev")
 	waitEtcd(t, ns, "dev", namesGeneration(newest+1))
 	if err := k8s.Patch(t.Context(), held, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))); err != nil {
 		t.Fatal(err)

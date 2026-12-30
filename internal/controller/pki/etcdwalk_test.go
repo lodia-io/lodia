@@ -164,40 +164,36 @@ func (s etcdWalk) key() etcdRunKey {
 	return k
 }
 
-func (w *etcdWalker) facts(k etcdRunKey, size int8) etcdFacts {
+func (w *etcdWalker) facts(k etcdRunKey) etcdFacts {
 	const named = 9
-	f := etcdFacts{
+	return etcdFacts{
 		members: contract.EtcdMembers{Generation: named, Ready: k.Runs, Stranded: k.Alone},
 		newest:  w.generation(k.Newest, named, k.Ended), bundle: w.roots(k.Bundle), restarted: !k.Behind,
 	}
-	if size > 1 {
-		f.members.Ahead = 14 * 24 * time.Hour
-	}
-	return f
 }
 
-func (w *etcdWalker) counted(k etcdRunKey, size int8) record {
-	return w.record(k.CA).counted(w.facts(k, size).told(), false)
+func (w *etcdWalker) counted(k etcdRunKey) record {
+	return w.record(k.CA).counted(w.facts(k).told(), false)
 }
 
 func (k etcdRunKey) gone(rec record, f etcdFacts) bool {
 	return rec.own != nil && f.shown(rec.own.Cert) && k.Paired && k.Pair[0] == k.CA.Own
 }
 
-func (w *etcdWalker) write(k etcdRunKey, size int8) *etcdWrite {
+func (w *etcdWalker) write(k etcdRunKey) *etcdWrite {
 	if done, ok := w.runs[k]; ok {
 		return done
 	}
-	done := w.run(k, size)
+	done := w.run(k)
 	w.runs[k] = done
 	return done
 }
 
-func (w *etcdWalker) run(k etcdRunKey, size int8) *etcdWrite {
-	rec, f, now := w.record(k.CA), w.facts(k, size), w.base
+func (w *etcdWalker) run(k etcdRunKey) *etcdWrite {
+	rec, f, now := w.record(k.CA), w.facts(k), w.base
 	told := f.told()
 	var q *wish
-	if k.Asked && (k.First || w.counted(k, size).own == nil && !w.patient) {
+	if k.Asked && (k.First || w.counted(k).own == nil && !w.patient) {
 		q = &wish{}
 	}
 	rec, err := rec.internalStep(told, q, internalFacts{gone: k.gone(rec, f)}, func(there set) (*certs.Certificate, error) {
@@ -225,7 +221,7 @@ func (w *etcdWalker) run(k etcdRunKey, size int8) *etcdWrite {
 		return &etcdWrite{what: fmt.Sprintf("write the API servers' pair %v", ca.leaf()), pair: ca.leaf()}
 	}
 	keeps := usable(k.Newest.Leaf) || rec.etcdStays(f, now)
-	if rolls, _ := rec.etcdRolls(f, keeps, !k.Lost, now); rolls {
+	if rec.etcdRolls(f, keeps, !k.Lost, now) {
 		next := etcdWalkGeneration{ca.trusted(), ca.leaf()}
 		if keeps {
 			next.Leaf = k.Newest.Leaf
@@ -254,7 +250,7 @@ func (s etcdWalk) pruned() etcdWalk {
 }
 
 func (w *etcdWalker) written(s etcdWalk) *etcdStep {
-	done := w.write(s.key(), s.Size)
+	done := w.write(s.key())
 	if done == nil {
 		return nil
 	}
@@ -262,7 +258,7 @@ func (w *etcdWalker) written(s etcdWalk) *etcdStep {
 	switch {
 	case done.record && done.ca.Own == s.CAs+1:
 		t.CAs++
-		t.CA, t.Middle, t.Old, t.Wait = done.ca, done.ca, done.ca.Replaced, s.Wait && s.Old != 0 && s.CA.Own != 0 && w.counted(s.key(), s.Size).own != nil
+		t.CA, t.Middle, t.Old, t.Wait = done.ca, done.ca, done.ca.Replaced, s.Wait && s.Old != 0 && s.CA.Own != 0 && w.counted(s.key()).own != nil
 	case done.record:
 		t.CA = done.ca
 	case done.bundle != 0:
@@ -368,7 +364,7 @@ func (w *etcdWalker) steps(s etcdWalk) []etcdStep {
 
 func (w *etcdWalker) apart(s etcdWalk) bool {
 	k := s.key()
-	rec := w.counted(k, s.Size)
+	rec := w.counted(k)
 	if rec.own == nil || s.Lost {
 		return false
 	}
@@ -376,7 +372,7 @@ func (w *etcdWalker) apart(s etcdWalk) bool {
 	for i := s.N - 2; i >= s.Forgotten; i-- {
 		older = append(older, w.generation(s.Gens[i], i+1, s.Ended))
 	}
-	return rec.etcdApart(w.facts(k, s.Size), older, w.base)
+	return rec.etcdApart(w.facts(k), older, w.base)
 }
 
 func (w *etcdWalker) events(s etcdWalk, kinds string) []etcdStep {
@@ -487,7 +483,7 @@ func (w *etcdWalker) broken(s etcdWalk) string {
 }
 
 func (w *etcdWalker) rest(s etcdWalk) string {
-	switch lost := w.counted(s.key(), s.Size).own == nil; {
+	switch lost := w.counted(s.key()).own == nil; {
 	case s.CA.Own == 0:
 	case lost && s.CA.Own == s.CAs:
 		return "at rest, the newest CA counts as an old copy"

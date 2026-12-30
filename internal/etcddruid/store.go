@@ -146,10 +146,6 @@ func (e *Engine) NamedGeneration(cp string, s *Store) (int, bool) {
 	return generation, ok && role == contract.EtcdServerRole
 }
 
-// aheadOfTheEnd is when the certificates of several members no longer wait for one that is away.
-// Two short losses of the quorum are better than one that does not end by itself.
-const aheadOfTheEnd = 14 * 24 * time.Hour
-
 // Members answers for the certificates of cp's etcd.
 // A StatefulSet that begins a roll beside a member that is away can take the quorum, and one member alone starts only while its bucket answers
 // (docs/decisions/etcd-druid-assumptions.md).
@@ -158,13 +154,7 @@ func (e *Engine) Members(cp *lodiav1alpha1.ControlPlane, s *Store, rollout *Roll
 		return contract.EtcdMembers{}
 	}
 	named, _ := e.NamedGeneration(cp.Name, s)
-	out := contract.EtcdMembers{Generation: named, Ready: s.RolledOut(rollout)}
-	if s.Members() > 1 {
-		out.Ahead = aheadOfTheEnd
-	} else {
-		out.Stranded = contract.BucketFails(cp)
-	}
-	return out
+	return contract.EtcdMembers{Generation: named, Ready: s.RolledOut(rollout), Stranded: s.Members() == 1 && contract.BucketFails(cp)}
 }
 
 func (s *Store) Name() string { return s.etcd.Name }
