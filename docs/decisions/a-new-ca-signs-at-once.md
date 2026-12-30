@@ -17,6 +17,7 @@ What each CA adds is when the last write may come:
 - **The cluster CA:** every server shows a certificate of the new one, and [no node is asked](the-cluster-ca-waits-for-no-node.md).
 - **The client CA:** the controller manager signs with a kubelet signer of the new CA, and Lodia and the components show certificates of it.
   With `kubeletCertificates: Revoke` the grace has to be over, too.
+- **The internal CAs:** [what Lodia runs](the-internal-cas-go-together.md) shows certificates of the new ones.
 - **The request CA:** the grace is over.
   Every old one leaves 25 hours after the next younger one was made at the latest, for nothing that it signed is valid then.
 
