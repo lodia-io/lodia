@@ -149,8 +149,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	if !cp.DeletionTimestamp.IsZero() || ptr.Deref(cp.Spec.Paused, false) {
 		return ctrl.Result{}, nil
 	}
+	var undelivered *failure
 	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
-		if err := r.deliverTunnelClient(ctx, cp, stored); err != nil {
+		if undelivered, err = r.deliverTunnelClient(ctx, cp, stored); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -196,7 +197,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	case !statuswrite.TrueAt(cp, lodiav1alpha1.ConditionAccessReady):
 		err = r.wait(ctx, cp, stored, lodiav1alpha1.ReasonWaitingForAccess, noAccess, nil)
 	case unanswered == nil:
-		result, err = r.addons(ctx, cp, stored, tenant, bundle, tunnelClient)
+		result, err = r.addons(ctx, cp, stored, tenant, bundle, tunnelClient, undelivered)
 	}
 	if err := errors.Join(joined(refused), unanswered, err); err != nil {
 		return ctrl.Result{}, err
@@ -207,7 +208,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	return result, nil
 }
 
-func (r *Reconciler) addons(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, tenant tenantAPI, bundle, tunnelClient *corev1.Secret) (ctrl.Result, error) {
+func (r *Reconciler) addons(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, tenant tenantAPI, bundle, tunnelClient *corev1.Secret, undelivered *failure) (ctrl.Result, error) {
 	applied, available := previous(cp, lodiav1alpha1.ConditionAddonsApplied), previous(cp, lodiav1alpha1.ConditionAddonsAvailable)
 	if reason, message := waitsFor(cp); message != "" {
 		return ctrl.Result{}, r.wait(ctx, cp, stored, reason, message, nil)
@@ -232,7 +233,8 @@ func (r *Reconciler) addons(ctx context.Context, cp, stored *lodiav1alpha1.Contr
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		return r.hold(ctx, cp, stored, tenant, objects, applied, available, unshared)
+		refused := slices.DeleteFunc([]*failure{undelivered, unshared}, func(f *failure) bool { return f == nil })
+		return r.hold(ctx, cp, stored, tenant, objects, applied, available, refused)
 	}
 
 	others, refused, written, applyErr := applyInventory(ctx, tenant, objects)
@@ -294,8 +296,9 @@ func (r *Reconciler) addons(ctx context.Context, cp, stored *lodiav1alpha1.Contr
 // It makes again what is missing, and tries the writes of the grant while something is wrong
 // (docs/decisions/held-writes-by-dry-run.md).
 // One of these without an answer ends what the pass asks of the tenant, and not what it reports.
-// Where the running operator cannot render them, objects is nil, and unshared is nil unless the tenant has refused cluster-info.
-func (r *Reconciler) hold(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, tenant tenantAPI, objects []*unstructured.Unstructured, applied, available metav1.Condition, unshared *failure) (ctrl.Result, error) {
+// Where the running operator cannot render them, objects is nil.
+// refused are the refusals of the tunnel's pair and of cluster-info, which a held tenant gets, too.
+func (r *Reconciler) hold(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, tenant tenantAPI, objects []*unstructured.Unstructured, applied, available metav1.Condition, refused []*failure) (ctrl.Result, error) {
 	listed, missing, others, inventoried, err := heldInventory(ctx, tenant, objects)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -322,10 +325,10 @@ func (r *Reconciler) hold(ctx context.Context, cp, stored *lodiav1alpha1.Control
 			tried, cut = append(tried, f), nil
 		}
 	}
-	refused := failures
-	if unshared != nil {
-		refused = append([]*failure{unshared}, failures...)
-	}
+	refused = append(refused, failures...)
+	tried = slices.DeleteFunc(tried, func(f *failure) bool {
+		return slices.ContainsFunc(refused, func(met *failure) bool { return met.entry.id() == f.entry.id() })
+	})
 	var found, rollsOut *metav1.Condition
 	switch {
 	case len(refused) > 0 || len(others) > 0 || len(tried) > 0:
@@ -551,11 +554,12 @@ func keptApart(obj *corev1.Secret, cp *lodiav1alpha1.ControlPlane) string {
 // deliverTunnelClient brings a renewed pair to the tenant before any condition is read, since none proves that the API server cannot take it.
 // An expired pair takes the API away from every pod.
 // It reports the pair that the nodes have from then on.
-func (r *Reconciler) deliverTunnelClient(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane) error {
+// The failure is a refusal for hold to report, since a granted pass meets it again with its own apply.
+func (r *Reconciler) deliverTunnelClient(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane) (*failure, error) {
 	kubeconfig, pair := &corev1.Secret{}, &corev1.Secret{}
 	unusable, err := r.readSecrets(ctx, cp, []secretRead{{lodiav1alpha1.LodiaKubeconfigSecret, kubeconfig}, {lodiav1alpha1.TunnelClientSecret, pair}})
 	if unusable != "" {
-		return nil
+		return nil, nil
 	}
 	key := client.ObjectKeyFromObject(cp)
 	var held, stood bool
@@ -568,11 +572,14 @@ func (r *Reconciler) deliverTunnelClient(ctx context.Context, cp, stored *lodiav
 	} else {
 		log.Info(ctx, now, "the tunnel's client certificate is not delivered yet", err)
 	}
+	if f, ok := errors.AsType[*failure](err); ok && f.verdict != "" {
+		return f, nil
+	}
 	hash := contract.TunnelClientHash(pair.Data)
 	if !held || stood && cp.Status.Addons != nil && cp.Status.Addons.TunnelClient.Hash == hash {
-		return nil
+		return nil, nil
 	}
-	return r.applyStatus(ctx, cp, stored, lodiav1alpha1.AddonsStatus{TunnelClient: lodiav1alpha1.TunnelClientStatus{Hash: hash, Since: metav1.NewTime(now)}})
+	return nil, r.applyStatus(ctx, cp, stored, lodiav1alpha1.AddonsStatus{TunnelClient: lodiav1alpha1.TunnelClientStatus{Hash: hash, Since: metav1.NewTime(now)}})
 }
 
 // applyTunnelClient says whether the tenant's Secret holds pair, and whether it held it before.
