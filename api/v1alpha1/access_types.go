@@ -377,7 +377,7 @@ type CredentialRotationSpec struct {
 	// With ClusterCA it counts only where the key of the old CA is lost: nodes that joined before the grace, and kubeconfigs from before it, are cut off at its end, and left out it is 30 days.
 	// With ClientCA it is set only beside kubeletCertificates Revoke, since with Keep nothing waits for it.
 	// After a leak of the client CA or of the request CA set 0, or whoever has the old credential goes on using it until the grace is over.
-	// It may only be lowered, which hurries the rotation, and while this object waits for another rotation, that one too; one of the cluster CA takes only a 0, and only once its own object is gone.
+	// It may only be lowered, which hurries the rotation, and while this object waits for another rotation, that one too; one of the cluster CA takes only a 0, of an object that did not wait before the loss, and only once its own object is gone.
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=2592000

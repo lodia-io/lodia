@@ -591,6 +591,47 @@ func TestAnObjectThatWaitedBeforeTheClusterCAWasLostGetsARotationOfItsOwnAfterTh
 	}
 }
 
+func TestAZeroCountsOnceTheObjectUnderWayIsGoneUnlessItWaitedBeforeTheClusterCAWasLost(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		before bool
+		change []func(*lodiav1alpha1.CredentialRotationSpec)
+		want   time.Duration
+	}{
+		{"zero-before", true, nil, month},
+		{"no-number-before", true, []func(*lodiav1alpha1.CredentialRotationSpec){withoutGrace}, month},
+		{"zero-after", false, nil, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			cp, r, clock := clusterTenant(t, "cluster-gone-"+c.name)
+			another := func() {
+				t.Helper()
+				newRotation(t, cp, "another", 0, append(c.change, ofClusterCA)...)
+				reconcileOnce(t, r, cp)
+			}
+			newRotation(t, cp, "under-way", 0, ofClusterCA)
+			pass(t, r, clock, cp)
+			if c.before {
+				another()
+			}
+			loseClusterKey(t, r, clock, cp, "not replaced within 30 days")
+			replaces := newRotation(t, cp, "replaces", 0, ofClusterCA, withoutGrace)
+			clock.SetTime(prepared(t, r, clock, cp, replaces).Add(time.Hour))
+			if !c.before {
+				another()
+			}
+			if err := k8s.Delete(t.Context(), replaces); err != nil {
+				t.Fatal(err)
+			}
+			reconcileOnce(t, r, cp)
+			if got := string(secretOf(t, cp, "dev-cakey-cluster").Data["rotation-grace-seconds"]); got != strconv.Itoa(int(c.want/time.Second)) {
+				t.Errorf("an hour into a grace of 30 days, once the object under way is gone, it is %s seconds, want %s", got, c.want)
+			}
+		})
+	}
+}
+
 func reissue(t *testing.T, cp *lodiav1alpha1.ControlPlane, ca *corev1.Secret, name string, at time.Time, lifetime time.Duration, change func(*certs.Profile)) {
 	t.Helper()
 	leaf := parseTLS(t, secretOf(t, cp, name)).Cert
