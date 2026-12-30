@@ -146,7 +146,7 @@ func rolloutOf(etcd *etcddruid.Store, rollout *etcddruid.Rollout) *Rollout {
 func (l *Look) Rollout() *Rollout { return rolloutOf(l.etcd, l.rollout) }
 
 // Look goes by the cache, but for an Etcd that the record counts and the cache does not show.
-// One that lost its label is outside the cache, and still runs.
+// The cache can lack one that a former leader has just created.
 func (r *Part) Look(ctx context.Context, cp *lodiav1alpha1.ControlPlane, memory *Memory) (*Look, error) {
 	look, err := r.look(ctx, r.Client, cp, memory)
 	if err == nil && look.etcd == nil && look.foreign == nil && cp.Status.Datastore.DesiredReplicas != nil {

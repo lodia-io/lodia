@@ -35,7 +35,7 @@ import (
 // So where the snapshots are is known once the Etcd that names the place is gone, and a pass that runs again after a conflict finds nothing left to delete.
 func (r *Part) Finalize(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, apiServersEnded bool, refused []apistatus.Refusal) *Built {
 	if !controllerutil.ContainsFinalizer(cp, lodiav1alpha1.DatastoreFinalizer) {
-		// A person removed it. In a foreground deletion the copy would then keep the ControlPlane, its owner.
+		// A foreground deletion goes on without it, and a copy that a former leader has applied since would keep the ControlPlane, its owner.
 		copied, err := r.KeptCopy(ctx, r.Client, client.ObjectKeyFromObject(cp))
 		return &Built{Err: errors.Join(err, r.ReleaseCopy(ctx, copied))}
 	}
@@ -177,7 +177,7 @@ func (r *Part) clearSnapshots(ctx context.Context, cp *lodiav1alpha1.ControlPlan
 
 // release says whether the finalizer is off, or the ControlPlane gone.
 func (r *Part) release(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (bool, error) {
-	// Live: without its label it is outside the cache.
+	// Live: the cache can lack one that a former leader has just applied.
 	copied, err := r.KeptCopy(ctx, r.Reader, client.ObjectKeyFromObject(cp))
 	if err != nil {
 		return false, err
