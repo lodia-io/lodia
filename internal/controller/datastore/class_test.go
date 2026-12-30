@@ -17,12 +17,9 @@ import (
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -31,7 +28,6 @@ import (
 	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/controlplane"
-	"go.lodia.io/lodia/internal/objectwrite"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -231,160 +227,6 @@ func withoutEtcdDefaults(r *controlplane.Reconciler) *controlplane.Reconciler {
 	r.Datastore.Resources = maps.Clone(defaultResources)
 	r.Datastore.Resources[contract.EtcdResources] = lodiav1alpha1.Resources{}
 	return r
-}
-
-func asCached(c client.WithWatch) client.WithWatch {
-	return interceptor.NewClient(c, interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if err := c.Get(ctx, key, obj, opts...); err != nil {
-				return err
-			}
-			objectwrite.KeepDigests(obj)
-			return nil
-		},
-		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-			if err := c.List(ctx, list, opts...); err != nil {
-				return err
-			}
-			return meta.EachListItem(list, func(obj runtime.Object) error {
-				objectwrite.KeepDigests(obj.(client.Object))
-				return nil
-			})
-		},
-	})
-}
-
-func TestAnObjectTheClassEmptiesWhileAnotherManagerHoldsItNamesThatManager(t *testing.T) {
-	t.Parallel()
-	compaction := func(class *lodiav1alpha1.DatastoreClass) {
-		class.Spec.Etcd = &lodiav1alpha1.EtcdSettings{AutoCompactionMode: "revision", AutoCompactionRetention: "1000"}
-	}
-	noCompaction := func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Etcd = nil }
-	cpu := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("30m")}
-	for _, c := range []struct {
-		cp, field   string
-		fill, empty func(*lodiav1alpha1.DatastoreClass)
-	}{
-		{"held-compaction", "spec.sharedConfig", compaction, noCompaction},
-		{"held-resources", "spec.etcd.resources",
-			func(class *lodiav1alpha1.DatastoreClass) {
-				class.Spec.Etcd = &lodiav1alpha1.EtcdSettings{Resources: &lodiav1alpha1.Resources{Requests: cpu}}
-			},
-			func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Etcd.Resources = &lodiav1alpha1.Resources{} }},
-		{"held-placement", "spec.schedulingConstraints",
-			func(class *lodiav1alpha1.DatastoreClass) {
-				class.Spec.Placement = &lodiav1alpha1.Placement{Tolerations: []lodiav1alpha1.Toleration{{Key: "control-planes", Operator: corev1.TolerationOpExists}}}
-			},
-			func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Placement = nil }},
-	} {
-		t.Run(c.cp, func(t *testing.T) {
-			t.Parallel()
-			ns := namespace(t)
-			createClass(t, newClass(c.cp, "Retain"))
-			classTenant(t, ns, c.cp, c.cp)
-			cached := asCached(k8s)
-			r := withoutEtcdDefaults(operatorAt(cached, revision))
-			names := strings.Split(c.field, ".")
-			spec := map[string]any{}
-			inner := spec
-			for _, name := range names[1:] {
-				inner[name] = map[string]any{}
-				inner = inner[name].(map[string]any)
-			}
-			apply := func(spec map[string]any) {
-				t.Helper()
-				applied := &unstructured.Unstructured{Object: map[string]any{
-					"apiVersion": druidv1alpha1.SchemeGroupVersion.String(),
-					"kind":       "Etcd",
-					"metadata":   map[string]any{"name": c.cp + "-etcd", "namespace": ns},
-				}}
-				if spec != nil {
-					applied.Object["spec"] = spec
-				}
-				if err := k8s.Apply(t.Context(), client.ApplyConfigurationFromUnstructured(applied), client.FieldOwner("kubectl")); err != nil {
-					t.Fatal(err)
-				}
-			}
-			apply(spec)
-			editClass(t, c.cp, c.fill)
-			grantClass(t, ns, c.cp, c.cp)
-			mustPass(t, r, ns, c.cp)
-			rollOut(t, r, ns, c.cp)
-
-			editClass(t, c.cp, c.empty)
-			grantClass(t, ns, c.cp, c.cp)
-			_, err := passOf(t, r, ns, c.cp)
-			if err == nil {
-				etcd := &unstructured.Unstructured{}
-				etcd.SetGroupVersionKind(druidv1alpha1.SchemeGroupVersion.WithKind("Etcd"))
-				if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: c.cp + "-etcd"}, etcd); err != nil {
-					t.Fatal(err)
-				}
-				if kept, found, _ := unstructured.NestedMap(etcd.Object, names...); found && len(kept) == 0 {
-					t.Skipf("this API server keeps %s as an empty object", c.field)
-				}
-			}
-			if !apierrors.IsInvalid(err) {
-				t.Fatalf("the pass that empties %s held by another manager returned %v, want the API server's refusal", c.field, err)
-			}
-			want := c.field + ", which the apply of field manager kubectl holds until kubectl applies without it"
-			ready := meta.FindStatusCondition(getControlPlane(t, ns, c.cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
-			if ready == nil || ready.Reason != lodiav1alpha1.ReasonRefused || !strings.Contains(ready.Message, want) || strings.Contains(ready.Message, "Lodia's log") {
-				t.Fatalf("DatastoreReady is %+v, want Refused naming %q", ready, want)
-			}
-
-			apply(nil)
-			mustPass(t, r, ns, c.cp)
-			if message := readyMessage(t, ns, c.cp); strings.Contains(message, "kubectl") {
-				t.Errorf("once the manager released %s DatastoreReady says %q", c.field, message)
-			}
-		})
-	}
-}
-
-func TestAStoreTheClassDropsWhileAnotherManagerHoldsItNamesThatManager(t *testing.T) {
-	t.Parallel()
-	const cp = "held-store"
-	ns, credentialsNamespace := namespace(t), namespace(t)
-	create(t, credentials(credentialsNamespace))
-	createClass(t, fullClass(cp, credentialsNamespace))
-	classTenant(t, ns, cp, cp)
-	r := operatorAt(asCached(k8s), revision)
-	apply := func(spec map[string]any) {
-		t.Helper()
-		applied := &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": druidv1alpha1.SchemeGroupVersion.String(),
-			"kind":       "Etcd",
-			"metadata":   map[string]any{"name": cp + "-etcd", "namespace": ns},
-		}}
-		if spec != nil {
-			applied.Object["spec"] = spec
-		}
-		if err := k8s.Apply(t.Context(), client.ApplyConfigurationFromUnstructured(applied), client.FieldOwner("kubectl")); err != nil {
-			t.Fatal(err)
-		}
-	}
-	apply(map[string]any{"backup": map[string]any{"store": map[string]any{}}})
-
-	editClass(t, cp, func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Backup = lodiav1alpha1.EtcdBackup{} })
-	grantClass(t, ns, cp, cp)
-	if _, err := passOf(t, r, ns, cp); !apierrors.IsInvalid(err) {
-		t.Fatalf("the pass that drops a store another manager holds returned %v, want the API server's refusal", err)
-	}
-	want := "the apply empties spec.backup.store, which the apply of field manager kubectl holds until kubectl applies without it; "
-	ready := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
-	if ready == nil || ready.Reason != lodiav1alpha1.ReasonRefused || !strings.Contains(ready.Message, want) || strings.Contains(ready.Message, "Lodia's log") {
-		t.Fatalf("DatastoreReady is %+v, want Refused naming %q", ready, want)
-	}
-
-	apply(nil)
-	mustPass(t, r, ns, cp)
-	if message := readyMessage(t, ns, cp); strings.Contains(message, "kubectl") {
-		t.Errorf("once kubectl released the store DatastoreReady says %q", message)
-	}
-	if store := getEtcd(t, ns, cp).Spec.Backup.Store; store != nil {
-		t.Errorf("the Etcd keeps the store %+v", store)
-	}
 }
 
 func classOf(name, quotaBytes string) *lodiav1alpha1.DatastoreClass {

@@ -105,8 +105,6 @@ type Object struct {
 	Grant client.Object
 	// Named is what a message calls the object where its kind and name do not say enough.
 	Named string
-	// Explain says why a write or a dry run was refused, as the end of the message.
-	Explain func(ctx context.Context, refused error) (string, error)
 	// Apart says that Judge is told of another write of the object than its apply, whose verdict stands beside that on the apply.
 	Apart bool
 }
@@ -116,13 +114,6 @@ func (o Object) id() object {
 	id := objectOf(o.Render)
 	id.apart = o.Apart
 	return id
-}
-
-func (o Object) explain(ctx context.Context, refused error) (string, error) {
-	if o.Explain == nil {
-		return apistatus.Why(refused), nil
-	}
-	return o.Explain(ctx, refused)
 }
 
 type Result struct {
@@ -314,14 +305,14 @@ func (p *Pass) write(ctx context.Context, o Object, result *Result) {
 		result.Failed = err
 		return
 	}
-	var unexplained, unrepaired error
-	result.Why, unexplained = o.explain(ctx, err)
+	var unrepaired error
+	result.Why = apistatus.Why(err)
 	if whole && !missing && o.Repair != nil && p.filesStored(result.Stored) {
 		if stored, unrepaired = p.repair(ctx, o, result.Stored); unrepaired == nil {
 			result.Stored = stored
 		}
 	}
-	result.Refused = errors.Join(err, unexplained, unrepaired)
+	result.Refused = errors.Join(err, unrepaired)
 }
 
 // apply sends nothing while stored is as the last apply of the same content left it.

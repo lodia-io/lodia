@@ -639,10 +639,7 @@ func (r *Part) applyEtcd(ctx context.Context, p *pass) error {
 // object is an Etcd with the words for its refusal.
 func (r *Part) object(p *pass, etcd *etcddruid.Store) (objectwrite.Object, error) {
 	content, err := etcd.Content()
-	return objectwrite.Object{
-		Render: content, Condition: lodiav1alpha1.ConditionDatastoreReady, Named: sent(p, etcd),
-		Explain: func(ctx context.Context, refused error) (string, error) { return r.whyRefused(ctx, etcd, refused) },
-	}, err
+	return objectwrite.Object{Render: content, Condition: lodiav1alpha1.ConditionDatastoreReady, Named: sent(p, etcd)}, err
 }
 
 func sent(p *pass, rendered *etcddruid.Store) string {
@@ -651,21 +648,6 @@ func sent(p *pass, rendered *etcddruid.Store) string {
 	}
 	class, _ := rendered.Class()
 	return fmt.Sprintf("Etcd %s on certificate generation %d with the fields of DatastoreClass %s generation %s", rendered.Name(), p.generation, class, rendered.ClassGeneration())
-}
-
-func (r *Part) whyRefused(ctx context.Context, rendered *etcddruid.Store, refused error) (string, error) {
-	held, explained, err := r.Druid.HeldEmpty(ctx, r.Reader, rendered, refused)
-	var why string
-	if len(held) > 0 {
-		why = "the apply empties " + strings.Join(held, ", and ") + "; the Etcd's schema takes no empty one"
-	}
-	switch {
-	case len(held) == 0:
-		why = apistatus.Why(refused)
-	case !explained:
-		why += "; its whole answer: " + apistatus.Why(refused)
-	}
-	return why, err
 }
 
 // className is the class that the Etcd records, or else this ControlPlane's claims, so that an Etcd created again over them keeps it.
