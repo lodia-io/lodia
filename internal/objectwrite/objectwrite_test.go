@@ -545,11 +545,14 @@ func TestADeploymentWhoseOwnApplyIsRefusedIsRepaired(t *testing.T) {
 			for _, n := range row.mounted {
 				objects = append(objects, objectwrite.Object{Render: file(cp, n, "a")})
 			}
-			objects = append(objects, objectwrite.Object{Render: nextImage(deployment(cp, "main")), Repair: restart(row.repair)})
+			objects = append(objects, objectwrite.Object{Render: nextImage(deployment(cp, "main")), Repair: restart(row.repair), Condition: lodiav1alpha1.ConditionAPIServerReady})
 			ctx, pass := c.pass(t, cp, false)
 			results := pass.Apply(ctx, objects...)
 			expect(t, "the pass left", outcomes(results), row.left)
 			expect(t, "the pass sent", c.sent, row.sent)
+			if row.on["Deployment main"] == denied {
+				expect(t, "the pass says", standing(pass, lodiav1alpha1.ConditionAPIServerReady)[1:], []string{"Refused: the API server refuses Deployment main: forbidden: denied by a policy"})
+			}
 			result := results[len(results)-1]
 			if result.Applied {
 				t.Error("the Deployment is said to be stored as it was rendered")

@@ -255,6 +255,7 @@ func TestThePublicIssuersDocumentsAreWrittenAndKeptThroughTheirWatch(t *testing.
 	markAvailable(t, deployment(t, cp, "kube-apiserver"))
 	expectIssuers(t, cp, []string{issuer, defaultIssuer}, issuer+", "+defaultIssuer+" stopped")
 
+	quiet(t, cp)
 	written := documentIn(t, cp, discoveryNamespace)
 	deleteDocument(t, written)
 	testenv.Eventually(t, func() error {
