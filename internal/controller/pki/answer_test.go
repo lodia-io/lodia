@@ -191,6 +191,12 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 		}, true},
 		{"the time that the tenant trusts the client CAs from", ofPlain, reportTrustLost, true},
 		{"the time that the tenant has the cluster CAs from", ofPlain, reportClusterCATaken, true},
+		{"the tunnel's client certificate that the nodes have", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			reportTunnelClient(t, cp, strings.Repeat("0", 64), time.Now())
+		}, true},
+		{"since when they have it", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			reportTunnelClient(t, cp, strings.Repeat("0", 64), time.Now().Add(time.Minute))
+		}, true},
 		{"whether there has been an Etcd", ofPlain, func(*testing.T, *lodiav1alpha1.ControlPlane) { ofPlain.noEtcd = true }, true},
 		{"the version that the API server runs", ofPlain, component("apiServer", map[string]any{"version": "v1.38.1"}), true},
 		{"the time that the API server restarted for", ofPlain, component("apiServer", map[string]any{"version": "v1.38.1", "restartTime": "2026-01-01T00:00:00Z"}), true},

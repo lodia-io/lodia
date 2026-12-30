@@ -98,10 +98,6 @@ func (r *Part) Wait(ctx context.Context, cp *lodiav1alpha1.ControlPlane) error {
 	return r.waitRotations(ctx, cp, objects, lodiav1alpha1.ReasonPaused, "ControlPlane "+cp.Name+" is paused: none of its certificates and keys is written, and the rotation goes on once spec.paused is false")
 }
 
-var trustedBy = map[string]string{
-	tunnelCA: "apiserver-proxy on every node presents a certificate of the old one",
-}
-
 func (t *tenant) missingCAMessage() string {
 	missing := t.missingCAs
 	if t.signerWithoutBundle {
@@ -117,10 +113,6 @@ func (t *tenant) missingCAMessage() string {
 	}
 	if slices.Contains(t.missingCAs, clientCA) {
 		message.WriteString("; put the newest copy of " + t.secret(contract.ClientCAKeySecret) + " back, or create a CredentialRotation of the client CA, which replaces it")
-	}
-	for _, ca := range t.bareCAs {
-		key := t.name("cakey-" + ca.ca)
-		fmt.Fprintf(&message, "; %s and %s are gone, and Lodia makes no new CA beside etcd's certificates of generation %d, since %s: restore %s from a copy", key, t.secret(ca.bundle), t.bareGeneration, trustedBy[ca.ca], key)
 	}
 	if t.signerWithoutBundle {
 		bundle := t.secret(lodiav1alpha1.ClientCASecret)

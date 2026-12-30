@@ -54,19 +54,6 @@ const (
 	tunnelCA     = "tunnel"
 )
 
-type caBundle struct {
-	ca     string
-	bundle lodiav1alpha1.Secret
-}
-
-// caBundles are those of the CAs without a record.
-func caBundles(cp *lodiav1alpha1.ControlPlane) []caBundle {
-	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
-		return []caBundle{{tunnelCA, lodiav1alpha1.TunnelCASecret}}
-	}
-	return nil
-}
-
 // written are the Secrets of every ControlPlane beside its CA keys, but for the etcd generations and the tunnel's.
 var written = []lodiav1alpha1.Secret{
 	lodiav1alpha1.CABundleSecret, lodiav1alpha1.ClientCASecret, lodiav1alpha1.FrontProxyCASecret, lodiav1alpha1.EtcdCASecret,
@@ -78,9 +65,9 @@ var written = []lodiav1alpha1.Secret{
 
 // timed are the Secrets that carry a time for which a component restarts
 // (docs/decisions/trust-ends-with-a-restart.md).
-// The client CA bundle gets a new one as reduces says, and those of the front proxy and etcd as restarts does.
+// The bundles of the client CAs and of the tunnel's get a new one as reduces says, and those of the front proxy and etcd as restarts does.
 // The API server's certificate gets one where a CA without a link signs it, and each other with every change.
-var timed = []lodiav1alpha1.Secret{lodiav1alpha1.ClientCASecret, lodiav1alpha1.FrontProxyCASecret, lodiav1alpha1.EtcdCASecret, lodiav1alpha1.CABundleSecret, lodiav1alpha1.APIServerServingSecret, lodiav1alpha1.KonnectivityServerSecret}
+var timed = []lodiav1alpha1.Secret{lodiav1alpha1.ClientCASecret, lodiav1alpha1.FrontProxyCASecret, lodiav1alpha1.EtcdCASecret, lodiav1alpha1.TunnelCASecret, lodiav1alpha1.CABundleSecret, lodiav1alpha1.APIServerServingSecret, lodiav1alpha1.KonnectivityServerSecret}
 
 func names(gateway bool) []string {
 	names := []string{"cakey-cluster", string(contract.ClientCAKeySecret), "cakey-front-proxy", "cakey-etcd", "cakey-kubeconfig-requests"}
@@ -127,15 +114,10 @@ type tenant struct {
 	now         time.Time
 	wake        time.Time
 	// newTime is what the run gives to each of timed that needs a new one.
-	newTime time.Time
-	seen    Seen
-	// cas are the CAs without a record that can sign.
-	cas        map[string]*certs.Certificate
-	missingCAs []string
-	unreadable []string
-	// bareCAs have lost both key and bundle, while etcd generation bareGeneration shows that the tenant had them.
-	bareCAs          []caBundle
-	bareGeneration   int
+	newTime          time.Time
+	seen             Seen
+	missingCAs       []string
+	unreadable       []string
 	backupProviders  []apiserverv1.ProviderConfiguration
 	backupUID        types.UID
 	waitingForBackup string
@@ -169,7 +151,7 @@ type foreign struct {
 }
 
 func newTenant(cp *lodiav1alpha1.ControlPlane, now time.Time) *tenant {
-	t := &tenant{cp: cp, backup: &lodiav1alpha1.Backup{}, labelled: map[string]version{}, existing: map[string]*corev1.Secret{}, generations: map[int]bool{}, now: now, cas: map[string]*certs.Certificate{}, internal: map[string]record{}}
+	t := &tenant{cp: cp, backup: &lodiav1alpha1.Backup{}, labelled: map[string]version{}, existing: map[string]*corev1.Secret{}, generations: map[int]bool{}, now: now, internal: map[string]record{}}
 	e := cp.Status.Endpoint
 	t.apiServerHost, t.konnectivityHost = e.APIServer.Host, e.Konnectivity.Host
 	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
@@ -343,17 +325,6 @@ func (t *tenant) current(c, ca *certs.Certificate, p certs.Profile) bool {
 	return signedBy(c.Cert, ca.Cert) && !t.now.Before(c.Cert.NotBefore) && certs.Matches(c.Cert, p) && t.now.Before(certs.RenewalTime(c.Cert))
 }
 
-func (t *tenant) leaf(certPEM, keyPEM []byte, ca *certs.Certificate, p certs.Profile, lifetime time.Duration) (*certs.Certificate, error) {
-	c, err := certs.Parse(certPEM, keyPEM)
-	if err != nil || !t.current(c, ca, p) {
-		if c, err = ca.Issue(p, t.now, lifetime); err != nil {
-			return nil, err
-		}
-	}
-	t.wakeAt(certs.RenewalTime(c.Cert))
-	return c, nil
-}
-
 func (r *Part) issue(ctx context.Context, t *tenant) error {
 	// An etcd generation says that a tenant has every CA and key
 	// (docs/decisions/lost-keys-are-put-back.md),
@@ -368,18 +339,11 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 	if err := r.clientCA(ctx, t); err != nil {
 		return err
 	}
-	for _, c := range t.internalCAs() {
+	for _, c := range r.internalCAs(t) {
 		if err := r.internalCA(ctx, t, c); err != nil {
 			return err
 		}
 	}
-	for _, ca := range caBundles(t.cp) {
-		if err := r.ca(ctx, t, ca.ca, ca.bundle); err != nil {
-			return err
-		}
-	}
-	tunnel := t.cas[tunnelCA]
-
 	if t.cluster.own != nil {
 		if err := r.bundle(ctx, t, t.secret(lodiav1alpha1.CABundleSecret), t.cluster.trusted()...); err != nil {
 			return err
@@ -407,7 +371,7 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 		}
 	}
 
-	for _, c := range t.internalCAs() {
+	for _, c := range r.internalCAs(t) {
 		if t.internal[c.name].own == nil {
 			continue
 		}
@@ -415,15 +379,6 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 			return err
 		}
 		if err := r.internalPair(ctx, t, c); err != nil {
-			return err
-		}
-	}
-
-	if tunnel != nil {
-		if err := r.bundle(ctx, t, t.secret(lodiav1alpha1.TunnelCASecret), tunnel.Cert); err != nil {
-			return err
-		}
-		if err := r.tls(ctx, t, t.secret(lodiav1alpha1.TunnelClientSecret), tunnel, certs.Profile{CommonName: "tunnel-client", Usages: clientAuth}, certs.TunnelClientLifetime); err != nil {
 			return err
 		}
 	}
@@ -444,31 +399,6 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 	if !consistency.Overtaken(t.writeErr) {
 		t.writeErr = errors.Join(append(t.apart, t.writeErr)...)
 	}
-	return nil
-}
-
-// ca makes a CA only for a tenant that has never run (docs/decisions/lost-keys-are-put-back.md).
-func (r *Part) ca(ctx context.Context, t *tenant, name string, bundle lodiav1alpha1.Secret) error {
-	secret := t.name("cakey-" + name)
-	key := t.existing[secret]
-	if t.fresh(name, bundle) {
-		c, err := certs.NewCA(stamp(name+"-ca", t.now), t.now, r.CALifetime)
-		if err != nil {
-			return err
-		}
-		t.cas[name] = c
-		return r.applyTLS(ctx, t, secret, c, false)
-	}
-	c := readCA(key)
-	if c == nil {
-		t.missingCAs = append(t.missingCAs, name)
-		if key == nil && t.existing[t.secret(bundle)] == nil {
-			t.bareCAs, t.bareGeneration = append(t.bareCAs, caBundle{name, bundle}), t.controlledEtcdGeneration()
-		}
-		return nil
-	}
-	r.applySecret(ctx, t, secret, corev1.SecretTypeTLS, map[string][]byte{lodiav1alpha1.TLSCertKey: key.Data[lodiav1alpha1.TLSCertKey], lodiav1alpha1.TLSPrivateKeyKey: key.Data[lodiav1alpha1.TLSPrivateKeyKey]}, nil, nil, false)
-	t.cas[name] = c
 	return nil
 }
 
@@ -562,24 +492,6 @@ func appliedAt(s *corev1.Secret) time.Time {
 		}
 	}
 	return at
-}
-
-func (r *Part) tls(ctx context.Context, t *tenant, name string, ca *certs.Certificate, p certs.Profile, lifetime time.Duration) error {
-	s := t.existing[name]
-	c, err := t.leaf(data(s, lodiav1alpha1.TLSCertKey), data(s, lodiav1alpha1.TLSPrivateKeyKey), ca, p, lifetime)
-	if err != nil {
-		return err
-	}
-	return r.applyTLS(ctx, t, name, c, false)
-}
-
-func (r *Part) applyTLS(ctx context.Context, t *tenant, name string, c *certs.Certificate, immutable bool) error {
-	content, err := tlsContent(c)
-	if err != nil {
-		return err
-	}
-	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, nil, t.restartOnChange(name, content), immutable)
-	return nil
 }
 
 func tlsContent(c *certs.Certificate, links ...*x509.Certificate) (map[string][]byte, error) {

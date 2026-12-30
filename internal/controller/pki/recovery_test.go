@@ -281,19 +281,19 @@ func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
 		}
 	}
 	rows := []struct {
-		name, key, bundle, trustedBy string
-		gateway                      bool
-		kept                         []string
+		name, key, bundle string
+		gateway           bool
+		kept              []string
 	}{
-		{"cluster", "dev-cakey-cluster", "dev-ca-bundle", "", false,
+		{"cluster", "dev-cakey-cluster", "dev-ca-bundle", false,
 			append([]string{"dev-apiserver-serving", "dev-apiserver-kubelet-client", "dev-konnectivity-server"}, kubeconfigs...)},
-		{"client", "dev-cakey-client", "dev-client-ca", "", false,
+		{"client", "dev-cakey-client", "dev-client-ca", false,
 			append([]string{"dev-kubelet-signer", "dev-cakey-kubeconfig-requests"}, kubeconfigs...)},
-		{"front-proxy", "dev-cakey-front-proxy", "dev-front-proxy-ca", "", false, []string{"dev-front-proxy-client"}},
-		{"etcd", "dev-cakey-etcd", "dev-etcd-ca", "", false, append([]string{"dev-apiserver-etcd-client"}, generations...)},
-		{"tunnel", "dev-cakey-tunnel", "dev-tunnel-ca", "apiserver-proxy on every node presents a certificate of the old one", true, []string{"dev-tunnel-client"}},
-		{"dev-sa-keys", "dev-sa-keys", "", "", false, nil},
-		{"dev-encryption-config", "dev-encryption-config", "", "", false, nil},
+		{"front-proxy", "dev-cakey-front-proxy", "dev-front-proxy-ca", false, []string{"dev-front-proxy-client"}},
+		{"etcd", "dev-cakey-etcd", "dev-etcd-ca", false, append([]string{"dev-apiserver-etcd-client"}, generations...)},
+		{"tunnel", "dev-cakey-tunnel", "dev-tunnel-ca", true, []string{"dev-tunnel-client"}},
+		{"dev-sa-keys", "dev-sa-keys", "", false, nil},
+		{"dev-encryption-config", "dev-encryption-config", "", false, nil},
 	}
 	for _, restore := range []bool{false, true} {
 		for i, row := range rows {
@@ -328,8 +328,6 @@ func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
 						message, way = clusterCALost+"not replaced before "+stampOf(parseTLS(t, issued["dev-apiserver-serving"]).Cert.NotAfter.Add(-15*time.Minute))+seeRunbook, ""
 					case "client":
 						message += "; put the newest copy of dev-cakey-client back, or create a CredentialRotation of the client CA, which replaces it"
-					case "tunnel":
-						message += fmt.Sprintf("; %s and %s are gone, and Lodia makes no new CA beside etcd's certificates of generation 2, since %s: restore %s from a copy", row.key, row.bundle, row.trustedBy, row.key)
 					}
 				}
 
@@ -496,8 +494,7 @@ func TestNoCAIsCreatedBesideAnEtcdGenerationBeingDeleted(t *testing.T) {
 	reconcileOnce(t, r, cp)
 	all := "missing or unreadable CA key: cluster, client, front-proxy, etcd, tunnel; restore it, nothing it signs is written" +
 		replaceClusterCA + "at once, since dev-apiserver-serving is lost or has ended, too" + seeRunbook +
-		"; put the newest copy of dev-cakey-client back, or create a CredentialRotation of the client CA, which replaces it" +
-		"; dev-cakey-tunnel and dev-tunnel-ca are gone, and Lodia makes no new CA beside etcd's certificates of generation 2, since apiserver-proxy on every node presents a certificate of the old one: restore dev-cakey-tunnel from a copy"
+		"; put the newest copy of dev-cakey-client back, or create a CredentialRotation of the client CA, which replaces it"
 	keys := "; missing or unreadable: dev-sa-keys, dev-encryption-config; restore it: Lodia makes no other key in its place"
 	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != all+keys {
 		t.Errorf("CertificatesReady is %s: %q, want %q", c.Reason, c.Message, all+keys)

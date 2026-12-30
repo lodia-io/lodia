@@ -781,6 +781,7 @@ It can exist before the addons were ever applied in full, and has no version the
 | `endpoint` | [EndpointStatus](#endpointstatus) | The status.endpoint that the objects inside the tenant name, cluster-info and kube-proxy's kubeconfig among them; after a move it follows status.endpoint once they are written. |
 | `trustTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The later lodia.io/restart-time of the two bundles that kube-system/extension-apiserver-authentication in the tenant holds, that of the client CAs in client-ca-file and that of the front proxy's CA in requestheader-client-ca-file. Extension API servers learn from it whose certificates to accept; a CredentialRotation of the client CA, the request CA or the internal CAs ends with it. |
 | `clusterCATime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The lodia.io/restart-time of the cluster CA bundle that the tenant has everywhere, in cluster-info of kube-public, which kubeadm join reads, and in kube-root-ca.crt, which every pod gets; a CredentialRotation of the cluster CA ends with it. The controller manager writes the second and reads the bundle only when it starts, so after a change the field follows once it has restarted. |
+| `tunnelClient` | [TunnelClientStatus](#tunnelclientstatus) | The client certificate of the in-cluster tunnel that the nodes have, from Secret kube-system/apiserver-proxy-client in the tenant; absent without endpoint.gateway. In a CredentialRotation of the internal CAs the old tunnel CA leaves five minutes after the nodes have a certificate of the new one. |
 
 ### EndpointStatus
 
@@ -802,6 +803,15 @@ HostPort is a host and a port.
 | --- | --- | --- |
 | `host` **required** | string | An IP address, an IPv6 one without brackets, or a lowercase DNS name: labels of at most 63 characters, and not digits and dots alone. |
 | `port` **required** | integer | A TCP port. At least 1. At most 65535. |
+
+### TunnelClientStatus
+
+TunnelClientStatus names a client certificate of the in-cluster tunnel, and says since when the nodes have it.
+
+| Field | Type | |
+| --- | --- | --- |
+| `hash` **required** | string | The SHA-256 of tls.crt of Secret &lt;cp&gt;-tunnel-client, in hexadecimal. |
+| `since` **required** | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When Lodia found the certificate in the tenant's Secret for the first time. |
 
 ### DatastoreStatus
 

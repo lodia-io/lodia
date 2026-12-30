@@ -108,10 +108,13 @@ func messagePolicy(container string) corev1.TerminationMessagePolicy {
 // (docs/decisions/trust-ends-with-a-restart.md).
 // It reads them only when it starts, but for its certificate and the CAs of its clients, whose old connections end with it, and reloads the others.
 // The certificate restarts it where a cluster CA without a link signs it: a connection that stands would hide from its client that the next one is refused.
-func restartsFor(images versions.Images) map[string][]lodiav1alpha1.Secret {
+func restartsFor(images versions.Images, gateway bool) map[string][]lodiav1alpha1.Secret {
 	out := map[string][]lodiav1alpha1.Secret{
 		apiServer:         {lodiav1alpha1.ClientCASecret, lodiav1alpha1.FrontProxyCASecret, lodiav1alpha1.EtcdCASecret, lodiav1alpha1.APIServerServingSecret},
 		controllerManager: {lodiav1alpha1.CABundleSecret},
+	}
+	if gateway {
+		out[apiServer] = append(out[apiServer], lodiav1alpha1.TunnelCASecret)
 	}
 	// @todo: goes once every konnectivity-server that a tenant can run reloads its certificate (todo.md).
 	if !images.KonnectivityReloads() {

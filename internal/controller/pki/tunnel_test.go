@@ -6,6 +6,7 @@ package pki_test
 import (
 	"bytes"
 	"crypto/x509"
+	"fmt"
 	"maps"
 	"net"
 	"slices"
@@ -19,6 +20,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/pki"
 )
 
@@ -422,5 +424,75 @@ func TestALostClusterCALeavesTheTunnelsClientToItsOwnCA(t *testing.T) {
 	}
 	if secrets["dev-tunnel-serving"] != nil {
 		t.Error("dev-tunnel-serving, which the cluster CA signs, was written while that CA is lost")
+	}
+}
+
+func reportTunnelClient(t *testing.T, cp *lodiav1alpha1.ControlPlane, hash string, since time.Time) {
+	t.Helper()
+	applyStatusAs(t, cp, "test/tenant-tunnel", map[string]any{"addons": map[string]any{"tunnelClient": map[string]any{"hash": hash, "since": stampOf(since)}}})
+}
+
+func TestTheOldTunnelCALeavesFiveMinutesAfterTheNodesHaveACertificateOfTheNewOne(t *testing.T) {
+	for i, linked := range []bool{true, false} {
+		t.Run(fmt.Sprintf("linked %t", linked), func(t *testing.T) {
+			start := time.Now().Truncate(time.Second)
+			clock := clocktesting.NewFakePassiveClock(start)
+			r := longLived()
+			r.Clock, r.SignerPropagation = clock, propagation
+			cp := controlPlaneAt(t, fmt.Sprintf("tunnel-ca-leaves-%d", i), gatewayEndpoint())
+			publishGatewayEndpoint(t, cp)
+			reconcile(t, r, cp)
+			old := parseTLS(t, secretOf(t, cp, "dev-cakey-tunnel")).Cert
+			pair := secretOf(t, cp, "dev-tunnel-client")
+			reportTunnelClient(t, cp, contract.TunnelClientHash(pair.Data), start.Add(-time.Hour))
+			next := rotatedRecord(t, cp, "tunnel", linked, start.Add(time.Second)).Cert
+			run := func(at time.Time) time.Duration {
+				t.Helper()
+				clock.SetTime(at)
+				result := reconcileOnce(t, r, cp)
+				expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+				return result.RequeueAfter
+			}
+			stands := func(roots []*x509.Certificate, stamp time.Time) {
+				t.Helper()
+				got, want := subjects(certificatesIn(t, cp, "dev-tunnel-ca", lodiav1alpha1.CACertKey)), subjects(roots)
+				if slices.Sort(got); !slices.Equal(got, want) {
+					t.Errorf("dev-tunnel-ca holds %v, want %v", got, want)
+				}
+				if got := secretOf(t, cp, "dev-tunnel-ca").Annotations[lodiav1alpha1.RestartTimeAnnotation]; got != stampOf(stamp) {
+					t.Errorf("dev-tunnel-ca has the time %s, want %s", got, stampOf(stamp))
+				}
+			}
+
+			run(start.Add(2 * time.Second))
+			stands([]*x509.Certificate{old, next}, start)
+			if !linked {
+				if secretOf(t, cp, "dev-tunnel-client").ResourceVersion != pair.ResourceVersion {
+					t.Error("the new CA signs before every API server can have its bundle")
+				}
+				told := appliedAt(t, secretOf(t, cp, "dev-tunnel-ca")).Add(propagation + time.Second)
+				if again := run(told.Add(-time.Second)); again != time.Second {
+					t.Errorf("a second before the new CA may sign the run comes back in %s", again)
+				}
+				run(told)
+			}
+			pair = secretOf(t, cp, "dev-tunnel-client")
+			if err := parseTLS(t, pair).Cert.CheckSignatureFrom(next); err != nil {
+				t.Fatalf("the new CA has not signed dev-tunnel-client: %v", err)
+			}
+			reportTunnelClient(t, cp, strings.Repeat("0", 64), start.Add(-time.Hour))
+			run(clock.Now().Add(time.Hour))
+			stands([]*x509.Certificate{old, next}, start)
+
+			since := clock.Now()
+			reportTunnelClient(t, cp, contract.TunnelClientHash(pair.Data), since)
+			gone := since.Add(propagation + time.Second)
+			if again := run(gone.Add(-time.Second)); again != time.Second {
+				t.Errorf("a second before the old CA may leave the run comes back in %s", again)
+			}
+			stands([]*x509.Certificate{old, next}, start)
+			run(gone)
+			stands([]*x509.Certificate{next}, gone)
+		})
 	}
 }
