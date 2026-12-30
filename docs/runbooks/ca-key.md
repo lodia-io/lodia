@@ -106,7 +106,8 @@ To start the container again, give it another name than `read` in every line, or
 
 If no pod runs and there is no copy of `sa-keys`, create a `CredentialRotation` with [`credential: ServiceAccountKey`](../guides/rotate-serviceaccount-key.md).
 It makes a new key at once, and every ServiceAccount token stops working.
-Pods get new ones within an hour, those made for longer within a day, and all as soon as you restart the kubelets.
+So restart the kubelets, and then [the pods of step 4](../guides/rotate-serviceaccount-key.md#after-a-leak), such as an older Calico's.
+Otherwise pods get new ones within an hour, those made for longer within a day.
 Lodia replaces those of [components](../guides/access.md#for-a-component), and others must be asked for again.
 
 ### cakey-client

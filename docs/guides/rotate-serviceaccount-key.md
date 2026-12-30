@@ -43,7 +43,9 @@ So bring the pods new tokens first, which takes some 20 minutes:
 3. Restart the kubelet on every node, with `systemctl restart kubelet`.
    No pod stops, and each gets a new token.
 4. Restart the pods whose program reads its token only when it starts.
-5. Ten minutes after the kubelets, end the grace:
+   With Calico before v3.31.6, and with v3.32.0, restart the DaemonSet `calico-node`, too.
+   Its CNI plugin keeps a token of its own for up to 12 hours, and with an old one no pod starts on the node.
+5. Ten minutes after the last of these restarts, end the grace:
 
     ```sh
     kubectl -n team-a patch credentialrotation/prod-eu-serviceaccount-key-2026-12 \
@@ -51,26 +53,37 @@ So bring the pods new tokens first, which takes some 20 minutes:
     kubectl -n team-a wait credentialrotation/prod-eu-serviceaccount-key-2026-12 --for=condition=Ready --timeout=1h
     ```
 
+If you cannot reach the nodes, let the hour pass.
+It is enough for every pod but those of step 4 and those whose token is made for more than an hour, as for AWS: restart them within it.
+
+To lock the thief out at once and the pods with him, create the object with `gracePeriodSeconds: 0`, and go on with steps 2 to 4.
+Until the kubelets have renewed the tokens or are restarted, there are no logs, `exec`, webhooks or extension API servers either.
+
+Once the object is `Completed`, the thief may still get into a Vault or another cluster that checks the tokens, until you [restart it](#outside-the-cluster).
 Then ask again for each token that you hold by hand, as from `kubectl create token`.
 Those of a [`ComponentCredential`](access.md#for-a-component) are replaced by themselves.
 
-If you cannot reach the nodes, let the hour pass.
-It is enough for every pod but those whose token is made for more than an hour, as for AWS: restart them within it.
-
-To lock the thief out at once and the pods with him, create the object with `gracePeriodSeconds: 0`.
-Until the kubelets have renewed the tokens or are restarted, there are no logs, `exec`, webhooks or extension API servers either.
+**No rotation undoes what the thief did.**
+Whatever he made in the cluster stays, and so does each token that he asked for while the new key signed.
+Such a token works for up to a year, and no object shows it.
+So if somebody may have used the key, [replace the cluster](replace.md) next, from a `Backup` taken before the leak.
 
 ## If nothing has leaked
 
 Leave `gracePeriodSeconds` out.
 Tokens of the old key then work for 25 hours, within which every kubelet has renewed those of its pods.
-If somebody holds a longer one by hand, name up to 30 days, `2592000`.
+A pod whose program reads its token only when it starts goes on with the old one: restart it in that time, once [step 2](#after-a-leak) is done.
+If somebody holds a token by hand that lives longer, name up to 30 days, `2592000`.
 
 ## Outside the cluster
 
-A cloud or a Vault that checks the tokens may keep the old key in memory, and accepts it until it reads the keys again.
-Lodia publishes the new one for an hour before it signs.
+Whoever checks the tokens there may keep the keys in memory, so Lodia publishes the new one for an hour before it signs.
 If you serve the documents of the issuer yourself, [change them](workload-identity.md#if-you-serve-the-documents-yourself) when the object says so.
+
+A cloud may accept the old key until it reads the documents again.
+Vault, OpenBao and the API server of another cluster do that only for a token of a key that they do not know.
+So after a leak, restart them once the object is `Completed` and the documents hold the new key alone.
+For Vault and OpenBao it is enough to write the configuration of the auth method again.
 
 ## Afterwards
 
