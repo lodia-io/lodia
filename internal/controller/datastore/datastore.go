@@ -448,9 +448,7 @@ func (r *Part) readInputs(ctx context.Context, p *pass) error {
 	if p.certificates != nil {
 		p.generation = p.certificates.EtcdGeneration
 	}
-	if named, ok := r.Druid.NamedGeneration(cp.Name, current); ok && named > p.generation {
-		p.generation = named
-	}
+	p.generation = max(p.generation, r.Druid.NamedGeneration(cp.Name, current))
 	if p.generation == 0 {
 		p.waits(lodiav1alpha1.ReasonWaitingForCertificates, "waiting for etcd's certificates; see CertificatesReady", 0)
 		return nil

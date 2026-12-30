@@ -420,10 +420,6 @@ func credentialsVersion(ctx context.Context, reader client.Reader, cp *lodiav1al
 
 // render is the Job that this pass would create, and nil while there is no StatefulSet to make it from.
 func (r *BackupRehearsalReconciler) render(ctx context.Context, c *cycle) (*batchv1.Job, error) {
-	signsIn, err := c.etcd.Client()
-	if err != nil {
-		return nil, err
-	}
 	sidecar, err := r.Druid.Sidecar(ctx, r.Reader, c.cp)
 	if err != nil || sidecar == nil {
 		return nil, err
@@ -436,7 +432,7 @@ func (r *BackupRehearsalReconciler) render(ctx context.Context, c *cycle) (*batc
 		Sidecar:       sidecar,
 		Place:         *c.etcd.Snapshots(),
 		MarkKey:       contract.RehearsalMarkKey,
-		Live:          signsIn,
+		Live:          c.etcd.Client(),
 	}
 	// Without the size of the database, which is another with each sample.
 	template, err := json.Marshal(restoring.Job().Spec.Template)

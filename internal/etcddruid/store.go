@@ -133,13 +133,13 @@ func (e *Engine) Rollout(ctx context.Context, cache, live client.Reader, memory 
 
 // NamedGeneration is the certificate generation that the Etcd names, and never goes below.
 // While a Secret of it is being deleted the newest complete one is older, and can have expired.
-func (e *Engine) NamedGeneration(cp string, s *Store) (int, bool) {
+func (e *Engine) NamedGeneration(cp string, s *Store) int {
 	etcd := s.object()
-	if etcd == nil || etcd.Spec.Etcd.ClientUrlTLS == nil {
-		return 0, false
+	if etcd == nil {
+		return 0
 	}
-	role, generation, ok := contract.ParseEtcdCertificateSecretName(cp, etcd.Spec.Etcd.ClientUrlTLS.ServerTLSSecretRef.Name)
-	return generation, ok && role == contract.EtcdServerRole
+	_, generation, _ := contract.ParseEtcdCertificateSecretName(cp, etcd.Spec.Etcd.ClientUrlTLS.ServerTLSSecretRef.Name)
+	return generation
 }
 
 func (s *Store) Name() string { return s.etcd.Name }
@@ -344,17 +344,11 @@ func (s *Store) RequestName() string {
 // (etcd-druid@v0.40.1 internal/controller/secret/reconciler.go#L44-L101).
 func (s *Store) Secrets() []string {
 	etcd := s.etcd
-	configs := []*druidv1alpha1.TLSConfig{etcd.Spec.Etcd.ClientUrlTLS, etcd.Spec.Backup.TLS}
-	if peer := etcd.Spec.Etcd.PeerUrlTLS; peer != nil {
-		configs = append(configs, &peer.TLSConfig)
-	}
 	var names []string
-	for _, tls := range configs {
-		if tls != nil {
-			names = append(names, tls.TLSCASecretRef.Name, tls.ServerTLSSecretRef.Name, tls.ClientTLSSecretRef.Name)
-		}
+	for _, tls := range []*druidv1alpha1.TLSConfig{etcd.Spec.Etcd.ClientUrlTLS, etcd.Spec.Backup.TLS, &etcd.Spec.Etcd.PeerUrlTLS.TLSConfig} {
+		names = append(names, tls.TLSCASecretRef.Name, tls.ServerTLSSecretRef.Name, tls.ClientTLSSecretRef.Name)
 	}
-	if store := etcd.Spec.Backup.Store; store != nil && store.SecretRef != nil {
+	if store := etcd.Spec.Backup.Store; store != nil {
 		names = append(names, store.SecretRef.Name)
 	}
 	slices.Sort(names)
@@ -373,7 +367,7 @@ func (s *Store) KeptCap(class *lodiav1alpha1.DatastoreClass) string {
 		return ""
 	}
 	etcd := s.etcd
-	capped, note := cappedQuota(class, ptr.Deref(etcd.Spec.StorageCapacity, class.Spec.Storage.Size), etcd.Name)
+	capped, note := cappedQuota(class, *etcd.Spec.StorageCapacity, etcd.Name)
 	if capped.Cmp(*etcd.Spec.Etcd.Quota) != 0 {
 		return ""
 	}
@@ -395,17 +389,15 @@ func Endpoint(etcd string) (string, int32) {
 	return druidv1alpha1.GetClientServiceName(metav1.ObjectMeta{Name: etcd}), druidapicommon.DefaultPortEtcdClient
 }
 
-// Snapshots can be a location that no status can hold: etcd-druid's schema takes any provider or none, no container, and a prefix and an endpoint of any length
-// (etcd-druid@v0.40.1 api/core/v1alpha1/store.go#L13-L35).
 func (s *Store) Snapshots() *lodiav1alpha1.SnapshotLocation {
 	store := s.etcd.Spec.Backup.Store
 	if store == nil {
 		return nil
 	}
 	return &lodiav1alpha1.SnapshotLocation{
-		Provider:           lodiav1alpha1.StoreProvider(ptr.Deref(store.Provider, "")),
+		Provider:           lodiav1alpha1.StoreProvider(*store.Provider),
 		Endpoint:           ptr.Deref(store.EndpointOverride, ""),
-		Bucket:             ptr.Deref(store.Container, ""),
+		Bucket:             *store.Container,
 		Prefix:             store.Prefix,
 		DatastoreClassName: s.Class(),
 	}

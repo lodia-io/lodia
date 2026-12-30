@@ -103,7 +103,7 @@ func render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass,
 	if current != nil {
 		// Neither can change in place: the Etcd refuses another storage class, and the StatefulSet another size.
 		etcd.Spec.StorageClass = current.Spec.StorageClass
-		volume = ptr.Deref(current.Spec.StorageCapacity, volume)
+		volume = *current.Spec.StorageCapacity
 	} else {
 		// The StatefulSet binds the claims that are left by their names, whatever size the class gives.
 		var smallest *resource.Quantity
@@ -228,15 +228,10 @@ func copied(cp *lodiav1alpha1.ControlPlane, current *druidv1alpha1.Etcd, sts *ap
 	name := func(certificate contract.EtcdCertificateRole) string {
 		return contract.EtcdCertificateSecretName(cp.Name, certificate, generation)
 	}
-	if tls := etcd.Spec.Etcd.ClientUrlTLS; tls != nil {
-		tls.TLSCASecretRef.Name, tls.ServerTLSSecretRef.Name, tls.ClientTLSSecretRef.Name = name(contract.EtcdCARole), name(contract.EtcdServerRole), name(contract.EtcdClientRole)
-	}
-	if peer := etcd.Spec.Etcd.PeerUrlTLS; peer != nil {
-		peer.TLSCASecretRef.Name, peer.ServerTLSSecretRef.Name = name(contract.EtcdCARole), name(contract.EtcdPeerRole)
-	}
-	if tls := etcd.Spec.Backup.TLS; tls != nil {
-		tls.TLSCASecretRef.Name, tls.ServerTLSSecretRef.Name, tls.ClientTLSSecretRef.Name = name(contract.EtcdCARole), name(contract.EtcdBackupRestoreRole), name(contract.EtcdClientRole)
-	}
+	clients, peers, sidecar := etcd.Spec.Etcd.ClientUrlTLS, etcd.Spec.Etcd.PeerUrlTLS, etcd.Spec.Backup.TLS
+	clients.TLSCASecretRef.Name, clients.ServerTLSSecretRef.Name, clients.ClientTLSSecretRef.Name = name(contract.EtcdCARole), name(contract.EtcdServerRole), name(contract.EtcdClientRole)
+	peers.TLSCASecretRef.Name, peers.ServerTLSSecretRef.Name = name(contract.EtcdCARole), name(contract.EtcdPeerRole)
+	sidecar.TLSCASecretRef.Name, sidecar.ServerTLSSecretRef.Name, sidecar.ClientTLSSecretRef.Name = name(contract.EtcdCARole), name(contract.EtcdBackupRestoreRole), name(contract.EtcdClientRole)
 	return etcd
 }
 
