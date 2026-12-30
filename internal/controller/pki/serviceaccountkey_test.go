@@ -77,6 +77,14 @@ func (k *keyRotation) restarted(t *testing.T) {
 	k.pass(t)
 }
 
+func (k *keyRotation) refusedPass(t *testing.T) {
+	t.Helper()
+	working := k.r.Client
+	k.r.Client = failingApply{Client: working, secret: "dev-sa-keys"}
+	reconcileFails(t, k.r, k.cp)
+	k.r.Client = working
+}
+
 func (k *keyRotation) keyWrites() int {
 	return len(slices.DeleteFunc(slices.Clone(k.writes), func(write string) bool { return write != "apply dev-sa-keys" }))
 }
@@ -247,6 +255,54 @@ func TestAServiceAccountKeyRotationWaitsForThePublicDocuments(t *testing.T) {
 	k.says(t, o, lodiav1alpha1.ReasonCompleted, keyCompleted, over)
 }
 
+func TestAServiceAccountKeyRotationWhoseWriteIsRefusedSaysWhereItStands(t *testing.T) {
+	k := keyTenant(t, "sa-key-refused-writes")
+	k.restarted(t)
+	first := k.keys(t).signing
+	o := newRotation(t, k.cp, "rotate", 3600, ofServiceAccountKey)
+	k.refusedPass(t)
+	k.says(t, o, lodiav1alpha1.ReasonWaitingForCertificates, "CertificatesReady of ControlPlane dev says what is missing", time.Time{})
+
+	k.pass(t)
+	signs := appliedAt(t, k.keys(t).secret).Add(propagation + time.Second)
+	next, over := k.passAt(t, signs).signing, signs.Add(time.Hour)
+	k.clock.SetTime(over)
+	k.refusedPass(t)
+	k.holds(t, next, "", first)
+	k.says(t, o, lodiav1alpha1.ReasonCompleting, "the old ServiceAccount key leaves Secret dev-sa-keys next", over)
+}
+
+func TestAServiceAccountKeyRotationWithoutItsObjectIsToldUntilItEnds(t *testing.T) {
+	const (
+		issued   = "every certificate verifies and is valid beyond its renewal time"
+		undriven = issued + "; a rotation of the ServiceAccount key that no CredentialRotation drives runs to its end"
+	)
+	k := keyTenant(t, "sa-key-undriven")
+	certificatesSay := func(when, want string) {
+		t.Helper()
+		if message := certificatesReady(t, k.cp).Message; message != want {
+			t.Errorf("%s CertificatesReady says %q, want %q", when, message, want)
+		}
+	}
+	first := newRotation(t, k.cp, "first", 3600, ofServiceAccountKey)
+	k.pass(t)
+	certificatesSay("beside its object", issued)
+	second := newRotation(t, k.cp, "second", 3600, ofServiceAccountKey)
+	if err := k8s.Delete(t.Context(), first); err != nil {
+		t.Fatal(err)
+	}
+	k.pass(t)
+	k.says(t, second, lodiav1alpha1.ReasonRotationInProgress, "a rotation of the ServiceAccount key is under way, which no CredentialRotation asks for; the rotation for this object starts by itself after that", time.Time{})
+	if err := k8s.Delete(t.Context(), second); err != nil {
+		t.Fatal(err)
+	}
+	signs := appliedAt(t, k.keys(t).secret).Add(propagation + time.Second)
+	k.passAt(t, signs)
+	certificatesSay("in the grace", undriven)
+	k.passAt(t, signs.Add(time.Hour))
+	certificatesSay("after the end", issued)
+}
+
 func TestALowerGraceOfAServiceAccountKey(t *testing.T) {
 	const added, used = 2, 3
 	for _, c := range []struct {
@@ -332,6 +388,7 @@ func TestOnlyAnObjectMadeAfterTheLossReplacesALostServiceAccountKey(t *testing.T
 	k.says(t, waited, lodiav1alpha1.ReasonRotationInProgress, "Secret dev-sa-keys is lost: put its newest copy back, or create another CredentialRotation, which replaces the ServiceAccount key and refuses every token of the old one at once", time.Time{})
 
 	after := newRotation(t, k.cp, "after", 90000, ofServiceAccountKey)
+	k.refusedPass(t)
 	s := k.passAt(t, k.clock.Now().Add(time.Minute))
 	k.holds(t, s.signing, "")
 	if s.signing == was.signing || s.signing == was.next || s.stamp != stampOf(k.clock.Now()) {
