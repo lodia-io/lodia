@@ -122,8 +122,9 @@ func TestTheRenderIsPinned(t *testing.T) {
 				apiServer:         time.Date(2026, 11, 26, 11, 0, 0, 0, time.UTC),
 				controllerManager: time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC),
 			},
-			defaults: chartDefaults(t),
-			issuers:  []string{defaultURL},
+			etcdCATime: time.Date(2026, 11, 26, 9, 0, 0, 0, time.UTC),
+			defaults:   chartDefaults(t),
+			issuers:    []string{defaultURL},
 		}).deployments() {
 			objects = append(objects, d)
 		}
@@ -218,7 +219,10 @@ func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing
 				t.Errorf("%s's %s has no memory limit", d.Name, c.Name)
 			}
 			want := []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: strconv.FormatInt(limit.Value()/10*9, 10)}}
-			if !slices.Equal(c.Env, want) {
+			if c.Name == apiServer {
+				want = append(want, corev1.EnvVar{Name: "ETCD_CA_TIME", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['lodia.io/etcd-ca-time']"}}})
+			}
+			if !equality.Semantic.DeepEqual(c.Env, want) {
 				t.Errorf("%s's %s runs with %v, want %v", d.Name, c.Name, c.Env, want)
 			}
 		}

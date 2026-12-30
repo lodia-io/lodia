@@ -740,7 +740,7 @@ func secretTable(cp string) []secretRow {
 		{cp + "-apiserver-kubelet-client", corev1.SecretTypeTLS, tls, false},
 		{cp + "-front-proxy-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey}, false},
 		{cp + "-front-proxy-client", corev1.SecretTypeTLS, tls, false},
-		{cp + "-etcd-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey}, false},
+		{cp + "-etcd-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey, contract.RestartTimeKey}, false},
 		{cp + "-apiserver-etcd-client", corev1.SecretTypeTLS, tls, false},
 		{cp + "-konnectivity-server", corev1.SecretTypeTLS, tls, false},
 		{cp + "-konnectivity-kubeconfig", corev1.SecretTypeOpaque, files, false},

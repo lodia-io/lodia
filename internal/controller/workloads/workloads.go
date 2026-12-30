@@ -539,6 +539,7 @@ func (p *Parts) deployments(cp *lodiav1alpha1.ControlPlane, in *inputs, plan *is
 		hashes:       restartHashes(cp.Name, files.hashed),
 		restarts:     restarts(cp, in.deployments, in.issuers.now),
 		restartTimes: in.restartTimes(),
+		etcdCATime:   in.certificates.RestartTimes[lodiav1alpha1.EtcdCASecret],
 		defaults:     p.Resources,
 		issuers:      plan.render,
 		held:         !released,
@@ -1413,7 +1414,7 @@ func deletePodDisruptionBudgets(ctx context.Context, cp *lodiav1alpha1.ControlPl
 
 // repairs are the annotations of a pod template that restart a component on a held tenant and past a refused write, too
 // (docs/decisions/upgrades-and-maintenance-windows.md).
-var repairs = []string{lodiav1alpha1.MemberRestoreDetectionTimeAnnotation, lodiav1alpha1.RestartTimeAnnotation}
+var repairs = []string{lodiav1alpha1.MemberRestoreDetectionTimeAnnotation, lodiav1alpha1.RestartTimeAnnotation, etcdCATimeAnnotation}
 
 // repairing patches those annotations alone: an apply of a part of the object would remove its other fields.
 func repairing(render *appsv1.Deployment) func(client.Object) ([]byte, error) {

@@ -71,6 +71,7 @@ const (
 	etcdGone = 10 * time.Second
 
 	restartHashAnnotation = "lodia.io/restart-hash"
+	etcdCATimeAnnotation  = "lodia.io/etcd-ca-time"
 	signerSocket          = "/run/signer/signer.sock"
 	konnectivitySocket    = "/run/konnectivity/konnectivity-server.socket"
 	waitVolume            = "lodia-exec"
@@ -426,7 +427,9 @@ type rendering struct {
 	// restarts are by component the time of the etcd member's restore that it restarts for, and restartTimes that of its Secrets.
 	restarts     map[string]string
 	restartTimes map[string]time.Time
-	defaults     map[string]lodiav1alpha1.Resources
+	// etcdCATime is the time of <cp>-etcd-ca itself, also where that goes back with a copy: an API server waits until it has a file of it or a later one.
+	etcdCATime time.Time
+	defaults   map[string]lodiav1alpha1.Resources
 	// issuers begin with the one that signs.
 	issuers []string
 	// held keeps the controller manager at 0 replicas until a restore is released.
@@ -640,12 +643,17 @@ func (r rendering) apiServer() *appsv1.Deployment {
 	if name := admissionConfig(cp); name != "" {
 		volumes = append(volumes, configMapVolume("admission-config", cp.Name+"-"+name))
 	}
-	return r.deployment(apiServer, replicas, r.waitingFirst(corev1.PodSpec{
+	d := r.deployment(apiServer, replicas, r.waitingFirst(corev1.PodSpec{
 		InitContainers:                sidecars,
 		Containers:                    []corev1.Container{container},
 		Volumes:                       volumes,
 		TerminationGracePeriodSeconds: new(int64((shutdownDelay + requestTimeout + konnectivityGrace + 5*time.Second) / time.Second)),
 	}, "wait-etcd"))
+	// By an annotation, since a held tenant gets no other change of its pods (repairs).
+	d.Spec.Template.Annotations[etcdCATimeAnnotation] = annotated(metav1.NewTime(r.etcdCATime))
+	api := &d.Spec.Template.Spec.Containers[0]
+	api.Env = append(api.Env, corev1.EnvVar{Name: contract.EtcdCATimeEnv, ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['" + etcdCATimeAnnotation + "']"}}})
+	return d
 }
 
 func (r rendering) gate() corev1.Container {
