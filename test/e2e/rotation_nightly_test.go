@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/distribution/reference"
+	clientv3 "go.etcd.io/etcd/client/v3"
 	appsv1 "k8s.io/api/apps/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -44,6 +45,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/encryptionkeys"
 )
 
 const (
@@ -105,12 +107,15 @@ func TestCARotations(t *testing.T) {
 		serviceAccountKey *lodiav1alpha1.CredentialRotation
 		ofOldKey          string
 
+		encryptionKey *lodiav1alpha1.CredentialRotation
+		oldKey        string
+
 		revocation *lodiav1alpha1.CredentialRotation
 		kubelets   []*rest.Config
 		rejoined   time.Time
 	)
 	key := client.ObjectKey{Namespace: rotationTenant, Name: controlPlane}
-	f := features.New("a rotation of the client CA, of the request CA and of the cluster CA, one after another, and one of the client CA with Revoke and a grace and one of the ServiceAccount key beside them, on kind, under two nodes, a workload and an exec").
+	f := features.New("a rotation of the client CA, of the request CA and of the cluster CA, one after another, and one of the client CA with Revoke and a grace and one of the ServiceAccount key and one of the encryption key beside them, on kind, under two nodes, a workload and an exec").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
 			createTenant(ctx, t, k8s, key, rotationClass)
@@ -260,6 +265,13 @@ func TestCARotations(t *testing.T) {
 			rotationReads(ctx, t, k8s, serviceAccountKey, lodiav1alpha1.ReasonPreparing, time.Minute)
 			return ctx
 		}).
+		Assess("a CredentialRotation of the encryption key with no grace is Completing, and goes on beside the next one", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			oldKey = encryptsWith(ctx, t, k8s, key)
+			create(ctx, t, person.client, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: metav1.NamespaceDefault, Name: "of-the-old-key"}})
+			encryptionKey = createRotation(ctx, t, k8s, key, "encryption-key", lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialEncryptionKey, GracePeriodSeconds: new(int64)})
+			rotationReads(ctx, t, k8s, encryptionKey, lodiav1alpha1.ReasonCompleting, time.Minute)
+			return ctx
+		}).
 		Assess("a CredentialRotation of the cluster CA is Completed: through it and that of the request CA both nodes stayed Ready and the pod lost no request, the tunnel carries logs, and a kubeconfig from before still works", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			for i := range loops {
 				loops[i].api = kubernetes.NewForConfigOrDie(person.cfg)
@@ -276,6 +288,29 @@ func TestCARotations(t *testing.T) {
 			after, logs := readLoopsPast(ctx, t, clusterCompleted, loops)
 			checkLoops(t, loops, before, after, logs)
 			logsComeThroughTheTunnel(ctx, t, person, web)
+			return ctx
+		}).
+		Assess("the rotation of the encryption key is Completed: every Secret in etcd is on the new key, and the API server reads each", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			rotationReads(ctx, t, k8s, encryptionKey, lodiav1alpha1.ReasonCompleted, 10*time.Minute)
+			newKey := encryptsWith(ctx, t, k8s, key)
+			if newKey == oldKey {
+				t.Errorf("key %s encrypts as before the rotation", oldKey)
+			}
+			etcd, hangUp := dialEtcd(ctx, t, cfg, k8s, key)
+			defer hangUp()
+			stored, err := etcd.Get(ctx, "/registry/secrets/", clientv3.WithPrefix())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, kv := range stored.Kvs {
+				if on := encryptionkeys.Of(kv.Value); on != newKey {
+					t.Errorf("%s is on %s, want %s", kv.Key, on, newKey)
+				}
+				namespace, name, _ := strings.Cut(strings.TrimPrefix(string(kv.Key), "/registry/secrets/"), "/")
+				if err := person.client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &corev1.Secret{}); client.IgnoreNotFound(err) != nil {
+					t.Errorf("Secret %s/%s is answered %v", namespace, name, err)
+				}
+			}
 			return ctx
 		}).
 		Assess("whoever trusts what Lodia hands out now refuses the API server's certificate from before, and whoever trusts the old cluster CA accepts the new one", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -391,6 +426,20 @@ func logsComeThroughTheTunnel(ctx context.Context, t *testing.T, access *tenantA
 		}
 		return nil
 	})
+}
+
+func encryptsWith(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey) string {
+	t.Helper()
+	secret := &corev1.Secret{}
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: lodiav1alpha1.EncryptionConfigSecret.Name(key.Name)}, secret); err != nil {
+		t.Fatal(err)
+	}
+	providers, ok := encryptionkeys.Read(secret.Data[lodiav1alpha1.EncryptionConfigKey])
+	if !ok {
+		t.Fatalf("Secret %s holds no file of encryption keys", secret.Name)
+	}
+	_, name := encryptionkeys.Name(providers[0])
+	return name
 }
 
 func servingChain(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey) []*x509.Certificate {
