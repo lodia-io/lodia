@@ -36,7 +36,7 @@ type Part struct {
 	// LeafLifetime is the kubelet signer's and the request CA's as well.
 	LeafLifetime time.Duration
 	CALifetime   time.Duration
-	// SignerPropagation is how long a change of the client CA bundle may take to reach every API server: the kubelet's update of the mounted file, and the reload.
+	// SignerPropagation is how long a change of a Secret may take to reach every API server: the kubelet's update of the mounted file, and the reload.
 	// A new signer waits that long before it signs (docs/decisions/a-new-ca-signs-at-once.md).
 	SignerPropagation time.Duration
 	// PolicyGrace is how much younger than the admission policy and its binding an object has to be: each API server enforces them only once it has loaded them.
@@ -99,9 +99,8 @@ func (r *Part) Wait(ctx context.Context, cp *lodiav1alpha1.ControlPlane) error {
 }
 
 var trustedBy = map[string]string{
-	frontProxyCA: "the tenant's aggregated API servers trust the old one",
-	etcdCA:       "the members of etcd trust only the old one",
-	tunnelCA:     "apiserver-proxy on every node presents a certificate of the old one",
+	etcdCA:   "the members of etcd trust only the old one",
+	tunnelCA: "apiserver-proxy on every node presents a certificate of the old one",
 }
 
 func (t *tenant) missingCAMessage() string {

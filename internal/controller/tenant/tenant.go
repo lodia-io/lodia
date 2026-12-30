@@ -62,7 +62,7 @@ type Reconciler struct {
 	Clock   clock.PassiveClock
 	// ApplyPeriod brings the next pass where no event does: for what changes inside the tenant, and for a Secret that is missing or not this ControlPlane's.
 	ApplyPeriod time.Duration
-	// SignerPropagation is how long a change of the client CA bundle may take to reach every API server, as pki.Part has it.
+	// SignerPropagation is how long a change of a bundle may take to reach every API server, as pki.Part has it.
 	SignerPropagation time.Duration
 	ExecImage         string
 	// Revision is the running operator's.
@@ -100,7 +100,7 @@ func tenantReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 			Scheduler:         lodiav1alpha1.ComponentStatus{Version: components.Scheduler.Version},
 		}
 	}
-	// It only wakes: a member restored from an old snapshot has lost what Tenant wrote last, and may have brought an old client-ca-file back.
+	// It only wakes: a member restored from an old snapshot has lost what Tenant wrote last, and may have brought old copies of the CAs back.
 	c.Status.MemberRestore.CompletionTime = cp.Status.MemberRestore.CompletionTime.DeepCopy()
 	c.Status.Endpoint = cp.Status.Endpoint
 	if addons := cp.Status.Addons; addons != nil {
@@ -176,7 +176,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 		}
 		return ctrl.Result{RequeueAfter: r.ApplyPeriod}, nil
 	}
-	trust, err := r.clientTrust(ctx, cp)
+	trust, err := r.trust(ctx, cp)
 	if err != nil {
 		return ctrl.Result{}, err
 	}

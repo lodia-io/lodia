@@ -322,15 +322,12 @@ const (
 	holdFirst = ": first set spec.health.holdControllerManager to false, then see " + joinAgain
 )
 
-// tenantFollows says whether the tenant has lost the trust that the bundle has lost, which Tenant reports
+// tenantFollows says whether the tenant's own copy of the bundle holds what the bundle holds, which Tenant reports
 // (docs/decisions/trust-ends-with-a-restart.md).
+// Tenant reports the later time of two bundles, and each new one is later than all before it.
 func (t *tenant) tenantFollows(bundle *corev1.Secret) bool {
 	addons := t.cp.Status.Addons
-	return addons != nil && follows(addons.TrustTime, bundle)
-}
-
-func follows(reported *metav1.Time, bundle *corev1.Secret) bool {
-	return reported != nil && bundle != nil && reported.Time.Equal(contract.RestartTime(bundle.Annotations))
+	return addons != nil && addons.TrustTime != nil && bundle != nil && !addons.TrustTime.Time.Before(contract.RestartTime(bundle.Annotations))
 }
 
 // rotationEnd cannot say which of its two steps is left: PKI reads Tenant's report alone, which comes after both.

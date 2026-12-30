@@ -241,9 +241,7 @@ func (r *Part) clientLeaf(t *tenant, stored *certs.Certificate, p certs.Profile)
 	case t.signerWithoutBundle && !signedBy(stored.Cert, ca.Cert) && t.now.Before(stored.Cert.NotAfter):
 		// No API server is told of ca before somebody puts the bundle back, and the runbook does that with the stored one.
 		return stored, nil
-	case !t.client.signs(t.told().client, come(taken, t.now), t.now) && slices.ContainsFunc(t.client.replaced, func(root *x509.Certificate) bool {
-		return certs.Verify(stored.Cert, root, t.now, stored.Links...) == nil
-	}):
+	case t.client.stays(stored, t.told().client, come(taken, t.now), t.now):
 		t.wakeAt(taken)
 		return stored, nil
 	}

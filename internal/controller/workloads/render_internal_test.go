@@ -386,7 +386,7 @@ func TestKonnectivityServerEitherReloadsItsCertificateOrRestartsForIt(t *testing
 				t.Errorf("%s pinned to %q runs %s with %s: %t, want %t", minor, pin, server.Image, flag, told, want)
 			}
 			issued := time.Date(2026, 11, 26, 11, 0, 0, 0, time.UTC)
-			renewed := map[lodiav1alpha1.Secret]time.Time{lodiav1alpha1.ClientCASecret: issued, lodiav1alpha1.EtcdCASecret: issued, lodiav1alpha1.CABundleSecret: issued, lodiav1alpha1.APIServerServingSecret: issued, lodiav1alpha1.KonnectivityServerSecret: issued.Add(time.Hour)}
+			renewed := map[lodiav1alpha1.Secret]time.Time{lodiav1alpha1.ClientCASecret: issued, lodiav1alpha1.FrontProxyCASecret: issued, lodiav1alpha1.EtcdCASecret: issued, lodiav1alpha1.CABundleSecret: issued, lodiav1alpha1.APIServerServingSecret: issued, lodiav1alpha1.KonnectivityServerSecret: issued.Add(time.Hour)}
 			in := &inputs{images: images, certificates: &pki.Answer{RestartTimes: renewed}}
 			if rolls := in.restartTimes()[apiServer].After(issued); rolls == want {
 				t.Errorf("a renewal of its certificate rolls the API server of %s pinned to %q: %t", minor, pin, rolls)
@@ -410,7 +410,7 @@ func TestACertificateOfAClusterCAWithoutALinkRestartsTheAPIServerAndTheScheduler
 			want[scheduler] = stamped
 		}
 		in := &inputs{images: images, certificates: &pki.Answer{RestartTimes: map[lodiav1alpha1.Secret]time.Time{
-			lodiav1alpha1.ClientCASecret: issued, lodiav1alpha1.EtcdCASecret: issued, lodiav1alpha1.CABundleSecret: issued,
+			lodiav1alpha1.ClientCASecret: issued, lodiav1alpha1.FrontProxyCASecret: issued, lodiav1alpha1.EtcdCASecret: issued, lodiav1alpha1.CABundleSecret: issued,
 			lodiav1alpha1.KonnectivityServerSecret: issued, lodiav1alpha1.APIServerServingSecret: stamped,
 		}}}
 		got := in.restartTimes()

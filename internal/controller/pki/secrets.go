@@ -61,10 +61,7 @@ type caBundle struct {
 
 // caBundles are those of the CAs without a record.
 func caBundles(cp *lodiav1alpha1.ControlPlane) []caBundle {
-	bundles := []caBundle{
-		{frontProxyCA, lodiav1alpha1.FrontProxyCASecret},
-		{etcdCA, lodiav1alpha1.EtcdCASecret},
-	}
+	bundles := []caBundle{{etcdCA, lodiav1alpha1.EtcdCASecret}}
 	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
 		bundles = append(bundles, caBundle{tunnelCA, lodiav1alpha1.TunnelCASecret})
 	}
@@ -82,8 +79,9 @@ var written = []lodiav1alpha1.Secret{
 
 // timed are the Secrets that carry a time for which a component restarts
 // (docs/decisions/trust-ends-with-a-restart.md).
-// The client CA bundle gets a new one as reduces says, the API server's certificate where a CA without a link signs it, and each other with every change.
-var timed = []lodiav1alpha1.Secret{lodiav1alpha1.ClientCASecret, lodiav1alpha1.EtcdCASecret, lodiav1alpha1.CABundleSecret, lodiav1alpha1.APIServerServingSecret, lodiav1alpha1.KonnectivityServerSecret}
+// The client CA bundle gets a new one as reduces says, and that of the front proxy as restarts does.
+// The API server's certificate gets one where a CA without a link signs it, and each other with every change.
+var timed = []lodiav1alpha1.Secret{lodiav1alpha1.ClientCASecret, lodiav1alpha1.FrontProxyCASecret, lodiav1alpha1.EtcdCASecret, lodiav1alpha1.CABundleSecret, lodiav1alpha1.APIServerServingSecret, lodiav1alpha1.KonnectivityServerSecret}
 
 func names(gateway bool) []string {
 	names := []string{"cakey-cluster", string(contract.ClientCAKeySecret), "cakey-front-proxy", "cakey-etcd", "cakey-kubeconfig-requests"}
@@ -149,7 +147,9 @@ type tenant struct {
 	// The queues are the objects of the three CAs, cluster and client are the records after the run, and signers is the kubelet signer's Secret.
 	clusterQueue, clientQueue, requestQueue queue
 	cluster, client                         record
-	signers                                 signers
+	// internal are the records of internalCAs after the run.
+	internal map[string]record
+	signers  signers
 	// With signerLost no signer can sign, and promotion is when the next one does, if the run knows it.
 	signerLost bool
 	promotion  time.Time
@@ -168,7 +168,7 @@ type foreign struct {
 }
 
 func newTenant(cp *lodiav1alpha1.ControlPlane, now time.Time) *tenant {
-	t := &tenant{cp: cp, backup: &lodiav1alpha1.Backup{}, labelled: map[string]version{}, existing: map[string]*corev1.Secret{}, generations: map[int]bool{}, now: now, cas: map[string]*certs.Certificate{}}
+	t := &tenant{cp: cp, backup: &lodiav1alpha1.Backup{}, labelled: map[string]version{}, existing: map[string]*corev1.Secret{}, generations: map[int]bool{}, now: now, cas: map[string]*certs.Certificate{}, internal: map[string]record{}}
 	e := cp.Status.Endpoint
 	t.apiServerHost, t.konnectivityHost = e.APIServer.Host, e.Konnectivity.Host
 	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
@@ -367,12 +367,17 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 	if err := r.clientCA(ctx, t); err != nil {
 		return err
 	}
+	for _, c := range t.internalCAs() {
+		if err := r.internalCA(ctx, t, c); err != nil {
+			return err
+		}
+	}
 	for _, ca := range caBundles(t.cp) {
 		if err := r.ca(ctx, t, ca.ca, ca.bundle); err != nil {
 			return err
 		}
 	}
-	frontProxy, etcd, tunnel := t.cas[frontProxyCA], t.cas[etcdCA], t.cas[tunnelCA]
+	etcd, tunnel := t.cas[etcdCA], t.cas[tunnelCA]
 
 	if t.cluster.own != nil {
 		if err := r.bundle(ctx, t, t.secret(lodiav1alpha1.CABundleSecret), t.cluster.trusted()...); err != nil {
@@ -401,11 +406,14 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 		}
 	}
 
-	if frontProxy != nil {
-		if err := r.bundle(ctx, t, t.secret(lodiav1alpha1.FrontProxyCASecret), frontProxy.Cert); err != nil {
+	for _, c := range t.internalCAs() {
+		if t.internal[c.name].own == nil {
+			continue
+		}
+		if err := r.internalBundle(ctx, t, c); err != nil {
 			return err
 		}
-		if err := r.tls(ctx, t, t.secret(lodiav1alpha1.FrontProxyClientSecret), frontProxy, certs.Profile{CommonName: contract.FrontProxyClientCommonName, Usages: clientAuth}, r.LeafLifetime); err != nil {
+		if err := r.internalPair(ctx, t, c); err != nil {
 			return err
 		}
 	}

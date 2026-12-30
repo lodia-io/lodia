@@ -9,8 +9,6 @@ import (
 	"encoding/pem"
 	"fmt"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -288,7 +286,7 @@ func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
 			append([]string{"dev-apiserver-serving", "dev-apiserver-kubelet-client", "dev-konnectivity-server"}, kubeconfigs...)},
 		{"client", "dev-cakey-client", "dev-client-ca", "", false,
 			append([]string{"dev-kubelet-signer", "dev-cakey-kubeconfig-requests"}, kubeconfigs...)},
-		{"front-proxy", "dev-cakey-front-proxy", "dev-front-proxy-ca", "the tenant's aggregated API servers trust the old one", false, []string{"dev-front-proxy-client"}},
+		{"front-proxy", "dev-cakey-front-proxy", "dev-front-proxy-ca", "", false, []string{"dev-front-proxy-client"}},
 		{"etcd", "dev-cakey-etcd", "dev-etcd-ca", "the members of etcd trust only the old one", false, append([]string{"dev-apiserver-etcd-client"}, generations...)},
 		{"tunnel", "dev-cakey-tunnel", "dev-tunnel-ca", "apiserver-proxy on every node presents a certificate of the old one", true, []string{"dev-tunnel-client"}},
 		{"dev-sa-keys", "dev-sa-keys", "", "", false, nil},
@@ -326,7 +324,7 @@ func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
 						message, way = clusterCALost+"not replaced before "+stampOf(parseTLS(t, issued["dev-apiserver-serving"]).Cert.NotAfter.Add(-15*time.Minute))+seeRunbook, ""
 					case "client":
 						message += "; put the newest copy of dev-cakey-client back, or create a CredentialRotation of the client CA, which replaces it"
-					default:
+					case "etcd", "tunnel":
 						message += fmt.Sprintf("; %s and %s are gone, and Lodia makes no new CA beside etcd's certificates of generation 2, since %s: restore %s from a copy", row.key, row.bundle, row.trustedBy, row.key)
 					}
 				}
@@ -498,7 +496,7 @@ func TestNoCAIsCreatedBesideAnEtcdGenerationBeingDeleted(t *testing.T) {
 	all := "missing or unreadable CA key: cluster, client, front-proxy, etcd, tunnel; restore it, nothing it signs is written" +
 		replaceClusterCA + "at once, since dev-apiserver-serving is lost or has ended, too" + seeRunbook +
 		"; put the newest copy of dev-cakey-client back, or create a CredentialRotation of the client CA, which replaces it" +
-		clause("dev-cakey-front-proxy", "dev-front-proxy-ca", "the tenant's aggregated API servers trust the old one") + etcd +
+		etcd +
 		clause("dev-cakey-tunnel", "dev-tunnel-ca", "apiserver-proxy on every node presents a certificate of the old one")
 	keys := "; missing or unreadable: dev-sa-keys, dev-encryption-config; restore it: Lodia makes no other key in its place"
 	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != all+keys {
@@ -593,53 +591,6 @@ func TestACAIsCreatedOnceTheEtcdGenerationsAreGoneToo(t *testing.T) {
 				t.Error("etcd generation 1 is not under the etcd CA kept")
 			}
 		})
-	}
-}
-
-func TestAHandWrittenCAIsTakenInPlaceOfALostOne(t *testing.T) {
-	for _, build := range []string{"libressl", "openssl3"} {
-		for _, restore := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, restored %t", build, restore), func(t *testing.T) {
-				data := map[string][]byte{}
-				for key, file := range map[string]string{lodiav1alpha1.TLSCertKey: ".crt", lodiav1alpha1.TLSPrivateKeyKey: ".key"} {
-					content, err := os.ReadFile(filepath.Join("testdata", build+"-ca"+file))
-					if err != nil {
-						t.Fatal(err)
-					}
-					data[key] = content
-				}
-				key := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-cakey-front-proxy"}, Type: corev1.SecretTypeTLS, Data: data}
-				own := parseTLS(t, key).Cert
-				now := clocktesting.NewFakePassiveClock(own.NotBefore.Add(time.Hour))
-				r := newReconciler(time.Hour)
-				r.Clock = now
-				cp := lostCATenant(t, fmt.Sprintf("pki-hand-%s-%t", build, restore), false, restore, r)
-				generation := map[string]string{}
-				for name, s := range secretsOf(t, cp) {
-					if etcdGeneration(name) > 0 {
-						generation[name] = s.ResourceVersion
-					}
-				}
-				if restore {
-					deleteSecrets(t, cp, "dev-cakey-front-proxy", "dev-front-proxy-ca")
-				}
-				putBack(t, cp, key)
-				reconcileOnce(t, r, cp)
-				expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
-				secrets := secretsOf(t, cp)
-				if !bytes.Equal(secrets["dev-front-proxy-ca"].Data[lodiav1alpha1.CACertKey], mustBundle(t, own)) {
-					t.Error("dev-front-proxy-ca does not hold the hand-written CA alone")
-				}
-				if err := certs.Verify(leafOf(t, secrets["dev-front-proxy-client"]).Cert, own, now.Now()); err != nil {
-					t.Errorf("dev-front-proxy-client is not under the hand-written CA: %v", err)
-				}
-				for name, version := range generation {
-					if secrets[name] == nil || secrets[name].ResourceVersion != version {
-						t.Errorf("%s was written under the hand-written CA of the front proxy", name)
-					}
-				}
-			})
-		}
 	}
 }
 

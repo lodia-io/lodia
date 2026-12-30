@@ -609,8 +609,7 @@ func TestALostKubeletSignerAndBundleAreCAMissing(t *testing.T) {
 		cp, r := beside(t, "signer-lost-front-proxy")
 		deleteSecrets(t, cp, "dev-kubelet-signer", "dev-client-ca", "dev-cakey-front-proxy", "dev-front-proxy-ca")
 		reconcileOnce(t, r, cp)
-		frontProxy := "; dev-cakey-front-proxy and dev-front-proxy-ca are gone, and Lodia makes no new CA beside etcd's certificates of generation 2, since the tenant's aggregated API servers trust the old one: restore dev-cakey-front-proxy from a copy"
-		expectLost(t, cp, "missing or unreadable CA key: front-proxy, kubelet-signer; restore it, nothing it signs is written"+frontProxy+"; "+clause)
+		expectLost(t, cp, "missing or unreadable CA key: front-proxy, kubelet-signer; restore it, nothing it signs is written; "+clause)
 	})
 
 	t.Run("every generation gone too", func(t *testing.T) {

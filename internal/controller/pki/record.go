@@ -125,17 +125,26 @@ func (rec *record) lower(grace *int64) {
 // beside is the record as it counts beside what is told.
 // The first write names every CA that is told, so an older one that is told and not named has been dropped, whatever the clock of this operator says.
 func (rec record) beside(told set) record {
+	return rec.counted(told, !rec.outdated(told))
+}
+
+// counted is beside for a caller that knows whether an old CA is gone, as against has it.
+func (rec record) counted(told set, gone bool) record {
 	if rec.own == nil {
 		return record{}
 	}
-	unnamed := told.only(func(c *x509.Certificate) bool { return !rec.replaced.has(c) }).youngerThan(rec.own.Cert)
-	counted := rec.against(told, !unnamed)
-	if counted.own == nil || unnamed {
+	counted := rec.against(told, gone)
+	if counted.own == nil || rec.outdated(told) {
 		// A copy from before the rotation under way says nothing of it.
 		return record{authority: counted}
 	}
 	rec.authority = counted
 	return rec
+}
+
+// outdated says that somebody is told of a CA that came after this record.
+func (rec record) outdated(told set) bool {
+	return rec.own != nil && told.only(func(c *x509.Certificate) bool { return !rec.replaced.has(c) }).youngerThan(rec.own.Cert)
 }
 
 // begin is the first write of a rotation.
@@ -146,6 +155,19 @@ func (rec record) begin(w wish, told set, issue func(there set) (*certs.Certific
 	}
 	rotated, err := rec.rotate(next, told)
 	return record{authority: rotated, uids: w.uids, grace: w.grace, revoke: w.revoke}, err
+}
+
+// stays says whether a stored certificate of an old CA goes on, since the new one may not sign yet.
+func (rec record) stays(stored *certs.Certificate, told set, taken bool, now time.Time) bool {
+	return !rec.signs(told, taken, now) && slices.ContainsFunc(rec.replaced, func(root *x509.Certificate) bool {
+		return certs.Verify(stored.Cert, root, now, stored.Links...) == nil
+	})
+}
+
+// alone is the first write before the first Etcd: nobody has been told of a CA yet, so nothing stands before the new one.
+func (rec record) alone(w wish, told set, issue func(there set) (*certs.Certificate, error)) (record, error) {
+	next, err := issue(rec.trusted().with(told...))
+	return record{authority: authority{own: next}, uids: w.uids}, err
 }
 
 // clientFacts are what the pass has found beside the record of the client CA.
