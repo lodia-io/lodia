@@ -325,6 +325,18 @@ func TestARotationOfTheInternalCAsWaitsForAnAPIServerWhoseKubeletIsLate(t *testi
 	w.expectRefused()
 }
 
+func TestTheOldFrontProxyCAWithALinkLeavesWithoutAWait(t *testing.T) {
+	w := newInternalWorld(t, "internal-front-proxy-at-once", 1)
+	before := certificatesIn(t, w.cp, "dev-front-proxy-ca", lodiav1alpha1.CACertKey)
+	newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
+	for range 3 {
+		reconcileOnce(t, w.r, w.cp)
+	}
+	if after := certificatesIn(t, w.cp, "dev-front-proxy-ca", lodiav1alpha1.CACertKey); len(after) != 1 || after[0].Equal(before[0]) {
+		t.Errorf("after three runs in one moment the bundle holds %v, want a new CA alone", subjects(after))
+	}
+}
+
 func TestARotationReplacesTheInternalCAsWhateverOfThemIsLost(t *testing.T) {
 	type world = *internalWorld
 	lose := func(names ...string) func(world, map[string]*corev1.Secret) {

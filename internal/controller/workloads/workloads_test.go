@@ -416,7 +416,7 @@ func TestOnlyASecretThatIsReadAtAStartRollsItsComponent(t *testing.T) {
 		}
 	}
 
-	for ca, component := range map[string]string{"cluster": "kube-controller-manager", "etcd": "kube-apiserver"} {
+	for ca, component := range map[string]string{"cluster": "kube-controller-manager", "etcd": "kube-apiserver", "front-proxy": "kube-apiserver"} {
 		before := generationsOf(t, cp)
 		replaceCA(t, cp, ca)
 		testenv.Eventually(t, func() error {
