@@ -55,7 +55,7 @@ func TestTheTunnelsNamesAndCABelongToGatewayModeOnly(t *testing.T) {
 		if want, got := slices.Concat(names(false), tunnel), names(true); !slices.Equal(want, got) {
 			t.Errorf("%s has the names %v, gateway %v: they differ by more than the tunnel's", mode, names(false), got)
 		}
-		if cas := internalNames(cp); !slices.Equal(cas, []string{frontProxyCA, etcdCA}) {
+		if cas := internalNames(cp); !slices.Equal(cas, []string{etcdCA, frontProxyCA}) {
 			t.Errorf("%s has the internal CAs %v", mode, cas)
 		}
 		other := &tenant{cp: cp}
@@ -65,7 +65,7 @@ func TestTheTunnelsNamesAndCABelongToGatewayModeOnly(t *testing.T) {
 			}
 		}
 	}
-	if cas := internalNames(gatewayControlPlane()); !slices.Equal(cas, []string{frontProxyCA, etcdCA, tunnelCA}) {
+	if cas := internalNames(gatewayControlPlane()); !slices.Equal(cas, []string{etcdCA, tunnelCA, frontProxyCA}) {
 		t.Errorf("gateway has the internal CAs %v", cas)
 	}
 	own := &tenant{cp: gatewayControlPlane()}

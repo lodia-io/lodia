@@ -65,6 +65,9 @@ func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.Crede
 	if t.clusterQueue, err = r.readQueue(ctx, t, t.clusterRecord(), lodiav1alpha1.RotationCredentialClusterCA, objects); err != nil {
 		return nil, err
 	}
+	if t.internalQueue, err = r.readQueue(ctx, t, r.internalStates(t).names(), lodiav1alpha1.RotationCredentialInternalCAs, objects); err != nil {
+		return nil, err
+	}
 	if t.clientQueue, err = r.readQueue(ctx, t, t.clientRecord(), lodiav1alpha1.RotationCredentialClientCA, objects); err != nil {
 		return nil, err
 	}
@@ -83,7 +86,7 @@ func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.Crede
 	}
 	answer := t.answer(t.certificatesReady())
 	answer.notAfter = t.notAfter()
-	return answer, errors.Join(t.writeErr, r.reportQueue(ctx, t, &t.clusterQueue, r.clusterStands(t)), r.reportQueue(ctx, t, &t.clientQueue, r.clientStands(t)), r.reportQueue(ctx, t, &t.requestQueue, r.requestStands(t)))
+	return answer, errors.Join(t.writeErr, r.reportQueue(ctx, t, &t.clusterQueue, r.clusterStands(t)), r.reportQueue(ctx, t, &t.internalQueue, r.internalStands(t, r.internalStates(t))), r.reportQueue(ctx, t, &t.clientQueue, r.clientStands(t)), r.reportQueue(ctx, t, &t.requestQueue, r.requestStands(t)))
 }
 
 // Wait tells the rotations of a ControlPlane that is paused or being deleted, for which there is no answer.
@@ -106,13 +109,22 @@ func (t *tenant) missingCAMessage() string {
 	var message strings.Builder
 	message.WriteString("missing or unreadable CA key: " + strings.Join(missing, ", "))
 	if !slices.Equal(missing, []string{clusterCA}) {
-		message.WriteString("; restore it, nothing it signs is written")
+		message.WriteString("; nothing it signs is written")
 	}
 	if slices.Contains(t.missingCAs, clusterCA) {
 		message.WriteString("; put the newest copy of " + t.name("cakey-"+clusterCA) + " back, or create a CredentialRotation of the cluster CA" + t.clusterCost() + ", see " + lostKeys)
 	}
 	if slices.Contains(t.missingCAs, clientCA) {
 		message.WriteString("; put the newest copy of " + t.secret(contract.ClientCAKeySecret) + " back, or create a CredentialRotation of the client CA, which replaces it")
+	}
+	var internal []string
+	for _, ca := range t.missingCAs {
+		if ca != clusterCA && ca != clientCA {
+			internal = append(internal, t.name("cakey-"+ca))
+		}
+	}
+	if len(internal) > 0 {
+		message.WriteString("; put the newest copy of " + strings.Join(internal, ", ") + " back, or create a CredentialRotation of the internal CAs, which replaces them")
 	}
 	if t.signerWithoutBundle {
 		bundle := t.secret(lodiav1alpha1.ClientCASecret)

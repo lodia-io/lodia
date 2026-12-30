@@ -37,7 +37,7 @@ The minutes are the whole job's.
 | `e2e-restore` | `nightly-restore`, 22 | `TestOneMemberRestoredThroughDeltas` | A lone etcd member that loses its volume comes back from its snapshots, and the tenant shows nothing that was lost. When a delta is missing from the bucket, `BackupReady` turns `False`, and `True` again after a `Backup`. |
 | `e2e-restore` | `nightly-full-etcd`, 15 | `TestAFullEtcdTakesWritesAgain` | `Ready` names a full etcd, and Lodia frees and saves it after a deletion. |
 | `e2e-last-release` | `nightly-last-release`, 15 | `TestUpgradeFromTheLastRelease` | A highly available tenant of the last release moves to the tested one, stays `Ready` and loses no request. |
-| `e2e-rotation` | `nightly-rotation`, 80 | `TestCARotations` | Nodes stay `Ready` and a pod loses no request through a rotation of each CA. Old kubeconfigs and [the runbook's](../../docs/runbooks/ca-key.md#when-the-operator-is-down) end with the client's and request's. Only rejoined nodes outlive a `Revoke`. |
+| `e2e-rotation` | `nightly-rotation`, 95 | `TestCARotations` | Each CA's rotation keeps nodes `Ready` and, but for the internal CAs', a pod's requests. What the old one signed is refused, [the runbook's](../../docs/runbooks/ca-key.md#when-the-operator-is-down) kubeconfig too. Only rejoined nodes outlive a `Revoke`. |
 
 A step's name says what it proves: `grep 'Assess(' test/e2e/gate_test.go` lists the first test's.
 

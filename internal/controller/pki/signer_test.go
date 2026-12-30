@@ -483,7 +483,7 @@ func backdate(t *testing.T, cp *lodiav1alpha1.ControlPlane, by time.Duration) {
 
 func TestALostKubeletSignerAndBundleAreCAMissing(t *testing.T) {
 	const clause = "dev-kubelet-signer holds no usable signer, and dev-client-ca is gone or holds no certificate: restore dev-client-ca, see https://docs.lodia.io/runbooks/ca-key/"
-	const signerAlone = "missing or unreadable CA key: kubelet-signer; restore it, nothing it signs is written; " + clause
+	const signerAlone = "missing or unreadable CA key: kubelet-signer; nothing it signs is written; " + clause
 	beside := func(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane, *pki.Part) {
 		t.Helper()
 		r := newReconciler(time.Hour)
@@ -609,7 +609,7 @@ func TestALostKubeletSignerAndBundleAreCAMissing(t *testing.T) {
 		cp, r := beside(t, "signer-lost-front-proxy")
 		deleteSecrets(t, cp, "dev-kubelet-signer", "dev-client-ca", "dev-cakey-front-proxy", "dev-front-proxy-ca")
 		reconcileOnce(t, r, cp)
-		expectLost(t, cp, "missing or unreadable CA key: front-proxy, kubelet-signer; restore it, nothing it signs is written; "+clause)
+		expectLost(t, cp, "missing or unreadable CA key: front-proxy, kubelet-signer; nothing it signs is written"+replaceInternalCAs("dev-cakey-front-proxy")+"; "+clause)
 	})
 
 	t.Run("every generation gone too", func(t *testing.T) {

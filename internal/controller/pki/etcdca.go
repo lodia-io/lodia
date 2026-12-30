@@ -161,6 +161,13 @@ func (r *Part) etcdGone(t *tenant, rec record) time.Time {
 	return settled(t.existing[t.secret(pair)], r.SignerPropagation)
 }
 
+func (t *tenant) etcdLag(rec record) string {
+	if f := t.etcdFacts(); len(rec.replaced) == 0 && f.run() && f.newest.roots.same(rec.trusted()) {
+		return ""
+	}
+	return "etcd's members and the API servers restart until they use the new etcd CA alone" + t.says()
+}
+
 // etcd writes a generation where the record asks for another, and deletes those that no member runs any more.
 func (r *Part) etcd(ctx context.Context, t *tenant) error {
 	rec, f, profiles := t.internal[etcdCA], t.etcdFacts(), t.etcdProfiles()

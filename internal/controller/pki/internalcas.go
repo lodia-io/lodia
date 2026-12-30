@@ -10,6 +10,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
@@ -33,29 +35,29 @@ type internalCA struct {
 	// told are the CAs that its parties trust, where bundle is not what tells them, and waits says that a pair which is lost stays so for now.
 	told  func(*tenant) set
 	waits func(*tenant) bool
+	// lag is what a rotation still waits for beside the API servers' restart, and empty where that is all.
+	lag func(*tenant, record) string
 }
 
+// internalCAs are in the order in which they mostly hold up the end of a rotation of all of them.
 func (r *Part) internalCAs(t *tenant) []internalCA {
-	cas := []internalCA{
-		{
-			name: frontProxyCA, bundle: lodiav1alpha1.FrontProxyCASecret, pair: lodiav1alpha1.FrontProxyClientSecret,
-			profile: certs.Profile{CommonName: contract.FrontProxyClientCommonName, Usages: clientAuth}, lifetime: r.LeafLifetime,
-			taken: (*Part).frontProxyTaken, gone: (*Part).frontProxyGone,
-		},
-		{
-			name: etcdCA, bundle: lodiav1alpha1.EtcdCASecret, pair: lodiav1alpha1.APIServerEtcdClientSecret,
-			profile: certs.Profile{CommonName: "kube-apiserver-etcd-client", Usages: clientAuth}, lifetime: r.LeafLifetime,
-			taken: (*Part).etcdTaken, gone: (*Part).etcdGone, told: (*tenant).etcdTold, waits: (*tenant).etcdPairWaits,
-		},
-	}
+	cas := []internalCA{{
+		name: etcdCA, bundle: lodiav1alpha1.EtcdCASecret, pair: lodiav1alpha1.APIServerEtcdClientSecret,
+		profile: certs.Profile{CommonName: "kube-apiserver-etcd-client", Usages: clientAuth}, lifetime: r.LeafLifetime,
+		taken: (*Part).etcdTaken, gone: (*Part).etcdGone, told: (*tenant).etcdTold, waits: (*tenant).etcdPairWaits, lag: (*tenant).etcdLag,
+	}}
 	if t.cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
 		cas = append(cas, internalCA{
 			name: tunnelCA, bundle: lodiav1alpha1.TunnelCASecret, pair: lodiav1alpha1.TunnelClientSecret,
 			profile: certs.Profile{CommonName: "tunnel-client", Usages: clientAuth}, lifetime: certs.TunnelClientLifetime, reread: true,
-			taken: (*Part).tunnelTaken, gone: (*Part).tunnelGone,
+			taken: (*Part).tunnelTaken, gone: (*Part).tunnelGone, lag: (*tenant).tunnelLag,
 		})
 	}
-	return cas
+	return append(cas, internalCA{
+		name: frontProxyCA, bundle: lodiav1alpha1.FrontProxyCASecret, pair: lodiav1alpha1.FrontProxyClientSecret,
+		profile: certs.Profile{CommonName: contract.FrontProxyClientCommonName, Usages: clientAuth}, lifetime: r.LeafLifetime,
+		taken: (*Part).frontProxyTaken, gone: (*Part).frontProxyGone, lag: (*tenant).frontProxyLag,
+	})
 }
 
 // frontProxyTaken goes by the tenant's own copy, from which its extension API servers learn whom to trust.
@@ -102,6 +104,86 @@ type internalFacts struct {
 	gone bool
 }
 
+// internalState is an internal CA with its record as that counts, lost where an old copy lies in its place, and with what its parties trust.
+type internalState struct {
+	internalCA
+	rec  record
+	told set
+}
+
+type internalStates []internalState
+
+func (r *Part) internalStates(t *tenant) internalStates {
+	var out internalStates
+	for _, c := range r.internalCAs(t) {
+		s := internalState{internalCA: c, rec: readRecord(t.existing[t.name("cakey-"+c.name)])}
+		// Before the first Etcd there is nobody who trusts a CA.
+		if !t.seen.NoEtcdYet {
+			s.told = t.internalTold(c)
+			s.rec = s.rec.counted(s.told, false)
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// names is a record that names each object which one of the three does, for their one queue.
+func (s internalStates) names() record {
+	var out record
+	for _, c := range s {
+		out.uids = append(out.uids, c.rec.uids...)
+	}
+	return out
+}
+
+// served are the objects under way, which every record names in the end.
+func (s internalStates) served(q *queue, cp *lodiav1alpha1.ControlPlane) []types.UID {
+	var out []types.UID
+	names := s.names()
+	for i := range q.objects {
+		if o := &q.objects[i]; !final(o, cp) && names.names(*o) {
+			out = append(out, o.UID)
+		}
+	}
+	return out
+}
+
+func (rec record) namesAll(uids []types.UID) bool {
+	return !slices.ContainsFunc(uids, func(uid types.UID) bool { return !slices.Contains(rec.uids, uid) })
+}
+
+// lost is the first CA that is.
+func (s internalStates) lost() (string, bool) {
+	i := slices.IndexFunc(s, func(c internalState) bool { return c.rec.own == nil })
+	if i < 0 {
+		return "", false
+	}
+	return s[i].name, true
+}
+
+// busy says that one CA is still trusted beside another, or that a bundle is yet to say so.
+func (s internalStates) busy() bool {
+	return slices.ContainsFunc(s, func(c internalState) bool { return len(c.told) > 0 && !c.rec.starts(c.told) })
+}
+
+// wishes are what the objects ask of each record.
+// A rotation under way is of every record, also of one that was lost since, and the next one waits for the end of all three, unless one is lost.
+func (s internalStates) wishes(q *queue, cp *lodiav1alpha1.ControlPlane) map[string]*wish {
+	served, next, out := s.served(q, cp), q.wish, map[string]*wish{}
+	if _, lost := s.lost(); lost && next != nil && !next.anew || !lost && s.busy() {
+		next = nil
+	}
+	for _, c := range s {
+		switch {
+		case len(served) == 0:
+			out[c.name] = next
+		case !c.rec.namesAll(served):
+			out[c.name] = &wish{uids: served}
+		}
+	}
+	return out
+}
+
 func (rec record) internalStep(told set, w *wish, f internalFacts, issue func(there set) (*certs.Certificate, error)) (record, error) {
 	if f.first {
 		if w == nil {
@@ -136,8 +218,8 @@ func (t *tenant) internalTold(c internalCA) set {
 }
 
 // internalCA takes the record of c a step on, before anything that is derived from it is written.
-func (r *Part) internalCA(ctx context.Context, t *tenant, c internalCA) error {
-	rec, asked := t.asks(c.name, c.bundle, &queue{})
+func (r *Part) internalCA(ctx context.Context, t *tenant, c internalCA, w *wish) error {
+	rec, asked := t.asks(c.name, c.bundle, &queue{wish: w})
 	facts := internalFacts{first: t.seen.NoEtcdYet}
 	if rec.own != nil {
 		gone := c.gone(r, t, rec)
@@ -193,4 +275,80 @@ func (r *Part) internalPair(ctx context.Context, t *tenant, c internalCA) error 
 	}
 	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, nil, nil, false)
 	return nil
+}
+
+func (r *Part) internalStands(t *tenant, s internalStates) standing {
+	const what = "the internal CAs"
+	left := s.names()
+	return standing{
+		left:  left,
+		waits: func() rotationStatus { return r.internalWaits(t, s) },
+		stalled: func(o *lodiav1alpha1.CredentialRotation) (string, string) {
+			waited := says(o, lodiav1alpha1.ReasonRotationInProgress)
+			switch ca, lost := s.lost(); {
+			case t.internalQueue.open, !lost && s.busy():
+				return lodiav1alpha1.ReasonRotationInProgress, t.internalQueue.turn(left, what)
+			case lost && waited:
+				return lodiav1alpha1.ReasonRotationInProgress, t.lostRecord(ca, what)
+			case waited || t.writeErr == nil:
+				return "", ""
+			}
+			return lodiav1alpha1.ReasonWaitingForCertificates, t.certificatesSay()
+		},
+	}
+}
+
+func (r *Part) internalWaits(t *tenant, s internalStates) rotationStatus {
+	served := s.served(&t.internalQueue, t.cp)
+	for _, c := range s {
+		if message := r.internalLag(t, c, served); message != "" {
+			return rotationStatus{ready: waiting(lodiav1alpha1.ReasonCompleting, message)}
+		}
+	}
+	return rotationStatus{
+		ready: metav1.Condition{
+			Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonCompleted,
+			Message: "nothing trusts the old internal CAs but an extension API server with a CA file of its own; what any extension API server has open from before lasts until it restarts, see " + internalCAsGuide,
+		},
+		completion: &metav1.Time{Time: t.now.UTC()},
+	}
+}
+
+// internalLag is what the rotation of c for the objects served still waits for, and empty where it is over.
+func (r *Part) internalLag(t *tenant, c internalState, served []types.UID) string {
+	if c.rec.own == nil || !c.rec.namesAll(served) {
+		return t.rotationEnd()
+	}
+	if gone := c.gone(r, t, c.rec); len(c.rec.replaced) > 0 && !gone.IsZero() {
+		at := "next"
+		if !come(gone, t.now) {
+			at = "at " + rfc3339(gone)
+		}
+		return "the old " + c.name + " CA leaves " + t.secret(c.bundle) + " " + at
+	}
+	if lag := c.lag(t, c.rec); lag != "" {
+		return lag
+	}
+	if bundle := t.existing[t.secret(c.bundle)]; !roots(bundle).same(c.rec.trusted()) || !restartedFor(t.components().APIServer, bundle) {
+		return t.rotationEnd()
+	}
+	return ""
+}
+
+func (t *tenant) frontProxyLag(rec record) string {
+	bundle := lodiav1alpha1.FrontProxyCASecret
+	switch {
+	case len(rec.replaced) > 0:
+		return "the old front-proxy CA leaves " + t.secret(bundle) + " once the ConfigMap extension-apiserver-authentication in the tenant has the new one" + t.says()
+	case !t.tenantFollows(t.existing[t.secret(bundle)]):
+		return t.rotationEnd()
+	}
+	return ""
+}
+
+func (t *tenant) tunnelLag(rec record) string {
+	if len(rec.replaced) == 0 {
+		return ""
+	}
+	return "the old tunnel CA leaves " + t.secret(lodiav1alpha1.TunnelCASecret) + " once the nodes have a certificate of the new one" + t.says()
 }

@@ -125,9 +125,9 @@ type tenant struct {
 	apiServerHost    string
 	konnectivityHost string
 	tunnelHost       string
-	// The queues are the objects of the three CAs, cluster and client are the records after the run, and signers is the kubelet signer's Secret.
-	clusterQueue, clientQueue, requestQueue queue
-	cluster, client                         record
+	// The queues are the objects of each credential, cluster and client are the records after the run, and signers is the kubelet signer's Secret.
+	clusterQueue, internalQueue, clientQueue, requestQueue queue
+	cluster, client                                        record
 	// internal are the records of internalCAs after the run.
 	internal map[string]record
 	signers  signers
@@ -339,8 +339,9 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 	if err := r.clientCA(ctx, t); err != nil {
 		return err
 	}
+	wishes := r.internalStates(t).wishes(&t.internalQueue, t.cp)
 	for _, c := range r.internalCAs(t) {
-		if err := r.internalCA(ctx, t, c); err != nil {
+		if err := r.internalCA(ctx, t, c, wishes[c.name]); err != nil {
 			return err
 		}
 	}
@@ -470,7 +471,7 @@ func (t *tenant) restartOnChange(name string, content map[string][]byte) map[str
 	return t.restartTime(stored, stored != nil && !maps.EqualFunc(stored.Data, content, bytes.Equal))
 }
 
-// reduces says whether the client CA bundle loses a certificate that still counts once the run writes kept
+// reduces says whether a bundle loses a certificate that still counts once the run writes kept
 // (docs/decisions/trust-ends-with-a-restart.md).
 // A root counts, expired or not.
 // Any other certificate counts until it expires, since the controller manager ends all that a signer signs at the signer's own end

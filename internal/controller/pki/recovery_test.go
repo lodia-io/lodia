@@ -322,12 +322,14 @@ func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
 				if row.bundle != "" {
 					lost = append(lost, row.bundle)
 					reason = lodiav1alpha1.ReasonCAMissing
-					message = "missing or unreadable CA key: " + row.name + "; restore it, nothing it signs is written"
+					message = "missing or unreadable CA key: " + row.name + "; nothing it signs is written"
 					switch row.name {
 					case "cluster":
 						message, way = clusterCALost+"not replaced before "+stampOf(parseTLS(t, issued["dev-apiserver-serving"]).Cert.NotAfter.Add(-15*time.Minute))+seeRunbook, ""
 					case "client":
 						message += "; put the newest copy of dev-cakey-client back, or create a CredentialRotation of the client CA, which replaces it"
+					default:
+						message += replaceInternalCAs(row.key)
 					}
 				}
 
@@ -441,6 +443,10 @@ func lostCATenant(t *testing.T, namespace string, gateway, restore bool, r *pki.
 	return cp
 }
 
+func replaceInternalCAs(keys ...string) string {
+	return "; put the newest copy of " + strings.Join(keys, ", ") + " back, or create a CredentialRotation of the internal CAs, which replaces them"
+}
+
 func wayBack(cp *lodiav1alpha1.ControlPlane) string {
 	return "; put a Secret of this ControlPlane's back labelled lodia.io/control-plane=" + cp.Name + ", with metadata.ownerReferences naming it, UID " + string(cp.UID) + ", as its controller"
 }
@@ -492,9 +498,10 @@ func TestNoCAIsCreatedBesideAnEtcdGenerationBeingDeleted(t *testing.T) {
 		deleteSecrets(t, cp, name)
 	}
 	reconcileOnce(t, r, cp)
-	all := "missing or unreadable CA key: cluster, client, front-proxy, etcd, tunnel; restore it, nothing it signs is written" +
+	all := "missing or unreadable CA key: cluster, client, etcd, tunnel, front-proxy; nothing it signs is written" +
 		replaceClusterCA + "at once, since dev-apiserver-serving is lost or has ended, too" + seeRunbook +
-		"; put the newest copy of dev-cakey-client back, or create a CredentialRotation of the client CA, which replaces it"
+		"; put the newest copy of dev-cakey-client back, or create a CredentialRotation of the client CA, which replaces it" +
+		replaceInternalCAs("dev-cakey-etcd", "dev-cakey-tunnel", "dev-cakey-front-proxy")
 	keys := "; missing or unreadable: dev-sa-keys, dev-encryption-config; restore it: Lodia makes no other key in its place"
 	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != all+keys {
 		t.Errorf("CertificatesReady is %s: %q, want %q", c.Reason, c.Message, all+keys)
@@ -510,7 +517,7 @@ func TestNoCAIsCreatedBesideAnEtcdGenerationBeingDeleted(t *testing.T) {
 	}
 	before, _ := resourceVersions(t, cp)
 	reconcileOnce(t, r, cp)
-	held := "missing or unreadable CA key: etcd, kubelet-signer; restore it, nothing it signs is written" +
+	held := "missing or unreadable CA key: etcd, kubelet-signer; nothing it signs is written" + replaceInternalCAs("dev-cakey-etcd") +
 		"; dev-kubelet-signer holds no usable signer, and dev-client-ca is gone or holds no certificate: restore dev-client-ca, see https://docs.lodia.io/runbooks/ca-key/"
 	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != held+wayBack(cp) {
 		t.Errorf("with every key but the etcd CA's back, CertificatesReady is %s: %q, want %q", c.Reason, c.Message, held+wayBack(cp))
@@ -537,7 +544,7 @@ func TestNoCAIsCreatedBesideAnEtcdGenerationBeingDeleted(t *testing.T) {
 	}
 	putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-client-ca"}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{lodiav1alpha1.CACertKey: mustBundle(t, signedBy(file, clientCA, now.Now())...)}})
 	reconcileOnce(t, r, cp)
-	alone := "missing or unreadable CA key: etcd; restore it, nothing it signs is written"
+	alone := "missing or unreadable CA key: etcd; nothing it signs is written" + replaceInternalCAs("dev-cakey-etcd")
 	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != alone+wayBack(cp) {
 		t.Errorf("with the bundle back, CertificatesReady is %s: %q, want %q", c.Reason, c.Message, alone+wayBack(cp))
 	}

@@ -335,7 +335,7 @@ func (t *tenant) clusterBehind() string {
 			return "; if kube-root-ca.crt in the tenant's kube-system holds another bundle, Deployment " + t.cp.Name + "-" + lodiav1alpha1.ControllerManagerComponent + " has read an older one: delete its pods"
 		}
 	}
-	return "; if that takes long, the conditions of ControlPlane " + t.cp.Name + " say why"
+	return t.says()
 }
 
 func (t *tenant) clusterCost() string {
