@@ -39,7 +39,7 @@ Until every member runs the newest generation, none is deleted.
   So that CA waits for no roll of etcd.
 - etcd reads whom it trusts only when it starts ([listener.go](https://github.com/etcd-io/etcd/blob/v3.5.27/client/pkg/transport/listener.go#L545-L568)).
   A member that has restarted and one that has not must accept each other, and hence a roll to add a CA and one to take the other out.
-- A roll that begins beside a member that is away can take the quorum, and a single member starts only while its bucket answers ([etcd-druid's assumptions](etcd-druid-assumptions.md)).
+- A roll that begins beside a member that is away can take the quorum or never end, and a single member starts only while its bucket answers ([etcd-druid's assumptions](etcd-druid-assumptions.md)).
 - Certificates that have ended are refused by everybody, so nothing is left to wait for.
   [`LodiaCertificateExpiring`](../operate/alerts.md#lodiacertificateexpiring) fires 14 days before that.
 - Without Tenant's report of what it has brought to the nodes, the pods of every node could lose the API.

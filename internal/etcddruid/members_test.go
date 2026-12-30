@@ -18,7 +18,7 @@ import (
 )
 
 func TestTheEngineSaysOfItsMembersWhatTheirCertificatesGoBy(t *testing.T) {
-	const refuse = "the members of Etcd dev-etcd refuse each other's certificates until all have restarted: delete its pods, all at once, since one that is deleted alone starts with its old certificates again"
+	const refuse = "the members of Etcd dev-etcd refuse each other's certificates until all have restarted: delete its pods, all at once"
 	for _, c := range []struct {
 		name           string
 		members        int32

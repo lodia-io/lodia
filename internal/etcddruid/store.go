@@ -361,12 +361,12 @@ func (s *Store) MemberNote(members int32) string {
 }
 
 // ApartNote is for a roll that cannot end by itself, since a member that has restarted and one that has not refuse each other.
-// A StatefulSet makes a pod that is deleted alone again from the old revision (docs/decisions/etcd-druid-assumptions.md).
+// It asks for all of them at once, since the StatefulSet can make one that is deleted alone from the old revision again (docs/decisions/etcd-druid-assumptions.md).
 func (s *Store) ApartNote(rollout *Rollout) string {
 	if s.Members() == 1 || !rolls(s.etcd, rollout) || rollout.sts.Status.UpdatedReplicas >= s.Members() {
 		return ""
 	}
-	return fmt.Sprintf("the members of Etcd %s refuse each other's certificates until all have restarted: delete its pods, all at once, since one that is deleted alone starts with its old certificates again", s.etcd.Name)
+	return fmt.Sprintf("the members of Etcd %s refuse each other's certificates until all have restarted: delete its pods, all at once", s.etcd.Name)
 }
 
 // keptMember is the one that stays when highAvailability is removed.
