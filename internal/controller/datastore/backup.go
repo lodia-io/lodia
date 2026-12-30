@@ -106,7 +106,7 @@ func sourceReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 		c.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.ComponentStatus{Version: components.APIServer.Version}}
 	}
 	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{lodiav1alpha1.ConditionDatastoreReady: wake.Status | wake.Reason | wake.ObservedGeneration})
-	c.Status.Restore = cp.Status.Restore
+	c.Status.Restore, c.Status.Encryption.MissingKey = cp.Status.Restore, cp.Status.Encryption.MissingKey
 	return c
 }
 
@@ -929,6 +929,9 @@ func (r *BackupReconciler) writeKeys(ctx context.Context, backup *lodiav1alpha1.
 	}
 	keys := &corev1.Secret{}
 	from := lodiav1alpha1.EncryptionConfigSecret.Name(source.Name)
+	if key := source.Status.Encryption.MissingKey; key != "" {
+		return lodiav1alpha1.ReasonWaitingForCertificates, fmt.Sprintf("Secret %s lacks the encryption key %s, which the copy needs; CertificatesReady of ControlPlane %s says what to do", from, key, source.Name), nil
+	}
 	err = r.Reader.Get(ctx, client.ObjectKey{Namespace: source.Namespace, Name: from}, keys)
 	if apierrors.IsNotFound(err) || err == nil && len(keys.Data[lodiav1alpha1.EncryptionConfigKey]) == 0 {
 		return lodiav1alpha1.ReasonFailed, fmt.Sprintf("there is no %s in Secret %s, and without it the copy cannot be read", lodiav1alpha1.EncryptionConfigKey, from) + restore.Another + " once it is back", nil

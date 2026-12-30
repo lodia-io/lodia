@@ -941,6 +941,30 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 	})
 }
 
+func TestABackupWaitsWithItsKeysWhileTheirSecretLacksOne(t *testing.T) {
+	src := newSource(t, nil)
+	r := src.reconciler(cached)
+	lacks := func(key string) {
+		t.Helper()
+		patch := client.RawPatch(types.MergePatchType, []byte(`{"status":{"encryption":{"missingKey":`+key+`}}}`))
+		if err := k8s.Status().Patch(t.Context(), getControlPlane(t, src.ns, sourceName), patch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	backup := src.toCopy(t, r)
+	lacks(`"key-9"`)
+	finishCopy(t, src.ns, task(backup.UID), druidv1alpha1.EtcdCopyBackupsTaskSucceeded, "")
+	passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "Secret src-encryption-config lacks the encryption key key-9, which the copy needs; CertificatesReady of ControlPlane src says what to do"))
+	keys := &corev1.Secret{}
+	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: src.ns, Name: "b.encryption-config"}, keys); !apierrors.IsNotFound(err) {
+		t.Fatalf("a Backup of a source that lacks a key wrote its keys: %v", err)
+	}
+	lacks("null")
+	passes(t, r, src.ns, "b", func(*lodiav1alpha1.Backup) error {
+		return k8s.Get(t.Context(), client.ObjectKey{Namespace: src.ns, Name: "b.encryption-config"}, keys)
+	})
+}
+
 func finalBackup(t *testing.T, ns string, r *datastore.BackupReconciler, check func(*lodiav1alpha1.Backup) error) {
 	t.Helper()
 	createBackup(t, ns, "b", nil)
