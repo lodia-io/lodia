@@ -550,7 +550,7 @@ func TestADeploymentWhoseOwnApplyIsRefusedIsRepaired(t *testing.T) {
 			results := pass.Apply(ctx, objects...)
 			expect(t, "the pass left", outcomes(results), row.left)
 			expect(t, "the pass sent", c.sent, row.sent)
-			if row.on["Deployment main"] == denied {
+			if errors.Is(row.on["Deployment main"], denied) {
 				expect(t, "the pass says", standing(pass, lodiav1alpha1.ConditionAPIServerReady)[1:], []string{"Refused: the API server refuses Deployment main: forbidden: denied by a policy"})
 			}
 			result := results[len(results)-1]

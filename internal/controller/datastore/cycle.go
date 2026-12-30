@@ -224,7 +224,7 @@ func backupCondition(status metav1.ConditionStatus, reason, message string) meta
 	return metav1.Condition{Type: lodiav1alpha1.ConditionBackupReady, Status: status, Reason: reason, Message: message}
 }
 
-// unstored is BackupReady of an etcd without snapshots that Lodia can speak of, and nil for another.
+// unstored is BackupReady of an etcd without snapshots, and nil for another.
 func unstored(etcd *etcddruid.Store) *metav1.Condition {
 	if etcd == nil {
 		return new(backupCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "this ControlPlane has no Etcd yet"))
