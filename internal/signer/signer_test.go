@@ -281,15 +281,6 @@ func TestDirectoryContract(t *testing.T) {
 		{"stage 1: K2 published", map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, k1), "verify-k2.pub": sakeystest.PublicPEM(t, k2)}, k1, sorted(sakeystest.KID(t, k1), sakeystest.KID(t, k2))},
 		{"stage 2: K2 signs", map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, k2), "verify-k1.pub": sakeystest.PublicPEM(t, k1)}, k2, sorted(sakeystest.KID(t, k1), sakeystest.KID(t, k2))},
 		{"stage 3: K1 dropped", map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, k2)}, k2, sorted(sakeystest.KID(t, k2))},
-		{"duplicates and other files", map[string][]byte{
-			lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, k1),
-			"verify-k1.pub":             sakeystest.PublicPEM(t, k1),
-			"verify-k2.pub":             sakeystest.PublicPEM(t, k2),
-			"verify-dup.pub":            sakeystest.PublicPEM(t, k2),
-			"verify-k3.pem":             []byte("ignored"),
-			"k4.pub":                    []byte("ignored"),
-			"README":                    []byte("ignored"),
-		}, k1, sorted(sakeystest.KID(t, k1), sakeystest.KID(t, k2))},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

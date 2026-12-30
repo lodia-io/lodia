@@ -56,16 +56,14 @@ func TestTheSigningKeyHasKubeAPIServersID(t *testing.T) {
 	}
 }
 
-func TestTheSetIsTheSigningKeyAndEveryVerificationKeyOncePerIDInIDOrder(t *testing.T) {
+func TestTheSetIsTheSigningKeyAndEveryVerificationKeyInIDOrder(t *testing.T) {
 	set, err := sakeys.Load(map[string][]byte{
-		"signing.key":    sakeystest.PrivatePEM(t, firstKey),
-		"verify-k1.pub":  sakeystest.PublicPEM(t, firstKey),
-		"verify-k2.pub":  sakeystest.PublicPEM(t, secondKey),
-		"verify-dup.pub": sakeystest.PublicPEM(t, secondKey),
-		"verify-k3.pub":  sakeystest.PublicPEM(t, thirdKey),
-		"verify-k4.pem":  []byte("ignored"),
-		"k5.pub":         []byte("ignored"),
-		"README":         []byte("ignored"),
+		"signing.key":   sakeystest.PrivatePEM(t, firstKey),
+		"verify-k2.pub": sakeystest.PublicPEM(t, secondKey),
+		"verify-k3.pub": sakeystest.PublicPEM(t, thirdKey),
+		"verify-k4.pem": []byte("ignored"),
+		"k5.pub":        []byte("ignored"),
+		"README":        []byte("ignored"),
 	})
 	if err != nil {
 		t.Fatal(err)

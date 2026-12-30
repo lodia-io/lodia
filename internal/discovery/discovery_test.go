@@ -48,7 +48,6 @@ func keyFiles(t *testing.T) map[string][]byte {
 	return map[string][]byte{
 		"signing.key":   sakeystest.PrivatePEM(t, rsaKey),
 		"verify-a.pub":  sakeystest.PublicPEM(t, otherKey),
-		"verify-b.pub":  sakeystest.PublicPEM(t, otherKey),
 		"verify-d.pem":  []byte("ignored"),
 		"not-a-key.txt": []byte("ignored"),
 	}

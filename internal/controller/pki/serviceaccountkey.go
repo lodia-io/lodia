@@ -136,7 +136,7 @@ func (rec keyRecord) step(w *wish, f keyFacts, now time.Time, issue func() (*key
 		if err != nil {
 			return keyRecord{}, err
 		}
-		rec, f.known = keyRecord{record: record{uids: w.uids, grace: w.grace}, signing: rec.signing, next: next}, false
+		rec = keyRecord{record: record{uids: w.uids, grace: w.grace}, signing: rec.signing, next: next}
 	}
 	grace, at := shorter(rec.grace, f.lowest), now.UTC().Truncate(time.Second)
 	switch {

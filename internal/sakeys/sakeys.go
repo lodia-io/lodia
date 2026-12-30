@@ -82,9 +82,7 @@ func Load(entries map[string][]byte) (*Set, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
-		if !slices.ContainsFunc(keys, func(k Key) bool { return k.ID == key.ID }) {
-			keys = append(keys, key)
-		}
+		keys = append(keys, key)
 	}
 	slices.SortFunc(keys, func(a, b Key) int { return strings.Compare(a.ID, b.ID) })
 
