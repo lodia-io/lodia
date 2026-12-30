@@ -5,7 +5,6 @@ package workloads_test
 
 import (
 	"context"
-	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -131,7 +130,7 @@ func through(b *controlplane.Reconciler, c client.WithWatch) *controlplane.Recon
 
 func publicKey(t *testing.T) []byte {
 	t.Helper()
-	return sakeystest.PublicPEM(t, sakeystest.ECDSAKey(elliptic.P384()))
+	return sakeystest.PublicPEM(t, sakeystest.RSAKey(sakeys.Bits))
 }
 
 func setVerificationKeys(t *testing.T, cp *lodiav1alpha1.ControlPlane, keys ...[]byte) {
@@ -207,7 +206,7 @@ func published(t *testing.T) (*lodiav1alpha1.ControlPlane, *controlplane.Reconci
 
 func plantDocuments(t *testing.T, cp *lodiav1alpha1.ControlPlane, ns string, change ...func(*corev1.ConfigMap)) {
 	t.Helper()
-	set, err := sakeys.Load(map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, sakeystest.ECDSAKey(elliptic.P256()))})
+	set, err := sakeys.Load(map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, sakeystest.RSAKey(sakeys.Bits))})
 	if err != nil {
 		t.Fatal(err)
 	}

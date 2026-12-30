@@ -5,7 +5,6 @@ package discoveryserver
 
 import (
 	"context"
-	"crypto/elliptic"
 	"errors"
 	"fmt"
 	"io"
@@ -60,7 +59,7 @@ func needsEnvtest(t *testing.T) {
 }
 
 func mustKeys() map[string][]byte {
-	key, err := certs.KeyPEM(sakeystest.ECDSAKey(elliptic.P256()))
+	key, err := certs.KeyPEM(sakeystest.RSAKey(sakeys.Bits))
 	if err != nil {
 		panic(err)
 	}
@@ -687,7 +686,7 @@ func TestItStaysReadyAndServesThroughALostManagementAPI(t *testing.T) {
 
 func publicPEM(t *testing.T) []byte {
 	t.Helper()
-	return sakeystest.PublicPEM(t, sakeystest.ECDSAKey(elliptic.P384()))
+	return sakeystest.PublicPEM(t, sakeystest.RSAKey(sakeys.Bits))
 }
 
 func TestAtSIGTERMReadinessFailsFirstAndItStopsAfterTheDelay(t *testing.T) {

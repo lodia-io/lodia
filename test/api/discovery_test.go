@@ -7,7 +7,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/elliptic"
 	"errors"
 	"fmt"
 	"io"
@@ -511,7 +510,7 @@ func TestTheDiscoveryServerServesUnderItsRenderedRoles(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(time.Until(discovery.EnforcedFrom(stored, binding).Add(time.Second)))
-	set, err := sakeys.Load(map[string][]byte{"signing.key": sakeystest.PrivatePEM(t, sakeystest.ECDSAKey(elliptic.P256()))})
+	set, err := sakeys.Load(map[string][]byte{"signing.key": sakeystest.PrivatePEM(t, sakeystest.RSAKey(sakeys.Bits))})
 	if err != nil {
 		t.Fatal(err)
 	}
