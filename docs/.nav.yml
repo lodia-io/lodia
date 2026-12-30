@@ -18,6 +18,7 @@ nav:
       - Replace a cluster: guides/replace.md
       - Clone a cluster: guides/clone.md
       - Rotate credentials: guides/rotate-credentials.md
+      - Rotate the cluster CA: guides/rotate-cluster-ca.md
       - Record an audit log: guides/audit.md
       - Collect the logs: guides/logs.md
       - Events and Pod Security: guides/admission.md

@@ -675,6 +675,16 @@ func TestTheReleaseWakesACopysCredentialAndItsAccessIssuesIt(t *testing.T) {
 	waitForCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 }
 
+func TestAComponentIsGivenAChangedBundleOfTheClusterCAAtOnce(t *testing.T) {
+	f := newCredentialTenant(t, "cc-bundle")
+	credentialManager(t, f.cp.Namespace, new(atomic.Int64))
+	cc := newCredential(t, f.cp, "bundle", "")
+	waitForCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	bundle := slices.Concat(componentTenant.CAData, mustPEM(t, newCA(t, "cluster-ca@2", time.Now(), day)))
+	putBack(t, f.cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-ca-bundle"}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{lodiav1alpha1.CACertKey: bundle}})
+	waitFor(t, 10*time.Second, func() bool { return bytes.Equal(credentialSecret(t, cc).Data[lodiav1alpha1.CACertKey], bundle) })
+}
+
 func TestACredentialMadeAfterAccessIsIssuedByItsFirstPass(t *testing.T) {
 	f := newCredentialTenant(t, "cc-after")
 	passes := new(atomic.Int64)

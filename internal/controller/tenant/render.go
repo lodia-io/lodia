@@ -27,8 +27,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
-	"k8s.io/client-go/tools/clientcmd"
-	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -90,10 +88,6 @@ func rendersEndpoint(objects []*unstructured.Unstructured, applied []entry, prev
 var manifests embed.FS
 
 var templates = template.Must(template.New("").Funcs(template.FuncMap{
-	"indent": func(n int, s string) string {
-		pad := strings.Repeat(" ", n)
-		return pad + strings.ReplaceAll(strings.TrimSuffix(s, "\n"), "\n", "\n"+pad)
-	},
 	"quote": func(s string) (string, error) {
 		quoted, err := json.Marshal(s)
 		return string(quoted), err
@@ -103,7 +97,6 @@ var templates = template.Must(template.New("").Funcs(template.FuncMap{
 type values struct {
 	Name, Version, Domain    string
 	Server, Endpoint         string
-	ClusterInfo              string
 	ServiceSubnet, PodSubnet string
 	DNSIP                    string
 	KubeProxyImage           string
@@ -125,6 +118,7 @@ type values struct {
 	ProxyListen              string
 	ProxyUpstream            string
 	ViewersGroup             string
+	clusterInfo              *unstructured.Unstructured
 	tunnelCert, tunnelKey    []byte
 	kubeProxy, coreDNS       bool
 }
@@ -187,7 +181,7 @@ func newValues(cp *lodiav1alpha1.ControlPlane, clusterCA []byte) (*values, strin
 	if v.Domain == "" {
 		v.Domain = "cluster.local"
 	}
-	v.Server = "https://" + v.Endpoint
+	v.Server = serverOf(endpoint)
 	if cp.Spec.Endpoint.NodeProxy() {
 		v.NodeProxy = true
 		v.ProxyListen = net.JoinHostPort(v.InClusterHost, strconv.Itoa(int(endpoint.InCluster.Port)))
@@ -244,12 +238,8 @@ func newValues(cp *lodiav1alpha1.ControlPlane, clusterCA []byte) (*values, strin
 			}
 		}
 	}
-	info, err := clientcmd.Write(clientcmdapi.Config{Clusters: map[string]*clientcmdapi.Cluster{"": {Server: v.Server, CertificateAuthorityData: clusterCA}}})
-	if err != nil {
-		return nil, "", err
-	}
-	v.ClusterInfo = string(info)
-	return v, "", nil
+	v.clusterInfo, err = clusterInfo(v.Server, clusterCA)
+	return v, "", err
 }
 
 func reported(cp *lodiav1alpha1.ControlPlane) [3]string {
@@ -298,7 +288,7 @@ func render(v *values) ([]*unstructured.Unstructured, error) {
 	if v.NodeProxy {
 		files = append(files, "apiserver-proxy.yaml")
 	}
-	var objects []*unstructured.Unstructured
+	objects := []*unstructured.Unstructured{v.clusterInfo}
 	for _, file := range files {
 		var b bytes.Buffer
 		if err := templates.ExecuteTemplate(&b, file, v); err != nil {

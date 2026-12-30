@@ -281,14 +281,14 @@ func (r *Reconciler) act(ctx context.Context, record *lodiav1alpha1.ControlPlane
 	within(ctx, partTimeout, func(ctx context.Context) {
 		out.exposed = r.Parts.Expose(ctx, record, out.writes, &t.workloads)
 	})
-	var templateTime time.Time
+	before := pki.Seen{Secrets: seen.secrets, NoEtcdYet: !seen.etcd.HadEtcd(record), RolledOut: seen.rollouts[lodiav1alpha1.ControllerManagerComponent].ProgressTime}
 	for _, rollout := range seen.rollouts {
-		if rollout.RestartTime.After(templateTime) {
-			templateTime = rollout.RestartTime
+		if rollout.RestartTime.After(before.TemplateTime) {
+			before.TemplateTime = rollout.RestartTime
 		}
 	}
 	within(ctx, pkiTimeout, func(ctx context.Context) {
-		out.answered = r.PKI.Answer(ctx, record, out.exposed.Endpoint(), seen.secrets, templateTime, &t.pki)
+		out.answered = r.PKI.Answer(ctx, record, out.exposed.Endpoint(), before, &t.pki)
 	})
 	within(ctx, partTimeout, func(ctx context.Context) {
 		out.datastore = r.Datastore.Build(ctx, record, out.writes, &t.datastore, seen.etcd, seen.secrets, out.answered)

@@ -112,7 +112,7 @@ func TestAHeldPassWithoutAnAnswerReturnsTheErrorAndWritesNothing(t *testing.T) {
 		{"to the dry run", noDryRun, heldObjects()},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if _, err := r.hold(t.Context(), tenantReads(stored), stored, c.api, c.objects, stored.Status.Conditions[0], stored.Status.Conditions[1]); err == nil {
+			if _, err := r.hold(t.Context(), tenantReads(stored), stored, c.api, c.objects, stored.Status.Conditions[0], stored.Status.Conditions[1], nil); err == nil {
 				t.Error("the pass returned no error")
 			}
 			if *written != nil {
@@ -141,7 +141,7 @@ func TestAHeldPassAsksNothingMoreAfterAWriteWithoutAnAnswer(t *testing.T) {
 			isMissing(w, req)
 		}
 	}))
-	if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, objects, stored.Status.Conditions[0], stored.Status.Conditions[1]); err == nil || writes.Load() != 1 {
+	if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, objects, stored.Status.Conditions[0], stored.Status.Conditions[1], nil); err == nil || writes.Load() != 1 {
 		t.Errorf("a held pass that missed two objects returned %v and sent %d writes, want an error after the first, which got no answer", err, writes.Load())
 	}
 	if *written == nil {
@@ -165,7 +165,7 @@ func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r, stored, api, requests, dryRuns, written := heldTrial(t, heldApplied(metav1.ConditionTrue, c.reason), c.listed, FieldManager, accept)
-			if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects(), stored.Status.Conditions[0], stored.Status.Conditions[1]); err != nil {
+			if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects(), stored.Status.Conditions[0], stored.Status.Conditions[1], nil); err != nil {
 				t.Fatal(err)
 			}
 			if requests.Load() != c.requests || dryRuns.Load() != c.dryRuns {
@@ -194,7 +194,7 @@ func TestAHeldPassComesBackAfterThePeriodAlsoWhileARolloutIsPending(t *testing.T
 		}
 		answering(body).ServeHTTP(w, req)
 	}))
-	result, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects()[1:], stored.Status.Conditions[0], stored.Status.Conditions[1])
+	result, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects()[1:], stored.Status.Conditions[0], stored.Status.Conditions[1], nil)
 	if err != nil || result.RequeueAfter != time.Hour {
 		t.Errorf("the pass comes back after %s, %v, want the apply period, an hour", result.RequeueAfter, err)
 	}
@@ -213,7 +213,7 @@ func TestAHeldPassReportsARefusedFirstWriteOfTheInventory(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusFailure, Code: http.StatusForbidden, Reason: metav1.StatusReasonForbidden, Message: "kept out"})
 	}
 	r, stored, api, _, _, written := heldTrial(t, heldApplied(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused), []entry{configMap}, FieldManager, refuse)
-	if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects(), stored.Status.Conditions[0], stored.Status.Conditions[1]); err == nil {
+	if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects(), stored.Status.Conditions[0], stored.Status.Conditions[1], nil); err == nil {
 		t.Error("a held pass whose dry run is refused returned no error")
 	}
 	const want = "a dry run shows that the tenant would refuse the next write of ConfigMap kube-system/lodia-inventory: kept out"
@@ -236,7 +236,7 @@ func TestAHeldPassWhoseDryRunPassesEndsTheRefusalAndKeepsTheStatusItFound(t *tes
 	} {
 		t.Run(string(c.status), func(t *testing.T) {
 			r, stored, api, _, _, written := heldTrial(t, heldApplied(c.status, lodiav1alpha1.ReasonRefused), []entry{configMap, dns}, "kubectl", accept)
-			if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects(), stored.Status.Conditions[0], stored.Status.Conditions[1]); err != nil {
+			if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects(), stored.Status.Conditions[0], stored.Status.Conditions[1], nil); err != nil {
 				t.Fatal(err)
 			}
 			const want = "the tenant accepts by dry run every write of this release of Lodia (operator revision next), which has not reached this cluster yet: Progressing says what it waits for"
@@ -262,7 +262,7 @@ func TestAHeldPassTriesAPruneByDryRun(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{}`))
 	})
-	if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects(), stored.Status.Conditions[0], stored.Status.Conditions[1]); err != nil {
+	if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects(), stored.Status.Conditions[0], stored.Status.Conditions[1], nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(deletes) != 1 || len(deletes[0].DryRun) != 1 || deletes[0].DryRun[0] != metav1.DryRunAll {
@@ -315,7 +315,7 @@ func TestAHeldPassThatCreatesEveryRefusedObjectEndsTheRefusal(t *testing.T) {
 	cp.Status.Conditions = []metav1.Condition{applied, available}
 	cp.Status.Addons = &lodiav1alpha1.AddonsStatus{Rendered: lodiav1alpha1.Rendered{Version: "v1.38.1", OperatorRevision: "previous"}}
 	r, stored, written := heldReconciler(t, cp)
-	if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, objects, applied, available); err == nil {
+	if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, objects, applied, available, nil); err == nil {
 		t.Fatal("a held pass whose creations are refused returned no error")
 	}
 	refused := *meta.FindStatusCondition((*written).Status.Conditions, lodiav1alpha1.ConditionAddonsApplied)
@@ -324,7 +324,7 @@ func TestAHeldPassThatCreatesEveryRefusedObjectEndsTheRefusal(t *testing.T) {
 	}
 	refusing.Store(false)
 	api.seen = map[entry]*object{}
-	if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, objects, refused, available); err != nil {
+	if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, objects, refused, available, nil); err != nil {
 		t.Fatal(err)
 	}
 	const want = "the 12 objects the inventory lists are applied; this release of Lodia (operator revision next) has not reached this cluster yet: Progressing says what it waits for"
@@ -338,7 +338,7 @@ func TestAHeldPassWithoutARenderTriesNothing(t *testing.T) {
 	for _, applied := range []metav1.Condition{heldApplied(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused), heldApplied(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)} {
 		t.Run(applied.Reason, func(t *testing.T) {
 			r, stored, api, _, dryRuns, written := heldTrial(t, applied, []entry{configMap, dns}, FieldManager, accept)
-			if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, nil, stored.Status.Conditions[0], stored.Status.Conditions[1]); err != nil {
+			if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, nil, stored.Status.Conditions[0], stored.Status.Conditions[1], nil); err != nil {
 				t.Fatal(err)
 			}
 			if n := dryRuns.Load(); n != 0 {
@@ -378,7 +378,7 @@ func TestAHeldPassTriesTheGrantOverAConditionNotTrue(t *testing.T) {
 			if c.unreported {
 				stored.Status.Addons = nil
 			}
-			if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects(), stored.Status.Conditions[0], stored.Status.Conditions[1]); err == nil {
+			if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects(), stored.Status.Conditions[0], stored.Status.Conditions[1], nil); err == nil {
 				t.Error("a held pass whose dry run is refused returned no error")
 			}
 			if n := dryRuns.Load(); n != 2 {
@@ -410,7 +410,7 @@ func TestAHeldPassWhoseTrialFindsNothingReportsAsAtRest(t *testing.T) {
 			if want == nil {
 				want = new(stored.Status.Conditions[0])
 			}
-			if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects(), stored.Status.Conditions[0], stored.Status.Conditions[1]); err != nil {
+			if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects(), stored.Status.Conditions[0], stored.Status.Conditions[1], nil); err != nil {
 				t.Fatal(err)
 			}
 			if n := dryRuns.Load(); n != 2 {
@@ -442,7 +442,7 @@ func TestAHeldPassWhoseTrialCannotReadTheInventoryWritesNoStatus(t *testing.T) {
 			_, _ = w.Write([]byte(`{"metadata":{"uid":"7a3c","resourceVersion":"42","generation":1,"managedFields":[{"manager":"` + FieldManager + `","operation":"Apply"}]},"spec":{"replicas":1},"status":{"observedGeneration":1,"updatedReplicas":1,"availableReplicas":1}}`))
 		}
 	}))
-	if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects(), stored.Status.Conditions[0], stored.Status.Conditions[1]); err == nil {
+	if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects(), stored.Status.Conditions[0], stored.Status.Conditions[1], nil); err == nil {
 		t.Error("a held pass whose trial cannot read the inventory returned no error")
 	}
 	if *written != nil {

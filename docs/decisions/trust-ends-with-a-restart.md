@@ -12,6 +12,7 @@ Decided 2026-12-10.
 | `<cp>-etcd-ca` | with every change | the API server |
 | `<cp>-konnectivity-server` | with every change | the API server, where konnectivity is older than v0.37.3 |
 | `<cp>-ca-bundle` | with every change | the controller manager |
+| `<cp>-apiserver-serving` | when [a CA without a link](the-cluster-ca-waits-for-no-node.md) takes it over | the API server, and the scheduler before 1.36 |
 
 A new time is later than each that the ControlPlane's Secrets and pod templates carry.
 
@@ -28,7 +29,7 @@ Tenant then reports the bundle's time in `status.addons.trustTime`, and a rotati
 
 ## Why
 
-- A component reads the other three only when it starts.
+- A component reads three of the five only when it starts.
 - The API server loads a changed client CA bundle by itself, and refuses the next request.
   But it checks a certificate only when a request begins ([x509.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/authentication/request/x509/x509.go#L147-L203)), and a `watch` or an `exec` runs on until the replica that serves it stops.
 - The tenant's extension API servers learn from that ConfigMap whom to trust.

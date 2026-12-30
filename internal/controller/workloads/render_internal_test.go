@@ -386,7 +386,7 @@ func TestKonnectivityServerEitherReloadsItsCertificateOrRestartsForIt(t *testing
 				t.Errorf("%s pinned to %q runs %s with %s: %t, want %t", minor, pin, server.Image, flag, told, want)
 			}
 			issued := time.Date(2026, 11, 26, 11, 0, 0, 0, time.UTC)
-			renewed := map[lodiav1alpha1.Secret]time.Time{lodiav1alpha1.ClientCASecret: issued, lodiav1alpha1.EtcdCASecret: issued, lodiav1alpha1.CABundleSecret: issued, lodiav1alpha1.KonnectivityServerSecret: issued.Add(time.Hour)}
+			renewed := map[lodiav1alpha1.Secret]time.Time{lodiav1alpha1.ClientCASecret: issued, lodiav1alpha1.EtcdCASecret: issued, lodiav1alpha1.CABundleSecret: issued, lodiav1alpha1.APIServerServingSecret: issued, lodiav1alpha1.KonnectivityServerSecret: issued.Add(time.Hour)}
 			in := &inputs{images: images, certificates: &pki.Answer{RestartTimes: renewed}}
 			if rolls := in.restartTimes()[apiServer].After(issued); rolls == want {
 				t.Errorf("a renewal of its certificate rolls the API server of %s pinned to %q: %t", minor, pin, rolls)
@@ -394,6 +394,29 @@ func TestKonnectivityServerEitherReloadsItsCertificateOrRestartsForIt(t *testing
 			delete(renewed, lodiav1alpha1.KonnectivityServerSecret)
 			if rendered := in.issued(); rendered != want {
 				t.Errorf("without its certificate the API server of %s pinned to %q is rendered: %t, want %t", minor, pin, rendered, want)
+			}
+		}
+	}
+}
+
+func TestACertificateOfAClusterCAWithoutALinkRestartsTheAPIServerAndTheSchedulerOf135(t *testing.T) {
+	issued := time.Date(2026, 12, 29, 11, 0, 0, 0, time.UTC)
+	stamped := issued.Add(time.Hour)
+	for _, minor := range versions.Minors() {
+		latest, _ := versions.Latest(minor)
+		images, _ := versions.For(latest)
+		want := map[string]time.Time{apiServer: stamped, controllerManager: issued, scheduler: {}}
+		if minor == "1.35" {
+			want[scheduler] = stamped
+		}
+		in := &inputs{images: images, certificates: &pki.Answer{RestartTimes: map[lodiav1alpha1.Secret]time.Time{
+			lodiav1alpha1.ClientCASecret: issued, lodiav1alpha1.EtcdCASecret: issued, lodiav1alpha1.CABundleSecret: issued,
+			lodiav1alpha1.KonnectivityServerSecret: issued, lodiav1alpha1.APIServerServingSecret: stamped,
+		}}}
+		got := in.restartTimes()
+		for component, at := range want {
+			if !got[component].Equal(at) {
+				t.Errorf("the %s of %s restarts for %s, want %s", component, minor, got[component], at)
 			}
 		}
 	}

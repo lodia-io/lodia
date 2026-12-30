@@ -26,9 +26,9 @@ import (
 
 const (
 	clientCAFile = "client-ca-file"
-	// maxClientCAFileRaw is far above the bundle, whose few dozen certificates have under 64 KiB of PEM, and at most six times that as a JSON string.
-	// What is longer holds more than the bundle, and is written over.
-	maxClientCAFileRaw = 1 << 20
+	// maxCAFileRaw is far above a bundle, whose few dozen certificates have under 64 KiB of PEM, and at most six times that as a JSON string.
+	// What is longer holds more than the bundle.
+	maxCAFileRaw = 1 << 20
 )
 
 func clientCAFileEntry() entry {
@@ -140,7 +140,7 @@ func (t *clientTrust) publish(ctx context.Context, a tenantAPI) (bool, error) {
 // It reads the file as kube-apiserver does, the CERTIFICATE blocks without headers.
 // It compares bytes, so that nothing that the tenant wrote is parsed.
 func (t *clientTrust) heldBy(body []byte) bool {
-	file, err := tenantclient.Decode(body, nil, clientCAFileOf)
+	file, err := tenantclient.Decode(body, nil, fileOf(clientCAFile))
 	if err != nil {
 		return false
 	}
@@ -161,18 +161,21 @@ func (t *clientTrust) heldBy(body []byte) bool {
 	}
 }
 
-func clientCAFileOf(body []byte) (*string, error) {
-	var file string
-	err := jsonscan.Walk("the ConfigMap", body, func(key, value []byte) error {
-		if string(key) != "data" {
-			return nil
-		}
-		return jsonscan.Walk("data", value, func(key, value []byte) (err error) {
-			if string(key) == clientCAFile {
-				file, err = jsonscan.Text("data."+clientCAFile, value, maxClientCAFileRaw)
+// fileOf reads the CA file that a ConfigMap has under name.
+func fileOf(name string) func(body []byte) (*string, error) {
+	return func(body []byte) (*string, error) {
+		var file string
+		err := jsonscan.Walk("the ConfigMap", body, func(key, value []byte) error {
+			if string(key) != "data" {
+				return nil
 			}
-			return err
+			return jsonscan.Walk("data", value, func(key, value []byte) (err error) {
+				if string(key) == name {
+					file, err = jsonscan.Text("data."+name, value, maxCAFileRaw)
+				}
+				return err
+			})
 		})
-	})
-	return &file, err
+		return &file, err
+	}
 }

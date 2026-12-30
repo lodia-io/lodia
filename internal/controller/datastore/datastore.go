@@ -121,8 +121,13 @@ type Look struct {
 	// etcd is this ControlPlane's, and foreign one that it does not control under the same name.
 	etcd, foreign *etcddruid.Store
 	rollout       *etcddruid.Rollout
-	// live says that the API server was asked, and not the cache alone.
-	live bool
+	// claims are read where this ControlPlane has no Etcd.
+	claims []corev1.PersistentVolumeClaim
+}
+
+// HadEtcd says whether cp has an Etcd, or claims of one that it had.
+func (l *Look) HadEtcd(cp *lodiav1alpha1.ControlPlane) bool {
+	return l.etcd != nil || len(l.claims) > len(foreignClaims(cp, l.claims))
 }
 
 // Rollout is what the Etcd says of itself.
@@ -145,23 +150,18 @@ func rolloutOf(etcd *etcddruid.Store, rollout *etcddruid.Rollout) *Rollout {
 // Rollout is nil without an Etcd of this ControlPlane's.
 func (l *Look) Rollout() *Rollout { return rolloutOf(l.etcd, l.rollout) }
 
-// Look goes by the cache, but for an Etcd that the record counts and the cache does not show.
-// The cache can lack one that a former leader has just created.
+// Look goes by the cache, and asks the API server where that shows no Etcd of cp's.
+// The cache can lack one that a former leader has just created, and holds no claim.
 func (r *Part) Look(ctx context.Context, cp *lodiav1alpha1.ControlPlane, memory *Memory) (*Look, error) {
 	look, err := r.look(ctx, r.Client, cp, memory)
-	if err == nil && look.etcd == nil && look.foreign == nil && cp.Status.Datastore.DesiredReplicas != nil {
-		return r.lookLive(ctx, cp, memory)
+	if err == nil && look.etcd == nil && look.foreign == nil {
+		look, err = r.look(ctx, r.Reader, cp, memory)
 	}
+	if err != nil || look.etcd != nil {
+		return look, err
+	}
+	look.claims, err = r.claims(ctx, cp)
 	return look, err
-}
-
-func (r *Part) lookLive(ctx context.Context, cp *lodiav1alpha1.ControlPlane, memory *Memory) (*Look, error) {
-	look, err := r.look(ctx, r.Reader, cp, memory)
-	if err != nil {
-		return nil, err
-	}
-	look.live = true
-	return look, nil
 }
 
 func (r *Part) look(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.ControlPlane, memory *Memory) (*Look, error) {
@@ -320,8 +320,10 @@ func (r *Part) Build(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes
 	if certificates.Fresh {
 		p.knowGeneration(certificates.Answer.EtcdGeneration)
 	}
-	if err := r.start(ctx, p, look); err != nil {
-		return &Built{Err: err}
+	// What the part reports stands even where a step then fails.
+	p.current, p.etcd, p.rollout, p.claims = look.etcd, look.etcd, look.rollout, look.claims
+	if look.foreign != nil {
+		p.waits(lodiav1alpha1.ReasonVolumesExist, look.foreign.Foreign(), time.Minute)
 	}
 	failed := r.takeSteps(ctx, p)
 	if p.etcd != nil {
@@ -395,21 +397,6 @@ func (r *Part) unstarted(ctx context.Context, p *pass) string {
 	return look.unstarted
 }
 
-// start reads what the part reports even where it then fails.
-func (r *Part) start(ctx context.Context, p *pass, look *Look) error {
-	if look.etcd == nil && look.foreign == nil && !look.live {
-		var err error
-		if look, err = r.lookLive(ctx, p.cp, p.memory); err != nil {
-			return err
-		}
-	}
-	p.current, p.etcd, p.rollout = look.etcd, look.etcd, look.rollout
-	if look.foreign != nil {
-		p.waits(lodiav1alpha1.ReasonVolumesExist, look.foreign.Foreign(), time.Minute)
-	}
-	return nil
-}
-
 func (r *Part) takeSteps(ctx context.Context, p *pass) error {
 	for _, step := range []func(context.Context, *pass) error{r.readInputs, r.applyJobPolicies, r.holdClass, r.renderEtcd, r.gateFirstEtcd, r.applyEtcd} {
 		if p.awaited != nil {
@@ -424,12 +411,6 @@ func (r *Part) takeSteps(ctx context.Context, p *pass) error {
 
 func (r *Part) readInputs(ctx context.Context, p *pass) error {
 	cp, current := p.cp, p.current
-	if current == nil {
-		var err error
-		if p.claims, err = r.claims(ctx, cp); err != nil {
-			return err
-		}
-	}
 	name, byClaims := className(cp, current, p.claims)
 	class, unresolved, err := r.class(ctx, name, byClaims)
 	if err != nil {

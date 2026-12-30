@@ -1510,7 +1510,7 @@ func sealBackup(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 func writeCertificates(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
 	refresh(t, cp)
-	if answered := r.Answer(t.Context(), cp, cp.Status.Endpoint, nil, time.Time{}, &pki.Memory{}); answered.Err != nil {
+	if answered := r.Answer(t.Context(), cp, cp.Status.Endpoint, pki.Seen{}, &pki.Memory{}); answered.Err != nil {
 		t.Fatal(answered.Err)
 	}
 }
@@ -1675,6 +1675,11 @@ func triedConfigMap(name string) string {
 
 func refuseConfigMap(t *testing.T, admin *tenantClient, name string) {
 	t.Helper()
+	refuseConfigMapIn(t, admin, metav1.NamespaceSystem, name)
+}
+
+func refuseConfigMapIn(t *testing.T, admin *tenantClient, namespace, name string) {
+	t.Helper()
 	ctx := t.Context()
 	policy := &admissionregistrationv1.ValidatingAdmissionPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "no-" + name},
@@ -1686,7 +1691,7 @@ func refuseConfigMap(t *testing.T, admin *tenantClient, name string) {
 					Rule:       admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"configmaps"}},
 				},
 			}}},
-			Validations: []admissionregistrationv1.Validation{{Expression: "object.metadata.namespace != 'kube-system'", Message: "kept out by the tenant's policy"}},
+			Validations: []admissionregistrationv1.Validation{{Expression: "object.metadata.namespace != '" + namespace + "'", Message: "kept out by the tenant's policy"}},
 		},
 	}
 	binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{
@@ -1700,7 +1705,7 @@ func refuseConfigMap(t *testing.T, admin *tenantClient, name string) {
 	}
 	testenv.Eventually(t, func() error {
 		current := &corev1.ConfigMap{}
-		if err := admin.Get(ctx, client.ObjectKey{Namespace: "kube-system", Name: name}, current); err != nil {
+		if err := admin.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, current); err != nil {
 			return err
 		}
 		if err := admin.Update(ctx, current, client.DryRunAll); err == nil {

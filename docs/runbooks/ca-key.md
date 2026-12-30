@@ -44,7 +44,7 @@ put() {
 }
 ```
 
-With [the copies that you keep](../operate/ca-keys.md), this is all:
+With [your copies](../operate/ca-keys.md), this is all:
 
 ```sh
 put "$uid/prod-eu-encryption-config.yaml"
@@ -58,7 +58,7 @@ Put back only what is missing: first `encryption-config`, then `sa-keys`, then t
 
 ## Without a copy
 
-The steps below leave the cluster's keys in the current folder: delete them afterwards.
+These steps leave the cluster's keys in the current folder: delete them afterwards.
 
 ### encryption-config
 
@@ -124,12 +124,36 @@ The nodes stay.
 
 If the management cluster was lost, make no new CA: restore [its etcd](../operate/ca-keys.md#the-management-cluster-itself).
 
-First set `spec.health.holdControllerManager: false`, or Lodia takes the cut-off nodes for a broken link and none can join.
-Then make a new CA.
-Every node must [join again](../guides/join-nodes.md), and everybody must fetch a new kubeconfig:
+A rotation replaces the CA, and gives you up to 30 days to replace every node and kubeconfig.
+If `CertificatesReady` says that it cuts them off at once, first read what the message names [from a running pod](#encryption-config-and-sa-keys):
+
+| Secret | Pods of | Volume | Files |
+|---|---|---|---|
+| `prod-eu-apiserver-serving` | `kube-apiserver` | `serving` | `tls.crt`, `tls.key` |
+| `prod-eu-ca-bundle` | `kube-controller-manager` | `ca-bundle` | `ca.crt` |
+
+Put it back:
 
 ```sh
-ca=cakey-cluster
+# prod-eu-apiserver-serving, of the type kubernetes.io/tls
+kubectl -n team-a create secret tls prod-eu-apiserver-serving \
+  --cert tls.crt --key tls.key --dry-run=client -o yaml > prod-eu-apiserver-serving.yaml
+put prod-eu-apiserver-serving.yaml
+
+# prod-eu-ca-bundle
+kubectl -n team-a create secret generic prod-eu-ca-bundle \
+  --from-file=ca.crt --dry-run=client -o yaml > prod-eu-ca-bundle.yaml
+put prod-eu-ca-bundle.yaml
+```
+
+Then [rotate the CA](../guides/rotate-cluster-ca.md#when-the-key-is-lost).
+
+### cakey-front-proxy and cakey-tunnel
+
+Make a new CA, for the tunnel with `ca=cakey-tunnel` in the first line:
+
+```sh
+ca=cakey-front-proxy
 openssl ecparam -name prime256v1 -genkey -noout -out tls.key
 printf '[req]\ndistinguished_name=dn\nx509_extensions=ca\n[dn]\n[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n' > ca.cnf
 openssl req -x509 -new -key tls.key -days 10950 -subj "/CN=$ca" -config ca.cnf -out tls.crt
@@ -138,19 +162,6 @@ kubectl -n team-a create secret tls "prod-eu-$ca" \
 put "prod-eu-$ca.yaml"
 ```
 
-Once the nodes have joined, restart the API server, so that a missed node shows `NotReady`:
-
-```sh
-kubectl -n team-a rollout restart deployment/prod-eu-kube-apiserver
-kubectl -n team-a rollout status deployment/prod-eu-kube-apiserver
-sleep 120
-```
-
-Once all are `Ready`, set `holdControllerManager` to `true` again.
-
-### cakey-front-proxy and cakey-tunnel
-
-Make a new CA the same way, with `ca=cakey-front-proxy` or `ca=cakey-tunnel` in the first line.
 With a new `cakey-tunnel`, pods lose the API for up to three minutes.
 An extension API server that keeps the front proxy's CA in a file of its own needs the new one by hand.
 
@@ -174,8 +185,7 @@ Only a [rotation](../guides/rotate-credentials.md#a-leaked-kubeconfig) ends exis
 ### client-ca, together with the kubelet signer
 
 The running API servers publish the certificates that they trust.
-These commands keep those of the client CA, and leave out what the cluster's administrators added.
-If `cakey-cluster` is lost, too, run them before you make a new one:
+These commands keep those of the client CA, and leave out what the cluster's administrators added:
 
 ```sh
 mkdir client-ca && cd client-ca

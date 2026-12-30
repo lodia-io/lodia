@@ -62,6 +62,9 @@ func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.Crede
 		return answer, r.waitRotations(ctx, t.cp, objects, lodiav1alpha1.ReasonWaitingForCertificates, "none of ControlPlane "+t.cp.Name+"'s certificates and keys is written: CertificatesReady is "+blocked.Reason)
 	}
 	var err error
+	if t.clusterQueue, err = r.readQueue(ctx, t, t.clusterRecord(), lodiav1alpha1.RotationCredentialClusterCA, objects); err != nil {
+		return nil, err
+	}
 	if t.clientQueue, err = r.readQueue(ctx, t, t.clientRecord(), lodiav1alpha1.RotationCredentialClientCA, objects); err != nil {
 		return nil, err
 	}
@@ -80,7 +83,7 @@ func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.Crede
 	}
 	answer := t.answer(t.certificatesReady())
 	answer.notAfter = t.notAfter()
-	return answer, errors.Join(t.writeErr, r.reportQueue(ctx, t, &t.clientQueue, r.clientStands(t)), r.reportQueue(ctx, t, &t.requestQueue, r.requestStands(t)))
+	return answer, errors.Join(t.writeErr, r.reportQueue(ctx, t, &t.clusterQueue, r.clusterStands(t)), r.reportQueue(ctx, t, &t.clientQueue, r.clientStands(t)), r.reportQueue(ctx, t, &t.requestQueue, r.requestStands(t)))
 }
 
 // Wait tells the rotations of a ControlPlane that is paused or being deleted, for which there is no answer.
@@ -96,7 +99,6 @@ func (r *Part) Wait(ctx context.Context, cp *lodiav1alpha1.ControlPlane) error {
 }
 
 var trustedBy = map[string]string{
-	clusterCA:    "every node and every kubeconfig handed out trusts the old one",
 	frontProxyCA: "the tenant's aggregated API servers trust the old one",
 	etcdCA:       "the members of etcd trust only the old one",
 	tunnelCA:     "apiserver-proxy on every node presents a certificate of the old one",
@@ -108,7 +110,13 @@ func (t *tenant) missingCAMessage() string {
 		missing = append(slices.Clone(missing), "kubelet-signer")
 	}
 	var message strings.Builder
-	message.WriteString("missing or unreadable CA key: " + strings.Join(missing, ", ") + "; restore it, nothing it signs is written")
+	message.WriteString("missing or unreadable CA key: " + strings.Join(missing, ", "))
+	if !slices.Equal(missing, []string{clusterCA}) {
+		message.WriteString("; restore it, nothing it signs is written")
+	}
+	if slices.Contains(t.missingCAs, clusterCA) {
+		message.WriteString("; put the newest copy of " + t.name("cakey-"+clusterCA) + " back, or create a CredentialRotation of the cluster CA" + t.clusterCost() + ", see " + lostKeys)
+	}
 	if slices.Contains(t.missingCAs, clientCA) {
 		message.WriteString("; put the newest copy of " + t.secret(contract.ClientCAKeySecret) + " back, or create a CredentialRotation of the client CA, which replaces it")
 	}
@@ -141,7 +149,10 @@ func (t *tenant) certificatesReady() metav1.Condition {
 		if len(t.unreadable) > 0 {
 			c.Message += "; " + t.unreadableMessage()
 		}
-		c.Message += t.putBack()
+		// The page that the message of the cluster CA links has it.
+		if !slices.Contains(t.missingCAs, clusterCA) {
+			c.Message += t.putBack()
+		}
 	case len(t.unreadable) > 0:
 		c.Reason, c.Message = lodiav1alpha1.ReasonSecretUnreadable, t.unreadableMessage()+t.putBack()
 	case len(t.pending) > 0 || t.signerLost:

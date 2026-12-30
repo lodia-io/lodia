@@ -79,12 +79,19 @@ func complete(d *appsv1.Deployment) bool {
 // The rollout progresses for the last time as that pod begins to terminate, and a later eviction leaves lastUpdateTime as it is
 // (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/deployment/progress.go#L57-L74).
 func endsIn(d *appsv1.Deployment, now time.Time) time.Duration {
-	for _, c := range d.Status.Conditions {
-		if c.Type == appsv1.DeploymentProgressing && ptr.Deref(d.Status.TerminatingReplicas, 0) > 0 {
-			return max(0, c.LastUpdateTime.Add(contract.PodsEndWithin).Sub(now))
-		}
+	if at := progressedAt(d); !at.IsZero() && ptr.Deref(d.Status.TerminatingReplicas, 0) > 0 {
+		return max(0, at.Add(contract.PodsEndWithin).Sub(now))
 	}
 	return 0
+}
+
+func progressedAt(d *appsv1.Deployment) time.Time {
+	for _, c := range d.Status.Conditions {
+		if c.Type == appsv1.DeploymentProgressing {
+			return c.LastUpdateTime.Time
+		}
+	}
+	return time.Time{}
 }
 
 type issuerInputs struct {
