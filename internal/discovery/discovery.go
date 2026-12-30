@@ -35,6 +35,8 @@ const (
 	ControlPlaneLabel          = "lodia.io/control-plane"
 	ControlPlaneUIDLabel       = "lodia.io/control-plane-uid"
 	ControlPlaneNamespaceLabel = "lodia.io/control-plane-namespace"
+	// KeyIDsAnnotation has the ids of the keys that the documents hold.
+	KeyIDsAnnotation = "lodia.io/key-ids"
 
 	// maxURLLength is the 255 characters that an AWS IAM OIDC provider's URL may have, less "/" and a UID.
 	maxURLLength = 218

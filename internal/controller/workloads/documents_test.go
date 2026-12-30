@@ -175,8 +175,14 @@ func expectedDocuments(cp *lodiav1alpha1.ControlPlane, ns, issuer string) error 
 	if err != nil {
 		return err
 	}
+	var ids []string
+	for _, key := range set.Keys {
+		ids = append(ids, key.ID)
+	}
 	labels := map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name, discovery.ControlPlaneNamespaceLabel: cp.Namespace, lodiav1alpha1.ControlPlaneUIDLabel: string(cp.UID)}
 	switch {
+	case doc.Annotations["lodia.io/key-ids"] != strings.Join(ids, " "):
+		return fmt.Errorf("ConfigMap %s/%s names the keys %q, want %v", ns, doc.Name, doc.Annotations["lodia.io/key-ids"], ids)
 	case doc.DeletionTimestamp != nil:
 		return fmt.Errorf("ConfigMap %s/%s is being deleted", ns, doc.Name)
 	case !maps.Equal(doc.Labels, labels):

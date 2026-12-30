@@ -91,5 +91,5 @@ Leave these alone, and do not copy them to another object:
 | `<cluster>-etcd-backup` | the finalizer `lodia.io/datastore` |
 | `<backup>.encryption-config` | the finalizer `lodia.io/restore-source` |
 | `<cluster>-encryption-config` of a cluster from a `Backup` | the label `lodia.io/backup-uid` |
-| the ConfigMaps of [public issuers](../guides/workload-identity.md), in `lodia-discovery` | the labels `lodia.io/control-plane-namespace`, `lodia.io/control-plane-uid` |
+| the ConfigMaps of [public issuers](../guides/workload-identity.md), in `lodia-discovery` | the labels `lodia.io/control-plane-namespace`, `lodia.io/control-plane-uid`; `lodia.io/key-ids` |
 | inside a cluster, the pods of kube-proxy and of the konnectivity agents | `lodia.io/config-hash` |
