@@ -17,7 +17,8 @@ Some are not like that:
 
 - A new key in place of a lost one cuts off everything that trusts the old one.
   Lodia used to make it and report `Issued`, while every node, every token or the encrypted data was lost.
-- A tenant has run if it has etcd certificates of its own, since the first run writes those last, after every CA and key.
+- A tenant has run if it has an `Etcd`, or a volume of one.
+  Before that no node and no data can depend on a key.
 - Only the owner can know that no copy will come, and without one [every node has to be replaced](the-cluster-ca-waits-for-no-node.md).
 - A new request CA cuts off nobody: the bundle keeps the old one until all that it signed has expired.
   To wait for a person would lock people out for one deleted Secret.
@@ -27,7 +28,7 @@ Some are not like that:
 ## Consequences
 
 - **The etcd certificates have to stay the last thing that a first run writes.**
-  A key that came after them would be taken for lost if that run failed in between.
+  With them the `Etcd` can come, so a key that came after them would be taken for lost if that run failed in between.
 - **`<cp>-client-ca` is the one record of what the running API servers trust.**
   If it is lost, PKI writes it again as it was, from the Secrets of the client CA, the kubelet signer and the request CA.
   If the signer is gone as well, PKI writes neither: the pods still use a signer that no Secret names.
@@ -40,5 +41,5 @@ Some are not like that:
 
 ## Code
 
-- `internal/controller/pki/secrets.go` — `controlledEtcdGeneration` tells a lost CA from a new tenant, and `clientBundle` in `clientca.go` writes the bundle again.
-- `TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration` and `TestALostClientCABundleIsWrittenAsItWas` hold it, and `rotationlost_test.go` the rotations over a lost CA.
+- `internal/controller/pki/answer.go` — `NoEtcdYet` tells a new tenant from a lost CA, and `clientBundle` in `clientca.go` writes the bundle again.
+- `TestNoCAOrKeyIsMadeForATenantThatHasHadAnEtcd` and `TestALostClientCABundleIsWrittenAsItWas` hold it, and `rotationlost_test.go` the rotations over a lost CA.

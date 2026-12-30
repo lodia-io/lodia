@@ -207,8 +207,8 @@ func (t *tenant) controlledElsewhere() metav1.Condition {
 
 func (t *tenant) secretsExist() metav1.Condition {
 	message := "a restored ControlPlane adopts no Secret it does not control: " + listed(t.unadopted) + "; nothing is written until they are deleted"
-	if g := t.controlledEtcdGeneration(); g > 0 {
-		message += fmt.Sprintf(", or, for a Secret of this ControlPlane's own put back beside its etcd generation %d, until its metadata.ownerReferences name this ControlPlane, UID %s, as its controller", g, t.cp.UID)
+	if !t.seen.NoEtcdYet {
+		message += fmt.Sprintf(", or, for a Secret of this ControlPlane's own that was put back, until its metadata.ownerReferences name this ControlPlane, UID %s, as its controller", t.cp.UID)
 	}
 	return metav1.Condition{
 		Type:    lodiav1alpha1.ConditionCertificatesReady,

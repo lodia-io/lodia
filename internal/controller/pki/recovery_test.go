@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -272,7 +273,7 @@ func TestAnEtcdGenerationRenewsWithoutAClientCA(t *testing.T) {
 	expectGenerations(t, cp, 2)
 }
 
-func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
+func TestALostCAOrKeyOfATenantWithAnEtcdIsReportedAndTakenOnceItIsPutBack(t *testing.T) {
 	kubeconfigs := []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig"}
 	var generations []string
 	for _, g := range []string{"1", "2"} {
@@ -350,7 +351,7 @@ func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
 				before = namespaceSecrets(t, cp.Namespace)
 				reconcileOnce(t, r, cp)
 				if restore {
-					exists := "a restored ControlPlane adopts no Secret it does not control: " + row.key + "; nothing is written until they are deleted, or, for a Secret of this ControlPlane's own put back beside its etcd generation 2, until its metadata.ownerReferences name this ControlPlane, UID " + string(cp.UID) + ", as its controller"
+					exists := "a restored ControlPlane adopts no Secret it does not control: " + row.key + "; nothing is written until they are deleted, or, for a Secret of this ControlPlane's own that was put back, until its metadata.ownerReferences name this ControlPlane, UID " + string(cp.UID) + ", as its controller"
 					if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonSecretsExist || c.Message != exists {
 						t.Errorf("CertificatesReady is %s: %q, want SecretsExist %q", c.Reason, c.Message, exists)
 					}
@@ -477,8 +478,7 @@ func signedBy(list []*x509.Certificate, ca *x509.Certificate, now time.Time) []*
 	return kept
 }
 
-func TestNoCAIsCreatedBesideAnEtcdGenerationBeingDeleted(t *testing.T) {
-	ctx := t.Context()
+func TestNoCAOrKeyIsMadeForATenantThatHasHadAnEtcd(t *testing.T) {
 	cp, r, now, _ := promotedSigner(t, "pki-ca-lost-held", true)
 	reconcileOnce(t, r, cp)
 	copies := secretsOf(t, cp)
@@ -488,15 +488,8 @@ func TestNoCAIsCreatedBesideAnEtcdGenerationBeingDeleted(t *testing.T) {
 	if len(requests) != 2 {
 		t.Fatalf("the tenant holds the request CAs %v, want two", subjects(requests))
 	}
-	for name, s := range copies {
-		if etcdGeneration(name) > 0 {
-			s.Finalizers = []string{"example.com/hold"}
-			if err := k8s.Update(ctx, s); err != nil {
-				t.Fatal(err)
-			}
-		}
-		deleteSecrets(t, cp, name)
-	}
+	deleteSecrets(t, cp, slices.Collect(maps.Keys(copies))...)
+	etcdRuns(t, cp, contract.EtcdMembers{})
 	reconcileOnce(t, r, cp)
 	all := "missing or unreadable CA key: cluster, client, etcd, tunnel, front-proxy; nothing it signs is written" +
 		replaceClusterCA + "at once, since dev-apiserver-serving is lost or has ended, too" + seeRunbook +
@@ -508,7 +501,7 @@ func TestNoCAIsCreatedBesideAnEtcdGenerationBeingDeleted(t *testing.T) {
 	}
 	for name := range secretsOf(t, cp) {
 		if strings.Contains(name, "-cakey-") || name == "dev-sa-keys" || name == "dev-encryption-config" {
-			t.Errorf("%s was written beside the etcd generation being deleted", name)
+			t.Errorf("%s was written for a tenant whose etcd can hold data", name)
 		}
 	}
 
@@ -556,44 +549,111 @@ func TestNoCAIsCreatedBesideAnEtcdGenerationBeingDeleted(t *testing.T) {
 	}
 }
 
-func TestACAIsCreatedOnceTheEtcdGenerationsAreGoneToo(t *testing.T) {
+func TestACAOrKeyThatIsLostBeforeTheFirstEtcdIsMadeAgain(t *testing.T) {
 	for i, c := range []struct {
-		name string
-		lost []string
+		name  string
+		lost  []string
+		made  string
+		inUse []int
 	}{
-		{"the key and the bundle", []string{"dev-cakey-cluster", "dev-ca-bundle"}},
-		{"the bundle", []string{"dev-ca-bundle"}},
+		{"the cluster CA", []string{"dev-cakey-cluster", "dev-ca-bundle"}, "dev-cakey-cluster", []int{1}},
+		{"the bundle of the cluster CA", []string{"dev-ca-bundle"}, "", []int{1}},
+		{"etcd's CA", []string{"dev-cakey-etcd", "dev-etcd-ca"}, "dev-cakey-etcd", []int{2}},
+		{"the front proxy's CA", []string{"dev-cakey-front-proxy", "dev-front-proxy-ca"}, "dev-cakey-front-proxy", []int{1}},
+		{"the ServiceAccount key", []string{"dev-sa-keys"}, "dev-sa-keys", []int{1}},
+		{"the encryption key", []string{"dev-encryption-config"}, "dev-encryption-config", []int{1}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newReconciler(time.Hour)
-			cp := controlPlane(t, fmt.Sprintf("pki-ca-generations-gone-%d", i))
+			cp := controlPlane(t, fmt.Sprintf("pki-lost-first-%d", i))
 			publishEndpoint(t, cp)
 			reconcile(t, r, cp)
-			expectGenerations(t, cp, 1)
 			issued := secretsOf(t, cp)
-			lost := slices.Clone(c.lost)
-			for name := range issued {
-				if etcdGeneration(name) > 0 {
-					lost = append(lost, name)
-				}
-			}
-			deleteSecrets(t, cp, lost...)
+			deleteSecrets(t, cp, c.lost...)
 			for range 2 {
 				attemptSeeing(t, r, cp, pki.Seen{Secrets: labelledSecrets(t, cp), NoEtcdYet: true})
 			}
 			expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 			secrets := secretsOf(t, cp)
-			cluster := parseTLS(t, secrets["dev-cakey-cluster"]).Cert
-			if kept := cluster.Equal(parseTLS(t, issued["dev-cakey-cluster"]).Cert); kept != (len(c.lost) == 1) {
-				t.Errorf("the cluster CA kept %t, want %t", kept, len(c.lost) == 1)
+			for _, name := range []string{"dev-cakey-cluster", "dev-cakey-client", "dev-cakey-etcd", "dev-cakey-front-proxy", "dev-sa-keys", "dev-encryption-config"} {
+				if kept := maps.EqualFunc(secrets[name].Data, issued[name].Data, bytes.Equal); kept != (name != c.made) {
+					t.Errorf("%s is the one that was there: %t, want %t", name, kept, name != c.made)
+				}
 			}
-			if !bytes.Equal(secrets["dev-ca-bundle"].Data[lodiav1alpha1.CACertKey], mustBundle(t, cluster)) {
-				t.Error("dev-ca-bundle does not hold the cluster CA alone")
+			for key, bundle := range map[string]string{"dev-cakey-cluster": "dev-ca-bundle", "dev-cakey-etcd": "dev-etcd-ca", "dev-cakey-front-proxy": "dev-front-proxy-ca"} {
+				if ca := parseTLS(t, secrets[key]).Cert; !bytes.Equal(secrets[bundle].Data[lodiav1alpha1.CACertKey], mustBundle(t, ca)) {
+					t.Errorf("%s does not hold the CA of %s alone", bundle, key)
+				}
 			}
-			expectGenerations(t, cp, 1)
-			if !bytes.Equal(secrets["dev-etcd-ca-1"].Data[lodiav1alpha1.CACertKey], issued["dev-etcd-ca"].Data[lodiav1alpha1.CACertKey]) {
-				t.Error("etcd generation 1 is not under the etcd CA kept")
+			expectGenerations(t, cp, c.inUse...)
+		})
+	}
+}
+
+func TestAnEncryptionKeyThatIsLostBeforeTheFirstEtcdOfARestoreIsTakenFromTheBackupAgain(t *testing.T) {
+	r := newReconciler(time.Hour)
+	cp := controlPlane(t, "pki-restore-lost-first", restoring)
+	publishEndpoint(t, cp)
+	b := seal(t, cp.Namespace, encryptionConfiguration(t, secretboxKey()))
+	reconcile(t, r, cp)
+	deleteSecrets(t, cp, "dev-encryption-config")
+	attemptSeeing(t, r, cp, pki.Seen{Secrets: labelledSecrets(t, cp), NoEtcdYet: true})
+	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	if want, got := backupProviders(t, b), writtenProviders(t, cp); len(got) != 2 || !reflect.DeepEqual(got[1:], want) {
+		t.Errorf("dev-encryption-config holds %+v, want a new key and the Backup's %+v", got, want)
+	}
+}
+
+func TestTwoOperatorsInAFirstRunLeaveOneSetOfKeys(t *testing.T) {
+	for i, name := range []string{"dev-cakey-cluster", "dev-cakey-etcd", "dev-sa-keys", "dev-encryption-config", "dev-etcd-ca-1"} {
+		t.Run(name, func(t *testing.T) {
+			cp := controlPlane(t, fmt.Sprintf("pki-first-two-%d", i))
+			publishEndpoint(t, cp)
+			var issued map[string]*corev1.Secret
+			r := newReconciler(time.Hour)
+			r.Client = beforeApply{controller, func(s *corev1.Secret) error {
+				if s.Name == name && issued == nil {
+					reconcile(t, newReconciler(time.Hour), cp)
+					issued = secretsOf(t, cp)
+				}
+				return nil
+			}}
+			reconcileOvertaken(t, r, cp)
+			if issued == nil {
+				t.Fatalf("a first run wrote no %s", name)
 			}
+			for name, s := range secretsOf(t, cp) {
+				if made := issued[name]; made == nil || !maps.EqualFunc(s.Data, made.Data, bytes.Equal) {
+					t.Errorf("%s is not the one of the operator that has made the whole set", name)
+				}
+			}
+		})
+	}
+}
+
+func TestAFirstRunThatIsStoppedNamesNoGenerationBeforeEveryCAAndKeyIsThereAndTheNextOneEndsIt(t *testing.T) {
+	firstRun := func(t *testing.T, namespace string, nth int) int {
+		t.Helper()
+		writes := 0
+		r := newReconciler(time.Hour)
+		r.Client = refusingNth{Client: controller, writes: &writes, nth: nth, rest: nth > 0}
+		cp := controlPlane(t, namespace)
+		publishEndpoint(t, cp)
+		first := answer(t, r, freshControlPlane(t, cp), pki.Seen{Secrets: labelledSecrets(t, cp), NoEtcdYet: true}, &pki.Memory{})
+		if g := first.Answer.EtcdGeneration; (g > 0) != (nth == 0) {
+			t.Errorf("the run names generation %d of etcd's certificates", g)
+		}
+		done := writes
+		r.Client = controller
+		attemptSeeing(t, r, cp, pki.Seen{Secrets: labelledSecrets(t, cp), NoEtcdYet: true})
+		expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+		return done
+	}
+	writes := firstRun(t, "pki-first-run", 0)
+	for nth := 1; nth <= writes; nth++ {
+		t.Run(fmt.Sprintf("write %d and those after it", nth), func(t *testing.T) {
+			t.Parallel()
+			firstRun(t, fmt.Sprintf("pki-first-run-%d", nth), nth)
 		})
 	}
 }

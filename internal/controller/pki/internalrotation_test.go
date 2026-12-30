@@ -16,6 +16,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	clocktesting "k8s.io/utils/clock/testing"
@@ -58,6 +59,7 @@ type internalWorld struct {
 	refused map[string]bool
 	apart   bool
 	held    string
+	reader  *lodiav1alpha1.CredentialRotation
 }
 
 const (
@@ -215,7 +217,7 @@ func (w *internalWorld) pass(p int) {
 	if err := lay(w.t, w.r, cp, answered); err != nil {
 		w.t.Fatal(err)
 	}
-	w.apart = answered.Answer.EtcdApart
+	w.apart = answered.Answer.EtcdApart || w.reader != nil && meta.FindStatusCondition(freshRotation(w.t, w.reader).Status.Conditions, lodiav1alpha1.ConditionReady).Reason == lodiav1alpha1.ReasonCompleting
 	w.look(fmt.Sprintf("after run %d", p))
 	w.clock.SetTime(later(w.clock.Now(), time.Now()).Add(propagation + 2*time.Second))
 	w.follow()
@@ -334,6 +336,7 @@ func TestARotationReplacesTheInternalCAsWhateverOfThemIsLost(t *testing.T) {
 		{"all three keys", lose("dev-cakey-etcd", "dev-cakey-front-proxy", "dev-cakey-tunnel"), nil, nil},
 		{"etcd's key and bundle", lose("dev-cakey-etcd", "dev-etcd-ca"), nil, nil},
 		{"etcd's key and every generation", loseGenerations("dev-cakey-etcd"), nil, []string{lodiaApart, apiServersApart}},
+		{"all that etcd has", loseGenerations("dev-cakey-etcd", "dev-etcd-ca", "dev-apiserver-etcd-client"), nil, []string{lodiaApart, apiServersApart}},
 		{"etcd's key, bundle and one certificate", lose("dev-cakey-etcd", "dev-etcd-ca", "dev-etcd-client-1"), nil, []string{lodiaApart, apiServersApart}},
 		{"the front proxy's key and bundle", lose("dev-cakey-front-proxy", "dev-front-proxy-ca"), nil, []string{extensionsApart}},
 		{"the tunnel's key and bundle", lose("dev-cakey-tunnel", "dev-tunnel-ca"), nil, []string{nodesApart}},
@@ -360,6 +363,9 @@ func TestARotationReplacesTheInternalCAsWhateverOfThemIsLost(t *testing.T) {
 				at[p] = func() { do(w, before) }
 			}
 			o := newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
+			if secretsOf(t, w.cp)["dev-etcd-ca"] == nil {
+				w.reader = o
+			}
 			w.completes(o, at)
 			w.ends(o, before)
 			w.expectRefused(c.refused...)

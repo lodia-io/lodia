@@ -326,11 +326,9 @@ func (t *tenant) current(c, ca *certs.Certificate, p certs.Profile) bool {
 }
 
 func (r *Part) issue(ctx context.Context, t *tenant) error {
-	// An etcd generation says that a tenant has every CA and key
-	// (docs/decisions/lost-keys-are-put-back.md),
-	// so a restore writes nothing before it has its Backup's keys.
+	// Once there is an Etcd no key is made any more (docs/decisions/lost-keys-are-put-back.md), so a restore writes nothing before it has its Backup's keys.
 	if t.cp.Spec.RestoreFrom != (lodiav1alpha1.RestoreFrom{}) && t.backupProviders == nil &&
-		t.existing[t.secret(lodiav1alpha1.EncryptionConfigSecret)] == nil && t.controlledEtcdGeneration() == 0 {
+		t.existing[t.secret(lodiav1alpha1.EncryptionConfigSecret)] == nil && t.seen.NoEtcdYet {
 		return nil
 	}
 	if err := r.clusterCA(ctx, t); err != nil {
@@ -392,7 +390,7 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 	}
 	if t.internal[etcdCA].own != nil {
 		// Last of all. A quota's last place goes to a single create before, and not to one of these five.
-		// And a generation is the proof that the tenant has every CA and key (docs/decisions/lost-keys-are-put-back.md).
+		// And with a generation the first Etcd can come, after which no CA or key is made any more (docs/decisions/lost-keys-are-put-back.md).
 		if err := r.etcd(ctx, t); err != nil {
 			return err
 		}
@@ -405,19 +403,7 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 
 // fresh says that nobody has been told of a CA yet, nor of any other.
 func (t *tenant) fresh(name string, bundle lodiav1alpha1.Secret) bool {
-	return t.existing[t.name("cakey-"+name)] == nil && t.existing[t.secret(bundle)] == nil && t.controlledEtcdGeneration() == 0
-}
-
-// controlledEtcdGeneration is above zero once the tenant has run.
-// It counts a Secret that is being deleted, too, since etcd-druid's finalizer holds those that the Etcd names.
-func (t *tenant) controlledEtcdGeneration() int {
-	newest := 0
-	for name, s := range t.existing {
-		if _, g, ok := contract.ParseEtcdCertificateSecretName(t.cp.Name, name); ok && g > newest && metav1.IsControlledBy(s, t.cp) {
-			newest = g
-		}
-	}
-	return newest
+	return t.seen.NoEtcdYet && t.existing[t.name("cakey-"+name)] == nil && t.existing[t.secret(bundle)] == nil
 }
 
 // completeEtcdGeneration is the newest one that an Etcd may name.
@@ -633,7 +619,7 @@ func (r *Part) serviceAccountKey(ctx context.Context, t *tenant) error {
 		r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, maps.Clone(s.Data), nil, nil, false)
 		return nil
 	}
-	if t.controlledEtcdGeneration() > 0 {
+	if !t.seen.NoEtcdYet {
 		t.unreadable = append(t.unreadable, name)
 		return nil
 	}
@@ -682,7 +668,7 @@ func (r *Part) encryptionConfig(ctx context.Context, t *tenant) error {
 			r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.EncryptionConfigKey: s.Data[lodiav1alpha1.EncryptionConfigKey]}, labels, nil, false)
 			return nil
 		}
-	case t.controlledEtcdGeneration() > 0:
+	case !t.seen.NoEtcdYet:
 		t.unreadable = append(t.unreadable, name)
 		return nil
 	case t.cp.Spec.RestoreFrom != (lodiav1alpha1.RestoreFrom{}):
@@ -877,9 +863,9 @@ func (r *Part) applySecret(ctx context.Context, t *tenant, name string, typ core
 }
 
 // applyApart is applySecret for one whose failure, as on a quota, stops no other write of a tenant that has run, but for those that rest on it.
-// Before that it stops the first etcd generation, which says that the tenant has every key (docs/decisions/lost-keys-are-put-back.md).
+// Before that it stops the first etcd generation, with which the Etcd can come, after which no key is made any more (docs/decisions/lost-keys-are-put-back.md).
 func (r *Part) applyApart(ctx context.Context, t *tenant, name string, content map[string][]byte) {
-	stopped := t.writeErr != nil || t.controlledEtcdGeneration() == 0
+	stopped := t.writeErr != nil || t.seen.NoEtcdYet
 	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, nil, nil, false)
 	if !stopped && t.writeErr != nil && !consistency.Overtaken(t.writeErr) {
 		t.apart, t.writeErr = append(t.apart, t.writeErr), nil

@@ -620,9 +620,18 @@ func answer(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane, seen pki.
 
 func run(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) *pki.Answered {
 	t.Helper()
-	etcd, _ := etcds.Load(cp.Namespace)
+	return answer(t, r, cp, seenOf(t, cp), &pki.Memory{})
+}
+
+func seenOf(t *testing.T, cp *lodiav1alpha1.ControlPlane) pki.Seen {
+	t.Helper()
+	secrets := labelledSecrets(t, cp)
+	etcd, there := etcds.Load(cp.Namespace)
 	members, _ := etcd.(contract.EtcdMembers)
-	return answer(t, r, cp, pki.Seen{Secrets: labelledSecrets(t, cp), Etcd: members}, &pki.Memory{})
+	there = there || slices.ContainsFunc(secrets, func(s metav1.PartialObjectMetadata) bool {
+		return etcdGeneration(s.Name) > 0 && metav1.IsControlledBy(&s, cp)
+	})
+	return pki.Seen{Secrets: secrets, NoEtcdYet: !there, Etcd: members}
 }
 
 var etcds sync.Map
