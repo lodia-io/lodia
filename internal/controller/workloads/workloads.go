@@ -524,7 +524,7 @@ func objects[T client.Object](rendered []T) []objectwrite.Object {
 // deployments leave the controller manager and the scheduler where they are while the API server runs a version that Lodia does not know.
 func (p *Parts) deployments(cp *lodiav1alpha1.ControlPlane, in *inputs, plan *issuers, files *files, endpoint *lodiav1alpha1.EndpointStatus) []objectwrite.Object {
 	manager := in.deployments[controllerManager]
-	// A Deployment that asks for replicas records the release for good, whoever scaled it.
+	// A Deployment that asks for replicas records the release for good.
 	released := len(in.unreleased) == 0 || manager != nil && ptr.Deref(manager.Spec.Replicas, 1) > 0
 	r := rendering{
 		cp:           cp,
