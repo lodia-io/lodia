@@ -25,8 +25,6 @@ const (
 	issuerKept = 8784 * time.Hour
 	// maxIssuers is the most to which a change of issuer may bring the list.
 	maxIssuers = 10
-	// maxIssuerLength is the MaxLength of status.serviceAccount.issuers[].url.
-	maxIssuerLength = 512
 
 	issuerFlag    = "service-account-issuer"
 	advertiseFlag = "advertise-address"
@@ -52,14 +50,7 @@ func wantedIssuer(cp *lodiav1alpha1.ControlPlane, url string) string {
 
 // templateIssuers begin with the one that signs.
 func templateIssuers(d *appsv1.Deployment) []string {
-	out := []string{}
-	for _, url := range flagsOf(d, issuerFlag) {
-		// Only an edit by hand makes one that is longer than status takes.
-		if url != "" && len(url) <= maxIssuerLength && !slices.Contains(out, url) {
-			out = append(out, url)
-		}
-	}
-	return out
+	return flagsOf(d, issuerFlag)
 }
 
 // rolledOutWhole also waits for the last pod of an older template to be gone, one that terminates included.

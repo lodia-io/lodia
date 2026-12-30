@@ -613,14 +613,6 @@ func TestStatusFollowsTheTemplateAsThePassLeavesIt(t *testing.T) {
 	}
 }
 
-func TestTheTemplateIssuersLeaveOutWhatStatusCannotHold(t *testing.T) {
-	long := "https://" + strings.Repeat("a", maxIssuerLength) + ".example.com"
-	d := apiServerAt([]string{sURL, long, wURL, sURL, ""}, running)
-	if got := templateIssuers(d); !slices.Equal(got, []string{sURL, wURL}) {
-		t.Errorf("the template's issuers are %v", got)
-	}
-}
-
 func TestWantedIssuer(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{UID: "3f0c2d1e-0000-4000-8000-000000000001"}, Spec: lodiav1alpha1.ControlPlaneSpec{Networking: lodiav1alpha1.Networking{ClusterDomain: "tenant.example"}}}
 	for _, c := range []struct {
