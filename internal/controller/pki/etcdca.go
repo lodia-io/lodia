@@ -99,6 +99,15 @@ func (rec record) etcdRolls(f etcdFacts, keeps, startable bool, now time.Time) b
 	return !fits && (!startable || f.members.MayRoll(f.newest.number, f.newest.ends(), now))
 }
 
+// awaits says what the next certificates wait for where MayRoll lets none come.
+func (f etcdFacts) awaits() string {
+	until := "a snapshot reaches the bucket, see BackupReady"
+	if !f.run() {
+		until = "every member is ready, see DatastoreReady"
+	}
+	return "etcd's next certificates wait until " + until + "; the present ones end " + rfc3339(f.newest.ends())
+}
+
 // etcdLeaves says whether an old CA leaves once every API server shows pair: the members show certificates of the new one, too.
 // The members trust the old one until the generation without it, so it stays as long as that may not come.
 func (rec record) etcdLeaves(f etcdFacts, pair *x509.Certificate, now time.Time) bool {
@@ -183,7 +192,11 @@ func (r *Part) etcd(ctx context.Context, t *tenant) error {
 	startable := !slices.ContainsFunc(contract.EtcdCertificateRoles(), func(role contract.EtcdCertificateRole) bool {
 		return t.existing[t.etcdName(role, f.members.Generation)] == nil
 	})
-	if rec.etcdRolls(f, keeps, startable, t.now) {
+	rolls := rec.etcdRolls(f, keeps, startable, t.now)
+	if !rolls && !keeps {
+		t.etcdAwaits = f.awaits()
+	}
+	if rolls {
 		if !keeps {
 			next.leaves = nil
 			for _, p := range profiles {

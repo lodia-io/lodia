@@ -136,6 +136,8 @@ type tenant struct {
 	promotion  time.Time
 	// etcdPairAwaited says that the API servers' pair is lost or has ended, and that the new CA may not sign it yet.
 	etcdPairAwaited bool
+	// etcdAwaits says what a renewal of etcd's certificates that is due waits for.
+	etcdAwaits string
 	// signerWithoutBundle says that a tenant that has run has lost both its kubelet signer and its client CA bundle.
 	signerWithoutBundle bool
 	// After writeErr the run writes no more Secrets, and in apart are the failures that stopped no other write (applyApart).

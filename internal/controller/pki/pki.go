@@ -5,6 +5,7 @@
 package pki
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -176,7 +177,8 @@ func (t *tenant) certificatesReady() metav1.Condition {
 	case t.waitingForBackup != "":
 		c.Reason, c.Message = lodiav1alpha1.ReasonWaitingForBackup, t.waitingForBackup
 	default:
-		c.Status, c.Reason, c.Message = metav1.ConditionTrue, lodiav1alpha1.ReasonIssued, "every certificate verifies and is valid beyond its renewal time"+t.rotationNote()
+		c.Status, c.Reason = metav1.ConditionTrue, lodiav1alpha1.ReasonIssued
+		c.Message = cmp.Or(t.etcdAwaits, "every certificate verifies and is valid beyond its renewal time") + t.rotationNote()
 	}
 	return c
 }

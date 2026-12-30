@@ -10,6 +10,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clocktesting "k8s.io/utils/clock/testing"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -72,6 +73,31 @@ func TestANewGenerationOfEtcdsCertificatesWaitsForTheMembersButNotForever(t *tes
 				t.Error("no new generation came when it had to")
 			}
 		})
+	}
+}
+
+func TestCertificatesReadySaysWhatARenewalOfEtcdsCertificatesWaitsFor(t *testing.T) {
+	cp, r, clock := etcdTenant(t, "etcd-renewal-waits")
+	last := youngerGeneration(t, cp, r, clock)
+	clock.SetTime(certs.RenewalTime(last))
+	const wait = "etcd's next certificates wait until "
+	ends := "; the present ones end " + stampOf(last.NotAfter)
+	for _, c := range []struct {
+		name    string
+		members contract.EtcdMembers
+		says    string
+	}{
+		{"one of three is away", contract.EtcdMembers{Generation: 2}, wait + "every member is ready, see DatastoreReady" + ends},
+		{"one alone would not start again", contract.EtcdMembers{Generation: 2, Ready: true, Stranded: true}, wait + "a snapshot reaches the bucket, see BackupReady" + ends},
+		{"one alone is away, and would not start again", contract.EtcdMembers{Generation: 2, Stranded: true}, wait + "every member is ready, see DatastoreReady" + ends},
+		{"every member runs the last ones", contract.EtcdMembers{Generation: 2, Ready: true}, "every certificate verifies and is valid beyond its renewal time"},
+		{"they restart for the next ones", contract.EtcdMembers{Generation: 3}, "every certificate verifies and is valid beyond its renewal time"},
+	} {
+		etcdRuns(t, cp, c.members)
+		reconcileOnce(t, r, cp)
+		if got := certificatesReady(t, cp); got.Status != metav1.ConditionTrue || got.Message != c.says {
+			t.Errorf("%s: CertificatesReady is %s: %q, want True: %q", c.name, got.Status, got.Message, c.says)
+		}
 	}
 }
 
