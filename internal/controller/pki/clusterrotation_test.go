@@ -531,6 +531,14 @@ func TestAClusterCALostWithAllThatTellsItSignsAtOnce(t *testing.T) {
 	expectCutOff(t, o, b.ca.NotBefore.Add(certs.Backdate))
 }
 
+func TestAClusterCALostUntilTheServingCertificateHasEndedCutsOffAtOnce(t *testing.T) {
+	cp, r, clock := clusterTenant(t, "cluster-lost-ended")
+	loseClusterKey(t, r, clock, cp, "not replaced within 30 days")
+	clock.SetTime(parseTLS(t, secretOf(t, cp, "dev-apiserver-serving")).Cert.NotAfter.Add(-15 * time.Minute))
+	reconcileOnce(t, r, cp)
+	expectCAMissing(t, cp, clusterCALost+"at once, since dev-apiserver-serving is lost or has ended, too"+seeRunbook)
+}
+
 func TestOnlyTheObjectUnderWayLowersTheGraceOfALostClusterCAUntilItIsGone(t *testing.T) {
 	cp, r, clock := clusterTenant(t, "cluster-grace")
 	loseClusterKey(t, r, clock, cp, "not replaced within 30 days")
@@ -588,6 +596,47 @@ func TestAnObjectThatWaitedBeforeTheClusterCAWasLostGetsARotationOfItsOwnAfterTh
 	reconcileOnce(t, r, cp)
 	if s := readClusterCAs(t, cp); !slices.Equal(uidsOn(s.key), []types.UID{waited.UID}) || len(s.links) != 1 {
 		t.Errorf("after that dev-cakey-cluster names %v and holds %d links, want the object that waited, and one link", uidsOn(s.key), len(s.links))
+	}
+}
+
+func TestAZeroCountsOnceTheObjectUnderWayIsGoneUnlessItWaitedBeforeTheClusterCAWasLost(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		before bool
+		change []func(*lodiav1alpha1.CredentialRotationSpec)
+		want   time.Duration
+	}{
+		{"zero-before", true, nil, month},
+		{"no-number-before", true, []func(*lodiav1alpha1.CredentialRotationSpec){withoutGrace}, month},
+		{"zero-after", false, nil, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			cp, r, clock := clusterTenant(t, "cluster-gone-"+c.name)
+			another := func() {
+				t.Helper()
+				newRotation(t, cp, "another", 0, append(c.change, ofClusterCA)...)
+				reconcileOnce(t, r, cp)
+			}
+			newRotation(t, cp, "under-way", 0, ofClusterCA)
+			pass(t, r, clock, cp)
+			if c.before {
+				another()
+			}
+			loseClusterKey(t, r, clock, cp, "not replaced within 30 days")
+			replaces := newRotation(t, cp, "replaces", 0, ofClusterCA, withoutGrace)
+			clock.SetTime(prepared(t, r, clock, cp, replaces).Add(time.Hour))
+			if !c.before {
+				another()
+			}
+			if err := k8s.Delete(t.Context(), replaces); err != nil {
+				t.Fatal(err)
+			}
+			reconcileOnce(t, r, cp)
+			if got := string(secretOf(t, cp, "dev-cakey-cluster").Data["rotation-grace-seconds"]); got != strconv.Itoa(int(c.want/time.Second)) {
+				t.Errorf("an hour into a grace of 30 days, once the object under way is gone, it is %s seconds, want %s", got, c.want)
+			}
+		})
 	}
 }
 
@@ -807,11 +856,42 @@ func TestTheRunThatCannotWriteTheBundleOfANewClusterCANamesNoTimeForTheFirstEtcd
 	}
 }
 
+func TestTheOldClusterCALeavesNextWhileTheWriteOfTheBundleIsOwed(t *testing.T) {
+	cp, r, clock := clusterTenant(t, "cluster-owed")
+	o := newRotation(t, cp, "rotate", 0, ofClusterCA)
+	clusterBegun(t, r, clock, cp, o)
+	clock.SetTime(time.Now().Add(clusterDrain))
+	r.Client = failingApply{Client: controller, secret: "dev-ca-bundle"}
+	reconcileFails(t, r, cp)
+	if s := readClusterCAs(t, cp); len(s.replaced) != 0 || len(s.bundle) != 2 {
+		t.Fatalf("the run did not stop between the record and the bundle: the record names %v, and the bundle holds %v", subjects(s.replaced), subjects(s.bundle))
+	}
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != "the old cluster CA leaves dev-ca-bundle next" {
+		t.Errorf("Completing says %q, want the bundle's write still owed", message)
+	}
+}
+
+func TestARotationOfTheClusterCAGoesOnWhileTheClientCAIsLost(t *testing.T) {
+	cp, r, clock := clusterTenant(t, "cluster-client-lost")
+	deleteSecrets(t, cp, "dev-cakey-client")
+	pass(t, r, clock, cp)
+	o := newRotation(t, cp, "rotate", 0, ofClusterCA)
+	clusterBegun(t, r, clock, cp, o)
+	clock.SetTime(time.Now().Add(clusterDrain))
+	reconcileOnce(t, r, cp)
+	if s := readClusterCAs(t, cp); len(s.replaced) != 0 || len(s.bundle) != 1 {
+		t.Errorf("the record still names %v, and the bundle holds %v", subjects(s.replaced), subjects(s.bundle))
+	}
+	const want = "the old cluster CA has left dev-ca-bundle, and the rotation ends once the tenant has that" + tenantBehind
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != want {
+		t.Errorf("Completing says %q, want %q", message, want)
+	}
+}
+
 func TestARotationOfTheClusterCASaysWhatKeepsTheTenantFromTheBundle(t *testing.T) {
 	cp, r, clock := clusterTenant(t, "cluster-behind")
 	o := newRotation(t, cp, "rotate", 0, ofClusterCA)
 	clusterBegun(t, r, clock, cp, o)
-	deleteSecrets(t, cp, "dev-cakey-client")
 	clock.SetTime(time.Now().Add(clusterDrain))
 	reconcileOnce(t, r, cp)
 	says := func(when string, seen pki.Seen, want string) *pki.Answered {

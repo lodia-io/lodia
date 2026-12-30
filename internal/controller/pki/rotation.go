@@ -173,8 +173,13 @@ func (r *Part) readQueue(ctx context.Context, t *tenant, rec record, credential 
 		q.wish = ask(slices.DeleteFunc(waiting, revokes))
 	}
 	// The grace of a lost cluster CA is for nodes that are not replaced yet, so the object under way names it as long as it is there.
-	if credential == lodiav1alpha1.RotationCredentialClusterCA && !q.open && q.wish != nil && *q.wish.grace == 0 {
-		q.lowest = q.wish.grace
+	// Once that is gone a 0 does, of an object that was first answered after the CA was made.
+	// Ready is False from the first answer on, so its time is that answer's.
+	if credential == lodiav1alpha1.RotationCredentialClusterCA && !q.open && rec.own != nil && slices.ContainsFunc(waiting, func(o *lodiav1alpha1.CredentialRotation) bool {
+		ready := meta.FindStatusCondition(o.Status.Conditions, lodiav1alpha1.ConditionReady)
+		return *graceOf(o) == 0 && (ready == nil || ready.LastTransitionTime.After(made(rec.own.Cert)))
+	}) {
+		q.lowest = new(int64(0))
 	}
 	return q, nil
 }
