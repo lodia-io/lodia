@@ -369,13 +369,12 @@ func (s *Store) Secrets() []string {
 
 // KeptCap is Render's note on a capped quota, for an Etcd that keeps its own.
 func (s *Store) KeptCap(class *lodiav1alpha1.DatastoreClass) string {
-	etcd := s.etcd
-	quota := etcd.Spec.Etcd.Quota
-	if class == nil || quota == nil {
+	if class == nil {
 		return ""
 	}
+	etcd := s.etcd
 	capped, note := cappedQuota(class, ptr.Deref(etcd.Spec.StorageCapacity, class.Spec.Storage.Size), etcd.Name)
-	if capped.Cmp(*quota) != 0 {
+	if capped.Cmp(*etcd.Spec.Etcd.Quota) != 0 {
 		return ""
 	}
 	return note

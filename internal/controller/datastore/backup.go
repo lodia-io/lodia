@@ -420,9 +420,7 @@ func (r *BackupReconciler) start(ctx context.Context, src sourceState, status *l
 	status.KubernetesVersion = version
 	status.Networking = *src.cp.Spec.Networking.DeepCopy()
 	status.Snapshots = src.location
-	if quota := etcd.Quota(); quota != nil {
-		status.QuotaBackendBytes = new(quota.DeepCopy())
-	}
+	status.QuotaBackendBytes = new(etcd.Quota().DeepCopy())
 	status.StartTime = new(metav1.Now())
 	return report(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "writing its seal into the etcd of "+src.cp.Name, 0)
 }

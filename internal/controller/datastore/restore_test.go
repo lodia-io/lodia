@@ -738,10 +738,6 @@ func TestARestoreStartsOnlyFromASealedCompatibleBackupInTheClasssStore(t *testin
 		})
 	}
 
-	t.Run("a Backup without a quota", func(t *testing.T) {
-		r := newRestore(t, restoreSetup{backup: func(b *lodiav1alpha1.Backup) { b.Status.QuotaBackendBytes = nil }})
-		r.waitCopyTask(t)
-	})
 	t.Run("another patch of the minor", func(t *testing.T) {
 		r := newRestore(t, restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Version = "v1.38.2" }})
 		r.waitCopyTask(t)

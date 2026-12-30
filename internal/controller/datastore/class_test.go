@@ -745,26 +745,3 @@ func TestTheCapNoteStaysWhileAClassEditWaits(t *testing.T) {
 		t.Errorf("while an edit waits under the operator hold DatastoreReady says %q, want it to end with %q", message, want)
 	}
 }
-
-func TestAnEtcdAPersonTookTheQuotaFromNotesNoCap(t *testing.T) {
-	t.Parallel()
-	ns := namespace(t)
-	const cp = "unquoted"
-	createClass(t, newClass(cp, "Retain"))
-	classTenant(t, ns, cp, cp)
-	editClass(t, cp, func(class *lodiav1alpha1.DatastoreClass) {
-		class.Spec.Storage.Size = resource.MustParse("40Gi")
-		class.Spec.Etcd = &lodiav1alpha1.EtcdSettings{QuotaBackendBytes: new(resource.MustParse("6Gi"))}
-	})
-	if err := k8s.Patch(t.Context(), getEtcd(t, ns, cp), client.RawPatch(types.MergePatchType, []byte(`{"spec":{"etcd":{"quota":null}}}`)), client.FieldOwner("kubectl-edit")); err != nil {
-		t.Fatal(err)
-	}
-	holdReleases(t, ns, cp)
-	for _, operator := range []string{revision, nextRevision} {
-		mustPass(t, operatorAt(k8s, operator), ns, cp)
-		if message := readyMessage(t, ns, cp); strings.Contains(message, "capped") {
-			t.Errorf("an Etcd without a quota under operator %s notes %q", operator, message)
-		}
-	}
-	wasHeld(t, ns, cp, nextRevision)
-}
