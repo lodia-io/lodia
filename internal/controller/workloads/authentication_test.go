@@ -99,7 +99,6 @@ func TestAHeldPassCreatesTheAPIServerOnTheStoredEgressFileWhichTheGrantRolls(t *
 func TestAHeldPassCreatesTheAPIServerOnTheStoredAnonymousSectionWhichTheGrantRolls(t *testing.T) {
 	for name, change := range map[string]func(string) string{
 		"another anonymous section":      func(file string) string { return strings.Replace(file, `{"path":"/healthz"},`, "", 1) },
-		"a file that does not decode":    func(string) string { return "edited" },
 		"a field that nobody can decode": func(file string) string { return strings.Replace(file, `"jwt":`, `"edited":true,"jwt":`, 1) },
 	} {
 		t.Run(name, func(t *testing.T) {

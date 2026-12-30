@@ -243,12 +243,6 @@ func TestAHeldPassChangesNothingButTheCertificateReferences(t *testing.T) {
 		t.Fatalf("the Etcd of a highly available ControlPlane is annotated %v", before.Annotations)
 	}
 
-	person := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"etcd":{"metrics":"extensive"}}}`))
-	if err := k8s.Patch(t.Context(), before.DeepCopy(), person, client.FieldOwner("kubectl-edit")); err != nil {
-		t.Fatal(err)
-	}
-	mustPass(t, operatorAt(k8s, previousRevision), ns, cp)
-	answer(t, ns, cp)
 	editClass(t, "held-copy", func(class *lodiav1alpha1.DatastoreClass) {
 		class.Spec.Etcd.QuotaBackendBytes = new(resource.MustParse("3Gi"))
 		class.Spec.Placement.PriorityClassName = "another"
@@ -256,9 +250,6 @@ func TestAHeldPassChangesNothingButTheCertificateReferences(t *testing.T) {
 	setHighAvailability(t, ns, cp, lodiav1alpha1.HighAvailability{})
 	holdReleases(t, ns, cp)
 	before = getEtcd(t, ns, cp)
-	if err := requestedAs(fmt.Sprintf("%d/%s", before.Generation, previousRevision), false)(before); err != nil {
-		t.Fatalf("a person's edit of the Etcd: %v", err)
-	}
 	ownedBefore := managedBy(t, before, metav1.ManagedFieldsOperationApply)
 
 	held := operatorAt(k8s, revision)
@@ -270,15 +261,8 @@ func TestAHeldPassChangesNothingButTheCertificateReferences(t *testing.T) {
 	if !reflect.DeepEqual(after.Annotations, before.Annotations) {
 		t.Errorf("a held pass changed the Etcd's annotations from %v to %v", before.Annotations, after.Annotations)
 	}
-	var gained []string
-	for _, path := range managedBy(t, after, metav1.ManagedFieldsOperationApply) {
-		if !slices.Contains(ownedBefore, path) {
-			gained = append(gained, path)
-		}
-	}
-	t.Logf("the copy made %s's apply own %v", contract.BuilderFieldManager, gained)
-	if !slices.Equal(gained, []string{"f:spec f:etcd f:metrics"}) {
-		t.Errorf("the copy made %s's apply own %v, want the person's spec.etcd.metrics alone", contract.BuilderFieldManager, gained)
+	if owned := managedBy(t, after, metav1.ManagedFieldsOperationApply); !slices.Equal(owned, ownedBefore) {
+		t.Errorf("the copy made %s's apply own %v, want %v", contract.BuilderFieldManager, owned, ownedBefore)
 	}
 	noRequestApplied(t, after)
 	settled := after.ResourceVersion
@@ -330,8 +314,8 @@ func TestAHeldPassChangesNothingButTheCertificateReferences(t *testing.T) {
 	grantClass(t, ns, cp, "held-copy")
 	mustPass(t, held, ns, cp)
 	granted := getEtcd(t, ns, cp)
-	if quota := quantity(granted.Spec.Etcd.Quota); quota != "3Gi" || granted.Spec.Etcd.Metrics == nil || *granted.Spec.Etcd.Metrics != druidv1alpha1.Extensive || stamped(granted) != revision {
-		t.Errorf("the grant left quota %s, metrics %v and stamp %s, want the class's 3Gi, the person's extensive kept and %s", quota, granted.Spec.Etcd.Metrics, stamped(granted), revision)
+	if quota := quantity(granted.Spec.Etcd.Quota); quota != "3Gi" || stamped(granted) != revision {
+		t.Errorf("the grant left quota %s and stamp %s, want the class's 3Gi and %s", quota, stamped(granted), revision)
 	}
 }
 

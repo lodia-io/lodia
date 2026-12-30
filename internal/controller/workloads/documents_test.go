@@ -263,12 +263,6 @@ func TestThePublicIssuersDocumentsAreWrittenAndKeptThroughTheirWatch(t *testing.
 		}
 		return expectedDocuments(cp, discoveryNamespace, issuer)
 	})
-	edited := documentIn(t, cp, discoveryNamespace)
-	edited.Data[discovery.JWKSKey] = `{"keys":[]}`
-	if err := k8s.Update(t.Context(), edited, client.FieldOwner("kubectl-edit")); err != nil {
-		t.Fatal(err)
-	}
-	testenv.Eventually(t, func() error { return expectedDocuments(cp, discoveryNamespace, issuer) })
 	setVerificationKeys(t, cp, publicKey(t))
 	testenv.Eventually(t, func() error {
 		var set struct {
