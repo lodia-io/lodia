@@ -2201,9 +2201,17 @@ func TestDatastoreReadyAsksForTheMembersThatRefuseEachOtherToBeDeletedAtOnce(t *
 	waitEtcd(t, ns, cp, nil)
 	rolled := func(updated int32) {
 		t.Helper()
-		if err := druidtest.Serve(t.Context(), k8s, ns, cp); err != nil {
-			t.Fatal(err)
-		}
+		testenv.Eventually(t, func() error {
+			if err := druidtest.Serve(t.Context(), k8s, ns, cp); err != nil {
+				return err
+			}
+			etcd := getEtcd(t, ns, cp)
+			request := etcd.Annotations[lodiav1alpha1.EtcdReconcileRequestedAnnotation]
+			if druidv1alpha1.HasReconcileOperationAnnotation(etcd.ObjectMeta) || !strings.HasPrefix(request, fmt.Sprintf("%d/", etcd.Generation)) {
+				return fmt.Errorf("generation %d of the Etcd is not served yet, the last request is %q", etcd.Generation, request)
+			}
+			return nil
+		})
 		setStatefulSetStatus(t, ns, cp, func(s *appsv1.StatefulSetStatus) {
 			s.Replicas, s.ReadyReplicas, s.AvailableReplicas, s.CurrentReplicas, s.UpdatedReplicas = 3, 2, 2, 3-updated, updated
 		})
