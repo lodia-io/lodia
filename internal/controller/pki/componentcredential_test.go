@@ -17,11 +17,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -50,6 +52,7 @@ import (
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/operator"
+	"go.lodia.io/lodia/internal/sakeys/sakeystest"
 	"go.lodia.io/lodia/internal/secretcache"
 	"go.lodia.io/lodia/internal/testenv"
 )
@@ -571,6 +574,56 @@ func TestATokenIsRenewedAtHalfItsLifeBetweenHalfAnHourAndADay(t *testing.T) {
 	}
 }
 
+func TestATokenOfAnotherKeyIsAskedForAnewAtOnceAndAgainAMinuteLaterWhileASignerIsBehind(t *testing.T) {
+	f := newCredentialTenant(t, "cc-signing-key")
+	cc := newCredential(t, f.cp, "signing-key", "")
+	issued, signs := 0, ""
+	key := sakeystest.RSAKey(2048)
+	f.proxy.use(f.proxy.rewriting(tokenRequests, func(status map[string]any) {
+		issued++
+		s, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: jose.JSONWebKey{Key: key, KeyID: signs}}, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		token, err := s.Sign([]byte(strconv.Itoa(issued)))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if status["token"], err = token.CompactSerialize(); err != nil {
+			t.Error(err)
+		}
+	}), f.proxy.rewriting(tokenReviews, func(status map[string]any) { status["authenticated"] = true }))
+	for _, c := range []struct {
+		name          string
+		recorded      string
+		signer        string
+		after         time.Duration
+		issued        int
+		again, issues time.Duration
+	}{
+		{"the first token", "old", "old", 0, 1, 10 * time.Minute, day},
+		{"the same key", "old", "old", time.Minute, 1, 10 * time.Minute, 0},
+		{"the next key, with a signer behind", "next", "old", time.Minute, 2, time.Minute, time.Minute},
+		{"the signer still behind", "next", "old", time.Minute, 3, time.Minute, time.Minute},
+		{"the signer has the next key", "next", "next", time.Minute, 4, 10 * time.Minute, day},
+		{"a token of the next key", "next", "next", time.Minute, 4, 10 * time.Minute, 0},
+	} {
+		putBack(t, f.cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-sa-keys", Annotations: map[string]string{"lodia.io/signing-key-id": c.recorded}}, Type: corev1.SecretTypeOpaque})
+		signs = c.signer
+		f.step(c.after)
+		result := f.pass(t, cc)
+		if issued != c.issued || result.RequeueAfter != c.again {
+			t.Errorf("after %s %d tokens were asked for, and the pass comes back in %s, want %d and %s", c.name, issued, result.RequeueAfter, c.issued, c.again)
+		}
+		if due := credentialSecret(t, cc).Annotations[lodiav1alpha1.TokenRenewalTimeAnnotation]; c.issues != 0 && due != stampOf(f.clock.Now().Add(c.issues)) {
+			t.Errorf("after %s the token is due at %s, want %s", c.name, due, stampOf(f.clock.Now().Add(c.issues)))
+		}
+		expectCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued, "")
+	}
+}
+
 func credentialManager(t *testing.T, namespace string, passes *atomic.Int64) {
 	t.Helper()
 	options, err := operator.Cache(false, operator.DiscoveryConfig{})
@@ -683,6 +736,16 @@ func TestAComponentIsGivenAChangedBundleOfTheClusterCAAtOnce(t *testing.T) {
 	bundle := slices.Concat(componentTenant.CAData, mustPEM(t, newCA(t, "cluster-ca@2", time.Now(), day)))
 	putBack(t, f.cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-ca-bundle"}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{lodiav1alpha1.CACertKey: bundle}})
 	waitFor(t, 10*time.Second, func() bool { return bytes.Equal(credentialSecret(t, cc).Data[lodiav1alpha1.CACertKey], bundle) })
+}
+
+func TestAComponentIsGivenATokenOfTheNextKeyOnceItSigns(t *testing.T) {
+	f := newCredentialTenant(t, "cc-next-key")
+	credentialManager(t, f.cp.Namespace, new(atomic.Int64))
+	cc := newCredential(t, f.cp, "next-key", "")
+	waitForCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	first := tokenIn(t, cc)
+	putBack(t, f.cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-sa-keys", Annotations: map[string]string{"lodia.io/signing-key-id": "next"}}, Type: corev1.SecretTypeOpaque})
+	waitFor(t, 10*time.Second, func() bool { return tokenIn(t, cc) != first })
 }
 
 func TestACredentialMadeAfterAccessIsIssuedByItsFirstPass(t *testing.T) {

@@ -24,6 +24,8 @@ import (
 
 const (
 	nextKey = "next.key"
+	// signingKeyIDAnnotation tells who reads no data of <cp>-sa-keys which key signs.
+	signingKeyIDAnnotation = "lodia.io/signing-key-id"
 	// keySetKept is how long a party outside may go on with a key set that it has read, the max-age of internal/discoveryserver.
 	keySetKept = time.Hour
 	// podTokensRenewed is when each kubelet has renewed the pods' tokens of an hour, the default
@@ -223,7 +225,9 @@ func (r *Part) serviceAccountKey(ctx context.Context, t *tenant) error {
 	if len(next.signed) > 0 {
 		t.wakeAt(next.graceEnd())
 	}
-	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, next.content(), nil, t.restartTime(stored, rec.loses(next)), false)
+	annotations := t.restartTime(stored, rec.loses(next))
+	annotations[signingKeyIDAnnotation] = next.signing.ID
+	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, next.content(), nil, annotations, false)
 	return nil
 }
 

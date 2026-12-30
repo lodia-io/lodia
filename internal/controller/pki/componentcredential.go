@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -47,6 +48,7 @@ import (
 	"go.lodia.io/lodia/internal/jsonscan"
 	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/restore"
+	"go.lodia.io/lodia/internal/sakeys"
 	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/tenantclient"
 )
@@ -94,21 +96,21 @@ func (r *ComponentCredentialReconciler) SetupWithManager(mgr ctrl.Manager, worke
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &lodiav1alpha1.ComponentCredential{}, credentialControlPlaneField, credentialControlPlane); err != nil {
 		return err
 	}
-	bundles := predicate.NewPredicateFuncs(func(secret client.Object) bool {
+	read := predicate.NewPredicateFuncs(func(secret client.Object) bool {
 		cp, ok := secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
-		return ok && secret.GetName() == lodiav1alpha1.CABundleSecret.Name(cp)
+		return ok && (secret.GetName() == lodiav1alpha1.CABundleSecret.Name(cp) || secret.GetName() == lodiav1alpha1.ServiceAccountKeysSecret.Name(cp))
 	})
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(componentCredentialName).
 		For(&lodiav1alpha1.ComponentCredential{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&lodiav1alpha1.ControlPlane{}, r.controlPlaneEvents()).
-		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, bundle client.Object) []reconcile.Request {
+		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, secret client.Object) []reconcile.Request {
 			var requests []reconcile.Request
-			for _, cc := range r.credentialsOf(ctx, client.ObjectKey{Namespace: bundle.GetNamespace(), Name: bundle.GetLabels()[lodiav1alpha1.ControlPlaneLabel]}) {
+			for _, cc := range r.credentialsOf(ctx, client.ObjectKey{Namespace: secret.GetNamespace(), Name: secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]}) {
 				requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&cc)})
 			}
 			return requests
-		}), builder.WithPredicates(bundles)).
+		}), builder.WithPredicates(read)).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute, RateLimiter: consistency.BackOff()}).
 		Complete(r)
 }
@@ -174,6 +176,8 @@ type credential struct {
 	stored *corev1.Secret
 	// ours says whether this ControlPlane controls the Secret.
 	ours bool
+	// signingKey is the id of the key that signs the tenant's tokens, empty while <cp>-sa-keys does not say it.
+	signingKey string
 
 	tenant     *tenantclient.Client
 	problems   []string
@@ -257,6 +261,9 @@ func (r *ComponentCredentialReconciler) Reconcile(ctx context.Context, req ctrl.
 	if kubeconfig == nil || bundle == nil {
 		return r.retry(ctx, c, lodiav1alpha1.ReasonWaitingForAccess, "waiting for Lodia's kubeconfig, Secret "+lodiav1alpha1.LodiaKubeconfigSecret.Name(c.cp.Name)+", and the CA bundle, Secret "+lodiav1alpha1.CABundleSecret.Name(c.cp.Name))
 	}
+	if c.signingKey, err = r.signingKey(ctx, c.cp); err != nil {
+		return ctrl.Result{}, err
+	}
 	// A renewal does not wait: AccessReady is also False while only the scheduler has no ready replica.
 	if !c.ours && !accessReady(c.cp) {
 		return r.retry(ctx, c, lodiav1alpha1.ReasonWaitingForAccess, "AccessReady is not True")
@@ -321,6 +328,13 @@ func (r *ComponentCredentialReconciler) input(ctx context.Context, cp *lodiav1al
 		return nil, nil
 	}
 	return s, err
+}
+
+func (r *ComponentCredentialReconciler) signingKey(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (string, error) {
+	keys := &metav1.PartialObjectMetadata{}
+	keys.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
+	err := r.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: lodiav1alpha1.ServiceAccountKeysSecret.Name(cp.Name)}, keys)
+	return keys.Annotations[signingKeyIDAnnotation], client.IgnoreNotFound(err)
 }
 
 func (r *ComponentCredentialReconciler) setFinalizer(ctx context.Context, cc *lodiav1alpha1.ComponentCredential, held bool) error {
@@ -414,6 +428,15 @@ func (c *credential) apply(ctx context.Context) error {
 	return nil
 }
 
+// ofAnotherKey says whether token stops working with a key that <cp>-sa-keys no longer signs with.
+func (c *credential) ofAnotherKey(token string) bool {
+	if c.signingKey == "" {
+		return false
+	}
+	parsed, err := jose.ParseSignedCompact(token, []jose.SignatureAlgorithm{sakeys.Algorithm})
+	return err != nil || parsed.Signatures[0].Header.KeyID != c.signingKey
+}
+
 // review returns the stored token while the tenant takes it and it is not due.
 func (c *credential) review(ctx context.Context) ([]byte, error) {
 	if c.stored == nil || len(c.stored.Data[lodiav1alpha1.TokenKey]) == 0 {
@@ -437,7 +460,7 @@ func (c *credential) review(ctx context.Context) ([]byte, error) {
 		return nil, nil
 	}
 	c.works = works
-	if due, err := time.Parse(time.RFC3339, c.stored.Annotations[lodiav1alpha1.TokenRenewalTimeAnnotation]); err == nil && *works && due.After(c.now) {
+	if due, err := time.Parse(time.RFC3339, c.stored.Annotations[lodiav1alpha1.TokenRenewalTimeAnnotation]); err == nil && *works && due.After(c.now) && !c.ofAnotherKey(string(token)) {
 		c.renewal = due
 		return token, nil
 	}
@@ -493,6 +516,10 @@ func (c *credential) request(ctx context.Context) ([]byte, error) {
 		return nil, nil
 	}
 	c.renewal = c.now.Add(min(max(issued.expiration.Sub(c.now)/2, minRenewal), maxRenewal))
+	if c.ofAnotherKey(issued.token) {
+		// The replica that signed it has not read the new key yet.
+		c.renewal = c.now.Add(credentialRetry)
+	}
 	return []byte(issued.token), nil
 }
 

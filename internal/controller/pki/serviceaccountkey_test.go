@@ -123,6 +123,9 @@ func (k *keyRotation) keys(t *testing.T) serviceAccountKeys {
 		}
 		out.next = next.SigningKey.ID
 	}
+	if id := s.Annotations["lodia.io/signing-key-id"]; id != out.signing {
+		t.Errorf("dev-sa-keys names %q as the key that signs, want %s", id, out.signing)
+	}
 	return out
 }
 

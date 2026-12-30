@@ -20,6 +20,8 @@ A grace left out is 25 hours, and a grace of 0 takes one write from any step.
 
 A lost key is replaced in one write, too, for [an object that was made after the loss](rotations-run-from-secrets.md).
 
+The Secret names the key that signs in an annotation, by which Lodia asks at once for new [tokens of components](a-credential-per-component.md).
+
 ## Why
 
 - No key can vouch for another, as [a CA does](a-new-ca-signs-at-once.md): whoever checks a token needs the very key.
