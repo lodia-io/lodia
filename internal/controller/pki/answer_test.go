@@ -40,7 +40,9 @@ func remembering(cp *lodiav1alpha1.ControlPlane) *remembered {
 
 func (k *remembered) pass(t *testing.T) *pki.Answered {
 	t.Helper()
-	return answer(t, k.r, freshControlPlane(t, k.cp), pki.Seen{Secrets: labelledSecrets(t, k.cp), NoEtcdYet: k.noEtcd, Issuers: k.seen}, &k.memory)
+	seen := seenOf(t, k.cp)
+	seen.NoEtcdYet, seen.Issuers = seen.NoEtcdYet || k.noEtcd, k.seen
+	return answer(t, k.r, freshControlPlane(t, k.cp), seen, &k.memory)
 }
 
 func (k *remembered) settle(t *testing.T) int {

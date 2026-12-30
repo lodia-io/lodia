@@ -6,70 +6,124 @@ package pki_test
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
-	"sigs.k8s.io/yaml"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/controller/pki"
+	"go.lodia.io/lodia/internal/encryptionkeys"
+)
+
+const (
+	encryptionConfig = "dev-encryption-config"
+	allIssued        = "every certificate verifies and is valid beyond its renewal time"
 )
 
 var newKeyName = regexp.MustCompile(`^key-[0-9]+$`)
 
-type encryptionKey struct {
-	provider, name, secret string
+func ofEncryptionKey(s *lodiav1alpha1.CredentialRotationSpec) {
+	s.Credential = lodiav1alpha1.RotationCredentialEncryptionKey
 }
 
-func (k encryptionKey) String() string {
-	return k.provider + "/" + k.name
-}
-
-func encryptionKeys(t *testing.T, cp *lodiav1alpha1.ControlPlane) []encryptionKey {
+func encryptWith(t *testing.T, cp *lodiav1alpha1.ControlPlane, provider lodiav1alpha1.EncryptionProvider) {
 	t.Helper()
-	var cfg apiserverv1.EncryptionConfiguration
-	if err := yaml.Unmarshal(secretsOf(t, cp)[cp.Name+"-encryption-config"].Data[lodiav1alpha1.EncryptionConfigKey], &cfg); err != nil {
+	fresh := freshControlPlane(t, cp)
+	fresh.Spec.APIServer.Encryption = &lodiav1alpha1.Encryption{Provider: provider}
+	if err := k8s.Update(t.Context(), fresh); err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Resources) != 1 {
-		t.Fatalf("encryption configuration: %+v", cfg)
+}
+
+type encryptionRotation struct{ *keyRotation }
+
+func encryptionTenant(t *testing.T, namespace string) encryptionRotation {
+	return encryptionRotation{keyTenant(t, namespace)}
+}
+
+func (e encryptionRotation) keys(t *testing.T) []string {
+	t.Helper()
+	providers, ok := encryptionkeys.Read(secretOf(t, e.cp, encryptionConfig).Data[lodiav1alpha1.EncryptionConfigKey])
+	if !ok {
+		t.Fatal("the file of the encryption keys cannot be read")
 	}
-	var keys []encryptionKey
-	for _, p := range cfg.Resources[0].Providers {
-		switch {
-		case p.Secretbox != nil:
-			for _, k := range p.Secretbox.Keys {
-				keys = append(keys, encryptionKey{"secretbox", k.Name, k.Secret})
-			}
-		case p.AESCBC != nil:
-			for _, k := range p.AESCBC.Keys {
-				keys = append(keys, encryptionKey{"aescbc", k.Name, k.Secret})
-			}
-		}
+	var keys []string
+	for _, p := range providers {
+		provider, name := encryptionkeys.Name(p)
+		keys = append(keys, string(provider)+"/"+name)
 	}
 	return keys
 }
 
-func editEncryption(t *testing.T, cp *lodiav1alpha1.ControlPlane, first apiserverv1.ProviderConfiguration) {
+func (e encryptionRotation) finds(t *testing.T, change func(version string) lodiav1alpha1.EncryptionStatus) {
 	t.Helper()
-	s := secretsOf(t, cp)[cp.Name+"-encryption-config"]
-	cfg := apiserverv1.EncryptionConfiguration{
-		TypeMeta:  metav1.TypeMeta{APIVersion: apiserverv1.SchemeGroupVersion.String(), Kind: "EncryptionConfiguration"},
-		Resources: []apiserverv1.ResourceConfiguration{{Resources: []string{"secrets"}, Providers: append([]apiserverv1.ProviderConfiguration{first}, providersIn(t, s)...)}},
-	}
-	data, err := yaml.Marshal(cfg)
+	raw, err := json.Marshal(change(secretOf(t, e.cp, encryptionConfig).ResourceVersion))
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.Data = map[string][]byte{lodiav1alpha1.EncryptionConfigKey: data}
-	if err := k8s.Update(t.Context(), s); err != nil {
+	status := map[string]any{}
+	if err := json.Unmarshal(raw, &status); err != nil {
 		t.Fatal(err)
 	}
+	applyStatusAs(t, e.cp, "test/encryption", map[string]any{"encryption": status})
+}
+
+func loaded(version string) lodiav1alpha1.EncryptionStatus {
+	return lodiav1alpha1.EncryptionStatus{Loaded: version}
+}
+
+func rewritten(version string) lodiav1alpha1.EncryptionStatus {
+	return lodiav1alpha1.EncryptionStatus{Loaded: version, Rewritten: version}
+}
+
+func nameOf(key string) string {
+	_, name, _ := strings.Cut(key, "/")
+	return name
+}
+
+func (e encryptionRotation) holds(t *testing.T, when string, want ...string) {
+	t.Helper()
+	if got := e.keys(t); !slices.Equal(got, want) {
+		t.Fatalf("%s the file holds %v, want %v", when, got, want)
+	}
+}
+
+func (e encryptionRotation) certificatesSay(t *testing.T, want string) {
+	t.Helper()
+	if message := certificatesReady(t, e.cp).Message; message != want {
+		t.Errorf("CertificatesReady says %q, want %q", message, want)
+	}
+}
+
+func (e encryptionRotation) wrote() int {
+	return len(slices.DeleteFunc(slices.Clone(e.writes), func(write string) bool { return write != "apply "+encryptionConfig }))
+}
+
+func (e encryptionRotation) added(t *testing.T, provider lodiav1alpha1.EncryptionProvider, before ...string) string {
+	t.Helper()
+	e.pass(t)
+	keys := e.keys(t)
+	if len(keys) != len(before)+1 || !slices.Equal(keys[:len(before)], before) || !strings.HasPrefix(keys[len(before)], string(provider)+"/") {
+		t.Fatalf("the file holds %v, want %v and one of %s behind them", keys, before, provider)
+	}
+	return keys[len(before)]
+}
+
+func (e encryptionRotation) refused(t *testing.T) {
+	t.Helper()
+	before, working := e.keys(t), e.r.Client
+	e.r.Client = failingApply{Client: working, secret: encryptionConfig}
+	reconcileFails(t, e.r, e.cp)
+	e.r.Client = working
+	e.holds(t, "after a refused write", before...)
 }
 
 func TestANewEncryptionKeyIsNamedAfterItsNanosecond(t *testing.T) {
@@ -78,58 +132,316 @@ func TestANewEncryptionKeyIsNamedAfterItsNanosecond(t *testing.T) {
 	before := time.Now().UnixNano()
 	reconcile(t, r, cp)
 	after := time.Now().UnixNano()
-	keys := encryptionKeys(t, cp)
+	keys := encryptionRotation{&keyRotation{cp: cp}}.keys(t)
 	if len(keys) != 1 {
 		t.Fatalf("keys %v, want one", keys)
 	}
-	nanosecond, err := strconv.ParseInt(strings.TrimPrefix(keys[0].name, "key-"), 10, 64)
-	if !newKeyName.MatchString(keys[0].name) || err != nil || nanosecond < before || nanosecond > after {
-		t.Errorf("the new key is named %q, want key-<unix nanoseconds> of the run, between %d and %d", keys[0].name, before, after)
+	name := nameOf(keys[0])
+	nanosecond, err := strconv.ParseInt(strings.TrimPrefix(name, "key-"), 10, 64)
+	if !newKeyName.MatchString(name) || err != nil || nanosecond < before || nanosecond > after {
+		t.Errorf("the new key is named %q, want key-<unix nanoseconds> of the run, between %d and %d", name, before, after)
 	}
 }
 
-func TestAProviderThatAHandEditMovedComesBackFirstUnderAKeyNameOfItsOwn(t *testing.T) {
-	r := newReconciler(time.Hour)
-	cp := controlPlane(t, "pki-provider-back")
-	reconcile(t, r, cp)
-	editEncryption(t, cp, aescbcKey())
-	reconcile(t, r, cp)
-	keys := encryptionKeys(t, cp)
-	if got := fmt.Sprint(keys); len(keys) != 3 || keys[0].provider != "secretbox" || keys[1].provider != "aescbc" || keys[2].provider != "secretbox" {
-		t.Fatalf("keys %s, want a new secretbox key, the edit's aescbc key, the first secretbox key", got)
-	}
-	names := map[string]bool{}
-	for _, k := range keys {
-		names[k.name] = true
-	}
-	if len(names) != len(keys) {
-		t.Errorf("the keys %v share a name: the API server tries each key whose provider and name prefix a stored value", keys)
-	}
-}
-
-func TestAnExistingKeyKeepsItsName(t *testing.T) {
+func TestAStoredFileOfEncryptionKeysStaysByteForByte(t *testing.T) {
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-existing-key")
 	reconcile(t, r, cp)
 	secret := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32)))
 	existing := []byte("apiVersion: apiserver.config.k8s.io/v1\nkind: EncryptionConfiguration\nresources:\n- resources: [secrets]\n  providers:\n  - secretbox:\n      keys:\n      - name: key1\n        secret: " + secret + "\n")
-	s := secretsOf(t, cp)[cp.Name+"-encryption-config"]
+	s := secretOf(t, cp, encryptionConfig)
 	s.Data = map[string][]byte{lodiav1alpha1.EncryptionConfigKey: existing}
 	if err := k8s.Update(t.Context(), s); err != nil {
 		t.Fatal(err)
 	}
 	reconcile(t, r, cp)
-	if got := secretsOf(t, cp)[cp.Name+"-encryption-config"].Data[lodiav1alpha1.EncryptionConfigKey]; !bytes.Equal(got, existing) {
+	if got := secretOf(t, cp, encryptionConfig).Data[lodiav1alpha1.EncryptionConfigKey]; !bytes.Equal(got, existing) {
 		t.Fatalf("a run on the same provider rewrote the configuration:\n%s", got)
 	}
+}
 
-	editEncryption(t, cp, aescbcKey())
-	reconcile(t, r, cp)
-	keys := encryptionKeys(t, cp)
-	if len(keys) != 3 || keys[0].provider != "secretbox" || !newKeyName.MatchString(keys[0].name) || keys[1].provider != "aescbc" {
-		t.Fatalf("keys %v, want a new secretbox key named key-<unix nanoseconds> first, then the edit's aescbc key", keys)
+func TestAnEncryptionKeyRotationRunsToCompletedAcrossEachStop(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		grace    time.Duration
+		change   func(*lodiav1alpha1.CredentialRotationSpec)
+		provider lodiav1alpha1.EncryptionProvider
+		next     string
+	}{
+		{"day", 25 * time.Hour, withoutGrace, encryptionkeys.Secretbox, "the new key"},
+		{"minutes", 10 * time.Minute, func(*lodiav1alpha1.CredentialRotationSpec) {}, encryptionkeys.AESCBC, "the new key"},
+		{"plain", time.Hour, func(*lodiav1alpha1.CredentialRotationSpec) {}, encryptionkeys.Identity, "identity"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			e := encryptionTenant(t, "encryption-whole-"+c.name)
+			first := e.keys(t)[0]
+			o := newRotation(t, e.cp, "rotate", int64(c.grace/time.Second), ofEncryptionKey, c.change)
+			if c.provider != encryptionkeys.Secretbox {
+				encryptWith(t, e.cp, c.provider)
+			}
+			before := e.wrote()
+			e.refused(t)
+			next, over := e.added(t, c.provider, first), e.clock.Now().Truncate(time.Second).Add(c.grace)
+			e.says(t, o, lodiav1alpha1.ReasonPrepared, "copy Secret dev-encryption-config now; "+c.next+" writes from "+stampOf(over)+" on, and a lower gracePeriodSeconds has it write sooner", over)
+			e.certificatesSay(t, allIssued+"; Secrets are written into etcd with "+nameOf(first)+" until "+stampOf(over)+", and then with "+nameOf(next)+": copy Secret dev-encryption-config now")
+
+			e.finds(t, loaded)
+			e.clock.SetTime(over.Add(-time.Second))
+			e.pass(t)
+			e.holds(t, "a second before the grace ends", first, next)
+			e.finds(t, func(string) lodiav1alpha1.EncryptionStatus {
+				return lodiav1alpha1.EncryptionStatus{WaitsFor: "pod x on node y, which has not loaded the file yet"}
+			})
+			e.clock.SetTime(over)
+			e.pass(t)
+			e.holds(t, "without the file on every API server", first, next)
+			e.says(t, o, lodiav1alpha1.ReasonCompleting, "copy Secret dev-encryption-config now; "+c.next+" writes once every API server has loaded it; that waits for pod x on node y, which has not loaded the file yet", over)
+			e.certificatesSay(t, allIssued+"; Secrets are written into etcd with "+nameOf(first)+" until every API server has loaded the file, and then with "+nameOf(next)+": copy Secret dev-encryption-config now; that waits for pod x on node y, which has not loaded the file yet")
+
+			e.finds(t, loaded)
+			e.refused(t)
+			e.finds(t, loaded)
+			e.pass(t)
+			e.holds(t, "after the grace", next, first)
+			again := c.next + " writes, and every Secret that an old one wrote is written again"
+			e.says(t, o, lodiav1alpha1.ReasonCompleting, again, over)
+			e.finds(t, func(version string) lodiav1alpha1.EncryptionStatus {
+				return lodiav1alpha1.EncryptionStatus{Loaded: version, WaitsFor: "Secret web/a, which is refused"}
+			})
+			e.pass(t)
+			e.says(t, o, lodiav1alpha1.ReasonCompleting, again+"; that waits for Secret web/a, which is refused", over)
+			e.certificatesSay(t, allIssued+"; Secrets are written into etcd with "+nameOf(next)+", and those that another key wrote are written again; that waits for Secret web/a, which is refused")
+
+			e.finds(t, rewritten)
+			e.pass(t)
+			e.says(t, o, lodiav1alpha1.ReasonCompleted, "every Secret in etcd is written by "+c.next+"; Secret dev-encryption-config keeps the old ones, for reading, and they open older snapshots until those expire and older Backups until somebody deletes them", over)
+			e.certificatesSay(t, allIssued)
+			e.pass(t)
+			e.holds(t, "after the end", next, first)
+			if wrote := e.wrote() - before; wrote != 2 {
+				t.Errorf("the rotation wrote the Secret %d times, want twice", wrote)
+			}
+		})
 	}
-	if keys[2] != (encryptionKey{"secretbox", "key1", secret}) {
-		t.Errorf("the existing key became %s, want secretbox/key1 with its secret unchanged", keys[2])
+}
+
+func TestAGraceOfZeroHasTheNewEncryptionKeyWriteOnceItIsLoaded(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		grace int64
+	}{{"beginning", 0}, {"middle", 90000}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			e := encryptionTenant(t, "encryption-zero-"+c.name)
+			first, before := e.keys(t)[0], e.wrote()
+			o := newRotation(t, e.cp, "rotate", c.grace, ofEncryptionKey)
+			next, since := e.added(t, encryptionkeys.Secretbox, first), e.clock.Now().Truncate(time.Second)
+			e.clock.SetTime(since.Add(time.Minute))
+			if c.grace > 0 {
+				lowerGrace(t, o, 0)
+			}
+			e.pass(t)
+			e.holds(t, "before the file is loaded", first, next)
+			e.says(t, o, lodiav1alpha1.ReasonCompleting, "copy Secret dev-encryption-config now; the new key writes once every API server has loaded it", since)
+			e.finds(t, loaded)
+			e.pass(t)
+			e.holds(t, "once it is loaded", next, first)
+			e.says(t, o, lodiav1alpha1.ReasonCompleting, "the new key writes, and every Secret that an old one wrote is written again", since)
+			if wrote := e.wrote() - before; wrote != 2 {
+				t.Errorf("the rotation wrote the Secret %d times, want twice", wrote)
+			}
+		})
 	}
+}
+
+func TestAChangeOfTheProviderTakesADayUnlessAnObjectBesideItAsksForLess(t *testing.T) {
+	t.Parallel()
+	e := encryptionTenant(t, "encryption-provider")
+	first := e.keys(t)[0]
+	done := newRotation(t, e.cp, "done", 0, ofEncryptionKey)
+	second := e.added(t, encryptionkeys.Secretbox, first)
+	for _, found := range []func(string) lodiav1alpha1.EncryptionStatus{loaded, rewritten} {
+		e.finds(t, found)
+		e.pass(t)
+	}
+	expectRotation(t, done, "True", lodiav1alpha1.ReasonCompleted)
+
+	encryptWith(t, e.cp, encryptionkeys.AESCBC)
+	third, over := e.added(t, encryptionkeys.AESCBC, second, first), e.clock.Now().Truncate(time.Second).Add(25*time.Hour)
+	e.finds(t, loaded)
+	e.clock.SetTime(over.Add(-time.Second))
+	e.pass(t)
+	e.holds(t, "in the grace of a change that no object asks for", second, first, third)
+	o := newRotation(t, e.cp, "beside", 90000, ofEncryptionKey)
+	e.pass(t)
+	e.says(t, o, lodiav1alpha1.ReasonRotationInProgress, "a rotation of the encryption key is under way, which no CredentialRotation asks for, with a grace until "+stampOf(over)+"; the rotation for this object starts by itself after that", time.Time{})
+	lowerGrace(t, o, 0)
+	e.pass(t)
+	e.holds(t, "beside an object without a grace", third, second, first)
+
+	e.finds(t, rewritten)
+	e.pass(t)
+	e.added(t, encryptionkeys.AESCBC, third, second, first)
+}
+
+func TestAnObjectStartsBehindOneThatASecretHoldsOnceThatIsDeleted(t *testing.T) {
+	t.Parallel()
+	e := encryptionTenant(t, "encryption-turn")
+	first := e.keys(t)[0]
+	held := newRotation(t, e.cp, "held", 3600, ofEncryptionKey)
+	second, over := e.added(t, encryptionkeys.Secretbox, first), e.clock.Now().Truncate(time.Second).Add(time.Hour)
+	o := newRotation(t, e.cp, "next", 3600, ofEncryptionKey)
+	e.finds(t, loaded)
+	e.pass(t)
+	turn := func(more string) {
+		t.Helper()
+		e.says(t, o, lodiav1alpha1.ReasonRotationInProgress, "CredentialRotation held is rotating the encryption key, with a grace until "+stampOf(over)+"; the rotation for this object starts by itself after that"+more, time.Time{})
+	}
+	turn("")
+	e.clock.SetTime(over)
+	e.pass(t)
+	e.holds(t, "after the grace", second, first)
+	e.finds(t, func(version string) lodiav1alpha1.EncryptionStatus {
+		return lodiav1alpha1.EncryptionStatus{Loaded: version, WaitsFor: "Secret web/a, which is refused"}
+	})
+	e.pass(t)
+	turn("; that waits for Secret web/a, which is refused; to delete the CredentialRotation under way is safe, and starts this one")
+	if err := k8s.Delete(t.Context(), held); err != nil {
+		t.Fatal(err)
+	}
+	third := e.added(t, encryptionkeys.Secretbox, second, first)
+	expectRotation(t, o, "False", lodiav1alpha1.ReasonPrepared)
+	if err := k8s.Delete(t.Context(), o); err != nil {
+		t.Fatal(err)
+	}
+	e.finds(t, loaded)
+	e.clock.SetTime(over.Add(2 * time.Hour))
+	e.pass(t)
+	e.holds(t, "after the grace of an object that is deleted", third, second, first)
+}
+
+func TestNothingIsRotatedWhileTheFileLacksAKey(t *testing.T) {
+	t.Parallel()
+	e := encryptionTenant(t, "encryption-lacks")
+	first := e.keys(t)[0]
+	o := newRotation(t, e.cp, "rotate", 3600, ofEncryptionKey)
+	old := secretOf(t, e.cp, encryptionConfig)
+	second := e.added(t, encryptionkeys.Secretbox, first)
+	e.finds(t, loaded)
+	e.clock.SetTime(e.clock.Now().Add(time.Hour))
+	e.pass(t)
+	good := secretOf(t, e.cp, encryptionConfig)
+	e.holds(t, "after the grace", second, first)
+
+	putBack(t, e.cp, old)
+	e.finds(t, func(string) lodiav1alpha1.EncryptionStatus {
+		return lodiav1alpha1.EncryptionStatus{MissingKey: nameOf(second)}
+	})
+	lacks := "Secret dev-encryption-config lacks the encryption key " + nameOf(second) + ", which a Secret in etcd needs: put the newest copy that has it back, see https://docs.lodia.io/runbooks/encryption-key/"
+	late := newRotation(t, e.cp, "late", 0, ofEncryptionKey)
+	for range 2 {
+		e.pass(t)
+		e.holds(t, "without the second key", first)
+		if c := certificatesReady(t, e.cp); c.Status != "False" || c.Reason != lodiav1alpha1.ReasonSecretUnreadable || c.Message != lacks+wayBack(e.cp) {
+			t.Errorf("CertificatesReady is %s, %s: %q, want False, SecretUnreadable: %q", c.Status, c.Reason, c.Message, lacks+wayBack(e.cp))
+		}
+		for _, object := range []*lodiav1alpha1.CredentialRotation{o, late} {
+			e.says(t, object, lodiav1alpha1.ReasonWaitingForCertificates, lacks, time.Time{})
+		}
+		e.clock.SetTime(e.clock.Now().Add(26 * time.Hour))
+	}
+
+	putBack(t, e.cp, good)
+	e.pass(t)
+	e.holds(t, "with the good copy", second, first)
+	e.finds(t, rewritten)
+	e.pass(t)
+	expectRotation(t, o, "True", lodiav1alpha1.ReasonCompleted)
+	e.added(t, encryptionkeys.Secretbox, second, first)
+}
+
+func TestTheGraceBeginsAnewOnceAFileThatLackedAKeyIsWhole(t *testing.T) {
+	t.Parallel()
+	e := encryptionTenant(t, "encryption-anew")
+	first := e.keys(t)[0]
+	newRotation(t, e.cp, "rotate", 3600, ofEncryptionKey)
+	second := e.added(t, encryptionkeys.Secretbox, first)
+	e.finds(t, func(string) lodiav1alpha1.EncryptionStatus {
+		return lodiav1alpha1.EncryptionStatus{MissingKey: "key-0"}
+	})
+	e.pass(t)
+	e.clock.SetTime(e.clock.Now().Add(26 * time.Hour))
+	e.finds(t, func(string) lodiav1alpha1.EncryptionStatus { return lodiav1alpha1.EncryptionStatus{WaitsFor: "pod x"} })
+	e.pass(t)
+	e.finds(t, loaded)
+	e.clock.SetTime(e.clock.Now().Add(time.Hour - time.Second))
+	e.pass(t)
+	e.holds(t, "within an hour of its last key", first, second)
+	e.clock.SetTime(e.clock.Now().Add(time.Second))
+	e.pass(t)
+	e.holds(t, "after that hour", second, first)
+}
+
+func TestALostFileOfEncryptionKeysIsMadeAnewOnlyWhereThereIsNoEtcd(t *testing.T) {
+	for i, c := range []struct {
+		name                string
+		restore, backupGone bool
+	}{
+		{"a tenant", false, false},
+		{"a restored one", true, false},
+		{"a restored one whose Backup is gone", true, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := longLived()
+			cp := lostCATenant(t, fmt.Sprintf("encryption-lost-with-etcds-%d", i), false, c.restore, r)
+			if c.backupGone {
+				if err := k8s.DeleteAllOf(t.Context(), &lodiav1alpha1.Backup{}, client.InNamespace(cp.Namespace)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			lost := []string{encryptionConfig}
+			for name := range secretsOf(t, cp) {
+				if etcdGeneration(name) > 0 {
+					lost = append(lost, name)
+				}
+			}
+			deleteSecrets(t, cp, lost...)
+			for range 3 {
+				attemptSeeing(t, r, cp, pki.Seen{Secrets: labelledSecrets(t, cp)})
+			}
+			if secretsOf(t, cp)[encryptionConfig] != nil {
+				t.Fatal("a file of encryption keys was made beside an Etcd")
+			}
+			if c := certificatesReady(t, cp); c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonSecretUnreadable || !strings.Contains(c.Message, encryptionConfig) {
+				t.Errorf("CertificatesReady is %s %s: %q, want False %s naming %s", c.Status, c.Reason, c.Message, lodiav1alpha1.ReasonSecretUnreadable, encryptionConfig)
+			}
+
+			attemptSeeing(t, r, cp, pki.Seen{Secrets: labelledSecrets(t, cp), NoEtcdYet: true})
+			if made := secretsOf(t, cp)[encryptionConfig] != nil; made == c.backupGone {
+				t.Errorf("without an Etcd a file of encryption keys was made: %t, want %t", made, !c.backupGone)
+			}
+		})
+	}
+}
+
+func TestALostFileOfEncryptionKeysIsReplacedForNoObject(t *testing.T) {
+	t.Parallel()
+	e := encryptionTenant(t, "encryption-lost")
+	before := newRotation(t, e.cp, "before", 0, ofEncryptionKey)
+	e.pass(t)
+	file := secretOf(t, e.cp, encryptionConfig)
+	deleteSecrets(t, e.cp, encryptionConfig)
+	after := newRotation(t, e.cp, "after", 0, ofEncryptionKey)
+	e.pass(t)
+	if secretsOf(t, e.cp)[encryptionConfig] != nil {
+		t.Fatal("a lost file of encryption keys was replaced")
+	}
+	for _, o := range []*lodiav1alpha1.CredentialRotation{before, after} {
+		e.says(t, o, lodiav1alpha1.ReasonWaitingForCertificates, "Secret dev-encryption-config is lost or cannot be read: put its newest copy back", time.Time{})
+	}
+	putBack(t, e.cp, file)
+	e.finds(t, loaded)
+	e.pass(t)
+	expectRotation(t, before, "False", lodiav1alpha1.ReasonCompleting)
 }

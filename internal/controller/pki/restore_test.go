@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/encryptionkeys"
 )
 
 const backupName = "a-1"
@@ -630,10 +631,10 @@ func TestARestoreTakesKeysOnlyFromTheBackupItsStatusNames(t *testing.T) {
 				}
 				return
 			}
-			editEncryption(t, cp, aescbcKey())
+			encryptWith(t, cp, encryptionkeys.AESCBC)
 			reconcile(t, r, cp)
-			if first := writtenProviders(t, cp)[0]; first.Secretbox == nil {
-				t.Fatalf("the configuration a hand edit moved was not written again for the spec's provider: %+v", first)
+			if providers := writtenProviders(t, cp); providers[len(providers)-1].AESCBC == nil {
+				t.Fatalf("the configuration was not written again for another provider: %+v", providers)
 			}
 			mismatch()
 		})

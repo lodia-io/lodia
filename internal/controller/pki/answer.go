@@ -138,7 +138,7 @@ func reads(cp *lodiav1alpha1.ControlPlane, endpoint lodiav1alpha1.EndpointStatus
 	if held := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionControllerManagerHeld); held != nil {
 		c.Status.Conditions = []metav1.Condition{{Type: held.Type, Status: held.Status}}
 	}
-	c.Status.Restore = cp.Status.Restore
+	c.Status.Restore, c.Status.Encryption = cp.Status.Restore, cp.Status.Encryption
 	return c
 }
 

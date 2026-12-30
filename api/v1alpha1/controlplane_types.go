@@ -44,8 +44,6 @@ type ControlPlaneList struct {
 	Items           []ControlPlane `json:"items"`
 }
 
-// With another encryption provider first, an API server that has not reloaded the file yet cannot read what one that has writes
-// (https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/storage/value/transformer.go#L105-L168).
 // A gate of the controller manager has to be the same on kube-apiserver, since a feature needs it on both.
 // With CoordinatedLeaderElection a component only renews the Lease that kube-apiserver's election gives it
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/client-go/tools/leaderelection/leaderelection.go#L374-L383).
@@ -75,7 +73,6 @@ type ControlPlaneList struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.controllerManager) || !has(self.controllerManager.extraArgs) || !self.controllerManager.extraArgs.exists(a, a.name == 'node-cidr-mask-size-ipv6') || size(self.networking.podCIDRs) != 1 || !isCIDR(self.networking.podCIDRs[0]) || cidr(self.networking.podCIDRs[0]).ip().family() == 6",message="kube-controller-manager refuses node-cidr-mask-size-ipv6 with an IPv4 pod range alone"
 // +kubebuilder:validation:XValidation:rule="!has(self.controllerManager) || !has(self.controllerManager.extraArgs) || !self.controllerManager.extraArgs.exists(a, a.name == 'node-cidr-mask-size') || !isCIDR(self.networking.podCIDRs[0]) || cidr(self.networking.podCIDRs[0]).ip().family() == 6 || self.controllerManager.extraArgs.filter(a, a.name == 'node-cidr-mask-size').map(a, int(a.value))[0] <= 32",message="node-cidr-mask-size must be at most 32 with an IPv4 pod range"
 // +kubebuilder:validation:XValidation:rule="self.networking.podCIDRs.all(c, !isCIDR(c) || (cidr(c).ip().family() == 4 ? cidr(c).prefixLength() <= (has(self.controllerManager) && has(self.controllerManager.extraArgs) && self.controllerManager.extraArgs.exists(a, a.name == 'node-cidr-mask-size-ipv4') ? self.controllerManager.extraArgs.filter(a, a.name == 'node-cidr-mask-size-ipv4').map(a, int(a.value))[0] : has(self.controllerManager) && has(self.controllerManager.extraArgs) && self.controllerManager.extraArgs.exists(a, a.name == 'node-cidr-mask-size') ? self.controllerManager.extraArgs.filter(a, a.name == 'node-cidr-mask-size').map(a, int(a.value))[0] : 24) : cidr(c).prefixLength() <= (has(self.controllerManager) && has(self.controllerManager.extraArgs) && self.controllerManager.extraArgs.exists(a, a.name == 'node-cidr-mask-size-ipv6') ? self.controllerManager.extraArgs.filter(a, a.name == 'node-cidr-mask-size-ipv6').map(a, int(a.value))[0] : has(self.controllerManager) && has(self.controllerManager.extraArgs) && self.controllerManager.extraArgs.exists(a, a.name == 'node-cidr-mask-size') ? self.controllerManager.extraArgs.filter(a, a.name == 'node-cidr-mask-size').map(a, int(a.value))[0] : 64) && (has(self.controllerManager) && has(self.controllerManager.extraArgs) && self.controllerManager.extraArgs.exists(a, a.name == 'node-cidr-mask-size-ipv6') ? self.controllerManager.extraArgs.filter(a, a.name == 'node-cidr-mask-size-ipv6').map(a, int(a.value))[0] : has(self.controllerManager) && has(self.controllerManager.extraArgs) && self.controllerManager.extraArgs.exists(a, a.name == 'node-cidr-mask-size') ? self.controllerManager.extraArgs.filter(a, a.name == 'node-cidr-mask-size').map(a, int(a.value))[0] : 64) - cidr(c).prefixLength() <= 16))",message="a pod range must be at least as wide as one node's, /24 for IPv4 and /64 for IPv6 unless controllerManager.extraArgs sets another, and an IPv6 one at most 16 bits wider"
-// +kubebuilder:validation:XValidation:rule="(has(self.apiServer) && has(self.apiServer.encryption) ? self.apiServer.encryption.provider : 'secretbox') == (has(oldSelf.apiServer) && has(oldSelf.apiServer.encryption) ? oldSelf.apiServer.encryption.provider : 'secretbox')",message="apiServer.encryption.provider is immutable; without one it is secretbox"
 // +kubebuilder:validation:XValidation:rule="!has(self.serviceAccount) || !has(self.serviceAccount.issuer) || !has(self.apiServer) || !has(self.apiServer.authentication) || !has(self.apiServer.authentication.jwt) || !self.apiServer.authentication.jwt.exists(a, a.issuer.url == self.serviceAccount.issuer)",message="a JWT issuer.url must differ from serviceAccount.issuer"
 // +kubebuilder:validation:XValidation:rule="has(self.serviceAccount) && (has(self.serviceAccount.issuer) || has(self.serviceAccount.discovery)) || !has(self.apiServer) || !has(self.apiServer.authentication) || !has(self.apiServer.authentication.jwt) || !self.apiServer.authentication.jwt.exists(a, a.issuer.url == 'https://kubernetes.default.svc.' + self.networking.clusterDomain)",message="a JWT issuer.url must differ from the ServiceAccount issuer, https://kubernetes.default.svc.<networking.clusterDomain> unless serviceAccount sets another"
 // +kubebuilder:validation:XValidation:rule="!has(self.controllerManager) || !has(self.controllerManager.featureGates) || self.controllerManager.featureGates.all(g, has(self.apiServer) && has(self.apiServer.featureGates) && g in self.apiServer.featureGates && self.apiServer.featureGates[g] == self.controllerManager.featureGates[g])",message="controllerManager.featureGates sets a gate that apiServer.featureGates does not set to the same value",messageExpression="'controllerManager.featureGates sets ' + self.controllerManager.featureGates.filter(g, (!has(self.apiServer) || !has(self.apiServer.featureGates) || !(g in self.apiServer.featureGates) || self.apiServer.featureGates[g] != self.controllerManager.featureGates[g]) && !self.controllerManager.featureGates.exists(h, h < g && (!has(self.apiServer) || !has(self.apiServer.featureGates) || !(h in self.apiServer.featureGates) || self.apiServer.featureGates[h] != self.controllerManager.featureGates[h])))[0] + ': set it to the same value in apiServer.featureGates'"
@@ -372,7 +369,9 @@ type APIServer struct {
 	// +optional
 	Admission Admission `json:"admission,omitzero"`
 
-	// encryption configures encryption of Secrets at rest; its provider cannot change, an absent one counting as secretbox.
+	// encryption configures the encryption of Secrets at rest, and an absent one counts as secretbox.
+	// Where its provider changes, the new one writes after 25 hours, and every Secret is written again with it.
+	// A CredentialRotation of EncryptionKey with a gracePeriodSeconds of 0 beside the change has it write sooner.
 	// +optional
 	Encryption *Encryption `json:"encryption,omitempty"`
 
@@ -896,6 +895,10 @@ type ControlPlaneStatus struct {
 	// +optional
 	MemberRestore MemberRestoreStatus `json:"memberRestore,omitzero"`
 
+	// encryption is how far the API servers and the Secrets in etcd are with the file of encryption keys, Secret <ControlPlane>-encryption-config.
+	// +optional
+	Encryption EncryptionStatus `json:"encryption,omitzero"`
+
 	// nodes summarise the tenant's nodes.
 	// +optional
 	Nodes NodesStatus `json:"nodes,omitzero"`
@@ -1193,6 +1196,33 @@ const (
 	// MemberRestoreFromEmpty is a member that started empty: every write is lost.
 	MemberRestoreFromEmpty MemberRestoreFrom = "Empty"
 )
+
+// EncryptionStatus is what Lodia found of the file of encryption keys on the API servers, and of the keys in etcd, at which it looks once a day.
+type EncryptionStatus struct {
+	// loaded is the resourceVersion of Secret <ControlPlane>-encryption-config whose file every API server has loaded, and which lacks no key that a Secret in etcd needs.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	Loaded string `json:"loaded,omitempty"`
+
+	// rewritten is the resourceVersion of that Secret at which every Secret in etcd is on the first key of the file, the one that writes.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	Rewritten string `json:"rewritten,omitempty"`
+
+	// missingKey is the name of a key that a Secret in etcd needs and the file lacks, or identity where the Secret is not encrypted; CertificatesReady is False until the newest copy of the file is back.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	MissingKey string `json:"missingKey,omitempty"`
+
+	// waitsFor is what a rotation or a change of the provider waits for: a pod of the API server that has not loaded the file, a Secret that cannot be written again, or room in etcd.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=2048
+	WaitsFor string `json:"waitsFor,omitempty"`
+}
 
 // RolloutCount counts a component's replicas or an etcd's members: how many its Deployment or its Etcd asks for, how many of them are ready, and how many run the current spec.
 type RolloutCount struct {

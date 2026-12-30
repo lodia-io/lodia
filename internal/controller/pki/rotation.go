@@ -236,6 +236,8 @@ type standing struct {
 	// waits is what an object that the record names waits for, and stalled why one that it does not name has not started, empty where the next run starts it.
 	waits   func() rotationStatus
 	stalled func(o *lodiav1alpha1.CredentialRotation) (reason, message string)
+	// irreplaceable is what an object says whose record is lost, where no other object replaces that.
+	irreplaceable string
 }
 
 func (r *Part) reportQueue(ctx context.Context, t *tenant, q *queue, s standing) error {
@@ -276,6 +278,8 @@ func (q *queue) verdict(cp *lodiav1alpha1.ControlPlane, s standing, o *lodiav1al
 	case marked(o) && copied != string(o.UID):
 		// Mostly the copy of a finished rotation, as a restore of the management cluster makes it.
 		return answer(lodiav1alpha1.ReasonRecordLost, "this object is a copy of one that Lodia has acted on already (UID "+copied+"), so it rotates nothing: create another only if the credential still has to be rotated"), false
+	case marked(o) && s.irreplaceable != "":
+		return answer(lodiav1alpha1.ReasonWaitingForCertificates, s.irreplaceable), false
 	case marked(o):
 		return answer(lodiav1alpha1.ReasonRecordLost, "Lodia has already acted on this object or refused it, and no Secret records a rotation for it, so it rotates nothing more: create another if the credential still has to be rotated"), false
 	}
@@ -400,5 +404,5 @@ func (t *tenant) rotationNote() string {
 	if left := readKeys(t.existing[t.secret(lodiav1alpha1.ServiceAccountKeysSecret)]); left.rotating() && !slices.ContainsFunc(t.keyQueue.objects, left.names) {
 		note += "; a rotation of the ServiceAccount key that no CredentialRotation drives runs to its end"
 	}
-	return note
+	return note + t.encryptionNote()
 }

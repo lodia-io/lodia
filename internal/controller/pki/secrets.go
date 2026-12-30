@@ -6,9 +6,7 @@ package pki
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/x509"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"maps"
@@ -23,22 +21,17 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/serializer"
 	"k8s.io/apimachinery/pkg/types"
-	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
-	"k8s.io/apiserver/pkg/apis/apiserver"
 	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
-	"k8s.io/apiserver/pkg/apis/apiserver/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/encryptionkeys"
 	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/restore"
 )
@@ -96,17 +89,6 @@ func names(gateway bool) []string {
 	return names
 }
 
-const (
-	encryptionKeyBytes = 32
-
-	providerIdentity  lodiav1alpha1.EncryptionProvider = "identity"
-	providerSecretbox lodiav1alpha1.EncryptionProvider = "secretbox"
-	providerAESCBC    lodiav1alpha1.EncryptionProvider = "aescbc"
-
-	// backupUIDLabel says on a restore's encryption configuration whose keys it holds.
-	backupUIDLabel = "lodia.io/backup-uid"
-)
-
 var (
 	serverAuth       = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
 	clientAuth       = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
@@ -136,6 +118,8 @@ type tenant struct {
 	cas        map[string]*certs.Certificate
 	missingCAs []string
 	unreadable []string
+	// lackedKey is one that a Secret in etcd needs and the file of encryption keys lacks.
+	lackedKey string
 	// bareCAs have lost both key and bundle, while etcd generation bareGeneration shows that the tenant had them.
 	bareCAs          []caBundle
 	bareGeneration   int
@@ -148,7 +132,7 @@ type tenant struct {
 	tunnelHost       string
 	// The queues are the objects of each credential, cluster and client are the records after the run, and signers is the kubelet signer's Secret.
 	clusterQueue, clientQueue, requestQueue queue
-	keyQueue                                queue
+	keyQueue, encryptionQueue               queue
 	cluster, client                         record
 	signers                                 signers
 	// With signerLost no signer can sign, and promotion is when the next one does, if the run knows it.
@@ -355,11 +339,11 @@ func (t *tenant) leaf(certPEM, keyPEM []byte, ca *certs.Certificate, p certs.Pro
 }
 
 func (r *Part) issue(ctx context.Context, t *tenant) error {
-	// An etcd generation says that a tenant has every CA and key
+	// An Etcd says that a tenant has every CA and key
 	// (docs/decisions/lost-keys-are-put-back.md),
 	// so a restore writes nothing before it has its Backup's keys.
 	if t.cp.Spec.RestoreFrom != (lodiav1alpha1.RestoreFrom{}) && t.backupProviders == nil &&
-		t.existing[t.secret(lodiav1alpha1.EncryptionConfigSecret)] == nil && t.controlledEtcdGeneration() == 0 {
+		t.existing[t.secret(lodiav1alpha1.EncryptionConfigSecret)] == nil && t.seen.NoEtcdYet {
 		return nil
 	}
 	if err := r.clusterCA(ctx, t); err != nil {
@@ -432,7 +416,7 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 	if err := r.serviceAccountKey(ctx, t); err != nil {
 		return err
 	}
-	if err := r.encryptionConfig(ctx, t); err != nil {
+	if err := r.encryptionKey(ctx, t); err != nil {
 		return err
 	}
 	if etcd != nil {
@@ -709,58 +693,6 @@ func (r *Part) kubeconfig(ctx context.Context, t *tenant, k kubeconfig) error {
 	return nil
 }
 
-// encryptionConfig replaces no configuration that it cannot read, and makes none again that was lost: what its keys encrypted would be lost, too
-// (docs/decisions/lost-keys-are-put-back.md).
-func (r *Part) encryptionConfig(ctx context.Context, t *tenant) error {
-	name := t.secret(lodiav1alpha1.EncryptionConfigSecret)
-	want := providerSecretbox
-	if api := t.cp.Spec.APIServer; api != nil && api.Encryption != nil && api.Encryption.Provider != "" {
-		want = api.Encryption.Provider
-	}
-	var providers []apiserverv1.ProviderConfiguration
-	var labels map[string]string
-	switch s := t.existing[name]; {
-	case s != nil:
-		existing, ok := readEncryptionConfig(s.Data[lodiav1alpha1.EncryptionConfigKey])
-		if !ok {
-			t.unreadable = append(t.unreadable, name)
-			return nil
-		}
-		if uid, ok := s.Labels[backupUIDLabel]; ok {
-			labels = map[string]string{backupUIDLabel: uid}
-		}
-		// Another provider comes only from an edit of the Secret by hand, since the schema keeps the one in spec.
-		// What is there stays behind the new one, under its keys' names, which the API server wrote into every value that they encrypted
-		// (kubernetes@v1.37.0 staging/src/k8s.io/apiserver/pkg/server/options/encryptionconfig/config.go#L645-L661, #L695-L711).
-		if providers = existing.Resources[0].Providers; providerOf(providers[0]) == want {
-			r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.EncryptionConfigKey: s.Data[lodiav1alpha1.EncryptionConfigKey]}, labels, nil, false)
-			return nil
-		}
-	case t.controlledEtcdGeneration() > 0:
-		t.unreadable = append(t.unreadable, name)
-		return nil
-	case t.cp.Spec.RestoreFrom != (lodiav1alpha1.RestoreFrom{}):
-		providers, labels = t.backupProviders, map[string]string{backupUIDLabel: string(t.backupUID)}
-		if want == providerIdentity {
-			providers = slices.DeleteFunc(providers, func(p apiserverv1.ProviderConfiguration) bool { return p.Identity != nil })
-		}
-	}
-	first, err := newProvider(want, t.now)
-	if err != nil {
-		return err
-	}
-	cfg := apiserverv1.EncryptionConfiguration{
-		TypeMeta:  metav1.TypeMeta{APIVersion: apiserverv1.SchemeGroupVersion.String(), Kind: "EncryptionConfiguration"},
-		Resources: []apiserverv1.ResourceConfiguration{{Resources: []string{"secrets"}, Providers: append([]apiserverv1.ProviderConfiguration{first}, providers...)}},
-	}
-	rendered, err := yaml.Marshal(cfg)
-	if err != nil {
-		return err
-	}
-	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.EncryptionConfigKey: rendered}, labels, nil, false)
-	return nil
-}
-
 // backupKeys reads the keys that a restore puts into its first encryption configuration
 // (docs/decisions/backups-are-sealed.md).
 func (r *Part) backupKeys(ctx context.Context, t *tenant) error {
@@ -820,73 +752,13 @@ func (r *Part) backupKeys(ctx context.Context, t *tenant) error {
 		t.waitingForBackup = fmt.Sprintf("Secret %s, the keys of Backup %s, does not exist or is not that Backup's; create the ControlPlane again from another Backup", keys, name)
 		return nil
 	}
-	cfg, ok := readEncryptionConfig(s.Data[lodiav1alpha1.EncryptionConfigKey])
+	providers, ok := encryptionkeys.Read(s.Data[lodiav1alpha1.EncryptionConfigKey])
 	if !ok {
 		t.restoreFailed = fmt.Sprintf("Secret %s, the keys of Backup %s, cannot be read, and nothing writes them again; create the ControlPlane again from another Backup", keys, name)
 		return nil
 	}
-	t.backupProviders, t.backupUID = cfg.Resources[0].Providers, backup.UID
+	t.backupProviders, t.backupUID = providers, backup.UID
 	return nil
-}
-
-// encryptionScheme and encryptionCodecs are kube-apiserver's own
-// (k8s.io/apiserver@v0.37.3 pkg/server/options/encryptionconfig/config.go#L141-L145).
-var encryptionScheme, encryptionCodecs = func() (*runtime.Scheme, serializer.CodecFactory) {
-	scheme := runtime.NewScheme()
-	utilruntime.Must(apiserver.AddToScheme(scheme))
-	utilruntime.Must(apiserverv1.AddToScheme(scheme))
-	return scheme, serializer.NewCodecFactory(scheme, serializer.EnableStrict)
-}()
-
-// readEncryptionConfig takes a configuration of PKI's shape that kube-apiserver loads, which Lodia runs with reload on
-// (k8s.io/apiserver@v0.37.3 pkg/server/options/encryptionconfig/config.go#L519-L535).
-// KMS v1 is out: its gate has been off by default since 1.29 (config.go#L743-L747, pkg/features/kube_features.go#L404-L408).
-func readEncryptionConfig(content []byte) (*apiserverv1.EncryptionConfiguration, bool) {
-	decoded, err := runtime.Decode(encryptionCodecs.UniversalDecoder(), content)
-	internal, ok := decoded.(*apiserver.EncryptionConfiguration)
-	if err != nil || !ok || len(internal.Resources) != 1 || !slices.Equal(internal.Resources[0].Resources, []string{"secrets"}) ||
-		len(validation.ValidateEncryptionConfiguration(internal, true)) > 0 ||
-		slices.ContainsFunc(internal.Resources[0].Providers, func(p apiserver.ProviderConfiguration) bool { return p.KMS != nil && p.KMS.APIVersion == "v1" }) {
-		return nil, false
-	}
-	cfg := &apiserverv1.EncryptionConfiguration{}
-	return cfg, encryptionScheme.Convert(internal, cfg, nil) == nil
-}
-
-func providerOf(p apiserverv1.ProviderConfiguration) lodiav1alpha1.EncryptionProvider {
-	switch {
-	case p.Secretbox != nil:
-		return providerSecretbox
-	case p.AESCBC != nil:
-		return providerAESCBC
-	case p.Identity != nil:
-		return providerIdentity
-	default:
-		return ""
-	}
-}
-
-func newProvider(provider lodiav1alpha1.EncryptionProvider, now time.Time) (apiserverv1.ProviderConfiguration, error) {
-	if provider == providerIdentity {
-		return apiserverv1.ProviderConfiguration{Identity: &apiserverv1.IdentityConfiguration{}}, nil
-	}
-	secret := make([]byte, encryptionKeyBytes)
-	if _, err := rand.Read(secret); err != nil {
-		return apiserverv1.ProviderConfiguration{}, err
-	}
-	// No two keys of a tenant share a name, not even when a provider comes back.
-	// The API server reads a value with every key of its provider and name.
-	// AES-CBC tells a wrong key by its padding alone, which passes about once in 256 reads
-	// (kubernetes@v1.37.0 staging/src/k8s.io/apiserver/pkg/storage/value/transformer.go#L102-L169, encrypt/aes/aes.go#L224-L254).
-	keys := []apiserverv1.Key{{Name: "key-" + strconv.FormatInt(now.UnixNano(), 10), Secret: base64.StdEncoding.EncodeToString(secret)}}
-	switch provider {
-	case providerSecretbox:
-		return apiserverv1.ProviderConfiguration{Secretbox: &apiserverv1.SecretboxConfiguration{Keys: keys}}, nil
-	case providerAESCBC:
-		return apiserverv1.ProviderConfiguration{AESCBC: &apiserverv1.AESConfiguration{Keys: keys}}, nil
-	default:
-		return apiserverv1.ProviderConfiguration{}, fmt.Errorf("encryption provider %q is not supported", provider)
-	}
 }
 
 // etcd also keeps the newest complete generation below the current one, expired or not, since the Etcd may still run on it.

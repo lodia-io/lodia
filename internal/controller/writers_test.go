@@ -67,6 +67,7 @@ var fieldWriters = map[string]string{
 	"components":            "lodia/controlplane",
 	"certificatesNotAfter":  "lodia/controlplane",
 	"datastore":             "lodia/controlplane",
+	"encryption":            "lodia/datastore-encryption",
 	"endpoint.apiServer":    "lodia/controlplane",
 	"endpoint.konnectivity": "lodia/controlplane",
 	"endpoint.inCluster":    "lodia/controlplane",

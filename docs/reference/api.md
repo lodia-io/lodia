@@ -155,7 +155,7 @@ APIServer configures kube-apiserver.
 | `authentication` | [Authentication](#authentication) | Configures structured authentication; the anonymous section is Lodia's. |
 | `audit` | [Audit](#audit) | Records the API server's requests by its policy to the log of the container audit of each of its pods; absent, nothing is recorded. |
 | `admission` | [Admission](#admission) | Configures the admission plugins EventRateLimit and PodSecurity; absent, kube-apiserver runs with their defaults, the first off. |
-| `encryption` | [Encryption](#encryption) | Configures encryption of Secrets at rest; its provider cannot change, an absent one counting as secretbox. |
+| `encryption` | [Encryption](#encryption) | Configures the encryption of Secrets at rest, and an absent one counts as secretbox. Where its provider changes, the new one writes after 25 hours, and every Secret is written again with it. A CredentialRotation of EncryptionKey with a gracePeriodSeconds of 0 beside the change has it write sooner. |
 | `extraArgs` | list of [Arg](#arg) | Flags passed to kube-apiserver as written. The schema refuses those Lodia sets or relies on and those that name a file; one kube-apiserver refuses makes its new pods exit, which APIServerReady names. enable-admission-plugins and api-audiences add to Lodia's own values. featureGates sets feature-gates. |
 | `featureGates` | map of string to boolean | Passed to kube-apiserver, each under its gate's bare name. A gate that needs an alpha or beta API needs that API in extraArgs' runtime-config too, or kube-apiserver may never become ready. |
 | `resources` | [Resources](#resources) | resources merge by name over the operator's defaults.resources for the component's container. |
@@ -667,6 +667,7 @@ ControlPlaneStatus is what Lodia observed and did.
 | `snapshots` | [SnapshotLocation](#snapshotlocation) | Where this ControlPlane's continuous snapshots are. Lodia writes it from the Etcd while one exists, and from the target of a restore's copy before that copy starts, keeps it while no Etcd exists, and removes it during the deletion once the prefix is found empty or kept. |
 | `restore` | [RestoreStatus](#restorestatus) | The restore this ControlPlane's data came from. Lodia writes it and keeps it for the ControlPlane's life, with or without a store. |
 | `memberRestore` | [MemberRestoreStatus](#memberrestorestatus) | The last etcd member that came back from the store's snapshots or empty; Lodia restarts the API server, then the controller manager and the scheduler, once for each. The next one replaces it. |
+| `encryption` | [EncryptionStatus](#encryptionstatus) | How far the API servers and the Secrets in etcd are with the file of encryption keys, Secret &lt;ControlPlane&gt;-encryption-config. |
 | `nodes` | [NodesStatus](#nodesstatus) | nodes summarise the tenant's nodes. |
 | `health` | [HealthStatus](#healthstatus) | Present while Lodia holds the controller manager. |
 | `maintenance` | [MaintenanceStatus](#maintenancestatus) | The maintenance Lodia was asked for and did. |
@@ -879,6 +880,17 @@ MemberRestoreFrom is what a member's new data life came from.
 | --- | --- |
 | `Snapshots` | Is a member restored from the store's snapshots: the writes etcd acknowledged after the last snapshot are lost. |
 | `Empty` | Is a member that started empty: every write is lost. |
+
+### EncryptionStatus
+
+EncryptionStatus is what Lodia found of the file of encryption keys on the API servers, and of the keys in etcd, at which it looks once a day.
+
+| Field | Type | |
+| --- | --- | --- |
+| `loaded` | string | The resourceVersion of Secret &lt;ControlPlane&gt;-encryption-config whose file every API server has loaded, and which lacks no key that a Secret in etcd needs. |
+| `rewritten` | string | The resourceVersion of that Secret at which every Secret in etcd is on the first key of the file, the one that writes. |
+| `missingKey` | string | The name of a key that a Secret in etcd needs and the file lacks, or identity where the Secret is not encrypted; CertificatesReady is False until the newest copy of the file is back. |
+| `waitsFor` | string | What a rotation or a change of the provider waits for: a pod of the API server that has not loaded the file, a Secret that cannot be written again, or room in etcd. |
 
 ### NodesStatus
 
@@ -1172,14 +1184,14 @@ Only the grace changes after creation, and only downwards; the whole spec stays 
 | Field | Type | |
 | --- | --- | --- |
 | `controlPlaneRef` **required** | [LocalReference](#localreference) | Names a ControlPlane in this namespace. |
-| `credential` **required** | [RotationCredential](#rotationcredential) | The credential to replace: ClusterCA, which cuts nobody off while its key is there, and whose old certificate every node and every kubeconfig goes on trusting until it is replaced; ClientCA, which ends every copy of the kubeconfigs of Lodia and of the control plane's components and touches the nodes as kubeletCertificates says; KubeconfigRequestCA, which ends every kubeconfig of a KubeconfigRequest and nothing else; or ServiceAccountKey, which ends every token of a ServiceAccount that the old key signed. One of ClusterCA, ClientCA, KubeconfigRequestCA, ServiceAccountKey. |
+| `credential` **required** | [RotationCredential](#rotationcredential) | The credential to replace: ClusterCA, which cuts nobody off while its key is there, and whose old certificate every node and every kubeconfig goes on trusting until it is replaced; ClientCA, which ends every copy of the kubeconfigs of Lodia and of the control plane's components and touches the nodes as kubeletCertificates says; KubeconfigRequestCA, which ends every kubeconfig of a KubeconfigRequest and nothing else; ServiceAccountKey, which ends every token of a ServiceAccount that the old key signed; or EncryptionKey, which has every Secret in etcd written again with a new key, while the old one stays in its file, for reading only. One of ClusterCA, ClientCA, KubeconfigRequestCA, ServiceAccountKey, EncryptionKey. |
 | `requestedBy` **required** | string | The username of whoever asks for the rotation, which the admission policy credentialrotations.lodia.io requires to be the requester's own, who must also be allowed to create controlplanes/credentialrotation for the ControlPlane. |
-| `gracePeriodSeconds` | integer | How long the old credential stays trusted: with KubeconfigRequestCA from the rotation's start, with ClientCA from when the controller manager signs with the new kubelet signer, and with ServiceAccountKey from when the new key signs. Left out it is 25 hours, within which the last kubeconfig of the old request CA has expired, so that a longer one changes nothing there. With ClusterCA it counts only where the key of the old CA is lost: nodes that joined before the grace, and kubeconfigs from before it, are cut off at its end, and left out it is 30 days. With ClientCA it is set only beside kubeletCertificates Revoke, since with Keep nothing waits for it. After a leak of the client CA or of the request CA set 0, or whoever has the old credential goes on using it until the grace is over. With ServiceAccountKey every kubelet has renewed the tokens of its pods within 25 hours, while a 0 refuses every pod until its kubelet does, which takes up to an hour, and a day for a token made for longer. It may only be lowered, which hurries the rotation, and while this object waits for another rotation, that one too; one of the cluster CA takes only a 0, of an object that did not wait before the loss, and only once its own object is gone. At least 0. At most 2592000. |
+| `gracePeriodSeconds` | integer | How long the old credential stays trusted: with KubeconfigRequestCA from the rotation's start, with ClientCA from when the controller manager signs with the new kubelet signer, and with ServiceAccountKey from when the new key signs. Left out it is 25 hours, within which the last kubeconfig of the old request CA has expired, so that a longer one changes nothing there. With ClusterCA it counts only where the key of the old CA is lost: nodes that joined before the grace, and kubeconfigs from before it, are cut off at its end, and left out it is 30 days. With ClientCA it is set only beside kubeletCertificates Revoke, since with Keep nothing waits for it. After a leak of the client CA or of the request CA set 0, or whoever has the old credential goes on using it until the grace is over. With ServiceAccountKey every kubelet has renewed the tokens of its pods within 25 hours, while a 0 refuses every pod until its kubelet does, which takes up to an hour, and a day for a token made for longer. With EncryptionKey it is how long the new key is there before it writes, so that a nightly copy of Secret &lt;ControlPlane&gt;-encryption-config has it first: with a 0 copy that Secret as soon as this object says so. It may only be lowered, which hurries the rotation, and while this object waits for another rotation, that one too; one of the cluster CA takes only a 0, of an object that did not wait before the loss, and only once its own object is gone. At least 0. At most 2592000. |
 | `kubeletCertificates` | [KubeletCertificates](#kubeletcertificates) | What becomes of the nodes: Keep, also when absent, and they go on working; or Revoke, and every node that still shows a certificate of an old signer is refused until it joins again. With Revoke set the ControlPlane's spec.health.holdControllerManager to false first, since the controller manager signs their new certificates. If a kubelet signer or a node's certificate leaked, set gracePeriodSeconds to 0 and turn the approval of kubelet certificates off too, the controller manager's or the platform's own: while both CAs are trusted, a node with an old certificate would get one of the new signer. Turn it back on only once the rotation is Completed and the requests to kubernetes.io/kube-apiserver-client-kubelet filed meanwhile are deleted. Otherwise leave the approval on, since the nodes that join again need it. It is set only with ClientCA, at creation or never. One of Keep, Revoke. |
 
 ### RotationCredential
 
-RotationCredential is the credential a CredentialRotation replaces: ClusterCA is the CA that signs what the API server, konnectivity-server and the tunnel serve with, and what the API server shows to kubelets, so every node and every kubeconfig trusts it; ClientCA is the CA that signs the certificates that Lodia and the control plane's components sign in with, and the kubelet signer; KubeconfigRequestCA is the CA that signs the certificates of KubeconfigRequests and nothing else; ServiceAccountKey is the key that signs the tokens of the tenant's ServiceAccounts.
+RotationCredential is the credential a CredentialRotation replaces: ClusterCA is the CA that signs what the API server, konnectivity-server and the tunnel serve with, and what the API server shows to kubelets, so every node and every kubeconfig trusts it; ClientCA is the CA that signs the certificates that Lodia and the control plane's components sign in with, and the kubelet signer; KubeconfigRequestCA is the CA that signs the certificates of KubeconfigRequests and nothing else; ServiceAccountKey is the key that signs the tokens of the tenant's ServiceAccounts; EncryptionKey is the key that encrypts the tenant's Secrets in etcd.
 
 | Value | |
 | --- | --- |
@@ -1187,6 +1199,7 @@ RotationCredential is the credential a CredentialRotation replaces: ClusterCA is
 | `ClientCA` | Is the tenant's client CA. |
 | `KubeconfigRequestCA` | Is the tenant's request CA, which signs KubeconfigRequest certificates. |
 | `ServiceAccountKey` | Is the key that signs the tokens of the tenant's ServiceAccounts. |
+| `EncryptionKey` | Is the key that encrypts the tenant's Secrets in etcd. |
 
 ### KubeletCertificates
 
@@ -1204,5 +1217,5 @@ CredentialRotationStatus is where the rotation stands.
 | Field | Type | |
 | --- | --- | --- |
 | `conditions` | list of [Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) | conditions include Ready. |
-| `graceEndTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When the grace of the old credential ends, once its beginning is known. The old credential leaves after it, but no sooner than all that Lodia runs uses the new one. |
+| `graceEndTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When the grace of the old credential ends, once its beginning is known. The old credential leaves after it, but no sooner than all that Lodia runs uses the new one. A new encryption key writes from then on, and the old one stays for reading. |
 | `completionTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When Lodia found that nothing trusts the old credential any more, but for what the message of Ready names. |
