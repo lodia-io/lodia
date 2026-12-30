@@ -61,7 +61,7 @@ The next client CA signs once `<cp>-client-ca` has held it for five minutes, the
   Before that rule, each run with a refused write added one more, and at about 1,150 an API server refuses every handshake ([#46](https://github.com/lodia-io/lodia/pull/46)).
 - The API server restarts once in a rotation, [when the old CA leaves `<cp>-client-ca`](trust-ends-with-a-restart.md).
 - A controller manager that starts while a lost signer is being replaced does not run until the five minutes are over.
-- No other CA or key can be rotated yet.
+- No other CA can be rotated yet.
 
 ## Code
 

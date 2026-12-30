@@ -4,7 +4,7 @@ Decided 2026-12-21.
 
 ## Decision
 
-- **Both rehearsals, the recovery of a full etcd, Tenant, Health and Health's nodes each read their `ControlPlane` through a copy of their own.**
+- **Both rehearsals, the recovery of a full etcd, the encryption keys, Tenant, Health and Health's nodes each read their `ControlPlane` through a copy of their own.**
   A pass makes the copy right after the cached read, and decides by it alone, its checks included.
   Only what it writes of `status` goes over the whole object.
   The copy holds the metadata that a pass reads, the whole spec, and of `status` only what the controller reads.

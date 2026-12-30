@@ -20,6 +20,7 @@ nav:
       - Rotate credentials: guides/rotate-credentials.md
       - Rotate the cluster CA: guides/rotate-cluster-ca.md
       - Rotate the ServiceAccount key: guides/rotate-serviceaccount-key.md
+      - Rotate the encryption key: guides/rotate-encryption-key.md
       - Record an audit log: guides/audit.md
       - Collect the logs: guides/logs.md
       - Events and Pod Security: guides/admission.md
@@ -40,6 +41,7 @@ nav:
       - etcd lost its quorum: runbooks/etcd-quorum.md
       - etcd is full: runbooks/etcd-full.md
       - A CA key is lost: runbooks/ca-key.md
+      - The encryption key is lost: runbooks/encryption-key.md
   - How it works:
       - Controllers: concepts/controllers.md
       - Networking: concepts/networking.md

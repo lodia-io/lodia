@@ -81,10 +81,10 @@ A `Backup` being deleted with its copy has `CopyDeleted`; where the copy stays, 
 
 | Reason | What it means, and what to do |
 |---|---|
-| `Issuing` | A certificate could not be written yet. The message says why; Lodia tries again. |
+| `Issuing` | A certificate is not written yet. The message says why; Lodia tries again. |
 | `SecretsControlledElsewhere` | As `ObjectsControlledElsewhere`, for Secrets: nothing is renewed meanwhile. |
 | `CAMissing` | [A CA key is lost](../runbooks/ca-key.md), and nothing it signs is renewed. |
-| `SecretUnreadable` | The encryption key or the ServiceAccount key [is lost or damaged](../runbooks/ca-key.md). |
+| `SecretUnreadable` | [The encryption key](../runbooks/encryption-key.md) is lost, damaged or an old copy, or [the ServiceAccount key](../runbooks/ca-key.md) lost or damaged. |
 | `SecretsExist` | A cluster from a `Backup` takes over no Secret it does not own. Before its first start, delete those the message names. Later, [put them back](../runbooks/ca-key.md#put-a-secret-back): without them its nodes are cut off. |
 
 ## AccessReady
@@ -219,9 +219,9 @@ So does a release, under `BackupFailed` of a single etcd.
 | Reason | What it means, and what to do |
 |---|---|
 | `RequestInvalid` | `spec.request` is damaged, or Lodia does not take its kind of key. Create another. |
-| `Preparing` | The new CA or key is there, and the message says when to act on it. |
-| `Prepared` | Both work until `status.graceEndTime`, and with `ClusterCA` until the message's date where that is earlier. By then, ask for new kubeconfigs (`KubeconfigRequestCA`), [bring new tokens](../guides/rotate-serviceaccount-key.md) (`ServiceAccountKey`), join the nodes again (`Revoke`), or replace what the message names (`ClusterCA`). A lower `gracePeriodSeconds` ends it sooner. |
-| `Completing` | The old one is leaving, and the message says what that waits for. |
+| `Preparing` | The new CA or key is there; the message says when to act. |
+| `Prepared` | Both work until `status.graceEndTime`, and with `ClusterCA` until the message's date where that is earlier. By then, ask for new kubeconfigs (`KubeconfigRequestCA`), [bring new tokens](../guides/rotate-serviceaccount-key.md) (`ServiceAccountKey`), copy the key (`EncryptionKey`), join the nodes again (`Revoke`), or replace what the message names (`ClusterCA`). A lower `gracePeriodSeconds` ends it sooner. |
+| `Completing` | The message says what it waits for. |
 | `RotationInProgress` | Another is running, and this one starts by itself after it. After a loss, the message names the Secret that it waits for. |
 | `RecordLost` | Lodia has acted on it before or refused it, or has acted on its original. Create another only if the credential still has to go. |
 | `AwaitingRelease` | No token comes until [you release](../guides/replace.md#before-you-release-it) the restored cluster and its source is gone. |

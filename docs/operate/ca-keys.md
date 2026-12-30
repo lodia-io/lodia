@@ -32,6 +32,7 @@ A Secret that you may not read keeps its last copy, too, and the loop names it.
 The folder is the cluster's UID: another cluster of the same name, in another namespace or made later, gets one of its own.
 
 Do it every day, and once more when a [rotation](../guides/rotate-credentials.md) becomes `Prepared`, or `Completed` if it has no grace period.
+With `EncryptionKey` and no grace period, do it as soon as the object's message says so.
 Keep only the newest copy: an older one brings back a CA or a key that you have replaced.
 
 Whoever has this copy has the cluster.
@@ -52,7 +53,7 @@ Encrypt it, and keep it outside the management cluster.
 
 `client-ca` needs no copy: Lodia writes it again from the others.
 
-To put them back, see [A CA key is lost](../runbooks/ca-key.md).
+To put them back, see [A CA key is lost](../runbooks/ca-key.md) and [The encryption key is lost](../runbooks/encryption-key.md).
 
 ## The management cluster itself
 

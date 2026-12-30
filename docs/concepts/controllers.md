@@ -13,7 +13,8 @@ All three work on the same `ControlPlane`: each does one part and reports it in 
 | Tenant | what is inside the cluster: the rights of Lodia and the administrators, kube-proxy, CoreDNS, the agents, the rules that `kubeadm join` needs | `AccessReady`, `AddonsApplied`, `AddonsAvailable` |
 | Health | whether the API answers, and whether the nodes do | `Reachable`, `ControllersLeading`, `ControllerManagerHeld` |
 
-Of these, rehearsals, backups, the recovery of [a full etcd](etcd.md#space) and the credentials that you ask for have workers of their own, so a long one holds up nothing else.
+Of these, rehearsals, backups, the recovery of [a full etcd](etcd.md#space), the encryption keys and the credentials that you ask for have workers of their own.
+So a long one holds up nothing else.
 
 The controllers never call each other.
 A controller waits until the conditions it needs are true, does its part, and sets its own.

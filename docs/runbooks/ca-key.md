@@ -47,30 +47,17 @@ put() {
 With [your copies](../operate/ca-keys.md), this is all:
 
 ```sh
-put "$uid/prod-eu-encryption-config.yaml"
 put "$uid/prod-eu-sa-keys.yaml"
 put "$uid/prod-eu-cakey-cluster.yaml"
 ```
 
-Put back only what is missing: first `encryption-config`, then `sa-keys`, then the CA keys, then `kubelet-signer`.
+Put back only what is missing: first [`encryption-config`](encryption-key.md), then `sa-keys`, then the CA keys, then `kubelet-signer`.
 
 `CertificatesReady` is true again within a minute, or six without a copy of `kubelet-signer`.
 
 ## Without a copy
 
 These steps leave the cluster's keys in the current folder: delete them afterwards.
-
-### encryption-config
-
-Without it, every Secret in the cluster is lost.
-The newest `Backup` of this very cluster has it:
-
-```sh
-kubectl -n team-a get backups -o jsonpath=\
-'{range .items[?(@.status.sourceRef.uid=="'"$uid"'")]}{.status.completionTime} {.metadata.name}{"\n"}{end}' | sort | tail -1
-kubectl -n team-a get secret <backup>.encryption-config -o yaml > prod-eu-encryption-config.yaml
-put prod-eu-encryption-config.yaml
-```
 
 ### encryption-config and sa-keys
 
@@ -79,8 +66,8 @@ Read them through a debug container, with this in `read.json`:
 
 ```json
 {"securityContext": {"runAsUser": 65532}, "volumeMounts": [
-  {"name": "encryption", "mountPath": "/etc/lodia/encryption", "readOnly": true},
-  {"name": "sa-keys", "mountPath": "/keys", "readOnly": true}]}
+  {"name": "encryption", "mountPath": "/keys/encryption", "readOnly": true},
+  {"name": "sa-keys", "mountPath": "/keys/sa-keys", "readOnly": true}]}
 ```
 
 ```sh
@@ -89,18 +76,16 @@ pod=$(kubectl -n team-a get pods -o name --field-selector=status.phase=Running \
 kubectl -n team-a debug "$pod" -c read --image=busybox:1.37 --profile=restricted --custom=read.json -- sleep 600
 kubectl -n team-a wait "$pod" --timeout=2m \
   --for=jsonpath='{.status.ephemeralContainerStatuses[?(@.name=="read")].state.running}' &&
-kubectl -n team-a exec "$pod" -c read -- cat /etc/lodia/encryption/encryption-config.yaml > encryption-config.yaml &&
-kubectl -n team-a exec "$pod" -c read -- sh -c 'cd /keys && tar -chf - *' > sa-keys.tar &&
-mkdir sa-keys && tar -xf sa-keys.tar -C sa-keys &&
+kubectl -n team-a exec "$pod" -c read -- sh -c 'cd /keys && tar -chf - */*' > keys.tar && tar -xf keys.tar &&
 kubectl -n team-a create secret generic prod-eu-encryption-config \
-  --from-file=encryption-config.yaml --dry-run=client -o yaml > prod-eu-encryption-config.yaml &&
+  --from-file=encryption --dry-run=client -o yaml > prod-eu-encryption-config.yaml &&
 kubectl -n team-a create secret generic prod-eu-sa-keys \
   --from-file=sa-keys --dry-run=client -o yaml > prod-eu-sa-keys.yaml
 ```
 
 Look into both files, then `put` them back.
 An empty one would reach the running pods, too, and replace the last copy.
-`sa-keys` can hold more than `signing.key`: put back all of it, or a rotation under way cuts pods off.
+Each can hold more than one file: put back all of them, or a rotation under way cuts pods off.
 
 To start the container again, give it another name than `read` in every line, or the command does nothing.
 
