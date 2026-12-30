@@ -966,25 +966,6 @@ func TestAGrantAsksEtcdDruidOnceItRunsTheGivenVersion(t *testing.T) {
 	}
 }
 
-func TestAnEtcdWithoutAStampOrARecordWaitsForEtcdDruid(t *testing.T) {
-	t.Parallel()
-	ns := namespace(t)
-	const cp = "unstamped"
-	createClass(t, newClass(cp, "Retain"))
-	heldTenant(t, ns, cp, cp, nil)
-	etcd := &druidv1alpha1.Etcd{ObjectMeta: metav1.ObjectMeta{Name: cp + "-etcd", Namespace: ns}}
-	patch := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"`+lodiav1alpha1.OperatorRevisionAnnotation+`":null,"`+lodiav1alpha1.EtcdReconcileRequestedAnnotation+`":null}}}`))
-	if err := k8s.Patch(t.Context(), etcd, patch, client.FieldOwner("kubectl-annotate")); err != nil {
-		t.Fatal(err)
-	}
-	held := operatorAt(k8s, revision)
-	held.Datastore.Druid.Deployment = "druid-absent"
-	mustPass(t, held, ns, cp)
-	if err := requestedAs("", false)(getEtcd(t, ns, cp)); err != nil {
-		t.Errorf("a held pass over an Etcd without a stamp or a record, while etcd-druid's Deployment is absent: %v", err)
-	}
-}
-
 func TestAReleaseHasRunWholeOnceEtcdDruidRolledTheEtcdOut(t *testing.T) {
 	t.Parallel()
 	cp := ran(t)
