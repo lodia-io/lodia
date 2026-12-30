@@ -4,12 +4,12 @@ Decided 2026-12-28.
 
 ## Decision
 
-[The cluster CA, the client CA and the request CA](a-ca-for-each-purpose.md) are replaced by one rule, in two writes of the one Secret that holds the CA:
+[Each CA](a-ca-for-each-purpose.md) is replaced by one rule, in two writes of the one Secret that holds it:
 
 1. **The first** puts a new CA in the old one's place.
    The old key certifies it, and this link goes behind every certificate that the new CA signs.
    So whoever trusts only the old CA accepts them, and the new one signs at once.
-   `<cp>-ca-bundle` or `<cp>-client-ca`, which says whom the others trust, holds both.
+   The bundle that says whom the others trust, such as `<cp>-client-ca`, holds both.
 2. **The last** takes the old CA out of the Secret, and then out of that bundle.
 
 What each CA adds is when the last write may come:
@@ -61,10 +61,9 @@ The next client CA signs once `<cp>-client-ca` has held it for five minutes, the
   Before that rule, each run with a refused write added one more, and at about 1,150 an API server refuses every handshake ([#46](https://github.com/lodia-io/lodia/pull/46)).
 - The API server restarts once in a rotation, [when the old CA leaves `<cp>-client-ca`](trust-ends-with-a-restart.md).
 - A controller manager that starts while a lost signer is being replaced does not run until the five minutes are over.
-- No other CA or key can be rotated yet.
 
 ## Code
 
 - `internal/controller/pki/rule.go` — the rule, and `clientwalk_test.go`, which has it meet every order of two or three events.
-- `clusterca.go`, `clientca.go`, `signer.go` and `requestca.go` beside it — what each adds.
+- `clusterca.go`, `clientca.go`, `signer.go`, `requestca.go`, `internalcas.go` and `etcdca.go` beside it — what each adds.
 - `test/e2e/rotation_nightly_test.go` — each under two nodes.

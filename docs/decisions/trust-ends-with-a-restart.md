@@ -9,7 +9,8 @@ Decided 2026-12-10.
 | Secret | It gets a new time | What restarts |
 |---|---|---|
 | `<cp>-client-ca` | when a certificate that still counts leaves it | the API server |
-| `<cp>-etcd-ca` | with every change | the API server |
+| `<cp>-etcd-ca`, `<cp>-front-proxy-ca` | when a CA leaves it, or a new one has no link | the API server |
+| `<cp>-tunnel-ca` | when a CA leaves it | the API server |
 | `<cp>-konnectivity-server` | with every change | the API server, where konnectivity is older than v0.37.3 |
 | `<cp>-ca-bundle` | with every change | the controller manager |
 | `<cp>-apiserver-serving` | when [a CA without a link](the-cluster-ca-waits-for-no-node.md) takes it over | the API server, and the scheduler before 1.36 |
@@ -17,19 +18,17 @@ Decided 2026-12-10.
 A new time is later than each that the ControlPlane's Secrets and pod templates carry.
 
 The builder copies the newest time of a component's Secrets into its pod template.
-That restarts every replica at once, also outside the window and while a release waits.
-What can still delay it stands in [upgrades-and-maintenance-windows](upgrades-and-maintenance-windows.md#consequences).
+That restarts every replica at once, also outside the window and while a release waits, unless [something delays it](upgrades-and-maintenance-windows.md#consequences).
 
 `status.components.<component>.restartTime` has the time once no older pod is left.
 
-For the client CA bundle one more step follows, five minutes after its time at the earliest: Tenant writes the bundle into the tenant's copy of it.
-That is `client-ca-file` in the ConfigMap `kube-system/extension-apiserver-authentication`.
-Tenant waits while an edit of `spec` is not taken up, such as one whose file is refused, and the rotation with it.
-Tenant then reports the bundle's time in `status.addons.trustTime`, and a rotation is `Completed` once it is the one on the Secret.
+For the bundles of the client CA and the front proxy one more step follows, five minutes after the later time: Tenant writes them into the tenant's ConfigMap `kube-system/extension-apiserver-authentication`, as `client-ca-file` and `requestheader-client-ca-file`.
+Tenant waits while an edit of `spec` is not taken up, and the rotation with it.
+Tenant then reports the later time in `status.addons.trustTime`, and a rotation is `Completed` once that is not before its Secret's.
 
 ## Why
 
-- A component reads three of the five only when it starts.
+- A component reads three of the seven only when it starts.
 - The API server loads a changed client CA bundle by itself, and refuses the next request.
   But it checks a certificate only when a request begins ([x509.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/authentication/request/x509/x509.go#L147-L203)), and a `watch` or an `exec` runs on until the replica that serves it stops.
 - The tenant's extension API servers learn from that ConfigMap whom to trust.
@@ -53,9 +52,8 @@ Tenant then reports the bundle's time in `status.addons.trustTime`, and a rotati
   The end of a rotation that somebody asked for always counts, and so does a bundle that was lost, since nobody can tell what it held.
 - **Each certificate in the bundle is trusted by itself**, a root or not ([dynamic_cafile_content.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/server/dynamiccertificates/dynamic_cafile_content.go#L269-L281), [verify.go](https://github.com/golang/go/blob/go1.27.4/src/crypto/x509/verify.go#L742-L791)).
   A kubelet signer that stays there is trusted without its CA.
-- Tenant compares that file with the bundle on every pass, so what somebody else adds to it goes with the next one.
-- An etcd member that comes back from a snapshot has lost Tenant's writes.
-  So Tenant passes at once when the API server has restarted for the restore.
+- Tenant compares those files with the bundles on every pass, so what somebody else adds goes with the next one.
+- An etcd member back from a snapshot has lost Tenant's writes, so Tenant passes at once when the API server has restarted for the restore.
 - A policy of the tenant's can refuse the write.
   `AccessReady` then stays true with the reason `Refused`, and the rotation does not complete until a later pass succeeds.
 

@@ -104,18 +104,15 @@ kubectl taint node <node> node.kubernetes.io/out-of-service=nodeshutdown:NoExecu
 
 Take the taint away when the node is back.
 
-## A certificate of etcd is gone
+## etcd's members refuse each other
 
-`DatastoreReady` says that Secrets which the `Etcd` mounts do not exist.
-Restart no pod of that etcd: it could not start again.
-Instead, let Lodia make the `Etcd` again with new certificates and on the same disks, which stops the API for a minute or two:
+`DatastoreReady` says so after the key of etcd's CA and etcd's certificates were lost together, and a [rotation](../guides/rotate-internal-cas.md) has made new ones.
+Delete all three members at once.
+That stops the API for a minute or two, and they come back on the same disks:
 
 ```sh
-kubectl -n team-a wait controlplane/prod-eu --for=condition=CertificatesReady --timeout=5m &&
-kubectl -n team-a delete etcd prod-eu-etcd
+kubectl -n team-a delete pod prod-eu-etcd-0 prod-eu-etcd-1 prod-eu-etcd-2
 ```
-
-If the first command gives up, [a key is missing](../runbooks/ca-key.md): bring that back first.
 
 ## Lodia itself is down
 

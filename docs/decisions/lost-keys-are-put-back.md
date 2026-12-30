@@ -11,7 +11,7 @@ Some are not like that:
 
 - **The request CA** is made again at once, as long as the client bundle can be written.
 - **The kubelet signer** is replaced [in five minutes](a-new-ca-signs-at-once.md), as long as the client bundle is there.
-- **The client CA and the cluster CA** are replaced by a `CredentialRotation`, and by nothing else.
+- **Every other CA** is replaced by a `CredentialRotation`, and by nothing else.
 
 ## Why
 
@@ -40,5 +40,5 @@ Some are not like that:
 
 ## Code
 
-- `internal/controller/pki/secrets.go` — `ca` and `controlledEtcdGeneration` tell a lost CA from a new tenant, and `clientBundle` in `clientca.go` writes the bundle again.
+- `internal/controller/pki/secrets.go` — `controlledEtcdGeneration` tells a lost CA from a new tenant, and `clientBundle` in `clientca.go` writes the bundle again.
 - `TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration` and `TestALostClientCABundleIsWrittenAsItWas` hold it, and `rotationlost_test.go` the rotations over a lost CA.

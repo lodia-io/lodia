@@ -98,7 +98,7 @@ A `Backup` being deleted with its copy has `CopyDeleted`; where the copy stays, 
 
 | Reason | What it means, and what to do |
 |---|---|
-| `Provisioning` | etcd is being made, or the message names what it lacks, such as [a certificate](../operate/troubleshooting.md#a-certificate-of-etcd-is-gone). If this stays, read the events and logs of its pods and etcd-druid. |
+| `Provisioning` | etcd is being made, or the message names what it lacks, or that its members [refuse each other](../operate/troubleshooting.md#etcds-members-refuse-each-other). If this stays, read the events and logs of its pods and etcd-druid. |
 | `QuorumLost` | [Too few members work](../runbooks/etcd-quorum.md), so the API is down. A single member comes back by itself once its bucket answers. |
 | `SpaceExceeded` | [etcd is full](../runbooks/etcd-full.md). Within minutes Lodia frees what it can. |
 | `MemberRestored` | A member lost its data, and the newest writes are gone, or all if the message says it started empty. [See that the rest restarted](../runbooks/etcd-quorum.md#4-after-a-restore-see-that-the-rest-restarted), or [replace the cluster](../guides/replace.md). |
