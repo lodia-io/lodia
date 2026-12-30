@@ -116,6 +116,8 @@ func Refusals() []string {
 const (
 	FrontProxyClientCommonName = "front-proxy-client"
 
+	// APIServerPort is of each pod that runs the tenant's API server.
+	APIServerPort       = 6443
 	APIServerReadyzPath = "/readyz"
 	// APIServerReadyPath leaves out the check etcd, whose ten seconds are for /livez and which repeats its last error for five
 	// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L197-L217).

@@ -29,6 +29,16 @@ func TestTheRecoveryOfAFullEtcdWakesForWhatItReads(t *testing.T) {
 	)
 }
 
+func TestTheReconcilerOfTheEncryptionKeysWakesForWhatItReads(t *testing.T) {
+	waketest.Wakes(t, wake.On(encryptionReads, encryptionWakes),
+		"metadata.uid", "metadata.generation", "metadata.deletionTimestamp", "spec",
+		"status.conditions[AccessReady].status[False→True]", "status.conditions[AccessReady].status[Unknown→True]",
+		"status.conditions[AccessReady].status[True→False]", "status.conditions[AccessReady].status[True→Unknown]",
+		"status.conditions[DatastoreReady].status[False→True]", "status.conditions[DatastoreReady].status[Unknown→True]",
+		"status.conditions[DatastoreReady].status[True→False]", "status.conditions[DatastoreReady].status[True→Unknown]",
+	)
+}
+
 func TestTheRehearsalOfBackupsWakesForTheCredentialsOfItsStoreAndForNoOtherSecret(t *testing.T) {
 	for _, row := range []struct {
 		name   string

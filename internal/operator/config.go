@@ -69,6 +69,7 @@ type ControllersConfig struct {
 	BackupRehearsal     ControllerConfig `json:"backupRehearsal"`
 	DatastoreSample     ControllerConfig `json:"datastoreSample"`
 	DatastoreSpace      ControllerConfig `json:"datastoreSpace"`
+	DatastoreEncryption ControllerConfig `json:"datastoreEncryption"`
 	ControlPlane        ControllerConfig `json:"controlPlane"`
 	Tenant              ControllerConfig `json:"tenant"`
 	Health              ControllerConfig `json:"health"`
@@ -120,7 +121,7 @@ func DefaultConfig() Config {
 		Fleet: FleetConfig{MaxConcurrentRollouts: 5, MaxConcurrentRehearsals: 5, MaxConcurrentRestoreRehearsals: 5},
 		Controllers: ControllersConfig{
 			KubeconfigRequest: ControllerConfig{10}, ComponentCredential: ControllerConfig{10}, Backup: ControllerConfig{10}, BackupRehearsal: ControllerConfig{10},
-			DatastoreSample: ControllerConfig{10}, DatastoreSpace: ControllerConfig{10}, ControlPlane: ControllerConfig{20}, Tenant: ControllerConfig{10},
+			DatastoreSample: ControllerConfig{10}, DatastoreSpace: ControllerConfig{10}, DatastoreEncryption: ControllerConfig{10}, ControlPlane: ControllerConfig{20}, Tenant: ControllerConfig{10},
 			Health: ControllerConfig{100}, HealthNodes: ControllerConfig{100}, Rehearsal: ControllerConfig{10},
 		},
 		Network: egress.Default(),

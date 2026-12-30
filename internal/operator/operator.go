@@ -265,6 +265,7 @@ type controllers struct {
 	backupRehearsal *datastore.BackupRehearsalReconciler
 	sampler         *datastore.SampleReconciler
 	space           *datastore.SpaceReconciler
+	encryption      *datastore.EncryptionReconciler
 	controlPlane    *controlplane.Reconciler
 	tenant          *tenant.Reconciler
 	health          *health.Reconciler
@@ -305,6 +306,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 		credentials: &pki.ComponentCredentialReconciler{Client: discreet{mgr.GetClient()}, Reader: mgr.GetAPIReader(), Secrets: secrets, Clock: clock.RealClock{}, Dial: in.Dial},
 		sampler:     &datastore.SampleReconciler{Cache: mgr.GetCache(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches},
 		space:       &datastore.SpaceReconciler{Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}},
+		encryption:  &datastore.EncryptionReconciler{Secrets: secrets, Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Timeout: healthTimeout, Dial: in.Dial},
 		controlPlane: &controlplane.Reconciler{
 			Decider: newDecider(in.Config, revision),
 			PKI: &pki.Part{
@@ -351,6 +353,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 		{&c.nodes.Record, &c.nodes.Client, &c.nodes.Reader},
 		{&c.rehearsal.Record, &c.rehearsal.Client, &c.rehearsal.Reader},
 		{&c.backupRehearsal.Record, &c.backupRehearsal.Client, &c.backupRehearsal.Reader},
+		{&c.encryption.Record, &c.encryption.Client, &c.encryption.Reader},
 	} {
 		*each.record, *each.client, *each.reader = recorded()
 	}
@@ -394,6 +397,9 @@ func Setup(mgr ctrl.Manager, in Inputs) (*Sources, error) {
 	}
 	if err := c.space.SetupWithManager(mgr, workers.DatastoreSpace.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the datastore space reconciler: %w", err)
+	}
+	if err := c.encryption.SetupWithManager(mgr, workers.DatastoreEncryption.ConcurrentSyncs); err != nil {
+		return nil, fmt.Errorf("set up the datastore encryption reconciler: %w", err)
 	}
 	if err := c.controlPlane.SetupWithManager(mgr, workers.ControlPlane.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the controlplane controller: %w", err)

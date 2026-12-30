@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"maps"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -378,19 +379,20 @@ func TestAPassThatFailedComesBackAfterASecondDoublingToAMinute(t *testing.T) {
 	}
 }
 
-func TestAPassThatFreesAnEtcdHasNoTimeLimitBesideThoseOfItsSteps(t *testing.T) {
+func TestAPassThatWorksThroughAnEtcdHasNoTimeLimitBesideThoseOfItsSteps(t *testing.T) {
 	mgr := &unstarted{managerOf: managerOf{cache: cacheOf{}, reader: &liveSecrets{}}}
 	if _, err := Setup(mgr, Inputs{Config: DefaultConfig(), Version: "v1.0.0"}); err != nil {
 		t.Fatal(err)
 	}
-	var limits []time.Duration
+	limits, want := map[string]time.Duration{}, map[string]time.Duration{datastore.SpaceName: 0, datastore.EncryptionName: 0}
 	for _, runnable := range mgr.added {
-		if controller := reflect.ValueOf(runnable).Elem(); controller.FieldByName("Name").String() == datastore.SpaceName {
-			limits = append(limits, controller.FieldByName("ReconciliationTimeout").Interface().(time.Duration))
+		controller := reflect.ValueOf(runnable).Elem()
+		if name := controller.FieldByName("Name").String(); slices.Contains(slices.Collect(maps.Keys(want)), name) {
+			limits[name] = controller.FieldByName("ReconciliationTimeout").Interface().(time.Duration)
 		}
 	}
-	if !slices.Equal(limits, []time.Duration{0}) {
-		t.Errorf("the controllers named %s cut a pass after %v, want one that never does", datastore.SpaceName, limits)
+	if !maps.Equal(limits, want) {
+		t.Errorf("the controllers cut a pass after %v, want %v, where 0 never does", limits, want)
 	}
 }
 
@@ -404,6 +406,7 @@ func TestAPassThatCannotBeginFailsWithTheErrorOfItsRecord(t *testing.T) {
 		"the rehearsal of a minor":   c.rehearsal,
 		"the rehearsal of a restore": c.backupRehearsal,
 		"the recovery of an etcd":    c.space,
+		"the encryption keys":        c.encryption,
 	} {
 		if result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "team-a", Name: "dev"}}); !errors.Is(err, unlisted) {
 			t.Errorf("a pass of %s whose first list fails returns %+v and the error %v, want the list's", name, result, err)
@@ -438,6 +441,7 @@ func TestEachControllerPutsWhatItWritesAndReadsLiveOnARecordOfItsOwn(t *testing.
 				"Tenant":                     {c.tenant.Record, c.tenant.Client, c.tenant.Reader},
 				"Health":                     {c.health.Record, c.health.Client, c.health.Reader},
 				"Health's nodes":             {c.nodes.Record, c.nodes.Client, c.nodes.Reader},
+				"the encryption keys":        {c.encryption.Record, c.encryption.Client, c.encryption.Reader},
 			}
 			if through == "client" {
 				controllers["the recovery of an etcd"] = controller{record: c.space.Record, client: c.space.Client}
@@ -522,7 +526,7 @@ func TestEveryReconcilerThatReadsTheAccessSecretsReadsThemThroughTheOneReader(t 
 	if _, ok := c.health.Secrets.(*secretcache.Reader); !ok {
 		t.Errorf("health reads Secrets through %T, want a *secretcache.Reader", c.health.Secrets)
 	}
-	for name, got := range map[string]client.Reader{"tenant": c.tenant.Secrets, "health-nodes": c.nodes.Secrets, "rehearsal": c.rehearsal.Secrets, "componentcredential": c.credentials.Secrets} {
+	for name, got := range map[string]client.Reader{"tenant": c.tenant.Secrets, "health-nodes": c.nodes.Secrets, "rehearsal": c.rehearsal.Secrets, "componentcredential": c.credentials.Secrets, "datastore-encryption": c.encryption.Secrets} {
 		if got != c.health.Secrets {
 			t.Errorf("%s reads Secrets through %T, want health's", name, got)
 		}
@@ -538,7 +542,7 @@ func TestEveryReconcilerThatReadsTheAccessSecretsReadsThemThroughTheOneReader(t 
 	}
 	for name, dial := range map[string]func(context.Context, *etcddruid.Store) (*clientv3.Client, error){
 		"the builder": c.controlPlane.Datastore.EtcdClient, "the backup reconciler": c.backup.EtcdClient, "the backup rehearsal reconciler": c.backupRehearsal.EtcdClient, "the etcd sampler": c.sampler.EtcdClient,
-		"the recovery of an etcd": c.space.EtcdClient,
+		"the recovery of an etcd": c.space.EtcdClient, "the encryption keys": c.encryption.EtcdClient,
 	} {
 		dialled, err := dial(t.Context(), store)
 		if err != nil {
@@ -547,7 +551,7 @@ func TestEveryReconcilerThatReadsTheAccessSecretsReadsThemThroughTheOneReader(t 
 		_ = dialled.Close()
 	}
 	if got := live.reads.Load(); got != 2 {
-		t.Errorf("5 dials of the etcd sent %d reads of a Secret, want the 2 of the first, which the others did not repeat", got)
+		t.Errorf("6 dials of the etcd sent %d reads of a Secret, want the 2 of the first, which the others did not repeat", got)
 	}
 	for key := range secrets {
 		if err := c.health.Secrets.Get(t.Context(), key, &corev1.Secret{}); err != nil {
