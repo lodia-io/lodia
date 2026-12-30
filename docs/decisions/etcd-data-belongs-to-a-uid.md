@@ -11,6 +11,7 @@ Decided 2026-10-24.
   The namespace's UID comes first, so that a bucket's policy can keep credentials to one namespace.
 - **To start from old data is a restore,** which somebody asks for ([restore-replaces-the-source](restore-replaces-the-source.md)).
 - **No empty etcd starts under a cluster CA that is older than its `ControlPlane`,** by more than the minute that the operator's clock may be behind the API server's.
+  A `CredentialRotation` of the cluster CA is the owner's word that it may start empty.
 
 ## Why
 

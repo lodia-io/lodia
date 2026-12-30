@@ -4,17 +4,17 @@ Decided 2026-12-28.
 
 ## Decision
 
-[The client CA and the request CA](a-ca-for-each-purpose.md) are replaced by one rule, in two writes of the one Secret that holds the CA:
+[The cluster CA, the client CA and the request CA](a-ca-for-each-purpose.md) are replaced by one rule, in two writes of the one Secret that holds the CA:
 
 1. **The first** puts a new CA in the old one's place.
    The old key certifies it, and this link goes behind every certificate that the new CA signs.
-   So whoever trusts only the old CA accepts them, and the new CA signs from that moment.
-   `<cp>-client-ca`, which the API servers trust, holds both.
-2. **The last** takes the old CA out of the Secret, and then out of `<cp>-client-ca`.
+   So whoever trusts only the old CA accepts them, and the new one signs at once.
+   `<cp>-ca-bundle` or `<cp>-client-ca`, which says whom the others trust, holds both.
+2. **The last** takes the old CA out of the Secret, and then out of that bundle.
 
-The rule knows nothing of a single CA.
-What each adds is when the last write may come:
+What each CA adds is when the last write may come:
 
+- **The cluster CA:** every server shows a certificate of the new one, and [no node is asked](the-cluster-ca-waits-for-no-node.md).
 - **The client CA:** the controller manager signs with a kubelet signer of the new CA, and Lodia and the components show certificates of it.
   With `kubeletCertificates: Revoke` the grace has to be over, too.
 - **The request CA:** the grace is over.
@@ -27,13 +27,13 @@ An old one stays trusted until its own end.
 A new client CA certifies the old signers for another 30 days, so the nodes keep working.
 With `Revoke` it does not, and every node that still shows a certificate of an old signer has to join again.
 
-Lodia renews the signer and the request CA by the same writes, at two thirds of their life.
+Lodia renews the signer and the request CA by the same writes.
 
 **A new CA is younger than every one that is there.**
 So one that is older than what is trusted, and not among it, is an old copy, and counts as lost.
 
-A lost CA has no key to certify the next one.
-That one signs once `<cp>-client-ca` has held it for five minutes.
+A lost CA certifies nobody.
+The next client CA signs once `<cp>-client-ca` has held it for five minutes, the next cluster CA after [a grace for the nodes](the-cluster-ca-waits-for-no-node.md).
 
 ## Why
 
@@ -42,7 +42,6 @@ That one signs once `<cp>-client-ca` has held it for five minutes.
 - An API server has a changed bundle once the kubelet has updated the mounted file, about a minute later ([secret.md](https://github.com/kubernetes/website/blob/snapshot-initial-v1.37/content/en/docs/concepts/configuration/secret.md?plain=1#L538-L553), [defaults.go](https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/kubelet/apis/config/v1beta1/defaults.go#L76-L77)).
   Five minutes leave room for a slow kubelet.
 - A kubelet shows its certificate until it expires ([certificate_manager.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/client-go/util/certificate/certificate_manager.go#L392-L400)), after 30 days at most, and gets no other one while it is refused.
-  So the old signers have to outlive their CA.
 
 ## Rejected
 
@@ -60,12 +59,12 @@ That one signs once `<cp>-client-ca` has held it for five minutes.
   So a second operator decides the same, whatever its clock says.
 - **The bundle takes a certificate only once its key is stored.**
   Before that rule, each run with a refused write added one more, and at about 1,150 an API server refuses every handshake ([#46](https://github.com/lodia-io/lodia/pull/46)).
-- The API server restarts once in a rotation, [when the old CA leaves](trust-ends-with-a-restart.md).
+- The API server restarts once in a rotation, [when the old CA leaves `<cp>-client-ca`](trust-ends-with-a-restart.md).
 - A controller manager that starts while a lost signer is being replaced does not run until the five minutes are over.
 - No other CA or key can be rotated yet.
 
 ## Code
 
 - `internal/controller/pki/rule.go` — the rule, and `clientwalk_test.go`, which has it meet every order of two or three events.
-- `clientca.go`, `signer.go` and `requestca.go` beside it — what each adds.
-- `test/e2e/rotation_nightly_test.go` — both rotations and a `Revoke` with a grace, under two nodes, every night.
+- `clusterca.go`, `clientca.go`, `signer.go` and `requestca.go` beside it — what each adds.
+- `test/e2e/rotation_nightly_test.go` — each under two nodes.

@@ -7,17 +7,18 @@ Decided 2026-11-29.
 PKI makes a CA, the ServiceAccount key and the encryption key only for a tenant that has never run.
 If one is lost or damaged later, `CertificatesReady` says `CAMissing` or `SecretUnreadable`, and nothing that it signs is written until a person [puts it back](../runbooks/ca-key.md).
 
-Three are not like that:
+Some are not like that:
 
 - **The request CA** is made again at once, as long as the client bundle can be written.
 - **The kubelet signer** is replaced [in five minutes](a-new-ca-signs-at-once.md), as long as the client bundle is there.
-- **The client CA** is replaced by a `CredentialRotation`, and by nothing else.
+- **The client CA and the cluster CA** are replaced by a `CredentialRotation`, and by nothing else.
 
 ## Why
 
 - A new key in place of a lost one cuts off everything that trusts the old one.
   Lodia used to make it and report `Issued`, while every node, every token or the encrypted data was lost.
 - A tenant has run if it has etcd certificates of its own, since the first run writes those last, after every CA and key.
+- Only the owner can know that no copy will come, and without one [every node has to be replaced](the-cluster-ca-waits-for-no-node.md).
 - A new request CA cuts off nobody: the bundle keeps the old one until all that it signed has expired.
   To wait for a person would lock people out for one deleted Secret.
 - The CAs of the front proxy and the tunnel would mend by themselves.
@@ -34,6 +35,8 @@ Three are not like that:
   It waits for none under way, whose objects then say `RecordLost`.
 - A `Revoke` with a grace does not start without the bundle, and holds no other object: nobody could tell which nodes the grace is for.
 - A rotation in place of a lost client CA keeps the nodes, unless it is a `Revoke`.
+- `<cp>-ca-bundle` tells which cluster CA the nodes trust, and where that is lost, the kubeconfigs of the components do.
+  If all are gone, the new CA signs at once.
 
 ## Code
 

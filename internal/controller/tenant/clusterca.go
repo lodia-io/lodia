@@ -1,0 +1,127 @@
+// Copyright 2026 The Lodia Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+package tenant
+
+import (
+	"context"
+	"errors"
+	"net"
+	"strconv"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
+
+	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/tenantclient"
+)
+
+const clusterInfoKey = "kubeconfig"
+
+func rootCAEntry() entry {
+	return entry{Version: "v1", Kind: "ConfigMap", Namespace: metav1.NamespaceSystem, Name: "kube-root-ca.crt"}
+}
+
+func serverOf(endpoint lodiav1alpha1.EndpointStatus) string {
+	return "https://" + net.JoinHostPort(endpoint.APIServer.Host, strconv.Itoa(int(endpoint.APIServer.Port)))
+}
+
+// clusterInfo is what kubeadm join reads, the whole ConfigMap for both of its writers, render and shareClusterCA.
+// They share a field manager, so that an apply without a field would remove it.
+func clusterInfo(server string, clusterCA []byte) (*unstructured.Unstructured, error) {
+	kubeconfig, err := clientcmd.Write(clientcmdapi.Config{Clusters: map[string]*clientcmdapi.Cluster{"": {Server: server, CertificateAuthorityData: clusterCA}}})
+	if err != nil {
+		return nil, err
+	}
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1",
+		"kind":       "ConfigMap",
+		"metadata": map[string]any{
+			"name":      "cluster-info",
+			"namespace": metav1.NamespacePublic,
+			"labels":    map[string]any{lodiav1alpha1.ManagedByLabel: lodiav1alpha1.ManagedBy},
+		},
+		"data": map[string]any{clusterInfoKey: string(kubeconfig)},
+	}}, nil
+}
+
+// shareClusterCA brings a new CA into the cluster-info of a held tenant, since a node that joins before the grant has to know it.
+// The failure is a refusal, over which the ConfigMap stands as it was, and the error of a request without an answer.
+func (r *Reconciler) shareClusterCA(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, tenant tenantAPI, bundle *corev1.Secret) (*failure, error) {
+	endpoint := cp.Status.Endpoint
+	if addons := cp.Status.Addons; addons != nil && addons.Endpoint != (lodiav1alpha1.EndpointStatus{}) {
+		endpoint = addons.Endpoint
+	}
+	info, err := clusterInfo(serverOf(endpoint), bundle.Data[lodiav1alpha1.CACertKey])
+	if err != nil {
+		return nil, err
+	}
+	shared, err := tenant.replaceClusterInfo(ctx, info)
+	if f, ok := errors.AsType[*failure](err); ok && f.verdict != "" {
+		return f, nil
+	}
+	if err != nil || !shared {
+		return nil, err
+	}
+	stamp, err := clusterCATime(ctx, cp, tenant, bundle)
+	if err != nil || stamp == nil {
+		return nil, err
+	}
+	return nil, r.applyStatus(ctx, cp, stored, lodiav1alpha1.AddonsStatus{ClusterCATime: stamp})
+}
+
+// replaceClusterInfo writes only where the kubeconfig is another, and says whether the tenant has the one of info.
+// One that is missing the rest of the held pass makes again, and one of another owner stays.
+func (a tenantAPI) replaceClusterInfo(ctx context.Context, info *unstructured.Unstructured) (bool, error) {
+	e := entryOf(info)
+	body, err := a.read(ctx, e)
+	if err != nil {
+		return false, failed(e, err)
+	}
+	if body == nil {
+		return false, nil
+	}
+	existing, err := tenantclient.Decode(body, nil, objectOf(e.Kind, info.Object))
+	if err != nil {
+		return false, failed(e, err)
+	}
+	if !existing.applied {
+		return false, nil
+	}
+	wanted, _, _ := unstructured.NestedString(info.Object, "data", clusterInfoKey)
+	if file, err := tenantclient.Decode(body, nil, fileOf(clusterInfoKey)); err == nil && *file == wanted {
+		return true, nil
+	}
+	// The rest of the pass compares the object with its own render, which may have a newer endpoint.
+	a.seen = map[entry]*object{e.id(): existing}
+	err = a.apply(ctx, info, true)
+	return err == nil, err
+}
+
+// clusterCATime is the stamp of bundle where the tenant has that everywhere and does not say so yet, for a pass whose write of cluster-info stands.
+// The other copy, kube-root-ca.crt, the controller manager writes, which reads the bundle only when it starts
+// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/cmd/kube-controller-manager/app/certificates.go#L266-L283).
+func clusterCATime(ctx context.Context, cp *lodiav1alpha1.ControlPlane, tenant tenantAPI, bundle *corev1.Secret) (*metav1.Time, error) {
+	stamp := &metav1.Time{Time: contract.RestartTime(bundle.Annotations)}
+	if addons := cp.Status.Addons; addons != nil && stamp.Equal(addons.ClusterCATime) {
+		return nil, nil
+	}
+	if components := cp.Status.Components; components == nil || components.ControllerManager.RestartTime == nil || components.ControllerManager.RestartTime.Before(stamp) {
+		return nil, nil
+	}
+	body, err := tenant.read(ctx, rootCAEntry())
+	if err != nil {
+		return nil, failed(rootCAEntry(), err)
+	}
+	if body == nil {
+		return nil, nil
+	}
+	if file, err := tenantclient.Decode(body, nil, fileOf(corev1.ServiceAccountRootCAKey)); err == nil && *file == string(bundle.Data[lodiav1alpha1.CACertKey]) {
+		return stamp, nil
+	}
+	return nil, nil
+}

@@ -48,6 +48,12 @@ func requestCA(grace int64) func(*testing.T, *unstructured.Unstructured) {
 	}
 }
 
+func clusterCA(t *testing.T, o *unstructured.Unstructured) {
+	set(t, o, "ClusterCA", "spec", "credential")
+	noGrace(t, o)
+	unstructured.RemoveNestedField(o.Object, "spec", "kubeletCertificates")
+}
+
 func noGrace(_ *testing.T, o *unstructured.Unstructured) {
 	unstructured.RemoveNestedField(o.Object, "spec", "gracePeriodSeconds")
 }
@@ -57,7 +63,7 @@ func TestCredentialRotationValidation(t *testing.T) {
 	ensureNamespaces(t, "team-a")
 	const (
 		requestKubelet = "kubeletCertificates is set only with ClientCA"
-		keepGrace      = "gracePeriodSeconds is set only with KubeconfigRequestCA, or with ClientCA and kubeletCertificates Revoke"
+		keepGrace      = "gracePeriodSeconds is set only with ClusterCA or KubeconfigRequestCA, or with ClientCA and kubeletCertificates Revoke"
 	)
 	cases := []struct {
 		name   string
@@ -86,6 +92,15 @@ func TestCredentialRotationValidation(t *testing.T) {
 		{"an empty credential", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, "", "spec", "credential")
 		}, "spec.credential"},
+		{"the cluster CA", clusterCA, ""},
+		{"the cluster CA with a grace", func(t *testing.T, o *unstructured.Unstructured) {
+			clusterCA(t, o)
+			set(t, o, int64(3600), "spec", "gracePeriodSeconds")
+		}, ""},
+		{"the cluster CA with kubeletCertificates", func(t *testing.T, o *unstructured.Unstructured) {
+			clusterCA(t, o)
+			set(t, o, "Revoke", "spec", "kubeletCertificates")
+		}, requestKubelet},
 		{"the request CA", requestCA(3600), ""},
 		{"the request CA with no grace", requestCA(0), ""},
 		{"the request CA with a grace of 30 days", requestCA(2592000), ""},
@@ -233,6 +248,11 @@ func TestCredentialRotationTransitions(t *testing.T) {
 		{"a grace of 25 hours set after it was left out", noGrace, graceAt(90000), ""},
 		{"a grace of 25 hours and a second set after it was left out", noGrace, graceAt(90001), lowered},
 		{"a grace of more than 25 hours left out", nil, noGrace, ""},
+		{"a grace of 30 days set after it was left out with the cluster CA", clusterCA, graceAt(2592000), ""},
+		{"a grace of less than 30 days left out with the cluster CA", func(t *testing.T, o *unstructured.Unstructured) {
+			clusterCA(t, o)
+			graceAt(2591999)(t, o)
+		}, noGrace, lowered},
 		{"a grace of less than 25 hours left out", graceAt(89999), noGrace, lowered},
 		{"the grace kept at 0", graceAt(0), graceAt(0), ""},
 		{"kubeletCertificates set after it was left out", kubeletAt(""), kubeletAt("Keep"), kubelet},

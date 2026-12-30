@@ -110,6 +110,7 @@ func (r *Part) mark(ctx context.Context, o *lodiav1alpha1.CredentialRotation) er
 }
 
 // absentGrace is what gracePeriodSeconds counts as where an object that may have one names none.
+// Of the cluster CA it is clusterGrace.
 const absentGrace = int64((certs.KubeconfigRequestLifetime + time.Hour) / time.Second)
 
 // queue are the objects of one credential, of which those that its record does not name yet wait for their turn
@@ -153,6 +154,13 @@ func (r *Part) readQueue(ctx context.Context, t *tenant, rec record, credential 
 				q.unenforced[o.UID] = why
 				continue
 			}
+			if credential == lodiav1alpha1.RotationCredentialClusterCA {
+				// Before the loss its number counted for nothing, so an object that waited then takes no part in replacing the lost CA.
+				if rec.own != nil || !says(o, lodiav1alpha1.ReasonRotationInProgress) {
+					waiting = append(waiting, o)
+				}
+				continue
+			}
 			waiting = append(waiting, o)
 		case !final(o, t.cp) && rec.names(*o):
 			q.open, grace = true, graceOf(o)
@@ -163,6 +171,15 @@ func (r *Part) readQueue(ctx context.Context, t *tenant, rec record, credential 
 	}
 	if q.wish = ask(waiting); q.wish.blind(t.told().client) {
 		q.wish = ask(slices.DeleteFunc(waiting, revokes))
+	}
+	// The grace of a lost cluster CA is for nodes that are not replaced yet, so the object under way names it as long as it is there.
+	// Once that is gone a 0 does, of an object that was first answered after the CA was made.
+	// Ready is False from the first answer on, so its time is that answer's.
+	if credential == lodiav1alpha1.RotationCredentialClusterCA && !q.open && rec.own != nil && slices.ContainsFunc(waiting, func(o *lodiav1alpha1.CredentialRotation) bool {
+		ready := meta.FindStatusCondition(o.Status.Conditions, lodiav1alpha1.ConditionReady)
+		return *graceOf(o) == 0 && (ready == nil || ready.LastTransitionTime.After(made(rec.own.Cert)))
+	}) {
+		q.lowest = new(int64(0))
 	}
 	return q, nil
 }
@@ -198,6 +215,8 @@ func graceOf(o *lodiav1alpha1.CredentialRotation) *int64 {
 	switch {
 	case o.Spec.Credential == lodiav1alpha1.RotationCredentialClientCA && !revokes(o):
 		return nil
+	case o.Spec.GracePeriodSeconds == nil && o.Spec.Credential == lodiav1alpha1.RotationCredentialClusterCA:
+		return new(clusterGrace)
 	case o.Spec.GracePeriodSeconds == nil:
 		return new(absentGrace)
 	}
@@ -284,6 +303,10 @@ func (q *queue) unattended(rec record) bool {
 	return len(rec.replaced) > 0 && len(rec.uids) > 0 && !slices.ContainsFunc(q.objects, rec.names)
 }
 
+func (t *tenant) lostRecord(ca, what string) string {
+	return "Secret " + t.name("cakey-"+ca) + " is lost: put its newest copy back, or create another CredentialRotation, which replaces " + what + " without it"
+}
+
 func (t *tenant) certificatesSay() string {
 	return "CertificatesReady of ControlPlane " + t.cp.Name + " says what is missing"
 }
@@ -293,8 +316,10 @@ func rfc3339(at time.Time) string {
 }
 
 const (
-	lostKeys  = "https://docs.lodia.io/runbooks/ca-key/"
-	joinAgain = "https://docs.lodia.io/guides/rotate-credentials/#when-the-nodes-have-to-join-again"
+	lostKeys       = "https://docs.lodia.io/runbooks/ca-key/"
+	lostClusterCA  = "https://docs.lodia.io/guides/rotate-cluster-ca/#when-the-key-is-lost"
+	afterClusterCA = "https://docs.lodia.io/guides/rotate-cluster-ca/#after-the-rotation"
+	joinAgain      = "https://docs.lodia.io/guides/rotate-credentials/#when-the-nodes-have-to-join-again"
 	// A refused kubelet shows the old certificate until that expires, and then needs the bootstrap kubeconfig, which kubeadm join has deleted.
 	// Only one that has not restarted since its join, and whose token is still valid, may get a new one by itself.
 	cutOff = "every node that still has an old certificate is cut off until it joins again"
@@ -306,7 +331,11 @@ const (
 // (docs/decisions/trust-ends-with-a-restart.md).
 func (t *tenant) tenantFollows(bundle *corev1.Secret) bool {
 	addons := t.cp.Status.Addons
-	return addons != nil && addons.TrustTime != nil && addons.TrustTime.Time.Equal(contract.RestartTime(bundle.Annotations))
+	return addons != nil && follows(addons.TrustTime, bundle)
+}
+
+func follows(reported *metav1.Time, bundle *corev1.Secret) bool {
+	return reported != nil && bundle != nil && reported.Time.Equal(contract.RestartTime(bundle.Annotations))
 }
 
 // rotationEnd cannot say which of its two steps is left: PKI reads Tenant's report alone, which comes after both.
@@ -355,9 +384,9 @@ func (r *Part) Tell(ctx context.Context, key client.ObjectKey, untold []lodiav1a
 }
 
 func (t *tenant) rotationNote() string {
-	note := ""
+	note := t.clusterNote()
 	if left := t.clientRecord(); t.clientQueue.unattended(left) {
-		note = "; a rotation of the client CA that no CredentialRotation drives runs to its end"
+		note += "; a rotation of the client CA that no CredentialRotation drives runs to its end"
 		if left.revoke {
 			if t.now.Before(left.graceEnd()) {
 				note += ", at " + rfc3339(left.graceEnd())

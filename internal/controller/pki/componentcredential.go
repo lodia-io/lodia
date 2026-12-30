@@ -94,10 +94,21 @@ func (r *ComponentCredentialReconciler) SetupWithManager(mgr ctrl.Manager, worke
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &lodiav1alpha1.ComponentCredential{}, credentialControlPlaneField, credentialControlPlane); err != nil {
 		return err
 	}
+	bundles := predicate.NewPredicateFuncs(func(secret client.Object) bool {
+		cp, ok := secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
+		return ok && secret.GetName() == lodiav1alpha1.CABundleSecret.Name(cp)
+	})
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(componentCredentialName).
 		For(&lodiav1alpha1.ComponentCredential{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&lodiav1alpha1.ControlPlane{}, r.controlPlaneEvents()).
+		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, bundle client.Object) []reconcile.Request {
+			var requests []reconcile.Request
+			for _, cc := range r.credentialsOf(ctx, client.ObjectKey{Namespace: bundle.GetNamespace(), Name: bundle.GetLabels()[lodiav1alpha1.ControlPlaneLabel]}) {
+				requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&cc)})
+			}
+			return requests
+		}), builder.WithPredicates(bundles)).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute, RateLimiter: consistency.BackOff()}).
 		Complete(r)
 }
@@ -134,17 +145,21 @@ func (r *ComponentCredentialReconciler) controlPlaneEvents() handler.Funcs {
 
 // wake queues the credentials of a ControlPlane, with unreached only those without the finalizer, which the first pass into the tenant sets.
 func (r *ComponentCredentialReconciler) wake(ctx context.Context, cp client.Object, queue workqueue.TypedRateLimitingInterface[reconcile.Request], unreached bool) {
-	var list lodiav1alpha1.ComponentCredentialList
-	if err := r.List(ctx, &list, client.InNamespace(cp.GetNamespace()), client.MatchingFields{credentialControlPlaneField: cp.GetName()}); err != nil {
-		logf.FromContext(ctx).Error(err, "could not list the ComponentCredentials of a ControlPlane", "controller", componentCredentialName, "controlPlane", client.ObjectKeyFromObject(cp))
-		return
-	}
-	for i := range list.Items {
-		if unreached && controllerutil.ContainsFinalizer(&list.Items[i], lodiav1alpha1.ComponentCredentialFinalizer) {
+	for _, cc := range r.credentialsOf(ctx, client.ObjectKeyFromObject(cp)) {
+		if unreached && controllerutil.ContainsFinalizer(&cc, lodiav1alpha1.ComponentCredentialFinalizer) {
 			continue
 		}
-		queue.Add(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+		queue.Add(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&cc)})
 	}
+}
+
+func (r *ComponentCredentialReconciler) credentialsOf(ctx context.Context, cp client.ObjectKey) []lodiav1alpha1.ComponentCredential {
+	var list lodiav1alpha1.ComponentCredentialList
+	if err := r.List(ctx, &list, client.InNamespace(cp.Namespace), client.MatchingFields{credentialControlPlaneField: cp.Name}); err != nil {
+		logf.FromContext(ctx).Error(err, "could not list the ComponentCredentials of a ControlPlane", "controller", componentCredentialName, "controlPlane", cp)
+		return nil
+	}
+	return list.Items
 }
 
 type credential struct {

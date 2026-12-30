@@ -94,20 +94,17 @@ func tenantReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 		c.Status.Target = &lodiav1alpha1.Target{Version: target.Version, OperatorRevision: target.OperatorRevision}
 	}
 	if components := cp.Status.Components; components != nil {
-		version := func(component lodiav1alpha1.ComponentStatus) lodiav1alpha1.ComponentStatus {
-			return lodiav1alpha1.ComponentStatus{Version: component.Version}
-		}
 		c.Status.Components = &lodiav1alpha1.ComponentsStatus{
 			APIServer:         lodiav1alpha1.ComponentStatus{Version: components.APIServer.Version, RestartTime: components.APIServer.RestartTime.DeepCopy()},
-			ControllerManager: version(components.ControllerManager),
-			Scheduler:         version(components.Scheduler),
+			ControllerManager: lodiav1alpha1.ComponentStatus{Version: components.ControllerManager.Version, RestartTime: components.ControllerManager.RestartTime.DeepCopy()},
+			Scheduler:         lodiav1alpha1.ComponentStatus{Version: components.Scheduler.Version},
 		}
 	}
 	// It only wakes: a member restored from an old snapshot has lost what Tenant wrote last, and may have brought an old client-ca-file back.
 	c.Status.MemberRestore.CompletionTime = cp.Status.MemberRestore.CompletionTime.DeepCopy()
 	c.Status.Endpoint = cp.Status.Endpoint
 	if addons := cp.Status.Addons; addons != nil {
-		c.Status.Addons = &lodiav1alpha1.AddonsStatus{Rendered: lodiav1alpha1.Rendered{Version: addons.Version}, Endpoint: addons.Endpoint}
+		c.Status.Addons = &lodiav1alpha1.AddonsStatus{Rendered: lodiav1alpha1.Rendered{Version: addons.Version}, Endpoint: addons.Endpoint, ClusterCATime: addons.ClusterCATime.DeepCopy()}
 	}
 	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{
 		lodiav1alpha1.ConditionAPIServerReady:  wake.Status | wake.ObservedGeneration,
@@ -165,7 +162,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 		}
 		return ctrl.Result{}, nil
 	}
-	clusterCA, kubeconfig, tunnelClient, unusable, err := r.credentials(ctx, cp)
+	bundle, kubeconfig, tunnelClient, unusable, err := r.credentials(ctx, cp)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -197,7 +194,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	case !statuswrite.TrueAt(cp, lodiav1alpha1.ConditionAccessReady):
 		err = r.wait(ctx, cp, stored, lodiav1alpha1.ReasonWaitingForAccess, noAccess, nil)
 	case unanswered == nil:
-		result, err = r.addons(ctx, cp, stored, tenant, clusterCA, tunnelClient)
+		result, err = r.addons(ctx, cp, stored, tenant, bundle, tunnelClient)
 	}
 	if err := errors.Join(joined(refused), unanswered, err); err != nil {
 		return ctrl.Result{}, err
@@ -208,13 +205,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	return result, nil
 }
 
-func (r *Reconciler) addons(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, tenant tenantAPI, clusterCA []byte, tunnelClient *corev1.Secret) (ctrl.Result, error) {
+func (r *Reconciler) addons(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, tenant tenantAPI, bundle, tunnelClient *corev1.Secret) (ctrl.Result, error) {
 	applied, available := previous(cp, lodiav1alpha1.ConditionAddonsApplied), previous(cp, lodiav1alpha1.ConditionAddonsAvailable)
 	if reason, message := waitsFor(cp); message != "" {
 		return ctrl.Result{}, r.wait(ctx, cp, stored, reason, message, nil)
 	}
 	held := cp.Status.Target.OperatorRevision != r.Revision
-	v, outside, err := newValues(cp, clusterCA)
+	v, outside, err := newValues(cp, bundle.Data[lodiav1alpha1.CACertKey])
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -229,7 +226,11 @@ func (r *Reconciler) addons(ctx context.Context, cp, stored *lodiav1alpha1.Contr
 		}
 	}
 	if held {
-		return r.hold(ctx, cp, stored, tenant, objects, applied, available)
+		unshared, err := r.shareClusterCA(ctx, cp, stored, tenant, bundle)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		return r.hold(ctx, cp, stored, tenant, objects, applied, available, unshared)
 	}
 
 	others, refused, written, applyErr := applyInventory(ctx, tenant, objects)
@@ -257,6 +258,11 @@ func (r *Reconciler) addons(ctx context.Context, cp, stored *lodiav1alpha1.Contr
 	}
 	reported := ptr.Deref(cp.Status.Addons, lodiav1alpha1.AddonsStatus{})
 	var addons lodiav1alpha1.AddonsStatus
+	if contains(written, entryOf(v.clusterInfo)) {
+		var err error
+		addons.ClusterCATime, err = clusterCATime(ctx, cp, tenant, bundle)
+		syncErr = errors.Join(syncErr, err)
+	}
 	if applyErr == nil && len(refused) == 0 && len(others) == 0 {
 		addons.Rendered = lodiav1alpha1.Rendered{Version: v.Version, OperatorRevision: r.Revision}
 	}
@@ -286,8 +292,8 @@ func (r *Reconciler) addons(ctx context.Context, cp, stored *lodiav1alpha1.Contr
 // It makes again what is missing, and tries the writes of the grant while something is wrong
 // (docs/decisions/held-writes-by-dry-run.md).
 // One of these without an answer ends what the pass asks of the tenant, and not what it reports.
-// Where the running operator cannot render them, objects is nil.
-func (r *Reconciler) hold(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, tenant tenantAPI, objects []*unstructured.Unstructured, applied, available metav1.Condition) (ctrl.Result, error) {
+// Where the running operator cannot render them, objects is nil, and unshared is nil unless the tenant has refused cluster-info.
+func (r *Reconciler) hold(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, tenant tenantAPI, objects []*unstructured.Unstructured, applied, available metav1.Condition, unshared *failure) (ctrl.Result, error) {
 	listed, missing, others, inventoried, err := heldInventory(ctx, tenant, objects)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -314,10 +320,14 @@ func (r *Reconciler) hold(ctx context.Context, cp, stored *lodiav1alpha1.Control
 			tried, cut = append(tried, f), nil
 		}
 	}
+	refused := failures
+	if unshared != nil {
+		refused = append([]*failure{unshared}, failures...)
+	}
 	var found, rollsOut *metav1.Condition
 	switch {
-	case len(failures) > 0 || len(others) > 0 || len(tried) > 0:
-		met := at(refusal(cp, applied.Type, failures, others, tried), applied.ObservedGeneration)
+	case len(refused) > 0 || len(others) > 0 || len(tried) > 0:
+		met := at(refusal(cp, applied.Type, refused, others, tried), applied.ObservedGeneration)
 		if len(failures) == 0 && (applied.Status == metav1.ConditionTrue || whole) {
 			met.Status = metav1.ConditionTrue
 		}
@@ -337,7 +347,7 @@ func (r *Reconciler) hold(ctx context.Context, cp, stored *lodiav1alpha1.Control
 			found = new(at(newCondition(cp, applied.Type, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget, accepted), applied.ObservedGeneration))
 		}
 	}
-	refused := errors.Join(joined(failures), joined(tried), cut)
+	syncErr := errors.Join(joined(refused), joined(tried), cut)
 	if slices.ContainsFunc(listed, isWorkload) {
 		// Only a pass without a render has not looked at them all, and that one can have met no refusal to report.
 		rolled, err := rollout(ctx, tenant, cp, listed, nil)
@@ -346,8 +356,8 @@ func (r *Reconciler) hold(ctx context.Context, cp, stored *lodiav1alpha1.Control
 		}
 		rollsOut = new(at(rolled, available.ObservedGeneration))
 	}
-	if err := r.applyStatus(ctx, cp, stored, lodiav1alpha1.AddonsStatus{}, found, rollsOut); err != nil || refused != nil {
-		return ctrl.Result{}, errors.Join(refused, err)
+	if err := r.applyStatus(ctx, cp, stored, lodiav1alpha1.AddonsStatus{}, found, rollsOut); err != nil || syncErr != nil {
+		return ctrl.Result{}, errors.Join(syncErr, err)
 	}
 	return ctrl.Result{RequeueAfter: r.ApplyPeriod}, nil
 }
@@ -488,7 +498,7 @@ type secretRead struct {
 }
 
 // In place of the credentials the string says why a Secret cannot be used.
-func (r *Reconciler) credentials(ctx context.Context, cp *lodiav1alpha1.ControlPlane) ([]byte, []byte, *corev1.Secret, string, error) {
+func (r *Reconciler) credentials(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*corev1.Secret, []byte, *corev1.Secret, string, error) {
 	bundle, kubeconfig, tunnelClient := &corev1.Secret{}, &corev1.Secret{}, &corev1.Secret{}
 	reads := []secretRead{{lodiav1alpha1.CABundleSecret, bundle}, {lodiav1alpha1.LodiaKubeconfigSecret, kubeconfig}}
 	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
@@ -498,7 +508,7 @@ func (r *Reconciler) credentials(ctx context.Context, cp *lodiav1alpha1.ControlP
 	if err != nil || unusable != "" {
 		return nil, nil, nil, unusable, err
 	}
-	return bundle.Data[lodiav1alpha1.CACertKey], kubeconfig.Data[lodiav1alpha1.KubeconfigKey], tunnelClient, "", nil
+	return bundle, kubeconfig.Data[lodiav1alpha1.KubeconfigKey], tunnelClient, "", nil
 }
 
 // readSecrets stops at the first Secret that cannot be used, and returns why.
@@ -677,6 +687,9 @@ func (r *Reconciler) applyStatus(ctx context.Context, cp, stored *lodiav1alpha1.
 		}
 		if addons.TrustTime != nil {
 			next.Status.Addons.TrustTime = addons.TrustTime
+		}
+		if addons.ClusterCATime != nil {
+			next.Status.Addons.ClusterCATime = addons.ClusterCATime
 		}
 	})
 	if err != nil {

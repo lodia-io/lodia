@@ -35,7 +35,7 @@ The signer is also the only CA whose key is in a pod, the controller manager's.
 - **One CA for servers and clients**, as [kubeadm](https://kubernetes.io/docs/setup/best-practices/certificates/) has it: to replace any identity, every node would need a new CA.
 - **The client CA's key in the controller manager**, as [kubeadm](https://github.com/kubernetes/kubernetes/blob/v1.37.3/cmd/kubeadm/app/phases/controlplane/manifests.go#L357-L360) does it, too: whoever breaks into that pod could sign for as long as the CA lives.
 - **A rotation that starts by itself near the end of a CA.**
-  A node learns the new cluster CA only when it joins again, so it would be cut off on a day that nobody chose.
+  A node learns the new cluster CA only when it joins again, so the end of the old one would cut it off all the same.
   GKE has one, but it recreates the nodes itself, which Lodia cannot.
 - **A year for the CAs of the front proxy, etcd and the tunnel**: their keys lie beside the client CA's, so it stops nobody who has read one.
 

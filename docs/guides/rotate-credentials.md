@@ -7,15 +7,16 @@ description: "End a leaked kubeconfig of a hosted Kubernetes cluster, or replace
 Lodia renews certificates by itself, and no node notices.
 About every eight months that restarts etcd, whatever the maintenance window says.
 Where konnectivity is older than v0.37.3, as on Kubernetes 1.35 and 1.36, the API server restarts, too.
-With a single etcd the API is then gone for about 20 seconds.
+A single etcd takes the API with it for about 20 seconds.
 
-Rotate when something has leaked, or when the key of the client CA [is lost](../runbooks/ca-key.md).
+Rotate when something has leaked, or when the key of a CA [is lost](../runbooks/ca-key.md).
 Age is no reason: a CA that Lodia does not renew lives for thirty years.
 
 | What leaked | `credential` | What happens |
 |---|---|---|
 | The kubeconfig of Lodia or of a control plane component | `ClientCA` | every copy stops working, the nodes keep working |
 | A kubeconfig from a `KubeconfigRequest` | `KubeconfigRequestCA` | every such kubeconfig of the cluster stops working |
+| The Secret `<cluster>-cakey-cluster`, or a certificate of that CA, such as `<cluster>-apiserver-serving` | `ClusterCA` | you [replace the nodes](rotate-cluster-ca.md) |
 | The Secret `<cluster>-kubelet-signer`, or a node's certificate | `ClientCA` with `Revoke` | every node has to [join again](#when-the-nodes-have-to-join-again) |
 
 The token of a component beside the cluster ends when you delete its `ComponentCredential`.
@@ -40,7 +41,7 @@ Without the 0, the kubeconfig works on for up to a day.
 For one of Lodia or of a control plane component, set `credential: ClientCA` and leave `gracePeriodSeconds` out.
 
 `requestedBy` is your name in the management cluster, as `kubectl auth whoami` prints it.
-You need the right to `create` on `controlplanes/credentialrotation`, and to `update` to shorten a grace period.
+You need `create` on `controlplanes/credentialrotation`, and `update` to shorten a grace period.
 
 Wait for the end:
 
@@ -59,7 +60,7 @@ If you delete its ClusterRoleBinding in the cluster or its Secret, Lodia puts it
 
 ## Replace the client CA
 
-A rotation with `credential: ClientCA` replaces the client CA, and no node notices.
+With `credential: ClientCA`, no node notices.
 Each gets a certificate of the new CA by itself within 30 days.
 
 To end the old certificates at a set date, here after a week, revoke them:
@@ -110,6 +111,6 @@ If nothing leaked, skip steps 2 and 3, and with a grace period join the nodes [d
 
 ## What cannot be rotated yet
 
-The cluster CA, the CAs of etcd, the front proxy and the tunnel, the ServiceAccount key and the encryption key.
+The CAs of etcd, the front proxy and the tunnel, the ServiceAccount key and the encryption key.
 Nor can the certificates that these CAs signed, such as `<cluster>-apiserver-etcd-client`.
-A leaked one works until it expires, at most a year, or until you [put in a new CA by hand](../runbooks/ca-key.md#without-a-copy).
+A leaked one works until it expires, at most a year, or until you [put in a new CA](../runbooks/ca-key.md#without-a-copy).
