@@ -99,7 +99,6 @@ func (r *Part) Wait(ctx context.Context, cp *lodiav1alpha1.ControlPlane) error {
 }
 
 var trustedBy = map[string]string{
-	etcdCA:   "the members of etcd trust only the old one",
 	tunnelCA: "apiserver-proxy on every node presents a certificate of the old one",
 }
 
@@ -154,13 +153,16 @@ func (t *tenant) certificatesReady() metav1.Condition {
 		}
 	case len(t.unreadable) > 0:
 		c.Reason, c.Message = lodiav1alpha1.ReasonSecretUnreadable, t.unreadableMessage()+t.putBack()
-	case len(t.pending) > 0 || t.signerLost:
+	case len(t.pending) > 0 || t.signerLost || t.etcdPairAwaited:
 		var issuing []string
 		if len(t.pending) > 0 {
 			issuing = append(issuing, "not written yet: "+listed(t.pending)+"; "+apistatus.Failure(t.writeErr))
 		}
 		if t.signerLost {
 			issuing = append(issuing, t.nextSigner())
+		}
+		if t.etcdPairAwaited {
+			issuing = append(issuing, t.secret(lodiav1alpha1.APIServerEtcdClientSecret)+" is lost or has ended; the new etcd CA signs it once every member of etcd trusts that CA, see DatastoreReady")
 		}
 		c.Reason, c.Message = lodiav1alpha1.ReasonIssuing, strings.Join(issuing, "; ")
 	case t.restoreFailed != "":

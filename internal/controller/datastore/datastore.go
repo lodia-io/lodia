@@ -152,6 +152,11 @@ func rolloutOf(etcd *etcddruid.Store, rollout *etcddruid.Rollout) *Rollout {
 // Rollout is nil without an Etcd of this ControlPlane's.
 func (l *Look) Rollout() *Rollout { return rolloutOf(l.etcd, l.rollout) }
 
+// Members answers for whoever writes the certificates of cp's etcd.
+func (r *Part) Members(cp *lodiav1alpha1.ControlPlane, look *Look) contract.EtcdMembers {
+	return r.Druid.Members(cp, look.etcd, look.rollout)
+}
+
 // Look goes by the cache, and asks the API server where that shows no Etcd of cp's.
 // One that lost its label is outside the cache, and still runs, and so is every claim.
 func (r *Part) Look(ctx context.Context, cp *lodiav1alpha1.ControlPlane, memory *Memory) (*Look, error) {
@@ -336,6 +341,9 @@ func (r *Part) Build(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes
 		writes.Whole(lodiav1alpha1.ConditionDatastoreReady)
 	}
 	unstarted := r.unstarted(ctx, p)
+	if p.etcd != nil && p.certificates != nil && p.certificates.EtcdApart {
+		p.note("", p.etcd.ApartNote(p.rollout))
+	}
 	out := &Built{
 		Err: errors.Join(p.refused, failed), Again: p.again, Tries: p.tries, Rollout: rolloutOf(p.etcd, p.rollout),
 		generation: cp.Generation, known: true, snapshots: p.snapshots, datastore: datastoreStatus(cp, p.etcd, p.rollout),

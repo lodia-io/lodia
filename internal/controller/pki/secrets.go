@@ -61,11 +61,10 @@ type caBundle struct {
 
 // caBundles are those of the CAs without a record.
 func caBundles(cp *lodiav1alpha1.ControlPlane) []caBundle {
-	bundles := []caBundle{{etcdCA, lodiav1alpha1.EtcdCASecret}}
 	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
-		bundles = append(bundles, caBundle{tunnelCA, lodiav1alpha1.TunnelCASecret})
+		return []caBundle{{tunnelCA, lodiav1alpha1.TunnelCASecret}}
 	}
-	return bundles
+	return nil
 }
 
 // written are the Secrets of every ControlPlane beside its CA keys, but for the etcd generations and the tunnel's.
@@ -79,7 +78,7 @@ var written = []lodiav1alpha1.Secret{
 
 // timed are the Secrets that carry a time for which a component restarts
 // (docs/decisions/trust-ends-with-a-restart.md).
-// The client CA bundle gets a new one as reduces says, and that of the front proxy as restarts does.
+// The client CA bundle gets a new one as reduces says, and those of the front proxy and etcd as restarts does.
 // The API server's certificate gets one where a CA without a link signs it, and each other with every change.
 var timed = []lodiav1alpha1.Secret{lodiav1alpha1.ClientCASecret, lodiav1alpha1.FrontProxyCASecret, lodiav1alpha1.EtcdCASecret, lodiav1alpha1.CABundleSecret, lodiav1alpha1.APIServerServingSecret, lodiav1alpha1.KonnectivityServerSecret}
 
@@ -153,6 +152,8 @@ type tenant struct {
 	// With signerLost no signer can sign, and promotion is when the next one does, if the run knows it.
 	signerLost bool
 	promotion  time.Time
+	// etcdPairAwaited says that the API servers' pair is lost or has ended, and that the new CA may not sign it yet.
+	etcdPairAwaited bool
 	// signerWithoutBundle says that a tenant that has run has lost both its kubelet signer and its client CA bundle.
 	signerWithoutBundle bool
 	// After writeErr the run writes no more Secrets, and in apart are the failures that stopped no other write (applyApart).
@@ -377,7 +378,7 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 			return err
 		}
 	}
-	etcd, tunnel := t.cas[etcdCA], t.cas[tunnelCA]
+	tunnel := t.cas[tunnelCA]
 
 	if t.cluster.own != nil {
 		if err := r.bundle(ctx, t, t.secret(lodiav1alpha1.CABundleSecret), t.cluster.trusted()...); err != nil {
@@ -418,15 +419,6 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 		}
 	}
 
-	if etcd != nil {
-		if err := r.bundle(ctx, t, t.secret(lodiav1alpha1.EtcdCASecret), etcd.Cert); err != nil {
-			return err
-		}
-		if err := r.tls(ctx, t, t.secret(lodiav1alpha1.APIServerEtcdClientSecret), etcd, certs.Profile{CommonName: "kube-apiserver-etcd-client", Usages: clientAuth}, r.LeafLifetime); err != nil {
-			return err
-		}
-	}
-
 	if tunnel != nil {
 		if err := r.bundle(ctx, t, t.secret(lodiav1alpha1.TunnelCASecret), tunnel.Cert); err != nil {
 			return err
@@ -442,7 +434,7 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 	if err := r.encryptionConfig(ctx, t); err != nil {
 		return err
 	}
-	if etcd != nil {
+	if t.internal[etcdCA].own != nil {
 		// Last of all. A quota's last place goes to a single create before, and not to one of these five.
 		// And a generation is the proof that the tenant has every CA and key (docs/decisions/lost-keys-are-put-back.md).
 		if err := r.etcd(ctx, t); err != nil {
@@ -930,47 +922,6 @@ func newProvider(provider lodiav1alpha1.EncryptionProvider, now time.Time) (apis
 	}
 }
 
-// etcd also keeps the newest complete generation below the current one, expired or not, since the Etcd may still run on it.
-// One of another CA is neither kept nor adopted.
-func (r *Part) etcd(ctx context.Context, t *tenant) error {
-	ca := t.cas[etcdCA]
-	profiles := t.etcdProfiles()
-	generations := slices.Sorted(maps.Keys(t.generations))
-	current := 0
-	if len(generations) > 0 {
-		current = generations[len(generations)-1]
-	}
-	if kept := t.etcdGeneration(current, ca, profiles); kept != nil {
-		for _, c := range kept {
-			t.wakeAt(certs.RenewalTime(c.Cert))
-		}
-	} else {
-		// Above every one present, so that it takes no name of a leftover.
-		current++
-		if err := r.issueEtcd(ctx, t, current, ca, profiles); err != nil {
-			return err
-		}
-	}
-	previous := 0
-	for _, g := range generations {
-		if g < current && t.etcdComplete(g) && t.chains(g, ca, profiles) {
-			previous = g
-		}
-	}
-	for _, g := range []int{current, previous} {
-		r.adopt(ctx, t, g)
-	}
-	for _, g := range generations {
-		if g == current || g == previous {
-			continue
-		}
-		for _, role := range contract.EtcdCertificateRoles() {
-			r.remove(ctx, t, t.existing[t.etcdName(role, g)])
-		}
-	}
-	return nil
-}
-
 // remove says whether s is gone: only then may the run forget it. After a failed write it deletes nothing.
 func (r *Part) remove(ctx context.Context, t *tenant, s *corev1.Secret) bool {
 	if s == nil || s.DeletionTimestamp != nil || t.writeErr != nil {
@@ -985,120 +936,8 @@ func (r *Part) remove(ctx context.Context, t *tenant, s *corev1.Secret) bool {
 	return true
 }
 
-// adopt gives a kept generation its label and its owner back.
-// Without the owner it would outlive the ControlPlane with its keys, and without the label the operator's cache would not show it.
-func (r *Part) adopt(ctx context.Context, t *tenant, g int) {
-	for _, role := range contract.EtcdCertificateRoles() {
-		if s := t.existing[t.etcdName(role, g)]; s != nil && s.DeletionTimestamp == nil {
-			r.applySecret(ctx, t, s.Name, s.Type, s.Data, nil, nil, true)
-		}
-	}
-}
-
-// issueEtcd writes a generation whole and immutable: etcd-druid restarts no member for new content under an old name.
-func (r *Part) issueEtcd(ctx context.Context, t *tenant, g int, ca *certs.Certificate, profiles []etcdProfile) error {
-	caPEM, err := certs.CertPEM(ca.Cert)
-	if err != nil {
-		return err
-	}
-	r.applySecret(ctx, t, t.etcdName(contract.EtcdCARole, g), corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.CACertKey: caPEM}, nil, nil, true)
-	var expires time.Time
-	for _, p := range profiles {
-		c, err := ca.Issue(p.profile, t.now, r.LeafLifetime)
-		if err != nil {
-			return err
-		}
-		t.wakeAt(certs.RenewalTime(c.Cert))
-		if err := r.applyTLS(ctx, t, t.etcdName(p.role, g), c, true); err != nil {
-			return err
-		}
-		expires = c.Cert.NotAfter
-	}
-	if t.writeErr == nil {
-		logf.FromContext(ctx).Info("wrote a new generation of etcd's certificates", "generation", g, "expires", expires.UTC().Format(time.RFC3339))
-	}
-	return nil
-}
-
-func (t *tenant) etcdComplete(g int) bool {
-	for _, role := range contract.EtcdCertificateRoles() {
-		if s := t.existing[t.etcdName(role, g)]; s == nil || s.DeletionTimestamp != nil {
-			return false
-		}
-	}
-	return true
-}
-
-func (t *tenant) etcdGeneration(g int, ca *certs.Certificate, profiles []etcdProfile) map[contract.EtcdCertificateRole]*certs.Certificate {
-	if g == 0 || !t.etcdComplete(g) {
-		return nil
-	}
-	if s := t.existing[t.etcdName(contract.EtcdCARole, g)]; !isImmutable(s) || !holdsOnly(s, ca) {
-		return nil
-	}
-	kept := make(map[contract.EtcdCertificateRole]*certs.Certificate, len(profiles))
-	for _, p := range profiles {
-		s := t.existing[t.etcdName(p.role, g)]
-		c, err := certs.Parse(s.Data[lodiav1alpha1.TLSCertKey], s.Data[lodiav1alpha1.TLSPrivateKeyKey])
-		if !isImmutable(s) || err != nil || !t.current(c, ca, p.profile) {
-			return nil
-		}
-		kept[p.role] = c
-	}
-	return kept
-}
-
-// chains asks for no validity, since the Etcd may still run on an expired generation.
-func (t *tenant) chains(g int, ca *certs.Certificate, profiles []etcdProfile) bool {
-	if !holdsOnly(t.existing[t.etcdName(contract.EtcdCARole, g)], ca) {
-		return false
-	}
-	for _, p := range profiles {
-		s := t.existing[t.etcdName(p.role, g)]
-		c, err := certs.Parse(s.Data[lodiav1alpha1.TLSCertKey], s.Data[lodiav1alpha1.TLSPrivateKeyKey])
-		if err != nil || c.Cert.CheckSignatureFrom(ca.Cert) != nil {
-			return false
-		}
-	}
-	return true
-}
-
-func holdsOnly(s *corev1.Secret, ca *certs.Certificate) bool {
-	bundle, err := certs.ParseCerts(s.Data[lodiav1alpha1.CACertKey])
-	return err == nil && len(bundle) == 1 && bundle[0].Equal(ca.Cert)
-}
-
-func (t *tenant) etcdName(role contract.EtcdCertificateRole, generation int) string {
-	return contract.EtcdCertificateSecretName(t.cp.Name, role, generation)
-}
-
 func (t *tenant) secret(s lodiav1alpha1.Secret) string {
 	return s.Name(t.cp.Name)
-}
-
-type etcdProfile struct {
-	role    contract.EtcdCertificateRole
-	profile certs.Profile
-}
-
-// etcdProfiles are the certificates that etcd-druid expects (docs/decisions/etcd-druid-assumptions.md).
-func (t *tenant) etcdProfiles() []etcdProfile {
-	n := contract.EtcdName(t.cp.Name)
-	forms := func(names ...string) []string {
-		var out []string
-		for _, s := range names {
-			out = append(out, s, s+"."+t.cp.Namespace, s+"."+t.cp.Namespace+".svc", s+"."+t.cp.Namespace+".svc.cluster.local")
-		}
-		return out
-	}
-	local := []string{n + "-local"}
-	loopback := []net.IP{net.ParseIP("127.0.0.1")}
-	return []etcdProfile{
-		{contract.EtcdServerRole, certs.Profile{CommonName: n, Usages: serverClientAuth, DNSNames: slices.Concat(local, forms(n+"-client", "*."+n+"-peer"), []string{"localhost"}), IPAddresses: loopback}},
-		{contract.EtcdPeerRole, certs.Profile{CommonName: n + "-peer", Usages: serverClientAuth, DNSNames: forms(n+"-peer", "*."+n+"-peer")}},
-		{contract.EtcdBackupRestoreRole, certs.Profile{CommonName: n + "-backup-restore", Usages: serverAuth, DNSNames: slices.Concat(local, forms(n+"-client", "*."+n+"-peer"), []string{"localhost"}), IPAddresses: loopback}},
-		{contract.EtcdClientRole, certs.Profile{CommonName: n + "-client", Usages: clientAuth}},
-	}
 }
 
 func (r *Part) applySecret(ctx context.Context, t *tenant, name string, typ corev1.SecretType, content map[string][]byte, labels, annotations map[string]string, immutable bool) {

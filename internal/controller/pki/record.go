@@ -128,7 +128,8 @@ func (rec record) beside(told set) record {
 	return rec.counted(told, !rec.outdated(told))
 }
 
-// counted is beside for a caller that knows whether an old CA is gone, as against has it.
+// counted takes gone as against has it.
+// It is false where who is told can have come back from before the last write, as etcd's members do with a copy of the management cluster.
 func (rec record) counted(told set, gone bool) record {
 	if rec.own == nil {
 		return record{}

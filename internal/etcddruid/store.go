@@ -146,6 +146,27 @@ func (e *Engine) NamedGeneration(cp string, s *Store) (int, bool) {
 	return generation, ok && role == contract.EtcdServerRole
 }
 
+// aheadOfTheEnd is when the certificates of several members no longer wait for one that is away.
+// Two short losses of the quorum are better than one that does not end by itself.
+const aheadOfTheEnd = 14 * 24 * time.Hour
+
+// Members answers for the certificates of cp's etcd.
+// A StatefulSet that begins a roll beside a member that is away can take the quorum, and one member alone starts only while its bucket answers
+// (docs/decisions/etcd-druid-assumptions.md).
+func (e *Engine) Members(cp *lodiav1alpha1.ControlPlane, s *Store, rollout *Rollout) contract.EtcdMembers {
+	if s == nil {
+		return contract.EtcdMembers{}
+	}
+	named, _ := e.NamedGeneration(cp.Name, s)
+	out := contract.EtcdMembers{Generation: named, Ready: s.RolledOut(rollout)}
+	if s.Members() > 1 {
+		out.Ahead = aheadOfTheEnd
+	} else {
+		out.Stranded = contract.BucketFails(cp)
+	}
+	return out
+}
+
 func (s *Store) Name() string { return s.etcd.Name }
 
 func (s *Store) Namespace() string { return s.etcd.Namespace }
@@ -223,12 +244,16 @@ func (s *Store) UpdatedMembers(rollout *Rollout) *int32 {
 	return updatedMembers(s.etcd, rollout)
 }
 
-// updatedMembers is nil until etcd-druid has served the last request, which the observed generation does not tell.
+// rolls says that the StatefulSet has begun to bring its members to what the last request asked for, which the observed generation does not tell.
 // A new operator revision can roll the members at the same one, and etcd-druid can mark one as observed that it did not reconcile
 // (etcd-druid@v0.40.1 internal/controller/etcd/reconcile_complete.go#L33-L36).
 // Judged by it, a class edit would free its slot and a scale-out would start before any member rolls.
+func rolls(etcd *druidv1alpha1.Etcd, rollout *Rollout) bool {
+	return rollout != nil && !rollout.older && (served(etcd) || rollout.look.settled(etcd)) && rollout.sts.Status.ObservedGeneration == rollout.sts.Generation
+}
+
 func updatedMembers(etcd *druidv1alpha1.Etcd, rollout *Rollout) *int32 {
-	if rollout == nil || rollout.older || !served(etcd) && !rollout.look.settled(etcd) || rollout.sts.Status.ObservedGeneration != rollout.sts.Generation {
+	if !rolls(etcd, rollout) {
 		return nil
 	}
 	s := rollout.sts.Status
@@ -343,6 +368,15 @@ func (s *Store) MemberNote(members int32) string {
 		return fmt.Sprintf("removing highAvailability waits for etcd-druid to list member %s, the one it keeps, as ready", kept)
 	}
 	return ""
+}
+
+// ApartNote is for a roll that cannot end by itself, since a member that has restarted and one that has not refuse each other.
+// A StatefulSet makes a pod that is deleted alone again from the old revision (docs/decisions/etcd-druid-assumptions.md).
+func (s *Store) ApartNote(rollout *Rollout) string {
+	if s.Members() == 1 || !rolls(s.etcd, rollout) || rollout.sts.Status.UpdatedReplicas >= s.Members() {
+		return ""
+	}
+	return fmt.Sprintf("the members of Etcd %s refuse each other's certificates until all have restarted: delete its pods, all at once, since one that is deleted alone starts with its old certificates again", s.etcd.Name)
 }
 
 // keptMember is the one that stays when highAvailability is removed.

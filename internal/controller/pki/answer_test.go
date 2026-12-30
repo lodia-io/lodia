@@ -626,6 +626,7 @@ func TestTheAnswerNamesTheNewestWholeGenerationOfItsOwn(t *testing.T) {
 		}
 	}
 	expect("one whole generation", 1, false)
+	etcdRuns(t, cp, contract.EtcdMembers{Generation: 1, Ready: true})
 	clock.SetTime(certs.RenewalTime(parseTLS(t, secretOf(t, cp, "dev-etcd-server-1")).Cert))
 	r.Client = refusingNewPeers{controller}
 	expect("a second one without its peers' certificate", 1, true)
@@ -634,6 +635,7 @@ func TestTheAnswerNamesTheNewestWholeGenerationOfItsOwn(t *testing.T) {
 	}
 	r.Client = controller
 	expect("a third one, whole", 3, false)
+	etcdRuns(t, cp, contract.EtcdMembers{Generation: 3})
 
 	updateSecret(t, cp, "dev-etcd-client-3", func(s *corev1.Secret) { s.Finalizers = []string{"example.com/held"} })
 	deleteSecrets(t, cp, "dev-etcd-client-3")

@@ -154,7 +154,15 @@ func TestAGenerationOfEtcdsCertificatesIsOneLineOnceItIsWhole(t *testing.T) {
 		tn := newTenant(&lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "cp-uid"}}, issuedAt)
 		var lines []string
 		ctx := logf.IntoContext(t.Context(), funcr.New(func(_, args string) { lines = append(lines, args) }, funcr.Options{}))
-		if err := r.issueEtcd(ctx, tn, 2, ca, tn.etcdProfiles()); err != nil {
+		g := etcdGeneration{number: 2, roots: set{ca.Cert}}
+		for _, p := range tn.etcdProfiles() {
+			leaf, err := ca.Issue(p.profile, issuedAt, r.LeafLifetime)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g.leaves = append(g.leaves, leaf)
+		}
+		if err := r.writeEtcd(ctx, tn, g); err != nil {
 			t.Fatal(err)
 		}
 		if applies != 5 || !slices.Equal(lines, want) {

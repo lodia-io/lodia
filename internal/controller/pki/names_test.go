@@ -47,7 +47,7 @@ func TestTheTunnelsNamesAndCABelongToGatewayModeOnly(t *testing.T) {
 		if want, got := slices.Concat(names(false), tunnel), names(true); !slices.Equal(want, got) {
 			t.Errorf("%s has the names %v, gateway %v: they differ by more than the tunnel's", mode, names(false), got)
 		}
-		if bundles := caBundles(cp); slices.ContainsFunc(bundles, func(b caBundle) bool { return b.ca == tunnelCA }) || len(bundles) != 1 {
+		if bundles := caBundles(cp); slices.ContainsFunc(bundles, func(b caBundle) bool { return b.ca == tunnelCA }) || len(bundles) != 0 {
 			t.Errorf("%s has the CAs %v", mode, bundles)
 		}
 		other := &tenant{cp: cp}
@@ -57,7 +57,7 @@ func TestTheTunnelsNamesAndCABelongToGatewayModeOnly(t *testing.T) {
 			}
 		}
 	}
-	if bundles := caBundles(gatewayControlPlane()); !slices.Contains(bundles, caBundle{tunnelCA, lodiav1alpha1.TunnelCASecret}) || len(bundles) != 2 {
+	if bundles := caBundles(gatewayControlPlane()); !slices.Contains(bundles, caBundle{tunnelCA, lodiav1alpha1.TunnelCASecret}) || len(bundles) != 1 {
 		t.Errorf("gateway has the CAs %v", bundles)
 	}
 	own := &tenant{cp: gatewayControlPlane()}

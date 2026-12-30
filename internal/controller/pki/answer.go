@@ -43,6 +43,8 @@ type Answer struct {
 	Certificates metav1.Condition
 	// EtcdGeneration is the newest complete one of the etcd certificates, and 0 while there is none.
 	EtcdGeneration int
+	// EtcdApart says that a member with that generation and one with an older refuse each other.
+	EtcdApart bool
 	// ClusterCAIssued is zero while the CA's key is not there or cannot be read, and while a write that the run needed has failed.
 	ClusterCAIssued time.Time
 	// RestartTimes are of the Secrets for which a component restarts, as far as they are there, and zero for one without a time.
@@ -74,6 +76,8 @@ type Seen struct {
 	Secrets []metav1.PartialObjectMetadata
 	// NoEtcdYet says that the ControlPlane has neither an Etcd nor a claim of one, so that its cluster can have no node.
 	NoEtcdYet bool
+	// Etcd is what its engine says of its members.
+	Etcd contract.EtcdMembers
 	// TemplateTime is the newest contract.RestartTime of its Deployments, and RolledOut when its controller manager's last rolled out.
 	// They date a write and a message, so a change of one brings no run.
 	TemplateTime, RolledOut time.Time
@@ -94,6 +98,7 @@ type Memory struct {
 type inputs struct {
 	controlPlane *lodiav1alpha1.ControlPlane
 	noEtcdYet    bool
+	etcd         contract.EtcdMembers
 	backup       version
 	rotations    map[string]version
 	secrets      map[string]version
@@ -109,7 +114,7 @@ func versionOf(obj metav1.Object) version {
 }
 
 func (i inputs) equal(other inputs) bool {
-	return equality.Semantic.DeepEqual(i.controlPlane, other.controlPlane) && i.noEtcdYet == other.noEtcdYet && i.backup == other.backup &&
+	return equality.Semantic.DeepEqual(i.controlPlane, other.controlPlane) && i.noEtcdYet == other.noEtcdYet && i.etcd == other.etcd && i.backup == other.backup &&
 		maps.Equal(i.rotations, other.rotations) && maps.Equal(i.secrets, other.secrets)
 }
 
@@ -157,7 +162,7 @@ func (r *Part) Answer(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpo
 			return &Answered{Err: fmt.Errorf("read Backup %s: %w", from.BackupRef.Name, err), Answer: memory.answer}
 		}
 	}
-	found := inputs{controlPlane: t.cp, noEtcdYet: seen.NoEtcdYet, backup: versionOf(t.backup), rotations: map[string]version{}, secrets: map[string]version{}}
+	found := inputs{controlPlane: t.cp, noEtcdYet: seen.NoEtcdYet, etcd: seen.Etcd, backup: versionOf(t.backup), rotations: map[string]version{}, secrets: map[string]version{}}
 	for i := range objects {
 		found.rotations[objects[i].Name] = versionOf(&objects[i])
 	}
@@ -195,6 +200,9 @@ func (t *tenant) answer(certificates metav1.Condition) *Answer {
 		t.wakeAt(t.now.Add(time.Minute))
 	}
 	out := &Answer{Generation: t.cp.Generation, Certificates: certificates, EtcdGeneration: t.completeEtcdGeneration(), RestartTimes: map[lodiav1alpha1.Secret]time.Time{}}
+	if readable := t.readableEtcd(); len(readable) > 0 {
+		out.EtcdApart = t.internal[etcdCA].etcdApart(t.etcdFacts(), readable[1:], t.now)
+	}
 	if ca := readCA(t.existing[t.name("cakey-"+clusterCA)]); ca != nil && len(t.pending) == 0 {
 		out.ClusterCAIssued = ca.Cert.NotBefore.Add(certs.Backdate)
 	}

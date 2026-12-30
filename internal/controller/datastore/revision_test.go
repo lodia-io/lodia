@@ -288,7 +288,7 @@ func TestAHeldPassChangesNothingButTheCertificateReferences(t *testing.T) {
 	}
 
 	stale := getEtcd(t, ns, cp)
-	renewed := renewCertificates(t, ns, cp)
+	renewed := loseCertificate(t, ns, cp)
 	missing := operatorAt(k8s, revision)
 	missing.Datastore.Druid.Deployment = "absent"
 	mustPass(t, missing, ns, cp)
@@ -624,7 +624,7 @@ func TestTheRequestFollowsEveryWriteOfTheEtcd(t *testing.T) {
 		t.Errorf("the request owns %v, want the two annotations", updated)
 	}
 
-	renewed := renewCertificates(t, ns, cp)
+	renewed := loseCertificate(t, ns, cp)
 	waitEtcd(t, ns, cp, namesGeneration(renewed))
 	consistently(t, func() error { return requestedAs("1/"+revision, true)(getEtcd(t, ns, cp)) })
 
@@ -1197,7 +1197,7 @@ func TestARequestConsumedByAReconcileThatStartedBeforeItIsAskedAgain(t *testing.
 		if err := requestedAs("", false)(getEtcd(t, ns, cp)); err != nil {
 			t.Fatalf("a request that conflicts with etcd-druid's first status write: %v", err)
 		}
-		renewCertificates(t, ns, cp)
+		loseCertificate(t, ns, cp)
 		r := operatorAt(k8s, revision)
 		mustPass(t, r, ns, cp)
 		if err := requestedAs("", false)(getEtcd(t, ns, cp)); err != nil {
@@ -1264,7 +1264,7 @@ func TestARequestConsumedByAReconcileThatStartedBeforeItIsAskedAgain(t *testing.
 		{"a reconcile under another run ID that failed", func(t *testing.T) { druidRuns(t, ns, cp, "failed", druidv1alpha1.LastOperationStateError) }, "failed"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			renewCertificates(t, ns, cp)
+			loseCertificate(t, ns, cp)
 			mustPass(t, r, ns, cp)
 			request, run := fmt.Sprintf("%d/%s", getEtcd(t, ns, cp).Generation, revision), recordedRun(t, ns, cp)
 			if err := requestedAs(request, true)(getEtcd(t, ns, cp)); err != nil {
@@ -1558,11 +1558,11 @@ func TestAHeldPassTriesTheEtcdsRender(t *testing.T) {
 	heldRefused(t, held, ns, name, quorum+"; a dry run shows that the API server would refuse the next write of Etcd rendered-held-etcd on certificate generation 1 with the fields of DatastoreClass rendering-held generation 2: "+refused.of("rendered-held-etcd"), described)
 	renewCertificates(t, ns, name)
 	refused = refuseEtcds(t, ns)
-	heldRefused(t, held, ns, name, quorum+"; the API server refuses Etcd rendered-held-etcd on certificate generation 3, the rest of its spec as stored: "+refused.of("rendered-held-etcd"), described)
+	heldRefused(t, held, ns, name, quorum+"; the API server refuses Etcd rendered-held-etcd on certificate generation 2, the rest of its spec as stored: "+refused.of("rendered-held-etcd"), described)
 	if _, err := passOf(t, granted, ns, name); !apistatus.Refused(err) {
 		t.Errorf("the granted revision's pass returned %v, want the refusal again", err)
 	}
-	waitConditionAt(t, ns, name, described, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses Etcd rendered-held-etcd on certificate generation 3 with the fields of DatastoreClass rendering-held generation 2: ")
+	waitConditionAt(t, ns, name, described, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses Etcd rendered-held-etcd on certificate generation 2 with the fields of DatastoreClass rendering-held generation 2: ")
 }
 
 func TestAHeldPassMeetsARefusalOfItsCopyUntilTheCopyIsApplied(t *testing.T) {
@@ -1579,7 +1579,7 @@ func TestAHeldPassMeetsARefusalOfItsCopyUntilTheCopyIsApplied(t *testing.T) {
 		t.Fatalf("a held pass whose copy is refused returned %v", err)
 	}
 	described := getControlPlane(t, ns, name).Generation
-	expectReady(t, ns, name, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses Etcd copied-held-etcd on certificate generation 3, the rest of its spec as stored: "+refused.of("copied-held-etcd"), described)
+	expectReady(t, ns, name, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses Etcd copied-held-etcd on certificate generation 2, the rest of its spec as stored: "+refused.of("copied-held-etcd"), described)
 	refused.lift(t)
 	testenv.Eventually(t, func() error {
 		if _, err := passOf(t, held, ns, name); err != nil {

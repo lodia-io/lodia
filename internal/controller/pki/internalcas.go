@@ -27,6 +27,9 @@ type internalCA struct {
 	taken func(*Part, *tenant) bool
 	// gone is when nobody shows a certificate of a CA before that of the record any more, and zero while somebody does.
 	gone func(*Part, *tenant, record) time.Time
+	// told are the CAs that its parties trust, where bundle is not what tells them, and waits says that a pair which is lost stays so for now.
+	told  func(*tenant) set
+	waits func(*tenant) bool
 }
 
 func (t *tenant) internalCAs() []internalCA {
@@ -35,6 +38,11 @@ func (t *tenant) internalCAs() []internalCA {
 			name: frontProxyCA, bundle: lodiav1alpha1.FrontProxyCASecret, pair: lodiav1alpha1.FrontProxyClientSecret,
 			profile: certs.Profile{CommonName: contract.FrontProxyClientCommonName, Usages: clientAuth},
 			taken:   (*Part).frontProxyTaken, gone: (*Part).frontProxyGone,
+		},
+		{
+			name: etcdCA, bundle: lodiav1alpha1.EtcdCASecret, pair: lodiav1alpha1.APIServerEtcdClientSecret,
+			profile: certs.Profile{CommonName: "kube-apiserver-etcd-client", Usages: clientAuth},
+			taken:   (*Part).etcdTaken, gone: (*Part).etcdGone, told: (*tenant).etcdTold, waits: (*tenant).etcdPairWaits,
 		},
 	}
 }
@@ -74,7 +82,7 @@ func (rec record) internalStep(told set, w *wish, f internalFacts, issue func(th
 		}
 		return rec.alone(*w, told, issue)
 	}
-	rec = rec.counted(told, f.gone)
+	rec = rec.counted(told, false)
 	if w != nil && rec.starts(told) {
 		return rec.begin(*w, told, issue)
 	}
@@ -94,6 +102,9 @@ func (rec record) restarts(before set, now time.Time) bool {
 }
 
 func (t *tenant) internalTold(c internalCA) set {
+	if c.told != nil {
+		return c.told(t)
+	}
 	return roots(t.existing[t.secret(c.bundle)])
 }
 
@@ -136,6 +147,9 @@ func (r *Part) internalPair(ctx context.Context, t *tenant, c internalCA) error 
 		t.wakeAt(certs.RenewalTime(leaf.Cert))
 	case err == nil && certs.Matches(leaf.Cert, c.profile) && rec.stays(leaf, t.internalTold(c), c.taken(r, t), t.now):
 		t.wakeAt(leaf.Cert.NotAfter)
+	case c.waits != nil && c.waits(t):
+		t.etcdPairAwaited = true
+		return nil
 	default:
 		if leaf, err = rec.own.Issue(c.profile, t.now, r.LeafLifetime); err != nil {
 			return err
