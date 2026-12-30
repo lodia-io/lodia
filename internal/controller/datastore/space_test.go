@@ -45,7 +45,7 @@ const spaceQuota = 32 << 20
 
 func fillUp(t *testing.T, c *clientv3.Client, prefix string) {
 	t.Helper()
-	value := strings.Repeat("v", 256<<10)
+	value := strings.Repeat("v", 64<<10)
 	for i := range 1000 {
 		_, err := c.Put(t.Context(), fmt.Sprintf("%s%d", prefix, i), value)
 		if errors.Is(err, rpctypes.ErrNoSpace) {
