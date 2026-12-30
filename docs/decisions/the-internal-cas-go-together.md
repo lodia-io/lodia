@@ -12,7 +12,7 @@ The object is `Completed` once all are over, and the next one starts after that.
 
 | CA | The old one leaves once | The rotation is over once |
 |---|---|---|
-| front proxy | the API servers show a certificate of the new one | every API server has restarted since, and [the tenant's copy](trust-ends-with-a-restart.md) follows |
+| front proxy | the new certificate is written, or five minutes later without a link | every API server has restarted since, and [the tenant's copy](trust-ends-with-a-restart.md) follows |
 | etcd | every member and the API servers show certificates of the new one | every member runs without the old one, and every API server has restarted since |
 | tunnel | the nodes have had a certificate of the new one for five minutes | every API server has restarted since |
 
@@ -56,8 +56,8 @@ Until every member runs the newest generation, none is deleted.
 
 ## Consequences
 
-- The API servers restart twice in a rotation, and three times behind a Gateway.
-- A single etcd restarts twice and takes the API with it each time.
+- The API servers restart twice, three times behind a Gateway, and once more without the front proxy's or etcd's old key.
+- With each generation a single etcd restarts and takes the API along.
 - An extension API server with a CA file of its own trusts the old front-proxy CA until its owner changes the file.
 - If every generation and the key are lost while etcd runs, nothing says whom its members trust.
   Several then refuse each other, until a person deletes them all at once.
