@@ -56,7 +56,7 @@ So bring the pods new tokens first, which takes some 20 minutes:
 If you cannot reach the nodes, let the hour pass.
 It is enough for every pod but those of step 4 and those whose token is made for more than an hour, as for AWS: restart them within it.
 
-To lock the thief out at once and the pods with him, create the object with `gracePeriodSeconds: 0`, and go on with steps 2 to 4.
+To lock the thief out at once, and the pods too, create the object with `gracePeriodSeconds: 0`, and go on with steps 2 to 4.
 Until the kubelets have renewed the tokens or are restarted, there are no logs, `exec`, webhooks or extension API servers either.
 
 Once the object is `Completed`, the thief may still get into a Vault or another cluster that checks the tokens, until you [restart it](#outside-the-cluster).
@@ -64,7 +64,7 @@ Then ask again for each token that you hold by hand, as from `kubectl create tok
 Those of a [`ComponentCredential`](access.md#for-a-component) are replaced by themselves.
 
 **No rotation undoes what the thief did.**
-Whatever he made in the cluster stays, and so does each token that he asked for while the new key signed.
+Whatever they made in the cluster stays, and so does each token that they asked for while the new key signed.
 Such a token works for up to a year, and no object shows it.
 So if somebody may have used the key, [replace the cluster](replace.md) next, from a `Backup` taken before the leak.
 
