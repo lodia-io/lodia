@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -21,11 +23,13 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
@@ -137,7 +141,7 @@ func setVerificationKeys(t *testing.T, cp *lodiav1alpha1.ControlPlane, keys ...[
 	t.Helper()
 	testenv.Eventually(t, func() error {
 		secret := secretOf(t, cp, lodiav1alpha1.ServiceAccountKeysSecret)
-		secret.Data = map[string][]byte{lodiav1alpha1.SigningKeyKey: secret.Data[lodiav1alpha1.SigningKeyKey]}
+		secret.Data = map[string][]byte{lodiav1alpha1.SigningKeyKey: secret.Data[lodiav1alpha1.SigningKeyKey], "rotation-grace-seconds": []byte("90000"), "rotation-since": []byte(time.Now().UTC().Format(time.RFC3339))}
 		for i, key := range keys {
 			secret.Data[fmt.Sprintf("verify-%d.pub", i)] = key
 		}
@@ -281,6 +285,50 @@ func TestThePublicIssuersDocumentsAreWrittenAndKeptThroughTheirWatch(t *testing.
 		}
 		if err := json.Unmarshal([]byte(documentIn(t, cp, discoveryNamespace).Data[discovery.JWKSKey]), &set); err != nil || len(set.Keys) != 2 {
 			return fmt.Errorf("the key set holds %d keys, %w, want the signing key and the new verification key", len(set.Keys), err)
+		}
+		return expectedDocuments(cp, discoveryNamespace, issuer)
+	})
+}
+
+func TestTheNextServiceAccountKeySignsAnHourAfterThePublicDocumentsHoldIt(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "charts", "lodia", "files", "policies", "credentialrotations.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for document := range strings.SplitSeq(string(raw), "\n---\n") {
+		policy := &unstructured.Unstructured{}
+		if err := yaml.Unmarshal([]byte(document), policy); err != nil {
+			t.Fatal(err)
+		}
+		if err := k8s.Create(t.Context(), policy); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enforced := time.Now().Add(buildertest.Builder(nil, nil, "").PKI.PolicyGrace + time.Second)
+	cp := running(t)
+	issuer := discoveryURL + "/" + string(cp.UID)
+	update(t, cp, public)
+	expectIssuers(t, cp, []string{defaultIssuer, issuer}, defaultIssuer+", "+issuer)
+	time.Sleep(time.Until(enforced))
+	rotation := &lodiav1alpha1.CredentialRotation{
+		ObjectMeta: metav1.ObjectMeta{Name: "rotate", Namespace: cp.Namespace},
+		Spec:       lodiav1alpha1.CredentialRotationSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: cp.Name}, Credential: lodiav1alpha1.RotationCredentialServiceAccountKey, RequestedBy: "admin"},
+	}
+	if err := k8s.Create(t.Context(), rotation); err != nil {
+		t.Fatal(err)
+	}
+	testenv.Eventually(t, func() error {
+		doc := documentIn(t, cp, discoveryNamespace)
+		if ids := strings.Fields(doc.Annotations["lodia.io/key-ids"]); len(ids) != 2 {
+			return fmt.Errorf("the documents hold the keys %v, want both", ids)
+		}
+		written := slices.MaxFunc(doc.ManagedFields, func(a, b metav1.ManagedFieldsEntry) int { return a.Time.Compare(b.Time.Time) }).Time
+		want := "the new ServiceAccount key signs from " + written.Add(65*time.Minute+time.Second).UTC().Format(time.RFC3339) + " on"
+		if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(rotation), rotation); err != nil {
+			return err
+		}
+		if c := meta.FindStatusCondition(rotation.Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Reason != lodiav1alpha1.ReasonPreparing || c.Message != want {
+			return fmt.Errorf("Ready is %+v, want Preparing, %q", c, want)
 		}
 		return expectedDocuments(cp, discoveryNamespace, issuer)
 	})

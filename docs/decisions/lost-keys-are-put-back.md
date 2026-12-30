@@ -11,7 +11,7 @@ Some are not like that:
 
 - **The request CA** is made again at once, as long as the client bundle can be written.
 - **The kubelet signer** is replaced [in five minutes](a-new-ca-signs-at-once.md), as long as the client bundle is there.
-- **The client CA and the cluster CA** are replaced by a `CredentialRotation`, and by nothing else.
+- **The client CA, the cluster CA and the ServiceAccount key** are replaced by a `CredentialRotation`, and by nothing else.
 
 ## Why
 

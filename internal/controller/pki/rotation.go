@@ -392,5 +392,8 @@ func (t *tenant) rotationNote() string {
 	if t.requestQueue.unattended(t.requestRecord()) {
 		note += "; a rotation of the request CA that no CredentialRotation drives runs to its end"
 	}
+	if left := readKeys(t.existing[t.secret(lodiav1alpha1.ServiceAccountKeysSecret)]); left.rotating() && !slices.ContainsFunc(t.keyQueue.objects, left.names) {
+		note += "; a rotation of the ServiceAccount key that no CredentialRotation drives runs to its end"
+	}
 	return note
 }

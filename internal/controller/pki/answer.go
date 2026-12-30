@@ -74,6 +74,7 @@ type Seen struct {
 	Secrets []metav1.PartialObjectMetadata
 	// NoEtcdYet says that the ControlPlane has neither an Etcd nor a claim of one, so that its cluster can have no node.
 	NoEtcdYet bool
+	Issuers   Issuers
 	// TemplateTime is the newest contract.RestartTime of its Deployments, and RolledOut when its controller manager's last rolled out.
 	// They date a write and a message, so a change of one brings no run.
 	TemplateTime, RolledOut time.Time
@@ -97,6 +98,8 @@ type inputs struct {
 	backup       version
 	rotations    map[string]version
 	secrets      map[string]version
+	// issuers are nil where the run went by none, so that a change of them brings no other.
+	issuers *Issuers
 }
 
 type version struct {
@@ -109,7 +112,7 @@ func versionOf(obj metav1.Object) version {
 }
 
 func (i inputs) equal(other inputs) bool {
-	return equality.Semantic.DeepEqual(i.controlPlane, other.controlPlane) && i.noEtcdYet == other.noEtcdYet && i.backup == other.backup &&
+	return equality.Semantic.DeepEqual(i.controlPlane, other.controlPlane) && i.noEtcdYet == other.noEtcdYet && (i.issuers == nil || equality.Semantic.DeepEqual(i.issuers, other.issuers)) && i.backup == other.backup &&
 		maps.Equal(i.rotations, other.rotations) && maps.Equal(i.secrets, other.secrets)
 }
 
@@ -157,7 +160,7 @@ func (r *Part) Answer(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpo
 			return &Answered{Err: fmt.Errorf("read Backup %s: %w", from.BackupRef.Name, err), Answer: memory.answer}
 		}
 	}
-	found := inputs{controlPlane: t.cp, noEtcdYet: seen.NoEtcdYet, backup: versionOf(t.backup), rotations: map[string]version{}, secrets: map[string]version{}}
+	found := inputs{controlPlane: t.cp, noEtcdYet: seen.NoEtcdYet, issuers: &seen.Issuers, backup: versionOf(t.backup), rotations: map[string]version{}, secrets: map[string]version{}}
 	for i := range objects {
 		found.rotations[objects[i].Name] = versionOf(&objects[i])
 	}
@@ -174,6 +177,9 @@ func (r *Part) Answer(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpo
 	answer, err := r.run(ctx, t, objects)
 	// As the run has read them, so that a change since, its own writes among them, brings the next one.
 	found.secrets = t.labelled
+	if !t.issuersCount {
+		found.issuers = nil
+	}
 	memory.inputs, memory.ran, memory.due = found, now, t.wake
 	memory.settled = err == nil && answer.Certificates.Status == metav1.ConditionTrue
 	if answer == nil {
@@ -207,7 +213,6 @@ func (t *tenant) answer(certificates metav1.Condition) *Answer {
 	return out
 }
 
-// serviceAccountKeys goes by the Secret alone, since the API server loads more kinds of a key than the run makes.
 func (t *tenant) serviceAccountKeys() ([]sakeys.Key, string) {
 	name := t.secret(lodiav1alpha1.ServiceAccountKeysSecret)
 	if slices.Contains(t.unadopted, name) || slices.ContainsFunc(t.foreign, func(f foreign) bool { return f.name == name }) {

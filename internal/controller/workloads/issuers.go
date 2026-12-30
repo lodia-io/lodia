@@ -292,9 +292,13 @@ func (p *issuers) left(d *appsv1.Deployment) []lodiav1alpha1.ServiceAccountIssue
 	return out
 }
 
+func issuersOf(cp *lodiav1alpha1.ControlPlane, url string) []lodiav1alpha1.ServiceAccountIssuer {
+	return issuerInputs{status: cp.Status.ServiceAccount.Issuers, wanted: wantedIssuer(cp, url), unset: defaultIssuer(cp)}.list()
+}
+
 func listedIssuers(cp *lodiav1alpha1.ControlPlane, url string) []string {
 	var out []string
-	for _, e := range (issuerInputs{status: cp.Status.ServiceAccount.Issuers, wanted: wantedIssuer(cp, url), unset: defaultIssuer(cp)}).list() {
+	for _, e := range issuersOf(cp, url) {
 		out = append(out, e.URL)
 	}
 	return out

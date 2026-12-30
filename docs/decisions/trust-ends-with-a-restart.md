@@ -9,6 +9,7 @@ Decided 2026-12-10.
 | Secret | It gets a new time | What restarts |
 |---|---|---|
 | `<cp>-client-ca` | when a certificate that still counts leaves it | the API server |
+| `<cp>-sa-keys` | when [a key leaves](the-serviceaccount-key-in-three-steps.md) | the API server |
 | `<cp>-etcd-ca` | with every change | the API server |
 | `<cp>-konnectivity-server` | with every change | the API server, where konnectivity is older than v0.37.3 |
 | `<cp>-ca-bundle` | with every change | the controller manager |
@@ -18,7 +19,7 @@ A new time is later than each that the ControlPlane's Secrets and pod templates 
 
 The builder copies the newest time of a component's Secrets into its pod template.
 That restarts every replica at once, also outside the window and while a release waits.
-What can still delay it stands in [upgrades-and-maintenance-windows](upgrades-and-maintenance-windows.md#consequences).
+[Little can delay it](upgrades-and-maintenance-windows.md#consequences).
 
 `status.components.<component>.restartTime` has the time once no older pod is left.
 
@@ -29,13 +30,13 @@ Tenant then reports the bundle's time in `status.addons.trustTime`, and a rotati
 
 ## Why
 
-- A component reads three of the five only when it starts.
+- A component reads three of the six only when it starts.
 - The API server loads a changed client CA bundle by itself, and refuses the next request.
   But it checks a certificate only when a request begins ([x509.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/authentication/request/x509/x509.go#L147-L203)), and a `watch` or an `exec` runs on until the replica that serves it stops.
 - The tenant's extension API servers learn from that ConfigMap whom to trust.
   kube-apiserver only adds to it, and drops nothing but what has expired ([cluster_authentication_trust_controller.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/controlplane/controller/clusterauthenticationtrust/cluster_authentication_trust_controller.go#L382-L446)).
   So an old CA would stay trusted there for years, and a replica with the old bundle would put it back.
-- Two replicas of Lodia can have clocks that differ.
+- The clocks of two replicas can differ.
   A time behind the last one would restart nothing, and the restart before it would pass for the one that is asked for.
 
 ## Rejected

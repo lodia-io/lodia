@@ -238,6 +238,27 @@ func (p *Parts) Documents(ctx context.Context, key types.NamespacedName) ([]meta
 	return list.Items, nil
 }
 
+// Issuers are the ServiceAccount issuers of a tenant, as the last pass has left them, but for the default one, whose tokens nobody outside checks.
+func (p *Parts) Issuers(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (pki.Issuers, error) {
+	var out pki.Issuers
+	for _, issuer := range issuersOf(cp, p.DiscoveryURL) {
+		switch issuer.URL {
+		case defaultIssuer(cp):
+		case publicdiscovery.Issuer(p.DiscoveryURL, string(cp.UID)):
+			out.Public = &issuer
+		default:
+			out.Served = append(out.Served, issuer)
+		}
+	}
+	docs, err := p.Documents(ctx, client.ObjectKeyFromObject(cp))
+	for i := range docs {
+		if out.Public != nil && docs[i].Name == string(cp.UID) && docs[i].DeletionTimestamp == nil {
+			out.Documents = &docs[i]
+		}
+	}
+	return out, err
+}
+
 func (p *Parts) Unpublish(ctx context.Context, docs []metav1.PartialObjectMetadata) error {
 	var errs []error
 	for i := range docs {

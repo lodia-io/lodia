@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
@@ -82,8 +81,9 @@ var written = []lodiav1alpha1.Secret{
 
 // timed are the Secrets that carry a time for which a component restarts
 // (docs/decisions/trust-ends-with-a-restart.md).
-// The client CA bundle gets a new one as reduces says, the API server's certificate where a CA without a link signs it, and each other with every change.
-var timed = []lodiav1alpha1.Secret{lodiav1alpha1.ClientCASecret, lodiav1alpha1.EtcdCASecret, lodiav1alpha1.CABundleSecret, lodiav1alpha1.APIServerServingSecret, lodiav1alpha1.KonnectivityServerSecret}
+// The client CA bundle gets a new one as reduces says, and the ServiceAccount keys as loses does.
+// The API server's certificate gets one where a CA without a link signs it, and each other with every change.
+var timed = []lodiav1alpha1.Secret{lodiav1alpha1.ClientCASecret, lodiav1alpha1.EtcdCASecret, lodiav1alpha1.CABundleSecret, lodiav1alpha1.APIServerServingSecret, lodiav1alpha1.KonnectivityServerSecret, lodiav1alpha1.ServiceAccountKeysSecret}
 
 func names(gateway bool) []string {
 	names := []string{"cakey-cluster", string(contract.ClientCAKeySecret), "cakey-front-proxy", "cakey-etcd", "cakey-kubeconfig-requests"}
@@ -97,9 +97,7 @@ func names(gateway bool) []string {
 }
 
 const (
-	// An RSA key, since OIDC makes RS256 mandatory: every federation partner accepts it.
-	serviceAccountKeyBits = 2048
-	encryptionKeyBytes    = 32
+	encryptionKeyBytes = 32
 
 	providerIdentity  lodiav1alpha1.EncryptionProvider = "identity"
 	providerSecretbox lodiav1alpha1.EncryptionProvider = "secretbox"
@@ -132,6 +130,8 @@ type tenant struct {
 	// newTime is what the run gives to each of timed that needs a new one.
 	newTime time.Time
 	seen    Seen
+	// issuersCount says that the run has gone by the issuers.
+	issuersCount bool
 	// cas are the CAs without a record that can sign.
 	cas        map[string]*certs.Certificate
 	missingCAs []string
@@ -146,8 +146,9 @@ type tenant struct {
 	apiServerHost    string
 	konnectivityHost string
 	tunnelHost       string
-	// The queues are the objects of the three CAs, cluster and client are the records after the run, and signers is the kubelet signer's Secret.
+	// The queues are the objects of each credential, cluster and client are the records after the run, and signers is the kubelet signer's Secret.
 	clusterQueue, clientQueue, requestQueue queue
+	keyQueue                                queue
 	cluster, client                         record
 	signers                                 signers
 	// With signerLost no signer can sign, and promotion is when the next one does, if the run knows it.
@@ -554,9 +555,9 @@ func (t *tenant) reduces(stored *corev1.Secret, kept, past []*x509.Certificate) 
 }
 
 // appliedAt is when s last changed, to the second, also where a person has put a copy back: the pods get that content as late as PKI's.
-func appliedAt(s *corev1.Secret) time.Time {
+func appliedAt(s metav1.Object) time.Time {
 	var at time.Time
-	for _, f := range s.ManagedFields {
+	for _, f := range s.GetManagedFields() {
 		if f.Time != nil {
 			at = later(at, f.Time.Time)
 		}
@@ -706,40 +707,6 @@ func (r *Part) kubeconfig(ctx context.Context, t *tenant, k kubeconfig) error {
 	}
 	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, content, nil, nil, false)
 	return nil
-}
-
-// serviceAccountKey replaces no key that it cannot read, and makes none again that was lost
-// (docs/decisions/lost-keys-are-put-back.md).
-func (r *Part) serviceAccountKey(ctx context.Context, t *tenant) error {
-	name := t.secret(lodiav1alpha1.ServiceAccountKeysSecret)
-	if s := t.existing[name]; s != nil {
-		if !isServiceAccountKey(s.Data[lodiav1alpha1.SigningKeyKey]) {
-			t.unreadable = append(t.unreadable, name)
-			return nil
-		}
-		r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, maps.Clone(s.Data), nil, nil, false)
-		return nil
-	}
-	if t.controlledEtcdGeneration() > 0 {
-		t.unreadable = append(t.unreadable, name)
-		return nil
-	}
-	key, err := rsa.GenerateKey(rand.Reader, serviceAccountKeyBits)
-	if err != nil {
-		return err
-	}
-	pem, err := certs.KeyPEM(key)
-	if err != nil {
-		return err
-	}
-	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.SigningKeyKey: pem}, nil, nil, false)
-	return nil
-}
-
-func isServiceAccountKey(pem []byte) bool {
-	key, err := certs.ParseKey(pem)
-	rsaKey, ok := key.(*rsa.PrivateKey)
-	return err == nil && ok && rsaKey.N.BitLen() >= serviceAccountKeyBits
 }
 
 // encryptionConfig replaces no configuration that it cannot read, and makes none again that was lost: what its keys encrypted would be lost, too

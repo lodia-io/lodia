@@ -48,6 +48,11 @@ func requestCA(grace int64) func(*testing.T, *unstructured.Unstructured) {
 	}
 }
 
+func serviceAccountKey(t *testing.T, o *unstructured.Unstructured) {
+	requestCA(3600)(t, o)
+	set(t, o, "ServiceAccountKey", "spec", "credential")
+}
+
 func clusterCA(t *testing.T, o *unstructured.Unstructured) {
 	set(t, o, "ClusterCA", "spec", "credential")
 	noGrace(t, o)
@@ -63,7 +68,7 @@ func TestCredentialRotationValidation(t *testing.T) {
 	ensureNamespaces(t, "team-a")
 	const (
 		requestKubelet = "kubeletCertificates is set only with ClientCA"
-		keepGrace      = "gracePeriodSeconds is set only with ClusterCA or KubeconfigRequestCA, or with ClientCA and kubeletCertificates Revoke"
+		keepGrace      = "gracePeriodSeconds is set only with ClusterCA, KubeconfigRequestCA or ServiceAccountKey, or with ClientCA and kubeletCertificates Revoke"
 	)
 	cases := []struct {
 		name   string
@@ -111,6 +116,11 @@ func TestCredentialRotationValidation(t *testing.T) {
 		{"the request CA with kubeletCertificates Revoke", func(t *testing.T, o *unstructured.Unstructured) {
 			requestCA(3600)(t, o)
 			set(t, o, "Revoke", "spec", "kubeletCertificates")
+		}, requestKubelet},
+		{"the ServiceAccount key with a grace", serviceAccountKey, ""},
+		{"the ServiceAccount key with kubeletCertificates", func(t *testing.T, o *unstructured.Unstructured) {
+			serviceAccountKey(t, o)
+			set(t, o, "Keep", "spec", "kubeletCertificates")
 		}, requestKubelet},
 		{"a credential in lower case", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, "clientca", "spec", "credential")
@@ -254,6 +264,10 @@ func TestCredentialRotationTransitions(t *testing.T) {
 			graceAt(2591999)(t, o)
 		}, noGrace, lowered},
 		{"a grace of less than 25 hours left out", graceAt(89999), noGrace, lowered},
+		{"a grace of 25 hours and a second set after it was left out with the ServiceAccount key", func(t *testing.T, o *unstructured.Unstructured) {
+			serviceAccountKey(t, o)
+			noGrace(t, o)
+		}, graceAt(90001), lowered},
 		{"the grace kept at 0", graceAt(0), graceAt(0), ""},
 		{"kubeletCertificates set after it was left out", kubeletAt(""), kubeletAt("Keep"), kubelet},
 		{"kubeletCertificates set to Revoke after it was left out", kubeletAt(""), kubeletAt("Revoke"), kubelet},

@@ -43,7 +43,7 @@ func (t *tenant) told() told {
 
 // settled is when everybody who reads s within that time has it as it is now.
 // It is one second later, since the API server keeps the time of a write to the second.
-func settled(s *corev1.Secret, within time.Duration) time.Time {
+func settled(s metav1.Object, within time.Duration) time.Time {
 	return appliedAt(s).Add(time.Second + within)
 }
 
