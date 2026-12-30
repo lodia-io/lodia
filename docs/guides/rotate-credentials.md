@@ -6,7 +6,7 @@ description: "End a leaked kubeconfig of a hosted Kubernetes cluster, or replace
 
 Lodia renews certificates by itself, and no node notices.
 About every eight months that restarts etcd, whatever the maintenance window says.
-Where konnectivity is older than v0.37.3, as on Kubernetes 1.35 and 1.36, the API server restarts, too.
+With konnectivity before v0.37.3, as on Kubernetes 1.35 and 1.36, the API server restarts, too.
 A single etcd takes the API with it for about 20 seconds.
 
 Rotate when something has leaked, or when the key of a CA [is lost](../runbooks/ca-key.md).
@@ -18,6 +18,7 @@ Age is no reason: a CA that Lodia does not renew lives for thirty years.
 | A kubeconfig from a `KubeconfigRequest` | `KubeconfigRequestCA` | every such kubeconfig of the cluster stops working |
 | The Secret `<cluster>-cakey-cluster`, or a certificate of that CA, such as `<cluster>-apiserver-serving` | `ClusterCA` | you [replace the nodes](rotate-cluster-ca.md) |
 | The Secret `<cluster>-kubelet-signer`, or a node's certificate | `ClientCA` with `Revoke` | every node has to [join again](#when-the-nodes-have-to-join-again) |
+| The Secret `<cluster>-sa-keys` | `ServiceAccountKey` | pods [need new tokens](rotate-serviceaccount-key.md) |
 
 The token of a component beside the cluster ends when you delete its `ComponentCredential`.
 [Its guide](access.md#for-a-component) also says what to do after a `ClusterAdmin` one leaked.
@@ -52,7 +53,7 @@ kubectl -n team-a wait credentialrotation/prod-eu-leak-2026-12 --for=condition=R
 The request CA takes a few minutes, the client CA about half an hour.
 Only then does the leaked kubeconfig stop working.
 
-Deleting the object does not stop a rotation that has started.
+Deleting the object stops no rotation that has started.
 If something leaks in the middle, create another: it starts by itself after the first, whose grace it can shorten.
 
 Nothing else ends such a kubeconfig before it expires.
@@ -111,6 +112,6 @@ If nothing leaked, skip steps 2 and 3, and with a grace period join the nodes [d
 
 ## What cannot be rotated yet
 
-The CAs of etcd, the front proxy and the tunnel, the ServiceAccount key and the encryption key.
+The CAs of etcd, the front proxy and the tunnel, and the encryption key.
 Nor can the certificates that these CAs signed, such as `<cluster>-apiserver-etcd-client`.
 A leaked one works until it expires, at most a year, or until you [put in a new CA](../runbooks/ca-key.md#without-a-copy).

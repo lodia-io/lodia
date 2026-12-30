@@ -90,30 +90,24 @@ kubectl -n team-a debug "$pod" -c read --image=busybox:1.37 --profile=restricted
 kubectl -n team-a wait "$pod" --timeout=2m \
   --for=jsonpath='{.status.ephemeralContainerStatuses[?(@.name=="read")].state.running}' &&
 kubectl -n team-a exec "$pod" -c read -- cat /etc/lodia/encryption/encryption-config.yaml > encryption-config.yaml &&
-kubectl -n team-a exec "$pod" -c read -- cat /keys/signing.key > signing.key &&
+kubectl -n team-a exec "$pod" -c read -- sh -c 'cd /keys && tar -chf - *' > sa-keys.tar &&
+mkdir sa-keys && tar -xf sa-keys.tar -C sa-keys &&
 kubectl -n team-a create secret generic prod-eu-encryption-config \
   --from-file=encryption-config.yaml --dry-run=client -o yaml > prod-eu-encryption-config.yaml &&
 kubectl -n team-a create secret generic prod-eu-sa-keys \
-  --from-file=signing.key --dry-run=client -o yaml > prod-eu-sa-keys.yaml
+  --from-file=sa-keys --dry-run=client -o yaml > prod-eu-sa-keys.yaml
 ```
 
 Look into both files, then `put` them back.
 An empty one would reach the running pods, too, and replace the last copy.
+`sa-keys` can hold more than `signing.key`: put back all of it, or a rotation under way cuts pods off.
 
 To start the container again, give it another name than `read` in every line, or the command does nothing.
 
-If no pod runs, only a new `sa-keys` helps.
-Every ServiceAccount token stops working.
-Pods get new ones within a day, and Lodia replaces those of [components](../guides/access.md#for-a-component) within ten minutes.
-Others must be asked for again.
-To make the new `sa-keys`:
-
-```sh
-openssl genrsa -out signing.key 2048
-kubectl -n team-a create secret generic prod-eu-sa-keys \
-  --from-file=signing.key --dry-run=client -o yaml > prod-eu-sa-keys.yaml
-put prod-eu-sa-keys.yaml
-```
+If no pod runs and there is no copy of `sa-keys`, create a `CredentialRotation` with [`credential: ServiceAccountKey`](../guides/rotate-serviceaccount-key.md).
+It makes a new key at once, and every ServiceAccount token stops working.
+Pods get new ones within an hour, those made for longer within a day, and all as soon as you restart the kubelets.
+Lodia replaces those of [components](../guides/access.md#for-a-component), and others must be asked for again.
 
 ### cakey-client
 
