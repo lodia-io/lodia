@@ -176,10 +176,6 @@ func (w *etcdWalker) counted(k etcdRunKey) record {
 	return w.record(k.CA).counted(w.facts(k).told(), false)
 }
 
-func (k etcdRunKey) gone(rec record, f etcdFacts) bool {
-	return rec.own != nil && f.shown(rec.own.Cert) && k.Paired && k.Pair[0] == k.CA.Own
-}
-
 func (w *etcdWalker) write(k etcdRunKey) *etcdWrite {
 	if done, ok := w.runs[k]; ok {
 		return done
@@ -196,7 +192,9 @@ func (w *etcdWalker) run(k etcdRunKey) *etcdWrite {
 	if k.Asked && (k.First || w.counted(k).own == nil && !w.patient) {
 		q = &wish{}
 	}
-	rec, err := rec.internalStep(told, q, internalFacts{gone: k.gone(rec, f)}, func(there set) (*certs.Certificate, error) {
+	pair := w.leaf(k.Pair, k.Ended)
+	gone := k.Paired && rec.own != nil && pair != nil && rec.etcdLeaves(f, pair.Cert, now)
+	rec, err := rec.internalStep(told, q, internalFacts{gone: gone}, func(there set) (*certs.Certificate, error) {
 		if there.youngerThan(w.cas[k.CAs+1].Cert) || there.has(w.cas[k.CAs+1].Cert) {
 			return nil, fmt.Errorf("CA %d is no younger than those there", k.CAs+1)
 		}
@@ -216,7 +214,6 @@ func (w *etcdWalker) run(k etcdRunKey) *etcdWrite {
 		return &etcdWrite{what: fmt.Sprintf("write the API servers' bundle %b, and a restart: %t", ca.trusted(), restarts), bundle: ca.trusted(), restarts: restarts}
 	}
 	usable := func(l numberedLeaf) bool { return l[0] == ca.Own && l[0] != k.Ended }
-	pair := w.leaf(k.Pair, k.Ended)
 	if !usable(k.Pair) && (pair == nil || !rec.stays(pair, told, f.run(), now)) && !rec.etcdPairWaits(f, now) {
 		return &etcdWrite{what: fmt.Sprintf("write the API servers' pair %v", ca.leaf()), pair: ca.leaf()}
 	}

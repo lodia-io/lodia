@@ -329,7 +329,7 @@ func (r *Part) internalLag(t *tenant, c internalState, served []types.UID) strin
 	if lag := c.lag(t, c.rec); lag != "" {
 		return lag
 	}
-	if bundle := t.existing[t.secret(c.bundle)]; !roots(bundle).same(c.rec.trusted()) || !restartedFor(t.components().APIServer, bundle) {
+	if !restartedFor(t.components().APIServer, t.existing[t.secret(c.bundle)]) {
 		return t.rotationEnd()
 	}
 	return ""

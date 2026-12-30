@@ -476,6 +476,54 @@ func TestAnOldCAStaysForFiveMinutesAfterTheAPIServersPairIsOfTheNewOne(t *testin
 	}
 }
 
+func TestEtcdsOldCAStaysUntilTheGenerationWithoutItMayCome(t *testing.T) {
+	w := newInternalWorld(t, "internal-bucket-fails", 1)
+	o := newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
+	w.pass(0)
+	stamp := restartTimesOf(t, w.cp)["dev-etcd-ca"]
+	for p := 1; p < 7; p++ {
+		etcdRuns(t, w.cp, contract.EtcdMembers{Generation: 2, Ready: p != 4, Stranded: true})
+		w.pass(p)
+		if bundle := certificatesIn(t, w.cp, "dev-etcd-ca", lodiav1alpha1.CACertKey); len(bundle) != 2 {
+			t.Errorf("run %d while the member may not start again: dev-etcd-ca holds %v, want both CAs", p, subjects(bundle))
+		}
+		if at := restartTimesOf(t, w.cp)["dev-etcd-ca"]; at != stamp {
+			t.Errorf("run %d restarts the API servers for %s, want none", p, at)
+		}
+	}
+	expectGenerations(t, w.cp, 2)
+	if want, message := "etcd's members and the API servers restart until they use the new etcd CA alone; if that takes long, the conditions of ControlPlane dev say why", readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != want {
+		t.Errorf("the object says %q, want %q", message, want)
+	}
+	w.pass(7)
+	if bundle := certificatesIn(t, w.cp, "dev-etcd-ca", lodiav1alpha1.CACertKey); len(bundle) != 1 {
+		t.Errorf("once the member starts again dev-etcd-ca holds %v, want the new CA alone", subjects(bundle))
+	}
+	if w.named != 3 {
+		t.Errorf("once the member starts again the Etcd names generation %d, want 3", w.named)
+	}
+	w.completes(o, nil)
+	w.expectRefused()
+}
+
+func TestTheRotationIsNotOverWhileAMemberTrustsEtcdsOldCA(t *testing.T) {
+	w := newInternalWorld(t, "internal-slow-members", 3)
+	o := newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
+	for p := range 12 {
+		if w.members[0].generation == 2 {
+			w.held = membersHeld
+		}
+		w.pass(p)
+	}
+	if w.named != 3 || w.members[0].generation != 2 {
+		t.Fatalf("the Etcd names generation %d and the members run %d, want 3 and 2", w.named, w.members[0].generation)
+	}
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
+	w.held = ""
+	w.completes(o, nil)
+	w.expectRefused()
+}
+
 func TestTheOldTunnelCASaysWhenItLeaves(t *testing.T) {
 	w := newInternalWorld(t, "internal-leaves", 1)
 	o := newRotation(t, w.cp, "rotate", 0, ofInternalCAs)

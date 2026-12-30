@@ -97,6 +97,12 @@ func (rec record) etcdRolls(f etcdFacts, keeps, startable bool, now time.Time) b
 	return !fits && (!startable || f.members.MayRoll(f.newest.number, f.newest.ends(), now))
 }
 
+// etcdLeaves says whether an old CA leaves once every API server shows pair: the members show certificates of the new one, too.
+// The members trust the old one until the generation without it, so it stays as long as that may not come.
+func (rec record) etcdLeaves(f etcdFacts, pair *x509.Certificate, now time.Time) bool {
+	return pair != nil && signedBy(pair, rec.own.Cert) && f.shown(rec.own.Cert) && f.members.MayRoll(f.newest.number, f.newest.ends(), now)
+}
+
 // etcdApart says whether a member that has restarted for the newest generation and one that has yet to refuse each other, so that the roll cannot end by itself.
 // Of generations that are lost nobody can tell, and members refuse a new CA without a link that they have not been told.
 func (rec record) etcdApart(f etcdFacts, older []etcdGeneration, now time.Time) bool {
@@ -150,14 +156,14 @@ func (r *Part) etcdTaken(t *tenant) bool { return t.etcdFacts().run() }
 
 func (r *Part) etcdGone(t *tenant, rec record) time.Time {
 	const pair = lodiav1alpha1.APIServerEtcdClientSecret
-	if leaf := t.ownCertificate(pair); leaf == nil || !signedBy(leaf, rec.own.Cert) || !t.etcdFacts().shown(rec.own.Cert) {
+	if !rec.etcdLeaves(t.etcdFacts(), t.ownCertificate(pair), t.now) {
 		return time.Time{}
 	}
 	return settled(t.existing[t.secret(pair)], r.SignerPropagation)
 }
 
 func (t *tenant) etcdLag(rec record) string {
-	if f := t.etcdFacts(); len(rec.replaced) == 0 && f.run() && f.newest.roots.same(rec.trusted()) {
+	if len(rec.replaced) == 0 && t.etcdFacts().run() {
 		return ""
 	}
 	return "etcd's members and the API servers restart until they use the new etcd CA alone" + t.says()
