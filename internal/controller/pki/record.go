@@ -5,6 +5,7 @@ package pki
 
 import (
 	"crypto/x509"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -46,8 +47,15 @@ func readRecord(s *corev1.Secret) record {
 		return record{}
 	}
 	own.Links, _ = certs.ParseCerts(data(s, contract.LinksKey))
-	rec := record{authority: authority{own: own}, revoke: string(data(s, rotationKubeletCertificatesKey)) == string(lodiav1alpha1.KubeletCertificatesRevoke)}
+	rec := readAsked(s)
+	rec.own, rec.revoke = own, string(data(s, rotationKubeletCertificatesKey)) == string(lodiav1alpha1.KubeletCertificatesRevoke)
 	rec.replaced, _ = certs.ParseCerts(data(s, replacedKey))
+	return rec
+}
+
+// readAsked is what s says of who asked for a rotation, and of its grace.
+func readAsked(s *corev1.Secret) record {
+	var rec record
 	for uid := range strings.FieldsSeq(string(data(s, rotationUIDKey))) {
 		rec.uids = append(rec.uids, types.UID(uid))
 	}
@@ -60,10 +68,12 @@ func readRecord(s *corev1.Secret) record {
 }
 
 func (rec record) content() (map[string][]byte, error) {
-	content, err := tlsContent(rec.own)
+	leaf, err := tlsContent(rec.own)
 	if err != nil {
 		return nil, err
 	}
+	content := rec.asked()
+	maps.Copy(content, leaf)
 	if links := rec.own.Links; len(links) > 0 {
 		if content[contract.LinksKey], err = certs.CertPEM(links[0], links[1:]...); err != nil {
 			return nil, err
@@ -74,6 +84,15 @@ func (rec record) content() (map[string][]byte, error) {
 			return nil, err
 		}
 	}
+	if rec.revoke {
+		content[rotationKubeletCertificatesKey] = []byte(lodiav1alpha1.KubeletCertificatesRevoke)
+	}
+	return content, nil
+}
+
+// asked is what readAsked reads.
+func (rec record) asked() map[string][]byte {
+	content := map[string][]byte{}
 	if len(rec.uids) > 0 {
 		var uids []string
 		for _, uid := range rec.uids {
@@ -87,10 +106,7 @@ func (rec record) content() (map[string][]byte, error) {
 	if !rec.since.IsZero() {
 		content[rotationSinceKey] = []byte(rec.since.UTC().Format(time.RFC3339))
 	}
-	if rec.revoke {
-		content[rotationKubeletCertificatesKey] = []byte(lodiav1alpha1.KubeletCertificatesRevoke)
-	}
-	return content, nil
+	return content
 }
 
 // wish is what the objects that wait ask of the next rotation, all of them in one.
