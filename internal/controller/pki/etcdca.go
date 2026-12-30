@@ -23,7 +23,7 @@ import (
 type etcdGeneration struct {
 	number int
 	roots  set
-	// leaves are in the order of etcdProfiles, and none where one of them cannot be read.
+	// leaves are in the order of etcdProfiles, without those that cannot be read.
 	leaves []*certs.Certificate
 	// whole says that no Secret of it is lost or on its way out.
 	whole bool
@@ -54,7 +54,9 @@ func (g etcdGeneration) accepts(o etcdGeneration, now time.Time) bool {
 // etcdFacts are what the pass has found beside the record of etcd's CA.
 type etcdFacts struct {
 	members contract.EtcdMembers
-	// newest is the newest generation that can be read, and empty where there is none.
+	// known are the generations that a member can have started with and whose roots can be read, the newest first, those that are being deleted among them.
+	// newest is the first of them with every leaf, and empty where there is none.
+	known  []etcdGeneration
 	newest etcdGeneration
 	// bundle is what an API server that starts trusts, and restarted says that every one has started since it was written.
 	bundle    set
@@ -63,10 +65,10 @@ type etcdFacts struct {
 
 // told are the CAs that the members trust, and those that the API servers do where no generation is left.
 func (f etcdFacts) told() set {
-	if len(f.newest.roots) == 0 {
+	if len(f.known) == 0 {
 		return f.bundle
 	}
-	return f.newest.roots
+	return f.known[0].roots
 }
 
 // run says whether every member runs the newest generation.
@@ -105,35 +107,24 @@ func (rec record) etcdLeaves(f etcdFacts, pair *x509.Certificate, now time.Time)
 
 // etcdApart says whether a member that has restarted for the newest generation and one that has yet to refuse each other, so that the roll cannot end by itself.
 // Of generations that are lost nobody can tell, and members refuse a new CA without a link that they have not been told.
-func (rec record) etcdApart(f etcdFacts, older []etcdGeneration, now time.Time) bool {
+func (rec record) etcdApart(f etcdFacts, now time.Time) bool {
 	switch {
-	case f.run():
+	case f.run() || f.newest.number == 0:
 		return false
-	case len(older) == 0:
+	case len(f.known) == 1:
 		return len(rec.replaced) > 0 && !rec.signs(nil, false, now)
 	}
-	return slices.ContainsFunc(older, func(g etcdGeneration) bool { return !g.accepts(f.newest, now) || !f.newest.accepts(g, now) })
+	return slices.ContainsFunc(f.known, func(g etcdGeneration) bool {
+		return g.number != f.newest.number && (!g.accepts(f.newest, now) || !f.newest.accepts(g, now))
+	})
 }
 
 func (t *tenant) readEtcd(g int) etcdGeneration {
 	out := etcdGeneration{number: g, roots: roots(t.existing[t.etcdName(contract.EtcdCARole, g)]), whole: t.etcdComplete(g)}
 	for _, p := range t.etcdProfiles() {
 		s := t.existing[t.etcdName(p.role, g)]
-		leaf, err := certs.Parse(data(s, lodiav1alpha1.TLSCertKey), data(s, lodiav1alpha1.TLSPrivateKeyKey))
-		if err != nil {
-			return etcdGeneration{number: g}
-		}
-		out.leaves = append(out.leaves, leaf)
-	}
-	return out
-}
-
-// readableEtcd are the generations that can be read, the newest first, those that are being deleted among them.
-func (t *tenant) readableEtcd() []etcdGeneration {
-	var out []etcdGeneration
-	for _, g := range slices.Backward(slices.Sorted(maps.Keys(t.generations))) {
-		if read := t.readEtcd(g); len(read.roots) > 0 && len(read.leaves) > 0 {
-			out = append(out, read)
+		if leaf, err := certs.Parse(data(s, lodiav1alpha1.TLSCertKey), data(s, lodiav1alpha1.TLSPrivateKeyKey)); err == nil {
+			out.leaves = append(out.leaves, leaf)
 		}
 	}
 	return out
@@ -142,8 +133,17 @@ func (t *tenant) readableEtcd() []etcdGeneration {
 func (t *tenant) etcdFacts() etcdFacts {
 	bundle := t.existing[t.secret(lodiav1alpha1.EtcdCASecret)]
 	f := etcdFacts{members: t.seen.Etcd, bundle: roots(bundle), restarted: restartedFor(t.components().APIServer, bundle)}
-	if readable := t.readableEtcd(); len(readable) > 0 {
-		f.newest = readable[0]
+	for _, g := range slices.Backward(slices.Sorted(maps.Keys(t.generations))) {
+		read := t.readEtcd(g)
+		full := len(read.leaves) == len(t.etcdProfiles())
+		// The Etcd takes none that lacks a leaf, so above the one that it names nobody has started with such a one.
+		if len(read.roots) == 0 || !full && g > f.members.Generation {
+			continue
+		}
+		f.known = append(f.known, read)
+		if f.newest.number == 0 && full {
+			f.newest = read
+		}
 	}
 	return f
 }

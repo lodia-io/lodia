@@ -182,6 +182,40 @@ func rotatedRecord(t *testing.T, cp *lodiav1alpha1.ControlPlane, ca string, link
 	return next
 }
 
+func TestAGenerationThatTheEtcdNamesIsReplacedOnceItIsLostWhateverStandsBeforeIt(t *testing.T) {
+	for i, lost := range []string{"dev-etcd-client-3", "dev-etcd-ca-3"} {
+		t.Run(lost, func(t *testing.T) {
+			cp, r, clock := etcdTenant(t, fmt.Sprintf("etcd-named-lost-%d", i))
+			rotatedRecord(t, cp, "etcd", true, clock.Now())
+			reconcileOnce(t, r, cp)
+			etcdRuns(t, cp, contract.EtcdMembers{Generation: 2, Ready: true})
+			reconcileOnce(t, r, cp)
+			clock.SetTime(clock.Now().Add(propagation + 10*time.Second))
+			reconcileOnce(t, r, cp)
+			expectGenerations(t, cp, 2, 3)
+			etcdRuns(t, cp, contract.EtcdMembers{Generation: 3})
+			deleteSecrets(t, cp, lost)
+			reconcileOnce(t, r, cp)
+			if secretsOf(t, cp)["dev-etcd-client-4"] == nil {
+				t.Errorf("the etcd names generation 3, which no member can start with without %s, and no other comes", lost)
+			}
+		})
+	}
+}
+
+func TestANewCASignsNoGenerationWhileTheMembersHaveYetToTakeTheOneThatNamesIt(t *testing.T) {
+	cp, r, clock := etcdTenant(t, "etcd-not-taken")
+	rotatedRecord(t, cp, "etcd", false, clock.Now())
+	reconcileOnce(t, r, cp)
+	expectGenerations(t, cp, 1, 2)
+	reportComponents(t, cp, map[string]any{"apiServer": map[string]any{"version": "v1.38.1", "restartTime": stampOf(clock.Now().Add(time.Minute))}})
+	deleteSecrets(t, cp, "dev-etcd-client-1")
+	reconcileOnce(t, r, cp)
+	if third := secretsOf(t, cp)["dev-etcd-server-3"]; third != nil {
+		t.Errorf("%s has signed a third generation, and every member runs the first", parseTLS(t, third).Cert.Issuer.CommonName)
+	}
+}
+
 func TestAPairThatIsLostWaitsForTheMembersToTrustItsNewCA(t *testing.T) {
 	cp, r, clock := etcdTenant(t, "etcd-pair-waits")
 	next := rotatedRecord(t, cp, "etcd", false, clock.Now().Add(time.Second))

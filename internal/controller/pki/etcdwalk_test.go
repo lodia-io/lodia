@@ -166,10 +166,14 @@ func (s etcdWalk) key() etcdRunKey {
 
 func (w *etcdWalker) facts(k etcdRunKey) etcdFacts {
 	const named = 9
-	return etcdFacts{
+	f := etcdFacts{
 		members: contract.EtcdMembers{Generation: named, Ready: k.Runs, Stranded: k.Alone},
 		newest:  w.generation(k.Newest, named, k.Ended), bundle: w.roots(k.Bundle), restarted: !k.Behind,
 	}
+	if !k.Lost {
+		f.known = []etcdGeneration{f.newest}
+	}
+	return f
 }
 
 func (w *etcdWalker) counted(k etcdRunKey) record {
@@ -365,11 +369,11 @@ func (w *etcdWalker) apart(s etcdWalk) bool {
 	if rec.own == nil || s.Lost {
 		return false
 	}
-	var older []etcdGeneration
+	f := w.facts(k)
 	for i := s.N - 2; i >= s.Forgotten; i-- {
-		older = append(older, w.generation(s.Gens[i], i+1, s.Ended))
+		f.known = append(f.known, w.generation(s.Gens[i], i+1, s.Ended))
 	}
-	return rec.etcdApart(w.facts(k), older, w.base)
+	return rec.etcdApart(f, w.base)
 }
 
 func (w *etcdWalker) events(s etcdWalk, kinds string) []etcdStep {

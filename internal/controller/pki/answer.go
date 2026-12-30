@@ -199,9 +199,9 @@ func (t *tenant) answer(certificates metav1.Condition) *Answer {
 		// A Secret that somebody puts back without Lodia's label brings no event.
 		t.wakeAt(t.now.Add(time.Minute))
 	}
-	out := &Answer{Generation: t.cp.Generation, Certificates: certificates, EtcdGeneration: t.completeEtcdGeneration(), RestartTimes: map[lodiav1alpha1.Secret]time.Time{}}
-	if readable := t.readableEtcd(); len(readable) > 0 {
-		out.EtcdApart = t.internal[etcdCA].etcdApart(t.etcdFacts(), readable[1:], t.now)
+	out := &Answer{
+		Generation: t.cp.Generation, Certificates: certificates, RestartTimes: map[lodiav1alpha1.Secret]time.Time{},
+		EtcdGeneration: t.completeEtcdGeneration(), EtcdApart: t.internal[etcdCA].etcdApart(t.etcdFacts(), t.now),
 	}
 	if ca := readCA(t.existing[t.name("cakey-"+clusterCA)]); ca != nil && len(t.pending) == 0 {
 		out.ClusterCAIssued = ca.Cert.NotBefore.Add(certs.Backdate)

@@ -334,6 +334,7 @@ func TestARotationReplacesTheInternalCAsWhateverOfThemIsLost(t *testing.T) {
 		{"all three keys", lose("dev-cakey-etcd", "dev-cakey-front-proxy", "dev-cakey-tunnel"), nil, nil},
 		{"etcd's key and bundle", lose("dev-cakey-etcd", "dev-etcd-ca"), nil, nil},
 		{"etcd's key and every generation", loseGenerations("dev-cakey-etcd"), nil, []string{lodiaApart, apiServersApart}},
+		{"etcd's key, bundle and one certificate", lose("dev-cakey-etcd", "dev-etcd-ca", "dev-etcd-client-1"), nil, []string{lodiaApart, apiServersApart}},
 		{"the front proxy's key and bundle", lose("dev-cakey-front-proxy", "dev-front-proxy-ca"), nil, []string{extensionsApart}},
 		{"the tunnel's key and bundle", lose("dev-cakey-tunnel", "dev-tunnel-ca"), nil, []string{nodesApart}},
 		{"etcd's key in the middle", nil, map[int]func(world, map[string]*corev1.Secret){3: lose("dev-cakey-etcd")}, nil},
@@ -504,6 +505,41 @@ func TestEtcdsOldCAStaysUntilTheGenerationWithoutItMayCome(t *testing.T) {
 	}
 	w.completes(o, nil)
 	w.expectRefused()
+}
+
+func TestMembersThatTrustBothCAsAreNotAskedForOnceOneOfTheirCertificatesIsLost(t *testing.T) {
+	cp, r, clock := etcdTenant(t, "etcd-leaf-lost")
+	rotatedRecord(t, cp, "etcd", false, clock.Now())
+	reconcileOnce(t, r, cp)
+	etcdRuns(t, cp, contract.EtcdMembers{Generation: 2, Ready: true})
+	reconcileOnce(t, r, cp)
+	expectGenerations(t, cp, 2)
+	etcdRuns(t, cp, contract.EtcdMembers{Generation: 2})
+	deleteSecrets(t, cp, "dev-etcd-client-2")
+	answered := run(t, r, freshControlPlane(t, cp))
+	if answered.Err != nil || answered.Answer.EtcdGeneration != 3 {
+		t.Fatalf("the run names generation %d (%v), want 3", answered.Answer.EtcdGeneration, answered.Err)
+	}
+	if answered.Answer.EtcdApart {
+		t.Error("the members refuse each other, although each trusts both CAs")
+	}
+}
+
+func TestTheAPIServersKeepTheirPairWhileTheMembersKnowNothingOfTheNewCA(t *testing.T) {
+	cp, r, clock := etcdTenant(t, "etcd-pair-stays")
+	before := parseTLS(t, secretOf(t, cp, "dev-apiserver-etcd-client")).Cert
+	rotatedRecord(t, cp, "etcd", false, clock.Now())
+	reconcileOnce(t, r, cp)
+	expectGenerations(t, cp, 1, 2)
+	deleteSecrets(t, cp, "dev-etcd-client-2")
+	reconcileOnce(t, r, cp)
+	if secretsOf(t, cp)["dev-etcd-client-3"] == nil {
+		t.Fatal("no generation came in place of the one that lacks a certificate")
+	}
+	if pair := parseTLS(t, secretOf(t, cp, "dev-apiserver-etcd-client")).Cert; !pair.Equal(before) {
+		t.Errorf("%s has signed the API servers' certificate, and every member runs the first generation", pair.Issuer.CommonName)
+	}
+	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 }
 
 func TestTheRotationIsNotOverWhileAMemberTrustsEtcdsOldCA(t *testing.T) {
