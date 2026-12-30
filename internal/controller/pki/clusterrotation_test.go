@@ -871,10 +871,25 @@ func TestTheOldClusterCALeavesNextWhileTheWriteOfTheBundleIsOwed(t *testing.T) {
 	}
 }
 
-func TestARotationOfTheClusterCASaysWhatKeepsTheTenantFromTheBundle(t *testing.T) {
-	cp, r, clock := clusterTenant(t, "cluster-behind")
+func TestARotationOfTheClusterCAGoesOnWhileTheClientCAIsLost(t *testing.T) {
+	cp, r, clock := clusterTenant(t, "cluster-client-lost")
 	deleteSecrets(t, cp, "dev-cakey-client")
 	pass(t, r, clock, cp)
+	o := newRotation(t, cp, "rotate", 0, ofClusterCA)
+	clusterBegun(t, r, clock, cp, o)
+	clock.SetTime(time.Now().Add(clusterDrain))
+	reconcileOnce(t, r, cp)
+	if s := readClusterCAs(t, cp); len(s.replaced) != 0 || len(s.bundle) != 1 {
+		t.Errorf("the record still names %v, and the bundle holds %v", subjects(s.replaced), subjects(s.bundle))
+	}
+	const want = "the old cluster CA has left dev-ca-bundle, and the rotation ends once the tenant has that" + tenantBehind
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != want {
+		t.Errorf("Completing says %q, want %q", message, want)
+	}
+}
+
+func TestARotationOfTheClusterCASaysWhatKeepsTheTenantFromTheBundle(t *testing.T) {
+	cp, r, clock := clusterTenant(t, "cluster-behind")
 	o := newRotation(t, cp, "rotate", 0, ofClusterCA)
 	clusterBegun(t, r, clock, cp, o)
 	clock.SetTime(time.Now().Add(clusterDrain))

@@ -344,7 +344,7 @@ func (w *clusterWalker) waits(s clusterWalk) bool {
 	return len(steps) == 1 && s.Since && !s.Grace && (steps[0].to.Quarter != s.Quarter || steps[0].to.Grace)
 }
 
-func (w *clusterWalker) broken(s clusterWalk, blind bool) string {
+func (w *clusterWalker) broken(s clusterWalk) string {
 	if s.full() {
 		return ""
 	}
@@ -362,7 +362,7 @@ func (w *clusterWalker) broken(s clusterWalk, blind bool) string {
 			}
 		}
 	}
-	if back := (s.Bundle | s.Info) & s.Past; back != 0 && !blind {
+	if back := (s.Bundle | s.Info) & s.Past; back != 0 {
 		return fmt.Sprintf("CAs %b are handed out again, which a finished rotation has taken away", back)
 	}
 	return ""
@@ -400,12 +400,11 @@ func TestNoOrderOfEventsHasANodeRefuseTheClusterCAUnlessItsOwnerWasTold(t *testi
 				CA: numberedCA{Own: 1}, Bundle: 1 << 1, Conf: 1 << 1, Info: 1 << 1, Leaves: [2]numberedLeaf{leaf, leaf}, Shown: [2]numberedLeaf{leaf, leaf},
 				Nodes: [2]caNumbers{1 << 1, 1 << 1}, Safe: [2]bool{true, true}, CAs: 1, Left: c.events,
 			}
-			blind := strings.Contains(c.kinds, "b") && strings.Contains(c.kinds, "f")
 			w.t = t
 			walk(t, begin, walkSpace[clusterWalk]{
 				steps:  w.steps,
 				events: func(s clusterWalk) []clusterStep { return w.events(s, c.kinds) },
-				broken: func(s clusterWalk) string { return w.broken(s, blind) },
+				broken: w.broken,
 				rest:   w.rest,
 				cut:    clusterWalk.full,
 			})
