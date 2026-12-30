@@ -219,8 +219,8 @@ So does a release, under `BackupFailed` of a single etcd.
 | Reason | What it means, and what to do |
 |---|---|
 | `RequestInvalid` | `spec.request` is damaged, or Lodia does not take its kind of key. Create another. |
-| `Preparing` | The new CA is there, and the message says when you can act on it. Only a rotation with a grace says so. |
-| `Prepared` | Both work until `status.graceEndTime`. By then, ask for new kubeconfigs (`KubeconfigRequestCA`), with `Revoke` join the nodes again, or with `ClusterCA` replace what the message names. A lower `gracePeriodSeconds` ends it sooner. |
+| `Preparing` | The new CA is there, and the message says when you can act on it. |
+| `Prepared` | Both work until `status.graceEndTime`, and with `ClusterCA` until the date in the message, where that is earlier. By then, ask for new kubeconfigs (`KubeconfigRequestCA`), with `Revoke` join the nodes again, or with `ClusterCA` replace what the message names. A lower `gracePeriodSeconds` ends it sooner. |
 | `Completing` | The old one is leaving, and the message says what that waits for. |
 | `RotationInProgress` | Another is running, and this one starts by itself after it. After a loss, the message names the Secret that it waits for. |
 | `RecordLost` | Lodia has acted on it before or refused it, or has acted on its original. Create another only if the credential still has to go. |

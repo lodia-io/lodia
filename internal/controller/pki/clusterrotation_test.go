@@ -531,6 +531,14 @@ func TestAClusterCALostWithAllThatTellsItSignsAtOnce(t *testing.T) {
 	expectCutOff(t, o, b.ca.NotBefore.Add(certs.Backdate))
 }
 
+func TestAClusterCALostUntilTheServingCertificateHasEndedCutsOffAtOnce(t *testing.T) {
+	cp, r, clock := clusterTenant(t, "cluster-lost-ended")
+	loseClusterKey(t, r, clock, cp, "not replaced within 30 days")
+	clock.SetTime(parseTLS(t, secretOf(t, cp, "dev-apiserver-serving")).Cert.NotAfter.Add(-15 * time.Minute))
+	reconcileOnce(t, r, cp)
+	expectCAMissing(t, cp, clusterCALost+"at once, since dev-apiserver-serving is lost or has ended, too"+seeRunbook)
+}
+
 func TestOnlyTheObjectUnderWayLowersTheGraceOfALostClusterCAUntilItIsGone(t *testing.T) {
 	cp, r, clock := clusterTenant(t, "cluster-grace")
 	loseClusterKey(t, r, clock, cp, "not replaced within 30 days")
@@ -848,11 +856,27 @@ func TestTheRunThatCannotWriteTheBundleOfANewClusterCANamesNoTimeForTheFirstEtcd
 	}
 }
 
-func TestARotationOfTheClusterCASaysWhatKeepsTheTenantFromTheBundle(t *testing.T) {
-	cp, r, clock := clusterTenant(t, "cluster-behind")
+func TestTheOldClusterCALeavesNextWhileTheWriteOfTheBundleIsOwed(t *testing.T) {
+	cp, r, clock := clusterTenant(t, "cluster-owed")
 	o := newRotation(t, cp, "rotate", 0, ofClusterCA)
 	clusterBegun(t, r, clock, cp, o)
+	clock.SetTime(time.Now().Add(clusterDrain))
+	r.Client = failingApply{Client: controller, secret: "dev-ca-bundle"}
+	reconcileFails(t, r, cp)
+	if s := readClusterCAs(t, cp); len(s.replaced) != 0 || len(s.bundle) != 2 {
+		t.Fatalf("the run did not stop between the record and the bundle: the record names %v, and the bundle holds %v", subjects(s.replaced), subjects(s.bundle))
+	}
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != "the old cluster CA leaves dev-ca-bundle next" {
+		t.Errorf("Completing says %q, want the bundle's write still owed", message)
+	}
+}
+
+func TestARotationOfTheClusterCASaysWhatKeepsTheTenantFromTheBundle(t *testing.T) {
+	cp, r, clock := clusterTenant(t, "cluster-behind")
 	deleteSecrets(t, cp, "dev-cakey-client")
+	pass(t, r, clock, cp)
+	o := newRotation(t, cp, "rotate", 0, ofClusterCA)
+	clusterBegun(t, r, clock, cp, o)
 	clock.SetTime(time.Now().Add(clusterDrain))
 	reconcileOnce(t, r, cp)
 	says := func(when string, seen pki.Seen, want string) *pki.Answered {
