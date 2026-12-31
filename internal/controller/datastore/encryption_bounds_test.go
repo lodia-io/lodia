@@ -107,6 +107,23 @@ func TestAPodThatNeverAnswersHoldsAPassForOneTimeout(t *testing.T) {
 	}
 }
 
+func TestAFileIsLoadedAlsoWhereItsAPIServersAnswerSlowly(t *testing.T) {
+	t.Parallel()
+	e := encrypted(t, "slow-pods", testetcd.Config{}, encryptionFile(t, "key-1"))
+	if err := e.stored.Create(t.Context(), e.pod("c", "10.0.0.3")); err != nil {
+		t.Fatal(err)
+	}
+	e.meets = func(r *http.Request) bool {
+		if r.URL.Path == "/metrics" {
+			e.clock.Step(4 * time.Second)
+		}
+		return false
+	}
+	if status := e.passes(t, time.Hour); status != e.at(e.secret(t).ResourceVersion) {
+		t.Errorf("of three API servers that each take four seconds to say what file they have the status is %+v after an hour, want the file loaded", status)
+	}
+}
+
 func TestAnotherReplicaLooksOnceBeforeItsFiveMinutesAreOver(t *testing.T) {
 	t.Parallel()
 	e := encrypted(t, "taken-over", testetcd.Config{}, encryptionFile(t, "key-1"))
