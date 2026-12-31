@@ -77,6 +77,7 @@ The object's message names what it waits for.
 
 - **A Secret that the cluster refuses to write again:** a webhook or a policy there is in the way.
   Mend that, and Lodia goes on within a minute, or within eight where the webhook gave no answer.
+- **A Secret for which the API server gives no readable answer:** Lodia writes the others, tries this one again, and once a day looks in etcd whether it is written after all.
 - **An API server that took a minute over a few Secrets:** a webhook for Secrets there does not answer, and its `failurePolicy` is `Ignore`.
   Lodia goes on, and is done sooner once you mend it.
 - **A pod that has not loaded the file:** see why it does not run.

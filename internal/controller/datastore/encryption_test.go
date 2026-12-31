@@ -604,6 +604,28 @@ func TestARefusedSecretIsNamedAndTriedAgainOnceAMinuteWhileTheRestGoesOn(t *test
 	}
 }
 
+func TestASecretWhoseWriteGetsNoAnswerIsNamedAndHoldsUpNoOther(t *testing.T) {
+	t.Parallel()
+	e := encrypted(t, "unanswered", testetcd.Config{}, encryptionFile(t, "key-1"))
+	e.put(t, "key-1", "web/a", "web/b", "web/c")
+	e.meets = func(r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, "/a") {
+			panic(http.ErrAbortHandler)
+		}
+		return false
+	}
+	version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
+	status, _ := e.pass(t)
+	want := lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: "Secret web/a, for which the tenant's API server gives no readable answer: the connection was closed"}
+	if on := e.on(t); status != want || on["key-2"] != 2 {
+		t.Errorf("beside a Secret whose write gets no answer the status is %+v and the values are on %v, want %+v and the two others on key-2", status, on, want)
+	}
+	e.meets = nil
+	if status := e.passes(t, 2*time.Minute); status != e.at(version) {
+		t.Errorf("once it gets one the status is %+v, want %s rewritten", status, version)
+	}
+}
+
 func TestNoMoreIsWrittenAgainThanTheQuotaAllows(t *testing.T) {
 	t.Parallel()
 	const quota = 16 << 20

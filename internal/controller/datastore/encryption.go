@@ -429,10 +429,7 @@ func (r *EncryptionReconciler) rewrite(ctx context.Context, cp *lodiav1alpha1.Co
 			s.status.WaitsFor = "room in etcd, which is at nine tenths of its quota"
 			return nil
 		}
-		if value.why, err = write(ctx, tenant, value.key); err != nil {
-			return fmt.Errorf("write %s again: %w", value.named(), err)
-		}
-		if value.why != "" {
+		if value.why = write(ctx, tenant, value.key); value.why != "" {
 			refusals, s.refused, s.retry = refusals+1, append(s.refused, value), r.Clock.Now().Add(refusedAgain)
 		}
 		s.stale = s.stale[1:]
@@ -449,8 +446,8 @@ func (r *EncryptionReconciler) rewrite(ctx context.Context, cp *lodiav1alpha1.Co
 
 func (v staleValue) named() string { return "Secret " + strings.TrimPrefix(v.key, secretsPrefix) }
 
-// write says why the value stays as it is, and nothing where it is on the first key or gone. Its error is of a request without an answer.
-func write(ctx context.Context, tenant *tenantclient.Client, key string) (string, error) {
+// write says why the value may still be as it was, and nothing where it is on the first key or gone.
+func write(ctx context.Context, tenant *tenantclient.Client, key string) string {
 	namespace, name, _ := strings.Cut(strings.TrimPrefix(key, secretsPrefix), "/")
 	ctx, cancel := context.WithTimeout(ctx, rewriteTimeout)
 	defer cancel()
@@ -458,14 +455,14 @@ func write(ctx context.Context, tenant *tenantclient.Client, key string) (string
 	var answered apierrors.APIStatus
 	switch {
 	case err == nil:
-		return "", nil
+		return ""
 	case !errors.As(err, &answered):
-		return "", err
+		return "for which the tenant's API server gives no readable answer: " + apistatus.Why(err)
 	case answered.Status().Message == apierrors.NewNotFound(corev1.Resource("secrets"), name).Error():
-		return "", nil
+		return ""
 	// The Secret stays: up to 1.36 the API server looks for the Namespace first, and later where a webhook or a policy selects namespaces.
 	case answered.Status().Message == apierrors.NewNotFound(corev1.Resource("namespaces"), namespace).Error():
-		return "whose Namespace is gone: delete the Secret or create the Namespace again", nil
+		return "whose Namespace is gone: delete the Secret or create the Namespace again"
 	}
-	return "which " + tenantclient.Refused(apistatus.OfSecret(err)), nil
+	return "which " + tenantclient.Refused(apistatus.OfSecret(err))
 }

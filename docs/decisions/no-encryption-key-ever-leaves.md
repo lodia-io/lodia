@@ -57,7 +57,7 @@ A `Backup` takes its keys only from a file that a look has found complete.
 
 - The newest copy of the Secret opens every snapshot of the cluster, also for a thief.
 - With a grace of 0, a management cluster back from a copy of before loses what the new key wrote, unless a pod or the owner still has the file.
-- One Secret that a webhook refuses holds a rotation open.
+- One Secret that cannot be written again holds a rotation open.
   The next one starts once the first object is deleted and its key writes.
 - Each Secret written again takes room in etcd until the next compaction, so Lodia stops at nine tenths of the quota.
   Large Secrets can still fill an etcd whose free pages are scattered, and [that is mended](free-a-full-etcd.md).
