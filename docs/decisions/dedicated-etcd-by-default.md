@@ -27,7 +27,7 @@ Decided 2026-10-24.
 - A volume has at least three times the quota.
   Defragmentation writes a copy of the database beside it ([backend.go](https://github.com/etcd-io/etcd/blob/v3.5.27/server/mvcc/backend/backend.go#L482-L500)).
   The sidecar writes each full snapshot there ([etcdutil.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/etcdutil/etcdutil.go#L307-L330)), and what it uploads of it, compressed ([utils.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/snapstore/utils.go#L259-L278)).
-  etcd-druid [asks for as much](https://github.com/gardener/etcd-druid/blob/v0.40.1/docs/usage/validating-etcd-clusters.md#field-validations).
+  Where backups are on, etcd-druid [asks for more than that](https://github.com/gardener/etcd-druid/blob/v0.40.1/docs/usage/validating-etcd-clusters.md#field-validations).
 
 ## Rejected
 

@@ -352,7 +352,7 @@ func ask(voters []*voter, step func(*voter) error) ([]*voter, error) {
 	return did, nil
 }
 
-// memberStatus fails for a member that names no leader: that one is cut off from the others.
+// memberStatus fails for a member that names no leader: that one is cut off, and still lists an alarm that the others have lifted.
 func memberStatus(ctx context.Context, c *clientv3.Client, url string) (status *clientv3.StatusResponse, err error) {
 	if err := request(ctx, func(ctx context.Context) (err error) {
 		status, err = c.Status(ctx, url)
