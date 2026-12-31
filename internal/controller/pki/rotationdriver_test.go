@@ -457,20 +457,23 @@ func (r withoutPolicy) Get(ctx context.Context, key client.ObjectKey, obj client
 	return r.Reader.Get(ctx, key, obj, opts...)
 }
 
-func TestPolicyNotEnforcedRefusesAnObjectThatWaitsAndLeavesTheOneUnderWay(t *testing.T) {
+func TestPolicyNotEnforcedRefusesNoObjectThatHasBeenToldItsTurnUnlessItsSpecChanged(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "driver-policy")
 	under := newRotation(t, cp, "under-way", 0)
 	begun(t, r, clock, cp, under)
-	o := newRotation(t, cp, "rotate", 0)
+	told, changed := newRotation(t, cp, "told", 0), newRotation(t, cp, "changed", 3600, revoking)
 	pass(t, r, clock, cp)
-	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
+	expectRotation(t, told, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
+	expectRotation(t, changed, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
 	r.Reader = withoutPolicy{Reader: apiReader}
+	lowerGrace(t, changed, 60)
 	pass(t, r, clock, cp)
-	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPolicyNotEnforced); !strings.Contains(message, "the ValidatingAdmissionPolicy does not exist") {
+	expectRotation(t, told, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
+	expectRotation(t, under, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
+	if message := readyMessage(t, changed, metav1.ConditionFalse, lodiav1alpha1.ReasonPolicyNotEnforced); !strings.Contains(message, "the ValidatingAdmissionPolicy does not exist") {
 		t.Errorf("PolicyNotEnforced says %q", message)
 	}
-	expectMarked(t, o)
-	expectRotation(t, under, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
+	expectMarked(t, changed)
 }
 
 func TestACandidateThatWaitedAcrossAPolicyCreatedAgainIsOnePKICannotTellWasChecked(t *testing.T) {
