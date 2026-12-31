@@ -255,19 +255,10 @@ func (t *tenant) wakeAt(at time.Time) {
 
 // notAfter is the earliest end of a certificate that a Secret holds for itself.
 // The CA bundles do not count, since they keep what was replaced.
+// An older generation of etcd's does: it goes only once no member can run it.
 func (t *tenant) notAfter() *metav1.Time {
-	// No member runs an older generation once the roll has ended.
-	newest := 0
-	for name := range t.existing {
-		if g, ok := contract.ParseEtcdCertificateSecretName(t.cp.Name, name); ok && g > newest && t.etcdComplete(g) {
-			newest = g
-		}
-	}
 	var earliest *metav1.Time
-	for name, s := range t.existing {
-		if g, ok := contract.ParseEtcdCertificateSecretName(t.cp.Name, name); ok && g != newest {
-			continue
-		}
+	for _, s := range t.existing {
 		if c := ownCertificate(s.Data); c != nil && (earliest == nil || c.NotAfter.Before(earliest.Time)) {
 			earliest = &metav1.Time{Time: c.NotAfter}
 		}

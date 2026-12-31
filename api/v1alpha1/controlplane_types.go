@@ -872,7 +872,7 @@ type ControlPlaneStatus struct {
 	Endpoint EndpointStatus `json:"endpoint,omitzero"`
 
 	// certificatesNotAfter is the earliest expiry among the certificates that Lodia keeps in Secrets for this ControlPlane, its CAs among them.
-	// It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the link behind a certificate, a kubelet signer that does not sign yet, and a previous etcd generation.
+	// It counts each Secret's own certificate, an older one of etcd's until every member runs the newest, and leaves out the replaced certificates in the CA bundles, the link behind a certificate, and a kubelet signer that does not sign yet.
 	// +optional
 	CertificatesNotAfter *metav1.Time `json:"certificatesNotAfter,omitempty"`
 
