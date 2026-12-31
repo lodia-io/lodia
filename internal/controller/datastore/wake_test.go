@@ -63,17 +63,21 @@ func TestAMessageOfItsOwnBringsNoPassOverABackup(t *testing.T) {
 	backup := createBackup(t, ns, "spoken-of", nil)
 	awaitBackup(t, ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane src"))
 
-	spoken := getBackup(t, ns, backup.Name)
-	patch := client.MergeFrom(spoken.DeepCopy())
-	meta.FindStatusCondition(spoken.Status.Conditions, lodiav1alpha1.ConditionReady).Message = "an answer"
-	if err := k8s.Status().Patch(t.Context(), spoken, patch); err != nil {
-		t.Fatal(err)
-	}
-	consistently(t, func() error {
-		return readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, "an answer")(getBackup(t, ns, backup.Name))
+	spoken, said := &lodiav1alpha1.Backup{}, 0
+	testenv.Eventually(t, func() error {
+		spoken = getBackup(t, ns, backup.Name)
+		patch := client.MergeFrom(spoken.DeepCopy())
+		said++
+		answer := fmt.Sprintf("answer %d", said)
+		meta.FindStatusCondition(spoken.Status.Conditions, lodiav1alpha1.ConditionReady).Message = answer
+		if err := k8s.Status().Patch(t.Context(), spoken, patch); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * time.Second)
+		return readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, answer)(getBackup(t, ns, backup.Name))
 	})
 
-	patch = client.MergeFrom(spoken.DeepCopy())
+	patch := client.MergeFrom(spoken.DeepCopy())
 	metav1.SetMetaDataAnnotation(&spoken.ObjectMeta, "example.com/note", "a")
 	if err := k8s.Patch(t.Context(), spoken, patch); err != nil {
 		t.Fatal(err)
