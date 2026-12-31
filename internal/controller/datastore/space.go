@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"sync"
 	"time"
@@ -96,8 +97,9 @@ type recovery struct {
 
 // seen is what the looks at a full etcd leave for the next one.
 type seen struct {
-	// loaded are the members whose files have been read into memory, by URL.
+	// loaded are the members that have had their time to read their files into memory, by URL, and took is how long a quorum was at it.
 	loaded []string
+	took   time.Duration
 	// After a defragmentation that failed the next one waits until this time, or until less than below is in use.
 	until time.Time
 	below int64
@@ -237,7 +239,8 @@ func (r *SpaceReconciler) free(ctx context.Context, etcd *etcddruid.Store, last 
 		if err := shed(ctx, c, answered); err != nil {
 			return true, err
 		}
-		load(ctx, c, cold)
+		read := len(answered) - len(cold)
+		last.took = load(ctx, c, cold, len(voters)/2+1-read, last.took)
 		for _, v := range cold {
 			last.loaded = append(last.loaded, v.url)
 		}
@@ -382,22 +385,43 @@ func shed(ctx context.Context, c *clientv3.Client, members []*voter) error {
 
 // load has the members read their files into memory by a snapshot that nobody keeps, which the disk gives in one piece.
 // etcd itself reads one page of 4 KiB after another (bbolt@v1.3.12 bolt_unix.go#L60-L65).
-// A member that fails is only slower.
+// A member that has not read its file is only slower, and its disk may hang.
+// So once missing of them have, which makes a quorum, the others get until twice the time that this took.
 // @todo: drop it once something in the member's pod can read the file (todo.md).
-func load(ctx context.Context, c *clientv3.Client, members []*voter) {
+func load(ctx context.Context, c *clientv3.Client, members []*voter, missing int, took time.Duration) time.Duration {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	began := time.Now()
+	quorate := func() {
+		took = max(took, time.Since(began))
+		time.AfterFunc(2*took-time.Since(began), cancel)
+	}
+	if missing <= 0 {
+		quorate()
+	}
 	var reading sync.WaitGroup
+	var mu sync.Mutex
 	for _, v := range members {
 		reading.Go(func() {
-			_ = work(ctx, c, v.url, func(ctx context.Context, conn *grpc.ClientConn) error {
+			err := work(ctx, c, v.url, func(ctx context.Context, conn *grpc.ClientConn) error {
 				file, err := etcdserverpb.NewMaintenanceClient(conn).Snapshot(ctx, &etcdserverpb.SnapshotRequest{})
 				for err == nil {
 					_, err = file.Recv()
 				}
 				return err
 			})
+			if !errors.Is(err, io.EOF) {
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if missing--; missing == 0 {
+				quorate()
+			}
 		})
 	}
 	reading.Wait()
+	return took
 }
 
 // compact returns once the member itself has removed what lies under revision.

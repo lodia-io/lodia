@@ -397,6 +397,7 @@ type fakeMember struct {
 	revision, writes, compactTo int64
 	size, used, objects         int64
 	status, applies             error
+	snapshot                    func(context.Context) error
 	compact, defragment         func(context.Context) error
 	server                      *grpc.Server
 
@@ -455,7 +456,7 @@ func (m *fakeMember) Defragment(ctx context.Context, _ *etcdserverpb.DefragmentR
 }
 
 func (m *fakeMember) Snapshot(_ *etcdserverpb.SnapshotRequest, stream etcdserverpb.Maintenance_SnapshotServer) error {
-	if err := lasting(stream.Context()); err != nil {
+	if err := m.works(stream.Context(), m.snapshot); err != nil {
 		return err
 	}
 	m.mu.Lock()
@@ -789,6 +790,12 @@ func TestTheFilesAreReadIntoMemoryOnceAndAgainWhereACompactionWasHeldUp(t *testi
 			return nil
 		}
 	})
+	for _, m := range members[:2] {
+		m.snapshot = func(context.Context) error {
+			time.Sleep(time.Second)
+			return nil
+		}
+	}
 	last := members[2]
 	last.status = rpctypes.ErrGRPCCorrupt
 	reads := last.compact
@@ -841,6 +848,52 @@ func TestTheFilesAreReadIntoMemoryOnceAndAgainWhereACompactionWasHeldUp(t *testi
 		if compacted != newest {
 			t.Errorf("%s the members have compacted to revision %d, want %d, the newest after the reading", step.when, compacted, newest)
 		}
+	}
+}
+
+func TestAQuorumThatHasReadItsFilesWaitsForAThirdMemberAsLongAgain(t *testing.T) {
+	t.Parallel()
+	takes := func(least time.Duration) func(context.Context) error {
+		return func(context.Context) error {
+			time.Sleep(least)
+			return nil
+		}
+	}
+	for name, row := range map[string]struct {
+		reads func(context.Context) error
+		want  int
+	}{
+		"is-a-little-slower": {takes(600 * time.Millisecond), 1},
+		"fails":              {func(context.Context) error { return errors.New("input/output error") }, 0},
+		"hangs": {func(ctx context.Context) error {
+			<-ctx.Done()
+			return ctx.Err()
+		}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			members := atQuota(func(m *fakeMember) { m.used, m.snapshot = spaceQuota, takes(500*time.Millisecond) })
+			third := members[2]
+			third.snapshot = row.reads
+			if name == "hangs" {
+				third.compact = func(context.Context) error { return rpctypes.ErrGRPCTimeout }
+			}
+			f := fakes(t, "third-"+name, members...)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			defer time.AfterFunc(20*time.Second, cancel).Stop()
+			for _, used := range []int64{spaceQuota, 0} {
+				for _, m := range members {
+					m.locked(func() { m.used = used })
+				}
+				if _, err := f.r.Reconcile(ctx, ctrl.Request{NamespacedName: f.key}); err != nil || ctx.Err() != nil {
+					t.Fatalf("a pass whose third member's reading %s returned %v, and was cut off: %v, want it to end by itself", name, err, ctx.Err())
+				}
+			}
+			if _, disarmed := members[0].did(); !disarmed || third.reads != row.want {
+				t.Errorf("beside a third member whose reading %s the alarm was lifted: %t, and that one has read its file %d times, want true and %d", name, disarmed, third.reads, row.want)
+			}
+		})
 	}
 }
 
