@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/encryptionkeys"
 )
 
 func pageCommands(t *testing.T, cp *lodiav1alpha1.ControlPlane, page, heading string) string {
@@ -50,6 +51,11 @@ func shellFolder(t *testing.T) (dir string, run func(script string)) {
 	}
 }
 
+func dailyCopy(t *testing.T, cp *lodiav1alpha1.ControlPlane, timeout string) string {
+	t.Helper()
+	return strings.Replace(pageCommands(t, cp, "operate/ca-keys.md", "Copy them"), "--timeout=1m", "--timeout="+timeout, 1)
+}
+
 func TestTheDailyCopyIsMadeOfAPausedTenant(t *testing.T) {
 	t.Parallel()
 	cp := controlPlane(t, "daily-copy")
@@ -61,9 +67,50 @@ func TestTheDailyCopyIsMadeOfAPausedTenant(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir, run := shellFolder(t)
-	run(strings.Replace(pageCommands(t, cp, "operate/ca-keys.md", "Copy them"), "--timeout=1m", "--timeout=10s", 1))
+	run(dailyCopy(t, cp, "10s"))
 	if _, err := os.Stat(filepath.Join(dir, string(cp.UID), encryptionConfig+".yaml")); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestAnOlderFileOfEncryptionKeysTakesThePlaceOfNoCopy(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		changes func(t *testing.T, e encryptionRotation)
+	}{
+		{"a new key", func(t *testing.T, e encryptionRotation) { newRotation(t, e.cp, "rotate", 0, ofEncryptionKey) }},
+		{"identity", func(t *testing.T, e encryptionRotation) { encryptWith(t, e.cp, encryptionkeys.Identity) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := encryptionTenant(t, "copy-older-"+strings.ReplaceAll(c.name, " ", "-"))
+			e.pass(t)
+			older := secretOf(t, e.cp, encryptionConfig).Data
+			dir, run := shellFolder(t)
+			copied := func() []byte {
+				t.Helper()
+				run(dailyCopy(t, e.cp, "10s"))
+				content, err := os.ReadFile(filepath.Join(dir, string(e.cp.UID), encryptionConfig+".yaml"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				s := corev1.Secret{}
+				if err := yaml.Unmarshal(content, &s); err != nil {
+					t.Fatal(err)
+				}
+				return s.Data[lodiav1alpha1.EncryptionConfigKey]
+			}
+			copied()
+			c.changes(t, e)
+			e.pass(t)
+			newer := secretOf(t, e.cp, encryptionConfig).Data[lodiav1alpha1.EncryptionConfigKey]
+			if !bytes.Equal(copied(), newer) {
+				t.Fatal("the daily copy is not the newer file")
+			}
+			updateSecret(t, e.cp, encryptionConfig, func(s *corev1.Secret) { s.Data = older })
+			if !bytes.Equal(copied(), newer) {
+				t.Error("once the management cluster is back from a copy of before, the daily copy is the older file, and what the newer one wrote cannot be read")
+			}
+		})
 	}
 }
 

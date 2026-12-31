@@ -16,18 +16,25 @@ So never delete them, and keep a copy somewhere else.
 umask 077
 cluster=prod-eu
 uid=$(kubectl -n team-a get controlplane "$cluster" -o jsonpath='{.metadata.uid}')
+keys() { sed -n 's/^  encryption-config.yaml: //p' | base64 -d | grep -oE 'name: key-[0-9]+|identity: \{\}'; }
 kubectl -n team-a wait controlplane/"$cluster" --timeout=1m \
   --for=jsonpath='{.status.conditions[?(@.type=="CertificatesReady")].status}'=True &&
 mkdir -p "$uid" &&
 for s in cakey-cluster cakey-client cakey-front-proxy cakey-etcd cakey-tunnel \
   cakey-kubeconfig-requests kubelet-signer sa-keys encryption-config; do
+  copy=$uid/$cluster-$s.yaml
   yaml=$(kubectl -n team-a get secret "$cluster-$s" -o yaml --ignore-not-found)
-  if [ -n "$yaml" ]; then printf '%s\n' "$yaml" > "$uid/$cluster-$s.yaml"; else echo "not copied: $cluster-$s"; fi
+  new=$(printf '%s\n' "$yaml" | keys || true)
+  if [ -z "$yaml" ]; then echo "not copied: $cluster-$s"
+  elif [ -f "$copy" ] && keys < "$copy" | grep -vxF "${new:-none}" > /dev/null; then
+    echo "not copied: $cluster-$s lacks a key that its copy has"
+  else printf '%s\n' "$yaml" > "$copy"; fi
 done
 ```
 
 While a key is lost or damaged, nothing is copied, so the last good copy stays.
 A Secret that you may not read keeps its last copy, too, and the loop names it.
+So does a file of encryption keys that lacks a key of its copy: it is an older one, as after the management cluster came back from a copy.
 `cakey-tunnel` exists only behind a Gateway.
 
 The folder is the cluster's UID: another cluster of the same name, in another namespace or made later, gets one of its own.
