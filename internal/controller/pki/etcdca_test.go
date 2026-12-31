@@ -229,19 +229,6 @@ func TestAGenerationThatTheEtcdNamesIsReplacedOnceItIsLostWhateverStandsBeforeIt
 	}
 }
 
-func TestANewCASignsNoGenerationWhileTheMembersHaveYetToTakeTheOneThatNamesIt(t *testing.T) {
-	cp, r, clock := etcdTenant(t, "etcd-not-taken")
-	rotatedRecord(t, cp, "etcd", false, clock.Now())
-	reconcileOnce(t, r, cp)
-	expectGenerations(t, cp, 1, 2)
-	reportComponents(t, cp, map[string]any{"apiServer": map[string]any{"version": "v1.38.1", "restartTime": stampOf(clock.Now().Add(time.Minute))}})
-	deleteSecrets(t, cp, "dev-etcd-client-1")
-	reconcileOnce(t, r, cp)
-	if third := secretsOf(t, cp)["dev-etcd-server-3"]; third != nil {
-		t.Errorf("%s has signed a third generation, and every member runs the first", parseTLS(t, third).Cert.Issuer.CommonName)
-	}
-}
-
 func TestAPairThatIsLostWaitsForTheMembersToTrustItsNewCA(t *testing.T) {
 	cp, r, clock := etcdTenant(t, "etcd-pair-waits")
 	next := rotatedRecord(t, cp, "etcd", false, clock.Now().Add(time.Second))

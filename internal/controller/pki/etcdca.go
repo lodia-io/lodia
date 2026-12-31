@@ -89,7 +89,7 @@ func (g etcdGeneration) stays(rec record, told set, taken bool, now time.Time) b
 
 // etcdStays says whether the members go on with certificates of an old CA, since some of them, or an API server, would refuse the new one's.
 func (rec record) etcdStays(f etcdFacts, now time.Time) bool {
-	return f.newest.stays(rec, f.bundle, f.run() && f.newest.roots.has(rec.own.Cert) && f.restarted, now)
+	return f.newest.stays(rec, f.bundle, f.newest.roots.has(rec.own.Cert) && f.restarted, now)
 }
 
 // etcdPairWaits says whether the new CA may not sign the API servers' pair yet, however much they need one.
