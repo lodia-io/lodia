@@ -849,6 +849,16 @@ func TestTheOldClusterCALeavesNextWhileTheWriteOfTheBundleIsOwed(t *testing.T) {
 	}
 }
 
+func TestBeforeTheFirstEtcdANewClusterCASaysNothingOfALostKey(t *testing.T) {
+	cp, r, _ := clusterTenant(t, "cluster-first-owed")
+	o := newRotation(t, cp, "rotate", 0, ofClusterCA)
+	r.Client = failingApply{Client: controller, secret: "dev-ca-bundle"}
+	answer(t, r, freshControlPlane(t, cp), pki.Seen{Secrets: labelledSecrets(t, cp), NoEtcdYet: true}, &pki.Memory{})
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != "the old cluster CA leaves dev-ca-bundle next" {
+		t.Errorf("Completing says %q, want the bundle's write still owed", message)
+	}
+}
+
 func TestARotationOfTheClusterCAGoesOnWhileTheClientCAIsLost(t *testing.T) {
 	cp, r, clock := clusterTenant(t, "cluster-client-lost")
 	deleteSecrets(t, cp, "dev-cakey-client")

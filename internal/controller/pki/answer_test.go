@@ -489,6 +489,13 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 			return sinceOn(t, secretOf(t, k.cp, "dev-encryption-config")).Add(time.Hour)
 		}},
 		{"the beginning of a lost cluster CA's grace", clusterKeyLost},
+		{"the end of a certificate of a lost internal CA", func(t *testing.T, k *remembered) time.Time {
+			reissue(t, k.cp, secretOf(t, k.cp, "dev-cakey-front-proxy"), "dev-front-proxy-client", k.clock.Now(), 2*time.Hour, func(*certs.Profile) {})
+			deleteSecrets(t, k.cp, "dev-cakey-front-proxy")
+			newRotation(t, k.cp, "rotate", 0, ofInternalCAs, replacing)
+			k.settle(t)
+			return parseTLS(t, secretOf(t, k.cp, "dev-front-proxy-client")).Cert.NotAfter
+		}},
 		{"the end of a certificate of a lost cluster CA", func(t *testing.T, k *remembered) time.Time {
 			lost := secretOf(t, k.cp, "dev-cakey-cluster")
 			clusterKeyLost(t, k)

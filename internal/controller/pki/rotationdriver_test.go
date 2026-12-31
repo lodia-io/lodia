@@ -5,6 +5,7 @@ package pki_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -448,13 +449,27 @@ func restoredCopy(t *testing.T, o *lodiav1alpha1.CredentialRotation) *lodiav1alp
 
 type withoutPolicy struct {
 	client.Reader
+	fails error
 }
 
 func (r withoutPolicy) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	if key.Name == lodiav1alpha1.CredentialRotationPolicy {
-		return apierrors.NewNotFound(admissionregistrationv1.Resource("validatingadmissionpolicies"), key.Name)
+		return cmp.Or[error](r.fails, apierrors.NewNotFound(admissionregistrationv1.Resource("validatingadmissionpolicies"), key.Name))
 	}
 	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+func TestNoRotationBeginsWhileItsPolicyCannotBeRead(t *testing.T) {
+	cp, r, _ := rotatingTenant(t, "driver-policy-unread")
+	newRotation(t, cp, "rotate", 0)
+	before := readClientCAs(t, cp).ca
+	r.Reader = withoutPolicy{Reader: apiReader, fails: errors.New("the API server is down")}
+	if _, err := attempt(t, r, cp); err == nil {
+		t.Error("a run that could not read the policy ended without an error")
+	}
+	if !readClientCAs(t, cp).ca.Equal(before) {
+		t.Error("a rotation began although nobody could tell whether the policy had checked its object")
+	}
 }
 
 func TestPolicyNotEnforcedRefusesNoObjectThatHasBeenToldItsTurnUnlessItsSpecChanged(t *testing.T) {

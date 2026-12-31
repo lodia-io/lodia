@@ -364,6 +364,39 @@ func TestTheControllerManagerRestartsForNoClusterCAWhileItsSignerIsEmpty(t *test
 	}
 }
 
+func TestARotationNamesAControllerManagerThatRolledOutWithoutTheTenantsCopies(t *testing.T) {
+	enforceRotations(t)
+	cp, b := ran(t), operatorAt(k8s, revisionA)
+	clock := clocktesting.NewFakePassiveClock(time.Now())
+	b.PKI.PolicyGrace, b.PKI.Clock = 0, clock
+	buildertest.Decide(t, b, cp)
+	mustPass(t, b, cp)
+	rotation := rotate(t, cp, "cluster", lodiav1alpha1.RotationCredentialClusterCA)
+	named := func(after time.Duration) bool {
+		t.Helper()
+		clock.SetTime(clock.Now().Add(after))
+		mustPass(t, b, cp)
+		expectTold(t, rotation, lodiav1alpha1.ReasonCompleting)
+		return strings.Contains(meta.FindStatusCondition(rotation.Status.Conditions, lodiav1alpha1.ConditionReady).Message, "Deployment dev-kube-controller-manager has read an older one: delete its pods")
+	}
+	for range 4 {
+		mustPass(t, b, cp)
+		buildertest.RollOut(t, k8s, cp)
+		buildertest.Available(t, k8s, client.ObjectKey{Namespace: cp.Namespace, Name: cp.Name + "-" + lodiav1alpha1.ControllerManagerComponent}, func(s *appsv1.DeploymentStatus) {
+			s.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue, Reason: "NewReplicaSetAvailable", LastUpdateTime: metav1.NewTime(clock.Now())}}
+		})
+		mustPass(t, b, cp)
+		if named(time.Minute) {
+			t.Fatal("the object names the controller manager a minute after its rollout")
+		}
+		if named(2 * time.Minute) {
+			return
+		}
+		clock.SetTime(clock.Now().Add(20 * time.Minute))
+	}
+	t.Errorf("three minutes after the rollout the object says %+v, want the controller manager named", rotation.Status.Conditions)
+}
+
 func secretOf(t *testing.T, cp *lodiav1alpha1.ControlPlane, secret lodiav1alpha1.Secret) *corev1.Secret {
 	t.Helper()
 	s := &corev1.Secret{}
