@@ -111,7 +111,7 @@ func TestTheClusterCAsTimeFollowsTheTenantsOwnCopies(t *testing.T) {
 	publishRootCA(t, admin, first)
 	pass("before the controller manager has restarted for the bundle", first, time.Time{})
 	reportControllerManagerRolledFor(t, cp, stamp)
-	pass("once the tenant has the bundle everywhere", first, stamp)
+	pass("once cluster-info and the kube-root-ca.crt of kube-system hold the bundle", first, stamp)
 
 	second, next := addAClusterCA(t, cp, "cluster-ca@1")
 	pass("while the controller manager runs with the bundle before", first, stamp)
@@ -189,7 +189,7 @@ func TestAHeldTenantIsToldANewClusterCAAndNothingElse(t *testing.T) {
 			t.Errorf("the pass that brought the new cluster CA wrote %s, too", entry)
 		}
 	}
-	expectClusterCATime(t, cp, "once a held tenant has the bundle everywhere", next)
+	expectClusterCATime(t, cp, "once cluster-info and the kube-root-ca.crt of kube-system of a held tenant hold the bundle", next)
 }
 
 func TestAHeldTenantThatRefusesTheNewClusterCASaysSo(t *testing.T) {

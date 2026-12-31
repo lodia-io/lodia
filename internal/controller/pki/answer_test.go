@@ -156,11 +156,11 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 			reportComponents(t, cp, map[string]any{name: fields})
 		}
 	}
-	held := func(message string) func(*testing.T, *lodiav1alpha1.ControlPlane) {
+	condition := func(kind, reason, message string) func(*testing.T, *lodiav1alpha1.ControlPlane) {
 		return func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			t.Helper()
-			applyStatusAs(t, cp, "test/health", map[string]any{"conditions": []any{map[string]any{
-				"type": lodiav1alpha1.ConditionControllerManagerHeld, "status": "True", "reason": lodiav1alpha1.ReasonHeld, "message": message, "lastTransitionTime": "2026-01-01T00:00:00Z",
+			applyStatusAs(t, cp, "test/"+kind, map[string]any{"conditions": []any{map[string]any{
+				"type": kind, "status": "True", "reason": reason, "message": message, "lastTransitionTime": "2026-01-01T00:00:00Z",
 			}}})
 		}
 	}
@@ -255,8 +255,11 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 		{"the time that the API server restarted for", ofPlain, component("apiServer", map[string]any{"version": "v1.38.1", "restartTime": "2026-01-01T00:00:00Z"}), true},
 		{"the time that the controller manager restarted for", ofPlain, component("controllerManager", map[string]any{"restartTime": "2026-01-01T00:00:00Z"}), true},
 		{"the scheduler", ofPlain, status(map[string]any{"components": map[string]any{"scheduler": map[string]any{"desiredReplicas": 1, "readyReplicas": 1, "restartTime": "2026-01-01T00:00:00Z"}}}), false},
-		{"the hold of the controller manager", ofPlain, held("three nodes are silent"), true},
-		{"what that hold says", ofPlain, held("four nodes are silent"), false},
+		{"the hold of the controller manager", ofPlain, condition(lodiav1alpha1.ConditionControllerManagerHeld, lodiav1alpha1.ReasonHeld, "three nodes are silent"), true},
+		{"what that hold says", ofPlain, condition(lodiav1alpha1.ConditionControllerManagerHeld, lodiav1alpha1.ReasonHeld, "four nodes are silent"), false},
+		{"the addons", ofPlain, condition(lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ReasonApplied, ""), false},
+		{"a refusal of the addons", ofPlain, condition(lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ReasonRefused, "one webhook refuses them"), true},
+		{"what that refusal says", ofPlain, condition(lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ReasonRefused, "another webhook refuses them"), false},
 		{"the file of encryption keys that the API servers have", ofPlain, encryption(map[string]any{"loaded": "1"}), true},
 		{"the file of encryption keys that a Backup may copy", ofPlain, encryption(map[string]any{"loaded": "1", "complete": "1"}), false},
 		{"a label of the ControlPlane", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {

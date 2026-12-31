@@ -22,7 +22,7 @@ So Lodia never asks a node which CA it trusts.
 - **The old key put back meanwhile** heals it: the old CA signs again at once.
 - **Before the first `Etcd`** nobody trusts a CA yet, so a new one stands alone.
 
-The tenant has a CA once it is in `cluster-info`, which `kubeadm join` reads, and in `kube-root-ca.crt`, which pods read.
+The tenant has a CA once it is in `cluster-info`, which `kubeadm join` reads, and in the `kube-root-ca.crt` of `kube-system`, as pods read it.
 `cluster-info` gets it second, and Tenant then puts the bundle's time into `status.addons.clusterCATime`.
 It writes `cluster-info` also while a release waits, with the endpoint as it was.
 
@@ -48,6 +48,7 @@ It writes `cluster-info` also while a release waits, with the endpoint as it was
 
 ## Consequences
 
+- Lodia looks into no other namespace: where the tenant refuses the new `kube-root-ca.crt`, pods go on with the old CA, and nothing says so.
 - After a leak nobody is safe before the owner has replaced the nodes, and [the guide](../guides/rotate-cluster-ca.md) says how to find the rest.
 - A certificate carries four links, so the fifth rotation cuts off a node that followed none of the four before it.
 - While the controller manager is held, the rotation is not over: its messages say so.

@@ -328,10 +328,13 @@ func (t *tenant) clusterBehind() string {
 	if meta.IsStatusConditionTrue(t.cp.Status.Conditions, lodiav1alpha1.ConditionControllerManagerHeld) {
 		return "; its kube-root-ca.crt waits for the controller manager, which is held: ControllerManagerHeld of ControlPlane " + t.cp.Name + " says why"
 	}
+	if meta.FindStatusCondition(t.cp.Status.Conditions, lodiav1alpha1.ConditionAddonsApplied) != nil {
+		return "; AddonsApplied of ControlPlane " + t.cp.Name + " names an object that Lodia cannot write there, which may be why"
+	}
 	if restartedFor(manager, bundle) && !t.seen.RolledOut.IsZero() {
 		due := t.seen.RolledOut.Add(rootCAWithin)
 		if t.wakeAt(due); !t.now.Before(due) {
-			return "; if kube-root-ca.crt in the tenant's kube-system holds another bundle, Deployment " + t.cp.Name + "-" + lodiav1alpha1.ControllerManagerComponent + " has read an older one: delete its pods"
+			return "; if kube-root-ca.crt in the tenant's kube-system holds another bundle, Deployment " + t.cp.Name + "-" + lodiav1alpha1.ControllerManagerComponent + " has read an older one: delete its pods, or a webhook or a policy there refuses it, which its log names"
 		}
 	}
 	return t.says()

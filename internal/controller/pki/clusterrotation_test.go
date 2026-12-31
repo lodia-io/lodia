@@ -890,10 +890,16 @@ func TestARotationOfTheClusterCASaysWhatKeepsTheTenantFromTheBundle(t *testing.T
 		t.Errorf("a run right after the restart asks for the next in %s, want two minutes at most", again)
 	}
 	clock.SetTime(restarted.Add(2 * time.Minute))
-	says("two minutes after its restart", pki.Seen{RolledOut: restarted}, "; if kube-root-ca.crt in the tenant's kube-system holds another bundle, Deployment dev-kube-controller-manager has read an older one: delete its pods")
-	applyStatusAs(t, cp, "test/health", map[string]any{"conditions": []any{map[string]any{
-		"type": lodiav1alpha1.ConditionControllerManagerHeld, "status": "True", "reason": lodiav1alpha1.ReasonHeld, "message": "", "lastTransitionTime": stampOf(clock.Now()),
-	}}})
+	says("two minutes after its restart", pki.Seen{RolledOut: restarted}, "; if kube-root-ca.crt in the tenant's kube-system holds another bundle, Deployment dev-kube-controller-manager has read an older one: delete its pods, or a webhook or a policy there refuses it, which its log names")
+	condition := func(kind, reason string) {
+		t.Helper()
+		applyStatusAs(t, cp, "test/"+kind, map[string]any{"conditions": []any{map[string]any{
+			"type": kind, "status": "True", "reason": reason, "message": "", "lastTransitionTime": stampOf(clock.Now()),
+		}}})
+	}
+	condition(lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ReasonRefused)
+	says("while the tenant refuses an object", pki.Seen{RolledOut: restarted}, "; AddonsApplied of ControlPlane dev names an object that Lodia cannot write there, which may be why")
+	condition(lodiav1alpha1.ConditionControllerManagerHeld, lodiav1alpha1.ReasonHeld)
 	says("while the controller manager is held", pki.Seen{RolledOut: restarted}, "; its kube-root-ca.crt waits for the controller manager, which is held: ControllerManagerHeld of ControlPlane dev says why")
 	expectRotation(t, next, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
 }

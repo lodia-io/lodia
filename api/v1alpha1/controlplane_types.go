@@ -1036,8 +1036,9 @@ type AddonsStatus struct {
 	// +optional
 	TrustTime *metav1.Time `json:"trustTime,omitempty"`
 
-	// clusterCATime is the lodia.io/restart-time of the cluster CA bundle that the tenant has everywhere, in cluster-info of kube-public, which kubeadm join reads, and in kube-root-ca.crt, which every pod gets; a CredentialRotation of the cluster CA ends with it.
-	// The controller manager writes the second and reads the bundle only when it starts, so after a change the field follows once it has restarted.
+	// clusterCATime is the lodia.io/restart-time of the cluster CA bundle that the tenant has in cluster-info of kube-public, which kubeadm join reads, and in kube-root-ca.crt of kube-system; a CredentialRotation of the cluster CA ends with it.
+	// The controller manager writes the second into every namespace, where pods read it, and Lodia looks at that of kube-system alone.
+	// It reads the bundle only when it starts, so after a change the field follows once it has restarted.
 	// +optional
 	ClusterCATime *metav1.Time `json:"clusterCATime,omitempty"`
 
