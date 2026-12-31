@@ -13,7 +13,6 @@ import (
 	"net"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	clientv3 "go.etcd.io/etcd/client/v3"
@@ -85,10 +84,6 @@ type EncryptionReconciler struct {
 	Timeout time.Duration
 	// Dial is for tests.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
-	// Rewrites is how many tenants write their Secrets again at once.
-	Rewrites int32
-
-	rewrites atomic.Int32
 
 	mu    sync.Mutex
 	known map[types.NamespacedName]*fileState
@@ -402,11 +397,6 @@ func (r *EncryptionReconciler) look(ctx context.Context, c *clientv3.Client, sec
 // rewrite sends an empty patch for each value on the list: the API server writes what is not on its first key, though nothing changes
 // (k8s.io/apiserver@v0.37.4 pkg/storage/etcd3/store.go#L562).
 func (r *EncryptionReconciler) rewrite(ctx context.Context, cp *lodiav1alpha1.ControlPlane, c *clientv3.Client, most int64, s *fileState) error {
-	defer r.rewrites.Add(-1)
-	if r.rewrites.Add(1) > r.Rewrites {
-		s.status.WaitsFor = cmp.Or(s.status.WaitsFor, fmt.Sprintf("its turn, since Lodia writes the Secrets of %d ControlPlanes again at once", r.Rewrites))
-		return nil
-	}
 	kubeconfig, err := tenantclient.Kubeconfig(ctx, r.Secrets, r.Reader, cp)
 	if err != nil {
 		return err

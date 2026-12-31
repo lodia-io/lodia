@@ -135,7 +135,7 @@ func (e *encryptedTenant) begins(t *testing.T, name, endpoint string, quota int6
 		return c.List(ctx, list, opts...)
 	}})
 	e.r = &datastore.EncryptionReconciler{
-		Client: e.stored, Reader: live, Secrets: e.stored, Druid: newDruid(), Clock: e.clock, Timeout: 5 * time.Second, Rewrites: 5,
+		Client: e.stored, Reader: live, Secrets: e.stored, Druid: newDruid(), Clock: e.clock, Timeout: 5 * time.Second,
 		EtcdClient: func(ctx context.Context, store *etcddruid.Store) (*clientv3.Client, error) {
 			e.looks++
 			return dialURL(e.endpoint)(ctx, store)
@@ -378,7 +378,7 @@ func TestATenantAtRestIsAskedNothingButTheLookOfTheDay(t *testing.T) {
 		t.Fatalf("after five minutes the status is %+v and etcd was looked at %d times, want %+v and twice", status, e.looks, settled)
 	}
 	rests(3, 72*time.Hour, "the replica")
-	e.r = &datastore.EncryptionReconciler{Client: e.r.Client, Reader: e.r.Reader, Secrets: e.r.Secrets, Druid: e.r.Druid, EtcdClient: e.r.EtcdClient, Clock: e.clock, Timeout: e.r.Timeout, Dial: e.r.Dial, Rewrites: e.r.Rewrites}
+	e.r = &datastore.EncryptionReconciler{Client: e.r.Client, Reader: e.r.Reader, Secrets: e.r.Secrets, Druid: e.r.Druid, EtcdClient: e.r.EtcdClient, Clock: e.clock, Timeout: e.r.Timeout, Dial: e.r.Dial}
 	rests(2, 6*time.Minute, "another replica")
 	rests(1, 24*time.Hour, "that one")
 }
@@ -489,7 +489,7 @@ func TestAnotherVersionOfTheFileIsLookedAtByItsOwnEvent(t *testing.T) {
 	cp := formedControlPlane(t, ns, "watched")
 	runIn(t, ns, func(mgr ctrl.Manager) error {
 		return (&datastore.EncryptionReconciler{
-			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: mgr.GetAPIReader(), Druid: newDruid(), Clock: clock.RealClock{}, Timeout: 5 * time.Second, Rewrites: 5,
+			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: mgr.GetAPIReader(), Druid: newDruid(), Clock: clock.RealClock{}, Timeout: 5 * time.Second,
 			EtcdClient: dialURL(testetcd.Start(t, testetcd.Config{}).ClientURL),
 		}).SetupWithManager(mgr, 1)
 	})

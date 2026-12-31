@@ -9,21 +9,14 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	"github.com/go-logr/logr/funcr"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -148,7 +141,7 @@ func TestAnotherReplicaLooksOnceBeforeItsFiveMinutesAreOver(t *testing.T) {
 	e.put(t, "key-1", "web/a")
 	e.loads(t, encryptionFile(t, "key-2", "key-1"))
 	e.looks = 0
-	e.r = &datastore.EncryptionReconciler{Client: e.r.Client, Reader: e.r.Reader, Secrets: e.r.Secrets, Druid: e.r.Druid, EtcdClient: e.r.EtcdClient, Clock: e.clock, Timeout: e.r.Timeout, Dial: e.r.Dial, Rewrites: e.r.Rewrites}
+	e.r = &datastore.EncryptionReconciler{Client: e.r.Client, Reader: e.r.Reader, Secrets: e.r.Secrets, Druid: e.r.Druid, EtcdClient: e.r.EtcdClient, Clock: e.clock, Timeout: e.r.Timeout, Dial: e.r.Dial}
 	if e.passes(t, 4*time.Minute); e.looks != 1 {
 		t.Errorf("within four minutes another replica looks at etcd %d times, want once", e.looks)
 	}
@@ -279,92 +272,4 @@ func TestACauseThatComesBackAfterAGoodPassIsLoggedAgain(t *testing.T) {
 	if len(lines) != 2 {
 		t.Errorf("a cause that went and came back within eight minutes is logged as %q, want two lines", lines)
 	}
-}
-
-func (e *encryptedTenant) objects(t *testing.T) []client.Object {
-	t.Helper()
-	var all []client.Object
-	for _, list := range []client.ObjectList{&lodiav1alpha1.ControlPlaneList{}, &druidv1alpha1.EtcdList{}, &corev1.SecretList{}, &corev1.PodList{}} {
-		if err := e.stored.List(t.Context(), list); err != nil {
-			t.Fatal(err)
-		}
-		if err := meta.EachListItem(list, func(item runtime.Object) error {
-			obj := item.(client.Object)
-			obj.SetResourceVersion("")
-			all = append(all, obj)
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return all
-}
-
-func TestTenantsWhoseWebhookHangsLeaveWorkersForTheOthers(t *testing.T) {
-	t.Parallel()
-	const tenants = 10
-	var hanging atomic.Int32
-	release := make(chan struct{})
-	file := encryptionFile(t, "key-2", "key-1")
-	first := encrypted(t, "hangs-0", testetcd.Config{}, file)
-	first.meets = func(r *http.Request) bool {
-		if r.Method == http.MethodPatch {
-			hanging.Add(1)
-			<-release
-		}
-		return false
-	}
-	first.put(t, "key-1", "web/a")
-	objects, keys := first.objects(t), []types.NamespacedName{first.key}
-	kubeconfig := &corev1.Secret{}
-	if err := first.stored.Get(t.Context(), client.ObjectKey{Namespace: first.key.Namespace, Name: first.key.Name + "-lodia-kubeconfig"}, kubeconfig); err != nil {
-		t.Fatal(err)
-	}
-	for i := range tenants - 1 {
-		e := &encryptedTenant{}
-		e.begins(t, fmt.Sprintf("hangs-%d", i+1), first.endpoint, 0, file, kubeconfig.Data[lodiav1alpha1.KubeconfigKey], "")
-		objects, keys = append(objects, e.objects(t)...), append(keys, e.key)
-	}
-	stored := fake.NewClientBuilder().WithScheme(k8s.Scheme()).WithStatusSubresource(&lodiav1alpha1.ControlPlane{}).WithObjects(objects...).Build()
-	r := &datastore.EncryptionReconciler{Client: stored, Reader: stored, Secrets: stored, Druid: first.r.Druid, EtcdClient: dialURL(first.endpoint), Clock: first.clock, Timeout: first.r.Timeout, Dial: first.r.Dial, Rewrites: first.r.Rewrites}
-	pass := func(key types.NamespacedName) {
-		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
-			t.Errorf("a pass over %s returned %v", key, err)
-		}
-	}
-	for range 31 {
-		for _, key := range keys {
-			pass(key)
-		}
-		first.clock.Step(10 * time.Second)
-	}
-	var passes sync.WaitGroup
-	var over atomic.Int32
-	for _, key := range keys {
-		passes.Go(func() {
-			pass(key)
-			over.Add(1)
-		})
-	}
-	for until := time.Now().Add(5 * time.Second); hanging.Load()+over.Load() < tenants && time.Now().Before(until); {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if hanging.Load() == 0 || over.Load() == 0 {
-		t.Errorf("of %d passes over tenants whose webhook hangs %d hang and %d are over, want some of both", tenants, hanging.Load(), over.Load())
-	}
-	all := &lodiav1alpha1.ControlPlaneList{}
-	if err := stored.List(t.Context(), all); err != nil {
-		t.Fatal(err)
-	}
-	told := int32(0)
-	for _, cp := range all.Items {
-		if cp.Status.Encryption.WaitsFor == "its turn, since Lodia writes the Secrets of 5 ControlPlanes again at once" {
-			told++
-		}
-	}
-	if told != over.Load() {
-		t.Errorf("%d of the %d tenants that found no place say that they wait for their turn", told, over.Load())
-	}
-	close(release)
-	passes.Wait()
 }
