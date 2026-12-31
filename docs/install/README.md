@@ -104,7 +104,7 @@ spec:
 ```
 
 `storageClassName` names one of your StorageClasses; left out, the cluster's default one is used.
-The disk has to be at least twice etcd's quota, which is 4 GiB by default.
+The disk has to be at least three times etcd's quota, which is 4 GiB by default.
 Choose the size with care: a later change of `size` or `storageClassName` applies to new clusters only.
 A change of `etcd`, `placement` or `backup` restarts the etcd of every cluster on the class, each in its [maintenance window](../guides/upgrade-kubernetes.md#maintenance-windows).
 Only `region` and `secretRef` do not.

@@ -721,11 +721,11 @@ func TestTheCapNoteStaysWhileAClassEditWaits(t *testing.T) {
 	r := classTenant(t, ns, cp, cp)
 	editClass(t, cp, func(class *lodiav1alpha1.DatastoreClass) {
 		class.Spec.Storage.Size = resource.MustParse("40Gi")
-		class.Spec.Etcd = &lodiav1alpha1.EtcdSettings{QuotaBackendBytes: new(resource.MustParse("6Gi"))}
+		class.Spec.Etcd = &lodiav1alpha1.EtcdSettings{QuotaBackendBytes: new(resource.MustParse("8Gi"))}
 	})
 	grantClass(t, ns, cp, cp)
 	mustPass(t, r, ns, cp)
-	const capped = "DatastoreClass " + cp + "'s quota 6Gi is capped at 4Gi: it needs 12Gi of volume and Etcd " + cp + "-etcd's is 8Gi"
+	const capped = "DatastoreClass " + cp + "'s quota 8Gi is capped at 6Gi: it needs 16Gi of volume and Etcd " + cp + "-etcd's is 12Gi"
 	if message := readyMessage(t, ns, cp); !strings.HasSuffix(message, "; "+capped) {
 		t.Fatalf("a granted class whose quota is capped notes %q", message)
 	}

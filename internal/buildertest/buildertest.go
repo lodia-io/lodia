@@ -311,7 +311,7 @@ func applyEtcd(ctx context.Context, c client.WithWatch, cp *lodiav1alpha1.Contro
 	if err := c.Get(ctx, client.ObjectKey{Name: cp.Namespace}, namespace); err != nil {
 		return err
 	}
-	class := &lodiav1alpha1.DatastoreClass{Spec: lodiav1alpha1.DatastoreClassSpec{Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("8Gi")}}}
+	class := &lodiav1alpha1.DatastoreClass{Spec: lodiav1alpha1.DatastoreClassSpec{Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("12Gi")}}}
 	if len(classes) > 0 {
 		class = classes[0]
 	}

@@ -24,7 +24,10 @@ Decided 2026-10-24.
 - [Gardener](https://github.com/gardener/gardener/blob/v1.154.1/pkg/gardenlet/operation/botanist/etcd.go#L72-L81) and [HyperShift](https://github.com/openshift/hypershift/blob/v0.1.86/control-plane-operator/controllers/hostedcontrolplane/v2/assets/etcd/statefulset.yaml#L40-L41) run an etcd for each control plane, too.
 - Of the etcd operators that we compared, only etcd-druid takes snapshots on a schedule and [restores a lost member](https://github.com/gardener/etcd-druid/blob/v0.40.1/README.md#L16-L20) from them.
 - With its automatic reconcile on, a new etcd-druid would roll every etcd as soon as it starts ([types.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/api/config/v1alpha1/types.go#L131-L138)).
-- Defragmentation writes a copy of the database beside it ([backend.go](https://github.com/etcd-io/etcd/blob/v3.5.27/server/mvcc/backend/backend.go#L482-L500)), hence a volume of twice the quota.
+- A volume has at least three times the quota.
+  Defragmentation writes a copy of the database beside it ([backend.go](https://github.com/etcd-io/etcd/blob/v3.5.27/server/mvcc/backend/backend.go#L482-L500)).
+  The sidecar writes each full snapshot there ([etcdutil.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/etcdutil/etcdutil.go#L307-L330)), and what it uploads of it, compressed ([utils.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/snapstore/utils.go#L259-L278)).
+  etcd-druid [asks for as much](https://github.com/gardener/etcd-druid/blob/v0.40.1/docs/usage/validating-etcd-clusters.md#field-validations).
 
 ## Rejected
 

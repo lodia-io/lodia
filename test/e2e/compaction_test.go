@@ -48,7 +48,7 @@ func TestSnapshotCompaction(t *testing.T) {
 			create(ctx, t, k8s, &lodiav1alpha1.DatastoreClass{
 				ObjectMeta: metav1.ObjectMeta{Name: compactionClass},
 				Spec: lodiav1alpha1.DatastoreClassSpec{
-					Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("8Gi"), ReclaimPolicy: "Delete"},
+					Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("12Gi"), ReclaimPolicy: "Delete"},
 					Backup: lodiav1alpha1.EtcdBackup{
 						Store: lodiav1alpha1.BackupStore{
 							Provider: "S3", Bucket: s3Bucket, Prefix: "compaction", Endpoint: plainStore.endpoint(),

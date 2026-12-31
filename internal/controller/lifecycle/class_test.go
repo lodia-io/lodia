@@ -28,7 +28,7 @@ func datastoreClass(t *testing.T, c client.Client, name string) *lodiav1alpha1.D
 	class := &lodiav1alpha1.DatastoreClass{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: lodiav1alpha1.DatastoreClassSpec{
-			Storage:   lodiav1alpha1.EtcdStorage{Size: resource.MustParse("8Gi"), ReclaimPolicy: "Retain"},
+			Storage:   lodiav1alpha1.EtcdStorage{Size: resource.MustParse("12Gi"), ReclaimPolicy: "Retain"},
 			Placement: &lodiav1alpha1.Placement{PriorityClassName: name},
 		},
 	}
