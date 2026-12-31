@@ -2690,6 +2690,7 @@ spec:
               encryption:
                 description: encryption is how far the API servers and the Secrets
                   in etcd are with the file of encryption keys, Secret <ControlPlane>-encryption-config.
+                minProperties: 1
                 properties:
                   complete:
                     description: complete is the resourceVersion of Secret <ControlPlane>-encryption-config
