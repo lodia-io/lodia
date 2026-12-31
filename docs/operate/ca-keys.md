@@ -16,7 +16,8 @@ So never delete them, and keep a copy somewhere else.
 umask 077
 cluster=prod-eu
 uid=$(kubectl -n team-a get controlplane "$cluster" -o jsonpath='{.metadata.uid}')
-kubectl -n team-a wait controlplane/"$cluster" --for=condition=CertificatesReady --timeout=1m &&
+kubectl -n team-a wait controlplane/"$cluster" --timeout=1m \
+  --for=jsonpath='{.status.conditions[?(@.type=="CertificatesReady")].status}'=True &&
 mkdir -p "$uid" &&
 for s in cakey-cluster cakey-client cakey-front-proxy cakey-etcd cakey-tunnel \
   cakey-kubeconfig-requests kubelet-signer sa-keys encryption-config; do
