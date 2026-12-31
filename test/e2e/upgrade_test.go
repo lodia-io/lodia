@@ -257,7 +257,7 @@ func createStoreTenant(ctx context.Context, t *testing.T, k8s client.Client, key
 	create(ctx, t, k8s, &lodiav1alpha1.DatastoreClass{
 		ObjectMeta: metav1.ObjectMeta{Name: class},
 		Spec: lodiav1alpha1.DatastoreClassSpec{
-			Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("12Gi"), ReclaimPolicy: "Retain"},
+			Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("16Gi"), ReclaimPolicy: "Retain"},
 			Backup: lodiav1alpha1.EtcdBackup{
 				Store: lodiav1alpha1.BackupStore{
 					Provider: "S3", Bucket: s3Bucket, Prefix: "e2e", Endpoint: plainStore.endpoint(),

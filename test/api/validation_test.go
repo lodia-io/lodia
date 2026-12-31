@@ -2814,27 +2814,27 @@ func TestDatastoreClassValidation(t *testing.T) {
 	}
 }
 
-func TestStorageHoldsThreeTimesTheQuota(t *testing.T) {
+func TestStorageHoldsFourTimesTheQuota(t *testing.T) {
 	needsEnvtest(t)
-	const refused = "storage.size must be at least three times the etcd quota, etcd.quotaBackendBytes or 4Gi: a defragmentation and a full snapshot each write a copy of the database beside it"
+	const refused = "storage.size must be at least four times the etcd quota, etcd.quotaBackendBytes or 4Gi: a full snapshot writes two files as large as the database beside it and its log"
 	cases := []struct {
 		name string
 		size any
 		etcd map[string]any
 		want string
 	}{
-		{"12Gi without etcd", "12Gi", nil, ""},
-		{"11Gi without etcd", "11Gi", nil, refused},
-		{"12Gi with an empty etcd", "12Gi", map[string]any{}, ""},
-		{"11Gi with an empty etcd", "11Gi", map[string]any{}, refused},
-		{"4608Mi with 1.5Gi", "4608Mi", map[string]any{"quotaBackendBytes": "1.5Gi"}, ""},
-		{"4607Mi with 1.5Gi", "4607Mi", map[string]any{"quotaBackendBytes": "1.5Gi"}, refused},
-		{"12288Mi without etcd", "12288Mi", nil, ""},
-		{"24Gi with 8Gi", "24Gi", map[string]any{"quotaBackendBytes": "8Gi"}, ""},
-		{"12884901888 without etcd", int64(12884901888), nil, ""},
-		{"12884901887 without etcd", int64(12884901887), nil, refused},
-		{"3Gi with 1073741824", "3Gi", map[string]any{"quotaBackendBytes": int64(1073741824)}, ""},
-		{"3071Mi with 1073741824", "3071Mi", map[string]any{"quotaBackendBytes": int64(1073741824)}, refused},
+		{"16Gi without etcd", "16Gi", nil, ""},
+		{"15Gi without etcd", "15Gi", nil, refused},
+		{"16Gi with an empty etcd", "16Gi", map[string]any{}, ""},
+		{"15Gi with an empty etcd", "15Gi", map[string]any{}, refused},
+		{"6Gi with 1.5Gi", "6Gi", map[string]any{"quotaBackendBytes": "1.5Gi"}, ""},
+		{"6143Mi with 1.5Gi", "6143Mi", map[string]any{"quotaBackendBytes": "1.5Gi"}, refused},
+		{"16384Mi without etcd", "16384Mi", nil, ""},
+		{"32Gi with 8Gi", "32Gi", map[string]any{"quotaBackendBytes": "8Gi"}, ""},
+		{"17179869184 without etcd", int64(17179869184), nil, ""},
+		{"17179869183 without etcd", int64(17179869183), nil, refused},
+		{"4Gi with 1073741824", "4Gi", map[string]any{"quotaBackendBytes": int64(1073741824)}, ""},
+		{"4095Mi with 1073741824", "4095Mi", map[string]any{"quotaBackendBytes": int64(1073741824)}, refused},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

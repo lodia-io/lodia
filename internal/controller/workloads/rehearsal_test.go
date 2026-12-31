@@ -697,7 +697,7 @@ func TestTheCopysEtcdTakesTheTenantsEtcdFiguresWhenItsClassIsGone(t *testing.T) 
 	cp := readyForRehearsal(t, apart(t, namespace(t)), &lodiav1alpha1.DatastoreClass{
 		ObjectMeta: metav1.ObjectMeta{Name: "gone", UID: "c1a55000-0000-4000-8000-000000000001", Generation: 3},
 		Spec: lodiav1alpha1.DatastoreClassSpec{
-			Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("36Gi")},
+			Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("48Gi")},
 			Etcd: &lodiav1alpha1.EtcdSettings{
 				QuotaBackendBytes: new(resource.MustParse("12Gi")),
 				Resources:         &lodiav1alpha1.Resources{Requests: raised.Requests, Limits: raised.Limits},

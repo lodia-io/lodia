@@ -37,7 +37,7 @@ metadata:
     lodia.io/is-default-class: "true"
 spec:
   storage:
-    size: 12Gi
+    size: 16Gi
 ```
 
 ```sh

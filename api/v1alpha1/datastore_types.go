@@ -42,7 +42,7 @@ type DatastoreClassList struct {
 const DefaultQuotaBackendBytes = "4Gi"
 
 // DatastoreClassSpec describes a dedicated etcd. Members follow the ControlPlane: one, or three with high availability.
-// +kubebuilder:validation:XValidation:rule="!quantity(string(self.storage.size)).isLessThan((has(self.etcd) ? quantity(string(self.etcd.quotaBackendBytes)) : quantity('4Gi')).add(has(self.etcd) ? quantity(string(self.etcd.quotaBackendBytes)) : quantity('4Gi')).add(has(self.etcd) ? quantity(string(self.etcd.quotaBackendBytes)) : quantity('4Gi')))",message="storage.size must be at least three times the etcd quota, etcd.quotaBackendBytes or 4Gi: a defragmentation and a full snapshot each write a copy of the database beside it"
+// +kubebuilder:validation:XValidation:rule="[has(self.etcd) ? string(self.etcd.quotaBackendBytes) : '4Gi'].all(q, !quantity(string(self.storage.size)).isLessThan(quantity(q).add(quantity(q)).add(quantity(q)).add(quantity(q))))",message="storage.size must be at least four times the etcd quota, etcd.quotaBackendBytes or 4Gi: a full snapshot writes two files as large as the database beside it and its log"
 type DatastoreClassSpec struct {
 	// etcd configures the members.
 	// +optional

@@ -66,7 +66,7 @@ func TestDeletedTenantSnapshots(t *testing.T) {
 				create(ctx, t, k8s, &lodiav1alpha1.DatastoreClass{
 					ObjectMeta: metav1.ObjectMeta{Name: class},
 					Spec: lodiav1alpha1.DatastoreClassSpec{
-						Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("12Gi"), ReclaimPolicy: "Delete"},
+						Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("16Gi"), ReclaimPolicy: "Delete"},
 						Backup:  lodiav1alpha1.EtcdBackup{Store: store, DeltaSnapshotPeriodSeconds: new(int32(10))},
 					},
 				})
