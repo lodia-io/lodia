@@ -18,7 +18,7 @@ Age is no reason: a CA that Lodia does not renew lives for thirty years.
 | A kubeconfig from a `KubeconfigRequest` | `KubeconfigRequestCA` | every such kubeconfig of the cluster stops working |
 | The Secret `<cluster>-cakey-cluster`, or a certificate of that CA, such as `<cluster>-apiserver-serving` | `ClusterCA` | you [replace the nodes](rotate-cluster-ca.md) |
 | The Secret `<cluster>-cakey-etcd`, `-cakey-front-proxy` or `-cakey-tunnel`, or a certificate of theirs, such as `<cluster>-apiserver-etcd-client` | `InternalCAs` | [no node notices](rotate-internal-cas.md) |
-| The Secret `<cluster>-kubelet-signer`, or a node's certificate | `ClientCA` with `Revoke`, and behind a Gateway `InternalCAs`, too | every node has to [join again](#when-the-nodes-have-to-join-again) |
+| The Secret `<cluster>-kubelet-signer`, or a node's certificate | `ClientCA` with `Revoke`, and behind a Gateway `InternalCAs` after its end | every node has to [join again](#when-the-nodes-have-to-join-again) |
 
 The token of a component beside the cluster ends when you delete its `ComponentCredential`.
 [Its guide](access.md#for-a-component) also says what to do after a `ClusterAdmin` one leaked.

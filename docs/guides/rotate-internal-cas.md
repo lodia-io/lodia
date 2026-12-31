@@ -9,6 +9,7 @@ No node and no kubeconfig trusts one, so nobody has to join again.
 
 Rotate them when one of their keys or certificates has leaked, such as the Secret `<cluster>-cakey-etcd` or `<cluster>-apiserver-etcd-client`.
 Behind a Gateway do it after a machine was stolen, too, since every node has a certificate of the tunnel's.
+First [cut the machine off](rotate-credentials.md#when-the-nodes-have-to-join-again), or it gets the new certificate as well.
 When a key is lost, first try to [put its newest copy back](../runbooks/ca-key.md).
 
 One object replaces them all:

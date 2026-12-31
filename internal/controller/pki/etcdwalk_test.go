@@ -99,6 +99,7 @@ type etcdWalker struct {
 	patient bool
 	quiet   bool
 	blind   bool
+	unasked bool
 	runs    map[etcdRunKey]*etcdWrite
 }
 
@@ -387,7 +388,7 @@ func (w *etcdWalker) steps(s etcdWalk) []etcdStep {
 			to("gets its pair from the kubelet", etcdWalkAPIServer{a.Trust, a.File, s.Pair, a.Stale})
 		}
 	}
-	if len(out) == 0 && !s.Deleted && !s.Lost && (s.Untold || w.apart(s)) {
+	if len(out) == 0 && !s.Deleted && !s.Lost && (s.Untold || w.apart(s) || w.unasked && !s.runsNamed()) {
 		add("A PERSON deletes the members, all at once", func(t *etcdWalk) {
 			t.Deleted = true
 			for i := range t.Size {
@@ -561,6 +562,7 @@ func TestNoOrderOfEventsHasEtcdRefuseAMemberAnAPIServerOrLodia(t *testing.T) {
 		{"a way on, whatever is lost, away or has ended", "lnkbpgxa", 3, 4, false, true},
 		{"a way on, whatever is lost, away or has ended", "lnkbpgxat", 1, 4, false, true},
 		{"a way on where a certificate is lost", "lnkbpxat", 3, 4, false, true},
+		{"everything that can be lost, away or at its end", "lnkbpgxartw", 3, 4, false, true},
 	} {
 		t.Run(fmt.Sprintf("%s, %d members", c.name, c.size), func(t *testing.T) {
 			first := numberedLeaf{1}
@@ -569,7 +571,8 @@ func TestNoOrderOfEventsHasEtcdRefuseAMemberAnAPIServerOrLodia(t *testing.T) {
 			for k := range begin.API {
 				begin.API[k] = etcdWalkAPIServer{begin.Bundle, begin.Bundle, first, false}
 			}
-			w.t, w.patient, w.quiet, w.blind, w.runs = t, c.patient, c.quiet, strings.ContainsAny(c.kinds, "bBgys"), map[etcdRunKey]*etcdWrite{}
+			w.t, w.patient, w.quiet, w.runs = t, c.patient, c.quiet, map[etcdRunKey]*etcdWrite{}
+			w.blind, w.unasked = strings.ContainsAny(c.kinds, "bBgys"), strings.Contains(c.kinds, "w")
 			walk(t, begin, walkSpace[etcdWalk]{
 				steps:  w.steps,
 				events: func(s etcdWalk) []etcdStep { return w.events(s, c.kinds) },

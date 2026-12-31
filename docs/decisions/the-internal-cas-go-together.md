@@ -13,7 +13,7 @@ The object is `Completed` once all are over, and the next one starts after that.
 | CA | The old one leaves once | The rotation is over once |
 |---|---|---|
 | front proxy | the new certificate is written, or five minutes later without a link | every API server has restarted since, and [the tenant's copy](trust-ends-with-a-restart.md) follows |
-| etcd | every member and the API servers show certificates of the new one | every member runs without the old one, and every API server has restarted since |
+| etcd | every member and the API servers show certificates of the new one, and etcd may restart | every member runs without the old one, and every API server has restarted since |
 | tunnel | the nodes have had a certificate of the new one for five minutes | every API server has restarted since |
 
 **Without the old key** there is no link, so a new CA has to be known before it signs:
