@@ -363,14 +363,14 @@ func (c changedBeforeDelete) Delete(ctx context.Context, obj client.Object, opts
 func TestKeptGenerationsAreAdopted(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	r := newReconciler(9 * time.Second)
+	r, clock := hourlyReconciler()
 	cp := controlPlane(t, "pki-etcd-adopted")
 	reconcile(t, r, cp)
 	etcdRuns(t, cp, contract.EtcdMembers{Generation: 1, Ready: true})
 	server := parseTLS(t, secretsOf(t, cp)["dev-etcd-server-1"])
-	time.Sleep(time.Until(certs.RenewalTime(server.Cert)) + 500*time.Millisecond)
+	clock.SetTime(certs.RenewalTime(server.Cert).Add(time.Second))
 	reconcile(t, r, cp)
-	backdate(t, cp, time.Second)
+	backdate(t, cp, time.Hour)
 	reconcile(t, r, cp)
 	expectGenerations(t, cp, 1, 2)
 
