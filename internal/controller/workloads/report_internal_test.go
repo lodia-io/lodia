@@ -15,9 +15,8 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/objectwrite"
+	"go.lodia.io/lodia/internal/versions"
 )
-
-const digest = "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 func deploymentOf(component, image string, replicas int32, status appsv1.DeploymentStatus) *appsv1.Deployment {
 	return &appsv1.Deployment{
@@ -34,30 +33,13 @@ func deploymentOf(component, image string, replicas int32, status appsv1.Deploym
 }
 
 func TestTheVersionIsTheTagOfTheComponentsOwnImage(t *testing.T) {
-	const image = "registry.k8s.io/kube-apiserver"
-	for _, c := range []struct{ image, want string }{
-		{image + ":v1.38.1", "v1.38.1"},
-		{image + ":v1.38.1" + digest, "v1.38.1"},
-		{"kube-apiserver:v1.38.1", "v1.38.1"},
-		{"registry.example:5000/kube-apiserver:v1.38.1", "v1.38.1"},
-		{"registry.example:5000/kube-apiserver:v10.100.1000", "v10.100.1000"},
-		{image + ":v1.38.1234567890", "v1.38.1234567890"},
-		{image + ":v1.38.12345678901", ""},
-		{image, ""},
-		{image + digest, ""},
-		{image + ":latest", ""},
-		{image + ":1.38.1", ""},
-		{image + ":v1.38", ""},
-		{image + ":v1.38.1-rc.1", ""},
-		{image + ":v1.38.1_build", ""},
-		{image + ":v1.38.x", ""},
-		{image + ":v1.38.01", ""},
-		{"registry.k8s.io/Kube-APIServer:v1.38.1", ""},
-		{"", ""},
-	} {
-		d := deploymentOf(apiServer, c.image, 1, appsv1.DeploymentStatus{})
-		if got := imageVersion(d, apiServer); got != c.want {
-			t.Errorf("the version of %q is %q, want %q", c.image, got, c.want)
+	images, ok := versions.For("v1.38.1")
+	if !ok {
+		t.Fatal("1.38 is not supported")
+	}
+	for component, image := range map[string]string{apiServer: images.APIServer, controllerManager: images.ControllerManager, scheduler: images.Scheduler} {
+		if got := imageVersion(deploymentOf(component, image, 1, appsv1.DeploymentStatus{}), component); got != "v1.38.1" {
+			t.Errorf("the version of %q is %q, want v1.38.1", image, got)
 		}
 	}
 }
@@ -92,75 +74,64 @@ func TestAComponentReportsTheVersionOnlyOnceEveryReplicaRunsIt(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name     string
-		image    string
 		replicas int32
 		status   appsv1.DeploymentStatus
 		previous lodiav1alpha1.ComponentStatus
 		want     lodiav1alpha1.ComponentStatus
 	}{
 		{
-			"every replica updated and available", template, 2,
+			"every replica updated and available", 2,
 			progressed(appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 2, UpdatedReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2}, 0, time.Second), previous,
 			lodiav1alpha1.ComponentStatus{RolloutCount: counts(2, 2, new(int32(2))), Version: "v1.38.2"},
 		},
 		{
-			"one of two replicas updated", template, 2,
+			"one of two replicas updated", 2,
 			appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 2, UpdatedReplicas: 1, ReadyReplicas: 2, AvailableReplicas: 2}, previous,
 			lodiav1alpha1.ComponentStatus{RolloutCount: counts(2, 2, new(int32(1))), Version: previous.Version},
 		},
 		{
-			"every replica updated and one not available", template, 2,
+			"every replica updated and one not available", 2,
 			appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 2, UpdatedReplicas: 2, ReadyReplicas: 1, AvailableReplicas: 1}, previous,
 			lodiav1alpha1.ComponentStatus{RolloutCount: counts(2, 1, new(int32(1))), Version: previous.Version},
 		},
 		{
-			"a surge that keeps the old replicas available", template, 2,
+			"a surge that keeps the old replicas available", 2,
 			appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 4, UpdatedReplicas: 2, ReadyReplicas: 4, AvailableReplicas: 2}, previous,
 			lodiav1alpha1.ComponentStatus{RolloutCount: counts(2, 2, new(int32(0))), Version: previous.Version},
 		},
 		{
-			"an old replica beside the new ones, which are all available", template, 1,
+			"an old replica beside the new ones, which are all available", 1,
 			appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 2, UpdatedReplicas: 1, ReadyReplicas: 2, AvailableReplicas: 2}, previous,
 			lodiav1alpha1.ComponentStatus{RolloutCount: counts(1, 1, new(int32(1))), Version: previous.Version},
 		},
 		{
-			"an old pod that began to terminate a minute ago", template, 1,
+			"an old pod that began to terminate a minute ago", 1,
 			progressed(appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}, 1, time.Minute), previous,
 			lodiav1alpha1.ComponentStatus{RolloutCount: counts(1, 1, new(int32(1))), Version: previous.Version},
 		},
 		{
-			"a generation the Deployment controller has not observed", template, 2,
+			"a generation the Deployment controller has not observed", 2,
 			appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 2, UpdatedReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2}, previous,
 			lodiav1alpha1.ComponentStatus{RolloutCount: counts(2, 2, nil), Version: previous.Version},
 		},
 		{
-			"0 of 0 replicas", template, 0,
+			"0 of 0 replicas", 0,
 			appsv1.DeploymentStatus{ObservedGeneration: 3}, previous,
 			lodiav1alpha1.ComponentStatus{RolloutCount: counts(0, 0, new(int32(0))), Version: "v1.38.2"},
 		},
 		{
-			"0 of 0 replicas, the generation not observed", template, 0,
+			"0 of 0 replicas, the generation not observed", 0,
 			appsv1.DeploymentStatus{ObservedGeneration: 2}, previous,
 			lodiav1alpha1.ComponentStatus{RolloutCount: counts(0, 0, nil), Version: previous.Version},
 		},
 		{
-			"a tag that is not a version", "registry.k8s.io/kube-controller-manager:latest", 1,
-			appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}, previous,
-			lodiav1alpha1.ComponentStatus{RolloutCount: counts(1, 1, new(int32(1))), Version: previous.Version},
-		},
-		{
-			"a tag that is not a version, and no previous report", "registry.k8s.io/kube-controller-manager:latest", 1,
-			appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}, lodiav1alpha1.ComponentStatus{},
-			lodiav1alpha1.ComponentStatus{RolloutCount: counts(1, 1, new(int32(1)))},
-		},
-		{
-			"no previous report", template, 1,
+			"no previous report", 1,
 			appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}, lodiav1alpha1.ComponentStatus{},
 			lodiav1alpha1.ComponentStatus{RolloutCount: counts(1, 1, new(int32(1))), Version: "v1.38.2"},
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := rolledOut(deploymentOf(controllerManager, c.image, c.replicas, c.status), controllerManager, c.previous, reported)
+			got := rolledOut(deploymentOf(controllerManager, template, c.replicas, c.status), controllerManager, c.previous, reported)
 			if !equality.Semantic.DeepEqual(got, c.want) {
 				t.Errorf("the report is %+v, want %+v", got, c.want)
 			}

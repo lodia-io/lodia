@@ -186,6 +186,7 @@ type seen struct {
 	told     *lodiav1alpha1.MemberRestoreStatus
 	etcd     *datastore.Look
 	rollouts map[string]workloads.Rollout
+	issuers  pki.Issuers
 	secrets  []metav1.PartialObjectMetadata
 }
 
@@ -215,6 +216,9 @@ func (r *Reconciler) look(ctx context.Context, record *lodiav1alpha1.ControlPlan
 		return nil, nil, err
 	}
 	out.rollouts = withEtcd(rollouts, out.etcd.Rollout())
+	if out.issuers, err = r.Parts.Issuers(ctx, record); err != nil {
+		return nil, nil, err
+	}
 	secrets := &metav1.PartialObjectMetadataList{}
 	secrets.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("SecretList"))
 	if err := r.List(ctx, secrets, client.InNamespace(record.Namespace), client.MatchingLabels{lodiav1alpha1.ControlPlaneLabel: record.Name}); err != nil {
@@ -281,7 +285,7 @@ func (r *Reconciler) act(ctx context.Context, record *lodiav1alpha1.ControlPlane
 	within(ctx, partTimeout, func(ctx context.Context) {
 		out.exposed = r.Parts.Expose(ctx, record, out.writes, &t.workloads)
 	})
-	before := pki.Seen{Secrets: seen.secrets, NoEtcdYet: !seen.etcd.HadEtcd(record), Etcd: r.Datastore.Members(record, seen.etcd), RolledOut: seen.rollouts[lodiav1alpha1.ControllerManagerComponent].ProgressTime}
+	before := pki.Seen{Secrets: seen.secrets, NoEtcdYet: !seen.etcd.HadEtcd(record), Etcd: r.Datastore.Members(record, seen.etcd), Issuers: seen.issuers, RolledOut: seen.rollouts[lodiav1alpha1.ControllerManagerComponent].ProgressTime}
 	for _, rollout := range seen.rollouts {
 		if rollout.RestartTime.After(before.TemplateTime) {
 			before.TemplateTime = rollout.RestartTime

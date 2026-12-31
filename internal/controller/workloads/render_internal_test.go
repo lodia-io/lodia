@@ -390,7 +390,7 @@ func TestKonnectivityServerEitherReloadsItsCertificateOrRestartsForIt(t *testing
 				t.Errorf("%s pinned to %q runs %s with %s: %t, want %t", minor, pin, server.Image, flag, told, want)
 			}
 			issued := time.Date(2026, 11, 26, 11, 0, 0, 0, time.UTC)
-			renewed := map[lodiav1alpha1.Secret]time.Time{lodiav1alpha1.ClientCASecret: issued, lodiav1alpha1.FrontProxyCASecret: issued, lodiav1alpha1.EtcdCASecret: issued, lodiav1alpha1.CABundleSecret: issued, lodiav1alpha1.APIServerServingSecret: issued, lodiav1alpha1.KonnectivityServerSecret: issued.Add(time.Hour)}
+			renewed := map[lodiav1alpha1.Secret]time.Time{lodiav1alpha1.ClientCASecret: issued, lodiav1alpha1.FrontProxyCASecret: issued, lodiav1alpha1.EtcdCASecret: issued, lodiav1alpha1.CABundleSecret: issued, lodiav1alpha1.APIServerServingSecret: issued, lodiav1alpha1.ServiceAccountKeysSecret: issued, lodiav1alpha1.KonnectivityServerSecret: issued.Add(time.Hour)}
 			in := &inputs{images: images, certificates: &pki.Answer{RestartTimes: renewed}}
 			if rolls := in.restartTimes()[apiServer].After(issued); rolls == want {
 				t.Errorf("a renewal of its certificate rolls the API server of %s pinned to %q: %t", minor, pin, rolls)
@@ -426,12 +426,29 @@ func TestACertificateOfAClusterCAWithoutALinkRestartsTheAPIServerAndTheScheduler
 	}
 }
 
+func TestAServiceAccountKeyThatLeavesRestartsTheAPIServerAlone(t *testing.T) {
+	issued := time.Date(2026, 12, 30, 11, 0, 0, 0, time.UTC)
+	left := issued.Add(time.Hour)
+	for _, minor := range versions.Minors() {
+		latest, _ := versions.Latest(minor)
+		images, _ := versions.For(latest)
+		times := map[lodiav1alpha1.Secret]time.Time{lodiav1alpha1.ServiceAccountKeysSecret: left}
+		for _, s := range []lodiav1alpha1.Secret{lodiav1alpha1.ClientCASecret, lodiav1alpha1.FrontProxyCASecret, lodiav1alpha1.EtcdCASecret, lodiav1alpha1.CABundleSecret, lodiav1alpha1.KonnectivityServerSecret, lodiav1alpha1.APIServerServingSecret} {
+			times[s] = issued
+		}
+		got := (&inputs{images: images, certificates: &pki.Answer{RestartTimes: times}}).restartTimes()
+		if !got[apiServer].Equal(left) || !got[controllerManager].Equal(issued) || got[scheduler].Equal(left) {
+			t.Errorf("the components of %s restart for %v, want the API server alone for %s", minor, got, left)
+		}
+	}
+}
+
 func TestTheTunnelsBundleRestartsTheAPIServerBehindAGatewayAlone(t *testing.T) {
 	issued := time.Date(2026, 12, 29, 11, 0, 0, 0, time.UTC)
 	for _, gateway := range []bool{false, true} {
 		times := map[lodiav1alpha1.Secret]time.Time{
 			lodiav1alpha1.ClientCASecret: issued, lodiav1alpha1.FrontProxyCASecret: issued, lodiav1alpha1.EtcdCASecret: issued, lodiav1alpha1.CABundleSecret: issued,
-			lodiav1alpha1.KonnectivityServerSecret: issued, lodiav1alpha1.APIServerServingSecret: issued,
+			lodiav1alpha1.KonnectivityServerSecret: issued, lodiav1alpha1.APIServerServingSecret: issued, lodiav1alpha1.ServiceAccountKeysSecret: issued,
 		}
 		in := &inputs{gateway: gateway, certificates: &pki.Answer{RestartTimes: times}}
 		if rendered := in.issued(); rendered == gateway {

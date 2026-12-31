@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"slices"
 	"strings"
 
 	"github.com/go-jose/go-jose/v4"
@@ -36,6 +35,8 @@ const (
 	ControlPlaneLabel          = "lodia.io/control-plane"
 	ControlPlaneUIDLabel       = "lodia.io/control-plane-uid"
 	ControlPlaneNamespaceLabel = "lodia.io/control-plane-namespace"
+	// KeyIDsAnnotation has the ids of the keys that the documents hold.
+	KeyIDsAnnotation = "lodia.io/key-ids"
 
 	// maxURLLength is the 255 characters that an AWS IAM OIDC provider's URL may have, less "/" and a UID.
 	maxURLLength = 218
@@ -103,12 +104,9 @@ type configuration struct {
 
 func Render(issuer string, public []sakeys.Key) (map[string]string, error) {
 	keys := jose.JSONWebKeySet{Keys: make([]jose.JSONWebKey, len(public))}
-	var algs []string
 	for i, k := range public {
-		keys.Keys[i] = jose.JSONWebKey{Key: k.Public, KeyID: k.ID, Algorithm: string(k.Algorithm), Use: "sig"}
-		algs = append(algs, string(k.Algorithm))
+		keys.Keys[i] = jose.JSONWebKey{Key: k.Public, KeyID: k.ID, Algorithm: string(sakeys.Algorithm), Use: "sig"}
 	}
-	slices.Sort(algs)
 	jwks, err := json.Marshal(keys)
 	if err != nil {
 		return nil, err
@@ -118,7 +116,7 @@ func Render(issuer string, public []sakeys.Key) (map[string]string, error) {
 		JWKSURI:       JWKSURI(issuer),
 		ResponseTypes: []string{"id_token"},
 		SubjectTypes:  []string{"public"},
-		SigningAlgs:   slices.Compact(algs),
+		SigningAlgs:   []string{string(sakeys.Algorithm)},
 	})
 	if err != nil {
 		return nil, err
@@ -126,15 +124,12 @@ func Render(issuer string, public []sakeys.Key) (map[string]string, error) {
 	return map[string]string{ConfigurationKey: string(doc), JWKSKey: string(jwks)}, nil
 }
 
-// publicMembers are those of a public RSA or ECDSA key's JWK. A private key is refused for a member that is not here.
+// publicMembers are those of a public RSA key's JWK. A private key is refused for a member that is not here.
 type publicMembers struct {
 	Use string `json:"use"`
 	Kty string `json:"kty"`
 	Kid string `json:"kid"`
-	Crv string `json:"crv"`
 	Alg string `json:"alg"`
-	X   string `json:"x"`
-	Y   string `json:"y"`
 	N   string `json:"n"`
 	E   string `json:"e"`
 }
@@ -183,12 +178,11 @@ func Check(data map[string]string, issuer string) error {
 		return fmt.Errorf("%s holds no key", JWKSKey)
 	}
 	for _, k := range set.Keys {
-		alg, err := sakeys.Algorithm(k.Key)
-		if err != nil {
+		if err := sakeys.Check(k.Key); err != nil {
 			return fmt.Errorf("%s: the key %q: %w", JWKSKey, k.KeyID, err)
 		}
-		if k.Algorithm != string(alg) {
-			return fmt.Errorf("%s: the key %q names the algorithm %q, not %q", JWKSKey, k.KeyID, k.Algorithm, alg)
+		if k.Algorithm != string(sakeys.Algorithm) {
+			return fmt.Errorf("%s: the key %q names the algorithm %q, not %q", JWKSKey, k.KeyID, k.Algorithm, sakeys.Algorithm)
 		}
 	}
 	return nil

@@ -4,7 +4,9 @@
 package discovery_test
 
 import (
+	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"net/url"
@@ -28,20 +30,24 @@ const (
 )
 
 var (
-	rsaKey       = sakeystest.RSAKey(2048)
-	p256Key      = sakeystest.ECDSAKey(elliptic.P256())
-	otherP256Key = sakeystest.ECDSAKey(elliptic.P256())
-	p384Key      = sakeystest.ECDSAKey(elliptic.P384())
+	rsaKey   = sakeystest.RSAKey(sakeys.Bits)
+	otherKey = sakeystest.RSAKey(sakeys.Bits)
+	ecKey    = mustECDSA()
 )
+
+func mustECDSA() *ecdsa.PrivateKey {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	return key
+}
 
 func keyFiles(t *testing.T) map[string][]byte {
 	t.Helper()
 	return map[string][]byte{
 		"signing.key":   sakeystest.PrivatePEM(t, rsaKey),
-		"verify-a.pub":  sakeystest.PublicPEM(t, p256Key),
-		"verify-b.pub":  sakeystest.PublicPEM(t, p384Key),
-		"verify-c.pub":  sakeystest.PublicPEM(t, p256Key),
-		"verify-e.pub":  sakeystest.PublicPEM(t, otherP256Key),
+		"verify-a.pub":  sakeystest.PublicPEM(t, otherKey),
 		"verify-d.pem":  []byte("ignored"),
 		"not-a-key.txt": []byte("ignored"),
 	}
@@ -183,7 +189,7 @@ func TestTheDocumentsHoldTheIssuerAndEveryPublicKeyOfTheSet(t *testing.T) {
 		JWKSURI:       issuer + "/openid/v1/jwks",
 		ResponseTypes: []string{"id_token"},
 		SubjectTypes:  []string{"public"},
-		SigningAlgs:   []string{"ES256", "ES384", "RS256"},
+		SigningAlgs:   []string{"RS256"},
 	}
 	if !equalConfiguration(doc, want) {
 		t.Fatalf("configuration = %+v, want %+v", doc, want)
@@ -200,7 +206,7 @@ func TestTheDocumentsHoldTheIssuerAndEveryPublicKeyOfTheSet(t *testing.T) {
 			t.Fatalf("key %s: public %t, use %q", k.KeyID, k.IsPublic(), k.Use)
 		}
 	}
-	wantKIDs := []string{sakeystest.KID(t, rsaKey), sakeystest.KID(t, p256Key), sakeystest.KID(t, otherP256Key), sakeystest.KID(t, p384Key)}
+	wantKIDs := []string{sakeystest.KID(t, rsaKey), sakeystest.KID(t, otherKey)}
 	slices.Sort(wantKIDs)
 	if !slices.Equal(kids, wantKIDs) {
 		t.Fatalf("kids = %v, want %v", kids, wantKIDs)
@@ -292,15 +298,14 @@ func TestTheChecksRefuse(t *testing.T) {
 		"a key set of no key":          withJWKS(`{"keys":[]}`),
 		"a null key set":               withJWKS(`null`),
 		"a private RSA key":            withJWKS(keySet(t, jwk(t, rsaKey, sakeystest.KID(t, rsaKey), "RS256"))),
-		"a private ECDSA key":          withJWKS(keySet(t, jwk(t, p256Key, sakeystest.KID(t, p256Key), "ES256"))),
+		"an ECDSA key":                 withJWKS(keySet(t, jwk(t, ecKey.Public(), sakeystest.KID(t, ecKey), "ES256"))),
 		"an RSA key with its primes":   withJWKS(keySet(t, rsaPrimes)),
 		"a private exponent alone":     withJWKS(keySet(t, withMember(t, public, "d", "AQAB"))),
 		"a symmetric key":              withJWKS(keySet(t, jwk(t, []byte("0123456789abcdef0123456789abcdef"), "k", "HS256"))),
 		"a public key beside a private": withJWKS(keySet(t, public,
-			jwk(t, p256Key, sakeystest.KID(t, p256Key), "ES256"))),
+			jwk(t, otherKey, sakeystest.KID(t, otherKey), "RS256"))),
 		"an RSA key of 1024 bits":    withJWKS(keySet(t, jwk(t, small.Public(), sakeystest.KID(t, small), "RS256"))),
 		"an RSA key named ES256":     withJWKS(keySet(t, jwk(t, rsaKey.Public(), sakeystest.KID(t, rsaKey), "ES256"))),
-		"an ECDSA key named ES384":   withJWKS(keySet(t, jwk(t, p256Key.Public(), sakeystest.KID(t, p256Key), "ES384"))),
 		"a key with no algorithm":    withJWKS(keySet(t, jwk(t, rsaKey.Public(), sakeystest.KID(t, rsaKey), ""))),
 		"a key with a certificate":   withJWKS(keySet(t, withMember(t, public, "x5c", []string{"AAAA"}))),
 		"a member beside the keys":   withJWKS(`{"keys":[` + string(public) + `],"private":"x"}`),

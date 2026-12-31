@@ -4,9 +4,10 @@ Decided 2026-12-28.
 
 ## Decision
 
-- A `CredentialRotation` asks for [a new CA](a-new-ca-signs-at-once.md) in place of one that is there or lost.
+- A `CredentialRotation` asks for [a new CA](a-new-ca-signs-at-once.md) or [ServiceAccount key](the-serviceaccount-key-in-three-steps.md) in place of one that is there or lost.
   The write that makes it records what was asked in the same Secret: the UIDs of the objects, the grace and `Revoke`.
   From then on the rotation goes by that Secret, and of its objects only by a lowered `gracePeriodSeconds`.
+  What follows about a CA holds for that key, too.
 - Deleting the object stops nothing.
 - **Every object gets a CA that is younger than itself.**
   It never takes over a rotation under way, so `Completed` means that nothing older than the object is trusted but what its message names.
@@ -47,7 +48,7 @@ Decided 2026-12-28.
   So an operator that was stopped while another took over puts no old key over a new one.
 - The patch removes each key that PKI does not write.
   A copy that the runbook puts back would otherwise keep an old time or record.
-  `<cp>-sa-keys` keeps them, since a `verify-*.pub` there is [the key of tokens](tokens-signed-by-a-sidecar.md) that still count, and so does a generation of etcd's certificates, which is immutable.
+  A generation of etcd's certificates keeps them, since it is immutable.
 - Lodia renews the request CA by itself once the rotation before it is over, and replaces one that is lost or has ended at once.
   If an object waits, that rotation is for the object.
 
