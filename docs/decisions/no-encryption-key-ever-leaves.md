@@ -18,7 +18,8 @@ PKI has one rule for a [`CredentialRotation`](rotations-run-from-secrets.md), fo
 It is a name and no time, since the clocks of the object and of the operator differ.
 
 The grace is how long the new key lies unused, so that [the daily copy](../operate/ca-keys.md) has it before anything depends on it.
-It is 25 hours, or less where an object says so.
+It is 25 hours, or as long as an object says.
+Where `CertificatesReady` was False for more than a minute it begins anew, since nothing is copied then, but a 0 waits for no copy.
 
 A cluster that has run no API server yet has its own key in front at once.
 
@@ -27,7 +28,7 @@ It reports in `status.encryption`:
 
 - **Whether every API server has loaded the file:** each pod says by a metric [which file it runs with](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/server/options/encryptionconfig/metrics/metrics.go#L58-L65).
   That counts once all have shown it for five minutes without a break.
-- **Which key each Secret needs:** its value in etcd begins with the key's name, and Lodia keeps no more of it.
+- **Which key each Secret needs:** its value in etcd begins with `k8s:enc:<provider>:v1:<key>:`, and Lodia keeps the key's name alone.
   It looks at once when the file is new, after the five minutes, and then daily.
 
 What is not on the first key is written again by an empty patch, which the API server [stores for that reason alone](https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go#L562).
@@ -44,8 +45,6 @@ Then `CertificatesReady` is False and names the key, nothing is rotated, and a `
 - A key takes 126 bytes, and 8,000 of them delay a start by 0.07 s.
 - A leaked key that stays opens nothing that the thief cannot open with their own copy.
 - A server without the new key answers 500 for what that key wrote, so Lodia waits for every pod.
-- The five minutes are longer than a kubelet, a reload and a write under way take together.
-  Before them a server with the older file could write one more Secret behind the look.
 
 ## Rejected
 

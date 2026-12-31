@@ -33,6 +33,7 @@ The folder is the cluster's UID: another cluster of the same name, in another na
 
 Do it every day, and once more when a [rotation](../guides/rotate-credentials.md) becomes `Prepared`, or `Completed` if it has no grace period.
 With `EncryptionKey` and no grace period, do it as soon as the object's message says so.
+If the script waits in vain for `CertificatesReady` then, mend first what that says.
 Keep only the newest copy: an older one brings back a CA or a key that you have replaced.
 
 Whoever has this copy has the cluster.

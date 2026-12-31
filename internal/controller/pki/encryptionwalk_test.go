@@ -113,6 +113,7 @@ type encryptionWalk struct {
 	Night                walkedManagement
 	Stuck, Rough, Untrue bool
 	OldKey               bool
+	OtherLost, Unready   bool
 	Made, Left           int8
 }
 
@@ -120,6 +121,7 @@ type encryptionStep = walkStep[encryptionWalk]
 
 type encryptionPass struct {
 	secret  walkedEncryption
+	unready bool
 	reasons [2]string
 }
 
@@ -250,7 +252,7 @@ func (stubWriter) Patch(_ context.Context, obj client.Object, _ client.Patch, _ 
 }
 
 func (w *encryptionWalker) pass(s encryptionWalk) encryptionPass {
-	in := encryptionWalk{walkedManagement: s.walkedManagement, Made: s.Made}
+	in := encryptionWalk{walkedManagement: s.walkedManagement, Made: s.Made, OtherLost: s.OtherLost, Unready: s.Unready}
 	if out, ok := w.passes[in]; ok {
 		return out
 	}
@@ -265,9 +267,15 @@ func (w *encryptionWalker) pass(s encryptionWalk) encryptionPass {
 	if s.Missing != 0 {
 		_, cp.Status.Encryption.MissingKey = encryptionkeys.Name(w.providers[s.Missing])
 	}
+	if s.Unready {
+		cp.Status.Conditions = []metav1.Condition{{Type: lodiav1alpha1.ConditionCertificatesReady, Status: metav1.ConditionFalse, LastTransitionTime: metav1.NewTime(w.now.Add(-time.Hour))}}
+	}
 	owned := metav1.ObjectMeta{ResourceVersion: "1", Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: "dev"}, OwnerReferences: []metav1.OwnerReference{{UID: "dev", Controller: new(true)}}}
 	t := newTenant(cp, w.now)
 	t.existing[contract.EtcdCertificateSecretName("dev", contract.EtcdCARole, 1)] = &corev1.Secret{ObjectMeta: owned}
+	if s.OtherLost {
+		t.missingCAs = []string{frontProxyCA}
+	}
 	if !s.Secret.lost() {
 		t.existing["dev-encryption-config"] = &corev1.Secret{ObjectMeta: owned, Type: corev1.SecretTypeOpaque, Data: w.record(s.Secret).content()}
 	}
@@ -299,7 +307,7 @@ func (w *encryptionWalker) pass(s encryptionWalk) encryptionPass {
 	if err := (&Part{Client: stubWriter{}}).encryptionKey(w.t.Context(), t); err != nil || t.writeErr != nil {
 		w.t.Fatal(err, t.writeErr)
 	}
-	out := encryptionPass{secret: s.Secret}
+	out := encryptionPass{secret: s.Secret, unready: len(t.missingCAs) > 0 || len(t.unreadable) > 0 || t.lackedKey != ""}
 	if stored := t.existing["dev-encryption-config"]; stored != nil && stored.ResourceVersion == "2" {
 		out.secret = w.walked(readEncryption(stored), s.added())
 	}
@@ -384,7 +392,7 @@ func (s encryptionWalk) aged(day bool) encryptionWalk {
 		}
 		s.Looked = 3
 		s.Night = s.walkedManagement
-		if s.Missing == 0 {
+		if s.Missing == 0 && !s.OtherLost && !s.Secret.lost() {
 			s.Kept = s.Secret
 		}
 	}
@@ -458,6 +466,16 @@ func (w *encryptionWalker) steps(s encryptionWalk) []encryptionStep {
 		}
 		add(fmt.Sprintf("write %+v", pass.secret), to)
 	}
+	if pass.secret == s.Secret && pass.unready != s.Unready {
+		to := s
+		to.Unready = pass.unready
+		add(fmt.Sprintf("CertificatesReady is False: %t", pass.unready), to)
+	}
+	if s.OtherLost {
+		to := s
+		to.OtherLost = false
+		add("the owner puts the other key back", to)
+	}
 	for i, reason := range pass.reasons {
 		switch to := s; {
 		case s.names(i) && s.Objects[i].State == asks:
@@ -495,7 +513,7 @@ func (w *encryptionWalker) steps(s encryptionWalk) []encryptionStep {
 		add("the reconciler asks the API servers and looks", w.looks(s))
 		if s.calm() {
 			add("five minutes are over", s.aged(false))
-			if s.Settled && pass.secret == s.Secret {
+			if s.Settled && pass.secret == s.Secret && pass.unready == s.Unready {
 				add("a day is over", s.aged(true))
 			}
 		}
@@ -524,7 +542,7 @@ func (w *encryptionWalker) events(s encryptionWalk) []encryptionStep {
 		if strings.Contains(w.kinds, kind) && s.Left > 0 {
 			to := s
 			to.Left--
-			if change(&to); to.walkedManagement != s.walkedManagement || to.Stuck != s.Stuck {
+			if change(&to); to.walkedManagement != s.walkedManagement || to.Stuck != s.Stuck || to.OtherLost != s.OtherLost || kind == "d" {
 				out = append(out, encryptionStep{"* " + what, w.normal(to)})
 			}
 		}
@@ -555,6 +573,13 @@ func (w *encryptionWalker) events(s encryptionWalk) []encryptionStep {
 	add("t", "THE SECRET OF THE VALUE cannot be written again", func(to *encryptionWalk) {
 		to.Stuck, to.Servers[0].Flying, to.Servers[1].Flying = true, 0, 0
 	})
+	add("a", "ANOTHER KEY is lost", func(to *encryptionWalk) { to.OtherLost = true })
+	if s.Secret.lost() {
+		add("d", "A DAY PASSES WITHOUT THE FILE", func(to *encryptionWalk) {
+			*to = to.aged(true)
+			to.Unready = true
+		})
+	}
 	if !s.Secret.lost() {
 		add("s", "THE FILE is lost", func(to *encryptionWalk) { to.stored(walkedEncryption{}) })
 		for _, copied := range []walkedEncryption{{walkedFile: fileOf(firstWalkedKey)}, s.Middle} {
@@ -642,6 +667,9 @@ func TestNoOrderOfEventsLosesASecretOrLeavesOneOnAnOldKey(t *testing.T) {
 		{"the file is lost and an old copy put back, beside an object with a grace of 0", "zsc", 3},
 		{"the file is lost and an old copy put back, beside changes of the provider", "esc", 3},
 		{"the management cluster comes back", "ozen", 3},
+		{"another key is lost, beside an object", "oas", 3},
+		{"another key is lost, beside a change of the provider", "eas", 3},
+		{"a day without the file, beside a change of the provider", "esd", 4},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w.walk(t, begun(walkedEncryption{walkedFile: fileOf(firstWalkedKey)}, firstWalkedKey, c.events), c.kinds)

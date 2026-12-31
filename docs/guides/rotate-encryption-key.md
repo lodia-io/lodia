@@ -29,6 +29,8 @@ No node or pod notices, and no API server restarts.
     ```
 
     The new key encrypts nothing for 25 hours, so that your daily copy has it before anything depends on it.
+    They begin anew after `CertificatesReady` was False for more than a minute, since nothing is copied then.
+    If you copy less often, set a longer `gracePeriodSeconds`.
     After a leak, add `gracePeriodSeconds: 0`: then it writes after about seven minutes.
 
 2. As soon as the new key is there, [copy the keys](../operate/ca-keys.md):
@@ -55,7 +57,7 @@ Whoever has the old key and an old snapshot can read the Secrets in it, so repla
 ## Change the provider
 
 `secretbox` is the default, and `aescbc` encrypts, too.
-`identity` stores Secrets in plain text, in the bucket as well.
+`identity` stores Secrets in plain text, in the bucket as well, and then there is no key to rotate.
 
 ```sh
 kubectl -n team-a patch controlplane prod-eu --type merge \
@@ -63,6 +65,7 @@ kubectl -n team-a patch controlplane prod-eu --type merge \
 ```
 
 The new provider writes after 25 hours, and then every Secret is written again.
+If you change back before another rotation, the one from before writes at once, since your copies have its key.
 `CertificatesReady` says in its message how far that is, until it is done.
 
 For less than 25 hours, create the object above beside the change, with a lower `gracePeriodSeconds`.

@@ -370,7 +370,7 @@ type APIServer struct {
 	Admission Admission `json:"admission,omitzero"`
 
 	// encryption configures the encryption of Secrets at rest, and an absent one counts as secretbox.
-	// Where its provider changes, the new one writes after 25 hours, and every Secret is written again with it.
+	// Where its provider changes, the new one writes after 25 hours, or at once after a change back whose key your copies have already, and every Secret is written again with it.
 	// A CredentialRotation of EncryptionKey with a gracePeriodSeconds of 0 beside the change has it write sooner.
 	// +optional
 	Encryption *Encryption `json:"encryption,omitempty"`

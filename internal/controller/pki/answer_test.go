@@ -452,6 +452,31 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 			k.settle(t)
 			return sinceOn(t, secretOf(t, k.cp, "dev-sa-keys")).Add(time.Hour)
 		}},
+		{"the first use of a new encryption key", func(t *testing.T, k *remembered) time.Time {
+			newRotation(t, k.cp, "rotate", 3600, ofEncryptionKey)
+			k.settle(t)
+			return sinceOn(t, secretOf(t, k.cp, "dev-encryption-config")).Add(time.Hour)
+		}},
+		{"the first use of a new encryption key whose grace is lowered", func(t *testing.T, k *remembered) time.Time {
+			o := newRotation(t, k.cp, "rotate", 7200, ofEncryptionKey)
+			k.settle(t)
+			lowerGrace(t, o, 3600)
+			k.settle(t)
+			return sinceOn(t, secretOf(t, k.cp, "dev-encryption-config")).Add(time.Hour)
+		}},
+		{"the first use of a new encryption key whose grace began anew", func(t *testing.T, k *remembered) time.Time {
+			newRotation(t, k.cp, "rotate", 3600, ofEncryptionKey)
+			k.settle(t)
+			held := secretOf(t, k.cp, "dev-cakey-front-proxy")
+			deleteSecrets(t, k.cp, "dev-cakey-front-proxy")
+			for range 2 {
+				k.clock.SetTime(k.clock.Now().Add(2 * time.Minute))
+				k.pass(t)
+			}
+			putBack(t, k.cp, held)
+			k.settle(t)
+			return sinceOn(t, secretOf(t, k.cp, "dev-encryption-config")).Add(time.Hour)
+		}},
 		{"the beginning of a lost cluster CA's grace", clusterKeyLost},
 		{"the end of a certificate of a lost cluster CA", func(t *testing.T, k *remembered) time.Time {
 			lost := secretOf(t, k.cp, "dev-cakey-cluster")

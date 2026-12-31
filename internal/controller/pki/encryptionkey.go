@@ -14,6 +14,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
 
@@ -98,31 +99,45 @@ type encryptionFacts struct {
 	lowest *int64
 	// loaded says that every API server reads with the stored file.
 	loaded bool
+	// lacks says that a value needs a key that the file lacks, so that it takes no step: the newest copy is to take its place.
+	lacks bool
+	// uncopied says that CertificatesReady has been False for longer than the daily copy waits for it (docs/operate/ca-keys.md).
+	uncopied bool
 }
 
 // step adds what has to write to the end of the file, and later puts it first. It takes nothing out.
 func (rec encryptionRecord) step(want lodiav1alpha1.EncryptionProvider, w *wish, f encryptionFacts, now time.Time) (encryptionRecord, error) {
 	at := rec.target(want)
-	if w != nil && !f.open && at <= 0 {
+	if w != nil && !f.open && !f.lacks && at <= 0 {
 		rec.record, rec.after = record{uids: w.uids}, rec.newest()
 		at = rec.target(want)
 	}
 	switch {
+	case f.lacks || at > 0 && f.uncopied && (f.lowest == nil || *f.lowest > 0):
+		// Nobody copies the file meanwhile, so the grace begins anew after that. One of 0 waits for no copy.
+		rec.grace, rec.since = nil, time.Time{}
 	case at < 0:
 		added, err := newProvider(want, now, rec.newest())
 		if err != nil {
 			return encryptionRecord{}, err
 		}
-		rec.grace, rec.since = shorter(new(absentGrace), f.lowest), now.UTC().Truncate(time.Second)
-		return rec.with(append(slices.Clone(rec.providers), added)...)
+		return rec.begun(f.lowest, now).with(append(slices.Clone(rec.providers), added)...)
 	case at > 0 && rec.grace == nil:
-		rec.grace, rec.since = new(absentGrace), now.UTC().Truncate(time.Second)
+		return rec.begun(f.lowest, now), nil
 	case at > 0 && f.loaded && !now.Before(rec.writes(f.lowest)):
 		rec.grace = shorter(rec.grace, f.lowest)
 		first := rec.providers[at]
 		return rec.with(append([]apiserverv1.ProviderConfiguration{first}, slices.Delete(slices.Clone(rec.providers), at, at+1)...)...)
 	}
 	return rec, nil
+}
+
+func (rec encryptionRecord) begun(grace *int64, now time.Time) encryptionRecord {
+	if grace == nil {
+		grace = new(absentGrace)
+	}
+	rec.grace, rec.since = grace, now.UTC().Truncate(time.Second)
+	return rec
 }
 
 // writes is when what was added may write, by the grace that counts now.
@@ -181,7 +196,6 @@ func (t *tenant) encryptionProvider() lodiav1alpha1.EncryptionProvider {
 // encryptionKey takes the file of the encryption keys a step on.
 // It replaces none that it cannot read, and makes none again that was lost: what its keys encrypted would be lost, too
 // (docs/decisions/lost-keys-are-put-back.md).
-// One that lacks a key of a value takes no step, since the newest copy is to take its place.
 func (r *Part) encryptionKey(ctx context.Context, t *tenant) error {
 	name, want := t.secret(lodiav1alpha1.EncryptionConfigSecret), t.encryptionProvider()
 	stored := t.existing[name]
@@ -192,12 +206,12 @@ func (r *Part) encryptionKey(ctx context.Context, t *tenant) error {
 		t.lackedKey = key
 	}
 	switch {
-	case t.lackedKey != "":
-		// Nobody copies the file until then, so the grace of a key that does not write yet has to begin anew.
-		rec.grace, rec.since = nil, time.Time{}
 	case rec.file != nil:
-		facts := encryptionFacts{open: t.encryptionQueue.open, lowest: t.encryptionQueue.lowest, loaded: t.cp.Status.Encryption.Loaded == stored.ResourceVersion}
-		if rec, err = rec.step(want, t.encryptionQueue.wish, facts, t.now); err == nil && rec.target(want) > 0 {
+		facts := encryptionFacts{
+			open: t.encryptionQueue.open, lowest: t.encryptionQueue.lowest, loaded: t.cp.Status.Encryption.Loaded == stored.ResourceVersion,
+			lacks: t.lackedKey != "", uncopied: t.uncopied(),
+		}
+		if rec, err = rec.step(want, t.encryptionQueue.wish, facts, t.now); err == nil && rec.grace != nil && rec.target(want) > 0 {
 			t.wakeAt(rec.writes(facts.lowest))
 		}
 	case stored != nil || !t.seen.NoEtcdYet:
@@ -214,6 +228,11 @@ func (r *Part) encryptionKey(ctx context.Context, t *tenant) error {
 	}
 	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, rec.content(), labels, nil, false)
 	return nil
+}
+
+func (t *tenant) uncopied() bool {
+	own := meta.FindStatusCondition(t.cp.Status.Conditions, lodiav1alpha1.ConditionCertificatesReady)
+	return own != nil && own.Status == metav1.ConditionFalse && t.now.Sub(own.LastTransitionTime.Time) > time.Minute
 }
 
 // encryptionStatus is what the reconciler of the encryption keys has said of the Secret as it is stored now.
@@ -278,7 +297,7 @@ func (t *tenant) encryptionWaits(left encryptionRecord, at int) rotationStatus {
 	if !left.since.IsZero() {
 		status.graceEnd = &metav1.Time{Time: left.graceEnd()}
 	}
-	loaded, rewritten, waitsFor := t.encryptionStatus()
+	_, rewritten, waitsFor := t.encryptionStatus()
 	switch {
 	case t.lackedKey != "":
 		status.ready.Reason, status.ready.Message = lodiav1alpha1.ReasonWaitingForCertificates, t.keyLacked()
@@ -289,7 +308,7 @@ func (t *tenant) encryptionWaits(left encryptionRecord, at int) rotationStatus {
 		status.ready.Message = "copy Secret " + name + " now; " + next + " writes from " + rfc3339(left.graceEnd()) + " on, and a lower gracePeriodSeconds has it write sooner"
 	case at > 0:
 		status.ready.Message = "copy Secret " + name + " now; " + next + " writes once every API server has loaded it" + waitsFor
-	case !loaded || !rewritten:
+	case !rewritten:
 		status.ready.Message = next + " writes, and every Secret that an old one wrote is written again" + waitsFor
 	default:
 		status.completion = &metav1.Time{Time: t.now.UTC()}
@@ -303,9 +322,11 @@ func (t *tenant) encryptionWaits(left encryptionRecord, at int) rotationStatus {
 func (t *tenant) encryptionNote() string {
 	name := t.secret(lodiav1alpha1.EncryptionConfigSecret)
 	left := readEncryption(t.existing[name])
-	loaded, rewritten, waitsFor := t.encryptionStatus()
+	_, rewritten, waitsFor := t.encryptionStatus()
 	_, first := encryptionkeys.Name(left.providers[0])
 	switch at := left.target(t.encryptionProvider()); {
+	case at > 0 && left.grace == nil:
+		// The next run begins it.
 	case at > 0:
 		until := "every API server has loaded the file"
 		if writes := left.writes(t.encryptionQueue.lowest); t.now.Before(writes) {
@@ -313,7 +334,7 @@ func (t *tenant) encryptionNote() string {
 		}
 		_, next := encryptionkeys.Name(left.providers[at])
 		return "; Secrets are written into etcd with " + first + " until " + until + ", and then with " + next + ": copy Secret " + name + " now" + waitsFor
-	case len(left.providers) > 1 && (!loaded || !rewritten):
+	case len(left.providers) > 1 && !rewritten:
 		return "; Secrets are written into etcd with " + first + ", and those that another key wrote are written again" + waitsFor
 	}
 	return ""

@@ -143,6 +143,9 @@ func reads(cp *lodiav1alpha1.ControlPlane, endpoint lodiav1alpha1.EndpointStatus
 	if held := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionControllerManagerHeld); held != nil {
 		c.Status.Conditions = []metav1.Condition{{Type: held.Type, Status: held.Status}}
 	}
+	if own := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionCertificatesReady); own != nil {
+		c.Status.Conditions = append(c.Status.Conditions, metav1.Condition{Type: own.Type, Status: own.Status, LastTransitionTime: own.LastTransitionTime})
+	}
 	c.Status.Restore, c.Status.Encryption = cp.Status.Restore, cp.Status.Encryption
 	return c
 }
@@ -200,7 +203,7 @@ func until(now, due time.Time) time.Duration {
 }
 
 func (t *tenant) answer(certificates metav1.Condition) *Answer {
-	certificates.ObservedGeneration = t.cp.Generation
+	certificates.ObservedGeneration, certificates.LastTransitionTime = t.cp.Generation, metav1.NewTime(t.now)
 	if certificates.Status != metav1.ConditionTrue {
 		// A Secret that somebody puts back without Lodia's label brings no event.
 		t.wakeAt(t.now.Add(time.Minute))
