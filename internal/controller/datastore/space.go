@@ -7,12 +7,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
@@ -36,10 +38,32 @@ const (
 
 	spaceAgain = 10 * time.Second
 
-	// workTimeout is for a compaction or a defragmentation, and ends only the wait for a member whose disk hangs:
+	// workTimeout is for a step that goes through a file of gigabytes, and ends only the wait for a member whose disk hangs.
 	// etcd-backup-restore gives a defragmentation eight minutes
 	// (etcd-backup-restore@v0.46.0 pkg/types/defragmentation.go#L20-L21).
 	workTimeout = 10 * time.Minute
+
+	// remembered is how many requests a member keeps in memory at most, each with its object.
+	// After every 10,000 it drops all but the last 5,000
+	// (etcd-druid@v0.40.1 internal/component/configmap/etcdconfig.go#L27,
+	// etcd@v3.5.27 server/etcdserver/server.go#L78-L83, #L1486-L1502).
+	remembered = 15000
+
+	// With askers side by side they take etcd some hundred syncs of its log and not 15,000: it writes all requests that wait at once
+	// (etcd@v3.5.27 server/etcdserver/raft.go#L234).
+	askers = 100
+
+	// batch is how many objects a defragmentation copies at a time (etcd@v3.5.27 server/mvcc/backend/backend.go#L37).
+	batch = 10000
+
+	// pace is what a defragmentation on a slow disk copies from one look to the next.
+	// While more than that is deleted meanwhile, waiting for one look costs less than it spares.
+	pace = 256 << 20
+
+	// rest is after a defragmentation that failed, unless a tenth of the quota less is in use before.
+	// Each one silences its member, and what a failed one leaves on the volume stays there until the member starts again
+	// (etcd@v3.5.27 server/mvcc/backend/backend.go#L532-L537).
+	rest = 10 * time.Minute
 
 	saveTimeout = time.Minute
 
@@ -67,6 +91,16 @@ type recovery struct {
 	at  time.Time
 	// saved says that the store needs no snapshot from after it any more.
 	saved bool
+	seen  seen
+}
+
+// seen is what the looks at a full etcd leave for the next one.
+type seen struct {
+	// loaded are the members whose files have been read into memory, by URL.
+	loaded []string
+	// After a defragmentation that failed the next one waits until this time, or until less than below is in use.
+	until time.Time
+	below int64
 }
 
 // SetupWithManager gives a pass no time limit: each of its steps has its own, and those on an etcd of gigabytes take minutes.
@@ -127,15 +161,18 @@ func (r *SpaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if etcd == nil || !etcd.ControlledBy(cp) {
 		return again, nil
 	}
-	found, err := r.free(ctx, etcd)
+	if !known {
+		last = recovery{uid: cp.UID}
+	}
+	found, err := r.free(ctx, etcd, &last.seen)
 	now := r.Clock.Now()
 	r.logs.Of(key).Info(ctx, now, "free the full etcd", err, "etcd", etcd.Name())
 	// The record says full: another operator may have freed it, and lost what it knew before it asked for the snapshot.
 	if found || !known {
 		// The restore of a tenant ends with a full snapshot of its own.
-		last = recovery{uid: cp.UID, at: now, saved: restores(cp)}
-		r.keep(key, last)
+		last.at, last.saved = now, restores(cp)
 	}
+	r.keep(key, last)
 	// A pass that lifted the alarm leaves the snapshot to the next one: the first write may arm it again.
 	if open := err == nil && !found; !open || last.saved {
 		return again, nil
@@ -153,14 +190,16 @@ func (r *SpaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 type voter struct {
 	url    string
 	status *clientv3.StatusResponse
-	err    error
+	// gone is what its last compaction removed.
+	gone int64
+	err  error
 }
 
 // free says whether it found the etcd full.
 // It goes by what the members answer, so a pass may end at any step and a later one goes on.
 // A quorum takes writes again without a member that is down or cut off from the others.
 // If that one's file is at the quota, its first write arms the alarm again.
-func (r *SpaceReconciler) free(ctx context.Context, etcd *etcddruid.Store) (found bool, err error) {
+func (r *SpaceReconciler) free(ctx context.Context, etcd *etcddruid.Store, last *seen) (found bool, err error) {
 	c, err := r.EtcdClient(ctx, etcd)
 	if err != nil {
 		return false, err
@@ -173,48 +212,91 @@ func (r *SpaceReconciler) free(ctx context.Context, etcd *etcddruid.Store) (foun
 	}); err != nil {
 		return false, fmt.Errorf("list the members: %w", err)
 	}
-	var voters []*voter
+	var voters, answered []*voter
 	for _, member := range list.Members {
 		if !member.GetIsLearner() && len(member.GetClientURLs()) > 0 {
 			voters = append(voters, &voter{url: member.GetClientURLs()[0]})
 		}
 	}
-	answered, err := ask(voters, func(v *voter) (err error) {
-		v.status, err = memberStatus(ctx, c, v.url)
-		return err
-	})
-	if err != nil {
-		return false, err
+	for {
+		// Read again once the files are in memory, since the revision has moved on by then.
+		if answered, err = ask(voters, func(v *voter) (err error) {
+			v.status, err = memberStatus(ctx, c, v.url)
+			return err
+		}); err != nil {
+			return found, err
+		}
+		if found = slices.ContainsFunc(answered, func(v *voter) bool { return full(v.status) }); !found {
+			*last = seen{}
+			return false, nil
+		}
+		cold := slices.DeleteFunc(slices.Clone(answered), func(v *voter) bool { return slices.Contains(last.loaded, v.url) })
+		if len(cold) == 0 {
+			break
+		}
+		if err := shed(ctx, c, answered); err != nil {
+			return true, err
+		}
+		load(ctx, c, cold)
+		for _, v := range cold {
+			last.loaded = append(last.loaded, v.url)
+		}
 	}
 	var revision int64
 	for _, v := range answered {
-		revision, found = max(revision, v.status.Header.GetRevision()), found || full(v.status)
-	}
-	if !found {
-		return false, nil
+		revision = max(revision, v.status.Header.GetRevision())
 	}
 	compacted, err := ask(voters, func(v *voter) (err error) {
 		if err := compact(ctx, c, v.url, revision); err != nil {
+			// What held it up has taken the file's place in memory, too: for a full snapshot etcd first reads every object
+			// (etcd-backup-restore@v0.46.0 pkg/snapshot/snapshotter/snapshotter.go#L341).
+			last.loaded = slices.DeleteFunc(last.loaded, func(url string) bool { return url == v.url })
 			return fmt.Errorf("compact member %s to revision %d: %w", v.url, revision, err)
 		}
-		v.status, err = memberStatus(ctx, c, v.url)
-		return err
+		used := v.status.DbSizeInUse
+		if v.status, err = memberStatus(ctx, c, v.url); err != nil {
+			return err
+		}
+		v.gone = used - v.status.DbSizeInUse
+		return nil
 	})
 	if err != nil {
 		return true, err
 	}
-	quota, freed := etcd.Quota().Value(), true
+	limits := etcd.Resources().Limits
+	quota, memory, freed, copied := etcd.Quota().Value(), limits.Memory().Value(), true, false
 	for _, v := range compacted {
-		switch size, used := v.status.DbSize, v.status.DbSizeInUse; {
-		// This figure can be two commits old, and each compaction brings one, so the next passes see it fall.
-		case used >= quota/10*9:
-			freed = false
+		size, used := v.status.DbSize, v.status.DbSizeInUse
+		large := size >= quota/10*9
 		// The member may still run with a smaller quota than this one, so what is free in its file counts, too.
-		case size >= quota/10*9, size-used >= quota/10:
-			if err := defragment(ctx, c, v.url); err != nil {
-				return true, fmt.Errorf("defragment member %s: %w", v.url, err)
-			}
+		if !large && size-used < quota/10 {
+			continue
 		}
+		// The figure can be two commits old, and each compaction brings one, so the next passes see it fall.
+		waits := used >= quota/10*9 ||
+			// A single member answers nobody while it copies what is left, so a quick deletion goes first.
+			min(v.gone, used) > pace ||
+			r.Clock.Now().Before(last.until) && used >= last.below
+		if !waits {
+			objects, err := count(ctx, c, v.url)
+			if err != nil {
+				return true, err
+			}
+			// It holds what it copies at a time as pages and as a copy, which it makes anew beside the last one when the new file doubles
+			// (bbolt@v1.3.12 db.go#L461-L464, #L1112-L1121).
+			// Without room for all three it is killed.
+			waits = memory > 0 && used/max(objects, batch)*batch > memory/10*3
+		}
+		if waits {
+			// A smaller file has room for writes as it is.
+			freed = freed && !large
+			continue
+		}
+		if err := defragment(ctx, c, v.url); err != nil {
+			last.until, last.below = r.Clock.Now().Add(rest), used-quota/10
+			return true, fmt.Errorf("defragment member %s: %w", v.url, err)
+		}
+		copied = true
 	}
 	if !freed {
 		return true, nil
@@ -226,6 +308,11 @@ func (r *SpaceReconciler) free(ctx context.Context, etcd *etcddruid.Store) (foun
 		return err
 	}); err != nil {
 		return true, fmt.Errorf("disarm the alarm: %w", err)
+	}
+	// What fills it again after a copy is new.
+	// Without one a member that still has a smaller quota arms the alarm at its first write, and would read the same file in every pass.
+	if copied {
+		*last = seen{}
 	}
 	return true, nil
 }
@@ -264,6 +351,55 @@ func memberStatus(ctx context.Context, c *clientv3.Client, url string) (status *
 	return status, nil
 }
 
+// shed has the members drop the requests that they keep in memory, by as many others that change nothing.
+// Large objects among them leave no room there for the file, and then every compaction and deletion waits for the disk.
+// The first member that applies them all is enough, since each request reaches every member: one that lags behind gives up.
+// @todo: drop it once etcd-druid can set etcd's catch-up entries beside its snapshot count, or Lodia runs etcd itself (todo.md).
+func shed(ctx context.Context, c *clientv3.Client, members []*voter) error {
+	var errs []error
+	for _, v := range members {
+		err := work(ctx, c, v.url, func(ctx context.Context, conn *grpc.ClientConn) error {
+			asking, ctx := errgroup.WithContext(ctx)
+			for range askers {
+				asking.Go(func() error {
+					for range remembered / askers {
+						if _, err := etcdserverpb.NewMaintenanceClient(conn).Alarm(ctx, &etcdserverpb.AlarmRequest{Action: etcdserverpb.AlarmRequest_GET}); err != nil {
+							return err
+						}
+					}
+					return nil
+				})
+			}
+			return asking.Wait()
+		})
+		if err == nil {
+			return nil
+		}
+		errs = append(errs, fmt.Errorf("have member %s drop old requests: %w", v.url, err))
+	}
+	return errors.Join(errs...)
+}
+
+// load has the members read their files into memory by a snapshot that nobody keeps, which the disk gives in one piece.
+// etcd itself reads one page of 4 KiB after another (bbolt@v1.3.12 bolt_unix.go#L60-L65).
+// A member that fails is only slower.
+// @todo: drop it once something in the member's pod can read the file (todo.md).
+func load(ctx context.Context, c *clientv3.Client, members []*voter) {
+	var reading sync.WaitGroup
+	for _, v := range members {
+		reading.Go(func() {
+			_ = work(ctx, c, v.url, func(ctx context.Context, conn *grpc.ClientConn) error {
+				file, err := etcdserverpb.NewMaintenanceClient(conn).Snapshot(ctx, &etcdserverpb.SnapshotRequest{})
+				for err == nil {
+					_, err = file.Recv()
+				}
+				return err
+			})
+		})
+	}
+	reading.Wait()
+}
+
 // compact returns once the member itself has removed what lies under revision.
 // Another has only agreed to: a member answers ErrCompacted after its own earlier compactions
 // (etcd@v3.5.27 server/mvcc/kvstore.go#L204-L235).
@@ -278,6 +414,21 @@ func compact(ctx context.Context, c *clientv3.Client, url string, revision int64
 		return nil
 	}
 	return err
+}
+
+// count goes by the member's index, which it keeps in memory.
+// A member that is gone or has no leader refuses it, so the defragmentation that follows fails only once it has begun.
+func count(ctx context.Context, c *clientv3.Client, url string) (objects int64, err error) {
+	if err := request(ctx, func(ctx context.Context) error {
+		return work(ctx, c, url, func(ctx context.Context, conn *grpc.ClientConn) error {
+			all, err := etcdserverpb.NewKVClient(conn).Range(ctx, &etcdserverpb.RangeRequest{Key: []byte{0}, RangeEnd: []byte{0}, CountOnly: true, Serializable: true})
+			objects = all.GetCount()
+			return err
+		})
+	}); err != nil {
+		return 0, fmt.Errorf("count the objects of member %s: %w", url, err)
+	}
+	return objects, nil
 }
 
 func defragment(ctx context.Context, c *clientv3.Client, url string) error {

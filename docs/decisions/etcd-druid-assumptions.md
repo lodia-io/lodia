@@ -68,6 +68,7 @@ Any release may change this ([etcd-druid-behind-a-seam](etcd-druid-behind-a-seam
 
 | What they do | Relied on by |
 |---|---|
+| etcd drops old requests from memory after every 10,000 ([etcdconfig.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/component/configmap/etcdconfig.go#L27)). | the 15,000 requests to a full etcd |
 | `UpgradeEtcdVersion` is on by default ([feature-gates.md](https://github.com/gardener/etcd-druid/blob/v0.40.1/docs/deployment/feature-gates.md#L26)) and selects the image `etcd-wrapper-next` ([image.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/utils/image.go#L40-L41)), v0.8.5 ([images.yaml](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/images/images.yaml#L8-L13)), which runs etcd 3.5.27 ([go.mod](https://github.com/gardener/etcd-wrapper/blob/v0.8.5/go.mod#L10)). | `versions.EtcdVersion`, the etcd of tests and rehearsals |
 | etcd's checks for corruption stay off ([config.go](https://github.com/etcd-io/etcd/blob/v3.5.27/server/embed/config.go#L526-L528), [etcdconfig.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/component/configmap/etcdconfig.go#L42-L64), [bootstrap.go](https://github.com/gardener/etcd-wrapper/blob/v0.8.5/internal/bootstrap/bootstrap.go#L144-L151)). | the disarm of [a full etcd](free-a-full-etcd.md) |
 

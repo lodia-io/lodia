@@ -393,16 +393,16 @@ func dialListed(endpoint string, members ...*etcdserverpb.Member) func(context.C
 type fakeMember struct {
 	etcdserverpb.UnimplementedMaintenanceServer
 	etcdserverpb.UnimplementedKVServer
-	leader              uint64
-	revision, writes    int64
-	size, used          int64
-	status              error
-	compact, defragment func(context.Context) error
-	server              *grpc.Server
+	leader                      uint64
+	revision, writes, compactTo int64
+	size, used, objects         int64
+	status, applies             error
+	compact, defragment         func(context.Context) error
+	server                      *grpc.Server
 
-	mu                    sync.Mutex
-	compactions           int
-	alarmed, defragmented bool
+	mu                                  sync.Mutex
+	compactions, defrags, reads, listed int
+	alarmed, defragmented               bool
 }
 
 func (m *fakeMember) serve(t *testing.T) string {
@@ -433,13 +433,14 @@ func (m *fakeMember) Status(ctx context.Context, _ *etcdserverpb.StatusRequest) 
 	return status, m.status
 }
 
-func (m *fakeMember) Compact(ctx context.Context, _ *etcdserverpb.CompactionRequest) (*etcdserverpb.CompactionResponse, error) {
+func (m *fakeMember) Compact(ctx context.Context, request *etcdserverpb.CompactionRequest) (*etcdserverpb.CompactionResponse, error) {
 	if err := m.works(ctx, m.compact); err != nil {
 		return nil, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.compactions++
+	m.compactTo = request.GetRevision()
 	return &etcdserverpb.CompactionResponse{}, nil
 }
 
@@ -453,6 +454,24 @@ func (m *fakeMember) Defragment(ctx context.Context, _ *etcdserverpb.DefragmentR
 	return &etcdserverpb.DefragmentResponse{}, nil
 }
 
+func (m *fakeMember) Snapshot(_ *etcdserverpb.SnapshotRequest, stream etcdserverpb.Maintenance_SnapshotServer) error {
+	if err := lasting(stream.Context()); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.reads++
+	m.revision += 5
+	return stream.Send(&etcdserverpb.SnapshotResponse{Blob: []byte("a page")})
+}
+
+func (m *fakeMember) Range(ctx context.Context, request *etcdserverpb.RangeRequest) (*etcdserverpb.RangeResponse, error) {
+	if !request.GetCountOnly() || !request.GetSerializable() {
+		return nil, errors.New("the member is asked for more than the count of its own objects")
+	}
+	return &etcdserverpb.RangeResponse{Count: m.objects}, within(ctx, 0, 10*time.Second)
+}
+
 func (m *fakeMember) works(ctx context.Context, step func(context.Context) error) error {
 	if err := lasting(ctx); err != nil || step == nil {
 		return err
@@ -461,13 +480,19 @@ func (m *fakeMember) works(ctx context.Context, step func(context.Context) error
 }
 
 func (m *fakeMember) Alarm(ctx context.Context, request *etcdserverpb.AlarmRequest) (*etcdserverpb.AlarmResponse, error) {
-	if err := within(ctx, 0, 10*time.Second); err != nil {
+	most := 10 * time.Minute
+	if request.GetAction() == etcdserverpb.AlarmRequest_DEACTIVATE {
+		most = 10 * time.Second
+	}
+	if err := errors.Join(within(ctx, 0, most), m.applies); err != nil {
 		return nil, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if request.GetAction() == etcdserverpb.AlarmRequest_DEACTIVATE {
 		m.alarmed = false
+	} else {
+		m.listed++
 	}
 	if !m.alarmed {
 		return &etcdserverpb.AlarmResponse{}, nil
@@ -485,6 +510,12 @@ func (m *fakeMember) did() (defragmented, disarmed bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.defragmented, !m.alarmed
+}
+
+func (m *fakeMember) locked(change func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	change()
 }
 
 func voter(url string) *etcdserverpb.Member {
@@ -524,7 +555,7 @@ func TestAQuorumIsFreedWithoutAMemberThatIsCutOffAndSavedAfterIt(t *testing.T) {
 	t.Parallel()
 	for name, cutOff := range map[string]*fakeMember{
 		"names-no-leader": {alarmed: true},
-		"does-not-compact": {leader: 1, compact: func(context.Context) error {
+		"applies-nothing": {leader: 1, applies: rpctypes.ErrGRPCTimeout, compact: func(context.Context) error {
 			return rpctypes.ErrGRPCTimeout
 		}},
 	} {
@@ -655,18 +686,21 @@ func TestAMemberIsDefragmentedOnceTheOneBeforeItIsDone(t *testing.T) {
 
 func TestAMemberThatCannotBeDefragmentedKeepsTheAlarmAndIsNotWaitedFor(t *testing.T) {
 	t.Parallel()
-	for name, breaks := range map[string]func(first, last *fakeMember){
-		"fails": func(_, last *fakeMember) {
+	for name, row := range map[string]struct {
+		breaks func(first, last *fakeMember)
+		freed  bool
+	}{
+		"fails": {breaks: func(_, last *fakeMember) {
 			last.defragment = func(context.Context) error { return errors.New("no space left on device") }
-		},
-		"is-gone": func(first, last *fakeMember) {
+		}},
+		"is-gone": {freed: true, breaks: func(first, last *fakeMember) {
 			first.defragment = func(context.Context) error { last.server.Stop(); return nil }
-		},
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			members := atQuota(func(*fakeMember) {})
-			breaks(members[0], members[2])
+			row.breaks(members[0], members[2])
 			f := fakes(t, "last-"+name, members...)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -676,6 +710,10 @@ func TestAMemberThatCannotBeDefragmentedKeepsTheAlarmAndIsNotWaitedFor(t *testin
 			}
 			if defragmented, disarmed := members[0].did(); !defragmented || disarmed {
 				t.Errorf("the first member was defragmented: %t, and the alarm lifted: %t, want the first alone while the last member %s", defragmented, disarmed, name)
+			}
+			f.pass(t)
+			if _, disarmed := members[0].did(); disarmed != row.freed {
+				t.Errorf("at the look after the one whose last member %s the alarm was lifted: %t, want %t", name, disarmed, row.freed)
 			}
 		})
 	}
@@ -734,6 +772,196 @@ func TestAMemberIsDefragmentedForTheSizeOfItsFileOrForWhatIsFreeInIt(t *testing.
 					row.size, row.used, defragmented, disarmed, row.defragmented, row.disarmed)
 			}
 		})
+	}
+}
+
+func TestTheFilesAreReadIntoMemoryOnceAndAgainWhereACompactionWasHeldUp(t *testing.T) {
+	t.Parallel()
+	held := false
+	members := atQuota(func(m *fakeMember) {
+		m.used = spaceQuota
+		m.compact = func(context.Context) error {
+			m.locked(func() {
+				if m.reads == 0 {
+					t.Error("a member compacts a file that it has not read into memory")
+				}
+			})
+			return nil
+		}
+	})
+	last := members[2]
+	last.status = rpctypes.ErrGRPCCorrupt
+	reads := last.compact
+	last.compact = func(ctx context.Context) error {
+		if held {
+			return rpctypes.ErrGRPCTimeout
+		}
+		return reads(ctx)
+	}
+	f := fakes(t, "read", members...)
+	all := func(change func(*fakeMember)) func() {
+		return func() {
+			for _, m := range members {
+				m.locked(func() { change(m) })
+			}
+		}
+	}
+	for _, step := range []struct {
+		when   string
+		before func()
+		shed   int
+		reads  [3]int
+	}{
+		{"when it is found full while the last is away", func() {}, 1, [3]int{1, 1, 0}},
+		{"at the next look", func() {}, 1, [3]int{1, 1, 0}},
+		{"once the last is back", func() { last.locked(func() { last.status = nil }) }, 2, [3]int{1, 1, 1}},
+		{"while the last's compaction is held up", func() { held = true }, 2, [3]int{1, 1, 1}},
+		{"after that", func() { held = false }, 3, [3]int{1, 1, 2}},
+		{"when it is freed", all(func(m *fakeMember) { m.used = 0 }), 3, [3]int{1, 1, 2}},
+		{"when it is full again", all(func(m *fakeMember) { m.used, m.alarmed = spaceQuota, true }), 4, [3]int{2, 2, 3}},
+	} {
+		step.before()
+		f.pass(t)
+		var got [3]int
+		var newest, compacted int64
+		listed := 0
+		for i, m := range members {
+			m.locked(func() {
+				got[i] = m.reads
+				listed += m.listed
+				newest, compacted = max(newest, m.revision), max(compacted, m.compactTo)
+			})
+		}
+		if got != step.reads {
+			t.Errorf("%s the members have read their files %v times, want %v", step.when, got, step.reads)
+		}
+		if listed/15000 != step.shed {
+			t.Errorf("%s the members have taken %d requests that change nothing, want 15000 before each of %d readings", step.when, listed, step.shed)
+		}
+		if compacted != newest {
+			t.Errorf("%s the members have compacted to revision %d, want %d, the newest after the reading", step.when, compacted, newest)
+		}
+	}
+}
+
+func TestAMemberIsDefragmentedOnceItHasTheMemoryAndTheDeletionIsSlower(t *testing.T) {
+	t.Parallel()
+	const mib = 1 << 20
+	for name, row := range map[string]struct {
+		memory  string
+		objects int64
+		used    []int64
+		copied  []bool
+	}{
+		"small-objects":         {"2Gi", 100_000, []int64{900 * mib, 900 * mib}, []bool{true}},
+		"large-objects":         {"2Gi", 1_000, []int64{900 * mib, 700 * mib, 600 * mib}, []bool{false, true}},
+		"large-with-more":       {"4Gi", 1_000, []int64{900 * mib, 900 * mib}, []bool{true}},
+		"without-a-limit":       {"0", 1_000, []int64{900 * mib, 900 * mib}, []bool{true}},
+		"a-quick-deletion":      {"4Gi", 1_000, []int64{900 * mib, 600 * mib, 300 * mib, 280 * mib}, []bool{false, false, true}},
+		"a-quick-one-that-ends": {"4Gi", 1_000, []int64{900 * mib, 200 * mib}, []bool{true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := &fakeMember{leader: 1, revision: 1, size: 1024 * mib, used: row.used[0], objects: row.objects, alarmed: true}
+			look := 0
+			m.compact = func(context.Context) error {
+				look++
+				m.locked(func() { m.used = row.used[look] })
+				return nil
+			}
+			f := fakes(t, name, m)
+			f.sized(t, "1Gi", row.memory)
+			for i, want := range row.copied {
+				f.pass(t)
+				if copied, disarmed := m.did(); copied != want || disarmed != want {
+					t.Errorf("at look %d, with %d of 1024 MiB in use, the member was defragmented: %t, and the alarm lifted: %t, want both %t",
+						i+1, row.used[look]/mib, copied, disarmed, want)
+				}
+			}
+		})
+	}
+}
+
+func TestUnderARaisedQuotaTheAlarmIsLiftedWithoutTheMemoryForACopy(t *testing.T) {
+	t.Parallel()
+	m := &fakeMember{leader: 1, revision: 1, size: 1 << 30, used: 700 << 20, objects: 1000, alarmed: true}
+	f := fakes(t, "raised", m)
+	f.sized(t, "2Gi", "2Gi")
+	for _, look := range []struct {
+		when  string
+		full  bool
+		reads int
+	}{
+		{"when it is full", true, 1},
+		{"armed again under its older quota", true, 1},
+		{"when it takes writes", false, 1},
+		{"when it is full again", true, 2},
+	} {
+		m.locked(func() { m.alarmed = look.full })
+		f.pass(t)
+		if copied, disarmed := m.did(); copied || !disarmed {
+			t.Errorf("%s a member with 1 of 2 GiB was defragmented: %t, and the alarm lifted: %t, want the alarm alone", look.when, copied, disarmed)
+		}
+		if m.reads != look.reads {
+			t.Errorf("%s the member has read its file %d times, want %d", look.when, m.reads, look.reads)
+		}
+	}
+}
+
+func TestADefragmentationThatFailedRestsUnlessLessIsInUse(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		later time.Duration
+		used  int64
+		want  int
+	}{
+		"at-the-next-look":  {10 * time.Second, 80, 1},
+		"after-ten-minutes": {10 * time.Minute, 80, 2},
+		"with-a-tenth-less": {10 * time.Second, 69, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := &fakeMember{leader: 1, revision: 1, size: spaceQuota, used: spaceQuota / 100 * 80, alarmed: true}
+			m.defragment = func(context.Context) error {
+				m.locked(func() { m.defrags++ })
+				return errors.New("no space left on device")
+			}
+			f := fakes(t, "rests-"+name, m)
+			f.pass(t)
+			f.clock.Step(row.later)
+			m.locked(func() { m.used = spaceQuota / 100 * row.used })
+			f.pass(t)
+			if m.defrags != row.want {
+				t.Errorf("%s after one that failed the member has been told to defragment %d times, want %d", name, m.defrags, row.want)
+			}
+		})
+	}
+}
+
+func TestAMemberThatIsKilledAfterTheRequestsStartsAgain(t *testing.T) {
+	t.Parallel()
+	cfg := testetcd.Config{QuotaBackendBytes: spaceQuota, SnapshotCount: 10000}
+	member := testetcd.Start(t, cfg)
+	f := fullAt(t, member.ClientURL, "killed")
+	fillUp(t, f.client, "/registry/events/")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f.r.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
+		return clientv3.New(clientv3.Config{Endpoints: []string{member.ClientURL}, DialTimeout: 5 * time.Second, DialOptions: []grpc.DialOption{grpc.WithChainStreamInterceptor(
+			func(ctx context.Context, _ *grpc.StreamDesc, _ *grpc.ClientConn, _ string, _ grpc.Streamer, _ ...grpc.CallOption) (grpc.ClientStream, error) {
+				member.Kill()
+				cancel()
+				return nil, ctx.Err()
+			},
+		)}})
+	}
+	if _, err := f.r.Reconcile(ctx, ctrl.Request{NamespacedName: f.key}); err != nil || ctx.Err() == nil {
+		t.Fatalf("a pass whose member is killed returned %v, and got to the reading: %t", err, ctx.Err() != nil)
+	}
+	member.Restart(cfg)
+	f.client = etcdClient(t, member.ClientURL)
+	if !f.alarmed(t) {
+		t.Error("the member came back without its alarm")
 	}
 }
 
@@ -838,6 +1066,14 @@ func (f *fullEtcd) druid(t *testing.T, change func(*druidv1alpha1.Etcd)) {
 	if err := f.cache.Update(t.Context(), etcd); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func (f *fullEtcd) sized(t *testing.T, quota, memory string) {
+	t.Helper()
+	f.druid(t, func(etcd *druidv1alpha1.Etcd) {
+		etcd.Spec.Etcd.Quota = new(resource.MustParse(quota))
+		etcd.Spec.Etcd.Resources = &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(memory)}}
+	})
 }
 
 func (f *fullEtcd) reportsReady(t *testing.T, quorate bool) {
