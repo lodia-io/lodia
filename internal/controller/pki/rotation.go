@@ -126,6 +126,8 @@ type queue struct {
 	lowest *int64
 	// open says that one of those that the record names is neither Completed nor refused, so that no other rotation begins.
 	open bool
+	// replace says that one of those that wait, or of the open ones, has ifLost Replace.
+	replace bool
 }
 
 func (r *Part) readQueue(ctx context.Context, t *tenant, rec record, credential lodiav1alpha1.RotationCredential, objects []lodiav1alpha1.CredentialRotation) (queue, error) {
@@ -156,8 +158,8 @@ func (r *Part) readQueue(ctx context.Context, t *tenant, rec record, credential 
 				continue
 			}
 			if credential == lodiav1alpha1.RotationCredentialClusterCA {
-				// Before the loss its number counted for nothing, so an object that waited then takes no part in replacing the lost CA.
-				if rec.own != nil || !says(o, lodiav1alpha1.ReasonRotationInProgress) {
+				// A lost CA is replaced for those with ifLost Replace alone, and the next rotation, with the key of the new one, serves the others.
+				if rec.own != nil || t.replaces(o) {
 					waiting = append(waiting, o)
 				}
 				continue
@@ -169,37 +171,39 @@ func (r *Part) readQueue(ctx context.Context, t *tenant, rec record, credential 
 			continue
 		}
 		q.lowest = shorter(q.lowest, grace)
+		q.replace = q.replace || t.replaces(o)
 	}
-	if q.wish = ask(waiting); q.wish.blind(t.told().client) {
-		q.wish = ask(slices.DeleteFunc(waiting, revokes))
+	if q.wish = t.ask(waiting); q.wish.blind(t.told().client) {
+		q.wish = t.ask(slices.DeleteFunc(waiting, revokes))
 	}
 	// The grace of a lost cluster CA is for nodes that are not replaced yet, so the object under way names it as long as it is there.
-	// Once that is gone a 0 does, of an object that was first answered after the CA was made.
-	// Ready is False from the first answer on, so its time is that answer's.
-	if credential == lodiav1alpha1.RotationCredentialClusterCA && !q.open && rec.own != nil && slices.ContainsFunc(waiting, func(o *lodiav1alpha1.CredentialRotation) bool {
-		ready := meta.FindStatusCondition(o.Status.Conditions, lodiav1alpha1.ConditionReady)
-		return *graceOf(o) == 0 && (ready == nil || ready.LastTransitionTime.After(made(rec.own.Cert)))
-	}) {
+	// Once that is gone a 0 does.
+	if credential == lodiav1alpha1.RotationCredentialClusterCA && !q.open && slices.ContainsFunc(waiting, func(o *lodiav1alpha1.CredentialRotation) bool { return *graceOf(o) == 0 }) {
 		q.lowest = new(int64(0))
 	}
 	return q, nil
 }
 
 // ask has one first write serve every object that waits, with the strictest kubeletCertificates and the shortest grace among them.
-func ask(waiting []*lodiav1alpha1.CredentialRotation) *wish {
+func (t *tenant) ask(waiting []*lodiav1alpha1.CredentialRotation) *wish {
 	if len(waiting) == 0 {
 		return nil
 	}
 	w := &wish{}
 	for _, o := range waiting {
-		grace, revoke, anew := graceOf(o), revokes(o), !says(o, lodiav1alpha1.ReasonRotationInProgress)
+		grace, revoke, replace := graceOf(o), revokes(o), t.replaces(o)
 		w.uids = append(w.uids, o.UID)
 		w.revoke = w.revoke || revoke
 		w.grace = shorter(w.grace, grace)
-		w.anew = w.anew || anew
-		w.anewAtOnce = w.anewAtOnce || anew && revoke && *grace == 0
+		w.replace = w.replace || replace
+		w.replaceAtOnce = w.replaceAtOnce || replace && revoke && *grace == 0
 	}
 	return w
+}
+
+// replaces says whether what is lost is replaced for o. Before the first Etcd nobody has been told of a credential, so nothing is lost with it.
+func (t *tenant) replaces(o *lodiav1alpha1.CredentialRotation) bool {
+	return t.seen.NoEtcdYet || o.Spec.IfLost == lodiav1alpha1.IfLostReplace
 }
 
 func says(o *lodiav1alpha1.CredentialRotation, reason string) bool {
@@ -308,8 +312,9 @@ func (q *queue) unattended(rec record) bool {
 	return len(rec.replaced) > 0 && len(rec.uids) > 0 && !slices.ContainsFunc(q.objects, rec.names)
 }
 
-func (t *tenant) lostRecord(ca, what string) string {
-	return "Secret " + t.name("cakey-"+ca) + " is lost: put its newest copy back, or create another CredentialRotation, which replaces " + what + " without it"
+// lostSay is what an object without ifLost Replace says that waits for the Secret name.
+func lostSay(name, cost string) (reason, message string) {
+	return lodiav1alpha1.ReasonWaitingForCertificates, "Secret " + name + " is lost: put its newest copy back, or set ifLost to Replace" + cost + ", see " + lostKeys
 }
 
 func (t *tenant) certificatesSay() string {
@@ -331,6 +336,8 @@ const (
 	// A refused kubelet shows the old certificate until that expires, and then needs the bootstrap kubeconfig, which kubeadm join has deleted.
 	// Only one that has not restarted since its join, and whose token is still valid, may get a new one by itself.
 	cutOff = "every node that still has an old certificate is cut off until it joins again"
+	// internalCost is of an internal CA that is lost, alone or with what it has signed.
+	internalCost = ", which can interrupt etcd, the tunnel and extension API servers"
 	// While most nodes are cut off, Lodia holds the controller manager, which signs the certificates of those that join.
 	holdFirst = ": first set spec.health.holdControllerManager to false, then see " + joinAgain
 )
@@ -370,9 +377,8 @@ func (r *Part) applyRotation(ctx context.Context, o *lodiav1alpha1.CredentialRot
 func (r *Part) waitRotations(ctx context.Context, cp *lodiav1alpha1.ControlPlane, objects []lodiav1alpha1.CredentialRotation, reason, message string) error {
 	var errs []error
 	for i := range objects {
-		// One that waits for its turn goes on saying so, for that tells that it was not made for what is lost since.
 		// One that says RecordLost rotates nothing after the pause either.
-		if o := &objects[i]; !final(o, cp) && (reason == lodiav1alpha1.ReasonControlPlaneNotFound || !says(o, lodiav1alpha1.ReasonRotationInProgress) && !says(o, lodiav1alpha1.ReasonRecordLost)) {
+		if o := &objects[i]; !final(o, cp) && (reason == lodiav1alpha1.ReasonControlPlaneNotFound || !says(o, lodiav1alpha1.ReasonRecordLost)) {
 			errs = append(errs, r.applyRotation(ctx, o, rotationStatus{ready: waiting(reason, message), graceEnd: o.Status.GraceEndTime}))
 		}
 	}

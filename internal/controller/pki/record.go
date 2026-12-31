@@ -114,8 +114,8 @@ type wish struct {
 	uids   []types.UID
 	grace  *int64
 	revoke bool
-	// anew says that one of them was made after the CA was lost, as far as Lodia can tell, and anewAtOnce that one of those is a Revoke of 0.
-	anew, anewAtOnce bool
+	// replace says that what is lost is replaced for one of them, and replaceAtOnce that one of those is a Revoke of 0.
+	replace, replaceAtOnce bool
 }
 
 // blind says that nobody knows which nodes the grace would be for, so that the objects with Revoke go on waiting.
@@ -273,9 +273,9 @@ func made(c *x509.Certificate) time.Time {
 func (rec record) clientStarts(told set, w wish, f clientFacts) bool {
 	switch {
 	case rec.own == nil:
-		return w.anew
+		return w.replace
 	case f.bare:
-		return w.anewAtOnce
+		return w.replaceAtOnce
 	}
 	return !f.open && rec.starts(told)
 }

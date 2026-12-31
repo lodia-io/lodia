@@ -5,6 +5,7 @@ package pki
 
 import (
 	"crypto/x509"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -97,6 +98,24 @@ func TestARotationEndsOnlyByTheReportOfTheBundleWithoutTheOldCA(t *testing.T) {
 					t.Errorf("the rotation says %q, want what it waits for: %t", status.ready.Message, waits)
 				}
 			})
+		}
+	}
+}
+
+func TestAnObjectThatHasWaitedSaysThatItsOwnRotationCannotBeWritten(t *testing.T) {
+	turn := waiting(lodiav1alpha1.ReasonRotationInProgress, "")
+	turn.Type = lodiav1alpha1.ConditionReady
+	o := &lodiav1alpha1.CredentialRotation{Status: lodiav1alpha1.CredentialRotationStatus{Conditions: []metav1.Condition{turn}}}
+	r, tn := &Part{}, newTenant(&lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev"}}, time.Now())
+	tn.seen.NoEtcdYet, tn.writeErr = true, errors.New("exceeded quota")
+	for name, s := range map[string]standing{
+		"client CA":          r.clientStands(tn),
+		"cluster CA":         r.clusterStands(tn),
+		"internal CAs":       r.internalStands(tn, r.internalStates(tn)),
+		"ServiceAccount key": r.keyStands(tn),
+	} {
+		if reason, message := s.stalled(o); reason != lodiav1alpha1.ReasonWaitingForCertificates {
+			t.Errorf("%s: with its write refused the object says %q: %s, want %s", name, reason, message, lodiav1alpha1.ReasonWaitingForCertificates)
 		}
 	}
 }

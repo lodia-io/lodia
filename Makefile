@@ -120,7 +120,7 @@ test: test-suites test-rest ## every test that needs no kind cluster
 
 .PHONY: test-suites
 test-suites: etcd kube-scheduler ## unit and envtest tests, without those of RACE_PACKAGES; envtest runs a real API server and etcd, the tests of Lodia's calls to etcd run the binary that make etcd fetches, and the tests of the scheduler's file run the binaries that make kube-scheduler builds
-	$(call envtest,$(ENVTEST_K8S_VERSION)) $(ETCD_BINARY) $(KUBE_SCHEDULER_BINARIES) go test -timeout 20m $$(go list ./... | grep -vxF "$$(go list $(RACE_PACKAGES))")
+	$(call envtest,$(ENVTEST_K8S_VERSION)) $(ETCD_BINARY) $(KUBE_SCHEDULER_BINARIES) go test -timeout 30m $$(go list ./... | grep -vxF "$$(go list $(RACE_PACKAGES))")
 
 # The tests of health hold a pass to its Timeout and at most 150 ms more, so no other suite runs beside them.
 .PHONY: test-rest

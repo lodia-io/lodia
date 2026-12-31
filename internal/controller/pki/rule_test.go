@@ -211,7 +211,7 @@ func TestAnObjectOfTheRecordIsOpenUntilItIsCompletedOrRefused(t *testing.T) {
 	}
 }
 
-func TestWhatIsLostStartsARotationOnlyForAnObjectMadeAfterIt(t *testing.T) {
+func TestWhatIsLostStartsARotationOnlyForAnObjectThatSaysReplace(t *testing.T) {
 	cas, records := rotatedCAs(t, 1)
 	there := record{authority: records[0]}
 	bundle := set{cas[0].Cert}
@@ -221,8 +221,8 @@ func TestWhatIsLostStartsARotationOnlyForAnObjectMadeAfterIt(t *testing.T) {
 		o.UID, o.Spec.KubeletCertificates, o.Spec.GracePeriodSeconds = types.UID(strconv.FormatInt(grace, 10)), lodiav1alpha1.KubeletCertificatesRevoke, &grace
 		return o
 	}
-	waited := func(o lodiav1alpha1.CredentialRotation) lodiav1alpha1.CredentialRotation {
-		o.Status.Conditions = []metav1.Condition{{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonRotationInProgress}}
+	replacing := func(o lodiav1alpha1.CredentialRotation) lodiav1alpha1.CredentialRotation {
+		o.Spec.IfLost = lodiav1alpha1.IfLostReplace
 		return o
 	}
 	for _, c := range []struct {
@@ -233,19 +233,20 @@ func TestWhatIsLostStartsARotationOnlyForAnObjectMadeAfterIt(t *testing.T) {
 		objects walkedObjects
 		serves  []types.UID
 	}{
-		{"nothing is lost", there, bundle, clientFacts{}, walkedObjects{waited(keep)}, []types.UID{"keep"}},
-		{"nothing is lost, and an object of the rotation before is open", there, bundle, clientFacts{open: true}, walkedObjects{waited(keep), revoke(0)}, nil},
-		{"the CA is lost, an object that waited", record{}, bundle, clientFacts{}, walkedObjects{waited(keep)}, nil},
-		{"the CA is lost, a new object", record{}, bundle, clientFacts{}, walkedObjects{keep}, []types.UID{"keep"}},
-		{"signer and bundle are lost, a Revoke of 0 that waited", there, nil, clientFacts{bare: true}, walkedObjects{waited(revoke(0))}, nil},
-		{"signer and bundle are lost in the middle of a rotation, a new Revoke of 0", there, nil, clientFacts{open: true, bare: true}, walkedObjects{revoke(0)}, []types.UID{"0"}},
-		{"signer and bundle are lost, a new Keep", there, nil, clientFacts{bare: true}, walkedObjects{keep}, nil},
-		{"signer and bundle are lost, a new Revoke with a grace beside a Revoke of 0 that waited", there, nil, clientFacts{bare: true}, walkedObjects{revoke(3600), waited(revoke(0))}, nil},
-		{"signer and bundle are lost, a new Revoke of 0 beside one with a grace", there, nil, clientFacts{bare: true}, walkedObjects{revoke(3600), revoke(0)}, []types.UID{"3600", "0"}},
-		{"the bundle is lost, a new Revoke with a grace", there, nil, clientFacts{}, walkedObjects{revoke(3600)}, nil},
-		{"all are lost, a new Revoke with a grace", record{}, nil, clientFacts{bare: true}, walkedObjects{revoke(3600)}, nil},
-		{"all are lost, a new Keep beside a Revoke with a grace", record{}, nil, clientFacts{bare: true}, walkedObjects{revoke(3600), keep}, []types.UID{"keep"}},
-		{"all are lost, a new Keep beside a Revoke with a grace that waited", record{}, nil, clientFacts{bare: true}, walkedObjects{waited(revoke(3600)), keep}, []types.UID{"keep"}},
+		{"nothing is lost", there, bundle, clientFacts{}, walkedObjects{keep}, []types.UID{"keep"}},
+		{"nothing is lost, and an object of the rotation before is open", there, bundle, clientFacts{open: true}, walkedObjects{keep, replacing(revoke(0))}, nil},
+		{"the CA is lost, a Keep", record{}, bundle, clientFacts{}, walkedObjects{keep}, nil},
+		{"the CA is lost, a Keep that says Replace", record{}, bundle, clientFacts{}, walkedObjects{replacing(keep)}, []types.UID{"keep"}},
+		{"the CA is lost, a Keep beside a Revoke that says Replace", record{}, bundle, clientFacts{}, walkedObjects{keep, replacing(revoke(3600))}, []types.UID{"keep", "3600"}},
+		{"signer and bundle are lost, a Revoke of 0", there, nil, clientFacts{bare: true}, walkedObjects{revoke(0)}, nil},
+		{"signer and bundle are lost in the middle of a rotation, a Revoke of 0 that says Replace", there, nil, clientFacts{open: true, bare: true}, walkedObjects{replacing(revoke(0))}, []types.UID{"0"}},
+		{"signer and bundle are lost, a Keep that says Replace", there, nil, clientFacts{bare: true}, walkedObjects{replacing(keep)}, nil},
+		{"signer and bundle are lost, a Revoke with a grace that says Replace beside a Revoke of 0", there, nil, clientFacts{bare: true}, walkedObjects{replacing(revoke(3600)), revoke(0)}, nil},
+		{"signer and bundle are lost, a Revoke of 0 that says Replace beside a Revoke with a grace", there, nil, clientFacts{bare: true}, walkedObjects{revoke(3600), replacing(revoke(0))}, []types.UID{"3600", "0"}},
+		{"the bundle is lost, a Revoke with a grace that says Replace", there, nil, clientFacts{}, walkedObjects{replacing(revoke(3600))}, nil},
+		{"all are lost, a Revoke with a grace that says Replace", record{}, nil, clientFacts{bare: true}, walkedObjects{replacing(revoke(3600))}, nil},
+		{"all are lost, a Keep that says Replace beside a Revoke with a grace", record{}, nil, clientFacts{bare: true}, walkedObjects{revoke(3600), replacing(keep)}, []types.UID{"keep"}},
+		{"all are lost, a Keep beside a Revoke with a grace that says Replace", record{}, nil, clientFacts{bare: true}, walkedObjects{replacing(revoke(3600)), keep}, nil},
 	} {
 		q, err := (&Part{Reader: c.objects}).readQueue(t.Context(), tenantTold(t, c.told), c.rec, lodiav1alpha1.RotationCredentialClientCA, c.objects)
 		if err != nil {

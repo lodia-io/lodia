@@ -17,6 +17,7 @@ import (
 type clusterWalk struct {
 	CA                    numberedCA
 	Asked, Wait, Deleted  bool
+	Word, WaitWord        bool
 	Old                   caNumbers
 	Since, Quarter, Grace bool
 	Bundle, Conf, Info    caNumbers
@@ -118,7 +119,7 @@ func (s clusterWalk) full() bool {
 }
 
 func (s clusterWalk) next() clusterWalk {
-	s.Asked, s.Wait, s.Deleted, s.Old = s.Wait, false, false, 0
+	s.Asked, s.Word, s.Wait, s.WaitWord, s.Deleted, s.Old = s.Wait, s.WaitWord, false, false, false, 0
 	return s
 }
 
@@ -132,10 +133,10 @@ func (w *clusterWalker) run(s clusterWalk) *clusterStep {
 }
 
 func (w *clusterWalker) write(s clusterWalk) *clusterStep {
-	told, now := w.told(s), w.now(s)
-	facts := clusterFacts{open: s.Asked && s.Old != 0 && !s.Deleted, taken: s.Bundle != 0 && s.Info == s.Bundle, shown: s.shown()}
+	told, now, lost := w.told(s), w.now(s), w.lost(s)
+	facts := clusterFacts{open: !lost && s.Asked && s.Old != 0 && !s.Deleted, taken: s.Bundle != 0 && s.Info == s.Bundle, shown: s.shown()}
 	var q *wish
-	if s.Asked && s.Old == 0 || s.Wait && !w.lost(s) {
+	if s.Asked && s.Old == 0 && (!lost || s.Word) || s.Wait && (!lost || s.WaitWord) {
 		q = &wish{}
 	}
 	next, err := w.record(s).clusterStep(told, q, facts, now, func(there set) (*certs.Certificate, error) {
@@ -276,10 +277,17 @@ func (w *clusterWalker) events(s clusterWalk, kinds string) []clusterStep {
 	switch {
 	case !s.Asked:
 		add("l", "A ROTATION", func(t *clusterWalk) { t.Asked = true })
-	case s.Old != 0 && w.lost(s):
-		add("n", "ANOTHER OBJECT, made after the loss", func(t *clusterWalk) { t.Deleted, t.Old = false, 0 })
 	case s.Old != 0 && !s.Wait:
 		add("n", "ANOTHER OBJECT", func(t *clusterWalk) { t.Wait = true })
+		if w.lost(s) {
+			add("n", "ANOTHER OBJECT, that says Replace", func(t *clusterWalk) { t.Wait, t.WaitWord = true, true })
+		}
+	}
+	switch {
+	case s.Asked && s.Old == 0 && !s.Word:
+		add("w", "THE OBJECT SAYS REPLACE", func(t *clusterWalk) { t.Word = true })
+	case s.Wait && !s.WaitWord:
+		add("w", "THE ONE THAT WAITS SAYS REPLACE", func(t *clusterWalk) { t.WaitWord = true })
 	}
 	if s.Asked && s.Old != 0 && !s.Deleted && !w.lost(s) {
 		add("d", "ANOTHER OBJECT, AND THE ONE BEFORE IT IS DELETED", func(t *clusterWalk) { t.Wait, t.Deleted = true, true })
@@ -371,6 +379,8 @@ func (w *clusterWalker) broken(s clusterWalk) string {
 func (w *clusterWalker) rest(s clusterWalk) string {
 	lost := w.lost(s)
 	switch {
+	case lost && (s.WaitWord || s.Old == 0 && s.Word):
+		return "at rest, though an object says Replace"
 	case s.CA.Own == 0:
 	case lost && s.CA.Own == s.CAs:
 		return "at rest, the newest CA counts as an old copy"
@@ -382,17 +392,18 @@ func (w *clusterWalker) rest(s clusterWalk) string {
 }
 
 func TestNoOrderOfEventsHasANodeRefuseTheClusterCAUnlessItsOwnerWasTold(t *testing.T) {
+	t.Parallel()
 	w := newClusterWalker(t)
 	for _, c := range []struct {
 		name, kinds string
 		events      int8
 	}{
 		{"one rotation", "l", 1},
-		{"rotations, joins and what is lost", "lndjcbfie", 4},
-		{"a lost bundle", "lnjcbie", 4},
-		{"old copies", "lndjcomie", 4},
-		{"a join that is under way", "lndcJ", 5},
-		{"a copy from the middle that nobody is told any more", "lcomj", 6},
+		{"rotations, joins and what is lost", "lndwjcbfie", 4},
+		{"a lost bundle", "lnwjcbie", 4},
+		{"old copies", "lndwjcomie", 4},
+		{"a join that is under way", "lndwcJ", 5},
+		{"a copy from the middle that nobody is told any more", "lwcomj", 6},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			leaf := numberedLeaf{1}

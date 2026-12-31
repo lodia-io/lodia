@@ -171,16 +171,16 @@ func (s internalStates) busy() bool {
 }
 
 // wishes are what the objects ask of each record.
-// A rotation under way is of every record, also of one that was lost since, and the next one waits for the end of all three, unless one is lost.
+// A rotation under way is of every record, and the next one waits for the end of all three, unless one is lost.
 func (s internalStates) wishes(q *queue, cp *lodiav1alpha1.ControlPlane) map[string]*wish {
 	served, left, next, out := s.served(q, cp), s.left(), q.wish, map[string]*wish{}
-	if _, lost := s.lost(); lost && next != nil && !next.anew || !lost && s.busy() {
+	if _, lost := s.lost(); lost && !q.replace || !lost && s.busy() {
 		next = nil
 	}
 	for _, c := range s {
 		switch {
 		case len(served) > 0:
-			if !c.rec.namesAll(served) {
+			if !c.rec.namesAll(served) && (c.rec.own != nil || q.replace) {
 				out[c.name] = &wish{uids: served}
 			}
 		case len(left) > 0 && !slices.ContainsFunc(left, func(uid types.UID) bool { return slices.Contains(c.rec.uids, uid) }):
@@ -296,13 +296,12 @@ func (r *Part) internalStands(t *tenant, s internalStates) standing {
 		left:  left,
 		waits: func() rotationStatus { return r.internalWaits(t, s) },
 		stalled: func(o *lodiav1alpha1.CredentialRotation) (string, string) {
-			waited := says(o, lodiav1alpha1.ReasonRotationInProgress)
 			switch ca, lost := s.lost(); {
 			case t.internalQueue.open, !lost && s.busy():
 				return lodiav1alpha1.ReasonRotationInProgress, t.internalQueue.turn(left, what)
-			case lost && waited:
-				return lodiav1alpha1.ReasonRotationInProgress, t.lostRecord(ca, what)
-			case waited || t.writeErr == nil:
+			case lost && !t.replaces(o):
+				return lostSay(t.name("cakey-"+ca), internalCost)
+			case t.writeErr == nil:
 				return "", ""
 			}
 			return lodiav1alpha1.ReasonWaitingForCertificates, t.certificatesSay()
@@ -311,6 +310,12 @@ func (r *Part) internalStands(t *tenant, s internalStates) standing {
 }
 
 func (r *Part) internalWaits(t *tenant, s internalStates) rotationStatus {
+	switch ca, lost := s.lost(); {
+	case lost && t.internalQueue.replace:
+		return rotationStatus{ready: waiting(lodiav1alpha1.ReasonWaitingForCertificates, t.certificatesSay())}
+	case lost:
+		return rotationStatus{ready: waiting(lostSay(t.name("cakey-"+ca), internalCost))}
+	}
 	served := s.served(&t.internalQueue, t.cp)
 	for _, c := range s {
 		if message := r.internalLag(t, c, served); message != "" {
@@ -328,7 +333,7 @@ func (r *Part) internalWaits(t *tenant, s internalStates) rotationStatus {
 
 // internalLag is what the rotation of c for the objects served still waits for, and empty where it is over.
 func (r *Part) internalLag(t *tenant, c internalState, served []types.UID) string {
-	if c.rec.own == nil || !c.rec.namesAll(served) {
+	if !c.rec.namesAll(served) {
 		return t.rotationEnd()
 	}
 	if gone := c.gone(r, t, c.rec); len(c.rec.replaced) > 0 && !gone.IsZero() {

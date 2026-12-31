@@ -334,7 +334,7 @@ func TestTheOldFrontProxyCALeavesWithoutAWait(t *testing.T) {
 			if !linked {
 				deleteSecrets(t, w.cp, "dev-cakey-front-proxy")
 			}
-			newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
+			newRotation(t, w.cp, "rotate", 0, ofInternalCAs, replacing)
 			if !linked {
 				reconcileOnce(t, w.r, w.cp)
 				w.follow()
@@ -411,7 +411,7 @@ func TestARotationReplacesTheInternalCAsWhateverOfThemIsLost(t *testing.T) {
 			for p, do := range c.at {
 				at[p] = func() { do(w, before) }
 			}
-			o := newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
+			o := newRotation(t, w.cp, "rotate", 0, ofInternalCAs, replacing)
 			w.completes(o, at)
 			w.ends(o, before)
 			w.expectRefused(c.refused...)
@@ -435,7 +435,7 @@ func TestAnOldCopyOfAnInternalCACountsAsLostAfterTheEnd(t *testing.T) {
 			if after, _ := resourceVersions(t, w.cp); !maps.Equal(after, versions) {
 				t.Error("beside an old copy of the CA the run wrote a Secret")
 			}
-			again := newRotation(t, w.cp, "again", 0, ofInternalCAs)
+			again := newRotation(t, w.cp, "again", 0, ofInternalCAs, replacing)
 			w.completes(again, nil)
 			w.ends(again, before)
 			w.expectRefused()
@@ -467,7 +467,7 @@ func TestAnObjectOfTheInternalCAsSaysWhatHoldsItsEndUp(t *testing.T) {
 			if c.lost != "" {
 				deleteSecrets(t, w.cp, c.lost)
 			}
-			o := newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
+			o := newRotation(t, w.cp, "rotate", 0, ofInternalCAs, replacing)
 			w.held = c.held
 			for p := range 8 {
 				w.pass(p)
@@ -616,10 +616,10 @@ func TestTheAPIServersKeepTheirPairWhileTheMembersKnowNothingOfTheNewCA(t *testi
 			expectGenerations(t, cp, 1, 2)
 		}, []string{"dev-etcd-client-2"}, "dev-etcd-client-3"},
 		{"the members' generation lacks a certificate, and the key and the bundle are lost", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, _ *pki.Part, _ *clocktesting.FakePassiveClock) {
-			newRotation(t, cp, "rotate", 0, ofInternalCAs)
+			newRotation(t, cp, "rotate", 0, ofInternalCAs, replacing)
 		}, []string{"dev-cakey-etcd", "dev-etcd-ca", "dev-etcd-client-1"}, "dev-etcd-client-2"},
 		{"the key and every generation are lost", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, _ *pki.Part, _ *clocktesting.FakePassiveClock) {
-			newRotation(t, cp, "rotate", 0, ofInternalCAs)
+			newRotation(t, cp, "rotate", 0, ofInternalCAs, replacing)
 		}, []string{"dev-cakey-etcd", "dev-etcd-ca-1", "dev-etcd-server-1", "dev-etcd-client-1", "dev-etcd-peer-1", "dev-etcd-backup-restore-1"}, "dev-etcd-client-2"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -745,7 +745,7 @@ func TestTheNextObjectOfTheInternalCAsWaitsForTheEndOfAllThree(t *testing.T) {
 	w.expectRefused()
 }
 
-func TestAnObjectThatWaitedDoesNotReplaceAnInternalCALostMeanwhile(t *testing.T) {
+func TestAnInternalCALostWhileTheObjectUnderWayIsGoneWaitsForAnObjectThatSaysReplace(t *testing.T) {
 	w := newInternalWorld(t, "internal-waits-lost", 1)
 	first := newRotation(t, w.cp, "first", 0, ofInternalCAs)
 	w.pass(1)
@@ -759,21 +759,21 @@ func TestAnObjectThatWaitedDoesNotReplaceAnInternalCALostMeanwhile(t *testing.T)
 	for p := 3; p < 10; p++ {
 		w.pass(p)
 	}
-	want := "Secret dev-cakey-tunnel is lost: put its newest copy back, or create another CredentialRotation, which replaces the internal CAs without it"
-	if message := readyMessage(t, second, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != want {
+	want := "Secret dev-cakey-tunnel is lost: put its newest copy back, or set ifLost to Replace" + interrupts + seeRunbook
+	if message := readyMessage(t, second, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != want {
 		t.Errorf("the object that waits says %q, want %q", message, want)
 	}
 	w.expectNamed("beside the lost CA", first.UID)
-	third := newRotation(t, w.cp, "third", 0, ofInternalCAs)
+	third := newRotation(t, w.cp, "third", 0, ofInternalCAs, replacing)
 	w.completes(third, nil)
-	w.expectNamed("after the object that was made after the loss", second.UID, third.UID)
+	w.expectNamed("after the object that says Replace", second.UID, third.UID)
 	expectRotation(t, second, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 	w.expectRefused()
 }
 
 func TestAnObjectWhoseThreeRecordsAreLostRotatesNothingMore(t *testing.T) {
 	w := newInternalWorld(t, "internal-records-lost", 1)
-	o := newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
+	o := newRotation(t, w.cp, "rotate", 0, ofInternalCAs, replacing)
 	w.pass(1)
 	deleteSecrets(t, w.cp, "dev-cakey-etcd", "dev-cakey-front-proxy", "dev-cakey-tunnel")
 	w.pass(2)

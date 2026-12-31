@@ -290,7 +290,7 @@ func TestKeysLostTogetherWithTheEtcdAndItsVolumesAreAskedForWhereItsSnapshotsAre
 	if etcdOf(t, cp) == nil {
 		t.Fatal("the pass made no Etcd, which would start from the snapshots")
 	}
-	const want = "missing or unreadable: dev-sa-keys, dev-encryption-config; restore dev-encryption-config: Lodia makes no other key in its place; put the newest copy of dev-sa-keys back, or create a CredentialRotation"
+	const want = "missing or unreadable: dev-sa-keys, dev-encryption-config; restore dev-encryption-config: Lodia makes no other key in its place; put the newest copy of dev-sa-keys back, or have a CredentialRotation"
 	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonSecretUnreadable || !strings.HasPrefix(c.Message, want) {
 		t.Errorf("CertificatesReady is %+v, want False SecretUnreadable: %q", c, want)
 	}

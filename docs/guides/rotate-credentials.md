@@ -44,7 +44,7 @@ Without the 0, the kubeconfig works on for up to a day.
 For one of Lodia or of a control plane component, set `credential: ClientCA` and leave `gracePeriodSeconds` out.
 
 `requestedBy` is your name in the management cluster, as `kubectl auth whoami` prints it.
-You need `create` on `controlplanes/credentialrotation`, and `update` to shorten a grace period.
+You need `create` on `controlplanes/credentialrotation`, and `update` to change its `spec` later.
 
 Wait for the end:
 
@@ -95,6 +95,7 @@ If nothing leaked, skip steps 2 and 3, and with a grace period join the nodes [d
    Check that `kubectl -n team-a get deployment prod-eu-kube-controller-manager -o yaml | grep csrapproving` finds it, then wait for `kubectl -n team-a rollout status deployment/prod-eu-kube-controller-manager`.
 3. Delete the join tokens of the cluster, or a node that still has one gets a new certificate by itself.
 4. Unless a message about a rotation sent you here, create one with `credential: ClientCA`, `kubeletCertificates: Revoke` and `gracePeriodSeconds: 0`.
+   If [the runbook](../runbooks/ca-key.md) did, add `ifLost: Replace`.
 5. Once it is `Completed`, delete the requests that waited meanwhile, or the approval approves them when it comes back.
    Use a [kubeconfig](access.md) that has `ClusterAdmin`:
 

@@ -137,7 +137,7 @@ func TestAnObjectWaitsForTheRotationUnderWayAndStartsByItself(t *testing.T) {
 	}
 	r.Client = failingApply{Client: controller, secret: "dev-cakey-client"}
 	reconcileFails(t, r, cp)
-	expectRotation(t, second, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
+	expectRotation(t, second, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
 	r.Client = controller
 	reconcileOnce(t, r, cp)
 	s := readClientCAs(t, cp)
@@ -245,37 +245,32 @@ func TestTheNextRotationBeginsInThePassAfterTheOneBeforeItIsOver(t *testing.T) {
 	}
 }
 
-func TestOnlyAnObjectMadeAfterTheLossReplacesALostClientCA(t *testing.T) {
+func TestOnlyAnObjectThatSaysReplaceReplacesALostClientCAAndServesAllThatWait(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "queue-lost")
 	first := newRotation(t, cp, "first", 0)
 	b := begun(t, r, clock, cp, first)
-	waited := newRotation(t, cp, "waited", 0)
+	waits := newRotation(t, cp, "waits", 0)
 	pass(t, r, clock, cp)
-	expectRotation(t, waited, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
+	expectRotation(t, waits, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
 	paused := freshControlPlane(t, cp)
 	paused.Spec.Paused = new(true)
 	if err := r.Wait(t.Context(), paused); err != nil {
 		t.Fatal(err)
 	}
+	expectRotation(t, waits, metav1.ConditionFalse, lodiav1alpha1.ReasonPaused)
 	deleteSecrets(t, cp, "dev-cakey-client")
 	pass(t, r, clock, cp)
 	expectRotation(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost)
-	want := "Secret dev-cakey-client is lost: put its newest copy back, or create another CredentialRotation, which replaces the client CA without it"
-	if message := readyMessage(t, waited, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != want {
-		t.Errorf("the object that waited says %q, want %q", message, want)
-	}
-	if secretsOf(t, cp)["dev-cakey-client"] != nil {
-		t.Fatal("an object from before the loss replaced the client CA")
-	}
 	if err := r.Wait(t.Context(), paused); err != nil {
 		t.Fatal(err)
 	}
 	expectRotation(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost)
-	after := newRotation(t, cp, "after", 0)
+	expectRotation(t, waits, metav1.ConditionFalse, lodiav1alpha1.ReasonPaused)
+	replaces := newRotation(t, cp, "replaces", 0, replacing)
 	pass(t, r, clock, cp)
 	s := readClientCAs(t, cp)
-	if uids := uidsOn(s.key); s.ca.Equal(b.ca) || len(s.replaced) != 2 || !slices.Contains(uids, after.UID) || !slices.Contains(uids, waited.UID) || slices.Contains(uids, first.UID) {
-		t.Errorf("dev-cakey-client holds %s beside %v for %v, want a new client CA beside both of before, for the two that waited", s.ca.Subject.CommonName, subjects(s.replaced), uids)
+	if uids := uidsOn(s.key); s.ca.Equal(b.ca) || len(s.replaced) != 2 || !slices.Contains(uids, replaces.UID) || !slices.Contains(uids, waits.UID) || slices.Contains(uids, first.UID) {
+		t.Errorf("dev-cakey-client holds %s beside %v for %v, want a new client CA beside both of before, for the two that wait", s.ca.Subject.CommonName, subjects(s.replaced), uids)
 	}
 }
 

@@ -18,7 +18,7 @@ Lodia publishes [the public ones](public-discovery.md) itself, so there the time
 
 A grace left out is 25 hours, and a grace of 0 takes one write from any step.
 
-A lost key is replaced in one write, too, for [an object that was made after the loss](rotations-run-from-secrets.md).
+A lost key is replaced in one write, too, for [an object that says `ifLost: Replace`](rotations-run-from-secrets.md).
 
 The Secret names the key that signs in an annotation, by which Lodia asks at once for new [tokens of components](a-credential-per-component.md).
 
@@ -44,7 +44,7 @@ The Secret names the key that signs in an annotation, by which Lodia asks at onc
 - During the grace a token of the old key still gets one of the new, good for up to a year, and no object shows it ([token.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/registry/core/serviceaccount/storage/token.go#L269-L305)).
   So a rotation does not clean a cluster in which somebody has used the key, as after a leaked [`ClusterAdmin` token](a-credential-per-component.md).
 - A lower grace is not written while the next key waits, since that wait counts from the last write of the Secret.
-- With an issuer that the platform serves, only a person can add the key to its documents, and [the object says](../guides/workload-identity.md#if-you-serve-the-documents-yourself) which and until when.
+- With an issuer that the platform serves, only a person can add the key to its documents, and [the object says](../guides/workload-identity.md#if-you-serve-the-documents-yourself) which, and from when that signs.
 - An old copy of the Secret that is put back after the end makes the old key sign again, and nothing tells it from a new one.
 
 ## Code

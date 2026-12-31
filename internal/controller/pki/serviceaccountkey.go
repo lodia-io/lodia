@@ -131,7 +131,7 @@ type keyFacts struct {
 
 func (rec keyRecord) step(w *wish, f keyFacts, now time.Time, issue func() (*keyPair, error)) (keyRecord, error) {
 	lost := rec.signing == nil
-	if w != nil && (lost && w.anew || !lost && !rec.rotating() && !f.open) {
+	if w != nil && (lost && w.replace || !lost && !rec.rotating() && !f.open) {
 		next, err := issue()
 		if err != nil {
 			return keyRecord{}, err
@@ -195,7 +195,7 @@ func (t *tenant) issuers() Issuers {
 }
 
 // serviceAccountKey takes the record of the ServiceAccount key a step on.
-// It makes no other in the place of a lost one without an object that asks for it
+// It makes another in the place of a lost one only for an object with ifLost Replace
 // (docs/decisions/lost-keys-are-put-back.md).
 func (r *Part) serviceAccountKey(ctx context.Context, t *tenant) error {
 	name := t.secret(lodiav1alpha1.ServiceAccountKeysSecret)
@@ -238,14 +238,12 @@ func (r *Part) keyStands(t *tenant) standing {
 		left:  left.record,
 		waits: func() rotationStatus { return r.keyWaits(t, left) },
 		stalled: func(o *lodiav1alpha1.CredentialRotation) (string, string) {
-			// One that has waited for its turn was not made for what was lost since, and goes on waiting.
-			waited := says(o, lodiav1alpha1.ReasonRotationInProgress)
 			switch {
-			case left.signing == nil && waited:
-				return lodiav1alpha1.ReasonRotationInProgress, "Secret " + name + " is lost: put its newest copy back, or create another CredentialRotation, which replaces the ServiceAccount key and refuses every token of the old one at once"
+			case left.signing == nil && !t.replaces(o):
+				return lostSay(name, ", which refuses every token of the old ServiceAccount key at once")
 			case left.signing != nil && (t.keyQueue.open || left.rotating()):
 				return lodiav1alpha1.ReasonRotationInProgress, t.keyQueue.turn(left.record, "the ServiceAccount key")
-			case waited || left.signing != nil && t.writeErr == nil:
+			case left.signing != nil && t.writeErr == nil:
 				return "", ""
 			}
 			return lodiav1alpha1.ReasonWaitingForCertificates, t.certificatesSay()
@@ -277,7 +275,7 @@ func (r *Part) keyWaits(t *tenant, left keyRecord) rotationStatus {
 			status.ready.Message = "the new ServiceAccount key signs from " + rfc3339(signs) + " on"
 		}
 		if len(serving) > 0 {
-			status.ready.Message += "; add it, key id " + left.next.ID + ", to the documents of " + listed(serving) + " before that"
+			status.ready.Message += "; add it, key id " + left.next.ID + ", to the documents of " + listed(serving) + " now"
 		}
 	case len(left.signed) > 0 && t.now.Before(left.graceEnd()):
 		status.ready.Reason = lodiav1alpha1.ReasonPrepared
