@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -73,44 +74,59 @@ func TestTheDailyCopyIsMadeOfAPausedTenant(t *testing.T) {
 	}
 }
 
-func TestAnOlderFileOfEncryptionKeysTakesThePlaceOfNoCopy(t *testing.T) {
-	for _, c := range []struct {
-		name    string
-		changes func(t *testing.T, e encryptionRotation)
-	}{
-		{"a new key", func(t *testing.T, e encryptionRotation) { newRotation(t, e.cp, "rotate", 0, ofEncryptionKey) }},
-		{"identity", func(t *testing.T, e encryptionRotation) { encryptWith(t, e.cp, encryptionkeys.Identity) }},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			e := encryptionTenant(t, "copy-older-"+strings.ReplaceAll(c.name, " ", "-"))
-			e.pass(t)
-			older := secretOf(t, e.cp, encryptionConfig).Data
-			dir, run := shellFolder(t)
-			copied := func() []byte {
-				t.Helper()
-				run(dailyCopy(t, e.cp, "10s"))
-				content, err := os.ReadFile(filepath.Join(dir, string(e.cp.UID), encryptionConfig+".yaml"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				s := corev1.Secret{}
-				if err := yaml.Unmarshal(content, &s); err != nil {
-					t.Fatal(err)
-				}
-				return s.Data[lodiav1alpha1.EncryptionConfigKey]
-			}
-			copied()
-			c.changes(t, e)
-			e.pass(t)
-			newer := secretOf(t, e.cp, encryptionConfig).Data[lodiav1alpha1.EncryptionConfigKey]
-			if !bytes.Equal(copied(), newer) {
-				t.Fatal("the daily copy is not the newer file")
-			}
-			updateSecret(t, e.cp, encryptionConfig, func(s *corev1.Secret) { s.Data = older })
-			if !bytes.Equal(copied(), newer) {
-				t.Error("once the management cluster is back from a copy of before, the daily copy is the older file, and what the newer one wrote cannot be read")
-			}
-		})
+func TestTheDailyCopyKeepsEveryFileOfEncryptionKeys(t *testing.T) {
+	e := encryptionTenant(t, "copy-every-file")
+	e.pass(t)
+	dir, run := shellFolder(t)
+	of := func(file string) string {
+		t.Helper()
+		content, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := corev1.Secret{}
+		if err := yaml.Unmarshal(content, &s); err != nil {
+			t.Fatal(err)
+		}
+		return string(s.Data[lodiav1alpha1.EncryptionConfigKey])
+	}
+	var before []string
+	copies := func(when string) {
+		t.Helper()
+		run(dailyCopy(t, e.cp, "10s"))
+		stored := string(secretOf(t, e.cp, encryptionConfig).Data[lodiav1alpha1.EncryptionConfigKey])
+		if of(filepath.Join(dir, string(e.cp.UID), encryptionConfig+".yaml")) != stored {
+			t.Errorf("%s the newest copy is not the file that is there", when)
+		}
+		if !slices.Contains(before, stored) {
+			before = append(before, stored)
+		}
+		files, err := filepath.Glob(filepath.Join(dir, string(e.cp.UID), "keys-*", encryptionConfig+".yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var kept []string
+		for _, file := range files {
+			kept = append(kept, of(file))
+		}
+		slices.Sort(kept)
+		if want := slices.Sorted(slices.Values(before)); !slices.Equal(kept, want) {
+			t.Errorf("%s the folders keep %d files, want each of the %d that were there", when, len(kept), len(want))
+		}
+	}
+	copies("on the first day")
+	older := secretOf(t, e.cp, encryptionConfig).Data
+	newRotation(t, e.cp, "rotate", 0, ofEncryptionKey)
+	e.pass(t)
+	copies("with a new key")
+	updateSecret(t, e.cp, encryptionConfig, func(s *corev1.Secret) { s.Data = older })
+	copies("once the management cluster is back from a copy of before")
+	copies("a day later")
+	encryptWith(t, e.cp, encryptionkeys.AESCBC)
+	e.pass(t)
+	copies("with the next key")
+	if len(before) != 3 {
+		t.Errorf("the file has had %d contents, want 3", len(before))
 	}
 }
 

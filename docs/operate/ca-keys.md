@@ -16,25 +16,21 @@ So never delete them, and keep a copy somewhere else.
 umask 077
 cluster=prod-eu
 uid=$(kubectl -n team-a get controlplane "$cluster" -o jsonpath='{.metadata.uid}')
-keys() { sed -n 's/^  encryption-config.yaml: //p' | base64 -d | grep -oE 'name: key-[0-9]+|identity: \{\}'; }
 kubectl -n team-a wait controlplane/"$cluster" --timeout=1m \
   --for=jsonpath='{.status.conditions[?(@.type=="CertificatesReady")].status}'=True &&
 mkdir -p "$uid" &&
 for s in cakey-cluster cakey-client cakey-front-proxy cakey-etcd cakey-tunnel \
   cakey-kubeconfig-requests kubelet-signer sa-keys encryption-config; do
-  copy=$uid/$cluster-$s.yaml
   yaml=$(kubectl -n team-a get secret "$cluster-$s" -o yaml --ignore-not-found)
-  new=$(printf '%s\n' "$yaml" | keys || true)
-  if [ -z "$yaml" ]; then echo "not copied: $cluster-$s"
-  elif [ -f "$copy" ] && keys < "$copy" | grep -vxF "${new:-none}" > /dev/null; then
-    echo "not copied: $cluster-$s lacks a key that its copy has"
-  else printf '%s\n' "$yaml" > "$copy"; fi
-done
+  if [ -n "$yaml" ]; then printf '%s\n' "$yaml" > "$uid/$cluster-$s.yaml"; else echo "not copied: $cluster-$s"; fi
+done &&
+file=$uid/$cluster-encryption-config.yaml &&
+keys=$uid/keys-$(grep '^  encryption-config.yaml:' "$file" | cksum | cut -d ' ' -f 1) &&
+mkdir -p "$keys" && cp "$file" "$keys"
 ```
 
 While a key is lost or damaged, nothing is copied, so the last good copy stays.
 A Secret that you may not read keeps its last copy, too, and the loop names it.
-So does a file of encryption keys that lacks a key of its copy: it is an older one, as after the management cluster came back from a copy.
 `cakey-tunnel` exists only behind a Gateway.
 
 The folder is the cluster's UID: another cluster of the same name, in another namespace or made later, gets one of its own.
@@ -42,7 +38,8 @@ The folder is the cluster's UID: another cluster of the same name, in another na
 Do it every day, and once more when a [rotation](../guides/rotate-credentials.md) becomes `Prepared`, or `Completed` if it has no grace period.
 With `EncryptionKey` and no grace period, do it as soon as the object's message says so.
 If the script waits in vain for `CertificatesReady` then, mend first what that says.
-Keep only the newest copy: an older one brings back a CA or a key that you have replaced.
+Keep every folder `keys-…`: once the management cluster has come back from a copy, only an older one may have the encryption key that wrote last.
+Of the rest keep only the newest copy: an older one brings back a CA or a key that you have replaced.
 
 Whoever has this copy has the cluster.
 Encrypt it, and keep it outside the management cluster.

@@ -49,7 +49,7 @@ No node or pod notices, and no API server restarts.
     ```
 
 **The old key stays in the file, for reading only.**
-So the newest copy of `<cluster>-encryption-config` opens every snapshot of this cluster, and you need no older one.
+So the newest copy of `<cluster>-encryption-config` opens every snapshot of this cluster.
 
 After a leak that is not enough.
 Whoever has the old key and an old snapshot can read the Secrets in it, so replace the passwords and tokens that they hold, too.

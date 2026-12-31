@@ -18,7 +18,7 @@ They leave keys in the current folder: delete them afterwards.
 Take the first of these that there is, or if the message names a key, the first that holds it:
 
 1. **A running API server pod** has the file as it was last: [read it](ca-key.md#encryption-config-and-sa-keys).
-2. **[Your copy](../operate/ca-keys.md)** is at most a day old: `"$uid/prod-eu-encryption-config.yaml"`.
+2. **[Your copy](../operate/ca-keys.md)** is at most a day old: `"$uid/prod-eu-encryption-config.yaml"`, and the folders `"$uid"/keys-…` have each one from before.
 3. **The newest `Backup` of this very cluster** can lack the newest key:
 
     ```sh
@@ -27,10 +27,13 @@ Take the first of these that there is, or if the message names a key, the first 
     kubectl -n team-a get secret <backup>.encryption-config -o yaml > prod-eu-encryption-config.yaml
     ```
 
-This prints the names of the keys in one:
+This prints the names of the keys in each:
 
 ```sh
-awk '$1=="encryption-config.yaml:"{print $2}' prod-eu-encryption-config.yaml | base64 -d | grep -E 'name:|identity'
+find . -name prod-eu-encryption-config.yaml | while read -r file; do
+  echo "$file"
+  awk '$1=="encryption-config.yaml:"{print $2}' "$file" | base64 -d | grep -E 'name:|identity'
+done
 ```
 
 Put it back:
