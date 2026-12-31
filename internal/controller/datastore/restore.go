@@ -164,7 +164,7 @@ func incompatible(cp *lodiav1alpha1.ControlPlane, backup *lodiav1alpha1.Backup, 
 		return differs("podCIDRs", cp.Spec.Networking.PodCIDRs, network.PodCIDRs)
 	case cp.Spec.Networking.ClusterDomain != network.ClusterDomain:
 		return differs("clusterDomain", cp.Spec.Networking.ClusterDomain, network.ClusterDomain)
-	case quota != nil && rendered.Quota().Cmp(*quota) < 0:
+	case rendered.Quota().Cmp(*quota) < 0:
 		return fmt.Sprintf("Backup %s comes from an etcd with quota %s; this ControlPlane's class gives %s: create the ControlPlane again with a DatastoreClass of at least %s",
 			backup.Name, quota.String(), rendered.Quota().String(), quota.String())
 	}

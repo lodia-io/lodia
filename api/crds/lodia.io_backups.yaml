@@ -242,8 +242,7 @@ spec:
                   datastoreClassName:
                     description: datastoreClassName is the DatastoreClass whose store
                       and credentials the snapshots were written with, as the Etcd
-                      records it; absent when the Etcd's record is not one status.datastore.classRef
-                      takes.
+                      records it.
                     maxLength: 253
                     minLength: 1
                     type: string

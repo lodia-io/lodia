@@ -780,8 +780,9 @@ It can exist before the addons were ever applied in full, and has no version the
 | `version` | string | The Kubernetes version of that render. |
 | `operatorRevision` | string | The operator revision of that render. |
 | `endpoint` | [EndpointStatus](#endpointstatus) | The status.endpoint that the objects inside the tenant name, cluster-info and kube-proxy's kubeconfig among them; after a move it follows status.endpoint once they are written. |
-| `trustTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The lodia.io/restart-time of the client CA bundle that the tenant's own copy of the client CAs, client-ca-file of kube-system/extension-apiserver-authentication, follows; a CredentialRotation of the client CA or of the request CA ends with it. |
+| `trustTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The later lodia.io/restart-time of the two bundles that kube-system/extension-apiserver-authentication in the tenant holds, that of the client CAs in client-ca-file and that of the front proxy's CA in requestheader-client-ca-file. Extension API servers learn from it whose certificates to accept; a CredentialRotation of the client CA, the request CA or the internal CAs ends with it. |
 | `clusterCATime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The lodia.io/restart-time of the cluster CA bundle that the tenant has everywhere, in cluster-info of kube-public, which kubeadm join reads, and in kube-root-ca.crt, which every pod gets; a CredentialRotation of the cluster CA ends with it. The controller manager writes the second and reads the bundle only when it starts, so after a change the field follows once it has restarted. |
+| `tunnelClient` | [TunnelClientStatus](#tunnelclientstatus) | The client certificate of the in-cluster tunnel that the nodes have, from Secret kube-system/apiserver-proxy-client in the tenant; absent without endpoint.gateway. In a CredentialRotation of the internal CAs the old tunnel CA leaves five minutes after the nodes have a certificate of the new one. |
 
 ### EndpointStatus
 
@@ -803,6 +804,15 @@ HostPort is a host and a port.
 | --- | --- | --- |
 | `host` **required** | string | An IP address, an IPv6 one without brackets, or a lowercase DNS name: labels of at most 63 characters, and not digits and dots alone. |
 | `port` **required** | integer | A TCP port. At least 1. At most 65535. |
+
+### TunnelClientStatus
+
+TunnelClientStatus names a client certificate of the in-cluster tunnel, and says since when the nodes have it.
+
+| Field | Type | |
+| --- | --- | --- |
+| `hash` **required** | string | The SHA-256 of tls.crt of Secret &lt;cp&gt;-tunnel-client, in hexadecimal. |
+| `since` **required** | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When Lodia found the certificate in the tenant's Secret for the first time. |
 
 ### DatastoreStatus
 
@@ -835,7 +845,7 @@ SnapshotLocation is where snapshots are: a store, a bucket in it and a prefix in
 | `endpoint` | string | endpoint of an S3-compatible store; absent for the provider's own. |
 | `bucket` **required** | string | The bucket in the store. |
 | `prefix` **required** | string | The prefix in the bucket. |
-| `datastoreClassName` | string | The DatastoreClass whose store and credentials the snapshots were written with, as the Etcd records it; absent when the Etcd's record is not one status.datastore.classRef takes. |
+| `datastoreClassName` | string | The DatastoreClass whose store and credentials the snapshots were written with, as the Etcd records it. |
 
 ### StoreProvider
 
@@ -1147,7 +1157,7 @@ BackupSnapshotLocation is where a Backup's copy is.
 | `endpoint` | string | endpoint of an S3-compatible store; absent for the provider's own. |
 | `bucket` **required** | string | The bucket in the store. |
 | `prefix` **required** | string | The prefix in the bucket. |
-| `datastoreClassName` | string | The DatastoreClass whose store and credentials the snapshots were written with, as the Etcd records it; absent when the Etcd's record is not one status.datastore.classRef takes. |
+| `datastoreClassName` | string | The DatastoreClass whose store and credentials the snapshots were written with, as the Etcd records it. |
 | `fromSecret` | [StoreSecretFields](#storesecretfields) | The part of the store that the provider reads from the credentials Secret. |
 
 ### StoreSecretFields
@@ -1184,18 +1194,19 @@ Only the grace changes after creation, and only downwards; the whole spec stays 
 | Field | Type | |
 | --- | --- | --- |
 | `controlPlaneRef` **required** | [LocalReference](#localreference) | Names a ControlPlane in this namespace. |
-| `credential` **required** | [RotationCredential](#rotationcredential) | The credential to replace: ClusterCA, which cuts nobody off while its key is there, and whose old certificate every node and every kubeconfig goes on trusting until it is replaced; ClientCA, which ends every copy of the kubeconfigs of Lodia and of the control plane's components and touches the nodes as kubeletCertificates says; KubeconfigRequestCA, which ends every kubeconfig of a KubeconfigRequest and nothing else; ServiceAccountKey, which ends every token of a ServiceAccount that the old key signed; or EncryptionKey, which has every Secret in etcd written again with a new key, while the old one stays in its file, for reading only. One of ClusterCA, ClientCA, KubeconfigRequestCA, ServiceAccountKey, EncryptionKey. |
+| `credential` **required** | [RotationCredential](#rotationcredential) | The credential to replace: ClusterCA, which cuts nobody off while its key is there, and whose old certificate every node and every kubeconfig goes on trusting until it is replaced; InternalCAs, which restarts etcd and the API servers and asks nothing of a node or a kubeconfig; ClientCA, which ends every copy of the kubeconfigs of Lodia and of the control plane's components and touches the nodes as kubeletCertificates says; KubeconfigRequestCA, which ends every kubeconfig of a KubeconfigRequest and nothing else; ServiceAccountKey, which ends every token of a ServiceAccount that the old key signed; or EncryptionKey, which has every Secret in etcd written again with a new key, while the old one stays in its file, for reading only. One of ClusterCA, InternalCAs, ClientCA, KubeconfigRequestCA, ServiceAccountKey, EncryptionKey. |
 | `requestedBy` **required** | string | The username of whoever asks for the rotation, which the admission policy credentialrotations.lodia.io requires to be the requester's own, who must also be allowed to create controlplanes/credentialrotation for the ControlPlane. |
-| `gracePeriodSeconds` | integer | How long the old credential stays trusted: with KubeconfigRequestCA from the rotation's start, with ClientCA from when the controller manager signs with the new kubelet signer, and with ServiceAccountKey from when the new key signs. Left out it is 25 hours, within which the last kubeconfig of the old request CA has expired, so that a longer one changes nothing there. With ClusterCA it counts only where the key of the old CA is lost: nodes that joined before the grace, and kubeconfigs from before it, are cut off at its end, and left out it is 30 days. With ClientCA it is set only beside kubeletCertificates Revoke, since with Keep nothing waits for it. After a leak of the client CA or of the request CA set 0, or whoever has the old credential goes on using it until the grace is over. With ServiceAccountKey every kubelet has renewed the tokens of its pods within 25 hours, while a 0 refuses every pod until its kubelet does, which takes up to an hour, and a day for a token made for longer. With EncryptionKey it is how long the new key is there before it writes, so that a nightly copy of Secret &lt;ControlPlane&gt;-encryption-config has it first: with a 0 copy that Secret as soon as this object says so. It may only be lowered, which hurries the rotation, and while this object waits for another rotation, that one too; one of the cluster CA takes only a 0, of an object that did not wait before the loss, and only once its own object is gone. At least 0. At most 2592000. |
+| `gracePeriodSeconds` | integer | How long the old credential stays trusted: with KubeconfigRequestCA from the rotation's start, with ClientCA from when the controller manager signs with the new kubelet signer, and with ServiceAccountKey from when the new key signs. Left out it is 25 hours, within which the last kubeconfig of the old request CA has expired, so that a longer one changes nothing there. With ClusterCA it counts only where the key of the old CA is lost: nodes that joined before the grace, and kubeconfigs from before it, are cut off at its end, and left out it is 30 days. With InternalCAs, and with ClientCA unless kubeletCertificates is Revoke, it is refused, since nothing waits for it. After a leak of the client CA or of the request CA set 0, or whoever has the old credential goes on using it until the grace is over. With ServiceAccountKey every kubelet has renewed the tokens of its pods within 25 hours, while a 0 refuses every pod until its kubelet does, which takes up to an hour, and a day for a token made for longer. With EncryptionKey it is how long the new key is there before it writes, so that a nightly copy of Secret &lt;ControlPlane&gt;-encryption-config has it first: with a 0 copy that Secret as soon as this object says so. It may only be lowered, which hurries the rotation, and while this object waits for another rotation, that one too; one of the cluster CA takes only a 0, of an object that did not wait before the loss, and only once its own object is gone. At least 0. At most 2592000. |
 | `kubeletCertificates` | [KubeletCertificates](#kubeletcertificates) | What becomes of the nodes: Keep, also when absent, and they go on working; or Revoke, and every node that still shows a certificate of an old signer is refused until it joins again. With Revoke set the ControlPlane's spec.health.holdControllerManager to false first, since the controller manager signs their new certificates. If a kubelet signer or a node's certificate leaked, set gracePeriodSeconds to 0 and turn the approval of kubelet certificates off too, the controller manager's or the platform's own: while both CAs are trusted, a node with an old certificate would get one of the new signer. Turn it back on only once the rotation is Completed and the requests to kubernetes.io/kube-apiserver-client-kubelet filed meanwhile are deleted. Otherwise leave the approval on, since the nodes that join again need it. It is set only with ClientCA, at creation or never. One of Keep, Revoke. |
 
 ### RotationCredential
 
-RotationCredential is the credential a CredentialRotation replaces: ClusterCA is the CA that signs what the API server, konnectivity-server and the tunnel serve with, and what the API server shows to kubelets, so every node and every kubeconfig trusts it; ClientCA is the CA that signs the certificates that Lodia and the control plane's components sign in with, and the kubelet signer; KubeconfigRequestCA is the CA that signs the certificates of KubeconfigRequests and nothing else; ServiceAccountKey is the key that signs the tokens of the tenant's ServiceAccounts; EncryptionKey is the key that encrypts the tenant's Secrets in etcd.
+RotationCredential is the credential a CredentialRotation replaces: ClusterCA is the CA that signs what the API server, konnectivity-server and the tunnel serve with, and what the API server shows to kubelets, so every node and every kubeconfig trusts it; InternalCAs are the CAs of etcd, of what the API server shows to extension API servers, and behind a Gateway of what the nodes show to the tunnel, which only the control plane and those servers trust; ClientCA is the CA that signs the certificates that Lodia and the control plane's components sign in with, and the kubelet signer; KubeconfigRequestCA is the CA that signs the certificates of KubeconfigRequests and nothing else; ServiceAccountKey is the key that signs the tokens of the tenant's ServiceAccounts; EncryptionKey is the key that encrypts the tenant's Secrets in etcd.
 
 | Value | |
 | --- | --- |
 | `ClusterCA` | Is the tenant's cluster CA. |
+| `InternalCAs` | Is the tenant's etcd CA, front-proxy CA and tunnel CA. |
 | `ClientCA` | Is the tenant's client CA. |
 | `KubeconfigRequestCA` | Is the tenant's request CA, which signs KubeconfigRequest certificates. |
 | `ServiceAccountKey` | Is the key that signs the tokens of the tenant's ServiceAccounts. |

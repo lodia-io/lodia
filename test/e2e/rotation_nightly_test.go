@@ -8,6 +8,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -38,6 +39,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/tools/remotecommand"
+	"k8s.io/client-go/transport"
 	certutil "k8s.io/client-go/util/cert"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/e2e-framework/pkg/envconf"
@@ -54,6 +56,7 @@ const (
 	tokenLoop      = apiLoop + "-token"
 	webStarted     = "Started HTTP server on port 8080"
 	rejoinGrace    = 2 * time.Hour
+	etcdClientPort = 2379
 )
 
 var outageCommands = regexp.MustCompile("(?s)\n## When the operator is down\n.*?\n```sh\n(.*?\n)```\n")
@@ -106,6 +109,9 @@ func TestCARotations(t *testing.T) {
 
 		serviceAccountKey *lodiav1alpha1.CredentialRotation
 		ofOldKey          string
+		pairs             map[lodiav1alpha1.Secret]*corev1.Secret
+		internal          *lodiav1alpha1.CredentialRotation
+		internalCompleted time.Time
 
 		encryptionKey *lodiav1alpha1.CredentialRotation
 		oldKey        string
@@ -115,7 +121,7 @@ func TestCARotations(t *testing.T) {
 		rejoined   time.Time
 	)
 	key := client.ObjectKey{Namespace: rotationTenant, Name: controlPlane}
-	f := features.New("a rotation of the client CA, of the request CA and of the cluster CA, one after another, and one of the client CA with Revoke and a grace and one of the ServiceAccount key and one of the encryption key beside them, on kind, under two nodes, a workload and an exec").
+	f := features.New("a rotation of the client CA, of the request CA, of the cluster CA and of the internal CAs, one after another, and one of the client CA with Revoke and a grace and one of the ServiceAccount key and one of the encryption key beside them, on kind, under two nodes, a workload and an exec").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
 			createTenant(ctx, t, k8s, key, rotationClass)
@@ -208,7 +214,7 @@ func TestCARotations(t *testing.T) {
 			revision = apiServerRevision(ctx, t, k8s, key)
 			return ctx
 		}).
-		Assess("a CredentialRotation of the client CA with Revoke and a grace is Preparing, and goes on beside the next two", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("a CredentialRotation of the client CA with Revoke and a grace is Preparing, and goes on beside the next five", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			cp := &lodiav1alpha1.ControlPlane{}
 			if err := k8s.Get(ctx, key, cp); err != nil {
 				t.Fatal(err)
@@ -259,7 +265,7 @@ func TestCARotations(t *testing.T) {
 			holdsTheBundleAlone(ctx, t, k8s, key, person)
 			return ctx
 		}).
-		Assess("a CredentialRotation of the ServiceAccount key is Preparing, and goes on beside the next one", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("a CredentialRotation of the ServiceAccount key is Preparing, and goes on beside the next three", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			ofOldKey = loopToken(ctx, t, person)
 			serviceAccountKey = createRotation(ctx, t, k8s, key, "serviceaccount-key", lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialServiceAccountKey})
 			rotationReads(ctx, t, k8s, serviceAccountKey, lodiav1alpha1.ReasonPreparing, time.Minute)
@@ -322,6 +328,49 @@ func TestCARotations(t *testing.T) {
 			for name, trusted := range map[string][]byte{"before": held.cfg.CAData, "after": person.cfg.CAData} {
 				if err := verifies(t, trusted, chain); err != nil {
 					t.Errorf("a kubeconfig from %s the rotation refuses the API server's certificate: %v", name, err)
+				}
+			}
+			return ctx
+		}).
+		Assess("before a rotation of the internal CAs, etcd takes the API servers' certificate, and an API server takes a user's name from who shows that of the front proxy", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			pairs = map[lodiav1alpha1.Secret]*corev1.Secret{}
+			for _, name := range []lodiav1alpha1.Secret{lodiav1alpha1.APIServerEtcdClientSecret, lodiav1alpha1.FrontProxyClientSecret} {
+				pairs[name] = &corev1.Secret{}
+				if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: name.Name(key.Name)}, pairs[name]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := etcdTakes(ctx, t, cfg, k8s, key, pairs[lodiav1alpha1.APIServerEtcdClientSecret]); err != nil {
+				t.Errorf("etcd refuses the API servers' certificate: %v", err)
+			}
+			if err := takesAUserFrom(ctx, person, pairs[lodiav1alpha1.FrontProxyClientSecret]); err != nil {
+				t.Errorf("the API server refuses the front proxy's certificate: %v", err)
+			}
+			return ctx
+		}).
+		Assess("a CredentialRotation of the internal CAs is Completed: both nodes stayed Ready, the tunnel carries logs, and the certificates of the old CAs are refused where the new ones are taken", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			internal = createRotation(ctx, t, k8s, key, "internal-cas", lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialInternalCAs})
+			rotationReads(ctx, t, k8s, internal, lodiav1alpha1.ReasonCompleted, 20*time.Minute)
+			internalCompleted = time.Now()
+			stayedReady(ctx, t, person, nodes, internal.CreationTimestamp.Time)
+			logsComeThroughTheTunnel(ctx, t, person, web)
+			if err := etcdTakes(ctx, t, cfg, k8s, key, pairs[lodiav1alpha1.APIServerEtcdClientSecret]); err == nil || !strings.Contains(err.Error(), "remote error: tls:") {
+				t.Errorf("etcd answers a certificate of its old CA %v, want it refused", err)
+			}
+			if err := takesAUserFrom(ctx, person, pairs[lodiav1alpha1.FrontProxyClientSecret]); !apierrors.IsUnauthorized(err) {
+				t.Errorf("the API server answers a certificate of the old front-proxy CA %v, want 401 Unauthorized", err)
+			}
+			for name := range pairs {
+				renewed := &corev1.Secret{}
+				if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: name.Name(key.Name)}, renewed); err != nil {
+					t.Fatal(err)
+				}
+				taken := func() error { return takesAUserFrom(ctx, person, renewed) }
+				if name == lodiav1alpha1.APIServerEtcdClientSecret {
+					taken = func() error { return etcdTakes(ctx, t, cfg, k8s, key, renewed) }
+				}
+				if err := taken(); err != nil {
+					t.Errorf("after the rotation the certificate in %s is refused: %v", renewed.Name, err)
 				}
 			}
 			return ctx
@@ -407,6 +456,9 @@ func TestCARotations(t *testing.T) {
 			if cluster != nil && !clusterCompleted.IsZero() {
 				t.Logf("the rotation of the cluster CA took %s from the object's creation to Completed", clusterCompleted.Sub(cluster.CreationTimestamp.Time).Round(time.Second))
 			}
+			if internal != nil && !internalCompleted.IsZero() {
+				t.Logf("the rotation of the internal CAs took %s from the object's creation to Completed", internalCompleted.Sub(internal.CreationTimestamp.Time).Round(time.Second))
+			}
 			closeTenant(ctx, t, k8s, key, rotationClass)
 			return ctx
 		}).
@@ -440,6 +492,68 @@ func encryptsWith(ctx context.Context, t *testing.T, k8s client.Client, key clie
 	}
 	_, name := encryptionkeys.Name(providers[0])
 	return name
+}
+
+func etcdTakes(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client.Client, key client.ObjectKey, pair *corev1.Secret) error {
+	t.Helper()
+	member, bundle := &corev1.Pod{}, &corev1.Secret{}
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: contract.EtcdName(key.Name) + "-0"}, member); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: lodiav1alpha1.EtcdCASecret.Name(key.Name)}, bundle); err != nil {
+		t.Fatal(err)
+	}
+	roots, err := certutil.NewPoolFromBytes(bundle.Data[lodiav1alpha1.CACertKey])
+	if err != nil {
+		t.Fatal(err)
+	}
+	shown, err := tls.X509KeyPair(pair.Data[lodiav1alpha1.TLSCertKey], pair.Data[lodiav1alpha1.TLSPrivateKeyKey])
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, stop := forward(t, cfg.Client().RESTConfig(), member, etcdClientPort)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+local+"/version", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct := &http.Transport{TLSClientConfig: &tls.Config{
+		RootCAs: roots, MinVersion: tls.VersionTLS12,
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &shown, nil },
+	}}
+	defer direct.CloseIdleConnections()
+	answer, err := direct.RoundTrip(request)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = answer.Body.Close() }()
+	if answer.StatusCode != http.StatusOK {
+		return fmt.Errorf("etcd answers %s", answer.Status)
+	}
+	return nil
+}
+
+func takesAUserFrom(ctx context.Context, access *tenantAccess, proxy *corev1.Secret) error {
+	const user = "e2e-behind-a-proxy"
+	cfg := rest.AnonymousClientConfig(access.cfg)
+	cfg.CertData, cfg.KeyData = proxy.Data[lodiav1alpha1.TLSCertKey], proxy.Data[lodiav1alpha1.TLSPrivateKeyKey]
+	cfg.Wrap(func(rt http.RoundTripper) http.RoundTripper {
+		return transport.NewAuthProxyRoundTripper(user, "", []string{"system:authenticated"}, nil, rt)
+	})
+	c, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return err
+	}
+	review, err := c.AuthenticationV1().SelfSubjectReviews().Create(ctx, &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
+	if err != nil {
+		return err
+	}
+	if got := review.Status.UserInfo.Username; got != user {
+		return fmt.Errorf("the API server takes it for %s", got)
+	}
+	return nil
 }
 
 func servingChain(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey) []*x509.Certificate {

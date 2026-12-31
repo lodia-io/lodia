@@ -128,34 +128,13 @@ put prod-eu-ca-bundle.yaml
 
 Then [rotate the CA](../guides/rotate-cluster-ca.md#when-the-key-is-lost).
 
-### cakey-front-proxy and cakey-tunnel
+### cakey-etcd, cakey-front-proxy and cakey-tunnel
 
-Make a new CA, for the tunnel with `ca=cakey-tunnel` in the first line:
+[Rotate them](../guides/rotate-internal-cas.md) with `credential: InternalCAs`, which replaces all three.
+No data is lost, and the nodes stay.
 
-```sh
-ca=cakey-front-proxy
-openssl ecparam -name prime256v1 -genkey -noout -out tls.key
-printf '[req]\ndistinguished_name=dn\nx509_extensions=ca\n[dn]\n[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n' > ca.cnf
-openssl req -x509 -new -key tls.key -days 10950 -subj "/CN=$ca" -config ca.cnf -out tls.crt
-kubectl -n team-a create secret tls "prod-eu-$ca" \
-  --cert tls.crt --key tls.key --dry-run=client -o yaml > "prod-eu-$ca.yaml"
-put "prod-eu-$ca.yaml"
-```
-
-With a new `cakey-tunnel`, pods lose the API for up to three minutes.
-An extension API server that keeps the front proxy's CA in a file of its own needs the new one by hand.
-
-### cakey-etcd
-
-Make a new CA the same way, with `ca=cakey-etcd` in the first line.
-The API is down for a minute or two, and no data is lost.
-
-Of three members only `prod-eu-etcd-2` restarts, and the others refuse its certificate.
-So once it has restarted, delete their pods, too:
-
-```sh
-kubectl -n team-a delete pod prod-eu-etcd-0 prod-eu-etcd-1
-```
+If etcd's certificates are gone as well, `DatastoreReady` then asks you to [delete the members](../operate/troubleshooting.md#etcds-members-refuse-each-other), where there are several.
+If `prod-eu-etcd-ca` is gone, too, nothing can tell whom they trust: delete them once the rotation says `Completing` and one of them stays unready.
 
 ### cakey-kubeconfig-requests
 

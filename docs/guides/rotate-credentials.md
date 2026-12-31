@@ -17,7 +17,8 @@ Age is no reason: a CA that Lodia does not renew lives for thirty years.
 | The kubeconfig of Lodia or of a control plane component | `ClientCA` | every copy stops working, the nodes keep working |
 | A kubeconfig from a `KubeconfigRequest` | `KubeconfigRequestCA` | every such kubeconfig of the cluster stops working |
 | The Secret `<cluster>-cakey-cluster`, or a certificate of that CA, such as `<cluster>-apiserver-serving` | `ClusterCA` | you [replace the nodes](rotate-cluster-ca.md) |
-| The Secret `<cluster>-kubelet-signer`, or a node's certificate | `ClientCA` with `Revoke` | every node has to [join again](#when-the-nodes-have-to-join-again) |
+| The Secret `<cluster>-cakey-etcd`, `-cakey-front-proxy` or `-cakey-tunnel`, or a certificate of theirs, such as `<cluster>-apiserver-etcd-client` | `InternalCAs` | [no node notices](rotate-internal-cas.md) |
+| The Secret `<cluster>-kubelet-signer`, or a node's certificate | `ClientCA` with `Revoke`, and behind a Gateway `InternalCAs`, too | every node has to [join again](#when-the-nodes-have-to-join-again) |
 | The Secret `<cluster>-sa-keys` | `ServiceAccountKey` | pods [need new tokens](rotate-serviceaccount-key.md) |
 | The Secret `<cluster>-encryption-config` | `EncryptionKey` | [another key](rotate-encryption-key.md) writes |
 
@@ -102,6 +103,7 @@ If nothing leaked, skip steps 2 and 3, and with a grace period join the nodes [d
     ```
 
     If a machine was stolen, delete its Node now: until its pods are gone, their tokens work, for up to a year.
+    Behind a Gateway it had a certificate of the tunnel's, too, which [`InternalCAs`](rotate-internal-cas.md) ends.
 
     Then turn the approval back on, run `kubeadm reset` on each cut-off node and [join it](join-nodes.md) with a new token.
 
@@ -110,9 +112,3 @@ If nothing leaked, skip steps 2 and 3, and with a grace period join the nodes [d
 ## Afterwards
 
 [Copy the CA keys](../operate/ca-keys.md) again.
-
-## What cannot be rotated yet
-
-The CAs of etcd, the front proxy and the tunnel.
-Nor can the certificates that these CAs signed, such as `<cluster>-apiserver-etcd-client`.
-A leaked one works until it expires, at most a year, or until you [put in a new CA](../runbooks/ca-key.md#without-a-copy).

@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -448,76 +449,6 @@ func TestLeavesRenewAtTwoThirdsOfTheirLifetime(t *testing.T) {
 	}
 }
 
-func TestEtcdCertificatesRenewAsGenerations(t *testing.T) {
-	t.Parallel()
-	const lifetime = 9 * time.Second
-	r := newReconciler(lifetime)
-	cp := controlPlane(t, "pki-etcd")
-	reconcile(t, r, cp)
-	expectGenerations(t, cp, 1)
-	server := parseTLS(t, secretsOf(t, cp)["dev-etcd-server-1"])
-	time.Sleep(time.Until(certs.RenewalTime(server.Cert)) + 500*time.Millisecond)
-
-	reconcile(t, r, cp)
-	backdate(t, cp, time.Second)
-	reconcile(t, r, cp)
-	expectGenerations(t, cp, 1, 2)
-	server = parseTLS(t, secretsOf(t, cp)["dev-etcd-server-2"])
-	time.Sleep(time.Until(certs.RenewalTime(server.Cert)) + 500*time.Millisecond)
-
-	reconcile(t, r, cp)
-	expectGenerations(t, cp, 2, 3)
-}
-
-func TestAnIncompleteEtcdGenerationIsReplacedNotRepaired(t *testing.T) {
-	ctx := t.Context()
-	r := newReconciler(time.Hour)
-	cp := controlPlane(t, "pki-etcd-incomplete")
-	reconcile(t, r, cp)
-	expectGenerations(t, cp, 1)
-
-	held := secretsOf(t, cp)["dev-etcd-server-1"]
-	held.Finalizers = append(held.Finalizers, "druid.gardener.cloud/etcd-druid")
-	if err := k8s.Update(ctx, held); err != nil {
-		t.Fatal(err)
-	}
-	if err := k8s.Delete(ctx, held); err != nil {
-		t.Fatal(err)
-	}
-	held = secretsOf(t, cp)["dev-etcd-server-1"]
-	if held == nil || held.DeletionTimestamp == nil {
-		t.Fatal("the finalizer did not hold the member")
-	}
-	reconcile(t, r, cp)
-	secrets := secretsOf(t, cp)
-	terminating := secrets["dev-etcd-server-1"]
-	if terminating == nil || terminating.ResourceVersion != held.ResourceVersion {
-		t.Fatal("the member being deleted was touched instead of leaving generation 1 behind")
-	}
-	for _, role := range []string{"ca", "server", "client", "peer", "backup-restore"} {
-		if secrets["dev-etcd-"+role+"-2"] == nil {
-			t.Errorf("generation 2 lacks %s", role)
-		}
-		if role != "server" && secrets["dev-etcd-"+role+"-1"] != nil {
-			t.Errorf("the incomplete generation 1 still holds %s", role)
-		}
-	}
-	terminating.Finalizers = nil
-	if err := k8s.Update(ctx, terminating); err != nil {
-		t.Fatal(err)
-	}
-	expectGenerations(t, cp, 2)
-
-	if err := k8s.Delete(ctx, secrets["dev-etcd-client-2"]); err != nil {
-		t.Fatal(err)
-	}
-	reconcile(t, r, cp)
-	if secretsOf(t, cp)["dev-etcd-client-2"] != nil {
-		t.Error("the missing member of generation 2 was re-issued in place")
-	}
-	expectGenerations(t, cp, 3)
-}
-
 func TestALostCAIsNeverReplaced(t *testing.T) {
 	ctx := t.Context()
 	r := newReconciler(time.Hour)
@@ -695,10 +626,19 @@ func run(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) *pki.Answere
 func seenOf(t *testing.T, cp *lodiav1alpha1.ControlPlane) pki.Seen {
 	t.Helper()
 	secrets := labelledSecrets(t, cp)
-	hasEtcd := slices.ContainsFunc(secrets, func(s metav1.PartialObjectMetadata) bool {
+	etcd, there := etcds.Load(cp.Namespace)
+	members, _ := etcd.(contract.EtcdMembers)
+	there = there || slices.ContainsFunc(secrets, func(s metav1.PartialObjectMetadata) bool {
 		return etcdGeneration(s.Name) > 0 && metav1.IsControlledBy(&s, cp)
 	})
-	return pki.Seen{Secrets: secrets, NoEtcdYet: !hasEtcd}
+	return pki.Seen{Secrets: secrets, NoEtcdYet: !there, Etcd: members}
+}
+
+var etcds sync.Map
+
+func etcdRuns(t *testing.T, cp *lodiav1alpha1.ControlPlane, members contract.EtcdMembers) {
+	t.Helper()
+	etcds.Store(cp.Namespace, members)
 }
 
 func labelledSecrets(t *testing.T, cp *lodiav1alpha1.ControlPlane) []metav1.PartialObjectMetadata {
@@ -782,7 +722,7 @@ func expectGenerations(t *testing.T, cp *lodiav1alpha1.ControlPlane, want ...int
 }
 
 func etcdGeneration(name string) int {
-	_, g, _ := contract.ParseEtcdCertificateSecretName("dev", name)
+	g, _ := contract.ParseEtcdCertificateSecretName("dev", name)
 	return g
 }
 
@@ -809,7 +749,7 @@ func secretTable(cp string) []secretRow {
 		{cp + "-apiserver-kubelet-client", corev1.SecretTypeTLS, tls, false},
 		{cp + "-front-proxy-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey}, false},
 		{cp + "-front-proxy-client", corev1.SecretTypeTLS, tls, false},
-		{cp + "-etcd-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey}, false},
+		{cp + "-etcd-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey, contract.RestartTimeKey}, false},
 		{cp + "-apiserver-etcd-client", corev1.SecretTypeTLS, tls, false},
 		{cp + "-konnectivity-server", corev1.SecretTypeTLS, tls, false},
 		{cp + "-konnectivity-kubeconfig", corev1.SecretTypeOpaque, files, false},

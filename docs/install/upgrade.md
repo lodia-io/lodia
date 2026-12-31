@@ -49,6 +49,7 @@ kubectl -n team-a annotate controlplane prod-eu --overwrite \
 ```
 
 While a member of its etcd is away, either can stop the cluster's API if the management cluster is [older than 1.37](README.md#what-the-management-cluster-needs).
+On a newer one it may [not end by itself](../operate/troubleshooting.md#etcds-first-member-is-made-again-and-again).
 While the bucket of a single etcd fails, either can stop the API until the bucket answers.
 
 `Progressing` says what a cluster waits for, and the dashboard `Lodia / Fleet` shows how far the release has come.

@@ -13,14 +13,14 @@ func TestEtcdCertificateSecretNamesParseBack(t *testing.T) {
 	for _, role := range contract.EtcdCertificateRoles() {
 		for _, generation := range []int{1, 12} {
 			name := contract.EtcdCertificateSecretName("dev", role, generation)
-			if r, g, ok := contract.ParseEtcdCertificateSecretName("dev", name); !ok || r != role || g != generation {
-				t.Errorf("%s parses as %q %d %t", name, r, g, ok)
+			if g, ok := contract.ParseEtcdCertificateSecretName("dev", name); !ok || g != generation {
+				t.Errorf("%s parses as %d %t", name, g, ok)
 			}
 		}
 	}
 	for _, name := range []string{"dev-etcd-ca", "dev-etcd-backup", "dev-etcd-ca-0", "dev-etcd-ca-01", "dev-etcd-ca-x", "dev-etcd-ca-1-1", "prod-etcd-ca-1", "dev-etcd-ca-"} {
-		if r, g, ok := contract.ParseEtcdCertificateSecretName("dev", name); ok {
-			t.Errorf("%s parses as %q %d", name, r, g)
+		if g, ok := contract.ParseEtcdCertificateSecretName("dev", name); ok {
+			t.Errorf("%s parses as %d", name, g)
 		}
 	}
 	roles := contract.EtcdCertificateRoles()

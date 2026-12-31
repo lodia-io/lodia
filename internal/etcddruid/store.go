@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	druidapicommon "github.com/gardener/etcd-druid/api/common"
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
@@ -29,9 +28,6 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/podstatus"
 )
-
-// The MaxLength of status.datastore.classRef's name and uid, which the API server counts in characters.
-const maxClassName, maxClassUID = 253, 36
 
 // Store is an Etcd, as it was read or rendered.
 type Store struct {
@@ -137,13 +133,23 @@ func (e *Engine) Rollout(ctx context.Context, cache, live client.Reader, memory 
 
 // NamedGeneration is the certificate generation that the Etcd names, and never goes below.
 // While a Secret of it is being deleted the newest complete one is older, and can have expired.
-func (e *Engine) NamedGeneration(cp string, s *Store) (int, bool) {
+func (e *Engine) NamedGeneration(cp string, s *Store) int {
 	etcd := s.object()
-	if etcd == nil || etcd.Spec.Etcd.ClientUrlTLS == nil {
-		return 0, false
+	if etcd == nil {
+		return 0
 	}
-	role, generation, ok := contract.ParseEtcdCertificateSecretName(cp, etcd.Spec.Etcd.ClientUrlTLS.ServerTLSSecretRef.Name)
-	return generation, ok && role == contract.EtcdServerRole
+	generation, _ := contract.ParseEtcdCertificateSecretName(cp, etcd.Spec.Etcd.ClientUrlTLS.ServerTLSSecretRef.Name)
+	return generation
+}
+
+// Members answers for the certificates of cp's etcd.
+// A StatefulSet that begins a roll beside a member that is away can take the quorum, and one member alone starts only while its bucket answers
+// (docs/decisions/etcd-druid-assumptions.md).
+func (e *Engine) Members(cp *lodiav1alpha1.ControlPlane, s *Store, rollout *Rollout) contract.EtcdMembers {
+	if s == nil {
+		return contract.EtcdMembers{}
+	}
+	return contract.EtcdMembers{Generation: e.NamedGeneration(cp.Name, s), Ready: s.RolledOut(rollout), Stranded: s.Members() == 1 && contract.BucketFails(cp)}
 }
 
 func (s *Store) Name() string { return s.etcd.Name }
@@ -163,36 +169,20 @@ func (s *Store) Foreign() string {
 
 func (s *Store) Deleting() bool { return !s.etcd.DeletionTimestamp.IsZero() }
 
-func (s *Store) Class() (string, bool) {
-	name, ok := s.etcd.Annotations[lodiav1alpha1.DatastoreClassAnnotation]
-	return name, ok
+func (s *Store) Class() string {
+	return s.etcd.Annotations[lodiav1alpha1.DatastoreClassAnnotation]
 }
 
 func (s *Store) ClassGeneration() string {
 	return s.etcd.Annotations[lodiav1alpha1.DatastoreClassGenerationAnnotation]
 }
 
-func (s *Store) RecordedClass() (lodiav1alpha1.DatastoreClassStatus, bool) {
-	return recordedClass(s.etcd)
-}
-
-// recordedClass is false for a record that status.datastore.classRef cannot hold, since a person can edit the annotations to any value.
-func recordedClass(etcd *druidv1alpha1.Etcd) (lodiav1alpha1.DatastoreClassStatus, bool) {
-	generation, err := strconv.ParseInt(etcd.Annotations[lodiav1alpha1.DatastoreClassGenerationAnnotation], 10, 64)
-	class := lodiav1alpha1.DatastoreClassStatus{
-		Name:                     etcd.Annotations[lodiav1alpha1.DatastoreClassAnnotation],
-		DatastoreClassGeneration: lodiav1alpha1.DatastoreClassGeneration{UID: types.UID(etcd.Annotations[lodiav1alpha1.DatastoreClassUIDAnnotation]), Generation: generation},
+func (s *Store) RecordedClass() lodiav1alpha1.DatastoreClassStatus {
+	generation, _ := strconv.ParseInt(s.ClassGeneration(), 10, 64)
+	return lodiav1alpha1.DatastoreClassStatus{
+		Name:                     s.Class(),
+		DatastoreClassGeneration: lodiav1alpha1.DatastoreClassGeneration{UID: types.UID(s.etcd.Annotations[lodiav1alpha1.DatastoreClassUIDAnnotation]), Generation: generation},
 	}
-	return class, class.Name != "" && utf8.RuneCountInString(class.Name) <= maxClassName &&
-		class.UID != "" && utf8.RuneCountInString(string(class.UID)) <= maxClassUID &&
-		err == nil && generation >= 1
-}
-
-func (s *Store) ClassStatus() *lodiav1alpha1.DatastoreClassStatus {
-	if recorded, ok := recordedClass(s.etcd); ok {
-		return &recorded
-	}
-	return nil
 }
 
 func (s *Store) Revision() string {
@@ -223,12 +213,16 @@ func (s *Store) UpdatedMembers(rollout *Rollout) *int32 {
 	return updatedMembers(s.etcd, rollout)
 }
 
-// updatedMembers is nil until etcd-druid has served the last request, which the observed generation does not tell.
+// rolls says that the StatefulSet has begun to bring its members to what the last request asked for, which the observed generation does not tell.
 // A new operator revision can roll the members at the same one, and etcd-druid can mark one as observed that it did not reconcile
 // (etcd-druid@v0.40.1 internal/controller/etcd/reconcile_complete.go#L33-L36).
 // Judged by it, a class edit would free its slot and a scale-out would start before any member rolls.
+func rolls(etcd *druidv1alpha1.Etcd, rollout *Rollout) bool {
+	return rollout != nil && !rollout.older && (served(etcd) || rollout.look.settled(etcd)) && rollout.sts.Status.ObservedGeneration == rollout.sts.Generation
+}
+
 func updatedMembers(etcd *druidv1alpha1.Etcd, rollout *Rollout) *int32 {
-	if rollout == nil || rollout.older || !served(etcd) && !rollout.look.settled(etcd) || rollout.sts.Status.ObservedGeneration != rollout.sts.Generation {
+	if !rolls(etcd, rollout) {
 		return nil
 	}
 	s := rollout.sts.Status
@@ -345,6 +339,15 @@ func (s *Store) MemberNote(members int32) string {
 	return ""
 }
 
+// ApartNote is for a roll that cannot end by itself, since a member that has restarted and one that has not refuse each other.
+// It asks for all of them at once, since the StatefulSet can make one that is deleted alone from the old revision again (docs/decisions/etcd-druid-assumptions.md).
+func (s *Store) ApartNote(rollout *Rollout) string {
+	if s.Members() == 1 || !rolls(s.etcd, rollout) || rollout.sts.Status.UpdatedReplicas >= s.Members() {
+		return ""
+	}
+	return fmt.Sprintf("the members of Etcd %s refuse each other's certificates until all have restarted: delete its pods, all at once", s.etcd.Name)
+}
+
 // keptMember is the one that stays when highAvailability is removed.
 func keptMember(etcd *druidv1alpha1.Etcd) (string, bool) {
 	name := druidv1alpha1.GetOrdinalPodName(etcd.ObjectMeta, 0)
@@ -364,17 +367,11 @@ func (s *Store) RequestName() string {
 // (etcd-druid@v0.40.1 internal/controller/secret/reconciler.go#L44-L101).
 func (s *Store) Secrets() []string {
 	etcd := s.etcd
-	configs := []*druidv1alpha1.TLSConfig{etcd.Spec.Etcd.ClientUrlTLS, etcd.Spec.Backup.TLS}
-	if peer := etcd.Spec.Etcd.PeerUrlTLS; peer != nil {
-		configs = append(configs, &peer.TLSConfig)
-	}
 	var names []string
-	for _, tls := range configs {
-		if tls != nil {
-			names = append(names, tls.TLSCASecretRef.Name, tls.ServerTLSSecretRef.Name, tls.ClientTLSSecretRef.Name)
-		}
+	for _, tls := range []*druidv1alpha1.TLSConfig{etcd.Spec.Etcd.ClientUrlTLS, etcd.Spec.Backup.TLS, &etcd.Spec.Etcd.PeerUrlTLS.TLSConfig} {
+		names = append(names, tls.TLSCASecretRef.Name, tls.ServerTLSSecretRef.Name, tls.ClientTLSSecretRef.Name)
 	}
-	if store := etcd.Spec.Backup.Store; store != nil && store.SecretRef != nil {
+	if store := etcd.Spec.Backup.Store; store != nil {
 		names = append(names, store.SecretRef.Name)
 	}
 	slices.Sort(names)
@@ -389,13 +386,12 @@ func (s *Store) Secrets() []string {
 
 // KeptCap is Render's note on a capped quota, for an Etcd that keeps its own.
 func (s *Store) KeptCap(class *lodiav1alpha1.DatastoreClass) string {
-	etcd := s.etcd
-	quota := etcd.Spec.Etcd.Quota
-	if class == nil || quota == nil {
+	if class == nil {
 		return ""
 	}
-	capped, note := cappedQuota(class, ptr.Deref(etcd.Spec.StorageCapacity, class.Spec.Storage.Size), etcd.Name)
-	if capped.Cmp(*quota) != 0 {
+	etcd := s.etcd
+	capped, note := cappedQuota(class, *etcd.Spec.StorageCapacity, etcd.Name)
+	if capped.Cmp(*etcd.Spec.Etcd.Quota) != 0 {
 		return ""
 	}
 	return note
@@ -416,23 +412,18 @@ func Endpoint(etcd string) (string, int32) {
 	return druidv1alpha1.GetClientServiceName(metav1.ObjectMeta{Name: etcd}), druidapicommon.DefaultPortEtcdClient
 }
 
-// Snapshots can be a location that no status can hold: etcd-druid's schema takes any provider or none, no container, and a prefix and an endpoint of any length
-// (etcd-druid@v0.40.1 api/core/v1alpha1/store.go#L13-L35).
 func (s *Store) Snapshots() *lodiav1alpha1.SnapshotLocation {
 	store := s.etcd.Spec.Backup.Store
 	if store == nil {
 		return nil
 	}
-	location := &lodiav1alpha1.SnapshotLocation{
-		Provider: lodiav1alpha1.StoreProvider(ptr.Deref(store.Provider, "")),
-		Endpoint: ptr.Deref(store.EndpointOverride, ""),
-		Bucket:   ptr.Deref(store.Container, ""),
-		Prefix:   store.Prefix,
+	return &lodiav1alpha1.SnapshotLocation{
+		Provider:           lodiav1alpha1.StoreProvider(*store.Provider),
+		Endpoint:           ptr.Deref(store.EndpointOverride, ""),
+		Bucket:             *store.Container,
+		Prefix:             store.Prefix,
+		DatastoreClassName: s.Class(),
 	}
-	if class, ok := recordedClass(s.etcd); ok {
-		location.DatastoreClassName = class.Name
-	}
-	return location
 }
 
 func (s *Store) Quota() *resource.Quantity { return s.etcd.Spec.Etcd.Quota }

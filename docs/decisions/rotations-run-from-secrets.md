@@ -7,7 +7,7 @@ Decided 2026-12-28.
 - A `CredentialRotation` asks for [a new CA](a-new-ca-signs-at-once.md) or [ServiceAccount key](the-serviceaccount-key-in-three-steps.md) in place of one that is there or lost, or for [an encryption key](no-encryption-key-ever-leaves.md).
   The write that makes it records what was asked in the same Secret: the UIDs of the objects, the grace and `Revoke`.
   From then on the rotation goes by that Secret, and of its objects only by a lowered `gracePeriodSeconds`.
-  What follows about CAs holds for both keys.
+  What follows about CAs holds for keys.
 - Deleting the object stops nothing.
 - **Every object gets a CA that is younger than itself.**
   It never takes over a rotation under way, so `Completed` means that nothing older than the object is trusted but what its message names.
@@ -42,9 +42,9 @@ Decided 2026-12-28.
 ## Consequences
 
 - Objects that come back all at once bring two rotations at most.
-- A Secret that is lost in the middle and put back brings its rotation back, too.
-  Without a copy its objects say `RecordLost`.
-- PKI creates a Secret that it has not found, and patches any other, locked on the version it has read.
+- A Secret lost midway and put back brings its rotation back.
+  Without a copy its objects say `RecordLost`, unless another internal CA's record names them.
+- PKI creates a Secret that it has not found, and patches any other, locked on the version it read.
   So an operator that was stopped while another took over puts no old key over a new one.
 - The patch removes each key that PKI does not write.
   A copy that the runbook puts back would otherwise keep an old time or record.

@@ -5,6 +5,7 @@
 package pki
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -36,7 +37,7 @@ type Part struct {
 	// LeafLifetime is the kubelet signer's and the request CA's as well.
 	LeafLifetime time.Duration
 	CALifetime   time.Duration
-	// SignerPropagation is how long a change of the client CA bundle may take to reach every API server: the kubelet's update of the mounted file, and the reload.
+	// SignerPropagation is how long a change of a Secret may take to reach every API server: the kubelet's update of the mounted file, and the reload.
 	// A new signer waits that long before it signs (docs/decisions/a-new-ca-signs-at-once.md).
 	SignerPropagation time.Duration
 	// PolicyGrace is how much younger than the admission policy and its binding an object has to be: each API server enforces them only once it has loaded them.
@@ -65,6 +66,9 @@ func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.Crede
 	if t.clusterQueue, err = r.readQueue(ctx, t, t.clusterRecord(), lodiav1alpha1.RotationCredentialClusterCA, objects); err != nil {
 		return nil, err
 	}
+	if t.internalQueue, err = r.readQueue(ctx, t, r.internalStates(t).names(), lodiav1alpha1.RotationCredentialInternalCAs, objects); err != nil {
+		return nil, err
+	}
 	if t.clientQueue, err = r.readQueue(ctx, t, t.clientRecord(), lodiav1alpha1.RotationCredentialClientCA, objects); err != nil {
 		return nil, err
 	}
@@ -89,7 +93,7 @@ func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.Crede
 	}
 	answer := t.answer(t.certificatesReady())
 	answer.notAfter = t.notAfter()
-	return answer, errors.Join(t.writeErr, r.reportQueue(ctx, t, &t.clusterQueue, r.clusterStands(t)), r.reportQueue(ctx, t, &t.clientQueue, r.clientStands(t)), r.reportQueue(ctx, t, &t.requestQueue, r.requestStands(t)), r.reportQueue(ctx, t, &t.keyQueue, r.keyStands(t)), r.reportQueue(ctx, t, &t.encryptionQueue, t.encryptionStands()))
+	return answer, errors.Join(t.writeErr, r.reportQueue(ctx, t, &t.clusterQueue, r.clusterStands(t)), r.reportQueue(ctx, t, &t.internalQueue, r.internalStands(t, r.internalStates(t))), r.reportQueue(ctx, t, &t.clientQueue, r.clientStands(t)), r.reportQueue(ctx, t, &t.requestQueue, r.requestStands(t)), r.reportQueue(ctx, t, &t.keyQueue, r.keyStands(t)), r.reportQueue(ctx, t, &t.encryptionQueue, t.encryptionStands()))
 }
 
 // Wait tells the rotations of a ControlPlane that is paused or being deleted, for which there is no answer.
@@ -104,12 +108,6 @@ func (r *Part) Wait(ctx context.Context, cp *lodiav1alpha1.ControlPlane) error {
 	return r.waitRotations(ctx, cp, objects, lodiav1alpha1.ReasonPaused, "ControlPlane "+cp.Name+" is paused: none of its certificates and keys is written, and the rotation goes on once spec.paused is false")
 }
 
-var trustedBy = map[string]string{
-	frontProxyCA: "the tenant's aggregated API servers trust the old one",
-	etcdCA:       "the members of etcd trust only the old one",
-	tunnelCA:     "apiserver-proxy on every node presents a certificate of the old one",
-}
-
 func (t *tenant) missingCAMessage() string {
 	missing := t.missingCAs
 	if t.signerWithoutBundle {
@@ -118,7 +116,7 @@ func (t *tenant) missingCAMessage() string {
 	var message strings.Builder
 	message.WriteString("missing or unreadable CA key: " + strings.Join(missing, ", "))
 	if !slices.Equal(missing, []string{clusterCA}) {
-		message.WriteString("; restore it, nothing it signs is written")
+		message.WriteString("; nothing it signs is written")
 	}
 	if slices.Contains(t.missingCAs, clusterCA) {
 		message.WriteString("; put the newest copy of " + t.name("cakey-"+clusterCA) + " back, or create a CredentialRotation of the cluster CA" + t.clusterCost() + ", see " + lostKeys)
@@ -126,9 +124,14 @@ func (t *tenant) missingCAMessage() string {
 	if slices.Contains(t.missingCAs, clientCA) {
 		message.WriteString("; put the newest copy of " + t.secret(contract.ClientCAKeySecret) + " back, or create a CredentialRotation of the client CA, which replaces it")
 	}
-	for _, ca := range t.bareCAs {
-		key := t.name("cakey-" + ca.ca)
-		fmt.Fprintf(&message, "; %s and %s are gone, and Lodia makes no new CA beside etcd's certificates of generation %d, since %s: restore %s from a copy", key, t.secret(ca.bundle), t.bareGeneration, trustedBy[ca.ca], key)
+	var internal []string
+	for _, ca := range t.missingCAs {
+		if ca != clusterCA && ca != clientCA {
+			internal = append(internal, t.name("cakey-"+ca))
+		}
+	}
+	if len(internal) > 0 {
+		message.WriteString("; put the newest copy of " + strings.Join(internal, ", ") + " back, or create a CredentialRotation of the internal CAs, which replaces them")
 	}
 	if t.signerWithoutBundle {
 		bundle := t.secret(lodiav1alpha1.ClientCASecret)
@@ -174,13 +177,16 @@ func (t *tenant) certificatesReady() metav1.Condition {
 		}
 	case len(t.unreadable) > 0 || t.lackedKey != "":
 		c.Reason, c.Message = lodiav1alpha1.ReasonSecretUnreadable, t.unreadableMessage()+t.putBack()
-	case len(t.pending) > 0 || t.signerLost:
+	case len(t.pending) > 0 || t.signerLost || t.etcdPairAwaited:
 		var issuing []string
 		if len(t.pending) > 0 {
 			issuing = append(issuing, "not written yet: "+listed(t.pending)+"; "+apistatus.Failure(t.writeErr))
 		}
 		if t.signerLost {
 			issuing = append(issuing, t.nextSigner())
+		}
+		if t.etcdPairAwaited {
+			issuing = append(issuing, t.secret(lodiav1alpha1.APIServerEtcdClientSecret)+" is lost or has ended; the new etcd CA signs it once every member of etcd trusts that CA, see DatastoreReady")
 		}
 		c.Reason, c.Message = lodiav1alpha1.ReasonIssuing, strings.Join(issuing, "; ")
 	case t.restoreFailed != "":
@@ -190,7 +196,8 @@ func (t *tenant) certificatesReady() metav1.Condition {
 	case t.waitingForBackup != "":
 		c.Reason, c.Message = lodiav1alpha1.ReasonWaitingForBackup, t.waitingForBackup
 	default:
-		c.Status, c.Reason, c.Message = metav1.ConditionTrue, lodiav1alpha1.ReasonIssued, "every certificate verifies and is valid beyond its renewal time"+t.rotationNote()
+		c.Status, c.Reason = metav1.ConditionTrue, lodiav1alpha1.ReasonIssued
+		c.Message = cmp.Or(t.etcdAwaits, "every certificate verifies and is valid beyond its renewal time") + t.rotationNote()
 	}
 	return c
 }
@@ -221,8 +228,8 @@ func (t *tenant) controlledElsewhere() metav1.Condition {
 
 func (t *tenant) secretsExist() metav1.Condition {
 	message := "a restored ControlPlane adopts no Secret it does not control: " + listed(t.unadopted) + "; nothing is written until they are deleted"
-	if g := t.controlledEtcdGeneration(); g > 0 {
-		message += fmt.Sprintf(", or, for a Secret of this ControlPlane's own put back beside its etcd generation %d, until its metadata.ownerReferences name this ControlPlane, UID %s, as its controller", g, t.cp.UID)
+	if !t.seen.NoEtcdYet {
+		message += fmt.Sprintf(", or, for a Secret of this ControlPlane's own that was put back, until its metadata.ownerReferences name this ControlPlane, UID %s, as its controller", t.cp.UID)
 	}
 	return metav1.Condition{
 		Type:    lodiav1alpha1.ConditionCertificatesReady,

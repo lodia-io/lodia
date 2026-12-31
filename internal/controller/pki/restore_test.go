@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/encryptionkeys"
 )
 
@@ -347,6 +348,7 @@ func TestARestoreIssuesNothingBeforeItsKeys(t *testing.T) {
 				removedByHand(t, b)
 			}
 			deleteSecrets(t, cp, "dev-encryption-config")
+			etcdRuns(t, cp, contract.EtcdMembers{Generation: 1, Ready: true})
 			now.SetTime(start.Add(41 * time.Minute))
 			reconcileOnce(t, r, cp)
 			want := "missing or unreadable: dev-encryption-config; restore dev-encryption-config: Lodia makes no other key in its place" + wayBack(cp)

@@ -65,11 +65,10 @@ func (e *Engine) RequestReconcile(ctx context.Context, c client.Client, live cli
 	if memory.inFlight(clk, etcd) || druidv1alpha1.HasReconcileOperationAnnotation(etcd.ObjectMeta) || served(etcd) {
 		return s, "", nil
 	}
-	recorded, ok := etcd.Annotations[lodiav1alpha1.EtcdReconcileRequestedAnnotation]
-	asked, _, _ := strings.CutLast(recorded, "/")
+	asked, _, _ := strings.CutLast(etcd.Annotations[lodiav1alpha1.EtcdReconcileRequestedAnnotation], "/")
 	stamp := etcd.Annotations[lodiav1alpha1.OperatorRevisionAnnotation]
 	// A new operator revision can come with a new etcd-druid, and the old one would take the request and roll the members to its own render.
-	if _, revision, _ := strings.Cut(asked, "/"); !ok || revision != stamp {
+	if _, revision, _ := strings.Cut(asked, "/"); revision != stamp {
 		pending, err := e.druidPending(ctx, live)
 		if err != nil {
 			return nil, "", err

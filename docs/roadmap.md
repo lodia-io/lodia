@@ -15,7 +15,7 @@ Lodia is alpha: it works and is tested on every change, but its API may still ch
 - [Pods that keep running](concepts/silent-nodes.md) while a cluster of two or more nodes is cut off.
 - Snapshots to a bucket that are [restored every day](concepts/rehearsed-restores.md) to prove them, sealed `Backup`s, and a new cluster from one.
 - Kubeconfigs that expire, a credential of its own for each component hosted beside a cluster, and sign-in through OIDC.
-- [Rotation](guides/rotate-credentials.md) of the client CA, the cluster CA, the ServiceAccount key and the encryption key.
+- [Rotation](guides/rotate-credentials.md) of every CA, of the ServiceAccount key and of the encryption key.
 - Audit logs, [limits on Events and Pod Security defaults](guides/admission.md), workload identity for clouds, metrics, alerts and dashboards.
 - A [Cluster API provider](https://github.com/lodia-io/cluster-api-provider-lodia), in a repository of its own.
 
@@ -24,7 +24,6 @@ Lodia is alpha: it works and is tested on every change, but its API may still ch
 In no promised order:
 
 - **Hibernation:** a cluster that sleeps on a schedule and keeps its data.
-- **The other rotations:** the CAs of etcd, the front proxy and the tunnel.
 - **Templates:** a new cluster from a prepared one.
 - **Rewind:** a deleted namespace brought back from etcd's history.
 - **A report before an upgrade of Lodia:** what it would change in each cluster.

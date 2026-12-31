@@ -203,7 +203,7 @@ func (r *Part) serviceAccountKey(ctx context.Context, t *tenant) error {
 	rec := readKeys(stored)
 	var next keyRecord
 	var err error
-	if stored == nil && t.controlledEtcdGeneration() == 0 {
+	if stored == nil && t.seen.NoEtcdYet {
 		// An object that waits already gets another one after it.
 		next.signing, err = newKeyPair()
 	} else {

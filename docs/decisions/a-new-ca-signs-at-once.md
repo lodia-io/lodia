@@ -4,12 +4,12 @@ Decided 2026-12-28.
 
 ## Decision
 
-[The cluster CA, the client CA and the request CA](a-ca-for-each-purpose.md) are replaced by one rule, in two writes of the one Secret that holds the CA:
+[Each CA](a-ca-for-each-purpose.md) is replaced by one rule, in two writes of the one Secret that holds it:
 
 1. **The first** puts a new CA in the old one's place.
    The old key certifies it, and this link goes behind every certificate that the new CA signs.
    So whoever trusts only the old CA accepts them, and the new one signs at once.
-   `<cp>-ca-bundle` or `<cp>-client-ca`, which says whom the others trust, holds both.
+   The bundle that says whom the others trust, such as `<cp>-client-ca`, holds both.
 2. **The last** takes the old CA out of the Secret, and then out of that bundle.
 
 What each CA adds is when the last write may come:
@@ -17,6 +17,7 @@ What each CA adds is when the last write may come:
 - **The cluster CA:** every server shows a certificate of the new one, and [no node is asked](the-cluster-ca-waits-for-no-node.md).
 - **The client CA:** the controller manager signs with a kubelet signer of the new CA, and Lodia and the components show certificates of it.
   With `kubeletCertificates: Revoke` the grace has to be over, too.
+- **The internal CAs:** [what Lodia runs](the-internal-cas-go-together.md) shows certificates of the new ones.
 - **The request CA:** the grace is over.
   Every old one leaves 25 hours after the next younger one was made at the latest, for nothing that it signed is valid then.
 
@@ -59,12 +60,11 @@ The next client CA signs once `<cp>-client-ca` has held it for five minutes, the
   So a second operator decides the same, whatever its clock says.
 - **The bundle takes a certificate only once its key is stored.**
   Before that rule, each run with a refused write added one more, and at about 1,150 an API server refuses every handshake ([#46](https://github.com/lodia-io/lodia/pull/46)).
-- The API server restarts once in a rotation, [when the old CA leaves `<cp>-client-ca`](trust-ends-with-a-restart.md).
+- A rotation of the client CA restarts the API server once, [when the old one leaves](trust-ends-with-a-restart.md).
 - A controller manager that starts while a lost signer is being replaced does not run until the five minutes are over.
-- No other CA can be rotated yet.
 
 ## Code
 
 - `internal/controller/pki/rule.go` — the rule, and `clientwalk_test.go`, which has it meet every order of two or three events.
-- `clusterca.go`, `clientca.go`, `signer.go` and `requestca.go` beside it — what each adds.
+- `clusterca.go`, `clientca.go`, `signer.go`, `requestca.go`, `internalcas.go` and `etcdca.go` beside it — what each adds.
 - `test/e2e/rotation_nightly_test.go` — each under two nodes.

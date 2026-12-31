@@ -6,6 +6,8 @@
 package contract
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"strconv"
 	"strings"
 	"time"
@@ -34,6 +36,13 @@ const ClientCAKeySecret lodiav1alpha1.Secret = "cakey-client"
 // They stand behind each certificate that it signs, so that whoever trusts only one of those accepts it.
 const LinksKey = "links.crt"
 
+// The RestartTimeAnnotation of <cp>-etcd-ca, for lodia-exec wait-etcd: RestartTimeKey holds it beside the CAs, and EtcdCATimeEnv has the one that a pod asks for.
+// kube-apiserver reads the file once, and a kubelet can start it on an older copy.
+const (
+	RestartTimeKey = "restart-time"
+	EtcdCATimeEnv  = "ETCD_CA_TIME"
+)
+
 // Builder is the name of the controller that builds a control plane, and BuilderFieldManager the field manager of all its writes.
 const (
 	Builder             = "controlplane"
@@ -50,20 +59,20 @@ func EtcdCertificateSecretName(controlPlane string, role EtcdCertificateRole, ge
 	return controlPlane + "-etcd-" + string(role) + "-" + strconv.Itoa(generation)
 }
 
-func ParseEtcdCertificateSecretName(controlPlane, name string) (EtcdCertificateRole, int, bool) {
+func ParseEtcdCertificateSecretName(controlPlane, name string) (generation int, ok bool) {
 	rest, ok := strings.CutPrefix(name, controlPlane+"-etcd-")
 	if !ok {
-		return "", 0, false
+		return 0, false
 	}
 	for _, role := range EtcdCertificateRoles() {
 		if n, ok := strings.CutPrefix(rest, string(role)+"-"); ok {
 			if g, err := strconv.Atoi(n); err == nil && g > 0 && strconv.Itoa(g) == n {
-				return role, g, true
+				return g, true
 			}
-			return "", 0, false
+			return 0, false
 		}
 	}
-	return "", 0, false
+	return 0, false
 }
 
 func EtcdName(controlPlane string) string { return controlPlane + etcdSuffix }
@@ -137,6 +146,12 @@ const (
 // A mounted kubeconfig is taken up within its SignerPropagation, and five minutes more until client-go reloads it.
 // A rehearsal builds its clients once, so the rehearsal ends its copy after this time.
 const KubeconfigDrain = 15 * time.Minute
+
+// TunnelClientHash is that of status.addons.tunnelClient, over the data of lodiav1alpha1.TunnelClientSecret.
+func TunnelClientHash(data map[string][]byte) string {
+	sum := sha256.Sum256(data[lodiav1alpha1.TLSCertKey])
+	return hex.EncodeToString(sum[:])
+}
 
 // PodsEndWithin bounds a wait for pods of a control plane that were told to end, since on a lost node one never goes.
 // An API server has a grace of 90 seconds, and the rest is for a slow kubelet and for clocks that differ.

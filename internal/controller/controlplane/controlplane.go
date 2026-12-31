@@ -285,7 +285,7 @@ func (r *Reconciler) act(ctx context.Context, record *lodiav1alpha1.ControlPlane
 	within(ctx, partTimeout, func(ctx context.Context) {
 		out.exposed = r.Parts.Expose(ctx, record, out.writes, &t.workloads)
 	})
-	before := pki.Seen{Secrets: seen.secrets, NoEtcdYet: !seen.etcd.HadEtcd(record), Issuers: seen.issuers, RolledOut: seen.rollouts[lodiav1alpha1.ControllerManagerComponent].ProgressTime}
+	before := pki.Seen{Secrets: seen.secrets, NoEtcdYet: !seen.etcd.HadEtcd(record), Etcd: r.Datastore.Members(record, seen.etcd), Issuers: seen.issuers, RolledOut: seen.rollouts[lodiav1alpha1.ControllerManagerComponent].ProgressTime}
 	for _, rollout := range seen.rollouts {
 		if rollout.RestartTime.After(before.TemplateTime) {
 			before.TemplateTime = rollout.RestartTime

@@ -64,6 +64,11 @@ func clusterCA(t *testing.T, o *unstructured.Unstructured) {
 	unstructured.RemoveNestedField(o.Object, "spec", "kubeletCertificates")
 }
 
+func internalCAs(t *testing.T, o *unstructured.Unstructured) {
+	clusterCA(t, o)
+	set(t, o, "InternalCAs", "spec", "credential")
+}
+
 func noGrace(_ *testing.T, o *unstructured.Unstructured) {
 	unstructured.RemoveNestedField(o.Object, "spec", "gracePeriodSeconds")
 }
@@ -110,6 +115,15 @@ func TestCredentialRotationValidation(t *testing.T) {
 		{"the cluster CA with kubeletCertificates", func(t *testing.T, o *unstructured.Unstructured) {
 			clusterCA(t, o)
 			set(t, o, "Revoke", "spec", "kubeletCertificates")
+		}, requestKubelet},
+		{"the internal CAs", internalCAs, ""},
+		{"the internal CAs with a grace", func(t *testing.T, o *unstructured.Unstructured) {
+			internalCAs(t, o)
+			set(t, o, int64(3600), "spec", "gracePeriodSeconds")
+		}, keepGrace},
+		{"the internal CAs with kubeletCertificates", func(t *testing.T, o *unstructured.Unstructured) {
+			internalCAs(t, o)
+			set(t, o, "Keep", "spec", "kubeletCertificates")
 		}, requestKubelet},
 		{"the request CA", requestCA(3600), ""},
 		{"the request CA with no grace", requestCA(0), ""},

@@ -381,10 +381,12 @@ func TestKeptSnapshotsWaitForNoWriter(t *testing.T) {
 			editStore(t, d.ns, doomedCP, `{"spec":{"backup":{"store":{"provider":"GCS"}}}}`)
 			d.location.Provider = "GCS"
 		}},
-		{"of an Etcd whose class record is not one the status takes", "recorded no class", func(t *testing.T, d *doomed) {
+		{"of an Etcd that records no class", "recorded no class", func(t *testing.T, d *doomed) {
 			etcd := getEtcd(t, d.ns, doomedCP)
 			patch := client.MergeFrom(etcd.DeepCopy())
-			metav1.SetMetaDataAnnotation(&etcd.ObjectMeta, lodiav1alpha1.DatastoreClassGenerationAnnotation, "first")
+			for _, annotation := range []string{lodiav1alpha1.DatastoreClassAnnotation, lodiav1alpha1.DatastoreClassUIDAnnotation, lodiav1alpha1.DatastoreClassGenerationAnnotation} {
+				delete(etcd.Annotations, annotation)
+			}
 			if err := k8s.Patch(t.Context(), etcd, patch); err != nil {
 				t.Fatal(err)
 			}
@@ -488,38 +490,6 @@ func TestTheSnapshotsPlaceIsOnRecordBeforeTheEtcdGoes(t *testing.T) {
 	}
 	d.passUntilGone(t, r)
 	d.storeCalled(t)
-}
-
-func TestADeletionEndsOnAnEtcdPrefixTheStatusCannotCarry(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct{ name, character string }{
-		{"with \\x01", "\x01"},
-		{"with DEL", "\x7f"},
-		{"with U+0080", "\u0080"},
-		{"with U+FFFE", "\U0000fffe"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			d := newDoomed(t, true)
-			edited := "prod" + c.character + "x/" + string(namespaceUID(t, d.ns)) + "/controlplanes/" + string(getControlPlane(t, d.ns, doomedCP).UID)
-			quoted, err := json.Marshal(edited)
-			if err != nil {
-				t.Fatal(err)
-			}
-			editStore(t, d.ns, doomedCP, `{"spec":{"backup":{"store":{"prefix":`+string(quoted)+`}}}}`)
-			d.delete(t)
-			r := d.reconciler(k8s)
-			d.passes(t, r, 1)
-			if snapshots := getControlPlane(t, d.ns, doomedCP).Status.Snapshots; snapshots != (lodiav1alpha1.SnapshotLocation{}) {
-				t.Errorf("status.snapshots is %+q, want none for a prefix the status cannot carry", snapshots)
-			}
-			d.passUntilGone(t, r)
-			d.noStoreCall(t)
-			if calls := managerStore.callsTo(edited); len(calls) > 0 {
-				t.Errorf("the store was called for the edited prefix: %+v", calls)
-			}
-		})
-	}
 }
 
 func TestTheRecordedProviderDecides(t *testing.T) {

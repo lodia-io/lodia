@@ -676,7 +676,7 @@ func TestAnOldCopyOfTheClientCA(t *testing.T) {
 		putBack(t, cp, copied)
 		before := namespaceSecrets(t, cp.Namespace)
 		reconcileOnce(t, r, cp)
-		expectCAMissing(t, cp, "client; restore it, nothing it signs is written; put the newest copy of dev-cakey-client back, or create a CredentialRotation of the client CA, which replaces it")
+		expectCAMissing(t, cp, "client; nothing it signs is written; put the newest copy of dev-cakey-client back, or create a CredentialRotation of the client CA, which replaces it")
 		if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {
 			t.Errorf("a run beside an old copy of the client CA wrote: %v, then %v", before, after)
 		}

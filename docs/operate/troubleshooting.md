@@ -11,7 +11,7 @@ kubectl -n team-a describe controlplane prod-eu
 ```
 
 The message of `Ready` names the part that fails, and [Conditions](../reference/conditions.md) explains every reason.
-Lodia's log tells what happened before: conditions that changed, certificates that were renewed, and what failed on the way:
+Lodia's log tells what happened before:
 
 ```sh
 kubectl -n lodia-system logs -l app.kubernetes.io/name=lodia --tail=-1 | grep prod-eu
@@ -64,8 +64,7 @@ kubectl -n team-a get events --field-selector type=Warning
 
 If only the public ones fail, check the DNS name, the Gateway or the load balancer, and `loadBalancerSourceRanges`.
 
-A broken load balancer can go unnoticed here, because Lodia calls it from inside the management cluster.
-So try the address from outside, too:
+Lodia calls them from inside the management cluster, so try the address from outside, too:
 
 ```sh
 curl -k https://<the endpoint>/readyz
@@ -104,25 +103,31 @@ kubectl taint node <node> node.kubernetes.io/out-of-service=nodeshutdown:NoExecu
 
 Take the taint away when the node is back.
 
-## A certificate of etcd is gone
+## etcd's members refuse each other
 
-`DatastoreReady` says that Secrets which the `Etcd` mounts do not exist.
-Restart no pod of that etcd: it could not start again.
-Instead, let Lodia make the `Etcd` again with new certificates and on the same disks, which stops the API for a minute or two:
+`DatastoreReady` says so after a [rotation](../guides/rotate-internal-cas.md) in place of a lost key and lost certificates, or once certificates have ended before every member took the next ones.
+Delete all three members at once.
+That stops the API for a minute or two, and they come back on the same disks:
 
 ```sh
-kubectl -n team-a wait controlplane/prod-eu --for=condition=CertificatesReady --timeout=5m &&
-kubectl -n team-a delete etcd prod-eu-etcd
+kubectl -n team-a delete pod prod-eu-etcd-0 prod-eu-etcd-1 prod-eu-etcd-2
 ```
 
-If the first command gives up, [a key is missing](../runbooks/ca-key.md): bring that back first.
+## etcd's first member is made again and again
+
+From Kubernetes 1.37 on, a change that began while it was away does not end by itself.
+Delete the second one, which stops the API for a minute or two:
+
+```sh
+kubectl -n team-a delete pod prod-eu-etcd-1
+```
 
 ## Lodia itself is down
 
 Your clusters go on running and save their snapshots.
 Edits, renewals, `Backup`s and requests for kubeconfigs wait until it is back.
 Meanwhile, [sign a kubeconfig yourself](../runbooks/ca-key.md#when-the-operator-is-down); the tokens of components last for six days.
-But nothing keeps the pods of [silent nodes](../concepts/silent-nodes.md) meanwhile, and behind a Gateway the pods of a cluster lose their API after about a month.
+But nothing keeps the pods of [silent nodes](../concepts/silent-nodes.md), and behind a Gateway the pods of a cluster lose their API after about a month.
 
 ## An edit does nothing
 
@@ -132,7 +137,7 @@ An edit of `spec` starts at once, but one of a `DatastoreClass`, apart from its 
 ## A look inside a pod
 
 The images have no shell.
-Use a debug container, which here runs as user 65532 and not as root:
+Use a debug container, which runs as user 65532 here:
 
 ```sh
 kubectl -n team-a debug <pod> -it --image=busybox:1.37 --profile=restricted --target=kube-apiserver

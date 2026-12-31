@@ -37,6 +37,14 @@ func gatewayControlPlane() *lodiav1alpha1.ControlPlane {
 	}
 }
 
+func internalNames(cp *lodiav1alpha1.ControlPlane) []string {
+	var out []string
+	for _, c := range (&Part{}).internalCAs(&tenant{cp: cp}) {
+		out = append(out, c.name)
+	}
+	return out
+}
+
 func TestTheTunnelsNamesAndCABelongToGatewayModeOnly(t *testing.T) {
 	tunnel := []string{"cakey-tunnel", "tunnel-ca", "tunnel-serving", "tunnel-client"}
 	for mode, endpoint := range map[string]lodiav1alpha1.Endpoint{
@@ -47,8 +55,8 @@ func TestTheTunnelsNamesAndCABelongToGatewayModeOnly(t *testing.T) {
 		if want, got := slices.Concat(names(false), tunnel), names(true); !slices.Equal(want, got) {
 			t.Errorf("%s has the names %v, gateway %v: they differ by more than the tunnel's", mode, names(false), got)
 		}
-		if bundles := caBundles(cp); slices.ContainsFunc(bundles, func(b caBundle) bool { return b.ca == tunnelCA }) || len(bundles) != 2 {
-			t.Errorf("%s has the CAs %v", mode, bundles)
+		if cas := internalNames(cp); !slices.Equal(cas, []string{etcdCA, frontProxyCA}) {
+			t.Errorf("%s has the internal CAs %v", mode, cas)
 		}
 		other := &tenant{cp: cp}
 		for _, name := range tunnel {
@@ -57,8 +65,8 @@ func TestTheTunnelsNamesAndCABelongToGatewayModeOnly(t *testing.T) {
 			}
 		}
 	}
-	if bundles := caBundles(gatewayControlPlane()); !slices.Contains(bundles, caBundle{tunnelCA, lodiav1alpha1.TunnelCASecret}) || len(bundles) != 3 {
-		t.Errorf("gateway has the CAs %v", bundles)
+	if cas := internalNames(gatewayControlPlane()); !slices.Equal(cas, []string{etcdCA, tunnelCA, frontProxyCA}) {
+		t.Errorf("gateway has the internal CAs %v", cas)
 	}
 	own := &tenant{cp: gatewayControlPlane()}
 	for _, name := range tunnel {

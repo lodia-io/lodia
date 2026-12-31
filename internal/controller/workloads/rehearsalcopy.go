@@ -49,6 +49,7 @@ func (r rendering) rehearsalCopy(version string, generation int64, quota resourc
 	api.VolumeMounts = slices.DeleteFunc(api.VolumeMounts, func(m corev1.VolumeMount) bool {
 		return slices.Contains([]string{"etcd-ca", "etcd-client", "audit-log", waitVolume}, m.Name)
 	})
+	api.Env = slices.DeleteFunc(api.Env, func(e corev1.EnvVar) bool { return e.Name == contract.EtcdCATimeEnv })
 	api.ReadinessProbe = readinessProbe(contract.APIServerReadyPath, intstr.FromString("https"))
 	api.LivenessProbe, api.StartupProbe, api.Lifecycle = nil, nil, nil
 	api.TerminationMessagePolicy = corev1.TerminationMessageFallbackToLogsOnError
