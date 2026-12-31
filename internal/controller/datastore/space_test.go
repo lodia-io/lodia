@@ -396,8 +396,8 @@ type fakeMember struct {
 	leader                      uint64
 	revision, writes, compactTo int64
 	size, used, objects         int64
-	status, applies             error
-	snapshot                    func(context.Context) error
+	status                      error
+	applies, snapshot           func(context.Context) error
 	compact, defragment         func(context.Context) error
 	server                      *grpc.Server
 	listener                    *breakable
@@ -511,8 +511,13 @@ func (m *fakeMember) Alarm(ctx context.Context, request *etcdserverpb.AlarmReque
 	if request.GetAction() == etcdserverpb.AlarmRequest_DEACTIVATE {
 		most = 10 * time.Second
 	}
-	if err := errors.Join(within(ctx, 0, most), m.applies); err != nil {
+	if err := within(ctx, 0, most); err != nil {
 		return nil, err
+	}
+	if m.applies != nil {
+		if err := m.applies(ctx); err != nil {
+			return nil, err
+		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -580,11 +585,10 @@ func TestNeitherALearnerThatIsDownNorAMemberThatLagsHoldsTheRecoveryBack(t *test
 
 func TestAQuorumIsFreedWithoutAMemberThatIsCutOffAndSavedAfterIt(t *testing.T) {
 	t.Parallel()
+	refuses := func(context.Context) error { return rpctypes.ErrGRPCTimeout }
 	for name, cutOff := range map[string]*fakeMember{
 		"names-no-leader": {alarmed: true},
-		"applies-nothing": {leader: 1, applies: rpctypes.ErrGRPCTimeout, compact: func(context.Context) error {
-			return rpctypes.ErrGRPCTimeout
-		}},
+		"applies-nothing": {leader: 1, applies: refuses, compact: refuses},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -805,8 +809,15 @@ func TestAMemberIsDefragmentedForTheSizeOfItsFileOrForWhatIsFreeInIt(t *testing.
 func TestTheFilesAreReadIntoMemoryOnceAndAgainWhereACompactionWasHeldUp(t *testing.T) {
 	t.Parallel()
 	held := false
+	var refused atomic.Bool
 	members := atQuota(func(m *fakeMember) {
 		m.used = spaceQuota
+		m.applies = func(context.Context) error {
+			if refused.Load() {
+				return rpctypes.ErrGRPCTimeout
+			}
+			return nil
+		}
 		m.compact = func(context.Context) error {
 			m.locked(func() {
 				if m.reads == 0 {
@@ -816,13 +827,20 @@ func TestTheFilesAreReadIntoMemoryOnceAndAgainWhereACompactionWasHeldUp(t *testi
 			return nil
 		}
 	})
-	for _, m := range members[:2] {
+	last := members[2]
+	for _, m := range members {
 		m.snapshot = func(context.Context) error {
-			time.Sleep(time.Second)
+			members[0].locked(func() {
+				if m.reads >= members[0].listed/15000 {
+					t.Error("a member reads its file into memory before the old requests have left it")
+				}
+			})
+			if m != last {
+				time.Sleep(time.Second)
+			}
 			return nil
 		}
 	}
-	last := members[2]
 	last.status = rpctypes.ErrGRPCCorrupt
 	reads := last.compact
 	last.compact = func(ctx context.Context) error {
@@ -849,7 +867,8 @@ func TestTheFilesAreReadIntoMemoryOnceAndAgainWhereACompactionWasHeldUp(t *testi
 		{"at the next look", func() {}, 1, [3]int{1, 1, 0}},
 		{"once the last is back", func() { last.locked(func() { last.status = nil }) }, 2, [3]int{1, 1, 1}},
 		{"while the last's compaction is held up", func() { held = true }, 2, [3]int{1, 1, 1}},
-		{"after that", func() { held = false }, 3, [3]int{1, 1, 2}},
+		{"while no member takes the requests after that", func() { held = false; refused.Store(true) }, 2, [3]int{1, 1, 1}},
+		{"once they do", func() { refused.Store(false) }, 3, [3]int{1, 1, 2}},
 		{"when it is freed", all(func(m *fakeMember) { m.used = 0 }), 3, [3]int{1, 1, 2}},
 		{"when it is full again", all(func(m *fakeMember) { m.used, m.alarmed = spaceQuota, true }), 4, [3]int{2, 2, 3}},
 	} {
@@ -874,6 +893,30 @@ func TestTheFilesAreReadIntoMemoryOnceAndAgainWhereACompactionWasHeldUp(t *testi
 		if compacted != newest {
 			t.Errorf("%s the members have compacted to revision %d, want %d, the newest after the reading", step.when, compacted, newest)
 		}
+	}
+}
+
+func TestTheRequestsThatChangeNothingGoOutSideBySide(t *testing.T) {
+	t.Parallel()
+	var asked atomic.Int32
+	many := make(chan struct{})
+	m := &fakeMember{leader: 1, size: spaceQuota, alarmed: true, applies: func(ctx context.Context) error {
+		if asked.Add(1) == 50 {
+			close(many)
+		}
+		select {
+		case <-many:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}}
+	f := fakes(t, "side-by-side", m)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	defer time.AfterFunc(30*time.Second, cancel).Stop()
+	if _, err := f.r.Reconcile(ctx, ctrl.Request{NamespacedName: f.key}); err != nil || ctx.Err() != nil {
+		t.Errorf("a pass whose requests wait until fifty are there returned %v, and was cut off: %v, want them side by side, since etcd syncs its log once for all that wait", err, ctx.Err())
 	}
 }
 
@@ -907,7 +950,7 @@ func TestAQuorumThatHasReadItsFilesWaitsForAThirdMemberAsLongAgain(t *testing.T)
 			f := fakes(t, "third-"+name, members...)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			defer time.AfterFunc(20*time.Second, cancel).Stop()
+			defer time.AfterFunc(30*time.Second, cancel).Stop()
 			for _, used := range []int64{spaceQuota, 0} {
 				for _, m := range members {
 					m.locked(func() { m.used = used })
@@ -994,9 +1037,10 @@ func TestADefragmentationThatFailedRestsUnlessLessIsInUse(t *testing.T) {
 		used  int64
 		want  int
 	}{
-		"at-the-next-look":  {10 * time.Second, 80, 1},
-		"after-ten-minutes": {10 * time.Minute, 80, 2},
-		"with-a-tenth-less": {10 * time.Second, 69, 2},
+		"with-half-a-tenth-less": {10 * time.Second, 75, 1},
+		"after-nine-minutes":     {9 * time.Minute, 80, 1},
+		"after-ten-minutes":      {10 * time.Minute, 80, 2},
+		"with-a-tenth-less":      {10 * time.Second, 69, 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
