@@ -6,6 +6,7 @@ package fleet
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -337,6 +338,7 @@ const (
 	nodeLeasePath = "/apis/coordination.k8s.io/v1/namespaces/kube-node-lease/leases"
 	nodesPath     = "/api/v1/nodes"
 	clientCAsPath = "/api/v1/namespaces/kube-system/configmaps/extension-apiserver-authentication"
+	metricsPath   = "/metrics"
 )
 
 func (s *tenantServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -370,6 +372,8 @@ func (s *tenantServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.writeList(w, t, s.nodeList())
 	case r.Method == http.MethodGet && path == clientCAsPath:
 		s.writeClientCAs(w, r, t)
+	case r.Method == http.MethodGet && path == metricsPath:
+		s.writeMetrics(w, r, t)
 	default:
 		res, ok := parseResource(path)
 		if !ok {
@@ -435,6 +439,15 @@ func (s *tenantServer) writeClientCAs(w http.ResponseWriter, r *http.Request, t 
 		ObjectMeta: metav1.ObjectMeta{Name: "extension-apiserver-authentication", Namespace: metav1.NamespaceSystem},
 		Data:       files,
 	})
+}
+
+func (s *tenantServer) writeMetrics(w http.ResponseWriter, r *http.Request, t *stubTenant) {
+	keys := &corev1.Secret{}
+	if err := s.admin.Get(r.Context(), client.ObjectKey{Namespace: t.namespace, Name: lodiav1alpha1.EncryptionConfigSecret.Name(controlPlaneName)}, keys); err != nil {
+		writeStatus(w, http.StatusServiceUnavailable, metav1.StatusReasonServiceUnavailable, err.Error())
+		return
+	}
+	_, _ = fmt.Fprintf(w, "apiserver_encryption_config_controller_last_config_info{apiserver_id_hash=\"sha256:00\",hash=\"sha256:%x\"} 1\n", sha256.Sum256(keys.Data[lodiav1alpha1.EncryptionConfigKey]))
 }
 
 func (s *tenantServer) leaderLease(name string) *coordinationv1.Lease {

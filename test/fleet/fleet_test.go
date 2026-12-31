@@ -66,7 +66,7 @@ const (
 	statusWritesPerConflict   = 50
 )
 
-var periodic = []string{health.Name, health.NodesName, datastore.SampleName, tenant.Name}
+var periodic = []string{health.Name, health.NodesName, datastore.SampleName, datastore.EncryptionName, tenant.Name}
 
 func TestMain(m *testing.M) {
 	if settings := os.Getenv(operatorEnv); settings != "" {
@@ -373,8 +373,8 @@ func busy(a, b operatorStats) string {
 }
 
 func (f *fleet) rest() {
-	f.waitFor("every tenant's own copies of the CAs looked at, five minutes after the bundles were made", time.Now(), 10*time.Minute, func(cp *lodiav1alpha1.ControlPlane) bool {
-		return cp.Status.Addons != nil && cp.Status.Addons.TrustTime != nil
+	f.waitFor("every tenant's own copies of the CAs looked at, and its encryption key in use, five minutes after they were made", time.Now(), 10*time.Minute, func(cp *lodiav1alpha1.ControlPlane) bool {
+		return cp.Status.Addons != nil && cp.Status.Addons.TrustTime != nil && cp.Status.Encryption.Rewritten != ""
 	})
 	f.settle(10 * time.Minute)
 	before, err := f.op.read(f.t.Context())
