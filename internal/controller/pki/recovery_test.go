@@ -608,6 +608,20 @@ func TestAnEncryptionKeyThatIsLostBeforeTheFirstEtcdOfARestoreIsTakenFromTheBack
 	}
 }
 
+func TestAnEncryptionKeyThatIsLostBeforeTheFirstEtcdOfARestoreWaitsForTheBackup(t *testing.T) {
+	r := newReconciler(time.Hour)
+	cp := controlPlane(t, "pki-restore-lost-waits", restoring)
+	publishEndpoint(t, cp)
+	b := seal(t, cp.Namespace, encryptionConfiguration(t, secretboxKey()))
+	reconcile(t, r, cp)
+	setReady(t, b, metav1.ConditionFalse, "Probe")
+	deleteSecrets(t, cp, "dev-encryption-config")
+	attemptSeeing(t, r, cp, pki.Seen{Secrets: labelledSecrets(t, cp), NoEtcdYet: true})
+	if secretsOf(t, cp)["dev-encryption-config"] != nil {
+		t.Error("dev-encryption-config was made anew without the Backup's keys")
+	}
+}
+
 func TestTwoOperatorsInAFirstRunLeaveOneSetOfKeys(t *testing.T) {
 	for i, name := range []string{"dev-cakey-cluster", "dev-cakey-etcd", "dev-sa-keys", "dev-encryption-config", "dev-etcd-ca-1"} {
 		t.Run(name, func(t *testing.T) {

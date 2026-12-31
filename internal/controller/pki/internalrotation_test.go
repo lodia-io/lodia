@@ -16,7 +16,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	clocktesting "k8s.io/utils/clock/testing"
@@ -57,9 +56,7 @@ type internalWorld struct {
 	trust   time.Time
 	server  held
 	refused map[string]bool
-	apart   bool
 	held    string
-	reader  *lodiav1alpha1.CredentialRotation
 	kubelet held
 	late    bool
 }
@@ -104,8 +101,10 @@ func (w *internalWorld) follow() {
 		if m := &w.members[i]; m.generation != w.named && w.held != membersHeld {
 			of := generationOf(secrets, w.named)
 			*m = runningMember{w.named, of["ca"], of["server"], of["peer"]}
-			if !w.apart || i == 0 {
-				w.look(fmt.Sprintf("member %d has restarted for generation %d", i, w.named))
+			w.look(fmt.Sprintf("member %d has restarted for generation %d", i, w.named))
+			if w.refused[membersApart] {
+				w.members = slices.Repeat([]runningMember{*m}, len(w.members))
+				w.look("a person has deleted the members, all at once")
 			}
 		}
 	}
@@ -229,7 +228,6 @@ func (w *internalWorld) pass(p int) {
 	if err := lay(w.t, w.r, cp, answered); err != nil {
 		w.t.Fatal(err)
 	}
-	w.apart = answered.Answer.EtcdApart || w.reader != nil && meta.FindStatusCondition(freshRotation(w.t, w.reader).Status.Conditions, lodiav1alpha1.ConditionReady).Reason == lodiav1alpha1.ReasonCompleting
 	w.look(fmt.Sprintf("after run %d", p))
 	w.clock.SetTime(later(w.clock.Now(), time.Now()).Add(propagation + 2*time.Second))
 	w.follow()
@@ -327,15 +325,27 @@ func TestARotationOfTheInternalCAsWaitsForAnAPIServerWhoseKubeletIsLate(t *testi
 	w.expectRefused()
 }
 
-func TestTheOldFrontProxyCAWithALinkLeavesWithoutAWait(t *testing.T) {
-	w := newInternalWorld(t, "internal-front-proxy-at-once", 1)
-	before := certificatesIn(t, w.cp, "dev-front-proxy-ca", lodiav1alpha1.CACertKey)
-	newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
-	for range 3 {
-		reconcileOnce(t, w.r, w.cp)
-	}
-	if after := certificatesIn(t, w.cp, "dev-front-proxy-ca", lodiav1alpha1.CACertKey); len(after) != 1 || after[0].Equal(before[0]) {
-		t.Errorf("after three runs in one moment the bundle holds %v, want a new CA alone", subjects(after))
+func TestTheOldFrontProxyCALeavesWithoutAWait(t *testing.T) {
+	for i, linked := range []bool{true, false} {
+		t.Run(fmt.Sprintf("linked=%t", linked), func(t *testing.T) {
+			t.Parallel()
+			w := newInternalWorld(t, fmt.Sprintf("internal-front-proxy-at-once-%d", i), 1)
+			before := certificatesIn(t, w.cp, "dev-front-proxy-ca", lodiav1alpha1.CACertKey)
+			if !linked {
+				deleteSecrets(t, w.cp, "dev-cakey-front-proxy")
+			}
+			newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
+			if !linked {
+				reconcileOnce(t, w.r, w.cp)
+				w.follow()
+			}
+			for range 3 {
+				reconcileOnce(t, w.r, w.cp)
+			}
+			if after := certificatesIn(t, w.cp, "dev-front-proxy-ca", lodiav1alpha1.CACertKey); len(after) != 1 || after[0].Equal(before[0]) {
+				t.Errorf("after three runs in one moment the bundle holds %v, want a new CA alone", subjects(after))
+			}
+		})
 	}
 }
 
@@ -374,9 +384,9 @@ func TestARotationReplacesTheInternalCAsWhateverOfThemIsLost(t *testing.T) {
 		{"the tunnel's key", lose("dev-cakey-tunnel"), nil, nil},
 		{"all three keys", lose("dev-cakey-etcd", "dev-cakey-front-proxy", "dev-cakey-tunnel"), nil, nil},
 		{"etcd's key and bundle", lose("dev-cakey-etcd", "dev-etcd-ca"), nil, nil},
-		{"etcd's key and every generation", loseGenerations("dev-cakey-etcd"), nil, []string{lodiaApart, apiServersApart}},
-		{"all that etcd has", loseGenerations("dev-cakey-etcd", "dev-etcd-ca", "dev-apiserver-etcd-client"), nil, []string{lodiaApart, apiServersApart}},
-		{"etcd's key, bundle and one certificate", lose("dev-cakey-etcd", "dev-etcd-ca", "dev-etcd-client-1"), nil, []string{lodiaApart, apiServersApart}},
+		{"etcd's key and every generation", loseGenerations("dev-cakey-etcd"), nil, []string{lodiaApart, apiServersApart, membersApart}},
+		{"all that etcd has", loseGenerations("dev-cakey-etcd", "dev-etcd-ca", "dev-apiserver-etcd-client"), nil, []string{lodiaApart, apiServersApart, membersApart}},
+		{"etcd's key, bundle and one certificate", lose("dev-cakey-etcd", "dev-etcd-ca", "dev-etcd-client-1"), nil, []string{lodiaApart, apiServersApart, membersApart}},
 		{"the front proxy's key and bundle", lose("dev-cakey-front-proxy", "dev-front-proxy-ca"), nil, []string{extensionsApart}},
 		{"the tunnel's key and bundle", lose("dev-cakey-tunnel", "dev-tunnel-ca"), nil, []string{nodesApart}},
 		{"etcd's key in the middle", nil, map[int]func(world, map[string]*corev1.Secret){3: lose("dev-cakey-etcd")}, nil},
@@ -402,9 +412,6 @@ func TestARotationReplacesTheInternalCAsWhateverOfThemIsLost(t *testing.T) {
 				at[p] = func() { do(w, before) }
 			}
 			o := newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
-			if secretsOf(t, w.cp)["dev-etcd-ca"] == nil {
-				w.reader = o
-			}
 			w.completes(o, at)
 			w.ends(o, before)
 			w.expectRefused(c.refused...)
@@ -489,36 +496,25 @@ func TestAnObjectOfTheInternalCAsSaysWhatHoldsItsEndUp(t *testing.T) {
 	}
 }
 
-func TestAnOldCAStaysForFiveMinutesAfterTheAPIServersPairIsOfTheNewOne(t *testing.T) {
-	for _, c := range []struct {
-		internalPair
-		lost bool
-	}{{internalPairs[0], false}, {internalPairs[2], true}} {
-		t.Run(c.ca, func(t *testing.T) {
-			t.Parallel()
-			w := newInternalWorld(t, "internal-settles-"+c.ca, 1)
-			if c.lost {
-				deleteSecrets(t, w.cp, "dev-cakey-"+c.ca)
-			}
-			newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
-			pass(t, w.r, w.clock, w.cp)
-			w.follow()
-			pass(t, w.r, w.clock, w.cp)
-			pair, own := secretOf(t, w.cp, c.pair), parseTLS(t, secretOf(t, w.cp, "dev-cakey-"+c.ca)).Cert
-			if !bytes.Equal(parseTLS(t, pair).Cert.RawIssuer, own.RawSubject) {
-				t.Fatalf("%s is not of the new CA yet", c.pair)
-			}
-			for _, at := range []struct {
-				after time.Duration
-				want  int
-			}{{propagation - time.Second, 2}, {propagation + time.Second, 1}} {
-				w.clock.SetTime(appliedAt(t, pair).Add(at.after))
-				reconcileOnce(t, w.r, w.cp)
-				if bundle := certificatesIn(t, w.cp, c.bundle, lodiav1alpha1.CACertKey); len(bundle) != at.want {
-					t.Errorf("%s after %s was written %s holds %v, want %d CAs", at.after, c.pair, c.bundle, subjects(bundle), at.want)
-				}
-			}
-		})
+func TestEtcdsOldCAStaysForFiveMinutesAfterTheAPIServersPairIsOfTheNewOne(t *testing.T) {
+	w := newInternalWorld(t, "internal-settles", 1)
+	newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
+	pass(t, w.r, w.clock, w.cp)
+	w.follow()
+	pass(t, w.r, w.clock, w.cp)
+	pair, own := secretOf(t, w.cp, "dev-apiserver-etcd-client"), parseTLS(t, secretOf(t, w.cp, "dev-cakey-etcd")).Cert
+	if !bytes.Equal(parseTLS(t, pair).Cert.RawIssuer, own.RawSubject) {
+		t.Fatal("dev-apiserver-etcd-client is not of the new CA yet")
+	}
+	for _, at := range []struct {
+		after time.Duration
+		want  int
+	}{{propagation - time.Second, 2}, {propagation + time.Second, 1}} {
+		w.clock.SetTime(appliedAt(t, pair).Add(at.after))
+		reconcileOnce(t, w.r, w.cp)
+		if bundle := certificatesIn(t, w.cp, "dev-etcd-ca", lodiav1alpha1.CACertKey); len(bundle) != at.want {
+			t.Errorf("%s after dev-apiserver-etcd-client was written dev-etcd-ca holds %v, want %d CAs", at.after, subjects(bundle), at.want)
+		}
 	}
 }
 
@@ -552,39 +548,92 @@ func TestEtcdsOldCAStaysUntilTheGenerationWithoutItMayCome(t *testing.T) {
 	w.expectRefused()
 }
 
-func TestMembersThatTrustBothCAsAreNotAskedForOnceOneOfTheirCertificatesIsLost(t *testing.T) {
-	cp, r, clock := etcdTenant(t, "etcd-leaf-lost")
-	rotatedRecord(t, cp, "etcd", false, clock.Now())
-	reconcileOnce(t, r, cp)
-	etcdRuns(t, cp, contract.EtcdMembers{Generation: 2, Ready: true})
-	reconcileOnce(t, r, cp)
-	expectGenerations(t, cp, 2)
-	etcdRuns(t, cp, contract.EtcdMembers{Generation: 2})
-	deleteSecrets(t, cp, "dev-etcd-client-2")
-	answered := run(t, r, freshControlPlane(t, cp))
-	if answered.Err != nil || answered.Answer.EtcdGeneration != 3 {
-		t.Fatalf("the run names generation %d (%v), want 3", answered.Answer.EtcdGeneration, answered.Err)
-	}
-	if answered.Answer.EtcdApart {
-		t.Error("the members refuse each other, although each trusts both CAs")
+func TestEtcdsOldCAStaysAwayOnceItHasLeft(t *testing.T) {
+	const restart = "etcd's members and the API servers restart until they use the new etcd CA alone; if that takes long, the conditions of ControlPlane dev say why"
+	for i, c := range []struct {
+		name  string
+		first func(*internalWorld)
+		then  func(*internalWorld)
+	}{
+		{"the generation without it is refused, and a member goes away", func(w *internalWorld) {
+			w.r.Client = failingApply{Client: controller, secret: "dev-etcd-ca-3"}
+		}, func(w *internalWorld) {
+			for range 6 {
+				reconcileFails(w.t, w.r, w.cp)
+				w.clock.SetTime(w.clock.Now().Add(propagation + 2*time.Second))
+				w.follow()
+			}
+			w.r.Client = controller
+			etcdRuns(w.t, w.cp, contract.EtcdMembers{Generation: 2})
+		}},
+		{"the roots of the generation without it are lost", func(w *internalWorld) { w.held = membersHeld }, func(w *internalWorld) {
+			deleteSecrets(w.t, w.cp, "dev-etcd-ca-3")
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			w := newInternalWorld(t, fmt.Sprintf("internal-stays-away-%d", i), 3)
+			o := newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
+			bundle := func() []*x509.Certificate { return certificatesIn(t, w.cp, "dev-etcd-ca", lodiav1alpha1.CACertKey) }
+			w.pass(1)
+			c.first(w)
+			for p := 2; len(bundle()) > 1; p++ {
+				if p == 10 {
+					t.Fatal("etcd's old CA does not leave dev-etcd-ca in 10 runs")
+				}
+				w.pass(p)
+			}
+			stamp := restartTimesOf(t, w.cp)["dev-etcd-ca"]
+			c.then(w)
+			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != restart {
+				t.Errorf("while the members trust the old CA the object says %q, want %q", message, restart)
+			}
+			w.pass(10)
+			if left := bundle(); len(left) != 1 {
+				t.Errorf("dev-etcd-ca holds %v again, want the new CA alone", subjects(left))
+			}
+			w.held = ""
+			w.follow()
+			w.completes(o, nil)
+			if at := restartTimesOf(t, w.cp)["dev-etcd-ca"]; at != stamp {
+				t.Errorf("the API servers restart for %s once more, want %s", at, stamp)
+			}
+			w.expectRefused()
+		})
 	}
 }
 
 func TestTheAPIServersKeepTheirPairWhileTheMembersKnowNothingOfTheNewCA(t *testing.T) {
-	cp, r, clock := etcdTenant(t, "etcd-pair-stays")
-	before := parseTLS(t, secretOf(t, cp, "dev-apiserver-etcd-client")).Cert
-	rotatedRecord(t, cp, "etcd", false, clock.Now())
-	reconcileOnce(t, r, cp)
-	expectGenerations(t, cp, 1, 2)
-	deleteSecrets(t, cp, "dev-etcd-client-2")
-	reconcileOnce(t, r, cp)
-	if secretsOf(t, cp)["dev-etcd-client-3"] == nil {
-		t.Fatal("no generation came in place of the one that lacks a certificate")
+	for i, c := range []struct {
+		name  string
+		first func(t *testing.T, cp *lodiav1alpha1.ControlPlane, r *pki.Part, clock *clocktesting.FakePassiveClock)
+		lost  []string
+		next  string
+	}{
+		{"the generation that names it lacks a certificate", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, r *pki.Part, clock *clocktesting.FakePassiveClock) {
+			rotatedRecord(t, cp, "etcd", false, clock.Now())
+			reconcileOnce(t, r, cp)
+			expectGenerations(t, cp, 1, 2)
+		}, []string{"dev-etcd-client-2"}, "dev-etcd-client-3"},
+		{"the members' generation lacks a certificate, and the key and the bundle are lost", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, _ *pki.Part, _ *clocktesting.FakePassiveClock) {
+			newRotation(t, cp, "rotate", 0, ofInternalCAs)
+		}, []string{"dev-cakey-etcd", "dev-etcd-ca", "dev-etcd-client-1"}, "dev-etcd-client-2"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cp, r, clock := etcdTenant(t, fmt.Sprintf("etcd-pair-stays-%d", i))
+			before := parseTLS(t, secretOf(t, cp, "dev-apiserver-etcd-client")).Cert
+			c.first(t, cp, r, clock)
+			deleteSecrets(t, cp, c.lost...)
+			reconcileOnce(t, r, cp)
+			if secretsOf(t, cp)[c.next] == nil {
+				t.Fatal("no generation came in place of the one that lacks a certificate")
+			}
+			if pair := parseTLS(t, secretOf(t, cp, "dev-apiserver-etcd-client")).Cert; !pair.Equal(before) {
+				t.Errorf("%s has signed the API servers' certificate, and every member runs the first generation", pair.Issuer.CommonName)
+			}
+			expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+		})
 	}
-	if pair := parseTLS(t, secretOf(t, cp, "dev-apiserver-etcd-client")).Cert; !pair.Equal(before) {
-		t.Errorf("%s has signed the API servers' certificate, and every member runs the first generation", pair.Issuer.CommonName)
-	}
-	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 }
 
 func TestARotationThatStoppedHalfwayIsOfAllThreeCAsAlsoOnceItsObjectIsGone(t *testing.T) {

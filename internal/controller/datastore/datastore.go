@@ -125,9 +125,10 @@ type Look struct {
 	claims []corev1.PersistentVolumeClaim
 }
 
-// HadEtcd says whether cp has an Etcd, or claims of one that it had.
+// HadEtcd says whether cp has an Etcd, or claims or snapshots of one that it had.
 func (l *Look) HadEtcd(cp *lodiav1alpha1.ControlPlane) bool {
-	return l.etcd != nil || len(l.claims) > len(foreignClaims(cp, l.claims))
+	return l.etcd != nil || len(l.claims) > len(foreignClaims(cp, l.claims)) ||
+		cp.Status.Snapshots != (lodiav1alpha1.SnapshotLocation{}) && !restores(cp)
 }
 
 // Rollout is what the Etcd says of itself.
@@ -339,9 +340,6 @@ func (r *Part) Build(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes
 		writes.Whole(lodiav1alpha1.ConditionDatastoreReady)
 	}
 	unstarted := r.unstarted(ctx, p)
-	if p.etcd != nil && p.certificates != nil && p.certificates.EtcdApart {
-		p.note("", p.etcd.ApartNote(p.rollout))
-	}
 	out := &Built{
 		Err: errors.Join(p.refused, failed), Again: p.again, Tries: p.tries, Rollout: rolloutOf(p.etcd, p.rollout),
 		generation: cp.Generation, known: true, snapshots: p.snapshots, datastore: datastoreStatus(cp, p.etcd, p.rollout),

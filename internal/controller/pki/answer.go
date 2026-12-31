@@ -43,8 +43,6 @@ type Answer struct {
 	Certificates metav1.Condition
 	// EtcdGeneration is the newest complete one of the etcd certificates, and 0 while there is none.
 	EtcdGeneration int
-	// EtcdApart says that a member with that generation and one with an older refuse each other.
-	EtcdApart bool
 	// ClusterCAIssued is zero while the CA's key is not there or cannot be read, and while a write that the run needed has failed.
 	ClusterCAIssued time.Time
 	// RestartTimes are of the Secrets for which a component restarts, as far as they are there, and zero for one without a time.
@@ -74,7 +72,7 @@ func (a *Answered) Lay(next *lodiav1alpha1.ControlPlane) {
 type Seen struct {
 	// Secrets are those with the ControlPlane's label, as the cache has them.
 	Secrets []metav1.PartialObjectMetadata
-	// NoEtcdYet says that the ControlPlane has neither an Etcd nor a claim of one, so that its cluster can have no node.
+	// NoEtcdYet says that the ControlPlane has neither an Etcd nor a claim or snapshots of one, so that its cluster can have no node.
 	NoEtcdYet bool
 	// Etcd is what its engine says of its members.
 	Etcd    contract.EtcdMembers
@@ -207,7 +205,7 @@ func (t *tenant) answer(certificates metav1.Condition) *Answer {
 	}
 	out := &Answer{
 		Generation: t.cp.Generation, Certificates: certificates, RestartTimes: map[lodiav1alpha1.Secret]time.Time{},
-		EtcdGeneration: t.completeEtcdGeneration(), EtcdApart: t.internal[etcdCA].etcdApart(t.etcdFacts(), t.now),
+		EtcdGeneration: t.completeEtcdGeneration(),
 	}
 	if ca := readCA(t.existing[t.name("cakey-"+clusterCA)]); ca != nil && len(t.pending) == 0 {
 		out.ClusterCAIssued = ca.Cert.NotBefore.Add(certs.Backdate)

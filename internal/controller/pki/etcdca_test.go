@@ -101,30 +101,6 @@ func TestCertificatesReadySaysWhatARenewalOfEtcdsCertificatesWaitsFor(t *testing
 	}
 }
 
-func TestTheEndOfTheCertificatesThatAMemberStillShowsBringsARun(t *testing.T) {
-	cp, r, clock := etcdTenant(t, "etcd-older-ends")
-	second := youngerGeneration(t, cp, r, clock)
-	clock.SetTime(certs.RenewalTime(second))
-	reconcileOnce(t, r, cp)
-	etcdRuns(t, cp, contract.EtcdMembers{Generation: 3})
-	look := func(at time.Time) *pki.Answered {
-		t.Helper()
-		clock.SetTime(at)
-		answered := run(t, r, freshControlPlane(t, cp))
-		if answered.Err != nil {
-			t.Fatal(answered.Err)
-		}
-		expectGenerations(t, cp, 2, 3)
-		return answered
-	}
-	if before := look(second.NotAfter); before.Answer.EtcdApart || before.Again != time.Second {
-		t.Errorf("in the last second of the second generation's certificates the members are apart: %t, and the run comes back in %s", before.Answer.EtcdApart, before.Again)
-	}
-	if !look(second.NotAfter.Add(time.Second)).Answer.EtcdApart {
-		t.Error("nobody is told of a member that shows a certificate which has ended")
-	}
-}
-
 func TestAGenerationOfEtcdsCertificatesStaysAsLongAsAMemberMayRunIt(t *testing.T) {
 	cp, r, clock := etcdTenant(t, "etcd-generations-stay")
 	clock.SetTime(certs.RenewalTime(parseTLS(t, secretOf(t, cp, "dev-etcd-server-1")).Cert))
@@ -226,19 +202,6 @@ func TestAGenerationThatTheEtcdNamesIsReplacedOnceItIsLostWhateverStandsBeforeIt
 				t.Errorf("the etcd names generation 3, which no member can start with without %s, and no other comes", lost)
 			}
 		})
-	}
-}
-
-func TestANewCASignsNoGenerationWhileTheMembersHaveYetToTakeTheOneThatNamesIt(t *testing.T) {
-	cp, r, clock := etcdTenant(t, "etcd-not-taken")
-	rotatedRecord(t, cp, "etcd", false, clock.Now())
-	reconcileOnce(t, r, cp)
-	expectGenerations(t, cp, 1, 2)
-	reportComponents(t, cp, map[string]any{"apiServer": map[string]any{"version": "v1.38.1", "restartTime": stampOf(clock.Now().Add(time.Minute))}})
-	deleteSecrets(t, cp, "dev-etcd-client-1")
-	reconcileOnce(t, r, cp)
-	if third := secretsOf(t, cp)["dev-etcd-server-3"]; third != nil {
-		t.Errorf("%s has signed a third generation, and every member runs the first", parseTLS(t, third).Cert.Issuer.CommonName)
 	}
 }
 
