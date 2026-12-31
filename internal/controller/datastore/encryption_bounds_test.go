@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -89,6 +90,92 @@ func TestATenantThatWritesSlowlyHoldsAWorkerForAMinuteAndRestsLonger(t *testing.
 	}
 }
 
+func TestAPodThatNeverAnswersHoldsAPassForOneTimeout(t *testing.T) {
+	t.Parallel()
+	e := encrypted(t, "mute", testetcd.Config{}, encryptionFile(t, "key-1"))
+	e.meets = func(r *http.Request) bool {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(20 * time.Second):
+		}
+		return true
+	}
+	e.r.Timeout = 300 * time.Millisecond
+	began := time.Now()
+	if e.pass(t); time.Since(began) > 5*time.Second {
+		t.Errorf("a pass over a pod that never answers takes %s, want one Timeout of %s", time.Since(began), e.r.Timeout)
+	}
+}
+
+func TestAnotherReplicaLooksOnceBeforeItsFiveMinutesAreOver(t *testing.T) {
+	t.Parallel()
+	e := encrypted(t, "taken-over", testetcd.Config{}, encryptionFile(t, "key-1"))
+	e.put(t, "key-1", "web/a")
+	e.loads(t, encryptionFile(t, "key-2", "key-1"))
+	e.looks = 0
+	e.r = &datastore.EncryptionReconciler{Client: e.r.Client, Reader: e.r.Reader, Secrets: e.r.Secrets, Druid: e.r.Druid, EtcdClient: e.r.EtcdClient, Clock: e.clock, Timeout: e.r.Timeout, Dial: e.r.Dial, Rewrites: e.r.Rewrites}
+	if e.passes(t, 4*time.Minute); e.looks != 1 {
+		t.Errorf("within four minutes another replica looks at etcd %d times, want once", e.looks)
+	}
+}
+
+func TestALookThatBeganBeforeTheFiveMinutesWereOverDoesNotCount(t *testing.T) {
+	t.Parallel()
+	e := encrypted(t, "long", testetcd.Config{}, encryptionFile(t, "key-1"))
+	e.dials(func(c *clientv3.Client) {
+		c.KV = watchedKV{c.KV, func(clientv3.Op, *clientv3.GetResponse) { e.clock.Step(6 * time.Minute) }}
+	})
+	if status, _ := e.pass(t); status != (lodiav1alpha1.EncryptionStatus{}) {
+		t.Errorf("after a look that began with the five minutes and took six the status is %+v, want none loaded", status)
+	}
+}
+
+func TestALookOfTheDayThatFailsIsMadeAgain(t *testing.T) {
+	t.Parallel()
+	e := encrypted(t, "daily", testetcd.Config{}, encryptionFile(t, "key-1"))
+	settled := e.passes(t, 6*time.Minute)
+	e.r.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) { return nil, errors.New("no etcd") }
+	e.clock.Step(24 * time.Hour)
+	if status, after := e.pass(t); status != settled || after != 10*time.Second {
+		t.Errorf("after a look of the day that failed the status is %+v and the next pass in %s, want %+v and 10s", status, after, settled)
+	}
+}
+
+func TestARefusedSecretIsAskedOnceARoundAlsoAfterDays(t *testing.T) {
+	t.Parallel()
+	e := encrypted(t, "stuck", testetcd.Config{}, encryptionFile(t, "key-1"))
+	e.put(t, "key-1", "web/a", "web/b")
+	e.refuses["web/a"], e.refuses["web/b"] = tenantAnswer(http.StatusForbidden, "no"), tenantAnswer(http.StatusForbidden, "no")
+	e.loads(t, encryptionFile(t, "key-2", "key-1"))
+	for range 3 {
+		e.pass(t)
+		e.pass(t)
+		e.clock.Step(24 * time.Hour)
+	}
+	_ = e.sent()
+	e.pass(t)
+	if sent := e.sent(); len(sent) != 2 {
+		t.Errorf("three days later a round over two refused Secrets sends %v, want one request each", sent)
+	}
+}
+
+func TestATenantIsAskedForNoContentOfASecret(t *testing.T) {
+	t.Parallel()
+	var accepts []string
+	e := encrypted(t, "sealed", testetcd.Config{}, encryptionFile(t, "key-1"))
+	e.meets = func(r *http.Request) bool {
+		if r.Method == http.MethodPatch {
+			accepts = append(accepts, r.Header.Get("Accept"))
+		}
+		return false
+	}
+	e.put(t, "key-1", "web/a")
+	e.loads(t, encryptionFile(t, "key-2", "key-1"))
+	if e.pass(t); len(accepts) != 1 || !strings.Contains(accepts[0], "as=PartialObjectMetadata") {
+		t.Errorf("a Secret is written again by requests that accept %q, want one that takes its metadata alone", accepts)
+	}
+}
+
 func TestALookHoldsOnePageAndAsksNoMemberThatLagsBehind(t *testing.T) {
 	t.Parallel()
 	e := encrypted(t, "paged", testetcd.Config{}, encryptionFile(t, "key-1"))
@@ -110,6 +197,25 @@ func TestALookHoldsOnePageAndAsksNoMemberThatLagsBehind(t *testing.T) {
 		if c.Ctx().Err() == nil {
 			t.Error("after the look its client of etcd is still open")
 		}
+	}
+}
+
+func TestOnlyTheAPIServersOfTheTenantAreAskedAndListedLive(t *testing.T) {
+	t.Parallel()
+	e := encrypted(t, "namesake", testetcd.Config{}, encryptionFile(t, "key-1"))
+	elsewhere, manager := e.pod("elsewhere", "10.0.0.7"), e.pod("manager", "10.0.0.8")
+	elsewhere.Namespace, manager.Labels[lodiav1alpha1.ComponentLabel] = "another-team", lodiav1alpha1.ControllerManagerComponent
+	for _, pod := range []*corev1.Pod{elsewhere, manager} {
+		if err := e.stored.Create(t.Context(), pod); err != nil {
+			t.Fatal(err)
+		}
+		e.shows[pod.Status.PodIP] = encryptionFile(t, "key-7")
+	}
+	if status := e.passes(t, 6*time.Minute); status != e.at(e.secret(t).ResourceVersion) {
+		t.Errorf("beside a pod of another component and a tenant of the same name elsewhere the status is %+v, want the file loaded", status)
+	}
+	if e.lists == 0 {
+		t.Error("the pods are listed by the client that reads the cache")
 	}
 }
 
