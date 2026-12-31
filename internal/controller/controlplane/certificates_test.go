@@ -5,6 +5,7 @@ package controlplane_test
 
 import (
 	"crypto/x509"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/controller/controlplane"
@@ -258,6 +260,82 @@ func TestAPassLinksANewClusterCAToTheOldOneOnceNodesMayTrustThat(t *testing.T) {
 				t.Errorf("the pass left a cluster CA with %d links and a bundle of %d, want a new one with %d and %d", len(links), len(told), c.links, c.told)
 			}
 		})
+	}
+}
+
+func secretOf(t *testing.T, cp *lodiav1alpha1.ControlPlane, secret lodiav1alpha1.Secret) *corev1.Secret {
+	t.Helper()
+	s := &corev1.Secret{}
+	switch err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: secret.Name(cp.Name)}, s); {
+	case apierrors.IsNotFound(err):
+		return nil
+	case err != nil:
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestKeysLostTogetherWithTheEtcdAndItsVolumesAreAskedForWhereItsSnapshotsAreLeft(t *testing.T) {
+	cp := ranOnStoreOf(t, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "builder-keys-lost", Namespace: metav1.NamespaceDefault}, Data: map[string][]byte{"accessKeyID": []byte("access")}})
+	keys, copies := []lodiav1alpha1.Secret{lodiav1alpha1.EncryptionConfigSecret, lodiav1alpha1.ServiceAccountKeysSecret}, map[lodiav1alpha1.Secret]*corev1.Secret{}
+	for _, key := range keys {
+		copies[key] = secretOf(t, cp, key)
+		buildertest.DeleteSecret(t, k8s, cp, key.Name(cp.Name))
+	}
+	if err := k8s.Delete(t.Context(), etcdOf(t, cp)); err != nil {
+		t.Fatal(err)
+	}
+	b := operatorAt(k8s, revisionA)
+	mustPass(t, b, cp)
+	if etcdOf(t, cp) == nil {
+		t.Fatal("the pass made no Etcd, which would start from the snapshots")
+	}
+	const want = "missing or unreadable: dev-sa-keys, dev-encryption-config; restore it: Lodia makes no other key in its place"
+	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonSecretUnreadable || !strings.HasPrefix(c.Message, want) {
+		t.Errorf("CertificatesReady is %+v, want False SecretUnreadable: %q", c, want)
+	}
+	for _, key := range keys {
+		if secretOf(t, cp, key) != nil {
+			t.Errorf("%s was made anew for the data of the snapshots", key.Name(cp.Name))
+		}
+	}
+	if t.Failed() {
+		return
+	}
+	for _, key := range keys {
+		s := copies[key]
+		s.ObjectMeta = metav1.ObjectMeta{Name: s.Name, Namespace: s.Namespace, Labels: s.Labels, OwnerReferences: s.OwnerReferences}
+		if err := k8s.Create(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustPass(t, b, cp)
+	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Status != metav1.ConditionTrue {
+		t.Errorf("CertificatesReady is %+v once the copies are back, want True", c)
+	}
+}
+
+func TestANewTenantWhoseKeyIsRefusedGetsItFromTheNextPass(t *testing.T) {
+	cp, _ := onStoreOf(t, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "builder-key-refused", Namespace: metav1.NamespaceDefault}, Data: map[string][]byte{"accessKeyID": []byte("access")}})
+	refused := "create Secret " + lodiav1alpha1.EncryptionConfigSecret.Name(cp.Name)
+	requests := testenv.Requests{Answer: func(request string) error {
+		if request == refused {
+			return apierrors.NewForbidden(corev1.Resource("secrets"), lodiav1alpha1.EncryptionConfigSecret.Name(cp.Name), errors.New("exceeded quota"))
+		}
+		return nil
+	}}
+	b := operatorAt(requests.Writes(k8s), revisionA)
+	buildertest.Decide(t, b, cp)
+	if _, err := pass(t.Context(), b, cp); !apistatus.Refused(err) || !slices.Contains(requests.Take(), refused) {
+		t.Fatalf("the pass returned %v, want the refusal of the key", err)
+	}
+	requests.Answer = nil
+	mustPass(t, b, cp)
+	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Status != metav1.ConditionTrue {
+		t.Errorf("CertificatesReady is %+v after the next pass, want True", c)
+	}
+	if etcdOf(t, cp) == nil {
+		t.Error("the next pass made no Etcd")
 	}
 }
 
