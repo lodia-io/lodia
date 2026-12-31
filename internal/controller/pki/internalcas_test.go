@@ -97,7 +97,7 @@ func TestMembersAreApartWhereOneThatHasRestartedAndOneThatHasNotRefuseEachOther(
 		if err != nil {
 			t.Fatal(err)
 		}
-		return etcdGeneration{number: 1, roots: roots, leaves: []*certs.Certificate{leaf}, whole: true}
+		return etcdGeneration{number: 1, roots: roots, leaves: []*certs.Certificate{leaf}, full: true, whole: true}
 	}
 	old := generation(linked.replaced, cas[0], 24*time.Hour)
 	for _, c := range []struct {

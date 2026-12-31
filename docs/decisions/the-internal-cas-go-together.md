@@ -62,5 +62,5 @@ Until every member runs the newest generation, none is deleted.
 ## Code
 
 - `internal/controller/pki/internalcas.go` — the three CAs, and what the object waits for.
-- `internal/controller/pki/etcdca.go` — the generations, and `etcdwalk_test.go`, which takes them through every order of two or three events.
+- `internal/controller/pki/etcdca.go` — the generations, and `etcdwalk_test.go`, which takes them through losses in any order, three or four in a row.
 - `internal/contract/etcdmembers.go` — what PKI asks of the engine, whichever it is.

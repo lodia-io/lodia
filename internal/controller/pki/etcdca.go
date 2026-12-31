@@ -25,6 +25,8 @@ type etcdGeneration struct {
 	roots  set
 	// leaves are in the order of etcdProfiles, without those that cannot be read.
 	leaves []*certs.Certificate
+	// full says that its roots and each leaf can be read.
+	full bool
 	// whole says that no Secret of it is lost or on its way out.
 	whole bool
 }
@@ -55,7 +57,7 @@ func (g etcdGeneration) accepts(o etcdGeneration, now time.Time) bool {
 type etcdFacts struct {
 	members contract.EtcdMembers
 	// known are the generations that a member can have started with and whose roots can be read, the newest first, those that are being deleted among them.
-	// newest is the first of them with every leaf, and empty where there is none.
+	// newest is the first of them that is full, and empty where there is none.
 	known  []etcdGeneration
 	newest etcdGeneration
 	// bundle is what an API server that starts trusts, and restarted says that every one has started since it was written.
@@ -93,9 +95,11 @@ func (rec record) etcdPairWaits(f etcdFacts, now time.Time) bool {
 }
 
 // etcdRolls says whether another generation comes now.
-// keeps says that the certificates of the newest one go on, and startable that a member can start with the one that the etcd names.
+// keeps says that the certificates of the newest one go on, and startable that a member can start with the one that the Etcd names.
+// It can, too, once the Etcd names the newest one.
 func (rec record) etcdRolls(f etcdFacts, keeps, startable bool, now time.Time) bool {
 	fits := keeps && f.newest.whole && f.newest.number >= f.members.Generation && f.newest.roots.same(rec.trusted())
+	startable = startable || f.newest.whole && f.newest.number > f.members.Generation
 	return !fits && (!startable || f.members.MayRoll(f.newest.number, f.newest.ends(), now))
 }
 
@@ -136,6 +140,7 @@ func (t *tenant) readEtcd(g int) etcdGeneration {
 			out.leaves = append(out.leaves, leaf)
 		}
 	}
+	out.full = len(out.roots) > 0 && len(out.leaves) == len(t.etcdProfiles())
 	return out
 }
 
@@ -143,18 +148,21 @@ func (t *tenant) etcdFacts() etcdFacts {
 	bundle := t.existing[t.secret(lodiav1alpha1.EtcdCASecret)]
 	f := etcdFacts{members: t.seen.Etcd, bundle: roots(bundle), restarted: restartedFor(t.components().APIServer, bundle)}
 	for _, g := range slices.Backward(slices.Sorted(maps.Keys(t.generations))) {
-		read := t.readEtcd(g)
-		full := len(read.leaves) == len(t.etcdProfiles())
-		// The Etcd takes none that lacks a leaf, so above the one that it names nobody has started with such a one.
-		if len(read.roots) == 0 || !full && g > f.members.Generation {
-			continue
-		}
-		f.known = append(f.known, read)
-		if f.newest.number == 0 && full {
-			f.newest = read
-		}
+		f.know(t.readEtcd(g))
 	}
 	return f
+}
+
+// know takes a generation that is there, each after the newer ones.
+func (f *etcdFacts) know(g etcdGeneration) {
+	// The Etcd takes none that lacks a Secret, so above the one that it names nobody has started with such a one.
+	if len(g.roots) == 0 || !g.full && g.number > f.members.Generation {
+		return
+	}
+	f.known = append(f.known, g)
+	if f.newest.number == 0 && g.full {
+		f.newest = g
+	}
 }
 
 func (t *tenant) etcdTold() set { return t.etcdFacts().told() }

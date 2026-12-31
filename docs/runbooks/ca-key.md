@@ -154,7 +154,7 @@ Then [rotate the CA](../guides/rotate-cluster-ca.md#when-the-key-is-lost).
 No data is lost, and the nodes stay.
 
 If etcd's certificates are gone as well, `DatastoreReady` then asks you to [delete the members](../operate/troubleshooting.md#etcds-members-refuse-each-other).
-If `prod-eu-etcd-ca` is gone, too, nothing can tell whom they trust: delete them once the rotation says `Completing`.
+If `prod-eu-etcd-ca` is gone, too, nothing can tell whom they trust: delete them once the rotation says `Completing` and one of them stays unready.
 
 ### cakey-kubeconfig-requests
 

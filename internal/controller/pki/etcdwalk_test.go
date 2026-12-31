@@ -23,6 +23,7 @@ const (
 type etcdWalkGeneration struct {
 	Trust caNumbers
 	Leaf  numberedLeaf
+	Torn  bool
 }
 
 type etcdWalkAPIServer struct {
@@ -36,6 +37,7 @@ type etcdWalkSaved struct {
 	Old     caNumbers
 	Gens    [walkGenerations]etcdWalkGeneration
 	N       int8
+	Named   int8
 	Members [3]int8
 	Bundle  caNumbers
 	Pair    numberedLeaf
@@ -45,15 +47,17 @@ type etcdWalkSaved struct {
 type etcdWalk struct {
 	CA          numberedCA
 	Asked, Wait bool
+	Under       bool
 	Old, Past   caNumbers
 	Middle      numberedCA
 	Gens        [walkGenerations]etcdWalkGeneration
-	N           int8
+	N, Named    int8
 	Lost        bool
 	Forgotten   int8
 	Members     [3]int8
 	Size, Away  int8
 	Deleted     bool
+	Untold      bool
 	Bundle      caNumbers
 	Pair        numberedLeaf
 	API         [walkAPIServers]etcdWalkAPIServer
@@ -65,13 +69,14 @@ type etcdWalk struct {
 type etcdStep = walkStep[etcdWalk]
 
 type etcdRunKey struct {
-	CA                                numberedCA
-	Asked, First, Wait                bool
-	Newest                            etcdWalkGeneration
-	Lost, Runs, Alone, Paired, Behind bool
-	Bundle                            caNumbers
-	Pair                              numberedLeaf
-	Ended, CAs                        int8
+	CA                                     numberedCA
+	Asked, First, Wait                     bool
+	Gens                                   [walkGenerations]etcdWalkGeneration
+	N, Named                               int8
+	Startable, Runs, Alone, Paired, Behind bool
+	Bundle                                 caNumbers
+	Pair                                   numberedLeaf
+	Ended, CAs                             int8
 }
 
 type etcdWrite struct {
@@ -118,10 +123,7 @@ func (w *etcdWalker) leaf(l numberedLeaf, ended int8) *certs.Certificate {
 }
 
 func (w *etcdWalker) generation(g etcdWalkGeneration, number, ended int8) etcdGeneration {
-	if g == (etcdWalkGeneration{}) {
-		return etcdGeneration{}
-	}
-	return etcdGeneration{number: int(number), roots: w.roots(g.Trust), leaves: []*certs.Certificate{w.leaf(g.Leaf, ended)}, whole: true}
+	return etcdGeneration{number: int(number), roots: w.roots(g.Trust), leaves: []*certs.Certificate{w.leaf(g.Leaf, ended)}, full: !g.Torn, whole: !g.Torn}
 }
 
 func (w *etcdWalker) record(ca numberedCA) record {
@@ -135,13 +137,26 @@ func (w *etcdWalker) record(ca numberedCA) record {
 
 func (s etcdWalk) newest() etcdWalkGeneration { return s.Gens[s.N-1] }
 
+func (s etcdWalk) full() int8 {
+	for i := s.N - 1; i >= s.Forgotten && !s.Lost; i-- {
+		if !s.Gens[i].Torn {
+			return i
+		}
+	}
+	return stopped
+}
+
+func (s etcdWalk) startable() bool {
+	return !s.Lost && s.Named >= s.Forgotten && !s.Gens[s.Named].Torn
+}
+
 func (s etcdWalk) serves(i int) bool {
 	return s.Members[i] != stopped && int8(i+1) != s.Away && s.Gens[s.Members[i]].Leaf[0] != s.Ended
 }
 
-func (s etcdWalk) runsNewest() bool {
+func (s etcdWalk) runsNamed() bool {
 	for i := range int(s.Size) {
-		if s.Members[i] != s.N-1 || !s.serves(i) && s.Size > 1 || s.Gens[s.Members[i]].Leaf[0] == s.Ended {
+		if s.Members[i] != s.Named || !s.serves(i) && s.Size > 1 || s.Gens[s.Members[i]].Leaf[0] == s.Ended {
 			return false
 		}
 	}
@@ -152,26 +167,27 @@ func (s etcdWalk) restarted() bool {
 	return !slices.ContainsFunc(s.API[:], func(a etcdWalkAPIServer) bool { return a.Stale })
 }
 
-func (s etcdWalk) key() etcdRunKey {
+func (s etcdWalk) key() etcdRunKey { return s.keyFrom(max(s.full(), s.Forgotten)) }
+
+func (s etcdWalk) keyFrom(least int8) etcdRunKey {
 	k := etcdRunKey{
-		CA: s.CA, Asked: s.Asked, First: s.Old == 0, Wait: s.Wait, Newest: s.newest(), Lost: s.Lost, Runs: s.runsNewest(), Alone: s.Size == 1 && s.Away != 0,
+		CA: s.CA, Asked: s.Asked, First: !s.Under, Wait: s.Wait, Named: max(0, s.Named-least+1), Startable: s.startable(), Runs: s.runsNamed(), Alone: s.Size == 1 && s.Away != 0,
 		Paired: !slices.ContainsFunc(s.API[:], func(a etcdWalkAPIServer) bool { return a.Pair != s.Pair }), Behind: !s.restarted(),
 		Bundle: s.Bundle, Pair: s.Pair, Ended: s.Ended, CAs: s.CAs,
 	}
-	if s.Lost {
-		k.Newest = etcdWalkGeneration{}
+	if !s.Lost {
+		k.N = int8(copy(k.Gens[:], s.Gens[least:s.N]))
 	}
 	return k
 }
 
 func (w *etcdWalker) facts(k etcdRunKey) etcdFacts {
-	const named = 9
 	f := etcdFacts{
-		members: contract.EtcdMembers{Generation: named, Ready: k.Runs, Stranded: k.Alone},
-		newest:  w.generation(k.Newest, named, k.Ended), bundle: w.roots(k.Bundle), restarted: !k.Behind,
+		members: contract.EtcdMembers{Generation: 1 + int(k.Named), Ready: k.Runs, Stranded: k.Alone},
+		bundle:  w.roots(k.Bundle), restarted: !k.Behind,
 	}
-	if !k.Lost {
-		f.known = []etcdGeneration{f.newest}
+	for i := k.N - 1; i >= 0; i-- {
+		f.know(w.generation(k.Gens[i], i+2, k.Ended))
 	}
 	return f
 }
@@ -221,19 +237,22 @@ func (w *etcdWalker) run(k etcdRunKey) *etcdWrite {
 	if !usable(k.Pair) && (pair == nil || !rec.stays(pair, told, f.run(), now)) && !rec.etcdPairWaits(f, now) {
 		return &etcdWrite{what: fmt.Sprintf("write the API servers' pair %v", ca.leaf()), pair: ca.leaf()}
 	}
-	keeps := usable(k.Newest.Leaf) || rec.etcdStays(f, now)
-	if rec.etcdRolls(f, keeps, !k.Lost, now) {
-		next := etcdWalkGeneration{ca.trusted(), ca.leaf()}
-		if keeps {
-			next.Leaf = k.Newest.Leaf
+	next := etcdWalkGeneration{Trust: ca.trusted(), Leaf: ca.leaf()}
+	keeps := false
+	if f.newest.number > 0 {
+		newest := k.Gens[f.newest.number-2].Leaf
+		if keeps = usable(newest) || rec.etcdStays(f, now); keeps {
+			next.Leaf = newest
 		}
+	}
+	if rec.etcdRolls(f, keeps, k.Startable, now) {
 		return &etcdWrite{what: fmt.Sprintf("write generation {%b|%v}", next.Trust, next.Leaf), generation: next}
 	}
 	return nil
 }
 
 func (s etcdWalk) pruned() etcdWalk {
-	least := s.N - 1
+	least := s.Named
 	for _, on := range s.Members[:s.Size] {
 		if on != stopped {
 			least = min(least, on)
@@ -241,7 +260,7 @@ func (s etcdWalk) pruned() etcdWalk {
 	}
 	var gens [walkGenerations]etcdWalkGeneration
 	copy(gens[:], s.Gens[least:s.N])
-	s.Gens, s.N, s.Forgotten = gens, s.N-least, max(0, s.Forgotten-least)
+	s.Gens, s.N, s.Named, s.Forgotten = gens, s.N-least, s.Named-least, max(0, s.Forgotten-least)
 	for i := range s.Size {
 		if s.Members[i] != stopped {
 			s.Members[i] -= least
@@ -258,8 +277,10 @@ func (w *etcdWalker) written(s etcdWalk) *etcdStep {
 	t := s
 	switch {
 	case done.record && done.ca.Own == s.CAs+1:
+		k := s.key()
 		t.CAs++
-		t.CA, t.Middle, t.Old, t.Wait = done.ca, done.ca, done.ca.Replaced, s.Wait && s.Old != 0 && s.CA.Own != 0 && w.counted(s.key()).own != nil
+		t.CA, t.Middle, t.Old, t.Wait = done.ca, done.ca, done.ca.Replaced, s.Wait && s.Under && s.CA.Own != 0 && w.counted(k).own != nil
+		t.Under, t.Untold, t.Deleted = true, len(w.facts(k).told()) == 0, false
 	case done.record:
 		t.CA = done.ca
 	case done.bundle != 0:
@@ -283,8 +304,8 @@ func (w *etcdWalker) written(s etcdWalk) *etcdStep {
 }
 
 func (w *etcdWalker) over(s etcdWalk) bool {
-	return s.Asked && s.Old != 0 && s.CA.Own != 0 && s.CA.Replaced == 0 && s.Bundle == s.CA.trusted() && s.restarted() &&
-		!s.Lost && s.runsNewest() && s.newest() == etcdWalkGeneration{s.Bundle, s.CA.leaf()}
+	return s.Asked && s.Under && s.CA.Own != 0 && s.CA.Replaced == 0 && s.Bundle == s.CA.trusted() && s.restarted() &&
+		!s.Lost && s.Named == s.N-1 && s.runsNamed() && s.newest() == etcdWalkGeneration{Trust: s.Bundle, Leaf: s.CA.leaf()}
 }
 
 func (w *etcdWalker) mutual(s etcdWalk, i, j int) bool {
@@ -324,20 +345,27 @@ func (w *etcdWalker) steps(s etcdWalk) []etcdStep {
 	if written == nil && w.over(s) {
 		add("the rotation is over", func(t *etcdWalk) {
 			t.Past |= s.Old
-			t.Asked, t.Wait, t.Old, t.Deleted = s.Wait, false, 0, false
+			t.Asked, t.Wait, t.Under, t.Old, t.Deleted, t.Untold = s.Wait, false, false, 0, false, false
 		})
 	}
 	if s.Away != 0 {
 		add(fmt.Sprintf("member %d is back", s.Away-1), func(t *etcdWalk) { t.Away = 0 })
 	}
+	if full := s.full(); full > s.Named {
+		add("the Etcd names the newest generation", func(t *etcdWalk) { t.Named = full; *t = t.pruned() })
+	}
 	for i := range int(s.Size) {
-		if on := s.Members[i]; !s.Lost && (on == stopped || on < s.N-1 && w.othersServe(s, i)) {
-			add(fmt.Sprintf("member %d restarts", i), func(t *etcdWalk) { t.Members[i] = s.N - 1; *t = t.pruned() })
+		if on := s.Members[i]; s.startable() && (on == stopped || on != s.Named && w.othersServe(s, i)) {
+			add(fmt.Sprintf("member %d restarts", i), func(t *etcdWalk) { t.Members[i] = s.Named; *t = t.pruned() })
 		}
 	}
 	for k, a := range s.API {
 		to := func(what string, now etcdWalkAPIServer) {
-			if now != a {
+			switch {
+			case now == a:
+			case w.quiet:
+				add("every API server "+what, func(t *etcdWalk) { t.API = [walkAPIServers]etcdWalkAPIServer{now, now} })
+			default:
 				add(fmt.Sprintf("API server %d %s", k, what), func(t *etcdWalk) { t.API[k] = now })
 			}
 		}
@@ -351,7 +379,7 @@ func (w *etcdWalker) steps(s etcdWalk) []etcdStep {
 			to("gets its pair from the kubelet", etcdWalkAPIServer{a.Trust, a.File, s.Pair, a.Stale})
 		}
 	}
-	if len(out) == 0 && w.apart(s) && !s.Deleted {
+	if len(out) == 0 && !s.Deleted && !s.Lost && (s.Untold || w.apart(s)) {
 		add("A PERSON deletes the members, all at once", func(t *etcdWalk) {
 			t.Deleted = true
 			for i := range t.Size {
@@ -364,16 +392,9 @@ func (w *etcdWalker) steps(s etcdWalk) []etcdStep {
 }
 
 func (w *etcdWalker) apart(s etcdWalk) bool {
-	k := s.key()
+	k := s.keyFrom(s.Forgotten)
 	rec := w.counted(k)
-	if rec.own == nil || s.Lost {
-		return false
-	}
-	f := w.facts(k)
-	for i := s.N - 2; i >= s.Forgotten; i-- {
-		f.known = append(f.known, w.generation(s.Gens[i], i+1, s.Ended))
-	}
-	return rec.etcdApart(f, w.base)
+	return rec.own != nil && rec.etcdApart(w.facts(k), w.base)
 }
 
 func (w *etcdWalker) events(s etcdWalk, kinds string) []etcdStep {
@@ -392,14 +413,14 @@ func (w *etcdWalker) events(s etcdWalk, kinds string) []etcdStep {
 	switch {
 	case !s.Asked:
 		add("l", "A ROTATION", func(t *etcdWalk) { t.Asked = true })
-	case s.Old != 0 && !s.Wait:
+	case s.Under && !s.Wait:
 		add("n", "ANOTHER OBJECT", func(t *etcdWalk) { t.Wait = true })
 	}
 	if s.CA.Own != 0 {
 		add("k", "THE CA'S SECRET is lost", func(t *etcdWalk) { t.CA = numberedCA{} })
 	} else {
-		add("c", "THE FIRST COPY of the CA's Secret comes back", func(t *etcdWalk) { t.CA, t.Old = numberedCA{Own: 1}, 0 })
-		add("C", "THE FIRST COPY of the CA's Secret comes back, and no object is there any more", func(t *etcdWalk) { t.CA, t.Old, t.Asked, t.Wait = numberedCA{Own: 1}, 0, false, false })
+		add("c", "THE FIRST COPY of the CA's Secret comes back", func(t *etcdWalk) { t.CA, t.Under, t.Old = numberedCA{Own: 1}, false, 0 })
+		add("C", "THE FIRST COPY of the CA's Secret comes back, and no object is there any more", func(t *etcdWalk) { t.CA, t.Under, t.Old, t.Asked, t.Wait = numberedCA{Own: 1}, false, 0, false, false })
 		if s.Middle.Own != 0 {
 			add("m", "THE COPY FROM THE MIDDLE of the last rotation comes back", func(t *etcdWalk) { t.CA = s.Middle })
 		}
@@ -412,6 +433,9 @@ func (w *etcdWalker) events(s etcdWalk, kinds string) []etcdStep {
 	}
 	if !s.Lost {
 		add("g", "ALL SECRETS OF ETCD'S GENERATIONS are lost", func(t *etcdWalk) { t.Lost = true })
+		if !s.newest().Torn {
+			add("t", "A CERTIFICATE OF THE NEWEST GENERATION is lost", func(t *etcdWalk) { t.Gens[s.N-1].Torn = true })
+		}
 	}
 	if s.Pair[0] != 0 {
 		add("p", "THE API SERVERS' PAIR is lost", func(t *etcdWalk) { t.Pair = numberedLeaf{} })
@@ -424,21 +448,21 @@ func (w *etcdWalker) events(s etcdWalk, kinds string) []etcdStep {
 			add("a", fmt.Sprintf("MEMBER %d GOES AWAY", i), func(t *etcdWalk) { t.Away = i + 1 })
 		}
 	}
-	if !s.Saved.Made && !s.Lost && s.Asked && s.Old != 0 {
+	if !s.Saved.Made && !s.Lost && s.Asked && s.Under {
 		add("s", "A COPY of the management cluster is made", func(t *etcdWalk) {
 			t.Left++
-			t.Saved = etcdWalkSaved{true, s.Old, s.Gens, s.N, s.Members, s.Bundle, s.Pair, s.API}
+			t.Saved = etcdWalkSaved{true, s.Old, s.Gens, s.N, s.Named, s.Members, s.Bundle, s.Pair, s.API}
 		})
 	}
 	if c := s.Saved; c.Made && !s.Asked && s.CA.Own != 0 {
 		add("s", "THE MANAGEMENT CLUSTER comes back from that copy, with its pods, and the newest copy of the CA's Secret after it", func(t *etcdWalk) {
-			t.Gens, t.N, t.Members, t.Bundle, t.Pair, t.API = c.Gens, c.N, c.Members, c.Bundle, c.Pair, c.API
-			t.Saved, t.Lost, t.Forgotten, t.Asked, t.Old, t.Deleted = etcdWalkSaved{}, false, 0, true, c.Old, false
+			t.Gens, t.N, t.Named, t.Members, t.Bundle, t.Pair, t.API = c.Gens, c.N, c.Named, c.Members, c.Bundle, c.Pair, c.API
+			t.Saved, t.Lost, t.Forgotten, t.Asked, t.Under, t.Old, t.Deleted = etcdWalkSaved{}, false, 0, true, true, c.Old, false
 		})
 	}
-	if first := (etcdWalkGeneration{1 << 1, numberedLeaf{1}}); s.newest() != first && !s.Lost {
+	if first := (etcdWalkGeneration{Trust: 1 << 1, Leaf: numberedLeaf{1}}); s.newest() != first && !s.Lost {
 		add("y", "THE MANAGEMENT CLUSTER comes back from the first day, with its pods, and the newest copy of the CA's Secret after it", func(t *etcdWalk) {
-			t.Gens, t.N, t.Forgotten, t.Members = [walkGenerations]etcdWalkGeneration{first}, 1, 0, [3]int8{}
+			t.Gens, t.N, t.Named, t.Forgotten, t.Members = [walkGenerations]etcdWalkGeneration{first}, 1, 0, 0, [3]int8{}
 			t.Bundle, t.Pair = first.Trust, first.Leaf
 			for i := range t.API {
 				t.API[i] = etcdWalkAPIServer{first.Trust, first.Trust, first.Leaf, false}
@@ -457,7 +481,7 @@ func (w *etcdWalker) broken(s etcdWalk) string {
 			return fmt.Sprintf("API server %d trusts CAs %b again, which a finished rotation has taken away", k, back)
 		}
 	}
-	lodia := s.newest()
+	lodia := s.Gens[max(s.full(), s.Named)]
 	for i, on := range s.Members[:s.Size] {
 		if on == stopped {
 			continue
@@ -507,6 +531,8 @@ func TestNoOrderOfEventsHasEtcdRefuseAMemberAnAPIServerOrLodia(t *testing.T) {
 		{"a rotation", "l", 1, 1, false, false},
 		{"rotations, and what is lost", "lnkbp", 3, 3, false, false},
 		{"rotations, and what is lost", "lnkbp", 1, 4, false, false},
+		{"rotations, a certificate that is lost, and a member that is away", "lnbat", 3, 4, false, false},
+		{"rotations, and a certificate that is lost", "lnbpt", 1, 4, false, false},
 		{"old copies", "lnkcCmp", 3, 3, false, false},
 		{"old copies", "lnkcCmp", 1, 4, false, false},
 		{"what is lost, and an old copy", "lkbc", 3, 4, false, false},
@@ -514,13 +540,14 @@ func TestNoOrderOfEventsHasEtcdRefuseAMemberAnAPIServerOrLodia(t *testing.T) {
 		{"all of it from the middle of a rotation, and a lost record waits", "lks", 1, 3, true, false},
 		{"all of it from the middle of a rotation", "lks", 1, 2, false, false},
 		{"a member that is away", "lnkac", 3, 3, false, false},
-		{"a way on, whatever is lost, away or has ended", "lnkbpgxa", 3, 3, false, true},
-		{"a way on, whatever is lost, away or has ended", "lnkbpgxa", 1, 3, false, true},
+		{"a way on, whatever is lost, away or has ended", "lnkbpgxa", 3, 4, false, true},
+		{"a way on, whatever is lost, away or has ended", "lnkbpgxat", 1, 4, false, true},
+		{"a way on where a certificate is lost", "lnkbpxat", 3, 4, false, true},
 	} {
 		t.Run(fmt.Sprintf("%s, %d members", c.name, c.size), func(t *testing.T) {
 			first := numberedLeaf{1}
 			begin := etcdWalk{CA: numberedCA{Own: 1}, N: 1, Size: c.size, Bundle: 1 << 1, Pair: first, CAs: 1, Left: c.events}
-			begin.Gens[0] = etcdWalkGeneration{1 << 1, first}
+			begin.Gens[0] = etcdWalkGeneration{Trust: 1 << 1, Leaf: first}
 			for k := range begin.API {
 				begin.API[k] = etcdWalkAPIServer{begin.Bundle, begin.Bundle, first, false}
 			}
