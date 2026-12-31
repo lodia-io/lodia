@@ -24,6 +24,7 @@ import (
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/pki"
+	"go.lodia.io/lodia/internal/volumewatch"
 )
 
 func ofInternalCAs(s *lodiav1alpha1.CredentialRotationSpec) {
@@ -122,7 +123,7 @@ func (w *internalWorld) follow() {
 		if w.late && i > 0 {
 			mounted = older
 		}
-		if w.api[i].stamp.Before(stamp) && w.held != apiServersHeld && string(mounted[contract.RestartTimeKey]) >= asked {
+		if w.api[i].stamp.Before(stamp) && w.held != apiServersHeld && string(mounted[volumewatch.TimeFile]) >= asked {
 			w.api[i].stamp, w.api[i].etcdCA = stamp, mounted
 			w.look("an API server has restarted")
 		}

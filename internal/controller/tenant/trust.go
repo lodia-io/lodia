@@ -98,8 +98,8 @@ type trustLook struct {
 	// stamp is that of the trust that they hold, nil where the pass has not found it.
 	stamp   *metav1.Time
 	refused *failure
-	// after is when the pass has to come back for them, zero where the next pass is soon enough.
-	after time.Duration
+	// missing says that the ConfigMap is not there, and kube-apiserver writes it again within a minute.
+	missing bool
 }
 
 // look makes the tenant's own copies hold the bundles.
@@ -108,13 +108,10 @@ func (r *Reconciler) look(ctx context.Context, cp *lodiav1alpha1.ControlPlane, t
 	if trust == nil {
 		return trustLook{}, nil
 	}
-	// An older pod would put back what a bundle has dropped.
+	// An older pod would put back what a bundle has dropped, and one of that roll has waited for it (docs/decisions/an-api-server-waits-for-etcd.md).
 	c := cp.Status.Components
-	rolled := c != nil && c.APIServer.RestartTime != nil && !c.APIServer.RestartTime.Time.Before(trust.stamp)
-	// A pod of that roll may have started on an old bundle, before the kubelet updated it.
-	left := max(trust.stamp.Add(r.SignerPropagation).Sub(r.Clock.Now()), 0)
-	if !rolled || left > 0 {
-		return trustLook{after: left}, nil
+	if c == nil || c.APIServer.RestartTime == nil || c.APIServer.RestartTime.Time.Before(trust.stamp) {
+		return trustLook{}, nil
 	}
 	found, err := trust.publish(ctx, tenant)
 	switch {
@@ -125,8 +122,7 @@ func (r *Reconciler) look(ctx context.Context, cp *lodiav1alpha1.ControlPlane, t
 		}
 		return trustLook{refused: f}, nil
 	case !found:
-		// kube-apiserver writes it again within a minute.
-		return trustLook{after: r.ApplyPeriod}, nil
+		return trustLook{missing: true}, nil
 	}
 	return trustLook{stamp: &metav1.Time{Time: trust.stamp}}, nil
 }

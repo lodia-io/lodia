@@ -362,7 +362,7 @@ func TestALostCAOrKeyOfATenantWithAnEtcdIsReportedAndTakenOnceItIsPutBack(t *tes
 					deleteSecrets(t, cp, row.key)
 				} else {
 					expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
-					if adopted := secretOf(t, cp, row.key); !metav1.IsControlledBy(adopted, cp) || !maps.EqualFunc(adopted.Data, key.Data, bytes.Equal) {
+					if adopted := secretOf(t, cp, row.key); !metav1.IsControlledBy(adopted, cp) || !sameKeys(adopted, key) {
 						t.Errorf("%s put back without an owner was not adopted with its data", row.key)
 					}
 					deleteSecrets(t, cp, lost...)

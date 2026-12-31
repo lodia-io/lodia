@@ -34,6 +34,7 @@ import (
 	"go.lodia.io/lodia/internal/encryptionkeys"
 	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/restore"
+	"go.lodia.io/lodia/internal/volumewatch"
 )
 
 // The CAs, by the suffix of their <cp>-cakey-<ca> Secret.
@@ -419,8 +420,14 @@ func (r *Part) writeClientBundle(ctx context.Context, t *tenant, stored *corev1.
 	if err != nil {
 		return err
 	}
-	r.applySecret(ctx, t, t.secret(lodiav1alpha1.ClientCASecret), corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.CACertKey: pem}, nil, t.restartTime(stored, t.reduces(stored, kept, past)), false)
+	r.applyBundle(ctx, t, t.secret(lodiav1alpha1.ClientCASecret), pem, t.restartTime(stored, t.reduces(stored, kept, past)))
 	return nil
+}
+
+// applyBundle writes the time beside the CAs, too, for an API server that waits for them.
+func (r *Part) applyBundle(ctx context.Context, t *tenant, name string, pem []byte, at map[string]string) {
+	content := map[string][]byte{lodiav1alpha1.CACertKey: pem, volumewatch.TimeFile: []byte(at[lodiav1alpha1.RestartTimeAnnotation])}
+	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, content, nil, at, false)
 }
 
 // restartTime is the annotation of one of timed: the stored time, or a new one where that is none or a component has to restart for the write.

@@ -52,7 +52,7 @@ func (s *Signer) Ready() bool {
 
 // Reload says whether the key set of the directory is the one in use.
 func (s *Signer) Reload() bool {
-	next, err := loadKeySet(s.dir)
+	next, err := s.load()
 	if err != nil {
 		failed := "key set not loaded, serving the last one"
 		if !s.Ready() {
@@ -72,6 +72,16 @@ func (s *Signer) Reload() bool {
 	s.current.Store(next)
 	s.log.Info("key set loaded", "signing", next.signingKID, "keys", next.kids())
 	return true
+}
+
+// load begins with no keys from before the restart that the pod is for: a watch that kube-apiserver lets in by an old one runs on once it is gone.
+func (s *Signer) load() (*keySet, error) {
+	if !s.Ready() {
+		if err := volumewatch.Brought("keys-dir", s.dir); err != nil {
+			return nil, err
+		}
+	}
+	return loadKeySet(s.dir)
 }
 
 func (s *Signer) Watch(ctx context.Context) {

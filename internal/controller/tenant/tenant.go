@@ -62,9 +62,7 @@ type Reconciler struct {
 	Clock   clock.PassiveClock
 	// ApplyPeriod brings the next pass where no event does: for what changes inside the tenant, and for a Secret that is missing or not this ControlPlane's.
 	ApplyPeriod time.Duration
-	// SignerPropagation is how long a change of a bundle may take to reach every API server, as pki.Part has it.
-	SignerPropagation time.Duration
-	ExecImage         string
+	ExecImage   string
 	// Revision is the running operator's.
 	Revision string
 	// Dial is for tests: envtest has no DNS for the tenant's Service.
@@ -202,8 +200,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	if err := errors.Join(joined(refused), unanswered, err); err != nil {
 		return ctrl.Result{}, err
 	}
-	if look.after > 0 && (result.RequeueAfter == 0 || look.after < result.RequeueAfter) {
-		result.RequeueAfter = look.after
+	if look.missing {
+		result.RequeueAfter = r.ApplyPeriod
 	}
 	return result, nil
 }

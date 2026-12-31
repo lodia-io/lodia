@@ -43,6 +43,7 @@ import (
 	"go.lodia.io/lodia/internal/podsecurity"
 	"go.lodia.io/lodia/internal/schedulerconfig"
 	"go.lodia.io/lodia/internal/versions"
+	"go.lodia.io/lodia/internal/volumewatch"
 	"go.lodia.io/lodia/internal/yamlsafe"
 )
 
@@ -71,7 +72,7 @@ const (
 	etcdGone = 10 * time.Second
 
 	restartHashAnnotation = "lodia.io/restart-hash"
-	etcdCATimeAnnotation  = "lodia.io/etcd-ca-time"
+	secretTimesAnnotation = "lodia.io/secret-times"
 	signerSocket          = "/run/signer/signer.sock"
 	konnectivitySocket    = "/run/konnectivity/konnectivity-server.socket"
 	waitVolume            = "lodia-exec"
@@ -427,9 +428,10 @@ type rendering struct {
 	// restarts are by component the time of the etcd member's restore that it restarts for, and restartTimes that of its Secrets.
 	restarts     map[string]string
 	restartTimes map[string]time.Time
-	// etcdCATime is the time of <cp>-etcd-ca itself, also where that goes back with a copy: an API server waits until it has a file of it or a later one.
-	etcdCATime time.Time
-	defaults   map[string]lodiav1alpha1.Resources
+	// secretTimes are the times of the Secrets themselves, also where one goes back with a copy.
+	// An API server waits until it has its bundles and keys as of their times or later.
+	secretTimes map[lodiav1alpha1.Secret]time.Time
+	defaults    map[string]lodiav1alpha1.Resources
 	// issuers begin with the one that signs.
 	issuers []string
 	// held keeps the controller manager at 0 replicas until a restore is released.
@@ -509,10 +511,13 @@ func (r rendering) apiServer() *appsv1.Deployment {
 	gates := map[string]bool{}
 	maps.Copy(gates, settings.FeatureGates)
 	maps.Copy(gates, versions.APIServerGates)
+	// By an annotation, since a held tenant gets no other change of its pods (repairs).
+	asked := []corev1.EnvVar{{Name: volumewatch.TimesEnv, ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['" + secretTimesAnnotation + "']"}}}}
 	container := corev1.Container{
 		Name:                     apiServer,
 		Image:                    r.images.APIServer,
 		Command:                  command(apiServer, flags, map[string][]string{issuerFlag: r.issuers}, settings.ExtraArgs, gates),
+		Env:                      asked,
 		Ports:                    []corev1.ContainerPort{{Name: "https", ContainerPort: kubernetesPort, Protocol: corev1.ProtocolTCP}},
 		ReadinessProbe:           readinessProbe(contract.APIServerReadyPath, intstr.FromString("https")),
 		LivenessProbe:            livenessProbe("/livez", intstr.FromString("https")),
@@ -589,6 +594,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		Image:         r.signerImage,
 		RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
 		Args:          []string{"--socket=" + signerSocket, "--keys-dir=/keys"},
+		Env:           asked,
 		StartupProbe: &corev1.Probe{
 			ProbeHandler:     corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/readyz", Port: intstr.FromInt32(8081)}},
 			PeriodSeconds:    1,
@@ -649,11 +655,24 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		Volumes:                       volumes,
 		TerminationGracePeriodSeconds: new(int64((shutdownDelay + requestTimeout + konnectivityGrace + 5*time.Second) / time.Second)),
 	}, "wait-etcd"))
-	// By an annotation, since a held tenant gets no other change of its pods (repairs).
-	d.Spec.Template.Annotations[etcdCATimeAnnotation] = annotated(metav1.NewTime(r.etcdCATime))
-	api := &d.Spec.Template.Spec.Containers[0]
-	api.Env = append(api.Env, corev1.EnvVar{Name: contract.EtcdCATimeEnv, ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['" + etcdCATimeAnnotation + "']"}}})
+	d.Spec.Template.Annotations[secretTimesAnnotation] = r.askedSecrets()
 	return d
+}
+
+func (r rendering) askedSecrets() string {
+	var out []string
+	for _, b := range []struct {
+		flag   string
+		secret lodiav1alpha1.Secret
+	}{
+		{"client-ca-file", lodiav1alpha1.ClientCASecret},
+		{"etcd-cafile", lodiav1alpha1.EtcdCASecret},
+		{"keys-dir", lodiav1alpha1.ServiceAccountKeysSecret},
+		{"requestheader-client-ca-file", lodiav1alpha1.FrontProxyCASecret},
+	} {
+		out = append(out, b.flag+"="+annotated(metav1.NewTime(r.secretTimes[b.secret])))
+	}
+	return strings.Join(out, ",")
 }
 
 func (r rendering) gate() corev1.Container {
@@ -919,7 +938,7 @@ func restricted(pod *corev1.PodSpec) {
 func goRuntime(pod *corev1.PodSpec) {
 	for _, containers := range [][]corev1.Container{pod.InitContainers, pod.Containers} {
 		for i := range containers {
-			containers[i].Env = goruntime.Env(containers[i].Resources)
+			containers[i].Env = append(goruntime.Env(containers[i].Resources), containers[i].Env...)
 		}
 	}
 }

@@ -336,6 +336,7 @@ func TestARotationRestartsItsComponentBesideALostKeyOfAnotherAndTakesNoEditAlong
 			}
 			for _, d := range []*appsv1.Deployment{before, after} {
 				delete(d.Spec.Template.Annotations, lodiav1alpha1.RestartTimeAnnotation)
+				delete(d.Spec.Template.Annotations, "lodia.io/secret-times")
 			}
 			if !equality.Semantic.DeepEqual(before.Spec, after.Spec) {
 				t.Errorf("beside the lost Secret the %s went from\n%+v to\n%+v", row.component, before.Spec, after.Spec)

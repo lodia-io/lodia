@@ -8,8 +8,9 @@ Decided 2026-12-27.
   `lodia-exec wait-etcd` stands in front of it in its own container, asks etcd's `/readyz` twice a second, and then becomes kube-apiserver.
 - **It asks as kube-apiserver would:** at the address and with the CA and the client certificate that its flags name, read again at each try.
   A try has 20 seconds, as kube-apiserver gives a connection.
-- **It waits for the etcd CA that its pod was made for, too,** by the time that `<cp>-etcd-ca` holds beside it.
-  kube-apiserver reads that file [once](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L287-L296), and a kubelet can mount [an older copy](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/util/manager/watch_based_manager.go#L315-L343), with a CA that has left.
+- **It waits for the bundles of CAs that its pod was made for, too,** by the time beside each.
+  A kubelet can mount [an older copy](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/util/manager/watch_based_manager.go#L315-L343).
+  kube-apiserver reads etcd's [once](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L287-L296), and what it lets in by another [goes on](trust-ends-with-a-restart.md#why).
 - **An API server ends when etcd is gone, and not when it is slow.**
   The liveness probe is `/livez`, and `--etcd-healthcheck-timeout=10s` gives etcd as long to answer as [a kubelet gives its Lease](https://github.com/kubernetes/kubernetes/blob/v1.38.0/cmd/kubelet/app/server.go#L776-L783).
   After some 80 seconds without one it ends, and its next start waits.

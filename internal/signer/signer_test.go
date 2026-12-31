@@ -31,6 +31,7 @@ import (
 	"go.lodia.io/lodia/internal/sakeys"
 	"go.lodia.io/lodia/internal/sakeys/sakeystest"
 	"go.lodia.io/lodia/internal/signer"
+	"go.lodia.io/lodia/internal/volumewatch"
 )
 
 var firstKey, secondKey, thirdKey, fourthKey = sakeystest.RSAKey(sakeys.Bits), sakeystest.RSAKey(sakeys.Bits), sakeystest.RSAKey(sakeys.Bits), sakeystest.RSAKey(sakeys.Bits)
@@ -266,6 +267,32 @@ func TestNotReadyBeforeASetLoads(t *testing.T) {
 	}
 	if _, err := s.Sign(context.Background(), &externaljwtv1.SignJWTRequest{Claims: "e30"}); status.Code(err) != codes.Unavailable {
 		t.Fatalf("Sign: %v, want Unavailable", err)
+	}
+}
+
+func TestASignerBeginsWithNoKeysFromBeforeTheRestartThatItsPodIsFor(t *testing.T) {
+	const asked = "2026-12-30T09:00:00Z"
+	t.Setenv(volumewatch.TimesEnv, "client-ca-file=2028-01-01T00:00:00Z,keys-dir="+asked)
+	var log bytes.Buffer
+	dir := t.TempDir()
+	s := signer.New(dir, time.Minute, slog.New(slog.NewTextHandler(&log, nil)))
+	older := map[string][]byte{
+		lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, secondKey), "verify-k1.pub": sakeystest.PublicPEM(t, firstKey), volumewatch.TimeFile: []byte("2026-12-30T08:59:59Z"),
+	}
+	writeSecretVolume(t, dir, older)
+	if s.Reload() || s.Ready() {
+		t.Fatal("a signer begins with an old key that the restart of its pod is to end")
+	}
+	if want := "the kubelet has yet to bring the --keys-dir of " + asked + ", and the one here is of 2026-12-30T08:59:59Z"; !strings.Contains(log.String(), want) {
+		t.Errorf("the log is %q, want %q in it", &log, want)
+	}
+	writeSecretVolume(t, dir, map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, secondKey), volumewatch.TimeFile: []byte(asked)})
+	if !s.Reload() || !slices.Equal(kids(fetch(t, s)), []string{sakeystest.KID(t, secondKey)}) {
+		t.Fatalf("with the keys that its pod asks for a signer has %v", kids(fetch(t, s)))
+	}
+	writeSecretVolume(t, dir, older)
+	if !s.Reload() || len(kids(fetch(t, s))) != 2 {
+		t.Errorf("a signer that runs has %v after an older copy was put back, want both keys of it", kids(fetch(t, s)))
 	}
 }
 

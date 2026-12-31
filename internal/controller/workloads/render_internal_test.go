@@ -122,9 +122,14 @@ func TestTheRenderIsPinned(t *testing.T) {
 				apiServer:         time.Date(2026, 11, 26, 11, 0, 0, 0, time.UTC),
 				controllerManager: time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC),
 			},
-			etcdCATime: time.Date(2026, 11, 26, 9, 0, 0, 0, time.UTC),
-			defaults:   chartDefaults(t),
-			issuers:    []string{defaultURL},
+			secretTimes: map[lodiav1alpha1.Secret]time.Time{
+				lodiav1alpha1.ClientCASecret:           time.Date(2026, 11, 26, 11, 0, 0, 0, time.UTC),
+				lodiav1alpha1.EtcdCASecret:             time.Date(2026, 11, 26, 9, 0, 0, 0, time.UTC),
+				lodiav1alpha1.FrontProxyCASecret:       time.Date(2026, 11, 26, 8, 0, 0, 0, time.UTC),
+				lodiav1alpha1.ServiceAccountKeysSecret: time.Date(2026, 11, 26, 7, 0, 0, 0, time.UTC),
+			},
+			defaults: chartDefaults(t),
+			issuers:  []string{defaultURL},
 		}).deployments() {
 			objects = append(objects, d)
 		}
@@ -209,7 +214,7 @@ func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing
 		},
 	}
 	r := copyRendering(t, cp, lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "api.dev.example.test", Port: 443}, InCluster: lodiav1alpha1.HostPort{Host: "240.0.0.1", Port: 6443}})
-	seen := map[string]bool{}
+	seen, asking := map[string]bool{}, map[string]string{}
 	for _, d := range r.deployments() {
 		pod := d.Spec.Template.Spec
 		for _, c := range slices.Concat(pod.InitContainers, pod.Containers) {
@@ -219,8 +224,14 @@ func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing
 				t.Errorf("%s's %s has no memory limit", d.Name, c.Name)
 			}
 			want := []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: strconv.FormatInt(limit.Value()/10*9, 10)}}
-			if c.Name == apiServer {
-				want = append(want, corev1.EnvVar{Name: "ETCD_CA_TIME", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['lodia.io/etcd-ca-time']"}}})
+			if c.Name == apiServer || c.Name == "lodia-signer" {
+				want = append(want, corev1.EnvVar{Name: "SECRET_TIMES", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['lodia.io/secret-times']"}}})
+				for asked := range strings.SplitSeq(d.Spec.Template.Annotations["lodia.io/secret-times"], ",") {
+					flag, _, _ := strings.Cut(asked, "=")
+					if slices.ContainsFunc(slices.Concat(c.Command, c.Args), func(arg string) bool { return strings.HasPrefix(arg, "--"+flag+"=") }) {
+						asking[flag] = c.Name
+					}
+				}
 			}
 			if !equality.Semantic.DeepEqual(c.Env, want) {
 				t.Errorf("%s's %s runs with %v, want %v", d.Name, c.Name, c.Env, want)
@@ -229,6 +240,9 @@ func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing
 	}
 	if want := []string{"audit", "install", "konnectivity-gate", "konnectivity-server", "kube-apiserver", "kube-controller-manager", "kube-scheduler", "lodia-signer", "tunnel"}; !slices.Equal(slices.Sorted(maps.Keys(seen)), want) {
 		t.Errorf("the Deployments hold %v, want %v", slices.Sorted(maps.Keys(seen)), want)
+	}
+	if want := map[string]string{"client-ca-file": apiServer, "etcd-cafile": apiServer, "keys-dir": "lodia-signer", "requestheader-client-ca-file": apiServer}; !maps.Equal(asking, want) {
+		t.Errorf("a pod asks for its Secrets by the flags %v, want %v", asking, want)
 	}
 }
 

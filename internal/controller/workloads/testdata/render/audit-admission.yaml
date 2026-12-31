@@ -658,9 +658,9 @@ spec:
     metadata:
       annotations:
         cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: konnectivity-socket,signer-socket,audit-log,lodia-exec
-        lodia.io/etcd-ca-time: "2026-11-26T09:00:00Z"
         lodia.io/restart-hash: api-hash
         lodia.io/restart-time: "2026-11-26T11:00:00Z"
+        lodia.io/secret-times: client-ca-file=2026-11-26T11:00:00Z,etcd-cafile=2026-11-26T09:00:00Z,keys-dir=2026-11-26T07:00:00Z,requestheader-client-ca-file=2026-11-26T08:00:00Z
       labels:
         app.kubernetes.io/name: kube-apiserver
         lodia.io/control-plane: dev
@@ -719,10 +719,10 @@ spec:
         env:
         - name: GOMEMLIMIT
           value: "7730941131"
-        - name: ETCD_CA_TIME
+        - name: SECRET_TIMES
           valueFrom:
             fieldRef:
-              fieldPath: metadata.annotations['lodia.io/etcd-ca-time']
+              fieldPath: metadata.annotations['lodia.io/secret-times']
         image: registry.k8s.io/kube-apiserver:v1.38.1
         lifecycle:
           preStop:
@@ -923,6 +923,10 @@ spec:
         env:
         - name: GOMEMLIMIT
           value: "30198987"
+        - name: SECRET_TIMES
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.annotations['lodia.io/secret-times']
         image: registry.example/lodia-signer:test
         livenessProbe:
           httpGet:
