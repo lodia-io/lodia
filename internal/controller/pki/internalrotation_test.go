@@ -618,6 +618,9 @@ func TestTheAPIServersKeepTheirPairWhileTheMembersKnowNothingOfTheNewCA(t *testi
 		{"the members' generation lacks a certificate, and the key and the bundle are lost", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, _ *pki.Part, _ *clocktesting.FakePassiveClock) {
 			newRotation(t, cp, "rotate", 0, ofInternalCAs)
 		}, []string{"dev-cakey-etcd", "dev-etcd-ca", "dev-etcd-client-1"}, "dev-etcd-client-2"},
+		{"the key and every generation are lost", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, _ *pki.Part, _ *clocktesting.FakePassiveClock) {
+			newRotation(t, cp, "rotate", 0, ofInternalCAs)
+		}, []string{"dev-cakey-etcd", "dev-etcd-ca-1", "dev-etcd-server-1", "dev-etcd-client-1", "dev-etcd-peer-1", "dev-etcd-backup-restore-1"}, "dev-etcd-client-2"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp, r, clock := etcdTenant(t, fmt.Sprintf("etcd-pair-stays-%d", i))
@@ -630,6 +633,9 @@ func TestTheAPIServersKeepTheirPairWhileTheMembersKnowNothingOfTheNewCA(t *testi
 			}
 			if pair := parseTLS(t, secretOf(t, cp, "dev-apiserver-etcd-client")).Cert; !pair.Equal(before) {
 				t.Errorf("%s has signed the API servers' certificate, and every member runs the first generation", pair.Issuer.CommonName)
+			}
+			if bundle := certificatesIn(t, cp, "dev-etcd-ca", lodiav1alpha1.CACertKey); len(bundle) != 2 {
+				t.Errorf("dev-etcd-ca holds %d CAs, want the old one beside the new", len(bundle))
 			}
 			expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 		})
