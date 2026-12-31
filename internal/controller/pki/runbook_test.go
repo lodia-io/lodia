@@ -114,6 +114,30 @@ func TestAnOlderFileOfEncryptionKeysTakesThePlaceOfNoCopy(t *testing.T) {
 	}
 }
 
+func TestNothingIsCopiedWhileASecretIsDamaged(t *testing.T) {
+	t.Parallel()
+	cp := controlPlane(t, "copy-damaged")
+	publishEndpoint(t, cp)
+	r := newReconciler(time.Hour)
+	reconcile(t, r, cp)
+	dir, run := shellFolder(t)
+	run(dailyCopy(t, cp, "10s"))
+	copied := filepath.Join(dir, string(cp.UID), "dev-sa-keys.yaml")
+	whole, err := os.ReadFile(copied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updateSecret(t, cp, "dev-sa-keys", func(s *corev1.Secret) { s.Data = map[string][]byte{"sa.key": []byte("damaged")} })
+	_, _ = attempt(t, r, cp)
+	if ready := certificatesReady(t, cp); ready.Status != metav1.ConditionFalse {
+		t.Fatalf("with a damaged ServiceAccount key CertificatesReady is %s", ready.Status)
+	}
+	run("{\n" + dailyCopy(t, cp, "1s") + "} || true\n")
+	if after, err := os.ReadFile(copied); err != nil || !bytes.Equal(after, whole) {
+		t.Errorf("the damaged Secret has taken the place of its last good copy: %v", err)
+	}
+}
+
 func TestTheRunbookPutsACopyInPlaceOfWhatIsThere(t *testing.T) {
 	t.Parallel()
 	cp := controlPlane(t, "runbook-put")

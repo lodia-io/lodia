@@ -692,6 +692,9 @@ func TestNoOrderOfEventsLosesASecretOrLeavesOneOnAnOldKey(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				if at := first.target(providerNamed(want)); at != 0 {
+					t.Fatalf("a restored cluster has something to change from the start: what has to write is at %d of its %d providers", at, len(first.providers))
+				}
 				added := encryptionWalk{Made: c.file.newest()}
 				added.Want = want
 				s := begun(w.walked(first, added.added()), c.value, 2)
