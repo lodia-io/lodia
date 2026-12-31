@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -213,7 +214,7 @@ func revokes(o *lodiav1alpha1.CredentialRotation) bool {
 // graceOf is nil where nothing waits for a grace.
 func graceOf(o *lodiav1alpha1.CredentialRotation) *int64 {
 	switch {
-	case o.Spec.Credential == lodiav1alpha1.RotationCredentialClientCA && !revokes(o):
+	case o.Spec.Credential == lodiav1alpha1.RotationCredentialInternalCAs, o.Spec.Credential == lodiav1alpha1.RotationCredentialClientCA && !revokes(o):
 		return nil
 	case o.Spec.GracePeriodSeconds == nil && o.Spec.Credential == lodiav1alpha1.RotationCredentialClusterCA:
 		return new(clusterGrace)
@@ -320,6 +321,9 @@ const (
 	lostClusterCA  = "https://docs.lodia.io/guides/rotate-cluster-ca/#when-the-key-is-lost"
 	afterClusterCA = "https://docs.lodia.io/guides/rotate-cluster-ca/#after-the-rotation"
 	joinAgain      = "https://docs.lodia.io/guides/rotate-credentials/#when-the-nodes-have-to-join-again"
+
+	internalCAsGuide = "https://docs.lodia.io/guides/rotate-internal-cas/"
+
 	// A refused kubelet shows the old certificate until that expires, and then needs the bootstrap kubeconfig, which kubeadm join has deleted.
 	// Only one that has not restarted since its join, and whose token is still valid, may get a new one by itself.
 	cutOff = "every node that still has an old certificate is cut off until it joins again"
@@ -327,20 +331,21 @@ const (
 	holdFirst = ": first set spec.health.holdControllerManager to false, then see " + joinAgain
 )
 
-// tenantFollows says whether the tenant has lost the trust that the bundle has lost, which Tenant reports
+// tenantFollows says whether the tenant's own copy of the bundle holds what the bundle holds, which Tenant reports
 // (docs/decisions/trust-ends-with-a-restart.md).
+// Tenant reports the later time of two bundles, and each new one is later than all before it.
 func (t *tenant) tenantFollows(bundle *corev1.Secret) bool {
 	addons := t.cp.Status.Addons
-	return addons != nil && follows(addons.TrustTime, bundle)
-}
-
-func follows(reported *metav1.Time, bundle *corev1.Secret) bool {
-	return reported != nil && bundle != nil && reported.Time.Equal(contract.RestartTime(bundle.Annotations))
+	return addons != nil && addons.TrustTime != nil && bundle != nil && !addons.TrustTime.Time.Before(contract.RestartTime(bundle.Annotations))
 }
 
 // rotationEnd cannot say which of its two steps is left: PKI reads Tenant's report alone, which comes after both.
 func (t *tenant) rotationEnd() string {
-	return "the rotation ends once every API server has restarted and nothing in the tenant trusts an old CA any more; if that takes long, the conditions of ControlPlane " + t.cp.Name + " say why"
+	return "the rotation ends once every API server has restarted and nothing in the tenant trusts an old CA any more" + t.says()
+}
+
+func (t *tenant) says() string {
+	return "; if that takes long, the conditions of ControlPlane " + t.cp.Name + " say why"
 }
 
 func (r *Part) applyRotation(ctx context.Context, o *lodiav1alpha1.CredentialRotation, status rotationStatus) error {
@@ -385,6 +390,9 @@ func (r *Part) Tell(ctx context.Context, key client.ObjectKey, untold []lodiav1a
 
 func (t *tenant) rotationNote() string {
 	note := t.clusterNote()
+	if slices.ContainsFunc(slices.Collect(maps.Values(t.internal)), t.internalQueue.unattended) {
+		note += "; a rotation of the internal CAs that no CredentialRotation drives runs to its end"
+	}
 	if left := t.clientRecord(); t.clientQueue.unattended(left) {
 		note += "; a rotation of the client CA that no CredentialRotation drives runs to its end"
 		if left.revoke {

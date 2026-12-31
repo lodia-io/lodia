@@ -62,10 +62,11 @@ A change of mind changes the file, and git keeps the old text.
 - [a-ca-for-each-purpose](a-ca-for-each-purpose.md) — so that a routine rotation touches no node.
 - [a-new-ca-signs-at-once](a-new-ca-signs-at-once.md) — how a CA is replaced in two writes, and a kubelet signer in three.
 - [the-cluster-ca-waits-for-no-node](the-cluster-ca-waits-for-no-node.md) — how nodes go on under a new one.
+- [the-internal-cas-go-together](the-internal-cas-go-together.md) — one object for all three.
 - [trust-ends-with-a-restart](trust-ends-with-a-restart.md) — how a changed Secret restarts a component, and old trust ends.
 - [rotations-run-from-secrets](rotations-run-from-secrets.md) — deleting a `CredentialRotation` stops nothing.
 - [lost-keys-are-put-back](lost-keys-are-put-back.md) — a lost key is reported and put back, not made again.
-- [tokens-signed-by-a-sidecar](tokens-signed-by-a-sidecar.md) — `lodia-signer` signs ServiceAccount tokens, so a new key needs no restart.
+- [tokens-signed-by-a-sidecar](tokens-signed-by-a-sidecar.md) — `lodia-signer` signs ServiceAccount tokens.
 - [short-lived-kubeconfigs](short-lived-kubeconfigs.md) — people get kubeconfigs that expire.
 - [a-credential-per-component](a-credential-per-component.md) — a token of its own for each component.
 - [no-system-masters](no-system-masters.md) — Lodia's own rights in a tenant are ordinary role bindings.

@@ -18,6 +18,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/contract"
 )
 
 func TestNotAfterIsTheEarliestExpiryOfTheMode(t *testing.T) {
@@ -96,6 +97,7 @@ func TestAPreviousEtcdGenerationIsLeftOutOfNotAfter(t *testing.T) {
 	cp := controlPlane(t, "pki-not-after-generation")
 	publishEndpoint(t, cp)
 	reconcile(t, r, cp)
+	etcdRuns(t, cp, contract.EtcdMembers{Generation: 1, Ready: true})
 	previous := parseTLS(t, secretOf(t, cp, "dev-etcd-server-1")).Cert
 	expectNotAfter(t, cp, previous.NotAfter)
 

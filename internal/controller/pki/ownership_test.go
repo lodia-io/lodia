@@ -26,6 +26,8 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/controller/pki"
 )
 
 func TestAPredecessorsSecretsAreNeitherReadNorWritten(t *testing.T) {
@@ -241,7 +243,7 @@ func TestANewTenantBesideAnOrphanedEtcdGenerationGetsItsCAs(t *testing.T) {
 	if err := k8s.Update(ctx, held); err != nil {
 		t.Fatal(err)
 	}
-	reconcile(t, r, cp)
+	attemptSeeing(t, r, cp, pki.Seen{Secrets: labelledSecrets(t, cp), NoEtcdYet: true})
 	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 	secrets := secretsOf(t, cp)
 	for _, name := range []string{"dev-cakey-cluster", "dev-cakey-client", "dev-cakey-front-proxy", "dev-cakey-etcd", "dev-cakey-tunnel", "dev-sa-keys", "dev-encryption-config"} {
@@ -361,13 +363,14 @@ func (c changedBeforeDelete) Delete(ctx context.Context, obj client.Object, opts
 func TestKeptGenerationsAreAdopted(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	r := newReconciler(9 * time.Second)
+	r, clock := hourlyReconciler()
 	cp := controlPlane(t, "pki-etcd-adopted")
 	reconcile(t, r, cp)
+	etcdRuns(t, cp, contract.EtcdMembers{Generation: 1, Ready: true})
 	server := parseTLS(t, secretsOf(t, cp)["dev-etcd-server-1"])
-	time.Sleep(time.Until(certs.RenewalTime(server.Cert)) + 500*time.Millisecond)
+	clock.SetTime(certs.RenewalTime(server.Cert).Add(time.Second))
 	reconcile(t, r, cp)
-	backdate(t, cp, time.Second)
+	backdate(t, cp, time.Hour)
 	reconcile(t, r, cp)
 	expectGenerations(t, cp, 1, 2)
 

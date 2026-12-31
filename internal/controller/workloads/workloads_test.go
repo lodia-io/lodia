@@ -416,7 +416,7 @@ func TestOnlyASecretThatIsReadAtAStartRollsItsComponent(t *testing.T) {
 		}
 	}
 
-	for ca, component := range map[string]string{"cluster": "kube-controller-manager", "etcd": "kube-apiserver"} {
+	for ca, component := range map[string]string{"cluster": "kube-controller-manager", "etcd": "kube-apiserver", "front-proxy": "kube-apiserver"} {
 		before := generationsOf(t, cp)
 		replaceCA(t, cp, ca)
 		testenv.Eventually(t, func() error {
@@ -507,6 +507,42 @@ func TestARenewalOfKonnectivitysCertificateUnderAHoldRollsTheAPIServerAtOnceWher
 	}
 }
 
+const etcdCATime = "lodia.io/etcd-ca-time"
+
+func expectEtcdCATime(t *testing.T, cp *lodiav1alpha1.ControlPlane) string {
+	t.Helper()
+	stamp := secretOf(t, cp, lodiav1alpha1.EtcdCASecret).Annotations[lodiav1alpha1.RestartTimeAnnotation]
+	if asked := deployment(t, cp, "kube-apiserver").Spec.Template.Annotations[etcdCATime]; asked != stamp {
+		t.Errorf("an API server waits for the etcd CA of %q, and the Secret has the one of %q", asked, stamp)
+	}
+	return stamp
+}
+
+func TestAnAPIServerWaitsForNoEtcdCALaterThanTheSecrets(t *testing.T) {
+	cp := running(t)
+	pause(t, cp)
+	first := secretOf(t, cp, lodiav1alpha1.EtcdCASecret)
+	issued := expectEtcdCATime(t, cp)
+	buildertest.DeleteSecret(t, k8s, cp, first.Name)
+	reconcileThrough(t, cp, unpaused())
+	if lost := expectEtcdCATime(t, cp); lost <= issued {
+		t.Errorf("a Secret that was lost comes back with the time %s, after %s", lost, issued)
+	}
+	restarts := restartTimesOf(t, cp)
+	copied := secretOf(t, cp, lodiav1alpha1.EtcdCASecret)
+	copied.Data, copied.Annotations = first.Data, first.Annotations
+	if err := k8s.Update(t.Context(), copied); err != nil {
+		t.Fatal(err)
+	}
+	reconcileThrough(t, cp, unpaused())
+	if back := expectEtcdCATime(t, cp); back != issued {
+		t.Errorf("a copy that is put back has the time %s, want its own, %s", back, issued)
+	}
+	if after := restartTimesOf(t, cp); after != restarts {
+		t.Errorf("the copy took the restart times from %s to %s", restarts, after)
+	}
+}
+
 func TestAHeldTenantRestartsForItsSecretsAndTakesNothingElseOfTheRelease(t *testing.T) {
 	cp := running(t)
 	pause(t, cp)
@@ -516,15 +552,18 @@ func TestAHeldTenantRestartsForItsSecretsAndTakesNothingElseOfTheRelease(t *test
 	held := operatorAt(unpaused(), next)
 	held.Parts.SignerImage, held.Parts.ExecImage = "registry.example/lodia-signer:next", "registry.example/lodia-exec:next"
 	passOf(t, held, cp)
+	expectEtcdCATime(t, cp)
 	for component, template := range templatesOf(t, cp) {
 		was, is := before[component].Annotations[lodiav1alpha1.RestartTimeAnnotation], template.Annotations[lodiav1alpha1.RestartTimeAnnotation]
 		if (is > was) != (component != "kube-scheduler") {
 			t.Errorf("under a hold %s went from the restart time %q to %q after new cluster and etcd CAs", component, was, is)
 		}
-		delete(before[component].Annotations, lodiav1alpha1.RestartTimeAnnotation)
-		delete(template.Annotations, lodiav1alpha1.RestartTimeAnnotation)
+		for _, taken := range []string{lodiav1alpha1.RestartTimeAnnotation, etcdCATime} {
+			delete(before[component].Annotations, taken)
+			delete(template.Annotations, taken)
+		}
 		if !equality.Semantic.DeepEqual(template, before[component]) {
-			t.Errorf("under a hold the template of %s took more than the restart time: %+v, after %+v", component, template, before[component])
+			t.Errorf("under a hold the template of %s took more than the times: %+v, after %+v", component, template, before[component])
 		}
 	}
 	expectStamps(t, cp, revision)
@@ -561,7 +600,7 @@ func TestTheSpecIsRendered(t *testing.T) {
 	if image := initContainer(t, pod, "konnectivity-server").Image; !strings.HasSuffix(image, ":v0.99.99") {
 		t.Errorf("konnectivity-server runs %s, want the version spec.addons.konnectivity.version pins, v0.99.99", image)
 	}
-	if env := pod.Containers[0].Env; !slices.Equal(env, []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "5798205846"}}) {
+	if env := pod.Containers[0].Env; !slices.Contains(env, corev1.EnvVar{Name: "GOMEMLIMIT", Value: "5798205846"}) {
 		t.Errorf("the API server under a limit of 6Gi runs with %v", env)
 	}
 	for _, component := range []string{"kube-apiserver", "kube-controller-manager", "kube-scheduler"} {

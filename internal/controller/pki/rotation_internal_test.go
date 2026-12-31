@@ -63,7 +63,7 @@ func TestARotationEndsOnlyByTheReportOfTheBundleWithoutTheOldCA(t *testing.T) {
 			{"without a report", nil, false, lodiav1alpha1.ReasonCompleting},
 			{"without a stamp in the report", &lodiav1alpha1.AddonsStatus{Rendered: lodiav1alpha1.Rendered{Version: "v1.38.0"}}, false, lodiav1alpha1.ReasonCompleting},
 			{"with the report of an earlier stamp", trustLostAt(stamp.Add(-time.Second)), false, lodiav1alpha1.ReasonCompleting},
-			{"with the report of a later stamp", trustLostAt(stamp.Add(time.Second)), false, lodiav1alpha1.ReasonCompleting},
+			{"with the report of a later stamp, which is another bundle's", trustLostAt(stamp.Add(time.Second)), false, lodiav1alpha1.ReasonCompleted},
 			{"with the report and the old CA in the bundle", trustLostAt(stamp), true, lodiav1alpha1.ReasonCompleting},
 			{"with the report", trustLostAt(stamp), false, lodiav1alpha1.ReasonCompleted},
 		} {

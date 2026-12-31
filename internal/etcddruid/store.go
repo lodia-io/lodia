@@ -138,8 +138,18 @@ func (e *Engine) NamedGeneration(cp string, s *Store) int {
 	if etcd == nil {
 		return 0
 	}
-	_, generation, _ := contract.ParseEtcdCertificateSecretName(cp, etcd.Spec.Etcd.ClientUrlTLS.ServerTLSSecretRef.Name)
+	generation, _ := contract.ParseEtcdCertificateSecretName(cp, etcd.Spec.Etcd.ClientUrlTLS.ServerTLSSecretRef.Name)
 	return generation
+}
+
+// Members answers for the certificates of cp's etcd.
+// A StatefulSet that begins a roll beside a member that is away can take the quorum, and one member alone starts only while its bucket answers
+// (docs/decisions/etcd-druid-assumptions.md).
+func (e *Engine) Members(cp *lodiav1alpha1.ControlPlane, s *Store, rollout *Rollout) contract.EtcdMembers {
+	if s == nil {
+		return contract.EtcdMembers{}
+	}
+	return contract.EtcdMembers{Generation: e.NamedGeneration(cp.Name, s), Ready: s.RolledOut(rollout), Stranded: s.Members() == 1 && contract.BucketFails(cp)}
 }
 
 func (s *Store) Name() string { return s.etcd.Name }

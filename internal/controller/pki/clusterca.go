@@ -44,8 +44,7 @@ func (rec record) clusterStep(told set, w *wish, f clusterFacts, now time.Time, 
 		if !rec.clusterStarts(told, w, f) {
 			return rec, nil
 		}
-		next, err := issue(rec.trusted().with(told...))
-		return record{authority: authority{own: next}, uids: w.uids}, err
+		return rec.alone(*w, told, issue)
 	}
 	behind := len(rec.replaced) > 0 && len(told) > 0 && !told.has(rec.own.Cert)
 	rec = rec.beside(told)
@@ -136,8 +135,8 @@ func (t *tenant) clusterTold() set {
 
 // clusterTaken says whether cluster-info and kube-root-ca.crt in the tenant hold the bundle, which Tenant reports.
 func (t *tenant) clusterTaken() bool {
-	addons := t.cp.Status.Addons
-	return addons != nil && follows(addons.ClusterCATime, t.existing[t.secret(lodiav1alpha1.CABundleSecret)])
+	addons, bundle := t.cp.Status.Addons, t.existing[t.secret(lodiav1alpha1.CABundleSecret)]
+	return addons != nil && addons.ClusterCATime != nil && bundle != nil && addons.ClusterCATime.Time.Equal(contract.RestartTime(bundle.Annotations))
 }
 
 // clusterShown is when every server shows a certificate of ca, and zero while one has none of it, or has yet to restart for it.
@@ -336,7 +335,7 @@ func (t *tenant) clusterBehind() string {
 			return "; if kube-root-ca.crt in the tenant's kube-system holds another bundle, Deployment " + t.cp.Name + "-" + lodiav1alpha1.ControllerManagerComponent + " has read an older one: delete its pods"
 		}
 	}
-	return "; if that takes long, the conditions of ControlPlane " + t.cp.Name + " say why"
+	return t.says()
 }
 
 func (t *tenant) clusterCost() string {

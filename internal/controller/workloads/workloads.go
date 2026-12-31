@@ -351,6 +351,7 @@ type inputs struct {
 	deployments map[string]*appsv1.Deployment
 	issuers     issuerInputs
 	images      versions.Images
+	gateway     bool
 	// target says why there is no version to render, and report that the API server runs none that Lodia knows (imagesOf).
 	target, report string
 	// certificates is nil where this process has no answer yet, for which unread is the reason.
@@ -362,7 +363,7 @@ type inputs struct {
 }
 
 func (p *Parts) read(ctx context.Context, cp *lodiav1alpha1.ControlPlane, certificates *pki.Answered, now time.Time) (*inputs, error) {
-	in := &inputs{certificates: certificates.Answer, unread: certificates.Err}
+	in := &inputs{gateway: cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}), certificates: certificates.Answer, unread: certificates.Err}
 	var err error
 	if in.deployments, err = p.controlled(ctx, cp); err != nil {
 		return nil, err
@@ -401,7 +402,7 @@ func (in *inputs) issued() bool {
 	if in.certificates == nil {
 		return false
 	}
-	for _, secrets := range restartsFor(in.images) {
+	for _, secrets := range restartsFor(in.images, in.gateway) {
 		for _, s := range secrets {
 			if _, ok := in.certificates.RestartTimes[s]; !ok {
 				return false
@@ -414,7 +415,7 @@ func (in *inputs) issued() bool {
 // restartTimes are by component the newest of its Secrets' times and of its template's, so that no answer moves the template back.
 func (in *inputs) restartTimes() map[string]time.Time {
 	out := map[string]time.Time{}
-	for component, secrets := range restartsFor(in.images) {
+	for component, secrets := range restartsFor(in.images, in.gateway) {
 		if d := in.deployments[component]; d != nil {
 			out[component] = contract.RestartTime(d.Spec.Template.Annotations)
 		}
@@ -538,6 +539,7 @@ func (p *Parts) deployments(cp *lodiav1alpha1.ControlPlane, in *inputs, plan *is
 		hashes:       restartHashes(cp.Name, files.hashed),
 		restarts:     restarts(cp, in.deployments, in.issuers.now),
 		restartTimes: in.restartTimes(),
+		etcdCATime:   in.certificates.RestartTimes[lodiav1alpha1.EtcdCASecret],
 		defaults:     p.Resources,
 		issuers:      plan.render,
 		held:         !released,
@@ -1412,7 +1414,7 @@ func deletePodDisruptionBudgets(ctx context.Context, cp *lodiav1alpha1.ControlPl
 
 // repairs are the annotations of a pod template that restart a component on a held tenant and past a refused write, too
 // (docs/decisions/upgrades-and-maintenance-windows.md).
-var repairs = []string{lodiav1alpha1.MemberRestoreDetectionTimeAnnotation, lodiav1alpha1.RestartTimeAnnotation}
+var repairs = []string{lodiav1alpha1.MemberRestoreDetectionTimeAnnotation, lodiav1alpha1.RestartTimeAnnotation, etcdCATimeAnnotation}
 
 // repairing patches those annotations alone: an apply of a part of the object would remove its other fields.
 func repairing(render *appsv1.Deployment) func(client.Object) ([]byte, error) {

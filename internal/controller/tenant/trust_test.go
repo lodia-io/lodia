@@ -30,8 +30,9 @@ import (
 )
 
 const (
-	trustConfigMap = "extension-apiserver-authentication"
-	clientCAFile   = "client-ca-file"
+	trustConfigMap   = "extension-apiserver-authentication"
+	clientCAFile     = "client-ca-file"
+	frontProxyCAFile = "requestheader-client-ca-file"
 )
 
 func bundleOf(t *testing.T, cp *lodiav1alpha1.ControlPlane) (*corev1.Secret, time.Time, []*x509.Certificate) {
@@ -133,7 +134,7 @@ func distrustingTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPl
 	return cp, admin, r, now
 }
 
-func TestTheTenantsClientCAFileEndsHoldingTheBundleAlone(t *testing.T) {
+func TestTheTenantsOwnCopiesEndHoldingTheBundlesAlone(t *testing.T) {
 	cp, admin, r, now := distrustingTenant(t, "tenant-trust-end")
 	pass := func() {
 		t.Helper()
@@ -167,9 +168,13 @@ func TestTheTenantsClientCAFileEndsHoldingTheBundleAlone(t *testing.T) {
 	if after.UID != before.UID {
 		t.Errorf("the ConfigMap was made again: UID %s, then %s", before.UID, after.UID)
 	}
+	if got, want := after.Data[frontProxyCAFile], string(get(t, k8s, &corev1.Secret{}, cp.Namespace, "dev-front-proxy-ca").Data[lodiav1alpha1.CACertKey]); got != want {
+		t.Errorf("%s holds %q, want the bundle of the front proxy's CA, %q", frontProxyCAFile, got, want)
+	}
 	others := func(cm *corev1.ConfigMap) map[string]string {
 		out := maps.Clone(cm.Data)
 		delete(out, clientCAFile)
+		delete(out, frontProxyCAFile)
 		return out
 	}
 	if !maps.Equal(others(after), others(before)) || len(others(before)) == 0 {

@@ -33,6 +33,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/testetcd"
 )
 
@@ -710,6 +711,7 @@ func TestWaitEtcdRunsItsCommandOnceTheQuorumAnswersItsCertificateAlsoInAFullEtcd
 		}
 	}
 	mount(foreign)
+	bring(t, dir, "")
 	command := []string{"sh", "--etcd-cafile=" + mounted.CACert, "--etcd-certfile=" + mounted.Cert, "--etcd-keyfile=" + mounted.Key, "--etcd-servers=" + cluster.Members[0].ClientURL, "--v=2"}
 	log, ran := waiting(t, append([]string{"wait-etcd"}, command...)...)
 	eventually(t, "the CA that the wait does not know", func() bool { return strings.Contains(log.String(), "unknown authority") })
@@ -721,6 +723,54 @@ func TestWaitEtcdRunsItsCommandOnceTheQuorumAnswersItsCertificateAlsoInAFullEtcd
 	}
 	cluster.Members[1].Restart(cfg)
 	expectRun(t, log, ran, "etcd", 30*time.Second, command...)
+}
+
+func bring(t *testing.T, dir, at string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, contract.RestartTimeKey), []byte(at), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func anyCA(t *testing.T) []byte {
+	t.Helper()
+	ca, err := certs.NewCA("etcd", time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pem, err := certs.CertPEM(ca.Cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem
+}
+
+func TestWaitEtcdRunsItsCommandWithTheCAThatItsPodAsksForOrALaterOne(t *testing.T) {
+	const asked = "2026-12-29T11:00:00Z"
+	t.Setenv(contract.EtcdCATimeEnv, asked)
+	etcd := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer etcd.Close()
+	for brought, waits := range map[string]string{
+		"2026-12-29T10:59:59Z": "the kubelet has yet to bring the etcd CA of 2026-12-29T11:00:00Z, and the one here is of 2026-12-29T10:59:59Z",
+		asked:                  "",
+		"2027-01-01T00:00:00Z": "",
+	} {
+		t.Run(brought, func(t *testing.T) {
+			dir := writeDir(t, map[string][]byte{"ca.crt": anyCA(t), contract.RestartTimeKey: []byte(brought)})
+			command := []string{"sh", "--etcd-cafile=" + filepath.Join(dir, "ca.crt"), "--etcd-servers=" + etcd.URL}
+			log, ran := waiting(t, append([]string{"wait-etcd"}, command...)...)
+			if waits != "" {
+				eventually(t, "the time that the wait goes by", func() bool { return strings.Contains(log.String(), waits) })
+				select {
+				case got := <-ran:
+					t.Fatalf("wait-etcd ran %q with an older CA: %s", got, log.String())
+				case <-time.After(2 * time.Second):
+				}
+				bring(t, dir, asked)
+			}
+			expectRun(t, log, ran, "etcd", 20*time.Second, command...)
+		})
+	}
 }
 
 func runsNothing(t *testing.T) {
@@ -746,13 +796,13 @@ func TestEachWaitDialsForHoursAndRunsNothingOnceItIsTold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := writeDir(t, map[string][]byte{"kubeconfig": kubeconfig, "ca.crt": nil, "tls.crt": nil, "tls.key": nil})
+	dir := writeDir(t, map[string][]byte{"kubeconfig": kubeconfig, "ca.crt": anyCA(t), "tls.crt": nil, "tls.key": nil, contract.RestartTimeKey: nil})
 	for name, c := range map[string]struct {
 		awaited string
 		args    []string
 	}{
 		"wait":      {"kube-apiserver", []string{"--kubeconfig=" + filepath.Join(dir, "kubeconfig"), "--", "sh"}},
-		"wait-etcd": {"etcd", []string{"sh", "--etcd-servers=http://127.0.0.1:1"}},
+		"wait-etcd": {"etcd", []string{"sh", "--etcd-cafile=" + filepath.Join(dir, "ca.crt"), "--etcd-servers=http://127.0.0.1:1"}},
 	} {
 		dials.Store(0)
 		synctest.Test(t, func(t *testing.T) {

@@ -171,7 +171,7 @@ func (t *tenant) bare() bool {
 func (r *Part) kubeletSigner(ctx context.Context, t *tenant) error {
 	name := t.secret(lodiav1alpha1.KubeletSignerSecret)
 	held := readSigners(t.existing[name])
-	bare, ran := t.bare(), t.controlledEtcdGeneration() > 0
+	bare, ran := t.bare(), !t.seen.NoEtcdYet
 	if bare && ran && t.client.needsSigners() {
 		// The pods still use a signer that no Secret names (docs/decisions/lost-keys-are-put-back.md).
 		t.signerWithoutBundle = true
@@ -241,9 +241,7 @@ func (r *Part) clientLeaf(t *tenant, stored *certs.Certificate, p certs.Profile)
 	case t.signerWithoutBundle && !signedBy(stored.Cert, ca.Cert) && t.now.Before(stored.Cert.NotAfter):
 		// No API server is told of ca before somebody puts the bundle back, and the runbook does that with the stored one.
 		return stored, nil
-	case !t.client.signs(t.told().client, come(taken, t.now), t.now) && slices.ContainsFunc(t.client.replaced, func(root *x509.Certificate) bool {
-		return certs.Verify(stored.Cert, root, t.now, stored.Links...) == nil
-	}):
+	case t.client.stays(stored, t.told().client, come(taken, t.now), t.now):
 		t.wakeAt(taken)
 		return stored, nil
 	}
@@ -264,7 +262,7 @@ func (r *Part) clientStands(t *tenant) standing {
 				return lodiav1alpha1.ReasonRotationInProgress, "Secret " + bundle + " is gone: put it back, see " + lostKeys + ", or create another CredentialRotation with kubeletCertificates Revoke and gracePeriodSeconds 0, which cuts every node off at once"
 			case left.own == nil && waited:
 				return lodiav1alpha1.ReasonRotationInProgress, t.lostRecord(clientCA, "the client CA")
-			case (left.own == nil || t.signerWithoutBundle) && !t.bundleStored() && t.controlledEtcdGeneration() > 0 && revokes(o) && *graceOf(o) > 0:
+			case (left.own == nil || t.signerWithoutBundle) && !t.bundleStored() && !t.seen.NoEtcdYet && revokes(o) && *graceOf(o) > 0:
 				return lodiav1alpha1.ReasonWaitingForCertificates, "Secret " + bundle + " is gone, and no node keeps its access for a grace without it: put it back, see " + lostKeys + ", or lower gracePeriodSeconds to 0, which cuts every node off at once"
 			case t.bundleStored() && (t.clientQueue.open || !left.starts(t.told().client)):
 				return lodiav1alpha1.ReasonRotationInProgress, t.clientQueue.turn(left, "the client CA")

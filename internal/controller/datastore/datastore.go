@@ -125,9 +125,10 @@ type Look struct {
 	claims []corev1.PersistentVolumeClaim
 }
 
-// HadEtcd says whether cp has an Etcd, or claims of one that it had.
+// HadEtcd says whether cp has an Etcd, or claims or snapshots of one that it had.
 func (l *Look) HadEtcd(cp *lodiav1alpha1.ControlPlane) bool {
-	return l.etcd != nil || len(l.claims) > len(foreignClaims(cp, l.claims))
+	return l.etcd != nil || len(l.claims) > len(foreignClaims(cp, l.claims)) ||
+		cp.Status.Snapshots != (lodiav1alpha1.SnapshotLocation{}) && !restores(cp)
 }
 
 // Rollout is what the Etcd says of itself.
@@ -149,6 +150,11 @@ func rolloutOf(etcd *etcddruid.Store, rollout *etcddruid.Rollout) *Rollout {
 
 // Rollout is nil without an Etcd of this ControlPlane's.
 func (l *Look) Rollout() *Rollout { return rolloutOf(l.etcd, l.rollout) }
+
+// Members answers for whoever writes the certificates of cp's etcd.
+func (r *Part) Members(cp *lodiav1alpha1.ControlPlane, look *Look) contract.EtcdMembers {
+	return r.Druid.Members(cp, look.etcd, look.rollout)
+}
 
 // Look goes by the cache, and asks the API server where that shows no Etcd of cp's.
 // The cache can lack one that a former leader has just created, and holds no claim.

@@ -1663,16 +1663,12 @@ func caKey(t *testing.T, ns, cp string, issued time.Time) *corev1.Secret {
 func TestACAOlderThanItsControlPlaneStartsNoEmptyEtcd(t *testing.T) {
 	t.Parallel()
 	const old = "old"
-	adopted := func(t *testing.T, issuedBefore time.Duration, edit ...func(*lodiav1alpha1.ControlPlane)) (string, time.Time) {
+	adopted := func(t *testing.T, issuedBefore time.Duration) (string, time.Time) {
 		t.Helper()
 		ns, issued := namespace(t), time.Now().Add(-issuedBefore)
 		createClass(t, newClass(ns, "Retain"))
 		create(t, caKey(t, ns, old, issued))
-		cp := controlPlane(ns, old, ns)
-		for _, each := range edit {
-			each(cp)
-		}
-		create(t, cp)
+		create(t, controlPlane(ns, old, ns))
 		return ns, issued
 	}
 	predates := func(t *testing.T, ns string, issued time.Time) {
@@ -1730,7 +1726,9 @@ func TestACAOlderThanItsControlPlaneStartsNoEmptyEtcd(t *testing.T) {
 		waitEtcd(t, ns, old, nil)
 	})
 	t.Run("over the ControlPlane's claims", func(t *testing.T) {
-		ns, _ := adopted(t, 2*time.Minute, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) })
+		ns, issued := adopted(t, 2*time.Minute)
+		predates(t, ns, issued)
+		setPaused(t, ns, old, true)
 		create(t, classed(claim(ns, "old-etcd-old-etcd-0", map[string]string{lodiav1alpha1.ControlPlaneUIDLabel: string(getControlPlane(t, ns, old).UID)}), ns))
 		setPaused(t, ns, old, false)
 		waitEtcd(t, ns, old, nil)

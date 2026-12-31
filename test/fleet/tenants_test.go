@@ -379,15 +379,19 @@ func (s *tenantServer) writeList(w http.ResponseWriter, t *stubTenant, list any)
 }
 
 func (s *tenantServer) writeClientCAs(w http.ResponseWriter, r *http.Request, t *stubTenant) {
-	bundle := &corev1.Secret{}
-	if err := s.admin.Get(r.Context(), client.ObjectKey{Namespace: t.namespace, Name: lodiav1alpha1.ClientCASecret.Name(controlPlaneName)}, bundle); err != nil {
-		writeStatus(w, http.StatusServiceUnavailable, metav1.StatusReasonServiceUnavailable, err.Error())
-		return
+	files := map[string]string{}
+	for file, secret := range map[string]lodiav1alpha1.Secret{"client-ca-file": lodiav1alpha1.ClientCASecret, "requestheader-client-ca-file": lodiav1alpha1.FrontProxyCASecret} {
+		bundle := &corev1.Secret{}
+		if err := s.admin.Get(r.Context(), client.ObjectKey{Namespace: t.namespace, Name: secret.Name(controlPlaneName)}, bundle); err != nil {
+			writeStatus(w, http.StatusServiceUnavailable, metav1.StatusReasonServiceUnavailable, err.Error())
+			return
+		}
+		files[file] = string(bundle.Data[lodiav1alpha1.CACertKey])
 	}
 	s.writeJSON(w, &corev1.ConfigMap{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
 		ObjectMeta: metav1.ObjectMeta{Name: "extension-apiserver-authentication", Namespace: metav1.NamespaceSystem},
-		Data:       map[string]string{"client-ca-file": string(bundle.Data[lodiav1alpha1.CACertKey])},
+		Data:       files,
 	})
 }
 

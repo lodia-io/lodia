@@ -154,7 +154,15 @@ func TestAGenerationOfEtcdsCertificatesIsOneLineOnceItIsWhole(t *testing.T) {
 		tn := newTenant(&lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "cp-uid"}}, issuedAt)
 		var lines []string
 		ctx := logf.IntoContext(t.Context(), funcr.New(func(_, args string) { lines = append(lines, args) }, funcr.Options{}))
-		if err := r.issueEtcd(ctx, tn, 2, ca, tn.etcdProfiles()); err != nil {
+		g := etcdGeneration{number: 2, roots: set{ca.Cert}}
+		for _, p := range tn.etcdProfiles() {
+			leaf, err := ca.Issue(p.profile, issuedAt, r.LeafLifetime)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g.leaves = append(g.leaves, leaf)
+		}
+		if err := r.writeEtcd(ctx, tn, g); err != nil {
 			t.Fatal(err)
 		}
 		if applies != 5 || !slices.Equal(lines, want) {
@@ -163,7 +171,7 @@ func TestAGenerationOfEtcdsCertificatesIsOneLineOnceItIsWhole(t *testing.T) {
 	}
 }
 
-func TestTheControlledEtcdGenerationIsTheNewestWhateverTheOrder(t *testing.T) {
+func TestTheGenerationThatAnEtcdMayTakeIsTheNewestWhateverTheOrder(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "ns", UID: "cp-uid"}}
 	cp.APIVersion, cp.Kind = lodiav1alpha1.GroupVersion.String(), "ControlPlane"
 	mine := []metav1.OwnerReference{{APIVersion: cp.APIVersion, Kind: cp.Kind, Name: cp.Name, UID: cp.UID, Controller: new(true)}}
@@ -171,15 +179,15 @@ func TestTheControlledEtcdGenerationIsTheNewestWhateverTheOrder(t *testing.T) {
 	now := metav1.NewTime(time.Now())
 	labels := map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name}
 	for _, c := range []struct {
-		name             string
-		newest           metav1.ObjectMeta
-		controlled, runs int
+		name   string
+		newest metav1.ObjectMeta
+		want   int
 	}{
-		{"whole", metav1.ObjectMeta{Labels: labels, OwnerReferences: mine}, 12, 12},
-		{"without its label", metav1.ObjectMeta{OwnerReferences: mine}, 12, 11},
-		{"being deleted", metav1.ObjectMeta{Labels: labels, OwnerReferences: mine, DeletionTimestamp: &now}, 12, 11},
-		{"another owner's", metav1.ObjectMeta{Labels: labels, OwnerReferences: other}, 11, 11},
-		{"nobody's", metav1.ObjectMeta{Labels: labels}, 11, 11},
+		{"whole", metav1.ObjectMeta{Labels: labels, OwnerReferences: mine}, 12},
+		{"without its label", metav1.ObjectMeta{OwnerReferences: mine}, 11},
+		{"being deleted", metav1.ObjectMeta{Labels: labels, OwnerReferences: mine, DeletionTimestamp: &now}, 11},
+		{"another owner's", metav1.ObjectMeta{Labels: labels, OwnerReferences: other}, 11},
+		{"nobody's", metav1.ObjectMeta{Labels: labels}, 11},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			tn := newTenant(cp, now.Time)
@@ -194,8 +202,8 @@ func TestTheControlledEtcdGenerationIsTheNewestWhateverTheOrder(t *testing.T) {
 				}
 			}
 			for range 64 {
-				if controlled, runs := tn.controlledEtcdGeneration(), tn.completeEtcdGeneration(); controlled != c.controlled || runs != c.runs {
-					t.Fatalf("the newest generation is %d by the owner, and %d that an Etcd can take, want %d and %d", controlled, runs, c.controlled, c.runs)
+				if got := tn.completeEtcdGeneration(); got != c.want {
+					t.Fatalf("an Etcd may take generation %d, want %d", got, c.want)
 				}
 			}
 		})

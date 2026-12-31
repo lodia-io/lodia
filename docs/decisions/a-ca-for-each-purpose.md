@@ -54,6 +54,6 @@ The signer is also the only CA whose key is in a pod, the controller manager's.
 
 ## Code
 
-- `internal/controller/pki/secrets.go` — `issue` says which CA signs what.
+- `internal/controller/pki` — `clusterca.go`, `clientca.go`, `internalcas.go` and `etcdca.go` say which CA signs what.
   `TestEveryCertificateVerifiesAgainstItsCA` and `TestNoSecretButTheCAKeysAndTheKubeletSignerHoldsACAKey` hold it.
 - `internal/operator/operator.go` — how long each lives, held by `TestACALivesThirtyYearsAndALeafOne`.

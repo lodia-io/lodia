@@ -72,8 +72,10 @@ func (a *Answered) Lay(next *lodiav1alpha1.ControlPlane) {
 type Seen struct {
 	// Secrets are those with the ControlPlane's label, as the cache has them.
 	Secrets []metav1.PartialObjectMetadata
-	// NoEtcdYet says that the ControlPlane has neither an Etcd nor a claim of one, so that its cluster can have no node.
+	// NoEtcdYet says that the ControlPlane has neither an Etcd nor a claim or snapshots of one, so that its cluster can have no node.
 	NoEtcdYet bool
+	// Etcd is what its engine says of its members.
+	Etcd contract.EtcdMembers
 	// TemplateTime is the newest contract.RestartTime of its Deployments, and RolledOut when its controller manager's last rolled out.
 	// They date a write and a message, so a change of one brings no run.
 	TemplateTime, RolledOut time.Time
@@ -94,6 +96,7 @@ type Memory struct {
 type inputs struct {
 	controlPlane *lodiav1alpha1.ControlPlane
 	noEtcdYet    bool
+	etcd         contract.EtcdMembers
 	backup       version
 	rotations    map[string]version
 	secrets      map[string]version
@@ -109,7 +112,7 @@ func versionOf(obj metav1.Object) version {
 }
 
 func (i inputs) equal(other inputs) bool {
-	return equality.Semantic.DeepEqual(i.controlPlane, other.controlPlane) && i.noEtcdYet == other.noEtcdYet && i.backup == other.backup &&
+	return equality.Semantic.DeepEqual(i.controlPlane, other.controlPlane) && i.noEtcdYet == other.noEtcdYet && i.etcd == other.etcd && i.backup == other.backup &&
 		maps.Equal(i.rotations, other.rotations) && maps.Equal(i.secrets, other.secrets)
 }
 
@@ -124,7 +127,7 @@ func reads(cp *lodiav1alpha1.ControlPlane, endpoint lodiav1alpha1.EndpointStatus
 		InCluster: lodiav1alpha1.HostPort{Host: endpoint.InCluster.Host}, Tunnel: lodiav1alpha1.HostPort{Host: endpoint.Tunnel.Host},
 	}
 	if addons := cp.Status.Addons; addons != nil {
-		c.Status.Addons = &lodiav1alpha1.AddonsStatus{TrustTime: addons.TrustTime.DeepCopy(), ClusterCATime: addons.ClusterCATime.DeepCopy()}
+		c.Status.Addons = &lodiav1alpha1.AddonsStatus{TrustTime: addons.TrustTime.DeepCopy(), ClusterCATime: addons.ClusterCATime.DeepCopy(), TunnelClient: *addons.TunnelClient.DeepCopy()}
 	}
 	if components := cp.Status.Components; components != nil {
 		c.Status.Components = &lodiav1alpha1.ComponentsStatus{
@@ -157,7 +160,7 @@ func (r *Part) Answer(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpo
 			return &Answered{Err: fmt.Errorf("read Backup %s: %w", from.BackupRef.Name, err), Answer: memory.answer}
 		}
 	}
-	found := inputs{controlPlane: t.cp, noEtcdYet: seen.NoEtcdYet, backup: versionOf(t.backup), rotations: map[string]version{}, secrets: map[string]version{}}
+	found := inputs{controlPlane: t.cp, noEtcdYet: seen.NoEtcdYet, etcd: seen.Etcd, backup: versionOf(t.backup), rotations: map[string]version{}, secrets: map[string]version{}}
 	for i := range objects {
 		found.rotations[objects[i].Name] = versionOf(&objects[i])
 	}
@@ -194,7 +197,10 @@ func (t *tenant) answer(certificates metav1.Condition) *Answer {
 		// A Secret that somebody puts back without Lodia's label brings no event.
 		t.wakeAt(t.now.Add(time.Minute))
 	}
-	out := &Answer{Generation: t.cp.Generation, Certificates: certificates, EtcdGeneration: t.completeEtcdGeneration(), RestartTimes: map[lodiav1alpha1.Secret]time.Time{}}
+	out := &Answer{
+		Generation: t.cp.Generation, Certificates: certificates, RestartTimes: map[lodiav1alpha1.Secret]time.Time{},
+		EtcdGeneration: t.completeEtcdGeneration(),
+	}
 	if ca := readCA(t.existing[t.name("cakey-"+clusterCA)]); ca != nil && len(t.pending) == 0 {
 		out.ClusterCAIssued = ca.Cert.NotBefore.Add(certs.Backdate)
 	}

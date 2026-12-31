@@ -30,7 +30,7 @@ func loseKey(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	updateSecret(t, cp, "dev-cakey-client", func(s *corev1.Secret) { s.Data[lodiav1alpha1.TLSPrivateKeyKey] = []byte("lost") })
 }
 
-const clientCALost = "missing or unreadable CA key: client; restore it, nothing it signs is written; put the newest copy of dev-cakey-client back, or create a CredentialRotation of the client CA, which replaces it"
+const clientCALost = "missing or unreadable CA key: client; nothing it signs is written; put the newest copy of dev-cakey-client back, or create a CredentialRotation of the client CA, which replaces it"
 
 func TestARotationReplacesALostClientCAAndKeepsItsNodes(t *testing.T) {
 	for _, loss := range []string{"key", "Secret"} {
