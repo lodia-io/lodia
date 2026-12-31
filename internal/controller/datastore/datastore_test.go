@@ -2220,6 +2220,11 @@ func TestDatastoreReadyAsksForTheMembersThatRefuseEachOtherToBeDeletedAtOnce(t *
 	}
 	rolled(3)
 	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "2 of 3 members ready")
+	rolled(1)
+	settle(t, ns, cp)
+	if c := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); strings.Contains(c.Message, "delete") {
+		t.Errorf("in a roll that ends by itself DatastoreReady says %q", c.Message)
+	}
 
 	next, err := certs.NewCA("etcd-ca@2", time.Now(), 24*time.Hour)
 	if err != nil {

@@ -165,6 +165,12 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 			}
 		}
 	}
+	members := func(members contract.EtcdMembers) func(*testing.T, *lodiav1alpha1.ControlPlane) {
+		return func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			t.Helper()
+			etcdRuns(t, cp, members)
+		}
+	}
 	var own *lodiav1alpha1.CredentialRotation
 	ofPlain, ofRestored := remembering(plain), remembering(restoredTenant)
 	for _, c := range []struct {
@@ -199,6 +205,9 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 		{"since when they have it", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			reportTunnelClient(t, cp, strings.Repeat("0", 64), time.Now().Add(time.Minute))
 		}, true},
+		{"the generation that the Etcd names", ofPlain, members(contract.EtcdMembers{Generation: 1}), true},
+		{"whether every member runs it", ofPlain, members(contract.EtcdMembers{Generation: 1, Ready: true}), true},
+		{"whether a member that stops would start again", ofPlain, members(contract.EtcdMembers{Generation: 1, Ready: true, Stranded: true}), true},
 		{"whether there has been an Etcd", ofPlain, func(*testing.T, *lodiav1alpha1.ControlPlane) { ofPlain.noEtcd = true }, true},
 		{"the version that the API server runs", ofPlain, component("apiServer", map[string]any{"version": "v1.38.1"}), true},
 		{"the time that the API server restarted for", ofPlain, component("apiServer", map[string]any{"version": "v1.38.1", "restartTime": "2026-01-01T00:00:00Z"}), true},
