@@ -67,6 +67,13 @@ func reportControllerManagerRolledFor(t *testing.T, cp *lodiav1alpha1.ControlPla
 	}}})
 }
 
+func moveEndpoint(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+	t.Helper()
+	applyStatus(t, cp, "test/endpoint", map[string]any{"endpoint": map[string]any{
+		"apiServer": map[string]any{"host": "203.0.113.77", "port": int64(31443)}, "konnectivity": map[string]any{"host": "203.0.113.77", "port": int64(31132)}, "inCluster": map[string]any{"host": "10.96.0.77", "port": int64(443)},
+	}})
+}
+
 func joinsWith(t *testing.T, admin *tenantClient) []byte {
 	t.Helper()
 	info, err := clientcmd.Load([]byte(get(t, admin, &corev1.ConfigMap{}, metav1.NamespacePublic, "cluster-info").Data["kubeconfig"]))
@@ -96,7 +103,7 @@ func TestTheClusterCAsTimeFollowsTheTenantsOwnCopies(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !bytes.Equal(joinsWith(t, admin), bundle) {
-			t.Errorf("%s a join is told another bundle than dev-ca-bundle has", when)
+			t.Errorf("%s a join is told another bundle than it should be", when)
 		}
 		expectClusterCATime(t, cp, when, want)
 	}
@@ -107,9 +114,9 @@ func TestTheClusterCAsTimeFollowsTheTenantsOwnCopies(t *testing.T) {
 	pass("once the tenant has the bundle everywhere", first, stamp)
 
 	second, next := addAClusterCA(t, cp, "cluster-ca@1")
-	pass("while the controller manager runs with the bundle before", second, stamp)
+	pass("while the controller manager runs with the bundle before", first, stamp)
 	reportControllerManagerRolledFor(t, cp, next)
-	pass("while kube-root-ca.crt holds the bundle before", second, stamp)
+	pass("while kube-root-ca.crt holds the bundle before", first, stamp)
 	publishRootCA(t, admin, second)
 	pass("once kube-root-ca.crt holds the second bundle", second, next)
 
@@ -123,12 +130,35 @@ func TestTheClusterCAsTimeFollowsTheTenantsOwnCopies(t *testing.T) {
 	expectClusterCATime(t, cp, "while the tenant refuses cluster-info", next)
 }
 
+func TestAClusterInfoThatMovesOrIsLostHasTheNewClusterCAAtOnce(t *testing.T) {
+	cp, admin, r := boundTenant(t, "tenant-cluster-ca-moves")
+	_, stamp := clusterBundle(t, cp)
+	reportControllerManagerRolledFor(t, cp, stamp)
+	bundle, _ := addAClusterCA(t, cp, "cluster-ca@1")
+	for _, c := range []struct {
+		name, server string
+		change       func()
+	}{
+		{"lost", serverOf(t, admin, metav1.NamespacePublic, "cluster-info", "kubeconfig"), func() { deleteObject(t, admin, "ConfigMap kube-public/cluster-info") }},
+		{"of another endpoint", "[https://203.0.113.77:31443]", func() {
+			moveEndpoint(t, cp)
+			bundle, _ = addAClusterCA(t, cp, "cluster-ca@2")
+		}},
+	} {
+		c.change()
+		if err := passWith(t, r, cp); err != nil {
+			t.Fatal(err)
+		}
+		if at := serverOf(t, admin, metav1.NamespacePublic, "cluster-info", "kubeconfig"); at != c.server || !bytes.Equal(joinsWith(t, admin), bundle) {
+			t.Errorf("a cluster-info that was %s leads to %s, and has the new bundle: %t, want %s and it", c.name, at, bytes.Equal(joinsWith(t, admin), bundle), c.server)
+		}
+	}
+}
+
 func TestAHeldTenantIsToldANewClusterCAAndNothingElse(t *testing.T) {
 	cp, admin := heldTenant(t, "tenant-held-cluster-ca")
 	_, stamp := clusterBundle(t, cp)
-	applyStatus(t, cp, "test/endpoint", map[string]any{"endpoint": map[string]any{
-		"apiServer": map[string]any{"host": "203.0.113.77", "port": int64(31443)}, "konnectivity": map[string]any{"host": "203.0.113.77", "port": int64(31132)}, "inCluster": map[string]any{"host": "10.96.0.77", "port": int64(443)},
-	}})
+	moveEndpoint(t, cp)
 	at := serverOf(t, admin, metav1.NamespacePublic, "cluster-info", "kubeconfig")
 	listed := inventoryOf(t, admin)
 	before := resourceVersions(t, admin, listed)
@@ -140,6 +170,12 @@ func TestAHeldTenantIsToldANewClusterCAAndNothingElse(t *testing.T) {
 
 	bundle, next := addAClusterCA(t, cp, "cluster-ca@1")
 	publishRootCA(t, admin, bundle)
+	heldPass(t, cp)
+	if after := resourceVersions(t, admin, listed); after[clusterInfoEntry] != before[clusterInfoEntry] {
+		t.Error("a held pass wrote cluster-info while the controller manager runs with the bundle before")
+	}
+	expectClusterCATime(t, cp, "while the controller manager runs with the bundle before", time.Time{})
+	reportControllerManagerRolledFor(t, cp, next)
 	heldPass(t, cp)
 	if !bytes.Equal(joinsWith(t, admin), bundle) {
 		t.Error("the cluster-info of a held tenant lacks the new cluster CA")
@@ -153,16 +189,15 @@ func TestAHeldTenantIsToldANewClusterCAAndNothingElse(t *testing.T) {
 			t.Errorf("the pass that brought the new cluster CA wrote %s, too", entry)
 		}
 	}
-	expectClusterCATime(t, cp, "while the controller manager runs with the bundle before", time.Time{})
-	reportControllerManagerRolledFor(t, cp, next)
-	heldPass(t, cp)
 	expectClusterCATime(t, cp, "once a held tenant has the bundle everywhere", next)
 }
 
 func TestAHeldTenantThatRefusesTheNewClusterCASaysSo(t *testing.T) {
 	cp, admin := heldTenant(t, "tenant-held-cluster-ca-refused")
 	refuseConfigMapIn(t, admin, metav1.NamespacePublic, "cluster-info")
-	addAClusterCA(t, cp, "cluster-ca@1")
+	bundle, next := addAClusterCA(t, cp, "cluster-ca@1")
+	publishRootCA(t, admin, bundle)
+	reportControllerManagerRolledFor(t, cp, next)
 	expectHeldRefusal(t, cp, clusterInfoEntry)
 }
 

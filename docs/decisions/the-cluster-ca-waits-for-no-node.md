@@ -23,7 +23,7 @@ So Lodia never asks a node which CA it trusts.
 - **Before the first `Etcd`** nobody trusts a CA yet, so a new one stands alone.
 
 The tenant has a CA once it is in `cluster-info`, which `kubeadm join` reads, and in `kube-root-ca.crt`, which pods read.
-Tenant then puts the bundle's time into `status.addons.clusterCATime`.
+`cluster-info` gets it second, and Tenant then puts the bundle's time into `status.addons.clusterCATime`.
 It writes `cluster-info` also while a release waits, with the endpoint as it was.
 
 ## Why
@@ -33,6 +33,8 @@ It writes `cluster-info` also while a release waits, with the endpoint as it was
   So a node that joins in the quarter of an hour may know the old CA alone.
 - The controller manager reads the bundle as it starts, and publishes it as `kube-root-ca.crt` ([certificates.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/cmd/kube-controller-manager/app/certificates.go#L266-L283)).
   So it restarts for each change of the bundle.
+- It also signs `cluster-info` for each token, and `kubeadm join` fails at once on a signature of other content ([token.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/cmd/kubeadm/app/discovery/token/token.go#L183-L185)).
+  So `cluster-info` changes only once the new one is at work.
 - A client checks a certificate only as it connects.
   Without the restart at the end of the grace, a node that was missed would be cut off on some later day.
 - client-go reads a changed CA file again only from 1.36 ([known_features.go](https://github.com/kubernetes/client-go/blob/v0.36.0/features/known_features.go#L115)), and so does the scheduler.
