@@ -275,7 +275,7 @@ func (r *Part) keyWaits(t *tenant, left keyRecord) rotationStatus {
 			status.ready.Message = "the new ServiceAccount key signs from " + rfc3339(signs) + " on"
 		}
 		if len(serving) > 0 {
-			status.ready.Message += "; add it, key id " + left.next.ID + ", to the documents of " + listed(serving) + " before that"
+			status.ready.Message += "; add it, key id " + left.next.ID + ", to the documents of " + listed(serving) + " now"
 		}
 	case len(left.signed) > 0 && t.now.Before(left.graceEnd()):
 		status.ready.Reason = lodiav1alpha1.ReasonPrepared

@@ -174,7 +174,7 @@ func TestAServiceAccountKeyRotationRunsToCompleted(t *testing.T) {
 		{"day", nil, propagation, 25 * time.Hour, withoutGrace, "", "", ""},
 		{"minutes", nil, propagation, 10 * time.Minute, func(*lodiav1alpha1.CredentialRotationSpec) {}, "", podsRefused, ""},
 		{"served", stopped, propagation + time.Hour, time.Hour, func(*lodiav1alpha1.CredentialRotationSpec) {},
-			"; add it, key id %s, to the documents of https://id.example before that", "", "; the old key can leave the documents of https://before.example, https://id.example"},
+			"; add it, key id %s, to the documents of https://id.example now", "", "; the old key can leave the documents of https://before.example, https://id.example"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
