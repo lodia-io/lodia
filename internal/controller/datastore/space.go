@@ -295,8 +295,12 @@ func (r *SpaceReconciler) free(ctx context.Context, etcd *etcddruid.Store, close
 			if err != nil {
 				return true, err
 			}
-			limit, killed, err := r.Druid.EtcdMemory(ctx, r.Reader, etcd, closed)
-			if err != nil {
+			var limit int64
+			var killed bool
+			if err := request(ctx, func(ctx context.Context) (err error) {
+				limit, killed, err = r.Druid.EtcdMemory(ctx, r.Reader, etcd, closed)
+				return err
+			}); err != nil {
 				return true, err
 			}
 			// It holds what it copies at a time as pages and as a copy, which it makes anew beside the last one when the new file doubles

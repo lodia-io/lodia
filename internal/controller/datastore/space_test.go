@@ -236,7 +236,12 @@ func (f *fullEtcd) starts(dial func(context.Context, *etcddruid.Store) (*clientv
 			return errors.Join(within(ctx, 0, time.Minute), c.Delete(ctx, obj, opts...))
 		},
 	})
-	f.r = &datastore.SpaceReconciler{Client: management, Reader: f.cache, Druid: newDruid(), EtcdClient: dial, Clock: f.clock}
+	live := interceptor.NewClient(f.cache, interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			return errors.Join(within(ctx, 0, time.Minute), c.List(ctx, list, opts...))
+		},
+	})
+	f.r = &datastore.SpaceReconciler{Client: management, Reader: live, Druid: newDruid(), EtcdClient: dial, Clock: f.clock}
 }
 
 func (f *fullEtcd) edit(t *testing.T, change func(*lodiav1alpha1.ControlPlane)) {
