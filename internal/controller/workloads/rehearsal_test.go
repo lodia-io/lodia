@@ -633,7 +633,11 @@ func TestTheCopyIsAdmittedInANamespaceThatEnforcesRestricted(t *testing.T) {
 		if _, set := c.Resources.Limits[corev1.ResourceEphemeralStorage]; set {
 			t.Errorf("the copy's %s has an ephemeral-storage limit", c.Name)
 		}
-		want := []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: strconv.FormatInt(limit.Value()/10*9, 10)}}
+		told := limit.Value() / 10 * 9
+		if c.Name == "etcd" {
+			told = limit.Value() / 4 * 3
+		}
+		want := []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: strconv.FormatInt(told, 10)}}
 		if !slices.Equal(c.Env, want) {
 			t.Errorf("the copy's %s runs with %v, want %v", c.Name, c.Env, want)
 		}
@@ -707,14 +711,15 @@ func TestTheCopysEtcdTakesTheTenantsEtcdFiguresWhenItsClassIsGone(t *testing.T) 
 		t.Errorf("the copy runs etcd with %v, want the Etcd's quota", etcd.Command)
 	}
 	for _, c := range pod.Spec.InitContainers {
-		if c.Name != "snapshot" && c.Name != "restore" && c.Name != "etcd" {
+		told, ofEtcd := map[string]string{"snapshot": "5798205846", "restore": "5798205846", "etcd": "4831838208"}[c.Name]
+		if !ofEtcd {
 			continue
 		}
 		if !equality.Semantic.DeepEqual(c.Resources, raised) {
 			t.Errorf("the copy's %s has %+v, want the Etcd's %+v", c.Name, c.Resources, raised)
 		}
-		if c.Env[0] != (corev1.EnvVar{Name: "GOMEMLIMIT", Value: "5798205846"}) {
-			t.Errorf("the copy's %s runs with %v, want GOMEMLIMIT from the Etcd's limit", c.Name, c.Env)
+		if c.Env[0] != (corev1.EnvVar{Name: "GOMEMLIMIT", Value: told}) {
+			t.Errorf("the copy's %s runs with %v, want GOMEMLIMIT %s from the Etcd's limit", c.Name, c.Env, told)
 		}
 	}
 }

@@ -215,7 +215,7 @@ func TestTheCopyChangesOnlyWhatTheDecisionLists(t *testing.T) {
 		t.Errorf("the copy's etcd runs %v", e.Command)
 	}
 	for _, c := range pod.Spec.InitContainers[:3] {
-		want := []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "2899102923"}}
+		want := []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: map[string]string{"snapshot": "2899102923", "restore": "2899102923", "etcd": "2415919104"}[c.Name]}}
 		if !equality.Semantic.DeepEqual(c.Resources, withoutEphemeralLimit(*etcd.DeepCopy())) || !slices.Equal(c.Env, want) {
 			t.Errorf("the copy's %s runs with %+v and %v, want the members' figures without their ephemeral-storage limit and %v", c.Name, c.Resources, c.Env, want)
 		}

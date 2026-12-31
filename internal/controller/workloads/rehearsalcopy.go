@@ -168,7 +168,7 @@ func copyEtcdServer(quota resource.Quantity, resources corev1.ResourceRequiremen
 		},
 		StartupProbe:             &corev1.Probe{ProbeHandler: health, PeriodSeconds: 1, FailureThreshold: 300},
 		ReadinessProbe:           &corev1.Probe{ProbeHandler: *health.DeepCopy(), PeriodSeconds: 5},
-		Env:                      goruntime.Env(resources),
+		Env:                      goruntime.EtcdEnv(resources),
 		Resources:                *resources.DeepCopy(),
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 		VolumeMounts:             []corev1.VolumeMount{{Name: "rehearsal", MountPath: copyDir}},
