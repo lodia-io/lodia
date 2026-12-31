@@ -535,7 +535,7 @@ func TestEtcdsOldCAStaysUntilTheGenerationWithoutItMayCome(t *testing.T) {
 		}
 	}
 	expectGenerations(t, w.cp, 2)
-	if want, message := "etcd's members and the API servers restart until they use the new etcd CA alone; if that takes long, the conditions of ControlPlane dev say why", readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != want {
+	if want, message := "etcd's next certificates wait until a snapshot reaches the bucket, see BackupReady; the present ones end "+stampOf(parseTLS(t, secretOf(t, w.cp, "dev-etcd-server-2")).Cert.NotAfter), readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != want {
 		t.Errorf("the object says %q, want %q", message, want)
 	}
 	w.pass(7)

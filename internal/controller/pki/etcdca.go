@@ -167,8 +167,12 @@ func (r *Part) etcdGone(t *tenant, rec record) time.Time {
 }
 
 func (t *tenant) etcdLag(rec record) string {
-	if f := t.etcdFacts(); len(rec.replaced) == 0 && f.run() && f.newest.roots.same(rec.trusted()) {
+	f := t.etcdFacts()
+	switch {
+	case len(rec.replaced) == 0 && f.run() && f.newest.roots.same(rec.trusted()):
 		return ""
+	case f.run() && f.members.Stranded:
+		return f.awaits()
 	}
 	return "etcd's members and the API servers restart until they use the new etcd CA alone" + t.says()
 }
