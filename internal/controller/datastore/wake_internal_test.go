@@ -76,6 +76,6 @@ func TestTheBackupReconcilerWakesForWhatItReadsOfASource(t *testing.T) {
 		"metadata.uid", "metadata.generation", "metadata.deletionTimestamp", "spec",
 		"status.target.version", "status.components.apiServer.version",
 		"status.conditions[DatastoreReady].status", "status.conditions[DatastoreReady].reason", "status.conditions[DatastoreReady].observedGeneration",
-		"status.restore", "status.encryption.missingKey",
+		"status.restore", "status.encryption.complete",
 	)
 }

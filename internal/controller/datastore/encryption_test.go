@@ -36,6 +36,7 @@ import (
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
+	"k8s.io/utils/clock"
 	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -299,7 +300,7 @@ func (e *encryptedTenant) passes(t *testing.T, whole time.Duration) lodiav1alpha
 }
 
 func (e *encryptedTenant) at(version string) lodiav1alpha1.EncryptionStatus {
-	return lodiav1alpha1.EncryptionStatus{Loaded: version, Rewritten: version}
+	return lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, Rewritten: version}
 }
 
 func TestAFileIsLoadedOnceEveryPodHasShownItForFiveMinutesWithoutABreak(t *testing.T) {
@@ -308,15 +309,15 @@ func TestAFileIsLoadedOnceEveryPodHasShownItForFiveMinutesWithoutABreak(t *testi
 	e := encrypted(t, "loading", testetcd.Config{}, encryptionFile(t, "key-1", "key-2"))
 	says := func(waitsFor, when string) {
 		t.Helper()
-		if status, after := e.pass(t); status != (lodiav1alpha1.EncryptionStatus{WaitsFor: waitsFor}) || after != 10*time.Second {
-			t.Fatalf("%s the status is %+v, and the next pass in %s, want none loaded, waiting for %q, and 10s", when, status, after, waitsFor)
+		if status, after := e.pass(t); status != (lodiav1alpha1.EncryptionStatus{Complete: e.secret(t).ResourceVersion, WaitsFor: waitsFor}) || after != 10*time.Second {
+			t.Fatalf("%s the status is %+v, and the next pass in %s, want its file complete and not loaded, waiting for %q, and 10s", when, status, after, waitsFor)
 		}
 	}
 	version := e.secret(t).ResourceVersion
 	anew := func(when string) {
 		t.Helper()
-		if status := e.passes(t, 5*time.Minute-time.Second); status != (lodiav1alpha1.EncryptionStatus{}) {
-			t.Fatalf("%s the status within five minutes is %+v, want none loaded", when, status)
+		if status := e.passes(t, 5*time.Minute-time.Second); status != (lodiav1alpha1.EncryptionStatus{Complete: version}) {
+			t.Fatalf("%s the status within five minutes is %+v, want %s complete and none loaded", when, status, version)
 		}
 	}
 	e.shows["10.0.0.2"] = encryptionFile(t, "key-1")
@@ -415,8 +416,8 @@ func TestAKeyThatTheFileLacksIsToldAtOnceAndLookedForEveryFiveMinutes(t *testing
 		t.Errorf("with a key missing the values are on %v, want nothing written", on)
 	}
 	e.stores(t, good)
-	if status, _ := e.pass(t); status != (lodiav1alpha1.EncryptionStatus{}) {
-		t.Errorf("the first pass over the good copy reports %+v, want no key missing", status)
+	if status, _ := e.pass(t); status != (lodiav1alpha1.EncryptionStatus{Complete: e.secret(t).ResourceVersion}) {
+		t.Errorf("the first pass over the good copy reports %+v, want it complete", status)
 	}
 	if status := e.passes(t, 6*time.Minute); status != e.at(e.secret(t).ResourceVersion) || e.on(t)["key-3"] != 2 {
 		t.Errorf("behind the good copy the status is %+v and the values are on %v, want all on key-3", status, e.on(t))
@@ -473,14 +474,42 @@ func TestAnOldFileIsToldOfWhereNoAPIServerStartsWithIt(t *testing.T) {
 		e.pass(t)
 		e.clock.Step(30 * time.Second)
 	}
-	if status := e.passes(t, 48*time.Hour); status != (lodiav1alpha1.EncryptionStatus{}) || e.lists != 0 {
-		t.Errorf("over the good copy the status is %+v after %d lists of the pods, want nothing missing or loaded, and no list", status, e.lists)
+	if status := e.passes(t, 48*time.Hour); status != (lodiav1alpha1.EncryptionStatus{Complete: e.secret(t).ResourceVersion}) || e.lists != 0 {
+		t.Errorf("over the good copy the status is %+v after %d lists of the pods, want it complete and not loaded, and no list", status, e.lists)
 	}
 	answers(metav1.ConditionTrue)
 	version := e.loads(t, good)
 	answers(metav1.ConditionFalse)
-	if status, _ := e.pass(t); status != (lodiav1alpha1.EncryptionStatus{Loaded: version}) || len(e.requests) != 0 {
+	if status, _ := e.pass(t); status != (lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version}) || len(e.requests) != 0 {
 		t.Errorf("with a value left to write the status is %+v and the tenant got %v, want no request", status, e.requests)
+	}
+}
+
+func TestAnotherVersionOfTheFileIsLookedAtByItsOwnEvent(t *testing.T) {
+	t.Parallel()
+	ns := namespace(t)
+	cp := formedControlPlane(t, ns, "watched")
+	runIn(t, ns, func(mgr ctrl.Manager) error {
+		return (&datastore.EncryptionReconciler{
+			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: mgr.GetAPIReader(), Druid: newDruid(), Clock: clock.RealClock{}, Timeout: 5 * time.Second, Rewrites: 5,
+			EtcdClient: dialURL(testetcd.Start(t, testetcd.Config{}).ClientURL),
+		}).SetupWithManager(mgr, 1)
+	})
+	for range 2 {
+		written := &corev1.Secret{}
+		if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: "watched-encryption-config"}, written); err != nil {
+			t.Fatal(err)
+		}
+		metav1.SetMetaDataAnnotation(&written.ObjectMeta, "example.com/after", written.ResourceVersion)
+		if err := k8s.Update(t.Context(), written); err != nil {
+			t.Fatal(err)
+		}
+		testenv.Eventually(t, func() error {
+			if status := getControlPlane(t, ns, cp.Name).Status.Encryption; status.Complete != written.ResourceVersion {
+				return fmt.Errorf("the status is %+v, want the file of version %s complete", status, written.ResourceVersion)
+			}
+			return nil
+		})
 	}
 }
 
@@ -550,7 +579,7 @@ func TestARefusedSecretIsNamedAndTriedAgainOnceAMinuteWhileTheRestGoesOn(t *test
 	waits := func(patches int, waitsFor, when string) {
 		t.Helper()
 		status, after := e.pass(t)
-		if sent := e.sent(); len(sent) != patches || status != (lodiav1alpha1.EncryptionStatus{Loaded: version, WaitsFor: waitsFor}) || after != 10*time.Second {
+		if sent := e.sent(); len(sent) != patches || status != (lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: waitsFor}) || after != 10*time.Second {
 			t.Fatalf("%s the tenant got %d requests, and the status is %+v, want %d and %q", when, len(sent), status, patches, waitsFor)
 		}
 		e.clock.Step(after)
@@ -596,7 +625,7 @@ func TestNoMoreIsWrittenAgainThanTheQuotaAllows(t *testing.T) {
 	}
 	before := used()
 	status, _ := e.pass(t)
-	if written := e.on(t)["key-2"]; status != (lodiav1alpha1.EncryptionStatus{Loaded: version, WaitsFor: "room in etcd, which is at nine tenths of its quota"}) || written == 0 || before+int64(written*e.size) > quota/10*9 {
+	if written := e.on(t)["key-2"]; status != (lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: "room in etcd, which is at nine tenths of its quota"}) || written == 0 || before+int64(written*e.size) > quota/10*9 {
 		t.Fatalf("with %d bytes in use of %d a pass wrote %d values of %d bytes again and reports %+v, want some, none past nine tenths, and the wait", before, quota, written, e.size, status)
 	}
 	for range 100 {
@@ -750,7 +779,7 @@ func TestTheFileIsFollowedAndEachSecretWrittenAgainUnderATenantAPIServer(t *test
 	if _, err := e.etcd.Delete(t.Context(), "/registry/namespaces/"+gone); err != nil {
 		t.Fatal(err)
 	}
-	if status, _ := e.pass(t); status != (lodiav1alpha1.EncryptionStatus{}) {
+	if status, _ := e.pass(t); status != (lodiav1alpha1.EncryptionStatus{Complete: e.secret(t).ResourceVersion}) {
 		t.Fatalf("over the file that the API server started with the status is %+v, want it shown", status)
 	}
 	e.stores(t, writes("key-3", "key-2", "key-aes1", "identity"))
@@ -759,7 +788,7 @@ func TestTheFileIsFollowedAndEachSecretWrittenAgainUnderATenantAPIServer(t *test
 		t.Fatalf("before the API server reads the new file the status is %+v, want its pod waited for", status)
 	}
 	testenv.EventuallyWithin(t, 2*time.Minute, func() error {
-		if status, _ := e.pass(t); status != (lodiav1alpha1.EncryptionStatus{}) {
+		if status, _ := e.pass(t); status != (lodiav1alpha1.EncryptionStatus{Complete: version}) {
 			return fmt.Errorf("the status is %+v, want the new file shown", status)
 		}
 		return nil
@@ -771,9 +800,9 @@ func TestTheFileIsFollowedAndEachSecretWrittenAgainUnderATenantAPIServer(t *test
 			t.Fatalf("%s the status is %+v and the values are on %v, want %+v and %v", when, got, e.on(t), status, on)
 		}
 	}
-	holds(lodiav1alpha1.EncryptionStatus{Loaded: version, WaitsFor: "Secret gone/gone, whose Namespace is gone: delete the Secret or create the Namespace again"}, map[string]int{"key-2": 2, "key-3": 2}, "with a webhook and without a Namespace")
+	holds(lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: "Secret gone/gone, whose Namespace is gone: delete the Secret or create the Namespace again"}, map[string]int{"key-2": 2, "key-3": 2}, "with a webhook and without a Namespace")
 	create(c, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: gone}})
-	holds(lodiav1alpha1.EncryptionStatus{Loaded: version, WaitsFor: `Secret kept/kept, which is refused by the tenant's API server: admission webhook "` + testenv.Webhook + `" denied the request`}, map[string]int{"key-2": 1, "key-3": 3}, "with a webhook")
+	holds(lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: `Secret kept/kept, which is refused by the tenant's API server: admission webhook "` + testenv.Webhook + `" denied the request`}, map[string]int{"key-2": 1, "key-3": 3}, "with a webhook")
 	if err := c.Delete(t.Context(), webhook); err != nil {
 		t.Fatal(err)
 	}

@@ -34,7 +34,8 @@ It reports in `status.encryption`:
 What is not on the first key is written again by an empty patch, which the API server [stores for that reason alone](https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go#L562).
 
 **A Secret on a key that the file lacks means that the file is an old copy.**
-Then `CertificatesReady` is False and names the key, nothing is rotated, and a `Backup` waits with its keys.
+Then `CertificatesReady` is False and names the key, and nothing is rotated.
+A `Backup` takes its keys only from a file that a look has found complete.
 
 ## Why
 

@@ -214,7 +214,7 @@ func (r *EncryptionReconciler) stateOf(key types.NamespacedName, cp *lodiav1alph
 		return s
 	}
 	s := &fileState{version: version, status: cp.Status.Encryption}
-	if s.status.Loaded != version {
+	if s.status.Complete != version {
 		// Another file can lack the key as well, so it stays until a look says otherwise.
 		s.status = lodiav1alpha1.EncryptionStatus{MissingKey: s.status.MissingKey}
 	}

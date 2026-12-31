@@ -2691,10 +2691,16 @@ spec:
                 description: encryption is how far the API servers and the Secrets
                   in etcd are with the file of encryption keys, Secret <ControlPlane>-encryption-config.
                 properties:
+                  complete:
+                    description: complete is the resourceVersion of Secret <ControlPlane>-encryption-config
+                      whose file lacks no key that a Secret in etcd needs; a Backup
+                      copies the keys of no other version.
+                    maxLength: 64
+                    minLength: 1
+                    type: string
                   loaded:
-                    description: loaded is the resourceVersion of Secret <ControlPlane>-encryption-config
-                      whose file every API server has loaded, and which lacks no key
-                      that a Secret in etcd needs.
+                    description: loaded is the resourceVersion of that Secret whose
+                      complete file every API server has loaded.
                     maxLength: 64
                     minLength: 1
                     type: string

@@ -63,7 +63,7 @@ func TestASecretThatAWebhookDeniesWith404IsNamed(t *testing.T) {
 	e.refuses["web/a"] = tenantAnswer(http.StatusNotFound, `admission webhook "keep.example.com" denied the request: configmaps "rules" not found`)
 	version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
 	e.looks = 0
-	want := lodiav1alpha1.EncryptionStatus{Loaded: version, WaitsFor: `Secret web/a, which is refused by the tenant's API server: admission webhook "keep.example.com" denied the request`}
+	want := lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: `Secret web/a, which is refused by the tenant's API server: admission webhook "keep.example.com" denied the request`}
 	if status := e.passes(t, 10*time.Minute); status != want || e.looks > 11 {
 		t.Errorf("ten minutes over a Secret that a webhook denies with 404 end with %+v after %d dials of etcd, want %+v and one a minute", status, e.looks, want)
 	}
@@ -85,7 +85,7 @@ func TestATenantThatWritesSlowlyHoldsAWorkerForAMinuteAndRestsLonger(t *testing.
 	if took := e.clock.Since(began); took != time.Minute || after < 3*took {
 		t.Errorf("over a tenant that takes 15s for each write a pass takes %s and the next comes in %s, want 1m0s and one that leaves the worker to others", took, after)
 	}
-	if want := (lodiav1alpha1.EncryptionStatus{Loaded: version, WaitsFor: "the tenant's API server, which took a minute over 4 Secrets and has at least 16 left"}); status != want {
+	if want := (lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: "the tenant's API server, which took a minute over 4 Secrets and has at least 16 left"}); status != want {
 		t.Errorf("after that pass the status is %+v, want %+v", status, want)
 	}
 }
@@ -125,7 +125,7 @@ func TestALookThatBeganBeforeTheFiveMinutesWereOverDoesNotCount(t *testing.T) {
 	e.dials(func(c *clientv3.Client) {
 		c.KV = watchedKV{c.KV, func(clientv3.Op, *clientv3.GetResponse) { e.clock.Step(6 * time.Minute) }}
 	})
-	if status, _ := e.pass(t); status != (lodiav1alpha1.EncryptionStatus{}) {
+	if status, _ := e.pass(t); status != (lodiav1alpha1.EncryptionStatus{Complete: e.secret(t).ResourceVersion}) {
 		t.Errorf("after a look that began with the five minutes and took six the status is %+v, want none loaded", status)
 	}
 }

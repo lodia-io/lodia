@@ -33,11 +33,8 @@ import (
 	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -48,7 +45,6 @@ import (
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
 	"go.lodia.io/lodia/internal/metrics"
-	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/rehearsal"
 	"go.lodia.io/lodia/internal/testenv"
 )
@@ -60,6 +56,14 @@ type source struct {
 	uid             types.UID
 	etcd            *kubernetes.Client
 	keys            []byte
+}
+
+func (s *source) foundComplete(t *testing.T, version string) {
+	t.Helper()
+	patch := client.RawPatch(types.MergePatchType, []byte(`{"status":{"encryption":{"complete":"`+version+`"}}}`))
+	if err := k8s.Status().Patch(t.Context(), getControlPlane(t, s.ns, sourceName), patch); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func newSource(t *testing.T, before func(*source)) *source {
@@ -78,6 +82,7 @@ func newSource(t *testing.T, before func(*source)) *source {
 		t.Fatal(err)
 	}
 	s.keys = keys.Data[lodiav1alpha1.EncryptionConfigKey]
+	s.foundComplete(t, keys.ResourceVersion)
 	readyOn(t, s.ns, sourceName, 1)
 	runMembers(t, s.ns, sourceName, true)
 	return s
@@ -941,25 +946,25 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 	})
 }
 
-func TestABackupWaitsWithItsKeysWhileTheirSecretLacksOne(t *testing.T) {
+func TestABackupTakesItsKeysOnlyFromAFileThatALookHasFoundComplete(t *testing.T) {
 	src := newSource(t, nil)
 	r := src.reconciler(cached)
-	lacks := func(key string) {
-		t.Helper()
-		patch := client.RawPatch(types.MergePatchType, []byte(`{"status":{"encryption":{"missingKey":`+key+`}}}`))
-		if err := k8s.Status().Patch(t.Context(), getControlPlane(t, src.ns, sourceName), patch); err != nil {
-			t.Fatal(err)
-		}
-	}
 	backup := src.toCopy(t, r)
-	lacks(`"key-9"`)
+	written := &corev1.Secret{}
+	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: src.ns, Name: "src-encryption-config"}, written); err != nil {
+		t.Fatal(err)
+	}
+	metav1.SetMetaDataAnnotation(&written.ObjectMeta, "example.com/written", "again")
+	if err := k8s.Update(t.Context(), written); err != nil {
+		t.Fatal(err)
+	}
 	finishCopy(t, src.ns, task(backup.UID), druidv1alpha1.EtcdCopyBackupsTaskSucceeded, "")
-	passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "Secret src-encryption-config lacks the encryption key key-9, which the copy needs; CertificatesReady of ControlPlane src says what to do"))
+	passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "waiting until a look at etcd finds that Secret src-encryption-config lacks no key that the copy needs; if one is missing, CertificatesReady of ControlPlane src names it"))
 	keys := &corev1.Secret{}
 	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: src.ns, Name: "b.encryption-config"}, keys); !apierrors.IsNotFound(err) {
-		t.Fatalf("a Backup of a source that lacks a key wrote its keys: %v", err)
+		t.Fatalf("before a look at the file as it is stored a Backup wrote its keys: %v", err)
 	}
-	lacks("null")
+	src.foundComplete(t, written.ResourceVersion)
 	passes(t, r, src.ns, "b", func(*lodiav1alpha1.Backup) error {
 		return k8s.Get(t.Context(), client.ObjectKey{Namespace: src.ns, Name: "b.encryption-config"}, keys)
 	})
@@ -1198,35 +1203,14 @@ func TestTheCopyFollowsTheSourcesEtcdNotItsClass(t *testing.T) {
 
 func runBackupReconciler(t *testing.T, s *source) client.Reader {
 	t.Helper()
-	options, err := operator.Cache(false, operator.DiscoveryConfig{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	options.DefaultNamespaces = map[string]cache.Config{s.ns: {}}
-	mgr, err := ctrl.NewManager(asOperator, ctrl.Options{
-		Scheme:     k8s.Scheme(),
-		Metrics:    metricsserver.Options{BindAddress: "0"},
-		Cache:      options,
-		Controller: config.Controller{SkipNameValidation: new(true)},
+	var reader client.Reader
+	runIn(t, s.ns, func(mgr ctrl.Manager) error {
+		reader = mgr.GetClient()
+		r := s.reconciler(mgr.GetClient())
+		r.Reader = readsJobsIn{Reader: mgr.GetAPIReader(), ns: s.ns}
+		return r.SetupWithManager(mgr, 1)
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := s.reconciler(mgr.GetClient())
-	r.Reader = readsJobsIn{Reader: mgr.GetAPIReader(), ns: s.ns}
-	if err := r.SetupWithManager(mgr, 1); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	stopped := make(chan error, 1)
-	go func() { stopped <- mgr.Start(ctx) }()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-stopped; err != nil {
-			t.Error(err)
-		}
-	})
-	return mgr.GetClient()
+	return reader
 }
 
 func awaitBackup(t *testing.T, ns, name string, check func(*lodiav1alpha1.Backup) error) *lodiav1alpha1.Backup {

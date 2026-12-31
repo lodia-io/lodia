@@ -147,6 +147,7 @@ func reads(cp *lodiav1alpha1.ControlPlane, endpoint lodiav1alpha1.EndpointStatus
 		c.Status.Conditions = append(c.Status.Conditions, metav1.Condition{Type: own.Type, Status: own.Status, LastTransitionTime: own.LastTransitionTime})
 	}
 	c.Status.Restore, c.Status.Encryption = cp.Status.Restore, cp.Status.Encryption
+	c.Status.Encryption.Complete = ""
 	return c
 }
 

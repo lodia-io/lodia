@@ -41,7 +41,7 @@ func (w *Watch) Shown(all bool, now time.Time) {
 }
 
 // Due is when the next look has to begin.
-// The first is made at once, and tells of nothing but a missing key.
+// The first is made at once, and tells only whether a key is missing.
 // The next one comes after the five minutes, for before them a server with the file of before can write one more Secret behind the look.
 func (w Watch) Due(missing bool) time.Time {
 	if w.Looked.IsZero() {
@@ -74,10 +74,10 @@ func (w Watch) Found(status lodiav1alpha1.EncryptionStatus, version, missing str
 	case missing != "":
 		return lodiav1alpha1.EncryptionStatus{MissingKey: missing}
 	case w.Settled && all:
-		return lodiav1alpha1.EncryptionStatus{Loaded: version, Rewritten: version}
+		return lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, Rewritten: version}
 	case w.Settled:
-		return lodiav1alpha1.EncryptionStatus{Loaded: version, WaitsFor: status.WaitsFor}
+		return lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: status.WaitsFor}
 	}
-	status.MissingKey = ""
+	status.Complete, status.MissingKey = version, ""
 	return status
 }

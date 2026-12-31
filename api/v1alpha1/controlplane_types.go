@@ -1218,7 +1218,13 @@ const (
 
 // EncryptionStatus is what Lodia found of the file of encryption keys on the API servers, and of the keys in etcd, at which it looks once a day.
 type EncryptionStatus struct {
-	// loaded is the resourceVersion of Secret <ControlPlane>-encryption-config whose file every API server has loaded, and which lacks no key that a Secret in etcd needs.
+	// complete is the resourceVersion of Secret <ControlPlane>-encryption-config whose file lacks no key that a Secret in etcd needs; a Backup copies the keys of no other version.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	Complete string `json:"complete,omitempty"`
+
+	// loaded is the resourceVersion of that Secret whose complete file every API server has loaded.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=64

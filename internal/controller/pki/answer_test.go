@@ -144,6 +144,12 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 			applyStatusAs(t, cp, "test/another", status)
 		}
 	}
+	encryption := func(found map[string]any) func(*testing.T, *lodiav1alpha1.ControlPlane) {
+		return func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			t.Helper()
+			applyStatusAs(t, cp, "test/encryption", map[string]any{"encryption": found})
+		}
+	}
 	component := func(name string, fields map[string]any) func(*testing.T, *lodiav1alpha1.ControlPlane) {
 		return func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			t.Helper()
@@ -251,6 +257,8 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 		{"the scheduler", ofPlain, status(map[string]any{"components": map[string]any{"scheduler": map[string]any{"desiredReplicas": 1, "readyReplicas": 1, "restartTime": "2026-01-01T00:00:00Z"}}}), false},
 		{"the hold of the controller manager", ofPlain, held("three nodes are silent"), true},
 		{"what that hold says", ofPlain, held("four nodes are silent"), false},
+		{"the file of encryption keys that the API servers have", ofPlain, encryption(map[string]any{"loaded": "1"}), true},
+		{"the file of encryption keys that a Backup may copy", ofPlain, encryption(map[string]any{"loaded": "1", "complete": "1"}), false},
 		{"a label of the ControlPlane", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			fresh := freshControlPlane(t, cp)
 			fresh.Labels = map[string]string{"example.com/team": "a"}
