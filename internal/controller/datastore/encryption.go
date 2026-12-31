@@ -52,11 +52,12 @@ const (
 	staleAtMost = 10_000
 
 	encryptionAgain = 10 * time.Second
-	// rewriteTime and refusalsAtMost end a pass, and the next one goes on after rests times as long, so that a tenant whose webhook hangs leaves its turn to others.
+	// rests times as long as a pass took the next one waits, so that a tenant whose API server, webhook or etcd hangs leaves the worker to others.
+	rests = 5
+	// rewriteTime and refusalsAtMost end a pass.
 	rewriteTime    = time.Minute
 	refusalsAtMost = 10
 	refusedAgain   = time.Minute
-	rests          = 5
 	// rewriteTimeout is longer than the thirty seconds that kube-apiserver waits for a webhook at most, so that its answer names the webhook
 	// (k8s.io/api@v0.37.4 admissionregistration/v1/types.go#L904-L910).
 	rewriteTimeout = 40 * time.Second
@@ -196,10 +197,11 @@ func (r *EncryptionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}); err != nil {
 		return ctrl.Result{}, err
 	}
-	if answers(cp) && s.status.Rewritten != s.version {
-		return ctrl.Result{RequeueAfter: max(encryptionAgain, rests*r.Clock.Since(began))}, nil
+	again := max(encryptionAgain, rests*r.Clock.Since(began))
+	if !answers(cp) || s.status.Rewritten == s.version {
+		again = max(again, s.watch.Due(s.status.MissingKey != "").Sub(r.Clock.Now()))
 	}
-	return ctrl.Result{RequeueAfter: max(encryptionAgain, s.watch.Due(s.status.MissingKey != "").Sub(r.Clock.Now()))}, nil
+	return ctrl.Result{RequeueAfter: again}, nil
 }
 
 // answers says whether the tenant's API can be asked. The look goes on without it, since no API server starts while the file lacks a key.

@@ -165,14 +165,18 @@ func TestALookThatBeganBeforeTheFiveMinutesWereOverDoesNotCount(t *testing.T) {
 	}
 }
 
-func TestALookOfTheDayThatFailsIsMadeAgain(t *testing.T) {
+func TestALookOfTheDayThatFailsIsMadeAgainAfterARestThatLeavesTheWorkerToOthers(t *testing.T) {
 	t.Parallel()
 	e := encrypted(t, "daily", testetcd.Config{}, encryptionFile(t, "key-1"))
 	settled := e.passes(t, 6*time.Minute)
-	e.r.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) { return nil, errors.New("no etcd") }
+	const hangs = 10 * time.Second
+	e.r.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
+		e.clock.Step(hangs)
+		return nil, errors.New("no etcd")
+	}
 	e.clock.Step(24 * time.Hour)
-	if status, after := e.pass(t); status != settled || after != 10*time.Second {
-		t.Errorf("after a look of the day that failed the status is %+v and the next pass in %s, want %+v and 10s", status, after, settled)
+	if status, after := e.pass(t); status != settled || after < 3*hangs || after > time.Minute {
+		t.Errorf("after a look of the day that failed in %s the status is %+v and the next pass in %s, want %+v and one within a minute that leaves the worker to others", hangs, status, after, settled)
 	}
 }
 
