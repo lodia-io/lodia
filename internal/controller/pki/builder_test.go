@@ -15,6 +15,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -177,6 +178,12 @@ func TestASecretPutBackWithItsControllerIsTakenUp(t *testing.T) {
 				restored(t, cp, b)
 			}
 			settled(t, cp)
+			volume := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd-dev-etcd-0", Namespace: cp.Namespace, Labels: map[string]string{lodiav1alpha1.ControlPlaneUIDLabel: string(cp.UID)}}}
+			volume.Spec.AccessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
+			volume.Spec.Resources.Requests = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}
+			if err := k8s.Create(t.Context(), volume); err != nil {
+				t.Fatal(err)
+			}
 			key := secretOf(t, cp, "dev-cakey-cluster")
 			deleteSecrets(t, cp, "dev-cakey-cluster", "dev-ca-bundle")
 			waitForCertificates(t, cp, lodiav1alpha1.ReasonCAMissing)

@@ -888,7 +888,7 @@ func TestANewLeaderKeepsARefusalThatItHasNotTriedAndNoReleasePassesOverIt(t *tes
 	}
 }
 
-func ranOnStoreOf(t *testing.T, credentials *corev1.Secret) *lodiav1alpha1.ControlPlane {
+func onStoreOf(t *testing.T, credentials *corev1.Secret) (*lodiav1alpha1.ControlPlane, *lodiav1alpha1.DatastoreClass) {
 	t.Helper()
 	class := &lodiav1alpha1.DatastoreClass{
 		ObjectMeta: metav1.ObjectMeta{Name: credentials.Name},
@@ -904,7 +904,13 @@ func ranOnStoreOf(t *testing.T, credentials *corev1.Secret) *lodiav1alpha1.Contr
 			t.Fatal(err)
 		}
 	}
-	return ranOn(t, controlPlane(t, func(spec *lodiav1alpha1.ControlPlaneSpec) { spec.DatastoreClassName = class.Name }), class)
+	return controlPlane(t, func(spec *lodiav1alpha1.ControlPlaneSpec) { spec.DatastoreClassName = class.Name }), class
+}
+
+func ranOnStoreOf(t *testing.T, credentials *corev1.Secret) *lodiav1alpha1.ControlPlane {
+	t.Helper()
+	cp, class := onStoreOf(t, credentials)
+	return ranOn(t, cp, class)
 }
 
 func TestADeploymentDeletedOnAHeldTenantIsMadeAgainAndBringsNoReleaseOutsideTheWindow(t *testing.T) {

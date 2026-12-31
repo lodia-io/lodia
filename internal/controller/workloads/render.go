@@ -71,6 +71,7 @@ const (
 	etcdGone = 10 * time.Second
 
 	restartHashAnnotation = "lodia.io/restart-hash"
+	etcdCATimeAnnotation  = "lodia.io/etcd-ca-time"
 	signerSocket          = "/run/signer/signer.sock"
 	konnectivitySocket    = "/run/konnectivity/konnectivity-server.socket"
 	waitVolume            = "lodia-exec"
@@ -106,12 +107,15 @@ func messagePolicy(container string) corev1.TerminationMessagePolicy {
 
 // restartsFor are PKI's Secrets for whose lodia.io/restart-time a component restarts
 // (docs/decisions/trust-ends-with-a-restart.md).
-// It reads them only when it starts, but for the client CA bundle and the API server's certificate, and reloads the others.
+// It reads them only when it starts, but for its certificate and the CAs of its clients, whose old connections end with it, and reloads the others.
 // The certificate restarts it where a cluster CA without a link signs it: a connection that stands would hide from its client that the next one is refused.
-func restartsFor(images versions.Images) map[string][]lodiav1alpha1.Secret {
+func restartsFor(images versions.Images, gateway bool) map[string][]lodiav1alpha1.Secret {
 	out := map[string][]lodiav1alpha1.Secret{
-		apiServer:         {lodiav1alpha1.ClientCASecret, lodiav1alpha1.EtcdCASecret, lodiav1alpha1.APIServerServingSecret},
+		apiServer:         {lodiav1alpha1.ClientCASecret, lodiav1alpha1.FrontProxyCASecret, lodiav1alpha1.EtcdCASecret, lodiav1alpha1.APIServerServingSecret},
 		controllerManager: {lodiav1alpha1.CABundleSecret},
+	}
+	if gateway {
+		out[apiServer] = append(out[apiServer], lodiav1alpha1.TunnelCASecret)
 	}
 	// @todo: goes once every konnectivity-server that a tenant can run reloads its certificate (todo.md).
 	if !images.KonnectivityReloads() {
@@ -423,7 +427,9 @@ type rendering struct {
 	// restarts are by component the time of the etcd member's restore that it restarts for, and restartTimes that of its Secrets.
 	restarts     map[string]string
 	restartTimes map[string]time.Time
-	defaults     map[string]lodiav1alpha1.Resources
+	// etcdCATime is the time of <cp>-etcd-ca itself, also where that goes back with a copy: an API server waits until it has a file of it or a later one.
+	etcdCATime time.Time
+	defaults   map[string]lodiav1alpha1.Resources
 	// issuers begin with the one that signs.
 	issuers []string
 	// held keeps the controller manager at 0 replicas until a restore is released.
@@ -637,12 +643,17 @@ func (r rendering) apiServer() *appsv1.Deployment {
 	if name := admissionConfig(cp); name != "" {
 		volumes = append(volumes, configMapVolume("admission-config", cp.Name+"-"+name))
 	}
-	return r.deployment(apiServer, replicas, r.waitingFirst(corev1.PodSpec{
+	d := r.deployment(apiServer, replicas, r.waitingFirst(corev1.PodSpec{
 		InitContainers:                sidecars,
 		Containers:                    []corev1.Container{container},
 		Volumes:                       volumes,
 		TerminationGracePeriodSeconds: new(int64((shutdownDelay + requestTimeout + konnectivityGrace + 5*time.Second) / time.Second)),
 	}, "wait-etcd"))
+	// By an annotation, since a held tenant gets no other change of its pods (repairs).
+	d.Spec.Template.Annotations[etcdCATimeAnnotation] = annotated(metav1.NewTime(r.etcdCATime))
+	api := &d.Spec.Template.Spec.Containers[0]
+	api.Env = append(api.Env, corev1.EnvVar{Name: contract.EtcdCATimeEnv, ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['" + etcdCATimeAnnotation + "']"}}})
+	return d
 }
 
 func (r rendering) gate() corev1.Container {

@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,6 +32,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/utils/clock"
+	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
@@ -384,8 +386,8 @@ func TestAMovedEndpointReissuesExactlyWhatNamesIt(t *testing.T) {
 
 func TestLeavesRenewAtTwoThirdsOfTheirLifetime(t *testing.T) {
 	t.Parallel()
-	const lifetime = 9 * time.Second
-	r := newReconciler(lifetime)
+	const lifetime = time.Hour
+	r, clock := hourlyReconciler()
 	cp := controlPlane(t, "pki-renewal")
 	publishEndpoint(t, cp)
 	result := reconcile(t, r, cp)
@@ -398,10 +400,10 @@ func TestLeavesRenewAtTwoThirdsOfTheirLifetime(t *testing.T) {
 	if due := certs.RenewalTime(serving.Cert); due.Sub(issued) < lifetime/2 || due.Sub(issued) > lifetime*3/4 {
 		t.Errorf("renewal %s after issuance for a lifetime of %s", due.Sub(issued), lifetime)
 	}
-	time.Sleep(time.Until(certs.RenewalTime(serving.Cert)) + 500*time.Millisecond)
+	clock.SetTime(certs.RenewalTime(serving.Cert).Add(time.Second))
 
 	reconcile(t, r, cp)
-	backdate(t, cp, time.Second)
+	backdate(t, cp, time.Hour)
 	reconcile(t, r, cp)
 	after := secretsOf(t, cp)
 	for name, s := range after {
@@ -446,76 +448,6 @@ func TestLeavesRenewAtTwoThirdsOfTheirLifetime(t *testing.T) {
 		bundle, _ := certs.ParseCerts(got)
 		t.Errorf("the client CA bundle holds %v, want the client CA, the new signer and request CA and the old ones", subjects(bundle))
 	}
-}
-
-func TestEtcdCertificatesRenewAsGenerations(t *testing.T) {
-	t.Parallel()
-	const lifetime = 9 * time.Second
-	r := newReconciler(lifetime)
-	cp := controlPlane(t, "pki-etcd")
-	reconcile(t, r, cp)
-	expectGenerations(t, cp, 1)
-	server := parseTLS(t, secretsOf(t, cp)["dev-etcd-server-1"])
-	time.Sleep(time.Until(certs.RenewalTime(server.Cert)) + 500*time.Millisecond)
-
-	reconcile(t, r, cp)
-	backdate(t, cp, time.Second)
-	reconcile(t, r, cp)
-	expectGenerations(t, cp, 1, 2)
-	server = parseTLS(t, secretsOf(t, cp)["dev-etcd-server-2"])
-	time.Sleep(time.Until(certs.RenewalTime(server.Cert)) + 500*time.Millisecond)
-
-	reconcile(t, r, cp)
-	expectGenerations(t, cp, 2, 3)
-}
-
-func TestAnIncompleteEtcdGenerationIsReplacedNotRepaired(t *testing.T) {
-	ctx := t.Context()
-	r := newReconciler(time.Hour)
-	cp := controlPlane(t, "pki-etcd-incomplete")
-	reconcile(t, r, cp)
-	expectGenerations(t, cp, 1)
-
-	held := secretsOf(t, cp)["dev-etcd-server-1"]
-	held.Finalizers = append(held.Finalizers, "druid.gardener.cloud/etcd-druid")
-	if err := k8s.Update(ctx, held); err != nil {
-		t.Fatal(err)
-	}
-	if err := k8s.Delete(ctx, held); err != nil {
-		t.Fatal(err)
-	}
-	held = secretsOf(t, cp)["dev-etcd-server-1"]
-	if held == nil || held.DeletionTimestamp == nil {
-		t.Fatal("the finalizer did not hold the member")
-	}
-	reconcile(t, r, cp)
-	secrets := secretsOf(t, cp)
-	terminating := secrets["dev-etcd-server-1"]
-	if terminating == nil || terminating.ResourceVersion != held.ResourceVersion {
-		t.Fatal("the member being deleted was touched instead of leaving generation 1 behind")
-	}
-	for _, role := range []string{"ca", "server", "client", "peer", "backup-restore"} {
-		if secrets["dev-etcd-"+role+"-2"] == nil {
-			t.Errorf("generation 2 lacks %s", role)
-		}
-		if role != "server" && secrets["dev-etcd-"+role+"-1"] != nil {
-			t.Errorf("the incomplete generation 1 still holds %s", role)
-		}
-	}
-	terminating.Finalizers = nil
-	if err := k8s.Update(ctx, terminating); err != nil {
-		t.Fatal(err)
-	}
-	expectGenerations(t, cp, 2)
-
-	if err := k8s.Delete(ctx, secrets["dev-etcd-client-2"]); err != nil {
-		t.Fatal(err)
-	}
-	reconcile(t, r, cp)
-	if secretsOf(t, cp)["dev-etcd-client-2"] != nil {
-		t.Error("the missing member of generation 2 was re-issued in place")
-	}
-	expectGenerations(t, cp, 3)
 }
 
 func TestALostCAIsNeverReplaced(t *testing.T) {
@@ -689,7 +621,25 @@ func answer(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane, seen pki.
 
 func run(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) *pki.Answered {
 	t.Helper()
-	return answer(t, r, cp, pki.Seen{Secrets: labelledSecrets(t, cp)}, &pki.Memory{})
+	return answer(t, r, cp, seenOf(t, cp), &pki.Memory{})
+}
+
+func seenOf(t *testing.T, cp *lodiav1alpha1.ControlPlane) pki.Seen {
+	t.Helper()
+	secrets := labelledSecrets(t, cp)
+	etcd, there := etcds.Load(cp.Namespace)
+	members, _ := etcd.(contract.EtcdMembers)
+	there = there || slices.ContainsFunc(secrets, func(s metav1.PartialObjectMetadata) bool {
+		return etcdGeneration(s.Name) > 0 && metav1.IsControlledBy(&s, cp)
+	})
+	return pki.Seen{Secrets: secrets, NoEtcdYet: !there, Etcd: members}
+}
+
+var etcds sync.Map
+
+func etcdRuns(t *testing.T, cp *lodiav1alpha1.ControlPlane, members contract.EtcdMembers) {
+	t.Helper()
+	etcds.Store(cp.Namespace, members)
 }
 
 func labelledSecrets(t *testing.T, cp *lodiav1alpha1.ControlPlane) []metav1.PartialObjectMetadata {
@@ -773,7 +723,7 @@ func expectGenerations(t *testing.T, cp *lodiav1alpha1.ControlPlane, want ...int
 }
 
 func etcdGeneration(name string) int {
-	_, g, _ := contract.ParseEtcdCertificateSecretName("dev", name)
+	g, _ := contract.ParseEtcdCertificateSecretName("dev", name)
 	return g
 }
 
@@ -800,7 +750,7 @@ func secretTable(cp string) []secretRow {
 		{cp + "-apiserver-kubelet-client", corev1.SecretTypeTLS, tls, false},
 		{cp + "-front-proxy-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey}, false},
 		{cp + "-front-proxy-client", corev1.SecretTypeTLS, tls, false},
-		{cp + "-etcd-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey}, false},
+		{cp + "-etcd-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey, contract.RestartTimeKey}, false},
 		{cp + "-apiserver-etcd-client", corev1.SecretTypeTLS, tls, false},
 		{cp + "-konnectivity-server", corev1.SecretTypeTLS, tls, false},
 		{cp + "-konnectivity-kubeconfig", corev1.SecretTypeOpaque, files, false},
@@ -823,6 +773,12 @@ func immutable(s *corev1.Secret) bool {
 
 func newReconciler(leafLifetime time.Duration) *pki.Part {
 	return &pki.Part{Client: controller, Reader: apiReader, LeafLifetime: leafLifetime, CALifetime: 24 * time.Hour, Clock: clock.RealClock{}}
+}
+
+func hourlyReconciler() (*pki.Part, *clocktesting.FakePassiveClock) {
+	r, clock := newReconciler(time.Hour), clocktesting.NewFakePassiveClock(time.Now())
+	r.Clock, r.SignerPropagation = clock, time.Hour
+	return r, clock
 }
 
 func controlPlane(t *testing.T, namespace string, change ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane {

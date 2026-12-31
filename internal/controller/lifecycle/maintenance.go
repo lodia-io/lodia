@@ -16,6 +16,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/versions"
@@ -295,8 +296,7 @@ func (f facts) atOnce(c change) bool {
 
 // aloneWithoutBucket says that a restart may stop etcd: one member alone starts only while its bucket answers (docs/decisions/etcd-druid-assumptions.md).
 func (f facts) aloneWithoutBucket() bool {
-	backup := meta.FindStatusCondition(f.cp.Status.Conditions, lodiav1alpha1.ConditionBackupReady)
-	return ptr.Deref(f.rollouts[Etcd].Count.DesiredReplicas, 0) == 1 && backup != nil && backup.Reason == lodiav1alpha1.ReasonBackupFailed
+	return ptr.Deref(f.rollouts[Etcd].Count.DesiredReplicas, 0) == 1 && contract.BucketFails(f.cp)
 }
 
 // endpointMoved says whether status.endpoint is another than the one that the API server or the tenant is rendered for.

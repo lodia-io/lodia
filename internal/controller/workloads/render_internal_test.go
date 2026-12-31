@@ -122,8 +122,9 @@ func TestTheRenderIsPinned(t *testing.T) {
 				apiServer:         time.Date(2026, 11, 26, 11, 0, 0, 0, time.UTC),
 				controllerManager: time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC),
 			},
-			defaults: chartDefaults(t),
-			issuers:  []string{defaultURL},
+			etcdCATime: time.Date(2026, 11, 26, 9, 0, 0, 0, time.UTC),
+			defaults:   chartDefaults(t),
+			issuers:    []string{defaultURL},
 		}).deployments() {
 			objects = append(objects, d)
 		}
@@ -218,7 +219,10 @@ func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing
 				t.Errorf("%s's %s has no memory limit", d.Name, c.Name)
 			}
 			want := []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: strconv.FormatInt(limit.Value()/10*9, 10)}}
-			if !slices.Equal(c.Env, want) {
+			if c.Name == apiServer {
+				want = append(want, corev1.EnvVar{Name: "ETCD_CA_TIME", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['lodia.io/etcd-ca-time']"}}})
+			}
+			if !equality.Semantic.DeepEqual(c.Env, want) {
 				t.Errorf("%s's %s runs with %v, want %v", d.Name, c.Name, c.Env, want)
 			}
 		}
@@ -386,7 +390,7 @@ func TestKonnectivityServerEitherReloadsItsCertificateOrRestartsForIt(t *testing
 				t.Errorf("%s pinned to %q runs %s with %s: %t, want %t", minor, pin, server.Image, flag, told, want)
 			}
 			issued := time.Date(2026, 11, 26, 11, 0, 0, 0, time.UTC)
-			renewed := map[lodiav1alpha1.Secret]time.Time{lodiav1alpha1.ClientCASecret: issued, lodiav1alpha1.EtcdCASecret: issued, lodiav1alpha1.CABundleSecret: issued, lodiav1alpha1.APIServerServingSecret: issued, lodiav1alpha1.KonnectivityServerSecret: issued.Add(time.Hour)}
+			renewed := map[lodiav1alpha1.Secret]time.Time{lodiav1alpha1.ClientCASecret: issued, lodiav1alpha1.FrontProxyCASecret: issued, lodiav1alpha1.EtcdCASecret: issued, lodiav1alpha1.CABundleSecret: issued, lodiav1alpha1.APIServerServingSecret: issued, lodiav1alpha1.KonnectivityServerSecret: issued.Add(time.Hour)}
 			in := &inputs{images: images, certificates: &pki.Answer{RestartTimes: renewed}}
 			if rolls := in.restartTimes()[apiServer].After(issued); rolls == want {
 				t.Errorf("a renewal of its certificate rolls the API server of %s pinned to %q: %t", minor, pin, rolls)
@@ -410,7 +414,7 @@ func TestACertificateOfAClusterCAWithoutALinkRestartsTheAPIServerAndTheScheduler
 			want[scheduler] = stamped
 		}
 		in := &inputs{images: images, certificates: &pki.Answer{RestartTimes: map[lodiav1alpha1.Secret]time.Time{
-			lodiav1alpha1.ClientCASecret: issued, lodiav1alpha1.EtcdCASecret: issued, lodiav1alpha1.CABundleSecret: issued,
+			lodiav1alpha1.ClientCASecret: issued, lodiav1alpha1.FrontProxyCASecret: issued, lodiav1alpha1.EtcdCASecret: issued, lodiav1alpha1.CABundleSecret: issued,
 			lodiav1alpha1.KonnectivityServerSecret: issued, lodiav1alpha1.APIServerServingSecret: stamped,
 		}}}
 		got := in.restartTimes()
@@ -418,6 +422,24 @@ func TestACertificateOfAClusterCAWithoutALinkRestartsTheAPIServerAndTheScheduler
 			if !got[component].Equal(at) {
 				t.Errorf("the %s of %s restarts for %s, want %s", component, minor, got[component], at)
 			}
+		}
+	}
+}
+
+func TestTheTunnelsBundleRestartsTheAPIServerBehindAGatewayAlone(t *testing.T) {
+	issued := time.Date(2026, 12, 29, 11, 0, 0, 0, time.UTC)
+	for _, gateway := range []bool{false, true} {
+		times := map[lodiav1alpha1.Secret]time.Time{
+			lodiav1alpha1.ClientCASecret: issued, lodiav1alpha1.FrontProxyCASecret: issued, lodiav1alpha1.EtcdCASecret: issued, lodiav1alpha1.CABundleSecret: issued,
+			lodiav1alpha1.KonnectivityServerSecret: issued, lodiav1alpha1.APIServerServingSecret: issued,
+		}
+		in := &inputs{gateway: gateway, certificates: &pki.Answer{RestartTimes: times}}
+		if rendered := in.issued(); rendered == gateway {
+			t.Errorf("without the tunnel's bundle a tenant with a Gateway %t is rendered: %t", gateway, rendered)
+		}
+		times[lodiav1alpha1.TunnelCASecret] = issued.Add(time.Hour)
+		if restarts := in.restartTimes()[apiServer].After(issued); restarts != gateway {
+			t.Errorf("a new time of the tunnel's bundle restarts the API server of a tenant with a Gateway %t: %t", gateway, restarts)
 		}
 	}
 }

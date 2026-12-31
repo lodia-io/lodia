@@ -9,7 +9,7 @@ const (
 	// Every controller writes it on its objects; the operator's cache holds only labelled objects, and a platform's log collector routes the tenant's containers by it with ComponentLabel and the pod's namespace.
 	ControlPlaneLabel = "lodia.io/control-plane"
 
-	// ManagedByLabel: ManagedBy marks every object Lodia creates inside a tenant cluster, not kube-apiserver's kube-system/extension-apiserver-authentication, of which Tenant writes one key.
+	// ManagedByLabel: ManagedBy marks every object Lodia creates inside a tenant cluster, not kube-apiserver's kube-system/extension-apiserver-authentication, of which Tenant writes two keys.
 	ManagedByLabel = "app.kubernetes.io/managed-by"
 	ManagedBy      = "lodia"
 

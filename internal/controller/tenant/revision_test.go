@@ -880,6 +880,17 @@ func TestARenewalReachesAHeldTenant(t *testing.T) {
 	}
 }
 
+func TestAHeldTenantThatRefusesARenewalSaysSo(t *testing.T) {
+	cp, admin := gatewayTenant(t, "tenant-held-delivery-refused")
+	applied(t, cp)
+	pause(t, cp)
+	setAPIServerReady(t, cp)
+	setTarget(t, cp, version, previous)
+	refuseIn(t, admin, "secrets", &corev1.Secret{}, "kube-system", clientSecret)
+	renew(t, cp, "refused under a hold")
+	expectHeldRefusal(t, cp, "Secret kube-system/"+clientSecret)
+}
+
 func TestAHeldPassTriesARefusedUpdateUntilItsCauseIsGone(t *testing.T) {
 	refused, tried := refusedConfigMap("kube-proxy"), triedConfigMap("kube-proxy")
 	cp, admin := heldTenant(t, "tenant-held-tries")

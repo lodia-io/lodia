@@ -11,8 +11,8 @@ To try Lodia on one machine, [start on kind](../getting-started.md) instead.
 - **Kubernetes 1.35 or newer**, with its default feature gates, and nothing in it but [what serves your clusters](../concepts/security.md#what-you-have-to-do).
   Lodia can read [every Secret](../concepts/security.md) there.
   One Lodia looks after the whole cluster.
-  From 1.37 on, a change restarts the members of an etcd strictly one at a time.
-  On an older one it can restart one while another is away, and that cluster's API stops, unless the feature gate `MaxUnavailableStatefulSet` is on.
+  From 1.37 on, a change of etcd restarts no member that serves while another one is away, and [may then not end by itself](../operate/troubleshooting.md#etcds-first-member-is-made-again-and-again).
+  On an older one it can, and that cluster's API stops, unless the feature gate `MaxUnavailableStatefulSet` is on.
 - **Secrets encrypted at rest.**
   The keys of all your clusters are Secrets, so turn this on before the first one.
   EKS and GKE encrypt them, on AKS turn on KMS data encryption, and on a cluster of your own [configure it](https://kubernetes.io/docs/tasks/administer-cluster/encrypt-data/).

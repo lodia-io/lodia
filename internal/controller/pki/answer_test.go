@@ -39,7 +39,9 @@ func remembering(cp *lodiav1alpha1.ControlPlane) *remembered {
 
 func (k *remembered) pass(t *testing.T) *pki.Answered {
 	t.Helper()
-	return answer(t, k.r, freshControlPlane(t, k.cp), pki.Seen{Secrets: labelledSecrets(t, k.cp), NoEtcdYet: k.noEtcd}, &k.memory)
+	seen := seenOf(t, k.cp)
+	seen.NoEtcdYet = seen.NoEtcdYet || k.noEtcd
+	return answer(t, k.r, freshControlPlane(t, k.cp), seen, &k.memory)
 }
 
 func (k *remembered) settle(t *testing.T) int {
@@ -163,6 +165,12 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 			}
 		}
 	}
+	members := func(members contract.EtcdMembers) func(*testing.T, *lodiav1alpha1.ControlPlane) {
+		return func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			t.Helper()
+			etcdRuns(t, cp, members)
+		}
+	}
 	var own *lodiav1alpha1.CredentialRotation
 	ofPlain, ofRestored := remembering(plain), remembering(restoredTenant)
 	for _, c := range []struct {
@@ -191,6 +199,15 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 		}, true},
 		{"the time that the tenant trusts the client CAs from", ofPlain, reportTrustLost, true},
 		{"the time that the tenant has the cluster CAs from", ofPlain, reportClusterCATaken, true},
+		{"the tunnel's client certificate that the nodes have", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			reportTunnelClient(t, cp, strings.Repeat("0", 64), time.Now())
+		}, true},
+		{"since when they have it", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			reportTunnelClient(t, cp, strings.Repeat("0", 64), time.Now().Add(time.Minute))
+		}, true},
+		{"the generation that the Etcd names", ofPlain, members(contract.EtcdMembers{Generation: 1}), true},
+		{"whether every member runs it", ofPlain, members(contract.EtcdMembers{Generation: 1, Ready: true}), true},
+		{"whether a member that stops would start again", ofPlain, members(contract.EtcdMembers{Generation: 1, Ready: true, Stranded: true}), true},
 		{"whether there has been an Etcd", ofPlain, func(*testing.T, *lodiav1alpha1.ControlPlane) { ofPlain.noEtcd = true }, true},
 		{"the version that the API server runs", ofPlain, component("apiServer", map[string]any{"version": "v1.38.1"}), true},
 		{"the time that the API server restarted for", ofPlain, component("apiServer", map[string]any{"version": "v1.38.1", "restartTime": "2026-01-01T00:00:00Z"}), true},
@@ -626,6 +643,7 @@ func TestTheAnswerNamesTheNewestWholeGenerationOfItsOwn(t *testing.T) {
 		}
 	}
 	expect("one whole generation", 1, false)
+	etcdRuns(t, cp, contract.EtcdMembers{Generation: 1, Ready: true})
 	clock.SetTime(certs.RenewalTime(parseTLS(t, secretOf(t, cp, "dev-etcd-server-1")).Cert))
 	r.Client = refusingNewPeers{controller}
 	expect("a second one without its peers' certificate", 1, true)
@@ -635,22 +653,26 @@ func TestTheAnswerNamesTheNewestWholeGenerationOfItsOwn(t *testing.T) {
 	r.Client = controller
 	expect("a third one, whole", 3, false)
 
-	updateSecret(t, cp, "dev-etcd-client-3", func(s *corev1.Secret) { s.Finalizers = []string{"example.com/held"} })
-	deleteSecrets(t, cp, "dev-etcd-client-3")
-	r.Client = refusingNewPeers{controller}
-	expect("the third one with a Secret that is being deleted", 1, true)
-	r.Client = controller
-	expect("a fifth one, whole", 5, false)
-
-	for name, s := range secretsOf(t, cp) {
-		if etcdGeneration(name) == 5 {
-			s.OwnerReferences = []metav1.OwnerReference{{APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: "ControlPlane", Name: cp.Name, UID: "11111111-2222-3333-4444-555555555555", Controller: new(true)}}
-			if err := k8s.Update(t.Context(), s); err != nil {
-				t.Fatal(err)
-			}
+	third := func(change func(*corev1.Secret)) {
+		t.Helper()
+		for _, role := range []string{"ca", "server", "client", "peer", "backup-restore"} {
+			updateSecret(t, cp, "dev-etcd-"+role+"-3", change)
 		}
 	}
-	expect("the fifth one a predecessor's", 1, false)
+	third(func(s *corev1.Secret) { s.OwnerReferences[0].UID = "11111111-2222-3333-4444-555555555555" })
+	expect("the third one a predecessor's", 1, false)
+	third(func(s *corev1.Secret) { s.OwnerReferences[0].UID = cp.UID })
+	etcdRuns(t, cp, contract.EtcdMembers{Generation: 3})
+	expect("the third one its own again", 3, false)
+
+	updateSecret(t, cp, "dev-etcd-client-3", func(s *corev1.Secret) { s.Finalizers = []string{"example.com/held"} })
+	deleteSecrets(t, cp, "dev-etcd-client-3")
+	expect("the third one with a Secret that is being deleted", 1, false)
+	etcdRuns(t, cp, contract.EtcdMembers{Generation: 3, Ready: true})
+	r.Client = refusingNewPeers{controller}
+	expect("a fourth one without its peers' certificate", 1, true)
+	r.Client = controller
+	expect("a fifth one, whole", 5, false)
 }
 
 func TestTheAnswerIsOfTheSecretsThatTheRunLeaves(t *testing.T) {

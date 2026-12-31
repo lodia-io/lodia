@@ -2417,13 +2417,31 @@ spec:
                     minLength: 1
                     type: string
                   trustTime:
-                    description: trustTime is the lodia.io/restart-time of the client
-                      CA bundle that the tenant's own copy of the client CAs, client-ca-file
-                      of kube-system/extension-apiserver-authentication, follows;
-                      a CredentialRotation of the client CA or of the request CA ends
-                      with it.
+                    description: |-
+                      trustTime is the later lodia.io/restart-time of the two bundles that kube-system/extension-apiserver-authentication in the tenant holds, that of the client CAs in client-ca-file and that of the front proxy's CA in requestheader-client-ca-file.
+                      Extension API servers learn from it whose certificates to accept; a CredentialRotation of the client CA, the request CA or the internal CAs ends with it.
                     format: date-time
                     type: string
+                  tunnelClient:
+                    description: |-
+                      tunnelClient is the client certificate of the in-cluster tunnel that the nodes have, from Secret kube-system/apiserver-proxy-client in the tenant; absent without endpoint.gateway.
+                      In a CredentialRotation of the internal CAs the old tunnel CA leaves five minutes after the nodes have a certificate of the new one.
+                    properties:
+                      hash:
+                        description: hash is the SHA-256 of tls.crt of Secret <cp>-tunnel-client,
+                          in hexadecimal.
+                        maxLength: 64
+                        minLength: 64
+                        type: string
+                      since:
+                        description: since is when Lodia found the certificate in
+                          the tenant's Secret for the first time.
+                        format: date-time
+                        type: string
+                    required:
+                    - hash
+                    - since
+                    type: object
                   version:
                     description: version is the Kubernetes version of that render.
                     maxLength: 16

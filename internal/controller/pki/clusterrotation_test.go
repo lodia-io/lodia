@@ -539,6 +539,22 @@ func TestAClusterCALostUntilTheServingCertificateHasEndedCutsOffAtOnce(t *testin
 	expectCAMissing(t, cp, clusterCALost+"at once, since dev-apiserver-serving is lost or has ended, too"+seeRunbook)
 }
 
+func TestALostClusterCAIsReplacedOnceTheRefusedWriteOfTheNewOneGoesThrough(t *testing.T) {
+	cp, r, clock := clusterTenant(t, "cluster-replacement-refused")
+	loseClusterKey(t, r, clock, cp, "not replaced within 30 days")
+	o := newRotation(t, cp, "replaces", 0, ofClusterCA)
+	r.Client = failingApply{Client: controller, secret: "dev-cakey-cluster"}
+	reconcileFails(t, r, cp)
+	reconcileFails(t, r, cp)
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
+	r.Client = controller
+	reconcileOnce(t, r, cp)
+	if s := readClusterCAs(t, cp); len(s.replaced) != 1 || len(s.bundle) != 2 {
+		t.Errorf("once the write goes through, dev-cakey-cluster records %v, and the bundle holds %v, want the lost CA beside the new one", subjects(s.replaced), subjects(s.bundle))
+	}
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
+}
+
 func TestOnlyTheObjectUnderWayLowersTheGraceOfALostClusterCAUntilItIsGone(t *testing.T) {
 	cp, r, clock := clusterTenant(t, "cluster-grace")
 	loseClusterKey(t, r, clock, cp, "not replaced within 30 days")

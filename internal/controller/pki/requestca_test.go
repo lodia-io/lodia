@@ -17,6 +17,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/contract"
 )
 
 func TestPKIAtRestComesBackOnlyForARenewalAndForTheDayOfAReplacedRequestCA(t *testing.T) {
@@ -62,10 +63,11 @@ func TestPKIAtRestComesBackOnlyForARenewalAndForTheDayOfAReplacedRequestCA(t *te
 func TestARequestCAThatCannotBeWrittenStopsNoOtherWriteAndIsWrittenBeforeTheBundle(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	r := newReconciler(6 * time.Second)
+	r, clock := hourlyReconciler()
 	cp := controlPlane(t, "kcr-request-ca-order")
 	publishEndpoint(t, cp)
 	reconcile(t, r, cp)
+	etcdRuns(t, cp, contract.EtcdMembers{Generation: 1, Ready: true})
 	first := secretsOf(t, cp)
 	clientCA, signer := parseTLS(t, first["dev-cakey-client"]).Cert, parseTLS(t, first["dev-kubelet-signer"]).Cert
 	original := parseTLS(t, first["dev-cakey-kubeconfig-requests"]).Cert
@@ -74,13 +76,13 @@ func TestARequestCAThatCannotBeWrittenStopsNoOtherWriteAndIsWrittenBeforeTheBund
 			t.Fatal(err)
 		}
 	}
-	time.Sleep(time.Until(certs.RenewalTime(signer)) + 300*time.Millisecond)
+	clock.SetTime(certs.RenewalTime(signer).Add(time.Second))
 
 	r.Client = failingApply{Client: controller, secret: "dev-cakey-kubeconfig-requests"}
 	for range 2 {
 		reconcileFails(t, r, cp)
 	}
-	backdate(t, cp, time.Second)
+	backdate(t, cp, time.Hour)
 	for range 3 {
 		reconcileFails(t, r, cp)
 	}

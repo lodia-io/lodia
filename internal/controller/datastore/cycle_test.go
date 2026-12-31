@@ -627,6 +627,8 @@ func TestASuspendedJobIsReplacedOnceANewOneWouldBeAnother(t *testing.T) {
 			d.r.OperatorImage, d.r.Reader = operatorImage, withoutSidecars{reader}
 		}, ""},
 		{"another certificate", false, func(t *testing.T) {
+			reconciled(t, d.ns, sourceName)
+			setStatefulSetStatus(t, d.ns, sourceName, nil)
 			renewed := renewCertificates(t, d.ns, sourceName)
 			mustPass(t, operatorAt(buildertest.Unpaused{WithWatch: k8s}, revision), d.ns, sourceName)
 			if err := k8s.Delete(t.Context(), &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: contract.EtcdName(sourceName), Namespace: d.ns}}); err != nil {
@@ -636,7 +638,7 @@ func TestASuspendedJobIsReplacedOnceANewOneWouldBeAnother(t *testing.T) {
 			setEtcdStatus(t, d.ns, sourceName)
 			run(t, "4Gi")
 			mustPass(t, operatorAt(buildertest.Unpaused{WithWatch: k8s}, revision), d.ns, sourceName)
-		}, contract.EtcdCertificateSecretName(sourceName, contract.EtcdClientRole, 3)},
+		}, contract.EtcdCertificateSecretName(sourceName, contract.EtcdClientRole, 2)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			d.r.Reader = reader

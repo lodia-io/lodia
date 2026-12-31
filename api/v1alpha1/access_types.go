@@ -360,7 +360,7 @@ type CredentialRotationSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="controlPlaneRef cannot change"
 	ControlPlaneRef LocalReference `json:"controlPlaneRef,omitzero"`
 
-	// credential is the credential to replace: ClusterCA, which cuts nobody off while its key is there, and whose old certificate every node and every kubeconfig goes on trusting until it is replaced; ClientCA, which ends every copy of the kubeconfigs of Lodia and of the control plane's components and touches the nodes as kubeletCertificates says; or KubeconfigRequestCA, which ends every kubeconfig of a KubeconfigRequest and nothing else.
+	// credential is the credential to replace: ClusterCA, which cuts nobody off while its key is there, and whose old certificate every node and every kubeconfig goes on trusting until it is replaced; InternalCAs, which restarts etcd and the API servers and asks nothing of a node or a kubeconfig; ClientCA, which ends every copy of the kubeconfigs of Lodia and of the control plane's components and touches the nodes as kubeletCertificates says; or KubeconfigRequestCA, which ends every kubeconfig of a KubeconfigRequest and nothing else.
 	// +required
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="credential cannot change"
 	Credential RotationCredential `json:"credential,omitempty"`
@@ -375,7 +375,7 @@ type CredentialRotationSpec struct {
 	// gracePeriodSeconds is how long the old credential stays trusted: with KubeconfigRequestCA from the rotation's start, and with ClientCA from when the controller manager signs with the new kubelet signer.
 	// Left out it is 25 hours, within which the last kubeconfig of the old request CA has expired, so that a longer one changes nothing there.
 	// With ClusterCA it counts only where the key of the old CA is lost: nodes that joined before the grace, and kubeconfigs from before it, are cut off at its end, and left out it is 30 days.
-	// With ClientCA it is set only beside kubeletCertificates Revoke, since with Keep nothing waits for it.
+	// With InternalCAs, and with ClientCA unless kubeletCertificates is Revoke, it is refused, since nothing waits for it.
 	// After a leak of the client CA or of the request CA set 0, or whoever has the old credential goes on using it until the grace is over.
 	// It may only be lowered, which hurries the rotation, and while this object waits for another rotation, that one too; one of the cluster CA takes only a 0, of an object that did not wait before the loss, and only once its own object is gone.
 	// +optional
@@ -393,13 +393,15 @@ type CredentialRotationSpec struct {
 	KubeletCertificates KubeletCertificates `json:"kubeletCertificates,omitempty"`
 }
 
-// RotationCredential is the credential a CredentialRotation replaces: ClusterCA is the CA that signs what the API server, konnectivity-server and the tunnel serve with, and what the API server shows to kubelets, so every node and every kubeconfig trusts it; ClientCA is the CA that signs the certificates that Lodia and the control plane's components sign in with, and the kubelet signer; KubeconfigRequestCA is the CA that signs the certificates of KubeconfigRequests and nothing else.
-// +kubebuilder:validation:Enum=ClusterCA;ClientCA;KubeconfigRequestCA
+// RotationCredential is the credential a CredentialRotation replaces: ClusterCA is the CA that signs what the API server, konnectivity-server and the tunnel serve with, and what the API server shows to kubelets, so every node and every kubeconfig trusts it; InternalCAs are the CAs of etcd, of what the API server shows to extension API servers, and behind a Gateway of what the nodes show to the tunnel, which only the control plane and those servers trust; ClientCA is the CA that signs the certificates that Lodia and the control plane's components sign in with, and the kubelet signer; KubeconfigRequestCA is the CA that signs the certificates of KubeconfigRequests and nothing else.
+// +kubebuilder:validation:Enum=ClusterCA;InternalCAs;ClientCA;KubeconfigRequestCA
 type RotationCredential string
 
 const (
 	// RotationCredentialClusterCA is the tenant's cluster CA.
 	RotationCredentialClusterCA RotationCredential = "ClusterCA"
+	// RotationCredentialInternalCAs is the tenant's etcd CA, front-proxy CA and tunnel CA.
+	RotationCredentialInternalCAs RotationCredential = "InternalCAs"
 	// RotationCredentialClientCA is the tenant's client CA.
 	RotationCredentialClientCA RotationCredential = "ClientCA"
 	// RotationCredentialKubeconfigRequestCA is the tenant's request CA, which signs KubeconfigRequest certificates.
