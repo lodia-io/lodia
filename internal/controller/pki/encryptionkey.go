@@ -237,12 +237,12 @@ func (t *tenant) uncopied() bool {
 }
 
 // encryptionStatus is what the reconciler of the encryption keys has said of the Secret as it is stored now.
-func (t *tenant) encryptionStatus() (loaded, rewritten bool, waitsFor string) {
+func (t *tenant) encryptionStatus() (rewritten bool, waitsFor string) {
 	version, said := t.existing[t.secret(lodiav1alpha1.EncryptionConfigSecret)].ResourceVersion, t.cp.Status.Encryption
 	if said.WaitsFor != "" {
 		waitsFor = "; that waits for " + said.WaitsFor
 	}
-	return said.Loaded == version, said.Rewritten == version, waitsFor
+	return said.Rewritten == version, waitsFor
 }
 
 func (t *tenant) encryptionStands() standing {
@@ -279,7 +279,7 @@ func (t *tenant) encryptionTurn(rec record, at int) string {
 		rec.uids = nil
 	}
 	message := t.encryptionQueue.turn(rec, "the encryption key")
-	if loaded, _, waitsFor := t.encryptionStatus(); at == 0 && loaded && waitsFor != "" {
+	if _, waitsFor := t.encryptionStatus(); at == 0 && waitsFor != "" {
 		message += waitsFor + "; to delete the CredentialRotation under way is safe, and starts this one"
 	}
 	return message
@@ -298,7 +298,7 @@ func (t *tenant) encryptionWaits(left encryptionRecord, at int) rotationStatus {
 	if !left.since.IsZero() {
 		status.graceEnd = &metav1.Time{Time: left.graceEnd()}
 	}
-	_, rewritten, waitsFor := t.encryptionStatus()
+	rewritten, waitsFor := t.encryptionStatus()
 	switch {
 	case t.lackedKey != "":
 		status.ready.Reason, status.ready.Message = lodiav1alpha1.ReasonWaitingForCertificates, t.keyLacked()
@@ -323,7 +323,7 @@ func (t *tenant) encryptionWaits(left encryptionRecord, at int) rotationStatus {
 func (t *tenant) encryptionNote() string {
 	name := t.secret(lodiav1alpha1.EncryptionConfigSecret)
 	left := readEncryption(t.existing[name])
-	_, rewritten, waitsFor := t.encryptionStatus()
+	rewritten, waitsFor := t.encryptionStatus()
 	_, first := encryptionkeys.Name(left.providers[0])
 	switch at := left.target(t.encryptionProvider()); {
 	case at > 0 && left.since.IsZero():

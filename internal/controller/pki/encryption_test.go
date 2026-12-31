@@ -87,6 +87,10 @@ func loadedButRefused(version string) lodiav1alpha1.EncryptionStatus {
 	return lodiav1alpha1.EncryptionStatus{Loaded: version, WaitsFor: "Secret web/a, which is refused"}
 }
 
+func notLoaded(string) lodiav1alpha1.EncryptionStatus {
+	return lodiav1alpha1.EncryptionStatus{WaitsFor: "pod x on node y, which has not loaded the file yet"}
+}
+
 func rewritten(version string) lodiav1alpha1.EncryptionStatus {
 	return lodiav1alpha1.EncryptionStatus{Loaded: version, Rewritten: version}
 }
@@ -205,9 +209,7 @@ func TestAnEncryptionKeyRotationRunsToCompletedAcrossEachStop(t *testing.T) {
 				e.certificatesSay(t, allIssued+"; Secrets are written into etcd with "+nameOf(first)+" until "+stampOf(over)+", and then with "+nameOf(next)+": copy Secret dev-encryption-config now")
 				e.finds(t, loadedButRefused)
 			}
-			e.finds(t, func(string) lodiav1alpha1.EncryptionStatus {
-				return lodiav1alpha1.EncryptionStatus{WaitsFor: "pod x on node y, which has not loaded the file yet"}
-			})
+			e.finds(t, notLoaded)
 			e.clock.SetTime(over)
 			e.pass(t)
 			e.holds(t, "without the file on every API server", first, next)
@@ -316,9 +318,11 @@ func TestAnObjectStartsBehindOneThatASecretHoldsOnceThatIsDeleted(t *testing.T) 
 	e.clock.SetTime(over)
 	e.pass(t)
 	e.holds(t, "after the grace", second, first)
-	e.finds(t, loadedButRefused)
-	e.pass(t)
-	turn("; that waits for Secret web/a, which is refused; to delete the CredentialRotation under way is safe, and starts this one")
+	for _, found := range []func(string) lodiav1alpha1.EncryptionStatus{notLoaded, loadedButRefused} {
+		e.finds(t, found)
+		e.pass(t)
+		turn("; that waits for " + found("").WaitsFor + "; to delete the CredentialRotation under way is safe, and starts this one")
+	}
 	if err := k8s.Delete(t.Context(), held); err != nil {
 		t.Fatal(err)
 	}
