@@ -400,6 +400,7 @@ type fakeMember struct {
 	snapshot                    func(context.Context) error
 	compact, defragment         func(context.Context) error
 	server                      *grpc.Server
+	listener                    *breakable
 
 	mu                                  sync.Mutex
 	compactions, defrags, reads, listed int
@@ -415,9 +416,34 @@ func (m *fakeMember) serve(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() { _ = m.server.Serve(listener) }()
+	m.listener = &breakable{Listener: listener}
+	go func() { _ = m.server.Serve(m.listener) }()
 	t.Cleanup(m.server.Stop)
 	return "http://" + listener.Addr().String()
+}
+
+type breakable struct {
+	net.Listener
+	mu    sync.Mutex
+	conns []net.Conn
+}
+
+func (l *breakable) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.conns = append(l.conns, conn)
+	return conn, err
+}
+
+func (m *fakeMember) breakConnections() error {
+	m.listener.mu.Lock()
+	defer m.listener.mu.Unlock()
+	for _, conn := range m.listener.conns {
+		_ = conn.Close()
+	}
+	m.listener.conns = nil
+	return nil
 }
 
 func (m *fakeMember) Status(ctx context.Context, _ *etcdserverpb.StatusRequest) (*etcdserverpb.StatusResponse, error) {
@@ -986,6 +1012,86 @@ func TestADefragmentationThatFailedRestsUnlessLessIsInUse(t *testing.T) {
 			f.pass(t)
 			if m.defrags != row.want {
 				t.Errorf("%s after one that failed the member has been told to defragment %d times, want %d", name, m.defrags, row.want)
+			}
+		})
+	}
+}
+
+type expiring struct {
+	context.Context
+	over chan struct{}
+}
+
+func (e *expiring) Done() <-chan struct{} { return e.over }
+
+func (e *expiring) Err() error {
+	select {
+	case <-e.over:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+func TestAfterADefragmentationThatKilledItsMemberAllThatIsInUseHasToFit(t *testing.T) {
+	t.Parallel()
+	const mib = 1 << 20
+	refuses := func(err error) func(context.Context, *fakeMember, *expiring) error {
+		return func(context.Context, *fakeMember, *expiring) error { return err }
+	}
+	for name, row := range map[string]struct {
+		fails  func(context.Context, *fakeMember, *expiring) error
+		killed bool
+	}{
+		"its-member-is-killed": {killed: true, fails: func(_ context.Context, m *fakeMember, _ *expiring) error { return m.breakConnections() }},
+		"it-runs-out-of-time": {fails: func(ctx context.Context, _ *fakeMember, pass *expiring) error {
+			close(pass.over)
+			<-ctx.Done()
+			return ctx.Err()
+		}},
+		"it-has-no-leader":   {fails: refuses(rpctypes.ErrGRPCNoLeader)},
+		"the-volume-is-full": {fails: refuses(errors.New("no space left on device"))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := &fakeMember{leader: 1, revision: 1, size: 1024 * mib, objects: 23_000, alarmed: true}
+			var pass *expiring
+			fails := true
+			m.defragment = func(ctx context.Context) error {
+				m.locked(func() { m.defrags++ })
+				if fails {
+					return row.fails(ctx, m, pass)
+				}
+				return nil
+			}
+			f := fakes(t, name, m)
+			f.sized(t, "1Gi", "2Gi")
+			again := 2
+			if row.killed {
+				again = 1
+			}
+			for _, look := range []struct {
+				when  string
+				used  int64
+				fails bool
+				want  int
+			}{
+				{"at the first look", 890, true, 1},
+				{"ten minutes later", 700, true, again},
+				{"ten minutes after that, once all of it fits", 610, false, again + 1},
+				{"when it is full once more", 890, false, again + 2},
+			} {
+				m.locked(func() { m.used, m.alarmed = look.used*mib, true })
+				fails, pass = look.fails, &expiring{t.Context(), make(chan struct{})}
+				if _, err := f.r.Reconcile(pass, ctrl.Request{NamespacedName: f.key}); err != nil {
+					t.Fatal(err)
+				}
+				f.clock.Step(10 * time.Minute)
+				m.locked(func() {
+					if m.defrags != look.want {
+						t.Errorf("%s, with %d MiB in use, the member has been told to defragment %d times, want %d", look.when, look.used, m.defrags, look.want)
+					}
+				})
 			}
 		})
 	}

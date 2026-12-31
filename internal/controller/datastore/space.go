@@ -17,6 +17,8 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
@@ -103,6 +105,8 @@ type seen struct {
 	// After a defragmentation that failed the next one waits until this time, or until less than below is in use.
 	until time.Time
 	below int64
+	// killed says that a member went away in the middle of one.
+	killed bool
 }
 
 // SetupWithManager gives a pass no time limit: each of its steps has its own, and those on an etcd of gigabytes take minutes.
@@ -288,7 +292,12 @@ func (r *SpaceReconciler) free(ctx context.Context, etcd *etcddruid.Store, last 
 			// It holds what it copies at a time as pages and as a copy, which it makes anew beside the last one when the new file doubles
 			// (bbolt@v1.3.12 db.go#L461-L464, #L1112-L1121).
 			// Without room for all three it is killed.
-			waits = memory > 0 && used/max(objects, batch)*batch > memory/10*3
+			atOnce := used / max(objects, batch) * batch
+			if last.killed {
+				// The average hid large objects that lie together.
+				atOnce = used
+			}
+			waits = memory > 0 && atOnce > memory/10*3
 		}
 		if waits {
 			// A smaller file has room for writes as it is.
@@ -297,6 +306,9 @@ func (r *SpaceReconciler) free(ctx context.Context, etcd *etcddruid.Store, last 
 		}
 		if err := defragment(ctx, c, v.url); err != nil {
 			last.until, last.below = r.Clock.Now().Add(rest), used-quota/10
+			// Only gRPC's own errors still have a code here, and this one is of a connection that broke
+			// (grpc@v1.86.0 internal/transport/http2_client.go#L1097-L1102).
+			last.killed = last.killed || grpcstatus.Code(err) == codes.Unavailable
 			return true, fmt.Errorf("defragment member %s: %w", v.url, err)
 		}
 		copied = true
