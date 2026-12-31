@@ -237,8 +237,8 @@ func everReady(etcd *druidv1alpha1.Etcd, sts *appsv1.StatefulSet) bool {
 	return formed(etcd) || readyMembers(etcd, sts) > 0
 }
 
-// sigkill is how etcd ends where memory killed it: in a pod that stays nothing else does, since its container has no liveness probe
-// (etcd-druid@v0.40.1 internal/component/statefulset/builder.go#L383).
+// sigkill is how etcd ends where memory killed it. In a pod that stays little else does: its container has no liveness probe
+// (etcd-druid@v0.40.1 internal/component/statefulset/builder.go#L383), and a sandbox that ends is rare.
 // The reason OOMKilled does not always stand beside it (containerd@v2.4.4 internal/cri/server/events.go#L194-L234).
 const sigkill = 137
 

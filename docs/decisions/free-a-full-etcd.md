@@ -53,7 +53,7 @@ Decided 2026-12-27.
 - **An operator whose node is lost while a file is read** leaves that member with it for [a quarter of an hour](https://docs.kernel.org/networking/ip-sysctl.html), or until its pod is deleted.
   A single one may be silent as long.
 - **A member whose compaction hangs** holds the others up for at most ten minutes a look.
-- **An etcd without a memory limit, or with more than its node can give,** is tried again after each rest.
+- **An etcd without a memory limit** is tried again after each rest, whatever it holds.
 - The disarm lifts every alarm, and [only this one can be raised](etcd-druid-assumptions.md#etcd).
 
 ## Code
