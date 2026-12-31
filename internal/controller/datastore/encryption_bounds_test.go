@@ -330,6 +330,19 @@ func TestTenantsWhoseWebhookHangsLeaveWorkersForTheOthers(t *testing.T) {
 	if hanging.Load() == 0 || over.Load() == 0 {
 		t.Errorf("of %d passes over tenants whose webhook hangs %d hang and %d are over, want some of both", tenants, hanging.Load(), over.Load())
 	}
+	all := &lodiav1alpha1.ControlPlaneList{}
+	if err := stored.List(t.Context(), all); err != nil {
+		t.Fatal(err)
+	}
+	told := int32(0)
+	for _, cp := range all.Items {
+		if cp.Status.Encryption.WaitsFor == "its turn, since Lodia writes the Secrets of 5 ControlPlanes again at once" {
+			told++
+		}
+	}
+	if told != over.Load() {
+		t.Errorf("%d of the %d tenants that found no place say that they wait for their turn", told, over.Load())
+	}
 	close(release)
 	passes.Wait()
 }

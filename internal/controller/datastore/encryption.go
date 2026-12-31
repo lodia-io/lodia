@@ -406,6 +406,7 @@ func (r *EncryptionReconciler) look(ctx context.Context, c *clientv3.Client, sec
 func (r *EncryptionReconciler) rewrite(ctx context.Context, cp *lodiav1alpha1.ControlPlane, c *clientv3.Client, most int64, s *fileState) error {
 	defer r.rewrites.Add(-1)
 	if r.rewrites.Add(1) > r.Rewrites {
+		s.status.WaitsFor = cmp.Or(s.status.WaitsFor, fmt.Sprintf("its turn, since Lodia writes the Secrets of %d ControlPlanes again at once", r.Rewrites))
 		return nil
 	}
 	kubeconfig, err := tenantclient.Kubeconfig(ctx, r.Secrets, r.Reader, cp)
