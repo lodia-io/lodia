@@ -42,7 +42,7 @@ kubectl --kubeconfig prod-eu.kubeconfig delete events -A --all
 ```
 
 At least a tenth of the quota has to go.
-If `SpaceExceeded` stays after that, what is left has to fit three tenths of etcd's memory limit: 2.4 GiB of the default 8.
+If `SpaceExceeded` stays for more than ten minutes after that, what is left has to fit three tenths of etcd's memory limit: 2.4 GiB of the default 8.
 
 A full etcd refuses to delete a pod, a namespace or an object with a finalizer, since that begins with a write.
 

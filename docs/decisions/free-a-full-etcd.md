@@ -48,12 +48,12 @@ Decided 2026-12-27.
 - An etcd full of objects that nobody deletes stays closed, and [a person decides](../runbooks/etcd-full.md).
 - A single member that is defragmented answers nobody, and `DatastoreReady` can say `QuorumLost`.
 - Each recovery takes one of the full snapshots that a class keeps.
-- **An operator that stops in the middle** costs one more reading and scan, or two members defragmented at once.
-  One that stops before the snapshot can forget it, until the schedule brings one.
+- **An operator that stops in the middle** costs one more reading and scan, one more try, or two members defragmented at once.
+  One that stops before the snapshot may leave it to the schedule.
 - **An operator whose node is lost while a file is read** leaves that member with it for [a quarter of an hour](https://docs.kernel.org/networking/ip-sysctl.html), or until its pod is deleted.
-  A single one may be silent for as long.
-- **A member whose compaction hangs** holds the others up for ten minutes at most in each look.
-- **An etcd without a memory limit** is tried again after the rest, whatever it holds: nothing else tells whether its node has the memory.
+  A single one may be silent as long.
+- **A member whose compaction hangs** holds the others up for at most ten minutes a look.
+- **An etcd without a memory limit, or with more than its node can give,** is tried again after each rest.
 - The disarm lifts every alarm, and [only this one can be raised](etcd-druid-assumptions.md#etcd).
 
 ## Code
