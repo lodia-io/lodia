@@ -315,3 +315,69 @@ func TestAnInternalCALostInTheMiddleWaitsForTheWordOfAnObject(t *testing.T) {
 		})
 	}
 }
+
+func TestOnlyAnObjectThatWaitsOrIsUnderWayGivesTheWordForAnInternalCALostInTheMiddle(t *testing.T) {
+	lost := "Secret dev-cakey-etcd is lost: put its newest copy back, or set ifLost to Replace" + interrupts + seeRunbook
+	for name, c := range map[string]struct {
+		before, after func(t *testing.T, w *internalWorld)
+	}{
+		"over": {
+			before: func(t *testing.T, w *internalWorld) {
+				t.Helper()
+				earlier := newRotation(t, w.cp, "earlier", 0, ofInternalCAs, replacing)
+				w.completes(earlier, nil)
+				expectRotation(t, earlier, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
+			},
+			after: func(*testing.T, *internalWorld) {},
+		},
+		"unchecked": {
+			before: func(*testing.T, *internalWorld) {},
+			after: func(t *testing.T, w *internalWorld) {
+				t.Helper()
+				unchecked := newRotation(t, w.cp, "unchecked", 0, ofInternalCAs, replacing)
+				w.r.Reader = withoutPolicy{Reader: apiReader}
+				w.pass(3)
+				expectRotation(t, unchecked, metav1.ConditionFalse, lodiav1alpha1.ReasonPolicyNotEnforced)
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newInternalWorld(t, "internal-word-"+name, 3)
+			c.before(t, w)
+			o := newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
+			w.pass(1)
+			w.pass(2)
+			deleteSecrets(t, w.cp, "dev-cakey-etcd")
+			c.after(t, w)
+			for p := 4; p < 7; p++ {
+				w.pass(p)
+				if secretsOf(t, w.cp)["dev-cakey-etcd"] != nil {
+					t.Fatal("the lost etcd CA is replaced at the word of an object that neither waits nor is under way")
+				}
+			}
+			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != lost {
+				t.Errorf("the object under way says %q, want %q", message, lost)
+			}
+		})
+	}
+}
+
+func TestALostInternalCAIsReplacedAtTheWordWhileTheOthersAreInARotationThatNoObjectDrives(t *testing.T) {
+	w := newInternalWorld(t, "internal-lost-busy", 3)
+	w.held = membersHeld
+	first := newRotation(t, w.cp, "first", 0, ofInternalCAs)
+	w.pass(1)
+	if err := k8s.Delete(t.Context(), first); err != nil {
+		t.Fatal(err)
+	}
+	deleteSecrets(t, w.cp, "dev-cakey-tunnel")
+	o := newRotation(t, w.cp, "rotate", 0, ofInternalCAs, replacing)
+	w.pass(2)
+	if len(secretOf(t, w.cp, "dev-cakey-etcd").Data["replaced.crt"]) == 0 {
+		t.Fatal("the rotation of the etcd CA is over, so nothing holds the lost one up")
+	}
+	if secretsOf(t, w.cp)["dev-cakey-tunnel"] == nil {
+		t.Errorf("the lost tunnel CA waits for the rotation of the etcd CA though an object says Replace: %+v", freshRotation(t, o).Status.Conditions)
+	}
+}
