@@ -12,9 +12,11 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/contract"
 )
@@ -237,6 +239,8 @@ func (r *Part) adopt(ctx context.Context, t *tenant, g int) {
 }
 
 // writeEtcd writes a generation whole and immutable: etcd-druid restarts no member for new content under an old name.
+// One that is refused halfway it takes back: the next try has another number, so each would leave a half.
+// After a write without an answer all five may be there, and another operator may have the Etcd name them.
 func (r *Part) writeEtcd(ctx context.Context, t *tenant, g etcdGeneration) error {
 	pem, err := certs.Bundle(g.roots...)
 	if err != nil {
@@ -251,8 +255,15 @@ func (r *Part) writeEtcd(ctx context.Context, t *tenant, g etcdGeneration) error
 		r.applySecret(ctx, t, t.etcdName(p.role, g.number), corev1.SecretTypeTLS, content, nil, nil, true)
 	}
 	t.generations[g.number] = true
-	if t.writeErr == nil {
+	switch {
+	case t.writeErr == nil:
 		logf.FromContext(ctx).Info("wrote a new generation of etcd's certificates", "generation", g.number, "expires", g.ends().UTC().Format(time.RFC3339))
+	case apistatus.Refused(t.writeErr):
+		for _, role := range contract.EtcdCertificateRoles() {
+			if s := t.existing[t.etcdName(role, g.number)]; s != nil && r.Delete(ctx, s, client.Preconditions{UID: &s.UID, ResourceVersion: &s.ResourceVersion}) == nil {
+				delete(t.existing, s.Name)
+			}
+		}
 	}
 	return nil
 }
