@@ -6,19 +6,23 @@ package controlplane_test
 import (
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
@@ -26,6 +30,7 @@ import (
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/testenv"
 )
@@ -216,19 +221,7 @@ func TestTheRotationsOfAPausedOrDeletedTenantSayWhyAndNoSecretIsWritten(t *testi
 }
 
 func TestAPassLinksANewClusterCAToTheOldOneOnceNodesMayTrustThat(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "charts", "lodia", "files", "policies", "credentialrotations.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for document := range strings.SplitSeq(string(raw), "\n---\n") {
-		policy := &unstructured.Unstructured{}
-		if err := yaml.Unmarshal([]byte(document), policy); err != nil {
-			t.Fatal(err)
-		}
-		if err := k8s.Create(t.Context(), policy); err != nil && !apierrors.IsAlreadyExists(err) {
-			t.Fatal(err)
-		}
-	}
+	enforceRotations(t)
 	for _, c := range []struct {
 		name        string
 		etcd        bool
@@ -260,6 +253,113 @@ func TestAPassLinksANewClusterCAToTheOldOneOnceNodesMayTrustThat(t *testing.T) {
 				t.Errorf("the pass left a cluster CA with %d links and a bundle of %d, want a new one with %d and %d", len(links), len(told), c.links, c.told)
 			}
 		})
+	}
+}
+
+func enforceRotations(t *testing.T) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "charts", "lodia", "files", "policies", "credentialrotations.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for document := range strings.SplitSeq(string(raw), "\n---\n") {
+		policy := &unstructured.Unstructured{}
+		if err := yaml.Unmarshal([]byte(document), policy); err != nil {
+			t.Fatal(err)
+		}
+		if err := k8s.Create(t.Context(), policy); err != nil && !apierrors.IsAlreadyExists(err) {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestARotationRestartsItsComponentBesideALostKeyOfAnotherAndTakesNoEditAlong(t *testing.T) {
+	enforceRotations(t)
+	const api, manager = lodiav1alpha1.APIServerComponent, lodiav1alpha1.ControllerManagerComponent
+	for _, row := range []struct {
+		credential lodiav1alpha1.RotationCredential
+		secret     lodiav1alpha1.Secret
+		component  string
+		lost       string
+		etcdGone   bool
+		restarts   bool
+	}{
+		{lodiav1alpha1.RotationCredentialClientCA, lodiav1alpha1.ClientCASecret, api, "cakey-etcd", false, true},
+		{lodiav1alpha1.RotationCredentialClientCA, lodiav1alpha1.ClientCASecret, api, "cakey-cluster", false, true},
+		{lodiav1alpha1.RotationCredentialServiceAccountKey, lodiav1alpha1.ServiceAccountKeysSecret, api, "cakey-cluster", false, true},
+		{lodiav1alpha1.RotationCredentialServiceAccountKey, lodiav1alpha1.ServiceAccountKeysSecret, api, "cakey-cluster", true, false},
+		{lodiav1alpha1.RotationCredentialServiceAccountKey, lodiav1alpha1.ServiceAccountKeysSecret, api, "encryption-config", false, false},
+		{lodiav1alpha1.RotationCredentialClusterCA, lodiav1alpha1.CABundleSecret, manager, "cakey-etcd", false, true},
+	} {
+		t.Run(fmt.Sprintf("%s beside %s, etcd gone %t", row.credential, row.lost, row.etcdGone), func(t *testing.T) {
+			cp := ran(t)
+			b := operatorAt(k8s, revisionA)
+			clock := clocktesting.NewFakePassiveClock(time.Now())
+			b.PKI.PolicyGrace, b.PKI.Clock = 0, clock
+			buildertest.Decide(t, b, cp)
+			mustPass(t, b, cp)
+			buildertest.DeleteSecret(t, k8s, cp, cp.Name+"-"+row.lost)
+			if row.etcdGone {
+				if err := k8s.Delete(t.Context(), etcdOf(t, cp)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) {
+				args := []lodiav1alpha1.Arg{{Name: "v", Value: new(lodiav1alpha1.FlagValue("3"))}}
+				cp.Spec.APIServer, cp.Spec.ControllerManager = &lodiav1alpha1.APIServer{ExtraArgs: args}, &lodiav1alpha1.Component{ExtraArgs: args}
+			})
+			before := deployment(t, cp, row.component)
+			clock.SetTime(clock.Now().Add(time.Minute))
+			asked := clock.Now().Truncate(time.Second)
+			o := &lodiav1alpha1.CredentialRotation{
+				ObjectMeta: metav1.ObjectMeta{Name: "leaked", Namespace: cp.Namespace},
+				Spec:       lodiav1alpha1.CredentialRotationSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: cp.Name}, Credential: row.credential, RequestedBy: "admin"},
+			}
+			if row.credential == lodiav1alpha1.RotationCredentialServiceAccountKey {
+				o.Spec.GracePeriodSeconds = new(int64(0))
+			}
+			if err := k8s.Create(t.Context(), o); err != nil {
+				t.Fatal(err)
+			}
+			for range 10 {
+				buildertest.Decide(t, b, cp)
+				mustPass(t, b, cp)
+				buildertest.RollOut(t, k8s, cp)
+				clock.SetTime(clock.Now().Add(20 * time.Minute))
+			}
+			wanted, after := contract.RestartTime(secretOf(t, cp, row.secret).Annotations), deployment(t, cp, row.component)
+			if wanted.Before(asked) {
+				t.Fatalf("three hours later Secret %s has lost nothing: it asks for the restart of %v", row.secret.Name(cp.Name), wanted)
+			}
+			if got := contract.RestartTime(after.Spec.Template.Annotations); got.Equal(wanted) != row.restarts {
+				t.Errorf("the %s has the restart of %v, and %s asks for the one of %v, want it sent: %t", row.component, got, row.secret.Name(cp.Name), wanted, row.restarts)
+			}
+			for _, d := range []*appsv1.Deployment{before, after} {
+				delete(d.Spec.Template.Annotations, lodiav1alpha1.RestartTimeAnnotation)
+			}
+			if !equality.Semantic.DeepEqual(before.Spec, after.Spec) {
+				t.Errorf("beside the lost Secret the %s went from\n%+v to\n%+v", row.component, before.Spec, after.Spec)
+			}
+		})
+	}
+}
+
+func TestTheControllerManagerRestartsForNoClusterCAWhileItsSignerIsEmpty(t *testing.T) {
+	enforceRotations(t)
+	cp, b := ran(t), operatorAt(k8s, revisionA)
+	b.PKI.PolicyGrace = 0
+	buildertest.Decide(t, b, cp)
+	mustPass(t, b, cp)
+	before := deployment(t, cp, lodiav1alpha1.ControllerManagerComponent).Spec
+	buildertest.DeleteSecret(t, k8s, cp, lodiav1alpha1.KubeletSignerSecret.Name(cp.Name))
+	rotate(t, cp, "cluster", lodiav1alpha1.RotationCredentialClusterCA)
+	mustPass(t, b, cp)
+	signer, asked := secretOf(t, cp, lodiav1alpha1.KubeletSignerSecret), contract.RestartTime(secretOf(t, cp, lodiav1alpha1.CABundleSecret).Annotations)
+	if len(signer.Data[lodiav1alpha1.TLSCertKey]) > 0 || !asked.After(contract.RestartTime(before.Template.Annotations)) {
+		t.Fatalf("the pass left a signer of %d bytes, and a bundle that asks for the restart of %v, want an empty one and a new time", len(signer.Data[lodiav1alpha1.TLSCertKey]), asked)
+	}
+	if after := deployment(t, cp, lodiav1alpha1.ControllerManagerComponent).Spec; !equality.Semantic.DeepEqual(after, before) {
+		t.Errorf("the controller manager went from\n%+v to\n%+v", before, after)
 	}
 }
 

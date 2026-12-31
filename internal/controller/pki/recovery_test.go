@@ -285,8 +285,7 @@ func TestALostCAOrKeyOfATenantWithAnEtcdIsReportedAndTakenOnceItIsPutBack(t *tes
 		gateway           bool
 		kept              []string
 	}{
-		{"cluster", "dev-cakey-cluster", "dev-ca-bundle", false,
-			append([]string{"dev-apiserver-serving", "dev-apiserver-kubelet-client", "dev-konnectivity-server"}, kubeconfigs...)},
+		{"cluster", "dev-cakey-cluster", "dev-ca-bundle", false, []string{"dev-apiserver-serving", "dev-apiserver-kubelet-client", "dev-konnectivity-server"}},
 		{"client", "dev-cakey-client", "dev-client-ca", false,
 			append([]string{"dev-kubelet-signer", "dev-cakey-kubeconfig-requests"}, kubeconfigs...)},
 		{"front-proxy", "dev-cakey-front-proxy", "dev-front-proxy-ca", false, []string{"dev-front-proxy-client"}},

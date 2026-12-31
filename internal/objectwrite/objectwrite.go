@@ -188,6 +188,28 @@ func (p *Pass) Look(ctx context.Context, objects ...Object) []Result {
 	return results
 }
 
+// Repair answers as Look does, and sends the Repair of each object that is stored with every ConfigMap that it mounts, those before it in objects.
+func (p *Pass) Repair(ctx context.Context, objects ...Object) []Result {
+	results := p.Look(ctx, objects...)
+	var absent []object
+	for i, o := range objects {
+		stored := results[i].Stored
+		if stored == nil {
+			absent = append(absent, objectOf(o.Render))
+			continue
+		}
+		if o.Repair == nil || slices.ContainsFunc(files(stored), func(file object) bool { return slices.Contains(absent, file) }) {
+			continue
+		}
+		if repaired, err := p.repair(ctx, o, stored); err != nil {
+			results[i].Failed = err
+		} else {
+			results[i].Stored = repaired
+		}
+	}
+	return results
+}
+
 // Unchanged looks at o as Look does, and says whether it is stored as its last apply left it, whatever that sent.
 func (p *Pass) Unchanged(ctx context.Context, o Object) bool {
 	stored := p.Look(ctx, o)[0].Stored

@@ -347,7 +347,7 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 	if err := r.clientBundle(ctx, t); err != nil {
 		return err
 	}
-	if t.client.own != nil && t.cluster.own != nil {
+	if t.client.own != nil && len(t.clusterTold()) > 0 {
 		for _, k := range kubeconfigs {
 			if err := r.kubeconfig(ctx, t, k); err != nil {
 				return err
@@ -570,7 +570,7 @@ func (r *Part) kubeconfig(ctx context.Context, t *tenant, k kubeconfig) error {
 	if err != nil {
 		return err
 	}
-	ca, err := certs.Bundle(t.cluster.trusted()...)
+	ca, err := certs.Bundle(t.clusterTold()...)
 	if err != nil {
 		return err
 	}

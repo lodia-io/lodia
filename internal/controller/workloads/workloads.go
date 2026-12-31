@@ -280,7 +280,7 @@ func (d *Deployed) Lay(next *lodiav1alpha1.ControlPlane, writes *objectwrite.Pas
 }
 
 // Deploy writes the rest: the public documents, the files, the NetworkPolicies, the Deployments and their budgets.
-// The Deployments wait for the certificates, and until the datastore is open.
+// The Deployments wait for the certificates, but for the repairs, and until the datastore is open.
 func (p *Parts) Deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, exposed *Exposed, certificates *pki.Answered, open bool) *Deployed {
 	out := &Deployed{generation: cp.Generation, apiServer: finding{conditionType: lodiav1alpha1.ConditionAPIServerReady}}
 	out.Err = p.deploy(ctx, cp, writes, memory, exposed, certificates, open, out)
@@ -450,10 +450,13 @@ func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 	out.Tries = slices.Concat(policies, rest)
 	var results []objectwrite.Result
 	blocked := awaited != nil || !rendered
-	if blocked {
-		results = append(writes.Apply(ctx, policies...), writes.Look(ctx, rest...)...)
-	} else {
+	switch {
+	case !blocked:
 		results = writes.Apply(ctx, out.Tries...)
+	case rendered && open && awaited.Reason == lodiav1alpha1.ReasonWaitingForCertificates:
+		results = append(writes.Apply(ctx, policies...), writes.Repair(ctx, rest...)...)
+	default:
+		results = append(writes.Apply(ctx, policies...), writes.Look(ctx, rest...)...)
 	}
 	if rendered && in.report == "" {
 		writes.Whole(out.apiServer.conditionType)
@@ -545,7 +548,7 @@ func (p *Parts) deployments(cp *lodiav1alpha1.ControlPlane, in *inputs, plan *is
 	}
 	out := objects(rendered)
 	for i, d := range rendered {
-		out[i].Repair = repairing(d)
+		out[i].Repair = repairing(d, in.certificates.Unusable)
 		out[i].Held = func(ctx context.Context) (client.Object, error) {
 			stored, err := p.storedFiles(ctx, cp, files.hashed)
 			if err != nil {
@@ -1402,16 +1405,21 @@ func deletePodDisruptionBudgets(ctx context.Context, cp *lodiav1alpha1.ControlPl
 	return nil
 }
 
-// repairs are the annotations of a pod template that restart a component on a held tenant and past a refused write, too
+// repairs are the annotations of a pod template that restart a component on a held tenant, past a refused write and beside a lost key, too
 // (docs/decisions/upgrades-and-maintenance-windows.md).
 var repairs = []string{lodiav1alpha1.MemberRestoreDetectionTimeAnnotation, lodiav1alpha1.RestartTimeAnnotation, etcdCATimeAnnotation}
 
 // repairing patches those annotations alone: an apply of a part of the object would remove its other fields.
-func repairing(render *appsv1.Deployment) func(client.Object) ([]byte, error) {
+// It leaves out a Deployment whose pods mount one of the Secrets unusable.
+func repairing(render *appsv1.Deployment, unusable []string) func(client.Object) ([]byte, error) {
 	return func(stored client.Object) ([]byte, error) {
+		template := stored.(*appsv1.Deployment).Spec.Template
+		if slices.ContainsFunc(template.Spec.Volumes, func(v corev1.Volume) bool { return v.Secret != nil && slices.Contains(unusable, v.Secret.SecretName) }) {
+			return nil, nil
+		}
 		values := map[string]string{}
 		for _, a := range repairs {
-			if v := render.Spec.Template.Annotations[a]; v != "" && stored.(*appsv1.Deployment).Spec.Template.Annotations[a] != v {
+			if v := render.Spec.Template.Annotations[a]; v != "" && template.Annotations[a] != v {
 				values[a] = v
 			}
 		}

@@ -469,6 +469,46 @@ func TestADeploymentThatIsLeftOutIsRepairedWhileEveryFileThatTheStoredOneMountsI
 	}
 }
 
+func TestARepairAloneWritesNoRenderAndGoesToNoPodThatLacksAFile(t *testing.T) {
+	const before, repaired = "example.com/main:v1 restarted ", "example.com/main:v1 restarted now"
+	for _, row := range []struct {
+		name       string
+		stands     []string
+		theirs     bool
+		on         error
+		left, sent []string
+		running    string
+	}{
+		{"with its file", []string{"file", "main"}, false, nil, []string{"ConfigMap file as it was", "Deployment main as it was"}, []string{"patch of Deployment main"}, repaired},
+		{"without an answer", []string{"file", "main"}, false, starting, []string{"ConfigMap file as it was", "Deployment main failed"}, []string{"patch of Deployment main"}, before},
+		{"with its file missing", []string{"main"}, false, nil, []string{"ConfigMap file ", "Deployment main as it was"}, nil, before},
+		{"with another owner's", []string{"file", "main"}, true, nil, []string{"ConfigMap file kept by ControlPlane other", "Deployment main left out"}, nil, before},
+		{"missing itself", []string{"file"}, false, nil, []string{"ConfigMap file as it was", "Deployment main "}, nil, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cp, c := controlPlane(t), started()
+			owner := cp
+			if row.theirs {
+				owner = another(cp.Namespace)
+			}
+			for _, obj := range []client.Object{file(owner, "file", "a"), deployment(cp, "main", "file")} {
+				if slices.Contains(row.stands, obj.GetName()) {
+					create(t, obj)
+					c.sees(t, obj, obj.GetResourceVersion())
+				}
+			}
+			c.on["patch of Deployment main"] = func() error { return row.on }
+			ctx, pass := c.pass(t, cp, false)
+			results := pass.Repair(ctx, objectwrite.Object{Render: file(cp, "file", "b"), Always: true}, objectwrite.Object{Render: nextImage(deployment(cp, "main", "file")), Repair: restart("now")})
+			expect(t, "the pass left", outcomes(results), row.left)
+			expect(t, "the pass sent", c.sent, row.sent)
+			if got := running(t, cp); got != row.running {
+				t.Errorf("the Deployment runs %q, want %q", got, row.running)
+			}
+		})
+	}
+}
+
 func TestADeploymentThatWasLeftOutAndRepairedIsAppliedWholeOnceItsFileIs(t *testing.T) {
 	cp := controlPlane(t)
 	c := started()
