@@ -80,7 +80,7 @@ func (r Restore) Job() *batchv1.Job {
 		Command: append([]string{binary, "rehearse", "fetch", "--data=" + data, "--for=" + fetchFor.String(), "--"},
 			r.Sidecar.Restore(r.Place, data, dir+"/temp", "rehearsal", "http://127.0.0.1:2380")...),
 		// The sidecar runs without GOMEMLIMIT for the compaction Job that copies its environment; this container keeps its limit, and nothing copies it.
-		Env:          append(slices.Clone(r.Sidecar.Env), goruntime.Env(r.Sidecar.Resources)...),
+		Env:          append(slices.Clone(r.Sidecar.Env), goruntime.EtcdEnv(r.Sidecar.Resources)...),
 		Resources:    withoutDisk(r.Sidecar.Resources),
 		VolumeMounts: []corev1.VolumeMount{volume, r.Sidecar.Mount},
 	}
@@ -93,7 +93,7 @@ func (r Restore) Job() *batchv1.Job {
 			"--quota=" + strconv.FormatInt(r.Sidecar.Quota, 10),
 			"--mark-key=" + r.MarkKey,
 		},
-		Env:          goruntime.Env(r.Sidecar.EtcdResources),
+		Env:          goruntime.EtcdEnv(r.Sidecar.EtcdResources),
 		Resources:    withoutDisk(r.Sidecar.EtcdResources),
 		VolumeMounts: []corev1.VolumeMount{volume},
 	}

@@ -143,7 +143,7 @@ func TestTheDefaultQuotaIsOneValue(t *testing.T) {
 	if quota.Default == nil || string(quota.Default.Raw) != strconv.Quote(lodiav1alpha1.DefaultQuotaBackendBytes) {
 		t.Errorf("spec.etcd.quotaBackendBytes defaults to %v, want %q", quota.Default, lodiav1alpha1.DefaultQuotaBackendBytes)
 	}
-	literal := regexp.MustCompile(`quantity\('([^']*)'\)`)
+	literal := regexp.MustCompile(`'([^']*)'`)
 	var found int
 	for _, rule := range at(t, class, "spec").XValidations {
 		for _, m := range literal.FindAllStringSubmatch(rule.Rule, -1) {

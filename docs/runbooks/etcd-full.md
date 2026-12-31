@@ -11,7 +11,7 @@ A full etcd takes only reads and deletes.
 Every other change in the cluster fails with `database space exceeded`: its controllers stop, and no `Backup` or upgrade goes on.
 
 Lodia frees by itself what is no longer in use: old versions of objects, and what you delete.
-That takes a few minutes, and then `Ready` is true again.
+That takes from some seconds to a few minutes, longer with a slow disk, and then `Ready` is true again.
 So act if `SpaceExceeded` stays, or comes back.
 
 ## 1. Find what fills it
@@ -41,13 +41,17 @@ Then delete what is not needed, for example all Events:
 kubectl --kubeconfig prod-eu.kubeconfig delete events -A --all
 ```
 
+At least a tenth of the quota has to go.
+If `SpaceExceeded` stays for more than ten minutes after that, what is left has to fit three tenths of etcd's memory limit: 2.4 GiB of the default 8.
+
 A full etcd refuses to delete a pod, a namespace or an object with a finalizer, since that begins with a write.
 
 ## 3. If all of it is needed, raise the quota
 
 This is also the way for a new cluster whose restore says `SpaceExceeded`: its `Backup` fills its etcd, and nothing can be deleted there yet.
 
-The quota is `etcd.quotaBackendBytes` in the `DatastoreClass`, and the class wants a disk of at least twice as much.
+The quota is `etcd.quotaBackendBytes` in the `DatastoreClass`, and the class wants a disk of at least four times as much.
+Raise etcd's memory with it, in `etcd.resources`: make the [limit](../guides/components.md#memory-and-cpu) at least twice the quota.
 Lodia does not grow the disks of running etcds: a cluster gets at most half of the disk that it has.
 
 ```sh

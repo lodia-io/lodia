@@ -442,9 +442,9 @@ func TestAHeldPassNotesTheQuotaCapTheEtcdRuns(t *testing.T) {
 		cp, quota, note string
 		granted         bool
 	}{
-		{"held-cap", "6Gi", "; DatastoreClass held-cap's quota 6Gi is capped at 4Gi: it needs 12Gi of volume and Etcd held-cap-etcd's is 8Gi", true},
+		{"held-cap", "10Gi", "; DatastoreClass held-cap's quota 10Gi is capped at 8Gi: it needs 20Gi of volume and Etcd held-cap-etcd's is 16Gi", true},
 		{"held-raise", "12Gi", "", true},
-		{"held-cap-waits", "6Gi", "; DatastoreClass held-cap-waits generation 2 is not applied yet: Progressing says what it waits for; DatastoreClass held-cap-waits's quota 6Gi is capped at 4Gi: it needs 12Gi of volume and Etcd held-cap-waits-etcd's is 8Gi", false},
+		{"held-cap-waits", "10Gi", "; DatastoreClass held-cap-waits generation 3 is not applied yet: Progressing says what it waits for; DatastoreClass held-cap-waits's quota 10Gi is capped at 8Gi: it needs 20Gi of volume and Etcd held-cap-waits-etcd's is 16Gi", false},
 		{"held-raise-waits", "12Gi", "; DatastoreClass held-raise-waits generation 2 is not applied yet: Progressing says what it waits for", false},
 	} {
 		t.Run(c.cp, func(t *testing.T) {
@@ -454,11 +454,20 @@ func TestAHeldPassNotesTheQuotaCapTheEtcdRuns(t *testing.T) {
 			}
 			createClass(t, class)
 			heldTenant(t, ns, c.cp, c.cp, nil)
+			edit := func(quota string) {
+				editClass(t, c.cp, func(class *lodiav1alpha1.DatastoreClass) {
+					class.Spec.Storage.Size = resource.MustParse("48Gi")
+					class.Spec.Etcd = &lodiav1alpha1.EtcdSettings{QuotaBackendBytes: new(resource.MustParse(quota))}
+				})
+			}
+			if strings.HasPrefix(c.cp, "held-cap") {
+				edit("9Gi")
+				grantClass(t, ns, c.cp, c.cp)
+				mustPass(t, operatorAt(k8s, previousRevision), ns, c.cp)
+				setEtcdStatus(t, ns, c.cp)
+			}
 			running := quantity(getEtcd(t, ns, c.cp).Spec.Etcd.Quota)
-			editClass(t, c.cp, func(class *lodiav1alpha1.DatastoreClass) {
-				class.Spec.Storage.Size = resource.MustParse("40Gi")
-				class.Spec.Etcd = &lodiav1alpha1.EtcdSettings{QuotaBackendBytes: new(resource.MustParse(c.quota))}
-			})
+			edit(c.quota)
 			if c.granted {
 				grantClass(t, ns, c.cp, c.cp)
 			}
@@ -487,7 +496,7 @@ func TestAHeldPassCreatesAMissingEtcdFromTheFullRender(t *testing.T) {
 	mustPass(t, operatorAt(k8s, revision), ns, cp)
 	wasHeld(t, ns, cp, revision)
 	etcd := getEtcd(t, ns, cp)
-	if stamped(etcd) != revision || etcd.Annotations[lodiav1alpha1.DatastoreClassAnnotation] != "held-create" || quantity(etcd.Spec.Etcd.Quota) != "4Gi" || quantity(etcd.Spec.StorageCapacity) != "8Gi" {
+	if stamped(etcd) != revision || etcd.Annotations[lodiav1alpha1.DatastoreClassAnnotation] != "held-create" || quantity(etcd.Spec.Etcd.Quota) != "4Gi" || quantity(etcd.Spec.StorageCapacity) != "16Gi" {
 		t.Errorf("a held pass created an Etcd stamped %q, of class %q, quota %s, capacity %s; want the full render of class held-create, stamped %s",
 			stamped(etcd), etcd.Annotations[lodiav1alpha1.DatastoreClassAnnotation], quantity(etcd.Spec.Etcd.Quota), quantity(etcd.Spec.StorageCapacity), revision)
 	}

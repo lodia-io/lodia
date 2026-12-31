@@ -333,7 +333,7 @@ func createClass(t *testing.T, class *lodiav1alpha1.DatastoreClass) {
 func newClass(name string, reclaimPolicy string) *lodiav1alpha1.DatastoreClass {
 	return &lodiav1alpha1.DatastoreClass{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       lodiav1alpha1.DatastoreClassSpec{Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("8Gi"), ReclaimPolicy: reclaimPolicy}},
+		Spec:       lodiav1alpha1.DatastoreClassSpec{Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("16Gi"), ReclaimPolicy: reclaimPolicy}},
 	}
 }
 
@@ -733,7 +733,7 @@ func TestFinalizerAndEtcdFromClass(t *testing.T) {
 		{"etcd.defragmentationSchedule → spec.etcd.defragmentationSchedule", ptr.Deref(etcd.Spec.Etcd.DefragmentationSchedule, ""), "0 3 * * *"},
 		{"etcd.resources → spec.etcd.resources", resources(etcd.Spec.Etcd.Resources), "requests cpu=30m memory=150M limits memory=2Gi"},
 		{"etcd.sidecarResources over the defaults → spec.backup.resources", resources(etcd.Spec.Backup.Resources), "requests cpu=50m memory=200Mi limits memory=1536Mi"},
-		{"etcd.resources' memory limit → spec.etcd.env", etcd.Spec.Etcd.EnvVar, []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "1932735276"}}},
+		{"etcd.resources' memory limit → spec.etcd.env", etcd.Spec.Etcd.EnvVar, []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "1610612736"}}},
 		{"no GOMEMLIMIT → spec.backup.env", etcd.Spec.Backup.EnvVar, []corev1.EnvVar(nil)},
 		{"storage.storageClassName → spec.storageClass", ptr.Deref(etcd.Spec.StorageClass, ""), "fast"},
 		{"storage.size → spec.storageCapacity", quantity(etcd.Spec.StorageCapacity), "20Gi"},
@@ -1149,7 +1149,7 @@ func TestDatastoreClassNotFound(t *testing.T) {
 	for _, name := range []string{"default-a", "default-b"} {
 		class := newClass(name, "Retain")
 		class.Annotations = map[string]string{lodiav1alpha1.DefaultClassAnnotation: "true"}
-		class.Spec.Storage.Size = resource.MustParse("9Gi")
+		class.Spec.Storage.Size = resource.MustParse("17Gi")
 		createClass(t, class)
 		testenv.Eventually(t, func() error {
 			return cached.Get(t.Context(), client.ObjectKeyFromObject(class), &lodiav1alpha1.DatastoreClass{})
@@ -1162,8 +1162,8 @@ func TestDatastoreClassNotFound(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitEtcd(t, ns, "unnamed", func(etcd *druidv1alpha1.Etcd) error {
-		if size := quantity(etcd.Spec.StorageCapacity); size != "9Gi" {
-			return fmt.Errorf("storageCapacity %s is not the default class's 9Gi", size)
+		if size := quantity(etcd.Spec.StorageCapacity); size != "17Gi" {
+			return fmt.Errorf("storageCapacity %s is not the default class's 17Gi", size)
 		}
 		return nil
 	})
@@ -2395,7 +2395,7 @@ func TestStorageAtCreation(t *testing.T) {
 	if err := k8s.Get(t.Context(), client.ObjectKey{Name: "grown"}, class); err != nil {
 		t.Fatal(err)
 	}
-	class.Spec.Storage = lodiav1alpha1.EtcdStorage{StorageClassName: "fast", Size: resource.MustParse("6Gi"), ReclaimPolicy: "Retain"}
+	class.Spec.Storage = lodiav1alpha1.EtcdStorage{StorageClassName: "fast", Size: resource.MustParse("12Gi"), ReclaimPolicy: "Retain"}
 	class.Spec.Etcd = &lodiav1alpha1.EtcdSettings{QuotaBackendBytes: new(resource.MustParse("3Gi"))}
 	if err := k8s.Update(t.Context(), class); err != nil {
 		t.Fatal(err)
@@ -2407,7 +2407,7 @@ func TestStorageAtCreation(t *testing.T) {
 		}
 		return nil
 	})
-	if etcd.Spec.StorageClass != nil || quantity(etcd.Spec.StorageCapacity) != "8Gi" {
+	if etcd.Spec.StorageClass != nil || quantity(etcd.Spec.StorageCapacity) != "16Gi" {
 		t.Errorf("storageClass %v, storageCapacity %s: storage changed after creation", etcd.Spec.StorageClass, quantity(etcd.Spec.StorageCapacity))
 	}
 	if got := etcd.Annotations[lodiav1alpha1.DatastoreClassGenerationAnnotation]; got != "2" {
@@ -2433,7 +2433,7 @@ func TestQuotaFitsTheVolume(t *testing.T) {
 		if err := k8s.Get(t.Context(), client.ObjectKey{Name: "quota"}, class); err != nil {
 			t.Fatal(err)
 		}
-		class.Spec.Storage.Size = resource.MustParse("24Gi")
+		class.Spec.Storage.Size = resource.MustParse("48Gi")
 		class.Spec.Etcd = &lodiav1alpha1.EtcdSettings{QuotaBackendBytes: new(resource.MustParse(quota)), DefragmentationSchedule: "0 4 * * *"}
 		if err := k8s.Update(t.Context(), class); err != nil {
 			t.Fatal(err)
@@ -2485,7 +2485,7 @@ func TestQuotaFitsRetainedClaims(t *testing.T) {
 	create(t, controlPlane(ns, cp, "regrow"))
 	labels := druidv1alpha1.GetDefaultLabels(waitEtcd(t, ns, cp, nil).ObjectMeta)
 	first := claim(ns, "regrow-etcd-regrow-etcd-0", labels)
-	first.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("8Gi")
+	first.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("16Gi")
 	create(t, first)
 	settle(t, ns, cp)
 
@@ -2493,7 +2493,7 @@ func TestQuotaFitsRetainedClaims(t *testing.T) {
 	if err := k8s.Get(t.Context(), client.ObjectKey{Name: "regrow"}, class); err != nil {
 		t.Fatal(err)
 	}
-	class.Spec.Storage.Size = resource.MustParse("24Gi")
+	class.Spec.Storage.Size = resource.MustParse("48Gi")
 	class.Spec.Etcd = &lodiav1alpha1.EtcdSettings{QuotaBackendBytes: new(resource.MustParse("12Gi"))}
 	if err := k8s.Update(t.Context(), class); err != nil {
 		t.Fatal(err)
@@ -2529,27 +2529,27 @@ func TestQuotaFitsRetainedClaims(t *testing.T) {
 			return nil
 		})
 	}
-	recreated("4Gi", "8Gi", "DatastoreClass regrow's quota 12Gi is capped at 4Gi: it needs 24Gi of volume and Etcd regrow-etcd's is 8Gi")
+	recreated("8Gi", "16Gi", "DatastoreClass regrow's quota 12Gi is capped at 8Gi: it needs 24Gi of volume and Etcd regrow-etcd's is 16Gi")
 
 	grown := getClaim(t, ns, "regrow-etcd-regrow-etcd-0")
-	grown.Status.Capacity = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("10Gi")}
+	grown.Status.Capacity = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("18Gi")}
 	if err := k8s.Status().Update(t.Context(), grown); err != nil {
 		t.Fatal(err)
 	}
 	labels = maps.Clone(labels)
 	labels[lodiav1alpha1.ControlPlaneUIDLabel] = string(getControlPlane(t, ns, cp).UID)
 	second := classed(claim(ns, "regrow-etcd-regrow-etcd-1", labels), "regrow")
-	second.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("9Gi")
+	second.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("17Gi")
 	create(t, second)
 	third := classed(claim(ns, "regrow-etcd-regrow-etcd-2", labels), "regrow")
-	third.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("11Gi")
+	third.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("19Gi")
 	create(t, third)
-	recreated("4608Mi", "9Gi", "DatastoreClass regrow's quota 12Gi is capped at 4608Mi: it needs 24Gi of volume and Etcd regrow-etcd's is 9Gi")
+	recreated("8704Mi", "17Gi", "DatastoreClass regrow's quota 12Gi is capped at 8704Mi: it needs 24Gi of volume and Etcd regrow-etcd's is 17Gi")
 
 	odd := classed(claim(ns, "regrow-etcd-regrow-etcd-3", labels), "regrow")
-	odd.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("8589934593")
+	odd.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("17179869185")
 	create(t, odd)
-	recreated("4294967296", "8589934593", "DatastoreClass regrow's quota 12Gi is capped at 4294967296: it needs 24Gi of volume and Etcd regrow-etcd's is 8589934593")
+	recreated("8589934592", "17179869185", "DatastoreClass regrow's quota 12Gi is capped at 8589934592: it needs 24Gi of volume and Etcd regrow-etcd's is 17179869185")
 }
 
 func TestTerminatingClaimBesideALiveOne(t *testing.T) {
@@ -2610,7 +2610,7 @@ func TestRecordedClass(t *testing.T) {
 	ns := namespace(t)
 	first := newClass("default-first", "Retain")
 	first.Annotations = map[string]string{lodiav1alpha1.DefaultClassAnnotation: "true"}
-	first.Spec.Storage.Size = resource.MustParse("9Gi")
+	first.Spec.Storage.Size = resource.MustParse("17Gi")
 	createClass(t, first)
 	create(t, controlPlane(ns, "dev", ""))
 	etcd := waitEtcd(t, ns, "dev", nil)
@@ -2622,7 +2622,7 @@ func TestRecordedClass(t *testing.T) {
 
 	second := newClass("default-second", "Delete")
 	second.Annotations = map[string]string{lodiav1alpha1.DefaultClassAnnotation: "true"}
-	second.Spec.Storage.Size = resource.MustParse("10Gi")
+	second.Spec.Storage.Size = resource.MustParse("18Gi")
 	createClass(t, second)
 	if err := k8s.Get(t.Context(), client.ObjectKey{Name: "default-first"}, first); err != nil {
 		t.Fatal(err)
@@ -2633,8 +2633,8 @@ func TestRecordedClass(t *testing.T) {
 	}
 	settle(t, ns, "dev")
 	etcd = getEtcd(t, ns, "dev")
-	if etcd.Annotations[lodiav1alpha1.DatastoreClassAnnotation] != "default-first" || quantity(etcd.Spec.StorageCapacity) != "9Gi" {
-		t.Errorf("the Etcd follows class %s with %s, want default-first with 9Gi after the default moved", etcd.Annotations[lodiav1alpha1.DatastoreClassAnnotation], quantity(etcd.Spec.StorageCapacity))
+	if etcd.Annotations[lodiav1alpha1.DatastoreClassAnnotation] != "default-first" || quantity(etcd.Spec.StorageCapacity) != "17Gi" {
+		t.Errorf("the Etcd follows class %s with %s, want default-first with 17Gi after the default moved", etcd.Annotations[lodiav1alpha1.DatastoreClassAnnotation], quantity(etcd.Spec.StorageCapacity))
 	}
 	if pvc := getClaim(t, ns, "dev-etcd-dev-etcd-0"); pvc.Annotations[lodiav1alpha1.DatastoreClassAnnotation] != "default-first" {
 		t.Errorf("the claim records class %s, want default-first", pvc.Annotations[lodiav1alpha1.DatastoreClassAnnotation])
@@ -2689,7 +2689,7 @@ func TestClassSurvivesTheEtcd(t *testing.T) {
 	ns := namespace(t)
 	first := newClass("survivor-first", "Retain")
 	first.Annotations = map[string]string{lodiav1alpha1.DefaultClassAnnotation: "true"}
-	first.Spec.Storage.Size = resource.MustParse("9Gi")
+	first.Spec.Storage.Size = resource.MustParse("17Gi")
 	createClass(t, first)
 	create(t, controlPlane(ns, "dev", ""))
 	etcd := waitEtcd(t, ns, "dev", nil)
@@ -2698,7 +2698,7 @@ func TestClassSurvivesTheEtcd(t *testing.T) {
 
 	second := newClass("survivor-second", "Delete")
 	second.Annotations = map[string]string{lodiav1alpha1.DefaultClassAnnotation: "true"}
-	second.Spec.Storage.Size = resource.MustParse("10Gi")
+	second.Spec.Storage.Size = resource.MustParse("18Gi")
 	createClass(t, second)
 	if err := k8s.Get(t.Context(), client.ObjectKey{Name: "survivor-first"}, first); err != nil {
 		t.Fatal(err)

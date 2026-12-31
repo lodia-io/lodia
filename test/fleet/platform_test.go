@@ -257,7 +257,7 @@ func createPlatformObjects(t *testing.T, admin client.Client) {
 		},
 		&lodiav1alpha1.DatastoreClass{
 			ObjectMeta: metav1.ObjectMeta{Name: "fleet", Annotations: map[string]string{lodiav1alpha1.DefaultClassAnnotation: "true"}},
-			Spec:       lodiav1alpha1.DatastoreClassSpec{Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("8Gi"), ReclaimPolicy: "Delete"}},
+			Spec:       lodiav1alpha1.DatastoreClassSpec{Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("16Gi"), ReclaimPolicy: "Delete"}},
 		},
 	}
 	all := gatewayv1.NamespacesFromAll

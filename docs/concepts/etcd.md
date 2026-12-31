@@ -44,6 +44,6 @@ A member whose disk is gone for good comes back once you [delete its claim](../r
 
 An etcd holds 4 GiB unless its class says otherwise.
 At the quota it takes only reads and deletes.
-Lodia then frees what is no longer in use, and the cluster goes on after a few minutes.
+Lodia then frees what is no longer in use, and the cluster goes on within a few minutes.
 Only when all of it is in use, [somebody has to make room](../runbooks/etcd-full.md), and an alert warns at 80%.
-The disk has to be at least twice the quota.
+The disk has to be at least four times the quota.

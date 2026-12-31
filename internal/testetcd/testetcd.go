@@ -48,6 +48,7 @@ const (
 
 type Config struct {
 	QuotaBackendBytes     int64
+	SnapshotCount         int
 	AdvertiseClientURL    string
 	NoStrictReconfigCheck bool
 	// The member listens on its socket whatever PeerURL says.
@@ -195,6 +196,16 @@ func (m *Member) Stop() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.stopLocked()
+}
+
+// Kill leaves the member no time to save anything.
+func (m *Member) Kill() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stopping = true
+	_ = m.proc.cmd.Process.Kill()
+	<-m.proc.done
+	m.proc.cancel()
 }
 
 // Restart starts the member on the data that it has, so that a Token in cfg changes nothing.
@@ -364,6 +375,9 @@ func (m *Member) launch(binary, state, initial string) {
 	}
 	if m.cfg.QuotaBackendBytes > 0 {
 		args = append(args, "--quota-backend-bytes", strconv.FormatInt(m.cfg.QuotaBackendBytes, 10))
+	}
+	if m.cfg.SnapshotCount > 0 {
+		args = append(args, "--snapshot-count", strconv.Itoa(m.cfg.SnapshotCount))
 	}
 	if m.cfg.NoStrictReconfigCheck {
 		args = append(args, "--strict-reconfig-check=false")
