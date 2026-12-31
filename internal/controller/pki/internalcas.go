@@ -148,6 +148,16 @@ func (s internalStates) served(q *queue, cp *lodiav1alpha1.ControlPlane) []types
 	return out
 }
 
+// left are the objects of a rotation under way that are all gone.
+// It runs to its end with all three CAs, unless one is lost, which is replaced for an object alone.
+func (s internalStates) left() []types.UID {
+	i := slices.IndexFunc(s, func(c internalState) bool { return len(c.rec.replaced) > 0 })
+	if _, lost := s.lost(); lost || i < 0 {
+		return nil
+	}
+	return s[i].rec.uids
+}
+
 func (rec record) namesAll(uids []types.UID) bool {
 	return !slices.ContainsFunc(uids, func(uid types.UID) bool { return !slices.Contains(rec.uids, uid) })
 }
@@ -169,16 +179,20 @@ func (s internalStates) busy() bool {
 // wishes are what the objects ask of each record.
 // A rotation under way is of every record, also of one that was lost since, and the next one waits for the end of all three, unless one is lost.
 func (s internalStates) wishes(q *queue, cp *lodiav1alpha1.ControlPlane) map[string]*wish {
-	served, next, out := s.served(q, cp), q.wish, map[string]*wish{}
+	served, left, next, out := s.served(q, cp), s.left(), q.wish, map[string]*wish{}
 	if _, lost := s.lost(); lost && next != nil && !next.anew || !lost && s.busy() {
 		next = nil
 	}
 	for _, c := range s {
 		switch {
-		case len(served) == 0:
+		case len(served) > 0:
+			if !c.rec.namesAll(served) {
+				out[c.name] = &wish{uids: served}
+			}
+		case len(left) > 0 && !slices.ContainsFunc(left, func(uid types.UID) bool { return slices.Contains(c.rec.uids, uid) }):
+			out[c.name] = &wish{uids: left}
+		default:
 			out[c.name] = next
-		case !c.rec.namesAll(served):
-			out[c.name] = &wish{uids: served}
 		}
 	}
 	return out

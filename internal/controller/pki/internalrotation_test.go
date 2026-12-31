@@ -548,6 +548,26 @@ func TestTheAPIServersKeepTheirPairWhileTheMembersKnowNothingOfTheNewCA(t *testi
 	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 }
 
+func TestARotationThatStoppedHalfwayIsOfAllThreeCAsAlsoOnceItsObjectIsGone(t *testing.T) {
+	w := newInternalWorld(t, "internal-left", 3)
+	before := secretsOf(t, w.cp)
+	o := newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
+	w.r.Client = failingApply{Client: controller, secret: "dev-cakey-tunnel"}
+	w.pass(1)
+	if secretsOf(t, w.cp)["dev-cakey-etcd"].ResourceVersion == before["dev-cakey-etcd"].ResourceVersion {
+		t.Fatal("the run did not begin with etcd's CA")
+	}
+	if err := k8s.Delete(t.Context(), o); err != nil {
+		t.Fatal(err)
+	}
+	w.r.Client = controller
+	for p := range 12 {
+		w.pass(p + 2)
+	}
+	w.ends(o, before)
+	w.expectRefused()
+}
+
 func TestTheRotationIsNotOverWhileAMemberTrustsEtcdsOldCA(t *testing.T) {
 	w := newInternalWorld(t, "internal-slow-members", 3)
 	o := newRotation(t, w.cp, "rotate", 0, ofInternalCAs)

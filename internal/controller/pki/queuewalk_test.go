@@ -322,6 +322,9 @@ func (w *internalQueueWalker) pass(p internalPass, ends int, over bool, records,
 		w.t.Fatal(err)
 	}
 	wishes, served := states.wishes(&tn.internalQueue, tn.cp), states.served(&tn.internalQueue, tn.cp)
+	if len(served) == 0 {
+		served = states.left()
+	}
 	for i, c := range states[:records] {
 		begins := false
 		rec, err := c.rec.internalStep(c.told, wishes[c.name], internalFacts{gone: ends == i}, func(set) (*certs.Certificate, error) {
@@ -421,8 +424,10 @@ func (w *internalQueueWalker) steps(s internalQueueWalk) []internalQueueStep {
 			}
 		}
 		for ends := range 4 {
-			add(w.pass(before, ends, true, 1, 0))
-			add(w.pass(before, ends, true, 2, 0))
+			if ends == 3 {
+				add(w.pass(before, ends, true, 1, 0))
+				add(w.pass(before, ends, true, 2, 0))
+			}
 			for _, over := range []bool{true, false} {
 				for written := range 3 {
 					add(w.pass(before, ends, over, 3, written))
@@ -569,7 +574,11 @@ func TestEveryObjectOfTheThreeInternalCAsEndsInWhateverOrderTheyComeAndTheirReco
 				rest: func(s internalQueueWalk) string {
 					var names uint8
 					lost := false
+					first := s.Records[0].Names
 					for _, r := range s.Records {
+						if c.kinds == "nd" && r.Names&first == 0 && r.Names|first != 0 {
+							return fmt.Sprintf("one CA was replaced for an object, and another was not: %+v", s)
+						}
 						names |= r.Names
 						lost = lost || r.Phase == queueLost || r.Phase == queueOldCopy
 						if r.Phase == queueUnderWay {
