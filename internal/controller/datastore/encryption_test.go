@@ -671,7 +671,7 @@ func TestMoreNamesThanTheListTakesGoInPartsPastOneThatIsRefused(t *testing.T) {
 	e.put(t, "key-1", names...)
 	e.refuses[names[0]] = tenantAnswer(http.StatusForbidden, "no")
 	version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
-	for i, want := range []int{10_000, 20} {
+	for i, want := range []int{10_000, 21} {
 		if e.pass(t); len(e.requests) != want {
 			t.Fatalf("pass %d sent the tenant %d requests, want %d", i+1, len(e.sent()), want)
 		}

@@ -5,7 +5,6 @@ package datastore
 
 import (
 	"bufio"
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -101,8 +100,8 @@ type fileState struct {
 	// stale are values that a look has found on another key than the first, and refused those of them that the tenant has refused, for another try at retry.
 	stale, refused []staleValue
 	retry          time.Time
-	// from is the first value that found no place on the list, where the next look goes on with it.
-	from string
+	// more says that the list had no place for all.
+	more bool
 }
 
 type staleValue struct {
@@ -113,7 +112,7 @@ type staleValue struct {
 
 // workedOff says that only another look can tell what is left to write.
 func (s *fileState) workedOff() bool {
-	return len(s.stale) == 0 && (len(s.refused) == 0 || s.from != "" && len(s.refused) < staleAtMost)
+	return len(s.stale) == 0 && (len(s.refused) == 0 || s.more)
 }
 
 func (r *EncryptionReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
@@ -271,11 +270,8 @@ func (r *EncryptionReconciler) pass(ctx context.Context, cp *lodiav1alpha1.Contr
 			return err
 		}
 	}
-	switch {
-	case due:
-		return r.look(ctx, c, secret, providers, s, "")
-	case s.workedOff():
-		return r.look(ctx, c, secret, providers, s, s.from)
+	if due || s.workedOff() {
+		return r.look(ctx, c, secret, providers, s)
 	}
 	return nil
 }
@@ -337,16 +333,12 @@ func (r *EncryptionReconciler) shows(ctx context.Context, kubeconfig []byte, pod
 	return false, lines.Err()
 }
 
-// look reads every Secret in etcd, and lists from the one named what is not on the first key.
-func (r *EncryptionReconciler) look(ctx context.Context, c *clientv3.Client, secret *corev1.Secret, providers []apiserverv1.ProviderConfiguration, s *fileState, listFrom string) error {
-	if listFrom == "" {
-		s.refused = nil
-	}
+// look reads every Secret in etcd, and lists what is not on the first key.
+func (r *EncryptionReconciler) look(ctx context.Context, c *clientv3.Client, secret *corev1.Secret, providers []apiserverv1.ProviderConfiguration, s *fileState) error {
 	began := r.Clock.Now()
 	_, first := encryptionkeys.Name(providers[0])
-	missing, all := "", true
+	missing, all, more := "", true, false
 	var stale []staleValue
-	next := ""
 	for from, end := secretsPrefix, clientv3.GetPrefixRangeEnd(secretsPrefix); from != ""; {
 		var page *clientv3.GetResponse
 		if err := request(ctx, func(ctx context.Context) (err error) {
@@ -368,12 +360,8 @@ func (r *EncryptionReconciler) look(ctx context.Context, c *clientv3.Client, sec
 			if missing == "" && !encryptionkeys.Has(providers, on) {
 				missing = on
 			}
-			switch {
-			case name < listFrom:
-			case len(s.refused)+len(stale) < staleAtMost:
+			if more = len(stale) == staleAtMost; !more {
 				stale = append(stale, staleValue{key: name, size: int64(len(value.GetKey()) + len(value.GetValue()))})
-			default:
-				next = cmp.Or(next, name)
 			}
 		}
 	}
@@ -388,7 +376,7 @@ func (r *EncryptionReconciler) look(ctx context.Context, c *clientv3.Client, sec
 		}
 	}
 	if settled := s.watch.Look(s.status.Loaded == s.version, began); settled {
-		s.stale, s.from = stale, next
+		s.stale, s.refused, s.more = stale, nil, more
 	}
 	s.status = s.watch.Found(s.status, s.version, missing, all)
 	return nil
