@@ -507,7 +507,7 @@ func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 	if files.refused != "" {
 		found.Refused = []metav1.Condition{{Reason: lodiav1alpha1.ReasonAuthenticationInvalid, Message: files.refused}}
 	}
-	found.Notes = plan.notes(cp, out.issuers, stored, files.pending)
+	found.Notes = append(plan.notes(cp, out.issuers, stored, files.pending), lingering(in.deployments, out.components, in.issuers.now)...)
 	unpublished := pubErr != nil && pub.unserved == ""
 	// Until its last step an edit of the issuers must not read as taken up.
 	found.Behind = held || failed != nil || exposed.failed || unpublished || stepping || len(files.pending) > 0
@@ -1355,6 +1355,24 @@ func rolledOut(d *appsv1.Deployment, component string, previous lodiav1alpha1.Co
 		status.RestartTime = new(metav1.NewTime(at))
 	}
 	return status
+}
+
+const lostNode = "https://docs.lodia.io/operate/troubleshooting/#a-node-of-the-management-cluster-is-lost"
+
+// lingering notes each restart that waits for a pod past its time to end, since on a lost node one never goes.
+// No rotation waits for the scheduler's.
+func lingering(deployments map[string]*appsv1.Deployment, reported *lodiav1alpha1.ComponentsStatus, now time.Time) []metav1.Condition {
+	var notes []metav1.Condition
+	for _, component := range []string{apiServer, controllerManager} {
+		d := deployments[component]
+		if d == nil || !complete(d) || rolledOutWhole(d) || endsIn(d, now) > 0 {
+			continue
+		}
+		if at := slot(reported, component).RestartTime; contract.RestartTime(d.Spec.Template.Annotations).After(ptr.Deref(at, metav1.Time{}).Time) {
+			notes = append(notes, metav1.Condition{Message: "no rotation ends before every pod of " + component + " has restarted" + terminating(d) + ": if their node is lost, see " + lostNode})
+		}
+	}
+	return notes
 }
 
 // restarted is record with its completionTime, once no pod of an older template is left in any component.

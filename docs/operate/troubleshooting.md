@@ -94,8 +94,8 @@ On every node, put the one from `status.endpoint.apiServer` into `server` in `/e
 ## A node of the management cluster is lost
 
 API servers, controller managers and schedulers start on another node after about a minute.
-Pods of the lost one stay `Terminating`, and etcd's hold their disks.
-Once you are sure that the machine is off, let them go:
+Pods of the lost one stay `Terminating`: etcd's hold their disks, and no [rotation](../guides/rotate-credentials.md) ends.
+Once the machine is surely off, let them go:
 
 ```sh
 kubectl taint node <node> node.kubernetes.io/out-of-service=nodeshutdown:NoExecute

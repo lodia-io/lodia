@@ -182,7 +182,7 @@ func TestAReductionOfTheClientCABundlesTrustRollsAnAPIServerWhoseOwnWriteIsRefus
 	})
 }
 
-func TestTheReportWaitsForTheLastPodOfAnOlderTemplate(t *testing.T) {
+func TestTheReportWaitsForTheLastPodOfAnOlderTemplateAndNamesOneThatDoesNotEnd(t *testing.T) {
 	cp := running(t)
 	issued := bundleReduction(t, cp)
 	stampBundle(t, cp, firstReduction)
@@ -199,6 +199,9 @@ func TestTheReportWaitsForTheLastPodOfAnOlderTemplate(t *testing.T) {
 		reconcileThrough(t, cp, unpaused())
 		if got := reportedReduction(t, cp); got != issued {
 			t.Fatalf("with %s the report is %s, want %s", name, got, issued)
+		}
+		if message := condition(t, cp).Message; strings.Contains(message, "no rotation ends before every pod of kube-apiserver has restarted") != (name == "a terminating pod") {
+			t.Errorf("with %s APIServerReady says %q", name, message)
 		}
 	}
 	markAvailable(t, deployment(t, cp, "kube-apiserver"))
