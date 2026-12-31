@@ -7,7 +7,7 @@ Decided 2026-12-27.
 - **An etcd that refuses writes at its quota is `DatastoreReady` False, `SpaceExceeded`.**
 - **A reconciler of its own frees it, in passes ten seconds apart while that reason stands**:
     1. It reads the status of each voting member; one that names no leader counts as silent.
-    2. At first it sends 15,000 requests that change nothing, and has each member read its file for a snapshot that nobody keeps.
+    2. At first and after a failed compaction it sends 15,000 requests that change nothing, and has each member read its file for a snapshot that nobody keeps.
     3. It has them compact to the newest revision, and waits for each.
     4. It defragments, one after another, each member whose file has 90% of the quota, or a tenth of the quota free in it.
     5. It lifts the alarm, unless a member stays with a file of 90%.
@@ -34,8 +34,7 @@ Decided 2026-12-27.
   Asked at its own address, a member answers only [after its own compactions](https://github.com/etcd-io/etcd/blob/v3.5.27/server/mvcc/kvstore.go#L204-L211).
 - **A step that is cut off goes on in the member.**
   The next pass would [queue](https://github.com/etcd-io/etcd/blob/v3.5.27/server/mvcc/kvstore.go#L247-L273) another scan, and defragment a second member beside [the first](https://github.com/etcd-io/etcd/blob/v3.5.27/server/etcdserver/api/v3rpc/maintenance.go#L96-L107).
-- A member that was away can arm the alarm again, and a later pass frees it.
-  One that is cut off [still lists](https://github.com/etcd-io/etcd/blob/v3.5.27/server/etcdserver/api/v3rpc/maintenance.go#L225-L246) an alarm that the others have lifted.
+- A member that is cut off [still lists](https://github.com/etcd-io/etcd/blob/v3.5.27/server/etcdserver/api/v3rpc/maintenance.go#L225-L246) an alarm that the others have lifted.
 - **A member can run with a smaller quota than its `Etcd` has:** it is full under 90%.
 - **The alarm is in every snapshot that is taken under it**, and a restore cannot replay a later change onto that.
 
@@ -45,6 +44,7 @@ Decided 2026-12-27.
 - **The recovery inside the builder or the sampler:** its minutes would hold up a tenant, or all samples.
 - **A least time between two recoveries,** as [etcd-operator](https://github.com/etcd-io/etcd-operator/blob/v0.3.0/internal/controller/nospace.go) has it: a tenant that fills up again would stay closed longer.
   Only a defragmentation that failed rests.
+- **The leader last:** a member being defragmented votes, and leads on.
 - **To wait until nobody deletes:** a deletion can pause.
 - **A defragmentation ahead of time:** etcd fills the free pages again.
 - **An alert on the alarm:** an etcd that stays full is `LodiaControlPlaneNotReady`.
