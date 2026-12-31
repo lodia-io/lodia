@@ -59,20 +59,20 @@ func EtcdCertificateSecretName(controlPlane string, role EtcdCertificateRole, ge
 	return controlPlane + "-etcd-" + string(role) + "-" + strconv.Itoa(generation)
 }
 
-func ParseEtcdCertificateSecretName(controlPlane, name string) (EtcdCertificateRole, int, bool) {
+func ParseEtcdCertificateSecretName(controlPlane, name string) (generation int, ok bool) {
 	rest, ok := strings.CutPrefix(name, controlPlane+"-etcd-")
 	if !ok {
-		return "", 0, false
+		return 0, false
 	}
 	for _, role := range EtcdCertificateRoles() {
 		if n, ok := strings.CutPrefix(rest, string(role)+"-"); ok {
 			if g, err := strconv.Atoi(n); err == nil && g > 0 && strconv.Itoa(g) == n {
-				return role, g, true
+				return g, true
 			}
-			return "", 0, false
+			return 0, false
 		}
 	}
-	return "", 0, false
+	return 0, false
 }
 
 func EtcdName(controlPlane string) string { return controlPlane + etcdSuffix }

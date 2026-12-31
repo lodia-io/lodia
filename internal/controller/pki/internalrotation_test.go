@@ -147,8 +147,8 @@ func (w *internalWorld) follow() {
 
 func generationOf(secrets map[string]*corev1.Secret, g int) map[string]held {
 	out := map[string]held{}
-	for name, s := range secrets {
-		if role, of, ok := contract.ParseEtcdCertificateSecretName("dev", name); ok && of == g {
+	for _, role := range contract.EtcdCertificateRoles() {
+		if s := secrets[contract.EtcdCertificateSecretName("dev", role, g)]; s != nil {
 			out[string(role)] = s.Data
 		}
 	}

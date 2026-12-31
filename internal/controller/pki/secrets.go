@@ -181,7 +181,7 @@ func reserved(controlPlane, name string, gateway bool) (int, bool) {
 	if slices.Contains(names(gateway), suffix) {
 		return 0, true
 	}
-	_, g, ok := contract.ParseEtcdCertificateSecretName(controlPlane, name)
+	g, ok := contract.ParseEtcdCertificateSecretName(controlPlane, name)
 	return g, ok
 }
 
@@ -275,13 +275,13 @@ func (t *tenant) notAfter() *metav1.Time {
 	// No member runs an older generation once the roll has ended.
 	newest := 0
 	for name := range t.existing {
-		if _, g, ok := contract.ParseEtcdCertificateSecretName(t.cp.Name, name); ok && g > newest && t.etcdComplete(g) {
+		if g, ok := contract.ParseEtcdCertificateSecretName(t.cp.Name, name); ok && g > newest && t.etcdComplete(g) {
 			newest = g
 		}
 	}
 	var earliest *metav1.Time
 	for name, s := range t.existing {
-		if _, g, ok := contract.ParseEtcdCertificateSecretName(t.cp.Name, name); ok && g != newest {
+		if g, ok := contract.ParseEtcdCertificateSecretName(t.cp.Name, name); ok && g != newest {
 			continue
 		}
 		if c := ownCertificate(s.Data); c != nil && (earliest == nil || c.NotAfter.Before(earliest.Time)) {
@@ -412,7 +412,7 @@ func (t *tenant) fresh(name string, bundle lodiav1alpha1.Secret) bool {
 func (t *tenant) completeEtcdGeneration() int {
 	newest := 0
 	for name := range t.existing {
-		_, g, ok := contract.ParseEtcdCertificateSecretName(t.cp.Name, name)
+		g, ok := contract.ParseEtcdCertificateSecretName(t.cp.Name, name)
 		if ok && g > newest && t.etcdComplete(g) && !slices.ContainsFunc(contract.EtcdCertificateRoles(), func(role contract.EtcdCertificateRole) bool {
 			s := t.existing[t.etcdName(role, g)]
 			return s.Labels[lodiav1alpha1.ControlPlaneLabel] != t.cp.Name || !metav1.IsControlledBy(s, t.cp)

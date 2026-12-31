@@ -722,7 +722,7 @@ func expectGenerations(t *testing.T, cp *lodiav1alpha1.ControlPlane, want ...int
 }
 
 func etcdGeneration(name string) int {
-	_, g, _ := contract.ParseEtcdCertificateSecretName("dev", name)
+	g, _ := contract.ParseEtcdCertificateSecretName("dev", name)
 	return g
 }
 

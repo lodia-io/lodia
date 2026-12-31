@@ -138,7 +138,7 @@ func (e *Engine) NamedGeneration(cp string, s *Store) int {
 	if etcd == nil {
 		return 0
 	}
-	_, generation, _ := contract.ParseEtcdCertificateSecretName(cp, etcd.Spec.Etcd.ClientUrlTLS.ServerTLSSecretRef.Name)
+	generation, _ := contract.ParseEtcdCertificateSecretName(cp, etcd.Spec.Etcd.ClientUrlTLS.ServerTLSSecretRef.Name)
 	return generation
 }
 
