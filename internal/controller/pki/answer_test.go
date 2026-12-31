@@ -329,7 +329,7 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 		t.Helper()
 		deleteSecrets(t, k.cp, "dev-cakey-cluster")
 		k.pass(t)
-		newRotation(t, k.cp, "rotate", 0, ofClusterCA, withoutGrace)
+		newRotation(t, k.cp, "rotate", 0, ofClusterCA, replacing, withoutGrace)
 		k.settle(t)
 		reportClusterCATaken(t, k.cp)
 		k.settle(t)
@@ -395,7 +395,7 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 		}},
 		{"the last use of an old client CA's kubeconfig", func(t *testing.T, k *remembered) time.Time {
 			loseKey(t, k.cp)
-			newRotation(t, k.cp, "rotate", 0)
+			newRotation(t, k.cp, "rotate", 0, replacing)
 			k.clock.SetTime(bundleHeldFor(t, k))
 			due := after(t, k, contract.KubeconfigDrain, kubeconfigs...)
 			backdateSecret(t, k.cp, "dev-kubelet-signer", time.Minute)
@@ -403,7 +403,7 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 		}},
 		{"the first use of a client CA that no link leads to", func(t *testing.T, k *remembered) time.Time {
 			loseKey(t, k.cp)
-			newRotation(t, k.cp, "rotate", 0)
+			newRotation(t, k.cp, "rotate", 0, replacing)
 			held, writes := bundleHeldFor(t, k), k.r.Client
 			k.clock.SetTime(held)
 			k.r.Client = failingApply{Client: writes, secret: "dev-scheduler-kubeconfig"}

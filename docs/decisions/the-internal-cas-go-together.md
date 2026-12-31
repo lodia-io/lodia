@@ -22,7 +22,7 @@ The object is `Completed` once all are over, and the next one starts after that.
 - **etcd:** once every member and every API server has started with both;
 - **tunnel:** once its bundle has held it for five minutes.
 
-An internal CA that is lost is replaced together with the others.
+One that is lost is replaced together with the others, for [an object that says `ifLost: Replace`](rotations-run-from-secrets.md).
 
 **etcd's certificates are a generation:** what the members trust and what they show, in immutable Secrets of a new name.
 A rotation takes two, one that trusts both CAs and one that trusts the new CA alone, and three where the key is lost.

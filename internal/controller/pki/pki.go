@@ -119,10 +119,10 @@ func (t *tenant) missingCAMessage() string {
 		message.WriteString("; nothing it signs is written")
 	}
 	if slices.Contains(t.missingCAs, clusterCA) {
-		message.WriteString("; put the newest copy of " + t.name("cakey-"+clusterCA) + " back, or create a CredentialRotation of the cluster CA" + t.clusterCost() + ", see " + lostKeys)
+		message.WriteString("; put the newest copy of " + t.name("cakey-"+clusterCA) + " back, or have a CredentialRotation of the cluster CA with ifLost Replace" + t.clusterCost() + ", see " + lostKeys)
 	}
 	if slices.Contains(t.missingCAs, clientCA) {
-		message.WriteString("; put the newest copy of " + t.secret(contract.ClientCAKeySecret) + " back, or create a CredentialRotation of the client CA, which replaces it")
+		message.WriteString("; put the newest copy of " + t.secret(contract.ClientCAKeySecret) + " back, or have a CredentialRotation of the client CA with ifLost Replace")
 	}
 	var internal []string
 	for _, ca := range t.missingCAs {
@@ -131,7 +131,7 @@ func (t *tenant) missingCAMessage() string {
 		}
 	}
 	if len(internal) > 0 {
-		message.WriteString("; put the newest copy of " + strings.Join(internal, ", ") + " back, or create a CredentialRotation of the internal CAs, which replaces them")
+		message.WriteString("; put the newest copy of " + strings.Join(internal, ", ") + " back, or have a CredentialRotation of the internal CAs with ifLost Replace")
 	}
 	if t.signerWithoutBundle {
 		bundle := t.secret(lodiav1alpha1.ClientCASecret)
@@ -149,7 +149,7 @@ func (t *tenant) unreadableMessage() string {
 		message += "; restore " + name + ": Lodia makes no other key in its place"
 	}
 	if name := t.secret(lodiav1alpha1.ServiceAccountKeysSecret); slices.Contains(t.unreadable, name) {
-		message += "; put the newest copy of " + name + " back, or create a CredentialRotation of the ServiceAccount key, which refuses every token of the old one at once, see " + lostKeys
+		message += "; put the newest copy of " + name + " back, or have a CredentialRotation of the ServiceAccount key with ifLost Replace, which refuses every token of the old one at once, see " + lostKeys
 	}
 	if t.lackedKey != "" {
 		message += "; " + t.keyLacked()

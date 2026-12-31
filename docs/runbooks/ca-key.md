@@ -59,6 +59,14 @@ Then [copy the keys](../operate/ca-keys.md) again.
 
 ## Without a copy
 
+Lodia makes a new CA or ServiceAccount key in place of a lost one only for a [`CredentialRotation`](../guides/rotate-credentials.md) with `ifLost: Replace` in its `spec`.
+Create it as the section of your Secret says, or have one that waits already say so:
+
+```sh
+kubectl -n team-a patch credentialrotation/prod-eu-cluster-ca-2026-12 --type merge -p '{"spec":{"ifLost":"Replace"}}'
+```
+
+Nothing takes that back, so first look for the last copy in a running pod.
 These steps leave the cluster's keys in the current folder: delete them afterwards.
 
 ### encryption-config and sa-keys
@@ -91,7 +99,7 @@ Each can hold more than one file: put back all of them, or a rotation under way 
 
 To start the container again, give it another name than `read` in every line, or the command does nothing.
 
-If no pod runs and there is no copy of `sa-keys`, create a `CredentialRotation` with [`credential: ServiceAccountKey`](../guides/rotate-serviceaccount-key.md).
+If no pod runs and there is no copy of `sa-keys`, create a `CredentialRotation` with [`credential: ServiceAccountKey`](../guides/rotate-serviceaccount-key.md) and `ifLost: Replace`.
 It makes a new key at once, and every ServiceAccount token stops working.
 So restart the kubelets, and then [the pods of step 4](../guides/rotate-serviceaccount-key.md#after-a-leak), such as an older Calico's.
 Otherwise pods get new ones within an hour, those made for longer within a day.
@@ -99,7 +107,7 @@ Lodia replaces those of [components](../guides/access.md#for-a-component), and o
 
 ### cakey-client
 
-[Rotate it](../guides/rotate-credentials.md#a-leaked-kubeconfig) with `credential: ClientCA`.
+[Rotate it](../guides/rotate-credentials.md#a-leaked-kubeconfig) with `credential: ClientCA` and `ifLost: Replace`.
 The nodes stay.
 
 ### cakey-cluster
@@ -132,7 +140,7 @@ Then [rotate the CA](../guides/rotate-cluster-ca.md#when-the-key-is-lost).
 
 ### cakey-etcd, cakey-front-proxy and cakey-tunnel
 
-[Rotate them](../guides/rotate-internal-cas.md) with `credential: InternalCAs`, which replaces all three.
+[Rotate them](../guides/rotate-internal-cas.md) with `credential: InternalCAs` and `ifLost: Replace`, which replaces all three.
 No data is lost, and the nodes stay.
 
 If certificates of etcd are gone as well, its members may then [refuse each other](../operate/troubleshooting.md#etcds-members-refuse-each-other) until you delete them.

@@ -64,6 +64,19 @@ func clusterCA(t *testing.T, o *unstructured.Unstructured) {
 	unstructured.RemoveNestedField(o.Object, "spec", "kubeletCertificates")
 }
 
+func ifLost(credential func(*testing.T, *unstructured.Unstructured), value string) func(*testing.T, *unstructured.Unstructured) {
+	return func(t *testing.T, o *unstructured.Unstructured) {
+		credential(t, o)
+		if value == "" {
+			unstructured.RemoveNestedField(o.Object, "spec", "ifLost")
+			return
+		}
+		set(t, o, value, "spec", "ifLost")
+	}
+}
+
+func unchanged(*testing.T, *unstructured.Unstructured) {}
+
 func internalCAs(t *testing.T, o *unstructured.Unstructured) {
 	clusterCA(t, o)
 	set(t, o, "InternalCAs", "spec", "credential")
@@ -77,9 +90,15 @@ func TestCredentialRotationValidation(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
 	const (
-		requestKubelet = "kubeletCertificates is set only with ClientCA"
-		keepGrace      = "gracePeriodSeconds is set only with ClusterCA, KubeconfigRequestCA, ServiceAccountKey or EncryptionKey, or with ClientCA and kubeletCertificates Revoke"
+		requestKubelet   = "kubeletCertificates is set only with ClientCA"
+		keepGrace        = "gracePeriodSeconds is set only with ClusterCA, KubeconfigRequestCA, ServiceAccountKey or EncryptionKey, or with ClientCA and kubeletCertificates Revoke"
+		graceWithReplace = "gracePeriodSeconds is set with ClusterCA only beside ifLost Replace"
+		notLost          = "ifLost is set only with ClusterCA, InternalCAs, ClientCA or ServiceAccountKey"
 	)
+	clusterCAWithGrace := func(t *testing.T, o *unstructured.Unstructured) {
+		clusterCA(t, o)
+		set(t, o, int64(3600), "spec", "gracePeriodSeconds")
+	}
 	cases := []struct {
 		name   string
 		mutate func(*testing.T, *unstructured.Unstructured)
@@ -108,10 +127,18 @@ func TestCredentialRotationValidation(t *testing.T) {
 			set(t, o, "", "spec", "credential")
 		}, "spec.credential"},
 		{"the cluster CA", clusterCA, ""},
-		{"the cluster CA with a grace", func(t *testing.T, o *unstructured.Unstructured) {
-			clusterCA(t, o)
-			set(t, o, int64(3600), "spec", "gracePeriodSeconds")
-		}, ""},
+		{"the cluster CA with a grace", clusterCAWithGrace, graceWithReplace},
+		{"the cluster CA with a grace and ifLost Wait", ifLost(clusterCAWithGrace, "Wait"), graceWithReplace},
+		{"the cluster CA with a grace and ifLost Replace", ifLost(clusterCAWithGrace, "Replace"), ""},
+		{"the cluster CA with ifLost Wait", ifLost(clusterCA, "Wait"), ""},
+		{"the cluster CA with ifLost Replace", ifLost(clusterCA, "Replace"), ""},
+		{"the internal CAs with ifLost Replace", ifLost(internalCAs, "Replace"), ""},
+		{"the client CA with ifLost Replace", ifLost(unchanged, "Replace"), ""},
+		{"the ServiceAccount key with ifLost Replace", ifLost(serviceAccountKey, "Replace"), ""},
+		{"the request CA with ifLost Replace", ifLost(requestCA(3600), "Replace"), notLost},
+		{"the request CA with ifLost Wait", ifLost(requestCA(3600), "Wait"), notLost},
+		{"the encryption key with ifLost Replace", ifLost(encryptionKey, "Replace"), notLost},
+		{"another ifLost", ifLost(unchanged, "Make"), `spec.ifLost: Unsupported value: "Make"`},
 		{"the cluster CA with kubeletCertificates", func(t *testing.T, o *unstructured.Unstructured) {
 			clusterCA(t, o)
 			set(t, o, "Revoke", "spec", "kubeletCertificates")
@@ -248,6 +275,7 @@ func TestCredentialRotationTransitions(t *testing.T) {
 	const (
 		kubelet = "kubeletCertificates cannot be set, unset or changed after creation"
 		lowered = "gracePeriodSeconds can only be lowered"
+		stays   = "ifLost stays Replace once it is"
 	)
 	kubeletAt := func(value string) func(*testing.T, *unstructured.Unstructured) {
 		return func(t *testing.T, o *unstructured.Unstructured) {
@@ -282,11 +310,22 @@ func TestCredentialRotationTransitions(t *testing.T) {
 		{"a grace of 25 hours set after it was left out", noGrace, graceAt(90000), ""},
 		{"a grace of 25 hours and a second set after it was left out", noGrace, graceAt(90001), lowered},
 		{"a grace of more than 25 hours left out", nil, noGrace, ""},
-		{"a grace of 30 days set after it was left out with the cluster CA", clusterCA, graceAt(2592000), ""},
+		{"a grace of 30 days set after it was left out with the cluster CA", ifLost(clusterCA, "Replace"), graceAt(2592000), ""},
+		{"a grace of 30 days set beside ifLost Replace with the cluster CA", clusterCA, ifLost(graceAt(2592000), "Replace"), ""},
+		{"a grace set with the cluster CA without ifLost", clusterCA, graceAt(3600), "gracePeriodSeconds is set with ClusterCA only beside ifLost Replace"},
 		{"a grace of less than 30 days left out with the cluster CA", func(t *testing.T, o *unstructured.Unstructured) {
-			clusterCA(t, o)
+			ifLost(clusterCA, "Replace")(t, o)
 			graceAt(2591999)(t, o)
 		}, noGrace, lowered},
+		{"ifLost set to Replace after it was left out", nil, ifLost(unchanged, "Replace"), ""},
+		{"ifLost set to Wait after it was left out", nil, ifLost(unchanged, "Wait"), ""},
+		{"ifLost changed from Wait to Replace", ifLost(unchanged, "Wait"), ifLost(unchanged, "Replace"), ""},
+		{"ifLost unset from Wait", ifLost(unchanged, "Wait"), ifLost(unchanged, ""), ""},
+		{"ifLost changed from Replace to Wait", ifLost(unchanged, "Replace"), ifLost(unchanged, "Wait"), stays},
+		{"ifLost unset from Replace", ifLost(unchanged, "Replace"), ifLost(unchanged, ""), stays},
+		{"ifLost kept at Replace beside a lowered grace", ifLost(unchanged, "Replace"), graceAt(3600), ""},
+		{"ifLost set to Replace with the ServiceAccount key", serviceAccountKey, ifLost(serviceAccountKey, "Replace"), ""},
+		{"ifLost set to Replace with the request CA", requestCA(3600), ifLost(requestCA(3600), "Replace"), "ifLost is set only with ClusterCA, InternalCAs, ClientCA or ServiceAccountKey"},
 		{"a grace of less than 25 hours left out", graceAt(89999), noGrace, lowered},
 		{"a grace of 25 hours and a second set after it was left out with the ServiceAccount key", func(t *testing.T, o *unstructured.Unstructured) {
 			serviceAccountKey(t, o)

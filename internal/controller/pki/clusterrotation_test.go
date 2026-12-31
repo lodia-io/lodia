@@ -205,7 +205,7 @@ const tenantBehind = "; if that takes long, the conditions of ControlPlane dev s
 func TestARotationOfTheClusterCARunsToCompleted(t *testing.T) {
 	cp, r, clock := clusterTenant(t, "cluster-rotation")
 	first, stamp := readClusterCAs(t, cp), servingStamp(t, cp)
-	o := newRotation(t, cp, "rotate", 0, ofClusterCA)
+	o := newRotation(t, cp, "rotate", 0, ofClusterCA, replacing)
 	var writes []string
 	r.Client = writeLog{Client: controller, writes: &writes}
 	b := clusterBegun(t, r, clock, cp, o)
@@ -383,7 +383,7 @@ func TestAKonnectivityServerThatReadsItsCertificateOnceKeepsTheOldClusterCAUntil
 }
 
 const (
-	replaceClusterCA = "; put the newest copy of dev-cakey-cluster back, or create a CredentialRotation of the cluster CA, which cuts off every node and kubeconfig "
+	replaceClusterCA = "; put the newest copy of dev-cakey-cluster back, or have a CredentialRotation of the cluster CA with ifLost Replace, which cuts off every node and kubeconfig "
 	clusterCALost    = "missing or unreadable CA key: cluster" + replaceClusterCA
 	seeRunbook       = ", see https://docs.lodia.io/runbooks/ca-key/"
 	noneYet          = "the key of the old cluster CA is lost; replace no node and no kubeconfig "
@@ -441,7 +441,7 @@ func TestWithoutItsKeyTheOldClusterCAServesUntilTheGraceIsOver(t *testing.T) {
 			cp, r, clock := clusterTenant(t, "cluster-lost-"+loss.name)
 			first, stamp := readClusterCAs(t, cp), servingStamp(t, cp)
 			loseClusterKey(t, r, clock, cp, "not replaced within 30 days", loss.names...)
-			o := newRotation(t, cp, "rotate", 0, ofClusterCA, withoutGrace)
+			o := newRotation(t, cp, "rotate", 0, ofClusterCA, replacing, withoutGrace)
 			says := func(when, message string, end time.Time) {
 				t.Helper()
 				if got := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing); got != message {
@@ -519,7 +519,7 @@ func TestWithoutItsKeyTheOldClusterCAServesUntilTheGraceIsOver(t *testing.T) {
 func TestAClusterCALostWithAllThatTellsItSignsAtOnce(t *testing.T) {
 	cp, r, clock := clusterTenant(t, "cluster-lost-all")
 	loseClusterKey(t, r, clock, cp, "at once, since dev-ca-bundle and the components' kubeconfigs are lost, too", "dev-ca-bundle", "dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig")
-	o := newRotation(t, cp, "rotate", 0, ofClusterCA, withoutGrace)
+	o := newRotation(t, cp, "rotate", 0, ofClusterCA, replacing, withoutGrace)
 	b := clusterBegun(t, r, clock, cp, o)
 	expectClusterLeaves(t, cp, "in the first run", b.ca, allClusterLeaves...)
 	if len(b.replaced) != 0 || len(b.bundle) != 1 || b.key.Data["rotation-grace-seconds"] != nil {
@@ -542,7 +542,7 @@ func TestAClusterCALostUntilTheServingCertificateHasEndedCutsOffAtOnce(t *testin
 func TestALostClusterCAIsReplacedOnceTheRefusedWriteOfTheNewOneGoesThrough(t *testing.T) {
 	cp, r, clock := clusterTenant(t, "cluster-replacement-refused")
 	loseClusterKey(t, r, clock, cp, "not replaced within 30 days")
-	o := newRotation(t, cp, "replaces", 0, ofClusterCA)
+	o := newRotation(t, cp, "replaces", 0, ofClusterCA, replacing)
 	r.Client = failingApply{Client: controller, secret: "dev-cakey-cluster"}
 	reconcileFails(t, r, cp)
 	reconcileFails(t, r, cp)
@@ -558,7 +558,7 @@ func TestALostClusterCAIsReplacedOnceTheRefusedWriteOfTheNewOneGoesThrough(t *te
 func TestOnlyTheObjectUnderWayLowersTheGraceOfALostClusterCAUntilItIsGone(t *testing.T) {
 	cp, r, clock := clusterTenant(t, "cluster-grace")
 	loseClusterKey(t, r, clock, cp, "not replaced within 30 days")
-	first := newRotation(t, cp, "first", 0, ofClusterCA, withoutGrace)
+	first := newRotation(t, cp, "first", 0, ofClusterCA, replacing, withoutGrace)
 	since := prepared(t, r, clock, cp, first)
 	graceIs := func(when string, want time.Duration) {
 		t.Helper()
@@ -572,7 +572,7 @@ func TestOnlyTheObjectUnderWayLowersTheGraceOfALostClusterCAUntilItIsGone(t *tes
 	if end := freshRotation(t, first).Status.GraceEndTime; !end.Time.Equal(since.Add(day)) {
 		t.Errorf("graceEndTime is %s, want %s", end, since.Add(day))
 	}
-	now := newRotation(t, cp, "now", 0, ofClusterCA)
+	now := newRotation(t, cp, "now", 0, ofClusterCA, replacing)
 	graceIs("while another object waits with 0", day)
 	expectRotation(t, now, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
 	if err := k8s.Delete(t.Context(), now); err != nil {
@@ -581,78 +581,39 @@ func TestOnlyTheObjectUnderWayLowersTheGraceOfALostClusterCAUntilItIsGone(t *tes
 	if err := k8s.Delete(t.Context(), first); err != nil {
 		t.Fatal(err)
 	}
-	newRotation(t, cp, "hour", 3600, ofClusterCA)
+	newRotation(t, cp, "waits", 0, ofClusterCA)
+	graceIs("while an object without ifLost waits and the first is gone", day)
+	newRotation(t, cp, "hour", 3600, ofClusterCA, replacing)
 	graceIs("while another object waits with an hour and the first is gone", day)
-	newRotation(t, cp, "zero", 0, ofClusterCA)
+	newRotation(t, cp, "zero", 0, ofClusterCA, replacing)
 	graceIs("while another object waits with 0 and the first is gone", 0)
 	s := readClusterCAs(t, cp)
 	expectClusterLeaves(t, cp, "at the grace of 0", s.ca, allClusterLeaves...)
 }
 
-func TestAnObjectThatWaitedBeforeTheClusterCAWasLostGetsARotationOfItsOwnAfterTheOneThatReplacesIt(t *testing.T) {
-	cp, r, clock := clusterTenant(t, "cluster-waited")
+func TestAnObjectWithoutIfLostGetsARotationOfItsOwnAfterTheOneThatReplacesALostClusterCA(t *testing.T) {
+	cp, r, clock := clusterTenant(t, "cluster-if-lost")
 	newRotation(t, cp, "under-way", 0, ofClusterCA)
 	pass(t, r, clock, cp)
-	waited := newRotation(t, cp, "waited", 0, ofClusterCA)
+	waits := newRotation(t, cp, "waits", 0, ofClusterCA)
 	pass(t, r, clock, cp)
 	loseClusterKey(t, r, clock, cp, "not replaced within 30 days")
-	want := "Secret dev-cakey-cluster is lost: put its newest copy back, or create another CredentialRotation, which replaces the cluster CA without it"
-	if message := readyMessage(t, waited, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != want {
-		t.Errorf("the object that waited says %q, want %q", message, want)
+	want := "Secret dev-cakey-cluster is lost: put its newest copy back, or set ifLost to Replace, which cuts off every node and kubeconfig not replaced within 30 days" + seeRunbook
+	if message := readyMessage(t, waits, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != want {
+		t.Errorf("the object without ifLost says %q, want %q", message, want)
 	}
-	after := newRotation(t, cp, "after", 0, ofClusterCA, withoutGrace)
-	clock.SetTime(prepared(t, r, clock, cp, after).Add(month))
+	replaces := newRotation(t, cp, "replaces", 0, ofClusterCA, replacing, withoutGrace)
+	clock.SetTime(prepared(t, r, clock, cp, replaces).Add(month))
 	for range 2 {
 		reconcileOnce(t, r, cp)
 	}
 	reportClusterCATaken(t, cp)
 	reconcileOnce(t, r, cp)
-	expectRotation(t, after, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
-	expectRotation(t, waited, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
+	expectRotation(t, replaces, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
+	expectRotation(t, waits, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
 	reconcileOnce(t, r, cp)
-	if s := readClusterCAs(t, cp); !slices.Equal(uidsOn(s.key), []types.UID{waited.UID}) || len(s.links) != 1 {
-		t.Errorf("after that dev-cakey-cluster names %v and holds %d links, want the object that waited, and one link", uidsOn(s.key), len(s.links))
-	}
-}
-
-func TestAZeroCountsOnceTheObjectUnderWayIsGoneUnlessItWaitedBeforeTheClusterCAWasLost(t *testing.T) {
-	for _, c := range []struct {
-		name   string
-		before bool
-		change []func(*lodiav1alpha1.CredentialRotationSpec)
-		want   time.Duration
-	}{
-		{"zero-before", true, nil, month},
-		{"no-number-before", true, []func(*lodiav1alpha1.CredentialRotationSpec){withoutGrace}, month},
-		{"zero-after", false, nil, 0},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			cp, r, clock := clusterTenant(t, "cluster-gone-"+c.name)
-			another := func() {
-				t.Helper()
-				newRotation(t, cp, "another", 0, append(c.change, ofClusterCA)...)
-				reconcileOnce(t, r, cp)
-			}
-			newRotation(t, cp, "under-way", 0, ofClusterCA)
-			pass(t, r, clock, cp)
-			if c.before {
-				another()
-			}
-			loseClusterKey(t, r, clock, cp, "not replaced within 30 days")
-			replaces := newRotation(t, cp, "replaces", 0, ofClusterCA, withoutGrace)
-			clock.SetTime(prepared(t, r, clock, cp, replaces).Add(time.Hour))
-			if !c.before {
-				another()
-			}
-			if err := k8s.Delete(t.Context(), replaces); err != nil {
-				t.Fatal(err)
-			}
-			reconcileOnce(t, r, cp)
-			if got := string(secretOf(t, cp, "dev-cakey-cluster").Data["rotation-grace-seconds"]); got != strconv.Itoa(int(c.want/time.Second)) {
-				t.Errorf("an hour into a grace of 30 days, once the object under way is gone, it is %s seconds, want %s", got, c.want)
-			}
-		})
+	if s := readClusterCAs(t, cp); !slices.Equal(uidsOn(s.key), []types.UID{waits.UID}) || len(s.links) != 1 {
+		t.Errorf("after that dev-cakey-cluster names %v and holds %d links, want the object without ifLost, and one link", uidsOn(s.key), len(s.links))
 	}
 }
 
@@ -718,7 +679,7 @@ func TestACertificateThatCannotWaitForTheGraceIsSignedByTheNewClusterCAAlone(t *
 			cp, r, clock := clusterTenant(t, "cluster-wait-"+strings.ReplaceAll(c.name, " ", "-"))
 			old, first := secretOf(t, cp, "dev-cakey-cluster"), readClusterCAs(t, cp)
 			loseClusterKey(t, r, clock, cp, "not replaced within 30 days")
-			o := newRotation(t, cp, "rotate", 0, ofClusterCA, withoutGrace)
+			o := newRotation(t, cp, "rotate", 0, ofClusterCA, replacing, withoutGrace)
 			since := prepared(t, r, clock, cp, o)
 			stamp, at := servingStamp(t, cp), c.happen(t, cp, old, since)
 			if c.before != nil {
@@ -750,7 +711,7 @@ func TestTheKeyOfTheOldClusterCAPutBackInTheMiddleHealsIt(t *testing.T) {
 			cp, r, clock := clusterTenant(t, fmt.Sprintf("cluster-healed-%t", signed))
 			copied, first := secretOf(t, cp, "dev-cakey-cluster"), readClusterCAs(t, cp)
 			loseClusterKey(t, r, clock, cp, "not replaced within 30 days")
-			o := newRotation(t, cp, "rotate", 0, ofClusterCA, withoutGrace)
+			o := newRotation(t, cp, "rotate", 0, ofClusterCA, replacing, withoutGrace)
 			prepared(t, r, clock, cp, o)
 			between := readClusterCAs(t, cp).ca
 			if signed {
@@ -833,7 +794,7 @@ func TestBeforeTheFirstEtcdANewClusterCAStandsAlone(t *testing.T) {
 				}
 				clock.SetTime(clock.Now().Add(time.Minute))
 			}
-			o := newRotation(t, cp, "rotate", 0, ofClusterCA, withoutGrace)
+			o := newRotation(t, cp, "rotate", 0, ofClusterCA)
 			answered := begins()
 			s := readClusterCAs(t, cp)
 			if s.ca.Equal(first.ca) || len(s.links)+len(s.replaced) != 0 || len(s.bundle) != 1 || !s.bundle[0].Equal(s.ca) || s.key.Data["rotation-grace-seconds"] != nil {
@@ -848,7 +809,7 @@ func TestBeforeTheFirstEtcdANewClusterCAStandsAlone(t *testing.T) {
 			if issued := answered.Answer.ClusterCAIssued; clock.Now().Sub(issued).Abs() > time.Second {
 				t.Errorf("the run answers that the cluster CA is of %s, want %s", issued, clock.Now())
 			}
-			next := newRotation(t, cp, "next", 0, ofClusterCA, withoutGrace)
+			next := newRotation(t, cp, "next", 0, ofClusterCA)
 			begins()
 			if uids := uidsOn(readClusterCAs(t, cp).key); !slices.Equal(uids, []types.UID{o.UID}) {
 				t.Errorf("before the first object is Completed dev-cakey-cluster names %v, want that one alone", uids)

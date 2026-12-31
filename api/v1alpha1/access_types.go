@@ -349,10 +349,13 @@ type CredentialRotationList struct {
 }
 
 // CredentialRotationSpec is which credential of which ControlPlane is replaced, who asked, and how long the old credential stays trusted.
-// Only the grace changes after creation, and only downwards; the whole spec stays as it is once Ready is True or its reason is Completing, ControlPlaneNotFound, PolicyNotEnforced or RecordLost.
+// After creation gracePeriodSeconds can only be lowered and ifLost only become Replace; the whole spec stays as it is once Ready is True or its reason is Completing, ControlPlaneNotFound, PolicyNotEnforced or RecordLost.
 // +kubebuilder:validation:XValidation:rule="has(self.kubeletCertificates) == has(oldSelf.kubeletCertificates) && (!has(self.kubeletCertificates) || self.kubeletCertificates == oldSelf.kubeletCertificates)",message="kubeletCertificates cannot be set, unset or changed after creation"
 // +kubebuilder:validation:XValidation:rule="!has(self.kubeletCertificates) || self.credential == 'ClientCA'",message="kubeletCertificates is set only with ClientCA"
 // +kubebuilder:validation:XValidation:rule="!has(self.gracePeriodSeconds) || self.credential in ['ClusterCA', 'KubeconfigRequestCA', 'ServiceAccountKey', 'EncryptionKey'] || has(self.kubeletCertificates) && self.kubeletCertificates == 'Revoke'",message="gracePeriodSeconds is set only with ClusterCA, KubeconfigRequestCA, ServiceAccountKey or EncryptionKey, or with ClientCA and kubeletCertificates Revoke"
+// +kubebuilder:validation:XValidation:rule="!has(self.ifLost) || self.credential in ['ClusterCA', 'InternalCAs', 'ClientCA', 'ServiceAccountKey']",message="ifLost is set only with ClusterCA, InternalCAs, ClientCA or ServiceAccountKey"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.ifLost) || oldSelf.ifLost != 'Replace' || has(self.ifLost) && self.ifLost == 'Replace'",message="ifLost stays Replace once it is"
+// +kubebuilder:validation:XValidation:rule="!has(self.gracePeriodSeconds) || self.credential != 'ClusterCA' || has(self.ifLost) && self.ifLost == 'Replace'",message="gracePeriodSeconds is set with ClusterCA only beside ifLost Replace"
 // +kubebuilder:validation:XValidation:rule="(has(self.gracePeriodSeconds) ? self.gracePeriodSeconds : self.credential == 'ClusterCA' ? 2592000 : 90000) <= (has(oldSelf.gracePeriodSeconds) ? oldSelf.gracePeriodSeconds : oldSelf.credential == 'ClusterCA' ? 2592000 : 90000)",message="gracePeriodSeconds can only be lowered, and left out it is 90000, or 2592000 with ClusterCA"
 type CredentialRotationSpec struct {
 	// controlPlaneRef names a ControlPlane in this namespace.
@@ -374,14 +377,14 @@ type CredentialRotationSpec struct {
 
 	// gracePeriodSeconds is how long the old credential stays trusted: with KubeconfigRequestCA from the rotation's start, with ClientCA from when the controller manager signs with the new kubelet signer, and with ServiceAccountKey from when the new key signs.
 	// Left out it is 25 hours, within which the last kubeconfig of the old request CA has expired, so that a longer one changes nothing there.
-	// With ClusterCA it counts only where the key of the old CA is lost: nodes that joined before the grace, and kubeconfigs from before it, are cut off at its end, and left out it is 30 days.
+	// With ClusterCA it is set only beside ifLost Replace, and counts only where the key of the old CA is lost: nodes that joined before the grace, and kubeconfigs from before it, are cut off at its end, and left out it is 30 days.
 	// With InternalCAs, and with ClientCA unless kubeletCertificates is Revoke, it is refused, since nothing waits for it.
 	// After a leak of the client CA or of the request CA set 0, or whoever has the old credential goes on using it until the grace is over.
 	// With ServiceAccountKey every kubelet has renewed the tokens of its pods within 25 hours, while a 0 refuses every pod until its kubelet does, which takes up to an hour, and a day for a token made for longer.
 	// With EncryptionKey it is how long the new key is there before it writes, so that a nightly copy of Secret <ControlPlane>-encryption-config has it first.
 	// It begins anew after CertificatesReady was False for more than a minute, since nothing is copied then.
 	// A 0 waits for no copy, so make one as soon as this object says so.
-	// It may only be lowered, which hurries the rotation, and while this object waits for another rotation, that one too; one of the cluster CA takes only a 0, of an object that did not wait before the loss, and only once its own object is gone.
+	// It may only be lowered, which hurries the rotation, and while this object waits for another rotation, that one too; one of the cluster CA takes only a 0, and only once its own object is gone.
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=2592000
@@ -395,6 +398,15 @@ type CredentialRotationSpec struct {
 	// It is set only with ClientCA, at creation or never.
 	// +optional
 	KubeletCertificates KubeletCertificates `json:"kubeletCertificates,omitempty"`
+
+	// ifLost is what becomes of a credential whose Secret is lost: Wait, also when absent, and the rotation waits until a copy is put back; or Replace, and Lodia makes a new one without it.
+	// Set Replace only if no copy will come: a new cluster CA cuts off every node and every kubeconfig that is not replaced within gracePeriodSeconds, and a new ServiceAccount key refuses every token of the old one at once.
+	// If <ControlPlane>-client-ca and <ControlPlane>-kubelet-signer are both lost, a new client CA also needs kubeletCertificates Revoke and gracePeriodSeconds 0 in the same object, and cuts off every node at once.
+	// While the Secret is there it changes nothing.
+	// It can become Replace while the object waits, and never Wait again.
+	// It is set only with ClusterCA, InternalCAs, ClientCA and ServiceAccountKey: Lodia replaces a lost request CA by itself, and a lost encryption key never.
+	// +optional
+	IfLost IfLost `json:"ifLost,omitempty"`
 }
 
 // RotationCredential is the credential a CredentialRotation replaces: ClusterCA is the CA that signs what the API server, konnectivity-server and the tunnel serve with, and what the API server shows to kubelets, so every node and every kubeconfig trusts it; InternalCAs are the CAs of etcd, of what the API server shows to extension API servers, and behind a Gateway of what the nodes show to the tunnel, which only the control plane and those servers trust; ClientCA is the CA that signs the certificates that Lodia and the control plane's components sign in with, and the kubelet signer; KubeconfigRequestCA is the CA that signs the certificates of KubeconfigRequests and nothing else; ServiceAccountKey is the key that signs the tokens of the tenant's ServiceAccounts; EncryptionKey is the key that encrypts the tenant's Secrets in etcd.
@@ -425,6 +437,17 @@ const (
 	KubeletCertificatesKeep KubeletCertificates = "Keep"
 	// KubeletCertificatesRevoke lets the old kubelet signers leave with the old client CA.
 	KubeletCertificatesRevoke KubeletCertificates = "Revoke"
+)
+
+// IfLost says whether a credential whose Secret is lost is waited for or replaced.
+// +kubebuilder:validation:Enum=Wait;Replace
+type IfLost string
+
+const (
+	// IfLostWait waits until a copy of the lost Secret is put back.
+	IfLostWait IfLost = "Wait"
+	// IfLostReplace makes a new credential without the lost Secret.
+	IfLostReplace IfLost = "Replace"
 )
 
 // CredentialRotationStatus is where the rotation stands.

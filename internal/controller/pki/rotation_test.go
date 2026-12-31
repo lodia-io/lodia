@@ -70,7 +70,8 @@ func newRotation(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string, grac
 	for _, c := range change {
 		c(&o.Spec)
 	}
-	if o.Spec.Credential == lodiav1alpha1.RotationCredentialClientCA && o.Spec.KubeletCertificates != lodiav1alpha1.KubeletCertificatesRevoke {
+	if o.Spec.Credential == lodiav1alpha1.RotationCredentialClientCA && o.Spec.KubeletCertificates != lodiav1alpha1.KubeletCertificatesRevoke ||
+		o.Spec.Credential == lodiav1alpha1.RotationCredentialClusterCA && o.Spec.IfLost != lodiav1alpha1.IfLostReplace {
 		o.Spec.GracePeriodSeconds = nil
 	}
 	if err := k8s.Create(t.Context(), o); err != nil {
@@ -323,6 +324,21 @@ const (
 
 func revoking(s *lodiav1alpha1.CredentialRotationSpec) {
 	s.KubeletCertificates = lodiav1alpha1.KubeletCertificatesRevoke
+}
+
+func replacing(s *lodiav1alpha1.CredentialRotationSpec) {
+	s.IfLost = lodiav1alpha1.IfLostReplace
+}
+
+func saysReplace(t *testing.T, o *lodiav1alpha1.CredentialRotation, change ...func(*lodiav1alpha1.CredentialRotationSpec)) {
+	t.Helper()
+	fresh := freshRotation(t, o)
+	for _, c := range append(change, replacing) {
+		c(&fresh.Spec)
+	}
+	if err := k8s.Update(t.Context(), fresh); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func readyMessage(t *testing.T, o *lodiav1alpha1.CredentialRotation, status metav1.ConditionStatus, reason string) string {
@@ -676,7 +692,7 @@ func TestAnOldCopyOfTheClientCA(t *testing.T) {
 		putBack(t, cp, copied)
 		before := namespaceSecrets(t, cp.Namespace)
 		reconcileOnce(t, r, cp)
-		expectCAMissing(t, cp, "client; nothing it signs is written; put the newest copy of dev-cakey-client back, or create a CredentialRotation of the client CA, which replaces it")
+		expectCAMissing(t, cp, "client; nothing it signs is written; put the newest copy of dev-cakey-client back, or have a CredentialRotation of the client CA with ifLost Replace")
 		if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {
 			t.Errorf("a run beside an old copy of the client CA wrote: %v, then %v", before, after)
 		}

@@ -49,14 +49,15 @@ Encrypt it, and keep it outside the management cluster.
 | Secret | If it is lost for good |
 |---|---|
 | `encryption-config` | the Secrets in the cluster's etcd and in its snapshots cannot be read |
-| `sa-keys` | [a rotation](../guides/rotate-serviceaccount-key.md) replaces it, and every ServiceAccount token stops working until a new one is issued |
+| `sa-keys` | [a rotation](../runbooks/ca-key.md#encryption-config-and-sa-keys) replaces it, and every ServiceAccount token stops working until a new one is issued |
 | `cakey-cluster` | [a rotation](../runbooks/ca-key.md#cakey-cluster) replaces it, and within 30 days you replace every node |
-| `cakey-client` | [a rotation](../guides/rotate-credentials.md) replaces it |
-| `cakey-etcd`, `cakey-front-proxy`, `cakey-tunnel` | [a rotation](../guides/rotate-internal-cas.md) replaces them |
+| `cakey-client` | [a rotation](../runbooks/ca-key.md#cakey-client) replaces it |
+| `cakey-etcd`, `cakey-front-proxy`, `cakey-tunnel` | [a rotation](../runbooks/ca-key.md#cakey-etcd-cakey-front-proxy-and-cakey-tunnel) replaces them |
 | `cakey-kubeconfig-requests` | Lodia makes a new one, and the kubeconfigs already handed out work until they expire |
 | `kubelet-signer` | a new one takes its place after five minutes, as long as `client-ca` is there |
 
 `client-ca` needs no copy: Lodia writes it again from the others.
+A rotation replaces what is lost only with [`ifLost: Replace`](../runbooks/ca-key.md#without-a-copy).
 
 To put them back, see [A CA key is lost](../runbooks/ca-key.md) and [The encryption key is lost](../runbooks/encryption-key.md).
 

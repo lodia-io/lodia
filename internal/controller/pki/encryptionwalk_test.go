@@ -307,7 +307,7 @@ func (w *encryptionWalker) pass(s encryptionWalk) encryptionPass {
 		}
 		t.encryptionQueue.lowest = shorter(t.encryptionQueue.lowest, graceOf(o))
 	}
-	t.encryptionQueue.wish = ask(waiting)
+	t.encryptionQueue.wish = t.ask(waiting)
 	if err := (&Part{Client: stubWriter{}}).encryptionKey(w.t.Context(), t); err != nil || t.writeErr != nil {
 		w.t.Fatal(err, t.writeErr)
 	}

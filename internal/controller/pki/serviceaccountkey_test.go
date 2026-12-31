@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	serviceAccountKeyLost = "put the newest copy of dev-sa-keys back, or create a CredentialRotation of the ServiceAccount key, which refuses every token of the old one at once" + seeRunbook
+	serviceAccountKeyLost = "put the newest copy of dev-sa-keys back, or have a CredentialRotation of the ServiceAccount key with ifLost Replace, which refuses every token of the old one at once" + seeRunbook
 	apiServersRestart     = "; the rotation ends once every API server has restarted; if that takes long, the conditions of ControlPlane dev say why"
 	podsRefused           = ", and pods are refused until their kubelets renew their tokens or are restarted"
 	keyCompleted          = "no API server accepts a token of the old ServiceAccount key; a party outside that keeps the issuer's keys does until it reads them again"
@@ -367,56 +367,31 @@ func TestALowerGraceOfAServiceAccountKey(t *testing.T) {
 	}
 }
 
-func TestOnlyAnObjectMadeAfterTheLossReplacesALostServiceAccountKey(t *testing.T) {
+func TestOnlyAnObjectThatSaysReplaceReplacesALostServiceAccountKeyAndServesAllThatWait(t *testing.T) {
 	k := keyTenant(t, "sa-key-lost")
 	first := newRotation(t, k.cp, "first", 90000, ofServiceAccountKey)
 	k.pass(t)
 	was := k.keys(t)
-	waited := newRotation(t, k.cp, "waited", 90000, ofServiceAccountKey)
+	waits := newRotation(t, k.cp, "waits", 90000, ofServiceAccountKey)
 	k.pass(t)
-	k.says(t, waited, lodiav1alpha1.ReasonRotationInProgress, "CredentialRotation first is rotating the ServiceAccount key; the rotation for this object starts by itself after that", time.Time{})
+	k.says(t, waits, lodiav1alpha1.ReasonRotationInProgress, "CredentialRotation first is rotating the ServiceAccount key; the rotation for this object starts by itself after that", time.Time{})
 
 	deleteSecrets(t, k.cp, "dev-sa-keys")
 	k.pass(t)
-	if secretsOf(t, k.cp)["dev-sa-keys"] != nil {
-		t.Fatal("an object from before the loss replaced the ServiceAccount key")
-	}
 	if c := certificatesReady(t, k.cp); c.Reason != lodiav1alpha1.ReasonSecretUnreadable || c.Message != "missing or unreadable: dev-sa-keys; "+serviceAccountKeyLost+wayBack(k.cp) {
 		t.Errorf("CertificatesReady is %s: %q, want both ways to a key", c.Reason, c.Message)
 	}
 	expectRotation(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost)
-	k.says(t, waited, lodiav1alpha1.ReasonRotationInProgress, "Secret dev-sa-keys is lost: put its newest copy back, or create another CredentialRotation, which replaces the ServiceAccount key and refuses every token of the old one at once", time.Time{})
 
-	after := newRotation(t, k.cp, "after", 90000, ofServiceAccountKey)
+	replaces := newRotation(t, k.cp, "replaces", 90000, ofServiceAccountKey, replacing)
 	k.refusedPass(t)
 	s := k.passAt(t, k.clock.Now().Add(time.Minute))
 	k.holds(t, s.signing, "")
 	if s.signing == was.signing || s.signing == was.next || s.stamp != stampOf(k.clock.Now()) {
 		t.Errorf("dev-sa-keys signs with %s, for a restart at %s, want a key of its own and a restart at %s", s.signing, s.stamp, stampOf(k.clock.Now()))
 	}
-	for _, o := range []*lodiav1alpha1.CredentialRotation{waited, after} {
+	for _, o := range []*lodiav1alpha1.CredentialRotation{waits, replaces} {
 		k.says(t, o, lodiav1alpha1.ReasonCompleting, "the old ServiceAccount key has left Secret dev-sa-keys"+podsRefused+apiServersRestart, k.clock.Now().Truncate(time.Second))
-	}
-}
-
-func TestAnObjectThatHasWaitedReplacesNoLostServiceAccountKeyAfterARefusedWrite(t *testing.T) {
-	k := keyTenant(t, "sa-key-refused")
-	first := newRotation(t, k.cp, "first", 0, ofServiceAccountKey)
-	k.pass(t)
-	waited := newRotation(t, k.cp, "waited", 0, ofServiceAccountKey)
-	k.pass(t)
-	k.restarted(t)
-	expectRotation(t, first, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
-
-	client := k.r.Client
-	k.r.Client = failingApply{Client: controller, secret: "dev-sa-keys"}
-	reconcileFails(t, k.r, k.cp)
-	expectRotation(t, waited, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
-	k.r.Client = client
-	deleteSecrets(t, k.cp, "dev-sa-keys")
-	k.pass(t)
-	if secretsOf(t, k.cp)["dev-sa-keys"] != nil {
-		t.Error("an object from before the loss replaced the ServiceAccount key")
 	}
 }
 

@@ -330,7 +330,7 @@ func TestALostCAOrKeyOfATenantWithAnEtcdIsReportedAndTakenOnceItIsPutBack(t *tes
 					case "cluster":
 						message, way = clusterCALost+"not replaced before "+stampOf(parseTLS(t, issued["dev-apiserver-serving"]).Cert.NotAfter.Add(-15*time.Minute))+seeRunbook, ""
 					case "client":
-						message += "; put the newest copy of dev-cakey-client back, or create a CredentialRotation of the client CA, which replaces it"
+						message += "; put the newest copy of dev-cakey-client back, or have a CredentialRotation of the client CA with ifLost Replace"
 					default:
 						message += replaceInternalCAs(row.key)
 					}
@@ -447,7 +447,7 @@ func lostCATenant(t *testing.T, namespace string, gateway, restore bool, r *pki.
 }
 
 func replaceInternalCAs(keys ...string) string {
-	return "; put the newest copy of " + strings.Join(keys, ", ") + " back, or create a CredentialRotation of the internal CAs, which replaces them"
+	return "; put the newest copy of " + strings.Join(keys, ", ") + " back, or have a CredentialRotation of the internal CAs with ifLost Replace"
 }
 
 func wayBack(cp *lodiav1alpha1.ControlPlane) string {
@@ -499,7 +499,7 @@ func TestNoCAOrKeyIsMadeForATenantThatHasHadAnEtcd(t *testing.T) {
 	reconcileOnce(t, r, cp)
 	all := "missing or unreadable CA key: cluster, client, etcd, tunnel, front-proxy; nothing it signs is written" +
 		replaceClusterCA + "at once, since dev-apiserver-serving is lost or has ended, too" + seeRunbook +
-		"; put the newest copy of dev-cakey-client back, or create a CredentialRotation of the client CA, which replaces it" +
+		"; put the newest copy of dev-cakey-client back, or have a CredentialRotation of the client CA with ifLost Replace" +
 		replaceInternalCAs("dev-cakey-etcd", "dev-cakey-tunnel", "dev-cakey-front-proxy")
 	keys := "; missing or unreadable: dev-sa-keys, dev-encryption-config; restore dev-encryption-config: Lodia makes no other key in its place" +
 		"; " + serviceAccountKeyLost

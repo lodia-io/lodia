@@ -247,13 +247,12 @@ func (r *Part) clusterStands(t *tenant) standing {
 		left:  left,
 		waits: func() rotationStatus { return t.clusterWaits(left) },
 		stalled: func(o *lodiav1alpha1.CredentialRotation) (string, string) {
-			waited := says(o, lodiav1alpha1.ReasonRotationInProgress)
 			switch told := t.clusterTold(); {
-			case left.own == nil && waited:
-				return lodiav1alpha1.ReasonRotationInProgress, t.lostRecord(clusterCA, "the cluster CA")
+			case left.own == nil && !t.replaces(o):
+				return lostSay(t.name("cakey-"+clusterCA), t.clusterCost())
 			case t.clusterQueue.open || !t.seen.NoEtcdYet && len(told) > 0 && !left.starts(told):
 				return lodiav1alpha1.ReasonRotationInProgress, t.clusterQueue.turn(left, "the cluster CA")
-			case waited || t.writeErr == nil:
+			case t.writeErr == nil:
 				return "", ""
 			}
 			return lodiav1alpha1.ReasonWaitingForCertificates, t.certificatesSay()

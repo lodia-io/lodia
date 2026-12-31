@@ -11,10 +11,12 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -159,6 +161,16 @@ func TestTheEndpointsCertificatesWaitForTheLoadBalancers(t *testing.T) {
 	}
 }
 
+func hasRun(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+	t.Helper()
+	volume := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd-dev-etcd-0", Namespace: cp.Namespace, Labels: map[string]string{lodiav1alpha1.ControlPlaneUIDLabel: string(cp.UID)}}}
+	volume.Spec.AccessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
+	volume.Spec.Resources.Requests = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}
+	if err := k8s.Create(t.Context(), volume); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestASecretPutBackWithItsControllerIsTakenUp(t *testing.T) {
 	for i, restore := range []bool{false, true} {
 		t.Run(fmt.Sprintf("restored %t", restore), func(t *testing.T) {
@@ -178,12 +190,7 @@ func TestASecretPutBackWithItsControllerIsTakenUp(t *testing.T) {
 				restored(t, cp, b)
 			}
 			settled(t, cp)
-			volume := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd-dev-etcd-0", Namespace: cp.Namespace, Labels: map[string]string{lodiav1alpha1.ControlPlaneUIDLabel: string(cp.UID)}}}
-			volume.Spec.AccessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
-			volume.Spec.Resources.Requests = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}
-			if err := k8s.Create(t.Context(), volume); err != nil {
-				t.Fatal(err)
-			}
+			hasRun(t, cp)
 			key := secretOf(t, cp, "dev-cakey-cluster")
 			deleteSecrets(t, cp, "dev-cakey-cluster", "dev-ca-bundle")
 			waitForCertificates(t, cp, lodiav1alpha1.ReasonCAMissing)
@@ -228,4 +235,26 @@ func TestAnObjectCreatedBesideATenantAtRestStartsItsRotation(t *testing.T) {
 	settled(t, cp)
 	o := newRotation(t, cp, "rotate", 0)
 	waitFor(t, 10*time.Second, func() bool { return slices.Contains(uidsOn(secretOf(t, cp, "dev-cakey-client")), o.UID) })
+}
+
+func TestAnObjectThatWaitsForALostKeyGoesOnOnceItSaysReplace(t *testing.T) {
+	cp := controlPlane(t, "driver-word")
+	publishEndpoint(t, cp)
+	startBuilder(t, cp, longLived())
+	waitForCertificates(t, cp, lodiav1alpha1.ReasonIssued)
+	hasRun(t, cp)
+	deleteSecrets(t, cp, "dev-sa-keys")
+	o := newRotation(t, cp, "rotate", 90000, ofServiceAccountKey)
+	waitForCertificates(t, cp, lodiav1alpha1.ReasonSecretUnreadable)
+	waitFor(t, 10*time.Second, func() bool {
+		ready := meta.FindStatusCondition(freshRotation(t, o).Status.Conditions, lodiav1alpha1.ConditionReady)
+		return ready != nil && strings.HasPrefix(ready.Message, "Secret dev-sa-keys is lost")
+	})
+	settled(t, cp)
+	_, run := shellFolder(t)
+	run(strings.ReplaceAll(pageCommands(t, cp, "runbooks/ca-key.md", "Without a copy"), cp.Name+"-cluster-ca-2026-12", o.Name))
+	waitFor(t, 10*time.Second, func() bool {
+		s := secretsOf(t, cp)["dev-sa-keys"]
+		return s != nil && slices.Contains(uidsOn(s), o.UID)
+	})
 }

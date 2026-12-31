@@ -61,7 +61,7 @@ A `Backup` being deleted with its copy has `CopyDeleted`; where the copy stays, 
 | `RefusedBeforeHold` | A webhook allows no dry run, so Lodia cannot try a release. Give the webhook `sideEffects: None` or `NoneOnDryRun`. |
 | `ObjectsControlledElsewhere` | Something else owns an object whose name Lodia needs. Delete it if nobody needs it; a deleted cluster's goes by itself. |
 | `WaitingForEndpoint` | The cluster has no address yet: see `LoadBalancerReady` or `RoutesReady`. |
-| `WaitingForCertificates` | See `CertificatesReady`. |
+| `WaitingForCertificates` | See `CertificatesReady`. A `CredentialRotation` whose credential is lost waits for [its copy, or for `ifLost: Replace`](../runbooks/ca-key.md#without-a-copy). |
 | `WaitingForDatastore` | See `DatastoreReady`. |
 | `WaitingForAPIServer` | See `APIServerReady`. |
 | `WaitingForAccess` | See `AccessReady`, or the message: the cluster's API does not answer Lodia, or a write to the management cluster fails. |
@@ -221,6 +221,6 @@ So does a release, under `BackupFailed` of a single etcd.
 | `Preparing` | The new CA or key is there, and the message says when to act on it. |
 | `Prepared` | Both work until `status.graceEndTime`, and with `ClusterCA` until the message's date where that is earlier. By then, ask for new kubeconfigs (`KubeconfigRequestCA`), [bring new tokens](../guides/rotate-serviceaccount-key.md) (`ServiceAccountKey`), copy the key (`EncryptionKey`), join the nodes again (`Revoke`), or replace what the message names (`ClusterCA`). A lower `gracePeriodSeconds` ends it sooner. |
 | `Completing` | The new one is taking the place of the old, and the message says what that waits for. |
-| `RotationInProgress` | Another is running, and this one starts by itself after it. After a loss, the message names the Secret it waits for. |
+| `RotationInProgress` | Another is running, and this one starts by itself after it. |
 | `RecordLost` | Lodia has acted on it before or refused it, or has acted on its original. Create another only if the credential still has to go. |
 | `AwaitingRelease` | No token comes until [you release](../guides/replace.md#before-you-release-it) the restored cluster and its source is gone. |

@@ -216,7 +216,7 @@ func (w *etcdWalker) run(k etcdRunKey) *etcdWrite {
 	rec, f, now := w.record(k.CA), w.facts(k), w.base
 	told := f.told()
 	var q *wish
-	if k.Asked && (k.First || w.counted(k).own == nil && !w.patient) {
+	if lost := w.counted(k).own == nil; k.Asked && (lost && !w.patient || !lost && k.First) {
 		q = &wish{}
 	}
 	pair := w.leaf(k.Pair, k.Ended)
@@ -549,7 +549,7 @@ func TestNoOrderOfEventsHasEtcdRefuseAMemberAnAPIServerOrLodia(t *testing.T) {
 		{"old copies", "lnkcCmp", 1, 4, false, false, false},
 		{"what is lost, and an old copy", "lkbc", 3, 4, false, false, false},
 		{"an old bundle, or all of it from the first day", "lnBy", 3, 3, false, false, false},
-		{"all of it from the middle of a rotation, and a lost record waits", "lks", 1, 3, true, false, false},
+		{"all of it from the middle of a rotation, and what is lost waits for ifLost", "lks", 1, 3, true, false, false},
 		{"all of it from the middle of a rotation", "lks", 1, 2, false, false, false},
 		{"a member that is away", "lnkac", 3, 3, false, false, false},
 		{"a way on without a person, whatever is lost of one etcd or has ended", "lnkbpgxart", 1, 4, false, true, false},

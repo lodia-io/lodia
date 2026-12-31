@@ -57,7 +57,8 @@ If the key leaked, whoever still trusts the old CA can still be deceived, so rep
 [The runbook](../runbooks/ca-key.md#cakey-cluster) says what comes first.
 Nodes and kubeconfigs then learn of the new CA only as you replace them, and you have up to 30 days for that:
 
-1. Create the object above, and do not wait for `Ready`: it is `Prepared` after some 20 minutes.
+1. Create the object above with [`ifLost: Replace`](../runbooks/ca-key.md#without-a-copy) in its `spec`.
+   Do not wait for `Ready`: it is `Prepared` after some 20 minutes.
 2. Set `spec.health.holdControllerManager: false`, and replace what its message names, kubeconfigs first.
    For a node, [the script below](#a-machine-that-cannot-be-replaced) does as well.
    Restart what runs beside the cluster with a [`ComponentCredential`](access.md#for-a-component) and reads its CA only once.

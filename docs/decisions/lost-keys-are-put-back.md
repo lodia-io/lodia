@@ -11,7 +11,7 @@ Some are not like that:
 
 - **The request CA** is made again at once, as long as the client bundle can be written.
 - **The kubelet signer** is replaced [in five minutes](a-new-ca-signs-at-once.md), as long as the client bundle is there.
-- **Every other CA and the ServiceAccount key** are replaced by a `CredentialRotation`, and by nothing else.
+- **Every other CA and the ServiceAccount key** are replaced only for a [`CredentialRotation` that says `ifLost: Replace`](rotations-run-from-secrets.md).
 
 The encryption key is replaced by nothing, for what it encrypted would be lost.
 A file that is there but [lacks a key that a Secret needs](no-encryption-key-ever-leaves.md) is reported as one that is lost.
@@ -36,7 +36,7 @@ A file that is there but [lacks a key that a Secret needs](no-encryption-key-eve
   If it is lost, PKI writes it again as it was, from the Secrets of the client CA, the kubelet signer and the request CA.
   If the signer is gone as well, PKI writes neither: the pods still use a signer that no Secret names.
   Only a rotation with `Revoke` and a grace of 0 goes on without the two, since it cuts every node off anyway.
-  It waits for none under way, whose objects then say `RecordLost`.
+  To start so, it needs `ifLost: Replace`, and waits for none under way, whose objects then say `RecordLost`.
 - A `Revoke` with a grace does not start without the bundle, and holds no other object: nobody could tell which nodes the grace is for.
 - A rotation in place of a lost client CA keeps the nodes, unless it is a `Revoke`.
 - `<cp>-ca-bundle` tells which cluster CA the nodes trust, and where that is lost, the kubeconfigs of the components do.

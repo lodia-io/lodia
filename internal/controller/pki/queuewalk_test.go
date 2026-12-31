@@ -34,8 +34,8 @@ const (
 )
 
 type queuedObject struct {
-	There, Marked, Served bool
-	Reason                string
+	There, Marked, Served, Word bool
+	Reason                      string
 }
 
 type queuedRecord struct {
@@ -144,6 +144,9 @@ func (w *queueWalker) objects(s queueWalk, credential lodiav1alpha1.RotationCred
 			ObjectMeta: metav1.ObjectMeta{Name: "object-" + uid, UID: types.UID(uid)},
 			Spec:       lodiav1alpha1.CredentialRotationSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: "dev"}, Credential: credential},
 		}
+		if o.Word {
+			object.Spec.IfLost = lodiav1alpha1.IfLostReplace
+		}
 		if o.Marked {
 			object.Annotations = map[string]string{lodiav1alpha1.DecidedUIDAnnotation: uid}
 		}
@@ -184,12 +187,12 @@ func (w *queueWalker) pass(s queueWalk, ends, follows bool, written int) queueWa
 			names |= 1 << o
 		}
 		if begins {
-			lost, waited, served, open := tn.clientRecord().own == nil, true, false, false
+			lost, word, served, open := tn.clientRecord().own == nil, false, false, false
 			for i := range s.Objects {
 				o := &s.Objects[i]
 				open = open || o.There && s.Record.Names&(1<<i) != 0
 				if names&(1<<i) != 0 {
-					waited, served = waited && o.Reason != "", served || o.Served
+					word, served = word || o.Word, served || o.Served
 					o.Served = true
 				}
 			}
@@ -198,8 +201,8 @@ func (w *queueWalker) pass(s queueWalk, ends, follows bool, written int) queueWa
 				s.Wrong = "a rotation starts in the middle of another"
 			case !lost && open:
 				s.Wrong = "a rotation starts before each object of the one before it is Completed"
-			case lost && waited:
-				s.Wrong = "a client CA that was lost is replaced for objects made before that"
+			case lost && !word:
+				s.Wrong = "a lost client CA is replaced, and no object says Replace"
 			case !lost && served:
 				s.Wrong = "a second rotation starts for the same object"
 			}
@@ -381,13 +384,13 @@ func (w *internalQueueWalker) pass(p internalPass, ends int, over bool, records,
 }
 
 func (w *internalQueueWalker) begun(p internalPass, before internalState, served []types.UID, next queuedRecord) string {
-	lost, waited := before.rec.own == nil, len(served) == 0
+	lost, word := before.rec.own == nil, false
 	for i, o := range p.objects {
+		under := slices.Contains(served, types.UID(strconv.Itoa(i)))
+		word = word || o.There && o.Word && (under || !o.Marked)
 		if next.Names&(1<<i) == 0 {
 			continue
 		}
-		under := slices.Contains(served, types.UID(strconv.Itoa(i)))
-		waited = waited && o.Reason != ""
 		switch {
 		case !under && len(served) > 0:
 			return "the next rotation starts before each object of the one before it is Completed"
@@ -404,8 +407,8 @@ func (w *internalQueueWalker) begun(p internalPass, before internalState, served
 	default:
 		return "a rotation starts that no object waits for"
 	}
-	if lost && waited {
-		return "a CA that was lost is replaced for objects made before that"
+	if lost && !word {
+		return "a lost CA is replaced, and no object says Replace"
 	}
 	if !lost && len(served) == 0 && slices.ContainsFunc(p.records[:], func(r queuedRecord) bool { return r.Phase == queueUnderWay }) &&
 		!slices.ContainsFunc(p.records[:], func(r queuedRecord) bool { return r.Phase == queueLost || r.Phase == queueOldCopy }) {
@@ -464,10 +467,16 @@ func (s internalQueueWalk) events(kinds string) []internalQueueStep {
 	}
 	if s.Made < walkObjects {
 		add("n", "a new object", func(s *internalQueueWalk) { s.Objects[s.Made], s.Made = queuedObject{There: true}, s.Made+1 })
+		add("N", "a new object that says Replace", func(s *internalQueueWalk) {
+			s.Objects[s.Made], s.Made = queuedObject{There: true, Word: true}, s.Made+1
+		})
 	}
 	for i, o := range s.Objects {
 		if o.There {
 			add("d", fmt.Sprintf("object %d is deleted", i), func(s *internalQueueWalk) { s.Objects[i] = queuedObject{} })
+			if !o.Word {
+				add("w", fmt.Sprintf("object %d says Replace", i), func(s *internalQueueWalk) { s.Objects[i].Word = true })
+			}
 		}
 	}
 	for i, r := range s.Records {
@@ -495,10 +504,14 @@ func (s queueWalk) events(kinds string) []queueStep {
 	}
 	if s.Made < walkObjects {
 		add("n", "a new object", func(s *queueWalk) { s.Objects[s.Made], s.Made = queuedObject{There: true}, s.Made+1 })
+		add("N", "a new object that says Replace", func(s *queueWalk) { s.Objects[s.Made], s.Made = queuedObject{There: true, Word: true}, s.Made+1 })
 	}
 	for i, o := range s.Objects {
 		if o.There {
 			add("d", fmt.Sprintf("object %d is deleted", i), func(s *queueWalk) { s.Objects[i] = queuedObject{} })
+			if !o.Word {
+				add("w", fmt.Sprintf("object %d says Replace", i), func(s *queueWalk) { s.Objects[i].Word = true })
+			}
 		}
 	}
 	if s.Record.Phase == queueOver || s.Record.Phase == queueUnderWay {
@@ -528,7 +541,7 @@ func TestEveryObjectEndsInWhateverOrderTheyComeAndTheirRecordIsLost(t *testing.T
 		events      int8
 	}{
 		{"objects that come and go", "nd", 4},
-		{"a record that is lost and comes back", "ndlco", 4},
+		{"a record that is lost and comes back", "nNwdlco", 4},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w.t = t
@@ -541,7 +554,7 @@ func TestEveryObjectEndsInWhateverOrderTheyComeAndTheirRecordIsLost(t *testing.T
 					lost := s.Record.Phase == queueLost || s.Record.Phase == queueOldCopy
 					for i, o := range s.Objects {
 						recordLost := o.Marked && o.Reason == lodiav1alpha1.ReasonRecordLost && s.Record.Names&(1<<i) == 0 && strings.Contains(c.kinds, "l")
-						if o.There && !recordLost && (!lost || o.Reason != lodiav1alpha1.ReasonRotationInProgress) {
+						if o.There && !recordLost && (!lost || o.Word || o.Reason != lodiav1alpha1.ReasonWaitingForCertificates) {
 							return fmt.Sprintf("object %d never ends: %+v", i, s)
 						}
 					}
@@ -562,7 +575,7 @@ func TestEveryObjectOfTheThreeInternalCAsEndsInWhateverOrderTheyComeAndTheirReco
 		events      int8
 	}{
 		{"objects that come and go", "nd", 4},
-		{"records that are lost and come back", "ndlco", 4},
+		{"records that are lost and come back", "nNwdlco", 4},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w.t = t
@@ -585,9 +598,14 @@ func TestEveryObjectOfTheThreeInternalCAsEndsInWhateverOrderTheyComeAndTheirReco
 							return fmt.Sprintf("a rotation never ends: %+v", s)
 						}
 					}
+					open := false
+					for i, o := range s.Objects {
+						open = open || o.There && names&(1<<i) != 0
+					}
 					for i, o := range s.Objects {
 						recordLost := o.Marked && o.Reason == lodiav1alpha1.ReasonRecordLost && names&(1<<i) == 0 && strings.Contains(c.kinds, "l")
-						if o.There && !recordLost && (!lost || o.Reason != lodiav1alpha1.ReasonRotationInProgress) {
+						behind := o.Reason == lodiav1alpha1.ReasonRotationInProgress && names&(1<<i) == 0 && open
+						if o.There && !recordLost && (!lost || o.Word || o.Reason != lodiav1alpha1.ReasonWaitingForCertificates && !behind) {
 							return fmt.Sprintf("object %d never ends: %+v", i, s)
 						}
 					}

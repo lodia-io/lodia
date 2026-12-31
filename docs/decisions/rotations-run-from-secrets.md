@@ -16,9 +16,10 @@ Decided 2026-12-28.
   One rotation then serves all that wait, with the strictest `kubeletCertificates` and the shortest grace among them.
 - A shorter grace that a waiting object names counts for the rotation under way, too.
   One of the cluster CA takes it only from its own object, since no other knows which nodes are left.
-  Once that is gone, a 0 of an object that did not wait before the loss counts, too.
-- **A lost CA is replaced only for an object that did not wait for its turn before the loss,** and the cluster CA for it alone.
-  To make one is the owner's word that no copy will come.
+  Once that is gone, a 0 of one that waits counts, too.
+- **What is lost is replaced once an object that waits says `ifLost: Replace`,** and the cluster CA for such objects alone.
+  That is the owner's word that no copy will come.
+  Until then the object is `WaitingForCertificates`.
 - PKI marks each object that a Secret names or that it refuses with `lodia.io/decided-uid`, and a marked one starts nothing.
 
 ## Why
@@ -29,6 +30,7 @@ Decided 2026-12-28.
 - After a second leak during a rotation nothing has to be deleted: another object says how long the old CAs may live.
 - A grace left out is 25 hours, an hour more than the longest `KubeconfigRequest`.
   For the cluster CA it is 30 days, since it can be lowered later, and never raised.
+- Neither age nor status tells that an object was made for a loss, as after a pause.
 
 ## Rejected
 
@@ -41,7 +43,6 @@ Decided 2026-12-28.
 
 ## Consequences
 
-- Objects that come back all at once bring two rotations at most.
 - A Secret lost midway and put back brings its rotation back.
   Without a copy its objects say `RecordLost`, or for the encryption key `WaitingForCertificates`, unless another internal CA's record names them.
 - PKI creates a Secret that it has not found, and patches any other, locked on the version it read.
@@ -54,5 +55,5 @@ Decided 2026-12-28.
 ## Code
 
 - `internal/controller/pki/record.go` — what a Secret records, and `rotation.go`, which objects wait and what each says.
-- `queuewalk_test.go` has objects come, go and lose their record in every order, `rotationdriver_test.go` holds who starts and what is marked, and `TestDeletingTheObjectAtAnyStepChangesNothing` the rest.
+- `queuewalk_test.go` has objects come, go and lose their record in every order, `rotationdriver_test.go` holds who starts and what is marked, and `iflost_test.go` what a loss waits for.
 - `api/policies/credentialrotations.yaml` — who may ask, and that the mark stays.

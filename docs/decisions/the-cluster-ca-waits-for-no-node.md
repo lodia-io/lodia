@@ -12,7 +12,8 @@ So Lodia never asks a node which CA it trusts.
   A link behind each certificate has the nodes accept the new CA.
   The old one leaves `<cp>-ca-bundle` once every server of the control plane shows a certificate of the new one.
   `Completed` then says who still trusts the old one: after a leak the owner replaces them.
-- **Without it** there is no link, so the owner gets a grace to replace every node and every kubeconfig, 30 days unless the object says less.
+- **Without it** the object has to say [`ifLost: Replace`](rotations-run-from-secrets.md).
+  There is no link, so the owner gets a grace to replace every node and every kubeconfig, 30 days unless the object says less.
     1. The tenant is told both CAs, and the servers go on with their certificates of the old one.
     2. A quarter of an hour after the tenant has the new CA the grace begins, and `Prepared` says since when a node trusts it.
     3. When the grace is over the new CA signs, the API servers and a scheduler before 1.36 restart, and the old CA leaves.

@@ -99,7 +99,7 @@ func (t *tenant) asks(ca string, bundle lodiav1alpha1.Secret, q *queue) (record,
 	rec.lower(q.lowest)
 	if t.fresh(ca, bundle) {
 		// An object that waits already gets another one after it.
-		return rec, &wish{anew: true}
+		return rec, &wish{replace: true}
 	}
 	return rec, q.wish
 }
@@ -255,18 +255,16 @@ func (r *Part) clientStands(t *tenant) standing {
 		left:  left,
 		waits: func() rotationStatus { return r.clientWaits(t, left) },
 		stalled: func(o *lodiav1alpha1.CredentialRotation) (string, string) {
-			// One that has waited for its turn was not made for what was lost since, and goes on waiting.
-			waited := says(o, lodiav1alpha1.ReasonRotationInProgress)
-			switch {
-			case t.signerWithoutBundle && waited:
-				return lodiav1alpha1.ReasonRotationInProgress, "Secret " + bundle + " is gone: put it back, see " + lostKeys + ", or create another CredentialRotation with kubeletCertificates Revoke and gracePeriodSeconds 0, which cuts every node off at once"
-			case left.own == nil && waited:
-				return lodiav1alpha1.ReasonRotationInProgress, t.lostRecord(clientCA, "the client CA")
-			case (left.own == nil || t.signerWithoutBundle) && !t.bundleStored() && !t.seen.NoEtcdYet && revokes(o) && *graceOf(o) > 0:
-				return lodiav1alpha1.ReasonWaitingForCertificates, "Secret " + bundle + " is gone, and no node keeps its access for a grace without it: put it back, see " + lostKeys + ", or lower gracePeriodSeconds to 0, which cuts every node off at once"
+			switch atOnce := revokes(o) && *graceOf(o) == 0; {
+			case t.signerWithoutBundle && (!atOnce || !t.replaces(o)):
+				return lodiav1alpha1.ReasonWaitingForCertificates, "Secret " + bundle + " is gone: put it back, see " + lostKeys + ", or have one CredentialRotation with ifLost Replace, kubeletCertificates Revoke and gracePeriodSeconds 0, which cuts every node off at once"
+			case left.own == nil && !t.bundleStored() && !t.seen.NoEtcdYet && revokes(o) && !atOnce:
+				return lodiav1alpha1.ReasonWaitingForCertificates, "Secret " + bundle + " is gone, and no node keeps its access for a grace without it: put it back, see " + lostKeys + ", or set ifLost to Replace and gracePeriodSeconds to 0, which cuts every node off at once"
+			case left.own == nil && !t.replaces(o):
+				return lostSay(t.secret(contract.ClientCAKeySecret), asRotation)
 			case t.bundleStored() && (t.clientQueue.open || !left.starts(t.told().client)):
 				return lodiav1alpha1.ReasonRotationInProgress, t.clientQueue.turn(left, "the client CA")
-			case waited || t.bundleStored() && t.writeErr == nil:
+			case t.bundleStored() && t.writeErr == nil:
 				return "", ""
 			}
 			return lodiav1alpha1.ReasonWaitingForCertificates, t.certificatesSay()

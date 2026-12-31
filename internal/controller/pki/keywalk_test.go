@@ -46,8 +46,8 @@ type walkedVolume struct {
 func (k walkedKeys) volume() walkedVolume { return walkedVolume{k.Signing, k.Accepted} }
 
 type walkedObject struct {
-	There, Waited bool
-	Grace         int8
+	There, Word bool
+	Grace       int8
 }
 
 type keyWalk struct {
@@ -179,7 +179,7 @@ func (w *keyWalker) step(s keyWalk) *walkedKeys {
 	}
 	var asked *wish
 	if s.Waiting.There {
-		asked = &wish{grace: new(walkGraces[s.Waiting.Grace]), anew: !s.Waiting.Waited}
+		asked = &wish{grace: new(walkGraces[s.Waiting.Grace]), replace: s.Waiting.Word}
 	}
 	next, err := rec.step(asked, facts, w.now, func() (*keyPair, error) { return w.keys[s.Made+1], nil })
 	if err != nil {
@@ -199,7 +199,7 @@ func (w *keyWalker) wrote(s keyWalk, out walkedKeys) keyWalk {
 	s.Secret, s.Applied = out, 0
 	if out.newest() > s.Made {
 		s.Made++
-		s.Driver, s.Drives, s.Asked, s.Waiting = s.Waiting, s.Made, s.Waiting.Grace, walkedObject{}
+		s.Driver, s.Drives, s.Asked, s.Waiting = walkedObject{There: true, Grace: s.Waiting.Grace}, s.Made, s.Waiting.Grace, walkedObject{}
 		if out.Next != 0 {
 			s.Copies = [2]walkedKeys{out}
 		}
@@ -340,7 +340,7 @@ func (w *keyWalker) events(s keyWalk, kinds string) []keyStep {
 		}
 	}
 	for grace := range int8(len(walkGraces)) {
-		if !s.Waiting.There || s.lost() && s.Waiting.Waited {
+		if !s.Waiting.There {
 			add(string("0hdm"[grace]), fmt.Sprintf("AN OBJECT with a grace of %d s", walkGraces[grace]), func(to *keyWalk) { to.Waiting = walkedObject{There: true, Grace: grace} })
 		}
 		if s.open() && grace < s.Driver.Grace {
@@ -350,11 +350,14 @@ func (w *keyWalker) events(s keyWalk, kinds string) []keyStep {
 			add("l", fmt.Sprintf("THE GRACE OF THE ONE THAT WAITS IS LOWERED to %d s", walkGraces[grace]), func(to *keyWalk) { to.Waiting.Grace = grace })
 		}
 	}
+	if s.Waiting.There && !s.Waiting.Word {
+		add("w", "THE ONE THAT WAITS SAYS REPLACE", func(to *keyWalk) { to.Waiting.Word = true })
+	}
 	if s.Driver.There {
 		add("x", "THE OBJECT IS DELETED", func(to *keyWalk) { to.Driver = walkedObject{} })
 	}
 	if !s.lost() {
-		add("s", "THE SECRET is lost", func(to *keyWalk) { to.Secret, to.Waiting.Waited = walkedKeys{}, to.Waiting.There })
+		add("s", "THE SECRET is lost", func(to *keyWalk) { to.Secret = walkedKeys{} })
 	}
 	for i, stored := range [...]walkedKeys{{Signing: 1, Accepted: 1 << 1}, s.Copies[0], s.Copies[1]} {
 		if stored.Signing == 0 || stored == s.Secret {
@@ -366,7 +369,7 @@ func (w *keyWalker) events(s keyWalk, kinds string) []keyStep {
 				to.Since = s.CopySince
 			}
 			to.Past &^= stored.Accepted
-			to.Rough, to.Strange, to.Excused, to.Waiting.Waited = true, true, [2]bool{true, true}, false
+			to.Rough, to.Strange, to.Excused = true, true, [2]bool{true, true}
 			to.Asked = stored.Grace
 			clear(to.Copies[i:])
 		})
@@ -378,8 +381,8 @@ func (w *keyWalker) broken(s keyWalk) string {
 	if back := (s.Secret.Accepted | s.Documents) & s.Past; back != 0 {
 		return fmt.Sprintf("keys %b are trusted again, which a finished rotation has taken away", back)
 	}
-	if s.lost() && s.Waiting.Waited && w.run(s) != nil {
-		return "a lost key is replaced for an object made before the loss"
+	if s.lost() && !s.Waiting.Word && w.run(s) != nil {
+		return "a lost key is replaced, and no object says Replace"
 	}
 	for i, token := range s.Tokens {
 		if s.Rough || s.Excused[i] {
@@ -406,7 +409,7 @@ func (w *keyWalker) broken(s keyWalk) string {
 }
 
 func (w *keyWalker) rest(s keyWalk) string {
-	if s.lost() && (!s.Waiting.There || s.Waiting.Waited) {
+	if s.lost() && !s.Waiting.Word {
 		return ""
 	}
 	if s.lost() || s.Secret.rotating() || s.Driver.There || s.Waiting.There || s.Excused != [2]bool{} {
@@ -426,8 +429,8 @@ func TestNoOrderOfEventsHasATokenRefusedOrAnOldKeyTrustedAgain(t *testing.T) {
 		{"one rotation with public documents", "0hdm", true, 1},
 		{"objects that come, wait, are lowered and go", "0hdlx", false, 5},
 		{"objects that come, wait, are lowered and go, with public documents", "0dlx", true, 4},
-		{"what is lost and comes back", "0dlxsc", false, 5},
-		{"what is lost and comes back, with public documents", "0dsc", true, 4},
+		{"what is lost and comes back", "0dlxscw", false, 5},
+		{"what is lost and comes back, with public documents", "0dscw", true, 4},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w.t, w.public, w.runs = t, c.public, map[keyWalk]*walkedKeys{}
