@@ -56,11 +56,11 @@ Until every member runs the newest generation, none is deleted.
 - The API servers restart twice, three times behind a Gateway, and once more without the front proxy's or etcd's old key.
 - With each generation a single etcd restarts and takes the API along.
 - An extension API server with a CA file of its own trusts the old front-proxy CA until its owner changes the file.
-- If every generation and the key are lost while etcd runs, nothing says whom its members trust.
-  Several then refuse each other, until a person deletes them all at once.
+- Members refuse each other if the key is lost with certificates of etcd, or if these end before all took the next ones.
+  A person [deletes them all at once](../operate/troubleshooting.md#etcds-members-refuse-each-other): no condition asks for it, since a member that is away looks the same.
 
 ## Code
 
 - `internal/controller/pki/internalcas.go` — the three CAs, and what the object waits for.
-- `internal/controller/pki/etcdca.go` — the generations, and `etcdwalk_test.go`, which takes them through losses in any order, three or four in a row.
-- `internal/contract/etcdmembers.go` — what PKI asks of the engine, whichever it is.
+- `internal/controller/pki/etcdca.go` — the generations, and `etcdwalk_test.go`, which takes them through losses in any order.
+- `internal/contract/etcdmembers.go` — what PKI asks of the engine.

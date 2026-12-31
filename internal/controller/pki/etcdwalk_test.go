@@ -60,7 +60,6 @@ type etcdWalk struct {
 	Members     [3]int8
 	Size, Away  int8
 	Deleted     bool
-	Untold      bool
 	Bundle      caNumbers
 	Gone        caNumbers
 	Pair        numberedLeaf
@@ -99,7 +98,7 @@ type etcdWalker struct {
 	patient bool
 	quiet   bool
 	blind   bool
-	unasked bool
+	person  bool
 	runs    map[etcdRunKey]*etcdWrite
 }
 
@@ -176,9 +175,8 @@ func (s etcdWalk) restarted() bool {
 	return !slices.ContainsFunc(s.API[:], func(a etcdWalkAPIServer) bool { return a.Stale })
 }
 
-func (s etcdWalk) key() etcdRunKey { return s.keyFrom(max(s.full(), s.Forgotten)) }
-
-func (s etcdWalk) keyFrom(least int8) etcdRunKey {
+func (s etcdWalk) key() etcdRunKey {
+	least := max(s.full(), s.Forgotten)
 	k := etcdRunKey{
 		CA: s.CA, Asked: s.Asked, First: !s.Under, Wait: s.Wait, Named: max(0, s.Named-least+1), Startable: s.startable(), Runs: s.runsNamed(), Alone: s.Size == 1 && s.Away != 0,
 		Paired: !slices.ContainsFunc(s.API[:], func(a etcdWalkAPIServer) bool { return a.Pair != s.Pair }), Behind: !s.restarted(),
@@ -289,7 +287,7 @@ func (w *etcdWalker) written(s etcdWalk) *etcdStep {
 		k := s.key()
 		t.CAs++
 		t.CA, t.Middle, t.Old, t.Wait = done.ca, done.ca, done.ca.Replaced, s.Wait && s.Under && s.CA.Own != 0 && w.counted(k).own != nil
-		t.Under, t.Untold, t.Deleted = true, len(w.facts(k).told()) == 0, false
+		t.Under, t.Deleted = true, false
 	case done.record:
 		t.CA = done.ca
 	case done.bundle != 0:
@@ -354,7 +352,7 @@ func (w *etcdWalker) steps(s etcdWalk) []etcdStep {
 	if written == nil && w.over(s) {
 		add("the rotation is over", func(t *etcdWalk) {
 			t.Past |= s.Old
-			t.Asked, t.Wait, t.Under, t.Old, t.Deleted, t.Untold = s.Wait, false, false, 0, false, false
+			t.Asked, t.Wait, t.Under, t.Old, t.Deleted = s.Wait, false, false, 0, false
 		})
 	}
 	if s.Away != 0 {
@@ -388,7 +386,7 @@ func (w *etcdWalker) steps(s etcdWalk) []etcdStep {
 			to("gets its pair from the kubelet", etcdWalkAPIServer{a.Trust, a.File, s.Pair, a.Stale})
 		}
 	}
-	if len(out) == 0 && !s.Deleted && !s.Lost && (s.Untold || w.apart(s) || w.unasked && !s.runsNamed()) {
+	if len(out) == 0 && w.person && !s.Deleted && !s.Lost && !s.runsNamed() {
 		add("A PERSON deletes the members, all at once", func(t *etcdWalk) {
 			t.Deleted = true
 			for i := range t.Size {
@@ -398,12 +396,6 @@ func (w *etcdWalker) steps(s etcdWalk) []etcdStep {
 		})
 	}
 	return out
-}
-
-func (w *etcdWalker) apart(s etcdWalk) bool {
-	k := s.keyFrom(s.Forgotten)
-	rec := w.counted(k)
-	return rec.own != nil && rec.etcdApart(w.facts(k), w.base)
 }
 
 func (w *etcdWalker) events(s etcdWalk, kinds string) []etcdStep {
@@ -543,26 +535,27 @@ func TestNoOrderOfEventsHasEtcdRefuseAMemberAnAPIServerOrLodia(t *testing.T) {
 		size           int8
 		events         int8
 		patient, quiet bool
+		person         bool
 	}{
-		{"a rotation", "l", 3, 1, false, false},
-		{"a rotation", "l", 1, 1, false, false},
-		{"rotations, and what is lost", "lnkbp", 3, 3, false, false},
-		{"rotations, and what is lost", "lnkbp", 1, 4, false, false},
-		{"rotations, a certificate that is lost, and a member that is away", "lnbat", 3, 4, false, false},
-		{"rotations, and a certificate that is lost", "lnbpt", 1, 4, false, false},
-		{"rotations, what is lost of a generation, and a member that is away", "lnart", 3, 4, false, false},
-		{"rotations, what is lost of a generation, and a member that is away", "lnart", 1, 4, false, false},
-		{"old copies", "lnkcCmp", 3, 3, false, false},
-		{"old copies", "lnkcCmp", 1, 4, false, false},
-		{"what is lost, and an old copy", "lkbc", 3, 4, false, false},
-		{"an old bundle, or all of it from the first day", "lnBy", 3, 3, false, false},
-		{"all of it from the middle of a rotation, and a lost record waits", "lks", 1, 3, true, false},
-		{"all of it from the middle of a rotation", "lks", 1, 2, false, false},
-		{"a member that is away", "lnkac", 3, 3, false, false},
-		{"a way on, whatever is lost, away or has ended", "lnkbpgxa", 3, 4, false, true},
-		{"a way on, whatever is lost, away or has ended", "lnkbpgxat", 1, 4, false, true},
-		{"a way on where a certificate is lost", "lnkbpxat", 3, 4, false, true},
-		{"everything that can be lost, away or at its end", "lnkbpgxartw", 3, 4, false, true},
+		{"a rotation", "l", 3, 1, false, false, false},
+		{"a rotation", "l", 1, 1, false, false, false},
+		{"rotations, and what is lost", "lnkbp", 3, 3, false, false, false},
+		{"rotations, and what is lost", "lnkbp", 1, 4, false, false, false},
+		{"rotations, a certificate that is lost, and a member that is away", "lnbat", 3, 4, false, false, false},
+		{"rotations, and a certificate that is lost", "lnbpt", 1, 4, false, false, false},
+		{"rotations, what is lost of a generation, and a member that is away", "lnart", 3, 4, false, false, false},
+		{"rotations, what is lost of a generation, and a member that is away", "lnart", 1, 4, false, false, false},
+		{"old copies", "lnkcCmp", 3, 3, false, false, false},
+		{"old copies", "lnkcCmp", 1, 4, false, false, false},
+		{"what is lost, and an old copy", "lkbc", 3, 4, false, false, false},
+		{"an old bundle, or all of it from the first day", "lnBy", 3, 3, false, false, false},
+		{"all of it from the middle of a rotation, and a lost record waits", "lks", 1, 3, true, false, false},
+		{"all of it from the middle of a rotation", "lks", 1, 2, false, false, false},
+		{"a member that is away", "lnkac", 3, 3, false, false, false},
+		{"a way on without a person, whatever is lost of one etcd or has ended", "lnkbpgxart", 1, 4, false, true, false},
+		{"a way on without a person, whatever is lost but etcd's certificates", "lnkbpa", 3, 4, false, true, false},
+		{"a way on without a person, whatever is lost but etcd's key", "lnbpgart", 3, 4, false, true, false},
+		{"a way on, whatever is lost, away or has ended", "lnkbpgxart", 3, 4, false, true, true},
 	} {
 		t.Run(fmt.Sprintf("%s, %d members", c.name, c.size), func(t *testing.T) {
 			first := numberedLeaf{1}
@@ -571,8 +564,7 @@ func TestNoOrderOfEventsHasEtcdRefuseAMemberAnAPIServerOrLodia(t *testing.T) {
 			for k := range begin.API {
 				begin.API[k] = etcdWalkAPIServer{begin.Bundle, begin.Bundle, first, false}
 			}
-			w.t, w.patient, w.quiet, w.runs = t, c.patient, c.quiet, map[etcdRunKey]*etcdWrite{}
-			w.blind, w.unasked = strings.ContainsAny(c.kinds, "bBgys"), strings.Contains(c.kinds, "w")
+			w.t, w.patient, w.quiet, w.person, w.blind, w.runs = t, c.patient, c.quiet, c.person, strings.ContainsAny(c.kinds, "bBgys"), map[etcdRunKey]*etcdWrite{}
 			walk(t, begin, walkSpace[etcdWalk]{
 				steps:  w.steps,
 				events: func(s etcdWalk) []etcdStep { return w.events(s, c.kinds) },

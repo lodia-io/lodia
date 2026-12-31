@@ -340,9 +340,6 @@ func (r *Part) Build(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes
 		writes.Whole(lodiav1alpha1.ConditionDatastoreReady)
 	}
 	unstarted := r.unstarted(ctx, p)
-	if p.etcd != nil && p.certificates != nil && p.certificates.EtcdApart {
-		p.note("", p.etcd.ApartNote(p.rollout))
-	}
 	out := &Built{
 		Err: errors.Join(p.refused, failed), Again: p.again, Tries: p.tries, Rollout: rolloutOf(p.etcd, p.rollout),
 		generation: cp.Generation, known: true, snapshots: p.snapshots, datastore: datastoreStatus(cp, p.etcd, p.rollout),

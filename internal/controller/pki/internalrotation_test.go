@@ -16,7 +16,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	clocktesting "k8s.io/utils/clock/testing"
@@ -57,9 +56,7 @@ type internalWorld struct {
 	trust   time.Time
 	server  held
 	refused map[string]bool
-	apart   bool
 	held    string
-	reader  *lodiav1alpha1.CredentialRotation
 	kubelet held
 	late    bool
 }
@@ -104,8 +101,10 @@ func (w *internalWorld) follow() {
 		if m := &w.members[i]; m.generation != w.named && w.held != membersHeld {
 			of := generationOf(secrets, w.named)
 			*m = runningMember{w.named, of["ca"], of["server"], of["peer"]}
-			if !w.apart || i == 0 {
-				w.look(fmt.Sprintf("member %d has restarted for generation %d", i, w.named))
+			w.look(fmt.Sprintf("member %d has restarted for generation %d", i, w.named))
+			if w.refused[membersApart] {
+				w.members = slices.Repeat([]runningMember{*m}, len(w.members))
+				w.look("a person has deleted the members, all at once")
 			}
 		}
 	}
@@ -229,7 +228,6 @@ func (w *internalWorld) pass(p int) {
 	if err := lay(w.t, w.r, cp, answered); err != nil {
 		w.t.Fatal(err)
 	}
-	w.apart = answered.Answer.EtcdApart || w.reader != nil && meta.FindStatusCondition(freshRotation(w.t, w.reader).Status.Conditions, lodiav1alpha1.ConditionReady).Reason == lodiav1alpha1.ReasonCompleting
 	w.look(fmt.Sprintf("after run %d", p))
 	w.clock.SetTime(later(w.clock.Now(), time.Now()).Add(propagation + 2*time.Second))
 	w.follow()
@@ -374,9 +372,9 @@ func TestARotationReplacesTheInternalCAsWhateverOfThemIsLost(t *testing.T) {
 		{"the tunnel's key", lose("dev-cakey-tunnel"), nil, nil},
 		{"all three keys", lose("dev-cakey-etcd", "dev-cakey-front-proxy", "dev-cakey-tunnel"), nil, nil},
 		{"etcd's key and bundle", lose("dev-cakey-etcd", "dev-etcd-ca"), nil, nil},
-		{"etcd's key and every generation", loseGenerations("dev-cakey-etcd"), nil, []string{lodiaApart, apiServersApart}},
-		{"all that etcd has", loseGenerations("dev-cakey-etcd", "dev-etcd-ca", "dev-apiserver-etcd-client"), nil, []string{lodiaApart, apiServersApart}},
-		{"etcd's key, bundle and one certificate", lose("dev-cakey-etcd", "dev-etcd-ca", "dev-etcd-client-1"), nil, []string{lodiaApart, apiServersApart}},
+		{"etcd's key and every generation", loseGenerations("dev-cakey-etcd"), nil, []string{lodiaApart, apiServersApart, membersApart}},
+		{"all that etcd has", loseGenerations("dev-cakey-etcd", "dev-etcd-ca", "dev-apiserver-etcd-client"), nil, []string{lodiaApart, apiServersApart, membersApart}},
+		{"etcd's key, bundle and one certificate", lose("dev-cakey-etcd", "dev-etcd-ca", "dev-etcd-client-1"), nil, []string{lodiaApart, apiServersApart, membersApart}},
 		{"the front proxy's key and bundle", lose("dev-cakey-front-proxy", "dev-front-proxy-ca"), nil, []string{extensionsApart}},
 		{"the tunnel's key and bundle", lose("dev-cakey-tunnel", "dev-tunnel-ca"), nil, []string{nodesApart}},
 		{"etcd's key in the middle", nil, map[int]func(world, map[string]*corev1.Secret){3: lose("dev-cakey-etcd")}, nil},
@@ -402,9 +400,6 @@ func TestARotationReplacesTheInternalCAsWhateverOfThemIsLost(t *testing.T) {
 				at[p] = func() { do(w, before) }
 			}
 			o := newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
-			if secretsOf(t, w.cp)["dev-etcd-ca"] == nil {
-				w.reader = o
-			}
 			w.completes(o, at)
 			w.ends(o, before)
 			w.expectRefused(c.refused...)
@@ -596,50 +591,48 @@ func TestEtcdsOldCAStaysAwayOnceItHasLeft(t *testing.T) {
 			if left := bundle(); len(left) != 1 {
 				t.Errorf("dev-etcd-ca holds %v again, want the new CA alone", subjects(left))
 			}
-			if at := restartTimesOf(t, w.cp)["dev-etcd-ca"]; at != stamp {
-				t.Errorf("the API servers restart for %s once more, want %s", at, stamp)
-			}
 			w.held = ""
 			w.follow()
 			w.completes(o, nil)
+			if at := restartTimesOf(t, w.cp)["dev-etcd-ca"]; at != stamp {
+				t.Errorf("the API servers restart for %s once more, want %s", at, stamp)
+			}
 			w.expectRefused()
 		})
 	}
 }
 
-func TestMembersThatTrustBothCAsAreNotAskedForOnceOneOfTheirCertificatesIsLost(t *testing.T) {
-	cp, r, clock := etcdTenant(t, "etcd-leaf-lost")
-	rotatedRecord(t, cp, "etcd", false, clock.Now())
-	reconcileOnce(t, r, cp)
-	etcdRuns(t, cp, contract.EtcdMembers{Generation: 2, Ready: true})
-	reconcileOnce(t, r, cp)
-	expectGenerations(t, cp, 2)
-	etcdRuns(t, cp, contract.EtcdMembers{Generation: 2})
-	deleteSecrets(t, cp, "dev-etcd-client-2")
-	answered := run(t, r, freshControlPlane(t, cp))
-	if answered.Err != nil || answered.Answer.EtcdGeneration != 3 {
-		t.Fatalf("the run names generation %d (%v), want 3", answered.Answer.EtcdGeneration, answered.Err)
-	}
-	if answered.Answer.EtcdApart {
-		t.Error("the members refuse each other, although each trusts both CAs")
-	}
-}
-
 func TestTheAPIServersKeepTheirPairWhileTheMembersKnowNothingOfTheNewCA(t *testing.T) {
-	cp, r, clock := etcdTenant(t, "etcd-pair-stays")
-	before := parseTLS(t, secretOf(t, cp, "dev-apiserver-etcd-client")).Cert
-	rotatedRecord(t, cp, "etcd", false, clock.Now())
-	reconcileOnce(t, r, cp)
-	expectGenerations(t, cp, 1, 2)
-	deleteSecrets(t, cp, "dev-etcd-client-2")
-	reconcileOnce(t, r, cp)
-	if secretsOf(t, cp)["dev-etcd-client-3"] == nil {
-		t.Fatal("no generation came in place of the one that lacks a certificate")
+	for i, c := range []struct {
+		name  string
+		first func(t *testing.T, cp *lodiav1alpha1.ControlPlane, r *pki.Part, clock *clocktesting.FakePassiveClock)
+		lost  []string
+		next  string
+	}{
+		{"the generation that names it lacks a certificate", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, r *pki.Part, clock *clocktesting.FakePassiveClock) {
+			rotatedRecord(t, cp, "etcd", false, clock.Now())
+			reconcileOnce(t, r, cp)
+			expectGenerations(t, cp, 1, 2)
+		}, []string{"dev-etcd-client-2"}, "dev-etcd-client-3"},
+		{"the members' generation lacks a certificate, and the key and the bundle are lost", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, _ *pki.Part, _ *clocktesting.FakePassiveClock) {
+			newRotation(t, cp, "rotate", 0, ofInternalCAs)
+		}, []string{"dev-cakey-etcd", "dev-etcd-ca", "dev-etcd-client-1"}, "dev-etcd-client-2"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cp, r, clock := etcdTenant(t, fmt.Sprintf("etcd-pair-stays-%d", i))
+			before := parseTLS(t, secretOf(t, cp, "dev-apiserver-etcd-client")).Cert
+			c.first(t, cp, r, clock)
+			deleteSecrets(t, cp, c.lost...)
+			reconcileOnce(t, r, cp)
+			if secretsOf(t, cp)[c.next] == nil {
+				t.Fatal("no generation came in place of the one that lacks a certificate")
+			}
+			if pair := parseTLS(t, secretOf(t, cp, "dev-apiserver-etcd-client")).Cert; !pair.Equal(before) {
+				t.Errorf("%s has signed the API servers' certificate, and every member runs the first generation", pair.Issuer.CommonName)
+			}
+			expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+		})
 	}
-	if pair := parseTLS(t, secretOf(t, cp, "dev-apiserver-etcd-client")).Cert; !pair.Equal(before) {
-		t.Errorf("%s has signed the API servers' certificate, and every member runs the first generation", pair.Issuer.CommonName)
-	}
-	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 }
 
 func TestARotationThatStoppedHalfwayIsOfAllThreeCAsAlsoOnceItsObjectIsGone(t *testing.T) {

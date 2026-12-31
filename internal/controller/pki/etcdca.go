@@ -46,20 +46,13 @@ func (g etcdGeneration) ends() time.Time {
 	return at
 }
 
-// accepts says whether who runs g takes the certificates of who runs o.
-func (g etcdGeneration) accepts(o etcdGeneration, now time.Time) bool {
-	return !slices.ContainsFunc(o.leaves, func(l *certs.Certificate) bool {
-		return !slices.ContainsFunc(g.roots, func(root *x509.Certificate) bool { return certs.Verify(l.Cert, root, now, l.Links...) == nil })
-	})
-}
-
 // etcdFacts are what the pass has found beside the record of etcd's CA.
 type etcdFacts struct {
 	members contract.EtcdMembers
-	// known are the generations that a member can have started with and whose roots can be read, the newest first, those that are being deleted among them.
-	// newest is the first of them that is full, and empty where there is none.
-	known  []etcdGeneration
+	// newest is the newest generation that is full, and roots are those of the newest that has any, each empty where there is none.
+	// Only a generation that a member can have started with counts, also one that is being deleted.
 	newest etcdGeneration
+	roots  set
 	// bundle is what an API server that starts trusts, and restarted says that every one has started since it was written.
 	bundle    set
 	restarted bool
@@ -69,12 +62,12 @@ type etcdFacts struct {
 // Where the generations or the bundle are lost, the other tells alone.
 func (f etcdFacts) told() set {
 	switch {
-	case len(f.known) == 0:
+	case len(f.roots) == 0:
 		return f.bundle
 	case len(f.bundle) == 0:
-		return f.known[0].roots
+		return f.roots
 	}
-	return f.known[0].roots.only(f.bundle.has)
+	return f.roots.only(f.bundle.has)
 }
 
 // run says whether every member runs the newest generation.
@@ -122,23 +115,6 @@ func (rec record) etcdLeaves(f etcdFacts, pair *x509.Certificate, now time.Time)
 	return pair != nil && signedBy(pair, rec.own.Cert) && f.shown(rec.own.Cert) && f.members.MayRoll(f.newest.number, f.newest.ends(), now)
 }
 
-// etcdApart says whether a member that has restarted for the newest generation and one that has yet to refuse each other, so that the roll cannot end by itself.
-// Of generations that are lost nobody can tell: members refuse a new CA without a link that they have not been told of, but none refuses the oldest.
-func (rec record) etcdApart(f etcdFacts, now time.Time) bool {
-	switch {
-	case f.run() || f.newest.number == 0:
-		return false
-	case len(f.known) == 1 && rec.signs(nil, false, now):
-		return false
-	case len(f.known) == 1:
-		oldest := slices.MinFunc(rec.replaced, func(a, b *x509.Certificate) int { return a.NotBefore.Compare(b.NotBefore) })
-		return !etcdGeneration{roots: set{oldest}}.accepts(f.newest, now)
-	}
-	return slices.ContainsFunc(f.known, func(g etcdGeneration) bool {
-		return g.number != f.newest.number && (!g.accepts(f.newest, now) || !f.newest.accepts(g, now))
-	})
-}
-
 func (t *tenant) readEtcd(g int) etcdGeneration {
 	out := etcdGeneration{number: g, roots: roots(t.existing[t.etcdName(contract.EtcdCARole, g)]), whole: t.etcdComplete(g)}
 	for _, p := range t.etcdProfiles() {
@@ -166,7 +142,9 @@ func (f *etcdFacts) know(g etcdGeneration) {
 	if len(g.roots) == 0 || !g.full && g.number > f.members.Generation {
 		return
 	}
-	f.known = append(f.known, g)
+	if len(f.roots) == 0 {
+		f.roots = g.roots
+	}
 	if f.newest.number == 0 && g.full {
 		f.newest = g
 	}
@@ -234,11 +212,11 @@ func (r *Part) etcd(ctx context.Context, t *tenant) error {
 			t.wakeAt(certs.RenewalTime(leaf.Cert))
 		}
 	}
+	// Once these have ended, the next ones wait for no member.
+	t.wakeAt(next.ends().Add(time.Second))
 	for _, g := range slices.Backward(slices.Sorted(maps.Keys(t.generations))) {
 		if g == next.number || g == f.members.Generation || !f.run() {
 			r.adopt(ctx, t, g)
-			// From then on the next one waits for no member, and whoever still shows these is refused.
-			t.wakeAt(t.readEtcd(g).ends().Add(time.Second))
 			continue
 		}
 		for _, role := range contract.EtcdCertificateRoles() {

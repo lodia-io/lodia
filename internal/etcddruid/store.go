@@ -213,16 +213,12 @@ func (s *Store) UpdatedMembers(rollout *Rollout) *int32 {
 	return updatedMembers(s.etcd, rollout)
 }
 
-// rolls says that the StatefulSet has begun to bring its members to what the last request asked for, which the observed generation does not tell.
+// updatedMembers is nil until etcd-druid has served the last request, which the observed generation does not tell.
 // A new operator revision can roll the members at the same one, and etcd-druid can mark one as observed that it did not reconcile
 // (etcd-druid@v0.40.1 internal/controller/etcd/reconcile_complete.go#L33-L36).
 // Judged by it, a class edit would free its slot and a scale-out would start before any member rolls.
-func rolls(etcd *druidv1alpha1.Etcd, rollout *Rollout) bool {
-	return rollout != nil && !rollout.older && (served(etcd) || rollout.look.settled(etcd)) && rollout.sts.Status.ObservedGeneration == rollout.sts.Generation
-}
-
 func updatedMembers(etcd *druidv1alpha1.Etcd, rollout *Rollout) *int32 {
-	if !rolls(etcd, rollout) {
+	if rollout == nil || rollout.older || !served(etcd) && !rollout.look.settled(etcd) || rollout.sts.Status.ObservedGeneration != rollout.sts.Generation {
 		return nil
 	}
 	s := rollout.sts.Status
@@ -337,15 +333,6 @@ func (s *Store) MemberNote(members int32) string {
 		return fmt.Sprintf("removing highAvailability waits for etcd-druid to list member %s, the one it keeps, as ready", kept)
 	}
 	return ""
-}
-
-// ApartNote is for a roll that cannot end by itself, since a member that has restarted and one that has not refuse each other.
-// It asks for all of them at once, since the StatefulSet can make one that is deleted alone from the old revision again (docs/decisions/etcd-druid-assumptions.md).
-func (s *Store) ApartNote(rollout *Rollout) string {
-	if s.Members() == 1 || !rolls(s.etcd, rollout) || rollout.sts.Status.UpdatedReplicas >= s.Members() {
-		return ""
-	}
-	return fmt.Sprintf("the members of Etcd %s refuse each other's certificates until all have restarted: delete its pods, all at once", s.etcd.Name)
 }
 
 // keptMember is the one that stays when highAvailability is removed.

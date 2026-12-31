@@ -10,7 +10,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"go.lodia.io/lodia/internal/certs"
-	"go.lodia.io/lodia/internal/contract"
 )
 
 func TestTheRecordOfAnInternalCAGoesAStepOnly(t *testing.T) {
@@ -84,53 +83,5 @@ func TestABundleGetsANewTimeWithEveryChangeButACAThatHasALink(t *testing.T) {
 		if got := (record{authority: c.rec}).restarts(c.before, c.at); got != c.want {
 			t.Errorf("%s: whoever has the bundle restarts: %t, want %t", c.name, got, c.want)
 		}
-	}
-}
-
-func TestMembersAreApartWhereOneThatHasRestartedAndOneThatHasNotRefuseEachOther(t *testing.T) {
-	cas, records := rotatedCAs(t, 2)
-	linked := records[1]
-	unlinked := authority{own: cas[1], replaced: linked.replaced}
-	now := time.Now()
-	generation := func(roots set, signer *certs.Certificate, lifetime time.Duration) etcdGeneration {
-		leaf, err := signer.Issue(certs.Profile{CommonName: "dev-etcd", Usages: serverClientAuth}, now, lifetime)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return etcdGeneration{number: 1, roots: roots, leaves: []*certs.Certificate{leaf}, full: true, whole: true}
-	}
-	old := generation(linked.replaced, cas[0], 24*time.Hour)
-	for _, c := range []struct {
-		name    string
-		rec     authority
-		signer  *certs.Certificate
-		members contract.EtcdMembers
-		older   []etcdGeneration
-		at      time.Time
-		want    bool
-	}{
-		{"every member has restarted", unlinked, cas[1], contract.EtcdMembers{Generation: 2, Ready: true}, []etcdGeneration{old}, now, false},
-		{"the new CA has a link", linked, linked.own, contract.EtcdMembers{Generation: 2}, []etcdGeneration{old}, now, false},
-		{"the new CA has none", unlinked, cas[1], contract.EtcdMembers{Generation: 2}, []etcdGeneration{old}, now, true},
-		{"it has none, and has not signed yet", unlinked, cas[0], contract.EtcdMembers{Generation: 2}, []etcdGeneration{old}, now, false},
-		{"it has none, and every member trusts it", unlinked, cas[1], contract.EtcdMembers{Generation: 2}, []etcdGeneration{generation(unlinked.trusted(), cas[0], 24*time.Hour)}, now, false},
-		{"what the members show has ended", linked, linked.own, contract.EtcdMembers{Generation: 2}, []etcdGeneration{old}, now.Add(25 * time.Hour), true},
-		{"the generations before are lost", unlinked, cas[1], contract.EtcdMembers{Generation: 2}, nil, now, true},
-		{"the generations before are lost, and the new CA has a link", linked, linked.own, contract.EtcdMembers{Generation: 2}, nil, now, false},
-		{"the generation before is lost, and the new CA has not signed yet", unlinked, cas[0], contract.EtcdMembers{Generation: 2}, nil, now, false},
-		{"the generation before is lost, and the CA that has signed has a link", authority{own: cas[2], replaced: linked.trusted()}, linked.own, contract.EtcdMembers{Generation: 2}, nil, now, false},
-		{"the generation before is lost, and the CA with it", authority{}, cas[0], contract.EtcdMembers{Generation: 2}, nil, now, false},
-		{"there has been no other", authority{own: cas[1]}, cas[1], contract.EtcdMembers{Generation: 2}, nil, now, false},
-		{"the new CA has none, and the one before lacks its leaves", unlinked, cas[1], contract.EtcdMembers{Generation: 2}, []etcdGeneration{{number: 1, roots: old.roots}}, now, true},
-		{"every member trusts it, and the one before lacks its leaves", unlinked, cas[1], contract.EtcdMembers{Generation: 2}, []etcdGeneration{{number: 1, roots: unlinked.trusted()}}, now, false},
-	} {
-		newest := generation(c.rec.trusted(), c.signer, 48*time.Hour)
-		newest.number = 2
-		if got := (record{authority: c.rec}).etcdApart(etcdFacts{members: c.members, known: append([]etcdGeneration{newest}, c.older...), newest: newest}, c.at); got != c.want {
-			t.Errorf("%s: the members refuse each other: %t, want %t", c.name, got, c.want)
-		}
-	}
-	if (record{authority: unlinked}).etcdApart(etcdFacts{members: contract.EtcdMembers{Generation: 1}, known: []etcdGeneration{{number: 1, roots: old.roots}}}, now) {
-		t.Error("the members refuse each other although there is no other generation that one could restart for")
 	}
 }
