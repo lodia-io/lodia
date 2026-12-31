@@ -212,7 +212,7 @@ func (e *encryptedTenant) on(t *testing.T) map[string]int {
 	}
 	keys := map[string]int{}
 	for _, kv := range response.Kvs {
-		keys[encryptionkeys.Of(kv.Value)]++
+		keys[encryptionkeys.Of(kv.GetValue())]++
 	}
 	return keys
 }
@@ -236,7 +236,7 @@ func (e *encryptedTenant) edit(t *testing.T, obj client.Object, change func()) {
 		t.Fatal(err)
 	}
 	obj.SetResourceVersion(updated.GetResourceVersion())
-	if err := e.stored.Status().Update(t.Context(), obj); client.IgnoreNotFound(err) != nil {
+	if err := client.IgnoreNotFound(e.stored.Status().Update(t.Context(), obj)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -496,12 +496,12 @@ func (e *encryptedTenant) loads(t *testing.T, file []byte) string {
 	e.stores(t, file)
 	version := e.secret(t).ResourceVersion
 	for range 40 {
-		if status, after := e.pass(t); status.Loaded == version {
+		status, after := e.pass(t)
+		if status.Loaded == version {
 			_ = e.sent()
 			return version
-		} else {
-			e.clock.Step(after)
 		}
+		e.clock.Step(after)
 	}
 	t.Fatal("the file is not loaded")
 	return ""
@@ -599,7 +599,7 @@ func TestNoMoreIsWrittenAgainThanTheQuotaAllows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, _ = e.etcd.Compact(t.Context(), response.Header.Revision, clientv3.WithCompactPhysical())
+		_, _ = e.etcd.Compact(t.Context(), response.Header.GetRevision(), clientv3.WithCompactPhysical())
 		if status, _ = e.pass(t); status == e.at(version) {
 			break
 		}
@@ -724,7 +724,7 @@ func TestTheFileIsFollowedAndEachSecretWrittenAgainUnderATenantAPIServer(t *test
 	create(c, webhook)
 	testenv.EventuallyWithin(t, 30*time.Second, func() error {
 		if err := c.Update(t.Context(), secret(kept, kept), client.DryRunAll); !apierrors.IsForbidden(err) {
-			return fmt.Errorf("an update of Secret %s was answered with %v, want the webhook's refusal", kept, err)
+			return fmt.Errorf("an update of Secret %s was answered with %w, want the webhook's refusal", kept, err)
 		}
 		return nil
 	})
@@ -738,7 +738,7 @@ func TestTheFileIsFollowedAndEachSecretWrittenAgainUnderATenantAPIServer(t *test
 		t.Fatal(err)
 	}
 	e := &encryptedTenant{}
-	e.begins(t, "served", endpoint, 0, old, kubeconfig, env.ControlPlane.APIServer.SecureServing.HostPort())
+	e.begins(t, "served", endpoint, 0, old, kubeconfig, env.ControlPlane.APIServer.HostPort())
 	if on, want := e.on(t), map[string]int{"identity": 1, "key-aes1": 1, "key-2": 2}; !maps.Equal(on, want) {
 		t.Fatalf("the values in etcd are on %v, want %v", on, want)
 	}

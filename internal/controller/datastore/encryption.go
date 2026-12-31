@@ -356,7 +356,7 @@ func (r *EncryptionReconciler) look(ctx context.Context, c *clientv3.Client, sec
 		}
 		from = ""
 		for _, value := range page.Kvs {
-			name, on := string(value.Key), encryptionkeys.Of(value.Value)
+			name, on := string(value.GetKey()), encryptionkeys.Of(value.GetValue())
 			if page.More {
 				from = name + "\x00"
 			}
@@ -370,7 +370,7 @@ func (r *EncryptionReconciler) look(ctx context.Context, c *clientv3.Client, sec
 			switch {
 			case name < listFrom:
 			case len(s.refused)+len(stale) < staleAtMost:
-				stale = append(stale, staleValue{key: name, size: int64(len(value.Key) + len(value.Value))})
+				stale = append(stale, staleValue{key: name, size: int64(len(value.GetKey()) + len(value.GetValue()))})
 			default:
 				next = cmp.Or(next, name)
 			}
