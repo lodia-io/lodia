@@ -237,10 +237,10 @@ func everReady(etcd *druidv1alpha1.Etcd, sts *appsv1.StatefulSet) bool {
 	return formed(etcd) || readyMembers(etcd, sts) > 0
 }
 
-// outOfMemory is the reason that a container runtime gives to the end of a container whose memory ran out, etcd being its only process
-// (containerd@v2.4.4 internal/cri/server/events.go#L194-L234, cri-o@v1.35.0 server/container_status.go#L129-L130,
-// etcd-wrapper@v0.8.5 Dockerfile#L18).
-const outOfMemory = "OOMKilled"
+// sigkill is how etcd ends where memory killed it: in a pod that stays nothing else does, since its container has no liveness probe
+// (etcd-druid@v0.40.1 internal/component/statefulset/builder.go#L383).
+// The reason OOMKilled does not always stand beside it (containerd@v2.4.4 internal/cri/server/events.go#L194-L234).
+const sigkill = 137
 
 // members reads live, since the cache does not hold them: reader must not be it.
 func members(ctx context.Context, reader client.Reader, etcd *druidv1alpha1.Etcd) ([]corev1.Pod, error) {
@@ -275,8 +275,6 @@ func (e *Engine) Unstarted(ctx context.Context, reader client.Reader, s *Store, 
 // EtcdMemory is the least memory limit of the members' etcd containers, zero without one, and whether memory killed one of them since.
 // Of the ends of a container its pod keeps the last alone
 // (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/kubelet_pods.go#L2920-L2973).
-// containerd can miss the cause where systemd removes the control group first
-// (containerd@v2.4.4 internal/cri/server/events.go#L210-L220).
 func (e *Engine) EtcdMemory(ctx context.Context, reader client.Reader, s *Store, since time.Time) (limit int64, killed bool, err error) {
 	pods, err := members(ctx, reader, s.etcd)
 	if err != nil {
@@ -291,7 +289,7 @@ func (e *Engine) EtcdMemory(ctx context.Context, reader client.Reader, s *Store,
 		for _, status := range pods[i].Status.ContainerStatuses {
 			for _, state := range []corev1.ContainerState{status.State, status.LastTerminationState} {
 				end := state.Terminated
-				killed = killed || status.Name == etcdContainer && end != nil && end.Reason == outOfMemory && !end.FinishedAt.Time.Before(since)
+				killed = killed || status.Name == etcdContainer && end != nil && end.ExitCode == sigkill && !end.FinishedAt.Time.Before(since)
 			}
 		}
 	}

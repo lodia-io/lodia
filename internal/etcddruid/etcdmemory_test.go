@@ -18,8 +18,8 @@ import (
 
 func TestTheMembersPodsSayTheMemoryOfEtcdAndWhetherItRanOutSince(t *testing.T) {
 	since := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
-	ended := func(reason string, after time.Duration) corev1.ContainerState {
-		return corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: reason, FinishedAt: metav1.NewTime(since.Add(after))}}
+	ended := func(code int32, reason string, after time.Duration) corev1.ContainerState {
+		return corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: code, Reason: reason, FinishedAt: metav1.NewTime(since.Add(after))}}
 	}
 	runs := corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
 	for name, row := range map[string]struct {
@@ -31,11 +31,12 @@ func TestTheMembersPodsSayTheMemoryOfEtcdAndWhetherItRanOutSince(t *testing.T) {
 		"the least of three":             {limits: []string{"8Gi", "4Gi", "6Gi"}, limit: "4Gi"},
 		"two without a limit":            {limits: []string{"0", "4Gi", "0"}, limit: "4Gi"},
 		"none with one":                  {limits: []string{"0", "0"}, limit: "0"},
-		"killed, and not started again":  {limits: []string{"4Gi"}, status: corev1.ContainerStatus{Name: "etcd", State: ended("OOMKilled", time.Second)}, limit: "4Gi", killed: true},
-		"killed, and running again":      {limits: []string{"4Gi"}, status: corev1.ContainerStatus{Name: "etcd", State: runs, LastTerminationState: ended("OOMKilled", 0)}, limit: "4Gi", killed: true},
-		"killed before":                  {limits: []string{"4Gi"}, status: corev1.ContainerStatus{Name: "etcd", State: runs, LastTerminationState: ended("OOMKilled", -time.Second)}, limit: "4Gi"},
-		"ended for another cause":        {limits: []string{"4Gi"}, status: corev1.ContainerStatus{Name: "etcd", State: runs, LastTerminationState: ended("Error", time.Second)}, limit: "4Gi"},
-		"the sidecar killed, etcd still": {limits: []string{"4Gi"}, status: corev1.ContainerStatus{Name: "backup-restore", State: runs, LastTerminationState: ended("OOMKilled", time.Second)}, limit: "4Gi"},
+		"killed, and not started again":  {limits: []string{"4Gi"}, status: corev1.ContainerStatus{Name: "etcd", State: ended(137, "OOMKilled", time.Second)}, limit: "4Gi", killed: true},
+		"killed, and running again":      {limits: []string{"4Gi"}, status: corev1.ContainerStatus{Name: "etcd", State: runs, LastTerminationState: ended(137, "OOMKilled", 0)}, limit: "4Gi", killed: true},
+		"killed before":                  {limits: []string{"4Gi"}, status: corev1.ContainerStatus{Name: "etcd", State: runs, LastTerminationState: ended(137, "OOMKilled", -time.Second)}, limit: "4Gi"},
+		"killed, and the cause missed":   {limits: []string{"4Gi"}, status: corev1.ContainerStatus{Name: "etcd", State: runs, LastTerminationState: ended(137, "Error", time.Second)}, limit: "4Gi", killed: true},
+		"ended for another cause":        {limits: []string{"4Gi"}, status: corev1.ContainerStatus{Name: "etcd", State: runs, LastTerminationState: ended(2, "Error", time.Second)}, limit: "4Gi"},
+		"the sidecar killed, etcd still": {limits: []string{"4Gi"}, status: corev1.ContainerStatus{Name: "backup-restore", State: runs, LastTerminationState: ended(137, "OOMKilled", time.Second)}, limit: "4Gi"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			store, c := storeWith(t, druidv1alpha1.BackupSpec{})
