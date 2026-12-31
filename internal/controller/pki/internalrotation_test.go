@@ -552,6 +552,61 @@ func TestEtcdsOldCAStaysUntilTheGenerationWithoutItMayCome(t *testing.T) {
 	w.expectRefused()
 }
 
+func TestEtcdsOldCAStaysAwayOnceItHasLeft(t *testing.T) {
+	const restart = "etcd's members and the API servers restart until they use the new etcd CA alone; if that takes long, the conditions of ControlPlane dev say why"
+	for i, c := range []struct {
+		name  string
+		first func(*internalWorld)
+		then  func(*internalWorld)
+	}{
+		{"the generation without it is refused, and a member goes away", func(w *internalWorld) {
+			w.r.Client = failingApply{Client: controller, secret: "dev-etcd-ca-3"}
+		}, func(w *internalWorld) {
+			for range 6 {
+				reconcileFails(w.t, w.r, w.cp)
+				w.clock.SetTime(w.clock.Now().Add(propagation + 2*time.Second))
+				w.follow()
+			}
+			w.r.Client = controller
+			etcdRuns(w.t, w.cp, contract.EtcdMembers{Generation: 2})
+		}},
+		{"the roots of the generation without it are lost", func(w *internalWorld) { w.held = membersHeld }, func(w *internalWorld) {
+			deleteSecrets(w.t, w.cp, "dev-etcd-ca-3")
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			w := newInternalWorld(t, fmt.Sprintf("internal-stays-away-%d", i), 3)
+			o := newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
+			bundle := func() []*x509.Certificate { return certificatesIn(t, w.cp, "dev-etcd-ca", lodiav1alpha1.CACertKey) }
+			w.pass(1)
+			c.first(w)
+			for p := 2; len(bundle()) > 1; p++ {
+				if p == 10 {
+					t.Fatal("etcd's old CA does not leave dev-etcd-ca in 10 runs")
+				}
+				w.pass(p)
+			}
+			stamp := restartTimesOf(t, w.cp)["dev-etcd-ca"]
+			c.then(w)
+			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != restart {
+				t.Errorf("while the members trust the old CA the object says %q, want %q", message, restart)
+			}
+			w.pass(10)
+			if left := bundle(); len(left) != 1 {
+				t.Errorf("dev-etcd-ca holds %v again, want the new CA alone", subjects(left))
+			}
+			if at := restartTimesOf(t, w.cp)["dev-etcd-ca"]; at != stamp {
+				t.Errorf("the API servers restart for %s once more, want %s", at, stamp)
+			}
+			w.held = ""
+			w.follow()
+			w.completes(o, nil)
+			w.expectRefused()
+		})
+	}
+}
+
 func TestMembersThatTrustBothCAsAreNotAskedForOnceOneOfTheirCertificatesIsLost(t *testing.T) {
 	cp, r, clock := etcdTenant(t, "etcd-leaf-lost")
 	rotatedRecord(t, cp, "etcd", false, clock.Now())

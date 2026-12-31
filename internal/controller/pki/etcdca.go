@@ -65,12 +65,16 @@ type etcdFacts struct {
 	restarted bool
 }
 
-// told are the CAs that the members trust, and those that the API servers do where no generation is left.
+// told are the CAs that the members trust, but for one that the bundle lacks: that has left, and the members follow.
+// Where the generations or the bundle are lost, the other tells alone.
 func (f etcdFacts) told() set {
-	if len(f.known) == 0 {
+	switch {
+	case len(f.known) == 0:
 		return f.bundle
+	case len(f.bundle) == 0:
+		return f.known[0].roots
 	}
-	return f.known[0].roots
+	return f.known[0].roots.only(f.bundle.has)
 }
 
 // run says whether every member runs the newest generation.
@@ -180,7 +184,7 @@ func (r *Part) etcdGone(t *tenant, rec record) time.Time {
 }
 
 func (t *tenant) etcdLag(rec record) string {
-	if len(rec.replaced) == 0 && t.etcdFacts().run() {
+	if f := t.etcdFacts(); len(rec.replaced) == 0 && f.run() && f.newest.roots.same(rec.trusted()) {
 		return ""
 	}
 	return "etcd's members and the API servers restart until they use the new etcd CA alone" + t.says()
