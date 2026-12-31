@@ -328,8 +328,6 @@ func TestAFileIsLoadedOnceEveryPodHasShownItForFiveMinutesWithoutABreak(t *testi
 	says("pod loading-apiserver-b on node node-b, which does not say what file it has: dial 10.0.0.2:6443: no route to host", "with a pod that does not answer")
 	delete(e.silent, "10.0.0.2")
 	anew("after a pod without an answer")
-	e.clock.Step(61 * time.Second)
-	anew("after a minute without a question")
 
 	b, old := e.pod("b", ""), e.pod("old", "10.0.0.9")
 	b.Finalizers = []string{"test/held"}

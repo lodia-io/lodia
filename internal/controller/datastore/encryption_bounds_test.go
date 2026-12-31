@@ -107,20 +107,38 @@ func TestAPodThatNeverAnswersHoldsAPassForOneTimeout(t *testing.T) {
 	}
 }
 
-func TestAFileIsLoadedAlsoWhereItsAPIServersAnswerSlowly(t *testing.T) {
+func TestAFileIsLoadedAlsoWhereAWorkerHasSoManyTenantsThatItAsksEachOnceInMinutes(t *testing.T) {
 	t.Parallel()
-	e := encrypted(t, "slow-pods", testetcd.Config{}, encryptionFile(t, "key-1"))
-	if err := e.stored.Create(t.Context(), e.pod("c", "10.0.0.3")); err != nil {
-		t.Fatal(err)
-	}
-	e.meets = func(r *http.Request) bool {
-		if r.URL.Path == "/metrics" {
-			e.clock.Step(4 * time.Second)
-		}
+	const tenants, answer = 20, 2 * time.Second
+	first := encrypted(t, "busy-0", testetcd.Config{}, encryptionFile(t, "key-1"))
+	first.meets = func(*http.Request) bool {
+		first.clock.Step(answer)
 		return false
 	}
-	if status := e.passes(t, time.Hour); status != e.at(e.secret(t).ResourceVersion) {
-		t.Errorf("of three API servers that each take four seconds to say what file they have the status is %+v after an hour, want the file loaded", status)
+	kubeconfig := &corev1.Secret{}
+	if err := first.stored.Get(t.Context(), client.ObjectKey{Namespace: first.key.Namespace, Name: first.key.Name + "-lodia-kubeconfig"}, kubeconfig); err != nil {
+		t.Fatal(err)
+	}
+	fleet := []*encryptedTenant{first}
+	for i := range tenants - 1 {
+		e := &encryptedTenant{}
+		e.begins(t, fmt.Sprintf("busy-%d", i+1), first.endpoint, 0, first.file, kubeconfig.Data[lodiav1alpha1.KubeconfigKey], "")
+		e.r.Clock, e.r.Dial = first.clock, first.r.Dial
+		fleet = append(fleet, e)
+	}
+	for range 6 {
+		for _, e := range fleet {
+			e.pass(t)
+		}
+	}
+	loaded := 0
+	for _, e := range fleet {
+		if e.controlPlane(t).Status.Encryption == e.at(e.secret(t).ResourceVersion) {
+			loaded++
+		}
+	}
+	if loaded != tenants {
+		t.Errorf("of %d tenants whose two pods each take %s to answer, one after another, %d have their file loaded after %s, want all", tenants, answer, loaded, first.clock.Since(sampledAt))
 	}
 }
 

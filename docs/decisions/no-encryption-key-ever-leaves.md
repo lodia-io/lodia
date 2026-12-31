@@ -27,7 +27,7 @@ A cluster that has run no API server yet has its own key in front at once.
 It reports in `status.encryption`:
 
 - **Whether every API server has loaded the file:** each pod says by a metric [which file it runs with](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/server/options/encryptionconfig/metrics/metrics.go#L58-L65).
-  That counts once all have shown it for five minutes without a break.
+  That counts once all have shown it at each question for five minutes.
 - **Which key each Secret needs:** its value in etcd begins with `k8s:enc:<provider>:v1:<key>:`, and Lodia keeps the key's name alone.
   It looks at once when the file is new, after the five minutes, and then daily.
 
@@ -62,6 +62,8 @@ A `Backup` takes its keys only from a file that a look has found complete.
 - Each Secret written again takes room in etcd until the next compaction, so Lodia stops at nine tenths of the quota.
   Large Secrets can still fill an etcd whose free pages are scattered, and [that is mended](free-a-full-etcd.md).
 - Without that metric, which is alpha, rotations would wait.
+- A pod with the older file that comes and goes between two questions writes with the key before.
+  The next daily look finds that Secret, and it is written again.
 
 ## Code
 

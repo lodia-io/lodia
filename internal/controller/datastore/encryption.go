@@ -196,11 +196,7 @@ func (r *EncryptionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}); err != nil {
 		return ctrl.Result{}, err
 	}
-	switch {
-	case answers(cp) && s.status.Loaded != s.version:
-		// Without a rest, since a minute without a question begins the five minutes anew.
-		return ctrl.Result{RequeueAfter: encryptionAgain}, nil
-	case answers(cp) && s.status.Rewritten != s.version:
+	if answers(cp) && s.status.Rewritten != s.version {
 		return ctrl.Result{RequeueAfter: max(encryptionAgain, rests*r.Clock.Since(began))}, nil
 	}
 	return ctrl.Result{RequeueAfter: max(encryptionAgain, s.watch.Due(s.status.MissingKey != "").Sub(r.Clock.Now()))}, nil

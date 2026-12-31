@@ -12,8 +12,6 @@ import (
 const (
 	// settles is longer than a kubelet, a reload of the file and a write that an API server has on its way take together, which is under four minutes.
 	settles = 5 * time.Minute
-	// unasked is how long the API servers can go without a question until nobody knows any more what they had in between.
-	unasked = time.Minute
 
 	lookEvery        = 24 * time.Hour
 	lookWhileMissing = 5 * time.Minute
@@ -23,21 +21,20 @@ const (
 type Watch struct {
 	// Since is when the five minutes began in which every API server has to show the file, and zero while one does not.
 	Since time.Time
-	// Asked is when they were last asked, and Looked when the last look at the values in etcd began.
-	Asked, Looked time.Time
+	// Looked is when the last look at the values in etcd began.
+	Looked time.Time
 	// Settled says that the last look came after the five minutes.
 	Settled bool
 }
 
 // Shown takes the answers of the API servers, and whether each of them shows the file.
 func (w *Watch) Shown(all bool, now time.Time) {
-	if !all || now.Sub(w.Asked) > unasked {
+	switch {
+	case !all:
 		w.Since, w.Settled = time.Time{}, false
-	}
-	if all && w.Since.IsZero() {
+	case w.Since.IsZero():
 		w.Since = now
 	}
-	w.Asked = now
 }
 
 // Due is when the next look has to begin.

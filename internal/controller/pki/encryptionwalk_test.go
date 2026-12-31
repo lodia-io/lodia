@@ -353,9 +353,6 @@ func (w *encryptionWalker) looks(s encryptionWalk) encryptionWalk {
 	}
 	watch := encryptionkeys.Watch{Since: at(s.Since), Looked: at(s.Looked), Settled: s.Settled}
 	if !s.Loaded {
-		if s.Since != 0 {
-			watch.Asked = w.now
-		}
 		watch.Shown(s.loadedByAll(), w.now)
 	}
 	if again := s.Loaded && s.Settled && !s.Rewritten; again || !watch.Due(s.Missing != 0).After(w.now) {
