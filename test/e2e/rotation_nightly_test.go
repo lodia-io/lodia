@@ -309,11 +309,11 @@ func TestCARotations(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, kv := range stored.Kvs {
-				if on := encryptionkeys.Of(kv.Value); on != newKey {
-					t.Errorf("%s is on %s, want %s", kv.Key, on, newKey)
+				if on := encryptionkeys.Of(kv.GetValue()); on != newKey {
+					t.Errorf("%s is on %s, want %s", kv.GetKey(), on, newKey)
 				}
-				namespace, name, _ := strings.Cut(strings.TrimPrefix(string(kv.Key), "/registry/secrets/"), "/")
-				if err := person.client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &corev1.Secret{}); client.IgnoreNotFound(err) != nil {
+				namespace, name, _ := strings.Cut(strings.TrimPrefix(string(kv.GetKey()), "/registry/secrets/"), "/")
+				if err := client.IgnoreNotFound(person.client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &corev1.Secret{})); err != nil {
 					t.Errorf("Secret %s/%s is answered %v", namespace, name, err)
 				}
 			}
