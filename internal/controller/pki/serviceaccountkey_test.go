@@ -221,6 +221,37 @@ func TestAServiceAccountKeyRotationRunsToCompleted(t *testing.T) {
 	}
 }
 
+func TestAnIssuerThatHasStoppedSigningIsAskedForNoNewKey(t *testing.T) {
+	for _, grace := range []int64{0, 3600} {
+		t.Run(strconv.FormatInt(grace, 10), func(t *testing.T) {
+			t.Parallel()
+			k := keyTenant(t, "sa-key-stopped-"+strconv.FormatInt(grace, 10))
+			stopped := issuers("https://before.example")
+			stopped[0].StoppedSigningTime = new(metav1.Now())
+			k.seen.Issuers.Served = stopped
+			o := newRotation(t, k.cp, "rotate", grace, ofServiceAccountKey)
+			k.pass(t)
+			since := k.clock.Now().Truncate(time.Second)
+			left := "the old ServiceAccount key has left Secret dev-sa-keys" + podsRefused + apiServersRestart
+			if grace > 0 {
+				signs := appliedAt(t, k.keys(t).secret).Add(propagation + time.Second)
+				k.says(t, o, lodiav1alpha1.ReasonPreparing, "the new ServiceAccount key signs from "+stampOf(signs)+" on", time.Time{})
+				k.passAt(t, signs)
+				since = signs
+				k.passAt(t, signs.Add(time.Hour))
+				left = "the old ServiceAccount key has left Secret dev-sa-keys" + apiServersRestart
+			}
+			over := since.Add(time.Duration(grace) * time.Second)
+			k.says(t, o, lodiav1alpha1.ReasonCompleting, left, over)
+			k.restarted(t)
+			k.says(t, o, lodiav1alpha1.ReasonCompleted, keyCompleted+"; the old key can leave the documents of https://before.example", over)
+			if at := freshRotation(t, o).Status.CompletionTime; at == nil || !at.Time.Equal(k.clock.Now().Truncate(time.Second)) {
+				t.Errorf("completionTime is %v, want the time of the run that found every API server restarted, %s", at, k.clock.Now())
+			}
+		})
+	}
+}
+
 func TestAServiceAccountKeyRotationWaitsForThePublicDocuments(t *testing.T) {
 	const slow = "; if they take long, APIServerReady of ControlPlane dev says why"
 	k := keyTenant(t, "sa-key-documents")
