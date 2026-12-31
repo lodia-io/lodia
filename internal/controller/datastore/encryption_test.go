@@ -574,30 +574,26 @@ func TestARefusedSecretIsNamedAndTriedAgainOnceAMinuteWhileTheRestGoesOn(t *test
 	}
 	e.refuses["zone/lost"] = tenantAnswer(http.StatusNotFound, apierrors.NewNotFound(corev1.Resource("namespaces"), "zone").Error())
 	version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
-	waits := func(patches int, waitsFor, when string) {
+	waits := func(patches int, waitsFor string, next time.Duration, when string) {
 		t.Helper()
 		status, after := e.pass(t)
-		if sent := e.sent(); len(sent) != patches || status != (lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: waitsFor}) || after != 10*time.Second {
-			t.Fatalf("%s the tenant got %d requests, and the status is %+v, want %d and %q", when, len(sent), status, patches, waitsFor)
+		if sent := e.sent(); len(sent) != patches || status != (lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: waitsFor}) || after != next {
+			t.Fatalf("%s the tenant got %d requests, the status is %+v and the next pass comes in %s, want %d, %q and %s", when, len(sent), status, after, patches, waitsFor, next)
 		}
 		e.clock.Step(after)
 	}
 	const named = `Secret held/00000, which is refused by the tenant's API server: admission webhook "keep.example.com" denied the request`
-	waits(10, named, "in the first pass, which ends at its tenth refusal,")
-	waits(4, named, "in the second")
+	waits(10, named, 10*time.Second, "in the first pass, which ends at its tenth refusal,")
+	waits(4, named, time.Minute, "in the second")
 	if on := e.on(t); on["key-2"] != 1 {
 		t.Errorf("behind the refusals the values are on %v, want web/a on key-2", on)
 	}
-	for range 5 {
-		waits(0, named, "within a minute")
-	}
-	waits(10, named, "after a minute")
+	waits(10, named, 10*time.Second, "after a minute")
 	for _, name := range held {
 		delete(e.refuses, name)
 	}
-	waits(3, "Secret held/00000, which is refused by the tenant's API server: admission webhook \"keep.example.com\" denied the request", "in the rest of that round")
-	e.clock.Step(time.Minute)
-	waits(11, "Secret zone/lost, whose Namespace is gone: delete the Secret or create the Namespace again", "once the webhook admits them")
+	waits(3, named, time.Minute, "in the rest of that round")
+	waits(11, "Secret zone/lost, whose Namespace is gone: delete the Secret or create the Namespace again", time.Minute, "once the webhook admits them")
 	delete(e.refuses, "zone/lost")
 	if status := e.passes(t, 2*time.Minute); status != e.at(version) {
 		t.Errorf("once nothing is refused the status is %+v, want %s rewritten", status, version)

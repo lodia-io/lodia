@@ -351,7 +351,10 @@ func (w *encryptionWalker) looks(s encryptionWalk) encryptionWalk {
 		}
 		return int8(slices.Index(walkedAges, w.now.Sub(at))) + 1
 	}
-	watch := encryptionkeys.Watch{Since: at(s.Since), Looked: at(s.Looked), Settled: s.Settled}
+	watch := encryptionkeys.Watch{Since: at(s.Since), Looked: at(s.Looked)}
+	if s.Settled {
+		watch.Since = watch.Looked.Add(-walkedAges[1])
+	}
 	if !s.Loaded {
 		watch.Shown(s.loadedByAll(), w.now)
 	}
@@ -371,7 +374,7 @@ func (w *encryptionWalker) looks(s encryptionWalk) encryptionWalk {
 		status = watch.Found(status, "1", missing, s.Value == s.Secret.First)
 		s.Loaded, s.Rewritten, s.Missing = status.Loaded != "", status.Rewritten != "", w.numbers[status.MissingKey]
 	}
-	s.Since, s.Looked, s.Settled = age(watch.Since), age(watch.Looked), watch.Settled
+	s.Since, s.Looked, s.Settled = age(watch.Since), age(watch.Looked), watch.Settled()
 	return s
 }
 

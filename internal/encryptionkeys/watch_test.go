@@ -46,9 +46,9 @@ func TestTheValuesAreLookedAtAtOnceAfterTheFiveMinutesAndOnceADay(t *testing.T) 
 				watch.Shown(row.shown(after), now)
 			}
 			if !watch.Due(row.missing).After(now) {
-				settled := watch.Look(loaded, now)
-				got = append(got, look{after, settled})
-				loaded = loaded || settled && !row.missing
+				watch.Look(loaded, now)
+				got = append(got, look{after, watch.Settled()})
+				loaded = loaded || watch.Settled() && !row.missing
 			}
 		}
 		if !slices.Equal(got, row.want) {

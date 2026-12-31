@@ -97,9 +97,8 @@ type fileState struct {
 	watch   encryptionkeys.Watch
 	// status is what is reported, also where the write of a pass has failed.
 	status lodiav1alpha1.EncryptionStatus
-	// stale are values that a look has found on another key than the first, and refused those of them that the tenant has refused, for another try at retry.
+	// stale are values that the last look has found on another key than the first, and refused those of them that a try has left there.
 	stale, refused []staleValue
-	retry          time.Time
 	// more says that the list had no place for all.
 	more bool
 }
@@ -192,8 +191,11 @@ func (r *EncryptionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, err
 	}
 	again := max(encryptionAgain, rests*r.Clock.Since(began))
-	if !answers(cp) || s.status.Rewritten == s.version {
+	switch {
+	case !answers(cp), s.status.Rewritten == s.version:
 		again = max(again, s.watch.Due(s.status.MissingKey != "").Sub(r.Clock.Now()))
+	case len(s.stale) == 0 && len(s.refused) > 0:
+		again = max(again, refusedAgain)
 	}
 	return ctrl.Result{RequeueAfter: again}, nil
 }
@@ -246,11 +248,8 @@ func (r *EncryptionReconciler) pass(ctx context.Context, cp *lodiav1alpha1.Contr
 		}
 	}
 	due := !s.watch.Due(s.status.MissingKey != "").After(r.Clock.Now())
-	rewrites := answers(cp) && s.status.Loaded == s.version && s.watch.Settled && s.status.Rewritten == ""
-	if len(s.stale) == 0 && !r.Clock.Now().Before(s.retry) {
-		s.stale, s.refused = s.refused, nil
-	}
-	if !due && (!rewrites || len(s.stale) == 0 && !s.workedOff()) {
+	rewrites := answers(cp) && s.status.Loaded == s.version && s.watch.Settled() && s.status.Rewritten == ""
+	if !due && !rewrites {
 		return nil
 	}
 	etcd, err := r.Druid.Get(ctx, r.Client, cp)
@@ -265,7 +264,7 @@ func (r *EncryptionReconciler) pass(ctx context.Context, cp *lodiav1alpha1.Contr
 		return err
 	}
 	defer func() { _ = c.Close() }()
-	if rewrites && len(s.stale) > 0 {
+	if rewrites {
 		if err := r.rewrite(ctx, cp, c, etcd.Quota().Value()/10*9, s); err != nil {
 			return err
 		}
@@ -375,9 +374,8 @@ func (r *EncryptionReconciler) look(ctx context.Context, c *clientv3.Client, sec
 			return nil
 		}
 	}
-	if settled := s.watch.Look(s.status.Loaded == s.version, began); settled {
-		s.stale, s.refused, s.more = stale, nil, more
-	}
+	s.watch.Look(s.status.Loaded == s.version, began)
+	s.stale, s.refused, s.more = stale, nil, more
 	s.status = s.watch.Found(s.status, s.version, missing, all)
 	return nil
 }
@@ -402,6 +400,9 @@ func (r *EncryptionReconciler) rewrite(ctx context.Context, cp *lodiav1alpha1.Co
 	if err != nil {
 		return err
 	}
+	if len(s.stale) == 0 {
+		s.stale, s.refused = s.refused, nil
+	}
 	room, began, refusals, due := most-status.DbSizeInUse, r.Clock.Now(), 0, len(s.stale)
 	for len(s.stale) > 0 && refusals < refusalsAtMost && r.Clock.Since(began) < rewriteTime {
 		value := s.stale[0]
@@ -410,7 +411,7 @@ func (r *EncryptionReconciler) rewrite(ctx context.Context, cp *lodiav1alpha1.Co
 			return nil
 		}
 		if value.why = write(ctx, tenant, value.key); value.why != "" {
-			refusals, s.refused, s.retry = refusals+1, append(s.refused, value), r.Clock.Now().Add(refusedAgain)
+			refusals, s.refused = refusals+1, append(s.refused, value)
 		}
 		s.stale = s.stale[1:]
 	}

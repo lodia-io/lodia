@@ -23,15 +23,18 @@ type Watch struct {
 	Since time.Time
 	// Looked is when the last look at the values in etcd began.
 	Looked time.Time
-	// Settled says that the last look came after the five minutes.
-	Settled bool
+}
+
+// Settled says that the last look came after the five minutes.
+func (w Watch) Settled() bool {
+	return !w.Since.IsZero() && !w.Looked.Before(w.Since.Add(settles))
 }
 
 // Shown takes the answers of the API servers, and whether each of them shows the file.
 func (w *Watch) Shown(all bool, now time.Time) {
 	switch {
 	case !all:
-		w.Since, w.Settled = time.Time{}, false
+		w.Since = time.Time{}
 	case w.Since.IsZero():
 		w.Since = now
 	}
@@ -48,20 +51,19 @@ func (w Watch) Due(missing bool) time.Time {
 	if missing {
 		next = w.Looked.Add(lookWhileMissing)
 	}
-	if after := w.Since.Add(settles); !w.Since.IsZero() && !w.Settled && after.Before(next) {
+	if after := w.Since.Add(settles); w.Looked.Before(after) && after.Before(next) {
 		next = after
 	}
 	return next
 }
 
-// Look begins a look, and says whether it comes after the five minutes.
-// Of a version that status names as loaded they begin with the first look, since status can have come back with the management cluster.
-func (w *Watch) Look(loaded bool, now time.Time) bool {
+// Look begins a look.
+// Of a version that status names as loaded the five minutes begin with the first one, since status can have come back with the management cluster.
+func (w *Watch) Look(loaded bool, now time.Time) {
 	if loaded && w.Since.IsZero() {
 		w.Since = now
 	}
-	w.Looked, w.Settled = now, !w.Since.IsZero() && !now.Before(w.Since.Add(settles))
-	return w.Settled
+	w.Looked = now
 }
 
 // Found is the status after a look at the values with the file of version.
@@ -70,9 +72,9 @@ func (w Watch) Found(status lodiav1alpha1.EncryptionStatus, version, missing str
 	switch {
 	case missing != "":
 		return lodiav1alpha1.EncryptionStatus{MissingKey: missing}
-	case w.Settled && all:
+	case w.Settled() && all:
 		return lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, Rewritten: version}
-	case w.Settled:
+	case w.Settled():
 		return lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: status.WaitsFor}
 	}
 	status.Complete, status.MissingKey = version, ""
