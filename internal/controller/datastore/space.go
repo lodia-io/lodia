@@ -17,9 +17,9 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	grpcstatus "google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
@@ -78,6 +78,8 @@ const (
 // Its passes go on while DatastoreReady names the full etcd, and until the store holds a full snapshot from after the recovery.
 type SpaceReconciler struct {
 	client.Client
+	// Reader reads the members' pods, which the cache does not hold.
+	Reader     client.Reader
 	Record     *consistency.Record
 	Druid      *etcddruid.Engine
 	EtcdClient func(ctx context.Context, etcd *etcddruid.Store) (*clientv3.Client, error)
@@ -102,11 +104,9 @@ type seen struct {
 	// loaded are the members that have had their time to read their files into memory, by URL, and took is how long a quorum was at it.
 	loaded []string
 	took   time.Duration
-	// After a defragmentation that failed the next one waits until this time, or until less than below is in use.
+	// until and below are when a rest ends, and what is in use when it can end sooner.
 	until time.Time
 	below int64
-	// killed says that a member went away in the middle of one.
-	killed bool
 }
 
 // SetupWithManager gives a pass no time limit: each of its steps has its own, and those on an etcd of gigabytes take minutes.
@@ -121,18 +121,21 @@ func (r *SpaceReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error 
 func spaceReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 	c := wake.Copy(cp)
 	c.Status.Restore = cp.Status.Restore
-	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{lodiav1alpha1.ConditionDatastoreReady: wake.Reason})
+	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{lodiav1alpha1.ConditionDatastoreReady: wake.Whole})
 	return c
 }
 
 func spaceWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 	wake.Clear(c)
+	// SpaceExceeded is always False, so its transition time comes with its reason.
+	c.Status.Conditions = wake.Conditions(c, map[string]wake.Part{lodiav1alpha1.ConditionDatastoreReady: wake.Reason})
 	return c
 }
 
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcds,verbs=get;list;watch
 // +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcdopstasks,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups="",resources=pods,verbs=list
 
 func (r *SpaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	key := req.NamespacedName
@@ -170,7 +173,8 @@ func (r *SpaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if !known {
 		last = recovery{uid: cp.UID}
 	}
-	found, err := r.free(ctx, etcd, &last.seen)
+	ready := ptr.Deref(meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady), metav1.Condition{})
+	found, err := r.free(ctx, etcd, ready.LastTransitionTime.Time, &last.seen)
 	now := r.Clock.Now()
 	r.logs.Of(key).Info(ctx, now, "free the full etcd", err, "etcd", etcd.Name())
 	// The record says full: another operator may have freed it, and lost what it knew before it asked for the snapshot.
@@ -201,11 +205,11 @@ type voter struct {
 	err  error
 }
 
-// free says whether it found the etcd full.
+// free says whether it found the etcd full, which it has been since closed.
 // It goes by what the members answer, so a pass may end at any step and a later one goes on.
 // A quorum takes writes again without a member that is down or cut off from the others.
 // If that one's file is at the quota, its first write arms the alarm again.
-func (r *SpaceReconciler) free(ctx context.Context, etcd *etcddruid.Store, last *seen) (found bool, err error) {
+func (r *SpaceReconciler) free(ctx context.Context, etcd *etcddruid.Store, closed time.Time, last *seen) (found bool, err error) {
 	c, err := r.EtcdClient(ctx, etcd)
 	if err != nil {
 		return false, err
@@ -270,8 +274,7 @@ func (r *SpaceReconciler) free(ctx context.Context, etcd *etcddruid.Store, last 
 	if err != nil {
 		return true, err
 	}
-	limits := etcd.Resources().Limits
-	quota, memory, freed, copied := etcd.Quota().Value(), limits.Memory().Value(), true, false
+	quota, freed, copied := etcd.Quota().Value(), true, false
 	for _, v := range compacted {
 		size, used := v.status.DbSize, v.status.DbSizeInUse
 		large := size >= quota/10*9
@@ -289,15 +292,19 @@ func (r *SpaceReconciler) free(ctx context.Context, etcd *etcddruid.Store, last 
 			if err != nil {
 				return true, err
 			}
+			limit, killed, err := r.Druid.EtcdMemory(ctx, r.Reader, etcd, closed)
+			if err != nil {
+				return true, err
+			}
 			// It holds what it copies at a time as pages and as a copy, which it makes anew beside the last one when the new file doubles
 			// (bbolt@v1.3.12 db.go#L461-L464, #L1112-L1121).
 			// Without room for all three it is killed.
 			atOnce := used / max(objects, batch) * batch
-			if last.killed {
+			if killed {
 				// The average hid large objects that lie together.
 				atOnce = used
 			}
-			waits = memory > 0 && atOnce > memory/10*3
+			waits = limit > 0 && atOnce > limit/10*3
 		}
 		if waits {
 			// A smaller file has room for writes as it is.
@@ -306,9 +313,6 @@ func (r *SpaceReconciler) free(ctx context.Context, etcd *etcddruid.Store, last 
 		}
 		if err := defragment(ctx, c, v.url); err != nil {
 			last.until, last.below = r.Clock.Now().Add(rest), used-quota/10
-			// Only gRPC's own errors still have a code here, and this one is of a connection that broke
-			// (grpc@v1.86.0 internal/transport/http2_client.go#L1097-L1102).
-			last.killed = last.killed || grpcstatus.Code(err) == codes.Unavailable
 			return true, fmt.Errorf("defragment member %s: %w", v.url, err)
 		}
 		copied = true

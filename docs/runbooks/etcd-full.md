@@ -42,7 +42,7 @@ kubectl --kubeconfig prod-eu.kubeconfig delete events -A --all
 ```
 
 At least a tenth of the quota has to go.
-Where large objects fill it, what stays has to fit three tenths of etcd's memory limit: 2.4 GiB of the default 8.
+If `SpaceExceeded` stays after that, what is left has to fit three tenths of etcd's memory limit: 2.4 GiB of the default 8.
 
 A full etcd refuses to delete a pod, a namespace or an object with a finalizer, since that begins with a write.
 
@@ -51,7 +51,7 @@ A full etcd refuses to delete a pod, a namespace or an object with a finalizer, 
 This is also the way for a new cluster whose restore says `SpaceExceeded`: its `Backup` fills its etcd, and nothing can be deleted there yet.
 
 The quota is `etcd.quotaBackendBytes` in the `DatastoreClass`, and the class wants a disk of at least three times as much.
-Raise etcd's memory with it, in `etcd.resources`: the [limit](../guides/components.md#memory-and-cpu) has to be at least twice the quota.
+Raise etcd's memory with it, in `etcd.resources`: make the [limit](../guides/components.md#memory-and-cpu) at least twice the quota.
 Lodia does not grow the disks of running etcds: a cluster gets at most half of the disk that it has.
 
 ```sh

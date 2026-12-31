@@ -82,7 +82,7 @@ const (
 	ObservedGeneration
 	// True holds the condition only while it is True.
 	True
-	// Whole is a controller's own condition, whose transition time the pass goes by, or which it writes back.
+	// Whole is a condition whose transition time the pass goes by, or one of the controller's own, which it writes back.
 	Whole
 )
 

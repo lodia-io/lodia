@@ -217,7 +217,7 @@ func fullAt(t *testing.T, endpoint, name string) *fullEtcd {
 	t.Helper()
 	cp, etcd := sampledControlPlane(name, types.UID("uid-of-"+name))
 	etcd.Spec.Etcd.Quota = resource.NewQuantity(spaceQuota, resource.BinarySI)
-	etcd.Spec.Backup.Store = &druidv1alpha1.StoreSpec{Provider: new(druidv1alpha1.StorageProvider("S3")), Container: new("lodia-backups"), Prefix: "prod/full"}
+	etcd.Spec.Backup.Store = &druidv1alpha1.StoreSpec{Provider: new(druidv1alpha1.StorageProvider("S3")), Container: new("lodia-backups"), Prefix: "prod/full", SecretRef: &corev1.SecretReference{Name: name + "-etcd-backup"}}
 	etcd.Status.Conditions = []druidv1alpha1.Condition{druidtest.Ready(true, sampledAt, sampledAt)}
 	cache := fake.NewClientBuilder().WithScheme(k8s.Scheme()).WithObjects(cp, etcd).WithStatusSubresource(&druidv1alpha1.EtcdOpsTask{}).Build()
 	f := &fullEtcd{client: etcdClient(t, endpoint), cache: cache, clock: clocktesting.NewFakeClock(sampledAt), key: client.ObjectKeyFromObject(cp)}
@@ -235,7 +235,7 @@ func (f *fullEtcd) starts(dial func(context.Context, *etcddruid.Store) (*clientv
 			return errors.Join(within(ctx, 0, time.Minute), c.Delete(ctx, obj, opts...))
 		},
 	})
-	f.r = &datastore.SpaceReconciler{Client: management, Druid: newDruid(), EtcdClient: dial, Clock: f.clock}
+	f.r = &datastore.SpaceReconciler{Client: management, Reader: f.cache, Druid: newDruid(), EtcdClient: dial, Clock: f.clock}
 }
 
 func (f *fullEtcd) edit(t *testing.T, change func(*lodiav1alpha1.ControlPlane)) {
@@ -920,14 +920,15 @@ func TestTheRequestsThatChangeNothingGoOutSideBySide(t *testing.T) {
 	}
 }
 
+func takes(least time.Duration) func(context.Context) error {
+	return func(context.Context) error {
+		time.Sleep(least)
+		return nil
+	}
+}
+
 func TestAQuorumThatHasReadItsFilesWaitsForAThirdMemberAsLongAgain(t *testing.T) {
 	t.Parallel()
-	takes := func(least time.Duration) func(context.Context) error {
-		return func(context.Context) error {
-			time.Sleep(least)
-			return nil
-		}
-	}
 	for name, row := range map[string]struct {
 		reads func(context.Context) error
 		want  int
@@ -1061,76 +1062,69 @@ func TestADefragmentationThatFailedRestsUnlessLessIsInUse(t *testing.T) {
 	}
 }
 
-type expiring struct {
-	context.Context
-	over chan struct{}
-}
-
-func (e *expiring) Done() <-chan struct{} { return e.over }
-
-func (e *expiring) Err() error {
-	select {
-	case <-e.over:
-		return context.DeadlineExceeded
-	default:
-		return nil
+func (f *fullEtcd) saysThatMemoryKilledIt(t *testing.T, at time.Time) {
+	t.Helper()
+	pod := &corev1.Pod{}
+	if err := f.cache.Get(t.Context(), types.NamespacedName{Namespace: f.key.Namespace, Name: f.key.Name + "-etcd-0"}, pod); err != nil {
+		t.Fatal(err)
+	}
+	end := &corev1.ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137, FinishedAt: metav1.NewTime(at)}
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "etcd", LastTerminationState: corev1.ContainerState{Terminated: end}}}
+	if err := f.cache.Status().Update(t.Context(), pod); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func TestAfterADefragmentationThatKilledItsMemberAllThatIsInUseHasToFit(t *testing.T) {
+func TestAfterMemoryKilledAMemberAllThatIsInUseHasToFit(t *testing.T) {
 	t.Parallel()
 	const mib = 1 << 20
-	refuses := func(err error) func(context.Context, *fakeMember, *expiring) error {
-		return func(context.Context, *fakeMember, *expiring) error { return err }
-	}
 	for name, row := range map[string]struct {
-		fails  func(context.Context, *fakeMember, *expiring) error
+		memory string
 		killed bool
+		again  int
 	}{
-		"its-member-is-killed": {killed: true, fails: func(_ context.Context, m *fakeMember, _ *expiring) error { return m.breakConnections() }},
-		"it-runs-out-of-time": {fails: func(ctx context.Context, _ *fakeMember, pass *expiring) error {
-			close(pass.over)
-			<-ctx.Done()
-			return ctx.Err()
-		}},
-		"it-has-no-leader":   {fails: refuses(rpctypes.ErrGRPCNoLeader)},
-		"the-volume-is-full": {fails: refuses(errors.New("no space left on device"))},
+		"memory-killed-it":       {"2Gi", true, 1},
+		"its-connection-broke":   {"2Gi", false, 2},
+		"killed-without-a-limit": {"0", true, 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			m := &fakeMember{leader: 1, revision: 1, size: 1024 * mib, objects: 23_000, alarmed: true}
-			var pass *expiring
-			fails := true
-			m.defragment = func(ctx context.Context) error {
+			breaks := true
+			m.defragment = func(context.Context) error {
 				m.locked(func() { m.defrags++ })
-				if fails {
-					return row.fails(ctx, m, pass)
+				if breaks {
+					return m.breakConnections()
 				}
 				return nil
 			}
 			f := fakes(t, name, m)
-			f.sized(t, "1Gi", "2Gi")
-			again := 2
-			if row.killed {
-				again = 1
-			}
+			f.sized(t, "1Gi", row.memory)
 			for _, look := range []struct {
-				when  string
-				used  int64
-				fails bool
-				want  int
+				when   string
+				later  time.Duration
+				before func()
+				used   int64
+				want   int
 			}{
-				{"at the first look", 890, true, 1},
-				{"ten minutes later", 700, true, again},
-				{"ten minutes after that, once all of it fits", 610, false, again + 1},
-				{"when it is full once more", 890, false, again + 2},
+				{"at the first look", 0, func() {}, 890, 1},
+				{"before its pod says how it ended", 10 * time.Second, func() {}, 890, 1},
+				{"after the rest", 10 * time.Minute, func() {
+					if row.killed {
+						f.saysThatMemoryKilledIt(t, sampledAt)
+					}
+				}, 700, row.again},
+				{"after another, once all of it fits", 10 * time.Minute, func() { breaks = false }, 610, row.again + 1},
+				{"when it is closed once more", time.Second, func() {
+					f.edit(t, func(cp *lodiav1alpha1.ControlPlane) {
+						cp.Status.Conditions[0].LastTransitionTime = metav1.NewTime(f.clock.Now())
+					})
+				}, 890, row.again + 2},
 			} {
+				f.clock.Step(look.later)
+				look.before()
 				m.locked(func() { m.used, m.alarmed = look.used*mib, true })
-				fails, pass = look.fails, &expiring{t.Context(), make(chan struct{})}
-				if _, err := f.r.Reconcile(pass, ctrl.Request{NamespacedName: f.key}); err != nil {
-					t.Fatal(err)
-				}
-				f.clock.Step(10 * time.Minute)
+				f.pass(t)
 				m.locked(func() {
 					if m.defrags != look.want {
 						t.Errorf("%s, with %d MiB in use, the member has been told to defragment %d times, want %d", look.when, look.used, m.defrags, look.want)
@@ -1138,6 +1132,113 @@ func TestAfterADefragmentationThatKilledItsMemberAllThatIsInUseHasToFit(t *testi
 				})
 			}
 		})
+	}
+}
+
+func TestTheRestAndTheRecordOfAKillHoldForARestoredEtcdOnceItsMemberIsBack(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		memory string
+		again  int
+	}{
+		"with-a-limit": {"2Gi", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := &fakeMember{leader: 1, revision: 1, size: 1024 << 20, used: 700 << 20, objects: 23_000, alarmed: true}
+			m.defragment = func(context.Context) error {
+				m.locked(func() { m.defrags++ })
+				return m.breakConnections()
+			}
+			f := fakes(t, "restored-"+name, m)
+			f.sized(t, "1Gi", row.memory)
+			f.edit(t, func(cp *lodiav1alpha1.ControlPlane) {
+				cp.Spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: "nightly"}}
+			})
+			f.pass(t)
+			f.saysThatMemoryKilledIt(t, sampledAt)
+			f.reports(t, lodiav1alpha1.ReasonRestoring)
+			f.pass(t)
+			f.reports(t, lodiav1alpha1.ReasonSpaceExceeded)
+			for _, look := range []struct {
+				later time.Duration
+				want  int
+			}{{time.Minute, 1}, {9 * time.Minute, row.again}} {
+				f.clock.Step(look.later)
+				f.pass(t)
+				m.locked(func() {
+					if m.defrags != look.want {
+						t.Errorf("%s after a copy for which memory killed the only member, with 700 of 1024 MiB in use and a memory limit of %s, it has been told to defragment %d times, want %d",
+							f.clock.Since(sampledAt), row.memory, m.defrags, look.want)
+					}
+				})
+			}
+		})
+	}
+}
+
+func threeOfAGiB(change func(i int, m *fakeMember)) []*fakeMember {
+	members := make([]*fakeMember, 3)
+	for i := range members {
+		members[i] = &fakeMember{leader: 1, revision: 1, size: 1024 << 20, used: 700 << 20, objects: 100_000, alarmed: true}
+		change(i, members[i])
+	}
+	return members
+}
+
+func TestAConnectionThatBreaksWhileTheCopyGoesThroughKeepsNoOtherMemberFromOne(t *testing.T) {
+	t.Parallel()
+	members := threeOfAGiB(func(i int, m *fakeMember) {
+		if i == 0 {
+			m.defragment = func(context.Context) error {
+				m.locked(func() { m.size = m.used })
+				return m.breakConnections()
+			}
+		}
+	})
+	f := fakes(t, "broke", members...)
+	f.sized(t, "1Gi", "2Gi")
+	f.pass(t)
+	f.clock.Step(10 * time.Minute)
+	f.pass(t)
+	second, _ := members[1].did()
+	third, _ := members[2].did()
+	if _, disarmed := members[0].did(); !second || !third || !disarmed {
+		t.Errorf("ten minutes after a copy whose connection broke, with 700 of 1024 MiB in use by 100,000 objects and a limit of 2 GiB, the others were defragmented: %t and %t, and the alarm lifted: %t, want all three", second, third, disarmed)
+	}
+}
+
+func TestARaisedMemoryLimitCountsOnceAMemberHasIt(t *testing.T) {
+	t.Parallel()
+	m := &fakeMember{leader: 1, revision: 1, size: 1024 << 20, used: 700 << 20, objects: 1000, alarmed: true}
+	f := fakes(t, "limit", m)
+	f.sized(t, "1Gi", "2Gi")
+	f.druid(t, func(etcd *druidv1alpha1.Etcd) {
+		etcd.Spec.Etcd.Resources.Limits[corev1.ResourceMemory] = resource.MustParse("4Gi")
+	})
+	for _, has := range []bool{false, true} {
+		if has {
+			f.rolls(t)
+		}
+		f.pass(t)
+		if copied, _ := m.did(); copied != has {
+			t.Errorf("with 700 MiB of large objects in use, and a limit raised from 2 to 4 GiB that the member has: %t, it was defragmented: %t", has, copied)
+		}
+	}
+}
+
+func TestAPassThatCannotReadTheMembersPodsEndsBeforeACopy(t *testing.T) {
+	t.Parallel()
+	m := &fakeMember{leader: 1, size: spaceQuota, alarmed: true}
+	f := fakes(t, "unread", m)
+	f.r.Reader = interceptor.NewClient(f.cache, interceptor.Funcs{List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+		return errors.New("injected: the API server does not answer")
+	}})
+	if result := f.pass(t); result.RequeueAfter == 0 {
+		t.Error("a pass that could not read the members' pods does not come back")
+	}
+	if copied, disarmed := m.did(); copied || disarmed {
+		t.Errorf("without the members' pods the member was defragmented: %t, and the alarm lifted: %t, want neither", copied, disarmed)
 	}
 }
 
@@ -1276,6 +1377,16 @@ func (f *fullEtcd) sized(t *testing.T, quota, memory string) {
 	f.druid(t, func(etcd *druidv1alpha1.Etcd) {
 		etcd.Spec.Etcd.Quota = new(resource.MustParse(quota))
 		etcd.Spec.Etcd.Resources = &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(memory)}}
+	})
+	f.rolls(t)
+}
+
+func (f *fullEtcd) rolls(t *testing.T) {
+	t.Helper()
+	f.druid(t, func(etcd *druidv1alpha1.Etcd) {
+		if err := druidtest.RunMembers(t.Context(), f.cache, etcd, true); err != nil {
+			t.Fatal(err)
+		}
 	})
 }
 
