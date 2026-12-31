@@ -63,7 +63,7 @@ func TestPKIAtRestComesBackOnlyForARenewalAndForTheDayOfAReplacedRequestCA(t *te
 func TestARequestCAThatCannotBeWrittenStopsNoOtherWriteAndIsWrittenBeforeTheBundle(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	r := newReconciler(6 * time.Second)
+	r, clock := hourlyReconciler()
 	cp := controlPlane(t, "kcr-request-ca-order")
 	publishEndpoint(t, cp)
 	reconcile(t, r, cp)
@@ -76,13 +76,13 @@ func TestARequestCAThatCannotBeWrittenStopsNoOtherWriteAndIsWrittenBeforeTheBund
 			t.Fatal(err)
 		}
 	}
-	time.Sleep(time.Until(certs.RenewalTime(signer)) + 300*time.Millisecond)
+	clock.SetTime(certs.RenewalTime(signer).Add(time.Second))
 
 	r.Client = failingApply{Client: controller, secret: "dev-cakey-kubeconfig-requests"}
 	for range 2 {
 		reconcileFails(t, r, cp)
 	}
-	backdate(t, cp, time.Second)
+	backdate(t, cp, time.Hour)
 	for range 3 {
 		reconcileFails(t, r, cp)
 	}

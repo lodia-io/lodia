@@ -64,7 +64,7 @@ kubectl -n team-a get events --field-selector type=Warning
 
 If only the public ones fail, check the DNS name, the Gateway or the load balancer, and `loadBalancerSourceRanges`.
 
-Lodia calls them from inside the management cluster, so try the address from outside, too:
+Lodia calls them from the management cluster, so try from outside, too:
 
 ```sh
 curl -k https://<the endpoint>/readyz
@@ -105,10 +105,10 @@ Take the taint away when the node is back.
 
 ## etcd's members refuse each other
 
-`DatastoreReady` stays at `2 of 3 members ready`, and the log of the third says why:
+`DatastoreReady` stays at `2 of 3 members ready`, and a member's log says why, often a ready one's:
 
 ```sh
-kubectl -n team-a logs prod-eu-etcd-<n> -c etcd | grep x509
+for n in 0 1 2; do kubectl -n team-a logs prod-eu-etcd-$n -c etcd | grep x509 | tail -n 1; done
 ```
 
 - **`certificate signed by unknown authority`**: a [rotation](../guides/rotate-internal-cas.md) replaced a key that was lost with certificates of etcd.

@@ -32,6 +32,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/utils/clock"
+	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
@@ -386,8 +387,8 @@ func TestAMovedEndpointReissuesExactlyWhatNamesIt(t *testing.T) {
 
 func TestLeavesRenewAtTwoThirdsOfTheirLifetime(t *testing.T) {
 	t.Parallel()
-	const lifetime = 9 * time.Second
-	r := newReconciler(lifetime)
+	const lifetime = time.Hour
+	r, clock := hourlyReconciler()
 	cp := controlPlane(t, "pki-renewal")
 	publishEndpoint(t, cp)
 	result := reconcile(t, r, cp)
@@ -400,10 +401,10 @@ func TestLeavesRenewAtTwoThirdsOfTheirLifetime(t *testing.T) {
 	if due := certs.RenewalTime(serving.Cert); due.Sub(issued) < lifetime/2 || due.Sub(issued) > lifetime*3/4 {
 		t.Errorf("renewal %s after issuance for a lifetime of %s", due.Sub(issued), lifetime)
 	}
-	time.Sleep(time.Until(certs.RenewalTime(serving.Cert)) + 500*time.Millisecond)
+	clock.SetTime(certs.RenewalTime(serving.Cert).Add(time.Second))
 
 	reconcile(t, r, cp)
-	backdate(t, cp, time.Second)
+	backdate(t, cp, time.Hour)
 	reconcile(t, r, cp)
 	after := secretsOf(t, cp)
 	for name, s := range after {
@@ -773,6 +774,12 @@ func immutable(s *corev1.Secret) bool {
 
 func newReconciler(leafLifetime time.Duration) *pki.Part {
 	return &pki.Part{Client: controller, Reader: apiReader, LeafLifetime: leafLifetime, CALifetime: 24 * time.Hour, Clock: clock.RealClock{}}
+}
+
+func hourlyReconciler() (*pki.Part, *clocktesting.FakePassiveClock) {
+	r, clock := newReconciler(time.Hour), clocktesting.NewFakePassiveClock(time.Now())
+	r.Clock, r.SignerPropagation = clock, time.Hour
+	return r, clock
 }
 
 func controlPlane(t *testing.T, namespace string, change ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane {

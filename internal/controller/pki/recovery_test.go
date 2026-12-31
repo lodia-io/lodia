@@ -30,13 +30,13 @@ import (
 
 func TestEtcdGenerationsAreKeptByCompleteness(t *testing.T) {
 	t.Parallel()
-	r := newReconciler(6 * time.Second)
+	r, clock := hourlyReconciler()
 	cp := controlPlane(t, "pki-etcd-partial")
 	reconcile(t, r, cp)
 	expectGenerations(t, cp, 1)
 	etcdRuns(t, cp, contract.EtcdMembers{Generation: 1, Ready: true})
 	server := parseTLS(t, secretsOf(t, cp)["dev-etcd-server-1"])
-	time.Sleep(time.Until(certs.RenewalTime(server.Cert)) + 300*time.Millisecond)
+	clock.SetTime(certs.RenewalTime(server.Cert).Add(time.Second))
 
 	r.Client = failingApply{Client: controller, secret: "dev-etcd-peer-2"}
 	reconcileFails(t, r, cp)
@@ -159,13 +159,13 @@ func TestAnImmutableSecretIsWrittenOnce(t *testing.T) {
 
 func TestARenewalNotWrittenIsIssuing(t *testing.T) {
 	t.Parallel()
-	r := newReconciler(6 * time.Second)
+	r, clock := hourlyReconciler()
 	cp := controlPlane(t, "pki-renewal-unwritten")
 	publishEndpoint(t, cp)
 	reconcile(t, r, cp)
 	first := secretsOf(t, cp)
 	serving := parseTLS(t, first["dev-apiserver-serving"])
-	time.Sleep(time.Until(certs.RenewalTime(serving.Cert)) + 300*time.Millisecond)
+	clock.SetTime(certs.RenewalTime(serving.Cert).Add(time.Second))
 
 	r.Client = failingApply{Client: controller, secret: "dev-apiserver-serving"}
 	reconcileFails(t, r, cp)
