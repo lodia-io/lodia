@@ -325,15 +325,27 @@ func TestARotationOfTheInternalCAsWaitsForAnAPIServerWhoseKubeletIsLate(t *testi
 	w.expectRefused()
 }
 
-func TestTheOldFrontProxyCAWithALinkLeavesWithoutAWait(t *testing.T) {
-	w := newInternalWorld(t, "internal-front-proxy-at-once", 1)
-	before := certificatesIn(t, w.cp, "dev-front-proxy-ca", lodiav1alpha1.CACertKey)
-	newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
-	for range 3 {
-		reconcileOnce(t, w.r, w.cp)
-	}
-	if after := certificatesIn(t, w.cp, "dev-front-proxy-ca", lodiav1alpha1.CACertKey); len(after) != 1 || after[0].Equal(before[0]) {
-		t.Errorf("after three runs in one moment the bundle holds %v, want a new CA alone", subjects(after))
+func TestTheOldFrontProxyCALeavesWithoutAWait(t *testing.T) {
+	for i, linked := range []bool{true, false} {
+		t.Run(fmt.Sprintf("linked=%t", linked), func(t *testing.T) {
+			t.Parallel()
+			w := newInternalWorld(t, fmt.Sprintf("internal-front-proxy-at-once-%d", i), 1)
+			before := certificatesIn(t, w.cp, "dev-front-proxy-ca", lodiav1alpha1.CACertKey)
+			if !linked {
+				deleteSecrets(t, w.cp, "dev-cakey-front-proxy")
+			}
+			newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
+			if !linked {
+				reconcileOnce(t, w.r, w.cp)
+				w.follow()
+			}
+			for range 3 {
+				reconcileOnce(t, w.r, w.cp)
+			}
+			if after := certificatesIn(t, w.cp, "dev-front-proxy-ca", lodiav1alpha1.CACertKey); len(after) != 1 || after[0].Equal(before[0]) {
+				t.Errorf("after three runs in one moment the bundle holds %v, want a new CA alone", subjects(after))
+			}
+		})
 	}
 }
 
@@ -484,36 +496,25 @@ func TestAnObjectOfTheInternalCAsSaysWhatHoldsItsEndUp(t *testing.T) {
 	}
 }
 
-func TestAnOldCAStaysForFiveMinutesAfterTheAPIServersPairIsOfTheNewOne(t *testing.T) {
-	for _, c := range []struct {
-		internalPair
-		lost bool
-	}{{internalPairs[0], false}, {internalPairs[2], true}} {
-		t.Run(c.ca, func(t *testing.T) {
-			t.Parallel()
-			w := newInternalWorld(t, "internal-settles-"+c.ca, 1)
-			if c.lost {
-				deleteSecrets(t, w.cp, "dev-cakey-"+c.ca)
-			}
-			newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
-			pass(t, w.r, w.clock, w.cp)
-			w.follow()
-			pass(t, w.r, w.clock, w.cp)
-			pair, own := secretOf(t, w.cp, c.pair), parseTLS(t, secretOf(t, w.cp, "dev-cakey-"+c.ca)).Cert
-			if !bytes.Equal(parseTLS(t, pair).Cert.RawIssuer, own.RawSubject) {
-				t.Fatalf("%s is not of the new CA yet", c.pair)
-			}
-			for _, at := range []struct {
-				after time.Duration
-				want  int
-			}{{propagation - time.Second, 2}, {propagation + time.Second, 1}} {
-				w.clock.SetTime(appliedAt(t, pair).Add(at.after))
-				reconcileOnce(t, w.r, w.cp)
-				if bundle := certificatesIn(t, w.cp, c.bundle, lodiav1alpha1.CACertKey); len(bundle) != at.want {
-					t.Errorf("%s after %s was written %s holds %v, want %d CAs", at.after, c.pair, c.bundle, subjects(bundle), at.want)
-				}
-			}
-		})
+func TestEtcdsOldCAStaysForFiveMinutesAfterTheAPIServersPairIsOfTheNewOne(t *testing.T) {
+	w := newInternalWorld(t, "internal-settles", 1)
+	newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
+	pass(t, w.r, w.clock, w.cp)
+	w.follow()
+	pass(t, w.r, w.clock, w.cp)
+	pair, own := secretOf(t, w.cp, "dev-apiserver-etcd-client"), parseTLS(t, secretOf(t, w.cp, "dev-cakey-etcd")).Cert
+	if !bytes.Equal(parseTLS(t, pair).Cert.RawIssuer, own.RawSubject) {
+		t.Fatal("dev-apiserver-etcd-client is not of the new CA yet")
+	}
+	for _, at := range []struct {
+		after time.Duration
+		want  int
+	}{{propagation - time.Second, 2}, {propagation + time.Second, 1}} {
+		w.clock.SetTime(appliedAt(t, pair).Add(at.after))
+		reconcileOnce(t, w.r, w.cp)
+		if bundle := certificatesIn(t, w.cp, "dev-etcd-ca", lodiav1alpha1.CACertKey); len(bundle) != at.want {
+			t.Errorf("%s after dev-apiserver-etcd-client was written dev-etcd-ca holds %v, want %d CAs", at.after, subjects(bundle), at.want)
+		}
 	}
 }
 
