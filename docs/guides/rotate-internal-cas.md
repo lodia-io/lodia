@@ -39,6 +39,7 @@ Then [copy the CA keys](../operate/ca-keys.md) again.
   etcd restarts twice, or three times if its old key was lost, and takes the API with it, each time for about 20 seconds.
 - **The pods of a node that was cut off meanwhile**, behind a Gateway.
   Once the node is back, they reach the API up to two minutes later.
+- **Extension API servers, or pods behind a Gateway**, for some minutes, if the key of the front proxy or of the tunnel was lost with its `-ca` or `-client` Secret.
 - **Some extension API servers**, as below.
 
 ## Extension API servers
