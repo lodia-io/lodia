@@ -120,6 +120,8 @@ func (e *Env) StartSecond() *rest.Config {
 
 func (e *Env) Admin() *rest.Config { return rest.CopyConfig(e.cfg) }
 
+func (e *Env) Kubeconfig() []byte { return e.env.KubeConfig }
+
 func (e *Env) ServingCertificate() (cert, key string) {
 	dir := e.env.ControlPlane.GetAPIServer().CertDir
 	return filepath.Join(dir, "apiserver.crt"), filepath.Join(dir, "apiserver.key")

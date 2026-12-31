@@ -62,6 +62,7 @@ var (
 	pkiClient     client.Client
 	pkiReader     client.Reader
 	pkiCfg        *rest.Config
+	kubeconfig    []byte
 
 	serverAuth       = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
 	clientAuth       = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
@@ -72,7 +73,7 @@ var (
 func TestMain(m *testing.M) {
 	testenv.SkipUnlessAvailable("the certificates' tests")
 	env := buildertest.Start(testenv.Options{EnforceOwnerReferences: true})
-	k8s, scheme = env.Client, env.Scheme
+	k8s, scheme, kubeconfig = env.Client, env.Scheme, env.Kubeconfig()
 	controllerCfg, pkiCfg = env.AsController(controlplane.Name), env.AsController("pki")
 	clients := func(cfg *rest.Config) (client.Client, client.Reader) {
 		cached, err := client.New(cfg, client.Options{Scheme: scheme, Cache: &client.CacheOptions{Reader: k8s}})

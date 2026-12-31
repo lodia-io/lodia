@@ -26,21 +26,22 @@ Afterwards `kubectl -n team-a rollout restart deployment/prod-eu-kube-apiserver`
 
 ## Put a Secret back
 
-These take a Secret from a file of its name and make it this cluster's again:
+These take a Secret from a file of its name and make it this cluster's again, in place of one that is there:
 
 ```sh
 umask 077
 uid=$(kubectl -n team-a get controlplane prod-eu -o jsonpath='{.metadata.uid}')
 put() {
-  owner='{"metadata":{"name":"'"$(basename "$1" .yaml)"'","uid":null,"resourceVersion":null,
+  name=$(basename "$1" .yaml) verb=create
+  kubectl -n team-a get secret "$name" > /dev/null 2>&1 && verb=replace
+  owner='{"metadata":{"name":"'"$name"'","uid":null,"resourceVersion":null,
     "creationTimestamp":null,"managedFields":null,"finalizers":null,
     "deletionTimestamp":null,"deletionGracePeriodSeconds":null,
     "annotations":{"kubectl.kubernetes.io/last-applied-configuration":null},
     "labels":{"lodia.io/control-plane":"prod-eu"},
     "ownerReferences":[{"apiVersion":"lodia.io/v1alpha1","kind":"ControlPlane",
       "name":"prod-eu","uid":"'"$uid"'","controller":true}]},"immutable":null}'
-  kubectl patch --local -f "$1" --type merge -p "$owner" -o yaml |
-    kubectl apply --server-side --force-conflicts -f -
+  kubectl patch --local -f "$1" --type merge -p "$owner" -o yaml | kubectl -n team-a "$verb" -f -
 }
 ```
 
@@ -54,6 +55,7 @@ put "$uid/prod-eu-cakey-cluster.yaml"
 Put back only what is missing: first [`encryption-config`](encryption-key.md), then `sa-keys`, then the CA keys, then `kubelet-signer`.
 
 `CertificatesReady` is true again within a minute, or six without a copy of `kubelet-signer`.
+Then [copy the keys](../operate/ca-keys.md) again.
 
 ## Without a copy
 
