@@ -959,7 +959,7 @@ func TestABackupTakesItsKeysOnlyFromAFileThatALookHasFoundComplete(t *testing.T)
 		t.Fatal(err)
 	}
 	finishCopy(t, src.ns, task(backup.UID), druidv1alpha1.EtcdCopyBackupsTaskSucceeded, "")
-	passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "waiting until a look at etcd finds that Secret src-encryption-config lacks no key that the copy needs; if one is missing, CertificatesReady of ControlPlane src names it"))
+	passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "waiting until a look at etcd finds Secret src-encryption-config complete; ControlPlane src gets none while it is paused, and its CertificatesReady names a key that is missing"))
 	keys := &corev1.Secret{}
 	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: src.ns, Name: "b.encryption-config"}, keys); !apierrors.IsNotFound(err) {
 		t.Fatalf("before a look at the file as it is stored a Backup wrote its keys: %v", err)

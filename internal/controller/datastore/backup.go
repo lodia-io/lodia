@@ -930,7 +930,7 @@ func (r *BackupReconciler) writeKeys(ctx context.Context, backup *lodiav1alpha1.
 	}
 	// Not by Loaded, for which a pod on a silent node would hold the Backup up until its day is over.
 	if source.Status.Encryption.Complete != keys.ResourceVersion {
-		return lodiav1alpha1.ReasonWaitingForCertificates, fmt.Sprintf("waiting until a look at etcd finds that Secret %s lacks no key that the copy needs; if one is missing, CertificatesReady of ControlPlane %s names it", from, source.Name), nil
+		return lodiav1alpha1.ReasonWaitingForCertificates, fmt.Sprintf("waiting until a look at etcd finds Secret %s complete; ControlPlane %s gets none while it is paused, and its CertificatesReady names a key that is missing", from, source.Name), nil
 	}
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
