@@ -153,8 +153,8 @@ func startFleet(t *testing.T, dir string) *fleet {
 	f := &fleet{t: t, cfg: cfg, admin: admin, dir: dir}
 	f.platform = startPlatform(t, cfg, admin, logs)
 	f.cache = f.platform.mgr.GetCache()
-	f.tenants = startTenants(t, admin, cfg, nodesPerTenant)
-	f.settings = operatorSettings{Tenants: f.tenants.address(), Etcd: testetcd.Start(t, testetcd.Config{}).ClientURL, Version: firstVersion, MaxConcurrentRollouts: operator.DefaultConfig().Fleet.MaxConcurrentRollouts}
+	f.tenants = startTenants(t, admin, cfg, nodesPerTenant, testetcd.Start(t, testetcd.Config{}).ClientURL)
+	f.settings = operatorSettings{Tenants: f.tenants.address(), EtcdProxy: f.tenants.etcdProxy.URL, Version: firstVersion, MaxConcurrentRollouts: operator.DefaultConfig().Fleet.MaxConcurrentRollouts}
 	return f
 }
 

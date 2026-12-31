@@ -26,32 +26,29 @@ import (
 	"testing"
 	"time"
 
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	"github.com/go-logr/logr"
-	clientv3 "go.etcd.io/etcd/client/v3"
-	gozap "go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
-const operatorEnv = "LODIA_FLEET_OPERATOR"
+const (
+	operatorEnv  = "LODIA_FLEET_OPERATOR"
+	grpcProxyEnv = "HTTPS_PROXY"
+)
 
 type operatorSettings struct {
 	Kubeconfig            string        `json:"kubeconfig"`
 	Tenants               string        `json:"tenants"`
-	Etcd                  string        `json:"etcd"`
+	EtcdProxy             string        `json:"-"`
 	Version               string        `json:"version"`
 	MaxConcurrentRollouts int           `json:"maxConcurrentRollouts"`
 	Stats                 string        `json:"stats"`
@@ -118,11 +115,9 @@ func operate(s operatorSettings) error {
 			return (&net.Dialer{}).DialContext(ctx, "tcp", s.Tenants)
 		},
 	}
-	sources, err := operator.Setup(mgr, in)
-	if err != nil {
+	if _, err := operator.Setup(mgr, in); err != nil {
 		return err
 	}
-	sources.Etcd.EtcdClient = sampleEtcd(mgr.GetCache(), sources.Health.Secrets, s.Etcd)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return err
@@ -133,26 +128,6 @@ func operate(s operatorSettings) error {
 		return err
 	}
 	return mgr.Start(ctrl.SetupSignalHandler())
-}
-
-func sampleEtcd(cache, reader client.Reader, endpoint string) func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
-	return func(ctx context.Context, store *etcddruid.Store) (*clientv3.Client, error) {
-		etcd := &druidv1alpha1.Etcd{}
-		if err := cache.Get(ctx, client.ObjectKey{Namespace: store.Namespace(), Name: store.Name()}, etcd); err != nil {
-			return nil, err
-		}
-		refs := etcd.Spec.Etcd.ClientUrlTLS
-		if refs == nil {
-			return nil, fmt.Errorf("no client TLS in Etcd %s", etcd.Name)
-		}
-		readByTheEnginesDial := []string{refs.ClientTLSSecretRef.Name, refs.TLSCASecretRef.Name}
-		for _, name := range readByTheEnginesDial {
-			if err := reader.Get(ctx, client.ObjectKey{Namespace: etcd.Namespace, Name: name}, &corev1.Secret{}); err != nil {
-				return nil, err
-			}
-		}
-		return clientv3.New(clientv3.Config{Context: ctx, Endpoints: []string{endpoint}, DialTimeout: 5 * time.Second, Logger: gozap.NewNop()})
-	}
 }
 
 type requests struct {
@@ -323,7 +298,7 @@ func startOperator(t *testing.T, dir string, cfg *rest.Config, s operatorSetting
 		t.Fatal(err)
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^$")
-	cmd.Env = append(os.Environ(), operatorEnv+"="+string(settings))
+	cmd.Env = append(os.Environ(), operatorEnv+"="+string(settings), grpcProxyEnv+"="+s.EtcdProxy)
 	cmd.Stdout, cmd.Stderr = logs, logs
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
