@@ -182,7 +182,13 @@ func TestLodiaKeepsItsKubeconfigsWhileNoBundleCanTellOfTheNewClientCA(t *testing
 	cp, r, clock := rotatingTenant(t, "rotation-lost-all")
 	first, leaves := readClientCAs(t, cp), kubeconfigLeaves(t, cp)
 	deleteSecrets(t, cp, "dev-cakey-client", "dev-kubelet-signer", "dev-client-ca")
-	newRotation(t, cp, "rotate", 0, replacing)
+	o := newRotation(t, cp, "rotate", 0)
+	pass(t, r, clock, cp)
+	want := "Secret dev-client-ca is gone: put it back, see https://docs.lodia.io/runbooks/ca-key/, or have one CredentialRotation with ifLost Replace, kubeletCertificates Revoke and gracePeriodSeconds 0, which cuts every node off at once"
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != want {
+		t.Errorf("the object says %q, want %q", message, want)
+	}
+	saysReplace(t, o)
 	pass(t, r, clock, cp)
 	if parseTLS(t, secretOf(t, cp, "dev-cakey-client")).Cert.Equal(first.ca) {
 		t.Fatal("dev-cakey-client holds no new client CA")
