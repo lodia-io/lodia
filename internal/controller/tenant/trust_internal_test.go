@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -28,6 +29,9 @@ import (
 )
 
 const (
+	clientCAFile     = "client-ca-file"
+	frontProxyCAFile = "requestheader-client-ca-file"
+
 	allBound     = "lodia:operator, lodia:cluster-admins and lodia:kubelet-api-admins are bound"
 	fileRefused  = "ConfigMap kube-system/extension-apiserver-authentication is refused by the tenant's API server: the test says so"
 	bindingFails = "the tenant has not confirmed the bindings since its API server became ready: ClusterRoleBinding lodia:operator: the connection was closed"
@@ -63,9 +67,21 @@ func answerStatus(code int, reason metav1.StatusReason) http.HandlerFunc {
 func answerFile(file string) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"kind": "ConfigMap", "apiVersion": "v1", "metadata": map[string]string{"name": "extension-apiserver-authentication", "namespace": "kube-system"}, "data": map[string]string{clientCAFile: file}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"kind": "ConfigMap", "apiVersion": "v1", "metadata": map[string]string{"name": "extension-apiserver-authentication", "namespace": "kube-system"}, "data": map[string]string{clientCAFile: file, frontProxyCAFile: frontProxyFile()}})
 	}
 }
+
+var frontProxyFile = sync.OnceValue(func() string {
+	ca, err := certs.NewCA("front-proxy-ca@1", time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC), 240*time.Hour)
+	if err != nil {
+		panic(err)
+	}
+	encoded, err := cert.EncodeCertificates(ca.Cert)
+	if err != nil {
+		panic(err)
+	}
+	return string(encoded)
+})
 
 func refusingKubeletAPIAdmins(w http.ResponseWriter, r *http.Request) {
 	if strings.HasSuffix(r.URL.Path, "/lodia:kubelet-api-admins") && r.Method == http.MethodPatch {
@@ -87,13 +103,21 @@ type standInFile struct {
 	tenantAPI
 	mu      sync.Mutex
 	asked   int
-	written []string
+	written []map[string]string
 }
 
 func (s *standInFile) sent() (int, []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.asked, slices.Clone(s.written)
+	var files []string
+	for _, data := range s.written {
+		file, ok := data[clientCAFile]
+		if !ok || len(data) != 1 {
+			file = fmt.Sprint(data)
+		}
+		files = append(files, file)
+	}
+	return s.asked, files
 }
 
 func standInWithFile(t *testing.T, binding, read, patch http.HandlerFunc) *standInFile {
@@ -114,11 +138,11 @@ func standInWithFile(t *testing.T, binding, read, patch http.HandlerFunc) *stand
 			var body struct {
 				Data map[string]string `json:"data"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Data) != 1 {
-				t.Errorf("the look wrote %v, want client-ca-file alone: %v", body.Data, err)
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("the look wrote what cannot be read: %v", err)
 			}
 			s.mu.Lock()
-			s.written = append(s.written, body.Data[clientCAFile])
+			s.written = append(s.written, body.Data)
 			s.mu.Unlock()
 			patch(w, r)
 		default:
@@ -148,9 +172,13 @@ func pemOf(t *testing.T, list ...*x509.Certificate) string {
 }
 
 func ownBundle(cp *lodiav1alpha1.ControlPlane, stamp time.Time, data string) *corev1.Secret {
+	return ownBundleOf(lodiav1alpha1.ClientCASecret, cp, stamp, data)
+}
+
+func ownBundleOf(s lodiav1alpha1.Secret, cp *lodiav1alpha1.ControlPlane, stamp time.Time, data string) *corev1.Secret {
 	return &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Namespace: cp.Namespace, Name: lodiav1alpha1.ClientCASecret.Name(cp.Name),
+			Namespace: cp.Namespace, Name: s.Name(cp.Name),
 			Annotations:     map[string]string{lodiav1alpha1.RestartTimeAnnotation: stamp.Format(time.RFC3339)},
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: "ControlPlane", Name: cp.Name, UID: cp.UID, Controller: new(true)}},
 		},
@@ -165,7 +193,12 @@ func rolledFor(stamp time.Time, kept ...metav1.Condition) *lodiav1alpha1.Control
 	return cp
 }
 
-func secretsHolding(objects ...*corev1.Secret) client.Client {
+func secretsHolding(clientBundle *corev1.Secret) client.Client {
+	early := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	return bothBundles(clientBundle, ownBundleOf(lodiav1alpha1.FrontProxyCASecret, rolledFor(early), early, frontProxyFile()))
+}
+
+func bothBundles(objects ...*corev1.Secret) client.Client {
 	builder := fake.NewClientBuilder()
 	for _, o := range objects {
 		if o != nil {
@@ -179,13 +212,13 @@ func looker(at time.Time, copies, live client.Reader) *Reconciler {
 	return &Reconciler{Secrets: copies, Reader: live, Clock: clocktesting.NewFakePassiveClock(at), SignerPropagation: 5 * time.Minute, ApplyPeriod: time.Hour}
 }
 
-func trustIn(t *testing.T, r *Reconciler, cp *lodiav1alpha1.ControlPlane) *clientTrust {
+func trustIn(t *testing.T, r *Reconciler, cp *lodiav1alpha1.ControlPlane) *trust {
 	t.Helper()
-	trust, err := r.clientTrust(t.Context(), cp)
+	found, err := r.trust(t.Context(), cp)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return trust
+	return found
 }
 
 func TestTheLookDecidesAccessReadyOnlyOnAnAnswer(t *testing.T) {
@@ -495,7 +528,71 @@ func TestBindingsWithoutAnAnswerEndTheRequestsOfTheAccess(t *testing.T) {
 	}
 }
 
-func TestHeldByReadsClientCAFileAsKubeAPIServerDoes(t *testing.T) {
+func TestTheFrontProxysCAIsHeldBesideTheClientCAs(t *testing.T) {
+	stamp := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	clients := pemOf(t, newTestCA(t, "client-ca@2", stamp, 24*time.Hour).Cert)
+	old, next := newTestCA(t, "front-proxy-ca@1", stamp, 24*time.Hour), newTestCA(t, "front-proxy-ca@2", stamp, 24*time.Hour)
+	both, alone := pemOf(t, next.Cert, old.Cert), pemOf(t, next.Cert)
+	file := func(clients, frontProxy string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]string{clientCAFile: clients, frontProxyCAFile: frontProxy}})
+		}
+	}
+	hour := time.Hour
+	for _, c := range []struct {
+		name                        string
+		clientStamp, proxyStamp     time.Duration
+		restarted                   time.Duration
+		bundle                      string
+		heldClients, heldFrontProxy string
+		written                     map[string]string
+		reported                    time.Duration
+	}{
+		{"both files behind", 0, hour, hour, alone, both, both, map[string]string{clientCAFile: clients, frontProxyCAFile: alone}, hour},
+		{"the front proxy's behind", 0, hour, hour, alone, clients, both, map[string]string{frontProxyCAFile: alone}, hour},
+		{"the front proxy's with a new CA that has a link", 0, 0, 0, both, clients, pemOf(t, old.Cert), map[string]string{frontProxyCAFile: both}, 0},
+		{"none behind, the clients' bundle the later one", hour, 0, hour, alone, clients, alone, nil, hour},
+		{"an API server from before the front proxy's time", 0, hour, 0, alone, clients, both, nil, -1},
+		{"an API server from before the clients' time", hour, 0, 0, alone, clients, both, nil, -1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			api := standInWithFile(t, answerEmpty, file(c.heldClients, c.heldFrontProxy), answerEmpty)
+			cp := rolledFor(stamp.Add(c.restarted))
+			secrets := bothBundles(ownBundle(cp, stamp.Add(c.clientStamp), clients), ownBundleOf(lodiav1alpha1.FrontProxyCASecret, cp, stamp.Add(c.proxyStamp), c.bundle))
+			r := looker(stamp.Add(2*hour), secrets, secrets)
+			_, look, refused, err := r.access(t.Context(), cp, api.tenantAPI, nil, trustIn(t, r, cp))
+			if err != nil || len(refused) != 0 {
+				t.Fatalf("the pass returned %v, %v", joined(refused), err)
+			}
+			want := []map[string]string{c.written}
+			if c.written == nil {
+				want = nil
+			}
+			if !equality.Semantic.DeepEqual(api.written, want) {
+				t.Errorf("the look wrote %v, want %v", api.written, want)
+			}
+			if c.reported < 0 {
+				if look.stamp != nil {
+					t.Errorf("the look reports %s, want nothing", look.stamp)
+				}
+			} else if look.stamp == nil || !look.stamp.Time.Equal(stamp.Add(c.reported)) {
+				t.Errorf("the look reports %v, want %s", look.stamp, stamp.Add(c.reported))
+			}
+		})
+	}
+}
+
+func TestWithoutTheFrontProxysBundleNoFileIsWritten(t *testing.T) {
+	stamp := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	cp := rolledFor(stamp)
+	secrets := bothBundles(ownBundle(cp, stamp, pemOf(t, newTestCA(t, "client-ca@2", stamp, 24*time.Hour).Cert)))
+	if found := trustIn(t, looker(stamp.Add(time.Hour), secrets, secrets), cp); found != nil {
+		t.Errorf("the pass goes by %+v, want nothing", found)
+	}
+}
+
+func TestHeldByReadsACAFileAsKubeAPIServerDoes(t *testing.T) {
 	now := time.Now()
 	cas := []*certs.Certificate{newTestCA(t, "client-ca@1", now, time.Hour), newTestCA(t, "kubelet-signer@1", now, time.Hour), newTestCA(t, "someone-ca@1", now, time.Hour)}
 	trusted := []*x509.Certificate{cas[0].Cert, cas[1].Cert}
@@ -526,7 +623,7 @@ func TestHeldByReadsClientCAFileAsKubeAPIServerDoes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := (&clientTrust{bundle: trusted, valid: trusted}).heldBy(body); got != c.want {
+			if got := (&caFile{name: clientCAFile, bundle: trusted, valid: trusted}).heldBy(body); got != c.want {
 				t.Errorf("heldBy is %t, want %t", got, c.want)
 			}
 		})

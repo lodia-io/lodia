@@ -17,6 +17,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/contract"
 )
 
 func TestPKIAtRestComesBackOnlyForARenewalAndForTheDayOfAReplacedRequestCA(t *testing.T) {
@@ -66,6 +67,7 @@ func TestARequestCAThatCannotBeWrittenStopsNoOtherWriteAndIsWrittenBeforeTheBund
 	cp := controlPlane(t, "kcr-request-ca-order")
 	publishEndpoint(t, cp)
 	reconcile(t, r, cp)
+	etcdRuns(t, cp, contract.EtcdMembers{Generation: 1, Ready: true})
 	first := secretsOf(t, cp)
 	clientCA, signer := parseTLS(t, first["dev-cakey-client"]).Cert, parseTLS(t, first["dev-kubelet-signer"]).Cert
 	original := parseTLS(t, first["dev-cakey-kubeconfig-requests"]).Cert

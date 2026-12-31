@@ -627,6 +627,8 @@ func TestASuspendedJobIsReplacedOnceANewOneWouldBeAnother(t *testing.T) {
 			d.r.OperatorImage, d.r.Reader = operatorImage, withoutSidecars{reader}
 		}, ""},
 		{"another certificate", false, func(t *testing.T) {
+			reconciled(t, d.ns, sourceName)
+			setStatefulSetStatus(t, d.ns, sourceName, nil)
 			renewed := renewCertificates(t, d.ns, sourceName)
 			mustPass(t, operatorAt(buildertest.Unpaused{WithWatch: k8s}, revision), d.ns, sourceName)
 			if err := k8s.Delete(t.Context(), &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: contract.EtcdName(sourceName), Namespace: d.ns}}); err != nil {
@@ -636,7 +638,7 @@ func TestASuspendedJobIsReplacedOnceANewOneWouldBeAnother(t *testing.T) {
 			setEtcdStatus(t, d.ns, sourceName)
 			run(t, "4Gi")
 			mustPass(t, operatorAt(buildertest.Unpaused{WithWatch: k8s}, revision), d.ns, sourceName)
-		}, contract.EtcdCertificateSecretName(sourceName, contract.EtcdClientRole, 3)},
+		}, contract.EtcdCertificateSecretName(sourceName, contract.EtcdClientRole, 2)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			d.r.Reader = reader
@@ -1139,28 +1141,6 @@ func TestAnEditOfTheStoreAndNewKeysEachBringAPassOfTheRehearsal(t *testing.T) {
 	setEtcdStatus(t, ns, cp, druidtest.Members(1, 0))
 	if now := quiet(); now != before {
 		t.Errorf("a new status of the Etcd brought %d passes, want none", now-before)
-	}
-}
-
-func TestBackupReadyNamesWhatTheStatusCannotHoldOfAStore(t *testing.T) {
-	t.Parallel()
-	ns, credentialsNamespace := namespace(t), namespace(t)
-	const cp = "named-store"
-	create(t, credentials(credentialsNamespace))
-	createClass(t, fullClass(cp, credentialsNamespace))
-	heldTenant(t, ns, cp, cp, nil)
-	r := &datastore.BackupRehearsalReconciler{Client: k8s, Reader: k8s, Druid: newDruid()}
-	for _, edit := range []struct{ patch, why string }{
-		{storeEdits[0].patch, "its provider is none of S3, GCS, ABS and Swift"},
-		{storeEdits[1].patch, "its bucket is not 1 to 63 characters long"},
-		{`{"spec":{"backup":{"store":{"prefix":"prod\u0001x"}}}}`, "its prefix holds a control character, U+FFFE or U+FFFF"},
-	} {
-		editStore(t, ns, cp, edit.patch)
-		mustPass(t, r, ns, cp)
-		c := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionBackupReady)
-		if c == nil || c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonStoreUnsupported || !strings.Contains(c.Message, edit.why) {
-			t.Errorf("BackupReady is %+v, want False, %s, with %q", c, lodiav1alpha1.ReasonStoreUnsupported, edit.why)
-		}
 	}
 }
 

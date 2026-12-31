@@ -392,16 +392,11 @@ func TestASlotIsKeptWhileAnEtcdRollsThatTheCacheLacks(t *testing.T) {
 		t.Fatal("the tenant has no slot while its etcd rolls")
 	}
 
-	etcd := &druidv1alpha1.Etcd{ObjectMeta: metav1.ObjectMeta{Name: contract.EtcdName(cp.Name), Namespace: cp.Namespace}}
-	if err := k8s.Patch(t.Context(), etcd, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"`+lodiav1alpha1.ControlPlaneLabel+`":null}}}`)), client.FieldOwner("kubectl-label")); err != nil {
-		t.Fatal(err)
-	}
 	mustPass(t, operatorAt(interceptor.NewClient(k8s, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-		err := c.Get(ctx, key, obj, opts...)
-		if etcd, ok := obj.(*druidv1alpha1.Etcd); ok && err == nil && etcd.Labels[lodiav1alpha1.ControlPlaneLabel] == "" {
+		if _, ok := obj.(*druidv1alpha1.Etcd); ok {
 			return apierrors.NewNotFound(druidv1alpha1.Resource("etcds"), key.Name)
 		}
-		return err
+		return c.Get(ctx, key, obj, opts...)
 	}}), revisionB), cp)
 	if slot() == nil {
 		t.Errorf("status.maintenance is %+v, want the slot kept while the etcd rolls", get(t, cp).Status.Maintenance)
@@ -993,8 +988,8 @@ func TestAReleaseWaitsUntilEtcdDruidHasServedTheEtcd(t *testing.T) {
 	cp := ran(t, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}
 	})
-	edit := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"etcd":{"metrics":"extensive"}}}`))
-	if err := k8s.Patch(t.Context(), etcdOf(t, cp), edit, client.FieldOwner("kubectl-edit")); err != nil {
+	asked := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"`+druidv1alpha1.DruidOperationAnnotation+`":"`+druidv1alpha1.DruidOperationReconcile+`"}}}`))
+	if err := k8s.Patch(t.Context(), etcdOf(t, cp), asked, client.FieldOwner("kubectl-annotate")); err != nil {
 		t.Fatal(err)
 	}
 	release := operatorAt(k8s, revisionB)

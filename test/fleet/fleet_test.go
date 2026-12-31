@@ -373,7 +373,7 @@ func busy(a, b operatorStats) string {
 }
 
 func (f *fleet) rest() {
-	f.waitFor("every tenant's client-ca-file looked at, five minutes after its bundle was made", time.Now(), 10*time.Minute, func(cp *lodiav1alpha1.ControlPlane) bool {
+	f.waitFor("every tenant's own copies of the CAs looked at, five minutes after the bundles were made", time.Now(), 10*time.Minute, func(cp *lodiav1alpha1.ControlPlane) bool {
 		return cp.Status.Addons != nil && cp.Status.Addons.TrustTime != nil
 	})
 	f.settle(10 * time.Minute)

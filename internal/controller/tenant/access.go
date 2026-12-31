@@ -45,11 +45,11 @@ var bindings = []binding{
 	{contract.KubeletAPIAdminsGroup, rbacv1.GroupKind, "system:kubelet-api-admin"},
 }
 
-// access gives lodia:operator and the administrators their rights in the tenant, and then makes its own copy of the client CAs hold trust.
-// It returns AccessReady, what it found of that copy, and the refusals.
+// access gives lodia:operator and the administrators their rights in the tenant, and then makes its own copies of its clients' CAs hold trust.
+// It returns AccessReady, what it found of those copies, and the refusals.
 // The error is of a request without an answer, which ends what the pass asks of the tenant.
 // Where the tenant refused nothing, a True AccessReady is nil then, and so stays: whether the tenant can be reached is Health's to report.
-func (r *Reconciler) access(ctx context.Context, cp *lodiav1alpha1.ControlPlane, tenant tenantAPI, kubeconfig []byte, trust *clientTrust) (*metav1.Condition, trustLook, []*failure, error) {
+func (r *Reconciler) access(ctx context.Context, cp *lodiav1alpha1.ControlPlane, tenant tenantAPI, kubeconfig []byte, trust *trust) (*metav1.Condition, trustLook, []*failure, error) {
 	kept := previous(cp, lodiav1alpha1.ConditionAccessReady)
 	stands := kept.Status == metav1.ConditionTrue
 	unbound, err := r.bind(ctx, cp, tenant, kubeconfig)

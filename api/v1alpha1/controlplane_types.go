@@ -1028,7 +1028,8 @@ type AddonsStatus struct {
 	// +optional
 	Endpoint EndpointStatus `json:"endpoint,omitzero"`
 
-	// trustTime is the lodia.io/restart-time of the client CA bundle that the tenant's own copy of the client CAs, client-ca-file of kube-system/extension-apiserver-authentication, follows; a CredentialRotation of the client CA or of the request CA ends with it.
+	// trustTime is the later lodia.io/restart-time of the two bundles that kube-system/extension-apiserver-authentication in the tenant holds, that of the client CAs in client-ca-file and that of the front proxy's CA in requestheader-client-ca-file.
+	// Extension API servers learn from it whose certificates to accept; a CredentialRotation of the client CA, the request CA or the internal CAs ends with it.
 	// +optional
 	TrustTime *metav1.Time `json:"trustTime,omitempty"`
 
@@ -1036,6 +1037,24 @@ type AddonsStatus struct {
 	// The controller manager writes the second and reads the bundle only when it starts, so after a change the field follows once it has restarted.
 	// +optional
 	ClusterCATime *metav1.Time `json:"clusterCATime,omitempty"`
+
+	// tunnelClient is the client certificate of the in-cluster tunnel that the nodes have, from Secret kube-system/apiserver-proxy-client in the tenant; absent without endpoint.gateway.
+	// In a CredentialRotation of the internal CAs the old tunnel CA leaves five minutes after the nodes have a certificate of the new one.
+	// +optional
+	TunnelClient TunnelClientStatus `json:"tunnelClient,omitzero"`
+}
+
+// TunnelClientStatus names a client certificate of the in-cluster tunnel, and says since when the nodes have it.
+type TunnelClientStatus struct {
+	// hash is the SHA-256 of tls.crt of Secret <cp>-tunnel-client, in hexadecimal.
+	// +required
+	// +kubebuilder:validation:MinLength=64
+	// +kubebuilder:validation:MaxLength=64
+	Hash string `json:"hash,omitempty"`
+
+	// since is when Lodia found the certificate in the tenant's Secret for the first time.
+	// +required
+	Since metav1.Time `json:"since,omitzero"`
 }
 
 // ComponentStatus counts one component's replicas, those its Deployment asks for, and says what all of them run.
@@ -1140,7 +1159,7 @@ type SnapshotLocation struct {
 	// +kubebuilder:validation:MaxLength=512
 	Prefix string `json:"prefix,omitempty"`
 
-	// datastoreClassName is the DatastoreClass whose store and credentials the snapshots were written with, as the Etcd records it; absent when the Etcd's record is not one status.datastore.classRef takes.
+	// datastoreClassName is the DatastoreClass whose store and credentials the snapshots were written with, as the Etcd records it.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253

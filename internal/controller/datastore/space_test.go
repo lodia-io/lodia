@@ -45,7 +45,7 @@ const spaceQuota = 32 << 20
 
 func fillUp(t *testing.T, c *clientv3.Client, prefix string) {
 	t.Helper()
-	value := strings.Repeat("v", 256<<10)
+	value := strings.Repeat("v", 64<<10)
 	for i := range 1000 {
 		_, err := c.Put(t.Context(), fmt.Sprintf("%s%d", prefix, i), value)
 		if errors.Is(err, rpctypes.ErrNoSpace) {
@@ -313,7 +313,16 @@ func filledCluster(t *testing.T, name string) (*testetcd.Cluster, *fullEtcd) {
 
 func TestAnEtcdFullOfLiveObjectsKeepsItsAlarmAndIsLookedAtAgainWithoutASnapshot(t *testing.T) {
 	t.Parallel()
-	_, f := filledCluster(t, "live")
+	cluster, f := filledCluster(t, "live")
+	for _, member := range cluster.Members {
+		if _, err := f.client.Defragment(t.Context(), member.ClientURL); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.client.AlarmDisarm(t.Context(), &clientv3.AlarmMember{}); err != nil {
+		t.Fatal(err)
+	}
+	fillUp(t, f.client, "/registry/pods/")
 	for range 3 {
 		if result := f.pass(t); result.RequeueAfter == 0 {
 			t.Fatal("a pass over live objects does not come back")

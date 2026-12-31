@@ -45,8 +45,7 @@ Encrypt it, and keep it outside the management cluster.
 | `sa-keys` | [a rotation](../guides/rotate-serviceaccount-key.md) replaces it, and every ServiceAccount token stops working until a new one is issued |
 | `cakey-cluster` | [a rotation](../runbooks/ca-key.md#cakey-cluster) replaces it, and within 30 days you replace every node |
 | `cakey-client` | [a rotation](../guides/rotate-credentials.md) replaces it |
-| `cakey-etcd` | a new one takes its place, and the API is down for a minute or two |
-| `cakey-front-proxy`, `cakey-tunnel` | a new one takes its place |
+| `cakey-etcd`, `cakey-front-proxy`, `cakey-tunnel` | [a rotation](../guides/rotate-internal-cas.md) replaces them |
 | `cakey-kubeconfig-requests` | Lodia makes a new one, and the kubeconfigs already handed out work until they expire |
 | `kubelet-signer` | a new one takes its place after five minutes, as long as `client-ca` is there |
 

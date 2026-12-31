@@ -30,11 +30,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
+	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/controller/tenant"
 	"go.lodia.io/lodia/internal/testenv"
@@ -648,6 +650,62 @@ func TestAFailedDeliveryStopsNothing(t *testing.T) {
 	if want := []string{failed, waits, failed}; !slices.Equal(logged, want) {
 		t.Errorf("the passes logged %q, want %q: an error only while APIServerReady is True", logged, want)
 	}
+}
+
+func TestTheReportNamesThePairThatTheNodesHaveAndSinceWhen(t *testing.T) {
+	cp, admin := gatewayTenant(t, "tenant-delivery-reported")
+	applied(t, cp)
+	pause(t, cp)
+	start := time.Now().Truncate(time.Second)
+	now := clocktesting.NewFakePassiveClock(start)
+	r := &tenant.Reconciler{Client: unpaused{k8s}, Reader: k8s, Secrets: k8s, Clock: now, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: *dial.Load()}
+	hash := func() string {
+		return contract.TunnelClientHash(get(t, k8s, &corev1.Secret{}, cp.Namespace, "dev-tunnel-client").Data)
+	}
+	pass := func(after time.Duration, want lodiav1alpha1.TunnelClientStatus, err func(error) bool) {
+		t.Helper()
+		now.SetTime(start.Add(after))
+		if got := passWith(t, r, cp); !err(got) {
+			t.Fatalf("the pass returned %v", got)
+		}
+		refresh(t, cp)
+		if got := cp.Status.Addons.TunnelClient; got.Hash != want.Hash || !got.Since.Equal(&want.Since) {
+			t.Errorf("after %s the nodes have %+v, want %+v", after, got, want)
+		}
+	}
+	none := func(err error) bool { return err == nil }
+	since := func(after time.Duration) lodiav1alpha1.TunnelClientStatus {
+		return lodiav1alpha1.TunnelClientStatus{Hash: hash(), Since: metav1.NewTime(start.Add(after))}
+	}
+
+	refresh(t, cp)
+	applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAPIServerReady, map[string]any{"conditions": []any{
+		conditionAt(lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, cp.Generation),
+	}})
+	renew(t, cp, "one")
+	reported := since(time.Minute)
+	pass(time.Minute, reported, none)
+	setAPIServerReady(t, cp)
+	pass(2*time.Minute, reported, none)
+	written := cp.ResourceVersion
+	if pass(3*time.Minute, reported, none); cp.ResourceVersion != written {
+		t.Error("a pass over a tenant that has the pair wrote the status")
+	}
+
+	edited := get(t, admin, &corev1.Secret{}, "kube-system", clientSecret)
+	edited.Data["tls.crt"] = []byte("another certificate")
+	if err := admin.Update(t.Context(), edited); err != nil {
+		t.Fatal(err)
+	}
+	reported = since(4 * time.Minute)
+	pass(4*time.Minute, reported, none)
+
+	restrictOperator(t, admin, []rbacv1.PolicyRule{
+		{APIGroups: []string{"*"}, Resources: []string{"*"}, Verbs: []string{"get", "list", "watch"}},
+		{NonResourceURLs: []string{"*"}, Verbs: []string{"*"}},
+	}, authorizationv1.ResourceAttributes{Resource: "secrets", Verb: "patch", Namespace: "kube-system"})
+	renew(t, cp, "refused")
+	pass(5*time.Minute, reported, apierrors.IsForbidden)
 }
 
 func inTenant(t *testing.T, admin *tenantClient) map[string]map[string]any {

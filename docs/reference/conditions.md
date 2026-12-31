@@ -15,7 +15,7 @@ Each change of status or reason is also an event, which `kubectl describe` shows
 For older ones read [Lodia's log](../operate/troubleshooting.md).
 
 After an edit, `Ready` speaks of your change once its `observedGeneration` equals `metadata.generation`.
-`kubectl wait` checks that by itself.
+`kubectl wait` checks that itself.
 
 ## Ready
 
@@ -98,7 +98,7 @@ A `Backup` being deleted with its copy has `CopyDeleted`; where the copy stays, 
 
 | Reason | What it means, and what to do |
 |---|---|
-| `Provisioning` | etcd is being made, or the message names what it lacks, such as [a certificate](../operate/troubleshooting.md#a-certificate-of-etcd-is-gone). If this stays, read the events and logs of its pods and etcd-druid. |
+| `Provisioning` | etcd is being made, or the message names what it lacks, or that its members [refuse each other](../operate/troubleshooting.md#etcds-members-refuse-each-other). If this stays, read the events and logs of its pods and etcd-druid. |
 | `QuorumLost` | [Too few members work](../runbooks/etcd-quorum.md), so the API is down. A single member comes back by itself once its bucket answers. |
 | `SpaceExceeded` | [etcd is full](../runbooks/etcd-full.md). Within minutes Lodia frees what it can. |
 | `MemberRestored` | A member lost its data, and the newest writes are gone, or all if the message says it started empty. [See that the rest restarted](../runbooks/etcd-quorum.md#4-after-a-restore-see-that-the-rest-restarted), or [replace the cluster](../guides/replace.md). |
@@ -169,7 +169,6 @@ A `Backup` being deleted with its copy has `CopyDeleted`; where the copy stays, 
 | `BackupSucceeded` | Snapshots arrive, and with [trial restores](../concepts/rehearsed-restores.md) on, the last worked. |
 | `SnapshotsPending`, `Rehearsing` | Nothing is saved, or tried, yet. |
 | `BackupFailed`, `RehearsalFailed` | Snapshots stopped arriving, or do not restore: [what to do](../operate/alerts.md#lodiabackupnotready). |
-| `StoreUnsupported` | Someone changed the `Etcd`'s bucket by hand: undo that. |
 
 ## Progressing
 
@@ -196,7 +195,7 @@ So does a release, under `BackupFailed` of a single etcd.
 | Reason | What it means, and what to do |
 |---|---|
 | `Rehearsing` | The copy runs, or the message says what its pod waits for. |
-| `RehearsalLimit` | Enough other copies are running. |
+| `RehearsalLimit` | Enough copies are running. |
 | `Passed` | It went well, and the upgrade goes on. |
 | `APIServerFailed`, `ListFailed`, `CopyFailed` | [The copy failed](../concepts/rehearsed-upgrades.md#when-the-copy-fails). |
 
@@ -222,6 +221,6 @@ So does a release, under `BackupFailed` of a single etcd.
 | `Preparing` | The new CA or key is there, and the message says when to act on it. |
 | `Prepared` | Both work until `status.graceEndTime`, and with `ClusterCA` until the message's date where that is earlier. By then, ask for new kubeconfigs (`KubeconfigRequestCA`), [bring new tokens](../guides/rotate-serviceaccount-key.md) (`ServiceAccountKey`), join the nodes again (`Revoke`), or replace what the message names (`ClusterCA`). A lower `gracePeriodSeconds` ends it sooner. |
 | `Completing` | The old one is leaving, and the message says what that waits for. |
-| `RotationInProgress` | Another is running, and this one starts by itself after it. After a loss, the message names the Secret that it waits for. |
+| `RotationInProgress` | Another is running, and this one starts by itself after it. After a loss, the message names the Secret it waits for. |
 | `RecordLost` | Lodia has acted on it before or refused it, or has acted on its original. Create another only if the credential still has to go. |
 | `AwaitingRelease` | No token comes until [you release](../guides/replace.md#before-you-release-it) the restored cluster and its source is gone. |

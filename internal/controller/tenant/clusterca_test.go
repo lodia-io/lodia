@@ -16,6 +16,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/certs"
 )
 
@@ -162,10 +163,17 @@ func TestAHeldTenantThatRefusesTheNewClusterCASaysSo(t *testing.T) {
 	cp, admin := heldTenant(t, "tenant-held-cluster-ca-refused")
 	refuseConfigMapIn(t, admin, metav1.NamespacePublic, "cluster-info")
 	addAClusterCA(t, cp, "cluster-ca@1")
-	if err := passWith(t, runningOperator(), cp); err == nil {
-		t.Error("a held pass whose write of cluster-info is refused succeeded")
-	}
-	if c := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied); c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonRefused || !strings.Contains(c.Message, clusterInfoEntry+" is refused") {
-		t.Errorf("AddonsApplied is %s %s: %q, want True Refused, naming cluster-info", c.Status, c.Reason, c.Message)
+	expectHeldRefusal(t, cp, clusterInfoEntry)
+}
+
+func expectHeldRefusal(t *testing.T, cp *lodiav1alpha1.ControlPlane, entry string) {
+	t.Helper()
+	for pass := range 3 {
+		if err := passWith(t, runningOperator(), cp); !apistatus.Refused(err) {
+			t.Errorf("held pass %d, whose write of %s is refused, returned %v", pass+1, entry, err)
+		}
+		if c := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied); c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonRefused || !strings.HasPrefix(c.Message, entry+" is refused by the tenant's API server: ") || strings.Count(c.Message, entry) != 1 {
+			t.Errorf("after held pass %d AddonsApplied is %s %s: %q, want True Refused, naming %s once", pass+1, c.Status, c.Reason, c.Message, entry)
+		}
 	}
 }

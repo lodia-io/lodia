@@ -17,10 +17,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-
-	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
 // Client names the etcd's endpoint and what signs a client in to it.
@@ -31,25 +28,19 @@ type Client struct {
 	Certificate string
 }
 
-func (s *Store) Client() (*Client, error) {
+func (s *Store) Client() *Client {
 	refs := s.etcd.Spec.Etcd.ClientUrlTLS
-	if refs == nil {
-		return nil, fmt.Errorf("no client TLS in Etcd %s", s.etcd.Name)
-	}
 	host, port := Endpoint(s.etcd.Name)
 	return &Client{
 		Endpoint:    "https://" + host + "." + s.etcd.Namespace + ".svc:" + strconv.Itoa(int(port)),
 		CASecret:    refs.TLSCASecretRef.Name,
-		CAKey:       ptr.Deref(refs.TLSCASecretRef.DataKey, lodiav1alpha1.CACertKey),
+		CAKey:       *refs.TLSCASecretRef.DataKey,
 		Certificate: refs.ClientTLSSecretRef.Name,
-	}, nil
+	}
 }
 
 func (e *Engine) Dial(ctx context.Context, reader client.Reader, s *Store) (*clientv3.Client, error) {
-	names, err := s.Client()
-	if err != nil {
-		return nil, err
-	}
+	names := s.Client()
 	// The pass that dials can be one without a time limit.
 	reading, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()

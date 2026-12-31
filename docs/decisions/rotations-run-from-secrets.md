@@ -42,9 +42,9 @@ Decided 2026-12-28.
 ## Consequences
 
 - Objects that come back all at once bring two rotations at most.
-- A Secret that is lost in the middle and put back brings its rotation back, too.
-  Without a copy its objects say `RecordLost`.
-- PKI creates a Secret that it has not found, and patches any other, locked on the version that it has read.
+- A Secret lost midway and put back brings its rotation back.
+  Without a copy its objects say `RecordLost`, unless another internal CA's record names them.
+- PKI creates a Secret that it has not found, and patches any other, locked on the version it read.
   So an operator that was stopped while another took over puts no old key over a new one.
 - The patch removes each key that PKI does not write.
   A copy that the runbook puts back would otherwise keep an old time or record.

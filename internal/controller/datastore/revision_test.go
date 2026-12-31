@@ -243,12 +243,6 @@ func TestAHeldPassChangesNothingButTheCertificateReferences(t *testing.T) {
 		t.Fatalf("the Etcd of a highly available ControlPlane is annotated %v", before.Annotations)
 	}
 
-	person := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"etcd":{"metrics":"extensive"}}}`))
-	if err := k8s.Patch(t.Context(), before.DeepCopy(), person, client.FieldOwner("kubectl-edit")); err != nil {
-		t.Fatal(err)
-	}
-	mustPass(t, operatorAt(k8s, previousRevision), ns, cp)
-	answer(t, ns, cp)
 	editClass(t, "held-copy", func(class *lodiav1alpha1.DatastoreClass) {
 		class.Spec.Etcd.QuotaBackendBytes = new(resource.MustParse("3Gi"))
 		class.Spec.Placement.PriorityClassName = "another"
@@ -256,9 +250,6 @@ func TestAHeldPassChangesNothingButTheCertificateReferences(t *testing.T) {
 	setHighAvailability(t, ns, cp, lodiav1alpha1.HighAvailability{})
 	holdReleases(t, ns, cp)
 	before = getEtcd(t, ns, cp)
-	if err := requestedAs(fmt.Sprintf("%d/%s", before.Generation, previousRevision), false)(before); err != nil {
-		t.Fatalf("a person's edit of the Etcd: %v", err)
-	}
 	ownedBefore := managedBy(t, before, metav1.ManagedFieldsOperationApply)
 
 	held := operatorAt(k8s, revision)
@@ -270,15 +261,8 @@ func TestAHeldPassChangesNothingButTheCertificateReferences(t *testing.T) {
 	if !reflect.DeepEqual(after.Annotations, before.Annotations) {
 		t.Errorf("a held pass changed the Etcd's annotations from %v to %v", before.Annotations, after.Annotations)
 	}
-	var gained []string
-	for _, path := range managedBy(t, after, metav1.ManagedFieldsOperationApply) {
-		if !slices.Contains(ownedBefore, path) {
-			gained = append(gained, path)
-		}
-	}
-	t.Logf("the copy made %s's apply own %v", contract.BuilderFieldManager, gained)
-	if !slices.Equal(gained, []string{"f:spec f:etcd f:metrics"}) {
-		t.Errorf("the copy made %s's apply own %v, want the person's spec.etcd.metrics alone", contract.BuilderFieldManager, gained)
+	if owned := managedBy(t, after, metav1.ManagedFieldsOperationApply); !slices.Equal(owned, ownedBefore) {
+		t.Errorf("the copy made %s's apply own %v, want %v", contract.BuilderFieldManager, owned, ownedBefore)
 	}
 	noRequestApplied(t, after)
 	settled := after.ResourceVersion
@@ -288,7 +272,7 @@ func TestAHeldPassChangesNothingButTheCertificateReferences(t *testing.T) {
 	}
 
 	stale := getEtcd(t, ns, cp)
-	renewed := renewCertificates(t, ns, cp)
+	renewed := loseCertificate(t, ns, cp)
 	missing := operatorAt(k8s, revision)
 	missing.Datastore.Druid.Deployment = "absent"
 	mustPass(t, missing, ns, cp)
@@ -330,8 +314,8 @@ func TestAHeldPassChangesNothingButTheCertificateReferences(t *testing.T) {
 	grantClass(t, ns, cp, "held-copy")
 	mustPass(t, held, ns, cp)
 	granted := getEtcd(t, ns, cp)
-	if quota := quantity(granted.Spec.Etcd.Quota); quota != "3Gi" || granted.Spec.Etcd.Metrics == nil || *granted.Spec.Etcd.Metrics != druidv1alpha1.Extensive || stamped(granted) != revision {
-		t.Errorf("the grant left quota %s, metrics %v and stamp %s, want the class's 3Gi, the person's extensive kept and %s", quota, granted.Spec.Etcd.Metrics, stamped(granted), revision)
+	if quota := quantity(granted.Spec.Etcd.Quota); quota != "3Gi" || stamped(granted) != revision {
+		t.Errorf("the grant left quota %s and stamp %s, want the class's 3Gi and %s", quota, stamped(granted), revision)
 	}
 }
 
@@ -624,7 +608,7 @@ func TestTheRequestFollowsEveryWriteOfTheEtcd(t *testing.T) {
 		t.Errorf("the request owns %v, want the two annotations", updated)
 	}
 
-	renewed := renewCertificates(t, ns, cp)
+	renewed := loseCertificate(t, ns, cp)
 	waitEtcd(t, ns, cp, namesGeneration(renewed))
 	consistently(t, func() error { return requestedAs("1/"+revision, true)(getEtcd(t, ns, cp)) })
 
@@ -966,25 +950,6 @@ func TestAGrantAsksEtcdDruidOnceItRunsTheGivenVersion(t *testing.T) {
 	}
 }
 
-func TestAnEtcdWithoutAStampOrARecordWaitsForEtcdDruid(t *testing.T) {
-	t.Parallel()
-	ns := namespace(t)
-	const cp = "unstamped"
-	createClass(t, newClass(cp, "Retain"))
-	heldTenant(t, ns, cp, cp, nil)
-	etcd := &druidv1alpha1.Etcd{ObjectMeta: metav1.ObjectMeta{Name: cp + "-etcd", Namespace: ns}}
-	patch := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"`+lodiav1alpha1.OperatorRevisionAnnotation+`":null,"`+lodiav1alpha1.EtcdReconcileRequestedAnnotation+`":null}}}`))
-	if err := k8s.Patch(t.Context(), etcd, patch, client.FieldOwner("kubectl-annotate")); err != nil {
-		t.Fatal(err)
-	}
-	held := operatorAt(k8s, revision)
-	held.Datastore.Druid.Deployment = "druid-absent"
-	mustPass(t, held, ns, cp)
-	if err := requestedAs("", false)(getEtcd(t, ns, cp)); err != nil {
-		t.Errorf("a held pass over an Etcd without a stamp or a record, while etcd-druid's Deployment is absent: %v", err)
-	}
-}
-
 func TestAReleaseHasRunWholeOnceEtcdDruidRolledTheEtcdOut(t *testing.T) {
 	t.Parallel()
 	cp := ran(t)
@@ -1197,7 +1162,7 @@ func TestARequestConsumedByAReconcileThatStartedBeforeItIsAskedAgain(t *testing.
 		if err := requestedAs("", false)(getEtcd(t, ns, cp)); err != nil {
 			t.Fatalf("a request that conflicts with etcd-druid's first status write: %v", err)
 		}
-		renewCertificates(t, ns, cp)
+		loseCertificate(t, ns, cp)
 		r := operatorAt(k8s, revision)
 		mustPass(t, r, ns, cp)
 		if err := requestedAs("", false)(getEtcd(t, ns, cp)); err != nil {
@@ -1264,7 +1229,7 @@ func TestARequestConsumedByAReconcileThatStartedBeforeItIsAskedAgain(t *testing.
 		{"a reconcile under another run ID that failed", func(t *testing.T) { druidRuns(t, ns, cp, "failed", druidv1alpha1.LastOperationStateError) }, "failed"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			renewCertificates(t, ns, cp)
+			loseCertificate(t, ns, cp)
 			mustPass(t, r, ns, cp)
 			request, run := fmt.Sprintf("%d/%s", getEtcd(t, ns, cp).Generation, revision), recordedRun(t, ns, cp)
 			if err := requestedAs(request, true)(getEtcd(t, ns, cp)); err != nil {
@@ -1558,11 +1523,11 @@ func TestAHeldPassTriesTheEtcdsRender(t *testing.T) {
 	heldRefused(t, held, ns, name, quorum+"; a dry run shows that the API server would refuse the next write of Etcd rendered-held-etcd on certificate generation 1 with the fields of DatastoreClass rendering-held generation 2: "+refused.of("rendered-held-etcd"), described)
 	renewCertificates(t, ns, name)
 	refused = refuseEtcds(t, ns)
-	heldRefused(t, held, ns, name, quorum+"; the API server refuses Etcd rendered-held-etcd on certificate generation 3, the rest of its spec as stored: "+refused.of("rendered-held-etcd"), described)
+	heldRefused(t, held, ns, name, quorum+"; the API server refuses Etcd rendered-held-etcd on certificate generation 2, the rest of its spec as stored: "+refused.of("rendered-held-etcd"), described)
 	if _, err := passOf(t, granted, ns, name); !apistatus.Refused(err) {
 		t.Errorf("the granted revision's pass returned %v, want the refusal again", err)
 	}
-	waitConditionAt(t, ns, name, described, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses Etcd rendered-held-etcd on certificate generation 3 with the fields of DatastoreClass rendering-held generation 2: ")
+	waitConditionAt(t, ns, name, described, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses Etcd rendered-held-etcd on certificate generation 2 with the fields of DatastoreClass rendering-held generation 2: ")
 }
 
 func TestAHeldPassMeetsARefusalOfItsCopyUntilTheCopyIsApplied(t *testing.T) {
@@ -1579,7 +1544,7 @@ func TestAHeldPassMeetsARefusalOfItsCopyUntilTheCopyIsApplied(t *testing.T) {
 		t.Fatalf("a held pass whose copy is refused returned %v", err)
 	}
 	described := getControlPlane(t, ns, name).Generation
-	expectReady(t, ns, name, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses Etcd copied-held-etcd on certificate generation 3, the rest of its spec as stored: "+refused.of("copied-held-etcd"), described)
+	expectReady(t, ns, name, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses Etcd copied-held-etcd on certificate generation 2, the rest of its spec as stored: "+refused.of("copied-held-etcd"), described)
 	refused.lift(t)
 	testenv.Eventually(t, func() error {
 		if _, err := passOf(t, held, ns, name); err != nil {

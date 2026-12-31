@@ -39,7 +39,7 @@ func restartTimesOf(t *testing.T, cp *lodiav1alpha1.ControlPlane) map[string]str
 }
 
 func allRestartingAt(at time.Time) map[string]string {
-	return map[string]string{"dev-client-ca": stampOf(at), "dev-etcd-ca": stampOf(at), "dev-ca-bundle": stampOf(at), "dev-konnectivity-server": stampOf(at), "dev-sa-keys": stampOf(at)}
+	return map[string]string{"dev-client-ca": stampOf(at), "dev-front-proxy-ca": stampOf(at), "dev-etcd-ca": stampOf(at), "dev-ca-bundle": stampOf(at), "dev-konnectivity-server": stampOf(at), "dev-sa-keys": stampOf(at)}
 }
 
 func stampOf(at time.Time) string {
