@@ -932,7 +932,7 @@ func TestAQuorumThatHasReadItsFilesWaitsForAThirdMemberAsLongAgain(t *testing.T)
 		reads func(context.Context) error
 		want  int
 	}{
-		"is-a-little-slower": {takes(600 * time.Millisecond), 1},
+		"is-a-little-slower": {takes(1100 * time.Millisecond), 1},
 		"fails":              {func(context.Context) error { return errors.New("input/output error") }, 0},
 		"hangs": {func(ctx context.Context) error {
 			<-ctx.Done()
@@ -941,7 +941,7 @@ func TestAQuorumThatHasReadItsFilesWaitsForAThirdMemberAsLongAgain(t *testing.T)
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			members := atQuota(func(m *fakeMember) { m.used, m.snapshot = spaceQuota, takes(500*time.Millisecond) })
+			members := atQuota(func(m *fakeMember) { m.used, m.snapshot = spaceQuota, takes(time.Second) })
 			third := members[2]
 			third.snapshot = row.reads
 			if name == "hangs" {
