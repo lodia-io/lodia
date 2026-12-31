@@ -45,9 +45,14 @@ put prod-eu-encryption-config.yaml
 
 The Secrets that it wrote are lost.
 While they are there, no API server starts, so delete them.
-Only `identity` is no key: add `- identity: {}` as the last of the file's `providers`, and put that back.
+Only `identity` is no key, and nothing is lost: add it as the last provider.
 
-If you found no file at all, make one with a new key and put it back first:
+```sh
+kubectl -n team-a get secret prod-eu-encryption-config -o jsonpath='{.data.encryption-config\.yaml}' | base64 -d |
+  awk '/^  resources:/{print "  - identity: {}"} {print}' > encryption-config.yaml
+```
+
+If you found no file at all, make one with a new key first:
 
 ```sh
 cat > encryption-config.yaml <<EOF
@@ -62,6 +67,11 @@ resources:
         secret: $(openssl rand -base64 32)
   - identity: {}
 EOF
+```
+
+Put either one back:
+
+```sh
 kubectl -n team-a create secret generic prod-eu-encryption-config \
   --from-file=encryption-config.yaml --dry-run=client -o yaml > prod-eu-encryption-config.yaml
 put prod-eu-encryption-config.yaml

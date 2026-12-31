@@ -379,7 +379,8 @@ type CredentialRotationSpec struct {
 	// After a leak of the client CA or of the request CA set 0, or whoever has the old credential goes on using it until the grace is over.
 	// With ServiceAccountKey every kubelet has renewed the tokens of its pods within 25 hours, while a 0 refuses every pod until its kubelet does, which takes up to an hour, and a day for a token made for longer.
 	// With EncryptionKey it is how long the new key is there before it writes, so that a nightly copy of Secret <ControlPlane>-encryption-config has it first.
-	// It begins anew after CertificatesReady was False for more than a minute, since nothing is copied then, but for a 0: with that copy the Secret as soon as this object says so.
+	// It begins anew after CertificatesReady was False for more than a minute, since nothing is copied then.
+	// A 0 waits for no copy, so make one as soon as this object says so.
 	// It may only be lowered, which hurries the rotation, and while this object waits for another rotation, that one too; one of the cluster CA takes only a 0, of an object that did not wait before the loss, and only once its own object is gone.
 	// +optional
 	// +kubebuilder:validation:Minimum=0

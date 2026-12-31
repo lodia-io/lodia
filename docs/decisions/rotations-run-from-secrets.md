@@ -7,7 +7,7 @@ Decided 2026-12-28.
 - A `CredentialRotation` asks for [a new CA](a-new-ca-signs-at-once.md) or [ServiceAccount key](the-serviceaccount-key-in-three-steps.md) in place of one that is there or lost, or for [an encryption key](no-encryption-key-ever-leaves.md).
   The write that makes it records what was asked in the same Secret: the UIDs of the objects, the grace and `Revoke`.
   From then on the rotation goes by that Secret, and of its objects only by a lowered `gracePeriodSeconds`.
-  What follows about CAs holds for keys.
+  What follows about CAs holds for keys, but a lost encryption key is replaced for no object.
 - Deleting the object stops nothing.
 - **Every object gets a CA that is younger than itself.**
   It never takes over a rotation under way, so `Completed` means that nothing older than the object is trusted but what its message names.
@@ -36,18 +36,17 @@ Decided 2026-12-28.
 - **Deleting finished objects after a while**, as etcd-druid does ([etcdopstask.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/api/core/v1alpha1/etcdopstask.go#L110-L115)): GitOps would bring the object back, and it would rotate again.
 - **Refusing an object while another rotates:** it would stay in Git and never do anything.
   A queue, as KubeBlocks has ([type.go](https://github.com/apecloud/kubeblocks/blob/v1.0.2/apis/operations/v1alpha1/type.go#L128-L131)), starts a rotation up to a month later, and the object says when.
-- **Taking over the rotation under way:** its CA can be older than the leak that the object was made for.
+- **Taking over the rotation under way:** its CA can be older than the leak.
 - **Beginning the next rotation while the API servers restart:** its Secret would name the objects of both, and one of the first could end the grace of the second.
 
 ## Consequences
 
 - Objects that come back all at once bring two rotations at most.
 - A Secret lost midway and put back brings its rotation back.
-  Without a copy its objects say `RecordLost`, unless another internal CA's record names them.
+  Without a copy its objects say `RecordLost`, or for the encryption key `WaitingForCertificates`, unless another internal CA's record names them.
 - PKI creates a Secret that it has not found, and patches any other, locked on the version it read.
-  So an operator that was stopped while another took over puts no old key over a new one.
-- The patch removes each key that PKI does not write.
-  A copy that the runbook puts back would otherwise keep an old time or record.
+  So an operator that another took over from puts no old key over a new one.
+- The patch removes each key that PKI does not write, so no old time or record stays.
   A generation of etcd's certificates keeps them, since it is immutable.
 - Lodia renews the request CA by itself once the rotation before it is over, and replaces one that is lost or has ended at once.
   If an object waits, that rotation is for the object.
