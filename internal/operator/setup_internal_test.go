@@ -140,7 +140,7 @@ func TestEveryControllerGivesAChangeOfTheClientCABundleFiveMinutesToReachEveryAP
 	}
 }
 
-func TestTheCallsToAStoreAndTheLooksIntoAnEtcdAreBounded(t *testing.T) {
+func TestTheCallsToAStoreTheLooksIntoAnEtcdAndTheRewritesAreBounded(t *testing.T) {
 	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, Inputs{Config: DefaultConfig()})
 	store, ok := c.controlPlane.Datastore.Store.(*objectstore.Store)
 	if !ok || c.backup.Store != c.controlPlane.Datastore.Store {
@@ -151,6 +151,9 @@ func TestTheCallsToAStoreAndTheLooksIntoAnEtcdAreBounded(t *testing.T) {
 	}
 	if looks := c.controlPlane.Datastore.RestoreLooks; looks != 3 {
 		t.Errorf("the builder looks into %d etcds at once for a restore, want 3", looks)
+	}
+	if rewrites := c.encryption.Rewrites; rewrites != 5 {
+		t.Errorf("%d tenants write their Secrets again at once, want 5", rewrites)
 	}
 }
 

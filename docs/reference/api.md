@@ -900,7 +900,7 @@ EncryptionStatus is what Lodia found of the file of encryption keys on the API s
 | `loaded` | string | The resourceVersion of Secret &lt;ControlPlane&gt;-encryption-config whose file every API server has loaded, and which lacks no key that a Secret in etcd needs. |
 | `rewritten` | string | The resourceVersion of that Secret at which every Secret in etcd is on the first key of the file, the one that writes. |
 | `missingKey` | string | The name of a key that a Secret in etcd needs and the file lacks, or identity where the Secret is not encrypted; CertificatesReady is False until the newest copy of the file is back. |
-| `waitsFor` | string | What a rotation or a change of the provider waits for: a pod of the API server that has not loaded the file, a Secret that cannot be written again, or room in etcd. |
+| `waitsFor` | string | What a rotation or a change of the provider waits for: a pod of the API server that has not loaded the file, a Secret that cannot be written again, an API server that writes slowly, or room in etcd. |
 
 ### NodesStatus
 

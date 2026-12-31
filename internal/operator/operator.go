@@ -281,6 +281,9 @@ const storeCalls = 3
 // restoreLooks leaves some of the builder's default workers beside storeCalls, too, when the etcds of restored tenants hang.
 const restoreLooks = 3
 
+// encryptionRewrites is below the default workers, too, so that tenants whose webhooks hang leave some for the others.
+const encryptionRewrites = 5
+
 const druidPoll = 15 * time.Second
 
 const signerPropagation = 5 * time.Minute
@@ -306,7 +309,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 		credentials: &pki.ComponentCredentialReconciler{Client: discreet{mgr.GetClient()}, Reader: mgr.GetAPIReader(), Secrets: secrets, Clock: clock.RealClock{}, Dial: in.Dial},
 		sampler:     &datastore.SampleReconciler{Cache: mgr.GetCache(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches},
 		space:       &datastore.SpaceReconciler{Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}},
-		encryption:  &datastore.EncryptionReconciler{Secrets: secrets, Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Timeout: healthTimeout, Dial: in.Dial},
+		encryption:  &datastore.EncryptionReconciler{Secrets: secrets, Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Timeout: healthTimeout, Dial: in.Dial, Rewrites: encryptionRewrites},
 		controlPlane: &controlplane.Reconciler{
 			Decider: newDecider(in.Config, revision),
 			PKI: &pki.Part{

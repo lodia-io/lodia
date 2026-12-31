@@ -84,6 +84,8 @@ type encryptedTenant struct {
 	looks    int
 	lists    int
 
+	meets func(*http.Request) (answered bool)
+
 	mu       sync.Mutex
 	file     []byte
 	shows    map[string][]byte
@@ -132,7 +134,7 @@ func (e *encryptedTenant) begins(t *testing.T, name, endpoint string, quota int6
 		return c.List(ctx, list, opts...)
 	}})
 	e.r = &datastore.EncryptionReconciler{
-		Client: e.stored, Reader: live, Secrets: e.stored, Druid: newDruid(), Clock: e.clock, Timeout: 5 * time.Second,
+		Client: e.stored, Reader: live, Secrets: e.stored, Druid: newDruid(), Clock: e.clock, Timeout: 5 * time.Second, Rewrites: 5,
 		EtcdClient: func(ctx context.Context, store *etcddruid.Store) (*clientv3.Client, error) {
 			e.looks++
 			return dialURL(e.endpoint)(ctx, store)
@@ -156,6 +158,9 @@ func (e *encryptedTenant) pod(name, ip string) *corev1.Pod {
 }
 
 func (e *encryptedTenant) serve(w http.ResponseWriter, r *http.Request) {
+	if e.meets != nil && e.meets(r) {
+		return
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	ip, _, _ := net.SplitHostPort(r.Host)
@@ -374,7 +379,7 @@ func TestATenantAtRestIsAskedNothingButTheLookOfTheDay(t *testing.T) {
 		t.Fatalf("after five minutes the status is %+v and etcd was looked at %d times, want %+v and twice", status, e.looks, settled)
 	}
 	rests(3, 72*time.Hour, "the replica")
-	e.r = &datastore.EncryptionReconciler{Client: e.r.Client, Reader: e.r.Reader, Secrets: e.r.Secrets, Druid: e.r.Druid, EtcdClient: e.r.EtcdClient, Clock: e.clock, Timeout: e.r.Timeout, Dial: e.r.Dial}
+	e.r = &datastore.EncryptionReconciler{Client: e.r.Client, Reader: e.r.Reader, Secrets: e.r.Secrets, Druid: e.r.Druid, EtcdClient: e.r.EtcdClient, Clock: e.clock, Timeout: e.r.Timeout, Dial: e.r.Dial, Rewrites: e.r.Rewrites}
 	rests(2, 6*time.Minute, "another replica")
 	rests(1, 24*time.Hour, "that one")
 }
