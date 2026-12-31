@@ -1208,6 +1208,53 @@ func TestAConnectionThatBreaksWhileTheCopyGoesThroughKeepsNoOtherMemberFromOne(t
 	}
 }
 
+func TestAMemberWhoseCopyGoesOnBehindABrokenConnectionIsNotJoinedByASecond(t *testing.T) {
+	t.Parallel()
+	for _, silent := range []string{"its-status", "its-compaction"} {
+		t.Run(silent, func(t *testing.T) {
+			t.Parallel()
+			done := make(chan struct{})
+			var copying, both atomic.Int32
+			members := threeOfAGiB(func(i int, m *fakeMember) {
+				m.defragment = func(context.Context) error {
+					if copying.Add(1) > 1 {
+						both.Add(1)
+					}
+					defer copying.Add(-1)
+					if i == 0 {
+						if silent == "its-status" {
+							m.locked(func() { m.status = rpctypes.ErrGRPCTimeout })
+						}
+						_ = m.breakConnections()
+						<-done
+					}
+					return nil
+				}
+				if i == 0 && silent == "its-compaction" {
+					m.compact = func(context.Context) error {
+						if copying.Load() > 0 {
+							return rpctypes.ErrGRPCTimeout
+						}
+						return nil
+					}
+				}
+			})
+			f := fakes(t, "two-at-once-"+silent, members...)
+			defer close(done)
+			f.sized(t, "1Gi", "4Gi")
+			f.pass(t)
+			for _, m := range members {
+				m.locked(func() { m.used = 590 << 20 })
+			}
+			f.clock.Step(20 * time.Second)
+			f.pass(t)
+			if both.Load() > 0 {
+				t.Errorf("twenty seconds after the connection of the first member's copy broke, with a tenth of the quota less in use, a second member was defragmented while the first still copied and kept %s back", silent)
+			}
+		})
+	}
+}
+
 func TestARaisedMemoryLimitCountsOnceAMemberHasIt(t *testing.T) {
 	t.Parallel()
 	m := &fakeMember{leader: 1, revision: 1, size: 1024 << 20, used: 700 << 20, objects: 1000, alarmed: true}

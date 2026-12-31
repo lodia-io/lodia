@@ -16,7 +16,7 @@ Decided 2026-12-27.
     - More than 256 MiB go from pass to pass, and more than that stay.
     - The 10,000 average objects that it copies at a time take over three tenths of the members' memory limit.
     - Memory has killed a member since the etcd closed, and all that is in use takes more.
-    - One failed, for ten minutes or until a tenth of the quota has gone.
+    - One failed, for ten minutes, or until a tenth of the quota has gone and every member compacts.
 - **A quorum is enough:** a member that fails step 1 or 3 is left out, and once a quorum has read its files the others get as long again.
 - **A step that goes through a file has ten minutes.**
 - **The next pass that finds the etcd open asks for a full snapshot, until one is taken.**
@@ -52,6 +52,7 @@ Decided 2026-12-27.
   One that stops before the snapshot can forget it, until the schedule brings one.
 - **An operator whose node is lost while a file is read** leaves that member with it for [a quarter of an hour](https://docs.kernel.org/networking/ip-sysctl.html), or until its pod is deleted.
   A single one may be silent for as long.
+- **A member whose compaction hangs** holds the others up for ten minutes at most in each look.
 - **An etcd without a memory limit** is tried again after the rest, whatever it holds: nothing else tells whether its node has the memory.
 - The disarm lifts every alarm, and [only this one can be raised](etcd-druid-assumptions.md#etcd).
 

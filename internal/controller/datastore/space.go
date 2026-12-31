@@ -63,7 +63,7 @@ const (
 	// While more than that is deleted meanwhile, waiting for one look costs less than it spares.
 	pace = 256 << 20
 
-	// rest is after a defragmentation that failed, unless a tenth of the quota less is in use before.
+	// rest is after a defragmentation that failed, unless a tenth of the quota less is in use before and every voter compacts.
 	// Each one silences its member, and what a failed one leaves on the volume stays there until the member starts again
 	// (etcd@v3.5.27 server/mvcc/backend/backend.go#L532-L537).
 	rest = 10 * time.Minute
@@ -286,7 +286,9 @@ func (r *SpaceReconciler) free(ctx context.Context, etcd *etcddruid.Store, close
 		waits := used >= quota/10*9 ||
 			// A single member answers nobody while it copies what is left, so a quick deletion goes first.
 			min(v.gone, used) > pace ||
-			r.Clock.Now().Before(last.until) && used >= last.below
+			// A copy goes on once its call has ended, and until it is over its member answers nothing
+			// (etcd@v3.5.27 server/mvcc/backend/backend.go#L461-L477, server/mvcc/kv_view.go#L32-L36).
+			r.Clock.Now().Before(last.until) && (used >= last.below || len(compacted) < len(voters))
 		if !waits {
 			objects, err := count(ctx, c, v.url)
 			if err != nil {
