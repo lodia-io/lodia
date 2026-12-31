@@ -157,7 +157,7 @@ func (r *SpaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	cp := spaceReads(stored)
 	last, known := r.last(key, cp.UID)
 	switch {
-	case !cp.DeletionTimestamp.IsZero(), !recordedFull(cp) && (!known || last.saved):
+	case !cp.DeletionTimestamp.IsZero(), !recordedFull(cp) && (!known || last.saved && last.seen.until.IsZero()):
 		r.forget(key)
 		return ctrl.Result{}, nil
 	case ptr.Deref(cp.Spec.Paused, false):

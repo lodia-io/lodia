@@ -1159,7 +1159,8 @@ func TestTheRestAndTheRecordOfAKillHoldForARestoredEtcdOnceItsMemberIsBack(t *te
 		memory string
 		again  int
 	}{
-		"with-a-limit": {"2Gi", 1},
+		"with-a-limit":    {"2Gi", 1},
+		"without-a-limit": {"0", 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
