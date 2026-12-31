@@ -80,7 +80,7 @@ type walkedEncryption struct {
 	walkedFile
 	After, Grace int8
 	UIDs         uint8
-	Over         bool
+	Begun, Over  bool
 }
 
 func (e walkedEncryption) lost() bool { return e.First == 0 }
@@ -178,10 +178,13 @@ func (w *encryptionWalker) record(e walkedEncryption) encryptionRecord {
 		}
 	}
 	if e.Grace != noGrace {
-		rec.grace, rec.since = new(map[int8]int64{graceZero: 0, graceDay: absentGrace}[e.Grace]), w.now
-		if e.Over {
-			rec.since = w.now.Add(-26 * time.Hour)
-		}
+		rec.grace = new(map[int8]int64{graceZero: 0, graceDay: absentGrace}[e.Grace])
+	}
+	switch {
+	case e.Over:
+		rec.since = w.now.Add(-26 * time.Hour)
+	case e.Begun:
+		rec.since = w.now
 	}
 	return rec
 }
@@ -219,8 +222,9 @@ func (w *encryptionWalker) walked(rec encryptionRecord, added int8) walkedEncryp
 		if *rec.grace == 0 {
 			out.Grace = graceZero
 		}
-		out.Over = w.now.Sub(rec.since) > 25*time.Hour
 	}
+	out.Begun = !rec.since.IsZero()
+	out.Over = out.Begun && w.now.Sub(rec.since) > 25*time.Hour
 	return out
 }
 
@@ -388,7 +392,7 @@ func (s encryptionWalk) aged(day bool) encryptionWalk {
 	s.Since, s.Looked = min(2, 2*s.Since), min(2, 2*s.Looked)
 	if day {
 		for _, e := range []*walkedEncryption{&s.Secret, &s.Kept, &s.Middle, &s.Night.Secret, &s.Servers[0].Mounted, &s.Servers[1].Mounted} {
-			e.Over = e.Grace != noGrace
+			e.Over = e.Begun
 		}
 		s.Looked = 3
 		s.Night = s.walkedManagement

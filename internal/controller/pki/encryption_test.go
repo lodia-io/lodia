@@ -406,6 +406,13 @@ func TestTheGraceBeginsAnewOnceTheFileCanBeCopiedAgain(t *testing.T) {
 			return func() { putBack(t, e.cp, held) }
 		}
 	}
+	lostWithoutTheObject := func(t *testing.T, e encryptionRotation) func() {
+		t.Helper()
+		if err := k8s.Delete(t.Context(), &lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{Namespace: e.cp.Namespace, Name: "rotate"}}); err != nil {
+			t.Fatal(err)
+		}
+		return lost("dev-cakey-front-proxy")(t, e)
+	}
 	for i, c := range []struct {
 		name  string
 		grace int64
@@ -413,6 +420,8 @@ func TestTheGraceBeginsAnewOnceTheFileCanBeCopiedAgain(t *testing.T) {
 	}{
 		{"the file is lost, and comes back from a pod", 90000, lost(encryptionConfig)},
 		{"another key is lost, and an object asks for a week", 604800, lost("dev-cakey-front-proxy")},
+		{"another key is lost once an object that asked for a week is deleted", 604800, lostWithoutTheObject},
+		{"another key is lost once an object with a grace of 0 is deleted", 0, lostWithoutTheObject},
 		{"another key is lost beside a change of the provider", -1, lost("dev-cakey-front-proxy")},
 		{"another key is lost beside a grace of 0", 0, lost("dev-cakey-front-proxy")},
 		{"a name belongs to another owner", 90000, func(t *testing.T, e encryptionRotation) func() {

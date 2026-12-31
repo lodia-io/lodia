@@ -112,20 +112,21 @@ func (rec encryptionRecord) step(want lodiav1alpha1.EncryptionProvider, w *wish,
 		rec.record, rec.after = record{uids: w.uids}, rec.newest()
 		at = rec.target(want)
 	}
+	grace := shorter(rec.grace, f.lowest)
 	switch {
-	case f.lacks || at > 0 && f.uncopied && (f.lowest == nil || *f.lowest > 0):
+	case f.lacks || at > 0 && f.uncopied && (grace == nil || *grace > 0):
 		// Nobody copies the file meanwhile, so the grace begins anew after that. One of 0 waits for no copy.
-		rec.grace, rec.since = nil, time.Time{}
+		rec.since = time.Time{}
 	case at < 0:
 		added, err := newProvider(want, now, rec.newest())
 		if err != nil {
 			return encryptionRecord{}, err
 		}
 		return rec.begun(f.lowest, now).with(append(slices.Clone(rec.providers), added)...)
-	case at > 0 && rec.grace == nil:
-		return rec.begun(f.lowest, now), nil
+	case at > 0 && rec.since.IsZero():
+		return rec.begun(grace, now), nil
 	case at > 0 && f.loaded && !now.Before(rec.writes(f.lowest)):
-		rec.grace = shorter(rec.grace, f.lowest)
+		rec.grace = grace
 		first := rec.providers[at]
 		return rec.with(append([]apiserverv1.ProviderConfiguration{first}, slices.Delete(slices.Clone(rec.providers), at, at+1)...)...)
 	}
@@ -211,7 +212,7 @@ func (r *Part) encryptionKey(ctx context.Context, t *tenant) error {
 			open: t.encryptionQueue.open, lowest: t.encryptionQueue.lowest, loaded: t.cp.Status.Encryption.Loaded == stored.ResourceVersion,
 			lacks: t.lackedKey != "", uncopied: t.uncopied(),
 		}
-		if rec, err = rec.step(want, t.encryptionQueue.wish, facts, t.now); err == nil && rec.grace != nil && rec.target(want) > 0 {
+		if rec, err = rec.step(want, t.encryptionQueue.wish, facts, t.now); err == nil && !rec.since.IsZero() && rec.target(want) > 0 {
 			t.wakeAt(rec.writes(facts.lowest))
 		}
 	case stored != nil || !t.seen.NoEtcdYet:
@@ -248,7 +249,7 @@ func (t *tenant) encryptionStands() standing {
 	name := t.secret(lodiav1alpha1.EncryptionConfigSecret)
 	left := readEncryption(t.existing[name])
 	at := left.target(t.encryptionProvider())
-	if at > 0 && left.grace != nil {
+	if at > 0 {
 		left.grace = shorter(left.grace, t.encryptionQueue.lowest)
 	}
 	s := standing{left: left.record, waits: func() rotationStatus { return t.encryptionWaits(left, at) }}
@@ -301,7 +302,7 @@ func (t *tenant) encryptionWaits(left encryptionRecord, at int) rotationStatus {
 	switch {
 	case t.lackedKey != "":
 		status.ready.Reason, status.ready.Message = lodiav1alpha1.ReasonWaitingForCertificates, t.keyLacked()
-	case at < 0 || at > 0 && left.grace == nil:
+	case at < 0 || at > 0 && left.since.IsZero():
 		status.ready.Reason, status.ready.Message = lodiav1alpha1.ReasonWaitingForCertificates, t.certificatesSay()
 	case at > 0 && t.now.Before(left.graceEnd()):
 		status.ready.Reason = lodiav1alpha1.ReasonPrepared
@@ -325,7 +326,7 @@ func (t *tenant) encryptionNote() string {
 	_, rewritten, waitsFor := t.encryptionStatus()
 	_, first := encryptionkeys.Name(left.providers[0])
 	switch at := left.target(t.encryptionProvider()); {
-	case at > 0 && left.grace == nil:
+	case at > 0 && left.since.IsZero():
 		// The next run begins it.
 	case at > 0:
 		until := "every API server has loaded the file"
