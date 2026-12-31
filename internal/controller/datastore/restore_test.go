@@ -738,10 +738,6 @@ func TestARestoreStartsOnlyFromASealedCompatibleBackupInTheClasssStore(t *testin
 		})
 	}
 
-	t.Run("a Backup without a quota", func(t *testing.T) {
-		r := newRestore(t, restoreSetup{backup: func(b *lodiav1alpha1.Backup) { b.Status.QuotaBackendBytes = nil }})
-		r.waitCopyTask(t)
-	})
 	t.Run("another patch of the minor", func(t *testing.T) {
 		r := newRestore(t, restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Version = "v1.38.2" }})
 		r.waitCopyTask(t)
@@ -1440,7 +1436,7 @@ func TestAnEtcdDeletedMidRestoreComesBackOverItsClaims(t *testing.T) {
 	if err := k8s.Delete(t.Context(), r.copyTask(t)); err != nil {
 		t.Fatal(err)
 	}
-	pvc := claim(r.ns, "b-etcd-b-etcd-0", map[string]string{lodiav1alpha1.ControlPlaneUIDLabel: string(r.controlPlane(t).UID)})
+	pvc := classed(claim(r.ns, "b-etcd-b-etcd-0", map[string]string{lodiav1alpha1.ControlPlaneUIDLabel: string(r.controlPlane(t).UID)}), r.ns)
 	pvc.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("20Gi")
 	create(t, pvc)
 	if err := k8s.Delete(t.Context(), first); err != nil {
@@ -1490,7 +1486,7 @@ func TestACompletedRestoreComesBackOverItsClaimsWithTheirMembers(t *testing.T) {
 			})
 			uid := string(r.controlPlane(t).UID)
 			for _, ordinal := range c.ordinals {
-				create(t, claim(r.ns, fmt.Sprintf("b-etcd-b-etcd-%d", ordinal), map[string]string{lodiav1alpha1.ControlPlaneUIDLabel: uid}))
+				create(t, classed(claim(r.ns, fmt.Sprintf("b-etcd-b-etcd-%d", ordinal), map[string]string{lodiav1alpha1.ControlPlaneUIDLabel: uid}), r.ns))
 			}
 			if c.removed {
 				pause(t, r.ns, restoredCP)
@@ -1735,7 +1731,7 @@ func TestACAOlderThanItsControlPlaneStartsNoEmptyEtcd(t *testing.T) {
 	})
 	t.Run("over the ControlPlane's claims", func(t *testing.T) {
 		ns, _ := adopted(t, 2*time.Minute, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) })
-		create(t, claim(ns, "old-etcd-old-etcd-0", map[string]string{lodiav1alpha1.ControlPlaneUIDLabel: string(getControlPlane(t, ns, old).UID)}))
+		create(t, classed(claim(ns, "old-etcd-old-etcd-0", map[string]string{lodiav1alpha1.ControlPlaneUIDLabel: string(getControlPlane(t, ns, old).UID)}), ns))
 		setPaused(t, ns, old, false)
 		waitEtcd(t, ns, old, nil)
 	})

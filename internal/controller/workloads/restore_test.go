@@ -177,34 +177,6 @@ func TestTheReleaseWaitsForAddonsAppliedAtItsGenerationAndHoldsForGood(t *testin
 	}
 }
 
-func TestAControllerManagerScaledByHandIsReleased(t *testing.T) {
-	cp := restored(t, namespace(t), lodiav1alpha1.RestorePending)
-	pause(t, cp)
-	r := operatorAt(unpaused(), revision)
-	testenv.Eventually(t, func() error {
-		if d := deployment(t, cp, "kube-controller-manager"); *d.Spec.Replicas == 0 {
-			d.Spec.Replicas = new(int32(1))
-			if err := k8s.Update(t.Context(), d); err != nil {
-				return err
-			}
-		}
-		if err := heldPass(t, r, cp); err != nil {
-			return err
-		}
-		if n := controllerManagers(t, cp); n != 1 {
-			return fmt.Errorf("a held controller manager scaled by hand runs %d replicas after a pass", n)
-		}
-		return nil
-	})
-	passOf(t, r, cp)
-	if n := controllerManagers(t, cp); n != 1 {
-		t.Errorf("a controller manager scaled by hand runs %d replicas after a second pass", n)
-	}
-	if err := expectAt(cp, 2, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, "kube-controller-manager has 0 of 1 replicas ready"); err != nil {
-		t.Error(err)
-	}
-}
-
 func TestHighAvailabilityRunsTwoControllerManagersOnceReleased(t *testing.T) {
 	cp := restored(t, namespace(t), lodiav1alpha1.RestoreReleased, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Zone"}

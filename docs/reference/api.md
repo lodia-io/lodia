@@ -834,7 +834,7 @@ SnapshotLocation is where snapshots are: a store, a bucket in it and a prefix in
 | `endpoint` | string | endpoint of an S3-compatible store; absent for the provider's own. |
 | `bucket` **required** | string | The bucket in the store. |
 | `prefix` **required** | string | The prefix in the bucket. |
-| `datastoreClassName` | string | The DatastoreClass whose store and credentials the snapshots were written with, as the Etcd records it; absent when the Etcd's record is not one status.datastore.classRef takes. |
+| `datastoreClassName` | string | The DatastoreClass whose store and credentials the snapshots were written with, as the Etcd records it. |
 
 ### StoreProvider
 
@@ -1135,7 +1135,7 @@ BackupSnapshotLocation is where a Backup's copy is.
 | `endpoint` | string | endpoint of an S3-compatible store; absent for the provider's own. |
 | `bucket` **required** | string | The bucket in the store. |
 | `prefix` **required** | string | The prefix in the bucket. |
-| `datastoreClassName` | string | The DatastoreClass whose store and credentials the snapshots were written with, as the Etcd records it; absent when the Etcd's record is not one status.datastore.classRef takes. |
+| `datastoreClassName` | string | The DatastoreClass whose store and credentials the snapshots were written with, as the Etcd records it. |
 | `fromSecret` | [StoreSecretFields](#storesecretfields) | The part of the store that the provider reads from the credentials Secret. |
 
 ### StoreSecretFields

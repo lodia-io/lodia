@@ -10,13 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	clientv3 "go.etcd.io/etcd/client/v3"
 	corev1 "k8s.io/api/core/v1"
@@ -153,7 +151,7 @@ func rolloutOf(etcd *etcddruid.Store, rollout *etcddruid.Rollout) *Rollout {
 func (l *Look) Rollout() *Rollout { return rolloutOf(l.etcd, l.rollout) }
 
 // Look goes by the cache, and asks the API server where that shows no Etcd of cp's.
-// One that lost its label is outside the cache, and still runs, and so is every claim.
+// The cache can lack one that a former leader has just created, and holds no claim.
 func (r *Part) Look(ctx context.Context, cp *lodiav1alpha1.ControlPlane, memory *Memory) (*Look, error) {
 	look, err := r.look(ctx, r.Client, cp, memory)
 	if err == nil && look.etcd == nil && look.foreign == nil {
@@ -431,9 +429,7 @@ func (r *Part) readInputs(ctx context.Context, p *pass) error {
 	if p.certificates != nil {
 		p.generation = p.certificates.EtcdGeneration
 	}
-	if named, ok := r.Druid.NamedGeneration(cp.Name, current); ok && named > p.generation {
-		p.generation = named
-	}
+	p.generation = max(p.generation, r.Druid.NamedGeneration(cp.Name, current))
 	if p.generation == 0 {
 		p.waits(lodiav1alpha1.ReasonWaitingForCertificates, "waiting for etcd's certificates; see CertificatesReady", 0)
 		return nil
@@ -459,7 +455,7 @@ func (r *Part) holdClass(ctx context.Context, p *pass) error {
 	waits := p.current != nil && generationOf(class) != grantedClass(p.cp)
 	if waits {
 		p.keep = true
-		if recorded, _ := p.current.RecordedClass(); recorded.DatastoreClassGeneration != generationOf(class) {
+		if recorded := p.current.RecordedClass(); recorded.DatastoreClassGeneration != generationOf(class) {
 			generation := strconv.FormatInt(class.Generation, 10)
 			if recorded.UID != class.UID {
 				generation += " of UID " + string(class.UID)
@@ -562,14 +558,14 @@ func (r *Part) render(p *pass) (*etcddruid.Store, string) {
 }
 
 func (r *Part) applyEtcd(ctx context.Context, p *pass) error {
-	applied, err := r.object(p, p.rendered)
+	applied, err := object(p, p.rendered)
 	if err != nil {
 		return err
 	}
 	applied.Always = true
 	if p.copied {
 		granted, _ := r.render(p)
-		grant, err := r.object(p, granted)
+		grant, err := object(p, granted)
 		if err != nil {
 			return err
 		}
@@ -620,45 +616,25 @@ func (r *Part) applyEtcd(ctx context.Context, p *pass) error {
 }
 
 // object is an Etcd with the words for its refusal.
-func (r *Part) object(p *pass, etcd *etcddruid.Store) (objectwrite.Object, error) {
+func object(p *pass, etcd *etcddruid.Store) (objectwrite.Object, error) {
 	content, err := etcd.Content()
-	return objectwrite.Object{
-		Render: content, Condition: lodiav1alpha1.ConditionDatastoreReady, Named: sent(p, etcd),
-		Explain: func(ctx context.Context, refused error) (string, error) { return r.whyRefused(ctx, etcd, refused) },
-	}, err
+	return objectwrite.Object{Render: content, Condition: lodiav1alpha1.ConditionDatastoreReady, Named: sent(p, etcd)}, err
 }
 
 func sent(p *pass, rendered *etcddruid.Store) string {
 	if p.copied && rendered == p.rendered {
 		return fmt.Sprintf("Etcd %s on certificate generation %d, the rest of its spec as stored", rendered.Name(), p.generation)
 	}
-	class, _ := rendered.Class()
-	return fmt.Sprintf("Etcd %s on certificate generation %d with the fields of DatastoreClass %s generation %s", rendered.Name(), p.generation, class, rendered.ClassGeneration())
-}
-
-func (r *Part) whyRefused(ctx context.Context, rendered *etcddruid.Store, refused error) (string, error) {
-	held, explained, err := r.Druid.HeldEmpty(ctx, r.Reader, rendered, refused)
-	var why string
-	if len(held) > 0 {
-		why = "the apply empties " + strings.Join(held, ", and ") + "; the Etcd's schema takes no empty one"
-	}
-	switch {
-	case len(held) == 0:
-		why = apistatus.Why(refused)
-	case !explained:
-		why += "; its whole answer: " + apistatus.Why(refused)
-	}
-	return why, err
+	return fmt.Sprintf("Etcd %s on certificate generation %d with the fields of DatastoreClass %s generation %s", rendered.Name(), p.generation, rendered.Class(), rendered.ClassGeneration())
 }
 
 // className is the class that the Etcd records, or else this ControlPlane's claims, so that an Etcd created again over them keeps it.
 func className(cp *lodiav1alpha1.ControlPlane, current *etcddruid.Store, claims []corev1.PersistentVolumeClaim) (string, bool) {
 	if current != nil {
-		if recorded, ok := current.Class(); ok {
-			return recorded, false
-		}
-	} else if i := slices.IndexFunc(claims, func(claim corev1.PersistentVolumeClaim) bool {
-		return claim.Labels[lodiav1alpha1.ControlPlaneUIDLabel] == string(cp.UID) && claim.Annotations[lodiav1alpha1.DatastoreClassAnnotation] != ""
+		return current.Class(), false
+	}
+	if i := slices.IndexFunc(claims, func(claim corev1.PersistentVolumeClaim) bool {
+		return claim.Labels[lodiav1alpha1.ControlPlaneUIDLabel] == string(cp.UID)
 	}); i >= 0 {
 		return claims[i].Annotations[lodiav1alpha1.DatastoreClassAnnotation], true
 	}
@@ -774,8 +750,7 @@ func (r *Part) labelMembersClaims(ctx context.Context, p *pass) error {
 	if version != "" && version == p.memory.labelledAt {
 		return nil
 	}
-	class, _ := p.etcd.Class()
-	labelled, err := r.labelClaims(ctx, p.cp, class)
+	labelled, err := r.labelClaims(ctx, p.cp, p.etcd.Class())
 	if err != nil {
 		return err
 	}
@@ -1011,54 +986,15 @@ func datastoreStatus(cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, roll
 	status := lodiav1alpha1.DatastoreStatus{ClassRef: cp.Status.Datastore.ClassRef, RolloutCount: rolloutOf(etcd, rollout).Count}
 	// A first class, or one of another name, is on record before the etcd has rolled out.
 	// The edits of a class are found by this record, and none would be granted otherwise, not even one that lets the etcd roll.
-	class := ptr.Deref(etcd.ClassStatus(), lodiav1alpha1.DatastoreClassStatus{})
-	if etcd.RolledOut(rollout) || class != (lodiav1alpha1.DatastoreClassStatus{}) && status.ClassRef.Name != class.Name {
+	class := etcd.RecordedClass()
+	if etcd.RolledOut(rollout) || status.ClassRef.Name != class.Name {
 		status.ClassRef = class
 	}
 	return status
 }
 
 func snapshotsStatus(etcd *etcddruid.Store) lodiav1alpha1.SnapshotLocation {
-	if location, _ := snapshots(etcd); location != nil {
-		return *location
-	}
-	return lodiav1alpha1.SnapshotLocation{}
-}
-
-func snapshots(etcd *etcddruid.Store) (*lodiav1alpha1.SnapshotLocation, string) {
-	location := etcd.Snapshots()
-	if location == nil {
-		return nil, ""
-	}
-	if why := unrecordable(*location); why != "" {
-		return nil, fmt.Sprintf("Etcd %s names a backup store that status.snapshots cannot hold, and it is left out: %s", etcd.Name(), why)
-	}
-	return location, ""
-}
-
-// undeletable is what the class's rule refuses in a prefix, too.
-// Lodia deletes nothing under one with such a character (objectstore.CleanPrefix), so the snapshots there would outlive their ControlPlane.
-var undeletable = regexp.MustCompile(`[\p{Cc}\x{FFFE}\x{FFFF}]`)
-
-// unrecordable says why a status cannot hold location, as an edit of the Etcd by hand can bring it.
-func unrecordable(location lodiav1alpha1.SnapshotLocation) string {
-	var why []string
-	if !slices.Contains([]lodiav1alpha1.StoreProvider{"S3", "GCS", "ABS", "Swift"}, location.Provider) {
-		why = append(why, "its provider is none of S3, GCS, ABS and Swift")
-	}
-	if n := utf8.RuneCountInString(location.Bucket); n < 1 || n > 63 {
-		why = append(why, "its bucket is not 1 to 63 characters long")
-	}
-	if n := utf8.RuneCountInString(location.Prefix); n < 1 || n > 512 {
-		why = append(why, "its prefix is not 1 to 512 characters long")
-	}
-	if undeletable.MatchString(location.Prefix) {
-		why = append(why, "its prefix holds a control character, U+FFFE or U+FFFF")
-	}
-	if utf8.RuneCountInString(location.Endpoint) > 512 {
-		why = append(why, "its endpoint is longer than 512 characters")
-	}
-	return strings.Join(why, ", ")
+	return ptr.Deref(etcd.Snapshots(), lodiav1alpha1.SnapshotLocation{})
 }
 
 func notReady(reason, message string) metav1.Condition {

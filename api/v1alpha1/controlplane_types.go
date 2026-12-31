@@ -1140,7 +1140,7 @@ type SnapshotLocation struct {
 	// +kubebuilder:validation:MaxLength=512
 	Prefix string `json:"prefix,omitempty"`
 
-	// datastoreClassName is the DatastoreClass whose store and credentials the snapshots were written with, as the Etcd records it; absent when the Etcd's record is not one status.datastore.classRef takes.
+	// datastoreClassName is the DatastoreClass whose store and credentials the snapshots were written with, as the Etcd records it.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253

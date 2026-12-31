@@ -169,7 +169,6 @@ A `Backup` being deleted with its copy has `CopyDeleted`; where the copy stays, 
 | `BackupSucceeded` | Snapshots arrive, and with [trial restores](../concepts/rehearsed-restores.md) on, the last worked. |
 | `SnapshotsPending`, `Rehearsing` | Nothing is saved, or tried, yet. |
 | `BackupFailed`, `RehearsalFailed` | Snapshots stopped arriving, or do not restore: [what to do](../operate/alerts.md#lodiabackupnotready). |
-| `StoreUnsupported` | Someone changed the `Etcd`'s bucket by hand: undo that. |
 
 ## Progressing
 
