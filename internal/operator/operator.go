@@ -357,11 +357,11 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 		{&c.rehearsal.Record, &c.rehearsal.Client, &c.rehearsal.Reader},
 		{&c.backupRehearsal.Record, &c.backupRehearsal.Client, &c.backupRehearsal.Reader},
 		{&c.encryption.Record, &c.encryption.Client, &c.encryption.Reader},
+		{&c.space.Record, &c.space.Client, &c.space.Reader},
 	} {
 		*each.record, *each.client, *each.reader = recorded()
 	}
 	c.sampler.Record, _, _ = recorded()
-	c.space.Record, c.space.Client, _ = recorded()
 	c.sources = &Sources{Cache: seen, Health: c.health, Nodes: c.nodes, Etcd: c.sampler, Druid: druid}
 	return c, nil
 }

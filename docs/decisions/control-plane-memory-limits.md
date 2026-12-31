@@ -5,7 +5,7 @@ Decided 2026-12-02.
 ## Decision
 
 - **The operator's configuration holds requests and a memory limit for each container,** etcd and its sidecar included (`defaults.resources`), but for `install`, whose figures [are fixed](../reference/configuration.md#memory-and-cpu).
-- **Each Go container but etcd's sidecar runs with `GOMEMLIMIT` at nine tenths of its limit.**
+- **Each Go container but etcd's sidecar runs with `GOMEMLIMIT` at nine tenths of its limit, and one that runs etcd at three quarters.**
   `GOGC` stays at Go's default, 100.
 - **A `ControlPlane` and a `DatastoreClass` override by resource name, always a request with its limit.**
   A name that they set replaces both of the default's, and a name that they leave out keeps both.
@@ -18,6 +18,8 @@ Decided 2026-12-02.
   With one, the container that grew is killed, and its status says so.
 - Under a limit that Go does not know, it collects at its usual pace and is killed before it tries harder.
   Go's guide advises to leave 5 to 10% of headroom ([gc-guide](https://github.com/golang/website/blob/e233612806dfe73ea942880ee3b985457618aa10/_content/doc/gc-guide.html#L839-L850)).
+- etcd [maps its file](https://github.com/etcd-io/bbolt/blob/v1.3.12/bolt_unix.go#L52-L58) into memory, which counts towards the limit and which Go does not see.
+  With nine tenths for Go a defragmentation of large objects [kills the member](free-a-full-etcd.md).
 - Merged apart, an override's request could exceed a default limit, which the schema cannot see.
   The `ControlPlane` would be admitted and its pods refused.
 - Go lowers `GOMAXPROCS` to a CPU limit ([debug.go](https://github.com/golang/go/blob/go1.27.4/src/runtime/debug.go#L58-L64)).

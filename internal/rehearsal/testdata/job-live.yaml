@@ -61,7 +61,7 @@ spec:
         - --key=/etc/lodia/etcd-client/tls.key
         env:
         - name: GOMEMLIMIT
-          value: "7730941131"
+          value: "6442450944"
         - name: JOB_UID
           valueFrom:
             fieldRef:
@@ -141,7 +141,7 @@ spec:
         - name: GOOGLE_APPLICATION_CREDENTIALS
           value: /var/.gcp/serviceaccount.json
         - name: GOMEMLIMIT
-          value: "7730941131"
+          value: "6442450944"
         image: europe-docker.pkg.dev/gardener-project/releases/gardener/etcdbrctl:v0.46.0
         name: fetch
         resources:

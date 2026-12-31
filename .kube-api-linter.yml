@@ -39,7 +39,7 @@ linters:
         text: "^(requiredfields|optionalfields):"
         linters:
           - kubeapilinter
-      # The linter takes resource.Quantity's zero value as valid and reads no CEL, so it misses the class's rule that refuses a size below twice the quota, a zero size among them (https://github.com/kubernetes-sigs/kube-api-linter/issues/138).
+      # The linter takes resource.Quantity's zero value as valid and reads no CEL, so it misses the class's rule that refuses a size below four times the quota, a zero size among them (https://github.com/kubernetes-sigs/kube-api-linter/issues/138).
       - path: datastore_types\.go
         text: "^requiredfields: field (DatastoreClass\\.Spec|DatastoreClassSpec\\.Storage|EtcdStorage\\.Size) "
         linters:

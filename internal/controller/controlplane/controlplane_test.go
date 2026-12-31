@@ -215,7 +215,7 @@ func TestANewTenantPausedOrDeletedSinceItsReadGetsNoFinalizerAndThePassGoesByTha
 func TestThePassThatFindsTheFirstReadyMemberWritesTheDeployments(t *testing.T) {
 	class := &lodiav1alpha1.DatastoreClass{
 		ObjectMeta: metav1.ObjectMeta{Name: "builder-first-member"},
-		Spec:       lodiav1alpha1.DatastoreClassSpec{Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("8Gi")}},
+		Spec:       lodiav1alpha1.DatastoreClassSpec{Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("16Gi")}},
 	}
 	if err := k8s.Create(t.Context(), class); err != nil {
 		t.Fatal(err)
@@ -893,7 +893,7 @@ func onStoreOf(t *testing.T, credentials *corev1.Secret) (*lodiav1alpha1.Control
 	class := &lodiav1alpha1.DatastoreClass{
 		ObjectMeta: metav1.ObjectMeta{Name: credentials.Name},
 		Spec: lodiav1alpha1.DatastoreClassSpec{
-			Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("8Gi")},
+			Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("16Gi")},
 			Backup: lodiav1alpha1.EtcdBackup{Store: lodiav1alpha1.BackupStore{
 				Provider: "S3", Bucket: "lodia-backups", SecretRef: lodiav1alpha1.SecretReference{Name: credentials.Name, Namespace: credentials.Namespace},
 			}},

@@ -247,6 +247,11 @@ func everReady(etcd *druidv1alpha1.Etcd, sts *appsv1.StatefulSet) bool {
 	return formed(etcd) || readyMembers(etcd, sts) > 0
 }
 
+// sigkill is how etcd ends where memory killed it. In a pod that stays little else does: its container has no liveness probe
+// (etcd-druid@v0.40.1 internal/component/statefulset/builder.go#L383), and a sandbox that ends is rare.
+// The reason OOMKilled does not always stand beside it (containerd@v2.4.4 internal/cri/server/events.go#L194-L234).
+const sigkill = 137
+
 // members reads live, since the cache does not hold them: reader must not be it.
 func members(ctx context.Context, reader client.Reader, etcd *druidv1alpha1.Etcd) ([]corev1.Pod, error) {
 	pods := &corev1.PodList{}
@@ -275,6 +280,30 @@ func (e *Engine) Unstarted(ctx context.Context, reader client.Reader, s *Store, 
 		}
 	}
 	return "", nil
+}
+
+// EtcdMemory is the least memory limit of the members' etcd containers, zero without one, and whether memory killed one of them since.
+// Of the ends of a container its pod keeps the last alone
+// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/kubelet_pods.go#L2920-L2973).
+func (e *Engine) EtcdMemory(ctx context.Context, reader client.Reader, s *Store, since time.Time) (limit int64, killed bool, err error) {
+	pods, err := members(ctx, reader, s.etcd)
+	if err != nil {
+		return 0, false, err
+	}
+	for i := range pods {
+		if etcd := container(pods[i].Spec.Containers, etcdContainer); etcd != nil {
+			if own := etcd.Resources.Limits.Memory().Value(); own > 0 && (limit == 0 || own < limit) {
+				limit = own
+			}
+		}
+		for _, status := range pods[i].Status.ContainerStatuses {
+			for _, state := range []corev1.ContainerState{status.State, status.LastTerminationState} {
+				end := state.Terminated
+				killed = killed || status.Name == etcdContainer && end != nil && end.ExitCode == sigkill && !end.FinishedAt.Time.Before(since)
+			}
+		}
+	}
+	return limit, killed, nil
 }
 
 // Readiness ends with what Unstarted found, where it counts too few members.

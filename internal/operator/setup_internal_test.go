@@ -445,9 +445,7 @@ func TestEachControllerPutsWhatItWritesAndReadsLiveOnARecordOfItsOwn(t *testing.
 				"Health":                     {c.health.Record, c.health.Client, c.health.Reader},
 				"Health's nodes":             {c.nodes.Record, c.nodes.Client, c.nodes.Reader},
 				"the encryption keys":        {c.encryption.Record, c.encryption.Client, c.encryption.Reader},
-			}
-			if through == "client" {
-				controllers["the recovery of an etcd"] = controller{record: c.space.Record, client: c.space.Client}
+				"the recovery of an etcd":    {c.space.Record, c.space.Client, c.space.Reader},
 			}
 			waits := map[string]bool{}
 			passes := map[string]context.Context{}
