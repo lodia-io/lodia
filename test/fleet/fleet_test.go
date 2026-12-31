@@ -127,14 +127,33 @@ func TestFleet(t *testing.T) {
 	f.write()
 }
 
-func TestEveryConnectionToATenantGoesThroughTheDial(t *testing.T) {
+func TestASmallFleetComesToRest(t *testing.T) {
+	const size = 40
 	dir := t.TempDir()
 	f := startFleet(t, dir)
 	f.op = startOperator(t, dir, f.cfg, f.settings)
-	f.createOnly(1, 2)
+	f.createOnly(1, size)
 	f.waitFor("every ControlPlane Ready, its nodes counted", time.Now(), 2*time.Minute, func(cp *lodiav1alpha1.ControlPlane) bool {
 		return readyAt(cp) && cp.Status.Nodes != (lodiav1alpha1.NodesStatus{}) && ptr.Deref(cp.Status.Nodes.Total, 0) == nodesPerTenant
 	})
+	var passes map[string]float64
+	for range 8 {
+		before, _ := f.settle(time.Minute)
+		time.Sleep(10 * time.Second)
+		after, _ := f.settle(time.Minute)
+		if passes = only(diff(before, after).reconciles); len(passes) == 0 {
+			break
+		}
+	}
+	if len(passes) > 0 {
+		t.Errorf("%d tenants at rest still have passes: %s; have the stand-ins answer what the reconciler waits for, or name it in periodic if it comes back by design", size, counts(passes, 0))
+	}
+	for _, cp := range f.list() {
+		if keys := cp.Status.Encryption; keys.Complete == "" || keys.WaitsFor != "" {
+			t.Errorf("the encryption keys of %s are not followed: %+v", cp.Namespace, keys)
+		}
+	}
+	f.write()
 }
 
 func startFleet(t *testing.T, dir string) *fleet {
