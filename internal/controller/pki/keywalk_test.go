@@ -419,6 +419,7 @@ func (w *keyWalker) rest(s keyWalk) string {
 }
 
 func TestNoOrderOfEventsHasATokenRefusedOrAnOldKeyTrustedAgain(t *testing.T) {
+	t.Parallel()
 	w := newKeyWalker(t)
 	for _, c := range []struct {
 		name, kinds string

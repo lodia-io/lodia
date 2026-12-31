@@ -708,6 +708,7 @@ func (w *walkCertificates) rest(s clientWalk, blind bool) string {
 }
 
 func TestNoOrderOfEventsHasTheClientCAOrItsSignerRefuseWhoIsToBeLetIn(t *testing.T) {
+	t.Parallel()
 	w := newWalkCertificates(t)
 	for _, c := range []struct {
 		name, asked, kinds string

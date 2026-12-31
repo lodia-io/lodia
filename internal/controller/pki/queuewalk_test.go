@@ -535,6 +535,7 @@ func (s queueWalk) events(kinds string) []queueStep {
 }
 
 func TestEveryObjectEndsInWhateverOrderTheyComeAndTheirRecordIsLost(t *testing.T) {
+	t.Parallel()
 	w := newQueueWalker(t)
 	for _, c := range []struct {
 		name, kinds string
@@ -569,6 +570,7 @@ func TestEveryObjectEndsInWhateverOrderTheyComeAndTheirRecordIsLost(t *testing.T
 }
 
 func TestEveryObjectOfTheThreeInternalCAsEndsInWhateverOrderTheyComeAndTheirRecordsAreLost(t *testing.T) {
+	t.Parallel()
 	w := &internalQueueWalker{queueWalker: newQueueWalker(t), runs: map[internalPass][]internalOutcome{}}
 	for _, c := range []struct {
 		name, kinds string

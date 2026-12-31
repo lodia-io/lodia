@@ -392,6 +392,7 @@ func (w *clusterWalker) rest(s clusterWalk) string {
 }
 
 func TestNoOrderOfEventsHasANodeRefuseTheClusterCAUnlessItsOwnerWasTold(t *testing.T) {
+	t.Parallel()
 	w := newClusterWalker(t)
 	for _, c := range []struct {
 		name, kinds string

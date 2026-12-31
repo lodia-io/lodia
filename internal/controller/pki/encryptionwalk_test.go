@@ -658,6 +658,7 @@ func begun(e walkedEncryption, value int8, events int8) encryptionWalk {
 }
 
 func TestNoOrderOfEventsLosesASecretOrLeavesOneOnAnOldKey(t *testing.T) {
+	t.Parallel()
 	w := newEncryptionWalker(t)
 	for _, c := range []struct {
 		name, kinds string

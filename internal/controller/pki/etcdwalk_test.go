@@ -529,6 +529,7 @@ func (w *etcdWalker) rest(s etcdWalk) string {
 }
 
 func TestNoOrderOfEventsHasEtcdRefuseAMemberAnAPIServerOrLodia(t *testing.T) {
+	t.Parallel()
 	w := newEtcdWalker(t)
 	for _, c := range []struct {
 		name, kinds    string
