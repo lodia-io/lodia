@@ -44,8 +44,7 @@ These cannot change later:
 - the kind of [endpoint](../install/endpoints.md), and its names;
 - everything in `networking`: the address ranges for Services and pods, and `clusterDomain`;
 - `datastoreClassName`;
-- `apiServer.certSANs`, other names under which people reach the API;
-- `apiServer.encryption.provider`, which is `secretbox` by default.
+- `apiServer.certSANs`, other names under which people reach the API.
 
 Keep the ranges apart from each other and from your nodes' network.
 Every node takes a /24 of the pods' range, so a /16 is enough for 256 nodes.

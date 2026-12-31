@@ -17,9 +17,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
-	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -457,16 +456,20 @@ func wayBack(cp *lodiav1alpha1.ControlPlane) string {
 
 func putBack(t *testing.T, cp *lodiav1alpha1.ControlPlane, s *corev1.Secret) {
 	t.Helper()
-	labels := maps.Clone(s.Labels)
-	if labels == nil {
-		labels = map[string]string{}
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: s.Name, Namespace: cp.Namespace, Labels: maps.Clone(s.Labels), Annotations: s.Annotations,
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: "ControlPlane", Name: cp.Name, UID: cp.UID, Controller: new(true)}},
+		},
+		Type: s.Type,
+		Data: s.Data,
 	}
-	labels[lodiav1alpha1.ControlPlaneLabel] = cp.Name
-	annotations := maps.Clone(s.Annotations)
-	delete(annotations, corev1.LastAppliedConfigAnnotation)
-	secret := corev1ac.Secret(s.Name, cp.Namespace).WithLabels(labels).WithAnnotations(annotations).WithType(s.Type).WithData(s.Data).
-		WithOwnerReferences(metav1ac.OwnerReference().WithAPIVersion(lodiav1alpha1.GroupVersion.String()).WithKind("ControlPlane").WithName(cp.Name).WithUID(cp.UID).WithController(true))
-	if err := k8s.Apply(t.Context(), secret, client.FieldOwner("test/person"), client.ForceOwnership); err != nil {
+	metav1.SetMetaDataLabel(&secret.ObjectMeta, lodiav1alpha1.ControlPlaneLabel, cp.Name)
+	err := k8s.Update(t.Context(), secret, client.FieldOwner("test/person"))
+	if apierrors.IsNotFound(err) {
+		err = k8s.Create(t.Context(), secret, client.FieldOwner("test/person"))
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 }

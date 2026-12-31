@@ -758,7 +758,7 @@ func formedControlPlane(t *testing.T, ns, name string) *lodiav1alpha1.ControlPla
 	return getControlPlane(t, ns, name)
 }
 
-func runSampler(t *testing.T, ns string, dial func(context.Context, *etcddruid.Store) (*clientv3.Client, error)) *datastore.SampleReconciler {
+func runIn(t *testing.T, ns string, setup func(ctrl.Manager) error) {
 	t.Helper()
 	options, err := operator.Cache(false, operator.DiscoveryConfig{})
 	if err != nil {
@@ -774,8 +774,7 @@ func runSampler(t *testing.T, ns string, dial func(context.Context, *etcddruid.S
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &datastore.SampleReconciler{Druid: newDruid(), Cache: mgr.GetCache(), EtcdClient: dial, Clock: clock.RealClock{}, Latches: datastore.NewLatches()}
-	if err := r.SetupWithManager(mgr, 1); err != nil {
+	if err := setup(mgr); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -786,6 +785,15 @@ func runSampler(t *testing.T, ns string, dial func(context.Context, *etcddruid.S
 		if err := <-stopped; err != nil {
 			t.Error(err)
 		}
+	})
+}
+
+func runSampler(t *testing.T, ns string, dial func(context.Context, *etcddruid.Store) (*clientv3.Client, error)) *datastore.SampleReconciler {
+	t.Helper()
+	var r *datastore.SampleReconciler
+	runIn(t, ns, func(mgr ctrl.Manager) error {
+		r = &datastore.SampleReconciler{Druid: newDruid(), Cache: mgr.GetCache(), EtcdClient: dial, Clock: clock.RealClock{}, Latches: datastore.NewLatches()}
+		return r.SetupWithManager(mgr, 1)
 	})
 	return r
 }

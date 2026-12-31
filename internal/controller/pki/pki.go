@@ -78,6 +78,9 @@ func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.Crede
 	if t.keyQueue, err = r.readQueue(ctx, t, readKeys(t.existing[t.secret(lodiav1alpha1.ServiceAccountKeysSecret)]).record, lodiav1alpha1.RotationCredentialServiceAccountKey, objects); err != nil {
 		return nil, err
 	}
+	if t.encryptionQueue, err = r.readQueue(ctx, t, readEncryption(t.existing[t.secret(lodiav1alpha1.EncryptionConfigSecret)]).record, lodiav1alpha1.RotationCredentialEncryptionKey, objects); err != nil {
+		return nil, err
+	}
 	if err := r.backupKeys(ctx, t); err != nil {
 		return nil, err
 	}
@@ -90,7 +93,7 @@ func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.Crede
 	}
 	answer := t.answer(t.certificatesReady())
 	answer.notAfter = t.notAfter()
-	return answer, errors.Join(t.writeErr, r.reportQueue(ctx, t, &t.clusterQueue, r.clusterStands(t)), r.reportQueue(ctx, t, &t.internalQueue, r.internalStands(t, r.internalStates(t))), r.reportQueue(ctx, t, &t.clientQueue, r.clientStands(t)), r.reportQueue(ctx, t, &t.requestQueue, r.requestStands(t)), r.reportQueue(ctx, t, &t.keyQueue, r.keyStands(t)))
+	return answer, errors.Join(t.writeErr, r.reportQueue(ctx, t, &t.clusterQueue, r.clusterStands(t)), r.reportQueue(ctx, t, &t.internalQueue, r.internalStands(t, r.internalStates(t))), r.reportQueue(ctx, t, &t.clientQueue, r.clientStands(t)), r.reportQueue(ctx, t, &t.requestQueue, r.requestStands(t)), r.reportQueue(ctx, t, &t.keyQueue, r.keyStands(t)), r.reportQueue(ctx, t, &t.encryptionQueue, t.encryptionStands()))
 }
 
 // Wait tells the rotations of a ControlPlane that is paused or being deleted, for which there is no answer.
@@ -138,12 +141,18 @@ func (t *tenant) missingCAMessage() string {
 }
 
 func (t *tenant) unreadableMessage() string {
+	if len(t.unreadable) == 0 {
+		return t.keyLacked()
+	}
 	message := "missing or unreadable: " + strings.Join(t.unreadable, ", ")
 	if name := t.secret(lodiav1alpha1.EncryptionConfigSecret); slices.Contains(t.unreadable, name) {
 		message += "; restore " + name + ": Lodia makes no other key in its place"
 	}
 	if name := t.secret(lodiav1alpha1.ServiceAccountKeysSecret); slices.Contains(t.unreadable, name) {
 		message += "; put the newest copy of " + name + " back, or create a CredentialRotation of the ServiceAccount key, which refuses every token of the old one at once, see " + lostKeys
+	}
+	if t.lackedKey != "" {
+		message += "; " + t.keyLacked()
 	}
 	return message
 }
@@ -159,14 +168,14 @@ func (t *tenant) certificatesReady() metav1.Condition {
 	switch {
 	case len(t.missingCAs) > 0 || t.signerWithoutBundle:
 		c.Reason, c.Message = lodiav1alpha1.ReasonCAMissing, t.missingCAMessage()
-		if len(t.unreadable) > 0 {
+		if len(t.unreadable) > 0 || t.lackedKey != "" {
 			c.Message += "; " + t.unreadableMessage()
 		}
 		// The page that the message of the cluster CA links has it.
 		if !slices.Contains(t.missingCAs, clusterCA) {
 			c.Message += t.putBack()
 		}
-	case len(t.unreadable) > 0:
+	case len(t.unreadable) > 0 || t.lackedKey != "":
 		c.Reason, c.Message = lodiav1alpha1.ReasonSecretUnreadable, t.unreadableMessage()+t.putBack()
 	case len(t.pending) > 0 || t.signerLost || t.etcdPairAwaited:
 		var issuing []string

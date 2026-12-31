@@ -1332,48 +1332,6 @@ func TestExtraArgsRefuseBindAddressInEverySpellingAndMode(t *testing.T) {
 	}
 }
 
-func TestTheEncryptionProviderCannotChange(t *testing.T) {
-	needsEnvtest(t)
-	ensureNamespaces(t, "team-a")
-	const immutable = "apiServer.encryption.provider is immutable; without one it is secretbox"
-	encryption := func(provider string) map[string]any {
-		if provider == "" {
-			return map[string]any{"encryption": map[string]any{}}
-		}
-		return map[string]any{"encryption": map[string]any{"provider": provider}}
-	}
-	for i, c := range []struct {
-		name     string
-		from, to map[string]any
-		want     string
-	}{
-		{"absent, then secretbox", nil, encryption("secretbox"), ""},
-		{"absent, then an empty encryption", nil, encryption(""), ""},
-		{"absent, then aescbc", nil, encryption("aescbc"), immutable},
-		{"absent, then identity", nil, encryption("identity"), immutable},
-		{"aescbc, then encryption removed", encryption("aescbc"), map[string]any{}, immutable},
-		{"aescbc, then apiServer removed", encryption("aescbc"), nil, immutable},
-		{"aescbc, then an empty encryption", encryption("aescbc"), encryption(""), immutable},
-		{"aescbc kept beside another change", encryption("aescbc"), map[string]any{"replicas": int64(2), "encryption": map[string]any{"provider": "aescbc"}}, ""},
-		{"secretbox, then encryption removed", encryption("secretbox"), map[string]any{}, ""},
-		{"identity, then secretbox", encryption("identity"), encryption("secretbox"), immutable},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			obj := example(t, "controlplane-single.yaml", fmt.Sprintf("encryption-%d", i))
-			if c.from != nil {
-				set(t, obj, c.from, "spec", "apiServer")
-			}
-			update(t, obj, func(t *testing.T, o *unstructured.Unstructured) {
-				if c.to == nil {
-					unstructured.RemoveNestedField(o.Object, "spec", "apiServer")
-					return
-				}
-				set(t, o, c.to, "spec", "apiServer")
-			}, c.want)
-		})
-	}
-}
-
 func TestControlPlaneNames(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
@@ -1398,6 +1356,9 @@ func TestControlPlaneTransitions(t *testing.T) {
 		want   string
 	}{
 		{"patch down", func(t *testing.T, o *unstructured.Unstructured) { set(t, o, "v1.37.0", "spec", "version") }, ""},
+		{"another encryption provider", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "identity", "spec", "apiServer", "encryption", "provider")
+		}, ""},
 		{"minor up", func(t *testing.T, o *unstructured.Unstructured) { set(t, o, "v1.38.0", "spec", "version") }, ""},
 		{"networking changed", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, []any{"10.100.0.0/16"}, "spec", "networking", "podCIDRs")

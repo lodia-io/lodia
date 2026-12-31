@@ -53,6 +53,11 @@ func serviceAccountKey(t *testing.T, o *unstructured.Unstructured) {
 	set(t, o, "ServiceAccountKey", "spec", "credential")
 }
 
+func encryptionKey(t *testing.T, o *unstructured.Unstructured) {
+	requestCA(3600)(t, o)
+	set(t, o, "EncryptionKey", "spec", "credential")
+}
+
 func clusterCA(t *testing.T, o *unstructured.Unstructured) {
 	set(t, o, "ClusterCA", "spec", "credential")
 	noGrace(t, o)
@@ -73,7 +78,7 @@ func TestCredentialRotationValidation(t *testing.T) {
 	ensureNamespaces(t, "team-a")
 	const (
 		requestKubelet = "kubeletCertificates is set only with ClientCA"
-		keepGrace      = "gracePeriodSeconds is set only with ClusterCA, KubeconfigRequestCA or ServiceAccountKey, or with ClientCA and kubeletCertificates Revoke"
+		keepGrace      = "gracePeriodSeconds is set only with ClusterCA, KubeconfigRequestCA, ServiceAccountKey or EncryptionKey, or with ClientCA and kubeletCertificates Revoke"
 	)
 	cases := []struct {
 		name   string
@@ -134,6 +139,11 @@ func TestCredentialRotationValidation(t *testing.T) {
 		{"the ServiceAccount key with a grace", serviceAccountKey, ""},
 		{"the ServiceAccount key with kubeletCertificates", func(t *testing.T, o *unstructured.Unstructured) {
 			serviceAccountKey(t, o)
+			set(t, o, "Keep", "spec", "kubeletCertificates")
+		}, requestKubelet},
+		{"the encryption key with a grace", encryptionKey, ""},
+		{"the encryption key with kubeletCertificates", func(t *testing.T, o *unstructured.Unstructured) {
+			encryptionKey(t, o)
 			set(t, o, "Keep", "spec", "kubeletCertificates")
 		}, requestKubelet},
 		{"a credential in lower case", func(t *testing.T, o *unstructured.Unstructured) {

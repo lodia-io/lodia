@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net"
 	"net/url"
 	"slices"
 	"strconv"
@@ -28,7 +27,6 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/jsonscan"
-	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/tenantclient"
 )
 
@@ -186,25 +184,12 @@ func (r *RehearsalReconciler) sweepOf(ctx context.Context, cp *lodiav1alpha1.Con
 	if s != nil {
 		return s, nil
 	}
-	kubeconfig, err := r.kubeconfig(ctx, cp)
+	kubeconfig, err := tenantclient.Kubeconfig(ctx, r.Secrets, r.Reader, cp)
 	if err != nil {
 		return nil, err
 	}
 	opts := tenantclient.Options{Connections: 1, Timeout: r.Timeout, Dial: r.Dial}
-	cfg, err := tenantclient.Config(kubeconfig)
-	if err != nil {
-		return nil, err
-	}
-	server, err := url.Parse(cfg.Host)
-	if err != nil {
-		return nil, err
-	}
-	// The copy shows the API server's certificate, at an address of its own.
-	if cfg.ServerName == "" {
-		cfg.ServerName = server.Hostname()
-	}
-	cfg.Host = "https://" + net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(kubernetesPort))
-	copyClient, err := tenantclient.New(cfg, opts)
+	copyClient, err := tenantclient.NewForPod(kubeconfig, pod, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -242,24 +227,6 @@ func (r *RehearsalReconciler) endSweeps(cp, keep types.UID) {
 			delete(r.sweeps, uid)
 		}
 	}
-}
-
-func (r *RehearsalReconciler) kubeconfig(ctx context.Context, cp *lodiav1alpha1.ControlPlane) ([]byte, error) {
-	key := client.ObjectKey{Namespace: cp.Namespace, Name: lodiav1alpha1.LodiaKubeconfigSecret.Name(cp.Name)}
-	secret := &corev1.Secret{}
-	err := r.Secrets.Get(ctx, key, secret)
-	// Read live, since the cache never decides that another owner keeps it.
-	if err == nil && ownership.ControlledElsewhere(secret, cp) != nil {
-		secret = &corev1.Secret{}
-		err = r.Reader.Get(ctx, key, secret)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read Secret %s: %w", key.Name, err)
-	}
-	if owner := ownership.ControlledElsewhere(secret, cp); owner != nil {
-		return nil, errors.New(ownership.ControlledBy("Secret "+key.Name, owner))
-	}
-	return secret.Data[lodiav1alpha1.KubeconfigKey], nil
 }
 
 func (s *sweep) run(pass context.Context) error {

@@ -7,7 +7,7 @@ description: "End a leaked kubeconfig of a hosted Kubernetes cluster, or replace
 Lodia renews certificates by itself, and no node notices.
 About every eight months that restarts etcd, whatever the maintenance window says.
 With konnectivity before v0.37.3, as on Kubernetes 1.35 and 1.36, the API server restarts, too.
-A single etcd takes the API with it for about 20 seconds.
+A single etcd takes the API with it for 20 seconds.
 
 Rotate when something has leaked, or when the key of a CA [is lost](../runbooks/ca-key.md).
 Age is no reason: a CA that Lodia does not renew lives for thirty years.
@@ -20,6 +20,7 @@ Age is no reason: a CA that Lodia does not renew lives for thirty years.
 | The Secret `<cluster>-cakey-etcd`, `-cakey-front-proxy` or `-cakey-tunnel`, or a certificate of theirs, such as `<cluster>-apiserver-etcd-client` | `InternalCAs` | [no node notices](rotate-internal-cas.md) |
 | The Secret `<cluster>-kubelet-signer`, or a node's certificate | `ClientCA` with `Revoke`, and behind a Gateway `InternalCAs` after its end | every node has to [join again](#when-the-nodes-have-to-join-again) |
 | The Secret `<cluster>-sa-keys` | `ServiceAccountKey` | pods [need new tokens](rotate-serviceaccount-key.md) |
+| The Secret `<cluster>-encryption-config` | `EncryptionKey` | [another key](rotate-encryption-key.md) writes |
 
 The token of a component beside the cluster ends when you delete its `ComponentCredential`.
 [Its guide](access.md#for-a-component) also says what to do after a `ClusterAdmin` one leaked.
@@ -63,7 +64,7 @@ If you delete its ClusterRoleBinding in the cluster or its Secret, Lodia puts it
 ## Replace the client CA
 
 With `credential: ClientCA`, no node notices.
-Each gets a certificate of the new CA by itself within 30 days.
+Each gets a certificate of the new CA within 30 days.
 
 To end the old certificates at a set date, here after a week, revoke them:
 
@@ -78,7 +79,7 @@ First set `spec.health.holdControllerManager: false`, and set it back once the n
 Otherwise, if most nodes have not joined by the end, Lodia stops the controller manager, and then none can join.
 Leave the approval of kubelet certificates on: a joining node needs it.
 
-The week begins once the rotation is `Prepared`, after some 20 minutes.
+The week begins once the rotation is `Prepared`, after 20 minutes.
 Then the nodes can [join again](join-nodes.md) one at a time, and at `status.graceEndTime` every other is cut off.
 You can only lower the period later.
 
@@ -111,7 +112,3 @@ If nothing leaked, skip steps 2 and 3, and with a grace period join the nodes [d
 ## Afterwards
 
 [Copy the CA keys](../operate/ca-keys.md) again.
-
-## What cannot be rotated yet
-
-The encryption key.

@@ -31,7 +31,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -88,10 +87,7 @@ func (r *BackupReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error
 		Owns(&batchv1.Job{}).
 		Watches(&lodiav1alpha1.ControlPlane{}, handler.EnqueueRequestsFromMapFunc(r.backupsOf), builder.WithPredicates(sourceWatch)).
 		Watches(r.Druid.StoreObject(), handler.EnqueueRequestsFromMapFunc(r.backupsOfEtcd), builder.WithPredicates(r.Druid.StoreChanged())).
-		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.restoredKeys), builder.WithPredicates(predicate.NewPredicateFuncs(func(secret client.Object) bool {
-			cp, ok := secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
-			return ok && secret.GetName() == lodiav1alpha1.EncryptionConfigSecret.Name(cp)
-		}))).
+		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.restoredKeys), builder.WithPredicates(encryptionConfigs)).
 		Complete(r)
 }
 
@@ -110,7 +106,7 @@ func sourceReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 		c.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.ComponentStatus{Version: components.APIServer.Version}}
 	}
 	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{lodiav1alpha1.ConditionDatastoreReady: wake.Status | wake.Reason | wake.ObservedGeneration})
-	c.Status.Restore = cp.Status.Restore
+	c.Status.Restore, c.Status.Encryption.Complete = cp.Status.Restore, cp.Status.Encryption.Complete
 	return c
 }
 
@@ -903,7 +899,7 @@ func taskMeta(backup *lodiav1alpha1.Backup, source *lodiav1alpha1.ControlPlane, 
 }
 
 // writeKeys copies the source's encryption keys after the copy of its data.
-// The builder keeps every key that it ever wrote there, so they open all that the copy holds.
+// No key ever leaves them, so they open all that the copy holds (docs/decisions/no-encryption-key-ever-leaves.md).
 func (r *BackupReconciler) writeKeys(ctx context.Context, backup *lodiav1alpha1.Backup, source *lodiav1alpha1.ControlPlane) (string, string, error) {
 	name := lodiav1alpha1.BackupEncryptionConfigSecretName(backup.Name)
 	existing := &metav1.PartialObjectMetadata{}
@@ -931,6 +927,10 @@ func (r *BackupReconciler) writeKeys(ctx context.Context, backup *lodiav1alpha1.
 	}
 	if err != nil {
 		return "", "", fmt.Errorf("read Secret %s: %w", from, err)
+	}
+	// Not by Loaded, for which a pod on a silent node would hold the Backup up until its day is over.
+	if source.Status.Encryption.Complete != keys.ResourceVersion {
+		return lodiav1alpha1.ReasonWaitingForCertificates, fmt.Sprintf("waiting until a look at etcd finds Secret %s complete; ControlPlane %s gets none while it is paused, and its CertificatesReady names a key that is missing", from, source.Name), nil
 	}
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{

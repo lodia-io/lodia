@@ -43,7 +43,7 @@ A change of mind changes the file, and git keeps the old text.
 - [etcd-data-belongs-to-a-uid](etcd-data-belongs-to-a-uid.md) — a name that is used again never brings old data back.
 - [etcd-druid-behind-a-seam](etcd-druid-behind-a-seam.md) — only `internal/etcddruid` knows etcd-druid.
 - [etcd-druid-assumptions](etcd-druid-assumptions.md) — what to read again before raising etcd-druid's version.
-- [backups-are-sealed](backups-are-sealed.md) — a key in etcd proves whose a copy is, and the encryption key stays out of the bucket.
+- [backups-are-sealed](backups-are-sealed.md) — a key in etcd proves whose a copy is.
 - [rehearse-a-restore](rehearse-a-restore.md) — a Job restores every `Backup`, and every cluster's snapshots once a day.
 - [restore-replaces-the-source](restore-replaces-the-source.md) — a restored `ControlPlane` replaces the `Backup`'s source.
 - [one-client-for-a-store](one-client-for-a-store.md) — only `internal/objectstore` deletes in a bucket, under an object's own prefix.
@@ -68,6 +68,7 @@ A change of mind changes the file, and git keeps the old text.
 - [lost-keys-are-put-back](lost-keys-are-put-back.md) — a lost key is reported and put back, not made again.
 - [tokens-signed-by-a-sidecar](tokens-signed-by-a-sidecar.md) — `lodia-signer` signs ServiceAccount tokens.
 - [the-serviceaccount-key-in-three-steps](the-serviceaccount-key-in-three-steps.md) — how it is replaced.
+- [no-encryption-key-ever-leaves](no-encryption-key-ever-leaves.md) — how the encryption key and its provider change.
 - [short-lived-kubeconfigs](short-lived-kubeconfigs.md) — people get kubeconfigs that expire.
 - [a-credential-per-component](a-credential-per-component.md) — a token of its own for each component.
 - [no-system-masters](no-system-masters.md) — Lodia's own rights in a tenant are ordinary role bindings.

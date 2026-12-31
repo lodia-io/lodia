@@ -10,7 +10,7 @@ Decided 2026-10-27.
 - **It ends a day after that at the latest:** `Failed` without a copy, and with one `Ready`, with the reason why it was not rehearsed.
 - **The copy is the newest full snapshot with the deltas after it,** under a prefix of the `Backup`'s own, where nothing else ever writes.
 - **The encryption key never goes into the bucket.**
-  It stays beside the `Backup` as the Secret `<backup>.encryption-config`, with every key that encrypted anything in the copy.
+  It stays beside the `Backup` as the Secret `<backup>.encryption-config`, with every key that encrypted anything in the copy, since [none ever leaves its file](no-encryption-key-ever-leaves.md).
   The builder puts them behind a new key of the restored `ControlPlane`.
 - **A `Backup` is held for those that restore from it.**
   Each `ControlPlane` registers on it before the copy is marked as going, or is refused.

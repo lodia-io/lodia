@@ -936,8 +936,10 @@ spec:
                     type: array
                     x-kubernetes-list-type: set
                   encryption:
-                    description: encryption configures encryption of Secrets at rest;
-                      its provider cannot change, an absent one counting as secretbox.
+                    description: |-
+                      encryption configures the encryption of Secrets at rest, and an absent one counts as secretbox.
+                      Where its provider changes, the new one writes after 25 hours, or at once after a change back whose key your copies have already, and every Secret is written again with it.
+                      A CredentialRotation of EncryptionKey with a gracePeriodSeconds of 0 beside the change has it write sooner.
                     properties:
                       provider:
                         default: secretbox
@@ -2221,11 +2223,6 @@ spec:
                 && self.controllerManager.extraArgs.exists(a, a.name == ''node-cidr-mask-size'')
                 ? self.controllerManager.extraArgs.filter(a, a.name == ''node-cidr-mask-size'').map(a,
                 int(a.value))[0] : 64) - cidr(c).prefixLength() <= 16))'
-            - message: apiServer.encryption.provider is immutable; without one it
-                is secretbox
-              rule: '(has(self.apiServer) && has(self.apiServer.encryption) ? self.apiServer.encryption.provider
-                : ''secretbox'') == (has(oldSelf.apiServer) && has(oldSelf.apiServer.encryption)
-                ? oldSelf.apiServer.encryption.provider : ''secretbox'')'
             - message: a JWT issuer.url must differ from serviceAccount.issuer
               rule: '!has(self.serviceAccount) || !has(self.serviceAccount.issuer)
                 || !has(self.apiServer) || !has(self.apiServer.authentication) ||
@@ -2689,6 +2686,48 @@ spec:
                 required:
                 - desiredReplicas
                 - readyReplicas
+                type: object
+              encryption:
+                description: encryption is how far the API servers and the Secrets
+                  in etcd are with the file of encryption keys, Secret <ControlPlane>-encryption-config.
+                minProperties: 1
+                properties:
+                  complete:
+                    description: complete is the resourceVersion of Secret <ControlPlane>-encryption-config
+                      whose file lacks no key that a Secret in etcd needs; a Backup
+                      copies the keys of no other version.
+                    maxLength: 64
+                    minLength: 1
+                    type: string
+                  loaded:
+                    description: loaded is the resourceVersion of that Secret whose
+                      complete file every API server has loaded.
+                    maxLength: 64
+                    minLength: 1
+                    type: string
+                  missingKey:
+                    description: missingKey is the name of a key that a Secret in
+                      etcd needs and the file lacks, or identity where the Secret
+                      is not encrypted; CertificatesReady is False until the newest
+                      copy of the file is back.
+                    maxLength: 64
+                    minLength: 1
+                    type: string
+                  rewritten:
+                    description: rewritten is the resourceVersion of that Secret at
+                      which every Secret in etcd is on the first key of the file,
+                      the one that writes.
+                    maxLength: 64
+                    minLength: 1
+                    type: string
+                  waitsFor:
+                    description: 'waitsFor is what a rotation or a change of the provider
+                      waits for: a pod of the API server that has not loaded the file,
+                      a Secret that cannot be written again, an API server that writes
+                      slowly, a turn behind other ControlPlanes, or room in etcd.'
+                    maxLength: 2048
+                    minLength: 1
+                    type: string
                 type: object
               endpoint:
                 description: endpoint is where the control plane is reachable.

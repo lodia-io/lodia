@@ -13,6 +13,9 @@ Some are not like that:
 - **The kubelet signer** is replaced [in five minutes](a-new-ca-signs-at-once.md), as long as the client bundle is there.
 - **Every other CA and the ServiceAccount key** are replaced by a `CredentialRotation`, and by nothing else.
 
+The encryption key is replaced by nothing, for what it encrypted would be lost.
+A file that is there but [lacks a key that a Secret needs](no-encryption-key-ever-leaves.md) is reported as one that is lost.
+
 ## Why
 
 - A new key in place of a lost one cuts off everything that trusts the old one.

@@ -124,11 +124,12 @@ test-suites: etcd kube-scheduler ## unit and envtest tests, without those of RAC
 
 # The tests of health hold a pass to its Timeout and at most 150 ms more, so no other suite runs beside them.
 .PHONY: test-rest
-test-rest: kube-scheduler ## the tests of RACE_PACKAGES with the race detector, the tests of health that count a tenant of 5,000 Nodes at the operator's Timeout and that bound the heap of a worker over every answer of a tenant without it, those of the API on the oldest Kubernetes of a management cluster, and those of api/
+test-rest: etcd kube-scheduler ## the tests of RACE_PACKAGES with the race detector, the tests of health that count a tenant of 5,000 Nodes at the operator's Timeout and that bound the heap of a worker over every answer of a tenant without it, those of the API on the oldest Kubernetes of a management cluster, that of a rotation of the encryption key on the oldest of a tenant, and those of api/
 	$(call envtest,$(ENVTEST_K8S_VERSION)) go test -race $(filter-out ./internal/controller/health,$(RACE_PACKAGES))
 	$(call envtest,$(ENVTEST_K8S_VERSION)) go test -race ./internal/controller/health
 	$(call envtest,$(ENVTEST_K8S_VERSION)) go test -count=1 -run '^(TestATenantOfMaxNodesNodesIsCountedWholeAtTheOperatorsTimeout|TestNoAnswerOfATenantHoldsMoreThan30MiBOfHeapForAWorker)$$' ./internal/controller/health
 	$(call envtest,$(ENVTEST_OLDEST_K8S_VERSION)) $(KUBE_SCHEDULER_BINARIES) go test -count=1 ./test/api
+	$(call envtest,$(ENVTEST_OLDEST_K8S_VERSION)) $(ETCD_BINARY) go test -count=1 -run '^TestTheFileIsFollowedAndEachSecretWrittenAgainUnderATenantAPIServer$$' ./internal/controller/datastore
 	cd api && go test ./...
 
 .PHONY: fleet
@@ -446,7 +447,7 @@ e2e-last-release: ## an upgrade of Lodia from the newest chart on ghcr.io to the
 e2e-rotation: E2E_TAGS = e2e,rotation
 e2e-rotation: E2E_TIMEOUT = 110m
 e2e-rotation: E2E_RUN = TestCARotations
-e2e-rotation: ## a client CA rotation with no grace under a tenant with two nodes, a pod calling with its ServiceAccount token and an exec of Lodia's own kubeconfig, then a request CA rotation with no grace under an exec of a KubeconfigRequest's kubeconfig and with the one that the commands of docs/runbooks/ca-key.md make, then a cluster CA rotation with one of the ServiceAccount key beside it, then one of the internal CAs, and beside the last three CAs' a client CA rotation with Revoke and a grace in which one of the nodes joins again, on a kind cluster of its own that it deletes afterwards
+e2e-rotation: ## a client CA rotation with no grace under a tenant with two nodes, a pod calling with its ServiceAccount token and an exec of Lodia's own kubeconfig, then a request CA rotation with no grace under an exec of a KubeconfigRequest's kubeconfig and with the one that the commands of docs/runbooks/ca-key.md make, then a cluster CA rotation with one of the ServiceAccount key and one of the encryption key beside it, then one of the internal CAs, and beside the last three CAs' a client CA rotation with Revoke and a grace in which one of the nodes joins again, on a kind cluster of its own that it deletes afterwards
 	$(e2e-on-kind)
 
 .PHONY: conformance-gateway

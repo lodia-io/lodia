@@ -144,6 +144,12 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 			applyStatusAs(t, cp, "test/another", status)
 		}
 	}
+	encryption := func(found map[string]any) func(*testing.T, *lodiav1alpha1.ControlPlane) {
+		return func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			t.Helper()
+			applyStatusAs(t, cp, "test/encryption", map[string]any{"encryption": found})
+		}
+	}
 	component := func(name string, fields map[string]any) func(*testing.T, *lodiav1alpha1.ControlPlane) {
 		return func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			t.Helper()
@@ -251,6 +257,8 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 		{"the scheduler", ofPlain, status(map[string]any{"components": map[string]any{"scheduler": map[string]any{"desiredReplicas": 1, "readyReplicas": 1, "restartTime": "2026-01-01T00:00:00Z"}}}), false},
 		{"the hold of the controller manager", ofPlain, held("three nodes are silent"), true},
 		{"what that hold says", ofPlain, held("four nodes are silent"), false},
+		{"the file of encryption keys that the API servers have", ofPlain, encryption(map[string]any{"loaded": "1"}), true},
+		{"the file of encryption keys that a Backup may copy", ofPlain, encryption(map[string]any{"loaded": "1", "complete": "1"}), false},
 		{"a label of the ControlPlane", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			fresh := freshControlPlane(t, cp)
 			fresh.Labels = map[string]string{"example.com/team": "a"}
@@ -451,6 +459,31 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 			k.clock.SetTime(after(t, k, propagation, "dev-sa-keys"))
 			k.settle(t)
 			return sinceOn(t, secretOf(t, k.cp, "dev-sa-keys")).Add(time.Hour)
+		}},
+		{"the first use of a new encryption key", func(t *testing.T, k *remembered) time.Time {
+			newRotation(t, k.cp, "rotate", 3600, ofEncryptionKey)
+			k.settle(t)
+			return sinceOn(t, secretOf(t, k.cp, "dev-encryption-config")).Add(time.Hour)
+		}},
+		{"the first use of a new encryption key whose grace is lowered", func(t *testing.T, k *remembered) time.Time {
+			o := newRotation(t, k.cp, "rotate", 7200, ofEncryptionKey)
+			k.settle(t)
+			lowerGrace(t, o, 3600)
+			k.settle(t)
+			return sinceOn(t, secretOf(t, k.cp, "dev-encryption-config")).Add(time.Hour)
+		}},
+		{"the first use of a new encryption key whose grace began anew", func(t *testing.T, k *remembered) time.Time {
+			newRotation(t, k.cp, "rotate", 3600, ofEncryptionKey)
+			k.settle(t)
+			held := secretOf(t, k.cp, "dev-cakey-front-proxy")
+			deleteSecrets(t, k.cp, "dev-cakey-front-proxy")
+			for range 2 {
+				k.clock.SetTime(k.clock.Now().Add(2 * time.Minute))
+				k.pass(t)
+			}
+			putBack(t, k.cp, held)
+			k.settle(t)
+			return sinceOn(t, secretOf(t, k.cp, "dev-encryption-config")).Add(time.Hour)
 		}},
 		{"the beginning of a lost cluster CA's grace", clusterKeyLost},
 		{"the end of a certificate of a lost cluster CA", func(t *testing.T, k *remembered) time.Time {

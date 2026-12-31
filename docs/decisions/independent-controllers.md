@@ -5,7 +5,7 @@ Decided 2026-10-25.
 ## Decision
 
 - **One operator runs three controllers over a `ControlPlane`:** [the builder](one-controller-builds-a-control-plane.md), Tenant and Health ([what each looks after](../concepts/controllers.md)).
-  Rehearsals, backups, credentials, samples and [a full etcd](free-a-full-etcd.md) have reconcilers of their own.
+  Rehearsals, backups, credentials, samples, [a full etcd](free-a-full-etcd.md) and [encryption keys](no-encryption-key-ever-leaves.md) have their own reconcilers.
 - **A controller never calls another and never writes another's objects.**
   It reads `spec`, what the others report in `status`, and objects whose names they share.
   It applies what it keeps as rendered server-side under its own field manager, but for [PKI's Secrets](rotations-run-from-secrets.md).
@@ -13,7 +13,7 @@ Decided 2026-10-25.
   It patches what differs, locked on the version of the copy that it goes over.
   An apply would [remove what it leaves out](https://kubernetes.io/docs/reference/using-api/server-side-apply/#field-management).
   The writers of one object take turns, as does the builder's patch of its finalizer: an event wakes several, and the lock would refuse all but the first.
-  Each goes over what the one before it left, since the cache shows that only later.
+  Each goes over what the one before it left, since the cache shows that later.
 - **A controller that cannot go on says so in a condition, with a reason.**
   It takes up an edit only once the conditions it waits for are True for that edit.
   Until then its own condition goes on describing the generation before ([what a condition says](conditions-report-availability.md)).

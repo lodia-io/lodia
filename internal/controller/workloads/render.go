@@ -51,7 +51,7 @@ const (
 	controllerManager = lodiav1alpha1.ControllerManagerComponent
 	scheduler         = lodiav1alpha1.SchedulerComponent
 
-	kubernetesPort        = 6443
+	kubernetesPort        = contract.APIServerPort
 	konnectivityPort      = 8132
 	konnectivityAdminPort = 8133
 	tunnelPort            = 6444

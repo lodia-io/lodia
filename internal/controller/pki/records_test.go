@@ -17,22 +17,10 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
 )
-
-func putBackServerSide(t *testing.T, s *corev1.Secret, extra map[string][]byte) {
-	t.Helper()
-	data := maps.Clone(s.Data)
-	maps.Copy(data, extra)
-	secret := corev1ac.Secret(s.Name, s.Namespace).WithType(s.Type).WithLabels(s.Labels).WithData(data)
-	if err := k8s.Apply(t.Context(), secret, client.FieldOwner("kubectl"), client.ForceOwnership); err != nil {
-		t.Fatal(err)
-	}
-}
 
 func expiredSigner(t *testing.T, cp *lodiav1alpha1.ControlPlane) []byte {
 	t.Helper()
@@ -59,7 +47,7 @@ func TestAKeyThatPKIDoesNotWriteIsRemovedFromItsSecrets(t *testing.T) {
 	before := map[string]*corev1.Secret{}
 	for _, name := range []string{"dev-cakey-client", "dev-kubelet-signer", "dev-cakey-kubeconfig-requests"} {
 		before[name] = secretOf(t, cp, name)
-		putBackServerSide(t, before[name], map[string][]byte{"stale.crt": stale})
+		updateSecret(t, cp, name, func(s *corev1.Secret) { s.Data["stale.crt"] = stale })
 	}
 	reconcileOnce(t, r, cp)
 	for name, was := range before {
@@ -96,7 +84,7 @@ func TestARemovalLeavesEveryKeyPKIWrites(t *testing.T) {
 	reconcileOnce(t, r, cp)
 	signer := secretOf(t, cp, "dev-kubelet-signer")
 	expectKeys(t, signer, lodiav1alpha1.TLSCertKey, lodiav1alpha1.TLSPrivateKeyKey, "replaced.crt")
-	putBackServerSide(t, signer, map[string][]byte{"stale.crt": expiredSigner(t, cp)})
+	updateSecret(t, cp, "dev-kubelet-signer", func(s *corev1.Secret) { s.Data["stale.crt"] = expiredSigner(t, cp) })
 	reconcileOnce(t, r, cp)
 	after := secretOf(t, cp, "dev-kubelet-signer")
 	expectKeys(t, after, lodiav1alpha1.TLSCertKey, lodiav1alpha1.TLSPrivateKeyKey, "replaced.crt")
