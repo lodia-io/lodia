@@ -68,10 +68,26 @@ To check, open `<issuer>/.well-known/openid-configuration`.
 - A cluster that [replaces another](replace.md) has a new UID, and so a new issuer to register.
 - AWS allows 100 OIDC providers in an account until you ask for more.
 - Do not add a cloud's audience to the flag `api-audiences`: every pod's token would be good for that cloud.
-- If you serve the documents yourself, set `serviceAccount.issuer` instead.
-- Without either, all clusters have the same issuer, so nobody outside can tell their tokens apart.
+- Without an issuer of its own, all clusters have the same issuer, so nobody outside can tell their tokens apart.
 
 If the issuer does not come, the message of `APIServerReady` says why, although the condition is true.
+
+## If you serve the documents yourself
+
+Set `serviceAccount.issuer` to their URL, and leave `discovery` out.
+Your documents need the public keys that the cluster gives here:
+
+```sh
+kubectl --kubeconfig prod-eu.kubeconfig get --raw /openid/v1/jwks
+```
+
+[A rotation of the ServiceAccount key](rotate-serviceaccount-key.md) changes them, and the message of its object says when:
+
+1. While it is `Preparing`, add the new key at once: the message names its id, and when it begins to sign, about an hour later.
+   The command above shows it within some minutes.
+2. Once it is `Completed`, take the old one out.
+
+With `gracePeriodSeconds: 0` the new key signs at once, and its tokens are refused outside until you have added it.
 
 ## Health checks in the clouds
 

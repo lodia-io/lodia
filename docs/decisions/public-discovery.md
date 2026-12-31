@@ -38,7 +38,8 @@ Decided 2026-12-06.
   When a quota or a policy that kept them out goes, all tenants that waited restart at once, outside their windows, but for those that also wait for a release.
 - The server goes by the age of the policy and its binding, which an edit does not change.
   So either is deleted and made again, never edited.
-- A new ServiceAccount key has to be published for an hour before it signs ([tokens-signed-by-a-sidecar](tokens-signed-by-a-sidecar.md)).
+- A new ServiceAccount key has to be published [for an hour before it signs](the-serviceaccount-key-in-three-steps.md).
+  So the documents name their keys in an annotation, by which a rotation goes.
 
 ## Code
 

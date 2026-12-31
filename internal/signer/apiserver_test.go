@@ -32,7 +32,7 @@ func TestRotationUnderARunningAPIServer(t *testing.T) {
 		t.Skip("KUBEBUILDER_ASSETS is not set; run make test")
 	}
 	const refreshHint = time.Second
-	k1, k2 := rsaKey, p256Key
+	k1, k2 := firstKey, secondKey
 
 	socketDir, err := os.MkdirTemp("", "signer")
 	if err != nil {

@@ -105,6 +105,8 @@ func TestCARotations(t *testing.T) {
 		cluster          *lodiav1alpha1.CredentialRotation
 		clusterCompleted time.Time
 
+		serviceAccountKey *lodiav1alpha1.CredentialRotation
+		ofOldKey          string
 		pairs             map[lodiav1alpha1.Secret]*corev1.Secret
 		internal          *lodiav1alpha1.CredentialRotation
 		internalCompleted time.Time
@@ -114,7 +116,7 @@ func TestCARotations(t *testing.T) {
 		rejoined   time.Time
 	)
 	key := client.ObjectKey{Namespace: rotationTenant, Name: controlPlane}
-	f := features.New("a rotation of the client CA, of the request CA, of the cluster CA and of the internal CAs, one after another, and one of the client CA with Revoke and a grace, on kind, under two nodes, a workload and an exec").
+	f := features.New("a rotation of the client CA, of the request CA, of the cluster CA and of the internal CAs, one after another, and one of the client CA with Revoke and a grace and one of the ServiceAccount key beside them, on kind, under two nodes, a workload and an exec").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
 			createTenant(ctx, t, k8s, key, rotationClass)
@@ -207,7 +209,7 @@ func TestCARotations(t *testing.T) {
 			revision = apiServerRevision(ctx, t, k8s, key)
 			return ctx
 		}).
-		Assess("a CredentialRotation of the client CA with Revoke and a grace is Preparing, and goes on beside the next three", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("a CredentialRotation of the client CA with Revoke and a grace is Preparing, and goes on beside the next four", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			cp := &lodiav1alpha1.ControlPlane{}
 			if err := k8s.Get(ctx, key, cp); err != nil {
 				t.Fatal(err)
@@ -258,6 +260,12 @@ func TestCARotations(t *testing.T) {
 			holdsTheBundleAlone(ctx, t, k8s, key, person)
 			return ctx
 		}).
+		Assess("a CredentialRotation of the ServiceAccount key is Preparing, and goes on beside the next two", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			ofOldKey = loopToken(ctx, t, person)
+			serviceAccountKey = createRotation(ctx, t, k8s, key, "serviceaccount-key", lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialServiceAccountKey})
+			rotationReads(ctx, t, k8s, serviceAccountKey, lodiav1alpha1.ReasonPreparing, time.Minute)
+			return ctx
+		}).
 		Assess("a CredentialRotation of the cluster CA is Completed: through it and that of the request CA both nodes stayed Ready and the pod lost no request, the tunnel carries logs, and a kubeconfig from before still works", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			for i := range loops {
 				loops[i].api = kubernetes.NewForConfigOrDie(person.cfg)
@@ -266,6 +274,10 @@ func TestCARotations(t *testing.T) {
 			cluster = createRotation(ctx, t, k8s, key, "cluster-ca", lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialClusterCA})
 			rotationReads(ctx, t, k8s, cluster, lodiav1alpha1.ReasonCompleted, 40*time.Minute)
 			clusterCompleted = time.Now()
+			rotationReads(ctx, t, k8s, serviceAccountKey, lodiav1alpha1.ReasonPrepared, 5*time.Minute)
+			if err := signsIn(ctx, person, ofOldKey); err != nil {
+				t.Errorf("a token of the old ServiceAccount key is answered %v in the grace", err)
+			}
 			stayedReady(ctx, t, person, nodes, requestsStarted)
 			after, logs := readLoopsPast(ctx, t, clusterCompleted, loops)
 			checkLoops(t, loops, before, after, logs)
@@ -378,6 +390,22 @@ func TestCARotations(t *testing.T) {
 				return nil
 			})
 			stayedReady(ctx, t, person, nodes[1:], rejoined)
+			return ctx
+		}).
+		Assess("the rotation of the ServiceAccount key is Completed once gracePeriodSeconds is 0: a token of the old key is refused, and one of the new key answered", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			ofNewKey := loopToken(ctx, t, person)
+			patch := client.MergeFrom(serviceAccountKey.DeepCopy())
+			serviceAccountKey.Spec.GracePeriodSeconds = new(int64)
+			if err := k8s.Patch(ctx, serviceAccountKey, patch); err != nil {
+				t.Fatal(err)
+			}
+			rotationReads(ctx, t, k8s, serviceAccountKey, lodiav1alpha1.ReasonCompleted, 15*time.Minute)
+			if err := signsIn(ctx, person, ofOldKey); !apierrors.IsUnauthorized(err) {
+				t.Errorf("after the grace a token of the old ServiceAccount key is answered %v, want 401 Unauthorized", err)
+			}
+			if err := signsIn(ctx, person, ofNewKey); err != nil {
+				t.Errorf("a token of the new ServiceAccount key is answered %v", err)
+			}
 			return ctx
 		}).
 		Teardown(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -535,6 +563,23 @@ func startTokenLoop(ctx context.Context, t *testing.T, cfg *envconf.Config, acce
 	}
 	create(ctx, t, access.client, pod)
 	return apiLoopRun{readsInside, "inside the tenant on node " + node + ", with its ServiceAccount's token, to the kubernetes Service", pod, kubernetes.NewForConfigOrDie(access.cfg)}
+}
+
+func loopToken(ctx context.Context, t *testing.T, access *tenantAccess) string {
+	t.Helper()
+	lifetime := int64((3 * time.Hour).Seconds())
+	request, err := kubernetes.NewForConfigOrDie(access.cfg).CoreV1().ServiceAccounts(metav1.NamespaceDefault).CreateToken(ctx, tokenLoop, &authenticationv1.TokenRequest{Spec: authenticationv1.TokenRequestSpec{ExpirationSeconds: &lifetime}}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return request.Status.Token
+}
+
+func signsIn(ctx context.Context, access *tenantAccess, token string) error {
+	cfg := rest.AnonymousClientConfig(access.cfg)
+	cfg.BearerToken = token
+	_, err := kubernetes.NewForConfigOrDie(cfg).AuthenticationV1().SelfSubjectReviews().Create(ctx, &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
+	return err
 }
 
 func execUntilItEnds(ctx context.Context, t *testing.T, access *tenantAccess, with string, web *corev1.Pod) <-chan streamEnd {

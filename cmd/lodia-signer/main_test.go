@@ -5,7 +5,6 @@ package main
 
 import (
 	"context"
-	"crypto/elliptic"
 	"errors"
 	"net"
 	"net/http"
@@ -117,7 +116,7 @@ func TestReadyzAnswers503UntilAKeySetHasLoaded(t *testing.T) {
 		t.Errorf("/readyz answers %d before a key set has loaded, want %d", got, http.StatusServiceUnavailable)
 	}
 	written := filepath.Join(dir, "signing.key")
-	if err := os.WriteFile(written, sakeystest.PrivatePEM(t, sakeystest.ECDSAKey(elliptic.P256())), 0o600); err != nil {
+	if err := os.WriteFile(written, sakeystest.PrivatePEM(t, sakeystest.RSAKey(2048)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Rename(written, filepath.Join(keys, "signing.key")); err != nil {

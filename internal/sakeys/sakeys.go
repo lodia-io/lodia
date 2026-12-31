@@ -6,8 +6,6 @@ package sakeys
 
 import (
 	"crypto"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -25,18 +23,21 @@ import (
 
 const (
 	// signingKeyFile repeats api/v1alpha1's SigningKeyKey, since lodia-signer does not link the API package.
-	signingKeyFile    = "signing.key"
-	verifyKeyPattern  = "verify-*.pub"
-	minRSAKeySizeBits = 2048
+	signingKeyFile   = "signing.key"
+	verifyKeyPattern = "verify-*.pub"
+
+	// Algorithm is RS256, which OIDC makes mandatory, so that every federation partner accepts it.
+	Algorithm = jose.RS256
+	// Bits are the least that a key has, and what Lodia makes.
+	Bits = 2048
 )
 
-var errOtherKind = errors.New("must be an RSA or an ECDSA key")
+var errOtherKind = errors.New("must be an RSA key")
 
 type Key struct {
-	ID        string
-	Algorithm jose.SignatureAlgorithm
-	Public    crypto.PublicKey
-	PKIX      []byte
+	ID     string
+	Public crypto.PublicKey
+	PKIX   []byte
 }
 
 type Set struct {
@@ -81,9 +82,7 @@ func Load(entries map[string][]byte) (*Set, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
-		if !slices.ContainsFunc(keys, func(k Key) bool { return k.ID == key.ID }) {
-			keys = append(keys, key)
-		}
+		keys = append(keys, key)
 	}
 	slices.SortFunc(keys, func(a, b Key) int { return strings.Compare(a.ID, b.ID) })
 
@@ -92,8 +91,7 @@ func Load(entries map[string][]byte) (*Set, error) {
 
 // newKey gives the ID that kube-apiserver's keyIDFromPublicKey gives, so that a token of a static --service-account-signing-key-file still verifies.
 func newKey(public crypto.PublicKey) (Key, error) {
-	alg, err := Algorithm(public)
-	if err != nil {
+	if err := Check(public); err != nil {
 		return Key{}, err
 	}
 	der, err := x509.MarshalPKIXPublicKey(public)
@@ -106,30 +104,19 @@ func newKey(public crypto.PublicKey) (Key, error) {
 		return Key{}, err
 	}
 	sum := sha256.Sum256(der)
-	return Key{ID: base64.RawURLEncoding.EncodeToString(sum[:]), Algorithm: alg, Public: parsed, PKIX: der}, nil
+	return Key{ID: base64.RawURLEncoding.EncodeToString(sum[:]), Public: parsed, PKIX: der}, nil
 }
 
-func Algorithm(public crypto.PublicKey) (jose.SignatureAlgorithm, error) {
-	switch k := public.(type) {
-	case *rsa.PublicKey:
-		if k.N.BitLen() < minRSAKeySizeBits {
-			return "", fmt.Errorf("RSA key of %d bits, want at least %d", k.N.BitLen(), minRSAKeySizeBits)
-		}
-		return jose.RS256, nil
-	case *ecdsa.PublicKey:
-		switch k.Curve {
-		case elliptic.P256():
-			return jose.ES256, nil
-		case elliptic.P384():
-			return jose.ES384, nil
-		case elliptic.P521():
-			return jose.ES512, nil
-		default:
-			return "", fmt.Errorf("unsupported ECDSA curve %s", k.Params().Name)
-		}
-	default:
-		return "", errOtherKind
+// Check says why public signs no token.
+func Check(public crypto.PublicKey) error {
+	key, ok := public.(*rsa.PublicKey)
+	if !ok {
+		return errOtherKind
 	}
+	if bits := key.N.BitLen(); bits < Bits {
+		return fmt.Errorf("RSA key of %d bits, want at least %d", bits, Bits)
+	}
+	return nil
 }
 
 func parsePrivateKey(raw []byte) (crypto.Signer, error) {
@@ -137,21 +124,14 @@ func parsePrivateKey(raw []byte) (crypto.Signer, error) {
 	if err != nil {
 		return nil, err
 	}
-	var key any
-	switch block.Type {
-	case "PRIVATE KEY":
-		key, err = x509.ParsePKCS8PrivateKey(block.Bytes)
-	case "RSA PRIVATE KEY":
-		key, err = x509.ParsePKCS1PrivateKey(block.Bytes)
-	case "EC PRIVATE KEY":
-		key, err = x509.ParseECPrivateKey(block.Bytes)
-	default:
-		return nil, fmt.Errorf("PEM block %q is not a private key", block.Type)
+	if block.Type != "PRIVATE KEY" {
+		return nil, fmt.Errorf("PEM block %q is not a PKCS #8 private key", block.Type)
 	}
+	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
 	if err != nil {
 		return nil, err
 	}
-	signer, ok := key.(crypto.Signer)
+	signer, ok := key.(*rsa.PrivateKey)
 	if !ok {
 		return nil, errOtherKind
 	}

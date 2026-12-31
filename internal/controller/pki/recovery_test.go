@@ -319,7 +319,10 @@ func TestALostCAOrKeyOfATenantWithAnEtcdIsReportedAndTakenOnceItIsPutBack(t *tes
 				key := issued[row.key]
 				lost, way := []string{row.key}, wayBack(cp)
 				reason := lodiav1alpha1.ReasonSecretUnreadable
-				message := "missing or unreadable: " + row.key + "; restore it: Lodia makes no other key in its place"
+				message := "missing or unreadable: " + row.key + "; restore " + row.key + ": Lodia makes no other key in its place"
+				if row.key == "dev-sa-keys" {
+					message = "missing or unreadable: dev-sa-keys; " + serviceAccountKeyLost
+				}
 				if row.bundle != "" {
 					lost = append(lost, row.bundle)
 					reason = lodiav1alpha1.ReasonCAMissing
@@ -495,7 +498,8 @@ func TestNoCAOrKeyIsMadeForATenantThatHasHadAnEtcd(t *testing.T) {
 		replaceClusterCA + "at once, since dev-apiserver-serving is lost or has ended, too" + seeRunbook +
 		"; put the newest copy of dev-cakey-client back, or create a CredentialRotation of the client CA, which replaces it" +
 		replaceInternalCAs("dev-cakey-etcd", "dev-cakey-tunnel", "dev-cakey-front-proxy")
-	keys := "; missing or unreadable: dev-sa-keys, dev-encryption-config; restore it: Lodia makes no other key in its place"
+	keys := "; missing or unreadable: dev-sa-keys, dev-encryption-config; restore dev-encryption-config: Lodia makes no other key in its place" +
+		"; " + serviceAccountKeyLost
 	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != all+keys {
 		t.Errorf("CertificatesReady is %s: %q, want %q", c.Reason, c.Message, all+keys)
 	}

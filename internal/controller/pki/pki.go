@@ -75,6 +75,9 @@ func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.Crede
 	if t.requestQueue, err = r.readQueue(ctx, t, t.requestRecord(), lodiav1alpha1.RotationCredentialKubeconfigRequestCA, objects); err != nil {
 		return nil, err
 	}
+	if t.keyQueue, err = r.readQueue(ctx, t, readKeys(t.existing[t.secret(lodiav1alpha1.ServiceAccountKeysSecret)]).record, lodiav1alpha1.RotationCredentialServiceAccountKey, objects); err != nil {
+		return nil, err
+	}
 	if err := r.backupKeys(ctx, t); err != nil {
 		return nil, err
 	}
@@ -87,7 +90,7 @@ func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.Crede
 	}
 	answer := t.answer(t.certificatesReady())
 	answer.notAfter = t.notAfter()
-	return answer, errors.Join(t.writeErr, r.reportQueue(ctx, t, &t.clusterQueue, r.clusterStands(t)), r.reportQueue(ctx, t, &t.internalQueue, r.internalStands(t, r.internalStates(t))), r.reportQueue(ctx, t, &t.clientQueue, r.clientStands(t)), r.reportQueue(ctx, t, &t.requestQueue, r.requestStands(t)))
+	return answer, errors.Join(t.writeErr, r.reportQueue(ctx, t, &t.clusterQueue, r.clusterStands(t)), r.reportQueue(ctx, t, &t.internalQueue, r.internalStands(t, r.internalStates(t))), r.reportQueue(ctx, t, &t.clientQueue, r.clientStands(t)), r.reportQueue(ctx, t, &t.requestQueue, r.requestStands(t)), r.reportQueue(ctx, t, &t.keyQueue, r.keyStands(t)))
 }
 
 // Wait tells the rotations of a ControlPlane that is paused or being deleted, for which there is no answer.
@@ -135,7 +138,14 @@ func (t *tenant) missingCAMessage() string {
 }
 
 func (t *tenant) unreadableMessage() string {
-	return "missing or unreadable: " + strings.Join(t.unreadable, ", ") + "; restore it: Lodia makes no other key in its place"
+	message := "missing or unreadable: " + strings.Join(t.unreadable, ", ")
+	if name := t.secret(lodiav1alpha1.EncryptionConfigSecret); slices.Contains(t.unreadable, name) {
+		message += "; restore " + name + ": Lodia makes no other key in its place"
+	}
+	if name := t.secret(lodiav1alpha1.ServiceAccountKeysSecret); slices.Contains(t.unreadable, name) {
+		message += "; put the newest copy of " + name + " back, or create a CredentialRotation of the ServiceAccount key, which refuses every token of the old one at once, see " + lostKeys
+	}
+	return message
 }
 
 // putBack asks for the owner, since a restored ControlPlane adopts no Secret that it does not control.

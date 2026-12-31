@@ -107,11 +107,11 @@ func messagePolicy(container string) corev1.TerminationMessagePolicy {
 
 // restartsFor are PKI's Secrets for whose lodia.io/restart-time a component restarts
 // (docs/decisions/trust-ends-with-a-restart.md).
-// It reads them only when it starts, but for its certificate and the CAs of its clients, whose old connections end with it, and reloads the others.
+// It reads them only when it starts, but for its certificate, the CAs of its clients and the ServiceAccount keys, whose old connections end with it, and reloads the others.
 // The certificate restarts it where a cluster CA without a link signs it: a connection that stands would hide from its client that the next one is refused.
 func restartsFor(images versions.Images, gateway bool) map[string][]lodiav1alpha1.Secret {
 	out := map[string][]lodiav1alpha1.Secret{
-		apiServer:         {lodiav1alpha1.ClientCASecret, lodiav1alpha1.FrontProxyCASecret, lodiav1alpha1.EtcdCASecret, lodiav1alpha1.APIServerServingSecret},
+		apiServer:         {lodiav1alpha1.ClientCASecret, lodiav1alpha1.FrontProxyCASecret, lodiav1alpha1.EtcdCASecret, lodiav1alpha1.APIServerServingSecret, lodiav1alpha1.ServiceAccountKeysSecret},
 		controllerManager: {lodiav1alpha1.CABundleSecret},
 	}
 	if gateway {

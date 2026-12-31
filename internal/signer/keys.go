@@ -62,7 +62,7 @@ func loadKeySet(dir string) (*keySet, error) {
 	}
 
 	signer, err := jose.NewSigner(
-		jose.SigningKey{Algorithm: set.SigningKey.Algorithm, Key: jose.JSONWebKey{Key: set.Signing, KeyID: set.SigningKey.ID}},
+		jose.SigningKey{Algorithm: sakeys.Algorithm, Key: jose.JSONWebKey{Key: set.Signing, KeyID: set.SigningKey.ID}},
 		(&jose.SignerOptions{}).WithType("JWT"),
 	)
 	if err != nil {

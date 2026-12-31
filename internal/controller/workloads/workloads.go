@@ -20,7 +20,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/distribution/reference"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
@@ -59,9 +58,6 @@ const (
 	// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/replicaset/replica_set_utils.go#L124-L136).
 	failedCreateReason = "FailedCreate"
 
-	// maxVersion is the MaxLength of version in status.components.
-	maxVersion = 16
-
 	// nodesEvery is how often the nodes are listed for a ControlPlane whose endpoint is one of theirs.
 	nodesEvery = time.Minute
 
@@ -78,7 +74,6 @@ const (
 )
 
 var (
-	releaseTag = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 	// fatalLine is klog's at level F (https://github.com/kubernetes/klog/blob/v2.140.0/internal/buffer/buffer.go#L132-L153).
 	fatalLine = regexp.MustCompile(`^F[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6} +[0-9]+ [^ ]+:[0-9]+\] `)
 	// goFatal is how Go's runtime begins a panic or a fatal error
@@ -1350,7 +1345,7 @@ func rolledOut(d *appsv1.Deployment, component string, previous lodiav1alpha1.Co
 	}
 	status.RolloutCount = rolloutCount(d)
 	if complete(d) && endsIn(d, now) == 0 {
-		status.Version = cmp.Or(imageVersion(d, component), previous.Version)
+		status.Version = imageVersion(d, component)
 	}
 	at := contract.RestartTime(d.Spec.Template.Annotations)
 	if rolledOutWhole(d) && d.Status.Replicas > 0 && at.After(ptr.Deref(previous.RestartTime, metav1.Time{}).Time) {
@@ -1373,18 +1368,13 @@ func restarted(record lodiav1alpha1.MemberRestoreStatus, deployments map[string]
 	return &record
 }
 
-// imageVersion takes only a tag that fits the field, or an image edited by hand would have the whole status write refused.
+// imageVersion is the tag of the component's image, which versions.For makes of a Kubernetes version.
 func imageVersion(d *appsv1.Deployment, component string) string {
-	i := slices.IndexFunc(d.Spec.Template.Spec.Containers, func(c corev1.Container) bool { return c.Name == component })
-	if i < 0 {
-		return ""
-	}
-	named, err := reference.ParseNormalizedNamed(d.Spec.Template.Spec.Containers[i].Image)
-	if err != nil {
-		return ""
-	}
-	if tagged, ok := named.(reference.Tagged); ok && len(tagged.Tag()) <= maxVersion && releaseTag.MatchString(tagged.Tag()) {
-		return tagged.Tag()
+	for _, c := range d.Spec.Template.Spec.Containers {
+		if c.Name == component {
+			_, version, _ := strings.Cut(c.Image, ":")
+			return version
+		}
 	}
 	return ""
 }

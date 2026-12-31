@@ -29,6 +29,7 @@ type remembered struct {
 	cp     *lodiav1alpha1.ControlPlane
 	memory pki.Memory
 	noEtcd bool
+	seen   pki.Issuers
 }
 
 func remembering(cp *lodiav1alpha1.ControlPlane) *remembered {
@@ -41,6 +42,7 @@ func (k *remembered) pass(t *testing.T) *pki.Answered {
 	t.Helper()
 	seen := seenOf(t, k.cp)
 	seen.NoEtcdYet = seen.NoEtcdYet || k.noEtcd
+	seen.Issuers = k.seen
 	return answer(t, k.r, freshControlPlane(t, k.cp), seen, &k.memory)
 }
 
@@ -165,6 +167,7 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 			}
 		}
 	}
+	newRotation(t, plain, "of-the-key", 90000, ofServiceAccountKey)
 	members := func(members contract.EtcdMembers) func(*testing.T, *lodiav1alpha1.ControlPlane) {
 		return func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			t.Helper()
@@ -173,6 +176,25 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 	}
 	var own *lodiav1alpha1.CredentialRotation
 	ofPlain, ofRestored := remembering(plain), remembering(restoredTenant)
+	published := func(namespace string, grace int64) (*remembered, *lodiav1alpha1.CredentialRotation) {
+		t.Helper()
+		cp := controlPlane(t, namespace)
+		publishEndpoint(t, cp)
+		k := remembering(cp)
+		k.settle(t)
+		k.seen.Public = &issuers("https://oidc.example/uid")[0]
+		o := newRotation(t, cp, "of-the-key", grace, ofServiceAccountKey)
+		k.settle(t)
+		return k, o
+	}
+	ofNextKey, gone := published("answer-inputs-next-key", 3600)
+	if err := k8s.Delete(t.Context(), gone); err != nil {
+		t.Fatal(err)
+	}
+	ofLastKey, _ := published("answer-inputs-last-key", 0)
+	documented := func(k *remembered) func(*testing.T, *lodiav1alpha1.ControlPlane) {
+		return func(*testing.T, *lodiav1alpha1.ControlPlane) { k.seen.Documents = documentsWith(k.clock.Now(), "a") }
+	}
 	for _, c := range []struct {
 		name   string
 		of     *remembered
@@ -209,6 +231,20 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 		{"whether every member runs it", ofPlain, members(contract.EtcdMembers{Generation: 1, Ready: true}), true},
 		{"whether a member that stops would start again", ofPlain, members(contract.EtcdMembers{Generation: 1, Ready: true, Stranded: true}), true},
 		{"whether there has been an Etcd", ofPlain, func(*testing.T, *lodiav1alpha1.ControlPlane) { ofPlain.noEtcd = true }, true},
+		{"the ServiceAccount issuers", ofPlain, func(*testing.T, *lodiav1alpha1.ControlPlane) {
+			ofPlain.seen.Served = issuers("https://id.example")
+		}, true},
+		{"the keys that the public documents hold", ofPlain, func(*testing.T, *lodiav1alpha1.ControlPlane) {
+			ofPlain.seen.Documents = documentsWith(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), "a")
+		}, true},
+		{"the time that the public documents were written", ofPlain, func(*testing.T, *lodiav1alpha1.ControlPlane) {
+			ofPlain.seen.Documents = documentsWith(time.Date(2026, 1, 1, 0, 0, 1, 0, time.UTC), "a")
+		}, true},
+		{"the public documents while the next key has no object", ofNextKey, documented(ofNextKey), true},
+		{"the public documents once the new key is alone", ofLastKey, documented(ofLastKey), true},
+		{"the ServiceAccount issuers while no key is rotated", ofRestored, func(*testing.T, *lodiav1alpha1.ControlPlane) {
+			ofRestored.seen.Served = issuers("https://id.example")
+		}, false},
 		{"the version that the API server runs", ofPlain, component("apiServer", map[string]any{"version": "v1.38.1"}), true},
 		{"the time that the API server restarted for", ofPlain, component("apiServer", map[string]any{"version": "v1.38.1", "restartTime": "2026-01-01T00:00:00Z"}), true},
 		{"the time that the controller manager restarted for", ofPlain, component("controllerManager", map[string]any{"restartTime": "2026-01-01T00:00:00Z"}), true},
@@ -405,6 +441,16 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 			reportComponents(t, k.cp, map[string]any{"apiServer": map[string]any{"version": "v1.38.1"}})
 			newRotation(t, k.cp, "rotate", 0, ofClusterCA)
 			return after(t, k, contract.KubeconfigDrain, "dev-apiserver-kubelet-client", "dev-apiserver-serving", "dev-konnectivity-server")
+		}},
+		{"the first use of a new ServiceAccount key", func(t *testing.T, k *remembered) time.Time {
+			newRotation(t, k.cp, "rotate", 3600, ofServiceAccountKey)
+			return after(t, k, propagation, "dev-sa-keys")
+		}},
+		{"the end of an old ServiceAccount key", func(t *testing.T, k *remembered) time.Time {
+			newRotation(t, k.cp, "rotate", 3600, ofServiceAccountKey)
+			k.clock.SetTime(after(t, k, propagation, "dev-sa-keys"))
+			k.settle(t)
+			return sinceOn(t, secretOf(t, k.cp, "dev-sa-keys")).Add(time.Hour)
 		}},
 		{"the beginning of a lost cluster CA's grace", clusterKeyLost},
 		{"the end of a certificate of a lost cluster CA", func(t *testing.T, k *remembered) time.Time {
