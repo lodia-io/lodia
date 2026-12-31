@@ -101,7 +101,8 @@ type recovery struct {
 
 // seen is what the looks at a full etcd leave for the next one.
 type seen struct {
-	// loaded are the members that have had their time to read their files into memory, by URL, and took is how long a quorum was at it.
+	// loaded are the members that have had their time to read their files into memory, by URL.
+	// took is the longest that one of them needed, up to a quorum.
 	loaded []string
 	took   time.Duration
 	// until and below are when a rest ends, and what is in use when it can end sooner.
@@ -411,7 +412,6 @@ func load(ctx context.Context, c *clientv3.Client, members []*voter, missing int
 	defer cancel()
 	began := time.Now()
 	quorate := func() {
-		took = max(took, time.Since(began))
 		time.AfterFunc(2*took-time.Since(began), cancel)
 	}
 	if missing <= 0 {
@@ -433,6 +433,9 @@ func load(ctx context.Context, c *clientv3.Client, members []*voter, missing int
 			}
 			mu.Lock()
 			defer mu.Unlock()
+			if missing > 0 {
+				took = max(took, time.Since(began))
+			}
 			if missing--; missing == 0 {
 				quorate()
 			}

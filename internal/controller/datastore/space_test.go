@@ -927,6 +927,23 @@ func takes(least time.Duration) func(context.Context) error {
 	}
 }
 
+func TestAMemberThatComesBackAfterAReadingWithoutAQuorumGetsTimeToReadItsFile(t *testing.T) {
+	t.Parallel()
+	members := atQuota(func(m *fakeMember) { m.used, m.snapshot = spaceQuota, takes(time.Second) })
+	members[1].snapshot = func(context.Context) error { return errors.New("input/output error") }
+	late := members[2]
+	late.status = rpctypes.ErrGRPCCorrupt
+	f := fakes(t, "late", members...)
+	f.pass(t)
+	late.locked(func() { late.status = nil })
+	f.pass(t)
+	late.locked(func() {
+		if late.reads != 1 {
+			t.Errorf("the member that came back has read its file %d times, want once: it needs as long as the first, whose reading alone ended well", late.reads)
+		}
+	})
+}
+
 func TestAQuorumThatHasReadItsFilesWaitsForAThirdMemberAsLongAgain(t *testing.T) {
 	t.Parallel()
 	for name, row := range map[string]struct {

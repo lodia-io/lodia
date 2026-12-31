@@ -17,7 +17,7 @@ Decided 2026-12-27.
     - The 10,000 average objects that it copies at a time take over three tenths of the members' memory limit.
     - Memory has killed a member since the etcd closed, and all that is in use takes more.
     - One failed, for ten minutes, or until a tenth of the quota has gone and every member compacts.
-- **A quorum is enough:** a member that fails step 1 or 3 is left out, and once a quorum has read its files the others get as long again.
+- **A quorum is enough:** a member that fails step 1 or 3 is left out, and one that reads its file slower than a quorum gets twice as long.
 - **A step that goes through a file has ten minutes.**
 - **The next pass that finds the etcd open asks for a full snapshot, until one is taken.**
 - **A paused or deleted `ControlPlane` is left alone,** but a pass under way goes on.
