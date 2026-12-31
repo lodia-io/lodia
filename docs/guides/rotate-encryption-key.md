@@ -66,6 +66,7 @@ kubectl -n team-a patch controlplane prod-eu --type merge \
 
 The new provider writes after 25 hours, and then every Secret is written again.
 If you change back before another rotation, the one from before writes at once, since your copies have its key.
+If `CertificatesReady` was False for more than a minute meanwhile, it waits as long as the new one did.
 `CertificatesReady` says in its message how far that is, until it is done.
 
 For less than 25 hours, create the object above beside the change, with a lower `gracePeriodSeconds`.

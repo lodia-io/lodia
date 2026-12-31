@@ -114,7 +114,7 @@ func (rec encryptionRecord) step(want lodiav1alpha1.EncryptionProvider, w *wish,
 	}
 	grace := shorter(rec.grace, f.lowest)
 	switch {
-	case f.lacks || at > 0 && f.uncopied && (grace == nil || *grace > 0):
+	case f.lacks || at >= 0 && f.uncopied && (grace == nil || *grace > 0):
 		// Nobody copies the file meanwhile, so the grace begins anew after that. One of 0 waits for no copy.
 		rec.since = time.Time{}
 	case at < 0:

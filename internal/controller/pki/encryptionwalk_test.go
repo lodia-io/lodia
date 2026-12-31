@@ -380,7 +380,7 @@ func (w *encryptionWalker) looks(s encryptionWalk) encryptionWalk {
 
 func (s encryptionWalk) calm() bool {
 	return !s.Secret.lost() && !slices.ContainsFunc(s.Servers[:], func(server walkedServer) bool {
-		return server.Mounted.walkedFile != s.Secret.walkedFile || server.Loaded != s.Secret.walkedFile || server.Flying != 0
+		return server.Mounted != s.Secret && server.Mounted != (walkedEncryption{walkedFile: s.Secret.walkedFile}) || server.Loaded != s.Secret.walkedFile || server.Flying != 0
 	})
 }
 
@@ -672,7 +672,7 @@ func TestNoOrderOfEventsLosesASecretOrLeavesOneOnAnOldKey(t *testing.T) {
 		{"the file is lost and an old copy put back, beside changes of the provider", "esc", 3},
 		{"the management cluster comes back", "ozen", 3},
 		{"another key is lost, beside an object", "oas", 3},
-		{"another key is lost, beside a change of the provider", "eas", 3},
+		{"another key is lost, beside a change of the provider", "eas", 5},
 		{"a day without the file, beside a change of the provider", "esd", 4},
 	} {
 		t.Run(c.name, func(t *testing.T) {
