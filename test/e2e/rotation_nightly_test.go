@@ -8,8 +8,11 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
@@ -41,6 +44,7 @@ import (
 	"k8s.io/client-go/tools/remotecommand"
 	"k8s.io/client-go/transport"
 	certutil "k8s.io/client-go/util/cert"
+	bootstrapapi "k8s.io/cluster-bootstrap/token/api"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/e2e-framework/pkg/envconf"
 	"sigs.k8s.io/e2e-framework/pkg/features"
@@ -96,8 +100,9 @@ func TestCARotations(t *testing.T) {
 		completed time.Time
 
 		signed            *tenantAccess
-		requestEnded      <-chan streamEnd
+		requestStreams    map[string]<-chan streamEnd
 		requests          *lodiav1alpha1.CredentialRotation
+		lost              *corev1.Secret
 		revision          int
 		requestsStarted   time.Time
 		requestsLeft      time.Time
@@ -201,7 +206,7 @@ func TestCARotations(t *testing.T) {
 			logsComeThroughTheTunnel(ctx, t, person, web)
 			return ctx
 		}).
-		Assess("before a rotation of the request CA, the kubeconfig that the outage runbook's commands make is answered, and an exec opened with a KubeconfigRequest's kubeconfig runs", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("before a rotation of the request CA, the kubeconfig that the outage runbook's commands make is answered, and an exec and a watch of every Secret opened with a KubeconfigRequest's kubeconfig run", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			signed = signedByTheRunbook(ctx, t, cfg, key)
 			review, err := kubernetes.NewForConfigOrDie(signed.cfg).AuthenticationV1().SelfSubjectReviews().Create(ctx, &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
 			if err != nil {
@@ -210,7 +215,10 @@ func TestCARotations(t *testing.T) {
 			if user := review.Status.UserInfo; !strings.HasPrefix(user.Username, "lodia:user:") || !slices.Contains(user.Groups, "lodia:cluster-admins") {
 				t.Errorf("the kubeconfig of the runbook's commands authenticates as %s in %v, want lodia:user:<user> in lodia:cluster-admins", user.Username, user.Groups)
 			}
-			requestEnded = execUntilItEnds(ctx, t, person, "a KubeconfigRequest's kubeconfig", web)
+			requestStreams = map[string]<-chan streamEnd{
+				"the exec":  execUntilItEnds(ctx, t, person, "a KubeconfigRequest's kubeconfig", web),
+				"the watch": watchUntilItEnds(ctx, t, person),
+			}
 			revision = apiServerRevision(ctx, t, k8s, key)
 			return ctx
 		}).
@@ -232,25 +240,29 @@ func TestCARotations(t *testing.T) {
 			rotationReads(ctx, t, k8s, revocation, lodiav1alpha1.ReasonPreparing, time.Minute)
 			return ctx
 		}).
-		Assess("a CredentialRotation of the request CA with no grace has the old request CA leave the bundle, and the exec opened with the KubeconfigRequest's kubeconfig ends with the API server's roll, not before", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("beside a lost key of the front-proxy CA, a CredentialRotation of the request CA with no grace has the old request CA leave the bundle, and the exec and the watch opened with the KubeconfigRequest's kubeconfig end with the API server's roll, not before", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			before = readLoops(ctx, t, "the loop's counts are read before the rotation of the request CA", loops)
+			lost = losesASecret(ctx, t, k8s, key, "cakey-front-proxy")
 			trusted = trustStamp(ctx, t, k8s, key)
 			requests = createRotation(ctx, t, k8s, key, "request-ca", lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialKubeconfigRequestCA, GracePeriodSeconds: new(int64)})
 			requestsStarted = requests.CreationTimestamp.Time
 			requestsLeft = oldCALeaves(ctx, t, k8s, key, trusted, 5*time.Minute)
 			t.Logf("the old request CA left the bundle at %s, %s after the object's creation", requestsLeft.UTC().Format(time.RFC3339), requestsLeft.Sub(requestsStarted))
-			select {
-			case e := <-requestEnded:
-				t.Logf("the exec opened with the KubeconfigRequest's kubeconfig ended at %s: %v", e.at.Format(time.RFC3339Nano), e.err)
-				if e.at.Before(requestsLeft) {
-					t.Errorf("the exec ended at %s, before the old request CA left at %s", e.at.Format(time.RFC3339Nano), requestsLeft.UTC().Format(time.RFC3339))
+			late := time.After(10 * time.Minute)
+			for name, ended := range requestStreams {
+				select {
+				case e := <-ended:
+					t.Logf("%s opened with the KubeconfigRequest's kubeconfig ended at %s: %v", name, e.at.Format(time.RFC3339Nano), e.err)
+					if e.at.Before(requestsLeft) {
+						t.Errorf("%s ended at %s, before the old request CA left at %s", name, e.at.Format(time.RFC3339Nano), requestsLeft.UTC().Format(time.RFC3339))
+					}
+				case <-late:
+					t.Errorf("%s opened with the KubeconfigRequest's kubeconfig still runs 10 minutes after the old request CA left", name)
 				}
-			case <-time.After(10 * time.Minute):
-				t.Error("the exec opened with the KubeconfigRequest's kubeconfig still runs 10 minutes after the old request CA left")
 			}
 			return ctx
 		}).
-		Assess("Completed: the KubeconfigRequest's kubeconfig issued before and the runbook's are refused, a new request's kubeconfig is answered, the API server rolled once, and the tenant's extension-apiserver-authentication holds the bundle alone", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("Completed: the KubeconfigRequest's kubeconfig issued before and the runbook's are refused, the API server rolled once, also after the lost key is put back, a new request's kubeconfig is answered, and the tenant's extension-apiserver-authentication holds the bundle alone", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			rotationReads(ctx, t, k8s, requests, lodiav1alpha1.ReasonCompleted, 15*time.Minute)
 			requestsCompleted = time.Now()
 			for name, access := range map[string]*tenantAccess{"the KubeconfigRequest's kubeconfig": person, "the kubeconfig of the runbook's commands": signed} {
@@ -258,6 +270,8 @@ func TestCARotations(t *testing.T) {
 					t.Errorf("%s, issued before the rotation, is answered %v, want 401 Unauthorized", name, err)
 				}
 			}
+			create(ctx, t, k8s, lost)
+			certificatesRead(ctx, t, k8s, key, metav1.ConditionTrue)
 			if got := apiServerRevision(ctx, t, k8s, key); got != revision+1 {
 				t.Errorf("the API server's Deployment went from revision %d to %d through the rotation of the request CA, want one roll", revision, got)
 			}
@@ -278,14 +292,18 @@ func TestCARotations(t *testing.T) {
 			rotationReads(ctx, t, k8s, encryptionKey, lodiav1alpha1.ReasonCompleting, time.Minute)
 			return ctx
 		}).
-		Assess("a CredentialRotation of the cluster CA is Completed: through it and that of the request CA both nodes stayed Ready and the pod lost no request, the tunnel carries logs, and a kubeconfig from before still works", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("a CredentialRotation of the cluster CA is Completed: through it and that of the request CA both nodes stayed Ready and the pod lost no request, the tunnel carries logs, a kubeconfig from before still works, and no join would have been refused", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			for i := range loops {
 				loops[i].api = kubernetes.NewForConfigOrDie(person.cfg)
 			}
 			serving = servingChain(ctx, t, k8s, key)
+			refusals := refusedJoins(ctx, person, bootstrapToken(ctx, t, person.client))
 			cluster = createRotation(ctx, t, k8s, key, "cluster-ca", lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialClusterCA})
 			rotationReads(ctx, t, k8s, cluster, lodiav1alpha1.ReasonCompleted, 40*time.Minute)
 			clusterCompleted = time.Now()
+			if signed, refused := refusals(); signed == 0 || len(refused) > 0 {
+				t.Errorf("cluster-info was signed as it stood %d times, and kubeadm would have refused it at %v", signed, refused)
+			}
 			rotationReads(ctx, t, k8s, serviceAccountKey, lodiav1alpha1.ReasonPrepared, 5*time.Minute)
 			if err := signsIn(ctx, person, ofOldKey); err != nil {
 				t.Errorf("a token of the old ServiceAccount key is answered %v in the grace", err)
@@ -658,6 +676,93 @@ func execUntilItEnds(ctx context.Context, t *testing.T, access *tenantAccess, wi
 		t.Fatal("the exec printed nothing within a minute")
 	}
 	return ended
+}
+
+func watchUntilItEnds(ctx context.Context, t *testing.T, access *tenantAccess) <-chan streamEnd {
+	t.Helper()
+	secrets, err := kubernetes.NewForConfigOrDie(access.cfg).CoreV1().Secrets(metav1.NamespaceAll).Watch(ctx, metav1.ListOptions{TimeoutSeconds: new(int64(time.Hour.Seconds()))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan streamEnd, 1)
+	go func() {
+		for range secrets.ResultChan() {
+		}
+		ended <- streamEnd{at: time.Now()}
+	}()
+	return ended
+}
+
+func losesASecret(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey, name string) *corev1.Secret {
+	t.Helper()
+	secret := &corev1.Secret{}
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: key.Name + "-" + name}, secret); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8s.Delete(ctx, secret); err != nil {
+		t.Fatal(err)
+	}
+	certificatesRead(ctx, t, k8s, key, metav1.ConditionFalse)
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: secret.Namespace, Name: secret.Name, Labels: secret.Labels, Annotations: secret.Annotations, OwnerReferences: secret.OwnerReferences},
+		Type:       secret.Type,
+		Data:       secret.Data,
+	}
+}
+
+func certificatesRead(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey, status metav1.ConditionStatus) {
+	t.Helper()
+	until(ctx, t, 2*time.Minute, "CertificatesReady is "+string(status), func(ctx context.Context) error {
+		cp := &lodiav1alpha1.ControlPlane{}
+		if err := k8s.Get(ctx, key, cp); err != nil {
+			return err
+		}
+		if c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionCertificatesReady); c == nil || c.Status != status {
+			return fmt.Errorf("it is %+v", c)
+		}
+		return nil
+	})
+}
+
+func refusedJoins(ctx context.Context, access *tenantAccess, token string) (stop func() (signed int, refused []string)) {
+	id, secret, _ := strings.Cut(token, ".")
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	var signed int
+	var refused []string
+	go func() {
+		defer close(done)
+		before := ""
+		for ; ctx.Err() == nil; time.Sleep(time.Second) {
+			info := &corev1.ConfigMap{}
+			if err := access.client.Get(ctx, client.ObjectKey{Namespace: metav1.NamespacePublic, Name: bootstrapapi.ConfigMapClusterInfo}, info); err != nil {
+				continue
+			}
+			kubeconfig, signature := info.Data[bootstrapapi.KubeConfigKey], info.Data[bootstrapapi.JWSSignatureKeyPrefix+id]
+			switch {
+			case signature == "":
+			case signedFor(signature, kubeconfig, secret):
+				signed++
+				before = ""
+			case before == kubeconfig:
+				refused = append(refused, time.Now().UTC().Format(time.RFC3339))
+			default:
+				before = kubeconfig
+			}
+		}
+	}()
+	return func() (int, []string) {
+		cancel()
+		<-done
+		return signed, refused
+	}
+}
+
+func signedFor(signature, content, secret string) bool {
+	header, sum, _ := strings.Cut(signature, "..")
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(header + "." + base64.RawURLEncoding.EncodeToString([]byte(content))))
+	return sum == base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
 func asLodia(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey) *tenantAccess {
