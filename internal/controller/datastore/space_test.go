@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1303,6 +1304,42 @@ func TestAPassThatCannotReadTheMembersPodsEndsBeforeACopy(t *testing.T) {
 	}
 	if copied, disarmed := m.did(); copied || disarmed {
 		t.Errorf("without the members' pods the member was defragmented: %t, and the alarm lifted: %t, want neither", copied, disarmed)
+	}
+}
+
+func TestTheMemoryForACopyGoesByTheNumberOfObjectsThatTheMemberHolds(t *testing.T) {
+	t.Parallel()
+	member := testetcd.Start(t, testetcd.Config{QuotaBackendBytes: spaceQuota})
+	f := fullAt(t, member.ClientURL, "counted")
+	value := strings.Repeat("v", 400)
+	for i := range 300 {
+		ops := make([]clientv3.Op, 100)
+		for j := range ops {
+			ops[j] = clientv3.OpPut(fmt.Sprintf("/registry/%d/%d", i%3, i*100+j), value)
+		}
+		if _, err := f.client.Txn(t.Context()).Then(ops...).Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deleted, err := f.client.Delete(t.Context(), "/registry/0/", clientv3.WithPrefix())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.client.Compact(t.Context(), deleted.Header.GetRevision(), clientv3.WithCompactPhysical()); err != nil {
+		t.Fatal(err)
+	}
+	alarm(t, f.client)
+	status, err := f.client.Status(t.Context(), member.ClientURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if free := status.DbSize - status.DbSizeInUse; free < spaceQuota/10 {
+		t.Fatalf("the file has %d of %d bytes free, fewer than a tenth of the quota: the test has nothing to copy", free, status.DbSize)
+	}
+	f.sized(t, "32Mi", strconv.FormatInt(status.DbSizeInUse/2*5, 10))
+	f.pass(t)
+	if size := dbSize(t, f.client, member.ClientURL); size >= status.DbSize {
+		t.Errorf("with 20,000 objects in %d bytes and a memory limit of two and a half times as much the file stays at %d of %d bytes, want a copy: 10,000 of them take half of that", status.DbSizeInUse, size, status.DbSize)
 	}
 }
 
