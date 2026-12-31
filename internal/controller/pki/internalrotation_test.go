@@ -759,7 +759,7 @@ func TestAnInternalCALostWhileTheObjectUnderWayIsGoneWaitsForAnObjectThatSaysRep
 	for p := 3; p < 10; p++ {
 		w.pass(p)
 	}
-	want := "Secret dev-cakey-tunnel is lost: put its newest copy back, or set ifLost to Replace, which costs no more than the rotation itself" + seeRunbook
+	want := "Secret dev-cakey-tunnel is lost: put its newest copy back, or set ifLost to Replace" + interrupts + seeRunbook
 	if message := readyMessage(t, second, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != want {
 		t.Errorf("the object that waits says %q, want %q", message, want)
 	}

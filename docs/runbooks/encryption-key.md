@@ -11,7 +11,7 @@ A Secret in the cluster's etcd is lost without the key that wrote it.
 So first [keep the API server's pods](ca-key.md): one that restarts may not start again.
 
 The steps below use `uid` and `put` from [Put a Secret back](ca-key.md#put-a-secret-back).
-They leave keys in the current folder: delete them afterwards.
+They leave keys in the current folder: delete them afterwards, but not `$uid` with your copies.
 
 ## Put the newest file back
 

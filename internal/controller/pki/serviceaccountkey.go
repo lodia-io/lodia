@@ -195,7 +195,7 @@ func (t *tenant) issuers() Issuers {
 }
 
 // serviceAccountKey takes the record of the ServiceAccount key a step on.
-// It makes no other in the place of a lost one without an object that asks for it
+// It makes another in the place of a lost one only for an object with ifLost Replace
 // (docs/decisions/lost-keys-are-put-back.md).
 func (r *Part) serviceAccountKey(ctx context.Context, t *tenant) error {
 	name := t.secret(lodiav1alpha1.ServiceAccountKeysSecret)

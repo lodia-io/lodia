@@ -300,7 +300,7 @@ func (r *Part) internalStands(t *tenant, s internalStates) standing {
 			case t.internalQueue.open, !lost && s.busy():
 				return lodiav1alpha1.ReasonRotationInProgress, t.internalQueue.turn(left, what)
 			case lost && !t.replaces(o):
-				return lostSay(t.name("cakey-"+ca), asRotation)
+				return lostSay(t.name("cakey-"+ca), internalCost)
 			case t.writeErr == nil:
 				return "", ""
 			}
@@ -314,7 +314,7 @@ func (r *Part) internalWaits(t *tenant, s internalStates) rotationStatus {
 	case lost && t.internalQueue.replace:
 		return rotationStatus{ready: waiting(lodiav1alpha1.ReasonWaitingForCertificates, t.certificatesSay())}
 	case lost:
-		return rotationStatus{ready: waiting(lostSay(t.name("cakey-"+ca), asRotation))}
+		return rotationStatus{ready: waiting(lostSay(t.name("cakey-"+ca), internalCost))}
 	}
 	served := s.served(&t.internalQueue, t.cp)
 	for _, c := range s {

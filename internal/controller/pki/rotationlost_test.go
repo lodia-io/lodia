@@ -147,6 +147,25 @@ func TestAClientCALostWithItsBundleIsReplacedAtOnceButForAGrace(t *testing.T) {
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
 }
 
+func TestAClientCALostWithItsBundleNamesWhomANewOneRefuses(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "rotation-lost-cost")
+	first := readClientCAs(t, cp)
+	deleteSecrets(t, cp, "dev-cakey-client", "dev-client-ca")
+	o := newRotation(t, cp, "rotate", 0)
+	pass(t, r, clock, cp)
+	want := "Secret dev-cakey-client is lost: put its newest copy back, or set ifLost to Replace, which refuses the controller manager, the scheduler and Lodia for some minutes, see https://docs.lodia.io/runbooks/ca-key/"
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != want {
+		t.Errorf("the object says %q, want %q", message, want)
+	}
+	saysReplace(t, o)
+	pass(t, r, clock, cp)
+	s := readClientCAs(t, cp)
+	if containsCert(s.bundle, first.ca) {
+		t.Error("dev-client-ca still trusts the lost client CA, so nobody is refused")
+	}
+	expectKubeconfigsUnder(t, cp, s.ca, clock.Now())
+}
+
 func TestLodiaKeepsItsKubeconfigsWhileNoBundleCanTellOfTheNewClientCA(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-lost-all")
 	first, leaves := readClientCAs(t, cp), kubeconfigLeaves(t, cp)

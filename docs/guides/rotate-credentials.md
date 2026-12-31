@@ -44,7 +44,7 @@ Without the 0, the kubeconfig works on for up to a day.
 For one of Lodia or of a control plane component, set `credential: ClientCA` and leave `gracePeriodSeconds` out.
 
 `requestedBy` is your name in the management cluster, as `kubectl auth whoami` prints it.
-You need `create` on `controlplanes/credentialrotation`, and `update` to shorten a grace period.
+You need `create` on `controlplanes/credentialrotation`, and `update` to change its `spec` later.
 
 Wait for the end:
 

@@ -558,6 +558,8 @@ func TestALostClusterCAIsReplacedOnceTheRefusedWriteOfTheNewOneGoesThrough(t *te
 func TestOnlyTheObjectUnderWayLowersTheGraceOfALostClusterCAUntilItIsGone(t *testing.T) {
 	cp, r, clock := clusterTenant(t, "cluster-grace")
 	loseClusterKey(t, r, clock, cp, "not replaced within 30 days")
+	waits := newRotation(t, cp, "waits", 0, ofClusterCA)
+	reconcileOnce(t, r, cp)
 	first := newRotation(t, cp, "first", 0, ofClusterCA, replacing, withoutGrace)
 	since := prepared(t, r, clock, cp, first)
 	graceIs := func(when string, want time.Duration) {
@@ -581,12 +583,11 @@ func TestOnlyTheObjectUnderWayLowersTheGraceOfALostClusterCAUntilItIsGone(t *tes
 	if err := k8s.Delete(t.Context(), first); err != nil {
 		t.Fatal(err)
 	}
-	newRotation(t, cp, "waits", 0, ofClusterCA)
 	graceIs("while an object without ifLost waits and the first is gone", day)
 	newRotation(t, cp, "hour", 3600, ofClusterCA, replacing)
 	graceIs("while another object waits with an hour and the first is gone", day)
-	newRotation(t, cp, "zero", 0, ofClusterCA, replacing)
-	graceIs("while another object waits with 0 and the first is gone", 0)
+	saysReplace(t, waits, func(s *lodiav1alpha1.CredentialRotationSpec) { s.GracePeriodSeconds = new(int64(0)) })
+	graceIs("once the object that waits says Replace and 0", 0)
 	s := readClusterCAs(t, cp)
 	expectClusterLeaves(t, cp, "at the grace of 0", s.ca, allClusterLeaves...)
 }

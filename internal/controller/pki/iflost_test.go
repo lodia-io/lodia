@@ -23,6 +23,7 @@ import (
 const (
 	certificatesSay = "CertificatesReady of ControlPlane dev says what is missing"
 	noMoreThanThat  = ", which costs no more than the rotation itself"
+	interrupts      = ", which can interrupt etcd, the tunnel and extension API servers"
 )
 
 type loss struct {
@@ -34,7 +35,7 @@ type loss struct {
 var losses = []loss{
 	{"service-account-key", "dev-sa-keys", "", []func(*lodiav1alpha1.CredentialRotationSpec){ofServiceAccountKey}, ", which refuses every token of the old ServiceAccount key at once", lodiav1alpha1.ReasonCompleting, "0"},
 	{"cluster-ca", "dev-cakey-cluster", "dev-ca-bundle", []func(*lodiav1alpha1.CredentialRotationSpec){ofClusterCA}, ", which cuts off every node and kubeconfig not replaced within 30 days", lodiav1alpha1.ReasonPreparing, "90000"},
-	{"internal-cas", "dev-cakey-etcd", "dev-etcd-ca", []func(*lodiav1alpha1.CredentialRotationSpec){ofInternalCAs}, noMoreThanThat, lodiav1alpha1.ReasonCompleting, ""},
+	{"internal-cas", "dev-cakey-etcd", "dev-etcd-ca", []func(*lodiav1alpha1.CredentialRotationSpec){ofInternalCAs}, interrupts, lodiav1alpha1.ReasonCompleting, ""},
 	{"client-ca", "dev-cakey-client", "dev-client-ca", nil, noMoreThanThat, lodiav1alpha1.ReasonCompleting, ""},
 	{"client-ca-revoke", "dev-cakey-client", "dev-client-ca", []func(*lodiav1alpha1.CredentialRotationSpec){revoking}, noMoreThanThat, lodiav1alpha1.ReasonPreparing, "90000"},
 }
@@ -262,11 +263,21 @@ func (c cacheOf) List(ctx context.Context, list client.ObjectList, opts ...clien
 }
 
 func TestAnInternalCALostInTheMiddleWaitsForTheWordOfAnObject(t *testing.T) {
-	lost := "Secret dev-cakey-etcd is lost: put its newest copy back, or set ifLost to Replace" + noMoreThanThat + seeRunbook
+	lost := "Secret dev-cakey-etcd is lost: put its newest copy back, or set ifLost to Replace" + interrupts + seeRunbook
 	for name, goesOn := range map[string]func(t *testing.T, w *internalWorld, o *lodiav1alpha1.CredentialRotation, copied *corev1.Secret){
 		"under-way": func(t *testing.T, _ *internalWorld, o *lodiav1alpha1.CredentialRotation, _ *corev1.Secret) {
 			t.Helper()
 			saysReplace(t, o)
+		},
+		"refused": func(t *testing.T, w *internalWorld, o *lodiav1alpha1.CredentialRotation, _ *corev1.Secret) {
+			t.Helper()
+			saysReplace(t, o)
+			w.r.Client = failingApply{Client: controller, secret: "dev-cakey-etcd"}
+			reconcileFails(t, w.r, w.cp)
+			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != certificatesSay {
+				t.Errorf("while the write is refused the object under way says %q, want %q", message, certificatesSay)
+			}
+			w.r.Client = controller
 		},
 		"waiting": func(t *testing.T, w *internalWorld, _ *lodiav1alpha1.CredentialRotation, _ *corev1.Secret) {
 			t.Helper()

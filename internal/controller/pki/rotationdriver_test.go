@@ -252,11 +252,15 @@ func TestOnlyAnObjectThatSaysReplaceReplacesALostClientCAAndServesAllThatWait(t 
 	waits := newRotation(t, cp, "waits", 0)
 	pass(t, r, clock, cp)
 	expectRotation(t, waits, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
+	paused := freshControlPlane(t, cp)
+	paused.Spec.Paused = new(true)
+	if err := r.Wait(t.Context(), paused); err != nil {
+		t.Fatal(err)
+	}
+	expectRotation(t, waits, metav1.ConditionFalse, lodiav1alpha1.ReasonPaused)
 	deleteSecrets(t, cp, "dev-cakey-client")
 	pass(t, r, clock, cp)
 	expectRotation(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost)
-	paused := freshControlPlane(t, cp)
-	paused.Spec.Paused = new(true)
 	if err := r.Wait(t.Context(), paused); err != nil {
 		t.Fatal(err)
 	}

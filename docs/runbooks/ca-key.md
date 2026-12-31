@@ -60,14 +60,14 @@ Then [copy the keys](../operate/ca-keys.md) again.
 ## Without a copy
 
 Lodia makes a new CA or ServiceAccount key in place of a lost one only for a [`CredentialRotation`](../guides/rotate-credentials.md) with `ifLost: Replace` in its `spec`.
-Create it as the section of your Secret says, or have one that waits already say so:
+Nothing takes that back, and a running pod may hold the last copy: first do what the section of your Secret says before the rotation.
+Then create the object, or have one that waits say so:
 
 ```sh
 kubectl -n team-a patch credentialrotation/prod-eu-cluster-ca-2026-12 --type merge -p '{"spec":{"ifLost":"Replace"}}'
 ```
 
-Nothing takes that back, so first look for the last copy in a running pod.
-These steps leave the cluster's keys in the current folder: delete them afterwards.
+These steps leave the cluster's keys in the current folder: delete them afterwards, but not `$uid`.
 
 ### encryption-config and sa-keys
 
