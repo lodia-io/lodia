@@ -20,7 +20,7 @@ A file that is there but [lacks a key that a Secret needs](no-encryption-key-eve
 
 - A new key in place of a lost one cuts off everything that trusts the old one.
   Lodia used to make it and report `Issued`, while every node, every token or the encrypted data was lost.
-- A tenant has run if it has an `Etcd`, or a volume of one.
+- A tenant has run if it has an `Etcd`, a volume of one, or snapshots, which a new `Etcd` starts from.
   Before that no node and no data can depend on a key.
 - Only the owner can know that no copy will come, and without one [every node has to be replaced](the-cluster-ca-waits-for-no-node.md).
 - A new request CA cuts off nobody: the bundle keeps the old one until all that it signed has expired.

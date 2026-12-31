@@ -41,7 +41,7 @@ kubectl -n team-a get events --field-selector type=Warning
 
 - **`ContainerCreating`**, for a component of yours beside the cluster: its [credential](../guides/access.md#for-a-component) has no token yet.
   `kubectl -n team-a get componentcredentials` says why.
-- **`OOMKilled`**: [raise the memory limit](../guides/components.md#memory-and-cpu), or it will come back.
+- **`OOMKilled`**: [raise the memory limit](../guides/components.md#memory-and-cpu).
 - **An API server in `Init`**, normal for up to a minute: it waits for the agents on the nodes.
 - **An API server or a scheduler that logs `waiting`**: look first at what it waits `for`.
   If that is ready, the `error` beside it says what is wrong.
@@ -94,7 +94,7 @@ On every node, put the one from `status.endpoint.apiServer` into `server` in `/e
 ## A node of the management cluster is lost
 
 API servers, controller managers and schedulers start on another node after about a minute.
-All pods of the lost one stay `Terminating`, and etcd's hold their disks.
+Pods of the lost one stay `Terminating`, and etcd's hold their disks.
 Once you are sure that the machine is off, let them go:
 
 ```sh
@@ -105,9 +105,18 @@ Take the taint away when the node is back.
 
 ## etcd's members refuse each other
 
-`DatastoreReady` says so after a [rotation](../guides/rotate-internal-cas.md) in place of a lost key and lost certificates, or once certificates have ended before every member took the next ones.
-Delete all three members at once.
-That stops the API for a minute or two, and they come back on the same disks:
+`DatastoreReady` stays at `2 of 3 members ready`, and the log of the third says why:
+
+```sh
+kubectl -n team-a logs prod-eu-etcd-<n> -c etcd | grep x509
+```
+
+- **`certificate signed by unknown authority`**: a [rotation](../guides/rotate-internal-cas.md) replaced a key that was lost with certificates of etcd.
+- **`certificate has expired or is not yet valid`**: certificates ended before every member took the next ones.
+
+If `CertificatesReady` says `CAMissing`, [mend that first](../runbooks/ca-key.md).
+Then delete all three at once; their disks stay.
+That stops the API for a minute or two:
 
 ```sh
 kubectl -n team-a delete pod prod-eu-etcd-0 prod-eu-etcd-1 prod-eu-etcd-2
@@ -115,7 +124,7 @@ kubectl -n team-a delete pod prod-eu-etcd-0 prod-eu-etcd-1 prod-eu-etcd-2
 
 ## etcd's first member is made again and again
 
-From Kubernetes 1.37 on, a change that began while it was away does not end by itself.
+From Kubernetes 1.37 on, a change that began while it was away does not end.
 Delete the second one, which stops the API for a minute or two:
 
 ```sh
@@ -137,7 +146,7 @@ An edit of `spec` starts at once, but one of a `DatastoreClass`, apart from its 
 ## A look inside a pod
 
 The images have no shell.
-Use a debug container, which runs as user 65532 here:
+Use a debug container, which runs as user 65532:
 
 ```sh
 kubectl -n team-a debug <pod> -it --image=busybox:1.37 --profile=restricted --target=kube-apiserver

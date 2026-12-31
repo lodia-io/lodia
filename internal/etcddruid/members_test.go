@@ -18,44 +18,33 @@ import (
 )
 
 func TestTheEngineSaysOfItsMembersWhatTheirCertificatesGoBy(t *testing.T) {
-	const refuse = "the members of Etcd dev-etcd refuse each other's certificates until all have restarted: delete its pods, all at once"
 	for _, c := range []struct {
 		name           string
 		members        int32
-		served         bool
 		status         appsv1.StatefulSetStatus
 		bucket, reason string
 		want           contract.EtcdMembers
-		note           string
 	}{
-		{"three that run the generation", 3, true, appsv1.StatefulSetStatus{ObservedGeneration: 1, Replicas: 3, UpdatedReplicas: 3, AvailableReplicas: 3}, "", "",
-			contract.EtcdMembers{Generation: 7, Ready: true}, ""},
-		{"three of which one is away", 3, true, appsv1.StatefulSetStatus{ObservedGeneration: 1, Replicas: 3, UpdatedReplicas: 3, AvailableReplicas: 2}, "", "",
-			contract.EtcdMembers{Generation: 7}, ""},
-		{"three that roll", 3, true, appsv1.StatefulSetStatus{ObservedGeneration: 1, Replicas: 3, UpdatedReplicas: 1, AvailableReplicas: 2}, "", "",
-			contract.EtcdMembers{Generation: 7}, refuse},
-		{"three whose request nobody has served yet", 3, false, appsv1.StatefulSetStatus{ObservedGeneration: 1, Replicas: 3, AvailableReplicas: 3}, "", "",
-			contract.EtcdMembers{Generation: 7}, ""},
-		{"three whose snapshots fail", 3, true, appsv1.StatefulSetStatus{ObservedGeneration: 1, Replicas: 3, UpdatedReplicas: 3, AvailableReplicas: 3}, "False", lodiav1alpha1.ReasonBackupFailed,
-			contract.EtcdMembers{Generation: 7, Ready: true}, ""},
-		{"one that rolls", 1, true, appsv1.StatefulSetStatus{ObservedGeneration: 1, Replicas: 1, AvailableReplicas: 1}, "", "",
-			contract.EtcdMembers{Generation: 7}, ""},
-		{"one whose snapshots fail", 1, true, appsv1.StatefulSetStatus{ObservedGeneration: 1, Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}, "False", lodiav1alpha1.ReasonBackupFailed,
-			contract.EtcdMembers{Generation: 7, Ready: true, Stranded: true}, ""},
-		{"one whose snapshots arrive", 1, true, appsv1.StatefulSetStatus{ObservedGeneration: 1, Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}, "True", lodiav1alpha1.ReasonBackupSucceeded,
-			contract.EtcdMembers{Generation: 7, Ready: true}, ""},
+		{"three that run the generation", 3, appsv1.StatefulSetStatus{ObservedGeneration: 1, Replicas: 3, UpdatedReplicas: 3, AvailableReplicas: 3}, "", "",
+			contract.EtcdMembers{Generation: 7, Ready: true}},
+		{"three of which one is away", 3, appsv1.StatefulSetStatus{ObservedGeneration: 1, Replicas: 3, UpdatedReplicas: 3, AvailableReplicas: 2}, "", "",
+			contract.EtcdMembers{Generation: 7}},
+		{"three whose snapshots fail", 3, appsv1.StatefulSetStatus{ObservedGeneration: 1, Replicas: 3, UpdatedReplicas: 3, AvailableReplicas: 3}, "False", lodiav1alpha1.ReasonBackupFailed,
+			contract.EtcdMembers{Generation: 7, Ready: true}},
+		{"one that rolls", 1, appsv1.StatefulSetStatus{ObservedGeneration: 1, Replicas: 1, AvailableReplicas: 1}, "", "",
+			contract.EtcdMembers{Generation: 7}},
+		{"one whose snapshots fail", 1, appsv1.StatefulSetStatus{ObservedGeneration: 1, Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}, "False", lodiav1alpha1.ReasonBackupFailed,
+			contract.EtcdMembers{Generation: 7, Ready: true, Stranded: true}},
+		{"one whose snapshots arrive", 1, appsv1.StatefulSetStatus{ObservedGeneration: 1, Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}, "True", lodiav1alpha1.ReasonBackupSucceeded,
+			contract.EtcdMembers{Generation: 7, Ready: true}},
 	} {
-		run := "second"
-		if !c.served {
-			run = "first"
-		}
 		etcd := &druidv1alpha1.Etcd{
 			ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a", UID: "a", Generation: 1, Annotations: map[string]string{
 				lodiav1alpha1.OperatorRevisionAnnotation: "v2", lodiav1alpha1.EtcdReconcileRequestedAnnotation: "1/v2/first",
 			}},
 			Spec: druidv1alpha1.EtcdSpec{Replicas: c.members, Etcd: druidv1alpha1.EtcdConfig{ClientUrlTLS: &druidv1alpha1.TLSConfig{ServerTLSSecretRef: corev1.SecretReference{Name: "dev-etcd-server-7"}}}},
 			Status: druidv1alpha1.EtcdStatus{ObservedGeneration: new(int64(1)), LastOperation: &druidapicommon.LastOperation{
-				RunID: run, Type: druidv1alpha1.LastOperationTypeReconcile, State: druidv1alpha1.LastOperationStateSucceeded,
+				RunID: "second", Type: druidv1alpha1.LastOperationTypeReconcile, State: druidv1alpha1.LastOperationStateSucceeded,
 			}},
 		}
 		reader := holding(t, etcd, &appsv1.StatefulSet{
@@ -74,9 +63,6 @@ func TestTheEngineSaysOfItsMembersWhatTheirCertificatesGoBy(t *testing.T) {
 		}
 		if got := e.Members(cp, store, rollout); got != c.want {
 			t.Errorf("%s: the engine says %+v, want %+v", c.name, got, c.want)
-		}
-		if got := store.ApartNote(rollout); got != c.note {
-			t.Errorf("%s: where the members refuse each other the note is %q, want %q", c.name, got, c.note)
 		}
 	}
 	if got := (&etcddruid.Engine{}).Members(&lodiav1alpha1.ControlPlane{}, nil, nil); got != (contract.EtcdMembers{}) {
