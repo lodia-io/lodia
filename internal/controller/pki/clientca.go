@@ -258,7 +258,7 @@ func (r *Part) clientStands(t *tenant) standing {
 			switch atOnce := revokes(o) && *graceOf(o) == 0; {
 			case t.signerWithoutBundle && (!atOnce || !t.replaces(o)):
 				return lodiav1alpha1.ReasonWaitingForCertificates, "Secret " + bundle + " is gone: put it back, see " + lostKeys + ", or have one CredentialRotation with ifLost Replace, kubeletCertificates Revoke and gracePeriodSeconds 0, which cuts every node off at once"
-			case left.own == nil && !t.bundleStored() && !t.seen.NoEtcdYet && revokes(o) && !atOnce:
+			case left.own == nil && !t.bundleStored() && !t.seen.NoEtcdYet && revokes(o) && (!atOnce || !t.replaces(o)):
 				return lodiav1alpha1.ReasonWaitingForCertificates, "Secret " + bundle + " is gone, and no node keeps its access for a grace without it: put it back, see " + lostKeys + ", or set ifLost to Replace and gracePeriodSeconds to 0, which cuts every node off at once"
 			case left.own == nil && !t.replaces(o) && !t.bundleStored():
 				return lostSay(t.secret(contract.ClientCAKeySecret), ", which refuses the controller manager, the scheduler and Lodia for some minutes")
