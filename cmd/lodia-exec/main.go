@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -39,6 +40,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 
 	"go.lodia.io/lodia/internal/auditcopy"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/discovery"
 	"go.lodia.io/lodia/internal/discoveryserver"
 	"go.lodia.io/lodia/internal/faillog"
@@ -275,10 +277,22 @@ func waitEtcd(ctx context.Context, command []string, log *slog.Logger) int {
 		return exitUsage
 	}
 	return becomeWhenReady(ctx, command, "etcd", log, func(ctx context.Context) error {
+		if err := broughtSince(os.Getenv(contract.EtcdCATimeEnv), filepath.Dir(flags["etcd-cafile"])); err != nil {
+			return err
+		}
 		return ask(ctx, &rest.Config{Host: flags["etcd-servers"], TLSClientConfig: rest.TLSClientConfig{
 			CAFile: flags["etcd-cafile"], CertFile: flags["etcd-certfile"], KeyFile: flags["etcd-keyfile"],
 		}})
 	})
+}
+
+// broughtSince says whether the kubelet has brought the Secret of this time or a later one: the times are of one form, so that they compare as text.
+func broughtSince(since, dir string) error {
+	at, err := os.ReadFile(filepath.Join(dir, contract.RestartTimeKey))
+	if err == nil && string(at) < since {
+		return fmt.Errorf("the kubelet has yet to bring the etcd CA of %s, and the one here is of %s", since, at)
+	}
+	return err
 }
 
 func becomeWhenReady(ctx context.Context, command []string, awaited string, log *slog.Logger, ask func(context.Context) error) int {

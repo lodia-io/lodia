@@ -37,7 +37,7 @@ The minutes are the whole job's.
 | `e2e-restore` | `nightly-restore`, 22 | `TestOneMemberRestoredThroughDeltas` | A lone etcd member that loses its volume comes back from its snapshots, and the tenant shows nothing that was lost. When a delta is missing from the bucket, `BackupReady` turns `False`, and `True` again after a `Backup`. |
 | `e2e-restore` | `nightly-full-etcd`, 15 | `TestAFullEtcdTakesWritesAgain` | `Ready` names a full etcd, and Lodia frees and saves it after a deletion. |
 | `e2e-last-release` | `nightly-last-release`, 15 | `TestUpgradeFromTheLastRelease` | A highly available tenant of the last release moves to the tested one, stays `Ready` and loses no request. |
-| `e2e-rotation` | `nightly-rotation`, 95 | `TestCARotations` | Each CA's rotation keeps nodes `Ready` and, but for the internal CAs', a pod's requests. What the old one signed is refused, [the runbook's](../../docs/runbooks/ca-key.md#when-the-operator-is-down) kubeconfig too. Only rejoined nodes outlive a `Revoke`. |
+| `e2e-rotation` | `nightly-rotation`, 95 | `TestCARotations` | Rotating each CA but the tunnel's keeps nodes `Ready` and, the internal ones aside, a pod's requests. What the old one signed is refused, [the runbook's](../../docs/runbooks/ca-key.md#when-the-operator-is-down) kubeconfig too. Only rejoined nodes outlive a `Revoke`. |
 
 A step's name says what it proves: `grep 'Assess(' test/e2e/gate_test.go` lists the first test's.
 
@@ -160,7 +160,7 @@ For good:
   The Gateway has the control plane node's address, and [with more nodes](https://github.com/kubernetes-sigs/kind/blob/v0.33.0/pkg/cluster/internal/create/actions/kubeadminit/init.go#L124-L126) a taint keeps Envoy off it.
   With Envoy Gateway's default, [`Local`](https://github.com/envoyproxy/gateway/blob/v1.9.3/api/v1alpha1/shared_types.go#L376-L381), nothing would answer there.
 - **G5 tags the second signer `e2e-b`:** ko builds the same image from the same source, and only another name rolls the API server.
-- **`nightly-etcd-druid` pauses etcd-druid's Deployment**, as if in the middle of its rollout, so that only Lodia's wait can hold its request back.
+- **`nightly-etcd-druid` pauses etcd-druid's Deployment**, as if mid-rollout, so that only Lodia's wait can hold its request back.
   It moves the image's tag alone, since both releases' charts have [the same templates](https://github.com/gardener/etcd-druid/compare/v0.39.2...v0.40.1): look again when the version moves.
 - **`nightly-restore` updates a Deployment a hundred times before it deletes the volume.**
   So the API server has seen revisions that the restored etcd gives out again, and misses what comes at them until it restarts.

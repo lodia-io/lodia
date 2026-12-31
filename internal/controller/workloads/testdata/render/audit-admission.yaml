@@ -658,6 +658,7 @@ spec:
     metadata:
       annotations:
         cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: konnectivity-socket,signer-socket,audit-log,lodia-exec
+        lodia.io/etcd-ca-time: "2026-11-26T09:00:00Z"
         lodia.io/restart-hash: api-hash
         lodia.io/restart-time: "2026-11-26T11:00:00Z"
       labels:
@@ -718,6 +719,10 @@ spec:
         env:
         - name: GOMEMLIMIT
           value: "7730941131"
+        - name: ETCD_CA_TIME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.annotations['lodia.io/etcd-ca-time']
         image: registry.k8s.io/kube-apiserver:v1.38.1
         lifecycle:
           preStop:

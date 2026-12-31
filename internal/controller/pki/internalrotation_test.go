@@ -60,6 +60,8 @@ type internalWorld struct {
 	apart   bool
 	held    string
 	reader  *lodiav1alpha1.CredentialRotation
+	kubelet held
+	late    bool
 }
 
 const (
@@ -114,13 +116,23 @@ func (w *internalWorld) follow() {
 	for _, name := range []string{"dev-front-proxy-ca", "dev-etcd-ca", "dev-tunnel-ca"} {
 		stamp = later(stamp, contract.RestartTime(secrets[name].Annotations))
 	}
+	older, asked := w.kubelet, secrets["dev-etcd-ca"].Annotations[lodiav1alpha1.RestartTimeAnnotation]
+	w.kubelet = w.read("dev-etcd-ca")
 	for i := range w.api {
-		if w.api[i].stamp.Before(stamp) && w.held != apiServersHeld {
-			w.api[i].stamp, w.api[i].etcdCA = stamp, w.read("dev-etcd-ca")
+		mounted := w.kubelet
+		if w.late && i > 0 {
+			mounted = older
+		}
+		if w.api[i].stamp.Before(stamp) && w.held != apiServersHeld && string(mounted[contract.RestartTimeKey]) >= asked {
+			w.api[i].stamp, w.api[i].etcdCA = stamp, mounted
 			w.look("an API server has restarted")
 		}
 	}
-	reportComponents(w.t, w.cp, map[string]any{"apiServer": map[string]any{"version": "v1.38.1", "restartTime": stampOf(w.api[0].stamp)}})
+	restarted := w.api[0].stamp
+	if w.api[1].stamp.Before(restarted) {
+		restarted = w.api[1].stamp
+	}
+	reportComponents(w.t, w.cp, map[string]any{"apiServer": map[string]any{"version": "v1.38.1", "restartTime": stampOf(restarted)}})
 	if w.held != copyHeld {
 		w.copied, w.trust = w.read("dev-front-proxy-ca"), later(stamp, contract.RestartTime(secrets["dev-client-ca"].Annotations))
 	}
@@ -266,6 +278,11 @@ func (w *internalWorld) ends(o *lodiav1alpha1.CredentialRotation, before map[str
 		}
 		delete(w.refused, name+" from before")
 	}
+	for i, a := range w.api {
+		if trusted, err := certs.ParseCerts(a.etcdCA[lodiav1alpha1.CACertKey]); err != nil || slices.ContainsFunc(trusted, parseTLS(w.t, before["dev-cakey-etcd"]).Cert.Equal) {
+			w.t.Errorf("API server %d still trusts the old etcd CA after the end: %v, %v", i, subjects(trusted), err)
+		}
+	}
 }
 
 func (w *internalWorld) expectRefused(want ...string) {
@@ -297,6 +314,28 @@ func TestARotationOfTheInternalCAsEndsAcrossEachStopOfTheOperator(t *testing.T) 
 				rotate(t, nth)
 			})
 		}
+	}
+}
+
+func TestARotationOfTheInternalCAsWaitsForAnAPIServerWhoseKubeletIsLate(t *testing.T) {
+	w := newInternalWorld(t, "internal-late-kubelet", 3)
+	before := secretsOf(t, w.cp)
+	o := newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
+	w.late = true
+	w.completes(o, map[int]func(){1: func() { w.held = membersHeld }, 5: func() { w.held = "" }})
+	w.ends(o, before)
+	w.expectRefused()
+}
+
+func TestTheOldFrontProxyCAWithALinkLeavesWithoutAWait(t *testing.T) {
+	w := newInternalWorld(t, "internal-front-proxy-at-once", 1)
+	before := certificatesIn(t, w.cp, "dev-front-proxy-ca", lodiav1alpha1.CACertKey)
+	newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
+	for range 3 {
+		reconcileOnce(t, w.r, w.cp)
+	}
+	if after := certificatesIn(t, w.cp, "dev-front-proxy-ca", lodiav1alpha1.CACertKey); len(after) != 1 || after[0].Equal(before[0]) {
+		t.Errorf("after three runs in one moment the bundle holds %v, want a new CA alone", subjects(after))
 	}
 }
 
