@@ -529,7 +529,7 @@ func TestEveryReconcilerThatReadsTheAccessSecretsReadsThemThroughTheOneReader(t 
 	}
 	etcd := &druidv1alpha1.Etcd{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a"}}
 	etcd.Spec.Etcd.ClientUrlTLS = &druidv1alpha1.TLSConfig{
-		TLSCASecretRef:     druidv1alpha1.SecretReference{SecretReference: corev1.SecretReference{Name: "dev-etcd-ca"}},
+		TLSCASecretRef:     druidv1alpha1.SecretReference{SecretReference: corev1.SecretReference{Name: "dev-etcd-ca"}, DataKey: new(lodiav1alpha1.CACertKey)},
 		ClientTLSSecretRef: corev1.SecretReference{Name: "dev-etcd-client"},
 	}
 	store, err := c.controlPlane.Datastore.Druid.Get(t.Context(), fake.NewClientBuilder().WithScheme(Scheme()).WithObjects(etcd).Build(), &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}})

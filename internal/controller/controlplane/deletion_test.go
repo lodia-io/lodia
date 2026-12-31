@@ -444,7 +444,7 @@ func TestTheTwoMinutesOfADeletionBeginOnceThePauseEnds(t *testing.T) {
 	}
 }
 
-func TestAPassOverATenantWhoseFinalizerAPersonRemovedSendsNothing(t *testing.T) {
+func TestAPassOverATenantThatStandsWithoutItsFinalizerSendsNothing(t *testing.T) {
 	cp := ran(t, balanced)
 	if err := k8s.Delete(t.Context(), get(t, cp), client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil {
 		t.Fatal(err)

@@ -33,7 +33,7 @@ func storeWithTLS(t *testing.T) *etcddruid.Store {
 		t.Fatal(err)
 	}
 	etcd := &druidv1alpha1.Etcd{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a"}}
-	etcd.Spec.Etcd.ClientUrlTLS = &druidv1alpha1.TLSConfig{}
+	etcd.Spec.Etcd.ClientUrlTLS = &druidv1alpha1.TLSConfig{TLSCASecretRef: druidv1alpha1.SecretReference{DataKey: new(lodiav1alpha1.CACertKey)}}
 	store, err := (&etcddruid.Engine{}).Get(t.Context(), fake.NewClientBuilder().WithScheme(s).WithObjects(etcd).Build(), &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}})
 	if err != nil {
 		t.Fatal(err)
@@ -46,10 +46,7 @@ func TestOnlyTheOperatorsAddressOfAnEtcdNamesItsNamespace(t *testing.T) {
 	if host, port := etcddruid.Endpoint("dev-etcd"); host != "dev-etcd-client" || port != 2379 {
 		t.Errorf("the API server reaches its etcd at %s:%d, want dev-etcd-client:2379", host, port)
 	}
-	dialed, err := store.Client()
-	if err != nil {
-		t.Fatal(err)
-	}
+	dialed := store.Client()
 	if want := "https://dev-etcd-client.team-a.svc:2379"; dialed.Endpoint != want {
 		t.Errorf("the operator dials %s, want %s", dialed.Endpoint, want)
 	}

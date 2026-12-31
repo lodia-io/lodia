@@ -129,7 +129,7 @@ func (e *Engine) Elsewhere(ctx context.Context, reader client.Reader, s *Store) 
 	if err != nil {
 		return "", err
 	}
-	want := place(string(ptr.Deref(store.Provider, "")), ptr.Deref(store.Container, ""), store.Prefix, ptr.Deref(store.EndpointOverride, ""))
+	want := place(string(*store.Provider), *store.Container, store.Prefix, ptr.Deref(store.EndpointOverride, ""))
 	ready := 0
 	for i := range pods {
 		pod := &pods[i]

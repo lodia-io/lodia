@@ -331,7 +331,7 @@ func backupNotReady() []testCase {
 			series: join(
 				backup("late", "BackupFailed"), backup("broken", "RehearsalFailed"),
 				backup("pending", "SnapshotsPending"), backup("rehearsing", "Rehearsing"),
-				backup("no-store", "NoBackupStore"), backup("odd-store", "StoreUnsupported"),
+				backup("no-store", "NoBackupStore"),
 				backup("paused", "BackupFailed"), reason("paused", "Progressing", "Paused", "1x130"),
 				backup("deleting", "RehearsalFailed"), reason("deleting", "Ready", "Deleting", "1x130"),
 				join(

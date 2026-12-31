@@ -1144,28 +1144,6 @@ func TestAnEditOfTheStoreAndNewKeysEachBringAPassOfTheRehearsal(t *testing.T) {
 	}
 }
 
-func TestBackupReadyNamesWhatTheStatusCannotHoldOfAStore(t *testing.T) {
-	t.Parallel()
-	ns, credentialsNamespace := namespace(t), namespace(t)
-	const cp = "named-store"
-	create(t, credentials(credentialsNamespace))
-	createClass(t, fullClass(cp, credentialsNamespace))
-	heldTenant(t, ns, cp, cp, nil)
-	r := &datastore.BackupRehearsalReconciler{Client: k8s, Reader: k8s, Druid: newDruid()}
-	for _, edit := range []struct{ patch, why string }{
-		{storeEdits[0].patch, "its provider is none of S3, GCS, ABS and Swift"},
-		{storeEdits[1].patch, "its bucket is not 1 to 63 characters long"},
-		{`{"spec":{"backup":{"store":{"prefix":"prod\u0001x"}}}}`, "its prefix holds a control character, U+FFFE or U+FFFF"},
-	} {
-		editStore(t, ns, cp, edit.patch)
-		mustPass(t, r, ns, cp)
-		c := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionBackupReady)
-		if c == nil || c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonStoreUnsupported || !strings.Contains(c.Message, edit.why) {
-			t.Errorf("BackupReady is %+v, want False, %s, with %q", c, lodiav1alpha1.ReasonStoreUnsupported, edit.why)
-		}
-	}
-}
-
 func TestAnEtcdOfAnotherControlPlaneCountsAsNone(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)

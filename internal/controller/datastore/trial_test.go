@@ -17,7 +17,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -29,51 +28,6 @@ import (
 
 func dryRun(opts []client.ApplyOption) bool {
 	return len((&client.ApplyOptions{}).ApplyOptions(opts).DryRun) > 0
-}
-
-func TestAHeldPassTriesARenderTheEmptiedFieldsRefuse(t *testing.T) {
-	t.Parallel()
-	const cp = "held-empty"
-	const quorum = "Etcd held-empty-etcd has quorum, 1 of 1 members ready"
-	ns, credentialsNamespace := namespace(t), namespace(t)
-	create(t, credentials(credentialsNamespace))
-	createClass(t, fullClass(cp, credentialsNamespace))
-	classTenant(t, ns, cp, cp)
-	granted := operatorAt(asCached(k8s), revision)
-	apply := func(spec map[string]any) {
-		t.Helper()
-		applied := &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": druidv1alpha1.SchemeGroupVersion.String(),
-			"kind":       "Etcd",
-			"metadata":   map[string]any{"name": cp + "-etcd", "namespace": ns},
-		}}
-		if spec != nil {
-			applied.Object["spec"] = spec
-		}
-		if err := k8s.Apply(t.Context(), client.ApplyConfigurationFromUnstructured(applied), client.FieldOwner("other-tool")); err != nil {
-			t.Fatal(err)
-		}
-	}
-	apply(map[string]any{"backup": map[string]any{"store": map[string]any{}}})
-	editClass(t, cp, func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Backup = lodiav1alpha1.EtcdBackup{} })
-	grantClass(t, ns, cp, cp)
-	if _, err := passOf(t, granted, ns, cp); !apierrors.IsInvalid(err) {
-		t.Fatalf("the pass that drops a store another manager holds returned %v, want the API server's refusal", err)
-	}
-	described := getControlPlane(t, ns, cp).Generation
-	const emptied = ": the apply empties spec.backup.store, which the apply of field manager other-tool holds until other-tool applies without it; the Etcd's schema takes no empty one"
-	expectReady(t, ns, cp, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses Etcd held-empty-etcd on certificate generation 1 with the fields of DatastoreClass held-empty generation 2"+emptied, described)
-	holdReleases(t, ns, cp)
-	held := operatorAt(asCached(k8s), previousRevision)
-	for range 2 {
-		if _, err := passOf(t, held, ns, cp); !apierrors.IsInvalid(err) {
-			t.Fatalf("a held pass whose dry run is refused returned %v, want the refusal", err)
-		}
-		expectReady(t, ns, cp, lodiav1alpha1.ReasonRefused, quorum+"; a dry run shows that the API server would refuse the next write of Etcd held-empty-etcd on certificate generation 1 with the fields of DatastoreClass held-empty generation 2"+emptied, described)
-	}
-	apply(nil)
-	mustPass(t, held, ns, cp)
-	expectReady(t, ns, cp, lodiav1alpha1.ReasonReady, quorum, described)
 }
 
 func TestAHeldDryRunWithoutAnAnswerIsThePasssErrorAndEndsNoRefusal(t *testing.T) {

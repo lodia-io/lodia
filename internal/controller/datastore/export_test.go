@@ -13,8 +13,6 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-var Unrecordable = unrecordable
-
 func Told(l *Latches) <-chan event.GenericEvent { return l.told }
 
 func Tell(l *Latches, key types.NamespacedName, uid types.UID, told lodiav1alpha1.MemberRestoreStatus) {
