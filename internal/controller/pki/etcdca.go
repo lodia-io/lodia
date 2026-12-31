@@ -123,13 +123,16 @@ func (rec record) etcdLeaves(f etcdFacts, pair *x509.Certificate, now time.Time)
 }
 
 // etcdApart says whether a member that has restarted for the newest generation and one that has yet to refuse each other, so that the roll cannot end by itself.
-// Of generations that are lost nobody can tell, and members refuse a new CA without a link that they have not been told.
+// Of generations that are lost nobody can tell: members refuse a new CA without a link that they have not been told of, but none refuses the oldest.
 func (rec record) etcdApart(f etcdFacts, now time.Time) bool {
 	switch {
 	case f.run() || f.newest.number == 0:
 		return false
+	case len(f.known) == 1 && rec.signs(nil, false, now):
+		return false
 	case len(f.known) == 1:
-		return len(rec.replaced) > 0 && !rec.signs(nil, false, now)
+		oldest := slices.MinFunc(rec.replaced, func(a, b *x509.Certificate) int { return a.NotBefore.Compare(b.NotBefore) })
+		return !etcdGeneration{roots: set{oldest}}.accepts(f.newest, now)
 	}
 	return slices.ContainsFunc(f.known, func(g etcdGeneration) bool {
 		return g.number != f.newest.number && (!g.accepts(f.newest, now) || !f.newest.accepts(g, now))

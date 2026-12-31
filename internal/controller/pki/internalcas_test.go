@@ -88,7 +88,7 @@ func TestABundleGetsANewTimeWithEveryChangeButACAThatHasALink(t *testing.T) {
 }
 
 func TestMembersAreApartWhereOneThatHasRestartedAndOneThatHasNotRefuseEachOther(t *testing.T) {
-	cas, records := rotatedCAs(t, 1)
+	cas, records := rotatedCAs(t, 2)
 	linked := records[1]
 	unlinked := authority{own: cas[1], replaced: linked.replaced}
 	now := time.Now()
@@ -117,6 +117,9 @@ func TestMembersAreApartWhereOneThatHasRestartedAndOneThatHasNotRefuseEachOther(
 		{"what the members show has ended", linked, linked.own, contract.EtcdMembers{Generation: 2}, []etcdGeneration{old}, now.Add(25 * time.Hour), true},
 		{"the generations before are lost", unlinked, cas[1], contract.EtcdMembers{Generation: 2}, nil, now, true},
 		{"the generations before are lost, and the new CA has a link", linked, linked.own, contract.EtcdMembers{Generation: 2}, nil, now, false},
+		{"the generation before is lost, and the new CA has not signed yet", unlinked, cas[0], contract.EtcdMembers{Generation: 2}, nil, now, false},
+		{"the generation before is lost, and the CA that has signed has a link", authority{own: cas[2], replaced: linked.trusted()}, linked.own, contract.EtcdMembers{Generation: 2}, nil, now, false},
+		{"the generation before is lost, and the CA with it", authority{}, cas[0], contract.EtcdMembers{Generation: 2}, nil, now, false},
 		{"there has been no other", authority{own: cas[1]}, cas[1], contract.EtcdMembers{Generation: 2}, nil, now, false},
 		{"the new CA has none, and the one before lacks its leaves", unlinked, cas[1], contract.EtcdMembers{Generation: 2}, []etcdGeneration{{number: 1, roots: old.roots}}, now, true},
 		{"every member trusts it, and the one before lacks its leaves", unlinked, cas[1], contract.EtcdMembers{Generation: 2}, []etcdGeneration{{number: 1, roots: unlinked.trusted()}}, now, false},
