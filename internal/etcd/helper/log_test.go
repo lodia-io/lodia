@@ -29,10 +29,15 @@ type logged struct {
 
 func makeLog(t *testing.T, dir string) *logged {
 	t.Helper()
+	return makeLogOf(t, dir, identity{member: etcdpage.ID(mine), cluster: inLog})
+}
+
+func makeLogOf(t *testing.T, dir string, owner identity) *logged {
+	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	head, err := proto.Marshal(&etcdserverpb.Metadata{NodeID: new(uint64(7)), ClusterID: new(uint64(inLog))})
+	head, err := proto.Marshal(&etcdserverpb.Metadata{NodeID: new(uint64(owner.member)), ClusterID: new(uint64(owner.cluster))})
 	if err != nil {
 		t.Fatal(err)
 	}
