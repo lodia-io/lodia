@@ -175,7 +175,7 @@ func (m *member) stands(name, script, etcd string) {
 	m.t.Helper()
 	dir := filepath.Dir(m.claim)
 	record := map[string]string{"etcd": m.starts, "etcdutl": filepath.Join(dir, "restores")}[name]
-	lines := fmt.Sprintf("#!/bin/sh\nETCD='%s'\nETCDUTL='%s'\nDIR='%s'\necho \"$$ $*\" >> '%s'\n%s\n", etcd, filepath.Join(filepath.Dir(etcd), "etcdutl"), dir, record, script)
+	lines := fmt.Sprintf("#!/bin/sh\nETCD='%s'\nETCDUTL='%s'\nDIR='%s'\n{ echo; echo \"$$ $*\"; } >> '%s'\n%s\n", etcd, filepath.Join(filepath.Dir(etcd), "etcdutl"), dir, record, script)
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(lines), 0o700); err != nil {
 		m.t.Fatal(err)
 	}
@@ -342,7 +342,8 @@ func (m *member) recorded(name string) []string {
 	if err != nil && !os.IsNotExist(err) {
 		m.t.Fatal(err)
 	}
-	return slices.Collect(strings.Lines(string(raw)))
+	lines := slices.Collect(strings.Lines(string(raw)))
+	return slices.DeleteFunc(lines, func(line string) bool { return line == "\n" })
 }
 
 func (m *member) pid() int {
