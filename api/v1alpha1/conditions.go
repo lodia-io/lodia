@@ -56,9 +56,8 @@ const (
 const (
 	ReasonIssued                     = "Issued"
 	ReasonIssuing                    = "Issuing"
-	ReasonCAMissing                  = "CAMissing"
+	ReasonKeyMissing                 = "KeyMissing"
 	ReasonSecretsControlledElsewhere = "SecretsControlledElsewhere"
-	ReasonSecretUnreadable           = "SecretUnreadable"
 	ReasonSecretsExist               = "SecretsExist"
 )
 
@@ -278,6 +277,5 @@ var WarningReasons = map[string]WarningGroup{
 	ReasonNodesSilent:                 WarningLoss,
 	ReasonExternalProbeFailed:         WarningLoss,
 	ReasonInternalProbeFailed:         WarningLoss,
-	ReasonCAMissing:                   WarningLoss,
-	ReasonSecretUnreadable:            WarningLoss,
+	ReasonKeyMissing:                  WarningLoss,
 }

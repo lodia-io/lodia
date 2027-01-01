@@ -37,6 +37,9 @@ func readTold(s *corev1.Secret) told {
 }
 
 func (t *tenant) told() told {
+	if t.seen.NoEtcdYet {
+		return told{}
+	}
 	return readTold(t.existing[t.secret(lodiav1alpha1.ClientCASecret)])
 }
 
@@ -83,17 +86,6 @@ func (t *tenant) clientShown(ca *x509.Certificate) time.Time {
 	return t.shown(ca, secrets...)
 }
 
-// asks reads the record of a CA, and what the objects that wait ask for.
-func (t *tenant) asks(ca string, bundle lodiav1alpha1.Secret, q *queue) (record, *wish) {
-	rec := readRecord(t.existing[t.name("cakey-"+ca)])
-	rec.lower(q.lowest)
-	if t.fresh(ca, bundle) {
-		// An object that waits already gets another one after it.
-		return rec, &wish{replace: true}
-	}
-	return rec, q.wish
-}
-
 func (r *Part) newCA(t *tenant, ca string) func(there set) (*certs.Certificate, error) {
 	return t.newRoot(ca+"-ca", r.CALifetime)
 }
@@ -105,41 +97,45 @@ func (t *tenant) newRoot(subject string, lifetime time.Duration) func(there set)
 	}
 }
 
-func (r *Part) applyRecord(ctx context.Context, t *tenant, ca string, rec record) error {
+// keep writes what a step has left of a CA, or has it said that the CA is lost.
+// gone is when the next step may come, and zero where the run does not know that.
+func (r *Part) keep(ctx context.Context, t *tenant, name lodiav1alpha1.RotationCredential, secret lodiav1alpha1.Secret, rec record, gone time.Time, cost string) error {
 	if rec.own == nil {
-		t.missingCAs = append(t.missingCAs, ca)
+		t.lose(name, secret, cost)
 		return nil
+	}
+	if len(rec.replaced) > 0 {
+		t.wakeAt(gone)
 	}
 	content, err := rec.content()
 	if err != nil {
 		return err
 	}
-	r.applySecret(ctx, t, t.name("cakey-"+ca), corev1.SecretTypeTLS, content, nil, nil, false)
+	r.applySecret(ctx, t, t.secret(secret), corev1.SecretTypeTLS, content, nil, nil, false)
 	return nil
 }
 
 // clientCA takes the record of the client CA a step on, before anything that is derived from it is written
 // (docs/decisions/a-new-ca-signs-at-once.md).
 func (r *Part) clientCA(ctx context.Context, t *tenant) error {
-	rec, asked := t.asks(clientCA, lodiav1alpha1.ClientCASecret, &t.clientQueue)
-	if t.signerWithoutBundle {
+	rec, q := t.clientRecord(), t.queues[lodiav1alpha1.RotationCredentialClientCA]
+	cost := "costs no more than a rotation of one that is there"
+	switch {
+	case t.lost[lodiav1alpha1.RotationCredentialKubeletSigner] != "":
 		// No API server would be told of a new one.
-		asked = nil
+		q.wish, cost = nil, "waits for Secret "+t.secret(lodiav1alpha1.KubeletSignerSecret)+" or "+t.secret(lodiav1alpha1.ClientCASecret)
+	case !t.bundleStored():
+		cost = "refuses the controller manager, the scheduler and Lodia for some minutes"
 	}
-	facts := clientFacts{open: t.clientQueue.open}
+	var shown time.Time
 	if rec.own != nil {
-		shown := t.clientShown(rec.own.Cert)
-		facts.shown = come(shown, t.now)
-		if len(rec.replaced) > 0 {
-			t.wakeAt(shown)
-		}
+		shown = t.clientShown(rec.own.Cert)
 	}
-	rec, err := rec.clientStep(t.told().client, asked, facts, r.newCA(t, clientCA))
-	if err != nil {
+	var err error
+	if t.client, err = rec.step(t.told().client, q.wish, q.open != "", come(shown, t.now), r.newCA(t, clientCA)); err != nil {
 		return err
 	}
-	t.client = rec
-	return r.applyRecord(ctx, t, clientCA, rec)
+	return r.keep(ctx, t, lodiav1alpha1.RotationCredentialClientCA, contract.ClientCAKeySecret, t.client, shown, cost)
 }
 
 // clientRecord is the client CA's record as it counts, and lost where an old copy lies in its place.
@@ -164,14 +160,15 @@ func (r *Part) clientBundle(ctx context.Context, t *tenant) error {
 		clients = t.client.trusted()
 	}
 	signers, past := t.lentTrust(signerSecret, t.signer.record, t.signerRecord().record, t.told().signers, signerGrace)
-	if t.signerWithoutBundle || len(clients) == 0 || len(signers) == 0 {
+	if len(clients) == 0 || len(signers) == 0 {
 		return nil
 	}
 	requests, ended, err := r.requestCA(ctx, t)
 	if err != nil {
 		return err
 	}
-	return r.writeClientBundle(ctx, t, t.existing[t.secret(lodiav1alpha1.ClientCASecret)], slices.Concat(clients, signers, requests), past.with(ended...))
+	kept := slices.Concat(clients, signers, requests)
+	return r.bundle(ctx, t, lodiav1alpha1.ClientCASecret, kept, t.reduces(kept, past.with(ended...)))
 }
 
 // clientLeaf is what a kubeconfig shows: a certificate of the client CA once that signs, and until then the stored one.
@@ -190,50 +187,19 @@ func (r *Part) clientLeaf(t *tenant, stored *certs.Certificate, p certs.Profile)
 	return ca.Issue(p, t.now, r.LeafLifetime)
 }
 
-func (r *Part) clientStands(t *tenant) standing {
-	left := t.clientRecord()
-	return standing{
-		left:  left,
-		waits: func() rotationStatus { return t.clientWaits(left) },
-		stalled: func(o *lodiav1alpha1.CredentialRotation) (string, string) {
-			switch {
-			case t.signerWithoutBundle:
-				return lodiav1alpha1.ReasonWaitingForCertificates, t.bareSay()
-			case left.own == nil && !t.replaces(o) && !t.bundleStored():
-				return lostSay(t.secret(contract.ClientCAKeySecret), ", which refuses the controller manager, the scheduler and Lodia for some minutes")
-			case left.own == nil && !t.replaces(o):
-				return lostSay(t.secret(contract.ClientCAKeySecret), ", which costs no more than the rotation itself")
-			case t.bundleStored() && (t.clientQueue.open || !left.starts(t.told().client)):
-				return lodiav1alpha1.ReasonRotationInProgress, t.clientQueue.turn(left, "the client CA")
-			case t.bundleStored() && t.writeErr == nil:
-				return "", ""
-			}
-			return lodiav1alpha1.ReasonWaitingForCertificates, t.certificatesSay()
-		},
-	}
-}
-
-func (t *tenant) clientWaits(left record) rotationStatus {
-	bundle := t.secret(lodiav1alpha1.ClientCASecret)
-	status := rotationStatus{ready: metav1.Condition{Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonCompleting}}
+func (r *Part) clientWaits(t *tenant) (reason, message string) {
+	left, bundle := t.clientRecord(), t.secret(lodiav1alpha1.ClientCASecret)
 	switch {
-	case !t.bundleStored():
-		status.ready = waiting(lodiav1alpha1.ReasonWaitingForCertificates, "Secret "+bundle+" is gone, and the rotation goes on once it is back: "+t.certificatesSay())
 	case len(left.replaced) > 0:
-		status.ready.Message = "the old client CA leaves " + bundle + " once Lodia and the control plane's components use the new one"
-		if shown := t.clientShown(left.own.Cert); shown.IsZero() {
-			status.ready.Message += t.says()
-		} else {
-			status.ready.Message += ", at " + rfc3339(shown)
+		at := t.says()
+		if shown := t.clientShown(left.own.Cert); !shown.IsZero() {
+			at = ", at " + rfc3339(shown)
 		}
+		return lodiav1alpha1.ReasonCompleting, "the old client CA leaves " + bundle + " once Lodia and the control plane's components use the new one" + at
 	case !t.told().client.same(left.trusted()):
-		status.ready.Message = "the old client CA leaves " + bundle + " next"
+		return lodiav1alpha1.ReasonCompleting, "the old client CA leaves " + bundle + " next"
 	case !t.tenantFollows(t.existing[bundle]):
-		status.ready.Message = "the old client CA has left " + bundle + "; " + t.rotationEnd()
-	default:
-		status.completion = &metav1.Time{Time: t.now.UTC()}
-		status.ready.Status, status.ready.Reason = metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted
-		status.ready.Message = "nothing trusts the old client CA"
+		return lodiav1alpha1.ReasonCompleting, "the old client CA has left " + bundle + "; " + t.rotationEnd()
 	}
-	return status
+	return lodiav1alpha1.ReasonCompleted, "nothing trusts the old client CA"
 }

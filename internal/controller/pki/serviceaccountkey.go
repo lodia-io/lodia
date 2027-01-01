@@ -201,26 +201,19 @@ func (t *tenant) issuers() Issuers {
 func (r *Part) serviceAccountKey(ctx context.Context, t *tenant) error {
 	name := t.secret(lodiav1alpha1.ServiceAccountKeysSecret)
 	stored := t.existing[name]
-	rec := readKeys(stored)
-	var next keyRecord
-	var err error
-	if stored == nil && t.seen.NoEtcdYet {
-		// An object that waits already gets another one after it.
-		next.signing, err = newKeyPair()
-	} else {
-		facts := keyFacts{open: t.keyQueue.open, lowest: t.keyQueue.lowest}
-		if rec.next != nil {
-			known := t.issuers().known(stored, rec.next.ID, r.SignerPropagation)
-			t.wakeAt(known)
-			facts.known = come(known, t.now)
-		}
-		next, err = rec.step(t.keyQueue.wish, facts, t.now, newKeyPair)
+	rec, q := readKeys(stored), t.queues[lodiav1alpha1.RotationCredentialServiceAccountKey]
+	facts := keyFacts{open: q.open != "", lowest: q.lowest}
+	if rec.next != nil {
+		known := t.issuers().known(stored, rec.next.ID, r.SignerPropagation)
+		t.wakeAt(known)
+		facts.known = come(known, t.now)
 	}
+	next, err := rec.step(q.wish, facts, t.now, newKeyPair)
 	if err != nil {
 		return err
 	}
 	if next.signing == nil {
-		t.unreadable = append(t.unreadable, name)
+		t.lose(lodiav1alpha1.RotationCredentialServiceAccountKey, lodiav1alpha1.ServiceAccountKeysSecret, "refuses every token of the old one at once")
 		return nil
 	}
 	if len(next.signed) > 0 {
@@ -233,80 +226,57 @@ func (r *Part) serviceAccountKey(ctx context.Context, t *tenant) error {
 	return nil
 }
 
-func (r *Part) keyStands(t *tenant) standing {
-	name := t.secret(lodiav1alpha1.ServiceAccountKeysSecret)
-	left := readKeys(t.existing[name])
-	return standing{
-		left:  left.record,
-		waits: func() rotationStatus { return r.keyWaits(t, left) },
-		stalled: func(o *lodiav1alpha1.CredentialRotation) (string, string) {
-			switch {
-			case left.signing == nil && !t.replaces(o):
-				return lostSay(name, ", which refuses every token of the old ServiceAccount key at once")
-			case left.signing != nil && (t.keyQueue.open || left.rotating()):
-				return lodiav1alpha1.ReasonRotationInProgress, t.keyQueue.turn(left.record, "the ServiceAccount key")
-			case left.signing != nil && t.writeErr == nil:
-				return "", ""
-			}
-			return lodiav1alpha1.ReasonWaitingForCertificates, t.certificatesSay()
-		},
-	}
+func (t *tenant) keyStands() (record, bool) {
+	left := readKeys(t.existing[t.secret(lodiav1alpha1.ServiceAccountKeysSecret)])
+	return left.record, left.rotating()
 }
 
-func (r *Part) keyWaits(t *tenant, left keyRecord) rotationStatus {
+func (r *Part) keyWaits(t *tenant) (reason, message string) {
 	name, issuers := t.secret(lodiav1alpha1.ServiceAccountKeysSecret), t.issuers()
 	stored := t.existing[name]
+	left := readKeys(stored)
 	var served, serving []string
 	for _, issuer := range issuers.Served {
 		if served = append(served, issuer.URL); stillSigns(issuer) {
 			serving = append(serving, issuer.URL)
 		}
 	}
-	status := rotationStatus{ready: metav1.Condition{Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonCompleting}}
-	if !left.since.IsZero() {
-		status.graceEnd = &metav1.Time{Time: left.graceEnd()}
-	}
 	renewed := left.since.Add(podTokensRenewed)
 	restarted := restartedFor(t.components().APIServer, stored)
 	switch {
 	case left.next != nil:
-		status.ready.Reason = lodiav1alpha1.ReasonPreparing
-		if signs := issuers.known(stored, left.next.ID, r.SignerPropagation); signs.IsZero() {
-			status.ready.Message = "the new ServiceAccount key signs about an hour after the public documents hold it; if they take long, APIServerReady of ControlPlane " + t.cp.Name + " says why"
-		} else {
-			status.ready.Message = "the new ServiceAccount key signs from " + rfc3339(signs) + " on"
+		message = "the new ServiceAccount key signs about an hour after the public documents hold it; if they take long, APIServerReady of ControlPlane " + t.cp.Name + " says why"
+		if signs := issuers.known(stored, left.next.ID, r.SignerPropagation); !signs.IsZero() {
+			message = "the new ServiceAccount key signs from " + rfc3339(signs) + " on"
 		}
 		if len(serving) > 0 {
-			status.ready.Message += "; add it, key id " + left.next.ID + ", to the documents of " + listed(serving) + " now"
+			message += "; add it, key id " + left.next.ID + ", to the documents of " + listed(serving) + " now"
 		}
+		return lodiav1alpha1.ReasonPreparing, message
 	case len(left.signed) > 0 && t.now.Before(left.graceEnd()):
-		status.ready.Reason = lodiav1alpha1.ReasonPrepared
-		status.ready.Message = "the new ServiceAccount key signs, and tokens of the old one are accepted until " + rfc3339(left.graceEnd()) + "; a lower gracePeriodSeconds ends that sooner"
+		message = "the new ServiceAccount key signs, and tokens of the old one are accepted until " + rfc3339(left.graceEnd()) + "; a lower gracePeriodSeconds ends that sooner"
 		if renewed.Before(left.graceEnd()) {
-			status.ready.Message += ", and from " + rfc3339(renewed) + " on costs no pod that reads its token again, unless that is made for more than an hour"
+			message += ", and from " + rfc3339(renewed) + " on costs no pod that reads its token again, unless that is made for more than an hour"
 		}
+		return lodiav1alpha1.ReasonPrepared, message
 	case len(left.signed) > 0:
-		status.ready.Message = "the old ServiceAccount key leaves Secret " + name + " next"
+		return lodiav1alpha1.ReasonCompleting, "the old ServiceAccount key leaves Secret " + name + " next"
 	case !restarted || issuers.Public != nil && !slices.Equal(issuers.published(), []string{left.signing.ID}):
-		status.ready.Message = "the old ServiceAccount key has left Secret " + name
+		message = "the old ServiceAccount key has left Secret " + name
 		if contract.RestartTime(stored.Annotations).Before(renewed) {
-			status.ready.Message += ", and pods are refused until their kubelets renew their tokens or are restarted"
+			message += ", and pods are refused until their kubelets renew their tokens or are restarted"
 		}
 		if *left.grace == 0 && len(serving) > 0 {
-			status.ready.Message += "; add the new one, key id " + left.signing.ID + ", which signs since " + rfc3339(left.since) + ", to the documents of " + listed(serving)
+			message += "; add the new one, key id " + left.signing.ID + ", which signs since " + rfc3339(left.since) + ", to the documents of " + listed(serving)
 		}
-		if restarted {
-			status.ready.Message += "; the rotation ends once the public documents hold the new key alone; if that takes long, APIServerReady of ControlPlane " + t.cp.Name + " says why"
-		} else {
-			status.ready.Message += "; the rotation ends once every API server has restarted; if that takes long, the conditions of ControlPlane " + t.cp.Name + " say why"
+		if !restarted {
+			return lodiav1alpha1.ReasonCompleting, message + "; the rotation ends once every API server has restarted" + t.says()
 		}
-	default:
-		status.completion = &metav1.Time{Time: t.now.UTC()}
-		status.ready.Status, status.ready.Reason = metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted
-		status.ready.Message = "no API server accepts a token of the old ServiceAccount key; a party outside that keeps the issuer's keys does until it reads them again"
-		if len(served) > 0 {
-			status.ready.Message += "; the old key can leave the documents of " + listed(served)
-		}
+		return lodiav1alpha1.ReasonCompleting, message + "; the rotation ends once the public documents hold the new key alone; if that takes long, APIServerReady of ControlPlane " + t.cp.Name + " says why"
 	}
-	return status
+	message = "no API server accepts a token of the old ServiceAccount key; a party outside that keeps the issuer's keys does until it reads them again"
+	if len(served) > 0 {
+		message += "; the old key can leave the documents of " + listed(served)
+	}
+	return lodiav1alpha1.ReasonCompleted, message
 }

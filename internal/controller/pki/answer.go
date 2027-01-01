@@ -231,7 +231,12 @@ func (t *tenant) answer(certificates metav1.Condition) *Answer {
 
 // unusable has a Secret that is missing, and one that is there and has nothing that serves (signer.content).
 func (t *tenant) unusable() []string {
-	out := slices.Clone(t.unreadable)
+	var out []string
+	for _, c := range rotatables {
+		if t.lost[c.name] != "" {
+			out = append(out, t.secret(c.secret))
+		}
+	}
 	for _, suffix := range names(t.cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{})) {
 		s := t.existing[t.name(suffix)]
 		if s == nil {
@@ -239,9 +244,6 @@ func (t *tenant) unusable() []string {
 		} else if certificate, holds := s.Data[lodiav1alpha1.TLSCertKey]; holds && len(certificate) == 0 {
 			out = append(out, s.Name)
 		}
-	}
-	if t.lackedKey != "" {
-		out = append(out, t.secret(lodiav1alpha1.EncryptionConfigSecret))
 	}
 	if t.etcdPairAwaited {
 		out = append(out, t.secret(lodiav1alpha1.APIServerEtcdClientSecret))

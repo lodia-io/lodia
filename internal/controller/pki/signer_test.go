@@ -442,7 +442,7 @@ func TestASignerThatWaitsOutlivesAPassWithoutTheClientCA(t *testing.T) {
 	key := secretOf(t, cp, "dev-cakey-client")
 	loseKey(t, cp)
 	for _, ready := range []metav1.ConditionStatus{metav1.ConditionFalse, metav1.ConditionTrue} {
-		reason := lodiav1alpha1.ReasonCAMissing
+		reason := lodiav1alpha1.ReasonKeyMissing
 		if ready == metav1.ConditionTrue {
 			putBack(t, cp, key)
 			reason = lodiav1alpha1.ReasonIssued
@@ -474,9 +474,7 @@ func backdate(t *testing.T, cp *lodiav1alpha1.ControlPlane, by time.Duration) {
 	backdateSecret(t, cp, "dev-client-ca", by)
 }
 
-func TestALostKubeletSignerAndBundleAreCAMissing(t *testing.T) {
-	const clause = "dev-kubelet-signer holds no usable signer, and dev-client-ca is gone or holds no certificate: restore dev-client-ca, see https://docs.lodia.io/runbooks/ca-key/"
-	const signerAlone = "missing or unreadable CA key: kubelet-signer; nothing it signs is written; " + clause
+func TestALostKubeletSignerAndBundleAreKeyMissing(t *testing.T) {
 	beside := func(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane, *pki.Part) {
 		t.Helper()
 		r := newReconciler(time.Hour)
@@ -503,8 +501,8 @@ func TestALostKubeletSignerAndBundleAreCAMissing(t *testing.T) {
 	}
 	expectLost := func(t *testing.T, cp *lodiav1alpha1.ControlPlane, message string) {
 		t.Helper()
-		if c := certificatesReady(t, cp); c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != message+wayBack(cp) {
-			t.Errorf("CertificatesReady is %s %s: %q, want CAMissing %q", c.Status, c.Reason, c.Message, message+wayBack(cp))
+		if c := certificatesReady(t, cp); c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonKeyMissing || c.Message != message {
+			t.Errorf("CertificatesReady is %s %s: %q, want KeyMissing %q", c.Status, c.Reason, c.Message, message)
 		}
 	}
 
@@ -515,7 +513,7 @@ func TestALostKubeletSignerAndBundleAreCAMissing(t *testing.T) {
 		deleteSecrets(t, cp, "dev-kubelet-signer", "dev-client-ca")
 		before := namespaceSecrets(t, cp.Namespace)
 		reconcileOnce(t, r, cp)
-		expectLost(t, cp, signerAlone)
+		expectLost(t, cp, signerLost)
 		if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {
 			t.Errorf("a run beside the lost signer and bundle wrote: %v, then %v", before, after)
 		}
@@ -543,7 +541,7 @@ func TestALostKubeletSignerAndBundleAreCAMissing(t *testing.T) {
 		file := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)
 		deleteSecrets(t, cp, "dev-kubelet-signer", "dev-client-ca")
 		reconcileOnce(t, r, cp)
-		expectLost(t, cp, signerAlone)
+		expectLost(t, cp, signerLost)
 		putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-client-ca"}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{lodiav1alpha1.CACertKey: mustBundle(t, file...)}})
 		reconcileOnce(t, r, cp)
 		expectCertificatesReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonIssuing)
@@ -566,7 +564,7 @@ func TestALostKubeletSignerAndBundleAreCAMissing(t *testing.T) {
 		copies := secretsOf(t, cp)
 		deleteSecrets(t, cp, "dev-kubelet-signer", "dev-client-ca")
 		reconcileOnce(t, r, cp)
-		expectLost(t, cp, signerAlone)
+		expectLost(t, cp, signerLost)
 		putBack(t, cp, copies["dev-kubelet-signer"])
 		reconcileOnce(t, r, cp)
 		expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
@@ -586,11 +584,11 @@ func TestALostKubeletSignerAndBundleAreCAMissing(t *testing.T) {
 			cp, r := beside(t, row.namespace)
 			deleteSecrets(t, cp, "dev-kubelet-signer", "dev-client-ca")
 			reconcileOnce(t, r, cp)
-			expectLost(t, cp, signerAlone)
+			expectLost(t, cp, signerLost)
 			putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-client-ca"}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{lodiav1alpha1.CACertKey: row.crt}})
 			before := namespaceSecrets(t, cp.Namespace)
 			reconcileOnce(t, r, cp)
-			expectLost(t, cp, signerAlone)
+			expectLost(t, cp, signerLost)
 			if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {
 				t.Errorf("a run beside the lost signer and a bundle without a certificate wrote: %v, then %v", before, after)
 			}
@@ -601,7 +599,7 @@ func TestALostKubeletSignerAndBundleAreCAMissing(t *testing.T) {
 		cp, r := beside(t, "signer-lost-front-proxy")
 		deleteSecrets(t, cp, "dev-kubelet-signer", "dev-client-ca", "dev-cakey-front-proxy", "dev-front-proxy-ca")
 		reconcileOnce(t, r, cp)
-		expectLost(t, cp, "missing or unreadable CA key: front-proxy, kubelet-signer; nothing it signs is written"+replaceInternalCA("front-proxy")+"; "+clause)
+		expectLost(t, cp, signerLost+"; "+internalCALost("front-proxy"))
 	})
 
 	t.Run("every generation gone too", func(t *testing.T) {

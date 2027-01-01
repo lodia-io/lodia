@@ -5,7 +5,7 @@ Decided 2026-11-29.
 ## Decision
 
 PKI makes a CA, the ServiceAccount key and the encryption key only for a tenant that has never run.
-If one is lost or damaged later, `CertificatesReady` says `CAMissing` or `SecretUnreadable`, and nothing that it signs is written until a person [puts it back](../runbooks/ca-key.md).
+If one is lost or damaged later, `CertificatesReady` says `KeyMissing`, and nothing that it signs is written until a person [puts it back](../runbooks/ca-key.md).
 
 Some are not like that:
 

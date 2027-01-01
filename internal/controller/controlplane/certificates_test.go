@@ -301,7 +301,9 @@ func TestARotationRestartsItsComponentBesideALostKeyOfAnotherAndTakesNoEditAlong
 			mustPass(t, b, cp)
 			buildertest.DeleteSecret(t, k8s, cp, cp.Name+"-"+row.lost)
 			if row.etcdGone {
-				if err := k8s.Delete(t.Context(), etcdOf(t, cp)); err != nil {
+				kept := memberClaim(cp, 0)
+				kept.Labels = map[string]string{lodiav1alpha1.ControlPlaneUIDLabel: string(cp.UID)}
+				if err := errors.Join(k8s.Create(t.Context(), kept), k8s.Delete(t.Context(), etcdOf(t, cp))); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -392,9 +394,10 @@ func TestKeysLostTogetherWithTheEtcdAndItsVolumesAreAskedForWhereItsSnapshotsAre
 	if etcdOf(t, cp) == nil {
 		t.Fatal("the pass made no Etcd, which would start from the snapshots")
 	}
-	const want = "missing or unreadable: dev-sa-keys, dev-encryption-config; restore dev-encryption-config: Lodia makes no other key in its place; put the newest copy of dev-sa-keys back, or have a CredentialRotation"
-	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonSecretUnreadable || !strings.HasPrefix(c.Message, want) {
-		t.Errorf("CertificatesReady is %+v, want False SecretUnreadable: %q", c, want)
+	const want = "Secret dev-sa-keys is lost or cannot be read: put its newest copy back, or have a CredentialRotation of ServiceAccountKey with ifLost Replace, which refuses every token of the old one at once, see https://docs.lodia.io/runbooks/ca-key/" +
+		"; Secret dev-encryption-config is lost or cannot be read: put its newest copy back"
+	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonKeyMissing || !strings.HasPrefix(c.Message, want) {
+		t.Errorf("CertificatesReady is %+v, want False KeyMissing: %q", c, want)
 	}
 	for _, key := range keys {
 		if secretOf(t, cp, key) != nil {

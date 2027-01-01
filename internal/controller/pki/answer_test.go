@@ -619,8 +619,8 @@ func TestARunThatLeavesCertificatesReadyFalseOrFailsIsFollowedByAnother(t *testi
 			k.r.Client = failingApply{Client: controller, secret: "dev-front-proxy-client"}
 		}, true},
 		{"another owner's Secret", lodiav1alpha1.ReasonSecretsControlledElsewhere, func(t *testing.T, k *remembered) { holdSecret(t, k.cp) }, false},
-		{"a CA whose key is gone", lodiav1alpha1.ReasonCAMissing, func(t *testing.T, k *remembered) { deleteSecrets(t, k.cp, "dev-cakey-etcd") }, false},
-		{"a key that cannot be read", lodiav1alpha1.ReasonSecretUnreadable, func(t *testing.T, k *remembered) {
+		{"a CA whose key is gone", lodiav1alpha1.ReasonKeyMissing, func(t *testing.T, k *remembered) { deleteSecrets(t, k.cp, "dev-cakey-etcd") }, false},
+		{"a key that cannot be read", lodiav1alpha1.ReasonKeyMissing, func(t *testing.T, k *remembered) {
 			updateSecret(t, k.cp, "dev-sa-keys", func(s *corev1.Secret) { s.Data = map[string][]byte{lodiav1alpha1.SigningKeyKey: []byte("not a key")} })
 		}, false},
 	} {
@@ -675,7 +675,7 @@ func TestARunThatCouldNotLookLeavesTheLastAnswer(t *testing.T) {
 		t.Errorf("a first run that could not list the Secrets gave %+v, %v, want no answer and the error", answered.Answer, answered.Err)
 	}
 	k.r.Reader = apiReader
-	if answered := k.pass(t); !answered.Fresh || answered.Answer.Certificates.Reason != lodiav1alpha1.ReasonCAMissing {
+	if answered := k.pass(t); !answered.Fresh || answered.Answer.Certificates.Reason != lodiav1alpha1.ReasonKeyMissing {
 		t.Errorf("the pass that could look again ran: %t, with %+v", answered.Fresh, answered.Answer)
 	}
 }

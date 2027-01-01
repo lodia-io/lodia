@@ -204,15 +204,15 @@ func (w *etcdWalker) write(k etcdRunKey) *etcdWrite {
 }
 
 func (w *etcdWalker) run(k etcdRunKey) *etcdWrite {
-	rec, f, now := w.record(k.CA), w.facts(k), w.base
+	rec, f, now := w.counted(k), w.facts(k), w.base
 	told := f.told()
 	var q *wish
-	if lost := w.counted(k).own == nil; k.Asked && (lost && !w.patient || !lost && k.First) {
+	if lost := rec.own == nil; k.Asked && (lost && !w.patient || !lost && k.First) {
 		q = &wish{replace: true}
 	}
 	pair := w.leaf(k.Pair, k.Ended)
 	gone := k.Paired && rec.own != nil && pair != nil && rec.etcdLeaves(f, pair.Cert, now)
-	rec, err := rec.internalStep(told, q, internalFacts{gone: gone}, func(there set) (*certs.Certificate, error) {
+	rec, err := rec.step(told, q, false, gone, func(there set) (*certs.Certificate, error) {
 		if there.youngerThan(w.cas[k.CAs+1].Cert) || there.has(w.cas[k.CAs+1].Cert) {
 			return nil, fmt.Errorf("CA %d is no younger than those there", k.CAs+1)
 		}

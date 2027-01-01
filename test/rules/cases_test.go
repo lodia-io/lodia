@@ -75,7 +75,7 @@ func controlPlaneNotReady() []testCase {
 				ready0("unknown"), reason("unknown", "Ready", "Reconciling", "1x40"),
 				ready0("conflict"), reason("conflict", "Ready", "HostnameConflict", "1x40"),
 				reason("conflict", "ControllersLeading", "Leading", "1x40"),
-				ready0("held-ca"), reason("held-ca", "Ready", "CAMissing", "1x40"),
+				ready0("held-ca"), reason("held-ca", "Ready", "KeyMissing", "1x40"),
 				reason("held-ca", "ControllersLeading", "AwaitingRelease", "1x40"),
 				ready0("held"), reason("held", "Ready", "AwaitingRelease", "1x40"),
 				reason("held", "ControllersLeading", "AwaitingRelease", "1x40"),

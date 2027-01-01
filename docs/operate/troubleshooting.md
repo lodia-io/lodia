@@ -114,7 +114,7 @@ for n in 0 1 2; do kubectl -n team-a logs prod-eu-etcd-$n -c etcd | grep x509 | 
 - **`certificate signed by unknown authority`**: a [rotation](../guides/rotate-etcd-ca.md) replaced a key that was lost with certificates of etcd.
 - **`certificate has expired or is not yet valid`**: certificates ended before every member took the next ones.
 
-If `CertificatesReady` says `CAMissing`, [mend that first](../runbooks/ca-key.md).
+If `CertificatesReady` says `KeyMissing`, [mend that first](../runbooks/ca-key.md).
 Then delete all three at once; their disks stay.
 That stops the API for a minute or two:
 

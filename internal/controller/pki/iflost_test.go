@@ -22,8 +22,7 @@ import (
 
 const (
 	certificatesSay = "CertificatesReady of ControlPlane dev says what is missing"
-	noMoreThanThat  = ", which costs no more than the rotation itself"
-	interruptsEtcd  = ", which can interrupt etcd"
+	interruptsEtcd  = "can interrupt etcd"
 )
 
 type loss struct {
@@ -33,10 +32,10 @@ type loss struct {
 }
 
 var losses = []loss{
-	{"service-account-key", "dev-sa-keys", "", []func(*lodiav1alpha1.CredentialRotationSpec){ofServiceAccountKey}, ", which refuses every token of the old ServiceAccount key at once", lodiav1alpha1.ReasonCompleting, "0"},
-	{"cluster-ca", "dev-cakey-cluster", "dev-ca-bundle", []func(*lodiav1alpha1.CredentialRotationSpec){ofClusterCA}, ", which cuts off every node and kubeconfig not replaced within 30 days", lodiav1alpha1.ReasonPreparing, "90000"},
+	{"service-account-key", "dev-sa-keys", "", []func(*lodiav1alpha1.CredentialRotationSpec){ofServiceAccountKey}, "refuses every token of the old one at once", lodiav1alpha1.ReasonCompleting, "0"},
+	{"cluster-ca", "dev-cakey-cluster", "dev-ca-bundle", []func(*lodiav1alpha1.CredentialRotationSpec){ofClusterCA}, "cuts off every node and kubeconfig not replaced within 30 days", lodiav1alpha1.ReasonPreparing, "90000"},
 	{"etcd-ca", "dev-cakey-etcd", "dev-etcd-ca", []func(*lodiav1alpha1.CredentialRotationSpec){etcdPair.of}, interruptsEtcd, lodiav1alpha1.ReasonCompleting, ""},
-	{"front-proxy-ca", "dev-cakey-front-proxy", "dev-front-proxy-ca", []func(*lodiav1alpha1.CredentialRotationSpec){frontProxyPair.of}, ", which can interrupt extension API servers", lodiav1alpha1.ReasonCompleting, ""},
+	{"front-proxy-ca", "dev-cakey-front-proxy", "dev-front-proxy-ca", []func(*lodiav1alpha1.CredentialRotationSpec){frontProxyPair.of}, "can interrupt extension API servers", lodiav1alpha1.ReasonCompleting, ""},
 	{"client-ca", "dev-cakey-client", "dev-client-ca", nil, noMoreThanThat, lodiav1alpha1.ReasonCompleting, ""},
 }
 
@@ -148,7 +147,7 @@ func TestWhatIsLostIsReplacedOnlyOnceTheObjectSaysReplace(t *testing.T) {
 						t.Fatalf("%s is replaced for an object without ifLost", w.secret)
 					}
 				}
-				w.says(t, o, "Secret "+w.secret+" is lost: put its newest copy back, or set ifLost to Replace"+w.cost+seeRunbook)
+				w.says(t, o, "Secret "+w.secret+" is lost or cannot be read: put its newest copy back, or have a CredentialRotation of "+string(o.Spec.Credential)+" with ifLost Replace, which "+w.cost+seeRunbook)
 				w.saysReplace(t, o)
 				pass(t, w.r, w.clock, w.cp)
 				w.expectReplaced(t, o)

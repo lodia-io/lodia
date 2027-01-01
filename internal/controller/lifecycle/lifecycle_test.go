@@ -163,7 +163,7 @@ func TestReadyFollowsTheReadinessConditions(t *testing.T) {
 	buildertest.DeleteSecret(t, k8s, cp, "dev-cakey-front-proxy")
 	certificatesFirst := func() error {
 		c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
-		return expectReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonCAMissing, "CertificatesReady: "+c.Message+"; also APIServerReady (Unavailable), ControllersLeading (SchedulerNotLeading)", 1, 1)
+		return expectReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonKeyMissing, "CertificatesReady: "+c.Message+"; also APIServerReady (Unavailable), ControllersLeading (SchedulerNotLeading)", 1, 1)
 	}
 	testenv.Eventually(t, certificatesFirst)
 

@@ -97,10 +97,9 @@ type tenant struct {
 	seen    Seen
 	// issuersCount says that the run has gone by the issuers.
 	issuersCount bool
-	missingCAs   []string
-	unreadable   []string
-	// lackedKey is one that a Secret in etcd needs and the file of encryption keys lacks.
-	lackedKey        string
+	// queues are the objects of each credential, and lost says what a person can do about one that is lost.
+	queues           map[lodiav1alpha1.RotationCredential]queue
+	lost             map[lodiav1alpha1.RotationCredential]string
 	backupProviders  []apiserverv1.ProviderConfiguration
 	backupUID        types.UID
 	waitingForBackup string
@@ -108,21 +107,16 @@ type tenant struct {
 	apiServerHost    string
 	konnectivityHost string
 	tunnelHost       string
-	// The queues are the objects of each credential, and cluster, client and signer are the records after the run.
-	clusterQueue, clientQueue, signerQueue, requestQueue, keyQueue, encryptionQueue queue
-	cluster, client                                                                 record
-	signer                                                                          signer
-	// internalQueues and internal are those of internalCAs, by their names.
-	internalQueues map[string]queue
-	internal       map[string]record
+	// cluster, client, signer and, by its name, each of internalCAs are the records after the run.
+	cluster, client record
+	signer          signer
+	internal        map[string]record
 	// promotion is when the kubelet signer that waits signs, if the run knows it.
 	promotion time.Time
 	// etcdPairAwaited says that the API servers' pair is lost or has ended, and that the new CA may not sign it yet.
 	etcdPairAwaited bool
 	// etcdAwaits says what a renewal of etcd's certificates that is due waits for.
 	etcdAwaits string
-	// signerWithoutBundle says that a tenant that has run has lost both its kubelet signer and its client CA bundle.
-	signerWithoutBundle bool
 	// After writeErr the run writes no more Secrets, and in apart are the failures that stopped no other write (applyApart).
 	// What it had to change and did not write is pending.
 	writeErr error
@@ -136,7 +130,7 @@ type foreign struct {
 }
 
 func newTenant(cp *lodiav1alpha1.ControlPlane, now time.Time) *tenant {
-	t := &tenant{cp: cp, backup: &lodiav1alpha1.Backup{}, labelled: map[string]version{}, existing: map[string]*corev1.Secret{}, generations: map[int]bool{}, now: now, internalQueues: map[string]queue{}, internal: map[string]record{}}
+	t := &tenant{cp: cp, backup: &lodiav1alpha1.Backup{}, labelled: map[string]version{}, existing: map[string]*corev1.Secret{}, generations: map[int]bool{}, now: now, queues: map[lodiav1alpha1.RotationCredential]queue{}, lost: map[lodiav1alpha1.RotationCredential]string{}, internal: map[string]record{}}
 	e := cp.Status.Endpoint
 	t.apiServerHost, t.konnectivityHost = e.APIServer.Host, e.Konnectivity.Host
 	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
@@ -344,10 +338,11 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 	}
 
 	for _, c := range internalCAs {
-		if t.internal[c.name].own == nil {
+		rec := t.internal[c.name]
+		if rec.own == nil {
 			continue
 		}
-		if err := r.internalBundle(ctx, t, c); err != nil {
+		if err := r.bundle(ctx, t, c.bundle, rec.trusted(), rec.restarts(roots(t.existing[t.secret(c.bundle)]), t.now)); err != nil {
 			return err
 		}
 		if err := r.internalPair(ctx, t, c); err != nil {
@@ -374,11 +369,6 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 	return nil
 }
 
-// fresh says that nobody has been told of a CA yet, nor of any other.
-func (t *tenant) fresh(name string, bundle lodiav1alpha1.Secret) bool {
-	return t.seen.NoEtcdYet && t.existing[t.name("cakey-"+name)] == nil && t.existing[t.secret(bundle)] == nil
-}
-
 // completeEtcdGeneration is the newest one that an Etcd may name.
 func (t *tenant) completeEtcdGeneration() int {
 	newest := 0
@@ -402,19 +392,17 @@ func readCA(s *corev1.Secret, certKey, keyKey string) *certs.Certificate {
 	return c
 }
 
-func (r *Part) writeClientBundle(ctx context.Context, t *tenant, stored *corev1.Secret, kept, past []*x509.Certificate) error {
+// bundle has others told to trust kept, and a component restart for that.
+// The time stands beside the CAs, too, for a component that waits for them.
+func (r *Part) bundle(ctx context.Context, t *tenant, secret lodiav1alpha1.Secret, kept set, restarts bool) error {
 	pem, err := certs.Bundle(kept...)
 	if err != nil {
 		return err
 	}
-	r.applyBundle(ctx, t, t.secret(lodiav1alpha1.ClientCASecret), pem, t.restartTime(stored, t.reduces(stored, kept, past)))
+	name := t.secret(secret)
+	at := t.restartTime(t.existing[name], restarts)
+	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.CACertKey: pem, volumewatch.TimeFile: []byte(at[lodiav1alpha1.RestartTimeAnnotation])}, nil, at, false)
 	return nil
-}
-
-// applyBundle writes the time beside the CAs, too, for a component that waits for them.
-func (r *Part) applyBundle(ctx context.Context, t *tenant, name string, pem []byte, at map[string]string) {
-	content := map[string][]byte{lodiav1alpha1.CACertKey: pem, volumewatch.TimeFile: []byte(at[lodiav1alpha1.RestartTimeAnnotation])}
-	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, content, nil, at, false)
 }
 
 // restartTime is the annotation of one of timed: the stored time, or a new one where that is none or a component has to restart for the write.
@@ -438,11 +426,8 @@ func (t *tenant) restartOnChange(name string, content map[string][]byte) map[str
 
 // reduces says whether a bundle loses a CA once the run writes kept, expired or not, but for those in past, which have outlived all that they signed
 // (docs/decisions/trust-ends-with-a-restart.md).
-func (t *tenant) reduces(stored *corev1.Secret, kept, past []*x509.Certificate) bool {
-	previous, _ := certs.ParseCerts(data(stored, lodiav1alpha1.CACertKey))
-	return slices.ContainsFunc(previous, func(c *x509.Certificate) bool {
-		return !slices.ContainsFunc(kept, c.Equal) && !slices.ContainsFunc(past, c.Equal)
-	})
+func (t *tenant) reduces(kept, past set) bool {
+	return slices.ContainsFunc(roots(t.existing[t.secret(lodiav1alpha1.ClientCASecret)]), func(c *x509.Certificate) bool { return !kept.has(c) && !past.has(c) })
 }
 
 // appliedAt is when s last changed, to the second, also where a person has put a copy back: the pods get that content as late as PKI's.
@@ -471,20 +456,15 @@ func tlsContent(c *certs.Certificate, links ...*x509.Certificate) (map[string][]
 // clusterBundle leaves the certificates as they are while the CA's key is lost.
 // One that a person has put back gets its time all the same, since each new controller manager waits for it.
 func (r *Part) clusterBundle(ctx context.Context, t *tenant) error {
-	name := t.secret(lodiav1alpha1.CABundleSecret)
-	stored := t.existing[name]
-	told := data(stored, lodiav1alpha1.CACertKey)
-	pem := told
+	told := roots(t.existing[t.secret(lodiav1alpha1.CABundleSecret)])
+	kept := told
 	if t.cluster.own != nil {
-		var err error
-		if pem, err = certs.Bundle(t.cluster.trusted()...); err != nil {
-			return err
-		}
+		kept = t.cluster.trusted()
 	}
-	if len(pem) > 0 {
-		r.applyBundle(ctx, t, name, pem, t.restartTime(stored, !bytes.Equal(told, pem)))
+	if len(kept) == 0 {
+		return nil
 	}
-	return nil
+	return r.bundle(ctx, t, lodiav1alpha1.CABundleSecret, kept, !kept.same(told))
 }
 
 func (t *tenant) servingProfile() certs.Profile {

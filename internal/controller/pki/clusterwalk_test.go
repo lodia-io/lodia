@@ -86,9 +86,11 @@ func (w *clusterWalker) linked(s clusterWalk) bool {
 	return w.record(s).signs(nil, false, w.now(s))
 }
 
-func (w *clusterWalker) lost(s clusterWalk) bool {
-	return w.record(s).beside(w.told(s)).own == nil
+func (w *clusterWalker) counted(s clusterWalk) record {
+	return w.record(s).beside(w.told(s))
 }
+
+func (w *clusterWalker) lost(s clusterWalk) bool { return w.counted(s).own == nil }
 
 func (w *clusterWalker) stored(s clusterWalk, i int) *x509.Certificate {
 	switch by := s.Leaves[i][0]; {
@@ -147,10 +149,12 @@ func (w *clusterWalker) write(s clusterWalk) *clusterStep {
 	told, now, lost := w.told(s), w.now(s), w.lost(s)
 	facts := clusterFacts{open: !lost && s.Asked && s.Old != 0 && !s.Deleted, taken: s.Bundle != 0 && s.Info == s.Bundle, shown: s.shown()}
 	var q *wish
-	if asks := s.asks(lost); asks.Asked && asks.Old == 0 && (!lost || asks.Word) || asks.Wait && (!lost || asks.WaitWord) {
-		q = &wish{}
+	if asks := s.asks(lost); asks.Asked && asks.Old == 0 {
+		q = &wish{replace: asks.Word}
+	} else if asks.Wait {
+		q = &wish{replace: asks.WaitWord}
 	}
-	next, err := w.record(s).clusterStep(told, q, facts, now, func(there set) (*certs.Certificate, error) {
+	next, err := w.counted(s).clusterStep(told, q, facts, now, func(there set) (*certs.Certificate, error) {
 		if there.youngerThan(w.cas[s.CAs+1].Cert) || there.has(w.cas[s.CAs+1].Cert) {
 			return nil, fmt.Errorf("CA %d is no younger than those there", s.CAs+1)
 		}
@@ -165,6 +169,9 @@ func (w *clusterWalker) write(s clusterWalk) *clusterStep {
 	case ca.Own == 0:
 		return nil
 	case ca.Own == s.CAs+1:
+		if lost && !q.replace {
+			w.t.Fatalf("what is lost is replaced, and no object says Replace: %+v", s)
+		}
 		if t = s.asks(lost); s.Old != 0 && !lost {
 			t = s.next()
 		}

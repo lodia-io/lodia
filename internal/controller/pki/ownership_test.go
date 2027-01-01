@@ -446,7 +446,7 @@ func TestKeyMaterialPKICannotReadIsNeverReplaced(t *testing.T) {
 			}
 			reconcile(t, r, cp)
 			got := certificatesReady(t, cp)
-			if got.Reason != lodiav1alpha1.ReasonSecretUnreadable || !strings.Contains(got.Message, c.secret) {
+			if got.Reason != lodiav1alpha1.ReasonKeyMissing || !strings.Contains(got.Message, c.secret) {
 				t.Fatalf("CertificatesReady is %s: %s", got.Reason, got.Message)
 			}
 			after := secretsOf(t, cp)
@@ -489,7 +489,7 @@ func TestAFailedReadLeavesTheStatus(t *testing.T) {
 	}
 	r.Reader = apiReader
 	reconcile(t, r, cp)
-	expectCertificatesReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonCAMissing)
+	expectCertificatesReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonKeyMissing)
 }
 
 type failingRead struct {

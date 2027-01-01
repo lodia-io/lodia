@@ -177,26 +177,13 @@ func (rec record) stays(stored *certs.Certificate, told set, taken bool, now tim
 	})
 }
 
-// alone is the first write before the first Etcd: nobody has been told of a CA yet, so nothing stands before the new one.
-func (rec record) alone(w wish, told set, issue func(there set) (*certs.Certificate, error)) (record, error) {
-	next, err := issue(rec.trusted().with(told...))
-	return record{authority: authority{own: next}, uids: w.uids}, err
-}
-
-// clientFacts are what the pass has found beside the record of the client CA.
-type clientFacts struct {
-	// open is the queue's.
-	open bool
-	// shown says that Lodia and the components show certificates of the CA.
-	shown bool
-}
-
-func (rec record) clientStep(told set, w *wish, f clientFacts, issue func(there set) (*certs.Certificate, error)) (record, error) {
-	rec = rec.beside(told)
-	switch lost := rec.own == nil; {
-	case w != nil && lost && w.replace, w != nil && !lost && !f.open && rec.starts(told):
+// step is that of a CA that signs at once, by a link, and is counted beside told.
+// shown says that nobody shows a certificate of a CA before it any more.
+func (rec record) step(told set, w *wish, open, shown bool, issue func(there set) (*certs.Certificate, error)) (record, error) {
+	switch {
+	case w != nil && !open && (rec.own != nil || w.replace) && rec.starts(told):
 		return rec.begin(*w, told, issue)
-	case !lost && f.shown:
+	case rec.own != nil && shown && told.same(rec.trusted()):
 		rec.authority = rec.drop()
 	}
 	return rec, nil

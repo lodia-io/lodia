@@ -611,7 +611,7 @@ func TestALowerGraceEndsTheRotationSoonerAndIsKeptWithoutItsObject(t *testing.T)
 		}
 		want := "every certificate verifies and is valid beyond its renewal time"
 		if c.replaced > 0 {
-			want += "; a rotation of the kubelet signer that no CredentialRotation drives runs to its end, at " + stampOf(since.Add(time.Hour)) + ", and then " + cutOff + holdFirst
+			want += "; the rotation of the kubelet signer runs to its end without its CredentialRotation, with a grace until " + stampOf(since.Add(time.Hour))
 		}
 		if message := certificatesReady(t, cp).Message; message != want {
 			t.Errorf("%d seconds into the grace CertificatesReady says %q, want %q", c.into, message, want)
@@ -638,9 +638,9 @@ func TestDeletingTheObjectAtAnyStepChangesNothing(t *testing.T) {
 				want := ""
 				switch here {
 				case "begun":
-					want = "; a rotation of the kubelet signer that no CredentialRotation drives runs to its end, and then " + cutOff + holdFirst
+					want = "; the rotation of the kubelet signer runs to its end without its CredentialRotation"
 				case "handed-over":
-					want = "; a rotation of the kubelet signer that no CredentialRotation drives runs to its end, at " + stampOf(sinceOn(t, secretOf(t, cp, "dev-kubelet-signer")).Add(time.Minute)) + ", and then " + cutOff + holdFirst
+					want = "; the rotation of the kubelet signer runs to its end without its CredentialRotation, with a grace until " + stampOf(sinceOn(t, secretOf(t, cp, "dev-kubelet-signer")).Add(time.Minute))
 				}
 				if c := certificatesReady(t, cp); c.Status != metav1.ConditionTrue || c.Message != "every certificate verifies and is valid beyond its renewal time"+want {
 					t.Errorf("CertificatesReady is %s: %s, want True and %q", c.Status, c.Message, want)
@@ -698,7 +698,7 @@ func TestAnOldCopyOfTheClientCA(t *testing.T) {
 		if s := readClientCAs(t, cp); !s.ca.Equal(first.ca) || len(s.replaced) != 1 || !s.replaced[0].Equal(b.ca) || len(uidsOn(s.key)) != 0 {
 			t.Fatalf("dev-cakey-client holds %s beside %v for %v, want the client CA of the copy beside the newer one, for nobody", s.ca.Subject.CommonName, subjects(s.replaced), uidsOn(s.key))
 		}
-		want := "a rotation of the client CA is under way, which no CredentialRotation asks for; the rotation for this object starts by itself after that"
+		want := "a rotation of the client CA that no CredentialRotation drives is under way; the rotation for this object starts by itself after that"
 		if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != want {
 			t.Errorf("the object says %q, want %q", message, want)
 		}
@@ -718,7 +718,7 @@ func TestAnOldCopyOfTheClientCA(t *testing.T) {
 		putBack(t, cp, copied)
 		before := namespaceSecrets(t, cp.Namespace)
 		reconcileOnce(t, r, cp)
-		expectCAMissing(t, cp, "client; nothing it signs is written; put the newest copy of dev-cakey-client back, or have a CredentialRotation of the client CA with ifLost Replace")
+		expectKeyMissing(t, cp, clientCALost)
 		if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {
 			t.Errorf("a run beside an old copy of the client CA wrote: %v, then %v", before, after)
 		}

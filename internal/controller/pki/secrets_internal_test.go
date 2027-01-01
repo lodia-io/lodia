@@ -225,8 +225,8 @@ func TestNoPodCanStartOnASecretThatIsMissingOrEmptyOrLacksWhatItNeeds(t *testing
 		"":                          func(*tenant) {},
 		"dev-front-proxy-client":    func(tn *tenant) { delete(tn.existing, "dev-front-proxy-client") },
 		"dev-kubelet-signer":        func(tn *tenant) { tn.existing["dev-kubelet-signer"].Data[lodiav1alpha1.TLSCertKey] = []byte{} },
-		"dev-sa-keys":               func(tn *tenant) { tn.unreadable = []string{"dev-sa-keys"} },
-		"dev-encryption-config":     func(tn *tenant) { tn.lackedKey = "key1" },
+		"dev-sa-keys":               func(tn *tenant) { tn.lost[lodiav1alpha1.RotationCredentialServiceAccountKey] = "lost" },
+		"dev-encryption-config":     func(tn *tenant) { tn.lost[lodiav1alpha1.RotationCredentialEncryptionKey] = "it lacks a key" },
 		"dev-apiserver-etcd-client": func(tn *tenant) { tn.etcdPairAwaited = true },
 	} {
 		tn := whole()

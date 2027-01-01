@@ -4,7 +4,7 @@ description: "Runbook: the CA key of a hosted Kubernetes cluster is missing or u
 
 # A CA key is lost
 
-`CertificatesReady` says `CAMissing` or `SecretUnreadable`, and its message names the Secret.
+`CertificatesReady` says `KeyMissing`, and its message names the Secret.
 
 The cluster goes on working, but nothing that the lost CA signs is renewed, and no change of `spec` reaches its API server, controller manager or scheduler.
 Lodia makes no new key by itself.

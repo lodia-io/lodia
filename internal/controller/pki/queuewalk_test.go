@@ -46,6 +46,7 @@ type queuedRecord struct {
 type queueWalk struct {
 	Record, Newest queuedRecord
 	ToldBoth       bool
+	First          bool
 	Objects        [walkObjects]queuedObject
 	Wrong          string
 	Made, Left     int8
@@ -163,14 +164,17 @@ func (w *queueWalker) pass(s queueWalk, ends, follows, written bool) queueWalk {
 	}
 	objects := w.objects(s, lodiav1alpha1.RotationCredentialClientCA)
 	tn := newTenant(cp, w.now)
-	tn.existing["dev-cakey-client"], tn.existing["dev-client-ca"] = w.secret(w.record(s.Record)), w.bundles[s.ToldBoth]
-	r := &Part{Reader: walkedObjects(objects)}
-	q, err := r.readQueue(w.t.Context(), tn, tn.clientRecord(), lodiav1alpha1.RotationCredentialClientCA, objects)
+	tn.seen.NoEtcdYet = s.First
+	if !s.First || s.Record.Phase != queueLost {
+		tn.existing["dev-cakey-client"], tn.existing["dev-client-ca"] = w.secret(w.record(s.Record)), w.bundles[s.ToldBoth]
+	}
+	r, c := &Part{Reader: walkedObjects(objects)}, rotatableOf(lodiav1alpha1.RotationCredentialClientCA)
+	q, err := r.readQueue(w.t.Context(), tn, c, objects)
 	if err != nil {
 		w.t.Fatal(err)
 	}
 	begins := false
-	rec, err := readRecord(tn.existing["dev-cakey-client"]).clientStep(tn.told().client, q.wish, clientFacts{open: q.open, shown: ends}, func(set) (*certs.Certificate, error) {
+	rec, err := tn.clientRecord().step(tn.told().client, q.wish, q.open != "", ends, func(set) (*certs.Certificate, error) {
 		begins = true
 		return w.cas[3], nil
 	})
@@ -198,7 +202,9 @@ func (w *queueWalker) pass(s queueWalk, ends, follows, written bool) queueWalk {
 				s.Wrong = "a rotation starts in the middle of another"
 			case !lost && open:
 				s.Wrong = "a rotation starts before each object of the one before it is Completed"
-			case lost && !word:
+			case lost && s.First && names != 0:
+				s.Wrong = "the first client CA is for an object from before it"
+			case lost && !word && !s.First:
 				s.Wrong = "a lost client CA is replaced, and no object says Replace"
 			case !lost && served:
 				s.Wrong = "a second rotation starts for the same object"
@@ -210,11 +216,12 @@ func (w *queueWalker) pass(s queueWalk, ends, follows, written bool) queueWalk {
 		}
 		s.Newest = s.Record
 		tn.existing["dev-cakey-client"], tn.existing["dev-client-ca"] = w.secret(rec), w.bundle(rec.trusted())
+	} else {
+		tn.lose(c.name, c.secret, "")
 	}
-	tn.clientQueue = q
-	stands := r.clientStands(tn)
+	tn.queues[c.name] = q
 	for i := range q.objects {
-		status := q.verdict(cp, stands, &q.objects[i])
+		status := r.verdict(tn, c, &q.objects[i])
 		n, _ := strconv.Atoi(string(q.objects[i].UID))
 		o := &s.Objects[n]
 		if status == nil || !written {
@@ -245,6 +252,11 @@ func (w *queueWalker) steps(s queueWalk) []queueStep {
 				}
 			}
 		}
+	}
+	if s.First && s.Record.Phase != queueLost {
+		next := s
+		next.First = false
+		out = append(out, queueStep{what: "the first etcd is there", to: next})
 	}
 	w.runs[s] = out
 	return out
@@ -299,14 +311,15 @@ func TestEveryObjectEndsInWhateverOrderTheyComeAndTheirRecordIsLost(t *testing.T
 	w := newQueueWalker(t)
 	for _, c := range []struct {
 		name, kinds string
-		events      int8
+		begin       queueWalk
 	}{
-		{"objects that come and go", "nd", 4},
-		{"a record that is lost and comes back", "nNwdlco", 4},
+		{"objects that come and go", "nd", queueWalk{Left: 4}},
+		{"a record that is lost and comes back", "nNwdlco", queueWalk{Left: 4}},
+		{"an object from before the first client CA", "nd", queueWalk{Left: 3, First: true, Record: queuedRecord{Phase: queueLost}, Objects: [walkObjects]queuedObject{{There: true}}, Made: 1}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w.t = t
-			walk(t, queueWalk{Left: c.events}, walkSpace[queueWalk]{
+			walk(t, c.begin, walkSpace[queueWalk]{
 				steps:  w.steps,
 				events: func(s queueWalk) []queueStep { return s.events(c.kinds) },
 				broken: func(s queueWalk) string { return s.Wrong },

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
@@ -29,30 +28,31 @@ type internalCA struct {
 	taken func(*Part, *tenant) bool
 	// gone is when nobody shows a certificate of a CA before that of the record any more, and zero while somebody does.
 	gone func(*Part, *tenant, record) time.Time
-	// told are the CAs that its parties trust, where bundle is not what tells them, and waits says that a pair which is lost stays so for now.
-	told  func(*tenant) set
-	waits func(*tenant) bool
+	// told are the CAs that its parties trust, where bundle is not what tells them, and pairWaits says that a pair which is lost stays so for now.
+	told      func(*tenant) set
+	pairWaits func(*tenant) bool
 	// lag is what a rotation still waits for beside the API servers' restart, and empty where that is all.
 	lag func(*tenant, record) string
 	// cost is what to replace it costs where its key is lost, and over what an object says at the end.
 	cost, over string
 }
 
-var internalCAs = []internalCA{
-	{
+var (
+	etcd = internalCA{
 		name: etcdCA, credential: lodiav1alpha1.RotationCredentialEtcdCA, bundle: lodiav1alpha1.EtcdCASecret, pair: lodiav1alpha1.APIServerEtcdClientSecret,
 		profile: certs.Profile{CommonName: "kube-apiserver-etcd-client", Usages: clientAuth},
-		taken:   (*Part).etcdTaken, gone: (*Part).etcdGone, told: (*tenant).etcdTold, waits: (*tenant).etcdPairWaits, lag: (*tenant).etcdLag,
-		cost: ", which can interrupt etcd", over: "nothing trusts the old etcd CA",
-	},
-	{
+		taken:   (*Part).etcdTaken, gone: (*Part).etcdGone, told: (*tenant).etcdTold, pairWaits: (*tenant).etcdPairWaits, lag: (*tenant).etcdLag,
+		cost: "can interrupt etcd", over: "nothing trusts the old etcd CA",
+	}
+	frontProxy = internalCA{
 		name: frontProxyCA, credential: lodiav1alpha1.RotationCredentialFrontProxyCA, bundle: lodiav1alpha1.FrontProxyCASecret, pair: lodiav1alpha1.FrontProxyClientSecret,
 		profile: certs.Profile{CommonName: contract.FrontProxyClientCommonName, Usages: clientAuth},
 		taken:   (*Part).frontProxyTaken, gone: (*Part).frontProxyGone, lag: (*tenant).frontProxyLag,
-		cost: ", which can interrupt extension API servers",
+		cost: "can interrupt extension API servers",
 		over: "nothing trusts the old front-proxy CA but an extension API server with a CA file of its own; what any extension API server has open from before lasts until it restarts, see " + frontProxyGuide,
-	},
-}
+	}
+	internalCAs = []internalCA{etcd, frontProxy}
+)
 
 // frontProxyTaken goes by the tenant's own copy, from which its extension API servers learn whom to trust.
 func (r *Part) frontProxyTaken(t *tenant) bool {
@@ -68,41 +68,9 @@ func (r *Part) frontProxyGone(t *tenant, rec record) time.Time {
 	return t.now
 }
 
-// internalFacts are what the pass has found beside the record of an internal CA.
-type internalFacts struct {
-	// open is the queue's.
-	open bool
-	// first is Seen.NoEtcdYet.
-	first bool
-	// gone is the CA's.
-	gone bool
-}
-
-// internalRecord is the record of c as it counts, and lost where an old copy lies in its place.
-func (t *tenant) internalRecord(c internalCA) record {
-	rec := readRecord(t.existing[t.name("cakey-"+c.name)])
-	// Before the first Etcd there is nobody who trusts a CA.
-	if t.seen.NoEtcdYet {
-		return rec
-	}
-	return rec.counted(t.internalTold(c), false)
-}
-
-func (rec record) internalStep(told set, w *wish, f internalFacts, issue func(there set) (*certs.Certificate, error)) (record, error) {
-	if f.first {
-		if w == nil {
-			return rec, nil
-		}
-		return rec.alone(*w, told, issue)
-	}
-	rec = rec.counted(told, false)
-	if w != nil && (rec.own != nil || w.replace) && !f.open && rec.starts(told) {
-		return rec.begin(*w, told, issue)
-	}
-	if rec.own != nil && f.gone && told.same(rec.trusted()) {
-		rec.authority = rec.drop()
-	}
-	return rec, nil
+// record is that of c as it counts, and lost where an old copy lies in its place.
+func (c internalCA) record(t *tenant) record {
+	return readRecord(t.existing[t.name("cakey-"+c.name)]).counted(t.internalTold(c), false)
 }
 
 // restarts says whether what took a bundle with these roots has to start again for that of the record.
@@ -115,7 +83,10 @@ func (rec record) restarts(before set, now time.Time) bool {
 }
 
 func (t *tenant) internalTold(c internalCA) set {
-	if c.told != nil {
+	switch {
+	case t.seen.NoEtcdYet:
+		return nil
+	case c.told != nil:
 		return c.told(t)
 	}
 	return roots(t.existing[t.secret(c.bundle)])
@@ -123,33 +94,17 @@ func (t *tenant) internalTold(c internalCA) set {
 
 // internalCA takes the record of c a step on, before anything that is derived from it is written.
 func (r *Part) internalCA(ctx context.Context, t *tenant, c internalCA) error {
-	q := t.internalQueues[c.name]
-	rec, asked := t.asks(c.name, c.bundle, &q)
-	facts := internalFacts{open: q.open, first: t.seen.NoEtcdYet}
+	rec, q := c.record(t), t.queues[c.credential]
+	var gone time.Time
 	if rec.own != nil {
-		gone := c.gone(r, t, rec)
-		facts.gone = come(gone, t.now)
-		if len(rec.replaced) > 0 {
-			t.wakeAt(gone)
-		}
+		gone = c.gone(r, t, rec)
 	}
-	rec, err := rec.internalStep(t.internalTold(c), asked, facts, r.newCA(t, c.name))
+	rec, err := rec.step(t.internalTold(c), q.wish, q.open != "", come(gone, t.now), r.newCA(t, c.name))
 	if err != nil {
 		return err
 	}
 	t.internal[c.name] = rec
-	return r.applyRecord(ctx, t, c.name, rec)
-}
-
-func (r *Part) internalBundle(ctx context.Context, t *tenant, c internalCA) error {
-	name, rec := t.secret(c.bundle), t.internal[c.name]
-	stored := t.existing[name]
-	pem, err := certs.Bundle(rec.trusted()...)
-	if err != nil {
-		return err
-	}
-	r.applyBundle(ctx, t, name, pem, t.restartTime(stored, rec.restarts(roots(stored), t.now)))
-	return nil
+	return r.keep(ctx, t, c.credential, lodiav1alpha1.Secret("cakey-"+c.name), rec, gone, c.cost)
 }
 
 func (r *Part) internalPair(ctx context.Context, t *tenant, c internalCA) error {
@@ -161,7 +116,7 @@ func (r *Part) internalPair(ctx context.Context, t *tenant, c internalCA) error 
 		t.wakeAt(certs.RenewalTime(leaf.Cert))
 	case err == nil && certs.Matches(leaf.Cert, c.profile) && rec.stays(leaf, t.internalTold(c), c.taken(r, t), t.now):
 		t.wakeAt(leaf.Cert.NotAfter)
-	case c.waits != nil && c.waits(t):
+	case c.pairWaits != nil && c.pairWaits(t):
 		t.etcdPairAwaited = true
 		return nil
 	default:
@@ -178,33 +133,11 @@ func (r *Part) internalPair(ctx context.Context, t *tenant, c internalCA) error 
 	return nil
 }
 
-func (r *Part) internalStands(t *tenant, c internalCA) standing {
-	left, q := t.internalRecord(c), t.internalQueues[c.name]
-	return standing{
-		left:  left,
-		waits: func() rotationStatus { return r.internalWaits(t, c, left) },
-		stalled: func(o *lodiav1alpha1.CredentialRotation) (string, string) {
-			switch told := t.internalTold(c); {
-			case left.own == nil && !t.replaces(o):
-				return lostSay(t.name("cakey-"+c.name), c.cost)
-			case q.open || !t.seen.NoEtcdYet && len(told) > 0 && !left.starts(told):
-				return lodiav1alpha1.ReasonRotationInProgress, q.turn(left, "the "+c.name+" CA")
-			case t.writeErr == nil:
-				return "", ""
-			}
-			return lodiav1alpha1.ReasonWaitingForCertificates, t.certificatesSay()
-		},
+func (c internalCA) waits(r *Part, t *tenant) (reason, message string) {
+	if lag := r.internalLag(t, c, c.record(t)); lag != "" {
+		return lodiav1alpha1.ReasonCompleting, lag
 	}
-}
-
-func (r *Part) internalWaits(t *tenant, c internalCA, left record) rotationStatus {
-	if message := r.internalLag(t, c, left); message != "" {
-		return rotationStatus{ready: waiting(lodiav1alpha1.ReasonCompleting, message)}
-	}
-	return rotationStatus{
-		ready:      metav1.Condition{Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonCompleted, Message: c.over},
-		completion: &metav1.Time{Time: t.now.UTC()},
-	}
+	return lodiav1alpha1.ReasonCompleted, c.over
 }
 
 // internalLag is what the rotation of c still waits for, and empty where it is over.

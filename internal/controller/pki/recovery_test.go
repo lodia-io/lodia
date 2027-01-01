@@ -102,7 +102,7 @@ func TestAnUnlabelledCAKeyIsKeptNotReplaced(t *testing.T) {
 	}
 	reconcile(t, r, cp)
 	c := certificatesReady(t, cp)
-	if c.Reason != lodiav1alpha1.ReasonCAMissing || !strings.Contains(c.Message, "front-proxy") {
+	if c.Reason != lodiav1alpha1.ReasonKeyMissing || c.Message != internalCALost("front-proxy") {
 		t.Fatalf("CertificatesReady is %s: %s", c.Reason, c.Message)
 	}
 	if secretsOf(t, cp)["dev-cakey-front-proxy"] != nil {
@@ -314,31 +314,29 @@ func TestALostCAOrKeyOfATenantWithAnEtcdIsReportedAndTakenOnceItIsPutBack(t *tes
 				expectGenerations(t, cp, 1, 2)
 				issued := secretsOf(t, cp)
 				key := issued[row.key]
-				lost, way := []string{row.key}, wayBack(cp)
-				reason := lodiav1alpha1.ReasonSecretUnreadable
-				message := "missing or unreadable: " + row.key + "; restore " + row.key + ": Lodia makes no other key in its place"
-				if row.key == "dev-sa-keys" {
-					message = "missing or unreadable: dev-sa-keys; " + serviceAccountKeyLost
-				}
+				lost := []string{row.key}
 				if row.bundle != "" {
 					lost = append(lost, row.bundle)
-					reason = lodiav1alpha1.ReasonCAMissing
-					message = "missing or unreadable CA key: " + row.name + "; nothing it signs is written"
-					switch row.name {
-					case "cluster":
-						message, way = clusterCALost+"not replaced before "+stampOf(parseTLS(t, issued["dev-apiserver-serving"]).Cert.NotAfter.Add(-15*time.Minute))+seeRunbook, ""
-					case "client":
-						message += "; put the newest copy of dev-cakey-client back, or have a CredentialRotation of the client CA with ifLost Replace"
-					default:
-						message += replaceInternalCA(strings.TrimPrefix(row.key, "dev-cakey-"))
-					}
+				}
+				var message string
+				switch row.name {
+				case "cluster":
+					message = clusterCALost + "not replaced before " + stampOf(parseTLS(t, issued["dev-apiserver-serving"]).Cert.NotAfter.Add(-15*time.Minute)) + seeRunbook
+				case "client":
+					message = clientCALost + "refuses the controller manager, the scheduler and Lodia for some minutes" + seeRunbook
+				case "dev-sa-keys":
+					message = serviceAccountKeyLost
+				case "dev-encryption-config":
+					message = encryptionKeyLost
+				default:
+					message = internalCALost(row.name)
 				}
 
 				deleteSecrets(t, cp, lost...)
 				before := namespaceSecrets(t, cp.Namespace)
 				reconcileOnce(t, r, cp)
-				if c := certificatesReady(t, cp); c.Status != metav1.ConditionFalse || c.Reason != reason || c.Message != message+way {
-					t.Errorf("CertificatesReady is %s %s: %q, want %s %q", c.Status, c.Reason, c.Message, reason, message+way)
+				if c := certificatesReady(t, cp); c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonKeyMissing || c.Message != message {
+					t.Errorf("CertificatesReady is %s %s: %q, want KeyMissing %q", c.Status, c.Reason, c.Message, message)
 				}
 				if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {
 					t.Errorf("a run beside etcd generation 2 wrote: %v, then %v", before, after)
@@ -389,7 +387,7 @@ func TestALostCAOrKeyOfATenantWithAnEtcdIsReportedAndTakenOnceItIsPutBack(t *tes
 				now.SetTime(start.Add(90 * time.Minute))
 				prior := secretsOf(t, cp)
 				reconcileOnce(t, r, cp)
-				expectCertificatesReady(t, cp, metav1.ConditionFalse, reason)
+				expectCertificatesReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonKeyMissing)
 				later := secretsOf(t, cp)
 				for _, name := range lost {
 					if later[name] != nil {
@@ -435,13 +433,11 @@ func lostCATenant(t *testing.T, namespace string, restore bool, r *pki.Part) *lo
 	return cp
 }
 
-func replaceInternalCA(ca string) string {
-	interrupts := map[string]string{"etcd": "etcd", "front-proxy": "extension API servers"}[ca]
-	return "; put the newest copy of dev-cakey-" + ca + " back, or have a CredentialRotation of the " + ca + " CA with ifLost Replace, which can interrupt " + interrupts
-}
+const encryptionKeyLost = "Secret dev-encryption-config is lost or cannot be read: put its newest copy back, since Lodia makes no other in its place, see https://docs.lodia.io/runbooks/encryption-key/"
 
-func wayBack(cp *lodiav1alpha1.ControlPlane) string {
-	return "; put a Secret of this ControlPlane's back labelled lodia.io/control-plane=" + cp.Name + ", with metadata.ownerReferences naming it, UID " + string(cp.UID) + ", as its controller"
+func internalCALost(ca string) string {
+	of := map[string][2]string{"etcd": {"EtcdCA", "etcd"}, "front-proxy": {"FrontProxyCA", "extension API servers"}}[ca]
+	return "Secret dev-cakey-" + ca + " is lost or cannot be read: put its newest copy back, or have a CredentialRotation of " + of[0] + " with ifLost Replace, which can interrupt " + of[1] + seeRunbook
 }
 
 func putBack(t *testing.T, cp *lodiav1alpha1.ControlPlane, s *corev1.Secret) {
@@ -477,15 +473,13 @@ func TestNoCAOrKeyIsMadeForATenantThatHasHadAnEtcd(t *testing.T) {
 	deleteSecrets(t, cp, slices.Collect(maps.Keys(copies))...)
 	etcdRuns(t, cp, contract.EtcdMembers{})
 	reconcileOnce(t, r, cp)
-	noSigner := "; dev-kubelet-signer holds no usable signer, and dev-client-ca is gone or holds no certificate: restore dev-client-ca, see https://docs.lodia.io/runbooks/ca-key/"
-	all := "missing or unreadable CA key: cluster, client, etcd, front-proxy, kubelet-signer; nothing it signs is written" +
-		replaceClusterCA + "at once, since dev-apiserver-serving is lost or has ended, too" + seeRunbook +
-		"; put the newest copy of dev-cakey-client back, or have a CredentialRotation of the client CA with ifLost Replace" +
-		replaceInternalCA("etcd") + replaceInternalCA("front-proxy") + noSigner
-	keys := "; missing or unreadable: dev-sa-keys, dev-encryption-config; restore dev-encryption-config: Lodia makes no other key in its place" +
-		"; " + serviceAccountKeyLost
-	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != all+keys {
-		t.Errorf("CertificatesReady is %s: %q, want %q", c.Reason, c.Message, all+keys)
+	all := strings.Join([]string{
+		clusterCALost + "at once, since dev-apiserver-serving is lost or has ended, too" + seeRunbook, signerLost,
+		clientCALost + "waits for Secret dev-kubelet-signer or dev-client-ca" + seeRunbook,
+		internalCALost("etcd"), internalCALost("front-proxy"), serviceAccountKeyLost, encryptionKeyLost,
+	}, "; ")
+	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonKeyMissing || c.Message != all {
+		t.Errorf("CertificatesReady is %s: %q, want %q", c.Reason, c.Message, all)
 	}
 	for name := range secretsOf(t, cp) {
 		if strings.Contains(name, "-cakey-") || name == "dev-sa-keys" || name == "dev-encryption-config" {
@@ -498,9 +492,9 @@ func TestNoCAOrKeyIsMadeForATenantThatHasHadAnEtcd(t *testing.T) {
 	}
 	before, _ := resourceVersions(t, cp)
 	reconcileOnce(t, r, cp)
-	held := "missing or unreadable CA key: etcd, kubelet-signer; nothing it signs is written" + replaceInternalCA("etcd") + noSigner
-	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != held+wayBack(cp) {
-		t.Errorf("with every key but the etcd CA's back, CertificatesReady is %s: %q, want %q", c.Reason, c.Message, held+wayBack(cp))
+	held := signerLost + "; " + internalCALost("etcd")
+	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonKeyMissing || c.Message != held {
+		t.Errorf("with every key but the etcd CA's back, CertificatesReady is %s: %q, want %q", c.Reason, c.Message, held)
 	}
 	after, _ := resourceVersions(t, cp)
 	for _, name := range []string{"dev-client-ca", "dev-kubelet-signer"} {
@@ -524,9 +518,9 @@ func TestNoCAOrKeyIsMadeForATenantThatHasHadAnEtcd(t *testing.T) {
 	}
 	putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-client-ca"}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{lodiav1alpha1.CACertKey: mustBundle(t, file...)}})
 	reconcileOnce(t, r, cp)
-	alone := "missing or unreadable CA key: etcd; nothing it signs is written" + replaceInternalCA("etcd")
-	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != alone+wayBack(cp) {
-		t.Errorf("with the bundle back, CertificatesReady is %s: %q, want %q", c.Reason, c.Message, alone+wayBack(cp))
+	alone := internalCALost("etcd")
+	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonKeyMissing || c.Message != alone {
+		t.Errorf("with the bundle back, CertificatesReady is %s: %q, want %q", c.Reason, c.Message, alone)
 	}
 	bundle := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)
 	for _, c := range append([]*x509.Certificate{signer}, requests...) {
@@ -557,6 +551,9 @@ func TestACAOrKeyThatIsLostBeforeTheFirstEtcdIsMadeAgain(t *testing.T) {
 		inUse []int
 	}{
 		{"the cluster CA", []string{"dev-cakey-cluster", "dev-ca-bundle"}, "dev-cakey-cluster", []int{1}},
+		{"the cluster CA's key alone", []string{"dev-cakey-cluster"}, "dev-cakey-cluster", []int{1}},
+		{"the client CA's key alone", []string{"dev-cakey-client"}, "dev-cakey-client", []int{1}},
+		{"etcd's key alone", []string{"dev-cakey-etcd"}, "dev-cakey-etcd", []int{2}},
 		{"the bundle of the cluster CA", []string{"dev-ca-bundle"}, "", []int{1}},
 		{"etcd's CA", []string{"dev-cakey-etcd", "dev-etcd-ca"}, "dev-cakey-etcd", []int{2}},
 		{"the front proxy's CA", []string{"dev-cakey-front-proxy", "dev-front-proxy-ca"}, "dev-cakey-front-proxy", []int{1}},

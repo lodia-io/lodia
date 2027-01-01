@@ -49,6 +49,7 @@ type walkedRotation struct {
 }
 
 type signerWalk struct {
+	First           bool
 	Secret          numberedSigner
 	Phase           int8
 	Due             bool
@@ -171,7 +172,7 @@ func (s signerWalk) asks() walkedRotation {
 	return asks
 }
 
-func (s signerWalk) bare() bool { return s.Bundle == 0 && s.Secret.Own == 0 }
+func (s signerWalk) bare() bool { return !s.First && s.Bundle == 0 && s.Secret.Own == 0 }
 
 func before(first int8) caNumbers { return (caNumbers(1)<<first - 1) &^ 1 }
 
@@ -186,6 +187,11 @@ func (w *signerWalker) run(s signerWalk) []signerStep {
 
 func (w *signerWalker) write(s signerWalk) []signerStep {
 	told, held := w.set(s.Bundle), w.held(s.Secret)
+	if s.First {
+		told = nil
+	}
+	held.record = held.beside(told)
+	held = held.cleared()
 	var asked *wish
 	var lowest *int64
 	if s.open() {
@@ -198,11 +204,14 @@ func (w *signerWalker) write(s signerWalk) []signerStep {
 			lowest = asked.grace
 		}
 	}
+	if s.First && s.Secret.Own == 0 {
+		asked = &wish{replace: true}
+	}
 	if s.bare() && (asked == nil || !asked.replace || *asked.grace > 0) {
 		return nil
 	}
 	held.lower(lowest)
-	facts := signerFacts{lentFacts: lentFacts{lives: signerGrace, open: s.open(), taken: s.taken() && !s.ClockBehind}, within: 5 * time.Minute}
+	facts := signerFacts{lentFacts: lentFacts{lives: signerGrace, open: s.open(), taken: s.taken() && !s.ClockBehind}, first: s.First, within: 5 * time.Minute}
 	next, err := held.step(told, asked, facts, w.now(s), func(there set) (*certs.Certificate, error) {
 		if c := w.signers[s.Made+1]; there.has(c.Cert) || there.youngerThan(c.Cert) {
 			return nil, fmt.Errorf("signer %d is no younger than those there", s.Made+1)
@@ -214,6 +223,9 @@ func (w *signerWalker) write(s signerWalk) []signerStep {
 	}
 	trust := func(t signerWalk) signerWalk {
 		t.Bundle = t.Secret.trusted()
+		if s.First {
+			return t
+		}
 		if s.Bundle == 0 || s.Bundle&^t.Bundle != 0 && !next.renewed(signerGrace) {
 			t.Restarts = [2]bool{true, true}
 		}
@@ -269,6 +281,12 @@ func (w *signerWalker) steps(s signerWalk) []signerStep {
 	}
 	written := w.run(s)
 	out = append(out, written...)
+	if s.First {
+		if len(written) == 0 {
+			add("the first etcd is there, and the API servers start", func(t *signerWalk) { t.First, t.Restarts = false, [2]bool{true, true} })
+		}
+		return out
+	}
 	if s.ClockBehind {
 		add("the operator's clock comes to the time of the others", func(t *signerWalk) { t.ClockBehind = false })
 	}
@@ -302,6 +320,9 @@ func (w *signerWalker) steps(s signerWalk) []signerStep {
 		add(fmt.Sprintf("the controller manager takes signer %d", s.Secret.Pair), func(t *signerWalk) { t.Manager = s.Secret.Pair })
 	}
 	for n, k := range s.Nodes {
+		if k == 0 && s.Manager != 0 {
+			add(fmt.Sprintf("node %d joins with a certificate of signer %d", n, s.Manager), func(t *signerWalk) { t.Nodes[n] = s.Manager })
+		}
 		if k != s.Manager && (s.API[0].has(k) || s.API[1].has(k)) {
 			add(fmt.Sprintf("node %d gets a certificate of signer %d for its own", n, s.Manager), func(t *signerWalk) {
 				t.Nodes[n], t.Told[n], t.Leaked = s.Manager, 0, s.Barred.has(k) && !s.Barred.has(s.Manager) && !s.Behind
@@ -396,10 +417,13 @@ func (w *signerWalker) broken(s signerWalk, blind bool) string {
 		if old := a & before(s.Drives); s.over() && old != 0 {
 			return fmt.Sprintf("over, and API server %d still trusts signers %b", i, old)
 		}
-		if s.Behind || i == 1 && s.Away {
+		if s.Behind || a == 0 || i == 1 && s.Away {
 			continue
 		}
 		for n, k := range s.Nodes {
+			if k == 0 {
+				continue
+			}
 			if s.Told[n] == k && !a.has(k) {
 				return fmt.Sprintf("API server %d refuses node %d of signer %d, which joined again when the object said Prepared", i, n, k)
 			}
@@ -407,11 +431,11 @@ func (w *signerWalker) broken(s signerWalk, blind bool) string {
 				return fmt.Sprintf("API server %d with signers %b refuses node %d of signer %d", i, a, n, k)
 			}
 		}
-		if !a.has(s.Manager) && !s.Ended.has(s.Manager) {
+		if s.Manager != 0 && !a.has(s.Manager) && !s.Ended.has(s.Manager) {
 			return fmt.Sprintf("API server %d with signers %b refuses what the controller manager signs now, by %d", i, a, s.Manager)
 		}
 	}
-	if s.Secret.Pair == 0 && !s.Unsigned {
+	if s.Secret.Pair == 0 && !s.Unsigned && !s.First {
 		return "a controller manager that starts finds no signer"
 	}
 	return ""
@@ -437,18 +461,24 @@ func TestNoOrderOfEventsHasTheKubeletSignerRefuseWhoIsToBeLetInOrLetInWhoIsNot(t
 	for _, c := range []struct {
 		name, kinds string
 		events      int8
+		before      walkGrace
 	}{
-		{"one rotation", "rhz", 1},
-		{"the renewal, and an operator whose clock is behind", "dt", 3},
-		{"rotations that come, wait, are lowered and go", "rhzlxjdt", 4},
-		{"an API server on a node that is cut off", "rhzlxus", 4},
-		{"what is lost, and old copies", "hzjsc", 4},
-		{"what is lost, and the bundle", "rhzwsby", 4},
-		{"an old copy of the bundle", "rhzxjdp", 3},
+		{"one rotation", "rhz", 1, noneNamed},
+		{"the renewal, and an operator whose clock is behind", "dt", 3, noneNamed},
+		{"rotations that come, wait, are lowered and go", "rhzlxjdt", 4, noneNamed},
+		{"an API server on a node that is cut off", "rhzlxus", 4, noneNamed},
+		{"what is lost, and old copies", "hzjsc", 4, noneNamed},
+		{"what is lost, and the bundle", "rhzwsby", 4, noneNamed},
+		{"an old copy of the bundle", "rhzxjdp", 3, noneNamed},
+		{"an object from before the first signer", "zlxs", 3, leftOut},
+		{"an object with 0 from before the first signer", "hxs", 3, zeroSeconds},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			first := numberedSigner{Own: 1, Pair: 1, Grace: leftOut, Since: true}
 			begin := signerWalk{Secret: first, Phase: 2, Bundle: 1 << 1, API: [2]caNumbers{1 << 1, 1 << 1}, Manager: 1, Nodes: [2]int8{1, 1}, Made: 1, Left: c.events}
+			if c.before != noneNamed {
+				begin = signerWalk{First: true, Waiting: walkedRotation{There: true, Grace: c.before}, Left: c.events}
+			}
 			blind := strings.ContainsAny(c.kinds, "bp")
 			w.t = t
 			walk(t, begin, walkSpace[signerWalk]{

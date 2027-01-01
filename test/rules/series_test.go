@@ -203,7 +203,7 @@ var (
 		{"Ready", "True"}: "Ready",
 	}
 	readyFrom = map[string]string{
-		"CAMissing": "CertificatesReady", "WaitingForBackup": "CertificatesReady",
+		"KeyMissing": "CertificatesReady", "WaitingForBackup": "CertificatesReady",
 		"Restoring": "DatastoreReady", "Unavailable": "APIServerReady", "HostnameConflict": "RoutesReady",
 		"WaitingForLoadBalancer": "LoadBalancerReady", "AddressMismatch": "LoadBalancerReady", "ExternalProbeFailed": "Reachable",
 	}

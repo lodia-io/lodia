@@ -204,8 +204,8 @@ func (w *walkCertificates) run(s clientWalk) *clientStep {
 }
 
 func (w *walkCertificates) write(s clientWalk) *clientStep {
-	told, rec := w.roots(s.Bundle), w.record(s.CA)
-	lost := w.counted(s).own == nil
+	told, rec := w.roots(s.Bundle), w.counted(s)
+	lost := rec.own == nil
 	var q *wish
 	if asks := s.asks(lost); asks.Asked && asks.Old == 0 {
 		q = &wish{replace: asks.AskWord}
@@ -215,7 +215,7 @@ func (w *walkCertificates) write(s clientWalk) *clientStep {
 	if s.Bare {
 		q = nil
 	}
-	next, err := rec.clientStep(told, q, clientFacts{open: s.Asked && s.Old != 0 && !s.Deleted && !lost, shown: s.shown() && !s.ClockBehind}, func(there set) (*certs.Certificate, error) {
+	next, err := rec.step(told, q, s.Asked && s.Old != 0 && !s.Deleted && !lost, s.shown() && !s.ClockBehind, func(there set) (*certs.Certificate, error) {
 		if there.youngerThan(w.cas[s.CAs+1].Cert) || there.has(w.cas[s.CAs+1].Cert) {
 			return nil, fmt.Errorf("CA %d is no younger than those there", s.CAs+1)
 		}

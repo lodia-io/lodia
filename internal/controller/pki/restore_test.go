@@ -351,9 +351,8 @@ func TestARestoreIssuesNothingBeforeItsKeys(t *testing.T) {
 			etcdRuns(t, cp, contract.EtcdMembers{Generation: 1, Ready: true})
 			now.SetTime(start.Add(41 * time.Minute))
 			reconcileOnce(t, r, cp)
-			want := "missing or unreadable: dev-encryption-config; restore dev-encryption-config: Lodia makes no other key in its place" + wayBack(cp)
-			if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonSecretUnreadable || c.Message != want {
-				t.Errorf("CertificatesReady is %s: %q, want SecretUnreadable %q", c.Reason, c.Message, want)
+			if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonKeyMissing || c.Message != encryptionKeyLost {
+				t.Errorf("CertificatesReady is %s: %q, want KeyMissing %q", c.Reason, c.Message, encryptionKeyLost)
 			}
 			if secretsOf(t, cp)["dev-encryption-config"] != nil {
 				t.Error("a configuration was written beside the restore's etcd generation")

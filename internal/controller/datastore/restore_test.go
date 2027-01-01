@@ -1709,16 +1709,10 @@ func TestACAOlderThanItsControlPlaneStartsNoEmptyEtcd(t *testing.T) {
 	t.Run("its key lost since", func(t *testing.T) {
 		ns, issued := adopted(t, 2*time.Minute)
 		predates(t, ns, issued)
-		const lost = "the first Etcd waits for the cluster CA: CertificatesReady says what is missing"
 		rewrite(t, ns, map[string][]byte{lodiav1alpha1.TLSCertKey: []byte("unreadable"), lodiav1alpha1.TLSPrivateKeyKey: []byte("unreadable")})
-		waitCondition(t, ns, old, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, lost)
+		waitCondition(t, ns, old, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "the first Etcd waits for the cluster CA: CertificatesReady says what is missing")
 		noEtcd(t, ns)
-		putBack := takeSecret(t, ns, "old-cakey-cluster")
-		settle(t, ns, old)
-		waitCondition(t, ns, old, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, lost)
-		noEtcd(t, ns)
-		putBack()
-		rewrite(t, ns, caKey(t, ns, old, time.Now()).Data)
+		takeSecret(t, ns, "old-cakey-cluster")
 		waitEtcd(t, ns, old, nil)
 	})
 	t.Run("issued by a clock that is behind the API server's", func(t *testing.T) {

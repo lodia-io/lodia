@@ -150,13 +150,28 @@ func tenantTold(t *testing.T, trusted set) *tenant {
 	return tn
 }
 
+func (t *tenant) holds(test *testing.T, name string, rec record) {
+	test.Helper()
+	if rec.own == nil {
+		return
+	}
+	content, err := rec.content()
+	if err != nil {
+		test.Fatal(err)
+	}
+	t.existing[name] = &corev1.Secret{Data: content}
+}
+
 func signerRotation(uid types.UID, grace *int64) lodiav1alpha1.CredentialRotation {
 	return lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{UID: uid}, Spec: lodiav1alpha1.CredentialRotationSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: "dev"}, Credential: lodiav1alpha1.RotationCredentialKubeletSigner, GracePeriodSeconds: grace}}
 }
 
 func TestTheGraceThatObjectsAskForTogether(t *testing.T) {
 	const day int64 = 24 * 60 * 60
-	cas, records := rotatedCAs(t, 0)
+	signer, err := certs.NewCA(signerSubject+"@1", time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
 	unnamed, twoDays, week, none := signerRotation("unnamed", nil), signerRotation("two-days", new(2*day)), signerRotation("week", new(7*day)), signerRotation("none", new(int64(0)))
 	for _, c := range []struct {
 		name    string
@@ -171,7 +186,9 @@ func TestTheGraceThatObjectsAskForTogether(t *testing.T) {
 		{"one of two days behind one under way that names no grace", walkedObjects{unnamed, twoDays}, []types.UID{"unnamed"}, 2 * day, new(30 * day)},
 		{"one of 0 and one of two days behind one under way that names no grace", walkedObjects{unnamed, twoDays, none}, []types.UID{"unnamed"}, 0, new(int64(0))},
 	} {
-		q, err := (&Part{Reader: c.objects}).readQueue(t.Context(), tenantTold(t, set{cas[0].Cert}), record{authority: records[0], uids: c.open}, lodiav1alpha1.RotationCredentialKubeletSigner, c.objects)
+		tn := tenantTold(t, set{signer.Cert})
+		tn.holds(t, "dev-kubelet-signer", record{authority: authority{own: signer}, uids: c.open})
+		q, err := (&Part{Reader: c.objects}).readQueue(t.Context(), tn, rotatableOf(lodiav1alpha1.RotationCredentialKubeletSigner), c.objects)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -186,6 +203,7 @@ func TestTheGraceThatObjectsAskForTogether(t *testing.T) {
 
 func TestAnObjectOfTheRecordIsOpenUntilItIsCompletedOrRefused(t *testing.T) {
 	now := time.Now()
+	_, records := rotatedCAs(t, 0)
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", CreationTimestamp: metav1.NewTime(now.Add(-time.Hour))}}
 	for _, c := range []struct {
 		name string
@@ -200,15 +218,17 @@ func TestAnObjectOfTheRecordIsOpenUntilItIsCompletedOrRefused(t *testing.T) {
 		{"PolicyNotEnforced", waiting(lodiav1alpha1.ReasonPolicyNotEnforced, ""), time.Minute, false},
 		{"that it is older than its ControlPlane", waiting(lodiav1alpha1.ReasonControlPlaneNotFound, ""), 2 * time.Hour, false},
 	} {
-		o := lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{UID: "asked", CreationTimestamp: metav1.NewTime(now.Add(-c.age))}, Spec: lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialClientCA}}
+		o := lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{Name: "asked", UID: "asked", CreationTimestamp: metav1.NewTime(now.Add(-c.age))}, Spec: lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialClientCA}}
 		c.says.Type = lodiav1alpha1.ConditionReady
 		o.Status.Conditions = []metav1.Condition{c.says}
-		q, err := (&Part{}).readQueue(t.Context(), newTenant(cp, now), record{uids: []types.UID{"asked"}}, lodiav1alpha1.RotationCredentialClientCA, []lodiav1alpha1.CredentialRotation{o})
+		tn := newTenant(cp, now)
+		tn.holds(t, "dev-cakey-client", record{authority: records[0], uids: []types.UID{"asked"}})
+		q, err := (&Part{}).readQueue(t.Context(), tn, rotatableOf(lodiav1alpha1.RotationCredentialClientCA), []lodiav1alpha1.CredentialRotation{o})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if q.open != c.open {
-			t.Errorf("an object that says %s is open: %t, want %t", c.name, q.open, c.open)
+		if open := q.open == o.Name; open != c.open {
+			t.Errorf("an object that says %s is open: %t, want %t", c.name, open, c.open)
 		}
 	}
 }
@@ -230,15 +250,17 @@ func TestALostClientCAIsReplacedOnlyForAnObjectThatSaysReplace(t *testing.T) {
 		{"nothing is lost", there, bundle, false, walkedObjects{plain}, []types.UID{"plain"}},
 		{"nothing is lost, and an object of the rotation before is open", there, bundle, true, walkedObjects{plain, replacing}, nil},
 		{"it is lost", record{}, bundle, false, walkedObjects{plain}, nil},
-		{"it is lost, and one says Replace", record{}, bundle, true, walkedObjects{plain, replacing}, []types.UID{"plain", "replacing"}},
+		{"it is lost, and one says Replace", record{}, bundle, false, walkedObjects{plain, replacing}, []types.UID{"plain", "replacing"}},
 		{"it is lost with the bundle", record{}, nil, false, walkedObjects{plain}, nil},
 		{"it is lost with the bundle, and one says Replace", record{}, nil, false, walkedObjects{replacing}, []types.UID{"replacing"}},
 	} {
-		q, err := (&Part{Reader: c.objects}).readQueue(t.Context(), tenantTold(t, c.told), c.rec, lodiav1alpha1.RotationCredentialClientCA, c.objects)
+		tn := tenantTold(t, c.told)
+		tn.holds(t, "dev-cakey-client", c.rec)
+		q, err := (&Part{Reader: c.objects}).readQueue(t.Context(), tn, rotatableOf(lodiav1alpha1.RotationCredentialClientCA), c.objects)
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := c.rec.clientStep(c.told, q.wish, clientFacts{open: c.open}, func(there set) (*certs.Certificate, error) {
+		got, err := c.rec.beside(c.told).step(c.told, q.wish, c.open, false, func(there set) (*certs.Certificate, error) {
 			if !there.same(c.rec.trusted().with(c.told...)) {
 				t.Errorf("%s: the new CA is made younger than %d others, want all that are there", c.name, len(there))
 			}
@@ -354,8 +376,9 @@ func TestTheKubeletSignerWithTime(t *testing.T) {
 		{"before the first Etcd", signer{}, nil, nil, signerFacts{lentFacts: lentFacts{lives: signerGrace}, first: true, within: within}, holds(next, next, month, signs)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := c.held.step(c.told, c.wish, c.facts, now, func(there set) (*certs.Certificate, error) {
-				if !there.same(c.held.beside(c.told).trusted().with(c.told...)) {
+			held := signer{record: c.held.beside(c.told), pair: c.held.pair}
+			got, err := held.step(c.told, c.wish, c.facts, now, func(there set) (*certs.Certificate, error) {
+				if !there.same(held.trusted().with(c.told...)) {
 					t.Errorf("the next signer is made younger than %d others, want all that are there", len(there))
 				}
 				return next, nil
@@ -437,7 +460,7 @@ func TestTheRequestCAWithTime(t *testing.T) {
 		{"a copy from before the last rotation", rec(old, nil, 0, now.Add(-hour), "asked"), roots(current), nil, none, rec(next, roots(current), longest, never), 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := c.rec.lentStep(c.told, c.wish, c.facts, now, func(set) (*certs.Certificate, error) { return next, nil })
+			got, err := c.rec.beside(c.told).lentStep(c.told, c.wish, c.facts, now, func(set) (*certs.Certificate, error) { return next, nil })
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -24,7 +24,6 @@ type lentFacts struct {
 // lentStep begins a rotation by itself, too, once the CA is due, and does not wait for an open object where the CA is lost or has ended.
 // Every CA before it leaves once the grace is over, which counts from since, and the caller sets that to when none of them signs any more.
 func (rec record) lentStep(told set, w *wish, f lentFacts, now time.Time, issue func(there set) (*certs.Certificate, error)) (record, error) {
-	rec = rec.beside(told)
 	gone := rec.own == nil || !now.Before(rec.own.Cert.NotAfter)
 	if w == nil && (gone || !now.Before(certs.RenewalTime(rec.own.Cert))) {
 		w = &wish{}

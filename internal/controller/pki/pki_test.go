@@ -467,7 +467,7 @@ func TestALostCAIsNeverReplaced(t *testing.T) {
 	}
 	reconcile(t, r, cp)
 	c := certificatesReady(t, cp)
-	if c.Reason != lodiav1alpha1.ReasonCAMissing || !strings.Contains(c.Message, "cluster, etcd") || strings.Contains(c.Message, "are gone") {
+	if c.Reason != lodiav1alpha1.ReasonKeyMissing || !strings.Contains(c.Message, clusterCALost) || !strings.HasSuffix(c.Message, "; "+internalCALost("etcd")) {
 		t.Fatalf("CertificatesReady is %s: %s", c.Reason, c.Message)
 	}
 	after, _ := resourceVersions(t, cp)
@@ -489,7 +489,7 @@ func TestALostCAIsNeverReplaced(t *testing.T) {
 	}
 	reconcile(t, r, cp)
 	c = certificatesReady(t, cp)
-	if c.Reason != lodiav1alpha1.ReasonCAMissing || !strings.Contains(c.Message, "cluster, client, etcd") {
+	if c.Reason != lodiav1alpha1.ReasonKeyMissing || !strings.Contains(c.Message, "; "+clientCALost) {
 		t.Fatalf("CertificatesReady is %s: %s", c.Reason, c.Message)
 	}
 	if !bytes.Equal(secretOf(t, cp, "dev-cakey-client").Data[lodiav1alpha1.TLSPrivateKeyKey], []byte("not a key")) {
@@ -746,15 +746,16 @@ type secretRow struct {
 func secretTable(cp string) []secretRow {
 	tls := []string{lodiav1alpha1.TLSCertKey, lodiav1alpha1.TLSPrivateKeyKey}
 	files := []string{lodiav1alpha1.CACertKey, lodiav1alpha1.KubeconfigKey, lodiav1alpha1.TLSCertKey, lodiav1alpha1.TLSPrivateKeyKey}
+	asked := []string{"rotation-grace-seconds", "rotation-since"}
 	rows := []secretRow{
 		{cp + "-cakey-cluster", corev1.SecretTypeTLS, tls, false},
 		{cp + "-cakey-client", corev1.SecretTypeTLS, tls, false},
 		{cp + "-cakey-front-proxy", corev1.SecretTypeTLS, tls, false},
 		{cp + "-cakey-etcd", corev1.SecretTypeTLS, tls, false},
-		{cp + "-cakey-kubeconfig-requests", corev1.SecretTypeTLS, tls, false},
+		{cp + "-cakey-kubeconfig-requests", corev1.SecretTypeTLS, slices.Concat(asked, tls), false},
 		{cp + "-ca-bundle", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey, volumewatch.TimeFile}, false},
 		{cp + "-client-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey, volumewatch.TimeFile}, false},
-		{cp + "-kubelet-signer", corev1.SecretTypeTLS, slices.Concat([]string{"rotation-grace-seconds", "rotation-since"}, tls), false},
+		{cp + "-kubelet-signer", corev1.SecretTypeTLS, slices.Concat(asked, tls), false},
 		{cp + "-apiserver-serving", corev1.SecretTypeTLS, tls, false},
 		{cp + "-apiserver-kubelet-client", corev1.SecretTypeTLS, tls, false},
 		{cp + "-front-proxy-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey, volumewatch.TimeFile}, false},
@@ -766,7 +767,7 @@ func secretTable(cp string) []secretRow {
 		{cp + "-controller-manager-kubeconfig", corev1.SecretTypeOpaque, files, false},
 		{cp + "-scheduler-kubeconfig", corev1.SecretTypeOpaque, files, false},
 		{cp + "-lodia-kubeconfig", corev1.SecretTypeOpaque, []string{lodiav1alpha1.KubeconfigKey}, false},
-		{cp + "-sa-keys", corev1.SecretTypeOpaque, []string{volumewatch.TimeFile, lodiav1alpha1.SigningKeyKey}, false},
+		{cp + "-sa-keys", corev1.SecretTypeOpaque, slices.Concat([]string{volumewatch.TimeFile}, asked, []string{lodiav1alpha1.SigningKeyKey}), false},
 		{cp + "-encryption-config", corev1.SecretTypeOpaque, []string{lodiav1alpha1.EncryptionConfigKey}, false},
 	}
 	rows = append(rows, secretRow{cp + "-etcd-ca-1", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey}, true})

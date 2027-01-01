@@ -78,8 +78,8 @@ func (w *frontProxyWalker) run(s frontProxyWalk) *frontProxyStep {
 
 func (w *frontProxyWalker) write(s frontProxyWalk) *frontProxyStep {
 	t := s
-	told, rec := w.roots(s.Bundle), w.record(s.CA)
-	lost := w.counted(s).own == nil
+	told, rec := w.roots(s.Bundle), w.counted(s)
+	lost := rec.own == nil
 	var q *wish
 	if asks := s.asks(lost); asks.Asked && asks.Old == 0 {
 		q = &wish{replace: asks.AskWord}
@@ -87,7 +87,7 @@ func (w *frontProxyWalker) write(s frontProxyWalk) *frontProxyStep {
 		q = &wish{replace: asks.WaitWord}
 	}
 	shown := s.Pair[0] != 0 && s.Pair[0] == s.CA.Own && !s.ClockBehind
-	next, err := rec.internalStep(told, q, internalFacts{open: s.Asked && s.Old != 0 && !s.Deleted && !lost, gone: shown}, func(there set) (*certs.Certificate, error) {
+	next, err := rec.step(told, q, s.Asked && s.Old != 0 && !s.Deleted && !lost, shown, func(there set) (*certs.Certificate, error) {
 		if there.youngerThan(w.cas[s.CAs+1].Cert) || there.has(w.cas[s.CAs+1].Cert) {
 			return nil, fmt.Errorf("CA %d is no younger than those there", s.CAs+1)
 		}

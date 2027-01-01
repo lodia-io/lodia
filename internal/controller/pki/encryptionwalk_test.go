@@ -277,34 +277,33 @@ func (w *encryptionWalker) pass(s encryptionWalk) encryptionPass {
 	t := newTenant(cp, w.now)
 	t.existing[contract.EtcdCertificateSecretName("dev", contract.EtcdCARole, 1)] = &corev1.Secret{ObjectMeta: owned}
 	if s.OtherLost {
-		t.missingCAs = []string{frontProxyCA}
+		t.lost[lodiav1alpha1.RotationCredentialFrontProxyCA] = "lost"
 	}
 	if !s.Secret.lost() {
 		t.existing["dev-encryption-config"] = &corev1.Secret{ObjectMeta: owned, Type: corev1.SecretTypeOpaque, Data: w.record(s.Secret).content()}
 	}
-	var waiting []*lodiav1alpha1.CredentialRotation
+	c := rotatableOf(lodiav1alpha1.RotationCredentialEncryptionKey)
 	var objects [2]lodiav1alpha1.CredentialRotation
+	var there walkedObjects
 	for i, ask := range s.Objects {
 		if !s.there(i) {
 			continue
 		}
 		o := &objects[i]
-		o.Name, o.UID, o.Spec.Credential = strconv.Itoa(i), types.UID(strconv.Itoa(i)), lodiav1alpha1.RotationCredentialEncryptionKey
+		o.Name, o.UID, o.Spec.ControlPlaneRef.Name, o.Spec.Credential = strconv.Itoa(i), types.UID(strconv.Itoa(i)), "dev", c.name
 		if ask.Zero {
 			o.Spec.GracePeriodSeconds = new(int64(0))
 		}
-		if s.names(i) {
-			t.encryptionQueue.open = true
-		} else {
-			waiting = append(waiting, o)
-		}
-		t.encryptionQueue.lowest = shorter(t.encryptionQueue.lowest, graceOf(o))
+		there = append(there, *o)
 	}
-	t.encryptionQueue.wish = t.ask(waiting)
+	var err error
+	if t.queues[c.name], err = (&Part{Reader: there}).readQueue(w.t.Context(), t, c, there); err != nil {
+		w.t.Fatal(err)
+	}
 	if err := (&Part{Client: stubWriter{}}).encryptionKey(w.t.Context(), t); err != nil || t.writeErr != nil {
 		w.t.Fatal(err, t.writeErr)
 	}
-	out := encryptionPass{secret: s.Secret, unready: len(t.missingCAs) > 0 || len(t.unreadable) > 0 || t.lackedKey != ""}
+	out := encryptionPass{secret: s.Secret, unready: len(t.lost) > 0}
 	if stored := t.existing["dev-encryption-config"]; stored != nil && stored.ResourceVersion == "2" {
 		out.secret = w.walked(readEncryption(stored), s.added())
 	}
@@ -312,7 +311,7 @@ func (w *encryptionWalker) pass(s encryptionWalk) encryptionPass {
 		if !s.there(i) {
 			continue
 		}
-		if status := t.encryptionQueue.verdict(cp, t.encryptionStands(), &objects[i]); status != nil {
+		if status := (&Part{}).verdict(t, c, &objects[i]); status != nil {
 			out.reasons[i] = status.ready.Reason
 		}
 	}

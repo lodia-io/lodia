@@ -385,7 +385,7 @@ type CredentialRotationSpec struct {
 	// With EncryptionKey it is how long the new key is there before it writes, so that a nightly copy of Secret <ControlPlane>-encryption-config has it first.
 	// It begins anew after CertificatesReady was False for more than a minute, since nothing is copied then.
 	// A 0 waits for no copy, so make one as soon as this object says so.
-	// It may only be lowered, which hurries the rotation, and while this object waits for another rotation, that one too; one of the kubelet signer takes only a 0, and one of the cluster CA, too, and only once its own object is gone.
+	// It may only be lowered, which hurries the rotation, and while this object waits for another rotation, that one too, where one of the kubelet signer takes only a 0.
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=2592000

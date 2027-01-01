@@ -11,7 +11,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
@@ -101,7 +100,7 @@ func (s signer) step(told set, w *wish, f signerFacts, now time.Time, issue func
 	switch {
 	case f.first || f.taken && told.same(next.trusted()):
 		next.pair = next.own
-	case s.pair != nil && (!now.Before(s.pair.Cert.NotAfter) || s.beside(told).own == nil && !told.has(s.pair.Cert)):
+	case s.pair != nil && (!now.Before(s.pair.Cert.NotAfter) || s.own == nil && !told.has(s.pair.Cert)):
 		next.pair = nil
 	}
 	if next.since.IsZero() && !next.waits() {
@@ -135,19 +134,20 @@ func (r *Part) signerTaken(t *tenant) time.Time {
 
 // kubeletSigner writes the signer before the bundle that trusts it.
 func (r *Part) kubeletSigner(ctx context.Context, t *tenant) error {
-	if w := t.signerQueue.wish; t.bare() && (w == nil || !w.replace || *w.grace > 0) {
+	q := t.queues[lodiav1alpha1.RotationCredentialKubeletSigner]
+	if t.bare() && (q.wish == nil || !q.wish.replace || *q.wish.grace > 0) {
 		// The pods still use a signer that no Secret names (docs/decisions/lost-keys-are-put-back.md).
-		t.signerWithoutBundle = true
+		t.lost[lodiav1alpha1.RotationCredentialKubeletSigner] = "Secrets " + t.secret(lodiav1alpha1.KubeletSignerSecret) + " and " + t.secret(lodiav1alpha1.ClientCASecret) + " are lost or cannot be read: put the newest copy of the first back, or without one the second, or have a CredentialRotation of KubeletSigner with ifLost Replace and gracePeriodSeconds 0, which cuts every node off at once, see " + lostKeys
 		return nil
 	}
 	name, told, taken := t.secret(lodiav1alpha1.KubeletSignerSecret), t.told().signers, r.signerTaken(t)
-	held := readSigner(t.existing[name])
-	held.lower(t.signerQueue.lowest)
+	held := t.signerRecord()
+	held.lower(q.lowest)
 	facts := signerFacts{
-		lentFacts: lentFacts{lives: signerGrace, open: t.signerQueue.open, taken: come(taken, t.now)},
+		lentFacts: lentFacts{lives: signerGrace, open: q.open != "", taken: come(taken, t.now)},
 		first:     t.seen.NoEtcdYet, within: r.SignerPropagation,
 	}
-	next, err := held.step(told, t.signerQueue.wish, facts, t.now, t.newRoot(signerSubject, r.LeafLifetime))
+	next, err := held.step(told, q.wish, facts, t.now, t.newRoot(signerSubject, r.LeafLifetime))
 	if err != nil {
 		return err
 	}
@@ -168,35 +168,13 @@ func (r *Part) kubeletSigner(ctx context.Context, t *tenant) error {
 	return nil
 }
 
-func (r *Part) signerStands(t *tenant) standing {
+func (t *tenant) signerStands() (record, bool) {
 	left := t.signerRecord()
-	return standing{
-		left:  left.record,
-		waits: func() rotationStatus { return r.signerWaits(t, left) },
-		stalled: func(*lodiav1alpha1.CredentialRotation) (string, string) {
-			switch {
-			case t.signerWithoutBundle:
-				return lodiav1alpha1.ReasonWaitingForCertificates, t.bareSay()
-			case t.bundleStored() && (t.signerQueue.open || left.waits() || !left.starts(t.told().signers)):
-				return lodiav1alpha1.ReasonRotationInProgress, t.signerQueue.turn(left.record, "the kubelet signer")
-			case t.bundleStored() && t.writeErr == nil:
-				return "", ""
-			}
-			return lodiav1alpha1.ReasonWaitingForCertificates, t.certificatesSay()
-		},
-	}
+	return left.record, left.waits() || len(left.replaced) > 0
 }
 
-func (r *Part) signerWaits(t *tenant, left signer) rotationStatus {
-	bundle := t.secret(lodiav1alpha1.ClientCASecret)
-	status := rotationStatus{ready: metav1.Condition{Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonCompleting}}
-	if !left.since.IsZero() {
-		status.graceEnd = &metav1.Time{Time: left.graceEnd()}
-	}
-	if !t.bundleStored() {
-		status.ready = waiting(lodiav1alpha1.ReasonWaitingForCertificates, "Secret "+bundle+" is gone, and the rotation goes on once it is back: "+t.certificatesSay())
-		return status
-	}
+func (r *Part) signerWaits(t *tenant) (reason, message string) {
+	left, bundle := t.signerRecord(), t.secret(lodiav1alpha1.ClientCASecret)
 	told, cut := t.told().signers, ""
 	if left.cuts() {
 		cut = ": " + cutOff + ", see " + joinAgain
@@ -209,32 +187,24 @@ func (r *Part) signerWaits(t *tenant, left signer) rotationStatus {
 	}
 	switch {
 	case *left.grace == 0 && (left.waits() || t.now.Before(left.since)):
-		status.ready.Message = "every node is cut off until it joins again, which works once this object is Completed" + holdFirst + "; " + signs
+		return lodiav1alpha1.ReasonCompleting, "every node is cut off until it joins again, which works once this object is Completed" + holdFirst + "; " + signs
 	case left.waits() || len(left.replaced) > 0 && t.now.Before(left.since):
-		status.ready.Reason = lodiav1alpha1.ReasonPreparing
-		status.ready.Message = signs
 		if left.cuts() {
-			status.ready.Message += ": a node that joins again before that gets a certificate of the old one"
+			signs += ": a node that joins again before that gets a certificate of the old one"
 		}
+		return lodiav1alpha1.ReasonPreparing, signs
 	case len(left.replaced) > 0 && t.now.Before(left.graceEnd()):
-		status.ready.Reason = lodiav1alpha1.ReasonPrepared
-		status.ready.Message = "the old kubelet signer is trusted until " + rfc3339(left.graceEnd())
+		then := ", and by then every node has renewed its certificate by itself"
 		if left.cuts() {
-			status.ready.Message += ", and then " + cutOff + holdFirst
-		} else {
-			status.ready.Message += ", and by then every node has renewed its certificate by itself"
+			then = ", and then " + cutOff + holdFirst
 		}
-		status.ready.Message += "; a lower gracePeriodSeconds ends it sooner"
+		return lodiav1alpha1.ReasonPrepared, "the old kubelet signer is trusted until " + rfc3339(left.graceEnd()) + then + "; a lower gracePeriodSeconds ends it sooner"
 	case len(left.replaced) > 0 || !told.same(left.trusted()):
-		status.ready.Message = "the old kubelet signer leaves " + bundle + " next" + cut
+		return lodiav1alpha1.ReasonCompleting, "the old kubelet signer leaves " + bundle + " next" + cut
 	case !t.tenantFollows(t.existing[bundle]):
-		status.ready.Message = "the old kubelet signer has left " + bundle + cut + "; " + t.rotationEnd()
-	default:
-		status.completion = &metav1.Time{Time: t.now.UTC()}
-		status.ready.Status, status.ready.Reason = metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted
-		status.ready.Message = "nothing trusts the old kubelet signer" + cut
+		return lodiav1alpha1.ReasonCompleting, "the old kubelet signer has left " + bundle + cut + "; " + t.rotationEnd()
 	}
-	return status
+	return lodiav1alpha1.ReasonCompleted, "nothing trusts the old kubelet signer" + cut
 }
 
 // cuts says that the grace ends before the last certificate of an old signer does.

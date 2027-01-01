@@ -314,7 +314,7 @@ func TestARenewalOfTheRequestCAThatAnObjectEndsSoonerRestartsTheAPIServers(t *te
 	b := requestsBegun(t, r, clock, cp)
 	waits := newRotation(t, cp, "waits", 3600, ofRequestCA)
 	pass(t, r, clock, cp)
-	if message, want := readyMessage(t, waits, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress), "a rotation of the request CA is under way, which no CredentialRotation asks for, with a grace until "+stampOf(startOf(b.ca).Add(time.Hour))+"; the rotation for this object starts by itself after that"; message != want {
+	if message, want := readyMessage(t, waits, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress), "a rotation of the request CA that no CredentialRotation drives is under way, with a grace until "+stampOf(startOf(b.ca).Add(time.Hour))+"; the rotation for this object starts by itself after that"; message != want {
 		t.Errorf("the object that waits for the renewal says %q, want %q", message, want)
 	}
 	stamp := reductionOf(t, cp)
@@ -472,7 +472,7 @@ func TestAnOldCopyOfTheRequestCA(t *testing.T) {
 		if !s.ca.Equal(copied.ca) || len(s.replaced) != 1 || !s.replaced[0].Equal(b.ca) || len(uidsOn(s.key)) != 0 || !accepted(s.bundle) {
 			t.Fatalf("the Secret holds %s beside %v for %v, want the request CA of the copy beside the newer one, for nobody", s.ca.Subject.CommonName, subjects(s.replaced), uidsOn(s.key))
 		}
-		want := "a rotation of the request CA is under way, which no CredentialRotation asks for, with a grace until " + stampOf(sinceOn(t, s.key).Add(25*time.Hour)) + "; the rotation for this object starts by itself after that"
+		want := "a rotation of the request CA that no CredentialRotation drives is under way, with a grace until " + stampOf(sinceOn(t, s.key).Add(25*time.Hour)) + "; the rotation for this object starts by itself after that"
 		if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != want {
 			t.Errorf("the object says %q, want %q", message, want)
 		}
@@ -560,12 +560,8 @@ func TestALostBundleLeavesTheRotationOfTheRequestCAToItsRecord(t *testing.T) {
 		if secrets["dev-client-ca"] != nil || secrets[before.Name].ResourceVersion != before.ResourceVersion {
 			t.Error("the run wrote a bundle without the client CA, or a request CA that none can hold")
 		}
-		if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != "CertificatesReady of ControlPlane dev says what is missing" {
-			t.Errorf("the object says %q", message)
-		}
-		if message := readyMessage(t, under, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != "Secret dev-client-ca is gone, and the rotation goes on once it is back: CertificatesReady of ControlPlane dev says what is missing" {
-			t.Errorf("the object under way says %q", message)
-		}
+		expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
+		expectRotation(t, under, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 		if end := freshRotation(t, under).Status.GraceEndTime; end == nil || !end.Time.Equal(startOf(b.ca).Add(10*time.Minute)) {
 			t.Errorf("the grace of the object under way ends at %v in status, want ten minutes after %s", end, startOf(b.ca))
 		}

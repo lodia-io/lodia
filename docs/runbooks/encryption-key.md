@@ -4,7 +4,7 @@ description: "Runbook: the encryption key of a hosted Kubernetes cluster is lost
 
 # The encryption key is lost
 
-`CertificatesReady` says `SecretUnreadable`, and its message names the Secret `<cluster>-encryption-config`.
+`CertificatesReady` says `KeyMissing`, and its message names the Secret `<cluster>-encryption-config`.
 It is gone or damaged, or it is an old copy that lacks the key in the message.
 
 A Secret in the cluster's etcd is lost without the key that wrote it.

@@ -18,10 +18,10 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-func expectCAMissing(t *testing.T, cp *lodiav1alpha1.ControlPlane, part string) {
+func expectKeyMissing(t *testing.T, cp *lodiav1alpha1.ControlPlane, part string) {
 	t.Helper()
-	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonCAMissing || !strings.Contains(c.Message, part) {
-		t.Errorf("CertificatesReady is %s: %q, want CAMissing naming %q", c.Reason, c.Message, part)
+	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonKeyMissing || !strings.Contains(c.Message, part) {
+		t.Errorf("CertificatesReady is %s: %q, want KeyMissing naming %q", c.Reason, c.Message, part)
 	}
 }
 
@@ -30,7 +30,11 @@ func loseKey(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	updateSecret(t, cp, "dev-cakey-client", func(s *corev1.Secret) { s.Data[lodiav1alpha1.TLSPrivateKeyKey] = []byte("lost") })
 }
 
-const clientCALost = "missing or unreadable CA key: client; nothing it signs is written; put the newest copy of dev-cakey-client back, or have a CredentialRotation of the client CA with ifLost Replace"
+const (
+	clientCALost   = "Secret dev-cakey-client is lost or cannot be read: put its newest copy back, or have a CredentialRotation of ClientCA with ifLost Replace, which "
+	noMoreThanThat = "costs no more than a rotation of one that is there"
+	signerLost     = "Secrets dev-kubelet-signer and dev-client-ca are lost or cannot be read: put the newest copy of the first back, or without one the second, or have a CredentialRotation of KubeletSigner with ifLost Replace and gracePeriodSeconds 0, which cuts every node off at once" + seeRunbook
+)
 
 func TestARotationReplacesALostClientCAAndKeepsItsNodes(t *testing.T) {
 	for _, loss := range []string{"key", "Secret"} {
@@ -45,7 +49,7 @@ func TestARotationReplacesALostClientCAAndKeepsItsNodes(t *testing.T) {
 				deleteSecrets(t, cp, "dev-cakey-client")
 			}
 			pass(t, r, clock, cp)
-			expectCAMissing(t, cp, clientCALost)
+			expectKeyMissing(t, cp, clientCALost)
 
 			o := newRotation(t, cp, "rotate", 0, replacing)
 			pass(t, r, clock, cp)
@@ -97,8 +101,8 @@ func TestAClientCALostDuringItsRotationGoesOnFromItsNewestCopy(t *testing.T) {
 			loseKey(t, cp)
 			for range 2 {
 				reconcileOnce(t, r, cp)
-				expectCAMissing(t, cp, clientCALost)
-				want := "Secret dev-cakey-client is lost: put its newest copy back, or set ifLost to Replace, which costs no more than the rotation itself" + seeRunbook
+				expectKeyMissing(t, cp, clientCALost)
+				want := clientCALost + noMoreThanThat + seeRunbook
 				if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != want {
 					t.Errorf("the object says %q, want %q", message, want)
 				}
@@ -121,7 +125,7 @@ func TestAClientCALostWithItsBundleNamesWhomANewOneRefuses(t *testing.T) {
 	deleteSecrets(t, cp, "dev-cakey-client", "dev-client-ca")
 	o := newRotation(t, cp, "rotate", 0)
 	pass(t, r, clock, cp)
-	want := "Secret dev-cakey-client is lost: put its newest copy back, or set ifLost to Replace, which refuses the controller manager, the scheduler and Lodia for some minutes, see https://docs.lodia.io/runbooks/ca-key/"
+	want := clientCALost + "refuses the controller manager, the scheduler and Lodia for some minutes" + seeRunbook
 	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != want {
 		t.Errorf("the object says %q, want %q", message, want)
 	}
@@ -143,8 +147,9 @@ func TestLodiaKeepsItsKubeconfigsWhileNoBundleCanTellOfTheNewClientCA(t *testing
 	deleteSecrets(t, cp, "dev-cakey-client", "dev-kubelet-signer", "dev-client-ca")
 	o := newRotation(t, cp, "rotate", 0, replacing)
 	pass(t, r, clock, cp)
-	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != signerGone {
-		t.Errorf("the object says %q, want %q", message, signerGone)
+	want := clientCALost + "waits for Secret dev-kubelet-signer or dev-client-ca" + seeRunbook
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != want {
+		t.Errorf("the object says %q, want %q", message, want)
 	}
 	kept := func(when string) {
 		t.Helper()
@@ -185,8 +190,6 @@ func TestASignerLostInTheGraceIsMadeAgainForItsObjectAndCutsNobodyOff(t *testing
 	}
 }
 
-const signerGone = "Secret dev-client-ca is gone, and no other says which kubelet signer the nodes have: put it back, see https://docs.lodia.io/runbooks/ca-key/, or have a CredentialRotation of the kubelet signer with ifLost Replace and gracePeriodSeconds 0, which cuts every node off at once"
-
 func TestWithoutTheSignerAndTheBundleOnlyARotationWithZeroThatSaysReplaceGoesOn(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-lost-signer")
 	first := readClientCAs(t, cp)
@@ -198,8 +201,8 @@ func TestWithoutTheSignerAndTheBundleOnlyARotationWithZeroThatSaysReplaceGoesOn(
 		t.Helper()
 		pass(t, r, clock, cp)
 		for _, o := range []*lodiav1alpha1.CredentialRotation{under, graced} {
-			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != signerGone {
-				t.Errorf("%s says %q, want %q", o.Name, message, signerGone)
+			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != signerLost {
+				t.Errorf("%s says %q, want %q", o.Name, message, signerLost)
 			}
 		}
 		if secrets := secretsOf(t, cp); secrets["dev-kubelet-signer"] != nil || secrets["dev-client-ca"] != nil {
