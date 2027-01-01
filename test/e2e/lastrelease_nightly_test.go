@@ -25,7 +25,7 @@ import (
 
 const (
 	publishedChart  = "oci://ghcr.io/lodia-io/charts/lodia"
-	brokenOnPurpose = ""
+	brokenOnPurpose = "v0.1.0-alpha.9"
 )
 
 func init() { install = installLastRelease }
