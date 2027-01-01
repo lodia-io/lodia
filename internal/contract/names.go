@@ -106,7 +106,7 @@ func RestartTime(annotations map[string]string) time.Time {
 // Refusals are the reasons by which a condition, whatever its status, says that something is refused.
 // On one of them the builder stops a change
 // (docs/decisions/conditions-report-availability.md),
-// and a held writer tries the grant's writes
+// and a held writer, or a builder that waits, tries its next writes
 // (docs/decisions/held-writes-by-dry-run.md).
 func Refusals() []string {
 	return []string{
