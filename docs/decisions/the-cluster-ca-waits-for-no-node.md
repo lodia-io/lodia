@@ -28,6 +28,7 @@ It writes `cluster-info` also while a release waits, with the endpoint as it was
 
 ## Why
 
+- The tenant is told the new CA at once, so a node that joins meanwhile trusts both.
 - A kubelet reads the CA of its kubeconfig once, when it starts ([transport.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/certificate/transport.go#L82-L83)).
 - `kubeadm join` reads `cluster-info` first, and then gives the kubelet four minutes to start and five to get its certificate ([constants.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/cmd/kubeadm/app/constants/constants.go#L228-L242)).
   So a node that joins in the quarter of an hour may know the old CA alone.
@@ -53,7 +54,6 @@ It writes `cluster-info` also while a release waits, with the endpoint as it was
 - After a leak nobody is safe before the owner has replaced the nodes, and [the guide](../guides/rotate-cluster-ca.md) says how to find the rest.
 - A certificate carries four links, so the fifth rotation cuts off a node that followed none of the four before it.
 - A held controller manager keeps the rotation open, and its messages say so.
-- A certificate can end before the grace of a lost key, and `Prepared` names the earlier date.
 
 ## Code
 

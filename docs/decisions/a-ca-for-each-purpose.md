@@ -36,6 +36,7 @@ The kubelet signer is the only one whose key is in a pod, the controller manager
 - **A rotation that starts by itself near the end of a CA.**
   A node learns the new cluster CA only when it joins again, so the end of the old one would cut it off all the same.
   GKE has one, but it recreates the nodes itself, which Lodia cannot.
+  [EKS](https://docs.aws.amazon.com/eks/latest/userguide/certificate-authority-rotation.html) starts one two years before the end, and its customers bring the new CA to their nodes: here any owner starts one when it suits them.
 - **A year for the CAs of the front proxy and etcd**: their keys lie beside the client CA's, so it stops nobody who has read one.
 
 ## Consequences

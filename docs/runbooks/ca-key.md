@@ -140,7 +140,7 @@ Then [rotate the CA](../guides/rotate-cluster-ca.md#when-the-key-is-lost).
 Rotate [etcd's CA](../guides/rotate-etcd-ca.md) or [the front proxy's](../guides/rotate-front-proxy-ca.md) with `ifLost: Replace`.
 No data is lost, and the nodes stay.
 
-If certificates of etcd are gone as well, its members may then [refuse each other](../operate/troubleshooting.md#etcds-members-refuse-each-other) until you delete them.
+If certificates of etcd are gone as well, three members may then [refuse each other](../operate/troubleshooting.md#etcds-members-refuse-each-other) until you delete them.
 
 ### cakey-kubeconfig-requests
 

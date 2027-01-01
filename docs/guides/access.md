@@ -46,7 +46,9 @@ Set `access` to the level you need:
 | left out, the default | only what the cluster's own RBAC gives the user `lodia:user:<username>` |
 
 `expirationSeconds` is the lifetime, from 10 minutes to 24 hours.
+After it the API server answers no request, but a watch or an exec that began before goes on.
 Deleting the request does not end the access sooner: only a [rotation](rotate-credentials.md#a-leaked-kubeconfig) with `gracePeriodSeconds: 0` does, for every such kubeconfig of the cluster.
+They then get `Unauthorized`, though their requests go on saying `Ready`: make a new request.
 
 ## Who may ask
 

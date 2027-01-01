@@ -84,5 +84,5 @@ For Vault and OpenBao it is enough to write the configuration of the auth method
 
 ## Afterwards
 
-[Copy the keys](../operate/ca-keys.md) again.
+[Copy the keys](../operate/ca-keys.md) again, and do so once the object is `Prepared`, too.
 An old copy that is put back brings the old key back, and you have to rotate it again.

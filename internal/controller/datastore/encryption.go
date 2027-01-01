@@ -206,7 +206,7 @@ func (r *EncryptionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	return ctrl.Result{RequeueAfter: max(encryptionAgain, s.watch.Due(s.status.MissingKey != "").Sub(r.Clock.Now()))}, nil
 }
 
-// answers says whether the tenant's API can be asked. The look goes on without it, since no API server starts while the file lacks a key.
+// answers says whether the tenant's API can be asked. The look goes on without it, since from 1.36 on no API server starts while the file lacks a key.
 func answers(cp *lodiav1alpha1.ControlPlane) bool {
 	return meta.IsStatusConditionTrue(cp.Status.Conditions, lodiav1alpha1.ConditionAccessReady)
 }
