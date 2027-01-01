@@ -161,6 +161,25 @@ func TestARotationWhoseObjectIsDeletedIsToldWithTheCertificates(t *testing.T) {
 	}
 }
 
+func TestASignerRotationWithZeroIsToldOfWhenItsObjectIsDeletedBeforeTheNewOneSigns(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "queue-deleted-signer")
+	o := newRotation(t, cp, "rotate", 0, ofSigner)
+	pass(t, r, clock, cp)
+	if err := k8s.Delete(t.Context(), o); err != nil {
+		t.Fatal(err)
+	}
+	waits := newRotation(t, cp, "waits", 3600, ofSigner)
+	pass(t, r, clock, cp)
+	const note = "; the rotation of the kubelet signer runs to its end without its CredentialRotation"
+	if message := certificatesReady(t, cp).Message; !strings.HasSuffix(message, note) {
+		t.Errorf("CertificatesReady says %q, want %q at its end", message, note)
+	}
+	const turn = "a rotation of the kubelet signer that no CredentialRotation drives is under way; the rotation for this object starts by itself, at the latest after that"
+	if message := readyMessage(t, waits, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != turn {
+		t.Errorf("the object that waits says %q, want %q", message, turn)
+	}
+}
+
 func TestTheNextRotationBeginsInThePassAfterTheOneBeforeItIsOver(t *testing.T) {
 	type tenant struct {
 		*remembered

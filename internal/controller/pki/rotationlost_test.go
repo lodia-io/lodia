@@ -210,6 +210,11 @@ func TestWithoutTheSignerAndTheBundleOnlyARotationWithZeroThatSaysReplaceGoesOn(
 		}
 	}
 	wait()
+	silent := newRotation(t, cp, "silent", 0, ofSigner)
+	wait()
+	if err := k8s.Delete(t.Context(), silent); err != nil {
+		t.Fatal(err)
+	}
 	saysReplace(t, graced)
 	wait()
 
