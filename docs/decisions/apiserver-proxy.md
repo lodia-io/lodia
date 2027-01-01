@@ -24,7 +24,7 @@ Decided 2027-01-01.
 - kube-proxy skips a slice of host names ([types.go](https://github.com/kubernetes/kubernetes/blob/v1.37.2/staging/src/k8s.io/api/discovery/v1/types.go#L40-L50)) and never tries a second address, so Lodia resolves no name into the endpoint.
 - **The tunnel gives nobody a right.**
   It leads to its API server's port alone, which `api` shows to everybody, and the pod's TLS and token inside it are its own.
-- **An outsider can do the same at all three names:** hold the [1,024 connections](https://github.com/envoyproxy/envoy/blob/v1.40.2/api/envoy/config/cluster/v3/circuit_breaker.proto#L77-L79) that Envoy allows a route by default, so that new ones are refused.
+- **An outsider can do the same at all three names:** hold the [1,024 connections](https://github.com/envoyproxy/envoy/blob/v1.40.2/api/envoy/config/cluster/v3/circuit_breaker.proto#L77-L79) that one Envoy allows a route by default, so new ones are refused.
 - **`serve` gives a session's sockets buffers of a fixed size:** the kernel's [grow to megabytes](https://github.com/torvalds/linux/blob/v6.17/Documentation/networking/ip-sysctl.rst#L1160-L1166), so 130 clients that read nothing took 512Mi.
   A single connection 1 ms away then gets 100 MiB a second, not 350 or more.
   An ended session counts until its answer is taken, 30 seconds at most.

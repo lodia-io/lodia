@@ -24,7 +24,12 @@ import (
 )
 
 const (
-	// maxWithoutData is more than a handshake, or one record of data, takes of a connection.
+	// maxHandshake is more than an honest client sends until its handshake is done, its hello twice included.
+	// crypto/tls keeps a hello parsed until then, in up to twenty times its bytes: each binder of one byte becomes a slice
+	// (go1.27.5 src/crypto/tls/handshake_messages.go#L659-L666).
+	maxHandshake = 8 << 10
+
+	// maxWithoutData is more than one record of data takes of a connection.
 	maxWithoutData = 32 << 10
 
 	// The kernel counts a socket's buffers as memory of the container, and lets them grow to megabytes for a client that asks on and does not read.
@@ -191,7 +196,7 @@ func (s *Server) tlsConfig() *tls.Config {
 	}
 }
 
-// session ends at a client that sends more than maxWithoutData with no data in it.
+// session ends at a client that sends more than maxHandshake before its handshake is done, or later more than maxWithoutData with no data in it.
 // crypto/tls takes up to 256 KiB for one message of its own, also after the handshake and with no deadline (go1.27.5 src/crypto/tls/conn.go#L1093-L1120).
 type session struct {
 	*tls.Conn
@@ -200,22 +205,22 @@ type session struct {
 
 type counted struct {
 	*net.TCPConn
-	withoutData int
+	left int
 }
 
-var errWithoutData = errors.New("the client sends messages of TLS and no data")
+var errWithoutData = errors.New("the client sends too much with no data in it")
 
 func newSession(raw *net.TCPConn, cfg *tls.Config) *session {
-	c := &counted{TCPConn: raw}
+	c := &counted{TCPConn: raw, left: maxHandshake}
 	return &session{Conn: tls.Server(c, cfg), raw: c}
 }
 
 func (c *counted) Read(p []byte) (int, error) {
-	if c.withoutData > maxWithoutData {
+	if c.left == 0 {
 		return 0, errWithoutData
 	}
-	n, err := c.TCPConn.Read(p)
-	c.withoutData += n
+	n, err := c.TCPConn.Read(p[:min(len(p), c.left)])
+	c.left -= n
 	return n, err
 }
 
@@ -227,7 +232,7 @@ func (c *counted) Close() error {
 func (s *session) Read(p []byte) (int, error) {
 	n, err := s.Conn.Read(p)
 	if n > 0 {
-		s.raw.withoutData = 0
+		s.raw.left = maxWithoutData
 	}
 	return n, err
 }
@@ -257,6 +262,7 @@ func (s *Server) handle(ctx context.Context, raw *net.TCPConn, cfg *tls.Config) 
 		})
 		return
 	}
+	session.raw.left = maxWithoutData
 
 	upstream, err := s.dial(ctx)
 	if err != nil {
