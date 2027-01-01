@@ -26,9 +26,10 @@ import (
 	"go.lodia.io/lodia/internal/podsecurity"
 )
 
-const (
-	etcdContainer = "etcd"
+// ContainerName is for whoever reads how etcd runs in a member's pod.
+const ContainerName = "etcd"
 
+const (
 	binaryVolume = "bin"
 	ownVolume    = "own"
 	wordVolume   = "word"
@@ -54,7 +55,8 @@ type Inputs struct {
 	Defaults map[string]lodiav1alpha1.Resources
 	// Generation is of etcd's certificates.
 	Generation int
-	Members    int32
+	// Members is 1 or 3.
+	Members int32
 	// HelperImage has lodia-etcd, and EtcdImage is upstream's.
 	HelperImage, EtcdImage string
 	// Revision is the operator's.
@@ -87,7 +89,7 @@ func StatefulSet(in Inputs) (*appsv1.StatefulSet, error) {
 	}
 	set.Spec = appsv1.StatefulSetSpec{
 		ServiceName: contract.EtcdName(cp.Name),
-		Selector:    &metav1.LabelSelector{MatchLabels: podLabels(cp.Name)},
+		Selector:    &metav1.LabelSelector{MatchLabels: PodLabels(cp.Name)},
 		// Else a member that is not ready would keep those after it without a pod
 		// (k8s.io/api@v0.37.4 apps/v1/types.go).
 		PodManagementPolicy: appsv1.ParallelPodManagement,
@@ -113,7 +115,7 @@ func StatefulSet(in Inputs) (*appsv1.StatefulSet, error) {
 	// (k8s.io/apiserver@v0.37.4 pkg/registry/generic/registry/store.go#L730-L810,
 	// https://github.com/etcd-io/etcd/blob/v3.7.5/server/storage/mvcc/kvstore.go#L104).
 	set.ResourceVersion = "1"
-	set.Spec.VolumeClaimTemplates = []corev1.PersistentVolumeClaim{claimTemplate(cp, in.Class.Spec.Storage)}
+	set.Spec.VolumeClaimTemplates = []corev1.PersistentVolumeClaim{claimTemplate(cp, in.Class)}
 	// On a claim that is left the members start, and no birth may put an empty cluster in the place of its data.
 	if len(in.Claims) == 0 {
 		birth, err := Birth{From: etcdpage.FromEmpty}.annotation()
@@ -170,13 +172,19 @@ func objectMeta(cp *lodiav1alpha1.ControlPlane, name string) metav1.ObjectMeta {
 	}
 }
 
-func podLabels(cp string) map[string]string {
+// PodLabels are for whoever lists the members' pods.
+func PodLabels(cp string) map[string]string {
 	return map[string]string{lodiav1alpha1.ControlPlaneLabel: cp, lodiav1alpha1.ComponentLabel: lodiav1alpha1.EtcdComponent}
 }
 
-func claimTemplate(cp *lodiav1alpha1.ControlPlane, storage lodiav1alpha1.EtcdStorage) corev1.PersistentVolumeClaim {
+func claimTemplate(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass) corev1.PersistentVolumeClaim {
+	storage := class.Spec.Storage
 	claim := corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{Name: contract.EtcdClaimTemplate, Labels: podLabels(cp.Name)},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        contract.EtcdClaimTemplate,
+			Labels:      PodLabels(cp.Name),
+			Annotations: map[string]string{lodiav1alpha1.DatastoreClassAnnotation: class.Name},
+		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 			Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: storage.Size.DeepCopy()}},
@@ -247,7 +255,7 @@ func podTemplate(in Inputs, from given) corev1.PodTemplateSpec {
 	// (https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/volume/volume_linux.go#L156-L189).
 	pod.SecurityContext.FSGroup = new(int64(65532))
 	pod.SecurityContext.FSGroupChangePolicy = new(corev1.FSGroupChangeOnRootMismatch)
-	template := corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: podLabels(cp.Name)}, Spec: pod}
+	template := corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: PodLabels(cp.Name)}, Spec: pod}
 	if in.Members == 1 {
 		// An autoscaler that takes the node of a single member stops the tenant
 		// (https://github.com/kubernetes/autoscaler/blob/cluster-autoscaler-1.35.0/cluster-autoscaler/FAQ.md,
@@ -267,7 +275,7 @@ func podTemplate(in Inputs, from given) corev1.PodTemplateSpec {
 	// Without it cluster-autoscaler keeps the node of a pod with an emptyDir
 	// (https://github.com/kubernetes/autoscaler/blob/cluster-autoscaler-1.35.0/cluster-autoscaler/FAQ.md).
 	template.Annotations = map[string]string{"cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes": strings.Join(emptyDirs, ",")}
-	template.Spec.TopologySpreadConstraints = spread(cp.Spec.HighAvailability.FailureTolerance, podLabels(cp.Name))
+	template.Spec.TopologySpreadConstraints = spread(cp.Spec.HighAvailability.FailureTolerance, PodLabels(cp.Name))
 	return template
 }
 
@@ -322,7 +330,7 @@ func etcd(cp *lodiav1alpha1.ControlPlane, image string, from given) corev1.Conta
 		}
 	}
 	return corev1.Container{
-		Name:           etcdContainer,
+		Name:           ContainerName,
 		Image:          image,
 		Command:        append(helper, flags(cp, from.quota)...),
 		Env:            append(goruntime.EtcdEnv(from.resources), ownField("POD_NAME", "metadata.name"), ownField("POD_UID", "metadata.uid")),
@@ -412,7 +420,7 @@ func spread(tolerance lodiav1alpha1.FailureTolerance, labels map[string]string) 
 	return out
 }
 
-// CertificateGeneration is the one whose Secrets the template names.
+// CertificateGeneration is the one whose Secrets the template names, and 0 where it names none.
 func CertificateGeneration(cp string, set *appsv1.StatefulSet) int {
 	for _, name := range Secrets(set) {
 		if generation, ok := contract.ParseEtcdCertificateSecretName(cp, name); ok {
@@ -454,7 +462,7 @@ func Resources(set *appsv1.StatefulSet) corev1.ResourceRequirements {
 
 func container(set *appsv1.StatefulSet) corev1.Container {
 	for _, c := range set.Spec.Template.Spec.Containers {
-		if c.Name == etcdContainer {
+		if c.Name == ContainerName {
 			return c
 		}
 	}

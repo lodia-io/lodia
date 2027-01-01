@@ -20,7 +20,7 @@ import (
 // (https://github.com/aws/amazon-network-policy-controller-k8s/blob/v1.1.13/pkg/resolvers/endpoints.go#L570-L571).
 func ClientEgress(cp *lodiav1alpha1.ControlPlane) networkingv1.NetworkPolicyEgressRule {
 	return networkingv1.NetworkPolicyEgressRule{
-		To:    []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: podLabels(cp.Name)}}},
+		To:    []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: PodLabels(cp.Name)}}},
 		Ports: tcp(etcdpage.PortClients),
 	}
 }

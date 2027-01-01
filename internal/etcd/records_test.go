@@ -33,6 +33,25 @@ func TestARecordThatCannotBeReadIsAnErrorThatNamesItsKey(t *testing.T) {
 	}
 }
 
+func TestTheErrorOfARecordReadsTheSameFromEveryProcess(t *testing.T) {
+	birth := func(set *appsv1.StatefulSet) error { _, err := etcd.BirthOf(set); return err }
+	members := func(set *appsv1.StatefulSet) error { _, err := etcd.WantedMembers(set); return err }
+	for _, c := range []struct {
+		key, value string
+		read       func(*appsv1.StatefulSet) error
+		want       string
+	}{
+		{"lodia.io/etcd-birth", `empty`, birth, `read the annotation lodia.io/etcd-birth of StatefulSet dev-etcd: it is not a JSON object with one string as "from"`},
+		{"lodia.io/etcd-birth", `{"from":1}`, birth, `read the annotation lodia.io/etcd-birth of StatefulSet dev-etcd: it is not a JSON object with one string as "from"`},
+		{"lodia.io/etcd-birth", `{"from":"snapshot"}`, birth, `read the annotation lodia.io/etcd-birth of StatefulSet dev-etcd: from is "snapshot", which this version does not know`},
+		{"lodia.io/etcd-members", `three`, members, `read the annotation lodia.io/etcd-members of StatefulSet dev-etcd: "three" is neither 1 nor 3`},
+	} {
+		if err := c.read(annotated(map[string]string{c.key: c.value})); err == nil || err.Error() != c.want {
+			t.Errorf("%s: %s is read with the error\n%v\nwant\n%s", c.key, c.value, err, c.want)
+		}
+	}
+}
+
 func TestABirthIsReadPastTheFieldsOfALaterVersion(t *testing.T) {
 	birth, err := etcd.BirthOf(annotated(map[string]string{lodiav1alpha1.EtcdBirthAnnotation: `{"from":"empty","later":{"a":1}}`}))
 	if err != nil || birth == nil || birth.From != "empty" {

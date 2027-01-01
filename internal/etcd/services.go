@@ -39,12 +39,14 @@ func service(cp *lodiav1alpha1.ControlPlane, name string, ports ...corev1.Servic
 	return &corev1.Service{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Service"},
 		ObjectMeta: objectMeta(cp, name),
-		Spec:       corev1.ServiceSpec{Selector: podLabels(cp.Name), Ports: ports},
+		Spec:       corev1.ServiceSpec{Selector: PodLabels(cp.Name), Ports: ports},
 	}
 }
 
 func port(name string, number int32) corev1.ServicePort {
-	return corev1.ServicePort{Name: name, Protocol: corev1.ProtocolTCP, Port: number, TargetPort: intstr.FromString(name)}
+	// By a name, an engine that admits a Service's address for the pods behind it finds the port only while one of them exists
+	// (https://github.com/aws/amazon-network-policy-controller-k8s/blob/v1.1.13/pkg/resolvers/endpoints.go#L788-L817).
+	return corev1.ServicePort{Name: name, Protocol: corev1.ProtocolTCP, Port: number, TargetPort: intstr.FromInt32(number)}
 }
 
 // Servers is the value of kube-apiserver's --etcd-servers.

@@ -165,6 +165,11 @@ func TestAnApplyOfTheBuildersLeavesWhatTheMembersControllerWrote(t *testing.T) {
 	for name, render := range map[string]func() *appsv1.StatefulSet{
 		"the render":      func() *appsv1.StatefulSet { return rendered(t, in) },
 		"the held render": func() *appsv1.StatefulSet { return etcd.HeldStatefulSet(in.ControlPlane, in.Stored, 6) },
+		"the render without a class": func() *appsv1.StatefulSet {
+			without := in
+			without.Class = nil
+			return rendered(t, without)
+		},
 	} {
 		set := render()
 		if set.Spec.Replicas != nil {
@@ -210,13 +215,26 @@ func TestAnotherClassLeavesTheClaimTemplateOfAStoredStatefulSet(t *testing.T) {
 	in := tenant(t, 1)
 	in.Stored = applied(t, in)
 	in.Class.Spec.Storage = lodiav1alpha1.EtcdStorage{StorageClassName: "hdd", Size: resource.MustParse("100Gi")}
+	in.Class.Name = "large"
 	in.Class.Generation++
 	after := applied(t, in)
-	if got := etcd.RecordedClass(after).Generation; got != in.Class.Generation {
-		t.Errorf("the StatefulSet records generation %d of the class, want %d", got, in.Class.Generation)
+	if got := etcd.RecordedClass(after); got.Name != in.Class.Name || got.Generation != in.Class.Generation {
+		t.Errorf("the StatefulSet records generation %d of the class %s, want %d of %s", got.Generation, got.Name, in.Class.Generation, in.Class.Name)
 	}
 	if diff := cmp.Diff(in.Stored.Spec.VolumeClaimTemplates, after.Spec.VolumeClaimTemplates); diff != "" {
 		t.Errorf("another class changes the claim template (-before +after):\n%s", diff)
+	}
+}
+
+func TestAClaimOfTheStoredTemplateIsAdmittedAndRecordsItsClass(t *testing.T) {
+	in := tenant(t, 1)
+	claim := applied(t, in).Spec.VolumeClaimTemplates[0].DeepCopy()
+	claim.Name, claim.Namespace = contract.EtcdClaimName("dev", 0), in.ControlPlane.Namespace
+	if err := k8s.Create(t.Context(), claim); err != nil {
+		t.Fatalf("a claim of the template is refused: %v", err)
+	}
+	if got := claim.Annotations["lodia.io/datastore-class"]; got != in.Class.Name {
+		t.Errorf("a claim of the template records the class %q, want %q", got, in.Class.Name)
 	}
 }
 
@@ -278,11 +296,11 @@ func TestThePodIsAdmittedWhereTheNamespaceEnforcesRestricted(t *testing.T) {
 		pod.Spec.PriorityClassName = ""
 		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: "data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "data-dev-etcd-0"}}})
 		capable := pod.DeepCopy()
-		capable.Spec.Containers[0].SecurityContext.Capabilities.Add = []corev1.Capability{"SYS_PTRACE"}
+		capable.Spec.Containers[0].SecurityContext.Capabilities.Add = []corev1.Capability{"CHOWN"}
 		if err := k8s.Create(t.Context(), pod); err != nil {
 			t.Errorf("a pod of an etcd of %d members is refused: %v", members, err)
 		}
-		if err := k8s.Create(t.Context(), capable); !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "SYS_PTRACE") {
+		if err := k8s.Create(t.Context(), capable); !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "CHOWN") {
 			t.Errorf("a pod with one capability more is answered with %v, want a refusal for it", err)
 		}
 	}

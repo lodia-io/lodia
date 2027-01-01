@@ -165,6 +165,42 @@ func TestWithoutAClassTheStatefulSetKeepsAllThatTheClassAndTheDefaultsGave(t *te
 	}
 }
 
+func TestOfAStoredStatefulSetTheRenderKeepsTheUIDTheBirthAndTheClaimTemplateAlone(t *testing.T) {
+	in := inputs(1)
+	in.Stored = rendered(t, in)
+	in.Stored.UID = "stored"
+	in.ControlPlane, in.Members, in.Generation = controlPlane(3), 3, 5
+	in.HelperImage, in.EtcdImage, in.Revision = "registry.example/lodia-etcd:next", "registry.example/etcd:next", "v0.0.1-test"
+	in.Class.Name = "large"
+	in.Class.Generation++
+	in.Class.Spec.Storage = lodiav1alpha1.EtcdStorage{StorageClassName: "hdd", Size: resource.MustParse("100Gi")}
+	in.Class.Spec.Etcd, in.Class.Spec.Placement = &lodiav1alpha1.EtcdSettings{QuotaBackendBytes: new(resource.MustParse("2Gi"))}, nil
+	in.Defaults = figures("70m", "9Gi")
+	anew := in
+	anew.Stored = nil
+	want := rendered(t, anew)
+	want.UID, want.ResourceVersion, want.Spec.VolumeClaimTemplates = in.Stored.UID, "", in.Stored.Spec.VolumeClaimTemplates
+	if diff := cmp.Diff(want, rendered(t, in)); diff != "" {
+		t.Errorf("a change does not reach a stored StatefulSet (-want +got):\n%s", diff)
+	}
+}
+
+func TestTheClaimTakesItsSizeItsStorageClassAndItsRecordFromTheClass(t *testing.T) {
+	in := inputs(1)
+	in.Class.Name = "large"
+	in.Class.Spec.Storage = lodiav1alpha1.EtcdStorage{Size: resource.MustParse("40Gi")}
+	claim := rendered(t, in).Spec.VolumeClaimTemplates[0]
+	if class := claim.Spec.StorageClassName; class != nil {
+		t.Errorf("a class that names no storage class gives the claim %q, want none, which is the cluster's default", *class)
+	}
+	if got := claim.Spec.Resources.Requests.Storage(); got.String() != "40Gi" {
+		t.Errorf("the claim asks for %s, want 40Gi", got)
+	}
+	if got := claim.Annotations["lodia.io/datastore-class"]; got != "large" {
+		t.Errorf("the claim records the class %q, want large", got)
+	}
+}
+
 func TestEachReaderReturnsWhatTheRenderWasGiven(t *testing.T) {
 	for _, members := range []int32{1, 3} {
 		set := rendered(t, inputs(members))

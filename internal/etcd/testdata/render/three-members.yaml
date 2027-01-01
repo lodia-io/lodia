@@ -222,6 +222,8 @@ spec:
     type: OnDelete
   volumeClaimTemplates:
   - metadata:
+      annotations:
+        lodia.io/datastore-class: fast
       labels:
         app.kubernetes.io/name: etcd
         lodia.io/control-plane: dev

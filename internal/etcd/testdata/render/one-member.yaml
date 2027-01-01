@@ -197,6 +197,8 @@ spec:
     type: OnDelete
   volumeClaimTemplates:
   - metadata:
+      annotations:
+        lodia.io/datastore-class: fast
       labels:
         app.kubernetes.io/name: etcd
         lodia.io/control-plane: dev
@@ -234,15 +236,15 @@ spec:
   - name: client
     port: 2379
     protocol: TCP
-    targetPort: client
+    targetPort: 2379
   - name: peer
     port: 2380
     protocol: TCP
-    targetPort: peer
+    targetPort: 2380
   - name: metrics
     port: 2381
     protocol: TCP
-    targetPort: metrics
+    targetPort: 2381
   publishNotReadyAddresses: true
   selector:
     app.kubernetes.io/name: etcd
@@ -269,7 +271,7 @@ spec:
   - name: client
     port: 2379
     protocol: TCP
-    targetPort: client
+    targetPort: 2379
   selector:
     app.kubernetes.io/name: etcd
     lodia.io/control-plane: dev

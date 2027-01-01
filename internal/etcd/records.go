@@ -5,6 +5,7 @@ package etcd
 
 import (
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"strconv"
 
@@ -32,8 +33,10 @@ func BirthOf(set *appsv1.StatefulSet) (*Birth, error) {
 		return nil, nil
 	}
 	birth := &Birth{}
-	if err := json.Unmarshal([]byte(recorded), birth); err != nil {
-		return nil, unread(set, lodiav1alpha1.EtcdBirthAnnotation, err)
+	if json.Unmarshal([]byte(recorded), birth) != nil {
+		// The library's own text names a Go type and differs from one process to the next
+		// (https://github.com/golang/go/blob/go1.27.5/src/encoding/json/v2/errors.go#L349-L360).
+		return nil, unread(set, lodiav1alpha1.EtcdBirthAnnotation, errors.New(`it is not a JSON object with one string as "from"`))
 	}
 	if birth.From != etcdpage.FromEmpty {
 		return nil, unread(set, lodiav1alpha1.EtcdBirthAnnotation, fmt.Errorf("from is %q, which this version does not know", birth.From))
