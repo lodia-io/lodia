@@ -6,7 +6,11 @@ package pki_test
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"maps"
 	"os"
 	"os/exec"
@@ -17,11 +21,17 @@ import (
 	"testing"
 	"time"
 
+	authenticationv1 "k8s.io/api/authentication/v1"
 	batchv1 "k8s.io/api/batch/v1"
+	certificatesv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/rest"
+	certutil "k8s.io/client-go/util/cert"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
@@ -584,5 +594,75 @@ func TestTheGuideNamesEachNamespaceWithTheOldClusterCA(t *testing.T) {
 	command := strings.Replace(pageBlocks(t, cp, "guides/rotate-cluster-ca.md", "After the rotation", "sh")[1], cp.Name+".kubeconfig", "kubeconfig", 1)
 	if behind := run(strings.TrimSpace(command) + " | sort\n"); behind != "behind-shop\nbehind-wiki\n" {
 		t.Errorf("the command names %q, want the two namespaces whose CA is another", behind)
+	}
+}
+
+func TestThePolicyForARemovedNodeRefusesEachOfItsWritesAndNoneOfAnotherNode(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	as := func(user string) client.Client {
+		t.Helper()
+		cfg := rest.CopyConfig(componentTenant)
+		cfg.Impersonate = rest.ImpersonationConfig{UserName: user, Groups: []string{"system:nodes", "system:masters"}}
+		c, err := client.New(cfg, client.Options{Scheme: scheme})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	admin, removed, other := as("admin"), as("system:node:n1"), as("system:node:n2")
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1"}}
+	account := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: metav1.NamespaceDefault, Name: "of-a-pod"}}
+	made := []client.Object{node, account}
+	for document := range strings.SplitSeq(pageBlock(t, &lodiav1alpha1.ControlPlane{}, "operate/kubelet-certificates.md", "Remove a node", "yaml"), "\n---\n") {
+		u := &unstructured.Unstructured{}
+		if err := yaml.Unmarshal([]byte(document), u); err != nil {
+			t.Fatal(err)
+		}
+		made = append(made, u)
+	}
+	for _, o := range made {
+		if err := admin.Create(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := certutil.MakeCSR(private, &pkix.Name{CommonName: "system:node:n1", Organization: []string{"system:nodes"}}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	registers := func(c client.Client) error {
+		return c.Create(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "joins-again"}}, client.DryRunAll)
+	}
+	if err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 30*time.Second, true, func(context.Context) (bool, error) {
+		return registers(removed) != nil, nil
+	}); err != nil {
+		t.Fatalf("the page's policy refuses the removed node nothing: %v", err)
+	}
+	for what, write := range map[string]func(c client.Client) error{
+		"register a Node": registers,
+		"report the status of a Node": func(c client.Client) error {
+			return c.Status().Patch(ctx, node.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"status":{"phase":"Running"}}`)), client.DryRunAll)
+		},
+		"delete a Node": func(c client.Client) error { return c.Delete(ctx, node.DeepCopy(), client.DryRunAll) },
+		"ask for a certificate": func(c client.Client) error {
+			return c.Create(ctx, &certificatesv1.CertificateSigningRequest{ObjectMeta: metav1.ObjectMeta{Name: "renewal"}, Spec: certificatesv1.CertificateSigningRequestSpec{
+				Request: request, SignerName: certificatesv1.KubeAPIServerClientKubeletSignerName, Usages: []certificatesv1.KeyUsage{certificatesv1.UsageDigitalSignature, certificatesv1.UsageClientAuth},
+			}}, client.DryRunAll)
+		},
+		"ask for the token of a pod": func(c client.Client) error {
+			return c.SubResource("token").Create(ctx, account.DeepCopy(), &authenticationv1.TokenRequest{}, client.DryRunAll)
+		},
+	} {
+		if write(removed) == nil {
+			t.Errorf("the removed node may %s", what)
+		}
+		if err := write(other); err != nil {
+			t.Errorf("another node may not %s: %v", what, err)
+		}
 	}
 }
