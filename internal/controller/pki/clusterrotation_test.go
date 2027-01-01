@@ -915,8 +915,6 @@ func TestARotationOfTheClusterCASaysWhatKeepsTheTenantFromTheBundle(t *testing.T
 	}
 	next := newRotation(t, cp, "next", 0, ofClusterCA)
 	says("before the controller manager has restarted for the bundle", tenantBehind)
-	reportComponents(t, cp, map[string]any{"apiServer": map[string]any{"version": "v1.38.1"}, "controllerManager": map[string]any{"restartTime": bundleStamp(t, cp)}})
-	says("once it has", "; if that takes long, a webhook or a policy of the tenant may refuse kube-root-ca.crt in kube-system, which the log of Deployment dev-kube-controller-manager then names")
 	condition := func(kind, reason string) {
 		t.Helper()
 		applyStatusAs(t, cp, "test/"+kind, map[string]any{"conditions": []any{map[string]any{
@@ -924,7 +922,9 @@ func TestARotationOfTheClusterCASaysWhatKeepsTheTenantFromTheBundle(t *testing.T
 		}}})
 	}
 	condition(lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ReasonRefused)
-	says("while the tenant refuses an object", "; AddonsApplied of ControlPlane dev names an object that Lodia cannot write there, which may be why")
+	says("while the tenant refuses an object, too,", tenantBehind)
+	reportComponents(t, cp, map[string]any{"apiServer": map[string]any{"version": "v1.38.1"}, "controllerManager": map[string]any{"restartTime": bundleStamp(t, cp)}})
+	says("once the controller manager has", tenantBehind+", or the log of Deployment dev-kube-controller-manager names the webhook or the policy of the tenant that refuses kube-root-ca.crt in kube-system")
 	condition(lodiav1alpha1.ConditionControllerManagerHeld, lodiav1alpha1.ReasonHeld)
 	says("while the controller manager is held", "; its kube-root-ca.crt waits for the controller manager, which is held: ControllerManagerHeld of ControlPlane dev says why")
 	expectRotation(t, next, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)

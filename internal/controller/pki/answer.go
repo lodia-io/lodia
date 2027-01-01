@@ -143,9 +143,6 @@ func reads(cp *lodiav1alpha1.ControlPlane, endpoint lodiav1alpha1.EndpointStatus
 	if held := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionControllerManagerHeld); held != nil {
 		c.Status.Conditions = []metav1.Condition{{Type: held.Type, Status: held.Status}}
 	}
-	if applied := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionAddonsApplied); applied != nil && slices.Contains(contract.Refusals(), applied.Reason) {
-		c.Status.Conditions = append(c.Status.Conditions, metav1.Condition{Type: applied.Type})
-	}
 	if own := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionCertificatesReady); own != nil {
 		c.Status.Conditions = append(c.Status.Conditions, metav1.Condition{Type: own.Type, Status: own.Status, LastTransitionTime: own.LastTransitionTime})
 	}

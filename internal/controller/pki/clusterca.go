@@ -325,17 +325,14 @@ func (t *tenant) clusterCut(left record) string {
 
 // clusterBehind says what may keep the tenant from the bundle: cluster-info, which Tenant writes, or kube-root-ca.crt, which the controller manager does.
 func (t *tenant) clusterBehind() string {
-	bundle, manager := t.existing[t.secret(lodiav1alpha1.CABundleSecret)], t.components().ControllerManager
 	if meta.IsStatusConditionTrue(t.cp.Status.Conditions, lodiav1alpha1.ConditionControllerManagerHeld) {
 		return "; its kube-root-ca.crt waits for the controller manager, which is held: ControllerManagerHeld of ControlPlane " + t.cp.Name + " says why"
 	}
-	if meta.FindStatusCondition(t.cp.Status.Conditions, lodiav1alpha1.ConditionAddonsApplied) != nil {
-		return "; AddonsApplied of ControlPlane " + t.cp.Name + " names an object that Lodia cannot write there, which may be why"
+	said := t.says()
+	if restartedFor(t.components().ControllerManager, t.existing[t.secret(lodiav1alpha1.CABundleSecret)]) {
+		said += ", or the log of Deployment " + t.cp.Name + "-" + lodiav1alpha1.ControllerManagerComponent + " names the webhook or the policy of the tenant that refuses kube-root-ca.crt in kube-system"
 	}
-	if restartedFor(manager, bundle) {
-		return "; if that takes long, a webhook or a policy of the tenant may refuse kube-root-ca.crt in kube-system, which the log of Deployment " + t.cp.Name + "-" + lodiav1alpha1.ControllerManagerComponent + " then names"
-	}
-	return t.says()
+	return said
 }
 
 func (t *tenant) clusterCost() string {
