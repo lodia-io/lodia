@@ -23,6 +23,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/pki"
 )
 
@@ -882,6 +883,46 @@ func TestTheNewestCopyOfTheSignerLetsItsNodesInAfterTheManagementClusterIsBackFr
 	if s := readClientCAs(t, cp); !s.signer.Equal(parseTLS(t, newest).Cert) || !containsCert(s.bundle, s.signer) || !containsCert(s.bundle, first.signer) {
 		t.Errorf("with the newest copy back the bundle holds %v, want the signer that signed last and the one before it", subjects(s.bundle))
 	}
+}
+
+func TestADueSignerThatWasPutBackBeforeTheFirstEtcdIsRenewedAfterItAndRefusesNoNode(t *testing.T) {
+	old, _, clock := rotatingTenant(t, "signer-put-back-from")
+	copies := secretsOf(t, old)
+	signer := parseTLS(t, copies["dev-kubelet-signer"])
+	clock.SetTime(certs.RenewalTime(signer.Cert).Add(time.Hour))
+	node, err := signer.Issue(certs.Profile{CommonName: "system:node:n1", Organizations: []string{"system:nodes"}, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, clock.Now(), certs.KubeletClientLifetime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, r := controlPlane(t, "signer-put-back-to"), longLived()
+	r.Clock, r.SignerPropagation = clock, propagation
+	publishEndpoint(t, cp)
+	for _, name := range []string{"dev-encryption-config", "dev-sa-keys", "dev-cakey-cluster", "dev-cakey-client", "dev-cakey-front-proxy", "dev-cakey-etcd", "dev-cakey-kubeconfig-requests", "dev-kubelet-signer"} {
+		putBack(t, cp, copies[name])
+	}
+	letsIn := func(when string) {
+		t.Helper()
+		if bundle := readClientCAs(t, cp).bundle; !slices.ContainsFunc(bundle, func(root *x509.Certificate) bool { return certs.Verify(node.Cert, root, clock.Now()) == nil }) {
+			t.Errorf("%s the API servers trust %v and refuse the node", when, subjects(bundle))
+		}
+	}
+	for range 2 {
+		attemptSeeing(t, r, cp, pki.Seen{Secrets: labelledSecrets(t, cp), NoEtcdYet: true})
+		letsIn("before the first Etcd")
+		clock.SetTime(clock.Now().Add(10 * time.Minute))
+	}
+	etcdRuns(t, cp, contract.EtcdMembers{Generation: 1, Ready: true})
+	for range 2 {
+		reconcileOnce(t, r, cp)
+		letsIn("while the signer is renewed")
+		clock.SetTime(clock.Now().Add(propagation + 2*time.Second))
+	}
+	if s := readClientCAs(t, cp); s.signer.Equal(signer.Cert) || s.next != nil {
+		t.Errorf("dev-kubelet-signer signs with %s beside an Etcd, want a renewed one", s.signer.Subject.CommonName)
+	}
+	clock.SetTime(node.Cert.NotAfter.Add(-time.Second))
+	reconcileOnce(t, r, cp)
+	letsIn("until its certificate ends")
 }
 
 func fillSecretQuota(t *testing.T, cp *lodiav1alpha1.ControlPlane) *corev1.ResourceQuota {

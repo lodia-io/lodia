@@ -49,8 +49,8 @@ Decided 2026-12-28.
 - PKI creates a Secret that it has not found, and patches any other, locked on the version it read.
   So an operator that another took over from puts no old key over a new one.
 - The patch removes each key that PKI does not write, so no old time or record stays.
-  A generation of etcd's certificates keeps them, since it is immutable.
-- Lodia renews the request CA and the kubelet signer once the rotation before it is over, and replaces one that is lost or has ended at once.
+- Once there is an `Etcd`, Lodia renews the request CA and the kubelet signer when the rotation before is over, and at once where one is lost or has ended.
+  Before that it renews neither: a signer that is due then was put back, and the nodes' certificates are of it.
 
 ## Code
 
