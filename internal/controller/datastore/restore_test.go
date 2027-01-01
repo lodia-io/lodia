@@ -116,11 +116,6 @@ func readyAs(status metav1.ConditionStatus, reason, message string) func(*lodiav
 	}
 }
 
-func (r *restore) controlPlane(t *testing.T) *lodiav1alpha1.ControlPlane {
-	t.Helper()
-	return getControlPlane(t, r.ns, restoredCP)
-}
-
 func (r *restore) noEtcd(t *testing.T) {
 	t.Helper()
 	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: r.ns, Name: restoredCP + "-etcd"}, &druidv1alpha1.Etcd{}); !apierrors.IsNotFound(err) {
