@@ -446,7 +446,7 @@ func TestTheManifestForABreakInReplacesEveryCredentialInOneGo(t *testing.T) {
 
 	ends := pageBlocks(t, w.cp, "guides/rotate-credentials.md", "Everything leaked", "sh")
 	run(strings.NewReplacer("--timeout=2h", "--timeout=1s", "sleep 900", "true").Replace(ends[0]))
-	if table := run(ends[1]); strings.Count(table, " Completed ") != 8 || !strings.Contains(table, "if its key leaked, replace them") {
+	if table := run(ends[1]); strings.Count(table, " Completed ") != 8 || !strings.Contains(table, "if its key or a certificate of it leaked, replace them") {
 		t.Errorf("at the end the page's command says\n%s", table)
 	}
 

@@ -256,7 +256,7 @@ func (r *Part) clusterWaits(t *tenant) (reason, message string) {
 	if links := left.own.Links; len(links) == maxLinks {
 		next = "; the next rotation cuts off those from before " + rfc3339(made(links[maxLinks-1]).Add(joinWithin))
 	}
-	return lodiav1alpha1.ReasonCompleted, "every node that joined before " + rfc3339(t.now.Add(joinWithin)) + " and every kubeconfig from before it still trust the old cluster CA: if its key leaked, replace them; join commands and MachinePools that pin it no longer work" + next + ", see " + afterClusterCA
+	return lodiav1alpha1.ReasonCompleted, "every node and kubeconfig from before " + rfc3339(t.now.Add(joinWithin)) + " still trusts the old cluster CA: if its key or a certificate of it leaked, replace them; join commands and MachinePools that pin it fail" + next + ", see " + afterClusterCA
 }
 
 // clusterCut is when whoever trusts only an older CA is refused, and the words for it.

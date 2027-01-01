@@ -7,7 +7,7 @@ description: "Replace the cluster CA of a hosted Kubernetes cluster after its ke
 The cluster CA proves the API server to the nodes and to every kubeconfig.
 Whoever has its key can pass for the API server, and run commands in every pod.
 
-Rotate it when that key has leaked.
+Rotate it when that key has leaked, or a certificate of this CA, such as `<cluster>-apiserver-serving`.
 If somebody may have used it, [that is not enough](rotate-credentials.md#if-it-may-have-been-used).
 If the key is lost, start with [the runbook](../runbooks/ca-key.md#cakey-cluster).
 
@@ -35,7 +35,7 @@ Then [copy the CA keys](../operate/ca-keys.md) again.
 ## After the rotation
 
 If nothing leaked, only 3 is left.
-If the key leaked, whoever still trusts the old CA can still be deceived, so replace:
+Otherwise whoever still trusts the old CA can still be deceived, so replace:
 
 1. **Every kubeconfig from before it**, also those that CI or a dashboard holds.
    Begin with these: with an old one, `kubeadm` prints a join command that joins nothing.
