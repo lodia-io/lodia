@@ -251,7 +251,6 @@ type Sources struct {
 	Health *health.Reconciler
 	Nodes  *health.NodesReconciler
 	Etcd   *datastore.SampleReconciler
-	Druid  *etcddruid.Engine
 }
 
 type controllers struct {
@@ -339,7 +338,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 		*each.record, *each.client, *each.reader = recorded()
 	}
 	c.sampler.Record, _, _ = recorded()
-	c.sources = &Sources{Cache: seen, Health: c.health, Nodes: c.nodes, Etcd: c.sampler, Druid: druid}
+	c.sources = &Sources{Cache: seen, Health: c.health, Nodes: c.nodes, Etcd: c.sampler}
 	return c, nil
 }
 
@@ -406,7 +405,7 @@ func Metrics(reader client.Reader, elected <-chan struct{}, in Inputs, sources *
 		return nil, err
 	}
 	return &metrics.Collector{
-		Reader: reader, Druid: sources.Druid, Elected: elected, Revision: revision, MaxConcurrentRollouts: in.Config.Fleet.MaxConcurrentRollouts, NodeLeaseFailureFraction: sources.Nodes.NodeLeaseFailureFraction,
+		Reader: reader, Elected: elected, Revision: revision, MaxConcurrentRollouts: in.Config.Fleet.MaxConcurrentRollouts, NodeLeaseFailureFraction: sources.Nodes.NodeLeaseFailureFraction,
 		EtcdSample: sources.Etcd.Sample, NodeCounts: sources.Nodes.Counts, CacheBehind: sources.Cache.Behind, SampleLag: sources.Nodes.SampleLag, ProbeFailures: sources.Health.ProbeFailures,
 	}, nil
 }

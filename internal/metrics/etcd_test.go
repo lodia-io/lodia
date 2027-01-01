@@ -10,58 +10,47 @@ import (
 	"testing"
 	"time"
 
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/metrics"
 )
 
-func etcdOf(cp *lodiav1alpha1.ControlPlane, quota string, formed bool) *druidv1alpha1.Etcd {
-	etcd := &druidv1alpha1.Etcd{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: contract.EtcdName(cp.Name), Namespace: cp.Namespace, UID: types.UID("etcd-of-" + string(cp.UID)),
-			Labels:          map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name},
-			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))},
-		},
-		Spec: druidv1alpha1.EtcdSpec{
-			Replicas: 1,
-			Labels:   map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name},
-			Etcd:     druidv1alpha1.EtcdConfig{Quota: new(resource.MustParse(quota))},
-		},
+func etcdOf(cp *lodiav1alpha1.ControlPlane, quota string) *appsv1.StatefulSet {
+	set, err := etcd.StatefulSet(etcd.Inputs{ControlPlane: cp, Generation: 1, Members: 1, Class: &lodiav1alpha1.DatastoreClass{Spec: lodiav1alpha1.DatastoreClassSpec{
+		Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("32Gi")},
+		Etcd:    &lodiav1alpha1.EtcdSettings{QuotaBackendBytes: new(resource.MustParse(quota))},
+	}}})
+	if err != nil {
+		panic(err)
 	}
-	if formed {
-		etcd.Annotations = map[string]string{lodiav1alpha1.EtcdFormedAnnotation: string(etcd.UID)}
-	}
-	return etcd
+	return set
 }
 
 func goldenEtcds(tenants []client.Object) []client.Object {
 	var out []client.Object
 	for _, obj := range tenants {
 		cp := obj.(*lodiav1alpha1.ControlPlane)
-		var etcd *druidv1alpha1.Etcd
+		var set *appsv1.StatefulSet
 		switch cp.Name {
 		case "edge":
-			etcd = etcdOf(cp, "8Gi", true)
+			set = etcdOf(cp, "8Gi")
 		case "failed":
-			etcd = etcdOf(cp, "2Gi", true)
-		case "restored", "queued", "upgrading", "rolling", "paused", "deleting", "waiting":
-			etcd = etcdOf(cp, "4Gi", true)
-		case "starting":
-			etcd = etcdOf(cp, "4Gi", false)
+			set = etcdOf(cp, "2Gi")
+		case "restored", "queued", "upgrading", "rolling", "paused", "deleting", "waiting", "starting":
+			set = etcdOf(cp, "4Gi")
 		case "overdue":
-			etcd = etcdOf(cp, "4Gi", true)
-			etcd.OwnerReferences[0].UID = "a-predecessor"
+			set = etcdOf(cp, "4Gi")
+			set.OwnerReferences[0].UID = "a-predecessor"
 		default:
 			continue
 		}
-		out = append(out, etcd)
+		out = append(out, set)
 	}
 	return out
 }
@@ -89,11 +78,11 @@ func samplesOf(objs []client.Object) func(types.NamespacedName, types.UID) (metr
 	}
 }
 
-func TestACollectionWhoseEtcdListHangsEndsWithinTheDeadline(t *testing.T) {
+func TestACollectionWhoseListOfStatefulSetsHangsEndsWithinTheDeadline(t *testing.T) {
 	requireEnv(t)
 	release := make(chan struct{})
 	reader := startCache(t, func(req *http.Request, next http.RoundTripper) (*http.Response, error) {
-		if strings.HasSuffix(req.URL.Path, "/etcds") {
+		if strings.HasSuffix(req.URL.Path, "/statefulsets") {
 			select {
 			case <-req.Context().Done():
 				return nil, req.Context().Err()
@@ -115,7 +104,7 @@ func TestACollectionWhoseEtcdListHangsEndsWithinTheDeadline(t *testing.T) {
 			t.Errorf("the collection took %s, want at most the 5 s deadline", elapsed)
 		}
 		if n != 1 {
-			t.Errorf("a collection whose Etcd list does not answer emits %d series, want one, for how long the cache has been behind", n)
+			t.Errorf("a collection whose list of the StatefulSets does not answer emits %d series, want one, for how long the cache has been behind", n)
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("the collection did not return in 15 s")
