@@ -37,18 +37,18 @@ const (
 	clusterCAPage = "guides/rotate-cluster-ca.md"
 
 	managementSnapshot = `
-etcd=$(crictl ps --name '^etcd$' --quiet)
+etcd=$(crictl ps --label io.kubernetes.pod.namespace=kube-system --name '^etcd$' --quiet)
 crictl exec "$etcd" etcdctl --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt \
   --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key snapshot save /var/lib/etcd/yesterday.db
 `
 	managementRestore = `
-etcd=$(crictl ps --name '^etcd$' --quiet)
+etcd=$(crictl ps --label io.kubernetes.pod.namespace=kube-system --name '^etcd$' --quiet)
 crictl exec "$etcd" etcdutl snapshot restore /var/lib/etcd/yesterday.db --data-dir /var/lib/etcd/yesterday \
   --bump-revision 1000000000 --mark-compacted \
   $(grep -oE -- '--(name|initial-cluster|initial-advertise-peer-urls)=.*' /etc/kubernetes/manifests/etcd.yaml)
 mkdir /etc/kubernetes/stopped
 mv /etc/kubernetes/manifests/*.yaml /etc/kubernetes/stopped/
-while [ -n "$(crictl ps --quiet --name '^(etcd|kube-apiserver|kube-controller-manager|kube-scheduler)$')" ]; do sleep 1; done
+while [ -n "$(crictl ps --label io.kubernetes.pod.namespace=kube-system --quiet --name '^(etcd|kube-apiserver|kube-controller-manager|kube-scheduler)$')" ]; do sleep 1; done
 mv /var/lib/etcd/member /var/lib/etcd/today
 mv /var/lib/etcd/yesterday/member /var/lib/etcd/member
 mv /etc/kubernetes/stopped/*.yaml /etc/kubernetes/manifests/
