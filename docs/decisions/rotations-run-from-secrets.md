@@ -19,7 +19,7 @@ Decided 2026-12-28.
 - The shorter grace of a waiting object counts for the rotation under way, too.
   One of the kubelet signer takes only a 0 from it, since only its own object knows which nodes are left.
 - **The first credential is for nobody.**
-  An object from before it gets another once the control plane runs, so that its message can speak of an old one.
+  An object from before it gets another once there is an `Etcd`, so that its message can speak of an old one.
   The cluster CA alone is replaced before that, too, since [an empty etcd waits for it](etcd-data-belongs-to-a-uid.md).
 - **What is lost is replaced once an object that waits says `ifLost: Replace`**, and until then each is `WaitingForCertificates`.
   That is the owner's word that no copy will come, and it counts for all that wait.
