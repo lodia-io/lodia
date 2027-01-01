@@ -34,6 +34,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -285,19 +286,22 @@ func waitEtcd(ctx context.Context, command []string, log *slog.Logger) int {
 		log.ErrorContext(ctx, "a command with --etcd-servers is required")
 		return exitUsage
 	}
-	return becomeWhenReady(ctx, command, "etcd", log, func(ctx context.Context) error {
-		if err := brought(flags); err != nil {
-			return err
-		}
-		return askEtcd(ctx, flags)
-	})
+	var asks []func(context.Context) error
+	for server := range strings.SplitSeq(flags["etcd-servers"], ",") {
+		asks = append(asks, func(ctx context.Context) error {
+			if err := brought(flags); err != nil {
+				return err
+			}
+			return askEtcd(ctx, flags, server)
+		})
+	}
+	return becomeWhenReady(ctx, command, "etcd", log, asks...)
 }
 
 // askEtcd asks what kube-apiserver's own check of its etcd asks: a read through the quorum, which a full etcd answers, too.
-// Its client is kube-apiserver's but for the dial, the one attempt, and the keepalive, whose first ping would come after the try
+// Its client is kube-apiserver's but for the one address, the dial, the one attempt, and the keepalive, whose first ping would come after the try
 // (https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L258-L351).
-func askEtcd(ctx context.Context, flags map[string]string) error {
-	servers := flags["etcd-servers"]
+func askEtcd(ctx context.Context, flags map[string]string, server string) error {
 	credentials, err := transport.TLSInfo{
 		TrustedCAFile: flags["etcd-cafile"], CertFile: flags["etcd-certfile"], KeyFile: flags["etcd-keyfile"],
 	}.ClientConfig()
@@ -306,7 +310,7 @@ func askEtcd(ctx context.Context, flags map[string]string) error {
 	}
 	var connected peer.Peer
 	etcd, err := clientv3.New(clientv3.Config{
-		Endpoints:       strings.Split(servers, ","),
+		Endpoints:       []string{server},
 		TLS:             credentials,
 		Logger:          zap.NewNop(),
 		MaxUnaryRetries: 1,
@@ -329,16 +333,16 @@ func askEtcd(ctx context.Context, flags map[string]string) error {
 	case err == nil:
 		return nil
 	case connected.Addr != nil:
-		return fmt.Errorf("read through the quorum of %s: %s", servers, cause)
+		return fmt.Errorf("read through the quorum of %s: %s", server, cause)
 	case ctx.Err() != nil:
 		// A dial would have ended sooner (waitDialer), and etcd takes connections before it is in a quorum and can answer
 		// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/embed/serve.go#L133-L137).
-		return fmt.Errorf("%s accepts the connection and does not answer, as an etcd does until it has a quorum", servers)
+		return fmt.Errorf("%s accepts the connection and does not answer, as an etcd does until it has a quorum", server)
 	}
-	return fmt.Errorf("connect to %s: %s", servers, cause)
+	return fmt.Errorf("connect to %s: %s", server, cause)
 }
 
-// once has the call fail as soon as no address takes a connection, and notes the one that did.
+// once notes a connection, and has the call fail as soon as the address takes none.
 // Else the client waits, and dials again after ever longer pauses, while await comes again in half a second
 // (https://github.com/etcd-io/etcd/blob/v3.7.5/client/v3/options.go#L24-L46).
 func once(connected *peer.Peer) grpc.UnaryClientInterceptor {
@@ -373,34 +377,51 @@ func brought(flags map[string]string) error {
 	return nil
 }
 
-func becomeWhenReady(ctx context.Context, command []string, awaited string, log *slog.Logger, ask func(context.Context) error) int {
+func becomeWhenReady(ctx context.Context, command []string, awaited string, log *slog.Logger, asks ...func(context.Context) error) int {
 	path, err := exec.LookPath(command[0])
 	if err != nil {
 		return finish(log, err)
 	}
-	if !await(ctx, awaited, log, ask) {
+	if !await(ctx, awaited, log, asks...) {
 		return 0
 	}
 	return finish(log, execute(path, command, os.Environ()))
 }
 
-// await is false where the wait was told to end.
-func await(ctx context.Context, awaited string, log *slog.Logger, ask func(context.Context) error) bool {
-	ctx = logr.NewContext(ctx, logr.FromSlogHandler(log.Handler()))
+// await tries each of asks by itself until one of them has an answer, and is false where the wait was told to end.
+func await(ctx context.Context, awaited string, log *slog.Logger, asks ...func(context.Context) error) bool {
+	waiting, end := context.WithCancel(logr.NewContext(ctx, logr.FromSlogHandler(log.Handler())))
+	defer end()
+	var waits sync.WaitGroup
+	for _, ask := range asks {
+		waits.Go(func() {
+			defer end()
+			tryUntilAnswered(waiting, awaited, ask)
+		})
+	}
+	waits.Wait()
+	if ctx.Err() != nil {
+		return false
+	}
+	log.InfoContext(ctx, "the wait is over", "for", awaited)
+	return true
+}
+
+func tryUntilAnswered(ctx context.Context, awaited string, ask func(context.Context) error) {
 	var causes faillog.Log
 	for {
 		try, cancel := context.WithTimeout(ctx, waitTimeout)
 		err := ask(try)
 		cancel()
-		if ctx.Err() != nil {
-			return false
-		}
-		if err == nil {
-			log.InfoContext(ctx, "the wait is over", "for", awaited)
-			return true
+		if err == nil || ctx.Err() != nil {
+			return
 		}
 		causes.Info(ctx, time.Now(), "waiting", err, "for", awaited)
-		time.Sleep(waitEvery)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(waitEvery):
+		}
 	}
 }
 

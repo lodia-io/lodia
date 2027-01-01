@@ -30,6 +30,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/grpc"
@@ -818,9 +819,13 @@ func TestWaitEtcdAsksEachAddressOfTheFlag(t *testing.T) {
 	files := testetcd.NewTLS(t)
 	etcd := testetcd.StartEngine(t, testetcd.Config{TLS: files})
 	silent, _ := forwarding(t, "")
-	for name, dead := range map[string]string{"the first refuses connections": "127.0.0.1:1", "the first never answers": silent} {
+	for name, servers := range map[string][]string{
+		"the first refuses connections":  {"https://127.0.0.1:1", etcd.ClientURL},
+		"the first never answers":        {"https://" + silent, etcd.ClientURL},
+		"the second refuses connections": {etcd.ClientURL, "https://127.0.0.1:1"},
+	} {
 		t.Run(name, func(t *testing.T) {
-			command := etcdFlags(files, "https://"+dead, etcd.ClientURL)
+			command := etcdFlags(files, servers...)
 			log, ran := waiting(t, append([]string{"wait-etcd"}, command...)...)
 			expectRun(t, log, ran, "etcd", 10*time.Second, command...)
 		})
@@ -849,7 +854,7 @@ func TestATryAtAnEtcdThatDoesNotAnswerSaysWhy(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), c.within)
 			defer cancel()
 			start := time.Now()
-			err := askEtcd(ctx, flagsOf(etcdFlags(c.files, c.server)))
+			err := askEtcd(ctx, flagsOf(etcdFlags(c.files)), c.server)
 			if took := time.Since(start); took > c.within+time.Second {
 				t.Errorf("the try ended after %s, want %s at most", took, c.within)
 			}
@@ -983,6 +988,14 @@ func forwarding(t *testing.T, to string) (address string, closed <-chan struct{}
 
 type dial = func(context.Context) (net.Conn, error)
 
+func refusing(context.Context) (net.Conn, error) { return nil, syscall.ECONNREFUSED }
+
+func silent(context.Context) (net.Conn, error) {
+	client, server := net.Pipe()
+	go func() { _, _ = io.Copy(io.Discard, server) }()
+	return client, nil
+}
+
 func reading(t *testing.T, answer func(grpc.ServerStream) error) dial {
 	t.Helper()
 	server := grpc.NewServer(grpc.UnknownServiceHandler(func(_ any, stream grpc.ServerStream) error { return answer(stream) }))
@@ -991,6 +1004,10 @@ func reading(t *testing.T, answer func(grpc.ServerStream) error) dial {
 	go func() { _ = server.Serve(listener) }()
 	return listener.DialContext
 }
+
+func answering(stream grpc.ServerStream) error { return stream.SendMsg(&etcdserverpb.RangeResponse{}) }
+
+func learning(grpc.ServerStream) error { return rpctypes.ErrGRPCNotSupportedForLearner }
 
 func mute(grpc.ServerStream) error {
 	time.Sleep(time.Minute)
@@ -1026,6 +1043,77 @@ func inFakeTime(t *testing.T, told time.Duration, members func(*testing.T) map[s
 		}
 	})
 	return log, ran
+}
+
+func TestWaitEtcdRunsItsCommandOnceAndOnTheFirstAnswerOfAnyMember(t *testing.T) {
+	for name, c := range map[string]struct {
+		members func(*testing.T) map[string]dial
+		want    time.Duration
+	}{
+		"two answer at the same time": {func(t *testing.T) map[string]dial {
+			return map[string]dial{"a": reading(t, answering), "b": reading(t, answering)}
+		}, 0},
+		"one answers beside a nearer one that is a learner": {func(t *testing.T) map[string]dial {
+			voter := reading(t, answering)
+			return map[string]dial{"learner": reading(t, learning), "voter": func(ctx context.Context) (net.Conn, error) {
+				time.Sleep(time.Millisecond)
+				return voter(ctx)
+			}}
+		}, time.Millisecond},
+		"one comes back beside one that is silent and one that refuses": {func(t *testing.T) map[string]dial {
+			start, voter := time.Now(), reading(t, answering)
+			return map[string]dial{"refusing": refusing, "silent": silent, "back": func(ctx context.Context) (net.Conn, error) {
+				if time.Since(start) < 2*time.Second {
+					return refusing(ctx)
+				}
+				return voter(ctx)
+			}}
+		}, 2 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if log, ran := inFakeTime(t, time.Hour, c.members); !slices.Equal(ran, []time.Duration{c.want}) {
+				t.Errorf("wait-etcd ran its command after %s, want it once, after %s: %s", ran, c.want, log)
+			}
+		})
+	}
+}
+
+func TestWaitEtcdSaysOnceWhyEachMemberHoldsItBackAndEndsOnceItIsTold(t *testing.T) {
+	log, ran := inFakeTime(t, 5*time.Minute+waitEvery/2, func(t *testing.T) map[string]dial {
+		return map[string]dial{"learner": reading(t, learning), "refusing": refusing}
+	})
+	if lines := strings.Count(log, "\n"); len(ran) > 0 || lines != 2 {
+		t.Errorf("wait-etcd ran its command after %s and logged %d lines in five minutes, want never and one for each member: %s", ran, lines, log)
+	}
+	for _, want := range []string{
+		`"error":"read through the quorum of http://learner: etcdserver: rpc not supported for learner"`,
+		`"error":"connect to http://refusing: connection error: desc = \"transport: Error while dialing: connection refused\""`,
+	} {
+		if !strings.Contains(log, want) {
+			t.Errorf("wait-etcd logged %s, want %s in it", log, want)
+		}
+	}
+}
+
+func TestACommandRunsOnlyOnceEveryTryHasEnded(t *testing.T) {
+	ended := false
+	execute = func(string, []string, []string) error {
+		if !ended {
+			t.Error("the command runs beside a try that has not ended")
+		}
+		return nil
+	}
+	t.Cleanup(func() { execute = syscall.Exec })
+	synctest.Test(t, func(t *testing.T) {
+		becomeWhenReady(t.Context(), []string{"sh"}, "etcd", slog.New(slog.DiscardHandler),
+			func(context.Context) error { return nil },
+			func(ctx context.Context) error {
+				<-ctx.Done()
+				time.Sleep(time.Second)
+				ended = true
+				return ctx.Err()
+			})
+	})
 }
 
 type noted struct {
