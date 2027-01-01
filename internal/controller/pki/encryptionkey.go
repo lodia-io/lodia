@@ -250,9 +250,12 @@ func (r *Part) encryptionKey(ctx context.Context, t *tenant) error {
 	return nil
 }
 
+// copyWaits is at most what the daily copy waits for CertificatesReady: else a grace could end while no copy was made.
+const copyWaits = time.Minute
+
 func (t *tenant) uncopied() bool {
 	own := meta.FindStatusCondition(t.cp.Status.Conditions, lodiav1alpha1.ConditionCertificatesReady)
-	return own != nil && own.Status == metav1.ConditionFalse && t.now.Sub(own.LastTransitionTime.Time) > time.Minute
+	return own != nil && own.Status == metav1.ConditionFalse && t.now.Sub(own.LastTransitionTime.Time) > copyWaits
 }
 
 // encryptionStatus is what the reconciler of the encryption keys has said of the Secret as it is stored now.

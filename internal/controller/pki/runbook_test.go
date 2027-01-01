@@ -27,6 +27,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/encryptionkeys"
 )
 
@@ -78,7 +79,12 @@ func shellFolder(t *testing.T) (dir string, run func(script string) string) {
 
 func dailyCopy(t *testing.T, cp *lodiav1alpha1.ControlPlane, timeout string) string {
 	t.Helper()
-	return strings.Replace(pageCommands(t, cp, "operate/ca-keys.md", "Copy them"), "--timeout=1m", "--timeout="+timeout, 1)
+	commands := pageCommands(t, cp, "operate/ca-keys.md", "Copy them")
+	waits := regexp.MustCompile(`--timeout=\S+`).FindString(commands)
+	if wait, err := time.ParseDuration(strings.TrimPrefix(waits, "--timeout=")); err != nil || wait < pki.CopyWaits {
+		t.Fatalf("the page's copy waits for CertificatesReady with %q, and the grace of a new encryption key begins anew only after %s without it", waits, pki.CopyWaits)
+	}
+	return strings.Replace(commands, waits, "--timeout="+timeout, 1)
 }
 
 func TestTheDailyCopyIsMadeOfAPausedTenant(t *testing.T) {
