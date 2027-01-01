@@ -157,7 +157,7 @@ func (n *tenant) reads() reading {
 	if s := set.Status; s.ObservedGeneration == set.Generation {
 		said.Updated = fmt.Sprintf("%d of %d", min(s.UpdatedReplicas, s.AvailableReplicas-(s.Replicas-s.UpdatedReplicas)), *set.Spec.Replicas)
 	}
-	byName := map[string]*corev1.Pod{}
+	byName, byAddress := map[string]*corev1.Pod{}, map[string]string{}
 	for _, pod := range n.pods() {
 		byName[pod.Name] = &pod
 		if why := podstatus.Unstarted(&pod); why != "" {
@@ -169,11 +169,20 @@ func (n *tenant) reads() reading {
 		if podstatus.Ready(&pod) && (pod.Status.PodIP == "" || pod.Spec.NodeName == "" || pod.Status.Phase != corev1.PodRunning) {
 			n.t.Errorf("Pod %s is ready in the phase %s on the node %q at the address %q", pod.Name, pod.Status.Phase, pod.Spec.NodeName, pod.Status.PodIP)
 		}
+		if waits := container(&pod).State.Running == nil && container(&pod).LastTerminationState.Terminated == nil; waits != (pod.Status.Phase == corev1.PodPending) {
+			n.t.Errorf("Pod %s is in the phase %s with the container %+v", pod.Name, pod.Status.Phase, container(&pod))
+		}
+		if other := byAddress[pod.Status.PodIP]; other != "" && pod.Status.PodIP != "" {
+			n.t.Errorf("Pods %s and %s have the one address %s", other, pod.Name, pod.Status.PodIP)
+		}
+		byAddress[pod.Status.PodIP] = pod.Name
 	}
 	for i, member := range records.Says.Members {
 		pod := byName[member.Name]
 		if want := contract.EtcdPodName("dev", i); member.Name != want || pod == nil || member.Pod != pod.UID || member.Revision != pod.Labels[appsv1.ControllerRevisionHashLabelKey] || member.Serves != podstatus.Ready(pod) {
 			n.t.Errorf("etcd-says has %+v as member %d, whose pod is %+v", member, i, pod)
+		} else if runs := container(pod).State.Running != nil; runs != (member.State != "") || member.Votes != (member.ID != nil) || runs && member.Serves != (member.Says == "") {
+			n.t.Errorf("etcd-says has %+v of a pod whose container is %+v", member, container(pod))
 		}
 		if member.Votes {
 			said.Vote++
@@ -186,6 +195,13 @@ func (n *tenant) reads() reading {
 		}
 	}
 	return said
+}
+
+func container(pod *corev1.Pod) corev1.ContainerStatus {
+	if len(pod.Status.ContainerStatuses) == 0 {
+		return corev1.ContainerStatus{}
+	}
+	return pod.Status.ContainerStatuses[0]
 }
 
 func (n *tenant) expect(when string, want reading) {
