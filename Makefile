@@ -34,7 +34,7 @@ KUBE_SCHEDULER_BINARIES = LODIA_KUBE_SCHEDULER_DIR="$$(go run ./test/schedulerbi
 CHART = charts/lodia
 LOADER_MODULES = $(wildcard test/admissionconfig/* test/auditpolicy/*)
 CONTROLLER_PACKAGES = $(notdir $(patsubst %/.,%,$(wildcard internal/controller/*/.)))
-RACE_PACKAGES = ./internal/auditcopy ./internal/controller/health ./internal/discoveryserver ./internal/konnectivitygate ./internal/metrics ./internal/secretcache ./internal/signer ./internal/tenantclient ./internal/tunnel ./internal/volumewatch
+RACE_PACKAGES = ./internal/auditcopy ./internal/controller/health ./internal/discoveryserver ./internal/konnectivitygate ./internal/metrics ./internal/objectstore ./internal/secretcache ./internal/signer ./internal/tenantclient ./internal/tunnel ./internal/volumewatch
 DASHBOARDS = $(wildcard $(CHART)/files/dashboards/*.json)
 METRICS = metrics.service.enabled=true,metrics.serviceMonitor.enabled=true,metrics.rules.enabled=true,metrics.dashboards.enabled=true
 GENERATED = api/v1alpha1/zz_generated.deepcopy.go internal/envoygateway/zz_generated.deepcopy.go api/crds/*.yaml $(CHART)/files/crds/*.yaml $(CHART)/files/policies/*.yaml $(CHART)/files/rbac/*.yaml docs/reference/api.md

@@ -3,10 +3,30 @@
 
 package objectstore
 
-import "time"
+import (
+	"crypto/x509"
+	"net/http"
+	"time"
+)
 
 func SetBudget(d time.Duration) func() {
 	was := budget
 	budget = d
 	return func() { budget = was }
+}
+
+func SetPatience(d time.Duration) func() {
+	was := patience
+	patience = d
+	return func() { patience = was }
+}
+
+func SetEnding(d time.Duration) func() {
+	was := ending
+	ending = d
+	return func() { ending = was }
+}
+
+func (h *Handle) TrustRoots(pool *x509.CertPool) {
+	h.client.Options().HTTPClient.(*patient).client.Transport.(*http.Transport).TLSClientConfig.RootCAs = pool
 }

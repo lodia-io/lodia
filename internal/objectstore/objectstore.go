@@ -1,7 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package objectstore deletes what lies under an object's own prefix in an S3 store, and alone builds clients of one
+// Package objectstore is the one client of an object store, and works under an object's own prefix alone: Delete takes all of it, a Handle what its caller names
 // (docs/decisions/one-client-for-a-store.md).
 package objectstore
 
@@ -12,16 +12,23 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"path"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
-
-	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-type Location = lodiav1alpha1.SnapshotLocation
+// Location is a prefix in a bucket of a store.
+type Location struct {
+	// Provider is the store's kind, as a DatastoreClass names it.
+	Provider string
+	// Endpoint is empty for the provider's own.
+	Endpoint string
+	Bucket   string
+	Prefix   string
+}
 
 // Credentials are the data of the store's credentials Secret.
 type Credentials map[string][]byte
@@ -63,9 +70,13 @@ type (
 )
 
 // Quote is a failed call as a condition quotes it, without what changes from try to try: the IDs of the request, the ports, the current time.
+// A request without an answer is quoted without its path and query, which may hold a save's time, an upload's ID and a part's number.
 func Quote(err error) string {
+	if u, ok := errors.AsType[*unended](err); ok {
+		return Quote(u.error) + "; its upload was not ended: " + Quote(u.left)
+	}
 	if s, ok := errors.AsType[*stalled](err); ok {
-		return s.quote()
+		return s.said
 	}
 	if api, ok := errors.AsType[apiError](err); ok {
 		return api.ErrorCode() + ": " + api.ErrorMessage()
@@ -73,13 +84,9 @@ func Quote(err error) string {
 	if invalid, ok := errors.AsType[x509.CertificateInvalidError](err); ok && invalid.Reason == x509.Expired && invalid.Cert != nil {
 		return "x509: certificate has expired or is not yet valid: valid from " + invalid.Cert.NotBefore.UTC().Format(time.RFC3339) + " to " + invalid.Cert.NotAfter.UTC().Format(time.RFC3339)
 	}
-	response, ok := errors.AsType[responseError](err)
-	if !ok {
-		return err.Error()
-	}
-	status := response.HTTPStatusCode()
-	if status >= http.StatusMultipleChoices {
-		return "HTTP status " + strconv.Itoa(status)
+	response, called := errors.AsType[responseError](err)
+	if called && response.HTTPStatusCode() >= http.StatusMultipleChoices {
+		return "HTTP status " + strconv.Itoa(response.HTTPStatusCode())
 	}
 	if op, ok := errors.AsType[*net.OpError](err); ok {
 		bare := *op
@@ -92,27 +99,37 @@ func Quote(err error) string {
 		}
 		return bare.Error()
 	}
-	if cause := errors.Unwrap(response); status != 0 && cause != nil {
+	if !called {
+		return err.Error()
+	}
+	if cause := errors.Unwrap(response); response.HTTPStatusCode() != 0 && cause != nil {
 		return cause.Error()
+	}
+	if request, ok := errors.AsType[*url.Error](err); ok {
+		if sent, err := url.Parse(request.URL); err == nil {
+			return (&url.Error{Op: request.Op, URL: sent.Scheme + "://" + sent.Host, Err: request.Err}).Error()
+		}
 	}
 	return err.Error()
 }
 
+// stalled is a call that was given up, since the store did too little for too long.
 type stalled struct {
-	budget time.Duration
-	cause  error
+	said  string
+	cause error
 }
 
 func (s *stalled) Error() string {
-	return s.quote() + ": " + s.cause.Error()
+	return s.said + ": " + s.cause.Error()
 }
 
 func (s *stalled) Unwrap() error {
 	return s.cause
 }
 
-func (s *stalled) quote() string {
-	return "the store deleted nothing within " + s.budget.String()
+// RetryableError keeps the SDK from sending the request again.
+func (*stalled) RetryableError() bool {
+	return false
 }
 
 var ErrBusy = errors.New("every store call slot is taken")
@@ -167,13 +184,21 @@ func OwnPrefix(prefix string) (namespace, object string, ok bool) {
 	return namespace, object, true
 }
 
-// Delete deletes what lies under location.Prefix, as far as one call's budget goes.
-func Delete(ctx context.Context, location Location, credentials Credentials) (Progress, error) {
+// accepted refuses a location in which Lodia does nothing, by the word for what it would do.
+func accepted(location Location, does string) error {
 	if _, _, ok := OwnPrefix(location.Prefix); !ok {
-		return Progress{}, &Refused{Code: "NotAnObjectsPrefix", Message: fmt.Sprintf("prefix %q is not <path>/<namespace UID>/controlplanes/<UID> or <path>/<namespace UID>/backups/<UID>", location.Prefix)}
+		return &Refused{Code: "NotAnObjectsPrefix", Message: fmt.Sprintf("prefix %q is not <path>/<namespace UID>/controlplanes/<UID> or <path>/<namespace UID>/backups/<UID>", location.Prefix)}
 	}
 	if location.Provider != "S3" {
-		return Progress{}, &Refused{Code: "ProviderUnsupported", Message: fmt.Sprintf("Lodia deletes on S3 and S3-compatible stores, not on %s", location.Provider)}
+		return &Refused{Code: "ProviderUnsupported", Message: fmt.Sprintf("Lodia %s on S3 and S3-compatible stores, not on %s", does, location.Provider)}
+	}
+	return nil
+}
+
+// Delete deletes what lies under location.Prefix, as far as one call's budget goes.
+func Delete(ctx context.Context, location Location, credentials Credentials) (Progress, error) {
+	if err := accepted(location, "deletes"); err != nil {
+		return Progress{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
