@@ -78,7 +78,14 @@ func (c *Client) Page(ctx context.Context, pod *corev1.Pod) (*etcdpage.Page, err
 	if err != nil {
 		return nil, err
 	}
-	response, err := (&http.Transport{DialContext: c.Dial, DisableKeepAlives: true}).RoundTrip(request)
+	dial := c.Dial
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+	// The transport would let a dial go on after its request has ended
+	// (https://github.com/golang/go/blob/go1.27.5/src/net/http/transport.go#L1591-L1596).
+	untilTheEnd := func(_ context.Context, network, address string) (net.Conn, error) { return dial(ctx, network, address) }
+	response, err := (&http.Transport{DialContext: untilTheEnd, DisableKeepAlives: true}).RoundTrip(request)
 	if err != nil {
 		return nil, err
 	}

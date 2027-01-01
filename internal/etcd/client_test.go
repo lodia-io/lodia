@@ -249,6 +249,38 @@ func TestNoConnectionOutlivesTheQuestionThatItWasMadeFor(t *testing.T) {
 	}
 }
 
+func TestNoDialOutlivesTheQuestionThatItWasMadeFor(t *testing.T) {
+	members, _ := signedIn(t)
+	set, pod := rendered(t, inputs(1)), podAt("10.244.0.1")
+	for name, ask := range map[string]func(context.Context) error{
+		"the helper": func(ctx context.Context) error { _, err := members.Page(ctx, pod); return err },
+		"etcd":       func(ctx context.Context) error { _, err := members.Ask(ctx, "dev", set, pod); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var made, open atomic.Int32
+				over := make(chan struct{})
+				defer close(over)
+				members.Dial = func(ctx context.Context, _, _ string) (net.Conn, error) {
+					made.Add(1)
+					open.Add(1)
+					defer open.Add(-1)
+					select {
+					case <-ctx.Done():
+					case <-over:
+					}
+					return nil, errors.New("nobody answered")
+				}
+				err := ask(t.Context())
+				synctest.Wait()
+				if err == nil || made.Load() == 0 || open.Load() != 0 {
+					t.Errorf("of %d dials %d go on after the question has ended with %v", made.Load(), open.Load(), err)
+				}
+			})
+		})
+	}
+}
+
 func TestAMemberAnswersForItsClusterItsVotersAndItsAlarms(t *testing.T) {
 	t.Parallel()
 	members, files := signedIn(t)
