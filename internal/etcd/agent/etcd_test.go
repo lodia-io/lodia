@@ -128,6 +128,7 @@ func (e *etcd) keepsWriting() {
 }
 
 func TestASaveIsWhatEtcdctlSaves(t *testing.T) {
+	t.Parallel()
 	e := startEtcd(t, testetcd.Config{})
 	e.put("/a")
 	w := e.agent(nil).start()
@@ -269,6 +270,7 @@ func (e *etcd) cluster() etcdpage.ID {
 }
 
 func TestTwoClustersUnderOneControlPlaneTouchNothingOfEachOther(t *testing.T) {
+	t.Parallel()
 	store := storetest.New(t, "saves")
 	old, living := startEtcd(t, testetcd.Config{Token: "old"}), startEtcd(t, testetcd.Config{Token: "living"})
 	often := func(cfg *Config) { cfg.Period, cfg.Keep = time.Second, 1 }
@@ -297,6 +299,7 @@ func TestTwoClustersUnderOneControlPlaneTouchNothingOfEachOther(t *testing.T) {
 }
 
 func TestAVolumeThatWasPutBackSavesNothingUntilTheNewerSavesAreGone(t *testing.T) {
+	t.Parallel()
 	e := startEtcd(t, testetcd.Config{})
 	e.put("/a")
 	w := e.agent(nil).start()
@@ -347,6 +350,7 @@ func TestAVolumeThatWasPutBackSavesNothingUntilTheNewerSavesAreGone(t *testing.T
 }
 
 func TestAFullEtcdIsSavedWhenItIsAskedFor(t *testing.T) {
+	t.Parallel()
 	e := startEtcd(t, testetcd.Config{QuotaBackendBytes: 16 << 20})
 	w := e.agent(nil).start()
 	w.await("the first save is done", func(p etcdpage.Saves) bool { return p.Newest != nil })
@@ -420,6 +424,7 @@ func TestAMemberThatStandsStillForAMomentIsSavedAndOneThatStaysSoIsGivenUp(t *te
 }
 
 func TestAnOpenSaveGoesOnWhileTheLeadershipMovesAway(t *testing.T) {
+	t.Parallel()
 	files := testetcd.NewTLS(t)
 	cluster := testetcd.StartEngineCluster(t, 3, func(_ int, cfg *testetcd.Config) { cfg.TLS = files })
 	members := make([]*etcd, len(cluster.Members))

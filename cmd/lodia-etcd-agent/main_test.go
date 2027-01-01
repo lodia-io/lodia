@@ -260,6 +260,7 @@ func TestTheMemberIsAskedWithoutTheProxyOfTheEnvironment(t *testing.T) {
 }
 
 func TestATermInTheMiddleOfASaveEndsTheAgentWith0AndLeavesNothing(t *testing.T) {
+	t.Parallel()
 	p := podOf(t, 40<<20)
 	p.store.Next("UploadPart", storetest.Fault{Rate: 1 << 20})
 	agent := start(t, p.flags...)
@@ -302,6 +303,7 @@ func TestATermBesideAStoreThatHangsEndsTheAgentWithin15Seconds(t *testing.T) {
 }
 
 func TestTheNextAgentGoesOnFromWhatAKilledOneLeft(t *testing.T) {
+	t.Parallel()
 	p := podOf(t, 1<<20)
 	kill := func(operation string, calls int) {
 		t.Helper()

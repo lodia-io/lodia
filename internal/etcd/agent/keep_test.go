@@ -76,6 +76,7 @@ func TestTheRetentionGoesPastASaveThatTheStoreKeepsAndNamesIt(t *testing.T) {
 }
 
 func TestNothingIsDeletedByAListingThatFails(t *testing.T) {
+	t.Parallel()
 	w, _ := beside(t, nil)
 	w.store.Page = 2
 	var old []string
@@ -160,6 +161,7 @@ func TestTheRetentionEndsTheUploadsThatAreOlderThanTwoHours(t *testing.T) {
 }
 
 func TestAnUploadThatALatePartBringsBackIsEndedAgain(t *testing.T) {
+	t.Parallel()
 	w, _ := beside(t, nil)
 	part := make(chan struct{})
 	w.store.Next("UploadPart", storetest.Fault{Hold: part, Bytes: 64 << 20})
@@ -187,6 +189,7 @@ func TestAnUploadThatALatePartBringsBackIsEndedAgain(t *testing.T) {
 }
 
 func TestAListingOfTheUploadsThatFailsStopsNeitherASaveNorTheRetention(t *testing.T) {
+	t.Parallel()
 	w, _ := beside(t, nil)
 	started := regexp.MustCompile("<Initiated>[^<]*</Initiated>")
 	w.store.Replace["ListMultipartUploads"] = func(body string) string { return started.ReplaceAllString(body, "") }
@@ -214,6 +217,7 @@ func TestAListingOfTheUploadsThatFailsStopsNeitherASaveNorTheRetention(t *testin
 }
 
 func TestTheUploadsOfAnAgentThatDoesNotLeadAnyMoreAreEnded(t *testing.T) {
+	t.Parallel()
 	w, etcd := beside(t, nil)
 	refused := storetest.Fault{Status: http.StatusForbidden, Code: "AccessDenied"}
 	w.store.Next("AbortMultipartUpload", refused, refused)

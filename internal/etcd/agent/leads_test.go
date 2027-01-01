@@ -110,6 +110,7 @@ func TestAMemberThatComesBackAfterLongIsSeenWithinTwoSeconds(t *testing.T) {
 }
 
 func TestARequestThatIsNotDoneIsForgottenWithTheLeadership(t *testing.T) {
+	t.Parallel()
 	w, etcd := beside(t, nil)
 	hold := make(chan struct{})
 	w.store.Next("UploadPart", storetest.Fault{}, storetest.Fault{}, storetest.Fault{Hold: hold, Status: http.StatusForbidden, Code: "AccessDenied"})
@@ -139,6 +140,7 @@ func TestARequestThatIsNotDoneIsForgottenWithTheLeadership(t *testing.T) {
 }
 
 func TestAnotherClusterUnderTheMemberBeginsAnew(t *testing.T) {
+	t.Parallel()
 	w, etcd := beside(t, nil)
 	w.start()
 	w.asked("done")

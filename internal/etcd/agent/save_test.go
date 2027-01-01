@@ -171,6 +171,7 @@ func TestASaveThatTheStoreHoldsForThirtySecondsIsGivenUpInTheStoresWords(t *test
 }
 
 func TestEtcdIsLetGoBeforeTheUploadOfAFailedSaveIsEnded(t *testing.T) {
+	t.Parallel()
 	w, etcd := beside(t, nil)
 	etcd.database = random(40 << 20)
 	hold := make(chan struct{})
@@ -184,6 +185,7 @@ func TestEtcdIsLetGoBeforeTheUploadOfAFailedSaveIsEnded(t *testing.T) {
 }
 
 func TestASaveThatLastsAnHourIsGivenUp(t *testing.T) {
+	t.Parallel()
 	w, etcd := beside(t, nil)
 	hold := make(chan struct{})
 	defer close(hold)
@@ -259,6 +261,7 @@ func TestTheGuardGoesByWhatTheQuotaHadLeftAsTheSaveBegan(t *testing.T) {
 }
 
 func TestNothingIsSavedWithoutAnAnswerOfTheQuorumAndUnderNoOtherRevision(t *testing.T) {
+	t.Parallel()
 	w, etcd := beside(t, nil)
 	etcd.quorum = status.Error(codes.Unavailable, "etcdserver: request timed out")
 	w.start()
@@ -396,6 +399,7 @@ func TestTheWordsOfAFailureStayFromTryToTry(t *testing.T) {
 }
 
 func TestASaveThatTheStoreDoesNotShowDoesNotCountUntilItDoes(t *testing.T) {
+	t.Parallel()
 	w, _ := beside(t, nil)
 	var short atomic.Bool
 	size := regexp.MustCompile("<Size>[0-9]*</Size>")
@@ -466,6 +470,7 @@ func TestASaveEndsWithTheCredentialsThatItBeganWith(t *testing.T) {
 }
 
 func TestToldToEndTheAgentLetsGoOfEtcdAtOnceAndLeavesNothing(t *testing.T) {
+	t.Parallel()
 	w, etcd := beside(t, nil)
 	etcd.database = random(40 << 20)
 	hold := make(chan struct{})
@@ -489,6 +494,7 @@ func TestToldToEndTheAgentLetsGoOfEtcdAtOnceAndLeavesNothing(t *testing.T) {
 }
 
 func TestAnUploadThatTheLastLookEndsIsNotLeft(t *testing.T) {
+	t.Parallel()
 	w, etcd := beside(t, nil)
 	etcd.database = random(40 << 20)
 	part, look := make(chan struct{}), make(chan struct{})
