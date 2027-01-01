@@ -26,6 +26,7 @@ import (
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/pki"
+	"go.lodia.io/lodia/internal/volumewatch"
 )
 
 func TestEtcdGenerationsAreKeptByCompleteness(t *testing.T) {
@@ -552,6 +553,19 @@ func TestNoCAOrKeyIsMadeForATenantThatHasHadAnEtcd(t *testing.T) {
 		if !containsCert(bundle, c) {
 			t.Errorf("the bundle holds %v, without %s", subjects(bundle), c.Subject.CommonName)
 		}
+	}
+}
+
+func TestAClusterCABundlePutBackWithoutATimeGetsOneWhileItsKeyIsLost(t *testing.T) {
+	cp, r, clock := clusterTenant(t, "cluster-bundle-back")
+	copied := secretOf(t, cp, "dev-ca-bundle").Data[lodiav1alpha1.CACertKey]
+	deleteSecrets(t, cp, "dev-cakey-cluster", "dev-ca-bundle")
+	pass(t, r, clock, cp)
+	putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-ca-bundle"}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{lodiav1alpha1.CACertKey: copied}})
+	pass(t, r, clock, cp)
+	bundle := secretOf(t, cp, "dev-ca-bundle")
+	if at := bundle.Annotations[lodiav1alpha1.RestartTimeAnnotation]; at == "" || string(bundle.Data[volumewatch.TimeFile]) != at || !bytes.Equal(bundle.Data[lodiav1alpha1.CACertKey], copied) {
+		t.Errorf("the bundle has the time %q beside %q, for which a controller manager waits", bundle.Annotations[lodiav1alpha1.RestartTimeAnnotation], bundle.Data)
 	}
 }
 

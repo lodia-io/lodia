@@ -79,9 +79,9 @@ type Seen struct {
 	// Etcd is what its engine says of its members.
 	Etcd    contract.EtcdMembers
 	Issuers Issuers
-	// TemplateTime is the newest contract.RestartTime of its Deployments, and RolledOut when its controller manager's last rolled out.
-	// They date a write and a message, so a change of one brings no run.
-	TemplateTime, RolledOut time.Time
+	// TemplateTime is the newest contract.RestartTime of its Deployments.
+	// It dates a write, so a change of it brings no run.
+	TemplateTime time.Time
 }
 
 // Memory is what the runs over one ControlPlane leave the next pass.

@@ -320,10 +320,10 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 			return err
 		}
 	}
+	if err := r.clusterBundle(ctx, t); err != nil {
+		return err
+	}
 	if t.cluster.own != nil {
-		if err := r.bundle(ctx, t, t.secret(lodiav1alpha1.CABundleSecret), t.cluster.trusted()...); err != nil {
-			return err
-		}
 		for _, l := range t.clusterLeaves() {
 			if err := r.applyClusterLeaf(ctx, t, l); err != nil {
 				return err
@@ -415,7 +415,7 @@ func (r *Part) writeClientBundle(ctx context.Context, t *tenant, stored *corev1.
 	return nil
 }
 
-// applyBundle writes the time beside the CAs, too, for an API server that waits for them.
+// applyBundle writes the time beside the CAs, too, for a component that waits for them.
 func (r *Part) applyBundle(ctx context.Context, t *tenant, name string, pem []byte, at map[string]string) {
 	content := map[string][]byte{lodiav1alpha1.CACertKey: pem, volumewatch.TimeFile: []byte(at[lodiav1alpha1.RestartTimeAnnotation])}
 	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, content, nil, at, false)
@@ -476,13 +476,22 @@ func tlsContent(c *certs.Certificate, links ...*x509.Certificate) (map[string][]
 	return map[string][]byte{lodiav1alpha1.TLSCertKey: cert, lodiav1alpha1.TLSPrivateKeyKey: key}, nil
 }
 
-func (r *Part) bundle(ctx context.Context, t *tenant, name string, bundle ...*x509.Certificate) error {
-	pem, err := certs.Bundle(bundle...)
-	if err != nil {
-		return err
+// clusterBundle leaves the certificates as they are while the CA's key is lost.
+// One that a person has put back gets its time all the same, since each new controller manager waits for it.
+func (r *Part) clusterBundle(ctx context.Context, t *tenant) error {
+	name := t.secret(lodiav1alpha1.CABundleSecret)
+	stored := t.existing[name]
+	told := data(stored, lodiav1alpha1.CACertKey)
+	pem := told
+	if t.cluster.own != nil {
+		var err error
+		if pem, err = certs.Bundle(t.cluster.trusted()...); err != nil {
+			return err
+		}
 	}
-	content := map[string][]byte{lodiav1alpha1.CACertKey: pem}
-	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, content, nil, t.restartOnChange(name, content), false)
+	if len(pem) > 0 {
+		r.applyBundle(ctx, t, name, pem, t.restartTime(stored, !bytes.Equal(told, pem)))
+	}
 	return nil
 }
 

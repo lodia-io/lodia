@@ -429,7 +429,7 @@ type rendering struct {
 	restarts     map[string]string
 	restartTimes map[string]time.Time
 	// secretTimes are the times of the Secrets themselves, also where one goes back with a copy.
-	// An API server waits until it has its bundles and keys as of their times or later.
+	// An API server waits until it has its bundles and keys as of their times or later, and a controller manager its root-ca-file.
 	secretTimes map[lodiav1alpha1.Secret]time.Time
 	defaults    map[string]lodiav1alpha1.Resources
 	// issuers begin with the one that signs.
@@ -511,13 +511,11 @@ func (r rendering) apiServer() *appsv1.Deployment {
 	gates := map[string]bool{}
 	maps.Copy(gates, settings.FeatureGates)
 	maps.Copy(gates, versions.APIServerGates)
-	// By an annotation, since a held tenant gets no other change of its pods (repairs).
-	asked := []corev1.EnvVar{{Name: volumewatch.TimesEnv, ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['" + secretTimesAnnotation + "']"}}}}
 	container := corev1.Container{
 		Name:                     apiServer,
 		Image:                    r.images.APIServer,
 		Command:                  command(apiServer, flags, map[string][]string{issuerFlag: r.issuers}, settings.ExtraArgs, gates),
-		Env:                      asked,
+		Env:                      askedTimes(),
 		Ports:                    []corev1.ContainerPort{{Name: "https", ContainerPort: kubernetesPort, Protocol: corev1.ProtocolTCP}},
 		ReadinessProbe:           readinessProbe(contract.APIServerReadyPath, intstr.FromString("https")),
 		LivenessProbe:            livenessProbe("/livez", intstr.FromString("https")),
@@ -594,7 +592,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		Image:         r.signerImage,
 		RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
 		Args:          []string{"--socket=" + signerSocket, "--keys-dir=/keys"},
-		Env:           asked,
+		Env:           askedTimes(),
 		StartupProbe: &corev1.Probe{
 			ProbeHandler:     corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/readyz", Port: intstr.FromInt32(8081)}},
 			PeriodSeconds:    1,
@@ -655,24 +653,27 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		Volumes:                       volumes,
 		TerminationGracePeriodSeconds: new(int64((shutdownDelay + requestTimeout + konnectivityGrace + 5*time.Second) / time.Second)),
 	}, "wait-etcd"))
-	d.Spec.Template.Annotations[secretTimesAnnotation] = r.askedSecrets()
+	r.asks(d, map[string]lodiav1alpha1.Secret{
+		"client-ca-file":               lodiav1alpha1.ClientCASecret,
+		"etcd-cafile":                  lodiav1alpha1.EtcdCASecret,
+		"keys-dir":                     lodiav1alpha1.ServiceAccountKeysSecret,
+		"requestheader-client-ca-file": lodiav1alpha1.FrontProxyCASecret,
+	})
 	return d
 }
 
-func (r rendering) askedSecrets() string {
+// asks has the pods of d ask for the Secret behind each flag as of its time.
+// By an annotation, since a held tenant gets no other change of its pods (repairs).
+func (r rendering) asks(d *appsv1.Deployment, byFlag map[string]lodiav1alpha1.Secret) {
 	var out []string
-	for _, b := range []struct {
-		flag   string
-		secret lodiav1alpha1.Secret
-	}{
-		{"client-ca-file", lodiav1alpha1.ClientCASecret},
-		{"etcd-cafile", lodiav1alpha1.EtcdCASecret},
-		{"keys-dir", lodiav1alpha1.ServiceAccountKeysSecret},
-		{"requestheader-client-ca-file", lodiav1alpha1.FrontProxyCASecret},
-	} {
-		out = append(out, b.flag+"="+annotated(metav1.NewTime(r.secretTimes[b.secret])))
+	for _, flag := range slices.Sorted(maps.Keys(byFlag)) {
+		out = append(out, flag+"="+annotated(metav1.NewTime(r.secretTimes[byFlag[flag]])))
 	}
-	return strings.Join(out, ",")
+	d.Spec.Template.Annotations[secretTimesAnnotation] = strings.Join(out, ",")
+}
+
+func askedTimes() []corev1.EnvVar {
+	return []corev1.EnvVar{{Name: volumewatch.TimesEnv, ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['" + secretTimesAnnotation + "']"}}}}
 }
 
 func (r rendering) gate() corev1.Container {
@@ -771,6 +772,16 @@ func (r rendering) controllerManager() *appsv1.Deployment {
 		VolumeMounts:             mounts("kubeconfig", "client-ca", "front-proxy-ca", "kubelet-signer", "ca-bundle"),
 	}
 	d := r.deployment(controllerManager, defaultReplicas(cp), corev1.PodSpec{
+		// Once for a pod is enough, since the kubelet takes back no copy that it has brought.
+		InitContainers: []corev1.Container{{
+			Name:                     "wait-secrets",
+			Image:                    r.execImage,
+			Args:                     []string{"wait-secrets", "--root-ca-file=" + flags["root-ca-file"]},
+			Env:                      askedTimes(),
+			TerminationMessagePolicy: messagePolicy("wait-secrets"),
+			Resources:                small(),
+			VolumeMounts:             mounts("ca-bundle"),
+		}},
 		Containers: []corev1.Container{container},
 		Volumes: secretVolumes(cp.Name, map[string]lodiav1alpha1.Secret{
 			"kubeconfig":     lodiav1alpha1.ControllerManagerKubeconfigSecret,
@@ -780,6 +791,7 @@ func (r rendering) controllerManager() *appsv1.Deployment {
 			"ca-bundle":      lodiav1alpha1.CABundleSecret,
 		}),
 	})
+	r.asks(d, map[string]lodiav1alpha1.Secret{"root-ca-file": lodiav1alpha1.CABundleSecret})
 	if r.held {
 		d.Spec.Replicas = new(int32(0))
 	}
@@ -835,18 +847,23 @@ func (r rendering) waitingFirst(pod corev1.PodSpec, wait ...string) corev1.PodSp
 		Image:                    r.execImage,
 		Args:                     []string{"install", waitBinary},
 		TerminationMessagePolicy: messagePolicy("install"),
-		// What it writes stays in its memory until the disk has it, beside the program that it reads: 25 MiB each.
-		Resources: corev1.ResourceRequirements{
-			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("16Mi")},
-			Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")},
-		},
-		VolumeMounts: []corev1.VolumeMount{program},
+		Resources:                small(),
+		VolumeMounts:             []corev1.VolumeMount{program},
 	}}, pod.InitContainers...)
 	program.ReadOnly = true
 	component.Command = slices.Concat([]string{waitBinary}, wait, component.Command)
 	component.VolumeMounts = append(component.VolumeMounts, program)
 	pod.Volumes = append(pod.Volumes, corev1.Volume{Name: waitVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
 	return pod
+}
+
+// small is for an init container of lodia-exec.
+// What install writes stays in its memory until the disk has it, beside the program that it reads: 25 MiB each.
+func small() corev1.ResourceRequirements {
+	return corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("16Mi")},
+		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")},
+	}
 }
 
 func (r rendering) deployment(component string, replicas int32, pod corev1.PodSpec) *appsv1.Deployment {

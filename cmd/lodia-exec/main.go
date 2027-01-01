@@ -1,7 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Command lodia-exec is several small programs in one image.
+// Command lodia-exec is several programs in one image.
 // The modes serve, addr, proxy and probe are the way of a tenant's pods to their API (docs/decisions/apiserver-proxy.md).
 // The gate waits for konnectivity's agents
 // (docs/decisions/konnectivity.md),
@@ -13,6 +13,8 @@
 // (docs/decisions/an-api-server-waits-for-etcd.md),
 // and through install and wait each start of kube-scheduler for its API server
 // (docs/decisions/component-per-deployment.md).
+// In wait-secrets kube-controller-manager awaits its bundle
+// (docs/decisions/the-cluster-ca-waits-for-no-node.md).
 package main
 
 import (
@@ -51,7 +53,7 @@ import (
 	"go.lodia.io/lodia/internal/volumewatch"
 )
 
-const usage = "usage: lodia-exec serve|addr|proxy|probe|gate|install|wait|wait-etcd|audit|discovery [flags]"
+const usage = "usage: lodia-exec serve|addr|proxy|probe|gate|install|wait|wait-etcd|wait-secrets|audit|discovery [flags]"
 
 const (
 	exitFailed = 1
@@ -110,6 +112,8 @@ func run(args []string, stderr io.Writer) int {
 		return wait(ctx, args[1:], stderr, log)
 	case "wait-etcd":
 		return waitEtcd(ctx, args[1:], log)
+	case "wait-secrets":
+		return waitSecrets(ctx, args[1:], log)
 	case "audit":
 		return audit(ctx, args[1:], stderr, log)
 	case "discovery":
@@ -268,20 +272,14 @@ func wait(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger
 }
 
 func waitEtcd(ctx context.Context, command []string, log *slog.Logger) int {
-	flags := map[string]string{}
-	for _, arg := range command {
-		name, value, _ := strings.Cut(strings.TrimPrefix(arg, "--"), "=")
-		flags[name] = value
-	}
+	flags := flagsOf(command)
 	if flags["etcd-servers"] == "" {
 		log.ErrorContext(ctx, "a command with --etcd-servers is required")
 		return exitUsage
 	}
 	return becomeWhenReady(ctx, command, "etcd", log, func(ctx context.Context) error {
-		for _, flag := range slices.Sorted(maps.Keys(flags)) {
-			if err := volumewatch.Brought(flag, filepath.Dir(flags[flag])); err != nil {
-				return err
-			}
+		if err := brought(flags); err != nil {
+			return err
 		}
 		return ask(ctx, &rest.Config{Host: flags["etcd-servers"], TLSClientConfig: rest.TLSClientConfig{
 			CAFile: flags["etcd-cafile"], CertFile: flags["etcd-certfile"], KeyFile: flags["etcd-keyfile"],
@@ -289,11 +287,45 @@ func waitEtcd(ctx context.Context, command []string, log *slog.Logger) int {
 	})
 }
 
+func waitSecrets(ctx context.Context, args []string, log *slog.Logger) int {
+	flags := flagsOf(args)
+	if !await(ctx, "the kubelet", log, func(context.Context) error { return brought(flags) }) {
+		return exitFailed
+	}
+	return 0
+}
+
+func flagsOf(args []string) map[string]string {
+	flags := map[string]string{}
+	for _, arg := range args {
+		name, value, _ := strings.Cut(strings.TrimPrefix(arg, "--"), "=")
+		flags[name] = value
+	}
+	return flags
+}
+
+func brought(flags map[string]string) error {
+	for _, flag := range slices.Sorted(maps.Keys(flags)) {
+		if err := volumewatch.Brought(flag, filepath.Dir(flags[flag])); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func becomeWhenReady(ctx context.Context, command []string, awaited string, log *slog.Logger, ask func(context.Context) error) int {
 	path, err := exec.LookPath(command[0])
 	if err != nil {
 		return finish(log, err)
 	}
+	if !await(ctx, awaited, log, ask) {
+		return 0
+	}
+	return finish(log, execute(path, command, os.Environ()))
+}
+
+// await is false where the wait was told to end.
+func await(ctx context.Context, awaited string, log *slog.Logger, ask func(context.Context) error) bool {
 	ctx = logr.NewContext(ctx, logr.FromSlogHandler(log.Handler()))
 	var causes faillog.Log
 	for {
@@ -301,11 +333,11 @@ func becomeWhenReady(ctx context.Context, command []string, awaited string, log 
 		err := ask(try)
 		cancel()
 		if ctx.Err() != nil {
-			return 0
+			return false
 		}
 		if err == nil {
 			log.InfoContext(ctx, "the wait is over", "for", awaited)
-			return finish(log, execute(path, command, os.Environ()))
+			return true
 		}
 		causes.Info(ctx, time.Now(), "waiting", err, "for", awaited)
 		time.Sleep(waitEvery)

@@ -296,8 +296,6 @@ type Rollout struct {
 	Whole bool
 	// RestartTime is the template's contract.RestartTime.
 	RestartTime time.Time
-	// ProgressTime is when the Deployment last progressed, which for one that has rolled out is the end of its rollout.
-	ProgressTime time.Time
 	// AdvertiseAddress is the API server's alone.
 	AdvertiseAddress string
 }
@@ -314,7 +312,7 @@ func (p *Parts) Rollouts(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (m
 func rolloutsOf(deployments map[string]*appsv1.Deployment) map[string]Rollout {
 	out := map[string]Rollout{}
 	for component, d := range deployments {
-		rollout := Rollout{Revision: d.Annotations[lodiav1alpha1.OperatorRevisionAnnotation], Count: rolloutCount(d), Whole: rolledOutWhole(d), RestartTime: contract.RestartTime(d.Spec.Template.Annotations), ProgressTime: progressedAt(d)}
+		rollout := Rollout{Revision: d.Annotations[lodiav1alpha1.OperatorRevisionAnnotation], Count: rolloutCount(d), Whole: rolledOutWhole(d), RestartTime: contract.RestartTime(d.Spec.Template.Annotations)}
 		if component == apiServer {
 			if addresses := flagsOf(d, advertiseFlag); len(addresses) > 0 {
 				rollout.AdvertiseAddress = addresses[0]

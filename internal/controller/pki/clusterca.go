@@ -24,8 +24,6 @@ const (
 	clusterGrace int64 = 30 * 24 * 60 * 60
 	// joinWithin is how long after its look at cluster-info a node may still be joining.
 	joinWithin = 15 * time.Minute
-	// rootCAWithin is how long after its start the controller manager may take to publish kube-root-ca.crt.
-	rootCAWithin = 2 * time.Minute
 )
 
 type clusterFacts struct {
@@ -331,11 +329,8 @@ func (t *tenant) clusterBehind() string {
 	if meta.FindStatusCondition(t.cp.Status.Conditions, lodiav1alpha1.ConditionAddonsApplied) != nil {
 		return "; AddonsApplied of ControlPlane " + t.cp.Name + " names an object that Lodia cannot write there, which may be why"
 	}
-	if restartedFor(manager, bundle) && !t.seen.RolledOut.IsZero() {
-		due := t.seen.RolledOut.Add(rootCAWithin)
-		if t.wakeAt(due); !t.now.Before(due) {
-			return "; if kube-root-ca.crt in the tenant's kube-system holds another bundle, Deployment " + t.cp.Name + "-" + lodiav1alpha1.ControllerManagerComponent + " has read an older one: delete its pods, or a webhook or a policy there refuses it, which its log names"
-		}
+	if restartedFor(manager, bundle) {
+		return "; if that takes long, a webhook or a policy of the tenant may refuse kube-root-ca.crt in kube-system, which the log of Deployment " + t.cp.Name + "-" + lodiav1alpha1.ControllerManagerComponent + " then names"
 	}
 	return t.says()
 }

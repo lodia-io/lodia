@@ -776,6 +776,41 @@ func TestWaitEtcdRunsItsCommandWithTheBundlesThatItsPodAsksForOrLaterOnes(t *tes
 	}
 }
 
+func TestWaitSecretsEndsOnceTheKubeletHasBroughtTheBundleThatItsPodAsksFor(t *testing.T) {
+	const asked = "2026-12-29T11:00:00Z"
+	t.Setenv(volumewatch.TimesEnv, "root-ca-file="+asked)
+	dir := writeDir(t, map[string][]byte{"ca.crt": anyCA(t), volumewatch.TimeFile: []byte("2026-12-29T10:59:59Z")})
+	log, ended := &syncBuffer{}, make(chan int, 1)
+	go func() { ended <- run([]string{"wait-secrets", "--root-ca-file=" + filepath.Join(dir, "ca.crt")}, log) }()
+	select {
+	case code := <-ended:
+		t.Fatalf("wait-secrets ended with %d beside an older bundle: %s", code, log.String())
+	case <-time.After(2 * time.Second):
+	}
+	if want := "the kubelet has yet to bring the --root-ca-file of 2026-12-29T11:00:00Z, and the one here is of 2026-12-29T10:59:59Z"; !strings.Contains(log.String(), want) {
+		t.Errorf("wait-secrets logs %s, want %s in it", log.String(), want)
+	}
+	bring(t, dir, asked)
+	select {
+	case code := <-ended:
+		if code != 0 {
+			t.Errorf("wait-secrets ended with %d: %s", code, log.String())
+		}
+	case <-time.After(20 * time.Second):
+		t.Errorf("wait-secrets has not ended 20s after the bundle came: %s", log.String())
+	}
+}
+
+func TestWaitSecretsThatIsToldToEndLetsNothingStart(t *testing.T) {
+	t.Setenv(volumewatch.TimesEnv, "root-ca-file=2026-12-29T11:00:00Z")
+	dir := writeDir(t, map[string][]byte{"ca.crt": anyCA(t), volumewatch.TimeFile: []byte("2026-12-29T10:59:59Z")})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if code := waitSecrets(ctx, []string{"--root-ca-file=" + filepath.Join(dir, "ca.crt")}, slog.New(slog.DiscardHandler)); code == 0 {
+		t.Error("wait-secrets ended with 0 beside an older bundle, after which the kubelet starts the controller manager")
+	}
+}
+
 func runsNothing(t *testing.T) {
 	t.Helper()
 	execute = func(path string, _, _ []string) error {
