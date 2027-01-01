@@ -82,13 +82,13 @@ func TestARequestCARotationRunsToCompleted(t *testing.T) {
 		left      = "the old request CAs have left dev-client-ca, and each kubeconfig issued before START is refused about a minute after that; the rotation ends once every API server has restarted and nothing in the tenant trusts an old CA any more; if that takes long, the conditions of ControlPlane dev say why"
 		completed = "nothing trusts the old request CAs: each kubeconfig issued before START is refused"
 	)
-	for _, grace := range []time.Duration{0, time.Hour, 25 * time.Hour} {
+	for grace, spec := range map[time.Duration][]func(*lodiav1alpha1.CredentialRotationSpec){0: {ofRequestCA}, time.Hour: {ofRequestCA}, 25 * time.Hour: {ofRequestCA, withoutGrace}} {
 		t.Run(grace.String(), func(t *testing.T) {
 			t.Parallel()
 			cp, r, clock := rotatingTenant(t, "request-rotation-whole-"+grace.String())
 			first, old := readClientCAs(t, cp), readRequestCAs(t, cp).ca
 			leaves, stamp := kubeconfigLeaves(t, cp), reductionOf(t, cp)
-			o := newRotation(t, cp, "rotate", int64(grace.Seconds()), ofRequestCA)
+			o := newRotation(t, cp, "rotate", int64(grace.Seconds()), spec...)
 			r.Client = failingApply{Client: controller, secret: "dev-cakey-kubeconfig-requests"}
 			reconcileFails(t, r, cp)
 			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != "CertificatesReady of ControlPlane dev says what is missing" {
