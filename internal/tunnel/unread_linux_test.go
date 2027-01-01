@@ -33,7 +33,11 @@ func dialWithASmallWindow(t *testing.T, addr string, cfg *tls.Config) *tls.Conn 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = raw.Close() })
-	return tls.Client(raw, cfg)
+	c := tls.Client(raw, cfg)
+	if err := errors.Join(c.SetDeadline(time.Now().Add(waitFor)), c.Handshake()); err != nil {
+		t.Fatal(err)
+	}
+	return c
 }
 
 func TestASessionEndsOnceItsClientTakesNothingForAWhile(t *testing.T) {
@@ -65,9 +69,11 @@ func TestASessionEndsOnceItsClientTakesNothingForAWhile(t *testing.T) {
 		}, false},
 		"nothing waits for it": {echo, func(t *testing.T, c *tls.Conn) {
 			t.Helper()
-			time.Sleep(4 * unread)
-			if err := roundTrip(c); err != nil {
-				t.Errorf("the client that was sent nothing is cut off: %v", err)
+			for _, quiet := range []time.Duration{0, 4 * unread} {
+				time.Sleep(quiet)
+				if err := roundTrip(c); err != nil {
+					t.Errorf("the client is cut off after %s in which it was sent nothing: %v", quiet, err)
+				}
 			}
 		}, false},
 	} {

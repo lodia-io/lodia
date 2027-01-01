@@ -10,7 +10,7 @@ Ask the cluster first:
 kubectl -n team-a describe controlplane prod-eu
 ```
 
-The message of `Ready` names the part that fails, and [Conditions](../reference/conditions.md) explains every reason.
+`Ready` names the part that fails, and [Conditions](../reference/conditions.md) explains every reason.
 Lodia's log tells what happened before:
 
 ```sh
@@ -76,7 +76,8 @@ kubectl -n envoy-gateway-system port-forward <Envoy's pod> 19001 > port-forward.
 curl -s --retry 5 --retry-connrefused localhost:19001/stats/prometheus | grep 'upstream_cx_overflow.*team-a/prod-eu-'
 ```
 
-Stop [the flood](../install/endpoints.md#gateway) or [allow more](https://gateway.envoyproxy.io/docs/tasks/traffic/circuit-breaker/); restarting the Envoy cuts off every cluster once.
+Stop [the flood](../install/endpoints.md#gateway) or [allow more](https://gateway.envoyproxy.io/docs/tasks/traffic/circuit-breaker/).
+If it goes on, restart the Envoy, which cuts off every cluster once.
 
 If the log of `tunnel` says `sessions at their cap`, raise [its memory limit](../reference/configuration.md#memory-and-cpu).
 
@@ -148,7 +149,7 @@ But nothing keeps the pods of [silent nodes](../concepts/silent-nodes.md).
 
 ## An edit does nothing
 
-The message of `Progressing` says what it waits for.
+`Progressing` says what it waits for.
 An edit of `spec` starts at once, but one of a `DatastoreClass`, apart from its credentials and region, or of the chart's values waits for each cluster's [maintenance window](../guides/upgrade-kubernetes.md#maintenance-windows).
 
 ## A look inside a pod

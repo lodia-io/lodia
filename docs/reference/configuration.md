@@ -74,7 +74,8 @@ Behind a Gateway the limit of `tunnel` also sets how many connections to its hos
 Once it has them all, the log of `tunnel` says `sessions at their cap`.
 If their clients stop reading, they fill a part of the memory of `kube-apiserver`: up to 1.2 GiB of its 8Gi with 1,600 connections, and 2.4 GiB with 3,200.
 With `tunnel`'s own, 1,600 then hold up to 1.7 GiB of what [all TCP sockets of a node share](https://github.com/torvalds/linux/blob/v6.17/Documentation/networking/ip-sysctl.rst#L606-L618).
-By default that is 9.4% of the node's memory, so raise its `net.ipv4.tcp_mem` below 32 GiB.
+By default that is 9.4% of the node's memory, and once it is full, the connections of every pod there suffer.
+On a node with less than 32 GiB for each such API server, raise `net.ipv4.tcp_mem`, which counts pages.
 
 A CPU limit is refused, since it would slow the component down for nothing.
 

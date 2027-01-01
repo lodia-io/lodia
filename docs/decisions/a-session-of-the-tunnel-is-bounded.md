@@ -33,9 +33,10 @@ Anybody who reaches the Gateway can open a session of the [tunnel](apiserver-pro
 
 - **A network's segment, announced on `serve`'s dial:** it makes the API server's socket smaller and bounds nothing, and 1.7 MiB stayed in one.
 - **`net.ipv4.tcp_notsent_lowat` in the pod:** a session left as much as without it, and Pod Security [allows it](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/pod-security-admission/policy/check_sysctls.go#L112-L115) only from Kubernetes 1.37 on.
-
 - **`TCP_USER_TIMEOUT` on the socket to the client:** it ends clients that read on.
-  The kernel notes when a window closes, and forgets it only once [all of the next segment fits](https://github.com/torvalds/linux/blob/v6.17/net/ipv4/tcp_input.c#L3424-L3446), which a slow client's Envoy never has room for.
+  The kernel notes when a window closes, and forgets it only once [all of the next segment fits](https://github.com/torvalds/linux/blob/v6.17/net/ipv4/tcp_input.c#L3424-L3446).
+  A receiver that takes little at a time may never have room for it.
+  Go's own HTTP server has [a time for each write](https://github.com/golang/go/blob/go1.27.5/src/net/http/http.go#L309-L312), too.
 
 ## Consequences
 
