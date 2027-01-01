@@ -8,6 +8,7 @@ Extension API servers, such as metrics-server, know the API server by this CA.
 No node and no kubeconfig trusts it, so nobody has to join again.
 
 Rotate it when the Secret `<cluster>-cakey-front-proxy` or `<cluster>-front-proxy-client` has leaked: whoever has one can act as any user.
+If somebody may have used it, [that is not enough](rotate-credentials.md#if-it-may-have-been-used).
 When the key is lost, [put its newest copy back](../runbooks/ca-key.md), or if there is none, add `ifLost: Replace` to the `spec`.
 
 ```yaml

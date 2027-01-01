@@ -32,8 +32,8 @@ With `--cascade=orphan` the API server refuses, confirmed or not: nothing can ta
 The machines are yours, and the cluster's pods go on running on them.
 Run `kubeadm reset` on each, or switch it off.
 
-The cluster's [`ComponentCredential`s](access.md#for-a-component) stay.
-Delete them, too, or a new cluster of the same name gives the same components access.
+The cluster's [`ComponentCredential`s](access.md#for-a-component) and [`CredentialRotation`s](rotate-credentials.md) stay.
+Delete them, too, or a new cluster of the same name gives the same components access, and an unfinished rotation [rings](../operate/alerts.md#lodiarotationstalled).
 
 ## What happens to the data
 

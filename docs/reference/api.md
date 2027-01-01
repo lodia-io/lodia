@@ -1221,5 +1221,5 @@ CredentialRotationStatus is where the rotation stands.
 | Field | Type | |
 | --- | --- | --- |
 | `conditions` | list of [Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) | conditions include Ready. |
-| `graceEndTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When the grace of the old credential ends, once its beginning is known. The old credential leaves after it, but no sooner than all that Lodia runs uses the new one. A new encryption key writes from then on, and the old one stays for reading. |
+| `graceEndTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When the grace of the old credential ends, once its beginning is known. The old credential leaves after it, but no sooner than all that Lodia runs uses the new one. For a cluster CA whose key is lost it is sooner where a certificate that nobody can renew ends before the grace. A new encryption key writes from then on, and the old one stays for reading. |
 | `completionTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When Lodia found that nothing trusts the old credential any more, but for what the message of Ready names. |

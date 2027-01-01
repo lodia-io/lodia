@@ -4,13 +4,8 @@ description: "What to rotate after a leak, a theft or a break-in in a hosted Kub
 
 # Rotate credentials
 
-Lodia renews certificates by itself, and no node notices.
-About every eight months that restarts etcd, whatever the maintenance window says.
-With konnectivity before v0.37.3, as on Kubernetes 1.35 and 1.36, the API server restarts, too.
-A single etcd takes the API with it for 20 seconds.
-
-Rotate when something has leaked.
-Age is no reason: a CA that Lodia does not renew lives for thirty years.
+Lodia renews certificates by itself.
+Rotate when something has leaked, and otherwise [once a year](rotate-yearly.md).
 If a key is lost, start with [the runbook](../runbooks/ca-key.md).
 
 | What leaked | `credential` | What happens |
@@ -28,6 +23,20 @@ If a key is lost, start with [the runbook](../runbooks/ca-key.md).
 | The credentials of the bucket | none | you [change them](../install/backups.md#change-the-credentials) |
 | All of it, as with a [copy of the keys](../operate/ca-keys.md) | all eight | every node [joins again](#everything-leaked) |
 
+## If it may have been used
+
+**No rotation undoes what a thief did** who could change the cluster or read its Secrets.
+Whatever they made stays, and so does each token that they asked for: it works for up to a year, and no object shows it.
+They can also get another credential just before theirs ends, so no rotation locks them out.
+
+Rotate, and then:
+
+- [Replace the cluster](replace.md) from a `Backup` taken before the leak.
+  Without one, make a new cluster, with workloads from source, not from the old one.
+- Replace the passwords in its Secrets, which the `Backup` brings back, and after a leak from its namespace [the credentials of the bucket](../install/backups.md#change-the-credentials), too.
+
+After a leaked kubeconfig with `View` a rotation is enough, since that reads no Secret and changes nothing.
+
 ## A leaked kubeconfig
 
 ```yaml
@@ -43,22 +52,21 @@ spec:
   gracePeriodSeconds: 0
 ```
 
-Without the 0, the kubeconfig works on for up to a day.
+Without the 0, it works on for up to a day.
 
-`requestedBy` is your name in the management cluster, as `kubectl auth whoami` prints it.
-You need `create` on `controlplanes/credentialrotation`, and `update` to change its `spec` later.
+`requestedBy` is your name in the management cluster, as `kubectl auth whoami` prints it, or [that of your Git tool](rotate-yearly.md#from-git-and-for-many-clusters).
+You need `create` on `controlplanes/credentialrotation`, and `update` to change it later.
 
-Wait for the end, which takes a few minutes:
+It takes a few minutes:
 
 ```sh
 kubectl -n team-a wait credentialrotation/prod-eu-leak-2026-12 --for=condition=Ready --timeout=1h
 ```
 
-Only then does the leaked kubeconfig stop working.
-Nothing else ends it before it expires: Lodia puts back its ClusterRoleBinding in the cluster and the Secret of its `KubeconfigRequest`.
+Only then does the kubeconfig stop working: if you delete its ClusterRoleBinding or the Secret of its `KubeconfigRequest`, Lodia puts them back.
 
-Deleting the object stops no rotation that has started.
-If something leaks in the middle, create another with the same 0: it ends the grace of the first, and starts by itself after that.
+Deleting the object stops no rotation that has started, but [no alert](../operate/alerts.md#lodiarotationcutsnodesoff) speaks of it then.
+If something leaks in the middle, create another with the same 0: it ends the grace of the first, and then starts by itself.
 
 ## A stolen machine
 
@@ -67,12 +75,13 @@ The other nodes stay as they are:
 
 1. [Remove the node](../operate/kubelet-certificates.md#remove-a-node): refuse it with the policy there, then delete its Node, and the join tokens that the machine may hold.
 2. Replace the passwords in the Secrets that its pods used.
+3. If the ServiceAccount of one of them could change the cluster, see [the section above](#if-it-may-have-been-used).
 
 ## Everything leaked
 
 Whoever can read the Secrets of a cluster's namespace has them all.
-If they may have used one, [replace the cluster](replace.md) from a `Backup` taken before that, since no rotation undoes what they did.
-Otherwise first close their way in: whoever can still read the Secrets has the new ones, too.
+If they may have used one, [replace the cluster](#if-it-may-have-been-used).
+Otherwise first close their way in, or they read the new ones, too.
 
 1. Set `spec.health.holdControllerManager: false` and delete the join tokens, as in steps 1 and 2 [for the kubelet signer](rotate-kubelet-signer.md#when-the-nodes-have-to-join-again).
 2. Create these, which cut every node, pod and person off within minutes:
@@ -119,7 +128,7 @@ Otherwise first close their way in: whoever can still read the Secrets has the n
     spec: {controlPlaneRef: {name: prod-eu}, requestedBy: alice, credential: EncryptionKey, gracePeriodSeconds: 0}
     ```
 
-3. Wait for the first two, and then a quarter of an hour, or a node has to join twice:
+3. Wait for the first two and a quarter of an hour, or a node has to join twice:
 
     ```sh
     kubectl -n team-a wait credentialrotation/prod-eu-break-in-2026-12-cluster-ca credentialrotation/prod-eu-break-in-2026-12-kubelet-signer \
@@ -148,4 +157,4 @@ Each names what does not start, what the cluster refuses, or a pod on [a lost no
 ## Afterwards
 
 [Copy the CA keys](../operate/ca-keys.md) again.
-Delete the objects that are `Completed`, and keep none in Git: one that is applied anew rotates again.
+Keep no `Completed` object, nor its manifest in Git: applied anew, it rotates again.

@@ -455,7 +455,7 @@ func (t *tenant) tunnelServingProfile() certs.Profile {
 type kubeconfig struct {
 	secret lodiav1alpha1.Secret
 	user   string
-	// embed is for a kubeconfig that no pod mounts. The others name files beside them, which client-go reloads.
+	// embed is for a kubeconfig that no pod mounts. The others name files beside them, which client-go reloads, the CA from 0.36.
 	embed bool
 }
 

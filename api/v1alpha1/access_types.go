@@ -323,6 +323,7 @@ type StoreSecretFields struct {
 // +kubebuilder:printcolumn:name="Credential",type=string,JSONPath=".spec.credential"
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].status"
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].reason"
+// +kubebuilder:printcolumn:name="Grace ends",type=string,JSONPath=".status.graceEndTime"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
 type CredentialRotation struct {
 	metav1.TypeMeta `json:",inline"`
@@ -449,6 +450,7 @@ type CredentialRotationStatus struct {
 
 	// graceEndTime is when the grace of the old credential ends, once its beginning is known.
 	// The old credential leaves after it, but no sooner than all that Lodia runs uses the new one.
+	// For a cluster CA whose key is lost it is sooner where a certificate that nobody can renew ends before the grace.
 	// A new encryption key writes from then on, and the old one stays for reading.
 	// +optional
 	GraceEndTime *metav1.Time `json:"graceEndTime,omitempty"`

@@ -923,6 +923,20 @@ lodia_controlplane_operator_revision_granted{controlplane="rolling",namespace="t
 lodia_controlplane_operator_revision_granted{controlplane="starting",namespace="tenants"} 0
 lodia_controlplane_operator_revision_granted{controlplane="upgrading",namespace="tenants"} 1
 lodia_controlplane_operator_revision_granted{controlplane="waiting",namespace="tenants"} 0
+# HELP lodia_controlplane_rotation 1 for the reason of Ready of each CredentialRotation of the ControlPlane that is not Completed.
+# TYPE lodia_controlplane_rotation gauge
+lodia_controlplane_rotation{controlplane="edge",credential="ClusterCA",credentialrotation="edge-lost",namespace="tenants",reason="Prepared"} 1
+lodia_controlplane_rotation{controlplane="edge",credential="KubeletSigner",credentialrotation="edge-week",namespace="tenants",reason="Prepared"} 1
+lodia_controlplane_rotation{controlplane="failed",credential="KubeletSigner",credentialrotation="failed-month",namespace="tenants",reason="Prepared"} 1
+lodia_controlplane_rotation{controlplane="failed",credential="KubeletSigner",credentialrotation="failed-month-named",namespace="tenants",reason="Prepared"} 1
+lodia_controlplane_rotation{controlplane="failed",credential="ServiceAccountKey",credentialrotation="failed-tokens",namespace="tenants",reason="Prepared"} 1
+lodia_controlplane_rotation{controlplane="paused",credential="KubeletSigner",credentialrotation="paused-week",namespace="tenants",reason="Paused"} 1
+lodia_controlplane_rotation{controlplane="restored",credential="KubeletSigner",credentialrotation="restored-leak",namespace="tenants",reason="Completing"} 1
+# HELP lodia_controlplane_rotation_node_cutoff_timestamp_seconds status.graceEndTime of each CredentialRotation of the ControlPlane that is Prepared, or Paused since, and then cuts off every node that has not followed it: one of ClusterCA, whose key is lost, and one of KubeletSigner whose gracePeriodSeconds is below the 30 days within which each node renews its certificate by itself.
+# TYPE lodia_controlplane_rotation_node_cutoff_timestamp_seconds gauge
+lodia_controlplane_rotation_node_cutoff_timestamp_seconds{controlplane="edge",credential="ClusterCA",credentialrotation="edge-lost",namespace="tenants"} 1.7949888e+09
+lodia_controlplane_rotation_node_cutoff_timestamp_seconds{controlplane="edge",credential="KubeletSigner",credentialrotation="edge-week",namespace="tenants"} 1.7949888e+09
+lodia_controlplane_rotation_node_cutoff_timestamp_seconds{controlplane="paused",credential="KubeletSigner",credentialrotation="paused-week",namespace="tenants"} 1.7949888e+09
 # HELP lodia_controlplane_status_observed_generation status.observedGeneration: the newest generation every readiness condition has been reported for.
 # TYPE lodia_controlplane_status_observed_generation gauge
 lodia_controlplane_status_observed_generation{controlplane="crowded",namespace="tenants"} 1

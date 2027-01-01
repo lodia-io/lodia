@@ -328,6 +328,7 @@ func TestARotationOfEtcdsCAWaitsForAnAPIServerWhoseKubeletIsLate(t *testing.T) {
 }
 
 func TestTheOldFrontProxyCALeavesWithoutAWait(t *testing.T) {
+	t.Parallel()
 	for i, linked := range []bool{true, false} {
 		t.Run(fmt.Sprintf("linked=%t", linked), func(t *testing.T) {
 			t.Parallel()
@@ -418,6 +419,7 @@ func TestARotationReplacesAnInternalCAWhateverOfItIsLost(t *testing.T) {
 }
 
 func TestAnOldCopyOfAnInternalCACountsAsLostAfterTheEnd(t *testing.T) {
+	t.Parallel()
 	for i, c := range internalPairs {
 		t.Run(c.ca, func(t *testing.T) {
 			t.Parallel()
@@ -494,6 +496,7 @@ func TestAnObjectOfAnInternalCASaysWhatHoldsItsEndUp(t *testing.T) {
 }
 
 func TestEtcdsOldCAStaysForFiveMinutesAfterTheAPIServersPairIsOfTheNewOne(t *testing.T) {
+	t.Parallel()
 	w := newInternalWorld(t, "internal-settles", 1)
 	newRotation(t, w.cp, "rotate", 0, etcdPair.of)
 	pass(t, w.r, w.clock, w.cp)
@@ -516,6 +519,7 @@ func TestEtcdsOldCAStaysForFiveMinutesAfterTheAPIServersPairIsOfTheNewOne(t *tes
 }
 
 func TestEtcdsOldCAStaysUntilTheGenerationWithoutItMayCome(t *testing.T) {
+	t.Parallel()
 	w := newInternalWorld(t, "internal-bucket-fails", 1)
 	o := newRotation(t, w.cp, "rotate", 0, etcdPair.of)
 	w.pass(0)
@@ -546,6 +550,7 @@ func TestEtcdsOldCAStaysUntilTheGenerationWithoutItMayCome(t *testing.T) {
 }
 
 func TestEtcdsOldCAStaysAwayOnceItHasLeft(t *testing.T) {
+	t.Parallel()
 	const restart = "etcd's members and the API servers restart until they use the new etcd CA alone; if that takes long, the conditions of ControlPlane dev say why"
 	for i, c := range []struct {
 		name  string
@@ -601,6 +606,7 @@ func TestEtcdsOldCAStaysAwayOnceItHasLeft(t *testing.T) {
 }
 
 func TestTheAPIServersKeepTheirPairWhileTheMembersKnowNothingOfTheNewCA(t *testing.T) {
+	t.Parallel()
 	for i, c := range []struct {
 		name  string
 		first func(t *testing.T, cp *lodiav1alpha1.ControlPlane, r *pki.Part, clock *clocktesting.FakePassiveClock)
@@ -640,6 +646,7 @@ func TestTheAPIServersKeepTheirPairWhileTheMembersKnowNothingOfTheNewCA(t *testi
 }
 
 func TestTheRotationIsNotOverWhileAMemberTrustsEtcdsOldCA(t *testing.T) {
+	t.Parallel()
 	w := newInternalWorld(t, "internal-slow-members", 3)
 	o := newRotation(t, w.cp, "rotate", 0, etcdPair.of)
 	for p := range 12 {

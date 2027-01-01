@@ -54,7 +54,7 @@ While a release waits, `cluster-info` gets the new CA alone.
 - Lodia looks into no other namespace: where the tenant refuses the new `kube-root-ca.crt`, pods go on with the old CA, and nothing says so.
 - After a leak nobody is safe before the owner has [replaced the nodes](../guides/rotate-cluster-ca.md#after-the-rotation).
 - A certificate carries four links, so the fifth rotation cuts off a node that followed none of the four before it.
-- A held controller manager keeps the old CA in the bundle, and the messages say so.
+- A held controller manager keeps the old CA in the bundle, as the messages say.
 
 ## Code
 

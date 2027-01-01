@@ -61,6 +61,7 @@ func containsCert(list []*x509.Certificate, c *x509.Certificate) bool {
 }
 
 func TestAnImmutableSecretIsWrittenOnce(t *testing.T) {
+	t.Parallel()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-etcd-foreign")
 	reconcile(t, r, cp)
@@ -128,6 +129,7 @@ func TestARenewalNotWrittenIsIssuing(t *testing.T) {
 }
 
 func TestASecretQuotaRefusingAnEtcdGenerationLetsTheRequestCARenew(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-etcd-quota")
@@ -182,6 +184,7 @@ func TestASecretQuotaRefusingAnEtcdGenerationLetsTheRequestCARenew(t *testing.T)
 }
 
 func TestAnEtcdGenerationRenewsWithoutAClientCA(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-etcd-no-client-ca")
@@ -200,6 +203,7 @@ func TestAnEtcdGenerationRenewsWithoutAClientCA(t *testing.T) {
 }
 
 func TestALostCAOrKeyOfATenantWithAnEtcdIsReportedAndTakenOnceItIsPutBack(t *testing.T) {
+	t.Parallel()
 	kubeconfigs := []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig"}
 	var generations []string
 	for _, g := range []string{"1", "2"} {
@@ -360,6 +364,7 @@ func putBack(t *testing.T, cp *lodiav1alpha1.ControlPlane, s *corev1.Secret) {
 }
 
 func TestNoCAOrKeyIsMadeForATenantThatHasHadAnEtcd(t *testing.T) {
+	t.Parallel()
 	cp, r, now, _ := promotedSigner(t, "pki-ca-lost-held", true)
 	reconcileOnce(t, r, cp)
 	copies := secretsOf(t, cp)
@@ -443,6 +448,7 @@ func TestAClusterCABundlePutBackWithoutATimeGetsOneWhileItsKeyIsLost(t *testing.
 }
 
 func TestACAOrKeyThatIsLostBeforeTheFirstEtcdIsMadeAgain(t *testing.T) {
+	t.Parallel()
 	for i, c := range []struct {
 		name  string
 		lost  []string
@@ -487,6 +493,7 @@ func TestACAOrKeyThatIsLostBeforeTheFirstEtcdIsMadeAgain(t *testing.T) {
 }
 
 func TestAnEncryptionKeyThatIsLostBeforeTheFirstEtcdOfARestoreIsTakenFromTheBackupAgain(t *testing.T) {
+	t.Parallel()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-restore-lost-first", restoring)
 	publishEndpoint(t, cp)
@@ -501,6 +508,7 @@ func TestAnEncryptionKeyThatIsLostBeforeTheFirstEtcdOfARestoreIsTakenFromTheBack
 }
 
 func TestAnEncryptionKeyThatIsLostBeforeTheFirstEtcdOfARestoreWaitsForTheBackup(t *testing.T) {
+	t.Parallel()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-restore-lost-waits", restoring)
 	publishEndpoint(t, cp)
@@ -515,6 +523,7 @@ func TestAnEncryptionKeyThatIsLostBeforeTheFirstEtcdOfARestoreWaitsForTheBackup(
 }
 
 func TestTwoOperatorsInAFirstRunLeaveOneSetOfKeys(t *testing.T) {
+	t.Parallel()
 	for i, name := range []string{"dev-cakey-cluster", "dev-cakey-etcd", "dev-sa-keys", "dev-encryption-config", "dev-etcd-ca-1"} {
 		t.Run(name, func(t *testing.T) {
 			cp := controlPlane(t, fmt.Sprintf("pki-first-two-%d", i))
@@ -542,6 +551,7 @@ func TestTwoOperatorsInAFirstRunLeaveOneSetOfKeys(t *testing.T) {
 }
 
 func TestAFirstRunThatIsStoppedNamesNoGenerationBeforeEveryCAAndKeyIsThereAndTheNextOneEndsIt(t *testing.T) {
+	t.Parallel()
 	firstRun := func(t *testing.T, namespace string, nth int) int {
 		t.Helper()
 		writes := 0

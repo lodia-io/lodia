@@ -8,6 +8,7 @@ It signs the certificate of every node.
 Whoever has it can act in the cluster as anybody.
 
 Rotate it when the Secret `<cluster>-kubelet-signer` has leaked.
+If somebody may have used it, [that is not enough](rotate-credentials.md#if-it-may-have-been-used).
 After a machine was stolen, [refuse its node alone](rotate-credentials.md#a-stolen-machine).
 If the Secret is lost, Lodia makes another by itself, unless [the runbook](../runbooks/ca-key.md#client-ca-together-with-the-kubelet-signer) sent you here.
 
@@ -60,3 +61,20 @@ Within 30 days each node renews its certificate by itself, and none notices.
 To have the old signer gone by a date, do step 1 above, and name the time until then, such as `gracePeriodSeconds: 604800` for a week.
 From `Prepared` on, reset the nodes and join them again one at a time, as in step 5.
 At `status.graceEndTime` each node that still has an old certificate is cut off.
+
+### Which nodes still have the old certificate
+
+On a node, as root, this names what signed its certificate:
+
+```sh
+openssl x509 -noout -issuer -in /var/lib/kubelet/pki/kubelet-client-current.pem
+```
+
+Once the object is `Prepared`, this is the new signer:
+
+```sh
+kubectl -n team-a get secret prod-eu-kubelet-signer -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -subject
+```
+
+Join each node that names another.
+Once none is left, lower `gracePeriodSeconds` to 1, which ends the old one at once.

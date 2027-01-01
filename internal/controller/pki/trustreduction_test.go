@@ -89,6 +89,7 @@ func storeBundle(t *testing.T, cp *lodiav1alpha1.ControlPlane, list ...*x509.Cer
 }
 
 func TestATenantsFirstSecretsAreStampedAndAPassThatChangesNothingKeepsTheirStamps(t *testing.T) {
+	t.Parallel()
 	cp, r, now, start := stampedTenant(t, "trust-first")
 	if got, want := restartTimesOf(t, cp), allRestartingAt(start); !maps.Equal(got, want) {
 		t.Errorf("a new tenant has the stamps %v, want %v", got, want)
@@ -102,6 +103,7 @@ func TestATenantsFirstSecretsAreStampedAndAPassThatChangesNothingKeepsTheirStamp
 }
 
 func TestAChangeOfWhatIsReadOnlyAtAStartMovesItsStampAlone(t *testing.T) {
+	t.Parallel()
 	broken := func(names ...string) func(*testing.T, *lodiav1alpha1.ControlPlane) {
 		return func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			for _, name := range names {
@@ -183,6 +185,7 @@ func TestACertificateLeavingTheBundleMovesItsStampUnlessNothingItSignedCounts(t 
 }
 
 func TestARenewalMovesTheStampOfKonnectivityServersCertificateAlone(t *testing.T) {
+	t.Parallel()
 	cp, r, now, start := stampedTenant(t, "trust-joining")
 	before := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)
 	now.SetTime(start.Add(41 * time.Minute))
@@ -201,6 +204,7 @@ func TestARenewalMovesTheStampOfKonnectivityServersCertificateAlone(t *testing.T
 }
 
 func TestABundleWrittenAgainOrWithoutItsStampIsStamped(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name  string
 		write func(*testing.T, *lodiav1alpha1.ControlPlane)
@@ -232,6 +236,7 @@ func TestABundleWrittenAgainOrWithoutItsStampIsStamped(t *testing.T) {
 }
 
 func TestAStampSurvivesARestartAndAFailedWriteOfTheBundle(t *testing.T) {
+	t.Parallel()
 	cp, r, now, start := stampedTenant(t, "trust-restart")
 	stored := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)
 	storeBundle(t, cp, append(stored, newCA(t, "client-ca@1", start, time.Hour))...)
@@ -259,6 +264,7 @@ func TestAStampSurvivesARestartAndAFailedWriteOfTheBundle(t *testing.T) {
 }
 
 func TestAStampMovesPastEachThatAComponentMayHaveRestartedFor(t *testing.T) {
+	t.Parallel()
 	none := func(time.Time) time.Time { return time.Time{} }
 	ahead := func(start time.Time) time.Time { return start.Add(time.Hour) }
 	for _, c := range []struct {
@@ -290,6 +296,7 @@ func TestAStampMovesPastEachThatAComponentMayHaveRestartedFor(t *testing.T) {
 }
 
 func TestTwoReductionsWithinASecondGiveTwoStamps(t *testing.T) {
+	t.Parallel()
 	cp, r, now, start := stampedTenant(t, "trust-same-second")
 	stored := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)
 	var stamps []string

@@ -46,7 +46,9 @@ Set `access` to the level you need:
 | left out, the default | only what the cluster's own RBAC gives the user `lodia:user:<username>` |
 
 `expirationSeconds` is the lifetime, from 10 minutes to 24 hours.
+After it the API server answers no request, but a watch or an exec that began before goes on.
 Deleting the request does not end the access sooner: only a [rotation](rotate-credentials.md#a-leaked-kubeconfig) with `gracePeriodSeconds: 0` does, for every such kubeconfig of the cluster.
+They then get `Unauthorized`, though their requests go on saying `Ready`: make a new request.
 
 ## Who may ask
 
@@ -115,7 +117,7 @@ kubectl -n team-a wait componentcredential/prod-eu.ccm --for=condition=Ready --t
 
 Deleting the credential deletes the ServiceAccount, and its token is refused within ten seconds, though a watch it opened goes on.
 If the token leaked, delete the credential and make it again.
-What a leaked `ClusterAdmin` token did stays: replace the cluster from a `Backup` taken before the leak.
+What a leaked `ClusterAdmin` token did [stays](rotate-credentials.md#if-it-may-have-been-used).
 
 Whoever may write a `ComponentCredential` and `get` its Secret is `cluster-admin` of the cluster.
 Grant `get` by name, and never on all Secrets of the namespace: others hold the [credentials of the bucket](../concepts/security.md).

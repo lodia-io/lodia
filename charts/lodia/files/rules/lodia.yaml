@@ -107,6 +107,28 @@ groups:
           summary: "A certificate of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} expires within 14 days."
           runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiacertificateexpiring
 
+      - alert: LodiaRotationStalled
+        expr: |
+          max without (pod, instance) (lodia_controlplane_rotation{reason=~"Preparing|Completing|PolicyNotEnforced|ControlPlaneNotFound"})
+        for: 3h
+        keep_firing_for: 4m
+        labels:
+          severity: warning
+        annotations:
+          summary: "CredentialRotation {{ $labels.namespace }}/{{ $labels.credentialrotation }} of ControlPlane {{ $labels.controlplane }} has been {{ $labels.reason }} for 3 hours."
+          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiarotationstalled
+
+      - alert: LodiaRotationCutsNodesOff
+        expr: |
+          max without (pod, instance) (lodia_controlplane_rotation_node_cutoff_timestamp_seconds) - time() < 3 * 86400
+        for: 1h
+        keep_firing_for: 4m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Within 3 days CredentialRotation {{ $labels.namespace }}/{{ $labels.credentialrotation }} cuts off every node of ControlPlane {{ $labels.controlplane }} that has not followed it."
+          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiarotationcutsnodesoff
+
       - alert: LodiaBackupNotReady
         expr: |
           max without (pod, instance, type, reason) (lodia_controlplane_condition_reason{type="BackupReady",reason=~"BackupFailed|RehearsalFailed"})

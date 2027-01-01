@@ -60,7 +60,7 @@ Then [copy the keys](../operate/ca-keys.md) again.
 ## Without a copy
 
 Lodia makes a new CA or ServiceAccount key in place of a lost one only for a [`CredentialRotation`](../guides/rotate-credentials.md) with `ifLost: Replace` in its `spec`.
-Nothing takes that back: first do what the section of your Secret says before the rotation.
+Nothing takes that back: first do what your Secret's section says before the rotation.
 Then create the object, or have one that waits say so:
 
 ```sh
@@ -73,13 +73,15 @@ These steps leave the cluster's keys in the current folder: delete them afterwar
 
 ### encryption-config and sa-keys
 
-A running API server pod has both.
+A running API server pod has both, and what two sections below need.
 Read them through a debug container, with this in `read.json`:
 
 ```json
 {"securityContext": {"runAsUser": 65532}, "volumeMounts": [
   {"name": "encryption", "mountPath": "/keys/encryption", "readOnly": true},
-  {"name": "sa-keys", "mountPath": "/keys/sa-keys", "readOnly": true}]}
+  {"name": "sa-keys", "mountPath": "/keys/sa-keys", "readOnly": true},
+  {"name": "client-ca", "mountPath": "/keys/client-ca", "readOnly": true},
+  {"name": "serving", "mountPath": "/keys/serving", "readOnly": true}]}
 ```
 
 ```sh
@@ -93,9 +95,9 @@ kubectl -n team-a exec "$pod" -c read -- sh -c 'cd /keys && tar -chf - */*' > ke
 
 To start the container again, give it another name than `read` in every line, or the command does nothing.
 
-To read another Secret, name its pods in the first line, and in `read.json` its volume alone, as `{"name": "client-ca", "mountPath": "/keys/client-ca", "readOnly": true}`.
+For a pod of `kube-controller-manager`, name that in the first line, and mount one volume alone in `read.json`: `client-ca` or `ca-bundle`.
 
-Make the Secrets of what it has read:
+Make both Secrets:
 
 ```sh
 kubectl -n team-a create secret generic prod-eu-encryption-config \
@@ -110,7 +112,7 @@ Each can hold more than one file: put back all of them, or a rotation under way 
 
 If no pod runs and there is no copy of `sa-keys`, create a `CredentialRotation` with [`credential: ServiceAccountKey`](../guides/rotate-serviceaccount-key.md) and `ifLost: Replace`.
 It makes a new key at once, and every ServiceAccount token stops working.
-So restart the kubelets, and then [the pods of step 4](../guides/rotate-serviceaccount-key.md#after-a-leak), such as an older Calico's.
+So restart the kubelets, and then [the pods of step 4](../guides/rotate-serviceaccount-key.md#after-a-leak).
 Otherwise pods get new ones within an hour, those made for longer within a day.
 Lodia replaces those of [components](../guides/access.md#for-a-component), and others must be asked for again.
 
@@ -124,13 +126,8 @@ The nodes stay.
 If the management cluster was lost, make no new CA: restore [its etcd](../operate/ca-keys.md#the-management-cluster-itself).
 
 A rotation replaces the CA, and gives you up to 30 days to replace every node and kubeconfig.
-If `CertificatesReady` says that it cuts them off at once, first read what the message names [from a running pod](#encryption-config-and-sa-keys):
-
-| Secret | Pods of | Volume | Files |
-|---|---|---|---|
-| `prod-eu-apiserver-serving` | `kube-apiserver` | `serving` | `tls.crt`, `tls.key` |
-| `prod-eu-ca-bundle` | `kube-controller-manager` | `ca-bundle` | `ca.crt` |
-
+If `CertificatesReady` says that it cuts them off at once, first read what the message names [from a running pod](#encryption-config-and-sa-keys).
+For `prod-eu-ca-bundle` that is one of `kube-controller-manager`.
 Put it back:
 
 ```sh
@@ -152,7 +149,7 @@ Then [rotate the CA](../guides/rotate-cluster-ca.md#when-the-key-is-lost).
 Rotate [etcd's CA](../guides/rotate-etcd-ca.md) or [the front proxy's](../guides/rotate-front-proxy-ca.md) with `ifLost: Replace`.
 No data is lost, and the nodes stay.
 
-If certificates of etcd are gone as well, its members may then [refuse each other](../operate/troubleshooting.md#etcds-members-refuse-each-other) until you delete them.
+If certificates of etcd are gone as well, three members may then [refuse each other](../operate/troubleshooting.md#etcds-members-refuse-each-other) until you delete them.
 
 ### cakey-kubeconfig-requests
 
@@ -161,8 +158,11 @@ Only a [rotation](../guides/rotate-credentials.md#a-leaked-kubeconfig) ends exis
 
 ### client-ca, together with the kubelet signer
 
-Each running pod of `kube-apiserver` has it as the volume `client-ca`, and so has one of `kube-controller-manager`.
-Read it [as above](#encryption-config-and-sa-keys), and put it back:
+One that is lost alone costs nothing: Lodia writes `client-ca` again from the keys, or makes a new signer.
+If both are, your copy of `kubelet-signer` brings both back.
+
+Without one, read `client-ca` [from a running pod](#encryption-config-and-sa-keys) of `kube-apiserver` or `kube-controller-manager`.
+Put it back, and no node notices:
 
 ```sh
 kubectl -n team-a create secret generic prod-eu-client-ca \
@@ -173,7 +173,7 @@ put prod-eu-client-ca.yaml
 Lodia then makes a missing kubelet signer itself.
 A missing `cakey-client` you rotate now, as above.
 
-Only if none of these pods runs, [cut every node off](../guides/rotate-kubelet-signer.md#when-the-nodes-have-to-join-again) with a new kubelet signer.
+Only if none of these pods runs, [every node has to join again](../guides/rotate-kubelet-signer.md#when-the-nodes-have-to-join-again).
 
 ## When the operator is down
 

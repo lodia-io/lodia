@@ -38,12 +38,13 @@ The minutes are the whole job's.
 | `e2e-restore` | `nightly-restore`, 22 | `TestOneMemberRestoredThroughDeltas` | A lone etcd member that loses its volume comes back from its snapshots, and the tenant shows nothing that was lost. When a delta is missing from the bucket, `BackupReady` turns `False`, and `True` again after a `Backup`. |
 | `e2e-restore` | `nightly-full-etcd`, 15 | `TestAFullEtcdTakesWritesAgain` | `Ready` names a full etcd, and Lodia frees and saves it after a deletion. |
 | `e2e-last-release` | `nightly-last-release`, 15 | `TestUpgradeFromTheLastRelease` | A highly available tenant of the last release moves to the tested one, stays `Ready` and loses no request. |
-| `e2e-rotation` | `nightly-rotation`, 105 | `TestCARotations` | Rotating any key or CA keeps nodes `Ready`, joins and, etcd's CA aside, requests. What the old ones signed or opened ends, [the runbook's](../../docs/runbooks/ca-key.md#when-the-operator-is-down) kubeconfig too. Only rejoined nodes outlive the kubelet signer. |
+| `e2e-rotation` | `nightly-rotation`, 56 | `TestCARotations` | Rotating any key or CA keeps nodes `Ready`, joins and, etcd's CA aside, requests. What the old ones signed or opened ends, [the runbook's](../../docs/runbooks/ca-key.md#when-the-operator-is-down) kubeconfig too. Only rejoined nodes outlive the kubelet signer. |
+| `e2e-rotation` | `nightly-rotation`, 43 and 40 | `TestKeysLostUnderTwoNodes`, `TestTheManagementClusterFromYesterday` | The pages' commands bring back lost keys, also after the management cluster's restore. |
+| `e2e-every-rotation` | `nightly-rotation`, 41 | `TestEveryRotationAtOnce` | Behind a Gateway, eight rotations at once lose no request. |
 
 A step's name says what it proves: `grep 'Assess(' test/e2e/gate_test.go` lists the first test's.
 
 No run proves the network policies on another engine than kind's kindnet.
-`make chart` checks the ServiceMonitor, and `TestTheQueueForASlot` that a fleet's longest wait ends first.
 
 ## Run one yourself
 
@@ -125,7 +126,7 @@ Half of them take a new connection each, and half share one.
 
 For now:
 
-- **G2 and `nightly-last-release`: each loop may lose one request on each kind of connection when etcd's leader goes.**
+- **G2, `nightly-last-release` and `TestEveryRotationAtOnce`: each loop may lose one request on each kind of connection when a member of etcd goes.**
   It is answered 500, since etcd ends calls without a status when it stops ([`loops.go`](loops.go)).
   This ends once etcd-druid gives etcd's gRPC a listener of its own ([`todo.md`](../../todo.md#etcd-druid-and-etcd-backup-restore)).
 - **`nightly-ha`: `Ready` may drop while high availability is taken away.**
@@ -138,7 +139,7 @@ For good:
 - **Every loop: an answer may come on the second try**, after a `Retry-After`: Lodia promises [no more](../../docs/decisions/konnectivity.md#consequences).
 - **G2 and `nightly-last-release`: `Ready` may be away for five seconds**, the time between two of Lodia's probes.
 - **G2: the loop that writes into etcd may lose requests for ten seconds when the leader goes**, until the members have another.
-  Every other loop reads, or sends a patch that changes nothing.
+  Every other loop changes nothing.
 - **The gateway gate: requests may fail while `apiserver-proxy` is replaced**, since the old proxy takes its open connections along.
 - **`TestPublicDiscoveryOnKind`: a call may get no answer.**
   Only a refused token fails the test.
@@ -156,7 +157,7 @@ For good:
 - **`forward` makes a port-forward for each connection**, since client-go ends one, with all that goes through it, at [the first error](https://github.com/kubernetes/client-go/blob/v0.37.1/tools/portforward/portforward.go#L543-L551).
 - **A tenant behind the Gateway is dialed by address, with its hostname as the TLS server name.**
   Nothing on a runner resolves `lodia.test`, and `exec` and `port-forward` [ignore](https://github.com/kubernetes/client-go/blob/v0.37.1/transport/spdy/spdy.go#L39-L54) a configured `Dial`.
-- **Envoy and the S3 store come from `mirror.gcr.io`:** Docker Hub [counts pulls by address](https://docs.docker.com/docker-hub/usage/pulls/), and runners share theirs.
+- **Envoy, the S3 store and `busybox` come from `mirror.gcr.io`:** Docker Hub [counts pulls by address](https://docs.docker.com/docker-hub/usage/pulls/), and runners share theirs.
 - **G4 gives Envoy's Service `externalTrafficPolicy: Cluster`.**
   The Gateway has the control plane node's address, and [with more nodes](https://github.com/kubernetes-sigs/kind/blob/v0.33.0/pkg/cluster/internal/create/actions/kubeadminit/init.go#L124-L126) a taint keeps Envoy off it.
   With Envoy Gateway's default, [`Local`](https://github.com/envoyproxy/gateway/blob/v1.9.3/api/v1alpha1/shared_types.go#L376-L381), nothing would answer there.
@@ -166,7 +167,6 @@ For good:
 - **`nightly-restore` updates a Deployment a hundred times before it deletes the volume.**
   So the API server has seen revisions that the restored etcd gives out again, and misses what comes at them until it restarts.
   That has to be Lodia's doing: when it restarts by itself, the test gives up.
-- **The missing delta is the nightly's:** a rehearsal tries a broken set for ten minutes before it gives up.
 - **`TestSnapshotCompaction` takes no `Backup`, and the daily snapshot comes 12 hours later:** either would race with the compaction.
 - **`TestPublicDiscoveryOnKind` makes a connection for each call**, so that every replica meets tokens that another one signed.
 - **hydrophone runs with `--disable-progress-status`:** its report [ends the run](https://github.com/kubernetes-sigs/hydrophone/blob/v0.8.0/pkg/conformance/client/logs.go#L218-L221) when the log has no number of tests yet.
