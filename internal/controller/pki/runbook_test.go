@@ -55,19 +55,21 @@ func pageBlocks(t *testing.T, cp *lodiav1alpha1.ControlPlane, page, heading, lan
 	return blocks
 }
 
-func shellFolder(t *testing.T) (dir string, run func(script string)) {
+func shellFolder(t *testing.T) (dir string, run func(script string) string) {
 	t.Helper()
 	dir = t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "kubeconfig"), kubeconfig, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return dir, func(script string) {
+	return dir, func(script string) string {
 		t.Helper()
 		shell := exec.CommandContext(t.Context(), "bash", "-c", "set -euo pipefail\n"+script)
 		shell.Dir, shell.Env = dir, append(os.Environ(), "KUBECONFIG="+filepath.Join(dir, "kubeconfig"), "PATH="+os.Getenv("KUBEBUILDER_ASSETS")+":"+os.Getenv("PATH"))
-		if out, err := shell.CombinedOutput(); err != nil {
+		out, err := shell.CombinedOutput()
+		if err != nil {
 			t.Fatalf("the page's commands stopped: %v\n%s", err, out)
 		}
+		return string(out)
 	}
 }
 
@@ -251,6 +253,7 @@ func TestTheManifestForABreakInReplacesEveryCredentialInOneGo(t *testing.T) {
 	before, keys := secretsOf(t, w.cp), encryptionRotation{&keyRotation{cp: w.cp}}
 	signed, encrypted := keys.keyRotation.keys(t).signing, keys.keys(t)[0]
 	manifest := pageBlock(t, w.cp, "guides/rotate-credentials.md", "Everything leaked", "yaml")
+	commands := pageBlocks(t, w.cp, "guides/rotate-credentials.md", "Everything leaked", "sh")
 	_, run := shellFolder(t)
 	run("kubectl create -f - <<'EOF'\n" + strings.ReplaceAll(manifest, "requestedBy: alice", "requestedBy: "+requesterName(t)) + "EOF\n")
 
@@ -265,6 +268,9 @@ func TestTheManifestForABreakInReplacesEveryCredentialInOneGo(t *testing.T) {
 		}
 		var said []string
 		for _, o := range list.Items {
+			if !strings.HasPrefix(o.Name, w.cp.Name+"-") {
+				t.Errorf("the name %s does not say of which cluster it is", o.Name)
+			}
 			if o.Status.CompletionTime == nil {
 				said = append(said, string(o.Spec.Credential)+": "+meta.FindStatusCondition(o.Status.Conditions, lodiav1alpha1.ConditionReady).Message)
 			}
@@ -284,6 +290,10 @@ func TestTheManifestForABreakInReplacesEveryCredentialInOneGo(t *testing.T) {
 		}
 	}
 	w.expectRefused()
+	run(strings.NewReplacer("--timeout=2h", "--timeout=1s", "sleep 900", "true").Replace(commands[0]))
+	if table := run(commands[1]); strings.Count(table, " Completed ") != 8 || !strings.Contains(table, "if its key leaked, replace them") {
+		t.Errorf("at the end the page's command says\n%s", table)
+	}
 
 	after := secretsOf(t, w.cp)
 	for _, name := range []string{"dev-cakey-cluster", "dev-cakey-client", "dev-cakey-etcd", "dev-cakey-front-proxy", "dev-cakey-kubeconfig-requests", "dev-kubelet-signer"} {

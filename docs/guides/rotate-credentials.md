@@ -72,7 +72,7 @@ The other nodes stay as they are:
 
 Whoever can read the Secrets of a cluster's namespace has them all.
 If they may have used one, [replace the cluster](replace.md) from a `Backup` taken before that, since no rotation undoes what they did.
-Otherwise:
+Otherwise first close their way in: whoever can still read the Secrets has the new ones, too.
 
 1. Set `spec.health.holdControllerManager: false` and delete the join tokens, as in steps 1 and 2 [for the kubelet signer](rotate-kubelet-signer.md#when-the-nodes-have-to-join-again).
 2. Create these, which cut every node, pod and person off within minutes:
@@ -80,54 +80,60 @@ Otherwise:
     ```yaml
     apiVersion: lodia.io/v1alpha1
     kind: CredentialRotation
-    metadata: {name: break-in-cluster-ca, namespace: team-a}
+    metadata: {name: prod-eu-break-in-2026-12-cluster-ca, namespace: team-a}
     spec: {controlPlaneRef: {name: prod-eu}, requestedBy: alice, credential: ClusterCA}
     ---
     apiVersion: lodia.io/v1alpha1
     kind: CredentialRotation
-    metadata: {name: break-in-kubelet-signer, namespace: team-a}
+    metadata: {name: prod-eu-break-in-2026-12-kubelet-signer, namespace: team-a}
     spec: {controlPlaneRef: {name: prod-eu}, requestedBy: alice, credential: KubeletSigner, gracePeriodSeconds: 0}
     ---
     apiVersion: lodia.io/v1alpha1
     kind: CredentialRotation
-    metadata: {name: break-in-client-ca, namespace: team-a}
+    metadata: {name: prod-eu-break-in-2026-12-client-ca, namespace: team-a}
     spec: {controlPlaneRef: {name: prod-eu}, requestedBy: alice, credential: ClientCA}
     ---
     apiVersion: lodia.io/v1alpha1
     kind: CredentialRotation
-    metadata: {name: break-in-etcd-ca, namespace: team-a}
+    metadata: {name: prod-eu-break-in-2026-12-etcd-ca, namespace: team-a}
     spec: {controlPlaneRef: {name: prod-eu}, requestedBy: alice, credential: EtcdCA}
     ---
     apiVersion: lodia.io/v1alpha1
     kind: CredentialRotation
-    metadata: {name: break-in-front-proxy-ca, namespace: team-a}
+    metadata: {name: prod-eu-break-in-2026-12-front-proxy-ca, namespace: team-a}
     spec: {controlPlaneRef: {name: prod-eu}, requestedBy: alice, credential: FrontProxyCA}
     ---
     apiVersion: lodia.io/v1alpha1
     kind: CredentialRotation
-    metadata: {name: break-in-request-ca, namespace: team-a}
+    metadata: {name: prod-eu-break-in-2026-12-request-ca, namespace: team-a}
     spec: {controlPlaneRef: {name: prod-eu}, requestedBy: alice, credential: KubeconfigRequestCA, gracePeriodSeconds: 0}
     ---
     apiVersion: lodia.io/v1alpha1
     kind: CredentialRotation
-    metadata: {name: break-in-serviceaccount-key, namespace: team-a}
+    metadata: {name: prod-eu-break-in-2026-12-serviceaccount-key, namespace: team-a}
     spec: {controlPlaneRef: {name: prod-eu}, requestedBy: alice, credential: ServiceAccountKey, gracePeriodSeconds: 0}
     ---
     apiVersion: lodia.io/v1alpha1
     kind: CredentialRotation
-    metadata: {name: break-in-encryption-key, namespace: team-a}
+    metadata: {name: prod-eu-break-in-2026-12-encryption-key, namespace: team-a}
     spec: {controlPlaneRef: {name: prod-eu}, requestedBy: alice, credential: EncryptionKey, gracePeriodSeconds: 0}
     ```
 
 3. Wait for the first two, and then a quarter of an hour, or a node has to join twice:
 
     ```sh
-    kubectl -n team-a wait credentialrotation/break-in-cluster-ca credentialrotation/break-in-kubelet-signer \
+    kubectl -n team-a wait credentialrotation/prod-eu-break-in-2026-12-cluster-ca credentialrotation/prod-eu-break-in-2026-12-kubelet-signer \
       --for=condition=Ready --timeout=2h && sleep 900
     ```
 
 4. With a new kubeconfig, have every node join, as in steps 4 to 6 there.
 5. [Change the credentials of the bucket](../install/backups.md#change-the-credentials), and replace the passwords in the cluster's Secrets: the old encryption key opens the old snapshots.
+6. See that all eight are `Completed`, and do what each message asks:
+
+    ```sh
+    kubectl -n team-a get credentialrotations \
+      -o custom-columns='NAME:.metadata.name,REASON:.status.conditions[0].reason,MESSAGE:.status.conditions[0].message'
+    ```
 
 ## If a rotation does not end
 
