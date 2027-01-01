@@ -131,7 +131,7 @@ spec:
   initContainers:
   - command:
     - etcdctl
-    - --endpoints=https://dev-etcd-client.team-a.svc:2379
+    - --endpoints=https://dev-etcd-client:2379
     - --cacert=/etc/lodia/etcd-ca/ca.crt
     - --cert=/etc/lodia/etcd-client/tls.crt
     - --key=/etc/lodia/etcd-client/tls.key

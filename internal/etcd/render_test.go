@@ -288,7 +288,7 @@ func TestThreeMembersAreSpreadOverNodesAndOverZonesWhereTheLossOfOneIsToBeSurviv
 }
 
 func TestTheAPIServersDialTheServiceOfTheSingleMember(t *testing.T) {
-	if got, want := etcd.Servers(controlPlane(1)), "https://dev-etcd-client.team-a.svc:2379"; got != want {
+	if got, want := etcd.Servers(controlPlane(1)), "https://dev-etcd-client:2379"; got != want {
 		t.Errorf("--etcd-servers is %s, want %s", got, want)
 	}
 }
