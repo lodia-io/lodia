@@ -109,12 +109,15 @@ func why(err error) string {
 func waits(r *reading, records etcd.Records) string {
 	pod, claim, set := "Pod "+r.podName(), "PersistentVolumeClaim "+r.claimName(), "StatefulSet "+r.set.Name
 	cluster, formed, start := r.cluster(), records.Formed, records.Seeding
+	expected := cluster != nil && (formed != nil && formed.Cluster == *cluster || formed == nil && r.madeBy(start, *cluster) != "")
 	switch {
 	case r.pod == nil:
 		return fmt.Sprintf("%s has no %s yet", set, pod)
 	case r.claimEnds():
 		return fmt.Sprintf("%s is marked for deletion, and its data goes with %s: save the data before the pod ends", claim, pod)
-	case cluster != nil && formed != nil && formed.Cluster == *cluster:
+	case expected && r.unnoted():
+		return fmt.Sprintf("%s is not ready until its helper has written its note: %s", pod, apistatus.Line(r.page.Failed))
+	case expected && formed != nil:
 		if r.wanted > 1 {
 			return fmt.Sprintf("%s is to have %d members, and this version of Lodia runs one", set, r.wanted)
 		}
@@ -123,6 +126,10 @@ func waits(r *reading, records etcd.Records) string {
 		return fmt.Sprintf("%s serves the etcd cluster %s, and the one on record is %s: put the data of that one back on %s", pod, cluster, formed.Cluster, claim)
 	case cluster != nil && r.answer.NotListed != nil:
 		return fmt.Sprintf("the etcd cluster %s goes on record once %s lists its members: %s", cluster, pod, why(r.answer.NotListed))
+	case expected && r.page == nil:
+		return fmt.Sprintf("%s begins a new etcd cluster, which goes on record once its page answers: %s", pod, why(r.unpaged))
+	case expected:
+		return pod + " begins a new etcd cluster"
 	case cluster != nil:
 		return fmt.Sprintf("%s serves the etcd cluster %s, which the start on record does not make: look where the data on %s comes from", pod, cluster, claim)
 	// @todo: a person deletes the pod until etcd-io/etcd#22525 is in the etcd that runs (todo.md).

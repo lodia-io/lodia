@@ -68,6 +68,28 @@ func (r *reading) reckoned(word string) etcdpage.ID {
 	return etcdpage.Word{ID: word}.Cluster(string(r.cp.UID), etcd.PeerURL(r.cp.Namespace, r.cp.Name, r.podName()))
 }
 
+// madeBy is the word of the start that makes the cluster, and empty where none does.
+func (r *reading) madeBy(start *etcd.Seeding, cluster etcdpage.ID) string {
+	if start == nil {
+		return ""
+	}
+	i := slices.IndexFunc(start.Words, func(word string) bool { return r.reckoned(word) == cluster })
+	if i < 0 {
+		return ""
+	}
+	return start.Words[i]
+}
+
+// noted says that the member's notes hold the word of the cluster, since its page names the cluster only then.
+func (r *reading) noted(cluster etcdpage.ID) bool {
+	return r.says(etcdpage.StateRuns) && r.page.Cluster != nil && *r.page.Cluster == cluster
+}
+
+// unnoted says that the helper could not write a note, beside an etcd that runs.
+func (r *reading) unnoted() bool {
+	return r.says(etcdpage.StateRuns) && r.page.Cluster == nil && r.page.Failed != ""
+}
+
 // tried says that the member has tried the word, with the cluster that would go on record.
 func (r *reading) tried(word string) bool {
 	return r.says(etcdpage.StateTried) && r.page.Word == word && r.page.Tried != nil && r.page.Tried.Cluster == r.reckoned(word)
@@ -175,12 +197,13 @@ func offRecord(r *reading, cluster etcdpage.ID) change {
 	case r.answer.NotListed != nil:
 		return change{}
 	case start != nil:
-		made := slices.IndexFunc(start.Words, func(word string) bool { return r.reckoned(word) == cluster })
-		if made < 0 {
+		word := r.madeBy(start, cluster)
+		// On a volume that is emptied before the notes hold the word, the word would begin the cluster again.
+		if word == "" || !r.noted(cluster) {
 			return change{}
 		}
 		from = start.From
-		records.Says = &etcd.Says{Started: &etcd.Started{Cluster: cluster, From: start.From, Member: start.Member, Word: start.Words[made]}}
+		records.Says = &etcd.Says{Started: &etcd.Started{Cluster: cluster, From: start.From, Member: start.Member, Word: word}}
 		records.Seeding = nil
 	case records.Formed != nil:
 		return change{}

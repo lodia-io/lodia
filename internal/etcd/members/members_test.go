@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -533,7 +534,7 @@ func TestAVolumeEmptiedAfterGoGetsOneMoreWord(t *testing.T) {
 		t.Run(under, func(t *testing.T) {
 			t.Parallel()
 			n := newTenant(t)
-			n.until("the pod is told to go", func() bool { word := n.word(); return word != nil && word.Go })
+			n.untilToldToGo()
 			first := n.records().Seeding.Words
 			n.untilRuns()
 			n.kubelet.Crash(n.pod().UID)
@@ -555,6 +556,107 @@ func TestAVolumeEmptiedAfterGoGetsOneMoreWord(t *testing.T) {
 	}
 }
 
+func (n *tenant) untilToldToGo() {
+	n.t.Helper()
+	n.until("the pod is told to go", func() bool { word := n.word(); return word != nil && word.Go })
+}
+
+func (n *tenant) holdsBackTheNote() (letsIt func()) {
+	n.t.Helper()
+	inTheWay := filepath.Join(filepath.Dir(n.kubelet.Volume(n.claim())), string(n.pod().UID), "own", "member.json.new")
+	if err := os.Mkdir(inTheWay, 0o700); err != nil {
+		n.t.Fatal(err)
+	}
+	return func() {
+		if err := os.RemoveAll(inTheWay); err != nil {
+			n.t.Fatal(err)
+		}
+	}
+}
+
+const unwritten = "Pod dev-etcd-0 is not ready until its helper has written its note: open "
+
+func TestAClusterWhoseHelperCannotWriteItsNoteDoesNotGoOnRecord(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.untilToldToGo()
+	letsIt := n.holdsBackTheNote()
+	n.until("the note is waited for", func() bool { return strings.HasPrefix(n.waits(), unwritten) })
+	n.after(time.Hour)
+	n.passes(5)
+	if formed := n.records().Formed; formed != nil {
+		t.Errorf("the cluster %s is on record, and its helper has no note of the word", formed.Cluster)
+	}
+	letsIt()
+	n.bears()
+}
+
+func TestAMemberThatServesAndCannotWriteItsNoteSaysSo(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.bears()
+	n.kubelet.NoImage = n.in.EtcdImage
+	n.replace()
+	n.run()
+	letsIt := n.holdsBackTheNote()
+	n.kubelet.NoImage = ""
+	n.until("the note is waited for", func() bool { return n.serves() && strings.HasPrefix(n.waits(), unwritten) })
+	letsIt()
+	n.until("nothing is waited for", func() bool { return n.waits() == "" })
+}
+
+func TestAClusterGoesOnRecordOnlyOnceAnEmptiedVolumeWouldNotBeginItAgain(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.untilToldToGo()
+	letsIt, answered := n.holdsBackTheNote(), 0
+	n.until("the cluster is on record", func() bool {
+		if answer, err := n.members.Etcd.Ask(t.Context(), "dev", n.set(), n.pod()); err == nil && answer.NotRead == nil {
+			answered++
+		}
+		if answered == 5 {
+			letsIt()
+		}
+		return n.records().Formed != nil
+	})
+	n.kubelet.Crash(n.pod().UID)
+	n.wipe()
+	letsIt()
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		n.run()
+		page, err := n.members.Etcd.Page(t.Context(), n.pod())
+		switch {
+		case err != nil:
+		case page.State == "NoData":
+			return
+		case page.State == "Runs":
+			t.Fatalf("the cluster %s is on record and its volume was emptied, and an etcd runs there again", n.records().Formed.Cluster)
+		}
+	}
+	t.Error("after half a minute the helper says neither NoData nor Runs")
+}
+
+func TestAClusterGoesOnRecordOnceThePageAnswers(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.untilToldToGo()
+	n.members.Etcd.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if strings.HasSuffix(address, ":2381") {
+			return nil, &net.OpError{Op: "dial", Net: network, Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+		}
+		return n.kubelet.Dial(ctx, network, address)
+	}
+	n.until("the page is waited for", func() bool {
+		return strings.HasPrefix(n.waits(), "Pod dev-etcd-0 begins a new etcd cluster, which goes on record once its page answers: ")
+	})
+	n.passes(3)
+	if formed := n.records().Formed; formed != nil {
+		t.Errorf("the cluster %s is on record, and its page has not named it", formed.Cluster)
+	}
+	n.members.Etcd.Dial = n.kubelet.Dial
+	n.bears()
+}
+
 func (n *tenant) untilRuns() {
 	n.t.Helper()
 	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
@@ -571,7 +673,7 @@ func (n *tenant) untilRuns() {
 func TestAPodReplacedAfterGoBringsTheFirstWordsCluster(t *testing.T) {
 	t.Parallel()
 	n := newTenant(t)
-	n.until("the pod is told to go", func() bool { word := n.word(); return word != nil && word.Go })
+	n.untilToldToGo()
 	first := n.records().Seeding.Words
 	n.untilRuns()
 	n.kubelet.NoImage = n.in.EtcdImage

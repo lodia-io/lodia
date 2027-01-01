@@ -97,9 +97,16 @@ func page(state etcdpage.State, word string) func(*reading) {
 func answers(cluster etcdpage.ID) func(*reading) {
 	return func(r *reading) {
 		page(etcdpage.StateRuns, "")(r)
+		r.page.Cluster = &cluster
 		r.answer, r.unasked = &etcd.Answer{Cluster: cluster, Member: voter, Version: "3.7.5", Voters: []etcd.Voter{{Name: "dev-etcd-0", ID: voter}}}, nil
 	}
 }
+
+func noPage(r *reading) { r.page, r.unpaged = nil, errors.New("connection refused") }
+
+func unnamed(r *reading) { r.page.Cluster = nil }
+
+func unnoted(r *reading) { r.page.Cluster, r.page.Failed = nil, "no space left on device" }
 
 func forItselfAlone(r *reading) { r.answer.NotRead = errors.New("timed out") }
 
@@ -183,6 +190,7 @@ func TestEachRowMakesItsChangeAndThenTheNext(t *testing.T) {
 
 		{"the cluster of the start answers", member(start("this pod", first), answers(makes(first)), word(etcdpage.Word{ID: first, Go: true})), memory{}, forms("empty", first, makes(first), makes(first)), takeOff},
 		{"the cluster of an earlier word of the start answers", member(start("", first, second), answers(makes(first))), memory{}, forms("empty", first, makes(first), makes(first)), none},
+		{"the cluster of the start answers beside a word that does not hold", member(start("", first), answers(makes(first)), func(r *reading) { r.page.Failed = "the volume holds data" }), memory{}, forms("empty", first, makes(first), makes(first)), none},
 		{"a cluster answers and nothing is on record", member(noBirth, answers(other)), memory{}, forms("found", "", other, other), none},
 		{"a cluster answers and only the first one is on record", member(born, answers(other)), memory{}, forms("found", "", other, makes(first)), none},
 		{"another cluster than the one on record answers", member(formed, answers(makes(first))), memory{}, none, none},
@@ -280,6 +288,10 @@ func TestNothingIsChangedWithoutItsGrounds(t *testing.T) {
 
 		{"a cluster whose members are not listed", member(noBirth, answers(other), unlisted), 0},
 		{"the cluster of the start, whose members are not listed", member(start("this pod", first), answers(makes(first)), unlisted), 0},
+		{"the cluster of the start, which the page does not name yet", member(start("this pod", first), answers(makes(first)), unnamed), time.Hour},
+		{"the cluster of the start, whose note cannot be written", member(start("this pod", first), answers(makes(first)), unnoted), time.Hour},
+		{"the cluster of the start, whose page does not answer", member(start("this pod", first), answers(makes(first)), noPage), time.Hour},
+		{"the cluster of the start, which the page named before its etcd ran", member(start("this pod", first), answers(makes(first)), func(r *reading) { r.page.State = etcdpage.StateFailed }), time.Hour},
 		{"the cluster of the start answers for itself alone", member(start("this pod", first), answers(makes(first)), forItselfAlone), 0},
 	} {
 		if got := choose(c.read, since(c.after).of(c.read), now); got.do != nothing {
