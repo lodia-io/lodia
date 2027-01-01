@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/rest"
 	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -43,12 +44,14 @@ import (
 
 var (
 	env    *testenv.Env
+	role   *rest.Config
 	helper string
 )
 
 func TestMain(m *testing.M) {
 	testenv.SkipUnlessAvailable("the tests of the etcd members' controller")
 	env = testenv.Start(testenv.Options{Scheme: testenv.Scheme()})
+	role = env.AsController(members.Name)
 	dir, err := os.MkdirTemp("", "lodia-etcd-")
 	if err != nil {
 		env.Fatal("make a directory for lodia-etcd", err)

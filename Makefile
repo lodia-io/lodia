@@ -78,13 +78,14 @@ cd $(1)/charts && $(SHA256) --check --strict $(DRUID_SUM) || { echo "the etcd-dr
 endef
 
 .PHONY: generate
-generate: ## regenerate deepcopy functions, CRDs and docs/reference/api.md from api/, the chart's copies of the CRDs and of the admission policies in api/policies, and the ClusterRole of each package under internal/controller from its RBAC markers
+generate: ## regenerate deepcopy functions, CRDs and docs/reference/api.md from api/, the chart's copies of the CRDs and of the admission policies in api/policies, and the ClusterRole of each package under internal/controller, and of the members' controller, from its RBAC markers
 	go tool controller-gen object:headerFile=hack/boilerplate.go.txt paths="./api/...;./internal/envoygateway/..."
 	go tool controller-gen crd paths=./api/... output:crd:artifacts:config=api/crds
 	rm -f $(CHART)/files/crds/*.yaml && cp api/crds/*.yaml $(CHART)/files/crds/
 	rm -f $(CHART)/files/policies/*.yaml && cp api/policies/*.yaml $(CHART)/files/policies/
 	rm -f $(CHART)/files/rbac/*.yaml
 	for c in $(CONTROLLER_PACKAGES); do go tool controller-gen rbac:roleName=lodia-$$c,fileName=$$c.yaml paths=./internal/controller/$$c output:rbac:artifacts:config=$(CHART)/files/rbac || exit 1; done
+	go tool controller-gen rbac:roleName=lodia-datastore-members,fileName=datastore-members.yaml paths=./internal/etcd/members output:rbac:artifacts:config=$(CHART)/files/rbac
 	$(CRD_REF_DOCS) --log-level=ERROR --source-path=api/v1alpha1 --config=hack/apidocs/config.yaml --templates-dir=hack/apidocs/templates --renderer=markdown --output-path=docs/reference/api.md
 
 .PHONY: lint

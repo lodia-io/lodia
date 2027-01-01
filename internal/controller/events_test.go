@@ -29,7 +29,10 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-const apiServersRepair = "ipallocator-repair-controller"
+const (
+	apiServersRepair = "ipallocator-repair-controller"
+	recordsNothing   = "lodia-datastore-members"
+)
 
 var recorders = map[string]string{
 	"lodia.io/backup":              "Backup",
@@ -49,6 +52,9 @@ func TestEachControllerRecordsItsTransitionsOnceUnderItsName(t *testing.T) {
 	for _, role := range generatedRoles(t) {
 		user := role.Name
 		bind(t, k8s, role, user)
+		if user == recordsNothing {
+			continue
+		}
 		for _, verb := range []string{"create", "patch"} {
 			allowed(t, k8s, user, ns.Name, verb)
 		}
@@ -145,7 +151,7 @@ func TestEachControllerRecordsItsTransitionsOnceUnderItsName(t *testing.T) {
 func generatedRoles(t *testing.T) []*rbacv1.ClusterRole {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join("..", "..", "charts", "lodia", "files", "rbac", "*.yaml"))
-	if err != nil || len(files) != 6 {
+	if err != nil || len(files) != 7 {
 		t.Fatalf("the generated ClusterRoles are %v: %v", files, err)
 	}
 	var roles []*rbacv1.ClusterRole
