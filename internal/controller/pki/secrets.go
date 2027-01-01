@@ -253,10 +253,6 @@ func data(s *corev1.Secret, key string) []byte {
 	return s.Data[key]
 }
 
-func isImmutable(s *corev1.Secret) bool {
-	return s.Immutable != nil && *s.Immutable
-}
-
 func (t *tenant) current(c, ca *certs.Certificate, p certs.Profile) bool {
 	return signedBy(c.Cert, ca.Cert) && !t.now.Before(c.Cert.NotBefore) && certs.Matches(c.Cert, p) && t.now.Before(certs.RenewalTime(c.Cert))
 }
@@ -576,13 +572,9 @@ func (r *Part) backupKeys(ctx context.Context, t *tenant) error {
 	if err := client.IgnoreNotFound(r.Reader.Get(ctx, client.ObjectKey{Namespace: t.cp.Namespace, Name: keys}, s)); err != nil {
 		return fmt.Errorf("read Secret %s: %w", keys, err)
 	}
-	if !metav1.IsControlledBy(s, backup) || !isImmutable(s) {
-		t.waitingForBackup = fmt.Sprintf("Secret %s, the keys of Backup %s, does not exist or is not that Backup's; create the ControlPlane again from another Backup", keys, name)
-		return nil
-	}
 	providers, ok := encryptionkeys.Read(s.Data[lodiav1alpha1.EncryptionConfigKey])
-	if !ok {
-		t.restoreFailed = fmt.Sprintf("Secret %s, the keys of Backup %s, cannot be read, and nothing writes them again; create the ControlPlane again from another Backup", keys, name)
+	if !ok || !metav1.IsControlledBy(s, backup) {
+		t.waitingForBackup = fmt.Sprintf("Secret %s, the keys of Backup %s, does not exist or is not that Backup's; create the ControlPlane again from another Backup", keys, name)
 		return nil
 	}
 	t.backupProviders, t.backupUID = providers, backup.UID

@@ -44,6 +44,6 @@ Decided 2026-12-06.
 ## Code
 
 - `internal/controller/workloads/documents.go` — what is written, and when.
-- `internal/discovery` — the documents, and which of them may be served, for the builder and the server alike.
+- `internal/discovery` — the documents, and which of them may be served.
 - `internal/discoveryserver`, `charts/lodia/templates/discovery.yaml` — the server and the policy.
   `TestTheDiscoveryWritePolicyLeavesTheDocumentsToTheOperator` and `TestADocumentCreatedWithinTheGraceIsNeverServed` hold them.

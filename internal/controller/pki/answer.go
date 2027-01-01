@@ -49,10 +49,8 @@ type Answer struct {
 	RestartTimes map[lodiav1alpha1.Secret]time.Time
 	// Unusable are the names of the Secrets that no pod can start on.
 	Unusable []string
-	// ServiceAccountKeys are the public ones, and KeysUnloaded says why there are none.
-	// It is empty, too, while no Secret holds any.
+	// ServiceAccountKeys are the public ones, and none while their Secret is lost or another owner's.
 	ServiceAccountKeys []sakeys.Key
-	KeysUnloaded       string
 
 	notAfter *metav1.Time
 	// blocked says that another owner has a Secret of the part's: the run has written none, and certificatesNotAfter stays as on record.
@@ -221,7 +219,11 @@ func (t *tenant) answer(certificates metav1.Condition) *Answer {
 		}
 	}
 	out.Unusable = t.unusable()
-	out.ServiceAccountKeys, out.KeysUnloaded = t.serviceAccountKeys()
+	if keys := t.existing[t.secret(lodiav1alpha1.ServiceAccountKeysSecret)]; keys != nil {
+		if set, err := sakeys.Load(keys.Data); err == nil {
+			out.ServiceAccountKeys = set.Keys
+		}
+	}
 	return out
 }
 
@@ -245,20 +247,4 @@ func (t *tenant) unusable() []string {
 		out = append(out, t.secret(lodiav1alpha1.APIServerEtcdClientSecret))
 	}
 	return out
-}
-
-func (t *tenant) serviceAccountKeys() ([]sakeys.Key, string) {
-	name := t.secret(lodiav1alpha1.ServiceAccountKeysSecret)
-	if _, held := t.foreign[name]; held {
-		return nil, "Secret " + name + " is not this ControlPlane's, as CertificatesReady says"
-	}
-	s := t.existing[name]
-	if s == nil {
-		return nil, ""
-	}
-	set, err := sakeys.Load(s.Data)
-	if err != nil {
-		return nil, fmt.Sprintf("Secret %s does not load: %v", name, err)
-	}
-	return set.Keys, ""
 }

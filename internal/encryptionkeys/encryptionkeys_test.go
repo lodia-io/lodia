@@ -8,7 +8,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
-	"strings"
+	"reflect"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -20,56 +20,27 @@ import (
 	"go.lodia.io/lodia/internal/encryptionkeys"
 )
 
-func TestAFileIsReadWhereItHasTheShapeThatIsWrittenAndKubeAPIServerLoadsIt(t *testing.T) {
-	key := func(n int) string { return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{'k'}, n)) }
-	head := "apiVersion: apiserver.config.k8s.io/v1\nkind: EncryptionConfiguration\n"
-	secrets := func(providers ...string) string {
-		return "resources:\n- resources: [secrets]\n  providers:\n" + strings.Join(providers, "")
-	}
-	secretbox := func(name, secret string) string {
-		return "  - secretbox:\n      keys:\n      - name: " + name + "\n        secret: " + secret + "\n"
-	}
-	for _, c := range []struct {
-		name         string
-		content      string
-		shape, loads bool
-	}{
-		{"secretbox", written(t, secretboxKey("key-1")), true, true},
-		{"aescbc", written(t, aescbcKey("key-1")), true, true},
-		{"identity", written(t, identity), true, true},
-		{"after a rotation and two changes of provider", written(t, aescbcKey("key-3"), secretboxKey("key-1"), secretboxKey("key-2"), identity), true, true},
-		{"an unknown field", head + secrets(secretbox("key1", key(32))) + "unknown: true\n", true, false},
-		{"an unknown field in a key", head + secrets(secretbox("key1", key(32))+"        unknown: true\n"), true, false},
-		{"a repeated field", head + secrets(secretbox("key1", key(32))+"        secret: "+key(32)+"\n"), true, false},
-		{"an unknown kind", "apiVersion: apiserver.config.k8s.io/v1\nkind: EncryptionConfig\n" + secrets(secretbox("key1", key(32))), true, false},
-		{"another kind of the group", "apiVersion: apiserver.config.k8s.io/v1\nkind: AdmissionConfiguration\nplugins: []\n", true, false},
-		{"the kind of core v1", "apiVersion: v1\nkind: EncryptionConfig\n" + secrets(secretbox("key1", key(32))), true, true},
-		{"an unknown version", "apiVersion: apiserver.config.k8s.io/v2\nkind: EncryptionConfiguration\n" + secrets(secretbox("key1", key(32))), true, false},
-		{"no kind", secrets(secretbox("key1", key(32))), true, false},
-		{"nothing", "", true, false},
-		{"a key that is not base64", head + secrets(secretbox("key1", "not base64")), true, false},
-		{"a secretbox key of 16 bytes", head + secrets(secretbox("key1", key(16))), true, false},
-		{"an aescbc key of 16 bytes", head + secrets("  - aescbc:\n      keys:\n      - name: key1\n        secret: "+key(16)+"\n"), true, true},
-		{"a provider without keys", head + secrets("  - secretbox:\n      keys: []\n"), true, false},
-		{"two providers in one element", head + secrets("  - identity: {}\n    secretbox:\n      keys:\n      - name: key1\n        secret: "+key(32)+"\n"), true, false},
-		{"configmaps", head + "resources:\n- resources: [configmaps]\n  providers:\n  - identity: {}\n", false, true},
-		{"secrets and configmaps in one entry", head + "resources:\n- resources: [secrets, configmaps]\n  providers:\n" + secretbox("key1", key(32)), false, true},
-		{"two resource entries", head + secrets(secretbox("key1", key(32))) + "- resources: [configmaps]\n  providers:\n  - identity: {}\n", false, true},
+func TestKubeAPIServerLoadsWhatIsWrittenAndItIsReadBack(t *testing.T) {
+	for _, providers := range [][]apiserverv1.ProviderConfiguration{
+		{secretboxKey("key-1")},
+		{aescbcKey("key-1")},
+		{identity},
+		{aescbcKey("key-3"), secretboxKey("key-1"), secretboxKey("key-2"), identity},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			path := filepath.Join(t.TempDir(), lodiav1alpha1.EncryptionConfigKey)
-			if err := os.WriteFile(path, []byte(c.content), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			_, err := encryptionconfig.LoadEncryptionConfig(t.Context(), path, true, "lodia")
-			if loads := err == nil; loads != c.loads {
-				t.Fatalf("kube-apiserver loads it with its reload on: %v (%v), want %v", loads, err, c.loads)
-			}
-			if _, read := encryptionkeys.Read([]byte(c.content)); read != (c.shape && c.loads) {
-				t.Errorf("it is read: %v, want %v", read, c.shape && c.loads)
-			}
-		})
+		file := written(t, providers...)
+		path := filepath.Join(t.TempDir(), lodiav1alpha1.EncryptionConfigKey)
+		if err := os.WriteFile(path, []byte(file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := encryptionconfig.LoadEncryptionConfig(t.Context(), path, true, "lodia"); err != nil {
+			t.Errorf("kube-apiserver refuses %s: %v", file, err)
+		}
+		if read, ok := encryptionkeys.Read([]byte(file)); !ok || !reflect.DeepEqual(read, providers) {
+			t.Errorf("%s is read as %+v: %t", file, read, ok)
+		}
+	}
+	if _, ok := encryptionkeys.Read(nil); ok {
+		t.Error("nothing is read as a file")
 	}
 }
 

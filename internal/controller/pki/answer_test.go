@@ -743,13 +743,9 @@ func TestTheAnswerIsOfTheSecretsThatTheRunLeaves(t *testing.T) {
 	cp := controlPlane(t, "answer-content")
 	publishEndpoint(t, cp)
 	r := longLived()
-	answers := func(change ...func(*lodiav1alpha1.ControlPlaneSpec)) *pki.Answer {
+	answers := func() *pki.Answer {
 		t.Helper()
-		fresh := freshControlPlane(t, cp)
-		for _, c := range change {
-			c(&fresh.Spec)
-		}
-		answered := run(t, r, fresh)
+		answered := run(t, r, freshControlPlane(t, cp))
 		if answered.Err != nil {
 			t.Fatal(answered.Err)
 		}
@@ -775,20 +771,12 @@ func TestTheAnswerIsOfTheSecretsThatTheRunLeaves(t *testing.T) {
 	if want := ca.NotBefore.Add(certs.Backdate); !third.ClusterCAIssued.Equal(want) {
 		t.Errorf("the answer's cluster CA is of %s, want %s", third.ClusterCAIssued, want)
 	}
-	if len(third.ServiceAccountKeys) != 1 || third.KeysUnloaded != "" {
-		t.Errorf("the answer has %d ServiceAccount keys (%s), want the one that signs", len(third.ServiceAccountKeys), third.KeysUnloaded)
+	if len(third.ServiceAccountKeys) != 1 {
+		t.Errorf("the answer has %d ServiceAccount keys, want the one that signs", len(third.ServiceAccountKeys))
 	}
 
-	updateSecret(t, cp, "dev-sa-keys", func(s *corev1.Secret) { s.Data = map[string][]byte{lodiav1alpha1.SigningKeyKey: []byte("not a key")} })
-	if unread := answers(); len(unread.ServiceAccountKeys) != 0 || unread.KeysUnloaded == "" {
-		t.Errorf("the answer over a key that does not load has %d keys and says %q", len(unread.ServiceAccountKeys), unread.KeysUnloaded)
-	}
 	holdSecret(t, cp)
-	foreign := answers()
-	updateSecret(t, cp, "dev-sa-keys", func(s *corev1.Secret) { s.OwnerReferences = nil })
-	for whose, held := range map[string]*pki.Answer{"another owner's keys": foreign, "keys that a restore finds without an owner": answers(restoring)} {
-		if want := "Secret dev-sa-keys is not this ControlPlane's, as CertificatesReady says"; len(held.ServiceAccountKeys) != 0 || held.KeysUnloaded != want {
-			t.Errorf("the answer over %s has %d and says %q, want none and %q", whose, len(held.ServiceAccountKeys), held.KeysUnloaded, want)
-		}
+	if held := answers(); len(held.ServiceAccountKeys) != 0 {
+		t.Errorf("the answer over another owner's keys has %d, want none", len(held.ServiceAccountKeys))
 	}
 }

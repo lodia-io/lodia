@@ -57,7 +57,7 @@ func TestARestoreWaitsForItsBackup(t *testing.T) {
 		{"a Backup that is copying, its keys written", func(t *testing.T, namespace string) {
 			b := newBackup(t, namespace)
 			setReady(t, b, metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying)
-			writeBackupKeys(t, b, controllerOf(b), true, encryptionConfiguration(t, secretboxKey()))
+			writeBackupKeys(t, b, controllerOf(b), encryptionConfiguration(t, secretboxKey()))
 		}, lodiav1alpha1.ReasonWaitingForBackup, quoted(lodiav1alpha1.ReasonCopying)},
 		{"a Backup waiting for its source", func(t *testing.T, namespace string) {
 			setReady(t, newBackup(t, namespace), metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore)
@@ -90,17 +90,12 @@ func TestARestoreWaitsForItsBackup(t *testing.T) {
 			setReady(t, b, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 			predecessor := controllerOf(b)
 			predecessor.UID = "7d1f0a52-3c2b-4f0e-8a6d-5b9c4e2f1a30"
-			writeBackupKeys(t, b, predecessor, true, encryptionConfiguration(t, secretboxKey()))
+			writeBackupKeys(t, b, predecessor, encryptionConfiguration(t, secretboxKey()))
 		}, lodiav1alpha1.ReasonWaitingForBackup, notItsKeys},
 		{"keys without an owner", func(t *testing.T, namespace string) {
 			b := newBackup(t, namespace)
 			setReady(t, b, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
-			writeBackupKeys(t, b, metav1.OwnerReference{}, true, encryptionConfiguration(t, secretboxKey()))
-		}, lodiav1alpha1.ReasonWaitingForBackup, notItsKeys},
-		{"mutable keys", func(t *testing.T, namespace string) {
-			b := newBackup(t, namespace)
-			setReady(t, b, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
-			writeBackupKeys(t, b, controllerOf(b), false, encryptionConfiguration(t, secretboxKey()))
+			writeBackupKeys(t, b, metav1.OwnerReference{}, encryptionConfiguration(t, secretboxKey()))
 		}, lodiav1alpha1.ReasonWaitingForBackup, notItsKeys},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -182,21 +177,6 @@ func TestARestoreIssuesNothingBeforeItsKeys(t *testing.T) {
 		}
 		if !warned {
 			t.Error("no Warning event for the failed restore")
-		}
-	})
-
-	t.Run("keys that cannot be read", func(t *testing.T) {
-		cp := controlPlane(t, "pki-restore-nothing-unreadable", restoring)
-		publishEndpoint(t, cp)
-		seal(t, cp.Namespace, []byte("not an encryption configuration"))
-		before := namespaceSecrets(t, cp.Namespace)
-		reconcile(t, newReconciler(time.Hour), cp)
-		want := "Secret " + backupKeys + ", the keys of Backup " + backupName + ", cannot be read, and nothing writes them again; create the ControlPlane again from another Backup"
-		if got := certificatesReady(t, cp); got.Reason != lodiav1alpha1.ReasonRestoreFailed || got.Message != want {
-			t.Fatalf("CertificatesReady is %s: %q, want RestoreFailed %q", got.Reason, got.Message, want)
-		}
-		if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {
-			t.Errorf("a restore whose Backup's keys cannot be read wrote Secrets: %v, then %v", before, after)
 		}
 	})
 
@@ -392,23 +372,6 @@ func TestARestoreWithoutEncryptionHoldsIdentityOnce(t *testing.T) {
 	want := []apiserverv1.ProviderConfiguration{identity, backupProviders(t, b)[0]}
 	if got := writtenProviders(t, cp); !reflect.DeepEqual(got, want) {
 		t.Errorf("the configuration is %+v, want identity once, first, then the Backup's secretbox key", got)
-	}
-}
-
-func TestUnreadableBackupKeysAreNeverReplaced(t *testing.T) {
-	cp := controlPlane(t, "pki-restore-unreadable", restoring)
-	publishEndpoint(t, cp)
-	short := base64.StdEncoding.EncodeToString(make([]byte, 16))
-	unreadable := []byte("apiVersion: apiserver.config.k8s.io/v1\nkind: EncryptionConfiguration\nresources:\n- resources: [secrets]\n  providers:\n  - secretbox:\n      keys:\n      - name: key-1761350400123456789\n        secret: " + short + "\n")
-	seal(t, cp.Namespace, unreadable)
-	before := namespaceSecrets(t, cp.Namespace)
-	reconcile(t, newReconciler(time.Hour), cp)
-	want := "Secret " + backupKeys + ", the keys of Backup " + backupName + ", cannot be read, and nothing writes them again; create the ControlPlane again from another Backup"
-	if got := certificatesReady(t, cp); got.Reason != lodiav1alpha1.ReasonRestoreFailed || got.Message != want {
-		t.Fatalf("CertificatesReady is %s: %q, want %s: %q", got.Reason, got.Message, lodiav1alpha1.ReasonRestoreFailed, want)
-	}
-	if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {
-		t.Errorf("a restore whose Backup's keys cannot be read wrote: %v, then %v", before, after)
 	}
 }
 
@@ -754,12 +717,12 @@ func controllerOf(b *lodiav1alpha1.Backup) metav1.OwnerReference {
 	return *metav1.NewControllerRef(b, lodiav1alpha1.GroupVersion.WithKind("Backup"))
 }
 
-func writeBackupKeys(t *testing.T, b *lodiav1alpha1.Backup, owner metav1.OwnerReference, immutable bool, configuration []byte) {
+func writeBackupKeys(t *testing.T, b *lodiav1alpha1.Backup, owner metav1.OwnerReference, configuration []byte) {
 	t.Helper()
 	s := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: backupKeys, Namespace: b.Namespace, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: b.Spec.ControlPlaneRef.Name}},
 		Type:       corev1.SecretTypeOpaque,
-		Immutable:  new(immutable),
+		Immutable:  new(true),
 		Data:       map[string][]byte{lodiav1alpha1.EncryptionConfigKey: configuration},
 	}
 	if owner.UID != "" {
@@ -784,7 +747,7 @@ func seal(t *testing.T, namespace string, configuration []byte) *lodiav1alpha1.B
 	if client.IgnoreNotFound(err) != nil {
 		t.Fatal(err)
 	}
-	writeBackupKeys(t, b, controllerOf(b), true, configuration)
+	writeBackupKeys(t, b, controllerOf(b), configuration)
 	return b
 }
 

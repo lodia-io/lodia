@@ -210,7 +210,7 @@ func TestARestoreGoesOnWhenItsBackupCompletes(t *testing.T) {
 	if secrets := secretsOf(t, cp); len(secrets) != 0 {
 		t.Fatalf("a restore wrote %v before its Backup completed", slices.Sorted(maps.Keys(secrets)))
 	}
-	writeBackupKeys(t, b, controllerOf(b), true, encryptionConfiguration(t, secretboxKey()))
+	writeBackupKeys(t, b, controllerOf(b), encryptionConfiguration(t, secretboxKey()))
 	setReady(t, b, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 	waitForCertificates(t, cp, lodiav1alpha1.ReasonIssued)
 	if secretsOf(t, cp)["dev-etcd-ca-1"] == nil {

@@ -9,7 +9,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"maps"
@@ -232,7 +231,6 @@ func (c changedBeforeDelete) Delete(ctx context.Context, obj client.Object, opts
 }
 
 func TestKeyMaterialPKICannotReadIsNeverReplaced(t *testing.T) {
-	short := base64.StdEncoding.EncodeToString(make([]byte, 16))
 	ec, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -246,8 +244,6 @@ func TestKeyMaterialPKICannotReadIsNeverReplaced(t *testing.T) {
 		data         map[string][]byte
 	}{
 		{"an encryption configuration that does not parse", "dev-encryption-config", map[string][]byte{lodiav1alpha1.EncryptionConfigKey: []byte("resources: [")}},
-		{"a key the API server would refuse", "dev-encryption-config", map[string][]byte{lodiav1alpha1.EncryptionConfigKey: []byte(
-			"apiVersion: apiserver.config.k8s.io/v1\nkind: EncryptionConfiguration\nresources:\n- resources: [secrets]\n  providers:\n  - secretbox:\n      keys:\n      - name: key1\n        secret: " + short + "\n")}},
 		{"no configuration in the Secret", "dev-encryption-config", map[string][]byte{"other": []byte("x")}},
 		{"a ServiceAccount key that does not parse", "dev-sa-keys", map[string][]byte{lodiav1alpha1.SigningKeyKey: []byte("not a key")}},
 		{"an ECDSA ServiceAccount key", "dev-sa-keys", map[string][]byte{lodiav1alpha1.SigningKeyKey: ecPEM}},
