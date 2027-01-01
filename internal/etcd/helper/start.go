@@ -56,10 +56,14 @@ func (h *Helper) readWord() error {
 
 // judge says whether the word holds on a volume with the data of cluster, or why it does not.
 // Neither is so where there is no word, or one that has been obeyed.
+// But an obeyed word for an empty volume fails beside data whose own word is in no note: on an emptied volume that one would begin its cluster again.
 func (h *Helper) judge(words []string, cluster *etcdpage.ID) (holds bool, failed error) {
 	word := h.seen.word
+	unnoted := word != nil && word.From == etcdpage.FromEmpty && cluster != nil && !slices.ContainsFunc(words, func(id string) bool {
+		return etcdpage.Word{ID: id}.Cluster(h.cfg.ControlPlane, h.peer) == *cluster
+	})
 	switch {
-	case h.seen.id != "" && slices.Contains(words, h.seen.id):
+	case h.seen.id != "" && slices.Contains(words, h.seen.id) && !unnoted:
 		return false, nil
 	case h.seen.wrong != nil:
 		return false, h.seen.wrong

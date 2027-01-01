@@ -328,6 +328,13 @@ func (m *member) noted(dir string, want ...string) {
 	}
 }
 
+func (m *member) notes(dir string, words ...string) {
+	m.t.Helper()
+	if err := (note{ControlPlane: m.cfg.ControlPlane, Member: "cp-etcd-0", Words: words}).keep(dir); err != nil {
+		m.t.Fatal(err)
+	}
+}
+
 func (m *member) remove(names ...string) {
 	m.t.Helper()
 	for _, name := range names {
