@@ -17,11 +17,17 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-type Location = lodiav1alpha1.SnapshotLocation
+// Location is a prefix in a bucket of a store.
+type Location struct {
+	// Provider is the store's kind, as a DatastoreClass names it.
+	Provider string
+	// Endpoint is empty for the provider's own.
+	Endpoint string
+	Bucket   string
+	Prefix   string
+}
 
 // Credentials are the data of the store's credentials Secret.
 type Credentials map[string][]byte
