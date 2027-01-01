@@ -66,6 +66,30 @@ To put them back, see [A CA key is lost](../runbooks/ca-key.md) and [The encrypt
 Back up the etcd of the management cluster as well, with a snapshot and not with a tool that creates objects anew.
 Lodia knows its objects by their UIDs, and after a restore with new ones it accepts neither the old volumes nor the `Backup`s.
 
-After a restore [put back](../runbooks/ca-key.md#put-a-secret-back) your newest copy of `kubelet-signer`.
-Otherwise the nodes whose certificates a later one has signed stay cut off.
-Before Lodia starts there, delete each `CredentialRotation` that has been `Completed` since the snapshot: it would rotate again.
+After a restore every cluster has the keys of that snapshot, and nothing says so.
+Each key that you have rotated since is back, also for a thief, and the machines that joined meanwhile are cut off.
+So bring your newest copies back:
+
+1. Stop the daily copy, or it writes over them.
+2. Stop Lodia as soon as the API answers.
+   The clusters run on without it:
+
+    ```sh
+    kubectl -n lodia-system scale deployment/lodia --replicas=0
+    ```
+
+3. Delete each `CredentialRotation` that has been `Completed` since the snapshot, or it rotates again.
+4. Put the newest copies back, with `uid` and `put` from [the runbook](../runbooks/ca-key.md#put-a-secret-back):
+
+    ```sh
+    for s in encryption-config sa-keys cakey-cluster cakey-client cakey-front-proxy cakey-etcd \
+      cakey-kubeconfig-requests kubelet-signer; do
+      if [ -f "$uid/prod-eu-$s.yaml" ]; then put "$uid/prod-eu-$s.yaml"; fi
+    done
+    ```
+
+5. Start Lodia, and the daily copy once `CertificatesReady` is true:
+
+    ```sh
+    kubectl -n lodia-system scale deployment/lodia --replicas=2
+    ```

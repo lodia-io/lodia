@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -34,15 +35,24 @@ func pageCommands(t *testing.T, cp *lodiav1alpha1.ControlPlane, page, heading st
 
 func pageBlock(t *testing.T, cp *lodiav1alpha1.ControlPlane, page, heading, language string) string {
 	t.Helper()
+	return pageBlocks(t, cp, page, heading, language)[0]
+}
+
+func pageBlocks(t *testing.T, cp *lodiav1alpha1.ControlPlane, page, heading, language string) []string {
+	t.Helper()
 	content, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", page))
 	if err != nil {
 		t.Fatal(err)
 	}
-	block := regexp.MustCompile("(?s)\n## " + regexp.QuoteMeta(heading) + "\n.*?\n( *)```" + language + "(\n.*?\n) *```\n").FindSubmatch(content)
-	if block == nil {
+	section := regexp.MustCompile("(?s)\n###? " + regexp.QuoteMeta(heading) + "\n(.*?)(?:\n## |$)").Find(content)
+	var blocks []string
+	for _, b := range regexp.MustCompile("(?s)\n( *)```"+language+"(\n.*?\n) *```\n").FindAllSubmatch(section, -1) {
+		blocks = append(blocks, strings.NewReplacer("team-a", cp.Namespace, "prod-eu", cp.Name).Replace(strings.ReplaceAll(string(b[2]), "\n"+string(b[1]), "\n")))
+	}
+	if len(blocks) == 0 {
 		t.Fatalf("docs/%s has no block of %s under %q", page, language, heading)
 	}
-	return strings.NewReplacer("team-a", cp.Namespace, "prod-eu", cp.Name).Replace(strings.ReplaceAll(string(block[2]), "\n"+string(block[1]), "\n"))
+	return blocks
 }
 
 func shellFolder(t *testing.T) (dir string, run func(script string)) {
@@ -194,13 +204,10 @@ func TestTheRunbookPutsACopyInPlaceOfWhatIsThere(t *testing.T) {
 	}
 }
 
-func TestTheManifestForABreakInReplacesEveryCredentialInOneGo(t *testing.T) {
-	w := newInternalWorld(t, "break-in", 1)
-	enforceRotations(t)
-	before, keys := secretsOf(t, w.cp), encryptionRotation{&keyRotation{cp: w.cp}}
-	signed, encrypted := keys.keyRotation.keys(t).signing, keys.keys(t)[0]
+func (w *internalWorld) rotatesEverything(run func(script string)) {
+	t := w.t
+	t.Helper()
 	manifest := pageBlock(t, w.cp, "guides/rotate-credentials.md", "Everything leaked", "yaml")
-	_, run := shellFolder(t)
 	run("kubectl create -f - <<'EOF'\n" + strings.ReplaceAll(manifest, "requestedBy: alice", "requestedBy: "+requesterName(t)) + "EOF\n")
 
 	open := func() []string {
@@ -223,7 +230,7 @@ func TestTheManifestForABreakInReplacesEveryCredentialInOneGo(t *testing.T) {
 	for p := 0; ; p++ {
 		w.pass(p)
 		reportClusterCATaken(t, w.cp)
-		keys.finds(t, rewritten)
+		encryptionRotation{&keyRotation{cp: w.cp}}.finds(t, rewritten)
 		said := open()
 		if len(said) == 0 {
 			break
@@ -232,16 +239,40 @@ func TestTheManifestForABreakInReplacesEveryCredentialInOneGo(t *testing.T) {
 			t.Fatalf("after %d runs these are not over:\n%s", p, strings.Join(said, "\n"))
 		}
 	}
-	w.expectRefused()
+}
 
+func TestTheManifestForABreakInReplacesEveryCredentialInOneGo(t *testing.T) {
+	w := newInternalWorld(t, "break-in", 1)
+	enforceRotations(t)
+	before := w.holds()
+	_, run := shellFolder(t)
+	w.rotatesEverything(run)
+	w.expectRefused()
+	w.expectNothingOf(before)
+}
+
+type heldKeys struct {
+	secrets         map[string]*corev1.Secret
+	signs, encrypts string
+}
+
+func (w *internalWorld) holds() heldKeys {
+	w.t.Helper()
+	keys := encryptionRotation{&keyRotation{cp: w.cp}}
+	return heldKeys{secretsOf(w.t, w.cp), keys.keyRotation.keys(w.t).signing, keys.keys(w.t)[0]}
+}
+
+func (w *internalWorld) expectNothingOf(before heldKeys) {
+	t := w.t
+	t.Helper()
 	after := secretsOf(t, w.cp)
 	for _, name := range []string{"dev-cakey-cluster", "dev-cakey-client", "dev-cakey-etcd", "dev-cakey-front-proxy", "dev-cakey-kubeconfig-requests", "dev-kubelet-signer"} {
-		if old := before[name].Data[lodiav1alpha1.TLSPrivateKeyKey]; len(old) == 0 || bytes.Equal(after[name].Data[lodiav1alpha1.TLSPrivateKeyKey], old) {
+		if old := before.secrets[name].Data[lodiav1alpha1.TLSPrivateKeyKey]; len(old) == 0 || bytes.Equal(after[name].Data[lodiav1alpha1.TLSPrivateKeyKey], old) {
 			t.Errorf("%s has the key from before", name)
 		}
 	}
 	for _, name := range []string{"dev-ca-bundle", "dev-client-ca", "dev-etcd-ca", "dev-front-proxy-ca"} {
-		old, err := certs.ParseCerts(before[name].Data[lodiav1alpha1.CACertKey])
+		old, err := certs.ParseCerts(before.secrets[name].Data[lodiav1alpha1.CACertKey])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -249,10 +280,95 @@ func TestTheManifestForABreakInReplacesEveryCredentialInOneGo(t *testing.T) {
 			t.Errorf("%s holds %v, and had %v before", name, subjects(now), subjects(old))
 		}
 	}
-	if now := keys.keyRotation.keys(t); now.signing == signed || slices.Contains(now.others, signed) {
-		t.Errorf("dev-sa-keys still has the ServiceAccount key %s from before", signed)
+	if now := (&keyRotation{cp: w.cp}).keys(t); now.signing == before.signs || slices.Contains(now.others, before.signs) {
+		t.Errorf("dev-sa-keys still has the ServiceAccount key %s from before", before.signs)
 	}
-	if now := keys.keys(t); now[0] == encrypted {
-		t.Errorf("the encryption key %s from before still writes", encrypted)
+	if now := w.holds(); now.encrypts == before.encrypts {
+		t.Errorf("the encryption key %s from before still writes", before.encrypts)
 	}
+}
+
+func TestThePageBringsTheNewestKeysBackAfterTheManagementCluster(t *testing.T) {
+	w := newInternalWorld(t, "yesterday", 3)
+	enforceRotations(t)
+	lodia := runningLodia(t)
+	_, run := shellFolder(t)
+	yesterday, status := w.holds(), freshControlPlane(t, w.cp).Status
+	w.rotatesEverything(run)
+	run(dailyCopy(t, w.cp, "10s"))
+	today, joined := w.holds(), certificatesIn(t, w.cp, "dev-ca-bundle", lodiav1alpha1.CACertKey)
+	w.back(yesterday.secrets, status)
+	if refused := refusedBy(t, w.cp, w.clock.Now(), joined...); len(refused) == 0 {
+		t.Fatal("with the keys of yesterday a machine that joined today refuses nothing, so this proves nothing")
+	}
+
+	steps := pageBlocks(t, w.cp, "operate/ca-keys.md", "The management cluster itself", "sh")
+	if len(steps) != 3 {
+		t.Fatalf("the page has %d blocks, want Lodia stopped, the copies put back and Lodia started", len(steps))
+	}
+	run(steps[0])
+	if replicas := lodia(); replicas != 0 {
+		t.Errorf("Lodia runs with %d replicas while the copies are put back", replicas)
+	}
+	run(pageCommands(t, w.cp, "runbooks/ca-key.md", "Put a Secret back") + steps[1])
+	run(steps[2])
+	if replicas := lodia(); replicas != 2 {
+		t.Errorf("Lodia is started with %d replicas, and the chart has 2", replicas)
+	}
+	for p := range 10 {
+		w.pass(p)
+		reportClusterCATaken(t, w.cp)
+	}
+	w.expectRefused()
+	w.expectNothingOf(yesterday)
+	if now := w.holds(); now.signs != today.signs || now.encrypts != today.encrypts {
+		t.Errorf("the keys %s and %s lead, want the newest ones, %s and %s", now.signs, now.encrypts, today.signs, today.encrypts)
+	}
+	if refused := refusedBy(t, w.cp, w.clock.Now(), joined...); len(refused) != 0 {
+		t.Errorf("a machine that joined after the snapshot refuses %v", refused)
+	}
+	expectCertificatesReady(t, w.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+}
+
+func runningLodia(t *testing.T) (replicas func() int32) {
+	t.Helper()
+	labels := map[string]string{"app.kubernetes.io/name": "lodia"}
+	lodia := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "lodia", Namespace: "lodia-system"}, Spec: appsv1.DeploymentSpec{
+		Replicas: new(int32(2)), Selector: &metav1.LabelSelector{MatchLabels: labels},
+		Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "lodia", Image: "lodia"}}}},
+	}}
+	for _, obj := range []client.Object{&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: lodia.Namespace}}, lodia} {
+		if err := k8s.Create(t.Context(), obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return func() int32 {
+		t.Helper()
+		if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(lodia), lodia); err != nil {
+			t.Fatal(err)
+		}
+		return *lodia.Spec.Replicas
+	}
+}
+
+func (w *internalWorld) back(secrets map[string]*corev1.Secret, status lodiav1alpha1.ControlPlaneStatus) {
+	t := w.t
+	t.Helper()
+	for name := range secretsOf(t, w.cp) {
+		deleteSecrets(t, w.cp, name)
+	}
+	for _, s := range secrets {
+		putBack(t, w.cp, s)
+	}
+	if err := k8s.DeleteAllOf(t.Context(), &lodiav1alpha1.CredentialRotation{}, client.InNamespace(w.cp.Namespace)); err != nil {
+		t.Fatal(err)
+	}
+	cp := freshControlPlane(t, w.cp)
+	cp.Status = status
+	if err := k8s.Status().Update(t.Context(), cp); err != nil {
+		t.Fatal(err)
+	}
+	w.named, w.members, w.api, w.copied = 0, make([]runningMember, len(w.members)), [2]runningAPIServer{}, nil
+	w.follow()
+	clear(w.refused)
 }
