@@ -37,8 +37,8 @@ func (r *Part) requestCA(ctx context.Context, t *tenant) (kept, past set, err er
 	}
 	t.wakeAt(certs.RenewalTime(rec.own.Cert))
 	t.wakeAt(rec.own.Cert.NotAfter)
-	for _, c := range rec.replaced {
-		t.wakeAt(rec.leaves(c))
+	if len(rec.replaced) > 0 {
+		t.wakeAt(rec.graceEnd())
 	}
 	if !rec.signs(told, come(taken, t.now), t.now) {
 		t.wakeAt(taken)

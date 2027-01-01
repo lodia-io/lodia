@@ -19,7 +19,7 @@ What each CA adds is when the last write may come:
   With `kubeletCertificates: Revoke` the grace has to be over, too.
 - **The internal CAs:** [what Lodia runs](the-internal-cas-go-together.md) shows certificates of the new ones.
 - **The request CA:** the grace is over.
-  Every old one leaves 25 hours after the next younger one was made at the latest, for nothing that it signed is valid then.
+  It ends 25 hours after the new one was made at the latest, for nothing that an old one signed is valid then.
 
 **A kubelet signer** takes one write more, since a kubelet shows its own certificate alone.
 A new one waits in the Secret until `<cp>-client-ca` has held it for five minutes, and then signs.

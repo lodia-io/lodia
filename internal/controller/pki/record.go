@@ -247,22 +247,10 @@ func (rec record) requestStep(told set, w *wish, f requestFacts, now time.Time, 
 	if rec.since.IsZero() {
 		rec.grace, rec.since = new(absentGrace), now.UTC().Truncate(time.Second)
 	}
-	if told.has(rec.own.Cert) && rec.signs(told, f.taken, now) {
-		rec.replaced = rec.replaced.only(func(c *x509.Certificate) bool { return now.Before(rec.leaves(c)) })
+	if told.has(rec.own.Cert) && rec.signs(told, f.taken, now) && !now.Before(rec.graceEnd()) {
+		rec.authority = rec.drop()
 	}
 	return rec, nil
-}
-
-// leaves is when a replaced request CA is trusted no longer.
-// That is an hour after the last certificate that it can have signed has ended, or before, by the grace.
-func (rec record) leaves(c *x509.Certificate) time.Time {
-	at := rec.graceEnd()
-	for _, o := range rec.trusted() {
-		if o.NotBefore.After(c.NotBefore) {
-			at = earlier(at, made(o).Add(time.Duration(absentGrace)*time.Second))
-		}
-	}
-	return at
 }
 
 // renewed says that no object asked for the rotation, and that whatever the old CAs signed has ended once they leave.
