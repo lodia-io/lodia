@@ -161,6 +161,7 @@ func TestCredentialRotationValidation(t *testing.T) {
 		{"a credential in lower case", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, "clientca", "spec", "credential")
 		}, `spec.credential: Unsupported value: "clientca"`},
+		{"the internal CAs as one credential", withoutGrace("InternalCAs"), `spec.credential: Unsupported value: "InternalCAs"`},
 		{"no requester", func(t *testing.T, o *unstructured.Unstructured) {
 			unstructured.RemoveNestedField(o.Object, "spec", "requestedBy")
 		}, "spec.requestedBy: Required value"},
