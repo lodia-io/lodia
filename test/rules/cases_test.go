@@ -332,14 +332,15 @@ func rotationStalled() []testCase {
 	}
 	return []testCase{
 		{
-			name: alert + " past 3 hours in one step, and for no wait that the owner knows of",
+			name: alert + " past 3 hours in one step or without a first one, and for no wait that the owner knows of",
 			series: join(
 				in("preparing", "Preparing", "1x380"), in("completing", "Completing", "1x380"),
 				in("prepared", "Prepared", "1x380"), in("queued", "RotationInProgress", "1x380"),
 				in("lost", "WaitingForCertificates", "1x380"), in("paused", "Paused", "1x380"),
 				in("moving", "Preparing", "1x130 stale"), in("moving", "Completing", "_x131 1x250"),
+				in("unchecked", "PolicyNotEnforced", "1x380"), in("orphaned", "ControlPlaneNotFound", "1x380"),
 			),
-			checks: []check{{10770, alert, nil}, {10800, alert, []alertLabels{want("preparing", "Preparing"), want("completing", "Completing")}}},
+			checks: []check{{10770, alert, nil}, {10800, alert, []alertLabels{want("preparing", "Preparing"), want("completing", "Completing"), want("unchecked", "PolicyNotEnforced"), want("orphaned", "ControlPlaneNotFound")}}},
 		},
 		failover(alert, want("a", "Completing"), 10800, in("a", "Completing", "1")),
 	}

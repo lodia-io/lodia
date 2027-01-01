@@ -109,7 +109,7 @@ groups:
 
       - alert: LodiaRotationStalled
         expr: |
-          max without (pod, instance) (lodia_controlplane_rotation{reason=~"Preparing|Completing"})
+          max without (pod, instance) (lodia_controlplane_rotation{reason=~"Preparing|Completing|PolicyNotEnforced|ControlPlaneNotFound"})
         for: 3h
         keep_firing_for: 4m
         labels:

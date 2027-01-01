@@ -166,7 +166,7 @@ A `Backup` being deleted with its copy has `CopyDeleted`; where the copy stays, 
 |---|---|
 | `BackupSucceeded` | Snapshots arrive, and with [trial restores](../concepts/rehearsed-restores.md) on, the last worked. |
 | `SnapshotsPending`, `Rehearsing` | Nothing is saved, or tried, yet. |
-| `BackupFailed`, `RehearsalFailed` | Snapshots stopped arriving, or do not restore: [what to do](../operate/alerts.md#lodiabackupnotready). |
+| `BackupFailed`, `RehearsalFailed` | Snapshots stopped arriving, or do not restore: [what to do](../operate/alerts.md#lodiabackupnotready). After a pause of over two days they can stay until the next trial or snapshot. |
 
 ## Progressing
 
