@@ -62,8 +62,8 @@ func TestAMessageOfItsOwnBringsNoPassOverABackup(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
 	runBackupReconciler(t, ns)
-	backup := createBackup(t, ns, "spoken-of", nil)
-	awaitBackup(t, ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane src"))
+	backup := createBackup(t, ns, "spoken-of")
+	awaitBackup(t, ns, backup.Name, notReady(lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane src"))
 
 	spoken, said := &lodiav1alpha1.Backup{}, 0
 	testenv.Eventually(t, func() error {
@@ -76,7 +76,7 @@ func TestAMessageOfItsOwnBringsNoPassOverABackup(t *testing.T) {
 			t.Fatal(err)
 		}
 		time.Sleep(2 * time.Second)
-		return readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, answer)(getBackup(t, ns, backup.Name))
+		return notReady(lodiav1alpha1.ReasonControlPlaneNotFound, answer)(getBackup(t, ns, backup.Name))
 	})
 
 	patch := client.MergeFrom(spoken.DeepCopy())
@@ -84,7 +84,7 @@ func TestAMessageOfItsOwnBringsNoPassOverABackup(t *testing.T) {
 	if err := k8s.Patch(t.Context(), spoken, patch); err != nil {
 		t.Fatal(err)
 	}
-	awaitBackup(t, ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane src"))
+	awaitBackup(t, ns, backup.Name, notReady(lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane src"))
 }
 
 func TestADenialInOtherWordsAtEachTryIsRetriedByTheBackOffAlone(t *testing.T) {
@@ -109,13 +109,13 @@ func TestADenialInOtherWordsAtEachTryIsRetriedByTheBackOffAlone(t *testing.T) {
 	})
 	t.Run("the Backup controller", func(t *testing.T) {
 		ns := namespace(t)
-		backup := createBackup(t, ns, "counted", nil)
+		backup := createBackup(t, ns, "counted")
 		denials := countDenials(t, ns, admissionregistrationv1.Update, lodiav1alpha1.GroupVersion, "backups", func() error {
 			return k8s.Patch(t.Context(), backup.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"probe":"a"}}}`)), client.DryRunAll)
 		})
 		runBackupReconciler(t, ns)
 		retriedMoreRarely(t, denials, func(last string) error {
-			return readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, last)(getBackup(t, ns, backup.Name))
+			return notReady(lodiav1alpha1.ReasonWaitingForDatastore, last)(getBackup(t, ns, backup.Name))
 		})
 	})
 }

@@ -33,10 +33,10 @@ func backupReconciler(c client.Client) *datastore.BackupReconciler {
 	return &datastore.BackupReconciler{Druid: newDruid(), Client: c, Reader: apiReader}
 }
 
-func createBackup(t *testing.T, ns, name string, annotations map[string]string) *lodiav1alpha1.Backup {
+func createBackup(t *testing.T, ns, name string) *lodiav1alpha1.Backup {
 	t.Helper()
 	backup := &lodiav1alpha1.Backup{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Annotations: annotations},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 		Spec:       lodiav1alpha1.BackupSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: sourceName}},
 	}
 	create(t, backup)
@@ -69,14 +69,14 @@ func passes(t *testing.T, r *datastore.BackupReconciler, ns, name string, check 
 	return backup
 }
 
-func readyIs(status metav1.ConditionStatus, reason, message string) func(*lodiav1alpha1.Backup) error {
+func notReady(reason, message string) func(*lodiav1alpha1.Backup) error {
 	return func(backup *lodiav1alpha1.Backup) error {
 		ready := meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionReady)
 		switch {
 		case ready == nil:
 			return errors.New("no Ready")
-		case ready.Status != status || ready.Reason != reason || !strings.Contains(ready.Message, message):
-			return fmt.Errorf("want Ready %s/%s with %q, got %s/%s %q", status, reason, message, ready.Status, ready.Reason, ready.Message)
+		case ready.Status != metav1.ConditionFalse || ready.Reason != reason || !strings.Contains(ready.Message, message):
+			return fmt.Errorf("want Ready False/%s with %q, got %s/%s %q", reason, message, ready.Status, ready.Reason, ready.Message)
 		case ready.ObservedGeneration != backup.Generation:
 			return fmt.Errorf("Ready describes generation %d of %d", ready.ObservedGeneration, backup.Generation)
 		}
@@ -146,13 +146,13 @@ func (s refusingStatus) Patch(ctx context.Context, obj client.Object, patch clie
 func TestABackupSaysWhyItsFinalizerIsRefused(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
-	created := createBackup(t, ns, "unheld", nil)
+	created := createBackup(t, ns, "unheld")
 	writes := 0
 	if _, err := reconcileBackup(backupReconciler(refusingNth{Client: cached, writes: &writes, nth: 1}), ns, created.Name); !errors.Is(err, errRefused) {
 		t.Fatalf("the pass with the finalizer refused returned %v", err)
 	}
 	want := "the next step failed and is tried again: write the finalizers of Backup unheld: " + errRefused.Error()
-	if err := readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, want)(getBackup(t, ns, created.Name)); err != nil {
+	if err := notReady(lodiav1alpha1.ReasonWaitingForDatastore, want)(getBackup(t, ns, created.Name)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -160,8 +160,8 @@ func TestABackupSaysWhyItsFinalizerIsRefused(t *testing.T) {
 func TestADeletedBackupWaitsForNothing(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
-	created, r := createBackup(t, ns, "let-go", nil), backupReconciler(cached)
-	passes(t, r, ns, created.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane src"))
+	created, r := createBackup(t, ns, "let-go"), backupReconciler(cached)
+	passes(t, r, ns, created.Name, notReady(lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane src"))
 	if err := k8s.Delete(t.Context(), created); err != nil {
 		t.Fatal(err)
 	}
@@ -199,8 +199,8 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 	t.Parallel()
 	answers := func(t *testing.T, ns, reason, message string) {
 		t.Helper()
-		createBackup(t, ns, "b", nil)
-		backup := passes(t, backupReconciler(cached), ns, "b", readyIs(metav1.ConditionFalse, reason, message))
+		createBackup(t, ns, "b")
+		backup := passes(t, backupReconciler(cached), ns, "b", notReady(reason, message))
 		if !reflect.DeepEqual(backup.Status, lodiav1alpha1.BackupStatus{Conditions: backup.Status.Conditions}) || len(backup.Status.Conditions) != 1 {
 			t.Fatalf("the Backup says more than why it waits or cannot be taken: %+v", backup.Status)
 		}
@@ -255,13 +255,13 @@ func TestTheWatchesBringTheNextPass(t *testing.T) {
 	t.Parallel()
 	ns := leftAlone(t)
 	runBackupReconciler(t, ns)
-	createBackup(t, ns, "early", nil)
-	awaitBackup(t, ns, "early", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane src"))
+	createBackup(t, ns, "early")
+	awaitBackup(t, ns, "early", notReady(lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane src"))
 	cp := controlPlane(ns, sourceName, ns)
 	create(t, cp)
-	awaitBackup(t, ns, "early", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "DatastoreReady of src is not written yet"))
+	awaitBackup(t, ns, "early", notReady(lodiav1alpha1.ReasonWaitingForDatastore, "DatastoreReady of src is not written yet"))
 	create(t, druidsEtcd(cp, *metav1.NewControllerRef(cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))))
-	awaitBackup(t, ns, "early", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, "Etcd src-etcd of ControlPlane src has no backup store"))
+	awaitBackup(t, ns, "early", notReady(lodiav1alpha1.ReasonNoBackupStore, "Etcd src-etcd of ControlPlane src has no backup store"))
 }
 
 func unmoved(t *testing.T, r *datastore.BackupReconciler, ns, name string) {
@@ -327,14 +327,9 @@ func runBackupReconciler(t *testing.T, ns string) {
 	})
 }
 
-func awaitBackup(t *testing.T, ns, name string, check func(*lodiav1alpha1.Backup) error) *lodiav1alpha1.Backup {
+func awaitBackup(t *testing.T, ns, name string, check func(*lodiav1alpha1.Backup) error) {
 	t.Helper()
-	var backup *lodiav1alpha1.Backup
-	testenv.Eventually(t, func() error {
-		backup = getBackup(t, ns, name)
-		return check(backup)
-	})
-	return backup
+	testenv.Eventually(t, func() error { return check(getBackup(t, ns, name)) })
 }
 
 func editClass(t *testing.T, name string, edit func(*lodiav1alpha1.DatastoreClass)) {

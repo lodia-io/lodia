@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"testing"
 	"time"
 
@@ -20,7 +19,6 @@ import (
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
@@ -130,17 +128,6 @@ func (r *restore) noEtcd(t *testing.T) {
 	}
 }
 
-func owned(t *testing.T, obj client.Object, cp *lodiav1alpha1.ControlPlane) {
-	t.Helper()
-	want := []metav1.OwnerReference{{APIVersion: "lodia.io/v1alpha1", Kind: "ControlPlane", Name: cp.Name, UID: cp.UID, Controller: new(true), BlockOwnerDeletion: new(true)}}
-	if !reflect.DeepEqual(obj.GetOwnerReferences(), want) {
-		t.Errorf("%s has ownerReferences %+v, want %+v", obj.GetName(), obj.GetOwnerReferences(), want)
-	}
-	if want := map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name}; !reflect.DeepEqual(obj.GetLabels(), want) {
-		t.Errorf("%s has labels %v, want %v", obj.GetName(), obj.GetLabels(), want)
-	}
-}
-
 func TestNoBackupStartsAnEtcd(t *testing.T) {
 	t.Parallel()
 	const noStore = "has no backup store, while Backup a-1 was sealed in S3 https://s3.example.test lodia-backups/prod/"
@@ -228,32 +215,10 @@ func TestNoEtcdStartsWhileItsBackupCannotBeRead(t *testing.T) {
 			return c.Get(ctx, key, obj, opts...)
 		},
 	})
-	if _, err := decide(t, builder(k8s, failing, revision), r.ns, restoredCP); !errors.Is(err, injected) {
+	if err := decide(t, builder(k8s, failing, revision), r.ns, restoredCP); !errors.Is(err, injected) {
 		t.Errorf("a pass that cannot read its Backup returned %v, want the read's error", err)
 	}
 	r.noEtcd(t)
-}
-
-func hold(t *testing.T, obj client.Object) {
-	t.Helper()
-	patch := client.MergeFrom(obj.DeepCopyObject().(client.Object))
-	controllerutil.AddFinalizer(obj, "test.lodia.io/hold")
-	if err := k8s.Patch(t.Context(), obj, patch); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func release(t *testing.T, obj client.Object) {
-	t.Helper()
-	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(obj), obj); err != nil {
-			return client.IgnoreNotFound(err)
-		}
-		controllerutil.RemoveFinalizer(obj, "test.lodia.io/hold")
-		return k8s.Update(t.Context(), obj)
-	}); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func caKey(t *testing.T, ns, cp string, issued time.Time) *corev1.Secret {

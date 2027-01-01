@@ -792,7 +792,7 @@ func TestConditionsFromState(t *testing.T) {
 			return c.Get(ctx, key, obj, opts...)
 		},
 	}))
-	if _, err := decide(t, builder(failing, failing, revision), ns, "dev"); !errors.Is(err, injected) {
+	if err := decide(t, builder(failing, failing, revision), ns, "dev"); !errors.Is(err, injected) {
 		t.Fatalf("a pass whose Etcd read fails returned %v, want the read's error", err)
 	}
 }
@@ -1327,7 +1327,7 @@ func TestAPassFromAStaleCacheChangesNoEtcd(t *testing.T) {
 	testenv.Eventually(t, func() error {
 		return gone(k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: cp + "-etcd"}, &druidv1alpha1.Etcd{}))
 	})
-	if _, err := decide(t, builder(stale, stale, revision), ns, cp); !apierrors.IsConflict(err) {
+	if err := decide(t, builder(stale, stale, revision), ns, cp); !apierrors.IsConflict(err) {
 		t.Fatalf("a pass from a cache that still holds the deleted Etcd returned %v, want a conflict", err)
 	}
 
@@ -1335,7 +1335,7 @@ func TestAPassFromAStaleCacheChangesNoEtcd(t *testing.T) {
 	touch(t, ns, cp)
 	recreated := waitEtcd(t, ns, cp, requestedAs("1/"+revision, true))
 	waitCondition(t, ns, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "etcd-druid has not taken up generation 1 of Etcd stale-etcd")
-	if _, err := decide(t, builder(stale, stale, revision), ns, cp); !apierrors.IsInvalid(err) {
+	if err := decide(t, builder(stale, stale, revision), ns, cp); !apierrors.IsInvalid(err) {
 		t.Fatalf("a pass from a cache that holds the replaced Etcd returned %v, want the UID refused", err)
 	}
 	if etcd := getEtcd(t, ns, cp); etcd.ResourceVersion != recreated.ResourceVersion {
@@ -2741,7 +2741,7 @@ func TestAFailedNetworkPolicyCallKeepsTheConditionAndReportsWhatTheLookFound(t *
 		}}, context.DeadlineExceeded},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if _, err := decide(t, operatorAt(k8s, revision), ns, cp); err != nil {
+			if err := decide(t, operatorAt(k8s, revision), ns, cp); err != nil {
 				t.Fatal(err)
 			}
 			taken := getControlPlane(t, ns, cp)
@@ -2754,7 +2754,7 @@ func TestAFailedNetworkPolicyCallKeepsTheConditionAndReportsWhatTheLookFound(t *
 				t.Fatal(err)
 			}
 			failing := interceptor.NewClient(k8s, row.funcs)
-			if _, err := decide(t, builder(failing, failing, revision), ns, cp); !errors.Is(err, row.err) {
+			if err := decide(t, builder(failing, failing, revision), ns, cp); !errors.Is(err, row.err) {
 				t.Fatalf("the pass returned %v, want %v", err, row.err)
 			}
 			status := getControlPlane(t, ns, cp).Status

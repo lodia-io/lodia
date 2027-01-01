@@ -68,16 +68,18 @@ func passOf(t *testing.T, r reconcile.Reconciler, ns, name string) (ctrl.Result,
 	return r.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
 }
 
-func decide(t *testing.T, r *controlplane.Reconciler, ns, name string) (result ctrl.Result, err error) {
+func decide(t *testing.T, r *controlplane.Reconciler, ns, name string) error {
 	t.Helper()
+	var err error
 	testenv.Eventually(t, func() error {
+		var result ctrl.Result
 		result, err = passOf(t, r, ns, name)
 		if err == nil && result.RequeueAfter == consistency.Stale {
 			return errors.New("another write came before the pass's")
 		}
 		return nil
 	})
-	return result, err
+	return err
 }
 
 func mustPass(t *testing.T, r reconcile.Reconciler, ns, name string) ctrl.Result {

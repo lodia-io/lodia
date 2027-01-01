@@ -67,22 +67,6 @@ func (d *doomed) delete(t *testing.T, opts ...client.DeleteOption) {
 	}
 }
 
-func (d *doomed) gone(t *testing.T) {
-	t.Helper()
-	testenv.Eventually(t, func() error {
-		return gone(k8s.Get(t.Context(), client.ObjectKey{Namespace: d.ns, Name: doomedCP}, &lodiav1alpha1.ControlPlane{}))
-	})
-}
-
-func (d *doomed) passes(t *testing.T, r *controlplane.Reconciler, n int) {
-	t.Helper()
-	for range n {
-		if _, err := passOf(t, r, d.ns, doomedCP); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
 func (d *doomed) passUntilGone(t *testing.T, r *controlplane.Reconciler) {
 	t.Helper()
 	for range 10 {
