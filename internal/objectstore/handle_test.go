@@ -275,6 +275,9 @@ func TestAnEndThatFailsIsSaidWithTheUploadsKeyAndID(t *testing.T) {
 	if _, ok := errors.AsType[*objectstore.Refused](err); ok {
 		t.Errorf("the refusal of the end stands for the failure of the put: %v", err)
 	}
+	if got := objectstore.Quote(err); !strings.Contains(got, "the source broke off; its upload was not ended: AccessDenied: ") || strings.Contains(got, uploads[0].ID) || strings.Contains(got, "RequestID") {
+		t.Errorf("Quote is %q, want both failures, and neither the upload's ID nor the request's", got)
+	}
 }
 
 func TestAnUploadWithoutAnIDIsNotGoneOnWith(t *testing.T) {

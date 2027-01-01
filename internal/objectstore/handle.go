@@ -116,10 +116,23 @@ func (h *Handle) Put(ctx context.Context, key string, r io.Reader) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ending)
 	defer cancel()
 	if left := endUpload(ctx, h.client, h.bucket, &full, &u.id); left != nil {
-		return fmt.Errorf("%w; the upload %s of %s was not ended: %s", err, u.id, key, left.Error())
+		return &unended{error: err, upload: u.id, key: key, left: left}
 	}
 	return err
 }
+
+// unended is a failed Put whose upload stays in the store.
+type unended struct {
+	error
+	upload, key string
+	left        error
+}
+
+func (u *unended) Error() string {
+	return fmt.Sprintf("%s; the upload %s of %s was not ended: %s", u.error, u.upload, u.key, u.left)
+}
+
+func (u *unended) Unwrap() error { return u.error }
 
 // upload is a Put on its way.
 type upload struct {

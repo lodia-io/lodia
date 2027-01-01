@@ -72,6 +72,9 @@ type (
 // Quote is a failed call as a condition quotes it, without what changes from try to try: the IDs of the request, the ports, the current time.
 // A request without an answer is quoted without its path and query, which may hold a save's time, an upload's ID and a part's number.
 func Quote(err error) string {
+	if u, ok := errors.AsType[*unended](err); ok {
+		return Quote(u.error) + "; its upload was not ended: " + Quote(u.left)
+	}
 	if s, ok := errors.AsType[*stalled](err); ok {
 		return s.said
 	}
@@ -81,13 +84,9 @@ func Quote(err error) string {
 	if invalid, ok := errors.AsType[x509.CertificateInvalidError](err); ok && invalid.Reason == x509.Expired && invalid.Cert != nil {
 		return "x509: certificate has expired or is not yet valid: valid from " + invalid.Cert.NotBefore.UTC().Format(time.RFC3339) + " to " + invalid.Cert.NotAfter.UTC().Format(time.RFC3339)
 	}
-	response, ok := errors.AsType[responseError](err)
-	if !ok {
-		return err.Error()
-	}
-	status := response.HTTPStatusCode()
-	if status >= http.StatusMultipleChoices {
-		return "HTTP status " + strconv.Itoa(status)
+	response, called := errors.AsType[responseError](err)
+	if called && response.HTTPStatusCode() >= http.StatusMultipleChoices {
+		return "HTTP status " + strconv.Itoa(response.HTTPStatusCode())
 	}
 	if op, ok := errors.AsType[*net.OpError](err); ok {
 		bare := *op
@@ -100,7 +99,10 @@ func Quote(err error) string {
 		}
 		return bare.Error()
 	}
-	if cause := errors.Unwrap(response); status != 0 && cause != nil {
+	if !called {
+		return err.Error()
+	}
+	if cause := errors.Unwrap(response); response.HTTPStatusCode() != 0 && cause != nil {
 		return cause.Error()
 	}
 	if request, ok := errors.AsType[*url.Error](err); ok {

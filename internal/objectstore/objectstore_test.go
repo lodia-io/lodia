@@ -1018,7 +1018,7 @@ func TestASendFailureIsQuotedWithoutItsAddresses(t *testing.T) {
 			if first.Error() == second.Error() {
 				t.Fatalf("the two failures read alike, %q", first)
 			}
-			for _, err := range []error{first, second} {
+			for _, err := range []error{first, second, c.cause[0], c.cause[1]} {
 				if got := objectstore.Quote(err); got != c.want {
 					t.Errorf("Quote is %q, want %q", got, c.want)
 				}
