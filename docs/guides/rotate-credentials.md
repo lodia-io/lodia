@@ -9,8 +9,7 @@ About every eight months that restarts etcd, whatever the maintenance window say
 With konnectivity before v0.37.3, as on Kubernetes 1.35 and 1.36, the API server restarts, too.
 A single etcd takes the API with it for 20 seconds.
 
-Rotate when something has leaked.
-Age is no reason: a CA that Lodia does not renew lives for thirty years.
+Rotate when something has leaked, and otherwise [once a year](rotate-yearly.md).
 If a key is lost, start with [the runbook](../runbooks/ca-key.md).
 
 | What leaked | `credential` | What happens |

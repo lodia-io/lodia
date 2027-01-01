@@ -17,6 +17,7 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -346,6 +347,67 @@ func (w *internalWorld) expectNothingOf(before heldKeys) {
 	if now := w.holds(); now.encrypts == before.encrypts {
 		t.Errorf("the encryption key %s from before still writes", before.encrypts)
 	}
+}
+
+func TestTheYearlyRoundMayAskForItsRotationsAndForNothingElse(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	cp := controlPlane(t, "yearly")
+	enforceRotations(t)
+	dir, run := shellFolder(t)
+	manifest := pageBlock(t, cp, "guides/rotate-yearly.md", "What a CronJob can do", "yaml")
+	run("kubectl apply -f - <<'EOF'\n" + manifest + "EOF\n")
+
+	cron, rotations := &batchv1.CronJob{}, &corev1.ConfigMap{}
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: cp.Name + "-yearly"}, cron); err != nil {
+		t.Fatal(err)
+	}
+	template := cron.Spec.JobTemplate.Spec.Template
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: template.Spec.Volumes[0].ConfigMap.Name}, rotations); err != nil {
+		t.Fatal(err)
+	}
+	asked := rotations.Data["rotations.yaml"]
+	for name, content := range map[string]string{"rotations.yaml": asked, "another.yaml": strings.ReplaceAll(asked, "{name: "+cp.Name+"}", "{name: another}")} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	container := template.Spec.Containers[0]
+	as := "kubectl --as=system:serviceaccount:" + cp.Namespace + ":" + template.Spec.ServiceAccountName + " --as-group=system:serviceaccounts --as-group=system:authenticated -n " + cp.Namespace + " "
+	create := as + strings.ReplaceAll(strings.Join(container.Args, " "), container.VolumeMounts[0].MountPath+"/", "")
+	run(create + "\n")
+	var made lodiav1alpha1.CredentialRotationList
+	if err := k8s.List(ctx, &made, client.InNamespace(cp.Namespace)); err != nil {
+		t.Fatal(err)
+	}
+	var credentials []string
+	for _, o := range made.Items {
+		credentials = append(credentials, string(o.Spec.Credential))
+	}
+	slices.Sort(credentials)
+	if want := []string{"ClientCA", "EncryptionKey", "EtcdCA", "FrontProxyCA", "KubeconfigRequestCA", "KubeletSigner"}; !slices.Equal(credentials, want) {
+		t.Errorf("the round asks for %v, want %v", credentials, want)
+	}
+	for _, may := range []string{
+		strings.ReplaceAll(create, "rotations.yaml", "another.yaml"),
+		as + "get secrets", as + "get controlplanes", as + "get credentialrotations", as + "create secret generic loot",
+		as + "patch credentialrotation " + made.Items[0].Name + ` --type merge -p '{"spec":{"gracePeriodSeconds":1}}'`,
+	} {
+		run("if " + may + "; then echo 'it may do this'; exit 1; fi\n")
+	}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "yearly", Namespace: restrictedNamespace(t, "yearly-pod")}, Spec: template.Spec}
+	if err := k8s.Create(ctx, pod, client.DryRunAll); err != nil {
+		t.Errorf("a namespace with Pod Security restricted refuses its pod: %v", err)
+	}
+}
+
+func restrictedNamespace(t *testing.T, name string) string {
+	t.Helper()
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"pod-security.kubernetes.io/enforce": "restricted"}}}
+	if err := k8s.Create(t.Context(), ns); err != nil {
+		t.Fatal(err)
+	}
+	return name
 }
 
 func TestThePageBringsTheNewestKeysBackAfterTheManagementCluster(t *testing.T) {

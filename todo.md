@@ -102,6 +102,10 @@ The rule is [todo-holds-what-waits](docs/decisions/todo-holds-what-waits.md); no
   Until then such a value makes the apply of the Deployment that carries it refused, which `APIServerReady` reports as `Refused`, U+0085 reaches the component as a space, and the Cluster API provider's apply of a `ControlPlane` whose spec holds one is refused in the same way.
 - When a platform needs a name added in front of a living tenant's address, let `apiServer.certSANs` change in its transition rule on `ControlPlaneSpec` (`api/v1alpha1/controlplane_types.go`), as `endpoint.loadBalancer.annotations` and `loadBalancerSourceRanges` do: Lodia issues the serving certificate again when its names change (`certs.Matches`, `internal/certs/certs.go`).
 
+- When 1.37 is out of support (2027-10-28) and the etcd that Lodia runs is built with Go 1.27 and tested with ML-DSA ([etcd#23071](https://github.com/etcd-io/etcd/issues/23071)), let a rotation move a CA from P-256 to ML-DSA ([a-ca-for-each-purpose](docs/decisions/a-ca-for-each-purpose.md)).
+  `certs.Parse` (`internal/certs/certs.go`) then takes both kinds of key, since during such a rotation there is one of each.
+  Until then it refuses every key but P-256: Kubernetes 1.37.4 is built with Go 1.26.11 and etcd v3.5.27 with Go 1.24.13, which know no ML-DSA.
+
 ## Scale
 
 - When a management cluster is to hold some hundreds of real tenants, or phase 4's scale work starts, measure etcd-druid at about 1,000 `Etcd`s.
