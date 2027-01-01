@@ -860,7 +860,7 @@ func (r rendering) waitingFirst(pod corev1.PodSpec, wait ...string) corev1.PodSp
 }
 
 // small is for an init container of lodia-exec.
-// What install writes stays in its memory until the disk has it, beside the program that it reads: 25 MiB each.
+// What install writes stays in its memory until the disk has it, beside the program that it reads, so the limit holds the program twice.
 func small() corev1.ResourceRequirements {
 	return corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("16Mi")},
