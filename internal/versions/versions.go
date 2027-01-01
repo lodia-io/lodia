@@ -61,6 +61,9 @@ var EngineEtcdArchives = map[string]string{
 	"etcd-v3.7.5-linux-arm64.tar.gz": "f213bf7cad661ff125d07dae8f9453425861a214e27946eab7d71babba20b9db",
 }
 
+// EngineEtcdImage spells its tag out, so that a test sees the version move without the digest.
+const EngineEtcdImage = "gcr.io/etcd-development/etcd:v3.7.5@sha256:330f243d2836a7d6af3d0468c64d308b7db17cc932e0836fabb0f2e28518c58b"
+
 // EtcdImage runs the etcd of a restore's check, and that of a minor step's rehearsal, which needs the etcdctl and the etcdutl in it
 // (https://github.com/etcd-io/etcd/releases/tag/v3.5.27).
 const EtcdImage = "gcr.io/etcd-development/etcd:" + EtcdVersion + "@sha256:8e402d61918b1d847c322c8eb11541884d76f3dbcc267afd98347493269bd007"

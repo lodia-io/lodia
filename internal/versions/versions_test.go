@@ -6,6 +6,7 @@ package versions_test
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -190,6 +191,13 @@ func TestTheKonnectivityPinReplacesTheTagsOfKonnectivityAlone(t *testing.T) {
 	}
 	if got := versions.PinKonnectivity(images, ""); got != images {
 		t.Errorf("without a pin:\n got %+v\nwant %+v", got, images)
+	}
+}
+
+func TestTheEnginesImageIsThatOfItsVersion(t *testing.T) {
+	want := regexp.MustCompile("^" + regexp.QuoteMeta("gcr.io/etcd-development/etcd:"+versions.EngineEtcdVersion) + "@sha256:[0-9a-f]{64}$")
+	if !want.MatchString(versions.EngineEtcdImage) {
+		t.Errorf("EngineEtcdImage is %s and EngineEtcdVersion %s: move both, the image with the digest of that version's index", versions.EngineEtcdImage, versions.EngineEtcdVersion)
 	}
 }
 

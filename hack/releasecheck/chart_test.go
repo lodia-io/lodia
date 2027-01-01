@@ -329,7 +329,7 @@ func TestVerifyReleaseChecksTheRenderOfTheChartItPackaged(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			box, vendored := chartTools(t)
-			printed := box.write("ko-out", lines(references[0], references[1], references[2]))
+			printed := box.write("ko-out", lines(references[:4]...))
 			args := []string{"verify-release", "KO=" + box.tool("ko"), vendored}
 			if tt.edit != nil {
 				args = append(args, "CHART="+chartWithFile(t, "templates/deployment.yaml", tt.edit))
@@ -339,8 +339,8 @@ func TestVerifyReleaseChecksTheRenderOfTheChartItPackaged(t *testing.T) {
 
 			archive := filepath.Join(box.release, "lodia-0.0.0-verify.tgz")
 			want := lines(
-				"VERSION=v0.0.0-verify KO_DOCKER_REPO="+imageRegistry+" ko build --push=false --base-import-paths --platform=linux/amd64,linux/arm64 --tags=0.0.0-verify ./cmd/lodia ./cmd/lodia-signer ./cmd/lodia-exec",
-				"VERSION=v0.0.1-verify KO_DOCKER_REPO="+imageRegistry+" ko build --push=false --base-import-paths --platform=linux/amd64,linux/arm64 --tags=0.0.1-verify ./cmd/lodia-signer ./cmd/lodia-exec",
+				"VERSION=v0.0.0-verify KO_DOCKER_REPO="+imageRegistry+" ko build --push=false --base-import-paths --platform=linux/amd64,linux/arm64 --tags=0.0.0-verify ./cmd/lodia ./cmd/lodia-signer ./cmd/lodia-exec ./cmd/lodia-etcd",
+				"VERSION=v0.0.1-verify KO_DOCKER_REPO="+imageRegistry+" ko build --push=false --base-import-paths --platform=linux/amd64,linux/arm64 --tags=0.0.1-verify ./cmd/lodia-signer ./cmd/lodia-exec ./cmd/lodia-etcd",
 				"helm template lodia "+archive+" --namespace lodia-system",
 			)
 			if calls != want {
