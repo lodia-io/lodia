@@ -44,17 +44,16 @@ func (w *Watch) Shown(all bool, now time.Time) {
 // The first is made at once, and tells only whether a key is missing.
 // The next one comes after the five minutes, for before them a server with the file of before can write one more Secret behind the look.
 func (w Watch) Due(missing bool) time.Time {
-	if w.Looked.IsZero() {
+	after := w.Since.Add(settles)
+	switch {
+	case w.Looked.IsZero():
 		return time.Time{}
+	case w.Looked.Before(after):
+		return after
+	case missing:
+		return w.Looked.Add(lookWhileMissing)
 	}
-	next := w.Looked.Add(lookEvery)
-	if missing {
-		next = w.Looked.Add(lookWhileMissing)
-	}
-	if after := w.Since.Add(settles); w.Looked.Before(after) && after.Before(next) {
-		next = after
-	}
-	return next
+	return w.Looked.Add(lookEvery)
 }
 
 // Look begins a look.
