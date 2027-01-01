@@ -1004,7 +1004,7 @@ spec:
             - ALL
           readOnlyRootFilesystem: true
         startupProbe:
-          failureThreshold: 30
+          failureThreshold: 3600
           httpGet:
             path: /readyz
             port: 8081
