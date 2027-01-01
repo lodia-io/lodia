@@ -114,7 +114,7 @@ func (r *Part) internalPair(ctx context.Context, t *tenant, c internalCA) error 
 	switch {
 	case err == nil && t.current(leaf, rec.own, c.profile):
 		t.wakeAt(certs.RenewalTime(leaf.Cert))
-	case err == nil && certs.Matches(leaf.Cert, c.profile) && rec.stays(leaf, t.internalTold(c), c.taken(r, t), t.now):
+	case err == nil && rec.stays(leaf, t.internalTold(c), c.taken(r, t), t.now):
 		t.wakeAt(leaf.Cert.NotAfter)
 	case c.pairWaits != nil && c.pairWaits(t):
 		t.etcdPairAwaited = true

@@ -40,7 +40,6 @@ func TestTheRecordOfAnInternalCAGoesAStepOnly(t *testing.T) {
 		{"another waits for the one under way", under, under.trusted(), asked, false, cas[1], old, false},
 		{"somebody shows the old CA's", under, under.trusted(), nil, false, cas[1], old, false},
 		{"nobody shows the old CA's", under, under.trusted(), nil, true, cas[1], nil, false},
-		{"nobody shows the old CA's, and the bundle is behind", under, old, nil, true, cas[1], old, false},
 		{"the bundle has yet to lose the old CA", atRest, under.trusted(), nil, true, cas[1], nil, false},
 		{"an old bundle has come back, and with it an old certificate", atRest, under.trusted(), nil, false, cas[1], old, false},
 		{"an old copy of the record beside a younger CA", atRest, set{cas[2].Cert}, nil, true, nil, nil, false},

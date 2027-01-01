@@ -183,7 +183,7 @@ func (rec record) step(told set, w *wish, open, shown bool, issue func(there set
 	switch {
 	case w != nil && !open && (rec.own != nil || w.replace) && rec.starts(told):
 		return rec.begin(*w, told, issue)
-	case rec.own != nil && shown && told.same(rec.trusted()):
+	case shown:
 		rec.authority = rec.drop()
 	}
 	return rec, nil

@@ -345,7 +345,7 @@ func (t *tenant) completeEtcdGeneration() int {
 
 func readCA(s *corev1.Secret, certKey, keyKey string) *certs.Certificate {
 	c, err := certs.Parse(data(s, certKey), data(s, keyKey))
-	if err != nil || !c.Cert.IsCA || c.Cert.CheckSignatureFrom(c.Cert) != nil {
+	if err != nil {
 		return nil
 	}
 	return c

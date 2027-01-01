@@ -38,12 +38,12 @@ type clusterFacts struct {
 
 func (rec record) clusterStep(told set, w *wish, f clusterFacts, now time.Time, issue func(there set) (*certs.Certificate, error)) (record, error) {
 	if w != nil && !f.open && (rec.own != nil || w.replace) && (f.first || rec.starts(told)) {
-		begun, err := rec.begin(*w, told, issue)
-		if err == nil && f.first {
+		if f.first {
 			// A link, or the older one in the bundle, would lead the nodes of an earlier cluster of the name into this empty one
 			// (docs/decisions/etcd-data-belongs-to-a-uid.md).
-			begun.own.Links, begun.replaced = nil, nil
+			rec, told = record{}, nil
 		}
+		begun, err := rec.begin(*w, told, issue)
 		if err == nil && begun.clusterSigns(told, now) {
 			begun.grace = nil
 		}
@@ -52,15 +52,10 @@ func (rec record) clusterStep(told set, w *wish, f clusterFacts, now time.Time, 
 	if rec.own == nil {
 		return rec, nil
 	}
-	if len(rec.replaced) > 0 && len(told) > 0 && !told.has(rec.own.Cert) {
-		// Whoever joined since then does not know the CA.
-		rec.since = time.Time{}
-	}
-	written := told.same(rec.trusted())
 	switch signs := rec.clusterSigns(told, now); {
-	case written && signs && f.shown:
+	case signs && f.shown:
 		rec.authority = rec.drop()
-	case written && f.taken && !signs && rec.since.IsZero():
+	case told.same(rec.trusted()) && f.taken && !signs && rec.since.IsZero():
 		rec.grace, rec.since = shorter(rec.grace, new(clusterGrace)), now.Add(joinWithin).UTC().Truncate(time.Second)
 	}
 	return rec, nil

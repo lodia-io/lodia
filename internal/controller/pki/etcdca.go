@@ -181,12 +181,11 @@ func (t *tenant) etcdLag(rec record) string {
 // etcd writes a generation where the record asks for another, and deletes those that no member runs any more.
 func (r *Part) etcd(ctx context.Context, t *tenant) error {
 	rec, f, profiles := t.internal[etcdCA], t.etcdFacts(), t.etcdProfiles()
-	current, fits := len(f.newest.leaves) > 0, true
+	current := len(f.newest.leaves) > 0
 	for i, leaf := range f.newest.leaves {
 		current = current && t.current(leaf, rec.own, profiles[i].profile)
-		fits = fits && certs.Matches(leaf.Cert, profiles[i].profile)
 	}
-	keeps := current || fits && rec.etcdStays(f, t.now)
+	keeps := current || rec.etcdStays(f, t.now)
 	next := etcdGeneration{number: f.newest.number, leaves: f.newest.leaves}
 	// A Secret that is being deleted still counts, since the etcd's engine holds it while the etcd names it (docs/decisions/etcd-druid-assumptions.md).
 	startable := !slices.ContainsFunc(contract.EtcdCertificateRoles(), func(role contract.EtcdCertificateRole) bool {
