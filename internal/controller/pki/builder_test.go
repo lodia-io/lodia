@@ -140,12 +140,8 @@ func TestTheEndpointsCertificatesWaitForTheLoadBalancers(t *testing.T) {
 		if s.Type != row.typ {
 			t.Errorf("%s has type %s, want %s", row.name, s.Type, row.typ)
 		}
-		want := row.keys
-		if row.name == "dev-cakey-kubeconfig-requests" {
-			want = []string{"replaced.crt", "rotation-grace-seconds", "rotation-since", lodiav1alpha1.TLSCertKey, lodiav1alpha1.TLSPrivateKeyKey}
-		}
-		if keys := slices.Sorted(maps.Keys(s.Data)); !slices.Equal(keys, want) {
-			t.Errorf("%s has keys %v, want %v", row.name, keys, want)
+		if keys := slices.Sorted(maps.Keys(s.Data)); !slices.Equal(keys, row.keys) {
+			t.Errorf("%s has keys %v, want %v", row.name, keys, row.keys)
 		}
 		if !slices.ContainsFunc(s.OwnerReferences, func(o metav1.OwnerReference) bool {
 			return o.Kind == "ControlPlane" && o.Name == cp.Name && o.UID == cp.UID && o.Controller != nil && *o.Controller
@@ -193,7 +189,7 @@ func TestASecretPutBackWithItsControllerIsTakenUp(t *testing.T) {
 			hasRun(t, cp)
 			key := secretOf(t, cp, "dev-cakey-cluster")
 			deleteSecrets(t, cp, "dev-cakey-cluster", "dev-ca-bundle")
-			waitForCertificates(t, cp, lodiav1alpha1.ReasonCAMissing)
+			waitForCertificates(t, cp, lodiav1alpha1.ReasonKeyMissing)
 			settled(t, cp)
 			putBack(t, cp, key)
 			waitFor(t, 10*time.Second, func() bool {
@@ -214,7 +210,7 @@ func TestARestoreGoesOnWhenItsBackupCompletes(t *testing.T) {
 	if secrets := secretsOf(t, cp); len(secrets) != 0 {
 		t.Fatalf("a restore wrote %v before its Backup completed", slices.Sorted(maps.Keys(secrets)))
 	}
-	writeBackupKeys(t, b, controllerOf(b), true, encryptionConfiguration(t, secretboxKey()))
+	writeBackupKeys(t, b, controllerOf(b), encryptionConfiguration(t, secretboxKey()))
 	setReady(t, b, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 	waitForCertificates(t, cp, lodiav1alpha1.ReasonIssued)
 	if secretsOf(t, cp)["dev-etcd-ca-1"] == nil {
@@ -232,6 +228,7 @@ func TestAnObjectCreatedBesideATenantAtRestStartsItsRotation(t *testing.T) {
 	r.SignerPropagation = propagation
 	startBuilder(t, cp, r)
 	waitForCertificates(t, cp, lodiav1alpha1.ReasonIssued)
+	hasRun(t, cp)
 	settled(t, cp)
 	o := newRotation(t, cp, "rotate", 0)
 	waitFor(t, 10*time.Second, func() bool { return slices.Contains(uidsOn(secretOf(t, cp, "dev-cakey-client")), o.UID) })
@@ -246,7 +243,7 @@ func TestAnObjectThatWaitsForALostKeyGoesOnOnceItSaysReplace(t *testing.T) {
 	hasRun(t, cp)
 	deleteSecrets(t, cp, "dev-sa-keys")
 	o := newRotation(t, cp, "rotate", 90000, ofServiceAccountKey)
-	waitForCertificates(t, cp, lodiav1alpha1.ReasonSecretUnreadable)
+	waitForCertificates(t, cp, lodiav1alpha1.ReasonKeyMissing)
 	waitFor(t, 10*time.Second, func() bool {
 		ready := meta.FindStatusCondition(freshRotation(t, o).Status.Conditions, lodiav1alpha1.ConditionReady)
 		return ready != nil && strings.HasPrefix(ready.Message, "Secret dev-sa-keys is lost")

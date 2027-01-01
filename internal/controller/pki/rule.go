@@ -14,6 +14,11 @@ import (
 // maxLinks is how many rotations a party can sleep through and still accept what the newest CA signs.
 const maxLinks = 4
 
+// signedBy asks for no validity, so that an operator whose clock is behind knows what another has just signed.
+func signedBy(c, ca *x509.Certificate) bool {
+	return c.CheckSignatureFrom(ca) == nil
+}
+
 // set is certificates of CAs, in no order and none of them twice.
 type set []*x509.Certificate
 
@@ -94,7 +99,7 @@ func (a authority) rotate(next *certs.Certificate, told set) (authority, error) 
 	if a.own == nil {
 		return out, nil
 	}
-	link, err := a.own.Certify(next.Cert, next.Cert.NotAfter)
+	link, err := a.own.Certify(next.Cert)
 	if err != nil {
 		return authority{}, err
 	}

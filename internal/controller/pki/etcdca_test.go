@@ -94,8 +94,8 @@ func TestCertificatesReadySaysWhatARenewalOfEtcdsCertificatesWaitsFor(t *testing
 		{"one of three is away", contract.EtcdMembers{Generation: 2}, wait + "every member is ready, see DatastoreReady" + ends},
 		{"one alone would not start again", contract.EtcdMembers{Generation: 2, Ready: true, Stranded: true}, wait + "a snapshot reaches the bucket, see BackupReady" + ends},
 		{"one alone is away, and would not start again", contract.EtcdMembers{Generation: 2, Stranded: true}, wait + "every member is ready, see DatastoreReady" + ends},
-		{"every member runs the last ones", contract.EtcdMembers{Generation: 2, Ready: true}, "every certificate verifies and is valid beyond its renewal time"},
-		{"they restart for the next ones", contract.EtcdMembers{Generation: 3}, "every certificate verifies and is valid beyond its renewal time"},
+		{"every member runs the last ones", contract.EtcdMembers{Generation: 2, Ready: true}, "every certificate verifies"},
+		{"they restart for the next ones", contract.EtcdMembers{Generation: 3}, "every certificate verifies"},
 	} {
 		etcdRuns(t, cp, c.members)
 		reconcileOnce(t, r, cp)
@@ -178,7 +178,7 @@ func rotatedRecord(t *testing.T, cp *lodiav1alpha1.ControlPlane, ca string, link
 		old := parseTLS(t, s)
 		s.Data = map[string][]byte{lodiav1alpha1.TLSCertKey: mustPEM(t, next.Cert), lodiav1alpha1.TLSPrivateKeyKey: mustKeyPEM(t, next.Key), "replaced.crt": mustPEM(t, old.Cert), "rotation-uid": []byte("rotate")}
 		if linked {
-			link, err := old.Certify(next.Cert, next.Cert.NotAfter)
+			link, err := old.Certify(next.Cert)
 			if err != nil {
 				t.Fatal(err)
 			}

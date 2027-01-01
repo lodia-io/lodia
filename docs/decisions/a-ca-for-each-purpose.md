@@ -7,7 +7,7 @@ Decided 2026-10-25.
 | CA | What it signs | Who trusts it | Life |
 |---|---|---|---|
 | cluster CA | what the API server, konnectivity and [the tunnel](apiserver-proxy.md) serve with, and the certificate that the API server shows to kubelets | every client and every node | 30 years |
-| client CA | the certificates that Lodia and the control plane's components sign in with, and the kubelet signer | the API server | 30 years |
+| client CA | the certificates that Lodia and the control plane's components sign in with | the API server | 30 years |
 | kubelet signer | the kubelets' client certificates | the API server | a year |
 | request CA | the kubeconfigs of [`KubeconfigRequest`s](short-lived-kubeconfigs.md) | the API server | a year |
 | front-proxy CA | what the API server shows to extension API servers | the API server and extension API servers | 30 years |
@@ -15,8 +15,8 @@ Decided 2026-10-25.
 
 The controller manager, the scheduler and the tenant's extension API servers check clients by the same four as the API server, from the client CA to the front-proxy CA.
 
-Each is a root of its own, but for the kubelet signer, which the client CA signs.
-The signer is also the only CA whose key is in a pod, the controller manager's.
+Each is a root of its own.
+The kubelet signer is the only one whose key is in a pod, the controller manager's.
 
 ## Why
 
@@ -42,8 +42,8 @@ The signer is also the only CA whose key is in a pod, the controller manager's.
 
 - **The kubelet signer can sign anybody, an administrator too.**
   The API server takes the user and the groups from any certificate that chains to its bundle ([x509.go](https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/apiserver/pkg/authentication/request/x509/x509.go#L288-L310)).
-  To take a leaked signer out of the bundle is not enough: a client may send the signer's certificate along, and the client CA stands behind it.
-  Only a rotation of the client CA ends it early: with `Revoke` when the old CA leaves, and without it 30 days after the new one takes over.
+  A leaked one signs for nobody once it is out of the bundle, since no other CA stands behind it.
+  A rotation with a grace of 0 takes it out at once.
 - **The API server's certificate for kubelets comes from the cluster CA on purpose.**
   A kubelet checks it against the only CA that it knows, the one from its join.
 - No CA signs what a kubelet serves with, so `serverTLSBootstrap` stays off.
@@ -53,6 +53,6 @@ The signer is also the only CA whose key is in a pod, the controller manager's.
 
 ## Code
 
-- `internal/controller/pki` — `clusterca.go`, `clientca.go`, `internalcas.go` and `etcdca.go` say which CA signs what.
+- `internal/controller/pki` — `clusterca.go`, `clientca.go`, `signer.go`, `internalcas.go` and `etcdca.go` say which CA signs what.
   `TestEveryCertificateVerifiesAgainstItsCA` and `TestNoSecretButTheCAKeysAndTheKubeletSignerHoldsACAKey` hold it.
 - `internal/operator/operator.go` — how long each lives, held by `TestACALivesThirtyYearsAndALeafOne`.

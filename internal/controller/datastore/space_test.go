@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -216,7 +217,7 @@ type fullEtcd struct {
 
 func fullAt(t *testing.T, endpoint, name string) *fullEtcd {
 	t.Helper()
-	cp, etcd := sampledControlPlane(name, types.UID("uid-of-"+name))
+	cp, etcd := sampledControlPlane(name, uuid.NewUUID())
 	etcd.Spec.Etcd.Quota = resource.NewQuantity(spaceQuota, resource.BinarySI)
 	etcd.Spec.Backup.Store = &druidv1alpha1.StoreSpec{Provider: new(druidv1alpha1.StorageProvider("S3")), Container: new("lodia-backups"), Prefix: "prod/full", SecretRef: &corev1.SecretReference{Name: name + "-etcd-backup"}}
 	etcd.Status.Conditions = []druidv1alpha1.Condition{druidtest.Ready(true, sampledAt, sampledAt)}

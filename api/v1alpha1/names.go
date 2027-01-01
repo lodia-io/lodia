@@ -115,7 +115,7 @@ func ComponentClusterRoleBindingName(component string) string { return "lodia:co
 // KubeconfigRequestPolicy names both the ValidatingAdmissionPolicy that decides who may create a KubeconfigRequest and its binding, which the chart writes and the kubeconfig request reconciler reads.
 const KubeconfigRequestPolicy = "kubeconfigrequests.lodia.io"
 
-// CredentialRotationPolicy names both the ValidatingAdmissionPolicy that decides who may create a CredentialRotation, who may change its spec and whether its DecidedUIDAnnotation may change, and its binding, which the chart writes.
+// CredentialRotationPolicy names both the ValidatingAdmissionPolicy that decides who may create a CredentialRotation and who may change its spec, and its binding, which the chart writes.
 const CredentialRotationPolicy = "credentialrotations.lodia.io"
 
 // The values beside the names that several of Lodia's packages share or a platform relies on.

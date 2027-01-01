@@ -1022,12 +1022,13 @@ func TestAPassThatFindsEverythingAsItLeftItSendsNothingAndReportsTheSame(t *test
 		edit  func(*lodiav1alpha1.ControlPlaneSpec)
 		sends []string
 		rests []string
+		reads []string
 	}{
-		{"loadBalancer", running, noChange, nil, []string{"Service", "ConfigMap", "NetworkPolicy", "Deployment"}},
-		{"gateway", gatewayRunning, noChange, nil, []string{"Service", "ConfigMap", "NetworkPolicy", "Deployment", "BackendTrafficPolicy", "TLSRoute"}},
-		{"nodePort", runningOnNodePort, noChange, nil, []string{"Service", "ConfigMap", "NetworkPolicy", "Deployment"}},
-		{"after an edit of a Service", running, sourceRanges, []string{"apply Service dev-kube-apiserver"}, []string{"ConfigMap", "NetworkPolicy", "Deployment"}},
-		{"during the step of an issuer", running, newIssuer, []string{"apply Deployment dev-kube-apiserver"}, []string{"Service", "NetworkPolicy"}},
+		{"loadBalancer", running, noChange, nil, []string{"Service", "ConfigMap", "NetworkPolicy", "Deployment"}, nil},
+		{"gateway", gatewayRunning, noChange, nil, []string{"Service", "ConfigMap", "NetworkPolicy", "Deployment", "BackendTrafficPolicy", "TLSRoute"}, nil},
+		{"nodePort", runningOnNodePort, noChange, nil, []string{"Service", "ConfigMap", "NetworkPolicy", "Deployment"}, nil},
+		{"after an edit of a Service", running, sourceRanges, []string{"apply Service dev-kube-apiserver"}, []string{"ConfigMap", "NetworkPolicy", "Deployment"}, nil},
+		{"during the step of an issuer", running, newIssuer, []string{"apply Deployment dev-kube-apiserver"}, []string{"Service", "NetworkPolicy"}, []string{"list SecretList", "list SecretList"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			cp := row.start(t)
@@ -1069,8 +1070,8 @@ func TestAPassThatFindsEverythingAsItLeftItSendsNothingAndReportsTheSame(t *test
 			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 				t.Fatal(err)
 			}
-			if sent, read := writes.Take(), live.Take(); len(sent) > 0 || len(read) > 0 {
-				t.Errorf("the pass after it sent %q and read %q live, want neither", sent, read)
+			if sent, read := writes.Take(), live.Take(); len(sent) > 0 || !slices.Equal(read, row.reads) {
+				t.Errorf("the pass after it sent %q and read %q live, want nothing sent and %q read", sent, read, row.reads)
 			}
 			if after := get(t, cp); after.ResourceVersion != reported.ResourceVersion {
 				t.Errorf("the pass after it reports\n%+v, want\n%+v", after.Status, reported.Status)

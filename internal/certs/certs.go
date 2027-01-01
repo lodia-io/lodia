@@ -47,8 +47,6 @@ type Profile struct {
 	DNSNames      []string
 	IPAddresses   []net.IP
 	Usages        []x509.ExtKeyUsage
-	// CA makes an intermediate, which signs no further CA.
-	CA bool
 }
 
 func NewCA(commonName string, now time.Time, lifetime time.Duration) (*Certificate, error) {
@@ -56,7 +54,9 @@ func NewCA(commonName string, now time.Time, lifetime time.Duration) (*Certifica
 	if err != nil {
 		return nil, err
 	}
-	tmpl := template(Profile{CommonName: commonName, CA: true}, now, lifetime)
+	tmpl := template(Profile{CommonName: commonName}, now, lifetime)
+	tmpl.IsCA = true
+	tmpl.KeyUsage |= x509.KeyUsageCertSign | x509.KeyUsageCRLSign
 	cert, err := create(tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
 		return nil, err
@@ -84,33 +84,29 @@ func (c *Certificate) Sign(p Profile, public crypto.PublicKey, now time.Time, li
 	if tmpl.NotAfter.After(c.Cert.NotAfter) {
 		tmpl.NotAfter = c.Cert.NotAfter
 	}
-	tmpl.MaxPathLenZero = p.CA
 	return create(tmpl, c.Cert, public, c.Key)
 }
 
-// Certify gives another CA, or an intermediate of one, a certificate of this one, for the same key.
+// Certify gives another CA a certificate of this one, for the same key.
 // What it has signed names its issuer by subject and key identifier, so it verifies against the new certificate, too.
-func (c *Certificate) Certify(old *x509.Certificate, notAfter time.Time) (*x509.Certificate, error) {
-	if c.Cert.NotAfter.Before(notAfter) {
-		notAfter = c.Cert.NotAfter
-	}
+func (c *Certificate) Certify(other *x509.Certificate) (*x509.Certificate, error) {
 	tmpl := &x509.Certificate{
-		RawSubject:            old.RawSubject,
-		SubjectKeyId:          old.SubjectKeyId,
-		NotBefore:             old.NotBefore,
-		NotAfter:              notAfter,
-		KeyUsage:              old.KeyUsage,
-		ExtKeyUsage:           old.ExtKeyUsage,
-		BasicConstraintsValid: old.BasicConstraintsValid,
-		IsCA:                  old.IsCA,
-		MaxPathLen:            old.MaxPathLen,
-		MaxPathLenZero:        old.MaxPathLenZero,
+		RawSubject:            other.RawSubject,
+		SubjectKeyId:          other.SubjectKeyId,
+		NotBefore:             other.NotBefore,
+		NotAfter:              other.NotAfter,
+		KeyUsage:              other.KeyUsage,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
 	}
-	return create(tmpl, c.Cert, old.PublicKey, c.Key)
+	if c.Cert.NotAfter.Before(tmpl.NotAfter) {
+		tmpl.NotAfter = c.Cert.NotAfter
+	}
+	return create(tmpl, c.Cert, other.PublicKey, c.Key)
 }
 
 func template(p Profile, now time.Time, lifetime time.Duration) *x509.Certificate {
-	tmpl := &x509.Certificate{
+	return &x509.Certificate{
 		Subject:               pkix.Name{CommonName: p.CommonName, Organization: p.Organizations},
 		DNSNames:              p.DNSNames,
 		IPAddresses:           p.IPAddresses,
@@ -119,12 +115,7 @@ func template(p Profile, now time.Time, lifetime time.Duration) *x509.Certificat
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           p.Usages,
 		BasicConstraintsValid: true,
-		IsCA:                  p.CA,
 	}
-	if p.CA {
-		tmpl.KeyUsage |= x509.KeyUsageCertSign | x509.KeyUsageCRLSign
-	}
-	return tmpl
 }
 
 func create(tmpl, parent *x509.Certificate, public crypto.PublicKey, signer *ecdsa.PrivateKey) (*x509.Certificate, error) {
@@ -140,8 +131,7 @@ func Matches(c *x509.Certificate, p Profile) bool {
 		slices.Equal(c.Subject.Organization, p.Organizations) &&
 		sameSet(c.DNSNames, p.DNSNames) &&
 		sameSet(ipStrings(c.IPAddresses), ipStrings(p.IPAddresses)) &&
-		slices.Equal(c.ExtKeyUsage, p.Usages) &&
-		c.IsCA == p.CA
+		slices.Equal(c.ExtKeyUsage, p.Usages)
 }
 
 func sameSet(a, b []string) bool {

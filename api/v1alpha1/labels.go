@@ -69,11 +69,6 @@ const (
 	// A Backup that carries it under another UID, or without its Completed status, is a copy that came back without the status saying where its data is, and is never sealed again.
 	SealedUIDAnnotation = "lodia.io/sealed-uid"
 
-	// DecidedUIDAnnotation, written by the builder on a CredentialRotation once a Secret names the object or Lodia has refused it, holds the object's UID.
-	// An object that carries it asks for nothing again, whatever UID it holds, since a restore through the API gives every object a new UID and no status.
-	// Once set, the admission policy credentialrotations.lodia.io refuses to change or remove it.
-	DecidedUIDAnnotation = "lodia.io/decided-uid"
-
 	// RestoreSourceFinalizer, held by the backup reconciler, keeps a sealed Backup and its <backup>.encryption-config until every ControlPlane that still needs it, registered on it once its copy is marked as going, has an encryption configuration of its own and a completed restore, or lacks one once those keys are gone, and until its copy in the store is deleted or kept; one deleted before it is Completed waits for its copy alone.
 	RestoreSourceFinalizer = "lodia.io/restore-source"
 

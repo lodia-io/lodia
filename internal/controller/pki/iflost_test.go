@@ -22,8 +22,7 @@ import (
 
 const (
 	certificatesSay = "CertificatesReady of ControlPlane dev says what is missing"
-	noMoreThanThat  = ", which costs no more than the rotation itself"
-	interrupts      = ", which can interrupt etcd and extension API servers"
+	interruptsEtcd  = "can interrupt etcd"
 )
 
 type loss struct {
@@ -33,11 +32,11 @@ type loss struct {
 }
 
 var losses = []loss{
-	{"service-account-key", "dev-sa-keys", "", []func(*lodiav1alpha1.CredentialRotationSpec){ofServiceAccountKey}, ", which refuses every token of the old ServiceAccount key at once", lodiav1alpha1.ReasonCompleting, "0"},
-	{"cluster-ca", "dev-cakey-cluster", "dev-ca-bundle", []func(*lodiav1alpha1.CredentialRotationSpec){ofClusterCA}, ", which cuts off every node and kubeconfig not replaced within 30 days", lodiav1alpha1.ReasonPreparing, "90000"},
-	{"internal-cas", "dev-cakey-etcd", "dev-etcd-ca", []func(*lodiav1alpha1.CredentialRotationSpec){ofInternalCAs}, interrupts, lodiav1alpha1.ReasonCompleting, ""},
+	{"service-account-key", "dev-sa-keys", "", []func(*lodiav1alpha1.CredentialRotationSpec){ofServiceAccountKey}, "refuses every token of the old one at once", lodiav1alpha1.ReasonCompleting, "0"},
+	{"cluster-ca", "dev-cakey-cluster", "dev-ca-bundle", []func(*lodiav1alpha1.CredentialRotationSpec){ofClusterCA}, "cuts off every node and kubeconfig not replaced within 30 days", lodiav1alpha1.ReasonPreparing, "90000"},
+	{"etcd-ca", "dev-cakey-etcd", "dev-etcd-ca", []func(*lodiav1alpha1.CredentialRotationSpec){etcdPair.of}, interruptsEtcd, lodiav1alpha1.ReasonCompleting, ""},
+	{"front-proxy-ca", "dev-cakey-front-proxy", "dev-front-proxy-ca", []func(*lodiav1alpha1.CredentialRotationSpec){frontProxyPair.of}, "can interrupt extension API servers", lodiav1alpha1.ReasonCompleting, ""},
 	{"client-ca", "dev-cakey-client", "dev-client-ca", nil, noMoreThanThat, lodiav1alpha1.ReasonCompleting, ""},
-	{"client-ca-revoke", "dev-cakey-client", "dev-client-ca", []func(*lodiav1alpha1.CredentialRotationSpec){revoking}, noMoreThanThat, lodiav1alpha1.ReasonPreparing, "90000"},
 }
 
 type losing struct {
@@ -128,6 +127,14 @@ func TestWhatIsLostIsReplacedOnlyOnceTheObjectSaysReplace(t *testing.T) {
 			deleteSecrets(t, w.cp, w.secret)
 			return w.object(t)
 		},
+		"under-way": func(t *testing.T, w *losing) *lodiav1alpha1.CredentialRotation {
+			t.Helper()
+			o := w.object(t)
+			pass(t, w.r, w.clock, w.cp)
+			w.expectRotated(t, o)
+			deleteSecrets(t, w.cp, w.secret)
+			return o
+		},
 	} {
 		for _, l := range losses {
 			t.Run(name+"/"+l.name, func(t *testing.T) {
@@ -140,12 +147,74 @@ func TestWhatIsLostIsReplacedOnlyOnceTheObjectSaysReplace(t *testing.T) {
 						t.Fatalf("%s is replaced for an object without ifLost", w.secret)
 					}
 				}
-				w.says(t, o, "Secret "+w.secret+" is lost: put its newest copy back, or set ifLost to Replace"+w.cost+seeRunbook)
+				w.says(t, o, "Secret "+w.secret+" is lost or cannot be read: put its newest copy back, or have a CredentialRotation of "+string(o.Spec.Credential)+" with ifLost Replace, which "+w.cost+seeRunbook)
 				w.saysReplace(t, o)
 				pass(t, w.r, w.clock, w.cp)
 				w.expectReplaced(t, o)
 			})
 		}
+	}
+}
+
+func TestTheWordForOneLossCountsForNoneAfterTheGraceHasBegun(t *testing.T) {
+	const spent = "; ifLost of this object counted until its grace began: create another object if no copy will come"
+	for name, goesOn := range map[string]func(t *testing.T, w *losing, o *lodiav1alpha1.CredentialRotation, second *corev1.Secret){
+		"copy": func(t *testing.T, w *losing, o *lodiav1alpha1.CredentialRotation, second *corev1.Secret) {
+			t.Helper()
+			putBack(t, w.cp, second)
+			reconcileOnce(t, w.r, w.cp)
+			if s := secretOf(t, w.cp, w.secret); !bytes.Equal(s.Data[lodiav1alpha1.TLSCertKey], second.Data[lodiav1alpha1.TLSCertKey]) {
+				t.Error("another cluster CA stands in place of the one that was put back")
+			}
+			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+		},
+		"another": func(t *testing.T, w *losing, o *lodiav1alpha1.CredentialRotation, _ *corev1.Secret) {
+			t.Helper()
+			again := newRotation(t, w.cp, "again", 90000, ofClusterCA, replacing)
+			reconcileOnce(t, w.r, w.cp)
+			if uids := uidsOn(secretOf(t, w.cp, w.secret)); !slices.Equal(uids, []types.UID{again.UID, o.UID}) {
+				t.Errorf("the third cluster CA is for %v, want both objects", uids)
+			}
+			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
+			if end := freshRotation(t, o).Status.GraceEndTime; end != nil {
+				t.Errorf("before the grace of the third cluster CA begins the object names the end of the one before it, %s", end)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := losses[1].tenant(t, "lost-twice-"+name)
+			loseClusterKey(t, w.r, w.clock, w.cp, "not replaced within 30 days")
+			o := newRotation(t, w.cp, "rotate", 0, ofClusterCA, replacing, withoutGrace)
+			since := prepared(t, w.r, w.clock, w.cp, o)
+			second := secretOf(t, w.cp, w.secret)
+			w.clock.SetTime(since.Add(20 * day))
+			reconcileOnce(t, w.r, w.cp)
+
+			deleteSecrets(t, w.cp, w.secret)
+			asks := func(when string) {
+				t.Helper()
+				reconcileOnce(t, w.r, w.cp)
+				if secretsOf(t, w.cp)[w.secret] != nil {
+					t.Fatalf("%s a third cluster CA is made by the word for the first loss", when)
+				}
+				expectKeyMissing(t, w.cp, clusterCALost)
+				w.says(t, o, clusterCALost+"not replaced within 30 days"+seeRunbook+spent)
+				if end := freshRotation(t, o).Status.GraceEndTime; end == nil || !end.Time.Equal(since.Add(month)) {
+					t.Errorf("%s the object names the end %v of its grace, want %s", when, end, since.Add(month))
+				}
+			}
+			asks("after the second loss")
+			refused := newRotation(t, w.cp, "refused", 90000, ofClusterCA, replacing)
+			w.r.Client = failingApply{Client: controller, secret: w.secret}
+			reconcileFails(t, w.r, w.cp)
+			w.r.Client = controller
+			if err := k8s.Delete(t.Context(), refused); err != nil {
+				t.Fatal(err)
+			}
+			asks("without the other object, whose write was refused,")
+			goesOn(t, w, o, second)
+		})
 	}
 }
 
@@ -218,22 +287,6 @@ func TestWhatIsLostIsReplacedOnceWhateverHappensMeanwhile(t *testing.T) {
 				pass(t, w.r, w.clock, w.cp)
 				w.expectRotated(t, o)
 			},
-			"restored": func(t *testing.T, w *losing, _ *corev1.Secret) {
-				t.Helper()
-				o := w.object(t, replacing)
-				restored := &lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{Name: o.Name, Namespace: o.Namespace, Annotations: map[string]string{lodiav1alpha1.DecidedUIDAnnotation: string(o.UID)}}, Spec: o.Spec}
-				if err := k8s.Delete(t.Context(), o); err != nil {
-					t.Fatal(err)
-				}
-				if err := k8s.Create(t.Context(), restored); err != nil {
-					t.Fatal(err)
-				}
-				pass(t, w.r, w.clock, w.cp)
-				expectRotation(t, restored, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost)
-				if secretsOf(t, w.cp)[w.secret] != nil {
-					t.Errorf("%s is replaced for the copy of an object that Lodia has acted on", w.secret)
-				}
-			},
 		} {
 			if name == "stopped-after" && l.second == "" {
 				continue
@@ -260,124 +313,4 @@ func (c cacheOf) List(ctx context.Context, list client.ObjectList, opts ...clien
 		return nil
 	}
 	return c.Client.List(ctx, list, opts...)
-}
-
-func TestAnInternalCALostInTheMiddleWaitsForTheWordOfAnObject(t *testing.T) {
-	lost := "Secret dev-cakey-etcd is lost: put its newest copy back, or set ifLost to Replace" + interrupts + seeRunbook
-	for name, goesOn := range map[string]func(t *testing.T, w *internalWorld, o *lodiav1alpha1.CredentialRotation, copied *corev1.Secret){
-		"under-way": func(t *testing.T, _ *internalWorld, o *lodiav1alpha1.CredentialRotation, _ *corev1.Secret) {
-			t.Helper()
-			saysReplace(t, o)
-		},
-		"refused": func(t *testing.T, w *internalWorld, o *lodiav1alpha1.CredentialRotation, _ *corev1.Secret) {
-			t.Helper()
-			saysReplace(t, o)
-			w.r.Client = failingApply{Client: controller, secret: "dev-cakey-etcd"}
-			reconcileFails(t, w.r, w.cp)
-			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != certificatesSay {
-				t.Errorf("while the write is refused the object under way says %q, want %q", message, certificatesSay)
-			}
-			w.r.Client = controller
-		},
-		"waiting": func(t *testing.T, w *internalWorld, _ *lodiav1alpha1.CredentialRotation, _ *corev1.Secret) {
-			t.Helper()
-			newRotation(t, w.cp, "next", 0, ofInternalCAs, replacing)
-		},
-		"copy": func(t *testing.T, w *internalWorld, _ *lodiav1alpha1.CredentialRotation, copied *corev1.Secret) {
-			t.Helper()
-			putBack(t, w.cp, copied)
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			w := newInternalWorld(t, "internal-middle-"+name, 3)
-			before := secretsOf(t, w.cp)
-			o := newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
-			w.pass(1)
-			w.pass(2)
-			copied := secretOf(t, w.cp, "dev-cakey-etcd")
-			deleteSecrets(t, w.cp, "dev-cakey-etcd")
-			for p := 3; p < 6; p++ {
-				w.pass(p)
-				if secretsOf(t, w.cp)["dev-cakey-etcd"] != nil {
-					t.Fatal("the lost etcd CA is replaced for an object without ifLost")
-				}
-			}
-			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != lost {
-				t.Errorf("the object under way says %q, want %q", message, lost)
-			}
-			goesOn(t, w, o, copied)
-			w.completes(o, nil)
-			if name != "waiting" {
-				w.ends(o, before)
-			}
-			w.expectRefused()
-		})
-	}
-}
-
-func TestOnlyAnObjectThatWaitsOrIsUnderWayGivesTheWordForAnInternalCALostInTheMiddle(t *testing.T) {
-	lost := "Secret dev-cakey-etcd is lost: put its newest copy back, or set ifLost to Replace" + interrupts + seeRunbook
-	for name, c := range map[string]struct {
-		before, after func(t *testing.T, w *internalWorld)
-	}{
-		"over": {
-			before: func(t *testing.T, w *internalWorld) {
-				t.Helper()
-				earlier := newRotation(t, w.cp, "earlier", 0, ofInternalCAs, replacing)
-				w.completes(earlier, nil)
-				expectRotation(t, earlier, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
-			},
-			after: func(*testing.T, *internalWorld) {},
-		},
-		"unchecked": {
-			before: func(*testing.T, *internalWorld) {},
-			after: func(t *testing.T, w *internalWorld) {
-				t.Helper()
-				unchecked := newRotation(t, w.cp, "unchecked", 0, ofInternalCAs, replacing)
-				w.r.Reader = withoutPolicy{Reader: apiReader}
-				w.pass(3)
-				expectRotation(t, unchecked, metav1.ConditionFalse, lodiav1alpha1.ReasonPolicyNotEnforced)
-			},
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			w := newInternalWorld(t, "internal-word-"+name, 3)
-			c.before(t, w)
-			o := newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
-			w.pass(1)
-			w.pass(2)
-			deleteSecrets(t, w.cp, "dev-cakey-etcd")
-			c.after(t, w)
-			for p := 4; p < 7; p++ {
-				w.pass(p)
-				if secretsOf(t, w.cp)["dev-cakey-etcd"] != nil {
-					t.Fatal("the lost etcd CA is replaced at the word of an object that neither waits nor is under way")
-				}
-			}
-			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != lost {
-				t.Errorf("the object under way says %q, want %q", message, lost)
-			}
-		})
-	}
-}
-
-func TestALostInternalCAIsReplacedAtTheWordWhileTheOtherIsInARotationThatNoObjectDrives(t *testing.T) {
-	w := newInternalWorld(t, "internal-lost-busy", 3)
-	w.held = membersHeld
-	first := newRotation(t, w.cp, "first", 0, ofInternalCAs)
-	w.pass(1)
-	if err := k8s.Delete(t.Context(), first); err != nil {
-		t.Fatal(err)
-	}
-	deleteSecrets(t, w.cp, "dev-cakey-front-proxy")
-	o := newRotation(t, w.cp, "rotate", 0, ofInternalCAs, replacing)
-	w.pass(2)
-	if len(secretOf(t, w.cp, "dev-cakey-etcd").Data["replaced.crt"]) == 0 {
-		t.Fatal("the rotation of the etcd CA is over, so nothing holds the lost one up")
-	}
-	if secretsOf(t, w.cp)["dev-cakey-front-proxy"] == nil {
-		t.Errorf("the lost front-proxy CA waits for the rotation of the etcd CA though an object says Replace: %+v", freshRotation(t, o).Status.Conditions)
-	}
 }
