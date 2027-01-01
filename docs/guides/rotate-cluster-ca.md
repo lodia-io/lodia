@@ -27,7 +27,7 @@ spec:
 kubectl -n team-a wait credentialrotation/prod-eu-cluster-ca-2026-12 --for=condition=Ready --timeout=1h
 ```
 
-It takes some 20 minutes, and nobody is cut off.
+It takes some 20 minutes, and nobody is cut off but [who has followed none of the four before it](#after-several-rotations).
 Nodes, pods and kubeconfigs go on with the old CA, which leads them to the new one.
 
 Then [copy the CA keys](../operate/ca-keys.md) again.
@@ -52,6 +52,17 @@ If the key leaked, whoever still trusts the old CA can still be deceived, so rep
 3. **Every join command and bootstrap configuration that you keep**, also that of a MachinePool.
    One that names the hash of the old CA joins nothing any more.
 4. **What runs beside the cluster** with a [`ComponentCredential`](access.md#for-a-component) and reads its CA only once: restart it.
+
+On Kubernetes 1.38 restart the DaemonSet `kube-proxy`, too, or it may [wait on a dead connection](https://github.com/kubernetes/kubernetes/issues/145265) for many minutes.
+
+Kubernetes writes the new CA into each namespace, but a webhook or a policy of yours may refuse that.
+This names those where the pods still trust the old one:
+
+```sh
+kubectl --kubeconfig prod-eu.kubeconfig get configmaps -A --field-selector metadata.name=kube-root-ca.crt \
+  -o go-template='{{range .items}}{{.metadata.namespace}} {{index .data "ca.crt" | printf "%q"}}{{"\n"}}{{end}}' |
+  awk '{name = $1; $1 = ""; ca[name] = $0} END {for (name in ca) if (ca[name] != ca["kube-system"]) print name}'
+```
 
 ## When the key is lost
 
@@ -80,7 +91,7 @@ Each kubelet says which CAs it trusts, to whoever can reach its port:
 ```sh
 for ip in $(kubectl --kubeconfig prod-eu.kubeconfig get nodes \
   -o jsonpath='{.items[*].status.addresses[?(@.type=="InternalIP")].address}'); do
-  echo "$ip" $(openssl s_client -tls1_2 -connect "$ip:10250" < /dev/null 2> /dev/null | grep 'CN *= *cluster-ca')
+  echo "$ip" $(openssl s_client -tls1_2 -host "$ip" -port 10250 < /dev/null 2> /dev/null | grep 'CN *= *cluster-ca')
 done
 ```
 
@@ -123,6 +134,7 @@ Then delete the pods of the node, since some read the CA only when they start.
 ## After several rotations
 
 The new CA leads back to the four before it.
-So the fifth rotation cuts off a node or a kubeconfig that has followed none of the four before.
+So the fifth rotation cuts off a node or a kubeconfig that has followed none of the four before: `Completed` of the fourth names them.
 
 A client built on GnuTLS that trusts only the newest CA refuses the cluster from the second rotation on.
+One with the C# client before 8.0.6 refuses it from the first: update it before you rotate.

@@ -242,7 +242,11 @@ func (r *Part) clusterWaits(t *tenant) (reason, message string) {
 	case len(left.own.Links) == 0:
 		return lodiav1alpha1.ReasonCompleted, "every node that joined before " + rfc3339(later(left.since, made(left.own.Cert))) + " and was not replaced is cut off, and so are kubeconfigs, join commands and MachinePools from before it, see " + lostClusterCA
 	}
-	return lodiav1alpha1.ReasonCompleted, "every node that joined before " + rfc3339(t.now.Add(joinWithin)) + " and every kubeconfig from before it still trust the old cluster CA: if its key leaked, replace them; join commands and MachinePools that pin it no longer work, see " + afterClusterCA
+	next := ""
+	if links := left.own.Links; len(links) == maxLinks {
+		next = "; the next rotation cuts off those from before " + rfc3339(made(links[maxLinks-1]).Add(joinWithin))
+	}
+	return lodiav1alpha1.ReasonCompleted, "every node that joined before " + rfc3339(t.now.Add(joinWithin)) + " and every kubeconfig from before it still trust the old cluster CA: if its key leaked, replace them; join commands and MachinePools that pin it no longer work" + next + ", see " + afterClusterCA
 }
 
 // clusterCut says when whoever trusts only an older CA is refused.

@@ -339,8 +339,16 @@ func TestTheFifthRotationCutsOffWhoeverFollowedNoneOfTheFourBefore(t *testing.T)
 	cp, r, clock := clusterTenant(t, "cluster-rotations")
 	cas := []*x509.Certificate{readClusterCAs(t, cp).ca}
 	for n := 1; n <= 5; n++ {
-		s := clusterEnded(t, r, clock, cp, newRotation(t, cp, "rotate-"+strconv.Itoa(n), 0, ofClusterCA))
+		o := newRotation(t, cp, "rotate-"+strconv.Itoa(n), 0, ofClusterCA)
+		s := clusterEnded(t, r, clock, cp, o)
 		cas = append(cas, s.ca)
+		next := "no longer work, see "
+		if n >= 4 {
+			next = "no longer work; the next rotation cuts off those from before " + stampOf(cas[n-3].NotBefore.Add(5*time.Minute+15*time.Minute)) + ", see "
+		}
+		if message := readyMessage(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted); !strings.Contains(message, next) {
+			t.Errorf("the object of rotation %d says %q, want %q in it", n, message, next)
+		}
 		if len(s.links) != min(n, 4) {
 			t.Errorf("after rotation %d dev-cakey-cluster holds %d links, want %d", n, len(s.links), min(n, 4))
 		}

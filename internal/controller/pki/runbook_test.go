@@ -432,6 +432,26 @@ func restrictedNamespace(t *testing.T, name string) string {
 	return name
 }
 
+func TestTheGuideNamesEachNamespaceWithTheOldClusterCA(t *testing.T) {
+	cp := controlPlane(t, "behind-of-the-ca")
+	for namespace, ca := range map[string]string{"kube-system": "old\nnew\n", "behind-shop": "old\n", "behind-blog": "old\nnew\n", "behind-wiki": "old\nnew\nown\n"} {
+		if namespace != "kube-system" {
+			if err := k8s.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := k8s.Create(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "kube-root-ca.crt", Namespace: namespace}, Data: map[string]string{"ca.crt": ca}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, run := shellFolder(t)
+	command := strings.Replace(pageBlocks(t, cp, "guides/rotate-cluster-ca.md", "After the rotation", "sh")[1], cp.Name+".kubeconfig", "kubeconfig", 1)
+	run(strings.TrimSpace(command) + " | sort > behind.txt\n")
+	if behind, err := os.ReadFile(filepath.Join(dir, "behind.txt")); err != nil || string(behind) != "behind-shop\nbehind-wiki\n" {
+		t.Errorf("the command names %q, want the two namespaces whose CA is another: %v", behind, err)
+	}
+}
+
 func TestThePageBringsTheNewestKeysBackAfterTheManagementCluster(t *testing.T) {
 	w := newInternalWorld(t, "yesterday", 3)
 	enforceRotations(t)
