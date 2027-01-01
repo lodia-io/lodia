@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -27,16 +28,19 @@ type request struct {
 	saving    bool
 	done      string
 	ended     time.Time
-	failure
 }
 
-func (r *request) page() etcdpage.Asked {
-	asked := etcdpage.Asked{Taken: r.taken.Truncate(time.Second), Saving: r.saving, Failed: r.failure.page()}
+func (r *request) open() bool { return r.done == "" }
+
+func (r *request) page(fails *etcdpage.Failure) etcdpage.Asked {
+	asked := etcdpage.Asked{Taken: r.taken.Truncate(time.Second), Saving: r.saving}
 	if r.scheduled {
 		asked.As = etcdpage.AsScheduled
 	}
-	if r.done != "" {
-		asked.Done, asked.Failed = &etcdpage.Done{Object: r.done}, nil
+	if r.open() {
+		asked.Failed = fails
+	} else {
+		asked.Done = &etcdpage.Done{Object: r.done}
 	}
 	return asked
 }
@@ -49,7 +53,7 @@ func (a *Agent) waiting() []*request {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.state.requests = slices.DeleteFunc(a.state.requests, func(r *request) bool { return r.done != "" && a.now().Sub(r.ended) >= askedKept })
-	return slices.DeleteFunc(slices.Clone(a.state.requests), func(r *request) bool { return r.done != "" })
+	return slices.DeleteFunc(slices.Clone(a.state.requests), func(r *request) bool { return !r.open() })
 }
 
 // serve listens anew after each failure, with the certificates that are there then.
@@ -193,7 +197,7 @@ func (a *Agent) page() etcdpage.Saves {
 		if page.Asked == nil {
 			page.Asked = map[string]etcdpage.Asked{}
 		}
-		page.Asked[r.id] = r.page()
+		page.Asked[r.id] = r.page(cmp.Or(page.Failed.Store, page.Failed.Save))
 	}
 	return page
 }

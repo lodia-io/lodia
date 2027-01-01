@@ -471,11 +471,12 @@ func TestAnOpenSaveGoesOnWhileTheLeadershipMovesAway(t *testing.T) {
 	}
 }
 
-func TestBesideASlowStoreABusyEtcdIsNotFilled(t *testing.T) {
+func TestBesideASlowStoreAndARequestABusyEtcdIsNotFilled(t *testing.T) {
+	t.Parallel()
 	const (
-		quota = 128 << 20
+		quota = 64 << 20
 		value = 64 << 10
-		keys  = 1 << 10
+		keys  = 1 << 9
 	)
 	e := startEtcd(t, testetcd.Config{QuotaBackendBytes: quota})
 	contents := random(keys * value)
@@ -497,6 +498,7 @@ func TestBesideASlowStoreABusyEtcdIsNotFilled(t *testing.T) {
 	w.store.Next("UploadPart", slow...)
 	w.start()
 	w.store.Await(t, "UploadPart", 1)
+	w.ask("roll?as=scheduled")
 	var refused atomic.Int64
 	stop, stopped := make(chan struct{}), make(chan struct{})
 	go func() {
@@ -505,7 +507,7 @@ func TestBesideASlowStoreABusyEtcdIsNotFilled(t *testing.T) {
 			select {
 			case <-stop:
 				return
-			case <-time.After(8 * time.Millisecond):
+			case <-time.After(4 * time.Millisecond):
 			}
 			if overwrite(i) != nil {
 				refused.Add(1)
@@ -521,7 +523,7 @@ func TestBesideASlowStoreABusyEtcdIsNotFilled(t *testing.T) {
 	if words := page.Failed.Save.Words; words != errFile.Error() && words != errInUse.Error() {
 		t.Errorf("the page says %q, want that etcd grew", words)
 	}
-	time.Sleep(10 * time.Second)
+	time.Sleep(8 * time.Second)
 	close(stop)
 	<-stopped
 	if n := refused.Load(); n > 0 || e.alarms() > 0 {

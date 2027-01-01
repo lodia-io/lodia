@@ -79,7 +79,8 @@ func (a *Agent) send(ctx context.Context, giveUp context.CancelCauseFunc, v view
 		return err
 	}
 	if cause == objectstore.CausePeriod && !moved {
-		return a.stays(v, moment)
+		a.stays(v, moment)
+		return errAside
 	}
 	if at.revision < newest {
 		return errBehind
@@ -171,14 +172,12 @@ func (a *Agent) newest(ctx context.Context, b *bucket, v view, at stand) (revisi
 	return revision, !ok || at.revision != revision, nil
 }
 
-func (a *Agent) stays(v view, moment time.Time) error {
+func (a *Agent) stays(v view, moment time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.state.view != v || a.state.known == nil {
-		return errAside
+	if a.state.view == v && a.state.known != nil {
+		a.state.known.current = moment
 	}
-	a.state.known.current = moment
-	return nil
 }
 
 func (a *Agent) begins(v view, save objectstore.Save, r *request) bool {

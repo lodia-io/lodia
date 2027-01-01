@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/url"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -223,7 +224,7 @@ func (a *Agent) pass(ctx context.Context) {
 		if r.scheduled {
 			cause = objectstore.CauseScheduled
 		}
-		a.try(ctx, &r.failure, "save", func() error { return a.save(ctx, v, cause, r) })
+		a.try(ctx, &a.state.failed.save, "save", func() error { return a.save(ctx, v, cause, r) })
 	}
 	if cause := a.due(v); cause != "" {
 		a.try(ctx, &a.state.failed.save, "save", func() error { return a.save(ctx, v, cause, nil) })
@@ -231,26 +232,12 @@ func (a *Agent) pass(ctx context.Context) {
 	a.tidy(ctx, v)
 }
 
-// read has the directory read once in an era, and while it cannot be every request fails with it.
+// read has the directory read once in an era.
 func (a *Agent) read(ctx context.Context, v view) bool {
 	a.mu.Lock()
-	known, count := a.state.known != nil, a.state.failed.store.count
+	known := a.state.known != nil
 	a.mu.Unlock()
-	if known {
-		return true
-	}
-	if a.round(ctx, &a.state.failed.store, "store", func(ctx context.Context) error { return a.list(ctx, v) }) {
-		return true
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	failed := a.state.failed.store
-	for _, r := range a.state.requests {
-		if r.done == "" && failed.count > 0 && (r.count == 0 || failed.count > count) {
-			r.say(failed.words, a.wall())
-		}
-	}
-	return false
+	return known || a.round(ctx, &a.state.failed.store, "store", func(ctx context.Context) error { return a.list(ctx, v) })
 }
 
 func (a *Agent) due(v view) objectstore.Cause {
@@ -263,7 +250,10 @@ func (a *Agent) due(v view) objectstore.Cause {
 	cause, at := a.plan.next(a.state.known, a.state.took, now)
 	if at.IsZero() || at.After(now) {
 		// What failed is owed no more: a listing has shown the save, or another one, after all.
-		a.state.failed.save = failure{}
+		// Its pause still holds, or who asks for a save once more would have it at once.
+		if !a.now().Before(a.state.failed.save.until) && !slices.ContainsFunc(a.state.requests, (*request).open) {
+			a.state.failed.save = failure{}
+		}
 		return ""
 	}
 	return cause

@@ -187,7 +187,59 @@ func TestTheNextTryWaitsAsLongAsTheFailedOnesTookTogether(t *testing.T) {
 	}
 }
 
-func TestTheRequestsAreTriedEachByItselfAndTheOldestFirst(t *testing.T) {
+func TestAfterAFailedSaveNoneIsTriedBeforeThePauseEndsWhoeverWantsIt(t *testing.T) {
+	for name, asked := range map[string]bool{"a save that was due failed": false, "a request failed": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w, etcd := beside(t, nil)
+			hold := make(chan struct{})
+			refuse := storetest.Fault{Hold: hold, Status: http.StatusForbidden, Code: "AccessDenied"}
+			if asked {
+				w.store.Next("UploadPart", storetest.Fault{}, refuse)
+				w.start()
+				w.await("the first save is done", func(p etcdpage.Saves) bool { return p.Newest != nil })
+				w.ask("one")
+				w.store.Await(t, "UploadPart", 2)
+			} else {
+				w.store.Next("UploadPart", refuse)
+				w.start()
+				w.store.Await(t, "UploadPart", 1)
+			}
+			w.clock.pass(10 * time.Minute)
+			close(hold)
+			w.await("the save failed", func(p etcdpage.Saves) bool { return p.Failed.Save != nil })
+			tried := etcd.opened()
+			rests := func(when string) {
+				if code := w.ask("one"); code != http.StatusAccepted {
+					t.Errorf("%s the request is answered %d, want 202", when, code)
+				}
+				time.Sleep(200 * time.Millisecond)
+				page, err := w.get()
+				if err != nil || etcd.opened() != tried {
+					t.Errorf("%s etcd was asked for %d more snapshots, %v", when, etcd.opened()-tried, err)
+				}
+				if failed := page.Asked["one"].Failed; page.Failed.Save == nil || failed == nil || *failed != *page.Failed.Save {
+					t.Errorf("%s the request says %+v and the saves %+v, want the same failure", when, failed, page.Failed.Save)
+				}
+			}
+			rests("at the pause's beginning")
+			w.clock.pass(9 * time.Minute)
+			rests("a minute before its end")
+			etcd.leads(false)
+			w.await("the member does not lead", func(p etcdpage.Saves) bool { return !p.Leads })
+			etcd.leads(true)
+			w.await("the directory is read again", func(p etcdpage.Saves) bool { return p.Read })
+			rests("behind a change of the leader")
+			w.clock.pass(2 * time.Minute)
+			page := w.await("the request is done", func(p etcdpage.Saves) bool { return p.Asked["one"].Done != nil })
+			if page.Failed.Save != nil || page.Asked["one"].Failed != nil {
+				t.Errorf("the page is %s, want no failure after a save", text(page))
+			}
+		})
+	}
+}
+
+func TestTheOldestRequestIsTriedFirst(t *testing.T) {
 	w, etcd := beside(t, nil)
 	etcd.quorum = status.Error(codes.Unavailable, "etcdserver: no leader")
 	w.start()

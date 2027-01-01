@@ -77,7 +77,8 @@ type Saving struct {
 // Failures are of what fails now, each until it succeeds.
 type Failures struct {
 	// Store is of the cluster's directory, without which nothing is saved.
-	Store     *Failure `json:"store,omitzero"`
+	Store *Failure `json:"store,omitzero"`
+	// Save is of all saves, whoever wants them: none is tried while the pause after a failed one runs.
 	Save      *Failure `json:"save,omitzero"`
 	Retention *Failure `json:"retention,omitzero"`
 	// Uploads is of ending those that broke off.
@@ -98,7 +99,8 @@ type Asked struct {
 	Taken  time.Time `json:"taken"`
 	Saving bool      `json:"saving,omitzero"`
 	Done   *Done     `json:"done,omitzero"`
-	Failed *Failure  `json:"failed,omitzero"`
+	// Failed is, until the request is done, what fails now: the store, or else the saves.
+	Failed *Failure `json:"failed,omitzero"`
 }
 
 type Done struct {
