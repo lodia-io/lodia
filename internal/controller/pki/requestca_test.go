@@ -8,8 +8,6 @@ import (
 	"crypto"
 	"crypto/x509"
 	"maps"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -60,10 +58,10 @@ func TestPKIAtRestComesBackOnlyForARenewalAndForTheDayOfAReplacedRequestCA(t *te
 	comesBack(renewal)
 }
 
-func TestARequestCAThatCannotBeWrittenStopsNoOtherWriteAndIsWrittenBeforeTheBundle(t *testing.T) {
+func TestARequestCAThatCannotBeWrittenIsWrittenBeforeTheBundle(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	r, clock := hourlyReconciler()
+	r, _ := hourlyReconciler()
 	cp := controlPlane(t, "kcr-request-ca-order")
 	publishEndpoint(t, cp)
 	reconcile(t, r, cp)
@@ -76,33 +74,17 @@ func TestARequestCAThatCannotBeWrittenStopsNoOtherWriteAndIsWrittenBeforeTheBund
 			t.Fatal(err)
 		}
 	}
-	clock.SetTime(certs.RenewalTime(signer).Add(time.Second))
 
 	r.Client = failingApply{Client: controller, secret: "dev-cakey-kubeconfig-requests"}
 	for range 2 {
 		reconcileFails(t, r, cp)
 	}
-	backdate(t, cp, time.Hour)
-	for range 3 {
-		reconcileFails(t, r, cp)
-	}
 	refused := secretsOf(t, cp)
-	if refused["dev-cakey-kubeconfig-requests"] != nil || refused["dev-front-proxy-client"] == nil {
-		t.Fatal("five runs that cannot write the request CA wrote it, or not the front-proxy client certificate")
+	if refused["dev-cakey-kubeconfig-requests"] != nil || refused["dev-front-proxy-client"] != nil {
+		t.Fatal("two runs that cannot write the request CA wrote it, or a Secret after it")
 	}
-	for name, s := range first {
-		if strings.Contains(name, "-cakey-") || etcdGeneration(name) > 0 ||
-			slices.Contains([]string{"dev-ca-bundle", "dev-client-ca", "dev-front-proxy-ca", "dev-etcd-ca", "dev-sa-keys", "dev-encryption-config"}, name) {
-			continue
-		}
-		if leafOf(t, refused[name]).Cert.Equal(leafOf(t, s).Cert) {
-			t.Errorf("%s was not renewed while the request CA could not be written", name)
-		}
-	}
-	expectGenerations(t, cp, 1, 2)
-	renewed := parseTLS(t, refused["dev-kubelet-signer"]).Cert
-	expectBundle(t, cp, clientCA, renewed, signer, original)
-	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonIssuing || c.Message != "not written yet: dev-cakey-kubeconfig-requests; apply Secret dev-cakey-kubeconfig-requests: the API server refused the apply" {
+	expectBundle(t, cp, clientCA, signer, original)
+	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonIssuing || c.Message != "not written yet: dev-cakey-kubeconfig-requests, dev-client-ca, dev-front-proxy-client; apply Secret dev-cakey-kubeconfig-requests: the API server refused the apply" {
 		t.Fatalf("CertificatesReady is %s: %s", c.Reason, c.Message)
 	}
 
@@ -112,11 +94,11 @@ func TestARequestCAThatCannotBeWrittenStopsNoOtherWriteAndIsWrittenBeforeTheBund
 	if stored.Equal(original) {
 		t.Fatal("no request CA was stored")
 	}
-	expectBundle(t, cp, clientCA, renewed, signer, original)
+	expectBundle(t, cp, clientCA, signer, original)
 
 	r.Client = controller
 	reconcileOnce(t, r, cp)
-	expectBundle(t, cp, clientCA, renewed, signer, stored, original)
+	expectBundle(t, cp, clientCA, signer, stored, original)
 	before, _ := resourceVersions(t, cp)
 	reconcileOnce(t, r, cp)
 	if after, _ := resourceVersions(t, cp); !maps.Equal(before, after) {

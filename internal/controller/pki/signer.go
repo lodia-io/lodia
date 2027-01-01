@@ -140,7 +140,7 @@ func (r *Part) kubeletSigner(ctx context.Context, t *tenant) error {
 		t.lost[lodiav1alpha1.RotationCredentialKubeletSigner] = "Secrets " + t.secret(lodiav1alpha1.KubeletSignerSecret) + " and " + t.secret(lodiav1alpha1.ClientCASecret) + " are lost or cannot be read: put the newest copy of the first back, or without one the second, or have a CredentialRotation of KubeletSigner with ifLost Replace and gracePeriodSeconds 0, which cuts every node off at once, see " + lostKeys
 		return nil
 	}
-	name, told, taken := t.secret(lodiav1alpha1.KubeletSignerSecret), t.told().signers, r.signerTaken(t)
+	told, taken := t.told().signers, r.signerTaken(t)
 	held := t.signerRecord()
 	held.lower(q.lowest)
 	facts := signerFacts{
@@ -163,7 +163,7 @@ func (r *Part) kubeletSigner(ctx context.Context, t *tenant) error {
 	if err != nil {
 		return err
 	}
-	r.applyApart(ctx, t, name, content)
+	r.applySecret(ctx, t, t.secret(lodiav1alpha1.KubeletSignerSecret), corev1.SecretTypeTLS, content, nil)
 	t.signer = next
 	return nil
 }

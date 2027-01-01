@@ -85,7 +85,7 @@ func TestARemovalLeavesEveryKeyPKIWrites(t *testing.T) {
 }
 
 func TestAWriteThatAnothersCameBeforeChangesNothingOfItAndEndsTheRun(t *testing.T) {
-	const serving, requests = "dev-apiserver-serving", "dev-cakey-kubeconfig-requests"
+	const serving = "dev-apiserver-serving"
 	garble := func(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string) {
 		t.Helper()
 		updateSecret(t, cp, name, func(s *corev1.Secret) { s.Data[lodiav1alpha1.TLSCertKey] = []byte("garbage") })
@@ -94,7 +94,6 @@ func TestAWriteThatAnothersCameBeforeChangesNothingOfItAndEndsTheRun(t *testing.
 		name, secret string
 		before       func(*testing.T, *lodiav1alpha1.ControlPlane)
 		between      func(*testing.T, *lodiav1alpha1.ControlPlane, *corev1.Secret)
-		refused      string
 		unwritten    string
 	}{
 		{"a changed one", serving, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
@@ -102,7 +101,7 @@ func TestAWriteThatAnothersCameBeforeChangesNothingOfItAndEndsTheRun(t *testing.
 			deleteSecrets(t, cp, "dev-scheduler-kubeconfig")
 		}, func(t *testing.T, cp *lodiav1alpha1.ControlPlane, whole *corev1.Secret) {
 			updateSecret(t, cp, serving, func(s *corev1.Secret) { s.Data = whole.Data })
-		}, "", "dev-scheduler-kubeconfig"},
+		}, "dev-scheduler-kubeconfig"},
 		{"one created since", serving, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			deleteSecrets(t, cp, serving, "dev-scheduler-kubeconfig")
 		}, func(t *testing.T, _ *lodiav1alpha1.ControlPlane, whole *corev1.Secret) {
@@ -110,19 +109,13 @@ func TestAWriteThatAnothersCameBeforeChangesNothingOfItAndEndsTheRun(t *testing.
 			if err := k8s.Create(t.Context(), whole); err != nil {
 				t.Fatal(err)
 			}
-		}, "", "dev-scheduler-kubeconfig"},
+		}, "dev-scheduler-kubeconfig"},
 		{"one deleted since", serving, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			garble(t, cp, serving)
 			deleteSecrets(t, cp, "dev-scheduler-kubeconfig")
 		}, func(t *testing.T, cp *lodiav1alpha1.ControlPlane, _ *corev1.Secret) {
 			deleteSecrets(t, cp, serving)
-		}, "", "dev-scheduler-kubeconfig"},
-		{"a changed one after a late write that failed", requests, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			updateSecret(t, cp, requests, func(s *corev1.Secret) { s.Data["stale.crt"] = []byte("stale") })
-			deleteSecrets(t, cp, "dev-kubelet-signer", "dev-etcd-client-1")
-		}, func(t *testing.T, cp *lodiav1alpha1.ControlPlane, whole *corev1.Secret) {
-			updateSecret(t, cp, requests, func(s *corev1.Secret) { s.Data = whole.Data })
-		}, "dev-kubelet-signer", "dev-etcd-ca-2"},
+		}, "dev-scheduler-kubeconfig"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -133,7 +126,7 @@ func TestAWriteThatAnothersCameBeforeChangesNothingOfItAndEndsTheRun(t *testing.
 			whole, ready := secretOf(t, cp, c.secret), certificatesReady(t, cp)
 			c.before(t, cp)
 			var others *corev1.Secret
-			r.Client = beforeApply{failingApply{Client: controller, secret: c.refused}, func(s *corev1.Secret) error {
+			r.Client = beforeApply{controller, func(s *corev1.Secret) error {
 				if s.Name == c.secret {
 					c.between(t, cp, whole)
 					others = secretsOf(t, cp)[c.secret]

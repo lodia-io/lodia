@@ -160,11 +160,6 @@ func TestARequestCANotWrittenLeavesItsNotAfter(t *testing.T) {
 	for range 3 {
 		reconcileFails(t, r, cp)
 	}
-	for _, name := range []string{"dev-kubelet-signer", "dev-apiserver-kubelet-client"} {
-		if c := parseTLS(t, secretOf(t, cp, name)).Cert; !c.NotAfter.After(old.NotAfter) {
-			t.Fatalf("%s ends at %s, want it renewed past %s", name, c.NotAfter, old.NotAfter)
-		}
-	}
 	if c := parseTLS(t, secretOf(t, cp, "dev-cakey-kubeconfig-requests")).Cert; !c.NotAfter.Equal(old.NotAfter) {
 		t.Fatalf("the request CA was renewed: it ends at %s, want %s", c.NotAfter, old.NotAfter)
 	}
@@ -186,11 +181,6 @@ func TestASignerNotWrittenLeavesItsNotAfter(t *testing.T) {
 	r.Client = failingApply{Client: controller, secret: "dev-kubelet-signer"}
 	for range 3 {
 		reconcileFails(t, r, cp)
-	}
-	for _, name := range []string{"dev-cakey-kubeconfig-requests", "dev-apiserver-kubelet-client", "dev-etcd-server-2"} {
-		if c := parseTLS(t, secretOf(t, cp, name)).Cert; !c.NotAfter.After(old.NotAfter) {
-			t.Fatalf("%s ends at %s, want it renewed past %s", name, c.NotAfter, old.NotAfter)
-		}
 	}
 	if c := parseTLS(t, secretOf(t, cp, "dev-kubelet-signer")).Cert; !c.NotAfter.Equal(old.NotAfter) {
 		t.Fatalf("the kubelet signer was replaced: it ends at %s, want %s", c.NotAfter, old.NotAfter)

@@ -81,7 +81,7 @@ func TestASignerWriteRefusedForFivePassesLeavesTheBundleAsItWas(t *testing.T) {
 		t.Errorf("five runs that could not store a signer left the client CA bundle holding %v", subjects(bundle))
 	}
 	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonIssuing ||
-		c.Message != "not written yet: dev-kubelet-signer; apply Secret dev-kubelet-signer: the API server refused the apply; dev-kubelet-signer holds no usable signer; its successor signs once every API server trusts it" {
+		c.Message != "not written yet: dev-client-ca, dev-kubelet-signer; apply Secret dev-kubelet-signer: the API server refused the apply; dev-kubelet-signer holds no usable signer; its successor signs once every API server trusts it" {
 		t.Errorf("CertificatesReady is %s: %s", c.Reason, c.Message)
 	}
 }

@@ -155,20 +155,21 @@ func (t *tenant) after(there set) time.Time {
 // clientBundle writes what every API server is told to trust, from the three records.
 // Of a client CA that is lost it keeps what it has.
 func (r *Part) clientBundle(ctx context.Context, t *tenant) error {
-	signerSecret, clients := t.secret(lodiav1alpha1.KubeletSignerSecret), t.told().client
+	told := t.told()
+	clients := told.client
 	if t.client.own != nil {
 		clients = t.client.trusted()
 	}
-	signers, past := t.lentTrust(signerSecret, t.signer.record, t.signerRecord().record, t.told().signers, signerGrace)
-	if len(clients) == 0 || len(signers) == 0 {
+	if len(clients) == 0 || t.signer.own == nil {
 		return nil
 	}
-	requests, ended, err := r.requestCA(ctx, t)
+	requests, err := r.requestCA(ctx, t)
 	if err != nil {
 		return err
 	}
-	kept := slices.Concat(clients, signers, requests)
-	return r.bundle(ctx, t, lodiav1alpha1.ClientCASecret, kept, t.reduces(kept, past.with(ended...)))
+	kept := slices.Concat(clients, t.signer.trusted(), requests.trusted())
+	past := t.signer.past(told.signers, signerGrace).with(requests.past(told.requests, absentGrace)...)
+	return r.bundle(ctx, t, lodiav1alpha1.ClientCASecret, kept, t.reduces(kept, past))
 }
 
 // clientLeaf is what a kubeconfig shows: a certificate of the client CA once that signs, and until then the stored one.

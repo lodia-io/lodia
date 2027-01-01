@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
@@ -19,15 +21,15 @@ func isRequestCA(c *x509.Certificate) bool {
 	return strings.HasPrefix(c.Subject.CommonName, requestCASubject+"@")
 }
 
-// requestCA takes the record of the request CA a step on, and says which request CAs the client CA bundle holds then.
-// Those in past may leave it without a restart.
-func (r *Part) requestCA(ctx context.Context, t *tenant) (kept, past set, err error) {
-	name, told, taken := t.name("cakey-"+requestCA), t.told().requests, r.taken(t)
+// requestCA takes the record of the request CA a step on, and gives it back for the client CA bundle.
+func (r *Part) requestCA(ctx context.Context, t *tenant) (record, error) {
+	told, taken := t.told().requests, r.taken(t)
 	rec, q := t.requestRecord(), t.queues[lodiav1alpha1.RotationCredentialKubeconfigRequestCA]
 	rec.lower(q.lowest)
 	facts := lentFacts{lives: absentGrace, open: q.open != "", taken: come(taken, t.now)}
-	if rec, err = rec.lentStep(told, q.wish, facts, t.now, t.newRoot(requestCASubject, r.LeafLifetime)); err != nil {
-		return nil, nil, err
+	rec, err := rec.lentStep(told, q.wish, facts, t.now, t.newRoot(requestCASubject, r.LeafLifetime))
+	if err != nil {
+		return record{}, err
 	}
 	if rec.since.IsZero() {
 		// Lodia alone signs with a request CA, and with the newest from the write that makes it.
@@ -39,11 +41,10 @@ func (r *Part) requestCA(ctx context.Context, t *tenant) (kept, past set, err er
 	}
 	content, err := rec.content()
 	if err != nil {
-		return nil, nil, err
+		return record{}, err
 	}
-	r.applyApart(ctx, t, name, content)
-	kept, past = t.lentTrust(name, rec, t.requestRecord(), told, facts.lives)
-	return kept, past, nil
+	r.applySecret(ctx, t, t.name("cakey-"+requestCA), corev1.SecretTypeTLS, content, nil)
+	return rec, nil
 }
 
 // requestRecord is the request CA's record as it counts, and lost where an old copy lies in its place.

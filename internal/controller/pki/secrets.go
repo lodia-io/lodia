@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
-	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -114,10 +113,8 @@ type tenant struct {
 	etcdPairAwaited bool
 	// etcdAwaits says what a renewal of etcd's certificates that is due waits for.
 	etcdAwaits string
-	// After writeErr the run writes no more Secrets, and in apart are the failures that stopped no other write (applyApart).
-	// What it had to change and did not write is pending.
+	// After writeErr the run writes no more Secrets, and what it had to change and did not write is pending.
 	writeErr error
-	apart    []error
 	pending  []string
 }
 
@@ -331,9 +328,6 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 		if err := r.etcd(ctx, t); err != nil {
 			return err
 		}
-	}
-	if !consistency.Overtaken(t.writeErr) {
-		t.writeErr = errors.Join(append(t.apart, t.writeErr)...)
 	}
 	return nil
 }
@@ -630,16 +624,6 @@ func (r *Part) apply(ctx context.Context, t *tenant, want *corev1.Secret) {
 	}
 	if t.writeErr != nil && changes {
 		t.pending = append(t.pending, want.Name)
-	}
-}
-
-// applyApart is applySecret for one whose failure, as on a quota, stops no other write of a tenant that has run, but for those that rest on it.
-// Before that it stops the first etcd generation, with which the Etcd can come, after which no key is made any more (docs/decisions/lost-keys-are-put-back.md).
-func (r *Part) applyApart(ctx context.Context, t *tenant, name string, content map[string][]byte) {
-	stopped := t.writeErr != nil || t.seen.NoEtcdYet
-	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, nil)
-	if !stopped && t.writeErr != nil && !consistency.Overtaken(t.writeErr) {
-		t.apart, t.writeErr = append(t.apart, t.writeErr), nil
 	}
 }
 

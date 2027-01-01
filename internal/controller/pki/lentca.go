@@ -5,7 +5,6 @@ package pki
 
 import (
 	"crypto/x509"
-	"slices"
 	"time"
 
 	"go.lodia.io/lodia/internal/certs"
@@ -40,9 +39,12 @@ func (rec record) lentStep(told set, w *wish, f lentFacts, now time.Time, issue 
 	return rec, nil
 }
 
-// renewed says that no object asked for the rotation, and that whatever the old CAs signed has ended once they leave.
-func (rec record) renewed(lives int64) bool {
-	return len(rec.uids) == 0 && rec.grace != nil && *rec.grace == lives
+// past are those of told that may leave the bundle without a restart: where no object asked for less, whatever they signed has ended once they leave.
+func (rec record) past(told set, lives int64) set {
+	if len(rec.uids) == 0 && rec.grace != nil && *rec.grace == lives {
+		return told
+	}
+	return nil
 }
 
 func (t *tenant) wakeForLent(rec record) {
@@ -51,20 +53,6 @@ func (t *tenant) wakeForLent(rec record) {
 	if len(rec.replaced) > 0 {
 		t.wakeAt(rec.graceEnd())
 	}
-}
-
-// lentTrust is what the bundle holds after the write of rec to the Secret name, and what may leave it without a restart.
-// It takes a CA only once its key is stored, and loses none before the Secret does.
-func (t *tenant) lentTrust(name string, rec, stored record, told set, lives int64) (kept, past set) {
-	if slices.Contains(t.pending, name) {
-		if rec = stored; rec.own == nil {
-			return told, nil
-		}
-	}
-	if rec.renewed(lives) {
-		past = told
-	}
-	return rec.trusted(), past
 }
 
 func made(c *x509.Certificate) time.Time {

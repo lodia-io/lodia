@@ -226,7 +226,7 @@ func (w *signerWalker) write(s signerWalk) []signerStep {
 		if s.First {
 			return t
 		}
-		if s.Bundle == 0 || s.Bundle&^t.Bundle != 0 && !next.renewed(signerGrace) {
+		if s.Bundle == 0 || s.Bundle&^t.Bundle != 0 && next.past(set{next.own.Cert}, signerGrace) == nil {
 			t.Restarts = [2]bool{true, true}
 		}
 		return t
