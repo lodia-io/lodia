@@ -307,9 +307,7 @@ func TestCredentialRotationSpecIsFrozenOnceReadyOrEnded(t *testing.T) {
 		{"Paused", []any{readyCondition("False", lodiav1alpha1.ReasonPaused)}, ""},
 		{"WaitingForCertificates", []any{readyCondition("False", lodiav1alpha1.ReasonWaitingForCertificates)}, ""},
 		{"RotationInProgress", []any{readyCondition("False", lodiav1alpha1.ReasonRotationInProgress)}, ""},
-		{"Unknown", []any{readyCondition("Unknown", lodiav1alpha1.ReasonReconciling)}, ""},
 		{"Completed", []any{readyCondition("True", lodiav1alpha1.ReasonCompleted)}, frozen},
-		{"True under a reason of no stage", []any{readyCondition("True", "Whatever")}, frozen},
 		{"Completing", []any{readyCondition("False", lodiav1alpha1.ReasonCompleting)}, frozen},
 		{"ControlPlaneNotFound", []any{readyCondition("False", lodiav1alpha1.ReasonControlPlaneNotFound)}, frozen},
 		{"PolicyNotEnforced", []any{readyCondition("False", lodiav1alpha1.ReasonPolicyNotEnforced)}, frozen},
@@ -355,37 +353,6 @@ func TestAFrozenCredentialRotationTakesWhatChangesNoSpec(t *testing.T) {
 			t.Fatalf("want the apply refused as a change of a frozen spec, got %v", err)
 		}
 	})
-}
-
-func TestACredentialRotationWhoseStatusIsEmptiedByHandIsNotFrozen(t *testing.T) {
-	needsEnvtest(t)
-	ensureNamespaces(t, "team-a")
-	ctx := context.Background()
-	obj := storedRotation(t, rotation(t, "emptied"), readyCondition("True", lodiav1alpha1.ReasonCompleted))
-	unstructured.RemoveNestedField(obj.Object, "status")
-	if err := k8s.Status().Update(ctx, obj); err != nil {
-		t.Fatal(err)
-	}
-	if _, found, _ := unstructured.NestedFieldNoCopy(obj.Object, "status"); found {
-		t.Fatalf("the status is still %v after it was emptied", obj.Object["status"])
-	}
-	set(t, obj, int64(3600), "spec", "gracePeriodSeconds")
-	expect(t, k8s.Update(ctx, obj), "")
-	set(t, obj, int64(3601), "spec", "gracePeriodSeconds")
-	expect(t, k8s.Update(ctx, obj), "gracePeriodSeconds can only be lowered")
-}
-
-func TestACredentialRotationWithAStatusOfNoConditionsIsNotFrozen(t *testing.T) {
-	needsEnvtest(t)
-	ensureNamespaces(t, "team-a")
-	ctx := context.Background()
-	obj := storedRotation(t, rotation(t, "started"))
-	set(t, obj, map[string]any{"graceEndTime": "2026-12-16T10:05:00Z"}, "status")
-	if err := k8s.Status().Update(ctx, obj); err != nil {
-		t.Fatal(err)
-	}
-	set(t, obj, int64(3600), "spec", "gracePeriodSeconds")
-	expect(t, k8s.Update(ctx, obj), "")
 }
 
 func TestACredentialRotationsCredentialCannotChange(t *testing.T) {

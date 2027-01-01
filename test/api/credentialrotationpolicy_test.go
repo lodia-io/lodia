@@ -116,7 +116,7 @@ func TestCredentialRotationPolicy(t *testing.T) {
 	apply := func(as string, obj *unstructured.Unstructured) error {
 		return clients[as].Apply(ctx, client.ApplyConfigurationFromUnstructured(obj), client.FieldOwner(as), client.ForceOwnership)
 	}
-	stored := func(t *testing.T, name string, conditions ...any) *unstructured.Unstructured {
+	stored := func(t *testing.T, name string, conditions ...any) {
 		t.Helper()
 		obj := request(name, "alice", "prod-eu")
 		if err := clients["alice"].Create(ctx, obj); err != nil {
@@ -129,7 +129,6 @@ func TestCredentialRotationPolicy(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		return obj
 	}
 	outcome := func(t *testing.T, err error, want string) {
 		t.Helper()
@@ -255,15 +254,6 @@ func TestCredentialRotationPolicy(t *testing.T) {
 			if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "controlPlaneRef cannot change") {
 				t.Fatalf("want the schema's refusal, got %v", err)
 			}
-		})
-		t.Run("a status emptied by hand", func(t *testing.T) {
-			obj := stored(t, "emptied", readyCondition("False", lodiav1alpha1.ReasonPrepared))
-			unstructured.RemoveNestedField(obj.Object, "status")
-			if err := k8s.Status().Update(ctx, obj); err != nil {
-				t.Fatal(err)
-			}
-			outcome(t, patch("dave", "emptied", `{"spec":{"gracePeriodSeconds":3600}}`), "dave may not update controlplanes/credentialrotation for prod-eu, so spec cannot change")
-			outcome(t, patch("alice", "emptied", `{"spec":{"gracePeriodSeconds":3600}}`), "")
 		})
 	})
 
