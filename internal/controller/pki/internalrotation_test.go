@@ -39,8 +39,8 @@ type runningMember struct {
 }
 
 type runningAPIServer struct {
-	etcdCA, etcdClient, frontProxy, tunnelCA held
-	stamp                                    time.Time
+	etcdCA, etcdClient, frontProxy held
+	stamp                          time.Time
 }
 
 type internalWorld struct {
@@ -52,8 +52,6 @@ type internalWorld struct {
 	members []runningMember
 	api     [2]runningAPIServer
 	copied  held
-	nodes   held
-	since   time.Time
 	trust   time.Time
 	server  held
 	refused map[string]bool
@@ -65,7 +63,6 @@ type internalWorld struct {
 const (
 	membersHeld    = "the members do not restart"
 	apiServersHeld = "the API servers do not restart"
-	nodesHeld      = "the nodes get no certificate"
 	copyHeld       = "the tenant's copy is not written"
 )
 
@@ -95,7 +92,7 @@ func (w *internalWorld) follow() {
 		}
 	}
 	for i := range w.api {
-		w.api[i].etcdClient, w.api[i].frontProxy, w.api[i].tunnelCA = w.read("dev-apiserver-etcd-client"), w.read("dev-front-proxy-client"), w.read("dev-tunnel-ca")
+		w.api[i].etcdClient, w.api[i].frontProxy = w.read("dev-apiserver-etcd-client"), w.read("dev-front-proxy-client")
 		w.look("an API server has read its files again")
 	}
 	for i := len(w.members) - 1; i >= 0; i-- {
@@ -113,7 +110,7 @@ func (w *internalWorld) follow() {
 		etcdRuns(w.t, w.cp, contract.EtcdMembers{Generation: w.named, Ready: w.members[0].generation == w.named})
 	}
 	var stamp time.Time
-	for _, name := range []string{"dev-front-proxy-ca", "dev-etcd-ca", "dev-tunnel-ca"} {
+	for _, name := range []string{"dev-front-proxy-ca", "dev-etcd-ca"} {
 		stamp = later(stamp, contract.RestartTime(secrets[name].Annotations))
 	}
 	older, asked := w.kubelet, secrets["dev-etcd-ca"].Annotations[lodiav1alpha1.RestartTimeAnnotation]
@@ -136,12 +133,7 @@ func (w *internalWorld) follow() {
 	if w.held != copyHeld {
 		w.copied, w.trust = w.read("dev-front-proxy-ca"), later(stamp, contract.RestartTime(secrets["dev-client-ca"].Annotations))
 	}
-	addons := map[string]any{"trustTime": stampOf(w.trust)}
-	if pair := w.read("dev-tunnel-client"); w.held != nodesHeld && contract.TunnelClientHash(pair) != contract.TunnelClientHash(w.nodes) {
-		w.nodes, w.since = pair, w.clock.Now()
-	}
-	addons["tunnelClient"] = map[string]any{"hash": contract.TunnelClientHash(w.nodes), "since": stampOf(w.since)}
-	applyStatusAs(w.t, w.cp, "test/world", map[string]any{"addons": addons})
+	applyStatusAs(w.t, w.cp, "test/world", map[string]any{"addons": map[string]any{"trustTime": stampOf(w.trust)}})
 	w.look("Tenant has written what the tenant holds")
 }
 
@@ -185,7 +177,6 @@ const (
 	apiServersApart = "an API server at etcd"
 	lodiaApart      = "Lodia at etcd"
 	extensionsApart = "an API server at an extension API server"
-	nodesApart      = "a node at the tunnel"
 )
 
 func (w *internalWorld) look(when string) {
@@ -209,12 +200,11 @@ func (w *internalWorld) look(when string) {
 			w.accepts(lodiaApart, when, m.server, m.ca, of["client"], of["ca"], service)
 		}
 	}
-	if w.nodes == nil || w.copied == nil {
+	if w.copied == nil {
 		return
 	}
 	for _, a := range w.api {
 		w.accepts(extensionsApart, when, w.server, w.copied, a.frontProxy, nil, "")
-		w.accepts(nodesApart, when, w.server, a.tunnelCA, w.nodes, nil, "")
 	}
 }
 
@@ -251,7 +241,6 @@ type internalPair struct{ ca, bundle, pair string }
 
 var internalPairs = []internalPair{
 	{"etcd", "dev-etcd-ca", "dev-apiserver-etcd-client"},
-	{"tunnel", "dev-tunnel-ca", "dev-tunnel-client"},
 	{"front-proxy", "dev-front-proxy-ca", "dev-front-proxy-client"},
 }
 
@@ -269,7 +258,7 @@ func (w *internalWorld) ends(o *lodiav1alpha1.CredentialRotation, before map[str
 	}
 	expectGenerations(w.t, w.cp, w.named)
 	expectCertificatesReady(w.t, w.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
-	trusts := map[string]held{"dev-apiserver-etcd-client": w.members[0].ca, "dev-tunnel-client": w.api[0].tunnelCA, "dev-front-proxy-client": w.copied}
+	trusts := map[string]held{"dev-apiserver-etcd-client": w.members[0].ca, "dev-front-proxy-client": w.copied}
 	for name, ca := range trusts {
 		w.accepts(name+" from before", "at the end", w.server, ca, before[name].Data, nil, "")
 		if !w.refused[name+" from before"] {
@@ -301,9 +290,11 @@ func TestARotationOfTheInternalCAsEndsAcrossEachStopOfTheOperator(t *testing.T) 
 			writes := 0
 			w.r.Client = refusingNth{Client: controller, writes: &writes, nth: nth}
 			w.completes(o, nil)
+			took := writes
+			reconcileOnce(t, w.r, w.cp)
 			w.ends(o, before)
 			w.expectRefused()
-			return writes
+			return took
 		}
 		writes := rotate(t, 0)
 		t.Logf("a rotation with %d members takes %d writes", members, writes)
@@ -382,20 +373,16 @@ func TestARotationReplacesTheInternalCAsWhateverOfThemIsLost(t *testing.T) {
 	}{
 		{"etcd's key", lose("dev-cakey-etcd"), nil, nil},
 		{"the front proxy's key", lose("dev-cakey-front-proxy"), nil, nil},
-		{"the tunnel's key", lose("dev-cakey-tunnel"), nil, nil},
-		{"all three keys", lose("dev-cakey-etcd", "dev-cakey-front-proxy", "dev-cakey-tunnel"), nil, nil},
+		{"both keys", lose("dev-cakey-etcd", "dev-cakey-front-proxy"), nil, nil},
 		{"etcd's key and bundle", lose("dev-cakey-etcd", "dev-etcd-ca"), nil, nil},
 		{"etcd's key and every generation", loseGenerations("dev-cakey-etcd"), nil, []string{lodiaApart, apiServersApart, membersApart}},
 		{"all that etcd has", loseGenerations("dev-cakey-etcd", "dev-etcd-ca", "dev-apiserver-etcd-client"), nil, []string{lodiaApart, apiServersApart, membersApart}},
 		{"etcd's key, bundle and one certificate", lose("dev-cakey-etcd", "dev-etcd-ca", "dev-etcd-client-1"), nil, []string{lodiaApart, apiServersApart, membersApart}},
 		{"the front proxy's key and bundle", lose("dev-cakey-front-proxy", "dev-front-proxy-ca"), nil, []string{extensionsApart}},
-		{"the tunnel's key and bundle", lose("dev-cakey-tunnel", "dev-tunnel-ca"), nil, []string{nodesApart}},
 		{"etcd's key in the middle", nil, map[int]func(world, map[string]*corev1.Secret){3: lose("dev-cakey-etcd")}, nil},
 		{"the front proxy's key in the middle", nil, map[int]func(world, map[string]*corev1.Secret){2: lose("dev-cakey-front-proxy")}, nil},
-		{"the tunnel's key in the middle", nil, map[int]func(world, map[string]*corev1.Secret){2: lose("dev-cakey-tunnel")}, nil},
 		{"an old copy of etcd's in the middle", nil, map[int]func(world, map[string]*corev1.Secret){3: putBackOld("dev-cakey-etcd")}, nil},
 		{"an old copy of the front proxy's in the middle", nil, map[int]func(world, map[string]*corev1.Secret){2: putBackOld("dev-cakey-front-proxy")}, nil},
-		{"an old copy of the tunnel's in the middle", nil, map[int]func(world, map[string]*corev1.Secret){2: putBackOld("dev-cakey-tunnel")}, nil},
 		{"etcd's certificates are due in the middle", nil, map[int]func(world, map[string]*corev1.Secret){2: due}, nil},
 		{"etcd's key is lost, and its certificates are due in the middle", lose("dev-cakey-etcd"), map[int]func(world, map[string]*corev1.Secret){2: due}, nil},
 	} {
@@ -456,7 +443,6 @@ func TestAnObjectOfTheInternalCAsSaysWhatHoldsItsEndUp(t *testing.T) {
 	}{
 		{"", membersHeld, restart, []string{"dev-etcd-ca"}},
 		{"", apiServersHeld, end, nil},
-		{"", nodesHeld, "the old tunnel CA leaves dev-tunnel-ca once the nodes have a certificate of the new one" + long, []string{"dev-tunnel-ca"}},
 		{"", copyHeld, end, nil},
 		{"dev-cakey-etcd", apiServersHeld, restart, []string{"dev-etcd-ca"}},
 		{"dev-cakey-front-proxy", copyHeld, "the old front-proxy CA leaves dev-front-proxy-ca once the ConfigMap extension-apiserver-authentication in the tenant has the new one" + long, []string{"dev-front-proxy-ca"}},
@@ -499,7 +485,7 @@ func TestAnObjectOfTheInternalCAsSaysWhatHoldsItsEndUp(t *testing.T) {
 
 func TestEtcdsOldCAStaysForFiveMinutesAfterTheAPIServersPairIsOfTheNewOne(t *testing.T) {
 	w := newInternalWorld(t, "internal-settles", 1)
-	newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
+	o := newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
 	pass(t, w.r, w.clock, w.cp)
 	w.follow()
 	pass(t, w.r, w.clock, w.cp)
@@ -515,6 +501,12 @@ func TestEtcdsOldCAStaysForFiveMinutesAfterTheAPIServersPairIsOfTheNewOne(t *tes
 		reconcileOnce(t, w.r, w.cp)
 		if bundle := certificatesIn(t, w.cp, "dev-etcd-ca", lodiav1alpha1.CACertKey); len(bundle) != at.want {
 			t.Errorf("%s after dev-apiserver-etcd-client was written dev-etcd-ca holds %v, want %d CAs", at.after, subjects(bundle), at.want)
+		}
+		if at.want == 1 {
+			continue
+		}
+		if want, message := "the old etcd CA leaves dev-etcd-ca at "+stampOf(appliedAt(t, pair).Add(propagation+time.Second)), readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != want {
+			t.Errorf("%s after dev-apiserver-etcd-client was written the object says %q, want %q", at.after, message, want)
 		}
 	}
 }
@@ -643,11 +635,11 @@ func TestTheAPIServersKeepTheirPairWhileTheMembersKnowNothingOfTheNewCA(t *testi
 	}
 }
 
-func TestARotationThatStoppedHalfwayIsOfAllThreeCAsAlsoOnceItsObjectIsGone(t *testing.T) {
+func TestARotationThatStoppedHalfwayIsOfBothCAsAlsoOnceItsObjectIsGone(t *testing.T) {
 	w := newInternalWorld(t, "internal-left", 3)
 	before := secretsOf(t, w.cp)
 	o := newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
-	w.r.Client = failingApply{Client: controller, secret: "dev-cakey-tunnel"}
+	w.r.Client = failingApply{Client: controller, secret: "dev-cakey-front-proxy"}
 	w.pass(1)
 	if secretsOf(t, w.cp)["dev-cakey-etcd"].ResourceVersion == before["dev-cakey-etcd"].ResourceVersion {
 		t.Fatal("the run did not begin with etcd's CA")
@@ -681,23 +673,11 @@ func TestTheRotationIsNotOverWhileAMemberTrustsEtcdsOldCA(t *testing.T) {
 	w.expectRefused()
 }
 
-func TestTheOldTunnelCASaysWhenItLeaves(t *testing.T) {
-	w := newInternalWorld(t, "internal-leaves", 1)
-	o := newRotation(t, w.cp, "rotate", 0, ofInternalCAs)
-	w.pass(1)
-	w.pass(2)
-	w.clock.SetTime(w.since.Add(time.Minute))
-	reconcileOnce(t, w.r, w.cp)
-	if want, message := "the old tunnel CA leaves dev-tunnel-ca at "+stampOf(w.since.Add(propagation+time.Second)), readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != want {
-		t.Errorf("a minute after the nodes have their certificate the object says %q, want %q", message, want)
-	}
-}
-
 func uidsOnInternal(w *internalWorld) map[string][]types.UID {
 	w.t.Helper()
 	out := map[string][]types.UID{}
 	for name, s := range secretsOf(w.t, w.cp) {
-		if slices.Contains([]string{"dev-cakey-etcd", "dev-cakey-front-proxy", "dev-cakey-tunnel"}, name) {
+		if slices.Contains([]string{"dev-cakey-etcd", "dev-cakey-front-proxy"}, name) {
 			out[name] = uidsOn(s)
 		}
 	}
@@ -713,11 +693,11 @@ func (w *internalWorld) expectNamed(when string, want ...types.UID) {
 	}
 }
 
-func TestTheNextObjectOfTheInternalCAsWaitsForTheEndOfAllThree(t *testing.T) {
+func TestTheNextObjectOfTheInternalCAsWaitsForTheEndOfBoth(t *testing.T) {
 	const then = "; the rotation for this object starts by itself after that"
 	w := newInternalWorld(t, "internal-queue", 1)
 	first := newRotation(t, w.cp, "first", 0, ofInternalCAs)
-	w.held = nodesHeld
+	w.held = membersHeld
 	w.pass(1)
 	second := newRotation(t, w.cp, "second", 0, ofInternalCAs)
 	for p := 2; p < 9; p++ {
@@ -726,7 +706,7 @@ func TestTheNextObjectOfTheInternalCAsWaitsForTheEndOfAllThree(t *testing.T) {
 	if ca := secretOf(t, w.cp, "dev-cakey-front-proxy"); ca.Data["replaced.crt"] != nil {
 		t.Fatal("the front proxy's CA is still being replaced")
 	}
-	w.expectNamed("while the tunnel's old CA is trusted", first.UID)
+	w.expectNamed("while etcd's old CA is trusted", first.UID)
 	expectWaits := func(want string) {
 		t.Helper()
 		if message := readyMessage(t, second, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != want {
@@ -756,11 +736,11 @@ func TestAnInternalCALostWhileTheObjectUnderWayIsGoneWaitsForAnObjectThatSaysRep
 	if err := k8s.Delete(t.Context(), first); err != nil {
 		t.Fatal(err)
 	}
-	deleteSecrets(t, w.cp, "dev-cakey-tunnel")
+	deleteSecrets(t, w.cp, "dev-cakey-front-proxy")
 	for p := 3; p < 10; p++ {
 		w.pass(p)
 	}
-	want := "Secret dev-cakey-tunnel is lost: put its newest copy back, or set ifLost to Replace" + interrupts + seeRunbook
+	want := "Secret dev-cakey-front-proxy is lost: put its newest copy back, or set ifLost to Replace" + interrupts + seeRunbook
 	if message := readyMessage(t, second, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != want {
 		t.Errorf("the object that waits says %q, want %q", message, want)
 	}
@@ -772,14 +752,14 @@ func TestAnInternalCALostWhileTheObjectUnderWayIsGoneWaitsForAnObjectThatSaysRep
 	w.expectRefused()
 }
 
-func TestAnObjectWhoseThreeRecordsAreLostRotatesNothingMore(t *testing.T) {
+func TestAnObjectWhoseRecordsAreLostRotatesNothingMore(t *testing.T) {
 	w := newInternalWorld(t, "internal-records-lost", 1)
 	o := newRotation(t, w.cp, "rotate", 0, ofInternalCAs, replacing)
 	w.pass(1)
-	deleteSecrets(t, w.cp, "dev-cakey-etcd", "dev-cakey-front-proxy", "dev-cakey-tunnel")
+	deleteSecrets(t, w.cp, "dev-cakey-etcd", "dev-cakey-front-proxy")
 	w.pass(2)
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost)
-	expectCAMissing(t, w.cp, "missing or unreadable CA key: etcd, tunnel, front-proxy; nothing it signs is written"+replaceInternalCAs("dev-cakey-etcd", "dev-cakey-tunnel", "dev-cakey-front-proxy"))
+	expectCAMissing(t, w.cp, "missing or unreadable CA key: etcd, front-proxy; nothing it signs is written"+replaceInternalCAs("dev-cakey-etcd", "dev-cakey-front-proxy"))
 	if uids := uidsOnInternal(w); len(uids) != 0 {
 		t.Errorf("the lost CAs were made anew: %v", uids)
 	}

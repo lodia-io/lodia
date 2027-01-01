@@ -4,15 +4,15 @@
 package tunnel
 
 import (
-	"container/list"
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,43 +23,64 @@ import (
 	"go.lodia.io/lodia/internal/volumewatch"
 )
 
+const (
+	// maxHandshake is more than an honest client sends until its handshake is done, its hello twice included.
+	// crypto/tls keeps a hello parsed until then, in up to twenty times its bytes: each binder of one byte becomes a slice
+	// (go1.27.5 src/crypto/tls/handshake_messages.go#L659-L666).
+	maxHandshake = 8 << 10
+
+	// maxWithoutData is more than one record of data takes of a connection.
+	maxWithoutData = 32 << 10
+
+	// The kernel counts a socket's buffers as memory of the container, and lets them grow to megabytes for a client that asks on and does not read.
+	// A size that is set holds, and the kernel takes twice as much
+	// (https://github.com/torvalds/linux/blob/v6.17/net/core/sock.c#L974-L993).
+	requestBuffer = 32 << 10
+	answerBuffer  = 64 << 10
+
+	// sessionHeap is more than a session takes at most, in the heap and on its stacks.
+	sessionHeap    = 192 << 10
+	sessionSockets = 2 * 2 * (requestBuffer + answerBuffer)
+	sessionMemory  = sessionHeap + sessionSockets
+
+	lastAlertTimeout = 100 * time.Millisecond
+	drainPoll        = 100 * time.Millisecond
+)
+
 type Server struct {
-	Listen      string
-	Hostname    string
-	CertDir     string
-	ClientCADir string
-	Upstream    string
-	HealthAddr  string
-	Log         *slog.Logger
+	Listen     string
+	Hostname   string
+	CertDir    string
+	Upstream   string
+	HealthAddr string
+	Log        *slog.Logger
 
 	HandshakeTimeout time.Duration
-	MaxPending       int
 	MaxSessions      int64
 	DialTimeout      time.Duration
 	HealthTimeout    time.Duration
+	DrainTimeout     time.Duration
 	ReloadRetry      time.Duration
 
 	pair     *source[tls.Certificate]
-	clientCA *source[x509.CertPool]
-	pending  pendingHandshakes
 	sessions atomic.Int64
 	conns    sync.WaitGroup
 	dial     func(ctx context.Context) (conn, error)
 
-	evictLog, refuseLog, capLog, dialLog, spliceLog rate.Sometimes
+	refuseLog, capLog, dialLog, spliceLog rate.Sometimes
 }
 
-func NewServer(listen, hostname, certDir, clientCADir, upstream, healthAddr string, log *slog.Logger) *Server {
+func NewServer(listen, hostname, certDir, upstream, healthAddr string, log *slog.Logger) *Server {
 	s := &Server{
-		Listen: listen, Hostname: hostname, CertDir: certDir, ClientCADir: clientCADir, Upstream: upstream, HealthAddr: healthAddr, Log: log,
+		Listen: listen, Hostname: hostname, CertDir: certDir, Upstream: upstream, HealthAddr: healthAddr, Log: log,
 		HandshakeTimeout: 10 * time.Second,
-		MaxPending:       256,
-		MaxSessions:      10_000,
-		DialTimeout:      2 * time.Second,
-		HealthTimeout:    5 * time.Second,
-		ReloadRetry:      volumewatch.Retry,
+		// Without a limit to tell Go of, SetMemoryLimit answers with the largest int64.
+		MaxSessions:   min(10_000, debug.SetMemoryLimit(-1)/sessionMemory),
+		DialTimeout:   2 * time.Second,
+		HealthTimeout: 5 * time.Second,
+		DrainTimeout:  30 * time.Second,
+		ReloadRetry:   volumewatch.Retry,
 
-		evictLog:  everyMinute(),
 		refuseLog: everyMinute(),
 		capLog:    everyMinute(),
 		dialLog:   everyMinute(),
@@ -67,6 +88,13 @@ func NewServer(listen, hostname, certDir, clientCADir, upstream, healthAddr stri
 	}
 	s.dial = s.dialUpstream
 	return s
+}
+
+// LimitHeap takes off Go's memory limit what the sockets of MaxSessions may hold, which Go does not see and the container's limit counts.
+func (s *Server) LimitHeap() {
+	if limit := debug.SetMemoryLimit(-1); limit != math.MaxInt64 {
+		debug.SetMemoryLimit(limit - s.MaxSessions*sessionSockets)
+	}
 }
 
 // everyMinute is for a log line that a flood of clients could repeat.
@@ -77,12 +105,10 @@ func everyMinute() rate.Sometimes {
 // Run closes at once when ctx is done: a native sidecar gets SIGTERM after the API server has exited.
 func (s *Server) Run(ctx context.Context) error {
 	s.pair = pairSource(s.CertDir, s.ReloadRetry, s.Log)
-	s.clientCA = caSource(s.ClientCADir, s.ReloadRetry, s.Log)
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() error { s.pair.watch(ctx); return nil })
-	g.Go(func() error { s.clientCA.watch(ctx); return nil })
 	g.Go(func() error {
-		if !allLoaded(ctx, s.pair.loaded, s.clientCA.loaded) {
+		if !s.pair.wait(ctx) {
 			return nil
 		}
 		return s.serve(ctx)
@@ -120,16 +146,37 @@ func (s *Server) serve(ctx context.Context) error {
 
 func (s *Server) admit(ctx context.Context) func(net.Conn) {
 	cfg := s.tlsConfig()
-	return func(raw net.Conn) {
-		entry, evicted := s.pending.add(raw, s.MaxPending)
-		if evicted {
-			s.evictLog.Do(func() {
-				s.Log.WarnContext(ctx, "pending handshakes at their bound, evicting the oldest", "bound", s.MaxPending)
-			})
+	return func(accepted net.Conn) {
+		raw := accepted.(*net.TCPConn)
+		if s.sessions.Add(1) > s.MaxSessions {
+			s.sessions.Add(-1)
+			s.capLog.Do(func() { s.Log.WarnContext(ctx, "sessions at their cap, closing a new one", "cap", s.MaxSessions) })
+			_ = raw.Close()
+			return
 		}
 		s.conns.Go(func() {
-			recovered(ctx, s.Log, func() { s.handle(ctx, tls.Server(raw, cfg), entry) })
+			defer s.sessions.Add(-1)
+			recovered(ctx, s.Log, func() { s.handle(ctx, raw, cfg) })
+			s.drain(ctx, raw)
 		})
+	}
+}
+
+// drain keeps an ended session's place until the client's kernel has taken what serve wrote: the kernel here holds the rest as memory of the container.
+// For a client that reads nothing it does so for minutes after a close, and a reset drops it
+// (https://github.com/torvalds/linux/blob/v6.17/net/ipv4/tcp.c#L3141-L3152).
+func (s *Server) drain(ctx context.Context, raw *net.TCPConn) {
+	defer func() { _ = raw.Close() }()
+	late := time.After(s.DrainTimeout)
+	for !drained(raw) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-late:
+			_ = raw.SetLinger(0)
+			return
+		case <-time.After(drainPoll):
+		}
 	}
 }
 
@@ -144,33 +191,78 @@ func (s *Server) tlsConfig() *tls.Config {
 				MinVersion:   tls.VersionTLS13,
 				MaxVersion:   tls.VersionTLS13,
 				Certificates: []tls.Certificate{*s.pair.current.Load()},
-				ClientAuth:   tls.RequireAndVerifyClientCert,
-				ClientCAs:    s.clientCA.current.Load(),
 			}, nil
 		},
 	}
 }
 
-func (s *Server) handle(ctx context.Context, session *tls.Conn, entry *list.Element) {
-	defer func() { _ = session.Close() }()
-	defer s.pending.remove(entry)
+// session ends at a client that sends more than maxHandshake before its handshake is done, or later more than maxWithoutData with no data in it.
+// crypto/tls takes up to 256 KiB for one message of its own, also after the handshake and with no deadline (go1.27.5 src/crypto/tls/conn.go#L1093-L1120).
+type session struct {
+	*tls.Conn
+	raw *counted
+}
 
+type counted struct {
+	*net.TCPConn
+	left int
+}
+
+var errWithoutData = errors.New("the client sends too much with no data in it")
+
+func newSession(raw *net.TCPConn, cfg *tls.Config) *session {
+	c := &counted{TCPConn: raw, left: maxHandshake}
+	return &session{Conn: tls.Server(c, cfg), raw: c}
+}
+
+func (c *counted) Read(p []byte) (int, error) {
+	if c.left == 0 {
+		return 0, errWithoutData
+	}
+	n, err := c.TCPConn.Read(p[:min(len(p), c.left)])
+	c.left -= n
+	return n, err
+}
+
+// Close ends what is in flight and leaves the socket to drain.
+func (c *counted) Close() error {
+	return errors.Join(c.SetDeadline(time.Unix(1, 0)), c.CloseWrite())
+}
+
+func (s *session) Read(p []byte) (int, error) {
+	n, err := s.Conn.Read(p)
+	if n > 0 {
+		s.raw.left = maxWithoutData
+	}
+	return n, err
+}
+
+// Close gives the last alert a moment, since splice closes the upstream after it: crypto/tls waits five seconds for room in a full buffer
+// (go1.27.5 src/crypto/tls/conn.go#L1470-L1483).
+func (s *session) Close() error {
+	defer time.AfterFunc(lastAlertTimeout, func() { _ = s.raw.Close() }).Stop()
+	return s.Conn.Close()
+}
+
+func (s *Server) handle(ctx context.Context, raw *net.TCPConn, cfg *tls.Config) {
+	session := newSession(raw, cfg)
+	defer func() { _ = session.Close() }()
+
+	if err := boundBuffers(raw, requestBuffer, answerBuffer); err != nil {
+		s.refuseLog.Do(func() {
+			s.Log.WarnContext(ctx, "buffers not set", "client", session.RemoteAddr().String(), "error", err)
+		})
+		return
+	}
 	handshake, cancel := context.WithTimeout(ctx, s.HandshakeTimeout)
 	defer cancel()
-	err := session.HandshakeContext(handshake)
-	s.pending.remove(entry)
-	if err != nil {
+	if err := session.HandshakeContext(handshake); err != nil {
 		s.refuseLog.Do(func() {
 			s.Log.WarnContext(ctx, "handshake failed", "client", session.RemoteAddr().String(), "error", err)
 		})
 		return
 	}
-
-	defer s.sessions.Add(-1)
-	if s.sessions.Add(1) > s.MaxSessions {
-		s.capLog.Do(func() { s.Log.WarnContext(ctx, "sessions at their cap, closing a new one", "cap", s.MaxSessions) })
-		return
-	}
+	session.raw.left = maxWithoutData
 
 	upstream, err := s.dial(ctx)
 	if err != nil {
@@ -187,32 +279,19 @@ func (s *Server) handle(ctx context.Context, session *tls.Conn, entry *list.Elem
 func (s *Server) dialUpstream(ctx context.Context) (conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.DialTimeout)
 	defer cancel()
-	upstream, err := tcpDialer().DialContext(ctx, "tcp", s.Upstream)
+	dialed, err := tcpDialer().DialContext(ctx, "tcp", s.Upstream)
 	if err != nil {
 		return nil, err
 	}
-	return upstream.(*net.TCPConn), nil
-}
-
-type pendingHandshakes struct {
-	mu    sync.Mutex
-	conns list.List
-}
-
-func (p *pendingHandshakes) add(c net.Conn, bound int) (entry *list.Element, evicted bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.conns.Len() >= bound {
-		oldest := p.conns.Front()
-		p.conns.Remove(oldest)
-		_ = oldest.Value.(net.Conn).Close()
-		evicted = true
+	upstream := dialed.(*net.TCPConn)
+	if err := boundBuffers(upstream, answerBuffer, requestBuffer); err != nil {
+		_ = upstream.Close()
+		return nil, err
 	}
-	return p.conns.PushBack(c), evicted
+	return upstream, nil
 }
 
-func (p *pendingHandshakes) remove(entry *list.Element) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.conns.Remove(entry)
+// boundBuffers is not for the proxy: that dials over a long way, where a bound makes a single connection slow.
+func boundBuffers(c *net.TCPConn, read, write int) error {
+	return errors.Join(c.SetReadBuffer(read), c.SetWriteBuffer(write))
 }

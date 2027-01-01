@@ -37,45 +37,25 @@ func gatewayControlPlane() *lodiav1alpha1.ControlPlane {
 	}
 }
 
-func internalNames(cp *lodiav1alpha1.ControlPlane) []string {
-	var out []string
-	for _, c := range (&Part{}).internalCAs(&tenant{cp: cp}) {
-		out = append(out, c.name)
+func TestTheTunnelsNameBelongsToGatewayModeOnly(t *testing.T) {
+	if want, got := append(names(false), "tunnel-serving"), names(true); !slices.Equal(want, got) {
+		t.Errorf("a ControlPlane has the names %v, one behind a Gateway %v: they differ by more than the tunnel's", names(false), got)
 	}
-	return out
-}
-
-func TestTheTunnelsNamesAndCABelongToGatewayModeOnly(t *testing.T) {
-	tunnel := []string{"cakey-tunnel", "tunnel-ca", "tunnel-serving", "tunnel-client"}
 	for mode, endpoint := range map[string]lodiav1alpha1.Endpoint{
 		"nodePort":     {NodePort: &lodiav1alpha1.NodePortEndpoint{}},
 		"loadBalancer": {LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
 	} {
-		cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev"}, Spec: lodiav1alpha1.ControlPlaneSpec{Endpoint: endpoint}}
-		if want, got := slices.Concat(names(false), tunnel), names(true); !slices.Equal(want, got) {
-			t.Errorf("%s has the names %v, gateway %v: they differ by more than the tunnel's", mode, names(false), got)
+		other := &tenant{cp: &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev"}, Spec: lodiav1alpha1.ControlPlaneSpec{Endpoint: endpoint}}}
+		if _, ok := other.reserved("dev-tunnel-serving"); ok {
+			t.Errorf("%s reserves dev-tunnel-serving", mode)
 		}
-		if cas := internalNames(cp); !slices.Equal(cas, []string{etcdCA, frontProxyCA}) {
-			t.Errorf("%s has the internal CAs %v", mode, cas)
-		}
-		other := &tenant{cp: cp}
-		for _, name := range tunnel {
-			if _, ok := other.reserved("dev-" + name); ok {
-				t.Errorf("%s reserves dev-%s", mode, name)
-			}
-		}
-	}
-	if cas := internalNames(gatewayControlPlane()); !slices.Equal(cas, []string{etcdCA, tunnelCA, frontProxyCA}) {
-		t.Errorf("gateway has the internal CAs %v", cas)
 	}
 	own := &tenant{cp: gatewayControlPlane()}
-	for _, name := range tunnel {
-		if _, ok := own.reserved("dev-" + name); !ok {
-			t.Errorf("gateway does not reserve dev-%s", name)
-		}
+	if _, ok := own.reserved("dev-tunnel-serving"); !ok {
+		t.Error("gateway does not reserve dev-tunnel-serving")
 	}
-	if _, ok := own.reserved("prod-tunnel-ca"); ok {
-		t.Error("gateway reserves another ControlPlane's prod-tunnel-ca")
+	if _, ok := own.reserved("prod-tunnel-serving"); ok {
+		t.Error("gateway reserves another ControlPlane's prod-tunnel-serving")
 	}
 }
 

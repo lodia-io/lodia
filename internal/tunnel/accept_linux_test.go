@@ -65,7 +65,7 @@ func TestAFatalAcceptErrorStopsHealthz(t *testing.T) {
 func TestAFatalAcceptErrorStopsTheProbe(t *testing.T) {
 	ca := newCA(t, "cluster")
 	upstream := startTLSUpstream(t, serving(t, ca), nil)
-	f := startProxy(t, upstream.addr, pairFiles(t, client(t, ca)), caFiles(t, ca), nil)
+	f := startProxy(t, upstream.addr, caFiles(t, ca), nil)
 	shutdownListener(t, f.Listen)
 	eventually(t, "probe to stop answering", func() bool { return Live(context.Background(), f.Socket) != nil })
 	if err := f.stop(); err == nil || !strings.Contains(err.Error(), "accept on") {

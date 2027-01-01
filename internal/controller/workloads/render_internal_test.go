@@ -177,14 +177,17 @@ func TestEveryContainerOfEveryPodRunsRestrictedOnAReadOnlyRoot(t *testing.T) {
 	for _, d := range r.deployments() {
 		pods[d.Name] = d.Spec.Template.Spec
 	}
-	wantPod := &corev1.PodSecurityContext{
-		RunAsUser: new(int64(65532)), RunAsGroup: new(int64(65532)), RunAsNonRoot: new(true),
-		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
-	}
 	containers := 0
 	for name, pod := range pods {
+		wantPod := &corev1.PodSecurityContext{
+			RunAsUser: new(int64(65532)), RunAsGroup: new(int64(65532)), RunAsNonRoot: new(true),
+			SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+		}
+		if name == "dev-"+apiServer {
+			wantPod.Sysctls = []corev1.Sysctl{{Name: "net.ipv4.tcp_wmem", Value: "4096 16384 524288"}}
+		}
 		if !equality.Semantic.DeepEqual(pod.SecurityContext, wantPod) {
-			t.Errorf("%s runs in the pod context %+v", name, pod.SecurityContext)
+			t.Errorf("%s runs in the pod context %+v, want %+v", name, pod.SecurityContext, wantPod)
 		}
 		for _, c := range slices.Concat(pod.InitContainers, pod.Containers) {
 			containers++
@@ -453,21 +456,6 @@ func TestAServiceAccountKeyThatLeavesRestartsTheAPIServerAlone(t *testing.T) {
 		got := (&inputs{images: images, certificates: &pki.Answer{RestartTimes: times}}).restartTimes()
 		if !got[apiServer].Equal(left) || !got[controllerManager].Equal(issued) || got[scheduler].Equal(left) {
 			t.Errorf("the components of %s restart for %v, want the API server alone for %s", minor, got, left)
-		}
-	}
-}
-
-func TestTheTunnelsBundleRestartsTheAPIServerBehindAGatewayAlone(t *testing.T) {
-	issued := time.Date(2026, 12, 29, 11, 0, 0, 0, time.UTC)
-	for _, gateway := range []bool{false, true} {
-		times := map[lodiav1alpha1.Secret]time.Time{
-			lodiav1alpha1.ClientCASecret: issued, lodiav1alpha1.FrontProxyCASecret: issued, lodiav1alpha1.EtcdCASecret: issued, lodiav1alpha1.CABundleSecret: issued,
-			lodiav1alpha1.KonnectivityServerSecret: issued, lodiav1alpha1.APIServerServingSecret: issued, lodiav1alpha1.ServiceAccountKeysSecret: issued,
-		}
-		in := &inputs{gateway: gateway, certificates: &pki.Answer{RestartTimes: times}}
-		times[lodiav1alpha1.TunnelCASecret] = issued.Add(time.Hour)
-		if restarts := in.restartTimes()[apiServer].After(issued); restarts != gateway {
-			t.Errorf("a new time of the tunnel's bundle restarts the API server of a tenant with a Gateway %t: %t", gateway, restarts)
 		}
 	}
 }

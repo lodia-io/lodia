@@ -41,11 +41,11 @@ type Resolver interface {
 
 type Proxy struct {
 	Listen string
-	// Without CertDir there is no tunnel: the pod's bytes go to the upstream as they are.
-	CertDir string
-	CADir   string
-	Socket  string
-	Log     *slog.Logger
+	// Without Tunnel the pod's bytes go to the upstream as they are.
+	Tunnel bool
+	CADir  string
+	Socket string
+	Log    *slog.Logger
 
 	Resolver       Resolver
 	RefreshPeriod  time.Duration
@@ -62,7 +62,6 @@ type Proxy struct {
 	answered atomic.Pointer[netip.Addr]
 	failed   atomic.Pointer[netip.Addr]
 	sessions tls.ClientSessionCache
-	pair     *source[tls.Certificate]
 	ca       *source[x509.CertPool]
 	limits   connLimits
 	conns    sync.WaitGroup
@@ -71,7 +70,7 @@ type Proxy struct {
 	capLog, lookupLog, dialLog, spliceLog rate.Sometimes
 }
 
-func NewProxy(listen, upstream, certDir, caDir, socket string, log *slog.Logger) (*Proxy, error) {
+func NewProxy(listen, upstream string, tunnel bool, caDir, socket string, log *slog.Logger) (*Proxy, error) {
 	host, port, err := net.SplitHostPort(upstream)
 	if err != nil {
 		return nil, err
@@ -81,7 +80,7 @@ func NewProxy(listen, upstream, certDir, caDir, socket string, log *slog.Logger)
 		return nil, fmt.Errorf("port of %s: %w", upstream, err)
 	}
 	p := &Proxy{
-		Listen: listen, CertDir: certDir, CADir: caDir, Socket: socket, Log: log,
+		Listen: listen, Tunnel: tunnel, CADir: caDir, Socket: socket, Log: log,
 		Resolver:       net.DefaultResolver,
 		RefreshPeriod:  30 * time.Second,
 		DialTimeout:    dialTimeout,
@@ -108,26 +107,16 @@ func NewProxy(listen, upstream, certDir, caDir, socket string, log *slog.Logger)
 	return p, nil
 }
 
-func (p *Proxy) tunneled() bool {
-	return p.CertDir != ""
-}
-
 func (p *Proxy) Run(ctx context.Context) error {
 	g, ctx := errgroup.WithContext(ctx)
 	p.ca = caSource(p.CADir, p.ReloadRetry, p.Log)
 	g.Go(func() error { p.ca.watch(ctx); return nil })
-	var loaded []<-chan struct{}
-	// Without the tunnel nothing waits for the CA, which only check needs then.
-	if p.tunneled() {
-		p.pair = pairSource(p.CertDir, p.ReloadRetry, p.Log)
-		g.Go(func() error { p.pair.watch(ctx); return nil })
-		loaded = append(loaded, p.pair.loaded, p.ca.loaded)
-	}
 	if _, err := netip.ParseAddr(p.host); err != nil {
 		g.Go(func() error { p.refresh(ctx); return nil })
 	}
 	g.Go(func() error {
-		if !allLoaded(ctx, loaded...) {
+		// Without the tunnel nothing waits for the CA, which only check needs then.
+		if p.Tunnel && !p.ca.wait(ctx) {
 			return nil
 		}
 		return p.serve(ctx)
@@ -177,7 +166,7 @@ func (p *Proxy) serve(ctx context.Context) error {
 		_ = ln.Close()
 		return fmt.Errorf("listen on %s: %w", p.Socket, err)
 	}
-	p.Log.InfoContext(ctx, "proxying", "listen", ln.Addr().String(), "upstream", p.host, "tunnel", p.tunneled(), "socket", p.Socket)
+	p.Log.InfoContext(ctx, "proxying", "listen", ln.Addr().String(), "upstream", p.host, "tunnel", p.Tunnel, "socket", p.Socket)
 
 	conns, closeConns := context.WithCancel(context.WithoutCancel(ctx))
 	defer closeConns()
@@ -296,7 +285,7 @@ func (p *Proxy) dialAddr(ctx context.Context, addr netip.Addr, last *netip.Addr)
 		p.fail(addr, last)
 		return nil, err
 	}
-	if !p.tunneled() {
+	if !p.Tunnel {
 		return &answering{
 			conn:     upstream,
 			answered: func() { p.answered.Store(&addr) },
@@ -382,13 +371,10 @@ func (s *podSide) Read(b []byte) (int, error) {
 
 func (p *Proxy) tlsConfig() *tls.Config {
 	return &tls.Config{
-		MinVersion: tls.VersionTLS13,
-		MaxVersion: tls.VersionTLS13,
-		ServerName: p.host,
-		RootCAs:    p.ca.current.Load(),
-		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
-			return p.pair.current.Load(), nil
-		},
+		MinVersion:         tls.VersionTLS13,
+		MaxVersion:         tls.VersionTLS13,
+		ServerName:         p.host,
+		RootCAs:            p.ca.current.Load(),
 		ClientSessionCache: p.sessions,
 	}
 }

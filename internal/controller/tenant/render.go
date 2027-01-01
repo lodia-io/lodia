@@ -9,7 +9,6 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"embed"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -22,7 +21,6 @@ import (
 	"strings"
 	"text/template"
 
-	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -32,9 +30,6 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/versions"
 )
-
-// apiserverProxyClientSecret is what manifests/apiserver-proxy.yaml mounts.
-const apiserverProxyClientSecret = "apiserver-proxy-client"
 
 // configHashAnnotation rolls a workload of readAtStart when its ConfigMap changes.
 const configHashAnnotation = "lodia.io/config-hash"
@@ -119,7 +114,6 @@ type values struct {
 	ProxyUpstream            string
 	ViewersGroup             string
 	clusterInfo              *unstructured.Unstructured
-	tunnelCert, tunnelKey    []byte
 	kubeProxy, coreDNS       bool
 }
 
@@ -322,9 +316,6 @@ func render(v *values) ([]*unstructured.Unstructured, error) {
 	if err := hashFiles(objects); err != nil {
 		return nil, err
 	}
-	if v.Tunnel {
-		objects = append(objects, apiserverProxyClient(v.tunnelCert, v.tunnelKey))
-	}
 	return objects, nil
 }
 
@@ -356,23 +347,4 @@ func withoutHash(obj *unstructured.Unstructured) *unstructured.Unstructured {
 	obj = obj.DeepCopy()
 	unstructured.RemoveNestedField(obj.Object, "spec", "template", "metadata", "annotations", configHashAnnotation)
 	return obj
-}
-
-// apiserverProxyClient is the whole Secret for both of its writers, render and deliverTunnelClient.
-// They share a field manager, so that an apply without a field would remove it, and one without type would be refused.
-func apiserverProxyClient(cert, key []byte) *unstructured.Unstructured {
-	return &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "v1",
-		"kind":       "Secret",
-		"metadata": map[string]any{
-			"name":      apiserverProxyClientSecret,
-			"namespace": metav1.NamespaceSystem,
-			"labels":    map[string]any{lodiav1alpha1.ManagedByLabel: lodiav1alpha1.ManagedBy},
-		},
-		"type": string(corev1.SecretTypeTLS),
-		"data": map[string]any{
-			corev1.TLSCertKey:       base64.StdEncoding.EncodeToString(cert),
-			corev1.TLSPrivateKeyKey: base64.StdEncoding.EncodeToString(key),
-		},
-	}}
 }
