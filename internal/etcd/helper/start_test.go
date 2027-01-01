@@ -545,7 +545,7 @@ func TestAWordThatDoesNotHoldEndsNoEtcdAndStartsNone(t *testing.T) {
 	}
 }
 
-func TestAMemberIsNotReadyBeforeBothNotesAreWritten(t *testing.T) {
+func TestAMemberIsNotReadyAndNamesNoClusterBeforeBothNotesAreWritten(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name string
@@ -568,6 +568,9 @@ func TestAMemberIsNotReadyBeforeBothNotesAreWritten(t *testing.T) {
 				return err == nil && got.code == http.StatusOK
 			})
 			eventually(t, "the page says why", func() bool { return strings.Contains(m.page().Failed, inTheWay) })
+			if page := m.page(); page.State != etcdpage.StateRuns || page.Cluster != nil {
+				t.Errorf("the page says %+v, want no cluster named", page)
+			}
 			m.says(readyPath, http.StatusServiceUnavailable)
 			m.says(livePath, http.StatusOK)
 
@@ -575,8 +578,8 @@ func TestAMemberIsNotReadyBeforeBothNotesAreWritten(t *testing.T) {
 			m.awaitReady()
 			m.noted(m.claim, wordA)
 			m.noted(m.cfg.Own, wordA)
-			if page := m.page(); page.Failed != "" || page.Waits != "" {
-				t.Errorf("the page says %+v, want nothing wrong", page)
+			if page := m.page(); page.Failed != "" || page.Waits != "" || page.Cluster == nil || *page.Cluster != m.cluster(wordA) {
+				t.Errorf("the page says %+v, want nothing wrong and the cluster %s", page, m.cluster(wordA))
 			}
 		})
 	}
