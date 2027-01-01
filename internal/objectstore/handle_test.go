@@ -145,6 +145,16 @@ func TestABodyThatIsCutFailsItsReader(t *testing.T) {
 	}
 }
 
+func TestAnAnswerThatSaysNoLengthFailsTheGet(t *testing.T) {
+	f := storetest.New(t, bucket)
+	f.Canned["GetObject"] = storetest.Canned{Status: http.StatusOK, Body: "some bytes"}
+	f.Next("GetObject", storetest.Fault{Answer: true, Bytes: 4})
+	if r, size, err := handle(t, f).Get(t.Context(), savedKey); err == nil {
+		_ = r.Close()
+		t.Errorf("an answer without a length gave a body of %d bytes", size)
+	}
+}
+
 func TestAReaderThatFailsLeavesNothing(t *testing.T) {
 	broke := errors.New("the source broke off")
 	for _, c := range []struct {
@@ -167,6 +177,9 @@ func TestAReaderThatFailsLeavesNothing(t *testing.T) {
 			err := handle(t, f).Put(t.Context(), savedKey, io.MultiReader(bytes.NewReader(content(c.size)), iotest.ErrReader(c.err)))
 			if !errors.Is(err, c.err) || errors.Is(err, objectstore.ErrOutcomeUnknown) {
 				t.Errorf("got %v, want the reader's own error and no doubt", err)
+			}
+			if got := fmt.Sprint(err); !strings.Contains(got, " to "+savedKey+": ") {
+				t.Errorf("the error says %q, want the key as the caller gave it", got)
 			}
 			nothingLeft(t, f)
 			if asked(f, "CompleteMultipartUpload") > 0 {
@@ -435,6 +448,12 @@ func TestAListingThatDoesNotReachItsEndFails(t *testing.T) {
 			{"a page that says that more follow and not from where", storetest.Fault{}, func(_ int, body string) string {
 				return markers.ReplaceAllString(body, "")
 			}, "ListingIncomplete"},
+			{"a later page that says that more follow and not from where", storetest.Fault{}, func(page int, body string) string {
+				if page == 2 {
+					return markers.ReplaceAllString(body, "")
+				}
+				return body
+			}, "ListingIncomplete"},
 			{"a page that comes again", storetest.Fault{}, func(page int, body string) string {
 				if page == 1 {
 					first = body
@@ -498,6 +517,21 @@ func TestAnEntryWithoutATimeOrASizeFailsItsListing(t *testing.T) {
 			f.Replace[c.listing.operation] = func(body string) string { return named.ReplaceAllString(body, "") }
 			_, err := c.listing.list(t.Context(), h)
 			refused(t, err, "ListingIncomplete")
+		})
+	}
+}
+
+func TestAVersionWithoutAKeyFailsTheDeletion(t *testing.T) {
+	for _, element := range []string{"Version", "DeleteMarker"} {
+		t.Run(element, func(t *testing.T) {
+			f := storetest.New(t, bucket)
+			h := handle(t, f)
+			f.Versioning = "Enabled"
+			f.Put(stored)
+			f.DeleteMarker(stored)
+			key := regexp.MustCompile(`(<` + element + `>)<Key>[^<]*</Key>`)
+			f.Replace["ListObjectVersions"] = func(body string) string { return key.ReplaceAllString(body, "$1") }
+			refused(t, h.DeleteSave(t.Context(), saved(objectstore.CauseFirst)), "KeyOutsideThePrefix")
 		})
 	}
 }
@@ -629,6 +663,7 @@ func overTLS(t *testing.T, f *storetest.S3, h2 bool) (objectstore.Location, obje
 	t.Helper()
 	server := httptest.NewUnstartedServer(f)
 	server.EnableHTTP2 = h2
+	server.Config.ConnContext = f.Config.ConnContext
 	server.StartTLS()
 	t.Cleanup(server.Close)
 	l, c, pool := location(f, ownPrefix), secret(""), x509.NewCertPool()

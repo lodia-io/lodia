@@ -79,9 +79,11 @@ func (h *Handle) full(key string) (string, error) {
 	return full, nil
 }
 
-// Put puts what r gives until io.EOF, in parts of 16 MiB, each held in memory so that it can be sent again.
-// It returns nil only once the store has the whole object, and else leaves neither an object nor an upload, or says which it may have left.
-// An upload whose beginning got no answer stays, too, and only Unfinished shows it.
+// Put puts what r gives until io.EOF, in parts of 16 MiB, each held in memory to be sent again.
+// It returns nil only once the store has the whole object, and else leaves neither an object nor an upload, or says which.
+// An upload whose beginning got no answer stays, and a part on its way can bring back an ended one: whoever ends uploads lists them again
+// (https://docs.aws.amazon.com/AmazonS3/latest/API/API_AbortMultipartUpload.html).
+// A reader that blocks holds Put past its context: close it.
 func (h *Handle) Put(ctx context.Context, key string, r io.Reader) error {
 	full, err := h.full(key)
 	if err != nil {
@@ -138,7 +140,7 @@ func (u *upload) fill() error {
 		n, err := u.r.Read(u.buffer[u.filled:])
 		u.filled += n
 		if err != nil && err != io.EOF {
-			return fmt.Errorf("read what is put to %s: %w", u.key, err)
+			return fmt.Errorf("read what is put to %s: %w", strings.TrimPrefix(u.key, u.prefix), err)
 		}
 		u.ended = err == io.EOF
 	}
@@ -234,7 +236,7 @@ func (h *Handle) List(ctx context.Context, directory string) ([]Object, error) {
 }
 
 // Unfinished returns every upload under a directory that is neither completed nor ended.
-// @todo: until MinIO lists uploads by a prefix, a directory there shows none: it lists those of one whole key, and removes each itself a day after its start
+// MinIO lists the uploads of one whole key alone, so that a directory there shows none, and removes each itself a day after its start
 // (https://github.com/minio/minio/blob/RELEASE.2025-10-15T17-29-55Z/cmd/erasure-multipart.go#L254-L260).
 func (h *Handle) Unfinished(ctx context.Context, directory string) ([]Upload, error) {
 	prefix, err := h.full(directory)
@@ -292,13 +294,16 @@ func (h *Handle) DeleteSave(ctx context.Context, save Save) error {
 		objects = nil
 		err := toItsEnd(key, func(from marker) (position, error) {
 			versions, at, err := versionsPage(ctx, h.client, h.bucket, key, from)
+			if err != nil {
+				return at, err
+			}
 			for _, version := range versions {
 				// The key is the prefix of the listing, and another key may begin with it.
 				if *version.Key == key {
 					objects = append(objects, version)
 				}
 			}
-			return at, err
+			return at, nil
 		})
 		if err != nil {
 			return refused(err)

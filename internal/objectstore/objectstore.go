@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"path"
 	"regexp"
 	"strconv"
@@ -69,6 +70,7 @@ type (
 )
 
 // Quote is a failed call as a condition quotes it, without what changes from try to try: the IDs of the request, the ports, the current time.
+// A request without an answer is quoted without its path and query, which may hold a save's time, an upload's ID and a part's number.
 func Quote(err error) string {
 	if s, ok := errors.AsType[*stalled](err); ok {
 		return s.said
@@ -100,6 +102,11 @@ func Quote(err error) string {
 	}
 	if cause := errors.Unwrap(response); status != 0 && cause != nil {
 		return cause.Error()
+	}
+	if request, ok := errors.AsType[*url.Error](err); ok {
+		if sent, err := url.Parse(request.URL); err == nil {
+			return (&url.Error{Op: request.Op, URL: sent.Scheme + "://" + sent.Host, Err: request.Err}).Error()
+		}
 	}
 	return err.Error()
 }

@@ -56,18 +56,10 @@ func (p *patient) Do(request *http.Request) (*http.Response, error) {
 	w.pause()
 	if err != nil {
 		defer cancel(nil)
-		return nil, givenUp(ctx, err)
+		return nil, err
 	}
 	response.Body = &patientBody{ReadCloser: response.Body, ctx: ctx, cancel: cancel, watch: w}
 	return response, nil
-}
-
-// givenUp returns the reason for which a request was given up, if it was, and else err.
-func givenUp(ctx context.Context, err error) error {
-	if s, ok := errors.AsType[*stalled](context.Cause(ctx)); ok {
-		return s
-	}
-	return err
 }
 
 // patientBody waits for the store only inside of a Read: between two of them it is the reader who takes its time.
@@ -82,8 +74,10 @@ func (b *patientBody) Read(p []byte) (int, error) {
 	b.watch.resume()
 	n, err := b.ReadCloser.Read(p)
 	b.watch.pause()
-	if err != nil && !errors.Is(err, io.EOF) {
-		err = givenUp(b.ctx, err)
+	if s, ok := errors.AsType[*stalled](context.Cause(b.ctx)); ok && err != nil && !errors.Is(err, io.EOF) {
+		// The transport gives the cause to the first Read alone, and the SDK reads again a body that listingRoot could not
+		// (https://github.com/golang/go/blob/go1.27.5/src/net/http/transport.go#L3255-L3276).
+		return n, s
 	}
 	return n, err
 }

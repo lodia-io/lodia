@@ -4,6 +4,7 @@
 package objectstore_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -1050,10 +1051,25 @@ func TestAHostThatDoesNotExistIsQuotedAsSuch(t *testing.T) {
 	}
 }
 
-func TestASendFailureThatIsNoNetworkErrorIsQuotedAsItIs(t *testing.T) {
-	err := sendFailure(errors.New("tls: failed to verify certificate"))
-	if got := objectstore.Quote(err); got != err.Error() || !strings.Contains(got, "failed to verify certificate") {
-		t.Errorf("Quote is %q, want %q", got, err.Error())
+func TestACutConnectionIsQuotedWithoutTheUploadAndThePart(t *testing.T) {
+	f := storetest.New(t, bucket)
+	h := handle(t, f)
+	var quoted [2]string
+	for i := range quoted {
+		f.Next("UploadPart", times(i, storetest.Fault{})...)
+		f.Next("UploadPart", times(3, storetest.Fault{Answer: true, Cut: true})...)
+		err := h.Put(t.Context(), savedKey, bytes.NewReader(content(2*partSize)))
+		request, ok := errors.AsType[*url.Error](err)
+		if named := fmt.Sprintf("partNumber=%d&uploadId=upload-%d", i+1, i+1); !ok || !strings.Contains(request.URL, named) {
+			t.Fatalf("got %v, want the failure of a request that names %s", err, named)
+		}
+		quoted[i] = objectstore.Quote(err)
+		if want := `Put "` + f.URL + `": ` + request.Err.Error(); quoted[i] != want {
+			t.Errorf("Quote is %q, want %q", quoted[i], want)
+		}
+	}
+	if quoted[0] != quoted[1] {
+		t.Errorf("two tries that were cut at two parts are quoted as %q", quoted)
 	}
 }
 
@@ -1272,7 +1288,7 @@ func TestAnExpiredCertificateIsQuotedWithoutTheCurrentTime(t *testing.T) {
 	}
 }
 
-func TestACertificateInDateThatIsRefusedForAnotherReasonIsQuotedAsItIs(t *testing.T) {
+func TestACertificateInDateThatIsRefusedForAnotherReasonIsQuotedWithIt(t *testing.T) {
 	storetest.Clean(t)
 	now := time.Now()
 	location, credentials := tlsStore(t, &x509.Certificate{
@@ -1283,8 +1299,8 @@ func TestACertificateInDateThatIsRefusedForAnotherReasonIsQuotedAsItIs(t *testin
 	if err == nil || !strings.Contains(err.Error(), "incompatible key usage") {
 		t.Fatalf("got %v, want a failure that names the key usage", err)
 	}
-	if got := objectstore.Quote(err); got != err.Error() || strings.Contains(got, "expired") {
-		t.Errorf("Quote is %q, want the error as it is, %q", got, err)
+	if got, want := objectstore.Quote(err), `Get "`+location.Endpoint+`": tls: failed to verify certificate: x509: certificate specifies an incompatible key usage`; got != want {
+		t.Errorf("Quote is %q, want %q", got, want)
 	}
 }
 
