@@ -83,13 +83,16 @@ func (h *Handle) full(key string) (string, error) {
 // It returns nil only once the store has the whole object, and else leaves neither an object nor an upload, or says which.
 // An upload whose beginning got no answer stays, and a part on its way can bring back an ended one: whoever ends uploads lists them again
 // (https://docs.aws.amazon.com/AmazonS3/latest/API/API_AbortMultipartUpload.html).
+// It closes r, where that can be closed, as soon as it reads no more, and before it ends an upload that failed.
 // A reader that blocks holds Put past its context: close it.
 func (h *Handle) Put(ctx context.Context, key string, r io.Reader) error {
+	u := &upload{Handle: h, r: r}
+	defer u.letGo()
 	full, err := h.full(key)
 	if err != nil {
 		return err
 	}
-	u := &upload{Handle: h, r: r, key: full, buffer: make([]byte, partSize)}
+	u.key, u.buffer = full, make([]byte, partSize)
 	if err := u.fill(); err != nil {
 		return err
 	}
@@ -113,6 +116,7 @@ func (h *Handle) Put(ctx context.Context, key string, r io.Reader) error {
 	if err == nil {
 		return nil
 	}
+	u.letGo()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ending)
 	defer cancel()
 	if left := endUpload(ctx, h.client, h.bucket, &full, &u.id); left != nil {
@@ -146,6 +150,14 @@ type upload struct {
 	parts  []s3types.CompletedPart
 }
 
+// letGo closes the reader, once.
+func (u *upload) letGo() {
+	if r, ok := u.r.(io.Closer); ok {
+		_ = r.Close()
+	}
+	u.r = nil
+}
+
 // fill does not use io.ReadFull, whose io.ErrUnexpectedEOF for a last part is also what a reader answers whose source broke off.
 func (u *upload) fill() error {
 	u.filled = 0
@@ -155,7 +167,10 @@ func (u *upload) fill() error {
 		if err != nil && err != io.EOF {
 			return fmt.Errorf("read what is put to %s: %w", strings.TrimPrefix(u.key, u.prefix), err)
 		}
-		u.ended = err == io.EOF
+		if err == io.EOF {
+			u.ended = true
+			u.letGo()
+		}
 	}
 	return nil
 }
