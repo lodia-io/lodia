@@ -489,6 +489,36 @@ func TestPolicyNotEnforcedRefusesNoObjectThatHasBeenToldItsTurnUnlessItsSpecChan
 	expectMarked(t, changed)
 }
 
+func TestAnObjectThatWasCheckedIsNotCheckedAgainAfterAPauseNorBesideALostKey(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "driver-policy-paused")
+	signerBegun(t, r, clock, cp, newRotation(t, cp, "under-way", 3600, ofSigner))
+	deleteSecrets(t, cp, "dev-cakey-client")
+	turn, lost := newRotation(t, cp, "turn", 3600, ofSigner), newRotation(t, cp, "lost", 0)
+	expectWaits := func(when string) {
+		t.Helper()
+		pass(t, r, clock, cp)
+		for o, want := range map[*lodiav1alpha1.CredentialRotation]string{turn: lodiav1alpha1.ReasonRotationInProgress, lost: lodiav1alpha1.ReasonWaitingForCertificates} {
+			if ready := meta.FindStatusCondition(freshRotation(t, o).Status.Conditions, lodiav1alpha1.ConditionReady); ready == nil || ready.Reason != want {
+				t.Errorf("%s %s says %+v, want %s", when, o.Name, ready, want)
+			}
+		}
+	}
+	expectWaits("before the pause")
+	paused := freshControlPlane(t, cp)
+	paused.Spec.Paused = new(true)
+	later := newRotation(t, cp, "later", 3600, ofSigner)
+	if err := r.Wait(t.Context(), paused); err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range []*lodiav1alpha1.CredentialRotation{turn, lost, later} {
+		expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPaused)
+	}
+	r.Reader = withoutPolicy{Reader: apiReader}
+	expectWaits("after the pause, without the policy that checked it,")
+	expectRotation(t, later, metav1.ConditionFalse, lodiav1alpha1.ReasonPolicyNotEnforced)
+	expectWaits("a pass later")
+}
+
 func TestACandidateThatWaitedAcrossAPolicyCreatedAgainIsOnePKICannotTellWasChecked(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "driver-policy-again")
 	fresh := freshControlPlane(t, cp)

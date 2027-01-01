@@ -98,8 +98,8 @@ func expectRotation(t *testing.T, o *lodiav1alpha1.CredentialRotation, status me
 	if c.Status != status || c.Reason != reason {
 		t.Fatalf("%s's Ready is %s %s (%s), want %s %s", o.Name, c.Status, c.Reason, c.Message, status, reason)
 	}
-	if c.ObservedGeneration != fresh.Generation {
-		t.Errorf("%s's Ready observed generation %d, want %d", o.Name, c.ObservedGeneration, fresh.Generation)
+	if checked := c.ObservedGeneration; checked != 0 && checked != fresh.Generation {
+		t.Errorf("%s's Ready observed generation %d, want %d, or 0 before it was checked", o.Name, checked, fresh.Generation)
 	}
 	return fresh
 }

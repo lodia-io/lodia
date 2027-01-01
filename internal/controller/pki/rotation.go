@@ -146,7 +146,7 @@ func (r *Part) readQueue(ctx context.Context, t *tenant, rec record, credential 
 		grace := o.Spec.GracePeriodSeconds
 		switch {
 		case waits(*o):
-			if !checked(o) {
+			if checkedAt(o) != o.Generation {
 				why, err := unenforced(ctx, r.Reader, lodiav1alpha1.CredentialRotationPolicy, "the object", o.CreationTimestamp.Time, r.PolicyGrace)
 				if err != nil {
 					return q, err
@@ -208,10 +208,12 @@ func says(o *lodiav1alpha1.CredentialRotation, reason string) bool {
 	return ready != nil && ready.Reason == reason
 }
 
-// checked says that o has been told its turn, which it is only once the admission policy is in place, and that its spec is as it was then.
-func checked(o *lodiav1alpha1.CredentialRotation) bool {
-	ready := meta.FindStatusCondition(o.Status.Conditions, lodiav1alpha1.ConditionReady)
-	return ready != nil && ready.Reason == lodiav1alpha1.ReasonRotationInProgress && ready.ObservedGeneration == o.Generation
+// checkedAt is the generation of o that a run with the admission policy in place has answered, and 0 without one.
+func checkedAt(o *lodiav1alpha1.CredentialRotation) int64 {
+	if ready := meta.FindStatusCondition(o.Status.Conditions, lodiav1alpha1.ConditionReady); ready != nil {
+		return ready.ObservedGeneration
+	}
+	return 0
 }
 
 // graceOf is nil where nothing waits for a grace.
@@ -262,6 +264,7 @@ func (r *Part) reportQueue(ctx context.Context, t *tenant, q queue, s standing) 
 				continue
 			}
 		}
+		status.ready.ObservedGeneration = o.Generation
 		errs = append(errs, r.applyRotation(ctx, o, *status))
 	}
 	return errors.Join(errs...)
@@ -369,7 +372,7 @@ func (t *tenant) says() string {
 
 func (r *Part) applyRotation(ctx context.Context, o *lodiav1alpha1.CredentialRotation, status rotationStatus) error {
 	c := status.ready
-	c.Type, c.ObservedGeneration, c.LastTransitionTime = lodiav1alpha1.ConditionReady, o.Generation, metav1.NewTime(r.Clock.Now())
+	c.Type, c.LastTransitionTime = lodiav1alpha1.ConditionReady, metav1.NewTime(r.Clock.Now())
 	w := statuswrite.Writer{Client: r.Client, Manager: contract.BuilderFieldManager, Events: r.Events}
 	ctx = logf.IntoContext(ctx, logf.FromContext(ctx).WithValues("credentialRotation", client.ObjectKeyFromObject(o)))
 	if _, err := statuswrite.Write(ctx, w, o, func(next *lodiav1alpha1.CredentialRotation) {
@@ -381,13 +384,15 @@ func (r *Part) applyRotation(ctx context.Context, o *lodiav1alpha1.CredentialRot
 	return nil
 }
 
-// waitRotations is for a pass that does not act on the rotations.
+// waitRotations is for a pass that does not act on the rotations, so that none counts as checked for it.
 func (r *Part) waitRotations(ctx context.Context, cp *lodiav1alpha1.ControlPlane, objects []lodiav1alpha1.CredentialRotation, reason, message string) error {
 	var errs []error
 	for i := range objects {
 		// One that says RecordLost rotates nothing after the pause either.
 		if o := &objects[i]; !final(o, cp) && (reason == lodiav1alpha1.ReasonControlPlaneNotFound || !says(o, lodiav1alpha1.ReasonRecordLost)) {
-			errs = append(errs, r.applyRotation(ctx, o, rotationStatus{ready: waiting(reason, message), graceEnd: o.Status.GraceEndTime}))
+			ready := waiting(reason, message)
+			ready.ObservedGeneration = checkedAt(o)
+			errs = append(errs, r.applyRotation(ctx, o, rotationStatus{ready: ready, graceEnd: o.Status.GraceEndTime}))
 		}
 	}
 	return errors.Join(errs...)
