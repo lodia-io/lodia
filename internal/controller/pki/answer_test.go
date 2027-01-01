@@ -320,7 +320,16 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 		due  func(*testing.T, *remembered) time.Time
 	}{
 		{"the renewal of a leaf", func(t *testing.T, k *remembered) time.Time {
+			k.r.LeafLifetime = time.Hour
+			deleteSecrets(t, k.cp, "dev-apiserver-serving")
+			k.settle(t)
 			return certs.RenewalTime(parseTLS(t, secretOf(t, k.cp, "dev-apiserver-serving")).Cert)
+		}},
+		{"the renewal of an internal pair", func(t *testing.T, k *remembered) time.Time {
+			k.r.LeafLifetime = time.Hour
+			deleteSecrets(t, k.cp, "dev-front-proxy-client")
+			k.settle(t)
+			return certs.RenewalTime(parseTLS(t, secretOf(t, k.cp, "dev-front-proxy-client")).Cert)
 		}},
 		{"the renewal of a kubeconfig", func(t *testing.T, k *remembered) time.Time {
 			k.r.LeafLifetime = time.Hour
@@ -394,6 +403,15 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 			k.clock.SetTime(sinceOn(t, secretOf(t, k.cp, "dev-kubelet-signer")))
 			k.settle(t)
 			return expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared).Status.GraceEndTime.Time
+		}},
+		{"the leave of an old kubelet signer from a bundle that another CA changed before the end of its grace", func(t *testing.T, k *remembered) time.Time {
+			newRotation(t, k.cp, "rotate", 3600, ofSigner)
+			k.clock.SetTime(bundleHeldFor(t, k))
+			k.settle(t)
+			k.clock.SetTime(sinceOn(t, secretOf(t, k.cp, "dev-kubelet-signer")).Add(time.Hour - time.Minute))
+			k.settle(t)
+			backdateSecret(t, k.cp, "dev-client-ca", appliedAt(t, secretOf(t, k.cp, "dev-client-ca")).Sub(k.clock.Now().Truncate(time.Second)))
+			return bundleHeldFor(t, k)
 		}},
 		{"the start of a grace for the nodes", func(t *testing.T, k *remembered) time.Time {
 			newRotation(t, k.cp, "rotate", 3600, ofSigner)

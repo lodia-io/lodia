@@ -71,6 +71,10 @@ func (s signer) waits() bool {
 	return s.own != nil && (s.pair == nil || !s.pair.Cert.Equal(s.own.Cert))
 }
 
+func (s signer) stands() bool {
+	return s.waits() || len(s.replaced) > 0
+}
+
 // cleared drops what was before the newest one where the grace is 0, also while that waits.
 // So no API server takes an old certificate any more when the controller manager signs with the new one, and nobody gets a new one for it.
 func (s signer) cleared() signer {
@@ -166,7 +170,7 @@ func (r *Part) kubeletSigner(ctx context.Context, t *tenant) error {
 	if len(next.uids) > 0 {
 		t.wakeAt(next.since)
 	}
-	if next.waits() {
+	if next.stands() {
 		t.wakeAt(taken)
 	}
 	content, err := next.content()
@@ -180,7 +184,7 @@ func (r *Part) kubeletSigner(ctx context.Context, t *tenant) error {
 
 func (t *tenant) signerStands() (record, bool) {
 	left := t.signerRecord()
-	return left.record, left.waits() || len(left.replaced) > 0
+	return left.record, left.stands()
 }
 
 func (r *Part) signerWaits(t *tenant) (reason, message string) {
