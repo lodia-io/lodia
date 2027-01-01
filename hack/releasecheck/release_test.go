@@ -32,7 +32,7 @@ const (
 	login          = "Log in to the registry"
 	pushImages     = "Push the images"
 	pushChart      = "Package and push the chart"
-	pull           = "Pull all four without credentials"
+	pull           = "Pull all five without credentials"
 	sign           = "Sign the images and the chart"
 	verifySigned   = "Verify the signatures as a user does"
 	nameArtifacts  = "Name the artifacts by their digests"
@@ -43,20 +43,23 @@ const (
 const (
 	imagesEnv = "LODIA_IMAGE=ghcr.io/lodia-io/lodia@sha256:" + digestA + "\n" +
 		"SIGNER_IMAGE=ghcr.io/lodia-io/lodia-signer@sha256:" + digestB + "\n" +
-		"EXEC_IMAGE=ghcr.io/lodia-io/lodia-exec@sha256:" + digestC + "\n"
-	chartEnv = "CHART_IMAGE=ghcr.io/lodia-io/charts/lodia@sha256:" + digestD + "\n"
+		"EXEC_IMAGE=ghcr.io/lodia-io/lodia-exec@sha256:" + digestC + "\n" +
+		"ETCD_HELPER_IMAGE=ghcr.io/lodia-io/lodia-etcd@sha256:" + digestD + "\n"
+	chartEnv = "CHART_IMAGE=ghcr.io/lodia-io/charts/lodia@sha256:" + digestE + "\n"
 
 	digestA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	digestB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	digestC = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 	digestD = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+	digestE = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 )
 
 var references = []string{
 	"ghcr.io/lodia-io/lodia@sha256:" + digestA,
 	"ghcr.io/lodia-io/lodia-signer@sha256:" + digestB,
 	"ghcr.io/lodia-io/lodia-exec@sha256:" + digestC,
-	"ghcr.io/lodia-io/charts/lodia@sha256:" + digestD,
+	"ghcr.io/lodia-io/lodia-etcd@sha256:" + digestD,
+	"ghcr.io/lodia-io/charts/lodia@sha256:" + digestE,
 }
 
 type step struct {
@@ -268,7 +271,7 @@ func TestTheReleaseWorkflowRunsItsStepsInOrder(t *testing.T) {
 	want := []string{
 		checkout, setupGo, cosign, setupHelm,
 		tagCheck, login, pushImages, pushChart, pull, sign, verifySigned,
-		nameArtifacts, attest, attest, attest, attest,
+		nameArtifacts, attest, attest, attest, attest, attest,
 		verifyAttested, publish,
 	}
 	if diff := cmp.Diff(want, order); diff != "" {
@@ -331,8 +334,8 @@ func TestTheReleaseWorkflowAttestsEachArtifactWithTheSettingsThatWorked(t *testi
 			t.Errorf("attestation %d, its environment (-want +got):\n%s", attested, diff)
 		}
 	}
-	if attested != 4 {
-		t.Errorf("the release attests %d artifacts, want the three images and the chart", attested)
+	if attested != 5 {
+		t.Errorf("the release attests %d artifacts, want the four images and the chart", attested)
 	}
 }
 

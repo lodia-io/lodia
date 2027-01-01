@@ -240,6 +240,7 @@ type Inputs struct {
 	OperatorImage       string
 	SignerImage         string
 	ExecImage           string
+	EtcdHelperImage     string
 	EtcdDruidVersion    string
 	EtcdDruidNamespace  string
 	EtcdDruidDeployment string

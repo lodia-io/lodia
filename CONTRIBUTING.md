@@ -16,7 +16,7 @@ It runs the page of the newest release, and with `GETTING_STARTED_PAGE=tree` the
 | command | does |
 |---|---|
 | `make generate` | deepcopy functions, CRDs and `docs/reference/api.md` from `api/`, the chart's copies of the CRDs and of the admission policies in `api/policies/`, and the ClusterRole of each package under `internal/controller` from its RBAC markers; commit the result |
-| `make verify` | the check that says a change is done: generated files current, the patch that the e2e suite builds its second operator from still applying (`test/e2e/testdata/build-b.patch`), the modules tidy, the chart linted and rendered, the release's images built for two platforms with no push, `lodia-signer` and `lodia-exec` with the same digest under another version and where git finds no commit, and its chart packaged with their digests and rendered, lint, kube-api-linter on `api/`, the metrics' golden and the alert rules checked by promtool, the rules' promtool tests, the dashboards linted by dashboard-linter, the metric names they and the rules read checked against what Lodia serves, unit and envtest tests, and the etcd keys a restore's cleanup deletes against each minor Lodia runs (`make restore-keys`); it does not validate `.github/renovate.json5`, which CI's `verify` job does with `npx --yes --package renovate@44.257.9 -- renovate-config-validator --strict`, so run that when the file changes |
+| `make verify` | the check that says a change is done: generated files current, the patch that the e2e suite builds its second operator from still applying (`test/e2e/testdata/build-b.patch`), the modules tidy, the chart linted and rendered, the release's images built for two platforms with no push, `lodia-signer`, `lodia-exec` and `lodia-etcd` with the same digest under another version and where git finds no commit, and its chart packaged with their digests and rendered, lint, kube-api-linter on `api/`, the metrics' golden and the alert rules checked by promtool, the rules' promtool tests, the dashboards linted by dashboard-linter, the metric names they and the rules read checked against what Lodia serves, unit and envtest tests, and the etcd keys a restore's cleanup deletes against each minor Lodia runs (`make restore-keys`); it does not validate `.github/renovate.json5`, which CI's `verify` job does with `npx --yes --package renovate@44.257.9 -- renovate-config-validator --strict`, so run that when the file changes |
 | `make e2e` | the end-to-end suite on a kind cluster of its own ([`test/e2e/README.md`](test/e2e/README.md)) |
 | `make conformance` | the Kubernetes conformance suite against a tenant with two nodes, on a kind cluster of its own ([`test/e2e/README.md`](test/e2e/README.md#run-one-yourself)) |
 
@@ -41,12 +41,13 @@ To run a commit that is not on `main`, where [each is published](docs/install/RE
 
 ```sh
 VERSION="$(git describe --tags --match 'v[0-9]*' --always --dirty)" KO_DOCKER_REPO=<registry> go run github.com/google/ko@v0.19.1 build \
-  --base-import-paths --platform=linux/amd64,linux/arm64 ./cmd/lodia ./cmd/lodia-signer ./cmd/lodia-exec
+  --base-import-paths --platform=linux/amd64,linux/arm64 ./cmd/lodia ./cmd/lodia-signer ./cmd/lodia-exec ./cmd/lodia-etcd
 helm dependency build charts/lodia
 helm install lodia charts/lodia -n lodia-system --create-namespace \
   --set image.repository=<registry>/lodia,image.digest=sha256:… \
   --set signerImage.repository=<registry>/lodia-signer,signerImage.digest=sha256:… \
-  --set execImage.repository=<registry>/lodia-exec,execImage.digest=sha256:…
+  --set execImage.repository=<registry>/lodia-exec,execImage.digest=sha256:… \
+  --set etcdHelperImage.repository=<registry>/lodia-etcd,etcdHelperImage.digest=sha256:…
 ```
 
 ## Docs
@@ -81,7 +82,7 @@ When that job fails for a cause outside the commit, re-run it: a release needs t
 A release is two signed annotated tags at one commit, `v<version>` and `api/v<version>`, which the maintainer cuts; `release.yml` runs on `v<version>` and publishes the images and the chart ([releases-and-support](docs/decisions/releases-and-support.md)).
 `make release-check` reads GitHub with `GITHUB_TOKEN`, else with the signed-in GitHub CLI's.
 
-The four packages `lodia`, `lodia-signer`, `lodia-exec` and `charts/lodia` take the repository's visibility, public, when a run's push creates them ([GitHub's docs](https://github.com/github/docs/blob/d7487f5debb5a5a2a6e65e6f9fa539266f5f8db6/content/packages/managing-github-packages-using-github-actions-workflows/publishing-and-installing-a-package-with-github-actions.md?plain=1#L60-L62)).
+The five packages `lodia`, `lodia-signer`, `lodia-exec`, `lodia-etcd` and `charts/lodia` take the repository's visibility, public, when a run's push creates them ([GitHub's docs](https://github.com/github/docs/blob/d7487f5debb5a5a2a6e65e6f9fa539266f5f8db6/content/packages/managing-github-packages-using-github-actions-workflows/publishing-and-installing-a-package-with-github-actions.md?plain=1#L60-L62)).
 A run that finds any of them private stops at the anonymous pull: make it public in its package settings (Danger Zone, Change visibility), then re-run the job on the same tag.
 The chart is reproducible, so the re-run pushes the chart digest the first run pushed.
 
@@ -94,5 +95,5 @@ The chart is reproducible, so the re-run pushes the chart digest the first run p
 - Any other failure: fix it on `main` and cut the next pre-release the same way, `v0.1.0-alpha.2` after `v0.1.0-alpha.1`.
   The failed tags stay, because the tag ruleset `release-tags` blocks moving and deleting them.
   Delete the failed run's versions of `charts/lodia` and `lodia` by hand, with a classic token that has `read:packages` and `delete:packages` ([the endpoint](https://github.com/github/rest-api-description/blob/c9c95fe34ced05fe076001f5c55704742bc8e7f8/descriptions/api.github.com/api.github.com.2022-11-28.yaml#L41855-L41859)), so that no unsigned, unreleased chart stays installable.
-  Leave those of `lodia-signer` and `lodia-exec`: another release or a build of `main` may run the same digest.
+  Leave those of `lodia-signer`, `lodia-exec` and `lodia-etcd`: another release or a build of `main` may run the same digest.
   Never delete a package whole: it holds the other releases and the builds of `main`.

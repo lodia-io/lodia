@@ -4,10 +4,10 @@ description: "Verify the signatures and the build provenance of Lodia's Helm cha
 
 # Verify a release
 
-The chart and the three images of a release are signed, and each carries a record of the workflow that built it.
+The chart and the four images of a release are signed, and each carries a record of the workflow that built it.
 You need [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 or newer and the [GitHub CLI](https://cli.github.com/) 2.102 or newer, signed in.
 
-The [release notes](https://github.com/lodia-io/lodia/releases) list the four references by digest.
+The [release notes](https://github.com/lodia-io/lodia/releases) list the five references by digest.
 Check each of them:
 
 ```sh
@@ -25,7 +25,7 @@ gh attestation verify "oci://$REF" -R lodia-io/lodia \
 
 The first command proves that Lodia's release workflow signed the image, the second that it was built from that tag.
 
-The other three are `lodia-signer`, `lodia-exec` and `charts/lodia`.
+The other four are `lodia-signer`, `lodia-exec`, `lodia-etcd` and `charts/lodia`.
 Write `@<digest>` after the chart's address when you install or upgrade: `--version` alone takes what its tag names today.
 The chart names its images by digest, so they are the ones that you checked.
 

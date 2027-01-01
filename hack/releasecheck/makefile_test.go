@@ -158,11 +158,12 @@ func TestTheMakefileVerifiesTheImagesAndTheChartOfTheRelease(t *testing.T) {
 		signer   = "--certificate-identity https://github.com/lodia-io/lodia/.github/workflows/release.yml@refs/tags/" + releaseTag + " --certificate-oidc-issuer https://token.actions.githubusercontent.com"
 		attested = "-R lodia-io/lodia --signer-workflow lodia-io/lodia/.github/workflows/release.yml --source-ref refs/tags/" + releaseTag
 	)
-	images, chart := references[:3], references[3]
+	images, chart := references[:4], references[4]
 	platforms := map[string][2]string{
 		"lodia":        {"sha256:" + strings.Repeat("1", 64), "sha256:" + strings.Repeat("2", 64)},
 		"lodia-signer": {"sha256:" + strings.Repeat("3", 64), "sha256:" + strings.Repeat("4", 64)},
 		"lodia-exec":   {"sha256:" + strings.Repeat("5", 64), "sha256:" + strings.Repeat("6", 64)},
+		"lodia-etcd":   {"sha256:" + strings.Repeat("7", 64), "sha256:" + strings.Repeat("8", 64)},
 	}
 	box := newToolbox(t, map[string]string{"cosign": recorder, "gh": recorder, "crane": recorder})
 	indexes := filepath.Join(box.dir, "indexes")
