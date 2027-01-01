@@ -14,7 +14,7 @@ Decided 2026-12-28.
 
 What each CA adds is when the last write may come:
 
-- **The cluster CA:** every server shows a certificate of the new one, and [no node is asked](the-cluster-ca-waits-for-no-node.md).
+- **The cluster CA:** the servers show the new one's certificates, the tenant has it, and [no node is asked](the-cluster-ca-waits-for-no-node.md).
 - **The client CA:** the controller manager signs with a kubelet signer of the new CA, and Lodia and the components show certificates of it.
   With `kubeletCertificates: Revoke` the grace has to be over, too.
 - **The internal CAs:** [what Lodia runs](the-internal-cas-go-together.md) shows certificates of the new ones.

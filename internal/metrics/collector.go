@@ -81,7 +81,7 @@ var (
 		"status.kubernetes.upgrade.startTime, labelled with its step: when the version change in progress started.",
 		"step")
 	certificatesExpiration = perControlPlane("lodia_controlplane_certificates_expiration_timestamp_seconds",
-		"status.certificatesNotAfter: the earliest expiry among the certificates that Lodia keeps in Secrets for the ControlPlane, its CAs among them. It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the link behind a certificate, a kubelet signer that does not sign yet, and a previous etcd generation.")
+		"status.certificatesNotAfter: the earliest expiry among the certificates that Lodia keeps in Secrets for the ControlPlane, its CAs among them. It counts each Secret's own certificate, an older one of etcd's until every member runs the newest, and leaves out the replaced certificates in the CA bundles, the link behind a certificate, and a kubelet signer that does not sign yet.")
 	endOfSupport = perControlPlane("lodia_controlplane_kubernetes_end_of_support_timestamp_seconds",
 		"The end-of-support date, at 00:00 UTC, that the version table gives the minor of status.kubernetes.version; absent while the version is absent and for a minor outside the table.")
 	nodesSilent = perControlPlane("lodia_controlplane_nodes_silent",

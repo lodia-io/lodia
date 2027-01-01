@@ -22,6 +22,7 @@ import (
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/pki"
+	"go.lodia.io/lodia/internal/volumewatch"
 )
 
 const (
@@ -107,7 +108,7 @@ func TestAGatewayControlPlaneGetsTheTunnelsSecrets(t *testing.T) {
 		keys []string
 	}{
 		{"dev-cakey-tunnel", corev1.SecretTypeTLS, pair},
-		{"dev-tunnel-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey}},
+		{"dev-tunnel-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey, volumewatch.TimeFile}},
 		{"dev-tunnel-serving", corev1.SecretTypeTLS, pair},
 		{"dev-tunnel-client", corev1.SecretTypeTLS, pair},
 	} {

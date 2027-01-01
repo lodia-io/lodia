@@ -34,13 +34,6 @@ const ClientCAKeySecret lodiav1alpha1.Secret = "cakey-client"
 // They stand behind each certificate that it signs, so that whoever trusts only one of those accepts it.
 const LinksKey = "links.crt"
 
-// The RestartTimeAnnotation of <cp>-etcd-ca, for lodia-exec wait-etcd: RestartTimeKey holds it beside the CAs, and EtcdCATimeEnv has the one that a pod asks for.
-// kube-apiserver reads the file once, and a kubelet can start it on an older copy.
-const (
-	RestartTimeKey = "restart-time"
-	EtcdCATimeEnv  = "ETCD_CA_TIME"
-)
-
 // Builder is the name of the controller that builds a control plane, and BuilderFieldManager the field manager of all its writes.
 const (
 	Builder             = "controlplane"
@@ -137,7 +130,7 @@ func RestartTime(annotations map[string]string) time.Time {
 // Refusals are the reasons by which a condition, whatever its status, says that something is refused.
 // On one of them the builder stops a change
 // (docs/decisions/conditions-report-availability.md),
-// and a held writer tries the grant's writes
+// and a held writer, or a builder that waits, tries its next writes
 // (docs/decisions/held-writes-by-dry-run.md).
 func Refusals() []string {
 	return []string{

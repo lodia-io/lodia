@@ -24,8 +24,6 @@ const (
 	clusterGrace int64 = 30 * 24 * 60 * 60
 	// joinWithin is how long after its look at cluster-info a node may still be joining.
 	joinWithin = 15 * time.Minute
-	// rootCAWithin is how long after its start the controller manager may take to publish kube-root-ca.crt.
-	rootCAWithin = 2 * time.Minute
 )
 
 type clusterFacts struct {
@@ -64,7 +62,7 @@ func (rec record) clusterStep(told set, w *wish, f clusterFacts, now time.Time, 
 	}
 	written := told.same(rec.trusted())
 	switch signs := rec.clusterSigns(told, now); {
-	case written && signs && f.shown:
+	case written && signs && f.shown && f.taken:
 		rec.authority = rec.drop()
 	case written && f.taken && !signs && rec.since.IsZero():
 		rec.grace, rec.since = shorter(rec.grace, new(clusterGrace)), now.Add(joinWithin).UTC().Truncate(time.Second)
@@ -268,7 +266,7 @@ func (t *tenant) clusterWaits(left record) rotationStatus {
 		status.graceEnd = &metav1.Time{Time: left.graceEnd()}
 	}
 	told := t.clusterTold()
-	waits := len(left.replaced) > 0 && !left.clusterSigns(told, t.now)
+	waits, shown := len(left.replaced) > 0 && !left.clusterSigns(told, t.now), t.clusterShown(left.own.Cert)
 	switch {
 	case waits && left.since.IsZero():
 		status.ready.Reason = lodiav1alpha1.ReasonPreparing
@@ -279,12 +277,15 @@ func (t *tenant) clusterWaits(left record) rotationStatus {
 	case waits:
 		status.ready.Reason = lodiav1alpha1.ReasonPrepared
 		status.ready.Message = "set spec.health.holdControllerManager to false, then replace every node that joined before " + rfc3339(left.since) + ", and every kubeconfig from before it: " + t.clusterCut(left) + ", see " + lostClusterCA
-	case len(left.replaced) > 0:
+	case len(left.replaced) > 0 && !come(shown, t.now):
 		status.ready.Message = "the old cluster CA leaves " + name + " once every server of the control plane shows a certificate of the new one"
-		if shown := t.clusterShown(left.own.Cert); !shown.IsZero() {
+		if !shown.IsZero() {
 			status.ready.Message += ", at " + rfc3339(shown)
 		}
-	case !told.same(left.trusted()):
+		status.ready.Message += ", and the tenant has it"
+	case len(left.replaced) > 0 && !t.clusterTaken():
+		status.ready.Message = "the old cluster CA leaves " + name + " once the tenant has the new one" + t.clusterBehind()
+	case len(left.replaced) > 0, !told.same(left.trusted()):
 		status.ready.Message = "the old cluster CA leaves " + name + " next"
 	case !t.clusterTaken():
 		status.ready.Message = "the old cluster CA has left " + name + ", and the rotation ends once the tenant has that" + t.clusterBehind()
@@ -324,17 +325,14 @@ func (t *tenant) clusterCut(left record) string {
 
 // clusterBehind says what may keep the tenant from the bundle: cluster-info, which Tenant writes, or kube-root-ca.crt, which the controller manager does.
 func (t *tenant) clusterBehind() string {
-	bundle, manager := t.existing[t.secret(lodiav1alpha1.CABundleSecret)], t.components().ControllerManager
 	if meta.IsStatusConditionTrue(t.cp.Status.Conditions, lodiav1alpha1.ConditionControllerManagerHeld) {
 		return "; its kube-root-ca.crt waits for the controller manager, which is held: ControllerManagerHeld of ControlPlane " + t.cp.Name + " says why"
 	}
-	if restartedFor(manager, bundle) && !t.seen.RolledOut.IsZero() {
-		due := t.seen.RolledOut.Add(rootCAWithin)
-		if t.wakeAt(due); !t.now.Before(due) {
-			return "; if kube-root-ca.crt in the tenant's kube-system holds another bundle, Deployment " + t.cp.Name + "-" + lodiav1alpha1.ControllerManagerComponent + " has read an older one: delete its pods"
-		}
+	said := t.says()
+	if restartedFor(t.components().ControllerManager, t.existing[t.secret(lodiav1alpha1.CABundleSecret)]) {
+		said += ", or the log of Deployment " + t.cp.Name + "-" + lodiav1alpha1.ControllerManagerComponent + " names the webhook or the policy of the tenant that refuses kube-root-ca.crt in kube-system"
 	}
-	return t.says()
+	return said
 }
 
 func (t *tenant) clusterCost() string {

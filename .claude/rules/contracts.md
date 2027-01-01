@@ -15,6 +15,7 @@ paths:
 - Every reconcile is idempotent, an object that is kept as rendered is applied server-side, but for PKI's Secrets, and a status is patched (`statuswrite.Write`).
   What the builder and the rehearsal render for a tenant goes through `internal/objectwrite`: `Pass.Apply` leaves alone what another owner keeps, by the cached copy, and past one object that is refused, foreign or fails it writes every other but the Deployment that mounts it ([decision](../../docs/decisions/a-pass-starts-from-the-cache.md)).
   Of that Deployment, and of one whose own write is refused, it sends the `Repair` alone, unless a file that the stored one mounts is missing or another owner's.
+  `Pass.Repair` sends nothing but that, for a pass that waits for a lost key, and a refusal of it has a verdict of its own (`Object.Apart`).
   It sends nothing that would change nothing, so a caller asks `Result.Applied` whether an object stands as rendered, never whether a request went out.
   PKI's Secrets do not go through it, since a write that fails holds back those that rest on it, and each is a create or a patch locked on the version that the run has read (`applySecret`, `internal/controller/pki/secrets.go`, [decision](../../docs/decisions/lost-keys-are-put-back.md)).
   Of `managedFields` the cache holds only digests of what Lodia applied: who needs another manager's reads live.

@@ -86,6 +86,37 @@ func TestACASignsOnceEverybodyAcceptsWhatItSigns(t *testing.T) {
 	}
 }
 
+func TestACertificateStaysUntilTheNewOneIsAcceptedByWhoeverTrustsAnyCABefore(t *testing.T) {
+	cas, records := rotatedCAs(t, 1)
+	now := time.Now()
+	oldest, err := certs.NewCA("client-ca@oldest", now.Add(-2*time.Hour), 30*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	linked := record{authority: records[1]}
+	behind := linked.counted(set{oldest.Cert}, false)
+	for _, c := range []struct {
+		name  string
+		rec   record
+		ca    *certs.Certificate
+		told  set
+		taken bool
+		want  bool
+	}{
+		{"a link leads to the only one before", linked, cas[0], linked.replaced, false, false},
+		{"no link leads to the one that the others trust", behind, oldest, set{oldest.Cert}, false, true},
+		{"the others trust all of them", behind, oldest, behind.trusted(), true, false},
+	} {
+		stored, err := c.ca.Issue(certs.Profile{CommonName: "lodia:operator", Usages: clientAuth}, now, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := c.rec.stays(stored, c.told, c.taken, now); got != c.want {
+			t.Errorf("%s: the stored certificate stays: %t, want %t", c.name, got, c.want)
+		}
+	}
+}
+
 func TestTheGraceOfARevokeBeginsWithTheNewSigner(t *testing.T) {
 	_, records := rotatedCAs(t, 1)
 	now := time.Now().UTC().Truncate(time.Second)

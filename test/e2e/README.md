@@ -32,7 +32,7 @@ The minutes are the whole job's.
 | `e2e-maintenance` | `nightly-upgrade`, 11 | `TestFleetLimitInQueueOrder` | With a fleet limit of one, a release reaches four tenants one by one, in their order. |
 | `e2e-restore` | `nightly-full-etcd`, 15 | `TestAFullEtcdTakesWritesAgain` | `Ready` names a full etcd, and Lodia frees it after a deletion. |
 | `e2e-last-release` | `nightly-last-release`, 15 | `TestUpgradeFromTheLastRelease` | A highly available tenant of the last release moves to the tested one, stays `Ready` and loses no request. |
-| `e2e-rotation` | `nightly-rotation`, 105 | `TestCARotations` | Rotating each key and each CA but the tunnel's keeps nodes `Ready` and, internal ones aside, a pod's requests. What the old ones signed is refused, [the runbook's](../../docs/runbooks/ca-key.md#when-the-operator-is-down) kubeconfig too. Only rejoined nodes outlive a `Revoke`. |
+| `e2e-rotation` | `nightly-rotation`, 105 | `TestCARotations` | Rotating any key or CA but the tunnel's keeps nodes `Ready`, joins and, internal ones aside, requests. What the old ones signed or opened ends, [the runbook's](../../docs/runbooks/ca-key.md#when-the-operator-is-down) kubeconfig too. Only rejoined nodes outlive a `Revoke`. |
 
 A step's name says what it proves: `grep 'Assess(' test/e2e/gate_test.go` lists the first test's.
 

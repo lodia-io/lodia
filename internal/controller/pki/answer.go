@@ -47,6 +47,8 @@ type Answer struct {
 	ClusterCAIssued time.Time
 	// RestartTimes are of the Secrets for which a component restarts, as far as they are there, and zero for one without a time.
 	RestartTimes map[lodiav1alpha1.Secret]time.Time
+	// Unusable are the names of the Secrets that no pod can start on.
+	Unusable []string
 	// ServiceAccountKeys are the public ones, and KeysUnloaded says why there are none.
 	// It is empty, too, while no Secret holds any.
 	ServiceAccountKeys []sakeys.Key
@@ -77,9 +79,9 @@ type Seen struct {
 	// Etcd is what its engine says of its members.
 	Etcd    contract.EtcdMembers
 	Issuers Issuers
-	// TemplateTime is the newest contract.RestartTime of its Deployments, and RolledOut when its controller manager's last rolled out.
-	// They date a write and a message, so a change of one brings no run.
-	TemplateTime, RolledOut time.Time
+	// TemplateTime is the newest contract.RestartTime of its Deployments.
+	// It dates a write, so a change of it brings no run.
+	TemplateTime time.Time
 }
 
 // Memory is what the runs over one ControlPlane leave the next pass.
@@ -219,7 +221,28 @@ func (t *tenant) answer(certificates metav1.Condition) *Answer {
 			out.RestartTimes[s] = contract.RestartTime(stored.Annotations)
 		}
 	}
+	out.Unusable = t.unusable()
 	out.ServiceAccountKeys, out.KeysUnloaded = t.serviceAccountKeys()
+	return out
+}
+
+// unusable has a Secret that is missing, and one that is there and has nothing that serves (signers.content).
+func (t *tenant) unusable() []string {
+	out := slices.Clone(t.unreadable)
+	for _, suffix := range names(t.cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{})) {
+		s := t.existing[t.name(suffix)]
+		if s == nil {
+			out = append(out, t.name(suffix))
+		} else if certificate, holds := s.Data[lodiav1alpha1.TLSCertKey]; holds && len(certificate) == 0 {
+			out = append(out, s.Name)
+		}
+	}
+	if t.lackedKey != "" {
+		out = append(out, t.secret(lodiav1alpha1.EncryptionConfigSecret))
+	}
+	if t.etcdPairAwaited {
+		out = append(out, t.secret(lodiav1alpha1.APIServerEtcdClientSecret))
+	}
 	return out
 }
 
