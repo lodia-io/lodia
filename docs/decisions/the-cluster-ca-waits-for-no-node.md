@@ -24,7 +24,7 @@ So Lodia never asks a node which CA it trusts.
 
 The tenant has a CA once it is in the `kube-root-ca.crt` of `kube-system`, as pods read it, and then in `cluster-info`, which `kubeadm join` reads.
 Tenant then puts the bundle's time into `status.addons.clusterCATime`.
-While a release waits, `cluster-info` gets the new CA alone.
+While a release waits, `cluster-info` gets the new CA alone, and an edit is undone.
 
 ## Why
 
@@ -39,7 +39,7 @@ While a release waits, `cluster-info` gets the new CA alone.
 - `kubeadm join` refuses a `cluster-info` with no CA whose hash it was given ([token.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/cmd/kubeadm/app/discovery/token/token.go#L190-L209)).
   The hashes are of the bundle, so the two always share a CA.
 - A client checks a certificate only as it connects.
-  Without the restart at the end of the grace, a node that was missed would be cut off on some later day.
+  Without the restart after the grace, a node that was missed would be cut off one day.
 - client-go reads a changed CA file again only from 1.36 ([known_features.go](https://github.com/kubernetes/client-go/blob/v0.36.0/features/known_features.go#L115)), and so does the scheduler.
 
 ## Rejected
