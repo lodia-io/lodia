@@ -84,9 +84,10 @@ type Helper struct {
 	seen             seen
 	// last is the ID of the last word, also once it is taken off.
 	last string
-	// silent counts the looks since the last answer, and disowned says that it gave the data here to another member.
-	silent   int
-	disowned bool
+	// silent counts the looks since the last answer, and said is what that answer makes of the volume, whatever word lies there.
+	// It is empty before the first answer, beside the listed member's own data, and beside a broken log.
+	silent int
+	said   etcdpage.Page
 
 	mu   sync.Mutex
 	page etcdpage.Page

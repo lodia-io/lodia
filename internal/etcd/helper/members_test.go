@@ -446,13 +446,83 @@ func TestSilenceTakesBackNothingThatTheClusterSaid(t *testing.T) {
 	never.Stop()
 	says("silence after a word that did not hold", etcdpage.StateFailed, "join-0000000000000009")
 	m.say(join("0000000000000008"))
-	says("silence and the next word", "", "join-0000000000000008")
+	says("silence and the next word", etcdpage.StateNotListed, "join-0000000000000008")
+	m.say(join("0000000000000007"))
+	says("silence and the word of the data that lies there", etcdpage.StateNotListed, "join-0000000000000007")
 	m.say("")
+	says("silence after the word was taken off", etcdpage.StateNotListed, "join-0000000000000007")
 	m.unchanged(before)
 
 	all.answer(t, 1, lists(inLog, all.listed(0, mine, "cp-etcd-0", false)))
 	if h.look(soon(t)) == nil {
 		t.Errorf("the page says %+v, want etcd to start on data that is the listed member's", h.current())
+	}
+}
+
+func TestAWordThatIsTakenOffInSilenceIsNoReasonAnyMore(t *testing.T) {
+	t.Parallel()
+	for name, word := range map[string]string{
+		"a word to join": join("0000000000000009"), "no JSON": "{", "a kind that nobody knows": `{"id":"w","from":"elsewhere"}`, "a word for a new cluster": empty(wordA, false),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			all := newTenant(t, "127.0.0.1")
+			m := all.member(t, 0, sleeps, "")
+			m.log(oneEntry)
+			h := m.helper()
+			never := all.answer(t, 1, lists(inLog, all.listed(0, another, "", true)))
+			h.look(soon(t))
+			m.say(word)
+			h.look(soon(t))
+			if page := h.current(); page.State != etcdpage.StateFailed {
+				t.Fatalf("the page says %+v, want Failed", page)
+			}
+			never.Stop()
+			m.say("")
+			h.look(soon(t))
+			if page := h.current(); page.State != etcdpage.StateNotListed || page.Failed != "" {
+				t.Errorf("once the word is taken off the page says %+v, want NotListed, as the last answer said", page)
+			}
+		})
+	}
+}
+
+func TestThePageKeepsItsStateWhenAPortBeginsToAccept(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name         string
+		answered     bool
+		before, then string
+		state, kept  etcdpage.State
+	}{
+		{"no data", false, "", "", etcdpage.StateNoData, etcdpage.StateNoData},
+		{"a word that is tried", false, empty(wordA, false), empty(wordA, false), etcdpage.StateTried, etcdpage.StateTried},
+		{"another word than the one that was tried", false, empty(wordA, false), empty(wordB, false), etcdpage.StateTried, ""},
+		{"another word than the one that failed", true, join("0000000000000009"), join("0000000000000008"), etcdpage.StateFailed, etcdpage.StateNotListed},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			all := newTenant(t, "127.0.0.1")
+			m := all.member(t, 0, sleeps, "")
+			h := m.helper()
+			m.say(c.before)
+			if c.answered {
+				never := all.answer(t, 1, lists(inLog, all.listed(0, another, "", true)))
+				h.look(soon(t))
+				never.Stop()
+			} else {
+				h.look(soon(t))
+			}
+			if page := h.current(); page.State != c.state {
+				t.Fatalf("the page says %+v, want %s", page, c.state)
+			}
+			all.answer(t, 1, refuses)
+			m.say(c.then)
+			h.look(soon(t))
+			if page := h.current(); page.State != c.kept || page.Failed != "" || (page.Tried != nil) != (c.kept == etcdpage.StateTried) {
+				t.Errorf("beside a port that accepts the page says %+v, want %q", page, c.kept)
+			}
+		})
 	}
 }
 
@@ -476,8 +546,9 @@ func TestAnAnswerBeginsTheCountOfSilentLooksAnew(t *testing.T) {
 	all.answer(t, 1, func(ctx context.Context) (*etcdserverpb.MemberListResponse, error) { return looks[at.Load()].with(ctx) })
 	for i, look := range looks {
 		at.Store(int32(i))
-		if h.look(soon(t)); h.current().State != look.state {
-			t.Errorf("at the look %d the page says %+v, want %q", i+1, h.current(), look.state)
+		h.look(soon(t))
+		if page := h.current(); page.State != look.state || (page.Failed != "") != (look.state == etcdpage.StateDataLost) {
+			t.Errorf("at the look %d the page says %+v, want %q", i+1, page, look.state)
 		}
 	}
 }

@@ -141,14 +141,19 @@ func (h *Helper) look(ctx context.Context) *launch {
 		} else if h.seen.id != "" {
 			page.Waits = "another word, since this one has been obeyed and its cluster's data is not here"
 		}
-	case none && !joins && !h.disowned:
+	case none && !joins && h.said.State == "":
 		return &launch{flags: []string{existing}, words: v.words, data: v.data}
 	default:
 		page.Waits = "an answer of the other members"
-		// Silence takes back nothing that an answer has said.
+		// Silence takes back nothing that an answer has said of the volume, and a word fails only as long as it lies there.
 		last := h.current()
-		if last.State == etcdpage.StateFailed && last.Word == page.Word || slices.Contains([]etcdpage.State{etcdpage.StateNoData, etcdpage.StateNotListed, etcdpage.StateDataLost}, last.State) {
+		switch {
+		case last.State == etcdpage.StateFailed && holds && last.Word == page.Word:
 			page.State, page.Failed = last.State, last.Failed
+		case h.said.State != "":
+			page.State, page.Failed = h.said.State, h.said.Failed
+		case last.State == etcdpage.StateNoData, last.State == etcdpage.StateTried && last.Word == page.Word:
+			page.State, page.Tried = last.State, last.Tried
 		}
 	}
 	h.say(page)
@@ -191,7 +196,20 @@ func (h *Helper) listed(list *clientv3.MemberListResponse, v volume, page etcdpa
 	id := etcdpage.ID(me.GetID())
 	named := joins && me != nil && h.seen.word.Source == id.String()
 	neverRan := me.GetIsLearner() && me.GetName() == ""
-	h.disowned = v.data != nil && *v.data != identity{member: id, cluster: cluster}
+	ours := v.data != nil && *v.data == identity{member: id, cluster: cluster}
+	h.said = etcdpage.Page{}
+	switch {
+	case ours || v.broken:
+	case me == nil:
+		h.said = etcdpage.Page{State: etcdpage.StateNotListed, Waits: fmt.Sprintf("the cluster %s to list a member at %s", cluster, h.peer)}
+	case neverRan:
+		h.said = etcdpage.Page{State: etcdpage.StateNotListed, Waits: fmt.Sprintf("a word to join the cluster %s as the learner %s", cluster, id)}
+	default:
+		h.said = etcdpage.Page{
+			State: etcdpage.StateDataLost, Waits: "a place in the cluster under another ID",
+			Failed: fmt.Sprintf("the member %s of the cluster %s has run, and its data is not here", id, cluster),
+		}
+	}
 	switch {
 	case named && neverRan:
 		if err := errors.Join(h.remove(h.data+aside), h.remove(h.data)); err != nil {
@@ -204,26 +222,19 @@ func (h *Helper) listed(list *clientv3.MemberListResponse, v volume, page etcdpa
 		page.State, page.Waits = etcdpage.StateFailed, otherWord
 		page.Failed = fmt.Sprintf("the cluster %s lists no member %s at %s", cluster, h.seen.word.Source, h.peer)
 		if named {
-			page.Failed = fmt.Sprintf("the member %s of the cluster %s has run, and its data is not here", id, cluster)
+			page.Failed = h.said.Failed
 		}
-	case v.data != nil && !h.disowned:
+	case ours:
 		return &launch{flags: []string{existing}, words: v.words, data: v.data}
-	case neverRan:
-		page.State, page.Waits = etcdpage.StateNotListed, fmt.Sprintf("a word to join the cluster %s as the learner %s", cluster, id)
 	default:
-		if v.data != nil {
+		if v.data != nil && !neverRan {
 			if err := h.setAside(); err != nil {
 				page.State, page.Failed, page.Waits = etcdpage.StateFailed, err.Error(), writable
 				break
 			}
 			page.Cluster = nil
 		}
-		if me == nil {
-			page.State, page.Waits = etcdpage.StateNotListed, fmt.Sprintf("the cluster %s to list a member at %s", cluster, h.peer)
-			break
-		}
-		page.State, page.Waits = etcdpage.StateDataLost, "a place in the cluster under another ID"
-		page.Failed = fmt.Sprintf("the member %s of the cluster %s has run, and its data is not here", id, cluster)
+		page.State, page.Failed, page.Waits = h.said.State, h.said.Failed, h.said.Waits
 	}
 	h.say(page)
 	return nil
