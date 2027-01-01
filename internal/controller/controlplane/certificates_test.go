@@ -365,43 +365,106 @@ func TestTheControllerManagerRestartsForNoClusterCAWhileItsSignerIsEmpty(t *test
 	}
 }
 
-func TestARestartBesideALostKeyThatAPolicyRefusesIsToldUntilItGoesThrough(t *testing.T) {
+func operatorWithoutGrace(t *testing.T, requests *testenv.Requests, cp *lodiav1alpha1.ControlPlane) *controlplane.Reconciler {
+	t.Helper()
+	b := operatorAt(requests.Writes(k8s), revisionA)
+	b.PKI.PolicyGrace = 0
+	buildertest.Decide(t, b, cp)
+	return b
+}
+
+func owesARestartBesideALostKey(t *testing.T) (*lodiav1alpha1.ControlPlane, *testenv.Requests, *controlplane.Reconciler) {
+	t.Helper()
 	enforceRotations(t)
+	cp, requests := ran(t), &testenv.Requests{}
+	b := operatorWithoutGrace(t, requests, cp)
+	mustPass(t, b, cp)
+	buildertest.DeleteSecret(t, k8s, cp, cp.Name+"-cakey-etcd")
+	rotate(t, cp, "cluster", lodiav1alpha1.RotationCredentialClusterCA)
+	return cp, requests, b
+}
+
+func mustBeRefused(t *testing.T, b *controlplane.Reconciler, cp *lodiav1alpha1.ControlPlane) {
+	t.Helper()
+	if _, err := pass(t.Context(), b, cp); !apistatus.Refused(err) {
+		t.Fatalf("a pass whose restart is refused returned %v", err)
+	}
+}
+
+var controllerManagerDenied = apierrors.NewForbidden(appsv1.Resource("deployments"), "dev-kube-controller-manager", errors.New("denied by a policy"))
+
+func TestARestartBesideALostKeyThatAPolicyRefusesIsToldUntilItGoesThrough(t *testing.T) {
 	for _, leader := range []string{"the same operator", "a new one"} {
 		t.Run(leader, func(t *testing.T) {
-			cp, requests := ran(t), testenv.Requests{}
-			started := func() *controlplane.Reconciler {
-				b := operatorAt(requests.Writes(k8s), revisionA)
-				b.PKI.PolicyGrace = 0
-				buildertest.Decide(t, b, cp)
-				return b
-			}
-			b := started()
-			mustPass(t, b, cp)
-			buildertest.DeleteSecret(t, k8s, cp, cp.Name+"-cakey-etcd")
-			rotate(t, cp, "cluster", lodiav1alpha1.RotationCredentialClusterCA)
+			cp, requests, b := owesARestartBesideALostKey(t)
 			requests.Answer = func(request string) error {
 				if request == "patch Deployment dev-kube-controller-manager" {
-					return apierrors.NewForbidden(appsv1.Resource("deployments"), "dev-kube-controller-manager", errors.New("denied by a policy"))
+					return controllerManagerDenied
 				}
 				return nil
 			}
-			if _, err := pass(t.Context(), b, cp); !apistatus.Refused(err) {
-				t.Fatalf("a pass whose restart is refused returned %v", err)
-			}
+			mustBeRefused(t, b, cp)
 			c := condition(t, cp, lodiav1alpha1.ConditionAPIServerReady)
 			if refused := `; the API server refuses the restart of Deployment dev-kube-controller-manager: deployments.apps "dev-kube-controller-manager" is forbidden: denied by a policy`; c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonRefused || !strings.HasSuffix(c.Message, refused) {
 				t.Errorf("while a policy refuses the restart APIServerReady is %s %s: %s, want it True and Refused, ending with %q", c.Status, c.Reason, c.Message, refused)
 			}
 			requests.Answer = nil
 			if leader == "a new one" {
-				b = started()
+				b = operatorWithoutGrace(t, requests, cp)
 			}
 			mustPass(t, b, cp)
 			if c := condition(t, cp, lodiav1alpha1.ConditionAPIServerReady); c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonReady {
 				t.Errorf("after the restart APIServerReady is %s %s: %s, want it True and Ready", c.Status, c.Reason, c.Message)
 			}
 		})
+	}
+}
+
+func TestARefusalBesideALostKeyThatIsOverGoesAlsoWhileNoAPIServerIsReady(t *testing.T) {
+	cp, requests, b := owesARestartBesideALostKey(t)
+	requests.Answer = func(request string) error {
+		if strings.HasSuffix(request, " Deployment dev-kube-controller-manager") {
+			return controllerManagerDenied
+		}
+		return nil
+	}
+	mustBeRefused(t, b, cp)
+	d := deployment(t, cp, lodiav1alpha1.APIServerComponent)
+	d.Status.ReadyReplicas, d.Status.AvailableReplicas = 0, 0
+	if err := k8s.Status().Update(t.Context(), d); err != nil {
+		t.Fatal(err)
+	}
+	mustBeRefused(t, b, cp)
+	const wouldBe = "; a dry run shows that the API server would refuse the next write of Deployment dev-kube-controller-manager: "
+	if c := condition(t, cp, lodiav1alpha1.ConditionAPIServerReady); c.Reason != lodiav1alpha1.ReasonUnavailable || !strings.Contains(c.Message, wouldBe) {
+		t.Fatalf("with no API server ready APIServerReady is %s %s: %s, want it Unavailable with %q", c.Status, c.Reason, c.Message, wouldBe)
+	}
+	requests.Answer = nil
+	mustPass(t, b, cp)
+	if c := condition(t, cp, lodiav1alpha1.ConditionAPIServerReady); c.Reason != lodiav1alpha1.ReasonUnavailable || strings.Contains(c.Message, "refuse") {
+		t.Errorf("once the policy has gone APIServerReady is %s %s: %s, want it Unavailable without a refusal", c.Status, c.Reason, c.Message)
+	}
+}
+
+func TestARestartBesideALostKeyIsNoReleaseThatAWebhookKeepsFromATrial(t *testing.T) {
+	cp, requests, b := owesARestartBesideALostKey(t)
+	refuses := true
+	requests.Answer = func(request string) error {
+		switch {
+		case refuses && request == "patch Deployment dev-kube-controller-manager":
+			return controllerManagerDenied
+		case strings.HasPrefix(request, "apply Deployment "):
+			return apierrors.NewBadRequest(`admission webhook "probe.lodia.io" does not support dry run`)
+		}
+		return nil
+	}
+	mustBeRefused(t, b, cp)
+	refuses = false
+	for range 2 {
+		mustPass(t, b, cp)
+	}
+	if c := condition(t, cp, lodiav1alpha1.ConditionAPIServerReady); c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonReady {
+		t.Errorf("after the restart APIServerReady is %s %s: %s, want it True and Ready", c.Status, c.Reason, c.Message)
 	}
 }
 

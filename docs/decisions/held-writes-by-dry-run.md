@@ -11,8 +11,9 @@ So they would not notice that a quota, a policy or a webhook no longer refuses a
 - A write that is refused is `Refused`, and the release waits until that has ended.
 - A webhook that takes no dry run gives no verdict.
   That is `RefusedBeforeHold`: the release still comes, in the window and in a slot, since only the real write can tell.
-- The builder does the same where it waits for something else, such as a lost key, but only over a refusal.
+- The builder does the same where it waits for something else, such as a lost key, but only over a refusal, under whatever reason the condition has by then.
   A new process so learns that a refusal is over, and the creation of a tenant costs no dry run.
+  A webhook that takes no dry run tells it nothing there, since no release waits.
 - No answer at all is no verdict: the refusal that was there stands.
   A new process of [the builder](one-controller-builds-a-control-plane.md) knows it from the condition alone, and keeps it there until the status turns.
 - The dry runs come after the last write of the pass.
@@ -46,7 +47,7 @@ So they would not notice that a quota, a policy or a webhook no longer refuses a
 - `internal/objectwrite/trial.go` — the dry runs of the builder, and what a condition says of them.
   `TestATrialIsOfWhatTheWritesOfThePassLeaveOpenAndEachPassMakesItAgain` holds which objects are tried.
 - `Tries` in it — when they are due.
-  `TestAPassTriesWhatItOnlyLookedAtWhileARefusalIsOnRecord` holds that for a pass that only waits.
+  `TestAPassTriesWhatItOnlyLookedAtWhileARefusalIsOnRecord` and `TestAPassTriesWhatARefusalStandsAgainstUnderAnyReason` hold that for a pass that only waits.
 - `hold` in `internal/controller/tenant/tenant.go` — both, for Tenant.
 - `internal/apistatus/dryrun.go` — a webhook's "no verdict".
 - `TestAHeldPassTriesTheGrantOnlyUnderARefusal` holds when a pass tries.
