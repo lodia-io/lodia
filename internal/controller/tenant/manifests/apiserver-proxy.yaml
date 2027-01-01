@@ -43,9 +43,6 @@ spec:
                 # Virtual Kubelet's nodes carry it (virtual-kubelet v1.14.1, node/nodeutil/controller.go).
                 - virtual-kubelet
       securityContext:
-{{- if .Tunnel }}
-        fsGroup: 65532
-{{- end }}
         seccompProfile:
           type: RuntimeDefault
       initContainers:
@@ -88,7 +85,7 @@ spec:
         - --listen={{ .ProxyListen }}
         - --upstream={{ .ProxyUpstream }}
 {{- if .Tunnel }}
-        - --cert-dir=/etc/lodia/client
+        - --tunnel
 {{- end }}
         - --ca=/etc/lodia/ca
         - --socket=/run/lodia/proxy.sock
@@ -125,23 +122,12 @@ spec:
             - --socket=/run/lodia/proxy.sock
           timeoutSeconds: 10
         volumeMounts:
-{{- if .Tunnel }}
-        - name: client
-          mountPath: /etc/lodia/client
-          readOnly: true
-{{- end }}
         - name: ca
           mountPath: /etc/lodia/ca
           readOnly: true
         - name: run
           mountPath: /run/lodia
       volumes:
-{{- if .Tunnel }}
-      - name: client
-        secret:
-          secretName: apiserver-proxy-client
-          defaultMode: 0440
-{{- end }}
       - name: ca
         configMap:
           name: kube-root-ca.crt

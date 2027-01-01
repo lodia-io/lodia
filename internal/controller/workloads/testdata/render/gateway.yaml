@@ -1021,12 +1021,11 @@ spec:
         - --listen=:6444
         - --hostname=tunnel.dev.example.test
         - --cert-dir=/etc/lodia/tunnel-serving
-        - --client-ca=/etc/lodia/tunnel-ca
         - --upstream=127.0.0.1:6443
         - --health-probe-bind-address=:8135
         env:
         - name: GOMEMLIMIT
-          value: "483183819"
+          value: "966367638"
         image: registry.example/lodia-exec:test
         livenessProbe:
           httpGet:
@@ -1040,7 +1039,7 @@ spec:
           protocol: TCP
         resources:
           limits:
-            memory: 512Mi
+            memory: 1Gi
           requests:
             cpu: 10m
             memory: 32Mi
@@ -1061,9 +1060,6 @@ spec:
         volumeMounts:
         - mountPath: /etc/lodia/tunnel-serving
           name: tunnel-serving
-          readOnly: true
-        - mountPath: /etc/lodia/tunnel-ca
-          name: tunnel-ca
           readOnly: true
       - args:
         - gate
@@ -1097,6 +1093,9 @@ spec:
         runAsUser: 65532
         seccompProfile:
           type: RuntimeDefault
+        sysctls:
+        - name: net.ipv4.tcp_wmem
+          value: 4096 16384 524288
       terminationGracePeriodSeconds: 90
       tolerations:
       - effect: NoExecute
@@ -1141,9 +1140,6 @@ spec:
       - name: serving
         secret:
           secretName: dev-apiserver-serving
-      - name: tunnel-ca
-        secret:
-          secretName: dev-tunnel-ca
       - name: tunnel-serving
         secret:
           secretName: dev-tunnel-serving

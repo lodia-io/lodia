@@ -25,7 +25,7 @@ func TestThePassReadsTheAccessSecretsThroughTheirCopiesAndNoneFromTheAPIServer(t
 	live, liveReads := readsOf(t)
 	r := &health.Reconciler{Client: k8s, Reader: live, Secrets: copies, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: 2 * time.Second, Clock: clock.RealClock{}}
 	reconcile(t, r, f.cp)
-	want := []string{lodiav1alpha1.CABundleSecret.Name(f.cp.Name), lodiav1alpha1.LodiaKubeconfigSecret.Name(f.cp.Name), lodiav1alpha1.TunnelClientSecret.Name(f.cp.Name)}
+	want := []string{lodiav1alpha1.CABundleSecret.Name(f.cp.Name), lodiav1alpha1.LodiaKubeconfigSecret.Name(f.cp.Name)}
 	if got := slices.Sorted(slices.Values(*copied)); !slices.Equal(got, want) {
 		t.Errorf("the pass read the Secrets %v through the copies, want %v", got, want)
 	}

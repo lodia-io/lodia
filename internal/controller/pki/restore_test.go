@@ -368,7 +368,7 @@ func TestABackupsKeysPutBackAreTaken(t *testing.T) {
 		t.Run(fmt.Sprintf("restored %t", restore), func(t *testing.T) {
 			ctx := t.Context()
 			r := newReconciler(time.Hour)
-			cp := lostCATenant(t, fmt.Sprintf("pki-backup-keys-back-%d", i), false, restore, r)
+			cp := lostCATenant(t, fmt.Sprintf("pki-backup-keys-back-%d", i), restore, r)
 			own := secretOf(t, cp, "dev-encryption-config")
 			b := &lodiav1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Name: "self-1", Namespace: cp.Namespace}, Spec: lodiav1alpha1.BackupSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: cp.Name}}}
 			if err := k8s.Create(ctx, b); err != nil {

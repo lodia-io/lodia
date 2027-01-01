@@ -8,6 +8,7 @@ package tunnel
 import (
 	"context"
 	"fmt"
+	"net"
 	"runtime"
 )
 
@@ -25,6 +26,8 @@ func (unsupportedKernel) DeleteAddress(HostAddress) error   { return errUnsuppor
 func (unsupportedKernel) Subscribe(context.Context) (<-chan struct{}, error) {
 	return nil, errUnsupported()
 }
+
+func drained(*net.TCPConn) bool { return true }
 
 func errUnsupported() error {
 	return fmt.Errorf("the kernel's addresses are not supported on %s", runtime.GOOS)

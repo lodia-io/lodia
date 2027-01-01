@@ -133,13 +133,12 @@ func (s *source[T]) read() ([][]byte, error) {
 	return raw, nil
 }
 
-func allLoaded(ctx context.Context, loaded ...<-chan struct{}) bool {
-	for _, l := range loaded {
-		select {
-		case <-l:
-		case <-ctx.Done():
-			return false
-		}
+// wait says whether the source has loaded before ctx is done.
+func (s *source[T]) wait(ctx context.Context) bool {
+	select {
+	case <-s.loaded:
+		return true
+	case <-ctx.Done():
+		return false
 	}
-	return true
 }

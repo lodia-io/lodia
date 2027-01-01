@@ -44,10 +44,9 @@ const (
 	frontProxyCA = "front-proxy"
 	etcdCA       = "etcd"
 	requestCA    = "kubeconfig-requests"
-	tunnelCA     = "tunnel"
 )
 
-// written are the Secrets of every ControlPlane beside its CA keys, but for the etcd generations and the tunnel's.
+// written are the Secrets of every ControlPlane beside its CA keys, but for the etcd generations and the tunnel's certificate.
 var written = []lodiav1alpha1.Secret{
 	lodiav1alpha1.CABundleSecret, lodiav1alpha1.ClientCASecret, lodiav1alpha1.FrontProxyCASecret, lodiav1alpha1.EtcdCASecret,
 	lodiav1alpha1.KubeletSignerSecret, lodiav1alpha1.APIServerServingSecret, lodiav1alpha1.APIServerKubeletClientSecret, lodiav1alpha1.APIServerEtcdClientSecret,
@@ -58,9 +57,9 @@ var written = []lodiav1alpha1.Secret{
 
 // timed are the Secrets that carry a time for which a component restarts
 // (docs/decisions/trust-ends-with-a-restart.md).
-// The bundles of the client CAs and of the tunnel's get a new one as reduces says, and those of the front proxy and etcd as restarts does.
+// The bundle of the client CAs gets a new one as reduces says, and those of the front proxy and etcd as restarts does.
 // The ServiceAccount keys get one as loses says, the API server's certificate where a CA without a link signs it, and each other with every change.
-var timed = []lodiav1alpha1.Secret{lodiav1alpha1.ClientCASecret, lodiav1alpha1.FrontProxyCASecret, lodiav1alpha1.EtcdCASecret, lodiav1alpha1.TunnelCASecret, lodiav1alpha1.CABundleSecret, lodiav1alpha1.APIServerServingSecret, lodiav1alpha1.KonnectivityServerSecret, lodiav1alpha1.ServiceAccountKeysSecret}
+var timed = []lodiav1alpha1.Secret{lodiav1alpha1.ClientCASecret, lodiav1alpha1.FrontProxyCASecret, lodiav1alpha1.EtcdCASecret, lodiav1alpha1.CABundleSecret, lodiav1alpha1.APIServerServingSecret, lodiav1alpha1.KonnectivityServerSecret, lodiav1alpha1.ServiceAccountKeysSecret}
 
 func names(gateway bool) []string {
 	names := []string{"cakey-cluster", string(contract.ClientCAKeySecret), "cakey-front-proxy", "cakey-etcd", "cakey-kubeconfig-requests"}
@@ -68,7 +67,7 @@ func names(gateway bool) []string {
 		names = append(names, string(s))
 	}
 	if gateway {
-		names = append(names, "cakey-"+tunnelCA, string(lodiav1alpha1.TunnelCASecret), string(lodiav1alpha1.TunnelServingSecret), string(lodiav1alpha1.TunnelClientSecret))
+		names = append(names, string(lodiav1alpha1.TunnelServingSecret))
 	}
 	return names
 }
@@ -169,7 +168,7 @@ func reserved(controlPlane, name string, gateway bool) (int, bool) {
 	return g, ok
 }
 
-// reserved counts the tunnel's in gateway mode alone, which never changes: elsewhere a foreign Secret under such a name is in nobody's way.
+// reserved counts the tunnel's certificate in gateway mode alone, which never changes: elsewhere a foreign Secret under such a name is in nobody's way.
 func (t *tenant) reserved(name string) (int, bool) {
 	return reserved(t.cp.Name, name, t.cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}))
 }
@@ -314,8 +313,8 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 	if err := r.clientCA(ctx, t); err != nil {
 		return err
 	}
-	wishes := r.internalStates(t).wishes(&t.internalQueue, t.cp)
-	for _, c := range r.internalCAs(t) {
+	wishes := t.internalStates().wishes(&t.internalQueue, t.cp)
+	for _, c := range internalCAs {
 		if err := r.internalCA(ctx, t, c, wishes[c.name]); err != nil {
 			return err
 		}
@@ -347,7 +346,7 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 		}
 	}
 
-	for _, c := range r.internalCAs(t) {
+	for _, c := range internalCAs {
 		if t.internal[c.name].own == nil {
 			continue
 		}

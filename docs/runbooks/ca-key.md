@@ -138,9 +138,9 @@ put prod-eu-ca-bundle.yaml
 
 Then [rotate the CA](../guides/rotate-cluster-ca.md#when-the-key-is-lost).
 
-### cakey-etcd, cakey-front-proxy and cakey-tunnel
+### cakey-etcd and cakey-front-proxy
 
-[Rotate them](../guides/rotate-internal-cas.md) with `credential: InternalCAs` and `ifLost: Replace`, which replaces all three.
+[Rotate them](../guides/rotate-internal-cas.md) with `credential: InternalCAs` and `ifLost: Replace`, which replaces both.
 No data is lost, and the nodes stay.
 
 If certificates of etcd are gone as well, its members may then [refuse each other](../operate/troubleshooting.md#etcds-members-refuse-each-other) until you delete them.

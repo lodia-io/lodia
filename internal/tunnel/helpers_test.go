@@ -37,7 +37,6 @@ var (
 		CommonName: tunnelHost, DNSNames: []string{tunnelHost}, IPAddresses: []net.IP{loopbackIP},
 		Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
-	clientProfile = certs.Profile{CommonName: "tunnel-client", Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
 )
 
 func newCA(t *testing.T, name string) *certs.Certificate {
@@ -61,11 +60,6 @@ func issue(t *testing.T, ca *certs.Certificate, p certs.Profile, issued time.Tim
 func serving(t *testing.T, ca *certs.Certificate) *certs.Certificate {
 	t.Helper()
 	return issue(t, ca, servingProfile, time.Now())
-}
-
-func client(t *testing.T, ca *certs.Certificate) *certs.Certificate {
-	t.Helper()
-	return issue(t, ca, clientProfile, time.Now())
 }
 
 func expired(t *testing.T, ca *certs.Certificate, p certs.Profile) *certs.Certificate {
@@ -417,7 +411,7 @@ func badCAVolumes(t *testing.T, ca *certs.Certificate) map[string]func(dir strin
 			writeVolume(t, dir, map[string][]byte{caCertFile: append(bytes.Clone(good[bytes.IndexByte(good, '\n')+1:]), good...)})
 		},
 		"a bundle with a key in it": func(dir string) {
-			writeVolume(t, dir, map[string][]byte{caCertFile: append(bytes.Clone(good), pairFiles(t, client(t, ca))[tlsKeyFile]...)})
+			writeVolume(t, dir, map[string][]byte{caCertFile: append(bytes.Clone(good), pairFiles(t, ca)[tlsKeyFile]...)})
 		},
 		"a half-written swap without its file": func(dir string) { writeVolume(t, dir, map[string][]byte{"other": good}) },
 		"a dangling ..data":                    func(dir string) { danglingData(t, dir) },

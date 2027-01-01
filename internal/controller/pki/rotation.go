@@ -345,7 +345,7 @@ const (
 	// Only one that has not restarted since its join, and whose token is still valid, may get a new one by itself.
 	cutOff = "every node that still has an old certificate is cut off until it joins again"
 	// internalCost is of an internal CA that is lost, alone or with what it has signed.
-	internalCost = ", which can interrupt etcd, the tunnel and extension API servers"
+	internalCost = ", which can interrupt etcd and extension API servers"
 	// While most nodes are cut off, Lodia holds the controller manager, which signs the certificates of those that join.
 	holdFirst = ": first set spec.health.holdControllerManager to false, then see " + joinAgain
 )

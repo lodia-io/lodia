@@ -600,7 +600,7 @@ func TestALostFileOfEncryptionKeysIsMadeAnewOnlyWhereThereIsNoEtcd(t *testing.T)
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := longLived()
-			cp := lostCATenant(t, fmt.Sprintf("encryption-lost-with-etcds-%d", i), false, c.restore, r)
+			cp := lostCATenant(t, fmt.Sprintf("encryption-lost-with-etcds-%d", i), c.restore, r)
 			if c.backupGone {
 				if err := k8s.DeleteAllOf(t.Context(), &lodiav1alpha1.Backup{}, client.InNamespace(cp.Namespace)); err != nil {
 					t.Fatal(err)

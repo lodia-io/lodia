@@ -19,7 +19,7 @@ uid=$(kubectl -n team-a get controlplane "$cluster" -o jsonpath='{.metadata.uid}
 kubectl -n team-a wait controlplane/"$cluster" --timeout=1m \
   --for=jsonpath='{.status.conditions[?(@.type=="CertificatesReady")].status}'=True &&
 mkdir -p "$uid" &&
-for s in cakey-cluster cakey-client cakey-front-proxy cakey-etcd cakey-tunnel \
+for s in cakey-cluster cakey-client cakey-front-proxy cakey-etcd \
   cakey-kubeconfig-requests kubelet-signer sa-keys encryption-config; do
   yaml=$(kubectl -n team-a get secret "$cluster-$s" -o yaml --ignore-not-found)
   if [ -n "$yaml" ]; then printf '%s\n' "$yaml" > "$uid/$cluster-$s.yaml"; else echo "not copied: $cluster-$s"; fi
@@ -31,7 +31,6 @@ mkdir -p "$keys" && cp "$file" "$keys"
 
 While a key is lost or damaged, nothing is copied, so the last good copy stays.
 A Secret that you may not read keeps its last copy, too, and the loop names it.
-`cakey-tunnel` exists only behind a Gateway.
 
 The folder is the cluster's UID: another cluster of the same name, in another namespace or made later, gets one of its own.
 
@@ -52,7 +51,7 @@ Encrypt it, and keep it outside the management cluster.
 | `sa-keys` | [a rotation](../runbooks/ca-key.md#encryption-config-and-sa-keys) replaces it, and every ServiceAccount token stops working until a new one is issued |
 | `cakey-cluster` | [a rotation](../runbooks/ca-key.md#cakey-cluster) replaces it, and within 30 days you replace every node |
 | `cakey-client` | [a rotation](../runbooks/ca-key.md#cakey-client) replaces it |
-| `cakey-etcd`, `cakey-front-proxy`, `cakey-tunnel` | [a rotation](../runbooks/ca-key.md#cakey-etcd-cakey-front-proxy-and-cakey-tunnel) replaces them |
+| `cakey-etcd`, `cakey-front-proxy` | [a rotation](../runbooks/ca-key.md#cakey-etcd-and-cakey-front-proxy) replaces them |
 | `cakey-kubeconfig-requests` | Lodia makes a new one, and the kubeconfigs already handed out work until they expire |
 | `kubelet-signer` | a new one takes its place after five minutes, as long as `client-ca` is there |
 
