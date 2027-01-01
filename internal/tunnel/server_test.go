@@ -32,8 +32,8 @@ import (
 
 func TestServerBoundsAreTheDesigns(t *testing.T) {
 	s := NewServer(":6444", tunnelHost, "c", "127.0.0.1:6443", ":8135", nil)
-	if s.HandshakeTimeout != 10*time.Second || s.MaxSessions != 10_000 || s.DialTimeout != 2*time.Second || s.HealthTimeout != 5*time.Second {
-		t.Fatalf("handshake %s, sessions %d, dial %s, health %s", s.HandshakeTimeout, s.MaxSessions, s.DialTimeout, s.HealthTimeout)
+	if s.HandshakeTimeout != 10*time.Second || s.MaxSessions != 10_000 || s.DialTimeout != 2*time.Second || s.HealthTimeout != 5*time.Second || s.DrainTimeout != 30*time.Second {
+		t.Fatalf("handshake %s, sessions %d, dial %s, health %s, drain %s", s.HandshakeTimeout, s.MaxSessions, s.DialTimeout, s.HealthTimeout, s.DrainTimeout)
 	}
 }
 
@@ -306,6 +306,37 @@ func TestWhatAPeerDoesNotReadStaysWithItsSender(t *testing.T) {
 				t.Errorf("the reader that goes on gets %d of the %d bytes that are left: %v", n, whole-readFirst, err)
 			}
 		})
+	}
+}
+
+func TestASessionClosesWithoutWaitingForRoomForItsLastAlert(t *testing.T) {
+	cluster := newCA(t, "cluster")
+	sessions := make(chan *session, 1)
+	upstream := startPlainUpstream(t, func(c *net.TCPConn) {
+		s := newSession(c, &tls.Config{Certificates: []tls.Certificate{tlsPair(t, serving(t, cluster))}, MinVersion: tls.VersionTLS13})
+		if err := s.Handshake(); err != nil {
+			t.Error(err)
+		}
+		sessions <- s
+		<-t.Context().Done()
+	})
+	if _, err := dialTLS(t, upstream.addr, &tls.Config{ServerName: tunnelHost, RootCAs: roots(cluster), MinVersion: tls.VersionTLS13}); err != nil {
+		t.Fatal(err)
+	}
+	s := <-sessions
+	for full := false; !full; {
+		if err := s.raw.SetWriteDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		_, err := s.raw.Write(make([]byte, answerBuffer))
+		if full = isTimeout(err); err != nil && !full {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now()
+	_ = s.Close()
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("took %s to close to a client that reads nothing", took)
 	}
 }
 

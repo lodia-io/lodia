@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -326,6 +328,31 @@ func TestTheModesWorkUnderTheirFlags(t *testing.T) {
 	}
 	if code := exitCode(t, "probe", "--socket="+socket); code != exitFailed {
 		t.Fatalf("probe after proxy exits %d", code)
+	}
+}
+
+func TestServeTellsGoOfWhatItsSocketsLeaveOfItsLimit(t *testing.T) {
+	const told, sessions, socketsOfASession = 900 << 20, 1600, 384 << 10
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	serveOnce := func() {
+		if code := serve(ended, []string{
+			"--listen=127.0.0.1:0", "--hostname=localhost", "--cert-dir=" + t.TempDir(), "--upstream=127.0.0.1:1", "--health-probe-bind-address=127.0.0.1:0",
+		}, io.Discard, slog.New(slog.DiscardHandler)); code != 0 {
+			t.Fatalf("serve exits %d", code)
+		}
+	}
+	before := debug.SetMemoryLimit(told)
+	defer debug.SetMemoryLimit(before)
+	serveOnce()
+	if got := debug.SetMemoryLimit(-1); got != told-sessions*socketsOfASession {
+		t.Errorf("under a limit of %d Go is told of %d, want %d", told, got, told-sessions*socketsOfASession)
+	}
+
+	debug.SetMemoryLimit(math.MaxInt64)
+	serveOnce()
+	if got := debug.SetMemoryLimit(-1); got != math.MaxInt64 {
+		t.Errorf("without a limit Go is told of %d", got)
 	}
 }
 

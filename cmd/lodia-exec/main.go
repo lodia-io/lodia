@@ -133,7 +133,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer, log *slog.Logge
 		log.ErrorContext(ctx, "--listen, --hostname, --cert-dir, --upstream and --health-probe-bind-address are required")
 		return exitUsage
 	}
-	return finish(log, tunnel.NewServer(*listen, *hostname, *certDir, *upstream, *healthAddr, log).Run(ctx))
+	server := tunnel.NewServer(*listen, *hostname, *certDir, *upstream, *healthAddr, log)
+	server.LimitHeap()
+	return finish(log, server.Run(ctx))
 }
 
 func addr(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger) int {
