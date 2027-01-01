@@ -558,7 +558,9 @@ func (n *tenant) untilRuns() {
 	n.t.Helper()
 	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		n.run()
-		if answer, err := n.members.Etcd.Ask(n.t.Context(), "dev", n.set(), n.pod()); err == nil && answer.NotRead == nil {
+		answer, unasked := n.members.Etcd.Ask(n.t.Context(), "dev", n.set(), n.pod())
+		page, unpaged := n.members.Etcd.Page(n.t.Context(), n.pod())
+		if unasked == nil && answer.NotRead == nil && unpaged == nil && page.Cluster != nil {
 			return
 		}
 	}

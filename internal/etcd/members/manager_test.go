@@ -39,7 +39,6 @@ func (c counting) RoundTrip(request *http.Request) (*http.Response, error) {
 }
 
 func TestAManagersPassesEndABirthAndThenSendTheAPIServerNothing(t *testing.T) {
-	t.Parallel()
 	n := newTenant(t)
 	mgr, err := ctrl.NewManager(env.Admin(), ctrl.Options{
 		Scheme: env.Scheme, Metrics: metricsserver.Options{BindAddress: "0"}, Controller: config.Controller{SkipNameValidation: new(true)},
