@@ -52,6 +52,13 @@ func (l *logged) entry(index uint64, size int) {
 	}
 }
 
+func (l *logged) tenEntries() {
+	l.t.Helper()
+	for i := range uint64(10) {
+		l.entry(i+1, 10)
+	}
+}
+
 func (l *logged) fill(index uint64) {
 	l.t.Helper()
 	before := len(l.files())
@@ -81,6 +88,23 @@ func (l *logged) overwrite(file, old, with string) {
 		l.t.Fatalf("%s has no %q", file, old)
 	}
 	if err := os.WriteFile(file, bytes.Replace(raw, []byte(old), []byte(with), 1), 0o600); err != nil {
+		l.t.Fatal(err)
+	}
+}
+
+func (l *logged) spoil(with func(raw []byte, entry int)) {
+	l.t.Helper()
+	file := l.files()[0]
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	kind := bytes.Index(raw, []byte("\x08\x02\x10"))
+	if kind < 0 {
+		l.t.Fatalf("%s has no entry", file)
+	}
+	with(raw, kind-8)
+	if err := os.WriteFile(file, raw, 0o600); err != nil {
 		l.t.Fatal(err)
 	}
 }
@@ -126,6 +150,14 @@ func TestALogIsDataWithAnEntryOrADatabaseThatWasSent(t *testing.T) {
 				l.t.Fatal(err)
 			}
 		}, false},
+		{"a first write without its first sector", func(l *logged) {
+			l.entry(1, 1500)
+			l.spoil(func(raw []byte, entry int) { clear(raw[entry:512]) })
+		}, false},
+		{"a first write without a sector of its entry", func(l *logged) {
+			l.entry(1, 1500)
+			l.spoil(func(raw []byte, _ int) { clear(raw[512:1024]) })
+		}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			l := makeLog(t, filepath.Join(t.TempDir(), "wal"))
@@ -156,6 +188,38 @@ func TestALogThatCannotBeReadIsNotOneWithoutData(t *testing.T) {
 		{"an entry without a head before it", func(l *logged) {
 			l.entry(1, 10)
 			l.overwrite(l.files()[0], "\x08\x01\x10", "\x08\x03\x10")
+		}},
+		{"a first entry longer than the file, before others", func(l *logged) {
+			l.tenEntries()
+			l.spoil(func(raw []byte, entry int) { raw[entry+4] ^= 1 })
+		}},
+		{"a first entry that takes in all others and the zeros behind them", func(l *logged) {
+			l.tenEntries()
+			l.spoil(func(raw []byte, entry int) { raw[entry+1] ^= 0x80 })
+		}},
+		{"zeros in place of its first entries, before others", func(l *logged) {
+			l.tenEntries()
+			l.spoil(func(raw []byte, entry int) { clear(raw[entry:512]) })
+		}},
+		{"zeros in place of its first entries, before others and a last file of a head alone", func(l *logged) {
+			l.tenEntries()
+			l.fill(11)
+			l.spoil(func(raw []byte, entry int) { clear(raw[entry:512]) })
+		}},
+		{"zeros in place of its first entry, before the record of a database that was sent", func(l *logged) {
+			l.entry(1, 500)
+			if err := l.SaveSnapshot(&walpb.Snapshot{Index: new(uint64(9)), Term: new(uint64(1)), ConfState: &raftpb.ConfState{}}); err != nil {
+				l.t.Fatal(err)
+			}
+			l.spoil(func(raw []byte, entry int) { clear(raw[entry:512]) })
+		}},
+		{"a changed bit in the length of its only entry", func(l *logged) {
+			l.entry(1, 10)
+			l.spoil(func(raw []byte, entry int) { raw[entry+4] ^= 1 })
+		}},
+		{"zeros in place of the length of its only entry", func(l *logged) {
+			l.entry(1, 10)
+			l.spoil(func(raw []byte, entry int) { clear(raw[entry : entry+8]) })
 		}},
 		{"a file of zeros", func(l *logged) {
 			if err := os.WriteFile(l.files()[0], make([]byte, 4096), 0o600); err != nil {
