@@ -292,10 +292,23 @@ func TestTheManifestForABreakInReplacesEveryCredentialInOneGo(t *testing.T) {
 	w := newInternalWorld(t, "break-in", 1)
 	enforceRotations(t)
 	before := w.holds()
-	_, run := shellFolder(t)
+	dir, run := shellFolder(t)
 	w.rotatesEverything(run)
 	w.expectRefused()
 	w.expectNothingOf(before)
+
+	run(strings.TrimSpace(pageCommands(t, w.cp, "runbooks/nodes-cut-off.md", "1. See what it is")) + " > rotations.txt\n")
+	listed, err := os.ReadFile(filepath.Join(dir, "rotations.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if signer := regexp.MustCompile(`(?m)^dev +20.+Z +nothing trusts the old kubelet signer: .+ is cut off until it joins again, see .+$`); !signer.Match(listed) {
+		t.Errorf("the runbook of the hold shows nobody that the rotation of the signer has cut the nodes off:\n%s", listed)
+	}
+	run(pageBlocks(t, w.cp, "runbooks/nodes-cut-off.md", "If their certificates have ended", "sh")[1])
+	if hold := freshControlPlane(t, w.cp).Spec.Health.HoldControllerManager; hold == nil || *hold {
+		t.Error("its last command leaves the hold on")
+	}
 }
 
 type heldKeys struct {
