@@ -162,9 +162,9 @@ func TestALogIsDataWithAnEntryOrADatabaseThatWasSent(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			l := makeLog(t, filepath.Join(t.TempDir(), "wal"))
 			c.log(l)
-			got, err := clusterOf(l.dir)
-			if err != nil || (got != nil) != c.data || got != nil && *got != inLog {
-				t.Errorf("the log holds data of the cluster %v, %v, want data: %v, of %s", got, err, c.data, inLog)
+			got, err := ownerOf(l.dir)
+			if err != nil || (got != nil) != c.data || got != nil && *got != (identity{7, inLog}) {
+				t.Errorf("the log holds the data of %v, %v, want data: %v, of the member 7 of %s", got, err, c.data, inLog)
 			}
 		})
 	}
@@ -255,8 +255,8 @@ func TestALogThatCannotBeReadIsNotOneWithoutData(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			l := makeLog(t, filepath.Join(t.TempDir(), "wal"))
 			c.log(l)
-			if got, err := clusterOf(l.dir); err == nil {
-				t.Errorf("the log holds data of the cluster %v, want an error", got)
+			if got, err := ownerOf(l.dir); err == nil {
+				t.Errorf("the log holds the data of %v, want an error", got)
 			}
 		})
 	}

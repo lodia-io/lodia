@@ -249,8 +249,11 @@ func TestAMemberEndsWithinItsPodsGrace(t *testing.T) {
 	if whole := figures.ask + figures.serve + figures.cut; figures.serve != 13500*time.Millisecond || whole > 34500*time.Millisecond {
 		t.Errorf("etcd serves on for %s and the end takes %s, want 13.5s and 34.5s at most", figures.serve, whole)
 	}
-	if figures.look != time.Second || figures.hurry != 100*time.Millisecond || figures.mute != time.Hour {
-		t.Errorf("the word is looked at every %s and %s, and a mute etcd is alive for %s, want 1s, 100ms and 1h", figures.look, figures.hurry, figures.mute)
+	if figures.look != time.Second || figures.table != 500*time.Millisecond || figures.hurry != 100*time.Millisecond || figures.mute != time.Hour {
+		t.Errorf("a look comes every %s, %s and %s, and a mute etcd is alive for %s, want 1s, 500ms, 100ms and 1h", figures.look, figures.table, figures.hurry, figures.mute)
+	}
+	if figures.dial != 500*time.Millisecond || figures.list != 1500*time.Millisecond {
+		t.Errorf("a question has %s for its connection and %s for its answer, want 500ms and 1.5s", figures.dial, figures.list)
 	}
 }
 
@@ -269,7 +272,7 @@ func TestASignalThatComesWhileTheHelperEndsEtcdCounts(t *testing.T) {
 			r, broken := m.run, make(chan error, 1)
 			go func() {
 				defer close(r.done)
-				r.page, r.code = h.run(told, broken, h.look())
+				r.page, r.code = h.run(told, broken, h.look(told))
 			}()
 			eventually(t, "etcd has started", func() bool { return m.pid() > 0 })
 			time.Sleep(200 * time.Millisecond)

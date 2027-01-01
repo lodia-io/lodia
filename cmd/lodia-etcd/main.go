@@ -22,7 +22,7 @@ import (
 )
 
 const usage = `usage: lodia-etcd install <directory>
-       lodia-etcd start --control-plane=<UID> --pod=<UID> --word=<file> --own=<directory> --page=<address> -- <etcd> <flags>`
+       lodia-etcd start --control-plane=<UID> --pod=<UID> --word=<file> --own=<directory> --page=<address> --members=<client URL>,<client URL>,<client URL> -- <etcd> <flags>`
 
 // terminationLog is the kubelet's default terminationMessagePath.
 var terminationLog = "/dev/termination-log"
@@ -67,9 +67,10 @@ func start(args []string, stderr io.Writer, log *slog.Logger) (etcdpage.Page, in
 	flags.StringVar(&cfg.Word, "word", "", "The file of the operator's word, which need not exist. Required.")
 	flags.StringVar(&cfg.Own, "own", "", "A directory that lives as long as the pod. Required.")
 	flags.StringVar(&cfg.Page, "page", "", "The address of the page and the probes. Required.")
+	flags.StringVar(&cfg.Members, "members", "", "The client URL of each pod that the StatefulSet can have, this one among them, with commas between them. Required.")
 	err := flags.Parse(args)
-	if err == nil && (cfg.ControlPlane == "" || cfg.Pod == "" || cfg.Word == "" || cfg.Own == "" || cfg.Page == "") {
-		err = errors.New("--control-plane, --pod, --word, --own and --page are required")
+	if err == nil && (cfg.ControlPlane == "" || cfg.Pod == "" || cfg.Word == "" || cfg.Own == "" || cfg.Page == "" || cfg.Members == "") {
+		err = errors.New("--control-plane, --pod, --word, --own, --page and --members are required")
 	}
 	cfg.Etcd = flags.Args()
 	var h *helper.Helper

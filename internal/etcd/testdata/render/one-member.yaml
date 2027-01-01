@@ -50,6 +50,7 @@ spec:
         - --word=/etc/lodia/word/start
         - --own=/var/lib/lodia
         - --page=:2381
+        - --members=https://dev-etcd-0.dev-etcd.team-a.svc:2379,https://dev-etcd-1.dev-etcd.team-a.svc:2379,https://dev-etcd-2.dev-etcd.team-a.svc:2379
         - --
         - /usr/local/bin/etcd
         - --name=$(POD_NAME)

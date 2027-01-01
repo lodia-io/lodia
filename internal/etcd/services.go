@@ -54,3 +54,16 @@ func Servers(cp *lodiav1alpha1.ControlPlane) string {
 	host := contract.ServiceHost(cp.Namespace, contract.EtcdClientServiceName(cp.Name))
 	return "https://" + net.JoinHostPort(host, strconv.Itoa(etcdpage.PortClients))
 }
+
+// clients are the client addresses of the three pods that the StatefulSet can have, whatever number is wanted.
+func clients(cp *lodiav1alpha1.ControlPlane) []string {
+	var addresses []string
+	for ordinal := range 3 {
+		addresses = append(addresses, clientOf(cp, contract.EtcdPodName(cp.Name, ordinal)))
+	}
+	return addresses
+}
+
+func clientOf(cp *lodiav1alpha1.ControlPlane, pod string) string {
+	return "https://" + net.JoinHostPort(contract.EtcdMemberHost(cp.Namespace, cp.Name, pod), strconv.Itoa(etcdpage.PortClients))
+}

@@ -52,7 +52,7 @@ func TestTheWordEmptyIsTriedAndStartsItsClusterWithGo(t *testing.T) {
 	for _, host := range []string{"127.0.0.1", "::1"} {
 		t.Run(host, func(t *testing.T) {
 			t.Parallel()
-			m := memberOn(t, host, `exec "$ETCD" "$@"`, testetcd.EngineBinary(t))
+			m := memberOn(t, host, runs, testetcd.EngineBinary(t))
 			if err := os.Mkdir(filepath.Join(m.claim, "lost+found"), 0); err != nil {
 				t.Fatal(err)
 			}
@@ -100,7 +100,7 @@ func TestTheWordEmptyIsTriedAndStartsItsClusterWithGo(t *testing.T) {
 func TestGoIsSeenSoonAfterTheWordIsTried(t *testing.T) {
 	t.Parallel()
 	m := newMember(t)
-	m.times.look = time.Hour
+	m.times.look, m.times.table = time.Hour, time.Hour
 	m.say(empty(wordA, false))
 	m.start()
 	m.await(etcdpage.StateTried)
@@ -215,7 +215,6 @@ func TestAWordThatDoesNotHoldFailsAndChangesNothing(t *testing.T) {
 		{"empty on a volume with data", empty(wordB, true), wordB, "holds the data of the cluster " + full.cluster(wordA).String(), true},
 		{"snapshot", `{"id":"` + wordB + `","from":"snapshot","source":"key","go":true}`, wordB, `"snapshot"`, false},
 		{"member", `{"id":"` + wordB + `","from":"member","go":true}`, wordB, `"member"`, false},
-		{"cluster", `{"id":"` + wordB + `","from":"cluster","source":"0dff9075b40debe6"}`, wordB, `"cluster"`, false},
 		{"a field that the helper does not know", `{"id":"` + wordB + `","from":"empty","go":true,"bump":1}`, wordB, `"bump"`, false},
 		{"a field that stands twice", `{"id":"` + wordB + `","from":"empty","go":true,"go":true}`, wordB, `"go"`, false},
 		{"an id that is none", `{"id":"B","from":"empty","go":true}`, "", `"B"`, false},
