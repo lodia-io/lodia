@@ -88,7 +88,7 @@ var (
 		"1 for the reason of Ready of each CredentialRotation of the ControlPlane that is not Completed.",
 		"credentialrotation", "credential", "reason")
 	rotationCutoff = perControlPlane("lodia_controlplane_rotation_node_cutoff_timestamp_seconds",
-		"status.graceEndTime of each CredentialRotation of the ControlPlane that is Prepared and then cuts off every node that has not followed it: one of ClusterCA, whose key is lost, and one of KubeletSigner whose gracePeriodSeconds is below the 30 days within which each node renews its certificate by itself.",
+		"status.graceEndTime of each CredentialRotation of the ControlPlane that is Prepared, or Paused since, and then cuts off every node that has not followed it: one of ClusterCA, whose key is lost, and one of KubeletSigner whose gracePeriodSeconds is below the 30 days within which each node renews its certificate by itself.",
 		"credentialrotation", "credential")
 	endOfSupport = perControlPlane("lodia_controlplane_kubernetes_end_of_support_timestamp_seconds",
 		"The end-of-support date, at 00:00 UTC, that the version table gives the minor of status.kubernetes.version; absent while the version is absent and for a minor outside the table.")
@@ -218,13 +218,13 @@ func collectRotation(ch chan<- prometheus.Metric, o *lodiav1alpha1.CredentialRot
 		return
 	}
 	labels := []string{o.Namespace, o.Spec.ControlPlaneRef.Name, o.Name, string(o.Spec.Credential)}
-	if end := o.Status.GraceEndTime; end != nil && ready.Reason == lodiav1alpha1.ReasonPrepared && cutsNodesOff(o.Spec) {
+	if end := o.Status.GraceEndTime; end != nil && (ready.Reason == lodiav1alpha1.ReasonPrepared || ready.Reason == lodiav1alpha1.ReasonPaused) && cutsNodesOff(o.Spec) {
 		ch <- prometheus.MustNewConstMetric(rotationCutoff, prometheus.GaugeValue, seconds(*end), labels...)
 	}
 	ch <- prometheus.MustNewConstMetric(rotation, prometheus.GaugeValue, 1, append(labels, ready.Reason)...)
 }
 
-// cutsNodesOff is for a rotation that is Prepared, which one of the cluster CA is only where the key of the old one is lost.
+// cutsNodesOff is for a rotation whose grace has an end, which one of the cluster CA has only where the key of the old one is lost.
 func cutsNodesOff(spec lodiav1alpha1.CredentialRotationSpec) bool {
 	return spec.Credential == lodiav1alpha1.RotationCredentialClusterCA ||
 		spec.Credential == lodiav1alpha1.RotationCredentialKubeletSigner && spec.GracePeriodSeconds != nil && *spec.GracePeriodSeconds < int64(certs.KubeletClientLifetime/time.Second)
