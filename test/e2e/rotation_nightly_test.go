@@ -464,14 +464,25 @@ func TestCARotations(t *testing.T) {
 			}
 			return ctx
 		}).
-		Assess("the rotation of the ServiceAccount key is Completed once gracePeriodSeconds is 0: a token of the old key is refused, and one of the new key answered", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("beside a lost key of etcd's CA, the rotation of the ServiceAccount key is Completed once gracePeriodSeconds is 0: a token of the old key is refused, a watch of every Secret that it opened has ended, and one of the new key is answered", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			ofNewKey := loopToken(ctx, t, person)
+			stolen := watchUntilItEnds(ctx, t, readsEverySecret(ctx, t, person, ofOldKey))
+			lost = losesASecret(ctx, t, k8s, key, "cakey-etcd")
 			patch := client.MergeFrom(serviceAccountKey.DeepCopy())
 			serviceAccountKey.Spec.GracePeriodSeconds = new(int64)
 			if err := k8s.Patch(ctx, serviceAccountKey, patch); err != nil {
 				t.Fatal(err)
 			}
 			rotationReads(ctx, t, k8s, serviceAccountKey, lodiav1alpha1.ReasonCompleted, 15*time.Minute)
+			select {
+			case e := <-stolen:
+				t.Logf("the watch opened with a token of the old ServiceAccount key ended at %s", e.at.Format(time.RFC3339Nano))
+			case <-time.After(time.Minute):
+				t.Error("the watch opened with a token of the old ServiceAccount key still runs a minute after the rotation")
+			}
+			certificatesRead(ctx, t, k8s, key, metav1.ConditionFalse)
+			create(ctx, t, k8s, lost)
+			certificatesRead(ctx, t, k8s, key, metav1.ConditionTrue)
 			if err := signsIn(ctx, person, ofOldKey); !apierrors.IsUnauthorized(err) {
 				t.Errorf("after the grace a token of the old ServiceAccount key is answered %v, want 401 Unauthorized", err)
 			}
@@ -684,6 +695,22 @@ func signsIn(ctx context.Context, access *tenantAccess, token string) error {
 	cfg.BearerToken = token
 	_, err := kubernetes.NewForConfigOrDie(cfg).AuthenticationV1().SelfSubjectReviews().Create(ctx, &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
 	return err
+}
+
+func readsEverySecret(ctx context.Context, t *testing.T, access *tenantAccess, token string) *tenantAccess {
+	t.Helper()
+	create(ctx, t, access.client, &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: tokenLoop},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "cluster-admin"},
+		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Namespace: metav1.NamespaceDefault, Name: tokenLoop}},
+	})
+	cfg := rest.AnonymousClientConfig(access.cfg)
+	cfg.BearerToken = token
+	until(ctx, t, time.Minute, "the token reads every Secret", func(ctx context.Context) error {
+		_, err := kubernetes.NewForConfigOrDie(cfg).CoreV1().Secrets(metav1.NamespaceAll).List(ctx, metav1.ListOptions{Limit: 1})
+		return err
+	})
+	return &tenantAccess{cfg: cfg}
 }
 
 func execUntilItEnds(ctx context.Context, t *testing.T, access *tenantAccess, with string, web *corev1.Pod) <-chan streamEnd {
