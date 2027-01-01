@@ -125,7 +125,7 @@ func etcdFlags(etcd []string) (map[string]string, error) {
 	if len(etcd) == 0 {
 		return nil, errors.New("etcd's binary and its flags follow --")
 	}
-	read := map[string]string{"name": "", "data-dir": "", "initial-advertise-peer-urls": "", "listen-metrics-urls": ""}
+	asked, read := []string{"name", "data-dir", "initial-advertise-peer-urls", "listen-metrics-urls"}, map[string]string{}
 	for i := 1; i < len(etcd); i++ {
 		name, value, whole := strings.Cut(strings.TrimLeft(etcd[i], "-"), "=")
 		if !strings.HasPrefix(etcd[i], "-") {
@@ -140,11 +140,10 @@ func etcdFlags(etcd []string) (map[string]string, error) {
 			// https://github.com/etcd-io/etcd/blob/v3.7.5/server/embed/config.go#L768).
 			return nil, fmt.Errorf("the helper starts no etcd with --%s", name)
 		}
-		before, ours := read[name]
-		if !ours {
+		if !slices.Contains(asked, name) {
 			continue
 		}
-		if before != "" {
+		if read[name] != "" {
 			return nil, fmt.Errorf("etcd's --%s stands there twice", name)
 		}
 		if !whole && i+1 < len(etcd) {
@@ -153,8 +152,8 @@ func etcdFlags(etcd []string) (map[string]string, error) {
 		}
 		read[name] = value
 	}
-	for name, value := range read {
-		if value == "" {
+	for _, name := range asked {
+		if read[name] == "" {
 			return nil, fmt.Errorf("etcd's --%s is missing", name)
 		}
 	}

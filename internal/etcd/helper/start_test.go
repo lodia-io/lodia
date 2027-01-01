@@ -4,6 +4,7 @@
 package helper
 
 import (
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,6 +17,15 @@ import (
 	"go.lodia.io/lodia/internal/etcdpage"
 	"go.lodia.io/lodia/internal/testetcd"
 )
+
+func TestTheFirstOfTheFlagsThatAreMissingIsNamed(t *testing.T) {
+	for range 20 {
+		_, err := New(Config{Page: ":0", Etcd: []string{"etcd"}}, slog.New(slog.DiscardHandler))
+		if err == nil || !strings.Contains(err.Error(), "--name ") {
+			t.Fatalf("a command line without flags is refused with %v, want the first of them each time", err)
+		}
+	}
+}
 
 func TestWithoutDataAndWithoutAWordNoEtcdStarts(t *testing.T) {
 	t.Parallel()
