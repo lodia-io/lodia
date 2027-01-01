@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package datastore runs a ControlPlane's etcd.
-// It is a part of the builder's pass, and the backup reconciler, the daily rehearsal of backups, the recovery of a full etcd and the sampler of etcd.
+// It is a part of the builder's pass, and the backup reconciler, the answer of BackupReady, the recovery of a full etcd and the sampler of etcd.
 package datastore
 
 import (
@@ -172,7 +172,7 @@ type Built struct {
 	Rollout *Rollout
 	// Released says that the deletion has let the ControlPlane go, whose status nobody writes any more.
 	Released bool
-	// Open says that the Etcd has had a ready member and has no restore ahead of it, so the Deployments may be written.
+	// Open says that the Etcd has had a ready member, so the Deployments may be written.
 	Open bool
 
 	generation int64

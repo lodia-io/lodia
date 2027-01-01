@@ -5,10 +5,12 @@ package datastore_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -34,6 +36,20 @@ func TestAnEtcdOfAnotherControlPlaneCountsAsNone(t *testing.T) {
 	mustPass(t, &datastore.BackupRehearsalReconciler{Client: predecessors, Druid: newDruid()}, ns, cp)
 	if c := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionBackupReady); c == nil || c.Reason != lodiav1alpha1.ReasonWaitingForDatastore {
 		t.Errorf("beside the Etcd of a ControlPlane with another UID BackupReady is %+v, want %s", c, lodiav1alpha1.ReasonWaitingForDatastore)
+	}
+}
+
+func TestAnEtcdThatCannotBeReadIsNoAnswerForBackupReady(t *testing.T) {
+	t.Parallel()
+	ns := leftAlone(t)
+	cp := controlPlane(ns, "unread", "")
+	create(t, cp)
+	create(t, druidsEtcd(cp, *metav1.NewControllerRef(cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))))
+	if _, err := passOf(t, &datastore.BackupRehearsalReconciler{Client: unreadable(&druidv1alpha1.Etcd{}), Druid: newDruid()}, ns, cp.Name); !errors.Is(err, errUnanswered) {
+		t.Errorf("the pass that could not read the Etcd returned %v", err)
+	}
+	if c := meta.FindStatusCondition(getControlPlane(t, ns, cp.Name).Status.Conditions, lodiav1alpha1.ConditionBackupReady); c != nil {
+		t.Errorf("the pass that could not read the Etcd wrote BackupReady %+v", c)
 	}
 }
 

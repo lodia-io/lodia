@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -207,5 +208,31 @@ func TestTheGenerationThatAnEtcdMayTakeIsTheNewestWhateverTheOrder(t *testing.T)
 				}
 			}
 		})
+	}
+}
+
+func TestNoPodCanStartOnASecretThatIsMissingOrEmptyOrLacksWhatItNeeds(t *testing.T) {
+	cp := &lodiav1alpha1.ControlPlane{}
+	cp.Name = "dev"
+	whole := func() *tenant {
+		tn := newTenant(cp, issuedAt)
+		for _, suffix := range names(false) {
+			tn.existing[tn.name(suffix)] = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: tn.name(suffix)}, Data: map[string][]byte{lodiav1alpha1.TLSCertKey: []byte("some")}}
+		}
+		return tn
+	}
+	for want, change := range map[string]func(*tenant){
+		"":                          func(*tenant) {},
+		"dev-front-proxy-client":    func(tn *tenant) { delete(tn.existing, "dev-front-proxy-client") },
+		"dev-kubelet-signer":        func(tn *tenant) { tn.existing["dev-kubelet-signer"].Data[lodiav1alpha1.TLSCertKey] = []byte{} },
+		"dev-sa-keys":               func(tn *tenant) { tn.unreadable = []string{"dev-sa-keys"} },
+		"dev-encryption-config":     func(tn *tenant) { tn.lackedKey = "key1" },
+		"dev-apiserver-etcd-client": func(tn *tenant) { tn.etcdPairAwaited = true },
+	} {
+		tn := whole()
+		change(tn)
+		if got := strings.Join(tn.unusable(), " "); got != want {
+			t.Errorf("no pod can start on %q, want %q", got, want)
+		}
 	}
 }

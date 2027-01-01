@@ -1,0 +1,69 @@
+// Copyright 2026 The Lodia Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+package helper
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+)
+
+const noteFile = "member.json"
+
+// note lies beside etcd's directory and again in the pod's own, and is written only once there is data.
+type note struct {
+	ControlPlane string `json:"controlPlane"`
+	Member       string `json:"member"`
+	// Words are the IDs of the words that the clusters here have come of.
+	Words []string `json:"words"`
+}
+
+// readNote returns nil where there is none.
+func readNote(dir string) (*note, error) {
+	file := filepath.Join(dir, noteFile)
+	raw, err := os.ReadFile(file)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var n note
+	if err := json.Unmarshal(raw, &n); err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	return &n, nil
+}
+
+// keep makes the note in dir say what n says, and writes nothing where it does.
+func (n note) keep(dir string) error {
+	if there, err := readNote(dir); err == nil && there != nil && there.ControlPlane == n.ControlPlane && there.Member == n.Member && slices.Equal(there.Words, n.Words) {
+		return nil
+	}
+	raw, err := json.Marshal(n)
+	if err != nil {
+		return err
+	}
+	made := filepath.Join(dir, noteFile+".new")
+	f, err := os.OpenFile(made, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(raw)
+	if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	if err := os.Rename(made, filepath.Join(dir, noteFile)); err != nil {
+		return err
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
+}

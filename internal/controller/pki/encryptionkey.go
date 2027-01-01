@@ -110,7 +110,7 @@ func (rec encryptionRecord) step(want lodiav1alpha1.EncryptionProvider, w *wish,
 	at := rec.target(want)
 	if w != nil && !f.open && !f.lacks && at <= 0 {
 		rec.record, rec.after = record{uids: w.uids}, rec.newest()
-		at = rec.target(want)
+		at, f.lowest = rec.target(want), w.grace
 	}
 	grace := shorter(rec.grace, f.lowest)
 	switch {

@@ -57,7 +57,7 @@ While the bucket of a single etcd fails, either can stop the API until the bucke
 A release restarts only the pods that it changes.
 A new `lodia-signer` image restarts the API server.
 A newer etcd-druid usually restarts each cluster's etcd, and a cluster with a single etcd has no API for about 20 seconds.
-A new `lodia-exec` image restarts the API server, the scheduler and, where there is one, [the proxy on every node](../concepts/networking.md#from-a-pod-to-the-api).
+A new `lodia-exec` image restarts the API server, the controller manager, the scheduler and, where there is one, [the proxy on every node](../concepts/networking.md#from-a-pod-to-the-api).
 That ends the connections of the cluster's pods to their API, and they connect again.
 
 ## When a release breaks clusters

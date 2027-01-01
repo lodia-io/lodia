@@ -16,7 +16,7 @@ One of `network`, `defaults` or `discovery.url` reaches each cluster in its [mai
 
 | Value | Default | Meaning |
 |---|---|---|
-| `image`, `signerImage`, `execImage` | the release's own, by digest | `repository`, `tag` and `digest`; a digest wins over a tag |
+| `image`, `signerImage`, `execImage`, `etcdHelperImage` | the release's own, by digest | `repository`, `tag` and `digest`; a digest wins over a tag |
 | `crds.enabled` | `true` | install and update Lodia's CRDs; they stay when the chart goes |
 
 ## etcd-druid
@@ -68,8 +68,8 @@ What you leave out keeps its default, and `null` takes a container's limits away
 A `ControlPlane` and a `DatastoreClass` can [set their own](../guides/components.md#memory-and-cpu).
 
 The containers are `kube-apiserver`, `kube-controller-manager`, `kube-scheduler`, `konnectivity-server`, `konnectivity-gate`, `lodia-signer`, `tunnel`, `audit`, `etcd` and `etcd-backup-restore`.
-The init container `install` of the API server and the scheduler always requests 10m and 16Mi, with a limit of 128Mi.
-That adds nothing to the default requests of its pod.
+The init containers `install`, of the API server and the scheduler, and `wait-secrets`, of the controller manager, always request 10m and 16Mi, with a limit of 128Mi.
+That adds nothing to the default requests of their pods.
 
 A CPU limit is refused, since it would slow the component down for nothing.
 

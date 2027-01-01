@@ -94,7 +94,7 @@ func buildLodia(ctx context.Context, cfg *envconf.Config) (lodiaImages, error) {
 		return nil, fmt.Errorf("build the chart's dependencies: %w\n%s", err, out)
 	}
 	images := lodiaImages{}
-	for value, command := range map[string]string{"image": "./cmd/lodia", "signerImage": "./cmd/lodia-signer", "execImage": "./cmd/lodia-exec"} {
+	for value, command := range map[string]string{"image": "./cmd/lodia", "signerImage": "./cmd/lodia-signer", "execImage": "./cmd/lodia-exec", "etcdHelperImage": "./cmd/lodia-etcd"} {
 		image, err := build(ctx, cfg.KubeconfigFile(), command)
 		if err != nil {
 			return nil, err

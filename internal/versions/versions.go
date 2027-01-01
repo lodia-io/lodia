@@ -49,6 +49,21 @@ var EtcdArchives = map[string]string{
 	"etcd-v3.5.27-linux-arm64.tar.gz": "1277309f540c5a0329c428f95455c9f76d24f768c8d28fd2753e891c379053fa",
 }
 
+// EngineEtcdVersion is the etcd that the tests of lodia-etcd and of internal/etcdpage run.
+// lodia-etcd reads that etcd's log with the packages of its server, which go.mod has at the same version.
+const EngineEtcdVersion = "v3.7.5"
+
+// EngineEtcdArchives are the sums of what test/etcdbinary fetches, from the release's SHA256SUMS.
+var EngineEtcdArchives = map[string]string{
+	"etcd-v3.7.5-darwin-amd64.zip":   "ad1349e367ea960e42d8a13921bec96ed6295024f57a4c287a2a27a73c38495a",
+	"etcd-v3.7.5-darwin-arm64.zip":   "a081a6600666139ead6de9b0bc60e05781d59735f910e48c1bd447a4e530f7e1",
+	"etcd-v3.7.5-linux-amd64.tar.gz": "c94423a71b2fd7ce4f291968ae7d7bc76194ee16b99d2d8a83001f25f64712b4",
+	"etcd-v3.7.5-linux-arm64.tar.gz": "f213bf7cad661ff125d07dae8f9453425861a214e27946eab7d71babba20b9db",
+}
+
+// EngineEtcdImage spells its tag out, so that a test sees the version move without the digest.
+const EngineEtcdImage = "gcr.io/etcd-development/etcd:v3.7.5@sha256:330f243d2836a7d6af3d0468c64d308b7db17cc932e0836fabb0f2e28518c58b"
+
 // EtcdImage runs the etcd of a restore's check, and that of a minor step's rehearsal, which needs the etcdctl and the etcdutl in it
 // (https://github.com/etcd-io/etcd/releases/tag/v3.5.27).
 const EtcdImage = "gcr.io/etcd-development/etcd:" + EtcdVersion + "@sha256:8e402d61918b1d847c322c8eb11541884d76f3dbcc267afd98347493269bd007"

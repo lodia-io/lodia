@@ -46,19 +46,21 @@ func TestTheClusterCAsTimeOfAHeldTenantWaitsForBothCopies(t *testing.T) {
 		info, write, root   http.HandlerFunc
 		restarted, reported *metav1.Time
 		requests            int
-		refused, wants      bool
+		refused, fails      bool
+		wants               bool
 	}{
 		{name: "both hold it", info: holds, root: root, restarted: at(0), requests: 2, wants: true},
-		{name: "cluster-info is written first", info: behind, write: holds, root: root, restarted: at(0), requests: 3, wants: true},
+		{name: "cluster-info is written", info: behind, write: holds, root: root, restarted: at(0), requests: 3, wants: true},
 		{name: "an earlier one is reported", info: holds, root: root, restarted: at(0), reported: at(time.Hour), requests: 2, wants: true},
 		{name: "this one is reported", info: holds, root: root, restarted: at(0), reported: at(0), requests: 1},
-		{name: "cluster-info is refused", info: behind, write: refuses, root: root, restarted: at(0), requests: 2, refused: true},
-		{name: "cluster-info is missing", info: missing, root: root, restarted: at(0), requests: 1},
-		{name: "cluster-info is another owner's", info: answerConfigMap("kubectl", clusterInfoKey, "another"), root: root, restarted: at(0), requests: 1},
+		{name: "cluster-info is refused", info: behind, write: refuses, root: root, restarted: at(0), requests: 3, refused: true},
+		{name: "cluster-info is missing", info: missing, root: root, restarted: at(0), requests: 2},
+		{name: "cluster-info is another owner's", info: answerConfigMap("kubectl", clusterInfoKey, "another"), root: root, restarted: at(0), requests: 2},
 		{name: "no controller manager is known", info: holds, root: root, requests: 1},
-		{name: "a controller manager is behind", info: holds, root: root, restarted: at(time.Second), requests: 1},
-		{name: "kube-root-ca.crt is behind", info: holds, root: answerConfigMap("kube-controller-manager", corev1.ServiceAccountRootCAKey, old), restarted: at(0), requests: 2},
-		{name: "kube-root-ca.crt is missing", info: holds, root: missing, restarted: at(0), requests: 2},
+		{name: "a controller manager is behind", info: behind, root: root, restarted: at(time.Second)},
+		{name: "kube-root-ca.crt is behind", info: behind, root: answerConfigMap("kube-controller-manager", corev1.ServiceAccountRootCAKey, old), restarted: at(0), requests: 1},
+		{name: "kube-root-ca.crt is missing", info: behind, root: missing, restarted: at(0), requests: 1},
+		{name: "kube-root-ca.crt gives no answer", info: behind, root: answerStatus(http.StatusServiceUnavailable, metav1.StatusReasonServiceUnavailable), restarted: at(0), requests: 1, fails: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			requests := 0
@@ -84,8 +86,8 @@ func TestTheClusterCAsTimeOfAHeldTenantWaitsForBothCopies(t *testing.T) {
 				Data:       map[string][]byte{lodiav1alpha1.CACertKey: []byte(bundle)},
 			}
 			refused, err := r.shareClusterCA(t.Context(), tenantReads(stored), stored, api, secret)
-			if err != nil || (refused != nil) != c.refused || requests != c.requests {
-				t.Errorf("the pass sent %d requests and returned the refusal %v and the error %v, want %d requests and a refusal: %t", requests, refused, err, c.requests, c.refused)
+			if (err != nil) != c.fails || (refused != nil) != c.refused || requests != c.requests {
+				t.Errorf("the pass sent %d requests and returned the refusal %v and the error %v, want %d requests, a refusal: %t, and an error: %t", requests, refused, err, c.requests, c.refused, c.fails)
 			}
 			if *written == nil != !c.wants {
 				t.Fatalf("the pass wrote its status: %t, want %t", *written != nil, c.wants)

@@ -2429,7 +2429,7 @@ func TestDeletion(t *testing.T) {
 			previous := maps.Clone(etcdLabels)
 			previous[lodiav1alpha1.ControlPlaneUIDLabel] = "11111111-2222-3333-4444-555555555555"
 			create(t, claim(ns, "dev-etcd-dev-etcd-0", etcdLabels))
-			create(t, claim(ns, "dev-etcd-dev-etcd-1", previous))
+			create(t, classed(claim(ns, "dev-etcd-dev-etcd-1", previous), className))
 			create(t, claim(ns, "someone-elses", nil))
 			settle(t, ns, "dev")
 			if pvc := getClaim(t, ns, "dev-etcd-dev-etcd-0"); pvc.Labels[lodiav1alpha1.ControlPlaneUIDLabel] != string(cp.UID) || pvc.Annotations[lodiav1alpha1.DatastoreClassAnnotation] != className {

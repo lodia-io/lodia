@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Command etcdbinary prints the path of etcd's release binary, which it fetches where it is missing, with etcdutl beside it.
-// The tests get the path from make test in LODIA_ETCD_BINARY.
+// Without a version it is that of versions.EtcdVersion.
+// The tests get the paths from make test in LODIA_ETCD_BINARY and LODIA_ENGINE_ETCD_BINARY.
 package main
 
 import (
@@ -16,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/signal"
@@ -39,11 +41,16 @@ const (
 var binaries = []string{"etcdutl", "etcd"}
 
 func main() {
-	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: etcdbinary <cache directory>")
+	version := versions.EtcdVersion
+	switch len(os.Args) {
+	case 2:
+	case 3:
+		version = os.Args[2]
+	default:
+		fmt.Fprintln(os.Stderr, "usage: etcdbinary <cache directory> [<version>]")
 		os.Exit(2)
 	}
-	binary, err := run(os.Args[1])
+	binary, err := run(os.Args[1], version)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "etcdbinary:", err)
 		os.Exit(1)
@@ -51,14 +58,16 @@ func main() {
 	fmt.Println(binary)
 }
 
-func run(cache string) (string, error) {
+func run(cache, version string) (string, error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	dir, err := filepath.Abs(cache)
 	if err != nil {
 		return "", err
 	}
-	return ensure(ctx, releases, dir, versions.EtcdVersion, runtime.GOOS, runtime.GOARCH, versions.EtcdArchives)
+	pinned := maps.Clone(versions.EtcdArchives)
+	maps.Copy(pinned, versions.EngineEtcdArchives)
+	return ensure(ctx, releases, dir, version, runtime.GOOS, runtime.GOARCH, pinned)
 }
 
 func archiveName(version, goos, goarch string) (string, error) {
@@ -148,11 +157,11 @@ func executable(path string) bool {
 func get(ctx context.Context, url string, limit int64) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil) //nolint:gosec // G704: the version in it is this program's argument, which make test gives it
 	if err != nil {
 		return nil, err
 	}
-	res, err := http.DefaultClient.Do(req)
+	res, err := http.DefaultClient.Do(req) //nolint:gosec // G704: the version in it is this program's argument, which make test gives it
 	if err != nil {
 		return nil, err
 	}
