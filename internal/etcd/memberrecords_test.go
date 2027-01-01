@@ -91,6 +91,29 @@ func TestARecordOfTheMembersControllerThatCannotBeReadIsAnErrorThatNamesItsKey(t
 	}
 }
 
+func TestARecordThatCouldNotBeReadAgainIsNotWritten(t *testing.T) {
+	for name, c := range map[string]struct {
+		key    string
+		change func(*etcd.Records)
+	}{
+		"a cluster without etcd's minor":           {"lodia.io/etcd-formed", func(r *etcd.Records) { r.Formed.Minor = "" }},
+		"a cluster without voters":                 {"lodia.io/etcd-formed", func(r *etcd.Records) { r.Formed.Voters = nil }},
+		"a cluster with a voter that has no name":  {"lodia.io/etcd-formed", func(r *etcd.Records) { r.Formed.Voters[0].Name = "" }},
+		"a start without a word":                   {"lodia.io/etcd-seeding", func(r *etcd.Records) { r.Seeding.Words = nil }},
+		"what the members say without the members": {"lodia.io/etcd-says", func(r *etcd.Records) { r.Says.Members = nil }},
+	} {
+		records, set := whole(), annotated(nil)
+		c.change(&records)
+		err := records.Write(set)
+		if err == nil || !strings.HasPrefix(err.Error(), "write the records: read the annotation "+c.key+" of StatefulSet dev-etcd: it is not a JSON object with ") {
+			t.Errorf("%s: the error is %v", name, err)
+		}
+		if len(set.Annotations) != 0 {
+			t.Errorf("%s: %v is written", name, set.Annotations)
+		}
+	}
+}
+
 func TestARecordThatSaysTheSameKeepsTheFieldsOfALaterVersion(t *testing.T) {
 	later := `{"cluster":"00000000000000a1","from":"empty","minor":"3.7","voters":[{"name":"dev-etcd-0","id":"00000000000000b2"}],"joins":[{"name":"dev-etcd-1"}]}`
 	annotations := maps.Clone(wholeWritten)

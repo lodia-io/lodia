@@ -246,6 +246,16 @@ func TestOfTwoRowsThatApplyTheFirstIsMade(t *testing.T) {
 	}
 }
 
+func TestAClusterWhoseEtcdNamesNoVersionIsRefusedAndNotRecorded(t *testing.T) {
+	r := member(start("this pod", first), answers(makes(first)))
+	r.answer.Version = "unknown"
+	c := choose(r, memory{}, now)
+	c.records.Says = say(r, c.records)
+	if err := c.records.Write(r.set); c.do != writeRecords || err == nil || len(r.set.Annotations) != 0 {
+		t.Errorf("the choice %d leaves %v on record: %v", c.do, r.set.Annotations, err)
+	}
+}
+
 func TestNothingIsChangedWithoutItsGrounds(t *testing.T) {
 	carries := word(etcdpage.Word{ID: first})
 	goes := word(etcdpage.Word{ID: first, Go: true})

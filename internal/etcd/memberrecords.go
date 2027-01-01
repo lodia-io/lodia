@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 
@@ -139,17 +140,26 @@ func record[T any](set *appsv1.StatefulSet, key, fields string, whole func(*T) b
 }
 
 // Write puts r on set, and leaves each record that says the same as it is, with what a later version wrote into it.
+// A record that RecordsOf fails for would stop the tenant for good, so r with such a one is refused, and set stays as it was.
 func (r Records) Write(set *appsv1.StatefulSet) error {
 	stored, err := RecordsOf(set)
 	if err != nil {
 		return err
 	}
-	return errors.Join(
-		write(set, lodiav1alpha1.EtcdBornAnnotation, stored.Born, r.Born, func(id *etcdpage.ID) ([]byte, error) { return id.MarshalText() }),
-		write(set, lodiav1alpha1.EtcdFormedAnnotation, stored.Formed, r.Formed, object),
-		write(set, lodiav1alpha1.EtcdSeedingAnnotation, stored.Seeding, r.Seeding, object),
-		write(set, lodiav1alpha1.EtcdSaysAnnotation, stored.Says, r.Says, object),
-	)
+	written := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: set.Name, Annotations: maps.Clone(set.Annotations)}}
+	if err := errors.Join(
+		write(written, lodiav1alpha1.EtcdBornAnnotation, stored.Born, r.Born, func(id *etcdpage.ID) ([]byte, error) { return id.MarshalText() }),
+		write(written, lodiav1alpha1.EtcdFormedAnnotation, stored.Formed, r.Formed, object),
+		write(written, lodiav1alpha1.EtcdSeedingAnnotation, stored.Seeding, r.Seeding, object),
+		write(written, lodiav1alpha1.EtcdSaysAnnotation, stored.Says, r.Says, object),
+	); err != nil {
+		return err
+	}
+	if _, err := RecordsOf(written); err != nil {
+		return fmt.Errorf("write the records: %w", err)
+	}
+	set.Annotations = written.Annotations
+	return nil
 }
 
 func object[T any](value *T) ([]byte, error) {

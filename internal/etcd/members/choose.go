@@ -201,8 +201,10 @@ func offRecord(r *reading, cluster etcdpage.ID) change {
 	case records.Formed != nil:
 		return change{}
 	}
-	minor, _ := versions.Minor(r.answer.Version)
-	records.Formed = &etcd.Formed{Cluster: cluster, From: from, Minor: minor, Voters: r.answer.Voters}
+	records.Formed = &etcd.Formed{Cluster: cluster, From: from, Voters: r.answer.Voters}
+	if minor, ok := versions.Minor(r.answer.Version); ok {
+		records.Formed.Minor = minor
+	}
 	if records.Born == nil {
 		records.Born = &cluster
 	}
