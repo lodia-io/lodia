@@ -130,7 +130,7 @@ func reads(cp *lodiav1alpha1.ControlPlane, endpoint lodiav1alpha1.EndpointStatus
 		InCluster: lodiav1alpha1.HostPort{Host: endpoint.InCluster.Host}, Tunnel: lodiav1alpha1.HostPort{Host: endpoint.Tunnel.Host},
 	}
 	if addons := cp.Status.Addons; addons != nil {
-		c.Status.Addons = &lodiav1alpha1.AddonsStatus{TrustTime: addons.TrustTime.DeepCopy(), ClusterCATime: addons.ClusterCATime.DeepCopy(), TunnelClient: *addons.TunnelClient.DeepCopy()}
+		c.Status.Addons = &lodiav1alpha1.AddonsStatus{TrustTime: addons.TrustTime.DeepCopy(), ClusterCATime: addons.ClusterCATime.DeepCopy()}
 	}
 	if components := cp.Status.Components; components != nil {
 		c.Status.Components = &lodiav1alpha1.ComponentsStatus{

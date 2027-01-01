@@ -481,8 +481,6 @@ func (w shaped) Patch(ctx context.Context, obj client.Object, patch client.Patch
 	return nil
 }
 
-var errReadFailed = errors.New("injected: the API server did not answer")
-
 func TestTheTenantGetsItsObjects(t *testing.T) {
 	ctx := t.Context()
 	cp := controlPlane(t, "tenant-objects")
@@ -1680,11 +1678,6 @@ func refuseConfigMap(t *testing.T, admin *tenantClient, name string) {
 
 func refuseConfigMapIn(t *testing.T, admin *tenantClient, namespace, name string) {
 	t.Helper()
-	refuseIn(t, admin, "configmaps", &corev1.ConfigMap{}, namespace, name)
-}
-
-func refuseIn(t *testing.T, admin *tenantClient, resource string, current client.Object, namespace, name string) {
-	t.Helper()
 	ctx := t.Context()
 	policy := &admissionregistrationv1.ValidatingAdmissionPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "no-" + name},
@@ -1693,7 +1686,7 @@ func refuseIn(t *testing.T, admin *tenantClient, resource string, current client
 				ResourceNames: []string{name},
 				RuleWithOperations: admissionregistrationv1.RuleWithOperations{
 					Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
-					Rule:       admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{resource}},
+					Rule:       admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"configmaps"}},
 				},
 			}}},
 			Validations: []admissionregistrationv1.Validation{{Expression: "object.metadata.namespace != '" + namespace + "'", Message: "kept out by the tenant's policy"}},
@@ -1708,6 +1701,7 @@ func refuseIn(t *testing.T, admin *tenantClient, resource string, current client
 			t.Fatal(err)
 		}
 	}
+	current := &corev1.ConfigMap{}
 	testenv.Eventually(t, func() error {
 		if err := admin.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, current); err != nil {
 			return err

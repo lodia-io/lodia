@@ -6,8 +6,6 @@
 package contract
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"strconv"
 	"strings"
 	"time"
@@ -146,12 +144,6 @@ const (
 // A mounted kubeconfig is taken up within its SignerPropagation, and five minutes more until client-go reloads it.
 // A rehearsal builds its clients once, so the rehearsal ends its copy after this time.
 const KubeconfigDrain = 15 * time.Minute
-
-// TunnelClientHash is that of status.addons.tunnelClient, over the data of lodiav1alpha1.TunnelClientSecret.
-func TunnelClientHash(data map[string][]byte) string {
-	sum := sha256.Sum256(data[lodiav1alpha1.TLSCertKey])
-	return hex.EncodeToString(sum[:])
-}
 
 // PodsEndWithin bounds a wait for pods of a control plane that were told to end, since on a lost node one never goes.
 // An API server has a grace of 90 seconds, and the rest is for a slow kubelet and for clocks that differ.

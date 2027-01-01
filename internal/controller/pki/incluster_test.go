@@ -61,11 +61,6 @@ func TestEachWayPodsGoIsNamedInTheCertificates(t *testing.T) {
 			if want := len(secretTable(cp.Name)); len(secrets) != want {
 				t.Errorf("%d Secrets, want %d and none of the tunnel's: %v", len(secrets), want, slices.Sorted(maps.Keys(secrets)))
 			}
-			for _, name := range tunnelSecrets {
-				if secrets[name] != nil {
-					t.Errorf("%s written outside gateway mode", name)
-				}
-			}
 			ns := cp.Namespace
 			for name, want := range map[string][2][]string{
 				"dev-apiserver-serving": {

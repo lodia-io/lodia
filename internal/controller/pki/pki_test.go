@@ -898,10 +898,8 @@ func TestAGatewayControlPlaneWaitsForItsEndpoint(t *testing.T) {
 			t.Errorf("%s issued from spec.endpoint.gateway before status.endpoint", name)
 		}
 	}
-	for _, name := range []string{"dev-cakey-tunnel", "dev-tunnel-ca", "dev-tunnel-client"} {
-		if secrets[name] == nil {
-			t.Errorf("%s not issued while waiting for the endpoint", name)
-		}
+	if secrets["dev-front-proxy-client"] == nil {
+		t.Error("dev-front-proxy-client, which names no host, not issued while waiting for the endpoint")
 	}
 }
 

@@ -76,16 +76,11 @@ func TestUsageExitsTwo(t *testing.T) {
 		{"addr without --address", []string{"addr"}, "--address"},
 		{"addr without --address, checking", []string{"addr", "--check"}, "--address"},
 		{"addr with no IP", []string{"addr", "--address=tunnel.lodia.test"}, "--address"},
-		{"proxy without --listen", []string{"proxy", "--upstream=u:1", "--cert-dir=c", "--ca=a", "--socket=s"}, "--listen"},
-		{"proxy without --upstream", []string{"proxy", "--listen=l:1", "--cert-dir=c", "--ca=a", "--socket=s"}, "--upstream"},
-		{"proxy without the tunnel and without --listen", []string{"proxy", "--upstream=u:1", "--ca=a", "--socket=s"}, "--listen"},
-		{"proxy without the tunnel and without --upstream", []string{"proxy", "--listen=l:1", "--ca=a", "--socket=s"}, "--upstream"},
-		{"proxy without the tunnel and without --socket", []string{"proxy", "--listen=l:1", "--upstream=u:1", "--ca=a"}, "--socket"},
-		{"proxy without the tunnel and with an upstream without a port", []string{"proxy", "--listen=l:1", "--upstream=u", "--ca=a", "--socket=s"}, "--upstream"},
-		{"proxy without the tunnel and without --ca", []string{"proxy", "--listen=l:1", "--upstream=u:1", "--socket=s"}, "--ca"},
-		{"proxy without --ca", []string{"proxy", "--listen=l:1", "--upstream=u:1", "--cert-dir=c", "--socket=s"}, "--ca"},
-		{"proxy without --socket", []string{"proxy", "--listen=l:1", "--upstream=u:1", "--cert-dir=c", "--ca=a"}, "--socket"},
-		{"proxy with an upstream without a port", []string{"proxy", "--listen=l:1", "--upstream=u", "--cert-dir=c", "--ca=a", "--socket=s"}, "--upstream"},
+		{"proxy without --listen", []string{"proxy", "--upstream=u:1", "--ca=a", "--socket=s"}, "--listen"},
+		{"proxy without --upstream", []string{"proxy", "--listen=l:1", "--ca=a", "--socket=s"}, "--upstream"},
+		{"proxy without --socket", []string{"proxy", "--listen=l:1", "--upstream=u:1", "--ca=a"}, "--socket"},
+		{"proxy with an upstream without a port", []string{"proxy", "--listen=l:1", "--upstream=u", "--ca=a", "--socket=s"}, "--upstream"},
+		{"proxy without --ca", []string{"proxy", "--listen=l:1", "--upstream=u:1", "--socket=s"}, "--ca"},
 		{"probe without --socket", []string{"probe"}, "--socket"},
 		{"probe --ready without --socket", []string{"probe", "--ready"}, "--socket"},
 		{"install without a path", []string{"install"}, "install <path>"},
@@ -237,15 +232,7 @@ func TestTheModesWorkUnderTheirFlags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tunnelCA, err := certs.NewCA("tunnel", time.Now(), time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
 	servingLeaf, err := cluster.Issue(certs.Profile{CommonName: "localhost", DNSNames: []string{"localhost"}, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}, time.Now(), time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	clientLeaf, err := tunnelCA.Issue(certs.Profile{CommonName: "tunnel-client", Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, time.Now(), time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +288,7 @@ func TestTheModesWorkUnderTheirFlags(t *testing.T) {
 	})
 
 	proxy := start(t, "proxy",
-		"--listen="+proxyListen, "--upstream="+net.JoinHostPort("localhost", servePort), "--cert-dir="+pairDir(t, clientLeaf), "--ca="+caDir(t, cluster), "--socket="+socket)
+		"--listen="+proxyListen, "--upstream="+net.JoinHostPort("localhost", servePort), "--tunnel", "--ca="+caDir(t, cluster), "--socket="+socket)
 	eventually(t, "probe", func() bool { return exitCode(t, "probe", "--socket="+socket) == 0 })
 
 	echoed := func() error {

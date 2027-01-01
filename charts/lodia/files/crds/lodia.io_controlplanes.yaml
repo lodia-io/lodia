@@ -1714,7 +1714,7 @@ spec:
               paused:
                 description: |-
                   paused stops Lodia's work here, a deletion included; everything keeps running, and KubeconfigRequests and ComponentCredentials are still served.
-                  Nothing renews certificates or holds the controller manager meanwhile: in gateway mode every pod of the tenant loses its API 30 days after the renewal time of the tunnel's client certificate.
+                  Nothing renews certificates or holds the controller manager meanwhile.
                 type: boolean
               placement:
                 description: |-
@@ -2419,26 +2419,6 @@ spec:
                       Extension API servers learn from it whose certificates to accept; a CredentialRotation of the client CA, the request CA or the internal CAs ends with it.
                     format: date-time
                     type: string
-                  tunnelClient:
-                    description: |-
-                      tunnelClient is the client certificate of the in-cluster tunnel that the nodes have, from Secret kube-system/apiserver-proxy-client in the tenant; absent without endpoint.gateway.
-                      In a CredentialRotation of the internal CAs the old tunnel CA leaves five minutes after the nodes have a certificate of the new one.
-                    properties:
-                      hash:
-                        description: hash is the SHA-256 of tls.crt of Secret <cp>-tunnel-client,
-                          in hexadecimal.
-                        maxLength: 64
-                        minLength: 64
-                        type: string
-                      since:
-                        description: since is when Lodia found the certificate in
-                          the tenant's Secret for the first time.
-                        format: date-time
-                        type: string
-                    required:
-                    - hash
-                    - since
-                    type: object
                   version:
                     description: version is the Kubernetes version of that render.
                     maxLength: 16

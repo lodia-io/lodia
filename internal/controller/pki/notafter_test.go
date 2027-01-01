@@ -6,7 +6,6 @@ package pki_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -21,40 +20,27 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 )
 
-func TestNotAfterIsTheEarliestExpiryOfTheMode(t *testing.T) {
-	for i, c := range []struct {
-		name     string
-		endpoint lodiav1alpha1.Endpoint
-		publish  func(*testing.T, *lodiav1alpha1.ControlPlane)
-		earliest string
-		lifetime time.Duration
-	}{
-		{"nodePort", lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}}, publishEndpoint, "dev-apiserver-kubelet-client", 365 * day},
-		{"gateway", gatewayEndpoint(), publishGatewayEndpoint, "dev-tunnel-client", 90 * day},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			start := time.Now()
-			now := clocktesting.NewFakePassiveClock(start)
-			r := longLived()
-			r.Clock = now
-			cp := controlPlaneAt(t, fmt.Sprintf("pki-not-after-%d", i), c.endpoint)
-			reconcile(t, r, cp)
-			now.SetTime(start.Add(day))
-			c.publish(t, cp)
-			reconcile(t, r, cp)
-			expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+func TestNotAfterIsTheEarliestExpiry(t *testing.T) {
+	start := time.Now()
+	now := clocktesting.NewFakePassiveClock(start)
+	r := longLived()
+	r.Clock = now
+	cp := controlPlaneAt(t, "pki-not-after", gatewayEndpoint())
+	reconcile(t, r, cp)
+	now.SetTime(start.Add(day))
+	publishGatewayEndpoint(t, cp)
+	reconcile(t, r, cp)
+	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 
-			secrets := secretsOf(t, cp)
-			want := start.Add(c.lifetime).Truncate(time.Second)
-			if got := parseTLS(t, secrets[c.earliest]).Cert.NotAfter; !got.Equal(want) {
-				t.Fatalf("%s ends at %s, want %s", c.earliest, got, want)
-			}
-			if serving := parseTLS(t, secrets["dev-apiserver-serving"]).Cert.NotAfter; !serving.After(want) {
-				t.Fatalf("dev-apiserver-serving ends at %s, want after %s", serving, want)
-			}
-			expectNotAfter(t, cp, want)
-		})
+	secrets := secretsOf(t, cp)
+	want := start.Add(r.LeafLifetime).Truncate(time.Second)
+	if got := parseTLS(t, secrets["dev-apiserver-kubelet-client"]).Cert.NotAfter; !got.Equal(want) {
+		t.Fatalf("dev-apiserver-kubelet-client ends at %s, want %s", got, want)
 	}
+	if serving := parseTLS(t, secrets["dev-apiserver-serving"]).Cert.NotAfter; !serving.After(want) {
+		t.Fatalf("dev-apiserver-serving ends at %s, want after %s", serving, want)
+	}
+	expectNotAfter(t, cp, want)
 }
 
 func TestNotAfterMovesWithTheRenewalItNames(t *testing.T) {
@@ -64,7 +50,9 @@ func TestNotAfterMovesWithTheRenewalItNames(t *testing.T) {
 	cp := controlPlaneAt(t, "pki-not-after-renewal", gatewayEndpoint())
 	publishGatewayEndpoint(t, cp)
 	reconcile(t, r, cp)
-	old := parseTLS(t, secretOf(t, cp, "dev-tunnel-client")).Cert
+	reissue(t, cp, secretOf(t, cp, "dev-cakey-front-proxy"), "dev-front-proxy-client", now.Now(), 90*day, func(*certs.Profile) {})
+	reconcileOnce(t, r, cp)
+	old := parseTLS(t, secretOf(t, cp, "dev-front-proxy-client")).Cert
 	expectNotAfter(t, cp, old.NotAfter)
 	due := certs.RenewalTime(old)
 
@@ -76,18 +64,19 @@ func TestNotAfterMovesWithTheRenewalItNames(t *testing.T) {
 	}
 
 	now.SetTime(due)
-	r.Client = failingApply{Client: controller, secret: "dev-tunnel-client"}
+	r.Client = failingApply{Client: controller, secret: "dev-front-proxy-client"}
 	reconcileFails(t, r, cp)
 	expectCertificatesReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonIssuing)
 	expectNotAfter(t, cp, old.NotAfter)
 
 	r.Client = controller
 	reconcile(t, r, cp)
-	renewed := parseTLS(t, secretOf(t, cp, "dev-tunnel-client")).Cert
-	if want := due.Add(90 * day); !renewed.NotAfter.Equal(want) {
-		t.Fatalf("the renewed dev-tunnel-client ends at %s, want %s", renewed.NotAfter, want)
+	renewed := parseTLS(t, secretOf(t, cp, "dev-front-proxy-client")).Cert
+	next := parseTLS(t, secretOf(t, cp, "dev-apiserver-kubelet-client")).Cert
+	if !renewed.NotAfter.After(next.NotAfter) {
+		t.Fatalf("the renewed dev-front-proxy-client ends at %s, want after %s", renewed.NotAfter, next.NotAfter)
 	}
-	expectNotAfter(t, cp, renewed.NotAfter)
+	expectNotAfter(t, cp, next.NotAfter)
 }
 
 func TestAPreviousEtcdGenerationIsLeftOutOfNotAfter(t *testing.T) {

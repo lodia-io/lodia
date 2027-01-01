@@ -82,7 +82,7 @@ func (s *Server) Run(ctx context.Context) error {
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() error { s.pair.watch(ctx); return nil })
 	g.Go(func() error {
-		if !allLoaded(ctx, s.pair.loaded) {
+		if !s.pair.wait(ctx) {
 			return nil
 		}
 		return s.serve(ctx)

@@ -62,7 +62,7 @@ A change of mind changes the file, and git keeps the old text.
 - [a-ca-for-each-purpose](a-ca-for-each-purpose.md) — so that a routine rotation touches no node.
 - [a-new-ca-signs-at-once](a-new-ca-signs-at-once.md) — how a CA is replaced in two writes, and a kubelet signer in three.
 - [the-cluster-ca-waits-for-no-node](the-cluster-ca-waits-for-no-node.md) — how nodes go on under a new one.
-- [the-internal-cas-go-together](the-internal-cas-go-together.md) — one object for all three.
+- [the-internal-cas-go-together](the-internal-cas-go-together.md) — one object for both.
 - [trust-ends-with-a-restart](trust-ends-with-a-restart.md) — how a changed Secret restarts a component.
 - [rotations-run-from-secrets](rotations-run-from-secrets.md) — deleting a `CredentialRotation` stops nothing.
 - [lost-keys-are-put-back](lost-keys-are-put-back.md) — a lost key is reported and put back, not made again.

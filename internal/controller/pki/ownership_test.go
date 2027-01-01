@@ -246,7 +246,7 @@ func TestANewTenantBesideAnOrphanedEtcdGenerationGetsItsCAs(t *testing.T) {
 	attemptSeeing(t, r, cp, pki.Seen{Secrets: labelledSecrets(t, cp), NoEtcdYet: true})
 	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 	secrets := secretsOf(t, cp)
-	for _, name := range []string{"dev-cakey-cluster", "dev-cakey-client", "dev-cakey-front-proxy", "dev-cakey-etcd", "dev-cakey-tunnel", "dev-sa-keys", "dev-encryption-config"} {
+	for _, name := range []string{"dev-cakey-cluster", "dev-cakey-client", "dev-cakey-front-proxy", "dev-cakey-etcd", "dev-sa-keys", "dev-encryption-config"} {
 		if secrets[name] == nil {
 			t.Errorf("%s was not created beside an etcd generation no ControlPlane controls", name)
 		}
