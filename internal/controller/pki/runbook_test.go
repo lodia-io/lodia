@@ -173,6 +173,53 @@ func TestNothingIsCopiedWhileASecretIsDamaged(t *testing.T) {
 	}
 }
 
+func TestACopyThatCannotBeWrittenLeavesTheLastOneAndFails(t *testing.T) {
+	t.Parallel()
+	cp := controlPlane(t, "copy-full-disk")
+	publishEndpoint(t, cp)
+	reconcile(t, newReconciler(time.Hour), cp)
+	dir, run := shellFolder(t)
+	run(dailyCopy(t, cp, "10s"))
+	copies := func() map[string]string {
+		t.Helper()
+		of := map[string]string{}
+		if err := filepath.WalkDir(filepath.Join(dir, string(cp.UID)), func(file string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || d.Name() == "new" {
+				return err
+			}
+			content, err := os.ReadFile(file)
+			of[file] = string(content)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return of
+	}
+	before := copies()
+	if len(before) != 9 {
+		t.Fatalf("the copy holds %d files, want the eight Secrets and the encryption keys once more", len(before))
+	}
+	fails := func(script string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "daily.sh"), []byte(script), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		run("if bash daily.sh; then echo 'the run says that all is well'; exit 1; fi\n")
+	}
+	fails("trap '' XFSZ\nulimit -f 0\n" + dailyCopy(t, cp, "10s"))
+	after := copies()
+	for file, content := range before {
+		if after[file] != content {
+			t.Errorf("a day on which nothing can be written leaves %d bytes of the last copy of %s, which had %d", len(after[file]), filepath.Base(file), len(content))
+		}
+	}
+	deleteSecrets(t, cp, "dev-cakey-etcd")
+	fails(dailyCopy(t, cp, "10s"))
+	if !maps.Equal(copies(), before) {
+		t.Error("a Secret that is not there has taken something from the last copy")
+	}
+}
+
 func TestTheRunbookPutsACopyInPlaceOfWhatIsThere(t *testing.T) {
 	t.Parallel()
 	cp := controlPlane(t, "runbook-put")

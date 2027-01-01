@@ -18,23 +18,26 @@ cluster=prod-eu
 uid=$(kubectl -n team-a get controlplane "$cluster" -o jsonpath='{.metadata.uid}')
 kubectl -n team-a wait controlplane/"$cluster" --timeout=1m \
   --for=jsonpath='{.status.conditions[?(@.type=="CertificatesReady")].status}'=True &&
-mkdir -p "$uid" &&
+mkdir -p "$uid" && missed= &&
 for s in cakey-cluster cakey-client cakey-front-proxy cakey-etcd \
   cakey-kubeconfig-requests kubelet-signer sa-keys encryption-config; do
-  yaml=$(kubectl -n team-a get secret "$cluster-$s" -o yaml --ignore-not-found)
-  if [ -n "$yaml" ]; then printf '%s\n' "$yaml" > "$uid/$cluster-$s.yaml"; else echo "not copied: $cluster-$s"; fi
+  kubectl -n team-a get secret "$cluster-$s" -o yaml > "$uid/new" && mv "$uid/new" "$uid/$cluster-$s.yaml" ||
+    { echo "not copied: $cluster-$s"; missed=yes; }
 done &&
 file=$uid/$cluster-encryption-config.yaml &&
 keys=$uid/keys-$(grep '^  encryption-config.yaml:' "$file" | cksum | cut -d ' ' -f 1) &&
-mkdir -p "$keys" && cp "$file" "$keys"
+mkdir -p "$keys" && cp "$file" "$keys/new" && mv "$keys/new" "$keys/$cluster-encryption-config.yaml" &&
+[ -z "$missed" ]
 ```
 
 While a key is lost or damaged, nothing is copied, so the last good copy stays.
-A Secret that you may not read keeps its last copy, too, and the loop names it.
+A Secret that cannot be read or written keeps its last copy, too, and the loop names it.
 
 The folder is the cluster's UID: another cluster of the same name, in another namespace or made later, gets one of its own.
 
-Do it every day, and once more when a [rotation](../guides/rotate-credentials.md) becomes `Prepared`, or `Completed` if it has no grace period.
+Do it every day, and see to it that a run that fails is reported: cron itself only mails what a run prints.
+A cluster that you have just made or restored has no copy until you run this.
+Do it once more when a [rotation](../guides/rotate-credentials.md) becomes `Prepared`, or `Completed` if it has no grace period.
 With `EncryptionKey` and no grace period, do it as soon as the object's message says so.
 If the script waits in vain for `CertificatesReady` then, mend first what that says.
 Keep every folder `keys-…`: once the management cluster has come back from a copy, only an older one may have the encryption key that wrote last.
