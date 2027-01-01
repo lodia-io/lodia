@@ -274,12 +274,14 @@ func TestWhatAPeerDoesNotReadStaysWithItsSender(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			sender, reader := net.Conn(<-accepted), net.Conn(client)
-			for _, c := range []*net.TCPConn{sender.(*net.TCPConn), client.NetConn().(*net.TCPConn)} {
-				if err := errors.Join(c.SetReadBuffer(testBuffer), c.SetWriteBuffer(testBuffer), c.SetDeadline(time.Now().Add(time.Minute))); err != nil {
-					t.Fatal(err)
-				}
+			apiServer, raw, deadline := <-accepted, client.NetConn().(*net.TCPConn), time.Now().Add(time.Minute)
+			if err := errors.Join(
+				apiServer.SetReadBuffer(testBuffer), apiServer.SetDeadline(deadline),
+				raw.SetReadBuffer(testBuffer), raw.SetWriteBuffer(testBuffer), raw.SetDeadline(deadline),
+			); err != nil {
+				t.Fatal(err)
 			}
+			sender, reader := net.Conn(apiServer), net.Conn(client)
 			if !answer {
 				sender, reader = reader, sender
 			}

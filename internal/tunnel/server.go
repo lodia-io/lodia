@@ -279,7 +279,9 @@ func (s *Server) handle(ctx context.Context, raw *net.TCPConn, cfg *tls.Config) 
 func (s *Server) dialUpstream(ctx context.Context) (conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.DialTimeout)
 	defer cancel()
-	dialed, err := tcpDialer().DialContext(ctx, "tcp", s.Upstream)
+	dialer := tcpDialer()
+	dialer.Control = announceSegment
+	dialed, err := dialer.DialContext(ctx, "tcp", s.Upstream)
 	if err != nil {
 		return nil, err
 	}
