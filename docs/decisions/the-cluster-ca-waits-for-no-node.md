@@ -24,7 +24,7 @@ So Lodia never asks a node which CA it trusts.
 
 The tenant has a CA once it is in the `kube-root-ca.crt` of `kube-system`, as pods read it, and then in `cluster-info`, which `kubeadm join` reads.
 Tenant then puts the bundle's time into `status.addons.clusterCATime`.
-It writes `cluster-info` also while a release waits.
+While a release waits, `cluster-info` gets the new CA alone.
 
 ## Why
 
@@ -35,7 +35,7 @@ It writes `cluster-info` also while a release waits.
   So it restarts for each change of the bundle, and `wait-secrets` holds it until the kubelet [has brought that](an-api-server-waits-for-etcd.md).
 - It also signs `cluster-info` for each token, and `kubeadm join` fails on a signature of other content ([token.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/cmd/kubeadm/app/discovery/token/token.go#L183-L185)), or where its second read differs from its first ([token.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/cmd/kubeadm/app/discovery/token/token.go#L140-L144)).
   So `cluster-info` changes only once the new one is at work.
-  A join between the two fails, and goes through when run again.
+  A join between the two fails, and works when run again.
 - `kubeadm join` refuses a `cluster-info` with no CA whose hash it was given ([token.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/cmd/kubeadm/app/discovery/token/token.go#L190-L209)).
   The hashes are of the bundle, so the two always share a CA.
 - A client checks a certificate only as it connects.

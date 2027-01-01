@@ -54,7 +54,7 @@ put "$uid/prod-eu-cakey-cluster.yaml"
 Put back only what is missing: first [`encryption-config`](encryption-key.md), then `sa-keys`, then the CA keys, then `kubelet-signer`.
 
 `CertificatesReady` is true again within a minute, or six without a copy of `kubelet-signer`.
-End a pause with `spec.paused: false`: until then an API server that restarts waits beside an older copy.
+End a pause with `spec.paused: false`: until then API servers and controller managers that restart wait beside older copies.
 Then [copy the keys](../operate/ca-keys.md) again.
 
 ## Without a copy
@@ -105,7 +105,7 @@ kubectl -n team-a create secret generic prod-eu-sa-keys \
 ```
 
 Look into both files, then `put` them back.
-An empty one would reach the running pods, too, and replace the last copy.
+An empty one would reach the running pods and replace the last copy.
 Each can hold more than one file: put back all of them, or a rotation under way cuts pods off.
 
 If no pod runs and there is no copy of `sa-keys`, create a `CredentialRotation` with [`credential: ServiceAccountKey`](../guides/rotate-serviceaccount-key.md) and `ifLost: Replace`.

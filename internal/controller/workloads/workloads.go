@@ -244,7 +244,7 @@ type Deployed struct {
 	// Err holds the refusals, too, and Again is when the part wants to come back.
 	Err   error
 	Again time.Duration
-	// Tries are what a held pass has yet to try.
+	// Tries are what a pass that is held or waits has yet to try.
 	Tries []objectwrite.Object
 
 	generation int64
@@ -440,7 +440,8 @@ func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 	default:
 		results = append(writes.Apply(ctx, policies...), writes.Look(ctx, rest...)...)
 	}
-	if rendered && in.report == "" {
+	// Without an endpoint no Deployment has ever been sent, so nothing stands against one.
+	if filesErr == nil && in.report == "" && (rendered || exposed.endpoint == nil) {
 		writes.Whole(out.apiServer.conditionType)
 	}
 	refusals, failed := objectwrite.Errors(results)

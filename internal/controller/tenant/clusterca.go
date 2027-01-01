@@ -57,15 +57,7 @@ func (r *Reconciler) shareClusterCA(ctx context.Context, cp, stored *lodiav1alph
 	if err != nil || !signed {
 		return nil, err
 	}
-	endpoint := cp.Status.Endpoint
-	if addons := cp.Status.Addons; addons != nil && addons.Endpoint != (lodiav1alpha1.EndpointStatus{}) {
-		endpoint = addons.Endpoint
-	}
-	info, err := clusterInfo(serverOf(endpoint), bundle.Data[lodiav1alpha1.CACertKey])
-	if err != nil {
-		return nil, err
-	}
-	shared, err := tenant.replaceClusterInfo(ctx, info)
+	shared, err := tenant.replaceClusterCA(ctx, bundle.Data[lodiav1alpha1.CACertKey])
 	if f, ok := errors.AsType[*failure](err); ok && f.verdict != "" {
 		return f, nil
 	}
@@ -73,6 +65,18 @@ func (r *Reconciler) shareClusterCA(ctx context.Context, cp, stored *lodiav1alph
 		return nil, err
 	}
 	return nil, r.applyStatus(ctx, cp, stored, lodiav1alpha1.AddonsStatus{ClusterCATime: stamp})
+}
+
+// clusterInfoOf returns the kubeconfig of a stored cluster-info and the server that it leads to.
+// Each pass goes by that server, never by status.addons.endpoint, which also waits for every other add-on.
+func clusterInfoOf(body []byte) (file, server string) {
+	stored, err := tenantclient.Decode(body, nil, fileOf(clusterInfoKey))
+	if err != nil {
+		return "", ""
+	}
+	_, server, _ = strings.Cut(*stored, "server: ")
+	server, _, _ = strings.Cut(server, "\n")
+	return *stored, server
 }
 
 // keepClusterInfo has info repeat the kubeconfig that the tenant has, if that leads to server.
@@ -84,22 +88,27 @@ func (a tenantAPI) keepClusterInfo(ctx context.Context, info *unstructured.Unstr
 	if body == nil {
 		return nil
 	}
-	if file, err := tenantclient.Decode(body, nil, fileOf(clusterInfoKey)); err == nil && strings.Contains(*file, "server: "+server+"\n") {
-		return unstructured.SetNestedField(info.Object, *file, "data", clusterInfoKey)
+	if file, leads := clusterInfoOf(body); leads == server {
+		return unstructured.SetNestedField(info.Object, file, "data", clusterInfoKey)
 	}
 	return nil
 }
 
-// replaceClusterInfo writes only where the kubeconfig is another, and says whether the tenant has the one of info.
+// replaceClusterCA changes the CA of cluster-info alone, since a moved endpoint waits for the grant, and says whether the tenant has it.
 // One that is missing the rest of the held pass makes again, and one of another owner stays.
-func (a tenantAPI) replaceClusterInfo(ctx context.Context, info *unstructured.Unstructured) (bool, error) {
-	e := entryOf(info)
+func (a tenantAPI) replaceClusterCA(ctx context.Context, clusterCA []byte) (bool, error) {
+	e := entry{Version: "v1", Kind: "ConfigMap", Namespace: metav1.NamespacePublic, Name: "cluster-info"}
 	body, err := a.read(ctx, e)
 	if err != nil {
 		return false, failed(e, err)
 	}
 	if body == nil {
 		return false, nil
+	}
+	file, server := clusterInfoOf(body)
+	info, err := clusterInfo(server, clusterCA)
+	if err != nil {
+		return false, err
 	}
 	existing, err := tenantclient.Decode(body, nil, objectOf(e.Kind, info.Object))
 	if err != nil {
@@ -108,8 +117,7 @@ func (a tenantAPI) replaceClusterInfo(ctx context.Context, info *unstructured.Un
 	if !existing.applied {
 		return false, nil
 	}
-	wanted, _, _ := unstructured.NestedString(info.Object, "data", clusterInfoKey)
-	if file, err := tenantclient.Decode(body, nil, fileOf(clusterInfoKey)); err == nil && *file == wanted {
+	if wanted, _, _ := unstructured.NestedString(info.Object, "data", clusterInfoKey); file == wanted {
 		return true, nil
 	}
 	// The rest of the pass compares the object with its own render, which may have a newer endpoint.

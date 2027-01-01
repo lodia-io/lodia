@@ -19,14 +19,18 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 )
 
-// Tries says whether Try would ask about o: it leaves out one whose condition on record is True and names no refusal.
-// A condition that is not True may hide a refusal under a reason of its own.
+// Tries says whether Try would ask about o.
+// A held pass asks unless its condition on record is True and names no refusal: one that is not True may hide a refusal under a reason of its own.
+// Any other asks under a refusal alone, and only about what it looked at, so that the creation of a tenant costs no dry run.
 func (p *Pass) Tries(o Object) bool {
 	c := meta.FindStatusCondition(p.controlPlane.Status.Conditions, o.Condition)
-	return p.held && (o.Condition == "" || c == nil || c.Status != metav1.ConditionTrue || slices.Contains(contract.Refusals(), c.Reason))
+	if c != nil && slices.Contains(contract.Refusals(), c.Reason) {
+		return p.held || p.looked[objectOf(o.Render)]
+	}
+	return p.held && (o.Condition == "" || c == nil || c.Status != metav1.ConditionTrue)
 }
 
-// Try sends by dry run what the grant would send, but for what the pass has just created or could not write
+// Try sends by dry run what the next write would send, but for what the pass has just created or could not write
 // (docs/decisions/held-writes-by-dry-run.md).
 // It comes after the last write of the pass: a webhook that hangs takes its time again on every one, since no dry run is remembered.
 // Its error holds the refusals and the dry runs that got no answer.
