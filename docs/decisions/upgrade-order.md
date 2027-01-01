@@ -11,7 +11,7 @@ Every other part takes its version from what runs, not from the target:
 - the objects inside the tenant, from the oldest of the three.
 
 An older pod that still ends counts, for two minutes at most.
-The controller manager and the scheduler restart by the same rule after [an etcd member lost data](dedicated-etcd-by-default.md).
+The controller manager and the scheduler restart by the same rule after [an etcd member lost data](upgrades-and-maintenance-windows.md#why).
 
 A minor step has this order:
 

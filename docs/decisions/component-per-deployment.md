@@ -4,7 +4,7 @@ Decided 2026-10-25.
 
 ## Decision
 
-The API server, the controller manager and the scheduler run in a Deployment each, and etcd in a StatefulSet of etcd-druid's.
+The API server, the controller manager and the scheduler run in a Deployment each, and etcd in [a StatefulSet](lodia-runs-etcd-itself.md).
 That is four pods for a single control plane and nine for a highly available one.
 
 What serves the API server over a Unix socket, loopback or a shared file runs in its pod: konnectivity-server, lodia-signer, the end of the tunnel and the audit copier.

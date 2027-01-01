@@ -37,7 +37,7 @@ At most `fleet.maxConcurrentRehearsals` copies run at a time, five by default, a
 ## Rejected
 
 - **A rehearsal after the `Backup`:** after one that fails for days the `Backup` is stale.
-- **An `Etcd` of etcd-druid's for the copy:** volumes, certificates and a policy for a pod that lives a minute.
+- **An etcd as a tenant's for the copy:** volumes, certificates and a policy for a pod that lives a minute.
 - **The snapshot of the pre-upgrade `Backup`:** a class without a store would have no rehearsal.
 - **A snapshot that the operator takes:** the tenant's data would pass through the operator.
 - **Counting the objects on both sides:** the copy's own first writes make the counts differ, and an object that cannot be read fails its list anyway.

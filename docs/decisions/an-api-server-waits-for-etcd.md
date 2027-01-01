@@ -18,10 +18,10 @@ Decided 2026-12-27.
   That check would take its ten seconds there, and repeats its last error [for five](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L197-L217).
   `etcd-readiness` stays, which gives etcd two.
 - **The startup probe gives a start an hour at least.**
-- **The Deployments wait until the `ControlPlane`'s own `Etcd` has served once and no restore is ahead of it,** and then for nothing about etcd.
-  So at a first start etcd's pod has its place before an API server that only waits can take it.
-  And none reads [a restored etcd](restore-replaces-the-source.md) that still holds what binds it to its source.
-  An `Etcd` that was deleted and made again has to serve once more.
+- **The Deployments wait until the cluster of the `ControlPlane`'s etcd is on record and no restore is ahead of it,** and then for nothing about etcd.
+  It goes on record once it has answered [the members' controller](lodia-runs-etcd-itself.md) through its quorum.
+  So no API server reads [a restored etcd](restore-replaces-the-source.md) that still holds what binds it to its source.
+  Where etcd's StatefulSet was deleted and made again, they wait once more.
 
 ## Why
 

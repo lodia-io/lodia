@@ -4,7 +4,7 @@ Decided 2026-12-21.
 
 ## Decision
 
-- **Both rehearsals, the recovery of a full etcd, the encryption keys, Tenant, Health and Health's nodes each read their `ControlPlane` through a copy of their own.**
+- **Both rehearsals, etcd's members, the recovery of a full etcd, the encryption keys, Tenant, Health and Health's nodes each read their `ControlPlane` through a copy of their own.**
   A pass makes the copy right after the cached read, and decides by it alone, its checks included.
   Only what it writes of `status` goes over the whole object.
   The copy holds the metadata that a pass reads, the whole spec, and of `status` only what the controller reads.
@@ -31,7 +31,7 @@ Decided 2026-12-21.
 
 ## Why
 
-- Unfiltered, every write of a `ControlPlane` by any controller wakes all of these, and each pass works through a tenant's objects.
+- Unfiltered, every write of a `ControlPlane` wakes all of these, and each pass works through a tenant's objects.
 - Of the fields that the copy holds, the filter misses only what clearing takes out.
   That is chosen by hand, and each controller's test lists what is left.
 

@@ -17,7 +17,7 @@ Some cases wait for less ([rules 3 and 5](release-by-grant.md)): a tenant broken
 | new keys for the class's bucket, in a Secret that `secretRef` newly names | at once, and nothing restarts |
 | a newer patch, with `autoUpdate.kubernetesVersion` | in the window |
 | a ServiceAccount issuer that may leave [after its year](service-account-issuer.md) | with the next release, the next change of issuer, or a JWT authenticator that names it |
-| a renewed certificate that [a component reads only at its start](trust-ends-with-a-restart.md) | at once; while a release waits, etcd's brings the images of that release's etcd-druid |
+| a renewed certificate that [a component reads only at its start](trust-ends-with-a-restart.md) | at once |
 | an etcd member that came back from snapshots or empty | at once |
 | a [loss of client trust](trust-ends-with-a-restart.md), such as the end of an old client CA | at once, the API server alone |
 | an endpoint that moved | at once; a waiting release goes with it once [nothing is to mend](release-by-grant.md) |
@@ -54,7 +54,7 @@ Lodia never writes `spec`: an automatic patch moves `status.target.version`.
 
 - A repair also reaches a tenant that waits for a release, if that release knows its version.
   A refused write of a file or of the Deployment does not stop it, nor does a lost key: only its annotation goes out.
-- Both repairs wait while the tenant is paused, and for a deleted `Etcd` to serve again.
+- Both repairs wait while the tenant is paused, and where etcd's StatefulSet was deleted, for its cluster to be on record again.
   They also wait while a Secret or a file of the pods is missing or unusable, a file's write is unanswered, or a file or the Deployment is another owner's.
 - A renewal restarts etcd outside the window, and the API server where konnectivity is older than v0.37.3, [about every eight months](../guides/upgrade-kubernetes.md#maintenance-windows).
 

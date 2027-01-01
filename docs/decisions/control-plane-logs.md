@@ -9,7 +9,7 @@ Decided 2026-12-07.
 - **The tenant's containers are `kube-apiserver`, `kube-controller-manager`, `kube-scheduler` and `audit`.**
   Their names, and the pod labels `lodia.io/control-plane` and `app.kubernetes.io/name`, change only as the API does.
 - **No other name is promised.**
-  The other containers run machinery of Lodia's own, or etcd, whose containers etcd-druid names.
+  The other containers run machinery of Lodia's own, or etcd.
 - **No way to the logs leads through the tenant's API.**
   kube-apiserver runs without `profiling`, and `extraArgs` refuses `enable-logs-handler`.
 - **The components log klog's text, and Lodia sets no verbosity.**

@@ -5,6 +5,7 @@ Decided 2026-12-27.
 ## Decision
 
 - **An etcd that refuses writes at its quota is `DatastoreReady` False, `SpaceExceeded`.**
+  The builder reads that from the record in which [the members' controller](lodia-runs-etcd-itself.md) names etcd's alarms.
 - **A reconciler of its own frees it, in passes ten seconds apart while that reason stands**:
     1. It reads the status of each voting member; one that names no leader counts as silent.
     2. Before a member's first compaction, and after a failed one, it sends 15,000 requests that change nothing, and has that member read its file for a snapshot that nobody keeps.
@@ -19,26 +20,24 @@ Decided 2026-12-27.
     - One failed, for ten minutes, or until a tenth of the quota has gone and every member compacts.
 - **A quorum is enough:** a member that fails step 1 or 3 is left out, and one that reads its file slower than a quorum gets twice as long.
 - **A step that goes through a file has ten minutes.**
-- **The next pass that finds the etcd open asks for a full snapshot, until one is taken.**
 - **A paused or deleted `ControlPlane` is left alone,** but a pass under way goes on.
 
 ## Why
 
-- At the quota etcd refuses [every put and new lease](https://github.com/etcd-io/etcd/blob/v3.5.27/server/etcdserver/api/v3rpc/quota.go#L36-L90).
+- At the quota etcd refuses [every put and new lease](https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/api/v3rpc/quota.go#L38-L91).
   A delete frees pages inside the file, only a defragmentation makes it smaller, and nothing in etcd lifts the alarm.
-- **Large objects leave the file no room in memory:** etcd keeps its last [10,000 to 15,000 requests](https://github.com/etcd-io/etcd/blob/v3.5.27/server/etcdserver/server.go#L78-L83) there.
-  Each compaction and delete then waits for the disk, [page by page](https://github.com/etcd-io/bbolt/blob/v1.3.12/bolt_unix.go#L60-L65).
-- **A defragmentation holds what it copies at a time up to three times,** as [pages](https://github.com/etcd-io/bbolt/blob/v1.3.12/db.go#L1112-L1121) and as [copies](https://github.com/etcd-io/bbolt/blob/v1.3.12/db.go#L461-L464).
+- **Large objects leave the file no room in memory:** etcd keeps its last thousand requests there, [as its flag says](https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/server.go#L2146-L2164), each with its object.
+  Each compaction and delete then waits for the disk, [page by page](https://github.com/etcd-io/bbolt/blob/v1.5.1/bolt_unix.go#L62-L67).
+  Requests that change nothing push those out, and 15,000 are more than enough (`todo.md`).
+- **A defragmentation holds what it copies at a time up to three times,** as [pages](https://github.com/etcd-io/bbolt/blob/v1.5.1/db.go#L1164-L1174) and as [copies](https://github.com/etcd-io/bbolt/blob/v1.5.1/db.go#L503-L506).
   A member without that memory is killed.
 - **The first try goes by the average object,** since only a read of all tells more: large ones that lie together can kill a member.
   Its pod [says so](https://kubernetes.io/docs/tasks/configure-pod-container/assign-memory-resource/#exceed-a-container-s-memory-limit) until it is replaced.
 - **A step that is cut off goes on in the member.**
-  The next pass would [queue](https://github.com/etcd-io/etcd/blob/v3.5.27/server/mvcc/kvstore.go#L247-L273) another scan, and defragment a second member beside [the first](https://github.com/etcd-io/etcd/blob/v3.5.27/server/etcdserver/api/v3rpc/maintenance.go#L96-L107).
-- **The alarm is in every snapshot taken under it**, and a restore cannot replay a later change onto that.
+  The next pass would [queue](https://github.com/etcd-io/etcd/blob/v3.7.5/server/storage/mvcc/kvstore.go#L244-L270) another scan, and defragment a second member beside [the first](https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/api/v3rpc/maintenance.go#L119-L130).
 
 ## Rejected
 
-- **The builder asks for the snapshot as the condition turns True:** it can pass through `QuorumLost` on the way.
 - **A least time between two recoveries,** as [etcd-operator](https://github.com/etcd-io/etcd-operator/blob/v0.3.0/internal/controller/nospace.go) has it: a tenant that fills up again waits longer.
 - **The leader last:** a member being defragmented votes, and leads on.
 - **An alert on the alarm:** an etcd that stays full is `LodiaControlPlaneNotReady`.
@@ -47,17 +46,17 @@ Decided 2026-12-27.
 
 - An etcd full of objects that nobody deletes stays closed, and [a person decides](../runbooks/etcd-full.md).
 - A single member that is defragmented answers nobody, and `DatastoreReady` can say `QuorumLost`.
-- Each recovery takes one of the full snapshots that a class keeps.
 - **An operator that stops in the middle** costs one more reading and scan, one more try, or two members defragmented at once.
-  One that stops before the snapshot may leave it to the schedule.
 - **An operator whose node is lost while a file is read** leaves that member with it for [a quarter of an hour](https://docs.kernel.org/networking/ip-sysctl.html), or until its pod is deleted.
   A single one may be silent as long.
 - **A member whose compaction hangs** holds the others up for at most ten minutes a look.
 - **An etcd without a memory limit** is tried again after each rest, whatever it holds.
-- The disarm lifts every alarm, and [only this one can be raised](etcd-druid-assumptions.md#etcd).
+- The disarm lifts every alarm, and only this one can be raised.
+  etcd raises the one for corruption in checks that it makes [with a period](https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/server.go#L2258-L2262) or [a feature](https://github.com/etcd-io/etcd/blob/v3.7.5/server/features/etcd_features.go#L92) that Lodia leaves off.
+  The check at its start that Lodia turns on [ends etcd and raises none](https://github.com/etcd-io/etcd/blob/v3.7.5/server/embed/etcd.go#L267-L279).
 
 ## Code
 
-- `internal/controller/datastore`: `sample.go` and `latch.go` see that an etcd is full, `space.go` frees it.
-- `internal/etcddruid`: `EtcdMemory` reads the pods.
+- `internal/etcd/members` — the record of the alarms.
+- `internal/controller/datastore/space.go` — the recovery, and `EtcdMemory`, which reads the members' limits and whether memory killed one.
 - `test/e2e/fulletcd_nightly_test.go` — on kind.
