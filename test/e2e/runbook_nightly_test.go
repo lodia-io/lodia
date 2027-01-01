@@ -201,13 +201,16 @@ func TestTheManagementClusterFromYesterday(t *testing.T) {
 			today = secretsNamed(ctx, t, k8s, key, rotated)
 			return ctx
 		}).
-		Assess("with the snapshot back the tenant refuses the node, whose certificate is of the newest signer", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("with the snapshot back Lodia begins another rotation of the signer, and the tenant refuses the node, whose certificate is of the newest one", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			onTheManagementNode(ctx, t, cfg, managementRestore)
-			steps := pageBlocks(t, key, copiesPage, "The management cluster itself", "sh")
-			until(ctx, t, 5*time.Minute, "the management cluster answers again", func(ctx context.Context) error {
-				return k8s.Get(ctx, key, &lodiav1alpha1.ControlPlane{})
+			again := &lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: "kubelet-signer-again"}, Spec: lodiav1alpha1.CredentialRotationSpec{
+				ControlPlaneRef: saKey.Spec.ControlPlaneRef, Credential: lodiav1alpha1.RotationCredentialKubeletSigner, RequestedBy: saKey.Spec.RequestedBy,
+			}}
+			until(ctx, t, 5*time.Minute, "the management cluster answers again, and takes a rotation that the snapshot lacks", func(ctx context.Context) error {
+				return client.IgnoreAlreadyExists(k8s.Create(ctx, again.DeepCopy()))
 			})
-			run(ctx, steps[0])
+			rotationReads(ctx, t, k8s, again, lodiav1alpha1.ReasonPreparing, 5*time.Minute)
+			run(ctx, pageBlocks(t, key, copiesPage, "The management cluster itself", "sh")[0])
 			for name, s := range secretsNamed(ctx, t, k8s, key, rotated) {
 				if maps.EqualFunc(s.Data, today[name].Data, slices.Equal) {
 					t.Fatalf("%s is the newest one in the snapshot of before its rotation", s.Name)
@@ -230,9 +233,6 @@ func TestTheManagementClusterFromYesterday(t *testing.T) {
 		}).
 		Assess("once the page's commands have run, the tenant is Ready with the newest keys and the node with it, a token of the old key is refused and one of the newest answered", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			steps := pageBlocks(t, key, copiesPage, "The management cluster itself", "sh")
-			if err := k8s.Delete(ctx, saKey); err != nil {
-				t.Fatal(err)
-			}
 			run(ctx, pageBlocks(t, key, keysPage, "Put a Secret back", "sh")[0]+steps[1]+steps[2])
 			until(ctx, t, 15*time.Minute, "the tenant answers the certificate of "+node+" and a token of the newest key, and refuses one of the old key", func(ctx context.Context) error {
 				if err := errors.Join(readsItsNode(ctx, kubelet, node), signsIn(ctx, access, newest)); err != nil {
@@ -247,10 +247,9 @@ func TestTheManagementClusterFromYesterday(t *testing.T) {
 			until(ctx, t, 10*time.Minute, "Ready=True", func(ctx context.Context) error {
 				return controlPlaneReady(ctx, k8s, key, &lodiav1alpha1.ControlPlane{})
 			})
-			for name, s := range secretsNamed(ctx, t, k8s, key, rotated) {
-				if !maps.EqualFunc(s.Data, today[name].Data, slices.Equal) {
-					t.Errorf("%s has other keys than the newest copy", s.Name)
-				}
+			rotationReads(ctx, t, k8s, saKey, lodiav1alpha1.ReasonCompleted, 10*time.Minute)
+			if s := secretsNamed(ctx, t, k8s, key, rotated)[lodiav1alpha1.ServiceAccountKeysSecret]; !maps.EqualFunc(s.Data, today[lodiav1alpha1.ServiceAccountKeysSecret].Data, slices.Equal) {
+				t.Errorf("%s has other keys than the newest copy", s.Name)
 			}
 			return ctx
 		}).

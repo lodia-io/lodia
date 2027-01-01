@@ -39,6 +39,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -864,7 +865,15 @@ func joinAgain(ctx context.Context, t *testing.T, k8s client.Client, key client.
 	if err := access.client.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node}}); err != nil {
 		t.Fatal(err)
 	}
-	kubeadmJoin(ctx, t, k8s, key, access, bootstrapToken(ctx, t, access.client), node)
+	token := createBootstrapToken(ctx, t, access.client)
+	// @todo: one token is enough once the bootstrap signer writes again what was refused (todo.md).
+	if err := wait.PollUntilContextTimeout(ctx, time.Second, 10*time.Second, true, func(ctx context.Context) (bool, error) {
+		return clusterInfoSigned(ctx, access.client, token) == nil, nil
+	}); err != nil {
+		t.Logf("after ten seconds cluster-info has no signature for the first join token: %v", err)
+		token = bootstrapToken(ctx, t, access.client)
+	}
+	kubeadmJoin(ctx, t, k8s, key, access, token, node)
 	waitForNode(ctx, t, access, node)
 }
 
