@@ -372,6 +372,12 @@ func TestAMemberThatStandsStillForAMomentIsSavedAndOneThatStaysSoIsGivenUp(t *te
 	w.store.Next("UploadPart", storetest.Fault{}, storetest.Fault{Hold: hold})
 	w.start()
 	w.await("the first save is done", func(p etcdpage.Saves) bool { return p.Newest != nil && p.Saving == nil })
+	contents := random(60 << 20)
+	for i := range 60 {
+		if _, err := e.Put(t.Context(), fmt.Sprint("/", i), string(contents[i<<20:(i+1)<<20])); err != nil {
+			t.Fatal(err)
+		}
+	}
 	stands := func(d time.Duration, look func()) {
 		e.Signal(syscall.SIGSTOP)
 		defer e.Signal(syscall.SIGCONT)
@@ -392,9 +398,10 @@ func TestAMemberThatStandsStillForAMomentIsSavedAndOneThatStaysSoIsGivenUp(t *te
 
 	again := make(chan struct{})
 	defer close(again)
+	sent := count(w.store.Operations(), "UploadPart")
 	w.store.Next("UploadPart", storetest.Fault{Hold: again})
 	w.ask("two")
-	w.store.Await(t, "UploadPart", 3)
+	w.store.Await(t, "UploadPart", sent+1)
 	begun := time.Now()
 	stands(10*time.Second, func() {
 		page, err := w.get()

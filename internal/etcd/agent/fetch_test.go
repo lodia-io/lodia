@@ -26,7 +26,7 @@ import (
 
 func packedOf(t *testing.T, data []byte) []byte {
 	t.Helper()
-	p, err := pack(bytes.NewReader(data), int64(len(data)))
+	p, err := pack(io.NopCloser(bytes.NewReader(data)), int64(len(data)))
 	if err != nil {
 		t.Fatal(err)
 	}

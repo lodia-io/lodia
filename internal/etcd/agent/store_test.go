@@ -6,6 +6,7 @@ package agent
 import (
 	"bytes"
 	"errors"
+	"io"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -100,7 +101,7 @@ func TestAPrefixIsPutTogetherAsItStands(t *testing.T) {
 
 func TestASaveNamesItsSizeAndUnpacksInOneFrame(t *testing.T) {
 	data := random(3 << 20)
-	p, err := pack(bytes.NewReader(data), int64(len(data)))
+	p, err := pack(io.NopCloser(bytes.NewReader(data)), int64(len(data)))
 	if err != nil {
 		t.Fatal(err)
 	}

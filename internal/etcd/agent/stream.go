@@ -5,6 +5,7 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"hash"
@@ -46,6 +47,7 @@ type snapshot struct {
 	sealed
 	now      func() time.Time
 	stream   etcdserverpb.Maintenance_SnapshotClient
+	letGo    context.CancelFunc
 	version  string
 	database int64
 	blob     []byte
@@ -110,8 +112,14 @@ func (s *snapshot) Read(p []byte) (int, error) {
 	return n, nil
 }
 
+// Close has etcd use again the pages that stand in its snapshot.
+func (s *snapshot) Close() error {
+	s.letGo()
+	return nil
+}
+
 type packed struct {
-	from io.Reader
+	from io.ReadCloser
 	zip  *zstd.Encoder
 	out  bytes.Buffer
 	in   []byte
@@ -120,7 +128,7 @@ type packed struct {
 }
 
 // pack names the size of what from holds in the frame's header.
-func pack(from io.Reader, size int64) (*packed, error) {
+func pack(from io.ReadCloser, size int64) (*packed, error) {
 	zip, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithEncoderConcurrency(1))
 	if err != nil {
 		return nil, err
@@ -149,4 +157,8 @@ func (p *packed) Read(b []byte) (int, error) {
 	n, _ := p.out.Read(b)
 	p.sent += int64(n)
 	return n, nil
+}
+
+func (p *packed) Close() error {
+	return p.from.Close()
 }

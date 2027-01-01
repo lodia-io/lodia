@@ -165,6 +165,19 @@ func TestASaveThatTheStoreHoldsForThirtySecondsIsGivenUpInTheStoresWords(t *test
 	close(hold)
 }
 
+func TestEtcdIsLetGoBeforeTheUploadOfAFailedSaveIsEnded(t *testing.T) {
+	w, etcd := beside(t, nil)
+	etcd.database = random(40 << 20)
+	hold := make(chan struct{})
+	w.store.Next("UploadPart", storetest.Fault{Status: http.StatusForbidden, Code: "AccessDenied"})
+	w.store.Next("AbortMultipartUpload", storetest.Fault{Hold: hold})
+	w.start()
+	w.store.Await(t, "AbortMultipartUpload", 1)
+	within(t, 5*time.Second, "the end of etcd's stream", etcd.closed)
+	close(hold)
+	w.await("the next try is done", func(p etcdpage.Saves) bool { return p.Newest != nil })
+}
+
 func TestASaveThatLastsAnHourIsGivenUp(t *testing.T) {
 	w, etcd := beside(t, nil)
 	hold := make(chan struct{})
@@ -190,21 +203,27 @@ func TestASaveThatLastsAnHourIsGivenUp(t *testing.T) {
 }
 
 func TestTheGuardGoesByWhatTheQuotaHadLeftAsTheSaveBegan(t *testing.T) {
-	const quota = 100 << 20
+	const (
+		quota = 100 << 20
+		open  = 40 << 20
+	)
 	type sizes struct{ file, inUse int64 }
 	for _, c := range []struct {
 		name          string
+		database      int
 		before, after sizes
 		words         string
 	}{
-		{"the file by more than half", sizes{60 << 20, 60 << 20}, sizes{81 << 20, 60 << 20}, errFile.Error()},
-		{"what is in use by more than half", sizes{90 << 20, 40 << 20}, sizes{90 << 20, 71 << 20}, errInUse.Error()},
-		{"both by less", sizes{60 << 20, 40 << 20}, sizes{79 << 20, 69 << 20}, ""},
-		{"with the quota used up", sizes{quota, 20 << 20}, sizes{quota + 50<<20, 90 << 20}, ""},
+		{"the file by more than half", open, sizes{60 << 20, 60 << 20}, sizes{81 << 20, 60 << 20}, errFile.Error()},
+		{"what is in use by more than half", open, sizes{90 << 20, 40 << 20}, sizes{90 << 20, 71 << 20}, errInUse.Error()},
+		{"both by less", open, sizes{60 << 20, 40 << 20}, sizes{79 << 20, 69 << 20}, ""},
+		{"with the quota used up", open, sizes{quota, 20 << 20}, sizes{quota + 50<<20, 90 << 20}, ""},
+		{"the file by more than half once etcd has sent everything", 300 << 10, sizes{60 << 20, 60 << 20}, sizes{81 << 20, 60 << 20}, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			w, etcd := beside(t, nil)
+			etcd.database = random(c.database)
 			put := func(is sizes) {
 				etcd.set(func(f *fakeEtcd) {
 					f.stands.DbSize, f.stands.DbSizeInUse, f.stands.DbSizeQuota = is.file, is.inUse, quota
@@ -218,6 +237,9 @@ func TestTheGuardGoesByWhatTheQuotaHadLeftAsTheSaveBegan(t *testing.T) {
 			put(c.after)
 			if c.words == "" {
 				time.Sleep(time.Second)
+				if page, err := w.get(); err != nil || page.Saving == nil {
+					t.Errorf("the save was given up, %v: %s", err, text(page))
+				}
 				close(hold)
 				w.await("the save is done", func(p etcdpage.Saves) bool { return p.Newest != nil })
 				return

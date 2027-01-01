@@ -96,13 +96,15 @@ func (a *Agent) send(ctx context.Context, giveUp context.CancelCauseFunc, beside
 	if !a.begins(v, save, r) {
 		return errAside
 	}
-	beside.Go(a.guarded(func() { a.guard(ctx, giveUp, before) }))
+	open, letGo := context.WithCancel(ctx)
+	defer letGo()
+	beside.Go(a.guarded(func() { a.guard(open, giveUp, before) }))
 	awaits.Store(new(a.now()))
-	stream, err := a.member.snapshot(ctx)
+	stream, err := a.member.snapshot(open)
 	if err != nil {
 		return says("etcd gives no snapshot: " + etcdSays(err))
 	}
-	from := &snapshot{now: a.now, stream: stream, awaits: &awaits}
+	from := &snapshot{now: a.now, stream: stream, letGo: letGo, awaits: &awaits}
 	err = from.begin()
 	awaits.Store(nil)
 	if err != nil {
@@ -224,7 +226,7 @@ func (a *Agent) watch(ctx context.Context, giveUp context.CancelCauseFunc, begun
 	})
 }
 
-// guard watches etcd while a save is open.
+// guard watches etcd while its snapshot is open.
 // The pages that etcd frees meanwhile it cannot use again, so its file grows, and the file counts against the quota
 // (https://github.com/etcd-io/bbolt/blob/v1.5.1/README.md?plain=1#L849-L850).
 func (a *Agent) guard(ctx context.Context, giveUp context.CancelCauseFunc, before *etcdserverpb.StatusResponse) {
