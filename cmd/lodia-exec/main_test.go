@@ -1147,6 +1147,23 @@ func TestWaitEtcdLeavesAMemberThatNeverAnswersAfterTwentySeconds(t *testing.T) {
 	}
 }
 
+func TestATryWritesNothingOfItsOwn(t *testing.T) {
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := os.Stderr
+	os.Stderr = write
+	t.Cleanup(func() { os.Stderr = previous })
+	if err := askEtcd(t.Context(), nil, "http://127.0.0.1:1"); err == nil {
+		t.Error("an address where nobody listens answered")
+	}
+	_ = write.Close()
+	if got, err := io.ReadAll(read); err != nil || len(got) > 0 {
+		t.Errorf("the try wrote %q (%v), want nothing: the wait's own log has the cause", got, err)
+	}
+}
+
 func TestWaitEtcdHandsNoConnectionToItsCommand(t *testing.T) {
 	etcd := testetcd.StartEngine(t, testetcd.Config{})
 	address, closed := forwarding(t, strings.TrimPrefix(etcd.ClientURL, "http://"))
