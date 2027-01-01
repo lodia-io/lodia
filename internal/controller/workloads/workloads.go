@@ -389,21 +389,6 @@ func (in *inputs) awaited(cp *lodiav1alpha1.ControlPlane, exposed *Exposed, open
 	return nil
 }
 
-// issued says whether each Secret for which a component restarts is there.
-func (in *inputs) issued() bool {
-	if in.certificates == nil {
-		return false
-	}
-	for _, secrets := range restartsFor(in.images) {
-		for _, s := range secrets {
-			if _, ok := in.certificates.RestartTimes[s]; !ok {
-				return false
-			}
-		}
-	}
-	return true
-}
-
 // restartTimes are by component the newest of its Secrets' times and of its template's, so that no answer moves the template back.
 func (in *inputs) restartTimes() map[string]time.Time {
 	out := map[string]time.Time{}
@@ -433,7 +418,7 @@ func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 	awaited := in.awaited(cp, exposed, open)
 	files, filesErr := p.files(ctx, cp, plan, memory, awaited == nil && !held)
 
-	rendered := filesErr == nil && exposed.endpoint != nil && in.target == "" && in.issued()
+	rendered := filesErr == nil && exposed.endpoint != nil && in.target == "" && in.certificates != nil
 	policies := objects(networkPolicies(cp, p.Network))
 	config := files.written
 	if in.report != "" && filesErr == nil {
@@ -450,7 +435,7 @@ func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 	switch {
 	case !blocked:
 		results = writes.Apply(ctx, out.Tries...)
-	case rendered && open && awaited.Reason == lodiav1alpha1.ReasonWaitingForCertificates:
+	case open:
 		results = append(writes.Apply(ctx, policies...), writes.Repair(ctx, rest...)...)
 	default:
 		results = append(writes.Apply(ctx, policies...), writes.Look(ctx, rest...)...)
@@ -1366,7 +1351,7 @@ func lingering(deployments map[string]*appsv1.Deployment, reported *lodiav1alpha
 			continue
 		}
 		if at := slot(reported, component).RestartTime; contract.RestartTime(d.Spec.Template.Annotations).After(ptr.Deref(at, metav1.Time{}).Time) {
-			notes = append(notes, metav1.Condition{Message: "no rotation ends before every pod of " + component + " has restarted" + terminating(d) + ": if their node is lost, see " + lostNode})
+			notes = append(notes, metav1.Condition{Message: "a rotation that restarts " + component + " waits for every pod of it" + terminating(d) + ": if their node is lost, see " + lostNode})
 		}
 	}
 	return notes

@@ -481,6 +481,7 @@ func TestARepairAloneWritesNoRenderAndGoesToNoPodThatLacksAFile(t *testing.T) {
 	}{
 		{"with its file", []string{"file", "main"}, false, nil, []string{"ConfigMap file as it was", "Deployment main as it was"}, []string{"patch of Deployment main"}, repaired},
 		{"without an answer", []string{"file", "main"}, false, starting, []string{"ConfigMap file as it was", "Deployment main failed"}, []string{"patch of Deployment main"}, before},
+		{"refused", []string{"file", "main"}, false, denied, []string{"ConfigMap file as it was", "Deployment main refused"}, []string{"patch of Deployment main"}, before},
 		{"with its file missing", []string{"main"}, false, nil, []string{"ConfigMap file ", "Deployment main as it was"}, nil, before},
 		{"with another owner's", []string{"file", "main"}, true, nil, []string{"ConfigMap file kept by ControlPlane other", "Deployment main left out"}, nil, before},
 		{"missing itself", []string{"file"}, false, nil, []string{"ConfigMap file as it was", "Deployment main "}, nil, ""},
@@ -1199,6 +1200,41 @@ func TestAnotherWriteOfAnObjectHasAVerdictOfItsOwn(t *testing.T) {
 	pass.Apply(ctx, own)
 	pass.Whole(condition)
 	expect(t, "after a pass that has nothing to request there is", standing(pass, condition), []string{"complete: true", "Refused: " + wouldBe})
+}
+
+func TestTheRefusalOfARepairStandsBesideThatOfTheApplyUntilNoneIsOwed(t *testing.T) {
+	const (
+		condition = lodiav1alpha1.ConditionAPIServerReady
+		unapplied = "Refused: the API server refuses Deployment main: forbidden: denied by a policy"
+		both      = "Refused: the API server refuses Deployment main, the restart of Deployment main: forbidden: denied by a policy"
+	)
+	cp := controlPlane(t)
+	c := started()
+	c.apply(t, cp, deployment(cp, "main"))
+	o := objectwrite.Object{Render: nextImage(deployment(cp, "main")), Condition: condition}
+	c.on["Deployment main"] = func() error { return denied }
+	ctx, pass := c.pass(t, cp, false)
+	pass.Apply(ctx, o)
+	pass.Whole(condition)
+	expect(t, "after a refused apply there is", standing(pass, condition), []string{"complete: true", unapplied})
+
+	o.Repair = restart("now")
+	for _, step := range []struct {
+		name   string
+		answer error
+		says   string
+	}{
+		{"is refused", denied, both},
+		{"gets no answer", starting, both},
+		{"goes through", nil, unapplied},
+		{"has nothing to send", denied, unapplied},
+	} {
+		c.on["patch of Deployment main"] = func() error { return step.answer }
+		ctx, pass = c.pass(t, cp, false)
+		pass.Repair(ctx, o)
+		pass.Whole(condition)
+		expect(t, "after a repair that "+step.name+" there is", standing(pass, condition), []string{"complete: true", step.says})
+	}
 }
 
 func judged(condition string, renders ...client.Object) []objectwrite.Object {

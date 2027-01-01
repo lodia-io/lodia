@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net"
 	"strconv"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -74,8 +75,8 @@ func (r *Reconciler) shareClusterCA(ctx context.Context, cp, stored *lodiav1alph
 	return nil, r.applyStatus(ctx, cp, stored, lodiav1alpha1.AddonsStatus{ClusterCATime: stamp})
 }
 
-// keepClusterInfo has info repeat the kubeconfig that the tenant has, if there is one.
-func (a tenantAPI) keepClusterInfo(ctx context.Context, info *unstructured.Unstructured) error {
+// keepClusterInfo has info repeat the kubeconfig that the tenant has, if that leads to server.
+func (a tenantAPI) keepClusterInfo(ctx context.Context, info *unstructured.Unstructured, server string) error {
 	body, err := a.read(ctx, entryOf(info))
 	if err != nil {
 		return failed(entryOf(info), err)
@@ -83,7 +84,7 @@ func (a tenantAPI) keepClusterInfo(ctx context.Context, info *unstructured.Unstr
 	if body == nil {
 		return nil
 	}
-	if file, err := tenantclient.Decode(body, nil, fileOf(clusterInfoKey)); err == nil && *file != "" {
+	if file, err := tenantclient.Decode(body, nil, fileOf(clusterInfoKey)); err == nil && strings.Contains(*file, "server: "+server+"\n") {
 		return unstructured.SetNestedField(info.Object, *file, "data", clusterInfoKey)
 	}
 	return nil

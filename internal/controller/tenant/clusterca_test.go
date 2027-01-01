@@ -155,6 +155,27 @@ func TestAClusterInfoThatMovesOrIsLostHasTheNewClusterCAAtOnce(t *testing.T) {
 	}
 }
 
+func TestAClusterInfoKeepsItsBundleAlsoWhileTheTenantRefusesAnotherAddon(t *testing.T) {
+	cp, admin, r := boundTenant(t, "tenant-cluster-ca-refusing")
+	first, stamp := clusterBundle(t, cp)
+	publishRootCA(t, admin, first)
+	reportControllerManagerRolledFor(t, cp, stamp)
+	refuseConfigMapIn(t, admin, metav1.NamespaceSystem, "kube-proxy")
+	moveEndpoint(t, cp)
+	pass := func(when string) {
+		t.Helper()
+		if err := passWith(t, r, cp); !apistatus.Refused(err) {
+			t.Fatalf("%s a pass whose kube-proxy is refused returned %v", when, err)
+		}
+		if at := serverOf(t, admin, metav1.NamespacePublic, "cluster-info", "kubeconfig"); at != "[https://203.0.113.77:31443]" || !bytes.Equal(joinsWith(t, admin), first) {
+			t.Errorf("%s cluster-info leads to %s, and has the bundle before: %t, want https://203.0.113.77:31443 and it", when, at, bytes.Equal(joinsWith(t, admin), first))
+		}
+	}
+	pass("after the endpoint has moved")
+	addAClusterCA(t, cp, "cluster-ca@1")
+	pass("while the controller manager runs with the bundle before")
+}
+
 func TestAHeldTenantIsToldANewClusterCAAndNothingElse(t *testing.T) {
 	cp, admin := heldTenant(t, "tenant-held-cluster-ca")
 	_, stamp := clusterBundle(t, cp)

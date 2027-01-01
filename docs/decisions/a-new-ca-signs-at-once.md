@@ -14,7 +14,7 @@ Decided 2026-12-28.
 
 What each CA adds is when the last write may come:
 
-- **The cluster CA:** every server shows a certificate of the new one, and [no node is asked](the-cluster-ca-waits-for-no-node.md).
+- **The cluster CA:** the servers show the new one's certificates, the tenant has it, and [no node is asked](the-cluster-ca-waits-for-no-node.md).
 - **The client CA:** Lodia and the components show the new one's.
 - **etcd's CA:** every member and the API servers show certificates of the new one, over [two generations](etcds-certificates-are-generations.md).
 - **The front proxy's CA:** its new certificate is written.

@@ -48,7 +48,7 @@ func (rec record) clusterStep(told set, w *wish, f clusterFacts, now time.Time, 
 		return rec, nil
 	}
 	switch signs := rec.clusterSigns(told, now); {
-	case signs && f.shown:
+	case signs && f.shown && f.taken:
 		rec.authority = rec.drop()
 	case told.same(rec.trusted()) && f.taken && !signs && rec.since.IsZero():
 		rec.grace, rec.since = shorter(rec.grace, new(clusterGrace)), now.Add(joinWithin).UTC().Truncate(time.Second)
@@ -236,7 +236,7 @@ func (r *Part) clusterWaits(t *tenant) (reason, message string) {
 		if shown := t.clusterShown(left.own.Cert); !shown.IsZero() {
 			at = ", at " + rfc3339(shown)
 		}
-		return lodiav1alpha1.ReasonCompleting, "the old cluster CA leaves " + name + " once every server of the control plane shows a certificate of the new one" + at
+		return lodiav1alpha1.ReasonCompleting, "the old cluster CA leaves " + name + " once every server of the control plane shows a certificate of the new one" + at + ", and the tenant has it" + behind
 	case !t.clusterTaken():
 		return lodiav1alpha1.ReasonCompleting, "the old cluster CA has left " + name + ", and the rotation ends once the tenant has that" + behind
 	case len(left.own.Links) == 0:

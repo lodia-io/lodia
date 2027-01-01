@@ -135,7 +135,7 @@ func (e *encryptedTenant) begins(t *testing.T, name, endpoint string, quota int6
 		return c.List(ctx, list, opts...)
 	}})
 	e.r = &datastore.EncryptionReconciler{
-		Client: e.stored, Reader: live, Secrets: e.stored, Druid: newDruid(), Clock: e.clock, Timeout: 5 * time.Second, Rewrites: 5,
+		Client: e.stored, Reader: live, Secrets: e.stored, Druid: newDruid(), Clock: e.clock, Timeout: 5 * time.Second,
 		EtcdClient: func(ctx context.Context, store *etcddruid.Store) (*clientv3.Client, error) {
 			e.looks++
 			return dialURL(e.endpoint)(ctx, store)
@@ -187,7 +187,7 @@ func (e *encryptedTenant) serve(w http.ResponseWriter, r *http.Request) {
 	if _, err := e.etcd.Put(r.Context(), secretsInEtcd+name, e.value(first)); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 	}
-	_, _ = w.Write([]byte(`{"kind":"PartialObjectMetadata","apiVersion":"meta.k8s.io/v1"}`))
+	_, _ = w.Write([]byte(`{"kind":"Table","apiVersion":"meta.k8s.io/v1"}`))
 }
 
 func (e *encryptedTenant) value(on string) string {
@@ -303,7 +303,7 @@ func (e *encryptedTenant) at(version string) lodiav1alpha1.EncryptionStatus {
 	return lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, Rewritten: version}
 }
 
-func TestAFileIsLoadedOnceEveryPodHasShownItForFiveMinutesWithoutABreak(t *testing.T) {
+func TestAFileIsLoadedOnceEveryPodHasShownItAtEachQuestionForFiveMinutes(t *testing.T) {
 	t.Parallel()
 	const behind = "pod loading-apiserver-b on node node-b, which has not loaded the file yet"
 	e := encrypted(t, "loading", testetcd.Config{}, encryptionFile(t, "key-1", "key-2"))
@@ -328,8 +328,6 @@ func TestAFileIsLoadedOnceEveryPodHasShownItForFiveMinutesWithoutABreak(t *testi
 	says("pod loading-apiserver-b on node node-b, which does not say what file it has: dial 10.0.0.2:6443: no route to host", "with a pod that does not answer")
 	delete(e.silent, "10.0.0.2")
 	anew("after a pod without an answer")
-	e.clock.Step(61 * time.Second)
-	anew("after a minute without a question")
 
 	b, old := e.pod("b", ""), e.pod("old", "10.0.0.9")
 	b.Finalizers = []string{"test/held"}
@@ -380,7 +378,7 @@ func TestATenantAtRestIsAskedNothingButTheLookOfTheDay(t *testing.T) {
 		t.Fatalf("after five minutes the status is %+v and etcd was looked at %d times, want %+v and twice", status, e.looks, settled)
 	}
 	rests(3, 72*time.Hour, "the replica")
-	e.r = &datastore.EncryptionReconciler{Client: e.r.Client, Reader: e.r.Reader, Secrets: e.r.Secrets, Druid: e.r.Druid, EtcdClient: e.r.EtcdClient, Clock: e.clock, Timeout: e.r.Timeout, Dial: e.r.Dial, Rewrites: e.r.Rewrites}
+	e.r = &datastore.EncryptionReconciler{Client: e.r.Client, Reader: e.r.Reader, Secrets: e.r.Secrets, Druid: e.r.Druid, EtcdClient: e.r.EtcdClient, Clock: e.clock, Timeout: e.r.Timeout, Dial: e.r.Dial}
 	rests(2, 6*time.Minute, "another replica")
 	rests(1, 24*time.Hour, "that one")
 }
@@ -491,7 +489,7 @@ func TestAnotherVersionOfTheFileIsLookedAtByItsOwnEvent(t *testing.T) {
 	cp := formedControlPlane(t, ns, "watched")
 	runIn(t, ns, func(mgr ctrl.Manager) error {
 		return (&datastore.EncryptionReconciler{
-			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: mgr.GetAPIReader(), Druid: newDruid(), Clock: clock.RealClock{}, Timeout: 5 * time.Second, Rewrites: 5,
+			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: mgr.GetAPIReader(), Druid: newDruid(), Clock: clock.RealClock{}, Timeout: 5 * time.Second,
 			EtcdClient: dialURL(testetcd.Start(t, testetcd.Config{}).ClientURL),
 		}).SetupWithManager(mgr, 1)
 	})
@@ -576,33 +574,49 @@ func TestARefusedSecretIsNamedAndTriedAgainOnceAMinuteWhileTheRestGoesOn(t *test
 	}
 	e.refuses["zone/lost"] = tenantAnswer(http.StatusNotFound, apierrors.NewNotFound(corev1.Resource("namespaces"), "zone").Error())
 	version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
-	waits := func(patches int, waitsFor, when string) {
+	waits := func(patches int, waitsFor string, next time.Duration, when string) {
 		t.Helper()
 		status, after := e.pass(t)
-		if sent := e.sent(); len(sent) != patches || status != (lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: waitsFor}) || after != 10*time.Second {
-			t.Fatalf("%s the tenant got %d requests, and the status is %+v, want %d and %q", when, len(sent), status, patches, waitsFor)
+		if sent := e.sent(); len(sent) != patches || status != (lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: waitsFor}) || after != next {
+			t.Fatalf("%s the tenant got %d requests, the status is %+v and the next pass comes in %s, want %d, %q and %s", when, len(sent), status, after, patches, waitsFor, next)
 		}
 		e.clock.Step(after)
 	}
 	const named = `Secret held/00000, which is refused by the tenant's API server: admission webhook "keep.example.com" denied the request`
-	waits(10, named, "in the first pass, which ends at its tenth refusal,")
-	waits(4, named, "in the second")
+	waits(14, named, time.Minute, "in the first pass")
 	if on := e.on(t); on["key-2"] != 1 {
 		t.Errorf("behind the refusals the values are on %v, want web/a on key-2", on)
 	}
-	for range 5 {
-		waits(0, named, "within a minute")
-	}
-	waits(10, named, "after a minute")
+	waits(13, named, time.Minute, "after a minute")
 	for _, name := range held {
 		delete(e.refuses, name)
 	}
-	waits(3, "Secret held/00000, which is refused by the tenant's API server: admission webhook \"keep.example.com\" denied the request", "in the rest of that round")
-	e.clock.Step(time.Minute)
-	waits(11, "Secret zone/lost, whose Namespace is gone: delete the Secret or create the Namespace again", "once the webhook admits them")
+	waits(13, "Secret zone/lost, whose Namespace is gone: delete the Secret or create the Namespace again", time.Minute, "once the webhook admits them")
 	delete(e.refuses, "zone/lost")
 	if status := e.passes(t, 2*time.Minute); status != e.at(version) {
 		t.Errorf("once nothing is refused the status is %+v, want %s rewritten", status, version)
+	}
+}
+
+func TestASecretWhoseWriteGetsNoAnswerIsNamedAndHoldsUpNoOther(t *testing.T) {
+	t.Parallel()
+	e := encrypted(t, "unanswered", testetcd.Config{}, encryptionFile(t, "key-1"))
+	e.put(t, "key-1", "web/a", "web/b", "web/c")
+	e.meets = func(r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, "/a") {
+			panic(http.ErrAbortHandler)
+		}
+		return false
+	}
+	version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
+	status, _ := e.pass(t)
+	want := lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: "Secret web/a, for which the tenant's API server gives no answer: the connection was closed"}
+	if on := e.on(t); status != want || on["key-2"] != 2 {
+		t.Errorf("beside a Secret whose write gets no answer the status is %+v and the values are on %v, want %+v and the two others on key-2", status, on, want)
+	}
+	e.meets = nil
+	if status := e.passes(t, 2*time.Minute); status != e.at(version) {
+		t.Errorf("once it gets one the status is %+v, want %s rewritten", status, version)
 	}
 }
 
@@ -644,6 +658,25 @@ func TestNoMoreIsWrittenAgainThanTheQuotaAllows(t *testing.T) {
 	}
 }
 
+func TestARefusedSecretTakesNoRoomFromTheOthers(t *testing.T) {
+	t.Parallel()
+	const quota = 16 << 20
+	e := encrypted(t, "roomy", testetcd.Config{QuotaBackendBytes: quota}, encryptionFile(t, "key-1"))
+	_, etcd := sampledControlPlane(e.key.Name, e.controlPlane(t).UID)
+	e.edit(t, etcd, func() { etcd.Spec.Etcd.Quota = resource.NewQuantity(quota, resource.BinarySI) })
+	e.size = 1 << 20
+	for _, name := range numbered("held", 8) {
+		e.put(t, "key-1", name)
+		e.refuses[name] = tenantAnswer(http.StatusForbidden, "no")
+	}
+	e.put(t, "key-1", "web/a")
+	version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
+	want := lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: "Secret held/00000, which is refused by the tenant's API server: no"}
+	if status, _ := e.pass(t); status != want || e.on(t)["key-2"] != 1 {
+		t.Errorf("behind eight refused Secrets of 1 MiB in an etcd of 16 the status is %+v and the values are on %v, want %+v and one on key-2", status, e.on(t), want)
+	}
+}
+
 func TestMoreNamesThanTheListTakesGoInPartsPastOneThatIsRefused(t *testing.T) {
 	t.Parallel()
 	e := encrypted(t, "many", testetcd.Config{QuotaBackendBytes: 256 << 20}, encryptionFile(t, "key-1"))
@@ -651,12 +684,12 @@ func TestMoreNamesThanTheListTakesGoInPartsPastOneThatIsRefused(t *testing.T) {
 	e.put(t, "key-1", names...)
 	e.refuses[names[0]] = tenantAnswer(http.StatusForbidden, "no")
 	version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
-	for i, want := range []int{10_000, 20} {
-		if e.pass(t); len(e.requests) != want {
-			t.Fatalf("pass %d sent the tenant %d requests, want %d", i+1, len(e.sent()), want)
+	for i, want := range []int{10_000, 21} {
+		_, after := e.pass(t)
+		if sent := e.sent(); len(sent) != want || after != time.Minute {
+			t.Fatalf("pass %d, with one that is refused, sent the tenant %d requests and the next comes in %s, want %d and 1m0s", i+1, len(sent), after, want)
 		}
-		_ = e.sent()
-		e.clock.Step(10 * time.Second)
+		e.clock.Step(after)
 	}
 	if on := e.on(t); on["key-1"] != 1 {
 		t.Errorf("beside one that is refused the values are on %v, want all others on key-2", on)

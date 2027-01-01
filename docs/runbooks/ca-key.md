@@ -7,7 +7,6 @@ description: "Runbook: the CA key of a hosted Kubernetes cluster is missing or u
 `CertificatesReady` says `KeyMissing`, and its message names the Secret.
 
 The cluster goes on working, but nothing that the lost CA signs is renewed, and no change of `spec` reaches its API server, controller manager or scheduler.
-Lodia makes no new key by itself.
 
 **Until the Secrets are back, restart no API server pod and drain no node under one.**
 A running pod may hold the last copy of a key.
@@ -55,12 +54,13 @@ put "$uid/prod-eu-cakey-cluster.yaml"
 Put back only what is missing: first [`encryption-config`](encryption-key.md), then `sa-keys`, then the CA keys, then `kubelet-signer`.
 
 `CertificatesReady` is true again within a minute, or six without a copy of `kubelet-signer`.
+End a pause with `spec.paused: false`: until then an API server that restarts waits beside an older copy.
 Then [copy the keys](../operate/ca-keys.md) again.
 
 ## Without a copy
 
 Lodia makes a new CA or ServiceAccount key in place of a lost one only for a [`CredentialRotation`](../guides/rotate-credentials.md) with `ifLost: Replace` in its `spec`.
-Nothing takes that back, and a running pod may hold the last copy: first do what the section of your Secret says before the rotation.
+Nothing takes that back: first do what the section of your Secret says before the rotation.
 Then create the object, or have one that waits say so:
 
 ```sh

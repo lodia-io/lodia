@@ -239,6 +239,7 @@ func TestAnObjectThatWaitsForALostKeyGoesOnOnceItSaysReplace(t *testing.T) {
 	publishEndpoint(t, cp)
 	startBuilder(t, cp, longLived())
 	waitForCertificates(t, cp, lodiav1alpha1.ReasonIssued)
+	settled(t, cp)
 	hasRun(t, cp)
 	deleteSecrets(t, cp, "dev-sa-keys")
 	o := newRotation(t, cp, "rotate", 90000, ofServiceAccountKey)

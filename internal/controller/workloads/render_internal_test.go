@@ -410,10 +410,6 @@ func TestKonnectivityServerEitherReloadsItsCertificateOrRestartsForIt(t *testing
 			if rolls := in.restartTimes()[apiServer].After(issued); rolls == want {
 				t.Errorf("a renewal of its certificate rolls the API server of %s pinned to %q: %t", minor, pin, rolls)
 			}
-			delete(renewed, lodiav1alpha1.KonnectivityServerSecret)
-			if rendered := in.issued(); rendered != want {
-				t.Errorf("without its certificate the API server of %s pinned to %q is rendered: %t, want %t", minor, pin, rendered, want)
-			}
 		}
 	}
 }
