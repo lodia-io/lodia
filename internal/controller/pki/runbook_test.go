@@ -295,6 +295,23 @@ func TestTheBundleOfARunningPodSparesTheNodes(t *testing.T) {
 	}
 }
 
+func TestThePageNamesTheNewSignerOnceTheObjectIsPrepared(t *testing.T) {
+	t.Parallel()
+	cp, r, clock := rotatingTenant(t, "page-new-signer")
+	before := readClientCAs(t, cp).signer
+	signerPrepared(t, r, clock, cp, newRotation(t, cp, "week", 604800, ofSigner))
+	after := readClientCAs(t, cp).signer
+	dir, run := shellFolder(t)
+	run(strings.TrimSpace(pageBlocks(t, cp, "guides/rotate-kubelet-signer.md", "Which nodes still have the old certificate", "sh")[1]) + " > signer.txt\n")
+	named, err := os.ReadFile(filepath.Join(dir, "signer.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Equal(before) || !strings.Contains(string(named), after.Subject.CommonName) {
+		t.Errorf("the page's command names %q as the new signer, want %s and not %s", named, after.Subject.CommonName, before.Subject.CommonName)
+	}
+}
+
 func (w *internalWorld) asksForEverything(run func(script string)) {
 	w.t.Helper()
 	manifest := pageBlock(w.t, w.cp, "guides/rotate-credentials.md", "Everything leaked", "yaml")

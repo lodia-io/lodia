@@ -57,7 +57,7 @@ On a node, as root, this names what signed its certificate:
 openssl x509 -noout -issuer -in /var/lib/kubelet/pki/kubelet-client-current.pem
 ```
 
-And this is the new signer:
+Once the object is `Prepared`, this is the new signer:
 
 ```sh
 kubectl -n team-a get secret prod-eu-kubelet-signer -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -subject

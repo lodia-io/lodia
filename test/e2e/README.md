@@ -38,9 +38,9 @@ The minutes are the whole job's.
 | `e2e-restore` | `nightly-restore`, 22 | `TestOneMemberRestoredThroughDeltas` | A lone etcd member that loses its volume comes back from its snapshots, and the tenant shows nothing that was lost. When a delta is missing from the bucket, `BackupReady` turns `False`, and `True` again after a `Backup`. |
 | `e2e-restore` | `nightly-full-etcd`, 15 | `TestAFullEtcdTakesWritesAgain` | `Ready` names a full etcd, and Lodia frees and saves it after a deletion. |
 | `e2e-last-release` | `nightly-last-release`, 15 | `TestUpgradeFromTheLastRelease` | A highly available tenant of the last release moves to the tested one, stays `Ready` and loses no request. |
-| `e2e-rotation` | `nightly-rotation`, 105 | `TestCARotations` | Rotating any key or CA keeps nodes `Ready`, joins and, etcd's CA aside, requests. What the old ones signed or opened ends, [the runbook's](../../docs/runbooks/ca-key.md#when-the-operator-is-down) kubeconfig too. Only rejoined nodes outlive the kubelet signer. |
-| `e2e-rotation` | `nightly-rotation`, 50 and 40 | `TestKeysLostUnderTwoNodes`, `TestTheManagementClusterFromYesterday` | The pages' commands bring back lost keys, also after the management cluster's restore. |
-| `e2e-every-rotation` | `nightly-rotation`, 60 | `TestEveryRotationAtOnce` | Behind a Gateway, eight rotations at once lose no request. |
+| `e2e-rotation` | `nightly-rotation`, 56 | `TestCARotations` | Rotating any key or CA keeps nodes `Ready`, joins and, etcd's CA aside, requests. What the old ones signed or opened ends, [the runbook's](../../docs/runbooks/ca-key.md#when-the-operator-is-down) kubeconfig too. Only rejoined nodes outlive the kubelet signer. |
+| `e2e-rotation` | `nightly-rotation`, 43 and 40 | `TestKeysLostUnderTwoNodes`, `TestTheManagementClusterFromYesterday` | The pages' commands bring back lost keys, also after the management cluster's restore. |
+| `e2e-every-rotation` | `nightly-rotation`, 41 | `TestEveryRotationAtOnce` | Behind a Gateway, eight rotations at once lose no request. |
 
 A step's name says what it proves: `grep 'Assess(' test/e2e/gate_test.go` lists the first test's.
 
