@@ -5,6 +5,7 @@ package pki_test
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"strings"
 	"testing"
@@ -494,7 +495,7 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			cp := controlPlane(t, "answer-due-"+string(rune('a'+i)))
+			cp := controlPlane(t, fmt.Sprintf("answer-due-%d", i))
 			publishEndpoint(t, cp)
 			k := remembering(cp)
 			k.settle(t)
