@@ -175,7 +175,10 @@ func TestAnUploadThatALatePartBringsBackIsEndedAgain(t *testing.T) {
 	w.await("the late part brought the upload back, and it is not ended", func(p etcdpage.Saves) bool { return p.Failed.Uploads != nil && len(w.uploads()) == 1 })
 	w.clock.pass(time.Minute)
 	w.await("nothing is left of it", func(p etcdpage.Saves) bool { return len(w.uploads()) == 0 && p.Failed.Uploads == nil })
-	w.clock.pass(time.Minute)
+	w.clock.pass(50 * time.Second)
+	listed := count(w.store.Operations(), "ListMultipartUploads")
+	w.await("it is still looked for", func(etcdpage.Saves) bool { return count(w.store.Operations(), "ListMultipartUploads") > listed+1 })
+	w.clock.pass(15 * time.Second)
 	w.await("it is looked for no longer", func(etcdpage.Saves) bool {
 		before := count(w.store.Operations(), "ListMultipartUploads")
 		time.Sleep(200 * time.Millisecond)
@@ -244,6 +247,19 @@ func TestTheRetentionGoesThroughOnceAnHour(t *testing.T) {
 	}
 	w.clock.pass(6 * time.Minute)
 	w.await("two are deleted", func(etcdpage.Saves) bool { return len(w.objects()) == 3 })
+}
+
+func TestASaveThatIsDatedInTheFutureSaysNothingOfWhatIsCurrent(t *testing.T) {
+	w, etcd := beside(t, func(cfg *Config) { cfg.Period = 5 * time.Minute })
+	ahead := key(fakeCluster, 7, time.Now().Add(time.Hour), objectstore.CausePeriod)
+	w.put(ahead)
+	etcd.revision = 8
+	w.store.Failing["CreateMultipartUpload"] = storetest.Failure{Status: http.StatusForbidden, Code: "AccessDenied"}
+	w.start()
+	page := w.await("the next save failed", func(p etcdpage.Saves) bool { return p.Failed.Save != nil })
+	if page.Newest.Object != ahead || !page.Current.IsZero() {
+		t.Errorf("the page is %s, want no moment for a save that is dated in the future", text(page))
+	}
 }
 
 func TestAnObjectThatArrivedLateIsASaveByTheListing(t *testing.T) {

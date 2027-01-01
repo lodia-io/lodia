@@ -93,6 +93,22 @@ func TestAMemberThatDoesNotAnswerChangesNothingButSilent(t *testing.T) {
 	w.await("the member answers again", func(p etcdpage.Saves) bool { return p.Silent.IsZero() && p.Leads && p.Read })
 }
 
+func TestAMemberThatComesBackAfterLongIsSeenWithinTwoSeconds(t *testing.T) {
+	t.Parallel()
+	w, etcd := beside(t, nil)
+	w.start()
+	w.await("the first save is done", func(p etcdpage.Saves) bool { return p.Newest != nil })
+	etcd.stop()
+	w.await("the member is silent", func(p etcdpage.Saves) bool { return !p.Silent.IsZero() })
+	time.Sleep(11500 * time.Millisecond)
+	back := time.Now()
+	etcd.serve(t, strings.TrimPrefix(etcd.url, "https://"))
+	w.await("the member answers again", func(p etcdpage.Saves) bool { return p.Silent.IsZero() })
+	if took := time.Since(back); took > 4*time.Second {
+		t.Errorf("the member was seen %s after it was back", took)
+	}
+}
+
 func TestARequestThatIsNotDoneIsForgottenWithTheLeadership(t *testing.T) {
 	w, etcd := beside(t, nil)
 	hold := make(chan struct{})

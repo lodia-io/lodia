@@ -5,11 +5,16 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"maps"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -136,7 +141,7 @@ func TestASaveWithoutAByteOfEtcdsForThirtySecondsIsGivenUp(t *testing.T) {
 			if want := errStalled.Error(); page.Failed.Save.Words != want {
 				t.Errorf("the page says %q, want %q", page.Failed.Save.Words, want)
 			}
-			within(t, time.Second, "the end of etcd's stream", etcd.closed)
+			etcd.letGo(t, time.Second)
 			w.stop()
 			w.mustHaveNothing()
 		})
@@ -152,7 +157,7 @@ func TestASaveThatTheStoreHoldsForThirtySecondsIsGivenUpInTheStoresWords(t *test
 	w.start()
 	w.store.Await(t, "UploadPart", 1)
 	begun := time.Now()
-	within(t, 45*time.Second, "the end of etcd's stream", etcd.closed)
+	etcd.letGo(t, 45*time.Second)
 	if took := time.Since(begun); took < 25*time.Second {
 		t.Errorf("the store held the save for %s alone", took)
 	}
@@ -173,7 +178,7 @@ func TestEtcdIsLetGoBeforeTheUploadOfAFailedSaveIsEnded(t *testing.T) {
 	w.store.Next("AbortMultipartUpload", storetest.Fault{Hold: hold})
 	w.start()
 	w.store.Await(t, "AbortMultipartUpload", 1)
-	within(t, 5*time.Second, "the end of etcd's stream", etcd.closed)
+	etcd.letGo(t, 5*time.Second)
 	close(hold)
 	w.await("the next try is done", func(p etcdpage.Saves) bool { return p.Newest != nil })
 }
@@ -264,6 +269,11 @@ func TestNothingIsSavedWithoutAnAnswerOfTheQuorumAndUnderNoOtherRevision(t *test
 	if etcd.opened() != 0 {
 		t.Error("a snapshot was opened without an answer of the quorum")
 	}
+	etcd.set(func(f *fakeEtcd) {
+		if f.patience > 5*time.Second || f.patience < 3*time.Second {
+			t.Errorf("the quorum had %s to answer, want 5 s", f.patience)
+		}
+	})
 	w.mustHaveNothing()
 	etcd.set(func(f *fakeEtcd) { f.quorum, f.revision = nil, 4711 })
 	page = w.await("the save is done", func(p etcdpage.Saves) bool { return p.Newest != nil })
@@ -308,8 +318,93 @@ func TestAnUploadThatFailsAtAnyCallIsTriedAgainAndLeavesNothing(t *testing.T) {
 	}
 }
 
+func TestTheLeadershipThatGoesBeforeASaveIsOpenTakesTheSaveWithIt(t *testing.T) {
+	w, etcd := beside(t, nil)
+	etcd.reading = make(chan struct{})
+	w.start()
+	<-etcd.reading
+	etcd.leads(false)
+	w.await("the member does not lead", func(p etcdpage.Saves) bool { return p.Member != nil && !p.Leads })
+	etcd.reading <- struct{}{}
+	time.Sleep(200 * time.Millisecond)
+	if page, err := w.get(); err != nil || etcd.opened() > 0 || page.Saving != nil {
+		t.Errorf("a member that does not lead was asked for %d snapshots, %v: %s", etcd.opened(), err, text(page))
+	}
+}
+
+func TestTheGuardAsksFourTimesASecondAndTwoAnswersMissedInARowEndTheSave(t *testing.T) {
+	t.Parallel()
+	w, etcd := beside(t, nil)
+	etcd.missed = []bool{true, false, true, false, true, true}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	ctx, giveUp := context.WithCancelCause(ctx)
+	begun := time.Now()
+	w.guard(ctx, giveUp, &etcdserverpb.StatusResponse{DbSizeQuota: 1 << 30})
+	took := time.Since(begun)
+	etcd.set(func(f *fakeEtcd) {
+		if !errors.Is(context.Cause(ctx), errUnseen) || f.asked != 6 || took > 3*time.Second {
+			t.Errorf("after %d questions in %s the save ended with %v, want %v at the sixth within 3 s", f.asked, took, context.Cause(ctx), errUnseen)
+		}
+	})
+}
+
+func TestTheNextSaveByPeriodWaitsTenTimesAsLongAsTheLastOneTook(t *testing.T) {
+	w, _ := beside(t, func(cfg *Config) { cfg.Period = 5 * time.Minute })
+	hold := make(chan struct{})
+	w.store.Next("UploadPart", storetest.Fault{Hold: hold})
+	w.start()
+	w.store.Await(t, "UploadPart", 1)
+	w.clock.pass(48 * time.Second)
+	close(hold)
+	page := w.await("the save is done", func(p etcdpage.Saves) bool { return p.Newest != nil && p.Saving == nil })
+	if wait := page.Due.Sub(page.Current); wait < 8*time.Minute || wait > 9*time.Minute {
+		t.Errorf("after a save of 48 s the next is due %s later, want 8m", wait)
+	}
+}
+
+func TestTheWordsOfAFailureStayFromTryToTry(t *testing.T) {
+	t.Run("without the save's name", func(t *testing.T) {
+		w, _ := beside(t, nil)
+		now := time.Now()
+		w.wall = func() time.Time { return now }
+		name := key(fakeCluster, 7, now, objectstore.CauseFirst)
+		w.store.Canned["CreateMultipartUpload"] = storetest.Canned{
+			Status: http.StatusForbidden, Body: "<Error><Code>AccessDenied</Code><Message>nobody writes " + name + "</Message></Error>",
+		}
+		w.start()
+		page := w.await("the save failed", func(p etcdpage.Saves) bool { return p.Failed.Save != nil })
+		if words := page.Failed.Save.Words; words != "AccessDenied: nobody writes the save" {
+			t.Errorf("the page says %q", words)
+		}
+	})
+	t.Run("without the upload's ID and the request's", func(t *testing.T) {
+		w, _ := beside(t, nil)
+		w.store.Canned["CompleteMultipartUpload"] = storetest.Canned{Status: http.StatusOK, Body: "<CompleteMultipartUploadResult></CompleteMultipartUploadResult>"}
+		w.store.Failing["AbortMultipartUpload"] = storetest.Failure{Status: http.StatusForbidden, Code: "AccessDenied"}
+		w.start()
+		said := map[string]bool{}
+		for tries := range 3 {
+			page := w.await("the save failed once more", func(p etcdpage.Saves) bool { return p.Failed.Save != nil && p.Failed.Save.Count > tries })
+			said[page.Failed.Save.Words] = true
+			w.clock.pass(time.Minute)
+		}
+		if len(said) != 1 {
+			t.Errorf("three tries failed with the words %q", slices.Collect(maps.Keys(said)))
+		}
+	})
+}
+
 func TestASaveThatTheStoreDoesNotShowDoesNotCountUntilItDoes(t *testing.T) {
 	w, _ := beside(t, nil)
+	var short atomic.Bool
+	size := regexp.MustCompile("<Size>[0-9]*</Size>")
+	w.store.Replace["ListObjectsV2"] = func(body string) string {
+		if short.Load() {
+			return size.ReplaceAllString(body, "<Size>1</Size>")
+		}
+		return body
+	}
 	w.start()
 	w.await("the first save is done", func(p etcdpage.Saves) bool { return p.Newest != nil && p.Saving == nil })
 	time.Sleep(200 * time.Millisecond)
@@ -320,6 +415,14 @@ func TestASaveThatTheStoreDoesNotShowDoesNotCountUntilItDoes(t *testing.T) {
 		t.Errorf("the page is %s, want a request that is not done", text(page))
 	}
 	w.await("the request is done", func(p etcdpage.Saves) bool { return p.Asked["one"].Done != nil })
+	short.Store(true)
+	w.ask("two")
+	page = w.await("the next request failed", func(p etcdpage.Saves) bool { return p.Asked["two"].Failed != nil || p.Asked["two"].Done != nil })
+	if failed := page.Asked["two"].Failed; failed == nil || failed.Words != "the store took the save and does not list it with the size that was sent" {
+		t.Errorf("the page is %s, want a request that is not done", text(page))
+	}
+	short.Store(false)
+	w.await("the next request is done", func(p etcdpage.Saves) bool { return p.Asked["two"].Done != nil })
 }
 
 func TestASaveWhoseLastCallGotNoAnswerCountsByTheListing(t *testing.T) {
@@ -375,7 +478,7 @@ func TestToldToEndTheAgentLetsGoOfEtcdAtOnceAndLeavesNothing(t *testing.T) {
 	default:
 	}
 	w.told()
-	within(t, time.Second, "the end of etcd's stream", etcd.closed)
+	etcd.letGo(t, time.Second)
 	close(hold)
 	w.stop()
 	w.mustHaveNothing()

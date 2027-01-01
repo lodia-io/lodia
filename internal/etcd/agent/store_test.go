@@ -17,6 +17,8 @@ import (
 	"google.golang.org/grpc/status"
 
 	"go.lodia.io/lodia/internal/objectstore"
+	"go.lodia.io/lodia/internal/objectstore/storetest"
+	"go.lodia.io/lodia/internal/testetcd"
 )
 
 func TestTheCredentialsAreOneStateOfTheSecret(t *testing.T) {
@@ -68,7 +70,10 @@ func TestCredentialsThatAreNotThereAreNamedSo(t *testing.T) {
 }
 
 func TestAFailureOfTheStoreIsOneLineWithoutTheCredentials(t *testing.T) {
-	b := &bucket{secrets: []string{secretKey, accessKey}}
+	b, err := configFor(t, storetest.New(t, "saves"), "", &testetcd.TLS{}).Store.open()
+	if err != nil {
+		t.Fatal(err)
+	}
 	got := b.says(errors.New("the key " + accessKey + " does not\n\tsign with " + secretKey)).Error()
 	if want := "the key … does not sign with …"; got != want {
 		t.Errorf("the words are %q, want %q", got, want)

@@ -18,7 +18,9 @@ import (
 
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
 
 	"go.lodia.io/lodia/internal/objectstore/storetest"
 	"go.lodia.io/lodia/internal/testetcd"
@@ -43,6 +45,11 @@ type fakeEtcd struct {
 	version  string
 	quorum   error
 	silent   chan struct{}
+	missed   []bool
+	asked    int
+	reading  chan struct{}
+	patience time.Duration
+	stop     func()
 	send     func(stream etcdserverpb.Maintenance_SnapshotServer, database []byte) error
 	streams  int
 	closed   chan struct{}
@@ -54,6 +61,12 @@ func startFake(t *testing.T) *fakeEtcd {
 	f.stands.Header = &etcdserverpb.ResponseHeader{MemberId: fakeMember, ClusterId: fakeCluster}
 	f.stands.Leader = fakeMember
 	f.stands.DbSize, f.stands.DbSizeInUse, f.stands.DbSizeQuota = 1<<20, 1<<20, 1<<30
+	f.serve(t, "127.0.0.1:0")
+	return f
+}
+
+func (f *fakeEtcd) serve(t *testing.T, address string) {
+	t.Helper()
 	pair, err := tls.LoadX509KeyPair(f.files.Cert, f.files.Key)
 	if err != nil {
 		t.Fatal(err)
@@ -64,7 +77,7 @@ func startFake(t *testing.T) *fakeEtcd {
 	}
 	ca := x509.NewCertPool()
 	ca.AppendCertsFromPEM(pem)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +87,7 @@ func startFake(t *testing.T) *fakeEtcd {
 	etcdserverpb.RegisterKVServer(server, f)
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(server.Stop)
-	return f
+	f.stop = server.Stop
 }
 
 func random(size int) []byte {
@@ -107,7 +120,8 @@ func (f *fakeEtcd) opened() int {
 
 func (f *fakeEtcd) Status(ctx context.Context, _ *etcdserverpb.StatusRequest) (*etcdserverpb.StatusResponse, error) {
 	f.mu.Lock()
-	silent := f.silent
+	silent, missed := f.silent, f.asked < len(f.missed) && f.missed[f.asked]
+	f.asked++
 	answer := &etcdserverpb.StatusResponse{
 		Header: &etcdserverpb.ResponseHeader{MemberId: f.stands.GetHeader().GetMemberId(), ClusterId: f.stands.GetHeader().GetClusterId()},
 		Leader: f.stands.GetLeader(), IsLearner: f.stands.GetIsLearner(), StorageVersion: cmp.Or(f.version, "3.5.0"),
@@ -121,12 +135,25 @@ func (f *fakeEtcd) Status(ctx context.Context, _ *etcdserverpb.StatusRequest) (*
 			return nil, ctx.Err()
 		}
 	}
+	if missed {
+		return nil, status.Error(codes.Unavailable, "etcdserver: no answer")
+	}
 	return answer, nil
 }
 
-func (f *fakeEtcd) Range(_ context.Context, request *etcdserverpb.RangeRequest) (*etcdserverpb.RangeResponse, error) {
+func (f *fakeEtcd) Range(ctx context.Context, request *etcdserverpb.RangeRequest) (*etcdserverpb.RangeResponse, error) {
+	f.mu.Lock()
+	reading := f.reading
+	f.mu.Unlock()
+	if reading != nil {
+		reading <- struct{}{}
+		<-reading
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if until, ok := ctx.Deadline(); ok {
+		f.patience = time.Until(until)
+	}
 	if f.quorum != nil && !request.GetSerializable() {
 		return nil, f.quorum
 	}
@@ -195,11 +222,11 @@ func beside(t *testing.T, change func(cfg *Config)) (*world, *fakeEtcd) {
 	return prepare(t, cfg, store, etcd.files), etcd
 }
 
-func within(t *testing.T, limit time.Duration, what string, done <-chan struct{}) {
+func (f *fakeEtcd) letGo(t *testing.T, within time.Duration) {
 	t.Helper()
 	select {
-	case <-done:
-	case <-time.After(limit):
-		t.Fatalf("%s took longer than %s", what, limit)
+	case <-f.closed:
+	case <-time.After(within):
+		t.Fatalf("etcd's stream is open after %s", within)
 	}
 }

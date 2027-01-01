@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -66,18 +67,26 @@ func TestADownloadLeavesAFileOnlyWhereItIsWholeAndTheOneThatWasMeant(t *testing.
 	file := sealedFile(3 << 20)
 	object := packedOf(t, file)
 	sum := hex.EncodeToString(file[len(file)-sha256.Size:])
-	var endless bytes.Buffer
-	zip, err := zstd.NewWriter(nil)
-	if err != nil {
+	saying := func(size int64) []byte {
+		var out bytes.Buffer
+		zip, err := zstd.NewWriter(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zip.ResetContentSize(&out, size)
+		if _, err := zip.Write(file); err != nil {
+			t.Fatal(err)
+		}
+		if err := zip.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		return out.Bytes()
+	}
+	var disk syscall.Statfs_t
+	if err := syscall.Statfs(t.TempDir(), &disk); err != nil {
 		t.Fatal(err)
 	}
-	zip.ResetContentSize(&endless, 1<<60)
-	if _, err := zip.Write(file); err != nil {
-		t.Fatal(err)
-	}
-	if err := zip.Flush(); err != nil {
-		t.Fatal(err)
-	}
+	free := int64(disk.Bavail) * int64(disk.Bsize)
 	unsized, err := zstd.NewWriter(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +113,8 @@ func TestADownloadLeavesAFileOnlyWhereItIsWholeAndTheOneThatWasMeant(t *testing.
 		{name: "a bit of the database is another one", object: packedOf(t, flipped), code: 3, words: "its SHA-256 does not match"},
 		{name: "more behind it", object: append(slices.Clone(object), object...), code: 3, words: "its SHA-256 does not match"},
 		{name: "without its size", object: unsized.EncodeAll(nil, nil), code: 3, words: "not a whole save"},
-		{name: "larger than the disk", object: endless.Bytes(), code: 1, words: "MiB free"},
+		{name: "larger than the disk", object: saying(1 << 60), code: 1, words: "MiB free"},
+		{name: "room for it once", object: saying(free / 4 * 3), code: 1, words: "MiB free"},
 		{name: "a connection that breaks", object: object, fault: storetest.Fault{Answer: true, Bytes: len(object) / 2, Cut: true}, code: 1, words: "the download broke off"},
 		{name: "a store that refuses", object: object, fault: storetest.Fault{Status: http.StatusForbidden, Code: "AccessDenied"}, code: 1, words: "AccessDenied"},
 		{name: "an object that is gone", object: object, fault: storetest.Fault{Status: http.StatusNotFound, Code: "NoSuchKey"}, code: 1, words: "NoSuchKey"},
