@@ -176,6 +176,9 @@ func TestTheWordForOneLossCountsForNoneAfterTheGraceHasBegun(t *testing.T) {
 				t.Errorf("the third cluster CA is for %v, want both objects", uids)
 			}
 			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
+			if end := freshRotation(t, o).Status.GraceEndTime; end != nil {
+				t.Errorf("before the grace of the third cluster CA begins the object names the end of the one before it, %s", end)
+			}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
