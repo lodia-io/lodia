@@ -122,8 +122,8 @@ func (w *internalWorld) follow() {
 		etcdRuns(w.t, w.cp, contract.EtcdMembers{Generation: w.named, Ready: w.members[0].generation == w.named})
 	}
 	var stamp time.Time
-	for _, name := range []string{"dev-front-proxy-ca", "dev-etcd-ca"} {
-		stamp = later(stamp, contract.RestartTime(secrets[name].Annotations))
+	for _, s := range secrets {
+		stamp = later(stamp, contract.RestartTime(s.Annotations))
 	}
 	older, asked := w.kubelet, secrets["dev-etcd-ca"].Annotations[lodiav1alpha1.RestartTimeAnnotation]
 	w.kubelet = w.read("dev-etcd-ca")
@@ -142,8 +142,8 @@ func (w *internalWorld) follow() {
 		restarted = w.api[1].stamp
 	}
 	reportComponents(w.t, w.cp, map[string]any{"apiServer": map[string]any{"version": "v1.38.1", "restartTime": stampOf(restarted)}})
-	if w.held != copyHeld {
-		w.copied, w.trust = w.read("dev-front-proxy-ca"), later(stamp, contract.RestartTime(secrets["dev-client-ca"].Annotations))
+	if w.held != copyHeld && !restarted.Before(stamp) {
+		w.copied, w.trust = w.read("dev-front-proxy-ca"), stamp
 	}
 	applyStatusAs(w.t, w.cp, "test/world", map[string]any{"addons": map[string]any{"trustTime": stampOf(w.trust)}})
 	w.look("Tenant has written what the tenant holds")
@@ -454,11 +454,11 @@ func TestAnObjectOfAnInternalCASaysWhatHoldsItsEndUp(t *testing.T) {
 		still      int
 	}{
 		{etcdPair, false, membersHeld, restart, 2},
-		{etcdPair, false, apiServersHeld, end, 1},
+		{etcdPair, false, apiServersHeld, restart, 1},
 		{etcdPair, true, apiServersHeld, restart, 2},
 		{frontProxyPair, false, apiServersHeld, end, 1},
 		{frontProxyPair, false, copyHeld, end, 1},
-		{frontProxyPair, true, copyHeld, "the old front-proxy CA leaves dev-front-proxy-ca once the ConfigMap extension-apiserver-authentication in the tenant has the new one" + long, 2},
+		{frontProxyPair, true, copyHeld, end, 2},
 	} {
 		t.Run(fmt.Sprintf("%s, lost %t, %s", c.ca, c.lost, c.held), func(t *testing.T) {
 			t.Parallel()
@@ -495,7 +495,7 @@ func TestAnObjectOfAnInternalCASaysWhatHoldsItsEndUp(t *testing.T) {
 
 func TestEtcdsOldCAStaysForFiveMinutesAfterTheAPIServersPairIsOfTheNewOne(t *testing.T) {
 	w := newInternalWorld(t, "internal-settles", 1)
-	o := newRotation(t, w.cp, "rotate", 0, etcdPair.of)
+	newRotation(t, w.cp, "rotate", 0, etcdPair.of)
 	pass(t, w.r, w.clock, w.cp)
 	w.follow()
 	pass(t, w.r, w.clock, w.cp)
@@ -511,12 +511,6 @@ func TestEtcdsOldCAStaysForFiveMinutesAfterTheAPIServersPairIsOfTheNewOne(t *tes
 		reconcileOnce(t, w.r, w.cp)
 		if bundle := certificatesIn(t, w.cp, "dev-etcd-ca", lodiav1alpha1.CACertKey); len(bundle) != at.want {
 			t.Errorf("%s after dev-apiserver-etcd-client was written dev-etcd-ca holds %v, want %d CAs", at.after, subjects(bundle), at.want)
-		}
-		if at.want == 1 {
-			continue
-		}
-		if want, message := "the old etcd CA leaves dev-etcd-ca at "+stampOf(appliedAt(t, pair).Add(propagation+time.Second)), readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != want {
-			t.Errorf("%s after dev-apiserver-etcd-client was written the object says %q, want %q", at.after, message, want)
 		}
 	}
 }

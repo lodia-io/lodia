@@ -64,14 +64,12 @@ type rotatable struct {
 	stands func(*tenant) (left record, busy bool)
 	// waits is what an object says that the record names.
 	waits func(*Part, *tenant) (reason, message string)
-	// note is what CertificatesReady says of it, and nil where that is nothing.
-	note func(*tenant) string
 }
 
 var rotatables = []rotatable{
 	{
 		name: lodiav1alpha1.RotationCredentialClusterCA, secret: "cakey-" + clusterCA, what: "the cluster CA", absent: clusterGrace,
-		stands: rotating((*tenant).clusterRecord), waits: (*Part).clusterWaits, note: (*tenant).clusterNote,
+		stands: rotating((*tenant).clusterRecord), waits: (*Part).clusterWaits,
 	},
 	{
 		name: lodiav1alpha1.RotationCredentialKubeletSigner, secret: lodiav1alpha1.KubeletSignerSecret, what: "the kubelet signer", absent: signerGrace,
@@ -99,7 +97,7 @@ var rotatables = []rotatable{
 	},
 	{
 		name: lodiav1alpha1.RotationCredentialEncryptionKey, secret: lodiav1alpha1.EncryptionConfigSecret, what: "the encryption key", absent: absentGrace,
-		stands: (*tenant).encryptionStands, waits: (*Part).encryptionWaits, note: (*tenant).encryptionNote,
+		stands: (*tenant).encryptionStands, waits: (*Part).encryptionWaits,
 	},
 }
 
@@ -112,23 +110,11 @@ func rotating(read func(*tenant) record) func(*tenant) (record, bool) {
 
 // The bundle is the one record of what the API servers trust (docs/decisions/lost-keys-are-put-back.md).
 func (t *tenant) bundleStored() bool {
-	return isStored(t.existing[t.secret(lodiav1alpha1.ClientCASecret)])
-}
-
-func isStored(bundle *corev1.Secret) bool {
-	trusted, _ := certs.ParseCerts(data(bundle, lodiav1alpha1.CACertKey))
-	return len(trusted) > 0
+	return len(roots(t.existing[t.secret(lodiav1alpha1.ClientCASecret)])) > 0
 }
 
 func later(a, b time.Time) time.Time {
 	if b.After(a) {
-		return b
-	}
-	return a
-}
-
-func earlier(a, b time.Time) time.Time {
-	if b.Before(a) {
 		return b
 	}
 	return a
@@ -203,9 +189,11 @@ func (r *Part) readQueue(ctx context.Context, t *tenant, c rotatable, objects []
 	}
 	// The first one is for nobody, and an object from before it gets another once the control plane runs, so that there is an old one to speak of.
 	// Only of the cluster CA that is sooner, since an empty etcd waits for another (docs/decisions/etcd-data-belongs-to-a-uid.md).
-	if first := t.existing[t.secret(c.secret)] == nil; t.seen.NoEtcdYet && first {
+	switch first := t.existing[t.secret(c.secret)] == nil; {
+	case !t.seen.NoEtcdYet:
+	case first:
 		q.wish = &wish{replace: true}
-	} else if t.seen.NoEtcdYet && c.name != lodiav1alpha1.RotationCredentialClusterCA {
+	case c.name != lodiav1alpha1.RotationCredentialClusterCA:
 		q.wish = nil
 	}
 	return q, nil
@@ -383,9 +371,6 @@ func (t *tenant) rotationNote() string {
 		if left, busy := c.stands(t); busy && len(left.uids) > 0 && !slices.ContainsFunc(t.queues[c.name].objects, left.names) {
 			note.WriteString("; the rotation of " + c.what + " runs to its end without its CredentialRotation" + t.until(left))
 		}
-		if c.note != nil {
-			note.WriteString(c.note(t))
-		}
 	}
-	return note.String()
+	return note.String() + t.clusterNote() + t.encryptionNote()
 }

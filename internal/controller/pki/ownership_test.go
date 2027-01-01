@@ -107,10 +107,10 @@ func TestASecretThatIsNotTheControlPlanesBlocksEveryWrite(t *testing.T) {
 				t.Fatal(err)
 			}
 			held := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: c.secret, Namespace: cp.Namespace, OwnerReferences: []metav1.OwnerReference{c.owner}}, Type: old.Type, Data: old.Data}
-			want := "Secret " + c.secret + " is controlled by " + c.owner.Kind + " " + c.owner.Name + " (UID " + string(other) + "); Lodia writes no certificate until that is gone, and a deleted ControlPlane's goes by itself"
+			want := "Secret " + c.secret + " is controlled by " + c.owner.Kind + " " + c.owner.Name + " (UID " + string(other) + "); Lodia writes no certificate until each is gone, and a deleted ControlPlane's goes by itself"
 			if c.owner.Kind == "" {
 				held.OwnerReferences = old.OwnerReferences
-				want = "Secret " + c.secret + " lacks this ControlPlane's label or owner; Lodia writes no certificate until that is gone, and a deleted ControlPlane's goes by itself; a copy is put back with both" + seeRunbook
+				want = "Secret " + c.secret + " lacks this ControlPlane's label or owner; Lodia writes no certificate until each is gone, and a deleted ControlPlane's goes by itself; a copy is put back with both" + seeRunbook
 			}
 			if c.labelled {
 				held.Labels = old.Labels
@@ -339,7 +339,7 @@ func namespaceSecrets(t *testing.T, namespace string) map[string]string {
 	return versions
 }
 
-func TestABlockedPassLeavesCertificatesNotAfterAsTheServerHoldsIt(t *testing.T) {
+func TestABlockedRunStillSaysWhenTheCertificatesEnd(t *testing.T) {
 	ctx := t.Context()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-not-after-stale")
@@ -366,7 +366,7 @@ func TestABlockedPassLeavesCertificatesNotAfterAsTheServerHoldsIt(t *testing.T) 
 		t.Fatalf("CertificatesReady is %s: %s", got.Reason, got.Message)
 	}
 	if fresh := freshControlPlane(t, cp).Status.CertificatesNotAfter; !fresh.Equal(notAfter) {
-		t.Errorf("a blocked run left status.certificatesNotAfter %v, want the server's %v", fresh, notAfter)
+		t.Errorf("a blocked run wrote status.certificatesNotAfter %v, want %v", fresh, notAfter)
 	}
 }
 

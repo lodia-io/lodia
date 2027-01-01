@@ -31,7 +31,7 @@ type internalCA struct {
 	// told are the CAs that its parties trust, where bundle is not what tells them, and pairWaits says that a pair which is lost stays so for now.
 	told      func(*tenant) set
 	pairWaits func(*tenant) bool
-	// lag is what a rotation still waits for beside the API servers' restart, and empty where that is all.
+	// lag is what a rotation still waits for, and empty where it is over.
 	lag func(*tenant, record) string
 	// cost is what to replace it costs where its key is lost, and over what an object says at the end.
 	cost, over string
@@ -132,37 +132,15 @@ func (r *Part) internalPair(ctx context.Context, t *tenant, c internalCA) error 
 	return nil
 }
 
-func (c internalCA) waits(r *Part, t *tenant) (reason, message string) {
-	if lag := r.internalLag(t, c, c.record(t)); lag != "" {
+func (c internalCA) waits(_ *Part, t *tenant) (reason, message string) {
+	if lag := c.lag(t, c.record(t)); lag != "" {
 		return lodiav1alpha1.ReasonCompleting, lag
 	}
 	return lodiav1alpha1.ReasonCompleted, c.over
 }
 
-// internalLag is what the rotation of c still waits for, and empty where it is over.
-func (r *Part) internalLag(t *tenant, c internalCA, left record) string {
-	if gone := c.gone(r, t, left); len(left.replaced) > 0 && !gone.IsZero() {
-		at := "next"
-		if !come(gone, t.now) {
-			at = "at " + rfc3339(gone)
-		}
-		return "the old " + c.name + " CA leaves " + t.secret(c.bundle) + " " + at
-	}
-	if lag := c.lag(t, left); lag != "" {
-		return lag
-	}
-	if !restartedFor(t.components().APIServer, t.existing[t.secret(c.bundle)]) {
-		return t.rotationEnd()
-	}
-	return ""
-}
-
 func (t *tenant) frontProxyLag(rec record) string {
-	bundle := lodiav1alpha1.FrontProxyCASecret
-	switch {
-	case len(rec.replaced) > 0:
-		return "the old front-proxy CA leaves " + t.secret(bundle) + " once the ConfigMap extension-apiserver-authentication in the tenant has the new one" + t.says()
-	case !t.tenantFollows(t.existing[t.secret(bundle)]):
+	if len(rec.replaced) > 0 || !t.tenantFollows(t.existing[t.secret(lodiav1alpha1.FrontProxyCASecret)]) {
 		return t.rotationEnd()
 	}
 	return ""

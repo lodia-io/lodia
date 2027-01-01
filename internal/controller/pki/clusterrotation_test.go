@@ -200,7 +200,7 @@ func servingStamp(t *testing.T, cp *lodiav1alpha1.ControlPlane) string {
 	return secretOf(t, cp, "dev-apiserver-serving").Annotations[lodiav1alpha1.RestartTimeAnnotation]
 }
 
-const tenantBehind = "; if that takes long, the conditions of ControlPlane dev say why"
+const tenantBehind = "; if that takes long, the conditions of ControlPlane dev or the log of Deployment dev-kube-controller-manager say why"
 
 func TestARotationOfTheClusterCARunsToCompleted(t *testing.T) {
 	cp, r, clock := clusterTenant(t, "cluster-rotation")
@@ -387,7 +387,6 @@ const (
 	seeRunbook    = ", see https://docs.lodia.io/runbooks/ca-key/"
 	noneYet       = "the key of the old cluster CA is lost; replace no node and no kubeconfig "
 	noteLost      = "every certificate verifies and is valid beyond its renewal time; the key of the old cluster CA is lost: "
-	noteNoneYet   = "every node and every kubeconfig has to be replaced, but none yet"
 	seeClusterCA  = ", see https://docs.lodia.io/guides/rotate-cluster-ca/#when-the-key-is-lost"
 )
 
@@ -468,7 +467,6 @@ func TestWithoutItsKeyTheOldClusterCAServesUntilTheGraceIsOver(t *testing.T) {
 			}
 			serves("after the first write")
 			says("before the tenant has the bundle", noneYet+"yet: a date follows once the tenant has dev-ca-bundle"+tenantBehind, time.Time{})
-			notes("before the tenant has the bundle", noteNoneYet)
 
 			reportClusterCATaken(t, cp)
 			pass(t, r, clock, cp)
@@ -478,7 +476,6 @@ func TestWithoutItsKeyTheOldClusterCAServesUntilTheGraceIsOver(t *testing.T) {
 			}
 			end := since.Add(month)
 			says("in the quarter of an hour", noneYet+"before "+stampOf(since)+": a node that joins earlier may trust the old one alone", end)
-			notes("in the quarter of an hour", noteNoneYet)
 
 			clock.SetTime(since)
 			reconcileOnce(t, r, cp)
@@ -521,8 +518,8 @@ func TestAClusterCALostWithAllThatTellsItSignsAtOnce(t *testing.T) {
 	o := newRotation(t, cp, "rotate", 0, ofClusterCA, replacing, withoutGrace)
 	b := clusterBegun(t, r, clock, cp, o)
 	expectClusterLeaves(t, cp, "in the first run", b.ca, allClusterLeaves...)
-	if len(b.replaced) != 0 || len(b.bundle) != 1 || b.key.Data["rotation-grace-seconds"] != nil {
-		t.Errorf("dev-cakey-cluster records %v beside the bundle %v, want the new cluster CA alone and no grace", subjects(b.replaced), subjects(b.bundle))
+	if len(b.replaced) != 0 || len(b.bundle) != 1 {
+		t.Errorf("dev-cakey-cluster records %v beside the bundle %v, want the new cluster CA alone", subjects(b.replaced), subjects(b.bundle))
 	}
 	reportClusterCATaken(t, cp)
 	clock.SetTime(clock.Now().Add(time.Hour))
@@ -780,7 +777,7 @@ func TestBeforeTheFirstEtcdANewClusterCAStandsAlone(t *testing.T) {
 			o := newRotation(t, cp, "rotate", 0, ofClusterCA)
 			answered := begins()
 			s := readClusterCAs(t, cp)
-			if s.ca.Equal(first.ca) || len(s.links)+len(s.replaced) != 0 || len(s.bundle) != 1 || !s.bundle[0].Equal(s.ca) || s.key.Data["rotation-grace-seconds"] != nil {
+			if s.ca.Equal(first.ca) || len(s.links)+len(s.replaced) != 0 || len(s.bundle) != 1 || !s.bundle[0].Equal(s.ca) {
 				t.Errorf("dev-cakey-cluster holds %s with %d links beside %v, and the bundle %v, want a new cluster CA alone", s.ca.Subject.CommonName, len(s.links), subjects(s.replaced), subjects(s.bundle))
 			}
 			expectClusterLeaves(t, cp, "in the first run", s.ca, allClusterLeaves...)
@@ -816,7 +813,7 @@ func TestTheRunThatCannotWriteTheBundleOfANewClusterCANamesNoTimeForTheFirstEtcd
 	}
 }
 
-func TestTheOldClusterCALeavesNextWhileTheWriteOfTheBundleIsOwed(t *testing.T) {
+func TestTheOldClusterCAIsStillToLeaveWhileTheWriteOfTheBundleIsOwed(t *testing.T) {
 	cp, r, clock := clusterTenant(t, "cluster-owed")
 	o := newRotation(t, cp, "rotate", 0, ofClusterCA)
 	clusterBegun(t, r, clock, cp, o)
@@ -826,7 +823,7 @@ func TestTheOldClusterCALeavesNextWhileTheWriteOfTheBundleIsOwed(t *testing.T) {
 	if s := readClusterCAs(t, cp); len(s.replaced) != 0 || len(s.bundle) != 2 {
 		t.Fatalf("the run did not stop between the record and the bundle: the record names %v, and the bundle holds %v", subjects(s.replaced), subjects(s.bundle))
 	}
-	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != "the old cluster CA leaves dev-ca-bundle next" {
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); !strings.HasPrefix(message, "the old cluster CA leaves dev-ca-bundle once every server of the control plane shows a certificate of the new one") {
 		t.Errorf("Completing says %q, want the bundle's write still owed", message)
 	}
 }
@@ -836,7 +833,7 @@ func TestBeforeTheFirstEtcdANewClusterCASaysNothingOfALostKey(t *testing.T) {
 	o := newRotation(t, cp, "rotate", 0, ofClusterCA)
 	r.Client = failingApply{Client: controller, secret: "dev-ca-bundle"}
 	answer(t, r, freshControlPlane(t, cp), pki.Seen{Secrets: labelledSecrets(t, cp), NoEtcdYet: true}, &pki.Memory{})
-	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != "the old cluster CA leaves dev-ca-bundle next" {
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); !strings.HasPrefix(message, "the old cluster CA leaves dev-ca-bundle once every server of the control plane shows a certificate of the new one") {
 		t.Errorf("Completing says %q, want the bundle's write still owed", message)
 	}
 }
@@ -856,37 +853,6 @@ func TestARotationOfTheClusterCAGoesOnWhileTheClientCAIsLost(t *testing.T) {
 	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != want {
 		t.Errorf("Completing says %q, want %q", message, want)
 	}
-}
-
-func TestARotationOfTheClusterCASaysWhatKeepsTheTenantFromTheBundle(t *testing.T) {
-	cp, r, clock := clusterTenant(t, "cluster-behind")
-	o := newRotation(t, cp, "rotate", 0, ofClusterCA)
-	clusterBegun(t, r, clock, cp, o)
-	clock.SetTime(time.Now().Add(clusterDrain))
-	reconcileOnce(t, r, cp)
-	says := func(when, want string) {
-		t.Helper()
-		reconcileOnce(t, r, cp)
-		want = "the old cluster CA has left dev-ca-bundle, and the rotation ends once the tenant has that" + want
-		if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != want {
-			t.Errorf("%s the object says %q, want %q", when, message, want)
-		}
-	}
-	next := newRotation(t, cp, "next", 0, ofClusterCA)
-	says("before the controller manager has restarted for the bundle", tenantBehind)
-	reportComponents(t, cp, map[string]any{"apiServer": map[string]any{"version": "v1.38.1"}, "controllerManager": map[string]any{"restartTime": bundleStamp(t, cp)}})
-	says("once it has", "; if that takes long, a webhook or a policy of the tenant may refuse kube-root-ca.crt in kube-system, which the log of Deployment dev-kube-controller-manager then names")
-	condition := func(kind, reason string) {
-		t.Helper()
-		applyStatusAs(t, cp, "test/"+kind, map[string]any{"conditions": []any{map[string]any{
-			"type": kind, "status": "True", "reason": reason, "message": "", "lastTransitionTime": stampOf(clock.Now()),
-		}}})
-	}
-	condition(lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ReasonRefused)
-	says("while the tenant refuses an object", "; AddonsApplied of ControlPlane dev names an object that Lodia cannot write there, which may be why")
-	condition(lodiav1alpha1.ConditionControllerManagerHeld, lodiav1alpha1.ReasonHeld)
-	says("while the controller manager is held", "; its kube-root-ca.crt waits for the controller manager, which is held: ControllerManagerHeld of ControlPlane dev says why")
-	expectRotation(t, next, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
 }
 
 func TestCertificatesReadyNamesEachRotationThatNoObjectDrives(t *testing.T) {

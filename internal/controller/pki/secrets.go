@@ -107,8 +107,6 @@ type tenant struct {
 	cluster, client record
 	signer          signer
 	internal        map[string]record
-	// promotion is when the kubelet signer that waits signs, if the run knows it.
-	promotion time.Time
 	// etcdPairAwaited says that the API servers' pair is lost or has ended, and that the new CA may not sign it yet.
 	etcdPairAwaited bool
 	// etcdAwaits says what a renewal of etcd's certificates that is due waits for.
@@ -525,14 +523,14 @@ func (r *Part) backupKeys(ctx context.Context, t *tenant) error {
 		return nil
 	}
 	name := from.BackupRef.Name
-	restored, backup := t.cp.Status.Restore, t.backup
+	backup := t.backup
 	// Never replaced once it is there: a lost status.restore is rebuilt while the API server runs.
 	if s := t.existing[t.secret(lodiav1alpha1.EncryptionConfigSecret)]; s != nil {
 		uid, ok := s.Labels[backupUIDLabel]
 		if !ok {
 			return nil
 		}
-		if restored != (lodiav1alpha1.RestoreStatus{}) {
+		if restored := t.cp.Status.Restore; restored != (lodiav1alpha1.RestoreStatus{}) {
 			if uid != string(restored.BackupRef.UID) {
 				t.waitingForBackup = fmt.Sprintf("Secret %s holds the keys of Backup %s (UID %s), and the restored data needs those of UID %s; create the ControlPlane again from another Backup",
 					s.Name, name, uid, restored.BackupRef.UID)
@@ -547,12 +545,6 @@ func (r *Part) backupKeys(ctx context.Context, t *tenant) error {
 	}
 	ready := meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionReady)
 	switch {
-	case restored != (lodiav1alpha1.RestoreStatus{}) && backup.UID == "":
-		t.waitingForBackup = fmt.Sprintf("Backup %s (UID %s), which was restored, is gone, and the keys of the restored data with it; create the ControlPlane again from another Backup", name, restored.BackupRef.UID)
-		return nil
-	case restored != (lodiav1alpha1.RestoreStatus{}) && backup.UID != restored.BackupRef.UID:
-		t.waitingForBackup = fmt.Sprintf("Backup %s is a new one (UID %s), and the restored data needs the keys of UID %s; create the ControlPlane again from another Backup", name, backup.UID, restored.BackupRef.UID)
-		return nil
 	case backup.UID == "":
 		t.waitingForBackup = "no Backup " + name
 		return nil

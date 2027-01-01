@@ -52,9 +52,7 @@ func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.Crede
 	}
 	if len(t.foreign) > 0 {
 		blocked := t.controlledElsewhere()
-		answer := t.answer(blocked)
-		answer.blocked = true
-		return answer, r.waitRotations(ctx, t.cp, objects, lodiav1alpha1.ReasonWaitingForCertificates, "none of ControlPlane "+t.cp.Name+"'s certificates and keys is written: CertificatesReady is "+blocked.Reason)
+		return t.answer(blocked), r.waitRotations(ctx, t.cp, objects, lodiav1alpha1.ReasonWaitingForCertificates, "none of ControlPlane "+t.cp.Name+"'s certificates and keys is written: CertificatesReady is "+blocked.Reason)
 	}
 	var err error
 	for _, c := range rotatables {
@@ -73,7 +71,6 @@ func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.Crede
 		return nil, t.writeErr
 	}
 	answer := t.answer(t.certificatesReady())
-	answer.notAfter = t.notAfter()
 	errs := []error{t.writeErr}
 	for _, c := range rotatables {
 		errs = append(errs, r.reportQueue(ctx, t, c))
@@ -112,7 +109,7 @@ func (t *tenant) certificatesReady() metav1.Condition {
 			issuing = append(issuing, "not written yet: "+listed(t.pending)+"; "+apistatus.Failure(t.writeErr))
 		}
 		if signerLost {
-			issuing = append(issuing, t.nextSigner())
+			issuing = append(issuing, t.secret(lodiav1alpha1.KubeletSignerSecret)+" holds no usable signer; its successor signs once every API server trusts it")
 		}
 		if t.etcdPairAwaited {
 			issuing = append(issuing, t.secret(lodiav1alpha1.APIServerEtcdClientSecret)+" is lost or has ended; the new etcd CA signs it once every member of etcd trusts that CA, see DatastoreReady")
@@ -131,13 +128,6 @@ func (t *tenant) certificatesReady() metav1.Condition {
 	return c
 }
 
-func (t *tenant) nextSigner() string {
-	if t.promotion.IsZero() {
-		return t.secret(lodiav1alpha1.KubeletSignerSecret) + " holds no usable signer; its successor signs once every API server trusts it"
-	}
-	return t.secret(lodiav1alpha1.KubeletSignerSecret) + " holds no usable signer; its successor signs from " + rfc3339(t.promotion) + " on"
-}
-
 func (t *tenant) controlledElsewhere() metav1.Condition {
 	held, putBack := make([]string, 0, len(t.foreign)), ""
 	for name, owner := range t.foreign {
@@ -147,15 +137,11 @@ func (t *tenant) controlledElsewhere() metav1.Condition {
 		}
 		held = append(held, ownership.ControlledBy("Secret "+name, owner))
 	}
-	gone := "that is gone"
-	if len(held) > 1 {
-		gone = "those are gone"
-	}
 	return metav1.Condition{
 		Type:    lodiav1alpha1.ConditionCertificatesReady,
 		Status:  metav1.ConditionFalse,
 		Reason:  lodiav1alpha1.ReasonSecretsControlledElsewhere,
-		Message: listed(held) + "; Lodia writes no certificate until " + gone + ", and a deleted ControlPlane's goes by itself" + putBack,
+		Message: listed(held) + "; Lodia writes no certificate until each is gone, and a deleted ControlPlane's goes by itself" + putBack,
 	}
 }
 

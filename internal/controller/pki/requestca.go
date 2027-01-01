@@ -56,18 +56,15 @@ func (r *Part) requestWaits(t *tenant) (reason, message string) {
 	left, bundle := t.requestRecord(), t.secret(lodiav1alpha1.ClientCASecret)
 	trusted, taken := t.told().requests, r.taken(t)
 	old := "each kubeconfig issued before " + rfc3339(left.since)
-	graced := len(left.replaced) > 0 && *left.grace > 0 && t.now.Before(left.graceEnd())
-	signs, at := left.signs(trusted, come(taken, t.now), t.now), ""
+	at := ""
 	if trusted.has(left.own.Cert) {
 		at = ", at " + rfc3339(taken)
 	}
 	switch {
-	case graced && !signs:
+	case !left.signs(trusted, come(taken, t.now), t.now):
 		return lodiav1alpha1.ReasonPreparing, "the new request CA signs KubeconfigRequests once every API server trusts it" + at
-	case graced:
+	case len(left.replaced) > 0 && *left.grace > 0 && t.now.Before(left.graceEnd()):
 		return lodiav1alpha1.ReasonPrepared, "the new request CA signs every KubeconfigRequest: replace " + old + ", which is refused about a minute after " + rfc3339(left.graceEnd()) + "; a lower gracePeriodSeconds ends it sooner"
-	case !signs:
-		return lodiav1alpha1.ReasonCompleting, "the old request CAs leave " + bundle + " once every API server trusts the new one" + at + ", and " + old + " is refused about a minute after that"
 	case len(left.replaced) > 0 || !trusted.same(left.trusted()):
 		return lodiav1alpha1.ReasonCompleting, "the old request CAs leave " + bundle + " next, and " + old + " is refused about a minute after that"
 	case !t.tenantFollows(t.existing[bundle]):

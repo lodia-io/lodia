@@ -10,7 +10,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
@@ -43,11 +42,7 @@ func (rec record) clusterStep(told set, w *wish, f clusterFacts, now time.Time, 
 			// (docs/decisions/etcd-data-belongs-to-a-uid.md).
 			rec, told = record{}, nil
 		}
-		begun, err := rec.begin(*w, told, issue)
-		if err == nil && begun.clusterSigns(told, now) {
-			begun.grace = nil
-		}
-		return begun, err
+		return rec.begin(*w, told, issue)
 	}
 	if rec.own == nil {
 		return rec, nil
@@ -139,23 +134,24 @@ func (t *tenant) clusterShown(ca *x509.Certificate) time.Time {
 // konnectivityRestarted says whether konnectivity-server, which runs beside the API server, has read the certificate that its Secret holds.
 // @todo: goes once every konnectivity-server that a tenant can run reloads its certificate (todo.md).
 func (t *tenant) konnectivityRestarted() bool {
-	apiServer := t.components().APIServer
-	images, _ := versions.For(apiServer.Version)
+	images, _ := versions.For(t.apiServer().Version)
 	if a := t.cp.Spec.Addons; a != nil && a.Konnectivity != nil {
 		images = versions.PinKonnectivity(images, a.Konnectivity.Version)
 	}
-	return images.KonnectivityReloads() || restartedFor(apiServer, t.existing[t.secret(lodiav1alpha1.KonnectivityServerSecret)])
+	return images.KonnectivityReloads() || t.restartedFor(t.existing[t.secret(lodiav1alpha1.KonnectivityServerSecret)])
 }
 
-func (t *tenant) components() lodiav1alpha1.ComponentsStatus {
+func (t *tenant) apiServer() lodiav1alpha1.ComponentStatus {
 	if c := t.cp.Status.Components; c != nil {
-		return *c
+		return c.APIServer
 	}
-	return lodiav1alpha1.ComponentsStatus{}
+	return lodiav1alpha1.ComponentStatus{}
 }
 
-func restartedFor(component lodiav1alpha1.ComponentStatus, s *corev1.Secret) bool {
-	return s != nil && component.RestartTime != nil && !component.RestartTime.Time.Before(contract.RestartTime(s.Annotations))
+// restartedFor says whether every API server has started since s asked for that.
+func (t *tenant) restartedFor(s *corev1.Secret) bool {
+	at := t.apiServer().RestartTime
+	return s != nil && at != nil && !at.Time.Before(contract.RestartTime(s.Annotations))
 }
 
 // clusterCA takes the record of the cluster CA a step on, before anything that is derived from it is written.
@@ -226,23 +222,23 @@ func (r *Part) clusterWaits(t *tenant) (reason, message string) {
 	const noneYet = "the key of the old cluster CA is lost; replace no node and no kubeconfig "
 	left, name := t.clusterRecord(), t.secret(lodiav1alpha1.CABundleSecret)
 	waits := len(left.replaced) > 0 && !left.clusterSigns(t.clusterTold(), t.now)
+	// The controller manager writes kube-root-ca.crt, and no condition tells that a webhook or a policy of the tenant refuses it.
+	behind := "; if that takes long, the conditions of ControlPlane " + t.cp.Name + " or the log of Deployment " + t.cp.Name + "-" + lodiav1alpha1.ControllerManagerComponent + " say why"
 	switch {
 	case waits && left.since.IsZero():
-		return lodiav1alpha1.ReasonPreparing, noneYet + "yet: a date follows once the tenant has " + name + t.clusterBehind()
+		return lodiav1alpha1.ReasonPreparing, noneYet + "yet: a date follows once the tenant has " + name + behind
 	case waits && t.now.Before(left.since):
 		return lodiav1alpha1.ReasonPreparing, noneYet + "before " + rfc3339(left.since) + ": a node that joins earlier may trust the old one alone"
 	case waits:
 		return lodiav1alpha1.ReasonPrepared, "set spec.health.holdControllerManager to false, then replace every node that joined before " + rfc3339(left.since) + ", and every kubeconfig from before it: " + t.clusterCut(left) + ", see " + lostClusterCA
-	case len(left.replaced) > 0:
+	case len(left.replaced) > 0 || !t.clusterTold().same(left.trusted()):
 		at := ""
 		if shown := t.clusterShown(left.own.Cert); !shown.IsZero() {
 			at = ", at " + rfc3339(shown)
 		}
 		return lodiav1alpha1.ReasonCompleting, "the old cluster CA leaves " + name + " once every server of the control plane shows a certificate of the new one" + at
-	case !t.clusterTold().same(left.trusted()):
-		return lodiav1alpha1.ReasonCompleting, "the old cluster CA leaves " + name + " next"
 	case !t.clusterTaken():
-		return lodiav1alpha1.ReasonCompleting, "the old cluster CA has left " + name + ", and the rotation ends once the tenant has that" + t.clusterBehind()
+		return lodiav1alpha1.ReasonCompleting, "the old cluster CA has left " + name + ", and the rotation ends once the tenant has that" + behind
 	case len(left.own.Links) == 0:
 		return lodiav1alpha1.ReasonCompleted, "every node that joined before " + rfc3339(later(left.since, made(left.own.Cert))) + " and was not replaced is cut off, and so are kubeconfigs, join commands and MachinePools from before it, see " + lostClusterCA
 	}
@@ -260,7 +256,9 @@ func (t *tenant) clusterCut(left record) string {
 		}
 		switch leaf := t.ownCertificate(l.secret); {
 		case leaf != nil && !signedBy(leaf, left.own.Cert):
-			at = earlier(at, leavesBefore(leaf))
+			if sooner := leavesBefore(leaf); sooner.Before(at) {
+				at = sooner
+			}
 		case l.secret == lodiav1alpha1.APIServerServingSecret:
 			return "they are cut off already, since " + t.secret(l.secret) + " is of the new CA alone"
 		default:
@@ -268,21 +266,6 @@ func (t *tenant) clusterCut(left record) string {
 		}
 	}
 	return "on " + rfc3339(at) + " they are cut off" + already
-}
-
-// clusterBehind says what may keep the tenant from the bundle: cluster-info, which Tenant writes, or kube-root-ca.crt, which the controller manager does.
-func (t *tenant) clusterBehind() string {
-	bundle, manager := t.existing[t.secret(lodiav1alpha1.CABundleSecret)], t.components().ControllerManager
-	if meta.IsStatusConditionTrue(t.cp.Status.Conditions, lodiav1alpha1.ConditionControllerManagerHeld) {
-		return "; its kube-root-ca.crt waits for the controller manager, which is held: ControllerManagerHeld of ControlPlane " + t.cp.Name + " says why"
-	}
-	if meta.FindStatusCondition(t.cp.Status.Conditions, lodiav1alpha1.ConditionAddonsApplied) != nil {
-		return "; AddonsApplied of ControlPlane " + t.cp.Name + " names an object that Lodia cannot write there, which may be why"
-	}
-	if restartedFor(manager, bundle) {
-		return "; if that takes long, a webhook or a policy of the tenant may refuse kube-root-ca.crt in kube-system, which the log of Deployment " + t.cp.Name + "-" + lodiav1alpha1.ControllerManagerComponent + " then names"
-	}
-	return t.says()
 }
 
 func (t *tenant) clusterCost() string {
@@ -300,11 +283,7 @@ func (t *tenant) clusterCost() string {
 }
 
 func (t *tenant) clusterNote() string {
-	left := t.clusterRecord()
-	switch waits := len(left.replaced) > 0 && !left.clusterSigns(t.clusterTold(), t.now); {
-	case waits && !come(left.since, t.now):
-		return "; the key of the old cluster CA is lost: every node and every kubeconfig has to be replaced, but none yet, see " + lostClusterCA
-	case waits:
+	if left := t.clusterRecord(); len(left.replaced) > 0 && !left.clusterSigns(t.clusterTold(), t.now) && come(left.since, t.now) {
 		return "; the key of the old cluster CA is lost: replace every node that joined before " + rfc3339(left.since) + ", and every kubeconfig from before it, " + t.clusterCut(left) + ", see " + lostClusterCA
 	}
 	return ""

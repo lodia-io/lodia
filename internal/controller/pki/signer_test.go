@@ -373,7 +373,7 @@ func TestASignerSignsOnceTheBundleHasStoodUnchangedByAnybody(t *testing.T) {
 			t.Errorf("requeue after %s, want a minute, or the signer's turn in %s, at %s, where that is sooner", result.RequeueAfter, want, at)
 		}
 		if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonIssuing ||
-			c.Message != "dev-kubelet-signer holds no usable signer; its successor signs from "+at.UTC().Format(time.RFC3339)+" on" {
+			c.Message != "dev-kubelet-signer holds no usable signer; its successor signs once every API server trusts it" {
 			t.Errorf("CertificatesReady is %s: %s, want the signer's turn at %s", c.Reason, c.Message, at)
 		}
 	}
@@ -684,7 +684,7 @@ func TestALostClientCABundleIsWrittenAsItWas(t *testing.T) {
 		expectBundle(t, cp, before...)
 		reconcileOnce(t, r, cp)
 		at := appliedAt(t, secretOf(t, cp, "dev-client-ca")).Add(time.Second + time.Hour)
-		if c := certificatesReady(t, cp); len(readSigner(t, cp).signer) != 0 || c.Message != "dev-kubelet-signer holds no usable signer; its successor signs from "+at.UTC().Format(time.RFC3339)+" on" {
+		if c := certificatesReady(t, cp); len(readSigner(t, cp).signer) != 0 || c.Message != "dev-kubelet-signer holds no usable signer; its successor signs once every API server trusts it" {
 			t.Errorf("CertificatesReady is %s: %s, want the signer to wait for the bundle that was written again, until %s", c.Reason, c.Message, at)
 		}
 	})

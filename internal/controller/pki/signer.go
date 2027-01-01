@@ -125,8 +125,7 @@ func (t *tenant) bare() bool {
 // It is zero while one may run that has yet to restart for a CA that the bundle has lost, as on a node that is cut off.
 // Without a time of a restart there is no API server yet, and the first one waits for a signer.
 func (r *Part) signerTaken(t *tenant) time.Time {
-	apiServer := t.components().APIServer
-	if apiServer.RestartTime != nil && !restartedFor(apiServer, t.existing[t.secret(lodiav1alpha1.ClientCASecret)]) {
+	if t.apiServer().RestartTime != nil && !t.restartedFor(t.existing[t.secret(lodiav1alpha1.ClientCASecret)]) {
 		return time.Time{}
 	}
 	return r.taken(t)
@@ -155,9 +154,8 @@ func (r *Part) kubeletSigner(ctx context.Context, t *tenant) error {
 	if len(next.uids) > 0 {
 		t.wakeAt(next.since)
 	}
-	if next.waits() && told.has(next.own.Cert) {
+	if next.waits() {
 		t.wakeAt(taken)
-		t.promotion = taken
 	}
 	content, err := next.content()
 	if err != nil {

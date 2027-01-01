@@ -31,7 +31,6 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
-	"go.lodia.io/lodia/internal/encryptionkeys"
 )
 
 const backupName = "a-1"
@@ -444,63 +443,6 @@ func TestATransientErrorReadingTheBackupWritesNothing(t *testing.T) {
 	}
 	if after, afterStatus := resourceVersions(t, cp); !maps.Equal(after, secrets) || afterStatus != status {
 		t.Error("a run that cannot read the Backup after its keys were copied wrote")
-	}
-}
-
-func TestARestoreTakesKeysOnlyFromTheBackupItsStatusNames(t *testing.T) {
-	for i, c := range []struct {
-		name   string
-		copied bool
-	}{
-		{"no keys copied before the restore completed", false},
-		{"the successor's keys copied before the restore completed", true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			cp := controlPlane(t, fmt.Sprintf("pki-restore-successor-%d", i), restoring)
-			publishEndpoint(t, cp)
-			first := seal(t, cp.Namespace, encryptionConfiguration(t, secretboxKey()))
-			removedByHand(t, first)
-			r := newReconciler(time.Hour)
-			if !c.copied {
-				restored(t, cp, first)
-				reconcile(t, r, cp)
-				if got, want := certificatesReady(t, cp).Message, "Backup "+backupName+" (UID "+string(first.UID)+"), which was restored, is gone, and the keys of the restored data with it; create the ControlPlane again from another Backup"; got != want {
-					t.Errorf("without a Backup of its name the message is %q, want %q", got, want)
-				}
-			}
-			second := seal(t, cp.Namespace, encryptionConfiguration(t, secretboxKey()))
-			if c.copied {
-				reconcile(t, r, cp)
-				expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
-				restored(t, cp, first)
-			}
-
-			reconcile(t, r, cp)
-			says := "Backup " + backupName + " is a new one (UID " + string(second.UID) + "), and the restored data needs the keys of UID " + string(first.UID) + "; create the ControlPlane again from another Backup"
-			if c.copied {
-				says = "Secret dev-encryption-config holds the keys of Backup " + backupName + " (UID " + string(second.UID) + "), and the restored data needs those of UID " + string(first.UID) + "; create the ControlPlane again from another Backup"
-			}
-			mismatch := func() {
-				t.Helper()
-				got := certificatesReady(t, cp)
-				if got.Status != metav1.ConditionFalse || got.Reason != lodiav1alpha1.ReasonWaitingForBackup || got.Message != says {
-					t.Errorf("CertificatesReady is %s %s: %q, want WaitingForBackup %q", got.Status, got.Reason, got.Message, says)
-				}
-			}
-			mismatch()
-			if !c.copied {
-				if secretsOf(t, cp)["dev-encryption-config"] != nil {
-					t.Fatal("the restore got the keys of a Backup its status does not name")
-				}
-				return
-			}
-			encryptWith(t, cp, encryptionkeys.AESCBC)
-			reconcile(t, r, cp)
-			if providers := writtenProviders(t, cp); providers[len(providers)-1].AESCBC == nil {
-				t.Fatalf("the configuration was not written again for another provider: %+v", providers)
-			}
-			mismatch()
-		})
 	}
 }
 

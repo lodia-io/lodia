@@ -272,8 +272,8 @@ func TestARotationOfTheRequestCAWithoutAGraceIsNeverPrepared(t *testing.T) {
 	o := newRotation(t, cp, "rotate", 0, ofRequestCA)
 	clock.SetTime(startOf(old).Add(-time.Hour))
 	reconcileOnce(t, r, cp)
-	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); !strings.HasPrefix(message, "the old request CAs leave dev-client-ca once every API server trusts the new one, at ") {
-		t.Errorf("Completing says %q", message)
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing); !strings.HasPrefix(message, "the new request CA signs KubeconfigRequests once every API server trusts it, at ") {
+		t.Errorf("Preparing says %q", message)
 	}
 }
 
@@ -367,13 +367,10 @@ func TestALostRequestCAIsReplacedAtOnceAndSignsOnceEveryAPIServerTrustsIt(t *tes
 			b := requestsBegun(t, r, clock, cp, o.UID)
 			accepted := askedFor(t, cp, clock)
 			var next *lodiav1alpha1.CredentialRotation
-			uids, under := []types.UID{o.UID}, lodiav1alpha1.ReasonPreparing
+			uids := []types.UID{o.UID}
 			if c.waits != nil {
 				next = newRotation(t, cp, "next", *c.waits, ofRequestCA)
 				uids = []types.UID{next.UID, o.UID}
-				if *c.waits == 0 {
-					under = lodiav1alpha1.ReasonCompleting
-				}
 			}
 			c.lose(t, cp, b.key)
 			kr := kubeconfigRequest(t, cp, p256(t))
@@ -394,7 +391,7 @@ func TestALostRequestCAIsReplacedAtOnceAndSignsOnceEveryAPIServerTrustsIt(t *tes
 			if s.ca.Equal(b.ca) || !slices.Equal(uidsOn(s.key), uids) || len(s.replaced) != 2 || !containsCert(s.replaced, old) || !containsCert(s.replaced, b.ca) || !accepted(s.bundle) {
 				t.Fatalf("the Secret holds %s beside %v for %v and the bundle %v, want a new request CA beside the two before", s.ca.Subject.CommonName, subjects(s.replaced), uidsOn(s.key), subjects(s.bundle))
 			}
-			expectRotation(t, o, metav1.ConditionFalse, under)
+			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
 
 			taken := appliedAt(t, secretOf(t, cp, "dev-client-ca")).Add(propagation + time.Second)
 			at := clocktesting.NewFakePassiveClock(taken.Add(-time.Second))
@@ -411,12 +408,9 @@ func TestALostRequestCAIsReplacedAtOnceAndSignsOnceEveryAPIServerTrustsIt(t *tes
 			if c.waits != nil {
 				clock.SetTime(later(time.Now(), startOf(s.ca)))
 				reconcileOnce(t, r, cp)
-				reason, want := lodiav1alpha1.ReasonPreparing, "the new request CA signs KubeconfigRequests once every API server trusts it, at "+trusted
-				if *c.waits == 0 {
-					reason, want = lodiav1alpha1.ReasonCompleting, "the old request CAs leave dev-client-ca once every API server trusts the new one, at "+trusted+", and each kubeconfig issued before "+stampOf(startOf(s.ca))+" is refused about a minute after that"
-				}
-				if message := readyMessage(t, next, metav1.ConditionFalse, reason); message != want {
-					t.Errorf("%s says %q, want %q", reason, message, want)
+				want := "the new request CA signs KubeconfigRequests once every API server trusts it, at " + trusted
+				if message := readyMessage(t, next, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing); message != want {
+					t.Errorf("Preparing says %q, want %q", message, want)
 				}
 			}
 			at.SetTime(taken)

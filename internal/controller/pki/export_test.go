@@ -13,7 +13,7 @@ import (
 )
 
 func (m *Memory) LeavesOut(obj client.Object, listed bool) bool {
-	cp, name := m.inputs.controlPlane, obj.GetName()
+	cp, name := m.inputs.ControlPlane, obj.GetName()
 	switch o := obj.(type) {
 	case *corev1.Secret, *metav1.PartialObjectMetadata:
 		if _, ok := (&tenant{cp: cp}).reserved(name); !ok {
@@ -23,13 +23,13 @@ func (m *Memory) LeavesOut(obj client.Object, listed bool) bool {
 			return false
 		}
 		if _, whole := o.(*corev1.Secret); whole {
-			return m.inputs.secrets[name] != versionOf(o)
+			return m.inputs.Secrets[name] != versionOf(o)
 		}
-		return m.inputs.secrets[name] == (version{})
+		return m.inputs.Secrets[name] == (version{})
 	case *lodiav1alpha1.CredentialRotation:
-		return !listed && m.inputs.rotations[name].uid != o.UID
+		return !listed && m.inputs.Rotations[name].UID != o.UID
 	case *lodiav1alpha1.Backup:
-		return m.inputs.backup != versionOf(o)
+		return m.inputs.Backup != versionOf(o)
 	case *admissionregistrationv1.ValidatingAdmissionPolicy, *admissionregistrationv1.ValidatingAdmissionPolicyBinding:
 		return false
 	}

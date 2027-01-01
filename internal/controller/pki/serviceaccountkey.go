@@ -236,7 +236,7 @@ func (r *Part) keyWaits(t *tenant) (reason, message string) {
 		}
 	}
 	renewed := left.since.Add(podTokensRenewed)
-	restarted := restartedFor(t.components().APIServer, stored)
+	restarted := t.restartedFor(stored)
 	switch {
 	case left.next != nil:
 		message = "the new ServiceAccount key signs about an hour after the public documents hold it; if they take long, APIServerReady of ControlPlane " + t.cp.Name + " says why"

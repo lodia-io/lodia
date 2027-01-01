@@ -132,7 +132,7 @@ func (t *tenant) readEtcd(g int) etcdGeneration {
 
 func (t *tenant) etcdFacts() etcdFacts {
 	bundle := t.existing[t.secret(lodiav1alpha1.EtcdCASecret)]
-	f := etcdFacts{members: t.seen.Etcd, bundle: roots(bundle), restarted: restartedFor(t.components().APIServer, bundle)}
+	f := etcdFacts{members: t.seen.Etcd, bundle: roots(bundle), restarted: t.restartedFor(bundle)}
 	for _, g := range slices.Backward(slices.Sorted(maps.Keys(t.generations))) {
 		f.know(t.readEtcd(g))
 	}
@@ -169,10 +169,11 @@ func (r *Part) etcdGone(t *tenant, rec record) time.Time {
 
 func (t *tenant) etcdLag(rec record) string {
 	f := t.etcdFacts()
+	alone := len(rec.replaced) == 0 && f.run() && f.newest.roots.same(rec.trusted())
 	switch {
-	case len(rec.replaced) == 0 && f.run() && f.newest.roots.same(rec.trusted()):
+	case alone && f.restarted:
 		return ""
-	case f.run() && f.members.Stranded:
+	case !alone && f.run() && f.members.Stranded:
 		return f.awaits()
 	}
 	return "etcd's members and the API servers restart until they use the new etcd CA alone" + t.says()

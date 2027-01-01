@@ -59,7 +59,7 @@ func (r *Part) taken(t *tenant) time.Time {
 }
 
 func takenAt(bundle *corev1.Secret, within time.Duration) time.Time {
-	if !isStored(bundle) {
+	if len(roots(bundle)) == 0 {
 		return time.Time{}
 	}
 	return settled(bundle, within)
@@ -191,14 +191,12 @@ func (r *Part) clientLeaf(t *tenant, stored *certs.Certificate, p certs.Profile)
 func (r *Part) clientWaits(t *tenant) (reason, message string) {
 	left, bundle := t.clientRecord(), t.secret(lodiav1alpha1.ClientCASecret)
 	switch {
-	case len(left.replaced) > 0:
+	case len(left.replaced) > 0 || !t.told().client.same(left.trusted()):
 		at := t.says()
 		if shown := t.clientShown(left.own.Cert); !shown.IsZero() {
 			at = ", at " + rfc3339(shown)
 		}
 		return lodiav1alpha1.ReasonCompleting, "the old client CA leaves " + bundle + " once Lodia and the control plane's components use the new one" + at
-	case !t.told().client.same(left.trusted()):
-		return lodiav1alpha1.ReasonCompleting, "the old client CA leaves " + bundle + " next"
 	case !t.tenantFollows(t.existing[bundle]):
 		return lodiav1alpha1.ReasonCompleting, "the old client CA has left " + bundle + "; " + t.rotationEnd()
 	}

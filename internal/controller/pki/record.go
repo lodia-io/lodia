@@ -33,7 +33,7 @@ type record struct {
 	// uids are the CredentialRotations that asked, and none where Lodia itself did.
 	uids []types.UID
 	// grace is in seconds and counts from since, which is zero until the owner can act on the rotation.
-	// It is nil where nothing waits for one.
+	// It is nil for a credential that has none, and where an old copy of the Secret says nothing of it.
 	grace *int64
 	since time.Time
 }
