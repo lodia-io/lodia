@@ -88,8 +88,7 @@ More than 80% of etcd's quota is in use, or was ten minutes ago.
 ### LodiaEtcdMemberRestored
 
 Warning, for a day.
-etcd lost its data and came back from snapshots.
-The writes since the last snapshot are lost: tell the cluster's owner.
+etcd lost its data and came back without the writes since the last snapshot: tell the cluster's owner.
 
 ### LodiaEtcdMemberStartedEmpty
 
@@ -133,8 +132,7 @@ Look at [its new pods' events](troubleshooting.md#a-pod-does-not-start).
 ### LodiaMaintenanceSlotHeldLong
 
 Warning, after an hour.
-One cluster's long update keeps others waiting.
-The message of `Progressing` says why.
+One cluster's long update keeps others waiting, and `Progressing` says why.
 
 ### LodiaMaintenanceHalted
 
@@ -164,7 +162,7 @@ The cluster is paused, or the message of `CertificatesReady` or `DatastoreReady`
 ### LodiaRotationStalled
 
 Warning, after 3 hours.
-A rotation [does not end](../guides/rotate-credentials.md#if-a-rotation-does-not-end), or never begins: then delete its object and create another.
+A rotation [does not end](../guides/rotate-credentials.md#if-a-rotation-does-not-end), or never begins: then delete its object and, unless the cluster is gone, create another.
 
 ### LodiaRotationCutsNodesOff
 

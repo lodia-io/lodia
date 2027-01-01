@@ -32,7 +32,7 @@ They can also get another credential just before theirs ends, so no rotation loc
 Rotate, and then:
 
 - [Replace the cluster](replace.md) from a `Backup` taken before the leak.
-  Without one, make a new cluster, with its workloads from source, not from the old one.
+  Without one, make a new cluster, with workloads from source, not from the old one.
 - Replace the passwords in its Secrets, which the `Backup` brings back, and after a leak from its namespace [the credentials of the bucket](../install/backups.md#change-the-credentials), too.
 
 After a leaked kubeconfig with `View` a rotation is enough, since that reads no Secret and changes nothing.
@@ -52,7 +52,7 @@ spec:
   gracePeriodSeconds: 0
 ```
 
-Without the 0, the kubeconfig works on for up to a day.
+Without the 0, it works on for up to a day.
 
 `requestedBy` is your name in the management cluster, as `kubectl auth whoami` prints it, or [that of your Git tool](rotate-yearly.md#from-git-and-for-many-clusters).
 You need `create` on `controlplanes/credentialrotation`, and `update` to change it later.
@@ -63,7 +63,7 @@ It takes a few minutes:
 kubectl -n team-a wait credentialrotation/prod-eu-leak-2026-12 --for=condition=Ready --timeout=1h
 ```
 
-Only then does the leaked kubeconfig stop working: Lodia puts back its ClusterRoleBinding and the Secret of its `KubeconfigRequest`.
+Only then does the kubeconfig stop working: if you delete its ClusterRoleBinding or the Secret of its `KubeconfigRequest`, Lodia puts them back.
 
 Deleting the object stops no rotation that has started, but [no alert](../operate/alerts.md#lodiarotationcutsnodesoff) speaks of it then.
 If something leaks in the middle, create another with the same 0: it ends the grace of the first, and then starts by itself.

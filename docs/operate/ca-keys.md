@@ -86,7 +86,7 @@ Otherwise bring your newest copies back:
     ```
 
 3. If you have rotated a credential twice since the snapshot, delete the older `CredentialRotation`, or Lodia rotates it once more.
-4. In the folder of your copies, put the newest ones back, with `uid` and `put` from [the runbook](../runbooks/ca-key.md#put-a-secret-back):
+4. In the folder of your copies, put each cluster's newest ones back, with `uid` and `put` from [the runbook](../runbooks/ca-key.md#put-a-secret-back):
 
     ```sh
     replaced=$(mktemp -d replaced.XXXXXX) &&
@@ -99,8 +99,9 @@ Otherwise bring your newest copies back:
     done
     ```
 
-    What they replace is then in a folder `replaced.…`.
-    Keep it like the folders `keys-…`: it alone has an encryption key that Lodia made since the restore.
+    Repeat it until nothing fails.
+    What they replace is then in folders `replaced.…`.
+    Keep these like `keys-…`: they alone have an encryption key that Lodia made since the restore.
 
     The CA of etcd stays that of the snapshot, since no node or person trusts it.
     If you have rotated it since, [do so again](../guides/rotate-etcd-ca.md) at the end.

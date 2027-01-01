@@ -43,6 +43,7 @@ put prod-eu-encryption-config.yaml
 ```
 
 `CertificatesReady` is true again within a minute, or names the next key that is missing.
+If each of two files has a key that the other lacks, put the `providers` of both into one.
 
 ## When no copy has the key
 
