@@ -403,12 +403,15 @@ func TestAWordStartsItsClusterOverWhatABrokenStartLeft(t *testing.T) {
 			}
 			time.Sleep(5 * m.times.look)
 			m.unchanged(before)
-			if len(m.launches()) != 1 {
-				t.Errorf("etcd started as %v, want the first start alone", m.launches())
+			if len(m.launches()) != 1 || m.deletions() != 0 {
+				t.Errorf("etcd started as %v and the log names %d deletions, want the first start alone", m.launches(), m.deletions())
 			}
 
 			m.say(empty(c.word, true))
 			m.awaitReady()
+			if m.deletions() != 1 {
+				t.Errorf("the log names %d deletions of %s, want one", m.deletions(), filepath.Join(m.claim, "etcd", "member"))
+			}
 			status, err := m.dial().Status(t.Context(), m.client)
 			if err != nil {
 				t.Fatal(err)
@@ -422,6 +425,15 @@ func TestAWordStartsItsClusterOverWhatABrokenStartLeft(t *testing.T) {
 			m.noted(m.claim, c.word)
 		})
 	}
+}
+
+func (m *member) deletions() int {
+	m.t.Helper()
+	out, err := os.ReadFile(m.output)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	return strings.Count(string(out), `"msg":"what is no data is deleted","path":"`+filepath.Join(m.claim, "etcd", "member")+`"`)
 }
 
 func TestAWordServesWhereverItsStartWasKilled(t *testing.T) {
