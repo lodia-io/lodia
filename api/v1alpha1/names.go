@@ -37,16 +37,11 @@ const (
 	APIServerEtcdClientSecret    Secret = "apiserver-etcd-client"
 	FrontProxyClientSecret       Secret = "front-proxy-client"
 	KonnectivityServerSecret     Secret = "konnectivity-server"
+	// TunnelServingSecret is written for a ControlPlane with endpoint.gateway only; the tunnel sidecar in every API server pod serves it.
+	TunnelServingSecret Secret = "tunnel-serving"
 
 	TLSCertKey       = corev1.TLSCertKey
 	TLSPrivateKeyKey = corev1.TLSPrivateKeyKey
-)
-
-// The in-cluster tunnel's Secrets, written for a ControlPlane with endpoint.gateway only: TunnelServingSecret, from the cluster CA, which the tunnel sidecar in every API server pod serves; TunnelCASecret, the CA of the tunnel's clients under CACertKey, which the sidecar requires a client certificate of; TunnelClientSecret, that client certificate, which Tenant delivers to apiserver-proxy and Health presents.
-const (
-	TunnelServingSecret Secret = "tunnel-serving"
-	TunnelCASecret      Secret = "tunnel-ca"
-	TunnelClientSecret  Secret = "tunnel-client"
 )
 
 // The kubeconfigs, under KubeconfigKey.

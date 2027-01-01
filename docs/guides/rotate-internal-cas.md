@@ -1,18 +1,16 @@
 ---
-description: "Replace the CAs that a hosted control plane keeps for itself, those of etcd, the front proxy and the tunnel, after a leak or a loss."
+description: "Replace the CAs that a hosted control plane keeps for itself, those of etcd and the front proxy, after a leak or a loss."
 ---
 
 # Rotate the internal CAs
 
-These are the CAs of etcd, of the front proxy, by which extension API servers know the API server, and, behind a Gateway, of the tunnel.
+These are the CAs of etcd and of the front proxy, by which extension API servers know the API server.
 No node and no kubeconfig trusts one, so nobody has to join again.
 
 Rotate them when one of their keys or certificates has leaked, such as the Secret `<cluster>-cakey-etcd` or `<cluster>-apiserver-etcd-client`.
-Behind a Gateway do it after a machine was stolen, too, since every node has a certificate of the tunnel's.
-First [cut the machine off](rotate-credentials.md#when-the-nodes-have-to-join-again), or it gets the new certificate as well.
 When a key is lost, [put its newest copy back](../runbooks/ca-key.md), or if there is none, add `ifLost: Replace` to the `spec`.
 
-One object replaces them all:
+One object replaces both:
 
 ```yaml
 apiVersion: lodia.io/v1alpha1
@@ -37,9 +35,7 @@ Then [copy the CA keys](../operate/ca-keys.md) again.
 
 - **The API with a single etcd.**
   etcd restarts twice, or three times if its old key was lost, and takes the API with it, each time for about 20 seconds.
-- **The pods of a node that was cut off meanwhile**, behind a Gateway.
-  Once the node is back, they reach the API up to two minutes later.
-- **Extension API servers, or pods behind a Gateway**, for some minutes, if the key of the front proxy or of the tunnel was lost with its `-ca` or `-client` Secret.
+- **Extension API servers**, for some minutes, if the key of the front proxy was lost with its `-ca` or `-client` Secret.
 - **Some extension API servers**, as below.
 
 ## Extension API servers

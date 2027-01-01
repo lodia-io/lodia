@@ -23,7 +23,7 @@ import (
 const (
 	certificatesSay = "CertificatesReady of ControlPlane dev says what is missing"
 	noMoreThanThat  = ", which costs no more than the rotation itself"
-	interrupts      = ", which can interrupt etcd, the tunnel and extension API servers"
+	interrupts      = ", which can interrupt etcd and extension API servers"
 )
 
 type loss struct {
@@ -363,7 +363,7 @@ func TestOnlyAnObjectThatWaitsOrIsUnderWayGivesTheWordForAnInternalCALostInTheMi
 	}
 }
 
-func TestALostInternalCAIsReplacedAtTheWordWhileTheOthersAreInARotationThatNoObjectDrives(t *testing.T) {
+func TestALostInternalCAIsReplacedAtTheWordWhileTheOtherIsInARotationThatNoObjectDrives(t *testing.T) {
 	w := newInternalWorld(t, "internal-lost-busy", 3)
 	w.held = membersHeld
 	first := newRotation(t, w.cp, "first", 0, ofInternalCAs)
@@ -371,13 +371,13 @@ func TestALostInternalCAIsReplacedAtTheWordWhileTheOthersAreInARotationThatNoObj
 	if err := k8s.Delete(t.Context(), first); err != nil {
 		t.Fatal(err)
 	}
-	deleteSecrets(t, w.cp, "dev-cakey-tunnel")
+	deleteSecrets(t, w.cp, "dev-cakey-front-proxy")
 	o := newRotation(t, w.cp, "rotate", 0, ofInternalCAs, replacing)
 	w.pass(2)
 	if len(secretOf(t, w.cp, "dev-cakey-etcd").Data["replaced.crt"]) == 0 {
 		t.Fatal("the rotation of the etcd CA is over, so nothing holds the lost one up")
 	}
-	if secretsOf(t, w.cp)["dev-cakey-tunnel"] == nil {
-		t.Errorf("the lost tunnel CA waits for the rotation of the etcd CA though an object says Replace: %+v", freshRotation(t, o).Status.Conditions)
+	if secretsOf(t, w.cp)["dev-cakey-front-proxy"] == nil {
+		t.Errorf("the lost front-proxy CA waits for the rotation of the etcd CA though an object says Replace: %+v", freshRotation(t, o).Status.Conditions)
 	}
 }

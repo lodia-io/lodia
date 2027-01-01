@@ -1085,7 +1085,7 @@ spec:
         - proxy
         - --listen=240.0.0.1:6443
         - --upstream=tunnel.dev.example.test:443
-        - --cert-dir=/etc/lodia/client
+        - --tunnel
         - --ca=/etc/lodia/ca
         - --socket=/run/lodia/proxy.sock
         image: registry.example/lodia-exec:test
@@ -1121,9 +1121,6 @@ spec:
           runAsNonRoot: true
           runAsUser: 65532
         volumeMounts:
-        - mountPath: /etc/lodia/client
-          name: client
-          readOnly: true
         - mountPath: /etc/lodia/ca
           name: ca
           readOnly: true
@@ -1166,17 +1163,12 @@ spec:
         kubernetes.io/os: linux
       priorityClassName: system-node-critical
       securityContext:
-        fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
       terminationGracePeriodSeconds: 45
       tolerations:
       - operator: Exists
       volumes:
-      - name: client
-        secret:
-          defaultMode: 288
-          secretName: apiserver-proxy-client
       - configMap:
           name: kube-root-ca.crt
         name: ca
@@ -1187,15 +1179,3 @@ spec:
       maxSurge: 1
       maxUnavailable: 0
     type: RollingUpdate
----
-apiVersion: v1
-data:
-  tls.crt: dGhlIHR1bm5lbCBjbGllbnQncyBjZXJ0aWZpY2F0ZQ==
-  tls.key: dGhlIHR1bm5lbCBjbGllbnQncyBrZXk=
-kind: Secret
-metadata:
-  labels:
-    app.kubernetes.io/managed-by: lodia
-  name: apiserver-proxy-client
-  namespace: kube-system
-type: kubernetes.io/tls

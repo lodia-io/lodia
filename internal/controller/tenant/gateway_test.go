@@ -20,32 +20,23 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-logr/logr/funcr"
 	appsv1 "k8s.io/api/apps/v1"
-	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
-	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/controller/tenant"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
-const (
-	execImage    = "registry.example/lodia-exec:test"
-	clientSecret = "apiserver-proxy-client"
-)
+const execImage = "registry.example/lodia-exec:test"
 
 func gatewayMode(cp *lodiav1alpha1.ControlPlane) {
 	cp.Spec.Endpoint = lodiav1alpha1.Endpoint{Gateway: lodiav1alpha1.GatewayEndpoint{
@@ -96,11 +87,6 @@ func TestAGatewayTenantGetsApiserverProxy(t *testing.T) {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
 	})
 
-	pair := get(t, k8s, &corev1.Secret{}, cp.Namespace, "dev-tunnel-client")
-	delivered := get(t, admin, &corev1.Secret{}, "kube-system", clientSecret)
-	if delivered.Type != corev1.SecretTypeTLS || !equality.Semantic.DeepEqual(delivered.Data, map[string][]byte{"tls.crt": pair.Data["tls.crt"], "tls.key": pair.Data["tls.key"]}) {
-		t.Errorf("the tenant's Secret is of type %s, with %d keys, and not the pair", delivered.Type, len(delivered.Data))
-	}
 	agents := get(t, admin, &appsv1.DaemonSet{}, "kube-system", "konnectivity-agent").Spec.Template.Spec
 	if agents.DNSPolicy != corev1.DNSDefault || !slices.Contains(agents.Containers[0].Command, "--kubeconfig=/etc/konnectivity-agent/kubeconfig") {
 		t.Errorf("the agents resolve with %s and run %v", agents.DNSPolicy, agents.Containers[0].Command)
@@ -109,7 +95,7 @@ func TestAGatewayTenantGetsApiserverProxy(t *testing.T) {
 		t.Errorf("the agents' kubeconfig is %q", kubeconfig)
 	}
 
-	gatewayOnly := []string{"DaemonSet kube-system/apiserver-proxy", "Secret kube-system/" + clientSecret, "ConfigMap kube-system/konnectivity-agent-kubeconfig"}
+	gatewayOnly := []string{"DaemonSet kube-system/apiserver-proxy", "ConfigMap kube-system/konnectivity-agent-kubeconfig"}
 	inventory := inventoryOf(t, admin)
 	for _, entry := range gatewayOnly {
 		if !slices.Contains(inventory, entry) {
@@ -195,80 +181,6 @@ func TestAGatewayTenantGetsApiserverProxy(t *testing.T) {
 	}
 }
 
-type failingSecret struct {
-	client.Reader
-	name  string
-	reads atomic.Int32
-}
-
-func (r *failingSecret) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	if _, ok := obj.(*corev1.Secret); ok && key.Name == r.name {
-		r.reads.Add(1)
-		return errReadFailed
-	}
-	return r.Reader.Get(ctx, key, obj, opts...)
-}
-
-func TestOnlyGatewayModeReadsTheTunnelsClient(t *testing.T) {
-	for _, c := range []struct {
-		namespace string
-		mode      func(*lodiav1alpha1.ControlPlane)
-		published func(*testing.T, *lodiav1alpha1.ControlPlane)
-		reads     bool
-	}{
-		{"tenant-reads-load-balancer", func(*lodiav1alpha1.ControlPlane) {}, publish, false},
-		{"tenant-reads-node-port", func(cp *lodiav1alpha1.ControlPlane) {
-			cp.Spec.Endpoint = lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}}
-		}, publish, false},
-		{"tenant-reads-name-host", nameHostMode, publishNameHost, false},
-		{"tenant-reads-no-host", noHostMode, publishNameHost, false},
-		{"tenant-reads-gateway", gatewayMode, publishGateway, true},
-	} {
-		cp := controlPlane(t, c.namespace, c.mode)
-		c.published(t, cp)
-		writeCertificates(t, gatewayIssuer(), cp)
-		pause(t, cp)
-		refresh(t, cp)
-		applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAPIServerReady, map[string]any{"conditions": []any{
-			conditionAt(lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, cp.Generation),
-		}})
-		refresh(t, cp)
-		reader := &failingSecret{Reader: k8s, name: "dev-tunnel-client"}
-		r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: cp.DeepCopy()}, Reader: reader, Secrets: reader, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: unreachable}
-		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
-			t.Errorf("%s: a pass waiting for access returned %v", c.namespace, err)
-		}
-		setAPIServerReady(t, cp)
-		refresh(t, cp)
-		r.Client = snapshot{Client: k8s, cp: cp.DeepCopy()}
-		_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
-		if got := errors.Is(err, errReadFailed); got != c.reads {
-			t.Errorf("%s: a pass whose read of the tunnel's client fails returned %v, want the read's error: %t", c.namespace, err, c.reads)
-		}
-		if got := reader.reads.Load() > 0; got != c.reads {
-			t.Errorf("%s: %d reads of the tunnel's client, want some: %t", c.namespace, reader.reads.Load(), c.reads)
-		}
-	}
-}
-
-func renew(t *testing.T, cp *lodiav1alpha1.ControlPlane, pair string) {
-	t.Helper()
-	secret := get(t, k8s, &corev1.Secret{}, cp.Namespace, "dev-tunnel-client")
-	secret.Data["tls.crt"], secret.Data["tls.key"] = []byte(pair+" certificate"), []byte(pair+" key")
-	if err := k8s.Update(t.Context(), secret); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func holds(t *testing.T, admin *tenantClient, pair string) error {
-	t.Helper()
-	secret := get(t, admin, &corev1.Secret{}, "kube-system", clientSecret)
-	if string(secret.Data["tls.crt"]) != pair+" certificate" || string(secret.Data["tls.key"]) != pair+" key" {
-		return fmt.Errorf("the tenant's Secret holds %q, want %q", secret.Data["tls.crt"], pair)
-	}
-	return nil
-}
-
 func applied(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
 	testenv.Eventually(t, func() error {
@@ -276,242 +188,45 @@ func applied(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	})
 }
 
-func TestARenewalReachesTheTenantWhateverTheConditionsSay(t *testing.T) {
-	cp, admin := gatewayTenant(t, "tenant-delivery")
-	applied(t, cp)
-	arrives := func(pair string) {
-		t.Helper()
-		renew(t, cp, pair)
-		testenv.Eventually(t, func() error { return holds(t, admin, pair) })
-	}
-
-	setReplicas(t, cp, 3)
-	edited := get(t, admin, &corev1.Secret{}, "kube-system", clientSecret)
-	edited.Data["tls.crt"] = []byte("another manager's edit")
-	if err := admin.Update(t.Context(), edited); err != nil {
-		t.Fatal(err)
-	}
-	arrives("while the generation is stuck")
-	if ready := condition(t, cp, lodiav1alpha1.ConditionAPIServerReady); ready.ObservedGeneration == cp.Generation {
-		t.Errorf("APIServerReady describes generation %d, which is not stuck", ready.ObservedGeneration)
-	}
-	if replicas := get(t, admin, &appsv1.Deployment{}, "kube-system", "coredns").Spec.Replicas; replicas == nil || *replicas == 3 {
-		t.Errorf("the ordinary apply ran while the generation is stuck: CoreDNS has %v replicas", replicas)
-	}
-
-	setAPIServerReady(t, cp)
-	applied(t, cp)
-	applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAPIServerReady, map[string]any{"conditions": []any{
-		conditionAt(lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, cp.Generation),
-	}})
-	arrives("with APIServerReady False, Refused")
-	testenv.Eventually(t, func() error {
-		if err := expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer); err != nil {
-			return err
-		}
-		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
-	})
-
-	restrictOperator(t, admin, []rbacv1.PolicyRule{
-		{APIGroups: []string{"*"}, Resources: []string{"*"}, Verbs: []string{"get", "list", "watch"}},
-		{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"patch"}},
-		{NonResourceURLs: []string{"*"}, Verbs: []string{"*"}},
-	}, authorizationv1.ResourceAttributes{Resource: "configmaps", Verb: "patch", Namespace: "kube-system"})
-	setReplicas(t, cp, 4)
-	setAPIServerReady(t, cp)
-	testenv.Eventually(t, func() error {
-		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused)
-	})
-	arrives("while another object is refused")
-	if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused); err != nil {
-		t.Error(err)
-	}
-}
-
-func TestAnotherOwnersSecretUnderThatNameIsLeftAlone(t *testing.T) {
-	cp, admin := gatewayTenantWithoutAccess(t, "tenant-delivery-foreign")
-	theirs := map[string][]byte{"tls.crt": []byte("the owner's certificate"), "tls.key": []byte("the owner's key")}
-	if err := admin.Create(t.Context(), &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: clientSecret, Labels: map[string]string{lodiav1alpha1.ManagedByLabel: lodiav1alpha1.ManagedBy}},
-		Type:       corev1.SecretTypeTLS,
-		Data:       theirs,
-	}, client.FieldOwner("kubectl-create")); err != nil {
-		t.Fatal(err)
-	}
-	before := get(t, admin, &corev1.Secret{}, "kube-system", clientSecret).ResourceVersion
-	setAPIServerReady(t, cp)
-	testenv.Eventually(t, func() error {
-		if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere); err != nil {
-			return err
-		}
-		if c := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied); c.Message != "Secret kube-system/"+clientSecret+" exists and is not Lodia's: its field managers are kubectl-create; delete it" {
-			return fmt.Errorf("AddonsApplied says %q", c.Message)
-		}
-		return nil
-	})
-	renew(t, cp, "renewed")
-	pause(t, cp)
-	setAPIServerReady(t, cp)
-	refresh(t, cp)
-	r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: cp.DeepCopy()}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: *dial.Load()}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
-		t.Fatal(err)
-	}
-	after := get(t, admin, &corev1.Secret{}, "kube-system", clientSecret)
-	if after.ResourceVersion != before || !equality.Semantic.DeepEqual(after.Data, theirs) {
-		t.Errorf("the owner's Secret went from resourceVersion %s to %s, holding %q", before, after.ResourceVersion, after.Data)
-	}
-	if slices.ContainsFunc(after.ManagedFields, func(f metav1.ManagedFieldsEntry) bool { return f.Manager == tenant.FieldManager }) {
-		t.Errorf("Lodia wrote the owner's Secret: %+v", after.ManagedFields)
-	}
-	if inventory := inventoryOf(t, admin); slices.Contains(inventory, "Secret kube-system/"+clientSecret) {
-		t.Errorf("the inventory lists the owner's Secret: %v", inventory)
-	}
-}
-
-func TestARenewalReachesATenantWhoseEndpointIsGone(t *testing.T) {
-	cp, admin := gatewayTenant(t, "tenant-delivery-no-endpoint")
-	applied(t, cp)
-	pause(t, cp)
-	setAPIServerReady(t, cp)
-	applyStatus(t, cp, "test/endpoint", map[string]any{})
-	refresh(t, cp)
-	if cp.Status.Endpoint != (lodiav1alpha1.EndpointStatus{}) {
-		t.Fatalf("status.endpoint is still %+v", cp.Status.Endpoint)
-	}
-	renew(t, cp, "without an endpoint")
-	before := *condition(t, cp, lodiav1alpha1.ConditionAddonsApplied)
-	r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: cp.DeepCopy()}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: *dial.Load()}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
-		t.Fatal(err)
-	}
-	expectSame(t, cp, before)
-	if err := holds(t, admin, "without an endpoint"); err != nil {
-		t.Error(err)
-	}
-}
-
-func TestTheFirstWriteIsTheInventorys(t *testing.T) {
-	ctx := t.Context()
-	cp, admin := gatewayTenantWithoutAccess(t, "tenant-delivery-first")
-	if err := admin.Create(ctx, &rbacv1.ClusterRoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: "lodia:operator"},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "cluster-admin"},
-		Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "lodia:operator"}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	r := &tenant.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: *dial.Load()}
-	if err := passWith(t, r, cp); err != nil {
-		t.Fatal(err)
-	}
-	if exists(t, admin, "Secret kube-system/"+clientSecret) {
-		t.Error("delivery wrote a Secret that did not exist")
-	}
-	if exists(t, admin, "ConfigMap kube-system/lodia-inventory") {
-		t.Error("a pass waiting for access wrote the inventory")
-	}
-
-	setAPIServerReady(t, cp)
-	applied(t, cp)
-	if !slices.Contains(inventoryOf(t, admin), "Secret kube-system/"+clientSecret) {
-		t.Error("the inventory does not list the Secret it wrote")
-	}
-	pair := get(t, k8s, &corev1.Secret{}, cp.Namespace, "dev-tunnel-client")
-	if delivered := get(t, admin, &corev1.Secret{}, "kube-system", clientSecret); !equality.Semantic.DeepEqual(delivered.Data["tls.crt"], pair.Data["tls.crt"]) {
-		t.Error("the Secret does not hold the pair")
-	}
-}
-
-func TestAnUnchangedPairMovesNoResourceVersion(t *testing.T) {
-	cp, admin := gatewayTenant(t, "tenant-delivery-unchanged")
-	applied(t, cp)
-	pause(t, cp)
-	before := get(t, admin, &corev1.Secret{}, "kube-system", clientSecret)
-	for name, access := range map[string]bool{"a pass that applies": true, "a pass that waits": false} {
-		if access {
-			setAPIServerReady(t, cp)
-		} else {
-			refresh(t, cp)
-			applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAPIServerReady, map[string]any{"conditions": []any{
-				conditionAt(lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, cp.Generation),
-			}})
-		}
-		r := &tenant.Reconciler{Client: unpaused{k8s}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: *dial.Load()}
-		for range 3 {
-			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-		}
-		after := get(t, admin, &corev1.Secret{}, "kube-system", clientSecret)
-		if after.ResourceVersion != before.ResourceVersion || !equality.Semantic.DeepEqual(after.ManagedFields, before.ManagedFields) {
-			t.Errorf("%s moved the Secret: resourceVersion %s, then %s; managed fields %+v, then %+v", name, before.ResourceVersion, after.ResourceVersion, before.ManagedFields, after.ManagedFields)
-		}
-	}
-}
-
-func TestABlockingDialCostsDeliveryItsTimeoutAndThePassReports(t *testing.T) {
+func TestABlockingDialCostsThePassItsTimeoutAndThePassReports(t *testing.T) {
 	t.Parallel()
-	cp := controlPlane(t, "tenant-delivery-blocked", gatewayMode)
+	cp := controlPlane(t, "tenant-dial-blocked", gatewayMode)
 	publishGateway(t, cp)
 	writeCertificates(t, gatewayIssuer(), cp)
 	pause(t, cp)
 	applyStatus(t, cp, tenant.FieldManager, map[string]any{"conditions": []any{
-		conditionAt(lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound, cp.Generation),
+		conditionAt(lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer, cp.Generation),
 		conditionAt(lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, cp.Generation),
 		conditionAt(lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionTrue, lodiav1alpha1.ReasonAvailable, cp.Generation),
 	}})
-	var dials atomic.Int32
 	dropsPackets := func(ctx context.Context, _, _ string) (net.Conn, error) {
-		dials.Add(1)
 		timeout, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		<-timeout.Done()
 		return nil, timeout.Err()
 	}
-	pass := func() (time.Duration, error) {
-		t.Helper()
-		refresh(t, cp)
-		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-		defer cancel()
-		r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: cp.DeepCopy()}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: dropsPackets}
-		start := time.Now()
-		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
-		return time.Since(start), err
-	}
-
-	elapsed, err := pass()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("a pass that waits for access took %s", elapsed)
-	if elapsed < 9*time.Second || elapsed > 15*time.Second {
-		t.Errorf("a pass that waits for access took %s, want the delivery's 10 s", elapsed)
-	}
-	if dials.Load() == 0 {
-		t.Error("nothing dialled the tenant")
-	}
-	expectNow(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer)
-	expectNow(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
-	expectNow(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
-
 	setAPIServerReady(t, cp)
-	elapsed, err = pass()
-	if err == nil {
+	refresh(t, cp)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: cp.DeepCopy()}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: dropsPackets}
+	start := time.Now()
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err == nil {
 		t.Error("a pass that could not reach the tenant succeeded")
 	}
-	t.Logf("a pass that binds took %s", elapsed)
-	if elapsed < 19*time.Second || elapsed > 25*time.Second {
-		t.Errorf("a pass that binds took %s, want the delivery's 10 s and the bindings' 10 s", elapsed)
+	elapsed := time.Since(start)
+	t.Logf("the pass took %s", elapsed)
+	if elapsed < 9*time.Second || elapsed > 15*time.Second {
+		t.Errorf("the pass took %s, want the bindings' 10 s", elapsed)
 	}
 	expectNow(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding)
 	expectNow(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
 	expectNow(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
 }
 
-func TestWhatStopsDelivery(t *testing.T) {
+func TestAPassThatWaitsForTheAPIServerOrHasNothingToDoDialsNoTenant(t *testing.T) {
 	ctx := t.Context()
-	cp := controlPlane(t, "tenant-delivery-stops", gatewayMode)
+	cp := controlPlane(t, "tenant-dials-nothing", gatewayMode)
 	publishGateway(t, cp)
 	writeCertificates(t, gatewayIssuer(), cp)
 	var dials atomic.Int32
@@ -520,50 +235,19 @@ func TestWhatStopsDelivery(t *testing.T) {
 		return nil, errors.New("connection refused")
 	}
 	r := &tenant.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: counting}
-	pass := func() ctrl.Result {
+	dialsNothing := func(what string) {
 		t.Helper()
 		dials.Store(0)
 		result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
-		if err != nil {
-			t.Fatal(err)
+		if err != nil || dials.Load() != 0 || result.RequeueAfter != 0 {
+			t.Errorf("a pass over a ControlPlane %s dialled %d times, requeues after %s and returned %v", what, dials.Load(), result.RequeueAfter, err)
 		}
-		return result
 	}
 
-	if result := pass(); dials.Load() == 0 || result.RequeueAfter != time.Hour {
-		t.Fatalf("a pass waiting for access dialled %d times and requeues after %s, want a delivery and the apply period", dials.Load(), result.RequeueAfter)
-	}
-
-	for _, name := range []string{"dev-tunnel-client", "dev-lodia-kubeconfig"} {
-		secret := get(t, k8s, &corev1.Secret{}, cp.Namespace, name)
-		own := secret.OwnerReferences
-		secret.OwnerReferences = []metav1.OwnerReference{{
-			APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: "ControlPlane", Name: "dev", UID: "predecessor", Controller: new(true),
-		}}
-		if err := k8s.Update(ctx, secret); err != nil {
-			t.Fatal(err)
-		}
-		if pass(); dials.Load() != 0 {
-			t.Errorf("a pass dialled the tenant while another owner keeps %s", name)
-		}
-		secret.OwnerReferences = own
-		if err := k8s.Update(ctx, secret); err != nil {
-			t.Fatal(err)
-		}
-
-		if err := k8s.Delete(ctx, secret); err != nil {
-			t.Fatal(err)
-		}
-		if pass(); dials.Load() != 0 {
-			t.Errorf("a pass dialled the tenant without %s", name)
-		}
-		writeCertificates(t, gatewayIssuer(), cp)
-	}
-
+	dialsNothing("whose API server is not ready")
 	pause(t, cp)
-	if result := pass(); dials.Load() != 0 || result.RequeueAfter != 0 {
-		t.Errorf("a paused pass dialled %d times and requeues after %s", dials.Load(), result.RequeueAfter)
-	}
+	setAPIServerReady(t, cp)
+	dialsNothing("that is paused")
 	update(t, cp, func(cp *lodiav1alpha1.ControlPlane) {
 		cp.Spec.Paused = new(false)
 		cp.Finalizers = append(cp.Finalizers, "test.lodia.io/hold")
@@ -571,141 +255,9 @@ func TestWhatStopsDelivery(t *testing.T) {
 	if err := k8s.Delete(ctx, cp); err != nil {
 		t.Fatal(err)
 	}
-	if result := pass(); dials.Load() != 0 || result.RequeueAfter != 0 {
-		t.Errorf("a pass over a deleted ControlPlane dialled %d times and requeues after %s", dials.Load(), result.RequeueAfter)
-	}
+	setAPIServerReady(t, cp)
+	dialsNothing("that is deleted")
 	update(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Finalizers = nil })
-
-	other := controlPlane(t, "tenant-delivery-other-mode")
-	publish(t, other)
-	writeCertificates(t, gatewayIssuer(), other)
-	dials.Store(0)
-	result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(other)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if dials.Load() != 0 || result.RequeueAfter != 0 {
-		t.Errorf("a loadBalancer pass waiting for access dialled %d times and requeues after %s", dials.Load(), result.RequeueAfter)
-	}
-}
-
-func TestAFailedDeliveryStopsNothing(t *testing.T) {
-	var logged []string
-	ctx := logf.IntoContext(t.Context(), funcr.New(func(_, args string) {
-		if said, _, _ := strings.Cut(args, ` "error"=`); strings.Contains(said, "the tunnel's client certificate") {
-			logged = append(logged, said)
-		}
-	}, funcr.Options{}))
-	cp, admin := gatewayTenant(t, "tenant-delivery-fails")
-	applied(t, cp)
-	pause(t, cp)
-	setAPIServerReady(t, cp)
-	refresh(t, cp)
-	renew(t, cp, "through the ordinary apply")
-	reaches := *dial.Load()
-	var dials atomic.Int32
-	firstFails := func(ctx context.Context, network, address string) (net.Conn, error) {
-		if dials.Add(1) == 1 {
-			return nil, errors.New("connection refused")
-		}
-		return reaches(ctx, network, address)
-	}
-	r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: cp.DeepCopy()}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: firstFails}
-	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
-		t.Fatal(err)
-	}
-	if err := holds(t, admin, "through the ordinary apply"); err != nil {
-		t.Errorf("after a delivery that could not reach the tenant: %v", err)
-	}
-
-	refresh(t, cp)
-	applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAPIServerReady, map[string]any{"conditions": []any{
-		conditionAt(lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, cp.Generation),
-	}})
-	refresh(t, cp)
-	r = &tenant.Reconciler{Client: snapshot{Client: k8s, cp: cp.DeepCopy()}, Reader: &failingSecret{Reader: k8s, name: "dev-tunnel-client"}, Secrets: &failingSecret{Reader: k8s, name: "dev-tunnel-client"}, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: reaches}
-	if result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil || result.RequeueAfter != time.Hour {
-		t.Errorf("a pass whose delivery could not read the pair returned %+v, %v", result, err)
-	}
-	expectNow(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
-
-	refresh(t, cp)
-	restrictOperator(t, admin, []rbacv1.PolicyRule{
-		{APIGroups: []string{"*"}, Resources: []string{"*"}, Verbs: []string{"get", "list", "watch"}},
-		{NonResourceURLs: []string{"*"}, Verbs: []string{"*"}},
-	}, authorizationv1.ResourceAttributes{Resource: "secrets", Verb: "patch", Namespace: "kube-system"})
-	renew(t, cp, "refused")
-	setAPIServerReady(t, cp)
-	refresh(t, cp)
-	r = &tenant.Reconciler{Client: snapshot{Client: k8s, cp: cp.DeepCopy()}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: reaches}
-	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apierrors.IsForbidden(err) {
-		t.Errorf("a pass whose applies are refused returned %v, want the ordinary apply's refusal", err)
-	}
-	if err := holds(t, admin, "through the ordinary apply"); err != nil {
-		t.Error(err)
-	}
-	expectNow(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused)
-
-	const failed, waits = `"msg"="could not deliver the tunnel's client certificate"`, `"level"=0 "msg"="the tunnel's client certificate is not delivered yet"`
-	if want := []string{failed, waits, failed}; !slices.Equal(logged, want) {
-		t.Errorf("the passes logged %q, want %q: an error only while APIServerReady is True", logged, want)
-	}
-}
-
-func TestTheReportNamesThePairThatTheNodesHaveAndSinceWhen(t *testing.T) {
-	cp, admin := gatewayTenant(t, "tenant-delivery-reported")
-	applied(t, cp)
-	pause(t, cp)
-	start := time.Now().Truncate(time.Second)
-	now := clocktesting.NewFakePassiveClock(start)
-	r := &tenant.Reconciler{Client: unpaused{k8s}, Reader: k8s, Secrets: k8s, Clock: now, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: *dial.Load()}
-	hash := func() string {
-		return contract.TunnelClientHash(get(t, k8s, &corev1.Secret{}, cp.Namespace, "dev-tunnel-client").Data)
-	}
-	pass := func(after time.Duration, want lodiav1alpha1.TunnelClientStatus, err func(error) bool) {
-		t.Helper()
-		now.SetTime(start.Add(after))
-		if got := passWith(t, r, cp); !err(got) {
-			t.Fatalf("the pass returned %v", got)
-		}
-		refresh(t, cp)
-		if got := cp.Status.Addons.TunnelClient; got.Hash != want.Hash || !got.Since.Equal(&want.Since) {
-			t.Errorf("after %s the nodes have %+v, want %+v", after, got, want)
-		}
-	}
-	none := func(err error) bool { return err == nil }
-	since := func(after time.Duration) lodiav1alpha1.TunnelClientStatus {
-		return lodiav1alpha1.TunnelClientStatus{Hash: hash(), Since: metav1.NewTime(start.Add(after))}
-	}
-
-	refresh(t, cp)
-	applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAPIServerReady, map[string]any{"conditions": []any{
-		conditionAt(lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, cp.Generation),
-	}})
-	renew(t, cp, "one")
-	reported := since(time.Minute)
-	pass(time.Minute, reported, none)
-	setAPIServerReady(t, cp)
-	pass(2*time.Minute, reported, none)
-	written := cp.ResourceVersion
-	if pass(3*time.Minute, reported, none); cp.ResourceVersion != written {
-		t.Error("a pass over a tenant that has the pair wrote the status")
-	}
-
-	edited := get(t, admin, &corev1.Secret{}, "kube-system", clientSecret)
-	edited.Data["tls.crt"] = []byte("another certificate")
-	if err := admin.Update(t.Context(), edited); err != nil {
-		t.Fatal(err)
-	}
-	reported = since(4 * time.Minute)
-	pass(4*time.Minute, reported, none)
-
-	restrictOperator(t, admin, []rbacv1.PolicyRule{
-		{APIGroups: []string{"*"}, Resources: []string{"*"}, Verbs: []string{"get", "list", "watch"}},
-		{NonResourceURLs: []string{"*"}, Verbs: []string{"*"}},
-	}, authorizationv1.ResourceAttributes{Resource: "secrets", Verb: "patch", Namespace: "kube-system"})
-	renew(t, cp, "refused")
-	pass(5*time.Minute, reported, apierrors.IsForbidden)
 }
 
 func inTenant(t *testing.T, admin *tenantClient) map[string]map[string]any {
@@ -718,156 +270,88 @@ func inTenant(t *testing.T, admin *tenantClient) map[string]map[string]any {
 }
 
 func TestASecretTenantCannotUseIsReportedAndNothingIsWritten(t *testing.T) {
-	for _, c := range []struct {
-		namespace string
-		tenant    func(*testing.T, string) (*lodiav1alpha1.ControlPlane, *tenantClient)
-		secrets   []string
-	}{
-		{"tenant-missing-gateway", gatewayTenant, []string{"dev-tunnel-client", "dev-ca-bundle", "dev-lodia-kubeconfig"}},
-		{"tenant-missing-load-balancer", servedTenant, []string{"dev-ca-bundle", "dev-lodia-kubeconfig"}},
-	} {
-		t.Run(c.namespace, func(t *testing.T) {
-			ctx := t.Context()
-			cp, admin := c.tenant(t, c.namespace)
-			applied(t, cp)
-			pause(t, cp)
-			setAPIServerReady(t, cp)
-			pass := func() ctrl.Result {
-				t.Helper()
-				refresh(t, cp)
-				r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: cp.DeepCopy()}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: *dial.Load()}
-				result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
-				if err != nil {
-					t.Fatal(err)
-				}
-				return result
-			}
-			pass()
-			for _, name := range c.secrets {
-				notControlled := func(owners func(own []metav1.OwnerReference) []metav1.OwnerReference) func(*corev1.Secret) func() {
-					return func(secret *corev1.Secret) func() {
-						own := secret.OwnerReferences
-						secret.OwnerReferences = owners(slices.Clone(own))
-						if err := k8s.Update(ctx, secret); err != nil {
-							t.Fatal(err)
-						}
-						return func() {
-							secret.OwnerReferences = own
-							if err := k8s.Update(ctx, secret); err != nil {
-								t.Fatal(err)
-							}
-						}
-					}
-				}
-				for _, breakage := range []struct {
-					message string
-					apply   func(*corev1.Secret) func()
-				}{
-					{"does not exist", func(secret *corev1.Secret) func() {
-						if err := k8s.Delete(ctx, secret); err != nil {
-							t.Fatal(err)
-						}
-						return func() {
-							secret.ObjectMeta = metav1.ObjectMeta{Namespace: cp.Namespace, Name: name, OwnerReferences: secret.OwnerReferences}
-							if err := k8s.Create(ctx, secret); err != nil {
-								t.Fatal(err)
-							}
-						}
-					}},
-					{"is not controlled by this ControlPlane", notControlled(func([]metav1.OwnerReference) []metav1.OwnerReference { return nil })},
-					{"is not controlled by this ControlPlane", notControlled(func([]metav1.OwnerReference) []metav1.OwnerReference {
-						return []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "other", UID: "other"}}
-					})},
-					{"is not controlled by this ControlPlane", notControlled(func(own []metav1.OwnerReference) []metav1.OwnerReference {
-						controller := false
-						for i := range own {
-							own[i].Controller = &controller
-						}
-						return own
-					})},
-				} {
-					before := inTenant(t, admin)
-					restore := breakage.apply(get(t, k8s, &corev1.Secret{}, cp.Namespace, name))
-					result := pass()
-					after := inTenant(t, admin)
-					for entry, object := range before {
-						if !equality.Semantic.DeepEqual(object, after[entry]) {
-							t.Errorf("a pass whose %s %s wrote %s", name, breakage.message, entry)
-						}
-					}
-					if result.RequeueAfter != time.Hour {
-						t.Errorf("while %s %s, the pass requeues after %s, want the apply period", name, breakage.message, result.RequeueAfter)
-					}
-					for _, conditionType := range []string{lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ConditionAddonsAvailable} {
-						expectNow(t, cp, conditionType, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
-						if got := condition(t, cp, conditionType); got.Message != "Secret "+name+" "+breakage.message {
-							t.Errorf("while %s %s, %s says %q", name, breakage.message, conditionType, got.Message)
-						}
-					}
-					expectNow(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound)
-					restore()
-					pass()
-					expectNow(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
-				}
-			}
-		})
-	}
-}
-
-func TestDeliveryUsesOnlyWhatThisControlPlaneControls(t *testing.T) {
 	ctx := t.Context()
-	cp, admin := gatewayTenant(t, "tenant-delivery-controlled")
+	cp, admin := servedTenant(t, "tenant-missing-secret")
 	applied(t, cp)
 	pause(t, cp)
-	refresh(t, cp)
-	applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAPIServerReady, map[string]any{"conditions": []any{
-		conditionAt(lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, cp.Generation),
-	}})
-	plain := func(*lodiav1alpha1.ControlPlane) {}
-	restored := func(cp *lodiav1alpha1.ControlPlane) {
-		cp.Spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: "backup"}}
-	}
-	pass := func(shape func(*lodiav1alpha1.ControlPlane)) {
+	setAPIServerReady(t, cp)
+	pass := func() ctrl.Result {
 		t.Helper()
 		refresh(t, cp)
-		waiting := cp.DeepCopy()
-		shape(waiting)
-		r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: waiting}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: *dial.Load()}
-		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+		r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: cp.DeepCopy()}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: *dial.Load()}
+		result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+		if err != nil {
 			t.Fatal(err)
 		}
+		return result
 	}
-	renew(t, cp, "this ControlPlane's")
-	pass(plain)
-	if err := holds(t, admin, "this ControlPlane's"); err != nil {
-		t.Fatal(err)
-	}
-
-	renew(t, cp, "not delivered yet")
-	predecessor := metav1.OwnerReference{APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: "ControlPlane", Name: "dev", UID: "predecessor"}
-	for _, name := range []string{"dev-tunnel-client", "dev-lodia-kubeconfig"} {
-		secret := get(t, k8s, &corev1.Secret{}, cp.Namespace, name)
-		own := secret.OwnerReferences
-		for _, owners := range [][]metav1.OwnerReference{nil, append(slices.Clone(own), predecessor)} {
-			secret.OwnerReferences = owners
-			if err := k8s.Update(ctx, secret); err != nil {
-				t.Fatal(err)
-			}
-			for shape, change := range map[string]func(*lodiav1alpha1.ControlPlane){"plain": plain, "restored": restored} {
-				pass(change)
-				if err := holds(t, admin, "this ControlPlane's"); err != nil {
-					t.Errorf("%s with the owners %+v, on a %s ControlPlane: %v", name, owners, shape, err)
+	pass()
+	for _, name := range []string{"dev-ca-bundle", "dev-lodia-kubeconfig"} {
+		notControlled := func(owners func(own []metav1.OwnerReference) []metav1.OwnerReference) func(*corev1.Secret) func() {
+			return func(secret *corev1.Secret) func() {
+				own := secret.OwnerReferences
+				secret.OwnerReferences = owners(slices.Clone(own))
+				if err := k8s.Update(ctx, secret); err != nil {
+					t.Fatal(err)
+				}
+				return func() {
+					secret.OwnerReferences = own
+					if err := k8s.Update(ctx, secret); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 		}
-		secret.OwnerReferences = own
-		if err := k8s.Update(ctx, secret); err != nil {
-			t.Fatal(err)
+		for _, breakage := range []struct {
+			message string
+			apply   func(*corev1.Secret) func()
+		}{
+			{"does not exist", func(secret *corev1.Secret) func() {
+				if err := k8s.Delete(ctx, secret); err != nil {
+					t.Fatal(err)
+				}
+				return func() {
+					secret.ObjectMeta = metav1.ObjectMeta{Namespace: cp.Namespace, Name: name, OwnerReferences: secret.OwnerReferences}
+					if err := k8s.Create(ctx, secret); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}},
+			{"is not controlled by this ControlPlane", notControlled(func([]metav1.OwnerReference) []metav1.OwnerReference { return nil })},
+			{"is not controlled by this ControlPlane", notControlled(func([]metav1.OwnerReference) []metav1.OwnerReference {
+				return []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "other", UID: "other"}}
+			})},
+			{"is not controlled by this ControlPlane", notControlled(func(own []metav1.OwnerReference) []metav1.OwnerReference {
+				controller := false
+				for i := range own {
+					own[i].Controller = &controller
+				}
+				return own
+			})},
+		} {
+			before := inTenant(t, admin)
+			restore := breakage.apply(get(t, k8s, &corev1.Secret{}, cp.Namespace, name))
+			result := pass()
+			after := inTenant(t, admin)
+			for entry, object := range before {
+				if !equality.Semantic.DeepEqual(object, after[entry]) {
+					t.Errorf("a pass whose %s %s wrote %s", name, breakage.message, entry)
+				}
+			}
+			if result.RequeueAfter != time.Hour {
+				t.Errorf("while %s %s, the pass requeues after %s, want the apply period", name, breakage.message, result.RequeueAfter)
+			}
+			for _, conditionType := range []string{lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ConditionAddonsAvailable} {
+				expectNow(t, cp, conditionType, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
+				if got := condition(t, cp, conditionType); got.Message != "Secret "+name+" "+breakage.message {
+					t.Errorf("while %s %s, %s says %q", name, breakage.message, conditionType, got.Message)
+				}
+			}
+			expectNow(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound)
+			restore()
+			pass()
+			expectNow(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
 		}
-	}
-	pass(restored)
-	if err := holds(t, admin, "not delivered yet"); err != nil {
-		t.Error(err)
 	}
 }
 
@@ -926,7 +410,6 @@ const notFound = `{"kind":"Status","apiVersion":"v1","status":"Failure","reason"
 type slowTenant struct {
 	*tenantStand
 	delay     atomic.Int64
-	delivered atomic.Bool
 	meeting   atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]
 	onlySent  atomic.Bool
 	mu        sync.Mutex
@@ -1004,9 +487,6 @@ func answersSlowly(t *testing.T, cp *lodiav1alpha1.ControlPlane, delay time.Dura
 			s.mu.Lock()
 			s.kept[r.URL.Path] = applied
 			s.mu.Unlock()
-			if strings.HasSuffix(r.URL.Path, "/"+clientSecret) {
-				s.delivered.Store(true)
-			}
 			_, _ = w.Write(applied)
 		default:
 			_, _ = w.Write([]byte(object + `}`))
@@ -1115,23 +595,19 @@ func slowPass(t *testing.T, r *tenant.Reconciler, cp *lodiav1alpha1.ControlPlane
 	return time.Since(start), s.sent(), err
 }
 
-func TestATenantThatAnswersNothingCostsThePassItsTimeoutsAndThePassReports(t *testing.T) {
+func TestATenantThatAnswersNothingCostsThePassItsTimeoutAndThePassReports(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		namespace string
-		mode      func(*lodiav1alpha1.ControlPlane)
-		published func(*testing.T, *lodiav1alpha1.ControlPlane)
 		applied   bool
-		timeouts  time.Duration
 	}{
-		{"tenant-answers-nothing-gateway", gatewayMode, publishGateway, false, 20 * time.Second},
-		{"tenant-answers-nothing-load-balancer", func(*lodiav1alpha1.ControlPlane) {}, publish, false, 10 * time.Second},
-		{"tenant-answers-nothing-applied", func(*lodiav1alpha1.ControlPlane) {}, publish, true, 10 * time.Second},
+		{"tenant-answers-nothing", false},
+		{"tenant-answers-nothing-applied", true},
 	} {
 		t.Run(c.namespace, func(t *testing.T) {
 			t.Parallel()
-			cp := controlPlane(t, c.namespace, c.mode)
-			c.published(t, cp)
+			cp := controlPlane(t, c.namespace, func(*lodiav1alpha1.ControlPlane) {})
+			publish(t, cp)
 			writeCertificates(t, gatewayIssuer(), cp)
 			pause(t, cp)
 			setAPIServerReady(t, cp)
@@ -1161,8 +637,8 @@ func TestATenantThatAnswersNothingCostsThePassItsTimeoutsAndThePassReports(t *te
 			}
 			elapsed := time.Since(start)
 			t.Logf("the pass took %s", elapsed)
-			if elapsed < c.timeouts || elapsed > c.timeouts+5*time.Second {
-				t.Errorf("the pass took %s, want its timeouts' %s", elapsed, c.timeouts)
+			if elapsed < 10*time.Second || elapsed > 15*time.Second {
+				t.Errorf("the pass took %s, want the bindings' 10 s", elapsed)
 			}
 			if c.applied {
 				if refresh(t, cp); cp.ResourceVersion != written {
@@ -1185,16 +661,14 @@ func TestATenantThatAnswersEveryRequestSlowlyHasItsPassEndedByTheMinuteAndItsSta
 	t.Parallel()
 	for _, c := range []struct {
 		namespace string
-		mode      endpointMode
 		held      bool
 	}{
-		{"tenant-slow-gateway", tunnel, false},
-		{"tenant-slow-load-balancer", direct, false},
-		{"tenant-slow-held", direct, true},
+		{"tenant-slow", false},
+		{"tenant-slow-held", true},
 	} {
 		t.Run(c.namespace, func(t *testing.T) {
 			t.Parallel()
-			r, cp, s := slowSetUp(t, c.namespace, c.mode, c.held, 2*time.Second)
+			r, cp, s := slowSetUp(t, c.namespace, direct, c.held, 2*time.Second)
 			elapsed, _, err := slowPass(t, r, cp, s)
 			t.Logf("the pass took %s", elapsed)
 			if err == nil {
@@ -1220,34 +694,22 @@ func TestATenantThatAnswersEveryRequestSlowlyHasItsPassEndedByTheMinuteAndItsSta
 	}
 }
 
-func TestThePairIsDeliveredToATenantThatAnswersEveryRequestIn6s(t *testing.T) {
-	t.Parallel()
-	r, cp, s := slowSetUp(t, "tenant-delivery-slow", tunnel, false, 6*time.Second)
-	elapsed, sent, err := slowPass(t, r, cp, s)
-	t.Logf("the pass sent %d requests in %s and returned %v", len(sent), elapsed, err)
-	if !s.delivered.Load() {
-		t.Error("the tunnel's pair was not delivered to a tenant that answers its read and its apply in 6 s each")
-	}
-}
-
 func TestATenantThatHoldsOneKindOfRequestCostsThePassThatRequestsDeadline(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		namespace string
-		mode      endpointMode
 		kind      string
 		held      func(*http.Request) bool
 		timeouts  time.Duration
 	}{
-		{"tenant-held-bindings", direct, "binding", ofBinding, 10 * time.Second},
-		{"tenant-held-trust", direct, "request for client-ca-file", ofTrust, 10 * time.Second},
-		{"tenant-held-applies-load-balancer", direct, "apply of an addon", ofAddon(http.MethodPatch), 40 * time.Second},
-		{"tenant-held-applies-gateway", tunnel, "apply of an addon", ofAddon(http.MethodPatch), time.Minute},
-		{"tenant-held-deletes", direct, "delete", ofAddon(http.MethodDelete), 40 * time.Second},
+		{"tenant-held-bindings", "binding", ofBinding, 10 * time.Second},
+		{"tenant-held-trust", "request for client-ca-file", ofTrust, 10 * time.Second},
+		{"tenant-held-applies", "apply of an addon", ofAddon(http.MethodPatch), 40 * time.Second},
+		{"tenant-held-deletes", "delete", ofAddon(http.MethodDelete), 40 * time.Second},
 	} {
 		t.Run(c.namespace, func(t *testing.T) {
 			t.Parallel()
-			r, cp, s := slowSetUp(t, c.namespace, c.mode, false, 0)
+			r, cp, s := slowSetUp(t, c.namespace, direct, false, 0)
 			s.lists("left")
 			s.holds(c.held)
 			elapsed, _, err := slowPass(t, r, cp, s)
@@ -1268,7 +730,6 @@ func TestAPassSendsTheRequestsTheTimeoutsAreSizedFor(t *testing.T) {
 	}{
 		{"tenant-requests-defaults", direct, 48, 44},
 		{"tenant-requests-proxy", proxied, 50, 46},
-		{"tenant-requests-gateway", tunnel, 52, 48},
 	} {
 		t.Run(c.namespace, func(t *testing.T) {
 			t.Parallel()
@@ -1340,7 +801,7 @@ func TestACopyOfASecretThatLagsMakesNoPassWaitAndAPassThatWaitsReadsItLive(t *te
 	if live, err := pass(k8s); err == nil || live.reads.Load() != 0 {
 		t.Errorf("a pass whose copies are usable read %d Secrets live and returned %v, want none and the tenant's refusal", live.reads.Load(), err)
 	}
-	for _, name := range []string{"dev-ca-bundle", "dev-lodia-kubeconfig", "dev-tunnel-client"} {
+	for _, name := range []string{"dev-ca-bundle", "dev-lodia-kubeconfig"} {
 		for shape, shown := range map[string]func(*corev1.Secret){
 			"not yet adopted": func(s *corev1.Secret) { s.OwnerReferences = nil },
 			"kept by another owner": func(s *corev1.Secret) {

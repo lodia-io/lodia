@@ -93,6 +93,8 @@ func TestWhatIsWaitedForNamesTheObjectAndWhatAPersonDoes(t *testing.T) {
 		{"the cluster on record answers", member(formed, answers(other)), ""},
 		{"the cluster on record answers, and its note is not written yet", member(formed, answers(other), unnamed), ""},
 		{"the cluster on record answers, and its note cannot be written", member(formed, answers(other), unnoted), "Pod dev-etcd-0 is not ready until its helper has written its note: no space left on device"},
+		{"the cluster on record answers beside a word that does not hold", member(formed, answers(other), func(r *reading) { r.page.Failed = "the volume holds data" }), ""},
+		{"another cluster than the one on record answers, and its note cannot be written", member(formed, answers(makes(first)), unnoted), "Pod dev-etcd-0 serves the etcd cluster " + makes(first).String() + ", and the one on record is 00000000000000a5: put the data of that one back on PersistentVolumeClaim data-dev-etcd-0"},
 		{"the cluster of the start answers, and its note is not written yet", member(start("this pod", first), answers(makes(first)), unnamed), "Pod dev-etcd-0 begins a new etcd cluster"},
 		{"the cluster of the start answers, and its note cannot be written", member(start("this pod", first), answers(makes(first)), unnoted), "Pod dev-etcd-0 is not ready until its helper has written its note: no space left on device"},
 		{"the cluster of the start answers, and its page does not", member(start("this pod", first), answers(makes(first)), noPage), "Pod dev-etcd-0 begins a new etcd cluster, which goes on record once its page answers: connection refused"},

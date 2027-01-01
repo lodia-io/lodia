@@ -51,7 +51,8 @@ A change of mind changes the file, and git keeps the old text.
 ## Networking
 
 - [api-exposure](api-exposure.md) — tenants share a Gateway, told apart by hostname.
-- [apiserver-proxy](apiserver-proxy.md) — pods reach their API through a proxy on each node, at a fixed address.
+- [apiserver-proxy](apiserver-proxy.md) — pods dial a proxy on their node, at a fixed address.
+- [a-session-of-the-tunnel-is-bounded](a-session-of-the-tunnel-is-bounded.md) — what strangers take.
 - [dns-forward-zones](dns-forward-zones.md) — zones forwarded inside the cluster's block.
 - [konnectivity](konnectivity.md) — the API server reaches nodes through agents, for which its rollout waits.
 - [nodes-join-with-kubeadm](nodes-join-with-kubeadm.md) — nodes join with plain `kubeadm`.
@@ -62,7 +63,7 @@ A change of mind changes the file, and git keeps the old text.
 - [a-ca-for-each-purpose](a-ca-for-each-purpose.md) — so that a routine rotation touches no node.
 - [a-new-ca-signs-at-once](a-new-ca-signs-at-once.md) — how a CA is replaced in two writes, and a kubelet signer in three.
 - [the-cluster-ca-waits-for-no-node](the-cluster-ca-waits-for-no-node.md) — how nodes go on under a new one.
-- [the-internal-cas-go-together](the-internal-cas-go-together.md) — one object for all three.
+- [the-internal-cas-go-together](the-internal-cas-go-together.md) — one object for both.
 - [trust-ends-with-a-restart](trust-ends-with-a-restart.md) — how a changed Secret restarts a component.
 - [rotations-run-from-secrets](rotations-run-from-secrets.md) — deleting a `CredentialRotation` stops nothing.
 - [lost-keys-are-put-back](lost-keys-are-put-back.md) — a lost key is reported and put back, not made again.

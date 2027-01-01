@@ -29,10 +29,15 @@ type logged struct {
 
 func makeLog(t *testing.T, dir string) *logged {
 	t.Helper()
+	return makeLogOf(t, dir, identity{member: etcdpage.ID(mine), cluster: inLog})
+}
+
+func makeLogOf(t *testing.T, dir string, owner identity) *logged {
+	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	head, err := proto.Marshal(&etcdserverpb.Metadata{NodeID: new(uint64(7)), ClusterID: new(uint64(inLog))})
+	head, err := proto.Marshal(&etcdserverpb.Metadata{NodeID: new(uint64(owner.member)), ClusterID: new(uint64(owner.cluster))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,9 +167,9 @@ func TestALogIsDataWithAnEntryOrADatabaseThatWasSent(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			l := makeLog(t, filepath.Join(t.TempDir(), "wal"))
 			c.log(l)
-			got, err := clusterOf(l.dir)
-			if err != nil || (got != nil) != c.data || got != nil && *got != inLog {
-				t.Errorf("the log holds data of the cluster %v, %v, want data: %v, of %s", got, err, c.data, inLog)
+			got, err := ownerOf(l.dir)
+			if err != nil || (got != nil) != c.data || got != nil && *got != (identity{7, inLog}) {
+				t.Errorf("the log holds the data of %v, %v, want data: %v, of the member 7 of %s", got, err, c.data, inLog)
 			}
 		})
 	}
@@ -255,8 +260,8 @@ func TestALogThatCannotBeReadIsNotOneWithoutData(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			l := makeLog(t, filepath.Join(t.TempDir(), "wal"))
 			c.log(l)
-			if got, err := clusterOf(l.dir); err == nil {
-				t.Errorf("the log holds data of the cluster %v, want an error", got)
+			if got, err := ownerOf(l.dir); err == nil {
+				t.Errorf("the log holds the data of %v, want an error", got)
 			}
 		})
 	}

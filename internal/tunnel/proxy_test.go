@@ -26,7 +26,7 @@ import (
 )
 
 func TestProxyBoundsAreTheDesigns(t *testing.T) {
-	p, err := NewProxy("240.0.0.1:6443", "tunnel.lodia.test:443", "c", "a", "s", nil)
+	p, err := NewProxy("240.0.0.1:6443", "tunnel.lodia.test:443", true, "a", "s", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestProxyBoundsAreTheDesigns(t *testing.T) {
 
 func TestProxyRefusesAnUpstreamWithoutAPort(t *testing.T) {
 	for _, upstream := range []string{"tunnel.lodia.test", "tunnel.lodia.test:https", "tunnel.lodia.test:70000"} {
-		if _, err := NewProxy("240.0.0.1:6443", upstream, "c", "a", "s", nil); err == nil {
+		if _, err := NewProxy("240.0.0.1:6443", upstream, true, "a", "s", nil); err == nil {
 			t.Errorf("accepted %q", upstream)
 		}
 	}
@@ -64,7 +64,7 @@ func startTunnelTo(t *testing.T, upstream string) *tunnelFixture {
 		t.Fatal(err)
 	}
 	proxy := startProxy(t, net.JoinHostPort(tunnelHost, port),
-		pairFiles(t, client(t, server.tunnelCA)), caFiles(t, server.cluster),
+		caFiles(t, server.cluster),
 		func(p *Proxy) {
 			p.Resolver = always("127.0.0.1")
 			p.spliceLog = rate.Sometimes{Every: 1}
@@ -148,7 +148,7 @@ func TestProxyRefusesAServer(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			upstream := startTLSUpstream(t, tc.leaf, tc.tune)
-			f := startProxy(t, upstream.addr, pairFiles(t, client(t, ca)), caFiles(t, ca), nil)
+			f := startProxy(t, upstream.addr, caFiles(t, ca), nil)
 			c := dialTCP(t, f.Listen)
 			if _, err := c.Write([]byte("secret")); err != nil {
 				t.Fatal(err)
@@ -161,7 +161,7 @@ func TestProxyRefusesAServer(t *testing.T) {
 	}
 
 	upstream := startTLSUpstream(t, serving(t, ca), nil)
-	f := startProxy(t, upstream.addr, pairFiles(t, client(t, ca)), caFiles(t, ca), nil)
+	f := startProxy(t, upstream.addr, caFiles(t, ca), nil)
 	if err := tripThrough(t, f.Listen); err != nil {
 		t.Fatalf("the server those were refused against: %v", err)
 	}
@@ -169,7 +169,7 @@ func TestProxyRefusesAServer(t *testing.T) {
 
 func TestAnUpstreamThatIsAnAddressIsKnownBeforeTheProxyRuns(t *testing.T) {
 	for upstream, want := range map[string]string{"192.0.2.1:6443": "[192.0.2.1]", "[2001:db8::1]:6443": "[2001:db8::1]", "api.example.com:6443": "[]"} {
-		p, err := NewProxy("240.0.0.1:6443", upstream, "c", "a", "s", nil)
+		p, err := NewProxy("240.0.0.1:6443", upstream, true, "a", "s", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -186,7 +186,7 @@ func TestAnUpstreamThatIsAnAddressIsKnownBeforeTheProxyRuns(t *testing.T) {
 func TestProxyResumesSessions(t *testing.T) {
 	ca := newCA(t, "cluster")
 	upstream := startTLSUpstream(t, serving(t, ca), nil)
-	f := startProxy(t, upstream.addr, pairFiles(t, client(t, ca)), caFiles(t, ca), nil)
+	f := startProxy(t, upstream.addr, caFiles(t, ca), nil)
 	if err := tripThrough(t, f.Listen); err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func TestProxyClosesOverEitherCapAtOnce(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ca := newCA(t, "cluster")
 			upstream := startTLSUpstream(t, serving(t, ca), nil)
-			f := startProxy(t, upstream.addr, pairFiles(t, client(t, ca)), caFiles(t, ca), tune)
+			f := startProxy(t, upstream.addr, caFiles(t, ca), tune)
 
 			first, second := dialTCP(t, f.Listen), dialTCP(t, f.Listen)
 			for _, c := range []net.Conn{first, second} {
@@ -233,9 +233,9 @@ func TestProxyClosesOverEitherCapAtOnce(t *testing.T) {
 func TestTwoProxiesShareThePort(t *testing.T) {
 	ca := newCA(t, "cluster")
 	upstream := startTLSUpstream(t, serving(t, ca), nil)
-	first := startProxy(t, upstream.addr, pairFiles(t, client(t, ca)), caFiles(t, ca), nil)
+	first := startProxy(t, upstream.addr, caFiles(t, ca), nil)
 	listen := first.Listen
-	second := startProxy(t, upstream.addr, pairFiles(t, client(t, ca)), caFiles(t, ca), func(p *Proxy) { p.Listen = listen })
+	second := startProxy(t, upstream.addr, caFiles(t, ca), func(p *Proxy) { p.Listen = listen })
 	if second.Listen != listen {
 		t.Fatalf("the second proxy listens on %s, want the first's %s", second.Listen, listen)
 	}
@@ -259,7 +259,7 @@ func TestProxyDialsNothingBeforeTheFirstAnswer(t *testing.T) {
 		<-release
 		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
 	}}
-	f := startProxy(t, net.JoinHostPort(tunnelHost, port), pairFiles(t, client(t, ca)), caFiles(t, ca), func(p *Proxy) { p.Resolver = resolver })
+	f := startProxy(t, net.JoinHostPort(tunnelHost, port), caFiles(t, ca), func(p *Proxy) { p.Resolver = resolver })
 
 	requireClosed(t, dialTCP(t, f.Listen))
 	if f.logs.count("no addresses") != 1 {
@@ -292,7 +292,7 @@ func TestAFailedFirstLookupIsRetriedBeforeTheRefreshPeriod(t *testing.T) {
 		}
 		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
 	}}
-	f := startProxy(t, net.JoinHostPort(tunnelHost, port), pairFiles(t, client(t, ca)), caFiles(t, ca), func(p *Proxy) {
+	f := startProxy(t, net.JoinHostPort(tunnelHost, port), caFiles(t, ca), func(p *Proxy) {
 		p.Resolver = resolver
 		p.RefreshPeriod = time.Hour
 	})
@@ -326,7 +326,7 @@ func TestAFailedRefreshAfterAnAnswerWaitsForItsPeriod(t *testing.T) {
 		}
 		return nil, errors.New("resolver gone")
 	}}
-	startProxy(t, net.JoinHostPort(tunnelHost, port), pairFiles(t, client(t, ca)), caFiles(t, ca), func(p *Proxy) {
+	startProxy(t, net.JoinHostPort(tunnelHost, port), caFiles(t, ca), func(p *Proxy) {
 		p.Resolver = resolver
 		p.RefreshPeriod = 3 * firstLookupRetry
 	})
@@ -356,7 +356,7 @@ func TestAFailedRefreshKeepsTheLastGoodAndAnAnswerReplacesIt(t *testing.T) {
 		defer mu.Unlock()
 		return answer, failure
 	}}
-	f := startProxy(t, net.JoinHostPort(tunnelHost, port), pairFiles(t, client(t, ca)), caFiles(t, ca), func(p *Proxy) {
+	f := startProxy(t, net.JoinHostPort(tunnelHost, port), caFiles(t, ca), func(p *Proxy) {
 		p.Resolver = resolver
 		p.RefreshPeriod = 5 * time.Millisecond
 	})
@@ -386,7 +386,7 @@ func TestAnUpstreamThatIsAnIPSkipsTheResolver(t *testing.T) {
 	ca := newCA(t, "cluster")
 	upstream := startTLSUpstream(t, serving(t, ca), nil)
 	resolver := always("192.0.2.1")
-	f := startProxy(t, upstream.addr, pairFiles(t, client(t, ca)), caFiles(t, ca), func(p *Proxy) { p.Resolver = resolver })
+	f := startProxy(t, upstream.addr, caFiles(t, ca), func(p *Proxy) { p.Resolver = resolver })
 	if err := tripThrough(t, f.Listen); err != nil {
 		t.Fatal(err)
 	}
@@ -395,64 +395,11 @@ func TestAnUpstreamThatIsAnIPSkipsTheResolver(t *testing.T) {
 	}
 }
 
-func TestProxyPresentsANewPairToNewSessionsWhileAnOldOneKeepsWorking(t *testing.T) {
-	ca := newCA(t, "cluster")
-	upstream := startTLSUpstream(t, serving(t, ca), noTickets)
-	first := client(t, ca)
-	f := startProxy(t, upstream.addr, pairFiles(t, first), caFiles(t, ca), nil)
-	old := dialTCP(t, f.Listen)
-	if err := roundTrip(old); err != nil {
-		t.Fatal(err)
-	}
-	if got := upstream.lastSerial(); got != first.Cert.SerialNumber.String() {
-		t.Fatalf("presented %s", got)
-	}
-
-	renewed := client(t, ca)
-	writeVolume(t, f.certDir, pairFiles(t, renewed))
-	eventually(t, "the new pair", func() bool {
-		return tripThrough(t, f.Listen) == nil && upstream.lastSerial() == renewed.Cert.SerialNumber.String()
-	})
-	if err := roundTrip(old); err != nil {
-		t.Fatalf("the old session after the reload: %v", err)
-	}
-}
-
-func TestProxyPresentsANewPairOnceItsTicketStopsResuming(t *testing.T) {
-	ca := newCA(t, "cluster")
-	upstream := startTLSUpstream(t, serving(t, ca), nil)
-	first := shortLived(t, ca, clientProfile)
-	f := startProxy(t, upstream.addr, pairFiles(t, first), caFiles(t, ca), nil)
-	if err := tripThrough(t, f.Listen); err != nil {
-		t.Fatal(err)
-	}
-
-	renewed := client(t, ca)
-	writeVolume(t, f.certDir, pairFiles(t, renewed))
-	eventually(t, "the new pair", func() bool { return f.logs.count("msg=loaded") >= 3 })
-	for range 3 {
-		if err := tripThrough(t, f.Listen); err != nil {
-			t.Fatal(err)
-		}
-		if got := upstream.lastSerial(); !upstream.lastResumed() || got != first.Cert.SerialNumber.String() {
-			t.Fatalf("resumed %t, presented %s, want the old pair through its ticket", upstream.lastResumed(), got)
-		}
-	}
-
-	waitPastExpiry(first)
-	if err := tripThrough(t, f.Listen); err != nil {
-		t.Fatalf("the first dial past the old pair's expiry: %v", err)
-	}
-	if got := upstream.lastSerial(); upstream.lastResumed() || got != renewed.Cert.SerialNumber.String() {
-		t.Fatalf("resumed %t, presented %s, want the new pair in a full handshake", upstream.lastResumed(), got)
-	}
-}
-
 func TestProxyRefusesACachedSessionOfAnExpiredServer(t *testing.T) {
 	ca := newCA(t, "cluster")
 	leaf := shortLived(t, ca, servingProfile)
 	upstream := startTLSUpstream(t, leaf, nil)
-	f := startProxy(t, upstream.addr, pairFiles(t, client(t, ca)), caFiles(t, ca), nil)
+	f := startProxy(t, upstream.addr, caFiles(t, ca), nil)
 	for range 2 {
 		if err := tripThrough(t, f.Listen); err != nil {
 			t.Fatal(err)
@@ -475,7 +422,7 @@ func TestProxyRefusesACachedSessionOfAnExpiredServer(t *testing.T) {
 func TestProxyUsesANewCAPoolForTheNextDial(t *testing.T) {
 	ca := newCA(t, "cluster")
 	upstream := startTLSUpstream(t, serving(t, ca), nil)
-	f := startProxy(t, upstream.addr, pairFiles(t, client(t, ca)), caFiles(t, ca), nil)
+	f := startProxy(t, upstream.addr, caFiles(t, ca), nil)
 	old := dialTCP(t, f.Listen)
 	if err := roundTrip(old); err != nil {
 		t.Fatal(err)
@@ -508,7 +455,7 @@ func TestProxyKeepsTheLastGoodCAPool(t *testing.T) {
 	for name, breakIt := range badCAVolumes(t, ca) {
 		t.Run(name, func(t *testing.T) {
 			upstream := startTLSUpstream(t, serving(t, ca), noTickets)
-			f := startProxy(t, upstream.addr, pairFiles(t, client(t, ca)), caFiles(t, ca), nil)
+			f := startProxy(t, upstream.addr, caFiles(t, ca), nil)
 			failures := f.logs.count("not loaded")
 			breakIt(f.caDir)
 			eventually(t, "the failed reload", func() bool { return f.logs.count("not loaded") > failures })
@@ -524,26 +471,17 @@ func TestProxyKeepsTheLastGoodCAPool(t *testing.T) {
 
 func TestProxyDoesNotListenUntilItHasLoaded(t *testing.T) {
 	ca := newCA(t, "cluster")
-	goodPair, goodCA := pairFiles(t, client(t, ca)), caFiles(t, ca)
+	good := caFiles(t, ca)
 	upstream := startTLSUpstream(t, serving(t, ca), nil)
 
 	for name, setUp := range map[string]func(t *testing.T, f *proxyFixture){
 		"an empty directory": func(*testing.T, *proxyFixture) {},
-		"a bad pair": func(t *testing.T, f *proxyFixture) {
-			t.Helper()
-			writeVolume(t, f.certDir, map[string][]byte{tlsCertFile: []byte("garbage"), tlsKeyFile: []byte("garbage")})
-			writeVolume(t, f.caDir, goodCA)
-		},
 		"a bad CA": func(t *testing.T, f *proxyFixture) {
 			t.Helper()
-			writeVolume(t, f.certDir, goodPair)
 			writeVolume(t, f.caDir, map[string][]byte{caCertFile: []byte("garbage")})
 		},
-		"directories that do not exist yet": func(t *testing.T, f *proxyFixture) {
+		"a directory that does not exist yet": func(t *testing.T, f *proxyFixture) {
 			t.Helper()
-			if err := os.RemoveAll(f.certDir); err != nil {
-				t.Fatal(err)
-			}
 			if err := os.RemoveAll(f.caDir); err != nil {
 				t.Fatal(err)
 			}
@@ -563,12 +501,10 @@ func TestProxyDoesNotListenUntilItHasLoaded(t *testing.T) {
 				t.Fatal("probe answered with no accept loop")
 			}
 
-			for dir, files := range map[string]map[string][]byte{f.certDir: goodPair, f.caDir: goodCA} {
-				if err := os.MkdirAll(dir, 0o700); err != nil {
-					t.Fatal(err)
-				}
-				writeVolume(t, dir, files)
+			if err := os.MkdirAll(f.caDir, 0o700); err != nil {
+				t.Fatal(err)
 			}
+			writeVolume(t, f.caDir, good)
 			f.waitReady(t)
 			if err := tripThrough(t, f.Listen); err != nil {
 				t.Fatal(err)
@@ -580,7 +516,7 @@ func TestProxyDoesNotListenUntilItHasLoaded(t *testing.T) {
 func TestLiveAnswersWhileTheAcceptLoopRuns(t *testing.T) {
 	ca := newCA(t, "cluster")
 	upstream := startTLSUpstream(t, serving(t, ca), nil)
-	f := startProxy(t, upstream.addr, pairFiles(t, client(t, ca)), caFiles(t, ca), nil)
+	f := startProxy(t, upstream.addr, caFiles(t, ca), nil)
 	if err := Live(context.Background(), f.Socket); err != nil {
 		t.Fatal(err)
 	}
@@ -638,7 +574,6 @@ func TestProxyStartsOverALeftover(t *testing.T) {
 			upstream := startTLSUpstream(t, serving(t, ca), nil)
 			f := newProxyFixture(t, upstream.addr, nil)
 			leave(t, f.Socket)
-			writeVolume(t, f.certDir, pairFiles(t, client(t, ca)))
 			writeVolume(t, f.caDir, caFiles(t, ca))
 			f.start(t)
 			f.waitReady(t)
@@ -652,7 +587,7 @@ func TestProxyStartsOverALeftover(t *testing.T) {
 func TestProxyStopsBeforeItHasLoaded(t *testing.T) {
 	f := newProxyFixture(t, "127.0.0.1:1", nil)
 	f.start(t)
-	eventually(t, "the first failed load", func() bool { return f.logs.count("not loaded") >= 2 })
+	eventually(t, "the first failed load", func() bool { return f.logs.count("not loaded") >= 1 })
 	if err := f.stop(); err != nil {
 		t.Fatal(err)
 	}
@@ -679,7 +614,6 @@ func TestProxyFailsWhenItCannotBind(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newProxyFixture(t, upstream.addr, tune)
-			writeVolume(t, f.certDir, pairFiles(t, client(t, ca)))
 			writeVolume(t, f.caDir, caFiles(t, ca))
 			ctx, cancel := context.WithTimeout(context.Background(), waitFor)
 			defer cancel()
@@ -694,7 +628,7 @@ func TestProxyOnItsSignalClosesTheListenerAndWaitsForItsConnections(t *testing.T
 	const wait = 5 * time.Second
 	ca := newCA(t, "cluster")
 	upstream := startTLSUpstream(t, serving(t, ca), nil)
-	f := startProxy(t, upstream.addr, pairFiles(t, client(t, ca)), caFiles(t, ca), func(p *Proxy) { p.ShutdownWait = wait })
+	f := startProxy(t, upstream.addr, caFiles(t, ca), func(p *Proxy) { p.ShutdownWait = wait })
 
 	finishes, staysOpen := dialTCP(t, f.Listen), dialTCP(t, f.Listen)
 	for _, c := range []net.Conn{finishes, staysOpen} {
@@ -743,7 +677,7 @@ func TestProxyOnItsSignalClosesTheListenerAndWaitsForItsConnections(t *testing.T
 func TestProxyStopsBeforeItsWaitWhenItsConnectionsHaveFinished(t *testing.T) {
 	ca := newCA(t, "cluster")
 	upstream := startTLSUpstream(t, serving(t, ca), nil)
-	f := startProxy(t, upstream.addr, pairFiles(t, client(t, ca)), caFiles(t, ca), nil)
+	f := startProxy(t, upstream.addr, caFiles(t, ca), nil)
 	c := dialTCP(t, f.Listen)
 	if err := roundTrip(c); err != nil {
 		t.Fatal(err)
@@ -771,24 +705,12 @@ func TestProxyStopsBeforeItsWaitWhenItsConnectionsHaveFinished(t *testing.T) {
 	}
 }
 
-func TestAnExpiredClientPairIsRefusedUntilItsRenewalLoads(t *testing.T) {
-	f := startTunnel(t, echo)
-	writeVolume(t, f.proxy.certDir, pairFiles(t, expired(t, f.server.tunnelCA, certs.Profile{
-		CommonName: "tunnel-client", Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-	})))
-	eventually(t, "the loaded pair", func() bool { return f.proxy.logs.count("msg=loaded") >= 3 })
-	eventually(t, "the expired pair's refusal", func() bool { return tripThrough(t, f.proxy.Listen) != nil })
-
-	writeVolume(t, f.proxy.certDir, pairFiles(t, client(t, f.server.tunnelCA)))
-	eventually(t, "the renewed pair", func() bool { return tripThrough(t, f.proxy.Listen) == nil })
-}
-
 func TestAnExpiredServingPairIsRefusedUntilItsRenewalLoads(t *testing.T) {
 	f := startTunnel(t, echo)
 	writeVolume(t, f.server.certDir, pairFiles(t, expired(t, f.server.cluster, certs.Profile{
 		CommonName: tunnelHost, DNSNames: []string{tunnelHost}, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	})))
-	eventually(t, "the loaded pair", func() bool { return f.server.logs.count("msg=loaded") >= 3 })
+	eventually(t, "the loaded pair", func() bool { return f.server.logs.count("msg=loaded") >= 2 })
 	cfg := f.server.config()
 	if _, err := dialTLS(t, f.server.Listen, cfg); err == nil {
 		t.Fatal("a client accepted the expired pair")
@@ -802,24 +724,6 @@ func TestAnExpiredServingPairIsRefusedUntilItsRenewalLoads(t *testing.T) {
 		c, err := dialTLS(t, f.server.Listen, cfg)
 		return err == nil && roundTrip(c) == nil
 	})
-}
-
-func TestATunnelCARotationGetsPastCachedSessions(t *testing.T) {
-	f := startTunnel(t, echo)
-	if err := tripThrough(t, f.proxy.Listen); err != nil {
-		t.Fatal(err)
-	}
-	if err := tripThrough(t, f.proxy.Listen); err != nil {
-		t.Fatal(err)
-	}
-
-	rotated := newCA(t, "tunnel rotated")
-	writeVolume(t, f.server.caDir, caFiles(t, f.server.tunnelCA, rotated))
-	writeVolume(t, f.proxy.certDir, pairFiles(t, client(t, rotated)))
-	eventually(t, "the bundle of both", func() bool { return f.server.logs.count("msg=loaded") >= 3 && f.proxy.logs.count("msg=loaded") >= 3 })
-	writeVolume(t, f.server.caDir, caFiles(t, rotated))
-	eventually(t, "the new CA alone", func() bool { return f.server.logs.count("msg=loaded") >= 4 })
-	eventually(t, "a session of the new client", func() bool { return tripThrough(t, f.proxy.Listen) == nil })
 }
 
 const requestWorkers, requestsEach = 4, 20
@@ -905,7 +809,7 @@ func TestAnUpstreamThatResetsMidResponseIsLoggedByTheServer(t *testing.T) {
 func startPlainProxy(t *testing.T, upstream string, tune func(*Proxy)) *proxyFixture {
 	t.Helper()
 	f := newProxyFixture(t, upstream, func(p *Proxy) {
-		p.CertDir = ""
+		p.Tunnel = false
 		if tune != nil {
 			tune(p)
 		}
@@ -917,11 +821,11 @@ func startPlainProxy(t *testing.T, upstream string, tune func(*Proxy)) *proxyFix
 
 func TestProxyWithoutTheTunnelSplicesAsItIsAtOnceWhileTheCADirectoryHoldsNoCA(t *testing.T) {
 	ca := newCA(t, "cluster")
-	upstream := startTLSUpstream(t, serving(t, ca), func(c *tls.Config) { c.ClientAuth = tls.NoClientCert })
+	upstream := startTLSUpstream(t, serving(t, ca), nil)
 	f := startPlainProxy(t, upstream.addr, nil)
 
-	if f.pair != nil || f.ca.current.Load() != nil || f.logs.count("msg=loaded") != 0 {
-		t.Fatalf("the pair's source started or a CA loaded: pair %v, log:\n%s", f.pair, f.logs)
+	if f.ca.current.Load() != nil || f.logs.count("msg=loaded") != 0 {
+		t.Fatalf("a CA loaded, so this test proves nothing:\n%s", f.logs)
 	}
 	raw := dialTCP(t, f.Listen)
 	session := tls.Client(raw, &tls.Config{MinVersion: tls.VersionTLS13, ServerName: tunnelHost, RootCAs: roots(ca)})
@@ -1072,7 +976,6 @@ type tlsUpstream struct {
 	received atomic.Int64
 
 	mu       sync.Mutex
-	serials  []string
 	resumed  []bool
 	failures []error
 }
@@ -1084,7 +987,6 @@ func startTLSUpstream(t *testing.T, leaf *certs.Certificate, tune func(*tls.Conf
 	u.cert.Store(&pair)
 	cfg := &tls.Config{
 		MinVersion:     tls.VersionTLS13,
-		ClientAuth:     tls.RequireAnyClientCert,
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return u.cert.Load(), nil },
 	}
 	if tune != nil {
@@ -1118,9 +1020,6 @@ func (u *tlsUpstream) handle(c *tls.Conn) {
 	}
 	state := c.ConnectionState()
 	u.mu.Lock()
-	if len(state.PeerCertificates) > 0 {
-		u.serials = append(u.serials, state.PeerCertificates[0].SerialNumber.String())
-	}
 	u.resumed = append(u.resumed, state.DidResume)
 	u.mu.Unlock()
 	buf := make([]byte, 1024)
@@ -1136,15 +1035,6 @@ func (u *tlsUpstream) handle(c *tls.Conn) {
 			return
 		}
 	}
-}
-
-func (u *tlsUpstream) lastSerial() string {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if len(u.serials) == 0 {
-		return ""
-	}
-	return u.serials[len(u.serials)-1]
 }
 
 func (u *tlsUpstream) lastResumed() bool {
@@ -1176,24 +1066,24 @@ func always(addrs ...string) *fakeResolver {
 
 type proxyFixture struct {
 	*Proxy
-	certDir, caDir string
-	logs           *logBuffer
-	process        *runner
-	picked         string
+	caDir   string
+	logs    *logBuffer
+	process *runner
+	picked  string
 }
 
 func newProxyFixture(t *testing.T, upstream string, tune func(*Proxy)) *proxyFixture {
 	t.Helper()
 	log, logs := newLog(t)
 	picked := freeAddr(t)
-	p, err := NewProxy(picked, upstream, t.TempDir(), t.TempDir(), socketPath(t), log)
+	p, err := NewProxy(picked, upstream, true, t.TempDir(), socketPath(t), log)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if tune != nil {
 		tune(p)
 	}
-	return &proxyFixture{Proxy: p, certDir: p.CertDir, caDir: p.CADir, logs: logs, picked: picked}
+	return &proxyFixture{Proxy: p, caDir: p.CADir, logs: logs, picked: picked}
 }
 
 func (f *proxyFixture) start(t *testing.T) {
@@ -1227,10 +1117,9 @@ func (f *proxyFixture) awaitReady(t *testing.T) error {
 	return nil
 }
 
-func startProxy(t *testing.T, upstream string, pair, ca map[string][]byte, tune func(*Proxy)) *proxyFixture {
+func startProxy(t *testing.T, upstream string, ca map[string][]byte, tune func(*Proxy)) *proxyFixture {
 	t.Helper()
 	f := newProxyFixture(t, upstream, tune)
-	writeVolume(t, f.certDir, pair)
 	writeVolume(t, f.caDir, ca)
 	f.start(t)
 	f.waitReady(t)
@@ -1239,7 +1128,7 @@ func startProxy(t *testing.T, upstream string, pair, ca map[string][]byte, tune 
 
 func TestAPanicInAProxyConnectionEndsOnlyThatConnection(t *testing.T) {
 	log, logs := newLog(t)
-	p, err := NewProxy("", "127.0.0.1:1", "", "", "", log)
+	p, err := NewProxy("", "127.0.0.1:1", false, "", "", log)
 	if err != nil {
 		t.Fatal(err)
 	}

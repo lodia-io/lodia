@@ -13,7 +13,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -47,7 +46,7 @@ func publishNameHost(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 func mountsTheCAAndTheSocketAlone(spec corev1.PodSpec) bool {
 	volumes, mounts := spec.Volumes, spec.Containers[0].VolumeMounts
 	return len(volumes) == 2 && volumes[0].ConfigMap != nil && volumes[0].ConfigMap.Name == "kube-root-ca.crt" && volumes[0].ConfigMap.Optional != nil && *volumes[0].ConfigMap.Optional && volumes[1].EmptyDir != nil &&
-		len(mounts) == 2 && mounts[0].Name == volumes[0].Name && mounts[1].Name == volumes[1].Name && spec.SecurityContext.FSGroup == nil
+		len(mounts) == 2 && mounts[0].Name == volumes[0].Name && mounts[1].Name == volumes[1].Name
 }
 
 func TestATenantWhosePodsDoNotDialAnIPHostGetsApiserverProxyWithoutTheTunnel(t *testing.T) {
@@ -75,18 +74,10 @@ func TestATenantWhosePodsDoNotDialAnIPHostGetsApiserverProxyWithoutTheTunnel(t *
 				t.Errorf("the proxy runs %v", spec.Containers)
 			}
 			if !mountsTheCAAndTheSocketAlone(spec) {
-				t.Errorf("the proxy's pod mounts %v into %v with fsGroup %v, want kube-root-ca.crt and its socket's emptyDir alone", spec.Volumes, spec.Containers[0].VolumeMounts, spec.SecurityContext.FSGroup)
+				t.Errorf("the proxy's pod mounts %v into %v, want kube-root-ca.crt and its socket's emptyDir alone", spec.Volumes, spec.Containers[0].VolumeMounts)
 			}
 			if !spec.HostNetwork || spec.DNSPolicy != corev1.DNSDefault {
 				t.Errorf("the proxy's pod runs with hostNetwork %t and dnsPolicy %s", spec.HostNetwork, spec.DNSPolicy)
-			}
-			if exists(t, admin, "Secret kube-system/"+clientSecret) {
-				t.Errorf("the tenant holds %s without the tunnel", clientSecret)
-			}
-			for _, name := range []string{"dev-cakey-tunnel", "dev-tunnel-ca", "dev-tunnel-serving", "dev-tunnel-client"} {
-				if err := k8s.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, &corev1.Secret{}); !apierrors.IsNotFound(err) {
-					t.Errorf("%s is there outside gateway mode: %v", name, err)
-				}
 			}
 
 			agents := get(t, admin, &appsv1.DaemonSet{}, "kube-system", "konnectivity-agent").Spec.Template.Spec
@@ -107,9 +98,6 @@ func TestATenantWhosePodsDoNotDialAnIPHostGetsApiserverProxyWithoutTheTunnel(t *
 				if !slices.Contains(inventory, entry) {
 					t.Errorf("the inventory does not list %s: %v", entry, inventory)
 				}
-			}
-			if slices.Contains(inventory, "Secret kube-system/"+clientSecret) {
-				t.Errorf("the inventory lists %s without the tunnel", clientSecret)
 			}
 
 			for _, name := range []string{"kube-proxy", "konnectivity-agent", "apiserver-proxy"} {
@@ -143,9 +131,6 @@ func TestATunnelsProxyLeftInTheTenantBecomesThePlainProxy(t *testing.T) {
 	testenv.Eventually(t, func() error {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
 	})
-	if !exists(t, admin, "Secret kube-system/"+clientSecret) {
-		t.Fatalf("the gateway render left no %s", clientSecret)
-	}
 
 	pause(t, cp)
 	setAPIServerReady(t, cp)
@@ -171,9 +156,6 @@ func TestATunnelsProxyLeftInTheTenantBecomesThePlainProxy(t *testing.T) {
 		t.Errorf("the proxy runs %v", spec.Containers[0].Args)
 	}
 	if !mountsTheCAAndTheSocketAlone(spec) {
-		t.Errorf("the proxy's pod keeps %v mounted at %v with fsGroup %v", spec.Volumes, spec.Containers[0].VolumeMounts, spec.SecurityContext.FSGroup)
-	}
-	if exists(t, admin, "Secret kube-system/"+clientSecret) || slices.Contains(inventoryOf(t, admin), "Secret kube-system/"+clientSecret) {
-		t.Errorf("%s survived the tunnel's leaving the render", clientSecret)
+		t.Errorf("the proxy's pod keeps %v mounted at %v", spec.Volumes, spec.Containers[0].VolumeMounts)
 	}
 }

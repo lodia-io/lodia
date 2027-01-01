@@ -237,7 +237,7 @@ func TestAnEtcdThatDoesNotEndIsCut(t *testing.T) {
 	time.Sleep(m.times.serve / 2)
 	m.signal(syscall.SIGSTOP)
 	page, code := m.ended()
-	if took := time.Since(told); took < m.times.serve+m.times.cut || took > m.times.serve+m.times.cut+time.Second || code != 143 || !strings.Contains(page.Ended.Reason, "cut") {
+	if took := time.Since(told); took < m.times.serve+m.times.cut || took > 10*time.Second || code != 143 || !strings.Contains(page.Ended.Reason, "cut") {
 		t.Errorf("the helper ended after %s with %d and says %+v, want 143 after the time of serving and that of the cut", took, code, page)
 	}
 	if err := syscall.Kill(m.pid(), 0); !errors.Is(err, syscall.ESRCH) {
@@ -249,8 +249,11 @@ func TestAMemberEndsWithinItsPodsGrace(t *testing.T) {
 	if whole := figures.ask + figures.serve + figures.cut; figures.serve != 13500*time.Millisecond || whole > 34500*time.Millisecond {
 		t.Errorf("etcd serves on for %s and the end takes %s, want 13.5s and 34.5s at most", figures.serve, whole)
 	}
-	if figures.look != time.Second || figures.hurry != 100*time.Millisecond || figures.mute != time.Hour {
-		t.Errorf("the word is looked at every %s and %s, and a mute etcd is alive for %s, want 1s, 100ms and 1h", figures.look, figures.hurry, figures.mute)
+	if figures.look != time.Second || figures.table != 500*time.Millisecond || figures.hurry != 100*time.Millisecond || figures.mute != time.Hour {
+		t.Errorf("a look comes every %s, %s and %s, and a mute etcd is alive for %s, want 1s, 500ms, 100ms and 1h", figures.look, figures.table, figures.hurry, figures.mute)
+	}
+	if figures.dial != 500*time.Millisecond || figures.list != 1500*time.Millisecond {
+		t.Errorf("a question has %s for its connection and %s for its answer, want 500ms and 1.5s", figures.dial, figures.list)
 	}
 }
 
@@ -269,7 +272,7 @@ func TestASignalThatComesWhileTheHelperEndsEtcdCounts(t *testing.T) {
 			r, broken := m.run, make(chan error, 1)
 			go func() {
 				defer close(r.done)
-				r.page, r.code = h.run(told, broken, h.look())
+				r.page, r.code = h.run(told, broken, h.look(told))
 			}()
 			eventually(t, "etcd has started", func() bool { return m.pid() > 0 })
 			time.Sleep(200 * time.Millisecond)

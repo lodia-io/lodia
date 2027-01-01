@@ -93,7 +93,7 @@ func TestTheRenderIsPinned(t *testing.T) {
 			if err != nil || waiting != "" {
 				t.Fatalf("%s, %s: %v %s", golden, mode, err, waiting)
 			}
-			v.ExecImage, v.tunnelCert, v.tunnelKey = execImage, []byte(tunnelCert), []byte(tunnelKey)
+			v.ExecImage = execImage
 			objects, err := render(v)
 			if err != nil {
 				t.Fatalf("%s, %s: %v", golden, mode, err)
@@ -125,11 +125,7 @@ func TestTheRenderIsPinned(t *testing.T) {
 	}
 }
 
-const (
-	execImage  = "registry.example/lodia-exec:test"
-	tunnelCert = "the tunnel client's certificate"
-	tunnelKey  = "the tunnel client's key"
-)
+const execImage = "registry.example/lodia-exec:test"
 
 func gatewayControlPlane(inCluster string) *lodiav1alpha1.ControlPlane {
 	return &lodiav1alpha1.ControlPlane{
@@ -187,7 +183,7 @@ func rendered(t *testing.T, cp *lodiav1alpha1.ControlPlane) []*unstructured.Unst
 	if err != nil || waiting != "" {
 		t.Fatalf("%v %s", err, waiting)
 	}
-	v.ExecImage, v.tunnelCert, v.tunnelKey = execImage, []byte(tunnelCert), []byte(tunnelKey)
+	v.ExecImage = execImage
 	objects, err := render(v)
 	if err != nil {
 		t.Fatal(err)
@@ -314,23 +310,6 @@ func TestApiserverProxyListensOnAnIPv6AddressInBrackets(t *testing.T) {
 	ds := apiserverProxyOf(t, rendered(t, gatewayControlPlane("fd12:3456:789a::1")))
 	if args := ds.Spec.Template.Spec.Containers[0].Args; !slices.Contains(args, want) {
 		t.Errorf("the proxy's arguments are %v, want %s", args, want)
-	}
-}
-
-func TestOnlyTheProxysUIDReadsTheClientKey(t *testing.T) {
-	spec := apiserverProxyOf(t, rendered(t, gatewayControlPlane("240.0.0.1"))).Spec.Template.Spec
-	if group := spec.SecurityContext.FSGroup; group == nil || *group != 65532 {
-		t.Errorf("fsGroup is %v, want the proxy's group 65532, or UID 65532 cannot read the key", group)
-	}
-	if mode := spec.Volumes[0].Secret.DefaultMode; spec.Volumes[0].Name != "client" || mode == nil || *mode != 0o440 {
-		t.Errorf("the client volume %s has the mode %v, want 0440, group-readable and nobody else's", spec.Volumes[0].Name, mode)
-	}
-	proxy := spec.Containers[0].SecurityContext
-	if *proxy.RunAsUser != 65532 || *proxy.RunAsGroup != 65532 {
-		t.Errorf("proxy runs as %d:%d, want 65532:65532", *proxy.RunAsUser, *proxy.RunAsGroup)
-	}
-	if mounts := spec.InitContainers[0].VolumeMounts; len(mounts) != 0 {
-		t.Errorf("addr, which holds NET_ADMIN, mounts %v", mounts)
 	}
 }
 
