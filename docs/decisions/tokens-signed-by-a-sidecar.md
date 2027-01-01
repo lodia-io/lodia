@@ -7,6 +7,8 @@ Decided 2026-10-25.
 - `lodia-signer` runs in each API server pod, and signs every ServiceAccount token that kube-apiserver asks it for, over a Unix socket.
 - It reads the Secret `<cp>-sa-keys`, which the builder writes: `signing.key` signs, and each `verify-*.pub` is only published, so that tokens of that key are accepted.
   It takes up a changed Secret without a restart.
+  But it begins with none from before [the restart](trust-ends-with-a-restart.md) that its pod is for, by the time beside the keys.
+  A kubelet can mount [an older copy](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/util/manager/watch_based_manager.go#L315-L343), and a `watch` that a dropped key opens there would run on.
 - Neither kube-apiserver nor the controller manager gets a key.
 
 ## Why

@@ -872,7 +872,7 @@ type ControlPlaneStatus struct {
 	Endpoint EndpointStatus `json:"endpoint,omitzero"`
 
 	// certificatesNotAfter is the earliest expiry among the certificates that Lodia keeps in Secrets for this ControlPlane, its CAs among them.
-	// It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the link behind a certificate, a kubelet signer that does not sign yet, and a previous etcd generation.
+	// It counts each Secret's own certificate, an older one of etcd's until every member runs the newest, and leaves out the replaced certificates in the CA bundles, the link behind a certificate, and a kubelet signer that does not sign yet.
 	// +optional
 	CertificatesNotAfter *metav1.Time `json:"certificatesNotAfter,omitempty"`
 
@@ -1036,8 +1036,9 @@ type AddonsStatus struct {
 	// +optional
 	TrustTime *metav1.Time `json:"trustTime,omitempty"`
 
-	// clusterCATime is the lodia.io/restart-time of the cluster CA bundle that the tenant has everywhere, in cluster-info of kube-public, which kubeadm join reads, and in kube-root-ca.crt, which every pod gets; a CredentialRotation of the cluster CA ends with it.
-	// The controller manager writes the second and reads the bundle only when it starts, so after a change the field follows once it has restarted.
+	// clusterCATime is the lodia.io/restart-time of the cluster CA bundle that the tenant has in cluster-info of kube-public, which kubeadm join reads, and in kube-root-ca.crt of kube-system; a CredentialRotation of the cluster CA ends with it.
+	// The controller manager writes the second into every namespace, where pods read it, and Lodia looks at that of kube-system alone.
+	// It reads the bundle only when it starts, so after a change the field follows once it has restarted.
 	// +optional
 	ClusterCATime *metav1.Time `json:"clusterCATime,omitempty"`
 

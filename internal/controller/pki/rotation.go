@@ -149,13 +149,15 @@ func (r *Part) readQueue(ctx context.Context, t *tenant, rec record, credential 
 		grace := o.Spec.GracePeriodSeconds
 		switch {
 		case waits(*o):
-			why, err := unenforced(ctx, r.Reader, lodiav1alpha1.CredentialRotationPolicy, "the object", o.CreationTimestamp.Time, r.PolicyGrace)
-			if err != nil {
-				return q, err
-			}
-			if why != "" {
-				q.unenforced[o.UID] = why
-				continue
+			if !checked(o) {
+				why, err := unenforced(ctx, r.Reader, lodiav1alpha1.CredentialRotationPolicy, "the object", o.CreationTimestamp.Time, r.PolicyGrace)
+				if err != nil {
+					return q, err
+				}
+				if why != "" {
+					q.unenforced[o.UID] = why
+					continue
+				}
 			}
 			if credential == lodiav1alpha1.RotationCredentialClusterCA {
 				// A lost CA is replaced for those with ifLost Replace alone, and the next rotation, with the key of the new one, serves the others.
@@ -209,6 +211,12 @@ func (t *tenant) replaces(o *lodiav1alpha1.CredentialRotation) bool {
 func says(o *lodiav1alpha1.CredentialRotation, reason string) bool {
 	ready := meta.FindStatusCondition(o.Status.Conditions, lodiav1alpha1.ConditionReady)
 	return ready != nil && ready.Reason == reason
+}
+
+// checked says that o has been told its turn, which it is only once the admission policy is in place, and that its spec is as it was then.
+func checked(o *lodiav1alpha1.CredentialRotation) bool {
+	ready := meta.FindStatusCondition(o.Status.Conditions, lodiav1alpha1.ConditionReady)
+	return ready != nil && ready.Reason == lodiav1alpha1.ReasonRotationInProgress && ready.ObservedGeneration == o.Generation
 }
 
 func revokes(o *lodiav1alpha1.CredentialRotation) bool {

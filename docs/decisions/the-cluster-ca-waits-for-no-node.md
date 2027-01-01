@@ -10,8 +10,8 @@ So Lodia never asks a node which CA it trusts.
 
 - **With the old key** nobody is cut off, and nothing ends.
   A link behind each certificate has the nodes accept the new CA.
-  The old one leaves `<cp>-ca-bundle` once every server of the control plane shows a certificate of the new one.
-  `Completed` then says who still trusts the old one: after a leak the owner replaces them.
+  The old one leaves `<cp>-ca-bundle` once every server of the control plane shows a certificate of the new one, and the tenant has it.
+  `Completed` then says who still trusts the old one.
 - **Without it** the object has to say [`ifLost: Replace`](rotations-run-from-secrets.md).
   There is no link, so the owner gets a grace to replace every node and every kubeconfig, 30 days unless the object says less.
     1. The tenant is told both CAs, and the servers go on with their certificates of the old one.
@@ -22,9 +22,9 @@ So Lodia never asks a node which CA it trusts.
 - **The old key put back meanwhile** heals it: the old CA signs again at once.
 - **Before the first `Etcd`** nobody trusts a CA yet, so a new one stands alone.
 
-The tenant has a CA once it is in `cluster-info`, which `kubeadm join` reads, and in `kube-root-ca.crt`, which pods read.
+The tenant has a CA once it is in the `kube-root-ca.crt` of `kube-system`, as pods read it, and then in `cluster-info`, which `kubeadm join` reads.
 Tenant then puts the bundle's time into `status.addons.clusterCATime`.
-It writes `cluster-info` also while a release waits, with the endpoint as it was.
+While a release waits, `cluster-info` gets the new CA alone, and an edit is undone.
 
 ## Why
 
@@ -32,27 +32,32 @@ It writes `cluster-info` also while a release waits, with the endpoint as it was
 - `kubeadm join` reads `cluster-info` first, and then gives the kubelet four minutes to start and five to get its certificate ([constants.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/cmd/kubeadm/app/constants/constants.go#L228-L242)).
   So a node that joins in the quarter of an hour may know the old CA alone.
 - The controller manager reads the bundle as it starts, and publishes it as `kube-root-ca.crt` ([certificates.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/cmd/kube-controller-manager/app/certificates.go#L266-L283)).
-  So it restarts for each change of the bundle.
+  So it restarts for each change of the bundle, and `wait-secrets` holds it until the kubelet [has brought that](an-api-server-waits-for-etcd.md).
+- It also signs `cluster-info` for each token, and `kubeadm join` fails on a signature of other content ([token.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/cmd/kubeadm/app/discovery/token/token.go#L183-L185)), or where its second read differs from its first ([token.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/cmd/kubeadm/app/discovery/token/token.go#L140-L144)).
+  So `cluster-info` changes only once the new one is at work.
+  A join between that write and the signature still fails, and goes through when run again.
+- `kubeadm join` refuses a `cluster-info` with no CA whose hash it was given ([token.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/cmd/kubeadm/app/discovery/token/token.go#L190-L209)).
+  The hashes are of the bundle, so the two always share a CA.
 - A client checks a certificate only as it connects.
-  Without the restart at the end of the grace, a node that was missed would be cut off on some later day.
+  Without the restart after the grace, a node that was missed would be cut off one day.
 - client-go reads a changed CA file again only from 1.36 ([known_features.go](https://github.com/kubernetes/client-go/blob/v0.36.0/features/known_features.go#L115)), and so does the scheduler.
 
 ## Rejected
 
-- **Waiting until every node trusts the new CA**: nothing in the cluster says so for certain, and one node that is switched off would hold the rotation for ever.
+- **Waiting until every node trusts the new CA**: nothing in the cluster says so for certain, and one node switched off would hold it for ever.
 - **An agent that changes the CA on the nodes**: Lodia [has none there](nodes-join-with-kubeadm.md).
-- **An end to the links by order**: it would cut off the nodes that were missed, and protect them no better than their replacement.
+- **An end to the links by order**: it would cut off the nodes that were missed, and protect no better than replacing them.
 - **Cutting every node off at once when the key is lost**: the old certificates are valid for months, and that time is the owner's.
 
 ## Consequences
 
-- After a leak nobody is safe before the owner has replaced the nodes, and [the guide](../guides/rotate-cluster-ca.md) says how to find the rest.
+- Lodia looks into no other namespace: where the tenant refuses the new `kube-root-ca.crt`, pods go on with the old CA, and nothing says so.
+- After a leak nobody is safe before the owner has [replaced the nodes](../guides/rotate-cluster-ca.md#after-the-rotation).
 - A certificate carries four links, so the fifth rotation cuts off a node that followed none of the four before it.
-- While the controller manager is held, the rotation is not over: its messages say so.
-- During the grace of a lost key the end of a certificate can come first, and `Prepared` names the earlier date.
+- A held controller manager keeps the old CA in the bundle, and the messages say so.
 
 ## Code
 
 - `internal/controller/pki/clusterca.go` — when the CA signs and the old one leaves.
-  `clusterwalk_test.go` has nodes join, keys get lost and copies come back in every order, and `clusterrotation_test.go` asks every certificate over TLS.
+  `clusterwalk_test.go` and `clusterrotation_test.go` hold it.
 - `internal/controller/tenant/clusterca.go` — `cluster-info` and `clusterCATime`.

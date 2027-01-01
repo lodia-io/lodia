@@ -90,7 +90,7 @@ func TestNotAfterMovesWithTheRenewalItNames(t *testing.T) {
 	expectNotAfter(t, cp, renewed.NotAfter)
 }
 
-func TestAPreviousEtcdGenerationIsLeftOutOfNotAfter(t *testing.T) {
+func TestAnEtcdGenerationCountsInNotAfterUntilNoMemberRunsIt(t *testing.T) {
 	now := clocktesting.NewFakePassiveClock(time.Now())
 	r := longLived()
 	r.Clock = now
@@ -110,6 +110,15 @@ func TestAPreviousEtcdGenerationIsLeftOutOfNotAfter(t *testing.T) {
 	if signer := parseTLS(t, secretOf(t, cp, "dev-kubelet-signer")).Cert; !signer.NotAfter.Equal(current.NotAfter) {
 		t.Fatalf("the kubelet signer ends at %s, want the renewal's %s", signer.NotAfter, current.NotAfter)
 	}
+	expectNotAfter(t, cp, previous.NotAfter)
+
+	etcdRuns(t, cp, contract.EtcdMembers{Generation: 2})
+	reconcileOnce(t, r, cp)
+	expectNotAfter(t, cp, previous.NotAfter)
+
+	etcdRuns(t, cp, contract.EtcdMembers{Generation: 2, Ready: true})
+	reconcileOnce(t, r, cp)
+	expectGenerations(t, cp, 2)
 	expectNotAfter(t, cp, current.NotAfter)
 }
 
