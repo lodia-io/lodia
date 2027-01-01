@@ -239,6 +239,7 @@ func TestEachReaderReturnsWhatTheRenderWasGiven(t *testing.T) {
 
 func TestABirthIsDecidedOnceAndNeverOverAClaim(t *testing.T) {
 	left := []corev1.PersistentVolumeClaim{{ObjectMeta: metav1.ObjectMeta{Name: "data-dev-etcd-0"}}}
+	going := []corev1.PersistentVolumeClaim{{ObjectMeta: metav1.ObjectMeta{Name: "data-dev-etcd-0", DeletionTimestamp: new(metav1.Now()), Finalizers: []string{"kubernetes.io/pvc-protection"}}}}
 	stored := func(birth map[string]string) *appsv1.StatefulSet {
 		set := rendered(t, inputs(1))
 		delete(set.Annotations, lodiav1alpha1.EtcdBirthAnnotation)
@@ -255,6 +256,7 @@ func TestABirthIsDecidedOnceAndNeverOverAClaim(t *testing.T) {
 	}{
 		{"nothing stored, no claim", nil, nil, `{"from":"empty"}`, true},
 		{"nothing stored, a claim", nil, left, "", false},
+		{"nothing stored, a claim that is being deleted", nil, going, "", false},
 		{"stored with a birth, no claim", stored(recorded), nil, `{"from":"empty","at":"first"}`, true},
 		{"stored with a birth, a claim", stored(recorded), left, `{"from":"empty","at":"first"}`, true},
 		{"stored without a birth, no claim", stored(nil), nil, "", false},

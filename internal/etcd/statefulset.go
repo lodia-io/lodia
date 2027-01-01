@@ -64,6 +64,7 @@ type Inputs struct {
 	// Stored is nil where none was found, and the apply then creates one and changes none that stands after all.
 	Stored *appsv1.StatefulSet
 	// Claims are those that are left under the names of this etcd's, whosever they are.
+	// One that is being deleted belongs among them, since it holds data until it is gone.
 	Claims []corev1.PersistentVolumeClaim
 }
 
