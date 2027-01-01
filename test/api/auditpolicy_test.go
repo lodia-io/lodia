@@ -178,9 +178,9 @@ func common(byMinor map[string]map[string]string) map[string]string {
 
 func TestThePathsEveryMinorHasAreThoseTheirKindsAgreeOnLessMetadata(t *testing.T) {
 	got := common(map[string]map[string]string{
-		"1.35": {".a": "string", ".b": "*bool", ".c": "string", ".metadata.name": "string"},
-		"1.36": {".a": "string", ".b": "bool", ".c": "string", ".d": "string", ".metadata.name": "string"},
-		"1.37": {".a": "string", ".c": "string", ".d": "string", ".metadata.name": "string"},
+		"1.36": {".a": "string", ".b": "*bool", ".c": "string", ".metadata.name": "string"},
+		"1.37": {".a": "string", ".b": "bool", ".c": "string", ".d": "string", ".metadata.name": "string"},
+		"1.38": {".a": "string", ".c": "string", ".d": "string", ".metadata.name": "string"},
 	})
 	if want := map[string]string{".a": "string", ".c": "string"}; !maps.Equal(got, want) {
 		t.Errorf("the paths every minor has are %v, want %v", got, want)
@@ -297,15 +297,10 @@ func TestEveryMinorLoadsWhatTheSchemaAdmitsAsTheSameRulesAndRefusesTheRest(t *te
 		rendered[i], files[i] = file, string(file)
 	}
 	verdicts := verdictsOf[loaded](t, "auditpolicy", files)
-	refusedOnPurpose := 0
 	for i, c := range cases {
 		for _, minor := range versions.Minors() {
 			v := verdicts[minor][i]
 			loads := v.Error == ""
-			if !admitted[i] && loads && namesEveryGroup(c.policy) && minor != "1.35" {
-				refusedOnPurpose++
-				continue
-			}
 			if admitted[i] != loads {
 				t.Errorf("%s: the schema admits it %t, kube-apiserver %s loads it %t (%s)\n%s", c.name, admitted[i], minor, loads, v.Error, rendered[i])
 				continue
@@ -314,9 +309,6 @@ func TestEveryMinorLoadsWhatTheSchemaAdmitsAsTheSameRulesAndRefusesTheRest(t *te
 				t.Errorf("%s: kube-apiserver %s loads\n%v\nfrom\n%s", c.name, minor, v.Policy, rendered[i])
 			}
 		}
-	}
-	if want := len(versions.Minors()) - 1; refusedOnPurpose != want {
-		t.Errorf("the schema refuses the group * where %d minors load it, want %d", refusedOnPurpose, want)
 	}
 	t.Logf("%d policies through the schema and kube-apiserver %v", len(cases), versions.Minors())
 }
@@ -342,18 +334,6 @@ func verdictsOf[V any](t *testing.T, loader string, files []string) map[string][
 		t.Fatalf("verdicts come from %v, want every minor Lodia runs, %v", got, versions.Minors())
 	}
 	return verdicts
-}
-
-func namesEveryGroup(policy map[string]any) bool {
-	for _, rule := range policy["rules"].([]any) {
-		resources, _ := rule.(map[string]any)["resources"].([]any)
-		for _, g := range resources {
-			if g.(map[string]any)["group"] == "*" {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func sameRules(t *testing.T, file []byte, policy map[string]any) bool {

@@ -1,4 +1,4 @@
-# CoreDNS as kubeadm v1.35.0 deploys it (cmd/kubeadm/app/phases/addons/dns; Apache-2.0), with the zones that it forwards.
+# CoreDNS as kubeadm v1.36.0 deploys it (cmd/kubeadm/app/phases/addons/dns; Apache-2.0), with the zones that it forwards.
 apiVersion: v1
 kind: ServiceAccount
 metadata:

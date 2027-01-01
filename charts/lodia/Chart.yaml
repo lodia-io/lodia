@@ -4,7 +4,7 @@ description: "Hosted Kubernetes control planes, as pods on a management cluster:
 type: application
 version: 0.0.0-dev
 appVersion: 0.0.0-dev
-kubeVersion: ">=1.35.0-0"
+kubeVersion: ">=1.36.0-0"
 home: https://lodia.io
 icon: https://lodia.io/lodia-icon.svg
 sources:

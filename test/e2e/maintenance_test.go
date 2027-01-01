@@ -64,7 +64,7 @@ func TestOperatorUpgradeInWindows(t *testing.T) {
 	clock := func(d time.Duration) string { return start.Add(d).Format("15:04") }
 	open := client.ObjectKey{Namespace: "team-window-open", Name: controlPlane}
 	closed := client.ObjectKey{Namespace: "team-window-closed", Name: controlPlane}
-	anytime := client.ObjectKey{Namespace: "team-window-anytime", Name: controlPlane}
+	anytime := client.ObjectKey{Namespace: "team-window-anytime", Name: "2027"}
 	closedOpens := start.Add(4 * time.Hour)
 	windows := map[client.ObjectKey]*lodiav1alpha1.MaintenanceWindow{
 		open:    {Begin: clock(-2 * time.Hour), End: clock(2 * time.Hour), TimeZone: "UTC"},
