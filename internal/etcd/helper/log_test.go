@@ -29,15 +29,10 @@ type logged struct {
 
 func makeLog(t *testing.T, dir string) *logged {
 	t.Helper()
-	return makeLogOf(t, inLog, dir)
-}
-
-func makeLogOf(t *testing.T, cluster etcdpage.ID, dir string) *logged {
-	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	head, err := proto.Marshal(&etcdserverpb.Metadata{NodeID: new(uint64(7)), ClusterID: new(uint64(cluster))})
+	head, err := proto.Marshal(&etcdserverpb.Metadata{NodeID: new(uint64(7)), ClusterID: new(uint64(inLog))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,9 +130,9 @@ func TestALogIsDataWithAnEntryOrADatabaseThatWasSent(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			l := makeLog(t, filepath.Join(t.TempDir(), "wal"))
 			c.log(l)
-			got, data, err := readLog(l.dir)
-			if err != nil || data != c.data || got == nil || *got != inLog {
-				t.Errorf("the log is of the cluster %v with data: %v, %v, want %s with data: %v", got, data, err, inLog, c.data)
+			got, err := clusterOf(l.dir)
+			if err != nil || (got != nil) != c.data || got != nil && *got != inLog {
+				t.Errorf("the log holds data of the cluster %v, %v, want data: %v, of %s", got, err, c.data, inLog)
 			}
 		})
 	}
@@ -158,6 +153,10 @@ func TestALogThatCannotBeReadIsNotOneWithoutData(t *testing.T) {
 				l.t.Fatal(err)
 			}
 		}},
+		{"an entry without a head before it", func(l *logged) {
+			l.entry(1, 10)
+			l.overwrite(l.files()[0], "\x08\x01\x10", "\x08\x03\x10")
+		}},
 		{"a file of zeros", func(l *logged) {
 			if err := os.WriteFile(l.files()[0], make([]byte, 4096), 0o600); err != nil {
 				l.t.Fatal(err)
@@ -175,8 +174,8 @@ func TestALogThatCannotBeReadIsNotOneWithoutData(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			l := makeLog(t, filepath.Join(t.TempDir(), "wal"))
 			c.log(l)
-			if got, data, err := readLog(l.dir); err == nil {
-				t.Errorf("the log is of the cluster %v with data: %v, want an error", got, data)
+			if got, err := clusterOf(l.dir); err == nil {
+				t.Errorf("the log holds data of the cluster %v, want an error", got)
 			}
 		})
 	}

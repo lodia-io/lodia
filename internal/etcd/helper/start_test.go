@@ -159,9 +159,7 @@ func TestAMemberWithItsDataStarts(t *testing.T) {
 			t.Parallel()
 			m := newMember(t)
 			m.born()
-			if _, err := m.dial().Put(t.Context(), "/held", "1"); err != nil {
-				t.Fatal(err)
-			}
+			m.put()
 			m.stop()
 			c.before(m)
 
@@ -230,15 +228,6 @@ func TestAWordThatDoesNotHoldFailsAndChangesNothing(t *testing.T) {
 	bare.unchanged(nil)
 	if len(full.launches()) != 1 || len(bare.launches()) > 0 {
 		t.Errorf("etcd started as %v and %v, want no start by a word that does not hold", full.launches(), bare.launches())
-	}
-
-	full.remove(full.cfg.Word)
-	full.awaitReady()
-	full.say(empty(wordB, true))
-	eventually(t, "the page names the word that came while etcd ran", func() bool { return full.page().Failed != "" })
-	full.awaitReady()
-	if page := full.page(); page.State != etcdpage.StateRuns || page.Word != wordB || len(full.launches()) != 2 {
-		t.Errorf("the page says %+v after %v, want etcd to go on", page, full.launches())
 	}
 }
 
@@ -315,9 +304,7 @@ func TestAVolumeThatCannotBeUsedStartsNoEtcd(t *testing.T) {
 		{"its note cannot be read", write(noteFile, `{"controlPlane":"`+controlPlane+`","member":"cp-etcd-0","words":[]}`), chmod(0, noteFile), chmod(0o600, noteFile), etcdpage.StateUnreadable, etcdpage.StateTried},
 		{"its note is broken", nil, write(noteFile, `{"contr`), func(m *member) { m.remove(filepath.Join(m.claim, noteFile)) }, etcdpage.StateUnreadable, etcdpage.StateTried},
 		{"its log cannot be read", func(m *member) { makeLog(m.t, filepath.Join(m.claim, "etcd", "member", "wal")).entry(1, 10) }, chmod(0, "etcd/member/wal"), chmod(0o700, "etcd/member/wal"), etcdpage.StateUnreadable, etcdpage.StateFailed},
-		{"etcd's directory cannot be read", func(m *member) {
-			makeLogOf(m.t, m.cluster(wordA), filepath.Join(m.claim, "etcd", "member", "wal"))
-		}, chmod(0, "etcd"), chmod(0o700, "etcd"), etcdpage.StateUnreadable, etcdpage.StateTried},
+		{"etcd's directory cannot be read", func(m *member) { makeLog(m.t, filepath.Join(m.claim, "etcd", "member", "wal")) }, chmod(0, "etcd"), chmod(0o700, "etcd"), etcdpage.StateUnreadable, etcdpage.StateTried},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -377,47 +364,52 @@ func TestAWordThatCannotBeReadIsNeitherObeyedNorAbsent(t *testing.T) {
 	}
 }
 
-func TestAStartThatBrokeOffIsTakenUpAgain(t *testing.T) {
+func TestAWordStartsItsClusterOverWhatABrokenStartLeft(t *testing.T) {
 	t.Parallel()
-	head := func(m *member) {
-		makeLogOf(m.t, m.cluster(wordA), filepath.Join(m.claim, "etcd", "member", "wal"))
-	}
 	for _, c := range []struct {
 		name string
-		left func(*member)
+		head bool
+		word string
 	}{
-		{"a database", nil},
-		{"a database and the head of its log", head},
+		{"a database, the same word", false, wordA},
+		{"a database, another word", false, wordB},
+		{"a database and the head of its log, the same word", true, wordA},
+		{"a database and the head of its log, another word", true, wordB},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			m := newMember(t)
-			m.born()
-			if _, err := m.dial().Put(t.Context(), "/other", "1"); err != nil {
+			m.brokeOff(c.head)
+			m.remove(filepath.Join(m.claim, noteFile), filepath.Join(m.cfg.Own, noteFile), m.cfg.Word)
+			before := sums(t, m.claim)
+			m.start()
+			if page := m.await(etcdpage.StateNoData); page.Waits != "a word" {
+				t.Errorf("the page says %+v, want that it waits for a word", page)
+			}
+			m.say(empty(c.word, false))
+			page := m.await(etcdpage.StateTried)
+			if page.Tried == nil || page.Tried.Cluster != m.cluster(c.word) {
+				t.Fatalf("the page says %+v, want the cluster %s", page, m.cluster(c.word))
+			}
+			time.Sleep(5 * m.times.look)
+			m.unchanged(before)
+			if len(m.launches()) != 1 {
+				t.Errorf("etcd started as %v, want the first start alone", m.launches())
+			}
+
+			m.say(empty(c.word, true))
+			m.awaitReady()
+			status, err := m.dial().Status(t.Context(), m.client)
+			if err != nil {
 				t.Fatal(err)
 			}
-			m.stop()
-			m.remove(filepath.Join(m.claim, noteFile), filepath.Join(m.cfg.Own, noteFile), filepath.Join(m.claim, "etcd", "member", "wal"))
-			if c.left != nil {
-				c.left(m)
+			if got := etcdpage.ID(status.Header.GetClusterId()); got != page.Tried.Cluster {
+				t.Errorf("etcd says that its cluster is %s, and the page said %s", got, page.Tried.Cluster)
 			}
-			before := sums(t, m.claim)
-			m.remove(m.cfg.Word)
-			m.start()
-			m.await(etcdpage.StateNoData)
-			m.say(empty(wordA, false))
-			m.await(etcdpage.StateTried)
-			m.unchanged(before)
-
-			m.say(empty(wordA, true))
-			m.awaitReady()
-			if page := m.page(); page.Cluster == nil || *page.Cluster != m.cluster(wordA) {
-				t.Errorf("the page says %+v, want the cluster %s", page, m.cluster(wordA))
-			}
-			if got, err := m.dial().Get(t.Context(), "/other"); err != nil || len(got.Kvs) > 0 {
+			if got, err := m.dial().Get(t.Context(), "/held"); err != nil || len(got.Kvs) > 0 {
 				t.Errorf("the new cluster has %v, %v, want nothing of the database that lay there", got, err)
 			}
-			m.noted(m.claim, wordA)
+			m.noted(m.claim, c.word)
 		})
 	}
 }
@@ -446,43 +438,66 @@ func TestAWordServesWhereverItsStartWasKilled(t *testing.T) {
 	}
 }
 
-func TestWhatAnotherWordsStartLeftIsKept(t *testing.T) {
+func TestWhatIsNoDataIsKeptWhereAClusterHasLived(t *testing.T) {
 	t.Parallel()
-	m := newMember(t)
-	makeLogOf(t, m.cluster(wordB), filepath.Join(m.claim, "etcd", "member", "wal"))
-	before := sums(t, m.claim)
-	m.say(empty(wordA, true))
-	m.start()
-	if page := m.await(etcdpage.StateFailed); !strings.Contains(page.Failed, m.cluster(wordB).String()) || page.Word != wordA || page.Cluster != nil {
-		t.Errorf("the page says %+v, want the cluster %s that the other word's start was of", page, m.cluster(wordB))
-	}
-	m.unchanged(before)
-	if len(m.launches()) > 0 {
-		t.Errorf("etcd started as %v, want no start", m.launches())
-	}
-
-	m.say(empty(wordB, true))
-	m.awaitReady()
-	if page := m.page(); page.Cluster == nil || *page.Cluster != m.cluster(wordB) {
-		t.Errorf("the page says %+v, want the cluster %s", page, m.cluster(wordB))
+	for _, c := range []struct {
+		name string
+		head bool
+	}{{"a database", false}, {"a database and the head of its log", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			m := newMember(t)
+			m.brokeOff(c.head)
+			m.remove(filepath.Join(m.cfg.Own, noteFile), m.cfg.Word)
+			before := sums(t, m.claim)
+			m.start()
+			m.await(etcdpage.StateNoData)
+			for _, goes := range []bool{false, true} {
+				m.say(empty(wordB, goes))
+				m.await(etcdpage.StateFailed)
+				time.Sleep(5 * m.times.look)
+				if page := m.page(); page.State != etcdpage.StateFailed || page.Failed == "" || page.Word != wordB {
+					t.Errorf("the page says %+v, want why the word does not hold", page)
+				}
+			}
+			m.unchanged(before)
+			if len(m.launches()) != 1 {
+				t.Errorf("etcd started as %v, want the first start alone", m.launches())
+			}
+		})
 	}
 }
 
-func TestADatabaseWithoutItsLogIsKeptWhereAClusterHasLived(t *testing.T) {
+func TestAWordThatDoesNotHoldEndsNoEtcdAndStartsNone(t *testing.T) {
 	t.Parallel()
 	m := newMember(t)
 	m.born()
-	m.stop()
-	m.remove(filepath.Join(m.claim, "etcd", "member", "wal"))
-	before := sums(t, m.claim)
+	m.put()
 	m.say(empty(wordB, true))
+	eventually(t, "the page names what failed", func() bool { return m.page().Failed != "" })
+	time.Sleep(5 * m.times.look)
+	if page := m.page(); page.State != etcdpage.StateRuns || page.Word != wordB || page.Failed == "" || len(m.launches()) != 1 {
+		t.Errorf("the page says %+v after %v, want the etcd that runs to go on, and the word as failed", page, m.launches())
+	}
+	m.says(readyPath, http.StatusOK)
+	m.stop()
+
+	before := sums(t, m.claim)
 	m.start()
-	if page := m.await(etcdpage.StateFailed); page.Failed == "" || page.Word != wordB {
-		t.Errorf("the page says %+v, want why the word does not hold", page)
+	m.await(etcdpage.StateFailed)
+	time.Sleep(5 * m.times.look)
+	if page := m.page(); page.State != etcdpage.StateFailed || page.Word != wordB || len(m.launches()) != 1 {
+		t.Errorf("the page says %+v after %v, want no etcd under the word", page, m.launches())
 	}
 	m.unchanged(before)
-	if len(m.launches()) != 1 {
-		t.Errorf("etcd started as %v, want the first start alone", m.launches())
+
+	m.say("")
+	m.awaitReady()
+	if page := m.page(); page.State != etcdpage.StateRuns || page.Failed != "" || page.Cluster == nil || *page.Cluster != m.cluster(wordA) {
+		t.Errorf("the page says %+v, want etcd on the data of %s", page, m.cluster(wordA))
+	}
+	if got, err := m.dial().Get(t.Context(), "/held"); err != nil || len(got.Kvs) != 1 {
+		t.Errorf("etcd has %v, %v, want the key that was written before", got, err)
 	}
 }
 

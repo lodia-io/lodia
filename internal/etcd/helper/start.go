@@ -106,16 +106,13 @@ func (h *Helper) look() *launch {
 	case !holds:
 		page.State, page.Waits = etcdpage.StateNoData, "a word"
 	case v.remains && v.lived:
-		page.State, page.Failed = etcdpage.StateFailed, h.member()+" is of a cluster that has lived here, and the log that it needs is gone"
+		page.State, page.Failed = etcdpage.StateFailed, h.member()+" is of a cluster that has lived here, and the entries of its log are gone"
 		page.Waits = person
-	case v.begun != nil && !h.made(v.begun):
-		page.State, page.Failed = etcdpage.StateFailed, fmt.Sprintf("%s is what another word's start of the cluster %s left", h.member(), v.begun)
-		page.Waits = "that word, or " + person
 	case !h.seen.word.Go:
 		page.State, page.Waits = etcdpage.StateTried, "go"
 		page.Tried = &etcdpage.Trial{Cluster: h.seen.word.Cluster(h.cfg.ControlPlane, h.peer)}
 	default:
-		// A start of this word that broke off before its first entry leaves a database, and with it perhaps the head of a log.
+		// A start that broke off before its first entry leaves a database, and with it perhaps the head of a log.
 		// On that head etcd would wait for ever for a leader
 		// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/bootstrap.go#L494-L502).
 		if err := os.RemoveAll(h.member()); err != nil {
@@ -141,8 +138,6 @@ type volume struct {
 	// cluster is that of the data, and remains says that etcd has left something that is none.
 	cluster *etcdpage.ID
 	remains bool
-	// begun is the cluster of a log that has no more than its head.
-	begun *etcdpage.ID
 }
 
 func (h *Helper) member() string { return filepath.Join(h.data, "member") }
@@ -184,15 +179,12 @@ func (h *Helper) volume() (v volume, page etcdpage.Page) {
 			}
 		}
 	}
-	cluster, data, err := readLog(filepath.Join(h.member(), "wal"))
-	if err != nil {
+	if v.cluster, err = clusterOf(filepath.Join(h.member(), "wal")); err != nil {
 		return unreadable(err)
 	}
-	if data {
-		v.cluster = cluster
+	if v.cluster != nil {
 		return v, etcdpage.Page{}
 	}
-	v.begun = cluster
 	if _, err := os.Lstat(h.member()); err == nil {
 		v.remains = true
 	} else if !errors.Is(err, fs.ErrNotExist) {

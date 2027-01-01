@@ -316,6 +316,25 @@ func (m *member) born() {
 	m.awaitReady()
 }
 
+func (m *member) put() {
+	m.t.Helper()
+	if _, err := m.dial().Put(m.t.Context(), "/held", "1"); err != nil {
+		m.t.Fatal(err)
+	}
+}
+
+func (m *member) brokeOff(head bool) {
+	m.t.Helper()
+	m.born()
+	m.put()
+	m.stop()
+	log := filepath.Join(m.claim, "etcd", "member", "wal")
+	m.remove(log)
+	if head {
+		makeLog(m.t, log)
+	}
+}
+
 func (m *member) noted(dir string, want ...string) {
 	m.t.Helper()
 	n, err := readNote(dir)

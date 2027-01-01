@@ -21,13 +21,13 @@ import (
 	"go.lodia.io/lodia/internal/etcdpage"
 )
 
-// readLog returns the cluster that etcd's log in dir names, nil where there is no log, and whether the log holds data of it.
+// clusterOf is the cluster whose data etcd's log in dir holds, and nil where it holds none.
 //
-// @todo: after a write that failed, memory can still hold a log that the disk does not, until etcd-io/etcd#23144 is mended.
-func readLog(dir string) (cluster *etcdpage.ID, data bool, err error) {
+// @todo: after a write that failed, memory can still hold a log that the disk does not, until etcd-io/etcd#23144 is mended (todo.md).
+func clusterOf(dir string) (*etcdpage.ID, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, false, err
+		return nil, err
 	}
 	var files []string
 	for _, e := range entries {
@@ -38,56 +38,59 @@ func readLog(dir string) (cluster *etcdpage.ID, data bool, err error) {
 	for i, file := range files {
 		// etcd begins a new file with a head alone, so the last one can lack what an earlier one has
 		// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/storage/wal/wal.go#L770-L805).
-		cluster, data, err = readFile(file, i == len(files)-1)
+		cluster, err := clusterIn(file, i == len(files)-1)
 		if err != nil {
-			return nil, false, fmt.Errorf("%s: %w", file, err)
+			return nil, fmt.Errorf("%s: %w", file, err)
 		}
-		if data {
-			break
+		if cluster != nil {
+			return cluster, nil
 		}
 	}
-	return cluster, data, nil
+	return nil, nil
 }
 
-func readFile(file string, last bool) (cluster *etcdpage.ID, data bool, err error) {
+func clusterIn(file string, last bool) (*etcdpage.ID, error) {
 	f, err := os.Open(file)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	defer func() { _ = f.Close() }()
+	var cluster *etcdpage.ID
 	log, record := wal.NewDecoder(fileutil.NewFileReader(f)), &walpb.Record{}
 	for {
 		err := log.Decode(record)
 		// A crash can leave the last record half written, which etcd cuts off.
-		torn := last && errors.Is(err, io.ErrUnexpectedEOF)
-		switch {
-		case (errors.Is(err, io.EOF) || torn) && cluster == nil:
-			return nil, false, errors.New("it has no head")
-		case errors.Is(err, io.EOF) || torn:
-			return cluster, false, nil
-		case err != nil:
-			return nil, false, err
+		ends := errors.Is(err, io.EOF) || last && errors.Is(err, io.ErrUnexpectedEOF)
+		if err != nil && !ends {
+			return nil, err
 		}
-		switch record.GetType() {
+		kind := record.GetType()
+		if cluster == nil && (ends || kind != wal.CrcType && kind != wal.MetadataType) {
+			return nil, errors.New("it has no head")
+		}
+		if ends {
+			return nil, nil
+		}
+		switch kind {
 		case wal.CrcType:
 			log.UpdateCRC(record.GetCrc())
 		case wal.MetadataType:
 			var head etcdserverpb.Metadata
 			if err := proto.Unmarshal(record.GetData(), &head); err != nil {
-				return nil, false, err
+				return nil, err
 			}
 			cluster = new(etcdpage.ID(head.GetClusterID()))
 		case wal.SnapshotType:
 			// The head has one of index 0, and a database that a leader sent has one of its own.
 			var database walpb.Snapshot
 			if err := proto.Unmarshal(record.GetData(), &database); err != nil {
-				return nil, false, err
+				return nil, err
 			}
 			if database.GetIndex() > 0 {
-				return cluster, true, nil
+				return cluster, nil
 			}
 		case wal.EntryType:
-			return cluster, true, nil
+			return cluster, nil
 		}
 	}
 }

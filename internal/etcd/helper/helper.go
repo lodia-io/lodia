@@ -195,8 +195,8 @@ func (h *Helper) Run(told context.Context) (etcdpage.Page, int) {
 }
 
 func (h *Helper) run(told context.Context, broken <-chan error, l *launch) (etcdpage.Page, int) {
-	// @todo: every listener of etcd is a Multipath TCP one until etcd-io/etcd#22683 is settled.
-	// @todo: etcd stands still when nobody takes its output, until etcd-io/etcd#22326 is mended.
+	// @todo: every listener of etcd is a Multipath TCP one until etcd-io/etcd#22683 is settled (todo.md).
+	// @todo: etcd stands still when nobody takes its output, until etcd-io/etcd#22326 is mended (todo.md).
 	etcd := exec.CommandContext(context.WithoutCancel(told), h.cfg.Etcd[0], slices.Concat(h.cfg.Etcd[1:], l.flags)...) //nolint:gosec // G204: etcd's command line is the helper's own
 	etcd.Stdout, etcd.Stderr = h.stdout, h.stderr
 	h.log.InfoContext(told, "etcd starts", "flags", l.flags)
@@ -241,9 +241,7 @@ func (h *Helper) follow(l *launch) {
 	_ = h.readWord()
 	if l.cluster == nil {
 		// An error is the end of a log that etcd writes at this moment, and the next look goes further.
-		if cluster, data, _ := readLog(filepath.Join(h.member(), "wal")); data {
-			l.cluster = cluster
-		}
+		l.cluster, _ = clusterOf(filepath.Join(h.member(), "wal"))
 	}
 	page := etcdpage.Page{State: etcdpage.StateRuns, Word: h.last, Cluster: l.cluster}
 	if l.cluster == nil {
@@ -286,7 +284,7 @@ func (h *Helper) stop(etcd *exec.Cmd, ended <-chan struct{}, gently bool) string
 		case <-time.After(h.times.serve):
 		}
 	}
-	// @todo: etcd waits here up to 7 s for its clients' watches, which end only with it, until it ends them itself
+	// @todo: etcd waits here up to 7 s for its clients' watches, which end only with it, until it ends them itself (todo.md)
 	// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/embed/etcd.go#L437-L448).
 	_ = etcd.Process.Signal(syscall.SIGTERM)
 	select {
