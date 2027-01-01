@@ -69,7 +69,7 @@ Lodia calls them from the management cluster: try from outside.
 curl -k https://<the endpoint>/readyz
 ```
 
-If only one way fails, an Envoy may hold 1,024 connections, and this number grows:
+If only one fails, an Envoy may hold 1,024 connections, and this number grows:
 
 ```sh
 kubectl -n envoy-gateway-system port-forward <Envoy's pod> 19001 > port-forward.log &
@@ -77,7 +77,7 @@ curl -s --retry 5 --retry-connrefused localhost:19001/stats/prometheus | grep 'u
 ```
 
 Stop [the flood](../install/endpoints.md#gateway) or [allow more](https://gateway.envoyproxy.io/docs/tasks/traffic/circuit-breaker/).
-If it goes on afterwards, restart the Envoy, which cuts off every cluster once.
+If neither helps within ten minutes, restart the Envoy, which cuts off every cluster once.
 
 If the log of `tunnel` says `sessions at their cap`, raise [its memory limit](../reference/configuration.md#memory-and-cpu).
 
