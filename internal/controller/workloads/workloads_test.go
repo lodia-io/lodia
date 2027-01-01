@@ -1828,7 +1828,7 @@ func stopCertificates(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	})
 }
 
-func replaceCA(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string) []byte {
+func replaceCA(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string) {
 	t.Helper()
 	ca, err := certs.NewCA(name+"-ca@"+cp.Name, time.Now(), 10*365*24*time.Hour)
 	if err != nil {
@@ -1847,7 +1847,6 @@ func replaceCA(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string) []byte
 	if err := k8s.Update(t.Context(), stored); err != nil {
 		t.Fatal(err)
 	}
-	return cert
 }
 
 func setIngress(t *testing.T, cp *lodiav1alpha1.ControlPlane, ingress corev1.LoadBalancerIngress) {

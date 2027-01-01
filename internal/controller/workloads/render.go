@@ -109,13 +109,10 @@ func messagePolicy(container string) corev1.TerminationMessagePolicy {
 // (docs/decisions/trust-ends-with-a-restart.md).
 // It reads them only when it starts, but for its certificate, the CAs of its clients and the ServiceAccount keys, whose old connections end with it, and reloads the others.
 // The certificate restarts it where a cluster CA without a link signs it: a connection that stands would hide from its client that the next one is refused.
-func restartsFor(images versions.Images, gateway bool) map[string][]lodiav1alpha1.Secret {
+func restartsFor(images versions.Images) map[string][]lodiav1alpha1.Secret {
 	out := map[string][]lodiav1alpha1.Secret{
 		apiServer:         {lodiav1alpha1.ClientCASecret, lodiav1alpha1.FrontProxyCASecret, lodiav1alpha1.EtcdCASecret, lodiav1alpha1.APIServerServingSecret, lodiav1alpha1.ServiceAccountKeysSecret},
 		controllerManager: {lodiav1alpha1.CABundleSecret},
-	}
-	if gateway {
-		out[apiServer] = append(out[apiServer], lodiav1alpha1.TunnelCASecret)
 	}
 	// @todo: goes once every konnectivity-server that a tenant can run reloads its certificate (todo.md).
 	if !images.KonnectivityReloads() {
@@ -621,7 +618,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 	}
 	if gateway := cp.Spec.Endpoint.Gateway; gateway != (lodiav1alpha1.GatewayEndpoint{}) {
 		sidecars = append(sidecars, r.tunnel(gateway))
-		secrets["tunnel-serving"], secrets["tunnel-ca"] = lodiav1alpha1.TunnelServingSecret, lodiav1alpha1.TunnelCASecret
+		secrets["tunnel-serving"] = lodiav1alpha1.TunnelServingSecret
 	}
 	sidecars = append(sidecars, r.gate())
 	volumes := append(secretVolumes(cp.Name, secrets),
@@ -697,7 +694,6 @@ func (r rendering) tunnel(gateway lodiav1alpha1.GatewayEndpoint) corev1.Containe
 			"--listen=:" + strconv.Itoa(tunnelPort),
 			"--hostname=" + string(gateway.Hostnames.Tunnel),
 			"--cert-dir=/etc/lodia/tunnel-serving",
-			"--client-ca=/etc/lodia/tunnel-ca",
 			"--upstream=127.0.0.1:" + strconv.Itoa(kubernetesPort),
 			"--health-probe-bind-address=:" + strconv.Itoa(tunnelHealthPort),
 		},
@@ -706,7 +702,7 @@ func (r rendering) tunnel(gateway lodiav1alpha1.GatewayEndpoint) corev1.Containe
 		LivenessProbe:            &corev1.Probe{ProbeHandler: *health.DeepCopy(), PeriodSeconds: 10},
 		TerminationMessagePolicy: messagePolicy("tunnel"),
 		Resources:                r.resources("tunnel", nil),
-		VolumeMounts:             mounts("tunnel-serving", "tunnel-ca"),
+		VolumeMounts:             mounts("tunnel-serving"),
 	}
 }
 

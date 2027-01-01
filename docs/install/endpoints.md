@@ -61,6 +61,9 @@ Allow nobody but Lodia to create `TLSRoute`s in the namespaces that the listener
 A name belongs to the cluster that took it first.
 If tenants could pick each other's names, [bind the names to namespaces](../operate/namespaces.md#names-behind-a-shared-gateway).
 
+Whoever reaches the Gateway can hold so many connections to one of these names that nodes, people or pods get no new one.
+Stop that before the Gateway: with [`loadBalancerSourceRanges`](#load-balancer) of its Service, which [Envoy Gateway](https://gateway.envoyproxy.io/docs/api/extension_types/#kubernetesservicespec) takes from an `EnvoyProxy`, or with your provider's protection from floods.
+
 ## Load balancer
 
 ```yaml

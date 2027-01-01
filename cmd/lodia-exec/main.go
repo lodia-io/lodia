@@ -124,17 +124,16 @@ func serve(ctx context.Context, args []string, stderr io.Writer, log *slog.Logge
 	listen := flags.String("listen", "", "Address the outer TLS sessions arrive on. Required.")
 	hostname := flags.String("hostname", "", "The tunnel's host; any other server name is refused. Required.")
 	certDir := flags.String("cert-dir", "", "Directory of the mounted serving pair: tls.crt and tls.key. Required.")
-	clientCA := flags.String("client-ca", "", "Directory of the mounted CA of the tunnel's clients: ca.crt. Required.")
 	upstream := flags.String("upstream", "", "Address of the API server each session is spliced to. Required.")
 	healthAddr := flags.String("health-probe-bind-address", "", "Address of /healthz, which answers while the accept loop runs. Required.")
 	if code, done := parse(flags, args); done {
 		return code
 	}
-	if *listen == "" || *hostname == "" || *certDir == "" || *clientCA == "" || *upstream == "" || *healthAddr == "" {
-		log.ErrorContext(ctx, "--listen, --hostname, --cert-dir, --client-ca, --upstream and --health-probe-bind-address are required")
+	if *listen == "" || *hostname == "" || *certDir == "" || *upstream == "" || *healthAddr == "" {
+		log.ErrorContext(ctx, "--listen, --hostname, --cert-dir, --upstream and --health-probe-bind-address are required")
 		return exitUsage
 	}
-	return finish(log, tunnel.NewServer(*listen, *hostname, *certDir, *clientCA, *upstream, *healthAddr, log).Run(ctx))
+	return finish(log, tunnel.NewServer(*listen, *hostname, *certDir, *upstream, *healthAddr, log).Run(ctx))
 }
 
 func addr(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger) int {

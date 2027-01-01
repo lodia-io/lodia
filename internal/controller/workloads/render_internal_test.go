@@ -443,24 +443,6 @@ func TestAServiceAccountKeyThatLeavesRestartsTheAPIServerAlone(t *testing.T) {
 	}
 }
 
-func TestTheTunnelsBundleRestartsTheAPIServerBehindAGatewayAlone(t *testing.T) {
-	issued := time.Date(2026, 12, 29, 11, 0, 0, 0, time.UTC)
-	for _, gateway := range []bool{false, true} {
-		times := map[lodiav1alpha1.Secret]time.Time{
-			lodiav1alpha1.ClientCASecret: issued, lodiav1alpha1.FrontProxyCASecret: issued, lodiav1alpha1.EtcdCASecret: issued, lodiav1alpha1.CABundleSecret: issued,
-			lodiav1alpha1.KonnectivityServerSecret: issued, lodiav1alpha1.APIServerServingSecret: issued, lodiav1alpha1.ServiceAccountKeysSecret: issued,
-		}
-		in := &inputs{gateway: gateway, certificates: &pki.Answer{RestartTimes: times}}
-		if rendered := in.issued(); rendered == gateway {
-			t.Errorf("without the tunnel's bundle a tenant with a Gateway %t is rendered: %t", gateway, rendered)
-		}
-		times[lodiav1alpha1.TunnelCASecret] = issued.Add(time.Hour)
-		if restarts := in.restartTimes()[apiServer].After(issued); restarts != gateway {
-			t.Errorf("a new time of the tunnel's bundle restarts the API server of a tenant with a Gateway %t: %t", gateway, restarts)
-		}
-	}
-}
-
 func TestTheSchedulerReadsItsFileAndItsKubeconfigWhereItsPodsMountThemAndTakesNoKubeconfigFlag(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"}}
 	written, _, err := configMaps(cp)

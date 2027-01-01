@@ -4,7 +4,6 @@
 package workloads_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -62,21 +61,11 @@ func TestAGatewayControlPlaneRunsBehindItsListener(t *testing.T) {
 
 	before := generationsOf(t, cp)
 	buildertest.DeleteSecret(t, k8s, cp, lodiav1alpha1.TunnelServingSecret.Name(cp.Name))
-	trusted := replaceCA(t, cp, "tunnel")
 	reconcileNow(t, cp)
 	secretOf(t, cp, lodiav1alpha1.TunnelServingSecret)
-	bundle := secretOf(t, cp, lodiav1alpha1.TunnelCASecret)
-	if got := bundle.Data[lodiav1alpha1.CACertKey]; !bytes.Contains(got, trusted) || len(got) == len(trusted) {
-		t.Errorf("the tunnel's CA bundle is\n%s\nafter its CA was replaced, want the one before and\n%s", got, trusted)
-	}
 	if after := generationsOf(t, cp); !maps.Equal(after, before) {
-		t.Errorf("a new tunnel CA and a renewal of the tunnel's Secrets, which the sidecar reloads, rolled %v to %v", before, after)
+		t.Errorf("a renewal of the tunnel's certificate, which the sidecar reloads, rolled %v to %v", before, after)
 	}
-	bundle.Annotations[lodiav1alpha1.RestartTimeAnnotation] = firstReduction
-	if err := k8s.Update(t.Context(), bundle); err != nil {
-		t.Fatal(err)
-	}
-	eventuallyReduces(t, cp, firstReduction)
 
 	gw := &gatewayv1.Gateway{}
 	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: "shared"}, gw); err != nil {

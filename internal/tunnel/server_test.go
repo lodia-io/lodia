@@ -24,13 +24,13 @@ import (
 )
 
 func TestServerBoundsAreTheDesigns(t *testing.T) {
-	s := NewServer(":6444", tunnelHost, "c", "a", "127.0.0.1:6443", ":8135", nil)
-	if s.MaxPending != 256 || s.HandshakeTimeout != 10*time.Second || s.MaxSessions != 10_000 || s.DialTimeout != 2*time.Second || s.HealthTimeout != 5*time.Second {
-		t.Fatalf("pending %d, handshake %s, sessions %d, dial %s, health %s", s.MaxPending, s.HandshakeTimeout, s.MaxSessions, s.DialTimeout, s.HealthTimeout)
+	s := NewServer(":6444", tunnelHost, "c", "127.0.0.1:6443", ":8135", nil)
+	if s.HandshakeTimeout != 10*time.Second || s.MaxSessions != 10_000 || s.DialTimeout != 2*time.Second || s.HealthTimeout != 5*time.Second {
+		t.Fatalf("handshake %s, sessions %d, dial %s, health %s", s.HandshakeTimeout, s.MaxSessions, s.DialTimeout, s.HealthTimeout)
 	}
 }
 
-func TestServeSplicesAnAuthenticatedSession(t *testing.T) {
+func TestServeSplicesASessionOfAClientWithoutACertificate(t *testing.T) {
 	f := startServer(t, nil)
 	c, err := dialTLS(t, f.Listen, f.config())
 	if err != nil {
@@ -46,17 +46,12 @@ func TestServeSplicesAnAuthenticatedSession(t *testing.T) {
 
 func TestServeRefuses(t *testing.T) {
 	f := startServer(t, nil)
-	otherCA := newCA(t, "other")
 
 	for _, tc := range []struct {
 		name string
 		tune func(*tls.Config)
 		want string
 	}{
-		{"no client certificate", func(c *tls.Config) { c.Certificates = nil }, "certificate required"},
-		{"a client certificate from another CA", presenting(tlsPair(t, client(t, otherCA))), "unknown certificate authority"},
-		{"an expired client certificate", presenting(tlsPair(t, expired(t, f.tunnelCA, clientProfile))), "expired certificate"},
-		{"a client certificate without clientAuth", presenting(tlsPair(t, serving(t, f.tunnelCA))), "bad certificate"},
 		{"an empty server name", func(c *tls.Config) { c.ServerName, c.InsecureSkipVerify = "", true }, "internal error"},
 		{"another server name", func(c *tls.Config) { c.ServerName, c.InsecureSkipVerify = "other.lodia.test", true }, "internal error"},
 		{"TLS 1.2", func(c *tls.Config) { c.MinVersion, c.MaxVersion = tls.VersionTLS12, tls.VersionTLS12 }, "protocol version"},
@@ -82,14 +77,7 @@ func TestServeRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := roundTrip(c); err != nil {
-		t.Fatalf("the certificate those were refused against: %v", err)
-	}
-}
-
-func presenting(pair tls.Certificate) func(*tls.Config) {
-	return func(c *tls.Config) {
-		c.Certificates = nil
-		c.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &pair, nil }
+		t.Fatalf("the server those were refused by: %v", err)
 	}
 }
 
@@ -155,57 +143,6 @@ func TestAResumedSessionCannotChangeItsServerName(t *testing.T) {
 	}
 }
 
-func TestATicketOfAnotherReplicaIsIgnored(t *testing.T) {
-	cluster, tunnelCA := newCA(t, "cluster"), newCA(t, "tunnel")
-	replica := func() *serverFixture {
-		f := newServerFixture(t, nil, cluster, tunnelCA)
-		writeVolume(t, f.certDir, pairFiles(t, serving(t, cluster)))
-		writeVolume(t, f.caDir, caFiles(t, tunnelCA))
-		f.start(t)
-		f.waitHealthy(t)
-		return f
-	}
-	a, b := replica(), replica()
-
-	sessions := &anyKeySessions{}
-	cfg := a.config()
-	cfg.ClientSessionCache = sessions
-	c, err := dialTLS(t, a.Listen, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := roundTrip(c); err != nil {
-		t.Fatal(err)
-	}
-
-	bare := b.config()
-	bare.Certificates = nil
-	bare.ClientSessionCache = sessions
-	got, err := dialTLS(t, b.Listen, bare)
-	if err == nil {
-		err = roundTrip(got)
-	}
-	if err == nil || !strings.Contains(err.Error(), "certificate required") {
-		t.Fatalf("got %v, want another replica's ticket to leave a certificate required", err)
-	}
-	if n := b.upstream.accepted.Load(); n != 0 {
-		t.Fatalf("the upstream was dialled %d times", n)
-	}
-
-	withCertificate := b.config()
-	withCertificate.ClientSessionCache = sessions
-	full, err := dialTLS(t, b.Listen, withCertificate)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if full.ConnectionState().DidResume {
-		t.Fatal("a session resumed on another replica's ticket")
-	}
-	if err := roundTrip(full); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestAStalledHandshakeClosesAtItsDeadlineAndNeverDialsTheUpstream(t *testing.T) {
 	const deadline = 200 * time.Millisecond
 	f := startServer(t, func(s *Server) { s.HandshakeTimeout = deadline })
@@ -240,55 +177,8 @@ func TestAStalledHandshakeClosesAtItsDeadlineAndNeverDialsTheUpstream(t *testing
 	}
 }
 
-func TestAFloodEvictsTheOldestWhileARealHandshakeCompletes(t *testing.T) {
-	f := startServer(t, nil)
-	oldest := dialTCP(t, f.Listen)
-
-	stop := make(chan struct{})
-	full := make(chan struct{})
-	var flood sync.WaitGroup
-	flood.Go(func() {
-		for opened := 1; ; opened++ {
-			select {
-			case <-stop:
-				return
-			case <-time.After(time.Millisecond):
-			}
-			c, err := net.DialTimeout("tcp", f.Listen, waitFor)
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			t.Cleanup(func() { _ = c.Close() })
-			if opened == f.MaxPending+1 {
-				close(full)
-			}
-		}
-	})
-	defer flood.Wait()
-	defer close(stop)
-
-	select {
-	case <-full:
-	case <-time.After(waitFor):
-		t.Fatal("the flood did not reach the bound")
-	}
-	requireClosed(t, oldest)
-
-	c, err := dialTLS(t, f.Listen, f.config())
-	if err != nil {
-		t.Fatalf("a real handshake during the flood: %v", err)
-	}
-	if err := roundTrip(c); err != nil {
-		t.Fatalf("a real session during the flood: %v", err)
-	}
-	if n := f.upstream.accepted.Load(); n != 1 {
-		t.Fatalf("the upstream was dialled %d times, want only for the real session", n)
-	}
-}
-
-func TestEvictionTakesTheOldestPendingAndNeverASession(t *testing.T) {
-	f := startServer(t, func(s *Server) { s.MaxPending = 2 })
+func TestTheSessionCapCountsFromTheAcceptOn(t *testing.T) {
+	f := startServer(t, func(s *Server) { s.MaxSessions = 2 })
 	session, err := dialTLS(t, f.Listen, f.config())
 	if err != nil {
 		t.Fatal(err)
@@ -296,52 +186,22 @@ func TestEvictionTakesTheOldestPendingAndNeverASession(t *testing.T) {
 	if err := roundTrip(session); err != nil {
 		t.Fatal(err)
 	}
+	stalled := dialTCP(t, f.Listen)
+	requireOpen(t, stalled)
 
-	stalled := make([]*net.TCPConn, 5)
-	for i := range stalled {
-		stalled[i] = dialTCP(t, f.Listen)
-	}
-	for _, c := range stalled[:3] {
-		requireClosed(t, c)
-	}
-	for _, c := range stalled[3:] {
-		requireOpen(t, c)
-	}
+	requireClosed(t, dialTCP(t, f.Listen))
 	if err := roundTrip(session); err != nil {
-		t.Fatalf("the session after the evictions: %v", err)
+		t.Fatalf("the session after the refusal: %v", err)
 	}
-}
-
-func TestTheSessionCapCountsOnlyFinishedHandshakes(t *testing.T) {
-	f := startServer(t, func(s *Server) { s.MaxSessions = 1 })
-	for range 3 {
-		dialTCP(t, f.Listen)
+	requireOpen(t, stalled)
+	if f.logs.count("sessions at their cap") != 1 {
+		t.Fatal("the refusal is not in the log")
 	}
 
-	first, err := dialTLS(t, f.Listen, f.config())
-	if err != nil {
+	if err := stalled.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := roundTrip(first); err != nil {
-		t.Fatalf("the first session, beside stalled handshakes: %v", err)
-	}
-
-	over, err := dialTLS(t, f.Listen, f.config())
-	if err != nil {
-		t.Fatal(err)
-	}
-	requireClosed(t, over)
-	if n := f.upstream.accepted.Load(); n != 1 {
-		t.Fatalf("the upstream was dialled %d times, want only for the first", n)
-	}
-	if err := roundTrip(first); err != nil {
-		t.Fatalf("the first session after the refusal: %v", err)
-	}
-
-	if err := first.Close(); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, "the slot to free", func() bool { return f.sessions.Load() == 0 })
+	eventually(t, "the slot to free", func() bool { return f.sessions.Load() == 1 })
 	next, err := dialTLS(t, f.Listen, f.config())
 	if err != nil {
 		t.Fatal(err)
@@ -406,78 +266,25 @@ func serialServed(t *testing.T, f *serverFixture) string {
 	return c.ConnectionState().PeerCertificates[0].SerialNumber.String()
 }
 
-func TestServeUsesANewClientCAForTheNextHandshake(t *testing.T) {
-	f := startServer(t, nil)
-	sessions := tls.NewLRUClientSessionCache(0)
-	cfg := f.config()
-	cfg.ClientSessionCache = sessions
-	old, err := dialTLS(t, f.Listen, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := roundTrip(old); err != nil {
-		t.Fatal(err)
-	}
-	resumed, err := dialTLS(t, f.Listen, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !resumed.ConnectionState().DidResume {
-		t.Fatal("no session to resume, so this test proves nothing")
-	}
-
-	rotated := newCA(t, "tunnel rotated")
-	writeVolume(t, f.caDir, caFiles(t, rotated))
-	eventually(t, "the old client's refusal, through a cached session too", func() bool {
-		c, err := dialTLS(t, f.Listen, cfg)
-		if err == nil {
-			err = roundTrip(c)
-		}
-		return err != nil
-	})
-
-	next := f.config()
-	next.Certificates = []tls.Certificate{tlsPair(t, client(t, rotated))}
-	c, err := dialTLS(t, f.Listen, next)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := roundTrip(c); err != nil {
-		t.Fatalf("a client of the new CA: %v", err)
-	}
-	if err := roundTrip(old); err != nil {
-		t.Fatalf("the old session after the reload: %v", err)
-	}
-}
-
 func TestServeDoesNotListenUntilItHasLoaded(t *testing.T) {
-	cluster, tunnelCA := newCA(t, "cluster"), newCA(t, "tunnel")
-	goodPair, goodCA := pairFiles(t, serving(t, cluster)), caFiles(t, tunnelCA)
+	cluster := newCA(t, "cluster")
+	good := pairFiles(t, serving(t, cluster))
 
 	for name, setUp := range map[string]func(t *testing.T, f *serverFixture){
 		"an empty directory": func(*testing.T, *serverFixture) {},
 		"a bad pair": func(t *testing.T, f *serverFixture) {
 			t.Helper()
 			writeVolume(t, f.certDir, map[string][]byte{tlsCertFile: []byte("garbage"), tlsKeyFile: []byte("garbage")})
-			writeVolume(t, f.caDir, goodCA)
 		},
-		"a bad CA": func(t *testing.T, f *serverFixture) {
-			t.Helper()
-			writeVolume(t, f.certDir, goodPair)
-			writeVolume(t, f.caDir, map[string][]byte{caCertFile: []byte("garbage")})
-		},
-		"directories that do not exist yet": func(t *testing.T, f *serverFixture) {
+		"a directory that does not exist yet": func(t *testing.T, f *serverFixture) {
 			t.Helper()
 			if err := os.RemoveAll(f.certDir); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.RemoveAll(f.caDir); err != nil {
 				t.Fatal(err)
 			}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newServerFixture(t, func(s *Server) { s.ReloadRetry = 20 * time.Millisecond }, cluster, tunnelCA)
+			f := newServerFixture(t, func(s *Server) { s.ReloadRetry = 20 * time.Millisecond }, cluster)
 			setUp(t, f)
 			f.start(t)
 
@@ -492,12 +299,10 @@ func TestServeDoesNotListenUntilItHasLoaded(t *testing.T) {
 				t.Fatal("/healthz answers with no accept loop")
 			}
 
-			for dir, files := range map[string]map[string][]byte{f.certDir: goodPair, f.caDir: goodCA} {
-				if err := os.MkdirAll(dir, 0o700); err != nil {
-					t.Fatal(err)
-				}
-				writeVolume(t, dir, files)
+			if err := os.MkdirAll(f.certDir, 0o700); err != nil {
+				t.Fatal(err)
 			}
+			writeVolume(t, f.certDir, good)
 			f.waitHealthy(t)
 			c, err := dialTLS(t, f.Listen, f.config())
 			if err != nil {
@@ -511,15 +316,12 @@ func TestServeDoesNotListenUntilItHasLoaded(t *testing.T) {
 }
 
 func TestServeReadsAPlainDirectoryToo(t *testing.T) {
-	cluster, tunnelCA := newCA(t, "cluster"), newCA(t, "tunnel")
-	f := newServerFixture(t, nil, cluster, tunnelCA)
+	cluster := newCA(t, "cluster")
+	f := newServerFixture(t, nil, cluster)
 	for name, data := range pairFiles(t, serving(t, cluster)) {
 		if err := os.WriteFile(filepath.Join(f.certDir, name), data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := os.WriteFile(filepath.Join(f.caDir, caCertFile), caFiles(t, tunnelCA)[caCertFile], 0o600); err != nil {
-		t.Fatal(err)
 	}
 	f.start(t)
 	f.waitHealthy(t)
@@ -592,9 +394,9 @@ func TestHealthClosesAClientThatDoesNotRead(t *testing.T) {
 }
 
 func TestServeStopsBeforeItHasLoaded(t *testing.T) {
-	f := newServerFixture(t, nil, newCA(t, "cluster"), newCA(t, "tunnel"))
+	f := newServerFixture(t, nil, newCA(t, "cluster"))
 	f.start(t)
-	eventually(t, "the first failed load", func() bool { return f.logs.count("not loaded") >= 2 })
+	eventually(t, "the first failed load", func() bool { return f.logs.count("not loaded") >= 1 })
 	if err := f.stop(); err != nil {
 		t.Fatal(err)
 	}
@@ -611,10 +413,9 @@ func TestServeFailsWhenItCannotBind(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = ln.Close() }()
-			cluster, tunnelCA := newCA(t, "cluster"), newCA(t, "tunnel")
-			f := newServerFixture(t, func(s *Server) { tune(s, ln.Addr().String()) }, cluster, tunnelCA)
+			cluster := newCA(t, "cluster")
+			f := newServerFixture(t, func(s *Server) { tune(s, ln.Addr().String()) }, cluster)
 			writeVolume(t, f.certDir, pairFiles(t, serving(t, cluster)))
-			writeVolume(t, f.caDir, caFiles(t, tunnelCA))
 			ctx, cancel := context.WithTimeout(context.Background(), waitFor)
 			defer cancel()
 			var opErr *net.OpError
@@ -660,40 +461,36 @@ func echo(c *net.TCPConn) {
 
 type serverFixture struct {
 	*Server
-	certDir, caDir string
-	cluster        *certs.Certificate
-	tunnelCA       *certs.Certificate
-	clientPair     tls.Certificate
-	upstream       *plainUpstream
-	logs           *logBuffer
-	process        *runner
-	pickedListen   string
-	pickedHealth   string
+	certDir      string
+	cluster      *certs.Certificate
+	upstream     *plainUpstream
+	logs         *logBuffer
+	process      *runner
+	pickedListen string
+	pickedHealth string
 }
 
 func startServer(t *testing.T, tune func(*Server)) *serverFixture {
 	t.Helper()
-	cluster, tunnelCA := newCA(t, "cluster"), newCA(t, "tunnel")
-	f := newServerFixture(t, tune, cluster, tunnelCA)
+	cluster := newCA(t, "cluster")
+	f := newServerFixture(t, tune, cluster)
 	writeVolume(t, f.certDir, pairFiles(t, serving(t, cluster)))
-	writeVolume(t, f.caDir, caFiles(t, tunnelCA))
 	f.start(t)
 	f.waitHealthy(t)
 	return f
 }
 
-func newServerFixture(t *testing.T, tune func(*Server), cluster, tunnelCA *certs.Certificate) *serverFixture {
+func newServerFixture(t *testing.T, tune func(*Server), cluster *certs.Certificate) *serverFixture {
 	t.Helper()
 	log, logs := newLog(t)
 	upstream := startPlainUpstream(t, echo)
 	listen, health := freeAddr(t), freeAddr(t)
-	s := NewServer(listen, tunnelHost, t.TempDir(), t.TempDir(), upstream.addr, health, log)
+	s := NewServer(listen, tunnelHost, t.TempDir(), upstream.addr, health, log)
 	if tune != nil {
 		tune(s)
 	}
 	return &serverFixture{
-		Server: s, certDir: s.CertDir, caDir: s.ClientCADir, cluster: cluster, tunnelCA: tunnelCA,
-		clientPair: tlsPair(t, client(t, tunnelCA)), upstream: upstream, logs: logs,
+		Server: s, certDir: s.CertDir, cluster: cluster, upstream: upstream, logs: logs,
 		pickedListen: listen, pickedHealth: health,
 	}
 }
@@ -759,8 +556,7 @@ func (f *serverFixture) rebind(t *testing.T, err error) bool {
 }
 
 func (f *serverFixture) config() *tls.Config {
-	pair := f.clientPair
-	return &tls.Config{ServerName: tunnelHost, RootCAs: roots(f.cluster), Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13}
+	return &tls.Config{ServerName: tunnelHost, RootCAs: roots(f.cluster), MinVersion: tls.VersionTLS13}
 }
 
 func TestAPanicInAServeSessionEndsOnlyThatSession(t *testing.T) {

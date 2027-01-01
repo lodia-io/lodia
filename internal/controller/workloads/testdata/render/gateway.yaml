@@ -1017,7 +1017,6 @@ spec:
         - --listen=:6444
         - --hostname=tunnel.dev.example.test
         - --cert-dir=/etc/lodia/tunnel-serving
-        - --client-ca=/etc/lodia/tunnel-ca
         - --upstream=127.0.0.1:6443
         - --health-probe-bind-address=:8135
         env:
@@ -1057,9 +1056,6 @@ spec:
         volumeMounts:
         - mountPath: /etc/lodia/tunnel-serving
           name: tunnel-serving
-          readOnly: true
-        - mountPath: /etc/lodia/tunnel-ca
-          name: tunnel-ca
           readOnly: true
       - args:
         - gate
@@ -1137,9 +1133,6 @@ spec:
       - name: serving
         secret:
           secretName: dev-apiserver-serving
-      - name: tunnel-ca
-        secret:
-          secretName: dev-tunnel-ca
       - name: tunnel-serving
         secret:
           secretName: dev-tunnel-serving

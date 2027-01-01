@@ -57,7 +57,7 @@ func (r rendering) rehearsalCopy(version string, generation int64, quota resourc
 
 	signer := pod.InitContainers[slices.IndexFunc(pod.InitContainers, func(c corev1.Container) bool { return c.Name == "lodia-signer" })]
 	pod.InitContainers = []corev1.Container{copySnapshot(cp.Name, etcd), copyRestore(etcd), copyEtcdServer(quota, etcd), signer}
-	dropped := []string{"konnectivity-server", "konnectivity-kubeconfig", "tunnel-serving", "tunnel-ca", "audit-log", waitVolume}
+	dropped := []string{"konnectivity-server", "konnectivity-kubeconfig", "tunnel-serving", "audit-log", waitVolume}
 	pod.Volumes = slices.DeleteFunc(pod.Volumes, func(v corev1.Volume) bool { return slices.Contains(dropped, v.Name) })
 	size := quota.DeepCopy()
 	size.Add(quota)

@@ -64,7 +64,7 @@ func startTunnelTo(t *testing.T, upstream string) *tunnelFixture {
 		t.Fatal(err)
 	}
 	proxy := startProxy(t, net.JoinHostPort(tunnelHost, port),
-		pairFiles(t, client(t, server.tunnelCA)), caFiles(t, server.cluster),
+		pairFiles(t, client(t, server.cluster)), caFiles(t, server.cluster),
 		func(p *Proxy) {
 			p.Resolver = always("127.0.0.1")
 			p.spliceLog = rate.Sometimes{Every: 1}
@@ -771,24 +771,12 @@ func TestProxyStopsBeforeItsWaitWhenItsConnectionsHaveFinished(t *testing.T) {
 	}
 }
 
-func TestAnExpiredClientPairIsRefusedUntilItsRenewalLoads(t *testing.T) {
-	f := startTunnel(t, echo)
-	writeVolume(t, f.proxy.certDir, pairFiles(t, expired(t, f.server.tunnelCA, certs.Profile{
-		CommonName: "tunnel-client", Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-	})))
-	eventually(t, "the loaded pair", func() bool { return f.proxy.logs.count("msg=loaded") >= 3 })
-	eventually(t, "the expired pair's refusal", func() bool { return tripThrough(t, f.proxy.Listen) != nil })
-
-	writeVolume(t, f.proxy.certDir, pairFiles(t, client(t, f.server.tunnelCA)))
-	eventually(t, "the renewed pair", func() bool { return tripThrough(t, f.proxy.Listen) == nil })
-}
-
 func TestAnExpiredServingPairIsRefusedUntilItsRenewalLoads(t *testing.T) {
 	f := startTunnel(t, echo)
 	writeVolume(t, f.server.certDir, pairFiles(t, expired(t, f.server.cluster, certs.Profile{
 		CommonName: tunnelHost, DNSNames: []string{tunnelHost}, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	})))
-	eventually(t, "the loaded pair", func() bool { return f.server.logs.count("msg=loaded") >= 3 })
+	eventually(t, "the loaded pair", func() bool { return f.server.logs.count("msg=loaded") >= 2 })
 	cfg := f.server.config()
 	if _, err := dialTLS(t, f.server.Listen, cfg); err == nil {
 		t.Fatal("a client accepted the expired pair")
@@ -802,24 +790,6 @@ func TestAnExpiredServingPairIsRefusedUntilItsRenewalLoads(t *testing.T) {
 		c, err := dialTLS(t, f.server.Listen, cfg)
 		return err == nil && roundTrip(c) == nil
 	})
-}
-
-func TestATunnelCARotationGetsPastCachedSessions(t *testing.T) {
-	f := startTunnel(t, echo)
-	if err := tripThrough(t, f.proxy.Listen); err != nil {
-		t.Fatal(err)
-	}
-	if err := tripThrough(t, f.proxy.Listen); err != nil {
-		t.Fatal(err)
-	}
-
-	rotated := newCA(t, "tunnel rotated")
-	writeVolume(t, f.server.caDir, caFiles(t, f.server.tunnelCA, rotated))
-	writeVolume(t, f.proxy.certDir, pairFiles(t, client(t, rotated)))
-	eventually(t, "the bundle of both", func() bool { return f.server.logs.count("msg=loaded") >= 3 && f.proxy.logs.count("msg=loaded") >= 3 })
-	writeVolume(t, f.server.caDir, caFiles(t, rotated))
-	eventually(t, "the new CA alone", func() bool { return f.server.logs.count("msg=loaded") >= 4 })
-	eventually(t, "a session of the new client", func() bool { return tripThrough(t, f.proxy.Listen) == nil })
 }
 
 const requestWorkers, requestsEach = 4, 20
