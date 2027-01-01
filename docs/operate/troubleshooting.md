@@ -62,21 +62,22 @@ kubectl -n team-a get events --field-selector type=Warning
 | `konnectivity:` | the address that the agents on the nodes call |
 | `tunnel:` | the name that the proxies on the nodes call, with a Gateway |
 
-If only the public ones fail, check the DNS name, the Gateway or the load balancer, and `loadBalancerSourceRanges`.
+If only the public ones fail, check DNS, the Gateway or load balancer, and `loadBalancerSourceRanges`.
 
-Lodia calls them from the management cluster, so try from outside, too:
+Lodia calls them from the management cluster, so try from outside:
 
 ```sh
 curl -k https://<the endpoint>/readyz
 ```
 
-If only `tunnel:` fails, it may be full:
+If only `tunnel:` fails, an Envoy may hold 1,024 connections, and this number grows:
 
 ```sh
-kubectl -n team-a logs <pod> -c tunnel | grep 'sessions at their cap'
+kubectl -n envoy-gateway-system port-forward <Envoy's pod> 19001 > port-forward.log &
+curl -s --retry 5 --retry-connrefused localhost:19001/stats/prometheus | grep 'upstream_cx_overflow.*prod-eu-tunnel/'
 ```
 
-Then [raise its memory limit](../reference/configuration.md#memory-and-cpu), or stop [the flood](../install/endpoints.md#gateway).
+Then stop [the flood](../install/endpoints.md#gateway), or [allow more](https://gateway.envoyproxy.io/docs/tasks/traffic/circuit-breaker/).
 
 ## `logs` and `exec` do not work
 
