@@ -71,13 +71,15 @@ These steps leave the cluster's keys in the current folder: delete them afterwar
 
 ### encryption-config and sa-keys
 
-A running API server pod has both.
+A running API server pod has both, and two more that a section below may send you here for.
 Read them through a debug container, with this in `read.json`:
 
 ```json
 {"securityContext": {"runAsUser": 65532}, "volumeMounts": [
   {"name": "encryption", "mountPath": "/keys/encryption", "readOnly": true},
-  {"name": "sa-keys", "mountPath": "/keys/sa-keys", "readOnly": true}]}
+  {"name": "sa-keys", "mountPath": "/keys/sa-keys", "readOnly": true},
+  {"name": "client-ca", "mountPath": "/keys/client-ca", "readOnly": true},
+  {"name": "serving", "mountPath": "/keys/serving", "readOnly": true}]}
 ```
 
 ```sh
@@ -115,24 +117,19 @@ The nodes stay.
 If the management cluster was lost, make no new CA: restore [its etcd](../operate/ca-keys.md#the-management-cluster-itself).
 
 A rotation replaces the CA, and gives you up to 30 days to replace every node and kubeconfig.
-If `CertificatesReady` says that it cuts them off at once, first read what the message names [from a running pod](#encryption-config-and-sa-keys):
-
-| Secret | Pods of | Volume | Files |
-|---|---|---|---|
-| `prod-eu-apiserver-serving` | `kube-apiserver` | `serving` | `tls.crt`, `tls.key` |
-| `prod-eu-ca-bundle` | `kube-controller-manager` | `ca-bundle` | `ca.crt` |
-
+If `CertificatesReady` says that it cuts them off at once, first read what the message names [from a running pod](#encryption-config-and-sa-keys).
+For `prod-eu-ca-bundle` that is one of `kube-controller-manager`, with its volume `ca-bundle` alone in `read.json`.
 Put it back:
 
 ```sh
 # prod-eu-apiserver-serving, of the type kubernetes.io/tls
 kubectl -n team-a create secret tls prod-eu-apiserver-serving \
-  --cert tls.crt --key tls.key --dry-run=client -o yaml > prod-eu-apiserver-serving.yaml
+  --cert serving/tls.crt --key serving/tls.key --dry-run=client -o yaml > prod-eu-apiserver-serving.yaml
 put prod-eu-apiserver-serving.yaml
 
 # prod-eu-ca-bundle
 kubectl -n team-a create secret generic prod-eu-ca-bundle \
-  --from-file=ca.crt --dry-run=client -o yaml > prod-eu-ca-bundle.yaml
+  --from-file=ca-bundle/ca.crt --dry-run=client -o yaml > prod-eu-ca-bundle.yaml
 put prod-eu-ca-bundle.yaml
 ```
 
@@ -152,19 +149,22 @@ Only a [rotation](../guides/rotate-credentials.md#a-leaked-kubeconfig) ends exis
 
 ### client-ca, together with the kubelet signer
 
-Each running pod of `kube-apiserver` has the file `ca.crt` in the volume `client-ca`, and so has one of `kube-controller-manager`.
-Read it [as above](#encryption-config-and-sa-keys), and put it back:
+Lodia writes each of the two from the other, so one that is lost alone costs nothing.
+If both are, your copy of `kubelet-signer` brings both back.
+
+Without one, read `client-ca` [from a running pod](#encryption-config-and-sa-keys), and put it back.
+No node notices:
 
 ```sh
 kubectl -n team-a create secret generic prod-eu-client-ca \
-  --from-file=ca.crt --dry-run=client -o yaml > prod-eu-client-ca.yaml
+  --from-file=client-ca/ca.crt --dry-run=client -o yaml > prod-eu-client-ca.yaml
 put prod-eu-client-ca.yaml
 ```
 
 Lodia then makes a missing kubelet signer itself.
 A missing `cakey-client` you rotate now, as above.
 
-Only if none of these pods runs, [cut every node off](../guides/rotate-kubelet-signer.md#when-the-nodes-have-to-join-again) with a new kubelet signer.
+Only if no API server pod runs, every node has to join again: [rotate the kubelet signer](../guides/rotate-kubelet-signer.md#when-the-nodes-have-to-join-again).
 
 ## When the operator is down
 

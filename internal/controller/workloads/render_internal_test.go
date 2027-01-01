@@ -5,12 +5,14 @@ package workloads
 
 import (
 	"bytes"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -157,6 +159,42 @@ func TestTheRenderIsPinned(t *testing.T) {
 		if !bytes.Equal(rendered.Bytes(), want) {
 			t.Errorf("%s renders other bytes than %s, which would roll every tenant in that mode:\n%s", mode, path, rendered.Bytes())
 		}
+	}
+}
+
+func TestTheRunbookReadsEachSecretFromTheVolumeThatHoldsIt(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "runbooks", "ca-key.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := struct{ VolumeMounts []corev1.VolumeMount }{}
+	if err := json.Unmarshal(regexp.MustCompile("(?s)```json\n(.*?)```").FindSubmatch(page)[1], &read); err != nil {
+		t.Fatal(err)
+	}
+	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "prod-eu", Namespace: "team-a"}, Spec: lodiav1alpha1.ControlPlaneSpec{Version: "v1.38.1"}}
+	r := copyRendering(t, cp, lodiav1alpha1.EndpointStatus{})
+	holds := func(d *appsv1.Deployment) map[string]string {
+		of := map[string]string{}
+		for _, v := range d.Spec.Template.Spec.Volumes {
+			if v.Secret != nil {
+				of[v.Name] = v.Secret.SecretName
+			}
+		}
+		return of
+	}
+	apiServerHolds, secrets := holds(r.apiServer()), map[string]string{"ca-bundle": holds(r.controllerManager())["ca-bundle"]}
+	for _, m := range read.VolumeMounts {
+		if m.MountPath != "/keys/"+m.Name || !m.ReadOnly || apiServerHolds[m.Name] == "" {
+			t.Errorf("read.json mounts %+v, and the API server's pod holds %v", m, apiServerHolds)
+		}
+		secrets[m.Name] = apiServerHolds[m.Name]
+	}
+	put := map[string]string{}
+	for _, c := range regexp.MustCompile(`create secret (?:generic|tls) (prod-eu-\S+) \\\n +--(?:from-file=|cert )([a-z-]+)`).FindAllSubmatch(page, -1) {
+		put[string(c[2])] = string(c[1])
+	}
+	if !maps.Equal(put, secrets) {
+		t.Errorf("by folder the page fills the Secrets %v, want %v", put, secrets)
 	}
 }
 

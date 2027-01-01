@@ -252,6 +252,28 @@ func TestTheRunbookPutsACopyInPlaceOfWhatIsThere(t *testing.T) {
 	}
 }
 
+func TestTheBundleOfARunningPodSparesTheNodes(t *testing.T) {
+	cp, r, _ := rotatingTenant(t, "runbook-bundle")
+	before := readClientCAs(t, cp)
+	dir, run := shellFolder(t)
+	if err := os.Mkdir(filepath.Join(dir, "client-ca"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "client-ca", "ca.crt"), secretOf(t, cp, "dev-client-ca").Data[lodiav1alpha1.CACertKey], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deleteSecrets(t, cp, "dev-client-ca", "dev-kubelet-signer")
+	reconcileOnce(t, r, cp)
+	expectCertificatesReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonKeyMissing)
+
+	const page = "runbooks/ca-key.md"
+	run(pageCommands(t, cp, page, "Put a Secret back") + pageCommands(t, cp, page, "client-ca, together with the kubelet signer"))
+	reconcileOnce(t, r, cp)
+	if after := readClientCAs(t, cp); !containsCert(after.bundle, before.signer) || after.signer.Equal(before.signer) {
+		t.Errorf("the bundle holds %v, want the lost signer, which the nodes' certificates are of, beside a new one", subjects(after.bundle))
+	}
+}
+
 func (w *internalWorld) rotatesEverything(run func(script string)) {
 	t := w.t
 	t.Helper()
