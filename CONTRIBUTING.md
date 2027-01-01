@@ -22,6 +22,7 @@ It runs the page of the newest release, and with `GETTING_STARTED_PAGE=tree` the
 
 The tests of Lodia's calls to etcd run etcd's release binary at `versions.EtcdVersion`, the etcd that etcd-wrapper runs in production, and no embedded etcd, and restore a member with the release's `etcdutl` beside it.
 `make test` and `make fleet` fetch both into `work/etcd` first (`make etcd`); a test run by hand needs `LODIA_ETCD_BINARY="$(go run ./test/etcdbinary work/etcd)"`.
+The tests of `lodia-etcd` run etcd at `versions.EngineEtcdVersion`, which `make etcd` fetches too; by hand they need `LODIA_ENGINE_ETCD_BINARY="$(go run ./test/etcdbinary work/etcd v3.7.5)"`.
 A test binary that `go test`'s timeout or a SIGKILL ended skips its cleanup: on Linux the kernel ends its etcd with it.
 On macOS the etcd stays on its port and its `etcd-*` directory stays in `$TMPDIR`: `ps -eo pid,ppid,command | grep -- '--data-dir.*/etcd-'` lists them, a leftover's parent is process 1 and its directory is `lsof -a -p <pid> -d cwd`, `kill` it and remove the directory.
 
