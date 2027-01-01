@@ -4,6 +4,7 @@
 package members
 
 import (
+	"cmp"
 	"slices"
 	"time"
 
@@ -88,6 +89,14 @@ func (r *reading) noted(cluster etcdpage.ID) bool {
 // unnoted says that the helper could not write a note, beside an etcd that runs.
 func (r *reading) unnoted() bool {
 	return r.says(etcdpage.StateRuns) && r.page.Cluster == nil && r.page.Failed != ""
+}
+
+// begun is the word of the start that made the data beside which the helper starts nothing, and empty where none did.
+func (r *reading) begun(start *etcd.Seeding) string {
+	if !r.says(etcdpage.StateFailed) || r.page.Cluster == nil {
+		return ""
+	}
+	return r.madeBy(start, *r.page.Cluster)
 }
 
 // tried says that the member has tried the word, with the cluster that would go on record.
@@ -239,15 +248,16 @@ func seed(r *reading, start etcd.Seeding, m memory, now time.Time) change {
 		records.Seeding = &start
 		return change{do: writeRecords, records: records}
 	}
-	newest := start.Words[len(start.Words)-1]
-	switch carries := r.word != nil && r.word.ID == newest; {
+	begun, newest := r.begun(&start), start.Words[len(start.Words)-1]
+	due := cmp.Or(begun, newest)
+	switch carries := r.word != nil && r.word.ID == due; {
 	// The pod that was told to go may have begun the word's cluster, of which the volume shows nothing now.
 	case start.Go != "" && (r.says(etcdpage.StateNoData) || r.says(etcdpage.StateTried) && start.Go != r.pod.UID):
 		start.Words, start.Go = append(slices.Clone(start.Words), r.fresh), ""
 		return record(start)
-	// The pod may carry an older word, from an operator that was behind.
-	case (r.says(etcdpage.StateNoData) || r.says(etcdpage.StateTried)) && r.pod.DeletionTimestamp.IsZero() && !carries:
-		return change{do: writeWord, word: etcdpage.Word{ID: newest, From: start.From}}
+	// An operator that was behind may have put another word on the pod, and beside data the helper obeys only the word that made it.
+	case (r.says(etcdpage.StateNoData) || r.says(etcdpage.StateTried) || begun != "") && r.pod.DeletionTimestamp.IsZero() && !carries:
+		return change{do: writeWord, word: etcdpage.Word{ID: due, From: start.From}}
 	case start.Go == "" && r.tried(newest):
 		start.Go = r.pod.UID
 		return record(start)

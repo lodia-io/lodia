@@ -102,6 +102,13 @@ func answers(cluster etcdpage.ID) func(*reading) {
 	}
 }
 
+func startsNothing(word string, beside etcdpage.ID) func(*reading) {
+	return func(r *reading) {
+		page(etcdpage.StateFailed, word)(r)
+		r.page.Cluster = &beside
+	}
+}
+
 func noPage(r *reading) { r.page, r.unpaged = nil, errors.New("connection refused") }
 
 func unnamed(r *reading) { r.page.Cluster = nil }
@@ -204,6 +211,10 @@ func TestEachRowMakesItsChangeAndThenTheNext(t *testing.T) {
 		{"the pod has an older word of the start", member(start("", first, second), page(etcdpage.StateNoData, first), word(etcdpage.Word{ID: first, Go: true})), memory{}, put(etcdpage.Word{ID: second}), none},
 		{"the pod has tried an older word of the start", member(start("", first, second), page(etcdpage.StateTried, first), word(etcdpage.Word{ID: first})), memory{}, put(etcdpage.Word{ID: second}), none},
 		{"the pod that was told to go has tried an older word", member(start("this pod", first, second), page(etcdpage.StateTried, first), word(etcdpage.Word{ID: first})), memory{}, put(etcdpage.Word{ID: second}), none},
+		{"an older word of the start lies beside the data of the newest", member(start("", first, second), startsNothing(first, makes(second)), word(etcdpage.Word{ID: first})), memory{}, put(etcdpage.Word{ID: second}), none},
+		{"an older word lies beside the data of the newest on the pod that was told to go", member(start("this pod", first, second), startsNothing(first, makes(second)), word(etcdpage.Word{ID: first})), memory{}, put(etcdpage.Word{ID: second}), none},
+		{"the newest word of the start lies beside the data of an older one", member(start("", first, second), startsNothing(second, makes(first)), word(etcdpage.Word{ID: second, Go: true})), memory{}, put(etcdpage.Word{ID: first}), none},
+		{"the page has not shown the word of the data for five seconds", member(start("", first, second), startsNothing(second, makes(first)), word(etcdpage.Word{ID: first, Again: 4})), since(5 * time.Second), put(etcdpage.Word{ID: first, Again: 5}), none},
 		{"the newest word is tried", member(start("", first, second), page(etcdpage.StateTried, second), word(etcdpage.Word{ID: second, Again: 2})), memory{}, seeds("this pod", first, second), put(etcdpage.Word{ID: second, Go: true})},
 		{"the pod on record has no go in its word", member(start("this pod", first), page(etcdpage.StateTried, first), word(etcdpage.Word{ID: first})), memory{}, put(etcdpage.Word{ID: first, Go: true}), none},
 		{"the page has not shown the word for five seconds", member(start("", first), page(etcdpage.StateNoData, ""), word(etcdpage.Word{ID: first, Again: 4})), since(5 * time.Second), put(etcdpage.Word{ID: first, Again: 5}), none},
@@ -236,6 +247,7 @@ func TestOfTwoRowsThatApplyTheFirstIsMade(t *testing.T) {
 		{"a start is recorded before a word of none comes off", member(stray), seeds("", fresh)},
 		{"an unanswered pod is replaced before its word comes off", member(formed, older, stray), remove},
 		{"an unanswered pod is replaced before a start goes on", member(start("", first), older, page(etcdpage.StateNoData, "")), remove},
+		{"an unanswered pod is replaced before the word of its data is put on", member(start("", first, second), older, startsNothing(first, makes(second)), stray), remove},
 		{"a new word is recorded before the last one is put on", member(start("another", first, second), page(etcdpage.StateTried, first), stray), seeds("", first, second, fresh)},
 		{"a new word is recorded before the last one is written again", member(start("this pod", first), page(etcdpage.StateNoData, ""), word(etcdpage.Word{ID: first, Go: true})), seeds("", first, fresh)},
 		{"the newest word is put on before an older one is written again", member(start("", first, second), page(etcdpage.StateNoData, ""), stray), put(etcdpage.Word{ID: second})},
@@ -286,6 +298,10 @@ func TestNothingIsChangedWithoutItsGrounds(t *testing.T) {
 
 		{"a pod that ends has no word of the start", member(start("", first), page(etcdpage.StateNoData, ""), ends), 0},
 		{"a pod that ends has tried an older word of the start", member(start("", first, second), page(etcdpage.StateTried, first), carries, ends), 0},
+		{"a pod that ends has an older word beside the data of the newest", member(start("", first, second), startsNothing(first, makes(second)), carries, ends), 0},
+		{"a word beside data of a cluster that the start does not make", member(start("", first), startsNothing(first, other), carries), time.Hour},
+		{"an older word with which the helper starts nothing, and there is no data", member(start("", first, second), page(etcdpage.StateFailed, first), carries), time.Hour},
+		{"the word of the data, which the helper has read", member(start("", first, second), startsNothing(first, makes(first)), carries), time.Hour},
 		{"a page that does not answer", member(start("", first)), time.Hour},
 		{"a word whose cluster the operator reckons otherwise", member(start("", first), page(etcdpage.StateTried, first), carries, otherCluster), time.Hour},
 		{"a go for a word whose cluster the operator reckons otherwise", member(start("this pod", first), page(etcdpage.StateTried, first), carries, otherCluster), time.Hour},

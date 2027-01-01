@@ -142,7 +142,9 @@ func waits(r *reading, records etcd.Records) string {
 	case etcdpage.StateRuns:
 		return fmt.Sprintf("the etcd in %s runs, and does not answer yet", pod)
 	case etcdpage.StateForeign, etcdpage.StateNotListed, etcdpage.StateDataLost, etcdpage.StateUnwritable, etcdpage.StateUnreadable, etcdpage.StateFailed:
-		return fmt.Sprintf("%s starts no etcd on %s, and says %s: a person has to look at the volume", pod, claim, state)
+		if r.begun(start) == "" {
+			return fmt.Sprintf("%s starts no etcd on %s, and says %s: a person has to look at the volume", pod, claim, state)
+		}
 	case "":
 		return pod + " has not looked at its volume yet"
 	case etcdpage.StateNoData, etcdpage.StateTried:

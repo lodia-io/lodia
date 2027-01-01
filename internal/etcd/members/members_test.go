@@ -1031,6 +1031,40 @@ func TestABirthEndsAfterAnOperatorThatWasBehindGaveTheNextPodAnOlderWord(t *test
 	}
 }
 
+func TestABirthEndsAfterAnOlderWordIsPutBesideTheDataOfTheNewest(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.untilToldToGo()
+	older := n.records().Seeding.Words[0]
+	n.replace()
+	n.until("the newest word is told to go", func() bool {
+		start, word := n.records().Seeding, n.word()
+		return len(start.Words) == 2 && word != nil && word.Go && word.ID == start.Words[1]
+	})
+	newest, letsIt := n.records().Seeding.Words[1], n.holdsBackTheNote()
+	n.until("the note is waited for", func() bool { return strings.HasPrefix(n.waits(), unwritten) })
+	n.kubelet.Crash(n.pod().UID)
+	text, err := etcdpage.WriteWord(etcdpage.Word{ID: older, From: etcdpage.FromEmpty})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := n.pod()
+	metav1.SetMetaDataAnnotation(&pod.ObjectMeta, lodiav1alpha1.EtcdStartAnnotation, string(text))
+	if err := env.Client.Update(t.Context(), pod); err != nil {
+		t.Fatal(err)
+	}
+	letsIt()
+	n.until("the birth has ended", func() bool {
+		if waits := n.waits(); strings.Contains(waits, "a person") {
+			t.Fatalf("a person is sent: %s", waits)
+		}
+		return n.serves()
+	})
+	if started := n.records().Says.Started; started.Word != newest {
+		t.Errorf("the start ended by the word %s, and the data is of %s", started.Word, newest)
+	}
+}
+
 func TestARollLeavesThePodOfAClaimThatIsMarkedForDeletion(t *testing.T) {
 	t.Parallel()
 	n := newTenant(t)

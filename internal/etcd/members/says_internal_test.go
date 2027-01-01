@@ -103,6 +103,8 @@ func TestWhatIsWaitedForNamesTheObjectAndWhatAPersonDoes(t *testing.T) {
 		{"etcd starts", member(formed, page(etcdpage.StateRuns, "")), "the etcd in Pod dev-etcd-0 runs, and does not answer yet"},
 		{"the page says nothing yet", member(formed, page("", "")), "Pod dev-etcd-0 has not looked at its volume yet"},
 		{"the volume is another's", member(formed, page(etcdpage.StateForeign, "")), "Pod dev-etcd-0 starts no etcd on PersistentVolumeClaim data-dev-etcd-0, and says Foreign: a person has to look at the volume"},
+		{"the data is of no cluster of the start", member(start("", first), startsNothing(first, other)), "Pod dev-etcd-0 starts no etcd on PersistentVolumeClaim data-dev-etcd-0, and says Failed: a person has to look at the volume"},
+		{"the data is of another word of the start", member(start("", first, second), startsNothing(first, makes(second)), word(etcdpage.Word{ID: first})), "Pod dev-etcd-0 begins a new etcd cluster"},
 		{"a state of a newer helper", member(formed, page("Mended", "")), `Pod dev-etcd-0 says "Mended", which this version of the operator does not know: its helper is newer, and a newer operator is awaited`},
 		{"a birth", member(start("", first), page(etcdpage.StateNoData, "")), "Pod dev-etcd-0 begins a new etcd cluster"},
 		{"the data of the cluster on record is gone", member(formed, page(etcdpage.StateNoData, "")), "PersistentVolumeClaim data-dev-etcd-0 holds no data of the etcd cluster 00000000000000a5, and Lodia begins no empty one in its place: a person has to put the data back"},
