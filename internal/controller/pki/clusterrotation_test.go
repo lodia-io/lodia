@@ -227,7 +227,7 @@ func TestARotationOfTheClusterCARunsToCompleted(t *testing.T) {
 			shown = at
 		}
 	}
-	want := "the old cluster CA leaves dev-ca-bundle once every server of the control plane shows a certificate of the new one, at " + stampOf(shown.Add(15*time.Minute+time.Second)) + ", and the tenant has it"
+	want := "the old cluster CA leaves dev-ca-bundle once every server of the control plane shows a certificate of the new one, at " + stampOf(shown.Add(15*time.Minute+time.Second)) + ", and the tenant has it" + tenantBehind
 	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != want {
 		t.Errorf("while the servers take the certificates the object says %q, want %q", message, want)
 	}
@@ -245,7 +245,7 @@ func TestARotationOfTheClusterCARunsToCompleted(t *testing.T) {
 	if s := readClusterCAs(t, cp); len(s.replaced) != 1 || len(s.bundle) != 2 {
 		t.Errorf("the old cluster CA has left before the tenant has the new one: dev-cakey-cluster records %v beside the bundle %v", subjects(s.replaced), subjects(s.bundle))
 	}
-	if message, want := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting), "the old cluster CA leaves dev-ca-bundle once the tenant has the new one"+tenantBehind; message != want {
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != want {
 		t.Errorf("before the tenant has the new cluster CA the object says %q, want %q", message, want)
 	}
 
@@ -385,7 +385,7 @@ func TestAKonnectivityServerThatReadsItsCertificateOnceKeepsTheOldClusterCAUntil
 	if s := readClusterCAs(t, cp); !containsCert(s.bundle, first.ca) {
 		t.Fatal("the old cluster CA has left while konnectivity-server shows its certificate")
 	}
-	if message, want := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting), "the old cluster CA leaves dev-ca-bundle once every server of the control plane shows a certificate of the new one, and the tenant has it"; message != want {
+	if message, want := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting), "the old cluster CA leaves dev-ca-bundle once every server of the control plane shows a certificate of the new one, and the tenant has it"+tenantBehind; message != want {
 		t.Errorf("before the restart the object says %q, want %q", message, want)
 	}
 	stamp := secretOf(t, cp, "dev-konnectivity-server").Annotations[lodiav1alpha1.RestartTimeAnnotation]
