@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -29,8 +30,11 @@ import (
 	"testing/synctest"
 	"time"
 
+	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/test/bufconn"
 	"gopkg.in/natefinch/lumberjack.v2"
 	"k8s.io/client-go/rest"
 
@@ -743,8 +747,7 @@ func anyCA(t *testing.T) []byte {
 func TestWaitEtcdRunsItsCommandWithTheBundlesThatItsPodAsksForOrLaterOnes(t *testing.T) {
 	const etcdAsked, clientAsked = "2026-12-29T11:00:00Z", "2026-12-30T09:00:00Z"
 	t.Setenv(volumewatch.TimesEnv, "client-ca-file="+clientAsked+",etcd-cafile="+etcdAsked+",keys-dir=2028-01-01T00:00:00Z")
-	etcd := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	defer etcd.Close()
+	etcd := testetcd.StartCluster(t, 1, nil).Members[0]
 	for name, c := range map[string]struct{ client, etcd, waits string }{
 		"an older etcd CA":     {clientAsked, "2026-12-29T10:59:59Z", "the kubelet has yet to bring the --etcd-cafile of 2026-12-29T11:00:00Z, and the one here is of 2026-12-29T10:59:59Z"},
 		"an older client CA":   {"2026-12-30T08:59:59Z", etcdAsked, "the kubelet has yet to bring the --client-ca-file of 2026-12-30T09:00:00Z, and the one here is of 2026-12-30T08:59:59Z"},
@@ -758,7 +761,7 @@ func TestWaitEtcdRunsItsCommandWithTheBundlesThatItsPodAsksForOrLaterOnes(t *tes
 			if c.client != "" {
 				bring(t, clients, c.client)
 			}
-			command := []string{"sh", "--client-ca-file=" + filepath.Join(clients, "ca.crt"), "--etcd-cafile=" + filepath.Join(dir, "ca.crt"), "--etcd-servers=" + etcd.URL}
+			command := []string{"sh", "--client-ca-file=" + filepath.Join(clients, "ca.crt"), "--etcd-cafile=" + filepath.Join(dir, "ca.crt"), "--etcd-servers=" + etcd.ClientURL}
 			log, ran := waiting(t, append([]string{"wait-etcd"}, command...)...)
 			if c.waits != "" {
 				eventually(t, "the time that the wait goes by", func() bool { return strings.Contains(log.String(), c.waits) })
@@ -771,6 +774,75 @@ func TestWaitEtcdRunsItsCommandWithTheBundlesThatItsPodAsksForOrLaterOnes(t *tes
 				bring(t, clients, clientAsked)
 			}
 			expectRun(t, log, ran, "etcd", 20*time.Second, command...)
+		})
+	}
+}
+
+func etcdFlags(files *testetcd.TLS, servers ...string) []string {
+	return []string{"sh", "--etcd-cafile=" + files.CACert, "--etcd-certfile=" + files.Cert, "--etcd-keyfile=" + files.Key, "--etcd-servers=" + strings.Join(servers, ",")}
+}
+
+func TestWaitEtcdNeedsNoHTTPAtTheClientPort(t *testing.T) {
+	files := testetcd.NewTLS(t)
+	etcd := testetcd.Start(t, testetcd.Config{TLS: files, GRPCAlone: true})
+	signed, err := files.Client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer, err := (&http.Client{Transport: &http.Transport{TLSClientConfig: signed}}).Get(etcd.ClientURL + "/readyz"); err == nil {
+		t.Fatalf("the client port answers HTTP, with %s", answer.Status)
+	}
+	command := etcdFlags(files, etcd.ClientURL)
+	log, ran := waiting(t, append([]string{"wait-etcd"}, command...)...)
+	expectRun(t, log, ran, "etcd", 20*time.Second, command...)
+}
+
+func TestWaitEtcdAsksEachAddressOfTheFlag(t *testing.T) {
+	files := testetcd.NewTLS(t)
+	etcd := testetcd.Start(t, testetcd.Config{TLS: files})
+	silent, _ := forwarding(t, "")
+	for name, servers := range map[string][]string{
+		"the first refuses connections":  {"https://127.0.0.1:1", etcd.ClientURL},
+		"the first never answers":        {"https://" + silent, etcd.ClientURL},
+		"the second refuses connections": {etcd.ClientURL, "https://127.0.0.1:1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			command := etcdFlags(files, servers...)
+			log, ran := waiting(t, append([]string{"wait-etcd"}, command...)...)
+			expectRun(t, log, ran, "etcd", 10*time.Second, command...)
+		})
+	}
+}
+
+func TestATryAtAnEtcdThatDoesNotAnswerSaysWhy(t *testing.T) {
+	served, foreign := testetcd.NewTLS(t), testetcd.NewTLS(t)
+	cluster := testetcd.StartCluster(t, 2, func(_ int, c *testetcd.Config) { c.TLS = served })
+	cluster.Members[1].Stop()
+	etcd := cluster.Members[0].ClientURL
+	silent, _ := forwarding(t, "")
+	for name, c := range map[string]struct {
+		files  *testetcd.TLS
+		server string
+		within time.Duration
+		want   string
+	}{
+		"nobody listens":               {served, "https://127.0.0.1:1", 5 * time.Second, "connect to https://127.0.0.1:1: .*connection refused.*"},
+		"its CA is another one":        {foreign, etcd, 5 * time.Second, "connect to " + etcd + ": .*certificate signed by unknown authority.*"},
+		"it refuses the certificate":   {&testetcd.TLS{CACert: served.CACert, Cert: foreign.Cert, Key: foreign.Key}, etcd, 5 * time.Second, "connect to " + etcd + ": .*remote error: tls: .*certificate.*"},
+		"it has lost its quorum":       {served, etcd, 15 * time.Second, "read through the quorum of " + etcd + ": etcdserver: request timed out"},
+		"it accepts and never answers": {served, "https://" + silent, time.Second, "https://" + silent + " accepts the connection and does not answer, as an etcd does until it has a quorum"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), c.within)
+			defer cancel()
+			start := time.Now()
+			err := askEtcd(ctx, flagsOf(etcdFlags(c.files)), c.server)
+			if took := time.Since(start); took > c.within+time.Second {
+				t.Errorf("the try ended after %s, want %s at most", took, c.within)
+			}
+			if err == nil || !regexp.MustCompile("^"+c.want+"$").MatchString(err.Error()) {
+				t.Errorf("the try ends with %v, want %s", err, c.want)
+			}
 		})
 	}
 }
@@ -862,20 +934,249 @@ func TestEachWaitDialsForHoursAndRunsNothingOnceItIsTold(t *testing.T) {
 	}
 }
 
-func TestATryThatNobodyAnswersEndsAfterTwentySeconds(t *testing.T) {
-	runsNothing(t)
+func forwarding(t *testing.T, to string) (address string, closed <-chan struct{}) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	ends := make(chan struct{}, 8)
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				sink := io.Discard
+				if to != "" {
+					upstream, err := net.Dial("tcp", to)
+					if err != nil {
+						return
+					}
+					defer func() { _ = upstream.Close() }()
+					go func() { _, _ = io.Copy(conn, upstream) }()
+					sink = upstream
+				}
+				_, _ = io.Copy(sink, conn)
+				ends <- struct{}{}
+			}()
+		}
+	}()
+	return listener.Addr().String(), ends
+}
+
+type dial = func(context.Context) (net.Conn, error)
+
+func refusing(context.Context) (net.Conn, error) { return nil, syscall.ECONNREFUSED }
+
+func silent(context.Context) (net.Conn, error) {
+	client, server := net.Pipe()
+	go func() { _, _ = io.Copy(io.Discard, server) }()
+	return client, nil
+}
+
+func reading(t *testing.T, answer func(grpc.ServerStream) error) dial {
+	t.Helper()
+	server := grpc.NewServer(grpc.UnknownServiceHandler(func(_ any, stream grpc.ServerStream) error { return answer(stream) }))
+	t.Cleanup(server.Stop)
+	listener := bufconn.Listen(1 << 20)
+	go func() { _ = server.Serve(listener) }()
+	return listener.DialContext
+}
+
+func answering(stream grpc.ServerStream) error { return stream.SendMsg(&etcdserverpb.RangeResponse{}) }
+
+func learning(grpc.ServerStream) error { return rpctypes.ErrGRPCNotSupportedForLearner }
+
+func mute(grpc.ServerStream) error {
+	time.Sleep(time.Minute)
+	return nil
+}
+
+func inFakeTime(t *testing.T, told time.Duration, members func(*testing.T) map[string]dial) (log string, ran []time.Duration) {
+	t.Helper()
+	dialed, executed := dialEtcd, execute
+	t.Cleanup(func() { dialEtcd, execute = dialed, executed })
 	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
 		start := time.Now()
-		becomeWhenReady(ctx, []string{"sh"}, "kube-apiserver", slog.New(slog.DiscardHandler), func(try context.Context) error {
-			<-try.Done()
-			cancel()
-			return try.Err()
-		})
-		if took := time.Since(start); took != 20*time.Second {
-			t.Errorf("the try ended after %s, want 20s", took)
+		at := members(t)
+		dialEtcd = func(ctx context.Context, _, address string) (net.Conn, error) { return at[address](ctx) }
+		runs := make(chan time.Duration, len(at))
+		execute = func(string, []string, []string) error {
+			runs <- time.Since(start)
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), told)
+		defer cancel()
+		var stderr syncBuffer
+		code := waits["wait-etcd"](ctx, []string{"sh", "--etcd-servers=http://" + strings.Join(slices.Sorted(maps.Keys(at)), ",http://")}, &stderr)
+		ended := time.Since(start)
+		time.Sleep(time.Hour)
+		close(runs)
+		for run := range runs {
+			ran = append(ran, run)
+		}
+		log = stderr.String()
+		if code != 0 || len(ran) == 0 && ended != told {
+			t.Errorf("wait-etcd exited %d after %s, want 0 and, without an answer, as soon as it is told after %s: %s", code, ended, told, log)
 		}
 	})
+	return log, ran
+}
+
+func TestWaitEtcdRunsItsCommandOnceAndOnTheFirstAnswerOfAnyMember(t *testing.T) {
+	for name, c := range map[string]struct {
+		members func(*testing.T) map[string]dial
+		want    time.Duration
+	}{
+		"two answer at the same time": {func(t *testing.T) map[string]dial {
+			return map[string]dial{"a": reading(t, answering), "b": reading(t, answering)}
+		}, 0},
+		"one answers beside a nearer one that is a learner": {func(t *testing.T) map[string]dial {
+			voter := reading(t, answering)
+			return map[string]dial{"learner": reading(t, learning), "voter": func(ctx context.Context) (net.Conn, error) {
+				time.Sleep(time.Millisecond)
+				return voter(ctx)
+			}}
+		}, time.Millisecond},
+		"one comes back beside one that is silent and one that refuses": {func(t *testing.T) map[string]dial {
+			start, voter := time.Now(), reading(t, answering)
+			return map[string]dial{"refusing": refusing, "silent": silent, "back": func(ctx context.Context) (net.Conn, error) {
+				if time.Since(start) < 2*time.Second {
+					return refusing(ctx)
+				}
+				return voter(ctx)
+			}}
+		}, 2 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if log, ran := inFakeTime(t, time.Hour, c.members); !slices.Equal(ran, []time.Duration{c.want}) {
+				t.Errorf("wait-etcd ran its command after %s, want it once, after %s: %s", ran, c.want, log)
+			}
+		})
+	}
+}
+
+func TestWaitEtcdSaysOnceWhyEachMemberHoldsItBackAndEndsOnceItIsTold(t *testing.T) {
+	log, ran := inFakeTime(t, 5*time.Minute+waitEvery/2, func(t *testing.T) map[string]dial {
+		return map[string]dial{"learner": reading(t, learning), "mute": reading(t, mute), "refusing": refusing}
+	})
+	if lines := strings.Count(log, "\n"); len(ran) > 0 || lines != 3 {
+		t.Errorf("wait-etcd ran its command after %s and logged %d lines in five minutes, want never and one for each member: %s", ran, lines, log)
+	}
+	for _, want := range []string{
+		`"error":"read through the quorum of http://learner: etcdserver: rpc not supported for learner"`,
+		`"error":"connect to http://refusing: connection error: desc = \"transport: Error while dialing: connection refused\""`,
+		`"error":"read through the quorum of http://mute: timed out"`,
+	} {
+		if !strings.Contains(log, want) {
+			t.Errorf("wait-etcd logged %s, want %s in it", log, want)
+		}
+	}
+}
+
+func TestAnAnswerLeavesNoCauseOfAMemberThatItInterrupted(t *testing.T) {
+	log, ran := inFakeTime(t, time.Hour, func(t *testing.T) map[string]dial {
+		slower := func() dial {
+			voter := reading(t, answering)
+			return func(ctx context.Context) (net.Conn, error) {
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(time.Millisecond):
+					return voter(ctx)
+				}
+			}
+		}
+		return map[string]dial{"a": reading(t, answering), "b": slower(), "c": slower()}
+	})
+	if len(ran) != 1 || strings.Contains(log, "waiting") {
+		t.Errorf("wait-etcd ran its command after %s beside three members that answer, want it once and no cause of any: %s", ran, log)
+	}
+}
+
+func TestACommandRunsOnlyOnceEveryTryHasEnded(t *testing.T) {
+	ended := false
+	execute = func(string, []string, []string) error {
+		if !ended {
+			t.Error("the command runs beside a try that has not ended")
+		}
+		return nil
+	}
+	t.Cleanup(func() { execute = syscall.Exec })
+	synctest.Test(t, func(t *testing.T) {
+		becomeWhenReady(t.Context(), []string{"sh"}, "etcd", slog.New(slog.DiscardHandler),
+			func(context.Context) error { return nil },
+			func(ctx context.Context) error {
+				<-ctx.Done()
+				time.Sleep(time.Second)
+				ended = true
+				return ctx.Err()
+			})
+	})
+}
+
+type noted struct {
+	net.Conn
+	closed func()
+}
+
+func (n noted) Close() error {
+	n.closed()
+	return n.Conn.Close()
+}
+
+func TestWaitEtcdLeavesAMemberThatNeverAnswersAfterTwentySeconds(t *testing.T) {
+	ends := make(chan time.Duration, 100)
+	log, ran := inFakeTime(t, time.Minute, func(t *testing.T) map[string]dial {
+		start, member := time.Now(), reading(t, mute)
+		return map[string]dial{"etcd": func(ctx context.Context) (net.Conn, error) {
+			conn, err := member(ctx)
+			return noted{conn, func() { ends <- time.Since(start) }}, err
+		}}
+	})
+	close(ends)
+	var left []time.Duration
+	for end := range ends {
+		left = append(left, end)
+	}
+	left = slices.Compact(left)
+	if want := []time.Duration{20 * time.Second, 40500 * time.Millisecond, time.Minute}; len(ran) > 0 || !slices.Equal(left, want) {
+		t.Errorf("wait-etcd closed its connections after %s, want %s, and ran its command after %s, want never: %s", left, want, ran, log)
+	}
+}
+
+func TestATryWritesNothingOfItsOwn(t *testing.T) {
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := os.Stderr
+	os.Stderr = write
+	t.Cleanup(func() { os.Stderr = previous })
+	if err := askEtcd(t.Context(), nil, "http://127.0.0.1:1"); err == nil {
+		t.Error("an address where nobody listens answered")
+	}
+	_ = write.Close()
+	if got, err := io.ReadAll(read); err != nil || len(got) > 0 {
+		t.Errorf("the try wrote %q (%v), want nothing: the wait's own log has the cause", got, err)
+	}
+}
+
+func TestWaitEtcdHandsNoConnectionToItsCommand(t *testing.T) {
+	etcd := testetcd.Start(t, testetcd.Config{})
+	address, closed := forwarding(t, strings.TrimPrefix(etcd.ClientURL, "http://"))
+	command := []string{"sh", "--etcd-servers=http://" + address}
+	log, ran := waiting(t, append([]string{"wait-etcd"}, command...)...)
+	expectRun(t, log, ran, "etcd", 20*time.Second, command...)
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Error("the command has run for five seconds, and the connection to etcd is open still")
+	}
 }
 
 func TestATryLeavesNoConnectionOpen(t *testing.T) {

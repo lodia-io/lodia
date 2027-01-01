@@ -57,6 +57,8 @@ type Config struct {
 	Name, PeerURL, Token string
 	// With TLS the member refuses a client without a certificate of its CA.
 	TLS *TLS
+	// With GRPCAlone the client port serves no HTTP, which gets another port.
+	GRPCAlone bool
 }
 
 // TLS names the files of a CA and of one certificate of it, which the member serves with and a client signs in with.
@@ -393,6 +395,9 @@ func (m *Member) launch(binary, state, initial string) {
 	}
 	if m.cfg.NoStrictReconfigCheck {
 		args = append(args, "--strict-reconfig-check=false")
+	}
+	if m.cfg.GRPCAlone {
+		args = append(args, "--listen-client-http-urls", strings.TrimSuffix(m.ClientURL, port)+"0")
 	}
 	if m.cfg.TLS != nil {
 		args = append(args, "--client-cert-auth", "--trusted-ca-file", m.cfg.TLS.CACert, "--cert-file", m.cfg.TLS.Cert, "--key-file", m.cfg.TLS.Key)
