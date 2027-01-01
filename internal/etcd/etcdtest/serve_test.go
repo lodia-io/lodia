@@ -236,7 +236,12 @@ func TestAServedEtcdReadsAsFormedAndReady(t *testing.T) {
 
 func TestEachSituationReadsAsWhatItIsNamed(t *testing.T) {
 	t.Parallel()
-	const full, image = "0/3 nodes are available: 3 Insufficient memory.", `Back-off pulling image "registry.example/etcd:test"`
+	const (
+		full, image = "0/3 nodes are available: 3 Insufficient memory.", `Back-off pulling image "registry.example/etcd:test"`
+		unread      = " its etcd reads nothing through the quorum: timed out"
+		silent      = " its etcd does not answer: timed out"
+		unreadWaits = "the etcd in Pod dev-etcd-0 answers, and reads nothing through its quorum: delete the pod if it stays so"
+	)
 	for name, c := range map[string]struct {
 		members int32
 		changed bool
@@ -244,27 +249,34 @@ func TestEachSituationReadsAsWhatItIsNamed(t *testing.T) {
 		want    func(*reading)
 	}{
 		"a member that does not serve": {
-			members: 3, options: []etcdtest.Option{etcdtest.Down(1), etcdtest.Says(1, "its etcd does not answer"), etcdtest.Waits("one member")},
+			members: 3, options: []etcdtest.Option{etcdtest.Down(1)},
+			want: func(r *reading) { r.Serve, r.Ready, r.Updated, r.Say = 2, 2, "2 of 3", []string{"dev-etcd-1" + silent} },
+		},
+		"a member that does not serve, in the words of a test": {
+			members: 3, options: []etcdtest.Option{etcdtest.Down(1), etcdtest.Says(1, "its helper ended"), etcdtest.Waits("one member")},
 			want: func(r *reading) {
-				r.Serve, r.Ready, r.Updated, r.Say, r.Waits = 2, 2, "2 of 3", []string{"dev-etcd-1 its etcd does not answer"}, "one member"
+				r.Serve, r.Ready, r.Updated, r.Say, r.Waits = 2, 2, "2 of 3", []string{"dev-etcd-1 its helper ended"}, "one member"
 			},
 		},
 		"a lost quorum": {
 			members: 3, options: []etcdtest.Option{etcdtest.QuorumLost()},
 			want: func(r *reading) {
 				r.Answers, r.Serve, r.Ready, r.Updated = false, 0, 0, "0 of 3"
+				r.Say, r.Waits = []string{"dev-etcd-0" + unread, "dev-etcd-1" + unread, "dev-etcd-2" + unread}, unreadWaits
 			},
 		},
 		"one of three that answers": {
 			members: 3, options: []etcdtest.Option{etcdtest.Down(1), etcdtest.Down(2)},
 			want: func(r *reading) {
 				r.Answers, r.Vote, r.Serve, r.Ready, r.Updated = false, 1, 0, 0, "0 of 3"
+				r.Say, r.Waits = []string{"dev-etcd-0" + unread, "dev-etcd-1" + silent, "dev-etcd-2" + silent}, unreadWaits
 			},
 		},
 		"a lost quorum of one": {
 			members: 1, options: []etcdtest.Option{etcdtest.Down(0)},
 			want: func(r *reading) {
 				r.Answers, r.Vote, r.Serve, r.Ready, r.Updated = false, 0, 0, 0, "0 of 1"
+				r.Say, r.Waits = []string{"dev-etcd-0" + silent}, "the etcd in Pod dev-etcd-0 runs, and does not answer yet"
 			},
 		},
 		"a full etcd": {
@@ -281,7 +293,7 @@ func TestEachSituationReadsAsWhatItIsNamed(t *testing.T) {
 			members: 1, options: []etcdtest.Option{etcdtest.Waiting(0, "ImagePullBackOff", image)},
 			want: func(r *reading) {
 				r.Answers, r.Vote, r.Serve, r.Ready, r.Updated = false, 0, 0, 0, "0 of 1"
-				r.Unstarted = []string{"dev-etcd-0 waits: ImagePullBackOff: " + image}
+				r.Unstarted, r.Waits = []string{"dev-etcd-0 waits: ImagePullBackOff: " + image}, "Pod dev-etcd-0 does not answer"
 			},
 		},
 		"a roll under way": {
@@ -481,7 +493,7 @@ func TestAManagerLeavesWhatACallLeaves(t *testing.T) {
 		return nil
 	})
 	down := atRest(3)
-	down.Serve, down.Ready, down.Updated = 2, 2, "2 of 3"
+	down.Serve, down.Ready, down.Updated, down.Say = 2, 2, "2 of 3", []string{"dev-etcd-1 its etcd does not answer: timed out"}
 	driven.expect("with a member down, once the manager has passed", down)
 
 	both(func(n *tenant) {
@@ -648,7 +660,9 @@ func TestMember0BeginsAClusterAndMembersJoinAndLeaveThroughItsQuorum(t *testing.
 
 	n.serve(etcdtest.Down(0))
 	votes("while the only voter is down", alone...)
-	n.expect("while the only voter is down", reading{Formed: true, Updated: "0 of 3"})
+	waiting := reading{Formed: true, Updated: "0 of 3", Waits: "the etcd in Pod dev-etcd-0 runs, and does not answer yet"}
+	waiting.Say = []string{"dev-etcd-0 its etcd does not answer: timed out", "dev-etcd-1 it waits for a word", "dev-etcd-2 it waits for a word"}
+	n.expect("while the only voter is down", waiting)
 	if member := n.records().Says.Members[1]; member.State != etcdpage.StateNoData {
 		t.Errorf("a member that waits to join says %+v", member)
 	}
@@ -669,7 +683,7 @@ func TestMember0BeginsAClusterAndMembersJoinAndLeaveThroughItsQuorum(t *testing.
 	n.serve(etcdtest.Down(0))
 	votes("while the one that is to stay is down", all...)
 	down := atRest(3)
-	down.Serve, down.Ready, down.Updated = 2, 2, "2 of 3"
+	down.Serve, down.Ready, down.Updated, down.Say = 2, 2, "2 of 3", []string{"dev-etcd-0 its etcd does not answer: timed out"}
 	n.expect("while the one that is to stay is down", down)
 	n.serve()
 	votes("after a shrink", alone...)

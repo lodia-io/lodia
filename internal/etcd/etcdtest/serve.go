@@ -156,12 +156,13 @@ func Ended(ordinal int, end corev1.ContainerStateTerminated) Option {
 	return func(s *situation) { s.of(ordinal).ended = &end }
 }
 
-// Says is the line on a member in etcd-says, which the members' controller words and the stand-in cannot.
+// Says is the line in etcd-says on a member that does not serve, in place of the members' controller's usual one.
+// One whose pod is there and does not run has none without it, though that controller has one for it, too.
 func Says(ordinal int, line string) Option {
 	return func(s *situation) { s.of(ordinal).says = line }
 }
 
-// Waits is the line in etcd-says on what the members' controller waits for, which the stand-in cannot word either.
+// Waits is the line in etcd-says on what the members' controller waits for, in place of its usual one.
 func Waits(line string) Option {
 	return func(s *situation) { s.waits = line }
 }
@@ -490,7 +491,7 @@ func (s *situation) records(r etcd.Records, set *appsv1.StatefulSet, owner *meta
 	if r.Formed != nil {
 		cluster, known = r.Formed.Cluster, r.Formed.Voters
 	}
-	says := &etcd.Says{Waits: s.waits}
+	says := &etcd.Says{Waits: cmp.Or(s.waits, s.awaited(set.Name, first))}
 	if r.Says != nil {
 		says.Started = r.Says.Started
 	}
@@ -500,14 +501,8 @@ func (s *situation) records(r etcd.Records, set *appsv1.StatefulSet, owner *meta
 		if m.pod != nil {
 			said.Pod, said.Revision = m.pod.UID, m.pod.Labels[appsv1.ControllerRevisionHashLabelKey]
 		}
-		// Without a quorum no etcd runs in a pod that has yet to join.
-		if m.runs() {
-			said.State = etcdpage.StateNoData
-			if m.votes || s.quorum {
-				said.State = etcdpage.StateRuns
-			}
-		}
-		said.Says, said.Serves = m.says, m.serves
+		said.State, said.Says = m.unserved(s.quorum)
+		said.Says, said.Serves = cmp.Or(m.says, said.Says), m.serves
 		voter := etcd.Voter{Name: said.Name, ID: idOf("member", said.Name)}
 		if on := slices.IndexFunc(known, func(v etcd.Voter) bool { return v.Name == said.Name }); on >= 0 {
 			voter = known[on]
@@ -540,6 +535,39 @@ func (s *situation) records(r etcd.Records, set *appsv1.StatefulSet, owner *meta
 	}
 	r.Formed.Voters = voters
 	return r, nil
+}
+
+// unserved is the state on the page of a member whose pod runs, and the line on it while it does not serve, worded as in internal/etcd/members, says.go.
+// Without a quorum no etcd runs in a pod that has yet to join.
+func (m *member) unserved(quorum bool) (state etcdpage.State, says string) {
+	switch {
+	case !m.runs():
+		return "", ""
+	case m.serves:
+		return etcdpage.StateRuns, ""
+	case m.answers:
+		return etcdpage.StateRuns, "its etcd reads nothing through the quorum: timed out"
+	case m.votes || quorum:
+		return etcdpage.StateRuns, "its etcd does not answer: timed out"
+	default:
+		return etcdpage.StateNoData, "it waits for a word"
+	}
+}
+
+// awaited is what the members' controller waits for while nobody serves, by member 0 and worded as in internal/etcd/members, says.go.
+func (s *situation) awaited(set, pod string) string {
+	switch m := s.of(0); {
+	case s.quorum:
+		return ""
+	case m.answers:
+		return fmt.Sprintf("the etcd in Pod %s answers, and reads nothing through its quorum: delete the pod if it stays so", pod)
+	case m.runs():
+		return fmt.Sprintf("the etcd in Pod %s runs, and does not answer yet", pod)
+	case m.pod != nil:
+		return fmt.Sprintf("Pod %s does not answer", pod)
+	default:
+		return fmt.Sprintf("StatefulSet %s has no Pod %s yet", set, pod)
+	}
 }
 
 // end deletes at once each pod of cp's etcd that a StatefulSet made and that goes.
