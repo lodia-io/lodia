@@ -247,6 +247,8 @@ func TestKeyMaterialPKICannotReadIsNeverReplaced(t *testing.T) {
 		data         map[string][]byte
 	}{
 		{"an encryption configuration that does not parse", "dev-encryption-config", map[string][]byte{lodiav1alpha1.EncryptionConfigKey: []byte("resources: [")}},
+		{"an encryption configuration that was made where there is no openssl", "dev-encryption-config", map[string][]byte{lodiav1alpha1.EncryptionConfigKey: []byte(
+			"apiVersion: apiserver.config.k8s.io/v1\nkind: EncryptionConfiguration\nresources:\n- resources: [secrets]\n  providers:\n  - secretbox:\n      keys:\n      - name: key-1798588800000000000\n        secret: \n  - identity: {}\n")}},
 		{"no configuration in the Secret", "dev-encryption-config", map[string][]byte{"other": []byte("x")}},
 		{"a ServiceAccount key that does not parse", "dev-sa-keys", map[string][]byte{lodiav1alpha1.SigningKeyKey: []byte("not a key")}},
 		{"an ECDSA ServiceAccount key", "dev-sa-keys", map[string][]byte{lodiav1alpha1.SigningKeyKey: ecPEM}},

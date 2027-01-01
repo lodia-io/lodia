@@ -388,6 +388,9 @@ func (w *clusterWalker) broken(s clusterWalk) string {
 			}
 		}
 	}
+	if w.linked(s) && s.Bundle != 0 && s.Bundle&s.Info == 0 {
+		return fmt.Sprintf("kubeadm join with the hashes of the bundle %b refuses the cluster-info %b", s.Bundle, s.Info)
+	}
 	if back := (s.Bundle | s.Info) & s.Past; back != 0 {
 		return fmt.Sprintf("CAs %b are handed out again, which a finished rotation has taken away", back)
 	}

@@ -1321,6 +1321,38 @@ func TestAWebhookOfTheManagementClusterThatFailsOrDeniesRefusesTheService(t *tes
 	}
 }
 
+func TestANewTenantWaitsForItsEndpointAgainOnceARefusalIsOver(t *testing.T) {
+	cp := controlPlane(t, loadBalancer())
+	testenv.Eventually(t, func() error {
+		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint)
+	})
+	pause(t, cp)
+	for _, leader := range []string{"the same operator", "a new one"} {
+		var requests testenv.Requests
+		requests.Answer = func(request string) error {
+			if request == "apply NetworkPolicy dev-kube-apiserver" {
+				return apierrors.NewForbidden(networkingv1.Resource("networkpolicies"), "dev-kube-apiserver", errors.New("denied by a policy"))
+			}
+			return nil
+		}
+		b := operatorAt(requests.Writes(unpaused()), revision)
+		if _, err := reconcile(t, b, cp); !apistatus.Refused(err) {
+			t.Fatalf("a pass whose NetworkPolicy is refused returned %v", err)
+		}
+		if err := expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused); err != nil {
+			t.Error(err)
+		}
+		requests.Answer = nil
+		if leader == "a new one" {
+			b = operatorAt(unpaused(), revision)
+		}
+		passOf(t, b, cp)
+		if err := expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint); err != nil {
+			t.Errorf("once the refusal is over, by %s: %v", leader, err)
+		}
+	}
+}
+
 func TestAPolicyThatRefusesADeploymentIsSaid(t *testing.T) {
 	ns := namespace(t)
 	binding := refuseScheduler(t, ns)
@@ -1372,12 +1404,9 @@ func TestAWaitOverWhatIsNotThereSaysSoAtTheObjectsGeneration(t *testing.T) {
 		Name: lodiav1alpha1.CABundleSecret.Name("dev"), Namespace: ns, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: "dev"},
 		OwnerReferences: []metav1.OwnerReference{foreignController()},
 	}}
-	for _, obj := range []client.Object{held, foreign} {
-		if err := k8s.Create(t.Context(), obj); err != nil {
-			t.Fatal(err)
-		}
+	if err := k8s.Create(t.Context(), foreign); err != nil {
+		t.Fatal(err)
 	}
-	markAvailable(t, held)
 	cp := create(t, ns, loadBalancer())
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
 	testenv.Eventually(t, func() error {
@@ -1404,9 +1433,10 @@ func TestAWaitOverWhatIsNotThereSaysSoAtTheObjectsGeneration(t *testing.T) {
 			return nil
 		})
 	}
-	if err := k8s.Delete(t.Context(), foreign); err != nil {
+	if err := k8s.Create(t.Context(), held); err != nil {
 		t.Fatal(err)
 	}
+	markAvailable(t, held)
 	testenv.Eventually(t, func() error {
 		return expectAt(cp, 2, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere,
 			"Deployment dev-kube-apiserver is controlled by ControlPlane dev (UID "+string(predecessor)+")"+untilItIsGone)

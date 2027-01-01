@@ -289,7 +289,7 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 	if err := r.clientBundle(ctx, t); err != nil {
 		return err
 	}
-	if t.client.own != nil && len(t.clusterTold()) > 0 {
+	if len(t.clusterTold()) > 0 {
 		for _, k := range kubeconfigs {
 			if err := r.kubeconfig(ctx, t, k); err != nil {
 				return err
@@ -482,7 +482,7 @@ func (k kubeconfig) read(s *corev1.Secret) *certs.Certificate {
 func (r *Part) kubeconfig(ctx context.Context, t *tenant, k kubeconfig) error {
 	name := t.secret(k.secret)
 	c, err := r.clientLeaf(t, k.read(t.existing[name]), certs.Profile{CommonName: k.user, Usages: clientAuth})
-	if err != nil {
+	if err != nil || c == nil {
 		return err
 	}
 	cert, err := certs.CertPEM(c.Cert, c.Links...)

@@ -10,7 +10,7 @@ If one is lost or damaged later, `CertificatesReady` says `KeyMissing`, and noth
 Some are not like that:
 
 - **The request CA** is made again at once, as long as the client bundle can be written.
-- **The kubelet signer** is replaced [in five minutes](a-new-ca-signs-at-once.md), as long as the client bundle is there.
+- **The kubelet signer** is replaced [by itself](a-new-ca-signs-at-once.md), as long as the client bundle is there.
 - **Every other CA and the ServiceAccount key** are replaced only for a [`CredentialRotation` that says `ifLost: Replace`](rotations-run-from-secrets.md).
 
 The encryption key is replaced by nothing, for what it encrypted would be lost.

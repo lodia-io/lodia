@@ -26,8 +26,6 @@ import (
 const (
 	// signingKeyIDAnnotation tells who reads no data of <cp>-sa-keys which key signs.
 	signingKeyIDAnnotation = "lodia.io/signing-key-id"
-	// keySetKept is how long a party outside may go on with a key set that it has read, the max-age of internal/discoveryserver.
-	keySetKept = time.Hour
 	// podTokensRenewed is when each kubelet has renewed the pods' tokens of an hour, the default
 	// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/token/token_manager.go#L172-L200).
 	podTokensRenewed = time.Hour
@@ -178,13 +176,13 @@ func (i Issuers) published() []string {
 func (i Issuers) known(s *corev1.Secret, next string, within time.Duration) time.Time {
 	at := settled(s, within)
 	if slices.ContainsFunc(i.Served, stillSigns) {
-		at = settled(s, within+keySetKept)
+		at = settled(s, within+discovery.KeptFor)
 	}
 	if i.Public != nil && stillSigns(*i.Public) {
 		if !slices.Contains(i.published(), next) {
 			return time.Time{}
 		}
-		at = later(at, settled(i.Documents, within+keySetKept))
+		at = later(at, settled(i.Documents, within+discovery.KeptFor))
 	}
 	return at
 }

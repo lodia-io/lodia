@@ -84,7 +84,7 @@ func (w *internalWorld) lodiaRuns(passes int) {
 	}
 }
 
-func (w *internalWorld) newestCopiesGoBack(run func(script string)) {
+func (w *internalWorld) newestCopiesGoBack(run func(script string) string) {
 	w.t.Helper()
 	run(pageCommands(w.t, w.cp, "runbooks/ca-key.md", "Put a Secret back") + backSteps(w.t, w.cp)[1])
 }
@@ -98,7 +98,7 @@ func backSteps(t *testing.T, cp *lodiav1alpha1.ControlPlane) []string {
 	return steps
 }
 
-func (w *internalWorld) yearlyRound(run func(script string)) {
+func (w *internalWorld) yearlyRound(run func(script string) string) {
 	w.t.Helper()
 	manifest := pageBlock(w.t, w.cp, "guides/rotate-yearly.md", "What a CronJob can do", "yaml")
 	run("kubectl apply -f - <<'EOF'\n" + manifest + "EOF\n" +
@@ -108,11 +108,11 @@ func (w *internalWorld) yearlyRound(run func(script string)) {
 func TestThePageBringsTheNewestKeysBackWhateverLodiaHasBegun(t *testing.T) {
 	enforceRotations(t)
 	lodia := runningLodia(t)
-	type step func(w *internalWorld, run func(script string))
-	nothing := func(*internalWorld, func(string)) {}
-	rotated := func(w *internalWorld, run func(string)) { w.rotatesEverything(run) }
-	asked := func(w *internalWorld, run func(string)) { w.asksForEverything(run) }
-	over := func(w *internalWorld, _ func(string)) { w.untilOver() }
+	type step func(w *internalWorld, run func(script string) string)
+	nothing := func(*internalWorld, func(string) string) {}
+	rotated := func(w *internalWorld, run func(string) string) { w.rotatesEverything(run) }
+	asked := func(w *internalWorld, run func(string) string) { w.asksForEverything(run) }
+	over := func(w *internalWorld, _ func(string) string) { w.untilOver() }
 	for _, c := range []struct {
 		name                string
 		passes              int
@@ -122,8 +122,8 @@ func TestThePageBringsTheNewestKeysBackWhateverLodiaHasBegun(t *testing.T) {
 		{"nothing", 0, nothing, rotated, nothing, nil},
 		{"waiting", 1, asked, over, nothing, nil},
 		{"over", 0, asked, over, over, []string{extensionsApart}},
-		{"yearly", 1, nothing, rotated, func(w *internalWorld, run func(string)) { w.yearlyRound(run) }, nil},
-		{"renewal", 1, nothing, func(w *internalWorld, _ func(string)) {
+		{"yearly", 1, nothing, rotated, func(w *internalWorld, run func(string) string) { w.yearlyRound(run) }, nil},
+		{"renewal", 1, nothing, func(w *internalWorld, _ func(string) string) {
 			w.clock.SetTime(w.clock.Now().Add(41 * day))
 			w.lodiaRuns(12)
 		}, nothing, nil},
@@ -213,15 +213,11 @@ func TestTheStepsNameEachSecretThatHasNoCopy(t *testing.T) {
 	cp := controlPlane(t, "yesterday-elsewhere")
 	publishEndpoint(t, cp)
 	reconcile(t, newReconciler(time.Hour), cp)
-	dir, run := shellFolder(t)
+	_, run := shellFolder(t)
 	before := secretsOf(t, cp)
-	run("{\n" + pageCommands(t, cp, "runbooks/ca-key.md", "Put a Secret back") + backSteps(t, cp)[1] + "} > said.txt\n")
-	said, err := os.ReadFile(filepath.Join(dir, "said.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	said := run(pageCommands(t, cp, "runbooks/ca-key.md", "Put a Secret back") + backSteps(t, cp)[1])
 	for name := range copiedSecrets(t, cp) {
-		if name != "dev-cakey-etcd" && !slices.Contains(strings.Split(string(said), "\n"), "no copy: "+name) {
+		if name != "dev-cakey-etcd" && !slices.Contains(strings.Split(said, "\n"), "no copy: "+name) {
 			t.Errorf("in a folder without copies nothing tells that %s was not put back:\n%s", name, said)
 		}
 	}

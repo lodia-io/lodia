@@ -155,6 +155,27 @@ func TestAClusterInfoThatMovesOrIsLostHasTheNewClusterCAAtOnce(t *testing.T) {
 	}
 }
 
+func TestAClusterInfoKeepsItsBundleAlsoWhileTheTenantRefusesAnotherAddon(t *testing.T) {
+	cp, admin, r := boundTenant(t, "tenant-cluster-ca-refusing")
+	first, stamp := clusterBundle(t, cp)
+	publishRootCA(t, admin, first)
+	reportControllerManagerRolledFor(t, cp, stamp)
+	refuseConfigMapIn(t, admin, metav1.NamespaceSystem, "kube-proxy")
+	moveEndpoint(t, cp)
+	pass := func(when string) {
+		t.Helper()
+		if err := passWith(t, r, cp); !apistatus.Refused(err) {
+			t.Fatalf("%s a pass whose kube-proxy is refused returned %v", when, err)
+		}
+		if at := serverOf(t, admin, metav1.NamespacePublic, "cluster-info", "kubeconfig"); at != "[https://203.0.113.77:31443]" || !bytes.Equal(joinsWith(t, admin), first) {
+			t.Errorf("%s cluster-info leads to %s, and has the bundle before: %t, want https://203.0.113.77:31443 and it", when, at, bytes.Equal(joinsWith(t, admin), first))
+		}
+	}
+	pass("after the endpoint has moved")
+	addAClusterCA(t, cp, "cluster-ca@1")
+	pass("while the controller manager runs with the bundle before")
+}
+
 func TestAHeldTenantIsToldANewClusterCAAndNothingElse(t *testing.T) {
 	cp, admin := heldTenant(t, "tenant-held-cluster-ca")
 	_, stamp := clusterBundle(t, cp)
@@ -190,6 +211,72 @@ func TestAHeldTenantIsToldANewClusterCAAndNothingElse(t *testing.T) {
 		}
 	}
 	expectClusterCATime(t, cp, "once cluster-info and the kube-root-ca.crt of kube-system of a held tenant hold the bundle", next)
+}
+
+func TestAHeldPassLeavesClusterInfoLeadingWhereItDoes(t *testing.T) {
+	const moved = "[https://203.0.113.77:31443]"
+	cp, admin, r := boundTenant(t, "tenant-held-moved")
+	first, stamp := clusterBundle(t, cp)
+	publishRootCA(t, admin, first)
+	reportControllerManagerRolledFor(t, cp, stamp)
+	if err := passWith(t, r, cp); err != nil {
+		t.Fatal(err)
+	}
+	refuseConfigMapIn(t, admin, metav1.NamespaceSystem, "kube-proxy")
+	moveEndpoint(t, cp)
+	if err := passWith(t, r, cp); !apistatus.Refused(err) {
+		t.Fatalf("a pass whose kube-proxy is refused returned %v", err)
+	}
+	setTarget(t, cp, version, previous)
+	held := func(when string, bundle []byte) {
+		t.Helper()
+		if err := passWith(t, r, cp); !apistatus.Refused(err) {
+			t.Fatalf("%s a held pass whose kube-proxy would be refused returned %v", when, err)
+		}
+		if at := serverOf(t, admin, metav1.NamespacePublic, "cluster-info", "kubeconfig"); at != moved || !bytes.Equal(joinsWith(t, admin), bundle) {
+			t.Errorf("%s cluster-info leads to %s, and has the bundle: %t, want %s and it", when, at, bytes.Equal(joinsWith(t, admin), bundle), moved)
+		}
+	}
+	held("with the endpoint moved before the hold", first)
+	second, next := addAClusterCA(t, cp, "cluster-ca@1")
+	publishRootCA(t, admin, second)
+	reportControllerManagerRolledFor(t, cp, next)
+	held("with a new cluster CA, too,", second)
+}
+
+func TestAHeldPassWritesNoServerThatItReadInClusterInfo(t *testing.T) {
+	cp, admin, r := boundTenant(t, "tenant-held-edited")
+	stored := func() *corev1.ConfigMap {
+		return get(t, admin, &corev1.ConfigMap{}, metav1.NamespacePublic, "cluster-info")
+	}
+	old := stored().Data["kubeconfig"]
+	moveEndpoint(t, cp)
+	if err := passWith(t, r, cp); err != nil {
+		t.Fatal(err)
+	}
+	setTarget(t, cp, version, previous)
+	moved := stored().Data["kubeconfig"]
+	for name, edited := range map[string]string{
+		"with its server in quotes": strings.Replace(moved, "https://203.0.113.77:31443", `"https://203.0.113.77:31443"`, 1),
+		"without a kubeconfig":      "",
+		"of a server that is gone":  old,
+	} {
+		info := stored()
+		if info.Data["kubeconfig"] = edited; edited == moved {
+			t.Fatalf("a cluster-info %s is no other than Lodia's own:\n%s", name, moved)
+		}
+		if err := admin.Update(t.Context(), info); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if err := passWith(t, r, cp); err != nil {
+				t.Fatal(err)
+			}
+			if after := stored().Data["kubeconfig"]; after != moved {
+				t.Errorf("a held pass over a cluster-info %s leaves\n%s\nwant\n%s", name, after, moved)
+			}
+		}
+	}
 }
 
 func TestAHeldTenantThatRefusesTheNewClusterCASaysSo(t *testing.T) {

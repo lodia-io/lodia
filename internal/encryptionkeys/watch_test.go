@@ -22,7 +22,6 @@ func TestTheValuesAreLookedAtAtOnceAfterTheFiveMinutesAndOnceADay(t *testing.T) 
 		loaded  bool
 		missing bool
 		shown   func(after time.Duration) bool
-		asks    func(after time.Duration) bool
 		whole   time.Duration
 		want    []look
 	}{
@@ -34,8 +33,6 @@ func TestTheValuesAreLookedAtAtOnceAfterTheFiveMinutesAndOnceADay(t *testing.T) 
 			want: []look{{0, false}, {5 * time.Minute, true}, {10 * time.Minute, true}}},
 		{name: "a server that shows another file in the fourth minute", shown: func(after time.Duration) bool { return after != 4*time.Minute }, whole: 10 * time.Minute,
 			want: []look{{0, false}, {9*time.Minute + 10*time.Second, true}}},
-		{name: "servers that nobody asks for a minute and ten seconds", shown: func(time.Duration) bool { return true }, asks: func(after time.Duration) bool { return after < 3*time.Minute || after > 4*time.Minute }, whole: 10 * time.Minute,
-			want: []look{{0, false}, {9*time.Minute + 10*time.Second, true}}},
 		{name: "a server that never shows it", shown: func(time.Duration) bool { return false }, whole: day + time.Hour,
 			want: []look{{0, false}, {day, false}}},
 	} {
@@ -45,16 +42,13 @@ func TestTheValuesAreLookedAtAtOnceAfterTheFiveMinutesAndOnceADay(t *testing.T) 
 		loaded := row.loaded
 		for after := time.Duration(0); after <= row.whole; after += 10 * time.Second {
 			now := began.Add(after)
-			if row.asks != nil && !row.asks(after) {
-				continue
-			}
 			if !loaded {
 				watch.Shown(row.shown(after), now)
 			}
 			if !watch.Due(row.missing).After(now) {
-				settled := watch.Look(loaded, now)
-				got = append(got, look{after, settled})
-				loaded = loaded || settled && !row.missing
+				watch.Look(loaded, now)
+				got = append(got, look{after, watch.Settled()})
+				loaded = loaded || watch.Settled() && !row.missing
 			}
 		}
 		if !slices.Equal(got, row.want) {

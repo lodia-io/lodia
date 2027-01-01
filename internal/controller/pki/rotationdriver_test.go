@@ -89,16 +89,16 @@ func TestAnObjectWaitsForTheRotationUnderWayAndStartsByItself(t *testing.T) {
 	pass(t, r, clock, cp)
 	expectWaits := func(o *lodiav1alpha1.CredentialRotation, want string) {
 		t.Helper()
-		if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != want+then {
-			t.Errorf("%s says %q, want %q", o.Name, message, want+then)
+		if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != want {
+			t.Errorf("%s says %q, want %q", o.Name, message, want)
 		}
 	}
-	expectWaits(second, "CredentialRotation first is rotating the kubelet signer")
+	expectWaits(second, "CredentialRotation first is rotating the kubelet signer"+then)
 	handedOver(t, r, clock, cp)
 	since := sinceOn(t, secretOf(t, cp, "dev-kubelet-signer"))
 	clock.SetTime(since)
 	reconcileOnce(t, r, cp)
-	expectWaits(second, "CredentialRotation first is rotating the kubelet signer, with a grace until "+stampOf(since.Add(2*time.Hour)))
+	expectWaits(second, "CredentialRotation first is rotating the kubelet signer, with a grace until "+stampOf(since.Add(2*time.Hour))+then)
 
 	third := newRotation(t, cp, "third", 1800, ofSigner)
 	reconcileOnce(t, r, cp)
@@ -116,7 +116,7 @@ func TestAnObjectWaitsForTheRotationUnderWayAndStartsByItself(t *testing.T) {
 	if message := certificatesReady(t, cp).Message; !strings.Contains(message, undriven) {
 		t.Errorf("beside objects that wait alone CertificatesReady says %q, want %q in it", message, undriven)
 	}
-	expectWaits(third, "a rotation of the kubelet signer that no CredentialRotation drives is under way, with a grace until "+stampOf(since.Add(2*time.Hour)))
+	expectWaits(third, "a rotation of the kubelet signer that no CredentialRotation drives is under way, with a grace until "+stampOf(since.Add(2*time.Hour))+"; the rotation for this object starts by itself, at the latest after that")
 	clock.SetTime(since.Add(2 * time.Hour))
 	reconcileOnce(t, r, cp)
 	if s := readClientCAs(t, cp); len(s.record) != 0 || !s.signer.Equal(next) || s.next != nil {
@@ -149,7 +149,7 @@ func TestARotationWhoseObjectIsDeletedIsToldWithTheCertificates(t *testing.T) {
 			cp, r, clock := rotatingTenant(t, "queue-deleted-"+c.name)
 			o := newRotation(t, cp, "rotate", 3600, c.change)
 			pass(t, r, clock, cp)
-			want := "every certificate verifies and is valid beyond its renewal time; the rotation of " + c.what + " runs to its end without its CredentialRotation"
+			want := "every certificate verifies; the rotation of " + c.what + " runs to its end without its CredentialRotation"
 			if end := freshRotation(t, o).Status.GraceEndTime; end != nil {
 				want += ", with a grace until " + stampOf(end.Time)
 			}
@@ -161,6 +161,25 @@ func TestARotationWhoseObjectIsDeletedIsToldWithTheCertificates(t *testing.T) {
 				t.Errorf("CertificatesReady says %q, want %q", message, want)
 			}
 		})
+	}
+}
+
+func TestASignerRotationWithZeroIsToldOfWhenItsObjectIsDeletedBeforeTheNewOneSigns(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "queue-deleted-signer")
+	o := newRotation(t, cp, "rotate", 0, ofSigner)
+	pass(t, r, clock, cp)
+	if err := k8s.Delete(t.Context(), o); err != nil {
+		t.Fatal(err)
+	}
+	waits := newRotation(t, cp, "waits", 3600, ofSigner)
+	pass(t, r, clock, cp)
+	const note = "; the rotation of the kubelet signer runs to its end without its CredentialRotation"
+	if message := certificatesReady(t, cp).Message; !strings.HasSuffix(message, note) {
+		t.Errorf("CertificatesReady says %q, want %q at its end", message, note)
+	}
+	const turn = "a rotation of the kubelet signer that no CredentialRotation drives is under way; the rotation for this object starts by itself, at the latest after that"
+	if message := readyMessage(t, waits, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != turn {
+		t.Errorf("the object that waits says %q, want %q", message, turn)
 	}
 }
 
@@ -484,7 +503,6 @@ func TestTheFirstCredentialIsForNobodyAndAnObjectFromBeforeItGetsAnotherAfterIt(
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			cp := controlPlane(t, "driver-first-"+c.name)
-			publishEndpoint(t, cp)
 			r, clock := longLived(), clocktesting.NewFakePassiveClock(time.Now())
 			r.Clock, r.SignerPropagation = clock, propagation
 			o := newRotation(t, cp, "rotate", 3600, withoutGrace, func(s *lodiav1alpha1.CredentialRotationSpec) { s.Credential = c.credential })
@@ -506,7 +524,9 @@ func TestTheFirstCredentialIsForNobodyAndAnObjectFromBeforeItGetsAnotherAfterIt(
 			if uids := uidsOn(secretOf(t, cp, c.secret)); len(uids) != 0 {
 				t.Fatalf("the first %s names %v, want nobody", c.secret, uids)
 			}
-			says("once there is a first one", "the rotation for this object starts by itself once the control plane runs with "+c.what+" that is there now")
+			expectCertificatesReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint)
+			says("once there is a first one, and no address", "the rotation for this object starts by itself, at the latest once the control plane runs with "+c.what+" that is there now")
+			publishEndpoint(t, cp)
 			clock.SetTime(clock.Now().Add(time.Minute))
 			withoutEtcd()
 			if begun := len(uidsOn(secretOf(t, cp, c.secret))) > 0; begun != c.withoutEtcd {

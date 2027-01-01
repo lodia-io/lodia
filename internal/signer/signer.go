@@ -37,6 +37,8 @@ type Signer struct {
 	refreshHint time.Duration
 	log         *slog.Logger
 	current     atomic.Pointer[keySet]
+	// waits is what the log says last of a wait for the kubelet.
+	waits string
 }
 
 // New returns a Signer whose keys kube-apiserver fetches again each refreshHint.
@@ -52,7 +54,15 @@ func (s *Signer) Ready() bool {
 
 // Reload says whether the key set of the directory is the one in use.
 func (s *Signer) Reload() bool {
-	next, err := s.load()
+	// It begins with no keys from before the restart that the pod is for: a watch that kube-apiserver lets in by an old one runs on once it is gone.
+	if err := volumewatch.Brought("keys-dir", s.dir); err != nil && !s.Ready() {
+		if s.waits != err.Error() {
+			s.waits = err.Error()
+			s.log.Info("waiting", "for", "the kubelet", "error", err)
+		}
+		return false
+	}
+	next, err := loadKeySet(s.dir)
 	if err != nil {
 		failed := "key set not loaded, serving the last one"
 		if !s.Ready() {
@@ -72,16 +82,6 @@ func (s *Signer) Reload() bool {
 	s.current.Store(next)
 	s.log.Info("key set loaded", "signing", next.signingKID, "keys", next.kids())
 	return true
-}
-
-// load begins with no keys from before the restart that the pod is for: a watch that kube-apiserver lets in by an old one runs on once it is gone.
-func (s *Signer) load() (*keySet, error) {
-	if !s.Ready() {
-		if err := volumewatch.Brought("keys-dir", s.dir); err != nil {
-			return nil, err
-		}
-	}
-	return loadKeySet(s.dir)
 }
 
 func (s *Signer) Watch(ctx context.Context) {

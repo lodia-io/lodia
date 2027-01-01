@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net"
 	"strconv"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -56,15 +57,7 @@ func (r *Reconciler) shareClusterCA(ctx context.Context, cp, stored *lodiav1alph
 	if err != nil || !signed {
 		return nil, err
 	}
-	endpoint := cp.Status.Endpoint
-	if addons := cp.Status.Addons; addons != nil && addons.Endpoint != (lodiav1alpha1.EndpointStatus{}) {
-		endpoint = addons.Endpoint
-	}
-	info, err := clusterInfo(serverOf(endpoint), bundle.Data[lodiav1alpha1.CACertKey])
-	if err != nil {
-		return nil, err
-	}
-	shared, err := tenant.replaceClusterInfo(ctx, info)
+	shared, err := tenant.replaceClusterCA(ctx, cp, bundle.Data[lodiav1alpha1.CACertKey])
 	if f, ok := errors.AsType[*failure](err); ok && f.verdict != "" {
 		return f, nil
 	}
@@ -74,8 +67,17 @@ func (r *Reconciler) shareClusterCA(ctx context.Context, cp, stored *lodiav1alph
 	return nil, r.applyStatus(ctx, cp, stored, lodiav1alpha1.AddonsStatus{ClusterCATime: stamp})
 }
 
-// keepClusterInfo has info repeat the kubeconfig that the tenant has, if there is one.
-func (a tenantAPI) keepClusterInfo(ctx context.Context, info *unstructured.Unstructured) error {
+// clusterInfoOf returns the kubeconfig of a stored cluster-info and whether it leads to server.
+func clusterInfoOf(body []byte, server string) (file string, leads bool) {
+	stored, err := tenantclient.Decode(body, nil, fileOf(clusterInfoKey))
+	if err != nil {
+		return "", false
+	}
+	return *stored, strings.Contains(*stored, "server: "+server+"\n")
+}
+
+// keepClusterInfo has info repeat the kubeconfig that the tenant has, if that leads to server.
+func (a tenantAPI) keepClusterInfo(ctx context.Context, info *unstructured.Unstructured, server string) error {
 	body, err := a.read(ctx, entryOf(info))
 	if err != nil {
 		return failed(entryOf(info), err)
@@ -83,22 +85,33 @@ func (a tenantAPI) keepClusterInfo(ctx context.Context, info *unstructured.Unstr
 	if body == nil {
 		return nil
 	}
-	if file, err := tenantclient.Decode(body, nil, fileOf(clusterInfoKey)); err == nil && *file != "" {
-		return unstructured.SetNestedField(info.Object, *file, "data", clusterInfoKey)
+	if file, leads := clusterInfoOf(body, server); leads {
+		return unstructured.SetNestedField(info.Object, file, "data", clusterInfoKey)
 	}
 	return nil
 }
 
-// replaceClusterInfo writes only where the kubeconfig is another, and says whether the tenant has the one of info.
+// replaceClusterCA changes the CA of cluster-info alone, since a moved endpoint waits for the grant, and says whether the tenant has it.
+// One that does not lead to status.endpoint gets status.addons.endpoint, which follows a move once every add-on has it.
+// Its own server is never written back, since a person may have edited it.
 // One that is missing the rest of the held pass makes again, and one of another owner stays.
-func (a tenantAPI) replaceClusterInfo(ctx context.Context, info *unstructured.Unstructured) (bool, error) {
-	e := entryOf(info)
+func (a tenantAPI) replaceClusterCA(ctx context.Context, cp *lodiav1alpha1.ControlPlane, clusterCA []byte) (bool, error) {
+	e := entry{Version: "v1", Kind: "ConfigMap", Namespace: metav1.NamespacePublic, Name: "cluster-info"}
 	body, err := a.read(ctx, e)
 	if err != nil {
 		return false, failed(e, err)
 	}
 	if body == nil {
 		return false, nil
+	}
+	endpoint := cp.Status.Endpoint
+	file, leads := clusterInfoOf(body, serverOf(endpoint))
+	if addons := cp.Status.Addons; !leads && addons != nil && addons.Endpoint != (lodiav1alpha1.EndpointStatus{}) {
+		endpoint = addons.Endpoint
+	}
+	info, err := clusterInfo(serverOf(endpoint), clusterCA)
+	if err != nil {
+		return false, err
 	}
 	existing, err := tenantclient.Decode(body, nil, objectOf(e.Kind, info.Object))
 	if err != nil {
@@ -107,8 +120,7 @@ func (a tenantAPI) replaceClusterInfo(ctx context.Context, info *unstructured.Un
 	if !existing.applied {
 		return false, nil
 	}
-	wanted, _, _ := unstructured.NestedString(info.Object, "data", clusterInfoKey)
-	if file, err := tenantclient.Decode(body, nil, fileOf(clusterInfoKey)); err == nil && *file == wanted {
+	if wanted, _, _ := unstructured.NestedString(info.Object, "data", clusterInfoKey); file == wanted {
 		return true, nil
 	}
 	// The rest of the pass compares the object with its own render, which may have a newer endpoint.

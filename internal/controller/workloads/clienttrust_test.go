@@ -200,7 +200,7 @@ func TestTheReportWaitsForTheLastPodOfAnOlderTemplateAndNamesOneThatDoesNotEnd(t
 		if got := reportedReduction(t, cp); got != issued {
 			t.Fatalf("with %s the report is %s, want %s", name, got, issued)
 		}
-		if message := condition(t, cp).Message; strings.Contains(message, "no rotation ends before every pod of kube-apiserver has restarted") != (name == "a terminating pod") {
+		if message := condition(t, cp).Message; strings.Contains(message, "a rotation that restarts kube-apiserver waits for every pod of it") != (name == "a terminating pod") {
 			t.Errorf("with %s APIServerReady says %q", name, message)
 		}
 	}

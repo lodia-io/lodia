@@ -6,6 +6,7 @@ Decided 2026-12-02.
 
 - **The operator's configuration holds requests and a memory limit for each container,** etcd and its sidecar included (`defaults.resources`), but for `install`, whose figures [are fixed](../reference/configuration.md#memory-and-cpu).
 - **Each Go container but etcd's sidecar runs with `GOMEMLIMIT` at nine tenths of its limit, and one that runs etcd at three quarters.**
+  The `serve` of [the tunnel](apiserver-proxy.md) takes off it what its sockets may hold, which Go does not see.
   `GOGC` stays at Go's default, 100.
 - **A `ControlPlane` and a `DatastoreClass` override by resource name, always a request with its limit.**
   A name that they set replaces both of the default's, and a name that they leave out keeps both.

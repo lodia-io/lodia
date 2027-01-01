@@ -204,9 +204,9 @@ func TestARestartThatWaitsForAPodPastItsTimeToEndSaysSo(t *testing.T) {
 		want        string
 	}{
 		{"a pod of the API server that began to terminate three minutes ago", apiServer, 1, 3 * time.Minute, before,
-			"no rotation ends before every pod of kube-apiserver has restarted, and pods of an older template still terminate (1): if their node is lost, see https://docs.lodia.io/operate/troubleshooting/#a-node-of-the-management-cluster-is-lost"},
+			"a rotation that restarts kube-apiserver waits for every pod of it, and pods of an older template still terminate (1): if their node is lost, see https://docs.lodia.io/operate/troubleshooting/#a-node-of-the-management-cluster-is-lost"},
 		{"one of the controller manager", controllerManager, 1, 3 * time.Minute, before,
-			"no rotation ends before every pod of kube-controller-manager has restarted, and pods of an older template still terminate (1): if their node is lost, see https://docs.lodia.io/operate/troubleshooting/#a-node-of-the-management-cluster-is-lost"},
+			"a rotation that restarts kube-controller-manager waits for every pod of it, and pods of an older template still terminate (1): if their node is lost, see https://docs.lodia.io/operate/troubleshooting/#a-node-of-the-management-cluster-is-lost"},
 		{"one of the scheduler", scheduler, 1, 3 * time.Minute, before, ""},
 		{"a pod that began a minute ago", apiServer, 1, time.Minute, before, ""},
 		{"a pod that a drain evicts while no restart waits", apiServer, 1, 3 * time.Minute, asked, ""},

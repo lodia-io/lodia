@@ -27,7 +27,7 @@ spec:
 kubectl -n team-a wait credentialrotation/prod-eu-client-ca-2026-12 --for=condition=Ready --timeout=1h
 ```
 
-It takes about half an hour, and then every copy of the old kubeconfigs is refused.
+It takes some 20 minutes, and then every copy of the old kubeconfigs is refused.
 No node notices, and no person: [what a `KubeconfigRequest` gave](rotate-credentials.md#a-leaked-kubeconfig) has a CA of its own.
 
 Then [copy the CA keys](../operate/ca-keys.md) again.

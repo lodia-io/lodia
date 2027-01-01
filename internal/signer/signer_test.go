@@ -280,11 +280,13 @@ func TestASignerBeginsWithNoKeysFromBeforeTheRestartThatItsPodIsFor(t *testing.T
 		lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, secondKey), "verify-k1.pub": sakeystest.PublicPEM(t, firstKey), volumewatch.TimeFile: []byte("2026-12-30T08:59:59Z"),
 	}
 	writeSecretVolume(t, dir, older)
-	if s.Reload() || s.Ready() {
-		t.Fatal("a signer begins with an old key that the restart of its pod is to end")
+	for range 2 {
+		if s.Reload() || s.Ready() {
+			t.Fatal("a signer begins with an old key that the restart of its pod is to end")
+		}
 	}
-	if want := "the kubelet has yet to bring the --keys-dir of " + asked + ", and the one here is of 2026-12-30T08:59:59Z"; !strings.Contains(log.String(), want) {
-		t.Errorf("the log is %q, want %q in it", &log, want)
+	if want := "the kubelet has yet to bring the --keys-dir of " + asked + ", and the one here is of 2026-12-30T08:59:59Z"; strings.Count(log.String(), want) != 1 || strings.Contains(log.String(), "level=ERROR") {
+		t.Errorf("after two looks the log is %q, want %q in it once, and no error", &log, want)
 	}
 	writeSecretVolume(t, dir, map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, secondKey), volumewatch.TimeFile: []byte(asked)})
 	if !s.Reload() || !slices.Equal(kids(fetch(t, s)), []string{sakeystest.KID(t, secondKey)}) {

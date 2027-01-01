@@ -114,8 +114,7 @@ The daily copy has to go on meanwhile, since each round makes new keys.
 
 ## From Git, and for many clusters
 
-Created again, the same manifest rotates again.
-So if it came from Git, take it out there once it is `Completed`.
+If a manifest came from Git, [take it out there](rotate-credentials.md#afterwards) once its object is `Completed`.
 Its `requestedBy` is then the name of the tool, such as `system:serviceaccount:flux-system:kustomize-controller`.
 
 A rotation waits for no [maintenance window](upgrade-kubernetes.md#maintenance-windows) and for no other cluster.

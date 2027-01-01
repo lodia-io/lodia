@@ -595,6 +595,29 @@ func signerPrepared(t *testing.T, r *pki.Part, clock *clocktesting.FakePassiveCl
 	return since
 }
 
+func TestTheGraceOfASignerRotationWithinTheYearlyRenewalIsItsOwn(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "rotation-within-renewal")
+	first := readClientCAs(t, cp).signer
+	clock.SetTime(certs.RenewalTime(first).Add(time.Minute))
+	for range 2 {
+		reconcileOnce(t, r, cp)
+	}
+	renewed := readClientCAs(t, cp)
+	if renewed.signer.Equal(first) || !containsCert(renewed.bundle, first) {
+		t.Fatal("the signer of the renewal does not sign beside the first")
+	}
+	o := newRotation(t, cp, "rotate", 604800, ofSigner)
+	for range 2 {
+		reconcileOnce(t, r, cp)
+	}
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
+	clock.SetTime(sinceOn(t, secretOf(t, cp, "dev-kubelet-signer")).Add(7 * day))
+	reconcileOnce(t, r, cp)
+	if s := readClientCAs(t, cp); s.signer.Equal(renewed.signer) || containsCert(s.bundle, first) || containsCert(s.bundle, renewed.signer) {
+		t.Errorf("a week after the new signer signs the bundle holds %v, want it without both before it", subjects(s.bundle))
+	}
+}
+
 func TestALowerGraceEndsTheRotationSoonerAndIsKeptWithoutItsObject(t *testing.T) {
 	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "rotation-falls")
@@ -614,7 +637,7 @@ func TestALowerGraceEndsTheRotationSoonerAndIsKeptWithoutItsObject(t *testing.T)
 		if s := readClientCAs(t, cp); len(s.record) != c.replaced {
 			t.Fatalf("%d seconds into the grace dev-kubelet-signer records %v, want %d", c.into, subjects(s.record), c.replaced)
 		}
-		want := "every certificate verifies and is valid beyond its renewal time"
+		want := "every certificate verifies"
 		if c.replaced > 0 {
 			want += "; the rotation of the kubelet signer runs to its end without its CredentialRotation, with a grace until " + stampOf(since.Add(time.Hour))
 		}
@@ -648,7 +671,7 @@ func TestDeletingTheObjectAtAnyStepChangesNothing(t *testing.T) {
 				case "handed-over":
 					want = "; the rotation of the kubelet signer runs to its end without its CredentialRotation, with a grace until " + stampOf(sinceOn(t, secretOf(t, cp, "dev-kubelet-signer")).Add(time.Minute))
 				}
-				if c := certificatesReady(t, cp); c.Status != metav1.ConditionTrue || c.Message != "every certificate verifies and is valid beyond its renewal time"+want {
+				if c := certificatesReady(t, cp); c.Status != metav1.ConditionTrue || c.Message != "every certificate verifies"+want {
 					t.Errorf("CertificatesReady is %s: %s, want True and %q", c.Status, c.Message, want)
 				}
 			}
@@ -706,7 +729,7 @@ func TestAnOldCopyOfTheClientCA(t *testing.T) {
 		if s := readClientCAs(t, cp); !s.ca.Equal(first.ca) || len(s.replaced) != 1 || !s.replaced[0].Equal(b.ca) || len(uidsOn(s.key)) != 0 {
 			t.Fatalf("dev-cakey-client holds %s beside %v for %v, want the client CA of the copy beside the newer one, for nobody", s.ca.Subject.CommonName, subjects(s.replaced), uidsOn(s.key))
 		}
-		want := "a rotation of the client CA that no CredentialRotation drives is under way; the rotation for this object starts by itself after that"
+		want := "a rotation of the client CA that no CredentialRotation drives is under way; the rotation for this object starts by itself, at the latest after that"
 		if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != want {
 			t.Errorf("the object says %q, want %q", message, want)
 		}

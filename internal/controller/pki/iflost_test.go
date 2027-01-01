@@ -157,6 +157,68 @@ func TestWhatIsLostIsReplacedOnlyOnceTheObjectSaysReplace(t *testing.T) {
 	}
 }
 
+func TestTheWordForOneLossCountsForNoneAfterTheGraceHasBegun(t *testing.T) {
+	const spent = "; ifLost of this object counted until its grace began: create another object if no copy will come"
+	for name, goesOn := range map[string]func(t *testing.T, w *losing, o *lodiav1alpha1.CredentialRotation, second *corev1.Secret){
+		"copy": func(t *testing.T, w *losing, o *lodiav1alpha1.CredentialRotation, second *corev1.Secret) {
+			t.Helper()
+			putBack(t, w.cp, second)
+			reconcileOnce(t, w.r, w.cp)
+			if s := secretOf(t, w.cp, w.secret); !bytes.Equal(s.Data[lodiav1alpha1.TLSCertKey], second.Data[lodiav1alpha1.TLSCertKey]) {
+				t.Error("another cluster CA stands in place of the one that was put back")
+			}
+			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+		},
+		"another": func(t *testing.T, w *losing, o *lodiav1alpha1.CredentialRotation, _ *corev1.Secret) {
+			t.Helper()
+			again := newRotation(t, w.cp, "again", 90000, ofClusterCA, replacing)
+			reconcileOnce(t, w.r, w.cp)
+			if uids := uidsOn(secretOf(t, w.cp, w.secret)); !slices.Equal(uids, []types.UID{again.UID, o.UID}) {
+				t.Errorf("the third cluster CA is for %v, want both objects", uids)
+			}
+			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
+			if end := freshRotation(t, o).Status.GraceEndTime; end != nil {
+				t.Errorf("before the grace of the third cluster CA begins the object names the end of the one before it, %s", end)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := losses[1].tenant(t, "lost-twice-"+name)
+			loseClusterKey(t, w.r, w.clock, w.cp, "not replaced within 30 days")
+			o := newRotation(t, w.cp, "rotate", 0, ofClusterCA, replacing, withoutGrace)
+			since := prepared(t, w.r, w.clock, w.cp, o)
+			second := secretOf(t, w.cp, w.secret)
+			w.clock.SetTime(since.Add(20 * day))
+			reconcileOnce(t, w.r, w.cp)
+
+			deleteSecrets(t, w.cp, w.secret)
+			asks := func(when string) {
+				t.Helper()
+				reconcileOnce(t, w.r, w.cp)
+				if secretsOf(t, w.cp)[w.secret] != nil {
+					t.Fatalf("%s a third cluster CA is made by the word for the first loss", when)
+				}
+				expectKeyMissing(t, w.cp, clusterCALost)
+				w.says(t, o, clusterCALost+"not replaced within 30 days"+seeRunbook+spent)
+				if end := freshRotation(t, o).Status.GraceEndTime; end == nil || !end.Time.Equal(since.Add(month)) {
+					t.Errorf("%s the object names the end %v of its grace, want %s", when, end, since.Add(month))
+				}
+			}
+			asks("after the second loss")
+			refused := newRotation(t, w.cp, "refused", 90000, ofClusterCA, replacing)
+			w.r.Client = failingApply{Client: controller, secret: w.secret}
+			reconcileFails(t, w.r, w.cp)
+			w.r.Client = controller
+			if err := k8s.Delete(t.Context(), refused); err != nil {
+				t.Fatal(err)
+			}
+			asks("without the other object, whose write was refused,")
+			goesOn(t, w, o, second)
+		})
+	}
+}
+
 func TestWhatIsLostIsReplacedOnceWhateverHappensMeanwhile(t *testing.T) {
 	t.Parallel()
 	for _, l := range losses {

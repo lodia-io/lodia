@@ -309,7 +309,7 @@ func TestAServiceAccountKeyRotationWhoseWriteIsRefusedSaysWhereItStands(t *testi
 
 func TestAServiceAccountKeyRotationWithoutItsObjectIsToldUntilItEnds(t *testing.T) {
 	t.Parallel()
-	const issued = "every certificate verifies and is valid beyond its renewal time"
+	const issued = "every certificate verifies"
 	k := keyTenant(t, "sa-key-undriven")
 	certificatesSay := func(when, want string) {
 		t.Helper()
@@ -325,7 +325,7 @@ func TestAServiceAccountKeyRotationWithoutItsObjectIsToldUntilItEnds(t *testing.
 		t.Fatal(err)
 	}
 	k.pass(t)
-	k.says(t, second, lodiav1alpha1.ReasonRotationInProgress, "a rotation of the ServiceAccount key that no CredentialRotation drives is under way; the rotation for this object starts by itself after that", time.Time{})
+	k.says(t, second, lodiav1alpha1.ReasonRotationInProgress, "a rotation of the ServiceAccount key that no CredentialRotation drives is under way; the rotation for this object starts by itself, at the latest after that", time.Time{})
 	if err := k8s.Delete(t.Context(), second); err != nil {
 		t.Fatal(err)
 	}

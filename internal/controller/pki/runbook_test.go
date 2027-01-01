@@ -46,30 +46,33 @@ func pageBlocks(t *testing.T, cp *lodiav1alpha1.ControlPlane, page, heading, lan
 	if err != nil {
 		t.Fatal(err)
 	}
-	section := regexp.MustCompile("(?s)\n###? " + regexp.QuoteMeta(heading) + "\n(.*?)(?:\n## |$)").Find(content)
+	_, section, _ := strings.Cut(string(content), "# "+heading+"\n")
+	section = regexp.MustCompile("\n##+ ").Split(section, 2)[0]
 	var blocks []string
-	for _, b := range regexp.MustCompile("(?s)\n( *)```"+language+"(\n.*?\n) *```\n").FindAllSubmatch(section, -1) {
-		blocks = append(blocks, strings.NewReplacer("team-a", cp.Namespace, "prod-eu", cp.Name).Replace(strings.ReplaceAll(string(b[2]), "\n"+string(b[1]), "\n")))
+	for _, block := range regexp.MustCompile("(?s)\n( *)```"+language+"(\n.*?\n) *```\n").FindAllStringSubmatch(section, -1) {
+		blocks = append(blocks, strings.NewReplacer("team-a", cp.Namespace, "prod-eu", cp.Name).Replace(strings.ReplaceAll(block[2], "\n"+block[1], "\n")))
 	}
-	if len(blocks) == 0 {
+	if blocks == nil {
 		t.Fatalf("docs/%s has no block of %s under %q", page, language, heading)
 	}
 	return blocks
 }
 
-func shellFolder(t *testing.T) (dir string, run func(script string)) {
+func shellFolder(t *testing.T) (dir string, run func(script string) string) {
 	t.Helper()
 	dir = t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "kubeconfig"), kubeconfig, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return dir, func(script string) {
+	return dir, func(script string) string {
 		t.Helper()
 		shell := exec.CommandContext(t.Context(), "bash", "-c", "set -euo pipefail\n"+script)
 		shell.Dir, shell.Env = dir, append(os.Environ(), "KUBECONFIG="+filepath.Join(dir, "kubeconfig"), "PATH="+os.Getenv("KUBEBUILDER_ASSETS")+":"+os.Getenv("PATH"))
-		if out, err := shell.CombinedOutput(); err != nil {
+		out, err := shell.CombinedOutput()
+		if err != nil {
 			t.Fatalf("the page's commands stopped: %v\n%s", err, out)
 		}
+		return string(out)
 	}
 }
 
@@ -272,6 +275,69 @@ func TestTheRunbookPutsACopyInPlaceOfWhatIsThere(t *testing.T) {
 	}
 }
 
+func TestTheRunbookPutsBackWhatItReadsFromARunningPod(t *testing.T) {
+	t.Parallel()
+	cp := controlPlane(t, "runbook-read")
+	publishEndpoint(t, cp)
+	reconcile(t, newReconciler(time.Hour), cp)
+	put := pageCommands(t, cp, "runbooks/ca-key.md", "Put a Secret back")
+	for _, c := range []struct {
+		heading string
+		volumes map[string]string
+		put     string
+	}{
+		{"encryption-config and sa-keys", map[string]string{"encryption": encryptionConfig, "sa-keys": "dev-sa-keys"}, "put dev-encryption-config.yaml\nput dev-sa-keys.yaml\n"},
+		{"cakey-cluster", map[string]string{"serving": "dev-apiserver-serving", "ca-bundle": "dev-ca-bundle"}, ""},
+		{"client-ca, together with the kubelet signer", map[string]string{"client-ca": "dev-client-ca"}, ""},
+	} {
+		t.Run(c.heading, func(t *testing.T) {
+			dir, run := shellFolder(t)
+			before := map[string]*corev1.Secret{}
+			for volume, name := range c.volumes {
+				before[name] = secretOf(t, cp, name)
+				if err := os.Mkdir(filepath.Join(dir, volume), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				for file, content := range before[name].Data {
+					if err := os.WriteFile(filepath.Join(dir, volume, file), content, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				deleteSecrets(t, cp, name)
+			}
+			blocks := pageBlocks(t, cp, "runbooks/ca-key.md", c.heading, "sh")
+			run(put + blocks[len(blocks)-1] + c.put)
+			for name, was := range before {
+				if s := secretOf(t, cp, name); !maps.EqualFunc(s.Data, was.Data, bytes.Equal) || s.Type != was.Type {
+					t.Errorf("%s holds %v of the type %s, want %v of the type %s", name, slices.Sorted(maps.Keys(s.Data)), s.Type, slices.Sorted(maps.Keys(was.Data)), was.Type)
+				}
+			}
+		})
+	}
+}
+
+func TestThePageOfTheSignerDeletesEveryJoinTokenAndNoOtherSecret(t *testing.T) {
+	made := map[corev1.SecretType]*corev1.Secret{}
+	for _, kind := range []corev1.SecretType{corev1.SecretTypeBootstrapToken, corev1.SecretTypeOpaque} {
+		made[kind] = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{GenerateName: "made-", Namespace: metav1.NamespaceSystem}, Type: kind, StringData: map[string]string{"token-id": "abcdef"}}
+		if err := k8s.Create(t.Context(), made[kind]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, run := shellFolder(t)
+	if err := os.WriteFile(filepath.Join(dir, "dev.kubeconfig"), kubeconfig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev"}}
+	run(pageCommands(t, cp, "guides/rotate-kubelet-signer.md", "When the nodes have to join again"))
+	for kind, s := range made {
+		err := k8s.Get(t.Context(), client.ObjectKeyFromObject(s), s)
+		if client.IgnoreNotFound(err) != nil || (err != nil) != (kind == corev1.SecretTypeBootstrapToken) {
+			t.Errorf("after the page's command a Secret of the type %s: %v", kind, err)
+		}
+	}
+}
+
 func TestTheBundleOfARunningPodSparesTheNodes(t *testing.T) {
 	t.Parallel()
 	cp, r, _ := rotatingTenant(t, "runbook-bundle")
@@ -301,18 +367,14 @@ func TestThePageNamesTheNewSignerOnceTheObjectIsPrepared(t *testing.T) {
 	before := readClientCAs(t, cp).signer
 	signerPrepared(t, r, clock, cp, newRotation(t, cp, "week", 604800, ofSigner))
 	after := readClientCAs(t, cp).signer
-	dir, run := shellFolder(t)
-	run(strings.TrimSpace(pageBlocks(t, cp, "guides/rotate-kubelet-signer.md", "Which nodes still have the old certificate", "sh")[1]) + " > signer.txt\n")
-	named, err := os.ReadFile(filepath.Join(dir, "signer.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if after.Equal(before) || !strings.Contains(string(named), after.Subject.CommonName) {
+	_, run := shellFolder(t)
+	named := run(pageBlocks(t, cp, "guides/rotate-kubelet-signer.md", "Which nodes still have the old certificate", "sh")[1])
+	if after.Equal(before) || !strings.Contains(named, after.Subject.CommonName) {
 		t.Errorf("the page's command names %q as the new signer, want %s and not %s", named, after.Subject.CommonName, before.Subject.CommonName)
 	}
 }
 
-func (w *internalWorld) asksForEverything(run func(script string)) {
+func (w *internalWorld) asksForEverything(run func(script string) string) {
 	w.t.Helper()
 	manifest := pageBlock(w.t, w.cp, "guides/rotate-credentials.md", "Everything leaked", "yaml")
 	run("kubectl create -f - <<'EOF'\n" + strings.ReplaceAll(manifest, "requestedBy: alice", "requestedBy: "+requesterName(w.t)) + "EOF\n")
@@ -348,11 +410,17 @@ func rotationsOf(t *testing.T, cp *lodiav1alpha1.ControlPlane) []lodiav1alpha1.C
 	return list.Items
 }
 
-func (w *internalWorld) rotatesEverything(run func(script string)) {
+func (w *internalWorld) rotatesEverything(run func(script string) string) {
 	w.t.Helper()
 	w.asksForEverything(run)
-	if n := len(rotationsOf(w.t, w.cp)); n != 8 {
-		w.t.Fatalf("the manifest makes %d objects, want one for each of the eight credentials", n)
+	made := rotationsOf(w.t, w.cp)
+	if len(made) != 8 {
+		w.t.Fatalf("the manifest makes %d objects, want one for each of the eight credentials", len(made))
+	}
+	for _, o := range made {
+		if !strings.HasPrefix(o.Name, w.cp.Name+"-") {
+			w.t.Errorf("the name %s does not say of which cluster it is", o.Name)
+		}
 	}
 	w.untilOver()
 }
@@ -361,17 +429,19 @@ func TestTheManifestForABreakInReplacesEveryCredentialInOneGo(t *testing.T) {
 	w := newInternalWorld(t, "break-in", 1)
 	enforceRotations(t)
 	before := w.holds()
-	dir, run := shellFolder(t)
+	_, run := shellFolder(t)
 	w.rotatesEverything(run)
 	w.expectRefused()
 	w.expectNothingOf(before)
 
-	run(strings.TrimSpace(pageCommands(t, w.cp, "runbooks/nodes-cut-off.md", "1. See what it is")) + " > rotations.txt\n")
-	listed, err := os.ReadFile(filepath.Join(dir, "rotations.txt"))
-	if err != nil {
-		t.Fatal(err)
+	ends := pageBlocks(t, w.cp, "guides/rotate-credentials.md", "Everything leaked", "sh")
+	run(strings.NewReplacer("--timeout=2h", "--timeout=1s", "sleep 900", "true").Replace(ends[0]))
+	if table := run(ends[1]); strings.Count(table, " Completed ") != 8 || !strings.Contains(table, "if its key leaked, replace them") {
+		t.Errorf("at the end the page's command says\n%s", table)
 	}
-	if signer := regexp.MustCompile(`(?m)^dev +20.+Z +Completed +nothing trusts the old kubelet signer: .+ is cut off until it joins again, see .+$`); !signer.Match(listed) {
+
+	listed := run(pageCommands(t, w.cp, "runbooks/nodes-cut-off.md", "1. See what it is"))
+	if signer := regexp.MustCompile(`(?m)^dev +20.+Z +Completed +nothing trusts the old kubelet signer: .+ is cut off until it joins again, see .+$`); !signer.MatchString(listed) {
 		t.Errorf("the runbook of the hold shows nobody that the rotation of the signer has cut the nodes off:\n%s", listed)
 	}
 	run(pageBlocks(t, w.cp, "runbooks/nodes-cut-off.md", "If their certificates have ended", "sh")[1])
@@ -456,9 +526,8 @@ func TestTheYearlyRoundMayAskForItsRotationsAndForNothingElse(t *testing.T) {
 	if want := []string{"ClientCA", "EncryptionKey", "EtcdCA", "FrontProxyCA", "KubeconfigRequestCA", "KubeletSigner"}; !slices.Equal(credentials, want) {
 		t.Errorf("the round asks for %v, want %v", credentials, want)
 	}
-	run(strings.TrimSpace(pageBlocks(t, cp, "guides/rotate-yearly.md", "What a CronJob can do", "sh")[1]) + " > round.txt\n")
-	if listed, err := os.ReadFile(filepath.Join(dir, "round.txt")); err != nil || strings.Count(string(listed), "\n") != len(made.Items) {
-		t.Errorf("of the %d objects of the round the page's command shows %v:\n%s", len(made.Items), err, listed)
+	if listed := run(pageBlocks(t, cp, "guides/rotate-yearly.md", "What a CronJob can do", "sh")[1]); strings.Count(listed, "\n") != len(made.Items) {
+		t.Errorf("of the %d objects of the round the page's command shows\n%s", len(made.Items), listed)
 	}
 	byNobody := &lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{Name: "by-nobody", Namespace: cp.Namespace}, Spec: made.Items[0].Spec}
 	byNobody.Spec.RequestedBy = "nobody"
@@ -501,10 +570,9 @@ func TestTheGuideNamesEachNamespaceWithTheOldClusterCA(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	dir, run := shellFolder(t)
+	_, run := shellFolder(t)
 	command := strings.Replace(pageBlocks(t, cp, "guides/rotate-cluster-ca.md", "After the rotation", "sh")[1], cp.Name+".kubeconfig", "kubeconfig", 1)
-	run(strings.TrimSpace(command) + " | sort > behind.txt\n")
-	if behind, err := os.ReadFile(filepath.Join(dir, "behind.txt")); err != nil || string(behind) != "behind-shop\nbehind-wiki\n" {
-		t.Errorf("the command names %q, want the two namespaces whose CA is another: %v", behind, err)
+	if behind := run(strings.TrimSpace(command) + " | sort\n"); behind != "behind-shop\nbehind-wiki\n" {
+		t.Errorf("the command names %q, want the two namespaces whose CA is another", behind)
 	}
 }

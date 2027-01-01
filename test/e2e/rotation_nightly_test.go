@@ -127,7 +127,7 @@ func TestCARotations(t *testing.T) {
 		rejoined time.Time
 	)
 	key := client.ObjectKey{Namespace: rotationTenant, Name: controlPlane}
-	f := features.New("a rotation of the client CA, of the request CA, of the cluster CA and of etcd's and the front proxy's, one after another, and one of the kubelet signer with a grace and one of the ServiceAccount key and one of the encryption key beside them, and one of the kubelet signer with no grace, on kind, under two nodes, a workload and an exec").
+	f := features.New("a rotation of each of the eight credentials, and another of the kubelet signer with no grace, on kind, under two nodes, a workload and an exec").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
 			createTenant(ctx, t, k8s, key, rotationClass)
@@ -248,7 +248,6 @@ func TestCARotations(t *testing.T) {
 			requestsStarted = requests.CreationTimestamp.Time
 			requestsLeft = oldCALeaves(ctx, t, k8s, key, trusted, 5*time.Minute)
 			t.Logf("the old request CA left the bundle at %s, %s after the object's creation", requestsLeft.UTC().Format(time.RFC3339), requestsLeft.Sub(requestsStarted))
-			late := time.After(10 * time.Minute)
 			for name, ended := range requestStreams {
 				select {
 				case e := <-ended:
@@ -256,7 +255,7 @@ func TestCARotations(t *testing.T) {
 					if e.at.Before(requestsLeft) {
 						t.Errorf("%s ended at %s, before the old request CA left at %s", name, e.at.Format(time.RFC3339Nano), requestsLeft.UTC().Format(time.RFC3339))
 					}
-				case <-late:
+				case <-time.After(10 * time.Minute):
 					t.Errorf("%s opened with the KubeconfigRequest's kubeconfig still runs 10 minutes after the old request CA left", name)
 				}
 			}
@@ -292,7 +291,7 @@ func TestCARotations(t *testing.T) {
 			rotationReads(ctx, t, k8s, encryptionKey, lodiav1alpha1.ReasonCompleting, time.Minute)
 			return ctx
 		}).
-		Assess("a CredentialRotation of the cluster CA is Completed: through it and that of the request CA both nodes stayed Ready and the pod lost no request, the tunnel carries logs, a kubeconfig from before still works, and no join would have been refused", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("a CredentialRotation of the cluster CA is Completed: through it and that of the request CA both nodes stayed Ready and the pod lost no request, the tunnel carries logs, a kubeconfig from before still works, and no join would have been refused for the signature of cluster-info", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			for i := range loops {
 				loops[i].api = kubernetes.NewForConfigOrDie(person.cfg)
 			}
@@ -302,7 +301,7 @@ func TestCARotations(t *testing.T) {
 			rotationReads(ctx, t, k8s, cluster, lodiav1alpha1.ReasonCompleted, 40*time.Minute)
 			clusterCompleted = time.Now()
 			if signed, refused := refusals(); signed == 0 || len(refused) > 0 {
-				t.Errorf("cluster-info was signed as it stood %d times, and kubeadm would have refused it at %v", signed, refused)
+				t.Errorf("cluster-info was signed as it stood %d times, and kubeadm would have refused its signature at %v", signed, refused)
 			}
 			rotationReads(ctx, t, k8s, serviceAccountKey, lodiav1alpha1.ReasonPrepared, 5*time.Minute)
 			if err := signsIn(ctx, person, ofOldKey); err != nil {

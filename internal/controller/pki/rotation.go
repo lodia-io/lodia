@@ -175,7 +175,7 @@ func (r *Part) readQueue(ctx context.Context, t *tenant, c rotatable, objects []
 				q.wish = &wish{}
 			}
 			q.wish.uids, q.wish.grace = append(q.wish.uids, o.UID), shorter(q.wish.grace, grace)
-			q.wish.replace = q.wish.replace || o.Spec.IfLost == lodiav1alpha1.IfLostReplace
+			q.wish.replace = q.wish.replace || o.Spec.IfLost == lodiav1alpha1.IfLostReplace && !spent(o)
 			if c.name == lodiav1alpha1.RotationCredentialKubeletSigner && *grace > 0 {
 				// The nodes join again once the object that they do it for is Prepared, and this one is not.
 				continue
@@ -197,6 +197,12 @@ func (r *Part) readQueue(ctx context.Context, t *tenant, c rotatable, objects []
 		q.wish = nil
 	}
 	return q, nil
+}
+
+// spent says that the grace of o is dated, or was before its Secret was lost again.
+// Once it begins there is a copy to ask for (docs/operate/ca-keys.md), and ifLost of o was for the loss before it.
+func spent(o *lodiav1alpha1.CredentialRotation) bool {
+	return o.Spec.IfLost == lodiav1alpha1.IfLostReplace && o.Status.GraceEndTime != nil
 }
 
 // checkedAt is the generation of o that a run with the admission policy in place has answered, and 0 without one.
@@ -240,7 +246,13 @@ func (r *Part) reportQueue(ctx context.Context, t *tenant, c rotatable) error {
 
 // verdict is what o says from now on, and nil where that stays.
 func (r *Part) verdict(t *tenant, c rotatable, o *lodiav1alpha1.CredentialRotation) *rotationStatus {
-	answer := func(reason, message string) *rotationStatus { return &rotationStatus{ready: waiting(reason, message)} }
+	var graceEnd *metav1.Time
+	if spent(o) {
+		graceEnd = o.Status.GraceEndTime
+	}
+	answer := func(reason, message string) *rotationStatus {
+		return &rotationStatus{ready: waiting(reason, message), graceEnd: graceEnd}
+	}
 	q := t.queues[c.name]
 	left, busy := c.stands(t)
 	switch {
@@ -251,9 +263,14 @@ func (r *Part) verdict(t *tenant, c rotatable, o *lodiav1alpha1.CredentialRotati
 	case q.unenforced[o.UID] != "":
 		return answer(lodiav1alpha1.ReasonPolicyNotEnforced, "Lodia cannot tell whether the admission policy "+lodiav1alpha1.CredentialRotationPolicy+" checked this object: "+q.unenforced[o.UID]+"; nothing is rotated for it, create another object once the policy is in place")
 	case t.lost[c.name] != "":
-		return answer(lodiav1alpha1.ReasonWaitingForCertificates, t.lost[c.name])
+		say := t.lost[c.name]
+		if spent(o) {
+			say += "; ifLost of this object counted until its grace began: create another object if no copy will come"
+		}
+		return answer(lodiav1alpha1.ReasonWaitingForCertificates, say)
 	case left.names(*o):
 		status := answer(c.waits(r, t))
+		status.graceEnd = nil
 		if !left.since.IsZero() {
 			end := left.graceEnd()
 			if c.name == lodiav1alpha1.RotationCredentialClusterCA {
@@ -268,9 +285,9 @@ func (r *Part) verdict(t *tenant, c rotatable, o *lodiav1alpha1.CredentialRotati
 	case q.open != "":
 		return answer(lodiav1alpha1.ReasonRotationInProgress, "CredentialRotation "+q.open+" is rotating "+c.what+t.until(left)+"; the rotation for this object starts by itself after that")
 	case busy:
-		return answer(lodiav1alpha1.ReasonRotationInProgress, "a rotation of "+c.what+" that no CredentialRotation drives is under way"+t.until(left)+"; the rotation for this object starts by itself after that")
-	case t.certificatesReady().Status == metav1.ConditionTrue:
-		return answer(lodiav1alpha1.ReasonWaitingForCertificates, "the rotation for this object starts by itself once the control plane runs with "+c.what+" that is there now")
+		return answer(lodiav1alpha1.ReasonRotationInProgress, "a rotation of "+c.what+" that no CredentialRotation drives is under way"+t.until(left)+"; the rotation for this object starts by itself, at the latest after that")
+	case t.certificatesReady().Status == metav1.ConditionTrue, t.seen.NoEtcdYet && t.existing[t.secret(c.secret)] != nil:
+		return answer(lodiav1alpha1.ReasonWaitingForCertificates, "the rotation for this object starts by itself, at the latest once the control plane runs with "+c.what+" that is there now")
 	}
 	return answer(lodiav1alpha1.ReasonWaitingForCertificates, t.certificatesSay())
 }

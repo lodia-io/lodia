@@ -83,13 +83,13 @@ func TestARequestCARotationRunsToCompleted(t *testing.T) {
 		left      = "the old request CAs have left dev-client-ca, and each kubeconfig issued before START is refused about a minute after that; the rotation ends once every API server has restarted and nothing in the tenant trusts an old CA any more; if that takes long, the conditions of ControlPlane dev say why"
 		completed = "nothing trusts the old request CAs: each kubeconfig issued before START is refused"
 	)
-	for _, grace := range []time.Duration{0, time.Hour, 25 * time.Hour} {
+	for grace, spec := range map[time.Duration][]func(*lodiav1alpha1.CredentialRotationSpec){0: {ofRequestCA}, time.Hour: {ofRequestCA}, 25 * time.Hour: {ofRequestCA, withoutGrace}} {
 		t.Run(grace.String(), func(t *testing.T) {
 			t.Parallel()
 			cp, r, clock := rotatingTenant(t, "request-rotation-whole-"+grace.String())
 			first, old := readClientCAs(t, cp), readRequestCAs(t, cp).ca
 			leaves, stamp := kubeconfigLeaves(t, cp), reductionOf(t, cp)
-			o := newRotation(t, cp, "rotate", int64(grace.Seconds()), ofRequestCA)
+			o := newRotation(t, cp, "rotate", int64(grace.Seconds()), spec...)
 			r.Client = failingApply{Client: controller, secret: "dev-cakey-kubeconfig-requests"}
 			reconcileFails(t, r, cp)
 			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != "CertificatesReady of ControlPlane dev says what is missing" {
@@ -312,22 +312,23 @@ func TestAnObjectOfTheRequestCAThatWaitsLowersTheGraceAndIsNext(t *testing.T) {
 	requestsBegun(t, r, clock, cp, second.UID, third.UID)
 }
 
-func TestARenewalOfTheRequestCAThatAnObjectEndsSoonerRestartsTheAPIServers(t *testing.T) {
+func TestAnObjectTakesARenewalOfTheRequestCAWithItAndRestartsTheAPIServers(t *testing.T) {
 	t.Parallel()
-	cp, r, clock := rotatingTenant(t, "request-rotation-ended-sooner")
+	cp, r, clock := rotatingTenant(t, "request-rotation-beside-renewal")
 	clock.SetTime(certs.RenewalTime(readRequestCAs(t, cp).ca))
 	old := readRequestCAs(t, cp).ca
-	b := requestsBegun(t, r, clock, cp)
-	waits := newRotation(t, cp, "waits", 3600, ofRequestCA)
+	renewed := requestsBegun(t, r, clock, cp)
+	o := newRotation(t, cp, "rotate", 3600, ofRequestCA)
 	pass(t, r, clock, cp)
-	if message, want := readyMessage(t, waits, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress), "a rotation of the request CA that no CredentialRotation drives is under way, with a grace until "+stampOf(startOf(b.ca).Add(time.Hour))+"; the rotation for this object starts by itself after that"; message != want {
-		t.Errorf("the object that waits for the renewal says %q, want %q", message, want)
+	s := readRequestCAs(t, cp)
+	if s.ca.Equal(renewed.ca) || len(s.replaced) != 2 || !slices.Equal(uidsOn(s.key), []types.UID{o.UID}) {
+		t.Fatalf("%s holds %s beside %v for %v, want a new request CA beside both of the renewal for %s", s.key.Name, s.ca.Subject.CommonName, subjects(s.replaced), uidsOn(s.key), o.UID)
 	}
 	stamp := reductionOf(t, cp)
-	newRotation(t, cp, "rotate", 0, ofRequestCA)
+	clock.SetTime(startOf(s.ca).Add(time.Hour))
 	pass(t, r, clock, cp)
-	if s := readRequestCAs(t, cp); containsCert(s.bundle, old) || !containsCert(s.bundle, b.ca) || reductionOf(t, cp) <= stamp {
-		t.Errorf("the bundle holds %v with the stamp %s, want it without the old request CA and a stamp after %s", subjects(s.bundle), reductionOf(t, cp), stamp)
+	if b := readRequestCAs(t, cp).bundle; containsCert(b, old) || containsCert(b, renewed.ca) || !containsCert(b, s.ca) || reductionOf(t, cp) <= stamp {
+		t.Errorf("the bundle holds %v with the stamp %s, want the newest request CA alone and a stamp after %s", subjects(b), reductionOf(t, cp), stamp)
 	}
 }
 
@@ -475,9 +476,12 @@ func TestAnOldCopyOfTheRequestCA(t *testing.T) {
 		if !s.ca.Equal(copied.ca) || len(s.replaced) != 1 || !s.replaced[0].Equal(b.ca) || len(uidsOn(s.key)) != 0 || !accepted(s.bundle) {
 			t.Fatalf("the Secret holds %s beside %v for %v, want the request CA of the copy beside the newer one, for nobody", s.ca.Subject.CommonName, subjects(s.replaced), uidsOn(s.key))
 		}
-		want := "a rotation of the request CA that no CredentialRotation drives is under way, with a grace until " + stampOf(sinceOn(t, s.key).Add(25*time.Hour)) + "; the rotation for this object starts by itself after that"
+		want := "a rotation of the request CA that no CredentialRotation drives is under way, with a grace until " + stampOf(sinceOn(t, s.key).Add(25*time.Hour)) + "; the rotation for this object starts by itself, at the latest after that"
 		if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != want {
 			t.Errorf("the object says %q, want %q", message, want)
+		}
+		if err := k8s.Delete(t.Context(), o); err != nil {
+			t.Fatal(err)
 		}
 		clock.SetTime(sinceOn(t, s.key).Add(25*time.Hour - time.Second))
 		reconcileOnce(t, r, cp)

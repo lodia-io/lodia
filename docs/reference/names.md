@@ -43,7 +43,7 @@ The names of the others may change.
 ## Secrets
 
 In the namespace of the cluster.
-Keep these names free: Lodia stops at a Secret of such a name that is not the cluster's own, or takes it over.
+Keep these names free: Lodia stops at a Secret of such a name that is not the cluster's own, but takes over the last two where nobody owns them.
 
 | Secret | Keys | What it is |
 |---|---|---|

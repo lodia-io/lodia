@@ -151,8 +151,8 @@ func (w *signerWalker) now(s signerWalk) time.Time {
 	return w.base.Add([...]time.Duration{-time.Minute, 30 * time.Minute, 31 * 24 * time.Hour}[s.Phase])
 }
 
-func (s signerWalk) taken() bool {
-	return s.API[0] == s.Bundle && (s.Away || s.API[1] == s.Bundle) && s.Restarts == [2]bool{}
+func (s signerWalk) taken(restarted bool) bool {
+	return s.API[0] == s.Bundle && (s.Away || s.API[1] == s.Bundle) && (!restarted || s.Restarts == [2]bool{})
 }
 
 func (s signerWalk) outdated() bool { return s.Bundle>>(s.Secret.Own+1) != 0 }
@@ -191,7 +191,6 @@ func (w *signerWalker) write(s signerWalk) []signerStep {
 		told = nil
 	}
 	held.record = held.beside(told)
-	held = held.cleared()
 	var asked *wish
 	var lowest *int64
 	if s.open() {
@@ -207,11 +206,11 @@ func (w *signerWalker) write(s signerWalk) []signerStep {
 	if s.First && s.Secret.Own == 0 {
 		asked = &wish{replace: true}
 	}
-	if s.bare() && (asked == nil || !asked.replace || *asked.grace > 0) {
+	if s.bare() && (asked == nil || !asked.replace) {
 		return nil
 	}
 	held.lower(lowest)
-	facts := signerFacts{lentFacts: lentFacts{lives: signerGrace, open: s.open(), taken: s.taken() && !s.ClockBehind}, first: s.First, within: 5 * time.Minute}
+	facts := signerFacts{lentFacts: lentFacts{lives: signerGrace, open: s.open(), taken: s.taken(held.restartsFirst()) && !s.ClockBehind}, first: s.First, within: 5 * time.Minute}
 	next, err := held.step(told, asked, facts, w.now(s), func(there set) (*certs.Certificate, error) {
 		if c := w.signers[s.Made+1]; there.has(c.Cert) || there.youngerThan(c.Cert) {
 			return nil, fmt.Errorf("signer %d is no younger than those there", s.Made+1)
@@ -341,7 +340,7 @@ func (w *signerWalker) events(s signerWalk, kinds string) []signerStep {
 		if strings.Contains(kinds, kind) {
 			t := s
 			t.Left--
-			if change(&t); !t.Driver.There && t.Secret.For != t.Drives {
+			if change(&t); !t.Driver.There && t.Secret.For != t.Drives && (t.Bundle == 0 || t.Bundle&t.Barred != 0) {
 				t.Barred &= t.Past
 			}
 			out = append(out, signerStep{"* " + what, t})
@@ -355,10 +354,10 @@ func (w *signerWalker) events(s signerWalk, kinds string) []signerStep {
 			add(o.kind, o.what, func(t *signerWalk) { t.Waiting.There, t.Waiting.Grace = true, o.grace })
 		}
 	}
-	if s.Waiting.There && !s.Waiting.Word {
+	if s.Waiting.There && s.Waiting.Grace == zeroSeconds && !s.Waiting.Word {
 		add("w", "THE ONE THAT WAITS SAYS REPLACE", func(t *signerWalk) { t.Waiting.Word = true })
 	}
-	if s.Driver.There && !s.Driver.Word && !s.open() {
+	if s.Driver.There && s.Driver.Grace == zeroSeconds && !s.Driver.Word && !s.open() {
 		add("w", "THE ONE THAT WAITS AGAIN SAYS REPLACE", func(t *signerWalk) { t.Driver.Word = true })
 	}
 	if s.open() && s.Driver.Grace == leftOut {

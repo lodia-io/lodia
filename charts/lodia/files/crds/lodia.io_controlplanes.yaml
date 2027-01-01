@@ -2705,7 +2705,7 @@ spec:
                     description: 'waitsFor is what a rotation or a change of the provider
                       waits for: a pod of the API server that has not loaded the file,
                       a Secret that cannot be written again, an API server that writes
-                      slowly, a turn behind other ControlPlanes, or room in etcd.'
+                      slowly, or room in etcd.'
                     maxLength: 2048
                     minLength: 1
                     type: string

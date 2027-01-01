@@ -14,9 +14,18 @@ If the Secret is lost, Lodia makes another by itself, unless [the runbook](../ru
 
 ## When the nodes have to join again
 
+After a leak only a grace of 0 helps.
+Within any other, whoever has the old signer or a certificate of it gets one of the new signer, which works on after the rotation.
+
 1. Set `spec.health.holdControllerManager: false`.
    Otherwise Lodia takes the cut-off nodes for [a broken link](../concepts/silent-nodes.md) and stops the controller manager, without which none can join.
 2. Delete the join tokens of the cluster, or a node that still has one gets a new certificate by itself.
+   Use a [kubeconfig](access.md) that has `ClusterAdmin`:
+
+    ```sh
+    kubectl --kubeconfig prod-eu.kubeconfig -n kube-system delete secret --field-selector type=bootstrap.kubernetes.io/token
+    ```
+
 3. Create this, which cuts every node off within minutes:
 
     ```yaml
@@ -32,10 +41,9 @@ If the Secret is lost, Lodia makes another by itself, unless [the runbook](../ru
       gracePeriodSeconds: 0
     ```
 
-    If the runbook sent you here, add `ifLost: Replace`.
+    If the runbook sent you here, add `ifLost: Replace`, and do step 2 once the API server runs.
 
-4. Once it is `Completed`, delete the open requests, which may be of a cut-off node.
-   Use a [kubeconfig](access.md) that has `ClusterAdmin`:
+4. Once it is `Completed`, delete the open requests, which may be of a cut-off node:
 
     ```sh
     kubectl --kubeconfig prod-eu.kubeconfig delete csr --field-selector spec.signerName=kubernetes.io/kube-apiserver-client-kubelet
@@ -45,9 +53,14 @@ If the Secret is lost, Lodia makes another by itself, unless [the runbook](../ru
    Leave the approval of [kubelet certificates](../operate/kubelet-certificates.md) on: a joining node needs it.
 6. Set `holdControllerManager` back, and [copy the CA keys](../operate/ca-keys.md) again.
 
-To have the nodes join one at a time, name the time that you need in step 3, such as `604800` for a week, and skip step 4.
-Join them from `Prepared` on: at `status.graceEndTime` every other node is cut off.
-Until then a leaked certificate works, and can be renewed.
+## If nothing has leaked
+
+Create the object without `gracePeriodSeconds`, and do nothing else.
+Within 30 days each node renews its certificate by itself, and none notices.
+
+To have the old signer gone by a date, do step 1 above, and name the time until then, such as `gracePeriodSeconds: 604800` for a week.
+From `Prepared` on, reset the nodes and join them again one at a time, as in step 5.
+At `status.graceEndTime` each node that still has an old certificate is cut off.
 
 ### Which nodes still have the old certificate
 
@@ -65,8 +78,3 @@ kubectl -n team-a get secret prod-eu-kubelet-signer -o jsonpath='{.data.tls\.crt
 
 Join each node that names another.
 Once none is left, lower `gracePeriodSeconds` to 1, which ends the old one at once.
-
-## If nothing has leaked
-
-Create the object without `gracePeriodSeconds`, and do nothing else.
-Within 30 days each node renews its certificate by itself, and none notices.

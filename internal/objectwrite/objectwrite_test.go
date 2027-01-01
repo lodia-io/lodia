@@ -481,6 +481,7 @@ func TestARepairAloneWritesNoRenderAndGoesToNoPodThatLacksAFile(t *testing.T) {
 	}{
 		{"with its file", []string{"file", "main"}, false, nil, []string{"ConfigMap file as it was", "Deployment main as it was"}, []string{"patch of Deployment main"}, repaired},
 		{"without an answer", []string{"file", "main"}, false, starting, []string{"ConfigMap file as it was", "Deployment main failed"}, []string{"patch of Deployment main"}, before},
+		{"refused", []string{"file", "main"}, false, denied, []string{"ConfigMap file as it was", "Deployment main refused"}, []string{"patch of Deployment main"}, before},
 		{"with its file missing", []string{"main"}, false, nil, []string{"ConfigMap file ", "Deployment main as it was"}, nil, before},
 		{"with another owner's", []string{"file", "main"}, true, nil, []string{"ConfigMap file kept by ControlPlane other", "Deployment main left out"}, nil, before},
 		{"missing itself", []string{"file"}, false, nil, []string{"ConfigMap file as it was", "Deployment main "}, nil, ""},
@@ -1201,6 +1202,41 @@ func TestAnotherWriteOfAnObjectHasAVerdictOfItsOwn(t *testing.T) {
 	expect(t, "after a pass that has nothing to request there is", standing(pass, condition), []string{"complete: true", "Refused: " + wouldBe})
 }
 
+func TestTheRefusalOfARepairStandsBesideThatOfTheApplyUntilNoneIsOwed(t *testing.T) {
+	const (
+		condition = lodiav1alpha1.ConditionAPIServerReady
+		unapplied = "Refused: the API server refuses Deployment main: forbidden: denied by a policy"
+		both      = "Refused: the API server refuses Deployment main, the restart of Deployment main: forbidden: denied by a policy"
+	)
+	cp := controlPlane(t)
+	c := started()
+	c.apply(t, cp, deployment(cp, "main"))
+	o := objectwrite.Object{Render: nextImage(deployment(cp, "main")), Condition: condition}
+	c.on["Deployment main"] = func() error { return denied }
+	ctx, pass := c.pass(t, cp, false)
+	pass.Apply(ctx, o)
+	pass.Whole(condition)
+	expect(t, "after a refused apply there is", standing(pass, condition), []string{"complete: true", unapplied})
+
+	o.Repair = restart("now")
+	for _, step := range []struct {
+		name   string
+		answer error
+		says   string
+	}{
+		{"is refused", denied, both},
+		{"gets no answer", starting, both},
+		{"goes through", nil, unapplied},
+		{"has nothing to send", denied, unapplied},
+	} {
+		c.on["patch of Deployment main"] = func() error { return step.answer }
+		ctx, pass = c.pass(t, cp, false)
+		pass.Repair(ctx, o)
+		pass.Whole(condition)
+		expect(t, "after a repair that "+step.name+" there is", standing(pass, condition), []string{"complete: true", step.says})
+	}
+}
+
 func judged(condition string, renders ...client.Object) []objectwrite.Object {
 	objects := rendered(renders...)
 	for i := range objects {
@@ -1320,6 +1356,89 @@ func TestADeploymentThatIsLeftOutWaitsForNoVerdictOfItsOwnAndLosesNone(t *testin
 		pass.Apply(ctx, judged(condition, file(cp, "file", row.text), deployment(cp, "main", "file"))...)
 		pass.Whole(condition)
 		expect(t, "over "+row.name+" there is", standing(pass, condition), row.wants)
+	}
+}
+
+func TestAPassTriesWhatItOnlyLookedAtWhileARefusalIsOnRecord(t *testing.T) {
+	const (
+		condition = lodiav1alpha1.ConditionAPIServerReady
+		wouldBe   = "Refused: a dry run shows that the API server would refuse the next write of ConfigMap looked: forbidden: denied by a policy"
+	)
+	cp := controlPlane(t)
+	for _, row := range []struct {
+		name         string
+		on           metav1.ConditionStatus
+		reason       string
+		answer       error
+		sends, leads []string
+	}{
+		{"a condition that waits", metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, denied, []string{"ConfigMap written"}, []string{"complete: false"}},
+		{"a condition that is True", metav1.ConditionTrue, lodiav1alpha1.ReasonReady, denied, []string{"ConfigMap written"}, []string{"complete: false"}},
+		{"a refusal that stands", metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, denied, []string{"ConfigMap written", "dry run of ConfigMap looked"}, []string{"complete: true", wouldBe}},
+		{"a refusal without an answer", metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, starting, []string{"ConfigMap written", "dry run of ConfigMap looked"}, []string{"complete: false"}},
+		{"a refusal that is over", metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, nil, []string{"ConfigMap written", "dry run of ConfigMap looked"}, []string{"complete: true"}},
+	} {
+		c := started()
+		c.on["dry run of ConfigMap looked"] = func() error { return row.answer }
+		cp.Status.Conditions = []metav1.Condition{{Type: condition, Status: row.on, Reason: row.reason}}
+		ctx, pass := c.pass(t, cp, false)
+		written, looked := judged(condition, file(cp, "written", "1")), judged(condition, file(cp, "looked", "1"))
+		pass.Apply(ctx, written...)
+		pass.Look(ctx, looked...)
+		pass.Whole(condition)
+		if err := pass.Try(ctx, append(written, looked...)...); len(row.sends) > 1 && !errors.Is(err, row.answer) {
+			t.Errorf("over %s the trial returned %v, want %v", row.name, err, row.answer)
+		}
+		expect(t, "over "+row.name+" the pass sends", c.sent, row.sends)
+		expect(t, "over "+row.name+" there is", standing(pass, condition), row.leads)
+	}
+}
+
+func TestAPassTriesWhatARefusalStandsAgainstUnderAnyReason(t *testing.T) {
+	const condition = lodiav1alpha1.ConditionAPIServerReady
+	cp, c := controlPlane(t), started()
+	for _, row := range []struct {
+		reason string
+		answer error
+		sends  []string
+	}{
+		{lodiav1alpha1.ReasonRefused, denied, []string{"dry run of ConfigMap a", "dry run of ConfigMap b"}},
+		{lodiav1alpha1.ReasonUnavailable, nil, []string{"dry run of ConfigMap a"}},
+		{lodiav1alpha1.ReasonUnavailable, denied, nil},
+	} {
+		c.on["dry run of ConfigMap a"] = func() error { return row.answer }
+		cp.Status.Conditions = []metav1.Condition{{Type: condition, Status: metav1.ConditionFalse, Reason: row.reason}}
+		ctx, pass := c.pass(t, cp, false)
+		objects := judged(condition, file(cp, "a", "1"), file(cp, "b", "1"))
+		pass.Look(ctx, objects...)
+		if err := pass.Try(ctx, objects...); len(row.sends) > 0 && !errors.Is(err, row.answer) {
+			t.Errorf("under %s the trial returned %v, want %v", row.reason, err, row.answer)
+		}
+		expect(t, "under "+row.reason+" the pass sends", c.sent, row.sends)
+	}
+}
+
+func TestOnlyAHeldPassSaysThatAWriteCannotBeTried(t *testing.T) {
+	const (
+		condition = lodiav1alpha1.ConditionAPIServerReady
+		untried   = `RefusedBeforeHold: the next write of ConfigMap a cannot be tried: admission webhook "probe.lodia.io" does not support dry run`
+	)
+	cp := controlPlane(t)
+	cp.Status.Conditions = []metav1.Condition{{Type: condition, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused}}
+	for held, leaves := range map[bool][]string{false: {"complete: false"}, true: {"complete: true", untried}} {
+		c := started()
+		c.on["dry run of ConfigMap a"] = func() error {
+			return apierrors.NewBadRequest(`admission webhook "probe.lodia.io" does not support dry run`)
+		}
+		ctx, pass := c.pass(t, cp, held)
+		objects := judged(condition, file(cp, "a", "1"))
+		pass.Look(ctx, objects...)
+		pass.Whole(condition)
+		if err := pass.Try(ctx, objects...); err != nil {
+			t.Error(err)
+		}
+		expect(t, fmt.Sprintf("a pass that is held, %t, sends", held), c.sent, []string{"dry run of ConfigMap a"})
+		expect(t, fmt.Sprintf("a pass that is held, %t, leaves", held), standing(pass, condition), leaves)
 	}
 }
 
