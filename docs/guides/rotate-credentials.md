@@ -4,10 +4,7 @@ description: "What to rotate after a leak, a theft or a break-in in a hosted Kub
 
 # Rotate credentials
 
-Lodia renews certificates by itself, and no node notices.
-About every eight months that restarts etcd, whatever the maintenance window says.
-With konnectivity before v0.37.3, as on Kubernetes 1.35 and 1.36, the API server restarts, too.
-A single etcd takes the API with it for 20 seconds.
+Lodia renews certificates by itself, and [about every eight months](upgrade-kubernetes.md#maintenance-windows) that restarts etcd.
 
 Rotate when something has leaked, and otherwise [once a year](rotate-yearly.md).
 If a key is lost, start with [the runbook](../runbooks/ca-key.md).
@@ -29,11 +26,17 @@ If a key is lost, start with [the runbook](../runbooks/ca-key.md).
 
 ## If it may have been used
 
-**No rotation undoes what a thief did.**
-Whatever they made in the cluster stays, and so does each token that they asked for: it works for up to a year, and no object shows it.
-Whoever holds one credential can also get another just before the first one ends, so no order of rotations locks them out.
+**No rotation undoes what a thief did** who could change the cluster or read its Secrets.
+Whatever they made stays, and so does each token that they asked for: it works for up to a year, and no object shows it.
+They can also get another credential just before theirs ends, so no order of rotations locks them out.
 
-Rotate, and then [replace the cluster](replace.md) from a `Backup` taken before the leak.
+Rotate, and then:
+
+- [Replace the cluster](replace.md) from a `Backup` taken before the leak.
+  Without one, make a new cluster, and its workloads from their source, not from the old one.
+- Replace the passwords in its Secrets, which the `Backup` brings back, and after a leak from its namespace [the credentials of the bucket](../install/backups.md#change-the-credentials), too.
+
+After a leaked kubeconfig with `View` a rotation is enough, since that reads no Secret and changes nothing.
 
 ## A leaked kubeconfig
 
@@ -64,7 +67,7 @@ kubectl -n team-a wait credentialrotation/prod-eu-leak-2026-12 --for=condition=R
 Only then does the leaked kubeconfig stop working.
 Nothing else ends it before it expires: if you delete its ClusterRoleBinding in the cluster or its Secret, Lodia puts it back.
 
-Deleting the object stops no rotation that has started.
+Deleting the object stops no rotation that has started, but [no alert](../operate/alerts.md#lodiarotationcutsnodesoff) speaks of it then.
 If something leaks in the middle, create another: it starts by itself after the first, whose grace it can shorten.
 
 ## A stolen machine
