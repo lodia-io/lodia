@@ -19,6 +19,12 @@ Within any other, whoever has the old signer or a certificate of it gets one of 
 1. Set `spec.health.holdControllerManager: false`.
    Otherwise Lodia takes the cut-off nodes for [a broken link](../concepts/silent-nodes.md) and stops the controller manager, without which none can join.
 2. Delete the join tokens of the cluster, or a node that still has one gets a new certificate by itself.
+   Use a [kubeconfig](access.md) that has `ClusterAdmin`:
+
+    ```sh
+    kubectl --kubeconfig prod-eu.kubeconfig -n kube-system delete secret --field-selector type=bootstrap.kubernetes.io/token
+    ```
+
 3. Create this, which cuts every node off within minutes:
 
     ```yaml
@@ -36,8 +42,7 @@ Within any other, whoever has the old signer or a certificate of it gets one of 
 
     If the runbook sent you here, add `ifLost: Replace`, and do step 2 once the API server runs.
 
-4. Once it is `Completed`, delete the open requests, which may be of a cut-off node.
-   Use a [kubeconfig](access.md) that has `ClusterAdmin`:
+4. Once it is `Completed`, delete the open requests, which may be of a cut-off node:
 
     ```sh
     kubectl --kubeconfig prod-eu.kubeconfig delete csr --field-selector spec.signerName=kubernetes.io/kube-apiserver-client-kubelet

@@ -247,6 +247,28 @@ func TestTheRunbookPutsBackWhatItReadsFromARunningPod(t *testing.T) {
 	}
 }
 
+func TestThePageOfTheSignerDeletesEveryJoinTokenAndNoOtherSecret(t *testing.T) {
+	made := map[corev1.SecretType]*corev1.Secret{}
+	for _, kind := range []corev1.SecretType{corev1.SecretTypeBootstrapToken, corev1.SecretTypeOpaque} {
+		made[kind] = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{GenerateName: "made-", Namespace: metav1.NamespaceSystem}, Type: kind, StringData: map[string]string{"token-id": "abcdef"}}
+		if err := k8s.Create(t.Context(), made[kind]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, run := shellFolder(t)
+	if err := os.WriteFile(filepath.Join(dir, "dev.kubeconfig"), kubeconfig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev"}}
+	run(pageCommands(t, cp, "guides/rotate-kubelet-signer.md", "When the nodes have to join again"))
+	for kind, s := range made {
+		err := k8s.Get(t.Context(), client.ObjectKeyFromObject(s), s)
+		if client.IgnoreNotFound(err) != nil || (err != nil) != (kind == corev1.SecretTypeBootstrapToken) {
+			t.Errorf("after the page's command a Secret of the type %s: %v", kind, err)
+		}
+	}
+}
+
 func TestTheManifestForABreakInReplacesEveryCredentialInOneGo(t *testing.T) {
 	w := newInternalWorld(t, "break-in", 1)
 	enforceRotations(t)
