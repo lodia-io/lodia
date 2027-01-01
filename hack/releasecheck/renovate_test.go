@@ -71,7 +71,7 @@ func TestRenovateSeesEveryPinnedToolAndEachManagerFindsAVersionInItsFiles(t *tes
 			t.Errorf("Renovate finds nothing in %q with %q", manager.ManagerFilePatterns, unmatched)
 		}
 	}
-	for file, pin := range map[string]string{".github/workflows/ci.yml": `SHA256: \S+`, "Makefile": `\S+@v\d\S*`} {
+	for file, pin := range map[string]string{".github/workflows/ci.yml": `SHA256: \S+`, "Makefile": `\S+@v\d\S*`, "internal/versions/versions.go": `const Etcd\w+ = "\S+"`} {
 		content, err := os.ReadFile(filepath.Join(root, file))
 		if err != nil {
 			t.Fatal(err)

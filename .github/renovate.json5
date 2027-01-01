@@ -14,12 +14,14 @@
     },
     {
       customType: "regex",
-      managerFilePatterns: ["/^charts/lodia/values\\.yaml$/"],
+      managerFilePatterns: ["/^internal/versions/versions\\.go$/"],
       matchStrings: [
-        "(?:^|\\n)etcdDruid:\\n(?:[ ]+.*\\n)*?[ ]+image:\\n[ ]+tag: (?<currentValue>v[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})",
+        "const EtcdVersion = \"(?<currentValue>v3\\.(?<etcdMinor>\\d+)\\.\\d+)\"",
+        "const EtcdImage = \"gcr\\.io/etcd-development/etcd:(?<currentValue>v3\\.(?<etcdMinor>\\d+)\\.\\d+)@(?<currentDigest>sha256:[a-f0-9]{64})\"",
       ],
-      depNameTemplate: "europe-docker.pkg.dev/gardener-project/releases/gardener/etcd-druid",
+      depNameTemplate: "gcr.io/etcd-development/etcd",
       datasourceTemplate: "docker",
+      versioningTemplate: "regex:^v(?<major>3)\\.(?<minor>{{{etcdMinor}}})\\.(?<patch>\\d+)$",
     },
     {
       customType: "regex",
@@ -72,15 +74,6 @@
       matchPackageNames: ["!go"],
       matchUpdateTypes: ["minor", "patch", "digest"],
       groupName: "all non-major dependencies",
-    },
-    {
-      matchPackageNames: [
-        "github.com/gardener/etcd-druid/api",
-        "europe-docker.pkg.dev/gardener-project/releases/charts/gardener/etcd-druid",
-        "europe-docker.pkg.dev/gardener-project/releases/gardener/etcd-druid",
-      ],
-      groupName: "etcd-druid",
-      minimumGroupSize: 3,
     },
     {
       matchManagers: ["gomod"],
