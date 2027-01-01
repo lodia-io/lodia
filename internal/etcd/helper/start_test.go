@@ -190,14 +190,16 @@ func TestAWordThatDoesNotHoldFailsAndChangesNothing(t *testing.T) {
 	full.stop()
 	before := sums(t, full.claim)
 	words := []struct {
-		name, word, failed string
-		data               bool
+		name, word, id, failed string
+		data                   bool
 	}{
-		{"empty on a volume with data", empty(wordB, true), "holds the data of the cluster " + full.cluster(wordA).String(), true},
-		{"snapshot", `{"id":"` + wordB + `","from":"snapshot","source":"key","go":true}`, `"snapshot"`, false},
-		{"member", `{"id":"` + wordB + `","from":"member","go":true}`, `"member"`, false},
-		{"cluster", `{"id":"` + wordB + `","from":"cluster","source":"0dff9075b40debe6"}`, `"cluster"`, false},
-		{"a field that the helper does not know", `{"id":"` + wordB + `","from":"empty","go":true,"bump":1}`, `"bump"`, false},
+		{"empty on a volume with data", empty(wordB, true), wordB, "holds the data of the cluster " + full.cluster(wordA).String(), true},
+		{"snapshot", `{"id":"` + wordB + `","from":"snapshot","source":"key","go":true}`, wordB, `"snapshot"`, false},
+		{"member", `{"id":"` + wordB + `","from":"member","go":true}`, wordB, `"member"`, false},
+		{"cluster", `{"id":"` + wordB + `","from":"cluster","source":"0dff9075b40debe6"}`, wordB, `"cluster"`, false},
+		{"a field that the helper does not know", `{"id":"` + wordB + `","from":"empty","go":true,"bump":1}`, wordB, `"bump"`, false},
+		{"a field that stands twice", `{"id":"` + wordB + `","from":"empty","go":true,"go":true}`, wordB, `"go"`, false},
+		{"an id that is none", `{"id":"B","from":"empty","go":true}`, "", `"B"`, false},
 	}
 	full.say(words[0].word)
 	full.start()
@@ -215,7 +217,7 @@ func TestAWordThatDoesNotHoldFailsAndChangesNothing(t *testing.T) {
 					page = m.page()
 					return page.State == etcdpage.StateFailed && strings.Contains(page.Failed, c.failed)
 				})
-				if page.Word != wordB || page.Understands != 1 {
+				if page.Word != c.id || page.Understands != 1 {
 					t.Errorf("the page says %+v, want the word and the form that it understands", page)
 				}
 				m.says(livePath, http.StatusOK)

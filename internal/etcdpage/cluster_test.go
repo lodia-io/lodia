@@ -37,19 +37,3 @@ func TestAWordsClusterHasTheIDThatEtcdGivesIt(t *testing.T) {
 		}
 	}
 }
-
-func TestAWordThatIsRefusedStillHasItsID(t *testing.T) {
-	for _, c := range []struct{ name, raw, want string }{
-		{"an unknown field behind it", `{"id":"a-1","from":"empty","new":{"x":1}}`, "a-1"},
-		{"an unknown field before it", `{"new":{"x":1},"from":"empty","id":"a-1"}`, "a-1"},
-		{"a field of another type before it", `{"go":"yes","id":"a-1"}`, "a-1"},
-		{"an id that is none", `{"id":"A 1","from":"empty"}`, ""},
-		{"no JSON", `a-1`, ""},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			if got := etcdpage.WordID([]byte(c.raw)); got != c.want {
-				t.Errorf("the id is read as %q, want %q", got, c.want)
-			}
-		})
-	}
-}

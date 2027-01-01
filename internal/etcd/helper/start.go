@@ -40,10 +40,17 @@ func (h *Helper) readWord() error {
 		return err
 	}
 	word, wrong := etcdpage.ReadWord(raw)
-	h.seen = seen{id: etcdpage.WordID(raw), word: word, wrong: wrong}
-	if word != nil || wrong != nil {
-		h.last = h.seen.id
+	h.seen = seen{word: word, wrong: wrong}
+	refused, _ := errors.AsType[*etcdpage.WordError](wrong)
+	switch {
+	case word != nil:
+		h.seen.id = word.ID
+	case refused != nil:
+		h.seen.id = refused.ID
+	default:
+		return nil
 	}
+	h.last = h.seen.id
 	return nil
 }
 
