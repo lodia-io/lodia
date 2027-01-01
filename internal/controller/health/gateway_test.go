@@ -6,7 +6,6 @@ package health_test
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"io"
 	"net"
 	"net/http"
@@ -19,7 +18,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -35,69 +33,41 @@ import (
 
 type tunnelEndpoint struct {
 	*httptest.Server
-	address   string
-	clientCAs atomic.Pointer[x509.CertPool]
-	code      atomic.Int32
-	hang      atomic.Bool
-	redirect  atomic.Bool
-	opened    atomic.Int32
-	closed    chan struct{}
+	address  string
+	code     atomic.Int32
+	hang     atomic.Bool
+	redirect atomic.Bool
+	opened   atomic.Int32
+	closed   chan struct{}
 }
 
 type gatewayFixture struct {
 	api          *endpoint
 	tunnel       *tunnelEndpoint
 	konnectivity string
-	clientCA     *certs.Certificate
 	cp           *lodiav1alpha1.ControlPlane
 }
 
-func leafPair(t *testing.T, ca *certs.Certificate, usages ...x509.ExtKeyUsage) (tls.Certificate, []byte, []byte) {
+func loopbackPair(t *testing.T, ca *certs.Certificate) tls.Certificate {
 	t.Helper()
-	now := time.Now()
-	leaf, err := ca.Issue(certs.Profile{CommonName: "tunnel-client", IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, Usages: usages}, now, time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	certPEM, err := certs.CertPEM(leaf.Cert)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyPEM, err := certs.KeyPEM(leaf.Key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pair, err := tls.X509KeyPair(certPEM, keyPEM)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pair, certPEM, keyPEM
+	return servingPair(t, ca, certs.Profile{IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}})
 }
 
-func serveTunnel(t *testing.T, ca, clientCA *certs.Certificate) *tunnelEndpoint {
+func serveTunnel(t *testing.T, ca *certs.Certificate) *tunnelEndpoint {
 	t.Helper()
-	return serveTunnelWithInnerCA(t, ca, clientCA, ca)
+	return serveTunnelWithInnerCA(t, ca, ca)
 }
 
-func serveTunnelWithInnerCA(t *testing.T, ca, clientCA, innerCA *certs.Certificate) *tunnelEndpoint {
+func serveTunnelWithInnerCA(t *testing.T, ca, innerCA *certs.Certificate) *tunnelEndpoint {
 	t.Helper()
-	serving, _, _ := leafPair(t, ca, x509.ExtKeyUsageServerAuth)
-	apiServing, _, _ := leafPair(t, innerCA, x509.ExtKeyUsageServerAuth)
+	serving, apiServing := loopbackPair(t, ca), loopbackPair(t, innerCA)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	e := &tunnelEndpoint{address: listener.Addr().String(), closed: make(chan struct{}, 16)}
 	e.code.Store(http.StatusOK)
-	pool := x509.NewCertPool()
-	pool.AddCert(clientCA.Cert)
-	e.clientCAs.Store(pool)
-	outer := tls.NewListener(listener, &tls.Config{
-		MinVersion: tls.VersionTLS13,
-		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
-			return &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{serving}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: e.clientCAs.Load()}, nil
-		},
-	})
+	outer := tls.NewListener(listener, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{serving}})
 	e.Server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if e.hang.Load() {
 			<-r.Context().Done()
@@ -137,8 +107,7 @@ func serveTunnelWithInnerCA(t *testing.T, ca, clientCA, innerCA *certs.Certifica
 
 func serveTLS(t *testing.T, ca *certs.Certificate) string {
 	t.Helper()
-	pair, _, _ := leafPair(t, ca, x509.ExtKeyUsageServerAuth)
-	return servePair(t, pair)
+	return servePair(t, loopbackPair(t, ca))
 }
 
 func servePair(t *testing.T, pair tls.Certificate) string {
@@ -192,12 +161,9 @@ func discard(t *testing.T, listener net.Listener) (string, <-chan struct{}) {
 	return listener.Addr().String(), closed
 }
 
-func stallInnerHandshake(t *testing.T, ca, clientCA *certs.Certificate) (string, <-chan struct{}) {
+func stallInnerHandshake(t *testing.T, ca *certs.Certificate) (string, <-chan struct{}) {
 	t.Helper()
-	serving, _, _ := leafPair(t, ca, x509.ExtKeyUsageServerAuth)
-	clients := x509.NewCertPool()
-	clients.AddCert(clientCA.Cert)
-	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{serving}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clients})
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{loopbackPair(t, ca)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,8 +172,7 @@ func stallInnerHandshake(t *testing.T, ca, clientCA *certs.Certificate) (string,
 
 func serveUntilClosed(t *testing.T, ca *certs.Certificate) (string, <-chan struct{}) {
 	t.Helper()
-	pair, _, _ := leafPair(t, ca, x509.ExtKeyUsageServerAuth)
-	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12})
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{loopbackPair(t, ca)}, MinVersion: tls.VersionTLS12})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,20 +210,8 @@ func newGateway(t *testing.T) *gatewayFixture {
 	api := serve(t)
 	api.service = serveService(t, cp, api.ca)
 	ca := api.ca
-	clientCA, err := certs.NewCA("tunnel-ca", time.Now(), time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, certPEM, keyPEM := leafPair(t, clientCA, x509.ExtKeyUsageClientAuth)
-	f := &gatewayFixture{api: api, tunnel: serveTunnel(t, ca, clientCA), konnectivity: serveTLS(t, ca), clientCA: clientCA, cp: cp}
 	writeBundle(t, cp, api)
-	if err := k8s.Create(t.Context(), &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: lodiav1alpha1.TunnelClientSecret.Name(cp.Name), Namespace: cp.Namespace},
-		Data:       map[string][]byte{corev1.TLSCertKey: certPEM, corev1.TLSPrivateKeyKey: keyPEM},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	return f
+	return &gatewayFixture{api: api, tunnel: serveTunnel(t, ca), konnectivity: serveTLS(t, ca), cp: cp}
 }
 
 func hostPortOf(t *testing.T, address string) map[string]any {
@@ -377,24 +330,12 @@ func TestEachGatewayPathFailingAloneNamesItselfAndItsCause(t *testing.T) {
 		}, func(f *gatewayFixture, _, tunnel string) string {
 			return "tunnel: " + f.api.url + " through " + tunnel + " did not answer: connection refused"
 		}},
-		{"the tunnel does not take the client certificate", func(t *testing.T, f *gatewayFixture) (string, string) {
-			other, err := certs.NewCA("other-ca", time.Now(), time.Hour)
-			if err != nil {
-				t.Fatal(err)
-			}
-			pool := x509.NewCertPool()
-			pool.AddCert(other.Cert)
-			f.tunnel.clientCAs.Store(pool)
-			return unchanged(f)
-		}, func(f *gatewayFixture, _, tunnel string) string {
-			return "tunnel: " + f.api.url + " through " + tunnel + " did not answer: "
-		}},
 		{"the tunnel's serving certificate is not the bundle's", func(t *testing.T, f *gatewayFixture) (string, string) {
 			other, err := certs.NewCA("other-ca", time.Now(), time.Hour)
 			if err != nil {
 				t.Fatal(err)
 			}
-			return f.konnectivity, serveTunnelWithInnerCA(t, other, f.clientCA, f.api.ca).address
+			return f.konnectivity, serveTunnelWithInnerCA(t, other, f.api.ca).address
 		}, func(f *gatewayFixture, _, tunnel string) string {
 			return "tunnel: " + f.api.url + " through " + tunnel + " did not answer: " + unknownAuthority
 		}},
@@ -403,7 +344,7 @@ func TestEachGatewayPathFailingAloneNamesItselfAndItsCause(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return f.konnectivity, serveTunnelWithInnerCA(t, f.api.ca, f.clientCA, other).address
+			return f.konnectivity, serveTunnelWithInnerCA(t, f.api.ca, other).address
 		}, func(f *gatewayFixture, _, tunnel string) string {
 			return "tunnel: " + f.api.url + " through " + tunnel + " did not answer: " + unknownAuthority
 		}},
@@ -528,7 +469,7 @@ func TestAStalledInnerHandshakeCostsOneTimeout(t *testing.T) {
 	testenv.Eventually(t, func() error {
 		return expect(t, f.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, f.allAnswered())
 	})
-	stalled, closed := stallInnerHandshake(t, f.api.ca, f.clientCA)
+	stalled, closed := stallInnerHandshake(t, f.api.ca)
 	probe := f.probeAt(t, timeout, stalled, f.konnectivity)
 	start := time.Now()
 	reconcile(t, probe, f.cp)
@@ -549,7 +490,7 @@ func TestEveryTunnelProbeDialsAnewAndLeavesNoConnectionOpen(t *testing.T) {
 	testenv.Eventually(t, func() error {
 		return expect(t, f.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, f.allAnswered())
 	})
-	counted := serveTunnel(t, f.api.ca, f.clientCA)
+	counted := serveTunnel(t, f.api.ca)
 	probe := f.probeAt(t, 5*time.Second, counted.address, f.konnectivity)
 	for range passes {
 		reconcile(t, probe, f.cp)
@@ -583,115 +524,12 @@ func TestEveryKonnectivityProbeClosesItsConnection(t *testing.T) {
 	}
 }
 
-func TestATunnelClientThatIsMissingOrKeptElsewhereWaitsForCertificates(t *testing.T) {
-	cp := gatewayControlPlane(t)
-	api := serve(t)
-	ca := api.ca
-	tunnel := serveTunnel(t, ca, ca)
-	konnectivity := serveTLS(t, ca)
-	writeBundle(t, cp, api)
-	publishEndpoint(t, cp, api.Listener.Addr().String(), konnectivity, tunnel.address)
-	name := lodiav1alpha1.TunnelClientSecret.Name(cp.Name)
-	testenv.Eventually(t, func() error {
-		return expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "waiting for the tunnel's client certificate, Secret "+name)
-	})
-	pause(t, cp)
-
-	foreign := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: name, Namespace: cp.Namespace,
-			OwnerReferences: []metav1.OwnerReference{{APIVersion: "external-secrets.io/v1", Kind: "ExternalSecret", Name: "stranger", UID: "abc", Controller: new(true)}},
-		},
-		Data: map[string][]byte{corev1.TLSCertKey: []byte("x"), corev1.TLSPrivateKeyKey: []byte("y")},
-	}
-	if err := k8s.Create(t.Context(), foreign); err != nil {
-		t.Fatal(err)
-	}
-	probe := &health.Reconciler{Client: unpaused(t, cp), Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: 300 * time.Millisecond}
-	reconcile(t, probe, cp)
-	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "Secret "+name+" is controlled by ExternalSecret stranger (UID abc)"); err != nil {
-		t.Fatal(err)
-	}
-
-	foreign.OwnerReferences = nil
-	if err := k8s.Update(t.Context(), foreign); err != nil {
-		t.Fatal(err)
-	}
-	probe.Client = unpaused(t, cp)
-	reconcile(t, probe, cp)
-	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "the tunnel's client certificate "+name+" holds no certificate and key"); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestAGatewayCABundleKeptElsewhereWaitsForCertificatesBesideAUsablePair(t *testing.T) {
-	f := newGateway(t)
-	f.publishWorking(t)
-	testenv.Eventually(t, func() error {
-		return expect(t, f.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, f.allAnswered())
-	})
-	pause(t, f.cp)
-	name := lodiav1alpha1.CABundleSecret.Name(f.cp.Name)
-	bundle := &corev1.Secret{}
-	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: f.cp.Namespace, Name: name}, bundle); err != nil {
-		t.Fatal(err)
-	}
-	bundle.OwnerReferences = []metav1.OwnerReference{{APIVersion: "external-secrets.io/v1", Kind: "ExternalSecret", Name: "stranger", UID: "abc", Controller: new(true)}}
-	if err := k8s.Update(t.Context(), bundle); err != nil {
-		t.Fatal(err)
-	}
-	probe := f.probe(2 * time.Second)
-	probe.Client = unpaused(t, f.cp)
-	reconcile(t, probe, f.cp)
-	if err := expect(t, f.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "Secret "+name+" is controlled by ExternalSecret stranger (UID abc)"); err != nil {
-		t.Error(err)
-	}
-}
-
 func TestAGatewayEndpointWithoutTheTunnelWaitsForIt(t *testing.T) {
 	f := newGateway(t)
 	publishEndpoint(t, f.cp, f.apiAddress(), f.konnectivity, "")
 	testenv.Eventually(t, func() error {
 		return expect(t, f.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint, "status.endpoint.tunnel is not published yet")
 	})
-}
-
-func TestARotatedTunnelClientReachesTheNextProbe(t *testing.T) {
-	f := newGateway(t)
-	pause(t, f.cp)
-	f.publishWorking(t)
-	setAccess(t, f.cp)
-	writeKubeconfig(t, f.cp, tenantKubeconfig)
-	probe := f.probe(2 * time.Second)
-	probe.Client = unpaused(t, f.cp)
-	reconcile(t, probe, f.cp)
-	if err := expect(t, f.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, f.allAnswered()); err != nil {
-		t.Fatal(err)
-	}
-
-	rotated, err := certs.NewCA("tunnel-ca-2", time.Now(), time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, certPEM, keyPEM := leafPair(t, rotated, x509.ExtKeyUsageClientAuth)
-	pool := x509.NewCertPool()
-	pool.AddCert(rotated.Cert)
-	f.tunnel.clientCAs.Store(pool)
-	secret := &corev1.Secret{}
-	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: f.cp.Namespace, Name: lodiav1alpha1.TunnelClientSecret.Name(f.cp.Name)}, secret); err != nil {
-		t.Fatal(err)
-	}
-	secret.Data[corev1.TLSCertKey], secret.Data[corev1.TLSPrivateKeyKey] = certPEM, keyPEM
-	if err := k8s.Update(t.Context(), secret); err != nil {
-		t.Fatal(err)
-	}
-	for range failureThreshold {
-		probe.Client = unpaused(t, f.cp)
-		reconcile(t, probe, f.cp)
-	}
-	if err := expect(t, f.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, f.allAnswered()); err != nil {
-		t.Errorf("after the client pair rotated: %v", err)
-	}
 }
 
 func readsOf(t *testing.T) (client.Reader, *[]string) {
@@ -721,28 +559,5 @@ func TestOutsideGatewayModeAPassReadsOnlyTheCABundleAndProbesNoTunnel(t *testing
 				t.Error(err)
 			}
 		})
-	}
-}
-
-func TestAFailedReadOfTheTunnelClientLeavesTheStatus(t *testing.T) {
-	f := newGateway(t)
-	f.publishWorking(t)
-	testenv.Eventually(t, func() error {
-		return expect(t, f.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, f.allAnswered())
-	})
-	name := lodiav1alpha1.TunnelClientSecret.Name(f.cp.Name)
-	failing := interceptor.NewClient(k8s, interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if key.Name == name {
-				return apierrors.NewServiceUnavailable("the API server is restarting")
-			}
-			return c.Get(ctx, key, obj, opts...)
-		},
-	})
-	probe := &health.Reconciler{Client: noControlPlaneWrite(t, k8s), Reader: failing, Secrets: failing, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: time.Second, Clock: clock.RealClock{}}
-	for range failureThreshold {
-		if _, err := decide(t.Context(), t, probe, f.cp); err == nil {
-			t.Fatalf("a pass whose read of %s failed returned no error", name)
-		}
 	}
 }

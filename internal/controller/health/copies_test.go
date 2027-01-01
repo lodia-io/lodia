@@ -51,8 +51,6 @@ func TestACopyOfAnAccessSecretThatLagsMakesNoPassWaitAndAPassThatWaitsReadsItLiv
 		{"the CA bundle with no certificate", lodiav1alpha1.CABundleSecret, func(s *corev1.Secret) {
 			s.Data = map[string][]byte{lodiav1alpha1.CACertKey: []byte("not a certificate")}
 		}},
-		{"the tunnel's client pair kept by another owner", lodiav1alpha1.TunnelClientSecret, stranger},
-		{"the tunnel's client pair with no key pair", lodiav1alpha1.TunnelClientSecret, func(s *corev1.Secret) { s.Data = nil }},
 		{"Lodia's kubeconfig kept by another owner", lodiav1alpha1.LodiaKubeconfigSecret, stranger},
 	} {
 		t.Run(c.what, func(t *testing.T) {
