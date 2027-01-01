@@ -189,6 +189,7 @@ func (p *Pass) Look(ctx context.Context, objects ...Object) []Result {
 }
 
 // Repair answers as Look does, and sends the Repair of each object that is stored with every ConfigMap that it mounts, those before it in objects.
+// A refusal of it has a verdict of its own, which goes with the pass that has none to report (Whole).
 func (p *Pass) Repair(ctx context.Context, objects ...Object) []Result {
 	results := p.Look(ctx, objects...)
 	var absent []object
@@ -201,11 +202,18 @@ func (p *Pass) Repair(ctx context.Context, objects ...Object) []Result {
 		if o.Repair == nil || slices.ContainsFunc(files(stored), func(file object) bool { return slices.Contains(absent, file) }) {
 			continue
 		}
-		if repaired, err := p.repair(ctx, o, stored); err != nil {
-			results[i].Failed = err
-		} else {
+		repaired, err := p.repair(ctx, o, stored)
+		switch {
+		case err == nil:
 			results[i].Stored = repaired
+			continue
+		case refused(err):
+			results[i].Refused = err
+		default:
+			results[i].Failed = err
 		}
+		o.Named, o.Apart = "the restart of "+results[i].Name, true
+		p.Judge(o, results[i])
 	}
 	return results
 }
