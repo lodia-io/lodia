@@ -224,20 +224,27 @@ func TestAnArchiveWithoutAPinnedChecksumOrOneTheReleaseLacksIsAnError(t *testing
 	}
 }
 
-func TestEveryArchiveOfTheEtcdVersionIsPinned(t *testing.T) {
-	var names []string
-	for _, c := range []struct{ goos, goarch string }{{"darwin", "arm64"}, {"darwin", "amd64"}, {"linux", "amd64"}, {"linux", "arm64"}} {
-		name, err := archiveName(versions.EtcdVersion, c.goos, c.goarch)
-		if err != nil {
-			t.Fatal(err)
-		}
-		names = append(names, name)
-		if sum, err := hex.DecodeString(versions.EtcdArchives[name]); err != nil || len(sum) != sha256.Size {
-			t.Errorf("versions.EtcdArchives pins %q for %s, want its SHA-256", versions.EtcdArchives[name], name)
-		}
-	}
-	if got := slices.Sorted(maps.Keys(versions.EtcdArchives)); !slices.Equal(got, slices.Sorted(slices.Values(names))) {
-		t.Errorf("versions.EtcdArchives pins %v, want the archives of etcd %s alone: %v", got, versions.EtcdVersion, names)
+func TestEveryArchiveOfEachEtcdVersionIsPinned(t *testing.T) {
+	for _, etcd := range []struct {
+		version string
+		pinned  map[string]string
+	}{{versions.EtcdVersion, versions.EtcdArchives}, {versions.EngineEtcdVersion, versions.EngineEtcdArchives}} {
+		t.Run(etcd.version, func(t *testing.T) {
+			var names []string
+			for _, c := range []struct{ goos, goarch string }{{"darwin", "arm64"}, {"darwin", "amd64"}, {"linux", "amd64"}, {"linux", "arm64"}} {
+				name, err := archiveName(etcd.version, c.goos, c.goarch)
+				if err != nil {
+					t.Fatal(err)
+				}
+				names = append(names, name)
+				if sum, err := hex.DecodeString(etcd.pinned[name]); err != nil || len(sum) != sha256.Size {
+					t.Errorf("%q is pinned for %s, want its SHA-256", etcd.pinned[name], name)
+				}
+			}
+			if got := slices.Sorted(maps.Keys(etcd.pinned)); !slices.Equal(got, slices.Sorted(slices.Values(names))) {
+				t.Errorf("%v are pinned, want the archives of etcd %s alone: %v", got, etcd.version, names)
+			}
+		})
 	}
 }
 
