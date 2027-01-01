@@ -109,11 +109,12 @@ type tenant struct {
 	konnectivityHost string
 	tunnelHost       string
 	// The queues are the objects of each credential, and cluster, client and signer are the records after the run.
-	clusterQueue, internalQueue, clientQueue, signerQueue, requestQueue, keyQueue, encryptionQueue queue
-	cluster, client                                                                                record
-	signer                                                                                         signer
-	// internal are the records of internalCAs after the run.
-	internal map[string]record
+	clusterQueue, clientQueue, signerQueue, requestQueue, keyQueue, encryptionQueue queue
+	cluster, client                                                                 record
+	signer                                                                          signer
+	// internalQueues and internal are those of internalCAs, by their names.
+	internalQueues map[string]queue
+	internal       map[string]record
 	// promotion is when the kubelet signer that waits signs, if the run knows it.
 	promotion time.Time
 	// etcdPairAwaited says that the API servers' pair is lost or has ended, and that the new CA may not sign it yet.
@@ -135,7 +136,7 @@ type foreign struct {
 }
 
 func newTenant(cp *lodiav1alpha1.ControlPlane, now time.Time) *tenant {
-	t := &tenant{cp: cp, backup: &lodiav1alpha1.Backup{}, labelled: map[string]version{}, existing: map[string]*corev1.Secret{}, generations: map[int]bool{}, now: now, internal: map[string]record{}}
+	t := &tenant{cp: cp, backup: &lodiav1alpha1.Backup{}, labelled: map[string]version{}, existing: map[string]*corev1.Secret{}, generations: map[int]bool{}, now: now, internalQueues: map[string]queue{}, internal: map[string]record{}}
 	e := cp.Status.Endpoint
 	t.apiServerHost, t.konnectivityHost = e.APIServer.Host, e.Konnectivity.Host
 	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
@@ -315,9 +316,8 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 	if err := r.clientCA(ctx, t); err != nil {
 		return err
 	}
-	wishes := t.internalStates().wishes(&t.internalQueue, t.cp)
 	for _, c := range internalCAs {
-		if err := r.internalCA(ctx, t, c, wishes[c.name]); err != nil {
+		if err := r.internalCA(ctx, t, c); err != nil {
 			return err
 		}
 	}

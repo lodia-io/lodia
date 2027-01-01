@@ -158,11 +158,11 @@ func numberedCAOf(a authority) numberedCA {
 	return out
 }
 
-func (w *walkCertificates) record(s clientWalk) record {
-	rec := record{authority: authority{replaced: w.roots(s.CA.Replaced)}}
-	if s.CA.Own != 0 {
-		own := w.cas[s.CA.Own]
-		rec.own = &certs.Certificate{Cert: own.Cert, Key: own.Key, Links: w.chain(s.CA.leaf())}
+func (w *walkCertificates) record(ca numberedCA) record {
+	rec := record{authority: authority{replaced: w.roots(ca.Replaced)}}
+	if ca.Own != 0 {
+		own := w.cas[ca.Own]
+		rec.own = &certs.Certificate{Cert: own.Cert, Key: own.Key, Links: w.chain(ca.leaf())}
 	}
 	return rec
 }
@@ -180,7 +180,7 @@ func (s clientWalk) next() clientWalk {
 }
 
 func (w *walkCertificates) counted(s clientWalk) record {
-	return w.record(s).beside(w.roots(s.Bundle))
+	return w.record(s.CA).beside(w.roots(s.Bundle))
 }
 
 func (w *walkCertificates) run(s clientWalk) *clientStep {
@@ -193,7 +193,7 @@ func (w *walkCertificates) run(s clientWalk) *clientStep {
 }
 
 func (w *walkCertificates) write(s clientWalk) *clientStep {
-	told, rec := w.roots(s.Bundle), w.record(s)
+	told, rec := w.roots(s.Bundle), w.record(s.CA)
 	var q *wish
 	if s.Asked && s.Old == 0 {
 		q = &wish{replace: s.AskWord}

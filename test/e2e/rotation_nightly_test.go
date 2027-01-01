@@ -120,8 +120,7 @@ func TestCARotations(t *testing.T) {
 		serviceAccountKey *lodiav1alpha1.CredentialRotation
 		ofOldKey          string
 		pairs             map[lodiav1alpha1.Secret]*corev1.Secret
-		internal          *lodiav1alpha1.CredentialRotation
-		internalCompleted time.Time
+		etcd, frontProxy  *lodiav1alpha1.CredentialRotation
 
 		encryptionKey *lodiav1alpha1.CredentialRotation
 		oldKey        string
@@ -132,7 +131,7 @@ func TestCARotations(t *testing.T) {
 		rejoined time.Time
 	)
 	key := client.ObjectKey{Namespace: rotationTenant, Name: controlPlane}
-	f := features.New("a rotation of the client CA, of the request CA, of the cluster CA and of the internal CAs, one after another, and one of the kubelet signer with a grace and one of the ServiceAccount key and one of the encryption key beside them, and one of the kubelet signer with no grace, on kind, under two nodes, a workload and an exec").
+	f := features.New("a rotation of the client CA, of the request CA, of the cluster CA and of etcd's and the front proxy's, one after another, and one of the kubelet signer with a grace and one of the ServiceAccount key and one of the encryption key beside them, and one of the kubelet signer with no grace, on kind, under two nodes, a workload and an exec").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
 			createTenant(ctx, t, k8s, key, rotationClass)
@@ -355,7 +354,7 @@ func TestCARotations(t *testing.T) {
 			}
 			return ctx
 		}).
-		Assess("before a rotation of the internal CAs, etcd takes the API servers' certificate, and an API server takes a user's name from who shows that of the front proxy", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("before a rotation of etcd's CA and one of the front proxy's, etcd takes the API servers' certificate, and an API server takes a user's name from who shows that of the front proxy", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			pairs = map[lodiav1alpha1.Secret]*corev1.Secret{}
 			for _, name := range []lodiav1alpha1.Secret{lodiav1alpha1.APIServerEtcdClientSecret, lodiav1alpha1.FrontProxyClientSecret} {
 				pairs[name] = &corev1.Secret{}
@@ -371,11 +370,13 @@ func TestCARotations(t *testing.T) {
 			}
 			return ctx
 		}).
-		Assess("a CredentialRotation of the internal CAs is Completed: both nodes stayed Ready, the tunnel carries logs, and the certificates of the old CAs are refused where the new ones are taken", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			internal = createRotation(ctx, t, k8s, key, "internal-cas", lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialInternalCAs})
-			rotationReads(ctx, t, k8s, internal, lodiav1alpha1.ReasonCompleted, 20*time.Minute)
-			internalCompleted = time.Now()
-			stayedReady(ctx, t, person, nodes, internal.CreationTimestamp.Time)
+		Assess("a CredentialRotation of etcd's CA and one of the front proxy's beside it are Completed: both nodes stayed Ready, the tunnel carries logs, and the certificates of the old CAs are refused where the new ones are taken", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			etcd = createRotation(ctx, t, k8s, key, "etcd-ca", lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialEtcdCA})
+			frontProxy = createRotation(ctx, t, k8s, key, "front-proxy-ca", lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialFrontProxyCA})
+			for _, o := range []*lodiav1alpha1.CredentialRotation{frontProxy, etcd} {
+				rotationReads(ctx, t, k8s, o, lodiav1alpha1.ReasonCompleted, 20*time.Minute)
+			}
+			stayedReady(ctx, t, person, nodes, etcd.CreationTimestamp.Time)
 			logsComeThroughTheTunnel(ctx, t, person, web)
 			if err := etcdTakes(ctx, t, cfg, k8s, key, pairs[lodiav1alpha1.APIServerEtcdClientSecret]); err == nil || !strings.Contains(err.Error(), "remote error: tls:") {
 				t.Errorf("etcd answers a certificate of its old CA %v, want it refused", err)
@@ -508,8 +509,10 @@ func TestCARotations(t *testing.T) {
 			if cluster != nil && !clusterCompleted.IsZero() {
 				t.Logf("the rotation of the cluster CA took %s from the object's creation to Completed", clusterCompleted.Sub(cluster.CreationTimestamp.Time).Round(time.Second))
 			}
-			if internal != nil && !internalCompleted.IsZero() {
-				t.Logf("the rotation of the internal CAs took %s from the object's creation to Completed", internalCompleted.Sub(internal.CreationTimestamp.Time).Round(time.Second))
+			for _, o := range []*lodiav1alpha1.CredentialRotation{etcd, frontProxy} {
+				if o != nil && o.Status.CompletionTime != nil {
+					t.Logf("the rotation %s took %s from the object's creation to Completed", o.Name, o.Status.CompletionTime.Sub(o.CreationTimestamp.Time))
+				}
 			}
 			closeTenant(ctx, t, k8s, key, rotationClass)
 			return ctx

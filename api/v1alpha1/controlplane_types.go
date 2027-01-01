@@ -1032,7 +1032,7 @@ type AddonsStatus struct {
 	Endpoint EndpointStatus `json:"endpoint,omitzero"`
 
 	// trustTime is the later lodia.io/restart-time of the two bundles that kube-system/extension-apiserver-authentication in the tenant holds, that of the client CAs in client-ca-file and that of the front proxy's CA in requestheader-client-ca-file.
-	// Extension API servers learn from it whose certificates to accept; a CredentialRotation of the client CA, the request CA or the internal CAs ends with it.
+	// Extension API servers learn from it whose certificates to accept; a CredentialRotation of the kubelet signer, the client CA, the front-proxy CA or the request CA ends with it.
 	// +optional
 	TrustTime *metav1.Time `json:"trustTime,omitempty"`
 

@@ -66,8 +66,10 @@ func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.Crede
 	if t.clusterQueue, err = r.readQueue(ctx, t, t.clusterRecord(), lodiav1alpha1.RotationCredentialClusterCA, objects); err != nil {
 		return nil, err
 	}
-	if t.internalQueue, err = r.readQueue(ctx, t, t.internalStates().names(), lodiav1alpha1.RotationCredentialInternalCAs, objects); err != nil {
-		return nil, err
+	for _, c := range internalCAs {
+		if t.internalQueues[c.name], err = r.readQueue(ctx, t, t.internalRecord(c), c.credential, objects); err != nil {
+			return nil, err
+		}
 	}
 	if t.clientQueue, err = r.readQueue(ctx, t, t.clientRecord(), lodiav1alpha1.RotationCredentialClientCA, objects); err != nil {
 		return nil, err
@@ -96,7 +98,11 @@ func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.Crede
 	}
 	answer := t.answer(t.certificatesReady())
 	answer.notAfter = t.notAfter()
-	return answer, errors.Join(t.writeErr, r.reportQueue(ctx, t, &t.clusterQueue, r.clusterStands(t)), r.reportQueue(ctx, t, &t.internalQueue, r.internalStands(t, t.internalStates())), r.reportQueue(ctx, t, &t.clientQueue, r.clientStands(t)), r.reportQueue(ctx, t, &t.signerQueue, r.signerStands(t)), r.reportQueue(ctx, t, &t.requestQueue, r.requestStands(t)), r.reportQueue(ctx, t, &t.keyQueue, r.keyStands(t)), r.reportQueue(ctx, t, &t.encryptionQueue, t.encryptionStands()))
+	var internal []error
+	for _, c := range internalCAs {
+		internal = append(internal, r.reportQueue(ctx, t, t.internalQueues[c.name], r.internalStands(t, c)))
+	}
+	return answer, errors.Join(t.writeErr, r.reportQueue(ctx, t, t.clusterQueue, r.clusterStands(t)), errors.Join(internal...), r.reportQueue(ctx, t, t.clientQueue, r.clientStands(t)), r.reportQueue(ctx, t, t.signerQueue, r.signerStands(t)), r.reportQueue(ctx, t, t.requestQueue, r.requestStands(t)), r.reportQueue(ctx, t, t.keyQueue, r.keyStands(t)), r.reportQueue(ctx, t, t.encryptionQueue, t.encryptionStands()))
 }
 
 // Wait tells the rotations of a ControlPlane that is paused or being deleted, for which there is no answer.
@@ -127,14 +133,10 @@ func (t *tenant) missingCAMessage() string {
 	if slices.Contains(t.missingCAs, clientCA) {
 		message.WriteString("; put the newest copy of " + t.secret(contract.ClientCAKeySecret) + " back, or have a CredentialRotation of the client CA with ifLost Replace")
 	}
-	var internal []string
-	for _, ca := range t.missingCAs {
-		if ca != clusterCA && ca != clientCA {
-			internal = append(internal, t.name("cakey-"+ca))
+	for _, c := range internalCAs {
+		if slices.Contains(t.missingCAs, c.name) {
+			message.WriteString("; put the newest copy of " + t.name("cakey-"+c.name) + " back, or have a CredentialRotation of the " + c.name + " CA with ifLost Replace" + c.cost)
 		}
-	}
-	if len(internal) > 0 {
-		message.WriteString("; put the newest copy of " + strings.Join(internal, ", ") + " back, or have a CredentialRotation of the internal CAs with ifLost Replace")
 	}
 	if t.signerWithoutBundle {
 		bundle := t.secret(lodiav1alpha1.ClientCASecret)

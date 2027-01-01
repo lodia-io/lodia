@@ -158,7 +158,7 @@ func TestARotationWhoseObjectIsDeletedIsToldWithTheCertificates(t *testing.T) {
 		{"client-ca", "the client CA", func(*lodiav1alpha1.CredentialRotationSpec) {}},
 		{"request-ca", "the request CA", ofRequestCA},
 		{"sa-key", "the ServiceAccount key", ofServiceAccountKey},
-		{"internal-cas", "the internal CAs", ofInternalCAs},
+		{"etcd-ca", "the etcd CA", etcdPair.of},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

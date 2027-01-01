@@ -134,15 +134,6 @@ func (w *etcdWalker) generation(g etcdWalkGeneration, number, ended int8) etcdGe
 	return etcdGeneration{number: int(number), roots: roots, leaves: []*certs.Certificate{w.leaf(g.Leaf, ended)}, full: g.whole(), whole: g.whole()}
 }
 
-func (w *etcdWalker) record(ca numberedCA) record {
-	rec := record{authority: authority{replaced: w.roots(ca.Replaced)}}
-	if ca.Own != 0 {
-		own := w.cas[ca.Own]
-		rec.own = &certs.Certificate{Cert: own.Cert, Key: own.Key, Links: w.chain(ca.leaf())}
-	}
-	return rec
-}
-
 func (s etcdWalk) newest() etcdWalkGeneration { return s.Gens[s.N-1] }
 
 func (s etcdWalk) full() int8 {
@@ -217,7 +208,7 @@ func (w *etcdWalker) run(k etcdRunKey) *etcdWrite {
 	told := f.told()
 	var q *wish
 	if lost := w.counted(k).own == nil; k.Asked && (lost && !w.patient || !lost && k.First) {
-		q = &wish{}
+		q = &wish{replace: true}
 	}
 	pair := w.leaf(k.Pair, k.Ended)
 	gone := k.Paired && rec.own != nil && pair != nil && rec.etcdLeaves(f, pair.Cert, now)

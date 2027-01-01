@@ -140,7 +140,7 @@ Then [rotate the CA](../guides/rotate-cluster-ca.md#when-the-key-is-lost).
 
 ### cakey-etcd and cakey-front-proxy
 
-[Rotate them](../guides/rotate-internal-cas.md) with `credential: InternalCAs` and `ifLost: Replace`, which replaces both.
+Rotate [etcd's CA](../guides/rotate-etcd-ca.md) or [the front proxy's](../guides/rotate-front-proxy-ca.md) with `ifLost: Replace`.
 No data is lost, and the nodes stay.
 
 If certificates of etcd are gone as well, its members may then [refuse each other](../operate/troubleshooting.md#etcds-members-refuse-each-other) until you delete them.

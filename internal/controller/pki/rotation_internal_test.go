@@ -111,7 +111,7 @@ func TestAnObjectThatHasWaitedSaysThatItsOwnRotationCannotBeWritten(t *testing.T
 	for name, s := range map[string]standing{
 		"client CA":          r.clientStands(tn),
 		"cluster CA":         r.clusterStands(tn),
-		"internal CAs":       r.internalStands(tn, tn.internalStates()),
+		"etcd CA":            r.internalStands(tn, internalCAs[0]),
 		"ServiceAccount key": r.keyStands(tn),
 	} {
 		if reason, message := s.stalled(o); reason != lodiav1alpha1.ReasonWaitingForCertificates {

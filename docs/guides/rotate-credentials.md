@@ -17,7 +17,8 @@ Age is no reason: a CA that Lodia does not renew lives for thirty years.
 | The kubeconfig of Lodia or of a control plane component | `ClientCA` | every copy stops working, the nodes keep working |
 | A kubeconfig from a `KubeconfigRequest` | `KubeconfigRequestCA` | every such kubeconfig of the cluster stops working |
 | The Secret `<cluster>-cakey-cluster`, or a certificate of that CA, such as `<cluster>-apiserver-serving` | `ClusterCA` | you [replace the nodes](rotate-cluster-ca.md) |
-| The Secret `<cluster>-cakey-etcd` or `-cakey-front-proxy`, or a certificate of theirs, such as `<cluster>-apiserver-etcd-client` | `InternalCAs` | [no node notices](rotate-internal-cas.md) |
+| The Secret `<cluster>-cakey-etcd`, or a certificate of that CA, such as `<cluster>-apiserver-etcd-client` | `EtcdCA` | [a single etcd restarts](rotate-etcd-ca.md) |
+| The Secret `<cluster>-cakey-front-proxy` or `<cluster>-front-proxy-client` | `FrontProxyCA` | [extension API servers](rotate-front-proxy-ca.md) may notice |
 | The Secret `<cluster>-kubelet-signer`, or a node's certificate | `KubeletSigner` | every node has to [join again](#when-the-nodes-have-to-join-again) |
 | The Secret `<cluster>-sa-keys` | `ServiceAccountKey` | pods [need new tokens](rotate-serviceaccount-key.md) |
 | The Secret `<cluster>-encryption-config` | `EncryptionKey` | [another key](rotate-encryption-key.md) writes |

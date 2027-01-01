@@ -477,7 +477,7 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 		{"the end of a certificate of a lost internal CA", func(t *testing.T, k *remembered) time.Time {
 			reissue(t, k.cp, secretOf(t, k.cp, "dev-cakey-front-proxy"), "dev-front-proxy-client", k.clock.Now(), 2*time.Hour, func(*certs.Profile) {})
 			deleteSecrets(t, k.cp, "dev-cakey-front-proxy")
-			newRotation(t, k.cp, "rotate", 0, ofInternalCAs, replacing)
+			newRotation(t, k.cp, "rotate", 0, frontProxyPair.of, replacing)
 			k.settle(t)
 			return parseTLS(t, secretOf(t, k.cp, "dev-front-proxy-client")).Cert.NotAfter
 		}},

@@ -111,7 +111,7 @@ Take the taint away when the node is back.
 for n in 0 1 2; do kubectl -n team-a logs prod-eu-etcd-$n -c etcd | grep x509 | tail -n 1; done
 ```
 
-- **`certificate signed by unknown authority`**: a [rotation](../guides/rotate-internal-cas.md) replaced a key that was lost with certificates of etcd.
+- **`certificate signed by unknown authority`**: a [rotation](../guides/rotate-etcd-ca.md) replaced a key that was lost with certificates of etcd.
 - **`certificate has expired or is not yet valid`**: certificates ended before every member took the next ones.
 
 If `CertificatesReady` says `CAMissing`, [mend that first](../runbooks/ca-key.md).

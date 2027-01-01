@@ -19,7 +19,7 @@ func TestTheRecordOfAnInternalCAGoesAStepOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	under, atRest := records[1], records[1].drop()
-	asked := &wish{uids: []types.UID{"rotate"}}
+	asked, word := &wish{uids: []types.UID{"rotate"}}, &wish{uids: []types.UID{"rotate"}, replace: true}
 	old := set{cas[0].Cert}
 	for _, c := range []struct {
 		name        string
@@ -33,7 +33,8 @@ func TestTheRecordOfAnInternalCAGoesAStepOnly(t *testing.T) {
 	}{
 		{"nothing is asked", atRest, atRest.trusted(), nil, false, true, cas[1], nil, false},
 		{"a rotation begins", atRest, atRest.trusted(), asked, false, true, next, atRest.trusted(), true},
-		{"a rotation begins for a lost CA", authority{}, atRest.trusted(), asked, false, false, next, atRest.trusted(), true},
+		{"an object asks for a lost CA without the word", authority{}, atRest.trusted(), asked, false, false, nil, nil, false},
+		{"an object asks for a lost CA with the word", authority{}, atRest.trusted(), word, false, false, next, atRest.trusted(), true},
 		{"a CA is lost, and nobody asked", authority{}, atRest.trusted(), nil, false, false, nil, nil, false},
 		{"a rotation begins before the first Etcd", under, under.trusted(), asked, true, false, next, nil, true},
 		{"nothing is asked before the first Etcd", atRest, nil, nil, true, false, cas[1], nil, false},

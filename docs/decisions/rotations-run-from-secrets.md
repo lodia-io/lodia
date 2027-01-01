@@ -7,7 +7,8 @@ Decided 2026-12-28.
 - A `CredentialRotation` asks for [a new CA](a-new-ca-signs-at-once.md) or [ServiceAccount key](the-serviceaccount-key-in-three-steps.md) in place of one that is there or lost, or for [an encryption key](no-encryption-key-ever-leaves.md).
   The write that makes it records what was asked in the same Secret: the UIDs of the objects and the grace.
   From then on the rotation goes by that Secret, and of its objects only by a lowered `gracePeriodSeconds`.
-  What follows about CAs holds for keys, but a lost encryption key is replaced for no object.
+  What follows holds for keys, too, but a lost encryption key is replaced for no object.
+- **One object replaces one credential**, and waits for no other's.
 - Deleting the object stops nothing.
 - **Every object gets a CA that is younger than itself.**
   It never takes over a rotation under way, so `Completed` means that nothing older than the object is trusted but what its message names.
@@ -16,10 +17,10 @@ Decided 2026-12-28.
   One rotation then serves all that wait, with the shortest grace among them.
 - The shorter grace of a waiting object counts for the rotation under way, too.
   One of the kubelet signer takes only a 0 from it, since only its own object knows which nodes are left.
-  One of the cluster CA does once its own object is gone.
+  One of the cluster CA does once its object is gone.
 - **What is lost is replaced once an object that waits says `ifLost: Replace`,** and the cluster CA for such objects alone.
   That is the owner's word that no copy will come.
-  Until then the object is `WaitingForCertificates`.
+  Until then it is `WaitingForCertificates`.
 - PKI marks each object that a Secret names or that it refuses with `lodia.io/decided-uid`, and a marked one starts nothing.
 
 ## Why
@@ -44,7 +45,7 @@ Decided 2026-12-28.
 ## Consequences
 
 - A Secret lost midway and put back brings its rotation back.
-  Without a copy its objects say `RecordLost`, or for the encryption key `WaitingForCertificates`, unless another internal CA's record names them.
+  Without a copy its objects say `RecordLost`, or for the encryption key `WaitingForCertificates`.
 - PKI creates a Secret that it has not found, and patches any other, locked on the version it read.
   So an operator that another took over from puts no old key over a new one.
 - The patch removes each key that PKI does not write, so no old time or record stays.

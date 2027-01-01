@@ -601,7 +601,7 @@ func TestALostKubeletSignerAndBundleAreCAMissing(t *testing.T) {
 		cp, r := beside(t, "signer-lost-front-proxy")
 		deleteSecrets(t, cp, "dev-kubelet-signer", "dev-client-ca", "dev-cakey-front-proxy", "dev-front-proxy-ca")
 		reconcileOnce(t, r, cp)
-		expectLost(t, cp, "missing or unreadable CA key: front-proxy, kubelet-signer; nothing it signs is written"+replaceInternalCAs("dev-cakey-front-proxy")+"; "+clause)
+		expectLost(t, cp, "missing or unreadable CA key: front-proxy, kubelet-signer; nothing it signs is written"+replaceInternalCA("front-proxy")+"; "+clause)
 	})
 
 	t.Run("every generation gone too", func(t *testing.T) {

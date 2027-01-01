@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"time"
 
@@ -126,8 +125,6 @@ type queue struct {
 	lowest *int64
 	// open says that one of those that the record names is neither Completed nor refused, so that no other rotation begins.
 	open bool
-	// replace says that one of those that wait, or of the open ones, has ifLost Replace.
-	replace bool
 }
 
 func (r *Part) readQueue(ctx context.Context, t *tenant, rec record, credential lodiav1alpha1.RotationCredential, objects []lodiav1alpha1.CredentialRotation) (queue, error) {
@@ -177,7 +174,6 @@ func (r *Part) readQueue(ctx context.Context, t *tenant, rec record, credential 
 			continue
 		}
 		q.lowest = shorter(q.lowest, grace)
-		q.replace = q.replace || t.replaces(o)
 	}
 	q.wish = t.ask(waiting)
 	// The grace of a lost cluster CA is for nodes that are not replaced yet, so the object under way names it as long as it is there.
@@ -221,7 +217,7 @@ func checked(o *lodiav1alpha1.CredentialRotation) bool {
 // graceOf is nil where nothing waits for a grace.
 func graceOf(o *lodiav1alpha1.CredentialRotation) *int64 {
 	switch {
-	case o.Spec.Credential == lodiav1alpha1.RotationCredentialInternalCAs, o.Spec.Credential == lodiav1alpha1.RotationCredentialClientCA:
+	case slices.Contains([]lodiav1alpha1.RotationCredential{lodiav1alpha1.RotationCredentialClientCA, lodiav1alpha1.RotationCredentialEtcdCA, lodiav1alpha1.RotationCredentialFrontProxyCA}, o.Spec.Credential):
 		return nil
 	case o.Spec.GracePeriodSeconds == nil && o.Spec.Credential == lodiav1alpha1.RotationCredentialClusterCA:
 		return new(clusterGrace)
@@ -250,7 +246,7 @@ type standing struct {
 	irreplaceable string
 }
 
-func (r *Part) reportQueue(ctx context.Context, t *tenant, q *queue, s standing) error {
+func (r *Part) reportQueue(ctx context.Context, t *tenant, q queue, s standing) error {
 	var errs []error
 	for i := range q.objects {
 		o := &q.objects[i]
@@ -273,7 +269,7 @@ func (r *Part) reportQueue(ctx context.Context, t *tenant, q *queue, s standing)
 
 // verdict is what o says from now on, and nil where that stays.
 // mark says that Lodia has acted on it, or refuses to, so that it asks for nothing again.
-func (q *queue) verdict(cp *lodiav1alpha1.ControlPlane, s standing, o *lodiav1alpha1.CredentialRotation) (status *rotationStatus, mark bool) {
+func (q queue) verdict(cp *lodiav1alpha1.ControlPlane, s standing, o *lodiav1alpha1.CredentialRotation) (status *rotationStatus, mark bool) {
 	answer := func(reason, message string) *rotationStatus { return &rotationStatus{ready: waiting(reason, message)} }
 	switch copied := o.Annotations[lodiav1alpha1.DecidedUIDAnnotation]; {
 	case final(o, nil):
@@ -301,7 +297,7 @@ func (q *queue) verdict(cp *lodiav1alpha1.ControlPlane, s standing, o *lodiav1al
 }
 
 // turn is what an object says that waits for the end of the rotation under way.
-func (q *queue) turn(rec record, what string) string {
+func (q queue) turn(rec record, what string) string {
 	message := "a rotation of " + what + " is under way, which no CredentialRotation asks for"
 	if i := slices.IndexFunc(q.objects, rec.names); i >= 0 {
 		message = "CredentialRotation " + q.objects[i].Name + " is rotating " + what
@@ -313,12 +309,12 @@ func (q *queue) turn(rec record, what string) string {
 }
 
 // unattended says whether the rotation under way has no object that is left.
-func (q *queue) unattended(rec record) bool {
+func (q queue) unattended(rec record) bool {
 	return len(rec.replaced) > 0 && q.left(rec)
 }
 
 // left says whether the objects that rec names are all gone.
-func (q *queue) left(rec record) bool {
+func (q queue) left(rec record) bool {
 	return len(rec.uids) > 0 && !slices.ContainsFunc(q.objects, rec.names)
 }
 
@@ -345,13 +341,11 @@ const (
 	afterClusterCA = "https://docs.lodia.io/guides/rotate-cluster-ca/#after-the-rotation"
 	joinAgain      = "https://docs.lodia.io/guides/rotate-credentials/#when-the-nodes-have-to-join-again"
 
-	internalCAsGuide = "https://docs.lodia.io/guides/rotate-internal-cas/"
+	frontProxyGuide = "https://docs.lodia.io/guides/rotate-front-proxy-ca/"
 
 	// A refused kubelet shows the old certificate until that expires, and then needs the bootstrap kubeconfig, which kubeadm join has deleted.
 	// Only one that has not restarted since its join, and whose token is still valid, may get a new one by itself.
 	cutOff = "every node that still has an old certificate is cut off until it joins again"
-	// internalCost is of an internal CA that is lost, alone or with what it has signed.
-	internalCost = ", which can interrupt etcd and extension API servers"
 	// While most nodes are cut off, Lodia holds the controller manager, which signs the certificates of those that join.
 	holdFirst = ": first set spec.health.holdControllerManager to false, then see " + joinAgain
 )
@@ -414,8 +408,10 @@ func (r *Part) Tell(ctx context.Context, key client.ObjectKey, untold []lodiav1a
 
 func (t *tenant) rotationNote() string {
 	note := t.clusterNote()
-	if slices.ContainsFunc(slices.Collect(maps.Values(t.internal)), t.internalQueue.unattended) {
-		note += "; a rotation of the internal CAs that no CredentialRotation drives runs to its end"
+	for _, c := range internalCAs {
+		if t.internalQueues[c.name].unattended(t.internal[c.name]) {
+			note += "; a rotation of the " + c.name + " CA that no CredentialRotation drives runs to its end"
+		}
 	}
 	if t.clientQueue.unattended(t.clientRecord()) {
 		note += "; a rotation of the client CA that no CredentialRotation drives runs to its end"
