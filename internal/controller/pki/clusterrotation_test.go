@@ -400,7 +400,7 @@ const (
 	clusterCALost = "Secret dev-cakey-cluster is lost or cannot be read: put its newest copy back, or have a CredentialRotation of ClusterCA with ifLost Replace, which cuts off every node and kubeconfig "
 	seeRunbook    = ", see https://docs.lodia.io/runbooks/ca-key/"
 	noneYet       = "the key of the old cluster CA is lost; replace no node and no kubeconfig "
-	noteLost      = "every certificate verifies and is valid beyond its renewal time; the key of the old cluster CA is lost: "
+	noteLost      = "every certificate verifies; the key of the old cluster CA is lost: "
 	seeClusterCA  = ", see https://docs.lodia.io/guides/rotate-cluster-ca/#when-the-key-is-lost"
 )
 
@@ -925,7 +925,7 @@ func TestCertificatesReadyNamesEachRotationThatNoObjectDrives(t *testing.T) {
 		}
 	}
 	reconcileOnce(t, r, cp)
-	want := "every certificate verifies and is valid beyond its renewal time; the rotation of the cluster CA runs to its end without its CredentialRotation; the rotation of the client CA runs to its end without its CredentialRotation"
+	want := "every certificate verifies; the rotation of the cluster CA runs to its end without its CredentialRotation; the rotation of the client CA runs to its end without its CredentialRotation"
 	if c := certificatesReady(t, cp); c.Status != metav1.ConditionTrue || c.Message != want {
 		t.Errorf("CertificatesReady is %s: %q, want True: %q", c.Status, c.Message, want)
 	}

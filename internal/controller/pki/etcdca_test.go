@@ -94,8 +94,8 @@ func TestCertificatesReadySaysWhatARenewalOfEtcdsCertificatesWaitsFor(t *testing
 		{"one of three is away", contract.EtcdMembers{Generation: 2}, wait + "every member is ready, see DatastoreReady" + ends},
 		{"one alone would not start again", contract.EtcdMembers{Generation: 2, Ready: true, Stranded: true}, wait + "a snapshot reaches the bucket, see BackupReady" + ends},
 		{"one alone is away, and would not start again", contract.EtcdMembers{Generation: 2, Stranded: true}, wait + "every member is ready, see DatastoreReady" + ends},
-		{"every member runs the last ones", contract.EtcdMembers{Generation: 2, Ready: true}, "every certificate verifies and is valid beyond its renewal time"},
-		{"they restart for the next ones", contract.EtcdMembers{Generation: 3}, "every certificate verifies and is valid beyond its renewal time"},
+		{"every member runs the last ones", contract.EtcdMembers{Generation: 2, Ready: true}, "every certificate verifies"},
+		{"they restart for the next ones", contract.EtcdMembers{Generation: 3}, "every certificate verifies"},
 	} {
 		etcdRuns(t, cp, c.members)
 		reconcileOnce(t, r, cp)

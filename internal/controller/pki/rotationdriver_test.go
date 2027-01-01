@@ -146,7 +146,7 @@ func TestARotationWhoseObjectIsDeletedIsToldWithTheCertificates(t *testing.T) {
 			cp, r, clock := rotatingTenant(t, "queue-deleted-"+c.name)
 			o := newRotation(t, cp, "rotate", 3600, c.change)
 			pass(t, r, clock, cp)
-			want := "every certificate verifies and is valid beyond its renewal time; the rotation of " + c.what + " runs to its end without its CredentialRotation"
+			want := "every certificate verifies; the rotation of " + c.what + " runs to its end without its CredentialRotation"
 			if end := freshRotation(t, o).Status.GraceEndTime; end != nil {
 				want += ", with a grace until " + stampOf(end.Time)
 			}

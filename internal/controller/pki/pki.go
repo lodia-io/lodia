@@ -127,7 +127,7 @@ func (t *tenant) certificatesReady() metav1.Condition {
 		c.Reason, c.Message = lodiav1alpha1.ReasonWaitingForBackup, t.waitingForBackup
 	default:
 		c.Status, c.Reason = metav1.ConditionTrue, lodiav1alpha1.ReasonIssued
-		c.Message = cmp.Or(t.etcdAwaits, "every certificate verifies and is valid beyond its renewal time") + t.rotationNote()
+		c.Message = cmp.Or(t.etcdAwaits, "every certificate verifies") + t.rotationNote()
 	}
 	return c
 }

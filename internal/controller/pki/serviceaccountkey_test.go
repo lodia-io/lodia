@@ -304,7 +304,7 @@ func TestAServiceAccountKeyRotationWhoseWriteIsRefusedSaysWhereItStands(t *testi
 }
 
 func TestAServiceAccountKeyRotationWithoutItsObjectIsToldUntilItEnds(t *testing.T) {
-	const issued = "every certificate verifies and is valid beyond its renewal time"
+	const issued = "every certificate verifies"
 	k := keyTenant(t, "sa-key-undriven")
 	certificatesSay := func(when, want string) {
 		t.Helper()

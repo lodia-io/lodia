@@ -632,7 +632,7 @@ func TestALowerGraceEndsTheRotationSoonerAndIsKeptWithoutItsObject(t *testing.T)
 		if s := readClientCAs(t, cp); len(s.record) != c.replaced {
 			t.Fatalf("%d seconds into the grace dev-kubelet-signer records %v, want %d", c.into, subjects(s.record), c.replaced)
 		}
-		want := "every certificate verifies and is valid beyond its renewal time"
+		want := "every certificate verifies"
 		if c.replaced > 0 {
 			want += "; the rotation of the kubelet signer runs to its end without its CredentialRotation, with a grace until " + stampOf(since.Add(time.Hour))
 		}
@@ -665,7 +665,7 @@ func TestDeletingTheObjectAtAnyStepChangesNothing(t *testing.T) {
 				case "handed-over":
 					want = "; the rotation of the kubelet signer runs to its end without its CredentialRotation, with a grace until " + stampOf(sinceOn(t, secretOf(t, cp, "dev-kubelet-signer")).Add(time.Minute))
 				}
-				if c := certificatesReady(t, cp); c.Status != metav1.ConditionTrue || c.Message != "every certificate verifies and is valid beyond its renewal time"+want {
+				if c := certificatesReady(t, cp); c.Status != metav1.ConditionTrue || c.Message != "every certificate verifies"+want {
 					t.Errorf("CertificatesReady is %s: %s, want True and %q", c.Status, c.Message, want)
 				}
 			}

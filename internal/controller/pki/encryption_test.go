@@ -28,7 +28,7 @@ import (
 
 const (
 	encryptionConfig = "dev-encryption-config"
-	allIssued        = "every certificate verifies and is valid beyond its renewal time"
+	allIssued        = "every certificate verifies"
 )
 
 var newKeyName = regexp.MustCompile(`^key-[0-9]+$`)
