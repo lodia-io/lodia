@@ -34,15 +34,25 @@ func pageCommands(t *testing.T, cp *lodiav1alpha1.ControlPlane, page, heading st
 
 func pageBlock(t *testing.T, cp *lodiav1alpha1.ControlPlane, page, heading, language string) string {
 	t.Helper()
+	return pageBlocks(t, cp, page, heading, language)[0]
+}
+
+func pageBlocks(t *testing.T, cp *lodiav1alpha1.ControlPlane, page, heading, language string) []string {
+	t.Helper()
 	content, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", page))
 	if err != nil {
 		t.Fatal(err)
 	}
-	block := regexp.MustCompile("(?s)\n## " + regexp.QuoteMeta(heading) + "\n.*?\n( *)```" + language + "(\n.*?\n) *```\n").FindSubmatch(content)
-	if block == nil {
+	_, section, _ := strings.Cut(string(content), "# "+heading+"\n")
+	section = regexp.MustCompile("\n##+ ").Split(section, 2)[0]
+	var blocks []string
+	for _, block := range regexp.MustCompile("(?s)\n( *)```"+language+"(\n.*?\n) *```\n").FindAllStringSubmatch(section, -1) {
+		blocks = append(blocks, strings.NewReplacer("team-a", cp.Namespace, "prod-eu", cp.Name).Replace(strings.ReplaceAll(block[2], "\n"+block[1], "\n")))
+	}
+	if blocks == nil {
 		t.Fatalf("docs/%s has no block of %s under %q", page, language, heading)
 	}
-	return strings.NewReplacer("team-a", cp.Namespace, "prod-eu", cp.Name).Replace(strings.ReplaceAll(string(block[2]), "\n"+string(block[1]), "\n"))
+	return blocks
 }
 
 func shellFolder(t *testing.T) (dir string, run func(script string)) {
@@ -191,6 +201,47 @@ func TestTheRunbookPutsACopyInPlaceOfWhatIsThere(t *testing.T) {
 			}
 			deleteSecrets(t, cp, name)
 		}
+	}
+}
+
+func TestTheRunbookPutsBackWhatItReadsFromARunningPod(t *testing.T) {
+	t.Parallel()
+	cp := controlPlane(t, "runbook-read")
+	publishEndpoint(t, cp)
+	reconcile(t, newReconciler(time.Hour), cp)
+	put := pageCommands(t, cp, "runbooks/ca-key.md", "Put a Secret back")
+	for _, c := range []struct {
+		heading string
+		volumes map[string]string
+		put     string
+	}{
+		{"encryption-config and sa-keys", map[string]string{"encryption": encryptionConfig, "sa-keys": "dev-sa-keys"}, "put dev-encryption-config.yaml\nput dev-sa-keys.yaml\n"},
+		{"cakey-cluster", map[string]string{"serving": "dev-apiserver-serving", "ca-bundle": "dev-ca-bundle"}, ""},
+		{"client-ca, together with the kubelet signer", map[string]string{"client-ca": "dev-client-ca"}, ""},
+	} {
+		t.Run(c.heading, func(t *testing.T) {
+			dir, run := shellFolder(t)
+			before := map[string]*corev1.Secret{}
+			for volume, name := range c.volumes {
+				before[name] = secretOf(t, cp, name)
+				if err := os.Mkdir(filepath.Join(dir, volume), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				for file, content := range before[name].Data {
+					if err := os.WriteFile(filepath.Join(dir, volume, file), content, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				deleteSecrets(t, cp, name)
+			}
+			blocks := pageBlocks(t, cp, "runbooks/ca-key.md", c.heading, "sh")
+			run(put + blocks[len(blocks)-1] + c.put)
+			for name, was := range before {
+				if s := secretOf(t, cp, name); !maps.EqualFunc(s.Data, was.Data, bytes.Equal) || s.Type != was.Type {
+					t.Errorf("%s holds %v of the type %s, want %v of the type %s", name, slices.Sorted(maps.Keys(s.Data)), s.Type, slices.Sorted(maps.Keys(was.Data)), was.Type)
+				}
+			}
+		})
 	}
 }
 

@@ -86,7 +86,16 @@ pod=$(kubectl -n team-a get pods -o name --field-selector=status.phase=Running \
 kubectl -n team-a debug "$pod" -c read --image=busybox:1.37 --profile=restricted --custom=read.json -- sleep 600
 kubectl -n team-a wait "$pod" --timeout=2m \
   --for=jsonpath='{.status.ephemeralContainerStatuses[?(@.name=="read")].state.running}' &&
-kubectl -n team-a exec "$pod" -c read -- sh -c 'cd /keys && tar -chf - */*' > keys.tar && tar -xf keys.tar &&
+kubectl -n team-a exec "$pod" -c read -- sh -c 'cd /keys && tar -chf - */*' > keys.tar && tar -xf keys.tar
+```
+
+To start the container again, give it another name than `read` in every line, or the command does nothing.
+
+To read another Secret, name its pods in the first line, and in `read.json` its volume alone, as `{"name": "client-ca", "mountPath": "/keys/client-ca", "readOnly": true}`.
+
+Make the Secrets of what it has read:
+
+```sh
 kubectl -n team-a create secret generic prod-eu-encryption-config \
   --from-file=encryption --dry-run=client -o yaml > prod-eu-encryption-config.yaml &&
 kubectl -n team-a create secret generic prod-eu-sa-keys \
@@ -96,8 +105,6 @@ kubectl -n team-a create secret generic prod-eu-sa-keys \
 Look into both files, then `put` them back.
 An empty one would reach the running pods, too, and replace the last copy.
 Each can hold more than one file: put back all of them, or a rotation under way cuts pods off.
-
-To start the container again, give it another name than `read` in every line, or the command does nothing.
 
 If no pod runs and there is no copy of `sa-keys`, create a `CredentialRotation` with [`credential: ServiceAccountKey`](../guides/rotate-serviceaccount-key.md) and `ifLost: Replace`.
 It makes a new key at once, and every ServiceAccount token stops working.
@@ -127,12 +134,12 @@ Put it back:
 ```sh
 # prod-eu-apiserver-serving, of the type kubernetes.io/tls
 kubectl -n team-a create secret tls prod-eu-apiserver-serving \
-  --cert tls.crt --key tls.key --dry-run=client -o yaml > prod-eu-apiserver-serving.yaml
+  --cert serving/tls.crt --key serving/tls.key --dry-run=client -o yaml > prod-eu-apiserver-serving.yaml
 put prod-eu-apiserver-serving.yaml
 
 # prod-eu-ca-bundle
 kubectl -n team-a create secret generic prod-eu-ca-bundle \
-  --from-file=ca.crt --dry-run=client -o yaml > prod-eu-ca-bundle.yaml
+  --from-file=ca-bundle --dry-run=client -o yaml > prod-eu-ca-bundle.yaml
 put prod-eu-ca-bundle.yaml
 ```
 
@@ -152,12 +159,12 @@ Only a [rotation](../guides/rotate-credentials.md#a-leaked-kubeconfig) ends exis
 
 ### client-ca, together with the kubelet signer
 
-Each running pod of `kube-apiserver` has the file `ca.crt` in the volume `client-ca`, and so has one of `kube-controller-manager`.
+Each running pod of `kube-apiserver` has it as the volume `client-ca`, and so has one of `kube-controller-manager`.
 Read it [as above](#encryption-config-and-sa-keys), and put it back:
 
 ```sh
 kubectl -n team-a create secret generic prod-eu-client-ca \
-  --from-file=ca.crt --dry-run=client -o yaml > prod-eu-client-ca.yaml
+  --from-file=client-ca --dry-run=client -o yaml > prod-eu-client-ca.yaml
 put prod-eu-client-ca.yaml
 ```
 
