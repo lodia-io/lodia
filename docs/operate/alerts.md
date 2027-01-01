@@ -4,7 +4,7 @@ description: "Every alert of Lodia: what it means for the cluster, how urgent it
 
 # Alerts
 
-`metrics.rules.enabled` turns on the chart's 21 alerts for prometheus-operator.
+`metrics.rules.enabled` turns on 23 alerts for prometheus-operator.
 
 **Critical** means that a cluster's API, etcd, the link to its nodes or Lodia itself is down.
 **Warning** can wait until morning.
@@ -83,7 +83,6 @@ See [etcd lost its quorum](../runbooks/etcd-quorum.md).
 
 Warning, after 15 minutes.
 More than 80% of etcd's quota is in use, or was within the last ten minutes.
-That includes an etcd that fills up every few minutes, not every quarter-hour.
 [Find what fills it](../runbooks/etcd-full.md) before the API refuses changes.
 
 ### LodiaEtcdMemberRestored
@@ -162,3 +161,14 @@ The cluster's Kubernetes goes out of support.
 Warning, 14 days before the date.
 Lodia has not renewed a certificate, or a member of etcd has not taken the new one.
 The cluster is paused, or the message of `CertificatesReady` or `DatastoreReady` says why.
+
+### LodiaRotationStalled
+
+Warning, after 3 hours.
+A rotation [does not end](../guides/rotate-credentials.md#if-a-rotation-does-not-end).
+
+### LodiaRotationCutsNodesOff
+
+Warning, 3 days before.
+A rotation then cuts off each node with the old [CA](../guides/rotate-cluster-ca.md#which-nodes-still-trust-the-old-ca) or [certificate](../guides/rotate-kubelet-signer.md#which-nodes-still-have-the-old-certificate).
+If none is left, lower its `gracePeriodSeconds` to 1.

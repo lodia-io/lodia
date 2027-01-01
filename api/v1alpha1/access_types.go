@@ -323,6 +323,7 @@ type StoreSecretFields struct {
 // +kubebuilder:printcolumn:name="Credential",type=string,JSONPath=".spec.credential"
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].status"
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].reason"
+// +kubebuilder:printcolumn:name="Grace ends",type=string,JSONPath=".status.graceEndTime"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
 type CredentialRotation struct {
 	metav1.TypeMeta `json:",inline"`

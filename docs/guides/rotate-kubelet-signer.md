@@ -48,6 +48,23 @@ To have the nodes join one at a time, name the time that you need in step 3, suc
 Join them from `Prepared` on: at `status.graceEndTime` every other node is cut off.
 Until then a leaked certificate works, and can be renewed.
 
+### Which nodes still have the old certificate
+
+On a node, as root, this names what signed its certificate:
+
+```sh
+openssl x509 -noout -issuer -in /var/lib/kubelet/pki/kubelet-client-current.pem
+```
+
+And this is the new signer:
+
+```sh
+kubectl -n team-a get secret prod-eu-kubelet-signer -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -subject
+```
+
+Join each node that names another.
+Once none is left, lower `gracePeriodSeconds` to 1, which ends the old one at once.
+
 ## If nothing has leaked
 
 Create the object without `gracePeriodSeconds`, and do nothing else.
