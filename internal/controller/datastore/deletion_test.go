@@ -438,6 +438,13 @@ func where(location lodiav1alpha1.SnapshotLocation) string {
 	return store + " " + location.Bucket + "/" + location.Prefix
 }
 
+func editStore(t *testing.T, ns, cp, patch string) {
+	t.Helper()
+	if err := k8s.Patch(t.Context(), getEtcd(t, ns, cp), client.RawPatch(types.MergePatchType, []byte(patch)), client.FieldOwner("kubectl-edit")); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func movePrefix(t *testing.T, d *doomed, prefix string) {
 	t.Helper()
 	quoted, err := json.Marshal(prefix)

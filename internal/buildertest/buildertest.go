@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	clientv3 "go.etcd.io/etcd/client/v3"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -84,16 +83,12 @@ func Builder(c client.Client, reader client.Reader, revision string) *controlpla
 		},
 		Datastore: &datastore.Part{
 			Druid: Druid(), Revision: revision, OperatorNamespace: OperatorNamespace, Network: network, Resources: resources,
-			EtcdClient: silent, Clock: clock.RealClock{}, Latches: datastore.NewLatches(), RestoreLooks: 1000,
+			Clock: clock.RealClock{}, Latches: datastore.NewLatches(),
 		},
 		Parts: &workloads.Parts{
 			SignerImage: SignerImage, ExecImage: ExecImage, GatewayAPI: true, Revision: revision, Network: network, Resources: resources,
 		},
 	}
-}
-
-func silent(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
-	return nil, errors.New("no etcd runs behind an Etcd of these tests")
 }
 
 // Druid runs etcds through the etcd-druid that druidtest.Install puts there.

@@ -19,7 +19,6 @@ import (
 	"time"
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
-	clientv3 "go.etcd.io/etcd/client/v3"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -54,7 +53,6 @@ import (
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/egress"
-	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
 	"go.lodia.io/lodia/internal/objectwrite"
 	"go.lodia.io/lodia/internal/operator"
@@ -75,17 +73,16 @@ var (
 
 type reads struct {
 	client.Client
-	mu        sync.Mutex
-	etcdReady map[client.ObjectKey]druidv1alpha1.Condition
-	begun     map[client.ObjectKey]types.UID
-	paused    map[client.ObjectKey]int64
-	passes    map[client.ObjectKey]int
-	left      map[string]bool
-	missed    map[client.ObjectKey]bool
+	mu     sync.Mutex
+	begun  map[client.ObjectKey]types.UID
+	paused map[client.ObjectKey]int64
+	passes map[client.ObjectKey]int
+	left   map[string]bool
+	missed map[client.ObjectKey]bool
 }
 
 func newReads(c client.Client) *reads {
-	return &reads{Client: c, etcdReady: map[client.ObjectKey]druidv1alpha1.Condition{}, begun: map[client.ObjectKey]types.UID{}, paused: map[client.ObjectKey]int64{}, passes: map[client.ObjectKey]int{}, left: map[string]bool{}, missed: map[client.ObjectKey]bool{}}
+	return &reads{Client: c, begun: map[client.ObjectKey]types.UID{}, paused: map[client.ObjectKey]int64{}, passes: map[client.ObjectKey]int{}, left: map[string]bool{}, missed: map[client.ObjectKey]bool{}}
 }
 
 func (r *reads) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -97,12 +94,7 @@ func (r *reads) Get(ctx context.Context, key client.ObjectKey, obj client.Object
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	switch read := obj.(type) {
-	case *druidv1alpha1.Etcd:
-		if ready := druidv1alpha1.GetCondition(read, druidv1alpha1.ConditionTypeReady); ready != nil {
-			r.etcdReady[key] = *ready
-		}
-	case *lodiav1alpha1.ControlPlane:
+	if read, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
 		r.passes[key]++
 		pass := controller.ReconcileIDFromContext(ctx)
 		begins := pass != r.begun[key]
@@ -179,15 +171,6 @@ func touch(t *testing.T, ns, name string) {
 	}
 }
 
-func (r *reads) readyOf(key client.ObjectKey) *druidv1alpha1.Condition {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if ready, ok := r.etcdReady[key]; ok {
-		return &ready
-	}
-	return nil
-}
-
 func (r *reads) pausedAt(key client.ObjectKey) int64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -216,7 +199,7 @@ var newDruid = buildertest.Druid
 
 func builder(c client.Client, reader client.Reader, operatorRevision string) *controlplane.Reconciler {
 	b := buildertest.Builder(c, reader, operatorRevision)
-	b.Datastore.EtcdClient, b.Datastore.Store, b.Parts.GatewayAPI = dialRestored, managerStore, false
+	b.Datastore.Store, b.Parts.GatewayAPI = managerStore, false
 	return buildertest.Drive(b)
 }
 
@@ -857,24 +840,6 @@ func TestARefusedApplyKeepsTheDatastoreThatRuns(t *testing.T) {
 	if updated := ptr.Deref(got.Status.Datastore.UpdatedReplicas, 0); updated != 1 {
 		t.Errorf("status.datastore.updatedReplicas is %d while the API server refuses the Etcd, want the 1 that runs the stored one", updated)
 	}
-}
-
-func TestAPassReadsNoLeaseAndDialsNoEtcdOfATenantThatRestoresNothing(t *testing.T) {
-	t.Parallel()
-	ns, credentialsNamespace := namespace(t), namespace(t)
-	const cp = "left-to-the-rehearsal"
-	create(t, credentials(credentialsNamespace))
-	createClass(t, fullClass(cp, credentialsNamespace))
-	heldTenant(t, ns, cp, cp, nil)
-	if c := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c.Status != metav1.ConditionTrue {
-		t.Fatalf("DatastoreReady is %+v before the pass, want it True", c)
-	}
-	r := builder(k8s, unread{k8s, "*v1.Lease"}, previousRevision)
-	r.Datastore.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
-		t.Error("the pass dialled the etcd")
-		return nil, errUnanswered
-	}
-	mustPass(t, r, ns, cp)
 }
 
 func TestACredentialsCopyTheAPIServerRefusesIsThePasssError(t *testing.T) {

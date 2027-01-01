@@ -13,10 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
-	clientv3 "go.etcd.io/etcd/client/v3"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -58,15 +56,10 @@ type Part struct {
 	OperatorNamespace string
 	Network           egress.Network
 	// Resources are the operator configuration's defaults.resources.
-	Resources  map[string]lodiav1alpha1.Resources
-	EtcdClient func(ctx context.Context, etcd *etcddruid.Store) (*clientv3.Client, error)
-	Clock      clock.PassiveClock
-	Latches    *Latches
-	Store      Store
-	// RestoreLooks is how many etcds are looked into at once for a restore.
-	RestoreLooks int32
-
-	looks atomic.Int32
+	Resources map[string]lodiav1alpha1.Resources
+	Clock     clock.PassiveClock
+	Latches   *Latches
+	Store     Store
 }
 
 type Store interface {
@@ -223,9 +216,8 @@ type Built struct {
 	known     bool
 	found     statuswrite.Found
 	datastore lodiav1alpha1.DatastoreStatus
-	// snapshots and restore are nil where the record stands.
+	// snapshots is nil where the record stands.
 	snapshots *lodiav1alpha1.SnapshotLocation
-	restore   *lodiav1alpha1.RestoreStatus
 }
 
 // Lay puts what was found over next, a copy of the ControlPlane, and nothing where the part could not look.
@@ -237,9 +229,6 @@ func (b *Built) Lay(next *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass) 
 	next.Status.Datastore = b.datastore
 	if b.snapshots != nil {
 		next.Status.Snapshots = *b.snapshots
-	}
-	if b.restore != nil {
-		next.Status.Restore = *b.restore
 	}
 	found := b.found
 	if record := next.Status.MemberRestore; found.Counted != nil && record != (lodiav1alpha1.MemberRestoreStatus{}) && record.CompletionTime == nil {
@@ -282,7 +271,6 @@ type pass struct {
 	certificates *pki.Answer
 	generation   int
 	namespaceUID types.UID
-	check        restoreCheck
 	members      int32
 	rendered     *etcddruid.Store
 	// looked says that the pass knows whether the credentials of the class are there.
@@ -296,8 +284,6 @@ type pass struct {
 	awaited *metav1.Condition
 	notes   []metav1.Condition
 	again   time.Duration
-	// snapshots is where a restore's copy goes, which status.snapshots has to record first.
-	snapshots *lodiav1alpha1.SnapshotLocation
 }
 
 // waits ends the steps, since there is no Etcd to go on with.
@@ -342,14 +328,13 @@ func (r *Part) Build(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes
 	unstarted := r.unstarted(ctx, p)
 	out := &Built{
 		Err: errors.Join(p.refused, failed), Again: p.again, Tries: p.tries, Rollout: rolloutOf(p.etcd, p.rollout),
-		generation: cp.Generation, known: true, snapshots: p.snapshots, datastore: datastoreStatus(cp, p.etcd, p.rollout),
+		generation: cp.Generation, known: true, datastore: datastoreStatus(cp, p.etcd, p.rollout),
 		found: statuswrite.Found{Awaited: p.awaited, Behind: r.held(cp) || failed != nil, Notes: p.notes},
 	}
 	if p.etcd != nil {
-		out.Open = p.etcd.EverReady(p.rollout) && !p.check.ahead(cp)
-		readiness := p.etcd.Readiness(p.rollout, missingSecrets(p.etcd, p.secrets), unstarted)
-		counted := p.check.reported(cp, readiness)
-		if r.Latches.Full(cp) && readiness.Status == metav1.ConditionTrue && (counted.Status == metav1.ConditionTrue || counted.Reason == lodiav1alpha1.ReasonRestoring) {
+		out.Open = p.etcd.EverReady(p.rollout) && !restores(cp)
+		counted := p.etcd.Readiness(p.rollout, missingSecrets(p.etcd, p.secrets), unstarted)
+		if r.Latches.Full(cp) && counted.Status == metav1.ConditionTrue {
 			counted = p.etcd.SpaceExceeded()
 		}
 		out.found.Counted = &counted
@@ -358,9 +343,6 @@ func (r *Part) Build(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes
 		if !p.looked {
 			out.found.Untold = []string{lodiav1alpha1.ReasonRefused, lodiav1alpha1.ReasonObjectsControlledElsewhere, lodiav1alpha1.ReasonSecretNotFound}
 		}
-	}
-	if p.check.restored != (lodiav1alpha1.RestoreStatus{}) {
-		out.restore = &p.check.restored
 	}
 	return out
 }
@@ -534,10 +516,8 @@ func (r *Part) namespaceUID(ctx context.Context, cp *lodiav1alpha1.ControlPlane)
 	return namespace.UID, nil
 }
 
-func (r *Part) renderEtcd(ctx context.Context, p *pass) error {
-	if err := r.restoreMembers(ctx, p); err != nil {
-		return err
-	}
+func (r *Part) renderEtcd(_ context.Context, p *pass) error {
+	p.members = memberCount(p.cp)
 	if p.copied = p.current != nil && r.held(p.cp); p.copied {
 		p.rendered = r.Druid.Copy(p.cp, p.current, p.rollout, p.generation)
 		p.note("", p.current.KeptCap(p.class))
@@ -725,17 +705,6 @@ func memberCount(cp *lodiav1alpha1.ControlPlane) int32 {
 		return 3
 	}
 	return 1
-}
-
-// claimedMembers counts up to the highest ordinal, so that a member whose claim is gone counts, too.
-func (r *Part) claimedMembers(cp string, claims []corev1.PersistentVolumeClaim, limit int32) int32 {
-	held := 1
-	for _, claim := range claims {
-		if ordinal, ok := r.Druid.ClaimOrdinal(cp, claim.Name); ok {
-			held = max(held, min(ordinal, int(limit)-1)+1)
-		}
-	}
-	return int32(held)
 }
 
 // foreignClaims are those without this ControlPlane's UID (docs/decisions/etcd-data-belongs-to-a-uid.md).

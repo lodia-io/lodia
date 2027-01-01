@@ -20,7 +20,6 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.etcd.io/etcd/client/v3/kubernetes"
 	batchv1 "k8s.io/api/batch/v1"
-	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -91,25 +90,6 @@ func newSource(t *testing.T, before func(*source)) *source {
 func runMembers(t *testing.T, ns, cp string, ready ...bool) {
 	t.Helper()
 	if err := druidtest.RunMembers(t.Context(), k8s, getEtcd(t, ns, cp), ready...); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func createLease(t *testing.T, ns, name, holder string) {
-	t.Helper()
-	create(t, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Spec: coordinationv1.LeaseSpec{HolderIdentity: new(holder)}})
-}
-
-func setLease(t *testing.T, ns, name string, holder int64) {
-	t.Helper()
-	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		lease := &coordinationv1.Lease{}
-		if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: name}, lease); err != nil {
-			return err
-		}
-		lease.Spec.HolderIdentity = new(strconv.FormatInt(holder, 10))
-		return k8s.Update(t.Context(), lease)
-	}); err != nil {
 		t.Fatal(err)
 	}
 }

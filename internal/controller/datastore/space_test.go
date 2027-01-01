@@ -34,7 +34,6 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/buildertest"
-	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
@@ -108,60 +107,6 @@ func TestAFullEtcdIsNamedAndTheSpecStillRollsOut(t *testing.T) {
 	reported(metav1.ConditionFalse, lodiav1alpha1.ReasonSpaceExceeded, named)
 	datastore.TellFull(r.Datastore.Latches, cp, false)
 	reported(metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "has quorum")
-}
-
-func TestARestoredEtcdThatIsFullIsNamedAndTheRestoreGoesOnOnceItIsFreed(t *testing.T) {
-	t.Parallel()
-	r := newRestore(t, restoreSetup{quota: 1 << 20, preload: func(t *testing.T, e *restoredEtcd) {
-		e.put(t, cleanedKeys...)
-		fillUp(t, e.Client, "/filler/")
-	}})
-	r.copied(t)
-	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "waiting for the etcd of b to answer: "+rpctypes.ErrNoSpace.Error())
-	tellManager := func(full bool) {
-		t.Helper()
-		cp := r.controlPlane(t)
-		datastore.TellFull(managerLatches, cp, full)
-		datastore.Send(t.Context(), managerLatches, cp)
-	}
-	tellManager(true)
-	const named = "Etcd b-etcd is at its quota of 2Gi"
-	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonSpaceExceeded, named)
-	buildertest.SetQuorum(t, k8s, r.controlPlane(t), false)
-	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "0 of 1 members ready")
-	buildertest.SetQuorum(t, k8s, r.controlPlane(t), true)
-	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonSpaceExceeded, named)
-	deleted, err := r.etcd.Delete(t.Context(), "/filler/", clientv3.WithPrefix())
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, compacted := r.etcd.Compact(t.Context(), deleted.Header.GetRevision(), clientv3.WithCompactPhysical())
-	_, defragmented := r.etcd.Defragment(t.Context(), r.etcd.Endpoints()[0])
-	_, disarmed := r.etcd.AlarmDisarm(t.Context(), &clientv3.AlarmMember{})
-	if err := errors.Join(compacted, defragmented, disarmed); err != nil {
-		t.Fatal(err)
-	}
-	tellManager(false)
-	r.cleanedUp(t)
-}
-
-func TestARestoreThatFailedSaysSoOverAFullEtcd(t *testing.T) {
-	t.Parallel()
-	r := newRestore(t, restoreSetup{before: func(r *restore) {
-		if _, err := r.etcd.Delete(t.Context(), contract.BackupSealKey(r.backup.UID)); err != nil {
-			t.Fatal(err)
-		}
-	}})
-	r.copied(t)
-	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoreFailed, "the restored etcd lacks")
-	o := operatorAt(k8s, revision)
-	datastore.TellFull(o.Datastore.Latches, r.controlPlane(t), true)
-	if _, err := decide(t, o, r.ns, restoredCP); err != nil {
-		t.Fatal(err)
-	}
-	if c := meta.FindStatusCondition(r.controlPlane(t).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c.Reason != lodiav1alpha1.ReasonRestoreFailed {
-		t.Errorf("over a full etcd DatastoreReady of a restore that failed is %+v, want %s", c, lodiav1alpha1.ReasonRestoreFailed)
-	}
 }
 
 func TestTheSamplerTellsOfAFullEtcdUntilAnAnswerSaysOtherwise(t *testing.T) {

@@ -278,9 +278,6 @@ type controllers struct {
 // It is below the default workers of either, so that a store that hangs, or a namespace of tenants deleted at once, leaves workers for the others.
 const storeCalls = 3
 
-// restoreLooks leaves some of the builder's default workers beside storeCalls, too, when the etcds of restored tenants hang.
-const restoreLooks = 3
-
 // encryptionRewrites is below the default workers, too, so that tenants whose webhooks hang leave some for the others.
 const encryptionRewrites = 5
 
@@ -321,7 +318,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 			},
 			Datastore: &datastore.Part{
 				Druid: druid, Revision: revision, OperatorNamespace: in.OperatorNamespace, Network: in.Config.Network, Resources: in.Config.Defaults.Resources,
-				EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches, Store: store, RestoreLooks: restoreLooks,
+				Clock: clock.RealClock{}, Latches: latches, Store: store,
 			},
 			Parts: &workloads.Parts{
 				SignerImage: in.SignerImage, ExecImage: in.ExecImage, GatewayAPI: in.Served.GatewayAPI, BackendTrafficPolicy: in.Served.BackendTrafficPolicy,

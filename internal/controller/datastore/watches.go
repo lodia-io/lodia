@@ -21,8 +21,6 @@ import (
 func (r *Part) Watch(b *builder.Builder) {
 	b.Owns(r.Druid.StoreObject(), builder.WithPredicates(r.Druid.StoreChanged())).
 		Watches(r.Druid.RolloutObject(), handler.EnqueueRequestsFromMapFunc(r.Druid.ControlPlaneOf), builder.WithPredicates(r.Druid.RolloutChanged())).
-		Owns(r.Druid.CopyTaskObject()).
-		Owns(r.Druid.SnapshotTaskObject()).
 		Watches(&lodiav1alpha1.DatastoreClass{}, handler.EnqueueRequestsFromMapFunc(r.controlPlanesOf)).
 		Watches(&lodiav1alpha1.Backup{}, handler.EnqueueRequestsFromMapFunc(r.restoresOf)).
 		WatchesRawSource(source.Channel(r.Latches.told, &handler.EnqueueRequestForObject{}))

@@ -140,7 +140,7 @@ func TestEveryControllerGivesAChangeOfTheClientCABundleFiveMinutesToReachEveryAP
 	}
 }
 
-func TestTheCallsToAStoreTheLooksIntoAnEtcdAndTheRewritesAreBounded(t *testing.T) {
+func TestTheCallsToAStoreAndTheRewritesAreBounded(t *testing.T) {
 	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, Inputs{Config: DefaultConfig()})
 	store, ok := c.controlPlane.Datastore.Store.(*objectstore.Store)
 	if !ok || c.backup.Store != c.controlPlane.Datastore.Store {
@@ -148,9 +148,6 @@ func TestTheCallsToAStoreTheLooksIntoAnEtcdAndTheRewritesAreBounded(t *testing.T
 	}
 	if slots := reflect.ValueOf(store).Elem().FieldByName("slots").Cap(); slots != 3 {
 		t.Errorf("the store takes %d calls at once, want 3", slots)
-	}
-	if looks := c.controlPlane.Datastore.RestoreLooks; looks != 3 {
-		t.Errorf("the builder looks into %d etcds at once for a restore, want 3", looks)
 	}
 	if rewrites := c.encryption.Rewrites; rewrites != 5 {
 		t.Errorf("%d tenants write their Secrets again at once, want 5", rewrites)
@@ -542,7 +539,7 @@ func TestEveryReconcilerThatReadsTheAccessSecretsReadsThemThroughTheOneReader(t 
 		t.Fatal(err)
 	}
 	for name, dial := range map[string]func(context.Context, *etcddruid.Store) (*clientv3.Client, error){
-		"the builder": c.controlPlane.Datastore.EtcdClient, "the backup reconciler": c.backup.EtcdClient, "the backup rehearsal reconciler": c.backupRehearsal.EtcdClient, "the etcd sampler": c.sampler.EtcdClient,
+		"the backup reconciler": c.backup.EtcdClient, "the backup rehearsal reconciler": c.backupRehearsal.EtcdClient, "the etcd sampler": c.sampler.EtcdClient,
 		"the recovery of an etcd": c.space.EtcdClient, "the encryption keys": c.encryption.EtcdClient,
 	} {
 		dialled, err := dial(t.Context(), store)
@@ -552,7 +549,7 @@ func TestEveryReconcilerThatReadsTheAccessSecretsReadsThemThroughTheOneReader(t 
 		_ = dialled.Close()
 	}
 	if got := live.reads.Load(); got != 2 {
-		t.Errorf("6 dials of the etcd sent %d reads of a Secret, want the 2 of the first, which the others did not repeat", got)
+		t.Errorf("5 dials of the etcd sent %d reads of a Secret, want the 2 of the first, which the others did not repeat", got)
 	}
 	for key := range secrets {
 		if err := c.health.Secrets.Get(t.Context(), key, &corev1.Secret{}); err != nil {

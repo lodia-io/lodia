@@ -1374,64 +1374,6 @@ func TestAHeldPassAtANewGenerationReportsTheQuorumAtTheGenerationItDescribes(t *
 	atGeneration("after a held pass once the cache holds the last write,")
 }
 
-func TestARefusedRequestOnTheRestoresRaiseReportsTheRestore(t *testing.T) {
-	t.Parallel()
-	r := newRestore(t, restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) {
-		cp.Spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}
-	}})
-	r.copied(t)
-	waitEtcd(t, r.ns, restoredCP, requestedAs("1/"+revision, true))
-	answer(t, r.ns, restoredCP)
-	marker := r.cleanedUp(t)
-
-	added := func(o string) string {
-		return "(has(" + o + ".metadata.annotations) && '" + druidv1alpha1.DruidOperationAnnotation + "' in " + o + ".metadata.annotations)"
-	}
-	policy := &admissionregistrationv1.ValidatingAdmissionPolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: "refuse-requests-in-" + r.ns},
-		Spec: admissionregistrationv1.ValidatingAdmissionPolicySpec{
-			FailurePolicy: new(admissionregistrationv1.Fail),
-			MatchConstraints: &admissionregistrationv1.MatchResources{ResourceRules: []admissionregistrationv1.NamedRuleWithOperations{{
-				RuleWithOperations: admissionregistrationv1.RuleWithOperations{
-					Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
-					Rule:       admissionregistrationv1.Rule{APIGroups: []string{druidv1alpha1.SchemeGroupVersion.Group}, APIVersions: []string{"v1alpha1"}, Resources: []string{"etcds"}},
-				},
-			}}},
-			Validations: []admissionregistrationv1.Validation{{Expression: "object.metadata.namespace != '" + r.ns + "' || !" + added("object") + " || " + added("oldObject"), Message: "no request to etcd-druid"}},
-		},
-	}
-	binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: policy.Name},
-		Spec:       admissionregistrationv1.ValidatingAdmissionPolicyBindingSpec{PolicyName: policy.Name, ValidationActions: []admissionregistrationv1.ValidationAction{admissionregistrationv1.Deny}},
-	}
-	for _, obj := range []client.Object{policy, binding} {
-		create(t, obj)
-		t.Cleanup(func() {
-			if err := client.IgnoreNotFound(k8s.Delete(context.Background(), obj)); err != nil {
-				t.Error(err)
-			}
-		})
-	}
-	testenv.Eventually(t, func() error {
-		etcd := getEtcd(t, r.ns, restoredCP)
-		probe := etcd.DeepCopy()
-		metav1.SetMetaDataAnnotation(&probe.ObjectMeta, druidv1alpha1.DruidOperationAnnotation, druidv1alpha1.DruidOperationReconcile)
-		if err := k8s.Patch(t.Context(), probe, client.MergeFrom(etcd), client.DryRunAll); err == nil {
-			return errors.New("the policy does not refuse a request yet")
-		}
-		return nil
-	})
-
-	createLease(t, r.ns, restoredCP+"-etcd-full-snap", strconv.FormatInt(marker, 10))
-	waitCondition(t, r.ns, restoredCP, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "has quorum, 1 of 3 members ready; the API server refuses the request that etcd-druid reconcile Etcd "+restoredCP+"-etcd")
-	if n := getEtcd(t, r.ns, restoredCP).Spec.Replicas; n != 3 {
-		t.Errorf("the pass that completes the restore applied %d members, want 3", n)
-	}
-	if restore := r.controlPlane(t).Status.Restore; restore == (lodiav1alpha1.RestoreStatus{}) || restore.BackupRef.Name != backupName {
-		t.Errorf("the pass that completes the restore and whose request is refused wrote status.restore %+v, want Backup %s", restore, backupName)
-	}
-}
-
 func expectReady(t *testing.T, ns, name, reason, message string, generation int64) {
 	t.Helper()
 	c := meta.FindStatusCondition(getControlPlane(t, ns, name).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)

@@ -79,18 +79,10 @@ rules:
   verbs:
   - list
 - apiGroups:
-  - coordination.k8s.io
-  resources:
-  - leases
-  verbs:
-  - get
-- apiGroups:
   - druid.gardener.cloud
   resources:
   - etcdcopybackupstasks
-  - etcdopstasks
   verbs:
-  - create
   - delete
   - get
   - list
@@ -150,7 +142,6 @@ rules:
   - create
   - get
   - list
-  - patch
   - watch
 - apiGroups:
   - lodia.io
