@@ -56,6 +56,33 @@ func TestAPageReadsBackAsItWasWritten(t *testing.T) {
 	}
 }
 
+func TestTwoBuildsAgreeOnTheStatesThePathAndThePorts(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		got, want any
+	}{
+		{"StateForeign", etcdpage.StateForeign, etcdpage.State("Foreign")},
+		{"StateNotListed", etcdpage.StateNotListed, etcdpage.State("NotListed")},
+		{"StateDataLost", etcdpage.StateDataLost, etcdpage.State("DataLost")},
+		{"StateNoData", etcdpage.StateNoData, etcdpage.State("NoData")},
+		{"StateUnwritable", etcdpage.StateUnwritable, etcdpage.State("Unwritable")},
+		{"StateUnreadable", etcdpage.StateUnreadable, etcdpage.State("Unreadable")},
+		{"StateTried", etcdpage.StateTried, etcdpage.State("Tried")},
+		{"StateFailed", etcdpage.StateFailed, etcdpage.State("Failed")},
+		{"StateRuns", etcdpage.StateRuns, etcdpage.State("Runs")},
+		{"StartPath", etcdpage.StartPath, "/lodia/start"},
+		{"PortClients", etcdpage.PortClients, 2379},
+		{"PortPeers", etcdpage.PortPeers, 2380},
+		{"PortHelper", etcdpage.PortHelper, 2381},
+		{"PortHTTP", etcdpage.PortHTTP, 2383},
+		{"PortMetrics", etcdpage.PortMetrics, 2386},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s is %v, want %v", c.name, c.got, c.want)
+		}
+	}
+}
+
 func TestAPageOfANewerHelperIsRead(t *testing.T) {
 	var read etcdpage.Page
 	if err := json.Unmarshal([]byte(`{"pod":"p","state":"Dreams","term":7,"cluster":"0dff9075b40debe6","understands":2}`), &read); err != nil {

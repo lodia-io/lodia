@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package etcdpage holds the forms in which the operator and the programs of an etcd pod tell each other something.
-// It imports the standard library alone, since those programs link none of the operator's packages.
+// It imports the standard library alone: a change in a package that those programs link gives their image another digest, and that rolls every etcd.
 package etcdpage
 
 import (
 	"fmt"
 	"strconv"
+	"strings"
 )
 
 // Of these ports etcd opens PortHTTP and PortMetrics on the pod's loopback alone.
@@ -26,7 +27,7 @@ func ParseID(s string) (ID, error) {
 	n, err := strconv.ParseUint(s, 16, 64)
 	id := ID(n)
 	if err != nil || id.String() != s {
-		return 0, fmt.Errorf("%q is not an ID of 16 lower-case hex digits", s)
+		return 0, fmt.Errorf("%s is not an ID of 16 lower-case hex digits", quote(s))
 	}
 	return id, nil
 }
@@ -48,4 +49,13 @@ func (id *ID) UnmarshalText(text []byte) error {
 	}
 	*id = parsed
 	return nil
+}
+
+// quote cuts a long value, since an error goes into the helper's page and its short termination message.
+func quote(s string) string {
+	const most = 64
+	if len(s) <= most {
+		return strconv.Quote(s)
+	}
+	return strconv.Quote(strings.ToValidUTF8(s[:most], "")) + "…"
 }
