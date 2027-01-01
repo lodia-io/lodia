@@ -566,7 +566,7 @@ func TestWhatIsNotOnTheFirstKeyIsWrittenAgain(t *testing.T) {
 func TestARefusedSecretIsNamedAndTriedAgainOnceAMinuteWhileTheRestGoesOn(t *testing.T) {
 	t.Parallel()
 	e := encrypted(t, "refusing", testetcd.Config{}, encryptionFile(t, "key-1"))
-	held := numbered("held", 12)
+	held := numbered("held", 2)
 	e.put(t, "key-1", held...)
 	e.put(t, "key-1", "web/a", "zone/lost")
 	for _, name := range held {
@@ -583,17 +583,15 @@ func TestARefusedSecretIsNamedAndTriedAgainOnceAMinuteWhileTheRestGoesOn(t *test
 		e.clock.Step(after)
 	}
 	const named = `Secret held/00000, which is refused by the tenant's API server: admission webhook "keep.example.com" denied the request`
-	waits(10, named, 10*time.Second, "in the first pass, which ends at its tenth refusal,")
-	waits(4, named, time.Minute, "in the second")
+	waits(4, named, time.Minute, "in the first pass")
 	if on := e.on(t); on["key-2"] != 1 {
 		t.Errorf("behind the refusals the values are on %v, want web/a on key-2", on)
 	}
-	waits(10, named, 10*time.Second, "after a minute")
+	waits(3, named, time.Minute, "after a minute")
 	for _, name := range held {
 		delete(e.refuses, name)
 	}
-	waits(3, named, time.Minute, "in the rest of that round")
-	waits(11, "Secret zone/lost, whose Namespace is gone: delete the Secret or create the Namespace again", time.Minute, "once the webhook admits them")
+	waits(3, "Secret zone/lost, whose Namespace is gone: delete the Secret or create the Namespace again", time.Minute, "once the webhook admits them")
 	delete(e.refuses, "zone/lost")
 	if status := e.passes(t, 2*time.Minute); status != e.at(version) {
 		t.Errorf("once nothing is refused the status is %+v, want %s rewritten", status, version)
@@ -657,6 +655,25 @@ func TestNoMoreIsWrittenAgainThanTheQuotaAllows(t *testing.T) {
 	}
 	if status != e.at(version) || e.on(t)["key-2"] != len(names) {
 		t.Errorf("once etcd has room again %s reports %+v and the values are on %v, want all on key-2", cp.Name, status, e.on(t))
+	}
+}
+
+func TestARefusedSecretTakesNoRoomFromTheOthers(t *testing.T) {
+	t.Parallel()
+	const quota = 16 << 20
+	e := encrypted(t, "roomy", testetcd.Config{QuotaBackendBytes: quota}, encryptionFile(t, "key-1"))
+	_, etcd := sampledControlPlane(e.key.Name, e.controlPlane(t).UID)
+	e.edit(t, etcd, func() { etcd.Spec.Etcd.Quota = resource.NewQuantity(quota, resource.BinarySI) })
+	e.size = 1 << 20
+	for _, name := range numbered("held", 8) {
+		e.put(t, "key-1", name)
+		e.refuses[name] = tenantAnswer(http.StatusForbidden, "no")
+	}
+	e.put(t, "key-1", "web/a")
+	version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
+	want := lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: "Secret held/00000, which is refused by the tenant's API server: no"}
+	if status, _ := e.pass(t); status != want || e.on(t)["key-2"] != 1 {
+		t.Errorf("behind eight refused Secrets of 1 MiB in an etcd of 16 the status is %+v and the values are on %v, want %+v and one on key-2", status, e.on(t), want)
 	}
 }
 

@@ -53,10 +53,9 @@ const (
 	encryptionAgain = 10 * time.Second
 	// rests times as long as a pass took the next one waits, so that a tenant whose API server, webhook or etcd hangs leaves the worker to others.
 	rests = 5
-	// rewriteTime and refusalsAtMost end a pass.
-	rewriteTime    = time.Minute
-	refusalsAtMost = 10
-	refusedAgain   = time.Minute
+	// rewriteTime ends a pass.
+	rewriteTime  = time.Minute
+	refusedAgain = time.Minute
 	// rewriteTimeout is longer than the thirty seconds that kube-apiserver waits for a webhook at most, so that its answer names the webhook
 	// (k8s.io/api@v0.37.4 admissionregistration/v1/types.go#L904-L910).
 	rewriteTimeout = 40 * time.Second
@@ -407,15 +406,17 @@ func (r *EncryptionReconciler) rewrite(ctx context.Context, cp *lodiav1alpha1.Co
 	if len(s.stale) == 0 {
 		s.stale, s.refused = s.refused, nil
 	}
-	room, began, refusals, due := most-status.DbSizeInUse, r.Clock.Now(), 0, len(s.stale)
-	for len(s.stale) > 0 && refusals < refusalsAtMost && r.Clock.Since(began) < rewriteTime {
+	room, began, due := most-status.DbSizeInUse, r.Clock.Now(), len(s.stale)
+	for len(s.stale) > 0 && r.Clock.Since(began) < rewriteTime {
 		value := s.stale[0]
-		if room -= value.size; room < 0 {
+		if room < value.size {
 			s.status.WaitsFor = "room in etcd, which is at nine tenths of its quota"
 			return nil
 		}
-		if value.why = write(ctx, tenant, value.key); value.why != "" {
-			refusals, s.refused = refusals+1, append(s.refused, value)
+		if value.why = write(ctx, tenant, value.key); value.why == "" {
+			room -= value.size
+		} else {
+			s.refused = append(s.refused, value)
 		}
 		s.stale = s.stale[1:]
 	}
