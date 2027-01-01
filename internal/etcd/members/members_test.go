@@ -418,7 +418,7 @@ func TestAFlagThatEtcdDoesNotKnowFailsTheBirth(t *testing.T) {
 	}
 }
 
-func TestTheNextPodOnTheSameVolumeChangesNoRecordAndGetsNoWord(t *testing.T) {
+func TestTheNextPodOnTheSameVolumeLeavesTheClusterOnRecordAndGetsNoWord(t *testing.T) {
 	t.Parallel()
 	n := newTenant(t)
 	n.bears()

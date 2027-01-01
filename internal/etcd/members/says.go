@@ -105,7 +105,7 @@ func why(err error) string {
 	return apistatus.Why(err)
 }
 
-// waits says what keeps the tenant from a member that serves the cluster on record on the newest template, and is empty where nothing does.
+// waits says what keeps the tenant from a member that serves the cluster on record, and is empty where nothing does, also under a pod of an older template.
 func waits(r *reading, records etcd.Records) string {
 	pod, claim, set := "Pod "+r.podName(), "PersistentVolumeClaim "+r.claimName(), "StatefulSet "+r.set.Name
 	cluster, formed, start := r.cluster(), records.Formed, records.Seeding
