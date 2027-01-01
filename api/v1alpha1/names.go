@@ -143,6 +143,9 @@ const (
 	// RehearsalComponent is the ComponentLabel of the copy of the API server that rehearses a minor step, which the rehearsal of the step writes, and of the pods of a Job that rehearses a restore, which the backup reconciler and the rehearsal of backups write; etcd's NetworkPolicy admits both, and the copy's own NetworkPolicy selects the copy alone.
 	RehearsalComponent = "rehearsal"
 
+	// EtcdComponent is the ComponentLabel of the pods and the claims of a tenant's etcd, which the builder writes; the etcd's Services and NetworkPolicy select its pods by it.
+	EtcdComponent = "etcd"
+
 	// DefaultAdvertiseAddress is the API server's advertise address where apiserver-proxy runs, when apiServer.advertiseAddress names none and the first service range is IPv4, which the builder renders and publishes as status.endpoint.inCluster; the schema names it too.
 	// It can never change: no spec records it, so loadBalancer tenants would move at once, and gateway tenants once their status is lost.
 	DefaultAdvertiseAddress = "240.0.0.1"

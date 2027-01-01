@@ -77,6 +77,35 @@ func EtcdName(controlPlane string) string { return controlPlane + etcdSuffix }
 
 func ControlPlaneOfEtcd(etcd string) (string, bool) { return strings.CutSuffix(etcd, etcdSuffix) }
 
+// EtcdClientServiceName is the Service of an etcd of one member.
+func EtcdClientServiceName(controlPlane string) string { return EtcdName(controlPlane) + "-client" }
+
+func EtcdPodName(controlPlane string, ordinal int) string {
+	return EtcdName(controlPlane) + "-" + strconv.Itoa(ordinal)
+}
+
+// EtcdClaimTemplate is the name of the volume in the members' pods, too.
+const EtcdClaimTemplate = "data"
+
+// EtcdClaimName is the name that the StatefulSet controller gives a member's claim
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/controller/statefulset/stateful_set_utils.go#L124-L129).
+func EtcdClaimName(controlPlane string, ordinal int) string {
+	return EtcdClaimTemplate + "-" + EtcdPodName(controlPlane, ordinal)
+}
+
+// EtcdClaimOrdinal is the member that a claim of this name belongs to.
+func EtcdClaimOrdinal(controlPlane, claim string) (int, bool) {
+	ordinal, err := strconv.Atoi(strings.TrimPrefix(claim, EtcdClaimTemplate+"-"+EtcdName(controlPlane)+"-"))
+	return ordinal, err == nil && ordinal >= 0 && claim == EtcdClaimName(controlPlane, ordinal)
+}
+
+// EtcdMemberHost is the name of a member's pod under the etcd's headless Service.
+func EtcdMemberHost(namespace, controlPlane, pod string) string {
+	return pod + "." + ServiceHost(namespace, EtcdName(controlPlane))
+}
+
+func ServiceHost(namespace, service string) string { return service + "." + namespace + ".svc" }
+
 // OperatorPods are the labels that the chart gives the operator's pods.
 func OperatorPods() map[string]string { return map[string]string{"app.kubernetes.io/name": "lodia"} }
 

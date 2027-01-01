@@ -1,0 +1,66 @@
+// Copyright 2026 The Lodia Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+package etcdpage
+
+const (
+	StartPath = "/lodia/start"
+
+	// Understands is the newest form of a word that this build knows.
+	Understands = 1
+)
+
+// State is how a member stands, and one that its reader does not know is of a helper that is newer than the reader.
+type State string
+
+const (
+	// StateForeign is a volume of another tenant or of another member.
+	StateForeign State = "Foreign"
+	// StateNotListed is also a learner that the cluster lists and no word names.
+	StateNotListed State = "NotListed"
+	// StateDataLost is a member that has run, without the data that it had.
+	StateDataLost State = "DataLost"
+	// StateNoData is a volume without data while no cluster answers.
+	StateNoData State = "NoData"
+	// StateUnwritable is a volume that shows nothing and cannot be written.
+	StateUnwritable State = "Unwritable"
+	// StateUnreadable is a volume of which nobody can tell what it holds.
+	StateUnreadable State = "Unreadable"
+	StateTried      State = "Tried"
+	StateFailed     State = "Failed"
+	StateRuns       State = "Runs"
+)
+
+// Page is what the helper says at StartPath, and with Ended in its termination message.
+type Page struct {
+	// Pod is the pod's UID, since its address can be another pod's by the time that somebody asks.
+	Pod string `json:"pod"`
+	// State is empty until the helper's first decision after its start.
+	State State `json:"state"`
+	// Word is the ID of the word that the helper has seen last, also once its cluster runs.
+	Word   string `json:"word,omitzero"`
+	Tried  *Trial `json:"tried,omitzero"`
+	Failed string `json:"failed,omitzero"`
+	Waits  string `json:"waits,omitzero"`
+	// Cluster is the one whose data lies on the volume.
+	Cluster     *ID    `json:"cluster,omitzero"`
+	Understands int    `json:"understands"`
+	Ended       *Ended `json:"ended,omitzero"`
+}
+
+type Trial struct {
+	Cluster ID `json:"cluster"`
+}
+
+const (
+	EndedEtcd   = "etcd"
+	EndedHelper = "helper"
+)
+
+// Ended has the Code or the Signal of an etcd that ended, or the Reason of the helper's own end.
+type Ended struct {
+	Who    string `json:"who"`
+	Code   *int   `json:"code,omitzero"`
+	Signal int    `json:"signal,omitzero"`
+	Reason string `json:"reason,omitzero"`
+}
