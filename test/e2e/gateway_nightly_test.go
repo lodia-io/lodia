@@ -45,8 +45,9 @@ const (
 	g6ServiceSuffix = "-g6-direct"
 
 	floodClients   = 1500
-	floodLasts     = 3 * time.Minute
+	floodLasts     = 4 * time.Minute
 	unreadTimeout  = time.Minute
+	drainTimeout   = 30 * time.Second
 	floodInSockets = 100 << 20
 	floodBesideAPI = 1 << 30
 )
@@ -293,7 +294,7 @@ func TestGatewayClusterCARotation(t *testing.T) {
 			}
 			inside := loopsOf(loops, readsInside)[0]
 			var first loopCounts
-			until(ctx, t, unreadTimeout+30*time.Second, "a pod's requests go through the tunnel, on new connections and on reused ones", func(ctx context.Context) error {
+			until(ctx, t, unreadTimeout+drainTimeout+30*time.Second, "a pod's requests go through the tunnel, on new connections and on reused ones", func(ctx context.Context) error {
 				counts, _, err := readLoop(ctx, inside.api, inside.pod)
 				if err != nil {
 					return err
@@ -372,7 +373,11 @@ func flood(ctx context.Context, t *testing.T, tunnel, api lodiav1alpha1.HostPort
 		})
 	}
 	return func() {
-		t.Logf("%d clients opened %d sessions and hold %d, after %d writes of requests", floodClients, opened.Load(), held.Load(), asked.Load())
+		sessions := opened.Load()
+		t.Logf("%d clients opened %d sessions and hold %d, after %d writes of requests", floodClients, sessions, held.Load(), asked.Load())
+		if sessions < floodClients {
+			t.Errorf("%d clients opened %d sessions, want at least one each: a session whose client takes nothing ends and leaves its place", floodClients, sessions)
+		}
 		cancel()
 		clients.Wait()
 	}
