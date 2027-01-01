@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	appsv1 "k8s.io/api/apps/v1"
@@ -295,6 +296,13 @@ func TestEachSituationReadsAsWhatItIsNamed(t *testing.T) {
 				r.Say, r.Waits = []string{"dev-etcd-0" + silent}, "the etcd in Pod dev-etcd-0 runs, and does not answer yet"
 			},
 		},
+		"a full etcd whose quorum is lost": {
+			members: 1, options: []etcdtest.Option{etcdtest.QuorumLost(), etcdtest.Full()},
+			want: func(r *reading) {
+				r.Answers, r.Serve, r.Ready, r.Updated, r.Alarms = false, 0, 0, "0 of 1", []string{"NOSPACE"}
+				r.Say, r.Waits = []string{"dev-etcd-0" + unread}, unreadWaits
+			},
+		},
 		"a full etcd": {
 			members: 1, options: []etcdtest.Option{etcdtest.Full()},
 			want: func(r *reading) { r.Alarms = []string{"NOSPACE"} },
@@ -349,9 +357,12 @@ func TestEachSituationReadsAsWhatItIsNamed(t *testing.T) {
 func TestWhatNoClusterCouldShowIsRefusedBeforeAnyWrite(t *testing.T) {
 	t.Parallel()
 	served := func(n *tenant) { n.serve() }
-	rolls := func(n *tenant) {
+	changed := func(n *tenant) {
 		n.serve()
 		n.changesTheTemplate()
+	}
+	rolls := func(n *tenant) {
+		changed(n)
 		n.serve(etcdtest.Rolling(0, 1))
 	}
 	ended := etcdtest.Ended(0, corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled"})
@@ -369,6 +380,7 @@ func TestWhatNoClusterCouldShowIsRefusedBeforeAnyWrite(t *testing.T) {
 		"a roll that takes a pod back":                             {3, rolls, []etcdtest.Option{etcdtest.Rolling(1, 2)}, "no Pod dev-etcd-2 stands so"},
 		"a pod of a template before that never was made":           {3, nil, []etcdtest.Option{etcdtest.Rolling(0)}, "no Pod dev-etcd-0 stands so"},
 		"a status before the newest generation, which it has seen": {3, served, []etcdtest.Option{etcdtest.Unobserved()}, "is of its newest generation"},
+		"a pod made anew before the newest generation is observed": {1, changed, []etcdtest.Option{etcdtest.Unobserved(), etcdtest.Unscheduled(0, "no node")}, "no Pod dev-etcd-0 stands so"},
 		"a loop of a container that never ended":                   {1, served, []etcdtest.Option{etcdtest.Waiting(0, "CrashLoopBackOff", "back-off 10s")}, "has not ended"},
 		"a line on a member that serves":                           {1, served, []etcdtest.Option{etcdtest.Says(0, "its etcd does not answer")}, "member 0 of StatefulSet dev-etcd serves"},
 		"a pod without a node whose etcd is down":                  {1, served, []etcdtest.Option{etcdtest.Unscheduled(0, "no node"), etcdtest.Down(0)}, "no node takes Pod dev-etcd-0"},
@@ -484,7 +496,16 @@ func TestAManagerFinishesWhatAFailedWriteLeft(t *testing.T) {
 func TestAManagerLeavesWhatACallLeaves(t *testing.T) {
 	t.Parallel()
 	driven, called := newTenant(t, 1), newTenant(t, 1)
-	driven.isServedByAManager(env.Client)
+	var holds atomic.Bool
+	held, goOn := make(chan struct{}), make(chan struct{})
+	sent := testenv.Requests{Answer: func(string) error {
+		if holds.CompareAndSwap(true, false) {
+			close(held)
+			<-goOn
+		}
+		return nil
+	}}
+	driven.isServedByAManager(sent.Writes(env.Client))
 	same := func(when string) {
 		t.Helper()
 		called.serve()
@@ -510,8 +531,20 @@ func TestAManagerLeavesWhatACallLeaves(t *testing.T) {
 		n.apply()
 	})
 	same("for three members")
+	if one, other := driven.pods()[0].Status.PodIP, called.pods()[0].Status.PodIP; one == other {
+		t.Errorf("the first pods of two tenants have the one address %s", one)
+	}
 
-	driven.serve(etcdtest.Down(1))
+	holds.Store(true)
+	driven.changesTheTemplate()
+	<-held
+	served := make(chan error, 1)
+	go func() { served <- driven.try(etcdtest.Down(1)) }()
+	time.Sleep(300 * time.Millisecond)
+	close(goOn)
+	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
 	later := driven.in
 	later.ControlPlane = later.ControlPlane.DeepCopy()
 	later.ControlPlane.Name, later.ControlPlane.UID = "later", uuid.NewUUID()
@@ -644,7 +677,10 @@ func TestAServeThatEndsAfterAnyWriteIsFinishedByTheNext(t *testing.T) {
 
 func TestServeGoesOnBesideABuilderThatWrites(t *testing.T) {
 	t.Parallel()
-	n := newTenant(t, 1)
+	n := newTenant(t, 3)
+	n.apply()
+	n.serve()
+	n.in.ControlPlane.Spec.HighAvailability = lodiav1alpha1.HighAvailability{}
 	n.apply()
 	direct, conflicts := n.c, 0
 	n.c = interceptor.NewClient(direct, interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
@@ -729,6 +765,25 @@ func TestMember0BeginsAClusterAndMembersJoinAndLeaveThroughItsQuorum(t *testing.
 	}
 }
 
+func TestAShrinkTakesReplicasAndVotersInOneWrite(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t, 3)
+	n.apply()
+	n.serve()
+	n.in.ControlPlane.Spec.HighAvailability = lodiav1alpha1.HighAvailability{}
+	n.apply()
+	var sent testenv.Requests
+	sent.Answer = func(request string) error {
+		if replicas, voters := *n.set().Spec.Replicas, n.records().Formed.Voters; int(replicas) != len(voters) {
+			t.Errorf("before %q there are %d replicas, and the voters on record are %+v", request, replicas, voters)
+		}
+		return nil
+	}
+	n.c = sent.Writes(n.c)
+	n.serve()
+	n.expect("after a shrink", atRest(1))
+}
+
 func TestPodsEndAfterTheirStatefulSetAndTheirClaimsStay(t *testing.T) {
 	t.Parallel()
 	n := newTenant(t, 1)
@@ -745,7 +800,16 @@ func TestPodsEndAfterTheirStatefulSetAndTheirClaimsStay(t *testing.T) {
 	if pods := n.pods(); len(pods) != 1 || pods[0].UID != first {
 		t.Errorf("under its StatefulSet the pod %s became %+v", first, pods)
 	}
-	if err := n.c.Delete(t.Context(), n.set()); err != nil {
+	if err := n.c.Delete(t.Context(), n.set(), client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil {
+		t.Fatal(err)
+	}
+	n.serve(etcdtest.Down(0))
+	marked := atRest(1)
+	marked.Updated = "unknown"
+	n.expect("while its StatefulSet is being deleted", marked)
+	ending := n.set()
+	ending.Finalizers = nil
+	if err := n.c.Update(t.Context(), ending); err != nil {
 		t.Fatal(err)
 	}
 	if err := n.try(); !apierrors.IsNotFound(err) {
@@ -785,6 +849,43 @@ func TestAMemberWhoseClaimIsBeingDeletedHasNoPodAndDoesNotAnswer(t *testing.T) {
 	n.serve()
 	if set, records := n.set(), n.records(); *set.Spec.Replicas != 3 || set.Status.ReadyReplicas != 0 || records.Says.Cluster != nil || len(records.Formed.Voters) != 3 {
 		t.Errorf("without the quorum a shrink leaves %d replicas, %d ready, the voters %+v and %+v", *set.Spec.Replicas, set.Status.ReadyReplicas, records.Formed.Voters, records.Says)
+	}
+}
+
+func TestTheClaimOfTheOnlyMemberIsNamedWhileItIsBeingDeleted(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t, 1)
+	n.apply()
+	n.serve()
+	if err := n.c.Delete(t.Context(), &n.claims()[0]); err != nil {
+		t.Fatal(err)
+	}
+	marked := atRest(1)
+	marked.Waits = "PersistentVolumeClaim data-dev-etcd-0 is marked for deletion, and its data goes with Pod dev-etcd-0: save the data before the pod ends"
+	n.serve()
+	n.expect("under the pod", marked)
+	n.changesTheTemplate()
+	n.serve()
+	if pods, waits := n.pods(), n.records().Says.Waits; len(pods) != 0 || waits != "StatefulSet dev-etcd has no Pod dev-etcd-0 yet" {
+		t.Errorf("once the pod is gone there are %d pods, and etcd-says waits for %q", len(pods), waits)
+	}
+}
+
+func TestAPodThatIsBeingDeletedOrLosesItsImageIsAnother(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t, 1)
+	n.apply()
+	n.serve()
+	first := n.pods()[0]
+	if err := n.c.Delete(t.Context(), &first); err != nil {
+		t.Fatal(err)
+	}
+	n.serve()
+	n.expect("after the pod was deleted", atRest(1))
+	second := n.pods()[0]
+	n.serve(etcdtest.Waiting(0, "ErrImagePull", "no image"))
+	if third := n.pods()[0]; second.UID == first.UID || third.UID == second.UID {
+		t.Errorf("the pods are %s, %s once it was deleted, and %s once its image is gone", first.UID, second.UID, third.UID)
 	}
 }
 

@@ -212,7 +212,7 @@ type member struct {
 
 	// pod is the one that stands, if any: it stays, or it goes and another is made, unless the claim is being deleted.
 	pod                    *corev1.Pod
-	stays, made            bool
+	stays, made, claimEnds bool
 	votes, answers, serves bool
 }
 
@@ -272,6 +272,16 @@ func (s *situation) write(ctx context.Context, c client.Client, namespace, cp st
 	}
 	scaled := set.DeepCopy()
 	scaled.Spec.Replicas = &replicas
+	if records.Formed != nil {
+		var stay []string
+		for i := range int(replicas) {
+			stay = append(stay, contract.EtcdPodName(cp, i))
+		}
+		records.Formed.Voters = slices.DeleteFunc(records.Formed.Voters, func(v etcd.Voter) bool { return !slices.Contains(stay, v.Name) })
+		if err := records.Write(scaled); err != nil {
+			return err
+		}
+	}
 	if err := record(ctx, c, scaled, set); err != nil {
 		return err
 	}
@@ -394,16 +404,19 @@ func (s *situation) find(ctx context.Context, c client.Client, set *appsv1.State
 		m.stays = pod.DeletionTimestamp.IsZero() && pod.Spec.NodeName == m.node() && (m.waiting == nil || m.ended != nil || !hasRun) &&
 			(s.unobserved || newest != m.older)
 	}
+	claim := &corev1.PersistentVolumeClaim{}
+	if err := client.IgnoreNotFound(c.Get(ctx, client.ObjectKey{Namespace: set.Namespace, Name: contract.EtcdClaimName(cp, ordinal)}, claim)); err != nil {
+		return err
+	}
+	m.claimEnds = !claim.DeletionTimestamp.IsZero()
 	switch {
 	case m.stays, s.unobserved && m.pod == nil:
 		return nil
 	case s.unobserved, m.older:
 		return fmt.Errorf("no Pod %s-%d stands so, and the StatefulSet controller makes none of an older template: serve it so before the template changes", set.Name, ordinal)
 	}
-	claim := &corev1.PersistentVolumeClaim{}
-	err = c.Get(ctx, client.ObjectKey{Namespace: set.Namespace, Name: contract.EtcdClaimName(cp, ordinal)}, claim)
-	m.made = claim.DeletionTimestamp.IsZero()
-	return client.IgnoreNotFound(err)
+	m.made = !m.claimEnds
+	return nil
 }
 
 // record writes as the members' controller does, and sends nothing where nothing changes.
@@ -500,7 +513,7 @@ func (s *situation) records(r etcd.Records, set *appsv1.StatefulSet, owner *meta
 	if r.Formed != nil {
 		cluster, known = r.Formed.Cluster, r.Formed.Voters
 	}
-	says := &etcd.Says{Waits: cmp.Or(s.waits, s.awaited(set.Name, first))}
+	says := &etcd.Says{Waits: cmp.Or(s.waits, s.awaited(set, cp))}
 	if r.Says != nil {
 		says.Started = r.Says.Started
 	}
@@ -563,9 +576,12 @@ func (m *member) unserved(quorum bool) (state etcdpage.State, says string) {
 	}
 }
 
-// awaited is what the members' controller waits for while nobody serves, by member 0 and worded as in internal/etcd/members, says.go.
-func (s *situation) awaited(set, pod string) string {
+// awaited is what the members' controller waits for, by member 0 and worded as in internal/etcd/members, says.go.
+func (s *situation) awaited(set *appsv1.StatefulSet, cp string) string {
+	pod := contract.EtcdPodName(cp, 0)
 	switch m := s.of(0); {
+	case m.pod != nil && m.claimEnds && *set.Spec.Replicas == 1:
+		return fmt.Sprintf("PersistentVolumeClaim %s is marked for deletion, and its data goes with Pod %s: save the data before the pod ends", contract.EtcdClaimName(cp, 0), pod)
 	case s.quorum:
 		return ""
 	case m.answers:
@@ -575,7 +591,7 @@ func (s *situation) awaited(set, pod string) string {
 	case m.pod != nil:
 		return fmt.Sprintf("Pod %s does not answer", pod)
 	default:
-		return fmt.Sprintf("StatefulSet %s has no Pod %s yet", set, pod)
+		return fmt.Sprintf("StatefulSet %s has no Pod %s yet", set.Name, pod)
 	}
 }
 
