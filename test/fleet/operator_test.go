@@ -40,15 +40,12 @@ import (
 	"go.lodia.io/lodia/internal/testenv"
 )
 
-const (
-	operatorEnv  = "LODIA_FLEET_OPERATOR"
-	grpcProxyEnv = "HTTPS_PROXY"
-)
+const operatorEnv = "LODIA_FLEET_OPERATOR"
 
 type operatorSettings struct {
 	Kubeconfig            string        `json:"kubeconfig"`
 	Tenants               string        `json:"tenants"`
-	EtcdProxy             string        `json:"-"`
+	Etcd                  string        `json:"etcd"`
 	Version               string        `json:"version"`
 	MaxConcurrentRollouts int           `json:"maxConcurrentRollouts"`
 	Stats                 string        `json:"stats"`
@@ -111,8 +108,11 @@ func operate(s operatorSettings) error {
 	in := operator.Inputs{
 		Config: config, Version: s.Version, SignerImage: "registry.example/lodia-signer:fleet", ExecImage: "registry.example/lodia-exec:fleet",
 		EtcdDruidVersion: druidVersion, EtcdDruidNamespace: druidNamespace, EtcdDruidDeployment: druidDeployment, OperatorNamespace: operatorNamespace, Served: served,
-		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "tcp", s.Tenants)
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			if address != s.Etcd {
+				address = s.Tenants
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, address)
 		},
 	}
 	if _, err := operator.Setup(mgr, in); err != nil {
@@ -298,7 +298,7 @@ func startOperator(t *testing.T, dir string, cfg *rest.Config, s operatorSetting
 		t.Fatal(err)
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^$")
-	cmd.Env = append(os.Environ(), operatorEnv+"="+string(settings), grpcProxyEnv+"="+s.EtcdProxy)
+	cmd.Env = append(os.Environ(), operatorEnv+"="+string(settings))
 	cmd.Stdout, cmd.Stderr = logs, logs
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)

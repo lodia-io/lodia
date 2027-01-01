@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
+	"net"
 	"strconv"
 	"strings"
 	"time"
@@ -67,15 +68,20 @@ func (e *Engine) Dial(ctx context.Context, reader client.Reader, s *Store) (*cli
 	if !roots.AppendCertsFromPEM(bundle.Data[names.CAKey]) {
 		return nil, fmt.Errorf("no CA certificate in Secret %s", bundle.Name)
 	}
-	return Connect(ctx, names.Endpoint, &tls.Config{Certificates: []tls.Certificate{certificate}, RootCAs: roots, MinVersion: tls.VersionTLS12})
+	var options []grpc.DialOption
+	if e.DialContext != nil {
+		options = append(options, grpc.WithContextDialer(func(ctx context.Context, address string) (net.Conn, error) { return e.DialContext(ctx, "tcp", address) }))
+	}
+	return Connect(ctx, names.Endpoint, &tls.Config{Certificates: []tls.Certificate{certificate}, RootCAs: roots, MinVersion: tls.VersionTLS12}, options...)
 }
 
 // Connect makes a client that writes no log of its own, since its errors hold the cause.
+// It ignores the environment's proxy, which the object store may need.
 // It pings a member that keeps a call waiting, as kube-apiserver's client does: without that only the kernel finds that a node is gone, after hours
 // (https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L61-L65,
 // grpc@v1.86.0 internal/tcp_keepalive_unix.go#L30-L54).
 // etcd answers a ping while it compacts or defragments, too, and refuses only one within five seconds of the last (etcd@v3.5.27 server/embed/config.go#L61).
-func Connect(ctx context.Context, endpoint string, credentials *tls.Config) (*clientv3.Client, error) {
+func Connect(ctx context.Context, endpoint string, credentials *tls.Config, options ...grpc.DialOption) (*clientv3.Client, error) {
 	return clientv3.New(clientv3.Config{
 		Context:              ctx,
 		Endpoints:            []string{endpoint},
@@ -84,7 +90,7 @@ func Connect(ctx context.Context, endpoint string, credentials *tls.Config) (*cl
 		DialKeepAliveTimeout: 10 * time.Second,
 		TLS:                  credentials,
 		Logger:               zap.NewNop(),
-		DialOptions:          []grpc.DialOption{grpc.WithChainUnaryInterceptor(withCause)},
+		DialOptions:          append(options, grpc.WithNoProxy(), grpc.WithChainUnaryInterceptor(withCause)),
 	})
 }
 

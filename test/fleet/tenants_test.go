@@ -14,7 +14,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
@@ -58,7 +57,6 @@ type tenantServer struct {
 	conns     chan net.Conn
 	server    *http.Server
 	etcd      string
-	etcdProxy *httptest.Server
 
 	mu      sync.Mutex
 	tenants map[string]*stubTenant
@@ -140,9 +138,7 @@ func startTenants(t *testing.T, admin client.Client, cfg *rest.Config, nodes int
 	}
 	go func() { _ = s.server.Serve(&chanListener{s: s, closed: make(chan struct{})}) }()
 	go s.accept()
-	s.etcdProxy = httptest.NewServer(http.HandlerFunc(s.connectToEtcd))
 	t.Cleanup(func() {
-		s.etcdProxy.Close()
 		_ = listener.Close()
 		_ = s.server.Close()
 	})
@@ -220,6 +216,9 @@ func (s *tenantServer) handshake(raw net.Conn) {
 	}})
 	_ = raw.SetDeadline(time.Now().Add(pastEveryTimeout))
 	if err := outer.Handshake(); err != nil {
+		if _, plain := errors.AsType[tls.RecordHeaderError](err); plain {
+			s.unexpected.Add(1)
+		}
 		_ = raw.Close()
 		return
 	}
@@ -250,19 +249,6 @@ func (s *tenantServer) handshake(raw net.Conn) {
 	case <-time.After(pastEveryTimeout):
 		_ = raw.Close()
 	}
-}
-
-func (s *tenantServer) connectToEtcd(w http.ResponseWriter, _ *http.Request) {
-	conn, _, err := http.NewResponseController(w).Hijack()
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if _, err := io.WriteString(conn, "HTTP/1.1 200 OK\r\n\r\n"); err != nil {
-		_ = conn.Close()
-		return
-	}
-	s.handshake(conn)
 }
 
 func (s *tenantServer) relayToEtcd(conn net.Conn) {
