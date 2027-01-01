@@ -70,6 +70,14 @@ Lodia calls them from the management cluster, so try from outside, too:
 curl -k https://<the endpoint>/readyz
 ```
 
+If only `tunnel:` fails, it may be full:
+
+```sh
+kubectl -n team-a logs <pod> -c tunnel | grep 'sessions at their cap'
+```
+
+Then [raise its memory limit](../reference/configuration.md#memory-and-cpu), or stop [the flood](../install/endpoints.md#gateway).
+
 ## `logs` and `exec` do not work
 
 Then webhooks inside the cluster fail, too.
@@ -136,7 +144,7 @@ kubectl -n team-a delete pod prod-eu-etcd-1
 Your clusters go on running and save their snapshots.
 Edits, renewals, `Backup`s and requests for kubeconfigs wait until it is back.
 Meanwhile, [sign a kubeconfig yourself](../runbooks/ca-key.md#when-the-operator-is-down); the tokens of components last for six days.
-But nothing keeps the pods of [silent nodes](../concepts/silent-nodes.md), and behind a Gateway the pods of a cluster lose their API after about a month.
+But nothing keeps the pods of [silent nodes](../concepts/silent-nodes.md).
 
 ## An edit does nothing
 
