@@ -12,6 +12,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -189,6 +190,15 @@ func podOf(t *testing.T, data int) *pod {
 		t.Fatal(err)
 	}
 	fill(t, member.ClientURL, conf, data)
+	return podBeside(t, member.ClientURL, files)
+}
+
+func podBeside(t *testing.T, member string, files *testetcd.TLS) *pod {
+	t.Helper()
+	conf, err := files.Client()
+	if err != nil {
+		t.Fatal(err)
+	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -199,7 +209,7 @@ func podOf(t *testing.T, data int) *pod {
 	return &pod{
 		store: store,
 		flags: slices.Concat([]string{
-			"run", "--member=" + member.ClientURL, "--trusted-ca-file=" + files.CACert, "--cert-file=" + files.Cert, "--key-file=" + files.Key,
+			"run", "--member=" + member, "--trusted-ca-file=" + files.CACert, "--cert-file=" + files.Cert, "--key-file=" + files.Key,
 			"--page=" + address, "--pod=pod-1", "--schedule=0 0 30 2 *", "--keep=1",
 		}, storeFlagsOf(t, store.URL)),
 		page:   "https://" + address + etcdpage.SavesPath,
@@ -229,6 +239,24 @@ func (p *pod) await(t *testing.T, what string, holds func(etcdpage.Saves) bool) 
 func (p *pod) left() (objects, uploads int) {
 	entries, begun := p.store.Under(own)
 	return len(entries), len(begun)
+}
+
+func TestTheMemberIsAskedWithoutTheProxyOfTheEnvironment(t *testing.T) {
+	asked := make(chan string, 100)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked <- r.Method + " " + r.Host
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(proxy.Close)
+	t.Setenv("HTTPS_PROXY", proxy.URL)
+	p := podBeside(t, "https://member.invalid:2379", testetcd.NewTLS(t))
+	start(t, p.flags...)
+	p.await(t, "the member was asked in vain", func(page etcdpage.Saves) bool { return !page.Silent.IsZero() })
+	select {
+	case said := <-asked:
+		t.Errorf("the proxy of the environment was asked %q", said)
+	default:
+	}
 }
 
 func TestATermInTheMiddleOfASaveEndsTheAgentWith0AndLeavesNothing(t *testing.T) {

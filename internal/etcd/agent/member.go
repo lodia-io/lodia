@@ -69,6 +69,7 @@ func (m *member) connection() (*grpc.ClientConn, error) {
 	// passthrough resolves the name with each dial, where gRPC's own resolver keeps an answer for half a minute
 	// (https://github.com/grpc/grpc-go/blob/v1.86.0/internal/resolver/dns/dns_resolver.go#L50-L52).
 	m.conn, err = grpc.NewClient("passthrough:///"+m.host,
+		grpc.WithNoProxy(),
 		grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{Certificates: []tls.Certificate{pair}, RootCAs: ca, MinVersion: tls.VersionTLS12})),
 		grpc.WithConnectParams(grpc.ConnectParams{
 			Backoff:           backoff.Config{BaseDelay: 100 * time.Millisecond, Multiplier: 1.6, MaxDelay: 2 * time.Second},
