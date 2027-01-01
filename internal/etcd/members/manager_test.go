@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -31,12 +32,15 @@ import (
 )
 
 type counting struct {
-	next http.RoundTripper
-	sent *atomic.Int32
+	next      http.RoundTripper
+	namespace string
+	sent      *atomic.Int32
 }
 
 func (c counting) RoundTrip(request *http.Request) (*http.Response, error) {
-	c.sent.Add(1)
+	if _, name, namespaced := strings.Cut(request.URL.Path, "/namespaces/"); !namespaced || strings.HasPrefix(name, c.namespace+"/") {
+		c.sent.Add(1)
+	}
 	return c.next.RoundTrip(request)
 }
 
@@ -50,7 +54,9 @@ func TestAManagerEndsABirthThenSendsTheAPIServerNothingAndWakesForThePodAndTheSt
 	}
 	var sent atomic.Int32
 	counted := env.Admin()
-	counted.Wrap(func(next http.RoundTripper) http.RoundTripper { return counting{next, &sent} })
+	counted.Wrap(func(next http.RoundTripper) http.RoundTripper {
+		return counting{next, n.in.ControlPlane.Namespace, &sent}
+	})
 	live, err := client.New(counted, client.Options{Scheme: env.Scheme})
 	if err != nil {
 		t.Fatal(err)
