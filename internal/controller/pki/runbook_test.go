@@ -352,7 +352,7 @@ func TestTheManifestForABreakInReplacesEveryCredentialInOneGo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if signer := regexp.MustCompile(`(?m)^dev +20.+Z +nothing trusts the old kubelet signer: .+ is cut off until it joins again, see .+$`); !signer.Match(listed) {
+	if signer := regexp.MustCompile(`(?m)^dev +20.+Z +Completed +nothing trusts the old kubelet signer: .+ is cut off until it joins again, see .+$`); !signer.Match(listed) {
 		t.Errorf("the runbook of the hold shows nobody that the rotation of the signer has cut the nodes off:\n%s", listed)
 	}
 	run(pageBlocks(t, w.cp, "runbooks/nodes-cut-off.md", "If their certificates have ended", "sh")[1])

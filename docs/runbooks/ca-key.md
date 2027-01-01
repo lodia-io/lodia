@@ -149,11 +149,11 @@ Only a [rotation](../guides/rotate-credentials.md#a-leaked-kubeconfig) ends exis
 
 ### client-ca, together with the kubelet signer
 
-Lodia writes each of the two from the other, so one that is lost alone costs nothing.
+One that is lost alone costs nothing: Lodia writes `client-ca` again from the keys, or makes a new signer.
 If both are, your copy of `kubelet-signer` brings both back.
 
-Without one, read `client-ca` [from a running pod](#encryption-config-and-sa-keys), and put it back.
-No node notices:
+Without one, read `client-ca` [from a running pod](#encryption-config-and-sa-keys) of `kube-apiserver`, or of `kube-controller-manager` with that volume alone in `read.json`.
+Put it back, and no node notices:
 
 ```sh
 kubectl -n team-a create secret generic prod-eu-client-ca \
@@ -164,7 +164,7 @@ put prod-eu-client-ca.yaml
 Lodia then makes a missing kubelet signer itself.
 A missing `cakey-client` you rotate now, as above.
 
-Only if no API server pod runs, every node has to join again: [rotate the kubelet signer](../guides/rotate-kubelet-signer.md#when-the-nodes-have-to-join-again).
+Only if none of these pods runs, every node has to join again: [rotate the kubelet signer](../guides/rotate-kubelet-signer.md#when-the-nodes-have-to-join-again).
 
 ## When the operator is down
 

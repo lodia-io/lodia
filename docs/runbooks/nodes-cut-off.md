@@ -14,10 +14,10 @@ It has [stopped the controller manager](../concepts/silent-nodes.md), so that no
 
 ```sh
 kubectl -n team-a get credentialrotations -o custom-columns=\
-CLUSTER:.spec.controlPlaneRef.name,ENDED:.status.completionTime,MESSAGE:'.status.conditions[0].message'
+CLUSTER:.spec.controlPlaneRef.name,ENDED:.status.completionTime,REASON:'.status.conditions[0].reason',MESSAGE:'.status.conditions[0].message'
 ```
 
-If a rotation of this cluster has just ended or is about to, and its message says that nodes are cut off, no link is broken.
+If a rotation of this cluster is `Completing` or has just ended, and its message says that nodes are cut off, no link is broken.
 None of these nodes comes back while the controller manager stands still, so [turn the hold off and join them again](#if-their-certificates-have-ended).
 
 Otherwise look at the list of instances in the cloud, or ask whoever runs the machines.

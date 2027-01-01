@@ -182,7 +182,11 @@ func TestTheRunbookReadsEachSecretFromTheVolumeThatHoldsIt(t *testing.T) {
 		}
 		return of
 	}
-	apiServerHolds, secrets := holds(r.apiServer()), map[string]string{"ca-bundle": holds(r.controllerManager())["ca-bundle"]}
+	apiServerHolds, controllerManagerHolds := holds(r.apiServer()), holds(r.controllerManager())
+	secrets := map[string]string{"ca-bundle": controllerManagerHolds["ca-bundle"]}
+	if apiServerHolds["client-ca"] != controllerManagerHolds["client-ca"] {
+		t.Errorf("the controller manager's pod holds %v, and the page reads client-ca from it, too", controllerManagerHolds)
+	}
 	for _, m := range read.VolumeMounts {
 		if m.MountPath != "/keys/"+m.Name || !m.ReadOnly || apiServerHolds[m.Name] == "" {
 			t.Errorf("read.json mounts %+v, and the API server's pod holds %v", m, apiServerHolds)
