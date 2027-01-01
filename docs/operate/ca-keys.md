@@ -42,6 +42,7 @@ Of the rest keep only the newest copy: an older one brings back a CA or a key th
 
 Whoever has this copy has the cluster.
 Encrypt it, and keep it outside the management cluster.
+If it leaks, [rotate everything](../guides/rotate-credentials.md#everything-leaked).
 
 ## What each one is for
 

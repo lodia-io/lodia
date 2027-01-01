@@ -380,7 +380,7 @@ type CredentialRotationSpec struct {
 	// With KubeletSigner left out it is 30 days, within which every node has renewed its certificate by itself: at the end of a shorter one each node that still has an old certificate is cut off until it joins again.
 	// A 0 with KubeletSigner cuts every node off at once, before the new signer signs, so that nobody gets a certificate of it for an old one; it is set at creation, and never by lowering.
 	// With ClientCA, EtcdCA and FrontProxyCA it is refused, since nothing waits for it.
-	// After a leak of the request CA, a kubelet signer or a node's certificate set 0, or whoever has the old credential goes on using it until the grace is over.
+	// After a leak of the request CA or the kubelet signer set 0, or whoever has the old credential goes on using it until the grace is over.
 	// With ServiceAccountKey every kubelet has renewed the tokens of its pods within 25 hours, while a 0 refuses every pod until its kubelet does, which takes up to an hour, and a day for a token made for longer.
 	// With EncryptionKey it is how long the new key is there before it writes, so that a nightly copy of Secret <ControlPlane>-encryption-config has it first.
 	// It begins anew after CertificatesReady was False for more than a minute, since nothing is copied then.

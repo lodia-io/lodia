@@ -295,7 +295,7 @@ const (
 	lostKeys       = "https://docs.lodia.io/runbooks/ca-key/"
 	lostClusterCA  = "https://docs.lodia.io/guides/rotate-cluster-ca/#when-the-key-is-lost"
 	afterClusterCA = "https://docs.lodia.io/guides/rotate-cluster-ca/#after-the-rotation"
-	joinAgain      = "https://docs.lodia.io/guides/rotate-credentials/#when-the-nodes-have-to-join-again"
+	joinAgain      = "https://docs.lodia.io/guides/rotate-kubelet-signer/#when-the-nodes-have-to-join-again"
 
 	frontProxyGuide = "https://docs.lodia.io/guides/rotate-front-proxy-ca/"
 

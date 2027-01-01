@@ -1,5 +1,5 @@
 ---
-description: "End a leaked kubeconfig of a hosted Kubernetes cluster, or replace a client CA whose key is lost, and what the nodes notice."
+description: "What to rotate after a leak, a theft or a break-in in a hosted Kubernetes cluster, and what to do when a rotation does not end."
 ---
 
 # Rotate credentials
@@ -9,22 +9,24 @@ About every eight months that restarts etcd, whatever the maintenance window say
 With konnectivity before v0.37.3, as on Kubernetes 1.35 and 1.36, the API server restarts, too.
 A single etcd takes the API with it for 20 seconds.
 
-Rotate when something has leaked, or when the key of a CA [is lost](../runbooks/ca-key.md).
+Rotate when something has leaked.
 Age is no reason: a CA that Lodia does not renew lives for thirty years.
+If a key is lost, start with [the runbook](../runbooks/ca-key.md).
 
 | What leaked | `credential` | What happens |
 |---|---|---|
-| The kubeconfig of Lodia or of a control plane component | `ClientCA` | every copy stops working, the nodes keep working |
-| A kubeconfig from a `KubeconfigRequest` | `KubeconfigRequestCA` | every such kubeconfig of the cluster stops working |
-| The Secret `<cluster>-cakey-cluster`, or a certificate of that CA, such as `<cluster>-apiserver-serving` | `ClusterCA` | you [replace the nodes](rotate-cluster-ca.md) |
-| The Secret `<cluster>-cakey-etcd`, or a certificate of that CA, such as `<cluster>-apiserver-etcd-client` | `EtcdCA` | [a single etcd restarts](rotate-etcd-ca.md) |
-| The Secret `<cluster>-cakey-front-proxy` or `<cluster>-front-proxy-client` | `FrontProxyCA` | [extension API servers](rotate-front-proxy-ca.md) may notice |
-| The Secret `<cluster>-kubelet-signer`, or a node's certificate | `KubeletSigner` | every node has to [join again](#when-the-nodes-have-to-join-again) |
-| The Secret `<cluster>-sa-keys` | `ServiceAccountKey` | pods [need new tokens](rotate-serviceaccount-key.md) |
-| The Secret `<cluster>-encryption-config` | `EncryptionKey` | [another key](rotate-encryption-key.md) writes |
-
-The token of a component beside the cluster ends when you delete its `ComponentCredential`.
-[Its guide](access.md#for-a-component) also says what to do after a `ClusterAdmin` one leaked.
+| A kubeconfig from a `KubeconfigRequest`, or the Secret `<cluster>-cakey-kubeconfig-requests` | `KubeconfigRequestCA` | every such kubeconfig of the cluster [stops working](#a-leaked-kubeconfig) |
+| The kubeconfig of Lodia or of a control plane component, or `<cluster>-cakey-client` | `ClientCA` | every copy [stops working](rotate-client-ca.md), and no node notices |
+| A machine, or the certificate of its node | none | [that node alone](#a-stolen-machine) is refused |
+| `<cluster>-kubelet-signer` | `KubeletSigner` | every node has to [join again](rotate-kubelet-signer.md) |
+| `<cluster>-cakey-cluster`, or a certificate of that CA, such as `<cluster>-apiserver-serving` | `ClusterCA` | you [replace the nodes](rotate-cluster-ca.md) |
+| `<cluster>-cakey-etcd`, or a certificate of that CA, such as `<cluster>-apiserver-etcd-client` | `EtcdCA` | [a single etcd restarts](rotate-etcd-ca.md) |
+| `<cluster>-cakey-front-proxy` or `<cluster>-front-proxy-client` | `FrontProxyCA` | [extension API servers](rotate-front-proxy-ca.md) may notice |
+| `<cluster>-sa-keys` | `ServiceAccountKey` | pods [need new tokens](rotate-serviceaccount-key.md) |
+| `<cluster>-encryption-config` | `EncryptionKey` | [another key](rotate-encryption-key.md) writes |
+| The token of a component beside the cluster | none | you [make its credential again](access.md#for-a-component) |
+| The credentials of the bucket | none | you [change them](../install/backups.md#change-the-credentials) |
+| All of it, as with a [copy of the keys](../operate/ca-keys.md) | all eight | every node [joins again](#everything-leaked) |
 
 ## A leaked kubeconfig
 
@@ -42,54 +44,100 @@ spec:
 ```
 
 Without the 0, the kubeconfig works on for up to a day.
-For one of Lodia or of a control plane component, set `credential: ClientCA` and leave `gracePeriodSeconds` out.
 
 `requestedBy` is your name in the management cluster, as `kubectl auth whoami` prints it.
 You need `create` on `controlplanes/credentialrotation`, and `update` to change its `spec` later.
 
-Wait for the end:
+Wait for the end, which takes a few minutes:
 
 ```sh
 kubectl -n team-a wait credentialrotation/prod-eu-leak-2026-12 --for=condition=Ready --timeout=1h
 ```
 
-The request CA takes a few minutes, the client CA about half an hour.
 Only then does the leaked kubeconfig stop working.
+Nothing else ends it before it expires: if you delete its ClusterRoleBinding in the cluster or its Secret, Lodia puts it back.
 
 Deleting the object stops no rotation that has started.
 If something leaks in the middle, create another: it starts by itself after the first, whose grace it can shorten.
 
-Nothing else ends such a kubeconfig before it expires.
-If you delete its ClusterRoleBinding in the cluster or its Secret, Lodia puts it back.
+## A stolen machine
 
-## When the nodes have to join again
+It holds the certificate of its node, and whatever its pods could read.
+The other nodes stay as they are:
 
-`credential: KubeletSigner` replaces what signs the certificate of every node.
+1. [Remove the node](../operate/kubelet-certificates.md#remove-a-node): refuse it with the policy there, then delete its Node, and the join tokens that the machine may hold.
+2. Replace the passwords in the Secrets that its pods used.
 
-If nothing has leaked, leave `gracePeriodSeconds` out: within 30 days each node renews its certificate by itself, and none notices.
-After a leak every node has to join again:
+## Everything leaked
 
-1. Set `spec.health.holdControllerManager: false`.
-   Otherwise Lodia takes the cut-off nodes for [a broken link](../concepts/silent-nodes.md) and stops the controller manager, without which none can join.
-2. Delete the join tokens of the cluster, or a node that still has one gets a new certificate by itself.
-3. Create the rotation with `gracePeriodSeconds: 0`, which cuts every node off within minutes.
-   If [the runbook](../runbooks/ca-key.md) sent you here, add `ifLost: Replace`.
-4. Once it is `Completed`, delete the open requests, which may be of a cut-off node.
-   Use a [kubeconfig](access.md) that has `ClusterAdmin`:
+Whoever can read the Secrets of a cluster's namespace has them all.
+If they may have used one, [replace the cluster](replace.md) from a `Backup` taken before that, since no rotation undoes what they did.
+Otherwise:
 
-    ```sh
-    kubectl --kubeconfig prod-eu.kubeconfig delete csr --field-selector spec.signerName=kubernetes.io/kube-apiserver-client-kubelet
+1. Set `spec.health.holdControllerManager: false` and delete the join tokens, as in steps 1 and 2 [for the kubelet signer](rotate-kubelet-signer.md#when-the-nodes-have-to-join-again).
+2. Create these, which cut every node, pod and person off within minutes:
+
+    ```yaml
+    apiVersion: lodia.io/v1alpha1
+    kind: CredentialRotation
+    metadata: {name: break-in-cluster-ca, namespace: team-a}
+    spec: {controlPlaneRef: {name: prod-eu}, requestedBy: alice, credential: ClusterCA}
+    ---
+    apiVersion: lodia.io/v1alpha1
+    kind: CredentialRotation
+    metadata: {name: break-in-kubelet-signer, namespace: team-a}
+    spec: {controlPlaneRef: {name: prod-eu}, requestedBy: alice, credential: KubeletSigner, gracePeriodSeconds: 0}
+    ---
+    apiVersion: lodia.io/v1alpha1
+    kind: CredentialRotation
+    metadata: {name: break-in-client-ca, namespace: team-a}
+    spec: {controlPlaneRef: {name: prod-eu}, requestedBy: alice, credential: ClientCA}
+    ---
+    apiVersion: lodia.io/v1alpha1
+    kind: CredentialRotation
+    metadata: {name: break-in-etcd-ca, namespace: team-a}
+    spec: {controlPlaneRef: {name: prod-eu}, requestedBy: alice, credential: EtcdCA}
+    ---
+    apiVersion: lodia.io/v1alpha1
+    kind: CredentialRotation
+    metadata: {name: break-in-front-proxy-ca, namespace: team-a}
+    spec: {controlPlaneRef: {name: prod-eu}, requestedBy: alice, credential: FrontProxyCA}
+    ---
+    apiVersion: lodia.io/v1alpha1
+    kind: CredentialRotation
+    metadata: {name: break-in-request-ca, namespace: team-a}
+    spec: {controlPlaneRef: {name: prod-eu}, requestedBy: alice, credential: KubeconfigRequestCA, gracePeriodSeconds: 0}
+    ---
+    apiVersion: lodia.io/v1alpha1
+    kind: CredentialRotation
+    metadata: {name: break-in-serviceaccount-key, namespace: team-a}
+    spec: {controlPlaneRef: {name: prod-eu}, requestedBy: alice, credential: ServiceAccountKey, gracePeriodSeconds: 0}
+    ---
+    apiVersion: lodia.io/v1alpha1
+    kind: CredentialRotation
+    metadata: {name: break-in-encryption-key, namespace: team-a}
+    spec: {controlPlaneRef: {name: prod-eu}, requestedBy: alice, credential: EncryptionKey, gracePeriodSeconds: 0}
     ```
 
-    If a machine was stolen, delete its Node now: until its pods are gone, their tokens work, for up to a year.
+3. Wait for the first two, and then a quarter of an hour, or a node has to join twice:
 
-5. Run `kubeadm reset` on each node and [join it](join-nodes.md) with a new token.
-   Leave the approval of [kubelet certificates](../operate/kubelet-certificates.md) on: a joining node needs it.
-6. Set `holdControllerManager` back.
+    ```sh
+    kubectl -n team-a wait credentialrotation/break-in-cluster-ca credentialrotation/break-in-kubelet-signer \
+      --for=condition=Ready --timeout=2h && sleep 900
+    ```
 
-To have the nodes join one at a time, name the time that you need in step 3, such as `604800` for a week, and skip step 4.
-Join them from `Prepared` on: at `status.graceEndTime` every other node is cut off.
-Until then a leaked certificate works, and can be renewed.
+4. With a new kubeconfig, have every node join, as in steps 4 to 6 there.
+5. [Change the credentials of the bucket](../install/backups.md#change-the-credentials), and replace the passwords in the cluster's Secrets: the old encryption key opens the old snapshots.
+
+## If a rotation does not end
+
+```sh
+kubectl -n team-a get credentialrotation prod-eu-leak-2026-12 -o jsonpath='{.status.conditions[0].message}{"\n"}'
+```
+
+The message says what it waits for.
+Where it points to the conditions of the `ControlPlane`, [read those](../operate/troubleshooting.md), the true ones, too.
+Each names what does not start, what the cluster refuses, or a pod on [a lost node](../operate/troubleshooting.md#a-node-of-the-management-cluster-is-lost).
 
 ## Afterwards
 

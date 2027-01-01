@@ -307,7 +307,7 @@ func (c writeLog) Delete(ctx context.Context, obj client.Object, opts ...client.
 }
 
 const (
-	joinAgain = "https://docs.lodia.io/guides/rotate-credentials/#when-the-nodes-have-to-join-again"
+	joinAgain = "https://docs.lodia.io/guides/rotate-kubelet-signer/#when-the-nodes-have-to-join-again"
 	cutOff    = "every node that still has an old certificate is cut off until it joins again"
 	holdFirst = ": first set spec.health.holdControllerManager to false, then see " + joinAgain
 )

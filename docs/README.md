@@ -27,6 +27,7 @@ flowchart LR
 | run clusters | [Create a cluster](guides/create.md), [Join nodes](guides/join-nodes.md), [Upgrade Kubernetes](guides/upgrade-kubernetes.md) |
 | give people and components access | [Give people and components access](guides/access.md) |
 | find out what an alert means | [Alerts](operate/alerts.md) |
+| end what has leaked, or mend a lost key | [Rotate credentials](guides/rotate-credentials.md), [A CA key is lost](runbooks/ca-key.md) |
 | look up a field | [API](reference/api.md) |
 
 ## What stays yours

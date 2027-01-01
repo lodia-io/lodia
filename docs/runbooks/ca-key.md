@@ -107,7 +107,7 @@ Lodia replaces those of [components](../guides/access.md#for-a-component), and o
 
 ### cakey-client
 
-[Rotate it](../guides/rotate-credentials.md#a-leaked-kubeconfig) with `credential: ClientCA` and `ifLost: Replace`.
+[Rotate it](../guides/rotate-client-ca.md) with `ifLost: Replace`.
 The nodes stay.
 
 ### cakey-cluster
@@ -164,7 +164,7 @@ put prod-eu-client-ca.yaml
 Lodia then makes a missing kubelet signer itself.
 A missing `cakey-client` you rotate now, as above.
 
-Only if none of these pods runs, [cut every node off](../guides/rotate-credentials.md#when-the-nodes-have-to-join-again) with a new kubelet signer.
+Only if none of these pods runs, [cut every node off](../guides/rotate-kubelet-signer.md#when-the-nodes-have-to-join-again) with a new kubelet signer.
 
 ## When the operator is down
 

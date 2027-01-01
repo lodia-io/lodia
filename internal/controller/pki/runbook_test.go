@@ -5,6 +5,7 @@ package pki_test
 
 import (
 	"bytes"
+	"crypto/x509"
 	"maps"
 	"os"
 	"os/exec"
@@ -16,24 +17,32 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/encryptionkeys"
 )
 
 func pageCommands(t *testing.T, cp *lodiav1alpha1.ControlPlane, page, heading string) string {
 	t.Helper()
+	return pageBlock(t, cp, page, heading, "sh")
+}
+
+func pageBlock(t *testing.T, cp *lodiav1alpha1.ControlPlane, page, heading, language string) string {
+	t.Helper()
 	content, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", page))
 	if err != nil {
 		t.Fatal(err)
 	}
-	commands := regexp.MustCompile("(?s)\n## " + regexp.QuoteMeta(heading) + "\n.*?\n```sh\n(.*?\n)```\n").FindSubmatch(content)
-	if commands == nil {
-		t.Fatalf("docs/%s gives no commands under %q", page, heading)
+	block := regexp.MustCompile("(?s)\n## " + regexp.QuoteMeta(heading) + "\n.*?\n( *)```" + language + "(\n.*?\n) *```\n").FindSubmatch(content)
+	if block == nil {
+		t.Fatalf("docs/%s has no block of %s under %q", page, language, heading)
 	}
-	return strings.NewReplacer("team-a", cp.Namespace, "prod-eu", cp.Name).Replace(string(commands[1]))
+	return strings.NewReplacer("team-a", cp.Namespace, "prod-eu", cp.Name).Replace(strings.ReplaceAll(string(block[2]), "\n"+string(block[1]), "\n"))
 }
 
 func shellFolder(t *testing.T) (dir string, run func(script string)) {
@@ -182,5 +191,68 @@ func TestTheRunbookPutsACopyInPlaceOfWhatIsThere(t *testing.T) {
 			}
 			deleteSecrets(t, cp, name)
 		}
+	}
+}
+
+func TestTheManifestForABreakInReplacesEveryCredentialInOneGo(t *testing.T) {
+	w := newInternalWorld(t, "break-in", 1)
+	enforceRotations(t)
+	before, keys := secretsOf(t, w.cp), encryptionRotation{&keyRotation{cp: w.cp}}
+	signed, encrypted := keys.keyRotation.keys(t).signing, keys.keys(t)[0]
+	manifest := pageBlock(t, w.cp, "guides/rotate-credentials.md", "Everything leaked", "yaml")
+	_, run := shellFolder(t)
+	run("kubectl create -f - <<'EOF'\n" + strings.ReplaceAll(manifest, "requestedBy: alice", "requestedBy: "+requesterName(t)) + "EOF\n")
+
+	open := func() []string {
+		t.Helper()
+		var list lodiav1alpha1.CredentialRotationList
+		if err := k8s.List(t.Context(), &list, client.InNamespace(w.cp.Namespace)); err != nil {
+			t.Fatal(err)
+		}
+		if len(list.Items) != 8 {
+			t.Fatalf("the manifest makes %d objects, want one for each of the eight credentials", len(list.Items))
+		}
+		var said []string
+		for _, o := range list.Items {
+			if o.Status.CompletionTime == nil {
+				said = append(said, string(o.Spec.Credential)+": "+meta.FindStatusCondition(o.Status.Conditions, lodiav1alpha1.ConditionReady).Message)
+			}
+		}
+		return said
+	}
+	for p := 0; ; p++ {
+		w.pass(p)
+		reportClusterCATaken(t, w.cp)
+		keys.finds(t, rewritten)
+		said := open()
+		if len(said) == 0 {
+			break
+		}
+		if p == 20 {
+			t.Fatalf("after %d runs these are not over:\n%s", p, strings.Join(said, "\n"))
+		}
+	}
+	w.expectRefused()
+
+	after := secretsOf(t, w.cp)
+	for _, name := range []string{"dev-cakey-cluster", "dev-cakey-client", "dev-cakey-etcd", "dev-cakey-front-proxy", "dev-cakey-kubeconfig-requests", "dev-kubelet-signer"} {
+		if old := before[name].Data[lodiav1alpha1.TLSPrivateKeyKey]; len(old) == 0 || bytes.Equal(after[name].Data[lodiav1alpha1.TLSPrivateKeyKey], old) {
+			t.Errorf("%s has the key from before", name)
+		}
+	}
+	for _, name := range []string{"dev-ca-bundle", "dev-client-ca", "dev-etcd-ca", "dev-front-proxy-ca"} {
+		old, err := certs.ParseCerts(before[name].Data[lodiav1alpha1.CACertKey])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if now := certificatesIn(t, w.cp, name, lodiav1alpha1.CACertKey); slices.ContainsFunc(old, func(c *x509.Certificate) bool { return containsCert(now, c) }) {
+			t.Errorf("%s holds %v, and had %v before", name, subjects(now), subjects(old))
+		}
+	}
+	if now := keys.keyRotation.keys(t); now.signing == signed || slices.Contains(now.others, signed) {
+		t.Errorf("dev-sa-keys still has the ServiceAccount key %s from before", signed)
+	}
+	if now := keys.keys(t); now[0] == encrypted {
+		t.Errorf("the encryption key %s from before still writes", encrypted)
 	}
 }
