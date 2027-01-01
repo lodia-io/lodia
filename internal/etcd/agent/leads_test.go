@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -157,6 +158,24 @@ func TestAnotherClusterUnderTheMemberBeginsAnew(t *testing.T) {
 		if !slices.Contains(w.objects(), object) {
 			t.Errorf("%s of the cluster before is deleted", object)
 		}
+	}
+}
+
+func TestARequestUnderWayAsAnotherClusterComesIsDoneWithASaveOfThatOne(t *testing.T) {
+	t.Parallel()
+	w, etcd := beside(t, nil)
+	w.start()
+	w.await("the first save is done", func(p etcdpage.Saves) bool { return p.Newest != nil })
+	hold := make(chan struct{})
+	w.store.Next("UploadPart", storetest.Fault{Hold: hold})
+	w.ask("roll")
+	w.await("the request is under way", func(p etcdpage.Saves) bool { return p.Asked["roll"].Saving })
+	etcd.set(func(f *fakeEtcd) { f.stands.Header.ClusterId = 0xc2 })
+	w.await("the other cluster is there", func(p etcdpage.Saves) bool { return *p.Cluster == 0xc2 })
+	close(hold)
+	page := w.await("the request is done", func(p etcdpage.Saves) bool { return p.Asked["roll"].Done != nil })
+	if object := page.Asked["roll"].Done.Object; !strings.HasPrefix(object, "snapshots/00000000000000c2/") {
+		t.Errorf("the request is done with %s, want a save of the cluster that the member has now", object)
 	}
 }
 
@@ -366,6 +385,25 @@ func TestAClusterAtRestIsSavedOnceAfterItsClockWasPutElsewhere(t *testing.T) {
 				t.Errorf("the newest save is %+v, %v, and the store has %q, want %s that was asked for", page.Newest, err, w.objects(), object)
 			}
 		})
+	}
+}
+
+func TestAMemberThatLeadsNoLongerWaitsForNoStorageVersion(t *testing.T) {
+	t.Parallel()
+	w, etcd := beside(t, nil)
+	opened, hold := make(chan struct{}, 100), make(chan struct{})
+	etcd.version, etcd.send = "", func(stream etcdserverpb.Maintenance_SnapshotServer, database []byte) error {
+		opened <- struct{}{}
+		<-hold
+		return sendWhole(stream, database)
+	}
+	w.start()
+	<-opened
+	etcd.leads(false)
+	w.await("the member does not lead", func(p etcdpage.Saves) bool { return p.Member != nil && !p.Leads })
+	close(hold)
+	if page := w.await("the save is over", func(p etcdpage.Saves) bool { return p.Saving == nil }); page.Waits != "" {
+		t.Errorf("the page is %s, want nothing that the agent waits for", text(page))
 	}
 }
 

@@ -74,7 +74,7 @@ type Saving struct {
 	ID string `json:"id,omitzero"`
 }
 
-// Failures are of what fails now, each until it succeeds.
+// Failures are of what fails now, each until it succeeds, and that of the saves also until its pause is over and none is due.
 type Failures struct {
 	// Store is of the cluster's directory, without which nothing is saved.
 	Store *Failure `json:"store,omitzero"`

@@ -250,7 +250,7 @@ func TestSavesOfARunningEtcd(t *testing.T) {
 		}
 		w.clock.pass(5 * time.Minute)
 		w.await("the next save is done", func(p etcdpage.Saves) bool {
-			return p.Newest.Object != first.Newest.Object && p.Failed == (etcdpage.Failures{})
+			return p.Newest.Object != first.Newest.Object && p.Failed.Save == nil
 		})
 		w.await("nothing is left of the others", func(etcdpage.Saves) bool { return len(w.uploads()) == 0 && len(w.objects()) == 2 })
 	})

@@ -47,7 +47,7 @@ func (a *Agent) save(ctx context.Context, v view, cause objectstore.Cause, r *re
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.state.saving, a.state.waits = nil, ""
-	if errors.Is(err, errUnnamed) {
+	if errors.Is(err, errUnnamed) && a.state.view == v {
 		a.state.waits = errUnnamed.words
 	}
 	if r != nil {
@@ -209,7 +209,8 @@ func (a *Agent) saved(v view, saves []objectstore.Save, moment time.Time, made e
 	if s.view == v && s.known != nil {
 		s.known.current = moment
 	}
-	if r != nil {
+	// Who asked wants a save of the cluster that the member has now, and gets it from the next pass.
+	if r != nil && s.view.cluster == v.cluster {
 		r.done, r.ended = made.Object, a.now()
 	}
 }
