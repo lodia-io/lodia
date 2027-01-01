@@ -772,7 +772,8 @@ func (r rendering) controllerManager() *appsv1.Deployment {
 		VolumeMounts:             mounts("kubeconfig", "client-ca", "front-proxy-ca", "kubelet-signer", "ca-bundle"),
 	}
 	d := r.deployment(controllerManager, defaultReplicas(cp), corev1.PodSpec{
-		// Once for a pod is enough, since the kubelet takes back no copy that it has brought.
+		// Once for a pod: a kubelet asks for no Secret older than the one it last saw, and only one that has restarted may bring an older copy back
+		// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/client-go/tools/cache/reflector.go#L1112-L1133).
 		InitContainers: []corev1.Container{{
 			Name:                     "wait-secrets",
 			Image:                    r.execImage,
