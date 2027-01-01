@@ -316,7 +316,9 @@ func (m *member) brokeOff(head bool) {
 	log := filepath.Join(m.claim, "etcd", "member", "wal")
 	m.remove(log)
 	if head {
-		makeLog(m.t, log)
+		if err := makeLog(m.t, log).Close(); err != nil {
+			m.t.Fatal(err)
+		}
 	}
 }
 
