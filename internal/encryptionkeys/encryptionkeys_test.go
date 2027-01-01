@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -39,8 +40,31 @@ func TestKubeAPIServerLoadsWhatIsWrittenAndItIsReadBack(t *testing.T) {
 			t.Errorf("%s is read as %+v: %t", file, read, ok)
 		}
 	}
-	if _, ok := encryptionkeys.Read(nil); ok {
-		t.Error("nothing is read as a file")
+}
+
+func TestAFileThatKubeAPIServerRefusesIsNotRead(t *testing.T) {
+	whole := written(t, secretboxKey("key-1"))
+	until := func(part string) string { return whole[:strings.Index(whole, part)] }
+	for name, file := range map[string]string{
+		"nothing":                        "",
+		"a key without a secret":         until("secret:") + "secret: \n",
+		"a key of 16 bytes":              strings.Replace(whole, keys("key-1")[0].Secret, base64.StdEncoding.EncodeToString(make([]byte, 16)), 1),
+		"cut off in its first key":       until("secret:"),
+		"cut off before its first key":   until("- name:"),
+		"cut off before its providers":   until("- secretbox:"),
+		"a field that is not spelled so": strings.Replace(whole, "secret:", "secrets:", 1),
+		"no kind":                        strings.Replace(whole, "kind: EncryptionConfiguration\n", "", 1),
+	} {
+		path := filepath.Join(t.TempDir(), lodiav1alpha1.EncryptionConfigKey)
+		if err := os.WriteFile(path, []byte(file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := encryptionconfig.LoadEncryptionConfig(t.Context(), path, true, "lodia"); err == nil {
+			t.Errorf("%s: kube-apiserver loads %s", name, file)
+		}
+		if _, ok := encryptionkeys.Read([]byte(file)); ok {
+			t.Errorf("%s is read", name)
+		}
 	}
 }
 

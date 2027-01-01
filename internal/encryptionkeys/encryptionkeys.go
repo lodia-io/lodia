@@ -10,7 +10,12 @@ import (
 	"slices"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/serializer"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/apiserver/pkg/apis/apiserver"
 	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
+	"k8s.io/apiserver/pkg/apis/apiserver/validation"
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -22,10 +27,26 @@ const (
 	AESCBC    lodiav1alpha1.EncryptionProvider = "aescbc"
 )
 
-// Read gives the providers of a file of Write's. The first one writes, and all of them read.
+// The scheme and the codecs are kube-apiserver's own
+// (k8s.io/apiserver@v0.37.4 pkg/server/options/encryptionconfig/config.go#L141-L145).
+var scheme, codecs = func() (*runtime.Scheme, serializer.CodecFactory) {
+	scheme := runtime.NewScheme()
+	utilruntime.Must(apiserver.AddToScheme(scheme))
+	utilruntime.Must(apiserverv1.AddToScheme(scheme))
+	return scheme, serializer.NewCodecFactory(scheme, serializer.EnableStrict)
+}()
+
+// Read gives the providers of a file, of which the first one writes, and all of them read.
+// It refuses what kube-apiserver refuses, since a person may have made the file by docs/runbooks/encryption-key.md
+// (k8s.io/apiserver@v0.37.4 pkg/server/options/encryptionconfig/config.go#L519-L535).
 func Read(file []byte) ([]apiserverv1.ProviderConfiguration, bool) {
+	decoded, err := runtime.Decode(codecs.UniversalDecoder(), file)
+	internal, ok := decoded.(*apiserver.EncryptionConfiguration)
+	if err != nil || !ok || len(internal.Resources) != 1 || len(validation.ValidateEncryptionConfiguration(internal, true)) > 0 {
+		return nil, false
+	}
 	cfg := apiserverv1.EncryptionConfiguration{}
-	if err := yaml.Unmarshal(file, &cfg); err != nil || len(cfg.Resources) != 1 {
+	if err := scheme.Convert(internal, &cfg, nil); err != nil {
 		return nil, false
 	}
 	return cfg.Resources[0].Providers, true
