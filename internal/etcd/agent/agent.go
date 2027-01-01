@@ -210,7 +210,7 @@ func (a *Agent) work(ctx context.Context) {
 
 func (a *Agent) pass(ctx context.Context) {
 	if len(a.left) > 0 {
-		a.try(ctx, &a.state.failed.uploads, "uploads", func() error { return a.sweep(ctx) })
+		a.round(ctx, &a.state.failed.uploads, "uploads", a.sweep)
 	}
 	a.mu.Lock()
 	v := a.state.view
@@ -239,7 +239,7 @@ func (a *Agent) read(ctx context.Context, v view) bool {
 	if known {
 		return true
 	}
-	if a.try(ctx, &a.state.failed.store, "store", func() error { return a.list(ctx, v) }) {
+	if a.round(ctx, &a.state.failed.store, "store", func(ctx context.Context) error { return a.list(ctx, v) }) {
 		return true
 	}
 	a.mu.Lock()
@@ -294,6 +294,39 @@ func (a *Agent) try(ctx context.Context, f *failure, what string, do func() erro
 		f.rest(begun, a.now())
 	}
 	return err == nil
+}
+
+// roundLimit bounds what is asked of the store for no save.
+// A store that sends its answer a few bytes at a time would else hold back every save.
+const roundLimit = 5 * time.Minute
+
+var errSlow = says("the store was given up: it took longer than five minutes")
+
+func (a *Agent) round(ctx context.Context, f *failure, what string, do func(context.Context) error) bool {
+	return a.try(ctx, f, what, func() error {
+		return a.within(ctx, roundLimit, errSlow, func(ctx context.Context, _ context.CancelCauseFunc) error { return do(ctx) })
+	})
+}
+
+// within runs do for no longer than bound by the agent's clock, and the failure of what is given up is the reason for that.
+func (a *Agent) within(ctx context.Context, bound time.Duration, late error, do func(context.Context, context.CancelCauseFunc) error) error {
+	var beside sync.WaitGroup
+	defer beside.Wait()
+	ctx, giveUp := context.WithCancelCause(ctx)
+	defer giveUp(nil)
+	begun := a.now()
+	beside.Go(a.guarded(func() {
+		each(ctx, watchEvery, func() {
+			if a.now().Sub(begun) >= bound {
+				giveUp(late)
+			}
+		})
+	}))
+	err := do(ctx, giveUp)
+	if reason := context.Cause(ctx); err != nil && reason != nil {
+		return reason
+	}
+	return err
 }
 
 type failure struct {

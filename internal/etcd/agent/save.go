@@ -21,8 +21,9 @@ import (
 
 const (
 	// stall is how long a save may wait for a byte of etcd's. The store's handle has the same patience with the store.
-	stall = 30 * time.Second
-	limit = time.Hour
+	stall      = 30 * time.Second
+	limit      = time.Hour
+	watchEvery = 100 * time.Millisecond
 	// guardEvery is four questions a second: beside a slow store a busy etcd fills its quota within seconds.
 	guardEvery = 250 * time.Millisecond
 )
@@ -38,12 +39,10 @@ var (
 )
 
 // save makes one save for v's cluster, and r is the request that asked for it, if one did.
-func (a *Agent) save(run context.Context, v view, cause objectstore.Cause, r *request) error {
-	var beside sync.WaitGroup
-	defer beside.Wait()
-	ctx, giveUp := context.WithCancelCause(run)
-	defer giveUp(nil)
-	err := a.send(ctx, giveUp, &beside, v, cause, r)
+func (a *Agent) save(ctx context.Context, v view, cause objectstore.Cause, r *request) error {
+	err := a.within(ctx, limit, errTooLong, func(ctx context.Context, giveUp context.CancelCauseFunc) error {
+		return a.send(ctx, giveUp, v, cause, r)
+	})
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.state.saving, a.state.waits = nil, ""
@@ -53,17 +52,11 @@ func (a *Agent) save(run context.Context, v view, cause objectstore.Cause, r *re
 	if r != nil {
 		r.saving = false
 	}
-	if reason := context.Cause(ctx); err != nil && reason != nil {
-		return reason
-	}
 	return err
 }
 
-func (a *Agent) send(ctx context.Context, giveUp context.CancelCauseFunc, beside *sync.WaitGroup, v view, cause objectstore.Cause, r *request) error {
+func (a *Agent) send(ctx context.Context, giveUp context.CancelCauseFunc, v view, cause objectstore.Cause, r *request) error {
 	begun := a.now()
-	var awaits atomic.Pointer[time.Time]
-	beside.Go(a.guarded(func() { a.watch(ctx, giveUp, begun, &awaits) }))
-
 	b, err := a.cfg.Store.open()
 	if err != nil {
 		return err
@@ -96,8 +89,12 @@ func (a *Agent) send(ctx context.Context, giveUp context.CancelCauseFunc, beside
 	if !a.begins(v, save, r) {
 		return errAside
 	}
+	var beside sync.WaitGroup
+	defer beside.Wait()
 	open, letGo := context.WithCancel(ctx)
 	defer letGo()
+	var awaits atomic.Pointer[time.Time]
+	beside.Go(a.guarded(func() { a.watch(open, giveUp, &awaits) }))
 	beside.Go(a.guarded(func() { a.guard(open, giveUp, before) }))
 	awaits.Store(new(a.now()))
 	stream, err := a.member.snapshot(open)
@@ -214,14 +211,10 @@ func (a *Agent) saved(v view, saves []objectstore.Save, moment time.Time, made e
 	}
 }
 
-func (a *Agent) watch(ctx context.Context, giveUp context.CancelCauseFunc, begun time.Time, awaits *atomic.Pointer[time.Time]) {
-	each(ctx, 100*time.Millisecond, func() {
-		now := a.now()
-		if since := awaits.Load(); since != nil && now.Sub(*since) >= stall {
+func (a *Agent) watch(ctx context.Context, giveUp context.CancelCauseFunc, awaits *atomic.Pointer[time.Time]) {
+	each(ctx, watchEvery, func() {
+		if since := awaits.Load(); since != nil && a.now().Sub(*since) >= stall {
 			giveUp(errStalled)
-		}
-		if now.Sub(begun) >= limit {
-			giveUp(errTooLong)
 		}
 	})
 }

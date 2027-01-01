@@ -93,6 +93,54 @@ func TestNothingIsDeletedByAListingThatFails(t *testing.T) {
 	w.await("the next retention went through", func(p etcdpage.Saves) bool { return p.Failed.Retention == nil && len(w.objects()) == 3 })
 }
 
+func TestARoundOverTheStoreIsGivenUpAfterFiveMinutesAndTheNextGoesOn(t *testing.T) {
+	refuse := storetest.Fault{Status: http.StatusForbidden, Code: "AccessDenied"}
+	for _, c := range []struct {
+		name      string
+		operation string
+		call      int
+		breaks    bool
+		failed    func(etcdpage.Failures) *etcdpage.Failure
+	}{
+		{"the read of the directory", "ListObjectsV2", 1, false, func(f etcdpage.Failures) *etcdpage.Failure { return f.Store }},
+		{"the listing of the retention", "ListObjectsV2", 2, false, func(f etcdpage.Failures) *etcdpage.Failure { return f.Retention }},
+		{"its second deletion", "DeleteObjects", 2, false, func(f etcdpage.Failures) *etcdpage.Failure { return f.Retention }},
+		{"the uploads of an earlier agent", "ListMultipartUploads", 1, false, func(f etcdpage.Failures) *etcdpage.Failure { return f.Uploads }},
+		{"the uploads that broke off", "ListMultipartUploads", 2, true, func(f etcdpage.Failures) *etcdpage.Failure { return f.Uploads }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			w, _ := beside(t, nil)
+			for i := range int64(6) {
+				w.put(key(fakeCluster, i+1, time.Now(), objectstore.CausePeriod))
+			}
+			hold := make(chan struct{})
+			defer close(hold)
+			w.store.Next(c.operation, make([]storetest.Fault, c.call-1)...)
+			w.store.Next(c.operation, storetest.Fault{Answer: true, Bytes: 100, Hold: hold})
+			w.start()
+			if c.breaks {
+				w.store.Await(t, c.operation, 1)
+				w.store.Next("UploadPart", refuse)
+				w.ask("one")
+			}
+			w.store.Await(t, c.operation, c.call)
+			w.clock.pass(4 * time.Minute)
+			time.Sleep(300 * time.Millisecond)
+			if page, err := w.get(); err != nil || c.failed(page.Failed) != nil {
+				t.Errorf("the round was given up within its five minutes, %v: %s", err, text(page))
+			}
+			w.clock.pass(time.Minute)
+			page := w.await("the round failed", func(p etcdpage.Saves) bool { return c.failed(p.Failed) != nil })
+			if words := c.failed(page.Failed).Words; words != errSlow.Error() {
+				t.Errorf("the page says %q, want %q", words, errSlow)
+			}
+			w.clock.pass(6 * time.Minute)
+			w.await("the next round went through", func(p etcdpage.Saves) bool { return p.Read && c.failed(p.Failed) == nil && len(w.objects()) == 3 })
+		})
+	}
+}
+
 func TestTheRetentionEndsTheUploadsThatAreOlderThanTwoHours(t *testing.T) {
 	w, _ := beside(t, nil)
 	now := time.Now()

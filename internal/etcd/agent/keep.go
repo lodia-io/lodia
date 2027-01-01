@@ -66,11 +66,11 @@ func (a *Agent) tidy(ctx context.Context, v view) {
 		return
 	}
 	if a.tidiedEra != v.era || a.tidied.IsZero() || a.now().Sub(a.tidied) >= tidyEvery {
-		if a.try(ctx, &a.state.failed.retention, "retention", func() error { return a.retain(ctx, v) }) {
+		if a.round(ctx, &a.state.failed.retention, "retention", func(ctx context.Context) error { return a.retain(ctx, v) }) {
 			a.tidied, a.tidiedEra = a.now(), v.era
 		}
 	}
-	if a.late && a.try(ctx, &a.state.failed.uploads, "uploads", func() error { return a.endAbandoned(ctx, v.cluster) }) {
+	if a.late && a.round(ctx, &a.state.failed.uploads, "uploads", func(ctx context.Context) error { return a.endAbandoned(ctx, v.cluster) }) {
 		a.late = false
 	}
 }
