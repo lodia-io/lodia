@@ -150,7 +150,8 @@ func encryptionWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane 
 // +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcds,verbs=get;list;watch
 
 func (r *EncryptionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
-	// The queue keeps the priority of an item's last event, so a tenant that hangs would come before each one that had none since the start.
+	// The queue keeps the priority of an item's last event, so a tenant that hangs would come before each one that had none since the start
+	// (sigs.k8s.io/controller-runtime@v0.25.3 pkg/internal/controller/controller.go#L482-L509).
 	defer func() { result.Priority = new(handler.LowPriority) }()
 	defer consistency.ComeBack(&result, &err)
 	key, began := req.NamespacedName, r.Clock.Now()

@@ -566,7 +566,7 @@ func TestWhatIsNotOnTheFirstKeyIsWrittenAgain(t *testing.T) {
 func TestARefusedSecretIsNamedAndTriedAgainOnceAMinuteWhileTheRestGoesOn(t *testing.T) {
 	t.Parallel()
 	e := encrypted(t, "refusing", testetcd.Config{}, encryptionFile(t, "key-1"))
-	held := numbered("held", 2)
+	held := numbered("held", 12)
 	e.put(t, "key-1", held...)
 	e.put(t, "key-1", "web/a", "zone/lost")
 	for _, name := range held {
@@ -583,15 +583,15 @@ func TestARefusedSecretIsNamedAndTriedAgainOnceAMinuteWhileTheRestGoesOn(t *test
 		e.clock.Step(after)
 	}
 	const named = `Secret held/00000, which is refused by the tenant's API server: admission webhook "keep.example.com" denied the request`
-	waits(4, named, time.Minute, "in the first pass")
+	waits(14, named, time.Minute, "in the first pass")
 	if on := e.on(t); on["key-2"] != 1 {
 		t.Errorf("behind the refusals the values are on %v, want web/a on key-2", on)
 	}
-	waits(3, named, time.Minute, "after a minute")
+	waits(13, named, time.Minute, "after a minute")
 	for _, name := range held {
 		delete(e.refuses, name)
 	}
-	waits(3, "Secret zone/lost, whose Namespace is gone: delete the Secret or create the Namespace again", time.Minute, "once the webhook admits them")
+	waits(13, "Secret zone/lost, whose Namespace is gone: delete the Secret or create the Namespace again", time.Minute, "once the webhook admits them")
 	delete(e.refuses, "zone/lost")
 	if status := e.passes(t, 2*time.Minute); status != e.at(version) {
 		t.Errorf("once nothing is refused the status is %+v, want %s rewritten", status, version)
