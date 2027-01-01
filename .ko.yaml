@@ -13,3 +13,7 @@ builds:
     main: ./cmd/lodia-exec
     flags:
       - -buildvcs=false
+  - id: lodia-etcd
+    main: ./cmd/lodia-etcd
+    flags:
+      - -buildvcs=false
