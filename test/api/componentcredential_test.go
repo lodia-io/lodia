@@ -24,7 +24,7 @@ func TestAComponentCredentialIsNamedAfterItsControlPlaneAndComponent(t *testing.
 		{"ccm", refused},
 		{"prod.", refused},
 		{"prod.a.b", refused},
-		{"2prod.ccm", refused},
+		{"2prod.ccm", ""},
 		{strings.Repeat("a", 33) + ".ccm", refused},
 		{"prod." + strings.Repeat("c", 64), refused},
 	} {

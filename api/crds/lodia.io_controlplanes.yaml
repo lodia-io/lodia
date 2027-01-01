@@ -3177,9 +3177,8 @@ spec:
         - spec
         type: object
         x-kubernetes-validations:
-        - message: the name must be at most 32 lowercase letters, digits and dashes,
-            begin with a letter and not end in a dash
-          rule: self.metadata.name.size() <= 32 && self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')
+        - message: the name must have at most 32 characters and no dot
+          rule: self.metadata.name.size() <= 32 && !self.metadata.name.contains('.')
         - fieldPath: .spec.version
           message: the minor version cannot go below that of status.target.version,
             which the cluster runs or is being upgraded to

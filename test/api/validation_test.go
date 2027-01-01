@@ -1337,9 +1337,10 @@ func TestControlPlaneNames(t *testing.T) {
 	ensureNamespaces(t, "team-a")
 	for _, c := range []struct{ name, want string }{
 		{strings.Repeat("a", 32), ""},
-		{strings.Repeat("a", 33), "at most 32 lowercase letters, digits and dashes"},
-		{"1a", "at most 32 lowercase letters, digits and dashes"},
-		{"a.b", "at most 32 lowercase letters, digits and dashes"},
+		{strings.Repeat("a", 33), "at most 32 characters and no dot"},
+		{"2027", ""},
+		{"2027-", "a lowercase RFC 1123 subdomain"},
+		{"a.b", "at most 32 characters and no dot"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			expect(t, k8s.Create(context.Background(), example(t, "controlplane-single.yaml", c.name), client.DryRunAll), c.want)
