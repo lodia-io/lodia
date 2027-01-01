@@ -5,15 +5,20 @@ package pki
 
 import (
 	"crypto/x509"
+	"fmt"
+	"net"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
+	etcdobjects "go.lodia.io/lodia/internal/etcd"
+	"go.lodia.io/lodia/internal/etcdpage"
 )
 
 func TestNoSecretNameOfOneControlPlaneIsAnothers(t *testing.T) {
@@ -84,30 +89,54 @@ func TestReservedNames(t *testing.T) {
 	}
 }
 
-func TestTheEtcdCertificatesNameEtcdDruidsServices(t *testing.T) {
-	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
-	etcd := &druidv1alpha1.Etcd{
-		ObjectMeta: metav1.ObjectMeta{Name: contract.EtcdName(cp.Name), Namespace: cp.Namespace},
-		Spec:       druidv1alpha1.EtcdSpec{Replicas: 3},
-	}
-	certificates := map[contract.EtcdCertificateRole]*x509.Certificate{}
-	for _, p := range (&tenant{cp: cp}).etcdProfiles() {
-		certificates[p.role] = &x509.Certificate{DNSNames: p.profile.DNSNames, IPAddresses: p.profile.IPAddresses}
-	}
-	client := druidv1alpha1.GetClientHostname(etcd)
-	var members []string
-	for _, pod := range druidv1alpha1.GetAllPodNames(etcd.ObjectMeta, etcd.Spec.Replicas) {
-		members = append(members, pod+"."+druidv1alpha1.GetPeerServiceName(etcd.ObjectMeta)+"."+etcd.Namespace+".svc")
-	}
-	for role, hosts := range map[contract.EtcdCertificateRole][]string{
-		contract.EtcdServerRole:        append([]string{druidv1alpha1.GetClientServiceName(etcd.ObjectMeta), client}, members...),
-		contract.EtcdPeerRole:          members,
-		contract.EtcdBackupRestoreRole: append([]string{client}, members...),
-	} {
-		for _, host := range hosts {
-			if err := certificates[role].VerifyHostname(host); err != nil {
-				t.Errorf("the %s certificate does not name %s: %v", role, host, err)
+func TestEtcdsCertificatesNameWhateverTheRenderHasThemDialledBy(t *testing.T) {
+	for _, members := range []int32{1, 3} {
+		t.Run(fmt.Sprintf("members=%d", members), func(t *testing.T) {
+			cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
+			set, err := etcdobjects.StatefulSet(etcdobjects.Inputs{ControlPlane: cp, Class: &lodiav1alpha1.DatastoreClass{}, Generation: 1, Members: members})
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
+			hosts := map[contract.EtcdCertificateRole][]string{}
+			for _, service := range etcdobjects.Services(cp) {
+				hosts[contract.EtcdServerRole] = append(hosts[contract.EtcdServerRole], service.Name)
+			}
+			addresses := strings.Split(etcdobjects.Servers(cp), ",")
+			for ordinal := range int(members) {
+				for _, argument := range set.Spec.Template.Spec.Containers[0].Command {
+					_, value, _ := strings.Cut(strings.ReplaceAll(argument, "$(POD_NAME)", contract.EtcdPodName(cp.Name, ordinal)), "=")
+					addresses = append(addresses, strings.Split(value, ",")...)
+				}
+			}
+			for _, address := range addresses {
+				u, err := url.Parse(address)
+				if err != nil || u.Scheme != "https" || u.Hostname() == "0.0.0.0" {
+					continue
+				}
+				role := contract.EtcdServerRole
+				if u.Port() == strconv.Itoa(etcdpage.PortPeers) {
+					role = contract.EtcdPeerRole
+				}
+				hosts[role] = append(hosts[role], u.Hostname())
+			}
+			if got := len(hosts[contract.EtcdPeerRole]); got != int(members) {
+				t.Fatalf("the render advertises %d addresses to peers, want one of each of %d members", got, members)
+			}
+			for _, p := range (&tenant{cp: cp}).etcdProfiles() {
+				certificate := x509.Certificate{DNSNames: p.profile.DNSNames, IPAddresses: p.profile.IPAddresses}
+				for _, host := range hosts[p.role] {
+					forms := []string{host}
+					if net.ParseIP(host) == nil {
+						name, _, _ := strings.Cut(host, "."+cp.Namespace+".svc")
+						forms = []string{name, name + "." + cp.Namespace, name + "." + cp.Namespace + ".svc", name + "." + cp.Namespace + ".svc.cluster.local"}
+					}
+					for _, form := range forms {
+						if err := certificate.VerifyHostname(form); err != nil {
+							t.Errorf("the %s certificate: %v", p.role, err)
+						}
+					}
+				}
+			}
+		})
 	}
 }

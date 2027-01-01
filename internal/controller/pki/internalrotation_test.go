@@ -200,7 +200,7 @@ func (w *internalWorld) look(when string) {
 		}
 		for j, o := range w.members {
 			if j != i {
-				w.accepts(membersApart, when, m.peer, m.ca, o.peer, o.ca, "dev-etcd-"+strconv.Itoa(i)+".dev-etcd-peer."+w.cp.Namespace+".svc")
+				w.accepts(membersApart, when, m.peer, m.ca, o.peer, o.ca, contract.EtcdMemberHost(w.cp.Namespace, w.cp.Name, contract.EtcdPodName(w.cp.Name, i)))
 			}
 		}
 		for _, a := range w.api {
