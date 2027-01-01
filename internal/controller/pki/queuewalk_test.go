@@ -35,12 +35,14 @@ const (
 
 type queuedObject struct {
 	There, Served, Word bool
+	Dated, Spent        bool
 	Reason              string
 }
 
 type queuedRecord struct {
 	Phase queuePhase
 	Names uint8
+	Dated bool
 }
 
 type queueWalk struct {
@@ -131,8 +133,13 @@ func (w *queueWalker) record(r queuedRecord) record {
 		rec.own = w.cas[1]
 	case queueLost:
 	}
+	if r.Dated {
+		rec.dated(w.now)
+	}
 	return rec
 }
+
+func (rec *record) dated(at time.Time) { rec.grace, rec.since = new(int64), at }
 
 func (w *queueWalker) objects(s queueWalk, credential lodiav1alpha1.RotationCredential) []lodiav1alpha1.CredentialRotation {
 	var out []lodiav1alpha1.CredentialRotation
@@ -148,6 +155,9 @@ func (w *queueWalker) objects(s queueWalk, credential lodiav1alpha1.RotationCred
 		if o.Word {
 			object.Spec.IfLost = lodiav1alpha1.IfLostReplace
 		}
+		if o.Dated {
+			object.Status.GraceEndTime = &metav1.Time{Time: w.now}
+		}
 		if o.Reason != "" {
 			object.Status.Conditions = []metav1.Condition{{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: o.Reason}}
 		}
@@ -156,8 +166,11 @@ func (w *queueWalker) objects(s queueWalk, credential lodiav1alpha1.RotationCred
 	return out
 }
 
-func (w *queueWalker) pass(s queueWalk, ends, follows, written bool) queueWalk {
+func (w *queueWalker) pass(s queueWalk, dates, ends, follows, written bool) queueWalk {
 	w.t.Helper()
+	for i := range s.Objects {
+		s.Objects[i].Spent = s.Objects[i].Spent || s.Objects[i].Word && s.Objects[i].Dated
+	}
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev"}}
 	if follows {
 		cp.Status.Addons = trustLostAt(w.now)
@@ -182,6 +195,9 @@ func (w *queueWalker) pass(s queueWalk, ends, follows, written bool) queueWalk {
 		w.t.Fatal(err)
 	}
 	if rec.own != nil {
+		if dates && !begins && len(rec.replaced) > 0 {
+			rec.dated(w.now)
+		}
 		var names uint8
 		for _, uid := range rec.uids {
 			o, _ := strconv.Atoi(string(uid))
@@ -193,8 +209,8 @@ func (w *queueWalker) pass(s queueWalk, ends, follows, written bool) queueWalk {
 				o := &s.Objects[i]
 				open = open || o.There && s.Record.Names&(1<<i) != 0
 				if names&(1<<i) != 0 {
-					word, served = word || o.Word, served || o.Served
-					o.Served = true
+					word, served = word || o.Word && !o.Spent, served || o.Served
+					o.Served, o.Spent = true, false
 				}
 			}
 			switch {
@@ -205,12 +221,12 @@ func (w *queueWalker) pass(s queueWalk, ends, follows, written bool) queueWalk {
 			case lost && s.First && names != 0:
 				s.Wrong = "the first client CA is for an object from before it"
 			case lost && !word && !s.First:
-				s.Wrong = "a lost client CA is replaced, and no object says Replace"
+				s.Wrong = "a lost client CA is replaced, and no object says Replace of this loss"
 			case !lost && served:
 				s.Wrong = "a second rotation starts for the same object"
 			}
 		}
-		s.Record, s.ToldBoth = queuedRecord{queueOver, names}, len(rec.replaced) > 0
+		s.Record, s.ToldBoth = queuedRecord{queueOver, names, !rec.since.IsZero()}, len(rec.replaced) > 0
 		if s.ToldBoth {
 			s.Record.Phase = queueUnderWay
 		}
@@ -227,7 +243,10 @@ func (w *queueWalker) pass(s queueWalk, ends, follows, written bool) queueWalk {
 		if status == nil || !written {
 			continue
 		}
-		o.Reason = status.ready.Reason
+		o.Reason, o.Dated = status.ready.Reason, status.graceEnd != nil
+		if s.Record.Names&(1<<n) != 0 {
+			o.Spent = o.Word && o.Dated
+		}
 		if status.ready.Status == metav1.ConditionTrue {
 			if !o.Served {
 				s.Wrong = "object " + strconv.Itoa(n) + " is Completed, and no client CA was made for it"
@@ -243,14 +262,11 @@ func (w *queueWalker) steps(s queueWalk) []queueStep {
 		return out
 	}
 	var out []queueStep
-	for _, ends := range []bool{true, false} {
-		for _, follows := range []bool{true, false} {
-			for _, written := range []bool{true, false} {
-				next := w.pass(s, ends, follows, written)
-				if next != s && !slices.ContainsFunc(out, func(o queueStep) bool { return o.to == next }) {
-					out = append(out, queueStep{what: fmt.Sprintf("a pass, over %t, followed %t, the objects written %t: %v", ends, follows, written, next), to: next})
-				}
-			}
+	for facts := range 16 {
+		dates, ends, follows, written := facts&1 == 0, facts&2 == 0, facts&4 == 0, facts&8 == 0
+		next := w.pass(s, dates, ends, follows, written)
+		if next != s && !slices.ContainsFunc(out, func(o queueStep) bool { return o.to == next }) {
+			out = append(out, queueStep{what: fmt.Sprintf("a pass, the grace begins %t, over %t, followed %t, the objects written %t: %v", dates, ends, follows, written, next), to: next})
 		}
 	}
 	if s.First && s.Record.Phase != queueLost {
@@ -327,7 +343,7 @@ func TestEveryObjectEndsInWhateverOrderTheyComeAndTheirRecordIsLost(t *testing.T
 				rest: func(s queueWalk) string {
 					lost := s.Record.Phase == queueLost || s.Record.Phase == queueOldCopy
 					for i, o := range s.Objects {
-						if o.There && (!lost || o.Word || o.Reason != lodiav1alpha1.ReasonWaitingForCertificates) {
+						if o.There && (!lost || o.Word && !o.Spent || o.Reason != lodiav1alpha1.ReasonWaitingForCertificates) {
 							return fmt.Sprintf("object %d never ends: %+v", i, s)
 						}
 					}

@@ -21,10 +21,9 @@ Decided 2026-12-28.
 - **The first credential is for nobody.**
   An object from before it gets another once the control plane runs, so that there is an old one that its message can speak of.
   The cluster CA alone is replaced before that, too, since [an empty etcd waits for it](etcd-data-belongs-to-a-uid.md).
-- **What is lost is replaced once an object that waits says `ifLost: Replace`.**
-  That is the owner's word that no copy will come.
-  It counts for all that wait, so it lets another's 0 replace a kubelet signer that is lost with its bundle.
-  Until then it is `WaitingForCertificates`.
+- **What is lost is replaced once an object that waits says `ifLost: Replace`**, and until then each is `WaitingForCertificates`.
+  That is the owner's word that no copy will come, and it counts for all that wait.
+  Once the object's own grace has begun it counts no more, since by then [the keys are copied again](../operate/ca-keys.md#copy-them).
 
 ## Why
 
@@ -35,12 +34,12 @@ Decided 2026-12-28.
 ## Rejected
 
 - **A finalizer on the object:** nothing waits for it.
-- **Deleting finished objects after a while**, as etcd-druid does ([etcdopstask.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/api/core/v1alpha1/etcdopstask.go#L110-L115)): GitOps would bring the object back, and it would rotate again.
+- **Deleting finished objects after a while**, as etcd-druid does ([etcdopstask.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/api/core/v1alpha1/etcdopstask.go#L110-L115)): GitOps would bring it back, and it would rotate again.
 - **Refusing an object while another rotates:** it would stay in Git and never do anything.
-  A queue, as KubeBlocks has ([type.go](https://github.com/apecloud/kubeblocks/blob/v1.0.2/apis/operations/v1alpha1/type.go#L128-L131)), starts a rotation up to a month later, and the object says when.
+  A queue, as KubeBlocks has ([type.go](https://github.com/apecloud/kubeblocks/blob/v1.0.2/apis/operations/v1alpha1/type.go#L128-L131)), starts it up to a month later.
 - **Taking over the rotation under way:** its CA can be older than the leak.
 - **A mark on each object that Lodia has acted on**, so that a restored one rotates nothing again.
-  A restore through the API loses more than that, and after one from a snapshot [a person deletes](../operate/ca-keys.md#the-management-cluster-itself) what has been done since.
+  After a restore from a snapshot [a person deletes](../operate/ca-keys.md#the-management-cluster-itself) what has been done since.
 - **Beginning the next rotation while the API servers restart:** its Secret would name the objects of both, and one of the first could end the grace of the second.
 
 ## Consequences
@@ -56,5 +55,5 @@ Decided 2026-12-28.
 ## Code
 
 - `internal/controller/pki/record.go` — what a Secret records, and `rotation.go`, which objects wait and what each says.
-- `queuewalk_test.go` has objects come, go and lose their record in every order, `rotationdriver_test.go` holds who starts, and `iflost_test.go` what a loss waits for.
+- `queuewalk_test.go` tries every order of objects and losses, `rotationdriver_test.go` holds who starts, and `iflost_test.go` what a loss waits for.
 - `api/policies/credentialrotations.yaml` — who may ask.

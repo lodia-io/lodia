@@ -67,6 +67,8 @@ Then create the object, or have one that waits say so:
 kubectl -n team-a patch credentialrotation/prod-eu-cluster-ca-2026-12 --type merge -p '{"spec":{"ifLost":"Replace"}}'
 ```
 
+One whose grace has begun does not count: create another.
+
 These steps leave the cluster's keys in the current folder: delete them afterwards, but not `$uid`.
 
 ### encryption-config and sa-keys
