@@ -8,7 +8,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"go.lodia.io/lodia/internal/etcdpage"
@@ -85,7 +84,7 @@ func (b *bucket) says(err error) error {
 	return &worded{words: words, cause: err}
 }
 
-// saves lists the saves of one cluster, the newest last, with their sizes by their keys.
+// saves lists the saves of one cluster, with their sizes by their keys.
 func (b *bucket) saves(ctx context.Context, cluster etcdpage.ID) ([]objectstore.Save, map[string]int64, error) {
 	objects, err := b.List(ctx, saveDirectory(cluster))
 	if err != nil {
@@ -98,7 +97,6 @@ func (b *bucket) saves(ctx context.Context, cluster etcdpage.ID) ([]objectstore.
 			sizes[object.Key] = object.Size
 		}
 	}
-	slices.SortFunc(saves, func(a, b objectstore.Save) int { return strings.Compare(a.Key(), b.Key()) })
 	return saves, sizes, nil
 }
 

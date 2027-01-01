@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 
@@ -93,7 +94,7 @@ func (f Fetch) newest(ctx context.Context, b *bucket) (string, error) {
 	if len(saves) == 0 {
 		return "", fmt.Errorf("the cluster %s has no save", f.Cluster)
 	}
-	newest := saves[len(saves)-1]
+	newest := inOrder(saves, time.Now())[len(saves)-1]
 	if newest.Revision < f.Least {
 		return "", fmt.Errorf("the newest save of the cluster %s is at revision %d, and one from revision %d on is asked for", f.Cluster, newest.Revision, f.Least)
 	}

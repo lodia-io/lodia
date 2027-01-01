@@ -168,7 +168,7 @@ func TestADownloadForAClusterIsItsHighestRevision(t *testing.T) {
 	}
 	files := map[string][]byte{}
 	for i, object := range []string{
-		name(0xc1, 9, now.Add(-time.Hour)), name(0xc1, 8, now.Add(time.Hour)), name(0xc1, 10, now.Add(-2*time.Hour)), name(0xc2, 99, now),
+		name(0xc1, 9, now.Add(-time.Hour)), name(0xc1, 8, now.Add(time.Hour)), name(0xc1, 10, now.Add(-2*time.Hour)), name(0xc1, 10, now.Add(time.Hour)), name(0xc2, 99, now),
 	} {
 		file := sealedFile(1000 + i)
 		files[object] = file

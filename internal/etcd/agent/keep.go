@@ -48,13 +48,13 @@ func (a *Agent) remember(v view, saves []objectstore.Save) {
 	}
 	now := a.wall()
 	next := &directory{saves: saves, read: now}
-	if newest, ok := next.newest(); ok && !newest.Time.After(now) {
+	if newest, ok := next.newest(now); ok && !newest.Time.After(now) {
 		next.current = newest.Time
 	}
 	if before := a.state.known; before != nil {
 		next.read = before.read
-		was, _ := before.newest()
-		if is, _ := next.newest(); is == was {
+		was, _ := before.newest(now)
+		if is, _ := next.newest(now); is == was {
 			next.current = before.current
 		}
 	}
@@ -88,7 +88,7 @@ func (a *Agent) retain(ctx context.Context, v view) error {
 	a.late = true
 	var refused error
 	left := make([]objectstore.Save, 0, len(saves))
-	for i, kept := range keeps(saves, a.cfg.Keep) {
+	for i, kept := range keeps(inOrder(saves, a.wall()), a.cfg.Keep) {
 		// A store that gives no answer now gives the next deletion none either.
 		if kept || refused != nil && !answered(refused) {
 			left = append(left, saves[i])

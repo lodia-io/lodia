@@ -161,7 +161,7 @@ func (a *Agent) newest(ctx context.Context, b *bucket, v view, at stand) (revisi
 		if a.state.view != v || a.state.known == nil {
 			return 0, false
 		}
-		save, ok := a.state.known.newest()
+		save, ok := a.state.known.newest(a.wall())
 		return save.Revision, ok
 	}
 	revision, ok := known()

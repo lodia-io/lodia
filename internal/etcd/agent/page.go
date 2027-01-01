@@ -179,9 +179,10 @@ func (a *Agent) page() etcdpage.Saves {
 	}
 	if d := s.known; d != nil {
 		page.Current = d.current
-		_, page.Due = a.plan.next(d, s.took, a.wall())
+		now := a.wall()
+		_, page.Due = a.plan.next(d, s.took, now)
 		page.Due = page.Due.Truncate(time.Second)
-		if newest, ok := d.newest(); ok {
+		if newest, ok := d.newest(now); ok {
 			page.Newest = &etcdpage.Saved{Object: newest.Key(), Revision: newest.Revision, Time: newest.Time, Cause: string(newest.Cause)}
 			if page.Newest.Object == s.last.Object {
 				page.Newest = new(s.last)

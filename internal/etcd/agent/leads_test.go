@@ -312,6 +312,45 @@ func TestATenantAtRestIsNotSavedAgainAndItsNewestSaveStaysCurrent(t *testing.T) 
 	}
 }
 
+func TestAClusterAtRestIsSavedOnceAfterItsClockWasPutElsewhere(t *testing.T) {
+	const day, year = 24 * time.Hour, 365 * 24 * time.Hour
+	for _, c := range []struct {
+		name          string
+		before, after time.Duration
+		keep          int
+	}{
+		{"two days ahead and put right", 2 * day, 0, 1},
+		{"a year ahead and put right", year, 0, 7},
+		{"right and put two days behind", 0, -2 * day, 1},
+		{"right and put a year behind", 0, -year, 7},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			w, _ := beside(t, func(cfg *Config) { cfg.Schedule, cfg.Keep = hourly, c.keep })
+			made := func() int { return count(w.store.Operations(), "CompleteMultipartUpload") }
+			w.clock.put(c.before)
+			w.start()
+			w.await("the first save is done", func(p etcdpage.Saves) bool { return p.Newest != nil })
+			for i := range c.keep + 3 {
+				w.clock.pass(61 * time.Minute)
+				w.await("a scheduled save is done", func(p etcdpage.Saves) bool { return made() == i+2 && p.Saving == nil })
+			}
+			before := made()
+			w.clock.put(c.after)
+			time.Sleep(500 * time.Millisecond)
+			if n := made() - before; n != 1 {
+				t.Errorf("%d saves of one revision were made in 25 passes, want one, and the store has %q", n, w.objects())
+			}
+			object := w.asked("roll?as=scheduled").Asked["roll"].Done.Object
+			time.Sleep(200 * time.Millisecond)
+			page, err := w.get()
+			if err != nil || page.Newest == nil || page.Newest.Object != object || !slices.Contains(w.objects(), object) {
+				t.Errorf("the newest save is %+v, %v, and the store has %q, want %s that was asked for", page.Newest, err, w.objects(), object)
+			}
+		})
+	}
+}
+
 func TestBeforeEtcdsSnapshotNamesAStorageVersionNothingIsSaved(t *testing.T) {
 	w, etcd := beside(t, nil)
 	etcd.version = ""
