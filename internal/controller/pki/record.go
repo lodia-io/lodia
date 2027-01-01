@@ -168,12 +168,13 @@ func (rec record) begin(w wish, told set, issue func(there set) (*certs.Certific
 
 // stays says whether a stored certificate of an old CA goes on, since the new one may not sign yet.
 // Somebody may trust a single one of those before it, so its links have to lead to each.
+// One that is too young for this operator's clock, which may be behind, is good by the others'.
 func (rec record) stays(stored *certs.Certificate, told set, taken bool, now time.Time) bool {
 	refuses := func(root *x509.Certificate) bool {
 		return !authority{own: rec.own, replaced: set{root}}.signs(told, taken, now)
 	}
 	return slices.ContainsFunc(rec.replaced, refuses) && slices.ContainsFunc(rec.replaced, func(root *x509.Certificate) bool {
-		return certs.Verify(stored.Cert, root, now, stored.Links...) == nil
+		return certs.Verify(stored.Cert, root, later(now, later(root.NotBefore, stored.Cert.NotBefore)), stored.Links...) == nil
 	})
 }
 
