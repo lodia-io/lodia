@@ -148,9 +148,7 @@ func TestASmallFleetComesToRest(t *testing.T) {
 			break
 		}
 	}
-	if len(passes) > 0 {
-		t.Errorf("%d tenants at rest still have passes: %s; have the stand-ins answer what the reconciler waits for, or name it in periodic if it comes back by design", size, counts(passes, 0))
-	}
+	f.wantNone(passes)
 	f.write()
 }
 
@@ -427,9 +425,17 @@ func (f *fleet) rest() {
 	if most := uint64(liveHeap + f.size*liveHeapPerTenant); last.HeapLive > most {
 		f.t.Errorf("at rest the operator holds %s of live heap, want at most %s: %s, and %s a tenant", mib(last.HeapLive), mib(most), mib(liveHeap), mib(liveHeapPerTenant))
 	}
+	f.wantNone(only(d.reconciles))
 	f.report("at rest: passes %s; errors %s; the status writes that conflicted: %s", counts(d.reconciles, restWindow), counts(d.errors, 0), counts(d.conflicts, 0))
 	f.report("at rest: health passes a tenant every %s; health-nodes every %s", quantiles(intervals[kindProbe+"/"+classHonest]), quantiles(intervals[kindNodeLeases+"/"+classHonest]))
 	f.report("at rest: memory at the end %s; peak %s; %s a tenant by RSS, %s by heap in use", last, peak, kib(last.RSS, f.size), kib(last.HeapInuse, f.size))
+}
+
+func (f *fleet) wantNone(passes map[string]float64) {
+	f.t.Helper()
+	if len(passes) > 0 {
+		f.t.Errorf("%d tenants at rest still have passes: %s; have the stand-ins answer what the reconciler waits for, or name it in periodic if it comes back by design", f.size, counts(passes, 0))
+	}
 }
 
 func (f *fleet) healthWithin(step string, intervals []time.Duration) {
