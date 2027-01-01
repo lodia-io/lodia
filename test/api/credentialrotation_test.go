@@ -65,6 +65,10 @@ func ifLost(credential func(*testing.T, *unstructured.Unstructured), value strin
 
 func unchanged(*testing.T, *unstructured.Unstructured) {}
 
+func signerAtOnce(t *testing.T, o *unstructured.Unstructured) {
+	set(t, o, int64(0), "spec", "gracePeriodSeconds")
+}
+
 func withoutGrace(credential string) func(*testing.T, *unstructured.Unstructured) {
 	return func(t *testing.T, o *unstructured.Unstructured) {
 		clusterCA(t, o)
@@ -89,6 +93,7 @@ func TestCredentialRotationValidation(t *testing.T) {
 	const (
 		nothingWaits     = "gracePeriodSeconds is set only with ClusterCA, KubeletSigner, KubeconfigRequestCA, ServiceAccountKey or EncryptionKey"
 		graceWithReplace = "gracePeriodSeconds is set with ClusterCA only beside ifLost Replace"
+		replaceWithZero  = "ifLost Replace is set with KubeletSigner only beside gracePeriodSeconds 0"
 		notLost          = "ifLost is set only with ClusterCA, KubeletSigner, ClientCA, EtcdCA, FrontProxyCA or ServiceAccountKey"
 	)
 	clusterCAWithGrace := func(t *testing.T, o *unstructured.Unstructured) {
@@ -131,7 +136,10 @@ func TestCredentialRotationValidation(t *testing.T) {
 		{"the client CA with ifLost Replace", ifLost(withoutGrace("ClientCA"), "Replace"), ""},
 		{"etcd's CA with ifLost Replace", ifLost(withoutGrace("EtcdCA"), "Replace"), ""},
 		{"the front-proxy CA with ifLost Replace", ifLost(withoutGrace("FrontProxyCA"), "Replace"), ""},
-		{"the kubelet signer with ifLost Replace", ifLost(unchanged, "Replace"), ""},
+		{"the kubelet signer with ifLost Replace and a grace", ifLost(unchanged, "Replace"), replaceWithZero},
+		{"the kubelet signer with ifLost Replace and no gracePeriodSeconds", ifLost(noGrace, "Replace"), replaceWithZero},
+		{"the kubelet signer with ifLost Replace and a grace of 0", ifLost(signerAtOnce, "Replace"), ""},
+		{"the kubelet signer with ifLost Wait and a grace", ifLost(unchanged, "Wait"), ""},
 		{"the ServiceAccount key with ifLost Replace", ifLost(withGrace("ServiceAccountKey"), "Replace"), ""},
 		{"the request CA with ifLost Replace", ifLost(requestCA(3600), "Replace"), notLost},
 		{"the request CA with ifLost Wait", ifLost(requestCA(3600), "Wait"), notLost},
@@ -266,13 +274,13 @@ func TestCredentialRotationTransitions(t *testing.T) {
 			ifLost(clusterCA, "Replace")(t, o)
 			graceAt(2591999)(t, o)
 		}, noGrace, lowered},
-		{"ifLost set to Replace after it was left out", nil, ifLost(unchanged, "Replace"), ""},
+		{"ifLost set to Replace after it was left out", signerAtOnce, ifLost(unchanged, "Replace"), ""},
 		{"ifLost set to Wait after it was left out", nil, ifLost(unchanged, "Wait"), ""},
-		{"ifLost changed from Wait to Replace", ifLost(unchanged, "Wait"), ifLost(unchanged, "Replace"), ""},
+		{"ifLost changed from Wait to Replace", ifLost(signerAtOnce, "Wait"), ifLost(unchanged, "Replace"), ""},
 		{"ifLost unset from Wait", ifLost(unchanged, "Wait"), ifLost(unchanged, ""), ""},
-		{"ifLost changed from Replace to Wait", ifLost(unchanged, "Replace"), ifLost(unchanged, "Wait"), stays},
-		{"ifLost unset from Replace", ifLost(unchanged, "Replace"), ifLost(unchanged, ""), stays},
-		{"ifLost kept at Replace beside a lowered grace", ifLost(unchanged, "Replace"), graceAt(3600), ""},
+		{"ifLost changed from Replace to Wait", ifLost(signerAtOnce, "Replace"), ifLost(unchanged, "Wait"), stays},
+		{"ifLost unset from Replace", ifLost(signerAtOnce, "Replace"), ifLost(unchanged, ""), stays},
+		{"ifLost kept at Replace beside a lowered grace", ifLost(withGrace("ServiceAccountKey"), "Replace"), graceAt(60), ""},
 		{"ifLost set to Replace with the ServiceAccount key", withGrace("ServiceAccountKey"), ifLost(withGrace("ServiceAccountKey"), "Replace"), ""},
 		{"ifLost set to Replace with the request CA", requestCA(3600), ifLost(requestCA(3600), "Replace"), "ifLost is set only with ClusterCA, KubeletSigner, ClientCA, EtcdCA, FrontProxyCA or ServiceAccountKey"},
 		{"the grace kept at 0", graceAt(0), graceAt(0), ""},

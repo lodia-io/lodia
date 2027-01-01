@@ -146,7 +146,7 @@ func (r *Part) signerTaken(t *tenant, s signer) time.Time {
 // kubeletSigner writes the signer before the bundle that trusts it.
 func (r *Part) kubeletSigner(ctx context.Context, t *tenant) error {
 	q := t.queues[lodiav1alpha1.RotationCredentialKubeletSigner]
-	if t.bare() && (q.wish == nil || !q.wish.replace || *q.wish.grace > 0) {
+	if t.bare() && (q.wish == nil || !q.wish.replace) {
 		// The pods still use a signer that no Secret names (docs/decisions/lost-keys-are-put-back.md).
 		t.lost[lodiav1alpha1.RotationCredentialKubeletSigner] = "Secrets " + t.secret(lodiav1alpha1.KubeletSignerSecret) + " and " + t.secret(lodiav1alpha1.ClientCASecret) + " are lost or cannot be read: put the newest copy of the first back, or without one the second, or have a CredentialRotation of KubeletSigner with ifLost Replace and gracePeriodSeconds 0, which cuts every node off at once, see " + lostKeys
 		return nil

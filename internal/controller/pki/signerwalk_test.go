@@ -206,7 +206,7 @@ func (w *signerWalker) write(s signerWalk) []signerStep {
 	if s.First && s.Secret.Own == 0 {
 		asked = &wish{replace: true}
 	}
-	if s.bare() && (asked == nil || !asked.replace || *asked.grace > 0) {
+	if s.bare() && (asked == nil || !asked.replace) {
 		return nil
 	}
 	held.lower(lowest)
@@ -354,10 +354,10 @@ func (w *signerWalker) events(s signerWalk, kinds string) []signerStep {
 			add(o.kind, o.what, func(t *signerWalk) { t.Waiting.There, t.Waiting.Grace = true, o.grace })
 		}
 	}
-	if s.Waiting.There && !s.Waiting.Word {
+	if s.Waiting.There && s.Waiting.Grace == zeroSeconds && !s.Waiting.Word {
 		add("w", "THE ONE THAT WAITS SAYS REPLACE", func(t *signerWalk) { t.Waiting.Word = true })
 	}
-	if s.Driver.There && !s.Driver.Word && !s.open() {
+	if s.Driver.There && s.Driver.Grace == zeroSeconds && !s.Driver.Word && !s.open() {
 		add("w", "THE ONE THAT WAITS AGAIN SAYS REPLACE", func(t *signerWalk) { t.Driver.Word = true })
 	}
 	if s.open() && s.Driver.Grace == leftOut {
