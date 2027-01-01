@@ -40,7 +40,7 @@ Decided 2026-12-28.
   A queue, as KubeBlocks has ([type.go](https://github.com/apecloud/kubeblocks/blob/v1.0.2/apis/operations/v1alpha1/type.go#L128-L131)), starts a rotation up to a month later, and the object says when.
 - **Taking over the rotation under way:** its CA can be older than the leak.
 - **A mark on each object that Lodia has acted on**, so that a restored one rotates nothing again.
-  A restore through the API loses more than that, and after one from a snapshot [a person deletes](../operate/ca-keys.md#the-management-cluster-itself) what has been done since.
+  A restore through the API loses more than that, and after one from a snapshot [the newest keys](../operate/ca-keys.md#the-management-cluster-itself), put back, name the objects that they served.
 - **Beginning the next rotation while the API servers restart:** its Secret would name the objects of both, and one of the first could end the grace of the second.
 
 ## Consequences
