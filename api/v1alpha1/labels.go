@@ -56,6 +56,10 @@ const (
 	// EtcdStartAnnotation, written by the members' controller on a pod of a tenant's etcd, holds the permission for that member to begin without data, as a JSON object that the pod reads from a file.
 	EtcdStartAnnotation = "lodia.io/etcd-start"
 
+	// EtcdDataAnnotation "true", written by the members' controller on the claim of a tenant's etcd once its member has answered, says that the volume has held data.
+	// No member votes without it, and it goes with the claim.
+	EtcdDataAnnotation = "lodia.io/etcd-data"
+
 	// EtcdReconcileRequestedAnnotation, written by the builder on an Etcd together with etcd-druid's druid.gardener.cloud/operation: reconcile, records the request as "<generation>/<operator revision>/<run ID>", the run ID being that of etcd-druid's status.lastOperation when the request landed, empty when it had written none; the request is served once etcd-druid's annotation is gone and a reconcile succeeded under another run ID.
 	EtcdReconcileRequestedAnnotation = "lodia.io/etcd-reconcile-requested"
 

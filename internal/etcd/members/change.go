@@ -1,0 +1,244 @@
+// Copyright 2026 The Lodia Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+package members
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"maps"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/consistency"
+	"go.lodia.io/lodia/internal/etcd"
+	"go.lodia.io/lodia/internal/etcdpage"
+)
+
+const callTime = 7 * time.Second
+
+// change makes the first step that nobody refuses, and says whether there was one.
+// Where there was none it writes down what the members say.
+func (r *Reconciler) change(ctx context.Context, read *reading, m memory, now time.Time) (bool, error) {
+	waits := ""
+	for _, s := range choose(read, m, now) {
+		if s.do == wait {
+			waits = cmp.Or(waits, s.waits)
+			continue
+		}
+		refused, err := r.make(ctx, read, s, m, now)
+		if err != nil || refused == nil {
+			return true, err
+		}
+		logf.FromContext(ctx).V(1).Info("a change of the etcd cluster is refused", "pod", read.podName(s.of), "error", refused.Error())
+		waits = cmp.Or(waits, s.waits)
+	}
+	return false, r.record(ctx, read, read.records, read.replicas(), waits, m, now)
+}
+
+// make changes one thing at most.
+// What it finds changed since the pass has read it, it leaves to the next pass.
+func (r *Reconciler) make(ctx context.Context, read *reading, s step, m memory, now time.Time) (refused, err error) {
+	log := logf.FromContext(ctx).WithValues("pod", read.podName(s.of))
+	of := &read.members[s.of]
+	switch s.do {
+	case wait:
+	case writeRecords:
+		log.Info("the record of the etcd cluster changes", "formed", s.records.Formed, "seeding", s.records.Seeding, "replicas", s.replicas)
+		return nil, r.keep(ctx, read, s.records, s.replicas, m, now)
+	case join:
+		return r.join(ctx, read, s.joining, m, now)
+	case writeWord:
+		if s.word.Go {
+			if stands, err := r.stillStarts(ctx, read); err != nil || !stands {
+				return nil, err
+			}
+		}
+		log.Info("the etcd member gets a word", "word", s.word)
+		text, err := etcdpage.WriteWord(s.word)
+		if err != nil {
+			return nil, fmt.Errorf("write the word for Pod %s: %w", of.pod.Name, err)
+		}
+		return nil, r.annotate(ctx, of.pod, lodiav1alpha1.EtcdStartAnnotation, string(text))
+	case takeWordOff:
+		log.Info("the word goes off the etcd member", "word", of.word.ID)
+		return nil, r.annotate(ctx, of.pod, lodiav1alpha1.EtcdStartAnnotation, "")
+	case markClaim:
+		log.Info("the etcd member's claim is marked as one that has held data", "claim", of.claim.Name)
+		return nil, r.annotate(ctx, of.claim, lodiav1alpha1.EtcdDataAnnotation, holdsData)
+	case deleteClaim:
+		live, err := r.readLive(ctx, read, s.of)
+		if err != nil || live == nil || live.set.ResourceVersion != read.set.ResourceVersion || !live.reclaims(s.of, now) {
+			return nil, err
+		}
+		claim := live.members[s.of].claim
+		log.Info("the etcd member's claim is deleted", "claim", claim.Name, "uid", claim.UID)
+		return nil, gone(r.Delete(ctx, claim, client.Preconditions{UID: &claim.UID, ResourceVersion: &claim.ResourceVersion}))
+	case deletePod:
+		live, err := r.readLive(ctx, read, s.of)
+		if err != nil || live == nil || live.set.ResourceVersion != read.set.ResourceVersion || !live.outlived(s.of) {
+			return nil, err
+		}
+		log.Info("the etcd member's pod is deleted after its claim", "uid", of.pod.UID)
+		return nil, gone(r.Delete(ctx, of.pod, client.Preconditions{UID: &of.pod.UID}))
+	case replacePod, evictPod:
+		live, err := r.readLive(ctx, read, s.of)
+		if err != nil || live == nil || !live.replaceable(s.of) {
+			return nil, err
+		}
+		if s.do == evictPod {
+			return r.evict(ctx, of.pod)
+		}
+		log.Info("the etcd member's pod of an older template is deleted", "uid", of.pod.UID)
+		return nil, gone(r.Delete(ctx, of.pod, client.Preconditions{UID: &of.pod.UID}))
+	case addLearner:
+		// By a copy that is behind, the member that another operator has added there could be gone again and its etcd still run.
+		live := &appsv1.StatefulSet{}
+		if stands, err := r.stands(ctx, read.set, live); err != nil || !stands || live.ResourceVersion != read.set.ResourceVersion {
+			return nil, err
+		}
+		return r.tell(ctx, read, s, now)
+	case promote:
+		// The mark that the cache has can be of a claim that is gone.
+		live, err := r.readLive(ctx, read, s.of)
+		if err != nil || live == nil || !live.heldData(s.of) || live.claimEnds(s.of) {
+			return nil, err
+		}
+		return r.tell(ctx, read, s, now)
+	case remove, moveLeader, disarm:
+		return r.tell(ctx, read, s, now)
+	}
+	return nil, nil
+}
+
+// readLive is the reading with the StatefulSet and the member's claim as the API server has them now, and nil where one is gone or another.
+// The cache may not know yet that the claim is marked for deletion, and then the data goes with the pod.
+func (r *Reconciler) readLive(ctx context.Context, read *reading, i int) (*reading, error) {
+	live, claim := *read, &corev1.PersistentVolumeClaim{}
+	live.set = &appsv1.StatefulSet{}
+	for _, each := range []struct{ cached, live client.Object }{{read.set, live.set}, {read.members[i].claim, claim}} {
+		if stands, err := r.stands(ctx, each.cached, each.live); err != nil || !stands {
+			return nil, err
+		}
+	}
+	live.members[i].claim = claim
+	return &live, nil
+}
+
+// stillStarts asks the API server, since by an older copy of the start the pod would begin the cluster of a word that is no longer the newest.
+func (r *Reconciler) stillStarts(ctx context.Context, read *reading) (bool, error) {
+	live := &appsv1.StatefulSet{}
+	if stands, err := r.stands(ctx, read.set, live); err != nil || !stands {
+		return false, err
+	}
+	return live.Annotations[lodiav1alpha1.EtcdSeedingAnnotation] == read.set.Annotations[lodiav1alpha1.EtcdSeedingAnnotation], nil
+}
+
+// stands reads live the object that the cache has, and says whether it is the same one.
+func (r *Reconciler) stands(ctx context.Context, cached, live client.Object) (bool, error) {
+	if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(cached), live); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return live.GetUID() == cached.GetUID(), nil
+}
+
+// join puts the members on record up to the first whose ordinal has no pod yet and a claim already: that one is a removed member's.
+func (r *Reconciler) join(ctx context.Context, read *reading, joining []int, m memory, now time.Time) (refused, err error) {
+	fits := 0
+	for _, i := range joining {
+		if i >= read.replicas() {
+			claim := &corev1.PersistentVolumeClaim{}
+			err := r.Reader.Get(ctx, client.ObjectKey{Namespace: read.cp.Namespace, Name: read.claimName(i)}, claim)
+			if err == nil {
+				refused = fmt.Errorf("PersistentVolumeClaim %s is still there", claim.Name)
+				break
+			}
+			if !apierrors.IsNotFound(err) {
+				return nil, err
+			}
+		}
+		fits++
+	}
+	if fits == 0 {
+		return refused, nil
+	}
+	records, replicas := read.recordsWith(joining[:fits])
+	logf.FromContext(ctx).Info("etcd members are to join", "joins", records.Formed.Joins, "replicas", replicas)
+	return nil, r.keep(ctx, read, records, replicas, m, now)
+}
+
+// keep writes the records with what is waited for beside them.
+func (r *Reconciler) keep(ctx context.Context, read *reading, records etcd.Records, replicas int, m memory, now time.Time) error {
+	next, waits := *read, ""
+	next.records, next.set = records, read.set.DeepCopy()
+	next.set.Spec.Replicas = new(int32(replicas))
+	for _, s := range choose(&next, m, now) {
+		if s.do == wait {
+			waits = cmp.Or(waits, s.waits)
+		}
+	}
+	return r.record(ctx, read, records, replicas, waits, m, now)
+}
+
+// record writes the records, the replicas and what the members say in one patch, which names the version that was read.
+func (r *Reconciler) record(ctx context.Context, read *reading, records etcd.Records, replicas int, waits string, m memory, now time.Time) error {
+	records.Says = say(read, m, now, records, waits)
+	written := read.set.DeepCopy()
+	if err := records.Write(written); err != nil {
+		return err
+	}
+	if replicas != read.replicas() {
+		written.Spec.Replicas = new(int32(replicas))
+	}
+	if maps.Equal(read.set.Annotations, written.Annotations) && ptr.Equal(read.set.Spec.Replicas, written.Spec.Replicas) {
+		return nil
+	}
+	return gone(r.Patch(ctx, written, client.MergeFromWithOptions(read.set, client.MergeFromWithOptimisticLock{}), client.FieldOwner(FieldManager)))
+}
+
+// annotate names the object's UID and version in its patch, and takes the key off where the value is empty.
+func (r *Reconciler) annotate(ctx context.Context, obj client.Object, key, value string) error {
+	before, written := obj.DeepCopyObject().(client.Object), obj.DeepCopyObject().(client.Object)
+	before.SetUID("")
+	annotations := map[string]string{}
+	maps.Copy(annotations, obj.GetAnnotations())
+	if value == "" {
+		delete(annotations, key)
+	} else {
+		annotations[key] = value
+	}
+	written.SetAnnotations(annotations)
+	return gone(r.Patch(ctx, written, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(FieldManager)))
+}
+
+// evict is one request: the client would repeat one that a budget's stale status refuses ten times, each 10 s apart
+// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/registry/core/pod/storage/eviction.go,
+// k8s.io/client-go@v0.37.4 rest/with_retry.go).
+func (r *Reconciler) evict(ctx context.Context, pod *corev1.Pod) (refused, err error) {
+	call, cancel := context.WithTimeout(ctx, callTime)
+	defer cancel()
+	logf.FromContext(ctx).Info("the etcd member's pod of an older template is evicted", "pod", pod.Name, "uid", pod.UID)
+	err = r.SubResource("eviction").Create(call, pod, &policyv1.Eviction{
+		ObjectMeta:    metav1.ObjectMeta{Namespace: pod.Namespace, Name: pod.Name},
+		DeleteOptions: &metav1.DeleteOptions{Preconditions: metav1.NewUIDPreconditions(string(pod.UID))},
+	})
+	if apierrors.IsTooManyRequests(err) || err != nil && call.Err() != nil && ctx.Err() == nil {
+		return err, nil
+	}
+	return nil, gone(err)
+}
+
+// gone takes an object that is not there any more, or has changed since, for what the next pass finds.
+func gone(err error) error {
+	return consistency.Locked(client.IgnoreNotFound(err))
+}

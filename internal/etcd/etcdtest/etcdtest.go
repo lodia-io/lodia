@@ -3,6 +3,7 @@
 
 // Package etcdtest stands in for the StatefulSet controller and the kubelet of a tenant's etcd, for test files alone.
 // It runs lodia-etcd and etcd's release binary by the command of the pod, on directories that stand for the pod's volumes.
+// The members reach each other through a proxy of its own, which knows their pods by name.
 package etcdtest
 
 import (
@@ -14,7 +15,6 @@ import (
 	"hash/fnv"
 	"io"
 	"maps"
-	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -36,6 +36,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
@@ -56,7 +57,7 @@ func Build(dir string) error {
 	return nil
 }
 
-// Certificates are the Secrets of one generation for an etcd of one member, as the pods mount them and a client reads them.
+// Certificates are the Secrets of one generation for an etcd, as the pods mount them and a client reads them.
 func Certificates(cp *lodiav1alpha1.ControlPlane, generation int) ([]client.Object, error) {
 	now := time.Now()
 	ca, err := certs.NewCA("etcd-ca", now, 24*time.Hour)
@@ -76,11 +77,15 @@ func Certificates(cp *lodiav1alpha1.ControlPlane, generation int) ([]client.Obje
 			Data: data,
 		}
 	}
+	var hosts []string
+	for i := range etcd.MostMembers {
+		hosts = append(hosts, contract.EtcdMemberHost(cp.Namespace, cp.Name, contract.EtcdPodName(cp.Name, i)))
+	}
 	secrets := []client.Object{secret(contract.EtcdCARole, map[string][]byte{lodiav1alpha1.CACertKey: bundle})}
 	for _, role := range []contract.EtcdCertificateRole{contract.EtcdServerRole, contract.EtcdPeerRole, contract.EtcdClientRole} {
 		leaf, err := ca.Issue(certs.Profile{
 			CommonName:  string(role),
-			DNSNames:    []string{contract.EtcdMemberHost(cp.Namespace, cp.Name, contract.EtcdPodName(cp.Name, 0))},
+			DNSNames:    hosts,
 			IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
 			Usages:      []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 		}, now, time.Hour)
@@ -109,10 +114,17 @@ type StandIn struct {
 	helper string
 	etcd   string
 	dir    string
+	// proxy is the address of the one that etcd reaches its peers through.
+	proxy string
 
 	mu   sync.Mutex
 	pods map[types.UID]*pod
 	next byte
+	// ports are of this machine, by the pod's name and the pod's own, and stay as one pod follows another.
+	ports map[[2]string]string
+	// tunnels are the connections between two pods, each by its name there, and cut those that the proxy refuses.
+	tunnels map[net.Conn][2]string
+	cut     map[[2]string]bool
 }
 
 // pod is what the kubelet knows of one.
@@ -134,15 +146,24 @@ type process struct {
 	cmd     *exec.Cmd
 	started time.Time
 	done    chan struct{}
-	// ports are of this machine, by the pod's.
-	ports map[string]string
 }
 
 // New needs the directory that Build has built into.
 func New(t testing.TB, c client.Client, helper string) *StandIn {
 	t.Helper()
-	s := &StandIn{t: t, c: c, helper: helper, etcd: testetcd.EngineBinary(t), dir: t.TempDir(), pods: map[types.UID]*pod{}}
+	s := &StandIn{
+		t: t, c: c, helper: helper, etcd: testetcd.EngineBinary(t), dir: t.TempDir(),
+		pods: map[types.UID]*pod{}, ports: map[[2]string]string{}, cut: map[[2]string]bool{}, tunnels: map[net.Conn][2]string{},
+	}
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.proxy = listener.Addr().String()
+	server := &http.Server{Handler: http.HandlerFunc(s.tunnel), ReadHeaderTimeout: time.Minute}
+	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() {
+		_ = server.Close()
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		for _, p := range s.pods {
@@ -162,11 +183,15 @@ func (s *StandIn) Dial(ctx context.Context, network, address string) (net.Conn, 
 	if err != nil {
 		return nil, err
 	}
+	return s.dial(ctx, network, port, func(p *pod) bool { return p.ip == host })
+}
+
+func (s *StandIn) dial(ctx context.Context, network, port string, to func(*pod) bool) (net.Conn, error) {
 	s.mu.Lock()
 	local := ""
 	for _, p := range s.pods {
-		if p.ip == host && p.runs != nil {
-			local = p.runs.ports[port]
+		if to(p) && p.runs != nil {
+			local = s.ports[[2]string{p.name, port}]
 		}
 	}
 	s.mu.Unlock()
@@ -174,6 +199,73 @@ func (s *StandIn) Dial(ctx context.Context, network, address string) (net.Conn, 
 		return nil, &net.OpError{Op: "dial", Net: network, Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
 	}
 	return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort("127.0.0.1", local))
+}
+
+// Cut keeps the etcd of one pod from reaching that of another, which still reaches it, until Mend.
+func (s *StandIn) Cut(from, to string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cut[[2]string{from, to}] = true
+	for conn, line := range s.tunnels {
+		if line == [2]string{from, to} {
+			_ = conn.Close()
+		}
+	}
+}
+
+func (s *StandIn) Mend(from, to string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.cut, [2]string{from, to})
+}
+
+// tunnel connects an etcd, which signs in by the name of its pod, to the peer whose host it names.
+func (s *StandIn) tunnel(w http.ResponseWriter, r *http.Request) {
+	r.Header.Set("Authorization", r.Header.Get("Proxy-Authorization"))
+	from, _, _ := r.BasicAuth()
+	host, port, _ := net.SplitHostPort(r.Host)
+	labels := strings.Split(host, ".")
+	line := [2]string{from, labels[0]}
+	s.mu.Lock()
+	cut := s.cut[line]
+	s.mu.Unlock()
+	if r.Method != http.MethodConnect || cut || len(labels) < 3 {
+		http.Error(w, "no way from "+from+" to "+r.Host, http.StatusBadGateway)
+		return
+	}
+	peer, err := s.dial(r.Context(), "tcp", port, func(p *pod) bool { return p.name == labels[2]+"/"+labels[0] })
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	defer func() { _ = peer.Close() }()
+	conn, early, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		return
+	}
+	defer func() { _ = conn.Close() }()
+	s.mu.Lock()
+	s.tunnels[conn] = line
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.tunnels, conn)
+	}()
+	if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
+		return
+	}
+	ended := make(chan struct{}, 2)
+	for _, way := range []struct {
+		to   net.Conn
+		from io.Reader
+	}{{peer, early}, {conn, peer}} {
+		go func() {
+			_, _ = io.Copy(way.to, way.from)
+			ended <- struct{}{}
+		}()
+	}
+	<-ended
 }
 
 // Volume is the directory that stands for the volume of a claim.
@@ -188,6 +280,15 @@ func (s *StandIn) Crash(uid types.UID) {
 	s.pods[uid].kill()
 }
 
+// Freeze holds the processes of a pod as they are, with their connections, until Crash.
+func (s *StandIn) Freeze(uid types.UID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := syscall.Kill(-s.pods[uid].runs.cmd.Process.Pid, syscall.SIGSTOP); err != nil {
+		s.t.Error(err)
+	}
+}
+
 // Pass does once what the two do for a StatefulSet and its pods, and what it finds missing waits for the next.
 func (s *StandIn) Pass(ctx context.Context, key types.NamespacedName) error {
 	set := &appsv1.StatefulSet{}
@@ -199,7 +300,7 @@ func (s *StandIn) Pass(ctx context.Context, key types.NamespacedName) error {
 		return err
 	}
 	status := appsv1.StatefulSetStatus{ObservedGeneration: set.Generation, CurrentRevision: revision, UpdateRevision: revision, CollisionCount: set.Status.CollisionCount}
-	for i := range int(ptr.Deref(set.Spec.Replicas, 1)) {
+	for i := range etcd.MostMembers {
 		stands, err := s.stands(ctx, set, revision, i)
 		if err != nil {
 			return err
@@ -248,11 +349,20 @@ func revisionOf(set *appsv1.StatefulSet) (string, error) {
 
 // stands is the pod of an ordinal, made with its claims where there is none, and nil while one of these is being deleted
 // (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/statefulset/stateful_pod_control.go#L381-L405).
+// A pod at or beyond the replicas is deleted, and its claims stay.
 func (s *StandIn) stands(ctx context.Context, set *appsv1.StatefulSet, revision string, ordinal int) (*corev1.Pod, error) {
 	name := set.Name + "-" + strconv.Itoa(ordinal)
+	beyond := ordinal >= int(ptr.Deref(set.Spec.Replicas, 1))
 	found := &corev1.Pod{}
-	if err := s.c.Get(ctx, client.ObjectKey{Namespace: set.Namespace, Name: name}, found); err == nil || !apierrors.IsNotFound(err) {
+	switch err := s.c.Get(ctx, client.ObjectKey{Namespace: set.Namespace, Name: name}, found); {
+	case apierrors.IsNotFound(err):
+	case err == nil && beyond && found.DeletionTimestamp.IsZero():
+		return nil, client.IgnoreNotFound(s.c.Delete(ctx, found, client.Preconditions{UID: &found.UID}))
+	default:
 		return found, err
+	}
+	if err := s.release(ctx, set, name); err != nil || beyond {
+		return nil, err
 	}
 	made := &corev1.Pod{ObjectMeta: *set.Spec.Template.ObjectMeta.DeepCopy(), Spec: *set.Spec.Template.Spec.DeepCopy()}
 	made.Name, made.Namespace = name, set.Namespace
@@ -279,6 +389,28 @@ func (s *StandIn) stands(ctx context.Context, set *appsv1.StatefulSet, revision 
 		}})
 	}
 	return made, s.c.Create(ctx, made)
+}
+
+// release lets go of the claims of a pod that is not there, where they are marked for deletion
+// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/volume/pvcprotection/pvc_protection_controller.go).
+func (s *StandIn) release(ctx context.Context, set *appsv1.StatefulSet, pod string) error {
+	for _, template := range set.Spec.VolumeClaimTemplates {
+		claim := &corev1.PersistentVolumeClaim{}
+		if err := s.c.Get(ctx, client.ObjectKey{Namespace: set.Namespace, Name: template.Name + "-" + pod}, claim); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return err
+		}
+		before := claim.DeepCopy()
+		if claim.DeletionTimestamp.IsZero() || !controllerutil.RemoveFinalizer(claim, "kubernetes.io/pvc-protection") {
+			continue
+		}
+		if err := client.IgnoreNotFound(s.c.Patch(ctx, claim, client.MergeFrom(before))); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // run is the kubelet's pass over one pod.
@@ -320,7 +452,7 @@ func (s *StandIn) run(ctx context.Context, stands *corev1.Pod) error {
 	}
 	waits := container.Image == s.NoImage
 	if p.runs == nil && !waits {
-		if err := p.start(container, stands); err != nil {
+		if err := s.start(p, container, stands); err != nil {
 			return err
 		}
 	}
@@ -394,11 +526,24 @@ func (s *StandIn) bring(p *pod, word string) error {
 	return os.Rename(next, p.wordFile)
 }
 
-var listened = regexp.MustCompile(`(=|//)(0\.0\.0\.0|127\.0\.0\.1|):(\d+)$`)
+var (
+	listened = regexp.MustCompile(`(=|//)(0\.0\.0\.0|127\.0\.0\.1|):(\d+)$`)
+	// dialed is a client's address of a member, which its own helper and those of the others go by.
+	dialed = regexp.MustCompile(`https://([a-z][^.,]*)\.[^:,]+:(` + strconv.Itoa(etcdpage.PortClients) + `)`)
+)
 
-func (p *pod) start(container corev1.Container, stands *corev1.Pod) error {
-	ports := map[string]string{}
-	var env, vars []string
+// port is where this machine serves the port of a pod.
+func (s *StandIn) port(pod, port string) string {
+	key := [2]string{pod, port}
+	if s.ports[key] == "" {
+		s.ports[key] = testetcd.Port(s.t, "127.0.0.1")
+	}
+	return s.ports[key]
+}
+
+func (s *StandIn) start(p *pod, container corev1.Container, stands *corev1.Pod) error {
+	env := []string{"HTTPS_PROXY=http://" + stands.Name + ":x@" + s.proxy}
+	var vars []string
 	for _, e := range container.Env {
 		value := e.Value
 		if e.ValueFrom != nil && e.ValueFrom.FieldRef != nil {
@@ -412,10 +557,11 @@ func (p *pod) start(container corev1.Container, stands *corev1.Pod) error {
 	for i := range line {
 		line[i] = listened.ReplaceAllStringFunc(p.here(named.Replace(line[i])), func(address string) string {
 			parts := listened.FindStringSubmatch(address)
-			if ports[parts[3]] == "" {
-				ports[parts[3]] = freePort()
-			}
-			return parts[1] + "127.0.0.1:" + ports[parts[3]]
+			return parts[1] + "127.0.0.1:" + s.port(p.name, parts[3])
+		})
+		line[i] = dialed.ReplaceAllStringFunc(line[i], func(address string) string {
+			parts := dialed.FindStringSubmatch(address)
+			return "https://127.0.0.1:" + s.port(stands.Namespace+"/"+parts[1], parts[2])
 		})
 	}
 	log, err := os.OpenFile(filepath.Join(p.dir, "log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
@@ -431,7 +577,7 @@ func (p *pod) start(container corev1.Container, stands *corev1.Pod) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	runs := &process{cmd: cmd, started: time.Now(), done: make(chan struct{}), ports: ports}
+	runs := &process{cmd: cmd, started: time.Now(), done: make(chan struct{})}
 	go func() {
 		_ = cmd.Wait()
 		close(runs.done)
@@ -458,17 +604,6 @@ func (p *pod) here(arg string) string {
 		}
 	}
 	return arg
-}
-
-func freePort() string {
-	for {
-		port := strconv.Itoa(10_000 + rand.IntN(20_000))
-		l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:"+port)
-		if err == nil {
-			_ = l.Close()
-			return port
-		}
-	}
 }
 
 func (p *pod) kill() {
@@ -508,7 +643,7 @@ func (s *StandIn) tell(ctx context.Context, stands *corev1.Pod, p *pod, containe
 	} else {
 		status.State.Running = &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(p.runs.started).Rfc3339Copy()}
 		status.Started = new(true)
-		status.Ready = ready(ctx, "http://127.0.0.1:"+p.runs.ports[strconv.Itoa(etcdpage.PortHelper)]+container.ReadinessProbe.HTTPGet.Path)
+		status.Ready = ready(ctx, "http://127.0.0.1:"+s.port(p.name, strconv.Itoa(etcdpage.PortHelper))+container.ReadinessProbe.HTTPGet.Path)
 	}
 	is := corev1.ConditionFalse
 	if status.Ready {

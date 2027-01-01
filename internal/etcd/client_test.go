@@ -20,6 +20,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -281,7 +282,7 @@ func TestNoDialOutlivesTheQuestionThatItWasMadeFor(t *testing.T) {
 	}
 }
 
-func TestAMemberAnswersForItsClusterItsVotersAndItsAlarms(t *testing.T) {
+func TestAMemberAnswersForItsClusterItsMembersAndItsAlarms(t *testing.T) {
 	t.Parallel()
 	members, files := signedIn(t)
 	member := testetcd.StartEngine(t, testetcd.Config{Name: "dev-etcd-0", TLS: files})
@@ -298,9 +299,10 @@ func TestAMemberAnswersForItsClusterItsVotersAndItsAlarms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, alarms := range [][]string{nil, {"CORRUPT", "NOSPACE"}} {
+	id := etcdpage.ID(status.Header.GetMemberId())
+	for _, alarms := range [][]etcd.Alarm{nil, {{Member: id, Type: "CORRUPT"}, {Member: 7, Type: "NOSPACE"}, {Member: id, Type: "NOSPACE"}}} {
 		for _, alarm := range alarms {
-			request := &etcdserverpb.AlarmRequest{Action: etcdserverpb.AlarmRequest_ACTIVATE, MemberID: status.Header.GetMemberId(), Alarm: etcdserverpb.AlarmType(etcdserverpb.AlarmType_value[alarm])}
+			request := &etcdserverpb.AlarmRequest{Action: etcdserverpb.AlarmRequest_ACTIVATE, MemberID: uint64(alarm.Member), Alarm: etcdserverpb.AlarmType(etcdserverpb.AlarmType_value[alarm.Type])}
 			if _, err := etcdserverpb.NewMaintenanceClient(dialed.ActiveConnection()).Alarm(ctx, request); err != nil {
 				t.Fatal(err)
 			}
@@ -309,32 +311,87 @@ func TestAMemberAnswersForItsClusterItsVotersAndItsAlarms(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		id := etcdpage.ID(status.Header.GetMemberId())
-		if answer.Cluster != etcdpage.ID(status.Header.GetClusterId()) || answer.Member != id || "v"+answer.Version != versions.EngineEtcdVersion || answer.Learner {
-			t.Errorf("it answers %+v, and etcd reports %v", answer, status.Header)
+		want := &etcd.Answer{
+			Cluster: etcdpage.ID(status.Header.GetClusterId()), Member: id, Leader: id, Version: strings.TrimPrefix(versions.EngineEtcdVersion, "v"),
+			Alarms: alarms, Members: []etcd.Listed{{ID: id, Name: "dev-etcd-0", PeerURLs: []string{member.PeerURL}}}, Revision: 1,
 		}
-		if !slices.Equal(answer.Voters, []etcd.Voter{{Name: "dev-etcd-0", ID: id}}) || answer.NotListed != nil {
-			t.Errorf("it lists %+v, %v", answer.Voters, answer.NotListed)
-		}
-		if !slices.Equal(answer.Alarms, alarms) {
-			t.Errorf("it has the alarms %q, want %q", answer.Alarms, alarms)
+		if diff := cmp.Diff(want, answer); diff != "" {
+			t.Errorf("it answers otherwise (-want +got):\n%s", diff)
 		}
 	}
 }
 
-func TestAMemberWithoutAQuorumListsItsVotersAndDoesNotServe(t *testing.T) {
+func TestAMemberWithoutAQuorumGivesOnlyWhatItHoldsByItself(t *testing.T) {
 	t.Parallel()
 	members, files := signedIn(t)
 	cluster := testetcd.StartCluster(t, 3, func(_ int, cfg *testetcd.Config) { cfg.TLS = files })
 	members.Dial = to(cluster.Members[0].ClientURL)
 	set, pod := rendered(t, inputs(1)), podAt("10.244.0.1")
-	if answer, err := members.Ask(t.Context(), "dev", set, pod); err != nil || answer.NotRead != nil {
+	if answer, err := members.Ask(t.Context(), "dev", set, pod); err != nil || answer.NotRead != nil || len(answer.Members) != 3 || answer.Leader == 0 {
 		t.Fatalf("of three members the first answers %+v, %v", answer, err)
 	}
 	cluster.Members[1].Kill()
 	cluster.Members[2].Kill()
 	answer, err := members.Ask(t.Context(), "dev", set, pod)
-	if err != nil || answer.NotRead == nil || len(answer.Voters) != 3 || answer.NotListed != nil {
+	if err != nil || answer.NotRead == nil || answer.Members != nil || answer.Revision != 0 {
 		t.Errorf("alone of three it answers %+v, %v", answer, err)
+	}
+	if revision, err := members.Held(t.Context(), "dev", set, pod); err != nil || revision != 1 {
+		t.Errorf("alone of three it holds the revision %d, %v", revision, err)
+	}
+}
+
+func TestWhomAMemberIsConnectedToAndWhomItSendsADatabaseIsReadFromItsMetrics(t *testing.T) {
+	t.Parallel()
+	members, files := signedIn(t)
+	cluster := testetcd.StartCluster(t, 2, func(_ int, cfg *testetcd.Config) { cfg.TLS = files })
+	set, pod := rendered(t, inputs(1)), podAt("10.244.0.1")
+	for name, c := range map[string]struct {
+		code             int
+		metrics, failure string
+		connected, sends []etcdpage.ID
+	}{
+		"both": {
+			code: http.StatusOK,
+			metrics: `# TYPE etcd_network_active_peers gauge
+etcd_network_active_peers{Local="1",Remote="a1"} 1
+etcd_network_active_peers{Local="1",Remote="b2"} 0
+# TYPE etcd_network_snapshot_send_inflights_total gauge
+etcd_network_snapshot_send_inflights_total{To="ffffffffffffffff"} 1
+etcd_network_snapshot_send_inflights_total{To="a1"} 0
+`,
+			connected: []etcdpage.ID{0xa1}, sends: []etcdpage.ID{0xffffffffffffffff},
+		},
+		"neither":               {code: http.StatusOK, metrics: "# TYPE process_open_fds gauge\nprocess_open_fds 7\n"},
+		"a refusal":             {code: http.StatusServiceUnavailable, failure: "HTTP status 503"},
+		"another page":          {code: http.StatusOK, metrics: "<html>\n", failure: "they are not etcd's metrics"},
+		"an ID that is not one": {code: http.StatusOK, metrics: "# TYPE etcd_network_active_peers gauge\netcd_network_active_peers{Remote=\"x\"} 1\n", failure: "read the label Remote of the metric etcd_network_active_peers"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			helper := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/metrics" {
+					t.Errorf("the metrics are asked for at %s", r.URL.Path)
+				}
+				w.WriteHeader(c.code)
+				_, _ = w.Write([]byte(c.metrics))
+			}))
+			defer helper.Close()
+			members := &etcd.Client{Secrets: members.Secrets, Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+				if strings.HasSuffix(address, ":2381") {
+					return to(helper.URL)(ctx, network, address)
+				}
+				return to(cluster.Members[0].ClientURL)(ctx, network, address)
+			}}
+			answer, err := members.Ask(t.Context(), "dev", set, pod)
+			if err != nil || answer.NotRead != nil {
+				t.Fatalf("it answers %+v, %v", answer, err)
+			}
+			if !slices.Equal(answer.Connected, c.connected) || !slices.Equal(answer.Sends, c.sends) {
+				t.Errorf("it is connected to %v and sends to %v, want %v and %v", answer.Connected, answer.Sends, c.connected, c.sends)
+			}
+			if c.failure == "" && answer.Unmeasured != nil || c.failure != "" && (answer.Unmeasured == nil || !strings.Contains(answer.Unmeasured.Error(), c.failure)) {
+				t.Errorf("the metrics fail with %v, want %q", answer.Unmeasured, c.failure)
+			}
+		})
 	}
 }

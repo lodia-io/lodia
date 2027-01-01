@@ -4,6 +4,7 @@
 package etcd
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -18,6 +19,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.uber.org/zap"
@@ -34,8 +37,9 @@ import (
 
 const (
 	callTime = 7 * time.Second
-	// longestPage is far above what a helper says.
-	longestPage = 1 << 20
+	// longestPage is far above what a helper says, and what etcd counts.
+	longestPage = 4 << 20
+	metricsPath = "/metrics"
 )
 
 // Client asks a member of a tenant's etcd, and its helper, by the address and the name of the member's pod.
@@ -49,16 +53,36 @@ type Client struct {
 // Answer is what a member says of its etcd.
 type Answer struct {
 	Cluster, Member etcdpage.ID
+	// Leader is 0 where the member knows none.
+	Leader etcdpage.ID
 	// Version is of the etcd that runs, such as 3.7.5.
 	Version string
 	Learner bool
-	// Alarms are the types of those that any member has armed, by etcd's own names, such as NOSPACE.
-	Alarms []string
-	// Voters are those that the member lists, and NotListed says why there are none.
-	Voters    []Voter
-	NotListed error
-	// NotRead says why a read through the quorum failed, and is nil for a member that serves.
-	NotRead error
+	// Alarms are those that any member has armed.
+	Alarms []Alarm
+	// NotRead says why the member gave no list of the members or no read through the quorum, and is nil for one that serves.
+	// Members and Revision are the quorum's, and empty beside it.
+	NotRead  error
+	Members  []Listed
+	Revision int64
+	// Connected are the members to which this one holds a connection, and Sends those to which it is sending a whole database.
+	// Both are of a member that serves beside others, and Unmeasured says why they are not known.
+	Connected, Sends []etcdpage.ID
+	Unmeasured       error
+}
+
+// Alarm has etcd's own name for its type, such as NOSPACE.
+type Alarm struct {
+	Member etcdpage.ID
+	Type   string
+}
+
+// Listed is a member as etcd's list has it, without a Name as long as it has never run.
+type Listed struct {
+	ID       etcdpage.ID
+	Name     string
+	PeerURLs []string
+	Learner  bool
 }
 
 // PeerURL is the address from which etcd reckons the member's ID, as the render has the member advertise it.
@@ -68,15 +92,31 @@ func PeerURL(namespace, cp, pod string) string {
 
 // Page is what the helper in pod says, and an error where another pod has the address by now.
 func (c *Client) Page(ctx context.Context, pod *corev1.Pod) (*etcdpage.Page, error) {
+	page := &etcdpage.Page{}
+	if err := c.get(ctx, pod, etcdpage.StartPath, func(body io.Reader) error {
+		if json.UnmarshalRead(body, page) != nil {
+			return errors.New("it is not a helper's page")
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if page.Pod != string(pod.UID) {
+		return nil, fmt.Errorf("the page is of the pod with the UID %q, and not of this one", page.Pod)
+	}
+	return page, nil
+}
+
+func (c *Client) get(ctx context.Context, pod *corev1.Pod, path string, read func(io.Reader) error) error {
 	address, err := addressOf(pod, etcdpage.PortHelper)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, callTime)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+etcdpage.StartPath, http.NoBody)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+path, http.NoBody)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	dial := c.Dial
 	if dial == nil {
@@ -87,23 +127,16 @@ func (c *Client) Page(ctx context.Context, pod *corev1.Pod) (*etcdpage.Page, err
 	untilTheEnd := func(_ context.Context, network, address string) (net.Conn, error) { return dial(ctx, network, address) }
 	response, err := (&http.Transport{DialContext: untilTheEnd, DisableKeepAlives: true}).RoundTrip(request)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP status %s", response.Status)
+		return fmt.Errorf("HTTP status %s", response.Status)
 	}
-	page := &etcdpage.Page{}
-	if err := json.UnmarshalRead(io.LimitReader(response.Body, longestPage), page); err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, errors.New("it is not a helper's page")
+	if err := read(io.LimitReader(response.Body, longestPage)); err != nil {
+		return cmp.Or(ctx.Err(), err)
 	}
-	if page.Pod != string(pod.UID) {
-		return nil, fmt.Errorf("the page is of the pod with the UID %q, and not of this one", page.Pod)
-	}
-	return page, nil
+	return nil
 }
 
 // Ask changes nothing in etcd.
@@ -121,39 +154,122 @@ func (c *Client) Ask(ctx context.Context, cp string, set *appsv1.StatefulSet, po
 		return nil, err
 	}
 	answer := &Answer{
-		Cluster: etcdpage.ID(said.Header.GetClusterId()), Member: etcdpage.ID(said.Header.GetMemberId()),
+		Cluster: etcdpage.ID(said.Header.GetClusterId()), Member: etcdpage.ID(said.Header.GetMemberId()), Leader: etcdpage.ID(said.Leader),
 		Version: said.Version, Learner: said.IsLearner, Alarms: alarms(said),
 	}
-	// By its own state alone, so that a member that has lost the quorum still lists the others.
-	list, err := within(ctx, func(ctx context.Context) (*clientv3.MemberListResponse, error) {
-		return etcd.MemberList(ctx, clientv3.WithSerializable())
+	// A member that lags behind the quorum, or that was removed from it, gives none
+	// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/server.go#L1675-L1680).
+	list, err := within(ctx, func(ctx context.Context) (*clientv3.MemberListResponse, error) { return etcd.MemberList(ctx) })
+	if err != nil {
+		answer.NotRead = err
+		return answer, nil
+	}
+	read, err := within(ctx, func(ctx context.Context) (*clientv3.GetResponse, error) { return etcd.Get(ctx, noKey) })
+	if err != nil {
+		answer.NotRead = err
+		return answer, nil
+	}
+	answer.Revision = read.Header.GetRevision()
+	for _, member := range list.Members {
+		answer.Members = append(answer.Members, Listed{
+			ID: etcdpage.ID(member.GetID()), Name: member.GetName(), PeerURLs: member.GetPeerURLs(), Learner: member.GetIsLearner(),
+		})
+	}
+	if len(answer.Members) > 1 {
+		answer.Unmeasured = c.measure(ctx, pod, answer)
+	}
+	return answer, nil
+}
+
+// noKey is asked for where only the answer counts.
+const noKey = "health"
+
+// Held is the revision that a member has by itself, and a learner gives no other.
+func (c *Client) Held(ctx context.Context, cp string, set *appsv1.StatefulSet, pod *corev1.Pod) (int64, error) {
+	etcd, err := c.connect(ctx, cp, set, pod, true)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = etcd.Close() }()
+	read, err := within(ctx, func(ctx context.Context) (*clientv3.GetResponse, error) {
+		return etcd.Get(ctx, noKey, clientv3.WithSerializable())
 	})
 	if err != nil {
-		answer.NotListed = err
-	} else {
-		for _, member := range list.Members {
-			if !member.GetIsLearner() {
-				answer.Voters = append(answer.Voters, Voter{Name: member.GetName(), ID: etcdpage.ID(member.GetID())})
-			}
-		}
+		return 0, err
 	}
-	_, answer.NotRead = within(ctx, func(ctx context.Context) (*clientv3.GetResponse, error) { return etcd.Get(ctx, "health") })
-	return answer, nil
+	return read.Header.GetRevision(), nil
+}
+
+// ListAlarms has etcd write an entry into its log, as each list of the alarms does
+// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/v3_server.go#L805-L811).
+func (c *Client) ListAlarms(ctx context.Context, cp string, set *appsv1.StatefulSet, pod *corev1.Pod) error {
+	etcd, err := c.connect(ctx, cp, set, pod, true)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = etcd.Close() }()
+	_, err = within(ctx, etcd.AlarmList)
+	return err
+}
+
+// measure reads from the member's metrics whom it is connected to and whom it sends a database
+// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/api/rafthttp/metrics.go#L20-L98).
+func (c *Client) measure(ctx context.Context, pod *corev1.Pod, answer *Answer) error {
+	return c.get(ctx, pod, metricsPath, func(body io.Reader) error {
+		parser := expfmt.NewTextParser(model.UTF8Validation)
+		families, err := parser.TextToMetricFamilies(body)
+		if err != nil {
+			return errors.New("they are not etcd's metrics")
+		}
+		peers := func(metric, label string) (of []etcdpage.ID, err error) {
+			for _, m := range families[metric].GetMetric() {
+				for _, l := range m.GetLabel() {
+					if l.GetName() != label || m.GetGauge().GetValue() <= 0 {
+						continue
+					}
+					// etcd leaves out the leading zeros that an ID of the page has.
+					id, err := strconv.ParseUint(l.GetValue(), 16, 64)
+					if err != nil {
+						return nil, fmt.Errorf("read the label %s of the metric %s: %w", label, metric, err)
+					}
+					of = append(of, etcdpage.ID(id))
+				}
+			}
+			return of, nil
+		}
+		connected, err := peers("etcd_network_active_peers", "Remote")
+		if err != nil {
+			return err
+		}
+		sends, err := peers("etcd_network_snapshot_send_inflights_total", "To")
+		if err != nil {
+			return err
+		}
+		answer.Connected, answer.Sends = connected, sends
+		return nil
+	})
 }
 
 // alarms reads them from what the member knows, where a request for their list would write an entry into etcd's log
 // (https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/v3_server.go#L805-L811).
-// Each stands there among the errors, as memberID:<ID> alarm:<type>
-// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/api/v3rpc/maintenance.go#L292-L294).
-func alarms(said *clientv3.StatusResponse) []string {
-	var armed []string
-	for of, name := range etcdserverpb.AlarmType_name {
-		if etcdserverpb.AlarmType(of) != etcdserverpb.AlarmType_NONE &&
-			slices.ContainsFunc(said.Errors, func(e string) bool { return strings.HasSuffix(e, "alarm:"+name) }) {
-			armed = append(armed, name)
+// Each stands there among the errors, as memberID:<ID> alarm:<type> with the ID in decimal digits, and with one space or two between them
+// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/api/v3rpc/maintenance.go#L292-L294,
+// google.golang.org/protobuf@v1.36.12 internal/encoding/text/encode.go).
+func alarms(said *clientv3.StatusResponse) []Alarm {
+	var armed []Alarm
+	for _, e := range said.Errors {
+		fields := strings.Fields(e)
+		if len(fields) != 2 {
+			continue
+		}
+		of, member := strings.CutPrefix(fields[0], "memberID:")
+		kind, alarm := strings.CutPrefix(fields[1], "alarm:")
+		_, known := etcdserverpb.AlarmType_value[kind]
+		if id, err := strconv.ParseUint(of, 10, 64); member && alarm && known && err == nil {
+			armed = append(armed, Alarm{Member: etcdpage.ID(id), Type: kind})
 		}
 	}
-	slices.Sort(armed)
+	slices.SortFunc(armed, func(a, b Alarm) int { return cmp.Or(cmp.Compare(a.Type, b.Type), cmp.Compare(a.Member, b.Member)) })
 	return armed
 }
 

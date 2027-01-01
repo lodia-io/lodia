@@ -4,11 +4,13 @@
 package members
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	"google.golang.org/grpc/status"
@@ -22,23 +24,35 @@ import (
 )
 
 // say is what a StatefulSet with these records is to have on record of its members.
-func say(r *reading, records etcd.Records) *etcd.Says {
-	member := etcd.MemberSays{Name: r.podName()}
-	if r.pod != nil {
-		member.Pod, member.Revision = r.pod.UID, r.pod.Labels[appsv1.ControllerRevisionHashLabelKey]
+func say(r *reading, m memory, now time.Time, records etcd.Records, waits string) *etcd.Says {
+	said := &etcd.Says{Waits: cmp.Or(apart(r, m, now), waits)}
+	if r.quorum != nil {
+		said.Cluster = &r.quorum.cluster
 	}
-	if r.page != nil {
-		member.State = r.page.State
+	for i, read := range r.members {
+		if !r.isWanted(i) && read.pod == nil && r.listed(i) == nil && !r.onRecord(i) {
+			continue
+		}
+		member := etcd.MemberSays{Name: r.podName(i)}
+		if read.pod != nil {
+			member.Pod, member.Revision = read.pod.UID, read.pod.Labels[appsv1.ControllerRevisionHashLabelKey]
+		}
+		if read.page != nil {
+			member.State = read.page.State
+		}
+		if answer := read.answer; answer != nil {
+			member.ID, member.Votes, member.Serves = &answer.Member, !answer.Learner && !r.removed(i), answer.NotRead == nil
+			for _, alarm := range answer.Alarms {
+				said.Alarms = append(said.Alarms, alarm.Type)
+			}
+		}
+		if !member.Serves {
+			member.Says = r.unserved(i, m, now)
+		}
+		said.Members = append(said.Members, member)
 	}
-	said := &etcd.Says{Cluster: r.cluster(), Waits: waits(r, records)}
-	if r.answer != nil {
-		member.ID, member.Votes, member.Serves = &r.answer.Member, !r.answer.Learner, r.answer.NotRead == nil
-		said.Alarms = r.answer.Alarms
-	}
-	if !member.Serves {
-		member.Says = unserved(r)
-	}
-	said.Members = []etcd.MemberSays{member}
+	slices.Sort(said.Alarms)
+	said.Alarms = slices.Compact(said.Alarms)
 	if records.Says != nil {
 		said.Started = records.Says.Started
 	}
@@ -46,27 +60,35 @@ func say(r *reading, records etcd.Records) *etcd.Says {
 }
 
 // unserved says why the member does not serve, to follow its name.
-func unserved(r *reading) string {
+func (r *reading) unserved(i int, m memory, now time.Time) string {
+	read := r.members[i]
 	switch {
-	case r.pod == nil:
+	case read.pod == nil:
 		return ""
-	case r.answer != nil:
-		return "its etcd reads nothing through the quorum: " + why(r.answer.NotRead)
-	case r.says(etcdpage.StateRuns):
-		return "its etcd does not answer: " + why(r.unasked)
-	case r.page != nil && r.page.Failed != "":
-		return apistatus.Line(r.page.Failed)
-	case r.page != nil && r.page.Waits != "":
-		return "it waits for " + apistatus.Line(r.page.Waits)
-	case r.page != nil:
+	case r.removed(i):
+		return fmt.Sprintf("its etcd runs the member %s, which the cluster has removed, and it ends by itself", read.answer.Member)
+	case read.answer != nil && read.answer.Learner:
+		return "its etcd is a learner, which votes once it holds all"
+	// @todo: a person deletes the pod until etcd-io/etcd#22524 is mended in the etcd that runs, or Lodia does (todo.md).
+	case read.answer != nil && lasts(m.members[i].alone, alone, now):
+		return "its etcd reads nothing through the quorum that the others have: delete the pod"
+	case read.answer != nil:
+		return "its etcd reads nothing through the quorum: " + why(read.answer.NotRead)
+	case r.says(i, etcdpage.StateRuns):
+		return "its etcd does not answer: " + why(read.unasked)
+	case read.page != nil && read.page.Failed != "":
+		return apistatus.Line(read.page.Failed)
+	case read.page != nil && read.page.Waits != "":
+		return "it waits for " + apistatus.Line(read.page.Waits)
+	case read.page != nil:
 		return ""
 	}
-	unpaged := "its page does not answer: " + why(r.unpaged)
-	i := slices.IndexFunc(r.pod.Status.ContainerStatuses, func(c corev1.ContainerStatus) bool { return c.Name == etcd.ContainerName })
-	if i < 0 {
+	unpaged := "its page does not answer: " + why(read.unpaged)
+	at := slices.IndexFunc(read.pod.Status.ContainerStatuses, func(c corev1.ContainerStatus) bool { return c.Name == etcd.ContainerName })
+	if at < 0 {
 		return unpaged
 	}
-	switch state, last := r.pod.Status.ContainerStatuses[i].State, r.pod.Status.ContainerStatuses[i].LastTerminationState.Terminated; {
+	switch state, last := read.pod.Status.ContainerStatuses[at].State, read.pod.Status.ContainerStatuses[at].LastTerminationState.Terminated; {
 	case state.Terminated != nil:
 		return lastWords(state.Terminated)
 	case last == nil:
@@ -105,66 +127,192 @@ func why(err error) string {
 	return apistatus.Why(err)
 }
 
-// waits says what keeps the tenant from a member that serves the cluster on record, and is empty where nothing does, also under a pod of an older template.
-func waits(r *reading, records etcd.Records) string {
-	pod, claim, set := "Pod "+r.podName(), "PersistentVolumeClaim "+r.claimName(), "StatefulSet "+r.set.Name
-	cluster, formed, start := r.cluster(), records.Formed, records.Seeding
-	expected := cluster != nil && (formed != nil && formed.Cluster == *cluster || formed == nil && r.madeBy(start, *cluster) != "")
-	switch {
-	case r.pod == nil:
-		return fmt.Sprintf("%s has no %s yet", set, pod)
-	case r.claimEnds():
-		return fmt.Sprintf("%s is marked for deletion, and its data goes with %s: save the data before the pod ends", claim, pod)
-	case expected && r.unnoted():
-		return fmt.Sprintf("%s is not ready until its helper has written its note: %s", pod, apistatus.Line(r.page.Failed))
-	case expected && formed != nil:
-		if r.wanted > 1 {
-			return fmt.Sprintf("%s is to have %d members, and this version of Lodia runs one", set, r.wanted)
+func (r *reading) pod(i int) string { return "Pod " + r.podName(i) }
+
+func (r *reading) claim(i int) string { return "PersistentVolumeClaim " + r.claimName(i) }
+
+// apart names two voters that do not reach each other, though the quorum holds.
+func apart(r *reading, m memory, now time.Time) string {
+	for i := range r.members {
+		for j := i + 1; j < len(r.members); j++ {
+			if lasts(m.apart[i][j], unconnected, now) {
+				return fmt.Sprintf("the etcds of %s and %s have held no connection to each other for 2m: look at the network between Node %s and Node %s", r.pod(i), r.pod(j), r.members[i].pod.Spec.NodeName, r.members[j].pod.Spec.NodeName)
+			}
 		}
+	}
+	return ""
+}
+
+// refusing names the voters that have refused a newcomer for a while, and is empty before.
+func refusing(r *reading, m memory, now time.Time) string {
+	voters := r.which(r.serves)
+	if !lasts(m.refused, unconnected, now) || len(voters) < 2 {
 		return ""
-	case cluster != nil && formed != nil:
-		return fmt.Sprintf("%s serves the etcd cluster %s, and the one on record is %s: put the data of that one back on %s", pod, cluster, formed.Cluster, claim)
-	case cluster != nil && r.answer.NotListed != nil:
-		return fmt.Sprintf("the etcd cluster %s goes on record once %s lists its members: %s", cluster, pod, why(r.answer.NotListed))
-	case expected && r.page == nil:
-		return fmt.Sprintf("%s begins a new etcd cluster, which goes on record once its page answers: %s", pod, why(r.unpaged))
-	case expected:
-		return pod + " begins a new etcd cluster"
-	case cluster != nil:
-		return fmt.Sprintf("%s serves the etcd cluster %s, which the start on record does not make: look where the data on %s comes from", pod, cluster, claim)
-	// @todo: a person deletes the pod until etcd-io/etcd#22525 is in the etcd that runs (todo.md).
-	case r.answer != nil:
-		return fmt.Sprintf("the etcd in %s answers, and reads nothing through its quorum: delete the pod if it stays so", pod)
-	case r.page == nil:
-		return pod + " does not answer"
 	}
-	switch state := r.page.State; state {
+	// @todo: a person starts one of the two again until etcd-io/etcd#22480 is mended (todo.md).
+	return fmt.Sprintf("the etcds of %s and %s have refused a new member as unhealthy for 2m: delete one of the two pods", r.pod(voters[0]), r.pod(voters[1]))
+}
+
+// stray is of a list that names a member somewhere else than at the address of a pod, beside which nothing is certain.
+func (r *reading) stray() string {
+	if r.quorum == nil || r.quorum.stray == "" {
+		return ""
+	}
+	return fmt.Sprintf("the etcd cluster %s lists a member at %s, which is no pod of StatefulSet %s: remove that member from the cluster", r.quorum.cluster, r.quorum.stray, r.set.Name)
+}
+
+// joining says why a member that is to vote does not yet.
+func (r *reading) joining(i int) string {
+	m := r.members[i]
+	switch {
+	case m.pod == nil:
+		return fmt.Sprintf("StatefulSet %s has no %s yet", r.set.Name, r.pod(i))
+	case m.word != nil && m.page != nil && m.word.Again >= rewrites && !r.shown(i):
+		return r.unheard(i)
+	case r.says(i, etcdpage.StateUnwritable):
+		return r.unwrites(i)
+	}
+	return r.pod(i) + " joins the etcd cluster"
+}
+
+// leaving says what a member waits for that is to go.
+func (r *reading) leaving(i int, why reason) string {
+	others := r.which(func(j int) bool { return r.votes(j) && j != i })
+	switch {
+	case why == claimEnding && len(others) == 0:
+		return r.goesWithPod(i)
+	case why != "":
+		return fmt.Sprintf("%s is to be made anew, since %s, and leaves the etcd cluster once the others serve", r.pod(i), why)
+	}
+	return r.pod(i) + " is not wanted, and leaves the etcd cluster once the others serve"
+}
+
+func (r *reading) rolling(i int) string {
+	if len(r.which(r.votes)) > 1 {
+		return r.pod(i) + " is of an older template, and is evicted once the others have served and been connected for 45s"
+	}
+	return r.pod(i) + " is of an older template, and its eviction is refused"
+}
+
+func (r *reading) stillThere(i int) string {
+	return fmt.Sprintf("%s joins the etcd cluster once %s of a former member is gone", r.pod(i), r.claim(i))
+}
+
+func (r *reading) goesWithPod(i int) string {
+	return fmt.Sprintf("%s is marked for deletion, and its data goes with %s: save the data before the pod ends", r.claim(i), r.pod(i))
+}
+
+func (r *reading) unheard(i int) string {
+	return fmt.Sprintf("%s does not see its annotation %s: look at the kubelet of Node %s, or delete the pod", r.pod(i), lodiav1alpha1.EtcdStartAnnotation, r.members[i].pod.Spec.NodeName)
+}
+
+func (r *reading) unwrites(i int) string {
+	return r.claim(i) + " cannot be written, and Lodia deletes it once it is 10m old"
+}
+
+func (r *reading) notNoted(i int) string {
+	if !r.unnoted(i) {
+		return ""
+	}
+	return fmt.Sprintf("%s is not ready until its helper has written its note: %s", r.pod(i), apistatus.Line(r.members[i].page.Failed))
+}
+
+// stuck is a member whose volume a person has to look at, and empty for any other.
+func (r *reading) stuck(i int) string {
+	switch {
+	case r.says(i, etcdpage.StateUnwritable) && (r.heldData(i) || r.onRecord(i)) && !r.answered():
+		return fmt.Sprintf("the volume of %s has held data, and shows nothing now and cannot be written: a person has to look at it", r.claim(i))
+	case r.says(i, etcdpage.StateUnreadable), r.says(i, etcdpage.StateForeign), r.says(i, etcdpage.StateFailed):
+		return fmt.Sprintf("%s starts no etcd on %s, and says %s: a person has to look at the volume", r.pod(i), r.claim(i), r.members[i].page.State)
+	}
+	return ""
+}
+
+// awaits says what keeps the cluster on record, or the first one, from answering.
+func awaits(r *reading) string {
+	set, formed, start := "StatefulSet "+r.set.Name, r.records.Formed, r.records.Seeding
+	i := r.silent()
+	switch {
+	case r.torn:
+		return fmt.Sprintf("the pods of %s serve two etcd clusters, and none of them is on record: look where the data on their volumes comes from", set)
+	case r.members[i].pod == nil:
+		return fmt.Sprintf("%s has no %s yet", set, r.pod(i))
+	case r.claimEnds(i):
+		return r.goesWithPod(i)
+	case r.quorum != nil:
+		return r.strange()
+	// @todo: a person deletes the pod until etcd-io/etcd#22524 is mended in the etcd that runs (todo.md).
+	case r.members[i].answer != nil:
+		return fmt.Sprintf("the etcd in %s answers, and reads nothing through its quorum: delete the pod if it stays so", r.pod(i))
+	case r.members[i].page == nil:
+		return r.pod(i) + " does not answer"
+	case r.says(i, etcdpage.StateFailed) && r.begun(start) != "":
+	case r.stuck(i) != "":
+		return r.stuck(i)
+	case r.says(i, etcdpage.StateUnwritable):
+		return r.unwrites(i)
+	}
+	page, word := r.members[i].page, r.members[i].word
+	switch page.State {
 	case etcdpage.StateRuns:
-		return fmt.Sprintf("the etcd in %s runs, and does not answer yet", pod)
-	case etcdpage.StateForeign, etcdpage.StateNotListed, etcdpage.StateDataLost, etcdpage.StateUnwritable, etcdpage.StateUnreadable, etcdpage.StateFailed:
-		if r.begun(start) == "" {
-			return fmt.Sprintf("%s starts no etcd on %s, and says %s: a person has to look at the volume", pod, claim, state)
-		}
+		return fmt.Sprintf("the etcd in %s runs, and does not answer yet", r.pod(i))
+	case etcdpage.StateNotListed, etcdpage.StateDataLost:
+		return fmt.Sprintf("%s starts no etcd on %s, and says %s: a person has to look at the volume", r.pod(i), r.claim(i), page.State)
 	case "":
-		return pod + " has not looked at its volume yet"
-	case etcdpage.StateNoData, etcdpage.StateTried:
+		return r.pod(i) + " has not looked at its volume yet"
+	case etcdpage.StateNoData, etcdpage.StateTried, etcdpage.StateFailed:
 	default:
-		return fmt.Sprintf("%s says %q, which this version of the operator does not know: its helper is newer, and a newer operator is awaited", pod, state)
+		return fmt.Sprintf("%s says %q, which this version of the operator does not know: its helper is newer, and a newer operator is awaited", r.pod(i), page.State)
 	}
 	switch {
-	case start != nil && r.says(etcdpage.StateTried) && r.page.Tried != nil && slices.Contains(start.Words, r.page.Word) && !r.tried(r.page.Word):
-		return fmt.Sprintf("%s would make the etcd cluster %s of its word, and the operator reckons %s, so the pod is not told to go: run both images of one release", pod, r.page.Tried.Cluster, r.reckoned(r.page.Word))
-	case start != nil && r.word != nil && r.word.Again >= rewrites && !r.shown():
-		return fmt.Sprintf("%s does not see its annotation %s: look at the kubelet of Node %s, or delete the pod", pod, lodiav1alpha1.EtcdStartAnnotation, r.pod.Spec.NodeName)
+	case start != nil && r.says(i, etcdpage.StateTried) && page.Tried != nil && slices.Contains(start.Words, page.Word) && !r.tried(page.Word):
+		return fmt.Sprintf("%s would make the etcd cluster %s of its word, and the operator reckons %s, so the pod is not told to go: run both images of one release", r.pod(i), page.Tried.Cluster, r.reckoned(page.Word))
+	case start != nil && word != nil && word.Again >= rewrites && !r.shown(i):
+		return r.unheard(i)
 	case start != nil:
-		return pod + " begins a new etcd cluster"
+		return r.pod(i) + " begins a new etcd cluster"
 	case formed != nil:
-		return lost(claim, formed.Cluster)
-	case records.Born != nil:
-		return lost(claim, *records.Born)
+		return lost(r.claim(i), formed.Cluster)
+	case r.records.Born != nil:
+		return lost(r.claim(i), *r.records.Born)
 	default:
-		return fmt.Sprintf("%s holds no data, and %s was created while the claim was there, so no etcd cluster begins: a person has to put the data back", claim, set)
+		return fmt.Sprintf("%s holds no data, and %s was created while the claim was there, so no etcd cluster begins: a person has to put the data back", r.claim(i), set)
 	}
+}
+
+// silent is the member that the quorum misses first: of those on record, or with a claim, one that does not answer before one that does.
+func (r *reading) silent() int {
+	votes := r.which(func(i int) bool {
+		if r.records.Formed != nil {
+			return r.onRecord(i) && r.joins(i) == nil
+		}
+		return r.members[i].claim != nil && r.records.Seeding == nil
+	})
+	if i := slices.IndexFunc(votes, func(i int) bool { return r.members[i].answer == nil }); i >= 0 {
+		return votes[i]
+	}
+	if len(votes) > 0 {
+		return votes[0]
+	}
+	return 0
+}
+
+// strange is of a cluster that answers and is not on record.
+func (r *reading) strange() string {
+	cluster, formed := r.quorum.cluster, r.records.Formed
+	i := slices.IndexFunc(r.members[:], func(m member) bool { return m.answer != nil && m.answer.Cluster == cluster })
+	expected := formed == nil && r.madeBy(r.records.Seeding, cluster) != ""
+	switch {
+	case formed != nil:
+		return fmt.Sprintf("%s serves the etcd cluster %s, and the one on record is %s: put the data of that one back on %s", r.pod(i), cluster, formed.Cluster, r.claim(i))
+	case expected && r.unnoted(i):
+		return r.notNoted(i)
+	case expected && r.members[i].page == nil:
+		return fmt.Sprintf("%s begins a new etcd cluster, which goes on record once its page answers: %s", r.pod(i), why(r.members[i].unpaged))
+	case expected:
+		return r.pod(i) + " begins a new etcd cluster"
+	}
+	return fmt.Sprintf("%s serves the etcd cluster %s, which the start on record does not make: look where the data on %s comes from", r.pod(i), cluster, r.claim(i))
 }
 
 func lost(claim string, cluster etcdpage.ID) string {

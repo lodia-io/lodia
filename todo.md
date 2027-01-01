@@ -63,8 +63,13 @@ The rule is [todo-holds-what-waits](docs/decisions/todo-holds-what-waits.md); no
 - When an etcd release ends its clients' watches as it begins to end, lower `cut` in `internal/etcd/helper/helper.go` by the time that this saves, and remove the `@todo` in `stop` there.
   Until then an etcd with a watch open, as every API server has, waits for `ReqTimeout`, 7 s by default, before it closes ([etcd.go](https://github.com/etcd-io/etcd/blob/v3.7.5/server/embed/etcd.go#L437-L448), [config.go](https://github.com/etcd-io/etcd/blob/v3.7.5/server/config/config.go#L320-L324)).
   Nobody has asked etcd for it, and the ask waits for the maintainer's word.
-- When an etcd release has a member that caught up from a leader's snapshot end its start at once ([etcd#22524](https://github.com/etcd-io/etcd/issues/22524), with [a fix](https://github.com/etcd-io/etcd/pull/22525) in review), raise both to it, and remove the `@todo` in `waits` of `internal/etcd/members/says.go` if a voter that answers for itself and reads nothing through the quorum then comes back by itself.
-  Until then Lodia names such a voter and leaves its pod, which a person deletes unless its claim is marked for deletion.
+- When an etcd release has a member that caught up from a leader's snapshot end its start at once ([etcd#22524](https://github.com/etcd-io/etcd/issues/22524), with [a fix](https://github.com/etcd-io/etcd/pull/22525) in review), raise both to it, and remove the `@todo` at the promotion in `onRecord` of `internal/etcd/members/choose.go`.
+  Until then a learner that was sent the whole database votes, and its clients wait up to 7 s more, once at each join: Lodia starts no learner again before it votes.
+- When the etcd that runs has the mend of [etcd#22524](https://github.com/etcd-io/etcd/issues/22524), and a voter that answers for itself and reads nothing through the quorum comes back by itself with it, remove the two `@todo` in `unserved` and `awaits` of `internal/etcd/members/says.go`, with `alone` in `reading.go` beside it.
+  If it does not, measure that a cluster lives on once Lodia has deleted such a pod, and have the members' controller delete it.
+  Until then Lodia names such a voter, beside others after 5m, and leaves its pod, which a person deletes unless its claim is marked for deletion.
+- When an etcd release counts a peer as active again once its streams are back ([etcd#22480](https://github.com/etcd-io/etcd/issues/22480)), raise both to it, and remove `refusing` in `internal/etcd/members/says.go` with its `@todo`, and `refused` in the controller's memory.
+  Until then two voters can go on refusing a new member as unhealthy though they are connected: after 2m Lodia names the two, and a person starts one of them again by deleting its pod.
 
 ## Kubernetes
 

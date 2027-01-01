@@ -8,289 +8,439 @@ import (
 	"slices"
 	"time"
 
-	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/types"
-
-	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/etcdpage"
 	"go.lodia.io/lodia/internal/versions"
 )
 
-const (
-	// silence is how long a pod of an older template has to answer.
-	silence = time.Minute
-	// The kubelet can lose a change of the word's file, and looks again a minute later.
-	// So a word that the page has not shown for unshown is written again, which changes the pod.
-	unshown  = 5 * time.Second
-	rewrites = 5
-)
-
-// reading is what a pass has read.
-type reading struct {
-	cp      *lodiav1alpha1.ControlPlane
-	set     *appsv1.StatefulSet
-	birth   *etcd.Birth
-	wanted  int32
-	records etcd.Records
-	// pod, word and claim are nil where there is none.
-	pod   *corev1.Pod
-	word  *etcdpage.Word
-	claim *corev1.PersistentVolumeClaim
-	// page is nil where unpaged says why, and answer where unasked does.
-	page    *etcdpage.Page
-	unpaged error
-	answer  *etcd.Answer
-	unasked error
-	// fresh is an ID that no word has had.
-	fresh string
-}
-
-func (r *reading) podName() string { return contract.EtcdPodName(r.cp.Name, 0) }
-
-func (r *reading) claimName() string { return contract.EtcdClaimName(r.cp.Name, 0) }
-
-// cluster is the one that answers, by a status and a read through the quorum.
-func (r *reading) cluster() *etcdpage.ID {
-	if r.answer == nil || r.answer.NotRead != nil {
-		return nil
-	}
-	return &r.answer.Cluster
-}
-
-func (r *reading) says(state etcdpage.State) bool {
-	return r.page != nil && r.page.State == state
-}
-
-// reckoned is the cluster that a word of the start makes.
-func (r *reading) reckoned(word string) etcdpage.ID {
-	return etcdpage.Word{ID: word}.Cluster(string(r.cp.UID), etcd.PeerURL(r.cp.Namespace, r.cp.Name, r.podName()))
-}
-
-// madeBy is the word of the start that makes the cluster, and empty where none does.
-func (r *reading) madeBy(start *etcd.Seeding, cluster etcdpage.ID) string {
-	if start == nil {
-		return ""
-	}
-	i := slices.IndexFunc(start.Words, func(word string) bool { return r.reckoned(word) == cluster })
-	if i < 0 {
-		return ""
-	}
-	return start.Words[i]
-}
-
-// noted says that the helper has written its notes beside the data of the cluster, since its page names the cluster only then.
-func (r *reading) noted(cluster etcdpage.ID) bool {
-	return r.says(etcdpage.StateRuns) && r.page.Cluster != nil && *r.page.Cluster == cluster
-}
-
-// unnoted says that the helper could not write a note, beside an etcd that runs.
-func (r *reading) unnoted() bool {
-	return r.says(etcdpage.StateRuns) && r.page.Cluster == nil && r.page.Failed != ""
-}
-
-// begun is the word of the start that made the data beside which the helper starts nothing, and empty where none did.
-func (r *reading) begun(start *etcd.Seeding) string {
-	if !r.says(etcdpage.StateFailed) || r.page.Cluster == nil {
-		return ""
-	}
-	return r.madeBy(start, *r.page.Cluster)
-}
-
-// tried says that the member has tried the word, with the cluster that would go on record.
-func (r *reading) tried(word string) bool {
-	return r.says(etcdpage.StateTried) && r.page.Word == word && r.page.Tried != nil && r.page.Tried.Cluster == r.reckoned(word)
-}
-
-func (r *reading) shown() bool {
-	return r.page.Word == r.word.ID && (!r.word.Go || r.page.State != etcdpage.StateTried)
-}
-
-// older says that the pod is not of the newest template, as far as the StatefulSet controller has seen that one.
-func (r *reading) older() bool {
-	return r.pod != nil && r.set.Status.ObservedGeneration == r.set.Generation &&
-		r.pod.Labels[appsv1.ControllerRevisionHashLabelKey] != r.set.Status.UpdateRevision
-}
-
-func (r *reading) claimEnds() bool {
-	return r.claim != nil && !r.claim.DeletionTimestamp.IsZero()
-}
-
-// replaceable is a pod that a newer template is for and whose claim is not marked for deletion, since the data would go with the pod.
-// A claim that the cache lacks may be marked, and of one that it has only a live read tells for sure.
-func (r *reading) replaceable() bool {
-	return r.older() && r.pod.DeletionTimestamp.IsZero() && r.claim != nil && !r.claimEnds()
-}
-
-// unanswered says that no cluster answers, or one that the start makes and that the page does not name.
-func (r *reading) unanswered() bool {
-	cluster := r.cluster()
-	return cluster == nil || r.madeBy(r.records.Seeding, *cluster) != "" && !r.noted(*cluster)
-}
-
-// late is a pod that had its time to answer.
-// The newer template may be what lets the operator in, what lets the notes be written or what ends the start.
-func (r *reading) late(m memory, now time.Time) bool {
-	return r.replaceable() && now.Sub(m.unanswered) >= silence
-}
-
-// memory is since when something has held of one pod, in every pass.
-type memory struct {
-	pod types.UID
-	// unanswered and unshown are zero for what does not hold.
-	unanswered, unshown time.Time
-	// word is the text that unshown is of.
-	word string
-}
-
-func (m memory) after(r *reading, now time.Time) memory {
-	if r.pod == nil {
-		return memory{}
-	}
-	if m.pod != r.pod.UID {
-		m = memory{pod: r.pod.UID}
-	}
-	since := func(before time.Time, holds bool) time.Time {
-		switch {
-		case !holds:
-			return time.Time{}
-		case before.IsZero():
-			return now
-		default:
-			return before
-		}
-	}
-	m.unanswered = since(m.unanswered, r.unanswered())
-	if text := r.pod.Annotations[lodiav1alpha1.EtcdStartAnnotation]; m.word != text {
-		m.word, m.unshown = text, time.Time{}
-	}
-	m.unshown = since(m.unshown, r.word != nil && r.page != nil && !r.shown())
-	return m
-}
-
 type action int
 
 const (
-	nothing action = iota
+	wait action = iota
 	writeRecords
+	join
 	writeWord
 	takeWordOff
+	addLearner
+	promote
+	remove
+	moveLeader
+	disarm
+	evictPod
+	replacePod
 	deletePod
+	markClaim
+	deleteClaim
 )
 
-// change is the one that a pass makes.
-type change struct {
+// step is a change that a pass can make, or with wait what a row waits for.
+type step struct {
 	do action
-	// records are all that the StatefulSet is to have, but for what the members say.
-	records etcd.Records
+	// of is the member's ordinal.
+	of int
+	// records and replicas are all that the StatefulSet is to have, but for what the members say.
+	records  etcd.Records
+	replicas int
+	// joining are the members to go on record together, the lowest ordinal first.
+	joining []int
 	word    etcdpage.Word
+	alarm   etcd.Alarm
+	// to is the voter that is to lead.
+	to int
+	// ask are the voters that may be asked for the change, one after another.
+	ask []int
+	// waits says what the tenant waits for, with a change where that is refused.
+	waits string
 }
 
-// choose goes by its arguments alone, and takes the first change that applies.
-func choose(r *reading, m memory, now time.Time) change {
-	cluster, formed := r.cluster(), r.records.Formed
+// choose goes by its arguments alone, and gives the steps in the order in which they are to be tried until one makes a change.
+// Each holds by itself, since etcd or a budget may have refused those before it.
+func choose(r *reading, m memory, now time.Time) []step {
 	switch {
-	case cluster == nil:
-		return unanswered(r, m, now)
-	case formed == nil || formed.Cluster != *cluster:
-		return offRecord(r, *cluster, m, now)
-	case r.word != nil:
-		return change{do: takeWordOff}
-	case r.replaceable():
-		return change{do: deletePod}
+	case r.stray() != "":
+		return []step{{waits: r.stray()}}
+	case r.answered():
+		return onRecord(r, m, now)
 	}
-	return change{}
+	steps := []step{{waits: awaits(r)}}
+	for i := range r.members {
+		switch {
+		case r.outlived(i):
+			return append(steps, step{do: deletePod, of: i})
+		case r.reclaims(i, now):
+			return append(steps, step{do: deleteClaim, of: i})
+		}
+	}
+	switch {
+	case r.torn:
+	case r.quorum == nil:
+		steps = append(steps, unanswered(r, m, now)...)
+	default:
+		steps = append(steps, offRecord(r, m, now)...)
+	}
+	return steps
+}
+
+// onRecord is for a pass in which the cluster on record answers.
+func onRecord(r *reading, m memory, now time.Time) []step {
+	for i := range r.members {
+		if word := r.members[i].word; word != nil && (!r.neverRan(i) || word.From != etcdpage.FromCluster || word.Source != r.listed(i).ID.String()) {
+			return []step{{do: takeWordOff, of: i}}
+		}
+	}
+	formed := r.follows(*r.records.Formed, m, now)
+	if least := r.least(formed); !equal(formed, *r.records.Formed) || r.replicas() > least {
+		records := r.records
+		records.Formed = &formed
+		return []step{{do: writeRecords, records: records, replicas: min(r.replicas(), least)}}
+	}
+	var steps []step
+	if i := slices.IndexFunc(r.quorum.alarms, r.forgotten); i >= 0 {
+		steps = append(steps, step{do: disarm, alarm: r.quorum.alarms[i], ask: r.voters(-1, m, now)})
+	}
+	for i := range r.members {
+		if r.reclaims(i, now) {
+			return append(steps, step{do: deleteClaim, of: i})
+		}
+	}
+	for i := range r.members {
+		if r.outlived(i) {
+			return append(steps, step{do: deletePod, of: i})
+		}
+	}
+	steps = append(steps, leaves(r, m, now)...)
+	for i := range r.members {
+		if waits := cmp.Or(r.stuck(i), r.notNoted(i)); waits != "" && r.isWanted(i) {
+			steps = append(steps, step{waits: waits})
+		}
+	}
+	for i := range r.members {
+		if r.neverRan(i) && r.live(i) && r.members[i].word == nil {
+			word := etcdpage.Word{ID: r.fresh, From: etcdpage.FromCluster, Source: r.listed(i).ID.String()}
+			return append(steps, step{do: writeWord, of: i, word: word})
+		}
+	}
+	for i := range r.members {
+		if r.unseen(i, m, now) {
+			return append(steps, r.sayAgain(i))
+		}
+	}
+	for i := range r.members {
+		if r.members[i].claim != nil && !r.heldData(i) && r.answers(i) {
+			return append(steps, step{do: markClaim, of: i})
+		}
+	}
+	for i := range r.members {
+		switch {
+		case !r.learns(i) || !r.isWanted(i):
+		// @todo: a learner that was sent a database keeps its clients waiting up to 7 s more, until etcd-io/etcd#22524 is mended (todo.md).
+		case r.holds(i) && r.live(i) && r.heldData(i) && r.anew(i, m, now) == "":
+			steps = append(steps, step{do: promote, of: i, ask: r.voters(-1, m, now), waits: r.joining(i)})
+		default:
+			steps = append(steps, step{waits: r.joining(i)})
+		}
+	}
+	for i := range r.members {
+		if r.isWanted(i) && r.listed(i) == nil && r.replaceable(i) {
+			return append(steps, step{do: replacePod, of: i})
+		}
+	}
+	steps = append(steps, newcomers(r, m, now)...)
+	return append(steps, roll(r, m, now)...)
+}
+
+// forgotten is an alarm of a member that the cluster does not list any more.
+func (r *reading) forgotten(alarm etcd.Alarm) bool {
+	return !slices.ContainsFunc(r.quorum.members[:], func(m *etcd.Listed) bool { return m != nil && m.ID == alarm.Member })
+}
+
+// voters are those that serve and may be asked for a change, without the one that is to go.
+// One that goes later is asked only where no other is left.
+func (r *reading) voters(without int, m memory, now time.Time) []int {
+	serving := r.which(func(i int) bool { return r.serves(i) && i != without })
+	stay := slices.DeleteFunc(slices.Clone(serving), func(i int) bool { return !r.isWanted(i) || r.anew(i, m, now) != "" })
+	if len(stay) == 0 {
+		return serving
+	}
+	return stay
+}
+
+// leaves are the removals, of the members that are not wanted before those that are made anew.
+func leaves(r *reading, m memory, now time.Time) []step {
+	var steps []step
+	unwanted := r.which(func(i int) bool { return r.listed(i) != nil && !r.isWanted(i) })
+	anew := r.which(func(i int) bool { return r.listed(i) != nil && r.anew(i, m, now) != "" })
+	for _, going := range [][]int{unwanted, anew} {
+		if len(going) == 0 {
+			continue
+		}
+		slices.SortStableFunc(going, func(a, b int) int {
+			cut := func(i int) bool { return r.measured(0) && i != 0 && !r.connected(0, i) }
+			return cmp.Or(first(r.learns(a), r.learns(b)), first(cut(a), cut(b)), cmp.Compare(b, a))
+		})
+		chosen := step{waits: r.leaving(going[0], r.anew(going[0], m, now))}
+		for _, i := range going {
+			if s, allowed := r.leave(i, m, now); allowed {
+				chosen, chosen.waits = s, r.leaving(i, r.anew(i, m, now))
+				break
+			}
+		}
+		steps = append(steps, chosen)
+	}
+	return steps
+}
+
+func first(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return -1
+	default:
+		return 1
+	}
+}
+
+// leave removes a member where more than half of the voters that stay serve.
+// One that leads hands leadership on first, and goes in a later pass.
+func (r *reading) leave(i int, m memory, now time.Time) (step, bool) {
+	stay := r.which(func(j int) bool { return r.votes(j) && j != i })
+	serve, ask, leader := r.which(func(j int) bool { return r.serves(j) && j != i }), r.voters(i, m, now), r.leader()
+	switch {
+	case 2*len(serve) <= len(stay) || leader < 0:
+		return step{}, false
+	case !r.isWanted(i) && !r.serves(0):
+		return step{}, false
+	// So of two that are made anew the second waits for the first.
+	case r.isWanted(i) && r.votes(i) && !r.every(func(j int) bool { return r.isWanted(j) && j != i }, r.serves):
+		return step{}, false
+	case leader == i:
+		return step{do: moveLeader, of: i, to: ask[0], ask: []int{i}}, true
+	}
+	return step{do: remove, of: i, ask: ask}, true
+}
+
+// newcomers puts members on record that are to join, and has the cluster add one that is there.
+func newcomers(r *reading, m memory, now time.Time) []step {
+	var steps []step
+	var fits []int
+	waits := ""
+	for _, i := range r.which(func(i int) bool { return r.isWanted(i) && r.listed(i) == nil && !r.onRecord(i) }) {
+		// A claim at or beyond replicas is a removed member's, and no pod is made on it.
+		left := i >= r.replicas() && r.members[i].claim != nil
+		if !left && !r.claimGoes(i, m, now) {
+			fits = append(fits, i)
+			continue
+		}
+		waits = cmp.Or(waits, r.stillThere(i))
+		if left {
+			break
+		}
+	}
+	switch {
+	case len(fits) == 0:
+		steps = append(steps, step{waits: waits})
+	case r.every(r.onRecord, func(i int) bool { return r.joins(i) != nil || r.serves(i) }):
+		steps = append(steps, step{do: join, joining: fits, waits: cmp.Or(waits, r.stillThere(fits[0]))})
+	default:
+		steps = append(steps, step{waits: r.joining(fits[0])})
+	}
+	waiting := r.which(func(i int) bool { return r.joins(i) != nil && r.listed(i) == nil })
+	slices.SortStableFunc(waiting, func(a, b int) int { return m.members[a].asked.Compare(m.members[b].asked) })
+	learns := len(r.which(r.learns)) > 0
+	ready := slices.IndexFunc(waiting, func(i int) bool { return !learns && r.newest(i) && r.says(i, etcdpage.StateNotListed) })
+	switch {
+	case ready >= 0:
+		i := waiting[ready]
+		steps = append(steps, step{do: addLearner, of: i, ask: r.voters(-1, m, now), waits: cmp.Or(refusing(r, m, now), r.joining(i))})
+	case len(waiting) > 0:
+		steps = append(steps, step{waits: r.joining(waiting[0])})
+	}
+	return steps
+}
+
+// recordsWith has the members on record as those that join, and replicas as it has to be for their pods.
+func (r *reading) recordsWith(joining []int) (etcd.Records, int) {
+	records, formed, replicas := r.records, *r.records.Formed, r.replicas()
+	formed.Joins = nil
+	for i := range r.members {
+		if joins := r.joins(i); joins != nil {
+			formed.Joins = append(formed.Joins, *joins)
+		} else if slices.Contains(joining, i) {
+			formed.Joins = append(formed.Joins, etcd.Join{Name: r.podName(i)})
+			replicas = max(replicas, i+1)
+		}
+	}
+	records.Formed = &formed
+	return records, replicas
+}
+
+// roll evicts one pod of an older template, whose member serves.
+func roll(r *reading, m memory, now time.Time) []step {
+	older := r.which(func(i int) bool { return r.replaceable(i) && r.votes(i) })
+	if len(older) == 0 {
+		return nil
+	}
+	leader := r.leader()
+	slices.SortFunc(older, func(a, b int) int { return cmp.Or(first(a != leader, b != leader), cmp.Compare(b, a)) })
+	for _, i := range older {
+		if leader >= 0 && r.spared(i, m, now) {
+			return []step{{do: evictPod, of: i, waits: r.rolling(i)}}
+		}
+	}
+	return []step{{waits: r.rolling(older[0])}}
+}
+
+// spared says that the others serve without the voter: each has done so for a while, and is connected to each other.
+func (r *reading) spared(i int, m memory, now time.Time) bool {
+	others := r.which(func(j int) bool { return r.votes(j) && j != i })
+	return !r.ending() && r.serves(i) && r.every(r.isWanted, r.serves) && !slices.ContainsFunc(others, func(a int) bool {
+		return !lasts(m.members[a].served, settled, now) || slices.ContainsFunc(others, func(b int) bool { return a != b && !r.connected(a, b) })
+	})
 }
 
 // offRecord is for a cluster that answers and is not on record.
-func offRecord(r *reading, cluster etcdpage.ID, m memory, now time.Time) change {
-	records, from := r.records, etcd.FromFound
+func offRecord(r *reading, m memory, now time.Time) []step {
+	records, from, cluster := r.records, etcd.FromFound, r.quorum.cluster
 	switch start := records.Seeding; {
-	case r.unanswered() && r.late(m, now):
-		return change{do: deletePod}
+	case r.unanswered() && r.late(0, m, now):
+		return []step{{do: replacePod}}
 	// On a volume that is emptied before the notes hold the word, the word would begin the cluster again.
-	case r.unanswered(), r.answer.NotListed != nil:
-		return change{}
+	case r.unanswered():
+		return nil
 	case start != nil:
 		word := r.madeBy(start, cluster)
 		if word == "" {
-			return change{}
+			return nil
 		}
 		from = start.From
 		records.Says = &etcd.Says{Started: &etcd.Started{Cluster: cluster, From: start.From, Member: start.Member, Word: word}}
 		records.Seeding = nil
 	case records.Formed != nil:
-		return change{}
+		return nil
 	}
-	records.Formed = &etcd.Formed{Cluster: cluster, From: from, Voters: r.answer.Voters}
-	if minor, ok := versions.Minor(r.answer.Version); ok {
-		records.Formed.Minor = minor
+	formed := r.follows(etcd.Formed{Cluster: cluster, From: from}, m, now)
+	if minor, ok := versions.Minor(r.quorum.version); ok {
+		formed.Minor = minor
 	}
+	records.Formed = &formed
 	if records.Born == nil {
 		records.Born = &cluster
 	}
-	return change{do: writeRecords, records: records}
+	// Without a record the pods were counted by their claims, and a listed member can have lost its own.
+	listed := r.which(func(i int) bool { return r.listed(i) != nil })
+	return []step{{do: writeRecords, records: records, replicas: max(r.replicas(), listed[len(listed)-1]+1)}}
 }
 
 // unanswered is for a pass in which no cluster answers.
-func unanswered(r *reading, m memory, now time.Time) change {
+func unanswered(r *reading, m memory, now time.Time) []step {
 	start := r.records.Seeding
 	// A tenant that has lived never begins again by itself, whatever its volume shows.
 	lived := r.records.Formed != nil || r.records.Born != nil
+	only := r.only()
 	switch {
 	case !lived && start == nil && r.birth != nil:
 		records := r.records
-		records.Seeding = &etcd.Seeding{From: r.birth.From, Member: r.podName(), Words: []string{r.fresh}}
-		return change{do: writeRecords, records: records}
-	case r.late(m, now):
-		return change{do: deletePod}
+		records.Seeding = &etcd.Seeding{From: r.birth.From, Member: r.podName(0), Words: []string{r.fresh}}
+		return []step{{do: writeRecords, records: records, replicas: r.replicas()}}
+	case only >= 0 && r.late(only, m, now):
+		return []step{{do: replacePod, of: only}}
 	case !lived && start != nil:
 		return seed(r, *start, m, now)
-	case r.word != nil:
-		return change{do: takeWordOff}
 	}
-	return change{}
+	for i := range r.members {
+		// A quorum that is away for a moment costs a learner nothing.
+		if word, joins := r.members[i].word, r.joins(i); word != nil &&
+			(word.From != etcdpage.FromCluster || joins == nil || joins.ID == 0 || word.Source != joins.ID.String()) {
+			return []step{{do: takeWordOff, of: i}}
+		}
+	}
+	left := r.which(func(i int) bool { return i >= r.replicas() && r.claimStays(i) })
+	if r.records.Formed == nil && r.birth == nil && len(left) > 0 && lasts(m.unanswered, silence, now) {
+		return []step{{do: writeRecords, records: r.records, replicas: left[len(left)-1] + 1}}
+	}
+	return nil
+}
+
+// only is the one member that can vote, and -1 where there can be more.
+func (r *reading) only() int {
+	votes := []int{0}
+	if r.records.Formed != nil {
+		votes = r.which(func(i int) bool { return r.onRecord(i) && r.joins(i) == nil })
+	} else if r.records.Seeding == nil {
+		votes = append(votes, r.which(func(i int) bool { return i > 0 && r.members[i].claim != nil })...)
+	}
+	if len(votes) != 1 {
+		return -1
+	}
+	return votes[0]
 }
 
 // seed is a step of a start, in which every word goes on record before it goes on the pod, and so does the pod that is told to go.
-func seed(r *reading, start etcd.Seeding, m memory, now time.Time) change {
-	record := func(start etcd.Seeding) change {
+func seed(r *reading, start etcd.Seeding, m memory, now time.Time) []step {
+	record := func(start etcd.Seeding) []step {
 		records := r.records
 		records.Seeding = &start
-		return change{do: writeRecords, records: records}
+		return []step{{do: writeRecords, records: records, replicas: r.replicas()}}
 	}
+	pod, word := r.members[0].pod, r.members[0].word
 	begun, newest := r.begun(&start), start.Words[len(start.Words)-1]
 	due := cmp.Or(begun, newest)
-	switch carries := r.word != nil && r.word.ID == due; {
+	empty, tries := r.says(0, etcdpage.StateNoData), r.says(0, etcdpage.StateTried)
+	switch carries := word != nil && word.ID == due; {
 	// The pod that was told to go may have begun the word's cluster, of which the volume shows nothing now.
-	case start.Go != "" && (r.says(etcdpage.StateNoData) || r.says(etcdpage.StateTried) && start.Go != r.pod.UID):
+	case start.Go != "" && (empty || tries && start.Go != pod.UID):
 		start.Words, start.Go = append(slices.Clone(start.Words), r.fresh), ""
 		return record(start)
 	// An operator that was behind may have put another word on the pod, and beside data the helper obeys only the word that made it.
-	case (r.says(etcdpage.StateNoData) || r.says(etcdpage.StateTried) || begun != "") && r.pod.DeletionTimestamp.IsZero() && !carries:
-		return change{do: writeWord, word: etcdpage.Word{ID: due, From: start.From}}
+	case (empty || tries || begun != "") && r.live(0) && !carries:
+		return []step{{do: writeWord, word: etcdpage.Word{ID: due, From: start.From}}}
 	case start.Go == "" && r.tried(newest):
-		start.Go = r.pod.UID
+		start.Go = pod.UID
 		return record(start)
-	case carries && !r.word.Go && start.Go == r.pod.UID && r.tried(newest):
-		return change{do: writeWord, word: etcdpage.Word{ID: newest, From: start.From, Go: true}}
-	case carries && !m.unshown.IsZero() && now.Sub(m.unshown) >= unshown && r.word.Again < rewrites:
-		word := *r.word
-		word.Again++
-		return change{do: writeWord, word: word}
+	case carries && !word.Go && start.Go == pod.UID && r.tried(newest):
+		return []step{{do: writeWord, word: etcdpage.Word{ID: newest, From: start.From, Go: true}}}
+	case carries && r.unseen(0, m, now):
+		return []step{r.sayAgain(0)}
 	}
-	return change{}
+	return nil
+}
+
+// unseen is a word that the page has not shown for a while, and that may be written once more.
+func (r *reading) unseen(i int, m memory, now time.Time) bool {
+	word := r.members[i].word
+	return word != nil && lasts(m.members[i].unshown, unshown, now) && word.Again < rewrites
+}
+
+func (r *reading) sayAgain(i int) step {
+	word := *r.members[i].word
+	word.Again++
+	return step{do: writeWord, of: i, word: word}
 }
 
 // again is when the next pass comes by itself.
-func again(r *reading, c change, m memory, now time.Time) time.Duration {
-	if c.do != nothing || r.records.Seeding != nil || r.word != nil {
+func again(r *reading, changed bool, m memory, now time.Time) time.Duration {
+	formed := r.records.Formed
+	if changed || r.records.Seeding != nil || formed != nil && len(formed.Joins) > 0 || r.ending() ||
+		slices.ContainsFunc(r.members[:], func(m member) bool { return m.word != nil }) {
 		return time.Second
 	}
-	if left := silence - now.Sub(m.unanswered); r.replaceable() && left > 0 {
-		return left
+	left := func(since time.Time, d time.Duration) time.Duration {
+		if since.IsZero() {
+			return 0
+		}
+		return max(0, d-now.Sub(since))
 	}
-	return time.Minute
+	soonest := time.Minute
+	older := r.which(r.replaceable)
+	for i := range r.members {
+		if slices.Contains(older, i) {
+			soonest = consistency.Soonest(soonest, left(m.unanswered, silence), left(m.members[i].seen, silence))
+		}
+		if len(older) > 0 && len(r.which(r.votes)) > 1 {
+			soonest = consistency.Soonest(soonest, left(m.members[i].served, settled))
+		}
+	}
+	return soonest
 }

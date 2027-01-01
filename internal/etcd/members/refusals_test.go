@@ -1,0 +1,159 @@
+// Copyright 2026 The Lodia Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+package members_test
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"go.lodia.io/lodia/internal/etcd"
+)
+
+func (n *tenant) makesTheClaimAnew(i int) types.UID {
+	n.t.Helper()
+	claim := n.claimOf(i)
+	if err := env.Client.Delete(n.t.Context(), claim); err != nil {
+		n.t.Fatal(err)
+	}
+	if claim = n.claimOf(i); claim.UID != "" {
+		claim.Finalizers = nil
+		if err := env.Client.Update(n.t.Context(), claim); err != nil {
+			n.t.Fatal(err)
+		}
+	}
+	anew := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: claim.Name, Namespace: claim.Namespace, Labels: claim.Labels}, Spec: n.claimOf(0).Spec}
+	if i == 0 {
+		anew.Spec = claim.Spec
+	}
+	anew.Spec.VolumeName = ""
+	if err := env.Client.Create(n.t.Context(), anew); err != nil {
+		n.t.Fatal(err)
+	}
+	return anew.UID
+}
+
+func TestAClaimMadeAnewUnderTheOldNameIsNeitherMarkedNorDeleted(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	var anew types.UID
+	n.sent.Answer = func(request string) error {
+		if anew == "" && request == "patch PersistentVolumeClaim data-dev-etcd-0" {
+			anew = n.makesTheClaimAnew(0)
+		}
+		return nil
+	}
+	n.until("the claim is made anew", func() bool { return anew != "" })
+	if claim := n.claim(); claim.UID != anew || n.marked(0) {
+		t.Errorf("the claim %s, made anew as %s, has the annotations %v", claim.UID, anew, claim.Annotations)
+	}
+	n.bears()
+
+	left := n.claim().DeepCopy()
+	left.ObjectMeta = metav1.ObjectMeta{Name: "data-dev-etcd-1", Namespace: left.Namespace, Labels: left.Labels}
+	left.Spec.VolumeName = ""
+	if err := env.Client.Create(t.Context(), left); err != nil {
+		t.Fatal(err)
+	}
+	anew = ""
+	n.sent.Answer = func(request string) error {
+		if anew == "" && request == "delete PersistentVolumeClaim data-dev-etcd-1" {
+			anew = n.makesTheClaimAnew(1)
+		}
+		return nil
+	}
+	n.until("the claim is made anew", func() bool { return anew != "" })
+	if claim := n.claimOf(1); claim.UID != anew || !claim.DeletionTimestamp.IsZero() {
+		t.Errorf("the claim %s, made anew as %s, ends at %v", claim.UID, anew, claim.DeletionTimestamp)
+	}
+}
+
+func (n *tenant) budget(change func(*policyv1.PodDisruptionBudget)) {
+	n.t.Helper()
+	budget := &policyv1.PodDisruptionBudget{}
+	n.get(budget, "dev-etcd")
+	change(budget)
+	if err := env.Client.Status().Update(n.t.Context(), budget); err != nil {
+		n.t.Fatal(err)
+	}
+}
+
+func allows(disruptions int32) func(*policyv1.PodDisruptionBudget) {
+	return func(budget *policyv1.PodDisruptionBudget) {
+		budget.Status.ObservedGeneration, budget.Status.DisruptionsAllowed, budget.Status.DisruptedPods = budget.Generation, disruptions, nil
+		budget.Status.DesiredHealthy, budget.Status.CurrentHealthy, budget.Status.ExpectedPods = 1, 1+disruptions, 1+disruptions
+	}
+}
+
+func TestAnEvictionGoesByTheBudgetAndByThePodsUID(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.bears()
+	if err := env.Client.Create(t.Context(), &policyv1.PodDisruptionBudget{
+		ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: n.in.ControlPlane.Namespace},
+		Spec: policyv1.PodDisruptionBudgetSpec{
+			MaxUnavailable: new(intstr.FromInt32(1)), Selector: &metav1.LabelSelector{MatchLabels: etcd.PodLabels("dev")},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const evicts = "create eviction of Pod dev-etcd-0"
+	n.budget(allows(0))
+	first := n.pod().UID
+	n.buildsANewerTemplate()
+	if sent := n.passes(3); !slices.Contains(sent, evicts) || n.pod().UID != first || !n.pod().DeletionTimestamp.IsZero() {
+		t.Errorf("against the budget it sends %q, and the pod %s, was %s, ends at %v", sent, n.pod().UID, first, n.pod().DeletionTimestamp)
+	}
+	if waits := n.waits(); waits != "Pod dev-etcd-0 is of an older template, and its eviction is refused" {
+		t.Errorf("it waits for %q", waits)
+	}
+
+	budget := &policyv1.PodDisruptionBudget{}
+	n.get(budget, "dev-etcd")
+	budget.Spec.MaxUnavailable = new(intstr.FromInt32(2))
+	if err := env.Client.Update(t.Context(), budget); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	_, sent := n.pass()
+	if took := time.Since(began); !slices.Contains(sent, evicts) || took < 5*time.Second || took > 12*time.Second {
+		t.Errorf("beside a budget whose status is behind the pass takes %s and sends %q", took, sent)
+	}
+
+	n.budget(allows(1))
+	var next types.UID
+	n.sent.Answer = func(request string) error {
+		if request == evicts && next == "" {
+			if err := env.Client.Delete(t.Context(), n.pod(), client.GracePeriodSeconds(0)); err != nil {
+				t.Error(err)
+			}
+			n.run()
+			next = n.pod().UID
+		}
+		return nil
+	}
+	if _, sent := n.pass(); !slices.Equal(sent, []string{evicts}) {
+		t.Fatalf("the pass sends %q", sent)
+	}
+	if pod := n.pod(); pod.UID != next || next == first || !pod.DeletionTimestamp.IsZero() {
+		t.Errorf("the pod that followed is %s, want %s, and ends at %v", pod.UID, next, pod.DeletionTimestamp)
+	}
+	n.sent.Answer = nil
+	n.budget(allows(1))
+
+	n.in.EtcdImage = "registry.example/etcd:newest"
+	n.build()
+	all := n.until("the newest pod serves", func() bool { return n.serves() && n.pod().UID != next })
+	if evictions := slices.DeleteFunc(all, func(request string) bool { return !strings.HasSuffix(request, " Pod dev-etcd-0") }); !slices.Equal(evictions, []string{evicts}) {
+		t.Errorf("where the budget allows one it sends %q of the pod", evictions)
+	}
+}
