@@ -194,6 +194,17 @@ func TestATenantThatComesBackGoesBehindOneThatHadNoEvent(t *testing.T) {
 	}
 }
 
+func TestPodsThatCannotBeListedHaveNotShownTheFile(t *testing.T) {
+	t.Parallel()
+	e := encrypted(t, "unlisted", testetcd.Config{}, encryptionFile(t, "key-1"))
+	e.r.Reader = interceptor.NewClient(e.stored, interceptor.Funcs{List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+		return errors.New("the management API does not answer")
+	}})
+	if status := e.passes(t, 6*time.Minute); status.Loaded != "" {
+		t.Errorf("after six minutes in which the pods of the API server could not be listed the status is %+v, want no file loaded", status)
+	}
+}
+
 func TestAnotherReplicaLooksOnceBeforeItsFiveMinutesAreOver(t *testing.T) {
 	t.Parallel()
 	e := encrypted(t, "taken-over", testetcd.Config{}, encryptionFile(t, "key-1"))
@@ -247,6 +258,20 @@ func TestARefusedSecretIsAskedOnceARoundAlsoAfterDays(t *testing.T) {
 	e.pass(t)
 	if sent := e.sent(); len(sent) != 2 {
 		t.Errorf("three days later a round over two refused Secrets sends %v, want one request each", sent)
+	}
+}
+
+func TestTheLookOfTheDayFindsARefusedSecretThatItsOwnerHasWritten(t *testing.T) {
+	t.Parallel()
+	e := encrypted(t, "owned", testetcd.Config{}, encryptionFile(t, "key-1"))
+	e.put(t, "key-1", "web/a")
+	e.refuses["web/a"] = tenantAnswer(http.StatusForbidden, "no")
+	version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
+	e.pass(t)
+	e.put(t, "key-2", "web/a")
+	e.clock.Step(24 * time.Hour)
+	if status, _ := e.pass(t); status != e.at(version) {
+		t.Errorf("a day after the owner of a Secret that is refused to Lodia has written it the status is %+v, want %+v", status, e.at(version))
 	}
 }
 
