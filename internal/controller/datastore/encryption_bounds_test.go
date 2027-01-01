@@ -4,17 +4,20 @@
 package datastore_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr/funcr"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -247,20 +250,47 @@ func TestARefusedSecretIsAskedOnceARoundAlsoAfterDays(t *testing.T) {
 	}
 }
 
-func TestATenantIsAskedForNoContentOfASecret(t *testing.T) {
+func TestTheAnswerToTheWriteOfASecretBringsNoneOfItsValues(t *testing.T) {
 	t.Parallel()
-	var accepts []string
+	const password = "aHVudGVyMg=="
+	kept := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace(t), Name: "applied", Annotations: map[string]string{corev1.LastAppliedConfigAnnotation: `{"data":{"password":"` + password + `"}}`}}, Data: map[string][]byte{"password": []byte("hunter2")}}
+	create(t, kept)
+	admin := rest.CopyConfig(asOperator)
+	admin.Impersonate = rest.ImpersonationConfig{}
+	address, _, err := rest.DefaultServerUrlFor(admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenant, err := rest.HTTPClientFor(admin)
+	if err != nil {
+		t.Fatal(err)
+	}
 	e := encrypted(t, "sealed", testetcd.Config{}, encryptionFile(t, "key-1"))
+	var code int
+	var answer []byte
 	e.meets = func(r *http.Request) bool {
-		if r.Method == http.MethodPatch {
-			accepts = append(accepts, r.Header.Get("Accept"))
+		if r.Method != http.MethodPatch {
+			return false
+		}
+		sent := r.Clone(r.Context())
+		sent.RequestURI, sent.URL.Scheme, sent.URL.Host = "", address.Scheme, address.Host
+		sent.Header.Del("Authorization")
+		response, err := tenant.Do(sent)
+		if err != nil {
+			t.Error(err)
+			return false
+		}
+		defer func() { _ = response.Body.Close() }()
+		code = response.StatusCode
+		if answer, err = io.ReadAll(response.Body); err != nil {
+			t.Error(err)
 		}
 		return false
 	}
-	e.put(t, "key-1", "web/a")
+	e.put(t, "key-1", kept.Namespace+"/"+kept.Name)
 	e.loads(t, encryptionFile(t, "key-2", "key-1"))
-	if e.pass(t); len(accepts) != 1 || !strings.Contains(accepts[0], "as=PartialObjectMetadata") {
-		t.Errorf("a Secret is written again by requests that accept %q, want one that takes its metadata alone", accepts)
+	if e.pass(t); code != http.StatusOK || bytes.Contains(answer, []byte(password)) {
+		t.Errorf("an API server answers the write of a Secret with %d and %s, want 200 and no value of the Secret", code, answer)
 	}
 }
 

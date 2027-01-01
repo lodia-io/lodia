@@ -187,7 +187,7 @@ func (e *encryptedTenant) serve(w http.ResponseWriter, r *http.Request) {
 	if _, err := e.etcd.Put(r.Context(), secretsInEtcd+name, e.value(first)); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 	}
-	_, _ = w.Write([]byte(`{"kind":"PartialObjectMetadata","apiVersion":"meta.k8s.io/v1"}`))
+	_, _ = w.Write([]byte(`{"kind":"Table","apiVersion":"meta.k8s.io/v1"}`))
 }
 
 func (e *encryptedTenant) value(on string) string {
@@ -612,7 +612,7 @@ func TestASecretWhoseWriteGetsNoAnswerIsNamedAndHoldsUpNoOther(t *testing.T) {
 	}
 	version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
 	status, _ := e.pass(t)
-	want := lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: "Secret web/a, for which the tenant's API server gives no readable answer: the connection was closed"}
+	want := lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: "Secret web/a, for which the tenant's API server gives no answer: the connection was closed"}
 	if on := e.on(t); status != want || on["key-2"] != 2 {
 		t.Errorf("beside a Secret whose write gets no answer the status is %+v and the values are on %v, want %+v and the two others on key-2", status, on, want)
 	}

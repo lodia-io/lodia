@@ -18,6 +18,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
 	"k8s.io/utils/clock"
@@ -64,7 +65,8 @@ const (
 	// (k8s.io/apiserver@v0.37.4 pkg/server/options/encryptionconfig/metrics/metrics.go#L58-L65).
 	loadedFile = "apiserver_encryption_config_controller_last_config_info"
 
-	metadataOnly = "application/json;as=PartialObjectMetadata;g=meta.k8s.io;v=v1"
+	// asTable, with includeObject=None, leaves the annotations out of the answer, where kubectl apply has put the values of a Secret.
+	asTable = "application/json;as=Table;g=meta.k8s.io;v=v1"
 )
 
 // EncryptionReconciler finds out for PKI which version of the file of the encryption keys every API server has loaded, and what in etcd each key is needed for.
@@ -434,13 +436,13 @@ func write(ctx context.Context, tenant *tenantclient.Client, key string) string 
 	namespace, name, _ := strings.Cut(strings.TrimPrefix(key, secretsPrefix), "/")
 	ctx, cancel := context.WithTimeout(ctx, rewriteTimeout)
 	defer cancel()
-	_, err := tenant.Do(ctx, tenant.Patch(types.MergePatchType).AbsPath("/api/v1/namespaces", namespace, "secrets", name).SetHeader("Accept", metadataOnly).Body([]byte("{}")))
+	_, err := tenant.Do(ctx, tenant.Patch(types.MergePatchType).AbsPath("/api/v1/namespaces", namespace, "secrets", name).Param("includeObject", string(metav1.IncludeNone)).SetHeader("Accept", asTable).Body([]byte("{}")))
 	var answered apierrors.APIStatus
 	switch {
 	case err == nil:
 		return ""
 	case !errors.As(err, &answered):
-		return "for which the tenant's API server gives no readable answer: " + apistatus.Why(err)
+		return "for which the tenant's API server gives no answer: " + apistatus.Why(err)
 	case answered.Status().Message == apierrors.NewNotFound(corev1.Resource("secrets"), name).Error():
 		return ""
 	// The Secret stays: up to 1.36 the API server looks for the Namespace first, and later where a webhook or a policy selects namespaces.
