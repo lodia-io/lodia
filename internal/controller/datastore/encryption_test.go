@@ -303,7 +303,7 @@ func (e *encryptedTenant) at(version string) lodiav1alpha1.EncryptionStatus {
 	return lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, Rewritten: version}
 }
 
-func TestAFileIsLoadedOnceEveryPodHasShownItForFiveMinutesWithoutABreak(t *testing.T) {
+func TestAFileIsLoadedOnceEveryPodHasShownItAtEachQuestionForFiveMinutes(t *testing.T) {
 	t.Parallel()
 	const behind = "pod loading-apiserver-b on node node-b, which has not loaded the file yet"
 	e := encrypted(t, "loading", testetcd.Config{}, encryptionFile(t, "key-1", "key-2"))

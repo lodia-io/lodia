@@ -60,8 +60,8 @@ A `Backup` takes its keys only from a file that a look has found complete.
 - Each Secret written again takes room in etcd until the next compaction, so Lodia stops at nine tenths of the quota.
   Large Secrets can still fill an etcd whose free pages are scattered, and [that is mended](free-a-full-etcd.md).
 - Without that metric, which is alpha, rotations would wait.
-- A pod with the older file that comes and goes between two questions writes with the key before.
-  The next daily look has that Secret written again.
+- A pod that comes with the older file between two questions, or after the last, writes with the key before for as long as it has that file.
+  The next daily look has those Secrets written again.
 
 ## Code
 
