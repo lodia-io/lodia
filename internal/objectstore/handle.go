@@ -51,8 +51,8 @@ var ErrOutcomeUnknown = errors.New("nobody can tell whether the object arrived")
 
 const partSize = 16 << 20
 
-// ending is how long a failed Put may take to end its upload, also once its own context has ended.
-var ending = 30 * time.Second
+// ending is how long a failed Put may take to end its upload, and leaving how long it may go on with that once its context has ended.
+var ending, leaving = 30 * time.Second, 5 * time.Second
 
 // Open calls no store.
 func Open(location Location, credentials Credentials) (*Handle, error) {
@@ -117,9 +117,11 @@ func (h *Handle) Put(ctx context.Context, key string, r io.Reader) error {
 		return nil
 	}
 	u.letGo()
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ending)
+	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), ending)
 	defer cancel()
-	if left := endUpload(ctx, h.client, h.bucket, &full, &u.id); left != nil {
+	soon := leaving
+	defer context.AfterFunc(ctx, func() { time.AfterFunc(soon, cancel) })()
+	if left := endUpload(bounded, h.client, h.bucket, &full, &u.id); left != nil {
 		return &unended{error: err, upload: u.id, key: key, left: left}
 	}
 	return err
