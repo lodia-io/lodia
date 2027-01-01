@@ -28,7 +28,6 @@ kubectl -n team-a wait credentialrotation/prod-eu-cluster-ca-2026-12 --for=condi
 ```
 
 It takes some 20 minutes, and nobody is cut off but [who has followed none of the four before it](#after-several-rotations).
-Nodes, pods and kubeconfigs go on with the old CA, which leads them to the new one.
 
 Then [copy the CA keys](../operate/ca-keys.md) again.
 
@@ -95,7 +94,7 @@ for ip in $(kubectl --kubeconfig prod-eu.kubeconfig get nodes \
 done
 ```
 
-An address with nothing behind it did not answer.
+An address with nothing behind it did not answer, or takes TLS 1.3 alone: ask again without `-tls1_2`, by OpenSSL and not macOS's own `openssl`.
 `kubectl port-forward` to port 10250 of a pod in that node's own network, such as its `kube-proxy`, leads there all the same.
 
 This is the new one:
