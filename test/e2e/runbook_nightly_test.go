@@ -21,6 +21,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -170,7 +171,7 @@ func TestTheManagementClusterFromYesterday(t *testing.T) {
 			})
 			return ctx
 		}).
-		Assess("the tenant turns Ready, a node joins it, and a rotation of the ServiceAccount key is under way in the snapshot", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("the tenant turns Ready, a node joins it, and the snapshot is taken in a rotation of the ServiceAccount key that its grace of a day holds open", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			until(ctx, t, 3*time.Minute, "Ready=True", func(ctx context.Context) error {
 				return controlPlaneReady(ctx, k8s, key, &lodiav1alpha1.ControlPlane{})
 			})
@@ -179,12 +180,17 @@ func TestTheManagementClusterFromYesterday(t *testing.T) {
 			create(ctx, t, access.client, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: metav1.NamespaceDefault, Name: tokenLoop}})
 			ofOldKey = loopToken(ctx, t, access)
 			rotationPolicyInForce(ctx, t, k8s)
-			saKey = createRotation(ctx, t, k8s, key, "serviceaccount-key", lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialServiceAccountKey, GracePeriodSeconds: new(int64)})
+			saKey = createRotation(ctx, t, k8s, key, "serviceaccount-key", lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialServiceAccountKey, GracePeriodSeconds: new(int64(24 * 60 * 60))})
 			rotationReads(ctx, t, k8s, saKey, lodiav1alpha1.ReasonPreparing, time.Minute)
 			onTheManagementNode(ctx, t, cfg, managementSnapshot)
 			return ctx
 		}).
-		Assess("that rotation and one of the kubelet signer with no grace are Completed, the node has joined again, and the newest keys are copied", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("once that grace is 0, that rotation and one of the kubelet signer with no grace are Completed, the node has joined again, and the newest keys are copied", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			patch := client.MergeFrom(saKey.DeepCopy())
+			saKey.Spec.GracePeriodSeconds = new(int64)
+			if err := k8s.Patch(ctx, saKey, patch); err != nil {
+				t.Fatal(err)
+			}
 			signer := createRotation(ctx, t, k8s, key, "kubelet-signer", lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialKubeletSigner, GracePeriodSeconds: new(int64)})
 			for _, o := range []*lodiav1alpha1.CredentialRotation{saKey, signer} {
 				rotationReads(ctx, t, k8s, o, lodiav1alpha1.ReasonCompleted, 20*time.Minute)
@@ -206,6 +212,13 @@ func TestTheManagementClusterFromYesterday(t *testing.T) {
 				if maps.EqualFunc(s.Data, today[name].Data, slices.Equal) {
 					t.Fatalf("%s is the newest one in the snapshot of before its rotation", s.Name)
 				}
+			}
+			open := &lodiav1alpha1.CredentialRotation{}
+			if err := k8s.Get(ctx, client.ObjectKeyFromObject(saKey), open); err != nil {
+				t.Fatal(err)
+			}
+			if c := meta.FindStatusCondition(open.Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Status != metav1.ConditionFalse {
+				t.Fatalf("in the snapshot the rotation of the ServiceAccount key is %+v, want it under way", c)
 			}
 			until(ctx, t, 10*time.Minute, "the tenant refuses the certificate of "+node, func(ctx context.Context) error {
 				if err := readsItsNode(ctx, kubelet, node); !apierrors.IsUnauthorized(err) {
