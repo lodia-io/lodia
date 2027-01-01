@@ -25,10 +25,10 @@ The rule is [todo-holds-what-waits](docs/decisions/todo-holds-what-waits.md); no
   etcd 3.5 kept up to 15,000 of them, and etcd 3.7.5 with Lodia's `--snapshot-catchup-entries` keeps about 1,000.
 - When `lodia-etcd` reads etcd's file ahead by itself, drop `load`, the snapshot that nobody keeps (the `@todo` in `internal/controller/datastore/space.go`), with its tests and its half of step 2 in [free-a-full-etcd](docs/decisions/free-a-full-etcd.md).
   Until then the file of each member of a full etcd crosses the network to the operator.
-- When Lodia starts a tenant's etcd from a save, and raises its revisions as it does (`RevisionBump` and `MarkCompacted` of [etcdutl](https://github.com/etcd-io/etcd/blob/v3.7.5/etcdutl/snapshot/v3_snapshot.go#L245-L253)), such a start restarts no control plane: see to it in `restarts` (`internal/controller/workloads/render.go`), and remove the `@todo` there.
-  A watch below the raised revision ends with an error, so each client lists again by itself.
+- When Lodia starts a tenant's etcd from a save with raised revisions (`RevisionBump` and `MarkCompacted` of [etcdutl](https://github.com/etcd-io/etcd/blob/v3.7.5/etcdutl/snapshot/v3_snapshot.go#L245-L253)), measure whether the control plane still has to restart after it.
+  A watch below the raised revision ends with an error, so each client may list again by itself: see that no API server lists what etcd lacks, and that the controller manager, the scheduler and a kubelet list again.
+  Only if all do, stop that restart in `restarts` (`internal/controller/workloads/render.go`); either way remove the `@todo` there.
   A tenant that had lived and starts with an empty etcd keeps the restart, since its revisions begin again at 1.
-  Measure first that after a start from a save no API server lists what etcd lacks, and that the controller manager lists again.
 - When a tenant's etcd can have three members, give its API server the name of each, `<cp>-etcd-<n>.<cp>-etcd`, in place of the client Service that all its connections share (`Servers` in `internal/etcd`), with the names in etcd's server certificate.
   After a lost node a new connection through the Service can still be sent to the lost member, so an API server hung for up to 53 seconds; with the names none did for more than 11.
   A member that comes back without its data is a learner until it has caught up, and the Service leaves it out.

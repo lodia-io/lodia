@@ -32,7 +32,7 @@ Lodia never writes `spec`: an automatic patch moves `status.target.version`.
 - A window keeps a restart that nobody asked for out of the working day.
   What its owner starts, they start when it suits them.
 - **An edit brings the waiting release with it**, since only the running release can render it.
-- **A restored etcd member** comes back at revisions that the API server has already seen, since etcd-backup-restore [does not raise them](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/snapshot/restorer/restorer.go#L240-L248).
+- **An etcd that begins again, from a save or empty,** can come back at revisions that the API server has already seen.
   Until it restarts, the API server lists objects that are gone and misses new writes.
   Here the wait is the defect.
 - **A certificate that left the client CA bundle** still holds the requests that it opened, such as a watch or `exec`, until their API server stops.

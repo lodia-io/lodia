@@ -50,7 +50,7 @@ Decided 2026-10-25.
   Of anything else it says that there is none, without an error, so a controller reads that uncached.
   A cached read of one more kind starts an informer, which the suites refuse.
 - No event tells of a change outside the cache.
-  So a wait on a Node, a volume claim or somebody else's object looks again within a minute, inside a tenant, too.
+  So a wait on a Node or somebody else's object looks again within a minute, inside a tenant, too.
 - An object under Lodia's name that nobody owns is adopted, but Tenant [adopts none](tenant-resources-by-inventory.md).
   The other exceptions are etcd's StatefulSet and its volumes, which could start a tenant on another's data, the copied keys of a `Backup`, and every Secret of PKI's.
   [A component's credential](a-credential-per-component.md) has exceptions of its own.

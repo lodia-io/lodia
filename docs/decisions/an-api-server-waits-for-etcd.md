@@ -20,7 +20,7 @@ Decided 2026-12-27.
 - **The startup probe gives a start an hour at least.**
 - **The Deployments wait until the cluster of the `ControlPlane`'s etcd is on record and no restore is ahead of it,** and then for nothing about etcd.
   It goes on record once it has answered [the members' controller](lodia-runs-etcd-itself.md) through its quorum.
-  So no API server reads [a restored etcd](restore-replaces-the-source.md) that still holds what binds it to its source.
+  No API server reads [a restored etcd](restore-replaces-the-source.md) before its clean-up, since the Deployments wait for that, too.
   Where etcd's StatefulSet was deleted and made again, they wait once more.
 
 ## Why
