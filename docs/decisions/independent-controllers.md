@@ -57,6 +57,6 @@ Decided 2026-10-25.
 ## Code
 
 - `internal/operator` — manager and cache.
-- `api/v1alpha1/names.go`, `internal/contract` — the names they share.
+- `api/v1alpha1/names.go`, `internal/contract`, `internal/etcdpage` — shared names.
 - `internal/statuswrite`, `internal/ownership` — the writes of `status`, and whose an object is.
 - `internal/controller/writers_test.go` — one writer for each condition, and for each field that its run writes.
