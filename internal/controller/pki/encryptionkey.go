@@ -117,7 +117,7 @@ func (rec encryptionRecord) step(want lodiav1alpha1.EncryptionProvider, w *wish,
 		rec.record, rec.after = record{uids: w.uids}, rec.newest()
 		at, f.lowest = rec.target(want), w.grace
 	}
-	grace := shorter(rec.grace, f.lowest)
+	grace := rec.counts(f.lowest)
 	switch {
 	case at >= 0 && f.uncopied && (grace == nil || *grace > 0):
 		// Nobody copies the file meanwhile, so the grace begins anew after that. One of 0 waits for no copy.
@@ -146,10 +146,22 @@ func (rec encryptionRecord) begun(grace *int64, now time.Time) encryptionRecord 
 	return rec
 }
 
+// counts is the grace that counts now.
+// Less than a day is an object's word for its own key: once that writes, only an object that is there asks for less.
+// An identity in front has no name that says whether it was there before, so then the word does not count either.
+func (rec encryptionRecord) counts(lowest *int64) *int64 {
+	grace := rec.grace
+	provider, first := encryptionkeys.Name(rec.providers[0])
+	if written := provider == encryptionkeys.Identity || first > rec.after; written && grace != nil && *grace < absentGrace {
+		grace = new(absentGrace)
+	}
+	return shorter(grace, lowest)
+}
+
 // writes is when what was added may write, by the grace that counts now.
 // A lowered one is stored with the next step, since each write has every API server load the file again.
 func (rec encryptionRecord) writes(lowest *int64) time.Time {
-	rec.grace = shorter(rec.grace, lowest)
+	rec.grace = rec.counts(lowest)
 	return rec.graceEnd()
 }
 
@@ -256,7 +268,7 @@ func (t *tenant) encryptionStatus() (rewritten bool, waitsFor string) {
 func (t *tenant) encryptionRecord() (left encryptionRecord, at int) {
 	left = readEncryption(t.existing[t.secret(lodiav1alpha1.EncryptionConfigSecret)])
 	if at = left.target(t.encryptionProvider()); at > 0 {
-		left.grace = shorter(left.grace, t.queues[lodiav1alpha1.RotationCredentialEncryptionKey].lowest)
+		left.grace = left.counts(t.queues[lodiav1alpha1.RotationCredentialEncryptionKey].lowest)
 	}
 	return left, at
 }

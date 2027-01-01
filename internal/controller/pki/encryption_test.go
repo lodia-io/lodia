@@ -317,6 +317,32 @@ func TestAChangeOfTheProviderTakesADayUnlessAnObjectBesideItAsksForLess(t *testi
 	e.added(t, encryptionkeys.AESCBC, third, second, first)
 }
 
+func TestAKeyLeftBehindBesideAnObjectWaitsADayAtALaterChangeOfTheProvider(t *testing.T) {
+	t.Parallel()
+	e := encryptionTenant(t, "encryption-left-behind")
+	first := e.keys(t)[0]
+	done := newRotation(t, e.cp, "done", 0, ofEncryptionKey)
+	second := e.added(t, encryptionkeys.Secretbox, first)
+	e.finds(t, loaded)
+	e.pass(t)
+	encryptWith(t, e.cp, encryptionkeys.AESCBC)
+	third, over := e.added(t, encryptionkeys.AESCBC, second, first), e.clock.Now().Truncate(time.Second).Add(25*time.Hour)
+	encryptWith(t, e.cp, encryptionkeys.Secretbox)
+	for _, found := range []func(string) lodiav1alpha1.EncryptionStatus{loaded, rewritten} {
+		e.finds(t, found)
+		e.pass(t)
+	}
+	expectRotation(t, done, "True", lodiav1alpha1.ReasonCompleted)
+
+	encryptWith(t, e.cp, encryptionkeys.AESCBC)
+	e.clock.SetTime(over.Add(-time.Second))
+	e.pass(t)
+	e.holds(t, "in the day of a key that was added beside an object which is Completed since", second, first, third)
+	e.clock.SetTime(over)
+	e.pass(t)
+	e.holds(t, "after that day", third, second, first)
+}
+
 func TestAnObjectStartsBehindOneThatASecretHoldsOnceThatIsDeleted(t *testing.T) {
 	t.Parallel()
 	e := encryptionTenant(t, "encryption-turn")
