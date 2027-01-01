@@ -43,6 +43,11 @@ func TestTheErrorOfARecordReadsTheSameFromEveryProcess(t *testing.T) {
 	}{
 		{"lodia.io/etcd-birth", `empty`, birth, `read the annotation lodia.io/etcd-birth of StatefulSet dev-etcd: it is not a JSON object with one string as "from"`},
 		{"lodia.io/etcd-birth", `{"from":1}`, birth, `read the annotation lodia.io/etcd-birth of StatefulSet dev-etcd: it is not a JSON object with one string as "from"`},
+		{"lodia.io/etcd-birth", `null`, birth, `read the annotation lodia.io/etcd-birth of StatefulSet dev-etcd: it is not a JSON object with one string as "from"`},
+		{"lodia.io/etcd-birth", `{}`, birth, `read the annotation lodia.io/etcd-birth of StatefulSet dev-etcd: it is not a JSON object with one string as "from"`},
+		{"lodia.io/etcd-birth", `{"from":null}`, birth, `read the annotation lodia.io/etcd-birth of StatefulSet dev-etcd: it is not a JSON object with one string as "from"`},
+		{"lodia.io/etcd-birth", `{"from":""}`, birth, `read the annotation lodia.io/etcd-birth of StatefulSet dev-etcd: it is not a JSON object with one string as "from"`},
+		{"lodia.io/etcd-birth", `{"From":"empty"}`, birth, `read the annotation lodia.io/etcd-birth of StatefulSet dev-etcd: it is not a JSON object with one string as "from"`},
 		{"lodia.io/etcd-birth", `{"from":"snapshot"}`, birth, `read the annotation lodia.io/etcd-birth of StatefulSet dev-etcd: from is "snapshot", which this version does not know`},
 		{"lodia.io/etcd-members", `three`, members, `read the annotation lodia.io/etcd-members of StatefulSet dev-etcd: "three" is neither 1 nor 3`},
 	} {
