@@ -87,8 +87,8 @@ func (r *reading) claimEnds() bool {
 	return r.claim != nil && !r.claim.DeletionTimestamp.IsZero()
 }
 
-// replaceable is a pod that a newer template is for.
-// A claim that the cache lacks may be marked for deletion, and its data would go with the pod.
+// replaceable is a pod that a newer template is for and whose claim is not marked for deletion, since the data would go with the pod.
+// A claim that the cache lacks may be marked, and of one that it has only a live read tells for sure.
 func (r *reading) replaceable() bool {
 	return r.older() && r.pod.DeletionTimestamp.IsZero() && r.claim != nil && !r.claimEnds()
 }

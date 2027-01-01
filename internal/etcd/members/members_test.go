@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -123,7 +124,7 @@ func newTenantWith(t *testing.T, change func(*appsv1.StatefulSet)) *tenant {
 
 func (n *tenant) restart() {
 	n.members = &members.Reconciler{
-		Client: n.sent.Writes(env.Client), Clock: n.clock,
+		Client: n.sent.Writes(env.Client), Reader: env.Client, Clock: n.clock,
 		Etcd: &etcd.Client{Secrets: env.Client, Dial: n.kubelet.Dial},
 	}
 }
@@ -508,7 +509,7 @@ func (r *refusals) Patch(ctx context.Context, obj client.Object, patch client.Pa
 func TestOfTwoControllersOneMakesEachChangeAndTheOtherIsRefused(t *testing.T) {
 	t.Parallel()
 	n := newTenant(t)
-	second := &members.Reconciler{Client: env.Client, Clock: n.clock, Etcd: n.members.Etcd}
+	second := &members.Reconciler{Client: env.Client, Reader: env.Client, Clock: n.clock, Etcd: n.members.Etcd}
 	first := &refusals{Client: n.members.Client}
 	n.members.Client = first
 	sent := 0
@@ -686,14 +687,14 @@ func TestANewerRevisionReplacesThePodOnce(t *testing.T) {
 	}
 }
 
-type stalePod struct {
+type stale struct {
 	client.Client
-	pod *corev1.Pod
+	shows client.Object
 }
 
-func (s *stalePod) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	if pod, ok := obj.(*corev1.Pod); ok {
-		s.pod.DeepCopyInto(pod)
+func (s *stale) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if reflect.TypeOf(obj) == reflect.TypeOf(s.shows) {
+		reflect.ValueOf(obj).Elem().Set(reflect.ValueOf(s.shows.DeepCopyObject()).Elem())
 		return nil
 	}
 	return s.Client.Get(ctx, key, obj, opts...)
@@ -707,7 +708,7 @@ func TestACacheThatStillShowsThePodBeforeDoesNotEndTheNext(t *testing.T) {
 	n.buildsANewerTemplate()
 	n.until("the next pod serves", func() bool { return n.serves() && n.pod().UID != before.UID })
 	next := n.pod().UID
-	n.members.Client = &stalePod{Client: n.members.Client, pod: before}
+	n.members.Client = &stale{Client: n.members.Client, shows: before}
 	n.pass()
 	n.after(time.Minute)
 	if _, sent := n.pass(); !slices.Equal(sent, []string{"delete Pod dev-etcd-0"}) {
@@ -715,6 +716,46 @@ func TestACacheThatStillShowsThePodBeforeDoesNotEndTheNext(t *testing.T) {
 	}
 	if pod := n.pod(); pod.UID != next || !pod.DeletionTimestamp.IsZero() {
 		t.Errorf("after it the pod is %s, which ends at %v, want %s", pod.UID, pod.DeletionTimestamp, next)
+	}
+}
+
+func TestAPodStaysWhereOnlyTheCacheShowsTheGroundToReplaceIt(t *testing.T) {
+	t.Parallel()
+	for name, behind := range map[string]func(*tenant) client.Object{
+		"the claim is marked for deletion": func(n *tenant) client.Object {
+			claim := n.claim()
+			n.buildsANewerTemplate()
+			n.marksTheClaim()
+			return claim
+		},
+		"the claim is another": func(n *tenant) client.Object {
+			claim := n.claim()
+			n.buildsANewerTemplate()
+			claim.UID = "gone"
+			return claim
+		},
+		"the pod is of the newest template": func(n *tenant) client.Object {
+			set, first := n.set(), n.pod().UID
+			n.buildsANewerTemplate()
+			n.until("the next pod serves", func() bool { return n.serves() && n.pod().UID != first })
+			return set
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			n := newTenant(t)
+			n.bears()
+			shows := behind(n)
+			n.run()
+			before := n.pod()
+			n.members.Client = &stale{Client: n.members.Client, shows: shows}
+			if _, sent := n.pass(); len(sent) != 0 {
+				t.Errorf("the pass sends %q", sent)
+			}
+			if pod := n.pod(); pod.UID != before.UID || !pod.DeletionTimestamp.IsZero() {
+				t.Errorf("the pod %s ends at %v", before.UID, pod.DeletionTimestamp)
+			}
+		})
 	}
 }
 

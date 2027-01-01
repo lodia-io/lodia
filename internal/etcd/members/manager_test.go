@@ -67,7 +67,7 @@ func TestAManagersPassesEndABirthAndThenSendTheAPIServerNothing(t *testing.T) {
 	}
 	record := seen.Record()
 	n.members = &members.Reconciler{
-		Client: record.Client(cached), Record: record, Clock: clock.RealClock{},
+		Client: record.Client(cached), Reader: record.Reader(live), Record: record, Clock: clock.RealClock{},
 		Etcd: &etcd.Client{Secrets: secretcache.New(mgr.GetCache(), live), Dial: n.kubelet.Dial},
 	}
 	if err := n.members.SetupWithManager(mgr, 1); err != nil {

@@ -44,9 +44,11 @@ const (
 	passTime = time.Minute
 )
 
-// Reconciler reads all but the pages and the etcds from the cache of its Client, so that a tenant at rest costs the API server nothing.
+// Reconciler reads from the cache of its Client, so that a tenant at rest costs the API server nothing.
 type Reconciler struct {
 	client.Client
+	// Reader is live, and is asked right before a pod is deleted and nowhere else.
+	Reader client.Reader
 	Record *consistency.Record
 	Etcd   *etcd.Client
 	Clock  clock.PassiveClock
@@ -190,10 +192,28 @@ func (r *Reconciler) make(ctx context.Context, read *reading, c change) error {
 		log.Info("the word goes off the etcd member", "word", read.word.ID)
 		return r.annotate(ctx, read.pod, func(pod *corev1.Pod) { delete(pod.Annotations, lodiav1alpha1.EtcdStartAnnotation) })
 	case deletePod:
+		if stands, err := r.stillReplaceable(ctx, read); err != nil || !stands {
+			return err
+		}
 		log.Info("the etcd member's pod of an older template is deleted", "uid", read.pod.UID)
 		return gone(r.Delete(ctx, read.pod, client.Preconditions{UID: &read.pod.UID}))
 	}
 	return nil
+}
+
+// stillReplaceable asks the API server, since the cache may not know yet that the claim is marked for deletion, and then the data goes with the pod.
+func (r *Reconciler) stillReplaceable(ctx context.Context, read *reading) (bool, error) {
+	live := *read
+	live.set, live.claim = &appsv1.StatefulSet{}, &corev1.PersistentVolumeClaim{}
+	for _, each := range []struct{ cached, live client.Object }{{read.set, live.set}, {read.claim, live.claim}} {
+		if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(each.cached), each.live); err != nil {
+			return false, client.IgnoreNotFound(err)
+		}
+		if each.live.GetUID() != each.cached.GetUID() {
+			return false, nil
+		}
+	}
+	return live.replaceable(), nil
 }
 
 // record writes the records and what the members say in one patch, which names the version that was read.
