@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -27,6 +28,7 @@ import (
 	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
@@ -879,6 +881,32 @@ func TestARecordThatCannotBeReadStopsThePass(t *testing.T) {
 				t.Errorf("the pass sends %q and ends with %v", sent, err)
 			}
 		})
+	}
+}
+
+func TestAPanicOfAReadIsTheTenantsErrorWithItsStackInTheLog(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.bears()
+	n.members.Etcd = nil
+	lines := make(chan string, 10)
+	ctx := logf.IntoContext(t.Context(), funcr.New(func(_, line string) { lines <- line }, funcr.Options{}))
+	n.sent.Take()
+	_, err := n.members.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.in.ControlPlane)})
+	if sent := n.sent.Take(); err == nil || strings.Count(err.Error(), "panic: runtime error: ") != 2 || len(sent) != 0 {
+		t.Errorf("the pass sends %q and ends with %v", sent, err)
+	}
+	close(lines)
+	var logged []string
+	for line := range lines {
+		logged = append(logged, line)
+	}
+	for _, read := range []string{"etcd.(*Client).Page", "etcd.(*Client).Ask"} {
+		if !slices.ContainsFunc(logged, func(line string) bool {
+			return strings.Contains(line, "Observed a panic") && strings.Contains(line, read)
+		}) {
+			t.Errorf("no line of the log has the stack of %s: %q", read, logged)
+		}
 	}
 }
 

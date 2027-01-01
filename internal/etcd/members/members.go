@@ -7,6 +7,7 @@ package members
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
@@ -153,13 +155,34 @@ func (r *Reconciler) read(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (
 	}
 	// Side by side, since each can take its whole time.
 	var wg sync.WaitGroup
-	wg.Go(func() { read.page, read.unpaged = r.Etcd.Page(ctx, pod) })
-	wg.Go(func() { read.answer, read.unasked = r.Etcd.Ask(ctx, cp.Name, read.set, pod) })
+	var panicked [2]error
+	wg.Go(func() {
+		defer recovered(ctx, &panicked[0])
+		read.page, read.unpaged = r.Etcd.Page(ctx, pod)
+	})
+	wg.Go(func() {
+		defer recovered(ctx, &panicked[1])
+		read.answer, read.unasked = r.Etcd.Ask(ctx, cp.Name, read.set, pod)
+	})
 	wg.Wait()
+	if err := errors.Join(panicked[:]...); err != nil {
+		return nil, err
+	}
 	log, now := r.logs.Of(client.ObjectKeyFromObject(cp)), r.Clock.Now()
 	log.Info(ctx, now, "read the page of the etcd member", read.unpaged, "pod", pod.Name)
 	log.Info(ctx, now, "ask the etcd member", read.unasked, "pod", pod.Name)
 	return read, nil
+}
+
+// recovered makes a panic of a goroutine the pass's error, as controller-runtime does on the pass's own goroutine alone: any other panic ends the operator
+// (https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/internal/controller/controller.go#L196-L213).
+func recovered(ctx context.Context, err *error) {
+	if panicked := recover(); panicked != nil {
+		for _, handle := range utilruntime.PanicHandlers {
+			handle(ctx, panicked)
+		}
+		*err = fmt.Errorf("panic: %v [recovered]", panicked)
+	}
 }
 
 func (r *Reconciler) find(ctx context.Context, cp *lodiav1alpha1.ControlPlane, name string, obj client.Object) (bool, error) {
