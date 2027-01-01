@@ -6,7 +6,9 @@ package datastore
 import (
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -18,6 +20,18 @@ func TestTheRehearsalOfBackupsWakesForWhatItReads(t *testing.T) {
 	waketest.Wakes(t, backupRehearsalWatch,
 		"metadata.uid", "metadata.generation", "metadata.deletionTimestamp", "spec",
 	)
+}
+
+func TestTheRehearsalOfBackupsWakesForAnotherStatefulSetUnderTheNameAndNotForAnotherStatus(t *testing.T) {
+	set := func(uid types.UID, ready int32) *appsv1.StatefulSet {
+		return &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{UID: uid}, Status: appsv1.StatefulSetStatus{ReadyReplicas: ready}}
+	}
+	if comesOrGoes.Update(event.UpdateEvent{ObjectOld: set("a", 0), ObjectNew: set("a", 1)}) {
+		t.Error("another status of the StatefulSet wakes it")
+	}
+	if !comesOrGoes.Update(event.UpdateEvent{ObjectOld: set("a", 0), ObjectNew: set("b", 0)}) {
+		t.Error("a StatefulSet that replaced another while the watch was down does not wake it")
+	}
 }
 
 func TestTheRecoveryOfAFullEtcdWakesForWhatItReads(t *testing.T) {

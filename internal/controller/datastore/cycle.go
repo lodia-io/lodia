@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
@@ -16,11 +17,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/consistency"
-	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/wake"
 )
@@ -30,12 +32,11 @@ const (
 	BackupRehearsalFieldManager = "lodia/" + BackupRehearsalName
 )
 
-// BackupRehearsalReconciler writes BackupReady, which is True of no ControlPlane: no Etcd has a store.
+// BackupRehearsalReconciler writes BackupReady, which is True of no ControlPlane: no etcd has a store.
 type BackupRehearsalReconciler struct {
 	client.Client
 	Record *consistency.Record
 	Events events.EventRecorder
-	Druid  *etcddruid.Engine
 }
 
 func (r *BackupRehearsalReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
@@ -44,9 +45,12 @@ func (r *BackupRehearsalReconciler) SetupWithManager(mgr ctrl.Manager, workers i
 		Named(BackupRehearsalName).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute, RateLimiter: consistency.BackOff()}).
 		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(backupRehearsalWatch)).
-		Owns(r.Druid.StoreObject(), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Owns(&appsv1.StatefulSet{}, builder.WithPredicates(comesOrGoes)).
 		Complete(r)
 }
+
+// comesOrGoes lets an update through where it is another object under the name: a watch that broke off may show both events as one.
+var comesOrGoes = predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool { return e.ObjectOld.GetUID() != e.ObjectNew.GetUID() }}
 
 var backupRehearsalWatch = wake.On(backupRehearsalReads, backupRehearsalWakes)
 
@@ -61,7 +65,7 @@ func backupRehearsalWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlP
 
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/status,verbs=patch
-// +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcds,verbs=get;list;watch
+// +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 func (r *BackupRehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
@@ -81,14 +85,11 @@ func (r *BackupRehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	if !cp.DeletionTimestamp.IsZero() || ptr.Deref(cp.Spec.Paused, false) {
 		return ctrl.Result{}, nil
 	}
-	etcd, err := r.Druid.Get(ctx, r.Client, cp)
+	set, err := ownEtcd(ctx, r.Client, cp)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if etcd != nil && !etcd.ControlledBy(cp) {
-		etcd = nil
-	}
-	return ctrl.Result{}, r.report(ctx, stored, unstored(etcd))
+	return ctrl.Result{}, r.report(ctx, stored, unstored(contract.EtcdName(cp.Name), set != nil))
 }
 
 func (r *BackupRehearsalReconciler) report(ctx context.Context, stored *lodiav1alpha1.ControlPlane, c metav1.Condition) error {
@@ -101,10 +102,10 @@ func (r *BackupRehearsalReconciler) report(ctx context.Context, stored *lodiav1a
 }
 
 // unstored is BackupReady of an etcd without snapshots.
-func unstored(etcd *etcddruid.Store) metav1.Condition {
-	c := metav1.Condition{Type: lodiav1alpha1.ConditionBackupReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForDatastore, Message: "this ControlPlane has no Etcd yet"}
-	if etcd != nil {
-		c.Reason, c.Message = lodiav1alpha1.ReasonNoBackupStore, fmt.Sprintf("Etcd %s has no backup store", etcd.Name())
+func unstored(name string, exists bool) metav1.Condition {
+	c := metav1.Condition{Type: lodiav1alpha1.ConditionBackupReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForDatastore, Message: fmt.Sprintf("this ControlPlane has no StatefulSet %s yet", name)}
+	if exists {
+		c.Reason, c.Message = lodiav1alpha1.ReasonNoBackupStore, fmt.Sprintf("StatefulSet %s has no backup store", name)
 	}
 	return c
 }

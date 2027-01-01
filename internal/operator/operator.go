@@ -320,7 +320,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 		nodes:     newNodes(secrets, in.Config.Health),
 		rehearsal: newRehearsal(secrets, druid, in),
 	}
-	c.backupRehearsal = &datastore.BackupRehearsalReconciler{Druid: druid}
+	c.backupRehearsal = &datastore.BackupRehearsalReconciler{}
 	c.backupRehearsal.Record, c.backupRehearsal.Client, _ = recorded()
 	c.health.DialContext, c.nodes.DialContext = in.Dial, in.Dial
 	for _, each := range []struct {

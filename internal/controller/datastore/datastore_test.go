@@ -225,7 +225,7 @@ func TestMain(m *testing.M) {
 	if err := built.SetupWithManager(mgr, 10); err != nil {
 		env.Fatal("controller", err)
 	}
-	if err := (&datastore.BackupRehearsalReconciler{Client: rehearsalReads, Record: rehearsalRecord, Druid: newDruid()}).SetupWithManager(mgr, 10); err != nil {
+	if err := (&datastore.BackupRehearsalReconciler{Client: rehearsalReads, Record: rehearsalRecord}).SetupWithManager(mgr, 10); err != nil {
 		env.Fatal("backup rehearsal reconciler", err)
 	}
 	ctx := env.StartManager(mgr)

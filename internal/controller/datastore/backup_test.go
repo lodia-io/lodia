@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -382,30 +383,32 @@ func waitBackupReady(t *testing.T, ns, name string, status metav1.ConditionStatu
 	})
 }
 
-func TestBackupReadyWithoutAStoreToAnswerFor(t *testing.T) {
+func TestBackupReadyFollowsTheStatefulSetAsItComesAndGoes(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"without a store", "with a store whose Secret is missing"} {
-		t.Run("a class "+name, func(t *testing.T) {
-			t.Parallel()
-			ns := namespace(t)
-			createClass(t, eitherClass(ns)[name])
-			unblock := blockCertificates(t, ns, "plain")
-			create(t, controlPlane(ns, "plain", ns))
-			waitBackupReady(t, ns, "plain", metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "this ControlPlane has no Etcd yet")
-			unblock()
-			waitBackupReady(t, ns, "plain", metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, "Etcd plain-etcd has no backup store")
+	ns := leftAlone(t)
+	cp := controlPlane(ns, "plain", "")
+	create(t, cp)
+	runIn(t, ns, func(mgr ctrl.Manager) error {
+		return (&datastore.BackupRehearsalReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr, 1)
+	})
+	waitBackupReady(t, ns, "plain", metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "this ControlPlane has no StatefulSet plain-etcd yet")
+	runsEtcd(t, k8s, cp, spaceQuota)
+	waitBackupReady(t, ns, "plain", metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, "StatefulSet plain-etcd has no backup store")
 
-			var managers []string
-			for _, entry := range getControlPlane(t, ns, "plain").ManagedFields {
-				if entry.Subresource == "status" && strings.Contains(string(entry.FieldsV1.GetRawBytes()), `"k:{\"type\":\"BackupReady\"}"`) {
-					managers = append(managers, entry.Manager)
-				}
-			}
-			if !reflect.DeepEqual(managers, []string{datastore.BackupRehearsalFieldManager}) {
-				t.Errorf("BackupReady is written by %v, want %s alone", managers, datastore.BackupRehearsalFieldManager)
-			}
-		})
+	var managers []string
+	for _, entry := range getControlPlane(t, ns, "plain").ManagedFields {
+		if entry.Subresource == "status" && strings.Contains(string(entry.FieldsV1.GetRawBytes()), `"k:{\"type\":\"BackupReady\"}"`) {
+			managers = append(managers, entry.Manager)
+		}
 	}
+	if !reflect.DeepEqual(managers, []string{datastore.BackupRehearsalFieldManager}) {
+		t.Errorf("BackupReady is written by %v, want %s alone", managers, datastore.BackupRehearsalFieldManager)
+	}
+
+	if err := k8s.Delete(t.Context(), &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "plain-etcd"}}); err != nil {
+		t.Fatal(err)
+	}
+	waitBackupReady(t, ns, "plain", metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "this ControlPlane has no StatefulSet plain-etcd yet")
 }
 
 func runBackupReconciler(t *testing.T, ns string) {
