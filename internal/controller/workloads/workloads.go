@@ -1352,7 +1352,7 @@ func lingering(deployments map[string]*appsv1.Deployment, reported *lodiav1alpha
 			continue
 		}
 		if at := slot(reported, component).RestartTime; contract.RestartTime(d.Spec.Template.Annotations).After(ptr.Deref(at, metav1.Time{}).Time) {
-			notes = append(notes, metav1.Condition{Message: "no rotation ends before every pod of " + component + " has restarted" + terminating(d) + ": if their node is lost, see " + lostNode})
+			notes = append(notes, metav1.Condition{Message: "a rotation that restarts " + component + " waits for every pod of it" + terminating(d) + ": if their node is lost, see " + lostNode})
 		}
 	}
 	return notes
