@@ -735,12 +735,14 @@ func TestAWordThatTheKubeletLosesIsWrittenAgain(t *testing.T) {
 	}
 }
 
+func ofAnotherControlPlane(set *appsv1.StatefulSet) {
+	command := set.Spec.Template.Spec.Containers[0].Command
+	command[slices.IndexFunc(command, func(arg string) bool { return strings.HasPrefix(arg, "--control-plane=") })] = "--control-plane=another"
+}
+
 func TestAPodThatWouldMakeAnotherClusterIsNotToldToGo(t *testing.T) {
 	t.Parallel()
-	n := newTenantWith(t, func(set *appsv1.StatefulSet) {
-		command := set.Spec.Template.Spec.Containers[0].Command
-		command[slices.IndexFunc(command, func(arg string) bool { return strings.HasPrefix(arg, "--control-plane=") })] = "--control-plane=another"
-	})
+	n := newTenantWith(t, ofAnotherControlPlane)
 	n.until("the word is tried", func() bool { return n.member().State == "Tried" })
 	n.after(time.Hour)
 	n.passes(5)
@@ -912,6 +914,66 @@ func TestAnOlderPodThatNeverRunsIsReplacedAfterAMinute(t *testing.T) {
 			n.bears()
 			if n.pod().UID == stuck {
 				t.Error("the pod still stands")
+			}
+		})
+	}
+}
+
+func TestATemplateThatMendsABirthReplacesThePodAfterAMinute(t *testing.T) {
+	t.Parallel()
+	n := newTenantWith(t, ofAnotherControlPlane)
+	n.until("the word is tried", func() bool { return n.member().State == "Tried" })
+	stuck := n.pod().UID
+	n.change = func(*appsv1.StatefulSet) {}
+	n.build()
+	n.passes(3)
+	n.after(time.Minute - 1)
+	if sent := n.passes(3); len(sent) != 0 {
+		t.Errorf("within the minute the controller sends %q", sent)
+	}
+	n.after(1)
+	if sent := n.passes(1); !slices.Equal(sent, []string{"delete Pod dev-etcd-0"}) {
+		t.Errorf("after the minute it sends %q, and waits for %q", sent, n.waits())
+	}
+	n.bears()
+	if n.pod().UID == stuck {
+		t.Error("the pod still stands")
+	}
+}
+
+func TestABirthEndsAfterAnOperatorThatWasBehindGaveTheNextPodAnOlderWord(t *testing.T) {
+	t.Parallel()
+	for _, recorded := range []int{1, 2} {
+		t.Run(fmt.Sprintf("with %d words on record", recorded), func(t *testing.T) {
+			t.Parallel()
+			n := newTenant(t)
+			var before *appsv1.StatefulSet
+			n.until("the pod that is told to go is on record", func() bool {
+				start := n.records().Seeding
+				if start != nil && start.Go == "" {
+					before = n.set()
+				}
+				return start != nil && start.Go != ""
+			})
+			first := n.records().Seeding.Words[0]
+			n.replace()
+			if recorded == 2 {
+				n.until("the next word is on record", func() bool { return len(n.records().Seeding.Words) == 2 })
+			}
+			behind := &members.Reconciler{Client: &stale{Client: env.Client, shows: before}, Reader: env.Client, Clock: n.clock, Etcd: n.members.Etcd}
+			testenv.Eventually(t, func() error {
+				n.run()
+				if _, err := behind.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.in.ControlPlane)}); err != nil {
+					return err
+				}
+				if page, err := n.members.Etcd.Page(t.Context(), n.pod()); err != nil || page.State != "Tried" || page.Word != first {
+					return fmt.Errorf("the next pod says %+v, %v", page, err)
+				}
+				return nil
+			})
+			n.bears()
+			if started := n.records().Says.Started; started.Word == first {
+				t.Errorf("the start ended by its first word %s, whose cluster was lost", first)
 			}
 		})
 	}

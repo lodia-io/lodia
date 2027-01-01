@@ -115,17 +115,11 @@ func (r *reading) replaceable() bool {
 	return r.older() && r.pod.DeletionTimestamp.IsZero() && r.claim != nil && !r.claimEnds()
 }
 
-func (r *reading) silent() bool {
-	return r.page == nil && r.answer == nil && !slices.ContainsFunc(r.pod.Status.ContainerStatuses, func(c corev1.ContainerStatus) bool {
-		return c.Name == etcd.ContainerName && c.Ready
-	})
-}
-
 // memory is since when something has held of one pod, in every pass.
 type memory struct {
 	pod types.UID
-	// silent, unanswered and unshown are zero for what does not hold.
-	silent, unanswered, unshown time.Time
+	// unanswered and unshown are zero for what does not hold.
+	unanswered, unshown time.Time
 	// word is the text that unshown is of.
 	word string
 }
@@ -147,7 +141,6 @@ func (m memory) after(r *reading, now time.Time) memory {
 			return before
 		}
 	}
-	m.silent = since(m.silent, r.silent())
 	m.unanswered = since(m.unanswered, r.cluster() == nil)
 	if text := r.pod.Annotations[lodiav1alpha1.EtcdStartAnnotation]; m.word != text {
 		m.word, m.unshown = text, time.Time{}
@@ -221,21 +214,18 @@ func unanswered(r *reading, m memory, now time.Time) change {
 	start := r.records.Seeding
 	// A tenant that has lived never begins again by itself, whatever its volume shows.
 	lived := r.records.Formed != nil || r.records.Born != nil
-	lasted := func(since time.Time) bool { return !since.IsZero() && now.Sub(since) >= silence }
 	switch {
 	case !lived && start == nil && r.birth != nil:
 		records := r.records
 		records.Seeding = &etcd.Seeding{From: r.birth.From, Member: r.podName(), Words: []string{r.fresh}}
 		return change{do: writeRecords, records: records}
-	case r.replaceable() && lasted(m.silent):
+	// The operator alone may be shut out, and the newer template may be what lets it in, or what ends the start.
+	case r.replaceable() && now.Sub(m.unanswered) >= silence:
 		return change{do: deletePod}
 	case !lived && start != nil:
 		return seed(r, *start, m, now)
 	case r.word != nil:
 		return change{do: takeWordOff}
-	// The operator alone may be shut out, and the newer template may be what lets it in.
-	case r.replaceable() && lasted(m.unanswered):
-		return change{do: deletePod}
 	}
 	return change{}
 }
@@ -249,11 +239,12 @@ func seed(r *reading, start etcd.Seeding, m memory, now time.Time) change {
 	}
 	newest := start.Words[len(start.Words)-1]
 	switch carries := r.word != nil && r.word.ID == newest; {
-	// The volume on which the word's cluster was made shows nothing.
-	case start.Go != "" && r.says(etcdpage.StateNoData):
+	// The pod that was told to go may have begun the word's cluster, of which the volume shows nothing now.
+	case start.Go != "" && (r.says(etcdpage.StateNoData) || r.says(etcdpage.StateTried) && start.Go != r.pod.UID):
 		start.Words, start.Go = append(slices.Clone(start.Words), r.fresh), ""
 		return record(start)
-	case start.Go == "" && r.says(etcdpage.StateNoData) && r.pod.DeletionTimestamp.IsZero() && !carries:
+	// The pod may carry an older word, from an operator that was behind.
+	case (r.says(etcdpage.StateNoData) || r.says(etcdpage.StateTried)) && r.pod.DeletionTimestamp.IsZero() && !carries:
 		return change{do: writeWord, word: etcdpage.Word{ID: newest, From: start.From}}
 	case start.Go == "" && r.tried(newest):
 		start.Go = r.pod.UID
@@ -273,13 +264,8 @@ func again(r *reading, c change, m memory, now time.Time) time.Duration {
 	if c.do != nothing || r.records.Seeding != nil || r.word != nil {
 		return time.Second
 	}
-	next := time.Minute
-	if r.replaceable() {
-		for _, since := range []time.Time{m.silent, m.unanswered} {
-			if left := silence - now.Sub(since); !since.IsZero() && left > 0 {
-				next = min(next, left)
-			}
-		}
+	if left := silence - now.Sub(m.unanswered); r.replaceable() && left > 0 {
+		return left
 	}
-	return next
+	return time.Minute
 }

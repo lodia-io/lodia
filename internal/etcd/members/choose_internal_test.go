@@ -120,12 +120,8 @@ func claimEnds(r *reading) { r.claim.DeletionTimestamp = new(metav1.NewTime(now)
 
 func claimUnseen(r *reading) { r.claim = nil }
 
-func ready(r *reading) {
-	r.pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "etcd", Ready: true}}
-}
-
 func since(ago time.Duration) memory {
-	return memory{silent: now.Add(-ago), unanswered: now.Add(-ago), unshown: now.Add(-ago)}
+	return memory{unanswered: now.Add(-ago), unshown: now.Add(-ago)}
 }
 
 func (m memory) of(r *reading) memory {
@@ -185,8 +181,8 @@ func TestEachRowMakesItsChangeAndThenTheNext(t *testing.T) {
 		then  change
 	}{
 		{"the cluster on record answers, and the pod carries a word", member(formed, answers(other), word(etcdpage.Word{ID: first, Go: true})), memory{}, takeOff, none},
-		{"the cluster on record answers from a pod of an older template", member(formed, answers(other), older, ready), memory{}, remove, none},
-		{"the cluster on record answers", member(formed, answers(other), ready), memory{}, none, none},
+		{"the cluster on record answers from a pod of an older template", member(formed, answers(other), older), memory{}, remove, none},
+		{"the cluster on record answers", member(formed, answers(other)), memory{}, none, none},
 
 		{"the cluster of the start answers", member(start("this pod", first), answers(makes(first)), word(etcdpage.Word{ID: first, Go: true})), memory{}, forms("empty", first, makes(first), makes(first)), takeOff},
 		{"the cluster of an earlier word of the start answers", member(start("", first, second), answers(makes(first))), memory{}, forms("empty", first, makes(first), makes(first)), none},
@@ -197,19 +193,22 @@ func TestEachRowMakesItsChangeAndThenTheNext(t *testing.T) {
 		{"a cluster answers that no word of the start makes", member(start("this pod", first), answers(other)), memory{}, none, none},
 
 		{"a birth has no start yet", empty(), memory{}, seeds("", fresh), none},
-		{"a pod of an older template has been silent for a minute", member(formed, older), since(time.Minute), remove, none},
-		{"a pod of an older template has been silent for a minute under a start", member(start("", first), older), since(time.Minute), remove, none},
+		{"nobody has answered from a pod of an older template for a minute", member(formed, older), since(time.Minute), remove, none},
+		{"an etcd of an older template has answered for itself alone for a minute", member(formed, answers(other), forItselfAlone, older), since(time.Minute), remove, none},
+		{"nobody has answered from a pod of an older template for a minute under a start", member(start("", first), older), since(time.Minute), remove, none},
+		{"only the page of a pod of an older template has answered for a minute under a start", member(start("this pod", first), older, page(etcdpage.StateForeign, "")), since(time.Minute), remove, none},
 		{"the volume of the pod that was told to go shows nothing", member(start("this pod", first), page(etcdpage.StateNoData, first), word(etcdpage.Word{ID: first, Go: true})), memory{}, seeds("", first, fresh), put(etcdpage.Word{ID: fresh})},
 		{"the volume shows nothing under the successor of the pod that was told to go", member(start("another", first), page(etcdpage.StateNoData, "")), memory{}, seeds("", first, fresh), put(etcdpage.Word{ID: fresh})},
+		{"the successor of the pod that was told to go has tried the word", member(start("another", first), page(etcdpage.StateTried, first), word(etcdpage.Word{ID: first})), memory{}, seeds("", first, fresh), put(etcdpage.Word{ID: fresh})},
 		{"the pod has no word of the start", member(start("", first), page(etcdpage.StateNoData, "")), memory{}, put(etcdpage.Word{ID: first}), none},
 		{"the pod has an older word of the start", member(start("", first, second), page(etcdpage.StateNoData, first), word(etcdpage.Word{ID: first, Go: true})), memory{}, put(etcdpage.Word{ID: second}), none},
+		{"the pod has tried an older word of the start", member(start("", first, second), page(etcdpage.StateTried, first), word(etcdpage.Word{ID: first})), memory{}, put(etcdpage.Word{ID: second}), none},
+		{"the pod that was told to go has tried an older word", member(start("this pod", first, second), page(etcdpage.StateTried, first), word(etcdpage.Word{ID: first})), memory{}, put(etcdpage.Word{ID: second}), none},
 		{"the newest word is tried", member(start("", first, second), page(etcdpage.StateTried, second), word(etcdpage.Word{ID: second, Again: 2})), memory{}, seeds("this pod", first, second), put(etcdpage.Word{ID: second, Go: true})},
 		{"the pod on record has no go in its word", member(start("this pod", first), page(etcdpage.StateTried, first), word(etcdpage.Word{ID: first})), memory{}, put(etcdpage.Word{ID: first, Go: true}), none},
 		{"the page has not shown the word for five seconds", member(start("", first), page(etcdpage.StateNoData, ""), word(etcdpage.Word{ID: first, Again: 4})), since(5 * time.Second), put(etcdpage.Word{ID: first, Again: 5}), none},
 		{"the page has not shown the go for five seconds", member(start("this pod", first), page(etcdpage.StateTried, first), word(etcdpage.Word{ID: first, Go: true})), since(5 * time.Second), put(etcdpage.Word{ID: first, Go: true, Again: 1}), none},
 		{"the pod carries a word without a start", member(formed, page(etcdpage.StateFailed, first), word(etcdpage.Word{ID: first})), memory{}, takeOff, none},
-		{"nobody has reached a pod of an older template for a minute", member(formed, older, ready), since(time.Minute), remove, none},
-		{"an etcd of an older template has answered for itself alone for a minute", member(formed, answers(other), forItselfAlone, older), since(time.Minute), remove, none},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			m := c.after.of(c.read)
@@ -233,11 +232,11 @@ func TestOfTwoRowsThatApplyTheFirstIsMade(t *testing.T) {
 		want change
 	}{
 		{"a word comes off before its pod is replaced", member(formed, answers(other), older, stray), takeOff},
-		{"a start is recorded before a silent pod is replaced", member(older), seeds("", fresh)},
+		{"a start is recorded before an unanswered pod is replaced", member(older), seeds("", fresh)},
 		{"a start is recorded before a word of none comes off", member(stray), seeds("", fresh)},
-		{"a silent pod is replaced before its word comes off", member(formed, older, stray), remove},
-		{"a silent pod is replaced before a start goes on", member(start("this pod", first), older, stray), remove},
-		{"a word comes off before a pod is replaced that only the operator misses", member(formed, older, ready, stray), takeOff},
+		{"an unanswered pod is replaced before its word comes off", member(formed, older, stray), remove},
+		{"an unanswered pod is replaced before a start goes on", member(start("", first), older, page(etcdpage.StateNoData, "")), remove},
+		{"a new word is recorded before the last one is put on", member(start("another", first, second), page(etcdpage.StateTried, first), stray), seeds("", first, second, fresh)},
 		{"a new word is recorded before the last one is written again", member(start("this pod", first), page(etcdpage.StateNoData, ""), word(etcdpage.Word{ID: first, Go: true})), seeds("", first, fresh)},
 		{"the newest word is put on before an older one is written again", member(start("", first, second), page(etcdpage.StateNoData, ""), stray), put(etcdpage.Word{ID: second})},
 	} {
@@ -263,23 +262,22 @@ func TestNothingIsChangedWithoutItsGrounds(t *testing.T) {
 		{"a start beside a cluster on record", member(formed, start("", first), page(etcdpage.StateNoData, "")), 0},
 
 		{"a pod whose claim ends, and the cluster answers", member(formed, answers(other), older, claimEnds), time.Hour},
-		{"a silent pod whose claim ends", member(formed, older, claimEnds), time.Hour},
-		{"a silent pod whose claim ends, under a start", member(start("", first), older, claimEnds), time.Hour},
+		{"an unanswered pod whose claim ends", member(formed, older, claimEnds), time.Hour},
+		{"an unanswered pod whose claim ends, under a start", member(start("", first), older, claimEnds), time.Hour},
 		{"a pod whose claim the cache lacks", member(formed, answers(other), older, claimUnseen), time.Hour},
 		{"a pod of an older template before the StatefulSet controller has seen the newest", member(formed, answers(other), older, unobserved), time.Hour},
-		{"a silent pod of an older template before the StatefulSet controller has seen the newest", member(formed, older, unobserved), time.Hour},
+		{"an unanswered pod of an older template before the StatefulSet controller has seen the newest", member(formed, older, unobserved), time.Hour},
 		{"a pod of an older template that ends", member(formed, answers(other), older, ends), time.Hour},
-		{"a silent pod of an older template that ends", member(formed, older, ends), time.Hour},
-		{"a pod of an older template, silent for less than a minute", member(formed, older), time.Minute - 1},
-		{"a silent pod of the newest template", member(formed), time.Hour},
-		{"a pod of an older template under a start, whose page answers", member(start("", first), older, page(etcdpage.StateForeign, "")), time.Hour},
+		{"an unanswered pod of an older template that ends", member(formed, older, ends), time.Hour},
+		{"a pod of an older template, unanswered for less than a minute", member(formed, older), time.Minute - 1},
+		{"an unanswered pod of the newest template", member(formed), time.Hour},
+		{"a pod of an older template, unanswered for less than a minute under a start", member(start("", first), older, page(etcdpage.StateForeign, "")), time.Minute - 1},
 
 		{"a pod that ends has no word of the start", member(start("", first), page(etcdpage.StateNoData, ""), ends), 0},
+		{"a pod that ends has tried an older word of the start", member(start("", first, second), page(etcdpage.StateTried, first), carries, ends), 0},
 		{"a page that does not answer", member(start("", first)), time.Hour},
 		{"a word whose cluster the operator reckons otherwise", member(start("", first), page(etcdpage.StateTried, first), carries, otherCluster), time.Hour},
 		{"a go for a word whose cluster the operator reckons otherwise", member(start("this pod", first), page(etcdpage.StateTried, first), carries, otherCluster), time.Hour},
-		{"an older word is tried", member(start("", first, second), page(etcdpage.StateTried, first), carries), time.Hour},
-		{"another pod was told to go", member(start("another", first), page(etcdpage.StateTried, first), carries), time.Hour},
 		{"a word that the page has not shown for less than five seconds", member(start("", first), page(etcdpage.StateNoData, ""), carries), 5*time.Second - 1},
 		{"a word that was written again five times", member(start("", first), page(etcdpage.StateNoData, ""), word(etcdpage.Word{ID: first, Again: 5})), time.Hour},
 		{"a word that the page does not show, and that no page answers for", member(start("", first), carries), time.Hour},
@@ -302,23 +300,22 @@ func TestNothingIsChangedWithoutItsGrounds(t *testing.T) {
 
 func TestATimeIsCountedFromTheFirstPassOfOnePodThatSawIt(t *testing.T) {
 	shows := member(start("", first), page(etcdpage.StateNoData, ""), word(etcdpage.Word{ID: first}))
-	silent := member(formed, older)
+	unanswered := member(formed, older)
 	for _, c := range []struct {
 		name   string
 		before *reading
 		read   *reading
 		want   memory
 	}{
-		{"it goes on", silent, silent, memory{silent: now.Add(-time.Hour), unanswered: now.Add(-time.Hour)}},
-		{"a pod that is ready is not silent", silent, member(older, ready), memory{unanswered: now.Add(-time.Hour)}},
-		{"a page is an answer", silent, member(older, page(etcdpage.StateNoData, "")), memory{unanswered: now.Add(-time.Hour)}},
-		{"a status is an answer, and not the cluster's", silent, member(older, answers(other), forItselfAlone), memory{unanswered: now.Add(-time.Hour)}},
-		{"the cluster answers", silent, member(older, answers(other)), memory{}},
-		{"another pod begins anew", silent, member(older, func(r *reading) { r.pod.UID = "pod-2" }), memory{silent: now, unanswered: now}},
+		{"it goes on", unanswered, unanswered, memory{unanswered: now.Add(-time.Hour)}},
+		{"a page is no answer of the cluster", unanswered, member(older, page(etcdpage.StateNoData, "")), memory{unanswered: now.Add(-time.Hour)}},
+		{"a status is no answer of the cluster", unanswered, member(older, answers(other), forItselfAlone), memory{unanswered: now.Add(-time.Hour)}},
+		{"the cluster answers", unanswered, member(older, answers(other)), memory{}},
+		{"another pod begins anew", unanswered, member(older, func(r *reading) { r.pod.UID = "pod-2" }), memory{unanswered: now}},
 		{"a word goes on being unshown", shows, shows, memory{unanswered: now.Add(-time.Hour), unshown: now.Add(-time.Hour)}},
 		{"a word written again begins anew", shows, member(page(etcdpage.StateNoData, ""), word(etcdpage.Word{ID: first, Again: 1})), memory{unanswered: now.Add(-time.Hour), unshown: now}},
 		{"a word is shown", shows, member(page(etcdpage.StateTried, first), word(etcdpage.Word{ID: first})), memory{unanswered: now.Add(-time.Hour)}},
-		{"a page that does not answer shows nothing and misses nothing", shows, member(word(etcdpage.Word{ID: first})), memory{silent: now, unanswered: now.Add(-time.Hour)}},
+		{"a page that does not answer shows nothing and misses nothing", shows, member(word(etcdpage.Word{ID: first})), memory{unanswered: now.Add(-time.Hour)}},
 	} {
 		got := memory{}.after(c.before, now.Add(-time.Hour)).after(c.read, now)
 		got.pod, got.word = "", ""
@@ -340,8 +337,8 @@ func TestTheNextPassComesWhenSomethingCanHappen(t *testing.T) {
 		{"after a change", member(formed, answers(other)), remove, 0, time.Second},
 		{"under a start", member(start("", first)), none, 0, time.Second},
 		{"with a word on the pod", member(formed, word(etcdpage.Word{ID: first})), none, 0, time.Second},
-		{"when a silent pod has had its minute", member(formed, older), none, 20 * time.Second, 40 * time.Second},
-		{"with a silent pod of the newest template", member(formed), none, 20 * time.Second, time.Minute},
+		{"when an unanswered pod of an older template has had its minute", member(formed, older), none, 20 * time.Second, 40 * time.Second},
+		{"with an unanswered pod of the newest template", member(formed), none, 20 * time.Second, time.Minute},
 	} {
 		if got := again(c.read, c.made, since(c.ago).of(c.read), now); got != c.want {
 			t.Errorf("%s: the next pass comes after %s, want %s", c.name, got, c.want)
