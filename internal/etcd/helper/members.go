@@ -19,7 +19,7 @@ import (
 	"go.lodia.io/lodia/internal/etcdpage"
 )
 
-// patience is how many looks in a row meet a port that accepts and no answer before that counts as none.
+// patience is how many looks in a row pass without an answer before that counts as none although a port accepts.
 const patience = 3
 
 type reply struct {
@@ -98,6 +98,9 @@ func (h *Helper) list(ctx context.Context, member *url.URL, conn net.Conn) (*cli
 	defer cancel()
 	// Without clientv3.WithSerializable a member answers only once its leader has heard from a quorum
 	// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/server.go#L1675-L1680).
+	// Where one voter is left, a leader asks nobody: that voter, or, for the second before it ends, one that was just removed
+	// (https://github.com/etcd-io/raft/blob/v3.7.0/raft.go#L1354-L1361,
+	// https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/server.go#L1213-L1215).
 	return client.MemberList(ctx)
 }
 
