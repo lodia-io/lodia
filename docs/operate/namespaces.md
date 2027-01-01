@@ -10,6 +10,7 @@ If that namespace refuses a pod during a change, the change stops, and a cluster
 ## Pod Security
 
 Enforce `baseline`, not `restricted`: etcd's pods do not meet that yet.
+If you pin its version, pin `v1.32` or newer.
 
 On OpenShift, let the pods run as their own user:
 

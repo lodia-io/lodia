@@ -656,6 +656,12 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		"keys-dir":                     lodiav1alpha1.ServiceAccountKeysSecret,
 		"requestheader-client-ca-file": lodiav1alpha1.FrontProxyCASecret,
 	})
+	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
+		// The last number bounds what each socket of kube-apiserver keeps of what a client does not read
+		// (https://github.com/torvalds/linux/blob/v6.17/net/ipv4/tcp_input.c#L440-L470).
+		// Without a Gateway it would slow a distant client, which dials the pod itself.
+		d.Spec.Template.Spec.SecurityContext.Sysctls = []corev1.Sysctl{{Name: "net.ipv4.tcp_wmem", Value: "4096 16384 524288"}}
+	}
 	return d
 }
 

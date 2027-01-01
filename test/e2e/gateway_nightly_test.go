@@ -16,6 +16,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,8 +44,11 @@ const (
 	g6TunnelFactor  = 2.2
 	g6ServiceSuffix = "-g6-direct"
 
-	floodSessions  = 1500
+	floodClients   = 1500
+	floodLasts     = 3 * time.Minute
+	unreadTimeout  = time.Minute
 	floodInSockets = 100 << 20
+	floodBesideAPI = 1 << 30
 )
 
 type g6Path struct {
@@ -255,35 +259,41 @@ func TestGatewayClusterCARotation(t *testing.T) {
 			access = renewed
 			return ctx
 		}).
-		Assess("clients without a credential that ask through the tunnel and read nothing leave serve running under its memory limit, and a pod's requests go through once they are gone", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("clients without a credential that ask through the tunnel, read nothing and dial again leave serve running under its memory limit and the API server with little in its sockets, and a pod's requests go through once they are gone", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			cp := &lodiav1alpha1.ControlPlane{}
 			if err := k8s.Get(ctx, key, cp); err != nil {
 				t.Fatal(err)
 			}
 			pod := apiServerPod(ctx, t, k8s, key)
-			before := tunnelContainer(t, pod)
+			serve, apiServer := containerNamed(t, pod, "tunnel"), containerNamed(t, pod, "kube-apiserver")
 			leave := flood(ctx, t, cp.Status.Endpoint.Tunnel, cp.Status.Endpoint.APIServer, trusting(t, access.cfg.CAData))
+			inServe, besideIt := mostInSockets(ctx, t, pod.Spec.NodeName, serve.ContainerID, apiServer.ContainerID)
+			leave()
+			left := time.Now()
+			t.Logf("the flood left %d MiB in serve's sockets at most, and %d in the API server's", inServe>>20, besideIt>>20)
+			if min(inServe, besideIt) < floodInSockets {
+				t.Errorf("the flood left %d MiB in serve's sockets and %d in the API server's, want at least %d in each: fewer say nothing about their limits", inServe>>20, besideIt>>20, floodInSockets>>20)
+			}
+			if besideIt > floodBesideAPI {
+				t.Errorf("the flood left %d MiB in the API server's sockets, want at most %d: does its pod set net.ipv4.tcp_wmem?", besideIt>>20, floodBesideAPI>>20)
+			}
 			if err := k8s.Get(ctx, client.ObjectKeyFromObject(pod), pod); err != nil {
 				t.Fatal(err)
 			}
-			if after := tunnelContainer(t, pod); after.ContainerID != before.ContainerID || after.State.Running == nil {
-				t.Errorf("the flood ended serve: after %d restarts, %d before, its container is %+v, and the last one %+v", after.RestartCount, before.RestartCount, after.State, after.LastTerminationState)
-			} else if memory, err := readMemory(ctx, pod.Spec.NodeName, after.ContainerID); err != nil {
-				t.Error(err)
-			} else {
-				t.Logf("serve took %d MiB at most, under a limit of %d MiB, and its sockets hold %d MiB", memory.peak>>20, memory.limit>>20, memory.sockets>>20)
+			survived(t, apiServer, containerNamed(t, pod, "kube-apiserver"))
+			if survived(t, serve, containerNamed(t, pod, "tunnel")) {
+				memory, err := readMemory(ctx, pod.Spec.NodeName, serve.ContainerID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("serve took %d MiB at most, under a limit of %d MiB", memory.peak>>20, memory.limit>>20)
 				if memory.peak >= memory.limit {
 					t.Errorf("serve took %d bytes at most, want less than its limit of %d", memory.peak, memory.limit)
 				}
-				if memory.sockets < floodInSockets {
-					t.Errorf("the flood left %d MiB in serve's sockets, want at least %d: fewer say nothing about its limit", memory.sockets>>20, floodInSockets>>20)
-				}
 			}
-			leave()
-			left := time.Now()
 			inside := loopsOf(loops, readsInside)[0]
 			var first loopCounts
-			until(ctx, t, 30*time.Second, "a pod's requests go through the tunnel, on new connections and on reused ones", func(ctx context.Context) error {
+			until(ctx, t, unreadTimeout+30*time.Second, "a pod's requests go through the tunnel, on new connections and on reused ones", func(ctx context.Context) error {
 				counts, _, err := readLoop(ctx, inside.api, inside.pod)
 				if err != nil {
 					return err
@@ -349,25 +359,20 @@ func flood(ctx context.Context, t *testing.T, tunnel, api lodiav1alpha1.HostPort
 	}
 	var clients sync.WaitGroup
 	dialing := make(chan struct{}, 64)
-	clients.Go(func() {
-		for range floodSessions {
-			dialing <- struct{}{}
-			clients.Go(func() { ask(sync.OnceFunc(func() { <-dialing })) })
-		}
-	})
-	var last int64
-	moved := time.Now()
-	until(ctx, t, 5*time.Minute, "no session of the flood takes another request", func(context.Context) error {
-		if n := asked.Load(); n != last {
-			last, moved = n, time.Now()
-		}
-		if still := time.Since(moved); last == 0 || still < 10*time.Second {
-			return fmt.Errorf("%d sessions were opened, and %d writes of requests went through, the last %s ago", opened.Load(), last, still.Round(time.Second))
-		}
-		return nil
-	})
-	t.Logf("of %d sessions %d were opened and %d are held, after %d writes of requests", floodSessions, opened.Load(), held.Load(), last)
+	for range floodClients {
+		clients.Go(func() {
+			for ctx.Err() == nil {
+				dialing <- struct{}{}
+				ask(sync.OnceFunc(func() { <-dialing }))
+				select {
+				case <-time.After(time.Second):
+				case <-ctx.Done():
+				}
+			}
+		})
+	}
 	return func() {
+		t.Logf("%d clients opened %d sessions and hold %d, after %d writes of requests", floodClients, opened.Load(), held.Load(), asked.Load())
 		cancel()
 		clients.Wait()
 	}
@@ -381,15 +386,43 @@ func smallReceiveBuffer(_, _ string, c syscall.RawConn) error {
 	return errors.Join(err, setErr)
 }
 
-func tunnelContainer(t *testing.T, pod *corev1.Pod) corev1.ContainerStatus {
+func mostInSockets(ctx context.Context, t *testing.T, node, serve, apiServer string) (inServe, besideIt int64) {
 	t.Helper()
-	for _, status := range pod.Status.InitContainerStatuses {
-		if status.Name == "tunnel" {
-			return status
+	for end := time.Now().Add(floodLasts); time.Now().Before(end); time.Sleep(5 * time.Second) {
+		for container, most := range map[string]*int64{serve: &inServe, apiServer: &besideIt} {
+			memory, err := readMemory(ctx, node, container)
+			if err != nil {
+				t.Log(err)
+				continue
+			}
+			*most = max(*most, memory.sockets)
 		}
 	}
-	t.Fatalf("pod %s/%s reports no container tunnel: %+v", pod.Namespace, pod.Name, pod.Status.InitContainerStatuses)
-	return corev1.ContainerStatus{}
+	machine, err := dockerStdout(ctx, "exec", node, "grep", "^TCP:", "/proc/net/sockstat")
+	if err != nil {
+		t.Error(err)
+	}
+	t.Logf("the machine's sockets, their memory in pages: %s", machine)
+	return inServe, besideIt
+}
+
+func survived(t *testing.T, before, after corev1.ContainerStatus) bool {
+	t.Helper()
+	if after.ContainerID == before.ContainerID && after.State.Running != nil {
+		return true
+	}
+	t.Errorf("the flood ended %s: after %d restarts, %d before, its container is %+v, and the last one %+v", before.Name, after.RestartCount, before.RestartCount, after.State, after.LastTerminationState)
+	return false
+}
+
+func containerNamed(t *testing.T, pod *corev1.Pod, name string) corev1.ContainerStatus {
+	t.Helper()
+	statuses := slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses)
+	i := slices.IndexFunc(statuses, func(s corev1.ContainerStatus) bool { return s.Name == name })
+	if i < 0 {
+		t.Fatalf("pod %s/%s reports no container %s: %+v", pod.Namespace, pod.Name, name, statuses)
+	}
+	return statuses[i]
 }
 
 type cgroupMemory struct {

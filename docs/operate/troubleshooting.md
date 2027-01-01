@@ -30,9 +30,9 @@ kubectl -n team-a get events --field-selector type=Warning
 
 - **There is no pod**, or one too few: a quota or a policy of the namespace [refuses it](namespaces.md).
   `APIServerReady` quotes the first refusal, and only the events, as `FailedCreate`, have the newest one and those of etcd.
-- **`Pending`**: it waits for room, for its disk or for another node.
+- **`Pending`**: it waits for room, its disk or another node.
   A highly available cluster needs three.
-- **`CrashLoopBackOff`**: most often a flag or a feature gate is wrong.
+- **`CrashLoopBackOff`**: most often a flag or feature gate is wrong.
   The log of the last run says which:
 
     ```sh
@@ -43,7 +43,7 @@ kubectl -n team-a get events --field-selector type=Warning
   `kubectl -n team-a get componentcredentials` says why.
 - **`OOMKilled`**: [raise the memory limit](../guides/components.md#memory-and-cpu).
 - **An API server in `Init`**, normal for up to a minute: it waits for the agents on the nodes.
-- **An API server or a scheduler that logs `waiting`**: look first at what it waits `for`.
+- **An API server or scheduler that logs `waiting`**: look first at what it waits `for`.
   If that is ready, the `error` beside it says what is wrong.
 - **An etcd pod**: look into its containers `etcd` and `backup-restore`, and then at etcd-druid's `status.lastErrors`:
 
@@ -62,13 +62,22 @@ kubectl -n team-a get events --field-selector type=Warning
 | `konnectivity:` | the address that the agents on the nodes call |
 | `tunnel:` | the name that the proxies on the nodes call, with a Gateway |
 
-If only the public ones fail, check the DNS name, the Gateway or the load balancer, and `loadBalancerSourceRanges`.
+If only the public ones fail, check DNS, the Gateway or load balancer, and `loadBalancerSourceRanges`.
 
-Lodia calls them from the management cluster, so try from outside, too:
+Lodia calls them from the management cluster, so try from outside:
 
 ```sh
 curl -k https://<the endpoint>/readyz
 ```
+
+If only one way fails, an Envoy may hold 1,024 connections, and this number grows:
+
+```sh
+kubectl -n envoy-gateway-system port-forward <Envoy's pod> 19001 > port-forward.log &
+curl -s --retry 5 --retry-connrefused localhost:19001/stats/prometheus | grep 'upstream_cx_overflow.*team-a/prod-eu-'
+```
+
+Stop [the flood](../install/endpoints.md#gateway) or [allow more](https://gateway.envoyproxy.io/docs/tasks/traffic/circuit-breaker/), and restart the Envoy if it goes on.
 
 ## `logs` and `exec` do not work
 
@@ -85,7 +94,7 @@ If the agents run and do not connect, the nodes cannot reach the second port or 
 ## Nodes go silent after the endpoint changed
 
 `ControllerManagerHeld` says `NodesSilent`, and the nodes still read `Ready`, because Lodia [has stopped what would mark them](../concepts/silent-nodes.md).
-A single node turns `NotReady`, and so does every node if the hold is turned off.
+A single node turns `NotReady`, and so does every node if the hold is off.
 
 A kubelet goes on calling the address with which it joined.
 On every node, put the one from `status.endpoint.apiServer` into `server` in `/etc/kubernetes/kubelet.conf`, and restart the kubelet.
@@ -93,7 +102,7 @@ On every node, put the one from `status.endpoint.apiServer` into `server` in `/e
 
 ## A node of the management cluster is lost
 
-API servers, controller managers and schedulers start elsewhere after about a minute.
+API servers, controller managers and schedulers start elsewhere after a minute.
 Pods of the lost one stay `Terminating`: etcd's hold their disks, the others any [rotation](../guides/rotate-credentials.md) that restarts them.
 Once the machine is surely off, let them go:
 
@@ -101,7 +110,7 @@ Once the machine is surely off, let them go:
 kubectl taint node <node> node.kubernetes.io/out-of-service=nodeshutdown:NoExecute
 ```
 
-Take the taint away when the node is back.
+Take the taint away once it is back.
 
 ## etcd's members refuse each other
 
@@ -125,7 +134,7 @@ kubectl -n team-a delete pod prod-eu-etcd-0 prod-eu-etcd-1 prod-eu-etcd-2
 ## etcd's first member is made again and again
 
 From Kubernetes 1.37 on, a change that began while it was away does not end.
-Delete the second one, which stops the API for a minute or two:
+Delete the second, which stops the API for a minute or two:
 
 ```sh
 kubectl -n team-a delete pod prod-eu-etcd-1
@@ -133,10 +142,10 @@ kubectl -n team-a delete pod prod-eu-etcd-1
 
 ## Lodia itself is down
 
-Your clusters go on running and save their snapshots.
+Your clusters run on and save their snapshots.
 Edits, renewals, `Backup`s and requests for kubeconfigs wait until it is back.
 Meanwhile, [sign a kubeconfig yourself](../runbooks/ca-key.md#when-the-operator-is-down); the tokens of components last for six days.
-But nothing keeps the pods of [silent nodes](../concepts/silent-nodes.md), and behind a Gateway the pods of a cluster lose their API after about a month.
+But nothing keeps the pods of [silent nodes](../concepts/silent-nodes.md).
 
 ## An edit does nothing
 

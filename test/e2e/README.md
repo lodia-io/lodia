@@ -27,7 +27,7 @@ The minutes are the whole job's.
 | `e2e-loadbalancer` | PR, 16 | `TestLoadBalancerGate` | **The loadBalancer gate.** Nodes and pods reach the API behind a load balancer, by address or name. A wrong address is reported. Under `Local` the audit log names the caller. A deletion takes the balancers first. |
 | `e2e-hold` | `nightly-hold`, 30 | `TestControllerManagerHold` | **G4.** When both nodes lose the API for ten minutes, no pod is evicted. When one of the two does, its pods move. |
 | `e2e-gateway-g6` | `nightly-gateway`, 10 | `TestGatewayOverhead` | **G6.** The Gateway adds less than 5 ms to a request's p99, and the tunnel on new connections at most 2.2 times what a direct one takes. |
-| `e2e-gateway-rotation` | `nightly-gateway`, 25 | `TestGatewayClusterCARotation` | Behind a Gateway, rotating the cluster CA loses no request, and a flood leaves the tunnel up. |
+| `e2e-gateway-rotation` | `nightly-gateway`, 25 | `TestGatewayClusterCARotation` | Behind a Gateway, rotating the cluster CA loses no request, and a flood ends no container. |
 | `conformance` | `nightly`, 60 | `TestConformance` | On each minor, a tenant with two nodes passes Kubernetes' whole conformance list. Its control plane's idle CPU, idle memory and peak memory are recorded. |
 | `conformance-gateway` | `nightly-gateway`, 52 | `TestGatewayConformance` | The same behind the Gateway. |
 | `e2e-ha` | `nightly-ha`, 13 | `TestHighAvailabilityRemovedAndRestored` | A tenant goes from three etcd members to one and back, `Ready` on the way back. |

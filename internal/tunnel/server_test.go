@@ -8,9 +8,12 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/ecdh"
 	"crypto/hkdf"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -21,6 +24,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,8 +36,8 @@ import (
 
 func TestServerBoundsAreTheDesigns(t *testing.T) {
 	s := NewServer(":6444", tunnelHost, "c", "127.0.0.1:6443", ":8135", nil)
-	if s.HandshakeTimeout != 10*time.Second || s.MaxSessions != 10_000 || s.DialTimeout != 2*time.Second || s.HealthTimeout != 5*time.Second || s.DrainTimeout != 30*time.Second {
-		t.Fatalf("handshake %s, sessions %d, dial %s, health %s, drain %s", s.HandshakeTimeout, s.MaxSessions, s.DialTimeout, s.HealthTimeout, s.DrainTimeout)
+	if s.HandshakeTimeout != 10*time.Second || s.MaxSessions != 10_000 || s.DialTimeout != 2*time.Second || s.HealthTimeout != 5*time.Second || s.DrainTimeout != 30*time.Second || s.UnreadTimeout != time.Minute {
+		t.Fatalf("handshake %s, sessions %d, dial %s, health %s, drain %s, unread %s", s.HandshakeTimeout, s.MaxSessions, s.DialTimeout, s.HealthTimeout, s.DrainTimeout, s.UnreadTimeout)
 	}
 }
 
@@ -338,6 +342,177 @@ func TestASessionClosesWithoutWaitingForRoomForItsLastAlert(t *testing.T) {
 	if took := time.Since(start); took > 2*time.Second {
 		t.Errorf("took %s to close to a client that reads nothing", took)
 	}
+}
+
+func TestAnHonestHandshakeHasRoomUnderItsLimit(t *testing.T) {
+	const room = 2 << 10
+	host := strings.Repeat(strings.Repeat("a", 63)+".", 3) + strings.Repeat("b", 61)
+	cluster := newCA(t, "cluster")
+	p, err := NewProxy("240.0.0.1:6443", host+":443", true, t.TempDir(), "s", discardLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.ca = caSource(t.TempDir(), p.ReloadRetry, discardLog())
+	p.ca.current.Store(roots(cluster))
+	profile := servingProfile
+	profile.DNSNames = []string{host}
+	serve := &tls.Config{
+		Certificates: []tls.Certificate{tlsPair(t, issue(t, cluster, profile, time.Now()))}, MinVersion: tls.VersionTLS13,
+		CurvePreferences: []tls.CurveID{tls.SecP384r1MLKEM1024},
+	}
+	sent := make(chan int, 1)
+	upstream := startPlainUpstream(t, func(c *net.TCPConn) {
+		s := newSession(c, serve)
+		if err := s.Handshake(); err != nil {
+			t.Error(err)
+		}
+		sent <- maxHandshake - s.raw.left
+		_, _ = io.Copy(s, s)
+	})
+	for _, resumed := range []bool{false, true} {
+		c, err := dialTLS(t, upstream.addr, p.tlsConfig())
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := c.ConnectionState()
+		if state.DidResume != resumed || !state.HelloRetryRequest {
+			t.Errorf("resumed %v and asked for its hello again %v, want %v and true", state.DidResume, state.HelloRetryRequest, resumed)
+		}
+		took := <-sent
+		t.Logf("with a name of %d, resumed %v, a handshake takes %d bytes", len(host), resumed, took)
+		if took > maxHandshake-room {
+			t.Errorf("a handshake takes %d bytes, want at least %d of room under %d", took, room, maxHandshake)
+		}
+		if err := roundTrip(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestServeReadsOfAHandshakeItsLimitAndNoByteMore(t *testing.T) {
+	f := startServer(t, nil)
+	for _, tc := range []struct {
+		size     int
+		answered bool
+	}{{maxHandshake, true}, {maxHandshake + 2, false}} {
+		c := dialTCP(t, f.Listen)
+		if err := c.SetDeadline(time.Now().Add(waitFor)); err != nil {
+			t.Fatal(err)
+		}
+		hello := helloOfBinders(t, tc.size)
+		if len(hello) != tc.size {
+			t.Fatalf("a hello of %d bytes, want %d", len(hello), tc.size)
+		}
+		if _, err := c.Write(hello); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.ReadFull(c, make([]byte, 100)); (err == nil) != tc.answered {
+			t.Errorf("a hello of %d bytes under a limit of %d is answered with %v, want an answer: %v", tc.size, maxHandshake, err, tc.answered)
+		}
+	}
+}
+
+func TestAMessageWithoutEndIsReadToItsLimitAndNoByteMore(t *testing.T) {
+	taken := make(chan int, 1)
+	upstream := startPlainUpstream(t, func(c *net.TCPConn) {
+		counted, total := &counted{TCPConn: c, left: maxWithoutData}, 0
+		for {
+			n, err := counted.Read(make([]byte, 2*maxWithoutData))
+			total += n
+			if err != nil {
+				if !errors.Is(err, errWithoutData) {
+					t.Errorf("read %d bytes, then %v", total, err)
+				}
+				taken <- total
+				<-t.Context().Done()
+				return
+			}
+		}
+	})
+	c := dialTCP(t, upstream.addr)
+	if _, err := c.Write(make([]byte, maxWithoutData+1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	if total := <-taken; total != maxWithoutData {
+		t.Errorf("read %d bytes, want %d", total, maxWithoutData)
+	}
+}
+
+func TestAtTheirCapTheHandshakesStayWithinTheMemoryOfServe(t *testing.T) {
+	const limit = 48 << 20
+	untold := debug.SetMemoryLimit(limit)
+	f := newServerFixture(t, nil, newCA(t, "cluster"))
+	debug.SetMemoryLimit(untold)
+	f.HandshakeTimeout = time.Minute
+	writeVolume(t, f.certDir, pairFiles(t, serving(t, f.cluster)))
+	f.start(t)
+	f.waitHealthy(t)
+
+	const typeApplicationData, ofTheLongestRecord = 23, 0x4100
+	announced := []byte{typeApplicationData, 3, 3, ofTheLongestRecord >> 8, ofTheLongestRecord & 0xff}
+	hello := helloOfBinders(t, maxHandshake-len(announced))
+	before := liveMemory()
+	for range f.MaxSessions {
+		c := dialTCP(t, f.Listen)
+		if err := c.SetDeadline(time.Now().Add(waitFor)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Write(hello); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.ReadFull(c, make([]byte, 100)); err != nil {
+			t.Fatalf("serve does not answer the hello: %v", err)
+		}
+		if _, err := c.Write(announced); err != nil {
+			t.Fatal(err)
+		}
+	}
+	taken, held := liveMemory()-before, f.sessions.Load()
+	t.Logf("%d handshakes take %d KiB of the heap each", held, taken/f.MaxSessions>>10)
+	if held != f.MaxSessions {
+		t.Errorf("%d handshakes are held, want the cap of %d", held, f.MaxSessions)
+	}
+	if taken > f.MaxSessions*sessionHeap {
+		t.Errorf("%d handshakes take %d KiB of the heap each, want at most %d", held, taken/f.MaxSessions>>10, sessionHeap>>10)
+	}
+}
+
+func helloOfBinders(t *testing.T, size int) []byte {
+	t.Helper()
+	const (
+		typeClientHello, recordTypeHandshake, recordHeader, longestRecord = 1, 22, 5, 16 << 10
+		serverName, groups, signatures, preSharedKey, versions, keyShares = 0, 10, 13, 41, 43, 51
+	)
+	sized := func(b []byte) []byte { return append(binary.BigEndian.AppendUint16(nil, uint16(len(b))), b...) }
+	extension := func(kind uint16, data []byte) []byte {
+		return append(binary.BigEndian.AppendUint16(nil, kind), sized(data)...)
+	}
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	build := func(binders int) []byte {
+		identity := append(sized([]byte{1}), 0, 0, 0, 0)
+		body := slices.Concat([]byte{3, 3}, make([]byte, 32), []byte{0}, sized([]byte{0x13, 0x01}), []byte{1, 0}, sized(slices.Concat(
+			extension(serverName, sized(append([]byte{0}, sized([]byte(tunnelHost))...))),
+			extension(versions, []byte{2, 3, 4}),
+			extension(groups, sized([]byte{0, byte(tls.X25519)})),
+			extension(signatures, sized([]byte{4, 3})),
+			extension(keyShares, sized(append([]byte{0, byte(tls.X25519)}, sized(key.PublicKey().Bytes())...))),
+			extension(preSharedKey, append(sized(identity), sized(bytes.Repeat([]byte{1, 0}, binders))...)),
+		)))
+		message := slices.Concat([]byte{typeClientHello, 0}, sized(body))
+		var wire []byte
+		for part := range slices.Chunk(message, longestRecord) {
+			wire = slices.Concat(wire, []byte{recordTypeHandshake, 3, 1}, sized(part))
+		}
+		return wire
+	}
+	furtherRecords := size / (recordHeader + longestRecord) * recordHeader
+	return build((size - len(build(0)) - furtherRecords) / 2)
 }
 
 func TestAtTheirCapTheSessionsStayWithinTheMemoryOfServe(t *testing.T) {

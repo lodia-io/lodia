@@ -71,6 +71,8 @@ The containers are `kube-apiserver`, `kube-controller-manager`, `kube-scheduler`
 The init containers `install`, of the API server and the scheduler, and `wait-secrets`, of the controller manager, always request 10m and 16Mi, with a limit of 128Mi.
 That adds nothing to the default requests of their pods.
 Behind a Gateway the limit of `tunnel` also sets how many connections to its hostname each API server takes, strangers' included: 1,600 with the default 1Gi, and 3,200 with 2Gi.
+Once it has them all, the log of `tunnel` says `sessions at their cap`.
+If their clients stop reading, they fill a part of the memory of `kube-apiserver`: up to 1.2 GiB of its 8Gi with 1,600 connections, and 2.4 GiB with 3,200.
 
 A CPU limit is refused, since it would slow the component down for nothing.
 
