@@ -585,6 +585,27 @@ func TestAMemberIsNotReadyAndNamesNoClusterBeforeBothNotesAreWritten(t *testing.
 	}
 }
 
+func TestTheWordThatMadeTheDataIsNotedThoughItsFileHasAnotherByThen(t *testing.T) {
+	t.Parallel()
+	m := newMember(t)
+	m.born()
+	m.stop()
+	m.remove(filepath.Join(m.claim, noteFile), filepath.Join(m.cfg.Own, noteFile))
+	h, _ := m.prepare()
+	m.run = nil
+	l := h.look()
+	if l == nil {
+		t.Fatalf("no etcd starts beside the word of its data: the page says %+v", h.current())
+	}
+	m.say(empty(wordB, false))
+	h.follow(l)
+	m.noted(m.claim, wordA)
+	m.noted(m.cfg.Own, wordA)
+	if page := h.current(); page.Word != wordB || page.Cluster == nil || *page.Cluster != m.cluster(wordA) || page.Failed == "" {
+		t.Errorf("the page says %+v, want the cluster of %s and that %s does not hold", page, wordA, wordB)
+	}
+}
+
 func TestAWordThatComesLateToItsOwnClusterIsNoted(t *testing.T) {
 	t.Parallel()
 	m := newMember(t)
