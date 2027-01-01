@@ -26,8 +26,15 @@ const (
 	// maxWithoutData is more than a handshake, or one record of data, takes of a connection.
 	maxWithoutData = 32 << 10
 
-	// sessionMemory is more than a session takes at most, in the heap and on its stacks.
-	sessionMemory = 192 << 10
+	// The kernel counts a socket's buffers as memory of the container, and lets them grow to megabytes for a client that asks on and does not read.
+	// A size that is set holds, and the kernel takes twice as much
+	// (https://github.com/torvalds/linux/blob/v6.17/net/core/sock.c#L974-L993).
+	requestBuffer = 32 << 10
+	answerBuffer  = 64 << 10
+
+	// sessionHeap is more than a session takes at most, in the heap and on its stacks.
+	sessionHeap   = 192 << 10
+	sessionMemory = sessionHeap + 2*2*(requestBuffer+answerBuffer)
 )
 
 type Server struct {
@@ -129,7 +136,7 @@ func (s *Server) admit(ctx context.Context) func(net.Conn) {
 		}
 		s.conns.Go(func() {
 			defer s.sessions.Add(-1)
-			recovered(ctx, s.Log, func() { s.handle(ctx, newSession(raw, cfg)) })
+			recovered(ctx, s.Log, func() { s.handle(ctx, raw.(*net.TCPConn), cfg) })
 		})
 	}
 }
@@ -186,9 +193,16 @@ func (s *session) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (s *Server) handle(ctx context.Context, session *session) {
+func (s *Server) handle(ctx context.Context, raw *net.TCPConn, cfg *tls.Config) {
+	session := newSession(raw, cfg)
 	defer func() { _ = session.Close() }()
 
+	if err := boundBuffers(raw, requestBuffer, answerBuffer); err != nil {
+		s.refuseLog.Do(func() {
+			s.Log.WarnContext(ctx, "buffers not set", "client", session.RemoteAddr().String(), "error", err)
+		})
+		return
+	}
 	handshake, cancel := context.WithTimeout(ctx, s.HandshakeTimeout)
 	defer cancel()
 	if err := session.HandshakeContext(handshake); err != nil {
@@ -213,9 +227,19 @@ func (s *Server) handle(ctx context.Context, session *session) {
 func (s *Server) dialUpstream(ctx context.Context) (conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.DialTimeout)
 	defer cancel()
-	upstream, err := tcpDialer().DialContext(ctx, "tcp", s.Upstream)
+	dialed, err := tcpDialer().DialContext(ctx, "tcp", s.Upstream)
 	if err != nil {
 		return nil, err
 	}
-	return upstream.(*net.TCPConn), nil
+	upstream := dialed.(*net.TCPConn)
+	if err := boundBuffers(upstream, answerBuffer, requestBuffer); err != nil {
+		_ = upstream.Close()
+		return nil, err
+	}
+	return upstream, nil
+}
+
+// boundBuffers is not for the proxy: that dials over a long way, where a bound makes a single connection slow.
+func boundBuffers(c *net.TCPConn, read, write int) error {
+	return errors.Join(c.SetReadBuffer(read), c.SetWriteBuffer(write))
 }

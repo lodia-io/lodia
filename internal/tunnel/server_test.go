@@ -251,8 +251,66 @@ func TestASessionOfDataTakesMoreThanOneWithoutData(t *testing.T) {
 	}
 }
 
+func TestWhatAPeerDoesNotReadStaysWithItsSender(t *testing.T) {
+	const (
+		whole      = 16 << 20
+		readFirst  = 8 << 20
+		onTheWay   = 2 << 20
+		testBuffer = 64 << 10
+	)
+	for name, answer := range map[string]bool{"an answer": true, "a request": false} {
+		t.Run(name, func(t *testing.T) {
+			accepted := make(chan *net.TCPConn, 1)
+			upstream := startPlainUpstream(t, func(c *net.TCPConn) {
+				accepted <- c
+				<-t.Context().Done()
+			})
+			f := startServer(t, func(s *Server) { s.Upstream = upstream.addr })
+			client, err := dialTLS(t, f.Listen, f.config())
+			if err != nil {
+				t.Fatal(err)
+			}
+			sender, reader := net.Conn(<-accepted), net.Conn(client)
+			for _, c := range []*net.TCPConn{sender.(*net.TCPConn), client.NetConn().(*net.TCPConn)} {
+				if err := errors.Join(c.SetReadBuffer(testBuffer), c.SetWriteBuffer(testBuffer), c.SetDeadline(time.Now().Add(time.Minute))); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !answer {
+				sender, reader = reader, sender
+			}
+			var sent atomic.Int64
+			go func() {
+				chunk := make([]byte, 16<<10)
+				for sent.Load() < whole {
+					if _, err := sender.Write(chunk); err != nil {
+						return
+					}
+					sent.Add(int64(len(chunk)))
+				}
+			}()
+			if _, err := io.CopyN(io.Discard, reader, readFirst); err != nil {
+				t.Fatal(err)
+			}
+			eventually(t, "the sender to stand still", func() bool {
+				before := sent.Load()
+				time.Sleep(500 * time.Millisecond)
+				return sent.Load() == before
+			})
+			unread := sent.Load() - readFirst
+			t.Logf("%d KiB are on the way", unread>>10)
+			if unread > onTheWay {
+				t.Errorf("the sender got rid of %d KiB that nobody reads, want at most %d", unread>>10, onTheWay>>10)
+			}
+			if n, err := io.CopyN(io.Discard, reader, whole-readFirst); err != nil {
+				t.Errorf("the reader that goes on gets %d of the %d bytes that are left: %v", n, whole-readFirst, err)
+			}
+		})
+	}
+}
+
 func TestAtTheirCapTheSessionsStayWithinTheMemoryOfServe(t *testing.T) {
-	const limit = 32 << 20
+	const limit = 96 << 20
 	untold := debug.SetMemoryLimit(limit)
 	f := newServerFixture(t, nil, newCA(t, "cluster"))
 	debug.SetMemoryLimit(untold)
@@ -269,12 +327,12 @@ func TestAtTheirCapTheSessionsStayWithinTheMemoryOfServe(t *testing.T) {
 		}
 	}
 	taken := liveMemory() - before
-	t.Logf("%d sessions take %d KiB each", held, taken/held>>10)
+	t.Logf("%d sessions take %d KiB of the heap each", held, taken/held>>10)
 	if held != f.MaxSessions || f.sessions.Load() != held {
 		t.Errorf("%d sessions were taken and %d are held, want both at the cap of %d", held, f.sessions.Load(), f.MaxSessions)
 	}
-	if taken > limit {
-		t.Errorf("%d sessions take %d MiB, under a limit of %d", held, taken>>20, limit>>20)
+	if taken > held*sessionHeap {
+		t.Errorf("%d sessions take %d KiB of the heap each, want at most %d", held, taken/held>>10, sessionHeap>>10)
 	}
 }
 

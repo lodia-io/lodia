@@ -1021,7 +1021,7 @@ spec:
         - --health-probe-bind-address=:8135
         env:
         - name: GOMEMLIMIT
-          value: "483183819"
+          value: "966367638"
         image: registry.example/lodia-exec:test
         livenessProbe:
           httpGet:
@@ -1035,7 +1035,7 @@ spec:
           protocol: TCP
         resources:
           limits:
-            memory: 512Mi
+            memory: 1Gi
           requests:
             cpu: 10m
             memory: 32Mi
