@@ -23,6 +23,7 @@ Decided 2026-12-28.
   The cluster CA alone is replaced before that, too, since [an empty etcd waits for it](etcd-data-belongs-to-a-uid.md).
 - **What is lost is replaced once an object that waits says `ifLost: Replace`.**
   That is the owner's word that no copy will come.
+  It counts for all that wait, so it lets another's 0 replace a kubelet signer that is lost with its bundle.
   Until then it is `WaitingForCertificates`.
 
 ## Why
@@ -30,7 +31,6 @@ Decided 2026-12-28.
 - A GitOps prune or a lost object must not leave a retired CA trusted.
 - A grace left out is 25 hours, an hour more than the longest `KubeconfigRequest`.
   For the cluster CA and the kubelet signer it is 30 days, since it can only be lowered later.
-- Neither age nor status tells that an object was made for a loss.
 
 ## Rejected
 
