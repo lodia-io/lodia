@@ -660,6 +660,25 @@ func TestAClusterGoesOnRecordOnceThePageAnswers(t *testing.T) {
 	n.bears()
 }
 
+func TestATemplateThatLetsTheNoteBeWrittenReplacesThePodAfterAMinute(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.untilToldToGo()
+	n.holdsBackTheNote()
+	n.until("the note is waited for", func() bool { return strings.HasPrefix(n.waits(), unwritten) })
+	stuck, word := n.pod().UID, n.records().Seeding.Words[0]
+	n.buildsANewerTemplate()
+	n.passes(3)
+	n.after(time.Minute)
+	if sent := n.passes(1); !slices.Equal(sent, []string{"delete Pod dev-etcd-0"}) {
+		t.Errorf("after the minute it sends %q, and waits for %q", sent, n.waits())
+	}
+	n.bears()
+	if started := n.records().Says.Started; n.pod().UID == stuck || started.Word != word {
+		t.Errorf("the start ended with %+v on the pod %s, want the word %s and another pod than %s", started, n.pod().UID, word, stuck)
+	}
+}
+
 func (n *tenant) untilRuns() {
 	n.t.Helper()
 	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {

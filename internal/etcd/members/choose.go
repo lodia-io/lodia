@@ -124,6 +124,18 @@ func (r *reading) replaceable() bool {
 	return r.older() && r.pod.DeletionTimestamp.IsZero() && r.claim != nil && !r.claimEnds()
 }
 
+// unanswered says that no cluster answers, or one that the start makes and that the page does not name.
+func (r *reading) unanswered() bool {
+	cluster := r.cluster()
+	return cluster == nil || r.madeBy(r.records.Seeding, *cluster) != "" && !r.noted(*cluster)
+}
+
+// late is a pod that had its time to answer.
+// The newer template may be what lets the operator in, what lets the notes be written or what ends the start.
+func (r *reading) late(m memory, now time.Time) bool {
+	return r.replaceable() && now.Sub(m.unanswered) >= silence
+}
+
 // memory is since when something has held of one pod, in every pass.
 type memory struct {
 	pod types.UID
@@ -150,7 +162,7 @@ func (m memory) after(r *reading, now time.Time) memory {
 			return before
 		}
 	}
-	m.unanswered = since(m.unanswered, r.cluster() == nil)
+	m.unanswered = since(m.unanswered, r.unanswered())
 	if text := r.pod.Annotations[lodiav1alpha1.EtcdStartAnnotation]; m.word != text {
 		m.word, m.unshown = text, time.Time{}
 	}
@@ -183,7 +195,7 @@ func choose(r *reading, m memory, now time.Time) change {
 	case cluster == nil:
 		return unanswered(r, m, now)
 	case formed == nil || formed.Cluster != *cluster:
-		return offRecord(r, *cluster)
+		return offRecord(r, *cluster, m, now)
 	case r.word != nil:
 		return change{do: takeWordOff}
 	case r.replaceable():
@@ -193,15 +205,17 @@ func choose(r *reading, m memory, now time.Time) change {
 }
 
 // offRecord is for a cluster that answers and is not on record.
-func offRecord(r *reading, cluster etcdpage.ID) change {
+func offRecord(r *reading, cluster etcdpage.ID, m memory, now time.Time) change {
 	records, from := r.records, etcd.FromFound
 	switch start := records.Seeding; {
-	case r.answer.NotListed != nil:
+	case r.unanswered() && r.late(m, now):
+		return change{do: deletePod}
+	// On a volume that is emptied before the notes hold the word, the word would begin the cluster again.
+	case r.unanswered(), r.answer.NotListed != nil:
 		return change{}
 	case start != nil:
 		word := r.madeBy(start, cluster)
-		// On a volume that is emptied before the notes hold the word, the word would begin the cluster again.
-		if word == "" || !r.noted(cluster) {
+		if word == "" {
 			return change{}
 		}
 		from = start.From
@@ -230,8 +244,7 @@ func unanswered(r *reading, m memory, now time.Time) change {
 		records := r.records
 		records.Seeding = &etcd.Seeding{From: r.birth.From, Member: r.podName(), Words: []string{r.fresh}}
 		return change{do: writeRecords, records: records}
-	// The operator alone may be shut out, and the newer template may be what lets it in, or what ends the start.
-	case r.replaceable() && now.Sub(m.unanswered) >= silence:
+	case r.late(m, now):
 		return change{do: deletePod}
 	case !lived && start != nil:
 		return seed(r, *start, m, now)

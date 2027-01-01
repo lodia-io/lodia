@@ -199,6 +199,10 @@ func TestEachRowMakesItsChangeAndThenTheNext(t *testing.T) {
 		{"another cluster than the one on record answers", member(formed, answers(makes(first))), memory{}, none, none},
 		{"a cluster answers that no word of the start makes", member(start("this pod", first), answers(other)), memory{}, none, none},
 
+		{"the page of a pod of an older template has not named the cluster of the start for a minute", member(start("this pod", first), answers(makes(first)), unnamed, older), since(time.Minute), remove, none},
+		{"a pod of an older template has not written the note of the start's cluster for a minute", member(start("this pod", first), answers(makes(first)), unnoted, older), since(time.Minute), remove, none},
+		{"the page of a pod of an older template has not answered beside the cluster of the start for a minute", member(start("this pod", first), answers(makes(first)), noPage, older), since(time.Minute), remove, none},
+
 		{"a birth has no start yet", empty(), memory{}, seeds("", fresh), none},
 		{"nobody has answered from a pod of an older template for a minute", member(formed, older), since(time.Minute), remove, none},
 		{"an etcd of an older template has answered for itself alone for a minute", member(formed, answers(other), forItselfAlone, older), since(time.Minute), remove, none},
@@ -317,6 +321,10 @@ func TestNothingIsChangedWithoutItsGrounds(t *testing.T) {
 		{"the cluster of the start, whose note cannot be written", member(start("this pod", first), answers(makes(first)), unnoted), time.Hour},
 		{"the cluster of the start, whose page does not answer", member(start("this pod", first), answers(makes(first)), noPage), time.Hour},
 		{"the cluster of the start, which the page named before its etcd ran", member(start("this pod", first), answers(makes(first)), func(r *reading) { r.page.State = etcdpage.StateFailed }), time.Hour},
+		{"the cluster of the start, which the page of an older template has not named for less than a minute", member(start("this pod", first), answers(makes(first)), unnamed, older), time.Minute - 1},
+		{"the cluster of the start, which the page does not name under a claim that ends", member(start("this pod", first), answers(makes(first)), unnamed, older, claimEnds), time.Hour},
+		{"a cluster that the start does not make, under an older template", member(start("this pod", first), answers(other), older), time.Hour},
+		{"a cluster that the start does not make and the page does not name, under an older template", member(start("this pod", first), answers(other), unnamed, older), time.Hour},
 		{"the cluster of the start answers for itself alone", member(start("this pod", first), answers(makes(first)), forItselfAlone), 0},
 	} {
 		if got := choose(c.read, since(c.after).of(c.read), now); got.do != nothing {
@@ -338,6 +346,9 @@ func TestATimeIsCountedFromTheFirstPassOfOnePodThatSawIt(t *testing.T) {
 		{"a page is no answer of the cluster", unanswered, member(older, page(etcdpage.StateNoData, "")), memory{unanswered: now.Add(-time.Hour)}},
 		{"a status is no answer of the cluster", unanswered, member(older, answers(other), forItselfAlone), memory{unanswered: now.Add(-time.Hour)}},
 		{"the cluster answers", unanswered, member(older, answers(other)), memory{}},
+		{"the cluster of the start answers, and the page names it", unanswered, member(start("", first), answers(makes(first))), memory{}},
+		{"the cluster of the start answers, and the page does not name it", unanswered, member(start("", first), answers(makes(first)), unnamed), memory{unanswered: now.Add(-time.Hour)}},
+		{"a cluster that the start does not make answers, and the page does not name it", unanswered, member(start("", first), answers(other), unnamed), memory{}},
 		{"another pod begins anew", unanswered, member(older, func(r *reading) { r.pod.UID = "pod-2" }), memory{unanswered: now}},
 		{"a word goes on being unshown", shows, shows, memory{unanswered: now.Add(-time.Hour), unshown: now.Add(-time.Hour)}},
 		{"a word written again begins anew", shows, member(page(etcdpage.StateNoData, ""), word(etcdpage.Word{ID: first, Again: 1})), memory{unanswered: now.Add(-time.Hour), unshown: now}},
