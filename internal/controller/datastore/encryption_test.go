@@ -685,11 +685,11 @@ func TestMoreNamesThanTheListTakesGoInPartsPastOneThatIsRefused(t *testing.T) {
 	e.refuses[names[0]] = tenantAnswer(http.StatusForbidden, "no")
 	version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
 	for i, want := range []int{10_000, 21} {
-		if e.pass(t); len(e.requests) != want {
-			t.Fatalf("pass %d sent the tenant %d requests, want %d", i+1, len(e.sent()), want)
+		_, after := e.pass(t)
+		if sent := e.sent(); len(sent) != want || after != time.Minute {
+			t.Fatalf("pass %d, with one that is refused, sent the tenant %d requests and the next comes in %s, want %d and 1m0s", i+1, len(sent), after, want)
 		}
-		_ = e.sent()
-		e.clock.Step(10 * time.Second)
+		e.clock.Step(after)
 	}
 	if on := e.on(t); on["key-1"] != 1 {
 		t.Errorf("beside one that is refused the values are on %v, want all others on key-2", on)

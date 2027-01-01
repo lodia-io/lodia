@@ -53,9 +53,9 @@ const (
 	encryptionAgain = 10 * time.Second
 	// rests times as long as a pass took the next one waits, so that a tenant whose API server, webhook or etcd hangs leaves the worker to others.
 	rests = 5
-	// rewriteTime ends a pass.
-	rewriteTime  = time.Minute
-	refusedAgain = time.Minute
+	// rewriteTime ends a pass, and heldAgain is the rest of a tenant that refuses a Secret or whose etcd has no room.
+	rewriteTime = time.Minute
+	heldAgain   = time.Minute
 	// rewriteTimeout is longer than the thirty seconds that kube-apiserver waits for a webhook at most, so that its answer names the webhook
 	// (k8s.io/api@v0.37.4 admissionregistration/v1/types.go#L904-L910).
 	rewriteTimeout = 40 * time.Second
@@ -197,8 +197,8 @@ func (r *EncryptionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	switch {
 	case !answers(cp), s.status.Rewritten == s.version:
 		again = max(again, s.watch.Due(s.status.MissingKey != "").Sub(r.Clock.Now()))
-	case len(s.stale) == 0 && len(s.refused) > 0:
-		again = max(again, refusedAgain)
+	case s.status.Loaded == s.version && s.status.WaitsFor != "":
+		again = max(again, heldAgain)
 	}
 	return ctrl.Result{RequeueAfter: again}, nil
 }
