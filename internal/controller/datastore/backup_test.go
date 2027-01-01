@@ -189,6 +189,38 @@ func TestAPassFromAStaleBackupTakesNoFinalizerOfAnothers(t *testing.T) {
 	wantConflict(t, result, err)
 }
 
+var errUnanswered = errors.New("injected: the API server did not answer")
+
+func unreadable(unread client.Object) client.Client {
+	return interceptor.NewClient(k8s, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if reflect.TypeOf(obj) == reflect.TypeOf(unread) {
+			return errUnanswered
+		}
+		return c.Get(ctx, key, obj, opts...)
+	}})
+}
+
+func TestASourceThatCannotBeReadIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	for name, unread := range map[string]client.Object{"its ControlPlane": &lodiav1alpha1.ControlPlane{}, "its Etcd": &druidv1alpha1.Etcd{}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ns := leftAlone(t)
+			cp := controlPlane(ns, sourceName, ns)
+			create(t, cp)
+			create(t, druidsEtcd(cp, *metav1.NewControllerRef(cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))))
+			createBackup(t, ns, "b")
+			if _, err := reconcileBackup(backupReconciler(unreadable(unread)), ns, "b"); !errors.Is(err, errUnanswered) {
+				t.Errorf("the pass that could not read %s returned %v", name, err)
+			}
+			want := "the next step failed and is tried again: " + errUnanswered.Error()
+			if err := notReady(lodiav1alpha1.ReasonWaitingForDatastore, want)(getBackup(t, ns, "b")); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
 func TestADeletedBackupWaitsForNothing(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
