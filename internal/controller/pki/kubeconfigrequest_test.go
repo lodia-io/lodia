@@ -53,6 +53,7 @@ import (
 )
 
 func TestAKubeconfigRequestIsAnsweredWithACertificateForItsKey(t *testing.T) {
+	t.Parallel()
 	enforce(t)
 	cp := issuable(t, "kcr-issued")
 	key := p256(t)
@@ -138,6 +139,7 @@ func TestAKubeconfigRequestIsAnsweredWithACertificateForItsKey(t *testing.T) {
 }
 
 func TestAClusterAdminRequestIsInTheAdminGroup(t *testing.T) {
+	t.Parallel()
 	enforce(t)
 	cp := issuable(t, "kcr-cluster-admin")
 	kr := kubeconfigRequest(t, cp, p256(t), func(s *lodiav1alpha1.KubeconfigRequestSpec) { s.Access = "ClusterAdmin" })
@@ -149,6 +151,7 @@ func TestAClusterAdminRequestIsInTheAdminGroup(t *testing.T) {
 }
 
 func TestTheKubeconfigDialsTheEndpointsHostAndPort(t *testing.T) {
+	t.Parallel()
 	enforce(t)
 	cp := issuable(t, "kcr-endpoint")
 	for _, c := range []struct {
@@ -170,6 +173,7 @@ func TestTheKubeconfigDialsTheEndpointsHostAndPort(t *testing.T) {
 }
 
 func TestAViewRequestIsInTheViewersGroupAlone(t *testing.T) {
+	t.Parallel()
 	enforce(t)
 	cp := issuable(t, "kcr-view")
 	kr := kubeconfigRequest(t, cp, p256(t), func(s *lodiav1alpha1.KubeconfigRequestSpec) { s.Access = "View" })
@@ -181,6 +185,7 @@ func TestAViewRequestIsInTheViewersGroupAlone(t *testing.T) {
 }
 
 func TestTheRequestGivesItsKeyAndNothingElse(t *testing.T) {
+	t.Parallel()
 	enforce(t)
 	cp := issuable(t, "kcr-subject")
 	key := p256(t)
@@ -208,6 +213,7 @@ func TestTheRequestGivesItsKeyAndNothingElse(t *testing.T) {
 }
 
 func TestEveryKeyTypeTheAPIServerTakesIsIssuedAndNoWeakerOne(t *testing.T) {
+	t.Parallel()
 	enforce(t)
 	cp := issuable(t, "kcr-keys")
 	rsaKey := func(bits int) crypto.Signer {
@@ -321,6 +327,7 @@ func TestARequestThatIsNoSignedCertificateRequestIsInvalidForGood(t *testing.T) 
 }
 
 func TestARequestWaitsForItsControlPlaneItsEndpointAndItsCertificates(t *testing.T) {
+	t.Parallel()
 	enforce(t)
 	ensureNamespace(t, "kcr-waits")
 	kr := kubeconfigRequestFor(t, "kcr-waits", "dev", p256(t))
@@ -369,6 +376,7 @@ func TestARequestWaitsForItsControlPlaneItsEndpointAndItsCertificates(t *testing
 }
 
 func TestAPredecessorsCertificatesAreNotUsed(t *testing.T) {
+	t.Parallel()
 	enforce(t)
 	cp := issuable(t, "kcr-predecessor")
 	predecessor := secretsOf(t, cp)["dev-cakey-kubeconfig-requests"]
@@ -389,6 +397,7 @@ func TestAPredecessorsCertificatesAreNotUsed(t *testing.T) {
 }
 
 func TestAnOldCopyOfTheRequestCASignsNothing(t *testing.T) {
+	t.Parallel()
 	enforce(t)
 	cp, r, clock := rotatingTenant(t, "kcr-old-copy")
 	copied := readRequestCAs(t, cp).key
@@ -402,6 +411,7 @@ func TestAnOldCopyOfTheRequestCASignsNothing(t *testing.T) {
 }
 
 func TestAPausedOrDeletingControlPlaneIsAnsweredAndNotWritten(t *testing.T) {
+	t.Parallel()
 	enforce(t)
 	ctx := t.Context()
 	cp := issuable(t, "kcr-paused")
@@ -503,6 +513,7 @@ func TestARequestTheAdmissionPolicyMayNotHaveCheckedIsNotEnforcedForGood(t *test
 }
 
 func TestAPassOnAStaleCacheDoesNotIssueTwice(t *testing.T) {
+	t.Parallel()
 	enforce(t)
 	cp := issuable(t, "kcr-stale")
 	kr := kubeconfigRequest(t, cp, p256(t))
@@ -527,6 +538,7 @@ func TestAPassOnAStaleCacheDoesNotIssueTwice(t *testing.T) {
 }
 
 func TestARequestIsDeletedAtItsDeadline(t *testing.T) {
+	t.Parallel()
 	enforce(t)
 	ctx := t.Context()
 	cp := issuable(t, "kcr-deadline")
@@ -560,6 +572,7 @@ func TestARequestIsDeletedAtItsDeadline(t *testing.T) {
 }
 
 func TestADeadlineDeletesOnlyTheRequestItRead(t *testing.T) {
+	t.Parallel()
 	enforce(t)
 	ctx := t.Context()
 	cp := issuable(t, "kcr-deleted-meanwhile")
@@ -586,6 +599,7 @@ func TestADeadlineDeletesOnlyTheRequestItRead(t *testing.T) {
 }
 
 func TestTheWaitsEndOnTheirInputs(t *testing.T) {
+	t.Parallel()
 	enforce(t)
 	cp := controlPlane(t, "kcr-manager")
 	reconcile(t, newReconciler(time.Hour), cp)
@@ -606,6 +620,7 @@ func TestTheWaitsEndOnTheirInputs(t *testing.T) {
 }
 
 func TestAWaitForCertificatesEndsOnEachOfItsSecrets(t *testing.T) {
+	t.Parallel()
 	enforce(t)
 	ctx := t.Context()
 	cp := issuable(t, "kcr-secret-watch")
@@ -1053,6 +1068,7 @@ func equalBinding(a, b *admissionregistrationv1.ValidatingAdmissionPolicyBinding
 }
 
 func TestACertificateEndsWithItsRequestCA(t *testing.T) {
+	t.Parallel()
 	enforce(t)
 	cp := issuable(t, "kcr-clamped")
 	requestCA := parseTLS(t, secretsOf(t, cp)["dev-cakey-kubeconfig-requests"]).Cert
@@ -1070,6 +1086,7 @@ func TestACertificateEndsWithItsRequestCA(t *testing.T) {
 }
 
 func TestARequestCAPastItsRenewalTimeSignsUntilItExpires(t *testing.T) {
+	t.Parallel()
 	enforce(t)
 	cp := issuable(t, "kcr-due")
 	requestCA := parseTLS(t, secretsOf(t, cp)["dev-cakey-kubeconfig-requests"]).Cert
@@ -1083,6 +1100,7 @@ func TestARequestCAPastItsRenewalTimeSignsUntilItExpires(t *testing.T) {
 }
 
 func TestATransientErrorAnswersNothing(t *testing.T) {
+	t.Parallel()
 	enforce(t)
 	cp := issuable(t, "kcr-transient")
 	for _, read := range []string{"the policy", "the binding", "the ControlPlane", "dev-cakey-kubeconfig-requests", "dev-client-ca", "dev-ca-bundle"} {

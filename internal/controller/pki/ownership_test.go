@@ -151,6 +151,7 @@ func TestASecretThatIsNotTheControlPlanesBlocksEveryWrite(t *testing.T) {
 }
 
 func TestAPassOnADeletedPredecessorsCachedCopyWritesNothingOfItsSuccessors(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	r := newReconciler(time.Hour)
 	predecessor := controlPlane(t, "pki-predecessor-gone")
@@ -191,6 +192,7 @@ func holdSecret(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 }
 
 func TestAnOldGenerationChangedSinceItWasReadIsKept(t *testing.T) {
+	t.Parallel()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-delete-race")
 	publishEndpoint(t, cp)
@@ -231,6 +233,7 @@ func (c changedBeforeDelete) Delete(ctx context.Context, obj client.Object, opts
 }
 
 func TestKeyMaterialPKICannotReadIsNeverReplaced(t *testing.T) {
+	t.Parallel()
 	ec, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -282,6 +285,7 @@ func TestKeyMaterialPKICannotReadIsNeverReplaced(t *testing.T) {
 }
 
 func TestAFailedReadLeavesTheStatus(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-read-fails")

@@ -95,6 +95,7 @@ func TestTheDailyCopyIsMadeOfAPausedTenant(t *testing.T) {
 }
 
 func TestTheDailyCopyKeepsEveryFileOfEncryptionKeys(t *testing.T) {
+	t.Parallel()
 	e := encryptionTenant(t, "copy-every-file")
 	e.pass(t)
 	dir, run := shellFolder(t)
@@ -253,6 +254,7 @@ func TestTheRunbookPutsACopyInPlaceOfWhatIsThere(t *testing.T) {
 }
 
 func TestTheBundleOfARunningPodSparesTheNodes(t *testing.T) {
+	t.Parallel()
 	cp, r, _ := rotatingTenant(t, "runbook-bundle")
 	before := readClientCAs(t, cp)
 	dir, run := shellFolder(t)

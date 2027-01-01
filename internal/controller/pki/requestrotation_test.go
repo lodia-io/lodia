@@ -76,6 +76,7 @@ func askedFor(t *testing.T, cp *lodiav1alpha1.ControlPlane, clock *clocktesting.
 }
 
 func TestARequestCARotationRunsToCompleted(t *testing.T) {
+	t.Parallel()
 	const (
 		prepared  = "the new request CA signs every KubeconfigRequest: replace each kubeconfig issued before START, which is refused about a minute after END; a lower gracePeriodSeconds ends it sooner"
 		next      = "the old request CAs leave dev-client-ca next, and each kubeconfig issued before START is refused about a minute after that"
@@ -167,6 +168,7 @@ func TestARequestCARotationRunsToCompleted(t *testing.T) {
 }
 
 func TestARotationOfTheRequestCARefusesNoNewKubeconfigWhereverTheOperatorStops(t *testing.T) {
+	t.Parallel()
 	for _, rest := range []bool{false, true} {
 		name := fmt.Sprintf("request-rotation-stopped-%t", rest)
 		writes := rotateRequestCARefusing(t, name, 0, rest)
@@ -235,6 +237,7 @@ func rotateRequestCARefusing(t *testing.T, namespace string, nth int, rest bool)
 }
 
 func TestAnOperatorWhoseClockIsBehindEndsARotationOfTheRequestCAThatAnotherHasBegunToEnd(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "request-rotation-behind")
 	old := readRequestCAs(t, cp).ca
 	o := newRotation(t, cp, "rotate", 3600, ofRequestCA)
@@ -267,6 +270,7 @@ func TestAnOperatorWhoseClockIsBehindEndsARotationOfTheRequestCAThatAnotherHasBe
 }
 
 func TestARotationOfTheRequestCAWithoutAGraceIsNeverPrepared(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "request-rotation-no-grace")
 	old := readRequestCAs(t, cp).ca
 	o := newRotation(t, cp, "rotate", 0, ofRequestCA)
@@ -278,6 +282,7 @@ func TestARotationOfTheRequestCAWithoutAGraceIsNeverPrepared(t *testing.T) {
 }
 
 func TestAnObjectOfTheRequestCAThatWaitsLowersTheGraceAndIsNext(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "request-rotation-queue")
 	first := newRotation(t, cp, "first", 3600, ofRequestCA)
 	b := requestsBegun(t, r, clock, cp, first.UID)
@@ -308,6 +313,7 @@ func TestAnObjectOfTheRequestCAThatWaitsLowersTheGraceAndIsNext(t *testing.T) {
 }
 
 func TestARenewalOfTheRequestCAThatAnObjectEndsSoonerRestartsTheAPIServers(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "request-rotation-ended-sooner")
 	clock.SetTime(certs.RenewalTime(readRequestCAs(t, cp).ca))
 	old := readRequestCAs(t, cp).ca
@@ -326,6 +332,7 @@ func TestARenewalOfTheRequestCAThatAnObjectEndsSoonerRestartsTheAPIServers(t *te
 }
 
 func TestTheRequestCAIsRenewedOnceTheRotationBeforeItIsCompleted(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "request-rotation-renewed")
 	o := newRotation(t, cp, "rotate", 0, ofRequestCA)
 	first := requestsBegun(t, r, clock, cp, o.UID)
@@ -343,6 +350,7 @@ func TestTheRequestCAIsRenewedOnceTheRotationBeforeItIsCompleted(t *testing.T) {
 }
 
 func TestALostRequestCAIsReplacedAtOnceAndSignsOnceEveryAPIServerTrustsIt(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name  string
 		lose  func(*testing.T, *lodiav1alpha1.ControlPlane, *corev1.Secret)
@@ -444,6 +452,7 @@ func TestTheEndOfAGraceStandsWhateverTheNextObjectNames(t *testing.T) {
 }
 
 func TestAnOldCopyOfTheRequestCA(t *testing.T) {
+	t.Parallel()
 	t.Run("from before, in the middle", func(t *testing.T) {
 		t.Parallel()
 		enforce(t)
@@ -514,6 +523,7 @@ func TestAnOldCopyOfTheRequestCA(t *testing.T) {
 }
 
 func TestARotationOfTheRequestCAGoesOnWithoutTheClientCA(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "request-rotation-no-client-ca")
 	first, old := readClientCAs(t, cp), readRequestCAs(t, cp).ca
 	loseKey(t, cp)
@@ -527,6 +537,7 @@ func TestARotationOfTheRequestCAGoesOnWithoutTheClientCA(t *testing.T) {
 }
 
 func TestALostBundleLeavesTheRotationOfTheRequestCAToItsRecord(t *testing.T) {
+	t.Parallel()
 	t.Run("in the middle", func(t *testing.T) {
 		t.Parallel()
 		cp, r, clock := rotatingTenant(t, "request-rotation-bundle-lost")
@@ -563,6 +574,7 @@ func TestALostBundleLeavesTheRotationOfTheRequestCAToItsRecord(t *testing.T) {
 }
 
 func TestAnObjectOfOneCredentialBesideADriverOfTheOtherStartsItsOwnRotation(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "request-rotation-beside")
 	requests := newRotation(t, cp, "requests", 3600, ofRequestCA)
 	pass(t, r, clock, cp)
@@ -580,6 +592,7 @@ func TestAnObjectOfOneCredentialBesideADriverOfTheOtherStartsItsOwnRotation(t *t
 }
 
 func TestBothCredentialsRotateAtOnceAndTheirOldOnesLeaveInOneStampedWrite(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "request-rotation-both")
 	first := readClientCAs(t, cp)
 	oldRequests := readRequestCAs(t, cp).ca
@@ -617,6 +630,7 @@ func TestBothCredentialsRotateAtOnceAndTheirOldOnesLeaveInOneStampedWrite(t *tes
 }
 
 func TestTheEndOfARequestCARotationKeepsWhatAClientCARotationStillTrusts(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "request-rotation-end-keeps-signers")
 	first := readClientCAs(t, cp)
 	client := newRotation(t, cp, "client", 0)

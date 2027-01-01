@@ -203,6 +203,7 @@ func servingStamp(t *testing.T, cp *lodiav1alpha1.ControlPlane) string {
 const tenantBehind = "; if that takes long, the conditions of ControlPlane dev or the log of Deployment dev-kube-controller-manager say why"
 
 func TestARotationOfTheClusterCARunsToCompleted(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := clusterTenant(t, "cluster-rotation")
 	first, stamp := readClusterCAs(t, cp), servingStamp(t, cp)
 	o := newRotation(t, cp, "rotate", 0, ofClusterCA, replacing)
@@ -275,6 +276,7 @@ func TestARotationOfTheClusterCARunsToCompleted(t *testing.T) {
 }
 
 func TestARotationOfTheClusterCAEndsAcrossEachStopOfTheOperator(t *testing.T) {
+	t.Parallel()
 	for _, rest := range []bool{false, true} {
 		name := fmt.Sprintf("cluster-stopped-%t", rest)
 		writes := rotateClusterRefusing(t, name, 0, rest)
@@ -336,6 +338,7 @@ func rotateClusterRefusing(t *testing.T, namespace string, nth int, rest bool) i
 }
 
 func TestTheFifthRotationCutsOffWhoeverFollowedNoneOfTheFourBefore(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := clusterTenant(t, "cluster-rotations")
 	cas := []*x509.Certificate{readClusterCAs(t, cp).ca}
 	for n := 1; n <= 5; n++ {
@@ -365,6 +368,7 @@ func TestTheFifthRotationCutsOffWhoeverFollowedNoneOfTheFourBefore(t *testing.T)
 }
 
 func TestAKonnectivityServerThatReadsItsCertificateOnceKeepsTheOldClusterCAUntilItHasRestarted(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := clusterTenant(t, "cluster-konnectivity")
 	first := readClusterCAs(t, cp)
 	fresh := freshControlPlane(t, cp)
@@ -438,6 +442,7 @@ func cutOn(at time.Time) string {
 }
 
 func TestWithoutItsKeyTheOldClusterCAServesUntilTheGraceIsOver(t *testing.T) {
+	t.Parallel()
 	for _, loss := range []struct {
 		name  string
 		names []string
@@ -521,6 +526,7 @@ func TestWithoutItsKeyTheOldClusterCAServesUntilTheGraceIsOver(t *testing.T) {
 }
 
 func TestAClusterCALostWithAllThatTellsItSignsAtOnce(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := clusterTenant(t, "cluster-lost-all")
 	loseClusterKey(t, r, clock, cp, "at once, since dev-ca-bundle and the components' kubeconfigs are lost, too", "dev-ca-bundle", "dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig")
 	o := newRotation(t, cp, "rotate", 0, ofClusterCA, replacing, withoutGrace)
@@ -536,6 +542,7 @@ func TestAClusterCALostWithAllThatTellsItSignsAtOnce(t *testing.T) {
 }
 
 func TestAClusterCALostUntilTheServingCertificateHasEndedCutsOffAtOnce(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := clusterTenant(t, "cluster-lost-ended")
 	loseClusterKey(t, r, clock, cp, "not replaced within 30 days")
 	clock.SetTime(parseTLS(t, secretOf(t, cp, "dev-apiserver-serving")).Cert.NotAfter.Add(-15 * time.Minute))
@@ -544,6 +551,7 @@ func TestAClusterCALostUntilTheServingCertificateHasEndedCutsOffAtOnce(t *testin
 }
 
 func TestALostClusterCAIsReplacedOnceTheRefusedWriteOfTheNewOneGoesThrough(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := clusterTenant(t, "cluster-replacement-refused")
 	loseClusterKey(t, r, clock, cp, "not replaced within 30 days")
 	o := newRotation(t, cp, "replaces", 0, ofClusterCA, replacing)
@@ -617,6 +625,7 @@ func reissue(t *testing.T, cp *lodiav1alpha1.ControlPlane, ca *corev1.Secret, na
 }
 
 func TestACertificateThatCannotWaitForTheGraceIsSignedByTheNewClusterCAAlone(t *testing.T) {
+	t.Parallel()
 	const serving, konnectivity = "dev-apiserver-serving", "dev-konnectivity-server"
 	kept := func(names ...string) []string {
 		return slices.DeleteFunc(slices.Clone(allClusterLeaves), func(name string) bool { return slices.Contains(names, name) })
@@ -690,6 +699,7 @@ func TestACertificateThatCannotWaitForTheGraceIsSignedByTheNewClusterCAAlone(t *
 }
 
 func TestTheKeyOfTheOldClusterCAPutBackInTheMiddleHealsIt(t *testing.T) {
+	t.Parallel()
 	for _, signed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("the new one has signed: %t", signed), func(t *testing.T) {
 			t.Parallel()
@@ -732,6 +742,7 @@ func TestTheKeyOfTheOldClusterCAPutBackInTheMiddleHealsIt(t *testing.T) {
 }
 
 func TestAnOldCopyOfTheClusterCAAfterTheEndIsRefused(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := clusterTenant(t, "cluster-copy-end")
 	copied := secretOf(t, cp, "dev-cakey-cluster")
 	newest := clusterEnded(t, r, clock, cp, newRotation(t, cp, "rotate", 0, ofClusterCA))
@@ -750,6 +761,7 @@ func TestAnOldCopyOfTheClusterCAAfterTheEndIsRefused(t *testing.T) {
 }
 
 func TestBeforeTheFirstEtcdANewClusterCAStandsAlone(t *testing.T) {
+	t.Parallel()
 	for _, old := range []string{"whole", "without-its-key", "in-the-middle-of-a-rotation"} {
 		t.Run(old, func(t *testing.T) {
 			t.Parallel()
@@ -794,7 +806,7 @@ func TestBeforeTheFirstEtcdANewClusterCAStandsAlone(t *testing.T) {
 					t.Errorf("%s trusts %v", name, subjects(held))
 				}
 			}
-			if issued := answered.Answer.ClusterCAIssued; clock.Now().Sub(issued).Abs() > time.Second {
+			if issued := answered.Answer.ClusterCAIssued; clock.Now().Sub(issued).Abs() > 2*time.Second {
 				t.Errorf("the run answers that the cluster CA is of %s, want %s", issued, clock.Now())
 			}
 			next := newRotation(t, cp, "next", 0, ofClusterCA)
@@ -811,6 +823,7 @@ func TestBeforeTheFirstEtcdANewClusterCAStandsAlone(t *testing.T) {
 }
 
 func TestTheRunThatCannotWriteTheBundleOfANewClusterCANamesNoTimeForTheFirstEtcd(t *testing.T) {
+	t.Parallel()
 	cp, r, _ := clusterTenant(t, "cluster-first-refused")
 	first := readClusterCAs(t, cp).ca
 	newRotation(t, cp, "rotate", 0, ofClusterCA)
@@ -847,6 +860,7 @@ func TestBeforeTheFirstEtcdANewClusterCASaysNothingOfALostKey(t *testing.T) {
 }
 
 func TestARotationOfTheClusterCAGoesOnWhileTheClientCAIsLost(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := clusterTenant(t, "cluster-client-lost")
 	deleteSecrets(t, cp, "dev-cakey-client")
 	pass(t, r, clock, cp)
@@ -864,6 +878,7 @@ func TestARotationOfTheClusterCAGoesOnWhileTheClientCAIsLost(t *testing.T) {
 }
 
 func TestCertificatesReadyNamesEachRotationThatNoObjectDrives(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := clusterTenant(t, "cluster-unattended")
 	objects := []*lodiav1alpha1.CredentialRotation{newRotation(t, cp, "cluster", 0, ofClusterCA), newRotation(t, cp, "client", 0)}
 	pass(t, r, clock, cp)

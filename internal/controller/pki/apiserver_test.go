@@ -33,6 +33,7 @@ import (
 )
 
 func TestATenantAPIServerStartedFromTheCertificates(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-apiserver")
@@ -289,6 +290,7 @@ func (a *tenantAPI) completes(t *testing.T, o *lodiav1alpha1.CredentialRotation)
 }
 
 func TestAClientCARotationUnderATenantAPIServer(t *testing.T) {
+	t.Parallel()
 	a := underAPI(t, "pki-rotation-tenant")
 	node := a.signs(t, parseTLS(t, a.first["dev-kubelet-signer"]), "system:node:n1", "system:nodes")
 	old := fromKubeconfig(t, a.cfg, a.first["dev-lodia-kubeconfig"])

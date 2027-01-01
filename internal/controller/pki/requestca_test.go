@@ -19,6 +19,7 @@ import (
 )
 
 func TestPKIAtRestComesBackOnlyForARenewalAndForTheDayOfAReplacedRequestCA(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "kcr-request-ca-day")
 	comesBack := func(want time.Time) {
 		t.Helper()
@@ -128,6 +129,7 @@ func mustBundle(t *testing.T, list ...*x509.Certificate) []byte {
 }
 
 func TestASecretQuotaWithOneSlotLeftGivesItToALostRequestCA(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "kcr-request-ca-slot")

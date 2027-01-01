@@ -161,6 +161,7 @@ func documentsWith(at time.Time, ids ...string) *metav1.PartialObjectMetadata {
 }
 
 func TestAServiceAccountKeyRotationRunsToCompleted(t *testing.T) {
+	t.Parallel()
 	stopped := issuers("https://id.example", "https://before.example")
 	stopped[1].StoppedSigningTime = new(metav1.Now())
 	for _, c := range []struct {
@@ -222,6 +223,7 @@ func TestAServiceAccountKeyRotationRunsToCompleted(t *testing.T) {
 }
 
 func TestAnIssuerThatHasStoppedSigningIsAskedForNoNewKey(t *testing.T) {
+	t.Parallel()
 	for _, grace := range []int64{0, 3600} {
 		t.Run(strconv.FormatInt(grace, 10), func(t *testing.T) {
 			t.Parallel()
@@ -253,6 +255,7 @@ func TestAnIssuerThatHasStoppedSigningIsAskedForNoNewKey(t *testing.T) {
 }
 
 func TestAServiceAccountKeyRotationWaitsForThePublicDocuments(t *testing.T) {
+	t.Parallel()
 	const slow = "; if they take long, APIServerReady of ControlPlane dev says why"
 	k := keyTenant(t, "sa-key-documents")
 	k.seen.Issuers.Public = &issuers("https://oidc.example/uid")[0]
@@ -287,6 +290,7 @@ func TestAServiceAccountKeyRotationWaitsForThePublicDocuments(t *testing.T) {
 }
 
 func TestAServiceAccountKeyRotationWhoseWriteIsRefusedSaysWhereItStands(t *testing.T) {
+	t.Parallel()
 	k := keyTenant(t, "sa-key-refused-writes")
 	k.restarted(t)
 	first := k.keys(t).signing
@@ -304,6 +308,7 @@ func TestAServiceAccountKeyRotationWhoseWriteIsRefusedSaysWhereItStands(t *testi
 }
 
 func TestAServiceAccountKeyRotationWithoutItsObjectIsToldUntilItEnds(t *testing.T) {
+	t.Parallel()
 	const issued = "every certificate verifies and is valid beyond its renewal time"
 	k := keyTenant(t, "sa-key-undriven")
 	certificatesSay := func(when, want string) {
@@ -332,6 +337,7 @@ func TestAServiceAccountKeyRotationWithoutItsObjectIsToldUntilItEnds(t *testing.
 }
 
 func TestALowerGraceOfAServiceAccountKey(t *testing.T) {
+	t.Parallel()
 	const added, used = 2, 3
 	for _, c := range []struct {
 		name          string
@@ -396,6 +402,7 @@ func TestALowerGraceOfAServiceAccountKey(t *testing.T) {
 }
 
 func TestOnlyAnObjectThatSaysReplaceReplacesALostServiceAccountKeyAndServesAllThatWait(t *testing.T) {
+	t.Parallel()
 	k := keyTenant(t, "sa-key-lost")
 	first := newRotation(t, k.cp, "first", 90000, ofServiceAccountKey)
 	k.pass(t)
@@ -424,6 +431,7 @@ func TestOnlyAnObjectThatSaysReplaceReplacesALostServiceAccountKeyAndServesAllTh
 }
 
 func TestACopyOfTheServiceAccountKeysThatIsPutBackGoesOnFromWhereItWas(t *testing.T) {
+	t.Parallel()
 	k := keyTenant(t, "sa-key-copy")
 	first := k.keys(t)
 	o := newRotation(t, k.cp, "rotate", 3600, ofServiceAccountKey)
@@ -458,6 +466,7 @@ func TestACopyOfTheServiceAccountKeysThatIsPutBackGoesOnFromWhereItWas(t *testin
 }
 
 func TestAServiceAccountKeyRotationUnderATenantAPIServerAcrossEachStop(t *testing.T) {
+	t.Parallel()
 	k := keyTenant(t, "sa-key-tenant")
 	const refreshHint = time.Second
 	socketDir, err := os.MkdirTemp("", "signer")

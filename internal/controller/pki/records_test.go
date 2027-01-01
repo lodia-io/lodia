@@ -30,6 +30,7 @@ func expectKeys(t *testing.T, s *corev1.Secret, want ...string) {
 }
 
 func TestAKeyThatPKIDoesNotWriteIsRemovedFromItsSecrets(t *testing.T) {
+	t.Parallel()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "records-removed")
 	publishEndpoint(t, cp)
@@ -54,6 +55,7 @@ func TestAKeyThatPKIDoesNotWriteIsRemovedFromItsSecrets(t *testing.T) {
 }
 
 func TestARemovalLeavesEveryKeyPKIWrites(t *testing.T) {
+	t.Parallel()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "records-kept")
 	publishEndpoint(t, cp)
@@ -85,6 +87,7 @@ func TestARemovalLeavesEveryKeyPKIWrites(t *testing.T) {
 }
 
 func TestAWriteThatAnothersCameBeforeChangesNothingOfItAndEndsTheRun(t *testing.T) {
+	t.Parallel()
 	const serving = "dev-apiserver-serving"
 	garble := func(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string) {
 		t.Helper()
@@ -156,6 +159,7 @@ func TestAWriteThatAnothersCameBeforeChangesNothingOfItAndEndsTheRun(t *testing.
 }
 
 func TestADenialWithTheCodeOfAnothersWriteIsAFailureThatCertificatesReadyShows(t *testing.T) {
+	t.Parallel()
 	const serving = "dev-apiserver-serving"
 	garble := func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 		updateSecret(t, cp, serving, func(s *corev1.Secret) { s.Data[lodiav1alpha1.TLSCertKey] = []byte("garbage") })
@@ -194,6 +198,7 @@ func TestADenialWithTheCodeOfAnothersWriteIsAFailureThatCertificatesReadyShows(t
 }
 
 func TestAWriteLeavesTheLabelsAnnotationsOwnersAndFinalizersOfOthers(t *testing.T) {
+	t.Parallel()
 	const serving = "dev-apiserver-serving"
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "records-others")

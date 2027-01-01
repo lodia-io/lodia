@@ -95,6 +95,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestEveryCertificateVerifiesAgainstItsCA(t *testing.T) {
+	t.Parallel()
 	start := time.Now()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-table")
@@ -283,6 +284,7 @@ func TestEveryCertificateVerifiesAgainstItsCA(t *testing.T) {
 }
 
 func TestNoSecretButTheCAKeysAndTheKubeletSignerHoldsACAKey(t *testing.T) {
+	t.Parallel()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-cakeys")
 	publishEndpoint(t, cp)
@@ -335,6 +337,7 @@ func TestNoSecretButTheCAKeysAndTheKubeletSignerHoldsACAKey(t *testing.T) {
 }
 
 func TestAnUnchangedControlPlaneWritesNothing(t *testing.T) {
+	t.Parallel()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-unchanged")
 	publishEndpoint(t, cp)
@@ -359,6 +362,7 @@ func TestAnUnchangedControlPlaneWritesNothing(t *testing.T) {
 }
 
 func TestAMovedEndpointReissuesExactlyWhatNamesIt(t *testing.T) {
+	t.Parallel()
 	r := newReconciler(time.Hour)
 	cp := discoveredControlPlane(t, "pki-endpoint")
 	publishDiscovered(t, cp, endpointHost)
@@ -453,6 +457,7 @@ func TestLeavesRenewAtTwoThirdsOfTheirLifetime(t *testing.T) {
 }
 
 func TestALostCAIsNeverReplaced(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-lost-ca")
@@ -891,6 +896,7 @@ func applyStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane, status map[string
 }
 
 func TestAGatewayControlPlaneWaitsForItsEndpoint(t *testing.T) {
+	t.Parallel()
 	cp := controlPlaneAt(t, "pki-gateway", gatewayEndpoint())
 	reconcile(t, newReconciler(time.Hour), cp)
 	expectCertificatesReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint)

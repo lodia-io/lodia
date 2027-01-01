@@ -37,6 +37,7 @@ const (
 )
 
 func TestARotationReplacesALostClientCAAndKeepsItsNodes(t *testing.T) {
+	t.Parallel()
 	for _, loss := range []string{"key", "Secret"} {
 		t.Run(loss, func(t *testing.T) {
 			t.Parallel()
@@ -78,6 +79,7 @@ func TestARotationReplacesALostClientCAAndKeepsItsNodes(t *testing.T) {
 }
 
 func TestAKubeconfigWhoseCertificateHasEndedDoesNotWaitForTheTrustInTheNewClientCA(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "rotation-lost-ended")
 	r.SignerPropagation = 10 * 365 * 24 * time.Hour
 	loseKey(t, cp)
@@ -88,6 +90,7 @@ func TestAKubeconfigWhoseCertificateHasEndedDoesNotWaitForTheTrustInTheNewClient
 }
 
 func TestAClientCALostDuringItsRotationGoesOnFromItsNewestCopy(t *testing.T) {
+	t.Parallel()
 	for _, step := range []string{"begun", "left"} {
 		t.Run(step, func(t *testing.T) {
 			t.Parallel()
@@ -120,6 +123,7 @@ func TestAClientCALostDuringItsRotationGoesOnFromItsNewestCopy(t *testing.T) {
 }
 
 func TestAClientCALostWithItsBundleNamesWhomANewOneRefuses(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "rotation-lost-cost")
 	first := readClientCAs(t, cp)
 	deleteSecrets(t, cp, "dev-cakey-client", "dev-client-ca")
@@ -142,6 +146,7 @@ func TestAClientCALostWithItsBundleNamesWhomANewOneRefuses(t *testing.T) {
 }
 
 func TestLodiaKeepsItsKubeconfigsWhileNoBundleCanTellOfTheNewClientCA(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "rotation-lost-all")
 	first, leaves, bundle := readClientCAs(t, cp), kubeconfigLeaves(t, cp), secretOf(t, cp, "dev-client-ca")
 	deleteSecrets(t, cp, "dev-cakey-client", "dev-kubelet-signer", "dev-client-ca")

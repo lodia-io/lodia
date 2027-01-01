@@ -27,6 +27,7 @@ import (
 )
 
 func TestAFreshTenantIssuesItsFirstSignerInOnePass(t *testing.T) {
+	t.Parallel()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "signer-first")
 	publishEndpoint(t, cp)
@@ -40,6 +41,7 @@ func TestAFreshTenantIssuesItsFirstSignerInOnePass(t *testing.T) {
 }
 
 func TestAFirstSignerIsStoredBeforeTheBundleTrustsIt(t *testing.T) {
+	t.Parallel()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "signer-first-refused")
 	r.Client = failingApply{Client: controller, secret: "dev-kubelet-signer"}
@@ -64,6 +66,7 @@ func TestAFirstSignerIsStoredBeforeTheBundleTrustsIt(t *testing.T) {
 }
 
 func TestASignerWriteRefusedForFivePassesLeavesTheBundleAsItWas(t *testing.T) {
+	t.Parallel()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "signer-refused")
 	publishEndpoint(t, cp)
@@ -87,6 +90,7 @@ func TestASignerWriteRefusedForFivePassesLeavesTheBundleAsItWas(t *testing.T) {
 }
 
 func TestEveryStateOfASignerReplacementSurvivesEachRefusedWrite(t *testing.T) {
+	t.Parallel()
 	for _, state := range []struct {
 		name    string
 		prepare func(*testing.T, *lodiav1alpha1.ControlPlane)
@@ -346,6 +350,7 @@ func (c refusingNth) Delete(ctx context.Context, obj client.Object, opts ...clie
 }
 
 func TestASignerSignsOnceTheBundleHasStoodUnchangedByAnybody(t *testing.T) {
+	t.Parallel()
 	r := newReconciler(time.Hour)
 	r.SignerPropagation = 5 * time.Minute
 	cp := controlPlane(t, "signer-propagation")
@@ -398,6 +403,7 @@ func TestASignerSignsOnceTheBundleHasStoodUnchangedByAnybody(t *testing.T) {
 }
 
 func TestASignerSignsNoEarlierThanThePropagationAfterItsBundleWrite(t *testing.T) {
+	t.Parallel()
 	const propagation = 2 * time.Second
 	r := newReconciler(time.Hour)
 	r.SignerPropagation = propagation
@@ -431,6 +437,7 @@ func TestASignerSignsNoEarlierThanThePropagationAfterItsBundleWrite(t *testing.T
 }
 
 func TestASignerThatWaitsOutlivesAPassWithoutTheClientCA(t *testing.T) {
+	t.Parallel()
 	r := newReconciler(time.Hour)
 	r.SignerPropagation = time.Hour
 	cp := controlPlane(t, "signer-next-client-ca-lost")
@@ -456,6 +463,7 @@ func TestASignerThatWaitsOutlivesAPassWithoutTheClientCA(t *testing.T) {
 }
 
 func TestASignerWakesThePassAtItsRenewal(t *testing.T) {
+	t.Parallel()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "signer-wake")
 	publishEndpoint(t, cp)
@@ -619,6 +627,7 @@ func TestALostKubeletSignerAndBundleAreKeyMissing(t *testing.T) {
 }
 
 func TestALostClientCABundleIsWrittenAsItWas(t *testing.T) {
+	t.Parallel()
 	t.Run("the first signer's", func(t *testing.T) {
 		r := newReconciler(time.Hour)
 		cp := controlPlane(t, "signer-records-first")
@@ -783,6 +792,7 @@ func deleteSecrets(t *testing.T, cp *lodiav1alpha1.ControlPlane, names ...string
 }
 
 func TestASignerPutBackSignsAndTheOneThatWaitedStaysTrusted(t *testing.T) {
+	t.Parallel()
 	r := newReconciler(time.Hour)
 	r.SignerPropagation = time.Hour
 	cp := controlPlane(t, "signer-restored")

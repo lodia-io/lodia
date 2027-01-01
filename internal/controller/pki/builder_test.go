@@ -80,6 +80,7 @@ func waitForCertificates(t *testing.T, cp *lodiav1alpha1.ControlPlane, reason st
 }
 
 func TestTheEndpointsCertificatesWaitForTheLoadBalancers(t *testing.T) {
+	t.Parallel()
 	cp := discoveredControlPlane(t, "pki-builder")
 	startBuilder(t, cp, newReconciler(time.Hour))
 	waitForCertificates(t, cp, lodiav1alpha1.ReasonWaitingForEndpoint)
@@ -168,6 +169,7 @@ func hasRun(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 }
 
 func TestASecretPutBackWithItsControllerIsTakenUp(t *testing.T) {
+	t.Parallel()
 	for i, restore := range []bool{false, true} {
 		t.Run(fmt.Sprintf("restored %t", restore), func(t *testing.T) {
 			var change []func(*lodiav1alpha1.ControlPlaneSpec)
@@ -200,6 +202,7 @@ func TestASecretPutBackWithItsControllerIsTakenUp(t *testing.T) {
 }
 
 func TestARestoreGoesOnWhenItsBackupCompletes(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "pki-restore-watch-"+strconv.FormatInt(time.Now().UnixNano(), 36), restoring)
 	publishEndpoint(t, cp)
 	b := newBackup(t, cp.Namespace)
@@ -222,6 +225,7 @@ func TestARestoreGoesOnWhenItsBackupCompletes(t *testing.T) {
 }
 
 func TestAnObjectCreatedBesideATenantAtRestStartsItsRotation(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "driver-watch")
 	publishEndpoint(t, cp)
 	r := longLived()
@@ -235,6 +239,7 @@ func TestAnObjectCreatedBesideATenantAtRestStartsItsRotation(t *testing.T) {
 }
 
 func TestAnObjectThatWaitsForALostKeyGoesOnOnceItSaysReplace(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "driver-word")
 	publishEndpoint(t, cp)
 	startBuilder(t, cp, longLived())

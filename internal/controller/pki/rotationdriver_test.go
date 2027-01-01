@@ -56,6 +56,7 @@ func enforceRotations(t *testing.T) {
 }
 
 func TestOneFirstWriteServesEveryObjectThatWaits(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "queue-one-write")
 	all := []*lodiav1alpha1.CredentialRotation{newRotation(t, cp, "week", 604800, ofSigner), newRotation(t, cp, "slow", 7200, ofSigner), newRotation(t, cp, "soon", 600, ofSigner)}
 	r.Client = cacheWithout{Client: controller, rotations: []string{"slow"}}
@@ -79,6 +80,7 @@ func TestOneFirstWriteServesEveryObjectThatWaits(t *testing.T) {
 }
 
 func TestAnObjectWaitsForTheRotationUnderWayAndStartsByItself(t *testing.T) {
+	t.Parallel()
 	const then = "; the rotation for this object starts by itself after that"
 	cp, r, clock := rotatingTenant(t, "queue-waits")
 	first := newRotation(t, cp, "first", 7200, ofSigner)
@@ -132,6 +134,7 @@ func TestAnObjectWaitsForTheRotationUnderWayAndStartsByItself(t *testing.T) {
 }
 
 func TestARotationWhoseObjectIsDeletedIsToldWithTheCertificates(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, what string
 		change     func(*lodiav1alpha1.CredentialRotationSpec)
@@ -162,6 +165,7 @@ func TestARotationWhoseObjectIsDeletedIsToldWithTheCertificates(t *testing.T) {
 }
 
 func TestTheNextRotationBeginsInThePassAfterTheOneBeforeItIsOver(t *testing.T) {
+	t.Parallel()
 	type tenant struct {
 		*remembered
 		first *lodiav1alpha1.CredentialRotation
@@ -229,6 +233,7 @@ func TestTheNextRotationBeginsInThePassAfterTheOneBeforeItIsOver(t *testing.T) {
 }
 
 func TestOnlyAnObjectThatSaysReplaceReplacesALostClientCAAndServesAllThatWait(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "queue-lost")
 	first := newRotation(t, cp, "first", 0)
 	b := begun(t, r, clock, cp, first)
@@ -280,6 +285,7 @@ func (c cacheWithout) List(ctx context.Context, list client.ObjectList, opts ...
 }
 
 func TestARotationLeavesTheSecretsOfAnotherControlPlaneInItsNamespaceAlone(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "driver-neighbour")
 	neighbour := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "prod", Namespace: cp.Namespace}, Spec: cp.Spec}
 	if err := k8s.Create(t.Context(), neighbour); err != nil {
@@ -306,6 +312,7 @@ func TestARotationLeavesTheSecretsOfAnotherControlPlaneInItsNamespaceAlone(t *te
 }
 
 func TestACompletedObjectIsLeftAsItIsAndNotNamedByTheNextRotation(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "driver-completed")
 	first := newRotation(t, cp, "first", 0)
 	ended(t, r, clock, cp, first)
@@ -447,6 +454,7 @@ func (c staleList) List(ctx context.Context, list client.ObjectList, opts ...cli
 }
 
 func TestAStartIsDecidedOnTheObjectsAsTheAPIServerHoldsThem(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "driver-stale")
 	ended(t, r, clock, cp, newRotation(t, cp, "rotate", 0))
 	updateSecret(t, cp, "dev-cakey-client", func(s *corev1.Secret) { s.Data["rotation-uid"] = []byte("another-uid") })
@@ -514,6 +522,7 @@ func TestTheFirstCredentialIsForNobodyAndAnObjectFromBeforeItGetsAnotherAfterIt(
 }
 
 func TestAnObjectOlderThanItsControlPlaneIsControlPlaneNotFoundForGood(t *testing.T) {
+	t.Parallel()
 	if err := client.IgnoreAlreadyExists(k8s.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "driver-older"}})); err != nil {
 		t.Fatal(err)
 	}

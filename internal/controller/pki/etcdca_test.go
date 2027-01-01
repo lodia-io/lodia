@@ -47,6 +47,7 @@ func youngerGeneration(t *testing.T, cp *lodiav1alpha1.ControlPlane, r *pki.Part
 }
 
 func TestANewGenerationOfEtcdsCertificatesWaitsForTheMembersButNotForever(t *testing.T) {
+	t.Parallel()
 	for i, c := range []struct {
 		name    string
 		members contract.EtcdMembers
@@ -81,6 +82,7 @@ func TestANewGenerationOfEtcdsCertificatesWaitsForTheMembersButNotForever(t *tes
 }
 
 func TestCertificatesReadySaysWhatARenewalOfEtcdsCertificatesWaitsFor(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := etcdTenant(t, "etcd-renewal-waits")
 	last := youngerGeneration(t, cp, r, clock)
 	clock.SetTime(certs.RenewalTime(last))
@@ -106,6 +108,7 @@ func TestCertificatesReadySaysWhatARenewalOfEtcdsCertificatesWaitsFor(t *testing
 }
 
 func TestAGenerationOfEtcdsCertificatesStaysAsLongAsAMemberMayRunIt(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := etcdTenant(t, "etcd-generations-stay")
 	clock.SetTime(certs.RenewalTime(parseTLS(t, secretOf(t, cp, "dev-etcd-server-1")).Cert))
 	for _, c := range []struct {
@@ -126,6 +129,7 @@ func TestAGenerationOfEtcdsCertificatesStaysAsLongAsAMemberMayRunIt(t *testing.T
 }
 
 func TestAGenerationWithASecretThatIsBeingDeletedGoesOnUntilTheNextOneMayCome(t *testing.T) {
+	t.Parallel()
 	cp, r, _ := etcdTenant(t, "etcd-generation-deleted")
 	server := secretOf(t, cp, "dev-etcd-server-1")
 	updateSecret(t, cp, "dev-etcd-server-1", func(s *corev1.Secret) { s.Finalizers = []string{"druid.gardener.cloud/etcd-druid"} })
@@ -153,6 +157,7 @@ func TestAGenerationWithASecretThatIsBeingDeletedGoesOnUntilTheNextOneMayCome(t 
 }
 
 func TestAGenerationThatNoMemberCanStartWithIsReplacedAtOnce(t *testing.T) {
+	t.Parallel()
 	cp, r, _ := etcdTenant(t, "etcd-generation-lost")
 	etcdRuns(t, cp, contract.EtcdMembers{Generation: 1})
 	deleteSecrets(t, cp, "dev-etcd-client-1")
@@ -231,6 +236,7 @@ func TestAGenerationThatIsRefusedHalfwayIsTakenBackAndOneThatMayBeWholeIsNot(t *
 }
 
 func TestAGenerationThatTheEtcdNamesIsReplacedOnceItIsLostWhateverStandsBeforeIt(t *testing.T) {
+	t.Parallel()
 	for i, lost := range []string{"dev-etcd-client-3", "dev-etcd-ca-3"} {
 		t.Run(lost, func(t *testing.T) {
 			cp, r, clock := etcdTenant(t, fmt.Sprintf("etcd-named-lost-%d", i))
@@ -252,6 +258,7 @@ func TestAGenerationThatTheEtcdNamesIsReplacedOnceItIsLostWhateverStandsBeforeIt
 }
 
 func TestAPairThatIsLostWaitsForTheMembersToTrustItsNewCA(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := etcdTenant(t, "etcd-pair-waits")
 	next := rotatedRecord(t, cp, "etcd", false, clock.Now().Add(time.Second))
 	deleteSecrets(t, cp, "dev-apiserver-etcd-client")

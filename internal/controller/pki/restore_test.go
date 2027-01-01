@@ -42,6 +42,7 @@ func restoring(spec *lodiav1alpha1.ControlPlaneSpec) {
 }
 
 func TestARestoreWaitsForItsBackup(t *testing.T) {
+	t.Parallel()
 	const again = "; create the ControlPlane again from another Backup"
 	notItsKeys := "Secret " + backupKeys + ", the keys of Backup " + backupName + ", does not exist or is not that Backup's" + again
 	quoted := func(reason string) string { return "Backup " + backupName + " is " + reason + ": " + reason }
@@ -123,6 +124,7 @@ func TestARestoreWaitsForItsBackup(t *testing.T) {
 }
 
 func TestARestoreIssuesNothingBeforeItsKeys(t *testing.T) {
+	t.Parallel()
 	for i, c := range []struct {
 		name    string
 		prepare func(t *testing.T, namespace string)
@@ -241,6 +243,7 @@ func TestARestoreIssuesNothingBeforeItsKeys(t *testing.T) {
 }
 
 func TestABackupsKeysPutBackAreTaken(t *testing.T) {
+	t.Parallel()
 	for i, restore := range []bool{false, true} {
 		t.Run(fmt.Sprintf("restored %t", restore), func(t *testing.T) {
 			ctx := t.Context()
@@ -307,6 +310,7 @@ func TestABackupsKeysPutBackAreTaken(t *testing.T) {
 }
 
 func TestARestoreCopiesTheBackupsKeysBehindANewOne(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	cp := controlPlane(t, "pki-restore-keys", restoring)
 	publishEndpoint(t, cp)
@@ -360,6 +364,7 @@ func TestARestoreCopiesTheBackupsKeysBehindANewOne(t *testing.T) {
 }
 
 func TestARestoreWithoutEncryptionHoldsIdentityOnce(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "pki-restore-identity", restoring, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.APIServer = &lodiav1alpha1.APIServer{Encryption: &lodiav1alpha1.Encryption{Provider: "identity"}}
 	})
@@ -375,6 +380,7 @@ func TestARestoreWithoutEncryptionHoldsIdentityOnce(t *testing.T) {
 }
 
 func TestARestoreTakesKeysBeingDeleted(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	cp := controlPlane(t, "pki-restore-keys-deleted", restoring)
 	publishEndpoint(t, cp)
@@ -404,6 +410,7 @@ func TestARestoreTakesKeysBeingDeleted(t *testing.T) {
 }
 
 func TestATransientErrorReadingTheBackupWritesNothing(t *testing.T) {
+	t.Parallel()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-restore-read-fails", restoring)
 	publishEndpoint(t, cp)
@@ -447,6 +454,7 @@ func TestATransientErrorReadingTheBackupWritesNothing(t *testing.T) {
 }
 
 func TestABackupReplacedAfterItsKeysWereCopiedHoldsTheRestoreUntilItsStatusNamesOne(t *testing.T) {
+	t.Parallel()
 	sealed := func(t *testing.T, namespace string) *lodiav1alpha1.Backup {
 		return seal(t, namespace, encryptionConfiguration(t, secretboxKey()))
 	}
@@ -550,6 +558,7 @@ func TestABackupReplacedAfterItsKeysWereCopiedHoldsTheRestoreUntilItsStatusNames
 }
 
 func TestARestoreKeepsTheKeysOfTheBackupItsStatusNames(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "pki-restore-named", restoring)
 	publishEndpoint(t, cp)
 	b := seal(t, cp.Namespace, encryptionConfiguration(t, secretboxKey()))

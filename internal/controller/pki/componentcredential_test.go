@@ -399,6 +399,7 @@ func bindingRefused(t *testing.T, name string) func() bool {
 }
 
 func TestAComponentCredentialBindsClusterAdminOrNothing(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-levels")
 	cc := newCredential(t, f.cp, "levels", "")
 	f.pass(t, cc)
@@ -461,6 +462,7 @@ func updateCredential(t *testing.T, cc *lodiav1alpha1.ComponentCredential, acces
 }
 
 func TestBothKubeconfigsSignInAsTheComponent(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-signin")
 	cc := newCredential(t, f.cp, "signin", "")
 	f.pass(t, cc)
@@ -505,6 +507,7 @@ func kubeconfigsOf(t *testing.T, s *corev1.Secret) map[string]*rest.Config {
 }
 
 func TestATokenIsReadBackWholeFromBothKubeconfigs(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-quoted")
 	cc := newCredential(t, f.cp, "quoted", "")
 	const odd = "~"
@@ -537,6 +540,7 @@ func TestATokenIsReadBackWholeFromBothKubeconfigs(t *testing.T) {
 }
 
 func TestATokenIsRenewedAtHalfItsLifeBetweenHalfAnHourAndADay(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name    string
 		life    time.Duration
@@ -575,6 +579,7 @@ func TestATokenIsRenewedAtHalfItsLifeBetweenHalfAnHourAndADay(t *testing.T) {
 }
 
 func TestATokenOfAnotherKeyIsAskedForAnewAtOnceAndAgainAMinuteLaterWhileASignerIsBehind(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-signing-key")
 	cc := newCredential(t, f.cp, "signing-key", "")
 	issued, signs := 0, ""
@@ -697,6 +702,7 @@ func TestACredentialMadeBeforeItsControlPlaneIsIssuedOnceItGivesAccess(t *testin
 }
 
 func TestACredentialThatOutlivesItsControlPlaneIsIssuedOnceTheNextGivesAccess(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-outlives")
 	credentialManager(t, f.cp.Namespace, new(atomic.Int64))
 	cc := newCredential(t, f.cp, "outlives", "")
@@ -714,6 +720,7 @@ func TestACredentialThatOutlivesItsControlPlaneIsIssuedOnceTheNextGivesAccess(t 
 }
 
 func TestTheReleaseWakesACopysCredentialAndItsAccessIssuesIt(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-release", func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: "prod-1"}, Release: lodiav1alpha1.RestorePending}
 	})
@@ -729,6 +736,7 @@ func TestTheReleaseWakesACopysCredentialAndItsAccessIssuesIt(t *testing.T) {
 }
 
 func TestAComponentIsGivenAChangedBundleOfTheClusterCAAtOnce(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-bundle")
 	credentialManager(t, f.cp.Namespace, new(atomic.Int64))
 	cc := newCredential(t, f.cp, "bundle", "")
@@ -739,6 +747,7 @@ func TestAComponentIsGivenAChangedBundleOfTheClusterCAAtOnce(t *testing.T) {
 }
 
 func TestAComponentIsGivenATokenOfTheNextKeyOnceItSigns(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-next-key")
 	credentialManager(t, f.cp.Namespace, new(atomic.Int64))
 	cc := newCredential(t, f.cp, "next-key", "")
@@ -749,6 +758,7 @@ func TestAComponentIsGivenATokenOfTheNextKeyOnceItSigns(t *testing.T) {
 }
 
 func TestACredentialMadeAfterAccessIsIssuedByItsFirstPass(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-after")
 	passes := new(atomic.Int64)
 	credentialManager(t, f.cp.Namespace, passes)
@@ -787,6 +797,7 @@ func (f *credentialTenant) alternateAccess(t *testing.T, each func(ready bool)) 
 }
 
 func TestAnAlternatingTenantWakesNoPass(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-alternating")
 	passes := new(atomic.Int64)
 	credentialManager(t, f.cp.Namespace, passes)
@@ -809,6 +820,7 @@ func TestAnAlternatingTenantWakesNoPass(t *testing.T) {
 }
 
 func TestAnAlternatingTenantWakesNoPassBeforeAFirstToken(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, reason string
 		change       func(*lodiav1alpha1.ControlPlaneSpec)
@@ -837,6 +849,7 @@ func TestAnAlternatingTenantWakesNoPassBeforeAFirstToken(t *testing.T) {
 }
 
 func TestAReviewThatRefusesEveryTokenCostsOneTokenAPass(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-no-review")
 	f.proxy.use(f.proxy.rewriting(tokenReviews, func(status map[string]any) { status["authenticated"] = false }))
 	cc := newCredential(t, f.cp, "no-review", "")
@@ -855,6 +868,7 @@ func TestAReviewThatRefusesEveryTokenCostsOneTokenAPass(t *testing.T) {
 }
 
 func TestATokenOrAnAnswerThatLodiaCannotCarryIsRefused(t *testing.T) {
+	t.Parallel()
 	const uncarried = " holds a token with a character that a bearer token cannot carry"
 	for _, c := range []struct {
 		name    string
@@ -892,6 +906,7 @@ func TestATokenOrAnAnswerThatLodiaCannotCarryIsRefused(t *testing.T) {
 }
 
 func TestATokenReviewLodiaCannotReadKeepsNoToken(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-review-unreadable")
 	cc := newCredential(t, f.cp, "review-unreadable", "")
 	f.pass(t, cc)
@@ -906,6 +921,7 @@ func TestATokenReviewLodiaCannotReadKeepsNoToken(t *testing.T) {
 }
 
 func TestWhatAWebhookSaysOfATokenReviewStaysOutOfTheMessage(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-review-echoed")
 	cc := newCredential(t, f.cp, "review-echoed", "")
 	f.pass(t, cc)
@@ -928,6 +944,7 @@ func TestWhatAWebhookSaysOfATokenReviewStaysOutOfTheMessage(t *testing.T) {
 }
 
 func TestATokenThatNoLongerWorksIsReplacedAtOnce(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-replaced")
 	cc := newCredential(t, f.cp, "replaced", "")
 	f.pass(t, cc)
@@ -981,6 +998,7 @@ func TestATokenOfADeletedServiceAccountIsReplacedOnceTheAPIServersCacheRunsOut(t
 }
 
 func TestAPauseNeitherStopsNorHoldsACredential(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-paused")
 	accessAt := f.cp.Generation
 	fresh := freshControlPlane(t, f.cp)
@@ -1045,6 +1063,7 @@ func (r predecessors) Get(ctx context.Context, key client.ObjectKey, obj client.
 }
 
 func TestACredentialIsIssuedWhileTheCopiesOfItsInputsAreAPredecessors(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-predecessor")
 	f.r.Secrets = predecessors{Reader: pkiReader}
 	cc := newCredential(t, f.cp, "predecessor", "")
@@ -1053,6 +1072,7 @@ func TestACredentialIsIssuedWhileTheCopiesOfItsInputsAreAPredecessors(t *testing
 }
 
 func TestAControlPlaneMadeAgainUnderItsNameGetsNoTokenOfTheOldOne(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-successor")
 	cc := newCredential(t, f.cp, "successor", "")
 	f.pass(t, cc)
@@ -1078,6 +1098,7 @@ func TestAControlPlaneMadeAgainUnderItsNameGetsNoTokenOfTheOldOne(t *testing.T) 
 }
 
 func TestASecretLostWhileTheTenantIsSilentLeavesReadyFalse(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-lost-silent")
 	cc := newCredential(t, f.cp, "lost-silent", "")
 	f.pass(t, cc)
@@ -1093,6 +1114,7 @@ func TestASecretLostWhileTheTenantIsSilentLeavesReadyFalse(t *testing.T) {
 }
 
 func TestARenewalThatFailsIsAskedAgainInAMinute(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-renewal-failed")
 	cc := newCredential(t, f.cp, "renewal-failed", "")
 	f.pass(t, cc)
@@ -1118,6 +1140,7 @@ func TestARenewalThatFailsIsAskedAgainInAMinute(t *testing.T) {
 }
 
 func TestASecretNobodyControlsIsAdoptedOnceItsTokenIsReviewed(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-adopted")
 	sa, err := tenantAdmin.CoreV1().ServiceAccounts(metav1.NamespaceSystem).Create(t.Context(), &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "lodia-adopted"}}, metav1.CreateOptions{})
 	if err != nil {
@@ -1185,6 +1208,7 @@ func (r staleSecret) Get(ctx context.Context, key client.ObjectKey, obj client.O
 }
 
 func TestACredentialWhoseWriteConflictsComesBackWithoutAnError(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-overtaken")
 	server := k8s.(client.WithWatch)
 	for overtaken, c := range map[string]client.Client{
@@ -1207,6 +1231,7 @@ func TestACredentialWhoseWriteConflictsComesBackWithoutAnError(t *testing.T) {
 }
 
 func TestReadyQuotesWhatStopsAWriteOfACredential(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-stopped")
 	cc, orphan := newCredential(t, f.cp, "stopped", ""), newCredential(t, f.cp, "orphan", "")
 	f.pass(t, orphan)
@@ -1277,6 +1302,7 @@ func TestReadyQuotesWhatStopsAWriteOfACredential(t *testing.T) {
 }
 
 func TestAStaleReadPutsNoOlderTokenBack(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-stale")
 	cc := newCredential(t, f.cp, "stale", "")
 	f.pass(t, cc)
@@ -1324,6 +1350,7 @@ func (c staleCredential) Get(ctx context.Context, key client.ObjectKey, obj clie
 }
 
 func TestAPassOnACacheThatLagsItsLastStatusWriteStillWrites(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-status-lag")
 	cc := newCredential(t, f.cp, "status-lag", "")
 	f.pass(t, cc)
@@ -1341,6 +1368,7 @@ func TestAPassOnACacheThatLagsItsLastStatusWriteStillWrites(t *testing.T) {
 }
 
 func TestAPassOnACopyOfACredentialThatIsGoneOrMadeAgainWritesNoStatus(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-copy")
 	cc := &lodiav1alpha1.ComponentCredential{ObjectMeta: metav1.ObjectMeta{Name: "none.copy", Namespace: f.cp.Namespace}}
 	if err := k8s.Create(t.Context(), cc); err != nil {
@@ -1529,6 +1557,7 @@ func TestARefusedDeletionOfTheBindingStillEndsTheToken(t *testing.T) {
 }
 
 func TestADeletionLeavesAnotherControlPlanesSecretAlone(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-delete-elsewhere")
 	cc := newCredential(t, f.cp, "delete-elsewhere", "")
 	f.pass(t, cc)
@@ -1543,6 +1572,7 @@ func TestADeletionLeavesAnotherControlPlanesSecretAlone(t *testing.T) {
 }
 
 func TestACredentialUnderAControlPlaneBeingDeletedIsRenewedAndEnded(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-delete-going")
 	cc := newCredential(t, f.cp, "delete-going", "")
 	f.pass(t, cc)
@@ -1579,6 +1609,7 @@ func TestACredentialUnderAControlPlaneBeingDeletedIsRenewedAndEnded(t *testing.T
 }
 
 func TestADeletionWaitsForAWayToTheTenant(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-delete-no-way")
 	cc := newCredential(t, f.cp, "delete-no-way", "")
 	f.pass(t, cc)
@@ -1602,6 +1633,7 @@ func TestADeletionWaitsForAWayToTheTenant(t *testing.T) {
 }
 
 func TestInputsAnotherControlPlaneControlsAreNotUsed(t *testing.T) {
+	t.Parallel()
 	kubeconfig, bundle := lodiav1alpha1.LodiaKubeconfigSecret.Name("dev"), lodiav1alpha1.CABundleSecret.Name("dev")
 	for _, input := range []string{kubeconfig, bundle} {
 		t.Run(input, func(t *testing.T) {
@@ -1633,6 +1665,7 @@ func TestInputsAnotherControlPlaneControlsAreNotUsed(t *testing.T) {
 }
 
 func TestADeletionAfterItsControlPlaneIsGoneLetsTheObjectGoAtOnce(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-delete-orphan")
 	cc := newCredential(t, f.cp, "delete-orphan", "")
 	f.pass(t, cc)
@@ -1650,6 +1683,7 @@ func TestADeletionAfterItsControlPlaneIsGoneLetsTheObjectGoAtOnce(t *testing.T) 
 }
 
 func TestACredentialThatNeverReachedATenantGoesAtOnce(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-never")
 	setAccessReady(t, f.cp, metav1.ConditionFalse, f.cp.Generation)
 	for _, c := range []struct {
@@ -1679,6 +1713,7 @@ func TestACredentialThatNeverReachedATenantGoesAtOnce(t *testing.T) {
 }
 
 func TestARefusalWithholdsOnlyAFirstToken(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-first-refused")
 	refuseInTenant(t, "", "serviceaccounts", admissionregistrationv1.Create, "lodia-first-refused", func() bool {
 		_, err := tenantAdmin.CoreV1().ServiceAccounts(metav1.NamespaceSystem).Create(t.Context(), &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "lodia-first-refused"}}, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
@@ -1735,6 +1770,7 @@ func (f *credentialTenant) restored(t *testing.T) {
 }
 
 func TestTheGateHoldsARestoredCopysCredential(t *testing.T) {
+	t.Parallel()
 	f := newCredentialTenant(t, "cc-gate", func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: "prod-1"}, Release: lodiav1alpha1.RestorePending}
 	})

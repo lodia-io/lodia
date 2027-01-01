@@ -254,6 +254,7 @@ func ended(t *testing.T, r *pki.Part, clock *clocktesting.FakePassiveClock, cp *
 }
 
 func TestAPassWhoseWriteOfARotationConflictsComesBackWithoutAnError(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "rotation-overtaken")
 	o := newRotation(t, cp, "overtaken", 0)
 	server := k8s.(client.WithWatch)
@@ -363,6 +364,7 @@ func apiServersRestarted(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 }
 
 func TestAClientCARotationRunsToCompleted(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "rotation-whole")
 	first, signers := readClientCAs(t, cp), secretOf(t, cp, "dev-kubelet-signer").ResourceVersion
 	stamp := reductionOf(t, cp)
@@ -540,6 +542,7 @@ func TestTheOldClientCALeavesFifteenMinutesAfterTheLastKubeconfig(t *testing.T) 
 }
 
 func TestTheOldClientCAStaysWhileAKubeconfigIsNotOfTheNewOne(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "rotation-floor-refused")
 	newRotation(t, cp, "rotate", 0)
 	r.Client = failingApply{Client: controller, secret: "dev-lodia-kubeconfig"}
@@ -565,6 +568,7 @@ func TestTheOldSignerStaysUntilTheNewOneSignsHoweverLateTheOperatorComes(t *test
 }
 
 func TestARotationWhoseSignerOrBundleIsRefusedNamesNoTimeForTheNewSigner(t *testing.T) {
+	t.Parallel()
 	for _, refused := range []string{"dev-kubelet-signer", "dev-client-ca"} {
 		t.Run(refused, func(t *testing.T) {
 			t.Parallel()
@@ -592,6 +596,7 @@ func signerPrepared(t *testing.T, r *pki.Part, clock *clocktesting.FakePassiveCl
 }
 
 func TestALowerGraceEndsTheRotationSoonerAndIsKeptWithoutItsObject(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "rotation-falls")
 	o := newRotation(t, cp, "rotate", 7200, ofSigner)
 	since := signerPrepared(t, r, clock, cp, o)
@@ -620,6 +625,7 @@ func TestALowerGraceEndsTheRotationSoonerAndIsKeptWithoutItsObject(t *testing.T)
 }
 
 func TestDeletingTheObjectAtAnyStepChangesNothing(t *testing.T) {
+	t.Parallel()
 	for _, step := range []string{"begun", "handed-over", "left"} {
 		t.Run(step, func(t *testing.T) {
 			t.Parallel()
@@ -667,6 +673,7 @@ func TestDeletingTheObjectAtAnyStepChangesNothing(t *testing.T) {
 }
 
 func TestNoRotationOfTheClientCAStartsBesideALostBundle(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "rotation-no-bundle")
 	first := readClientCAs(t, cp)
 	deleteSecrets(t, cp, "dev-client-ca")
@@ -685,6 +692,7 @@ func TestNoRotationOfTheClientCAStartsBesideALostBundle(t *testing.T) {
 }
 
 func TestAnOldCopyOfTheClientCA(t *testing.T) {
+	t.Parallel()
 	t.Run("in the middle", func(t *testing.T) {
 		t.Parallel()
 		cp, r, clock := rotatingTenant(t, "rotation-copy-middle")
@@ -730,6 +738,7 @@ func TestAnOldCopyOfTheClientCA(t *testing.T) {
 }
 
 func TestARotationEndsAcrossEachStopOfTheOperator(t *testing.T) {
+	t.Parallel()
 	for _, way := range []string{"client-ca", "signer-0", "signer-60"} {
 		for _, rest := range []bool{false, true} {
 			name := fmt.Sprintf("rotation-stopped-%s-%t", way, rest)
@@ -811,6 +820,7 @@ func rotateRefusing(t *testing.T, namespace, way string, nth int, rest bool) int
 }
 
 func TestWhatARotationMakesIsYoungerThanWhatIsThereWhateverTheClockSays(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "rotation-younger")
 	before, requests := readClientCAs(t, cp), readRequestCAs(t, cp).ca
 	newRotation(t, cp, "client", 0)
@@ -827,6 +837,7 @@ func TestWhatARotationMakesIsYoungerThanWhatIsThereWhateverTheClockSays(t *testi
 }
 
 func TestAnOperatorWhoseClockIsBehindEndsARotationThatAnotherHasBegunToEnd(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "rotation-behind")
 	first := readClientCAs(t, cp)
 	o := newRotation(t, cp, "rotate", 3600, ofSigner)
@@ -857,6 +868,7 @@ func TestAnOperatorWhoseClockIsBehindEndsARotationThatAnotherHasBegunToEnd(t *te
 }
 
 func TestARunThatWritesNothingBesideAForeignSecretTellsTheRotations(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "rotation-blocked")
 	ofClientCA, ofRequests := newRotation(t, cp, "client", 0), newRotation(t, cp, "requests", 0, ofRequestCA)
 	holdSecret(t, cp)
@@ -867,6 +879,7 @@ func TestARunThatWritesNothingBesideAForeignSecretTellsTheRotations(t *testing.T
 }
 
 func TestWhatARotationMakesLivesAsLongAsWhatItReplaces(t *testing.T) {
+	t.Parallel()
 	life := func(c *x509.Certificate) time.Duration { return c.NotAfter.Sub(c.NotBefore) }
 	cp, r, clock := rotatingTenant(t, "rotation-lifetimes")
 	before, old := readClientCAs(t, cp), readRequestCAs(t, cp).ca
