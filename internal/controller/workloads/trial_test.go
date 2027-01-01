@@ -315,7 +315,7 @@ func TestAHeldWaitTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	}
 }
 
-func TestAHeldWaitWithoutARenderCountsWhatRunsUnderTheRefusalThatStands(t *testing.T) {
+func TestAHeldWaitForTheCertificatesCountsWhatRunsUnderTheRefusalThatStands(t *testing.T) {
 	cp := running(t)
 	taken := get(t, cp).Generation
 	pause(t, cp)
@@ -334,11 +334,11 @@ func TestAHeldWaitWithoutARenderCountsWhatRunsUnderTheRefusalThatStands(t *testi
 	putBack := takeSecrets(t, cp, clusterCASecrets...)
 	setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) { s.ReadyReplicas, s.AvailableReplicas = 1, 1 })
 	for range 2 {
-		if err := heldPass(t, held, cp); err != nil {
-			t.Fatal(err)
+		if err := heldPass(t, held, cp); !apistatus.Refused(err) {
+			t.Fatalf("a held wait whose dry run is refused returned %v", err)
 		}
 		if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+triedScheduler(cp.Namespace)); err != nil {
-			t.Fatalf("a held wait without a render: %v", err)
+			t.Fatalf("a held wait for the certificates: %v", err)
 		}
 	}
 	putBack()

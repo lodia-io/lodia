@@ -160,5 +160,5 @@ The cluster's Kubernetes goes out of support.
 ### LodiaCertificateExpiring
 
 Warning, 14 days before the date.
-Lodia has not renewed a certificate.
-The cluster is paused, or the message of `CertificatesReady` says why.
+Lodia has not renewed a certificate, or a member of etcd has not taken the new one.
+The cluster is paused, or the message of `CertificatesReady` or `DatastoreReady` says why.

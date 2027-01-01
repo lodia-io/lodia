@@ -153,8 +153,6 @@ func (e *Engine) Members(cp *lodiav1alpha1.ControlPlane, s *Store, rollout *Roll
 
 func (s *Store) Name() string { return s.etcd.Name }
 
-func (s *Store) Namespace() string { return s.etcd.Namespace }
-
 func (s *Store) ControlledBy(owner metav1.Object) bool { return metav1.IsControlledBy(s.etcd, owner) }
 
 func (s *Store) Foreign() string {

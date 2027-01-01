@@ -43,6 +43,7 @@ import (
 	"go.lodia.io/lodia/internal/podsecurity"
 	"go.lodia.io/lodia/internal/schedulerconfig"
 	"go.lodia.io/lodia/internal/versions"
+	"go.lodia.io/lodia/internal/volumewatch"
 	"go.lodia.io/lodia/internal/yamlsafe"
 )
 
@@ -71,7 +72,7 @@ const (
 	etcdGone = 10 * time.Second
 
 	restartHashAnnotation = "lodia.io/restart-hash"
-	etcdCATimeAnnotation  = "lodia.io/etcd-ca-time"
+	secretTimesAnnotation = "lodia.io/secret-times"
 	signerSocket          = "/run/signer/signer.sock"
 	konnectivitySocket    = "/run/konnectivity/konnectivity-server.socket"
 	waitVolume            = "lodia-exec"
@@ -427,9 +428,10 @@ type rendering struct {
 	// restarts are by component the time of the etcd member's restore that it restarts for, and restartTimes that of its Secrets.
 	restarts     map[string]string
 	restartTimes map[string]time.Time
-	// etcdCATime is the time of <cp>-etcd-ca itself, also where that goes back with a copy: an API server waits until it has a file of it or a later one.
-	etcdCATime time.Time
-	defaults   map[string]lodiav1alpha1.Resources
+	// secretTimes are the times of the Secrets themselves, also where one goes back with a copy.
+	// An API server waits until it has its bundles and keys as of their times or later, and a controller manager its root-ca-file.
+	secretTimes map[lodiav1alpha1.Secret]time.Time
+	defaults    map[string]lodiav1alpha1.Resources
 	// issuers begin with the one that signs.
 	issuers []string
 	// held keeps the controller manager at 0 replicas until a restore is released.
@@ -513,6 +515,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		Name:                     apiServer,
 		Image:                    r.images.APIServer,
 		Command:                  command(apiServer, flags, map[string][]string{issuerFlag: r.issuers}, settings.ExtraArgs, gates),
+		Env:                      askedTimes(),
 		Ports:                    []corev1.ContainerPort{{Name: "https", ContainerPort: kubernetesPort, Protocol: corev1.ProtocolTCP}},
 		ReadinessProbe:           readinessProbe(contract.APIServerReadyPath, intstr.FromString("https")),
 		LivenessProbe:            livenessProbe("/livez", intstr.FromString("https")),
@@ -589,10 +592,11 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		Image:         r.signerImage,
 		RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
 		Args:          []string{"--socket=" + signerSocket, "--keys-dir=/keys"},
+		Env:           askedTimes(),
 		StartupProbe: &corev1.Probe{
 			ProbeHandler:     corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/readyz", Port: intstr.FromInt32(8081)}},
 			PeriodSeconds:    1,
-			FailureThreshold: 30,
+			FailureThreshold: waitingStart,
 		},
 		LivenessProbe: &corev1.Probe{
 			ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromInt32(8081)}},
@@ -649,11 +653,27 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		Volumes:                       volumes,
 		TerminationGracePeriodSeconds: new(int64((shutdownDelay + requestTimeout + konnectivityGrace + 5*time.Second) / time.Second)),
 	}, "wait-etcd"))
-	// By an annotation, since a held tenant gets no other change of its pods (repairs).
-	d.Spec.Template.Annotations[etcdCATimeAnnotation] = annotated(metav1.NewTime(r.etcdCATime))
-	api := &d.Spec.Template.Spec.Containers[0]
-	api.Env = append(api.Env, corev1.EnvVar{Name: contract.EtcdCATimeEnv, ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['" + etcdCATimeAnnotation + "']"}}})
+	r.asks(d, map[string]lodiav1alpha1.Secret{
+		"client-ca-file":               lodiav1alpha1.ClientCASecret,
+		"etcd-cafile":                  lodiav1alpha1.EtcdCASecret,
+		"keys-dir":                     lodiav1alpha1.ServiceAccountKeysSecret,
+		"requestheader-client-ca-file": lodiav1alpha1.FrontProxyCASecret,
+	})
 	return d
+}
+
+// asks has the pods of d ask for the Secret behind each flag as of its time.
+// By an annotation, since a held tenant gets no other change of its pods (repairs).
+func (r rendering) asks(d *appsv1.Deployment, byFlag map[string]lodiav1alpha1.Secret) {
+	var out []string
+	for _, flag := range slices.Sorted(maps.Keys(byFlag)) {
+		out = append(out, flag+"="+annotated(metav1.NewTime(r.secretTimes[byFlag[flag]])))
+	}
+	d.Spec.Template.Annotations[secretTimesAnnotation] = strings.Join(out, ",")
+}
+
+func askedTimes() []corev1.EnvVar {
+	return []corev1.EnvVar{{Name: volumewatch.TimesEnv, ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['" + secretTimesAnnotation + "']"}}}}
 }
 
 func (r rendering) gate() corev1.Container {
@@ -752,6 +772,17 @@ func (r rendering) controllerManager() *appsv1.Deployment {
 		VolumeMounts:             mounts("kubeconfig", "client-ca", "front-proxy-ca", "kubelet-signer", "ca-bundle"),
 	}
 	d := r.deployment(controllerManager, defaultReplicas(cp), corev1.PodSpec{
+		// Once for a pod: a kubelet asks for no Secret older than the one it last saw, and only one that has restarted may bring an older copy back
+		// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/client-go/tools/cache/reflector.go#L1112-L1133).
+		InitContainers: []corev1.Container{{
+			Name:                     "wait-secrets",
+			Image:                    r.execImage,
+			Args:                     []string{"wait-secrets", "--root-ca-file=" + flags["root-ca-file"]},
+			Env:                      askedTimes(),
+			TerminationMessagePolicy: messagePolicy("wait-secrets"),
+			Resources:                small(),
+			VolumeMounts:             mounts("ca-bundle"),
+		}},
 		Containers: []corev1.Container{container},
 		Volumes: secretVolumes(cp.Name, map[string]lodiav1alpha1.Secret{
 			"kubeconfig":     lodiav1alpha1.ControllerManagerKubeconfigSecret,
@@ -761,6 +792,7 @@ func (r rendering) controllerManager() *appsv1.Deployment {
 			"ca-bundle":      lodiav1alpha1.CABundleSecret,
 		}),
 	})
+	r.asks(d, map[string]lodiav1alpha1.Secret{"root-ca-file": lodiav1alpha1.CABundleSecret})
 	if r.held {
 		d.Spec.Replicas = new(int32(0))
 	}
@@ -816,18 +848,23 @@ func (r rendering) waitingFirst(pod corev1.PodSpec, wait ...string) corev1.PodSp
 		Image:                    r.execImage,
 		Args:                     []string{"install", waitBinary},
 		TerminationMessagePolicy: messagePolicy("install"),
-		// What it writes stays in its memory until the disk has it, beside the program that it reads: 25 MiB each.
-		Resources: corev1.ResourceRequirements{
-			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("16Mi")},
-			Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")},
-		},
-		VolumeMounts: []corev1.VolumeMount{program},
+		Resources:                small(),
+		VolumeMounts:             []corev1.VolumeMount{program},
 	}}, pod.InitContainers...)
 	program.ReadOnly = true
 	component.Command = slices.Concat([]string{waitBinary}, wait, component.Command)
 	component.VolumeMounts = append(component.VolumeMounts, program)
 	pod.Volumes = append(pod.Volumes, corev1.Volume{Name: waitVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
 	return pod
+}
+
+// small is for an init container of lodia-exec.
+// What install writes stays in its memory until the disk has it, beside the program that it reads: 25 MiB each.
+func small() corev1.ResourceRequirements {
+	return corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("16Mi")},
+		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")},
+	}
 }
 
 func (r rendering) deployment(component string, replicas int32, pod corev1.PodSpec) *appsv1.Deployment {
@@ -919,7 +956,7 @@ func restricted(pod *corev1.PodSpec) {
 func goRuntime(pod *corev1.PodSpec) {
 	for _, containers := range [][]corev1.Container{pod.InitContainers, pod.Containers} {
 		for i := range containers {
-			containers[i].Env = goruntime.Env(containers[i].Resources)
+			containers[i].Env = append(goruntime.Env(containers[i].Resources), containers[i].Env...)
 		}
 	}
 }
@@ -1104,11 +1141,13 @@ func readinessProbe(path string, port intstr.IntOrString) *corev1.Probe {
 	return httpsProbe(path, port, 0, 3, 1)
 }
 
-// startupProbe is for a start that waits for another component, and gives up after an hour at the earliest.
+// waitingStart is how many seconds a start has that waits for another component or for the kubelet: an hour.
 // One killed within ten minutes would start again ever later
 // (https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#restart-policy).
+const waitingStart = 3600
+
 func startupProbe(path string, port intstr.IntOrString) *corev1.Probe {
-	return httpsProbe(path, port, 0, 3600, 1)
+	return httpsProbe(path, port, 0, waitingStart, 1)
 }
 
 func httpsProbe(path string, port intstr.IntOrString, initialDelay, failures, period int32) *corev1.Probe {

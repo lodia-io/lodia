@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -73,7 +72,7 @@ type flags struct {
 func flagsFor(t *testing.T, binary string) flags {
 	t.Helper()
 	dir := t.TempDir()
-	f := flags{dir: dir, page: "127.0.0.1:" + freePort(t), pid: filepath.Join(dir, "pid")}
+	f := flags{dir: dir, page: "127.0.0.1:" + testetcd.Port(t, "127.0.0.1"), pid: filepath.Join(dir, "pid")}
 	script := filepath.Join(dir, "etcd")
 	if err := os.WriteFile(script, fmt.Appendf(nil, "#!/bin/sh\necho $$ > '%s'\nexec '%s' \"$@\"\n", f.pid, binary), 0o700); err != nil {
 		t.Fatal(err)
@@ -86,12 +85,12 @@ func flagsFor(t *testing.T, binary string) flags {
 	if err := os.WriteFile(filepath.Join(dir, "word"), []byte(`{"id":"a","from":"empty","go":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	client := "http://127.0.0.1:" + freePort(t)
+	client := "http://127.0.0.1:" + testetcd.Port(t, "127.0.0.1")
 	f.own = []string{"start", "--control-plane=uid-1", "--pod=pod-1", "--word=" + filepath.Join(dir, "word"), "--own=" + filepath.Join(dir, "own"), "--page=" + f.page}
 	f.etcd = []string{
 		script, "--name=cp-etcd-0", "--data-dir=" + filepath.Join(dir, "claim", "etcd"), "--unsafe-no-fsync",
 		"--listen-client-urls=" + client, "--advertise-client-urls=" + client, "--listen-peer-urls=http://127.0.0.1:0",
-		"--initial-advertise-peer-urls=http://127.0.0.1:2380", "--listen-metrics-urls=http://127.0.0.1:" + freePort(t),
+		"--initial-advertise-peer-urls=http://127.0.0.1:2380", "--listen-metrics-urls=http://127.0.0.1:" + testetcd.Port(t, "127.0.0.1"),
 	}
 	return f
 }
@@ -100,20 +99,6 @@ func (f flags) line() []string { return slices.Concat(f.own, []string{"--"}, f.e
 
 func without(flags []string, name string) []string {
 	return slices.DeleteFunc(slices.Clone(flags), func(f string) bool { return strings.HasPrefix(f, "--"+name+"=") })
-}
-
-func freePort(t *testing.T) string {
-	t.Helper()
-	for range 100 {
-		port := strconv.Itoa(10_000 + rand.IntN(20_000))
-		l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:"+port)
-		if err == nil {
-			_ = l.Close()
-			return port
-		}
-	}
-	t.Fatal("no port is free")
-	return ""
 }
 
 func TestACommandLineThatIsNotUnderstoodEndsWith64(t *testing.T) {
@@ -143,6 +128,9 @@ func TestACommandLineThatIsNotUnderstoodEndsWith64(t *testing.T) {
 		{"the members", append(slices.Clone(plain), "--initial-cluster=a=http://a:2380"), "--initial-cluster "},
 		{"the members' state", append(slices.Clone(plain), "--initial-cluster-state", "new"), "--initial-cluster-state"},
 		{"the token", append(slices.Clone(plain), "-initial-cluster-token=x"), "--initial-cluster-token"},
+		{"a directory of its own for the log", append(slices.Clone(plain), "--wal-dir", f.dir), "--wal-dir"},
+		{"a file of flags", append(slices.Clone(plain), "--config-file="+f.dir), "--config-file"},
+		{"a new cluster of the old data", append(slices.Clone(plain), "--force-new-cluster"), "--force-new-cluster"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := lodiaEtcd(t, c.args...)

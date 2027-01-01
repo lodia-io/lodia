@@ -9,6 +9,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/xml"
@@ -136,7 +137,7 @@ const (
 
 	// smallestPart is S3's own, for every part but the last.
 	smallestPart = 5 << 20
-	// pieces is how many in a second carry a body at a Rate.
+	// pieces is how many in a second carry a body at a Rate, at the least.
 	pieces = 20
 )
 
@@ -151,6 +152,9 @@ func New(t testing.TB, bucket string) *S3 {
 	}
 	f.Server = httptest.NewUnstartedServer(f)
 	f.Config.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
+		if secured, ok := c.(*tls.Conn); ok {
+			c = secured.NetConn()
+		}
 		if tcp, ok := c.(*net.TCPConn); ok {
 			// Else the system takes megabytes of a part in the store's place, and a slow store looks fast and then dead.
 			_ = tcp.SetReadBuffer(256 << 10)
@@ -359,7 +363,7 @@ func (f *S3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	in := io.Reader(r.Body)
 	if fault.Rate > 0 {
-		in = &slow{Reader: in, piece: max(1, fault.Rate/pieces)}
+		in = &slow{Reader: in, rate: fault.Rate}
 	}
 	var body bytes.Buffer
 	if !fault.Answer {
@@ -421,12 +425,13 @@ func (f *S3) befall(w http.ResponseWriter, fault Fault) bool {
 
 type slow struct {
 	io.Reader
-	piece int
+	rate int
 }
 
 func (s *slow) Read(p []byte) (int, error) {
-	time.Sleep(time.Second / pieces)
-	return s.Reader.Read(p[:min(len(p), s.piece)])
+	n, err := s.Reader.Read(p[:min(len(p), max(1, s.rate/pieces))])
+	time.Sleep(time.Duration(n) * time.Second / time.Duration(s.rate))
+	return n, err
 }
 
 func send(w http.ResponseWriter, body []byte, rate int) {

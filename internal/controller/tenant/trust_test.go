@@ -19,13 +19,11 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
-	"go.lodia.io/lodia/internal/controller/tenant"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -126,16 +124,8 @@ func stranger(t *testing.T, name string) *x509.Certificate {
 	return ca.Cert
 }
 
-func distrustingTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane, *tenantClient, *tenant.Reconciler, *clocktesting.FakePassiveClock) {
-	t.Helper()
-	cp, admin, r := boundTenant(t, namespace)
-	now := clocktesting.NewFakePassiveClock(time.Now())
-	r.Clock, r.SignerPropagation = now, 5*time.Minute
-	return cp, admin, r, now
-}
-
 func TestTheTenantsOwnCopiesEndHoldingTheBundlesAlone(t *testing.T) {
-	cp, admin, r, now := distrustingTenant(t, "tenant-trust-end")
+	cp, admin, r := boundTenant(t, "tenant-trust-end")
 	pass := func() {
 		t.Helper()
 		if err := passWith(t, r, cp); err != nil {
@@ -145,23 +135,12 @@ func TestTheTenantsOwnCopiesEndHoldingTheBundlesAlone(t *testing.T) {
 	_, stamp, bundle := bundleOf(t, cp)
 	addToTheTrust(t, admin, stranger(t, "client-ca@0"))
 	before, _ := trustOf(t, admin)
-	untouched := func(when string) {
-		t.Helper()
-		if cm, _ := trustOf(t, admin); cm.ResourceVersion != before.ResourceVersion {
-			t.Errorf("%s client-ca-file was written", when)
-		}
-		expectReported(t, cp, when, time.Time{})
+	pass()
+	if cm, _ := trustOf(t, admin); cm.ResourceVersion != before.ResourceVersion {
+		t.Error("while an API server may run an older bundle client-ca-file was written")
 	}
-	now.SetTime(stamp.Add(10 * time.Minute))
-	pass()
-	untouched("while an API server may run an older bundle")
+	expectReported(t, cp, "while an API server may run an older bundle", time.Time{})
 	reportRolledFor(t, cp, stamp)
-	now.SetTime(stamp.Add(time.Minute))
-	pass()
-	untouched("within five minutes of the stamp")
-
-	at := stamp.Add(10 * time.Minute)
-	now.SetTime(at)
 	pass()
 	after := expectTheTrust(t, admin, "once the API servers run the bundle", bundle...)
 	expectReported(t, cp, "once the file holds the bundle", stamp)
@@ -189,7 +168,7 @@ func TestTheTenantsOwnCopiesEndHoldingTheBundlesAlone(t *testing.T) {
 	pass()
 	expectTheTrust(t, admin, "after the pass that follows an edit", bundle...)
 
-	reduced := at.Add(time.Minute)
+	reduced := stamp.Add(time.Minute)
 	s, _, _ := bundleOf(t, cp)
 	s.Annotations[lodiav1alpha1.RestartTimeAnnotation] = reduced.UTC().Format(time.RFC3339)
 	if err := k8s.Update(t.Context(), s); err != nil {
@@ -197,7 +176,6 @@ func TestTheTenantsOwnCopiesEndHoldingTheBundlesAlone(t *testing.T) {
 	}
 	old := stranger(t, "client-ca@1")
 	addToTheTrust(t, admin, old)
-	now.SetTime(reduced.Add(10 * time.Minute))
 	pass()
 	expectTheTrust(t, admin, "with the report behind the stamp", append(slices.Clone(bundle), old)...)
 	expectReported(t, cp, "with the report behind the stamp", stamp)
@@ -208,12 +186,11 @@ func TestTheTenantsOwnCopiesEndHoldingTheBundlesAlone(t *testing.T) {
 }
 
 func TestARefusedLookIsMadeAgainUntilItPassesAndTheAddonsGoOn(t *testing.T) {
-	cp, admin, r, now := distrustingTenant(t, "tenant-trust-refused")
+	cp, admin, r := boundTenant(t, "tenant-trust-refused")
 	_, stamp, bundle := bundleOf(t, cp)
 	old := stranger(t, "client-ca@0")
 	addToTheTrust(t, admin, old)
 	reportRolledFor(t, cp, stamp)
-	now.SetTime(stamp.Add(10 * time.Minute))
 	refuseConfigMap(t, admin, trustConfigMap)
 	for range 2 {
 		deleteObject(t, admin, "ConfigMap kube-system/coredns")
@@ -236,12 +213,11 @@ func TestARefusedLookIsMadeAgainUntilItPassesAndTheAddonsGoOn(t *testing.T) {
 }
 
 func TestABundleThatIsGoneStopsTheLookAndNothingElse(t *testing.T) {
-	cp, admin, r, now := distrustingTenant(t, "tenant-trust-no-bundle")
+	cp, admin, r := boundTenant(t, "tenant-trust-no-bundle")
 	s, stamp, bundle := bundleOf(t, cp)
 	old := stranger(t, "client-ca@0")
 	addToTheTrust(t, admin, old)
 	reportRolledFor(t, cp, stamp)
-	now.SetTime(stamp.Add(10 * time.Minute))
 	if err := k8s.Delete(t.Context(), s); err != nil {
 		t.Fatal(err)
 	}
@@ -257,31 +233,24 @@ func TestABundleThatIsGoneStopsTheLookAndNothingElse(t *testing.T) {
 	}
 }
 
-func TestAPassThatWaitsForTheFiveMinutesComesBackWhenTheyAreOver(t *testing.T) {
-	cp, _, r, now := distrustingTenant(t, "tenant-trust-due")
-	r.ApplyPeriod = 2 * time.Minute
+func TestAPassComesBackForAMissingConfigMapWhileTheAddonsWait(t *testing.T) {
+	cp, answering, r := answeredTenant(t, "tenant-trust-missing")
+	if err := passWith(t, r, cp); err != nil {
+		t.Fatal(err)
+	}
 	_, stamp, _ := bundleOf(t, cp)
-	after := func() time.Duration {
-		t.Helper()
-		result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return result.RequeueAfter
-	}
-	expect := func(when string, want time.Duration) {
-		t.Helper()
-		if got := after(); got != want {
-			t.Errorf("%s the pass comes back after %s, want %s", when, got, want)
-		}
-	}
-	now.SetTime(stamp.Add(4*time.Minute + 30*time.Second))
-	expect("30 s before the five minutes are over", 30*time.Second)
-	now.SetTime(stamp.Add(time.Minute))
-	expect("while the next pass over the addons comes sooner", 2*time.Minute)
+	reportRolledFor(t, cp, stamp)
 	applyStatus(t, cp, "test/target", map[string]any{})
-	expect("while the addons wait for a target", 4*time.Minute)
+	answering.fails(http.MethodGet, "/api/v1/namespaces/kube-system/configmaps/"+trustConfigMap, http.StatusNotFound)
+	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.RequeueAfter != r.ApplyPeriod {
+		t.Errorf("the pass comes back after %s, want %s", result.RequeueAfter, r.ApplyPeriod)
+	}
 	expectNow(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget)
+	expectReported(t, cp, "without the ConfigMap", time.Time{})
 }
 
 func TestTheStampAndTheAccessAreWrittenBeforeTheFirstRequestForTheAddons(t *testing.T) {

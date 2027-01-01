@@ -49,5 +49,5 @@ Decided 2026-12-02.
 - `internal/podsecurity` — the profile, and `internal/controller/workloads/render.go` — `restricted`, kube-apiserver's exception, and `networkPolicies`.
   `TestEveryContainerOfEveryPodRunsRestrictedOnAReadOnlyRoot` and `TestEachPolicyHoldsItsPodsWholeEgress` hold them.
 - `internal/egress` — public networks, and the rules by port.
-- `internal/etcddruid/networkpolicy.go` — the policies of etcd's pods, held by `TestEachEtcdPolicyHoldsItsPodsWholeEgress`.
+- `internal/etcddruid/networkpolicy.go` — the policy of etcd's pods, held by `TestTheMembersPolicyHoldsTheirWholeEgress`.
 - `internal/operator/network.go` — the dry run at the start.

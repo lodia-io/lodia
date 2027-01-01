@@ -4,6 +4,7 @@
 package helper
 
 import (
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,6 +17,15 @@ import (
 	"go.lodia.io/lodia/internal/etcdpage"
 	"go.lodia.io/lodia/internal/testetcd"
 )
+
+func TestTheFirstOfTheFlagsThatAreMissingIsNamed(t *testing.T) {
+	for range 20 {
+		_, err := New(Config{Page: ":0", Etcd: []string{"etcd"}}, slog.New(slog.DiscardHandler))
+		if err == nil || !strings.Contains(err.Error(), "--name ") {
+			t.Fatalf("a command line without flags is refused with %v, want the first of them each time", err)
+		}
+	}
+}
 
 func TestWithoutDataAndWithoutAWordNoEtcdStarts(t *testing.T) {
 	t.Parallel()
@@ -85,6 +95,17 @@ func TestTheWordEmptyIsTriedAndStartsItsClusterWithGo(t *testing.T) {
 			m.noted(m.cfg.Own, wordA)
 		})
 	}
+}
+
+func TestGoIsSeenSoonAfterTheWordIsTried(t *testing.T) {
+	t.Parallel()
+	m := newMember(t)
+	m.times.look = time.Hour
+	m.say(empty(wordA, false))
+	m.start()
+	m.await(etcdpage.StateTried)
+	m.say(empty(wordA, true))
+	m.awaitReady()
 }
 
 func sumsBut(t *testing.T, dir, name string) map[string]string {
@@ -287,6 +308,7 @@ func TestAVolumeThatCannotBeUsedStartsNoEtcd(t *testing.T) {
 			}
 		}
 	}
+	const firstLogFile = "etcd/member/wal/0000000000000000-0000000000000000.wal"
 	for _, c := range []struct {
 		name        string
 		has         func(*member)
@@ -304,6 +326,13 @@ func TestAVolumeThatCannotBeUsedStartsNoEtcd(t *testing.T) {
 		{"its note cannot be read", write(noteFile, `{"controlPlane":"`+controlPlane+`","member":"cp-etcd-0","words":[]}`), chmod(0, noteFile), chmod(0o600, noteFile), etcdpage.StateUnreadable, etcdpage.StateTried},
 		{"its note is broken", nil, write(noteFile, `{"contr`), func(m *member) { m.remove(filepath.Join(m.claim, noteFile)) }, etcdpage.StateUnreadable, etcdpage.StateTried},
 		{"its log cannot be read", func(m *member) { makeLog(m.t, filepath.Join(m.claim, "etcd", "member", "wal")).entry(1, 10) }, chmod(0, "etcd/member/wal"), chmod(0o700, "etcd/member/wal"), etcdpage.StateUnreadable, etcdpage.StateFailed},
+		{"its log's file cannot be opened", func(m *member) { makeLog(m.t, filepath.Join(m.claim, "etcd", "member", "wal")).entry(1, 10) }, chmod(0, firstLogFile), chmod(0o600, firstLogFile), etcdpage.StateUnreadable, etcdpage.StateFailed},
+		{"what is no data cannot be deleted", func(m *member) { makeLog(m.t, filepath.Join(m.claim, "etcd", "member", "wal")) }, chmod(0o500, "etcd/member/wal"), chmod(0o700, "etcd/member/wal"), etcdpage.StateFailed, etcdpage.StateTried},
+		{"the pod's own note is broken", nil, func(m *member) {
+			if err := os.WriteFile(filepath.Join(m.cfg.Own, noteFile), []byte(`{"contr`), 0o600); err != nil {
+				m.t.Fatal(err)
+			}
+		}, func(m *member) { m.remove(filepath.Join(m.cfg.Own, noteFile)) }, etcdpage.StateUnreadable, etcdpage.StateTried},
 		{"etcd's directory cannot be read", func(m *member) { makeLog(m.t, filepath.Join(m.claim, "etcd", "member", "wal")) }, chmod(0, "etcd"), chmod(0o700, "etcd"), etcdpage.StateUnreadable, etcdpage.StateTried},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -319,6 +348,9 @@ func TestAVolumeThatCannotBeUsedStartsNoEtcd(t *testing.T) {
 			page := m.await(c.state)
 			if page.Failed == "" || page.Waits == "" || page.Word != wordA {
 				t.Errorf("the page says %+v, want why, what it waits for and the word", page)
+			}
+			if tried := m.deletions() > 0; tried != (c.state == etcdpage.StateFailed) {
+				t.Errorf("the log names %d deletions, want one before each try and none else", m.deletions())
 			}
 			m.says(livePath, http.StatusOK)
 			m.says(readyPath, http.StatusServiceUnavailable)
@@ -393,12 +425,15 @@ func TestAWordStartsItsClusterOverWhatABrokenStartLeft(t *testing.T) {
 			}
 			time.Sleep(5 * m.times.look)
 			m.unchanged(before)
-			if len(m.launches()) != 1 {
-				t.Errorf("etcd started as %v, want the first start alone", m.launches())
+			if len(m.launches()) != 1 || m.deletions() != 0 {
+				t.Errorf("etcd started as %v and the log names %d deletions, want the first start alone", m.launches(), m.deletions())
 			}
 
 			m.say(empty(c.word, true))
 			m.awaitReady()
+			if m.deletions() != 1 {
+				t.Errorf("the log names %d deletions of %s, want one", m.deletions(), filepath.Join(m.claim, "etcd", "member"))
+			}
 			status, err := m.dial().Status(t.Context(), m.client)
 			if err != nil {
 				t.Fatal(err)
@@ -412,6 +447,15 @@ func TestAWordStartsItsClusterOverWhatABrokenStartLeft(t *testing.T) {
 			m.noted(m.claim, c.word)
 		})
 	}
+}
+
+func (m *member) deletions() int {
+	m.t.Helper()
+	out, err := os.ReadFile(m.output)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	return strings.Count(string(out), `"msg":"what is no data is deleted","path":"`+filepath.Join(m.claim, "etcd", "member")+`"`)
 }
 
 func TestAWordServesWhereverItsStartWasKilled(t *testing.T) {

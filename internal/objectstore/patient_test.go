@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -50,6 +51,7 @@ func TestACallThatMovesNoByteIsGivenUpAndNotSentAgain(t *testing.T) {
 			return h.End(ctx, objectstore.Upload{Key: savedKey, ID: "upload-1"})
 		}},
 		{"ListObjectsV2", storetest.Fault{}, func(ctx context.Context, h *objectstore.Handle) error { _, err := h.List(ctx, directory); return err }},
+		{"ListObjectsV2", storetest.Fault{Answer: true, Bytes: 50}, func(ctx context.Context, h *objectstore.Handle) error { _, err := h.List(ctx, directory); return err }},
 		{"ListObjectsV2", storetest.Fault{Answer: true, Bytes: 200}, func(ctx context.Context, h *objectstore.Handle) error { _, err := h.List(ctx, directory); return err }},
 		{"ListMultipartUploads", storetest.Fault{}, func(ctx context.Context, h *objectstore.Handle) error {
 			_, err := h.Unfinished(ctx, directory)
@@ -70,7 +72,7 @@ func TestACallThatMovesNoByteIsGivenUpAndNotSentAgain(t *testing.T) {
 	} {
 		name := c.operation
 		if c.fault.Bytes > 0 {
-			name += " in the middle"
+			name += fmt.Sprintf(" after %d bytes", c.fault.Bytes)
 		}
 		t.Run(name, func(t *testing.T) {
 			f := storetest.New(t, bucket)
@@ -94,9 +96,11 @@ func TestACallThatMovesNoByteIsGivenUpAndNotSentAgain(t *testing.T) {
 
 func TestACallThatMovesBytesSlowlyIsNotGivenUp(t *testing.T) {
 	const bound = 1400 * time.Millisecond
+	storetest.Clean(t)
 	defer objectstore.SetPatience(bound)()
 	f := storetest.New(t, bucket)
-	h := handle(t, f)
+	l, c, _ := overTLS(t, f, false)
+	h := opened(t, l, c)
 	body := content(partSize)
 	f.Next("UploadPart", storetest.Fault{Rate: 8 * mib})
 	began := time.Now()
@@ -166,13 +170,11 @@ func TestAReaderThatTakesItsTimeIsNotTheStoresFault(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = r.Close() }()
-	first := make([]byte, 10)
-	if _, err := io.ReadFull(r, first); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(600 * time.Millisecond)
-	if rest, err := io.ReadAll(r); err != nil || len(rest) != len(body)-10 {
-		t.Errorf("read %d bytes after a pause of the reader, %v", len(rest), err)
+	for _, next := range []int{10, len(body) - 10} {
+		time.Sleep(600 * time.Millisecond)
+		if n, err := io.ReadFull(r, make([]byte, next)); err != nil {
+			t.Fatalf("read %d bytes of %d after a pause of the reader, %v", n, next, err)
+		}
 	}
 }
 

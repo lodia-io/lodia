@@ -53,12 +53,12 @@ The rule is [todo-holds-what-waits](docs/decisions/todo-holds-what-waits.md); no
 
 ## Lodia's own etcd
 
-- When an etcd release opens its listeners without Multipath TCP ([etcd#22683](https://github.com/etcd-io/etcd/issues/22683)), raise `EngineEtcdVersion` (`internal/versions/versions.go`) to it and remove the `@todo` at etcd's start in `internal/etcd/helper/helper.go`.
+- When an etcd release opens its listeners without Multipath TCP ([etcd#22683](https://github.com/etcd-io/etcd/issues/22683)), raise `EngineEtcdVersion` (`internal/versions/versions.go`) and `go.mod`'s `go.etcd.io/etcd/server/v3` to it and remove the `@todo` at etcd's start in `internal/etcd/helper/helper.go`.
   If etcd declines it, the maintainer decides whether `lodia-etcd` sets `GODEBUG=multipathtcp=0` for its etcd.
   Until then etcd 3.7.5 listens with it on Linux, as [Go does by default](https://go.dev/doc/godebug#go-124), and the exploit of CVE-2026-98432 in the kernel needs such a listener.
-- When an etcd release goes on while nobody takes its output ([etcd#22326](https://github.com/etcd-io/etcd/issues/22326), with [a fix](https://github.com/etcd-io/etcd/pull/22385) in review), raise `EngineEtcdVersion` to it and remove the `@todo` at etcd's start in `internal/etcd/helper/helper.go`.
+- When an etcd release goes on while nobody takes its output ([etcd#22326](https://github.com/etcd-io/etcd/issues/22326), with [a fix](https://github.com/etcd-io/etcd/pull/22385) in review), raise both to it and remove the `@todo` at etcd's start in `internal/etcd/helper/helper.go`.
   Until then an etcd stands still once the pipe of its container's log is full, as while containerd is stopped on its node.
-- When an etcd release reads its log after a failed write as the disk has it ([etcd#23144](https://github.com/etcd-io/etcd/issues/23144)), raise `EngineEtcdVersion` to it, have `clusterOf` in `internal/etcd/helper/log.go` read the log in the same way, and remove the `@todo` there.
+- When an etcd release reads its log after a failed write as the disk has it ([etcd#23144](https://github.com/etcd-io/etcd/issues/23144)), raise both to it, have `clusterOf` in `internal/etcd/helper/log.go` read the log in the same way, and remove the `@todo` there.
   Until then both can take an entry for written that the disk lacks, and the writes acknowledged after it can be lost when the node restarts.
 - When an etcd release ends its clients' watches as it begins to end, lower `cut` in `internal/etcd/helper/helper.go` by the time that this saves, and remove the `@todo` in `stop` there.
   Until then an etcd with a watch open, as every API server has, waits for `ReqTimeout`, 7 s by default, before it closes ([etcd.go](https://github.com/etcd-io/etcd/blob/v3.7.5/server/embed/etcd.go#L437-L448), [config.go](https://github.com/etcd-io/etcd/blob/v3.7.5/server/config/config.go#L320-L324)).

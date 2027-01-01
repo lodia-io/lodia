@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -157,6 +159,68 @@ func TestABackupSaysWhyItsFinalizerIsRefused(t *testing.T) {
 	}
 }
 
+func TestABackupWhoseStatusWriteConflictsComesBackWithoutAnError(t *testing.T) {
+	t.Parallel()
+	ns := namespace(t)
+	created := createBackup(t, ns, "overtaken")
+	result, err := reconcileBackup(backupReconciler(testenv.Overtaken(k8s)), ns, created.Name)
+	wantConflict(t, result, err)
+}
+
+func TestAPassFromAStaleBackupTakesNoFinalizerOfAnothers(t *testing.T) {
+	t.Parallel()
+	const anothers = "example.com/anothers"
+	ns := namespace(t)
+	created := createBackup(t, ns, "stale")
+	before := created.DeepCopy()
+	created.Finalizers = []string{anothers}
+	if err := k8s.Patch(t.Context(), created, client.MergeFrom(before)); err != nil {
+		t.Fatal(err)
+	}
+	r := backupReconciler(cached)
+	r.Reader = interceptor.NewClient(k8s, interceptor.Funcs{Get: func(_ context.Context, _ client.WithWatch, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+		before.DeepCopyInto(obj.(*lodiav1alpha1.Backup))
+		return nil
+	}})
+	result, err := reconcileBackup(r, ns, created.Name)
+	if got := getBackup(t, ns, created.Name).Finalizers; !slices.Contains(got, anothers) {
+		t.Errorf("a pass from a stale Backup left the finalizers %v, want %s kept", got, anothers)
+	}
+	wantConflict(t, result, err)
+}
+
+var errUnanswered = errors.New("injected: the API server did not answer")
+
+func unreadable(unread client.Object) client.Client {
+	return interceptor.NewClient(k8s, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if reflect.TypeOf(obj) == reflect.TypeOf(unread) {
+			return errUnanswered
+		}
+		return c.Get(ctx, key, obj, opts...)
+	}})
+}
+
+func TestASourceThatCannotBeReadIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	for name, unread := range map[string]client.Object{"its ControlPlane": &lodiav1alpha1.ControlPlane{}, "its Etcd": &druidv1alpha1.Etcd{}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ns := leftAlone(t)
+			cp := controlPlane(ns, sourceName, ns)
+			create(t, cp)
+			create(t, druidsEtcd(cp, *metav1.NewControllerRef(cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))))
+			createBackup(t, ns, "b")
+			if _, err := reconcileBackup(backupReconciler(unreadable(unread)), ns, "b"); !errors.Is(err, errUnanswered) {
+				t.Errorf("the pass that could not read %s returned %v", name, err)
+			}
+			want := "the next step failed and is tried again: " + errUnanswered.Error()
+			if err := notReady(lodiav1alpha1.ReasonWaitingForDatastore, want)(getBackup(t, ns, "b")); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
 func TestADeletedBackupWaitsForNothing(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
@@ -216,6 +280,20 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 			unmoved(t, backupReconciler(cached), ns, "b")
 		})
 	}
+	t.Run("NoBackupStore, and then no source", func(t *testing.T) {
+		ns := leftAlone(t)
+		cp := controlPlane(ns, sourceName, ns)
+		create(t, cp)
+		create(t, druidsEtcd(cp, *metav1.NewControllerRef(cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))))
+		answers(t, ns, lodiav1alpha1.ReasonNoBackupStore, "Etcd src-etcd of ControlPlane src has no backup store")
+		if err := k8s.Delete(t.Context(), cp); err != nil {
+			t.Fatal(err)
+		}
+		testenv.Eventually(t, func() error {
+			return gone(cached.Get(t.Context(), client.ObjectKeyFromObject(cp), &lodiav1alpha1.ControlPlane{}))
+		})
+		unmoved(t, backupReconciler(cached), ns, "b")
+	})
 	t.Run("ControlPlaneNotFound, absent", func(t *testing.T) {
 		answers(t, namespace(t), lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane src")
 	})
@@ -225,6 +303,16 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 		blockCertificates(t, ns, sourceName)
 		create(t, controlPlane(ns, sourceName, ns))
 		answers(t, ns, lodiav1alpha1.ReasonWaitingForDatastore, "DatastoreReady of src is False (WaitingForCertificates)")
+	})
+	t.Run("WaitingForDatastore, being deleted", func(t *testing.T) {
+		ns := leftAlone(t)
+		cp := controlPlane(ns, sourceName, ns)
+		cp.Finalizers = []string{lodiav1alpha1.DatastoreFinalizer}
+		create(t, cp)
+		if err := k8s.Delete(t.Context(), cp); err != nil {
+			t.Fatal(err)
+		}
+		answers(t, ns, lodiav1alpha1.ReasonWaitingForDatastore, "ControlPlane src is being deleted")
 	})
 	t.Run("WaitingForDatastore, paused", func(t *testing.T) {
 		ns := leftAlone(t)

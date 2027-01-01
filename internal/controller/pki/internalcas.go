@@ -255,11 +255,7 @@ func (r *Part) internalBundle(ctx context.Context, t *tenant, c internalCA) erro
 	if c.reread {
 		restarts = t.reduces(stored, rec.trusted(), nil)
 	}
-	content, at := map[string][]byte{lodiav1alpha1.CACertKey: pem}, t.restartTime(stored, restarts)
-	if c.name == etcdCA {
-		content[contract.RestartTimeKey] = []byte(at[lodiav1alpha1.RestartTimeAnnotation])
-	}
-	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, content, nil, at, false)
+	r.applyBundle(ctx, t, name, pem, t.restartTime(stored, restarts))
 	return nil
 }
 

@@ -13,6 +13,11 @@ execImage:
   tag: ""
   digest: ""
 
+etcdHelperImage:
+  repository: ghcr.io/lodia-io/lodia-etcd
+  tag: ""
+  digest: ""
+
 crds:
   enabled: true
 

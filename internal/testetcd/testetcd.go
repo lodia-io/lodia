@@ -12,6 +12,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
@@ -454,6 +455,28 @@ func freePort() (string, error) {
 	defer func() { _ = l.Close() }()
 	_, port, err := net.SplitHostPort(l.Addr().String())
 	return port, err
+}
+
+var given sync.Map
+
+// Port is a free port for an address that a test's etcd keeps over its restarts, and never the same twice in a process.
+// It lies below the ports that the kernel gives to connections: a client that dials while etcd is down could get one of those for its own end
+// (https://docs.kernel.org/networking/ip-sysctl.html#ip-variables, `ip_local_port_range`).
+func Port(t testing.TB, host string) string {
+	t.Helper()
+	for range 100 {
+		port := strconv.Itoa(10_000 + rand.IntN(20_000))
+		if _, twice := given.LoadOrStore(port, true); twice {
+			continue
+		}
+		l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(host, port))
+		if err == nil {
+			_ = l.Close()
+			return port
+		}
+	}
+	t.Fatal("no port is free")
+	return ""
 }
 
 func (m *Member) check() error {

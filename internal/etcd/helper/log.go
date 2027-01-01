@@ -4,6 +4,7 @@
 package helper
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -69,7 +70,7 @@ func clusterIn(file string, last bool) (*etcdpage.ID, error) {
 			return nil, errors.New("it has no head")
 		}
 		if ends {
-			return nil, nil
+			return nil, dataBehind(f, log.LastOffset())
 		}
 		switch kind {
 		case wal.CrcType:
@@ -91,6 +92,49 @@ func clusterIn(file string, last bool) (*etcdpage.ID, error) {
 			}
 		case wal.EntryType:
 			return cluster, nil
+		}
+	}
+}
+
+// dataBehind is an error where damage ended a log before its data.
+func dataBehind(f *os.File, end int64) error {
+	// The CRC leaves out the byte that counts a record's padding, so a changed one goes unseen and moves all that follows.
+	if end%8 != 0 {
+		return errors.New("a record ends beside a multiple of eight bytes")
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	length := make([]byte, 8)
+	if _, err := f.ReadAt(length, end); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	// Every record begins at a multiple of eight bytes with its length, the padding's in the highest byte, and then has its kind
+	// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/storage/wal/decoder.go#L157-L166).
+	from, size := end+8, binary.LittleEndian.Uint64(length)
+	if record := size&^(0xff<<56) + size>>56&7; size > 0 && record <= uint64(max(0, info.Size()-from)) {
+		// A crash can have cut this record, and its own kind is then no sign of another.
+		from += 8
+	}
+	rest, chunk := io.NewSectionReader(f, from, info.Size()-from), make([]byte, 64<<10)
+	for {
+		n, err := io.ReadFull(rest, chunk)
+		for at := 0; at+3 <= n; at += 8 {
+			kind := int64(chunk[at+1])
+			if chunk[at] == 0x08 && (kind == wal.EntryType || kind == wal.SnapshotType) && chunk[at+2] == 0x10 {
+				// A crash leaves zeros in any sector of the last write, and what else it wrote behind them
+				// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/storage/wal/wal.go#L557-L563).
+				// But the first write of a member that starts a cluster alone is one entry and a state
+				// (https://github.com/etcd-io/raft/blob/v3.7.0/bootstrap.go#L49-L63).
+				return errors.New("data follows the place where it ends")
+			}
+		}
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil
+		}
+		if err != nil {
+			return err
 		}
 	}
 }

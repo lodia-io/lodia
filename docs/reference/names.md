@@ -86,7 +86,8 @@ Leave these alone, and do not copy them to another object:
 | the Pod that rehearses an upgrade | `lodia.io/rehearsal-version`, `lodia.io/rehearsal-generation` |
 | the Job that rehearses a restore, `backup-<UID>` of a `Backup` and `<cluster>-rehearsal-<minute>` of a cluster | the label `lodia.io/rehearsal`, also on its pods; `lodia.io/rehearsal-answer`, `lodia.io/rehearsal-answered`, `lodia.io/rehearsal-words`, `lodia.io/rehearsal-resumed`, and of a cluster's also `lodia.io/rehearsal-place`, `lodia.io/rehearsal-template`, `lodia.io/rehearsal-marked`, `lodia.io/rehearsal-revision`, `lodia.io/rehearsal-credentials` |
 | an `Etcd` and its volumes | `lodia.io/datastore-class`, `lodia.io/datastore-class-generation`, `lodia.io/datastore-class-uid`, `lodia.io/etcd-formed`, `lodia.io/etcd-reconcile-requested`, `lodia.io/operator-revision` |
-| Deployments and their pods | `lodia.io/operator-revision`, `lodia.io/restart-hash`, `lodia.io/member-restore-detection-time`, `lodia.io/restart-time`, `lodia.io/etcd-ca-time` |
+| the StatefulSet `<cluster>-etcd` and its pods | `lodia.io/etcd-birth`, `lodia.io/etcd-members`, `lodia.io/etcd-born`, `lodia.io/etcd-seeding`, `lodia.io/etcd-says`, and on a pod `lodia.io/etcd-start` |
+| Deployments and their pods | `lodia.io/operator-revision`, `lodia.io/restart-hash`, `lodia.io/member-restore-detection-time`, `lodia.io/restart-time`, `lodia.io/secret-times` |
 | Secrets | `lodia.io/restart-time`, `lodia.io/token-renewal-time`, `lodia.io/signing-key-id` |
 | `<cluster>-etcd-backup` | the finalizer `lodia.io/datastore` |
 | `<backup>.encryption-config` | the finalizer `lodia.io/restore-source` |
