@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -42,7 +42,7 @@ func deleteInOrder(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s c
 	podEvents := watchFrom(watching, t, k8s, pods, client.InNamespace(key.Namespace), client.MatchingLabels{
 		lodiav1alpha1.ControlPlaneLabel: key.Name, lodiav1alpha1.ComponentLabel: lodiav1alpha1.APIServerComponent,
 	})
-	etcdEvents := watchFrom(watching, t, k8s, &druidv1alpha1.EtcdList{}, client.InNamespace(key.Namespace), client.MatchingFields{metav1.ObjectNameField: contract.EtcdName(key.Name)})
+	etcdEvents := watchFrom(watching, t, k8s, &appsv1.StatefulSetList{}, client.InNamespace(key.Namespace), client.MatchingFields{metav1.ObjectNameField: contract.EtcdName(key.Name)})
 	if len(pods.Items) != apiServers {
 		t.Fatalf("%d API server pods before the delete, want %d", len(pods.Items), apiServers)
 	}
@@ -66,7 +66,7 @@ func deleteInOrder(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s c
 		case event, open = <-etcdEvents:
 		}
 		if !open {
-			t.Fatalf("a watch ended %s after the delete of the ControlPlane; it saw %d of %d kube-apiservers end, and the delete of the Etcd: %t", time.Since(start).Round(time.Second), len(ended), apiServers, etcdDeleted)
+			t.Fatalf("a watch ended %s after the delete of the ControlPlane; it saw %d of %d kube-apiservers end, and the delete of etcd's StatefulSet: %t", time.Since(start).Round(time.Second), len(ended), apiServers, etcdDeleted)
 		}
 		switch obj := event.Object.(type) {
 		case *corev1.Pod:
@@ -86,8 +86,8 @@ func deleteInOrder(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s c
 					t.Logf("the log of kube-apiserver in pod %s since the delete:\n%s", obj.Name, <-log)
 				}
 			}
-		case *druidv1alpha1.Etcd:
-			if etcdDeleted || obj.DeletionTimestamp.IsZero() {
+		case *appsv1.StatefulSet:
+			if etcdDeleted || event.Type != watch.Deleted && obj.DeletionTimestamp.IsZero() {
 				continue
 			}
 			etcdDeleted = true
@@ -100,7 +100,7 @@ func deleteInOrder(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s c
 					outlived = append(outlived, left[i].Name)
 				}
 			}
-			t.Logf("the Etcd is being deleted, %s after the delete of the ControlPlane; kube-apiserver still runs in the pods %v", time.Since(start).Round(time.Second), outlived)
+			t.Logf("StatefulSet %s is deleted, %s after the delete of the ControlPlane; kube-apiserver still runs in the pods %v", obj.Name, time.Since(start).Round(time.Second), outlived)
 		default:
 			t.Fatalf("a watch broke: %v", apierrors.FromObject(event.Object))
 		}
@@ -109,7 +109,7 @@ func deleteInOrder(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s c
 		t.Fatalf("kube-apiserver ended %s; want exit code 0 within %s of the delete of its pod", strings.Join(wrong, " and "), apiServerEndsWithin)
 	}
 	if len(outlived) > 0 {
-		t.Errorf("the Etcd was deleted while kube-apiserver still ran in the pods %v", outlived)
+		t.Errorf("etcd's StatefulSet was deleted while kube-apiserver still ran in the pods %v", outlived)
 	}
 }
 

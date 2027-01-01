@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/distribution/reference"
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
@@ -26,6 +25,8 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/etcd"
+	"go.lodia.io/lodia/internal/etcdpage"
 )
 
 const (
@@ -59,11 +60,11 @@ func TestHighAvailabilityGate(t *testing.T) {
 			loop = image
 			return ctx
 		}).
-		Assess("Ready, every component and etcd spread over the three zones, and a PodDisruptionBudget for each", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("Ready, every component and etcd spread over the three zones, and a PodDisruptionBudget for each component", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			until(ctx, t, 5*time.Minute, "Ready=True", func(ctx context.Context) error {
 				return controlPlaneReady(ctx, k8s, key, &lodiav1alpha1.ControlPlane{})
 			})
-			replicas := map[string]int{lodiav1alpha1.APIServerComponent: 2, "kube-controller-manager": 2, "kube-scheduler": 2, contract.EtcdName(key.Name): 3}
+			replicas := map[string]int{lodiav1alpha1.APIServerComponent: 2, "kube-controller-manager": 2, "kube-scheduler": 2, lodiav1alpha1.EtcdComponent: 3}
 			zones := map[string][]string{}
 			until(ctx, t, 3*time.Minute, "every replica and every etcd member runs", func(ctx context.Context) error {
 				for name, want := range replicas {
@@ -91,13 +92,6 @@ func TestHighAvailabilityGate(t *testing.T) {
 				if s := budget.Spec; s.MaxUnavailable == nil || s.MaxUnavailable.String() != "1" || ptr.Deref(s.UnhealthyPodEvictionPolicy, "") != policyv1.AlwaysAllow {
 					t.Errorf("the PodDisruptionBudget of %s is %+v", component, s)
 				}
-			}
-			etcd := &policyv1.PodDisruptionBudget{}
-			if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: contract.EtcdName(key.Name)}, etcd); err != nil {
-				t.Fatal(err)
-			}
-			if s := etcd.Spec; s.MinAvailable == nil || s.MinAvailable.String() != "2" || ptr.Deref(s.UnhealthyPodEvictionPolicy, "") != policyv1.AlwaysAllow {
-				t.Errorf("etcd-druid's PodDisruptionBudget is %+v", s)
 			}
 			return ctx
 		}).
@@ -145,7 +139,7 @@ func TestHighAvailabilityGate(t *testing.T) {
 		Assess("the etcd leader's pod deleted, Ready stays True, each loop loses at most one request on each kind of connection, to a call etcd ended without a status, and writes into etcd are answered again within "+writeGap.String(), func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			writes := writeIntoEtcd(ctx, t, cfg, k8s, access, key, loop)
 			before := readLoops(ctx, t, "every loop's counts are read before the step", loops)
-			leader := etcdLeader(ctx, t, k8s, key)
+			leader := etcdLeader(ctx, t, cfg, k8s, key)
 			start := time.Now()
 			if err := k8s.Delete(ctx, leader); err != nil {
 				t.Fatal(err)
@@ -161,7 +155,7 @@ func TestHighAvailabilityGate(t *testing.T) {
 				}
 				return running(pod)
 			})
-			t.Logf("pod %s is the etcd leader now", etcdLeader(ctx, t, k8s, key).Name)
+			t.Logf("pod %s is the etcd leader now", etcdLeader(ctx, t, cfg, k8s, key).Name)
 			time.Sleep(settle)
 			end := time.Now()
 			history.check(t, start, end, gateBound)
@@ -171,7 +165,7 @@ func TestHighAvailabilityGate(t *testing.T) {
 			loops = append(loops, writes)
 			return ctx
 		}).
-		Assess("deleting the ControlPlane, both API servers end by themselves within "+apiServerEndsWithin.String()+" and before the Etcd is deleted", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("deleting the ControlPlane, both API servers end by themselves within "+apiServerEndsWithin.String()+" and before etcd's StatefulSet is deleted", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			stopLoops(ctx, t, loops)
 			deleteInOrder(ctx, t, cfg, k8s, key, 2)
 			until(ctx, t, controlPlaneGoneIn, "the ControlPlane is gone", func(ctx context.Context) error {
@@ -242,32 +236,31 @@ func zonesOf(ctx context.Context, k8s client.Client, key client.ObjectKey, name 
 	return zones, nil
 }
 
-func etcdLeader(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey) *corev1.Pod {
+func etcdLeader(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client.Client, key client.ObjectKey) *corev1.Pod {
 	t.Helper()
-	var leader string
-	until(ctx, t, 2*time.Minute, "etcd-druid reports three members ready, one of them the leader", func(ctx context.Context) error {
-		etcd := &druidv1alpha1.Etcd{}
-		if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: contract.EtcdName(key.Name)}, etcd); err != nil {
+	set := &appsv1.StatefulSet{}
+	var records etcd.Records
+	until(ctx, t, 2*time.Minute, "three members of etcd serve the cluster on record", func(ctx context.Context) error {
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: contract.EtcdName(key.Name)}, set); err != nil {
 			return err
 		}
-		var leaders []string
-		ready := 0
-		for _, m := range etcd.Status.Members {
-			if m.Status == druidv1alpha1.EtcdMemberStatusReady {
-				ready++
-			}
-			if ptr.Deref(m.Role, "") == druidv1alpha1.EtcdRoleLeader {
-				leaders = append(leaders, m.Name)
-			}
-		}
-		if len(leaders) != 1 || ready != 3 || etcd.Status.ReadyReplicas != 3 {
-			return fmt.Errorf("%d replicas ready, members %+v", etcd.Status.ReadyReplicas, etcd.Status.Members)
-		}
-		leader = leaders[0]
-		return nil
+		var err error
+		records, err = etcdAtRest(set, 3)
+		return err
 	})
+	c, hangUp := dialEtcd(ctx, t, cfg, k8s, key)
+	defer hangUp()
+	said, err := c.Status(ctx, c.Endpoints()[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	leader := etcdpage.ID(said.Leader)
+	i := slices.IndexFunc(records.Formed.Voters, func(v etcd.Voter) bool { return v.ID == leader })
+	if i < 0 {
+		t.Fatalf("the etcd leader is %s, none of the voters on record %+v", leader, records.Formed.Voters)
+	}
 	pod := &corev1.Pod{}
-	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: leader}, pod); err != nil {
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: records.Formed.Voters[i].Name}, pod); err != nil {
 		t.Fatal(err)
 	}
 	return pod

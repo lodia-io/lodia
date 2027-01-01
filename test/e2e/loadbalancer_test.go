@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/distribution/reference"
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
@@ -636,12 +635,12 @@ func (b *balanced) balancersGoFirst(ctx context.Context, k8s client.Client) erro
 	if err != nil {
 		return err
 	}
-	etcd := &druidv1alpha1.Etcd{}
-	if err := k8s.Get(ctx, client.ObjectKey{Namespace: b.key.Namespace, Name: contract.EtcdName(b.key.Name)}, etcd); err != nil {
-		return fmt.Errorf("the Etcd of %s beside Services that are being deleted: %w", b.key, err)
+	set := &appsv1.StatefulSet{}
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: b.key.Namespace, Name: contract.EtcdName(b.key.Name)}, set); err != nil {
+		return fmt.Errorf("the StatefulSet of %s's etcd beside Services that are being deleted: %w", b.key, err)
 	}
-	if !etcd.DeletionTimestamp.IsZero() {
-		return fmt.Errorf("the Etcd of %s is being deleted before its Services were seen to be", b.key)
+	if !set.DeletionTimestamp.IsZero() {
+		return fmt.Errorf("the StatefulSet of %s's etcd is being deleted before its Services were seen to be", b.key)
 	}
 	return nil
 }
