@@ -15,9 +15,16 @@ import (
 	"github.com/go-logr/logr/funcr"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/controller/priorityqueue"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	ctrlsource "sigs.k8s.io/controller-runtime/pkg/source"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/controller/datastore"
@@ -132,6 +139,55 @@ func TestAFileIsLoadedAlsoWhereAWorkerHasSoManyTenantsThatItAsksEachOnceInMinute
 	}
 	if loaded != tenants {
 		t.Errorf("of %d tenants whose two pods each take %s to answer, one after another, %d have their file loaded after %s, want all", tenants, answer, loaded, first.clock.Since(sampledAt))
+	}
+}
+
+type queueWithoutRests struct {
+	priorityqueue.PriorityQueue[ctrl.Request]
+}
+
+func (q queueWithoutRests) AddWithOpts(o priorityqueue.AddOpts, items ...ctrl.Request) {
+	q.PriorityQueue.AddWithOpts(priorityqueue.AddOpts{Priority: o.Priority}, items...)
+}
+
+func TestATenantThatComesBackGoesBehindOneThatHadNoEvent(t *testing.T) {
+	t.Parallel()
+	unwritten := interceptor.Funcs{SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
+		return errors.New("the management API does not answer")
+	}}
+	for name, management := range map[string]interceptor.Funcs{"ends-with-a-time": {}, "ends-with-an-error": unwritten} {
+		e := encrypted(t, name, testetcd.Config{}, encryptionFile(t, "key-1"))
+		e.r.Client = interceptor.NewClient(e.stored, management)
+		ctx, stop := context.WithCancel(t.Context())
+		var turns []string
+		c, err := controller.NewUnmanaged("turns", controller.Options{
+			SkipNameValidation: new(true),
+			NewQueue: func(name string, _ workqueue.TypedRateLimiter[ctrl.Request]) workqueue.TypedRateLimitingInterface[ctrl.Request] {
+				return queueWithoutRests{priorityqueue.New[ctrl.Request](name)}
+			},
+			Reconciler: reconcile.Func(func(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+				if turns = append(turns, req.Name); len(turns) == 2 {
+					stop()
+				}
+				return e.r.Reconcile(ctx, req)
+			}),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Watch(ctrlsource.Func(func(_ context.Context, queue workqueue.TypedRateLimitingInterface[ctrl.Request]) error {
+			queue.Add(ctrl.Request{NamespacedName: e.key})
+			queue.(queueWithoutRests).AddWithOpts(priorityqueue.AddOpts{Priority: new(handler.LowPriority)}, ctrl.Request{NamespacedName: client.ObjectKey{Name: "quiet"}})
+			return nil
+		})); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if turns[1] != "quiet" {
+			t.Errorf("after a pass over a tenant that had an event the worker takes %q, want the one without an event second", turns)
+		}
 	}
 }
 
