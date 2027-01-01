@@ -1236,3 +1236,34 @@ func TestAJobIsMarkedByThePassAfterTheOneThatMadeItWithoutAConflict(t *testing.T
 	}
 	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "Job "+job.Name+" starts at ", "by then a snapshot has to hold its mark of")
 }
+
+func startJob(t *testing.T, job *batchv1.Job, at time.Time) {
+	t.Helper()
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current := &batchv1.Job{}
+		if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(job), current); err != nil {
+			return err
+		}
+		current.Status.StartTime = new(metav1.NewTime(at.Truncate(time.Second)))
+		return k8s.Status().Update(t.Context(), current)
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type unreadableJobs struct {
+	client.Reader
+}
+
+var errJobUnread = errors.New("injected: the Job cannot be read")
+
+func (r unreadableJobs) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*batchv1.Job); ok {
+		return errJobUnread
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+var provenElsewhere = map[string]string{
+	rehearsal.AnswerAnnotation: string(rehearsal.Proven), rehearsal.AnsweredAnnotation: "2026-12-15T00:00:00Z", rehearsal.WordsAnnotation: "the mark came back",
+}

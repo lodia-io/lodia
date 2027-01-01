@@ -143,8 +143,8 @@ func TestEveryControllerGivesAChangeOfTheClientCABundleFiveMinutesToReachEveryAP
 func TestTheCallsToAStoreAndTheRewritesAreBounded(t *testing.T) {
 	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, Inputs{Config: DefaultConfig()})
 	store, ok := c.controlPlane.Datastore.Store.(*objectstore.Store)
-	if !ok || c.backup.Store != c.controlPlane.Datastore.Store {
-		t.Fatalf("the builder calls %T %p and the backup reconciler %T %p, want one *objectstore.Store", c.controlPlane.Datastore.Store, c.controlPlane.Datastore.Store, c.backup.Store, c.backup.Store)
+	if !ok {
+		t.Fatalf("the builder calls %T, want a *objectstore.Store", c.controlPlane.Datastore.Store)
 	}
 	if slots := reflect.ValueOf(store).Elem().FieldByName("slots").Cap(); slots != 3 {
 		t.Errorf("the store takes %d calls at once, want 3", slots)
@@ -167,16 +167,13 @@ func TestTheRehearsalRunsOnTheFilesLimit(t *testing.T) {
 	}
 }
 
-func TestBothReconcilersRehearseRestoresOnTheFilesLimitWithTheOperatorsImage(t *testing.T) {
+func TestRestoresAreRehearsedOnTheFilesLimitWithTheOperatorsImage(t *testing.T) {
 	for _, limit := range []int{0, 2} {
 		in := Inputs{Config: DefaultConfig(), OperatorImage: "ghcr.io/lodia-io/lodia:test"}
 		in.Config.Fleet.MaxConcurrentRestoreRehearsals = limit
 		c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, in)
-		if got := c.backup; got.Places.Max != limit || got.OperatorImage != in.OperatorImage || got.Sample == nil {
-			t.Errorf("with fleet.maxConcurrentRestoreRehearsals %d the backup reconciler has %d places, the image %q and a sample %t", limit, got.Places.Max, got.OperatorImage, got.Sample != nil)
-		}
-		if got := c.backupRehearsal; got.Places != c.backup.Places || got.OperatorImage != in.OperatorImage || got.Sample == nil {
-			t.Errorf("the backup rehearsal reconciler has the places %p, the image %q and a sample %t, want the backup reconciler's places %p and image", got.Places, got.OperatorImage, got.Sample != nil, c.backup.Places)
+		if got := c.backupRehearsal; got.Places.Max != limit || got.OperatorImage != in.OperatorImage || got.Sample == nil {
+			t.Errorf("with fleet.maxConcurrentRestoreRehearsals %d the backup rehearsal reconciler has %d places, the image %q and a sample %t", limit, got.Places.Max, got.OperatorImage, got.Sample != nil)
 		}
 	}
 }
@@ -539,7 +536,7 @@ func TestEveryReconcilerThatReadsTheAccessSecretsReadsThemThroughTheOneReader(t 
 		t.Fatal(err)
 	}
 	for name, dial := range map[string]func(context.Context, *etcddruid.Store) (*clientv3.Client, error){
-		"the backup reconciler": c.backup.EtcdClient, "the backup rehearsal reconciler": c.backupRehearsal.EtcdClient, "the etcd sampler": c.sampler.EtcdClient,
+		"the backup rehearsal reconciler": c.backupRehearsal.EtcdClient, "the etcd sampler": c.sampler.EtcdClient,
 		"the recovery of an etcd": c.space.EtcdClient, "the encryption keys": c.encryption.EtcdClient,
 	} {
 		dialled, err := dial(t.Context(), store)
@@ -549,7 +546,7 @@ func TestEveryReconcilerThatReadsTheAccessSecretsReadsThemThroughTheOneReader(t 
 		_ = dialled.Close()
 	}
 	if got := live.reads.Load(); got != 2 {
-		t.Errorf("5 dials of the etcd sent %d reads of a Secret, want the 2 of the first, which the others did not repeat", got)
+		t.Errorf("4 dials of the etcd sent %d reads of a Secret, want the 2 of the first, which the others did not repeat", got)
 	}
 	for key := range secrets {
 		if err := c.health.Secrets.Get(t.Context(), key, &corev1.Secret{}); err != nil {

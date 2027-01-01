@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -346,6 +348,68 @@ func sameStore(provider lodiav1alpha1.StoreProvider, a, b map[string][]byte) boo
 	was, wasErr := secretStoreFields(provider, a)
 	is, isErr := secretStoreFields(provider, b)
 	return wasErr == nil && isErr == nil && equality.Semantic.DeepEqual(was, is)
+}
+
+type secretField struct {
+	key   string
+	value **string
+}
+
+// secretFields are the keys by which etcd-backup-restore@v0.46.0 finds a store, and never key material.
+func secretFields(provider lodiav1alpha1.StoreProvider, fields *lodiav1alpha1.StoreSecretFields) []secretField {
+	switch provider {
+	case "S3":
+		return []secretField{{"endpoint", &fields.Endpoint}, {"region", &fields.Region}}
+	case "GCS":
+		return []secretField{{"storageAPIEndpoint", &fields.StorageAPIEndpoint}}
+	case "ABS":
+		return []secretField{{"storageAccount", &fields.StorageAccount}, {"domain", &fields.Domain}}
+	case "Swift":
+		return []secretField{{"authURL", &fields.AuthURL}, {"tenantName", &fields.TenantName}, {"domainName", &fields.DomainName}}
+	}
+	return nil
+}
+
+// secretStoreFields reads the keys of a store as the sidecar does.
+// For every provider but GCS that is from a .json file, if there is one, and else each from the key of its name
+// (etcd-backup-restore@v0.46.0 pkg/snapstore/s3_snapstore.go#L106-L139).
+func secretStoreFields(provider lodiav1alpha1.StoreProvider, data map[string][]byte) (*lodiav1alpha1.StoreSecretFields, error) {
+	fields := &lodiav1alpha1.StoreSecretFields{}
+	wanted := secretFields(provider, fields)
+	file := ""
+	if provider != "GCS" {
+		file = jsonKey(data)
+	}
+	if file != "" {
+		parsed := &lodiav1alpha1.StoreSecretFields{}
+		if err := objectstore.ReadJSON(data, file, parsed); err != nil {
+			return nil, err
+		}
+		for i, field := range secretFields(provider, parsed) {
+			*wanted[i].value = *field.value
+		}
+	} else {
+		for _, field := range wanted {
+			if value, ok := data[field.key]; ok {
+				*field.value = new(string(value))
+			}
+		}
+	}
+	if *fields == (lodiav1alpha1.StoreSecretFields{}) {
+		return nil, nil
+	}
+	return fields, nil
+}
+
+// jsonKey is the first in name order, as the sidecar finds the file
+// (etcd-backup-restore@v0.46.0 pkg/snapstore/utils.go#L221-L235).
+func jsonKey(data map[string][]byte) string {
+	for _, key := range slices.Sorted(maps.Keys(data)) {
+		if path.Ext(key) == ".json" {
+			return key
+		}
+	}
+	return ""
 }
 
 // KeptCopy is the copy of the class's credentials that Lodia's finalizer keeps, or nil.

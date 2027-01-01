@@ -6,6 +6,7 @@ package datastore
 import (
 	"context"
 	"fmt"
+	"path"
 	"slices"
 	"time"
 
@@ -101,6 +102,15 @@ func (r *Part) gateFirstEtcd(ctx context.Context, p *pass) (err error) {
 		p.awaited, err = r.restoreFirst(ctx, p.cp, p.class, p.rendered)
 	}
 	return err
+}
+
+// storeOf leaves the object's own part out of the prefix.
+func storeOf(location lodiav1alpha1.SnapshotLocation) string {
+	store := string(location.Provider)
+	if location.Endpoint != "" {
+		store += " " + location.Endpoint
+	}
+	return store + " " + location.Bucket + "/" + path.Dir(path.Dir(location.Prefix))
 }
 
 // clockSkew is how far the operator's clock may be from the API server's, which gives a creationTimestamp.

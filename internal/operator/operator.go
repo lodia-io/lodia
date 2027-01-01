@@ -134,8 +134,6 @@ func Kinds(served Served) ([]consistency.Kind, error) {
 		{Object: &policyv1.PodDisruptionBudget{}, Selector: labelled},
 		{Object: &batchv1.Job{}, Selector: labelled},
 		{Object: druid.StoreObject(), Selector: labelled},
-		{Object: druid.CopyTaskObject(), Selector: labelled},
-		{Object: druid.SnapshotTaskObject(), Selector: labelled},
 		{Object: druid.RolloutObject(), Selector: etcddruid.Labelled()},
 		// The pods of rehearsals alone. A cached list of a control plane's other Pods is empty, without an error.
 		{Object: &corev1.Pod{}, Selector: labelled.Add(*rehearsals)},
@@ -274,8 +272,7 @@ type controllers struct {
 	sources         *Sources
 }
 
-// storeCalls is for the builder and the backup reconciler together.
-// It is below the default workers of either, so that a store that hangs, or a namespace of tenants deleted at once, leaves workers for the others.
+// storeCalls is below the builder's default workers, so that a store that hangs, or a namespace of tenants deleted at once, leaves workers for the others.
 const storeCalls = 3
 
 // encryptionRewrites is below the default workers, too, so that tenants whose webhooks hang leave some for the others.
@@ -304,6 +301,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 	c := &controllers{
 		requests:    &pki.KubeconfigRequestReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Clock: clock.RealClock{}, PolicyGrace: 10 * time.Second, SignerPropagation: signerPropagation},
 		credentials: &pki.ComponentCredentialReconciler{Client: discreet{mgr.GetClient()}, Reader: mgr.GetAPIReader(), Secrets: secrets, Clock: clock.RealClock{}, Dial: in.Dial},
+		backup:      &datastore.BackupReconciler{Client: discreet{mgr.GetClient()}, Reader: mgr.GetAPIReader(), Druid: druid},
 		sampler:     &datastore.SampleReconciler{Cache: mgr.GetCache(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches},
 		space:       &datastore.SpaceReconciler{Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}},
 		encryption:  &datastore.EncryptionReconciler{Secrets: secrets, Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Timeout: healthTimeout, Dial: in.Dial, Rewrites: encryptionRewrites},
@@ -331,15 +329,9 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 		nodes:     newNodes(secrets, in.Config.Health),
 		rehearsal: newRehearsal(secrets, druid, in),
 	}
-	// One for both, since the limit is the fleet's.
-	places := &rehearsal.Places{Max: in.Config.Fleet.MaxConcurrentRestoreRehearsals}
-	c.backup = &datastore.BackupReconciler{
-		Client: discreet{mgr.GetClient()}, Reader: mgr.GetAPIReader(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Store: store,
-		Places: places, OperatorImage: in.OperatorImage, Sample: c.sampler.Sample,
-	}
 	c.backupRehearsal = &datastore.BackupRehearsalReconciler{
 		Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{},
-		Places: places, OperatorImage: in.OperatorImage, Sample: c.sampler.Sample,
+		Places: &rehearsal.Places{Max: in.Config.Fleet.MaxConcurrentRestoreRehearsals}, OperatorImage: in.OperatorImage, Sample: c.sampler.Sample,
 	}
 	c.health.DialContext, c.nodes.DialContext = in.Dial, in.Dial
 	for _, each := range []struct {

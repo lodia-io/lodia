@@ -4,26 +4,13 @@
 package datastore
 
 import (
-	"context"
 	"testing"
 
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/objectstore"
 )
-
-type oneSecret struct {
-	client.Reader
-	data map[string][]byte
-}
-
-func (r oneSecret) Get(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
-	obj.(*corev1.Secret).Data = r.data
-	return nil
-}
 
 func TestTheRecordedFieldsAndTheStoreClientReadS3sKeysAlike(t *testing.T) {
 	for _, c := range []struct {
@@ -43,7 +30,7 @@ func TestTheRecordedFieldsAndTheStoreClientReadS3sKeysAlike(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			recorded, err := storeSecretFields(t.Context(), oneSecret{data: c.data}, "ns", "S3", "cp-etcd-backup")
+			recorded, err := secretStoreFields("S3", c.data)
 			if err != nil {
 				t.Fatal(err)
 			}

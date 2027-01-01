@@ -232,7 +232,7 @@ func TestMain(m *testing.M) {
 		env.Fatal("backup rehearsal reconciler", err)
 	}
 	ctx := env.StartManager(mgr)
-	for _, obj := range []client.Object{&lodiav1alpha1.Backup{}, &druidv1alpha1.EtcdOpsTask{}, &druidv1alpha1.EtcdCopyBackupsTask{}, &batchv1.Job{}} {
+	for _, obj := range []client.Object{&lodiav1alpha1.Backup{}, &druidv1alpha1.EtcdCopyBackupsTask{}, &batchv1.Job{}} {
 		if _, err := mgr.GetCache().GetInformer(ctx, obj); err != nil {
 			env.Fatal("informer", err)
 		}
