@@ -54,24 +54,34 @@ func tenant(t *testing.T, members int32) etcd.Inputs {
 	return in
 }
 
-func apply(t *testing.T, cp *lodiav1alpha1.ControlPlane, obj client.Object) client.Object {
+func send(t *testing.T, cp *lodiav1alpha1.ControlPlane, obj client.Object) objectwrite.Result {
 	t.Helper()
 	pass := objectwrite.Writer{Client: k8s, Live: k8s, Manager: contract.BuilderFieldManager, Memory: &objectwrite.Memory{}}.Pass(cp, false)
-	result := pass.Apply(t.Context(), objectwrite.Object{Render: obj})[0]
+	return pass.Apply(t.Context(), objectwrite.Object{Render: obj})[0]
+}
+
+func apply(t *testing.T, cp *lodiav1alpha1.ControlPlane, obj client.Object) client.Object {
+	t.Helper()
+	result := send(t, cp, obj)
 	if err := result.Err(); err != nil || !result.Applied {
 		t.Fatalf("%s is not applied: %v", result.Name, err)
 	}
 	return result.Stored
 }
 
-func applySet(t *testing.T, cp *lodiav1alpha1.ControlPlane, set *appsv1.StatefulSet) *appsv1.StatefulSet {
+func live(t *testing.T, set *appsv1.StatefulSet) *appsv1.StatefulSet {
 	t.Helper()
-	apply(t, cp, set)
 	stored := &appsv1.StatefulSet{}
 	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(set), stored); err != nil {
 		t.Fatal(err)
 	}
 	return stored
+}
+
+func applySet(t *testing.T, cp *lodiav1alpha1.ControlPlane, set *appsv1.StatefulSet) *appsv1.StatefulSet {
+	t.Helper()
+	apply(t, cp, set)
+	return live(t, set)
 }
 
 func applied(t *testing.T, in etcd.Inputs) *appsv1.StatefulSet {
@@ -217,6 +227,45 @@ func TestAStatefulSetCreatedOverAClaimNeverGetsABirth(t *testing.T) {
 	in.Claims = nil
 	if after := applied(t, in); metav1.HasAnnotation(after.ObjectMeta, lodiav1alpha1.EtcdBirthAnnotation) {
 		t.Errorf("once its claim is gone the StatefulSet has the birth %s", after.Annotations[lodiav1alpha1.EtcdBirthAnnotation])
+	}
+}
+
+func TestAStatefulSetCreatedBetweenTheTwoReadsOfAPassKeepsItsBirth(t *testing.T) {
+	in := tenant(t, 1)
+	applied(t, in)
+	in.Claims = []corev1.PersistentVolumeClaim{{ObjectMeta: metav1.ObjectMeta{Name: contract.EtcdClaimName("dev", 0)}}}
+	late := rendered(t, in)
+	result := send(t, in.ControlPlane, late)
+	in.Stored = live(t, late)
+	if !metav1.HasAnnotation(in.Stored.ObjectMeta, lodiav1alpha1.EtcdBirthAnnotation) {
+		t.Fatalf("a pass that read before the create and listed the claims after it has taken the birth away: %v", result.Err())
+	}
+	if next := applied(t, in); next.Annotations[lodiav1alpha1.EtcdBirthAnnotation] != in.Stored.Annotations[lodiav1alpha1.EtcdBirthAnnotation] {
+		t.Errorf("the pass after it leaves the birth %q, want %q", next.Annotations[lodiav1alpha1.EtcdBirthAnnotation], in.Stored.Annotations[lodiav1alpha1.EtcdBirthAnnotation])
+	}
+}
+
+func TestARenderForNoneStoredConflictsWithAStatefulSetThatStands(t *testing.T) {
+	left := []corev1.PersistentVolumeClaim{{ObjectMeta: metav1.ObjectMeta{Name: contract.EtcdClaimName("dev", 0)}}}
+	for _, c := range []struct {
+		name       string
+		then, now  []corev1.PersistentVolumeClaim
+		generation int
+	}{
+		{"none stored, no claims, for a set made over a claim", left, nil, 5},
+		{"none stored, a claim, for a set with a birth", nil, left, 5},
+		{"the same render by a second operator", nil, nil, 4},
+	} {
+		in := tenant(t, 1)
+		in.Claims = c.then
+		before := applied(t, in)
+		in.Claims, in.Generation = c.now, c.generation
+		if err := send(t, in.ControlPlane, rendered(t, in)).Err(); !apierrors.IsConflict(err) {
+			t.Errorf("%s: the apply is answered with %v, want a conflict", c.name, err)
+		}
+		if diff := cmp.Diff(before, live(t, before)); diff != "" {
+			t.Errorf("%s: the apply changes the StatefulSet (-before +after):\n%s", c.name, diff)
+		}
 	}
 }
 

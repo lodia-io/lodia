@@ -59,8 +59,7 @@ type Inputs struct {
 	HelperImage, EtcdImage string
 	// Revision is the operator's.
 	Revision string
-	// Stored is nil only where a live read has found none.
-	// A StatefulSet that the cache lacks, taken for none, would be given a birth beside a living cluster.
+	// Stored is nil where none was found, and the apply then creates one and changes none that stands after all.
 	Stored *appsv1.StatefulSet
 	// Claims are those that are left under the names of this etcd's, whosever they are.
 	Claims []corev1.PersistentVolumeClaim
@@ -109,6 +108,11 @@ func StatefulSet(in Inputs) (*appsv1.StatefulSet, error) {
 		set.Spec.VolumeClaimTemplates = stored.DeepCopy().Spec.VolumeClaimTemplates
 		return set, nil
 	}
+	// The create of an earlier pass can land after this one has looked, and an apply over it would change its birth.
+	// No stored object has version 1, so beside one the apply conflicts, and where none stands the API server ignores the version
+	// (k8s.io/apiserver@v0.37.4 pkg/registry/generic/registry/store.go#L730-L810,
+	// https://github.com/etcd-io/etcd/blob/v3.7.5/server/storage/mvcc/kvstore.go#L104).
+	set.ResourceVersion = "1"
 	set.Spec.VolumeClaimTemplates = []corev1.PersistentVolumeClaim{claimTemplate(cp, in.Class.Spec.Storage)}
 	// On a claim that is left the members start, and no birth may put an empty cluster in the place of its data.
 	if len(in.Claims) == 0 {

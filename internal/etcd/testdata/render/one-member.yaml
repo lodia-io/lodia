@@ -20,6 +20,7 @@ metadata:
     kind: ControlPlane
     name: dev
     uid: 5e1f7c3a-0000-4000-8000-000000000001
+  resourceVersion: "1"
 spec:
   persistentVolumeClaimRetentionPolicy:
     whenDeleted: Retain
