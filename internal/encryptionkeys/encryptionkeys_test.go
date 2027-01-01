@@ -44,7 +44,10 @@ func TestKubeAPIServerLoadsWhatIsWrittenAndItIsReadBack(t *testing.T) {
 
 func TestAFileThatKubeAPIServerRefusesIsNotRead(t *testing.T) {
 	whole := written(t, secretboxKey("key-1"))
-	until := func(part string) string { return whole[:strings.Index(whole, part)] }
+	until := func(part string) string {
+		before, _, _ := strings.Cut(whole, part)
+		return before
+	}
 	for name, file := range map[string]string{
 		"nothing":                        "",
 		"a key without a secret":         until("secret:") + "secret: \n",
