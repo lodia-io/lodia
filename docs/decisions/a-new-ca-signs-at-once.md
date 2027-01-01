@@ -24,12 +24,10 @@ What each CA adds is when the last write may come:
 **The kubelet signer** takes one write more, since a kubelet shows its own certificate alone.
 A new one waits in the Secret until every API server trusts it, and then signs.
 The old one leaves 30 days later, when nothing that it signed is valid, or after the shorter grace that an object names.
+Until then whoever has an old certificate gets one of the new signer, so a leak takes a 0.
 
 With a grace of 0 it leaves first: `<cp>-client-ca` holds the new one alone from the start.
 That signs once every API server has restarted for it, so nobody gets a certificate of the new signer for one of the old.
-One in place of a lost signer waits for that restart, too, since the lost Secret may have told of a 0.
-
-Lodia renews the signer and the request CA by the same writes.
 
 **A new CA is younger than every one that is there.**
 So one that is older than what is trusted, and not among it, is an old copy, and counts as lost.
@@ -63,7 +61,6 @@ A lost CA certifies nobody, so the next one signs later:
   So a second operator decides the same, whatever its clock says.
 - **The bundle takes a certificate only once its key is stored.**
   Before that rule, each run with a refused write added one more, and at about 1,150 an API server refuses every handshake ([#46](https://github.com/lodia-io/lodia/pull/46)).
-- A rotation of the client CA or of the kubelet signer restarts the API server once, [when the old one leaves](trust-ends-with-a-restart.md).
 
 ## Code
 
