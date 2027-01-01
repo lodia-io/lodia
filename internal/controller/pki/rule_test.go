@@ -347,6 +347,8 @@ func TestTheKubeletSignerWithTime(t *testing.T) {
 		return signerFacts{lentFacts: lentFacts{lives: signerGrace, open: open, taken: taken}, within: within}
 	}
 	taken, behind, open := facts(false, true), facts(false, false), facts(true, true)
+	deserted := holds(waits, waits, month, ago, old)
+	deserted.uids = []types.UID{"deleted"}
 	for _, c := range []struct {
 		name  string
 		held  signer
@@ -366,6 +368,8 @@ func TestTheKubeletSignerWithTime(t *testing.T) {
 		{"a copy from before the last rotation", holds(old, old, month, ago), roots(fresh), nil, taken, waiting(next, nil, month, fresh)},
 		{"a rotation with an hour begins", holds(old, old, month, ago), roots(old), asks(hour), taken, waiting(next, old, hour, old)},
 		{"an object waits while a renewal is under way", waiting(waits, old, month, old), roots(old, waits), asks(hour), behind, waiting(waits, old, month, old)},
+		{"an object waits once the signer of a renewal signs", holds(waits, waits, month, ago, old), roots(old, waits), asks(hour), taken, waiting(next, waits, hour, old, waits)},
+		{"an object waits while the rotation of a deleted one is under way", deserted, roots(old, waits), asks(hour), taken, deserted},
 		{"within the grace", holds(waits, waits, hour, ago, old), roots(old, waits), nil, taken, holds(waits, waits, hour, ago, old)},
 		{"the grace is over", holds(waits, waits, hour, now.Add(-time.Hour), old), roots(old, waits), nil, taken, holds(waits, waits, hour, now.Add(-time.Hour))},
 		{"a rotation with 0 begins", holds(old, old, month, ago), roots(old), asks(0), taken, waiting(next, old, 0)},
@@ -446,11 +450,14 @@ func TestTheRequestCAWithTime(t *testing.T) {
 		{"it is due, and an object of the rotation before is open", rec(due, nil, 0, now, "asked"), roots(due), nil, open, rec(due, nil, 0, now, "asked"), 0},
 		{"it has ended, and an object of the rotation before is open", rec(past, nil, 0, now, "asked"), roots(past), nil, open, rec(next, roots(past), longest, never), 1},
 		{"it is due while a rotation is under way", rec(due, roots(current), longest, now), roots(due, current), nil, none, rec(due, roots(current), longest, now), 0},
+		{"an object waits while a renewal is under way", rec(current, roots(old), longest, now), roots(old, current), asked(hour), taken, rec(next, roots(old, current), hour, never, "next"), 1},
+		{"an object waits, and not every API server has the one of the renewal", rec(current, roots(old), longest, now), roots(old, current), asked(hour), none, rec(current, roots(old), longest, now), 0},
 		{"it is lost", record{}, roots(old, current), nil, none, rec(next, roots(old, current), longest, never), 0},
 		{"it is lost while an object waits", record{}, roots(current), asked(hour), none, rec(next, roots(current), hour, never, "next"), 0},
 		{"a grace of thirty days", rec(current, nil, 0, now), roots(current), asked(30 * 24 * hour), none, rec(next, roots(current), longest, never, "next"), 1},
 		{"an object waits, and one of the rotation before is open", rec(current, nil, 0, now, "asked"), roots(current), asked(hour), open, rec(current, nil, 0, now, "asked"), 0},
 		{"the bundle still has one that the last rotation ended", rec(current, nil, 0, now, "asked"), roots(old, current), asked(hour), none, rec(current, nil, 0, now, "asked"), 0},
+		{"the bundle still has one that the last renewal ended", rec(current, nil, longest, now), roots(old, current), asked(hour), taken, rec(current, nil, longest, now), 0},
 		{"a rotation under way", rec(current, roots(old), 2*hour, now.Add(-hour), "asked"), roots(old, current), asked(hour), none, rec(current, roots(old), 2*hour, now.Add(-hour), "asked"), 0},
 		{"a grace that is over", rec(current, roots(old), hour, now.Add(-hour), "asked"), roots(old, current), nil, open, rec(current, nil, hour, now.Add(-hour), "asked"), 0},
 		{"a grace that is over before every API server has the new one, to which no link leads", rec(current, roots(old), 0, now.Add(-hour), "asked"), roots(old, current), nil, lentFacts{lives: absentGrace, open: true}, rec(current, roots(old), 0, now.Add(-hour), "asked"), 0},

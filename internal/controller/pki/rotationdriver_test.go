@@ -87,16 +87,16 @@ func TestAnObjectWaitsForTheRotationUnderWayAndStartsByItself(t *testing.T) {
 	pass(t, r, clock, cp)
 	expectWaits := func(o *lodiav1alpha1.CredentialRotation, want string) {
 		t.Helper()
-		if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != want+then {
-			t.Errorf("%s says %q, want %q", o.Name, message, want+then)
+		if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != want {
+			t.Errorf("%s says %q, want %q", o.Name, message, want)
 		}
 	}
-	expectWaits(second, "CredentialRotation first is rotating the kubelet signer")
+	expectWaits(second, "CredentialRotation first is rotating the kubelet signer"+then)
 	handedOver(t, r, clock, cp)
 	since := sinceOn(t, secretOf(t, cp, "dev-kubelet-signer"))
 	clock.SetTime(since)
 	reconcileOnce(t, r, cp)
-	expectWaits(second, "CredentialRotation first is rotating the kubelet signer, with a grace until "+stampOf(since.Add(2*time.Hour)))
+	expectWaits(second, "CredentialRotation first is rotating the kubelet signer, with a grace until "+stampOf(since.Add(2*time.Hour))+then)
 
 	third := newRotation(t, cp, "third", 1800, ofSigner)
 	reconcileOnce(t, r, cp)
@@ -114,7 +114,7 @@ func TestAnObjectWaitsForTheRotationUnderWayAndStartsByItself(t *testing.T) {
 	if message := certificatesReady(t, cp).Message; !strings.Contains(message, undriven) {
 		t.Errorf("beside objects that wait alone CertificatesReady says %q, want %q in it", message, undriven)
 	}
-	expectWaits(third, "a rotation of the kubelet signer that no CredentialRotation drives is under way, with a grace until "+stampOf(since.Add(2*time.Hour)))
+	expectWaits(third, "a rotation of the kubelet signer that no CredentialRotation drives is under way, with a grace until "+stampOf(since.Add(2*time.Hour))+"; the rotation for this object starts by itself, at the latest after that")
 	clock.SetTime(since.Add(2 * time.Hour))
 	reconcileOnce(t, r, cp)
 	if s := readClientCAs(t, cp); len(s.record) != 0 || !s.signer.Equal(next) || s.next != nil {

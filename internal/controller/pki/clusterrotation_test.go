@@ -719,7 +719,7 @@ func TestTheKeyOfTheOldClusterCAPutBackInTheMiddleHealsIt(t *testing.T) {
 			if s := readClusterCAs(t, cp); !s.ca.Equal(first.ca) || !containsCert(s.bundle, between) {
 				t.Errorf("dev-cakey-cluster holds %s beside %v, want the CA of the copy beside the one that who joined meanwhile trusts", s.ca.Subject.CommonName, subjects(s.replaced))
 			}
-			want := "a rotation of the cluster CA that no CredentialRotation drives is under way; the rotation for this object starts by itself after that"
+			want := "a rotation of the cluster CA that no CredentialRotation drives is under way; the rotation for this object starts by itself, at the latest after that"
 			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != want {
 				t.Errorf("the object says %q, want %q", message, want)
 			}

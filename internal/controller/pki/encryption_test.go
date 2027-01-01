@@ -303,7 +303,7 @@ func TestAChangeOfTheProviderTakesADayUnlessAnObjectBesideItAsksForLess(t *testi
 	e.holds(t, "in the grace of a change that no object asks for", second, first, third)
 	o := newRotation(t, e.cp, "beside", 90000, ofEncryptionKey)
 	e.pass(t)
-	e.says(t, o, lodiav1alpha1.ReasonRotationInProgress, "a rotation of the encryption key that no CredentialRotation drives is under way, with a grace until "+stampOf(over)+"; the rotation for this object starts by itself after that", time.Time{})
+	e.says(t, o, lodiav1alpha1.ReasonRotationInProgress, "a rotation of the encryption key that no CredentialRotation drives is under way, with a grace until "+stampOf(over)+"; the rotation for this object starts by itself, at the latest after that", time.Time{})
 	lowerGrace(t, o, 0)
 	e.pass(t)
 	e.holds(t, "beside an object without a grace", third, second, first)

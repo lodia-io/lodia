@@ -13,7 +13,8 @@ Decided 2026-12-28.
 - **Every object gets a CA that is younger than itself.**
   It never takes over a rotation under way, so `Completed` means that nothing older than the object is trusted but what its message names.
 - **One rotation at a time for a CA.**
-  Another object waits as `RotationInProgress`, and starts by itself once each object that the Secret names is `Completed`, refused or deleted.
+  Another object waits as `RotationInProgress`, and starts by itself once each object that the Secret names is `Completed` or refused, or what a deleted one began is over.
+  Lodia's own renewal names none, so an object begins beside it once the new CA signs.
   One rotation then serves all that wait, with the shortest grace among them.
 - The shorter grace of a waiting object counts for the rotation under way, too.
   One of the kubelet signer takes only a 0 from it, since only its own object knows which nodes are left.
@@ -27,7 +28,6 @@ Decided 2026-12-28.
 ## Why
 
 - A GitOps prune or a lost object must not leave a retired CA trusted.
-- After a second leak during a rotation nothing has to be deleted: another object says how long the old CAs may live.
 - A grace left out is 25 hours, an hour more than the longest `KubeconfigRequest`.
   For the cluster CA and the kubelet signer it is 30 days, since it can only be lowered later.
 - Neither age nor status tells that an object was made for a loss.
@@ -51,8 +51,7 @@ Decided 2026-12-28.
   So an operator that another took over from puts no old key over a new one.
 - The patch removes each key that PKI does not write, so no old time or record stays.
   A generation of etcd's certificates keeps them, since it is immutable.
-- Lodia renews the request CA and the kubelet signer by itself once the rotation before it is over, and replaces one that is lost or has ended at once.
-  If an object waits, that rotation is for the object.
+- Lodia renews the request CA and the kubelet signer once the rotation before it is over, and replaces one that is lost or has ended at once.
 
 ## Code
 

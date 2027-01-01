@@ -27,7 +27,9 @@ func (rec record) lentStep(told set, w *wish, f lentFacts, now time.Time, issue 
 	if w == nil && (gone || !now.Before(certs.RenewalTime(rec.own.Cert))) {
 		w = &wish{}
 	}
-	if w != nil && (gone || !f.open) && rec.starts(told) {
+	// An object does not wait for the end of a renewal, which names nobody.
+	beside := len(rec.uids) == 0 && told.same(rec.trusted()) && rec.signs(told, f.taken, now)
+	if w != nil && (gone || !f.open) && (rec.starts(told) || beside) {
 		begun, err := rec.begin(*w, told, issue)
 		begun.grace = shorter(begun.grace, new(f.lives))
 		return begun, err
