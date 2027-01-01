@@ -411,7 +411,7 @@ func leftWithTheAPIServer(ctx context.Context, t *testing.T, node, containerID s
 	}
 	t.Logf("the API server's sockets hold %d MiB, and it took %d MiB at most, under a limit of %d MiB; the machine's sockets, their memory in pages: %s", left.sockets>>20, left.peak>>20, left.limit>>20, machine)
 	if left.sockets > floodBesideAPI {
-		t.Errorf("the flood left %d MiB in the API server's sockets, want at most %d: does serve announce the segment of a network on its dial?", left.sockets>>20, floodBesideAPI>>20)
+		t.Errorf("the flood left %d MiB in the API server's sockets, want at most %d: does its pod set net.ipv4.tcp_wmem?", left.sockets>>20, floodBesideAPI>>20)
 	}
 }
 

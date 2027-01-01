@@ -648,6 +648,12 @@ func (r rendering) apiServer() *appsv1.Deployment {
 	}, "wait-etcd"))
 	// By an annotation, since a held tenant gets no other change of its pods (repairs).
 	d.Spec.Template.Annotations[etcdCATimeAnnotation] = annotated(metav1.NewTime(r.etcdCATime))
+	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
+		// The last number bounds what each socket of kube-apiserver keeps of what a client does not read
+		// (https://github.com/torvalds/linux/blob/v6.17/net/ipv4/tcp_input.c#L440-L470).
+		// Without a Gateway it would slow a distant client, which dials the pod itself.
+		d.Spec.Template.Spec.SecurityContext.Sysctls = []corev1.Sysctl{{Name: "net.ipv4.tcp_wmem", Value: "4096 16384 524288"}}
+	}
 	api := &d.Spec.Template.Spec.Containers[0]
 	api.Env = append(api.Env, corev1.EnvVar{Name: contract.EtcdCATimeEnv, ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['" + etcdCATimeAnnotation + "']"}}})
 	return d

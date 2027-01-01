@@ -10,16 +10,12 @@ import (
 	"errors"
 	"net"
 	"net/netip"
-	"syscall"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 )
 
-const (
-	dumpAttempts   = 5
-	networkSegment = 1460
-)
+const dumpAttempts = 5
 
 type netlinkKernel struct{}
 
@@ -138,17 +134,6 @@ func linkNames(listLinks func() ([]netlink.Link, error)) (map[int]string, error)
 		names[l.Attrs().Index] = l.Attrs().Name
 	}
 	return names, nil
-}
-
-// announceSegment tells the API server's kernel the segment of a network, by which that kernel sizes its socket to serve.
-// By the 64 KiB of a loopback it gives the socket 2.5 MiB from the first byte on, and a client that reads nothing fills them
-// (https://github.com/torvalds/linux/blob/v6.17/net/ipv4/tcp_input.c#L440-L470).
-func announceSegment(_, _ string, c syscall.RawConn) error {
-	var optErr error
-	err := c.Control(func(fd uintptr) {
-		optErr = unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_MAXSEG, networkSegment)
-	})
-	return errors.Join(err, optErr)
 }
 
 // drained says that the kernel holds nothing of c that the peer has not taken.

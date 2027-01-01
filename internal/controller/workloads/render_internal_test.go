@@ -171,14 +171,17 @@ func TestEveryContainerOfEveryPodRunsRestrictedOnAReadOnlyRoot(t *testing.T) {
 	for _, d := range r.deployments() {
 		pods[d.Name] = d.Spec.Template.Spec
 	}
-	wantPod := &corev1.PodSecurityContext{
-		RunAsUser: new(int64(65532)), RunAsGroup: new(int64(65532)), RunAsNonRoot: new(true),
-		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
-	}
 	containers := 0
 	for name, pod := range pods {
+		wantPod := &corev1.PodSecurityContext{
+			RunAsUser: new(int64(65532)), RunAsGroup: new(int64(65532)), RunAsNonRoot: new(true),
+			SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+		}
+		if name == "dev-"+apiServer {
+			wantPod.Sysctls = []corev1.Sysctl{{Name: "net.ipv4.tcp_wmem", Value: "4096 16384 524288"}}
+		}
 		if !equality.Semantic.DeepEqual(pod.SecurityContext, wantPod) {
-			t.Errorf("%s runs in the pod context %+v", name, pod.SecurityContext)
+			t.Errorf("%s runs in the pod context %+v, want %+v", name, pod.SecurityContext, wantPod)
 		}
 		for _, c := range slices.Concat(pod.InitContainers, pod.Containers) {
 			containers++

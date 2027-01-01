@@ -1089,6 +1089,9 @@ spec:
         runAsUser: 65532
         seccompProfile:
           type: RuntimeDefault
+        sysctls:
+        - name: net.ipv4.tcp_wmem
+          value: 4096 16384 524288
       terminationGracePeriodSeconds: 90
       tolerations:
       - effect: NoExecute

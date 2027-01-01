@@ -10,6 +10,7 @@ Decided 2027-01-01.
 - **Through a Gateway the proxy opens a tunnel:** a TLS session to the hostname `tunnel`, which carries the pod's own as it is.
   It checks the certificate against the tenant's `kube-root-ca.crt`.
   Beside each API server `lodia-exec serve` ends it, and asks for no client certificate.
+  What a session takes [has a bound](a-session-of-the-tunnel-is-bounded.md).
 - **[What stops a flood](../install/endpoints.md#gateway) stands before the Gateway:** at `api`, `tunnel` and `konnectivity` alike an outsider can take the [1,024 connections](https://github.com/envoyproxy/envoy/blob/v1.40.2/api/envoy/config/cluster/v3/circuit_breaker.proto#L77-L79) that one Envoy allows a route by default.
 
 ## Why
@@ -22,10 +23,6 @@ Decided 2027-01-01.
   One that stops [takes it away](https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/controlplane/reconcilers/lease.go#L227-L234), so every rollout would refuse pods for a while.
 - kube-proxy [skips a slice of host names](https://github.com/kubernetes/kubernetes/blob/v1.37.2/staging/src/k8s.io/api/discovery/v1/types.go#L40-L50) and never tries a second address, so only an address in the spec goes in, and no name that a load balancer reports.
 - **The tunnel gives nobody a right:** it leads to its API server's port alone, which `api` shows to everybody.
-- **`serve` gives a session's sockets buffers of a fixed size:** the kernel's [grow to megabytes](https://github.com/torvalds/linux/blob/v6.17/Documentation/networking/ip-sysctl.rst#L1160-L1166), so 130 clients that read nothing took 512Mi.
-  One connection 1 ms away gets 100 MiB a second, not 350.
-- **What a client does not read stays with the API server:** some 0.9 MiB a session, as at `api`, or 0.5 if it read nothing, twice as much as there.
-  `serve` announces a network's segment, by which the kernel [sizes that socket](https://github.com/torvalds/linux/blob/v6.17/net/ipv4/tcp_input.c#L440-L470): by the loopback's it would be 2.7.
 
 ## Rejected
 
