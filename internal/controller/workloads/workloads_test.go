@@ -512,28 +512,34 @@ const secretTimes = "lodia.io/secret-times"
 
 func expectSecretTimes(t *testing.T, cp *lodiav1alpha1.ControlPlane) map[lodiav1alpha1.Secret]string {
 	t.Helper()
-	stamps, want := map[lodiav1alpha1.Secret]string{}, []string{}
+	stamps, want := map[lodiav1alpha1.Secret]string{}, map[string][]string{}
 	for _, b := range []struct {
-		flag   string
-		secret lodiav1alpha1.Secret
-	}{{"client-ca-file", lodiav1alpha1.ClientCASecret}, {"etcd-cafile", lodiav1alpha1.EtcdCASecret}, {"keys-dir", lodiav1alpha1.ServiceAccountKeysSecret}, {"requestheader-client-ca-file", lodiav1alpha1.FrontProxyCASecret}} {
+		component, flag string
+		secret          lodiav1alpha1.Secret
+	}{
+		{"kube-apiserver", "client-ca-file", lodiav1alpha1.ClientCASecret}, {"kube-apiserver", "etcd-cafile", lodiav1alpha1.EtcdCASecret},
+		{"kube-apiserver", "keys-dir", lodiav1alpha1.ServiceAccountKeysSecret}, {"kube-apiserver", "requestheader-client-ca-file", lodiav1alpha1.FrontProxyCASecret},
+		{"kube-controller-manager", "root-ca-file", lodiav1alpha1.CABundleSecret},
+	} {
 		s := secretOf(t, cp, b.secret)
 		stamps[b.secret] = s.Annotations[lodiav1alpha1.RestartTimeAnnotation]
 		if beside := string(s.Data["restart-time"]); beside != stamps[b.secret] {
 			t.Errorf("%s holds the time %q, and its annotation %q", s.Name, beside, stamps[b.secret])
 		}
-		want = append(want, b.flag+"="+stamps[b.secret])
+		want[b.component] = append(want[b.component], b.flag+"="+stamps[b.secret])
 	}
-	if asked := deployment(t, cp, "kube-apiserver").Spec.Template.Annotations[secretTimes]; asked != strings.Join(want, ",") {
-		t.Errorf("an API server waits for %q, and the Secrets are of %q", asked, want)
+	for component, want := range want {
+		if asked := deployment(t, cp, component).Spec.Template.Annotations[secretTimes]; asked != strings.Join(want, ",") {
+			t.Errorf("a %s waits for %q, and the Secrets are of %q", component, asked, want)
+		}
 	}
 	return stamps
 }
 
-func TestAnAPIServerWaitsForItsBundlesAndKeysAsOfTheirOwnTimesAlsoWhereOneGoesBack(t *testing.T) {
+func TestAPodWaitsForItsBundlesAndKeysAsOfTheirOwnTimesAlsoWhereOneGoesBack(t *testing.T) {
 	cp := running(t)
 	pause(t, cp)
-	for _, secret := range []lodiav1alpha1.Secret{lodiav1alpha1.ClientCASecret, lodiav1alpha1.EtcdCASecret, lodiav1alpha1.FrontProxyCASecret, lodiav1alpha1.ServiceAccountKeysSecret} {
+	for _, secret := range []lodiav1alpha1.Secret{lodiav1alpha1.ClientCASecret, lodiav1alpha1.EtcdCASecret, lodiav1alpha1.FrontProxyCASecret, lodiav1alpha1.ServiceAccountKeysSecret, lodiav1alpha1.CABundleSecret} {
 		first := secretOf(t, cp, secret)
 		issued := expectSecretTimes(t, cp)[secret]
 		put := func(at string) {
@@ -546,7 +552,7 @@ func TestAnAPIServerWaitsForItsBundlesAndKeysAsOfTheirOwnTimesAlsoWhereOneGoesBa
 			}
 			reconcileThrough(t, cp, unpaused())
 			if asked := expectSecretTimes(t, cp)[secret]; asked != at {
-				t.Errorf("an API server waits for %s of %s, want %s", secret, asked, at)
+				t.Errorf("a pod waits for %s of %s, want %s", secret, asked, at)
 			}
 		}
 		put(contract.RestartTime(first.Annotations).Add(time.Hour).UTC().Format(time.RFC3339))

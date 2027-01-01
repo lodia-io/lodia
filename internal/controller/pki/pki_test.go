@@ -752,7 +752,7 @@ func secretTable(cp string) []secretRow {
 		{cp + "-cakey-front-proxy", corev1.SecretTypeTLS, tls, false},
 		{cp + "-cakey-etcd", corev1.SecretTypeTLS, tls, false},
 		{cp + "-cakey-kubeconfig-requests", corev1.SecretTypeTLS, tls, false},
-		{cp + "-ca-bundle", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey}, false},
+		{cp + "-ca-bundle", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey, volumewatch.TimeFile}, false},
 		{cp + "-client-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey, volumewatch.TimeFile}, false},
 		{cp + "-kubelet-signer", corev1.SecretTypeTLS, slices.Concat([]string{"rotation-grace-seconds", "rotation-since"}, tls), false},
 		{cp + "-apiserver-serving", corev1.SecretTypeTLS, tls, false},

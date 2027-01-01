@@ -23,14 +23,14 @@ That restarts every replica at once, also outside the window and while a release
 
 `status.components.<component>.restartTime` has the time once no older pod is left.
 
-For the bundles of the client CA and the front proxy one more step follows then: Tenant writes them into the tenant's ConfigMap `kube-system/extension-apiserver-authentication`, as `client-ca-file` and `requestheader-client-ca-file`.
+For the bundles of the client CA and the front proxy one more step follows: Tenant writes them into the tenant's ConfigMap `kube-system/extension-apiserver-authentication`, as `client-ca-file` and `requestheader-client-ca-file`.
 Tenant waits while an edit of `spec` is not taken up, and the rotation with it.
 Tenant then reports the later of their times in `status.addons.trustTime`, and a rotation is `Completed` once that is not before its Secret's.
 
 ## Why
 
 - A component reads three of the eight only when it starts.
-  An API server waits for [its bundles of CAs](an-api-server-waits-for-etcd.md) and [its keys](tokens-signed-by-a-sidecar.md).
+  An API server waits for [its bundles of CAs](an-api-server-waits-for-etcd.md) and [its keys](tokens-signed-by-a-sidecar.md), and a controller manager for [its bundle](the-cluster-ca-waits-for-no-node.md#why).
 - The API server loads a changed client CA bundle by itself, and refuses the next request.
   But it checks a certificate only when a request begins ([x509.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/authentication/request/x509/x509.go#L147-L203)), and a `watch` or an `exec` runs on until the replica that serves it stops.
 - The tenant's extension API servers learn from that ConfigMap whom to trust.
@@ -47,11 +47,11 @@ Tenant then reports the later of their times in `status.addons.trustTime`, and a
 ## Consequences
 
 - A pod template never takes an earlier restart time.
-  But an older copy of a bundle or of the keys, put back, restarts the API server once, which waits for that copy.
+  But an older copy of a bundle or of the keys, put back, restarts its component once, which waits for that copy.
 - **Each CA counts, expired or not, but for a kubelet signer or a request CA that Lodia itself replaced.**
   Those leave when nothing that they signed is valid, so their routine renewal restarts nothing.
   The end of a requested rotation always counts, and so does a lost bundle, since nobody can tell what it held.
-- Tenant compares those files with the bundles on every pass, so what somebody else adds goes with the next one.
+- Tenant compares those files with the bundles on every pass, so what somebody else adds goes.
 - An etcd member back from a snapshot has lost Tenant's writes, so Tenant passes at once when the API server has restarted for the restore.
 - A policy of the tenant's can refuse the write.
   `AccessReady` then stays true with the reason `Refused`, and the rotation waits until a later pass succeeds.

@@ -127,6 +127,7 @@ func TestTheRenderIsPinned(t *testing.T) {
 				lodiav1alpha1.EtcdCASecret:             time.Date(2026, 11, 26, 9, 0, 0, 0, time.UTC),
 				lodiav1alpha1.FrontProxyCASecret:       time.Date(2026, 11, 26, 8, 0, 0, 0, time.UTC),
 				lodiav1alpha1.ServiceAccountKeysSecret: time.Date(2026, 11, 26, 7, 0, 0, 0, time.UTC),
+				lodiav1alpha1.CABundleSecret:           time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC),
 			},
 			defaults: chartDefaults(t),
 			issuers:  []string{defaultURL},
@@ -196,7 +197,7 @@ func TestEveryContainerOfEveryPodRunsRestrictedOnAReadOnlyRoot(t *testing.T) {
 			}
 		}
 	}
-	if want := 7 + 1 + 2 + 5; containers != want {
+	if want := 7 + 2 + 2 + 5; containers != want {
 		t.Errorf("the pods hold %d containers, want %d", containers, want)
 	}
 }
@@ -224,7 +225,7 @@ func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing
 				t.Errorf("%s's %s has no memory limit", d.Name, c.Name)
 			}
 			want := []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: strconv.FormatInt(limit.Value()/10*9, 10)}}
-			if c.Name == apiServer || c.Name == "lodia-signer" {
+			if c.Name == apiServer || c.Name == "lodia-signer" || c.Name == "wait-secrets" {
 				want = append(want, corev1.EnvVar{Name: "SECRET_TIMES", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['lodia.io/secret-times']"}}})
 				for asked := range strings.SplitSeq(d.Spec.Template.Annotations["lodia.io/secret-times"], ",") {
 					flag, _, _ := strings.Cut(asked, "=")
@@ -238,10 +239,10 @@ func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing
 			}
 		}
 	}
-	if want := []string{"audit", "install", "konnectivity-gate", "konnectivity-server", "kube-apiserver", "kube-controller-manager", "kube-scheduler", "lodia-signer", "tunnel"}; !slices.Equal(slices.Sorted(maps.Keys(seen)), want) {
+	if want := []string{"audit", "install", "konnectivity-gate", "konnectivity-server", "kube-apiserver", "kube-controller-manager", "kube-scheduler", "lodia-signer", "tunnel", "wait-secrets"}; !slices.Equal(slices.Sorted(maps.Keys(seen)), want) {
 		t.Errorf("the Deployments hold %v, want %v", slices.Sorted(maps.Keys(seen)), want)
 	}
-	if want := map[string]string{"client-ca-file": apiServer, "etcd-cafile": apiServer, "keys-dir": "lodia-signer", "requestheader-client-ca-file": apiServer}; !maps.Equal(asking, want) {
+	if want := map[string]string{"client-ca-file": apiServer, "etcd-cafile": apiServer, "keys-dir": "lodia-signer", "requestheader-client-ca-file": apiServer, "root-ca-file": "wait-secrets"}; !maps.Equal(asking, want) {
 		t.Errorf("a pod asks for its Secrets by the flags %v, want %v", asking, want)
 	}
 }

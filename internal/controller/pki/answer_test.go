@@ -111,7 +111,7 @@ func TestATenantRestsAfterThreeRunsAndSendsNothingThen(t *testing.T) {
 			server := k8s.(client.WithWatch)
 			k.r.Client, k.r.Reader = requests.Writes(server), requests.Server(server)
 			templates := k.clock.Now().Add(time.Hour)
-			answered := answer(t, k.r, freshControlPlane(t, cp), pki.Seen{Secrets: labelledSecrets(t, cp), TemplateTime: templates, RolledOut: templates}, &k.memory)
+			answered := answer(t, k.r, freshControlPlane(t, cp), pki.Seen{Secrets: labelledSecrets(t, cp), TemplateTime: templates}, &k.memory)
 			if answered.Answer == nil || answered.Answer.Certificates.Status != metav1.ConditionTrue {
 				t.Fatalf("a tenant at rest has the answer %+v, want CertificatesReady True", answered.Answer)
 			}

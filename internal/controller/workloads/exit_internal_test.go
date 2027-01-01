@@ -427,7 +427,7 @@ func TestOnlyAContainerWhoseLogCarriesNoTenantsTextLeavesItAsItsTerminationMessa
 			}
 		}
 	}
-	if containers != 9 {
-		t.Errorf("the Deployments hold %d containers, want 9", containers)
+	if containers != 10 {
+		t.Errorf("the Deployments hold %d containers, want 10", containers)
 	}
 }
