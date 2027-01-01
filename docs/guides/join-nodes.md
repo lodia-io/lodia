@@ -24,6 +24,7 @@ kubectl --kubeconfig prod-eu.kubeconfig delete node <name>
 ```
 
 After a refused join run `kubeadm reset` once more, since it leaves files behind.
+A command from before a [rotation of the cluster CA](rotate-cluster-ca.md#after-the-rotation) is refused, since it pins the old one: print another.
 
 The node is `Ready` once the cluster has a network plugin.
 Lodia does not choose one for you: install [the one you like](https://kubernetes.io/docs/concepts/cluster-administration/addons/#networking-and-network-policy), as in any cluster.

@@ -32,6 +32,7 @@ Then [copy the CA keys](../operate/ca-keys.md) again.
 ## Who notices
 
 With three members, nobody: they restart one after another.
+Only a Prometheus that [scrapes them](../operate/monitor.md#etcds-own-metrics) with a copy of `<cluster>-apiserver-etcd-client` is refused, until it has the new one.
 
 A single etcd restarts twice, or three times if its old key was lost, and takes the API with it, each time for about 20 seconds.
 Lodia waits with each restart until the backups of that etcd work.
