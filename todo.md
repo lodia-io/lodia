@@ -86,8 +86,6 @@ The rule is [todo-holds-what-waits](docs/decisions/todo-holds-what-waits.md); no
   Until then each renewal of that certificate rolls the API server of 1.35, of 1.36 and of a tenant with an older pin ([component-per-deployment](docs/decisions/component-per-deployment.md)).
 - When every minor Lodia supports for the management cluster has `StrictIPCIDRValidation` locked on, drop `strictForm` and its `@todo` in `internal/operator/config.go`, with the rows of `TestANetworkSectionThatWouldCutOrOpenThePodsRefusesToStart` that name its message: the start's dry run then refuses bits beyond a prefix and an IPv4-mapped address in an `ipBlock` of `network.apiServerEgress` and `network.storeEgress` itself ([ip.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apimachinery/pkg/util/validation/ip.go#L144-L156)).
   Until then a value a 1.35 management cluster admits would stop the operator at its first start on 1.36 or later.
-- When Lodia runs neither 1.35 nor 1.36, where `StorageVersionMigrator` is off ([kube_features.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/features/kube_features.go#L2198-L2202)), see whether a `StorageVersionMigration` in the tenant can write its Secrets again in place of Lodia's patches (`internal/controller/datastore/encryption.go`, [no-encryption-key-ever-leaves](docs/decisions/no-encryption-key-ever-leaves.md)).
-  At v1.38.0 it looks at no quota of etcd and ends at the first Secret that a webhook refuses ([storageversionmigrator.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/storageversionmigrator/storageversionmigrator.go#L341-L352)), and Lodia does both better.
 
 ## The Gateway
 
@@ -109,10 +107,6 @@ The rule is [todo-holds-what-waits](docs/decisions/todo-holds-what-waits.md); no
 - When a tenant needs, in an `extraArgs` value or another string of the spec that Lodia passes on as it is, a rune that the YAML reader of a server-side apply refuses or changes, U+007F to U+009F, U+FFFE or U+FFFF ([readerc.go](https://github.com/yaml/go-yaml/blob/v2.4.4/readerc.go#L342-L358)), the schema refuses those runes there, or the render escapes them where the component reads an escape, as the builder does in the authentication file.
   Until then such a value makes the apply of the Deployment that carries it refused, which `APIServerReady` reports as `Refused`, U+0085 reaches the component as a space, and the Cluster API provider's apply of a `ControlPlane` whose spec holds one is refused in the same way.
 - When a platform needs a name added in front of a living tenant's address, let `apiServer.certSANs` change in its transition rule on `ControlPlaneSpec` (`api/v1alpha1/controlplane_types.go`), as `endpoint.loadBalancer.annotations` and `loadBalancerSourceRanges` do: Lodia issues the serving certificate again when its names change (`certs.Matches`, `internal/certs/certs.go`).
-
-- When 1.37 is out of support (2027-10-28) and the etcd that Lodia runs is built with Go 1.27 and tested with ML-DSA ([etcd#23071](https://github.com/etcd-io/etcd/issues/23071)), let a rotation move a CA from P-256 to ML-DSA ([a-ca-for-each-purpose](docs/decisions/a-ca-for-each-purpose.md)).
-  `certs.Parse` (`internal/certs/certs.go`) then takes both kinds of key, since during such a rotation there is one of each.
-  Until then it refuses every key but P-256: Kubernetes 1.37.4 is built with Go 1.26.11 and etcd v3.5.27 with Go 1.24.13, which know no ML-DSA.
 
 ## Scale
 
