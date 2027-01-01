@@ -430,6 +430,69 @@ func TestASignerSignsNoEarlierThanThePropagationAfterItsBundleWrite(t *testing.T
 	})
 }
 
+func TestTheNextKubeletSignerWaitsForARestartOnlyWhereAnOldOneMayBeTrustedBehindTheBundle(t *testing.T) {
+	due := func(t *testing.T, cp *lodiav1alpha1.ControlPlane, clock *clocktesting.FakePassiveClock) {
+		t.Helper()
+		clock.SetTime(certs.RenewalTime(readClientCAs(t, cp).signer).Add(time.Minute))
+	}
+	lost := func(t *testing.T, cp *lodiav1alpha1.ControlPlane, _ *clocktesting.FakePassiveClock) {
+		t.Helper()
+		deleteSecrets(t, cp, "dev-kubelet-signer")
+	}
+	for _, c := range []struct {
+		name      string
+		restarted bool
+		begins    func(*testing.T, *lodiav1alpha1.ControlPlane, *clocktesting.FakePassiveClock)
+		waits     bool
+		says      string
+	}{
+		{"with-zero-and-no-rollout-ever-whole", false, func(t *testing.T, cp *lodiav1alpha1.ControlPlane, _ *clocktesting.FakePassiveClock) {
+			t.Helper()
+			newRotation(t, cp, "leak", 0, ofSigner)
+		}, true, ""},
+		{"due-beside-a-restart-for-another-ca", true, due, false, ""},
+		{"lost-beside-a-restart-that-may-be-for-a-zero", true, lost, true, "dev-kubelet-signer holds no usable signer; its successor signs once every API server has restarted and trusts it"},
+		{"lost-and-no-rollout-ever-whole", false, lost, false, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			cp, r, clock := rotatingTenant(t, "signer-restart-"+c.name)
+			first := readClientCAs(t, cp).signer
+			if c.restarted {
+				apiServersRestarted(t, cp)
+				updateSecret(t, cp, "dev-client-ca", func(s *corev1.Secret) {
+					s.Annotations[lodiav1alpha1.RestartTimeAnnotation] = stampOf(clock.Now().Add(time.Minute))
+				})
+			}
+			templates, err := time.Parse(time.RFC3339, reductionOf(t, cp))
+			if err != nil {
+				t.Fatal(err)
+			}
+			signs := func() bool {
+				t.Helper()
+				attemptSeeing(t, r, cp, pki.Seen{Secrets: labelledSecrets(t, cp), TemplateTime: templates})
+				s := readClientCAs(t, cp).signer
+				return s != nil && !s.Equal(first)
+			}
+			c.begins(t, cp, clock)
+			for range 2 {
+				signs()
+			}
+			clock.SetTime(later(clock.Now(), time.Now()).Add(propagation + 2*time.Second))
+			if signs() == c.waits {
+				t.Errorf("without the restart that the bundle asks for the next signer signs: %t", c.waits)
+			}
+			if said := certificatesReady(t, cp).Message; c.says != "" && said != c.says {
+				t.Errorf("CertificatesReady says %q, want %q", said, c.says)
+			}
+			apiServersRestarted(t, cp)
+			if !signs() {
+				t.Error("once every API server has restarted the next signer does not sign")
+			}
+		})
+	}
+}
+
 func TestASignerThatWaitsOutlivesAPassWithoutTheClientCA(t *testing.T) {
 	r := newReconciler(time.Hour)
 	r.SignerPropagation = time.Hour

@@ -151,8 +151,8 @@ func (w *signerWalker) now(s signerWalk) time.Time {
 	return w.base.Add([...]time.Duration{-time.Minute, 30 * time.Minute, 31 * 24 * time.Hour}[s.Phase])
 }
 
-func (s signerWalk) taken() bool {
-	return s.API[0] == s.Bundle && (s.Away || s.API[1] == s.Bundle) && s.Restarts == [2]bool{}
+func (s signerWalk) taken(restarted bool) bool {
+	return s.API[0] == s.Bundle && (s.Away || s.API[1] == s.Bundle) && (!restarted || s.Restarts == [2]bool{})
 }
 
 func (s signerWalk) outdated() bool { return s.Bundle>>(s.Secret.Own+1) != 0 }
@@ -211,7 +211,7 @@ func (w *signerWalker) write(s signerWalk) []signerStep {
 		return nil
 	}
 	held.lower(lowest)
-	facts := signerFacts{lentFacts: lentFacts{lives: signerGrace, open: s.open(), taken: s.taken() && !s.ClockBehind}, first: s.First, within: 5 * time.Minute}
+	facts := signerFacts{lentFacts: lentFacts{lives: signerGrace, open: s.open(), taken: s.taken(held.restartsFirst()) && !s.ClockBehind}, first: s.First, within: 5 * time.Minute}
 	next, err := held.step(told, asked, facts, w.now(s), func(there set) (*certs.Certificate, error) {
 		if c := w.signers[s.Made+1]; there.has(c.Cert) || there.youngerThan(c.Cert) {
 			return nil, fmt.Errorf("signer %d is no younger than those there", s.Made+1)
@@ -341,7 +341,7 @@ func (w *signerWalker) events(s signerWalk, kinds string) []signerStep {
 		if strings.Contains(kinds, kind) {
 			t := s
 			t.Left--
-			if change(&t); !t.Driver.There && t.Secret.For != t.Drives {
+			if change(&t); !t.Driver.There && t.Secret.For != t.Drives && (t.Bundle == 0 || t.Bundle&t.Barred != 0) {
 				t.Barred &= t.Past
 			}
 			out = append(out, signerStep{"* " + what, t})

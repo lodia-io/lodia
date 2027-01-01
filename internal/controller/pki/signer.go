@@ -121,11 +121,23 @@ func (t *tenant) bare() bool {
 	return !t.seen.NoEtcdYet && !t.bundleStored() && readSigner(t.existing[t.secret(lodiav1alpha1.KubeletSignerSecret)]).own == nil
 }
 
-// signerTaken is when every API server trusts the signers of the bundle and no other.
-// It is zero while one may run that has yet to restart for a CA that the bundle has lost, as on a node that is cut off.
-// Without a time of a restart there is no API server yet, and the first one waits for a signer.
-func (r *Part) signerTaken(t *tenant) time.Time {
-	if t.apiServer().RestartTime != nil && !t.restartedFor(t.existing[t.secret(lodiav1alpha1.ClientCASecret)]) {
+// restartsFirst says that the API servers have to restart before the newest one signs, since a 0 may have taken one out of the bundle.
+// Where nobody signs, the Secret that was lost may have told of a 0.
+// Any other waits for no restart, which the bundle may owe to another CA for months.
+func (s signer) restartsFirst() bool {
+	return len(s.replaced) == 0 || s.pair == nil
+}
+
+// restartAwaited says that an API server may still trust a signer that has left the bundle, as on a node that is cut off.
+// A rollout that was never whole reports no time, and counts where a 0 is sure.
+func (t *tenant) restartAwaited(s signer) bool {
+	runs := t.apiServer().RestartTime != nil || len(s.replaced) == 0 && !t.seen.TemplateTime.IsZero()
+	return runs && s.restartsFirst() && !t.restartedFor(t.existing[t.secret(lodiav1alpha1.ClientCASecret)])
+}
+
+// signerTaken is when every API server trusts s and no signer that has left the bundle, and zero while that hangs on a restart.
+func (r *Part) signerTaken(t *tenant, s signer) time.Time {
+	if t.restartAwaited(s) {
 		return time.Time{}
 	}
 	return r.taken(t)
@@ -139,9 +151,9 @@ func (r *Part) kubeletSigner(ctx context.Context, t *tenant) error {
 		t.lost[lodiav1alpha1.RotationCredentialKubeletSigner] = "Secrets " + t.secret(lodiav1alpha1.KubeletSignerSecret) + " and " + t.secret(lodiav1alpha1.ClientCASecret) + " are lost or cannot be read: put the newest copy of the first back, or without one the second, or have a CredentialRotation of KubeletSigner with ifLost Replace and gracePeriodSeconds 0, which cuts every node off at once, see " + lostKeys
 		return nil
 	}
-	told, taken := t.told().signers, r.signerTaken(t)
-	held := t.signerRecord()
+	told, held := t.told().signers, t.signerRecord()
 	held.lower(q.lowest)
+	taken := r.signerTaken(t, held)
 	facts := signerFacts{
 		lentFacts: lentFacts{lives: signerGrace, open: q.open != "", taken: come(taken, t.now)},
 		first:     t.seen.NoEtcdYet, within: r.SignerPropagation,
@@ -178,7 +190,7 @@ func (r *Part) signerWaits(t *tenant) (reason, message string) {
 		cut = ": " + cutOff + ", see " + joinAgain
 	}
 	signs := "the controller manager signs with the new kubelet signer from " + rfc3339(left.since) + " on"
-	if taken := r.signerTaken(t); left.waits() && told.same(left.trusted()) && !taken.IsZero() {
+	if taken := r.signerTaken(t, left); left.waits() && told.same(left.trusted()) && !taken.IsZero() {
 		signs = "the new kubelet signer signs once every API server trusts it, at " + rfc3339(taken)
 	} else if left.waits() {
 		signs = "the new kubelet signer signs once every API server has restarted and trusts it" + t.says()

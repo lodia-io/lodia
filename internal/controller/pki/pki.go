@@ -109,7 +109,11 @@ func (t *tenant) certificatesReady() metav1.Condition {
 			issuing = append(issuing, "not written yet: "+listed(t.pending)+"; "+apistatus.Failure(t.writeErr))
 		}
 		if signerLost {
-			issuing = append(issuing, t.secret(lodiav1alpha1.KubeletSignerSecret)+" holds no usable signer; its successor signs once every API server trusts it")
+			restarted := ""
+			if t.restartAwaited(t.signer) {
+				restarted = "has restarted and "
+			}
+			issuing = append(issuing, t.secret(lodiav1alpha1.KubeletSignerSecret)+" holds no usable signer; its successor signs once every API server "+restarted+"trusts it")
 		}
 		if t.etcdPairAwaited {
 			issuing = append(issuing, t.secret(lodiav1alpha1.APIServerEtcdClientSecret)+" is lost or has ended; the new etcd CA signs it once every member of etcd trusts that CA, see DatastoreReady")

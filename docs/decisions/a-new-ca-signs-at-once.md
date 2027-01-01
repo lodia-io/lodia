@@ -27,6 +27,7 @@ The old one leaves 30 days later, when nothing that it signed is valid, or after
 
 With a grace of 0 it leaves first: `<cp>-client-ca` holds the new one alone from the start.
 That signs once every API server has restarted for it, so nobody gets a certificate of the new signer for one of the old.
+One in place of a lost signer waits for that restart, too, since the lost Secret may have told of a 0.
 
 Lodia renews the signer and the request CA by the same writes.
 
