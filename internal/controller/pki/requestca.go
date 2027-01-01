@@ -6,13 +6,12 @@ package pki
 import (
 	"context"
 	"crypto/x509"
-	"slices"
 	"strings"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/certs"
 )
 
 const requestCASubject = requestCA + "-ca"
@@ -28,18 +27,15 @@ func (r *Part) requestCA(ctx context.Context, t *tenant) (kept, past set, err er
 	name, told, taken := t.name("cakey-"+requestCA), t.told().requests, r.taken(t)
 	rec := readRecord(t.existing[name])
 	rec.lower(t.requestQueue.lowest)
-	rec, err = rec.requestStep(told, t.requestQueue.wish, requestFacts{open: t.requestQueue.open, taken: come(taken, t.now)}, t.now, func(there set) (*certs.Certificate, error) {
-		at := t.after(there)
-		return certs.NewCA(stamp(requestCASubject, at), at, r.LeafLifetime)
-	})
-	if err != nil {
+	facts := lentFacts{lives: absentGrace, open: t.requestQueue.open, taken: come(taken, t.now)}
+	if rec, err = rec.lentStep(told, t.requestQueue.wish, facts, t.now, t.newRoot(requestCASubject, r.LeafLifetime)); err != nil {
 		return nil, nil, err
 	}
-	t.wakeAt(certs.RenewalTime(rec.own.Cert))
-	t.wakeAt(rec.own.Cert.NotAfter)
-	if len(rec.replaced) > 0 {
-		t.wakeAt(rec.graceEnd())
+	if rec.since.IsZero() {
+		// Lodia alone signs with a request CA, and with the newest from the write that makes it.
+		rec.since = later(t.now.UTC().Truncate(time.Second), made(rec.own.Cert))
 	}
+	t.wakeForLent(rec)
 	if !rec.signs(told, come(taken, t.now), t.now) {
 		t.wakeAt(taken)
 	}
@@ -47,15 +43,9 @@ func (r *Part) requestCA(ctx context.Context, t *tenant) (kept, past set, err er
 	if err != nil {
 		return nil, nil, err
 	}
-	if r.applyApart(ctx, t, name, content); slices.Contains(t.pending, name) {
-		if rec = t.requestRecord(); rec.own == nil {
-			return told, nil, nil
-		}
-	}
-	if rec.renewed() {
-		past = told
-	}
-	return rec.trusted(), past, nil
+	r.applyApart(ctx, t, name, content)
+	kept, past = t.lentTrust(name, rec, t.requestRecord(), told, facts.lives)
+	return kept, past, nil
 }
 
 // requestRecord is the request CA's record as it counts, and lost where an old copy lies in its place.

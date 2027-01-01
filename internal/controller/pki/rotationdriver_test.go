@@ -71,16 +71,16 @@ func expectMarked(t *testing.T, o *lodiav1alpha1.CredentialRotation) {
 
 func TestOneFirstWriteServesEveryObjectThatWaits(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "queue-one-write")
-	all := []*lodiav1alpha1.CredentialRotation{newRotation(t, cp, "keeps", 0), newRotation(t, cp, "slow", 7200, revoking), newRotation(t, cp, "soon", 600, revoking), newRotation(t, cp, "stays", 0)}
+	all := []*lodiav1alpha1.CredentialRotation{newRotation(t, cp, "week", 604800, ofSigner), newRotation(t, cp, "slow", 7200, ofSigner), newRotation(t, cp, "soon", 600, ofSigner)}
 	r.Client = cacheWithout{Client: controller, rotations: []string{"slow"}}
 	pass(t, r, clock, cp)
-	key := secretOf(t, cp, "dev-cakey-client")
+	key := secretOf(t, cp, "dev-kubelet-signer")
 	got := map[string]string{}
-	for _, name := range []string{"rotation-grace-seconds", "rotation-kubelet-certificates", "rotation-since"} {
+	for _, name := range []string{"rotation-grace-seconds", "rotation-since"} {
 		got[name] = string(key.Data[name])
 	}
-	if want := map[string]string{"rotation-grace-seconds": "600", "rotation-kubelet-certificates": "Revoke", "rotation-since": ""}; !maps.Equal(got, want) {
-		t.Errorf("the first write recorded %v, want the shortest grace and the strictest kubeletCertificates, %v", got, want)
+	if want := map[string]string{"rotation-grace-seconds": "600", "rotation-since": ""}; !maps.Equal(got, want) {
+		t.Errorf("the first write recorded %v, want the shortest grace, %v", got, want)
 	}
 	r.Client = controller
 	pass(t, r, clock, cp)
@@ -96,9 +96,9 @@ func TestOneFirstWriteServesEveryObjectThatWaits(t *testing.T) {
 func TestAnObjectWaitsForTheRotationUnderWayAndStartsByItself(t *testing.T) {
 	const then = "; the rotation for this object starts by itself after that"
 	cp, r, clock := rotatingTenant(t, "queue-waits")
-	first := newRotation(t, cp, "first", 7200, revoking)
-	b := begun(t, r, clock, cp, first)
-	second := newRotation(t, cp, "second", 0)
+	first := newRotation(t, cp, "first", 7200, ofSigner)
+	next := signerBegun(t, r, clock, cp, first).next
+	second := newRotation(t, cp, "second", 7200, ofSigner)
 	pass(t, r, clock, cp)
 	expectWaits := func(o *lodiav1alpha1.CredentialRotation, want string) {
 		t.Helper()
@@ -109,17 +109,19 @@ func TestAnObjectWaitsForTheRotationUnderWayAndStartsByItself(t *testing.T) {
 			t.Errorf("%s waits and is marked", o.Name)
 		}
 	}
-	expectWaits(second, "CredentialRotation first is rotating the client CA")
+	expectWaits(second, "CredentialRotation first is rotating the kubelet signer")
 	handedOver(t, r, clock, cp)
-	since := sinceOn(t, drained(t, r, clock, cp).key)
-	expectWaits(second, "CredentialRotation first is rotating the client CA, with a grace until "+stampOf(since.Add(2*time.Hour)))
-
-	third := newRotation(t, cp, "third", 1800, revoking)
+	since := sinceOn(t, secretOf(t, cp, "dev-kubelet-signer"))
+	clock.SetTime(since)
 	reconcileOnce(t, r, cp)
-	if got := expectRotation(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared).Status.GraceEndTime; !got.Time.Equal(since.Add(30 * time.Minute)) {
-		t.Errorf("beside an object that waits with a grace of half an hour the grace under way ends at %s, want %s", got, since.Add(30*time.Minute))
+	expectWaits(second, "CredentialRotation first is rotating the kubelet signer, with a grace until "+stampOf(since.Add(2*time.Hour)))
+
+	third := newRotation(t, cp, "third", 1800, ofSigner)
+	reconcileOnce(t, r, cp)
+	if got := expectRotation(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared).Status.GraceEndTime; !got.Time.Equal(since.Add(2 * time.Hour)) {
+		t.Errorf("beside an object that waits with a grace of half an hour the nodes of the one under way have until %s, want %s", got, since.Add(2*time.Hour))
 	}
-	const undriven = "a rotation of the client CA that no CredentialRotation drives"
+	const undriven = "a rotation of the kubelet signer that no CredentialRotation drives"
 	if message := certificatesReady(t, cp).Message; strings.Contains(message, undriven) {
 		t.Errorf("while its object is there CertificatesReady says %q", message)
 	}
@@ -130,20 +132,19 @@ func TestAnObjectWaitsForTheRotationUnderWayAndStartsByItself(t *testing.T) {
 	if message := certificatesReady(t, cp).Message; !strings.Contains(message, undriven) {
 		t.Errorf("beside objects that wait alone CertificatesReady says %q, want %q in it", message, undriven)
 	}
-	expectWaits(third, "a rotation of the client CA is under way, which no CredentialRotation asks for, with a grace until "+stampOf(since.Add(30*time.Minute)))
-	clock.SetTime(since.Add(30 * time.Minute))
+	expectWaits(third, "a rotation of the kubelet signer is under way, which no CredentialRotation asks for, with a grace until "+stampOf(since.Add(2*time.Hour)))
+	clock.SetTime(since.Add(2 * time.Hour))
 	reconcileOnce(t, r, cp)
-	if s := readClientCAs(t, cp); len(s.replaced) != 0 || !s.ca.Equal(b.ca) {
+	if s := readClientCAs(t, cp); len(s.record) != 0 || !s.signer.Equal(next) || s.next != nil {
 		t.Fatal("the rotation under way did not end first")
 	}
-	r.Client = failingApply{Client: controller, secret: "dev-cakey-client"}
+	r.Client = failingApply{Client: controller, secret: "dev-kubelet-signer"}
 	reconcileFails(t, r, cp)
 	expectRotation(t, second, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
 	r.Client = controller
 	reconcileOnce(t, r, cp)
-	s := readClientCAs(t, cp)
-	if s.ca.Equal(b.ca) || !slices.Contains(uidsOn(s.key), second.UID) || !slices.Contains(uidsOn(s.key), third.UID) {
-		t.Fatalf("dev-cakey-client holds %s for %v, want a new client CA for second and third", s.ca.Subject.CommonName, uidsOn(s.key))
+	if uids := uidsOn(secretOf(t, cp, "dev-kubelet-signer")); readClientCAs(t, cp).next == nil || !slices.Contains(uids, second.UID) || !slices.Contains(uids, third.UID) {
+		t.Fatalf("dev-kubelet-signer names %v, want another signer for second and third", uids)
 	}
 	expectRotation(t, second, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
 	expectMarked(t, second)
@@ -181,7 +182,7 @@ func TestTheNextRotationBeginsInThePassAfterTheOneBeforeItIsOver(t *testing.T) {
 		*remembered
 		first *lodiav1alpha1.CredentialRotation
 	}
-	const completed = "nothing trusts the old client CA or its kubelet signers: " + cutOff + ", see " + joinAgain
+	const completed = "nothing trusts the old kubelet signer: " + cutOff + ", see " + joinAgain
 	completes := func(t *testing.T, k tenant) {
 		t.Helper()
 		reportTrustLost(t, k.cp)
@@ -215,20 +216,18 @@ func TestTheNextRotationBeginsInThePassAfterTheOneBeforeItIsOver(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			cp, r, clock := rotatingTenant(t, "queue-next-"+c.name)
-			k := tenant{&remembered{r: r, clock: clock, cp: cp}, newRotation(t, cp, "first", 600, revoking)}
-			begun(t, r, clock, cp, k.first)
-			handedOver(t, r, clock, cp)
-			since := sinceOn(t, drained(t, r, clock, cp).key)
-			next := newRotation(t, cp, "next", 604800, revoking)
+			k := tenant{&remembered{r: r, clock: clock, cp: cp}, newRotation(t, cp, "first", 600, ofSigner)}
+			since := signerPrepared(t, r, clock, cp, k.first)
+			next := newRotation(t, cp, "next", 604800, ofSigner)
 			clock.SetTime(since.Add(10 * time.Minute))
 			reconcileOnce(t, r, cp)
 			c.ends(t, k)
 			k.settle(t)
 			s := readClientCAs(t, cp)
-			if len(s.replaced) != 0 || !slices.Equal(uidsOn(s.key), []types.UID{k.first.UID}) {
-				t.Fatalf("before the API servers have restarted dev-cakey-client names %v beside %v, want the first object and no old client CA", uidsOn(s.key), subjects(s.replaced))
+			if uids := uidsOn(secretOf(t, cp, "dev-kubelet-signer")); len(s.record) != 0 || s.next != nil || !slices.Equal(uids, []types.UID{k.first.UID}) {
+				t.Fatalf("before the API servers have restarted dev-kubelet-signer names %v beside %v, want the first object and no old signer", uids, subjects(s.record))
 			}
-			want := "CredentialRotation first is rotating the client CA, with a grace until " + stampOf(since.Add(10*time.Minute)) + "; the rotation for this object starts by itself after that"
+			want := "CredentialRotation first is rotating the kubelet signer, with a grace until " + stampOf(since.Add(10*time.Minute)) + "; the rotation for this object starts by itself after that"
 			if message := readyMessage(t, next, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != want {
 				t.Errorf("the next object says %q, want %q", message, want)
 			}
@@ -237,9 +236,8 @@ func TestTheNextRotationBeginsInThePassAfterTheOneBeforeItIsOver(t *testing.T) {
 			if answered := k.pass(t); answered.Err != nil || !answered.Fresh {
 				t.Fatalf("the pass after the first object was %s ran: %t (%v), want a run", c.name, answered.Fresh, answered.Err)
 			}
-			b := readClientCAs(t, cp)
-			if b.ca.Equal(s.ca) || !slices.Equal(uidsOn(b.key), []types.UID{next.UID}) || string(b.key.Data["rotation-grace-seconds"]) != "604800" {
-				t.Errorf("dev-cakey-client holds %s for %v with a grace of %s, want a new client CA for the next object alone, with its own", b.ca.Subject.CommonName, uidsOn(b.key), b.key.Data["rotation-grace-seconds"])
+			if b := secretOf(t, cp, "dev-kubelet-signer"); readClientCAs(t, cp).next == nil || !slices.Equal(uidsOn(b), []types.UID{next.UID}) || string(b.Data["rotation-grace-seconds"]) != "604800" {
+				t.Errorf("dev-kubelet-signer is for %v with a grace of %s, want another signer for the next object alone, with its own", uidsOn(b), b.Data["rotation-grace-seconds"])
 			}
 			expectRotation(t, next, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
 		})
@@ -474,9 +472,9 @@ func TestNoRotationBeginsWhileItsPolicyCannotBeRead(t *testing.T) {
 
 func TestPolicyNotEnforcedRefusesNoObjectThatHasBeenToldItsTurnUnlessItsSpecChanged(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "driver-policy")
-	under := newRotation(t, cp, "under-way", 0)
-	begun(t, r, clock, cp, under)
-	told, changed := newRotation(t, cp, "told", 0), newRotation(t, cp, "changed", 3600, revoking)
+	under := newRotation(t, cp, "under-way", 3600, ofSigner)
+	signerBegun(t, r, clock, cp, under)
+	told, changed := newRotation(t, cp, "told", 3600, ofSigner), newRotation(t, cp, "changed", 3600, ofSigner)
 	pass(t, r, clock, cp)
 	expectRotation(t, told, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
 	expectRotation(t, changed, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
@@ -484,7 +482,7 @@ func TestPolicyNotEnforcedRefusesNoObjectThatHasBeenToldItsTurnUnlessItsSpecChan
 	lowerGrace(t, changed, 60)
 	pass(t, r, clock, cp)
 	expectRotation(t, told, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
-	expectRotation(t, under, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
+	expectRotation(t, under, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
 	if message := readyMessage(t, changed, metav1.ConditionFalse, lodiav1alpha1.ReasonPolicyNotEnforced); !strings.Contains(message, "the ValidatingAdmissionPolicy does not exist") {
 		t.Errorf("PolicyNotEnforced says %q", message)
 	}
@@ -558,33 +556,41 @@ func TestAStartIsDecidedOnTheObjectsAsTheAPIServerHoldsThem(t *testing.T) {
 }
 
 func TestAnObjectFromBeforeTheFirstRunOfItsTenantWaitsForTheFirstClientCA(t *testing.T) {
-	for _, c := range []struct {
-		name   string
-		grace  int64
-		change []func(*lodiav1alpha1.CredentialRotationSpec)
-	}{
-		{"keep", 0, nil},
-		{"revoke-at-once", 0, []func(*lodiav1alpha1.CredentialRotationSpec){revoking}},
-		{"revoke-with-a-grace", 3600, []func(*lodiav1alpha1.CredentialRotationSpec){revoking}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			cp := controlPlane(t, "driver-first-run-"+c.name)
-			publishEndpoint(t, cp)
-			r, clock := longLived(), clocktesting.NewFakePassiveClock(time.Now())
-			r.Clock, r.SignerPropagation = clock, propagation
-			o := newRotation(t, cp, "rotate", c.grace, c.change...)
-			r.Client = failingApply{Client: controller, secret: "dev-cakey-client"}
-			reconcileFails(t, r, cp)
-			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != "CertificatesReady of ControlPlane dev says what is missing" {
-				t.Errorf("while the first client CA cannot be written the object says %q", message)
-			}
-			r.Client = controller
-			pass(t, r, clock, cp)
-			if s := readClientCAs(t, cp); len(uidsOn(s.key)) != 0 || s.signer == nil {
-				t.Fatalf("the first client CA is for %v, want it for nobody, and a kubelet signer that signs", uidsOn(s.key))
-			}
-			begun(t, r, clock, cp, o)
-		})
+	cp := controlPlane(t, "driver-first-run")
+	publishEndpoint(t, cp)
+	r, clock := longLived(), clocktesting.NewFakePassiveClock(time.Now())
+	r.Clock, r.SignerPropagation = clock, propagation
+	o := newRotation(t, cp, "rotate", 0)
+	r.Client = failingApply{Client: controller, secret: "dev-cakey-client"}
+	reconcileFails(t, r, cp)
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != "CertificatesReady of ControlPlane dev says what is missing" {
+		t.Errorf("while the first client CA cannot be written the object says %q", message)
+	}
+	r.Client = controller
+	pass(t, r, clock, cp)
+	if s := readClientCAs(t, cp); len(uidsOn(s.key)) != 0 {
+		t.Fatalf("the first client CA is for %v, want it for nobody", uidsOn(s.key))
+	}
+	begun(t, r, clock, cp, o)
+}
+
+func TestTheFirstKubeletSignerServesAnObjectFromBeforeIt(t *testing.T) {
+	cp := controlPlane(t, "driver-first-signer")
+	publishEndpoint(t, cp)
+	r, clock := longLived(), clocktesting.NewFakePassiveClock(time.Now())
+	r.Clock, r.SignerPropagation = clock, propagation
+	o := newRotation(t, cp, "rotate", 3600, ofSigner)
+	pass(t, r, clock, cp)
+	first := readClientCAs(t, cp)
+	if uids := uidsOn(secretOf(t, cp, "dev-kubelet-signer")); first.signer == nil || first.next != nil || !slices.Equal(uids, []types.UID{o.UID}) {
+		t.Fatalf("the first kubelet signer is for %v, want one that signs, for %s", uids, o.UID)
+	}
+	reportTrustLost(t, cp)
+	clock.SetTime(clock.Now().Add(propagation + 2*time.Second))
+	reconcileOnce(t, r, cp)
+	expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
+	if s := readClientCAs(t, cp); !s.signer.Equal(first.signer) || s.next != nil {
+		t.Error("a second signer was made for the object")
 	}
 }
 

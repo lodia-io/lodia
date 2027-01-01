@@ -37,7 +37,6 @@ var losses = []loss{
 	{"cluster-ca", "dev-cakey-cluster", "dev-ca-bundle", []func(*lodiav1alpha1.CredentialRotationSpec){ofClusterCA}, ", which cuts off every node and kubeconfig not replaced within 30 days", lodiav1alpha1.ReasonPreparing, "90000"},
 	{"internal-cas", "dev-cakey-etcd", "dev-etcd-ca", []func(*lodiav1alpha1.CredentialRotationSpec){ofInternalCAs}, interrupts, lodiav1alpha1.ReasonCompleting, ""},
 	{"client-ca", "dev-cakey-client", "dev-client-ca", nil, noMoreThanThat, lodiav1alpha1.ReasonCompleting, ""},
-	{"client-ca-revoke", "dev-cakey-client", "dev-client-ca", []func(*lodiav1alpha1.CredentialRotationSpec){revoking}, noMoreThanThat, lodiav1alpha1.ReasonPreparing, "90000"},
 }
 
 type losing struct {

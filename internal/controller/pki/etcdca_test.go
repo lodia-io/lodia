@@ -178,7 +178,7 @@ func rotatedRecord(t *testing.T, cp *lodiav1alpha1.ControlPlane, ca string, link
 		old := parseTLS(t, s)
 		s.Data = map[string][]byte{lodiav1alpha1.TLSCertKey: mustPEM(t, next.Cert), lodiav1alpha1.TLSPrivateKeyKey: mustKeyPEM(t, next.Key), "replaced.crt": mustPEM(t, old.Cert), "rotation-uid": []byte("rotate")}
 		if linked {
-			link, err := old.Certify(next.Cert, next.Cert.NotAfter)
+			link, err := old.Certify(next.Cert)
 			if err != nil {
 				t.Fatal(err)
 			}

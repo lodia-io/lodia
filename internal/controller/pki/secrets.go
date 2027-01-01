@@ -109,15 +109,14 @@ type tenant struct {
 	apiServerHost    string
 	konnectivityHost string
 	tunnelHost       string
-	// The queues are the objects of each credential, cluster and client are the records after the run, and signers is the kubelet signer's Secret.
-	clusterQueue, internalQueue, clientQueue, requestQueue, keyQueue, encryptionQueue queue
-	cluster, client                                                                   record
+	// The queues are the objects of each credential, and cluster, client and signer are the records after the run.
+	clusterQueue, internalQueue, clientQueue, signerQueue, requestQueue, keyQueue, encryptionQueue queue
+	cluster, client                                                                                record
+	signer                                                                                         signer
 	// internal are the records of internalCAs after the run.
 	internal map[string]record
-	signers  signers
-	// With signerLost no signer can sign, and promotion is when the next one does, if the run knows it.
-	signerLost bool
-	promotion  time.Time
+	// promotion is when the kubelet signer that waits signs, if the run knows it.
+	promotion time.Time
 	// etcdPairAwaited says that the API servers' pair is lost or has ended, and that the new CA may not sign it yet.
 	etcdPairAwaited bool
 	// etcdAwaits says what a renewal of etcd's certificates that is due waits for.
@@ -311,6 +310,9 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 	if err := r.clusterCA(ctx, t); err != nil {
 		return err
 	}
+	if err := r.kubeletSigner(ctx, t); err != nil {
+		return err
+	}
 	if err := r.clientCA(ctx, t); err != nil {
 		return err
 	}
@@ -331,11 +333,6 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 		}
 	}
 
-	if t.client.own != nil {
-		if err := r.kubeletSigner(ctx, t); err != nil {
-			return err
-		}
-	}
 	if err := r.clientBundle(ctx, t); err != nil {
 		return err
 	}
@@ -398,8 +395,8 @@ func (t *tenant) completeEtcdGeneration() int {
 	return newest
 }
 
-func readCA(s *corev1.Secret) *certs.Certificate {
-	c, err := certs.Parse(data(s, lodiav1alpha1.TLSCertKey), data(s, lodiav1alpha1.TLSPrivateKeyKey))
+func readCA(s *corev1.Secret, certKey, keyKey string) *certs.Certificate {
+	c, err := certs.Parse(data(s, certKey), data(s, keyKey))
 	if err != nil || !c.Cert.IsCA || c.Cert.CheckSignatureFrom(c.Cert) != nil {
 		return nil
 	}
@@ -440,16 +437,12 @@ func (t *tenant) restartOnChange(name string, content map[string][]byte) map[str
 	return t.restartTime(stored, stored != nil && !maps.EqualFunc(stored.Data, content, bytes.Equal))
 }
 
-// reduces says whether a bundle loses a certificate that still counts once the run writes kept
+// reduces says whether a bundle loses a CA once the run writes kept, expired or not, but for those in past, which have outlived all that they signed
 // (docs/decisions/trust-ends-with-a-restart.md).
-// A root counts, expired or not.
-// Any other certificate counts until it expires, since the controller manager ends all that a signer signs at the signer's own end
-// (https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/controller/certificates/authority/policies.go#L99-L101).
-// A request CA past its day does not.
 func (t *tenant) reduces(stored *corev1.Secret, kept, past []*x509.Certificate) bool {
 	previous, _ := certs.ParseCerts(data(stored, lodiav1alpha1.CACertKey))
 	return slices.ContainsFunc(previous, func(c *x509.Certificate) bool {
-		return (bytes.Equal(c.RawIssuer, c.RawSubject) || !t.now.After(c.NotAfter)) && !slices.ContainsFunc(kept, c.Equal) && !slices.ContainsFunc(past, c.Equal)
+		return !slices.ContainsFunc(kept, c.Equal) && !slices.ContainsFunc(past, c.Equal)
 	})
 }
 

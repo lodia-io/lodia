@@ -211,7 +211,7 @@ func TestExamplesOnAKindCluster(t *testing.T) {
 			}
 			return ctx
 		}).
-		Assess("the builder starts the example's rotation of its ControlPlane's client CA", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("the builder starts the example's rotation of its ControlPlane's kubelet signer", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			rotation := &lodiav1alpha1.CredentialRotation{}
 			if err := decoder.DecodeFile(os.DirFS(examples), "credentialrotation.yaml", rotation); err != nil {
 				t.Fatal(err)

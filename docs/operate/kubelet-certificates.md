@@ -101,4 +101,4 @@ The node can then change nothing.
 Until its certificate ends, it can still read what any node may read, such as the list of Services.
 
 An administrator of the cluster can delete this policy.
-What they cannot undo is a [rotation with `Revoke`](../guides/rotate-credentials.md#when-the-nodes-have-to-join-again), after which every node with a certificate of the old signer has to join again.
+What they cannot undo is a [rotation of the kubelet signer](../guides/rotate-credentials.md#when-the-nodes-have-to-join-again) with a grace period of 0, after which every node has to join again.

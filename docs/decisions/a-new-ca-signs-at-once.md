@@ -15,18 +15,17 @@ Decided 2026-12-28.
 What each CA adds is when the last write may come:
 
 - **The cluster CA:** every server shows a certificate of the new one, and [no node is asked](the-cluster-ca-waits-for-no-node.md).
-- **The client CA:** the controller manager signs with a kubelet signer of the new CA, and Lodia and the components show certificates of it.
-  With `kubeletCertificates: Revoke` the grace has to be over, too.
+- **The client CA:** Lodia and the components show certificates of the new one.
 - **The internal CAs:** [what Lodia runs](the-internal-cas-go-together.md) shows certificates of the new ones.
 - **The request CA:** the grace is over.
   It ends 25 hours after the new one was made at the latest, for nothing that an old one signed is valid then.
 
-**A kubelet signer** takes one write more, since a kubelet shows its own certificate alone.
-A new one waits in the Secret until `<cp>-client-ca` has held it for five minutes, and then signs.
-An old one stays trusted until its own end.
+**The kubelet signer** takes one write more, since a kubelet shows its own certificate alone.
+A new one waits in the Secret until every API server trusts it, and then signs.
+The old one leaves 30 days later, when nothing that it signed is valid, or after the shorter grace that an object names.
 
-A new client CA certifies the old signers for another 30 days, so the nodes keep working.
-With `Revoke` it does not, and every node that still shows a certificate of an old signer has to join again.
+With a grace of 0 it leaves first: `<cp>-client-ca` holds the new one alone from the start.
+That signs once every API server has restarted for it, so nobody gets a certificate of the new signer for one of the old.
 
 Lodia renews the signer and the request CA by the same writes.
 
@@ -51,8 +50,8 @@ The next client CA signs once `<cp>-client-ca` has held it for five minutes, the
 - **A link to every CA there has been:** each certificate would grow with each rotation.
   Four let a party sleep through four rotations.
 - **Asking each API server whether it trusts a signer:** the bundle's Secret says when it last changed.
-- **Waiting until every kubelet has renewed:** 30 days, even for a leaked kubeconfig.
-- **Certifying an old signer until its own end:** for up to a year, nothing could stop whoever holds its key.
+- **Both signers trusted with a grace of 0:** it would renew a stolen certificate.
+- **A grace of the kubelet signer lowered to 0:** a stolen certificate may have been renewed by then, so a 0 takes an object of its own.
 
 ## Consequences
 
@@ -60,11 +59,11 @@ The next client CA signs once `<cp>-client-ca` has held it for five minutes, the
   So a second operator decides the same, whatever its clock says.
 - **The bundle takes a certificate only once its key is stored.**
   Before that rule, each run with a refused write added one more, and at about 1,150 an API server refuses every handshake ([#46](https://github.com/lodia-io/lodia/pull/46)).
-- A rotation of the client CA restarts the API server once, [when the old one leaves](trust-ends-with-a-restart.md).
-- A controller manager that starts while a lost signer is being replaced does not run until the five minutes are over.
+- A rotation of the client CA or of the kubelet signer restarts the API server once, [when the old one leaves](trust-ends-with-a-restart.md).
+- A controller manager that starts while a lost signer is replaced runs once the new one signs.
 
 ## Code
 
-- `internal/controller/pki/rule.go` — the rule, and `clientwalk_test.go`, which has it meet every order of two or three events.
+- `internal/controller/pki/rule.go` — the rule, and `clientwalk_test.go` and `signerwalk_test.go`, which have it meet events in every order.
 - `clusterca.go`, `clientca.go`, `signer.go`, `requestca.go`, `internalcas.go` and `etcdca.go` beside it — what each adds.
 - `test/e2e/rotation_nightly_test.go` — each under two nodes.

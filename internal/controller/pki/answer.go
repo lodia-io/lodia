@@ -216,7 +216,7 @@ func (t *tenant) answer(certificates metav1.Condition) *Answer {
 		Generation: t.cp.Generation, Certificates: certificates, RestartTimes: map[lodiav1alpha1.Secret]time.Time{},
 		EtcdGeneration: t.completeEtcdGeneration(),
 	}
-	if ca := readCA(t.existing[t.name("cakey-"+clusterCA)]); ca != nil && len(t.pending) == 0 {
+	if ca := readRecord(t.existing[t.name("cakey-"+clusterCA)]).own; ca != nil && len(t.pending) == 0 {
 		out.ClusterCAIssued = ca.Cert.NotBefore.Add(certs.Backdate)
 	}
 	for _, s := range timed {
@@ -229,7 +229,7 @@ func (t *tenant) answer(certificates metav1.Condition) *Answer {
 	return out
 }
 
-// unusable has a Secret that is missing, and one that is there and has nothing that serves (signers.content).
+// unusable has a Secret that is missing, and one that is there and has nothing that serves (signer.content).
 func (t *tenant) unusable() []string {
 	out := slices.Clone(t.unreadable)
 	for _, suffix := range names(t.cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{})) {

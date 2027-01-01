@@ -287,7 +287,7 @@ func TestALostCAOrKeyOfATenantWithAnEtcdIsReportedAndTakenOnceItIsPutBack(t *tes
 	}{
 		{"cluster", "dev-cakey-cluster", "dev-ca-bundle", false, []string{"dev-apiserver-serving", "dev-apiserver-kubelet-client", "dev-konnectivity-server"}},
 		{"client", "dev-cakey-client", "dev-client-ca", false,
-			append([]string{"dev-kubelet-signer", "dev-cakey-kubeconfig-requests"}, kubeconfigs...)},
+			append([]string{"dev-cakey-kubeconfig-requests"}, kubeconfigs...)},
 		{"front-proxy", "dev-cakey-front-proxy", "dev-front-proxy-ca", false, []string{"dev-front-proxy-client"}},
 		{"etcd", "dev-cakey-etcd", "dev-etcd-ca", false, append([]string{"dev-apiserver-etcd-client"}, generations...)},
 		{"tunnel", "dev-cakey-tunnel", "dev-tunnel-ca", true, []string{"dev-tunnel-client"}},
@@ -473,16 +473,6 @@ func putBack(t *testing.T, cp *lodiav1alpha1.ControlPlane, s *corev1.Secret) {
 	}
 }
 
-func signedBy(list []*x509.Certificate, ca *x509.Certificate, now time.Time) []*x509.Certificate {
-	var kept []*x509.Certificate
-	for _, c := range list {
-		if certs.Verify(c, ca, now) == nil {
-			kept = append(kept, c)
-		}
-	}
-	return kept
-}
-
 func TestNoCAOrKeyIsMadeForATenantThatHasHadAnEtcd(t *testing.T) {
 	cp, r, now, _ := promotedSigner(t, "pki-ca-lost-held", true)
 	reconcileOnce(t, r, cp)
@@ -496,10 +486,11 @@ func TestNoCAOrKeyIsMadeForATenantThatHasHadAnEtcd(t *testing.T) {
 	deleteSecrets(t, cp, slices.Collect(maps.Keys(copies))...)
 	etcdRuns(t, cp, contract.EtcdMembers{})
 	reconcileOnce(t, r, cp)
-	all := "missing or unreadable CA key: cluster, client, etcd, tunnel, front-proxy; nothing it signs is written" +
+	noSigner := "; dev-kubelet-signer holds no usable signer, and dev-client-ca is gone or holds no certificate: restore dev-client-ca, see https://docs.lodia.io/runbooks/ca-key/"
+	all := "missing or unreadable CA key: cluster, client, etcd, tunnel, front-proxy, kubelet-signer; nothing it signs is written" +
 		replaceClusterCA + "at once, since dev-apiserver-serving is lost or has ended, too" + seeRunbook +
 		"; put the newest copy of dev-cakey-client back, or have a CredentialRotation of the client CA with ifLost Replace" +
-		replaceInternalCAs("dev-cakey-etcd", "dev-cakey-tunnel", "dev-cakey-front-proxy")
+		replaceInternalCAs("dev-cakey-etcd", "dev-cakey-tunnel", "dev-cakey-front-proxy") + noSigner
 	keys := "; missing or unreadable: dev-sa-keys, dev-encryption-config; restore dev-encryption-config: Lodia makes no other key in its place" +
 		"; " + serviceAccountKeyLost
 	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != all+keys {
@@ -516,8 +507,7 @@ func TestNoCAOrKeyIsMadeForATenantThatHasHadAnEtcd(t *testing.T) {
 	}
 	before, _ := resourceVersions(t, cp)
 	reconcileOnce(t, r, cp)
-	held := "missing or unreadable CA key: etcd, kubelet-signer; nothing it signs is written" + replaceInternalCAs("dev-cakey-etcd") +
-		"; dev-kubelet-signer holds no usable signer, and dev-client-ca is gone or holds no certificate: restore dev-client-ca, see https://docs.lodia.io/runbooks/ca-key/"
+	held := "missing or unreadable CA key: etcd, kubelet-signer; nothing it signs is written" + replaceInternalCAs("dev-cakey-etcd") + noSigner
 	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != held+wayBack(cp) {
 		t.Errorf("with every key but the etcd CA's back, CertificatesReady is %s: %q, want %q", c.Reason, c.Message, held+wayBack(cp))
 	}
@@ -541,7 +531,7 @@ func TestNoCAOrKeyIsMadeForATenantThatHasHadAnEtcd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-client-ca"}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{lodiav1alpha1.CACertKey: mustBundle(t, signedBy(file, clientCA, now.Now())...)}})
+	putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-client-ca"}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{lodiav1alpha1.CACertKey: mustBundle(t, file...)}})
 	reconcileOnce(t, r, cp)
 	alone := "missing or unreadable CA key: etcd; nothing it signs is written" + replaceInternalCAs("dev-cakey-etcd")
 	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != alone+wayBack(cp) {

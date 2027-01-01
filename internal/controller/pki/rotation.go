@@ -111,7 +111,7 @@ func (r *Part) mark(ctx context.Context, o *lodiav1alpha1.CredentialRotation) er
 }
 
 // absentGrace is what gracePeriodSeconds counts as where an object that may have one names none.
-// Of the cluster CA it is clusterGrace.
+// Of the cluster CA it is clusterGrace, and of the kubelet signer signerGrace.
 const absentGrace = int64((certs.KubeconfigRequestLifetime + time.Hour) / time.Second)
 
 // queue are the objects of one credential, of which those that its record does not name yet wait for their turn
@@ -122,7 +122,7 @@ type queue struct {
 	unenforced map[types.UID]string
 	// wish is what those that wait ask for, and nil while none does.
 	wish *wish
-	// lowest is the shortest grace that one of them names, or that one of the open ones has.
+	// lowest is the shortest grace that one of them names for the rotation under way, or that one of the open ones has.
 	lowest *int64
 	// open says that one of those that the record names is neither Completed nor refused, so that no other rotation begins.
 	open bool
@@ -167,6 +167,10 @@ func (r *Part) readQueue(ctx context.Context, t *tenant, rec record, credential 
 				continue
 			}
 			waiting = append(waiting, o)
+			if credential == lodiav1alpha1.RotationCredentialKubeletSigner && *graceOf(o) > 0 {
+				// The nodes join again once the object that they do it for is Prepared, and this one is not.
+				grace = nil
+			}
 		case !final(o, t.cp) && rec.names(*o):
 			q.open, grace = true, graceOf(o)
 		default:
@@ -175,9 +179,7 @@ func (r *Part) readQueue(ctx context.Context, t *tenant, rec record, credential 
 		q.lowest = shorter(q.lowest, grace)
 		q.replace = q.replace || t.replaces(o)
 	}
-	if q.wish = t.ask(waiting); q.wish.blind(t.told().client) {
-		q.wish = t.ask(slices.DeleteFunc(waiting, revokes))
-	}
+	q.wish = t.ask(waiting)
 	// The grace of a lost cluster CA is for nodes that are not replaced yet, so the object under way names it as long as it is there.
 	// Once that is gone a 0 does.
 	if credential == lodiav1alpha1.RotationCredentialClusterCA && !q.open && slices.ContainsFunc(waiting, func(o *lodiav1alpha1.CredentialRotation) bool { return *graceOf(o) == 0 }) {
@@ -186,19 +188,16 @@ func (r *Part) readQueue(ctx context.Context, t *tenant, rec record, credential 
 	return q, nil
 }
 
-// ask has one first write serve every object that waits, with the strictest kubeletCertificates and the shortest grace among them.
+// ask has one first write serve every object that waits, with the shortest grace among them.
 func (t *tenant) ask(waiting []*lodiav1alpha1.CredentialRotation) *wish {
 	if len(waiting) == 0 {
 		return nil
 	}
 	w := &wish{}
 	for _, o := range waiting {
-		grace, revoke, replace := graceOf(o), revokes(o), t.replaces(o)
 		w.uids = append(w.uids, o.UID)
-		w.revoke = w.revoke || revoke
-		w.grace = shorter(w.grace, grace)
-		w.replace = w.replace || replace
-		w.replaceAtOnce = w.replaceAtOnce || replace && revoke && *grace == 0
+		w.grace = shorter(w.grace, graceOf(o))
+		w.replace = w.replace || t.replaces(o)
 	}
 	return w
 }
@@ -219,17 +218,15 @@ func checked(o *lodiav1alpha1.CredentialRotation) bool {
 	return ready != nil && ready.Reason == lodiav1alpha1.ReasonRotationInProgress && ready.ObservedGeneration == o.Generation
 }
 
-func revokes(o *lodiav1alpha1.CredentialRotation) bool {
-	return o.Spec.KubeletCertificates == lodiav1alpha1.KubeletCertificatesRevoke
-}
-
 // graceOf is nil where nothing waits for a grace.
 func graceOf(o *lodiav1alpha1.CredentialRotation) *int64 {
 	switch {
-	case o.Spec.Credential == lodiav1alpha1.RotationCredentialInternalCAs, o.Spec.Credential == lodiav1alpha1.RotationCredentialClientCA && !revokes(o):
+	case o.Spec.Credential == lodiav1alpha1.RotationCredentialInternalCAs, o.Spec.Credential == lodiav1alpha1.RotationCredentialClientCA:
 		return nil
 	case o.Spec.GracePeriodSeconds == nil && o.Spec.Credential == lodiav1alpha1.RotationCredentialClusterCA:
 		return new(clusterGrace)
+	case o.Spec.GracePeriodSeconds == nil && o.Spec.Credential == lodiav1alpha1.RotationCredentialKubeletSigner:
+		return new(signerGrace)
 	case o.Spec.GracePeriodSeconds == nil:
 		return new(absentGrace)
 	}
@@ -317,12 +314,21 @@ func (q *queue) turn(rec record, what string) string {
 
 // unattended says whether the rotation under way has no object that is left.
 func (q *queue) unattended(rec record) bool {
-	return len(rec.replaced) > 0 && len(rec.uids) > 0 && !slices.ContainsFunc(q.objects, rec.names)
+	return len(rec.replaced) > 0 && q.left(rec)
+}
+
+// left says whether the objects that rec names are all gone.
+func (q *queue) left(rec record) bool {
+	return len(rec.uids) > 0 && !slices.ContainsFunc(q.objects, rec.names)
 }
 
 // lostSay is what an object without ifLost Replace says that waits for the Secret name.
 func lostSay(name, cost string) (reason, message string) {
 	return lodiav1alpha1.ReasonWaitingForCertificates, "Secret " + name + " is lost: put its newest copy back, or set ifLost to Replace" + cost + ", see " + lostKeys
+}
+
+func (t *tenant) bareSay() string {
+	return "Secret " + t.secret(lodiav1alpha1.ClientCASecret) + " is gone, and no other says which kubelet signer the nodes have: put it back, see " + lostKeys + ", or have a CredentialRotation of the kubelet signer with ifLost Replace and gracePeriodSeconds 0, which cuts every node off at once"
 }
 
 func (t *tenant) certificatesSay() string {
@@ -411,9 +417,12 @@ func (t *tenant) rotationNote() string {
 	if slices.ContainsFunc(slices.Collect(maps.Values(t.internal)), t.internalQueue.unattended) {
 		note += "; a rotation of the internal CAs that no CredentialRotation drives runs to its end"
 	}
-	if left := t.clientRecord(); t.clientQueue.unattended(left) {
+	if t.clientQueue.unattended(t.clientRecord()) {
 		note += "; a rotation of the client CA that no CredentialRotation drives runs to its end"
-		if left.revoke {
+	}
+	if left := t.signerRecord(); t.signerQueue.unattended(left.record) || left.waits() && t.signerQueue.left(left.record) {
+		note += "; a rotation of the kubelet signer that no CredentialRotation drives runs to its end"
+		if left.cuts() {
 			if t.now.Before(left.graceEnd()) {
 				note += ", at " + rfc3339(left.graceEnd())
 			}

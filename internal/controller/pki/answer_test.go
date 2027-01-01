@@ -279,7 +279,9 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 		{"another ControlPlane's CredentialRotation", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			newRotation(t, &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "prod", Namespace: cp.Namespace}}, "of-prod", 0)
 		}, false},
-		{"its own CredentialRotation", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) { own = newRotation(t, cp, "rotate", 3600, revoking) }, true},
+		{"its own CredentialRotation", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			own = newRotation(t, cp, "rotate", 3600, ofServiceAccountKey)
+		}, true},
 		{"its own CredentialRotation's grace", ofPlain, func(t *testing.T, _ *lodiav1alpha1.ControlPlane) { lowerGrace(t, own, 60) }, true},
 		{"the end of its own CredentialRotation", ofPlain, func(t *testing.T, _ *lodiav1alpha1.ControlPlane) {
 			if err := k8s.Delete(t.Context(), own); err != nil {
@@ -383,26 +385,19 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 			dueSigner(t, k.cp)
 			return bundleHeldFor(t, k)
 		}},
-		{"the first use of a new client CA's signer", func(t *testing.T, k *remembered) time.Time {
-			newRotation(t, k.cp, "rotate", 0)
+		{"the turn of a new kubelet signer that an object asked for", func(t *testing.T, k *remembered) time.Time {
+			newRotation(t, k.cp, "rotate", 3600, ofSigner)
 			return bundleHeldFor(t, k)
 		}},
-		{"the last use of an old client CA's signer", func(t *testing.T, k *remembered) time.Time {
-			newRotation(t, k.cp, "rotate", 0)
-			k.clock.SetTime(bundleHeldFor(t, k))
-			due := after(t, k, contract.KubeconfigDrain, "dev-kubelet-signer")
-			for _, name := range kubeconfigs {
-				backdateSecret(t, k.cp, name, time.Minute)
-			}
-			return due
-		}},
 		{"the last use of an old client CA's kubeconfig", func(t *testing.T, k *remembered) time.Time {
+			newRotation(t, k.cp, "rotate", 0)
+			return after(t, k, contract.KubeconfigDrain, kubeconfigs...)
+		}},
+		{"the last use of a lost client CA's kubeconfig", func(t *testing.T, k *remembered) time.Time {
 			loseKey(t, k.cp)
 			newRotation(t, k.cp, "rotate", 0, replacing)
 			k.clock.SetTime(bundleHeldFor(t, k))
-			due := after(t, k, contract.KubeconfigDrain, kubeconfigs...)
-			backdateSecret(t, k.cp, "dev-kubelet-signer", time.Minute)
-			return due
+			return after(t, k, contract.KubeconfigDrain, kubeconfigs...)
 		}},
 		{"the first use of a client CA that no link leads to", func(t *testing.T, k *remembered) time.Time {
 			loseKey(t, k.cp)
@@ -419,22 +414,18 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 			return bundleHeldFor(t, k)
 		}},
 		{"the end of a grace", func(t *testing.T, k *remembered) time.Time {
-			o := newRotation(t, k.cp, "rotate", 3600, revoking)
+			o := newRotation(t, k.cp, "rotate", 3600, ofSigner)
 			k.clock.SetTime(bundleHeldFor(t, k))
-			k.clock.SetTime(after(t, k, contract.KubeconfigDrain, "dev-kubelet-signer"))
+			k.settle(t)
+			k.clock.SetTime(sinceOn(t, secretOf(t, k.cp, "dev-kubelet-signer")))
 			k.settle(t)
 			return expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared).Status.GraceEndTime.Time
 		}},
-		{"the end of an old kubelet signer", func(t *testing.T, k *remembered) time.Time {
-			newRotation(t, k.cp, "rotate", 0)
+		{"the start of a grace for the nodes", func(t *testing.T, k *remembered) time.Time {
+			newRotation(t, k.cp, "rotate", 3600, ofSigner)
 			k.clock.SetTime(bundleHeldFor(t, k))
-			k.clock.SetTime(after(t, k, contract.KubeconfigDrain, append(kubeconfigs, "dev-kubelet-signer")...))
 			k.settle(t)
-			old, err := certs.ParseCerts(secretOf(t, k.cp, "dev-kubelet-signer").Data["replaced.crt"])
-			if err != nil || len(old) != 1 {
-				t.Fatalf("dev-kubelet-signer holds the old signers %v (%v), want one", subjects(old), err)
-			}
-			return old[0].NotAfter
+			return sinceOn(t, secretOf(t, k.cp, "dev-kubelet-signer"))
 		}},
 		{"the day of a replaced request CA", func(t *testing.T, k *remembered) time.Time {
 			deleteSecrets(t, k.cp, "dev-cakey-kubeconfig-requests")

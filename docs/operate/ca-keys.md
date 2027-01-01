@@ -65,3 +65,6 @@ To put them back, see [A CA key is lost](../runbooks/ca-key.md) and [The encrypt
 
 Back up the etcd of the management cluster as well, with a snapshot and not with a tool that creates objects anew.
 Lodia knows its objects by their UIDs, and after a restore with new ones it accepts neither the old volumes nor the `Backup`s.
+
+After a restore [put back](../runbooks/ca-key.md#put-a-secret-back) your newest copy of `kubelet-signer`.
+Otherwise the nodes whose certificates a later one has signed stay cut off.

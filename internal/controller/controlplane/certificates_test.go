@@ -286,6 +286,7 @@ func TestARotationRestartsItsComponentBesideALostKeyOfAnotherAndTakesNoEditAlong
 	}{
 		{lodiav1alpha1.RotationCredentialClientCA, lodiav1alpha1.ClientCASecret, api, "cakey-etcd", false, true},
 		{lodiav1alpha1.RotationCredentialClientCA, lodiav1alpha1.ClientCASecret, api, "cakey-cluster", false, true},
+		{lodiav1alpha1.RotationCredentialKubeletSigner, lodiav1alpha1.ClientCASecret, api, "cakey-client", false, true},
 		{lodiav1alpha1.RotationCredentialServiceAccountKey, lodiav1alpha1.ServiceAccountKeysSecret, api, "cakey-cluster", false, true},
 		{lodiav1alpha1.RotationCredentialServiceAccountKey, lodiav1alpha1.ServiceAccountKeysSecret, api, "cakey-cluster", true, false},
 		{lodiav1alpha1.RotationCredentialServiceAccountKey, lodiav1alpha1.ServiceAccountKeysSecret, api, "encryption-config", false, false},
@@ -315,7 +316,7 @@ func TestARotationRestartsItsComponentBesideALostKeyOfAnotherAndTakesNoEditAlong
 				ObjectMeta: metav1.ObjectMeta{Name: "leaked", Namespace: cp.Namespace},
 				Spec:       lodiav1alpha1.CredentialRotationSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: cp.Name}, Credential: row.credential, RequestedBy: "admin"},
 			}
-			if row.credential == lodiav1alpha1.RotationCredentialServiceAccountKey {
+			if row.credential == lodiav1alpha1.RotationCredentialServiceAccountKey || row.credential == lodiav1alpha1.RotationCredentialKubeletSigner {
 				o.Spec.GracePeriodSeconds = new(int64(0))
 			}
 			if err := k8s.Create(t.Context(), o); err != nil {

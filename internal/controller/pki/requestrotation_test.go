@@ -598,7 +598,7 @@ func TestBothCredentialsRotateAtOnceAndTheirOldOnesLeaveInOneStampedWrite(t *tes
 	if !slices.Equal(uidsOn(fresh.key), []types.UID{requests.UID}) || !containsCert(fresh.bundle, fresh.ca) {
 		t.Fatal("the rotation of the request CA did not start beside the client CA's")
 	}
-	handedOver(t, r, clock, cp)
+	taken(t, r, clock, cp)
 	expectRotation(t, client, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
 	expectRotation(t, requests, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 	before := reductionOf(t, cp)
@@ -629,8 +629,8 @@ func TestTheEndOfARequestCARotationKeepsWhatAClientCARotationStillTrusts(t *test
 	first := readClientCAs(t, cp)
 	client := newRotation(t, cp, "client", 0)
 	begun(t, r, clock, cp, client)
-	p := handedOver(t, r, clock, cp)
-	held := p.bundle
+	taken(t, r, clock, cp)
+	held := readClientCAs(t, cp).bundle
 	old := readRequestCAs(t, cp).ca
 	requests := newRotation(t, cp, "requests", 0, ofRequestCA)
 	requestsBegun(t, r, clock, cp, requests.UID)
@@ -645,8 +645,8 @@ func TestTheEndOfARequestCARotationKeepsWhatAClientCARotationStillTrusts(t *test
 			t.Errorf("the request CA's end dropped %s, issued by %s, from the bundle", c.Subject.CommonName, c.Issuer.CommonName)
 		}
 	}
-	if !containsCert(after, first.ca) || !containsCert(after, first.signer) || !containsCert(after, p.signer) {
-		t.Error("the request CA's end dropped the old client CA, its signer or the new CA's signer")
+	if !containsCert(after, first.ca) || !containsCert(after, first.signer) {
+		t.Error("the request CA's end dropped the old client CA or the kubelet signer")
 	}
 }
 

@@ -72,6 +72,9 @@ func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.Crede
 	if t.clientQueue, err = r.readQueue(ctx, t, t.clientRecord(), lodiav1alpha1.RotationCredentialClientCA, objects); err != nil {
 		return nil, err
 	}
+	if t.signerQueue, err = r.readQueue(ctx, t, t.signerRecord().record, lodiav1alpha1.RotationCredentialKubeletSigner, objects); err != nil {
+		return nil, err
+	}
 	if t.requestQueue, err = r.readQueue(ctx, t, t.requestRecord(), lodiav1alpha1.RotationCredentialKubeconfigRequestCA, objects); err != nil {
 		return nil, err
 	}
@@ -93,7 +96,7 @@ func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.Crede
 	}
 	answer := t.answer(t.certificatesReady())
 	answer.notAfter = t.notAfter()
-	return answer, errors.Join(t.writeErr, r.reportQueue(ctx, t, &t.clusterQueue, r.clusterStands(t)), r.reportQueue(ctx, t, &t.internalQueue, r.internalStands(t, r.internalStates(t))), r.reportQueue(ctx, t, &t.clientQueue, r.clientStands(t)), r.reportQueue(ctx, t, &t.requestQueue, r.requestStands(t)), r.reportQueue(ctx, t, &t.keyQueue, r.keyStands(t)), r.reportQueue(ctx, t, &t.encryptionQueue, t.encryptionStands()))
+	return answer, errors.Join(t.writeErr, r.reportQueue(ctx, t, &t.clusterQueue, r.clusterStands(t)), r.reportQueue(ctx, t, &t.internalQueue, r.internalStands(t, r.internalStates(t))), r.reportQueue(ctx, t, &t.clientQueue, r.clientStands(t)), r.reportQueue(ctx, t, &t.signerQueue, r.signerStands(t)), r.reportQueue(ctx, t, &t.requestQueue, r.requestStands(t)), r.reportQueue(ctx, t, &t.keyQueue, r.keyStands(t)), r.reportQueue(ctx, t, &t.encryptionQueue, t.encryptionStands()))
 }
 
 // Wait tells the rotations of a ControlPlane that is paused or being deleted, for which there is no answer.
@@ -165,6 +168,7 @@ func (t *tenant) putBack() string {
 // certificatesReady counts a failed write as what it would have changed.
 func (t *tenant) certificatesReady() metav1.Condition {
 	c := metav1.Condition{Type: lodiav1alpha1.ConditionCertificatesReady, Status: metav1.ConditionFalse}
+	signerLost := t.signer.own != nil && t.signer.pair == nil
 	switch {
 	case len(t.missingCAs) > 0 || t.signerWithoutBundle:
 		c.Reason, c.Message = lodiav1alpha1.ReasonCAMissing, t.missingCAMessage()
@@ -177,12 +181,12 @@ func (t *tenant) certificatesReady() metav1.Condition {
 		}
 	case len(t.unreadable) > 0 || t.lackedKey != "":
 		c.Reason, c.Message = lodiav1alpha1.ReasonSecretUnreadable, t.unreadableMessage()+t.putBack()
-	case len(t.pending) > 0 || t.signerLost || t.etcdPairAwaited:
+	case len(t.pending) > 0 || signerLost || t.etcdPairAwaited:
 		var issuing []string
 		if len(t.pending) > 0 {
 			issuing = append(issuing, "not written yet: "+listed(t.pending)+"; "+apistatus.Failure(t.writeErr))
 		}
-		if t.signerLost {
+		if signerLost {
 			issuing = append(issuing, t.nextSigner())
 		}
 		if t.etcdPairAwaited {
@@ -204,7 +208,7 @@ func (t *tenant) certificatesReady() metav1.Condition {
 
 func (t *tenant) nextSigner() string {
 	if t.promotion.IsZero() {
-		return t.secret(lodiav1alpha1.KubeletSignerSecret) + " holds no usable signer; its successor signs once " + t.secret(lodiav1alpha1.ClientCASecret) + " trusts it"
+		return t.secret(lodiav1alpha1.KubeletSignerSecret) + " holds no usable signer; its successor signs once every API server trusts it"
 	}
 	return t.secret(lodiav1alpha1.KubeletSignerSecret) + " holds no usable signer; its successor signs from " + rfc3339(t.promotion) + " on"
 }

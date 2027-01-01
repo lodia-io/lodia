@@ -22,15 +22,6 @@ import (
 	"go.lodia.io/lodia/internal/certs"
 )
 
-func expiredSigner(t *testing.T, cp *lodiav1alpha1.ControlPlane) []byte {
-	t.Helper()
-	c, err := parseTLS(t, secretOf(t, cp, "dev-cakey-client")).Issue(certs.Profile{CommonName: "kubelet-signer@1", CA: true}, time.Now().Add(-2*time.Hour), time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return mustPEM(t, c.Cert)
-}
-
 func expectKeys(t *testing.T, s *corev1.Secret, want ...string) {
 	t.Helper()
 	if got := slices.Sorted(maps.Keys(s.Data)); !slices.Equal(got, slices.Sorted(slices.Values(want))) {
@@ -43,7 +34,7 @@ func TestAKeyThatPKIDoesNotWriteIsRemovedFromItsSecrets(t *testing.T) {
 	cp := controlPlane(t, "records-removed")
 	publishEndpoint(t, cp)
 	reconcile(t, r, cp)
-	stale := expiredSigner(t, cp)
+	stale := mustPEM(t, newCA(t, "kubelet-signer@1", time.Now().Add(-2*time.Hour), time.Hour))
 	before := map[string]*corev1.Secret{}
 	for _, name := range []string{"dev-cakey-client", "dev-kubelet-signer", "dev-cakey-kubeconfig-requests"} {
 		before[name] = secretOf(t, cp, name)
@@ -67,27 +58,27 @@ func TestARemovalLeavesEveryKeyPKIWrites(t *testing.T) {
 	cp := controlPlane(t, "records-kept")
 	publishEndpoint(t, cp)
 	reconcile(t, r, cp)
-	clientCA := parseTLS(t, secretOf(t, cp, "dev-cakey-client"))
-	replaced, err := clientCA.Issue(certs.Profile{CommonName: "kubelet-signer@1", CA: true}, time.Now().Add(-10*time.Minute), time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
+	replaced := newCA(t, "kubelet-signer@1", time.Now().Add(-10*time.Minute), time.Hour)
+	updateSecret(t, cp, "dev-kubelet-signer", func(s *corev1.Secret) { s.Data["replaced.crt"] = mustPEM(t, replaced) })
 	bundle := secretOf(t, cp, "dev-client-ca")
 	held, err := certs.ParseCerts(bundle.Data[lodiav1alpha1.CACertKey])
 	if err != nil {
 		t.Fatal(err)
 	}
-	bundle.Data = map[string][]byte{lodiav1alpha1.CACertKey: mustBundle(t, append(held, replaced.Cert)...)}
+	bundle.Data = map[string][]byte{lodiav1alpha1.CACertKey: mustBundle(t, append(held, replaced)...)}
 	if err := k8s.Update(t.Context(), bundle); err != nil {
 		t.Fatal(err)
 	}
 	reconcileOnce(t, r, cp)
 	signer := secretOf(t, cp, "dev-kubelet-signer")
-	expectKeys(t, signer, lodiav1alpha1.TLSCertKey, lodiav1alpha1.TLSPrivateKeyKey, "replaced.crt")
-	updateSecret(t, cp, "dev-kubelet-signer", func(s *corev1.Secret) { s.Data["stale.crt"] = expiredSigner(t, cp) })
+	kept := []string{lodiav1alpha1.TLSCertKey, lodiav1alpha1.TLSPrivateKeyKey, "replaced.crt", "rotation-grace-seconds", "rotation-since"}
+	expectKeys(t, signer, kept...)
+	updateSecret(t, cp, "dev-kubelet-signer", func(s *corev1.Secret) {
+		s.Data["stale.crt"] = mustPEM(t, newCA(t, "kubelet-signer@1", time.Now().Add(-2*time.Hour), time.Hour))
+	})
 	reconcileOnce(t, r, cp)
 	after := secretOf(t, cp, "dev-kubelet-signer")
-	expectKeys(t, after, lodiav1alpha1.TLSCertKey, lodiav1alpha1.TLSPrivateKeyKey, "replaced.crt")
+	expectKeys(t, after, kept...)
 	if !maps.EqualFunc(after.Data, signer.Data, bytes.Equal) {
 		t.Error("the removal changed a key that a run writes")
 	}

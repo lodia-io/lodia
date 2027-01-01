@@ -152,44 +152,19 @@ Only a [rotation](../guides/rotate-credentials.md#a-leaked-kubeconfig) ends exis
 
 ### client-ca, together with the kubelet signer
 
-The running API servers publish the certificates that they trust.
-These commands keep those of the client CA, and leave out what the cluster's administrators added:
+Each running pod of `kube-apiserver` has the file `ca.crt` in the volume `client-ca`, and so has one of `kube-controller-manager`.
+Read it [as above](#encryption-config-and-sa-keys), and put it back:
 
 ```sh
-mkdir client-ca && cd client-ca
-kubectl -n team-a get secret prod-eu-lodia-kubeconfig -o jsonpath='{.data.kubeconfig}' | base64 -d > lodia.kubeconfig
-kubectl config view --kubeconfig=lodia.kubeconfig --raw \
-  -o jsonpath='{.users[0].user.client-certificate-data}' | base64 -d > lodia.crt
-kubectl -n team-a port-forward service/prod-eu-kube-apiserver 6443:443 > port-forward.log &
-sleep 3
-kubectl --kubeconfig=lodia.kubeconfig --server=https://127.0.0.1:6443 -n kube-system \
-  get configmap extension-apiserver-authentication -o jsonpath='{.data.client-ca-file}' > trusted.pem
-kill $!
-awk '/BEGIN CERTIFICATE/{n++} /BEGIN CERTIFICATE/,/END CERTIFICATE/{print > ("cert-" n ".pem")}' trusted.pem
-for f in $(find . -name 'cert-*.pem'); do
-  openssl verify -untrusted lodia.crt -CAfile "$f" lodia.crt > /dev/null 2>&1 && cat "$f"; done > root.crt
-cat root.crt > roots.crt
-kubectl -n team-a get secret prod-eu-cakey-client --ignore-not-found \
-  -o jsonpath='{.data.replaced\.crt}' | base64 -d >> roots.crt
-for f in $(find . -name 'cert-*.pem'); do
-  openssl verify -CAfile roots.crt "$f" > /dev/null 2>&1 && cat "$f"; done > ca.crt
-for key in tls replaced; do
-  kubectl -n team-a get secret prod-eu-cakey-kubeconfig-requests -o jsonpath="{.data.$key\.crt}" | base64 -d >> ca.crt; done
-grep -c 'BEGIN CERTIFICATE' root.crt ca.crt
-```
-
-If either count is 0, stop: mend what the errors say, such as a busy port 6443, and begin again in a new folder.
-Only if the cluster's API no longer answers, or Lodia's kubeconfig is gone or refused, [cut every node off](../guides/rotate-credentials.md#when-the-nodes-have-to-join-again) with a new client CA.
-
-With both above 0, put the bundle back:
-
-```sh
-kubectl -n team-a create secret generic prod-eu-client-ca --from-file=ca.crt --dry-run=client -o yaml > prod-eu-client-ca.yaml
+kubectl -n team-a create secret generic prod-eu-client-ca \
+  --from-file=ca.crt --dry-run=client -o yaml > prod-eu-client-ca.yaml
 put prod-eu-client-ca.yaml
 ```
 
 Lodia then makes a missing kubelet signer itself.
 A missing `cakey-client` you rotate now, as above.
+
+Only if none of these pods runs, [cut every node off](../guides/rotate-credentials.md#when-the-nodes-have-to-join-again) with a new kubelet signer.
 
 ## When the operator is down
 

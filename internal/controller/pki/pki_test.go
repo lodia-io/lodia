@@ -113,6 +113,7 @@ func TestEveryCertificateVerifiesAgainstItsCA(t *testing.T) {
 		return c
 	}
 	cluster, clientCA, frontProxy, etcd, requests := ca("cluster"), ca("client"), ca("front-proxy"), ca("etcd"), ca("kubeconfig-requests")
+	signer := parseTLS(t, secrets["dev-kubelet-signer"]).Cert
 	ns, n := cp.Namespace, "dev-etcd"
 	forms := func(names ...string) []string {
 		var out []string
@@ -130,7 +131,7 @@ func TestEveryCertificateVerifiesAgainstItsCA(t *testing.T) {
 		usages         []x509.ExtKeyUsage
 		isCA           bool
 	}{
-		{"dev-kubelet-signer", clientCA, "kubelet-signer@", nil, nil, nil, nil, true},
+		{"dev-kubelet-signer", signer, "kubelet-signer@", nil, nil, nil, nil, true},
 		{"dev-apiserver-serving", cluster, "kube-apiserver", nil,
 			[]string{"kubernetes", "kubernetes.default", "kubernetes.default.svc", "kubernetes.default.svc.cluster.local",
 				"dev-kube-apiserver", "dev-kube-apiserver." + ns, "dev-kube-apiserver." + ns + ".svc", "localhost", certSAN},
@@ -173,8 +174,8 @@ func TestEveryCertificateVerifiesAgainstItsCA(t *testing.T) {
 			if !slices.Equal(c.Cert.ExtKeyUsage, row.usages) {
 				t.Errorf("extended key usages %v, want %v", c.Cert.ExtKeyUsage, row.usages)
 			}
-			if c.Cert.IsCA != row.isCA || (row.isCA && (!c.Cert.MaxPathLenZero || c.Cert.MaxPathLen != 0)) {
-				t.Errorf("CA:%t with path length %d (zero: %t), want CA:%t with path length 0", c.Cert.IsCA, c.Cert.MaxPathLen, c.Cert.MaxPathLenZero, row.isCA)
+			if c.Cert.IsCA != row.isCA {
+				t.Errorf("CA:%t, want CA:%t", c.Cert.IsCA, row.isCA)
 			}
 			if c.Cert.KeyUsage&x509.KeyUsageDigitalSignature == 0 {
 				t.Error("no digitalSignature key usage")
@@ -193,7 +194,6 @@ func TestEveryCertificateVerifiesAgainstItsCA(t *testing.T) {
 		}
 	}
 
-	signer := parseTLS(t, secrets["dev-kubelet-signer"]).Cert
 	for _, bundle := range []struct {
 		secret string
 		certs  []*x509.Certificate
@@ -754,7 +754,7 @@ func secretTable(cp string) []secretRow {
 		{cp + "-cakey-kubeconfig-requests", corev1.SecretTypeTLS, tls, false},
 		{cp + "-ca-bundle", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey}, false},
 		{cp + "-client-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey, volumewatch.TimeFile}, false},
-		{cp + "-kubelet-signer", corev1.SecretTypeTLS, tls, false},
+		{cp + "-kubelet-signer", corev1.SecretTypeTLS, slices.Concat([]string{"rotation-grace-seconds", "rotation-since"}, tls), false},
 		{cp + "-apiserver-serving", corev1.SecretTypeTLS, tls, false},
 		{cp + "-apiserver-kubelet-client", corev1.SecretTypeTLS, tls, false},
 		{cp + "-front-proxy-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey, volumewatch.TimeFile}, false},
