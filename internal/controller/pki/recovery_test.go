@@ -26,6 +26,7 @@ import (
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/pki"
+	"go.lodia.io/lodia/internal/volumewatch"
 )
 
 func TestEtcdGenerationsAreKeptByCompleteness(t *testing.T) {
@@ -285,8 +286,7 @@ func TestALostCAOrKeyOfATenantWithAnEtcdIsReportedAndTakenOnceItIsPutBack(t *tes
 		gateway           bool
 		kept              []string
 	}{
-		{"cluster", "dev-cakey-cluster", "dev-ca-bundle", false,
-			append([]string{"dev-apiserver-serving", "dev-apiserver-kubelet-client", "dev-konnectivity-server"}, kubeconfigs...)},
+		{"cluster", "dev-cakey-cluster", "dev-ca-bundle", false, []string{"dev-apiserver-serving", "dev-apiserver-kubelet-client", "dev-konnectivity-server"}},
 		{"client", "dev-cakey-client", "dev-client-ca", false,
 			append([]string{"dev-kubelet-signer", "dev-cakey-kubeconfig-requests"}, kubeconfigs...)},
 		{"front-proxy", "dev-cakey-front-proxy", "dev-front-proxy-ca", false, []string{"dev-front-proxy-client"}},
@@ -363,7 +363,7 @@ func TestALostCAOrKeyOfATenantWithAnEtcdIsReportedAndTakenOnceItIsPutBack(t *tes
 					deleteSecrets(t, cp, row.key)
 				} else {
 					expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
-					if adopted := secretOf(t, cp, row.key); !metav1.IsControlledBy(adopted, cp) || !maps.EqualFunc(adopted.Data, key.Data, bytes.Equal) {
+					if adopted := secretOf(t, cp, row.key); !metav1.IsControlledBy(adopted, cp) || !sameKeys(adopted, key) {
 						t.Errorf("%s put back without an owner was not adopted with its data", row.key)
 					}
 					deleteSecrets(t, cp, lost...)
@@ -553,6 +553,19 @@ func TestNoCAOrKeyIsMadeForATenantThatHasHadAnEtcd(t *testing.T) {
 		if !containsCert(bundle, c) {
 			t.Errorf("the bundle holds %v, without %s", subjects(bundle), c.Subject.CommonName)
 		}
+	}
+}
+
+func TestAClusterCABundlePutBackWithoutATimeGetsOneWhileItsKeyIsLost(t *testing.T) {
+	cp, r, clock := clusterTenant(t, "cluster-bundle-back")
+	copied := secretOf(t, cp, "dev-ca-bundle").Data[lodiav1alpha1.CACertKey]
+	deleteSecrets(t, cp, "dev-cakey-cluster", "dev-ca-bundle")
+	pass(t, r, clock, cp)
+	putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-ca-bundle"}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{lodiav1alpha1.CACertKey: copied}})
+	pass(t, r, clock, cp)
+	bundle := secretOf(t, cp, "dev-ca-bundle")
+	if at := bundle.Annotations[lodiav1alpha1.RestartTimeAnnotation]; at == "" || string(bundle.Data[volumewatch.TimeFile]) != at || !bytes.Equal(bundle.Data[lodiav1alpha1.CACertKey], copied) {
+		t.Errorf("the bundle has the time %q beside %q, for which a controller manager waits", bundle.Annotations[lodiav1alpha1.RestartTimeAnnotation], bundle.Data)
 	}
 }
 

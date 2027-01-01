@@ -124,16 +124,15 @@ func TestAClassEditWaitsUntilItsGenerationIsGranted(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name, quota string
-		class       func(name, credentialsNamespace string) *lodiav1alpha1.DatastoreClass
+		class       func(name string) *lodiav1alpha1.DatastoreClass
 	}{
 		{"with a backup store", "2Gi", fullClass},
-		{"without a backup store", "4Gi", func(name, _ string) *lodiav1alpha1.DatastoreClass { return newClass(name, "Retain") }},
+		{"without a backup store", "4Gi", func(name string) *lodiav1alpha1.DatastoreClass { return newClass(name, "Retain") }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			ns, credentialsNamespace := namespace(t), namespace(t)
+			ns := namespace(t)
 			cp := "waits-" + strings.Fields(c.name)[0]
-			create(t, credentials(credentialsNamespace))
-			createClass(t, c.class(cp, credentialsNamespace))
+			createClass(t, c.class(cp))
 			r := classTenant(t, ns, cp, cp)
 			runsClass(t, ns, cp, c.quota, "1")
 			waits := func(generation string) string {
@@ -330,48 +329,11 @@ func TestANewEtcdTakesTheClassAsItIs(t *testing.T) {
 	runsClass(t, ns, cp, "1Gi", "3")
 }
 
-func TestAStoreMoveThatWaitsForItsGenerationKeepsTheCopyOfTheStoreTheEtcdNames(t *testing.T) {
-	t.Parallel()
-	ns, credentialsNamespace := namespace(t), namespace(t)
-	const cp = "waits-store"
-	create(t, credentials(credentialsNamespace))
-	createClass(t, fullClass(cp, credentialsNamespace))
-	r := classTenant(t, ns, cp, cp)
-	copied := func(t *testing.T, bucket, accessKeyID, region string) {
-		t.Helper()
-		if got := getEtcd(t, ns, cp).Spec.Backup.Store.Container; *got != bucket {
-			t.Errorf("the Etcd is on bucket %s, want %s", *got, bucket)
-		}
-		if secret := getCopy(t, ns, cp); string(secret.Data["accessKeyID"]) != accessKeyID || string(secret.Data["region"]) != region {
-			t.Errorf("%s holds accessKeyID %s and region %s, want %s and %s", secret.Name, secret.Data["accessKeyID"], secret.Data["region"], accessKeyID, region)
-		}
-	}
-
-	create(t, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s3-rotated", Namespace: credentialsNamespace}, Data: map[string][]byte{"accessKeyID": []byte("rotated-access")}})
-	editClass(t, cp, func(class *lodiav1alpha1.DatastoreClass) {
-		class.Spec.Backup.Store.SecretRef.Name, class.Spec.Backup.Store.Region = "s3-rotated", "eu-west-1"
-	})
-	mustPass(t, r, ns, cp)
-	copied(t, "lodia-backups", "rotated-access", "eu-west-1")
-
-	create(t, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s3-other", Namespace: credentialsNamespace}, Data: map[string][]byte{"accessKeyID": []byte("other-access")}})
-	editClass(t, cp, func(class *lodiav1alpha1.DatastoreClass) {
-		class.Spec.Backup.Store.Bucket, class.Spec.Backup.Store.SecretRef.Name = "other-bucket", "s3-other"
-	})
-	mustPass(t, r, ns, cp)
-	copied(t, "lodia-backups", "rotated-access", "eu-west-1")
-
-	grantClass(t, ns, cp, cp)
-	mustPass(t, r, ns, cp)
-	copied(t, "other-bucket", "other-access", "eu-west-1")
-}
-
 func TestAPassThatFindsEverythingAsItLeftItSendsNothingAndReadsNothingLive(t *testing.T) {
 	t.Parallel()
-	ns, credentialsNamespace := namespace(t), namespace(t)
+	ns := namespace(t)
 	const cp = "settled"
-	create(t, credentials(credentialsNamespace))
-	createClass(t, fullClass(cp, credentialsNamespace))
+	createClass(t, fullClass(cp))
 	r := classTenant(t, ns, cp, cp)
 	create(t, claim(ns, cp+"-etcd-"+cp+"-etcd-0", nil))
 	grantClass(t, ns, cp, cp)
@@ -387,72 +349,6 @@ func TestAPassThatFindsEverythingAsItLeftItSendsNothingAndReadsNothingLive(t *te
 			t.Errorf("a pass %s later sent %q and read %q live, want neither", later, sent, read)
 		}
 	}
-}
-
-func TestTheClassCredentialsAreLookedAtOnceTheLastAnswerIsOver(t *testing.T) {
-	t.Parallel()
-	ns, credentialsNamespace := namespace(t), namespace(t)
-	const cp = "looked-at"
-	source := func(name, accessKeyID string) *corev1.Secret {
-		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: credentialsNamespace}, Data: map[string][]byte{"accessKeyID": []byte(accessKeyID)}}
-	}
-	create(t, source("s3", "first"))
-	createClass(t, fullClass(cp, credentialsNamespace))
-	r := classTenant(t, ns, cp, cp)
-	var live testenv.Requests
-	r.Reader = live.Server(k8s)
-	buildertest.Drive(r)
-	passes := func(when string, later time.Duration, wantLooks int, wantCopy string, wantHeld bool) {
-		t.Helper()
-		live.Take()
-		ahead(r, later, func() { mustPass(t, r, ns, cp) })
-		looks := 0
-		for _, request := range live.Take() {
-			if strings.HasPrefix(request, "get Secret s3") {
-				looks++
-			}
-		}
-		copied := string(getCopy(t, ns, cp).Data["accessKeyID"])
-		ready := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
-		if held := strings.Contains(ready.Message, "is held"); looks != wantLooks || copied != wantCopy || held != wantHeld {
-			t.Errorf("%s the pass made %d looks and left the copy with %s and DatastoreReady %q, want %d, %s and the class held: %t", when, looks, copied, ready.Message, wantLooks, wantCopy, wantHeld)
-		}
-	}
-
-	if err := k8s.Update(t.Context(), source("s3", "second")); err != nil {
-		t.Fatal(err)
-	}
-	passes("58 minutes after a look", 58*time.Minute, 0, "first", false)
-	passes("an hour after a look", time.Hour, 1, "second", false)
-
-	edited := getCopy(t, ns, cp)
-	patch := client.MergeFrom(edited.DeepCopy())
-	edited.Data["accessKeyID"] = []byte("somebody's")
-	if err := k8s.Patch(t.Context(), edited, patch); err != nil {
-		t.Fatal(err)
-	}
-	passes("once somebody has changed the copy", time.Hour, 1, "second", false)
-	passes("with the copy put back", time.Hour, 0, "second", false)
-
-	if err := k8s.Delete(t.Context(), source("s3", "")); err != nil {
-		t.Fatal(err)
-	}
-	passes("with the class's Secret gone since the last look", time.Hour, 0, "second", false)
-	editClass(t, cp, quota("3Gi"))
-	passes("after an edit of the class", time.Hour, 1, "second", true)
-	create(t, source("s3", "third"))
-	passes("20 seconds after a look that found no Secret", time.Hour+20*time.Second, 0, "second", true)
-	passes("a minute after a look that found no Secret", time.Hour+time.Minute, 1, "third", false)
-
-	create(t, source("s3-other", "other"))
-	editClass(t, cp, func(class *lodiav1alpha1.DatastoreClass) {
-		class.Spec.Backup.Store.Bucket, class.Spec.Backup.Store.SecretRef.Name = "other-bucket", "s3-other"
-	})
-	passes("after an edit that moves the store", time.Hour+time.Minute, 1, "third", false)
-	passes("while the move waits for its grant", time.Hour+time.Minute, 0, "third", false)
-	grantClass(t, ns, cp, cp)
-	passes("once the move is granted", time.Hour+time.Minute, 1, "other", false)
-	passes("with the Etcd on the class's store", time.Hour+time.Minute, 0, "other", false)
 }
 
 func TestTheClaimsAreListedAgainOnceTheStatefulSetHasChanged(t *testing.T) {
@@ -490,47 +386,6 @@ func TestTheClaimsAreListedAgainOnceTheStatefulSetHasChanged(t *testing.T) {
 	passes("once the StatefulSet has changed", true)
 	labelled()
 	passes("with the new claim labelled", false)
-}
-
-func TestAClassHeldForItsCredentialsAlsoNotesItsWait(t *testing.T) {
-	t.Parallel()
-	ns, credentialsNamespace := namespace(t), namespace(t)
-	const cp = "waits-held"
-	create(t, credentials(credentialsNamespace))
-	createClass(t, fullClass(cp, credentialsNamespace))
-	r := classTenant(t, ns, cp, cp)
-	if err := k8s.Delete(t.Context(), credentials(credentialsNamespace)); err != nil {
-		t.Fatal(err)
-	}
-	editClass(t, cp, func(class *lodiav1alpha1.DatastoreClass) {
-		class.Spec.Etcd.QuotaBackendBytes = new(resource.MustParse("3Gi"))
-	})
-	mustPass(t, r, ns, cp)
-	want := "; DatastoreClass " + cp + " generation 2 is not applied yet: Progressing says what it waits for; DatastoreClass " + cp + " is held: its credentials Secret " + credentialsNamespace + "/s3 is missing"
-	if message := trueWith(t, ns, cp, lodiav1alpha1.ReasonSecretNotFound); !strings.HasSuffix(message, want) {
-		t.Errorf("DatastoreReady says %q, want it to end with %q", message, want)
-	}
-	grantClass(t, ns, cp, cp)
-	mustPass(t, r, ns, cp)
-	runsClass(t, ns, cp, "2Gi", "1")
-}
-
-func TestAHeldPassGivesTheCredentialsHoldItsReason(t *testing.T) {
-	t.Parallel()
-	ns, credentialsNamespace := namespace(t), namespace(t)
-	const cp = "held-reason"
-	create(t, credentials(credentialsNamespace))
-	createClass(t, fullClass(cp, credentialsNamespace))
-	heldTenant(t, ns, cp, cp, nil)
-	if err := k8s.Delete(t.Context(), credentials(credentialsNamespace)); err != nil {
-		t.Fatal(err)
-	}
-	mustPass(t, operatorAt(k8s, revision), ns, cp)
-	wasHeld(t, ns, cp, revision)
-	want := "; DatastoreClass " + cp + " is held: its credentials Secret " + credentialsNamespace + "/s3 is missing"
-	if message := trueWith(t, ns, cp, lodiav1alpha1.ReasonSecretNotFound); !strings.HasSuffix(message, want) {
-		t.Errorf("under the operator hold DatastoreReady says %q, want it to end with %q", message, want)
-	}
 }
 
 func unrolledTenant(t *testing.T, ns, name string) *controlplane.Reconciler {
@@ -681,9 +536,8 @@ func TestAnEtcdCreatedAgainFromAnotherClassReportsItsOwnClass(t *testing.T) {
 func TestAPassThatKeepsTheClassFromAStaleCacheWritesNoOlderClassBack(t *testing.T) {
 	t.Parallel()
 	const cp = "stale-keep"
-	ns, credentialsNamespace := namespace(t), namespace(t)
-	create(t, credentials(credentialsNamespace))
-	createClass(t, fullClass(cp, credentialsNamespace))
+	ns := namespace(t)
+	createClass(t, fullClass(cp))
 	r := unrolledTenant(t, ns, cp)
 	before := getEtcd(t, ns, cp)
 	editClass(t, cp, quota("3Gi"))

@@ -51,7 +51,7 @@ func TestAWaitingClassKeepsTheEtcdsResourcesAndItsGoRuntime(t *testing.T) {
 	}
 	e := &Engine{}
 	defaults := map[string]lodiav1alpha1.Resources{"etcd": figures("128Mi", "2Gi"), "etcd-backup-restore": figures("128Mi", "1Gi")}
-	rendered, _ := e.Render(cp, class, "", 1, nil, nil, nil, 1, defaults)
+	rendered, _ := e.Render(cp, class, 1, nil, nil, nil, 1, defaults)
 	current := &Store{etcd: rendered.etcd.DeepCopy()}
 	current.etcd.UID, current.etcd.ResourceVersion = "e7cd0000-0000-4000-8000-000000000001", "7"
 	if want := []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "1610612736"}}; !slices.Equal(current.etcd.Spec.Etcd.EnvVar, want) {
@@ -60,7 +60,7 @@ func TestAWaitingClassKeepsTheEtcdsResourcesAndItsGoRuntime(t *testing.T) {
 	raised := map[string]lodiav1alpha1.Resources{"etcd": figures("256Mi", "8Gi"), "etcd-backup-restore": figures("256Mi", "4Gi")}
 	for name, edit := range map[string]map[string]lodiav1alpha1.Resources{"a class edit": defaults, "a configuration edit": raised, "both defaults emptied": nil} {
 		t.Run(name, func(t *testing.T) {
-			kept, _ := e.Render(cp, nil, "", 1, current, nil, nil, 1, edit)
+			kept, _ := e.Render(cp, nil, 1, current, nil, nil, 1, edit)
 			if !equality.Semantic.DeepEqual(kept.etcd.Spec, current.etcd.Spec) {
 				t.Errorf("while its class waits the Etcd's spec becomes %+v, want %+v", kept.etcd.Spec, current.etcd.Spec)
 			}
@@ -126,7 +126,7 @@ func TestTheEtcdsResourcesMergeOverTheDefaultsAndItsGoRuntimeFollowsItsLimit(t *
 				ObjectMeta: metav1.ObjectMeta{Name: "standard", UID: "c1a55000-0000-4000-8000-000000000001", Generation: 1},
 				Spec:       lodiav1alpha1.DatastoreClassSpec{Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("20Gi")}, Etcd: c.settings},
 			}
-			rendered, _ := (&Engine{}).Render(cp, class, "", 1, nil, nil, nil, 1, c.defaults)
+			rendered, _ := (&Engine{}).Render(cp, class, 1, nil, nil, nil, 1, c.defaults)
 			spec := rendered.etcd.Spec
 			if !equality.Semantic.DeepEqual(spec.Etcd.Resources, c.etcd) {
 				t.Errorf("spec.etcd.resources is %v, want %v", spec.Etcd.Resources, c.etcd)

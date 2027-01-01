@@ -28,7 +28,7 @@ func TestAnImageIsSignedOnceByOneIdentity(t *testing.T) {
 	)
 	release := []string{"TAG=" + releaseTag}
 	ofMain := []string{"TAG=v0.0.0-20261225100000-aaaaaaaaaaaa", "RELEASE_WORKFLOW=lodia-io/lodia/.github/workflows/ci.yml", "RELEASE_REF=refs/heads/main"}
-	images, chart := references[:3], "sign --yes "+references[3]
+	images, chart := references[:4], "sign --yes "+references[4]
 	repository, _, _ := strings.Cut(images[1], "@")
 	var signed, all []string
 	for _, image := range images {
@@ -55,7 +55,7 @@ func TestAnImageIsSignedOnceByOneIdentity(t *testing.T) {
 		{name: "a last platform without a signature", as: ofMain, index: index, unsigned: repository + "@sha256:arm64", want: []string{again, chart}},
 		{name: "indexes that the registry does not give", as: ofMain, want: all},
 		{name: "an index without a signature that the registry refuses", as: ofMain, index: index, unsigned: images[1], refused: images[1], want: []string{again}, fails: true},
-		{name: "a chart whose signature the registry refuses", as: ofMain, index: index, refused: references[3], want: []string{chart}, fails: true},
+		{name: "a chart whose signature the registry refuses", as: ofMain, index: index, refused: references[4], want: []string{chart}, fails: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			box := newToolbox(t, map[string]string{"cosign": signingCosign, "crane": indexCrane})

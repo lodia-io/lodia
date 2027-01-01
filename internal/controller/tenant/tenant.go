@@ -62,9 +62,7 @@ type Reconciler struct {
 	Clock   clock.PassiveClock
 	// ApplyPeriod brings the next pass where no event does: for what changes inside the tenant, and for a Secret that is missing or not this ControlPlane's.
 	ApplyPeriod time.Duration
-	// SignerPropagation is how long a change of a bundle may take to reach every API server, as pki.Part has it.
-	SignerPropagation time.Duration
-	ExecImage         string
+	ExecImage   string
 	// Revision is the running operator's.
 	Revision string
 	// Dial is for tests: envtest has no DNS for the tenant's Service.
@@ -202,8 +200,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	if err := errors.Join(joined(refused), unanswered, err); err != nil {
 		return ctrl.Result{}, err
 	}
-	if look.after > 0 && (result.RequeueAfter == 0 || look.after < result.RequeueAfter) {
-		result.RequeueAfter = look.after
+	if look.missing {
+		result.RequeueAfter = r.ApplyPeriod
 	}
 	return result, nil
 }
@@ -237,7 +235,17 @@ func (r *Reconciler) addons(ctx context.Context, cp, stored *lodiav1alpha1.Contr
 		return r.hold(ctx, cp, stored, tenant, objects, applied, available, refused)
 	}
 
-	others, refused, written, applyErr := applyInventory(ctx, tenant, objects)
+	reported := ptr.Deref(cp.Status.Addons, lodiav1alpha1.AddonsStatus{})
+	clusterCA, signed, applyErr := clusterCATime(ctx, cp, tenant, bundle)
+	if applyErr == nil && !signed {
+		applyErr = tenant.keepClusterInfo(ctx, v.clusterInfo, v.Server)
+	}
+	var others []foreignObject
+	var refused []*failure
+	var written []entry
+	if applyErr == nil {
+		others, refused, written, applyErr = applyInventory(ctx, tenant, objects)
+	}
 	var rolled metav1.Condition
 	var rolloutErr error
 	_, _, answered := outcome(applyErr)
@@ -260,12 +268,9 @@ func (r *Reconciler) addons(ctx context.Context, cp, stored *lodiav1alpha1.Contr
 		// Without an answer a True stays, and so do a refused object and another owner's: nothing says that they are gone.
 		found = new(newCondition(cp, applied.Type, metav1.ConditionFalse, reason, message))
 	}
-	reported := ptr.Deref(cp.Status.Addons, lodiav1alpha1.AddonsStatus{})
 	var addons lodiav1alpha1.AddonsStatus
 	if contains(written, entryOf(v.clusterInfo)) {
-		var err error
-		addons.ClusterCATime, err = clusterCATime(ctx, cp, tenant, bundle)
-		syncErr = errors.Join(syncErr, err)
+		addons.ClusterCATime = clusterCA
 	}
 	if applyErr == nil && len(refused) == 0 && len(others) == 0 {
 		addons.Rendered = lodiav1alpha1.Rendered{Version: v.Version, OperatorRevision: r.Revision}

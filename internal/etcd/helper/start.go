@@ -115,9 +115,12 @@ func (h *Helper) look() *launch {
 		// A start that broke off before its first entry leaves a database, and with it perhaps the head of a log.
 		// On that head etcd would wait for ever for a leader
 		// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/bootstrap.go#L494-L502).
-		if err := os.RemoveAll(h.member()); err != nil {
-			page.State, page.Failed, page.Waits = etcdpage.StateFailed, err.Error(), "the volume to be writable"
-			break
+		if v.remains {
+			h.log.Info("what is no data is deleted", "path", h.member())
+			if err := os.RemoveAll(h.member()); err != nil {
+				page.State, page.Failed, page.Waits = etcdpage.StateFailed, err.Error(), "the volume to be writable"
+				break
+			}
 		}
 		return &launch{words: append(v.words, h.seen.id), flags: []string{
 			"--initial-cluster=" + h.name + "=" + h.peer,

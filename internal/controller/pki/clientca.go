@@ -231,9 +231,12 @@ func (r *Part) clientBundle(ctx context.Context, t *tenant) error {
 
 // clientLeaf is what a kubeconfig shows: a certificate of the client CA once that signs, and until then the stored one.
 // Where that has ended, the client CA signs at once, since no other can be had.
+// Without the client CA's key the stored one stays, or none, and the file follows the cluster CA alone.
 func (r *Part) clientLeaf(t *tenant, stored *certs.Certificate, p certs.Profile) (*certs.Certificate, error) {
 	ca, taken := t.client.own, r.taken(t)
 	switch {
+	case ca == nil:
+		return stored, nil
 	case stored == nil:
 	case t.current(stored, ca, p):
 		t.wakeAt(certs.RenewalTime(stored.Cert))

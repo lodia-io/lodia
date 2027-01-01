@@ -19,8 +19,8 @@ func TestAnEtcdBringsAPassOnlyForWhatAPassReads(t *testing.T) {
 		return &druidv1alpha1.Etcd{Status: druidv1alpha1.EtcdStatus{Conditions: []druidv1alpha1.Condition{{Type: conditionType, Status: status, LastUpdateTime: metav1.Now()}}}}
 	}
 	for conditionType, want := range map[druidv1alpha1.ConditionType]bool{
-		druidv1alpha1.ConditionTypeReady: true, druidv1alpha1.ConditionTypeScaleOperationComplete: true,
-		druidv1alpha1.ConditionTypeBackupReady: false, druidv1alpha1.ConditionTypeAllMembersReady: false,
+		druidv1alpha1.ConditionTypeScaleOperationComplete: true,
+		druidv1alpha1.ConditionTypeReady:                  false, druidv1alpha1.ConditionTypeBackupReady: false, druidv1alpha1.ConditionTypeAllMembersReady: false,
 	} {
 		update := event.UpdateEvent{ObjectOld: with(conditionType, druidv1alpha1.ConditionTrue), ObjectNew: with(conditionType, druidv1alpha1.ConditionFalse)}
 		if got := (&etcddruid.Engine{}).StoreChanged().Update(update); got != want {

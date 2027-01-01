@@ -12,8 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"k8s.io/apimachinery/pkg/types"
-
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
@@ -35,13 +33,6 @@ const ClientCAKeySecret lodiav1alpha1.Secret = "cakey-client"
 // LinksKey holds, beside a CA in its Secret, the certificates that lead from it to the CAs before it, newest first.
 // They stand behind each certificate that it signs, so that whoever trusts only one of those accepts it.
 const LinksKey = "links.crt"
-
-// The RestartTimeAnnotation of <cp>-etcd-ca, for lodia-exec wait-etcd: RestartTimeKey holds it beside the CAs, and EtcdCATimeEnv has the one that a pod asks for.
-// kube-apiserver reads the file once, and a kubelet can start it on an older copy.
-const (
-	RestartTimeKey = "restart-time"
-	EtcdCATimeEnv  = "ETCD_CA_TIME"
-)
 
 // Builder is the name of the controller that builds a control plane, and BuilderFieldManager the field manager of all its writes.
 const (
@@ -111,9 +102,6 @@ func ServiceHost(namespace, service string) string { return service + "." + name
 // OperatorPods are the labels that the chart gives the operator's pods.
 func OperatorPods() map[string]string { return map[string]string{"app.kubernetes.io/name": "lodia"} }
 
-// BackupSealKey shows in a restored etcd whose data it holds (docs/decisions/backups-are-sealed.md).
-func BackupSealKey(backup types.UID) string { return "/lodia.io/backups/" + string(backup) }
-
 // RehearsalMarkKey holds the UID of the last Job that rehearses a restore of the ControlPlane's snapshots
 // (docs/decisions/rehearse-a-restore.md).
 const RehearsalMarkKey = "/lodia.io/rehearsal"
@@ -142,7 +130,7 @@ func RestartTime(annotations map[string]string) time.Time {
 // Refusals are the reasons by which a condition, whatever its status, says that something is refused.
 // On one of them the builder stops a change
 // (docs/decisions/conditions-report-availability.md),
-// and a held writer tries the grant's writes
+// and a held writer, or a builder that waits, tries its next writes
 // (docs/decisions/held-writes-by-dry-run.md).
 func Refusals() []string {
 	return []string{

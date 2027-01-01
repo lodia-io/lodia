@@ -12,7 +12,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
-	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -74,12 +73,12 @@ func memberOn(t *testing.T, host, script, binary string) *member {
 	dir := t.TempDir()
 	m := &member{
 		t: t, claim: filepath.Join(dir, "claim"), starts: filepath.Join(dir, "starts"), output: filepath.Join(dir, "output"),
-		client: "http://" + net.JoinHostPort(host, freePort(t, host)), etcd: "http://" + net.JoinHostPort(host, freePort(t, host)),
+		client: "http://" + net.JoinHostPort(host, testetcd.Port(t, host)), etcd: "http://" + net.JoinHostPort(host, testetcd.Port(t, host)),
 		times: times{look: 50 * time.Millisecond, hurry: 10 * time.Millisecond, ask: time.Second, cut: 10 * time.Second, mute: time.Hour},
 	}
 	m.cfg = Config{
 		ControlPlane: controlPlane, Pod: "pod-1", Word: filepath.Join(dir, "word"), Own: filepath.Join(dir, "own"),
-		Page: net.JoinHostPort(host, freePort(t, host)),
+		Page: net.JoinHostPort(host, testetcd.Port(t, host)),
 		Etcd: []string{
 			filepath.Join(dir, "etcd"), "--name=cp-etcd-0", "--data-dir=" + filepath.Join(m.claim, "etcd"),
 			"--listen-client-urls=" + m.client, "--advertise-client-urls", m.client,
@@ -106,20 +105,6 @@ func memberOn(t *testing.T, host, script, binary string) *member {
 		}
 	})
 	return m
-}
-
-func freePort(t *testing.T, host string) string {
-	t.Helper()
-	for range 100 {
-		port := strconv.Itoa(10_000 + rand.IntN(20_000))
-		l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(host, port))
-		if err == nil {
-			_ = l.Close()
-			return port
-		}
-	}
-	t.Fatal("no port is free")
-	return ""
 }
 
 func (m *member) prepare() (*Helper, context.Context) {

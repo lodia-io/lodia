@@ -4,9 +4,9 @@ Decided 2026-10-25.
 
 ## Decision
 
-- **What ships:** three images and the chart, all in `ghcr.io/lodia-io`.
+- **What ships:** four images and the chart, all in `ghcr.io/lodia-io`.
   `ko` builds the images for amd64 and arm64 on distroless, each with [an SBOM](https://ko.build/features/sboms/), and the chart names them by digest.
-- **`lodia-signer` and `lodia-exec` change only with what they are built from:** `.ko.yaml` keeps out the commit that Go [writes](https://pkg.go.dev/cmd/go@go1.27.5#hdr-Compile_packages_and_dependencies) into programs.
+- **`lodia-signer`, `lodia-exec` and `lodia-etcd` change only with what they are built from:** `.ko.yaml` keeps out the commit that Go [writes](https://pkg.go.dev/cmd/go@go1.27.5#hdr-Compile_packages_and_dependencies) into programs.
 - **Two tags at one commit** cut it, `v<version>` and `api/v<version>`, both signed by the maintainer.
   The second is [how Go finds](https://go.dev/ref/mod#vcs-version) the version of a module in a subdirectory.
   A ruleset keeps both from being moved or deleted.
@@ -14,7 +14,7 @@ Decided 2026-10-25.
   Its commit has to be on `main`, with CI and every nightly green at it.
 - **The steps are a list with boxes**, [`RELEASE.md`](../../RELEASE.md), copied into the description of the release's pull request and ticked there.
 - **The GitHub release comes last.**
-  The workflow pushes all four, pulls them with no credentials, signs them, attests where they came from, and [verifies all that](../install/verify.md) as a user does.
+  The workflow pushes all five, pulls them with no credentials, signs them, attests where they came from, and [verifies all that](../install/verify.md) as a user does.
 - **The signature needs no key:** it names the workflow and the tag, through GitHub's OIDC.
 - **Each commit of `main` is published, too**, once all of `ci.yml` is green at it: the same images and chart, signed.
   Its version is `0.0.0-<time>-<commit>`, [Go's form](https://go.dev/ref/mod#pseudo-versions) for a commit with no release before it, and its chart goes to `charts-dev`.
@@ -25,7 +25,7 @@ Decided 2026-10-25.
 
 ## Why
 
-- With the commit in those two, every release would restart each API server, scheduler and node proxy.
+- With the commit in them, every release would restart each API server, scheduler and node proxy.
 - A signature without a key leaves none to guard or replace.
 - A user checks the tag in a signature, so a tag has to mean one commit for good, and its faults to be found before the push.
 - With the release last, none exists that somebody cannot pull or verify.

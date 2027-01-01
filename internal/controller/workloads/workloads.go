@@ -244,7 +244,7 @@ type Deployed struct {
 	// Err holds the refusals, too, and Again is when the part wants to come back.
 	Err   error
 	Again time.Duration
-	// Tries are what a held pass has yet to try.
+	// Tries are what a pass that is held or waits has yet to try.
 	Tries []objectwrite.Object
 
 	generation int64
@@ -280,7 +280,7 @@ func (d *Deployed) Lay(next *lodiav1alpha1.ControlPlane, writes *objectwrite.Pas
 }
 
 // Deploy writes the rest: the public documents, the files, the NetworkPolicies, the Deployments and their budgets.
-// The Deployments wait for the certificates, and until the datastore is open.
+// The Deployments wait for the certificates, but for the repairs, and until the datastore is open.
 func (p *Parts) Deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, exposed *Exposed, certificates *pki.Answered, open bool) *Deployed {
 	out := &Deployed{generation: cp.Generation, apiServer: finding{conditionType: lodiav1alpha1.ConditionAPIServerReady}}
 	out.Err = p.deploy(ctx, cp, writes, memory, exposed, certificates, open, out)
@@ -296,8 +296,6 @@ type Rollout struct {
 	Whole bool
 	// RestartTime is the template's contract.RestartTime.
 	RestartTime time.Time
-	// ProgressTime is when the Deployment last progressed, which for one that has rolled out is the end of its rollout.
-	ProgressTime time.Time
 	// AdvertiseAddress is the API server's alone.
 	AdvertiseAddress string
 }
@@ -314,7 +312,7 @@ func (p *Parts) Rollouts(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (m
 func rolloutsOf(deployments map[string]*appsv1.Deployment) map[string]Rollout {
 	out := map[string]Rollout{}
 	for component, d := range deployments {
-		rollout := Rollout{Revision: d.Annotations[lodiav1alpha1.OperatorRevisionAnnotation], Count: rolloutCount(d), Whole: rolledOutWhole(d), RestartTime: contract.RestartTime(d.Spec.Template.Annotations), ProgressTime: progressedAt(d)}
+		rollout := Rollout{Revision: d.Annotations[lodiav1alpha1.OperatorRevisionAnnotation], Count: rolloutCount(d), Whole: rolledOutWhole(d), RestartTime: contract.RestartTime(d.Spec.Template.Annotations)}
 		if component == apiServer {
 			if addresses := flagsOf(d, advertiseFlag); len(addresses) > 0 {
 				rollout.AdvertiseAddress = addresses[0]
@@ -392,21 +390,6 @@ func (in *inputs) awaited(cp *lodiav1alpha1.ControlPlane, exposed *Exposed, open
 	return nil
 }
 
-// issued says whether each Secret for which a component restarts is there.
-func (in *inputs) issued() bool {
-	if in.certificates == nil {
-		return false
-	}
-	for _, secrets := range restartsFor(in.images, in.gateway) {
-		for _, s := range secrets {
-			if _, ok := in.certificates.RestartTimes[s]; !ok {
-				return false
-			}
-		}
-	}
-	return true
-}
-
 // restartTimes are by component the newest of its Secrets' times and of its template's, so that no answer moves the template back.
 func (in *inputs) restartTimes() map[string]time.Time {
 	out := map[string]time.Time{}
@@ -436,7 +419,7 @@ func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 	awaited := in.awaited(cp, exposed, open)
 	files, filesErr := p.files(ctx, cp, plan, memory, awaited == nil && !held)
 
-	rendered := filesErr == nil && exposed.endpoint != nil && in.target == "" && in.issued()
+	rendered := filesErr == nil && exposed.endpoint != nil && in.target == "" && in.certificates != nil
 	policies := objects(networkPolicies(cp, p.Network))
 	config := files.written
 	if in.report != "" && filesErr == nil {
@@ -450,12 +433,16 @@ func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 	out.Tries = slices.Concat(policies, rest)
 	var results []objectwrite.Result
 	blocked := awaited != nil || !rendered
-	if blocked {
-		results = append(writes.Apply(ctx, policies...), writes.Look(ctx, rest...)...)
-	} else {
+	switch {
+	case !blocked:
 		results = writes.Apply(ctx, out.Tries...)
+	case open:
+		results = append(writes.Apply(ctx, policies...), writes.Repair(ctx, rest...)...)
+	default:
+		results = append(writes.Apply(ctx, policies...), writes.Look(ctx, rest...)...)
 	}
-	if rendered && in.report == "" {
+	// Without an endpoint no Deployment has ever been sent, so nothing stands against one.
+	if filesErr == nil && in.report == "" && (rendered || exposed.endpoint == nil) {
 		writes.Whole(out.apiServer.conditionType)
 	}
 	refusals, failed := objectwrite.Errors(results)
@@ -504,7 +491,7 @@ func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 	if files.refused != "" {
 		found.Refused = []metav1.Condition{{Reason: lodiav1alpha1.ReasonAuthenticationInvalid, Message: files.refused}}
 	}
-	found.Notes = plan.notes(cp, out.issuers, stored, files.pending)
+	found.Notes = append(plan.notes(cp, out.issuers, stored, files.pending), lingering(in.deployments, out.components, in.issuers.now)...)
 	unpublished := pubErr != nil && pub.unserved == ""
 	// Until its last step an edit of the issuers must not read as taken up.
 	found.Behind = held || failed != nil || exposed.failed || unpublished || stepping || len(files.pending) > 0
@@ -534,7 +521,7 @@ func (p *Parts) deployments(cp *lodiav1alpha1.ControlPlane, in *inputs, plan *is
 		hashes:       restartHashes(cp.Name, files.hashed),
 		restarts:     restarts(cp, in.deployments, in.issuers.now),
 		restartTimes: in.restartTimes(),
-		etcdCATime:   in.certificates.RestartTimes[lodiav1alpha1.EtcdCASecret],
+		secretTimes:  in.certificates.RestartTimes,
 		defaults:     p.Resources,
 		issuers:      plan.render,
 		held:         !released,
@@ -545,7 +532,7 @@ func (p *Parts) deployments(cp *lodiav1alpha1.ControlPlane, in *inputs, plan *is
 	}
 	out := objects(rendered)
 	for i, d := range rendered {
-		out[i].Repair = repairing(d)
+		out[i].Repair = repairing(d, in.certificates.Unusable)
 		out[i].Held = func(ctx context.Context) (client.Object, error) {
 			stored, err := p.storedFiles(ctx, cp, files.hashed)
 			if err != nil {
@@ -1354,6 +1341,24 @@ func rolledOut(d *appsv1.Deployment, component string, previous lodiav1alpha1.Co
 	return status
 }
 
+const lostNode = "https://docs.lodia.io/operate/troubleshooting/#a-node-of-the-management-cluster-is-lost"
+
+// lingering notes each restart that waits for a pod past its time to end, since on a lost node one never goes.
+// No rotation waits for the scheduler's.
+func lingering(deployments map[string]*appsv1.Deployment, reported *lodiav1alpha1.ComponentsStatus, now time.Time) []metav1.Condition {
+	var notes []metav1.Condition
+	for _, component := range []string{apiServer, controllerManager} {
+		d := deployments[component]
+		if d == nil || !complete(d) || rolledOutWhole(d) || endsIn(d, now) > 0 {
+			continue
+		}
+		if at := slot(reported, component).RestartTime; contract.RestartTime(d.Spec.Template.Annotations).After(ptr.Deref(at, metav1.Time{}).Time) {
+			notes = append(notes, metav1.Condition{Message: "a rotation that restarts " + component + " waits for every pod of it" + terminating(d) + ": if their node is lost, see " + lostNode})
+		}
+	}
+	return notes
+}
+
 // restarted is record with its completionTime, once no pod of an older template is left in any component.
 func restarted(record lodiav1alpha1.MemberRestoreStatus, deployments map[string]*appsv1.Deployment, now time.Time) *lodiav1alpha1.MemberRestoreStatus {
 	if record == (lodiav1alpha1.MemberRestoreStatus{}) || record.CompletionTime != nil {
@@ -1402,16 +1407,21 @@ func deletePodDisruptionBudgets(ctx context.Context, cp *lodiav1alpha1.ControlPl
 	return nil
 }
 
-// repairs are the annotations of a pod template that restart a component on a held tenant and past a refused write, too
+// repairs are the annotations of a pod template that restart a component on a held tenant, past a refused write and beside a lost key, too
 // (docs/decisions/upgrades-and-maintenance-windows.md).
-var repairs = []string{lodiav1alpha1.MemberRestoreDetectionTimeAnnotation, lodiav1alpha1.RestartTimeAnnotation, etcdCATimeAnnotation}
+var repairs = []string{lodiav1alpha1.MemberRestoreDetectionTimeAnnotation, lodiav1alpha1.RestartTimeAnnotation, secretTimesAnnotation}
 
 // repairing patches those annotations alone: an apply of a part of the object would remove its other fields.
-func repairing(render *appsv1.Deployment) func(client.Object) ([]byte, error) {
+// It leaves out a Deployment whose pods mount one of the Secrets unusable.
+func repairing(render *appsv1.Deployment, unusable []string) func(client.Object) ([]byte, error) {
 	return func(stored client.Object) ([]byte, error) {
+		template := stored.(*appsv1.Deployment).Spec.Template
+		if slices.ContainsFunc(template.Spec.Volumes, func(v corev1.Volume) bool { return v.Secret != nil && slices.Contains(unusable, v.Secret.SecretName) }) {
+			return nil, nil
+		}
 		values := map[string]string{}
 		for _, a := range repairs {
-			if v := render.Spec.Template.Annotations[a]; v != "" && stored.(*appsv1.Deployment).Spec.Template.Annotations[a] != v {
+			if v := render.Spec.Template.Annotations[a]; v != "" && template.Annotations[a] != v {
 				values[a] = v
 			}
 		}

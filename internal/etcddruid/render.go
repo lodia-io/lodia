@@ -7,11 +7,9 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
@@ -20,7 +18,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -34,15 +31,15 @@ import (
 const allowUnhealthyPodEviction = "resources.druid.gardener.cloud/allow-unhealthy-pod-eviction"
 
 // Render also returns a note on a quota that it capped.
-func (e *Engine) Render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, namespaceUID types.UID, generation int, current *Store, claims []corev1.PersistentVolumeClaim, rollout *Rollout, members int32, defaults map[string]lodiav1alpha1.Resources) (*Store, string) {
-	etcd, capped := render(cp, class, namespaceUID, generation, current.object(), claims, rollout, members, defaults)
+func (e *Engine) Render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, generation int, current *Store, claims []corev1.PersistentVolumeClaim, rollout *Rollout, members int32, defaults map[string]lodiav1alpha1.Resources) (*Store, string) {
+	etcd, capped := render(cp, class, generation, current.object(), claims, rollout, members, defaults)
 	// The sidecar gets no GOMEMLIMIT: etcd-druid copies spec.backup.env into the compaction Job, which has no limit
 	// (etcd-druid@v0.40.1 internal/controller/compaction/reconciler.go#L550).
 	etcd.Spec.Etcd.EnvVar = goruntime.EtcdEnv(ptr.Deref(etcd.Spec.Etcd.Resources, corev1.ResourceRequirements{}))
 	return &Store{etcd: etcd}, capped
 }
 
-func render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, namespaceUID types.UID, generation int, current *druidv1alpha1.Etcd, claims []corev1.PersistentVolumeClaim, rollout *Rollout, members int32, defaults map[string]lodiav1alpha1.Resources) (*druidv1alpha1.Etcd, string) {
+func render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, generation int, current *druidv1alpha1.Etcd, claims []corev1.PersistentVolumeClaim, rollout *Rollout, members int32, defaults map[string]lodiav1alpha1.Resources) (*druidv1alpha1.Etcd, string) {
 	secret := func(certificate contract.EtcdCertificateRole) corev1.SecretReference {
 		return corev1.SecretReference{Name: contract.EtcdCertificateSecretName(cp.Name, certificate, generation)}
 	}
@@ -136,19 +133,6 @@ func render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass,
 	if settings.AutoCompactionRetention != "" {
 		etcd.Spec.Common.AutoCompactionRetention = new(settings.AutoCompactionRetention)
 	}
-	if backup := spec.Backup; backup != (lodiav1alpha1.EtcdBackup{}) {
-		etcd.Spec.Backup.Store = store(cp, backup, namespaceUID)
-		if backup.FullSnapshotSchedule != "" {
-			etcd.Spec.Backup.FullSnapshotSchedule = new(string(backup.FullSnapshotSchedule))
-		}
-		if seconds := backup.DeltaSnapshotPeriodSeconds; seconds != nil {
-			etcd.Spec.Backup.DeltaSnapshotPeriod = &metav1.Duration{Duration: time.Duration(*seconds) * time.Second}
-		}
-		if backup.Retention != nil {
-			etcd.Spec.Backup.GarbageCollectionPolicy = new(druidv1alpha1.GarbageCollectionPolicy(druidv1alpha1.GarbageCollectionPolicyLimitBased))
-			etcd.Spec.Backup.MaxBackupsLimitBasedGC = new(backup.Retention.FullSnapshots)
-		}
-	}
 	if placement := spec.Placement; placement != nil {
 		etcd.Spec.SchedulingConstraints.Tolerations = placement.PodTolerations()
 		if placement.PriorityClassName != "" {
@@ -174,23 +158,6 @@ func cappedQuota(class *lodiav1alpha1.DatastoreClass, volume resource.Quantity, 
 	half := resource.NewQuantity(volume.Value()/2, volume.Format)
 	return *half, fmt.Sprintf("DatastoreClass %s's quota %s is capped at %s: it needs %s of volume and Etcd %s's is %s",
 		class.Name, quota.String(), half.String(), twice.String(), etcd, volume.String())
-}
-
-func store(cp *lodiav1alpha1.ControlPlane, backup lodiav1alpha1.EtcdBackup, namespaceUID types.UID) *druidv1alpha1.StoreSpec {
-	spec := &druidv1alpha1.StoreSpec{
-		Provider:  new(druidv1alpha1.StorageProvider(backup.Store.Provider)),
-		Container: new(backup.Store.Bucket),
-		// UIDs, and no name
-		// (docs/decisions/etcd-data-belongs-to-a-uid.md):
-		// the sidecar takes the last v1/ in a key for its own layout, and ignores the snapshots that it misreads
-		// (etcd-backup-restore@v0.46.0 pkg/snapstore/snapshot.go#L39-L59).
-		Prefix:    path.Join(backup.Store.Prefix, string(namespaceUID), "controlplanes", string(cp.UID)),
-		SecretRef: &corev1.SecretReference{Name: lodiav1alpha1.EtcdBackupSecret.Name(cp.Name)},
-	}
-	if backup.Store.Endpoint != "" {
-		spec.EndpointOverride = new(backup.Store.Endpoint)
-	}
-	return spec
 }
 
 func etcdMeta(cp *lodiav1alpha1.ControlPlane) metav1.ObjectMeta {
@@ -297,11 +264,6 @@ func keep(etcd, current *druidv1alpha1.Etcd) {
 	etcd.Spec.Etcd.DefragmentationSchedule = current.Spec.Etcd.DefragmentationSchedule
 	etcd.Spec.Common.AutoCompactionMode = current.Spec.Common.AutoCompactionMode
 	etcd.Spec.Common.AutoCompactionRetention = current.Spec.Common.AutoCompactionRetention
-	etcd.Spec.Backup.Store = current.Spec.Backup.Store
-	etcd.Spec.Backup.FullSnapshotSchedule = current.Spec.Backup.FullSnapshotSchedule
-	etcd.Spec.Backup.DeltaSnapshotPeriod = current.Spec.Backup.DeltaSnapshotPeriod
-	etcd.Spec.Backup.GarbageCollectionPolicy = current.Spec.Backup.GarbageCollectionPolicy
-	etcd.Spec.Backup.MaxBackupsLimitBasedGC = current.Spec.Backup.MaxBackupsLimitBasedGC
 	etcd.Spec.SchedulingConstraints.Affinity = current.Spec.SchedulingConstraints.Affinity
 	etcd.Spec.SchedulingConstraints.Tolerations = current.Spec.SchedulingConstraints.Tolerations
 	etcd.Spec.PriorityClassName = current.Spec.PriorityClassName

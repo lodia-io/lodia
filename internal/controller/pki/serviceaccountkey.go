@@ -20,6 +20,7 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/discovery"
 	"go.lodia.io/lodia/internal/sakeys"
+	"go.lodia.io/lodia/internal/volumewatch"
 )
 
 const (
@@ -223,9 +224,10 @@ func (r *Part) serviceAccountKey(ctx context.Context, t *tenant) error {
 	if len(next.signed) > 0 {
 		t.wakeAt(next.graceEnd())
 	}
-	annotations := t.restartTime(stored, rec.loses(next))
+	content, annotations := next.content(), t.restartTime(stored, rec.loses(next))
+	content[volumewatch.TimeFile] = []byte(annotations[lodiav1alpha1.RestartTimeAnnotation])
 	annotations[signingKeyIDAnnotation] = next.signing.ID
-	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, next.content(), nil, annotations, false)
+	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, content, nil, annotations, false)
 	return nil
 }
 

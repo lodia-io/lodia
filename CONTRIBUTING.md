@@ -16,20 +16,21 @@ It runs the page of the newest release, and with `GETTING_STARTED_PAGE=tree` the
 | command | does |
 |---|---|
 | `make generate` | deepcopy functions, CRDs and `docs/reference/api.md` from `api/`, the chart's copies of the CRDs and of the admission policies in `api/policies/`, and the ClusterRole of each package under `internal/controller` from its RBAC markers; commit the result |
-| `make verify` | the check that says a change is done: generated files current, the patch that the e2e suite builds its second operator from still applying (`test/e2e/testdata/build-b.patch`), the modules tidy, the chart linted and rendered, the release's images built for two platforms with no push, `lodia-signer` and `lodia-exec` with the same digest under another version and where git finds no commit, and its chart packaged with their digests and rendered, lint, kube-api-linter on `api/`, the metrics' golden and the alert rules checked by promtool, the rules' promtool tests, the dashboards linted by dashboard-linter, the metric names they and the rules read checked against what Lodia serves, unit and envtest tests, and the etcd keys a restore's cleanup deletes against each minor Lodia runs (`make restore-keys`); it does not validate `.github/renovate.json5`, which CI's `verify` job does with `npx --yes --package renovate@44.257.9 -- renovate-config-validator --strict`, so run that when the file changes |
+| `make verify` | the check that says a change is done: generated files current, the patch that the e2e suite builds its second operator from still applying (`test/e2e/testdata/build-b.patch`), the modules tidy, the chart linted and rendered, the release's images built for two platforms with no push, `lodia-signer`, `lodia-exec` and `lodia-etcd` with the same digest under another version and where git finds no commit, and its chart packaged with their digests and rendered, lint, kube-api-linter on `api/`, the metrics' golden and the alert rules checked by promtool, the rules' promtool tests, the dashboards linted by dashboard-linter, the metric names they and the rules read checked against what Lodia serves, unit and envtest tests, and the etcd keys a restore's cleanup deletes against each minor Lodia runs (`make restore-keys`); it does not validate `.github/renovate.json5`, which CI's `verify` job does with `npx --yes --package renovate@44.257.9 -- renovate-config-validator --strict`, so run that when the file changes |
 | `make e2e` | the end-to-end suite on a kind cluster of its own ([`test/e2e/README.md`](test/e2e/README.md)) |
 | `make conformance` | the Kubernetes conformance suite against a tenant with two nodes, on a kind cluster of its own ([`test/e2e/README.md`](test/e2e/README.md#run-one-yourself)) |
 
 The tests of Lodia's calls to etcd run etcd's release binary at `versions.EtcdVersion`, the etcd that etcd-wrapper runs in production, and no embedded etcd, and restore a member with the release's `etcdutl` beside it.
 `make test` and `make fleet` fetch both into `work/etcd` first (`make etcd`); a test run by hand needs `LODIA_ETCD_BINARY="$(go run ./test/etcdbinary work/etcd)"`.
 The tests of `lodia-etcd` run etcd at `versions.EngineEtcdVersion`, which `make etcd` fetches too; by hand they need `LODIA_ENGINE_ETCD_BINARY="$(go run ./test/etcdbinary work/etcd v3.7.5)"`.
-A test binary that `go test`'s timeout or a SIGKILL ended skips its cleanup: on Linux the kernel ends its etcd with it.
-On macOS the etcd stays on its port and its `etcd-*` directory stays in `$TMPDIR`: `ps -eo pid,ppid,command | grep -- '--data-dir.*/etcd-'` lists them, a leftover's parent is process 1 and its directory is `lsof -a -p <pid> -d cwd`, `kill` it and remove the directory.
+A test binary that `go test`'s timeout or a SIGKILL ended skips its cleanup: on Linux the kernel ends the etcd that `internal/testetcd` started with it.
+On macOS that etcd stays on its port and its `etcd-*` directory stays in `$TMPDIR`: `ps -eo pid,ppid,command | grep -- '--data-dir.*/etcd-'` lists them, a leftover's parent is process 1 and its directory is `lsof -a -p <pid> -d cwd`, `kill` it and remove the directory.
+The etcd of a test of `lodia-etcd` stays on both: `ps -eo pid,ppid,command | grep -- '--data-dir.*/claim/etcd'` lists it, `kill` it and remove the test's directory, which its `--data-dir` names.
 
 The tests of the scheduler's configuration file run kube-scheduler of each minor Lodia runs, built from source by the repository's Go toolchain from the modules in `test/schedulerconfig`.
 `make test` builds them into `work/kube-scheduler` first (`make kube-scheduler`), and builds one again only when it names a module at another version than its module's `go.mod` gives it; a test run by hand needs `LODIA_KUBE_SCHEDULER_DIR="$(go run ./test/schedulerbinary work/kube-scheduler)"`.
 
-CI runs `make verify` (its `make test-suites` in the job `test`, its `make chart verify-release` in `docs`), `make site`, `make e2e`, `make e2e-ha`, `make e2e-restore` (in two jobs), `make e2e-gateway`, `make e2e-loadbalancer`, `make e2e-upgrade` and `make e2e-maintenance` on every pull request, and every night `make conformance`, `make e2e-gateway-g6`, `make conformance-gateway`, `make fleet`, `make e2e-hold`, `make e2e-upgrade-ha`, `make e2e-last-release`, `make e2e-rotation`, `make getting-started`, and `make e2e-ha`, `make e2e-restore`, `make e2e-upgrade` and `make e2e-maintenance` with their nightly tests.
+CI runs `make verify` (its `make test-suites` in the job `test`, its `make chart verify-release` in `docs`), `make site`, `make e2e`, `make e2e-ha`, `make e2e-gateway`, `make e2e-loadbalancer`, `make e2e-upgrade` and `make e2e-maintenance` on every pull request, and every night `make conformance`, `make e2e-gateway-g6`, `make conformance-gateway`, `make fleet`, `make e2e-hold`, `make e2e-upgrade-ha`, `make e2e-last-release`, `make e2e-rotation`, `make getting-started`, and `make e2e-ha`, `make e2e-restore`, `make e2e-upgrade` and `make e2e-maintenance` with their nightly tests.
 
 `test/rules/lodia_test.yaml`, promtool's cases of the alert rules, is generated and never edited by hand.
 To add or change a case, edit the alert's function in `test/rules/cases_test.go`, run `go test ./test/rules/ -update` and commit the file it rewrites.
@@ -41,12 +42,13 @@ To run a commit that is not on `main`, where [each is published](docs/install/RE
 
 ```sh
 VERSION="$(git describe --tags --match 'v[0-9]*' --always --dirty)" KO_DOCKER_REPO=<registry> go run github.com/google/ko@v0.19.1 build \
-  --base-import-paths --platform=linux/amd64,linux/arm64 ./cmd/lodia ./cmd/lodia-signer ./cmd/lodia-exec
+  --base-import-paths --platform=linux/amd64,linux/arm64 ./cmd/lodia ./cmd/lodia-signer ./cmd/lodia-exec ./cmd/lodia-etcd
 helm dependency build charts/lodia
 helm install lodia charts/lodia -n lodia-system --create-namespace \
   --set image.repository=<registry>/lodia,image.digest=sha256:… \
   --set signerImage.repository=<registry>/lodia-signer,signerImage.digest=sha256:… \
-  --set execImage.repository=<registry>/lodia-exec,execImage.digest=sha256:…
+  --set execImage.repository=<registry>/lodia-exec,execImage.digest=sha256:… \
+  --set etcdHelperImage.repository=<registry>/lodia-etcd,etcdHelperImage.digest=sha256:…
 ```
 
 ## Docs
@@ -81,7 +83,7 @@ When that job fails for a cause outside the commit, re-run it: a release needs t
 A release is two signed annotated tags at one commit, `v<version>` and `api/v<version>`, which the maintainer cuts; `release.yml` runs on `v<version>` and publishes the images and the chart ([releases-and-support](docs/decisions/releases-and-support.md)).
 `make release-check` reads GitHub with `GITHUB_TOKEN`, else with the signed-in GitHub CLI's.
 
-The four packages `lodia`, `lodia-signer`, `lodia-exec` and `charts/lodia` take the repository's visibility, public, when a run's push creates them ([GitHub's docs](https://github.com/github/docs/blob/d7487f5debb5a5a2a6e65e6f9fa539266f5f8db6/content/packages/managing-github-packages-using-github-actions-workflows/publishing-and-installing-a-package-with-github-actions.md?plain=1#L60-L62)).
+The five packages `lodia`, `lodia-signer`, `lodia-exec`, `lodia-etcd` and `charts/lodia` take the repository's visibility, public, when a run's push creates them ([GitHub's docs](https://github.com/github/docs/blob/d7487f5debb5a5a2a6e65e6f9fa539266f5f8db6/content/packages/managing-github-packages-using-github-actions-workflows/publishing-and-installing-a-package-with-github-actions.md?plain=1#L60-L62)).
 A run that finds any of them private stops at the anonymous pull: make it public in its package settings (Danger Zone, Change visibility), then re-run the job on the same tag.
 The chart is reproducible, so the re-run pushes the chart digest the first run pushed.
 
@@ -94,5 +96,5 @@ The chart is reproducible, so the re-run pushes the chart digest the first run p
 - Any other failure: fix it on `main` and cut the next pre-release the same way, `v0.1.0-alpha.2` after `v0.1.0-alpha.1`.
   The failed tags stay, because the tag ruleset `release-tags` blocks moving and deleting them.
   Delete the failed run's versions of `charts/lodia` and `lodia` by hand, with a classic token that has `read:packages` and `delete:packages` ([the endpoint](https://github.com/github/rest-api-description/blob/c9c95fe34ced05fe076001f5c55704742bc8e7f8/descriptions/api.github.com/api.github.com.2022-11-28.yaml#L41855-L41859)), so that no unsigned, unreleased chart stays installable.
-  Leave those of `lodia-signer` and `lodia-exec`: another release or a build of `main` may run the same digest.
+  Leave those of `lodia-signer`, `lodia-exec` and `lodia-etcd`: another release or a build of `main` may run the same digest.
   Never delete a package whole: it holds the other releases and the builds of `main`.
