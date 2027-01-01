@@ -245,6 +245,53 @@ func TestGatewayClusterCARotation(t *testing.T) {
 			_ = session.Close()
 			return ctx
 		}).
+		Assess("a credential-less flood of held sessions through the tunnel neither ends serve nor keeps a pod out, and is no weaker there than at the API's own name", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			cp := &lodiav1alpha1.ControlPlane{}
+			if err := k8s.Get(ctx, key, cp); err != nil {
+				t.Fatal(err)
+			}
+			kubeconfig := requestKubeconfig(ctx, t, k8s, key)
+			throughTheGateway(kubeconfig)
+			fresh := connect(t, kubeconfig)
+			tunnel, api, cas := cp.Status.Endpoint.Tunnel, cp.Status.Endpoint.APIServer, trusting(t, fresh.cfg.CAData)
+			before, podUID := tunnelRestarts(ctx, t, k8s, key)
+
+			const target = 1500
+			held := flood(ctx, target, func(ctx context.Context) (net.Conn, error) {
+				outer, err := intoTheTunnel(ctx, tunnel, cas)
+				if err != nil {
+					return nil, err
+				}
+				return pipelineHeld(outer, api.Host, cas)
+			})
+			t.Logf("a credential-less flood through the Gateway to the tunnel held %d of %d sessions", len(held), target)
+			t.Log("the flood idles for two minutes")
+			time.Sleep(2 * time.Minute)
+			tunnelContainerMemory(ctx, t, managementNode(t, cfg), podUID)
+			for _, c := range held {
+				_ = c.Close()
+			}
+
+			if after, _ := tunnelRestarts(ctx, t, k8s, key); after != before {
+				t.Errorf("the tunnel sidecar restarted %d times under the flood, want none: it was killed for its memory", after-before)
+			}
+			until(ctx, t, 30*time.Second, "a pod's request through the tunnel is answered once the flood is over", func(ctx context.Context) error {
+				return tunnelAnswersUnauthorized(ctx, tunnel, api, cas, cp)
+			})
+
+			atAPI := flood(ctx, target, func(ctx context.Context) (net.Conn, error) {
+				raw, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", atTheGateway(api))
+				if err != nil {
+					return nil, err
+				}
+				return pipelineHeld(raw, api.Host, cas)
+			})
+			t.Logf("the same flood at the API's own name held %d of %d sessions", len(atAPI), target)
+			for _, c := range atAPI {
+				_ = c.Close()
+			}
+			return ctx
+		}).
 		Teardown(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			if k8s == nil {
 				return ctx
