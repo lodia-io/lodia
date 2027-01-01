@@ -295,7 +295,7 @@ AuditGroupResources are resources of one API group.
 
 | Field | Type | |
 | --- | --- | --- |
-| `group` | string | The resources' API group, empty for the core group. |
+| `group` | string | The resources' API group, empty for the core group and * for every group. |
 | `resources` | list of string | resources the rule matches in the group: pods, pods/log for a subresource, * for every resource and subresource, pods/* for every subresource of pods and */scale for every scale subresource; every resource of the group when empty. |
 | `resourceNames` | list of string | The names of the objects the rule matches, which need resources, every object when empty. |
 

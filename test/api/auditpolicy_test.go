@@ -297,15 +297,10 @@ func TestEveryMinorLoadsWhatTheSchemaAdmitsAsTheSameRulesAndRefusesTheRest(t *te
 		rendered[i], files[i] = file, string(file)
 	}
 	verdicts := verdictsOf[loaded](t, "auditpolicy", files)
-	refusedOnPurpose := 0
 	for i, c := range cases {
 		for _, minor := range versions.Minors() {
 			v := verdicts[minor][i]
 			loads := v.Error == ""
-			if !admitted[i] && loads && namesEveryGroup(c.policy) {
-				refusedOnPurpose++
-				continue
-			}
 			if admitted[i] != loads {
 				t.Errorf("%s: the schema admits it %t, kube-apiserver %s loads it %t (%s)\n%s", c.name, admitted[i], minor, loads, v.Error, rendered[i])
 				continue
@@ -314,9 +309,6 @@ func TestEveryMinorLoadsWhatTheSchemaAdmitsAsTheSameRulesAndRefusesTheRest(t *te
 				t.Errorf("%s: kube-apiserver %s loads\n%v\nfrom\n%s", c.name, minor, v.Policy, rendered[i])
 			}
 		}
-	}
-	if want := len(versions.Minors()); refusedOnPurpose != want {
-		t.Errorf("the schema refuses the group * where %d minors load it, want %d", refusedOnPurpose, want)
 	}
 	t.Logf("%d policies through the schema and kube-apiserver %v", len(cases), versions.Minors())
 }
@@ -342,18 +334,6 @@ func verdictsOf[V any](t *testing.T, loader string, files []string) map[string][
 		t.Fatalf("verdicts come from %v, want every minor Lodia runs, %v", got, versions.Minors())
 	}
 	return verdicts
-}
-
-func namesEveryGroup(policy map[string]any) bool {
-	for _, rule := range policy["rules"].([]any) {
-		resources, _ := rule.(map[string]any)["resources"].([]any)
-		for _, g := range resources {
-			if g.(map[string]any)["group"] == "*" {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func sameRules(t *testing.T, file []byte, policy map[string]any) bool {
