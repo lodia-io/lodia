@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,7 +18,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -160,23 +158,6 @@ func cappedQuota(class *lodiav1alpha1.DatastoreClass, volume resource.Quantity, 
 	half := resource.NewQuantity(volume.Value()/2, volume.Format)
 	return *half, fmt.Sprintf("DatastoreClass %s's quota %s is capped at %s: it needs %s of volume and Etcd %s's is %s",
 		class.Name, quota.String(), half.String(), twice.String(), etcd, volume.String())
-}
-
-func store(cp *lodiav1alpha1.ControlPlane, backup lodiav1alpha1.EtcdBackup, namespaceUID types.UID) *druidv1alpha1.StoreSpec {
-	spec := &druidv1alpha1.StoreSpec{
-		Provider:  new(druidv1alpha1.StorageProvider(backup.Store.Provider)),
-		Container: new(backup.Store.Bucket),
-		// UIDs, and no name
-		// (docs/decisions/etcd-data-belongs-to-a-uid.md):
-		// the sidecar takes the last v1/ in a key for its own layout, and ignores the snapshots that it misreads
-		// (etcd-backup-restore@v0.46.0 pkg/snapstore/snapshot.go#L39-L59).
-		Prefix:    path.Join(backup.Store.Prefix, string(namespaceUID), "controlplanes", string(cp.UID)),
-		SecretRef: &corev1.SecretReference{Name: lodiav1alpha1.EtcdBackupSecret.Name(cp.Name)},
-	}
-	if backup.Store.Endpoint != "" {
-		spec.EndpointOverride = new(backup.Store.Endpoint)
-	}
-	return spec
 }
 
 func etcdMeta(cp *lodiav1alpha1.ControlPlane) metav1.ObjectMeta {

@@ -15,7 +15,6 @@ import (
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -252,6 +251,9 @@ func everReady(etcd *druidv1alpha1.Etcd, sts *appsv1.StatefulSet) bool {
 // The reason OOMKilled does not always stand beside it (containerd@v2.4.4 internal/cri/server/events.go#L194-L234).
 const sigkill = 137
 
+// etcdContainer is the name that etcd-druid gives it (etcd-druid@v0.40.1 internal/common/constants.go#L43-L46).
+const etcdContainer = "etcd"
+
 // members reads live, since the cache does not hold them: reader must not be it.
 func members(ctx context.Context, reader client.Reader, etcd *druidv1alpha1.Etcd) ([]corev1.Pod, error) {
 	pods := &corev1.PodList{}
@@ -291,8 +293,8 @@ func (e *Engine) EtcdMemory(ctx context.Context, reader client.Reader, s *Store,
 		return 0, false, err
 	}
 	for i := range pods {
-		if etcd := container(pods[i].Spec.Containers, etcdContainer); etcd != nil {
-			if own := etcd.Resources.Limits.Memory().Value(); own > 0 && (limit == 0 || own < limit) {
+		for _, c := range pods[i].Spec.Containers {
+			if own := c.Resources.Limits.Memory().Value(); c.Name == etcdContainer && own > 0 && (limit == 0 || own < limit) {
 				limit = own
 			}
 		}
@@ -387,9 +389,6 @@ func (s *Store) Secrets() []string {
 	for _, tls := range []*druidv1alpha1.TLSConfig{etcd.Spec.Etcd.ClientUrlTLS, etcd.Spec.Backup.TLS, &etcd.Spec.Etcd.PeerUrlTLS.TLSConfig} {
 		names = append(names, tls.TLSCASecretRef.Name, tls.ServerTLSSecretRef.Name, tls.ClientTLSSecretRef.Name)
 	}
-	if store := etcd.Spec.Backup.Store; store != nil {
-		names = append(names, store.SecretRef.Name)
-	}
 	slices.Sort(names)
 	var mounted []string
 	for _, name := range slices.Compact(names) {
@@ -413,10 +412,6 @@ func (s *Store) KeptCap(class *lodiav1alpha1.DatastoreClass) string {
 	return note
 }
 
-func (s *Store) OnStore(cp *lodiav1alpha1.ControlPlane, backup lodiav1alpha1.EtcdBackup, namespaceUID types.UID) bool {
-	return equality.Semantic.DeepEqual(store(cp, backup, namespaceUID), s.etcd.Spec.Backup.Store)
-}
-
 // Endpoint is etcd-druid's client Service of the Etcd of that name, at its default port, since Lodia renders none
 // (etcd-druid@v0.40.1 api/core/v1alpha1/helper.go#L27-L30, #L249-L252).
 // A member without a leader leaves it about 30 s later, by its readiness probe
@@ -426,20 +421,6 @@ func (s *Store) OnStore(cp *lodiav1alpha1.ControlPlane, backup lodiav1alpha1.Etc
 // kube-apiserver resolves it for each of its many clients, and each query waits a second for a first nameserver that is dead.
 func Endpoint(etcd string) (string, int32) {
 	return druidv1alpha1.GetClientServiceName(metav1.ObjectMeta{Name: etcd}), druidapicommon.DefaultPortEtcdClient
-}
-
-func (s *Store) Snapshots() *lodiav1alpha1.SnapshotLocation {
-	store := s.etcd.Spec.Backup.Store
-	if store == nil {
-		return nil
-	}
-	return &lodiav1alpha1.SnapshotLocation{
-		Provider:           lodiav1alpha1.StoreProvider(*store.Provider),
-		Endpoint:           ptr.Deref(store.EndpointOverride, ""),
-		Bucket:             *store.Container,
-		Prefix:             store.Prefix,
-		DatastoreClassName: s.Class(),
-	}
 }
 
 func (s *Store) Quota() *resource.Quantity { return s.etcd.Spec.Etcd.Quota }
@@ -487,12 +468,12 @@ func rolloutInput(sts *appsv1.StatefulSet) rolloutInputs {
 	return input
 }
 
-// readinessInput has to hold what readiness, status.datastore, membersHeld, a restore's snapshot and a request read of an Etcd's status, since a change of anything else brings no pass.
+// readinessInput has to hold what readiness, status.datastore, membersHeld and a request read of an Etcd's status, since a change of anything else brings no pass.
 func readinessInput(etcd *druidv1alpha1.Etcd) string {
 	var b strings.Builder
 	_, kept := keptMember(etcd)
-	fmt.Fprintf(&b, "%d %t %d %t %t %t %q %t;", etcd.Generation, !etcd.DeletionTimestamp.IsZero(), ptr.Deref(etcd.Status.ObservedGeneration, 0),
-		kept, etcd.IsReady(), druidv1alpha1.HasScaleOperationCompleted(etcd),
+	fmt.Fprintf(&b, "%d %t %d %t %t %q %t;", etcd.Generation, !etcd.DeletionTimestamp.IsZero(), ptr.Deref(etcd.Status.ObservedGeneration, 0),
+		kept, druidv1alpha1.HasScaleOperationCompleted(etcd),
 		etcd.Annotations[lodiav1alpha1.EtcdReconcileRequestedAnnotation], druidv1alpha1.HasReconcileOperationAnnotation(etcd.ObjectMeta))
 	if last := etcd.Status.LastOperation; last != nil {
 		fmt.Fprintf(&b, "%s %s/%s;", last.RunID, last.Type, last.State)

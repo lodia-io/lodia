@@ -162,7 +162,6 @@ func fullAt(t *testing.T, endpoint, name string) *fullEtcd {
 	t.Helper()
 	cp, etcd := sampledControlPlane(name, types.UID("uid-of-"+name))
 	etcd.Spec.Etcd.Quota = resource.NewQuantity(spaceQuota, resource.BinarySI)
-	etcd.Spec.Backup.Store = &druidv1alpha1.StoreSpec{Provider: new(druidv1alpha1.StorageProvider("S3")), Container: new("lodia-backups"), Prefix: "prod/full", SecretRef: &corev1.SecretReference{Name: name + "-etcd-backup"}}
 	f := &fullEtcd{client: etcdClient(t, endpoint), cache: fakeCache(cp, etcd), clock: clocktesting.NewFakeClock(sampledAt), key: client.ObjectKeyFromObject(cp)}
 	f.starts(dialURL(endpoint))
 	f.reports(t, lodiav1alpha1.ReasonSpaceExceeded)
