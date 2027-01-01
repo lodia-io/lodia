@@ -36,8 +36,8 @@ import (
 
 func TestServerBoundsAreTheDesigns(t *testing.T) {
 	s := NewServer(":6444", tunnelHost, "c", "127.0.0.1:6443", ":8135", nil)
-	if s.HandshakeTimeout != 10*time.Second || s.MaxSessions != 10_000 || s.DialTimeout != 2*time.Second || s.HealthTimeout != 5*time.Second || s.DrainTimeout != 30*time.Second || s.UnreadTimeout != time.Minute {
-		t.Fatalf("handshake %s, sessions %d, dial %s, health %s, drain %s, unread %s", s.HandshakeTimeout, s.MaxSessions, s.DialTimeout, s.HealthTimeout, s.DrainTimeout, s.UnreadTimeout)
+	if s.HandshakeTimeout != 10*time.Second || s.MaxSessions != 10_000 || s.DialTimeout != 2*time.Second || s.HealthTimeout != 5*time.Second || s.DrainTimeout != 30*time.Second {
+		t.Fatalf("handshake %s, sessions %d, dial %s, health %s, drain %s", s.HandshakeTimeout, s.MaxSessions, s.DialTimeout, s.HealthTimeout, s.DrainTimeout)
 	}
 }
 

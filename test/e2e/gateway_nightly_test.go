@@ -29,11 +29,13 @@ import (
 	"github.com/distribution/reference"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/e2e-framework/pkg/envconf"
 	"sigs.k8s.io/e2e-framework/pkg/features"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
@@ -45,10 +47,11 @@ const (
 	g6ServiceSuffix = "-g6-direct"
 
 	floodClients   = 1500
-	floodLasts     = 3 * time.Minute
-	unreadTimeout  = time.Minute
+	floodLasts     = 4 * time.Minute
+	gatewayIdle    = time.Minute
+	drainTimeout   = 30 * time.Second
 	floodInSockets = 100 << 20
-	floodBesideAPI = 1 << 30
+	fullestSocket  = 1 << 20
 )
 
 type g6Path struct {
@@ -203,12 +206,22 @@ func TestGatewayClusterCARotation(t *testing.T) {
 	)
 	key := client.ObjectKey{Namespace: "team-gw-rotation", Name: controlPlane}
 	const class = "e2e-gateway-rotation"
-	gateway := tenantsGateway(key.Namespace)
+	gateway, idle := tenantsGateway(key.Namespace), idleTimeout(gatewayIdle)
 	f := features.New("a rotation of the cluster CA of a tenant behind the Gateway, under a loop outside and one in a pod").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
 			createTenant(ctx, t, k8s, key, class, behindTheGateway(key.Namespace))
 			createGateway(ctx, t, k8s, gateway)
+			create(ctx, t, k8s, idle)
+			until(ctx, t, time.Minute, "Envoy Gateway accepts the idle timeout", func(ctx context.Context) error {
+				if err := k8s.Get(ctx, client.ObjectKeyFromObject(idle), idle); err != nil {
+					return err
+				}
+				if status := fmt.Sprint(idle.Object["status"]); !strings.Contains(status, "reason:Accepted status:True") {
+					return fmt.Errorf("the policy's status is %s", status)
+				}
+				return nil
+			})
 			return ctx
 		}).
 		Assess("the tenant is Ready, a node joins, and a loop outside and one in a pod get answers", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -259,7 +272,7 @@ func TestGatewayClusterCARotation(t *testing.T) {
 			access = renewed
 			return ctx
 		}).
-		Assess("clients without a credential that ask through the tunnel, read nothing and dial again leave serve running under its memory limit and the API server with little in its sockets, and a pod's requests go through once they are gone", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("clients without a credential that ask through the tunnel, read nothing and dial again leave serve running under its memory limit and no socket of the API server with more than its bound, and a pod's requests go through once they are gone", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			cp := &lodiav1alpha1.ControlPlane{}
 			if err := k8s.Get(ctx, key, cp); err != nil {
 				t.Fatal(err)
@@ -267,15 +280,15 @@ func TestGatewayClusterCARotation(t *testing.T) {
 			pod := apiServerPod(ctx, t, k8s, key)
 			serve, apiServer := containerNamed(t, pod, "tunnel"), containerNamed(t, pod, "kube-apiserver")
 			leave := flood(ctx, t, cp.Status.Endpoint.Tunnel, cp.Status.Endpoint.APIServer, trusting(t, access.cfg.CAData))
-			inServe, besideIt := mostInSockets(ctx, t, pod.Spec.NodeName, serve.ContainerID, apiServer.ContainerID)
+			inServe, besideIt, fullest := mostInSockets(ctx, t, pod.Spec.NodeName, serve.ContainerID, apiServer.ContainerID)
 			leave()
 			left := time.Now()
-			t.Logf("the flood left %d MiB in serve's sockets at most, and %d in the API server's", inServe>>20, besideIt>>20)
+			t.Logf("the flood left %d MiB in serve's sockets at most, and %d in the API server's, %d KiB in the fullest of these", inServe>>20, besideIt>>20, fullest>>10)
 			if min(inServe, besideIt) < floodInSockets {
 				t.Errorf("the flood left %d MiB in serve's sockets and %d in the API server's, want at least %d in each: fewer say nothing about their limits", inServe>>20, besideIt>>20, floodInSockets>>20)
 			}
-			if besideIt > floodBesideAPI {
-				t.Errorf("the flood left %d MiB in the API server's sockets, want at most %d: does its pod set net.ipv4.tcp_wmem?", besideIt>>20, floodBesideAPI>>20)
+			if fullest == 0 || fullest > fullestSocket {
+				t.Errorf("the flood left %d KiB in the fullest socket of the API server, want some and at most %d: does its pod set net.ipv4.tcp_wmem?", fullest>>10, fullestSocket>>10)
 			}
 			if err := k8s.Get(ctx, client.ObjectKeyFromObject(pod), pod); err != nil {
 				t.Fatal(err)
@@ -293,7 +306,7 @@ func TestGatewayClusterCARotation(t *testing.T) {
 			}
 			inside := loopsOf(loops, readsInside)[0]
 			var first loopCounts
-			until(ctx, t, unreadTimeout+30*time.Second, "a pod's requests go through the tunnel, on new connections and on reused ones", func(ctx context.Context) error {
+			until(ctx, t, gatewayIdle+drainTimeout+30*time.Second, "a pod's requests go through the tunnel, on new connections and on reused ones", func(ctx context.Context) error {
 				counts, _, err := readLoop(ctx, inside.api, inside.pod)
 				if err != nil {
 					return err
@@ -312,14 +325,28 @@ func TestGatewayClusterCARotation(t *testing.T) {
 			if k8s == nil {
 				return ctx
 			}
-			if err := client.IgnoreNotFound(k8s.Delete(ctx, gateway)); err != nil {
-				t.Error(err)
+			for _, obj := range []client.Object{idle, gateway} {
+				if err := client.IgnoreNotFound(k8s.Delete(ctx, obj)); err != nil {
+					t.Error(err)
+				}
 			}
 			closeTenant(ctx, t, k8s, key, class)
 			return ctx
 		}).
 		Feature()
 	testenv.Test(t, f)
+}
+
+func idleTimeout(after time.Duration) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "gateway.envoyproxy.io/v1alpha1",
+		"kind":       "ClientTrafficPolicy",
+		"metadata":   map[string]any{"namespace": gatewayNamespace, "name": gatewayName},
+		"spec": map[string]any{
+			"targetRefs": []any{map[string]any{"group": gatewayv1.GroupName, "kind": "Gateway", "name": gatewayName}},
+			"timeout":    map[string]any{"tcp": map[string]any{"idleTimeout": after.String()}},
+		},
+	}}
 }
 
 func flood(ctx context.Context, t *testing.T, tunnel, api lodiav1alpha1.HostPort, cas *x509.CertPool) (leave func()) {
@@ -372,7 +399,11 @@ func flood(ctx context.Context, t *testing.T, tunnel, api lodiav1alpha1.HostPort
 		})
 	}
 	return func() {
-		t.Logf("%d clients opened %d sessions and hold %d, after %d writes of requests", floodClients, opened.Load(), held.Load(), asked.Load())
+		sessions := opened.Load()
+		t.Logf("%d clients opened %d sessions and hold %d, after %d writes of requests", floodClients, sessions, held.Load(), asked.Load())
+		if sessions < floodClients {
+			t.Errorf("%d clients opened %d sessions, want at least one each: the Gateway's idle timeout ends one that stands still and frees its place", floodClients, sessions)
+		}
 		cancel()
 		clients.Wait()
 	}
@@ -386,7 +417,7 @@ func smallReceiveBuffer(_, _ string, c syscall.RawConn) error {
 	return errors.Join(err, setErr)
 }
 
-func mostInSockets(ctx context.Context, t *testing.T, node, serve, apiServer string) (inServe, besideIt int64) {
+func mostInSockets(ctx context.Context, t *testing.T, node, serve, apiServer string) (inServe, besideIt, fullest int64) {
 	t.Helper()
 	for end := time.Now().Add(floodLasts); time.Now().Before(end); time.Sleep(5 * time.Second) {
 		for container, most := range map[string]*int64{serve: &inServe, apiServer: &besideIt} {
@@ -397,13 +428,19 @@ func mostInSockets(ctx context.Context, t *testing.T, node, serve, apiServer str
 			}
 			*most = max(*most, memory.sockets)
 		}
+		queued, err := readFullestSocket(ctx, node, apiServer)
+		if err != nil {
+			t.Log(err)
+			continue
+		}
+		fullest = max(fullest, queued)
 	}
 	machine, err := dockerStdout(ctx, "exec", node, "grep", "^TCP:", "/proc/net/sockstat")
 	if err != nil {
 		t.Error(err)
 	}
 	t.Logf("the machine's sockets, their memory in pages: %s", machine)
-	return inServe, besideIt
+	return inServe, besideIt, fullest
 }
 
 func survived(t *testing.T, before, after corev1.ContainerStatus) bool {
@@ -447,6 +484,24 @@ func readMemory(ctx context.Context, node, containerID string) (cgroupMemory, er
 		return cgroupMemory{}, fmt.Errorf("the peak, the limit and the sockets of container %s on %s read %q: %w", id, node, out, err)
 	}
 	return m, nil
+}
+
+const readQueued = `
+pid=$(crictl inspect --output go-template --template '{{.info.pid}}' "$1")
+nsenter --target "$pid" --net ss -Htnm state established src :6443 | sed -n 's/.*,w\([0-9]*\),.*/\1/p' | sort -n | tail -n 1
+`
+
+func readFullestSocket(ctx context.Context, node, containerID string) (int64, error) {
+	_, id, _ := strings.Cut(containerID, "://")
+	out, err := dockerStdout(ctx, "exec", node, "sh", "-euc", readQueued, "sh", id)
+	if err != nil {
+		return 0, fmt.Errorf("read the sockets of container %s on %s: %w", id, node, err)
+	}
+	queued, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("what the fullest socket of container %s on %s holds: %w", id, node, err)
+	}
+	return queued, nil
 }
 
 func g6DirectService(key client.ObjectKey) *corev1.Service {

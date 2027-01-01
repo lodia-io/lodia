@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"net"
 	"runtime"
-	"time"
 )
 
 // unsupportedKernel lets the module build on a developer's machine.
@@ -27,8 +26,6 @@ func (unsupportedKernel) DeleteAddress(HostAddress) error   { return errUnsuppor
 func (unsupportedKernel) Subscribe(context.Context) (<-chan struct{}, error) {
 	return nil, errUnsupported()
 }
-
-func endUnread(*net.TCPConn, time.Duration) error { return nil }
 
 func drained(*net.TCPConn) bool { return true }
 

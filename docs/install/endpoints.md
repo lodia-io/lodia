@@ -63,8 +63,24 @@ If tenants could pick each other's names, [bind the names to namespaces](../oper
 
 Whoever reaches the Gateway can hold so many connections to one of these names that nodes, people or pods get no new one.
 Stop that before the Gateway: with [`loadBalancerSourceRanges`](#load-balancer) of its Service, which [Envoy Gateway](https://gateway.envoyproxy.io/docs/api/extension_types/#kubernetesservicespec) takes from an `EnvoyProxy`, or with your provider's protection from floods.
-At `tunnel` a client that takes nothing for a minute loses its connection, and one that is quiet or reads slowly keeps it.
-At `apiServer` it can stay for an hour after its client has left, or until you restart the Gateway's Envoy.
+
+Give the Gateway an idle timeout, or an Envoy can keep the connection of a client that has left for an hour:
+
+```yaml
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: tenants
+  namespace: gateway
+spec:
+  targetRefs:
+  - {group: gateway.networking.k8s.io, kind: Gateway, name: tenants}
+  timeout:
+    tcp: {idleTimeout: 10m}
+```
+
+That also cuts off a client silent for that long, which kubelets and konnectivity's agents never are.
+Istio has [one](https://istio.io/latest/docs/reference/config/networking/destination-rule/#ConnectionPoolSettings-TCPSettings-idle), NGINX Gateway Fabric sets ten minutes itself, and the others have none.
 
 ## Load balancer
 

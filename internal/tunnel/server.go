@@ -60,7 +60,6 @@ type Server struct {
 	DialTimeout      time.Duration
 	HealthTimeout    time.Duration
 	DrainTimeout     time.Duration
-	UnreadTimeout    time.Duration
 	ReloadRetry      time.Duration
 
 	pair     *source[tls.Certificate]
@@ -80,7 +79,6 @@ func NewServer(listen, hostname, certDir, upstream, healthAddr string, log *slog
 		DialTimeout:   2 * time.Second,
 		HealthTimeout: 5 * time.Second,
 		DrainTimeout:  30 * time.Second,
-		UnreadTimeout: time.Minute,
 		ReloadRetry:   volumewatch.Retry,
 
 		refuseLog: everyMinute(),
@@ -165,7 +163,7 @@ func (s *Server) admit(ctx context.Context) func(net.Conn) {
 }
 
 // drain keeps an ended session's place until the client's kernel has taken what serve wrote: the kernel here holds the rest as memory of the container.
-// For a client that reads nothing that may last as long as UnreadTimeout after a close, and a reset drops it
+// For a client that reads nothing it does so for minutes after a close, and a reset drops it
 // (https://github.com/torvalds/linux/blob/v6.17/net/ipv4/tcp.c#L3141-L3152).
 func (s *Server) drain(ctx context.Context, raw *net.TCPConn) {
 	defer func() { _ = raw.Close() }()
@@ -250,9 +248,9 @@ func (s *Server) handle(ctx context.Context, raw *net.TCPConn, cfg *tls.Config) 
 	session := newSession(raw, cfg)
 	defer func() { _ = session.Close() }()
 
-	if err := errors.Join(boundBuffers(raw, requestBuffer, answerBuffer), endUnread(raw, s.UnreadTimeout)); err != nil {
+	if err := boundBuffers(raw, requestBuffer, answerBuffer); err != nil {
 		s.refuseLog.Do(func() {
-			s.Log.WarnContext(ctx, "socket not bounded", "client", session.RemoteAddr().String(), "error", err)
+			s.Log.WarnContext(ctx, "buffers not set", "client", session.RemoteAddr().String(), "error", err)
 		})
 		return
 	}
