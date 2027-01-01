@@ -436,7 +436,7 @@ func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 	switch {
 	case !blocked:
 		results = writes.Apply(ctx, out.Tries...)
-	case rendered && open && awaited.Reason == lodiav1alpha1.ReasonWaitingForCertificates:
+	case open:
 		results = append(writes.Apply(ctx, policies...), writes.Repair(ctx, rest...)...)
 	default:
 		results = append(writes.Apply(ctx, policies...), writes.Look(ctx, rest...)...)

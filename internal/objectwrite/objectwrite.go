@@ -202,10 +202,9 @@ func (p *Pass) Repair(ctx context.Context, objects ...Object) []Result {
 		if o.Repair == nil || slices.ContainsFunc(files(stored), func(file object) bool { return slices.Contains(absent, file) }) {
 			continue
 		}
-		repaired, err := p.repair(ctx, o, stored)
+		_, err := p.repair(ctx, o, stored)
 		switch {
 		case err == nil:
-			results[i].Stored = repaired
 			continue
 		case refused(err):
 			results[i].Refused = err
