@@ -231,17 +231,25 @@ func TestATenantAtRestIsNotSavedAgainAndItsNewestSaveStaysCurrent(t *testing.T) 
 	}
 }
 
-func TestBeforeEtcdNamesItsStorageVersionNothingIsSaved(t *testing.T) {
+func TestBeforeEtcdsSnapshotNamesAStorageVersionNothingIsSaved(t *testing.T) {
 	w, etcd := beside(t, nil)
-	etcd.stands.StorageVersion = ""
+	etcd.version = ""
 	w.start()
 	w.await("the directory is read", func(p etcdpage.Saves) bool { return p.Read })
 	w.ask("one")
-	page := w.await("the agent waits", func(p etcdpage.Saves) bool { return p.Waits != "" && p.Asked["one"].Taken != (time.Time{}) })
-	if !strings.Contains(page.Waits, "storage version") || page.Failed != (etcdpage.Failures{}) || page.Asked["one"].Failed != nil || page.Saving != nil {
+	tried := etcd.opened()
+	page := w.await("the agent waits, and tries again and again", func(p etcdpage.Saves) bool {
+		return p.Waits != "" && !p.Asked["one"].Taken.IsZero() && etcd.opened() >= tried+4
+	})
+	if !strings.Contains(page.Waits, "storage version") || page.Failed != (etcdpage.Failures{}) || page.Asked["one"].Failed != nil {
 		t.Errorf("the page is %s, want a wait and no failure", text(page))
 	}
-	w.mustHaveNothing()
-	etcd.set(func(f *fakeEtcd) { f.stands.StorageVersion = "3.7.0" })
-	w.await("the save is done", func(p etcdpage.Saves) bool { return p.Asked["one"].Done != nil && p.Waits == "" })
+	if begun := count(w.store.Operations(), "CreateMultipartUpload"); begun > 0 {
+		t.Errorf("%d uploads were begun for a snapshot without a version", begun)
+	}
+	etcd.set(func(f *fakeEtcd) { f.version = "3.7.0" })
+	page = w.await("the save is done", func(p etcdpage.Saves) bool { return p.Asked["one"].Done != nil && p.Waits == "" })
+	if page.Newest.Version != "3.7.0" || page.Newest.Object != page.Asked["one"].Done.Object {
+		t.Errorf("the newest save is %+v, want the one that was asked for, with its version", page.Newest)
+	}
 }

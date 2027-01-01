@@ -33,6 +33,7 @@ var (
 	errUnseen  = says("the save was given up: etcd left two questions in a row unanswered, so nobody saw how its file grew")
 	errFile    = says("the save was given up: etcd's file grew meanwhile by more than half of what its quota had left")
 	errInUse   = says("the save was given up: what etcd holds grew meanwhile by more than half of what its quota had left")
+	errUnnamed = &worded{words: "etcd's snapshot names no storage version yet, which etcd writes some seconds after a cluster's start", cause: errAside}
 	errBehind  = says("etcd is behind this cluster's newest save: its volume was put back, and nothing is saved until etcd has passed that save's revision or the newer saves are taken away")
 )
 
@@ -45,7 +46,10 @@ func (a *Agent) save(run context.Context, v view, cause objectstore.Cause, r *re
 	err := a.send(ctx, giveUp, &beside, v, cause, r)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.state.saving = nil
+	a.state.saving, a.state.waits = nil, ""
+	if errors.Is(err, errUnnamed) {
+		a.state.waits = errUnnamed.words
+	}
 	if r != nil {
 		r.saving = false
 	}
@@ -67,9 +71,6 @@ func (a *Agent) send(ctx context.Context, giveUp context.CancelCauseFunc, beside
 	before, err := a.member.status(ctx)
 	if err != nil {
 		return says("etcd does not say how it stands: " + etcdSays(err))
-	}
-	if a.waits(before) {
-		return errAside
 	}
 	// What the save holds was written before this moment.
 	moment := a.wall().Truncate(time.Second)
@@ -107,6 +108,11 @@ func (a *Agent) send(ctx context.Context, giveUp context.CancelCauseFunc, beside
 	if err != nil {
 		return err
 	}
+	if from.version == "" {
+		// Nothing would say which etcd can read the save. The member's status says 3.5.0 meanwhile
+		// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/storage/schema/schema.go#L92-L108).
+		return errUnnamed
+	}
 	size := from.database + sha256.Size
 	body, err := pack(from, size)
 	if err != nil {
@@ -140,19 +146,6 @@ func (a *Agent) send(ctx context.Context, giveUp context.CancelCauseFunc, beside
 // steady takes the save's name out of a failure, which differs with each try.
 func steady(err error, key string) error {
 	return says(strings.ReplaceAll(err.Error(), key, "the save"))
-}
-
-// waits keeps on the page whether the member has named no storage version yet.
-// etcd writes it some seconds after a cluster's start, and a snapshot without it says nothing of which etcd can read it
-// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/server.go#L2242-L2258).
-func (a *Agent) waits(answer *etcdserverpb.StatusResponse) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.state.waits = ""
-	if answer.GetStorageVersion() == "" {
-		a.state.waits = "etcd has not named its storage version yet, which it does some seconds after a cluster's start"
-	}
-	return a.state.waits != ""
 }
 
 // newest is the revision of the cluster's newest save, and whether etcd's differs from it.

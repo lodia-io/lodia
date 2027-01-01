@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -39,6 +40,7 @@ type fakeEtcd struct {
 	stands   etcdserverpb.StatusResponse
 	revision int64
 	database []byte
+	version  string
 	quorum   error
 	silent   chan struct{}
 	send     func(stream etcdserverpb.Maintenance_SnapshotServer, database []byte) error
@@ -48,9 +50,9 @@ type fakeEtcd struct {
 
 func startFake(t *testing.T) *fakeEtcd {
 	t.Helper()
-	f := &fakeEtcd{files: testetcd.NewTLS(t), revision: 7, database: random(300 << 10), send: sendWhole, closed: make(chan struct{}, 100)}
+	f := &fakeEtcd{files: testetcd.NewTLS(t), revision: 7, database: random(300 << 10), version: "3.7.0", send: sendWhole, closed: make(chan struct{}, 100)}
 	f.stands.Header = &etcdserverpb.ResponseHeader{MemberId: fakeMember, ClusterId: fakeCluster}
-	f.stands.Leader, f.stands.StorageVersion = fakeMember, "3.7.0"
+	f.stands.Leader = fakeMember
 	f.stands.DbSize, f.stands.DbSizeInUse, f.stands.DbSizeQuota = 1<<20, 1<<20, 1<<30
 	pair, err := tls.LoadX509KeyPair(f.files.Cert, f.files.Key)
 	if err != nil {
@@ -108,7 +110,7 @@ func (f *fakeEtcd) Status(ctx context.Context, _ *etcdserverpb.StatusRequest) (*
 	silent := f.silent
 	answer := &etcdserverpb.StatusResponse{
 		Header: &etcdserverpb.ResponseHeader{MemberId: f.stands.GetHeader().GetMemberId(), ClusterId: f.stands.GetHeader().GetClusterId()},
-		Leader: f.stands.GetLeader(), IsLearner: f.stands.GetIsLearner(), StorageVersion: f.stands.GetStorageVersion(),
+		Leader: f.stands.GetLeader(), IsLearner: f.stands.GetIsLearner(), StorageVersion: cmp.Or(f.version, "3.5.0"),
 		DbSize: f.stands.GetDbSize(), DbSizeInUse: f.stands.GetDbSizeInUse(), DbSizeQuota: f.stands.GetDbSizeQuota(),
 	}
 	f.mu.Unlock()
@@ -136,10 +138,20 @@ func (f *fakeEtcd) Range(_ context.Context, request *etcdserverpb.RangeRequest) 
 func (f *fakeEtcd) Snapshot(_ *etcdserverpb.SnapshotRequest, stream etcdserverpb.Maintenance_SnapshotServer) error {
 	f.mu.Lock()
 	f.streams++
-	send, database := f.send, f.database
+	send, database, version := f.send, f.database, f.version
 	f.mu.Unlock()
 	defer func() { f.closed <- struct{}{} }()
-	return send(stream, database)
+	return send(&versioned{stream, version}, database)
+}
+
+type versioned struct {
+	etcdserverpb.Maintenance_SnapshotServer
+	version string
+}
+
+func (v *versioned) Send(message *etcdserverpb.SnapshotResponse) error {
+	message.Version = v.version
+	return v.Maintenance_SnapshotServer.Send(message)
 }
 
 const blobSize = 32 << 10
@@ -149,7 +161,7 @@ func sendDatabase(stream etcdserverpb.Maintenance_SnapshotServer, database []byt
 		n := min(blobSize, len(database)-sent)
 		blob := database[sent : sent+n]
 		sent += n
-		if err := stream.Send(&etcdserverpb.SnapshotResponse{Blob: blob, RemainingBytes: uint64(len(database) - sent), Version: "3.7.0"}); err != nil {
+		if err := stream.Send(&etcdserverpb.SnapshotResponse{Blob: blob, RemainingBytes: uint64(len(database) - sent)}); err != nil {
 			return err
 		}
 	}
@@ -161,7 +173,7 @@ func sendWhole(stream etcdserverpb.Maintenance_SnapshotServer, database []byte) 
 		return err
 	}
 	sum := sha256.Sum256(database)
-	return stream.Send(&etcdserverpb.SnapshotResponse{Blob: sum[:], Version: "3.7.0"})
+	return stream.Send(&etcdserverpb.SnapshotResponse{Blob: sum[:]})
 }
 
 func sendAndHang(stream etcdserverpb.Maintenance_SnapshotServer, database []byte) error {
