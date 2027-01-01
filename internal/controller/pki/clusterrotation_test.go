@@ -731,9 +731,11 @@ func TestTheKeyOfTheOldClusterCAPutBackInTheMiddleHealsIt(t *testing.T) {
 			prepared(t, r, clock, cp, o)
 			between := readClusterCAs(t, cp).ca
 			if signed {
-				deleteSecrets(t, cp, "dev-apiserver-serving")
+				deleteSecrets(t, cp, allClusterLeaves...)
 				reconcileOnce(t, r, cp)
-				expectClusterLeaves(t, cp, "with the certificate lost", between, "dev-apiserver-serving")
+				expectClusterLeaves(t, cp, "with the certificates lost", between, allClusterLeaves...)
+				clock.SetTime(clock.Now().Add(clusterDrain))
+				reconcileOnce(t, r, cp)
 			}
 			deleteSecrets(t, cp, "dev-cakey-cluster")
 			putBack(t, cp, copied)

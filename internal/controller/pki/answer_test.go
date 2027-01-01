@@ -416,6 +416,10 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 			backdateSecret(t, k.cp, "dev-client-ca", appliedAt(t, secretOf(t, k.cp, "dev-client-ca")).Sub(k.clock.Now().Truncate(time.Second)))
 			return bundleHeldFor(t, k)
 		}},
+		{"the turn of a new kubelet signer with no grace for the old one", func(t *testing.T, k *remembered) time.Time {
+			newRotation(t, k.cp, "rotate", 0, ofSigner)
+			return bundleHeldFor(t, k)
+		}},
 		{"the start of a grace for the nodes", func(t *testing.T, k *remembered) time.Time {
 			newRotation(t, k.cp, "rotate", 3600, ofSigner)
 			k.clock.SetTime(bundleHeldFor(t, k))
