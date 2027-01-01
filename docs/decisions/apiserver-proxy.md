@@ -25,28 +25,23 @@ Decided 2027-01-01.
 - **The tunnel gives nobody a right.**
   It leads to its API server's port alone, which `api` shows to everybody, and the pod's TLS and token inside it are its own.
 - **An outsider can do the same at all three names:** hold the [1,024 connections](https://github.com/envoyproxy/envoy/blob/v1.40.2/api/envoy/config/cluster/v3/circuit_breaker.proto#L77-L79) that Envoy allows a route by default, so that new ones are refused.
-  That stops kubelets and people at `api`, the agents at `konnectivity`, and pods at `tunnel`.
-  Measured before one API server, without a credential:
-
-    | The outsider has | A kubelet at `api` | A pod |
-    |---|---|---|
-    | 1,100 quiet connections | 98 of 98 refused | 98 of 98 refused |
-    | 100 new ones a second, with a certificate asked for | | 39 of 39 served |
-    | 2,000 new ones a second, likewise | | 28 of 30 refused |
-
-- So without a certificate the pods lose what nobody else has: a stand against a weak flood.
+- **`serve` gives a session's sockets buffers of a fixed size:** the kernel's [grow to megabytes](https://github.com/torvalds/linux/blob/v6.17/Documentation/networking/ip-sysctl.rst#L1160-L1166), so 130 clients that read nothing took 512Mi.
+  A single connection 1 ms away then gets 100 MiB a second, not 350 or more.
+  An ended session counts until its answer is taken, 30 seconds at most.
 
 ## Rejected
 
 - **A default for IPv6:** a unique local address has to be random ([RFC 4193](https://www.rfc-editor.org/rfc/rfc4193#section-3.2)), and a schema cannot draw one.
 - **TLS that ends on the Gateway:** a Gateway that cannot mix such a listener with passthrough on port 443 refuses them all ([GEP-2643](https://github.com/kubernetes-sigs/gateway-api/blob/v1.6.3/geps/gep-2643/index.md#L407-L408)).
-- **A client certificate for the tunnel**, for that stand: it needs a CA, a rotation and a key on every node, and its end takes the API from every pod.
+- **A client certificate for the tunnel:** it held off 100 new connections a second, and not 2,000.
+  It needs a CA, a rotation and a key on every node, and its end takes the API from every pod.
 - **HTTP CONNECT, as [Gardener](https://github.com/gardener/gardener/blob/v1.156.1/pkg/component/networking/apiserverproxy/templates/envoy.yaml.tpl#L54-L59) has it, or a PROXY header, as [HyperShift](https://github.com/openshift/hypershift/blob/v0.1.89/hypershift-operator/controllers/nodepool/apiserver-haproxy/assets/haproxy.cfg#L34-L40) can send:** the Gateway would need filters that the Gateway API does not define.
   Neither proxy shows a credential.
 - **`KUBERNETES_SERVICE_HOST` set by a webhook:** whoever dials the Service needs the proxy all the same.
 - **The scope `host` for the address, or a dummy device:** either would keep the kubelet from probing pods from `240.0.0.1`, which [AWS's network policies](https://github.com/aws/aws-network-policy-agent/blob/v1.6.1/pkg/fwruleprocessor/fw_rule_processor.go#L89-L93) [drop](../guides/join-nodes.md#what-the-cluster-has-to-allow).
   The first can [take the API](https://github.com/cilium/cilium/commit/7638b511a23a9e38619c53dd350cfea1781084c8) from pods behind Cilium before 1.19, and not every node [loads](https://docs.mirantis.com/mke/3.8/ops/tshoot-cluster/tshoot-nodelocaldns.html) the second's module.
 - **One container for the address and the proxy:** the first takes `NET_ADMIN`, and a proxy broken into would own the node's network.
+- **The way to the API as the proxy's liveness:** an outage of the control plane would restart every proxy, and the backoff would outlast it.
 - **`/readyz` as its readiness:** an outage of etcd would turn every proxy not ready.
 
 ## Consequences

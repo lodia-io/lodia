@@ -136,6 +136,22 @@ func linkNames(listLinks func() ([]netlink.Link, error)) (map[int]string, error)
 	return names, nil
 }
 
+// drained says that the kernel holds nothing of c that the peer has not taken.
+// A reset empties the queues and may leave bytes in the count of those not sent, so the state is asked, too
+// (https://github.com/torvalds/linux/blob/v6.17/net/ipv4/tcp_input.c#L4415-L4426).
+func drained(c *net.TCPConn) bool {
+	raw, err := c.SyscallConn()
+	if err != nil {
+		return true
+	}
+	var info *unix.TCPInfo
+	var infoErr error
+	if err := raw.Control(func(fd uintptr) { info, infoErr = unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO) }); err != nil || infoErr != nil {
+		return true
+	}
+	return info.State == unix.BPF_TCP_CLOSE || info.Unacked == 0 && info.Notsent_bytes == 0
+}
+
 func toPrefix(n *net.IPNet) (netip.Prefix, bool) {
 	if n == nil {
 		return netip.Prefix{}, false
