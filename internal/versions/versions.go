@@ -49,7 +49,7 @@ var EtcdArchives = map[string]string{
 	"etcd-v3.5.27-linux-arm64.tar.gz": "1277309f540c5a0329c428f95455c9f76d24f768c8d28fd2753e891c379053fa",
 }
 
-// EngineEtcdVersion is the etcd that the tests of internal/etcd/helper run.
+// EngineEtcdVersion is the etcd that the tests of internal/etcd run.
 const EngineEtcdVersion = "v3.7.5"
 
 // EngineEtcdArchives are the sums of what test/etcdbinary fetches, from the release's SHA256SUMS.

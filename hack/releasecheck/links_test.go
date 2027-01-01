@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func TestTheOperatorAndTheEtcdHelperLinkNothingOfEachOthersWorld(t *testing.T) {
+func TestTheOperatorAndTheProgramsOfAnEtcdPodLinkNothingOfEachOthersWorld(t *testing.T) {
 	const lodia = "go.lodia.io/lodia"
 	for _, c := range []struct {
 		program   string
@@ -18,6 +18,7 @@ func TestTheOperatorAndTheEtcdHelperLinkNothingOfEachOthersWorld(t *testing.T) {
 	}{
 		{"cmd/lodia", []string{"go.etcd.io/etcd/server/v3", "go.etcd.io/raft/v3", "go.etcd.io/bbolt", "go.etcd.io/etcd/etcdutl/v3"}, nil},
 		{"cmd/lodia-etcd", []string{"k8s.io"}, []string{"cmd/lodia-etcd", "internal/etcd/helper", "internal/etcdpage", "internal/selfcopy"}},
+		{"cmd/lodia-etcd-agent", []string{"k8s.io", "sigs.k8s.io"}, []string{"cmd/lodia-etcd-agent", "internal/etcd/agent", "internal/etcdpage", "internal/objectstore"}},
 	} {
 		t.Run(c.program, func(t *testing.T) {
 			cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", "./"+c.program)
