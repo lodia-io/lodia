@@ -29,11 +29,10 @@ kubectl -n team-a get events --field-selector type=Warning
 ```
 
 - **There is no pod**, or one too few: a quota or a policy of the namespace [refuses it](namespaces.md).
-  `APIServerReady` quotes the first refusal, and only the events, as `FailedCreate`, have the newest one and those of etcd.
+  `APIServerReady` quotes the first refusal, and the events, as `FailedCreate`, have the newest and etcd's.
 - **`Pending`**: it waits for room, its disk or another node.
   A highly available cluster needs three.
-- **`CrashLoopBackOff`**: most often a flag or feature gate is wrong.
-  The log of the last run says which:
+- **`CrashLoopBackOff`**: most often by a wrong flag or feature gate, which the log of the last run names:
 
     ```sh
     kubectl -n team-a logs <pod> -c kube-apiserver --previous
@@ -44,7 +43,7 @@ kubectl -n team-a get events --field-selector type=Warning
 - **`OOMKilled`**: [raise the memory limit](../guides/components.md#memory-and-cpu).
 - **An API server in `Init`**, normal for up to a minute: it waits for the agents on the nodes.
 - **An API server or scheduler that logs `waiting`**: look first at what it waits `for`.
-  If that is ready, the `error` beside it says what is wrong.
+  If that is ready, the `error` beside it says why.
 - **An etcd pod**: look into its containers `etcd` and `backup-restore`, and then at etcd-druid's `status.lastErrors`:
 
     ```sh
@@ -64,7 +63,7 @@ kubectl -n team-a get events --field-selector type=Warning
 
 If only the public ones fail, check DNS, the Gateway or load balancer, and `loadBalancerSourceRanges`.
 
-Lodia calls them from the management cluster, so try from outside:
+Lodia calls them from the management cluster: try from outside.
 
 ```sh
 curl -k https://<the endpoint>/readyz
@@ -77,12 +76,13 @@ kubectl -n envoy-gateway-system port-forward <Envoy's pod> 19001 > port-forward.
 curl -s --retry 5 --retry-connrefused localhost:19001/stats/prometheus | grep 'upstream_cx_overflow.*team-a/prod-eu-'
 ```
 
-Stop [the flood](../install/endpoints.md#gateway) or [allow more](https://gateway.envoyproxy.io/docs/tasks/traffic/circuit-breaker/), and restart the Envoy if it goes on.
+Stop [the flood](../install/endpoints.md#gateway) or [allow more](https://gateway.envoyproxy.io/docs/tasks/traffic/circuit-breaker/); restarting the Envoy cuts off every cluster once.
+
+If the log of `tunnel` says `sessions at their cap`, raise [its memory limit](../reference/configuration.md#memory-and-cpu).
 
 ## `logs` and `exec` do not work
 
-Then webhooks inside the cluster fail, too.
-The API server reaches the nodes only through their [konnectivity agents](../concepts/networking.md#from-the-api-to-a-node):
+Then webhooks inside the cluster fail, too: the API server reaches the nodes only through their [konnectivity agents](../concepts/networking.md#from-the-api-to-a-node):
 
 ```sh
 kubectl --kubeconfig prod-eu.kubeconfig -n kube-system get pods -l k8s-app=konnectivity-agent
@@ -124,8 +124,7 @@ for n in 0 1 2; do kubectl -n team-a logs prod-eu-etcd-$n -c etcd | grep x509 | 
 - **`certificate has expired or is not yet valid`**: certificates ended before every member took the next ones.
 
 If `CertificatesReady` says `CAMissing`, [mend that first](../runbooks/ca-key.md).
-Then delete all three at once; their disks stay.
-That stops the API for a minute or two:
+Then delete all three at once, which stops the API for a minute or two; their disks stay:
 
 ```sh
 kubectl -n team-a delete pod prod-eu-etcd-0 prod-eu-etcd-1 prod-eu-etcd-2
@@ -154,8 +153,7 @@ An edit of `spec` starts at once, but one of a `DatastoreClass`, apart from its 
 
 ## A look inside a pod
 
-The images have no shell.
-Use a debug container, which runs as user 65532:
+The images have no shell, so use a debug container:
 
 ```sh
 kubectl -n team-a debug <pod> -it --image=busybox:1.37 --profile=restricted --target=kube-apiserver
