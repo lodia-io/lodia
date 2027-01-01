@@ -92,7 +92,7 @@ func (a tenantAPI) keepClusterInfo(ctx context.Context, info *unstructured.Unstr
 }
 
 // replaceClusterCA changes the CA of cluster-info alone, since a moved endpoint waits for the grant, and says whether the tenant has it.
-// One that does not lead to status.endpoint gets status.addons.endpoint, which follows a move once every add-on has it.
+// One that does not lead to status.endpoint gets status.addons.endpoint, which follows a move once every add-on has it, and status.endpoint while that is empty.
 // Its own server is never written back, since a person may have edited it.
 // One that is missing the rest of the held pass makes again, and one of another owner stays.
 func (a tenantAPI) replaceClusterCA(ctx context.Context, cp *lodiav1alpha1.ControlPlane, clusterCA []byte) (bool, error) {

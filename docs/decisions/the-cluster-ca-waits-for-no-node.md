@@ -24,7 +24,7 @@ So Lodia never asks a node which CA it trusts.
 
 The tenant has a CA once it is in the `kube-root-ca.crt` of `kube-system`, as pods read it, and then in `cluster-info`, which `kubeadm join` reads.
 Tenant then puts the bundle's time into `status.addons.clusterCATime`.
-While a release waits, `cluster-info` gets the new CA alone, and an edit is undone.
+While a release waits, `cluster-info` gets the new CA alone.
 
 ## Why
 
