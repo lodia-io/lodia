@@ -49,8 +49,7 @@ A `Backup` takes its keys only from a file that a look has found complete.
 - **The old key leaves once every Secret is written again**, as in [Kubernetes' own steps](https://kubernetes.io/docs/tasks/administer-cluster/encrypt-data/#rotating-a-decryption-key) and [k3s](https://github.com/k3s-io/k3s/blob/v1.37.4%2Bk3s1/pkg/server/handlers/secrets-encrypt.go#L425-L435).
   A snapshot from before then needs an older file.
 - **It leaves after two days, or with the tenth rotation:** the first lost Secrets too, and the second first runs after years.
-- **Kubernetes' own rewriting**, `StorageVersionMigration`: it is on by default [only from 1.37](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/features/kube_features.go#L2198-L2202).
-  It looks at no quota of etcd and [ends at the first Secret](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/storageversionmigrator/storageversionmigrator.go#L341-L352) that a webhook refuses.
+- **Kubernetes' own rewriting**, `StorageVersionMigration`: it [ends](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/storageversionmigrator/storageversionmigrator.go#L341-L352) at the first Secret a webhook refuses.
 
 ## Consequences
 
