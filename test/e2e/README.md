@@ -40,6 +40,7 @@ The minutes are the whole job's.
 | `e2e-last-release` | `nightly-last-release`, 15 | `TestUpgradeFromTheLastRelease` | A highly available tenant of the last release moves to the tested one, stays `Ready` and loses no request. |
 | `e2e-rotation` | `nightly-rotation`, 105 | `TestCARotations` | Rotating any key or CA keeps nodes `Ready`, joins and, etcd's CA aside, requests. What the old ones signed or opened ends, [the runbook's](../../docs/runbooks/ca-key.md#when-the-operator-is-down) kubeconfig too. Only rejoined nodes outlive the kubelet signer. |
 | `e2e-rotation` | `nightly-rotation`, 50 and 40 | `TestKeysLostUnderTwoNodes`, `TestTheManagementClusterFromYesterday` | The pages' commands bring back lost keys, also after the management cluster's restore. |
+| `e2e-every-rotation` | `nightly-rotation`, 60 | `TestEveryRotationAtOnce` | Behind a Gateway, eight rotations at once lose no request. |
 
 A step's name says what it proves: `grep 'Assess(' test/e2e/gate_test.go` lists the first test's.
 
@@ -125,7 +126,7 @@ Half of them take a new connection each, and half share one.
 
 For now:
 
-- **G2 and `nightly-last-release`: each loop may lose one request on each kind of connection when etcd's leader goes.**
+- **G2, `nightly-last-release` and `TestEveryRotationAtOnce`: each loop may lose one request on each kind of connection when a member of etcd goes.**
   It is answered 500, since etcd ends calls without a status when it stops ([`loops.go`](loops.go)).
   This ends once etcd-druid gives etcd's gRPC a listener of its own ([`todo.md`](../../todo.md#etcd-druid-and-etcd-backup-restore)).
 - **`nightly-ha`: `Ready` may drop while high availability is taken away.**
