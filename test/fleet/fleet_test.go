@@ -136,6 +136,9 @@ func TestASmallFleetComesToRest(t *testing.T) {
 	f.waitFor("every ControlPlane Ready, its nodes counted", time.Now(), 2*time.Minute, func(cp *lodiav1alpha1.ControlPlane) bool {
 		return readyAt(cp) && cp.Status.Nodes != (lodiav1alpha1.NodesStatus{}) && ptr.Deref(cp.Status.Nodes.Total, 0) == nodesPerTenant
 	})
+	f.waitFor("every tenant's encryption keys followed", time.Now(), 2*time.Minute, func(cp *lodiav1alpha1.ControlPlane) bool {
+		return cp.Status.Encryption.Complete != "" && cp.Status.Encryption.WaitsFor == ""
+	})
 	var passes map[string]float64
 	for range 8 {
 		before, _ := f.settle(time.Minute)
@@ -147,11 +150,6 @@ func TestASmallFleetComesToRest(t *testing.T) {
 	}
 	if len(passes) > 0 {
 		t.Errorf("%d tenants at rest still have passes: %s; have the stand-ins answer what the reconciler waits for, or name it in periodic if it comes back by design", size, counts(passes, 0))
-	}
-	for _, cp := range f.list() {
-		if keys := cp.Status.Encryption; keys.Complete == "" || keys.WaitsFor != "" {
-			t.Errorf("the encryption keys of %s are not followed: %+v", cp.Namespace, keys)
-		}
 	}
 	f.write()
 }
@@ -345,7 +343,8 @@ func waitsFor(cp *lodiav1alpha1.ControlPlane) string {
 	if first, _, ok := strings.Cut(c.Message, ":"); ok && c.Status != metav1.ConditionTrue {
 		reason = first + " " + reason
 	}
-	return fmt.Sprintf("Ready %s %s at %d of %d", c.Status, reason, c.ObservedGeneration, cp.Generation)
+	keys := cp.Status.Encryption
+	return fmt.Sprintf("Ready %s %s at %d of %d, encryption keys complete %t and waiting for %q", c.Status, reason, c.ObservedGeneration, cp.Generation, keys.Complete != "", keys.WaitsFor)
 }
 
 func (f *fleet) settle(timeout time.Duration) (operatorStats, time.Time) {
