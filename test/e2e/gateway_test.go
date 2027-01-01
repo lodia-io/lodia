@@ -227,29 +227,29 @@ func TestGatewayGate(t *testing.T) {
 			})
 			return ctx
 		}).
-		Assess("a client without the tunnel's client certificate is refused at the sidecar, while the proxy's path keeps working", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("a stranger's session through the tunnel leads to the API server alone, which refuses him as it does at its own name, while the pods' requests go on", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			inside := loopsOf(loops, readsInside)
 			cp := &lodiav1alpha1.ControlPlane{}
 			if err := k8s.Get(ctx, a, cp); err != nil {
 				t.Fatal(err)
 			}
-			tunnel := cp.Status.Endpoint.Tunnel
-			cas := x509.NewCertPool()
-			if !cas.AppendCertsFromPEM(access.cfg.CAData) {
-				t.Fatal("the kubeconfig holds no CA")
-			}
 			before := readLoops(ctx, t, "the in-cluster loop's counts are read before the stranger's session", inside)
-			dialer := &tls.Dialer{NetDialer: &net.Dialer{Timeout: 10 * time.Second}, Config: &tls.Config{ServerName: tunnel.Host, RootCAs: cas, MinVersion: tls.VersionTLS13}}
-			conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(gatewayAddress, strconv.Itoa(int(tunnel.Port))))
-			if err == nil {
-				_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-				_, err = conn.Read(make([]byte, 1))
-				_ = conn.Close()
+			api, tunnel, cas := cp.Status.Endpoint.APIServer, cp.Status.Endpoint.Tunnel, trusting(t, access.cfg.CAData)
+			for name, dial := range map[string]func(context.Context, string, string) (net.Conn, error){
+				api.Host: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", atTheGateway(api))
+				},
+				tunnel.Host: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					return intoTheTunnel(ctx, tunnel, cas)
+				},
+			} {
+				transport := &http.Transport{DialContext: dial, TLSClientConfig: &tls.Config{ServerName: api.Host, RootCAs: cas, MinVersion: tls.VersionTLS13}}
+				status, body := httpGet(ctx, t, &http.Client{Transport: transport, Timeout: 30 * time.Second}, apiServerURL(cp)+"/api/v1/namespaces")
+				transport.CloseIdleConnections()
+				if status != http.StatusUnauthorized {
+					t.Errorf("without a credential, by %s, the API server answers %d, want %d:\n%s", name, status, http.StatusUnauthorized, body)
+				}
 			}
-			if err == nil || !strings.Contains(err.Error(), "certificate required") {
-				t.Errorf("a session to %s through the Gateway without a client certificate: %v, want the sidecar's certificate required alert", tunnel.Host, err)
-			}
-			t.Logf("a session to %s through the Gateway, its server verified against the cluster CA, without a client certificate: %v", tunnel.Host, err)
 			after, logs := readLoopsPast(ctx, t, time.Now().Add(apiLoopTimeout+time.Second), inside)
 			checkLoops(t, inside, before, after, logs)
 			stopLoops(ctx, t, loops)
@@ -392,6 +392,24 @@ func refusing(ctx context.Context, t *testing.T, node, port string, during func(
 	}()
 	t.Logf("new connections to port %s are refused on the management node", port)
 	during()
+}
+
+func atTheGateway(name lodiav1alpha1.HostPort) string {
+	return net.JoinHostPort(gatewayAddress, strconv.Itoa(int(name.Port)))
+}
+
+func intoTheTunnel(ctx context.Context, tunnel lodiav1alpha1.HostPort, cas *x509.CertPool) (net.Conn, error) {
+	dialer := &tls.Dialer{NetDialer: &net.Dialer{Timeout: 10 * time.Second}, Config: &tls.Config{ServerName: tunnel.Host, RootCAs: cas, MinVersion: tls.VersionTLS13}}
+	return dialer.DialContext(ctx, "tcp", atTheGateway(tunnel))
+}
+
+func trusting(t *testing.T, ca []byte) *x509.CertPool {
+	t.Helper()
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(ca) {
+		t.Fatal("the kubeconfig holds no CA")
+	}
+	return pool
 }
 
 func listed(h lodiav1alpha1.GatewayHostnames) []string {

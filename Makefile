@@ -398,6 +398,13 @@ e2e-gateway-g6: E2E_RUN = TestGatewayOverhead
 e2e-gateway-g6: ## gate G6, what the Gateway and the tunnel add to the API's p99 over a direct path, on a kind cluster of its own that it deletes afterwards with the DNS container the gate starts; results in $(E2E_DIR)/_artifacts
 	$(e2e-on-kind)
 
+.PHONY: e2e-gateway-rotation
+e2e-gateway-rotation: E2E_TAGS = e2e,gateway
+e2e-gateway-rotation: E2E_TIMEOUT = 60m
+e2e-gateway-rotation: E2E_RUN = TestGatewayClusterCARotation
+e2e-gateway-rotation: ## a cluster CA rotation of a tenant behind the Gateway, under a loop outside and one in a pod, on a kind cluster of its own that it deletes afterwards with the DNS container the gate starts
+	$(e2e-on-kind)
+
 .PHONY: e2e-loadbalancer
 e2e-loadbalancer: E2E_TAGS = e2e,loadbalancer
 e2e-loadbalancer: E2E_TIMEOUT = 40m

@@ -26,7 +26,8 @@ The minutes are the whole job's.
 | | | `TestPublicDiscoveryOnKind` | A running tenant's ServiceAccount issuer becomes public without a refused token, and outsiders can verify its tokens. |
 | `e2e-loadbalancer` | PR, 16 | `TestLoadBalancerGate` | **The loadBalancer gate.** Nodes and pods reach the API behind a load balancer, by address or name. A wrong address is reported. Under `Local` the audit log names the caller. A deletion takes the balancers first. |
 | `e2e-hold` | `nightly-hold`, 30 | `TestControllerManagerHold` | **G4.** When both nodes lose the API for ten minutes, no pod is evicted. When one of the two does, its pods move. |
-| `e2e-gateway-g6` | `nightly-gateway`, 10 | `TestGatewayOverhead` | **G6.** The Gateway adds less than 5 ms to the p99 of a request, and the tunnel on new connections at most 2.2 times what a direct one takes. |
+| `e2e-gateway-g6` | `nightly-gateway`, 10 | `TestGatewayOverhead` | **G6.** The Gateway adds less than 5 ms to a request's p99, and the tunnel on new connections at most 2.2 times what a direct one takes. |
+| `e2e-gateway-rotation` | `nightly-gateway`, 25 | `TestGatewayClusterCARotation` | Behind a Gateway, rotating the cluster CA loses no request. |
 | `conformance` | `nightly`, 60 | `TestConformance` | On each minor, a tenant with two nodes passes Kubernetes' whole conformance list. Its control plane's idle CPU, idle memory and peak memory are recorded. |
 | `conformance-gateway` | `nightly-gateway`, 52 | `TestGatewayConformance` | A tenant behind the Gateway passes the suite, too. |
 | `e2e-ha` | `nightly-ha`, 13 | `TestHighAvailabilityRemovedAndRestored` | A tenant goes from three etcd members to one and back, and stays `Ready` on the way back. |
@@ -37,7 +38,7 @@ The minutes are the whole job's.
 | `e2e-restore` | `nightly-restore`, 22 | `TestOneMemberRestoredThroughDeltas` | A lone etcd member that loses its volume comes back from its snapshots, and the tenant shows nothing that was lost. When a delta is missing from the bucket, `BackupReady` turns `False`, and `True` again after a `Backup`. |
 | `e2e-restore` | `nightly-full-etcd`, 15 | `TestAFullEtcdTakesWritesAgain` | `Ready` names a full etcd, and Lodia frees and saves it after a deletion. |
 | `e2e-last-release` | `nightly-last-release`, 15 | `TestUpgradeFromTheLastRelease` | A highly available tenant of the last release moves to the tested one, stays `Ready` and loses no request. |
-| `e2e-rotation` | `nightly-rotation`, 105 | `TestCARotations` | Rotating each key and each CA but the tunnel's keeps nodes `Ready` and, internal ones aside, a pod's requests. What the old ones signed is refused, [the runbook's](../../docs/runbooks/ca-key.md#when-the-operator-is-down) kubeconfig too. Only rejoined nodes outlive a `Revoke`. |
+| `e2e-rotation` | `nightly-rotation`, 105 | `TestCARotations` | Rotating each key and each CA keeps nodes `Ready` and, internal ones aside, a pod's requests. What the old ones signed is refused, [the runbook's](../../docs/runbooks/ca-key.md#when-the-operator-is-down) kubeconfig too. Only rejoined nodes outlive a `Revoke`. |
 
 A step's name says what it proves: `grep 'Assess(' test/e2e/gate_test.go` lists the first test's.
 
@@ -105,12 +106,12 @@ A dump does not look inside a tenant: the nodes' journals and the API server's l
 Where to look first:
 
 1. The job's log, at `the dump failure is in`.
-   Above it stands what the step waited for and saw last, or below it, if the setup failed.
+   Beside it stands what the step waited for and saw last.
 2. `objects/controlplanes.lodia.io.yaml`, for the first [condition](../../docs/reference/conditions.md) that is not true.
 3. `logs/lodia-system/`, for etcd-druid and the operator, of whose replicas only the leader works.
 4. `containers/`, if a node is not `Ready` or a tenant's pod does not start.
 
-Known, and a second run mostly passes:
+A second run mostly passes:
 
 - **An image did not come:** `objects/events.yaml` or the job's log has the registry's answer, mostly `429 Too Many Requests`.
 - **`nightly-restore`, `mismatched event revision` in the log of `backup-restore`:** an open defect of etcd-backup-restore ([`todo.md`](../../todo.md#etcd-druid-and-etcd-backup-restore)).
