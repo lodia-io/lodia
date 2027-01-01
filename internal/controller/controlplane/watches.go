@@ -35,7 +35,7 @@ var readSecrets = predicate.Funcs{
 
 func isRead(secret client.Object) bool {
 	cp, ok := secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
-	return ok && (pki.Reserved(cp, secret.GetName()) || secret.GetName() == lodiav1alpha1.EtcdBackupSecret.Name(cp))
+	return ok && pki.Reserved(cp, secret.GetName())
 }
 
 func rotated(_ context.Context, rotation client.Object) []reconcile.Request {

@@ -12,8 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"k8s.io/apimachinery/pkg/types"
-
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
@@ -110,9 +108,6 @@ func ServiceHost(namespace, service string) string { return service + "." + name
 
 // OperatorPods are the labels that the chart gives the operator's pods.
 func OperatorPods() map[string]string { return map[string]string{"app.kubernetes.io/name": "lodia"} }
-
-// BackupSealKey shows in a restored etcd whose data it holds (docs/decisions/backups-are-sealed.md).
-func BackupSealKey(backup types.UID) string { return "/lodia.io/backups/" + string(backup) }
 
 // RehearsalMarkKey holds the UID of the last Job that rehearses a restore of the ControlPlane's snapshots
 // (docs/decisions/rehearse-a-restore.md).

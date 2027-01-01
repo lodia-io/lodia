@@ -75,13 +75,12 @@ type tenant struct {
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/status,verbs=patch
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/finalizers,verbs=update
-// +kubebuilder:rbac:groups=lodia.io,resources=backups,verbs=get;list;watch;create;patch
+// +kubebuilder:rbac:groups=lodia.io,resources=backups,verbs=get;list;watch;create
 // +kubebuilder:rbac:groups=lodia.io,resources=credentialrotations,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=lodia.io,resources=credentialrotations/status,verbs=patch
 // +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=validatingadmissionpolicies;validatingadmissionpolicybindings,verbs=get,resourceNames=credentialrotations.lodia.io
 // +kubebuilder:rbac:groups=lodia.io,resources=datastoreclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcds,verbs=get;list;watch;create;patch;delete
-// +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcdopstasks;etcdcopybackupstasks,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch
 // No code deletes a Deployment: OwnerReferencesPermissionEnforcement asks for the right when an ownerless one is adopted
 // (https://github.com/kubernetes/kubernetes/blob/v1.38.0/plugin/pkg/admission/gc/gc_admission.go#L103-L118).
@@ -92,11 +91,8 @@ type tenant struct {
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=list;patch;delete
-// +kubebuilder:rbac:groups="",resources=namespaces,verbs=get
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=list
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list
-// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=list
-// +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=tlsroutes,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways,verbs=list;watch
 // +kubebuilder:rbac:groups=gateway.envoyproxy.io,resources=backendtrafficpolicies,verbs=get;list;watch;create;patch;delete
@@ -357,16 +353,15 @@ func (r *Reconciler) gone(ctx context.Context, key types.NamespacedName) error {
 	r.written.Forget(key)
 	ctx, cancel := context.WithTimeout(ctx, partTimeout)
 	defer cancel()
-	copied, err := r.Datastore.KeptCopy(ctx, r.Client, key)
 	docs, unlisted := r.Parts.Documents(ctx, key)
 	untold, unheard := r.PKI.Untold(ctx, key)
-	unread := errors.Join(err, unlisted, unheard)
-	if copied == nil && len(docs) == 0 && len(untold) == 0 {
+	unread := errors.Join(unlisted, unheard)
+	if len(docs) == 0 && len(untold) == 0 {
 		return unread
 	}
 	// Live: the cache can lack a ControlPlane that was made again, whose event brings another pass.
 	if err := r.Reader.Get(ctx, key, &lodiav1alpha1.ControlPlane{}); !apierrors.IsNotFound(err) {
 		return errors.Join(unread, err)
 	}
-	return errors.Join(unread, r.Datastore.ReleaseCopy(ctx, copied), r.Parts.Unpublish(ctx, docs), r.PKI.Tell(ctx, key, untold))
+	return errors.Join(unread, r.Parts.Unpublish(ctx, docs), r.PKI.Tell(ctx, key, untold))
 }

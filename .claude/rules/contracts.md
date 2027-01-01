@@ -18,5 +18,5 @@ paths:
   It sends nothing that would change nothing, so a caller asks `Result.Applied` whether an object stands as rendered, never whether a request went out.
   PKI's Secrets do not go through it, since a write that fails holds back those that rest on it, and each is a create or a patch locked on the version that the run has read (`applySecret`, `internal/controller/pki/secrets.go`, [decision](../../docs/decisions/lost-keys-are-put-back.md)).
   Of `managedFields` the cache holds only digests of what Lodia applied: who needs another manager's reads live.
-  An object that an apply would take over from another, the `Etcd`, the copy of a class's credentials or a TLSRoute, its caller looks for live where the cache shows none.
+  An object that an apply would take over from another, the `Etcd` or a TLSRoute, its caller looks for live where the cache shows none.
 - No controller reads an object it did not render except through status, or by a name in `api/v1alpha1/names.go` or `internal/contract`.

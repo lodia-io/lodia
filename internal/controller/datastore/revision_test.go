@@ -68,16 +68,18 @@ func passOf(t *testing.T, r reconcile.Reconciler, ns, name string) (ctrl.Result,
 	return r.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
 }
 
-func decide(t *testing.T, r *controlplane.Reconciler, ns, name string) (result ctrl.Result, err error) {
+func decide(t *testing.T, r *controlplane.Reconciler, ns, name string) error {
 	t.Helper()
+	var err error
 	testenv.Eventually(t, func() error {
+		var result ctrl.Result
 		result, err = passOf(t, r, ns, name)
 		if err == nil && result.RequeueAfter == consistency.Stale {
 			return errors.New("another write came before the pass's")
 		}
 		return nil
 	})
-	return result, err
+	return err
 }
 
 func mustPass(t *testing.T, r reconcile.Reconciler, ns, name string) ctrl.Result {
@@ -232,10 +234,9 @@ func noRequestApplied(t *testing.T, etcd *druidv1alpha1.Etcd) {
 
 func TestAHeldPassChangesNothingButTheCertificateReferences(t *testing.T) {
 	t.Parallel()
-	ns, credentialsNamespace := namespace(t), namespace(t)
+	ns := namespace(t)
 	const cp = "held-copy"
-	create(t, credentials(credentialsNamespace))
-	createClass(t, fullClass("held-copy", credentialsNamespace))
+	createClass(t, fullClass("held-copy"))
 	before := heldTenant(t, ns, cp, "held-copy", func(cp *lodiav1alpha1.ControlPlane) {
 		cp.Spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}
 	})
@@ -319,71 +320,6 @@ func TestAHeldPassChangesNothingButTheCertificateReferences(t *testing.T) {
 	}
 }
 
-func TestAHeldPassCopiesTheCredentialsOfTheStoreTheEtcdNames(t *testing.T) {
-	t.Parallel()
-	ns, credentialsNamespace := namespace(t), namespace(t)
-	const cp = "held-credentials"
-	create(t, credentials(credentialsNamespace))
-	createClass(t, fullClass(cp, credentialsNamespace))
-	heldTenant(t, ns, cp, cp, nil)
-	held := operatorAt(k8s, revision)
-	copied := func(t *testing.T, accessKeyID, region string) {
-		t.Helper()
-		secret := getCopy(t, ns, cp)
-		if got := getEtcd(t, ns, cp).Spec.Backup.Store.Container; *got != "lodia-backups" {
-			t.Errorf("a held pass moved the Etcd to bucket %s", *got)
-		}
-		if string(secret.Data["accessKeyID"]) != accessKeyID || string(secret.Data["region"]) != region {
-			t.Errorf("%s holds accessKeyID %s and region %s, want %s and %s", secret.Name, secret.Data["accessKeyID"], secret.Data["region"], accessKeyID, region)
-		}
-	}
-
-	create(t, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s3-rotated", Namespace: credentialsNamespace}, Data: map[string][]byte{"accessKeyID": []byte("rotated-access")}})
-	editClass(t, cp, func(class *lodiav1alpha1.DatastoreClass) {
-		class.Spec.Backup.Store.SecretRef.Name, class.Spec.Backup.Store.Region = "s3-rotated", "eu-west-1"
-	})
-	mustPass(t, held, ns, cp)
-	copied(t, "rotated-access", "eu-west-1")
-
-	create(t, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s3-other", Namespace: credentialsNamespace}, Data: map[string][]byte{"accessKeyID": []byte("other-access")}})
-	editClass(t, cp, func(class *lodiav1alpha1.DatastoreClass) {
-		class.Spec.Backup.Store.Bucket, class.Spec.Backup.Store.SecretRef.Name = "other-bucket", "s3-other"
-	})
-	mustPass(t, held, ns, cp)
-	copied(t, "rotated-access", "eu-west-1")
-
-	deleted := getCopy(t, ns, cp)
-	if err := k8s.Delete(t.Context(), deleted); err != nil {
-		t.Fatal(err)
-	}
-	mustPass(t, held, ns, cp)
-	copied(t, "rotated-access", "eu-west-1")
-	if err := k8s.Patch(t.Context(), deleted, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))); err != nil {
-		t.Fatal(err)
-	}
-	testenv.Eventually(t, func() error {
-		return gone(k8s.Get(t.Context(), client.ObjectKeyFromObject(deleted), &corev1.Secret{}))
-	})
-	mustPass(t, held, ns, cp)
-	copied(t, "other-access", "eu-west-1")
-
-	create(t, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s3-third", Namespace: credentialsNamespace}, Data: map[string][]byte{"accessKeyID": []byte("third-access")}})
-	editClass(t, cp, func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Backup.Store.SecretRef.Name = "s3-third" })
-	mustPass(t, held, ns, cp)
-	copied(t, "other-access", "eu-west-1")
-	wasHeld(t, ns, cp, revision)
-
-	grant(t, getControlPlane(t, ns, cp), revision)
-	grantClass(t, ns, cp, cp)
-	mustPass(t, held, ns, cp)
-	if got := getEtcd(t, ns, cp).Spec.Backup.Store.Container; *got != "other-bucket" {
-		t.Errorf("the grant left the Etcd on bucket %s, want other-bucket", *got)
-	}
-	if got := getCopy(t, ns, cp).Data["accessKeyID"]; string(got) != "third-access" {
-		t.Errorf("the grant's pass left accessKeyID %s in the copy, want the class's third-access", got)
-	}
-}
-
 func TestAHeldPassOverAGoneClassKeepsTheEtcd(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
@@ -403,41 +339,9 @@ func TestAHeldPassOverAGoneClassKeepsTheEtcd(t *testing.T) {
 	}
 }
 
-func TestAHeldPassWithoutAnEtcdCopiesTheCredentialsOfTheStoreItRenders(t *testing.T) {
-	t.Parallel()
-	ns, credentialsNamespace := namespace(t), namespace(t)
-	const cp = "held-gone"
-	create(t, credentials(credentialsNamespace))
-	createClass(t, fullClass(cp, credentialsNamespace))
-	heldTenant(t, ns, cp, cp, nil)
-	held := operatorAt(k8s, revision)
-	create(t, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s3-other", Namespace: credentialsNamespace}, Data: map[string][]byte{"accessKeyID": []byte("other-access")}})
-	editClass(t, cp, func(class *lodiav1alpha1.DatastoreClass) {
-		class.Spec.Backup.Store.Bucket, class.Spec.Backup.Store.SecretRef.Name = "other-bucket", "s3-other"
-	})
-	mustPass(t, held, ns, cp)
-	kept := string(getCopy(t, ns, cp).Data["accessKeyID"])
-	if kept == "other-access" {
-		t.Fatalf("a held pass over the Etcd on the old store copied the keys of the class's new store")
-	}
-
-	if err := k8s.Delete(t.Context(), getEtcd(t, ns, cp)); err != nil {
-		t.Fatal(err)
-	}
-	mustPass(t, held, ns, cp)
-	wasHeld(t, ns, cp, revision)
-	if got := getEtcd(t, ns, cp).Spec.Backup.Store.Container; *got != "other-bucket" {
-		t.Errorf("a held pass without an Etcd created one on bucket %s, want the class's other-bucket", *got)
-	}
-	if got := string(getCopy(t, ns, cp).Data["accessKeyID"]); got != "other-access" {
-		t.Errorf("a held pass without an Etcd left accessKeyID %s in the copy, want the class's other-access", got)
-	}
-}
-
 func TestAHeldPassNotesTheQuotaCapTheEtcdRuns(t *testing.T) {
 	t.Parallel()
-	ns, credentialsNamespace := namespace(t), namespace(t)
-	create(t, credentials(credentialsNamespace))
+	ns := namespace(t)
 	for _, c := range []struct {
 		cp, quota, note string
 		granted         bool
@@ -450,7 +354,7 @@ func TestAHeldPassNotesTheQuotaCapTheEtcdRuns(t *testing.T) {
 		t.Run(c.cp, func(t *testing.T) {
 			class := newClass(c.cp, "Retain")
 			if strings.HasPrefix(c.cp, "held-raise") {
-				class = fullClass(c.cp, credentialsNamespace)
+				class = fullClass(c.cp)
 			}
 			createClass(t, class)
 			heldTenant(t, ns, c.cp, c.cp, nil)
@@ -504,7 +408,7 @@ func TestAHeldPassCreatesAMissingEtcdFromTheFullRender(t *testing.T) {
 		t.Errorf("an Etcd created under a hold: %v", err)
 	}
 	noRequestApplied(t, etcd)
-	sameSpec(t, getPolicy(t, ns, cp).Spec, policySpec(cp, false))
+	sameSpec(t, getPolicy(t, ns, cp).Spec, policySpec(cp))
 
 	runStatefulSet(t, ns, cp, 1)
 	setEtcdStatus(t, ns, cp)
@@ -515,90 +419,50 @@ func TestAHeldPassCreatesAMissingEtcdFromTheFullRender(t *testing.T) {
 	}
 }
 
-func TestAHeldPassWritesTheNetworkPoliciesOfASingleEtcdWhoseSnapshotsFail(t *testing.T) {
-	t.Parallel()
-	const cp = "cut-off"
-	createClass(t, newClass(cp, "Retain"))
-	for _, c := range []struct {
-		name, tolerance, reason string
-		writes                  bool
-	}{
-		{"a single etcd whose snapshots fail", "", lodiav1alpha1.ReasonBackupFailed, true},
-		{"a single etcd whose restores fail", "", lodiav1alpha1.ReasonRehearsalFailed, false},
-		{"an etcd of three whose snapshots fail", "Node", lodiav1alpha1.ReasonBackupFailed, false},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			ns := namespace(t)
-			heldTenant(t, ns, cp, cp, func(cp *lodiav1alpha1.ControlPlane) {
-				cp.Spec.HighAvailability.FailureTolerance = lodiav1alpha1.FailureTolerance(c.tolerance)
-			})
-			held := operatorAt(k8s, revision)
-			held.Datastore.Network.DNSPorts = []int32{5353}
-			buildertest.SetCondition(t, k8s, getControlPlane(t, ns, cp), lodiav1alpha1.ConditionBackupReady, metav1.ConditionFalse, c.reason, "said by the test")
-			mustPass(t, held, ns, cp)
-			wasHeld(t, ns, cp, revision)
-			for _, policy := range []string{"etcd", "etcd-compaction", "etcd-copy", "etcd-rehearsal"} {
-				rules, err := json.Marshal(waitPolicyNamed(t, ns, cp+"-"+policy, nil).Spec.Egress)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if got := strings.Contains(string(rules), `"port":5353`); got != c.writes {
-					t.Errorf("a held pass left %s-%s with the new DNS port: %t, want %t", cp, policy, got, c.writes)
-				}
-			}
-		})
-	}
-}
-
 func TestAHeldPassWritesTheNetworkPolicyOnlyWhenItIsMissing(t *testing.T) {
 	t.Parallel()
 	createClass(t, newClass("held-policy", "Retain"))
-	for _, policy := range []string{"etcd", "etcd-compaction", "etcd-copy"} {
-		t.Run(policy, func(t *testing.T) {
-			ns := namespace(t)
-			const cp = "held-policy"
-			name := cp + "-" + policy
-			heldTenant(t, ns, cp, "held-policy", nil)
-			held := operatorAt(k8s, revision)
-			held.Datastore.Druid.Namespace = "another-druid-system"
-			held.Datastore.Network.DNSPorts = []int32{5353}
+	ns := namespace(t)
+	const cp, name = "held-policy", "held-policy-etcd"
+	heldTenant(t, ns, cp, "held-policy", nil)
+	held := operatorAt(k8s, revision)
+	held.Datastore.Druid.Namespace = "another-druid-system"
+	held.Datastore.Network.DNSPorts = []int32{5353}
 
-			if err := k8s.Delete(t.Context(), waitPolicyNamed(t, ns, name, nil)); err != nil {
-				t.Fatal(err)
-			}
-			mustPass(t, held, ns, cp)
-			created := waitPolicyNamed(t, ns, name, nil)
-			if !metav1.IsControlledBy(created, getControlPlane(t, ns, cp)) {
-				t.Errorf("the NetworkPolicy a held pass created is owned by %+v", created.OwnerReferences)
-			}
+	if err := k8s.Delete(t.Context(), waitPolicy(t, ns, cp, nil)); err != nil {
+		t.Fatal(err)
+	}
+	mustPass(t, held, ns, cp)
+	created := waitPolicy(t, ns, cp, nil)
+	if !metav1.IsControlledBy(created, getControlPlane(t, ns, cp)) {
+		t.Errorf("the NetworkPolicy a held pass created is owned by %+v", created.OwnerReferences)
+	}
 
-			edited := created.DeepCopy()
-			edited.Spec.Egress = edited.Spec.Egress[:1]
-			if err := k8s.Update(t.Context(), edited); err != nil {
-				t.Fatal(err)
-			}
-			mustPass(t, held, ns, cp)
-			if got := waitPolicyNamed(t, ns, name, nil); got.ResourceVersion != edited.ResourceVersion || len(got.Spec.Egress) != 1 {
-				t.Errorf("a held pass wrote the NetworkPolicy that exists: resourceVersion %s, was %s, %d egress rules", got.ResourceVersion, edited.ResourceVersion, len(got.Spec.Egress))
-			}
+	edited := created.DeepCopy()
+	edited.Spec.Egress = edited.Spec.Egress[:1]
+	if err := k8s.Update(t.Context(), edited); err != nil {
+		t.Fatal(err)
+	}
+	mustPass(t, held, ns, cp)
+	if got := waitPolicy(t, ns, cp, nil); got.ResourceVersion != edited.ResourceVersion || len(got.Spec.Egress) != 1 {
+		t.Errorf("a held pass wrote the NetworkPolicy that exists: resourceVersion %s, was %s, %d egress rules", got.ResourceVersion, edited.ResourceVersion, len(got.Spec.Egress))
+	}
 
-			if err := k8s.Delete(t.Context(), waitPolicyNamed(t, ns, name, nil)); err != nil {
-				t.Fatal(err)
-			}
-			foreign := &networkingv1.NetworkPolicy{
-				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "someone", UID: "5e1f7c3a-0000-4000-8000-0000000000aa", Controller: new(true)}}},
-				Spec:       networkingv1.NetworkPolicySpec{PodSelector: metav1.LabelSelector{}},
-			}
-			create(t, foreign)
-			mustPass(t, held, ns, cp)
-			ready := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
-			if ready.Reason != lodiav1alpha1.ReasonObjectsControlledElsewhere || !strings.Contains(ready.Message, "NetworkPolicy "+name+" is controlled by Deployment someone") {
-				t.Errorf("a held pass over another owner's NetworkPolicy reports %s %q", ready.Reason, ready.Message)
-			}
-			if got := waitPolicyNamed(t, ns, name, nil); got.ResourceVersion != foreign.ResourceVersion {
-				t.Errorf("a held pass wrote another owner's NetworkPolicy")
-			}
-		})
+	if err := k8s.Delete(t.Context(), waitPolicy(t, ns, cp, nil)); err != nil {
+		t.Fatal(err)
+	}
+	foreign := &networkingv1.NetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "someone", UID: "5e1f7c3a-0000-4000-8000-0000000000aa", Controller: new(true)}}},
+		Spec:       networkingv1.NetworkPolicySpec{PodSelector: metav1.LabelSelector{}},
+	}
+	create(t, foreign)
+	mustPass(t, held, ns, cp)
+	ready := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
+	if ready.Reason != lodiav1alpha1.ReasonObjectsControlledElsewhere || !strings.Contains(ready.Message, "NetworkPolicy "+name+" is controlled by Deployment someone") {
+		t.Errorf("a held pass over another owner's NetworkPolicy reports %s %q", ready.Reason, ready.Message)
+	}
+	if got := waitPolicy(t, ns, cp, nil); got.ResourceVersion != foreign.ResourceVersion {
+		t.Errorf("a held pass wrote another owner's NetworkPolicy")
 	}
 }
 
@@ -1374,64 +1238,6 @@ func TestAHeldPassAtANewGenerationReportsTheQuorumAtTheGenerationItDescribes(t *
 	atGeneration("after a held pass once the cache holds the last write,")
 }
 
-func TestARefusedRequestOnTheRestoresRaiseReportsTheRestore(t *testing.T) {
-	t.Parallel()
-	r := newRestore(t, restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) {
-		cp.Spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}
-	}})
-	r.copied(t)
-	waitEtcd(t, r.ns, restoredCP, requestedAs("1/"+revision, true))
-	answer(t, r.ns, restoredCP)
-	marker := r.cleanedUp(t)
-
-	added := func(o string) string {
-		return "(has(" + o + ".metadata.annotations) && '" + druidv1alpha1.DruidOperationAnnotation + "' in " + o + ".metadata.annotations)"
-	}
-	policy := &admissionregistrationv1.ValidatingAdmissionPolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: "refuse-requests-in-" + r.ns},
-		Spec: admissionregistrationv1.ValidatingAdmissionPolicySpec{
-			FailurePolicy: new(admissionregistrationv1.Fail),
-			MatchConstraints: &admissionregistrationv1.MatchResources{ResourceRules: []admissionregistrationv1.NamedRuleWithOperations{{
-				RuleWithOperations: admissionregistrationv1.RuleWithOperations{
-					Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
-					Rule:       admissionregistrationv1.Rule{APIGroups: []string{druidv1alpha1.SchemeGroupVersion.Group}, APIVersions: []string{"v1alpha1"}, Resources: []string{"etcds"}},
-				},
-			}}},
-			Validations: []admissionregistrationv1.Validation{{Expression: "object.metadata.namespace != '" + r.ns + "' || !" + added("object") + " || " + added("oldObject"), Message: "no request to etcd-druid"}},
-		},
-	}
-	binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: policy.Name},
-		Spec:       admissionregistrationv1.ValidatingAdmissionPolicyBindingSpec{PolicyName: policy.Name, ValidationActions: []admissionregistrationv1.ValidationAction{admissionregistrationv1.Deny}},
-	}
-	for _, obj := range []client.Object{policy, binding} {
-		create(t, obj)
-		t.Cleanup(func() {
-			if err := client.IgnoreNotFound(k8s.Delete(context.Background(), obj)); err != nil {
-				t.Error(err)
-			}
-		})
-	}
-	testenv.Eventually(t, func() error {
-		etcd := getEtcd(t, r.ns, restoredCP)
-		probe := etcd.DeepCopy()
-		metav1.SetMetaDataAnnotation(&probe.ObjectMeta, druidv1alpha1.DruidOperationAnnotation, druidv1alpha1.DruidOperationReconcile)
-		if err := k8s.Patch(t.Context(), probe, client.MergeFrom(etcd), client.DryRunAll); err == nil {
-			return errors.New("the policy does not refuse a request yet")
-		}
-		return nil
-	})
-
-	createLease(t, r.ns, restoredCP+"-etcd-full-snap", strconv.FormatInt(marker, 10))
-	waitCondition(t, r.ns, restoredCP, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "has quorum, 1 of 3 members ready; the API server refuses the request that etcd-druid reconcile Etcd "+restoredCP+"-etcd")
-	if n := getEtcd(t, r.ns, restoredCP).Spec.Replicas; n != 3 {
-		t.Errorf("the pass that completes the restore applied %d members, want 3", n)
-	}
-	if restore := r.controlPlane(t).Status.Restore; restore == (lodiav1alpha1.RestoreStatus{}) || restore.BackupRef.Name != backupName {
-		t.Errorf("the pass that completes the restore and whose request is refused wrote status.restore %+v, want Backup %s", restore, backupName)
-	}
-}
-
 func expectReady(t *testing.T, ns, name, reason, message string, generation int64) {
 	t.Helper()
 	c := meta.FindStatusCondition(getControlPlane(t, ns, name).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
@@ -1453,35 +1259,32 @@ func heldRefused(t *testing.T, held *controlplane.Reconciler, ns, name, message 
 func TestAHeldPassTriesARefusedPolicyUpdateUntilItsCauseIsGone(t *testing.T) {
 	t.Parallel()
 	createClass(t, newClass("walling-held", "Retain"))
-	for _, row := range []struct{ name, policy string }{{"walled-held", "walled-held-etcd"}, {"walled-copy", "walled-copy-etcd-copy"}} {
-		t.Run(row.policy, func(t *testing.T) {
-			ns, name := namespace(t), row.name
-			quorum := "Etcd " + name + "-etcd has quorum, 1 of 1 members ready"
-			heldTenant(t, ns, name, "walling-held", nil)
-			policy := waitPolicyNamed(t, ns, row.policy, nil)
-			refused := refusePolicy(t, ns, row.policy)
-			granted, held := operatorAt(k8s, previousRevision), operatorAt(k8s, revision)
-			if _, err := passOf(t, granted, ns, name); !apistatus.Refused(err) {
-				t.Fatalf("a granted pass over a refused update of the policy returned %v", err)
-			}
-			described := getControlPlane(t, ns, name).Generation
-			expectReady(t, ns, name, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses NetworkPolicy "+row.policy+": "+refused.of(row.policy), described)
-			heldRefused(t, held, ns, name, quorum+"; a dry run shows that the API server would refuse the next write of NetworkPolicy "+row.policy+": "+refused.of(row.policy), described)
+	ns := namespace(t)
+	const name, refusedPolicy = "walled-held", "walled-held-etcd"
+	const quorum = "Etcd walled-held-etcd has quorum, 1 of 1 members ready"
+	heldTenant(t, ns, name, "walling-held", nil)
+	policy := waitPolicy(t, ns, name, nil)
+	refused := refusePolicy(t, ns, refusedPolicy)
+	granted, held := operatorAt(k8s, previousRevision), operatorAt(k8s, revision)
+	if _, err := passOf(t, granted, ns, name); !apistatus.Refused(err) {
+		t.Fatalf("a granted pass over a refused update of the policy returned %v", err)
+	}
+	described := getControlPlane(t, ns, name).Generation
+	expectReady(t, ns, name, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses NetworkPolicy "+refusedPolicy+": "+refused.of(refusedPolicy), described)
+	heldRefused(t, held, ns, name, quorum+"; a dry run shows that the API server would refuse the next write of NetworkPolicy "+refusedPolicy+": "+refused.of(refusedPolicy), described)
 
-			refused.lift(t)
-			testenv.Eventually(t, func() error {
-				if _, err := passOf(t, held, ns, name); err != nil {
-					return err
-				}
-				if c := meta.FindStatusCondition(getControlPlane(t, ns, name).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c.Reason != lodiav1alpha1.ReasonReady || c.Message != quorum || c.ObservedGeneration != described {
-					return fmt.Errorf("DatastoreReady is %+v, want True Ready %q at generation %d", c, quorum, described)
-				}
-				return nil
-			})
-			if after := waitPolicyNamed(t, ns, row.policy, nil); after.ResourceVersion != policy.ResourceVersion {
-				t.Errorf("a held pass wrote the NetworkPolicy: resourceVersion %s, then %s", policy.ResourceVersion, after.ResourceVersion)
-			}
-		})
+	refused.lift(t)
+	testenv.Eventually(t, func() error {
+		if _, err := passOf(t, held, ns, name); err != nil {
+			return err
+		}
+		if c := meta.FindStatusCondition(getControlPlane(t, ns, name).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c.Reason != lodiav1alpha1.ReasonReady || c.Message != quorum || c.ObservedGeneration != described {
+			return fmt.Errorf("DatastoreReady is %+v, want True Ready %q at generation %d", c, quorum, described)
+		}
+		return nil
+	})
+	if after := waitPolicy(t, ns, name, nil); after.ResourceVersion != policy.ResourceVersion {
+		t.Errorf("a held pass wrote the NetworkPolicy: resourceVersion %s, then %s", policy.ResourceVersion, after.ResourceVersion)
 	}
 }
 
@@ -1564,35 +1367,4 @@ func TestAHeldPassMeetsARefusalOfItsCopyUntilTheCopyIsApplied(t *testing.T) {
 		}
 		return nil
 	})
-}
-
-func TestAHeldPassTriesTheCredentialsCopyItKeeps(t *testing.T) {
-	t.Parallel()
-	ns, credentialsNamespace := namespace(t), namespace(t)
-	const cp = "kept-copy"
-	const quorum = "Etcd kept-copy-etcd has quorum, 1 of 1 members ready"
-	create(t, credentials(credentialsNamespace))
-	createClass(t, fullClass(cp, credentialsNamespace))
-	heldTenant(t, ns, cp, cp, nil)
-	create(t, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s3-other", Namespace: credentialsNamespace}, Data: map[string][]byte{"accessKeyID": []byte("other-access")}})
-	editClass(t, cp, func(class *lodiav1alpha1.DatastoreClass) {
-		class.Spec.Backup.Store.Bucket, class.Spec.Backup.Store.SecretRef.Name = "other-bucket", "s3-other"
-	})
-	grantClass(t, ns, cp, cp)
-	refused := refuse(t, ns, admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"secrets"}}, func() client.Object {
-		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns}}
-	}).of("kept-copy-etcd-backup")
-	granted, held := operatorAt(k8s, previousRevision), operatorAt(k8s, revision)
-	if _, err := passOf(t, granted, ns, cp); !apistatus.Refused(err) {
-		t.Fatalf("a granted pass whose credentials copy is refused returned %v", err)
-	}
-	described := getControlPlane(t, ns, cp).Generation
-	expectReady(t, ns, cp, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses Secret kept-copy-etcd-backup: "+refused+"; DatastoreClass kept-copy is held: Secret kept-copy-etcd-backup cannot be written", described)
-	heldRefused(t, held, ns, cp, quorum+"; a dry run shows that the API server would refuse the next write of Secret kept-copy-etcd-backup: "+refused, described)
-	if got := string(getCopy(t, ns, cp).Data["accessKeyID"]); got != "spike-access" {
-		t.Errorf("the held pass left accessKeyID %s in the copy, want spike-access of the store the Etcd names", got)
-	}
-	if _, err := passOf(t, granted, ns, cp); !apistatus.Refused(err) {
-		t.Errorf("the granted revision's pass returned %v, want the refusal again", err)
-	}
 }

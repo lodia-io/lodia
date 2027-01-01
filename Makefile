@@ -16,7 +16,7 @@ E2E_NODE_IMAGE = lodia.local/kindest-node:$(E2E_NODE_VERSION)
 E2E_RUN =
 E2E_KIND_CONFIG =
 E2E_HA_TEST ?= TestHighAvailabilityGate
-E2E_RESTORE_TEST ?= (TestRestoreGate|TestDeletedTenantSnapshots|TestSnapshotCompaction)
+E2E_RESTORE_TEST ?= TestAFullEtcdTakesWritesAgain
 E2E_UPGRADE_TEST ?= TestMinorUpgradeGate
 E2E_MAINTENANCE_TEST ?= TestOperatorUpgradeInWindows
 FLEET_TENANTS ?= 1000
@@ -382,7 +382,7 @@ e2e-ha: ## gate G2 against a highly available tenant, on a kind cluster of its o
 e2e-restore: E2E_TAGS = e2e,restore
 e2e-restore: E2E_TIMEOUT = 40m
 e2e-restore: E2E_RUN = $(E2E_RESTORE_TEST)
-e2e-restore: ## gate G3, a Backup of a tenant and a restore from it, a deleted tenant's snapshots and a deleted Backup's copy gone from the store, and a snapshot compaction Job through its NetworkPolicy, against S3 stores in the cluster, on a kind cluster of its own that it deletes afterwards; E2E_RESTORE_TEST=TestOneMemberRestoredThroughDeltas runs the nightly restore of a one-member tenant instead, and the rehearsal of its snapshots without a delta, and E2E_RESTORE_TEST=TestAFullEtcdTakesWritesAgain the nightly recovery of an etcd at its quota
+e2e-restore: ## the nightly recovery of an etcd at its quota, on a kind cluster of its own that it deletes afterwards
 	$(e2e-on-kind)
 
 .PHONY: e2e-gateway

@@ -197,11 +197,9 @@ func TestDatastoreOnKind(t *testing.T) {
 			until(ctx, t, 2*time.Minute, "the member's claim is gone", func(ctx context.Context) error {
 				return gone(k8s.Get(ctx, client.ObjectKey{Namespace: tenant, Name: controlPlane + "-etcd-" + controlPlane + "-etcd-0"}, &corev1.PersistentVolumeClaim{}))
 			})
-			for _, policy := range []string{controlPlane + "-etcd", controlPlane + "-etcd-compaction", controlPlane + "-etcd-copy", controlPlane + "-etcd-rehearsal"} {
-				until(ctx, t, 2*time.Minute, "the garbage collector deleted NetworkPolicy "+policy, func(ctx context.Context) error {
-					return gone(k8s.Get(ctx, client.ObjectKey{Namespace: tenant, Name: policy}, &networkingv1.NetworkPolicy{}))
-				})
-			}
+			until(ctx, t, 2*time.Minute, "the garbage collector deleted NetworkPolicy "+controlPlane+"-etcd", func(ctx context.Context) error {
+				return gone(k8s.Get(ctx, client.ObjectKey{Namespace: tenant, Name: controlPlane + "-etcd"}, &networkingv1.NetworkPolicy{}))
+			})
 			return ctx
 		}).
 		Teardown(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {

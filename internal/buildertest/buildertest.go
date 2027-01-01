@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	clientv3 "go.etcd.io/etcd/client/v3"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -84,16 +83,12 @@ func Builder(c client.Client, reader client.Reader, revision string) *controlpla
 		},
 		Datastore: &datastore.Part{
 			Druid: Druid(), Revision: revision, OperatorNamespace: OperatorNamespace, Network: network, Resources: resources,
-			EtcdClient: silent, Clock: clock.RealClock{}, Latches: datastore.NewLatches(), RestoreLooks: 1000,
+			Clock: clock.RealClock{}, Latches: datastore.NewLatches(),
 		},
 		Parts: &workloads.Parts{
 			SignerImage: SignerImage, ExecImage: ExecImage, GatewayAPI: true, Revision: revision, Network: network, Resources: resources,
 		},
 	}
-}
-
-func silent(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
-	return nil, errors.New("no etcd runs behind an Etcd of these tests")
 }
 
 // Druid runs etcds through the etcd-druid that druidtest.Install puts there.
@@ -307,10 +302,6 @@ func applyEtcd(ctx context.Context, c client.WithWatch, cp *lodiav1alpha1.Contro
 	if err != nil {
 		return err
 	}
-	namespace := &corev1.Namespace{}
-	if err := c.Get(ctx, client.ObjectKey{Name: cp.Namespace}, namespace); err != nil {
-		return err
-	}
 	class := &lodiav1alpha1.DatastoreClass{Spec: lodiav1alpha1.DatastoreClassSpec{Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("16Gi")}}}
 	if len(classes) > 0 {
 		class = classes[0]
@@ -319,7 +310,7 @@ func applyEtcd(ctx context.Context, c client.WithWatch, cp *lodiav1alpha1.Contro
 	if fresh.Spec.HighAvailability != (lodiav1alpha1.HighAvailability{}) {
 		members = 3
 	}
-	etcd, _ := druid.Render(fresh, class, namespace.UID, generation, current, nil, rollout, members, operator.DefaultConfig().Defaults.Resources)
+	etcd, _ := druid.Render(fresh, class, generation, current, nil, rollout, members, operator.DefaultConfig().Defaults.Resources)
 	etcd.Stamp(revision)
 	content, err := etcd.Content()
 	if err != nil {

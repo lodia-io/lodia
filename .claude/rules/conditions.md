@@ -14,7 +14,7 @@ paths:
   PKI is the one exception: `CertificatesReady` and `certificatesNotAfter` are its answer, which `Answered.Lay` puts over the status, and nothing where a run could not look.
 - A writer that waits for another condition at a new generation leaves its own at the generation it last described; only a wait at the generation it already describes is False, `WaitingFor<X>` ([decision](../../docs/decisions/independent-controllers.md)).
   The builder does so while what it reports exists; over what is not there its wait is False at the object's own generation.
-- A refusal leaves availability as it is: a readiness condition keeps the status of what exists and serves, True under the refusal's reason (`Refused`, `ObjectsControlledElsewhere`, `AuthenticationInvalid`, `SecretNotFound`) or False under its own while that does not serve, with the refusal at the end of its message and the generation it describes, and is the refusal itself while what it reports is missing.
+- A refusal leaves availability as it is: a readiness condition keeps the status of what exists and serves, True under the refusal's reason (`Refused`, `ObjectsControlledElsewhere`, `AuthenticationInvalid`) or False under its own while that does not serve, with the refusal at the end of its message and the generation it describes, and is the refusal itself while what it reports is missing.
   The other writers do it with `statuswrite.Refusing`.
   `CertificatesReady` is False as soon as one Secret cannot be written, and an object that another owner keeps is not there: a Secret, the `Etcd`, a Deployment, a route or its policy, a Service.
 - Tenant, whose `AccessReady` and `AddonsApplied` each say that every object is applied, applies past an object refused, and is True under a refusal only while every object refused exists and every other is applied, but for a workload that waits for its ConfigMap.
@@ -24,7 +24,6 @@ paths:
   A refusal that the pass meets itself, of a creation or of another owner's object, keeps its own reason and comes first.
 - `internal/objectwrite` keeps the last verdict on each object, by the write or the dry run, until the object is answered otherwise or rendered no more (`Pass.Refusals`).
   A new process has none, so it leaves a refusal on record until it has a verdict on every object of that condition, or until the count turns the status.
-  A pass that could not look for the credentials of a class leaves theirs, too.
   `Found.Untold` names the reasons that stand so.
   A held pass's own write of other content says nothing of the grant's.
   The request to etcd-druid has a verdict of its own (`Object.Apart`), which goes once none is due or it has to wait for etcd-druid's Deployment.

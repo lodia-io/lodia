@@ -21,7 +21,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -67,8 +66,8 @@ func TestMinorUpgradeGate(t *testing.T) {
 	f := features.New("gate G1 on kind: a minor upgrade under three loops").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
-			plainStore.start(ctx, t, k8s)
-			createStoreTenant(ctx, t, k8s, key, upgradeClass, upgradeFrom, func(s *lodiav1alpha1.ControlPlaneSpec) {
+			createTenant(ctx, t, k8s, key, upgradeClass, func(s *lodiav1alpha1.ControlPlaneSpec) {
+				s.Version = upgradeFrom
 				s.APIServer = &lodiav1alpha1.APIServer{FeatureGates: map[string]bool{removedGate: true}}
 			})
 			image, err := build(ctx, cfg.KubeconfigFile(), "./test/"+apiLoop)
@@ -144,7 +143,7 @@ func TestMinorUpgradeGate(t *testing.T) {
 			}
 			return ctx
 		}).
-		Assess("the gate's removal rolls the API server at the older minor, the rehearsal passes, and a Backup completes before the target moves", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("the gate's removal rolls the API server at the older minor, the rehearsal passes, and the target moves past a Backup that says NoBackupStore", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			passing := watchCopy(ctx, k8s, key)
 			unrolled := apiServerPods(ctx, t, k8s, key)
 			setFeatureGates(ctx, t, k8s, key, nil)
@@ -161,7 +160,7 @@ func TestMinorUpgradeGate(t *testing.T) {
 			})
 			gatesExited(ctx, t, cfg, k8s, key, unrolled)
 			expectRehearsed(ctx, t, k8s, key, upgradeTo, metav1.ConditionTrue, lodiav1alpha1.ReasonPassed)
-			backup := expectBackupCompleted(ctx, t, k8s, key, "1.38", upgradeFrom, upgradeTo, upgrade)
+			backup := expectMovedPastBackup(ctx, t, k8s, key, "1.38", upgradeTo, upgrade)
 			t.Logf("Backup %s: %s", backup.Name, meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionReady).Message)
 			expectNoCopy(ctx, t, k8s, key)
 			created, gone := passing.log(t, "passing")
@@ -245,43 +244,22 @@ func TestMinorUpgradeGate(t *testing.T) {
 			if etcd != nil {
 				etcd.stop()
 			}
-			closeStoreTenant(ctx, t, k8s, key, upgradeClass)
+			closeUpgradedTenant(ctx, t, k8s, key, upgradeClass)
 			return ctx
 		}).
 		Feature()
 	testenv.Test(t, f)
 }
 
-func createStoreTenant(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey, class, kubernetes string, change ...func(*lodiav1alpha1.ControlPlaneSpec)) {
+func closeUpgradedTenant(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey, class string) {
 	t.Helper()
-	create(ctx, t, k8s, &lodiav1alpha1.DatastoreClass{
-		ObjectMeta: metav1.ObjectMeta{Name: class},
-		Spec: lodiav1alpha1.DatastoreClassSpec{
-			Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("16Gi"), ReclaimPolicy: "Retain"},
-			Backup: lodiav1alpha1.EtcdBackup{
-				Store: lodiav1alpha1.BackupStore{
-					Provider: "S3", Bucket: s3Bucket, Prefix: "e2e", Endpoint: plainStore.endpoint(),
-					SecretRef: lodiav1alpha1.SecretReference{Name: plainStore.secret, Namespace: operatorNamespace},
-				},
-				DeltaSnapshotPeriodSeconds: new(int32(10)),
-			},
-		},
+	if k8s == nil {
+		return
+	}
+	closeTenant(ctx, t, k8s, key, class)
+	until(ctx, t, 5*time.Minute, "namespace "+key.Namespace+" is gone with its Backups", func(ctx context.Context) error {
+		return gone(k8s.Get(ctx, client.ObjectKey{Name: key.Namespace}, &corev1.Namespace{}))
 	})
-	create(ctx, t, k8s, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: key.Namespace}})
-	cp := &lodiav1alpha1.ControlPlane{
-		ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
-		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Version:            kubernetes,
-			DatastoreClassName: class,
-			Endpoint:           lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
-			Networking:         lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.32.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{gatePodCIDR}},
-			Addons:             &lodiav1alpha1.Addons{KubeProxy: &lodiav1alpha1.KubeProxy{Conntrack: &lodiav1alpha1.KubeProxyConntrack{MaxPerCore: new(int32(0))}}},
-		},
-	}
-	for _, c := range change {
-		c(&cp.Spec)
-	}
-	create(ctx, t, k8s, cp)
 }
 
 func setVersionTo(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey, to string) {
@@ -304,35 +282,29 @@ func getControlPlane(ctx context.Context, t *testing.T, k8s client.Client, key c
 	return cp
 }
 
-func expectBackupCompleted(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey, minor, from, to string, upgrade *watchedUpgrade) *lodiav1alpha1.Backup {
+func expectMovedPastBackup(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey, minor, to string, upgrade *watchedUpgrade) *lodiav1alpha1.Backup {
 	t.Helper()
 	cp := &lodiav1alpha1.ControlPlane{}
-	var move targetMove
+	var started metav1.Time
 	until(ctx, t, 6*time.Minute, "the target moves to "+to, func(ctx context.Context) error {
 		if err := k8s.Get(ctx, key, cp); err != nil {
 			return err
 		}
 		var err error
-		if move, err = upgrade.targetMoved(to); err != nil {
+		if started, err = upgrade.targetMoved(to); err != nil {
 			return fmt.Errorf("%w; Progressing is %+v", err, meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionProgressing))
 		}
 		return nil
 	})
 	backup := &lodiav1alpha1.Backup{}
-	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: lodiav1alpha1.PreUpgradeBackupName(key.Name, minor, cp.UID, move.started)}, backup); err != nil {
-		t.Fatalf("the Backup of the upgrade to %s that started at %s: %v", to, move.started.UTC().Format(time.RFC3339), err)
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: lodiav1alpha1.PreUpgradeBackupName(key.Name, minor, cp.UID, started)}, backup); err != nil {
+		t.Fatalf("the Backup of the upgrade to %s that started at %s: %v", to, started.UTC().Format(time.RFC3339), err)
 	}
-	if c := meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonCompleted {
+	if c := meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonNoBackupStore {
 		t.Fatalf("Ready of Backup %s is %+v after the target moved to %s", backup.Name, c, to)
 	}
 	if len(backup.OwnerReferences) != 0 {
 		t.Errorf("Backup %s has owners %+v", backup.Name, backup.OwnerReferences)
-	}
-	if backup.Status.KubernetesVersion != from {
-		t.Errorf("Backup %s recorded version %q, want %s, what the source ran when it was sealed", backup.Name, backup.Status.KubernetesVersion, from)
-	}
-	if completed := backup.Status.CompletionTime; completed == nil || move.at.Before(completed.Add(-time.Second)) || move.at.After(completed.Add(time.Minute)) {
-		t.Errorf("the target moved at %s, want within a minute after the Backup completed at %v", move.at, completed)
 	}
 	return backup
 }
@@ -402,15 +374,10 @@ func upgradeEnded(ctx context.Context, k8s client.Client, key client.ObjectKey, 
 	return nil
 }
 
-type targetMove struct {
-	at      time.Time
-	started metav1.Time
-}
-
 type watchedUpgrade struct {
 	mu         sync.Mutex
 	violations []string
-	moved      map[string]targetMove
+	moved      map[string]metav1.Time
 	images     map[string]string
 	broken     []error
 	stops      []func()
@@ -418,7 +385,7 @@ type watchedUpgrade struct {
 
 func watchUpgrade(ctx context.Context, t *testing.T, k8s client.WithWatch, key client.ObjectKey) *watchedUpgrade {
 	t.Helper()
-	u := &watchedUpgrade{moved: map[string]targetMove{}, images: map[string]string{}}
+	u := &watchedUpgrade{moved: map[string]metav1.Time{}, images: map[string]string{}}
 	u.stops = append(u.stops,
 		watchList(ctx, t, k8s, &lodiav1alpha1.ControlPlaneList{}, key.Namespace, u.broke, func(_ context.Context, event watch.Event) {
 			if cp, ok := event.Object.(*lodiav1alpha1.ControlPlane); ok && cp.Name == key.Name {
@@ -445,7 +412,7 @@ func (u *watchedUpgrade) observe(cp *lodiav1alpha1.ControlPlane) {
 	defer u.mu.Unlock()
 	if t := cp.Status.Target; t != nil {
 		if _, seen := u.moved[t.Version]; !seen {
-			u.moved[t.Version] = targetMove{at: time.Now(), started: ptr.Deref(cp.Status.Kubernetes, lodiav1alpha1.KubernetesStatus{}).Upgrade.StartTime}
+			u.moved[t.Version] = ptr.Deref(cp.Status.Kubernetes, lodiav1alpha1.KubernetesStatus{}).Upgrade.StartTime
 		}
 	}
 	c := cp.Status.Components
@@ -511,14 +478,14 @@ func tagOf(pod corev1.PodSpec, component string) string {
 	return ""
 }
 
-func (u *watchedUpgrade) targetMoved(to string) (targetMove, error) {
+func (u *watchedUpgrade) targetMoved(to string) (metav1.Time, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	move, seen := u.moved[to]
+	started, seen := u.moved[to]
 	if !seen {
-		return move, fmt.Errorf("no status with target %s was observed; the watches' errors are %v", to, u.broken)
+		return started, fmt.Errorf("no status with target %s was observed; the watches' errors are %v", to, u.broken)
 	}
-	return move, nil
+	return started, nil
 }
 
 func (u *watchedUpgrade) check(t *testing.T) {

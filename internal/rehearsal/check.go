@@ -5,9 +5,11 @@ package rehearsal
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -15,6 +17,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -32,6 +35,7 @@ const (
 	comparePage    = 16
 	requestTimeout = time.Minute
 	examples       = 3
+	stopWithin     = 10 * time.Second
 )
 
 type checkFlags struct {
@@ -397,4 +401,75 @@ func dial(ctx context.Context, endpoint, cacert, cert, key string) (*clientv3.Cl
 		return nil, fmt.Errorf("connect to %s: %w", endpoint, err)
 	}
 	return c, nil
+}
+
+// killed says that a signal ended a command, which Lodia sends only once its context is done.
+// Any other may be a kill for memory of that one process, with the kubelet's singleProcessOOMKill or on cgroup v1
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/kubelet/config/v1beta1/types.go#L422-L430).
+func killed(err error) bool {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return false
+	}
+	status, ok := exit.Sys().(syscall.WaitStatus)
+	return ok && status.Signaled()
+}
+
+func filled(dir string) (bool, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read %s: %w", dir, err)
+	}
+	return len(entries) > 0, nil
+}
+
+// maxLine bounds what lines keeps of one line, since a command can write any amount without a newline.
+const maxLine = 64 << 10
+
+// lines keeps of a command's output the last line that began a panic, and the last line.
+type lines struct {
+	mu        sync.Mutex
+	partial   []byte
+	last      string
+	lastPanic string
+}
+
+func (l *lines) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for rest := p; len(rest) > 0; {
+		end := bytes.IndexByte(rest, '\n')
+		if end < 0 {
+			l.partial = append(l.partial, rest[:min(len(rest), max(0, maxLine-len(l.partial)))]...)
+			break
+		}
+		l.partial = append(l.partial, rest[:min(end, max(0, maxLine-len(l.partial)))]...)
+		l.line(string(l.partial))
+		l.partial, rest = l.partial[:0], rest[end+1:]
+	}
+	return len(p), nil
+}
+
+func (l *lines) line(line string) {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return
+	}
+	l.last = line
+	if strings.HasPrefix(line, "panic:") {
+		l.lastPanic = line
+	}
+}
+
+func (l *lines) fatal() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.partial) > 0 {
+		l.line(string(l.partial))
+		l.partial = l.partial[:0]
+	}
+	return cmp.Or(l.lastPanic, l.last, "no output")
 }
