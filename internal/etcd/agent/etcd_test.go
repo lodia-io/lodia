@@ -50,7 +50,7 @@ func clientOf(t *testing.T, member *testetcd.Member, files *testetcd.TLS) *etcd 
 func startEtcd(t *testing.T, cfg testetcd.Config) *etcd {
 	t.Helper()
 	cfg.TLS = testetcd.NewTLS(t)
-	return clientOf(t, testetcd.StartEngine(t, cfg), cfg.TLS)
+	return clientOf(t, testetcd.Start(t, cfg), cfg.TLS)
 }
 
 func (e *etcd) put(key string) {
@@ -80,7 +80,7 @@ func (e *etcd) statusOf(save []byte) string {
 	if err := os.WriteFile(file, save, 0o600); err != nil {
 		e.t.Fatal(err)
 	}
-	etcdutl := filepath.Join(filepath.Dir(testetcd.EngineBinary(e.t)), "etcdutl")
+	etcdutl := filepath.Join(filepath.Dir(testetcd.Binary(e.t)), "etcdutl")
 	out, err := exec.CommandContext(e.t.Context(), etcdutl, "snapshot", "status", "--write-out=json", file).Output()
 	if err != nil {
 		e.t.Fatalf("etcdutl says of the save: %v: %s", err, out)
@@ -426,7 +426,7 @@ func TestAMemberThatStandsStillForAMomentIsSavedAndOneThatStaysSoIsGivenUp(t *te
 func TestAnOpenSaveGoesOnWhileTheLeadershipMovesAway(t *testing.T) {
 	t.Parallel()
 	files := testetcd.NewTLS(t)
-	cluster := testetcd.StartEngineCluster(t, 3, func(_ int, cfg *testetcd.Config) { cfg.TLS = files })
+	cluster := testetcd.StartCluster(t, 3, func(_ int, cfg *testetcd.Config) { cfg.TLS = files })
 	members := make([]*etcd, len(cluster.Members))
 	for i, member := range cluster.Members {
 		members[i] = clientOf(t, member, files)

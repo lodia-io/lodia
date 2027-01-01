@@ -216,7 +216,7 @@ func (c counted) Close() error {
 func TestNoConnectionOutlivesTheQuestionThatItWasMadeFor(t *testing.T) {
 	t.Parallel()
 	members, files := signedIn(t)
-	member := testetcd.StartEngine(t, testetcd.Config{Name: "dev-etcd-0", TLS: files})
+	member := testetcd.Start(t, testetcd.Config{Name: "dev-etcd-0", TLS: files})
 	helper := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"pod":"pod-1","state":"Runs","understands":1}`))
 	}))
@@ -284,7 +284,7 @@ func TestNoDialOutlivesTheQuestionThatItWasMadeFor(t *testing.T) {
 func TestAMemberAnswersForItsClusterItsVotersAndItsAlarms(t *testing.T) {
 	t.Parallel()
 	members, files := signedIn(t)
-	member := testetcd.StartEngine(t, testetcd.Config{Name: "dev-etcd-0", TLS: files})
+	member := testetcd.Start(t, testetcd.Config{Name: "dev-etcd-0", TLS: files})
 	members.Dial = to(member.ClientURL)
 	set, pod := rendered(t, inputs(1)), podAt("10.244.0.1")
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -310,7 +310,7 @@ func TestAMemberAnswersForItsClusterItsVotersAndItsAlarms(t *testing.T) {
 			t.Fatal(err)
 		}
 		id := etcdpage.ID(status.Header.GetMemberId())
-		if answer.Cluster != etcdpage.ID(status.Header.GetClusterId()) || answer.Member != id || "v"+answer.Version != versions.EngineEtcdVersion || answer.Learner {
+		if answer.Cluster != etcdpage.ID(status.Header.GetClusterId()) || answer.Member != id || "v"+answer.Version != versions.EtcdVersion || answer.Learner {
 			t.Errorf("it answers %+v, and etcd reports %v", answer, status.Header)
 		}
 		if !slices.Equal(answer.Voters, []etcd.Voter{{Name: "dev-etcd-0", ID: id}}) || answer.NotListed != nil {

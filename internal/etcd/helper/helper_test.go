@@ -69,7 +69,7 @@ const runs = `exec "$ETCD" "$@"`
 
 func newMember(t *testing.T) *member {
 	t.Helper()
-	return memberOn(t, "127.0.0.1", runs, testetcd.EngineBinary(t))
+	return memberOn(t, "127.0.0.1", runs, testetcd.Binary(t))
 }
 
 func memberOn(t *testing.T, host, script, binary string) *member {

@@ -65,7 +65,7 @@ func Apply(ctx context.Context, c client.Client, in etcd.Inputs) (*appsv1.Statef
 		}
 	}
 	in.Generation, in.Revision = cmp.Or(in.Generation, 1), cmp.Or(in.Revision, "test")
-	in.HelperImage, in.EtcdImage = cmp.Or(in.HelperImage, "registry.example/lodia-etcd:test"), cmp.Or(in.EtcdImage, versions.EngineEtcdImage)
+	in.HelperImage, in.EtcdImage = cmp.Or(in.HelperImage, "registry.example/lodia-etcd:test"), cmp.Or(in.EtcdImage, versions.EtcdImage)
 	render, err := etcd.StatefulSet(in)
 	if err != nil {
 		return nil, err
@@ -551,7 +551,7 @@ func (s *situation) records(r etcd.Records, set *appsv1.StatefulSet, owner *meta
 			from = birth.From
 			says.Started = &etcd.Started{Cluster: cluster, From: from, Member: first, Word: word}
 		}
-		minor, _ := versions.Minor(versions.EngineEtcdVersion)
+		minor, _ := versions.Minor(versions.EtcdVersion)
 		r.Formed, r.Seeding = &etcd.Formed{Cluster: cluster, From: from, Minor: minor}, nil
 		r.Born = cmp.Or(r.Born, &cluster)
 	}

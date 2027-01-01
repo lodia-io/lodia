@@ -35,7 +35,7 @@ type three struct {
 
 func newThree(t *testing.T, host string) *three {
 	t.Helper()
-	c := &three{t: t, all: newTenant(t, host), binary: testetcd.EngineBinary(t)}
+	c := &three{t: t, all: newTenant(t, host), binary: testetcd.Binary(t)}
 	for i := range 3 {
 		c.members = append(c.members, c.pod(i))
 	}
@@ -441,7 +441,7 @@ func TestALeaderThatIsToldToEndHandsLeadershipOverFirst(t *testing.T) {
 
 func TestALearnerThatWasSentADatabaseStartsOnIt(t *testing.T) {
 	t.Parallel()
-	c := &three{t: t, all: newTenant(t, "127.0.0.1"), binary: testetcd.EngineBinary(t)}
+	c := &three{t: t, all: newTenant(t, "127.0.0.1"), binary: testetcd.Binary(t)}
 	c.members = []*member{c.pod(0), c.pod(1)}
 	first, m := c.members[0], c.members[1]
 	first.cfg.Etcd = append(first.cfg.Etcd, "--snapshot-count=10", "--snapshot-catchup-entries=10")
@@ -526,7 +526,7 @@ func (m *member) holdsAnEntry() bool {
 
 func TestALearnerServesWhereverItsFirstStartWasKilled(t *testing.T) {
 	t.Parallel()
-	c := &three{t: t, all: newTenant(t, "127.0.0.1"), binary: testetcd.EngineBinary(t)}
+	c := &three{t: t, all: newTenant(t, "127.0.0.1"), binary: testetcd.Binary(t)}
 	c.members = []*member{c.pod(0), c.pod(1)}
 	c.members[0].born()
 	m := c.members[1]

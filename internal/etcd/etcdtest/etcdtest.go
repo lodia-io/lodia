@@ -144,7 +144,7 @@ type process struct {
 // New needs the directory that Build has built into.
 func New(t testing.TB, c client.Client, helper string) *StandIn {
 	t.Helper()
-	s := &StandIn{t: t, c: c, helper: helper, etcd: testetcd.EngineBinary(t), dir: t.TempDir(), pods: map[types.UID]*pod{}}
+	s := &StandIn{t: t, c: c, helper: helper, etcd: testetcd.Binary(t), dir: t.TempDir(), pods: map[types.UID]*pod{}}
 	t.Cleanup(func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
