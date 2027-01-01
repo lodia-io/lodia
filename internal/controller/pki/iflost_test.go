@@ -95,6 +95,7 @@ func (w *losing) saysReplace(t *testing.T, o *lodiav1alpha1.CredentialRotation) 
 }
 
 func TestWhatIsLostIsReplacedOnlyOnceTheObjectSaysReplace(t *testing.T) {
+	t.Parallel()
 	for name, order := range map[string]func(t *testing.T, w *losing) *lodiav1alpha1.CredentialRotation{
 		"paused": func(t *testing.T, w *losing) *lodiav1alpha1.CredentialRotation {
 			t.Helper()
@@ -219,6 +220,7 @@ func TestTheWordForOneLossCountsForNoneAfterTheGraceHasBegun(t *testing.T) {
 }
 
 func TestWhatIsLostIsReplacedOnceWhateverHappensMeanwhile(t *testing.T) {
+	t.Parallel()
 	for _, l := range losses {
 		for name, happens := range map[string]func(t *testing.T, w *losing, copied *corev1.Secret){
 			"refused": func(t *testing.T, w *losing, _ *corev1.Secret) {

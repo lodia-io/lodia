@@ -47,7 +47,7 @@ For highly available clusters, divide the pods of all nodes by 9 and their volum
 ## Leave room
 
 - **A rolling change** runs the new pods beside the old ones, so a cluster takes up to twice its pods for a few minutes, etcd aside.
-  Lodia rolls at most five clusters at a time on its own; an owner's edit rolls at once.
+  Lodia rolls at most five clusters at a time on its own; an owner's edit and a [credential rotation](../guides/rotate-yearly.md#from-git-and-for-many-clusters) roll at once.
 - **A minor upgrade** runs one more pod for about a minute: 160m of CPU, 400 MiB, and up to twice etcd's quota on the node's disk.
 - **A [trial restore](../concepts/rehearsed-restores.md)** runs one more pod for a few minutes, once a day for each cluster and once for each `Backup`.
   It has the larger of the requests of etcd and its `backup-restore`, and needs twice the database on the node's disk.

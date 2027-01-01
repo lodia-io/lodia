@@ -33,12 +33,13 @@ The minutes are the whole job's.
 | `e2e-maintenance` | `nightly-upgrade`, 11 | `TestFleetLimitInQueueOrder` | With a fleet limit of one, a release reaches four tenants one by one, in their order. |
 | `e2e-restore` | `nightly-full-etcd`, 15 | `TestAFullEtcdTakesWritesAgain` | `Ready` names a full etcd, and Lodia frees it after a deletion. |
 | `e2e-last-release` | `nightly-last-release`, 15 | `TestUpgradeFromTheLastRelease` | A highly available tenant of the last release moves to the tested one, stays `Ready` and loses no request. |
-| `e2e-rotation` | `nightly-rotation`, 105 | `TestCARotations` | Rotating any key or CA keeps nodes `Ready`, joins and, etcd's CA aside, requests. What the old ones signed or opened ends, [the runbook's](../../docs/runbooks/ca-key.md#when-the-operator-is-down) kubeconfig too. Only rejoined nodes outlive the kubelet signer. |
+| `e2e-rotation` | `nightly-rotation`, 56 | `TestCARotations` | Rotating any key or CA keeps nodes `Ready`, joins and, etcd's CA aside, requests. What the old ones signed or opened ends, [the runbook's](../../docs/runbooks/ca-key.md#when-the-operator-is-down) kubeconfig too. Only rejoined nodes outlive the kubelet signer. |
+| `e2e-rotation` | `nightly-rotation`, 43 and 40 | `TestKeysLostUnderTwoNodes`, `TestTheManagementClusterFromYesterday` | The pages' commands bring back lost keys, also after the management cluster's restore. |
+| `e2e-every-rotation` | `nightly-rotation`, 41 | `TestEveryRotationAtOnce` | Behind a Gateway, eight rotations at once lose no request. |
 
 A step's name says what it proves: `grep 'Assess(' test/e2e/gate_test.go` lists the first test's.
 
 No run proves the network policies on another engine than kind's kindnet.
-`make chart` checks the ServiceMonitor, and `TestTheQueueForASlot` that a fleet's longest wait ends first.
 
 ## Run one yourself
 
@@ -119,7 +120,7 @@ Half of them take a new connection each, and half share one.
 
 For now:
 
-- **G2 and `nightly-last-release`: each loop may lose one request on each kind of connection when etcd's leader goes.**
+- **G2, `nightly-last-release` and `TestEveryRotationAtOnce`: each loop may lose one request on each kind of connection when a member of etcd goes.**
   It is answered 500, since etcd ends calls without a status when it stops ([`loops.go`](loops.go)).
   This ends once etcd-druid gives etcd's gRPC a listener of its own ([`todo.md`](../../todo.md#etcd-druid-and-etcd-backup-restore)).
 - **`nightly-ha`: `Ready` may drop while high availability is taken away.**
@@ -132,7 +133,7 @@ For good:
 - **Every loop: an answer may come on the second try**, after a `Retry-After`: Lodia promises [no more](../../docs/decisions/konnectivity.md#consequences).
 - **G2 and `nightly-last-release`: `Ready` may be away for five seconds**, the time between two of Lodia's probes.
 - **G2: the loop that writes into etcd may lose requests for ten seconds when the leader goes**, until the members have another.
-  Every other loop reads, or sends a patch that changes nothing.
+  Every other loop changes nothing.
 - **The gateway gate: requests may fail while `apiserver-proxy` is replaced**, since the old proxy takes its open connections along.
 - **`TestPublicDiscoveryOnKind`: a call may get no answer.**
   Only a refused token fails the test.
@@ -149,7 +150,7 @@ For good:
 - **`forward` makes a port-forward for each connection**, since client-go ends one, with all that goes through it, at [the first error](https://github.com/kubernetes/client-go/blob/v0.37.1/tools/portforward/portforward.go#L543-L551).
 - **A tenant behind the Gateway is dialed by address, with its hostname as the TLS server name.**
   Nothing on a runner resolves `lodia.test`, and `exec` and `port-forward` [ignore](https://github.com/kubernetes/client-go/blob/v0.37.1/transport/spdy/spdy.go#L39-L54) a configured `Dial`.
-- **Envoy comes from `mirror.gcr.io`:** Docker Hub [counts pulls by address](https://docs.docker.com/docker-hub/usage/pulls/), and runners share theirs.
+- **Envoy and `busybox` come from `mirror.gcr.io`:** Docker Hub [counts pulls by address](https://docs.docker.com/docker-hub/usage/pulls/), and runners share theirs.
 - **G4 gives Envoy's Service `externalTrafficPolicy: Cluster`.**
   The Gateway has the control plane node's address, and [with more nodes](https://github.com/kubernetes-sigs/kind/blob/v0.33.0/pkg/cluster/internal/create/actions/kubeadminit/init.go#L124-L126) a taint keeps Envoy off it.
   With Envoy Gateway's default, [`Local`](https://github.com/envoyproxy/gateway/blob/v1.9.3/api/v1alpha1/shared_types.go#L376-L381), nothing would answer there.

@@ -54,7 +54,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	env = testenv.Start(testenv.Options{Scheme: testenv.Scheme(druidv1alpha1.AddToScheme), CRDs: druid})
-	role = env.AsController("datastore")
+	role = env.AsController("datastore", "controlplane")
 	os.Exit(env.Finish(m.Run()))
 }
 

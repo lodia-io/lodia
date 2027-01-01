@@ -43,6 +43,7 @@ func TestNotAfterIsTheEarliestExpiry(t *testing.T) {
 }
 
 func TestNotAfterMovesWithTheRenewalItNames(t *testing.T) {
+	t.Parallel()
 	now := clocktesting.NewFakePassiveClock(time.Now())
 	r := longLived()
 	r.Clock = now
@@ -111,6 +112,7 @@ func TestAnEtcdGenerationCountsInNotAfterUntilNoMemberRunsIt(t *testing.T) {
 }
 
 func TestAnEtcdGenerationNotWrittenLeavesThePreviousOneInNotAfter(t *testing.T) {
+	t.Parallel()
 	now := clocktesting.NewFakePassiveClock(time.Now())
 	r := longLived()
 	r.Clock = now
@@ -146,6 +148,7 @@ func (c refusingNewPeers) Create(ctx context.Context, obj client.Object, opts ..
 }
 
 func TestARequestCANotWrittenLeavesItsNotAfter(t *testing.T) {
+	t.Parallel()
 	now := clocktesting.NewFakePassiveClock(time.Now())
 	r := longLived()
 	r.Clock = now
@@ -168,6 +171,7 @@ func TestARequestCANotWrittenLeavesItsNotAfter(t *testing.T) {
 }
 
 func TestASignerNotWrittenLeavesItsNotAfter(t *testing.T) {
+	t.Parallel()
 	now := clocktesting.NewFakePassiveClock(time.Now())
 	r := longLived()
 	r.Clock = now

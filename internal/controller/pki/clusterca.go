@@ -230,7 +230,8 @@ func (r *Part) clusterWaits(t *tenant) (reason, message string) {
 	case waits && t.now.Before(left.since):
 		return lodiav1alpha1.ReasonPreparing, noneYet + "before " + rfc3339(left.since) + ": a node that joins earlier may trust the old one alone"
 	case waits:
-		return lodiav1alpha1.ReasonPrepared, "set spec.health.holdControllerManager to false, then replace every node that joined before " + rfc3339(left.since) + ", and every kubeconfig from before it: " + t.clusterCut(left) + ", see " + lostClusterCA
+		_, cut := t.clusterCut(left)
+		return lodiav1alpha1.ReasonPrepared, "set spec.health.holdControllerManager to false, then replace every node that joined before " + rfc3339(left.since) + ", and every kubeconfig from before it: " + cut + ", see " + lostClusterCA
 	case len(left.replaced) > 0 || !t.clusterTold().same(left.trusted()):
 		at := ""
 		if shown := t.clusterShown(left.own.Cert); !shown.IsZero() {
@@ -242,12 +243,16 @@ func (r *Part) clusterWaits(t *tenant) (reason, message string) {
 	case len(left.own.Links) == 0:
 		return lodiav1alpha1.ReasonCompleted, "every node that joined before " + rfc3339(later(left.since, made(left.own.Cert))) + " and was not replaced is cut off, and so are kubeconfigs, join commands and MachinePools from before it, see " + lostClusterCA
 	}
-	return lodiav1alpha1.ReasonCompleted, "every node that joined before " + rfc3339(t.now.Add(joinWithin)) + " and every kubeconfig from before it still trust the old cluster CA: if its key leaked, replace them; join commands and MachinePools that pin it no longer work, see " + afterClusterCA
+	next := ""
+	if links := left.own.Links; len(links) == maxLinks {
+		next = "; the next rotation cuts off those from before " + rfc3339(made(links[maxLinks-1]).Add(joinWithin))
+	}
+	return lodiav1alpha1.ReasonCompleted, "every node that joined before " + rfc3339(t.now.Add(joinWithin)) + " and every kubeconfig from before it still trust the old cluster CA: if its key leaked, replace them; join commands and MachinePools that pin it no longer work" + next + ", see " + afterClusterCA
 }
 
-// clusterCut says when whoever trusts only an older CA is refused.
+// clusterCut is when whoever trusts only an older CA is refused, and the words for it.
 // That is at the end of the grace, or before it, where a certificate that nobody can renew ends.
-func (t *tenant) clusterCut(left record) string {
+func (t *tenant) clusterCut(left record) (at time.Time, says string) {
 	at, already := left.graceEnd(), ""
 	for _, l := range t.clusterLeaves() {
 		if l.secret == lodiav1alpha1.TunnelServingSecret {
@@ -260,12 +265,15 @@ func (t *tenant) clusterCut(left record) string {
 				at = sooner
 			}
 		case l.secret == lodiav1alpha1.APIServerServingSecret:
-			return "they are cut off already, since " + t.secret(l.secret) + " is of the new CA alone"
+			if leaf != nil && made(leaf).Before(at) {
+				at = made(leaf)
+			}
+			return at, "they are cut off already, since " + t.secret(l.secret) + " is of the new CA alone"
 		default:
 			already = ", and logs, exec and webhooks may fail on them already"
 		}
 	}
-	return "on " + rfc3339(at) + " they are cut off" + already
+	return at, "on " + rfc3339(at) + " they are cut off" + already
 }
 
 func (t *tenant) clusterCost() string {
@@ -284,7 +292,8 @@ func (t *tenant) clusterCost() string {
 
 func (t *tenant) clusterNote() string {
 	if left := t.clusterRecord(); len(left.replaced) > 0 && !left.clusterSigns(t.clusterTold(), t.now) && come(left.since, t.now) {
-		return "; the key of the old cluster CA is lost: replace every node that joined before " + rfc3339(left.since) + ", and every kubeconfig from before it, " + t.clusterCut(left) + ", see " + lostClusterCA
+		_, cut := t.clusterCut(left)
+		return "; the key of the old cluster CA is lost: replace every node that joined before " + rfc3339(left.since) + ", and every kubeconfig from before it, " + cut + ", see " + lostClusterCA
 	}
 	return ""
 }

@@ -21,10 +21,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,6 +39,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -67,8 +65,6 @@ const (
 	rejoinGrace    = 2 * time.Hour
 	etcdClientPort = 2379
 )
-
-var outageCommands = regexp.MustCompile("(?s)\n## When the operator is down\n.*?\n```sh\n(.*?\n)```\n")
 
 type streamEnd struct {
 	at  time.Time
@@ -425,18 +421,7 @@ func TestCARotations(t *testing.T) {
 			if err := readsItsNode(ctx, kubelets[1], staying); err != nil {
 				t.Errorf("after the grace the certificate of %s, which joined again in it, is answered %v", staying, err)
 			}
-			until(ctx, t, 3*time.Minute, "node "+cutOff+" is not Ready any more", func(ctx context.Context) error {
-				node := &corev1.Node{}
-				if err := person.client.Get(ctx, client.ObjectKey{Name: cutOff}, node); err != nil {
-					return err
-				}
-				if slices.ContainsFunc(node.Status.Conditions, func(c corev1.NodeCondition) bool {
-					return c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue
-				}) {
-					return errors.New("it is still Ready")
-				}
-				return nil
-			})
+			notReadyAnyMore(ctx, t, person, cutOff)
 			stayedReady(ctx, t, person, nodes[1:], rejoined)
 			return ctx
 		}).
@@ -463,14 +448,25 @@ func TestCARotations(t *testing.T) {
 			}
 			return ctx
 		}).
-		Assess("the rotation of the ServiceAccount key is Completed once gracePeriodSeconds is 0: a token of the old key is refused, and one of the new key answered", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("beside a lost key of etcd's CA, the rotation of the ServiceAccount key is Completed once gracePeriodSeconds is 0: a token of the old key is refused, a watch of every Secret that it opened has ended, and one of the new key is answered", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			ofNewKey := loopToken(ctx, t, person)
+			stolen := watchUntilItEnds(ctx, t, readsEverySecret(ctx, t, person, ofOldKey))
+			lost = losesASecret(ctx, t, k8s, key, "cakey-etcd")
 			patch := client.MergeFrom(serviceAccountKey.DeepCopy())
 			serviceAccountKey.Spec.GracePeriodSeconds = new(int64)
 			if err := k8s.Patch(ctx, serviceAccountKey, patch); err != nil {
 				t.Fatal(err)
 			}
 			rotationReads(ctx, t, k8s, serviceAccountKey, lodiav1alpha1.ReasonCompleted, 15*time.Minute)
+			select {
+			case e := <-stolen:
+				t.Logf("the watch opened with a token of the old ServiceAccount key ended at %s", e.at.Format(time.RFC3339Nano))
+			case <-time.After(time.Minute):
+				t.Error("the watch opened with a token of the old ServiceAccount key still runs a minute after the rotation")
+			}
+			certificatesRead(ctx, t, k8s, key, metav1.ConditionFalse)
+			create(ctx, t, k8s, lost)
+			certificatesRead(ctx, t, k8s, key, metav1.ConditionTrue)
 			if err := signsIn(ctx, person, ofOldKey); !apierrors.IsUnauthorized(err) {
 				t.Errorf("after the grace a token of the old ServiceAccount key is answered %v, want 401 Unauthorized", err)
 			}
@@ -685,6 +681,22 @@ func signsIn(ctx context.Context, access *tenantAccess, token string) error {
 	return err
 }
 
+func readsEverySecret(ctx context.Context, t *testing.T, access *tenantAccess, token string) *tenantAccess {
+	t.Helper()
+	create(ctx, t, access.client, &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: tokenLoop},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "cluster-admin"},
+		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Namespace: metav1.NamespaceDefault, Name: tokenLoop}},
+	})
+	cfg := rest.AnonymousClientConfig(access.cfg)
+	cfg.BearerToken = token
+	until(ctx, t, time.Minute, "the token reads every Secret", func(ctx context.Context) error {
+		_, err := kubernetes.NewForConfigOrDie(cfg).CoreV1().Secrets(metav1.NamespaceAll).List(ctx, metav1.ListOptions{Limit: 1})
+		return err
+	})
+	return &tenantAccess{cfg: cfg}
+}
+
 func execUntilItEnds(ctx context.Context, t *testing.T, access *tenantAccess, with string, web *corev1.Pod) <-chan streamEnd {
 	t.Helper()
 	url := kubernetes.NewForConfigOrDie(access.cfg).CoreV1().RESTClient().Post().Resource("pods").Namespace(web.Namespace).Name(web.Name).SubResource("exec").
@@ -822,20 +834,9 @@ func asLodia(ctx context.Context, t *testing.T, k8s client.Client, key client.Ob
 
 func signedByTheRunbook(ctx context.Context, t *testing.T, cfg *envconf.Config, key client.ObjectKey) *tenantAccess {
 	t.Helper()
-	page, err := os.ReadFile(filepath.Join("..", "..", "docs", "runbooks", "ca-key.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	commands := outageCommands.FindSubmatch(page)
-	if commands == nil {
-		t.Fatal("docs/runbooks/ca-key.md gives no commands for when the operator is down")
-	}
-	shell := exec.CommandContext(ctx, "bash", "-c", "set -euxo pipefail\n"+strings.NewReplacer("team-a", key.Namespace, "prod-eu", key.Name).Replace(string(commands[1])))
-	shell.Dir, shell.Env = t.TempDir(), append(os.Environ(), "KUBECONFIG="+cfg.KubeconfigFile())
-	if out, err := shell.CombinedOutput(); err != nil {
-		t.Fatalf("the runbook's commands stopped: %v\n%s", err, out)
-	}
-	kubeconfig, err := clientcmd.LoadFromFile(filepath.Join(shell.Dir, "me.kubeconfig"))
+	dir, run := shellFolder(t, cfg)
+	run(ctx, pageBlocks(t, key, keysPage, "When the operator is down", "sh")[0])
+	kubeconfig, err := clientcmd.LoadFromFile(filepath.Join(dir, "me.kubeconfig"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -863,7 +864,15 @@ func joinAgain(ctx context.Context, t *testing.T, k8s client.Client, key client.
 	if err := access.client.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node}}); err != nil {
 		t.Fatal(err)
 	}
-	kubeadmJoin(ctx, t, k8s, key, access, bootstrapToken(ctx, t, access.client), node)
+	token := createBootstrapToken(ctx, t, access.client)
+	// @todo: one token is enough once the bootstrap signer writes again what was refused (todo.md).
+	if err := wait.PollUntilContextTimeout(ctx, time.Second, 10*time.Second, true, func(ctx context.Context) (bool, error) {
+		return clusterInfoSigned(ctx, access.client, token) == nil, nil
+	}); err != nil {
+		t.Logf("after ten seconds cluster-info has no signature for the first join token: %v", err)
+		token = bootstrapToken(ctx, t, access.client)
+	}
+	kubeadmJoin(ctx, t, k8s, key, access, token, node)
 	waitForNode(ctx, t, access, node)
 }
 

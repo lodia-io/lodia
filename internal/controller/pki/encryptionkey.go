@@ -99,7 +99,7 @@ type encryptionFacts struct {
 	lowest *int64
 	// loaded says that every API server reads with the stored file.
 	loaded bool
-	// lacks says that a value needs a key that the file lacks, so that it takes no step: the newest copy is to take its place.
+	// lacks says that a value needs a key that the file lacks, so that nothing is added or put first: the newest copy is to take its place.
 	lacks bool
 	// uncopied says that CertificatesReady has been False for longer than the daily copy waits for it (docs/operate/ca-keys.md).
 	uncopied bool
@@ -107,14 +107,19 @@ type encryptionFacts struct {
 
 // step adds what has to write to the end of the file, and later puts it first. It takes nothing out.
 func (rec encryptionRecord) step(want lodiav1alpha1.EncryptionProvider, w *wish, f encryptionFacts, now time.Time) (encryptionRecord, error) {
+	if f.lacks {
+		// Nobody copies the file meanwhile, so a grace begins anew after that, also one of 0.
+		rec.since = time.Time{}
+		return rec, nil
+	}
 	at := rec.target(want)
-	if w != nil && !f.open && !f.lacks && at <= 0 {
+	if w != nil && !f.open && at <= 0 {
 		rec.record, rec.after = record{uids: w.uids}, rec.newest()
 		at, f.lowest = rec.target(want), w.grace
 	}
 	grace := shorter(rec.grace, f.lowest)
 	switch {
-	case f.lacks || at >= 0 && f.uncopied && (grace == nil || *grace > 0):
+	case at >= 0 && f.uncopied && (grace == nil || *grace > 0):
 		// Nobody copies the file meanwhile, so the grace begins anew after that. One of 0 waits for no copy.
 		rec.since = time.Time{}
 	case at < 0:

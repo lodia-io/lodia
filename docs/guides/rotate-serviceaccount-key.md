@@ -62,11 +62,9 @@ Until the kubelets have renewed the tokens or are restarted, there are no logs, 
 Once the object is `Completed`, the thief may still get into a Vault or another cluster that checks the tokens, until you [restart it](#outside-the-cluster).
 Then ask again for each token that you hold by hand, as from `kubectl create token`.
 Those of a [`ComponentCredential`](access.md#for-a-component) are replaced by themselves.
+If `kubeadm join` then finds no signature for its token, make another one.
 
-**No rotation undoes what the thief did.**
-Whatever they made in the cluster stays, and so does each token that they asked for while the new key signed.
-Such a token works for up to a year, and no object shows it.
-So if somebody may have used the key, [replace the cluster](replace.md) next, from a `Backup` taken before the leak.
+If somebody may have used the key, [that is not enough](rotate-credentials.md#if-it-may-have-been-used): replace the cluster next.
 
 ## If nothing has leaked
 
@@ -87,5 +85,5 @@ For Vault and OpenBao it is enough to write the configuration of the auth method
 
 ## Afterwards
 
-[Copy the keys](../operate/ca-keys.md) again.
+[Copy the keys](../operate/ca-keys.md) again, and do so once the object is `Prepared`, too.
 An old copy that is put back brings the old key back, and you have to rotate it again.

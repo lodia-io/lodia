@@ -34,12 +34,12 @@ Decided 2026-12-28.
 ## Rejected
 
 - **A finalizer on the object:** nothing waits for it.
-- **Deleting finished objects after a while**, as etcd-druid does ([etcdopstask.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/api/core/v1alpha1/etcdopstask.go#L110-L115)): GitOps would bring it back, and it would rotate again.
+- **Deleting finished objects after a while**, as etcd-druid does ([etcdopstask.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/api/core/v1alpha1/etcdopstask.go#L110-L115)): GitOps would bring it back to rotate again.
 - **Refusing an object while another rotates:** it would stay in Git and never do anything.
   A queue, as KubeBlocks has ([type.go](https://github.com/apecloud/kubeblocks/blob/v1.0.2/apis/operations/v1alpha1/type.go#L128-L131)), starts it up to a month later.
 - **Taking over the rotation under way:** its CA can be older than the leak.
 - **A mark on each object that Lodia has acted on**, so that a restored one rotates nothing again.
-  After a restore from a snapshot [a person deletes](../operate/ca-keys.md#the-management-cluster-itself) what has been done since.
+  After a restore from a snapshot [the newest keys](../operate/ca-keys.md#the-management-cluster-itself), put back, name the objects that they served.
 - **Beginning the next rotation while the API servers restart:** its Secret would name the objects of both, and one of the first could end the grace of the second.
 
 ## Consequences

@@ -25,6 +25,7 @@ nav:
       - Rotate the front-proxy CA: guides/rotate-front-proxy-ca.md
       - Rotate the ServiceAccount key: guides/rotate-serviceaccount-key.md
       - Rotate the encryption key: guides/rotate-encryption-key.md
+      - Rotate once a year: guides/rotate-yearly.md
       - Record an audit log: guides/audit.md
       - Collect the logs: guides/logs.md
       - Events and Pod Security: guides/admission.md

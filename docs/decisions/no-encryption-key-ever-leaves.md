@@ -39,17 +39,17 @@ A `Backup` takes its keys only from a file that a look has found complete.
 ## Why
 
 - Lodia cannot know that nobody needs a key: snapshots, `Backup`s and copies of the management cluster are out of its sight.
-- In a model of these steps every rule that took keys out lost Secrets, mostly after the management cluster came back from a copy.
-  This one loses only what every rule does.
+- In a model every rule that took keys out lost Secrets, mostly after the management cluster came back from a copy.
 - A key takes 126 bytes, and 8,000 of them delay a start by 0.07 s.
 - A leaked key that stays opens nothing that the thief cannot open with their own copy.
 - A server without the new key answers 500 for what that key wrote, so Lodia waits for every pod.
 
 ## Rejected
 
-- **The old key leaves once every Secret is written again**, as in [Kubernetes' own steps](https://kubernetes.io/docs/tasks/administer-cluster/encrypt-data/#rotating-a-decryption-key), [Gardener](https://github.com/gardener/gardener/blob/v1.156.1/docs/usage/shoot-operations/shoot_credentials_rotation.md#etcd-encryption-key) and [k3s](https://github.com/k3s-io/k3s/blob/v1.37.4%2Bk3s1/pkg/server/handlers/secrets-encrypt.go#L425-L435).
+- **The old key leaves once every Secret is written again**, as in [Kubernetes' own steps](https://kubernetes.io/docs/tasks/administer-cluster/encrypt-data/#rotating-a-decryption-key) and [k3s](https://github.com/k3s-io/k3s/blob/v1.37.4%2Bk3s1/pkg/server/handlers/secrets-encrypt.go#L425-L435).
   A snapshot from before then needs an older file.
 - **It leaves after two days, or with the tenth rotation:** the first lost Secrets too, and the second first runs after years.
+- **Kubernetes' own rewriting**, `StorageVersionMigration`: it [ends](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/storageversionmigrator/storageversionmigrator.go#L341-L352) at the first Secret a webhook refuses.
 
 ## Consequences
 

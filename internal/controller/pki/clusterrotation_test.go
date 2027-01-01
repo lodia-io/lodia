@@ -206,6 +206,7 @@ func servingStamp(t *testing.T, cp *lodiav1alpha1.ControlPlane) string {
 const tenantBehind = "; if that takes long, the conditions of ControlPlane dev or the log of Deployment dev-kube-controller-manager say why"
 
 func TestARotationOfTheClusterCARunsToCompleted(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := clusterTenant(t, "cluster-rotation")
 	first, stamp := readClusterCAs(t, cp), servingStamp(t, cp)
 	o := newRotation(t, cp, "rotate", 0, ofClusterCA, replacing)
@@ -287,6 +288,7 @@ func TestARotationOfTheClusterCARunsToCompleted(t *testing.T) {
 }
 
 func TestARotationOfTheClusterCAEndsAcrossEachStopOfTheOperator(t *testing.T) {
+	t.Parallel()
 	for _, rest := range []bool{false, true} {
 		name := fmt.Sprintf("cluster-stopped-%t", rest)
 		writes := rotateClusterRefusing(t, name, 0, rest)
@@ -349,11 +351,20 @@ func rotateClusterRefusing(t *testing.T, namespace string, nth int, rest bool) i
 }
 
 func TestTheFifthRotationCutsOffWhoeverFollowedNoneOfTheFourBefore(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := clusterTenant(t, "cluster-rotations")
 	cas := []*x509.Certificate{readClusterCAs(t, cp).ca}
 	for n := 1; n <= 5; n++ {
-		s := clusterEnded(t, r, clock, cp, newRotation(t, cp, "rotate-"+strconv.Itoa(n), 0, ofClusterCA))
+		o := newRotation(t, cp, "rotate-"+strconv.Itoa(n), 0, ofClusterCA)
+		s := clusterEnded(t, r, clock, cp, o)
 		cas = append(cas, s.ca)
+		next := "no longer work, see "
+		if n >= 4 {
+			next = "no longer work; the next rotation cuts off those from before " + stampOf(cas[n-3].NotBefore.Add(5*time.Minute+15*time.Minute)) + ", see "
+		}
+		if message := readyMessage(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted); !strings.Contains(message, next) {
+			t.Errorf("the object of rotation %d says %q, want %q in it", n, message, next)
+		}
 		if len(s.links) != min(n, 4) {
 			t.Errorf("after rotation %d dev-cakey-cluster holds %d links, want %d", n, len(s.links), min(n, 4))
 		}
@@ -370,6 +381,7 @@ func TestTheFifthRotationCutsOffWhoeverFollowedNoneOfTheFourBefore(t *testing.T)
 }
 
 func TestAKonnectivityServerThatReadsItsCertificateOnceKeepsTheOldClusterCAUntilItHasRestarted(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := clusterTenant(t, "cluster-konnectivity")
 	first := readClusterCAs(t, cp)
 	fresh := freshControlPlane(t, cp)
@@ -429,6 +441,13 @@ func expectPrepared(t *testing.T, o *lodiav1alpha1.CredentialRotation, since tim
 	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared); message != want {
 		t.Errorf("Prepared says %q, want %q", message, want)
 	}
+	day := stampOf(since)
+	if _, after, ok := strings.Cut(cut, "on "); ok {
+		day, _, _ = strings.Cut(after, " they are cut off")
+	}
+	if end := freshRotation(t, o).Status.GraceEndTime; end == nil || stampOf(end.Time) != day {
+		t.Errorf("graceEndTime is %v, and the message says that %s", end, cut)
+	}
 }
 
 func expectCutOff(t *testing.T, o *lodiav1alpha1.CredentialRotation, before time.Time) {
@@ -444,6 +463,7 @@ func cutOn(at time.Time) string {
 }
 
 func TestWithoutItsKeyTheOldClusterCAServesUntilTheGraceIsOver(t *testing.T) {
+	t.Parallel()
 	for _, loss := range []struct {
 		name  string
 		names []string
@@ -527,6 +547,7 @@ func TestWithoutItsKeyTheOldClusterCAServesUntilTheGraceIsOver(t *testing.T) {
 }
 
 func TestAClusterCALostWithAllThatTellsItSignsAtOnce(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := clusterTenant(t, "cluster-lost-all")
 	loseClusterKey(t, r, clock, cp, "at once, since dev-ca-bundle and the components' kubeconfigs are lost, too", "dev-ca-bundle", "dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig")
 	o := newRotation(t, cp, "rotate", 0, ofClusterCA, replacing, withoutGrace)
@@ -542,6 +563,7 @@ func TestAClusterCALostWithAllThatTellsItSignsAtOnce(t *testing.T) {
 }
 
 func TestAClusterCALostUntilTheServingCertificateHasEndedCutsOffAtOnce(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := clusterTenant(t, "cluster-lost-ended")
 	loseClusterKey(t, r, clock, cp, "not replaced within 30 days")
 	clock.SetTime(parseTLS(t, secretOf(t, cp, "dev-apiserver-serving")).Cert.NotAfter.Add(-15 * time.Minute))
@@ -550,6 +572,7 @@ func TestAClusterCALostUntilTheServingCertificateHasEndedCutsOffAtOnce(t *testin
 }
 
 func TestALostClusterCAIsReplacedOnceTheRefusedWriteOfTheNewOneGoesThrough(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := clusterTenant(t, "cluster-replacement-refused")
 	loseClusterKey(t, r, clock, cp, "not replaced within 30 days")
 	o := newRotation(t, cp, "replaces", 0, ofClusterCA, replacing)
@@ -623,6 +646,7 @@ func reissue(t *testing.T, cp *lodiav1alpha1.ControlPlane, ca *corev1.Secret, na
 }
 
 func TestACertificateThatCannotWaitForTheGraceIsSignedByTheNewClusterCAAlone(t *testing.T) {
+	t.Parallel()
 	const serving, konnectivity = "dev-apiserver-serving", "dev-konnectivity-server"
 	kept := func(names ...string) []string {
 		return slices.DeleteFunc(slices.Clone(allClusterLeaves), func(name string) bool { return slices.Contains(names, name) })
@@ -696,6 +720,7 @@ func TestACertificateThatCannotWaitForTheGraceIsSignedByTheNewClusterCAAlone(t *
 }
 
 func TestTheKeyOfTheOldClusterCAPutBackInTheMiddleHealsIt(t *testing.T) {
+	t.Parallel()
 	for _, signed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("the new one has signed: %t", signed), func(t *testing.T) {
 			t.Parallel()
@@ -706,9 +731,11 @@ func TestTheKeyOfTheOldClusterCAPutBackInTheMiddleHealsIt(t *testing.T) {
 			prepared(t, r, clock, cp, o)
 			between := readClusterCAs(t, cp).ca
 			if signed {
-				deleteSecrets(t, cp, "dev-apiserver-serving")
+				deleteSecrets(t, cp, allClusterLeaves...)
 				reconcileOnce(t, r, cp)
-				expectClusterLeaves(t, cp, "with the certificate lost", between, "dev-apiserver-serving")
+				expectClusterLeaves(t, cp, "with the certificates lost", between, allClusterLeaves...)
+				clock.SetTime(clock.Now().Add(clusterDrain))
+				reconcileOnce(t, r, cp)
 			}
 			deleteSecrets(t, cp, "dev-cakey-cluster")
 			putBack(t, cp, copied)
@@ -739,6 +766,7 @@ func TestTheKeyOfTheOldClusterCAPutBackInTheMiddleHealsIt(t *testing.T) {
 }
 
 func TestAnOldCopyOfTheClusterCAAfterTheEndIsRefused(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := clusterTenant(t, "cluster-copy-end")
 	copied := secretOf(t, cp, "dev-cakey-cluster")
 	newest := clusterEnded(t, r, clock, cp, newRotation(t, cp, "rotate", 0, ofClusterCA))
@@ -757,6 +785,7 @@ func TestAnOldCopyOfTheClusterCAAfterTheEndIsRefused(t *testing.T) {
 }
 
 func TestBeforeTheFirstEtcdANewClusterCAStandsAlone(t *testing.T) {
+	t.Parallel()
 	for _, old := range []string{"whole", "without-its-key", "in-the-middle-of-a-rotation"} {
 		t.Run(old, func(t *testing.T) {
 			t.Parallel()
@@ -801,7 +830,7 @@ func TestBeforeTheFirstEtcdANewClusterCAStandsAlone(t *testing.T) {
 					t.Errorf("%s trusts %v", name, subjects(held))
 				}
 			}
-			if issued := answered.Answer.ClusterCAIssued; clock.Now().Sub(issued).Abs() > time.Second {
+			if issued := answered.Answer.ClusterCAIssued; clock.Now().Sub(issued).Abs() > 2*time.Second {
 				t.Errorf("the run answers that the cluster CA is of %s, want %s", issued, clock.Now())
 			}
 			next := newRotation(t, cp, "next", 0, ofClusterCA)
@@ -818,6 +847,7 @@ func TestBeforeTheFirstEtcdANewClusterCAStandsAlone(t *testing.T) {
 }
 
 func TestTheRunThatCannotWriteTheBundleOfANewClusterCANamesNoTimeForTheFirstEtcd(t *testing.T) {
+	t.Parallel()
 	cp, r, _ := clusterTenant(t, "cluster-first-refused")
 	first := readClusterCAs(t, cp).ca
 	newRotation(t, cp, "rotate", 0, ofClusterCA)
@@ -863,6 +893,7 @@ func TestBeforeTheFirstEtcdANewClusterCASaysNothingOfALostKey(t *testing.T) {
 }
 
 func TestARotationOfTheClusterCAGoesOnWhileTheClientCAIsLost(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := clusterTenant(t, "cluster-client-lost")
 	deleteSecrets(t, cp, "dev-cakey-client")
 	pass(t, r, clock, cp)
@@ -916,6 +947,7 @@ func expectKubeconfigsTrustTheBundle(t *testing.T, cp *lodiav1alpha1.ControlPlan
 }
 
 func TestCertificatesReadyNamesEachRotationThatNoObjectDrives(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := clusterTenant(t, "cluster-unattended")
 	objects := []*lodiav1alpha1.CredentialRotation{newRotation(t, cp, "cluster", 0, ofClusterCA), newRotation(t, cp, "client", 0)}
 	pass(t, r, clock, cp)

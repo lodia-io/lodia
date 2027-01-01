@@ -61,7 +61,7 @@ A `Backup` being deleted with its copy has `CopyDeleted`; where the copy stays, 
 | `RefusedBeforeHold` | A webhook allows no dry run, so Lodia cannot try a release. Give the webhook `sideEffects: None` or `NoneOnDryRun`. |
 | `ObjectsControlledElsewhere` | Something else owns an object whose name Lodia needs. Delete it if nobody needs it; a deleted cluster's goes by itself. |
 | `WaitingForEndpoint` | The cluster has no address yet: see `LoadBalancerReady` or `RoutesReady`. |
-| `WaitingForCertificates` | See `CertificatesReady`. A `CredentialRotation` that came before the cluster's first start begins by itself after it, and one whose credential is lost waits for [its copy, or for `ifLost: Replace`](../runbooks/ca-key.md#without-a-copy). |
+| `WaitingForCertificates` | See `CertificatesReady`. A `CredentialRotation` that came before the cluster's first start begins by itself after it. One whose credential is lost waits for [its copy, or for `ifLost: Replace`](../runbooks/ca-key.md#without-a-copy), and `EncryptionKey` [for its file](../runbooks/encryption-key.md). |
 | `WaitingForDatastore` | See `DatastoreReady`. |
 | `WaitingForAPIServer` | See `APIServerReady`. |
 | `WaitingForAccess` | See `AccessReady`, or the message: the cluster's API does not answer Lodia, or a write to the management cluster fails. |
@@ -166,7 +166,7 @@ A `Backup` being deleted with its copy has `CopyDeleted`; where the copy stays, 
 |---|---|
 | `BackupSucceeded` | Snapshots arrive, and with [trial restores](../concepts/rehearsed-restores.md) on, the last worked. |
 | `SnapshotsPending`, `Rehearsing` | Nothing is saved, or tried, yet. |
-| `BackupFailed`, `RehearsalFailed` | Snapshots stopped arriving, or do not restore: [what to do](../operate/alerts.md#lodiabackupnotready). |
+| `BackupFailed`, `RehearsalFailed` | Snapshots stopped arriving, or do not restore: [what to do](../operate/alerts.md#lodiabackupnotready). After a pause of over two days they can stay until the next trial or snapshot. |
 
 ## Progressing
 
@@ -217,7 +217,7 @@ So does a release, under `BackupFailed` of a single etcd.
 |---|---|
 | `RequestInvalid` | `spec.request` is damaged, or Lodia does not take its kind of key. Create another. |
 | `Preparing` | The new CA or key is there, and the message says when to act on it. |
-| `Prepared` | Both work until `status.graceEndTime`, and with `ClusterCA` until the message's date where that is earlier. By then, ask for new kubeconfigs (`KubeconfigRequestCA`), [bring new tokens](../guides/rotate-serviceaccount-key.md) (`ServiceAccountKey`), copy the key (`EncryptionKey`), or do what the message says (`ClusterCA`, `KubeletSigner`). A lower `gracePeriodSeconds` ends it sooner. |
+| `Prepared` | Both work until `status.graceEndTime` (the new `EncryptionKey` only reads until then). By then, ask for new kubeconfigs (`KubeconfigRequestCA`), [bring new tokens](../guides/rotate-serviceaccount-key.md) (`ServiceAccountKey`), copy the key (`EncryptionKey`), or do what the message says (`ClusterCA`, `KubeletSigner`). A lower `gracePeriodSeconds` ends it sooner. |
 | `Completing` | The new one is taking the place of the old, and the message says what that waits for. |
 | `RotationInProgress` | Another is running, and this one starts by itself after it. |
 | `AwaitingRelease` | No token comes until [you release](../guides/replace.md#before-you-release-it) the restored cluster and its source is gone. |

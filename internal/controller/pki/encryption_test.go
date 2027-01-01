@@ -138,6 +138,7 @@ func (e encryptionRotation) refused(t *testing.T) {
 }
 
 func TestANewEncryptionKeyIsNamedAfterItsNanosecond(t *testing.T) {
+	t.Parallel()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-key-name")
 	before := time.Now().UnixNano()
@@ -155,6 +156,7 @@ func TestANewEncryptionKeyIsNamedAfterItsNanosecond(t *testing.T) {
 }
 
 func TestAStoredFileOfEncryptionKeysStaysByteForByte(t *testing.T) {
+	t.Parallel()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-existing-key")
 	reconcile(t, r, cp)
@@ -175,6 +177,7 @@ func TestAStoredFileOfEncryptionKeysStaysByteForByte(t *testing.T) {
 }
 
 func TestAnEncryptionKeyRotationRunsToCompletedAcrossEachStop(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name     string
 		grace    time.Duration
@@ -254,6 +257,7 @@ func TestANewEncryptionKeyBeginsWithTheShortestGraceOfTheObjectsThatItServes(t *
 }
 
 func TestAGraceOfZeroHasTheNewEncryptionKeyWriteOnceItIsLoaded(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name  string
 		grace int64
@@ -414,6 +418,7 @@ func TestTheGraceBeginsAnewOnceAFileThatLackedAKeyIsWhole(t *testing.T) {
 }
 
 func TestTheGraceBeginsAnewOnceTheFileCanBeCopiedAgain(t *testing.T) {
+	t.Parallel()
 	lost := func(name string) func(*testing.T, encryptionRotation) func() {
 		return func(t *testing.T, e encryptionRotation) func() {
 			t.Helper()
@@ -498,6 +503,7 @@ func TestTheGraceBeginsAnewOnceTheFileCanBeCopiedAgain(t *testing.T) {
 }
 
 func TestTheGraceGoesOnWhereCertificatesReadyWasFalseForAMinute(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name string
 		lost time.Duration
@@ -558,6 +564,7 @@ func TestTheFileIsNotWrittenAgainWhileALaterSecretIsRefused(t *testing.T) {
 }
 
 func TestARestoredClusterNeverWritesWithAKeyOfTheBackup(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "encryption-of-backup", restoring)
 	publishEndpoint(t, cp)
 	older, newest := secretboxKey(), aescbcKey()
@@ -590,6 +597,7 @@ func TestALackedKeyIsToldBesideWhatElseIsLost(t *testing.T) {
 }
 
 func TestALostFileOfEncryptionKeysIsMadeAnewOnlyWhereThereIsNoEtcd(t *testing.T) {
+	t.Parallel()
 	for i, c := range []struct {
 		name                string
 		restore, backupGone bool

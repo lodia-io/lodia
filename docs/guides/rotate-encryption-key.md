@@ -53,6 +53,7 @@ So the newest copy of `<cluster>-encryption-config` opens every snapshot of this
 
 After a leak that is not enough.
 Whoever has the old key and an old snapshot can read the Secrets in it, so replace the passwords and tokens that they hold, too.
+If one of them let the thief into the cluster, [that is not enough either](rotate-credentials.md#if-it-may-have-been-used).
 
 ## Change the provider
 

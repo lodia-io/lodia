@@ -5,6 +5,7 @@ package pki_test
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"strings"
 	"testing"
@@ -74,6 +75,7 @@ func updateSecret(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string, cha
 }
 
 func TestATenantRestsAfterThreeRunsAndSendsNothingThen(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name     string
 		endpoint lodiav1alpha1.Endpoint
@@ -123,6 +125,7 @@ func TestATenantRestsAfterThreeRunsAndSendsNothingThen(t *testing.T) {
 }
 
 func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
+	t.Parallel()
 	plain := controlPlane(t, "answer-inputs")
 	publishEndpoint(t, plain)
 	restoredTenant := controlPlane(t, "answer-inputs-restored", restoring)
@@ -289,6 +292,7 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 }
 
 func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
+	t.Parallel()
 	after := func(t *testing.T, k *remembered, wait time.Duration, names ...string) time.Time {
 		t.Helper()
 		k.settle(t)
@@ -413,6 +417,10 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 			backdateSecret(t, k.cp, "dev-client-ca", appliedAt(t, secretOf(t, k.cp, "dev-client-ca")).Sub(k.clock.Now().Truncate(time.Second)))
 			return bundleHeldFor(t, k)
 		}},
+		{"the turn of a new kubelet signer with no grace for the old one", func(t *testing.T, k *remembered) time.Time {
+			newRotation(t, k.cp, "rotate", 0, ofSigner)
+			return bundleHeldFor(t, k)
+		}},
 		{"the start of a grace for the nodes", func(t *testing.T, k *remembered) time.Time {
 			newRotation(t, k.cp, "rotate", 3600, ofSigner)
 			k.clock.SetTime(bundleHeldFor(t, k))
@@ -487,7 +495,7 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			cp := controlPlane(t, "answer-due-"+string(rune('a'+i)))
+			cp := controlPlane(t, fmt.Sprintf("answer-due-%d", i))
 			publishEndpoint(t, cp)
 			k := remembering(cp)
 			k.settle(t)
@@ -506,6 +514,7 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 }
 
 func TestASecretWithoutTheLabelUnderAFreeNameIsFoundByTheNextRunThatIsDue(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "answer-unlabelled")
 	publishEndpoint(t, cp)
 	k := remembering(cp)
@@ -535,6 +544,7 @@ func TestASecretWithoutTheLabelUnderAFreeNameIsFoundByTheNextRunThatIsDue(t *tes
 }
 
 func TestAClockSetBackBehindTheLastRunBringsOne(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "answer-clock-back")
 	publishEndpoint(t, cp)
 	k := remembering(cp)
@@ -566,6 +576,7 @@ func (r changedAfterTheList) List(ctx context.Context, list client.ObjectList, o
 }
 
 func TestASecretChangedWhileARunGoesOnBringsAnother(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "answer-changed-meanwhile")
 	publishEndpoint(t, cp)
 	k := remembering(cp)
@@ -587,6 +598,7 @@ func TestASecretChangedWhileARunGoesOnBringsAnother(t *testing.T) {
 }
 
 func TestARunThatReadsAChangeBeforeTheCacheShowsItIsFollowedByNone(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "answer-read-before")
 	publishEndpoint(t, cp)
 	k := remembering(cp)
@@ -603,6 +615,7 @@ func TestARunThatReadsAChangeBeforeTheCacheShowsItIsFollowedByNone(t *testing.T)
 }
 
 func TestARunThatLeavesCertificatesReadyFalseOrFailsIsFollowedByAnother(t *testing.T) {
+	t.Parallel()
 	for i, c := range []struct {
 		name, reason string
 		change       func(*testing.T, *remembered)
@@ -646,6 +659,7 @@ func TestARunThatLeavesCertificatesReadyFalseOrFailsIsFollowedByAnother(t *testi
 }
 
 func TestARunThatCouldNotLookLeavesTheLastAnswer(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "answer-unlooked")
 	publishEndpoint(t, cp)
 	k := remembering(cp)
@@ -675,6 +689,7 @@ func TestARunThatCouldNotLookLeavesTheLastAnswer(t *testing.T) {
 }
 
 func TestASignerThatWaitsGoesOnWithWhatTheRunBeforeWrote(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "answer-signer-steps")
 	publishEndpoint(t, cp)
 	k := remembering(cp)
@@ -699,6 +714,7 @@ func TestASignerThatWaitsGoesOnWithWhatTheRunBeforeWrote(t *testing.T) {
 }
 
 func TestTheAnswerNamesTheNewestWholeGenerationOfItsOwn(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "answer-generation")
 	publishEndpoint(t, cp)
 	r, clock := longLived(), clocktesting.NewFakePassiveClock(time.Now())
@@ -744,6 +760,7 @@ func TestTheAnswerNamesTheNewestWholeGenerationOfItsOwn(t *testing.T) {
 }
 
 func TestTheAnswerIsOfTheSecretsThatTheRunLeaves(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "answer-content")
 	publishEndpoint(t, cp)
 	r := longLived()

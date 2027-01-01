@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
@@ -17,6 +18,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/versions"
@@ -82,6 +84,12 @@ var (
 		"step")
 	certificatesExpiration = perControlPlane("lodia_controlplane_certificates_expiration_timestamp_seconds",
 		"status.certificatesNotAfter: the earliest expiry among the certificates that Lodia keeps in Secrets for the ControlPlane, its CAs among them. It counts each Secret's own certificate, an older one of etcd's until every member runs the newest, and leaves out the replaced certificates in the CA bundles, the link behind a certificate, and a kubelet signer that does not sign yet.")
+	rotation = perControlPlane("lodia_controlplane_rotation",
+		"1 for the reason of Ready of each CredentialRotation of the ControlPlane that is not Completed.",
+		"credentialrotation", "credential", "reason")
+	rotationCutoff = perControlPlane("lodia_controlplane_rotation_node_cutoff_timestamp_seconds",
+		"status.graceEndTime of each CredentialRotation of the ControlPlane that is Prepared, or Paused since, and then cuts off every node that has not followed it: one of ClusterCA, whose key is lost, and one of KubeletSigner whose gracePeriodSeconds is below the 30 days within which each node renews its certificate by itself.",
+		"credentialrotation", "credential")
 	endOfSupport = perControlPlane("lodia_controlplane_kubernetes_end_of_support_timestamp_seconds",
 		"The end-of-support date, at 00:00 UTC, that the version table gives the minor of status.kubernetes.version; absent while the version is absent and for a minor outside the table.")
 	nodesSilent = perControlPlane("lodia_controlplane_nodes_silent",
@@ -101,7 +109,7 @@ var (
 		datastoreReplicas, datastoreReplicasReady, datastoreReplicasUpdated,
 		datastoreQuota, datastoreDBSize, datastoreDBSizeInUse, datastoreHasLeader, datastoreMemberRestore, operatorRevisionGranted,
 		slotAcquireTime, scheduleTime, upgradeStart, cacheBehind, maxConcurrentRollouts, holdThresholdRatio,
-		certificatesExpiration, endOfSupport, nodesSilent, nodesCounted,
+		certificatesExpiration, rotation, rotationCutoff, endOfSupport, nodesSilent, nodesCounted,
 	}
 
 	statuses = []metav1.ConditionStatus{metav1.ConditionTrue, metav1.ConditionFalse, metav1.ConditionUnknown}
@@ -186,6 +194,11 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 		logf.Log.WithName("metrics").Error(err, "could not list the Etcds: of Lodia's own metrics this scrape has only lodia_cache_behind_seconds")
 		return
 	}
+	var rotations lodiav1alpha1.CredentialRotationList
+	if err := c.Reader.List(ctx, &rotations); err != nil {
+		logf.Log.WithName("metrics").Error(err, "could not list the CredentialRotations: of Lodia's own metrics this scrape has only lodia_cache_behind_seconds")
+		return
+	}
 	ch <- prometheus.MustNewConstMetric(maxConcurrentRollouts, prometheus.GaugeValue, float64(c.MaxConcurrentRollouts))
 	ch <- prometheus.MustNewConstMetric(holdThresholdRatio, prometheus.GaugeValue, float64(c.NodeLeaseFailureFraction)/1000)
 	c.SampleLag.Collect(ch)
@@ -194,6 +207,27 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 		cp := &list.Items[i]
 		c.collect(ch, cp, byName[types.NamespacedName{Namespace: cp.Namespace, Name: contract.EtcdName(cp.Name)}])
 	}
+	for i := range rotations.Items {
+		collectRotation(ch, &rotations.Items[i])
+	}
+}
+
+func collectRotation(ch chan<- prometheus.Metric, o *lodiav1alpha1.CredentialRotation) {
+	ready := meta.FindStatusCondition(o.Status.Conditions, lodiav1alpha1.ConditionReady)
+	if ready == nil || ready.Status == metav1.ConditionTrue {
+		return
+	}
+	labels := []string{o.Namespace, o.Spec.ControlPlaneRef.Name, o.Name, string(o.Spec.Credential)}
+	if end := o.Status.GraceEndTime; end != nil && (ready.Reason == lodiav1alpha1.ReasonPrepared || ready.Reason == lodiav1alpha1.ReasonPaused) && cutsNodesOff(o.Spec) {
+		ch <- prometheus.MustNewConstMetric(rotationCutoff, prometheus.GaugeValue, seconds(*end), labels...)
+	}
+	ch <- prometheus.MustNewConstMetric(rotation, prometheus.GaugeValue, 1, append(labels, ready.Reason)...)
+}
+
+// cutsNodesOff is for a rotation whose grace has an end, which one of the cluster CA has only where the key of the old one is lost.
+func cutsNodesOff(spec lodiav1alpha1.CredentialRotationSpec) bool {
+	return spec.Credential == lodiav1alpha1.RotationCredentialClusterCA ||
+		spec.Credential == lodiav1alpha1.RotationCredentialKubeletSigner && spec.GracePeriodSeconds != nil && *spec.GracePeriodSeconds < int64(certs.KubeletClientLifetime/time.Second)
 }
 
 func (c *Collector) collect(ch chan<- prometheus.Metric, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store) {
