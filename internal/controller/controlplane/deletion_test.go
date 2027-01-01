@@ -464,23 +464,19 @@ func TestAPassOverATenantThatStandsWithoutItsFinalizerSendsNothing(t *testing.T)
 }
 
 func TestWhatATenantLeavesGoesOnceOneLiveReadFindsTheTenantGone(t *testing.T) {
-	const read, release, unpublish, tell = "get ControlPlane dev", "patch Secret dev-etcd-backup", "delete ConfigMap published", "patch status of CredentialRotation rotate"
-	const ours, another = lodiav1alpha1.DatastoreFinalizer, "example.com/another"
+	const read, unpublish, tell = "get ControlPlane dev", "delete ConfigMap published", "patch status of CredentialRotation rotate"
 	for _, row := range []struct {
 		name                    string
-		copied                  string
 		public, rotates, stands bool
 		unanswered              string
 		sent                    []string
 	}{
-		{"nothing", "", false, false, false, "", nil},
-		{"a copy of the credentials that another's finalizer alone keeps", another, false, false, false, "", nil},
-		{"the copy of the credentials", ours, false, false, false, "", []string{read, release}},
-		{"a public document", "", true, false, false, "", []string{read, unpublish}},
-		{"a rotation", "", false, true, false, "", []string{read, tell}},
-		{"all three, and the first gets no answer", ours, true, true, false, release, []string{read, release, unpublish, tell}},
-		{"all three, and the live read gets no answer", ours, true, true, false, read, []string{read}},
-		{"all three, of a tenant that only the cache misses", ours, true, true, true, "", []string{read}},
+		{"nothing", false, false, false, "", nil},
+		{"a public document", true, false, false, "", []string{read, unpublish}},
+		{"a rotation", false, true, false, "", []string{read, tell}},
+		{"both, and the first gets no answer", true, true, false, unpublish, []string{read, unpublish, tell}},
+		{"both, and the live read gets no answer", true, true, false, read, []string{read}},
+		{"both, of a tenant that only the cache misses", true, true, true, "", []string{read}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			cp := controlPlane(t)
@@ -488,15 +484,8 @@ func TestWhatATenantLeavesGoesOnceOneLiveReadFindsTheTenantGone(t *testing.T) {
 				removeTenant(t, cp)
 			}
 			labels := map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name, discovery.ControlPlaneNamespaceLabel: cp.Namespace}
-			var left []client.Object
-			if row.copied != "" {
-				left = append(left, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd-backup", Namespace: cp.Namespace, Labels: labels, Finalizers: []string{row.copied}}})
-			}
 			if row.public {
-				left = append(left, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "published", Namespace: cp.Namespace, Labels: labels}})
-			}
-			for _, object := range left {
-				if err := k8s.Create(t.Context(), object); err != nil {
+				if err := k8s.Create(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "published", Namespace: cp.Namespace, Labels: labels}}); err != nil {
 					t.Fatal(err)
 				}
 			}

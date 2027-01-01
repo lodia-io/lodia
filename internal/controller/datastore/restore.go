@@ -21,9 +21,6 @@ import (
 	"go.lodia.io/lodia/internal/versions"
 )
 
-// restoreTaskPrefix stands before a UID, as backupTaskPrefix does.
-const restoreTaskPrefix = "restore-"
-
 // restoreFirst is why no Etcd starts, since one without the data of cp's Backup would start empty.
 func (r *Part) restoreFirst(ctx context.Context, cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, rendered *etcddruid.Store) (*metav1.Condition, error) {
 	name := cp.Spec.RestoreFrom.BackupRef.Name

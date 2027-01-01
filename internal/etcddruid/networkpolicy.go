@@ -21,15 +21,10 @@ import (
 	"go.lodia.io/lodia/internal/egress"
 )
 
-// etcd-druid's defaults for the ports that Lodia leaves unset in the Etcd
+// etcdPeerPort is etcd-druid's default, which Lodia leaves unset in the Etcd
 // (etcd-druid@v0.40.1 internal/common/constants.go#L55-L60).
-// The policy names them by number, since the peer port and the sidecar's have one name, "server" (internal/component/statefulset/constants.go#L12-L15).
-const (
-	etcdPeerPort          int32 = 2380
-	etcdBackupRestorePort int32 = 8080
-)
-
-const copyComponent = "etcd-copy"
+// The policy names it by number, since the peer port and the sidecar's have one name, "server" (internal/component/statefulset/constants.go#L12-L15).
+const etcdPeerPort int32 = 2380
 
 // The selector of etcd-druid's chart, and the one label that Gardener's own install gives etcd-druid's pods
 // (etcd-druid@v0.40.1 charts/templates/deployment.yaml#L12-L19, gardener@v1.155.2 pkg/component/etcd/etcd/bootstrap.go#L261-L263).
@@ -39,8 +34,7 @@ const (
 )
 
 func PolicyNames(cp string) []string {
-	etcd := contract.EtcdName(cp)
-	return []string{etcd, etcd + "-compaction", etcd + "-copy", etcd + "-rehearsal"}
+	return []string{contract.EtcdName(cp)}
 }
 
 // ClientEgress names the members by the selector of their client Service.
@@ -63,43 +57,6 @@ func clientSelector(etcd string) map[string]string {
 
 func (e *Engine) NetworkPolicy(cp *lodiav1alpha1.ControlPlane, s *Store, operatorNamespace string, network egress.Network) (*networkingv1ac.NetworkPolicyApplyConfiguration, error) {
 	return networkPolicy(cp, s.etcd, e.Namespace, operatorNamespace, network)
-}
-
-// JobPolicies leave the ingress open, since nothing dials the pods of these Jobs.
-// A rehearsal of a restore reads the store as a copy Job does, and may compare what it restored with the tenant's etcd.
-func (e *Engine) JobPolicies(cp *lodiav1alpha1.ControlPlane, network egress.Network) ([]*networkingv1ac.NetworkPolicyApplyConfiguration, error) {
-	etcd := metav1.ObjectMeta{Name: contract.EtcdName(cp.Name)}
-	compaction := druidv1alpha1.GetDefaultLabels(etcd)
-	compaction[druidv1alpha1.LabelAppNameKey] = druidv1alpha1.GetCompactionJobName(etcd)
-	names := PolicyNames(cp.Name)
-	var out []*networkingv1ac.NetworkPolicyApplyConfiguration
-	for _, job := range []struct {
-		name   string
-		pods   map[string]string
-		egress [][]networkingv1.NetworkPolicyEgressRule
-	}{
-		{names[1], compaction, [][]networkingv1.NetworkPolicyEgressRule{network.DNS(), network.ManagementAPI(), network.Public(), network.StoreEgress}},
-		{names[2], copyPodLabels(cp.Name), [][]networkingv1.NetworkPolicyEgressRule{network.DNS(), network.Public(), network.StoreEgress}},
-		{names[3], map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name, contract.RehearsalLabel: contract.RestoreRehearsal}, [][]networkingv1.NetworkPolicyEgressRule{network.DNS(), network.Public(), network.StoreEgress, {ClientEgress(cp)}}},
-	} {
-		rules, err := egressRules(job.egress...)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, policy(cp, job.name).
-			WithSpec(networkingv1ac.NetworkPolicySpec().
-				WithPodSelector(metav1ac.LabelSelector().WithMatchLabels(job.pods)).
-				WithPolicyTypes(networkingv1.PolicyTypeEgress).
-				WithEgress(rules...)))
-	}
-	return out, nil
-}
-
-// copyPodLabels reach a copy Job's pods as the task's podLabels
-// (etcd-druid@v0.40.1 api/core/v1alpha1/etcdcopybackupstask.go#L40-L42),
-// so that the policy of the copy Jobs selects them.
-func copyPodLabels(cp string) map[string]string {
-	return map[string]string{lodiav1alpha1.ControlPlaneLabel: cp, lodiav1alpha1.ComponentLabel: copyComponent}
 }
 
 func egressRules(lists ...[]networkingv1.NetworkPolicyEgressRule) ([]*networkingv1ac.NetworkPolicyEgressRuleApplyConfiguration, error) {
@@ -142,11 +99,6 @@ func networkPolicy(cp *lodiav1alpha1.ControlPlane, etcd *druidv1alpha1.Etcd, dru
 	}
 	clientPort := druidv1alpha1.GetClientPort(etcd)
 	memberPorts := []*networkingv1ac.NetworkPolicyPortApplyConfiguration{tcp(clientPort), tcp(etcdPeerPort)}
-	druidPorts := []*networkingv1ac.NetworkPolicyPortApplyConfiguration{tcp(clientPort)}
-	if etcd.IsBackupStoreEnabled() {
-		memberPorts = append(memberPorts, tcp(etcdBackupRestorePort))
-		druidPorts = append(druidPorts, tcp(etcdBackupRestorePort))
-	}
 	pods := func(namespace string, labels map[string]string) *networkingv1ac.NetworkPolicyPeerApplyConfiguration {
 		return networkingv1ac.NetworkPolicyPeer().
 			WithNamespaceSelector(metav1ac.LabelSelector().WithMatchLabels(map[string]string{corev1.LabelMetadataName: namespace})).
@@ -156,7 +108,7 @@ func networkPolicy(cp *lodiav1alpha1.ControlPlane, etcd *druidv1alpha1.Etcd, dru
 		networkingv1ac.NetworkPolicyIngressRule().WithFrom(networkingv1ac.NetworkPolicyPeer().WithPodSelector(component(lodiav1alpha1.APIServerComponent))).WithPorts(tcp(clientPort)),
 		networkingv1ac.NetworkPolicyIngressRule().WithFrom(networkingv1ac.NetworkPolicyPeer().WithPodSelector(component(lodiav1alpha1.RehearsalComponent))).WithPorts(tcp(clientPort)),
 		networkingv1ac.NetworkPolicyIngressRule().WithFrom(networkingv1ac.NetworkPolicyPeer().WithPodSelector(members)).WithPorts(memberPorts...),
-		networkingv1ac.NetworkPolicyIngressRule().WithFrom(pods(druidNamespace, map[string]string{druidRoleLabel: druidRole})).WithPorts(druidPorts...),
+		networkingv1ac.NetworkPolicyIngressRule().WithFrom(pods(druidNamespace, map[string]string{druidRoleLabel: druidRole})).WithPorts(tcp(clientPort)),
 		networkingv1ac.NetworkPolicyIngressRule().WithFrom(pods(operatorNamespace, contract.OperatorPods())).WithPorts(tcp(clientPort)),
 	}
 	egressRules, err := egressRules(network.DNS(), network.ManagementAPI(), network.Public(), network.StoreEgress)

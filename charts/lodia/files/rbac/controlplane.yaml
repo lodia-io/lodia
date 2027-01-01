@@ -20,12 +20,6 @@ rules:
 - apiGroups:
   - ""
   resources:
-  - namespaces
-  verbs:
-  - get
-- apiGroups:
-  - ""
-  resources:
   - nodes
   - pods
   verbs:
@@ -69,21 +63,6 @@ rules:
   resources:
   - statefulsets
   verbs:
-  - get
-  - list
-  - watch
-- apiGroups:
-  - batch
-  resources:
-  - jobs
-  verbs:
-  - list
-- apiGroups:
-  - druid.gardener.cloud
-  resources:
-  - etcdcopybackupstasks
-  verbs:
-  - delete
   - get
   - list
   - watch

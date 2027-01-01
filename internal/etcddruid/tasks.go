@@ -228,3 +228,9 @@ func createCopy(ctx context.Context, c client.Client, manager string, task *drui
 func (e *Engine) DeleteCopy(ctx context.Context, c client.Client, copied *Copy) error {
 	return c.Delete(ctx, copied.task, client.Preconditions{UID: &copied.task.UID})
 }
+
+// copyPodLabels reach a copy Job's pods as the task's podLabels
+// (etcd-druid@v0.40.1 api/core/v1alpha1/etcdcopybackupstask.go#L40-L42).
+func copyPodLabels(cp string) map[string]string {
+	return map[string]string{lodiav1alpha1.ControlPlaneLabel: cp, lodiav1alpha1.ComponentLabel: "etcd-copy"}
+}

@@ -302,10 +302,6 @@ func applyEtcd(ctx context.Context, c client.WithWatch, cp *lodiav1alpha1.Contro
 	if err != nil {
 		return err
 	}
-	namespace := &corev1.Namespace{}
-	if err := c.Get(ctx, client.ObjectKey{Name: cp.Namespace}, namespace); err != nil {
-		return err
-	}
 	class := &lodiav1alpha1.DatastoreClass{Spec: lodiav1alpha1.DatastoreClassSpec{Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("16Gi")}}}
 	if len(classes) > 0 {
 		class = classes[0]
@@ -314,7 +310,7 @@ func applyEtcd(ctx context.Context, c client.WithWatch, cp *lodiav1alpha1.Contro
 	if fresh.Spec.HighAvailability != (lodiav1alpha1.HighAvailability{}) {
 		members = 3
 	}
-	etcd, _ := druid.Render(fresh, class, namespace.UID, generation, current, nil, rollout, members, operator.DefaultConfig().Defaults.Resources)
+	etcd, _ := druid.Render(fresh, class, generation, current, nil, rollout, members, operator.DefaultConfig().Defaults.Resources)
 	etcd.Stamp(revision)
 	content, err := etcd.Content()
 	if err != nil {

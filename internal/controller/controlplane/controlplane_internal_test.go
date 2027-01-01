@@ -70,7 +70,6 @@ func TestTheBuilderWakesForTheSecretsThatItReadsAndForNoOther(t *testing.T) {
 		{"dev-apiserver-serving", dev, true},
 		{"dev-tunnel-serving", dev, true},
 		{"dev-etcd-server-7", dev, true},
-		{"dev-etcd-backup", dev, true},
 		{"dev-ca-bundle", nil, false},
 		{"prod-ca-bundle", dev, false},
 		{lodiav1alpha1.ComponentCredentialSecretName("flux"), dev, false},

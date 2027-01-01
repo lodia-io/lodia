@@ -13,10 +13,8 @@ import (
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -25,7 +23,6 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/buildertest"
-	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/testenv"
 )
@@ -194,10 +191,8 @@ func druidsEtcd(cp *lodiav1alpha1.ControlPlane, owners ...metav1.OwnerReference)
 	}
 }
 
-func eitherClass(t *testing.T, name string) map[string]*lodiav1alpha1.DatastoreClass {
-	t.Helper()
-	create(t, credentials(name))
-	return map[string]*lodiav1alpha1.DatastoreClass{"without a store": newClass(name, "Retain"), "with a store": fullClass(name, name)}
+func eitherClass(name string) map[string]*lodiav1alpha1.DatastoreClass {
+	return map[string]*lodiav1alpha1.DatastoreClass{"without a store": newClass(name, "Retain"), "with a store whose Secret is missing": fullClass(name)}
 }
 
 func TestABackupThatCannotBeTaken(t *testing.T) {
@@ -210,10 +205,10 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 			t.Fatalf("the Backup says more than why it waits or cannot be taken: %+v", backup.Status)
 		}
 	}
-	for _, name := range []string{"without a store", "with a store"} {
+	for _, name := range []string{"without a store", "with a store whose Secret is missing"} {
 		t.Run("NoBackupStore, a class "+name, func(t *testing.T) {
 			ns := namespace(t)
-			createClass(t, eitherClass(t, ns)[name])
+			createClass(t, eitherClass(ns)[name])
 			create(t, controlPlane(ns, sourceName, ns))
 			waitEtcd(t, ns, sourceName, namesGeneration(1))
 			readyOn(t, ns, sourceName, 1)
@@ -301,11 +296,11 @@ func waitBackupReady(t *testing.T, ns, name string, status metav1.ConditionStatu
 
 func TestBackupReadyWithoutAStoreToAnswerFor(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"without a store", "with a store"} {
+	for _, name := range []string{"without a store", "with a store whose Secret is missing"} {
 		t.Run("a class "+name, func(t *testing.T) {
 			t.Parallel()
 			ns := namespace(t)
-			createClass(t, eitherClass(t, ns)[name])
+			createClass(t, eitherClass(ns)[name])
 			unblock := blockCertificates(t, ns, "plain")
 			create(t, controlPlane(ns, "plain", ns))
 			waitBackupReady(t, ns, "plain", metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "this ControlPlane has no Etcd yet")
@@ -353,47 +348,4 @@ func editClass(t *testing.T, name string, edit func(*lodiav1alpha1.DatastoreClas
 	if err := k8s.Patch(t.Context(), class, patch); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func moveStore(t *testing.T, ns, bucket, prefix string) {
-	t.Helper()
-	editClass(t, ns, func(class *lodiav1alpha1.DatastoreClass) {
-		class.Spec.Backup.Store.Bucket, class.Spec.Backup.Store.Prefix = bucket, prefix
-	})
-	grantClass(t, ns, sourceName, ns)
-	cachedEtcd(t, ns, func(etcd *druidv1alpha1.Etcd) error {
-		if store := etcd.Spec.Backup.Store; *store.Container != bucket || !strings.HasPrefix(store.Prefix, prefix+"/") {
-			return fmt.Errorf("the Etcd's store is %s/%s", *store.Container, store.Prefix)
-		}
-		return nil
-	})
-}
-
-func cachedEtcd(t *testing.T, ns string, check func(*druidv1alpha1.Etcd) error) {
-	t.Helper()
-	testenv.Eventually(t, func() error {
-		etcd := &druidv1alpha1.Etcd{}
-		if err := cached.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: contract.EtcdName(sourceName)}, etcd); err != nil {
-			return err
-		}
-		return check(etcd)
-	})
-}
-
-type conflictOnce struct {
-	client.Client
-	name   string
-	before func()
-	done   *bool
-}
-
-func (c conflictOnce) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-	if obj.GetName() != c.name || *c.done {
-		return c.Client.Patch(ctx, obj, patch, opts...)
-	}
-	*c.done = true
-	if c.before != nil {
-		c.before()
-	}
-	return apierrors.NewConflict(schema.GroupResource{}, c.name, errors.New("injected: the object changed"))
 }

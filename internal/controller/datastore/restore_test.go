@@ -53,8 +53,7 @@ type restoreSetup struct {
 func newRestore(t *testing.T, setup restoreSetup) *restore {
 	t.Helper()
 	r := &restore{ns: namespace(t)}
-	create(t, credentials(r.ns))
-	class := fullClass(r.ns, r.ns)
+	class := fullClass(r.ns)
 	if setup.class != nil {
 		setup.class(class)
 	}
@@ -152,8 +151,8 @@ func TestNoBackupStartsAnEtcd(t *testing.T) {
 	}{
 		{"absent", restoreSetup{noBackup: true}, lodiav1alpha1.ReasonBackupNotFound, "no Backup a-1"},
 		{"no Ready", restoreSetup{backup: func(b *lodiav1alpha1.Backup) { b.Status.Conditions = nil }}, lodiav1alpha1.ReasonWaitingForBackup, "Backup a-1 has no Ready yet"},
-		{"in progress", restoreSetup{backup: readyAs(metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying, "EtcdCopyBackupsTask backup-x copies")},
-			lodiav1alpha1.ReasonWaitingForBackup, "Backup a-1 is Copying: EtcdCopyBackupsTask backup-x copies"},
+		{"in progress", restoreSetup{backup: readyAs(metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying, "its snapshots are copied")},
+			lodiav1alpha1.ReasonWaitingForBackup, "Backup a-1 is Copying: its snapshots are copied"},
 		{"waiting for its source", restoreSetup{backup: readyAs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "DatastoreReady of src is False")},
 			lodiav1alpha1.ReasonWaitingForBackup, "Backup a-1 is WaitingForDatastore: DatastoreReady of src is False"},
 		{"its source not created yet", restoreSetup{backup: func(b *lodiav1alpha1.Backup) {

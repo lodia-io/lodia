@@ -45,7 +45,6 @@ import (
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/etcddruid"
-	"go.lodia.io/lodia/internal/objectstore"
 	"go.lodia.io/lodia/internal/secretcache"
 )
 
@@ -140,15 +139,8 @@ func TestEveryControllerGivesAChangeOfTheClientCABundleFiveMinutesToReachEveryAP
 	}
 }
 
-func TestTheCallsToAStoreAndTheRewritesAreBounded(t *testing.T) {
+func TestTheRewritesAreBounded(t *testing.T) {
 	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, Inputs{Config: DefaultConfig()})
-	store, ok := c.controlPlane.Datastore.Store.(*objectstore.Store)
-	if !ok {
-		t.Fatalf("the builder calls %T, want a *objectstore.Store", c.controlPlane.Datastore.Store)
-	}
-	if slots := reflect.ValueOf(store).Elem().FieldByName("slots").Cap(); slots != 3 {
-		t.Errorf("the store takes %d calls at once, want 3", slots)
-	}
 	if rewrites := c.encryption.Rewrites; rewrites != 5 {
 		t.Errorf("%d tenants write their Secrets again at once, want 5", rewrites)
 	}

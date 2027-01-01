@@ -49,7 +49,6 @@ import (
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/metrics"
-	"go.lodia.io/lodia/internal/objectstore"
 	"go.lodia.io/lodia/internal/objectwrite"
 	"go.lodia.io/lodia/internal/secretcache"
 )
@@ -269,10 +268,7 @@ type controllers struct {
 	sources         *Sources
 }
 
-// storeCalls is below the builder's default workers, so that a store that hangs, or a namespace of tenants deleted at once, leaves workers for the others.
-const storeCalls = 3
-
-// encryptionRewrites is below the default workers, too, so that tenants whose webhooks hang leave some for the others.
+// encryptionRewrites is below the default workers, so that tenants whose webhooks hang leave some for the others.
 const encryptionRewrites = 5
 
 const druidPoll = 15 * time.Second
@@ -294,7 +290,6 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 		return druid.Dial(ctx, secrets, etcd)
 	}
 	latches := datastore.NewLatches()
-	store := objectstore.New(storeCalls)
 	c := &controllers{
 		requests:    &pki.KubeconfigRequestReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Clock: clock.RealClock{}, PolicyGrace: 10 * time.Second, SignerPropagation: signerPropagation},
 		credentials: &pki.ComponentCredentialReconciler{Client: discreet{mgr.GetClient()}, Reader: mgr.GetAPIReader(), Secrets: secrets, Clock: clock.RealClock{}, Dial: in.Dial},
@@ -313,7 +308,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 			},
 			Datastore: &datastore.Part{
 				Druid: druid, Revision: revision, OperatorNamespace: in.OperatorNamespace, Network: in.Config.Network, Resources: in.Config.Defaults.Resources,
-				Clock: clock.RealClock{}, Latches: latches, Store: store,
+				Clock: clock.RealClock{}, Latches: latches,
 			},
 			Parts: &workloads.Parts{
 				SignerImage: in.SignerImage, ExecImage: in.ExecImage, GatewayAPI: in.Served.GatewayAPI, BackendTrafficPolicy: in.Served.BackendTrafficPolicy,
