@@ -63,7 +63,7 @@ If tenants could pick each other's names, [bind the names to namespaces](../oper
 
 Whoever reaches the Gateway can hold so many connections to one of these names that nodes, people or pods get no new one.
 Stop that before the Gateway: with [`loadBalancerSourceRanges`](#load-balancer) of its Service, which [Envoy Gateway](https://gateway.envoyproxy.io/docs/api/extension_types/#kubernetesservicespec) takes from an `EnvoyProxy`, or with your provider's protection from floods.
-At `tunnel` a client that takes nothing for a minute loses its connection, and one that is quiet or reads slowly keeps it.
+At `tunnel` a connection ends once its client has taken no answer for a minute and its requests wait, too; one that is quiet or reads slowly stays.
 At `apiServer` it can stay for an hour after its client has left, or until you restart the Gateway's Envoy.
 
 ## Load balancer
