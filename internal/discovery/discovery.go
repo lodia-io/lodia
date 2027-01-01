@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/netip"
 	"strings"
+	"time"
 
 	"github.com/go-jose/go-jose/v4"
 	corev1 "k8s.io/api/core/v1"
@@ -37,6 +38,9 @@ const (
 	ControlPlaneNamespaceLabel = "lodia.io/control-plane-namespace"
 	// KeyIDsAnnotation has the ids of the keys that the documents hold.
 	KeyIDsAnnotation = "lodia.io/key-ids"
+
+	// KeptFor is how long a party outside may go on with documents that it has read.
+	KeptFor = time.Hour
 
 	// maxURLLength is the 255 characters that an AWS IAM OIDC provider's URL may have, less "/" and a UID.
 	maxURLLength = 218

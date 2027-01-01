@@ -1243,7 +1243,7 @@ type EncryptionStatus struct {
 	// +kubebuilder:validation:MaxLength=64
 	MissingKey string `json:"missingKey,omitempty"`
 
-	// waitsFor is what a rotation or a change of the provider waits for: a pod of the API server that has not loaded the file, a Secret that cannot be written again, an API server that writes slowly, a turn behind other ControlPlanes, or room in etcd.
+	// waitsFor is what a rotation or a change of the provider waits for: a pod of the API server that has not loaded the file, a Secret that cannot be written again, an API server that writes slowly, or room in etcd.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=2048
